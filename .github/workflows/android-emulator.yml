@@ -23,6 +23,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: emu-x86_64-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   ZIG_VERSION: 0.17.1
   NDK_VERSION: r27c

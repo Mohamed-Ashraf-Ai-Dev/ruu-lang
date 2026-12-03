@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: emu-arm64-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   emulator:
     runs-on: macos-14

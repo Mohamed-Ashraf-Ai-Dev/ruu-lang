@@ -258,7 +258,11 @@ fn draw_gpu_scene(st: &paths::Path, dn: &paths::Path, st2: &paths::Path, shp: &p
 }
 
 fn main() {
-  let dir = os::env("GFX_DIR") ?? "/data/data/dev.ruu.gpu/files";
+  // No guessed fallback: GFX_DIR is set by the runtime from the app's own package directory, and
+  // a hardcoded "/data/data/dev.ruu.gpu/files" silently wrote into an older build's directory and
+  // hid the fact that the variable was missing.
+  let dir = os::env("GFX_DIR") ?? "";
+  if string::char_len(dir) == 0 { print("GFX_DIR is not set: the status file will not be written"); }
   status(dir, "boot", "");
   // ask for a multisampled config before the surface comes up; plain config
   // stays the fallback (and the default for every other app)

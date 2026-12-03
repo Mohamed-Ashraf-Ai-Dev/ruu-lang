@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# A push that supersedes another push must not leave the old run grinding: cancel it.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   ZIG_URL: https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
 
@@ -16,6 +21,7 @@ jobs:
   test:
     name: test (node ${{ matrix.node }})
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -55,6 +61,7 @@ jobs:
   package:
     name: pack and install from the tarball
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 

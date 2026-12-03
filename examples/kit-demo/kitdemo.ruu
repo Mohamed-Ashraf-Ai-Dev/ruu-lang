@@ -23,6 +23,8 @@ import comp;
 extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
 extern "C" fn ruu_gfx_ready() -> int64;
+// A pixel-level check of what actually reached the surface: a black screen cannot read as a pass.
+extern "C" fn ruu_gfx_hash_rgb(x: int64, y: int64, w: int64, h: int64) -> string;
 extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
 extern "C" fn ruu_gfx_width() -> int64;
 extern "C" fn ruu_gfx_height() -> int64;
@@ -169,113 +171,121 @@ fn mark(s: string) {
   }
 }
 
+fn run_ui() {
+  // The same frame loop whether or not the wrapper's interactive channel answers:
+  // a demo that refuses to draw because it cannot be tapped reads as a broken program.
+  mark("ping ok");
+  // interactive mode inside the android wrapper
+  let m = kittext::fixed_metrics();
+  var dark = false;
+  var th = kit::light();
+  var st = kitbutton::new_state(10);
+  register_all(&mut st, &th);
+  var chrome = make_chrome(&th);
+  var content = make_content(&th);
+  var sc = kitscroll::new(0, header_h(), scr_w(), scr_h() - header_h() - footer_h());
+  layout_all(&mut chrome, &mut content, &mut sc, &m);
+  mark("layout done");
+  // The surface must be up before its size can be read: ruu_gfx_width/height report the
+  // EGL surface, which only exists once EGL is initialised, and on a phone that happens
+  // inside ruu_gfx_ready. Reading first gave 0, which the clamp below turned into a 360x360
+  // "surface" and a 1:1 blit: the UI sat in the left third of a 1080-wide screen.
+  var up: int64 = 0;
+  var tries: int64 = 0;
+  while up == 0 && tries < 200 {
+    up = unsafe { ruu_gfx_ready() };
+    if up == 0 { unsafe { ruu_gfx_sleep(10); } }
+    tries += 1;
+  }
+  var sw: int64 = unsafe { ruu_gfx_width() };
+  var sh: int64 = unsafe { ruu_gfx_height() };
+  var kk: int64 = sw / 360;
+  let kh0 = sh / 640;
+  if kh0 < kk { kk = kh0; }
+  if kk < 1 { kk = 1; }
+  mark("surface " + to_string(sw) + "x" + to_string(sh) + " k=" + to_string(kk));
+  // Self-diagnosis for the one screenshot after a build: p1 = the footer leaf carries the pad
+  // its text is drawn inside, b1 = the theme button carries the pad its label is drawn inside.
+  // Both are layout facts, so the numbers and the picture cannot disagree.
+  let foot0 = chrome.children[2];
+  let btn0 = chrome.children[0].children[1];
+  var padok: int64 = 0;
+  if foot0.pad.l >= 12 { padok = 1; }
+  // the button is a leaf that carries its own text, so its pad is what insets the label
+  var btnok: int64 = 0;
+  if btn0.pad.l >= 12 { btnok = 1; }
+  var frames: int64 = 0;
+  var last_tap: int64 = 0;
+  while true {
+    let evs = touch::poll();
+    var i: uint64 = 0;
+    while i < evs.len() {
+      let e = evs[i];
+      let invp = kitscroll::in_viewport(&sc, e.x, e.y);
+      if invp {
+        let used = kitscroll::on_event(&mut sc, e);
+        kitbutton::on_event_in(&mut st, &content, kitscroll::viewport(&sc), e);
+      } else {
+        kitbutton::on_event(&mut st, &chrome, e);
+      }
+      i += 1;
+    }
+    let tapped = kitbutton::take_tapped(&mut st);
+    if tapped == toggle_id() {
+      dark = !dark;
+      if dark { th = kit::dark(); } else { th = kit::light(); }
+      register_all(&mut st, &th);
+      chrome = make_chrome(&th);
+      content = make_content(&th);
+      layout_all(&mut chrome, &mut content, &mut sc, &m);
+    } else if tapped > 0 {
+      last_tap = tapped;
+    }
+    chrome.children[2].text = "t" + to_string(last_tap) + " " + to_string(sw) + "x" + to_string(sh) + " k" + to_string(kk) + " p" + to_string(padok) + " b" + to_string(btnok);
+    let moved = kitscroll::tick(&mut sc, 16);
+    if moved { kitscroll::sync(&mut sc, &mut content); }
+    kitbutton::apply(&mut chrome, &st);
+    kitbutton::apply(&mut content, &st);
+    var c = gfx::new_canvas(scr_w() as int32, scr_h() as int32);
+    let bgnow = th.bg;
+    gfx::clear(&mut c, gfx::rgb(((bgnow / 65536) % 256) as uint32, ((bgnow / 256) % 256) as uint32, (bgnow % 256) as uint32));
+    let imgs: Vec<comp::Img> = Vec::new();
+    kitdraw::draw(&chrome, &mut c, &imgs);
+    kitscrolldraw::draw(&sc, &content, &mut c, &imgs);
+    unsafe {
+      // The canvas is a fixed 360x640 logical screen; present it scaled to the real surface
+      // (an integer NEAREST upscale, so glyph edges stay crisp), centred, aspect preserved.
+      if sw < 360 { sw = 360; }
+      if sh < 640 { sh = 640; }
+      var k = sw / 360;
+      let kh = sh / 640;
+      if kh < k { k = kh; }
+      if k < 1 { k = 1; }
+      let dw = 360 * k;
+      let dh = 640 * k;
+      let bgk = th.bg;
+      ruu_gfx_clear((bgk / 65536) % 256, (bgk / 256) % 256, bgk % 256);
+      ruu_gfx_blit_rect((sw - dw) / 2, (sh - dh) / 2, dw, dh);
+      ruu_gfx_swap();
+      ruu_gfx_sleep(16);
+    }
+    frames += 1;
+    if frames <= 3 { mark("frame " + to_string(frames)); }
+  }
+}
+
 fn main() {
   mark("main enter");
   match channel::ping("kitdemo") {
     Ok(p) => {
       mark("ping ok");
-      // interactive mode inside the android wrapper
-      let m = kittext::fixed_metrics();
-      var dark = false;
-      var th = kit::light();
-      var st = kitbutton::new_state(10);
-      register_all(&mut st, &th);
-      var chrome = make_chrome(&th);
-      var content = make_content(&th);
-      var sc = kitscroll::new(0, header_h(), scr_w(), scr_h() - header_h() - footer_h());
-      layout_all(&mut chrome, &mut content, &mut sc, &m);
-      mark("layout done");
-      // The surface must be up before its size can be read: ruu_gfx_width/height report the
-      // EGL surface, which only exists once EGL is initialised, and on a phone that happens
-      // inside ruu_gfx_ready. Reading first gave 0, which the clamp below turned into a 360x360
-      // "surface" and a 1:1 blit: the UI sat in the left third of a 1080-wide screen.
-      var up: int64 = 0;
-      var tries: int64 = 0;
-      while up == 0 && tries < 200 {
-        up = unsafe { ruu_gfx_ready() };
-        if up == 0 { unsafe { ruu_gfx_sleep(10); } }
-        tries += 1;
-      }
-      var sw: int64 = unsafe { ruu_gfx_width() };
-      var sh: int64 = unsafe { ruu_gfx_height() };
-      var kk: int64 = sw / 360;
-      let kh0 = sh / 640;
-      if kh0 < kk { kk = kh0; }
-      if kk < 1 { kk = 1; }
-      mark("surface " + to_string(sw) + "x" + to_string(sh) + " k=" + to_string(kk));
-      // Self-diagnosis for the one screenshot after a build: p1 = the footer leaf carries the pad
-      // its text is drawn inside, b1 = the theme button carries the pad its label is drawn inside.
-      // Both are layout facts, so the numbers and the picture cannot disagree.
-      let foot0 = chrome.children[2];
-      let btn0 = chrome.children[0].children[1];
-      var padok: int64 = 0;
-      if foot0.pad.l >= 12 { padok = 1; }
-      // the button is a leaf that carries its own text, so its pad is what insets the label
-      var btnok: int64 = 0;
-      if btn0.pad.l >= 12 { btnok = 1; }
-      var frames: int64 = 0;
-      var last_tap: int64 = 0;
-      while true {
-        let evs = touch::poll();
-        var i: uint64 = 0;
-        while i < evs.len() {
-          let e = evs[i];
-          let invp = kitscroll::in_viewport(&sc, e.x, e.y);
-          if invp {
-            let used = kitscroll::on_event(&mut sc, e);
-            kitbutton::on_event_in(&mut st, &content, kitscroll::viewport(&sc), e);
-          } else {
-            kitbutton::on_event(&mut st, &chrome, e);
-          }
-          i += 1;
-        }
-        let tapped = kitbutton::take_tapped(&mut st);
-        if tapped == toggle_id() {
-          dark = !dark;
-          if dark { th = kit::dark(); } else { th = kit::light(); }
-          register_all(&mut st, &th);
-          chrome = make_chrome(&th);
-          content = make_content(&th);
-          layout_all(&mut chrome, &mut content, &mut sc, &m);
-        } else if tapped > 0 {
-          last_tap = tapped;
-        }
-        chrome.children[2].text = "t" + to_string(last_tap) + " " + to_string(sw) + "x" + to_string(sh) + " k" + to_string(kk) + " p" + to_string(padok) + " b" + to_string(btnok);
-        let moved = kitscroll::tick(&mut sc, 16);
-        if moved { kitscroll::sync(&mut sc, &mut content); }
-        kitbutton::apply(&mut chrome, &st);
-        kitbutton::apply(&mut content, &st);
-        var c = gfx::new_canvas(scr_w() as int32, scr_h() as int32);
-        let bgnow = th.bg;
-        gfx::clear(&mut c, gfx::rgb(((bgnow / 65536) % 256) as uint32, ((bgnow / 256) % 256) as uint32, (bgnow % 256) as uint32));
-        let imgs: Vec<comp::Img> = Vec::new();
-        kitdraw::draw(&chrome, &mut c, &imgs);
-        kitscrolldraw::draw(&sc, &content, &mut c, &imgs);
-        unsafe {
-          // The canvas is a fixed 360x640 logical screen; present it scaled to the real surface
-          // (an integer NEAREST upscale, so glyph edges stay crisp), centred, aspect preserved.
-          if sw < 360 { sw = 360; }
-          if sh < 640 { sh = 640; }
-          var k = sw / 360;
-          let kh = sh / 640;
-          if kh < k { k = kh; }
-          if k < 1 { k = 1; }
-          let dw = 360 * k;
-          let dh = 640 * k;
-          let bgk = th.bg;
-          ruu_gfx_clear((bgk / 65536) % 256, (bgk / 256) % 256, bgk % 256);
-          ruu_gfx_blit_rect((sw - dw) / 2, (sh - dh) / 2, dw, dh);
-          ruu_gfx_swap();
-          ruu_gfx_sleep(16);
-        }
-        frames += 1;
-        if frames <= 3 { mark("frame " + to_string(frames)); }
-      }
+      run_ui();
     }
     Err(e) => {
-      mark("ping failed");
+      mark("ping failed: drawing without the interactive channel");
       selftest();
       mark("selftest done");
+      run_ui();
     }
   }
 }

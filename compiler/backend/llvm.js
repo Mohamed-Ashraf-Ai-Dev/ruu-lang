@@ -780,7 +780,16 @@ export default {
         try { execFileSync(zig, args, { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) {
           const le = linkError(e, opts, null);
           if (le !== e) throw le;
-          throw new UnsupportedByBackend('llvm', null, `building with --mode=${prof.mode}${prof.lto ? ' --lto' : ''} failed: ${String(e.stderr ?? e.message).split('\n').slice(0, 8).join('\n').trim()}`);
+          // Say how the compiler died, not just what it last printed: a kill (the OOM killer
+          // or a signal) leaves only whatever warning came before it, and reporting that
+          // warning as the reason sends the reader after the wrong thing.
+          const tail = String(e.stderr ?? '').split('\n').slice(0, 8).join('\n').trim();
+          const how = e.signal
+            ? `zig cc was killed by ${e.signal}`
+            : e.status === 137
+              ? 'zig cc was killed (exit 137, the out-of-memory killer)'
+              : `zig cc exited ${e.status}`;
+          throw new UnsupportedByBackend('llvm', null, `building with --mode=${prof.mode}${prof.lto ? ' --lto' : ''} failed: ${how}${tail ? `; last output:\n${tail}` : ' with no output'}`);
         }
       };
       run(['cc', ...prof.irFlags, '-c', 'program.ll', '-o', 'program.o']);
@@ -6641,7 +6650,40 @@ extern int main(int, char**);
 // uses the graphics engine. A program without gfx (a plain JNI app, a cross-compiled one) then
 // links with the symbol unresolved instead of failing on an undefined-symbol error.
 void ruu_gfx_auto_present(void) __attribute__((weak));
+#if defined(RUU_ANDROID)
+// The wrapper's Java side sets GFX_DIR with android.system.Os.setenv, which is a hidden API:
+// modern Android blocks the call, the wrapper's catch swallows the exception, and the program
+// then cannot find the wrapper's directory at all - channel:: reports "GFX_DIR is not set", and
+// every demo that writes a status file has to guess a path. Set it here instead. The process
+// name in /proc/self/cmdline is the package name, and the wrapper's files directory is
+// /data/data/<package>/files. Native setenv is not restricted, and an already-set GFX_DIR wins.
+extern int setenv(const char* name, const char* value, int overwrite);
+static void ruu_android_set_gfx_dir(void) {
+  const char* cur = getenv("GFX_DIR");
+  if (cur && *cur) return;
+  char buf[256];
+  FILE* f = fopen("/proc/self/cmdline", "rb");
+  if (!f) return;
+  size_t n = fread(buf, 1, sizeof buf - 1, f);
+  fclose(f);
+  if (!n) return;
+  buf[n] = 0;
+  size_t len = strlen(buf);
+  if (len == 0 || len > 200) return;
+  for (size_t i = 0; i < len; i++) {
+    char c = buf[i];
+    int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_';
+    if (!ok) return; // not a package name: leave GFX_DIR alone rather than point it at a guess
+  }
+  char dir[320];
+  snprintf(dir, sizeof dir, "/data/data/%s/files", buf);
+  setenv("GFX_DIR", dir, 1);
+}
+#endif
 int ruu_run(void) {
+#if defined(RUU_ANDROID)
+  ruu_android_set_gfx_dir();
+#endif
   if (_setjmp(ruu_jb)) { ruu_jb_armed = 0; return 1; }
   ruu_jb_armed = 1;
   ruu_step("run: main entered");
