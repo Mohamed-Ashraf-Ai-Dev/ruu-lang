@@ -30,8 +30,9 @@ jobs:
           unzip -q /tmp/ndk.zip -d "$HOME"
           echo "RUU_NDK=$HOME/android-ndk-r27c" >> "$GITHUB_ENV"
 
-      # text:: and img:: link vendored C libraries, and a cross target refuses to build
-      # without its archive, so the archives are built here instead of being committed.
+      # text:: links vendored C libraries, and a cross target refuses to build without its
+      # archive, so the archives are built here instead of being committed. stb (img::) is
+      # left out on purpose: neither demo decodes an image.
       - name: Build the vendored C libraries
         run: |
           set -euo pipefail
@@ -41,7 +42,6 @@ jobs:
             echo "== $d"
             ( cd "$d" && sh build.sh )
           done
-          ( cd stb && sh build.sh "$RUU_ZIG" aarch64-linux-android libstb-android.a )
           ls -l */*.a
 
       - name: Build the demo APKs
