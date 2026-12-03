@@ -12019,9 +12019,12 @@ int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh);
 // all, or a frame that reached the buffer and never reached the display -- and the device log
 // has to tell them apart without another rebuild. One line per process, on the render thread.
 static int g_gfx_diag_frame = 0;
+static int g_gfx_diag_swap_n = 0;
+static void ruu_gfx_diag_sample(const char* what, int n);
 static void ruu_gfx_diag_first_frame(void) {
   if (g_gfx_diag_frame) return;
   g_gfx_diag_frame = 1;
+  ruu_gfx_diag_sample("first frame", 0);
   unsigned char px[4 * 4 * 4];
   for (int i = 0; i < 64; i++) px[i] = 0;
   glReadPixels(0, 0, 4, 4, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, px);
@@ -12030,6 +12033,20 @@ static void ruu_gfx_diag_first_frame(void) {
   for (int i = 0; i < 64; i++) { if (px[i]) nz++; sum = sum * 31u + (unsigned)px[i]; }
   char b[160];
   snprintf(b, sizeof b, "gfx first frame: %lldx%lld px4x4 nonblack=%d sum=%u", (long long)g_gfx_w, (long long)g_gfx_h, nz, sum);
+  __android_log_write(4, "ruu", b);
+}
+// The same 4x4 sample of the buffer that is about to be presented, so the log says what was on
+// screen at each swap. A frame that samples black explains a black screenshot without another
+// rebuild; a frame that samples content and still photographs black points at presentation.
+static void ruu_gfx_diag_sample(const char* what, int n) {
+  unsigned char px[4 * 4 * 4];
+  for (int i = 0; i < 64; i++) px[i] = 0;
+  glReadPixels(0, 0, 4, 4, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, px);
+  int nz = 0;
+  unsigned sum = 0;
+  for (int i = 0; i < 64; i++) { if (px[i]) nz++; sum = sum * 31u + (unsigned)px[i]; }
+  char b[160];
+  snprintf(b, sizeof b, "gfx %s%s%d: %lldx%lld px4x4 nonblack=%d sum=%u", what, n ? " #" : "", n, (long long)g_gfx_w, (long long)g_gfx_h, nz, sum);
   __android_log_write(4, "ruu", b);
 }
 int64_t ruu_gfx_swap(void) {
@@ -12043,6 +12060,10 @@ int64_t ruu_gfx_swap(void) {
   }
   ruu_gfx_resolve_present(); // no-op unless the resolve FBO is enabled
   ruu_gfx_diag_first_frame();
+  // The first three swaps and then every two-hundredth: enough to see the frame that is
+  // presented, without filling logcat on a demo that swaps for minutes.
+  g_gfx_diag_swap_n += 1;
+  if (g_gfx_diag_swap_n <= 3 || (g_gfx_diag_swap_n % 200) == 0) ruu_gfx_diag_sample("swap", g_gfx_diag_swap_n);
   int ok = eglSwapBuffers(g_gfx_dpy, g_gfx_surf) == 1 ? 1 : 0;
   {
     static int first = 0;

@@ -157,6 +157,9 @@ fn selftest() {
 // Breadcrumb: the wrapper shows <GFX_DIR>/steps.txt on the next launch, so a launch that dies
 // with no crash log still says how far it got. Silent where GFX_DIR is not set (host runs).
 fn mark(s: string) {
+  // Also to stdout, which the wrapper turns into logcat under the tag "ruu": the steps file is
+  // app-private and a pull can miss it, logcat cannot.
+  print("mark " + s);
   let d = os::env("GFX_DIR") ?? "";
   if string::char_len(d) == 0 { return; }
   let p = d + "/steps.txt";

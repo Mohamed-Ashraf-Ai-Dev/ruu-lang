@@ -91,7 +91,12 @@ shoot() {
   wait_s=$3
   adb exec-out screencap -p > "$SHOTS/$png" || true
   adb logcat -d > "$SHOTS/logcat-$pkg-$png.txt" 2>&1 || true
-  adb shell run-as "$pkg" cat files/steps.txt > "$SHOTS/$pkg-$png-steps.txt" 2>/dev/null || true
+  # The runtime prints its own breadcrumbs under the "ruu" tag, which survives even when the
+  # app-private files cannot be pulled.
+  adb logcat -d -s ruu:I > "$SHOTS/ruu-$pkg-$png.txt" 2>&1 || true
+  # Everything the app wrote into its private directory, listed first so an empty pull is
+  # visibly empty rather than silently missing.
+  adb shell run-as "$pkg" sh -c 'ls -l files 2>/dev/null; for f in files/*; do echo "== $f"; cat "$f" 2>/dev/null; echo; done' > "$SHOTS/$pkg-$png-files.txt" 2>&1 || true
   sleep "$wait_s"
 }
 
@@ -120,6 +125,12 @@ run_app() {
     esac
     sleep 3
     shoot "$pkg" "$pre-$n-tapped.png" "$wait_s"
+    if [ "$n" = "3" ]; then
+      # A second look later: a demo that draws once and then presents a black frame looks
+      # identical to a demo that never drew if you only ever take one picture.
+      sleep 15
+      shoot "$pkg" "$pre-3-late.png" 0
+    fi
     adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
   done
   # The two names the earlier runs uploaded, so downstream readers keep working.

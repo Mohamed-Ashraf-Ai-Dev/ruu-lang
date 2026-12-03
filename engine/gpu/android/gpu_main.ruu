@@ -35,6 +35,9 @@ import kittext_gpu;
 import kitscroll;
 
 fn status(dir: string, stage: string, extra: string) {
+  var line = "stage " + stage;
+  if string::char_len(extra) > 0 { line = line + " " + extra; }
+  print(line);
   match fs::write_text(dir + "/resp.txt", "stage=" + stage + "\n" + extra) {
     Ok(_) => { }
     Err(e) => { print("status write failed: " + to_string(e)); }
