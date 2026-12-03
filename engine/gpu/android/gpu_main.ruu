@@ -274,12 +274,17 @@ fn main() {
   // stays the fallback (and the default for every other app)
   unsafe { ruu_gfx_set_msaa(1); }
   status(dir, "msaa-done", "msaa=" + to_string(unsafe { ruu_gfx_msaa() }));
+  // The print comes BEFORE the poll: a poll that blocks or faults inside EGL is then
+  // distinguishable from a program that died before its first line.
   var spins: int64 = 0;
-  while unsafe { ruu_gfx_ready() } == 0 {
+  var up: int64 = 0;
+  while up == 0 {
     if spins < 3 || (spins % 10) == 0 { status(dir, "wait-surface", "spins=" + to_string(spins)); }
     spins += 1;
     unsafe { ruu_gfx_sleep(200); }
+    up = unsafe { ruu_gfx_ready() };
   }
+  status(dir, "surface-up", "w=" + to_string(unsafe { ruu_gfx_width() }) + " h=" + to_string(unsafe { ruu_gfx_height() }));
   let sw = unsafe { ruu_gfx_width() };
   let sh = unsafe { ruu_gfx_height() };
   let msaa = unsafe { ruu_gfx_msaa() };

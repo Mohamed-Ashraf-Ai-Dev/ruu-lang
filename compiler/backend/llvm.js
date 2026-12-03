@@ -6660,7 +6660,7 @@ void ruu_gfx_auto_present(void) __attribute__((weak));
 extern int setenv(const char* name, const char* value, int overwrite);
 static void ruu_android_set_gfx_dir(void) {
   const char* cur = getenv("GFX_DIR");
-  if (cur && *cur) return;
+  if (cur && *cur) { ruu_step("env: GFX_DIR already set"); return; }
   char buf[256];
   FILE* f = fopen("/proc/self/cmdline", "rb");
   if (!f) return;
@@ -6678,6 +6678,7 @@ static void ruu_android_set_gfx_dir(void) {
   char dir[320];
   snprintf(dir, sizeof dir, "/data/data/%s/files", buf);
   setenv("GFX_DIR", dir, 1);
+  ruu_step("env: GFX_DIR from cmdline");
 }
 #endif
 int ruu_run(void) {
@@ -11955,10 +11956,17 @@ void ruu_gfx_set_msaa(int64_t v) { g_gfx_want_msaa = v ? 1 : 0; }
 int64_t ruu_gfx_msaa(void) { return (int64_t)g_gfx_msaa; }
 static int ruu_gfx_egl_up(void) {
   if (g_gfx_surf) return 1;
+  // Breadcrumbs for every step that can block or fault. A bring-up that dies inside EGL used to
+  // look exactly like a program that never ran: the app is black and its last log line is
+  // whatever it printed before the first poll. steps.txt (and crash.txt) then name the call.
+  ruu_step("gfx: poll");
   if (!g_gfx_win) return 0;
   if (!g_gfx_dpy) {
+    ruu_step("gfx: eglGetDisplay");
     g_gfx_dpy = eglGetDisplay(0);
+    ruu_step("gfx: eglInitialize");
     if (!g_gfx_dpy || eglInitialize(g_gfx_dpy, 0, 0) != 1) { g_gfx_dpy = 0; return 0; }
+    ruu_step("gfx: display up");
   }
   // MSAA is opt-in (ruu_gfx_set_msaa before the surface comes up): the plain
   // config stays the default so the calc/bird readback proofs are unaffected.
@@ -11966,9 +11974,12 @@ static int ruu_gfx_egl_up(void) {
   const ruu_egl_int cfg_msaa[] = { RUU_EGL_RED, 8, RUU_EGL_GREEN, 8, RUU_EGL_BLUE, 8, RUU_EGL_ALPHA, 8, RUU_EGL_SURFACE_TYPE, RUU_EGL_WINDOW_BIT, RUU_EGL_RENDERABLE, RUU_EGL_ES2_BIT, 0x3032, 1, 0x3031, 4, RUU_EGL_NONE };
   void* c = 0; ruu_egl_int nc = 0;
   if (g_gfx_want_msaa) {
+    ruu_step("gfx: chooseConfig msaa");
     if (eglChooseConfig(g_gfx_dpy, cfg_msaa, &c, 1, &nc) == 1 && nc >= 1) { g_gfx_msaa = 1; }
     else { nc = 0; }
+    ruu_step(g_gfx_msaa ? "gfx: msaa config ok" : "gfx: msaa config missing");
   }
+  if (nc < 1) ruu_step("gfx: chooseConfig plain");
   if (nc < 1 && eglChooseConfig(g_gfx_dpy, cfg, &c, 1, &nc) != 1) return 0;
   if (nc < 1) return 0;
   if (!g_gfx_ctx) {
@@ -11976,10 +11987,13 @@ static int ruu_gfx_egl_up(void) {
     g_gfx_ctx = eglCreateContext(g_gfx_dpy, c, 0, ca);
     if (!g_gfx_ctx) return 0;
   }
+  ruu_step("gfx: eglCreateWindowSurface");
   g_gfx_surf = eglCreateWindowSurface(g_gfx_dpy, c, g_gfx_win, 0);
   if (!g_gfx_surf) return 0;
   g_gfx_gen++;
+  ruu_step("gfx: eglMakeCurrent");
   if (eglMakeCurrent(g_gfx_dpy, g_gfx_surf, g_gfx_surf, g_gfx_ctx) != 1) { eglDestroySurface(g_gfx_dpy, g_gfx_surf); g_gfx_surf = 0; return 0; }
+  ruu_step("gfx: up");
   ruu_egl_int w = 0, h = 0;
   eglQuerySurface(g_gfx_dpy, g_gfx_surf, RUU_EGL_WIDTH, &w);
   eglQuerySurface(g_gfx_dpy, g_gfx_surf, RUU_EGL_HEIGHT, &h);
