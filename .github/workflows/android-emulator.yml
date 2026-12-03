@@ -6,12 +6,16 @@ name: android-emulator
 #
 # The APK the toolchain produces is arm64-v8a only. On an x86_64 system image the install
 # either works through Google's ARM translation or fails with INSTALL_FAILED_NO_MATCHING_ABIS;
-# the run prints ro.product.cpu.abilist and the install output, so the first run answers that
-# question instead of guessing. If it fails, use android-emulator-arm64.yml, which runs a
-# native arm64 image on a macOS runner.
+# the run prints ro.product.cpu.abilist and the install output, so the answer is recorded
+# instead of guessed. If it fails, use android-emulator-arm64.yml, which runs a native arm64
+# image on a macOS runner.
 #
-# Artifacts: android-emulator-shots (shots/kit.png, shots/gpu.png, shots/abilist.txt,
-# shots/install.txt, shots/kit-steps.txt, shots/logcat-kit.txt, shots/logcat-gpu.txt).
+# Artifacts: android-emulator-shots (kit.png, gpu.png, per-button captures, abilist.txt,
+# install.txt, taps.txt, logcat and steps files).
+#
+# Speed: the zig and NDK downloads and the vendored C archives are cached, so a warm run
+# skips roughly four minutes of work; the AVD snapshot is cached too, following the
+# documented reactivecircus pattern, so the emulator boots from a snapshot instead of cold.
 
 on:
   workflow_dispatch:
@@ -20,6 +24,8 @@ permissions:
   contents: read
 
 env:
+  ZIG_VERSION: 0.17.1
+  NDK_VERSION: r27c
   ZIG_URL: https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
   NDK_URL: https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
 
@@ -41,22 +47,44 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm
 
-      - name: Install zig 0.17.1
+      - name: Cache zig
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/zig
+          key: zig-${{ env.ZIG_VERSION }}-linux-x86_64
+
+      - name: Install zig
+        if: steps.zig-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/zig"
+          mkdir -p "$HOME/zig"
           curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
-          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
-          "$RUNNER_TEMP/zig/zig" version
-          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
-          echo "RUU_ZIG=$RUNNER_TEMP/zig/zig" >> "$GITHUB_ENV"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$HOME/zig" --strip-components=1
 
-      - name: Install Android NDK r27c
+      - name: Put zig on the path
+        run: |
+          set -euo pipefail
+          "$HOME/zig/zig" version
+          echo "$HOME/zig" >> "$GITHUB_PATH"
+          echo "RUU_ZIG=$HOME/zig/zig" >> "$GITHUB_ENV"
+
+      - name: Cache the Android NDK
+        id: ndk-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/android-ndk-${{ env.NDK_VERSION }}
+          key: ndk-${{ env.NDK_VERSION }}-linux
+
+      - name: Install the Android NDK
+        if: steps.ndk-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           curl -fsSL -o "$RUNNER_TEMP/ndk.zip" "$NDK_URL"
-          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
-          echo "RUU_NDK=$RUNNER_TEMP/android-ndk-r27c" >> "$GITHUB_ENV"
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$HOME"
+
+      - name: Point the toolchain at the NDK
+        run: echo "RUU_NDK=$HOME/android-ndk-${{ env.NDK_VERSION }}" >> "$GITHUB_ENV"
 
       # text:: links vendored C libraries, and a cross target refuses to build without its
       # archive ("text:: ... is not available for the aarch64-linux-android target"), so the
@@ -64,7 +92,20 @@ jobs:
       # its own directory as the working directory.
       # stb (img::) is left out on purpose: neither demo decodes an image, and stb's android
       # build needs bionic headers that zig cc does not find on its own.
+      # The archives are keyed on the vendored sources, so an unchanged tree reuses them.
+      - name: Cache the vendored C archives
+        id: vendor-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            compiler/backend/vendor/freetype/*.a
+            compiler/backend/vendor/harfbuzz/*.a
+            compiler/backend/vendor/sheenbidi/*.a
+            compiler/backend/vendor/text/*.a
+          key: vendor-${{ env.ZIG_VERSION }}-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh', 'compiler/backend/vendor/**/*.cpp') }}
+
       - name: Build the vendored C libraries
+        if: steps.vendor-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           cd compiler/backend/vendor
@@ -85,14 +126,40 @@ jobs:
           ls -l out
           sha256sum out/*.apk
 
+      # Documented reactivecircus pattern: cache the AVD, and on a cold cache boot once to
+      # write the snapshot that later runs start from.
+      - name: AVD cache
+        uses: actions/cache@v4
+        id: avd-cache
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-api-30-x86_64-${{ env.NDK_VERSION }}
+
+      - name: Create the AVD and generate a snapshot for caching
+        if: steps.avd-cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          force-avd-creation: false
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: echo "Generated AVD snapshot for caching."
+
       - name: Run both apps in the emulator and screenshot
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
           target: google_apis
           arch: x86_64
+          profile: pixel_5
+          force-avd-creation: false
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           # The emulator action runs each line of `script:` in its own shell, so the work lives
           # in one script file instead of an inline loop.
           script: bash .github/ci/emu.sh

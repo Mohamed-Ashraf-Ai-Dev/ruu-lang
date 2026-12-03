@@ -3,7 +3,13 @@
 #
 # Called from the emulator workflows as a single line (`bash .github/ci/emu.sh`) because
 # reactivecircus/android-emulator-runner feeds each line of its `script:` input to a separate
-# `sh -c`, so a multi-line `for` loop dies with "Syntax error: end of file unexpected".
+# `sh -c`, so a multi-line loop dies with "Syntax error: end of file unexpected".
+#
+# The APK starts into the wrapper's launcher menu, which offers three buttons: 1 loads the
+# library only, 2 creates the surface only, 3 runs the program. Every screenshot taken before
+# a tap is therefore a picture of that menu, not of the demo. This script taps each button in
+# turn (each in its own launch) and screenshots the result, so the artifacts show what each
+# step of the wrapper does.
 #
 # Everything this produces is emulator-confirmed, never device-confirmed.
 
@@ -12,13 +18,11 @@ set -uo pipefail
 SHOTS=${SHOTS_DIR:-shots}
 mkdir -p "$SHOTS"
 
-# The default AVD for these images comes up at 320x640. Set a phone-sized display so the
-# screenshots are comparable with the 1080x2400 captures from real devices, and so the demos
-# lay out the way they are meant to. This is also a live resize, which the runtime is supposed
-# to survive.
+# Try to put the emulator on a phone-sized screen so the captures are comparable with device
+# captures. Report what actually took effect rather than what was asked for.
 adb shell wm size 1080x2400 >/dev/null 2>&1 || true
-adb shell wm density 420 >/dev/null 2>&1 || true
-sleep 2
+adb shell wm density 440 >/dev/null 2>&1 || true
+sleep 3
 
 {
   echo "abilist: $(adb shell getprop ro.product.cpu.abilist | tr -d '\r')"
@@ -33,24 +37,77 @@ for f in out/*.apk; do
   adb install -r -t "$f" 2>&1 | tee -a "$SHOTS/install.txt"
 done
 
-# shoot <package> <activity> <png> <seconds-to-draw>
-shoot() {
-  pkg=$1
-  act=$2
-  png=$3
-  wait_s=$4
-  adb logcat -c >/dev/null 2>&1 || true
-  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
-  adb shell am start -n "$pkg/$act" 2>&1 | tee -a "$SHOTS/launch.txt" || true
-  sleep "$wait_s"
-  adb exec-out screencap -p > "$SHOTS/$png" || true
-  adb logcat -d > "$SHOTS/logcat-$pkg.txt" 2>&1 || true
-  adb shell run-as "$pkg" cat files/steps.txt > "$SHOTS/$pkg-steps.txt" 2>/dev/null || true
-  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+# tap_label <label> : tap the centre of the UI node whose text contains <label>.
+# Uses a uiautomator dump so it follows the real layout at whatever resolution is in effect;
+# falls back to a proportional tap near the bottom of the screen.
+tap_label() {
+  label=$1
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  if adb shell cat /sdcard/ui.xml > "$SHOTS/ui.xml" 2>/dev/null &&
+     tr '>' '\n' < "$SHOTS/ui.xml" | grep -Fq "$label"; then
+    b=$(tr '>' '\n' < "$SHOTS/ui.xml" | grep -F "$label" |
+        sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p' | head -1)
+    if [ -n "$b" ]; then
+      set -- $b
+      echo "tap '$label' at $(( ($1 + $3) / 2 )),$(( ($2 + $4) / 2 ))" | tee -a "$SHOTS/taps.txt"
+      adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 ))
+      return 0
+    fi
+  fi
+  # Fallback: the buttons sit in the lower third; "3. Run the program" is the last one.
+  size=$(adb shell wm size | tr -d '\r' | sed -n 's/.*: \([0-9]*\)x\([0-9]*\).*/\1 \2/p')
+  set -- $size
+  echo "tap '$label' by proportion (uiautomator dump unavailable)" | tee -a "$SHOTS/taps.txt"
+  adb shell input tap $(( $1 / 2 )) $(( $2 * 95 / 100 ))
 }
 
-shoot dev.ruu.kitdemo dev.ruu.app0.MainActivity kit.png 25
-shoot dev.ruu.gpu2 dev.ruu.app0.MainActivity gpu.png 45
+# shoot <package> <png> <seconds-to-draw>
+shoot() {
+  pkg=$1
+  png=$2
+  wait_s=$3
+  adb exec-out screencap -p > "$SHOTS/$png" || true
+  adb logcat -d > "$SHOTS/logcat-$pkg-$png.txt" 2>&1 || true
+  adb shell run-as "$pkg" cat files/steps.txt > "$SHOTS/$pkg-$png-steps.txt" 2>/dev/null || true
+  sleep "$wait_s"
+}
+
+# launch <package> : fresh launch, waiting for the launcher menu to be up
+launch() {
+  pkg=$1
+  adb logcat -c >/dev/null 2>&1 || true
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  sleep 1
+  adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" 2>&1 | tee -a "$SHOTS/launch.txt"
+  sleep 5
+}
+
+# run_app <package> <prefix> <seconds-to-draw>
+run_app() {
+  pkg=$1
+  pre=$2
+  wait_s=$3
+  for n in 1 2 3; do
+    launch "$pkg"
+    shoot "$pkg" "$pre-$n-menu.png" 0
+    case $n in
+      1) tap_label "Load the library only" ;;
+      2) tap_label "Create the surface only" ;;
+      3) tap_label "Run the program" ;;
+    esac
+    sleep 3
+    shoot "$pkg" "$pre-$n-tapped.png" "$wait_s"
+    adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  done
+  # The two names the earlier runs uploaded, so downstream readers keep working.
+  cp -f "$SHOTS/$pre-3-tapped.png" "$SHOTS/$pre-final.png" 2>/dev/null || true
+}
+
+run_app dev.ruu.kitdemo kit 20
+run_app dev.ruu.gpu2 gpu 40
+
+cp -f "$SHOTS/kit-3-tapped.png" "$SHOTS/kit.png" 2>/dev/null || true
+cp -f "$SHOTS/gpu-3-tapped.png" "$SHOTS/gpu.png" 2>/dev/null || true
 
 ls -l "$SHOTS"
 # A missing or tiny screenshot means the app never drew: say so loudly, but do not fail the
