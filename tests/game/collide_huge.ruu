@@ -1,0 +1,21 @@
+import collide;
+fn main() {
+  let b = 1.0e200;
+  let h = collide::circle_hit(collide::circle(0.0, 0.0, b), collide::circle(b, b, b));
+  print(to_string(h.hit) + " " + to_string(h.depth));
+  let h2 = collide::aabb_circle_hit(collide::aabb(-b, -b, 2.0*b, 2.0*b), collide::circle(b, b, b));
+  print(to_string(h2.hit) + " " + to_string(h2.depth));
+  let s = collide::sweep_circle_circle(collide::circle(0.0, 0.0, 1.0), b, b, collide::circle(1.0e199, 1.0e199, 1.0));
+  print(to_string(s.hit) + " " + to_string(s.t));
+  let s2 = collide::segment_circle(-b, -b, b, b, collide::circle(0.0, 0.0, 1.0));
+  print(to_string(s2.hit) + " " + to_string(s2.t));
+  let s3 = collide::sweep_circle_aabb(collide::circle(0.0, 0.0, 1.0), b, 0.0, collide::aabb(1.0e199, -1.0, 5.0, 2.0));
+  print(to_string(s3.hit) + " " + to_string(s3.t));
+  let s4 = collide::sweep_aabb(collide::aabb(0.0,0.0,1.0,1.0), 1.0e308, 1.0e308, collide::aabb(1.0e300, 1.0e300, 1.0, 1.0));
+  print(to_string(s4.hit) + " " + to_string(s4.t));
+  let c = collide::circle_hit(collide::circle(-1.0e308,0.0,1.0e308), collide::circle(1.0e308,0.0,1.0e308));
+  print(to_string(c.hit));
+  let o = collide::circle_overlap(collide::circle(0.0, 0.0, 1.0e308), collide::circle(1.0, 0.0, 1.0e308));
+  let oh = collide::circle_hit(collide::circle(0.0, 0.0, 1.0e308), collide::circle(1.0, 0.0, 1.0e308));
+  print("radius overflow " + to_string(o) + " " + to_string(oh.hit) + " " + to_string(oh.depth));
+}

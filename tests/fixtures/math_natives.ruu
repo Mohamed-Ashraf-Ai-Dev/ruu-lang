@@ -1,0 +1,46 @@
+fn show(r: Result<int64>) -> string {
+  match r {
+    Result::Ok(v) => { return to_string(v); }
+    Result::Err(e) => { return e.code; }
+  }
+}
+fn showd(r: Result<decimal>) -> string {
+  match r {
+    Result::Ok(v) => { return to_string(v); }
+    Result::Err(e) => { return e.code; }
+  }
+}
+fn main() {
+  print(show(math::abs_int(-5)) + " " + show(math::abs_int(5)));
+  print(to_string(math::abs_float(-1.5)));
+  print(to_string(math::abs_decimal(-2.50d)));
+  print(to_string(math::sign_int(-3)) + " " + to_string(math::sign_decimal(0.00d)));
+  print(to_string(math::min_int(3, 5)) + " " + to_string(math::max_int(3, 5)));
+  print(to_string(math::min_float(1.5, 2.5)) + " " + to_string(math::max_float(1.5, 2.5)));
+  print(show(math::clamp_int(9, 1, 5)) + " " + show(math::clamp_int(0, 1, 5)));
+  print(to_string(math::min_decimal(1.5d, 2.5d)) + " " + to_string(math::max_decimal(1.5d, 2.5d)));
+  print(show(math::pow_int(2, 10 as uint32)) + " " + show(math::pow_int(2, 100 as uint32)));
+  print(to_string(math::pow_float(2.0, 3.0)) + " " + to_string(math::sqrt_float(9.0)));
+  print(to_string(math::is_even(4)) + " " + to_string(math::is_odd(4)));
+  print(show(math::gcd(12, 18)) + " " + show(math::lcm(4, 6)));
+  print(show(math::div_floor(-7, 2)) + " " + show(math::div_ceil(-7, 2)) + " " + show(math::div_trunc(-7, 2)) + " " + show(math::div_euclid(-7, 2)));
+  print(show(math::rem_trunc(-7, 2)) + " " + show(math::rem_euclid(-7, 2)));
+  match math::div_rem(-7, 2) {
+    Result::Ok(t) => { print(to_string(t)); }
+    Result::Err(e) => { print(e.code); }
+  }
+  print(show(math::div_trunc(1, 0)));
+  print(showd(math::round_dec(1.2345d, 2 as uint32, "half_up")) + " " + showd(math::round_dec(1.2355d, 2 as uint32, "half_even")));
+  print(showd(math::round_dec(1.5d, 0 as uint32, "nope")));
+  print(showd(math::trunc_dec(9.99d)));
+  print(to_string(math::rounding_modes()));
+  print(to_string(math::decimal_parse("12.340")) + " " + to_string(math::decimal_format(12.340d)) + " " + to_string(math::decimal_scale(12.340d)));
+  print(to_string(math::decimal_compare(1.5d, 1.50d)) + " " + to_string(math::decimal_is_zero(0.0d)) + " " + to_string(math::decimal_is_negative(-1.0d)));
+  print(showd(math::decimal_rescale(1.005d, 2 as uint32, "half_up")));
+  print(to_string(math::decimal_add(1.5d, 2.25d)) + " " + to_string(math::decimal_sub(1.5d, 2.25d)));
+  print(to_string(math::decimal_mul(1.5d, 2.5d)));
+  print(showd(math::decimal_div(1.0d, 3.0d, 4 as uint32, "half_up")));
+  print(showd(math::decimal_div(1.0d, 0.0d, 2 as uint32, "half_up")));
+  print(to_string(math::decimal_abs_diff(1.5d, 4.0d)));
+  print(show(math::abs_int(-9223372036854775808)));
+}

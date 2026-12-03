@@ -1,0 +1,41 @@
+fn show(r: Result<int64>) {
+  match r {
+    Result::Ok(v) => print("ok " + to_string(v)),
+    Result::Err(e) => print("err " + e.code + " | " + e.message),
+  }
+}
+fn main() {
+  let mn: int64 = -9223372036854775807 - 1;
+  let mx: int64 = 9223372036854775807;
+  let xs: [int64; 9] = [mn, mn + 1, -7, -1, 0, 1, 2, 7, mx];
+  let ys: [int64; 8] = [mn, -3, -1, 0, 1, 3, 4, mx];
+  for a in xs {
+    show(math::abs_int(a));
+    print(to_string(math::sign_int(a)));
+    print(to_string(math::is_even(a)) + to_string(math::is_odd(a)));
+    for b in ys {
+      print(to_string(math::min_int(a, b)) + " " + to_string(math::max_int(a, b)));
+      show(math::gcd(a, b));
+      show(math::lcm(a, b));
+      show(math::div_floor(a, b));
+      show(math::div_ceil(a, b));
+      show(math::div_trunc(a, b));
+      show(math::div_euclid(a, b));
+      show(math::rem_trunc(a, b));
+      show(math::rem_euclid(a, b));
+      match math::div_rem(a, b) {
+        Result::Ok(p) => print("pair " + to_string(p.0) + " " + to_string(p.1)),
+        Result::Err(e) => print("err " + e.code + " | " + e.message),
+      }
+      show(math::clamp_int(a, b, mx));
+      show(math::clamp_int(a, mn, b));
+    }
+  }
+  let bases: [int64; 8] = [mn, -3, -2, -1, 0, 1, 2, 10];
+  let exps: [uint32; 7] = [0, 1, 2, 3, 62, 63, 64];
+  for b in bases { for x in exps { show(math::pow_int(b, x)); } }
+  let fs: [float64; 6] = [0.0, -0.0, 1.5, -2.5, 1e300, -1e300];
+  for a in fs { for b in fs {
+    print(to_string(math::min_float(a, b)) + " " + to_string(math::max_float(a, b)));
+  } }
+}

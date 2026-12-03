@@ -1,0 +1,7 @@
+// A shift outside the type's width traps.
+fn main() {
+  let one: uint32 = 1;
+  print(to_string(one << 31));
+  let n: uint32 = 32;
+  print(to_string(one << n));
+}

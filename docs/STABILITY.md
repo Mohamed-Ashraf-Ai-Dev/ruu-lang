@@ -1,0 +1,187 @@
+# Stability
+
+This page says what this build is good for, what it is not, and what it does not have. It is
+written to be useful before it is flattering: this is version 0.7.0 (build id in `ruu --version`), and nothing here is a promise about a later version.
+
+Ruu is `0.x`. Within `0.x` a minor bump may break source compatibility on purpose
+(docs/RELEASING.md). "Stable" below means: it is tested, several parts of the compiler and
+the standard library depend on it, and a change to it would be a deliberate, documented
+change, not an accident of the next trunk.
+
+## Stable and tested
+
+| Part | What is tested |
+|---|---|
+| Lexer, parser, AST | every construct in docs/GRAMMAR.md, plus the diagnostics for malformed input |
+| Type checker | inference, no implicit conversions, decimal and money rules, secret rules, exhaustive `match`, contracts (`require`/`ensure`/`old`), invariants |
+| Ownership and borrow checker | moves, double moves, borrow conflicts, returned references, `E07xx` diagnostics |
+| IR and optimizer | constant folding, constant propagation, dead-code elimination and branch folding; `ruu run` executes the optimized IR, so the optimizer is on the path of every program |
+| `interpreted` backend | the semantic reference: every construct the checker accepts |
+| `js` backend | standalone `program.mjs` plus `ruu-runtime.mjs`, node 20+, no Ruu installed; the widest compiled target |
+| `llvm` backend | native executables through the `clang` in a zig distribution, with checked arithmetic, structs, enums, `match`, tuples, arrays, decimals, money, floats and the listed std natives |
+| `wasm` backend | the same lowering as wasm32-wasi, plus a harness that runs it on `node:wasi`; stdout, stderr and the exit code pass through |
+| Standard library | `core`, `collections`, `math`, `string`, `io`, `fs`, `time`, `json`, `binary`, `testing`, `crypto`; the llvm and wasm natives are checked byte for byte against the interpreter |
+| Cross-backend agreement | the conformance suite runs every program through every backend and stops at the first mismatch in stdout, stderr, exit code or trap location |
+| CLI | `check`, `run`, `test`, `build`, `add`, `backends`, `fmt`, `audit`, `clean`, `lsp`, `--version` |
+| Packages | `ruu.json`, `ruu add` for path, git and registry sources, `deps/`, `ruu.lock` with integrity hashes; exact versions only |
+| Capabilities | a static per-package allow-list on `check`, `run`, `test` and `build` for all backends; `ruu.caps.json` and the `--allow` ceiling; `extern` counted as `ffi` |
+| Sites and the `web`/`ui` libraries | prerendered routes, `ruu site build`/`serve`, keyed lists, forms, routers, canvases in pages; the end-to-end tests drive headless Chrome |
+| Cryptography in JavaScript | SHA-2, SHA-3, BLAKE2b, HMAC, HKDF, Argon2id, ChaCha20-Poly1305, AES-256-GCM, Ed25519, `seal`; known-answer vectors and differential tests against node |
+| Language server | diagnostics, hover, go to definition, references, completion |
+
+The exact numbers from this tree's own run are in the Tests section below. Nothing in this
+table is claimed on the strength of the source alone.
+
+## Experimental
+
+These work and are tested, but they are newer, narrower, or deliberately partial. Treat them
+as usable with a fallback, not as load-bearing.
+
+- **Concurrency.** The interpreter and the `js` backend use real Node worker threads, with
+  owned inputs and results, typed bounded channels and a `Mutex`/atomics stage, as described
+  in docs/CONCURRENCY.md. Only the gates that page lists are implemented: general `Send`
+  payloads, `async`/`await`, an executor and cancellation are not. Browser JavaScript and
+  wasm refuse a concurrency operation. Native LLVM runs `concurrent::spawn_int64`/`join_int64` and the int64 channels, atomics and mutexes on POSIX threads on Linux and macOS, on Windows threads, and on Android's bionic pthreads (docs/CONCURRENCY.md); the Windows and Android builds are compile- and link-verified here but were never run, so treat them as build-verified only. The old
+  `atomic { ... }` block is a rollback transaction in one execution context, not a lock.
+- **`--backend=wasm --target=html`.** One self-contained page that embeds the module and a
+  WASI shim; no server, no filesystem, no network. The host build of wasm is the tested one;
+  the page is a convenience wrapper with its own limits.
+- **Cross-target native builds.** `--target=aarch64-linux-android`, `x86_64-windows`,
+  `aarch64-linux`, `armv7-linux`, `x86_64-macos` and `aarch64-macos` produce artifacts, and
+  the Windows and Android targets build the full runtime, fs::, net::, concurrent:: and
+  crypto entropy included, but the Windows, Android and macOS artifacts have never been run
+  (macOS runtime verification needs a Mac). Host `x86_64-linux` is the only native target
+  exercised here.
+- **`ruu site serve`.** A development server: it rebuilds on change and reloads the page. It
+  is not a production server, and it has no authentication, TLS or range requests.
+- **Scalar extern callbacks and module-level variables.** The ABI is fixed and documented
+  (docs/EXTERN_CALLBACKS.md, docs/MODULE_VARS.md), including the leaf-helper rule for
+  globals. The built-in hosts supply only their documented signatures; a custom host must
+  supply the rest.
+- **`ruu fmt`** fixes indentation, trailing whitespace, blank-line runs and the final newline
+  and nothing else. **`ruu audit`** reports findings from heuristics, not proofs: a clean
+  audit is not a security review.
+- **Cryptography in the browser page.** A subset works in pure JavaScript; `sha512`,
+  `sha3_256`, the AEADs and Ed25519 stop with `crypto::unsupported` there.
+- **The language server** re-checks the whole program on every change. That is fine at the
+  size of current Ruu programs and is not incremental.
+
+## Missing
+
+- **No debugger.** There are no breakpoints, stepping, watch values or variable inspection.
+  `--emit-ir` and `--emit-ir=raw` show the IR, and a trap names its file, line and column;
+  that is the whole debugging story.
+- **No editor extensions and no IDE support beyond the language server.** There is no
+  published extension for any editor. `ruu lsp` is a real LSP server, so an editor can be
+  pointed at it, but it does not do rename, formatting, code actions or workspace symbols,
+  and there is no project model beyond the files the editor opens.
+- **No package registry.** `ruu add` needs a path, a git URL or a registry URL you supply;
+  there is no central index and no ecosystem to search. Versions are exact, with no ranges
+  and no `latest`.
+- **No macOS or Windows testing in this build.** CI runs on `ubuntu-latest` and the release
+  checks were run on Linux x86_64. The `llvm` and `wasm` backends drive zig, which does build
+  and link on macOS, and `net::` has a macOS POSIX path, but neither was run here. Treat
+  macOS as untested rather than supported.
+- **No real-phone, GPU or WebKit testing.** The browser tests drive headless Chrome
+  (`google-chrome`/`chromium` on Linux) at a phone-sized viewport. The ui lab page was also run
+  once in headless Firefox by the web test agent: 27 of 30 checks passed, and the 3 failures are
+  WebGL, which that Firefox does not have. That Firefox run is not part of `npm test`. Safari and
+  other WebKit browsers, any physical phone or tablet, and real GPU rendering were never
+  exercised. Web behaviour outside Chrome is otherwise unknown.
+- **No external security review.** Nothing in this tree has been audited by anyone outside
+  the project. The capability system is a static allow-list, not a sandbox: nothing is
+  re-checked at run time, `extern` and `unsafe` reach code the compiler cannot see, and a
+  package granted a capability can lend it through its own public functions. The
+  cryptography is not constant-time and makes no side-channel claim (docs/CRYPTO.md).
+- **Network is plain HTTP only.** `net::http_get` and `net::http_post` exist (capability `net.connect`, hosts
+  named with `--net-allow`); `http::`, `tcp::`, `udp::` and `dns::` are reserved. The `llvm` backend lowers `net::http_get`/`http_post` with hosts baked in from
+  `--net-allow`, and the browser page has no sockets.
+- **`os::args` and `os::env` are default-deny on every backend.** They need `--cap=args` or
+  `--cap=env`, baked in at build time on `llvm` and `wasm` (docs/REFERENCE.md). Without the
+  grant they trap with `os::denied`. This is an allow-list for the program's own calls, not a
+  sandbox.
+- **Native and wasm programs still leak most owned values.** The `llvm` and `wasm` backends
+  share one lowering. They free plain string temporaries, and, for `Vec` of `int`, `uint`,
+  `float` or `bool`: locals in function bodies and loop bodies, including on `return`,
+  `break` and `continue` exits; the copies made when an aliased read is bound by `let`; and
+  the old buffer when a `Vec` grows; a local that is only iterated with `for x in v` (a body
+  that pushes to `v` walks a snapshot, which is freed when the loop ends); a scalar `Vec` passed
+  by value to a plain top-level function that only uses it in simple ways, which the callee frees
+  (the caller passes the block itself only for a fresh `Vec::new()` or `Vec::from()` or a local
+  built by one, and otherwise passes a private copy); and a string built by a concat or
+  `to_string` that is compared right away. Everything else leaks until the process ends:
+  `Vec<string>`, `Vec` of `Vec` and other nested values, structs and closures that hold a `Vec`,
+  a `Vec` passed to a callback, a method or a function the freeing rule does not cover, strings
+  passed to a function, and the web page's own allocations on wasm. Measured by the core and verifier agents (not by the release run): 1,000,000 early-return
+  calls, 108 MB before and 9 MB after (native); 1,000,000 calls with 100 pushes each, 978 MB before
+  and 9 MB after (native); 100,000 calls on wasm, 166 MB before and 67 MB after (node alone is about
+  50 MB). Measured per loop iteration on wasm before these fixes: a `Vec<string>` with one fresh
+  push 112 bytes, a struct with a string field 48 bytes, a `move` closure capturing a `Vec` 144
+  bytes, a string passed to a function 16 bytes. A long-running native or wasm program that
+  builds such values in a loop grows without bound. The interpreter and `js` backends are garbage
+  collected and are not affected.
+- **Known gaps in the wasm ui runtime.** A caught trap now costs under 1 KB of wasm heap and
+  roughly 0.5 MB of JS heap per 1,000 traps, and 20,000 caught traps keep a page alive (it died
+  at about 4,986 before). Still open: wasm linear memory grows about 45 KB per caught trap (8,192
+  pages to 15,360 over 20,000 traps) and a small JS residual remains. A chart leaves one idle
+  `ResizeObserver` per visit to the page. GL context ids are never reused. Each round of three lab page
+  navigations leaks about 26 KB of wasm heap (the owned-value leak above; the release run
+  measured 26,221 B per round with `tests/site/trap_heap.e2e.mjs`, 28,493 B before the Vec fixes).
+  The 2 GiB cap bounds that at tens of thousands of navigations.
+- **Prerendered dynamic routes carry no data.** `site.json` `paths` writes one page per listed
+  URL, but the page holds the route title and a loading placeholder, not API data, so crawlers
+  do not see the real content. A listed path that matches no route warns and still writes a
+  page. Untested: a wasm build with `paths`, a base path with `paths`, and `ruu site serve`
+  with `paths`.
+- **No memory cap on a growing `Vec`.** A program that appends without end uses memory until the
+  operating system stops it; the interpreter can be killed that way. The per-call limits (16 MiB
+  net replies, the `string` pad width cap, the call-depth traps) are the only resource bounds.
+- **A `--net-allow` name is checked, the address it resolves to is not.** The allow-list matches the
+  host name in the URL; if an allowed name resolves to a private or loopback address (for example
+  through DNS rebinding), the call goes there. Allow only names you control or trust.
+- **No incremental compilation.** Each `check`, `run` and `build` re-reads and re-checks the
+  whole program. Build artifacts are not cached between runs.
+
+## Tests
+
+Three gates matter, and they are the three the release workflow runs:
+
+    npm test                 # the suite: tests/*.test.js
+    node conformance/run.js  # every conformance program through every backend
+    npm pack                 # then install the tarball into a throwaway prefix and smoke test it
+
+`npm test` needs node 20 or newer. The llvm and wasm parts also need zig on the `PATH` or in
+`$RUU_ZIG`; without it those tests are skipped (or, where a test asserts a build, fail), which
+is why a run without zig is not a release check. The browser tests need Chrome and are skipped
+when no `google-chrome`, `chromium` or `chromium-browser` is installed.
+
+On this tree `tests/` holds 254 `*.test.js` files (247 at the top level, 7 under `tests/*/`)
+and `conformance/programs/` holds 206 `.ruu` programs; with the 18 programs in `examples/`,
+`node conformance/run.js` has 224 programs to compare. The matrix checked in here is older
+than that set: it records a 143-program run (125 conformance programs plus the 18 examples).
+The js column of that matrix is current even though the file is not: all 224 programs give the
+same stdout, exit status and trap position on the interpreter and on a js build - the 81
+programs added after the recorded run were compared one at a time on this tree, and all 81
+matched. The llvm and wasm columns of the 81 have not been run here (no zig); their lowering
+was checked and none is refused.
+
+Measured counts, from the release agent's own full run of this tree (build id printed by
+`ruu --version`, `0.7.0-602b863`; see docs/RELEASING.md). Every `tests/**/*.test.js` file, including
+`tests/site/*.test.js`, was run on its own with no name filter, zig on the `PATH`, and no skipped
+test: 2488 tests, 2487 passed. The one that did not pass is `stack_exhaustion` test 16 ("huge
+frames x depth 9900"), which needs more memory than the 2 GB, 1-CPU test machine has. It is a
+limit of that machine, it is not shrunk or hidden, and it is the only failure. `backend-llvm.test.js`:
+78 tests, 78 passed; `backend-wasm.test.js`: 51 tests, 51 passed. Conformance (the recorded
+143-program run in `conformance/MATRIX.md`, so older than the 224-program set above): 429 cells
+(143 programs on js, llvm and wasm against the
+interpreter), 426 PASS, 3 NONDETERMINISTIC (`hash_tool`, by design), 0 MISMATCH, 0 REFUSED, 0 SKIP.
+Web harness: 35 passed, 0 failed, 0 known defects. Those figures are one run on one machine and
+will move with the next trunk; the gates above are what to re-run.
+
+One gate is about the documentation itself: tests/docs_examples.test.js compiles every `ruu`
+program printed in `README.md` and `docs/`, and where a page also prints its output, compares
+the two. A doc example that stops compiling, or prints something else, fails the suite.
+
+What the numbers do not cover is as important as what they do: a run on one Linux x86_64
+machine with node 22.23.5 and zig 0.17.1 says nothing about macOS, Windows, a real phone,
+Firefox or Safari.

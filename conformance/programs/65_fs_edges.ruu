@@ -1,0 +1,29 @@
+// fs:: edge cases: missing parent, directory as file, nested paths, dot segments, empty path.
+fn r(label: string, x: Result<string>) { match x { Ok(t) => { print(label + " ok [" + t + "]"); } Err(e) => { print(label + " " + e.code); } } }
+fn u(label: string, x: Result<()>) { match x { Ok(_) => { print(label + " ok"); } Err(e) => { print(label + " " + e.code); } } }
+
+fn main() {
+  u("w-noparent", fs::write_text("nodir/a.txt", "x"));
+  u("mkdir-all", fs::create_dir_all("d1/d2/d3"));
+  u("w-nested", fs::write_text("d1/d2/f.txt", "deep"));
+  r("r-dotdot-inside", fs::read_text("d1/d2/../d2/f.txt"));
+  r("r-dot", fs::read_text("./d1/d2/f.txt"));
+  r("r-dir", fs::read_text("d1"));
+  r("r-empty", fs::read_text(""));
+  u("rm-nonempty", fs::remove_dir("d1"));
+  u("rm-file-as-dir", fs::remove_dir("d1/d2/f.txt"));
+  u("rm-dir-as-file", fs::remove_file("d1/d2/d3"));
+  u("rename", fs::rename("d1/d2/f.txt", "moved.txt"));
+  r("r-moved", fs::read_text("moved.txt"));
+  u("rename-missing", fs::rename("ghost", "x"));
+  u("w-over-dir", fs::write_text("d1", "x"));
+  u("append-new", fs::append_text("new.txt", "a"));
+  r("r-new", fs::read_text("new.txt"));
+  u("w-empty", fs::write_text("empty.txt", ""));
+  match fs::size("empty.txt") { Ok(n) => { print("size " + to_string(n)); } Err(e) => { print(e.code); } }
+  match fs::size("d1") { Ok(n) => { print("dirsize ok"); } Err(e) => { print(e.code); } }
+  match fs::list_dir("d1/d2") { Ok(v) => { print(to_string(v)); } Err(e) => { print(e.code); } }
+  match fs::list_dir("moved.txt") { Ok(v) => { print(to_string(v)); } Err(e) => { print(e.code); } }
+  u("w-unicode", fs::write_text("é😀.txt", "ü"));
+  r("r-unicode", fs::read_text("é😀.txt"));
+}

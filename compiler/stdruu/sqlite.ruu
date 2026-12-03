@@ -1,0 +1,305 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// sqlite: a small SQL database in one file, or in memory. The engine is the vendored
+// SQLite amalgamation (public domain), linked by the native llvm backend on the host and
+// the Android arm64 targets. `import sqlite;` finds this module automatically.
+//
+//   let db = sqlite::open(":memory:")?;
+//   db.exec("create table t(id integer primary key, name text)")?;
+//   db.exec_params("insert into t(name) values (?)", [sqlite::text("noha")])?;
+//   let rows = db.query("select id, name from t order by id", [])?;
+//   print(rows[0].int("id"));          // by column name
+//   let items = db.query_into("select id, name from t", [], row_to_item)?;   // to structs
+//
+// Errors come back as Result with a stable code (sql::open, sql::exec, sql::prepare,
+// sql::bind, sql::step) and SQLite's own message. Every call the engine cannot answer
+// keeps the Result shape; nothing traps on bad input.
+//
+// The interpreter and the js backend have no engine: there every call answers
+// Err(sql::unsupported_backend, ...), so a program checks and runs everywhere and only
+// the database calls fail. On wasm the program does not build at all (named error).
+//
+// Handles are plain int64 slots. Db.close() finalizes its statements and closes the file;
+// a Db used after close answers "not an open database handle", never a stale connection.
+
+// One database value, matching SQLite's types.
+pub enum Value { Null, Int(int64), Float(float64), Text(string), Blob(bytes) }
+
+pub fn null() -> Value { return Value::Null; }
+pub fn int(v: int64) -> Value { return Value::Int(v); }
+pub fn float(v: float64) -> Value { return Value::Float(v); }
+pub fn text(s: string) -> Value { return Value::Text(s); }
+pub fn blob(b: bytes) -> Value { return Value::Blob(b); }
+
+// A Value as text: null, the number, the text itself, or 0x hex for a blob.
+pub fn show(v: Value) -> string {
+  match v {
+    Value::Null => "null",
+    Value::Int(n) => to_string(n),
+    Value::Float(f) => to_string(f),
+    Value::Text(s) => s,
+    Value::Blob(b) => "0x" + binary::hex_encode(b),
+  }
+}
+
+pub struct Db { h: int64 }
+pub struct Stmt { h: int64, db: int64 }
+
+// One result row: column names in order, one Value each.
+pub struct Row { pub names: Vec<string>, pub vals: Vec<Value> }
+
+// Opens (or creates) a database file, or an in-memory database for ":memory:". A file
+// path resolves against the same root fs:: uses.
+pub fn open(path: string) -> Result<Db> {
+  let h = sql::open(path)?;
+  return core::ok(Db { h: h });
+}
+
+// A private in-memory database.
+pub fn open_memory() -> Result<Db> { return open(":memory:"); }
+
+// The SQLite engine version, e.g. "3.54.1".
+pub fn libversion() -> string { return sql::libversion(); }
+
+// sql::step's int64 as a Result<bool>: Ok(true) a row is current, Ok(false) done.
+fn step_result(db: int64, st: int64) -> Result<bool> {
+  let r = sql::step(st);
+  if r == 1 { return core::ok(true); }
+  if r == 0 { return core::ok(false); }
+  return core::err("sql::step", sql::errmsg(db) + " (sqlite error " + to_string(0 - r) + ")");
+}
+
+fn bind_one(st: int64, i: int64, v: Value) -> int64 {
+  match v {
+    Value::Null => sql::bind_null(st, i),
+    Value::Int(n) => sql::bind_int(st, i, n),
+    Value::Float(f) => sql::bind_float(st, i, f),
+    Value::Text(s) => sql::bind_text(st, i, s),
+    Value::Blob(b) => sql::bind_bytes(st, i, b),
+  }
+}
+
+// Binds params left to right onto statement st (parameters are 1-based). Ok(0) or the
+// first bind error.
+fn bind_all(st: int64, db: int64, params: &Vec<Value>) -> Result<int64> {
+  sql::clear_bindings(st);
+  var i: uint64 = 0;
+  while i < params.len() {
+    let rc = bind_one(st, (i + 1) as int64, params[i]);
+    if rc != 0 {
+      return core::err("sql::bind", sql::errmsg(db) + " (bind parameter " + to_string(i + 1) + ", sqlite error " + to_string(rc) + ")");
+    }
+    i = i + 1;
+  }
+  return core::ok(0);
+}
+
+fn read_value(st: int64, i: int64) -> Value {
+  let t = sql::column_type(st, i);
+  if t == 1 { return Value::Int(sql::column_int(st, i)); }
+  if t == 2 { return Value::Float(sql::column_float(st, i)); }
+  if t == 4 { return Value::Blob(sql::column_bytes(st, i)); }
+  if t == 3 { return Value::Text(sql::column_text(st, i)); }
+  return Value::Null;
+}
+
+// The current row of st; only meaningful after step answered true.
+fn read_row(st: int64) -> Row {
+  let n = sql::column_count(st);
+  var names: Vec<string> = Vec::new();
+  var vals: Vec<Value> = Vec::new();
+  var i: int64 = 0;
+  while i < n {
+    names.push(sql::column_name(st, i));
+    vals.push(read_value(st, i));
+    i = i + 1;
+  }
+  return Row { names: names, vals: vals };
+}
+
+fn query_stmt(st: int64, db: int64) -> Result<Vec<Row>> {
+  var rows: Vec<Row> = Vec::new();
+  loop {
+    let has = step_result(db, st)?;
+    if !has { break; }
+    rows.push(read_row(st));
+  }
+  return core::ok(rows);
+}
+
+impl Db {
+  // Runs one or more statements with no parameters; Ok = rows changed by the last one.
+  pub fn exec(self, sql: string) -> Result<int64> { return sql::exec(self.h, sql); }
+
+  // One statement with bound parameters; Ok = rows changed.
+  pub fn exec_params(self, sql: string, params: Vec<Value>) -> Result<int64> {
+    let st = sql::prepare(self.h, sql)?;
+    let bound = bind_all(st, self.h, &params);
+    if core::is_err(bound) {
+      sql::finalize(st);
+      return core::err(core::error_code(bound), core::error_message(bound));
+    }
+    let r = step_result(self.h, st);
+    sql::finalize(st);
+    if core::is_err(r) { return core::err(core::error_code(r), core::error_message(r)); }
+    return sql::changes(self.h);
+  }
+
+  // Prepares a statement for repeated use: bind, step, reset, and close() when done.
+  pub fn prepare(self, sql: string) -> Result<Stmt> {
+    let h = sql::prepare(self.h, sql)?;
+    return core::ok(Stmt { h: h, db: self.h });
+  }
+
+  // Runs a query with bound parameters and collects every row.
+  pub fn query(self, sql: string, params: Vec<Value>) -> Result<Vec<Row>> {
+    let st = sql::prepare(self.h, sql)?;
+    let bound = bind_all(st, self.h, &params);
+    if core::is_err(bound) {
+      sql::finalize(st);
+      return core::err(core::error_code(bound), core::error_message(bound));
+    }
+    let rows = query_stmt(st, self.h);
+    sql::finalize(st);
+    return rows;
+  }
+
+  // The first row of a query, or none when it answered no rows.
+  pub fn query_one(self, sql: string, params: Vec<Value>) -> Result<?Row> {
+    let rows = self.query(sql, params)?;
+    if rows.len() == 0 { return core::ok(none); }
+    let first: ?Row = rows[0];
+    return core::ok(first);
+  }
+
+  // Rows mapped to your own type: db.query_into("select ...", [], |r| row_to_item(r)).
+  pub fn query_into<T>(self, sql: string, params: Vec<Value>, f: fn(Row) -> T) -> Result<Vec<T>> {
+    let rows = self.query(sql, params)?;
+    var out: Vec<T> = Vec::new();
+    var i: uint64 = 0;
+    while i < rows.len() {
+      out.push(f(rows[i]));
+      i = i + 1;
+    }
+    return core::ok(out);
+  }
+
+  // Rows as string maps (show() per value): for logs, dumps and text output.
+  pub fn query_maps(self, sql: string, params: Vec<Value>) -> Result<Vec<StrMap>> {
+    let rows = self.query(sql, params)?;
+    var out: Vec<StrMap> = Vec::new();
+    var i: uint64 = 0;
+    while i < rows.len() {
+      out.push(rows[i].to_smap());
+      i = i + 1;
+    }
+    return core::ok(out);
+  }
+
+  pub fn begin(self) -> Result<int64> { return sql::exec(self.h, "begin immediate"); }
+  pub fn commit(self) -> Result<int64> { return sql::exec(self.h, "commit"); }
+  pub fn rollback(self) -> Result<int64> { return sql::exec(self.h, "rollback"); }
+
+  // Runs body inside a transaction: commit on Ok, rollback on Err; the outcome propagates.
+  pub fn transaction<T>(self, body: fn(Db) -> Result<T>) -> Result<T> {
+    self.begin()?;
+    let r = body(self);
+    if core::is_err(r) {
+      let rb = sql::exec(self.h, "rollback");
+      if core::is_err(rb) { } // best effort: the caller already has the real error
+      return core::err(core::error_code(r), core::error_message(r));
+    }
+    self.commit()?;
+    return r;
+  }
+
+  // Rows changed by the last statement on this database.
+  pub fn changes(self) -> Result<int64> { return sql::changes(self.h); }
+  // The rowid of the last insert on this database.
+  pub fn last_insert_id(self) -> Result<int64> { return sql::last_insert_id(self.h); }
+  // SQLite's own message for the last error on this database.
+  pub fn errmsg(self) -> string { return sql::errmsg(self.h); }
+  // Finalizes this database's statements and closes it. 0 on success.
+  pub fn close(self) -> int64 { return sql::close(self.h); }
+}
+
+impl Stmt {
+  // Binds one parameter (1-based); Ok(0) or the bind error.
+  pub fn bind(self, i: int64, v: Value) -> Result<int64> {
+    let rc = bind_one(self.h, i, v);
+    if rc != 0 {
+      return core::err("sql::bind", sql::errmsg(self.db) + " (bind parameter " + to_string(i) + ", sqlite error " + to_string(rc) + ")");
+    }
+    return core::ok(0);
+  }
+  // Binds every parameter left to right; Ok(0) or the first bind error.
+  pub fn bind_all(self, params: Vec<Value>) -> Result<int64> {
+    return bind_all(self.h, self.db, &params);
+  }
+  // Advances: Ok(true) a row is current, Ok(false) the statement is done.
+  pub fn step(self) -> Result<bool> { return step_result(self.db, self.h); }
+  // The current row (call after step() answered true).
+  pub fn row(self) -> Row { return read_row(self.h); }
+  // Back to the start, keeping the bindings.
+  pub fn reset(self) { sql::reset(self.h); }
+  // Releases the statement; also done by Db.close() and by Db's query helpers.
+  pub fn close(self) { sql::finalize(self.h); }
+}
+
+impl Row {
+  pub fn len(&self) -> uint64 { return self.vals.len(); }
+  // The value in column i (0-based).
+  pub fn at(&self, i: int64) -> Value { return core::clone(&self.vals[i as uint64]); }
+  // The value in the named column, or none when there is no such column.
+  pub fn get(&self, name: string) -> ?Value {
+    var i: uint64 = 0;
+    while i < self.names.len() {
+      if self.names[i] == name { return core::clone(&self.vals[i]); }
+      i = i + 1;
+    }
+    return none;
+  }
+  pub fn is_null(&self, name: string) -> bool {
+    match self.get(name) {
+      some(v) => { match v { Value::Null => true, _ => false } }
+      none => false,
+    }
+  }
+  // The named column as int64 (0 when missing or not an integer).
+  pub fn int(&self, name: string) -> int64 {
+    match self.get(name) {
+      some(v) => { match v { Value::Int(n) => n, _ => 0 } }
+      none => 0,
+    }
+  }
+  // The named column as float64 (0.0 when missing or not a float).
+  pub fn float(&self, name: string) -> float64 {
+    match self.get(name) {
+      some(v) => { match v { Value::Float(f) => f, _ => 0.0 } }
+      none => 0.0,
+    }
+  }
+  // The named column as string ("" when missing or not text).
+  pub fn text(&self, name: string) -> string {
+    match self.get(name) {
+      some(v) => { match v { Value::Text(s) => s, _ => "" } }
+      none => "",
+    }
+  }
+  // The named column as bytes (empty when missing or not a blob).
+  pub fn bytes(&self, name: string) -> bytes {
+    match self.get(name) {
+      some(v) => { match v { Value::Blob(b) => b, _ => binary::zero(0) } }
+      none => binary::zero(0),
+    }
+  }
+  // The row as a string map (show() per value).
+  pub fn to_smap(&self) -> StrMap {
+    var m = collections::smap_new();
+    var i: uint64 = 0;
+    while i < self.names.len() {
+      m = collections::smap_set(m, self.names[i], show(self.vals[i]));
+      i = i + 1;
+    }
+    return m;
+  }
+}

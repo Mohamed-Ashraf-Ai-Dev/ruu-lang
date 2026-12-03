@@ -1,0 +1,496 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// scene: a 2D scene graph in plain Ruu. Nodes live in one arena (a Vec) and are named by int64 ids;
+// there are no references, closures or function values, so the same code runs on the interpreter,
+// js, llvm and wasm and gives the same answers.
+//
+//   import scene;
+//   var s = scene::new();
+//   let ship = scene::add(&mut s, scene::ROOT, 100.0, 50.0);
+//   let gun = scene::add(&mut s, ship, 10.0, 0.0);
+//   scene::set_rotation(&mut s, ship, 1.5707963267948966);
+//   let p = scene::local_to_world(&mut s, gun, 0.0, 0.0);      // gun's origin in world space
+//   let order = scene::draw_order(&mut s);                      // pre-order, hidden subtrees skipped
+//
+// Rules, all checked by the tests:
+//  - Id 0 is the root (`ROOT`): always alive, identity transform, never removable, never hit.
+//  - An invalid or dead id is not a trap. Functions that make or find something return -1, functions
+//    that change something return false, getters return a stated default. Nothing panics.
+//  - Ids are never reused, so a stale id is dead for good. The arena only grows, even when you add
+//    and remove many nodes (`arena_size` is its length, `count` the live nodes): a long-running
+//    game that spawns and frees nodes constantly should keep its own pool of nodes and reuse them
+//    with `reparent`, `set_visible` and `set_position` instead.
+//  - A node's local transform is scale, then rotation (radians, counter-clockwise on a y-up plane;
+//    on a y-down screen it turns clockwise), then translation. World = parent world * local.
+//  - Sibling order is draw order: later siblings draw on top. `bring_to_front` and `send_to_back` move one.
+//  - World matrices are cached. Every function that reads one takes `&mut Scene` and refreshes the
+//    cache first when something changed, so a read is never stale. `update` is O(nodes).
+//  - sin and cos come from glmath (a Ruu series, error below 1e-11). A rotation of exactly 0.0 is
+//    an exact identity; other angles, even multiples of a quarter turn, carry that small error.
+//  - Numbers must be finite. `add` returns -1 and every setter returns false, changing nothing, for
+//    a NaN or infinite value; `set_rotation` also refuses |angle| > 1e9 radians (the language has
+//    no exact float remainder, and past that the angle has under 1e-7 of precision anyway).
+//    So no stored number can make a later read trap. Huge but finite values may still overflow
+//    to infinity inside a world matrix; reads then give infinity or NaN, never a trap, and
+//    `world_to_local` and `hit_test` treat them as no result and `world_angle` gives 0.0.
+//  - Rotation read back from a world matrix is atan2(b, a). It is the real angle only when the
+//    chain has no non-uniform scale under a rotation (that makes shear).
+import glmath;
+
+pub const ROOT: int64 = 0;
+
+// x' = a*x + c*y + tx, y' = b*x + d*y + ty
+pub struct Xform { pub a: float64, pub b: float64, pub c: float64, pub d: float64, pub tx: float64, pub ty: float64 }
+pub struct Point { pub x: float64, pub y: float64 }
+
+pub struct Node {
+  pub alive: bool,
+  pub parent: int64,
+  pub first: int64,
+  pub last: int64,
+  pub next: int64,
+  pub prev: int64,
+  pub x: float64,
+  pub y: float64,
+  pub rot: float64,
+  pub sx: float64,
+  pub sy: float64,
+  pub w: float64,
+  pub h: float64,
+  pub visible: bool,
+  pub tag: int64,
+  pub world: Xform
+}
+
+pub struct Scene { pub nodes: Vec<Node>, pub live: int64, pub clean: bool }
+
+pub fn identity() -> Xform { return Xform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: 0.0, ty: 0.0 }; }
+
+// parent * child: apply child first, then parent.
+pub fn compose(p: Xform, c: Xform) -> Xform {
+  return Xform {
+    a: p.a * c.a + p.c * c.b,
+    b: p.b * c.a + p.d * c.b,
+    c: p.a * c.c + p.c * c.d,
+    d: p.b * c.c + p.d * c.d,
+    tx: p.a * c.tx + p.c * c.ty + p.tx,
+    ty: p.b * c.tx + p.d * c.ty + p.ty
+  };
+}
+
+pub fn local_xform(x: float64, y: float64, rot: float64, sx: float64, sy: float64) -> Xform {
+  var cs = 1.0;
+  var sn = 0.0;
+  if rot != 0.0 {
+    cs = glmath::cos(rot);
+    sn = glmath::sin(rot);
+  }
+  return Xform { a: cs * sx, b: sn * sx, c: -sn * sy, d: cs * sy, tx: x, ty: y };
+}
+
+pub fn apply(m: Xform, x: float64, y: float64) -> Point {
+  return Point { x: m.a * x + m.c * y + m.tx, y: m.b * x + m.d * y + m.ty };
+}
+
+fn fin(x: float64) -> bool { return x - x == 0.0; }
+
+// The inverse transform of a point, or none when the matrix is singular: the determinant is zero
+// (a zero scale somewhere) or has underflowed to zero, or the result is not a finite number.
+// There is no absolute threshold, so a uniform scale of 1e-7 still inverts; a nearly singular
+// matrix gives a large, imprecise answer rather than none.
+pub fn unapply(m: Xform, x: float64, y: float64) -> ?Point {
+  if !fin(x) { return none; }
+  if !fin(y) { return none; }
+  let det = m.a * m.d - m.b * m.c;
+  if det == 0.0 { return none; }
+  if !fin(det) { return none; }
+  let dx = x - m.tx;
+  let dy = y - m.ty;
+  let px = (m.d * dx - m.c * dy) / det;
+  let py = (m.a * dy - m.b * dx) / det;
+  if !fin(px) { return none; }
+  if !fin(py) { return none; }
+  return Point { x: px, y: py };
+}
+
+fn blank(parent: int64, x: float64, y: float64) -> Node {
+  return Node {
+    alive: true, parent: parent, first: -1, last: -1, next: -1, prev: -1,
+    x: x, y: y, rot: 0.0, sx: 1.0, sy: 1.0, w: 0.0, h: 0.0, visible: true, tag: 0,
+    world: identity()
+  };
+}
+
+pub fn new() -> Scene {
+  var nodes: Vec<Node> = Vec::new();
+  var root = blank(-1, 0.0, 0.0);
+  root.visible = true;
+  nodes.push(root);
+  return Scene { nodes: nodes, live: 1, clean: false };
+}
+
+fn valid(s: &Scene, id: int64) -> bool {
+  if id < 0 { return false; }
+  if id >= s.nodes.len() as int64 { return false; }
+  return s.nodes[id as uint64].alive;
+}
+
+pub fn is_alive(s: &Scene, id: int64) -> bool { return valid(s, id); }
+
+// Live nodes, the root included.
+pub fn count(s: &Scene) -> int64 { return s.live; }
+
+// Slots ever used, dead ones included (the arena never shrinks).
+pub fn arena_size(s: &Scene) -> int64 { return s.nodes.len() as int64; }
+
+fn link_last(s: &mut Scene, id: int64, parent: int64) {
+  let pi = parent as uint64;
+  let ii = id as uint64;
+  let tail = s.nodes[pi].last;
+  s.nodes[ii].parent = parent;
+  s.nodes[ii].prev = tail;
+  s.nodes[ii].next = -1;
+  if tail >= 0 { s.nodes[tail as uint64].next = id; } else { s.nodes[pi].first = id; }
+  s.nodes[pi].last = id;
+}
+
+fn unlink(s: &mut Scene, id: int64) {
+  let ii = id as uint64;
+  let parent = s.nodes[ii].parent;
+  let prev = s.nodes[ii].prev;
+  let next = s.nodes[ii].next;
+  if prev >= 0 { s.nodes[prev as uint64].next = next; } else if parent >= 0 { s.nodes[parent as uint64].first = next; }
+  if next >= 0 { s.nodes[next as uint64].prev = prev; } else if parent >= 0 { s.nodes[parent as uint64].last = prev; }
+  s.nodes[ii].prev = -1;
+  s.nodes[ii].next = -1;
+}
+
+// Adds a child at the end of `parent`'s children (drawn on top). Returns its id, or -1 when
+// `parent` is not a live node.
+pub fn add(s: &mut Scene, parent: int64, x: float64, y: float64) -> int64 {
+  if !valid(s, parent) { return -1; }
+  if !fin(x) { return -1; }
+  if !fin(y) { return -1; }
+  let id = s.nodes.len() as int64;
+  s.nodes.push(blank(parent, x, y));
+  link_last(s, id, parent);
+  s.live += 1;
+  s.clean = false;
+  return id;
+}
+
+// Removes a node and everything under it. False for the root or a dead id.
+pub fn remove(s: &mut Scene, id: int64) -> bool {
+  if id == ROOT { return false; }
+  if !valid(s, id) { return false; }
+  unlink(s, id);
+  var stack: Vec<int64> = Vec::new();
+  stack.push(id);
+  while stack.len() > 0 {
+    let v = stack.pop() ?? -1;
+    if v < 0 { return true; }
+    var c = s.nodes[v as uint64].first;
+    while c >= 0 {
+      stack.push(c);
+      c = s.nodes[c as uint64].next;
+    }
+    s.nodes[v as uint64].alive = false;
+    s.nodes[v as uint64].next = -1;
+    s.nodes[v as uint64].prev = -1;
+    s.nodes[v as uint64].first = -1;
+    s.nodes[v as uint64].last = -1;
+    s.nodes[v as uint64].parent = -1;
+    s.live -= 1;
+  }
+  s.clean = false;
+  return true;
+}
+
+// Moves `id` to the end of `parent`'s children, keeping its LOCAL transform. False (and nothing
+// changes) when either is dead, `id` is the root, or `parent` is `id` or inside its subtree.
+pub fn reparent(s: &mut Scene, id: int64, parent: int64) -> bool {
+  if id == ROOT { return false; }
+  if !valid(s, id) { return false; }
+  if !valid(s, parent) { return false; }
+  var up = parent;
+  while up >= 0 {
+    if up == id { return false; }
+    up = s.nodes[up as uint64].parent;
+  }
+  unlink(s, id);
+  link_last(s, id, parent);
+  s.clean = false;
+  return true;
+}
+
+pub fn bring_to_front(s: &mut Scene, id: int64) -> bool {
+  if id == ROOT { return false; }
+  if !valid(s, id) { return false; }
+  let parent = s.nodes[id as uint64].parent;
+  unlink(s, id);
+  link_last(s, id, parent);
+  s.clean = false;
+  return true;
+}
+
+pub fn send_to_back(s: &mut Scene, id: int64) -> bool {
+  if id == ROOT { return false; }
+  if !valid(s, id) { return false; }
+  let parent = s.nodes[id as uint64].parent;
+  unlink(s, id);
+  let pi = parent as uint64;
+  let head = s.nodes[pi].first;
+  s.nodes[id as uint64].parent = parent;
+  s.nodes[id as uint64].prev = -1;
+  s.nodes[id as uint64].next = head;
+  if head >= 0 { s.nodes[head as uint64].prev = id; } else { s.nodes[pi].last = id; }
+  s.nodes[pi].first = id;
+  s.clean = false;
+  return true;
+}
+
+// ---- setters: false for a dead id (and for the root, whose transform is fixed) ----
+
+pub fn set_position(s: &mut Scene, id: int64, x: float64, y: float64) -> bool {
+  if id == ROOT { return false; }
+  if !valid(s, id) { return false; }
+  if !fin(x) { return false; }
+  if !fin(y) { return false; }
+  s.nodes[id as uint64].x = x;
+  s.nodes[id as uint64].y = y;
+  s.clean = false;
+  return true;
+}
+
+pub fn set_rotation(s: &mut Scene, id: int64, radians: float64) -> bool {
+  if id == ROOT { return false; }
+  if !valid(s, id) { return false; }
+  if !fin(radians) { return false; }
+  if radians > 1000000000.0 { return false; }
+  if radians < -1000000000.0 { return false; }
+  s.nodes[id as uint64].rot = radians;
+  s.clean = false;
+  return true;
+}
+
+pub fn set_scale(s: &mut Scene, id: int64, sx: float64, sy: float64) -> bool {
+  if id == ROOT { return false; }
+  if !valid(s, id) { return false; }
+  if !fin(sx) { return false; }
+  if !fin(sy) { return false; }
+  s.nodes[id as uint64].sx = sx;
+  s.nodes[id as uint64].sy = sy;
+  s.clean = false;
+  return true;
+}
+
+// The node's own hit rectangle in local space: (0, 0) to (w, h). 0 by 0 (the default) is not hittable.
+pub fn set_size(s: &mut Scene, id: int64, w: float64, h: float64) -> bool {
+  if id == ROOT { return false; }
+  if !valid(s, id) { return false; }
+  if !fin(w) { return false; }
+  if !fin(h) { return false; }
+  s.nodes[id as uint64].w = w;
+  s.nodes[id as uint64].h = h;
+  return true;
+}
+
+pub fn set_visible(s: &mut Scene, id: int64, visible: bool) -> bool {
+  if id == ROOT { return false; }
+  if !valid(s, id) { return false; }
+  s.nodes[id as uint64].visible = visible;
+  return true;
+}
+
+pub fn set_tag(s: &mut Scene, id: int64, tag: int64) -> bool {
+  if !valid(s, id) { return false; }
+  s.nodes[id as uint64].tag = tag;
+  return true;
+}
+
+// ---- plain getters: a dead id gives -1 / 0 / false ----
+
+pub fn parent(s: &Scene, id: int64) -> int64 {
+  if !valid(s, id) { return -1; }
+  return s.nodes[id as uint64].parent;
+}
+
+pub fn tag(s: &Scene, id: int64) -> int64 {
+  if !valid(s, id) { return 0; }
+  return s.nodes[id as uint64].tag;
+}
+
+pub fn is_visible(s: &Scene, id: int64) -> bool {
+  if !valid(s, id) { return false; }
+  return s.nodes[id as uint64].visible;
+}
+
+pub fn local_position(s: &Scene, id: int64) -> Point {
+  if !valid(s, id) { return Point { x: 0.0, y: 0.0 }; }
+  return Point { x: s.nodes[id as uint64].x, y: s.nodes[id as uint64].y };
+}
+
+// Children in draw order (first is drawn first, so lowest).
+pub fn children(s: &Scene, id: int64) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  if !valid(s, id) { return out; }
+  var c = s.nodes[id as uint64].first;
+  while c >= 0 {
+    out.push(c);
+    c = s.nodes[c as uint64].next;
+  }
+  return out;
+}
+
+// ---- world space ----
+
+// Recomputes every world matrix, parents before children. Called for you by the readers below.
+pub fn update(s: &mut Scene) {
+  var stack: Vec<int64> = Vec::new();
+  stack.push(ROOT);
+  s.nodes[0].world = identity();
+  while stack.len() > 0 {
+    let v = stack.pop() ?? -1;
+    if v < 0 { return; }
+    let vw = s.nodes[v as uint64].world;
+    var c = s.nodes[v as uint64].first;
+    while c >= 0 {
+      let ci = c as uint64;
+      let lx = local_xform(s.nodes[ci].x, s.nodes[ci].y, s.nodes[ci].rot, s.nodes[ci].sx, s.nodes[ci].sy);
+      s.nodes[ci].world = compose(vw, lx);
+      stack.push(c);
+      c = s.nodes[ci].next;
+    }
+  }
+  s.clean = true;
+}
+
+fn fresh(s: &mut Scene) {
+  if !s.clean { update(s); }
+}
+
+// The world matrix of a live node (the identity for a dead id).
+pub fn world_xform(s: &mut Scene, id: int64) -> Xform {
+  if !valid(s, id) { return identity(); }
+  fresh(s);
+  return s.nodes[id as uint64].world;
+}
+
+pub fn world_position(s: &mut Scene, id: int64) -> Point {
+  let m = world_xform(s, id);
+  return Point { x: m.tx, y: m.ty };
+}
+
+pub fn world_angle(s: &mut Scene, id: int64) -> float64 {
+  let m = world_xform(s, id);
+  if !fin(m.a) { return 0.0; }
+  if !fin(m.b) { return 0.0; }
+  return glmath::atan2(m.b, m.a);
+}
+
+// A point given in the node's local space, in world space.
+pub fn local_to_world(s: &mut Scene, id: int64, x: float64, y: float64) -> Point {
+  return apply(world_xform(s, id), x, y);
+}
+
+// A world point in the node's local space; none for a dead id or a singular chain.
+pub fn world_to_local(s: &mut Scene, id: int64, x: float64, y: float64) -> ?Point {
+  if !valid(s, id) { return none; }
+  return unapply(world_xform(s, id), x, y);
+}
+
+// Visible nodes in painting order: a parent, then its children, depth first, siblings in order.
+// A hidden node hides its whole subtree. The root is not listed.
+pub fn draw_order(s: &mut Scene) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  var stack: Vec<int64> = Vec::new();
+  var c = s.nodes[0].last;
+  while c >= 0 {
+    stack.push(c);
+    c = s.nodes[c as uint64].prev;
+  }
+  while stack.len() > 0 {
+    let v = stack.pop() ?? -1;
+    if v < 0 { return out; }
+    if s.nodes[v as uint64].visible {
+      out.push(v);
+      var k = s.nodes[v as uint64].last;
+      while k >= 0 {
+        stack.push(k);
+        k = s.nodes[k as uint64].prev;
+      }
+    }
+  }
+  return out;
+}
+
+// The topmost visible node whose rectangle (0,0)-(w,h), taken through its world matrix, contains
+// the world point; the last one in draw order wins. -1 when nothing is hit.
+pub fn hit_test(s: &mut Scene, x: float64, y: float64) -> int64 {
+  fresh(s);
+  let order = draw_order(s);
+  var i = order.len() as int64 - 1;
+  while i >= 0 {
+    let id = order[i as uint64];
+    let n = s.nodes[id as uint64];
+    if n.w > 0.0 && n.h > 0.0 {
+      let lp = unapply(n.world, x, y);
+      if lp != none {
+        let p = lp ?? Point { x: 0.0, y: 0.0 };
+        if p.x >= 0.0 && p.x < n.w && p.y >= 0.0 && p.y < n.h { return id; }
+      }
+    }
+    i -= 1;
+  }
+  return -1;
+}
+
+// True when the arena is consistent: parent and sibling links agree both ways, every live node
+// is reachable from the root exactly once, dead nodes are linked to nothing, and `count` matches.
+// For tests and for checking code that holds a scene across many edits.
+pub fn validate(s: &Scene) -> bool {
+  let n = s.nodes.len() as int64;
+  if n < 1 { return false; }
+  if !s.nodes[0].alive { return false; }
+  if s.nodes[0].parent != -1 { return false; }
+  var seen: Vec<bool> = Vec::new();
+  var i: int64 = 0;
+  while i < n { seen.push(false); i += 1; }
+  var live: int64 = 0;
+  var stack: Vec<int64> = Vec::new();
+  stack.push(ROOT);
+  while stack.len() > 0 {
+    let v = stack.pop() ?? -1;
+    if v < 0 { return false; }
+    if seen[v as uint64] { return false; }
+    seen[v as uint64] = true;
+    live += 1;
+    var prev: int64 = -1;
+    var c = s.nodes[v as uint64].first;
+    while c >= 0 {
+      if c >= n { return false; }
+      let cn = s.nodes[c as uint64];
+      if !cn.alive { return false; }
+      if cn.parent != v { return false; }
+      if cn.prev != prev { return false; }
+      stack.push(c);
+      prev = c;
+      c = cn.next;
+      if live > n { return false; }
+    }
+    if s.nodes[v as uint64].last != prev { return false; }
+  }
+  if live != s.live { return false; }
+  i = 0;
+  while i < n {
+    let nd = s.nodes[i as uint64];
+    if nd.alive != seen[i as uint64] { return false; }
+    if !nd.alive {
+      if nd.first >= 0 { return false; }
+      if nd.next >= 0 { return false; }
+      if nd.prev >= 0 { return false; }
+      if nd.last >= 0 { return false; }
+    }
+    i += 1;
+  }
+  return true;
+}

@@ -1,0 +1,245 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The todo list of todo_app.ruu as a live wasm app: the same logic on gfx_fb, with the items and
+// the entry kept in wasm arrays between events (text is stored as character codes).
+// Slots: 6 the row pressed (-1 none), 7 the press was on the x, 10 items array, 11 entry array.
+// Items array: [count, then per item 18 values: done, length, 16 codes]. Entry array: [length, codes].
+import gfx_fb;
+import kit;
+
+pub struct Item {
+  text: string,
+  done: bool,
+}
+
+pub struct Todo {
+  ui: gfx_fb::Ui,
+  items: Vec<Item>,
+  entry: string,
+  add_id: int32,    // the add button
+  pressed: int32,   // row under the pointer at press time, -1 none, -2 the x of a row is encoded below
+  press_x: bool,    // the press was on the delete x
+}
+
+fn row_y(i: int32) -> int32 { return 44 + i * 26; }
+fn max_rows() -> int32 { return 7; }
+fn max_chars() -> int32 { return 14; }
+
+pub fn new_todo() -> Todo {
+  var ui = gfx_fb::new_ui(gfx_fb::rgb(250, 248, 240));
+  gfx_fb::add_label(&mut ui, 10, 10, "todo", 3, gfx_fb::rgb(40, 40, 60));
+  let add_id = gfx_fb::add_button(&mut ui, 176, 254, 54, 34, "add", gfx_fb::rgb(40, 140, 90));
+  return Todo { ui: ui, items: Vec::new(), entry: "", add_id: add_id, pressed: -1, press_x: false };
+}
+
+pub fn left(t: &Todo) -> int32 {
+  var n: int32 = 0;
+  var i: uint64 = 0;
+  while i < t.items.len() {
+    if !t.items[i].done { n += 1; }
+    i += 1;
+  }
+  return n;
+}
+
+pub fn add_item(t: &mut Todo) {
+  if string::char_len(t.entry) == 0 { return; }
+  if (t.items.len() as int32) >= max_rows() { return; }
+  t.items.push(Item { text: t.entry, done: false });
+  t.entry = "";
+}
+
+pub fn key_down(t: &mut Todo, code: int32) {
+  if code == 13 { add_item(t); return; }
+  if code == 8 { t.entry = kit::drop_last(t.entry); return; }
+  put(t, kit::ch(kit::from_key(code)));
+}
+
+// Appends a typed character (as text) to the entry, up to the box width.
+fn put(t: &mut Todo, k: string) {
+  if string::char_len(k) > 0 && (string::char_len(t.entry) as int32) < max_chars() {
+    t.entry = t.entry + k;
+  }
+}
+
+// The row whose area is under the point, or -1.
+fn row_at(t: &Todo, x: int32, y: int32) -> int32 {
+  var i: int32 = 0;
+  while i < (t.items.len() as int32) {
+    let ry = row_y(i);
+    if y >= ry && y < ry + 24 && x >= 10 && x < 230 { return i; }
+    i += 1;
+  }
+  return -1;
+}
+
+pub fn pointer_down(t: &mut Todo, x: int32, y: int32) {
+  gfx_fb::pointer_down(&mut t.ui, x, y);
+  t.pressed = row_at(t, x, y);
+  t.press_x = x >= 204;
+}
+
+pub fn pointer_move(t: &mut Todo, x: int32, y: int32) {
+  gfx_fb::pointer_move(&mut t.ui, x, y);
+}
+
+pub fn pointer_up(t: &mut Todo, x: int32, y: int32) {
+  let id = gfx_fb::pointer_up(&mut t.ui, x, y);
+  if id == t.add_id { add_item(t); }
+  let row = row_at(t, x, y);
+  if row >= 0 && row == t.pressed {
+    if t.press_x && x >= 204 {
+      t.items.remove(row as uint64);
+    } else {
+      var it = t.items[row as uint64];
+      it.done = !it.done;
+      t.items[row as uint64] = it;
+    }
+  }
+  t.pressed = -1;
+}
+
+pub fn render(c: &mut gfx_fb::Canvas, t: &Todo) {
+  gfx_fb::draw_ui(c, &t.ui);
+  let n = left(t);
+  gfx_fb::draw_text(c, "{n} left", 150, 16, 2, gfx_fb::rgb(100, 100, 120));
+  var i: int32 = 0;
+  while i < (t.items.len() as int32) {
+    let it = &t.items[i as uint64];
+    let y = row_y(i);
+    gfx_fb::fill_round_rect(c, 10, y, 220, 24, 6, gfx_fb::rgb(255, 255, 255));
+    gfx_fb::stroke_round_rect(c, 10, y, 220, 24, 6, 1, gfx_fb::rgb(210, 208, 200));
+    gfx_fb::stroke_rect(c, 16, y + 5, 14, 14, 2, gfx_fb::rgb(60, 60, 80));
+    var tc = gfx_fb::rgb(30, 30, 50);
+    if it.done {
+      gfx_fb::fill_rect(c, 19, y + 8, 8, 8, gfx_fb::rgb(40, 140, 90));
+      tc = gfx_fb::rgb(150, 150, 160);
+    }
+    gfx_fb::draw_text(c, it.text, 38, y + 5, 2, tc);
+    if it.done {
+      gfx_fb::hline(c, 38, y + 12, gfx_fb::text_width(it.text, 2), gfx_fb::rgb(150, 150, 160));
+    }
+    gfx_fb::draw_text_centered(c, "x", 206, y, 24, 24, 2, gfx_fb::rgb(190, 60, 60));
+    i += 1;
+  }
+  gfx_fb::fill_round_rect(c, 10, 254, 160, 34, 6, gfx_fb::rgb(255, 255, 255));
+  gfx_fb::stroke_round_rect(c, 10, 254, 160, 34, 6, 2, gfx_fb::rgb(60, 60, 80));
+  if string::char_len(t.entry) == 0 {
+    gfx_fb::draw_text(c, "new task", 18, 264, 2, gfx_fb::rgb(180, 180, 190));
+  } else {
+    gfx_fb::draw_text(c, t.entry, 18, 264, 2, gfx_fb::rgb(30, 30, 50));
+    let cx = 18 + gfx_fb::text_width(t.entry, 2) + 2;
+    gfx_fb::vline(c, cx, 262, 18, gfx_fb::rgb(40, 110, 220));
+  }
+}
+
+
+// ---- the live layer ----
+
+fn item_base(i: int32) -> int32 { return 1 + i * 18; }
+
+fn text_of(h: int32, base: int32, n: int32) -> string {
+  var s = "";
+  var k: int32 = 0;
+  while k < n {
+    s = s + kit::ch(wasm::arr_get(h, base + k) as int32);
+    k += 1;
+  }
+  return s;
+}
+
+fn write_text(h: int32, base: int32, s: string) {
+  let cs = string::chars(s);
+  var k: uint64 = 0;
+  while k < cs.len() {
+    wasm::arr_set(h, base + (k as int32), kit::code_of(cs[k]) as int64);
+    k += 1;
+  }
+}
+
+fn load() -> Todo {
+  var t = new_todo();
+  let hi = wasm::state_i(10) as int32;
+  let n = wasm::arr_get(hi, 0) as int32;
+  var i: int32 = 0;
+  while i < n {
+    let b = item_base(i);
+    let len = wasm::arr_get(hi, b + 1) as int32;
+    t.items.push(Item { text: text_of(hi, b + 2, len), done: wasm::arr_get(hi, b) != 0 });
+    i += 1;
+  }
+  let he = wasm::state_i(11) as int32;
+  t.entry = text_of(he, 1, wasm::arr_get(he, 0) as int32);
+  return t;
+}
+
+fn store(t: &Todo) {
+  let hi = wasm::state_i(10) as int32;
+  wasm::arr_set(hi, 0, t.items.len() as int64);
+  var i: int32 = 0;
+  while i < (t.items.len() as int32) {
+    let b = item_base(i);
+    let it = &t.items[i as uint64];
+    wasm::arr_set(hi, b, if it.done { 1 } else { 0 });
+    wasm::arr_set(hi, b + 1, string::char_len(it.text) as int64);
+    write_text(hi, b + 2, it.text);
+    i += 1;
+  }
+  let he = wasm::state_i(11) as int32;
+  wasm::arr_set(he, 0, string::char_len(t.entry) as int64);
+  write_text(he, 1, t.entry);
+}
+
+fn draw(t: &Todo) {
+  var c = gfx_fb::new_canvas(240, 320);
+  render(&mut c, t);
+}
+
+pub fn init() {
+  wasm::state_set_i(6, -1);
+  wasm::state_set_i(10, wasm::arr_new(1 + 7 * 18) as int64);
+  wasm::state_set_i(11, wasm::arr_new(15) as int64);
+  let t = load();
+  draw(&t);
+}
+
+// Slots 6..9 hold the press between events: row, on the x, add button id, pointer is down.
+fn restore_press(t: &mut Todo) {
+  t.pressed = wasm::state_i(6) as int32;
+  t.press_x = wasm::state_i(7) != 0;
+  t.ui.pressed = wasm::state_i(8) as int32;
+}
+
+pub fn on_pointer_down(x: int32, y: int32) {
+  var t = load();
+  pointer_down(&mut t, x, y);
+  wasm::state_set_i(6, t.pressed as int64);
+  wasm::state_set_i(7, if t.press_x { 1 } else { 0 });
+  wasm::state_set_i(8, t.ui.pressed as int64);
+  wasm::state_set_i(9, 1);
+  draw(&t);
+}
+
+pub fn on_pointer_move(x: int32, y: int32) {
+  if wasm::state_i(9) == 0 { return; }
+  var t = load();
+  restore_press(&mut t);
+  pointer_move(&mut t, x, y);
+  draw(&t);
+}
+
+pub fn on_pointer_up(x: int32, y: int32) {
+  if wasm::state_i(9) == 0 { return; }
+  var t = load();
+  restore_press(&mut t);
+  wasm::state_set_i(9, 0);
+  pointer_up(&mut t, x, y);
+  store(&t);
+  draw(&t);
+}
+
+pub fn on_key_down(code: int32) {
+  var t = load();
+  key_down(&mut t, code);
+  store(&t);
+  draw(&t);
+}

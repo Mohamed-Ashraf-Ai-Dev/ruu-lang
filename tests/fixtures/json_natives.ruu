@@ -1,0 +1,70 @@
+fn shows(r: Result<string>) -> string {
+  match r {
+    Result::Ok(v) => { return v; }
+    Result::Err(e) => { return e.code + ": " + e.message; }
+  }
+}
+fn showj(r: Result<JsonValue>) -> string {
+  match r {
+    Result::Ok(v) => { return to_string(json::stringify(v)); }
+    Result::Err(e) => { return e.code + ": " + e.message; }
+  }
+}
+fn showi(r: Result<int64>) -> string {
+  match r {
+    Result::Ok(v) => { return to_string(v); }
+    Result::Err(e) => { return e.code; }
+  }
+}
+fn showf(r: Result<float64>) -> string {
+  match r {
+    Result::Ok(v) => { return to_string(v); }
+    Result::Err(e) => { return e.code; }
+  }
+}
+fn showb(r: Result<bool>) -> string {
+  match r {
+    Result::Ok(v) => { return to_string(v); }
+    Result::Err(e) => { return e.code; }
+  }
+}
+fn arr_of3() -> JsonValue {
+  var items: Vec<JsonValue> = Vec::new();
+  items.push(json::int(1));
+  items.push(json::str("two"));
+  items.push(json::bool(true));
+  return json::arr(items);
+}
+fn doc() -> JsonValue {
+  var keys: Vec<string> = Vec::new();
+  keys.push("a");
+  keys.push("b");
+  var vals: Vec<JsonValue> = Vec::new();
+  vals.push(json::null());
+  vals.push(arr_of3());
+  return json::obj(keys, vals);
+}
+fn main() {
+  print(to_string(json::kind(json::null())) + " " + to_string(json::kind(json::int(1))) + " " + to_string(json::kind(json::float(1.5))) + " " + to_string(json::kind(json::str("s"))) + " " + to_string(json::kind(json::bool(false))));
+  print(to_string(json::is_null(json::null())) + " " + to_string(json::is_null(json::int(0))));
+  print(to_string(json::stringify(doc())));
+  print(to_string(json::stringify_pretty(doc(), 2 as uint32)));
+  print(to_string(json::object_len(doc())) + " " + to_string(json::array_len(json::get(doc(), "b") ?? json::null())));
+  print(to_string(json::object_keys(doc())));
+  print(showj(json::parse("\{\"x\": [1, 2.5, \"s\", null, true] }")));
+  print(showi(json::as_int(json::int(7))) + " " + showf(json::as_float(json::int(7))) + " " + shows(json::as_string(json::str("t"))) + " " + showb(json::as_bool(json::bool(true))));
+  print(showi(json::as_int(json::str("no"))));
+  print(showj(json::parse("\{bad")) + " " + showj(json::parse("[1,]")) + " " + showj(json::parse("\{\"a\":1,\"a\":2}")) + " " + showj(json::parse("1 2")));
+  print(showj(json::parse("123456789012345678901234567890")));
+  print(showj(json::parse("1.5e3")) + " " + showj(json::parse("\"a\\u0041\\n\"")));
+  match json::parse("[10, 20]") {
+    Result::Ok(v) => { print(to_string(json::at(v, 1 as uint64) ?? json::null()) + " " + to_string(json::at(v, 5 as uint64) ?? json::null())); }
+    Result::Err(e) => { print(e.code); }
+  }
+  print(to_string(json::stringify(json::float(1.0))) + " " + to_string(json::stringify(json::float(1.5))) + " " + to_string(json::stringify(json::float(1e21))) + " " + to_string(json::stringify(json::str("a\"b\\c\nd"))));
+  print(showj(json::parse("[]")) + " " + showj(json::parse("{{}}")));
+  match json::parse("[1]") {
+    Result::Ok(v) => { print(to_string(json::kind(v))); }
+    Result::Err(e) => { print(e.code); }
+  }
+}

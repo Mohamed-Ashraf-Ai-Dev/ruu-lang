@@ -1,0 +1,682 @@
+#!/usr/bin/env node
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Command line entry point. Every command listed in usage() really works; anything
+// else exits non-zero instead of pretending.
+
+import { readFileSync, writeSync, writeFileSync, mkdirSync, chmodSync, existsSync, statSync } from 'node:fs';
+import { join, dirname, resolve, basename, relative } from 'node:path';
+import { runTestsFile, loadFile, Trap, CheckFailed, MissingMain, setFsRoot, setNetAllow, setCaps, setProgramArgs, ProgramExit } from '../compiler/interpreter/interpreter.js';
+import { runIrFile, compileFileToIr } from '../compiler/ir/run.js';
+import { printIr } from '../compiler/ir/print.js';
+import { LexError } from '../compiler/lexer/lexer.js';
+import { ParseError } from '../compiler/parser/parser.js';
+import { describeInternalError } from '../compiler/tools/internal-error.js';
+import { getBackend, listBackends, BackendError } from '../compiler/backend/index.js';
+import { PackageError, renderPackageError } from '../compiler/package/errors.js';
+import { addDependency, findProjectRoot, importChecker, prepareEntry, removeDependency, relock, verifyProject, renderTree } from '../compiler/package/project.js';
+import { cacheList, cacheVerify, cacheClean } from '../compiler/package/cache.js';
+import { renderDiagnostic } from '../compiler/semantic/snippet.js';
+
+// Downstream readers may deliberately stop early (head, tail -0).
+process.stdout._handle?.setBlocking?.(true);process.stderr._handle?.setBlocking?.(true);
+const pipeError = error => { if(error?.code === 'EPIPE')process.exit(0);throw error; };
+process.stdout.on('error',pipeError);process.stderr.on('error',pipeError);
+function forward(fd,data){try{writeSync(fd,data);}catch(error){pipeError(error);}}
+
+// Run user code on a measured 64 MiB worker stack, not Node's small default stack.
+const { isMainThread, Worker } = await import('node:worker_threads');
+if (isMainThread && process.argv[2] === 'lsp') {
+  // The language server talks over this process's own stdin and stdout, so it does not get a worker.
+  const { runServer } = await import('../compiler/lsp/server.js');
+  runServer();
+  await new Promise(() => {});
+}
+if (isMainThread) {
+  // Node's default old-space cap (about 1 GiB) is far below what a legal program needs: the
+  // interpreter keeps every live local of every call in memory, and the language allows 10000
+  // nested calls. Allow 80% of physical memory (at least the default, at most 16 GiB);
+  // RUU_HEAP_MB overrides it.
+  const osMb = Math.floor((await import('node:os')).totalmem() / 1048576);
+  const envMb = Number(process.env.RUU_HEAP_MB);
+  const heapMb = envMb > 0 ? Math.floor(envMb) : Math.min(16384, Math.max(2048, Math.floor(osMb * 0.8)));
+  const worker = new Worker(new URL(import.meta.url), { argv: process.argv.slice(2), resourceLimits: { stackSizeMb: 64, maxOldGenerationSizeMb: heapMb }, stdout: true, stderr: true });
+  worker.stdout.on('data', data => forward(1, data));
+  worker.stderr.on('data', data => forward(2, data));
+  worker.on('error', error => {
+    if (error && error.code === 'ERR_WORKER_OUT_OF_MEMORY') {
+      console.error(`ruu: the program ran out of memory (limit ${heapMb} MB). Set RUU_HEAP_MB to raise it.`);
+    } else console.error(describeInternalError(error));
+    process.exitCode = 1;
+  });
+  const code = await new Promise(resolve => worker.on('exit', resolve));
+  process.exit(code);
+}
+
+const argv = process.argv.slice(2);
+
+// Everything after a bare `--` belongs to the program being run: os::args() returns it, and
+// none of it is read as a flag or a file name here.
+const dashdash = argv.indexOf('--');
+const programArgs = dashdash >= 0 ? argv.splice(dashdash).slice(1) : [];
+
+// `-o <dir>` and `-o=<dir>` are the spelling a C compiler taught everyone; they are the same
+// thing as `--out=<dir>`. Normalize them before the flags are split off, because a single-dash
+// token used to fall into `rest`, where it was neither the command nor the file and so was
+// dropped without a word: `ruu build p.ruu -o out` wrote to build/ and looked like it worked.
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  if (a !== '-o' && !a.startsWith('-o=')) continue;
+  const value = a === '-o' ? argv[i + 1] : a.slice(3);
+  if (!value || value.startsWith('-')) {
+    console.error('ruu: -o needs the directory to write to, as -o <dir> or -o=<dir>');
+    process.exit(2);
+  }
+  argv.splice(i, a === '-o' ? 2 : 1, `--out=${value}`);
+}
+
+const flags = new Set(argv.filter((a) => a.startsWith('--') || a === '-v' || a === '-h'));
+const rest = argv.filter((a) => !a.startsWith('--') && a !== '-v' && a !== '-h');
+const [cmd, file] = rest;
+
+// Anything still starting with a dash is an option this CLI does not have. Saying so is the
+// difference between a typo and a silent wrong answer.
+const stray = rest.find((a) => a.startsWith('-'));
+if (stray) {
+  console.error(`ruu: unknown option ${stray}`);
+  console.error('       flags are written --name=<value>; see `ruu` for the list');
+  process.exit(2);
+}
+
+// A misspelled flag is just as silent: `--alllow=fs.read` grants nothing and tells no one.
+// Every flag must be one of these names (with `=<value>` where the usage line shows one).
+const KNOWN_FLAGS = new Set(['-v', '-h', '--help', '--wasm',
+  '--version', '--emit-ir', '--emit-ir=raw',
+  '--backend', '--out', '--mode', '--lto', '--target', '--jni-class', '--android-gfx', '--link',
+  '--check', '--quiet', '--deps-only', '--advisories',
+  '--allow', '--fs-root', '--fs-open', '--cap', '--net-allow',
+  '--registry', '--rev', '--name', '--port',
+  '--package', '--icon', '--permission', '--type', '--keystore', '--key-alias', '--keystore-pass-file', '--version-code', '--version-name', '--cn', '--alias',
+  '--include-dependencies', '--test-steps', '--test-timeout-ms',
+]);
+const NO_VALUE_FLAGS = new Set(['-v', '-h', '--help', '--wasm', '--version', '--lto', '--check', '--quiet', '--deps-only', '--fs-open', '--include-dependencies', '--android-gfx', '--no-fullscreen']);
+for (const f of flags) {
+  const name = f.includes('=') ? f.slice(0, f.indexOf('=')) : f;
+  if (!KNOWN_FLAGS.has(name) && !KNOWN_FLAGS.has(f)) {
+    console.error(`ruu: unknown option ${name}`);
+    console.error('       flags are written --name=<value>; see `ruu` for the list');
+    process.exit(2);
+  }
+  if (f.endsWith('=') && ['--out', '--backend', '--target', '--mode', '--registry', '--rev', '--name', '--fs-root', '--link', '--jni-class', '--port', '--test-steps', '--test-timeout-ms'].includes(name)) {
+    console.error(`ruu: ${name} needs a value, as ${name}=<value>`);
+    process.exit(2);
+  }
+  if (f.includes('=') && NO_VALUE_FLAGS.has(name)) {
+    console.error(`ruu: ${name} takes no value`);
+    process.exit(2);
+  }
+  if (!f.includes('=') && !NO_VALUE_FLAGS.has(name) && !KNOWN_FLAGS.has(f)) {
+    console.error(`ruu: ${name} needs a value, as ${name}=<value>`);
+    process.exit(2);
+  }
+}
+
+// The version and the build id are read from the package.json that sits next to this file, so the tarball and
+// the CLI cannot drift apart. It resolves through import.meta.url, which survives `npm i -g`
+// and a symlink in the prefix's bin/; a cwd-relative read would not.
+const PKG = (() => {
+  try {
+    return JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  } catch {
+    return {};
+  }
+})();
+const VERSION = PKG.buildId || 'unknown';
+const RELEASE = PKG.version || 'unknown';
+
+// `--name=value` flags. Everything else is a bare switch.
+function flagValue(name) {
+  const hit = argv.find((a) => a.startsWith(`${name}=`));
+  return hit ? hit.slice(name.length + 1) : null;
+}
+
+// --net-allow=host[,host]: the only hosts net:: may reach. Only flags before a bare `--` count, so
+// the program's own arguments can never grant network access.
+function netAllowList() {
+  const end = argv.indexOf('--');
+  const own = end < 0 ? argv : argv.slice(0, end);
+  const out = [];
+  for (const a of own) if (a.startsWith('--net-allow=')) for (const h of a.slice(12).split(',')) if (h.trim()) out.push(h.trim().toLowerCase());
+  return out;
+}
+
+// --cap=env[,args,spawn]: what os:: may read, and whether process:: may start a child. Default is
+// none: os::env, os::args and process::run/process::spawn trap with os::denied / process::denied.
+// Like --net-allow, only flags before a bare `--` count, so a program argument never grants one.
+const CAPS = ['env', 'args', 'spawn'];
+function capList() {
+  const end = argv.indexOf('--');
+  const own = end < 0 ? argv : argv.slice(0, end);
+  const out = [];
+  for (const a of own) {
+    if (!a.startsWith('--cap=')) continue;
+    for (const c of a.slice(6).split(',')) {
+      const n = c.trim();
+      if (!n) continue;
+      if (!CAPS.includes(n)) { console.error(`error: unknown capability '${n}' in --cap (known: ${CAPS.join(', ')})`); process.exit(2); }
+      if (!out.includes(n)) out.push(n);
+    }
+  }
+  return out;
+}
+
+function usage() {
+  console.error(`usage: ruu <check|run|test|build|add|remove|lock|verify|tree|cache|backends|fmt|audit|clean|lsp|site> <file.ruu> [flags]
+  check   type check and ownership check; prints diagnostics
+  run     check, lower to IR, optimize, then interpret
+  test    run every fn test_*() in the program
+  build   compile to a backend's artifact (default: js) and write it to --out=<dir>
+  add     add a dependency, vendor it into deps/, and write ruu.json and ruu.lock
+  remove  remove a direct dependency and re-resolve the graph
+  lock    re-resolve every dependency and rewrite ruu.lock, printing what changed
+  verify  check deps/ against ruu.json and ruu.lock (no network, no writes)
+  tree    print the locked dependency graph
+  cache   the package cache: ruu cache list | verify | clean
+  backends list the backends, what they produce and whether they can run here
+  lsp     language server on stdin/stdout (diagnostics, hover, go to definition)
+  fmt     rewrite the file (or --check to only report) in canonical style
+  audit   run the security and ownership checks and report findings
+  clean   remove build artifacts (build/)
+  site    build or serve a static site from a Ruu project (site build <dir>, site serve <dir>)
+
+flags: --emit-ir  print the optimized IR,  --emit-ir=raw  print it before optimization,
+       --backend=<id>  (build) which backend,  --out=<dir>  (build) where to write,  -o <dir> is the same,
+       --mode=<m>  (build, llvm) debug, release (default), audit or hardened (wasm: debug keeps the debug info and function names, any other mode strips them);  --lto  (build, llvm) link-time optimization,
+       --target=<t>  (build, llvm/wasm) host (default), aarch64-linux-android, x86_64-windows, aarch64-linux, armv7-linux, x86_64-linux;  --jni-class=<a.b.C>  (android) JNI class,
+       --check  (fmt) report instead of writing,  --quiet  (clean) print nothing
+       --deps-only  (audit) only the dependency audit,  --advisories=<file>  (audit) local advisory list (also ruu-advisories.json in the project)
+       --allow=<cap,cap>  (check, run, test, build) the only std capabilities any package may use; ruu.caps.json grants per package
+       --fs-root=<dir>  let fs:: reach this directory (default: the program's own directory for run and test, the working directory for a built artifact)
+       --fs-open  let fs:: reach the whole filesystem
+       --cap=<env[,args]>  let os::env / os::args work (default: none, they trap with os::denied)
+       --cap=spawn         let process::run / process::spawn start a child (default: none, process::denied)
+       --net-allow=<host[,host]>  let net:: reach these hosts, by exact name (default: none; http only)
+       -- <args>  (run, test) everything after a bare -- is the program's os::args()
+       --registry=<url>  (add) registry for <name>@<version> sources,
+       --rev=<rev>  (add) exact revision for a git source,
+       --name=<name>  (add) the dependency name, when the source does not carry one
+
+Tests: --include-dependencies includes dependency package tests (off by default).
+       --test-steps=<n> caps each test (default 1000000 steps).
+       --test-timeout-ms=<n> adds a per-test time cap (default 5000 ms).
+A program inside a package (a directory with a ruu.json) resolves imports through
+packages vendored into deps/. See docs/PACKAGES.md.
+
+Created by Mohamed Ashraf - https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang`);
+  process.exit(2);
+}
+
+// Diagnostics render with the source line and a caret; the head line keeps the
+// file:line:col: severity[code]: message shape it has always had.
+const srcCache = new Map();
+function srcOf(p) {
+  if (!srcCache.has(p)) { try { srcCache.set(p, readFileSync(p, 'utf8')); } catch { srcCache.set(p, null); } }
+  return srcCache.get(p);
+}
+function render(file, d) {
+  const f = d.file ?? file;
+  return renderDiagnostic(f, srcOf(f), d);
+}
+
+function fail(file, e) {
+  if(e?.code === 'EPIPE')process.exit(0);
+  if (e instanceof PackageError) {
+    console.error(renderPackageError(e));
+  } else if (e instanceof CheckFailed) {
+    for (const d of e.diagnostics) console.error(render(file, d));
+  } else if (e instanceof LexError || e instanceof ParseError) {
+    console.error(renderDiagnostic(file, srcOf(file), { line: e.line, col: e.col, code: e.code, severity: 'error', message: e.message }));
+  } else if (e instanceof Trap) {
+    console.error(`${e.file ? relative(dirname(resolve(file)), resolve(e.file)).replace(/\\/g, '/') : basename(file)}:${e.line}:${e.col}: runtime error ${e.message}`);
+  } else if (e instanceof MissingMain) {
+    // The program is fine as a library; it just has nothing to start at. Say so, with the
+    // file, instead of reporting a compiler bug.
+    console.error(`${file}: error[E-MAIN]: ${e.message}`);
+    console.error('  a program needs fn main() before it can be run or built');
+  } else if (e instanceof BackendError) {
+    const where = e.line ? `${e.line}:${e.col}: ` : '';
+    console.error(`${file}:${where}error[E-BACKEND]: ${e.message}`);
+  } else if (e && ['ENOENT', 'EISDIR', 'EACCES'].includes(e.code)) {
+    // The same branch catches a failed read and a failed write, so name the actual problem
+    // instead of calling every one of them a read.
+    const what = { ENOENT: 'cannot read file', EISDIR: 'is a directory', EACCES: 'permission denied' }[e.code];
+    console.error(`${file}: ${what}: ${e.message}`);
+  } else {
+    for (const l of describeInternalError(e, file, !!process.env.RUU_DEBUG)) console.error(l);
+  }
+  process.exit(1);
+}
+
+if (flags.has('--version') || flags.has('-v')) {
+  console.log(`ruu ${RELEASE} (build ${VERSION})`);
+  process.exit(0);
+}
+
+if (!cmd) usage();
+
+// Build-only flags are rejected everywhere else rather than ignored. `ruu run` interprets the
+// optimized IR and never touches a backend, so `run --backend=llvm` used to print the
+// interpreter's answer while looking like a backend test. That silent ignore produced a whole
+// day of false "verified on all four backends" claims; a flag that cannot take effect is an
+// error, not a no-op.
+if (cmd !== 'build' && cmd !== 'backends' && cmd !== 'site' && cmd !== 'keygen') {
+  for (const name of ['--backend', '--target', '--jni-class', '--out', '--link']) {
+    if (flagValue(name) !== null) {
+      console.error(name === '--out'
+        ? `ruu ${cmd}: --out (and -o) applies to build only. \`ruu ${cmd}\` writes no files; to get an artifact use \`ruu build <file.ruu> --out=<dir>\`.`
+        : `ruu ${cmd}: ${name} applies to build only. \`ruu run\` interprets the optimized IR; to exercise a backend use \`ruu build ${name}=<value>\` and execute the artifact it writes.`);
+      process.exit(2);
+    }
+  }
+}
+
+// fs:: is confined to the directory of the program being run unless told otherwise, so a
+// program you downloaded cannot read or write outside the place you ran it from.
+if (file && (cmd === 'run' || cmd === 'test')) {
+  setNetAllow(netAllowList());
+  setCaps(capList());
+  if (flags.has('--fs-open')) setFsRoot(null);
+  else setFsRoot(resolve(process.env.RUU_FS_ROOT || flagValue('--fs-root') || dirname(resolve(file))));
+}
+
+if (programArgs.length && !(file && (cmd === 'run' || cmd === 'test'))) {
+  console.error(`ruu: arguments after -- go to the program, so they only make sense with \`ruu run <file.ruu> -- ...\`${cmd === 'build' ? '; a built program takes its arguments when you run it' : ''}`);
+  process.exit(2);
+}
+if (file && (cmd === 'run' || cmd === 'test')) setProgramArgs(programArgs);
+
+// Imports resolve through deps/ when the entry file sits inside a package with a ruu.json.
+// Without one this returns nothing and the compiler behaves exactly as it did before.
+async function projectFor(file) {
+  const p = await prepareEntry(file);
+  if (!p) return {};
+  for (const note of p.notes) console.error(`ruu: ${note}`);
+  return { roots: p.roots, checkImport: importChecker(p.manifest, p.lock, join(p.projectDir, 'deps')) };
+}
+
+// Capability gate (docs/CAPABILITIES.md): a package that names a std native it was not granted is
+// an error before anything runs or builds. Opt-in: with no ruu.caps.json and no --allow, nobody
+// is restricted. Returns the error lines, or [].
+async function capabilityErrors(file, modules) {
+  if (flags.has('--allow')) { console.error('ruu: --allow needs a value, such as --allow=fs.read,io.stdout (--allow= grants nothing)'); process.exit(2); }
+  const cap = await import('../compiler/capabilities/policy.js');
+  const abs = resolve(file);
+  const root = findProjectRoot(dirname(abs)) ?? dirname(abs);
+  let policy;
+  try {
+    const raw = flagValue('--allow');
+    policy = cap.loadPolicy(root, { allow: raw === null ? null : cap.parseAllow(raw) });
+  } catch (e) {
+    if (e instanceof cap.PolicyError) { console.error(`ruu: ${e.message}`); process.exit(2); }
+    throw e;
+  }
+  return cap.checkCapabilities(modules, root, policy).map((v) =>
+    `${relative(process.cwd(), v.file) || v.file}:${v.line}:${v.col}: error[E-C001]: ${v.pkg} uses ${v.native} and needs the '${v.cap}' capability, which it was not granted${policy.path ? ` (${relative(process.cwd(), policy.path)})` : ' (--allow)'}`);
+}
+
+try {
+  if (cmd === 'add') {
+    if (!file) usage();
+    const root = findProjectRoot(process.cwd());
+    if (!root) {
+      console.error('ruu add: no ruu.json here or in a parent directory');
+      process.exit(1);
+    }
+    const added = await addDependency(root, file, {
+      registry: flagValue('--registry'),
+      rev: flagValue('--rev'),
+      name: flagValue('--name'),
+    });
+    console.log(`added ${added.name}@${added.version} -> ${join('deps', added.name)}`);
+    console.log(`wrote ruu.json and ruu.lock (${added.packages} package${added.packages === 1 ? '' : 's'} in the graph)`);
+    process.exit(0);
+  }
+
+  const needRoot = (what) => {
+    const root = findProjectRoot(process.cwd());
+    if (!root) { console.error(`ruu ${what}: no ruu.json here or in a parent directory`); process.exit(1); }
+    return root;
+  };
+
+  if (cmd === 'remove') {
+    if (!file) usage();
+    const r = await removeDependency(needRoot(cmd), file);
+    console.log(`removed ${r.name} (${r.packages} package${r.packages === 1 ? '' : 's'} in the graph)`);
+    process.exit(0);
+  }
+
+  if (cmd === 'lock') {
+    const r = await relock(needRoot(cmd));
+    for (const c of r.changes) console.log(c);
+    console.log(`wrote ruu.lock (${r.packages} package${r.packages === 1 ? '' : 's'}${r.changes.length ? `, ${r.changes.length} change${r.changes.length === 1 ? '' : 's'}` : ', no changes'})`);
+    process.exit(0);
+  }
+
+  if (cmd === 'verify') {
+    const r = verifyProject(needRoot(cmd));
+    for (const p of r.problems) console.error(p);
+    if (r.problems.length) { console.error(`ruu verify: ${r.problems.length} problem${r.problems.length === 1 ? '' : 's'}`); process.exit(1); }
+    console.log(`ok: deps/ matches ruu.json and ruu.lock (${r.packages} package${r.packages === 1 ? '' : 's'})`);
+    process.exit(0);
+  }
+
+  if (cmd === 'tree') {
+    console.log(renderTree(needRoot(cmd)));
+    process.exit(0);
+  }
+
+  if (cmd === 'cache') {
+    if (file === 'list') {
+      for (const e of cacheList()) console.log(`${e.key}  ${e.name ?? '?'}@${e.version ?? '?'}  ${e.bytes} bytes`);
+      process.exit(0);
+    }
+    if (file === 'verify') {
+      const r = cacheVerify();
+      console.log(`checked ${r.checked} cache entr${r.checked === 1 ? 'y' : 'ies'}${r.removed.length ? `, removed damaged: ${r.removed.join(', ')}` : ', all intact'}`);
+      process.exit(r.removed.length ? 1 : 0);
+    }
+    if (file === 'clean') {
+      const r = cacheClean();
+      console.log(`removed ${r.removed} cache entr${r.removed === 1 ? 'y' : 'ies'} (${r.bytes} bytes)`);
+      process.exit(0);
+    }
+    console.error('usage: ruu cache <list|verify|clean>');
+    process.exit(2);
+  }
+
+  if (cmd === 'check' || cmd === 'run' || cmd === 'test') {
+    if (!file) usage();
+    const ctx = await projectFor(file);
+    const r = loadFile(file, ctx);
+    const errors = r.diagnostics.filter((d) => d.severity === 'error');
+    const capErrors = await capabilityErrors(file, r.modules);
+    if (cmd === 'check') {
+      for (const d of r.diagnostics) console.error(render(file, d));
+      for (const l of capErrors) console.error(l);
+      process.exit(errors.length || capErrors.length ? 1 : 0);
+    }
+    if (capErrors.length) {
+      for (const l of capErrors) console.error(l);
+      process.exit(1);
+    }
+    if (errors.length) {
+      for (const d of r.diagnostics) if (d.severity === 'error') console.error(render(file, d));
+      process.exit(1);
+    }
+    if (cmd === 'test') {
+      const positive = (flag, fallback) => {
+        const raw = flagValue(flag);
+        const value = raw === null ? fallback : Number(raw);
+        if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`${flag} needs a positive integer`);
+        return value;
+      };
+      let testSteps, testTimeoutMs;
+      try {
+        testSteps = positive('--test-steps', 1000000);
+        testTimeoutMs = positive('--test-timeout-ms', 5000);
+      } catch (e) {
+        console.error(`ruu test: ${e.message}`);
+        process.exit(2);
+      }
+      const results = runTestsFile(file, {
+        out: s => writeSync(1, String(s) + '\n'), ...ctx,
+        includeDependencies: flags.has('--include-dependencies'),
+        testSteps,
+        testTimeoutMs,
+        onResult: t => writeSync(1, `${t.ok ? 'ok  ' : 'FAIL'} ${t.name}${t.ok ? '' : `  ${t.message}`}\n`),
+      });
+      const bad = results.filter((t) => !t.ok).length;
+      console.log(`${results.length - bad} passed, ${bad} failed`);
+      process.exit(bad ? 1 : 0);
+    }
+    if (flags.has('--emit-ir') || flags.has('--emit-ir=raw')) {
+      const { unit, optimized } = compileFileToIr(file, { raw: flags.has('--emit-ir=raw'), ...ctx });
+      console.log(printIr(flags.has('--emit-ir=raw') ? unit.program : optimized.program));
+      if (flags.has('--emit-ir=raw')) process.exit(0);
+    }
+    // The IR pipeline is what runs: lower, optimize, then interpret the result.
+    //
+    // Output goes out synchronously. `console.log` queues a write on a pipe and the
+    // `process.exit(0)` below would drop whatever had not flushed yet: a 5000-line program
+    // piped into anything lost most of its output and still exited 0. Writing to fd 1
+    // directly has no queue to lose, and the exit is then only about the exit code.
+    let main;
+    try {
+      main = await runIrFile(file, { out: (s) => writeSync(1, `${s}\n`), ...ctx }).value;
+    } catch (e) {
+      if (e instanceof ProgramExit) process.exit(e.code);
+      throw e;
+    }
+    // main may hand back an exit code (`-> int32`) or a Result (`-> Result<()>`), where an
+    // Err is reported as `error: code: message` and exits 1.
+    if (typeof main === 'bigint') process.exit(Number(main) & 255);
+    if (main && main.$e === 'Result' && main.tag === 'Err') {
+      const f = main.vals[0].f ?? main.vals[0];
+      console.error(`error: ${f.code}: ${f.message}`);
+      process.exit(1);
+    }
+    process.exit(0);
+  }
+
+  if (cmd === 'site') {
+    // `ruu site build <dir> [--out=<dir>]`: a Ruu project directory in, a static site out
+    // (compiler/site/build.js).
+    const [, sub, dirArg] = rest;
+    if ((sub !== 'build' && sub !== 'serve') || !dirArg) { console.error('usage: ruu site build <project-dir> [--out=<dir>]\n       ruu site serve <project-dir> [--port=N]'); process.exit(2); }
+    if (sub === 'serve') {
+      const { serveSite } = await import('../compiler/site/serve.js');
+      const entryGuess = join(dirArg, 'src', 'main.ruu');
+      const ctxFor = () => projectFor(existsSync(entryGuess) ? entryGuess : join(dirArg, 'main.ruu'));
+      await serveSite(dirArg, { port: Number(flagValue('--port') ?? 8080), projectCtx: ctxFor });
+      await new Promise(() => {}); // serve until killed
+    }
+    const { buildSite, SiteError } = await import('../compiler/site/build.js');
+    try {
+      const entryGuess = join(dirArg, 'src', 'main.ruu');
+      const r = await buildSite(dirArg, { out: flagValue('--out'), wasm: process.argv.includes('--wasm'), projectCtx: await projectFor(existsSync(entryGuess) ? entryGuess : join(dirArg, 'main.ruu')), log: (m) => console.log(m) });
+      for (const w of r.warnings) console.error(`warning: ${w}`);
+      console.log(`site built: ${r.routes.length} route(s) [${r.routes.map((x) => x.route).join(' ')}] + 404.html, ${r.assets} asset file(s) -> ${r.outDir}`);
+      process.exit(0);
+    } catch (e) {
+      if (e instanceof SiteError) { console.error(`ruu site: ${e.message}`); process.exit(1); }
+      throw e;
+    }
+  }
+
+  if (cmd === 'keygen') {
+    const { keygen, keystoreDefaultPath } = await import('../compiler/backend/apk/build_android.js');
+    const out = flagValue('--out') ?? keystoreDefaultPath();
+    const r = keygen({ out, alias: flagValue('--alias') ?? 'debug', cn: flagValue('--cn') ?? 'Ruu Debug', passFile: flagValue('--keystore-pass-file') });
+    console.log(`key written: ${r.out} (alias ${r.alias}, cert sha256 ${r.certSha256})`);
+    process.exit(0);
+  }
+
+  if (cmd === 'build' && file === 'android') {
+    const appFile = rest[2];
+    if (!appFile) { console.error('usage: ruu build android <app.ruu|project.zip> --package=<pkg> [--name=<label>] [--icon=<icon.png>] [--permission=<p> ...] [--type=debug-apk|release-apk|release-aab] [--keystore=<path>] [--key-alias=<a>] [--keystore-pass-file=<path>] [--no-fullscreen] [--version-code=N] [--version-name=S] [--net-allow=host,...] [--link=<lib>] [--out=<dir>]'); process.exit(2); }
+    if (appFile.endsWith('.zip')) {
+      const { buildProjectZip } = await import('../compiler/backend/apk/project.js');
+      try {
+        const r = await buildProjectZip({
+          zipPath: appFile, type: flagValue('--type'), outDir: flagValue('--out') ?? 'build',
+          keystorePath: flagValue('--keystore'), keyAlias: flagValue('--key-alias'), passFile: flagValue('--keystore-pass-file'),
+          compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), log: (m) => console.log(m),
+        });
+        console.log(`apk built: ${r.outPath}`);
+        console.log(`sha256 ${r.sha256}`);
+        process.exit(0);
+      } catch (e) { console.error(`ruu build android: ${e.message}`); process.exit(1); }
+    }
+    const { buildAndroid } = await import('../compiler/backend/apk/build_android.js');
+    const perms = argv.filter((a) => a.startsWith('--permission=')).map((a) => a.slice(13));
+    try {
+      const { androidBuildArgs } = await import('../compiler/backend/apk/build_android.js');
+      const r = await buildAndroid(androidBuildArgs({
+        appFile, pkg: flagValue('--package') ?? undefined,
+        label: flagValue('--name'), iconPath: flagValue('--icon'), permissions: perms,
+        versionCode: flagValue('--version-code') ? Number(flagValue('--version-code')) : undefined,
+        versionName: flagValue('--version-name') ?? undefined,
+        type: flagValue('--type') ?? undefined, fullscreen: !argv.includes('--no-fullscreen'), keystorePath: flagValue('--keystore'), keyAlias: flagValue('--key-alias'),
+        passFile: flagValue('--keystore-pass-file'), outDir: flagValue('--out') ?? undefined,
+        compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), log: (m) => console.log(m),
+      }));
+      console.log(`apk built: ${r.outPath}`);
+      console.log(`sha256 ${r.sha256}`);
+      process.exit(0);
+    } catch (e) { console.error(`ruu build android: ${e.message}`); process.exit(1); }
+  }
+
+  if (cmd === 'backends') {
+    for (const b of listBackends()) {
+      const a = b.available();
+      console.log(`${b.id.padEnd(12)} ${b.status.padEnd(18)} ${a.ok ? 'ready' : `unavailable: ${a.reason}`}`);
+      console.log(`${' '.repeat(12)} target: ${b.target}`);
+      console.log(`${' '.repeat(12)} ${b.summary}`);
+    }
+    process.exit(0);
+  }
+
+  if (cmd === 'build') {
+    if (!file) usage();
+    const id = flagValue('--backend') ?? 'js';
+    if (!listBackends().some((b) => b.id === id)) {
+      console.error(`ruu build: unknown backend '${id}' (known backends: ${listBackends().map((b) => b.id).join(', ')})`);
+      process.exit(2);
+    }
+    // --mode=debug|release|audit|hardened and --lto choose link and compile flags for the llvm
+    // backend (compiler/backend/modes.js). Other backends have no such flags: they say so
+    // instead of ignoring the request. audit mode is also a gate: it runs `ruu audit` first.
+    const mode = flagValue('--mode') ?? undefined;
+    const lto = flags.has('--lto');
+    const modes = await import('../compiler/backend/modes.js');
+    try { modes.checkMode(mode, lto); } catch (e) { console.error(`ruu build: ${e.message}`); process.exit(2); }
+    const backend = getBackend(id);
+    const avail = backend.available();
+    if (!avail.ok) {
+      console.error(`ruu build: backend '${id}' is not available here: ${avail.reason}`);
+      process.exit(1);
+    }
+    const buildCtx = await projectFor(file);
+    const buildCaps = await capabilityErrors(file, loadFile(file, buildCtx).modules);
+    if (buildCaps.length) { for (const l of buildCaps) console.error(l); process.exit(1); }
+    const { optimized } = compileFileToIr(file, buildCtx);
+    // A build produces something meant to run, so it needs an entry point. Without this the
+    // js backend emitted `R.runMain(undefined)` and the artifact died with a ReferenceError
+    // instead of saying what was missing.
+    if (!optimized.env.fns.has('main')) throw new MissingMain();
+    const target = flagValue('--target');
+    const jniClass = flagValue('--jni-class');
+    // Only an explicit root is baked in; otherwise the artifact confines fs:: to runtime cwd.
+    const fsOpen = flags.has('--fs-open');
+    const fsRoot = fsOpen || flagValue('--fs-root') === null ? undefined : resolve(flagValue('--fs-root'));
+    if (mode === 'audit') {
+      const { audit } = await import('../compiler/audit/audit.js');
+      const bad = audit(file).filter((f) => f.severity === 'error' || f.severity === 'warning');
+      if (bad.length) {
+        for (const f of bad) console.error(`${f.file ?? file}:${f.line}:${f.col}: ${f.severity}[${f.code}]: ${f.message}`);
+        console.error(`ruu build: --mode=audit refuses to build: ${bad.length} audit finding(s) at warning or error level`);
+        process.exit(1);
+      }
+    }
+    if ((mode || lto) && id !== 'llvm' && !(id === 'wasm' && !lto && (mode === 'debug' || mode === 'release'))) {
+      console.error(`ruu build: note: --mode and --lto only change the llvm backend's flags; backend '${id}' ignores them${mode === 'audit' ? ' (the audit gate did run)' : ''}`);
+    }
+    const link = argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7));
+    if (link.some((l) => !l)) { console.error('ruu build: --link needs a path, as --link=<library.a>'); process.exit(2); }
+    if (link.length && backend.id !== 'llvm') { console.error(`ruu build: --link applies to --backend=llvm only (the ${backend.id} backend cannot link C libraries)`); process.exit(2); }
+    const artifact = backend.emit(optimized, { link, target, jniClass, androidGfx: flags.has('--android-gfx'), fsRoot, fsOpen, netAllow: netAllowList(), caps: capList(), mode, lto, title: basename(file).replace(/\.ruu$/, '') });
+    const outDir = flagValue('--out') ?? 'build';
+    for (const f of artifact.files) {
+      const path = join(outDir, f.path);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, f.contents);
+      if (f.mode) chmodSync(path, f.mode); // a native binary needs its executable bit
+      console.log(`wrote ${path}`);
+    }
+    if (artifact.note) console.log(artifact.note);
+    if (artifact.entry && artifact.runHint !== false) console.log(`run it with: ${artifact.native ? '' : 'node '}${join(outDir, artifact.entry)}`);
+    process.exit(0);
+  }
+
+  if (cmd === 'fmt') {
+    if (!file) usage();
+    const { format } = await import('../compiler/format/formatter.js');
+    // Read and format every input before writing any, so a bad path or syntax error
+    // does not leave half a multi-file request rewritten.
+    const prepared = [];
+    for (const path of rest.slice(1)) {
+      try {
+        const src = readFileSync(path, 'utf8');
+        prepared.push({path, src, out:format(src)});
+      } catch (e) { fail(path, e); }
+    }
+    let dirty = false;
+    for (const {path, src, out} of prepared) {
+      if (out === src) continue;
+      if (flags.has('--check')) { console.error(`${path}: not formatted`); dirty = true; }
+      else writeFileSync(path, out);
+    }
+    process.exit(dirty ? 1 : 0);
+  }
+
+  if (cmd === 'audit') {
+    if (!file) usage();
+    const depsOnly = flags.has('--deps-only');
+    const findings = [];
+    // Inside a project (a ruu.json at or above the file) the dependencies are audited too.
+    // Read-only: unlike run and build, this never writes a lock or vendors anything.
+    const { auditDependencies, advisoryPaths, loadAdvisories } = await import('../compiler/audit/deps.js');
+    const { readLock } = await import('../compiler/package/lock.js');
+    const { readManifest } = await import('../compiler/package/manifest.js');
+    const startAbs = resolve(file);
+    const root = findProjectRoot(existsSync(startAbs) && statSync(startAbs).isDirectory() ? startAbs : dirname(startAbs));
+    if (!depsOnly) {
+      // Resolve imports through an existing lock and deps/ without creating either.
+      let ctx = {};
+      try {
+        const lock = root ? readLock(root) : null;
+        if (lock) ctx = {
+          roots: Object.keys(lock.packages).sort().map((n) => ({ dir: join(root, 'deps', n), prefix: n, entry: lock.packages[n].entry })),
+          checkImport: importChecker(readManifest(root), lock, join(root, 'deps')),
+        };
+      } catch { /* the dependency audit below reports an unreadable lock */ }
+      const { audit } = await import('../compiler/audit/audit.js');
+      findings.push(...audit(file, ctx));
+    }
+    let summary = null;
+    if (root) {
+      const adv = [];
+      const advFiles = advisoryPaths(root, (flagValue('--advisories') ?? '').split(',').filter(Boolean));
+      adv.push(...loadAdvisories(advFiles, findings));
+      const r = auditDependencies(startAbs, { advisories: adv });
+      findings.push(...r.findings);
+      summary = { ...r.summary, advisoryFiles: advFiles };
+    } else if (depsOnly) {
+      console.error(`${file}: error[E-D000]: --deps-only needs a project (no ruu.json at or above it)`);
+      process.exit(2);
+    }
+    for (const f of findings) console.error(`${f.file ?? file}:${f.line}:${f.col}: ${f.severity}[${f.code}]: ${f.message}`);
+    const bad = findings.filter((f) => f.severity === 'error').length;
+    console.log(`${findings.length} finding(s), ${bad} error(s)`);
+    if (summary?.checked) console.log(`dependencies: ${summary.packages} locked package(s) checked against ${summary.lock ? 'ruu.lock' : 'no lock'}; advisories: ${summary.advisoryFiles.length ? summary.advisoryFiles.join(', ') + ` (${summary.advisories ?? 0} entries, local file, no network)` : 'none supplied (no advisory data was consulted)'}`);
+    process.exit(bad ? 1 : 0);
+  }
+
+  if (cmd === 'clean') {
+    const { clean } = await import('../compiler/tools/clean.js');
+    const removed = clean(process.cwd());
+    if (!flags.has('--quiet')) console.log(removed.length ? `removed ${removed.join(', ')}` : 'nothing to clean');
+    process.exit(0);
+  }
+
+  usage();
+} catch (e) { fail(file, e); }

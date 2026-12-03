@@ -1,0 +1,407 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// bignum in pure Ruu: fixed vectors, checked on every backend. Every expected value below is
+// plain arithmetic (the same numbers a calculator gives), so this file is a readable spec as
+// well as a test; tests/bignum.test.js adds the randomized cross-check against JS BigInt.
+import bignum;
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+  let parse = |s: string| -> bignum::Big {
+    match bignum::from_decimal(s) {
+      Ok(v) => { return v; }
+      Err(e) => { print("FAIL parse " + s + ": " + core::error_code(&e)); failures = failures + 1; return bignum::zero(); }
+    }
+  };
+
+  // ---- from_i64 / to_i64, including both int64 edges ----
+  failures = failures + check(bignum::to_decimal(&bignum::from_i64(0)) == "0", "from_i64 0");
+  failures = failures + check(bignum::to_decimal(&bignum::from_i64(1)) == "1", "from_i64 1");
+  failures = failures + check(bignum::to_decimal(&bignum::from_i64(-1)) == "-1", "from_i64 -1");
+  failures = failures + check(bignum::to_decimal(&bignum::from_i64(7)) == "7", "from_i64 7");
+  failures = failures + check(bignum::to_decimal(&bignum::from_i64(-7)) == "-7", "from_i64 -7");
+  failures = failures + check(bignum::to_decimal(&bignum::from_i64(9223372036854775807)) == "9223372036854775807", "from_i64 9223372036854775807");
+  failures = failures + check(bignum::to_decimal(&bignum::from_i64((-9223372036854775807 - 1))) == "-9223372036854775808", "from_i64 -9223372036854775808");
+  failures = failures + check(bignum::to_decimal(&bignum::from_i64(2147483647)) == "2147483647", "from_i64 2147483647");
+  failures = failures + check(bignum::to_decimal(&bignum::from_i64(-2147483648)) == "-2147483648", "from_i64 -2147483648");
+  failures = failures + check(bignum::to_decimal(&bignum::from_i64(4611686018427387904)) == "4611686018427387904", "from_i64 4611686018427387904");
+  failures = failures + check(bignum::to_decimal(&bignum::from_i64(-4611686018427387904)) == "-4611686018427387904", "from_i64 -4611686018427387904");
+  failures = failures + check(bignum::to_decimal(&bignum::from_i64(1234567890123)) == "1234567890123", "from_i64 1234567890123");
+  failures = failures + check(bignum::to_decimal(&bignum::from_i64(-1234567890123)) == "-1234567890123", "from_i64 -1234567890123");
+  match bignum::to_i64(&bignum::from_i64(0)) {
+    Ok(v) => { failures = failures + check(v == 0, "to_i64 0"); }
+    Err(e) => { print("FAIL to_i64 0: " + core::error_code(&e)); failures = failures + 1; }
+  }
+  match bignum::to_i64(&bignum::from_i64(1)) {
+    Ok(v) => { failures = failures + check(v == 1, "to_i64 1"); }
+    Err(e) => { print("FAIL to_i64 1: " + core::error_code(&e)); failures = failures + 1; }
+  }
+  match bignum::to_i64(&bignum::from_i64(-1)) {
+    Ok(v) => { failures = failures + check(v == -1, "to_i64 -1"); }
+    Err(e) => { print("FAIL to_i64 -1: " + core::error_code(&e)); failures = failures + 1; }
+  }
+  match bignum::to_i64(&bignum::from_i64(9223372036854775807)) {
+    Ok(v) => { failures = failures + check(v == 9223372036854775807, "to_i64 9223372036854775807"); }
+    Err(e) => { print("FAIL to_i64 9223372036854775807: " + core::error_code(&e)); failures = failures + 1; }
+  }
+  match bignum::to_i64(&bignum::from_i64((-9223372036854775807 - 1))) {
+    Ok(v) => { failures = failures + check(v == (-9223372036854775807 - 1), "to_i64 -9223372036854775808"); }
+    Err(e) => { print("FAIL to_i64 -9223372036854775808: " + core::error_code(&e)); failures = failures + 1; }
+  }
+  match bignum::to_i64(&bignum::from_i64(1234567890123)) {
+    Ok(v) => { failures = failures + check(v == 1234567890123, "to_i64 1234567890123"); }
+    Err(e) => { print("FAIL to_i64 1234567890123: " + core::error_code(&e)); failures = failures + 1; }
+  }
+  match bignum::to_i64(&bignum::from_i64(-1234567890123)) {
+    Ok(v) => { failures = failures + check(v == -1234567890123, "to_i64 -1234567890123"); }
+    Err(e) => { print("FAIL to_i64 -1234567890123: " + core::error_code(&e)); failures = failures + 1; }
+  }
+  match bignum::to_i64(&parse("9223372036854775808")) {
+    Ok(v) => { print("FAIL to_i64 overflow 9223372036854775808"); failures = failures + 1; }
+    Err(e) => { failures = failures + check(core::error_code(&e) == "bignum::overflow", "to_i64 overflow 9223372036854775808"); }
+  }
+  match bignum::to_i64(&parse("-9223372036854775809")) {
+    Ok(v) => { print("FAIL to_i64 overflow -9223372036854775809"); failures = failures + 1; }
+    Err(e) => { failures = failures + check(core::error_code(&e) == "bignum::overflow", "to_i64 overflow -9223372036854775809"); }
+  }
+  match bignum::to_i64(&parse("18446744073709551616")) {
+    Ok(v) => { print("FAIL to_i64 overflow 18446744073709551616"); failures = failures + 1; }
+    Err(e) => { failures = failures + check(core::error_code(&e) == "bignum::overflow", "to_i64 overflow 18446744073709551616"); }
+  }
+
+  // ---- add, sub, mul, divmod, cmp over signed pairs ----
+  let a0 = parse("0");
+  let b0 = parse("0");
+  failures = failures + check(bignum::to_decimal(&bignum::add(&a0, &b0)) == "0", "add pair 0");
+  failures = failures + check(bignum::to_decimal(&bignum::sub(&a0, &b0)) == "0", "sub pair 0");
+  failures = failures + check(bignum::to_decimal(&bignum::mul(&a0, &b0)) == "0", "mul pair 0");
+  failures = failures + check(bignum::cmp(&a0, &b0) == 0, "cmp pair 0");
+  failures = failures + check(bignum::cmp(&b0, &a0) == 0, "cmp reversed pair 0");
+  let a1 = parse("1");
+  let b1 = parse("1");
+  failures = failures + check(bignum::to_decimal(&bignum::add(&a1, &b1)) == "2", "add pair 1");
+  failures = failures + check(bignum::to_decimal(&bignum::sub(&a1, &b1)) == "0", "sub pair 1");
+  failures = failures + check(bignum::to_decimal(&bignum::mul(&a1, &b1)) == "1", "mul pair 1");
+  match bignum::divmod(&a1, &b1) {
+    Ok(dm) => {
+      failures = failures + check(bignum::to_decimal(&dm.q) == "1", "divmod q pair 1");
+      failures = failures + check(bignum::to_decimal(&dm.r) == "0", "divmod r pair 1");
+      failures = failures + check(bignum::to_decimal(&bignum::mul(&dm.q, &b1)) == "1", "divmod q*b pair 1");
+    }
+    Err(e) => { print("FAIL divmod pair 1: " + core::error_code(&e)); failures = failures + 1; }
+  }
+  failures = failures + check(bignum::cmp(&a1, &b1) == 0, "cmp pair 1");
+  failures = failures + check(bignum::cmp(&b1, &a1) == 0, "cmp reversed pair 1");
+  let a2 = parse("-1");
+  let b2 = parse("1");
+  failures = failures + check(bignum::to_decimal(&bignum::add(&a2, &b2)) == "0", "add pair 2");
+  failures = failures + check(bignum::to_decimal(&bignum::sub(&a2, &b2)) == "-2", "sub pair 2");
+  failures = failures + check(bignum::to_decimal(&bignum::mul(&a2, &b2)) == "-1", "mul pair 2");
+  match bignum::divmod(&a2, &b2) {
+    Ok(dm) => {
+      failures = failures + check(bignum::to_decimal(&dm.q) == "-1", "divmod q pair 2");
+      failures = failures + check(bignum::to_decimal(&dm.r) == "0", "divmod r pair 2");
+      failures = failures + check(bignum::to_decimal(&bignum::mul(&dm.q, &b2)) == "-1", "divmod q*b pair 2");
+    }
+    Err(e) => { print("FAIL divmod pair 2: " + core::error_code(&e)); failures = failures + 1; }
+  }
+  failures = failures + check(bignum::cmp(&a2, &b2) == -1, "cmp pair 2");
+  failures = failures + check(bignum::cmp(&b2, &a2) == 1, "cmp reversed pair 2");
+  let a3 = parse("7");
+  let b3 = parse("-3");
+  failures = failures + check(bignum::to_decimal(&bignum::add(&a3, &b3)) == "4", "add pair 3");
+  failures = failures + check(bignum::to_decimal(&bignum::sub(&a3, &b3)) == "10", "sub pair 3");
+  failures = failures + check(bignum::to_decimal(&bignum::mul(&a3, &b3)) == "-21", "mul pair 3");
+  match bignum::divmod(&a3, &b3) {
+    Ok(dm) => {
+      failures = failures + check(bignum::to_decimal(&dm.q) == "-2", "divmod q pair 3");
+      failures = failures + check(bignum::to_decimal(&dm.r) == "1", "divmod r pair 3");
+      failures = failures + check(bignum::to_decimal(&bignum::mul(&dm.q, &b3)) == "6", "divmod q*b pair 3");
+    }
+    Err(e) => { print("FAIL divmod pair 3: " + core::error_code(&e)); failures = failures + 1; }
+  }
+  failures = failures + check(bignum::cmp(&a3, &b3) == 1, "cmp pair 3");
+  failures = failures + check(bignum::cmp(&b3, &a3) == -1, "cmp reversed pair 3");
+  let a4 = parse("9223372036854775807");
+  let b4 = parse("1");
+  failures = failures + check(bignum::to_decimal(&bignum::add(&a4, &b4)) == "9223372036854775808", "add pair 4");
+  failures = failures + check(bignum::to_decimal(&bignum::sub(&a4, &b4)) == "9223372036854775806", "sub pair 4");
+  failures = failures + check(bignum::to_decimal(&bignum::mul(&a4, &b4)) == "9223372036854775807", "mul pair 4");
+  match bignum::divmod(&a4, &b4) {
+    Ok(dm) => {
+      failures = failures + check(bignum::to_decimal(&dm.q) == "9223372036854775807", "divmod q pair 4");
+      failures = failures + check(bignum::to_decimal(&dm.r) == "0", "divmod r pair 4");
+      failures = failures + check(bignum::to_decimal(&bignum::mul(&dm.q, &b4)) == "9223372036854775807", "divmod q*b pair 4");
+    }
+    Err(e) => { print("FAIL divmod pair 4: " + core::error_code(&e)); failures = failures + 1; }
+  }
+  failures = failures + check(bignum::cmp(&a4, &b4) == 1, "cmp pair 4");
+  failures = failures + check(bignum::cmp(&b4, &a4) == -1, "cmp reversed pair 4");
+  let a5 = parse("-9223372036854775808");
+  let b5 = parse("-1");
+  failures = failures + check(bignum::to_decimal(&bignum::add(&a5, &b5)) == "-9223372036854775809", "add pair 5");
+  failures = failures + check(bignum::to_decimal(&bignum::sub(&a5, &b5)) == "-9223372036854775807", "sub pair 5");
+  failures = failures + check(bignum::to_decimal(&bignum::mul(&a5, &b5)) == "9223372036854775808", "mul pair 5");
+  match bignum::divmod(&a5, &b5) {
+    Ok(dm) => {
+      failures = failures + check(bignum::to_decimal(&dm.q) == "9223372036854775808", "divmod q pair 5");
+      failures = failures + check(bignum::to_decimal(&dm.r) == "0", "divmod r pair 5");
+      failures = failures + check(bignum::to_decimal(&bignum::mul(&dm.q, &b5)) == "-9223372036854775808", "divmod q*b pair 5");
+    }
+    Err(e) => { print("FAIL divmod pair 5: " + core::error_code(&e)); failures = failures + 1; }
+  }
+  failures = failures + check(bignum::cmp(&a5, &b5) == -1, "cmp pair 5");
+  failures = failures + check(bignum::cmp(&b5, &a5) == 1, "cmp reversed pair 5");
+  let a6 = parse("18446744073709551616");
+  let b6 = parse("4294967296");
+  failures = failures + check(bignum::to_decimal(&bignum::add(&a6, &b6)) == "18446744078004518912", "add pair 6");
+  failures = failures + check(bignum::to_decimal(&bignum::sub(&a6, &b6)) == "18446744069414584320", "sub pair 6");
+  failures = failures + check(bignum::to_decimal(&bignum::mul(&a6, &b6)) == "79228162514264337593543950336", "mul pair 6");
+  match bignum::divmod(&a6, &b6) {
+    Ok(dm) => {
+      failures = failures + check(bignum::to_decimal(&dm.q) == "4294967296", "divmod q pair 6");
+      failures = failures + check(bignum::to_decimal(&dm.r) == "0", "divmod r pair 6");
+      failures = failures + check(bignum::to_decimal(&bignum::mul(&dm.q, &b6)) == "18446744073709551616", "divmod q*b pair 6");
+    }
+    Err(e) => { print("FAIL divmod pair 6: " + core::error_code(&e)); failures = failures + 1; }
+  }
+  failures = failures + check(bignum::cmp(&a6, &b6) == 1, "cmp pair 6");
+  failures = failures + check(bignum::cmp(&b6, &a6) == -1, "cmp reversed pair 6");
+  let a7 = parse("340282366920938463463374607431768211456");
+  let b7 = parse("3");
+  failures = failures + check(bignum::to_decimal(&bignum::add(&a7, &b7)) == "340282366920938463463374607431768211459", "add pair 7");
+  failures = failures + check(bignum::to_decimal(&bignum::sub(&a7, &b7)) == "340282366920938463463374607431768211453", "sub pair 7");
+  failures = failures + check(bignum::to_decimal(&bignum::mul(&a7, &b7)) == "1020847100762815390390123822295304634368", "mul pair 7");
+  match bignum::divmod(&a7, &b7) {
+    Ok(dm) => {
+      failures = failures + check(bignum::to_decimal(&dm.q) == "113427455640312821154458202477256070485", "divmod q pair 7");
+      failures = failures + check(bignum::to_decimal(&dm.r) == "1", "divmod r pair 7");
+      failures = failures + check(bignum::to_decimal(&bignum::mul(&dm.q, &b7)) == "340282366920938463463374607431768211455", "divmod q*b pair 7");
+    }
+    Err(e) => { print("FAIL divmod pair 7: " + core::error_code(&e)); failures = failures + 1; }
+  }
+  failures = failures + check(bignum::cmp(&a7, &b7) == 1, "cmp pair 7");
+  failures = failures + check(bignum::cmp(&b7, &a7) == -1, "cmp reversed pair 7");
+  let a8 = parse("123456789012345678901234567890");
+  let b8 = parse("9876543210987654321");
+  failures = failures + check(bignum::to_decimal(&bignum::add(&a8, &b8)) == "123456789022222222112222222211", "add pair 8");
+  failures = failures + check(bignum::to_decimal(&bignum::sub(&a8, &b8)) == "123456789002469135690246913569", "sub pair 8");
+  failures = failures + check(bignum::to_decimal(&bignum::mul(&a8, &b8)) == "1219326311370217952249657064223746380111126352690", "mul pair 8");
+  match bignum::divmod(&a8, &b8) {
+    Ok(dm) => {
+      failures = failures + check(bignum::to_decimal(&dm.q) == "12499999886", "divmod q pair 8");
+      failures = failures + check(bignum::to_decimal(&dm.r) == "925925941327160484", "divmod r pair 8");
+      failures = failures + check(bignum::to_decimal(&bignum::mul(&dm.q, &b8)) == "123456789011419752959907407406", "divmod q*b pair 8");
+    }
+    Err(e) => { print("FAIL divmod pair 8: " + core::error_code(&e)); failures = failures + 1; }
+  }
+  failures = failures + check(bignum::cmp(&a8, &b8) == 1, "cmp pair 8");
+  failures = failures + check(bignum::cmp(&b8, &a8) == -1, "cmp reversed pair 8");
+  let a9 = parse("10000000000000000000000000000000000000000");
+  let b9 = parse("7");
+  failures = failures + check(bignum::to_decimal(&bignum::add(&a9, &b9)) == "10000000000000000000000000000000000000007", "add pair 9");
+  failures = failures + check(bignum::to_decimal(&bignum::sub(&a9, &b9)) == "9999999999999999999999999999999999999993", "sub pair 9");
+  failures = failures + check(bignum::to_decimal(&bignum::mul(&a9, &b9)) == "70000000000000000000000000000000000000000", "mul pair 9");
+  match bignum::divmod(&a9, &b9) {
+    Ok(dm) => {
+      failures = failures + check(bignum::to_decimal(&dm.q) == "1428571428571428571428571428571428571428", "divmod q pair 9");
+      failures = failures + check(bignum::to_decimal(&dm.r) == "4", "divmod r pair 9");
+      failures = failures + check(bignum::to_decimal(&bignum::mul(&dm.q, &b9)) == "9999999999999999999999999999999999999996", "divmod q*b pair 9");
+    }
+    Err(e) => { print("FAIL divmod pair 9: " + core::error_code(&e)); failures = failures + 1; }
+  }
+  failures = failures + check(bignum::cmp(&a9, &b9) == 1, "cmp pair 9");
+  failures = failures + check(bignum::cmp(&b9, &a9) == -1, "cmp reversed pair 9");
+  let a10 = parse("-10000000000000000000000000000000000000000");
+  let b10 = parse("7");
+  failures = failures + check(bignum::to_decimal(&bignum::add(&a10, &b10)) == "-9999999999999999999999999999999999999993", "add pair 10");
+  failures = failures + check(bignum::to_decimal(&bignum::sub(&a10, &b10)) == "-10000000000000000000000000000000000000007", "sub pair 10");
+  failures = failures + check(bignum::to_decimal(&bignum::mul(&a10, &b10)) == "-70000000000000000000000000000000000000000", "mul pair 10");
+  match bignum::divmod(&a10, &b10) {
+    Ok(dm) => {
+      failures = failures + check(bignum::to_decimal(&dm.q) == "-1428571428571428571428571428571428571428", "divmod q pair 10");
+      failures = failures + check(bignum::to_decimal(&dm.r) == "-4", "divmod r pair 10");
+      failures = failures + check(bignum::to_decimal(&bignum::mul(&dm.q, &b10)) == "-9999999999999999999999999999999999999996", "divmod q*b pair 10");
+    }
+    Err(e) => { print("FAIL divmod pair 10: " + core::error_code(&e)); failures = failures + 1; }
+  }
+  failures = failures + check(bignum::cmp(&a10, &b10) == -1, "cmp pair 10");
+  failures = failures + check(bignum::cmp(&b10, &a10) == 1, "cmp reversed pair 10");
+  let a11 = parse("10000000000000000000000000000000000000000");
+  let b11 = parse("-7");
+  failures = failures + check(bignum::to_decimal(&bignum::add(&a11, &b11)) == "9999999999999999999999999999999999999993", "add pair 11");
+  failures = failures + check(bignum::to_decimal(&bignum::sub(&a11, &b11)) == "10000000000000000000000000000000000000007", "sub pair 11");
+  failures = failures + check(bignum::to_decimal(&bignum::mul(&a11, &b11)) == "-70000000000000000000000000000000000000000", "mul pair 11");
+  match bignum::divmod(&a11, &b11) {
+    Ok(dm) => {
+      failures = failures + check(bignum::to_decimal(&dm.q) == "-1428571428571428571428571428571428571428", "divmod q pair 11");
+      failures = failures + check(bignum::to_decimal(&dm.r) == "4", "divmod r pair 11");
+      failures = failures + check(bignum::to_decimal(&bignum::mul(&dm.q, &b11)) == "9999999999999999999999999999999999999996", "divmod q*b pair 11");
+    }
+    Err(e) => { print("FAIL divmod pair 11: " + core::error_code(&e)); failures = failures + 1; }
+  }
+  failures = failures + check(bignum::cmp(&a11, &b11) == 1, "cmp pair 11");
+  failures = failures + check(bignum::cmp(&b11, &a11) == -1, "cmp reversed pair 11");
+  let a12 = parse("-7");
+  let b12 = parse("2");
+  failures = failures + check(bignum::to_decimal(&bignum::add(&a12, &b12)) == "-5", "add pair 12");
+  failures = failures + check(bignum::to_decimal(&bignum::sub(&a12, &b12)) == "-9", "sub pair 12");
+  failures = failures + check(bignum::to_decimal(&bignum::mul(&a12, &b12)) == "-14", "mul pair 12");
+  match bignum::divmod(&a12, &b12) {
+    Ok(dm) => {
+      failures = failures + check(bignum::to_decimal(&dm.q) == "-3", "divmod q pair 12");
+      failures = failures + check(bignum::to_decimal(&dm.r) == "-1", "divmod r pair 12");
+      failures = failures + check(bignum::to_decimal(&bignum::mul(&dm.q, &b12)) == "-6", "divmod q*b pair 12");
+    }
+    Err(e) => { print("FAIL divmod pair 12: " + core::error_code(&e)); failures = failures + 1; }
+  }
+  failures = failures + check(bignum::cmp(&a12, &b12) == -1, "cmp pair 12");
+  failures = failures + check(bignum::cmp(&b12, &a12) == 1, "cmp reversed pair 12");
+  let a13 = parse("7");
+  let b13 = parse("-2");
+  failures = failures + check(bignum::to_decimal(&bignum::add(&a13, &b13)) == "5", "add pair 13");
+  failures = failures + check(bignum::to_decimal(&bignum::sub(&a13, &b13)) == "9", "sub pair 13");
+  failures = failures + check(bignum::to_decimal(&bignum::mul(&a13, &b13)) == "-14", "mul pair 13");
+  match bignum::divmod(&a13, &b13) {
+    Ok(dm) => {
+      failures = failures + check(bignum::to_decimal(&dm.q) == "-3", "divmod q pair 13");
+      failures = failures + check(bignum::to_decimal(&dm.r) == "1", "divmod r pair 13");
+      failures = failures + check(bignum::to_decimal(&bignum::mul(&dm.q, &b13)) == "6", "divmod q*b pair 13");
+    }
+    Err(e) => { print("FAIL divmod pair 13: " + core::error_code(&e)); failures = failures + 1; }
+  }
+  failures = failures + check(bignum::cmp(&a13, &b13) == 1, "cmp pair 13");
+  failures = failures + check(bignum::cmp(&b13, &a13) == -1, "cmp reversed pair 13");
+  let a14 = parse("-7");
+  let b14 = parse("-2");
+  failures = failures + check(bignum::to_decimal(&bignum::add(&a14, &b14)) == "-9", "add pair 14");
+  failures = failures + check(bignum::to_decimal(&bignum::sub(&a14, &b14)) == "-5", "sub pair 14");
+  failures = failures + check(bignum::to_decimal(&bignum::mul(&a14, &b14)) == "14", "mul pair 14");
+  match bignum::divmod(&a14, &b14) {
+    Ok(dm) => {
+      failures = failures + check(bignum::to_decimal(&dm.q) == "3", "divmod q pair 14");
+      failures = failures + check(bignum::to_decimal(&dm.r) == "-1", "divmod r pair 14");
+      failures = failures + check(bignum::to_decimal(&bignum::mul(&dm.q, &b14)) == "-6", "divmod q*b pair 14");
+    }
+    Err(e) => { print("FAIL divmod pair 14: " + core::error_code(&e)); failures = failures + 1; }
+  }
+  failures = failures + check(bignum::cmp(&a14, &b14) == -1, "cmp pair 14");
+  failures = failures + check(bignum::cmp(&b14, &a14) == 1, "cmp reversed pair 14");
+  let a15 = parse("79228162514264337593543950336");
+  let b15 = parse("-18446744073709551616");
+  failures = failures + check(bignum::to_decimal(&bignum::add(&a15, &b15)) == "79228162495817593519834398720", "add pair 15");
+  failures = failures + check(bignum::to_decimal(&bignum::sub(&a15, &b15)) == "79228162532711081667253501952", "sub pair 15");
+  failures = failures + check(bignum::to_decimal(&bignum::mul(&a15, &b15)) == "-1461501637330902918203684832716283019655932542976", "mul pair 15");
+  match bignum::divmod(&a15, &b15) {
+    Ok(dm) => {
+      failures = failures + check(bignum::to_decimal(&dm.q) == "-4294967296", "divmod q pair 15");
+      failures = failures + check(bignum::to_decimal(&dm.r) == "0", "divmod r pair 15");
+      failures = failures + check(bignum::to_decimal(&bignum::mul(&dm.q, &b15)) == "79228162514264337593543950336", "divmod q*b pair 15");
+    }
+    Err(e) => { print("FAIL divmod pair 15: " + core::error_code(&e)); failures = failures + 1; }
+  }
+  failures = failures + check(bignum::cmp(&a15, &b15) == 1, "cmp pair 15");
+  failures = failures + check(bignum::cmp(&b15, &a15) == -1, "cmp reversed pair 15");
+  let a16 = parse("99999999999999999999");
+  let b16 = parse("99999999999999999999");
+  failures = failures + check(bignum::to_decimal(&bignum::add(&a16, &b16)) == "199999999999999999998", "add pair 16");
+  failures = failures + check(bignum::to_decimal(&bignum::sub(&a16, &b16)) == "0", "sub pair 16");
+  failures = failures + check(bignum::to_decimal(&bignum::mul(&a16, &b16)) == "9999999999999999999800000000000000000001", "mul pair 16");
+  match bignum::divmod(&a16, &b16) {
+    Ok(dm) => {
+      failures = failures + check(bignum::to_decimal(&dm.q) == "1", "divmod q pair 16");
+      failures = failures + check(bignum::to_decimal(&dm.r) == "0", "divmod r pair 16");
+      failures = failures + check(bignum::to_decimal(&bignum::mul(&dm.q, &b16)) == "99999999999999999999", "divmod q*b pair 16");
+    }
+    Err(e) => { print("FAIL divmod pair 16: " + core::error_code(&e)); failures = failures + 1; }
+  }
+  failures = failures + check(bignum::cmp(&a16, &b16) == 0, "cmp pair 16");
+  failures = failures + check(bignum::cmp(&b16, &a16) == 0, "cmp reversed pair 16");
+
+  // ---- division by zero is an error, not a value ----
+  match bignum::divmod(&parse("123"), &bignum::zero()) {
+    Ok(dm) => { print("FAIL divmod zero returned a value"); failures = failures + 1; }
+    Err(e) => { failures = failures + check(core::error_code(&e) == "bignum::div_zero", "divmod zero code"); }
+  }
+
+  // ---- pow, shl, shr, bits ----
+  failures = failures + check(bignum::to_decimal(&bignum::pow(&bignum::from_i64(2), 64 as uint32)) == "18446744073709551616", "pow 2^64");
+  failures = failures + check(bignum::to_decimal(&bignum::pow(&bignum::from_i64(3), 40 as uint32)) == "12157665459056928801", "pow 3^40");
+  failures = failures + check(bignum::to_decimal(&bignum::pow(&bignum::from_i64(10), 30 as uint32)) == "1000000000000000000000000000000", "pow 10^30");
+  failures = failures + check(bignum::to_decimal(&bignum::pow(&bignum::from_i64(-2), 3 as uint32)) == "-8", "pow -2^3");
+  failures = failures + check(bignum::to_decimal(&bignum::pow(&bignum::from_i64(-3), 4 as uint32)) == "81", "pow -3^4");
+  failures = failures + check(bignum::to_decimal(&bignum::pow(&bignum::from_i64(2), 0 as uint32)) == "1", "pow 2^0");
+  failures = failures + check(bignum::to_decimal(&bignum::pow(&bignum::from_i64(0), 0 as uint32)) == "1", "pow 0^0");
+  failures = failures + check(bignum::to_decimal(&bignum::pow(&bignum::from_i64(0), 5 as uint32)) == "0", "pow 0^5");
+  failures = failures + check(bignum::to_decimal(&bignum::pow(&bignum::from_i64(7), 1 as uint32)) == "7", "pow 7^1");
+  failures = failures + check(bignum::to_decimal(&bignum::pow(&bignum::from_i64(-1), 101 as uint32)) == "-1", "pow -1^101");
+  failures = failures + check(bignum::to_decimal(&bignum::shl(&parse("1"), 200)) == "1606938044258990275541962092341162602522202993782792835301376", "shl 1 by 200");
+  failures = failures + check(bignum::to_decimal(&bignum::shl(&parse("1"), 0)) == "1", "shl 1 by 0");
+  failures = failures + check(bignum::to_decimal(&bignum::shl(&parse("1"), 31)) == "2147483648", "shl 1 by 31");
+  failures = failures + check(bignum::to_decimal(&bignum::shl(&parse("1"), 32)) == "4294967296", "shl 1 by 32");
+  failures = failures + check(bignum::to_decimal(&bignum::shl(&parse("1"), 33)) == "8589934592", "shl 1 by 33");
+  failures = failures + check(bignum::to_decimal(&bignum::shl(&parse("18446744073709551615"), 32)) == "79228162514264337589248983040", "shl 18446744073709551615 by 32");
+  failures = failures + check(bignum::to_decimal(&bignum::shl(&parse("-3"), 5)) == "-96", "shl -3 by 5");
+  failures = failures + check(bignum::to_decimal(&bignum::shl(&parse("0"), 100)) == "0", "shl 0 by 100");
+  failures = failures + check(bignum::to_decimal(&bignum::shr(&parse("7"), 1)) == "3", "shr 7 by 1");
+  failures = failures + check(bignum::to_decimal(&bignum::shr(&parse("-7"), 1)) == "-3", "shr -7 by 1");
+  failures = failures + check(bignum::to_decimal(&bignum::shr(&parse("-7"), 2)) == "-1", "shr -7 by 2");
+  failures = failures + check(bignum::to_decimal(&bignum::shr(&parse("7"), 0)) == "7", "shr 7 by 0");
+  failures = failures + check(bignum::to_decimal(&bignum::shr(&parse("1"), 200)) == "0", "shr 1 by 200");
+  failures = failures + check(bignum::to_decimal(&bignum::shr(&parse("-1"), 1)) == "0", "shr -1 by 1");
+  failures = failures + check(bignum::to_decimal(&bignum::shr(&parse("10000000000000000000000000000000000000000"), 100)) == "7888609052", "shr 10000000000000000000000000000000000000000 by 100");
+  failures = failures + check(bignum::bits(&parse("0")) == 0, "bits 0");
+  failures = failures + check(bignum::bits(&parse("1")) == 1, "bits 1");
+  failures = failures + check(bignum::bits(&parse("2")) == 2, "bits 2");
+  failures = failures + check(bignum::bits(&parse("255")) == 8, "bits 255");
+  failures = failures + check(bignum::bits(&parse("256")) == 9, "bits 256");
+  failures = failures + check(bignum::bits(&parse("18446744073709551616")) == 65, "bits 18446744073709551616");
+  failures = failures + check(bignum::bits(&parse("18446744073709551615")) == 64, "bits 18446744073709551615");
+  failures = failures + check(bignum::bits(&parse("-18446744073709551616")) == 65, "bits -18446744073709551616");
+  failures = failures + check(bignum::bits(&parse("10000000000000000000000000000000000000000")) == 133, "bits 10000000000000000000000000000000000000000");
+  failures = failures + check(bignum::bits(&parse("-10000000000000000000000000000000000000000")) == 133, "bits -10000000000000000000000000000000000000000");
+
+  // ---- decimal parsing and printing ----
+  failures = failures + check(bignum::to_decimal(&parse("0")) == "0", "decimal round trip 0");
+  failures = failures + check(bignum::to_decimal(&parse("007")) == "7", "decimal round trip 007");
+  failures = failures + check(bignum::to_decimal(&parse("-0")) == "0", "decimal round trip -0");
+  match bignum::from_decimal("+5") {
+    Ok(v) => { print("FAIL from_decimal accepted \"+5\""); failures = failures + 1; }
+    Err(e) => { failures = failures + check(core::error_code(&e) == "bignum::bad_number", "bad number rejected"); }
+  }
+  match bignum::from_decimal("abc") {
+    Ok(v) => { print("FAIL from_decimal accepted \"abc\""); failures = failures + 1; }
+    Err(e) => { failures = failures + check(core::error_code(&e) == "bignum::bad_number", "bad number rejected"); }
+  }
+  match bignum::from_decimal("") {
+    Ok(v) => { print("FAIL from_decimal accepted \"\""); failures = failures + 1; }
+    Err(e) => { failures = failures + check(core::error_code(&e) == "bignum::bad_number", "bad number rejected"); }
+  }
+  match bignum::from_decimal("-") {
+    Ok(v) => { print("FAIL from_decimal accepted a lone minus"); failures = failures + 1; }
+    Err(e) => { failures = failures + check(core::error_code(&e) == "bignum::bad_number", "lone minus rejected"); }
+  }
+  failures = failures + check(bignum::to_decimal(&parse("123456789012345678901234567890")) == "123456789012345678901234567890", "decimal round trip 123456789012345678901234567890");
+  failures = failures + check(bignum::to_decimal(&parse("-123456789012345678901234567890")) == "-123456789012345678901234567890", "decimal round trip -123456789012345678901234567890");
+
+  // ---- neg, abs, is_zero ----
+  failures = failures + check(bignum::to_decimal(&bignum::neg(&parse("0"))) == "0", "neg 0");
+  failures = failures + check(bignum::to_decimal(&bignum::abs(&parse("0"))) == "0", "abs 0");
+  failures = failures + check(bignum::to_decimal(&bignum::neg(&parse("5"))) == "-5", "neg 5");
+  failures = failures + check(bignum::to_decimal(&bignum::abs(&parse("5"))) == "5", "abs 5");
+  failures = failures + check(bignum::to_decimal(&bignum::neg(&parse("-5"))) == "5", "neg -5");
+  failures = failures + check(bignum::to_decimal(&bignum::abs(&parse("-5"))) == "5", "abs -5");
+  failures = failures + check(bignum::to_decimal(&bignum::neg(&parse("18446744073709551616"))) == "-18446744073709551616", "neg 18446744073709551616");
+  failures = failures + check(bignum::to_decimal(&bignum::abs(&parse("18446744073709551616"))) == "18446744073709551616", "abs 18446744073709551616");
+  failures = failures + check(bignum::to_decimal(&bignum::neg(&parse("-18446744073709551616"))) == "18446744073709551616", "neg -18446744073709551616");
+  failures = failures + check(bignum::to_decimal(&bignum::abs(&parse("-18446744073709551616"))) == "18446744073709551616", "abs -18446744073709551616");
+  failures = failures + check(bignum::is_zero(&parse("0")) == true, "is_zero 0");
+  failures = failures + check(bignum::is_zero(&parse("1")) == false, "is_zero 1");
+  failures = failures + check(bignum::is_zero(&parse("-18446744073709551616")) == false, "is_zero -18446744073709551616");
+
+  if failures > 0 { print("FAILURES: " + to_string(failures)); return; }
+  print("ALL PASS");
+}

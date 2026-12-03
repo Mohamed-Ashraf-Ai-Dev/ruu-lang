@@ -1,0 +1,21 @@
+import touch;
+
+fn main() {
+  let evs = touch::poll();
+  print("n=" + to_string(evs.len()));
+  if evs.len() >= 5 {
+    let d = evs[0];
+    print("e0 " + d.kind + " " + to_string(d.x) + " " + to_string(d.y));
+    let m = evs[1];
+    print("e1 " + m.kind);
+    let u = evs[2];
+    print("e2 " + u.kind + " " + to_string(u.x) + " " + to_string(u.y) + " v=" + to_string(u.vx) + "," + to_string(u.vy));
+    print("swipe=" + touch::swipe_dir(u, 1000));
+    print("swipe-slow=" + touch::swipe_dir(u, 5000));
+    print("tap=" + to_string(touch::is_tap(u, 100)));
+    print("tap-strict=" + to_string(touch::is_tap(u, 20)));
+    print("down=" + to_string(touch::is_down()));
+  }
+  let again = touch::poll();
+  print("again=" + to_string(again.len()));
+}

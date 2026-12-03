@@ -1,0 +1,24 @@
+// Deep-ish recursion and integer-heavy loops.
+fn ack(m: uint64, n: uint64) -> uint64 {
+  if m == 0 { return n + 1; }
+  if n == 0 { return ack(m - 1, 1); }
+  return ack(m - 1, ack(m, n - 1));
+}
+
+fn collatz(n: uint64) -> uint64 {
+  var x = n; var s: uint64 = 0;
+  while x != 1 { x = if x % 2 == 0 { x / 2 } else { 3 * x + 1 }; s += 1; }
+  return s;
+}
+
+fn main() {
+  print(to_string(ack(2, 3)));
+  print(to_string(ack(3, 3)));
+  var best: uint64 = 0;
+  let lim: uint64 = 200;
+  for i in 1..lim { let c = collatz(i); if c > best { best = c; } }
+  print(to_string(best));
+  var sum: int64 = 0;
+  for i in 0..100000 { let k = i as int64; sum += k * k % 7; }
+  print(to_string(sum));
+}

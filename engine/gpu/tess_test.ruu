@@ -1,0 +1,246 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// tess_test: prove the tessellator against the CPU reference fill.
+// For every scene: render paths::fill (reference, 4x4 supersampled) into canvas
+// A, then sample the tessellated triangles at the SAME subpixel centers the
+// reference uses, and compare per-pixel coverage. Prints per-scene metrics and
+// a final PASS/FAIL. Deterministic, no externs beyond the gfx seam.
+import gfx;
+import paths;
+import tess;
+
+const SUB: int64 = 4;
+const SFP: int64 = 64;
+
+// scene ids
+fn build_scene(id: int64) -> paths::Path {
+  var p = paths::new();
+  if id == 0 {
+    // plain triangle
+    paths::move_to(&mut p, 30.0, 20.0);
+    paths::line_to(&mut p, 170.0, 60.0);
+    paths::line_to(&mut p, 80.0, 180.0);
+    paths::close(&mut p);
+  }
+  if id == 1 {
+    // 5-point star (concave, single contour)
+    var i: int64 = 0;
+    while i < 10 {
+      var r = 80.0;
+      if i % 2 == 1 { r = 34.0; }
+      let ang = (i as float64) * 0.6283185307179586 - 1.5707963267948966;
+      let x = 100.0 + r * fcos(ang);
+      let y = 100.0 + r * fsin(ang);
+      if i == 0 { paths::move_to(&mut p, x, y); } else { paths::line_to(&mut p, x, y); }
+      i += 1;
+    }
+    paths::close(&mut p);
+  }
+  if id == 2 {
+    // donut: outer 24-gon + inner 12-gon hole
+    poly_circle(&mut p, 100.0, 100.0, 85.0, 24);
+    poly_circle(&mut p, 100.0, 100.0, 40.0, 12);
+  }
+  if id == 3 {
+    // three nested rings: solid island inside the hole
+    poly_circle(&mut p, 100.0, 100.0, 88.0, 24);
+    poly_circle(&mut p, 100.0, 100.0, 60.0, 20);
+    poly_circle(&mut p, 100.0, 100.0, 28.0, 12);
+  }
+  if id == 4 {
+    // glyph-ish: cubic blob (24-seg flattening per curve)
+    paths::move_to(&mut p, 100.0, 25.0);
+    paths::cubic_to(&mut p, 160.0, 25.0, 175.0, 80.0, 150.0, 130.0);
+    paths::cubic_to(&mut p, 130.0, 170.0, 60.0, 175.0, 45.0, 120.0);
+    paths::cubic_to(&mut p, 30.0, 70.0, 45.0, 25.0, 100.0, 25.0);
+    paths::close(&mut p);
+    // with an elliptical hole
+    paths::move_to(&mut p, 130.0, 100.0);
+    paths::cubic_to(&mut p, 130.0, 120.0, 110.0, 130.0, 95.0, 125.0);
+    paths::cubic_to(&mut p, 75.0, 118.0, 75.0, 85.0, 95.0, 78.0);
+    paths::cubic_to(&mut p, 115.0, 70.0, 130.0, 80.0, 130.0, 100.0);
+    paths::close(&mut p);
+  }
+  if id == 5 {
+    // axis-aligned arrow (integer coords: boundary-exact stress)
+    paths::move_to(&mut p, 32.0, 32.0);
+    paths::line_to(&mut p, 128.0, 32.0);
+    paths::line_to(&mut p, 128.0, 64.0);
+    paths::line_to(&mut p, 176.0, 64.0);
+    paths::line_to(&mut p, 176.0, 128.0);
+    paths::line_to(&mut p, 128.0, 128.0);
+    paths::line_to(&mut p, 128.0, 160.0);
+    paths::line_to(&mut p, 32.0, 160.0);
+    paths::close(&mut p);
+  }
+  if id == 6 {
+    // two disjoint blobs
+    paths::move_to(&mut p, 50.0, 50.0);
+    paths::line_to(&mut p, 90.0, 50.0);
+    paths::line_to(&mut p, 90.0, 90.0);
+    paths::line_to(&mut p, 50.0, 90.0);
+    paths::close(&mut p);
+    paths::move_to(&mut p, 110.0, 110.0);
+    paths::line_to(&mut p, 160.0, 110.0);
+    paths::line_to(&mut p, 160.0, 160.0);
+    paths::line_to(&mut p, 110.0, 160.0);
+    paths::close(&mut p);
+  }
+  if id == 7 {
+    // bowtie: self-intersecting, must report status 2
+    paths::move_to(&mut p, 40.0, 40.0);
+    paths::line_to(&mut p, 160.0, 160.0);
+    paths::line_to(&mut p, 160.0, 40.0);
+    paths::line_to(&mut p, 40.0, 160.0);
+    paths::close(&mut p);
+  }
+  if id == 8 {
+    // open subpath with 4 points: must report status 2
+    paths::move_to(&mut p, 40.0, 40.0);
+    paths::line_to(&mut p, 160.0, 40.0);
+    paths::line_to(&mut p, 160.0, 160.0);
+    paths::line_to(&mut p, 40.0, 160.0);
+  }
+  if id == 9 {
+    // two crossing circles: contours intersect, must report status 2
+    poly_circle(&mut p, 80.0, 100.0, 50.0, 20);
+    poly_circle(&mut p, 130.0, 100.0, 50.0, 20);
+  }
+  return p;
+}
+
+fn poly_circle(p: &mut paths::Path, cx: float64, cy: float64, r: float64, n: int64) {
+  var i: int64 = 0;
+  while i < n {
+    let ang = (i as float64) * 6.283185307179586 / (n as float64);
+    let x = cx + r * fcos(ang);
+    let y = cy + r * fsin(ang);
+    if i == 0 { paths::move_to(p, x, y); } else { paths::line_to(p, x, y); }
+    i += 1;
+  }
+  paths::close(p);
+}
+
+// Deterministic trig, good enough for scene layout (not part of the proof).
+fn fsin(x: float64) -> float64 {
+  var t = x;
+  while t > 3.141592653589793 { t = t - 6.283185307179586; }
+  while t < 0.0 - 3.141592653589793 { t = t + 6.283185307179586; }
+  var term = t;
+  var sum = t;
+  var k: int64 = 1;
+  while k <= 9 {
+    term = 0.0 - term * t * t / (((2 * k) * (2 * k + 1)) as float64);
+    sum = sum + term;
+    k += 1;
+  }
+  return sum;
+}
+fn fcos(x: float64) -> float64 { return fsin(x + 1.5707963267948966); }
+
+// Sample the triangle set at the reference's subpixel centers and paint the
+// same cover values paths::fill would, into canvas b (red channel = cover).
+fn render_tris(b: &mut gfx::Canvas, t: &tess::Tess) {
+  let ntri = (t.idx.len() as int64) / 3;
+  var ti: int64 = 0;
+  while ti < ntri {
+    let i0 = t.idx[(ti * 3) as uint64] * 2;
+    let i1 = t.idx[(ti * 3 + 1) as uint64] * 2;
+    let i2 = t.idx[(ti * 3 + 2) as uint64] * 2;
+    let ax = t.vs[i0 as uint64]; let ay = t.vs[(i0 + 1) as uint64];
+    let bx = t.vs[i1 as uint64]; let by = t.vs[(i1 + 1) as uint64];
+    let cx = t.vs[i2 as uint64]; let cy = t.vs[(i2 + 1) as uint64];
+    // pixel bounds
+    let x0 = imin3(ax, bx, cx) / 256; let x1 = imax3(ax, bx, cx) / 256 + 1;
+    let y0 = imin3(ay, by, cy) / 256; let y1 = imax3(ay, by, cy) / 256 + 1;
+    var py = y0;
+    while py <= y1 {
+      var px = x0;
+      while px <= x1 {
+        var tot: int64 = gfx::red(gfx::px_get(b, px as int32, py as int32)) as int64 * 16 / 255;
+        var r: int64 = 0;
+        while r < SUB {
+          var s: int64 = 0;
+          while s < SUB {
+            let fx = (px * SUB + s) * SFP;
+            let fy = (py * SUB + r) * SFP;
+            if in_tri(ax, ay, bx, by, cx, cy, fx, fy) { tot += 1; }
+            s += 1;
+          }
+          r += 1;
+        }
+        gfx::px_set(b, px as int32, py as int32, gfx::rgb(((tot * 255 / 16) as uint32), 0, 0));
+        px += 1;
+      }
+      py += 1;
+    }
+    ti += 1;
+  }
+}
+
+fn in_tri(ax: int64, ay: int64, bx: int64, by: int64, cx: int64, cy: int64, px: int64, py: int64) -> bool {
+  let s1 = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+  let s2 = (cx - bx) * (py - by) - (cy - by) * (px - bx);
+  let s3 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx);
+  if s1 >= 0 && s2 >= 0 && s3 >= 0 { return true; }
+  if s1 <= 0 && s2 <= 0 && s3 <= 0 { return true; }
+  return false;
+}
+
+fn imin3(a: int64, b: int64, c: int64) -> int64 { if a < b { if a < c { return a; } return c; } if b < c { return b; } return c; }
+fn imax3(a: int64, b: int64, c: int64) -> int64 { if a > b { if a > c { return a; } return c; } if b > c { return b; } return c; }
+
+fn main() {
+  var scene: int64 = 0;
+  var allok = true;
+  while scene <= 9 {
+    let p = build_scene(scene);
+    var t = tess::tessellate(&p);
+    let ntri = (t.idx.len() as int64) / 3;
+    if scene >= 7 {
+      // expected fallbacks
+      if t.status == 2 {
+        print("scene " + to_string(scene) + ": fallback as expected (status 2)");
+      } else {
+        print("scene " + to_string(scene) + ": WRONG, expected status 2, got " + to_string(t.status) + " tris=" + to_string(ntri));
+        allok = false;
+      }
+    } else {
+      if t.status != 0 {
+        print("scene " + to_string(scene) + ": WRONG status " + to_string(t.status));
+        allok = false;
+      } else {
+        var a = gfx::new_canvas(200, 200);
+        gfx::clear(&mut a, gfx::rgb(0, 0, 0));
+        paths::fill(&mut a, &p, gfx::rgb(255, 0, 0));
+        var b = gfx::new_canvas(200, 200);
+        gfx::clear(&mut b, gfx::rgb(0, 0, 0));
+        render_tris(&mut b, &t);
+        // compare red channels
+        var same: int64 = 0;
+        var close1: int64 = 0;
+        var bad: int64 = 0;
+        var maxd: int64 = 0;
+        var y: int32 = 0;
+        while y < 200 {
+          var x: int32 = 0;
+          while x < 200 {
+            let ra = gfx::red(gfx::px_get(&a, x, y)) as int64;
+            let rb = gfx::red(gfx::px_get(&b, x, y)) as int64;
+            var d = ra - rb;
+            if d < 0 { d = 0 - d; }
+            if d == 0 { same += 1; }
+            else { if d <= 8 { close1 += 1; } else { bad += 1; } }
+            if d > maxd { maxd = d; }
+            x += 1;
+          }
+          y += 1;
+        }
+        let pct = same * 100 / 40000;
+        print("scene " + to_string(scene) + ": tris=" + to_string(ntri) + " same=" + to_string(pct) + "% within8=" + to_string(close1) + " bad=" + to_string(bad) + " maxd=" + to_string(maxd));
+        if bad > 0 || maxd > 8 { allok = false; }
+      }
+    }
+    scene += 1;
+  }
+  if allok { print("TESS-PASS"); } else { print("TESS-FAIL"); }
+}

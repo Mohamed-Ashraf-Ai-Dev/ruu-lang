@@ -1,0 +1,23 @@
+struct P { a: int64, s: string }
+fn f(n: int64) -> Result<int64> { if n > 2 { return core::err("c::big", "too big"); } return core::ok(n * 2); }
+fn g() -> Result<P> { return core::ok(P { a: 1, s: "x" }); }
+fn h() -> Result<string> { return core::ok("hey"); }
+fn k() -> Result<bool> { return core::ok(true); }
+fn d() -> Result<float64> { return core::ok(2.5); }
+fn u() -> Result<()> { return core::ok(()); }
+fn main() {
+  match f(1) { Ok(v) => print(to_string(v)), Err(e) => print(e.message) }
+  match f(5) { Ok(v) => print(to_string(v)), Err(e) => print(e.code + " " + e.message) }
+  match g() { Ok(p) => print(p.s), Err(e) => print(e.message) }
+  match h() { Ok(v) => print(v), Err(e) => print(e.message) }
+  match k() { Ok(v) => print(to_string(v)), Err(e) => print(e.message) }
+  match d() { Ok(v) => print(to_string(v)), Err(e) => print(e.message) }
+  match u() { Ok(_) => print("unit"), Err(e) => print(e.message) }
+  let r: Result<string> = core::ok("a");
+  print(to_string(core::is_ok(r)));
+  let q: Result<int64> = core::err("z", "zz");
+  print(to_string(core::is_err(q)));
+  print(core::error_code(q));
+  print(to_string(q));
+  print(to_string(f(2)));
+}

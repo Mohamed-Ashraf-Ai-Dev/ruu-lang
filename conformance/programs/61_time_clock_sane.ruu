@@ -1,0 +1,8 @@
+// The clock is nondeterministic, so only invariants are printed.
+fn main() {
+  let a = time::now_millis();
+  let b = time::now_millis();
+  print(to_string(a > 1700000000000));
+  print(to_string(b >= a));
+  print(to_string(time::now_unix() > 1700000000));
+}

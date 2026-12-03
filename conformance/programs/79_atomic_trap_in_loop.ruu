@@ -1,0 +1,21 @@
+// A trap inside an atomic block nested in a loop and an if: earlier iterations committed.
+fn main() {
+  var total: int64 = 0;
+  var log: Vec<int64> = Vec::new();
+  for i in 0..5 {
+    if i % 2 == 0 {
+      atomic {
+        total += 10;
+        log.push(total);
+      }
+    }
+  }
+  print(to_string(total) + " " + to_string(log));
+  atomic {
+    total += 1;
+    log.push(total);
+    let z: int64 = total - 31;
+    print(to_string(100 / z));
+  }
+  print("unreachable");
+}

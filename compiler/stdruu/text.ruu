@@ -1,0 +1,87 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Small text helpers, written in Ruu on top of the string natives. Indices count code points,
+// like string::. Nothing here can trap on valid input: a missing prefix, suffix or separator
+// gives none instead of an error.
+
+// `s` without the leading `prefix`, or none when `s` does not start with it.
+pub fn strip_prefix(s: string, prefix: string) -> ?string {
+  if !string::starts_with(s, prefix) { return none; }
+  let rest = string::slice(s, string::char_len(prefix), string::char_len(s));
+  return match rest { Ok(r) => r, Err(e) => "" };
+}
+
+// `s` without the trailing `suffix`, or none when `s` does not end with it.
+pub fn strip_suffix(s: string, suffix: string) -> ?string {
+  if !string::ends_with(s, suffix) { return none; }
+  let head = string::slice(s, 0, string::char_len(s) - string::char_len(suffix));
+  return match head { Ok(r) => r, Err(e) => "" };
+}
+
+// Splits at the first `sep`: the text before it and the text after it. none when `sep` is empty
+// or does not occur.
+pub fn split_once(s: string, sep: string) -> ?(string, string) {
+  if string::is_empty(sep) { return none; }
+  let at = string::find(s, sep)?;
+  let n = string::char_len(s);
+  let before = string::slice(s, 0, at);
+  let after = string::slice(s, at + string::char_len(sep), n);
+  let b = match before { Ok(r) => r, Err(e) => "" };
+  let a = match after { Ok(r) => r, Err(e) => "" };
+  return (b, a);
+}
+
+// Like split_once, at the last `sep`.
+pub fn rsplit_once(s: string, sep: string) -> ?(string, string) {
+  if string::is_empty(sep) { return none; }
+  let at = string::rfind(s, sep)?;
+  let n = string::char_len(s);
+  let before = string::slice(s, 0, at);
+  let after = string::slice(s, at + string::char_len(sep), n);
+  let b = match before { Ok(r) => r, Err(e) => "" };
+  let a = match after { Ok(r) => r, Err(e) => "" };
+  return (b, a);
+}
+
+// True when `s` is empty or holds only whitespace.
+pub fn is_blank(s: string) -> bool {
+  return string::is_empty(string::trim(s));
+}
+
+// The first `n` code points of `s` (all of `s` when it is shorter).
+pub fn truncate(s: string, n: uint64) -> string {
+  let len = string::char_len(s);
+  if n >= len { return s; }
+  let r = string::slice(s, 0, n);
+  return match r { Ok(t) => t, Err(e) => "" };
+}
+
+// The pieces of `s` between runs of whitespace; no empty pieces.
+pub fn words(s: string) -> Vec<string> {
+  var out: Vec<string> = Vec::new();
+  var cur = "";
+  let cs = string::chars(s);
+  var i: uint64 = 0;
+  while i < cs.len() {
+    let c = cs[i];
+    if string::is_whitespace(c) {
+      if !string::is_empty(cur) { out.push(cur); cur = ""; }
+    } else {
+      cur = cur + c;
+    }
+    i = i + 1;
+  }
+  if !string::is_empty(cur) { out.push(cur); }
+  return out;
+}
+
+// The integers written in decimal and joined with `sep`.
+pub fn join_int(v: &Vec<int64>, sep: string) -> string {
+  var out = "";
+  var i: uint64 = 0;
+  while i < v.len() {
+    if i > 0 { out = out + sep; }
+    out = out + to_string(v[i]);
+    i = i + 1;
+  }
+  return out;
+}

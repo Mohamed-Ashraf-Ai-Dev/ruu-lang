@@ -1,0 +1,124 @@
+// Exercises compiler/stdruu/sound.ruu against tests/android_sound/fake_sfx.js (the host stand-in
+// for the wrapper's sfx service). Prints one line per check; tests/android_sound.test.js matches them.
+import sound;
+import android;
+
+fn report(name: string, r: Result<bool>) {
+  match r {
+    Ok(_) => { print(name + " ok"); }
+    Err(e) => { print(name + " ERR " + e.code + " " + e.message); }
+  }
+}
+
+fn main() {
+  let wav = os::env("TEST_WAV") ?? "";
+  let bad = os::env("TEST_BAD") ?? "";
+  let missing = os::env("TEST_MISSING") ?? "/no/such/file.wav";
+
+  // bad arguments are refused in Ruu, before any wrapper call
+  let dummy = sound::Sound { handle: 1, duration_ms: 0 };
+  report("vol-neg", sound::set_volume(&dummy, 0.0 - 0.5));
+  report("vol-over", sound::set_volume(&dummy, 1.5));
+  report("seek-neg", sound::seek_ms(&dummy, 0 - 5));
+  match sound::load("") {
+    Ok(s) => { print("load-empty ok"); }
+    Err(e) => { print("load-empty ERR " + e.code); }
+  }
+  match sound::play_once(wav, 2.0) {
+    Ok(d) => { print("once-vol ok"); }
+    Err(e) => { print("once-vol ERR " + e.code); }
+  }
+
+  // load errors from the wrapper
+  match sound::load(missing) {
+    Ok(s) => { print("load-missing ok"); }
+    Err(e) => { print("load-missing ERR " + e.code); }
+  }
+  match sound::load(bad) {
+    Ok(s) => { print("load-bad ok"); }
+    Err(e) => { print("load-bad ERR " + e.code); }
+  }
+
+  match sound::load(wav) {
+    Err(e) => { print("load ERR " + e.code + " " + e.message); }
+    Ok(s) => {
+      print("load ok dur=" + to_string(s.duration_ms));
+      report("play", sound::play(&s));
+      android::sleep_ms(150);
+      match sound::position_ms(&s) {
+        Ok(p) => { print("pos-playing " + to_string(p)); }
+        Err(e) => { print("pos-playing ERR " + e.code); }
+      }
+      print("playing=" + to_string(sound::is_playing(&s)));
+      report("pause", sound::pause(&s));
+      match sound::position_ms(&s) {
+        Ok(p1) => {
+          android::sleep_ms(120);
+          match sound::position_ms(&s) {
+            Ok(p2) => { print("paused-stable " + to_string(p1) + " " + to_string(p2)); }
+            Err(e) => { print("paused-stable ERR"); }
+          }
+        }
+        Err(e) => { print("paused-stable ERR"); }
+      }
+      report("seek", sound::seek_ms(&s, 100));
+      match sound::position_ms(&s) {
+        Ok(p) => { print("pos-after-seek " + to_string(p)); }
+        Err(e) => { print("pos-after-seek ERR"); }
+      }
+      report("vol", sound::set_volume(&s, 0.25));
+      report("loop", sound::set_looping(&s, true));
+      report("stop", sound::stop(&s));
+      match sound::position_ms(&s) {
+        Ok(p) => { print("pos-after-stop " + to_string(p)); }
+        Err(e) => { print("pos-after-stop ERR"); }
+      }
+      print("playing-after-stop=" + to_string(sound::is_playing(&s)));
+
+      // completion: a non-looping play runs to the end and stops there
+      report("loop-off", sound::set_looping(&s, false));
+      report("replay", sound::play(&s));
+      android::sleep_ms((s.duration_ms as int64) + 250);
+      print("finished-playing=" + to_string(sound::is_playing(&s)));
+      match sound::position_ms(&s) {
+        Ok(p) => { print("pos-finished " + to_string(p)); }
+        Err(e) => { print("pos-finished ERR"); }
+      }
+
+      report("free", sound::free(&s));
+      report("play-freed", sound::play(&s));
+      match sound::position_ms(&s) {
+        Ok(p) => { print("pos-freed " + to_string(p)); }
+        Err(e) => { print("pos-freed ERR " + e.code); }
+      }
+    }
+  }
+
+  // fire-and-forget, twice: both must succeed (overlapping transient players)
+  match sound::play_once(wav, 1.0) {
+    Ok(d) => { print("once1 ok dur=" + to_string(d)); }
+    Err(e) => { print("once1 ERR " + e.code); }
+  }
+  match sound::play_once(wav, 0.5) {
+    Ok(d) => { print("once2 ok dur=" + to_string(d)); }
+    Err(e) => { print("once2 ERR " + e.code); }
+  }
+
+  // two loaded sounds are independent simultaneous voices
+  match sound::load(wav) {
+    Err(e) => { print("voice-a ERR"); }
+    Ok(a) => {
+      match sound::load(wav) {
+        Err(e) => { print("voice-b ERR"); }
+        Ok(b) => {
+          report("voice-a-play", sound::play(&a));
+          report("voice-b-play", sound::play(&b));
+          print("both-playing=" + to_string(sound::is_playing(&a)) + "-" + to_string(sound::is_playing(&b)));
+          print("handles-differ=" + to_string(a.handle != b.handle));
+          report("voice-a-free", sound::free(&a));
+          report("voice-b-free", sound::free(&b));
+        }
+      }
+    }
+  }
+}

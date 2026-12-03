@@ -1,0 +1,7 @@
+// fs:: is confined to the program's directory; leaving it is an error value, never access.
+fn main() {
+  print(to_string(fs::exists("../escape.txt")));
+  match fs::write_text("../escape.txt", "x") { Ok(_) => { print("wrote outside"); } Err(e) => { print(e.code); } }
+  match fs::read_text("/etc/passwd") { Ok(_) => { print("read outside"); } Err(e) => { print(e.code); } }
+  print(fs::join("a", "b.txt") + " " + fs::basename("a/b.txt") + " " + fs::dirname("a/b.txt"));
+}

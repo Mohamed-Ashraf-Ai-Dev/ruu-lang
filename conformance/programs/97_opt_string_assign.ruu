@@ -1,0 +1,7 @@
+// Optional string declared none, assigned later, read with ??.
+fn main() {
+  var a: ?string = none;
+  print(a ?? "d");
+  a = "s";
+  print(a ?? "d");
+}

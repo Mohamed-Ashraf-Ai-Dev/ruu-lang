@@ -1,0 +1,6 @@
+// The two stderr writers, on their own so the test can compare the error stream.
+fn main() {
+  io::eprint("err");
+  io::eprint_line("!");
+  io::print_line("out");
+}

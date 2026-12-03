@@ -1,0 +1,646 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Android Stage 4 device verification: renders the proof scene twice on the
+// real GLES surface - once via the CPU rasterizer (fb + blit), once via the
+// tessellated GPU triangle path - and reports hash + per-pixel diff metrics to
+// resp.txt. The final on-screen state is the GPU scene (for stills).
+//
+// The scene is authored in a 512x512 virtual space and scaled by
+// f = min(surface_w, surface_h) / 512 so it fills the short edge of any
+// surface. The CPU reference and the GPU pass see the same scaled paths, so
+// the diff region stays meaningful at any resolution.
+extern "C" fn ruu_gfx_ready() -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_surface_gen() -> int64;
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_hash_rgb(x: int64, y: int64, w: int64, h: int64) -> string;
+extern "C" fn ruu_gfx_gl_error() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+extern "C" fn ruu_gfx_set_msaa(v: int64);
+extern "C" fn ruu_gfx_msaa() -> int64;
+import gfx;
+import paths;
+import gpu;
+import comp;
+import ttf;
+import shape;
+import font_data;
+import text_gpu;
+import kit;
+import kitdraw;
+import kittext;
+import kittext_gpu;
+import kitscroll;
+
+fn status(dir: string, stage: string, extra: string) {
+  match fs::write_text(dir + "/resp.txt", "stage=" + stage + "\n" + extra) {
+    Ok(_) => { }
+    Err(e) => { print("status write failed: " + to_string(e)); }
+  }
+}
+
+fn fsin(x: float64) -> float64 {
+  var t = x;
+  while t > 3.141592653589793 { t = t - 6.283185307179586; }
+  while t < 0.0 - 3.141592653589793 { t = t + 6.283185307179586; }
+  var term = t;
+  var sum = t;
+  var k: int64 = 1;
+  while k <= 9 {
+    term = 0.0 - term * t * t / (((2 * k) * (2 * k + 1)) as float64);
+    sum = sum + term;
+    k += 1;
+  }
+  return sum;
+}
+fn fcos(x: float64) -> float64 { return fsin(x + 1.5707963267948966); }
+
+fn fp(v: float64) -> int64 { return (v * 256.0) as int64; }
+
+fn star(cx: float64, cy: float64, ro: float64, ri: float64, n: int64) -> paths::Path {
+  var p = paths::new();
+  var i: int64 = 0;
+  while i < n * 2 {
+    var r = ro;
+    if i % 2 == 1 { r = ri; }
+    let ang = (i as float64) * 3.141592653589793 / (n as float64) - 1.5707963267948966;
+    let x = cx + r * fcos(ang);
+    let y = cy + r * fsin(ang);
+    if i == 0 { paths::move_to(&mut p, x, y); } else { paths::line_to(&mut p, x, y); }
+    i += 1;
+  }
+  paths::close(&mut p);
+  return p;
+}
+
+fn donut(cx: float64, cy: float64, ro: float64, ri: float64) -> paths::Path {
+  var p = paths::new();
+  var i: int64 = 0;
+  while i < 24 {
+    let ang = (i as float64) * 6.283185307179586 / 24.0;
+    if i == 0 { paths::move_to(&mut p, cx + ro * fcos(ang), cy + ro * fsin(ang)); } else { paths::line_to(&mut p, cx + ro * fcos(ang), cy + ro * fsin(ang)); }
+    i += 1;
+  }
+  paths::close(&mut p);
+  i = 0;
+  while i < 16 {
+    let ang = (i as float64) * 6.283185307179586 / 16.0;
+    if i == 0 { paths::move_to(&mut p, cx + ri * fcos(ang), cy + ri * fsin(ang)); } else { paths::line_to(&mut p, cx + ri * fcos(ang), cy + ri * fsin(ang)); }
+    i += 1;
+  }
+  paths::close(&mut p);
+  return p;
+}
+
+// Rounded-rect outline as a closed line path (8 segments per corner). The same
+// path feeds the CPU fill and the GPU tessellator, so both see identical
+// geometry.
+fn rrect(x: float64, y: float64, w: float64, h: float64, r: float64) -> paths::Path {
+  var p = paths::new();
+  paths::move_to(&mut p, x + r, y);
+  paths::line_to(&mut p, x + w - r, y);
+  var i: int64 = 1;
+  while i <= 8 {
+    let a = (i as float64) * 6.283185307179586 / 32.0;
+    paths::line_to(&mut p, x + w - r + r * fsin(a), y + r - r * fcos(a));
+    i += 1;
+  }
+  paths::line_to(&mut p, x + w, y + h - r);
+  i = 1;
+  while i <= 8 {
+    let a = (i as float64) * 6.283185307179586 / 32.0;
+    paths::line_to(&mut p, x + w - r + r * fcos(a), y + h - r + r * fsin(a));
+    i += 1;
+  }
+  paths::line_to(&mut p, x + r, y + h);
+  i = 1;
+  while i <= 8 {
+    let a = (i as float64) * 6.283185307179586 / 32.0;
+    paths::line_to(&mut p, x + r - r * fsin(a), y + h - r + r * fcos(a));
+    i += 1;
+  }
+  paths::line_to(&mut p, x, y + r);
+  i = 1;
+  while i <= 8 {
+    let a = (i as float64) * 6.283185307179586 / 32.0;
+    paths::line_to(&mut p, x + r - r * fcos(a), y + r - r * fsin(a));
+    i += 1;
+  }
+  paths::close(&mut p);
+  return p;
+}
+
+// 48x48 procedural test image: smooth red/green ramps, patterned blue, a soft
+// alpha disc (exercises blended bilerp) and an opaque 2px border.
+fn make_test_img() -> comp::Img {
+  var v: Vec<uint32> = Vec::new();
+  var y: int64 = 0;
+  while y < 48 {
+    var x: int64 = 0;
+    while x < 48 {
+      let r = ((x * 255) / 47) as uint32;
+      let g = ((y * 255) / 47) as uint32;
+      let b = (128 + (x * y) % 64) as uint32;
+      let dx = x - 23;
+      let dy = y - 23;
+      let d2 = dx * dx + dy * dy;
+      var a: uint32 = 0;
+      if d2 <= 324 { a = 255; } else { if d2 <= 529 { a = (((529 - d2) * 255) / 205) as uint32; } }
+      if x < 2 || y < 2 || x > 45 || y > 45 { a = 255; }
+      v.push(gfx::rgba(r, g, b, a));
+      x += 1;
+    }
+    y += 1;
+  }
+  return comp::Img { w: 48, h: 48, px: v };
+}
+
+fn chan_diff(a: uint32, b: uint32) -> int64 {
+  var d: int64 = 0;
+  var s: uint64 = 24;
+  while true {
+    var ca = ((a >> s) & 255) as int64;
+    var cb = ((b >> s) & 255) as int64;
+    var dd = ca - cb;
+    if dd < 0 { dd = 0 - dd; }
+    if dd > d { d = dd; }
+    if s == 8 { break; }
+    s -= 8;
+  }
+  return d;
+}
+
+// The full GPU scene: background quad (whole surface), solid star + donut,
+// gradient star, checker texture quad (per-vertex UVs, 256 = texture edge),
+// FBO blur over the gradient star. Paths arrive pre-offset; ox/oy shift the
+// gradient, texture quad and blur rect the same way. Returns tex status
+// packed with the blur result:
+// v % 16: 0 tex skipped, 1 tex ok, 2 upload fail, 3 init fail; v / 16: blur.
+// Draw one path, fringe-AA when enabled (env RUU_GFX_FRINGE=1) with fallback
+// to the plain tessellated draw when the fringe tessellation declines.
+fn draw_one(p: &paths::Path, color: uint32, fringe: int64) -> int64 {
+  if fringe == 1 {
+    let m = gpu::draw_path_fringe(p, color);
+    if m > 0 { return m; }
+  }
+  return gpu::draw_path(p, color);
+}
+
+fn draw_gpu_scene(st: &paths::Path, dn: &paths::Path, st2: &paths::Path, shp: &paths::Path, img: &comp::Img, f: float64, ox: float64, oy: float64, sw: int64, sh: int64, fringe: int64, brad: int64) -> int64 {
+  gpu::solid();
+  // background through the triangle batch (faithful on both destinations: the
+  // device surface and the host shim fb, where ruu_gfx_clear is a no-op)
+  gpu::tris_clear();
+  gpu::tris_add(0, 0, sw * 256, 0, 0, sh * 256);
+  gpu::tris_add(sw * 256, 0, sw * 256, sh * 256, 0, sh * 256);
+  gpu::tris_draw(gfx::rgb(24, 28, 40));
+  draw_one(st, gfx::rgb(240, 90, 60), fringe);
+  draw_one(dn, gfx::rgba(80, 200, 255, 180), fringe);
+  // images: one upload, a 1:1 blit and a scaled blit (non-integer ratio)
+  var imgcode: int64 = 0;
+  let iid = gpu::img_upload(img);
+  if iid > 0 {
+    if gpu::draw_img(iid, img, (ox + 36.0 * f) as int64, (oy + 216.0 * f) as int64, img.w as int64, img.h as int64) == 1 {
+      imgcode = gpu::draw_img(iid, img, (ox + 96.0 * f) as int64, (oy + 216.0 * f) as int64, (40.0 * f) as int64, (29.0 * f) as int64);
+    }
+  }
+  // card with drop shadow: shadow path, FBO blur over its expanded bbox, card
+  draw_one(shp, gfx::rgba(10, 10, 20, 120), fringe);
+  let e2 = brad + 2;
+  let bk2 = gpu::blur((ox + 230.0 * f) as int64 - e2, (oy + 212.0 * f) as int64 - e2, (150.0 * f) as int64 + 2 * e2, (64.0 * f) as int64 + 2 * e2, brad);
+  draw_one(shp, gfx::rgb(240, 242, 248), fringe);
+  // clip-rect test element, mirroring the CPU reference block op for op
+  let ccx: int64 = (ox + 440.0 * f) as int64;
+  let ccy: int64 = (oy + 60.0 * f) as int64;
+  let ccw: int64 = (56.0 * f) as int64;
+  let cch: int64 = (120.0 * f) as int64;
+  var cc = rrect(ccx as float64, ccy as float64, ccw as float64, cch as float64, 10.0 * f);
+  gpu::set_clip((ox + 460.0 * f) as int64, (oy + 100.0 * f) as int64, (60.0 * f) as int64, (140.0 * f) as int64);
+  draw_one(&cc, gfx::rgba(10, 10, 20, 120), fringe);
+  let bk3 = gpu::blur(ccx - e2, ccy - e2, ccw + 2 * e2, cch + 2 * e2, brad);
+  draw_one(&cc, gfx::rgb(240, 242, 248), fringe);
+  var imgcode2: int64 = 0;
+  if iid > 0 { imgcode2 = gpu::draw_img(iid, img, (ox + 440.0 * f) as int64, (oy + 190.0 * f) as int64, img.w as int64, img.h as int64); }
+  gpu::clear_clip();
+  gpu::grad_linear(ox + 40.0 * f, oy + 300.0 * f, ox + 470.0 * f, oy + 300.0 * f, gfx::rgba(255, 0, 0, 255), gfx::rgba(0, 60, 255, 255));
+  draw_one(st2, gfx::rgb(255, 255, 255), fringe);
+  gpu::solid();
+  var texcode: int64 = 0;
+  if gpu::tex_init(64, 64) == 1 {
+    var ty: int64 = 0;
+    while ty < 64 {
+      var tx: int64 = 0;
+      while tx < 64 {
+        var v: int64 = 4293844479; // 0xFFEEDDFF
+        if (tx / 8 + ty / 8) % 2 == 0 { v = 574908159; } // 0x224466FF
+        gpu::tex_set(tx, ty, v);
+        tx += 1;
+      }
+      ty += 1;
+    }
+    if gpu::tex_upload() > 0 {
+      let qx0 = fp(ox + 380.0 * f);
+      let qy0 = fp(oy + 300.0 * f);
+      let qx1 = fp(ox + 500.0 * f);
+      let qy1 = fp(oy + 460.0 * f);
+      gpu::tris_clear();
+      gpu::tris_add_uv(qx0, qy0, 0, 0, qx1, qy0, 256, 0, qx0, qy1, 0, 256);
+      gpu::tris_add_uv(qx1, qy0, 256, 0, qx1, qy1, 256, 256, qx0, qy1, 0, 256);
+      gpu::tris_draw(gfx::rgb(255, 255, 255));
+      gpu::solid();
+      texcode = 1;
+    } else { texcode = 2; }
+  } else { texcode = 3; }
+  let bk = gpu::blur((ox + 150.0 * f) as int64, (oy + 290.0 * f) as int64, (220.0 * f) as int64, (200.0 * f) as int64, (12.0 * f) as int64);
+  return bk * 65536 + bk2 * 256 + imgcode * 16 + texcode + bk3 * 1048576 + imgcode2 * 16777216;
+}
+
+fn main() {
+  let dir = os::env("GFX_DIR") ?? "/data/data/dev.ruu.gpu/files";
+  status(dir, "boot", "");
+  // ask for a multisampled config before the surface comes up; plain config
+  // stays the fallback (and the default for every other app)
+  unsafe { ruu_gfx_set_msaa(1); }
+  var spins: int64 = 0;
+  while unsafe { ruu_gfx_ready() } == 0 {
+    status(dir, "wait-surface", "spins=" + to_string(spins));
+    spins += 1;
+    unsafe { ruu_gfx_sleep(200); }
+  }
+  let sw = unsafe { ruu_gfx_width() };
+  let sh = unsafe { ruu_gfx_height() };
+  let msaa = unsafe { ruu_gfx_msaa() };
+
+  // scene scale: authored 512x512, fills the short edge of the surface and is
+  // CENTERED on both axes (the surface may extend under the system bars, so
+  // anchoring top-left gets occluded; centering keeps every element visible)
+  var mn = sw;
+  if sh < mn { mn = sh; }
+  let f = (mn as float64) / 512.0;
+  var rw: int64 = (512.0 * f) as int64;
+  var rh: int64 = (512.0 * f) as int64;
+  if sw < rw { rw = sw; }
+  if sh < rh { rh = sh; }
+  var cdh: int64 = (288.0 * f) as int64; // diff region height (star + donut + image/card band)
+  if rh < cdh { cdh = rh; }
+  let ox: int64 = (sw - rw) / 2;
+  let oy: int64 = (sh - rh) / 2;
+  let oxf = ox as float64;
+  let oyf = oy as float64;
+
+  var c = gfx::new_canvas(sw as int32, sh as int32);
+  // font for the text element (embedded b64, same pattern as the calc demo)
+  var fb64: string = "";
+  let fchunks = font_data::font_b64();
+  var fi: uint64 = 0;
+  while fi < fchunks.len() { fb64 = fb64 + fchunks[fi]; fi += 1; }
+  var fdata = binary::zero(0);
+  match binary::base64_decode(fb64) {
+    Ok(d) => { fdata = d; }
+    Err(e) => { status(dir, "font-failed", "b64"); return; }
+  }
+  var fnt = ttf::parse(fdata);
+  if !fnt.ok { status(dir, "font-failed", "parse"); return; }
+  let tpx = (13.0 * f) as int64;
+  // LTR line snapped to whole device px: subpixel phase 0, so the GPU atlas
+  // draw must match the CPU reference texel-for-texel (the Arabic line below
+  // keeps its natural fractional position to exercise the phase cache).
+  let tx1 = (((ox as float64 + 36.0 * f) * 256.0) as int64 + 128) / 256 * 256;
+  let ty1 = (((oy as float64 + 266.0 * f) * 256.0) as int64 + 128) / 256 * 256;
+  let tx2 = ((ox as float64 + 226.0 * f) * 256.0) as int64;
+  let ty2 = ((oy as float64 + 284.0 * f) * 256.0) as int64;
+  let tcol = gfx::rgb(242, 227, 198);
+  let lay1 = shape::layout_ltr(&fnt, "Ruu GPU", tx1, ty1, tpx);
+  let lay2 = shape::layout_rtl(&fnt, "العربية", tx2, ty2, tpx);
+  // opt-in resolve FBO (device-safe readback): RUU_GFX_RESOLVE=1 renders the
+  // scene into a single-sampled FBO and presents it at swap. Readbacks then
+  // hit the FBO, which survives swap and is never MSAA-undefined. Must come
+  // after the canvas/fb exists (the host shim allocates its resolve buffer
+  // from the live fb).
+  // this build defaults resolve ON (the phone's default-framebuffer readback returns
+  // zeros) and fringe AA ON (it is one of the things this build is meant to show);
+  // RUU_GFX_RESOLVE=0 / RUU_GFX_FRINGE=0 turn either back off.
+  gpu::set_resolve(1);
+  if (os::env("RUU_GFX_RESOLVE") ?? "1") == "0" { gpu::set_resolve(0); }
+  var fringe_on: int64 = 1;
+  if (os::env("RUU_GFX_FRINGE") ?? "1") == "0" { fringe_on = 0; }
+  var tipdump: int64 = 0;
+  if (os::env("RUU_GFX_TIPDUMP") ?? "0") == "1" { tipdump = 1; }
+  if (os::env("RUU_GFX_TIPDUMP") ?? "0") == "2" { tipdump = 2; }
+  if (os::env("RUU_GFX_TIPDUMP") ?? "0") == "3" { tipdump = 3; }
+  var st = star(oxf + 125.0 * f, oyf + 115.0 * f, 80.0 * f, 34.0 * f, 5);
+  var dn = donut(oxf + 360.0 * f, oyf + 115.0 * f, 72.0 * f, 40.0 * f);
+  var st2 = star(oxf + 256.0 * f, oyf + 390.0 * f, 100.0 * f, 42.0 * f, 7);
+  // run-7 additions: test image, card/shadow path, integer-spacing blur radius
+  var img = make_test_img();
+  var shp = rrect(oxf + 230.0 * f, oyf + 212.0 * f, 150.0 * f, 64.0 * f, 12.0 * f);
+  // blur radius rounded to nearest (17 at f=2.109 -> spacing 4.25): exercises
+  // the fractional-spacing lerp reconciliation between CPU, shim and device
+  var brad: int64 = ((8.0 * f) + 0.5) as int64;
+  if brad < 1 { brad = 1; }
+
+  // pass 0: coverage map (red channel = CPU cover), captured from the fb
+  gfx::clear(&mut c, gfx::rgb(0, 0, 0));
+  paths::fill(&mut c, &st, gfx::rgb(255, 0, 0));
+  paths::fill(&mut c, &dn, gfx::rgb(255, 0, 0));
+  var covs: Vec<int64> = Vec::new();
+  var yy: int64 = 0;
+  while yy < cdh {
+    var xx: int64 = 0;
+    while xx < rw {
+      covs.push(gfx::red(gfx::px_get(&c, (xx + ox) as int32, (yy + oy) as int32)) as int64);
+      xx += 1;
+    }
+    yy += 1;
+  }
+
+  // pass 1: CPU reference scene in the fb
+  gfx::clear(&mut c, gfx::rgb(24, 28, 40));
+  paths::fill(&mut c, &st, gfx::rgb(240, 90, 60));
+  paths::fill(&mut c, &dn, gfx::rgba(80, 200, 255, 180));
+  comp::blit_img(&mut c, &img, (ox + (36.0 * f) as int64) as int32, (oy + (216.0 * f) as int64) as int32);
+  comp::blit_img_scaled(&mut c, &img, (ox + (96.0 * f) as int64) as int32, (oy + (216.0 * f) as int64) as int32, ((40.0 * f) as int64) as int32, ((29.0 * f) as int64) as int32);
+  paths::fill(&mut c, &shp, gfx::rgba(10, 10, 20, 120));
+  let e2 = brad + 2;
+  gfx::blur_region(&mut c, ((ox + (230.0 * f) as int64) - e2) as int32, ((oy + (212.0 * f) as int64) - e2) as int32, ((150.0 * f) as int64 + 2 * e2) as int32, ((64.0 * f) as int64 + 2 * e2) as int32, brad as int32);
+  paths::fill(&mut c, &shp, gfx::rgb(240, 242, 248));
+  // clip-rect test element (free column x 440..512): card + shadow blur +
+  // image, all cut to R = virtual (460, 100, 60, 140); the clip boundary
+  // crosses every op type (fringe path, blur write, image blit).
+  let ccx: int64 = (oxf + 440.0 * f) as int64;
+  let ccy: int64 = (oyf + 60.0 * f) as int64;
+  let ccw: int64 = (56.0 * f) as int64;
+  let cch: int64 = (120.0 * f) as int64;
+  var cc = rrect(ccx as float64, ccy as float64, ccw as float64, cch as float64, 10.0 * f);
+  let crx: int64 = (oxf + 460.0 * f) as int64;
+  let cry: int64 = (oyf + 100.0 * f) as int64;
+  let crw: int64 = (60.0 * f) as int64;
+  let crh: int64 = (140.0 * f) as int64;
+  gfx::set_clip(&mut c, crx as int32, cry as int32, crw as int32, crh as int32);
+  paths::fill(&mut c, &cc, gfx::rgba(10, 10, 20, 120));
+  gfx::blur_region(&mut c, (ccx - e2) as int32, (ccy - e2) as int32, (ccw + 2 * e2) as int32, (cch + 2 * e2) as int32, brad as int32);
+  paths::fill(&mut c, &cc, gfx::rgb(240, 242, 248));
+  comp::blit_img(&mut c, &img, (oxf + 440.0 * f) as int32, (oyf + 190.0 * f) as int32);
+  gfx::clear_clip(&mut c);
+  // text reference lines (the GPU pass redraws them from the glyph atlas)
+  shape::draw_ltr(&mut c, &fnt, "Ruu GPU", tx1, ty1, tpx, tcol);
+  shape::draw_rtl(&mut c, &fnt, "العربية", tx2, ty2, tpx, tcol);
+  // ---- kit widget scene (the post-gpu4 UI path): flexbox layout, a themed card with a
+  // drop shadow, a button row and an RTL row. Layout metrics come from the real font
+  // (kittext_gpu::build_metrics -> kittext::layout), backgrounds and shadow from kitdraw,
+  // and the labels from the same shaper the rest of this scene uses. It sits below the
+  // 512x512 design box where the surface is empty, so it is outside the diff band: it is
+  // CPU-drawn in both passes by construction, and this is the frame to look at on the phone.
+  let thm = kit::dark();
+  let kw: int64 = rw - ((40.0 * f) as int64);
+  let kx: int64 = ox + ((20.0 * f) as int64);
+  // top free area above the 512x512 design box: the glyph-atlas scratch strip lives at
+  // y=2000 and would erase anything drawn there, so the widget card must stay above it.
+  let ky: int64 = oy / 4;
+  let kin: int64 = (14.0 * f) as int64;
+  let kbh: int64 = (44.0 * f) as int64;
+  var kcard = kit::box_col(8, kit::pad(kin));
+  kcard.cross_size = kit::fixed(kw);
+  kcard.main_size = kit::hug();
+  kit::add(&mut kcard, kit::themed_leaf(&thm, "Ruu widgets", kit::hug(), kit::hug()));
+  kit::add(&mut kcard, kit::themed_muted_leaf(&thm, "flexbox, shadow, real text", kit::hug(), kit::hug()));
+  var krow = kit::box_row(10, kit::pad(0));
+  krow.main_size = kit::fixed(kbh);
+  krow.cross_size = kit::fixed(kw - 2 * kin);
+  var kbtn = kit::box_row(0, kit::pad2(16, 8));
+  kbtn.cross = "center";
+  kbtn.cross_size = kit::fixed(kbh);
+  kit::add(&mut kbtn, kit::themed_leaf(&thm, "Action", kit::hug(), kit::hug()));
+  kit::add(&mut krow, kit::themed_widget(&thm, kbtn, 42));
+  var kbtn2 = kit::box_row(0, kit::pad2(16, 8));
+  kbtn2.cross = "center";
+  kbtn2.cross_size = kit::fixed(kbh);
+  kit::add(&mut kbtn2, kit::themed_leaf(&thm, "Cancel", kit::hug(), kit::hug()));
+  kit::add(&mut krow, kit::widget(kbtn2, 43, 3952208, 15790325));
+  kit::add(&mut kcard, krow);
+  var krtl = kit::rtl(kit::box_row(8, kit::pad(0)));
+  krtl.main_size = kit::fixed((30.0 * f) as int64);
+  krtl.cross_size = kit::fixed(kw - 2 * kin);
+  kit::add(&mut krtl, kit::themed_leaf(&thm, "سلام", kit::hug(), kit::hug()));
+  kit::add(&mut krtl, kit::themed_leaf(&thm, "RTL row", kit::hug(), kit::hug()));
+  kit::add(&mut kcard, krtl);
+  var kroot = kit::box_col(0, kit::pad(0));
+  var kcardbox = kit::themed_card(&thm, kcard, (14.0 * f) as int64, (10.0 * f) as int64);
+  kcardbox.id = 41;
+  kit::add(&mut kroot, kcardbox);
+  let kpx: int64 = (11.0 * f) as int64;
+  var ktexts: Vec<string> = Vec::new();
+  ktexts.push("Ruu widgets");
+  ktexts.push("flexbox, shadow, real text");
+  ktexts.push("Action");
+  ktexts.push("Cancel");
+  ktexts.push("سلام");
+  ktexts.push("RTL row");
+  let km = kittext_gpu::build_metrics(&fnt, kpx, &ktexts);
+  let kh: int64 = (240.0 * f) as int64;
+  kittext::layout(&mut kroot, kw, kh, &km);
+  kitscroll::shift(&mut kroot, kx, ky);
+  let kruns = kittext::collect_runs(&kroot);
+  let ksaved = kittext::mute(&mut kroot);
+  var kimgs: Vec<comp::Img> = Vec::new();
+  kitdraw::draw(&kroot, &mut c, &kimgs);
+  kittext::unmute(&mut kroot, &ksaved);
+  kittext_gpu::draw_runs_cpu(&mut c, &fnt, &kruns, kpx);
+  let kitw = kroot.children[0].rect.w;
+  let kith = kroot.children[0].rect.h;
+  let kchit = kit::hit(&kroot, kx + 4, ky + 4);
+  var at = text_gpu::atlas_new(512, 512);
+  let ncells = text_gpu::atlas_build(&mut at, &mut c, &fnt, &lay1, &lay2, tpx, 2000, gfx::rgb(24, 28, 40));
+  let fbh = gfx::checksum(&c);
+  var refpx: Vec<int64> = Vec::new();
+  yy = 0;
+  while yy < cdh {
+    var xx: int64 = 0;
+    while xx < rw {
+      refpx.push(gfx::px_get(&c, (xx + ox) as int32, (yy + oy) as int32) as int64);
+      xx += 1;
+    }
+    yy += 1;
+  }
+  // put the reference on screen, hash it
+  unsafe { ruu_gfx_clear(0, 0, 0); }
+  let ok0 = unsafe { ruu_gfx_blit(0, 0) };
+  let surfh_cpu = unsafe { ruu_gfx_hash_rgb(ox, oy, rw, cdh) };
+  let ge0 = unsafe { ruu_gfx_gl_error() };
+  unsafe { ruu_gfx_swap(); }
+  status(dir, "cpu-on-screen", "FBH=" + to_string(fbh) + " SURFH_CPU=" + surfh_cpu + " glerr=" + to_string(ge0) + " blit=" + to_string(ok0) + " surf=" + to_string(sw) + "x" + to_string(sh) + " msaa=" + to_string(msaa) + " scale=" + to_string(f));
+  unsafe { ruu_gfx_sleep(4000); }
+
+  // pass 2: GPU scene on the surface (tessellated triangles + gradient +
+  // texture + blur). The fb still holds the reference for the diff.
+  unsafe { ruu_gfx_clear(24, 28, 40); }
+  let packed = draw_gpu_scene(&st, &dn, &st2, &shp, &img, f, oxf, oyf, sw, sh, fringe_on, brad);
+  var txtcode: int64 = 0;
+  if ncells > 0 {
+    if text_gpu::atlas_upload(&at) == 1 {
+      let d1 = text_gpu::draw_layout(&at, &lay1, tcol);
+      let d2 = text_gpu::draw_layout(&at, &lay2, tcol);
+      gpu::solid();
+      if d1 > 0 && d2 > 0 { txtcode = 1; }
+    }
+  }
+  let texcode = packed % 16;
+  let imgcode = (packed / 16) % 16;
+  let bk2 = (packed / 256) % 256;
+  let bk = (packed / 65536) % 16;
+  let bk3 = (packed / 1048576) % 16;
+  let imgcode2 = (packed / 16777216) % 256;
+  var texline = "tex=skip";
+  if texcode == 1 { texline = "tex=ok"; }
+  if texcode == 2 { texline = "tex=upload-fail"; }
+  if texcode == 3 { texline = "tex=init-fail"; }
+  var imgline = "img=fail";
+  if imgcode == 1 { imgline = "img=ok"; }
+  let surfh_gpu = unsafe { ruu_gfx_hash_rgb(ox, oy, rw, cdh) };
+  let ge1 = unsafe { ruu_gfx_gl_error() };
+  unsafe { ruu_gfx_swap(); }
+
+  // diff GPU surface vs CPU reference pixels
+  var same: int64 = 0;
+  var le2: int64 = 0;
+  var le16: int64 = 0;
+  var worse: int64 = 0;
+  var maxd: int64 = 0;
+  var isame: int64 = 0;
+  var ibad: int64 = 0;
+  var itot: int64 = 0;
+  var dbg: string = "";
+  var dbg2: string = "";
+  var dbg3: string = "";
+  var i: int64 = 0;
+  let tot = rw * cdh;
+  while i < tot {
+    let g = gpu::read_px(i % rw + ox, i / rw + oy);
+    let d = chan_diff(g, refpx[i as uint64] as uint32);
+    if d == 0 { same += 1; }
+    else { if d <= 2 { le2 += 1; } else { if d <= 16 { le16 += 1; } else { worse += 1; } } }
+    if d > maxd { maxd = d; }
+    if covs[i as uint64] == 255 {
+      itot += 1;
+      if d == 0 { isame += 1; } else { if d > 2 { ibad += 1; if len(dbg) < 200 { dbg = dbg + " (" + to_string(i % rw) + "," + to_string(i / rw) + ")d" + to_string(d) + "g" + to_string(g) + "c" + to_string(refpx[i as uint64]); } } }
+    }
+    if d > 2 && d <= 16 && len(dbg3) < 900 { dbg3 = dbg3 + " (" + to_string(i % rw) + "," + to_string(i / rw) + ")"; }
+    if d > 16 && len(dbg2) < 6000 { dbg2 = dbg2 + " (" + to_string(i % rw) + "," + to_string(i / rw) + ")d" + to_string(d) + "g" + to_string(g) + "c" + to_string(refpx[i as uint64]); }
+    i += 1;
+  }
+  var ipct: int64 = 0;
+  if itot > 0 { ipct = isame * 100 / itot; }
+  // DEBUG: CPU vs GPU pixel grids around a probe rect (env RUU_GFX_TIPDUMP=1)
+  var tip: string = "";
+  if tipdump > 0 {
+  // tipdump=1: image blits rect; tipdump=2: card+shadow rect (2x stride);
+  // anything else: star tip probe
+  var dx0: int64 = 768; var dy0: int64 = 170; var dw0: int64 = 27; var dh0: int64 = 26; var dstr: int64 = 1;
+  if tipdump == 1 { dx0 = 90; dy0 = 460; }
+  if tipdump == 2 { dx0 = 215; dy0 = 460; }
+  if tipdump == 3 { dx0 = 480; dy0 = 440; }
+  var ty: int64 = dy0;
+  while ty < dy0 + dh0 {
+    var tx: int64 = dx0;
+    while tx < dx0 + dw0 {
+      let g2 = gpu::read_px((tx + ox) as int64, (ty + oy) as int64);
+      let c2 = refpx[(ty * rw + tx) as uint64] as uint32;
+      tip = tip + to_string(tx) + "," + to_string(ty) + " g" + to_string(g2) + " c" + to_string(c2) + "\n";
+      tx += dstr;
+    }
+    ty += dstr;
+  }
+  match fs::write_text(dir + "/tips.txt", tip) { Ok(_) => { } Err(e) => { print("tips write failed"); } }
+  }
+  // self-check line: pin down the readback failure mode on the panel. px = one
+  // solid star-interior pixel, GPU vs CPU (must both be 240,90,60); zero/flip/
+  // bgra sampled every 13th pixel of the diff region: zero>0 means the
+  // readback returns black (MSAA default-FB / post-swap read), flip~100 means
+  // row order is inverted, bgra~100 means R and B are swapped.
+  let gpx = gpu::read_px(ox + (140.0 * f) as int64, oy + (140.0 * f) as int64);
+  let cpx = refpx[(((140.0 * f) as int64) * rw + (140.0 * f) as int64) as uint64];
+  var zc: int64 = 0;
+  var flc: int64 = 0;
+  var bgc: int64 = 0;
+  var sn: int64 = 0;
+  var j: int64 = 7;
+  while j < tot {
+    sn += 1;
+    let g2 = gpu::read_px(j % rw + ox, j / rw + oy);
+    if (g2 & 4294967040) == 0 { zc += 1; }
+    let fi = (cdh - 1 - j / rw) * rw + j % rw;
+    if chan_diff(g2 as uint32, refpx[fi as uint64] as uint32) <= 16 { flc += 1; }
+    let rr = (g2 >> 24) & 255;
+    let gg = (g2 >> 16) & 255;
+    let bb = (g2 >> 8) & 255;
+    let bgrapx = ((bb << 24) | (gg << 16) | (rr << 8) | (g2 & 255)) as uint32;
+    if chan_diff(bgrapx, refpx[j as uint64] as uint32) <= 16 { bgc += 1; }
+    j += 13;
+  }
+  let chkline = "chk px=g(" + to_string((gpx >> 24) & 255) + "," + to_string((gpx >> 16) & 255) + "," + to_string((gpx >> 8) & 255) + "," + to_string(gpx & 255) + ") c(" + to_string((cpx >> 24) & 255) + "," + to_string((cpx >> 16) & 255) + "," + to_string((cpx >> 8) & 255) + "," + to_string(cpx & 255) + ") zero=" + to_string(zc * 100 / sn) + "% flip=" + to_string(flc * 100 / sn) + "% bgra=" + to_string(bgc * 100 / sn) + "%";
+  status(dir, "done", "msaa=" + to_string(msaa) + " glerr=" + to_string(ge1) + " resolve=" + to_string(gpu::resolve()) + " fringe=" + to_string(fringe_on) + " scale=" + to_string(f) + " off=" + to_string(ox) + "x" + to_string(oy) + " " + texline + " " + imgline + " blur=" + to_string(bk) + " blur2=" + to_string(bk2) + " clip=" + to_string(bk3) + "/" + to_string(imgcode2) + " txt=" + to_string(ncells) + "/" + to_string(txtcode) + " kit=" + to_string(kitw) + "x" + to_string(kith) + "/" + to_string(kchit) +  "\nFBH=" + to_string(fbh) + " SURFH_CPU=" + surfh_cpu + " SURFH_GPU=" + surfh_gpu + "\nsame=" + to_string(same * 100 / tot) + "% le2=" + to_string(le2) + " le16=" + to_string(le16) + " worse=" + to_string(worse) + " maxd=" + to_string(maxd) + "\ninterior n=" + to_string(itot) + " same=" + to_string(ipct) + "% bad=" + to_string(ibad) + "\n" + chkline + "\ndbg" + dbg + "\nwst" + dbg2 + "\nmid" + dbg3);
+
+  // final stage: the numbers on screen. resp.txt is app-private, so the device run has to
+  // report itself: this frame is drawn into the canvas and blitted, and it stays up until
+  // the surface is recreated. Screenshot this one.
+  if (os::env("RUU_GFX_NOPANEL") ?? "0") != "1" {
+  gfx::clear(&mut c, gfx::rgb(14, 16, 24));
+  let pl0 = "glerr=" + to_string(ge1) + " resolve=" + to_string(gpu::resolve()) + " fringe=" + to_string(fringe_on) + " msaa=" + to_string(msaa);
+  let pl1 = "same=" + to_string(same * 100 / tot) + "% le16=" + to_string(le16) + " worse=" + to_string(worse) + " maxd=" + to_string(maxd);
+  let pl2 = "interior n=" + to_string(itot) + " same=" + to_string(ipct) + "% bad=" + to_string(ibad);
+  let pl3 = texline + " " + imgline + " blur=" + to_string(bk) + "/" + to_string(bk2) + " clip=" + to_string(bk3) + "/" + to_string(imgcode2);
+  let pl4 = "txt=" + to_string(ncells) + "/" + to_string(txtcode) + " FBH=" + to_string(fbh);
+  let pl5 = "SURFH_CPU=" + surfh_cpu;
+  let pl6 = "SURFH_GPU=" + surfh_gpu;
+  let pl7 = "scale=" + to_string(f) + " off=" + to_string(ox) + "x" + to_string(oy) + " " + to_string(sw) + "x" + to_string(sh);
+  // How many surfaces the wrapper has handed this program. 1 means no recreate happened before
+  // this frame; a larger number means the window was recreated and the repaint loop below is what
+  // puts the GPU scene back (the panel itself stays up until a recreate, so this line says which
+  // frame the screenshot is).
+  let pl8 = "gen=" + to_string(unsafe { ruu_gfx_surface_gen() });
+  let pcol = gfx::rgb(235, 240, 250);
+  gfx::draw_text(&mut c, "Ruu GPU device build", 24, 40, 3, pcol);
+  gfx::draw_text(&mut c, "post-gpu4: fringe AA, atlas text, image, blur, clip", 24, 110, 2, gfx::rgb(150, 170, 200));
+  gfx::draw_text(&mut c, pl0, 24, 200, 2, pcol);
+  gfx::draw_text(&mut c, pl1, 24, 250, 2, pcol);
+  gfx::draw_text(&mut c, pl2, 24, 300, 2, pcol);
+  gfx::draw_text(&mut c, pl3, 24, 350, 2, pcol);
+  gfx::draw_text(&mut c, pl4, 24, 400, 2, pcol);
+  gfx::draw_text(&mut c, pl5, 24, 450, 2, pcol);
+  gfx::draw_text(&mut c, pl6, 24, 500, 2, pcol);
+  gfx::draw_text(&mut c, pl7, 24, 550, 2, pcol);
+  gfx::draw_text(&mut c, chkline, 24, 620, 2, gfx::rgb(255, 220, 140));
+  gfx::draw_text(&mut c, pl8, 24, 570, 2, gfx::rgb(255, 220, 140));
+  unsafe { ruu_gfx_blit(0, 0); }
+  unsafe { ruu_gfx_swap(); }
+  unsafe { ruu_gfx_sleep(6000); }
+  }
+
+  // Keep the GPU scene on screen and repaint it whenever the surface is recreated (the wrapper
+  // calls nativeSurface again on a resize or an inset change, and a recreated window comes back
+  // empty). The check is the surface generation, not ruu_gfx_ready(): ready() brings the surface
+  // up itself, so polling it always answered 1 and the "it was down" edge never happened, which
+  // left the recreated window showing the last frame instead of the GPU scene.
+  var gen: int64 = unsafe { ruu_gfx_surface_gen() };
+  while true {
+    if unsafe { ruu_gfx_ready() } != 0 {
+      let g2 = unsafe { ruu_gfx_surface_gen() };
+      if g2 != gen {
+        gen = g2;
+        unsafe { ruu_gfx_clear(24, 28, 40); }
+        draw_gpu_scene(&st, &dn, &st2, &shp, &img, f, oxf, oyf, sw, sh, fringe_on, brad);
+        if ncells > 0 {
+          if text_gpu::atlas_upload(&at) == 1 {
+            text_gpu::draw_layout(&at, &lay1, tcol);
+            text_gpu::draw_layout(&at, &lay2, tcol);
+            gpu::solid();
+          }
+        }
+        unsafe { ruu_gfx_swap(); }
+      }
+    }
+    unsafe { ruu_gfx_sleep(500); }
+  }
+}

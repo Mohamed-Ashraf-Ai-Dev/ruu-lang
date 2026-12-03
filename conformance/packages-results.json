@@ -1,0 +1,33 @@
+{
+  "rev": "2a73d0618231d75881cd6a29b431e00e7ab5f523",
+  "results": [
+    {
+      "project": "ok",
+      "ref": {
+        "stdout": "42\nhi ruu\n",
+        "code": 0,
+        "stderr": ""
+      },
+      "cells": {
+        "js": "PASS",
+        "llvm": "PASS",
+        "wasm": "PASS"
+      },
+      "ref_ok": true
+    },
+    {
+      "project": "trap",
+      "ref": {
+        "stdout": "before\n",
+        "code": 1,
+        "stderr": "deps/util/lib.ruu:3:12: runtime error [divzero] division by zero\n"
+      },
+      "cells": {
+        "js": "PASS",
+        "llvm": "PASS",
+        "wasm": "PASS"
+      },
+      "ref_ok": true
+    }
+  ]
+}

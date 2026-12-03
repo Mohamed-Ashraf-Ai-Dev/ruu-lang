@@ -1,0 +1,119 @@
+name: Release
+
+# Ruu is distributed from GitHub releases. Push a tag that matches the version in
+# package.json and this workflow tests the tree, builds the tarball, checks it the way a
+# user would install it, and attaches the tarball and its sha256 to the release. Nothing is
+# published to the npm registry: package.json is `private`, so `npm publish` refuses to run.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+env:
+  ZIG_URL: https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+
+jobs:
+  release:
+    name: test, pack and attach the release assets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # The llvm backend drives the clang inside a zig distribution; without it part of the
+      # suite cannot run and a release would ship untested.
+      - name: Install zig 0.17.1
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      - name: The tag matches package.json
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME does not match package.json version $version" >&2
+            exit 1
+          fi
+
+      - name: Test
+        run: npm test
+
+      - name: Conformance
+        run: node conformance/run.js
+
+      - name: Pack
+        run: |
+          set -euo pipefail
+          npm pack
+          tar -tzf ./ruu-lang-*.tgz > "$RUNNER_TEMP/tarball.txt"
+          echo "files in the tarball: $(wc -l < "$RUNNER_TEMP/tarball.txt")"
+          if grep -qE '^package/(tests|node_modules|conformance|\.github)/' "$RUNNER_TEMP/tarball.txt"; then
+            echo "the tarball must not ship tests/, conformance/, .github/ or node_modules/" >&2
+            exit 1
+          fi
+          if ! grep -q '^package/crypto/' "$RUNNER_TEMP/tarball.txt"; then
+            echo "the tarball is missing crypto/, which std/ imports" >&2
+            exit 1
+          fi
+          if grep -qE '^package/.*\.(rej|orig)$' "$RUNNER_TEMP/tarball.txt"; then
+            echo "the tarball carries a patch reject or backup file" >&2
+            exit 1
+          fi
+          sha256sum ./ruu-lang-*.tgz | sed 's| \./| |' > ./ruu-lang.tgz.sha256
+          cat ./ruu-lang.tgz.sha256
+
+      # Installs the way the README tells a reader to, from a directory that is not the
+      # checkout, so a path that only works inside the repository fails here.
+      - name: Install the tarball and smoke it
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          npm i -g --prefix "$RUNNER_TEMP/prefix" "$GITHUB_WORKSPACE"/ruu-lang-*.tgz
+          export PATH="$RUNNER_TEMP/prefix/bin:$PATH"
+          cp "$GITHUB_WORKSPACE/examples/fib.ruu" .
+          ruu --version
+          ruu run fib.ruu
+          ruu build --backend=js --out=jsbuild fib.ruu
+          node jsbuild/program.mjs
+          ruu build --backend=llvm --out=llvmbuild fib.ruu
+          ./llvmbuild/program
+
+      # The standalone tarballs (docs/DISTRIBUTION.md): each carries an official Node.js
+      # runtime, checksum-verified against nodejs.org by the tool, so a user needs no Node
+      # and no npm. Built for every platform, smoked for the one that can run here.
+      - name: Build the standalone tarballs
+        run: node tools/dist.mjs --platforms=all --out=dist
+
+      - name: Smoke the linux-x64 standalone tarball with no system Node
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          tar -xzf "$GITHUB_WORKSPACE"/dist/ruu-lang-*-linux-x64.tar.gz
+          cd ruu-lang-*-linux-x64
+          cp lib/examples/fib.ruu .
+          env -i PATH=/nonexistent HOME="$RUNNER_TEMP" ./bin/ruu --version
+          env -i PATH=/nonexistent HOME="$RUNNER_TEMP" ./bin/ruu run fib.ruu
+          env -i PATH=/nonexistent HOME="$RUNNER_TEMP" RUU_ZIG="$RUNNER_TEMP/zig/zig" ./bin/ruu build fib.ruu --backend=llvm --out=llvmb
+          ./llvmb/program
+
+      - name: Attach the tarballs and their checksums to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" \
+            ./ruu-lang-*.tgz ./ruu-lang.tgz.sha256 \
+            ./dist/ruu-lang-*.tar.gz ./dist/SHA256SUMS.txt \
+            --title "Ruu $GITHUB_REF_NAME" \
+            --generate-notes \
+            --verify-tag

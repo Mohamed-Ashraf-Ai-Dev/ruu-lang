@@ -1,0 +1,301 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The same shop as examples/web/shop.ruu (hand-written DOM and events), built with `ui`:
+// state, views, forms, router and layout come from the library. Build with
+//   ruu site build examples/site/webshop
+import ui;
+import web;
+
+struct Product { id: int64, name: string, price_cents: int64, desc: string, color: string }
+
+fn product_of(v: &JsonValue) -> Product {
+  return Product { id: ui::json_int(v, "id"), name: ui::json_str(v, "name"), price_cents: ui::json_int(v, "price_cents"), desc: ui::json_str(v, "desc"), color: ui::json_str(v, "color") };
+}
+
+fn products_of(v: &JsonValue) -> Vec<Product> {
+  var out: Vec<Product> = Vec::new();
+  for item in ui::json_items(v) { out.push(product_of(&item)); }
+  return out;
+}
+
+fn money(cents: int64) -> string {
+  let r = cents % 100;
+  var rs = to_string(r);
+  if r < 10 { rs = "0" + rs; }
+  return "$" + to_string(cents / 100) + "." + rs;
+}
+
+// ---------------------------------------------------------------- shared state
+struct Shop { cart: ui::State<Vec<(int64, int64)>>, dark: ui::State<bool> }
+
+// The cart lives in localStorage as "id:qty,id:qty".
+fn cart_parse(raw: string) -> Vec<(int64, int64)> {
+  var out: Vec<(int64, int64)> = Vec::new();
+  if string::is_empty(raw) { return out; }
+  for part in string::split(raw, ",") {
+    let kv = string::split(part, ":");
+    if kv.len() != 2 { continue; }
+    let id: int64 = core::unwrap_or(string::parse_int(kv[0]), 0);
+    let qty: int64 = core::unwrap_or(string::parse_int(kv[1]), 0);
+    if qty > 0 { out.push((id, qty)); }
+  }
+  return out;
+}
+
+fn new_shop() -> Shop {
+  let cart = ui::state(cart_parse(web::local_storage().get("cart") ?? ""));
+  ui::effect(|| {
+    var parts: Vec<string> = Vec::new();
+    for it in cart.get() { parts.push(to_string(it.0) + ":" + to_string(it.1)); }
+    if parts.len() == 0 { web::local_storage().remove("cart"); }
+    else { web::local_storage().set("cart", string::join(&parts, ",")); }
+  });
+  return Shop { cart: cart, dark: ui::dark_mode("theme") };
+}
+
+fn cart_count(shop: Shop) -> int64 {
+  var n: int64 = 0;
+  for it in shop.cart.get() { n += it.1; }
+  return n;
+}
+
+fn cart_change(shop: Shop, id: int64, delta: int64) {
+  shop.cart.update(|items: Vec<(int64, int64)>| {
+    var out: Vec<(int64, int64)> = Vec::new();
+    var seen = false;
+    for it in items {
+      if it.0 == id { seen = true; if it.1 + delta > 0 { out.push((id, it.1 + delta)); } }
+      else { out.push(it); }
+    }
+    if !seen && delta > 0 { out.push((id, delta)); }
+    return out;
+  });
+}
+
+// ---------------------------------------------------------------- catalog
+fn product_card(grid: web::Node, shop: Shop, p: Product) {
+  let card = ui::class(ui::div(grid), "card");
+  let pic = ui::class(ui::el_text(card, "div", core::unwrap_or(string::slice(p.name, 0, 1), "?")), "pic");
+  pic.set_style("background", p.color);
+  let body = ui::class(ui::div(card), "body");
+  ui::link(body, "/product/" + to_string(p.id), p.name);
+  ui::class(ui::el_text(body, "div", money(p.price_cents)), "price");
+  let add = ui::el_text(body, "button", "Add to cart");
+  add.set_attr("data-add", to_string(p.id));
+  add.on_click(|e: web::Event| { cart_change(shop, p.id, 1); });
+}
+
+fn catalog(page: web::Node, shop: Shop) {
+  ui::h1(page, "Shop");
+  let q = ui::state(ui::query("q"));
+  let none_yet: Vec<Product> = Vec::new();
+  let products = ui::state(none_yet);
+  let status = ui::state("Loading...");
+  let search = ui::id(ui::class(ui::el(page, "input"), "search"), "search");
+  search.set_attr("placeholder", "Search products ( / )");
+  search.set_value(q.peek());
+  search.on_input(|e: web::Event| { q.set(search.value()); });
+  let grid = ui::id(ui::grid(page, 190), "grid");
+  ui::each(grid, products, |g: web::Node, p: Product, i: uint64| { product_card(g, shop, p); });
+  let msg = ui::id(ui::class(ui::el(page, "div"), "msg"), "status");
+  ui::bind_text(msg, || status.get());
+
+  let load = |term: string| {
+    status.set("");
+    ui::get_json("/api/products?q=" + web::url_encode(term), |v: JsonValue| {
+      let list = products_of(&v);
+      if list.len() == 0 { status.set("Nothing matches \"" + term + "\""); }
+      products.set(list);
+    }, |m: string| { status.set(m); });
+  };
+  load(q.peek());
+  // wait until typing pauses, then search and keep the URL in sync
+  let later = ui::debounce(200.0, || {
+    let term = q.peek();
+    if string::is_empty(term) { web::replace_state("/"); } else { web::replace_state("/?q=" + web::url_encode(term)); }
+    load(term);
+  });
+  search.on_input(|e: web::Event| { later(); });
+}
+
+fn product_page(page: web::Node, shop: Shop) {
+  let id = ui::param("id");
+  ui::link(page, "/", "< back to shop");
+  let box = ui::id(ui::el_text(page, "div", "loading..."), "product");
+  web::get("/api/products/" + id).send(|res: Result<web::Response>| {
+    match res {
+      Result::Err(e) => { box.set_text("Could not load: " + e.code); }
+      Result::Ok(resp) => {
+        if resp.status == 404 { ui::class(box, "msg"); box.set_text("No such product"); return; }
+        match resp.json() {
+          Result::Err(e) => { box.set_text(e.code); }
+          Result::Ok(v) => {
+            let p = product_of(&v);
+            box.clear();
+            ui::class(box, "card");
+            web::set_title(p.name + " - Ruu Shop");
+            let body = ui::class(ui::div(box), "body");
+            ui::h1(body, p.name);
+            ui::p(body, p.desc);
+            ui::class(ui::p(body, money(p.price_cents)), "price");
+            ui::id(ui::button(body, "Add to cart", || { cart_change(shop, p.id, 1); }), "add");
+          }
+        }
+      }
+    }
+  });
+}
+
+// ---------------------------------------------------------------- cart
+fn cart_page(page: web::Node, shop: Shop) {
+  ui::h1(page, "Your cart");
+  let none_yet: Vec<Product> = Vec::new();
+  let products = ui::state(none_yet);
+  let status = ui::state("");
+  ui::get_json("/api/products", |v: JsonValue| { products.set(products_of(&v)); }, |m: string| { status.set(m); });
+  let box = ui::id(ui::view(page, |b: web::Node| {
+    var total: int64 = 0;
+    var any = false;
+    let all = products.get();
+    for it in shop.cart.get() {
+      for p in all {
+        if p.id != it.0 { continue; }
+        any = true;
+        total += p.price_cents * it.1;
+        let row = ui::class(ui::div(b), "row");
+        ui::class(ui::span(row, p.name), "grow");
+        let minus = ui::class(ui::button(row, "-", || { cart_change(shop, p.id, -1); }), "alt");
+        minus.set_attr("data-minus", to_string(p.id));
+        ui::span(row, to_string(it.1));
+        ui::class(ui::button(row, "+", || { cart_change(shop, p.id, 1); }), "alt");
+        ui::class(ui::span(row, money(p.price_cents * it.1)), "price");
+      }
+    }
+    if !any { ui::p(b, "The cart is empty."); return; }
+    ui::id(ui::class(ui::p(b, "Total " + money(total)), "price"), "total");
+    ui::class(ui::link(b, "/checkout", "Checkout"), "btn");
+  }), "cart");
+  ui::bind_text(ui::class(ui::el(page, "div"), "msg"), || status.get());
+}
+
+// ---------------------------------------------------------------- checkout
+// The client-side rule for each field: "" when fine, else the message.
+fn check(name: string, value: string) -> string {
+  if name == "name" && string::char_len(string::trim(value)) < 2 { return "Name is required"; }
+  if name == "email" && (!string::contains(value, "@") || !string::contains(value, ".")) { return "Email looks wrong"; }
+  if name == "zip" && (string::char_len(value) != 5 || !string::is_digit(value)) { return "ZIP must be 5 digits"; }
+  return "";
+}
+
+// A label, an input bound to `value`, and the field's message; checked when the user leaves it.
+fn form_field(form: web::Node, name: string, label_text: string, value: ui::State<string>, err: ui::State<string>) {
+  ui::el_text(form, "label", label_text);
+  let i = ui::input(form, "text", "", value);
+  i.set_attr("name", name);
+  i.set_id("f-" + name);
+  ui::bind_toggle(i, "bad", || !string::is_empty(err.get()));
+  i.on("blur", |e: web::Event| { err.set(check(name, value.peek())); });
+  let m = ui::id(ui::class(ui::el(form, "div"), "msg"), "m-" + name);
+  ui::bind_text(m, || err.get());
+}
+
+fn checkout_page(page: web::Node, shop: Shop) {
+  ui::h1(page, "Checkout");
+  let name = ui::state(web::local_storage().get("name") ?? "");
+  let email = ui::state(web::local_storage().get("email") ?? "");
+  let zip = ui::state("");
+  let e_name = ui::state("");
+  let e_email = ui::state("");
+  let e_zip = ui::state("");
+  let status = ui::state("");
+  let sending = ui::state(false);
+  let form = ui::id(ui::form(page, || {
+    e_name.set(check("name", name.peek()));
+    e_email.set(check("email", email.peek()));
+    e_zip.set(check("zip", zip.peek()));
+    if !string::is_empty(e_name.peek()) || !string::is_empty(e_email.peek()) || !string::is_empty(e_zip.peek()) {
+      status.set("Please fix the highlighted fields.");
+      return;
+    }
+    status.set("");
+    var items: Vec<JsonValue> = Vec::new();
+    for it in shop.cart.peek() {
+      items.push(json::obj(Vec::from(["id", "qty"]), Vec::from([json::int(it.0), json::int(it.1)])));
+    }
+    let keys = Vec::from(["name", "email", "zip", "items"]);
+    let vals = Vec::from([json::str(name.peek()), json::str(email.peek()), json::str(zip.peek()), json::arr(items)]);
+    let body = core::unwrap_or(json::stringify(json::obj(keys, vals)), "");
+    sending.set(true);
+    web::post_json("/api/orders", body).send(|res: Result<web::Response>| {
+      sending.set(false);
+      match res {
+        Result::Err(e) => { status.set("Network problem (" + e.code + "), nothing was ordered."); }
+        Result::Ok(resp) => {
+          match resp.json() {
+            Result::Err(e) => { status.set("Unexpected reply"); }
+            Result::Ok(v) => {
+              if resp.status == 201 {
+                web::local_storage().set("name", name.peek());
+                web::local_storage().set("email", email.peek());
+                shop.cart.set(Vec::new());
+                ui::navigate("/order/" + to_string(ui::json_int(&v, "id")));
+              } else if resp.status == 422 {
+                match json::get(v, "errors") {
+                  some(errs) => {
+                    e_name.set(ui::json_str(&errs, "name"));
+                    e_email.set(ui::json_str(&errs, "email"));
+                    e_zip.set(ui::json_str(&errs, "zip"));
+                    status.set(ui::json_str(&errs, "items"));
+                  }
+                  none => { status.set("Order rejected"); }
+                }
+              } else { status.set("Server error " + to_string(resp.status)); }
+            }
+          }
+        }
+      }
+    });
+  }), "checkout");
+  form_field(form, "name", "Full name", name, e_name);
+  form_field(form, "email", "Email", email, e_email);
+  form_field(form, "zip", "ZIP code", zip, e_zip);
+  let go = ui::submit_button(form, "Place order");
+  go.set_attr("class", "");
+  ui::effect(|| { go.set_disabled(sending.get()); });
+  ui::bind_text(ui::id(ui::class(ui::el(form, "p"), "msg"), "form-status"), || status.get());
+}
+
+fn order_page(page: web::Node, shop: Shop) {
+  let box = ui::id(ui::el_text(page, "div", "loading..."), "order");
+  ui::get_json("/api/orders/" + ui::param("id"), |v: JsonValue| {
+    box.clear();
+    ui::class(ui::h1(box, "Thank you, " + ui::json_str(&v, "name") + "!"), "ok");
+    ui::p(box, "Order #" + to_string(ui::json_int(&v, "id")) + " for " + money(ui::json_int(&v, "total_cents")) + ".");
+    ui::class(ui::link(box, "/", "Back to shop"), "btn");
+  }, |m: string| { ui::class(box, "msg"); box.set_text(m); });
+}
+
+// ---------------------------------------------------------------- app shell
+fn main() {
+  let root = ui::mount();
+  let shop = new_shop();
+  let header = ui::el(root, "header");
+  ui::class(ui::link(header, "/", "Ruu Shop"), "brand");
+  ui::link(header, "/", "Catalog");
+  let cart_link = ui::link(header, "/cart", "Cart ");
+  let badge = ui::id(ui::class(ui::el(cart_link, "span"), "badge"), "badge");
+  ui::bind_text(badge, || to_string(cart_count(shop)));
+  ui::class(ui::el(header, "span"), "sp");
+  ui::id(ui::class(ui::button(header, "Theme", || { ui::toggle_dark("theme", shop.dark); }), "alt"), "theme");
+
+  let routes = Vec::from([
+    ui::route("/", "Ruu Shop", |p: web::Node| { catalog(p, shop); }),
+    ui::route("/product/:id", "Product - Ruu Shop", |p: web::Node| { product_page(p, shop); }),
+    ui::route("/cart", "Cart - Ruu Shop", |p: web::Node| { cart_page(p, shop); }),
+    ui::route("/checkout", "Checkout - Ruu Shop", |p: web::Node| { checkout_page(p, shop); }),
+    ui::route("/order/:id", "Order - Ruu Shop", |p: web::Node| { order_page(p, shop); }),
+  ]);
+  ui::id(ui::outlet(root, routes, |p: web::Node| { ui::h1(p, "Page not found: " + ui::path()); }), "page");
+
+  web::shortcut("/", || { match web::by_id("search") { some(s) => { s.focus(); } none => {} } });
+  web::shortcut("shift+t", || { ui::toggle_dark("theme", shop.dark); });
+}

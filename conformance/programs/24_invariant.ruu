@@ -1,0 +1,12 @@
+// Struct invariant: checked at construction and after each field assignment.
+struct Range { lo: int32, hi: int32, invariant lo <= hi }
+
+fn main() {
+  var r = Range { lo: 1, hi: 5 };
+  r.hi = 9;
+  print(to_string(r.hi - r.lo));
+  r.lo = 4;
+  print(to_string(r.hi - r.lo));
+  r.lo = 10;
+  print("unreachable");
+}

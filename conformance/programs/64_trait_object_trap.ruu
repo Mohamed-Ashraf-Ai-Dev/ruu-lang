@@ -1,0 +1,18 @@
+// A trap raised inside a dynamically dispatched method, at a fixed position.
+trait Guard {
+  fn check(&self) -> int32;
+}
+
+struct G { n: int32 }
+
+impl Guard for G {
+  fn check(&self) -> int32 {
+    assert self.n > 0, "n must be positive";
+    return self.n;
+  }
+}
+
+fn main() {
+  let g: Guard = G { n: 0 };
+  print(to_string(g.check()));
+}

@@ -1,0 +1,14 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Shared state for the whole site: created once in main and handed to every page.
+import ui;
+
+pub struct Shop {
+  pub cart: ui::State<int64>,
+  pub name: ui::State<string>,
+  pub notes: ui::State<Vec<string>>,
+}
+
+pub fn new_shop() -> Shop {
+  let empty: Vec<string> = Vec::new();
+  return Shop { cart: ui::state(0 as int64), name: ui::persisted("shop.name", ""), notes: ui::state(empty) };
+}

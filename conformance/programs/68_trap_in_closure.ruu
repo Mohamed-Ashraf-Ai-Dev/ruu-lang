@@ -1,0 +1,11 @@
+// A trap inside a closure called from another function: position is the closure's operation.
+fn apply(f: fn(int32) -> int32, x: int32) -> int32 {
+  return f(x);
+}
+
+fn main() {
+  let d = 0;
+  let g = |x: int32| x / d;
+  print(to_string(apply(|x: int32| x + 1, 1)));
+  print(to_string(apply(g, 5)));
+}

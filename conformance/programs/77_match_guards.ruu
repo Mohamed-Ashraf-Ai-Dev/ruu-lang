@@ -1,0 +1,29 @@
+// Match arms with guards: first matching arm wins, guards see the bindings.
+enum Cmd { Move(int32, int32), Say(string), Quit }
+
+fn kind(c: Cmd) -> string {
+  match c {
+    Cmd::Move(x, y) if x == 0 && y == 0 => "stay",
+    Cmd::Move(x, _) if x < 0 => "left",
+    Cmd::Move(_, y) if y < 0 => "down",
+    Cmd::Move(_, _) => "other move",
+    Cmd::Say(s) if len(s) > 3 => "long say",
+    Cmd::Say(_) => "short say",
+    Cmd::Quit => "quit",
+  }
+}
+
+fn bucket(n: int32) -> string {
+  match n {
+    x if x < 0 => "neg",
+    0 => "zero",
+    x if x % 2 == 0 => "even",
+    _ => "odd",
+  }
+}
+
+fn main() {
+  print(kind(Cmd::Move(0, 0)) + "," + kind(Cmd::Move(-1, 5)) + "," + kind(Cmd::Move(3, -2)) + "," + kind(Cmd::Move(1, 1)));
+  print(kind(Cmd::Say("hello")) + "," + kind(Cmd::Say("hi")) + "," + kind(Cmd::Quit));
+  print(bucket(-4) + bucket(0) + bucket(8) + bucket(7));
+}

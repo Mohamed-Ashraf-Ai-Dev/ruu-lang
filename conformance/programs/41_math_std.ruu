@@ -1,0 +1,15 @@
+// math:: std functions: euclid and floor division, gcd, pow, clamp.
+fn main() {
+  print(to_string(math::abs_int(-9)));
+  print(to_string(math::div_floor(-7, 2)));
+  print(to_string(math::div_ceil(-7, 2)));
+  print(to_string(math::div_euclid(-7, 2)));
+  print(to_string(math::rem_euclid(-7, 2)));
+  print(to_string(math::rem_trunc(-7, 2)));
+  print(to_string(math::gcd(48, 18)));
+  print(to_string(math::lcm(4, 6)));
+  print(to_string(math::clamp_int(15, 0, 10)));
+  print(to_string(math::sign_int(-3)));
+  match math::pow_int(2, 62) { Ok(n) => { print(to_string(n)); } Err(e) => { print(e.code); } }
+  match math::pow_int(2, 64) { Ok(n) => { print(to_string(n)); } Err(e) => { print(e.code); } }
+}

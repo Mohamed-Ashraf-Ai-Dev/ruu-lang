@@ -1,0 +1,229 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { checkSource } from '../compiler/semantic/checker.js';
+import { loadFile } from '../compiler/interpreter/interpreter.js';
+
+const diags = (src) => checkSource(src).diagnostics.filter((d) => d.severity === 'error');
+const codes = (src) => diags(src).map((d) => d.code);
+const main = (body) => `fn main() { ${body} }`;
+const ok = (src) => assert.deepEqual(codes(src), []);
+
+const BAG = 'struct Bag { items: Vec<int32>, n: int32 } ';
+const VEC = 'var v: Vec<int32> = Vec::new(); v.push(1); ';
+
+test('use after move', () => {
+  const src = main(VEC + 'let w = v; print(to_string(v.len()));');
+  assert.deepEqual(codes(src), ['E0700']);
+  const d = diags(src)[0];
+  assert.match(d.message, /'v' was moved and cannot be used here/);
+  assert.equal(d.line, 1);
+  assert.equal(typeof d.col, 'number');
+});
+
+test('double move', () => {
+  const src = `fn take(v: Vec<int32>) -> uint64 { return v.len(); } ` + main(VEC + 'take(v); take(v);');
+  assert.deepEqual(codes(src), ['E0701']);
+});
+
+test('moving a field out of a struct kills only that field', () => {
+  const src = BAG + main('var b = Bag { items: Vec::new(), n: 1 }; let items = b.items; print(to_string(b.n)); print(to_string(b.items.len()));');
+  assert.deepEqual(codes(src), ['E0700']);
+  ok(BAG + main('var b = Bag { items: Vec::new(), n: 1 }; let items = b.items; print(to_string(b.n));'));
+});
+
+test('a value consumed in both branches of an if/else is fine; only use after the join is an error', () => {
+  const EAT = 'fn eat(v: Vec<int32>) -> uint64 { return v.len(); } ';
+  ok(EAT + main(VEC + 'let c = true; if c { print(to_string(eat(v))); } else { print(to_string(eat(v))); }'));
+  // a move in one branch is still a move after the join
+  assert.deepEqual(codes(EAT + main(VEC + 'let c = true; if c { eat(v); } print(to_string(v.len()));')), ['E0700']);
+  assert.deepEqual(codes(EAT + main(VEC + 'let c = true; if c { eat(v); } else { eat(v); } print(to_string(v.len()));')), ['E0700']);
+  // a branch that returns never reaches the join
+  ok(EAT + main(VEC + 'let c = true; if c { eat(v); return; } print(to_string(v.len()));'));
+});
+
+test('a concurrency handle joined in both branches is fine (attacker 1, issue C)', () => {
+  ok('fn sq(n: int64) -> int64 { return n * n; } ' + main(
+    'let job = concurrent::spawn_int64(sq, 2); let c = true; if c { print(to_string(concurrent::join_int64(job))); } else { print(to_string(concurrent::join_int64(job))); }'));
+});
+
+test('a value consumed in every match arm is fine; only use after the join is an error', () => {
+  const EAT = 'fn eat(v: Vec<int32>) -> uint64 { return v.len(); } ';
+  const M = 'enum R { A, B } ';
+  ok(M + EAT + main(VEC + 'let r = R::A; match r { R::A => { eat(v); } R::B => { eat(v); } }'));
+  assert.deepEqual(codes(M + EAT + main(VEC + 'let r = R::A; match r { R::A => { eat(v); } R::B => {} } print(to_string(v.len()));')), ['E0700']);
+});
+
+test('moving an outer variable inside a loop is caught on the next iteration', () => {
+  const EAT = 'fn eat(v: Vec<int32>) -> uint64 { return v.len(); } ';
+  // while: the second iteration would move an already-moved value (attacker 1, b02)
+  assert.deepEqual(codes(EAT + main(VEC + 'var i = 0; while i < 3 { eat(v); i += 1; }')), ['E0701']);
+  // loop and for, same rule
+  assert.deepEqual(codes(EAT + main(VEC + 'loop { eat(v); }')), ['E0701']);
+  assert.deepEqual(codes(EAT + main(VEC + 'var w: Vec<Vec<int32>> = Vec::new(); w.push(v); for x in w { eat(v); }')), ['E0701']);
+  // a value rebound every iteration is fine: the loop variable itself, and locals in the body
+  ok(EAT + main('var w: Vec<Vec<int32>> = Vec::new(); w.push(Vec::new()); for x in w { eat(x); }'));
+  ok(EAT + main(VEC + 'loop { let r = &v; print(to_string(r.len())); eat(v); v = Vec::new(); }'));
+  // ...but borrowing it again before the revive is a move error on the next iteration
+  assert.deepEqual(codes(EAT + main(VEC + 'loop { let r = &v; print(to_string(r.len())); v = Vec::new(); eat(v); }')), ['E0700']);
+});
+
+test('a branch that ends in break or continue does not move the value for the rest of the body', () => {
+  const EAT = 'fn eat(v: Vec<int32>) -> uint64 { return v.len(); } ';
+  ok(EAT + main(VEC + 'var i = 0; loop { if i > 2 { eat(v); break; } print(to_string(v.len())); i += 1; }'));
+  ok(EAT + main(VEC + 'var i = 0; loop { i += 1; if i < 2 { continue; } print(to_string(v.len())); if i > 2 { eat(v); break; } }'));
+  // but what the break path moved is still moved after the loop
+  assert.deepEqual(codes(EAT + main(VEC + 'loop { eat(v); break; } print(to_string(v.len()));')), ['E0700']);
+});
+
+test('plain data copies, so nothing is moved', () => {
+  ok(main('var a = 1; let b = a; print(to_string(a));'));
+  ok('struct P { x: int32 }' + main('let p = P { x: 1 }; let q = p; print(to_string(p.x)); print(to_string(q.x));'));
+});
+
+test('assigning a moved value brings it back', () => {
+  ok(`fn take(v: Vec<int32>) -> uint64 { return v.len(); } ` + main(VEC + 'take(v); v = Vec::new(); print(to_string(v.len()));'));
+});
+
+test('reading a place while it is mutably borrowed', () => {
+  const src = main('var x = 1; let r = &mut x; let s = &x; print(to_string(*r)); print(to_string(*s));');
+  assert.deepEqual(codes(src), ['E0702']);
+});
+
+test('two mutable borrows of the same place', () => {
+  const src = main('var x = 1; let r = &mut x; let s = &mut x; *r = 2; *s = 3;');
+  assert.deepEqual(codes(src), ['E0702']);
+});
+
+test('a borrow ends at the last use of the reference', () => {
+  ok(main('var x = 1; let r = &mut x; *r = 2; let s = &x; print(to_string(*s));'));
+  ok(main('var x = 1; { let r = &mut x; *r = 1; } let s = &x; print(to_string(*s));'));
+});
+
+test('assigning to a place that is borrowed', () => {
+  const src = main('var x = 1; let r = &x; x = 2; print(to_string(*r));');
+  assert.deepEqual(codes(src), ['E0705']);
+});
+
+test('moving a place that is borrowed', () => {
+  const src = `fn take(v: Vec<int32>) -> uint64 { return v.len(); } ` + main(VEC + 'let r = &v; take(v); print(to_string(r.len()));');
+  assert.deepEqual(codes(src), ['E0704']);
+});
+
+test('borrowing a moved place', () => {
+  const src = main(VEC + 'let w = v; let r = &v; print(to_string(w.len()));');
+  assert.deepEqual(codes(src), ['E0700']);
+});
+
+test('returning a reference to a local', () => {
+  const d = diags('fn f() -> &int32 { let x = 1; return &x; }');
+  assert.deepEqual(d.map((x) => x.code), ['E0703']);
+  assert.match(d[0].message, /local 'x'/);
+  assert.equal(d[0].line, 1);
+  ok('fn f(x: &int32) -> &int32 { return x; }');
+  ok('fn f(x: &int32) -> &int32 { return &*x; }');
+});
+
+test('returning a reference to a struct field of a local', () => {
+  const src = 'struct P { x: int32 } fn f() -> &int32 { let p = P { x: 1 }; return &p.x; }';
+  assert.deepEqual(codes(src), ['E0703']);
+});
+
+test('a temporary borrow ends with the statement', () => {
+  ok(`fn bump(v: &mut Vec<int32>) { v.push(1); } fn look(v: &Vec<int32>) -> uint64 { return v.len(); } ` +
+    main(VEC + 'bump(&mut v); bump(&mut v); print(to_string(look(&v)));'));
+});
+
+test('moves inside a branch are visible after it', () => {
+  const src = `fn take(v: Vec<int32>) -> uint64 { return v.len(); } ` +
+    main(VEC + 'if true { take(v); } print(to_string(v.len()));');
+  assert.deepEqual(codes(src), ['E0700']);
+});
+
+test('moves inside a loop body do not escape the loop', () => {
+  ok(`fn take(v: Vec<int32>) -> uint64 { return v.len(); } ` +
+    main('var total: uint64 = 0; for i in 0..2 { var w: Vec<int32> = Vec::new(); w.push(1); total += take(w); } print(to_string(total));'));
+});
+
+test('formatting builtins read, so they never consume their argument', () => {
+  ok(BAG + main('let b = Bag { items: Vec::new(), n: 1 }; print(to_string(b)); print(to_string(b.n));'));
+});
+
+test('the diagnostic names the file when one is known', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ruu-own-'));
+  const entry = join(dir, 'main.ruu');
+  writeFileSync(entry, 'fn main() {\n  var v: Vec<int32> = Vec::new();\n  let w = v;\n  print(to_string(v.len()));\n}\n');
+  const r = loadFile(entry);
+  const d = r.diagnostics.find((x) => x.code === 'E0700');
+  assert.equal(d.file, entry);
+  assert.equal(d.line, 4);
+  assert.equal(d.col, 19);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('ownership errors in an imported module point at that module', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ruu-own2-'));
+  writeFileSync(join(dir, 'lib.ruu'), 'pub fn f() -> uint64 {\n  var v: Vec<int32> = Vec::new();\n  let w = v;\n  return v.len();\n}\n');
+  writeFileSync(join(dir, 'main.ruu'), 'import lib;\nfn main() { print(to_string(lib::f())); }\n');
+  const r = loadFile(join(dir, 'main.ruu'));
+  const d = r.diagnostics.find((x) => x.code === 'E0700');
+  assert.match(d.file, /lib\.ruu$/);
+  assert.equal(d.line, 4);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('a program that only borrows cleanly has no ownership findings', () => {
+  ok(`
+    struct Acc { n: int32 }
+    impl Acc { fn add(&mut self, k: int32) { self.n += k; } fn get(&self) -> int32 { return self.n; } }
+    fn bump(a: &mut Acc) { a.add(1); }
+    fn main() {
+      var a = Acc { n: 0 };
+      bump(&mut a);
+      let r = &a;
+      print(to_string(r.get()));
+      bump(&mut a);
+    }
+  `);
+});
+
+test('a Vec element reference conflicts with a reallocation while it is live', () => {
+  const src = main(VEC + 'let r = &v[0]; v.push(2); print(to_string(*r));');
+  assert.deepEqual(codes(src), ['E0705']);
+});
+
+test('a Vec element reference whose last use precedes the push is fine', () => {
+  ok(main(VEC + 'let r = &v[0]; print(to_string(*r)); v.push(2); print(to_string(v[1]));'));
+});
+
+test('element writes and reads without a live reference are fine', () => {
+  ok(main(VEC + 'v.push(2); v[1] = 9; let a = v[0] + v[1]; print(to_string(a));'));
+});
+
+test('a mutable element borrow conflicts with a whole-Vec borrow and vice versa', () => {
+  assert.deepEqual(codes(main(VEC + 'let r = &mut v[0]; let s = &v; print(to_string(*r + s[0]));')), ['E0702']);
+  assert.deepEqual(codes(main(VEC + 'let s = &v; v[0] = 4; print(to_string(s[0]));')), ['E0705']);
+});
+
+test('a stored returned reference keeps the borrowed place alive', () => {
+  const P = 'fn pick(a: &int32) -> &int32 { return a; } fn rd(x: &int32) -> int32 { return *x; } ';
+  // let binding, then a write in a branch while the reference is live
+  assert.deepEqual(codes(P + main('var x = 1; let k = pick(&x); if rd(k) > 0 { x = 2; } print(to_string(*k));')), ['E0705']);
+  // assignment into an existing binding inside a condition block
+  assert.deepEqual(codes(P + main('var x = 1; var y = 2; var k: &int32 = &y; if { k = pick(&x); true } { x = 2; } print(to_string(*k));')), ['E0705']);
+  // a borrow of the same place in the condition does not shorten the stored one
+  assert.deepEqual(codes(P + main('var x = 1; let k = pick(&x); if rd(&x) > 0 { x = 2; print(to_string(*k)); }')), ['E0705']);
+  // the borrow ends at the reference's last use, so a later write is fine
+  ok(P + main('var x = 1; let k = pick(&x); print(to_string(*k)); x = 2; print(to_string(x));'));
+  // a chained call keeps the borrow alive through each step
+  assert.deepEqual(codes(P + main('var x = 1; let k = pick(pick(&x)); x = 2; print(to_string(*k));')), ['E0705']);
+});
+
+test('a borrow stored in a tuple keeps the borrowed place alive', () => {
+  const R = 'fn rd(x: &int32) -> int32 { return *x; } ';
+  assert.deepEqual(codes(R + main('var x = 1; let p = (&x, 2); if rd(p.0) > 0 { x = 4; } print(to_string(*p.0));')), ['E0705']);
+  // the borrow ends at the tuple's last use, so a later write is fine
+  ok(R + main('var x = 1; let p = (&x, 2); print(to_string(*p.0)); x = 4; print(to_string(x));'));
+});

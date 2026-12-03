@@ -1,0 +1,16 @@
+// Vec helpers in collections::, sorting, slicing, uniqueness.
+fn main() {
+  let v: Vec<int64> = Vec::from([5, 3, 9, 3, 1, 9]);
+  print(to_string(collections::sort_int(core::clone(&v))));
+  print(to_string(collections::unique_int(core::clone(&v))));
+  print(to_string(collections::reverse(core::clone(&v))));
+  print(to_string(collections::sum_int(&v)));
+  print(to_string(collections::min_int(&v) ?? -1));
+  print(to_string(collections::max_int(&v) ?? -1));
+  print(to_string(collections::contains_int(&v, 9)));
+  print(to_string(collections::index_of_int(&v, 9) ?? 99));
+  print(to_string(collections::count_int(&v, 3)));
+  print(to_string(collections::slice(core::clone(&v), 1, 4)));
+  let w: Vec<string> = Vec::from(["pear", "apple", "fig"]);
+  print(to_string(collections::sort_string(core::clone(&w))));
+}

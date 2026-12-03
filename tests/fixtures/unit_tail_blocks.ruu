@@ -1,0 +1,33 @@
+fn a(n: int32) {
+  let f = |x: int32| { if x > 1 { print("gt"); } };
+  f(n);
+}
+fn b(n: int32) {
+  let g = |x: int32| -> int32 { var t = x; if t > 5 { t = 5; } t };
+  print("{g(n)}");
+}
+fn c(n: int32) {
+  var log: Vec<int32> = Vec::new();
+  {
+    log.push(n);
+    if n > 1 { log.push(n * 2); }
+  }
+  print("{log.len()}");
+}
+fn d(n: int32) -> int32 {
+  let x = unsafe_free(n);
+  return x;
+}
+fn unsafe_free(n: int32) -> int32 {
+  var q = n;
+  {
+    if q > 2 { q += 1; }
+  }
+  return q;
+}
+fn e(n: int32) {
+  var t: int32 = 0;
+  if n > 0 { t += 1; if n > 1 { t += 10; } } else { t += 100; }
+  print("t {t}");
+}
+fn main() { a(1); a(2); b(3); b(9); c(1); c(2); print("{d(1)} {d(5)}"); e(1); e(2); e(0); }

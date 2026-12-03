@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Checks the wasm host-import marshalling (and the js backend's) with a host written for the
+// test: every extern type crosses in both directions. tests/wasm_host.test.js supplies the host.
+extern "js" fn t_add(a: int32, b: int32) -> int32;
+extern "js" fn t_neg_u(a: uint32) -> uint32;
+extern "js" fn t_big(a: int64) -> int64;
+extern "js" fn t_half(x: float64) -> float64;
+extern "js" fn t_not(b: bool) -> bool;
+extern "js" fn t_shout(s: string) -> string;
+extern "js" fn t_len(s: string) -> int32;
+extern "js" fn t_rev(b: bytes) -> bytes;
+extern "js" fn t_sum(b: bytes) -> int32;
+extern "js" fn t_call(f: fn());
+extern "js" fn t_call_s(f: fn(string));
+extern "js" fn t_call_f(f: fn(float64));
+extern "js" fn t_note(s: string);
+
+fn check(name: string, ok: bool) {
+  if ok { print("ok " + name); } else { print("FAIL " + name); }
+}
+
+fn hx(s: string) -> bytes {
+  match binary::hex_decode(s) {
+    Ok(b) => { return b; }
+    Err(e) => { return binary::zero(0); }
+  }
+}
+
+fn main() {
+  check("int32", t_add(40, 2) == 42);
+  check("int32 negative", t_add(-5, -6) == -11);
+  check("int32 extremes", t_add(2147483647, -2147483647) == 0);
+  check("uint32", t_neg_u(1) == 4294967295);
+  check("int64", t_big(9007199254740993) == 9007199254740994);
+  check("float64", t_half(5.0) == 2.5);
+  check("bool", t_not(false) && !t_not(true));
+  check("string", t_shout("héllo wörld") == "HÉLLO WÖRLD!");
+  check("string empty", t_shout("") == "!");
+  check("string len utf8", t_len("日本") == 6);
+  let b = hx("00ff10");
+  check("bytes in/out", binary::hex_encode(t_rev(b)) == "10ff00");
+  check("bytes sum", t_sum(b) == 271);
+  check("bytes empty", binary::len(t_rev(hx(""))) == 0);
+  var hits: int32 = 0;
+  t_call(|| { hits += 1; });
+  t_call(|| { hits += 10; });
+  check("callback fn()", hits == 11);
+  var got = "";
+  t_call_s(|s: string| { got = s; });
+  check("callback fn(string)", got == "from host: ünï");
+  var x: float64 = 0.0;
+  t_call_f(|v: float64| { x = v; });
+  check("callback fn(float64)", x == 16.5);
+  t_note("done");
+}

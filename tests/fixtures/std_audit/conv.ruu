@@ -1,0 +1,23 @@
+fn main() {
+  let big: int128 = 170141183460469231731687303715884105727;
+  let f: float64 = 1.0e30;
+  let nan: float64 = 0.0 / 0.0;
+  let h: decimal = 1.99d;
+  let bigd: decimal = 99999999999999999999.5d;
+  print(to_string(core::to_int(big)));
+  print(to_string(core::to_int(f)));
+  print(to_string(core::to_int(nan)));
+  print(to_string(core::to_int(-7.9)));
+  print(to_string(core::to_int(h)));
+  print(to_string(core::to_int(bigd)));
+  print(to_string(core::to_int(true)));
+  print(to_string(core::to_int(binary::zero(1))));
+  print(to_string(core::to_int(Vec::from([1]))));
+  print(to_string(core::to_float(big)));
+  print(to_string(core::to_float(h)));
+  print(to_string(core::to_float("x")));
+  print(to_string(core::to_float(binary::zero(1))));
+  print(to_string(core::to_bool(1)));
+  print(to_string(core::to_bool(Vec::from([1]))));
+  print(to_string(core::to_bool(h)));
+}

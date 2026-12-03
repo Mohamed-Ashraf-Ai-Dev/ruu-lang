@@ -1,0 +1,10 @@
+// unsafe block: reveal a secret's bytes, deterministic through a hash.
+fn main() {
+  shield let k = crypto::secret_from_bytes(crypto::utf8("fixed key"));
+  var digest = crypto::utf8("");
+  unsafe {
+    digest = crypto::sha256(crypto::reveal(k));
+  }
+  print(crypto::to_hex(digest));
+  print(to_string(crypto::secret_len(k)));
+}

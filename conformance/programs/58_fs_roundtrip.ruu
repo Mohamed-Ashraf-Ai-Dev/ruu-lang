@@ -1,0 +1,17 @@
+// fs:: inside the (empty) working directory: write, append, read, size, list, remove.
+fn show(r: Result<string>) { match r { Ok(t) => { print("[" + t + "]"); } Err(e) => { print(e.code); } } }
+
+fn main() {
+  print(to_string(fs::exists("a.txt")));
+  show(fs::read_text("a.txt"));
+  match fs::write_text("a.txt", "héllo\n") { Ok(_) => { print("wrote"); } Err(e) => { print(e.code); } }
+  match fs::append_text("a.txt", "second") { Ok(_) => { print("appended"); } Err(e) => { print(e.code); } }
+  show(fs::read_text("a.txt"));
+  print(to_string(fs::exists("a.txt")) + " " + to_string(fs::is_file("a.txt")) + " " + to_string(fs::is_dir("a.txt")));
+  match fs::size("a.txt") { Ok(n) => { print(to_string(n)); } Err(e) => { print(e.code); } }
+  match fs::create_dir("sub") { Ok(_) => { print("mkdir"); } Err(e) => { print(e.code); } }
+  match fs::create_dir("sub") { Ok(_) => { print("mkdir"); } Err(e) => { print(e.code); } }
+  match fs::list_dir(".") { Ok(v) => { print(to_string(v)); } Err(e) => { print(e.code); } }
+  match fs::remove_file("a.txt") { Ok(_) => { print("removed"); } Err(e) => { print(e.code); } }
+  print(to_string(fs::exists("a.txt")));
+}

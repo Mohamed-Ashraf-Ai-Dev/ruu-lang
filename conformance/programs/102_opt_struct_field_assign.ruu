@@ -1,0 +1,8 @@
+// Optional struct field initialised none, then assigned.
+struct P { a: int32, b: ?int32 }
+fn main() {
+  var q = P { a: 1, b: none };
+  print(to_string(q.b ?? 0));
+  q.b = 5;
+  print(to_string(q.b ?? 0));
+}

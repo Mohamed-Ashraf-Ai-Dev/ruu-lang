@@ -1,0 +1,28 @@
+// bytes as a value: equality, to_string (hex), in a Vec, an optional and a struct field.
+struct K { b: bytes, n: int64 }
+fn same(a: bytes, b: bytes) -> bool {
+  return a == b;
+}
+fn main() {
+  let a = crypto::from_hex("0102");
+  let b = crypto::from_hex("0103");
+  let c = crypto::from_hex("0102");
+  print(to_string(a == b));
+  print(to_string(a == c));
+  print(to_string(a != b));
+  print(to_string(crypto::from_hex("") == crypto::from_hex("")));
+  print(to_string(same(a, crypto::from_hex("01"))));
+  print(to_string(same(a, crypto::from_hex("010200"))));
+  print(to_string(crypto::from_hex("0102ff")));
+  let v: Vec<bytes> = Vec::from([crypto::from_hex("0102"), crypto::from_hex("")]);
+  print(to_string(v));
+  let u: Vec<bytes> = Vec::from([crypto::from_hex("0103")]);
+  print(to_string(v == u));
+  let o: ?bytes = crypto::from_hex("0a");
+  print(to_string(o));
+  let k = K { b: crypto::from_hex("0a0b"), n: 3 };
+  let m = K { b: crypto::from_hex("0a0c"), n: 3 };
+  print(to_string(k == m));
+  print(to_string(k));
+  print(to_string(k == k));
+}

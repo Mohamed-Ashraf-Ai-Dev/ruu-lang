@@ -1,0 +1,10 @@
+// Bytes round trip through the filesystem, including a NUL and high bytes.
+fn main() {
+  let data = crypto::from_hex("00ff10807f");
+  match fs::write_bytes("b.bin", data) { Ok(_) => { print("wrote"); } Err(e) => { print(e.code); } }
+  match fs::read_bytes("b.bin") { Ok(b) => { print(crypto::to_hex(b)); } Err(e) => { print(e.code); } }
+  match fs::size("b.bin") { Ok(n) => { print(to_string(n)); } Err(e) => { print(e.code); } }
+  match fs::read_text("b.bin") { Ok(t) => { print("text ok " + to_string(len(t))); } Err(e) => { print(e.code); } }
+  match fs::write_text("t.txt", "a\r\nb\n") { Ok(_) => { print("wrote"); } Err(e) => { print(e.code); } }
+  match fs::read_bytes("t.txt") { Ok(b) => { print(crypto::to_hex(b)); } Err(e) => { print(e.code); } }
+}

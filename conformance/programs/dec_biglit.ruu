@@ -1,0 +1,15 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Decimal literals wider than 128 bits, and casts of wide decimals.
+fn main() {
+  let a = 1234567890123456789012345678901234567890123456789012345678901234567890.5d;
+  let b = -99999999999999999999999999999999999999999999999999.99d;
+  print(to_string(a));
+  print(to_string(b));
+  print(to_string(a + b));
+  print(to_string(a * 0.5d));
+  print(to_string(a > b));
+  let f = a as float64;
+  print(to_string(f > 1.0e60));
+  print(to_string(0.1d as float64));
+  print(to_string(100000000000000000000000000000000000000.0d as float64 == 1.0e38));
+}

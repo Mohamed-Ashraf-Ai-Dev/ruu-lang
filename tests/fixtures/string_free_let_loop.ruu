@@ -1,0 +1,11 @@
+// A loop whose body binds a fresh string with let and only reads it: memory must stay flat.
+fn main() {
+  var i: int64 = 0;
+  var n: uint64 = 0;
+  while i < 3000000 {
+    let s = "item-{i}-suffix";
+    n = n + len(s);
+    i = i + 1;
+  }
+  print("{n}");
+}

@@ -1,0 +1,12 @@
+// time:: with fixed instants only (no clock): formats, parse, weekday, arithmetic.
+fn main() {
+  let t: int64 = 1700000000000;
+  print(time::format_iso(t));
+  print(time::format_date(t) + " " + time::format_time(t));
+  print(to_string(time::weekday(t)));
+  match time::add_millis(t, 86400000) { Ok(x) => { print(time::format_iso(x)); } Err(e) => { print(e.code); } }
+  print(to_string(time::is_leap_year(2024)) + to_string(time::is_leap_year(1900)));
+  match time::parse_iso("2024-02-29T12:30:00Z") { Ok(x) => { print(to_string(x)); } Err(e) => { print(e.code); } }
+  match time::parse_iso("2023-02-29") { Ok(x) => { print(to_string(x)); } Err(e) => { print(e.code); } }
+  match time::parse_iso("2024-01-01T00:00:00.1234Z") { Ok(x) => { print(to_string(x)); } Err(e) => { print(e.code); } }
+}

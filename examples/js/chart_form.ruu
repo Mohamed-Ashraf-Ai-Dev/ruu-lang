@@ -1,0 +1,147 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A form that fetches a data series from a server and draws it with Chart.js (a third-party
+// JS library driven through the `js` library). The chart type is remembered in localStorage,
+// the last request in sessionStorage. Test server: tests/web/server.mjs; Chart.js is loaded
+// from chart.umd.js next to program.html (or served at /chart.umd.js).
+import web;
+import js;
+import chartjs;
+
+fn jnum(v: JsonValue) -> float64 {
+  let f: float64 = core::unwrap_or(json::as_float(core::clone(&v)), -1.0);
+  if f != -1.0 { return f; }
+  let i: int64 = core::unwrap_or(json::as_int(v), 0);
+  return i as float64;
+}
+
+fn labels_and_values(v: JsonValue) -> (Vec<string>, Vec<float64>) {
+  var labels: Vec<string> = Vec::new();
+  var values: Vec<float64> = Vec::new();
+  match json::get(core::clone(&v), "labels") {
+    none => { }
+    some(ls) => {
+      var i: uint64 = 0;
+      loop {
+        match json::at(core::clone(&ls), i) {
+          none => { break; }
+          some(x) => { labels.push(core::unwrap_or(json::as_string(x), "?")); }
+        }
+        i += 1;
+      }
+    }
+  }
+  match json::get(v, "values") {
+    none => { }
+    some(vs) => {
+      var i: uint64 = 0;
+      loop {
+        match json::at(core::clone(&vs), i) {
+          none => { break; }
+          some(x) => { values.push(jnum(x)); }
+        }
+        i += 1;
+      }
+    }
+  }
+  return (labels, values);
+}
+
+fn draw(v: JsonValue, kind: string, status: web::Node) {
+  let pair = labels_and_values(v);
+  let count = pair.1.len();
+  // remove the previous chart canvas, then add a new one
+  for prev in web::query_all("#ui canvas") { prev.remove(); }
+  let m = js::mark();
+  match chartjs::canvas(520, 300) {
+    Err(e) => { status.set_text("canvas failed: " + e.message); }
+    Ok(cv) => {
+      match chartjs::chart(cv, kind, "Series from the server (" + kind + ")", pair.0, "value", pair.1, "#3b82f6") {
+        Err(e) => { status.set_text("chart failed: " + e.message); }
+        Ok(ch) => { status.set_text("drawn " + to_string(count) + " points as " + kind); }
+      }
+    }
+  }
+  js::reset(m);
+}
+
+fn select(form: web::Node, name: string, label: string, options: Vec<string>) -> web::Node {
+  let l = web::create("label");
+  l.set_text(label + " ");
+  let s = web::create("select");
+  s.set_attr("name", name);
+  s.set_id("f-" + name);
+  for o in options {
+    let opt = web::create("option");
+    opt.set_attr("value", o);
+    opt.set_text(o);
+    s.append(opt);
+  }
+  l.append(s);
+  form.append(l);
+  return s;
+}
+
+fn start() {
+  let root = web::root();
+  let form = web::create("form");
+  form.set_id("chart-form");
+  form.set_attr("style", "display:flex;gap:12px;flex-wrap:wrap;align-items:end;margin:8px 0");
+  let series = select(form, "series", "Series", Vec::from(["squares", "cubes", "triangular"]));
+  let kind = select(form, "kind", "Chart", Vec::from(["bar", "line", "doughnut"]));
+  let nl = web::create("label");
+  nl.set_text("Points ");
+  let n = web::create("input");
+  n.set_attr("name", "n");
+  n.set_attr("type", "number");
+  n.set_attr("min", "2");
+  n.set_attr("max", "12");
+  n.set_value("6");
+  n.set_id("f-n");
+  nl.append(n);
+  form.append(nl);
+  let go = web::create("button");
+  go.set_text("Draw");
+  go.set_attr("type", "submit");
+  form.append(go);
+  let status = web::create("p");
+  status.set_id("status-line");
+  root.append(form);
+  root.append(status);
+
+  let ls = web::local_storage();
+  let ss = web::session_storage();
+  kind.set_value(ls.get("chart_type") ?? "bar");
+  let last = ss.get("last_request") ?? "";
+  if !string::is_empty(last) {
+    let parts = string::split(last, "|");
+    if parts.len() == 2 { series.set_value(parts[0]); n.set_value(parts[1]); }
+  }
+
+  form.on_submit(|ev: web::Event| {
+    ev.prevent_default();
+    let s = series.value();
+    let k = kind.value();
+    let count = n.value();
+    ls.set("chart_type", k);
+    ss.set("last_request", s + "|" + count);
+    status.set_text("loading...");
+    web::get("/api/series?kind=" + web::url_encode(s) + "&n=" + web::url_encode(count)).send(|r: Result<web::Response>| {
+      match r {
+        Result::Err(e) => { status.set_text("request failed: " + e.code); }
+        Result::Ok(resp) => {
+          if !resp.ok { status.set_text("server refused (" + to_string(resp.status) + "): " + resp.text()); return; }
+          match resp.json() {
+            Result::Err(e) => { status.set_text("bad reply"); }
+            Result::Ok(v) => { draw(v, k, status); }
+          }
+        }
+      }
+    });
+  });
+  // draw once at start with the remembered settings
+  form.call("requestSubmit");
+}
+
+fn main() {
+  chartjs::load("chart.umd.js", || { start(); }, |e: string| { io::eprint_line("could not load Chart.js: " + e); });
+}

@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Recursion, loops and checked arithmetic.
+fn fib(n: uint32) -> uint64 {
+  if n < 2 { return n as uint64; }
+  var a: uint64 = 0;
+  var b: uint64 = 1;
+  for i in 1..n {
+    let next = a + b;
+    a = b;
+    b = next;
+  }
+  return b;
+}
+
+fn main() {
+  print(to_string(fib(10)));
+  print(to_string(fib(90)));
+}

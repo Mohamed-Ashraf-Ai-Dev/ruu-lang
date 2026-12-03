@@ -1,0 +1,22 @@
+// Arrays and Vec: index, set, push, pop, iteration, bounds-checked.
+fn sum(v: &Vec<int64>) -> int64 {
+  var t: int64 = 0;
+  for x in v { t += x; }
+  return t;
+}
+
+fn main() {
+  var a = [1, 2, 3];
+  let i: uint64 = 1;
+  a[i] = 20;
+  print(to_string(a));
+  print(to_string([[1, 2], [3, 4]]));
+  var v: Vec<int64> = Vec::new();
+  for k in 1..6 { v.push((k * k) as int64); }
+  print(to_string(v));
+  print(to_string(sum(&v)));
+  print(to_string(v.pop() ?? -1));
+  print(to_string(v.len()));
+  print(to_string(v.get(10) ?? -1));
+  print(to_string([1, 2] == [1, 2]));
+}

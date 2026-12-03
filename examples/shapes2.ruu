@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Methods, traits and contracts together.
+trait Shape {
+  fn area(&self) -> float64;
+  fn name(&self) -> string;
+}
+
+struct Rect { w: float64, h: float64, invariant w >= 0.0 && h >= 0.0 }
+struct Circle { r: float64 }
+
+impl Rect {
+  fn new(w: float64, h: float64) -> Self { return Self { w, h }; }
+  fn scale(&mut self, k: float64) { self.w *= k; self.h *= k; }
+}
+
+impl Shape for Rect {
+  fn area(&self) -> float64 { return self.w * self.h; }
+  fn name(&self) -> string { return "rect"; }
+}
+
+impl Shape for Circle {
+  fn area(&self) -> float64 { return 3.0 * self.r * self.r; }
+  fn name(&self) -> string { return "circle"; }
+}
+
+fn main() {
+  var r = Rect::new(2.0, 3.0);
+  r.scale(2.0);
+  let c = Circle { r: 2.0 };
+  print(r.name() + " " + to_string(r.area()));
+  print(c.name() + " " + to_string(c.area()));
+  // A negative scale breaks the invariant, so this call is expected to trap.
+  r.scale(-1.0);
+}

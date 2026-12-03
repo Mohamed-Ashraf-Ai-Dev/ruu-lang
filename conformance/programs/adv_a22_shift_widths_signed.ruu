@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn main() {
+  let a: int8 = -128;
+  let s: uint32 = 7;
+  print(to_string(a >> s));
+  let b: int64 = -9223372036854775807;
+  let t: uint32 = 63;
+  print(to_string(b >> t));
+  print(to_string((b - 1) >> t));
+  let c: uint64 = 18446744073709551615;
+  print(to_string(c >> t));
+  print(to_string(c << t));
+  let d: int16 = 1;
+  let u: uint32 = 15;
+  print(to_string(d << u));
+  let e: int32 = -1;
+  let v: uint32 = 31;
+  print(to_string(e << v));
+}

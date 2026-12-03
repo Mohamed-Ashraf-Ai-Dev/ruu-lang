@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// native_app: a wasm app that draws at the screen's own resolution. The page calls the exported
+// resize(width_px, height_px) with the screen area in device pixels (on start and whenever the
+// window or the pixel ratio changes); the app answers with a framebuffer of that size, so one
+// framebuffer pixel is one device pixel and text and edges stay sharp.
+//
+//   ruu build examples/gfx/native_app.ruu --backend=wasm --target=html --out=native
+import gfx_fb;
+
+fn paint(w: int32, h: int32) {
+  var c = gfx_fb::new_canvas(w, h);
+  gfx_fb::fill_rect(&mut c, 0, 0, w, h, gfx_fb::rgb(245, 246, 250));
+  // The picture scales with the area: a disc, a ring and a label sized from w.
+  let u = w / 20;
+  gfx_fb::fill_circle(&mut c, w / 2, h / 3, u * 3, gfx_fb::rgb(60, 100, 220));
+  gfx_fb::ring(&mut c, w / 2, h / 3, u * 4, u / 2 + 1, gfx_fb::rgb(220, 60, 60));
+  gfx_fb::draw_text(&mut c, "native {w}x{h}", u, h - u * 3, 2, gfx_fb::rgb(20, 20, 40));
+}
+
+fn main() {
+  paint(240, 280);
+}
+
+export fn resize(w: int32, h: int32) {
+  var hh = h;
+  if hh > w * 2 { hh = w * 2; }
+  paint(w, hh);
+}

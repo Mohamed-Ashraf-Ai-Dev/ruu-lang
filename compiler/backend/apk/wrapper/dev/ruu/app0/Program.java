@@ -1,0 +1,10 @@
+package dev.ruu.app0;
+// Ruu wrapper program: the .so exports Java_dev_ruu_app0_Program_run and
+// _nativeSurface (patched per-app to the app's package, same length).
+// The library is loaded by MainActivity, not in a static block here: a throw
+// from <clinit> hides the real reason behind "NoClassDefFoundError: <clinit>
+// failed for class Program", which says nothing about why the load failed.
+public class Program {
+  public static native int run();
+  public static native void nativeSurface(android.view.Surface s);
+}

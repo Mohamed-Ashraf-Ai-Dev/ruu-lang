@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// kitdraw: draws a kit layout tree onto the software canvas of the app's `gfx` module
+// (the same Canvas the Android graphics engine uses). The app supplies gfx.ruu and comp.ruu
+// next to its entry file, so this module resolves them from there.
+//
+//   import kit; import kitdraw;
+//   kit::layout(&mut root, w, h);
+//   kitdraw::draw(&root, &mut canvas, &images);
+//
+// Per box, in order: drop shadow (blurred round-rect), background (round-rect), image
+// (bilinear scaled to the box), text (gfx bitmap font, scale 2, in fg).
+
+import kit;
+import gfx;
+import comp;
+
+fn pack(rgb: int64, a: int64) -> uint32 {
+  return gfx::rgba(((rgb / 65536) % 256) as uint32, ((rgb / 256) % 256) as uint32, (rgb % 256) as uint32, a as uint32);
+}
+
+fn draw_into(b: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>) {
+  let x = b.rect.x as int32; let y = b.rect.y as int32;
+  let w = b.rect.w as int32; let h = b.rect.h as int32;
+  if b.sh_blur > 0 && w > 0 && h > 0 {
+    gfx::shadow_round_rect(c, x, y + 3, w, h, b.radius as int32, b.sh_blur as int32, (b.sh_color as uint32));
+  }
+  if b.bg >= 0 {
+    if b.radius > 0 { gfx::fill_round_rect(c, x, y, w, h, b.radius as int32, pack(b.bg, 255)); }
+    else { gfx::fill_rect(c, x, y, w, h, pack(b.bg, 255)); }
+  }
+  if b.img >= 0 && (b.img as uint64) < imgs.len() {
+    comp::blit_img_scaled(c, &imgs[b.img as uint64], x, y, w, h);
+  }
+  if len(b.text) > 0 {
+    // pad insets the box's own text, not only its children: kit::natural measures a text leaf as
+    // measure(text) + pad.l + pad.r, so drawing at the box edge put the first glyph on the border
+    // (a button label, the footer status line) and clipped it.
+    let l = b.pad.l as int32; let t = b.pad.t as int32;
+    var ih = h - t - (b.pad.b as int32);
+    if ih < 0 { ih = 0; }
+    gfx::draw_text(c, b.text, x + l, y + t + (ih - gfx::text_height(2)) / 2, 2, pack(b.fg, 255));
+  }
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    draw_into(&b.children[i], c, imgs);
+    i += 1;
+  }
+}
+
+// Draws the laid-out tree. `imgs` is the image table that Box.img indexes.
+pub fn draw(root: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>) {
+  draw_into(root, c, imgs);
+}

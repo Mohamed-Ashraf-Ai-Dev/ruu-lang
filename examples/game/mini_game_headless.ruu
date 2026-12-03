@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Headless run of the mini game: a fake clock (a fixed 1/60 s per frame) and scripted input, no
+// drawing and no browser. Prints a log line every 30 frames and a summary. The same bytes come out
+// of the interpreter, js, llvm and wasm.
+import mini_core;
+
+// Scripted stick and jump button by frame number: walk right, then left, hop now and then.
+fn script_x(frame: int64) -> float64 {
+  if frame < 150 { return 0.8; }
+  if frame < 300 { return -0.8; }
+  return 0.0;
+}
+fn script_jump(frame: int64) -> bool { return frame % 90 == 45; }
+
+fn main() {
+  var g = mini_core::new();
+  var f: int64 = 1;
+  while f <= 480 {
+    mini_core::step(&mut g, 1.0 / 60.0, script_x(f), script_jump(f));
+    if f % 30 == 0 { print(mini_core::line(&g)); }
+    f += 1;
+  }
+  let hit = mini_core::scene_hit(&mut g);
+  let ok = mini_core::scene_ok(&mut g);
+  print("scene: hit " + to_string(hit) + " player node " + to_string(mini_core::player_node(&g)) + " consistent " + to_string(ok));
+  print("final score " + to_string(mini_core::score(&g)) + " frames " + to_string(mini_core::frame(&g)));
+}

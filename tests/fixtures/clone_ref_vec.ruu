@@ -1,0 +1,10 @@
+fn mk(v: &Vec<int64>) -> fn(uint64) -> int64 {
+  let c = core::clone(v);
+  return |i: uint64| c[i];
+}
+fn main() {
+  var v: Vec<int64> = Vec::new();
+  v.push(11); v.push(22); v.push(33);
+  let f = mk(&v);
+  print("{f(0 as uint64)} {f(1 as uint64)} {f(2 as uint64)}");
+}

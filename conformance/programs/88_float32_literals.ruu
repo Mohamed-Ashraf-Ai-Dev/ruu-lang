@@ -1,0 +1,18 @@
+// float32 literals, parameters and struct fields round to single precision on every backend.
+struct S { v: float32 }
+fn id(x: float32) -> float32 { return x; }
+fn main() {
+  let g: float32 = 16777217.0;
+  print(to_string(g));
+  let d: float32 = 0.1;
+  print(to_string(d));
+  print(to_string(id(0.1)));
+  let s = S { v: 0.1 };
+  print(to_string(s.v));
+  print(to_string(d + 0.2));
+  print(to_string(-0.1 + d));
+  let e: float64 = 0.1;
+  print(to_string(e));
+  var arr: [float32; 2] = [0.1, 0.3];
+  print(to_string(arr[0] + arr[1]));
+}

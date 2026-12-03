@@ -1,0 +1,14 @@
+// Exact decimals: no float rounding.
+fn main() {
+  let a = 0.10d;
+  let b = 0.20d;
+  print(to_string(a + b));
+  print(to_string(19.99d * 3d));
+  print(to_string(100.00d - 0.01d));
+  print(to_string(a + b == 0.30d));
+  print(to_string(div_round(10d, 3d, 4, "half_up")));
+  print(to_string(div_round(2d, 3d, 2, "down")));
+  print(to_string(div_round(5d, 2d, 0, "half_even")));
+  print(to_string(div_round(-7d, 2d, 0, "floor")));
+  print(to_string(1.5d > 1.25d));
+}

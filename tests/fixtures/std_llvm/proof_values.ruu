@@ -1,0 +1,43 @@
+fn payload_of(pubk: bytes, ctx: string, p: proof) -> ?bytes {
+  let v = crypto::verify_proof(pubk, ctx, p)?;
+  return crypto::verified_payload(v);
+}
+fn show(r: ?bytes) {
+  if r == none { print("rejected") } else { print("ok " + crypto::to_hex(r ?? crypto::utf8(""))) }
+}
+struct Token { p: proof, name: string }
+enum Slot { Has(proof), Empty }
+
+fn main() {
+  let key = crypto::secret_from_bytes(crypto::from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"));
+  let pubk = crypto::ed25519_public(key);
+  let pr = crypto::prove(key, "login", crypto::utf8("hello"));
+  let b = crypto::proof_to_bytes(pr);
+  print(crypto::to_hex(b));
+  show(payload_of(pubk, "login", pr));
+  show(payload_of(pubk, "other", pr));
+  let wrongk = crypto::ed25519_public(crypto::secret_from_bytes(crypto::sha256(crypto::utf8("x"))));
+  show(payload_of(wrongk, "login", pr));
+  print(to_string(crypto::proof_from_bytes(b) == none));
+  print(to_string(crypto::proof_from_bytes(crypto::utf8("junk")) == none));
+  let e = crypto::prove(key, "c", crypto::utf8(""));
+  show(payload_of(pubk, "c", e));
+  let back = crypto::proof_from_bytes(b) ?? pr;
+  show(payload_of(pubk, "login", back));
+  // a tampered payload is rejected
+  let hex = crypto::to_hex(b);
+  let bent = crypto::proof_from_bytes(crypto::from_hex(string::replace(hex, "68656c6c6f", "68656c6c70"))) ?? pr;
+  show(payload_of(pubk, "login", bent));
+  // proof and verified inside aggregates
+  let t = Token { p: pr, name: "n" };
+  let s = Slot::Has(t.p);
+  let pair = (t.p, 1);
+  var v: Vec<proof> = Vec::new();
+  v.push(pair.0);
+  let r = crypto::verify_proof(pubk, "login", v.get(0) ?? t.p);
+  let w: ?verified = r;
+  print(to_string(w == none));
+  let tup = (r, 2);
+  print(to_string(tup.1));
+  print(to_string(crypto::prove(key, "login", crypto::utf8("hello")) == pr));
+}

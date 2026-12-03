@@ -1,0 +1,51 @@
+// Strings built from temporaries that must NOT be freed because something keeps them:
+// a Vec element, a struct field, a closure capture, a returned value, a re-used local.
+struct Tag { name: string, n: int64 }
+
+fn make(i: int64) -> string {
+  return "made-{i}-" + "x{i}";
+}
+
+fn label(i: int64) -> Tag {
+  let t = Tag { name: "tag-{i}-" + "end", n: i };
+  return t;
+}
+
+fn main() {
+  var v: Vec<string> = Vec::new();
+  var i: int64 = 0;
+  while i < 200 {
+    v.push("v{i}" + "-" + "{i}");
+    v.push("w-{i}");
+    i = i + 1;
+  }
+  var total: uint64 = 0;
+  var j: uint64 = 0;
+  while j < v.len() { total = total + len(v[j]); j = j + 1; }
+  print("{total} {v[0]} {v[1]} {v[399]}");
+
+  var tags: Vec<Tag> = Vec::new();
+  i = 0;
+  while i < 100 { tags.push(label(i)); i = i + 1; }
+  print("{tags[0].name} {tags[99].name} {tags[50].n}");
+
+  let pre = "p{1}" + "q";
+  let f = |i: int64| -> string { return pre + "{i}" + "!"; };
+  var k: int64 = 0;
+  var acc: string = "";
+  while k < 50 {
+    acc = f(k);
+    k = k + 1;
+  }
+  print("{acc} {pre}");
+
+  var keep: string = "";
+  i = 0;
+  while i < 300 {
+    let a = make(i);
+    let b = "{i}" + a + "{i}";
+    if i == 150 { keep = b; }
+    i = i + 1;
+  }
+  print("{keep} {make(7)}");
+}

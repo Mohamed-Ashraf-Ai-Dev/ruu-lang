@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Milestone 1: a real third-party JS library (Chart.js 4.4.1) driven from Ruu.
+// Build: ruu build examples/js/chart_demo.ruu --backend=js --target=html --out=out
+// Chart.js is loaded from chart.umd.js next to program.html.
+import js;
+import chartjs;
+
+fn draw() {
+  let m = js::mark();
+  let c = chartjs::canvas(520, 300);
+  match c {
+    Ok(cv) => {
+      var labels: Vec<string> = Vec::new();
+      var data: Vec<float64> = Vec::new();
+      var i: int64 = 1;
+      while i <= 6 {
+        labels.push("n={i}");
+        data.push((i * i) as float64);
+        i += 1;
+      }
+      let r = chartjs::chart(cv, "bar", "Squares, computed in Ruu", labels, "n squared", data, "#3b82f6");
+      match r {
+        Ok(ch) => { print("chart ok: " + ch.kind()); }
+        Err(e) => { io::eprint_line("chart failed: " + e.message); }
+      }
+    }
+    Err(e) => { io::eprint_line("canvas failed: " + e.message); }
+  }
+  js::reset(m);
+}
+
+fn main() {
+  chartjs::load("chart.umd.js", || { draw(); }, |e: string| { io::eprint_line("load failed: " + e); });
+}

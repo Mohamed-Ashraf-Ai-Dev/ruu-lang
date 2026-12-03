@@ -1,0 +1,13 @@
+// ensure using result and a violated postcondition on a non-first call.
+fn clamp_pos(x: int32) -> int32
+  ensure result >= 0
+{
+  if x > 100 { return 100; }
+  return x;
+}
+
+fn main() {
+  print(to_string(clamp_pos(5)));
+  print(to_string(clamp_pos(500)));
+  print(to_string(clamp_pos(-3)));
+}

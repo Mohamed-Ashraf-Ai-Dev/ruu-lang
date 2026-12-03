@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Benchmark kernel: sqlite CRUD — in-memory db, one transaction of prepared
+// inserts, then an aggregate query. NATIVE BACKENDS ONLY: sql:: answers
+// Err(sql::unsupported_backend) on the interpreter and the js backend, so this
+// kernel is excluded from the default suite until it can run natively
+// (bench/run.mjs --with-sqlite). Prints "RESULT <checksum>".
+import sqlite;
+
+fn main() {
+  var n: uint64 = 50000;
+  let args = os::args();
+  for a in args {
+    if a == "quick" { n = 5000; }
+  }
+  match sqlite::open_memory() {
+    Ok(db) => {
+      match db.exec("create table items (id integer primary key, name text, price real)") {
+        Ok(x) => {},
+        Err(e) => { print("ERR " + e.message); return; },
+      }
+      db.begin();
+      match db.prepare("insert into items (id, name, price) values (?1, ?2, ?3)") {
+        Ok(st) => {
+          var i: uint64 = 0;
+          while i < n {
+            st.bind_all(Vec::from([sqlite::int(i as int64), sqlite::text("item" + to_string(i % 997)), sqlite::float((i % 100) as float64 + 0.5)]));
+            st.step();
+            st.reset();
+            i += 1;
+          }
+          st.close();
+        },
+        Err(e) => { print("ERR " + e.message); return; },
+      }
+      db.commit();
+      match db.query_one("select count(*), cast(coalesce(sum(price), 0) as integer) from items", Vec::new()) {
+        Ok(row) => {
+          match row {
+            some(r) => { print("RESULT {sqlite::show(r.at(0))}:{sqlite::show(r.at(1))}"); },
+            none => { print("ERR no row"); },
+          }
+        },
+        Err(e) => { print("ERR " + e.message); },
+      }
+      db.close();
+    },
+    Err(e) => { print("ERR " + e.message); },
+  }
+}

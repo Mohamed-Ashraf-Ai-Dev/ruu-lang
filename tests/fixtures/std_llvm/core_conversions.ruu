@@ -1,0 +1,32 @@
+struct P { a: int64 }
+enum Color { Red, Green }
+fn main() {
+  let v: Vec<int64> = Vec::from([1]);
+  let t = (1, "a");
+  let arr: [int64; 2] = [1, 2];
+  let r: Result<int64> = core::ok(1);
+  print(core::type_name(1)); print(core::type_name(1.5)); print(core::type_name(true)); print(core::type_name("s"));
+  print(core::type_name(1.5d)); print(core::type_name(P { a: 1 })); print(core::type_name(Color::Red));
+  print(core::type_name(&v)); print(core::type_name(t)); print(core::type_name(arr)); print(core::type_name(r));
+  print(core::type_name(binary::from_utf8("x")));
+  print(to_string(core::equal(1, 1))); print(to_string(core::equal(1, 2))); print(to_string(core::equal("a", "a")));
+  print(to_string(core::equal(1, "a"))); print(to_string(core::equal(1.5, 1.5))); print(to_string(core::equal(true, false)));
+  print(to_string(core::equal(P { a: 1 }, P { a: 1 }))); print(to_string(core::equal(P { a: 1 }, P { a: 2 })));
+  print(to_string(core::equal(Vec::from([1, 2]), Vec::from([1, 2])))); print(to_string(core::equal(Vec::from([1, 2]), Vec::from([1, 3]))));
+  print(to_string(core::equal(t, (1, "a"))));
+  print(to_string(core::to_int(42))); print(to_string(core::to_int(-7))); print(to_string(core::to_int(true)));
+  print(to_string(core::to_int(3.99))); print(to_string(core::to_int(-3.99)));
+  print(to_string(core::to_int(1e30))); print(to_string(core::to_int(-9223372036854775808.0))); print(to_string(core::to_int(9223372036854775808.0)));
+  print(to_string(core::to_int(1.0 / 0.0))); print(to_string(core::to_int(0.0 / 0.0)));
+  print(to_string(core::to_int("42"))); print(to_string(core::to_int(arr)));
+  let big: uint64 = 18446744073709551615;
+  print(to_string(core::to_int(big)));
+  let ok64: uint64 = 5;
+  print(to_string(core::to_int(ok64)));
+  print(to_string(core::to_float(3))); print(to_string(core::to_float(2.5))); print(to_string(core::to_float(false)));
+  print(to_string(core::to_float(big))); print(to_string(core::to_float("x")));
+  print(to_string(core::to_bool(true))); print(to_string(core::to_bool(1))); print(to_string(core::to_bool("true")));
+  let n: ?int64 = none;
+  let s: ?int64 = 9;
+  print(to_string(core::or_else(n, 7))); print(to_string(core::or_else(s, 7)));
+}

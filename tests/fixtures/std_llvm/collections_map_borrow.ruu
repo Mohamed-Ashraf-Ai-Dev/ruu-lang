@@ -1,0 +1,19 @@
+fn count(m: Map) -> int64 { return collections::map_get(&m, "a") ?? 0; }
+fn main() {
+  var m = collections::map_new();
+  m = collections::map_set(m, "a", 1);
+  m = collections::map_set(m, "b", 2);
+  print(to_string(collections::map_len(&m)));
+  print(to_string(collections::map_get(&m, "b") ?? -1));
+  print(to_string(collections::map_has(m, "a")));
+  print(to_string(collections::map_keys(&m)));
+  print(to_string(collections::map_values(&m)));
+  print(to_string(collections::map_pairs(&m)));
+  print(to_string(count(core::clone(&m))));
+  var s = collections::set_new();
+  s = collections::set_add(s, "x");
+  var t = collections::set_add(collections::set_new(), "x");
+  print(to_string(collections::set_len(&s)) + to_string(collections::set_has(&s, "x")) + to_string(collections::set_items(&s)));
+  print(to_string(collections::set_is_subset(&s, &t)));
+  print(to_string(collections::map_len(core::clone(&m))));
+}

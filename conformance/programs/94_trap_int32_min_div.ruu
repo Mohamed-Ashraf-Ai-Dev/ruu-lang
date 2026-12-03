@@ -1,0 +1,8 @@
+// int32 minimum divided by -1, same class at a narrower width.
+fn main() {
+  let m: int32 = -2147483647 - 1;
+  let d: int32 = -1;
+  print(to_string(m / 2));
+  print(to_string(m / d));
+  print("unreachable");
+}

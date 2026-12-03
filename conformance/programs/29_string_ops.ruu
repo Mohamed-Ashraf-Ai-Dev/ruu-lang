@@ -1,0 +1,16 @@
+// String operations: split, trim, replace, compare, find, slice, case, pad.
+fn main() {
+  let parts = string::split("a, b ,c,, d", ",");
+  print(to_string(parts.len()));
+  for p in &parts { print("[" + string::trim(p) + "]"); }
+  print(string::replace("one two one", "one", "1"));
+  print(string::replace_all("one two one", "one", "1"));
+  print(to_string(string::compare("apple", "banana")));
+  print(to_string(string::compare("b", "a")));
+  print(to_string("Z" < "a"));
+  print(to_string(string::starts_with("prefix_x", "prefix")));
+  print(to_string(string::ends_with("x.ruu", ".ruu")));
+  print(string::pad_left("7", 4, "0"));
+  print(string::to_lower("ÀBC") + string::to_upper("straße"));
+  print(to_string(string::char_len("añb")) + " " + to_string(string::byte_len("añb")));
+}

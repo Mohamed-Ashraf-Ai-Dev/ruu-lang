@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A tappable demo page: a counter, a greeting from a text box, and a canvas where each tap
+// drops a dot. Build and open it on a phone:
+//   ruu build examples/ui/ui_demo.ruu --backend=js --target=html --out=demo
+//   (open demo/program.html; the page starts by itself)
+import widgets;
+
+fn main() {
+  let p = widgets::page("Ruu on the web");
+
+  // 1. A counter. The closure captures `count` by reference.
+  var count: int32 = 0;
+  let shown = widgets::text(p, "Taps: 0");
+  let r1 = widgets::row(p);
+  widgets::button(r1, "Tap me", || {
+    count += 1;
+    widgets::set_text(shown, "Taps: {count}");
+  });
+  widgets::button(r1, "Reset", || {
+    count = 0;
+    widgets::set_text(shown, "Taps: 0");
+  });
+
+  // 2. A greeting that follows the text box.
+  let hello = widgets::text(p, "Type your name:");
+  let r2 = widgets::row(p);
+  widgets::input(r2, "your name", |s: string| {
+    if string::is_empty(s) {
+      widgets::set_text(hello, "Type your name:");
+    } else {
+      widgets::set_text(hello, "Hello, {s}!");
+    }
+  });
+
+  // 3. A canvas: tap to drop a dot, Clear to start over.
+  widgets::text(p, "Tap the canvas:");
+  let c = widgets::canvas(p, 320, 200);
+  var xs: Vec<float64> = Vec::new();
+  var ys: Vec<float64> = Vec::new();
+  let redraw = || {
+    widgets::clear(c);
+    widgets::rect(c, "#eef", 0.0, 0.0, 320.0, 24.0);
+    widgets::label(c, "#224", "dots: {xs.len()}", 8.0, 4.0, 16.0);
+    var i: uint64 = 0;
+    while i < xs.len() {
+      widgets::rect(c, "tomato", xs[i] - 8.0, ys[i] - 8.0, 16.0, 16.0);
+      i += 1;
+    }
+  };
+  redraw();
+  widgets::on_tap(c, || {
+    xs.push(widgets::tap_x(c));
+    ys.push(widgets::tap_y(c));
+    redraw();
+  });
+  let r3 = widgets::row(p);
+  widgets::button(r3, "Clear", || {
+    xs.clear();
+    ys.clear();
+    redraw();
+  });
+  print("ready");
+}

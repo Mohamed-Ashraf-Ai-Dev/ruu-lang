@@ -1,0 +1,293 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// gl2d: a 2D sprite library on top of gl. A batched renderer (one draw call per texture
+// change), sprites with rotation and tint, sprite sheets and animation, tilemaps, a camera
+// with zoom, filled rectangles, and text (the browser's font engine rasterizes each string
+// once into a cached texture; the quad drawing is Ruu).
+//
+// Coordinates are pixels with (0, 0) at the top left and y growing downward, like a
+// canvas. Texture rows are top to bottom (row 0 is the top).
+//
+//   import gl; import gl2d;
+//   let ctx = gl::start(640, 400, false);
+//   var r = gl2d::renderer(640.0, 400.0);
+//   gl::loop_frames(|| {
+//     gl2d::begin(&mut r, 0.1, 0.1, 0.15);
+//     gl2d::rect(&mut r, 20.0, 20.0, 100.0, 60.0, 1.0, 0.5, 0.2, 1.0);
+//     gl2d::text(&mut r, "hello", 30.0, 30.0, 24.0, "white");
+//     gl2d::end(&mut r);
+//   });
+import gl;
+import glmath;
+
+const VS: string = "
+attribute vec2 a_pos;
+attribute vec2 a_uv;
+attribute vec4 a_col;
+uniform mat4 u_proj;
+varying vec2 v_uv;
+varying vec4 v_col;
+void main() {{
+  v_uv = a_uv;
+  v_col = a_col;
+  gl_Position = u_proj * vec4(a_pos, 0.0, 1.0);
+}}
+";
+
+const FS: string = "
+precision mediump float;
+varying vec2 v_uv;
+varying vec4 v_col;
+uniform sampler2D u_tex;
+void main() {{
+  gl_FragColor = texture2D(u_tex, v_uv) * v_col;
+}}
+";
+
+pub struct Renderer {
+  pub prog: int32, pub proj: int32, pub samp: int32,
+  pub vbo: int32, pub vao: int32,
+  pub white: int32,           // a 1x1 white texture, for rect()
+  pub w: float64, pub h: float64, // size of the drawing area in pixels
+  pub cam_x: float64, pub cam_y: float64, pub zoom: float64,
+  pub tex: int32,             // texture of the pending batch
+  pub verts: int32,           // vertices staged so far
+  pub draws: int32            // draw calls made in the last frame (for debugging)
+}
+
+// A part of a texture: u/v are 0..1 texture coordinates, w/h the size in texels.
+pub struct Region { pub tex: int32, pub u0: float64, pub v0: float64, pub u1: float64, pub v1: float64, pub w: float64, pub h: float64 }
+
+// ---- setup ----
+
+// Needs a current context (gl::start). w and h are the canvas size in pixels.
+pub fn renderer(w: float64, h: float64) -> Renderer {
+  let p = gl::program_attribs(VS, FS, "a_pos a_uv a_col");
+  let vao = gl::gl_vao();
+  gl::gl_bind_vao(vao);
+  let vbo = gl::gl_buffer();
+  gl::gl_bind_buffer(gl::ARRAY_BUFFER, vbo);
+  gl::gl_buffer_alloc(gl::ARRAY_BUFFER, 8 * 4 * 6 * 4096, gl::DYNAMIC_DRAW);
+  gl::gl_enable_attrib(0);
+  gl::gl_attrib_ptr(0, 2, gl::FLOAT, false, 32, 0);
+  gl::gl_enable_attrib(1);
+  gl::gl_attrib_ptr(1, 2, gl::FLOAT, false, 32, 8);
+  gl::gl_enable_attrib(2);
+  gl::gl_attrib_ptr(2, 4, gl::FLOAT, false, 32, 16);
+  gl::gl_bind_vao(0);
+  let white = gl::texture_solid(255, 255, 255, 255);
+  return Renderer {
+    prog: p, proj: gl::gl_uniform_loc(p, "u_proj"), samp: gl::gl_uniform_loc(p, "u_tex"),
+    vbo: vbo, vao: vao, white: white, w: w, h: h,
+    cam_x: 0.0, cam_y: 0.0, zoom: 1.0, tex: 0, verts: 0, draws: 0
+  };
+}
+
+// The whole of a texture as a region (size from the host once the texture has loaded;
+// pass the size yourself for textures you built from bytes).
+pub fn region(tex: int32, w: float64, h: float64) -> Region {
+  return Region { tex: tex, u0: 0.0, v0: 0.0, u1: 1.0, v1: 1.0, w: w, h: h };
+}
+
+// A render target's colour texture as a region. OpenGL stores the image bottom row first, so
+// this flips v: the picture shows the way it was rendered (up is up).
+pub fn target_region(t: gl::Target) -> Region {
+  return Region { tex: t.tex, u0: 0.0, v0: 1.0, u1: 1.0, v1: 0.0, w: t.w as float64, h: t.h as float64 };
+}
+
+// Cell `index` (row by row, from the top left) of a sheet with `cols` x `rows` equal cells.
+pub fn cell(tex: int32, cols: int32, rows: int32, index: int32, sheet_w: float64, sheet_h: float64) -> Region {
+  let cx = index % cols;
+  let cy = index / cols;
+  let du = 1.0 / (cols as float64);
+  let dv = 1.0 / (rows as float64);
+  return Region {
+    tex: tex, u0: (cx as float64) * du, v0: (cy as float64) * dv, u1: ((cx + 1) as float64) * du, v1: ((cy + 1) as float64) * dv,
+    w: sheet_w / (cols as float64), h: sheet_h / (rows as float64)
+  };
+}
+
+// Which frame of an animation at time t seconds: `frames` frames at `fps`, looping.
+pub fn frame_at(t: float64, fps: float64, frames: int32) -> int32 {
+  let n = glmath::floor(t * fps) as int32;
+  return ((n % frames) + frames) % frames;
+}
+
+// ---- frame ----
+
+fn flush(r: &mut Renderer) {
+  if r.verts == 0 { return; }
+  gl::gl_use_program(r.prog);
+  gl::gl_bind_vao(r.vao);
+  gl::gl_bind_buffer(gl::ARRAY_BUFFER, r.vbo);
+  gl::gl_buffer_sub_f32(gl::ARRAY_BUFFER, 0);
+  gl::gl_bind_texture(gl::TEXTURE_2D, r.tex, 0);
+  gl::gl_u1i(r.samp, 0);
+  gl::gl_draw_arrays(gl::TRIANGLES, 0, r.verts);
+  gl::gl_stage_clear();
+  r.verts = 0;
+  r.draws += 1;
+}
+
+fn upload_proj(r: &Renderer) {
+  // world -> pixels: (x - cam) * zoom, then pixels -> clip with y flipped
+  let sx = 2.0 * r.zoom / r.w;
+  let sy = -2.0 * r.zoom / r.h;
+  let m = glmath::Mat4 { m: [sx, 0.0, 0.0, 0.0,  0.0, sy, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,
+                             -r.cam_x * sx - 1.0, -r.cam_y * sy + 1.0, 0.0, 1.0] };
+  gl::gl_use_program(r.prog);
+  gl::gl_stage_clear();
+  var i: uint64 = 0;
+  while i < 16 {
+    gl::gl_stage_push(m.m[i]);
+    i += 1;
+  }
+  gl::gl_u_mat4(r.proj);
+  gl::gl_stage_clear();
+}
+
+// Starts a frame: sets the viewport to the whole canvas, clears to a colour, turns on
+// alpha blending and off depth testing, and loads the camera.
+pub fn begin(r: &mut Renderer, cr: float64, cg: float64, cb: float64) {
+  gl::gl_bind_framebuffer(0);
+  gl::gl_viewport(0, 0, gl::gl_canvas_w(), gl::gl_canvas_h());
+  gl::gl_clear_color(cr, cg, cb, 1.0);
+  gl::gl_clear(gl::COLOR_BUFFER_BIT);
+  gl::gl_disable(gl::DEPTH_TEST);
+  gl::gl_disable(gl::CULL_FACE);
+  gl::gl_enable(gl::BLEND);
+  gl::gl_blend_func(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+  r.draws = 0;
+  r.verts = 0;
+  r.tex = 0;
+  gl::gl_stage_clear();
+  upload_proj(r);
+}
+
+// Sends what is batched to the GPU. Call at the end of the frame (and before anything else
+// that draws).
+pub fn end(r: &mut Renderer) { flush(r); }
+
+// The camera: world point (x, y) shows at the top left of the canvas, scaled by zoom.
+// Call between begin and the draws that should use it (it flushes the batch first).
+pub fn camera(r: &mut Renderer, x: float64, y: float64, zoom: float64) {
+  flush(r);
+  r.cam_x = x;
+  r.cam_y = y;
+  r.zoom = zoom;
+  upload_proj(r);
+}
+
+// Converts a canvas pixel (such as gl::gl_mouse_x) to world coordinates under the camera.
+pub fn world_x(r: &Renderer, px: float64) -> float64 { return px / r.zoom + r.cam_x; }
+pub fn world_y(r: &Renderer, py: float64) -> float64 { return py / r.zoom + r.cam_y; }
+
+fn vtx(x: float64, y: float64, u: float64, v: float64, cr: float64, cg: float64, cb: float64, ca: float64) {
+  gl::gl_stage_push4(x, y, u, v);
+  gl::gl_stage_push4(cr, cg, cb, ca);
+}
+
+// A quad with its four corners given (clockwise from top left) and the texture region.
+fn quad(r: &mut Renderer, tex: int32, x0: float64, y0: float64, x1: float64, y1: float64, x2: float64, y2: float64, x3: float64, y3: float64,
+        u0: float64, v0: float64, u1: float64, v1: float64, cr: float64, cg: float64, cb: float64, ca: float64) {
+  if r.tex != tex { flush(r); r.tex = tex; }
+  if r.verts >= 6 * 4095 { flush(r); }
+  vtx(x0, y0, u0, v0, cr, cg, cb, ca);
+  vtx(x1, y1, u1, v0, cr, cg, cb, ca);
+  vtx(x2, y2, u1, v1, cr, cg, cb, ca);
+  vtx(x0, y0, u0, v0, cr, cg, cb, ca);
+  vtx(x2, y2, u1, v1, cr, cg, cb, ca);
+  vtx(x3, y3, u0, v1, cr, cg, cb, ca);
+  r.verts += 6;
+}
+
+// ---- drawing ----
+
+// A filled rectangle (colour components 0..1).
+pub fn rect(r: &mut Renderer, x: float64, y: float64, w: float64, h: float64, cr: float64, cg: float64, cb: float64, ca: float64) {
+  let t = r.white;
+  quad(r, t, x, y, x + w, y, x + w, y + h, x, y + h, 0.0, 0.0, 1.0, 1.0, cr, cg, cb, ca);
+}
+
+// A line segment of the given thickness, drawn as a rotated rectangle.
+pub fn line(r: &mut Renderer, x1: float64, y1: float64, x2: float64, y2: float64, thick: float64, cr: float64, cg: float64, cb: float64, ca: float64) {
+  let dx = x2 - x1;
+  let dy = y2 - y1;
+  let l = glmath::sqrt(dx * dx + dy * dy);
+  if l < 0.0001 { return; }
+  let nx = -dy / l * thick / 2.0;
+  let ny = dx / l * thick / 2.0;
+  let t = r.white;
+  quad(r, t, x1 + nx, y1 + ny, x2 + nx, y2 + ny, x2 - nx, y2 - ny, x1 - nx, y1 - ny, 0.0, 0.0, 1.0, 1.0, cr, cg, cb, ca);
+}
+
+// A region drawn at x, y, scaled to w x h.
+pub fn sprite(r: &mut Renderer, s: Region, x: float64, y: float64, w: float64, h: float64) {
+  quad(r, s.tex, x, y, x + w, y, x + w, y + h, x, y + h, s.u0, s.v0, s.u1, s.v1, 1.0, 1.0, 1.0, 1.0);
+}
+
+// Like sprite, with a tint colour (multiplied) and flips.
+pub fn sprite_tint(r: &mut Renderer, s: Region, x: float64, y: float64, w: float64, h: float64, cr: float64, cg: float64, cb: float64, ca: float64, flip_x: bool) {
+  var u0 = s.u0;
+  var u1 = s.u1;
+  if flip_x { u0 = s.u1; u1 = s.u0; }
+  quad(r, s.tex, x, y, x + w, y, x + w, y + h, x, y + h, u0, s.v0, u1, s.v1, cr, cg, cb, ca);
+}
+
+// A region of size w x h, centre at (cx, cy), rotated by `angle` radians (clockwise on screen).
+pub fn sprite_rot(r: &mut Renderer, s: Region, cx: float64, cy: float64, w: float64, h: float64, angle: float64, cr: float64, cg: float64, cb: float64, ca: float64) {
+  let c = glmath::cos(angle);
+  let sn = glmath::sin(angle);
+  let hw = w / 2.0;
+  let hh = h / 2.0;
+  let p0x = cx + (-hw) * c - (-hh) * sn;
+  let p0y = cy + (-hw) * sn + (-hh) * c;
+  let p1x = cx + hw * c - (-hh) * sn;
+  let p1y = cy + hw * sn + (-hh) * c;
+  let p2x = cx + hw * c - hh * sn;
+  let p2y = cy + hw * sn + hh * c;
+  let p3x = cx + (-hw) * c - hh * sn;
+  let p3y = cy + (-hw) * sn + hh * c;
+  quad(r, s.tex, p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y, s.u0, s.v0, s.u1, s.v1, cr, cg, cb, ca);
+}
+
+// A grid of tiles. `tiles` holds map_w * map_h tile numbers row by row (-1 = empty); tile n
+// is cell n of the sheet (cols x rows cells). Only tiles on screen are drawn.
+pub fn tilemap(r: &mut Renderer, tex: int32, cols: int32, rows: int32, tile: float64, tiles: &Vec<int32>, map_w: int32, map_h: int32) {
+  var first_x = glmath::floor(r.cam_x / tile) as int32;
+  var first_y = glmath::floor(r.cam_y / tile) as int32;
+  var last_x = glmath::floor((r.cam_x + r.w / r.zoom) / tile) as int32;
+  var last_y = glmath::floor((r.cam_y + r.h / r.zoom) / tile) as int32;
+  if first_x < 0 { first_x = 0; }
+  if first_y < 0 { first_y = 0; }
+  if last_x > map_w - 1 { last_x = map_w - 1; }
+  if last_y > map_h - 1 { last_y = map_h - 1; }
+  let du = 1.0 / (cols as float64);
+  let dv = 1.0 / (rows as float64);
+  var ty = first_y;
+  while ty <= last_y {
+    var tx = first_x;
+    while tx <= last_x {
+      let n = tiles[(ty * map_w + tx) as uint64];
+      if n >= 0 {
+        let cx = n % cols;
+        let cy = n / cols;
+        let x = (tx as float64) * tile;
+        let y = (ty as float64) * tile;
+        // inset by half a texel-ish to stop bleeding between neighbours
+        quad(r, tex, x, y, x + tile, y, x + tile, y + tile, x, y + tile,
+             (cx as float64) * du, (cy as float64) * dv, ((cx + 1) as float64) * du, ((cy + 1) as float64) * dv, 1.0, 1.0, 1.0, 1.0);
+      }
+      tx += 1;
+    }
+    ty += 1;
+  }
+}
+
+// Text at x, y (top left), px pixels tall, in any CSS colour. Returns its width in pixels.
+pub fn text(r: &mut Renderer, s: string, x: float64, y: float64, px: float64, css: string) -> float64 {
+  let t = gl::gl_text_texture(s, px, css);
+  let w = gl::gl_tex_w(t) as float64;
+  let h = gl::gl_tex_h(t) as float64;
+  quad(r, t, x, y, x + w, y, x + w, y + h, x, y + h, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0);
+  return w;
+}

@@ -1,0 +1,27 @@
+fn showg(r: Result<int64>) {
+  match r { Result::Ok(v) => print("ok " + to_string(v)), Result::Err(e) => print("err " + e.code + " | " + e.message) }
+}
+fn main() {
+  let a: Vec<int64> = Vec::from([5, 3, 9, 3, 1, 9]);
+  let e: Vec<int64> = Vec::new();
+  print(to_string(collections::reverse(core::clone(&a))) + to_string(collections::reverse(core::clone(&e))));
+  print(to_string(collections::concat(core::clone(&a), core::clone(&e))) + to_string(collections::concat(core::clone(&e), core::clone(&a))));
+  var i: uint64 = 0;
+  while i <= 8 {
+    showg(collections::get(&a, i));
+    i += 1;
+  }
+  showg(collections::get(&a, 18446744073709551615));
+  showg(collections::get(&e, 0));
+  print(to_string(collections::index_of_int(&a, 9) ?? 99) + " " + to_string(collections::index_of_int(&a, 7) ?? 99) + " " + to_string(collections::index_of_int(&e, 7) ?? 99));
+  print(to_string(collections::min_int(&a) ?? -1) + " " + to_string(collections::max_int(&a) ?? -1) + " " + to_string(collections::min_int(&e) ?? -1) + " " + to_string(collections::max_int(&e) ?? -1));
+  let mn: int64 = -9223372036854775807 - 1;
+  let x: Vec<int64> = Vec::from([mn, 0, 9223372036854775807]);
+  print(to_string(collections::min_int(&x) ?? 0) + " " + to_string(collections::max_int(&x) ?? 0));
+  let w: Vec<string> = Vec::from(["pear", "apple", "fig", "apple", "\u{FFFF}", "😀", "", "é", "Z"]);
+  print(to_string(collections::sort_string(core::clone(&w))));
+  print(to_string(collections::unique_string(core::clone(&w))));
+  print(to_string(collections::index_of_string(&w, "fig") ?? 99) + " " + to_string(collections::index_of_string(&w, "nope") ?? 99));
+  print(to_string(collections::reverse(core::clone(&w))));
+  print(to_string(collections::concat(core::clone(&w), Vec::from(["x"]))));
+}

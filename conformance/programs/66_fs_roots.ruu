@@ -1,0 +1,17 @@
+// Paths that look like they leave the root, in different spellings.
+fn r(label: string, x: Result<string>) { match x { Ok(t) => { print(label + " READ " + t); } Err(e) => { print(label + " " + e.code); } } }
+
+fn main() {
+  r("up", fs::read_text(".."));
+  r("up-up", fs::read_text("../.."));
+  r("sub-up", fs::read_text("sub/../../x"));
+  r("abs-etc", fs::read_text("/etc/hostname"));
+  r("abs-tmp", fs::read_text("/tmp/nothing"));
+  r("tilde", fs::read_text("~/x"));
+  r("dots", fs::read_text("..."));
+  r("backslash", fs::read_text("..\\x"));
+  print(to_string(fs::exists("..")) + to_string(fs::is_dir("..")) + to_string(fs::is_file("/etc/hostname")));
+  match fs::write_text("/tmp/ruu-conf-escape.txt", "x") { Ok(_) => { print("WROTE ABS"); } Err(e) => { print(e.code); } }
+  match fs::create_dir("../ruu-conf-escape-dir") { Ok(_) => { print("MADE DIR"); } Err(e) => { print(e.code); } }
+  match fs::list_dir("/") { Ok(_) => { print("LISTED ROOT"); } Err(e) => { print(e.code); } }
+}

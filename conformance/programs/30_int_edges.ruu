@@ -1,0 +1,15 @@
+// Integer limits: exact min and max values print and cast correctly.
+fn main() {
+  let a: int8 = -128;
+  let b: int8 = 127;
+  let c: uint8 = 255;
+  let d: int64 = -9223372036854775807 - 1;
+  let e: int64 = 9223372036854775807;
+  let f: uint64 = 18446744073709551615;
+  print(to_string(a) + " " + to_string(b) + " " + to_string(c));
+  print(to_string(d));
+  print(to_string(e));
+  print(to_string(f));
+  print(to_string(a as int16 - 1));
+  print(to_string(e / -1));
+}

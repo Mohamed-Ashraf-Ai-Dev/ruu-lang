@@ -1,0 +1,191 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// sound: real sound-file playback (wav/ogg/mp3 and anything else the platform decodes) for
+// programs built with `ruu build android`, written in Ruu on top of `channel`. Playback itself
+// runs in the wrapper activity through Android's MediaPlayer, so decoding is the platform's and
+// many sounds can play at once. On any other target (host, js, wasm) every call that needs the
+// wrapper returns Err("sound::no_wrapper", ...) after the wait time, or at once when GFX_DIR is
+// unset; argument checks always run first, everywhere.
+//
+//   import sound;
+//   let s = sound::load(dir + "/jump.wav")?;    // one Sound = one player; load a sound per simultaneous voice
+//   sound::set_volume(&s, 0.8)?; sound::set_looping(&s, true)?;
+//   sound::play(&s)?; ... sound::position_ms(&s) ... sound::stop(&s)?; sound::free(&s)?;
+//   sound::play_once(dir + "/coin.ogg", 1.0)?;  // fire and forget, overlaps with everything
+//
+// The path is a real filesystem path the app can read (the wrapper's files dir is os::env("GFX_DIR");
+// write bytes there with fs::write_bytes when a sound is embedded in the program).
+//
+// Rules:
+//  - load checks the wrapper answered, the file exists and the platform could decode it;
+//    errors are sound::no_wrapper, sound::no_file or sound::decode. A successful load knows the
+//    duration in ms (Sound.duration_ms).
+//  - play resumes a paused sound and replays a finished one from the start; stop pauses and
+//    rewinds to 0; pause keeps the position.
+//  - set_volume takes 0.0..1.0, set_looping a bool, seek_ms a position from 0; bad values are
+//    refused with Err("sound::bad_arg", ...) before any wrapper call, so they cost nothing.
+//  - position_ms is the platform's playback head; a finished (non-looping) sound reports its
+//    duration and is_playing false.
+//  - free releases the player's native resources; using a freed Sound gives Err("sound::bad_handle", ...).
+//  - play_once never fails because another sound is playing: each call gets its own transient
+//    player, released by the wrapper when the sound ends. It answers the duration in ms.
+import channel;
+
+pub struct Sound {
+  pub handle: int64,
+  pub duration_ms: int64,
+}
+
+fn bad(msg: string) -> Result<bool> { return core::err("sound::bad_arg", msg); }
+
+fn fin(x: float64) -> bool { return x - x == 0.0; }
+
+// Maps a channel error to a sound one. The wrapper answers "error <code> <message>"; channel
+// delivers that as Err("channel::sfx", "<code> <message>"), and the first word is lifted into
+// the code so callers can match sound::no_file / sound::decode / sound::bad_handle.
+fn map_err(e: StdError) -> StdError {
+  if e.code == "channel::no_dir" || e.code == "channel::no_wrapper" {
+    return StdError { code: "sound::no_wrapper", message: "this build is not running inside the Android wrapper, or it is an old wrapper without sound playback" };
+  }
+  if e.code == "channel::sfx" {
+    let parts = string::split(e.message, " ");
+    if parts.len() >= 1 && len(parts[0]) > 0 {
+      var rest = "";
+      var i: uint64 = 1;
+      while i < parts.len() { if i > 1 { rest = rest + " "; } rest = rest + parts[i]; i += 1; }
+      return StdError { code: "sound::" + parts[0], message: rest };
+    }
+  }
+  return StdError { code: "sound::wrapper", message: e.code + ": " + e.message };
+}
+
+fn call(payload: string, wait_ms: int64) -> Result<string> {
+  match channel::call("sfx", payload, wait_ms) {
+    Ok(t) => { return core::ok(t); }
+    Err(e) => { let m = map_err(e); return core::err(m.code, m.message); }
+  }
+}
+
+// Splits "h=3 dur=300" style replies. Returns the value after "<key>=", or "".
+fn field(t: string, key: string) -> string {
+  let parts = string::split(t, " ");
+  var i: uint64 = 0;
+  while i < parts.len() {
+    let kv = string::split(parts[i], "=");
+    if kv.len() == 2 && kv[0] == key { return kv[1]; }
+    i += 1;
+  }
+  return "";
+}
+
+fn pint(s: string) -> int64 {
+  match string::parse_int(s) {
+    Ok(v) => { return v; }
+    Err(e) => { return 0; }
+  }
+}
+
+fn cmd(s: &Sound, what: string, wait_ms: int64) -> Result<string> {
+  return call(what + " " + to_string(s.handle), wait_ms);
+}
+
+// Loads and decodes a sound file. Ok(Sound) carries the handle and the duration in ms.
+pub fn load(path: string) -> Result<Sound> {
+  if len(path) == 0 { return core::err("sound::bad_arg", "path is empty"); }
+  match call("load " + path, 20000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      let h = pint(field(t, "h"));
+      if h < 1 { return core::err("sound::protocol", "bad load reply from the wrapper: " + t); }
+      return core::ok(Sound { handle: h, duration_ms: pint(field(t, "dur")) });
+    }
+  }
+}
+
+// Starts or resumes playback. A sound that played to the end starts again from the beginning.
+pub fn play(s: &Sound) -> Result<bool> {
+  match cmd(s, "play", 5000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => { return core::ok(true); }
+  }
+}
+
+// Pauses, keeping the position.
+pub fn pause(s: &Sound) -> Result<bool> {
+  match cmd(s, "pause", 5000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => { return core::ok(true); }
+  }
+}
+
+// Stops and rewinds to 0; the next play starts from the beginning.
+pub fn stop(s: &Sound) -> Result<bool> {
+  match cmd(s, "stop", 5000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => { return core::ok(true); }
+  }
+}
+
+// Jumps to a position in ms (0..duration). Values outside are refused before the wrapper call.
+pub fn seek_ms(s: &Sound, ms: int64) -> Result<bool> {
+  if ms < 0 { return bad("seek position must be >= 0 ms"); }
+  match call("seek " + to_string(s.handle) + " " + to_string(ms), 5000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => { return core::ok(true); }
+  }
+}
+
+// The playback head in ms (the sound's duration once a non-looping sound has finished).
+pub fn position_ms(s: &Sound) -> Result<int64> {
+  match cmd(s, "pos", 5000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => { return core::ok(pint(t)); }
+  }
+}
+
+// True while the platform reports the sound playing.
+pub fn is_playing(s: &Sound) -> bool {
+  match cmd(s, "state", 5000) {
+    Err(e) => { return false; }
+    Ok(t) => { return t == "playing"; }
+  }
+}
+
+// Per-sound volume, 0.0 (silent) to 1.0 (full). Refused outside that range.
+pub fn set_volume(s: &Sound, volume: float64) -> Result<bool> {
+  if !fin(volume) || volume < 0.0 || volume > 1.0 { return bad("volume must be between 0.0 and 1.0"); }
+  let milli = (volume * 1000.0) as int64;
+  match call("vol " + to_string(s.handle) + " " + to_string(milli), 5000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => { return core::ok(true); }
+  }
+}
+
+// Repeats the sound until paused, stopped or freed.
+pub fn set_looping(s: &Sound, on: bool) -> Result<bool> {
+  var flag = "0";
+  if on { flag = "1"; }
+  match call("loop " + to_string(s.handle) + " " + flag, 5000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => { return core::ok(true); }
+  }
+}
+
+// Releases the sound's native player. The Sound must not be used afterwards.
+pub fn free(s: &Sound) -> Result<bool> {
+  match cmd(s, "free", 5000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => { return core::ok(true); }
+  }
+}
+
+// Plays a file once, in parallel with everything else, and lets the wrapper release the player
+// when it ends. Answers the duration in ms. volume is 0.0..1.0 like set_volume.
+pub fn play_once(path: string, volume: float64) -> Result<int64> {
+  if len(path) == 0 { return core::err("sound::bad_arg", "path is empty"); }
+  if !fin(volume) || volume < 0.0 || volume > 1.0 { return core::err("sound::bad_arg", "volume must be between 0.0 and 1.0"); }
+  let milli = (volume * 1000.0) as int64;
+  match call("once " + to_string(milli) + " " + path, 20000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => { return core::ok(pint(field(t, "dur"))); }
+  }
+}

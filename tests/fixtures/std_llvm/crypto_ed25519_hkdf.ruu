@@ -1,0 +1,61 @@
+// ed25519 public, sign and verify, and hkdf_sha256. The first seeds are the RFC 8032 test seeds.
+fn hx(s: string) -> bytes {
+  return crypto::from_hex(s);
+}
+fn seed_n(i: int64) -> secret {
+  return crypto::secret_from_bytes(crypto::sha256(crypto::utf8("seed " + to_string(i))));
+}
+fn tv(sd: secret, m: bytes) {
+  let pk = crypto::ed25519_public(crypto::secret_copy(sd));
+  let sig = crypto::ed25519_sign(crypto::secret_copy(sd), m);
+  print(crypto::to_hex(pk) + " " + crypto::to_hex(sig));
+  print(to_string(crypto::ed25519_verify(pk, m, sig)));
+}
+fn rv(s: secret) -> bytes {
+  var d = crypto::utf8("");
+  unsafe { d = crypto::reveal(s); }
+  return d;
+}
+fn main() {
+  tv(crypto::secret_from_bytes(hx("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")), hx(""));
+  tv(crypto::secret_from_bytes(hx("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")), hx("72"));
+  tv(crypto::secret_from_bytes(hx("c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7")), hx("af82"));
+  var i: int64 = 0;
+  while i < 12 {
+    let m = crypto::utf8(string::repeat("msg", (i * 7) as uint32));
+    tv(seed_n(i), m);
+    i = i + 1;
+  }
+  let sd = seed_n(100);
+  let pk = crypto::ed25519_public(crypto::secret_copy(sd));
+  let m = crypto::utf8("hello");
+  let sig = crypto::ed25519_sign(crypto::secret_copy(sd), m);
+  print(to_string(crypto::ed25519_verify(pk, crypto::utf8("hellp"), sig)));
+  print(to_string(crypto::ed25519_verify(pk, m, hx("00"))));
+  print(to_string(crypto::ed25519_verify(hx("00"), m, sig)));
+  // small order keys and signatures are refused
+  print(to_string(crypto::ed25519_verify(hx("0100000000000000000000000000000000000000000000000000000000000000"), m, sig)));
+  print(to_string(crypto::ed25519_verify(hx("0100000000000000000000000000000000000000000000000000000000000000"), m, hx("0100000000000000000000000000000000000000000000000000000000000000" + "0000000000000000000000000000000000000000000000000000000000000000"))));
+  // small order R with an honest key
+  print(to_string(crypto::ed25519_verify(pk, m, hx("0100000000000000000000000000000000000000000000000000000000000000" + "0000000000000000000000000000000000000000000000000000000000000000"))));
+  // the same signature with S + L (malleable) is refused; the original verifies
+  let rpk = hx("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+  print(to_string(crypto::ed25519_verify(rpk, hx(""), hx("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"))));
+  print(to_string(crypto::ed25519_verify(rpk, hx(""), hx("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901554c8c7872aa064e049dbb3013fbf29380d25bf5f0595bbe24655141438e7a101b"))));
+  // y not below p, and x = 0 with the sign bit set
+  print(to_string(crypto::ed25519_verify(hx("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"), m, sig)));
+  print(to_string(crypto::ed25519_verify(hx("0100000000000000000000000000000000000000000000000000000000000080"), m, sig)));
+  // S not below L
+  print(to_string(crypto::ed25519_verify(pk, m, hx("00000000000000000000000000000000000000000000000000000000000000ed" + "d3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010"))));
+  // hkdf
+  let ikm = crypto::secret_from_bytes(hx("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"));
+  let salt = hx("000102030405060708090a0b0c");
+  let info = hx("f0f1f2f3f4f5f6f7f8f9");
+  print(crypto::to_hex(rv(crypto::hkdf_sha256(crypto::secret_copy(ikm), salt, info, 42))));
+  print(crypto::to_hex(rv(crypto::hkdf_sha256(crypto::secret_copy(ikm), hx(""), hx(""), 42))));
+  print(crypto::to_hex(rv(crypto::hkdf_sha256(crypto::secret_copy(ikm), salt, info, 0))));
+  print(crypto::to_hex(rv(crypto::hkdf_sha256(crypto::secret_copy(ikm), salt, info, 32))));
+  print(crypto::to_hex(rv(crypto::hkdf_sha256(crypto::secret_copy(ikm), salt, info, 33))));
+  print(to_string(binary::len(rv(crypto::hkdf_sha256(crypto::secret_copy(ikm), salt, info, 8160)))));
+  print(to_string(binary::slice(rv(crypto::hkdf_sha256(crypto::secret_copy(ikm), salt, info, 8160)), 8100, 8160)));
+}

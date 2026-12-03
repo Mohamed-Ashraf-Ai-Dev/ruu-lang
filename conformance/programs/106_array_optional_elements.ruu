@@ -1,0 +1,13 @@
+// Array and Vec element assignment into optionals.
+fn main() {
+  var a: [?int32; 3] = [none, 2, none];
+  a[0] = 10;
+  a[1] = none;
+  print(to_string(a[0] ?? 0) + " " + to_string(a[1] ?? 0) + " " + to_string(a[2] ?? 0));
+  var v: Vec<?int32> = Vec::new();
+  v.push(none);
+  v.push(4);
+  v[0] = 8;
+  v[1] = none;
+  print(to_string(v[0] ?? 0) + " " + to_string(v[1] ?? 0));
+}

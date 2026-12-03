@@ -1,0 +1,299 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A small website written entirely in Ruu: `web` for the DOM, routing, events and timers,
+// `canvas` for drawing. No JavaScript is written by hand anywhere.
+//
+//   ruu build examples/demo/site.ruu --backend=js --target=html --out=demo
+//   open demo/program.html
+//
+// Routes: / (home, a drawing), /draw (a bar chart drawn by Ruu), /about.
+import web;
+import canvas;
+import js;
+import chartjs;
+import gl;
+
+const CSS: string = "body{{margin:0;font:16px/1.5 system-ui,sans-serif;background:#0e1116;color:#e6edf3}}#app{{max-width:720px;margin:0 auto;padding:18px}}nav{{display:flex;gap:16px;margin-bottom:18px;font-weight:600}}nav a{{color:#7ee787;text-decoration:none}}h1{{font-size:28px;margin:0 0 10px}}p{{color:#9aa4af}}canvas{{border-radius:12px;box-shadow:0 6px 24px #0006;display:block;margin:12px 0}}button{{font:inherit;padding:9px 16px;border:0;border-radius:8px;background:#238636;color:#fff;margin-right:8px}}";
+
+fn link(nav: web::Node, href: string, label: string) {
+  let a = web::create("a");
+  a.set_attr("href", href);
+  a.set_text(label);
+  nav.append(a);
+}
+
+// A poster drawn with the canvas library: bands, arcs and a bar chart whose numbers Ruu
+// computes, plus text. Every call here is a Ruu function call.
+fn poster(c: int32, w: float64, h: float64, t: float64) {
+  canvas::set_fill(c, "#0b1020");
+  canvas::fill_rect(c, 0.0, 0.0, w, h);
+
+  // Sky bands.
+  var i: int64 = 0;
+  while i < 12 {
+    let f = (i as float64) / 12.0;
+    let y = f * h * 0.55;
+    let g = 40 + (i * 12);
+    canvas::set_fill(c, "rgba(30,{g},120,0.55)");
+    canvas::fill_rect(c, 0.0, y, w, h * 0.55 / 12.0 + 1.0);
+    i += 1;
+  }
+
+  // Sun with a halo.
+  var r: float64 = 34.0;
+  while r > 4.0 {
+    canvas::set_fill(c, "rgba(255,200,80,0.10)");
+    canvas::begin_path(c);
+    canvas::arc(c, w * 0.72, h * 0.28, r, 0.0, 6.2832);
+    canvas::fill(c);
+    r -= 6.0;
+  }
+  canvas::set_fill(c, "#ffd166");
+  canvas::begin_path(c);
+  canvas::arc(c, w * 0.72, h * 0.28, 16.0, 0.0, 6.2832);
+  canvas::fill(c);
+
+  // Ground.
+  canvas::set_fill(c, "#0d2818");
+  canvas::fill_rect(c, 0.0, h * 0.55, w, h * 0.45);
+
+  // A bar chart of squares, computed in Ruu.
+  var n: int64 = 1;
+  while n <= 7 {
+    let v = (n * n) as float64;
+    let bh = v / 49.0 * h * 0.30;
+    let bx = 24.0 + (n as float64 - 1.0) * (w - 48.0) / 7.0;
+    let bw = (w - 48.0) / 7.0 - 10.0;
+    canvas::set_fill(c, "#7ee787");
+    canvas::fill_rect(c, bx, h * 0.90 - bh, bw, bh);
+    n += 1;
+  }
+
+  // A sweep line driven by a timer, so the page is alive.
+  let sx = w * (0.5 + 0.5 * t);
+  canvas::set_stroke(c, "rgba(255,255,255,0.35)");
+  canvas::set_line_width(c, 1.0);
+  canvas::begin_path(c);
+  canvas::move_to(c, sx, 0.0);
+  canvas::line_to(c, sx, h);
+  canvas::stroke(c);
+
+  canvas::set_fill(c, "#ffffff");
+  canvas::set_font(c, "bold 26px system-ui, sans-serif");
+  canvas::fill_text(c, "Ruu", 24.0, 52.0);
+  canvas::set_font(c, "13px system-ui, sans-serif");
+  canvas::set_fill(c, "#c9d1d9");
+  canvas::fill_text(c, "drawn by Ruu, no hand-written JS", 24.0, 74.0);
+}
+
+fn home(page: web::Node) {
+  let h1 = web::create("h1");
+  h1.set_text("A website in Ruu");
+  page.append(h1);
+  let p = web::create("p");
+  p.set_text("The DOM, the router, the timer and every pixel below come from Ruu code calling the web and canvas libraries.");
+  page.append(p);
+  let c = canvas::create(640, 360);
+  canvas::mount(c);
+  var t: float64 = 0.0;
+  poster(c, 640.0, 360.0, t);
+  // A timer redraws the sweep line; this is the whole animation loop.
+  web::set_interval(60.0, || {
+    t += 0.02;
+    if t > 1.0 { t = 0.0; }
+    poster(c, 640.0, 360.0, t);
+  });
+  let b = web::create("button");
+  b.set_text("Redraw");
+  page.append(b);
+  b.on_click(|e: web::Event| {
+    t += 0.15;
+    poster(c, 640.0, 360.0, t);
+  });
+}
+
+fn draw(page: web::Node) {
+  let h1 = web::create("h1");
+  h1.set_text("Drawing in Ruu");
+  page.append(h1);
+  let c = canvas::create(640, 240);
+  canvas::mount(c);
+  // Concentric rings and a dashed baseline, to show transforms and line state.
+  canvas::set_fill(c, "#101826");
+  canvas::fill_rect(c, 0.0, 0.0, 640.0, 240.0);
+  var i: int64 = 0;
+  while i < 10 {
+    let rr = 14.0 + (i as float64) * 11.0;
+    canvas::set_stroke(c, "#58a6ff");
+    canvas::set_line_width(c, 2.0);
+    canvas::begin_path(c);
+    canvas::arc(c, 320.0, 120.0, rr, 0.0, 6.2832);
+    canvas::stroke(c);
+    i += 1;
+  }
+  canvas::set_fill(c, "#ff7b72");
+  canvas::begin_path(c);
+  canvas::arc(c, 320.0, 120.0, 8.0, 0.0, 6.2832);
+  canvas::fill(c);
+  canvas::set_font(c, "13px system-ui, sans-serif");
+  canvas::set_fill(c, "#c9d1d9");
+  canvas::fill_text(c, "arcs, strokes, text: canvas::", 20.0, 226.0);
+}
+
+
+// Chart.js, a real third-party JS library, driven from Ruu through the js library. The
+// canvas lives in the page area (chartjs::canvas_in) so leaving the route removes it.
+fn chart_page(page: web::Node) {
+  let h1 = web::create("h1");
+  h1.set_text("Chart.js from Ruu");
+  page.append(h1);
+  let st = web::create("p");
+  st.set_id("chart-status");
+  st.set_text("loading chart.umd.js ...");
+  page.append(st);
+  chartjs::load("chart.umd.js", || {
+    let m = js::mark();
+    match chartjs::canvas_in(page, 560, 300) {
+      Ok(cv) => {
+        var labels: Vec<string> = Vec::new();
+        var data: Vec<float64> = Vec::new();
+        var i: int64 = 1;
+        while i <= 7 { labels.push("n={i}"); data.push((i * i) as float64); i += 1; }
+        match chartjs::chart(cv, "bar", "Squares, computed in Ruu", labels, "n squared", data, "#58a6ff") {
+          Ok(ch) => { st.set_text("chart ok: " + chartjs::chart_type(ch)); }
+          Err(e) => { st.set_text("chart failed: " + e.message); }
+        }
+      }
+      Err(e) => { st.set_text("canvas failed: " + e.message); }
+    }
+    js::reset(m);
+  }, |e: string| { st.set_text("load failed: " + e); });
+}
+
+// A WebGL scene (gl library): a coloured triangle on a canvas mounted in the page.
+fn gl_page(page: web::Node) {
+  let h1 = web::create("h1");
+  h1.set_text("WebGL from Ruu");
+  page.append(h1);
+  let st = web::create("p");
+  st.set_id("gl-status");
+  page.append(st);
+  let ctx = gl::start_in(page, 320, 240, false);
+  if ctx == 0 { st.set_text("gl unavailable"); return; }
+  let p = gl::program(
+    "attribute vec2 a_pos; attribute vec3 a_col; varying vec3 v_col; void main() {{ v_col = a_col; gl_Position = vec4(a_pos, 0.0, 1.0); }}",
+    "precision mediump float; varying vec3 v_col; void main() {{ gl_FragColor = vec4(v_col, 1.0); }}");
+  gl::gl_clear_color(0.05, 0.07, 0.12, 1.0);
+  gl::gl_clear(gl::COLOR_BUFFER_BIT);
+  gl::gl_use_program(p);
+  let vb = gl::vertex_buffer(&Vec::from([-0.8, -0.8, 1.0, 0.0, 0.0,  0.8, -0.8, 0.0, 1.0, 0.0,  0.0, 0.8, 0.0, 0.0, 1.0]), gl::STATIC_DRAW);
+  gl::attrib(p, "a_pos", 2, 5, 0);
+  gl::attrib(p, "a_col", 3, 5, 2);
+  gl::gl_draw_arrays(gl::TRIANGLES, 0, 3);
+  st.set_text("center " + gl::pixel_text(160, 100));
+}
+
+// A form: validation on the server, fetch (JSON POST), and localStorage for the name.
+fn form_page(page: web::Node) {
+  let h1 = web::create("h1");
+  h1.set_text("Order form");
+  page.append(h1);
+  let form = web::create("form");
+  form.set_id("order-form");
+  let store = web::local_storage();
+  let names: Vec<string> = Vec::from(["name", "email", "zip"]);
+  for nm in names {
+    let i = web::create("input");
+    i.set_attr("name", nm);
+    i.set_attr("placeholder", nm);
+    i.set_id("f-" + nm);
+    i.set_attr("style", "display:block;margin:6px 0;padding:8px;width:260px");
+    form.append(i);
+    if nm == "name" {
+      match store.get("demo_name") { some(v) => { i.set_value(v); } none => {} }
+    }
+  }
+  let go = web::create("button");
+  go.set_attr("type", "submit");
+  go.set_text("Order");
+  form.append(go);
+  page.append(form);
+  let st = web::create("p");
+  st.set_id("form-status");
+  page.append(st);
+  form.on_submit(|ev: web::Event| {
+    ev.prevent_default();
+    var keys: Vec<string> = Vec::new();
+    var vals: Vec<JsonValue> = Vec::new();
+    for p in form.form_values() { keys.push(p.0); vals.push(json::str(p.1)); }
+    var item_keys: Vec<string> = Vec::new();
+    item_keys.push("id"); item_keys.push("qty");
+    var item_vals: Vec<JsonValue> = Vec::new();
+    item_vals.push(json::int(1)); item_vals.push(json::int(2));
+    keys.push("items");
+    vals.push(json::arr(Vec::from([json::obj(item_keys, item_vals)])));
+    var body = "{{}}";
+    match json::stringify(json::obj(keys, vals)) { Result::Ok(t) => { body = t; } Result::Err(e) => {} }
+    st.set_text("sending ...");
+    web::post_json("/api/orders", body).send(|r: Result<web::Response>| {
+      match r {
+        Result::Err(e) => { st.set_text("error: " + e.message); }
+        Result::Ok(resp) => {
+          if resp.status == 201 {
+            match form.form_get("name") { some(v) => { store.set("demo_name", v); } none => {} }
+            st.set_text("ordered: " + resp.text());
+          } else {
+            st.set_text("refused " + to_string(resp.status) + ": " + resp.text());
+          }
+        }
+      }
+    });
+  });
+}
+
+fn about(page: web::Node) {
+  let h1 = web::create("h1");
+  h1.set_text("About");
+  page.append(h1);
+  let p = web::create("p");
+  p.set_text("Built with `ruu build --backend=js --target=html`. One self-contained page, no server.");
+  page.append(p);
+}
+
+fn main() {
+  web::set_title("Ruu demo site");
+  let st = web::create("style");
+  st.set_text(CSS);
+  web::head().append(st);
+
+  let app = web::create("div");
+  app.set_id("app");
+  web::body().append(app);
+
+  let nav = web::create("nav");
+  link(nav, "/", "Home");
+  link(nav, "/draw", "Draw");
+  link(nav, "/chart", "Chart");
+  link(nav, "/gl", "GL");
+  link(nav, "/form", "Form");
+  link(nav, "/about", "About");
+  app.append(nav);
+
+  let page = web::create("main");
+  page.set_id("page");
+  app.append(page);
+
+  web::router()
+    .add("/", |r: web::Route| { page.clear(); home(page); })
+    .add("/draw", |r: web::Route| { page.clear(); draw(page); })
+    .add("/chart", |r: web::Route| { page.clear(); chart_page(page); })
+    .add("/gl", |r: web::Route| { page.clear(); gl_page(page); })
+    .add("/form", |r: web::Route| { page.clear(); form_page(page); })
+    .add("/about", |r: web::Route| { page.clear(); about(page); })
+    .not_found(|r: web::Route| {
+      page.clear();
+      let h = web::create("h1");
+      h.set_text("404 " + r.path);
+      page.append(h);
+    })
+    .start();
+}

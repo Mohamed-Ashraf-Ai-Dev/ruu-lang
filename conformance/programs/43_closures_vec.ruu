@@ -1,0 +1,26 @@
+// Closures stored in a Vec, counters, closures capturing structs.
+struct C { n: int32 }
+
+fn compose(f: fn(int32) -> int32, g: fn(int32) -> int32) -> fn(int32) -> int32 {
+  return |x: int32| g(f(x));
+}
+
+fn main() {
+  var fs: Vec<fn(int32) -> int32> = Vec::new();
+  fs.push(|x: int32| x + 1);
+  fs.push(|x: int32| x * 3);
+  var acc: int32 = 2;
+  for f in &fs { acc = f(acc); }
+  print(to_string(acc));
+  let h = compose(|x: int32| x - 1, |x: int32| x * x);
+  print(to_string(h(6)));
+  var c = C { n: 0 };
+  let inc = || { c.n += 5; };
+  inc();
+  inc();
+  print(to_string(c.n));
+  let mk = |k: int32| { var t: int32 = 0; return |d: int32| { t += d * k; return t; }; };
+  let ctr = mk(2);
+  ctr(1);
+  print(to_string(ctr(10)));
+}

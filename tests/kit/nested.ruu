@@ -1,0 +1,29 @@
+// Nested sizing: a row inside a column inside a column. The row's natural size must be
+// measured on the PARENT's axes, so a row in a column reports width along the column's cross
+// axis and height along its main axis. Regression for the bug where a container was measured
+// on its own axes and the two sizes came out swapped.
+import kit;
+
+fn main() {
+  var row = kit::box_row(6, kit::pad(4));
+  kit::add(&mut row, kit::leaf("one", kit::hug(), kit::hug()));
+  kit::add(&mut row, kit::leaf("two two", kit::hug(), kit::hug()));
+  var cardb = kit::box_col(2, kit::pad(10));
+  kit::add(&mut cardb, row);
+  var outer = kit::box_col(0, kit::pad(0));
+  kit::add(&mut outer, cardb);
+  kit::layout(&mut outer, 400, 300);
+  let c = &outer.children[0];
+  let r = &c.children[0];
+  print("card " + to_string(c.rect.w) + "x" + to_string(c.rect.h));
+  print("row " + to_string(r.rect.w) + "x" + to_string(r.rect.h));
+  print("leaf " + to_string(r.children[0].rect.w) + "x" + to_string(r.children[0].rect.h) + " " + to_string(r.children[1].rect.w) + "x" + to_string(r.children[1].rect.h));
+  // a column inside a row must report its width from the widest child and its height from the sum
+  var inner = kit::box_col(4, kit::pad(2));
+  kit::add(&mut inner, kit::leaf("abc", kit::hug(), kit::hug()));
+  kit::add(&mut inner, kit::leaf("de", kit::hug(), kit::hug()));
+  var row2 = kit::box_row(0, kit::pad(0));
+  kit::add(&mut row2, inner);
+  kit::layout(&mut row2, 400, 300);
+  print("inner " + to_string(row2.children[0].rect.w) + "x" + to_string(row2.children[0].rect.h));
+}

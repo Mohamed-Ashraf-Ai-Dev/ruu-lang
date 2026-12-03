@@ -1,0 +1,160 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// gamepad: read game controllers through the browser's Gamepad API, on top of `js`.
+// Browser only (`--backend=js --target=html`). Written with the `js` library only, so it refuses
+// as `js` does: `ruu run` stops with a located "extern JS functions require the JS backend"
+// error, `--backend=llvm` fails to build (E-BACKEND), and wasm builds only for the html host.
+// In a runtime without navigator.getGamepads, `available()` is false and `read`/`count` give
+// Err / 0.
+//
+//   import gamepad;
+//   let r = gamepad::read(0);                     // Result<Pad>, a copy of the state right now
+//   match r { Ok(p) => { let x = gamepad::axis(&p, 0, 0.15); } Err(e) => {} }
+//
+// Rules, checked by the tests against a stub navigator (tests/game/jshost_harness.mjs):
+//  - A Pad is a plain copy: id string, buttons (value 0..1 and a pressed flag) and axes. Call
+//    `read` again each frame; browsers only update the state they hand out when you ask.
+//  - Axes are clamped to [-1, 1] and a NaN or infinity reads 0.0. At most 16 axes and 64 buttons
+//    are read; extra ones are ignored. Button values are clamped to [0, 1], non-finite are 0.
+//  - `axis(pad, i, deadzone)` gives 0.0 inside the deadzone and rescales the rest so the value
+//    still reaches +-1 at full deflection. A deadzone outside [0, 0.95] is treated as 0.0.
+//    A bad index gives 0.0 or false.
+//  - `read` gives Err for an index that has no connected pad; `count` counts connected pads.
+//  - Mapping ("standard" or not), vibration, and real hardware are NOT covered here or tested.
+import js;
+
+pub struct Pad { pub index: int64, pub id: string, pub mapping: string, pub buttons: Vec<float64>, pub pressed: Vec<bool>, pub axes: Vec<float64> }
+
+const MAX_AXES: int32 = 16;
+const MAX_BUTTONS: int32 = 64;
+
+fn fin(x: float64) -> bool { return x - x == 0.0; }
+
+fn clean(v: float64, lo: float64) -> float64 {
+  if !fin(v) { return 0.0; }
+  if v < lo { return lo; }
+  if v > 1.0 { return 1.0; }
+  return v;
+}
+
+// True when the page has navigator.getGamepads.
+pub fn available() -> bool {
+  let m = js::mark();
+  let r = available_inner();
+  js::reset(m);
+  return r;
+}
+
+fn available_inner() -> bool {
+  let g = js::global();
+  if !g.has("navigator") { return false; }
+  let nr = g.get("navigator");
+  match nr {
+    Ok(n) => { return n.has("getGamepads"); }
+    Err(e) => { return false; }
+  }
+}
+
+fn list() -> Result<js::Value> {
+  let g = js::global();
+  if !available() { return core::err("gamepad::unavailable", "this page has no navigator.getGamepads"); }
+  let n = g.get("navigator")?;
+  return n.call0("getGamepads");
+}
+
+// How many pads are connected.
+pub fn count() -> int64 {
+  let m = js::mark();
+  var n: int64 = 0;
+  let lr = list();
+  match lr {
+    Err(e) => { js::reset(m); return 0; }
+    Ok(l) => {
+      let len = l.len();
+      var i: int32 = 0;
+      while i < len && i < 64 {
+        let pr = l.at(i);
+        match pr {
+          Ok(p) => {
+            if !p.is_nullish() {
+              let cr = p.get("connected");
+              match cr { Ok(c) => { if c.to_bool() { n += 1; } } Err(e) => {} }
+            }
+          }
+          Err(e) => {}
+        }
+        i += 1;
+      }
+    }
+  }
+  js::reset(m);
+  return n;
+}
+
+// A copy of pad `index` (its slot in the browser's list, 0 to 63).
+pub fn read(index: int64) -> Result<Pad> {
+  // every JS handle made while reading is freed again, also on an early `?` return
+  let m = js::mark();
+  let r = read_inner(index);
+  js::reset(m);
+  return r;
+}
+
+fn read_inner(index: int64) -> Result<Pad> {
+  if index < 0 || index > 63 { return core::err("gamepad::bad_index", "index must be 0 to 63"); }
+  let m = js::mark();
+  let l = list()?;
+  let p = l.at(index as int32)?;
+  if p.is_nullish() { js::reset(m); return core::err("gamepad::not_connected", "no pad in slot " + to_string(index)); }
+  let cn = p.get("connected")?;
+  if !cn.to_bool() { js::reset(m); return core::err("gamepad::not_connected", "pad in slot " + to_string(index) + " is not connected"); }
+  let idv = p.get("id")?;
+  let mapv = p.get("mapping")?;
+  var pad = Pad { index: index, id: idv.to_str(), mapping: mapv.to_str(), buttons: Vec::new(), pressed: Vec::new(), axes: Vec::new() };
+  let ax = p.get("axes")?;
+  let na = ax.len();
+  var i: int32 = 0;
+  while i < na && i < MAX_AXES {
+    let v = ax.at(i)?;
+    pad.axes.push(clean(v.to_num(), -1.0));
+    i += 1;
+  }
+  let bt = p.get("buttons")?;
+  let nb = bt.len();
+  var j: int32 = 0;
+  while j < nb && j < MAX_BUTTONS {
+    let b = bt.at(j)?;
+    let val = b.get("value")?;
+    let pr = b.get("pressed")?;
+    pad.buttons.push(clean(val.to_num(), 0.0));
+    pad.pressed.push(pr.to_bool());
+    j += 1;
+  }
+  js::reset(m);
+  return core::ok(pad);
+}
+
+pub fn axis_count(p: &Pad) -> int64 { return p.axes.len() as int64; }
+pub fn button_count(p: &Pad) -> int64 { return p.buttons.len() as int64; }
+
+pub fn axis(p: &Pad, i: int64, deadzone: float64) -> float64 {
+  if i < 0 || i >= p.axes.len() as int64 { return 0.0; }
+  let v = p.axes[i as uint64];
+  var dz = deadzone;
+  if !fin(dz) || dz < 0.0 || dz > 0.95 { dz = 0.0; }
+  var a = v;
+  if a < 0.0 { a = 0.0 - a; }
+  if a <= dz { return 0.0; }
+  let scaled = (a - dz) / (1.0 - dz);
+  if v < 0.0 { return 0.0 - scaled; }
+  return scaled;
+}
+
+pub fn button_pressed(p: &Pad, i: int64) -> bool {
+  if i < 0 || i >= p.pressed.len() as int64 { return false; }
+  return p.pressed[i as uint64];
+}
+
+pub fn button_value(p: &Pad, i: int64) -> float64 {
+  if i < 0 || i >= p.buttons.len() as int64 { return 0.0; }
+  return p.buttons[i as uint64];
+}

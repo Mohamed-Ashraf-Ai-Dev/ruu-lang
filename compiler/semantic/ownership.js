@@ -1,0 +1,868 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Ownership and borrowing analysis.
+//
+// This is a static pass over the checked program, run after type checking. It answers
+// one question for every place in a function: is the value there still valid, and is
+// anyone holding a reference that forbids this use?
+//
+// The model, stated plainly:
+//
+//   Copy types     values that are plain data and can be duplicated freely: the
+//                  primitives, references, function values, and structs/enums whose
+//                  fields are all Copy. Assigning one copies it.
+//   move types     values that own a buffer: `Vec<T>`, and any struct, enum, tuple or
+//                  array that contains one. Assigning one *moves* it and the source is
+//                  dead until it is assigned again.
+//   borrows        `&x` and `&mut x` borrow a place. A borrow created in an expression
+//                  lives until the end of that statement. A borrow stored in a `let`
+//                  lives until the last use of that binding in the block.
+//
+// What it reports: E0700 use after move, E0701 double move, E0702 read/write/move while
+// borrowed (including borrowing a place mutably twice), E0703 returning a reference to a
+// local, E0704 moving out of a borrowed place, E0705 assigning to a borrowed place.
+//
+// What it does not do: it does not track borrows held inside closures past the statement
+// that creates the closure, it does not infer reference origins across function calls,
+// and it is flow-insensitive inside loops (the loop body is analysed once
+// and its result merged). Those are honest limits of this pass, not claims.
+
+const BUILTIN_READERS = new Set(['print', 'to_string', 'len', 'div_round']);
+
+// A parameter's type is still a syntax node here (the checker keeps resolved types on the
+// signature), so a reference parameter is recognised from the node or from `&self`.
+const isRefNode = (p) => !!p.ref || p.ty?.type === 'RefType' || p.ty?.k === 'ref';
+const unopt = t => t?.k === 'opt' ? unopt(t.inner) : t;
+const carriesRef = t => unopt(t)?.k === 'ref';
+const carriesTuple = t => unopt(t)?.k === 'ref' ? carriesTuple(unopt(t).inner) : ['tuple', 'array', 'named'].includes(unopt(t)?.k);
+
+export function checkOwnership(program, env, opts = {}) {
+  const o = new Ownership(env, opts.file ?? null);
+  o.program(program);
+  return o.diags;
+}
+
+class Ownership {
+  constructor(env, file) {
+    this.env = env;
+    this.file = file;
+    this.diags = [];
+    this.copyCache = new Map();
+  }
+
+  report(code, message, n) {
+    const file = n?.file ?? this.file;
+    const line = n?.line ?? 0, col = n?.col ?? 0;
+    // Loop bodies are analysed twice (once per the first two iterations); the second
+    // pass must not report the same finding again.
+    if (this.diags.some((d) => d.severity === 'error' && d.code === code && d.message === message && d.line === line && d.col === col && (d.file ?? null) === (file ?? null))) return;
+    this.diags.push({ severity: 'error', code, message, line, col, ...(file ? { file } : {}) });
+  }
+
+  // ---- copy-ness ----
+  isCopy(t, seen = new Set()) {
+    if (!t) return true;
+    if (this.copyCache.has(t)) return this.copyCache.get(t);
+    const r = this.computeCopy(t, seen);
+    if (!seen.size) this.copyCache.set(t, r);
+    return r;
+  }
+
+  containsConcurrencyHandle(t,seen=new Set()) {
+    if(!t)return false;
+    if(['JoinInt64','SenderInt64','ReceiverInt64','AtomicInt64','MutexInt64','FutureInt64','TaskInt64','AtomicBool','SenderString','ReceiverString','SenderBytes','ReceiverBytes'].includes(t.name))return true;
+    if(t.inner)return this.containsConcurrencyHandle(t.inner,seen);
+    if(t.elem)return this.containsConcurrencyHandle(t.elem,seen);
+    if(t.elems)return t.elems.some(x=>this.containsConcurrencyHandle(x,seen));
+    if(t.k==='named'&&!seen.has(t.name)){
+      seen.add(t.name);
+      const fields=t.kind==='struct'?[...(this.env.structs.get(t.name)?.fields.values()??[])]:[...(this.env.enums.get(t.name)?.variants.values()??[])].flat();
+      return fields.some(x=>this.containsConcurrencyHandle(x,seen));
+    }
+    return false;
+  }
+
+  computeCopy(t, seen) {
+    switch (t.k) {
+      case 'prim': return true;
+      case 'unit': case 'never': case 'err': case 'ref': case 'fn': case 'range': return true;
+      case 'opt': return this.isCopy(t.inner, seen);
+      case 'tuple': return t.elems.every((x) => this.isCopy(x, seen));
+      case 'array': return this.isCopy(t.elem, seen);
+      case 'dyn': return false;
+      case 'named': {
+        if(['JoinInt64','SenderInt64','ReceiverInt64','AtomicInt64','MutexInt64','FutureInt64','TaskInt64','AtomicBool','SenderString','ReceiverString','SenderBytes','ReceiverBytes'].includes(t.name))return false;
+        if (seen.has(t.name)) return true; // a cycle through a reference is fine
+        seen.add(t.name);
+        const info = this.env.instanceInfo?.get(t.name);
+        if (info && info.base === 'Vec') return false; // owns a buffer
+        if (t.kind === 'struct') {
+          const s = this.env.structs.get(t.name);
+          if (!s) return true;
+          for (const [name, ft] of s.fields) {
+            if (name === '$items') return false;
+            if (!this.isCopy(ft, seen)) return false;
+          }
+          return true;
+        }
+        const e = this.env.enums.get(t.name);
+        if (!e) return true;
+        for (const fields of e.variants.values()) if (!fields.every((ft) => this.isCopy(ft, seen))) return false;
+        return true;
+      }
+      default: return true;
+    }
+  }
+
+  // ---- driver ----
+  program(program) {
+    for (const it of program.items) {
+      if(it.type==='GlobalVar')this.fn({params:[],body:{type:'Block',stmts:[{type:'Let',name:'$global_init',init:it.value}],tail:null}});
+      else if (it.type === 'Fn') this.fn(it);
+      else if (it.type === 'Impl') for (const m of it.methods) this.fn(m, it.targetTy ?? null);
+    }
+  }
+
+  fn(f, selfType) {
+    if (!f.body) return;
+    this.fnNode = f;
+    this.locals = new Map([...(this.env.globals??[])].map(([name,g])=>[name,{ty:g.ty,isGlobal:true}])); // name -> { ty, isRef, isParam }
+    this.retType = this.retOf(f, selfType);
+    if (selfType) {
+      // `self` is a parameter of the method; record its type so field types resolve.
+      const selfParam = f.params.find((p) => p.name === 'self');
+      if (selfParam) this.locals.set('self', { ty: selfParam.ty ?? selfParam.tyResolved, isRef: isRefNode(selfParam), isParam: true });
+    }
+    for (const p of f.params) {
+      if (p.name === 'self') continue;
+      this.locals.set(p.name, { ty: p.ty ?? p.tyResolved, isRef: isRefNode(p), isParam: true });
+    }
+    this.state = { moved: new Map(), borrows: [], refs: new Map(), tuples: new Map(), targets:new Map() };
+    this.refValues = new WeakMap();
+    this.tupleValues = new WeakMap();
+    this.targetValues = new WeakMap();
+    this.block(f.body);
+    if (f.body.tail) this.returnBorrow(f.body.tail);
+  }
+
+  retOf(f, selfType) {
+    if (!f.ret) return null;
+    // The checker stored resolved types on the signature, not on the node, so a
+    // reference return type is recognised from its syntax.
+    if (f.ret.type === 'RefType') return { k: 'ref' };
+    if (f.ret.type === 'TupleType') return { k: 'tuple' };
+    if (f.ret.type === 'ArrayType') return { k: 'array' };
+    if (f.ret.type === 'NamedType') return { k: 'named' };
+    if (f.ret.type === 'OptionalType') return { k: 'opt' };
+    return null;
+  }
+
+  // ---- state helpers ----
+  static overlaps(a, b) {
+    return a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`);
+  }
+
+  liveBorrows(place, mut) {
+    return this.state.borrows.filter((b) => Ownership.overlaps(b.place, place) && (mut || b.mut));
+  }
+
+  // Is some ancestor of this place gone? `b.items` moved makes `b` partly dead, but
+  // reading `b.n` is still fine, so only prefixes count here.
+  ancestorMoved(place) {
+    for (const k of this.state.moved.keys()) if (place.startsWith(`${k}.`)) return true;
+    return false;
+  }
+
+  readPlace(place, n, ty) {
+    if (this.state.moved.has(place) || this.partiallyMoved(place) || this.ancestorMoved(place)) {
+      return this.report('E0700', `'${place}' was moved and cannot be used here`, n);
+    }
+    const b = this.liveBorrows(place, false);
+    if (b.length) this.report('E0702', `cannot read '${place}' while it is borrowed mutably`, n);
+  }
+
+  partiallyMoved(place) {
+    for (const k of this.state.moved.keys()) if (k.startsWith(`${place}.`)) return true;
+    return false;
+  }
+
+  writePlace(place, n) {
+    const b = this.state.borrows.filter((x) => Ownership.overlaps(x.place, place));
+    if (b.length) this.report('E0705', `cannot assign to '${place}' while it is borrowed`, n);
+    // Assigning a moved place brings it back to life.
+    for (const k of [...this.state.moved.keys()]) {
+      if (k === place || k.startsWith(`${place}.`)) this.state.moved.delete(k);
+    }
+  }
+
+  movePlace(place, n) {
+    if(this.locals.get(place.split('.')[0])?.isGlobal)return this.report('E0704','cannot move a non-Copy module var out; borrow it instead',n);
+    const binding=this.locals.get(place.split('.')[0]);
+    if(this.containsConcurrencyHandle(binding?.ty)&&this.loopBindings?.some(s=>s.has(binding)))return this.report('E0701','cannot consume an outer concurrency handle in a repeating loop; create or receive it inside the loop',n);
+    if (this.state.moved.has(place)) return this.report('E0701', `'${place}' was already moved`, n);
+    if (this.ancestorMoved(place)) return this.report('E0700', `'${place}' was moved and cannot be used here`, n);
+    if (this.partiallyMoved(place)) return this.report('E0701', `'${place}' was already partially moved`, n);
+    const b = this.state.borrows.filter((x) => Ownership.overlaps(x.place, place));
+    if (b.length) return this.report('E0704', `cannot move '${place}' while it is borrowed`, n);
+    this.state.moved.set(place, n);
+  }
+
+  borrowPlace(place, mut, n) {
+    if (this.state.moved.has(place) || this.partiallyMoved(place) || this.ancestorMoved(place)) {
+      return this.report('E0700', `'${place}' was moved and cannot be borrowed`, n);
+    }
+    const live = this.state.borrows.filter((b) => Ownership.overlaps(b.place, place));
+    if (live.length && (mut || live.some((b) => b.mut))) {
+      const what = mut ? 'mutably' : 'again';
+      const how = live[0].mut ? 'mutably' : 'shared';
+      return this.report('E0702', `cannot borrow '${place}' ${what} while it is already borrowed ${how}`, n);
+    }
+    this.state.borrows.push({ place, mut, owner: null });
+  }
+
+  endStatement(index) {
+    this.state.borrows = this.state.borrows.filter((b) => b.owner !== null && (this.lastUse.get(b.owner) ?? Infinity) > index);
+  }
+
+  // ---- places ----
+  // The dotted path of a place rooted at a local, or null when it is not one.
+  placeOf(e) {
+    switch (e.type) {
+      case 'Paren': return this.placeOf(e.expr);
+      case 'OptRecv': return this.placeOf(e.origin);
+      case 'Path': return e.segments.length === 1 && this.locals.has(e.segments[0]) ? { path: e.segments[0], ty: this.locals.get(e.segments[0]).ty } : null;
+      case 'Field': {
+        const base = this.placeOf(e.object);
+        if (!base) return null;
+        return { path: `${base.path}.${e.name}`, ty: e.ty };
+      }
+      case 'Index': {
+        // An element place: `v[i]` borrows or writes overlap the whole
+        // container `v`, like a Vec index borrow in Rust. A reallocation
+        // (push/insert) while an element reference is live is a use-after-free.
+        const base = this.placeOf(e.object);
+        if (!base) return null;
+        return { path: `${base.path}.[]`, ty: e.ty };
+      }
+      case 'Unary':
+        if (e.op === '*') {
+          // Through a reference: the place is only nameable when the reference is a local.
+          const inner = e.operand;
+          if (inner.type === 'Path' && inner.segments.length === 1 && this.locals.has(inner.segments[0])) {
+            return { path: `*${inner.segments[0]}`, ty: e.ty, through: inner.segments[0] };
+          }
+        }
+        return null;
+      default: return null;
+    }
+  }
+
+  // ---- blocks and statements ----
+  block(b) {
+    const savedLocals = this.locals;
+    this.locals = new Map(savedLocals);
+    const savedLast = this.lastUse;
+    this.lastUse = this.lastUses(b);
+    b.stmts.forEach((s, i) => {
+      this.stmt(s);
+      this.endStatement(i);
+    });
+    if (b.tail) { this.expr(b.tail, true); this.refValues.set(b, this.origins(b.tail)); this.tupleValues.set(b, this.tupleParts(b.tail)); this.targetValues.set(b, this.targets(b.tail)); }
+    this.lastUse = savedLast;
+    this.locals = savedLocals;
+  }
+
+  // Index of the last statement in this block that mentions each name.
+  lastUses(b) {
+    const at = new Map();
+    const note = (name, i) => at.set(name, Math.max(at.get(name) ?? -1, i));
+    const walk = (n, i) => {
+      if (!n || typeof n !== 'object') return;
+      if (Array.isArray(n)) return n.forEach((x) => walk(x, i));
+      if (n.type === 'Path' && n.segments.length === 1) note(n.segments[0], i);
+      for (const [k, v] of Object.entries(n)) {
+        if (k === 'ty' || k === 'resolved' || k === 'resolvedSegs' || k === 'captures') continue;
+        // `k = value` stores into k; only reads keep k's stored borrows alive.
+        if (k === 'target' && n.type === 'Assign' && n.op === '=' && n.target?.type === 'Path') continue;
+        if (v && typeof v === 'object') walk(v, i);
+      }
+    };
+    b.stmts.forEach((s, i) => walk(s, i));
+    return at;
+  }
+
+  withChild(fn) {
+    const saved = this.state;
+    this.state = { moved: new Map(saved.moved), borrows: [...saved.borrows], refs: new Map(saved.refs), tuples: new Map(saved.tuples), targets:new Map(saved.targets) };
+    try { return fn(this.state); } finally {
+      const mine = this.state;
+      this.state = saved;
+      this.mergeChild(mine, saved);
+    }
+  }
+
+  mergeChild(mine, saved) {
+    for (const [binding, targets] of mine.targets) {
+      saved.targets.set(binding, new Set([...(saved.targets.get(binding) ?? []), ...targets]));
+    }
+    for (const [binding, origins] of mine.refs) {
+      saved.refs.set(binding, new Set([...(saved.refs.get(binding) ?? []), ...origins]));
+    }
+    for (const [binding, parts] of mine.tuples) {
+      saved.tuples.set(binding, this.mergeParts(saved.tuples.get(binding), parts));
+    }
+    // Anything moved or borrowed on one path stays moved or borrowed after the join.
+    // A path that ends in `return` never reaches the join, so what it moved or borrowed
+    // does not follow into the code after the branch.
+    if (mine.diverged) return;
+    for (const [k, v] of mine.moved) if (!saved.moved.has(k)) saved.moved.set(k, v);
+    for (const b of mine.borrows) if (!saved.borrows.includes(b)) saved.borrows.push(b);
+  }
+
+  // Sibling branches (if/else, match arms) each start from the SAME pre-branch state;
+  // only after all of them ran does the union of their effects join the parent. A move
+  // in one branch must not be visible in its sibling: `if c { eat(v); } else { eat(v); }`
+  // is fine, and only using v after the join is a move error.
+  withBranches(fns) {
+    const base = this.state;
+    const states = [];
+    const results = [];
+    for (const fn of fns) {
+      this.state = { moved: new Map(base.moved), borrows: [...base.borrows], refs: new Map(base.refs), tuples: new Map(base.tuples), targets: new Map(base.targets) };
+      results.push(fn(this.state));
+      states.push(this.state);
+    }
+    this.state = base;
+    for (const mine of states) this.mergeChild(mine, base);
+    return results;
+  }
+
+  inLoop(fn){
+    (this.loopBindings??=[]).push(new Set(this.locals.values()));
+    // Moves and borrows on a path that leaves through `break` or `continue` still
+    // reach the loop exit, so they are merged after the body, not dropped with the
+    // diverged branch.
+    (this.loopBreaks??=[]).push([]);
+    try{return fn();}finally{this.loopBreaks.pop();this.loopBindings.pop();}
+  }
+
+  // A loop body is analysed twice: the second pass starts from the state the first
+  // iteration left behind, so moving an outer variable in the body is caught as
+  // already-moved on the next iteration.
+  loopBody(fn) {
+    this.inLoop(() => {
+      const breaks = this.loopBreaks[this.loopBreaks.length - 1];
+      this.withChild(fn);
+      this.withChild(fn);
+      for (const snap of breaks) {
+        for (const [k, v] of snap.moved) if (!this.state.moved.has(k)) this.state.moved.set(k, v);
+        for (const b of snap.borrows) if (!this.state.borrows.includes(b)) this.state.borrows.push(b);
+      }
+    });
+  }
+
+  stmt(s) {
+    switch (s.type) {
+      case 'Let': {
+        if (s.init) {
+          this.expr(s.init, true);
+          if (s.init.type === 'Borrow') this.markBorrowOwner(s.init, s.name);
+        }
+        const t = s.init?.ty ?? null;
+        if (s.pattern) {
+          for (const [i, pat] of (s.pattern.elems ?? []).entries()) {
+            if (pat.type !== 'BindingPattern') continue;
+            const et = t && t.k === 'tuple' ? t.elems[i] : null;
+            const binding = { ty: et, isRef: et?.k === 'ref', isParam: false };
+            this.locals.set(pat.name, binding);
+            const part = this.tupleParts(s.init)?.[i];
+            if (carriesRef(et)) this.state.refs.set(binding, part?.origins ?? new Set());
+            if (carriesTuple(et)) this.state.tuples.set(binding, part?.parts);
+            this.state.moved.delete(pat.name);
+          }
+          break;
+        }
+        const binding = { ty: t, isRef: t?.k === 'ref', isParam: false };
+        this.locals.set(s.name, binding);
+        if (binding.isRef) this.state.targets.set(binding, this.targets(s.init));
+        if (carriesRef(t)) this.state.refs.set(binding, this.origins(s.init));
+        if (carriesTuple(t)) this.state.tuples.set(binding, this.tupleParts(s.init));
+        this.ownBorrows(s.name, this.storedOrigins(binding));
+        this.state.moved.delete(s.name);
+        break;
+      }
+      case 'Return': {
+        if (s.value) {
+          this.expr(s.value, true);
+          this.returnBorrow(s.value);
+        }
+        this.state.borrows = [];
+        this.state.diverged = true;
+        break;
+      }
+      case 'ExprStmt': this.expr(s.expr, true); break;
+      case 'Break': case 'Continue': {
+        // The path leaves the body here: it must not join the statements after a
+        // branch (`if c { take(v); break; } use(v);` is fine), but what it moved or
+        // borrowed still reaches the loop exit, so it is kept for the loop's merge.
+        const breaks = this.loopBreaks?.[this.loopBreaks.length - 1];
+        if (breaks) breaks.push({ moved: new Map(this.state.moved), borrows: [...this.state.borrows] });
+        this.state.diverged = true;
+        break;
+      }
+      case 'While':
+        this.expr(s.cond, false);
+        this.loopBody(() => this.block(s.body));
+        break;
+      case 'Loop': this.loopBody(() => this.block(s.body)); break;
+      case 'For': {
+        this.expr(s.iter, false);
+        this.loopBody(() => {
+          this.locals.set(s.name, { ty: this.elemTypeOf(s.iter.ty), isParam: false });
+          // The loop variable is bound fresh every iteration, so a move of it in one
+          // iteration must not carry into the next.
+          this.state.moved.delete(s.name);
+          this.block(s.body);
+        });
+        break;
+      }
+      case 'Assert': case 'Verify':
+        this.expr(s.cond, false);
+        if (s.message) this.expr(s.message, false);
+        break;
+    }
+  }
+
+  elemTypeOf(t) {
+    if (!t) return null;
+    if (t.k === 'array') return t.elem;
+    if (t.k === 'range') return t.elem;
+    if (t.k === 'ref') return this.elemTypeOf(t.inner);
+    return null;
+  }
+
+  // A `let r = &x;` keeps x borrowed until r is last used.
+  markBorrowOwner(e, name) {
+    const b = this.state.borrows[this.state.borrows.length - 1];
+    if (b && b.owner === null) b.owner = name;
+  }
+
+  // The origins a reference argument lends to a call's result: a reference local carries
+  // its recorded origins, anything else carries whatever the expression produced.
+  argOrigins(a) {
+    if (a.type === 'Path' && a.segments.length === 1) {
+      const binding = this.locals.get(a.segments[0]);
+      if (binding?.isRef) return this.state.refs.get(binding) ?? new Set();
+    }
+    return this.origins(a);
+  }
+
+  // Every origin place a binding's stored value borrows, directly or through tuple parts.
+  storedOrigins(binding) {
+    const all = (parts) => (parts ?? []).flatMap((part) => [...part.origins, ...all(part.parts)]);
+    return [...(this.state.refs.get(binding) ?? []), ...all(this.state.tuples.get(binding))];
+  }
+
+  // A binding that stores a borrow keeps the borrowed place alive until the binding's
+  // last use - not only `let r = &x`, but any value that carries a borrow: a reference
+  // a call returned, or a tuple with a reference inside.
+  ownBorrows(name, origins) {
+    const places = [...origins].map((o) => o.place);
+    for (const b of this.state.borrows) {
+      if (b.owner === null && places.some((p) => Ownership.overlaps(b.place, p))) b.owner = name;
+    }
+  }
+
+  // Origins are snapshots keyed by the lexical binding, not names or initializer ASTs.
+  // A later assignment or a shadowing declaration cannot rewrite an earlier alias.
+  origins(e) { return e ? this.refValues.get(e) ?? new Set() : new Set(); }
+
+  targets(e) {
+    if (!e) return new Set();
+    if (e.type === 'Path' && e.segments.length === 1) return this.state.targets.get(this.locals.get(e.segments[0])) ?? new Set();
+    if (e.type === 'Borrow' && e.operand.type === 'Path' && e.operand.segments.length === 1) {
+      const binding=this.locals.get(e.operand.segments[0]);
+      return binding?.isRef ? this.state.targets.get(binding) ?? new Set() : new Set(binding?[binding]:[]);
+    }
+    if (e.type === 'Paren' || e.type === 'Cast') return this.targets(e.expr);
+    return this.targetValues.get(e) ?? new Set();
+  }
+
+  tupleParts(e) {
+    if (!e) return undefined;
+    if (e.type === 'Path' && e.segments.length === 1) {
+      const binding=this.locals.get(e.segments[0]);
+      const targets=this.state.targets.get(binding);
+      if (targets?.size) return [...targets].reduce((parts,target)=>this.mergeParts(parts,this.state.tuples.get(target)),undefined);
+      return this.state.tuples.get(binding);
+    }
+    if (e.type === 'Paren') return this.tupleParts(e.expr);
+    if (e.type === 'Borrow') return this.tupleParts(e.operand);
+    if (e.type === 'Unary' && e.op === '*') return this.tupleParts(e.operand);
+    if (e.type === 'Field') return this.tupleParts(e.object)?.[this.fieldIndex(e)]?.parts;
+    if (e.type === 'Index') return this.indexPart(e)?.parts;
+    return this.tupleValues.get(e);
+  }
+
+  fieldIndex(e) {
+    let t = unopt(e.object.ty);
+    if (t?.k === 'ref') t = unopt(t.inner);
+    if (t?.k === 'named') return [...(this.env.structs.get(t.name)?.fields.keys() ?? [])].indexOf(e.name);
+    return Number(e.name);
+  }
+
+  enumPayload(t, name) {
+    t = unopt(t);
+    const variants = this.env.enums.get(t?.name)?.variants;
+    if (!variants) return null;
+    let offset = 0;
+    for (const [variant, fields] of variants) {
+      if (variant === name) return {offset, fields, size:[...variants.values()].reduce((n, fs) => n + fs.length, 0)};
+      offset += fields.length;
+    }
+    return null;
+  }
+
+  bindPattern(p, t, value) {
+    if (p.type === 'BindingPattern') {
+      const binding = {ty:t, isRef:t?.k === 'ref', isParam:false, patternOrigin:true};
+      this.locals.set(p.name, binding);
+      this.state.moved.delete(p.name);
+      this.state.refs.set(binding, value?.origins ?? new Set());
+      this.state.tuples.set(binding, value?.parts);
+    } else if (p.type === 'OptionalPattern') {
+      this.bindPattern(p.elems[0], t?.inner, value);
+    } else if (p.type === 'VariantPattern') {
+      const payload = this.enumPayload(t, p.path.at(-1));
+      p.elems.forEach((sp, i) => this.bindPattern(sp, payload?.fields[i], value?.parts?.[(payload?.offset ?? 0) + i]));
+    } else if (p.type === 'TuplePattern') {
+      p.elems.forEach((sp, i) => this.bindPattern(sp, t?.elems?.[i], value?.parts?.[i]));
+    } else if (p.type === 'OrPattern') {
+      // Checker requires the same bindings in each alternative. Join their origins.
+      for (const alt of p.alts) {
+        const saved = new Map(this.locals);
+        this.bindPattern(alt, t, value);
+        for (const [name, binding] of this.locals) {
+          const prior = saved.get(name);
+          if (prior && prior !== binding) {
+            this.state.refs.set(binding, new Set([...(this.state.refs.get(prior) ?? []), ...(this.state.refs.get(binding) ?? [])]));
+            this.state.tuples.set(binding, this.mergeParts(this.state.tuples.get(prior), this.state.tuples.get(binding)));
+          }
+        }
+      }
+    }
+  }
+
+  constantIndex(e) {
+    while (e?.type === 'Paren' || e?.type === 'Cast') e = e.expr ?? e.operand;
+    return e?.type === 'IntLit' ? Number(e.value) : null;
+  }
+
+  indexPart(e) {
+    const parts = this.tupleParts(e.object);
+    const index = this.constantIndex(e.index);
+    if (index !== null) return parts?.[index];
+    return parts?.reduce((a, b) => ({
+      origins: new Set([...(a?.origins ?? []), ...b.origins]),
+      parts: this.mergeParts(a?.parts, b.parts),
+    }), undefined);
+  }
+
+  mergeParts(a, b) {
+    if (!a) return b;
+    if (!b) return a;
+    return a.map((part, i) => ({
+      origins: new Set([...part.origins, ...(b[i]?.origins ?? [])]),
+      parts: this.mergeParts(part.parts, b[i]?.parts),
+    }));
+  }
+
+  borrowOrigins(e, at) {
+    if (e.type === 'Paren') return this.borrowOrigins(e.expr, at);
+    if (e.type === 'Field' || e.type === 'Index') return this.borrowOrigins(e.object, at);
+    if (e.type === 'Unary' && e.op === '*') {
+      const operand=e.operand;
+      if (operand.type === 'Path' && operand.segments.length === 1) return this.state.refs.get(this.locals.get(operand.segments[0])) ?? new Set();
+      return this.origins(operand);
+    }
+    if (e.type === 'Path' && e.segments.length === 1) {
+      const binding = this.locals.get(e.segments[0]);
+      if (binding?.isRef) return this.state.refs.get(binding) ?? new Set();
+      if (binding) return new Set([{place:e.segments[0], node:at, isParam:binding.isParam}]);
+    }
+    return new Set([{place:'<temporary>', node:at, temporary:true}]);
+  }
+
+  returnBorrow(value) {
+    if (!this.retType) return;
+    const all = parts => (parts ?? []).flatMap(p => [...p.origins, ...all(p.parts)]);
+    for (const origin of new Set([...this.origins(value), ...all(this.tupleParts(value))])) {
+      this.report('E0703', origin.temporary
+        ? 'cannot return a reference to a temporary value; it dies when this function returns'
+        : origin.isParam
+        ? `cannot return a reference to '${origin.place}', which belongs to this call`
+        : `cannot return a reference to the local '${origin.place}'; it dies when this function returns`, origin.node);
+    }
+  }
+
+  // ---- expressions ----
+  // `move` is true where the value is consumed (initialiser, argument, field, return).
+  expr(e, move) {
+    if (!e || typeof e !== 'object') return;
+    this.exprInner(e, move);
+    let origins = this.origins(e);
+    switch (e.type) {
+      case 'Path': {
+        const local = e.segments.length === 1 ? this.locals.get(e.segments[0]) : null;
+        origins = this.state.refs.get(local) ?? new Set();
+        break;
+      }
+      case 'Unary':
+        if (e.op === '*' && e.ty?.k === 'ref') origins = this.origins(e.operand);
+        break;
+      case 'Cast':
+        origins = this.origins(e.expr);
+        this.tupleValues.set(e, this.tupleParts(e.expr));
+        break;
+      case 'Try':
+        origins = this.origins(e.operand);
+        this.tupleValues.set(e, this.tupleParts(e.operand));
+        break;
+      case 'Binary':
+        if (e.op === '??') {
+          origins = new Set([...this.origins(e.left), ...this.origins(e.right)]);
+          this.tupleValues.set(e, this.mergeParts(this.tupleParts(e.left), this.tupleParts(e.right)));
+        }
+        break;
+      case 'Paren': origins = this.origins(e.expr); this.tupleValues.set(e, this.tupleParts(e.expr)); break;
+      case 'Call': {
+        const path = e.callee.resolvedSegs ?? e.callee.segments;
+        const payload = path && this.enumPayload(e.ty, path.at(-1));
+        if (payload) {
+          const parts = Array.from({length:payload.size}, () => ({origins:new Set(), parts:undefined}));
+          e.args.forEach((arg, i) => { parts[payload.offset + i] = {origins:this.origins(arg), parts:this.tupleParts(arg)}; });
+          this.tupleValues.set(e, parts);
+        }
+        // A call that returns a reference may be returning a borrow of any reference
+        // argument (this pass does not know which): the result carries every argument's
+        // origins, so storing it keeps the borrowed places alive.
+        if (unopt(e.ty)?.k === 'ref') origins = new Set(e.args.flatMap((a) => [...this.argOrigins(a)]));
+        break;
+      }
+      case 'StructLit': {
+        const fields = this.env.structs.get(e.ty?.name)?.fields;
+        if (fields) this.tupleValues.set(e, [...fields.keys()].map(name => {
+          const value = e.fields.find(f => f.name === name)?.value;
+          return {origins:this.origins(value), parts:this.tupleParts(value)};
+        }));
+        break;
+      }
+      case 'TupleLit': case 'ArrayLit': this.tupleValues.set(e, e.elems.map(x => ({origins: this.origins(x), parts: this.tupleParts(x)}))); break;
+      case 'Field': case 'Index': {
+        const part = e.type === 'Index' ? this.indexPart(e) : this.tupleParts(e.object)?.[this.fieldIndex(e)];
+        if (part) { origins = part.origins; this.tupleValues.set(e, part.parts); }
+        break;
+      }
+      case 'Borrow': {
+        origins = this.borrowOrigins(e.operand, e);
+        this.tupleValues.set(e, this.tupleParts(e.operand));
+        break;
+      }
+      case 'If': origins = new Set([...this.origins(e.then), ...this.origins(e.otherwise)]); this.tupleValues.set(e, this.mergeParts(this.tupleParts(e.then), this.tupleParts(e.otherwise))); break;
+      case 'Match': origins = new Set(e.arms.flatMap(a => [...this.origins(a.body)])); this.tupleValues.set(e, e.arms.reduce((parts, a) => this.mergeParts(parts, this.tupleParts(a.body)), undefined)); break;
+      case 'UnsafeBlock': case 'AtomicBlock': origins = this.origins(e.body); this.tupleValues.set(e, this.tupleParts(e.body)); break;
+    }
+    if (e.type === 'If') this.targetValues.set(e,new Set([...this.targets(e.then),...this.targets(e.otherwise)]));
+    if (e.type === 'Match') this.targetValues.set(e,new Set(e.arms.flatMap(a=>[...this.targets(a.body)])));
+    this.refValues.set(e, origins);
+  }
+
+  exprInner(e, move) {
+    switch (e.type) {
+      case 'Await': return this.expr(e.operand,true);
+      case 'Paren': return this.expr(e.expr, move);
+      case 'Path': {
+        if (e.segments.length !== 1 || !this.locals.has(e.segments[0])) return;
+        const p = { path: e.segments[0], ty: e.ty };
+        // Pattern bindings were not move-tracked by this pass. Recording their
+        // reference origins must not silently introduce a different move policy.
+        if (move && (!this.locals.get(e.segments[0]).patternOrigin || this.containsConcurrencyHandle(p.ty)) && !this.isCopy(p.ty)) return this.movePlace(p.path, e);
+        return this.readPlace(p.path, e, p.ty);
+      }
+      case 'Field': {
+        const p = this.placeOf(e);
+        if (!p) { this.expr(e.object, false); return; }
+        // The object is not read on its own: `b.n` touches b.n, not all of b.
+        if (move && !this.isCopy(e.ty)) return this.movePlace(p.path, e);
+        return this.readPlace(p.path, e, e.ty);
+      }
+      case 'Index':
+        this.expr(e.object, false);
+        this.expr(e.index, false);
+        return;
+      case 'Borrow': {
+        const p = this.placeOf(e.operand);
+        if (p) this.borrowPlace(p.path, e.mut, e);
+        else this.expr(e.operand, false);
+        return;
+      }
+      case 'Unary':
+        if (e.op === '*') {
+          const p = this.placeOf(e);
+          if (p && move && !this.isCopy(e.ty)) return this.report('E0704', `cannot move out of '${p.path}'; copy it or borrow instead`, e);
+          if (p) this.readPlace(p.path, e, e.ty);
+          return this.expr(e.operand, false);
+        }
+        return this.expr(e.operand, false);
+      case 'Assign': {
+        this.expr(e.value, true);
+        const p = this.placeOf(e.target);
+        if (e.op === '=' && ['Field','Index'].includes(e.target.type)) {
+          const path = [];
+          let root = e.target;
+          while (['Field','Index','Paren'].includes(root.type)) {
+            if (root.type === 'Paren') { root = root.expr; continue; }
+            path.unshift(root.type === 'Field' ? this.fieldIndex(root) : this.constantIndex(root.index));
+            root = root.object;
+          }
+          if (root.type === 'Path' && root.segments.length === 1 && path.every(x => x === null || Number.isInteger(x))) {
+            const binding = this.locals.get(root.segments[0]);
+            const replace = (parts, depth) => parts?.map((part, i) => {
+              const dynamic = path[depth] === null;
+              if (!dynamic && i !== path[depth]) return part;
+              const next = depth + 1 === path.length
+                ? {origins:this.origins(e.value), parts:this.tupleParts(e.value)}
+                : {...part, parts:replace(part.parts, depth + 1)};
+              // A dynamic write might leave any given element untouched.
+              return dynamic ? {origins:new Set([...part.origins, ...next.origins]), parts:this.mergeParts(part.parts,next.parts)} : next;
+            });
+            const targets=this.state.targets.get(binding);
+            if (targets?.size) {
+              for(const target of targets) {
+                const old=this.state.tuples.get(target), next=replace(old,0);
+                this.state.tuples.set(target,targets.size===1?next:this.mergeParts(old,next));
+              }
+            } else this.state.tuples.set(binding, replace(this.state.tuples.get(binding), 0));
+          }
+        }
+        if (e.op === '=' && e.target.type === 'Path' && e.target.segments.length === 1) {
+          const binding = this.locals.get(e.target.segments[0]);
+          if (binding?.isRef) this.state.targets.set(binding,this.targets(e.value));
+          if (carriesRef(binding?.ty)) this.state.refs.set(binding, this.origins(e.value));
+          if (carriesTuple(binding?.ty)) this.state.tuples.set(binding, this.tupleParts(e.value));
+          if (binding) this.ownBorrows(e.target.segments[0], this.storedOrigins(binding));
+        }
+        if (p && !p.path.startsWith('*')) {
+          if (e.op !== '=') this.readPlace(p.path, e.target, p.ty);
+          this.writePlace(p.path, e.target);
+        } else {
+          this.expr(e.target, false);
+        }
+        return;
+      }
+      case 'Binary':
+        this.expr(e.left, e.op==='??'&&this.containsConcurrencyHandle(e.left.ty));
+        this.expr(e.right, e.op==='??'&&this.containsConcurrencyHandle(e.right.ty));
+        return;
+      case 'Try': return this.expr(e.expr??e.operand,this.containsConcurrencyHandle((e.expr??e.operand)?.ty));
+      case 'Cast': return this.expr(e.expr,this.containsConcurrencyHandle(e.expr?.ty));
+      case 'Old': return this.expr(e.expr ?? e.operand, false);
+      case 'OptionalField': return this.expr(e.object, false);
+      case 'OptRecv': return this.expr(e.origin, move);
+      case 'TupleLit': case 'ArrayLit':
+        for (const x of e.elems) this.expr(x, true);
+        return;
+      case 'StructLit':
+        for (const f of e.fields) this.expr(f.value, true);
+        return;
+      case 'Block': return this.withChild(() => this.block(e));
+      case 'UnsafeBlock': case 'AtomicBlock': return this.withChild(() => this.block(e.body));
+      case 'If':
+        this.expr(e.cond, false);
+        this.withBranches([() => this.block(e.then), ...(e.otherwise ? [() => (e.otherwise.type === 'If' ? this.expr(e.otherwise, move) : this.block(e.otherwise))] : [])]);
+        return;
+      case 'Match': {
+        this.expr(e.scrutinee, this.containsConcurrencyHandle(e.scrutinee.ty));
+        this.withBranches(e.arms.map((arm) => () => {
+          const savedLocals = this.locals;
+          this.locals = new Map(savedLocals);
+          try {
+            const beforeMoved = new Map(this.state.moved);
+            this.bindPattern(arm.pattern, e.scrutinee.ty, {origins:this.origins(e.scrutinee), parts:this.tupleParts(e.scrutinee)});
+            if (arm.guard) this.expr(arm.guard, false);
+            this.expr(arm.body, move);
+            for (const [name, binding] of this.locals) {
+              if (savedLocals.get(name) === binding) continue;
+              for (const key of this.state.moved.keys()) {
+                if (key === name || key.startsWith(name + '.')) this.state.moved.delete(key);
+              }
+              for (const [key, node] of beforeMoved) {
+                if (key === name || key.startsWith(name + '.')) this.state.moved.set(key, node);
+              }
+            }
+          } finally { this.locals = savedLocals; }
+        }));
+        return;
+      }
+      case 'Range':
+        this.expr(e.lo, false);
+        this.expr(e.hi, false);
+        return;
+      case 'Closure':
+        // The body runs later; look at it without letting its moves escape.
+        this.withChild(() => this.expr(e.body, false));
+        return;
+      case 'Call': return this.call(e);
+    }
+  }
+
+  call(e) {
+    const c = e.callee;
+    if (c.type === 'Path' && c.segments.length === 1 && BUILTIN_READERS.has(c.segments[0]) && !this.env.fns.has(c.segments[0])) {
+      for (const a of e.args) this.expr(a, false); // formatting builtins read, never consume
+      return;
+    }
+    if (c.type === 'Field') {
+      const mode = e.method?.mode ?? 'ref';
+      if (mode === 'value') this.expr(c.object, true);
+      else {
+        this.expr(c.object, false);
+        if (mode === 'refmut') {
+          const receiver = this.placeOf(c.object);
+          // A mutable method writes its receiver just as a field assignment does.
+          // References already own their borrow; direct places must not overlap
+          // another live borrow while the method runs.
+          if (receiver && !isRefNode(c.object.ty) && c.object.ty?.k !== 'ref') this.writePlace(receiver.path, c.object);
+        }
+      }
+      for (const a of e.args) this.expr(a, true);
+      return;
+    }
+    this.expr(c, false);
+    for (const a of e.args) this.expr(a, true);
+  }
+}
+
+// Whether a type is a copy type, by the same rule the ownership pass applies (see the
+// model at the top of this file). Exported so the IR's copy elision asks one place.
+const copyCheckers = new WeakMap();
+function checkerFor(env) {
+  let checker = env && typeof env === 'object' ? copyCheckers.get(env) : undefined;
+  if (!checker) {
+    checker = new Ownership(env ?? {}, null);
+    if (env && typeof env === 'object') copyCheckers.set(env, checker);
+  }
+  return checker;
+}
+export function isCopyType(ty, env) {
+  if (!ty) return true;
+  return checkerFor(env).isCopy(ty);
+}
+
+// Whether a type contains a concurrency handle (sender, receiver, atomic, mutex, join
+// handle, task, future). Cloning one of those is refcounted (cloneSender/cloneAtomic),
+// not a plain data copy, so copy elision (compiler/ir/takes.js) must never replace it
+// with a take. Same one-place rule as isCopyType.
+export function hasConcurrencyHandle(ty, env) {
+  if (!ty) return false;
+  return checkerFor(env).containsConcurrencyHandle(ty);
+}

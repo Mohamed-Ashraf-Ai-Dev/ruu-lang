@@ -1,0 +1,46 @@
+struct P { x: int64, name: string }
+fn shout(s: string) -> string { return s + "!"; }
+fn isbig(n: int64) -> bool { return n > 2; }
+fn px(p: P) -> int64 { return p.x; }
+fn half(f: float64) -> float64 { return f / 2.0; }
+fn main() {
+  var names: Vec<string> = Vec::new();
+  names.push("a"); names.push("bb"); names.push("");
+  print(to_string(collections::map(&names, shout)));
+  print(to_string(collections::filter(&names, |s| len(s) > 0)));
+  let lens = collections::map(&names, |s| len(s));
+  print(to_string(lens));
+  var nums: Vec<int64> = Vec::new();
+  nums.push(1); nums.push(2); nums.push(3); nums.push(4);
+  print(to_string(collections::filter(&nums, isbig)));
+  var total: int64 = 0;
+  let k: int64 = 3;
+  let sq = collections::map(&nums, |n| n * n + k);
+  print(to_string(sq) + to_string(total));
+  var ps: Vec<P> = Vec::new();
+  ps.push(P { x: 5, name: "five" }); ps.push(P { x: 6, name: "six" });
+  print(to_string(collections::map(&ps, px)));
+  let q = collections::filter(&ps, |p| p.x > 5);
+  print(to_string(q.len()) + q[0].name);
+  var fl: Vec<float64> = Vec::new();
+  fl.push(1.0); fl.push(5.0);
+  print(to_string(collections::map(&fl, half)));
+  let tup = collections::map(&nums, |n| (n, to_string(n)));
+  print(to_string(tup));
+  let em: Vec<int64> = Vec::new();
+  print(to_string(collections::map(&em, |n| n + 1)) + to_string(collections::filter(&em, isbig)));
+  let big = collections::map(&collections::filter(&nums, isbig), |n| n > 3);
+  print(to_string(big));
+  extra();
+}
+fn mk(n: int64) -> ?int64 { if n > 1 { return n; } return none; }
+fn boom(n: int64) -> int64 { return n * 4611686018427387904; }
+fn extra() {
+  var nums: Vec<int64> = Vec::new();
+  nums.push(1); nums.push(2);
+  let o = collections::map(&nums, mk);
+  print(to_string(len(&o)) + to_string(o[0] ?? -1) + to_string(o[1] ?? -1));
+  let c = collections::map(&nums, |n| n % 2 == 0);
+  print(to_string(c));
+  print(to_string(collections::map(&nums, boom)));
+}

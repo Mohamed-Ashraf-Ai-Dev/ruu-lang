@@ -1,0 +1,99 @@
+// Host test of compiler/stdruu/sound.ruu against a stand-in for the wrapper's sfx channel service.
+// The stand-in (tests/android_sound/fake_sfx.js) decodes the test wav for real, so durations and
+// playback positions are checked against true decoded values. The real Java wrapper (MediaPlayer)
+// must be run on a device; ogg/mp3 decode is platform-side only and not covered here.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+
+const ZIG = process.env.RUU_ZIG;
+
+// 300 ms of 440 Hz sine, mono 16-bit PCM at 22050 Hz.
+function wavBytes(ms = 300, hz = 440, sr = 22050) {
+  const n = Math.floor((sr * ms) / 1000);
+  const data = Buffer.alloc(n * 2);
+  for (let i = 0; i < n; i++) {
+    const env = Math.min(1, Math.min(i, n - i) / 441);
+    data.writeInt16LE(Math.round(Math.sin((2 * Math.PI * hz * i) / sr) * 12000 * env), i * 2);
+  }
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0); h.writeUInt32LE(36 + data.length, 4); h.write('WAVE', 8);
+  h.write('fmt ', 12); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
+  h.writeUInt32LE(sr, 24); h.writeUInt32LE(sr * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34);
+  h.write('data', 36); h.writeUInt32LE(data.length, 40);
+  return Buffer.concat([h, data]);
+}
+
+test('sound module over the channel bridge', { skip: !ZIG && 'needs RUU_ZIG' }, async () => {
+  const d = mkdtempSync(join(tmpdir(), 'ruu-sound-'));
+  writeFileSync(join(d, 'sleep.c'), '#include <time.h>\nvoid ruu_gfx_sleep(long long ms){struct timespec t={ms/1000,(ms%1000)*1000000L};nanosleep(&t,0);}\n');
+  const cc = spawnSync(ZIG, ['cc', '-c', join(d, 'sleep.c'), '-o', join(d, 'sleep.o')]);
+  assert.equal(cc.status, 0, String(cc.stderr));
+  writeFileSync(join(d, 'test.wav'), wavBytes(2000));
+  writeFileSync(join(d, 'bad.bin'), Buffer.from('this is not audio data at all.........'));
+  const ruu = new URL('../bin/ruu.js', import.meta.url).pathname;
+  const src = new URL('./android_sound/sound_check.ruu', import.meta.url).pathname;
+  const b = spawnSync('node', [ruu, 'build', src, '-o', join(d, 'p'), '--backend=llvm', `--link=${join(d, 'sleep.o')}`, '--fs-open', '--cap=env'], { env: { ...process.env, RUU_ZIG: ZIG } });
+  assert.equal(b.status, 0, String(b.stdout) + String(b.stderr));
+  const fw = spawn('node', [new URL('./android_sound/fake_sfx.js', import.meta.url).pathname, d]);
+  try {
+    await new Promise((r) => setTimeout(r, 300));
+    const out = await new Promise((res) => {
+      const p = spawn(join(d, 'p', 'program'), [], {
+        env: { ...process.env, GFX_DIR: d, TEST_WAV: join(d, 'test.wav'), TEST_BAD: join(d, 'bad.bin'), TEST_MISSING: join(d, 'missing.wav') },
+      });
+      let o = ''; p.stdout.on('data', (x) => { o += x; }); p.on('close', () => res(o));
+      setTimeout(() => { p.kill(); res(o); }, 30000);
+    });
+
+    // argument validation happens in Ruu, no wrapper round-trip needed
+    assert.match(out, /vol-neg ERR sound::bad_arg/);
+    assert.match(out, /vol-over ERR sound::bad_arg/);
+    assert.match(out, /seek-neg ERR sound::bad_arg/);
+    assert.match(out, /load-empty ERR sound::bad_arg/);
+    assert.match(out, /once-vol ERR sound::bad_arg/);
+
+    // wrapper-side load errors are decoded and re-coded
+    assert.match(out, /load-missing ERR sound::no_file/);
+    assert.match(out, /load-bad ERR sound::decode/);
+
+    // a good wav loads with its true decoded duration (2000 ms)
+    assert.match(out, /load ok dur=2000/);
+
+    // playback: position advances while playing, freezes while paused
+    assert.match(out, /play ok/);
+    const pm = out.match(/pos-playing (\d+)/);
+    assert.ok(pm, `no pos-playing line in:\n${out}`);
+    assert.ok(Number(pm[1]) >= 40 && Number(pm[1]) < 2000, `position while playing was ${pm[1]}`);
+    assert.match(out, /playing=true/);
+    const sm = out.match(/paused-stable (\d+) (\d+)/);
+    assert.ok(sm, `no paused-stable line in:\n${out}`);
+    assert.equal(sm[1], sm[2], 'position must not move while paused');
+    assert.match(out, /seek ok/);
+    assert.match(out, /pos-after-seek 100/);
+    assert.match(out, /vol ok/);
+    assert.match(out, /loop ok/);
+    assert.match(out, /stop ok/);
+    assert.match(out, /pos-after-stop 0/);
+    assert.match(out, /playing-after-stop=false/);
+
+    // completion: a 2000 ms non-looping sound has finished after its duration + 250 ms
+    assert.match(out, /replay ok/);
+    assert.match(out, /finished-playing=false/);
+    assert.match(out, /pos-finished 2000/);
+
+    // freed handles are rejected
+    assert.match(out, /free ok/);
+    assert.match(out, /play-freed ERR sound::bad_handle/);
+    assert.match(out, /pos-freed ERR sound::bad_handle/);
+
+    // fire-and-forget overlaps; each loaded sound is an independent voice
+    assert.match(out, /once1 ok dur=2000/);
+    assert.match(out, /once2 ok dur=2000/);
+    assert.match(out, /both-playing=true-true/);
+    assert.match(out, /handles-differ=true/);
+  } finally { fw.kill(); }
+});

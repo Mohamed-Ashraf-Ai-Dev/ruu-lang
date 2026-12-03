@@ -1,0 +1,177 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { parseUrl, parseReply, buildRequest } from '../std/network.js';
+import { BadArg } from '../std/values.js';
+
+// net:: speaks plain http to hosts named with --net-allow, and nothing else. The server runs in a
+// separate process because the client call blocks its own process until the reply arrives.
+
+const dir = mkdtempSync(join(tmpdir(), 'ruu-net-'));
+const PORT = 18300 + (process.pid % 500);
+const BAD_PORT = PORT + 1000;
+let server;
+
+test.before(async () => {
+  const src = `
+    const http = require('http'); const net = require('net');
+    http.createServer((q, r) => {
+      let b = ''; q.on('data', (d) => b += d); q.on('end', () => {
+        if (q.url === '/hello') { r.writeHead(200); r.end('hello world'); }
+        else if (q.url === '/echo') { r.writeHead(200); r.end(q.method + ':' + b + ':' + q.headers.host + ':' + q.httpVersion + ':' + q.headers['user-agent'] + ':' + q.headers['content-type'] + ':' + q.headers['content-length']); }
+        else if (q.url === '/chunk') { r.writeHead(200, { 'Transfer-Encoding': 'chunked' }); r.write('hello '); r.end('world'); }
+        else if (q.url === '/bin') { r.writeHead(200); r.end(Buffer.from([0x68, 0xff, 0x69])); }
+        else { r.writeHead(404); r.end('no'); }
+      });
+    }).listen(${PORT}, '127.0.0.1', () => console.log('up'));
+    net.createServer((s) => { s.end('garbage reply'); }).listen(${BAD_PORT}, '127.0.0.1');
+  `;
+  server = spawn(process.execPath, ['-e', src], { stdio: ['ignore', 'pipe', 'inherit'] });
+  await new Promise((res) => server.stdout.once('data', res));
+});
+test.after(() => { server?.kill(); rmSync(dir, { recursive: true, force: true }); });
+
+const PROGRAM = `
+fn show(r: Result<string>) {
+  match r {
+    Ok(s) => print("ok " + s),
+    Err(e) => print("err " + e.code + ": " + e.message),
+  }
+}
+fn main() {
+  show(net::http_get("http://127.0.0.1:${PORT}/hello"));
+  show(net::http_post("http://127.0.0.1:${PORT}/echo", "ping"));
+  show(net::http_get("http://127.0.0.1:${PORT}/missing"));
+  show(net::http_get("http://127.0.0.1:${PORT}/bin"));
+  show(net::http_get("https://127.0.0.1:${PORT}/hello"));
+  show(net::http_get("http://example.com/"));
+  show(net::http_get("ftp://x"));
+  show(net::http_get("nonsense"));
+  show(net::http_get("http://127.0.0.1:1/"));
+  show(net::http_get("http://127.0.0.1:${PORT}/a b"));
+  show(net::http_get("http://127.0.0.1:99999/"));
+  show(net::http_get("http://127.0.0.1:${BAD_PORT}/"));
+}
+`;
+const file = join(dir, 'p.ruu');
+const ruu = (args) => spawnSync(process.execPath, ['bin/ruu.js', ...args], { encoding: 'utf8', env: { ...process.env, RUU_ZIG: process.env.RUU_ZIG ?? '' } });
+
+const EXPECT = [
+  'ok hello world',
+  `ok POST:ping:127.0.0.1:${PORT}:1.0:ruu:text/plain; charset=utf-8:4`,
+  'err net::status: HTTP 404',
+  'err net::not_utf8: the body is not valid UTF-8 text without NUL bytes',
+  'err net::unsupported_scheme: https is not supported: there is no TLS here, and a request is never downgraded to http',
+  'err net::denied: host not allowed: example.com (allow it with --net-allow=example.com)',
+  "err net::unsupported_scheme: the scheme 'ftp' is not supported, only http",
+  'err net::bad_url: the url must look like http://host[:port]/path',
+  'err net::connect: could not connect to 127.0.0.1:1',
+  'err net::bad_url: the path contains a space, control or non-ASCII character',
+  'err net::bad_url: the port must be 1..65535',
+  'err net::protocol: the reply is not an HTTP response',
+].join('\n') + '\n';
+
+test('the interpreter reaches an allowed host and reports every failure with a stable code', () => {
+  writeFileSync(file, PROGRAM);
+  const r = ruu(['run', '--net-allow=127.0.0.1', file]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, EXPECT);
+});
+
+test('without --net-allow every call is denied and no socket is opened', () => {
+  writeFileSync(file, PROGRAM);
+  const r = ruu(['run', file]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout.split('\n')[0], /^err net::denied: host not allowed: 127\.0\.0\.1 \(allow it with --net-allow=127\.0\.0\.1\)$/);
+  assert.equal(r.stdout.split('\n')[1], r.stdout.split('\n')[0]);
+});
+
+test('a program argument can never grant network access', () => {
+  writeFileSync(file, PROGRAM);
+  const r = ruu(['run', file, '--', '--net-allow=127.0.0.1']);
+  assert.match(r.stdout.split('\n')[0], /^err net::denied/);
+});
+
+test('an allowed name is not widened to other hosts', () => {
+  writeFileSync(file, PROGRAM);
+  const r = ruu(['run', '--net-allow=localhost', file]);
+  assert.match(r.stdout.split('\n')[0], /^err net::denied: host not allowed: 127\.0\.0\.1/);
+});
+
+test('the js backend gives the interpreter\'s output, and bakes the allow list at build time', () => {
+  writeFileSync(file, PROGRAM);
+  const out = join(dir, 'js');
+  const b = ruu(['build', '--backend=js', '--net-allow=127.0.0.1', `--out=${out}`, file]);
+  assert.equal(b.status, 0, b.stderr);
+  const r = spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8' });
+  assert.equal(r.stdout, EXPECT);
+  const out2 = join(dir, 'js2');
+  assert.equal(ruu(['build', '--backend=js', `--out=${out2}`, file]).status, 0);
+  const d = spawnSync(process.execPath, [join(out2, 'program.mjs')], { encoding: 'utf8' });
+  assert.match(d.stdout.split('\n')[0], /^err net::denied/);
+});
+
+const haveZig = !!process.env.RUU_ZIG;
+test('the native llvm backend gives the interpreter\'s output, except https speaks TLS', { skip: !haveZig && 'RUU_ZIG is not set' }, () => {
+  writeFileSync(file, PROGRAM);
+  const out = join(dir, 'll');
+  const b = ruu(['build', '--backend=llvm', '--net-allow=127.0.0.1', `--out=${out}`, file]);
+  assert.equal(b.status, 0, b.stderr);
+  const r = spawnSync(join(out, 'program'), { encoding: 'utf8' });
+  // The interpreter has no TLS and refuses https outright (net::unsupported_scheme); the native
+  // runtime does BearSSL TLS, so the plain-HTTP test server fails the handshake: net::tls. And
+  // the native scheme-refusal names https as supported. Every other line is identical.
+  const want = EXPECT.split('\n');
+  const got = r.stdout.split('\n');
+  const i = want.findIndex((l) => l.startsWith('err net::unsupported_scheme: https'));
+  assert.match(got[i], /^err net::tls: /);
+  const j = want.findIndex((l) => l.startsWith("err net::unsupported_scheme: the scheme 'ftp'"));
+  assert.equal(got[j], "err net::unsupported_scheme: the scheme 'ftp' is not supported, only http and https");
+  assert.deepEqual(got.filter((_, k) => k !== i && k !== j), want.filter((_, k) => k !== i && k !== j));
+});
+
+test('the wasm backend refuses net:: by name', { skip: !haveZig && 'RUU_ZIG is not set' }, () => {
+  writeFileSync(file, PROGRAM);
+  const b = ruu(['build', '--backend=wasm', `--out=${join(dir, 'wa')}`, file]);
+  assert.notEqual(b.status, 0);
+  assert.match(b.stderr, /'net::http_get' is not in this build target/);
+});
+
+test('url parsing, request bytes and reply parsing', () => {
+  assert.deepEqual(parseUrl('HTTP://Example.COM:8080/a?b=1#frag'), { host: 'example.com', port: 8080, path: '/a?b=1' });
+  assert.deepEqual(parseUrl('http://h?x=1'), { host: 'h', port: 80, path: '/?x=1' });
+  assert.throws(() => parseUrl('https://h/'), (e) => e instanceof BadArg && e.code === 'net::unsupported_scheme');
+  assert.throws(() => parseUrl('http://[::1]/'), (e) => e instanceof BadArg && e.code === 'net::bad_url');
+  const req = buildRequest('POST', { host: 'h', port: 81, path: '/p' }, 'é').toString('latin1');
+  assert.equal(req, 'POST /p HTTP/1.0\r\nHost: h:81\r\nUser-Agent: ruu\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\n\r\n\u00c3\u00a9');
+  assert.equal(parseReply(Buffer.from('HTTP/1.1 200 OK\r\nX: y\r\n\r\nbody')), 'body');
+  assert.throws(() => parseReply(Buffer.from('HTTP/1.1 301 Moved\r\n\r\n')), (e) => e.code === 'net::status' && e.message === 'HTTP 301');
+  assert.throws(() => parseReply(Buffer.from('nope')), (e) => e.code === 'net::protocol');
+});
+
+test('a chunked reply is refused with net::protocol on every backend, a plain one still works', { skip: !haveZig && 'llvm and wasm need zig' }, () => {
+  const prog = join(dir, 'chunk.ruu');
+  writeFileSync(prog, `fn show(r: Result<string>) {
+  match r {
+    Ok(s) => print("ok " + s),
+    Err(e) => print("err " + e.code),
+  }
+}
+fn main() {
+  show(net::http_get("http://127.0.0.1:${PORT}/chunk"));
+  show(net::http_get("http://127.0.0.1:${PORT}/hello"));
+}
+`);
+  const want = 'err net::protocol\nok hello world\n';
+  const i = ruu(['run', '--net-allow=127.0.0.1', prog]);
+  assert.equal(i.stdout, want, i.stderr);
+  const bj = ruu(['build', prog, '--net-allow=127.0.0.1', '--out=' + join(dir, 'cj')]);
+  assert.equal(bj.status, 0, bj.stderr);
+  assert.equal(spawnSync(process.execPath, [join(dir, 'cj/program.mjs')], { encoding: 'utf8' }).stdout, want, 'js');
+  const bl = ruu(['build', prog, '--backend=llvm', '--net-allow=127.0.0.1', '--out=' + join(dir, 'cl')]);
+  assert.equal(bl.status, 0, bl.stderr);
+  assert.equal(spawnSync(join(dir, 'cl/program'), { encoding: 'utf8' }).stdout, want, 'llvm');
+});

@@ -1,0 +1,134 @@
+[
+ {
+  "password": "0101010101010101010101010101010101010101010101010101010101010101",
+  "salt": "02020202020202020202020202020202",
+  "secret": "0303030303030303",
+  "ad": "040404040404040404040404",
+  "t": 3,
+  "m": 32,
+  "p": 4,
+  "tagLength": 32,
+  "expected": "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659"
+ },
+ {
+  "password": "e9b7301fdf744e5746ab4dedb78343b296d4f51d55202e628b6a7300be5abb8b2162800f71f2",
+  "salt": "6b784dbb04d60b948de39e",
+  "secret": "e30b990568",
+  "ad": "6e",
+  "t": 1,
+  "m": 21,
+  "p": 2,
+  "tagLength": 64,
+  "expected": "a46d02ee33f576c9304ce2f5a0e7e7cc0d4f2cd1c6c54be72060350347f1710f03988991a77788d08735d8575f5f414d6d92b596b3015cde0c43b62a02e801d1"
+ },
+ {
+  "password": "404104f4000ff899c077c1f8fa243cfb960e4fbba16db2eac1bc56188ea106fb",
+  "salt": "90b4ef17546fc68f",
+  "secret": "",
+  "ad": "3ba71e11697024e9ebc5292db0a4b9fae89e248b0f",
+  "t": 1,
+  "m": 47,
+  "p": 1,
+  "tagLength": 16,
+  "expected": "7facfbc063e2208bf7a81deb180faddf"
+ },
+ {
+  "password": "b30fe40175d1146b34fec648b30d709e9cce884b95062cdfab94a0894979c4f5c61aac186085",
+  "salt": "97b820be7705357f14623bf4",
+  "secret": "1d57abadf0a8ec264b31ce476f5337035e",
+  "ad": "b520319c169510ce4981b28aaad9d9004b5099705bb0805f",
+  "t": 3,
+  "m": 36,
+  "p": 3,
+  "tagLength": 65,
+  "expected": "e546942c886a1ca3314e9e50068e61588dc11ae91de1361c16a963fba1cec09df2708cc414ed20e78579963acd2ee5502016cd63b7795f041c47a36400e5686d28"
+ },
+ {
+  "password": "9e339a1285dd9e991465a198c8eb05380cc4face26c8b09448ad750a5a4d",
+  "salt": "8d7bbbe71f419b85d2390cb4db0de412",
+  "secret": "7495c6204e7d0dcbfe5cec9a24efa9edff82b2",
+  "ad": "9b82f7c55be893d36f795f32fa7dce97f402",
+  "t": 1,
+  "m": 31,
+  "p": 2,
+  "tagLength": 100,
+  "expected": "b9c6d4cc07a6fb464b3187687e2d7f1a1ccfc40acb6a543cebe5003828ef61e18c5836cb4c0e3055d8f9bb13e10275cd49612f9830c16571a00faf77f71d84b0995e9da142466a8efb2062fc3ab84a9c4e4d4ef356677715bb8128ac7f779023b25d7873"
+ },
+ {
+  "password": "9b5d8a887949fa270e553e5910748ee5",
+  "salt": "6b55893c9b3723703bf32cadaaf448a982c8e784935f41",
+  "secret": "0dea3491c6efb0cf1e4bbf2d",
+  "ad": "e093",
+  "t": 2,
+  "m": 42,
+  "p": 3,
+  "tagLength": 64,
+  "expected": "6b89938f1a02e1199b9a38f4f07d31e259621b828ff39909cd2712e4b6372bbeb8a37183fa33787b10a885bae9d6733dc600b4e3ceb2581eed96ade032ced457"
+ },
+ {
+  "password": "c4de5c7a84ab9ff9ce23d2940be4ff201ce3",
+  "salt": "859c3dabeb704a60c67c2944de26c770cde9",
+  "secret": "e4757eaa",
+  "ad": "26152a57898e",
+  "t": 3,
+  "m": 45,
+  "p": 2,
+  "tagLength": 16,
+  "expected": "6be4b61bd56b34ee8243959f9eb9caed"
+ },
+ {
+  "password": "74acbde471efa9d9d85d863e4a8abdcb789d040bdfdb0d",
+  "salt": "6262520803f651a919f93d11cbdd800535d4c68e05e9e122f9080f",
+  "secret": "ed4a8e04db6b",
+  "ad": "cb3e1985742e",
+  "t": 1,
+  "m": 47,
+  "p": 3,
+  "tagLength": 32,
+  "expected": "792c733be7394c958db43ac8c9a7b4aa391ee6b886ec8c7872d16d60962d0098"
+ },
+ {
+  "password": "55eaebc1f67e275a8fb82d81549505bc23eef960506376514b2fbbf2",
+  "salt": "caa1facfccd411d8b9b9318ee5487a8123406bd0",
+  "secret": "d6f538d338a206838c8eaf35ba",
+  "ad": "8dbbb6f8f1d818c79e4efab97aab0e2e91b4be2e",
+  "t": 3,
+  "m": 61,
+  "p": 4,
+  "tagLength": 32,
+  "expected": "72a447d4ea3ed5449e2f14dcbc5851aceb6d440291d21692129ccb5f099a2373"
+ },
+ {
+  "password": "543ca4a1e1c71fe551a2808a8a755a9399641b7e85614c",
+  "salt": "486c4dd2a976159227c204cad749dc9b1114e588a9fdd64d79695a24fe1ed5",
+  "secret": "cbca5b",
+  "ad": "5ecf7e1087e492f655b252185eb94fc0fe3f1a82d19f",
+  "t": 1,
+  "m": 29,
+  "p": 3,
+  "tagLength": 65,
+  "expected": "8b776d73fed4ed18e8f6f97cd2ee00d8e72e44d7d0b9e7aeb899f96c7ea916341a99057570ad51b7a87a5cbfbd37e70997d36369b6d0f41d179d33e9f474f8dbe1"
+ },
+ {
+  "password": "eea9e0158b54825bba5d4d",
+  "salt": "da1eb8bb80deb1a6ff4ebf",
+  "secret": "b1ece2fa682c1752c0373759bbe7",
+  "ad": "9099af9f2c08aede313cce70",
+  "t": 1,
+  "m": 32,
+  "p": 4,
+  "tagLength": 4,
+  "expected": "4fae7da1"
+ },
+ {
+  "password": "ccbab501e08909a402bf1ddd7719de97",
+  "salt": "3377d561f843dd7d8ae74798c3cd1393f932af",
+  "secret": "1509a22c20ea45d6a8e536ffa4bd",
+  "ad": "6b8d86ab1a74da7c",
+  "t": 2,
+  "m": 36,
+  "p": 2,
+  "tagLength": 100,
+  "expected": "e16e225e270e5e9410be9835a1cfa4d258dd925d95a90eb7de8d670901b52952d113faae1c855369edc45fd98348acc731d5395582453c9856cf1346c0c0904447e9e1f9ed52a011b1dd453e402b023f47c577d49e7da4cddcb5d512e55e19bbbec0fb48"
+ }
+]

@@ -1,0 +1,19 @@
+// Match on negative literals and ranges, bool and unsigned.
+fn sign(n: int32) -> string {
+  match n {
+    -1 => "minus one",
+    -100..0 => "negative",
+    0 => "zero",
+    1..100 => "positive",
+    _ => "big",
+  }
+}
+
+fn flag(b: bool) -> int32 { match b { true => 1, false => 0 } }
+
+fn main() {
+  print(sign(-1) + "," + sign(-50) + "," + sign(0) + "," + sign(5) + "," + sign(1000) + "," + sign(-1000));
+  print(to_string(flag(true) + flag(false)));
+  let u: uint8 = 200;
+  match u { 0..128 => { print("low"); } _ => { print("high"); } }
+}

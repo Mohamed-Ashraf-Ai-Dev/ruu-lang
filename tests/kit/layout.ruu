@@ -1,0 +1,57 @@
+import kit;
+
+fn main() {
+  main2();
+  // column: fixed header 60, fill body, fixed footer 40; root 400x800, pad 10, gap 5
+  var root = kit::box_col(5, kit::pad(10));
+  kit::add(&mut root, kit::leaf("header", kit::fixed(60), kit::hug()));
+  kit::add(&mut root, kit::leaf("body", kit::fill(1), kit::hug()));
+  kit::add(&mut root, kit::leaf("foot", kit::fixed(40), kit::hug()));
+  kit::layout(&mut root, 400, 800);
+  let h = root.children[0].rect;
+  let b = root.children[1].rect;
+  let f = root.children[2].rect;
+  print("h " + to_string(h.x) + "," + to_string(h.y) + " " + to_string(h.w) + "x" + to_string(h.h));
+  print("b " + to_string(b.x) + "," + to_string(b.y) + " " + to_string(b.w) + "x" + to_string(b.h));
+  print("f " + to_string(f.x) + "," + to_string(f.y) + " " + to_string(f.w) + "x" + to_string(f.h));
+
+  // row: two fills 1:2 with a fixed 50 between, width 300, gap 0, pad 0, stretch cross
+  var row = kit::box_row(0, kit::pad(0));
+  row.cross = "stretch";
+  kit::add(&mut row, kit::leaf("a", kit::fill(1), kit::hug()));
+  kit::add(&mut row, kit::leaf("m", kit::fixed(50), kit::hug()));
+  kit::add(&mut row, kit::leaf("b", kit::fill(2), kit::hug()));
+  kit::layout(&mut row, 300, 100);
+  let a = row.children[0].rect;
+  let m = row.children[1].rect;
+  let c = row.children[2].rect;
+  print("a " + to_string(a.x) + " " + to_string(a.w) + "x" + to_string(a.h));
+  print("m " + to_string(m.x) + " " + to_string(m.w) + "x" + to_string(m.h));
+  print("c " + to_string(c.x) + " " + to_string(c.w) + "x" + to_string(c.h));
+
+  // hug text leaf in a row measures through kit::measure (8px/char default)
+  var r2 = kit::box_row(0, kit::pad(0));
+  kit::add(&mut r2, kit::leaf("hello", kit::hug(), kit::hug()));
+  kit::layout(&mut r2, 200, 50);
+  let t = r2.children[0].rect;
+  print("t " + to_string(t.w) + "x" + to_string(t.h));
+}
+fn main2() {
+  var root = kit::box_col(0, kit::pad(0));
+  kit::add(&mut root, kit::widget(kit::leaf("top", kit::fixed(100), kit::hug()), 7, 3355443, 16777215));
+  kit::add(&mut root, kit::widget(kit::leaf("bottom", kit::fill(1), kit::hug()), 9, 0, 16777215));
+  kit::layout(&mut root, 200, 300);
+  print("hit1=" + to_string(kit::hit(&root, 10, 10)));
+  print("hit2=" + to_string(kit::hit(&root, 10, 150)));
+  print("hit3=" + to_string(kit::hit(&root, 250, 10)));
+
+  var inner = kit::box_row(0, kit::pad(20));
+  inner.main_size = kit::fill(1);
+  inner.cross_size = kit::fill(1);
+  kit::add(&mut inner, kit::widget(kit::leaf("deep", kit::fill(1), kit::hug()), 42, 0, 16777215));
+  var outer = kit::box_col(0, kit::pad(0));
+  kit::add(&mut outer, kit::leaf("pad", kit::fixed(50), kit::hug()));
+  kit::add(&mut outer, inner);
+  kit::layout(&mut outer, 200, 300);
+  print("hit4=" + to_string(kit::hit(&outer, 30, 80)));
+}

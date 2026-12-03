@@ -1,0 +1,643 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Lazy iterators, written in Ruu. An Iter<T> is a closure that yields the next item, or none
+// when the stream is over. Adapters wrap one iterator in another and do no work until an item is
+// asked for; consumers drive the stream. `for x in it` runs the same next() loop.
+//
+// Every operation here is ordinary Ruu (generics, closures, optionals), so it runs on the
+// interpreter, js, llvm and wasm alike.
+
+pub struct Iter<T> { pub next: fn() -> ?T }
+
+// ---- sources ----
+
+// The integers lo, lo+1, ... up to but not including hi.
+pub fn range(lo: int64, hi: int64) -> Iter<int64> {
+  var i = lo;
+  let f = || -> ?int64 {
+    if i < hi { let v = i; i = i + 1; return v; }
+    return none;
+  };
+  return Iter { next: f };
+}
+
+// Counts up from `start` forever. Pair it with take, take_while or zip.
+pub fn count_from(start: int64) -> Iter<int64> {
+  var i = start;
+  let f = || -> ?int64 { let v = i; i = i + 1; return v; };
+  return Iter { next: f };
+}
+
+// A value repeated forever.
+pub fn repeat<T>(x: T) -> Iter<T> {
+  let f = || -> ?T { return x; };
+  return Iter { next: f };
+}
+
+impl<T> Iter<T> {
+  // ---- adapters ----
+  pub fn map<U>(self, f: fn(T) -> U) -> Iter<U> {
+    let src = self.next;
+    let g = || -> ?U { let x = src()?; return f(x); };
+    return Iter { next: g };
+  }
+
+  pub fn filter(self, keep: fn(T) -> bool) -> Iter<T> {
+    let src = self.next;
+    let g = || -> ?T {
+      var go = true;
+      while go {
+        let x = src();
+        if core::is_none(x) { go = false; }
+        else {
+          let v = core::unwrap(x);
+          if keep(v) { return v; }
+        }
+      }
+      return none;
+    };
+    return Iter { next: g };
+  }
+
+  pub fn take(self, n: int64) -> Iter<T> {
+    let src = self.next;
+    var left = n;
+    let g = || -> ?T {
+      if left <= 0 { return none; }
+      left = left - 1;
+      return src();
+    };
+    return Iter { next: g };
+  }
+
+  pub fn skip(self, n: int64) -> Iter<T> {
+    let src = self.next;
+    var left = n;
+    let g = || -> ?T {
+      while left > 0 {
+        left = left - 1;
+        let dropped = src();
+        if core::is_none(dropped) { left = 0; }
+      }
+      return src();
+    };
+    return Iter { next: g };
+  }
+
+  pub fn take_while(self, keep: fn(T) -> bool) -> Iter<T> {
+    let src = self.next;
+    var done = false;
+    let g = || -> ?T {
+      if done { return none; }
+      let x = src()?;
+      if keep(x) { return x; }
+      done = true;
+      return none;
+    };
+    return Iter { next: g };
+  }
+
+  // Drops items while the test accepts them, then yields the rest.
+  pub fn skip_while(self, drop: fn(T) -> bool) -> Iter<T> {
+    let src = self.next;
+    var dropping = true;
+    let g = || -> ?T {
+      while dropping {
+        let x = src()?;
+        if !drop(x) { dropping = false; return x; }
+      }
+      return src();
+    };
+    return Iter { next: g };
+  }
+
+  // Keeps the items `f` maps to some value, yielding that value.
+  pub fn filter_map<U>(self, f: fn(T) -> ?U) -> Iter<U> {
+    let src = self.next;
+    let g = || -> ?U {
+      while true {
+        let x = src()?;
+        let y = f(x);
+        if !core::is_none(y) { return y; }
+      }
+      return none;
+    };
+    return Iter { next: g };
+  }
+
+  // Maps each item to a whole iterator and yields the items of each in turn.
+  pub fn flat_map<U>(self, f: fn(T) -> Iter<U>) -> Iter<U> {
+    let src = self.next;
+    var inner: ?Iter<U> = none;
+    let g = || -> ?U {
+      while true {
+        if core::is_none(inner) {
+          let x = src()?;
+          inner = f(x);
+        }
+        let it = core::unwrap(inner);
+        let nx = it.next;
+        let y = nx();
+        if core::is_none(y) { inner = none; }
+        else { return y; }
+      }
+      return none;
+    };
+    return Iter { next: g };
+  }
+
+  // Maps items until `f` gives none, then ends. The none itself is not yielded.
+  pub fn map_while<U>(self, f: fn(T) -> ?U) -> Iter<U> {
+    let src = self.next;
+    var done = false;
+    let g = || -> ?U {
+      if done { return none; }
+      let x = src()?;
+      let y = f(x);
+      if core::is_none(y) { done = true; return none; }
+      return y;
+    };
+    return Iter { next: g };
+  }
+
+  // Puts `sep` between every two items.
+  pub fn intersperse(self, sep: T) -> Iter<T> {
+    let src = self.next;
+    var saved: ?T = none;
+    var give_sep = false;
+    let g = || -> ?T {
+      if give_sep { give_sep = false; return sep; }
+      if core::is_none(saved) { saved = src(); }
+      let v = saved?;
+      saved = src();
+      if !core::is_none(saved) { give_sep = true; }
+      return v;
+    };
+    return Iter { next: g };
+  }
+
+  // Runs `f` on each item as it passes through; the stream itself is unchanged.
+  pub fn inspect(self, f: fn(T)) -> Iter<T> {
+    let src = self.next;
+    let g = || -> ?T { let x = src()?; f(x); return x; };
+    return Iter { next: g };
+  }
+
+  // Threads a state through the items and yields each new state. A none from `f` ends the stream.
+  pub fn scan<A>(self, init: A, f: fn(A, T) -> ?A) -> Iter<A> {
+    let src = self.next;
+    var state = init;
+    var done = false;
+    let g = || -> ?A {
+      if done { return none; }
+      let x = src()?;
+      let s = f(state, x);
+      if core::is_none(s) { done = true; return none; }
+      state = core::unwrap(s);
+      return state;
+    };
+    return Iter { next: g };
+  }
+
+  // Every n-th item, starting with the first. n must be at least 1; a smaller n yields every item.
+  pub fn step_by(self, n: int64) -> Iter<T> {
+    let src = self.next;
+    var first = true;
+    let g = || -> ?T {
+      if first { first = false; return src(); }
+      var k: int64 = 1;
+      while k < n {
+        k = k + 1;
+        let dropped = src();
+        if core::is_none(dropped) { return none; }
+      }
+      return src();
+    };
+    return Iter { next: g };
+  }
+
+  pub fn chain(self, other: Iter<T>) -> Iter<T> {
+    let a = self.next;
+    let b = other.next;
+    var first = true;
+    let g = || -> ?T {
+      if first {
+        let x = a();
+        if !core::is_none(x) { return x; }
+        first = false;
+      }
+      return b();
+    };
+    return Iter { next: g };
+  }
+
+  // ---- consumers ----
+
+  // fold without a starting value: the first item starts it, so an empty stream gives none.
+  pub fn reduce(self, f: fn(T, T) -> T) -> ?T {
+    let src = self.next;
+    let first = src();
+    if core::is_none(first) { return none; }
+    var acc = core::unwrap(first);
+    while true {
+      let x = src();
+      if core::is_none(x) { return acc; }
+      acc = f(acc, core::unwrap(x));
+    }
+    return none;
+  }
+
+  pub fn fold<A>(self, init: A, f: fn(A, T) -> A) -> A {
+    var acc = init;
+    let src = self.next;
+    let step = || -> ?bool { let x = src()?; acc = f(acc, x); return true; };
+    while !core::is_none(step()) { }
+    return acc;
+  }
+
+  pub fn count(self) -> int64 {
+    var n: int64 = 0;
+    let src = self.next;
+    while !core::is_none(src()) { n = n + 1; }
+    return n;
+  }
+
+  pub fn for_each(self, f: fn(T)) {
+    let src = self.next;
+    let step = || -> ?bool { let x = src()?; f(x); return true; };
+    while !core::is_none(step()) { }
+  }
+
+  pub fn any(self, test: fn(T) -> bool) -> bool {
+    let src = self.next;
+    var found = false;
+    let step = || -> ?bool { let x = src()?; if test(x) { found = true; return none; } return true; };
+    while !core::is_none(step()) { }
+    return found;
+  }
+
+  pub fn all(self, test: fn(T) -> bool) -> bool {
+    let src = self.next;
+    var ok = true;
+    let step = || -> ?bool { let x = src()?; if !test(x) { ok = false; return none; } return true; };
+    while !core::is_none(step()) { }
+    return ok;
+  }
+
+  // The first item the test accepts, or none.
+  pub fn find(self, test: fn(T) -> bool) -> ?T {
+    let src = self.next;
+    while true {
+      let x = src();
+      if core::is_none(x) { return none; }
+      let v = core::unwrap(x);
+      if test(v) { return v; }
+    }
+    return none;
+  }
+
+  // The item at position n (0 is the first), or none.
+  pub fn nth(self, n: int64) -> ?T {
+    let src = self.next;
+    var k: int64 = 0;
+    while k < n {
+      k = k + 1;
+      let dropped = src();
+      if core::is_none(dropped) { return none; }
+    }
+    return src();
+  }
+
+  // The last item, or none for an empty stream.
+  pub fn last(self) -> ?T {
+    let src = self.next;
+    var best: ?T = none;
+    let step = || -> ?bool { let x = src()?; best = x; return true; };
+    while !core::is_none(step()) { }
+    return best;
+  }
+
+  // The smallest item by `less` (strict: less(a, b) when a comes before b), or none when empty.
+  pub fn min_by(self, less: fn(T, T) -> bool) -> ?T {
+    let src = self.next;
+    let first = src();
+    if core::is_none(first) { return none; }
+    var best = core::unwrap(first);
+    while true {
+      let x = src();
+      if core::is_none(x) { return best; }
+      let v = core::unwrap(x);
+      if less(v, best) { best = v; }
+    }
+    return none;
+  }
+
+  // The largest item by `less` (strict), or none when empty.
+  pub fn max_by(self, less: fn(T, T) -> bool) -> ?T {
+    let src = self.next;
+    let first = src();
+    if core::is_none(first) { return none; }
+    var best = core::unwrap(first);
+    while true {
+      let x = src();
+      if core::is_none(x) { return best; }
+      let v = core::unwrap(x);
+      if less(best, v) { best = v; }
+    }
+    return none;
+  }
+
+  // The item with the smallest key, or none when empty.
+  pub fn min_by_key(self, key: fn(T) -> int64) -> ?T {
+    let src = self.next;
+    let first = src();
+    if core::is_none(first) { return none; }
+    var best = core::unwrap(first);
+    var best_k = key(best);
+    while true {
+      let x = src();
+      if core::is_none(x) { return best; }
+      let v = core::unwrap(x);
+      let k = key(v);
+      if k < best_k { best = v; best_k = k; }
+    }
+    return none;
+  }
+
+  // The item with the largest key, or none when empty.
+  pub fn max_by_key(self, key: fn(T) -> int64) -> ?T {
+    let src = self.next;
+    let first = src();
+    if core::is_none(first) { return none; }
+    var best = core::unwrap(first);
+    var best_k = key(best);
+    while true {
+      let x = src();
+      if core::is_none(x) { return best; }
+      let v = core::unwrap(x);
+      let k = key(v);
+      if k > best_k { best = v; best_k = k; }
+    }
+    return none;
+  }
+
+  // The first non-none value `f` gives, or none.
+  pub fn find_map<U>(self, f: fn(T) -> ?U) -> ?U {
+    let src = self.next;
+    while true {
+      let x = src();
+      if core::is_none(x) { return none; }
+      let y = f(core::unwrap(x));
+      if !core::is_none(y) { return y; }
+    }
+    return none;
+  }
+
+  // Splits the stream into the items `test` accepts and the ones it rejects.
+  pub fn partition(self, test: fn(T) -> bool) -> (Vec<T>, Vec<T>) {
+    var yes: Vec<T> = Vec::new();
+    var no: Vec<T> = Vec::new();
+    let src = self.next;
+    while true {
+      let x = src();
+      if core::is_none(x) { break; }
+      let v = core::unwrap(x);
+      if test(v) { yes.push(v); } else { no.push(v); }
+    }
+    return (yes, no);
+  }
+
+  // The position of the first item the test accepts, or none.
+  pub fn position(self, test: fn(T) -> bool) -> ?int64 {
+    let src = self.next;
+    var i: int64 = 0;
+    while true {
+      let x = src();
+      if core::is_none(x) { return none; }
+      if test(core::unwrap(x)) { return i; }
+      i = i + 1;
+    }
+    return none;
+  }
+
+  pub fn collect(self) -> Vec<T> {
+    var out: Vec<T> = Vec::new();
+    let src = self.next;
+    let step = || -> ?bool { let x = src()?; out.push(x); return true; };
+    while !core::is_none(step()) { }
+    return out;
+  }
+}
+
+pub fn sum(it: Iter<int64>) -> int64 { return it.fold(0, |a: int64, x: int64| a + x); }
+
+pub fn sum_float(it: Iter<float64>) -> float64 { return it.fold(0.0, |a: float64, x: float64| a + x); }
+
+pub fn product_float(it: Iter<float64>) -> float64 { return it.fold(1.0, |a: float64, x: float64| a * x); }
+
+pub fn product(it: Iter<int64>) -> int64 { return it.fold(1, |a: int64, x: int64| a * x); }
+
+// The smallest and largest item, or none for an empty stream.
+pub fn min(it: Iter<int64>) -> ?int64 {
+  let src = it.next;
+  let first = src()?;
+  return it.fold(first, |a: int64, x: int64| if x < a { x } else { a });
+}
+
+pub fn max(it: Iter<int64>) -> ?int64 {
+  let src = it.next;
+  let first = src()?;
+  return it.fold(first, |a: int64, x: int64| if x > a { x } else { a });
+}
+
+// Pieces of at most `size` items as Vecs; the last may be shorter. size 0 yields nothing.
+// A function rather than a method, for the same reason as enumerate: a method whose result
+// type grows its own receiver type would make the checker instantiate it without end.
+pub fn chunks<T>(it: Iter<T>, size: uint64) -> Iter<Vec<T>> {
+  let src = it.next;
+  let g = || -> ?Vec<T> {
+    if size == 0 { return none; }
+    var piece: Vec<T> = Vec::new();
+    while piece.len() < size {
+      let x = src();
+      if core::is_none(x) { break; }
+      piece.push(core::unwrap(x));
+    }
+    if piece.len() == 0 { return none; }
+    return piece;
+  };
+  return Iter { next: g };
+}
+
+// Pairs each item with its position, starting at 0. A function rather than a method: its result
+// type is bigger than its input, and a method that grows its own receiver type would make the
+// checker instantiate it without end.
+pub fn enumerate<T>(it: Iter<T>) -> Iter<(int64, T)> {
+  let src = it.next;
+  var i: int64 = 0;
+  let g = || -> ?(int64, T) {
+    let x = src()?;
+    let at = i;
+    i = i + 1;
+    return (at, x);
+  };
+  return Iter { next: g };
+}
+
+// Walks two iterators in step and stops with the shorter one.
+pub fn zip<T, U>(a: Iter<T>, b: Iter<U>) -> Iter<(T, U)> {
+  let na = a.next;
+  let nb = b.next;
+  let g = || -> ?(T, U) {
+    let x = na()?;
+    let y = nb()?;
+    return (x, y);
+  };
+  return Iter { next: g };
+}
+
+// ---- sources over collections ----
+
+// The items of a Vec, front to back. The iterator keeps its own copy of the Vec, so the
+// original stays usable and later changes to it are not seen.
+pub fn from_vec<T>(v: &Vec<T>) -> Iter<T> {
+  var items: Vec<T> = Vec::new();
+  var k: uint64 = 0;
+  while k < v.len() { items.push(v[k]); k = k + 1; }
+  var i: uint64 = 0;
+  let f = || -> ?T {
+    if i >= items.len() { return none; }
+    let x = items[i];
+    i = i + 1;
+    return x;
+  };
+  return Iter { next: f };
+}
+
+// The characters of a string, one single-character string at a time.
+pub fn chars(s: string) -> Iter<string> {
+  let parts = string::chars(s);
+  return from_vec(&parts);
+}
+
+// ---- more sources ----
+
+// A single item, then done.
+pub fn once<T>(x: T) -> Iter<T> {
+  var left = true;
+  let f = || -> ?T {
+    if !left { return none; }
+    left = false;
+    return x;
+  };
+  return Iter { next: f };
+}
+
+// No items at all.
+pub fn empty<T>() -> Iter<T> {
+  let f = || -> ?T { return none; };
+  return Iter { next: f };
+}
+
+// `x` repeated `n` times; none when n is not positive.
+pub fn repeat_n<T>(x: T, n: int64) -> Iter<T> {
+  var left = n;
+  let f = || -> ?T {
+    if left <= 0 { return none; }
+    left = left - 1;
+    return x;
+  };
+  return Iter { next: f };
+}
+
+// The integers lo, lo+1, ... up to and including hi.
+pub fn range_inclusive(lo: int64, hi: int64) -> Iter<int64> {
+  var i = lo;
+  let f = || -> ?int64 {
+    if i <= hi { let v = i; i = i + 1; return v; }
+    return none;
+  };
+  return Iter { next: f };
+}
+
+// The integers lo, lo+step, ... below hi. A step below 1 counts as 1.
+pub fn range_step(lo: int64, hi: int64, step: int64) -> Iter<int64> {
+  var s = step;
+  if s < 1 { s = 1; }
+  var i = lo;
+  let f = || -> ?int64 {
+    if i < hi { let v = i; i = i + s; return v; }
+    return none;
+  };
+  return Iter { next: f };
+}
+
+// `first`, then f(first), then f(f(first)), ... until f gives none. The next item is computed
+// when the current one is taken.
+pub fn successors<T>(first: ?T, f: fn(T) -> ?T) -> Iter<T> {
+  var cur: ?T = first;
+  let g = || -> ?T {
+    if core::is_none(cur) { return none; }
+    let c = core::unwrap(cur);
+    cur = f(c);
+    return c;
+  };
+  return Iter { next: g };
+}
+
+// Drops items equal to the one just before them (deep equality). A function rather than a
+// method: a method is instantiated for every Iter<T> the program uses, and deep equality is
+// not in the llvm backend for item types that hold closures (like Iter itself). A free
+// function is instantiated only for the types it is actually called with.
+pub fn dedup_adjacent<T>(it: Iter<T>) -> Iter<T> {
+  let src = it.next;
+  var prev: ?T = none;
+  let g = || -> ?T {
+    while true {
+      let x = src()?;
+      if core::is_none(prev) || !core::equal(core::unwrap(prev), x) {
+        prev = x;
+        return x;
+      }
+    }
+    return none;
+  };
+  return Iter { next: g };
+}
+
+// The items of every inner iterator in turn. Written out by hand: routing it through
+// flat_map would grow the receiver's own type, which the checker cannot instantiate.
+pub fn flatten<T>(it: Iter<Iter<T>>) -> Iter<T> {
+  let src = it.next;
+  var inner: ?Iter<T> = none;
+  let g = || -> ?T {
+    while true {
+      if core::is_none(inner) {
+        let x = src()?;
+        inner = x;
+      }
+      let cur = core::unwrap(inner);
+      let nx = cur.next;
+      let y = nx();
+      if core::is_none(y) { inner = none; }
+      else { return y; }
+    }
+    return none;
+  };
+  return Iter { next: g };
+}
+
+// The smallest and largest float item, or none for an empty stream. NaN items never win:
+// they are dropped before the comparison runs.
+pub fn min_float(it: Iter<float64>) -> ?float64 {
+  let clean = it.filter(|x: float64| x == x);
+  let src = clean.next;
+  let first = src()?;
+  return clean.fold(first, |a: float64, x: float64| if x < a { x } else { a });
+}
+
+pub fn max_float(it: Iter<float64>) -> ?float64 {
+  let clean = it.filter(|x: float64| x == x);
+  let src = clean.next;
+  let first = src()?;
+  return clean.fold(first, |a: float64, x: float64| if x > a { x } else { a });
+}

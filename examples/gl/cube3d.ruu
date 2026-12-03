@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A rotating lit cube (red, shiny) over a checkered floor, plus a green sphere and a
+// textured cylinder. Build: ruu build cube3d.ruu --backend=js --target=html --out=out
+import gl;
+import gl3d;
+import glmath;
+
+fn main() {
+  let w = 640;
+  let h = 480;
+  let ctx = gl::start(w, h, true);
+  if ctx == 0 { return; }
+  var r = gl3d::renderer();
+  let cube = gl3d::cube();
+  let ball = gl3d::sphere(32);
+  let post = gl3d::cylinder(24);
+  let floor = gl3d::plane(10.0, 10.0, 4.0);
+  let checker = gl3d::checker_texture(8, 230, 230, 230, 60, 60, 80);
+  var lights = gl3d::default_lights();
+  lights.point_pos = glmath::v3(-1.5, 1.5, 1.5);
+  lights.point_color = glmath::v3(0.6, 0.5, 0.2);
+  let draw_frame = |t: float64| {
+    gl3d::begin(&r, 0.08, 0.09, 0.14);
+    let cam = gl3d::camera(glmath::v3(0.0, 2.2, 5.0), glmath::v3(0.0, 0.3, 0.0), (w as float64) / (h as float64));
+    gl3d::set_camera(&mut r, cam);
+    gl3d::set_lights(&r, lights);
+    gl3d::draw(&r, floor, glmath::Mat4::translate(0.0, -0.5, 0.0), gl3d::textured(checker));
+    let spin = glmath::Mat4::translate(0.0, 0.5, 0.0).mul(glmath::Mat4::rotate_y(t)).mul(glmath::Mat4::rotate_x(t * 0.5));
+    gl3d::draw(&r, cube, spin.mul(glmath::Mat4::scale(1.4, 1.4, 1.4)), gl3d::shiny(0.9, 0.2, 0.15, 48.0, 0.8));
+    gl3d::draw(&r, ball, glmath::Mat4::translate(2.2, 0.0, 0.0).mul(glmath::Mat4::scale(1.2, 1.2, 1.2)), gl3d::shiny(0.2, 0.8, 0.3, 24.0, 0.5));
+    gl3d::draw(&r, post, glmath::Mat4::translate(-2.2, 0.0, 0.0).mul(glmath::Mat4::scale(0.8, 1.0, 0.8)), gl3d::textured(checker));
+  };
+  draw_frame(0.7);
+  {
+      print("cube-face " + gl::pixel_text(320, 255));
+      print("floor " + gl::pixel_text(320, 20));
+      print("bg " + gl::pixel_text(5, 470));
+      print("ball " + gl::pixel_text(480, 240));
+      gl::check("frame");
+  }
+  gl::loop_frames(|| { draw_frame(gl::seconds()); });
+}

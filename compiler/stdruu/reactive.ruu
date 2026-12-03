@@ -1,0 +1,213 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// reactive: signals and effects with automatic dependency tracking, written in Ruu.
+//
+// An effect runs now and again whenever a signal it read is written. Effects created while
+// another effect runs are its children: they are disposed (and their cleanups run) when the
+// parent re-runs. Writes only queue effects; the queue is flushed later, once, by the host's
+// scheduler (`rx_schedule`, one JS line: a microtask), so many writes make one update.
+//
+// State lives in module variables (one set per execution context). Effects and signals are
+// plain integer slots; freed effect slots are reused, with a generation count so a queued
+// run of a freed effect is skipped.
+
+extern "js" fn rx_schedule(f: fn());
+extern "js" fn rx_report(msg: string);
+// Calls f; whatever f raises (a trap in Ruu code) is reported on the host's error stream and
+// swallowed, so one failing effect does not stop the others or leave the core half-updated.
+extern "js" fn rx_guard(f: fn());
+
+var subs: Vec<Vec<uint64>> = Vec::new();      // signal -> effects reading it
+var e_f: Vec<fn()> = Vec::new();
+var e_deps: Vec<Vec<uint64>> = Vec::new();    // effect -> signals it read
+var e_kids: Vec<Vec<uint64>> = Vec::new();
+var e_clean: Vec<Vec<fn()>> = Vec::new();
+var e_dead: Vec<bool> = Vec::new();
+var e_queued: Vec<bool> = Vec::new();
+var e_gen: Vec<uint64> = Vec::new();
+var free_slots: Vec<uint64> = Vec::new();
+var pend: Vec<uint64> = Vec::new();
+var pend_gen: Vec<uint64> = Vec::new();
+var pend_head: uint64 = 0;
+var scheduled: bool = false;
+var in_effect: bool = false;                   // true while an effect body runs
+var cur: uint64 = 0;
+var tracking: bool = true;
+
+pub fn signal() -> uint64 {
+  subs.push(Vec::new());
+  return subs.len() - 1;
+}
+
+fn has(list: &Vec<uint64>, x: uint64) -> bool {
+  var i: uint64 = 0;
+  while i < list.len() {
+    if list[i] == x { return true; }
+    i += 1;
+  }
+  return false;
+}
+
+fn drop_from(signal_id: uint64, e: uint64) {
+  var i: uint64 = 0;
+  while i < subs[signal_id].len() {
+    if subs[signal_id][i] == e { subs[signal_id].remove(i); return; }
+    i += 1;
+  }
+}
+
+// Subscribes the running effect (if any, and if tracking) to the signal.
+pub fn read(id: uint64) {
+  if !in_effect || !tracking { return; }
+  var seen = false;
+  var i: uint64 = 0;
+  while i < subs[id].len() {
+    if subs[id][i] == cur { seen = true; }
+    i += 1;
+  }
+  if !seen {
+    subs[id].push(cur);
+    e_deps[cur].push(id);
+  }
+}
+
+fn queue(e: uint64) {
+  if e_queued[e] { return; }
+  e_queued[e] = true;
+  pend.push(e);
+  pend_gen.push(e_gen[e]);
+  if !scheduled {
+    scheduled = true;
+    rx_schedule(|| { flush(); });
+  }
+}
+
+pub fn write(id: uint64) {
+  var snapshot: Vec<uint64> = Vec::new();
+  var i: uint64 = 0;
+  while i < subs[id].len() { snapshot.push(subs[id][i]); i += 1; }
+  i = 0;
+  while i < snapshot.len() { queue(snapshot[i]); i += 1; }
+}
+
+fn dispose(e: uint64) {
+  // children first
+  var kids: Vec<uint64> = Vec::new();
+  var i: uint64 = 0;
+  while i < e_kids[e].len() { kids.push(e_kids[e][i]); i += 1; }
+  e_kids[e].clear();
+  i = 0;
+  while i < kids.len() {
+    let k = kids[i];
+    e_dead[k] = true;
+    dispose(k);
+    e_gen[k] = e_gen[k] + 1;
+    free_slots.push(k);
+    i += 1;
+  }
+  i = 0;
+  while i < e_deps[e].len() { drop_from(e_deps[e][i], e); i += 1; }
+  e_deps[e].clear();
+  var cl: Vec<fn()> = Vec::new();
+  i = 0;
+  while i < e_clean[e].len() { cl.push(e_clean[e][i]); i += 1; }
+  e_clean[e].clear();
+  i = 0;
+  while i < cl.len() { rx_guard(cl[i]); i += 1; }
+}
+
+fn run(e: uint64) {
+  dispose(e);
+  let prev_in = in_effect;
+  let prev_cur = cur;
+  let prev_tr = tracking;
+  in_effect = true;
+  cur = e;
+  tracking = true;
+  rx_guard(e_f[e]);
+  in_effect = prev_in;
+  cur = prev_cur;
+  tracking = prev_tr;
+}
+
+// Runs `f` now, tracking what it reads, and again when any of that changes.
+pub fn effect(f: fn()) { make(f); }
+
+fn make(f: fn()) -> uint64 {
+  var id: uint64 = 0;
+  if free_slots.len() > 0 {
+    id = free_slots.pop() ?? 0;
+    e_f[id] = f;
+    e_dead[id] = false;
+    e_queued[id] = false;
+  } else {
+    e_f.push(f);
+    e_deps.push(Vec::new());
+    e_kids.push(Vec::new());
+    e_clean.push(Vec::new());
+    e_dead.push(false);
+    e_queued.push(false);
+    e_gen.push(0);
+    id = e_f.len() - 1;
+  }
+  if in_effect { e_kids[cur].push(id); }
+  run(id);
+  return id;
+}
+
+// Runs `f` once, untracked, as its own owner: effects it creates are not children of the effect
+// that is running now, so they survive that effect's re-runs. Returns a handle for drop_root.
+// Use it for things with their own lifetime (the rows of a keyed list).
+pub fn root(f: fn()) -> uint64 {
+  let pi = in_effect;
+  let pc = cur;
+  in_effect = false;
+  let id = make(|| { untrack(f); });
+  in_effect = pi;
+  cur = pc;
+  return id;
+}
+
+// Ends a root: disposes its effects and runs their cleanups.
+pub fn drop_root(id: uint64) {
+  e_dead[id] = true;
+  dispose(id);
+  e_gen[id] = e_gen[id] + 1;
+  free_slots.push(id);
+}
+
+// Runs `f` when the running effect re-runs or is disposed.
+pub fn cleanup(f: fn()) {
+  if in_effect { e_clean[cur].push(f); }
+}
+
+// Runs `f` without subscribing to what it reads.
+pub fn untrack(f: fn()) {
+  let t = tracking;
+  tracking = false;
+  f();
+  tracking = t;
+}
+
+// Runs every queued effect (and any they queue) now. The host calls it from a microtask.
+pub fn flush() {
+  scheduled = false;
+  var guard: uint64 = 0;
+  while pend_head < pend.len() && guard < 100000 {
+    let e = pend[pend_head];
+    let g = pend_gen[pend_head];
+    pend_head += 1;
+    guard += 1;
+    if e_gen[e] == g && !e_dead[e] {
+      e_queued[e] = false;
+      run(e);
+    }
+  }
+  if pend_head < pend.len() {
+    rx_report("error: ui: reactive update loop did not settle\n");
+    var i: uint64 = pend_head;
+    while i < pend.len() { e_queued[pend[i]] = false; i += 1; }
+  }
+  pend.clear();
+  pend_gen.clear();
+  pend_head = 0;
+}

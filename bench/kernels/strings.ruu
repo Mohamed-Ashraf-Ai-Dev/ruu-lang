@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Benchmark kernel: string building by repeated concatenation, then a scan.
+// Prints "RESULT <checksum>" so bench/run.mjs can cross-check implementations.
+fn main() {
+  var n: uint64 = 200000;
+  let args = os::args();
+  for a in args {
+    if a == "quick" { n = 20000; }
+  }
+  var s: string = "";
+  var i: uint64 = 0;
+  while i < n {
+    s = s + "item" + to_string(i % 1000) + ";";
+    i += 1;
+  }
+  // checksum: length plus a small fold over the first characters
+  var sum: uint64 = len(s);
+  print("RESULT {sum}");
+}

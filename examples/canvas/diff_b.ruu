@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Pixel-diff scene B: text (fill, stroke, align, max width, rotated) and shadows on shapes.
+import canvas;
+
+fn main() {
+  let c = canvas::create(480, 320);
+  canvas::mount(c);
+  canvas::fill_all(c, "#f4efe6");
+  canvas::set_shadow(c, "rgba(20,20,60,0.5)", 8.0, 4.0, 5.0);
+  canvas::set_fill(c, "#3b6fd4");
+  canvas::fill_round_rect(c, 24.0, 24.0, 150.0, 90.0, 16.0);
+  canvas::set_fill(c, "#d4503b");
+  canvas::begin_path(c);
+  canvas::circle(c, 260.0, 70.0, 42.0);
+  canvas::fill(c);
+  canvas::clear_shadow(c);
+  canvas::set_font(c, "bold 30px sans-serif");
+  canvas::set_text_align(c, "center");
+  canvas::set_text_baseline(c, "middle");
+  canvas::set_fill(c, "#ffffff");
+  canvas::fill_text(c, "Ruu", 99.0, 69.0);
+  canvas::set_stroke(c, "#222222");
+  canvas::set_line_width(c, 2.0);
+  canvas::stroke_text(c, "wasm", 260.0, 70.0);
+  canvas::set_text_align(c, "left");
+  canvas::set_text_baseline(c, "alphabetic");
+  canvas::set_font(c, "italic 22px serif");
+  canvas::set_fill(c, "#1f3d2b");
+  canvas::fill_text(c, "Squeezed into a narrow box of width", 24.0, 160.0);
+  canvas::fill_text_max(c, "Squeezed into a narrow box of width", 24.0, 190.0, 160.0);
+  canvas::set_shadow(c, "rgba(0,0,0,0.35)", 3.0, 2.0, 2.0);
+  canvas::save(c);
+  canvas::translate(c, 330.0, 250.0);
+  canvas::rotate(c, -0.35);
+  canvas::set_font(c, "bold 40px monospace");
+  canvas::set_fill(c, "#8a2be2");
+  canvas::fill_text(c, "tilt", 0.0, 0.0);
+  canvas::restore(c);
+  canvas::set_line_dash(c, "8,5");
+  canvas::set_stroke(c, "#555555");
+  canvas::stroke_rect(c, 24.0, 215.0, 200.0, 80.0);
+  print("PNG " + canvas::to_data_url(c));
+}

@@ -1,0 +1,281 @@
+// kit-demo: one screen exercising the whole kit: a scrolling button list (kitscroll +
+// kitbutton), a light/dark theme toggle (kit::light/dark + themed constructors), one RTL
+// Arabic row (kit::rtl), and kit text metrics (kittext). Drawn with kitdraw/kitscrolldraw.
+//
+//   ruu run examples/kit-demo/kitdemo.ruu        selftest: deterministic prints, then exit
+//   ruu build ... --backend=llvm --link=<shim>   same selftest, byte-identical stdout
+//   ruu build-android examples/kit-demo          interactive APK (touch scroll/tap/toggle)
+//
+// On a host with no android wrapper (channel::ping fails) the app runs the selftest and
+// exits; inside the wrapper it runs the frame loop instead.
+
+import kit;
+import kitdraw;
+import kitscroll;
+import kitscrolldraw;
+import kitbutton;
+import kittext;
+import touch;
+import channel;
+import gfx;
+import comp;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
+extern "C" fn ruu_gfx_ready() -> int64;
+extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+fn scr_w() -> int64 { return 360; }
+fn scr_h() -> int64 { return 640; }
+fn header_h() -> int64 { return 64; }
+fn footer_h() -> int64 { return 32; }
+fn toggle_id() -> int64 { return 100; }
+
+fn btn_style(th: &kit::Theme) -> kitbutton::Style {
+  return kitbutton::style(th.card_bg, th.card_fg, th.accent, th.bg, th.border, th.muted, 8);
+}
+
+// Header row (title + theme toggle button) and a footer status line.
+fn make_chrome(th: &kit::Theme) -> kit::Box {
+  var chrome = kit::box_col(0, kit::pad(0));
+  var head = kit::box_row(8, kit::pad2(12, 8));
+  head.main_size = kit::fixed(header_h());
+  head.cross_size = kit::fill(1);
+  kit::add(&mut head, kit::themed_leaf(th, "Kit demo", kit::fill(1), kit::hug()));
+  kit::add(&mut head, kitbutton::button("theme", toggle_id(), kit::fixed(96), kit::fixed(40), &btn_style(th)));
+  kit::add(&mut chrome, head);
+  // A spring, so the footer sits at the bottom of the screen instead of right under the header,
+  // where the content viewport would draw over it (it left a clipped glyph at the left edge).
+  kit::add(&mut chrome, kit::leaf("", kit::fill(1), kit::fill(1)));
+  // The footer text carries its own left inset: kitdraw draws a leaf's text inside its pad, and
+  // without one the first glyph of "tapped:" sat on the screen edge.
+  var foot = kit::themed_muted_leaf(th, "tapped: -", kit::fixed(footer_h()), kit::fill(1));
+  foot.pad = kit::pad2(12, 0);
+  kit::add(&mut chrome, foot);
+  chrome.cross = "stretch";
+  return chrome;
+}
+
+// The scrollable content: twelve themed buttons and one RTL Arabic row.
+fn make_content(th: &kit::Theme) -> kit::Box {
+  var content = kit::box_col(8, kit::pad2(12, 8));
+  content.cross = "stretch";
+  var i: int64 = 1;
+  while i <= 12 {
+    kit::add(&mut content, kitbutton::button("Item " + to_string(i), i, kit::fixed(52), kit::fill(1), &btn_style(th)));
+    i += 1;
+  }
+  var ar = kit::rtl(kit::box_row(8, kit::pad2(4, 4)));
+  ar.main_size = kit::fixed(56);
+  ar.cross_size = kit::fill(1);
+  kit::add(&mut ar, kit::themed_leaf(th, "العربية", kit::hug(), kit::hug()));
+  kit::add(&mut ar, kit::themed_muted_leaf(th, "من اليمين", kit::hug(), kit::hug()));
+  kit::add(&mut content, ar);
+  return content;
+}
+
+fn register_all(st: &mut kitbutton::State, th: &kit::Theme) {
+  kitbutton::register(st, toggle_id(), btn_style(th));
+  var i: int64 = 1;
+  while i <= 12 {
+    kitbutton::register(st, i, btn_style(th));
+    i += 1;
+  }
+}
+
+fn layout_all(chrome: &mut kit::Box, content: &mut kit::Box, sc: &mut kitscroll::Scroll, m: &kittext::Metrics) {
+  kittext::layout(chrome, scr_w(), scr_h(), m);
+  kitscroll::layout(sc, content);
+  kitscroll::sync(sc, content);
+}
+
+fn checksum(c: &gfx::Canvas) -> int64 {
+  var sum: int64 = 0;
+  var y: int32 = 0;
+  while y < c.h {
+    var x: int32 = 0;
+    while x < c.w {
+      sum = (sum + (gfx::px_get(c, x, y) as int64)) % 1000000007;
+      x += 1;
+    }
+    y += 1;
+  }
+  return sum;
+}
+
+fn selftest() {
+  let m = kittext::fixed_metrics();
+  let th = kit::light();
+  var st = kitbutton::new_state(10);
+  register_all(&mut st, &th);
+  var chrome = make_chrome(&th);
+  var content = make_content(&th);
+  var sc = kitscroll::new(0, header_h(), scr_w(), scr_h() - header_h() - footer_h());
+  layout_all(&mut chrome, &mut content, &mut sc, &m);
+
+  print("content_h=" + to_string(sc.content_h) + " max_off=" + to_string(kitscroll::max_offset(&sc)));
+  print("toggle=" + to_string(chrome.children[0].children[1].rect.x) + "," + to_string(chrome.children[0].children[1].rect.y));
+  print("rtl_x=" + to_string(content.children[12].children[0].rect.x) + " ar_rtl=" + to_string(kittext::is_rtl("العربية")));
+
+  // drag the list up by 80px: down, two moves, up (slow => no fling)
+  let vp = kitscroll::viewport(&sc);
+  let cx = vp.x + vp.w / 2;
+  kitscroll::on_event(&mut sc, touch::Event { kind: "down", x: cx, y: 300, vx: 0, vy: 0 });
+  kitscroll::on_event(&mut sc, touch::Event { kind: "move", x: cx, y: 260, vx: 0, vy: 0 });
+  kitscroll::on_event(&mut sc, touch::Event { kind: "move", x: cx, y: 220, vx: 0, vy: 0 });
+  kitscroll::on_event(&mut sc, touch::Event { kind: "up", x: cx, y: 220, vx: 0, vy: 0 });
+  kitscroll::sync(&mut sc, &mut content);
+  print("off_after_drag=" + to_string(kitscroll::offset(&sc)));
+
+  // tap button 3 (its shifted rect center), then report the tapped id
+  let b3 = content.children[2].rect;
+  let tx = b3.x + b3.w / 2;
+  let ty = b3.y + b3.h / 2;
+  kitbutton::on_event_in(&mut st, &content, vp, touch::Event { kind: "down", x: tx, y: ty, vx: 0, vy: 0 });
+  kitbutton::on_event_in(&mut st, &content, vp, touch::Event { kind: "up", x: tx, y: ty, vx: 0, vy: 3 });
+  print("tapped=" + to_string(kitbutton::take_tapped(&mut st)));
+  print("pressed_now=" + to_string(kitbutton::pressed_id(&st)));
+
+  // theme toggle: rebuild chrome+content in dark, keep the scroll offset
+  let thd = kit::dark();
+  register_all(&mut st, &thd);
+  chrome = make_chrome(&thd);
+  content = make_content(&thd);
+  layout_all(&mut chrome, &mut content, &mut sc, &m);
+  kitbutton::apply(&mut chrome, &st);
+  kitbutton::apply(&mut content, &st);
+  print("dark_bg=" + to_string(thd.bg) + " card_bg=" + to_string(thd.card_bg) + " accent=" + to_string(thd.accent));
+  print("btn_bg=" + to_string(content.children[0].bg) + " toggle_bg=" + to_string(chrome.children[0].children[1].bg));
+}
+
+// Breadcrumb: the wrapper shows <GFX_DIR>/steps.txt on the next launch, so a launch that dies
+// with no crash log still says how far it got. Silent where GFX_DIR is not set (host runs).
+fn mark(s: string) {
+  let d = os::env("GFX_DIR") ?? "";
+  if string::char_len(d) == 0 { return; }
+  let p = d + "/steps.txt";
+  var prev = "";
+  match fs::read_text(p) {
+    Ok(t) => { prev = t; }
+    Err(e) => { prev = ""; }
+  }
+  match fs::write_text(p, prev + "app " + s + "\n") {
+    Ok(_) => { }
+    Err(e) => { }
+  }
+}
+
+fn main() {
+  mark("main enter");
+  match channel::ping("kitdemo") {
+    Ok(p) => {
+      mark("ping ok");
+      // interactive mode inside the android wrapper
+      let m = kittext::fixed_metrics();
+      var dark = false;
+      var th = kit::light();
+      var st = kitbutton::new_state(10);
+      register_all(&mut st, &th);
+      var chrome = make_chrome(&th);
+      var content = make_content(&th);
+      var sc = kitscroll::new(0, header_h(), scr_w(), scr_h() - header_h() - footer_h());
+      layout_all(&mut chrome, &mut content, &mut sc, &m);
+      mark("layout done");
+      // The surface must be up before its size can be read: ruu_gfx_width/height report the
+      // EGL surface, which only exists once EGL is initialised, and on a phone that happens
+      // inside ruu_gfx_ready. Reading first gave 0, which the clamp below turned into a 360x360
+      // "surface" and a 1:1 blit: the UI sat in the left third of a 1080-wide screen.
+      var up: int64 = 0;
+      var tries: int64 = 0;
+      while up == 0 && tries < 200 {
+        up = unsafe { ruu_gfx_ready() };
+        if up == 0 { unsafe { ruu_gfx_sleep(10); } }
+        tries += 1;
+      }
+      var sw: int64 = unsafe { ruu_gfx_width() };
+      var sh: int64 = unsafe { ruu_gfx_height() };
+      var kk: int64 = sw / 360;
+      let kh0 = sh / 640;
+      if kh0 < kk { kk = kh0; }
+      if kk < 1 { kk = 1; }
+      mark("surface " + to_string(sw) + "x" + to_string(sh) + " k=" + to_string(kk));
+      // Self-diagnosis for the one screenshot after a build: p1 = the footer leaf carries the pad
+      // its text is drawn inside, b1 = the theme button carries the pad its label is drawn inside.
+      // Both are layout facts, so the numbers and the picture cannot disagree.
+      let foot0 = chrome.children[2];
+      let btn0 = chrome.children[0].children[1];
+      var padok: int64 = 0;
+      if foot0.pad.l >= 12 { padok = 1; }
+      // the button is a leaf that carries its own text, so its pad is what insets the label
+      var btnok: int64 = 0;
+      if btn0.pad.l >= 12 { btnok = 1; }
+      var frames: int64 = 0;
+      var last_tap: int64 = 0;
+      while true {
+        let evs = touch::poll();
+        var i: uint64 = 0;
+        while i < evs.len() {
+          let e = evs[i];
+          let invp = kitscroll::in_viewport(&sc, e.x, e.y);
+          if invp {
+            let used = kitscroll::on_event(&mut sc, e);
+            kitbutton::on_event_in(&mut st, &content, kitscroll::viewport(&sc), e);
+          } else {
+            kitbutton::on_event(&mut st, &chrome, e);
+          }
+          i += 1;
+        }
+        let tapped = kitbutton::take_tapped(&mut st);
+        if tapped == toggle_id() {
+          dark = !dark;
+          if dark { th = kit::dark(); } else { th = kit::light(); }
+          register_all(&mut st, &th);
+          chrome = make_chrome(&th);
+          content = make_content(&th);
+          layout_all(&mut chrome, &mut content, &mut sc, &m);
+        } else if tapped > 0 {
+          last_tap = tapped;
+        }
+        chrome.children[2].text = "t" + to_string(last_tap) + " " + to_string(sw) + "x" + to_string(sh) + " k" + to_string(kk) + " p" + to_string(padok) + " b" + to_string(btnok);
+        let moved = kitscroll::tick(&mut sc, 16);
+        if moved { kitscroll::sync(&mut sc, &mut content); }
+        kitbutton::apply(&mut chrome, &st);
+        kitbutton::apply(&mut content, &st);
+        var c = gfx::new_canvas(scr_w() as int32, scr_h() as int32);
+        let bgnow = th.bg;
+        gfx::clear(&mut c, gfx::rgb(((bgnow / 65536) % 256) as uint32, ((bgnow / 256) % 256) as uint32, (bgnow % 256) as uint32));
+        let imgs: Vec<comp::Img> = Vec::new();
+        kitdraw::draw(&chrome, &mut c, &imgs);
+        kitscrolldraw::draw(&sc, &content, &mut c, &imgs);
+        unsafe {
+          // The canvas is a fixed 360x640 logical screen; present it scaled to the real surface
+          // (an integer NEAREST upscale, so glyph edges stay crisp), centred, aspect preserved.
+          if sw < 360 { sw = 360; }
+          if sh < 640 { sh = 640; }
+          var k = sw / 360;
+          let kh = sh / 640;
+          if kh < k { k = kh; }
+          if k < 1 { k = 1; }
+          let dw = 360 * k;
+          let dh = 640 * k;
+          let bgk = th.bg;
+          ruu_gfx_clear((bgk / 65536) % 256, (bgk / 256) % 256, bgk % 256);
+          ruu_gfx_blit_rect((sw - dw) / 2, (sh - dh) / 2, dw, dh);
+          ruu_gfx_swap();
+          ruu_gfx_sleep(16);
+        }
+        frames += 1;
+        if frames <= 3 { mark("frame " + to_string(frames)); }
+      }
+    }
+    Err(e) => {
+      mark("ping failed");
+      selftest();
+      mark("selftest done");
+    }
+  }
+}

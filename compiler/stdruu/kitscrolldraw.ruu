@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// kitscrolldraw: draws a kitscroll content tree on the software canvas, clipped to the viewport.
+// Like kitdraw it needs the app's gfx.ruu and comp.ruu next to the entry file.
+//
+//   kitscroll::sync(&mut sc, &mut content);
+//   kitscrolldraw::draw(&sc, &content, &mut canvas, &images);
+//
+// The content rects are already offset by kitscroll::sync, so this is kitdraw::draw inside
+// gfx::set_clip(viewport). The canvas's previous clip is intersected, then restored, so
+// scrollers can nest or sit inside other clipped areas. On the Android GPU use
+// kittext_gpu::gpu_clip_begin / gpu_clip_end around the GPU draw instead.
+
+import kit;
+import kitscroll;
+import kitdraw;
+import gfx;
+import comp;
+
+pub fn draw(s: &kitscroll::Scroll, content: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>) {
+  let sx0 = c.cx0; let sy0 = c.cy0; let sx1 = c.cx1; let sy1 = c.cy1;
+  gfx::set_clip(c, s.vx as int32, s.vy as int32, s.vw as int32, s.vh as int32);
+  // intersect with the clip that was active before
+  if c.cx0 < sx0 { c.cx0 = sx0; }
+  if c.cy0 < sy0 { c.cy0 = sy0; }
+  if c.cx1 > sx1 { c.cx1 = sx1; }
+  if c.cy1 > sy1 { c.cy1 = sy1; }
+  kitdraw::draw(content, c, imgs);
+  c.cx0 = sx0; c.cy0 = sy0; c.cx1 = sx1; c.cy1 = sy1;
+}

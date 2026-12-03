@@ -1,0 +1,16 @@
+// Strings: concat, compare, length in code points, std string functions.
+fn main() {
+  let s = "héllo";
+  print(s + " " + "wörld");
+  print(to_string(len(s)));
+  print(to_string("abc" == "abc"));
+  print(to_string("abc" < "abd"));
+  print(string::to_upper("MiXed"));
+  print(string::trim("  pad  ") + "|");
+  print(string::repeat("ab", 3));
+  print(to_string(string::contains("haystack", "st")));
+  print(string::replace_all("a-b-c", "-", "+"));
+  print(string::join(&string::split("x,y,z", ","), ";"));
+  print("tab\there");
+  print("quote \" and \\ backslash");
+}

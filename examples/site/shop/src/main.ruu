@@ -1,0 +1,113 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+import web;
+import ui;
+import store;
+
+fn product(g: web::Node, shop: store::Shop, name: string, price: int64, id: string) {
+  let c = ui::card(g);
+  ui::h3(c, name);
+  ui::el_text(c, "p", "Product {id}");
+  let r = ui::row(c);
+  ui::style(r, "flex-wrap", "nowrap");
+  ui::attr(ui::span(r, "${price}"), "class", "price");
+  ui::spacer(r);
+  ui::button(r, "Add to cart", || { shop.cart.update(|n: int64| n + price); });
+}
+
+fn home(p: web::Node, shop: store::Shop) {
+  let box = ui::container(p);
+  let hero = ui::el(box, "section");
+  ui::class(hero, "hero");
+  ui::h1(hero, "Everything is written in Ruu");
+  ui::p(hero, "This page, the router, the cart and the form are all Ruu code.");
+  let g = ui::grid(box, 220);
+  product(g, shop, "Notebook", 12, "n-1");
+  product(g, shop, "Pen set", 7, "p-2");
+  product(g, shop, "Desk lamp", 31, "l-3");
+  product(g, shop, "Backpack", 58, "b-4");
+}
+
+fn about(p: web::Node, shop: store::Shop) {
+  let box = ui::container(p);
+  ui::h1(box, "About");
+  ui::p(box, "A static site: every route is prerendered to HTML, then the Ruu program takes over in the browser.");
+  ui::link(box, "/contact", "Questions? Write to us");
+}
+
+fn product_page(p: web::Node, shop: store::Shop) {
+  let box = ui::container(p);
+  let id = ui::param("id");
+  ui::h1(box, "Product {id}");
+  ui::p(box, "Details for product {id}.");
+  ui::link(box, "/", "Back to the shop");
+}
+
+fn contact(p: web::Node, shop: store::Shop) {
+  let box = ui::container(p);
+  ui::h1(box, "Contact");
+  let msg = ui::state("");
+  let agree = ui::state(false);
+  let topic = ui::state("Order");
+  let err = ui::state("");
+  let card = ui::card(box);
+  let f = ui::form(card, || {
+    if string::is_empty(string::trim(shop.name.peek())) { err.set("Please tell us your name."); return; }
+    if !agree.peek() { err.set("Please accept the terms."); return; }
+    if string::char_len(msg.peek()) < 5 { err.set("The message is too short."); return; }
+    err.set("");
+    shop.notes.update(|v: Vec<string>| {
+      var out = v;
+      out.push("{shop.name.peek()} ({topic.peek()}): {msg.peek()}");
+      return out;
+    });
+    msg.set("");
+  });
+  let f1 = ui::field(f, "Your name (kept in this browser)");
+  ui::input(f1, "text", "Jane Doe", shop.name);
+  let f2 = ui::field(f, "Topic");
+  ui::select(f2, Vec::from(["Order", "Support", "Other"]), topic);
+  let f3 = ui::field(f, "Message");
+  ui::textarea(f3, "How can we help?", msg);
+  ui::checkbox(f, "I accept the terms", agree);
+  ui::text_of(f, "p", || err.get());
+  ui::class(ui::el(f, "span"), "x");
+  ui::submit_button(f, "Send");
+  ui::text_of(box, "h3", || "Messages sent: {shop.notes.get().len()}");
+  ui::each(box, shop.notes, |parent: web::Node, note: string, i: uint64| {
+    let c = ui::card(parent);
+    ui::style(c, "margin-top", ".5rem");
+    ui::span(c, "#{i + 1}: {note}");
+  });
+}
+
+fn missing(p: web::Node, shop: store::Shop) {
+  let box = ui::container(p);
+  ui::h1(box, "404 - page not found");
+  ui::link(box, "/", "Go home");
+}
+
+fn main() {
+  let root = ui::mount();
+  ui::use_base_css();
+  let shop = store::new_shop();
+  let top = ui::el(root, "header");
+  ui::class(top, "top");
+  let nav = ui::container(top);
+  let bar = ui::row(nav);
+  ui::attr(ui::link(bar, "/", "Ruu Shop"), "class", "brand");
+  let links = ui::el(bar, "nav");
+  ui::class(links, "ruu-nav");
+  ui::nav_link(links, "/", "Shop");
+  ui::nav_link(links, "/about", "About");
+  ui::nav_link(links, "/contact", "Contact");
+  ui::spacer(bar);
+  let badge = ui::text_of(bar, "span", || "Cart: ${shop.cart.get()}");
+  ui::class(badge, "badge");
+  let routes = Vec::from([
+    ui::route("/", "Ruu Shop", |p: web::Node| { home(p, shop); }),
+    ui::route("/about", "About - Ruu Shop", |p: web::Node| { about(p, shop); }),
+    ui::route("/contact", "Contact - Ruu Shop", |p: web::Node| { contact(p, shop); }),
+    ui::route("/product/:id", "Product - Ruu Shop", |p: web::Node| { product_page(p, shop); }),
+  ]);
+  ui::outlet(root, routes, |p: web::Node| { missing(p, shop); });
+}

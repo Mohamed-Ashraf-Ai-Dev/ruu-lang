@@ -1,0 +1,5 @@
+fn main() {
+  let k = crypto::secret_from_bytes(crypto::from_hex("0a0b"));
+  let s = crypto::hkdf_sha256(k, crypto::from_hex(""), crypto::from_hex(""), 8161);
+  print("not reached");
+}

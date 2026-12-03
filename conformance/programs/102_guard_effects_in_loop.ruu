@@ -1,0 +1,21 @@
+// Guards with side effects run once per arm tried, in order, and not for arms whose pattern
+// does not match; `continue` inside a guarded arm still reaches the enclosing loop.
+fn probe(n: int32) -> bool { print("guard " + to_string(n)); return n > 1; }
+enum E { A(int32), B }
+fn main() {
+  var i = 0;
+  while i < 5 {
+    match i {
+      v if v == 1 => { i = i + 1; continue; }
+      v if probe(v) => { print("hit " + to_string(v)); }
+      _ => { print("plain"); }
+    }
+    i = i + 1;
+  }
+  let e = E::B;
+  match e {
+    E::A(n) if probe(n) => { print("a"); }
+    E::B => { print("b"); }
+    E::A(_) => { print("a other"); }
+  }
+}

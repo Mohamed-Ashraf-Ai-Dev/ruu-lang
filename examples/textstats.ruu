@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Word statistics over a list of words: counts, extremes and an exact average.
+// len() on a string counts code points, so "é" is one character.
+struct Stats {
+  words: uint64,
+  chars: uint64,
+  longest: string,
+  shortest: string,
+  above_average: uint64,
+}
+
+fn analyse(words: &Vec<string>) -> Stats {
+  var total: uint64 = 0;
+  var longest: string = "";
+  var shortest: string = "";
+  var seen: uint64 = 0;
+  for w in words {
+    let n = len(w);
+    total += n;
+    if seen == 0 || n > len(longest) { longest = w; }
+    if seen == 0 || n < len(shortest) { shortest = w; }
+    seen += 1;
+  }
+  let average = div_round(total as decimal, seen as decimal, 2, "half_up");
+  var above: uint64 = 0;
+  for w in words {
+    if (len(w) as decimal) > average { above += 1; }
+  }
+  return Stats { words: seen, chars: total, longest: longest, shortest: shortest, above_average: above };
+}
+
+fn main() {
+  let words: Vec<string> = Vec::from(["ledger", "hash", "json", "ruu", "standard", "library", "é"]);
+  let s = analyse(&words);
+  print("words       " + to_string(s.words));
+  print("characters  " + to_string(s.chars));
+  print("longest     " + s.longest + " (" + to_string(len(s.longest)) + ")");
+  print("shortest    " + s.shortest + " (" + to_string(len(s.shortest)) + ")");
+  print("above avg   " + to_string(s.above_average));
+  let average = div_round(s.chars as decimal, s.words as decimal, 2, "half_up");
+  print("average     " + to_string(average));
+}

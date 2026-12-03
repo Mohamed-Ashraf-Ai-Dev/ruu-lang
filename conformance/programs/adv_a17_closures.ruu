@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+struct C { n: int32 }
+fn make(k: int32) -> fn(int32) -> int32 { return |x| x + k; }
+fn main() {
+  var n = 1;
+  let f = || n + 1;
+  n = 10;
+  print(to_string(f()));
+  var c = C { n: 1 };
+  let g = || { c.n += 5; };
+  g();
+  g();
+  print(to_string(c.n));
+  let add3 = make(3);
+  print(to_string(add3(4)));
+  let fs: Vec<fn(int32) -> int32> = Vec::from([make(1), make(2), |x| x * x]);
+  var i: uint64 = 0;
+  var acc = 0;
+  while i < fs.len() { acc += fs[i](5); i += 1; }
+  print(to_string(acc));
+  let h = |a: int32, b: int32| -> int32 { if a > b { return a; } return b; };
+  print(to_string(h(3, 9)));
+}

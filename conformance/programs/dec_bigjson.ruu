@@ -1,0 +1,11 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// json::as_decimal on digit strings wider than 128 bits.
+fn main() {
+  match json::parse("{{\"v\": 123456789012345678901234567890123456789012345678901234567890.25}}") {
+    Ok(doc) => {
+      let v = json::get(core::clone(&doc), "v") ?? json::null();
+      match json::as_decimal(v) { Ok(d) => { print(to_string(d + d)); } Err(e) => { print(e.code); } }
+    }
+    Err(e) => { print(e.code); }
+  }
+}

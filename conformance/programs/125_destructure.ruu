@@ -1,0 +1,13 @@
+// Tuple destructuring in let and var, the _ hole, and destructuring a returned tuple.
+// (Nested tuple patterns are not part of the implemented subset.)
+fn pair() -> (int64, string) { return (7, "x"); }
+
+fn main() {
+  let (n, s) = pair();
+  print(to_string(n) + s);
+  let (a, _) = pair();
+  print(to_string(a));
+  var (m, t) = pair();
+  m = m + 1;
+  print(to_string(m) + t);
+}

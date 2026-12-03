@@ -1,0 +1,27 @@
+import kit;
+import kitdraw;
+import gfx;
+import comp;
+
+fn main() {
+  var c = gfx::new_canvas(200, 200);
+  gfx::clear(&mut c, gfx::rgb(240, 240, 240));
+  var imgs: Vec<comp::Img> = Vec::new();
+  var px: Vec<uint32> = Vec::new();
+  var i = 0;
+  while i < 16 { px.push(gfx::rgb(200, 0, 0)); i += 1; }
+  imgs.push(comp::Img { w: 4, h: 4, px: px });
+
+  var root = kit::box_col(0, kit::pad(20));
+  kit::add(&mut root, kit::card(kit::widget(kit::leaf("Hi", kit::fixed(100), kit::fixed(60)), 1, 3368703, 16777215), 12, 8));
+  var pic = kit::with_image(kit::leaf("", kit::fixed(40), kit::fixed(40)), 0);
+  pic.cross_size = kit::fixed(40);
+  kit::add(&mut root, pic);
+  kit::layout(&mut root, 200, 200);
+  kitdraw::draw(&root, &mut c, &imgs);
+  print("card_mid=" + to_string(gfx::px_get(&c, 50, 70)));
+  print("below_card=" + to_string(gfx::px_get(&c, 84, 70)));
+  print("far=" + to_string(gfx::px_get(&c, 190, 190)));
+  print("pic=" + to_string(gfx::px_get(&c, 40, 140)));
+  print("corner=" + to_string(gfx::px_get(&c, 20, 20)));
+}

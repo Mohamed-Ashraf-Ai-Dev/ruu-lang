@@ -1,0 +1,11 @@
+// atomic block that commits.
+fn main() {
+  var a: int64 = 1;
+  var v: Vec<int64> = Vec::new();
+  atomic {
+    a += 41;
+    v.push(a);
+  }
+  print(to_string(a));
+  print(to_string(v));
+}

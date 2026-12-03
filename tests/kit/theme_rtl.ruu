@@ -1,0 +1,50 @@
+import kit;
+
+fn main() {
+  // theme: card, action widget, primary + muted leaves pick up palette colors
+  let th = kit::dark();
+  let c = kit::themed_card(&th, kit::box_col(0, kit::pad(0)), 12, 6);
+  print("card bg=" + to_string(c.bg) + " fg=" + to_string(c.fg) + " r=" + to_string(c.radius) + " blur=" + to_string(c.sh_blur));
+  let w = kit::themed_widget(&th, kit::leaf("go", kit::fixed(80), kit::fixed(40)), 5);
+  print("w id=" + to_string(w.id) + " bg=" + to_string(w.bg) + " fg=" + to_string(w.fg));
+  let l1 = kit::themed_leaf(&th, "title", kit::hug(), kit::hug());
+  let l2 = kit::themed_muted_leaf(&th, "sub", kit::hug(), kit::hug());
+  print("leaf fg=" + to_string(l1.fg) + " muted=" + to_string(l2.fg));
+  let li = kit::light();
+  print("light bg=" + to_string(li.bg) + " accent=" + to_string(li.accent));
+
+  // rtl row: three fixed-50 children in a 300-wide row, pad 10, gap 0
+  var row = kit::rtl(kit::box_row(0, kit::pad(10)));
+  kit::add(&mut row, kit::leaf("a", kit::fixed(50), kit::hug()));
+  kit::add(&mut row, kit::leaf("b", kit::fixed(50), kit::hug()));
+  kit::add(&mut row, kit::leaf("c", kit::fixed(50), kit::hug()));
+  kit::layout(&mut row, 300, 40);
+  print("ra x=" + to_string(row.children[0].rect.x));
+  print("rb x=" + to_string(row.children[1].rect.x));
+  print("rc x=" + to_string(row.children[2].rect.x));
+
+  // rtl column: cross "start" aligns children to the right edge
+  var col = kit::rtl(kit::box_col(0, kit::pad(0)));
+  kit::add(&mut col, kit::leaf("n", kit::fixed(20), kit::fixed(30)));
+  kit::layout(&mut col, 100, 60);
+  print("cs x=" + to_string(col.children[0].rect.x));
+
+  // rtl column with cross "end" aligns to the left edge instead
+  var col2 = kit::rtl(kit::box_col(0, kit::pad(0)));
+  col2.cross = "end";
+  kit::add(&mut col2, kit::leaf("n", kit::fixed(20), kit::fixed(30)));
+  kit::layout(&mut col2, 100, 60);
+  print("ce x=" + to_string(col2.children[0].rect.x));
+
+  // ltr control: same row without rtl keeps left-to-right positions
+  var plain = kit::box_row(0, kit::pad(10));
+  kit::add(&mut plain, kit::leaf("a", kit::fixed(50), kit::hug()));
+  kit::layout(&mut plain, 300, 40);
+  print("pa x=" + to_string(plain.children[0].rect.x));
+
+  // hit() still finds the tagged child at its mirrored position
+  var hr = kit::rtl(kit::box_row(0, kit::pad(0)));
+  kit::add(&mut hr, kit::widget(kit::leaf("x", kit::fixed(100), kit::hug()), 33, 0, 16777215));
+  kit::layout(&mut hr, 200, 40);
+  print("hitr=" + to_string(kit::hit(&hr, 150, 10)));
+}

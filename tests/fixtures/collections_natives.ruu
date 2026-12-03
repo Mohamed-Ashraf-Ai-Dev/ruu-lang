@@ -1,0 +1,73 @@
+fn iv() -> Vec<int64> {
+  var v: Vec<int64> = Vec::new();
+  v.push(3); v.push(1); v.push(3); v.push(2);
+  return v;
+}
+fn sv2() -> Vec<string> {
+  var s: Vec<string> = Vec::new();
+  s.push("pear"); s.push("apple"); s.push("pear");
+  return s;
+}
+fn dv2() -> Vec<decimal> {
+  var d: Vec<decimal> = Vec::new();
+  d.push(2.50d); d.push(1.25d);
+  return d;
+}
+fn mv() -> Map {
+  var m = collections::map_new();
+  m = collections::map_set(m, "b", 2);
+  m = collections::map_set(m, "a", 1);
+  return collections::map_set(m, "b", 20);
+}
+fn sv3() -> StrSet {
+  var s = collections::set_new();
+  s = collections::set_add(s, "z");
+  s = collections::set_add(s, "a");
+  return collections::set_add(s, "z");
+}
+fn tset() -> StrSet {
+  var t = collections::set_new();
+  t = collections::set_add(t, "a");
+  return collections::set_add(t, "m");
+}
+fn main() {
+  let v = iv();
+  print(to_string(collections::len(&v)) + " " + to_string(collections::is_empty(&v)));
+  match collections::get(&v, 1 as uint64) {
+    Result::Ok(x) => { print(to_string(x)); }
+    Result::Err(e) => { print(e.code); }
+  }
+  match collections::get(&v, 9 as uint64) {
+    Result::Ok(x) => { print(to_string(x)); }
+    Result::Err(e) => { print(e.code + " " + e.message); }
+  }
+  match collections::slice(&v, 1 as uint64, 3 as uint64) {
+    Result::Ok(s) => { print(to_string(s)); }
+    Result::Err(e) => { print(e.code); }
+  }
+  print(to_string(collections::sort_int(iv())));
+  print(to_string(collections::unique_int(iv())));
+  print(to_string(collections::reverse(iv())));
+  print(to_string(collections::concat(iv(), iv())));
+  print(to_string(collections::contains_int(&v, 2)) + " " + to_string(collections::index_of_int(&v, 2) ?? 99 as uint64));
+  match collections::sum_int(&v) {
+    Result::Ok(s) => { print(to_string(s)); }
+    Result::Err(e) => { print(e.code); }
+  }
+  print(to_string(collections::min_int(&v) ?? -1) + " " + to_string(collections::max_int(&v) ?? -1) + " " + to_string(collections::count_int(&v, 3)));
+  print(to_string(collections::sort_string(sv2())));
+  print(to_string(collections::unique_string(sv2())));
+  let s = sv2();
+  print(to_string(collections::contains_string(&s, "apple")) + " " + to_string(collections::index_of_string(&s, "pear") ?? 99 as uint64));
+  print(to_string(collections::sort_decimal(dv2())));
+  print(to_string(collections::map_len(mv())) + " " + to_string(collections::map_get(mv(), "b") ?? -1) + " " + to_string(collections::map_get(mv(), "zz") ?? -1));
+  print(to_string(collections::map_has(mv(), "a")) + " " + to_string(collections::map_keys(mv())) + " " + to_string(collections::map_values(mv())));
+  print(to_string(collections::map_len(collections::map_remove(mv(), "a"))) + " " + to_string(collections::map_pairs(mv())));
+  var n = collections::map_new();
+  n = collections::map_set(n, "c", 3);
+  n = collections::map_set(n, "b", 22);
+  print(to_string(collections::map_merge(mv(), n)));
+  print(to_string(collections::set_len(sv3())) + " " + to_string(collections::set_has(sv3(), "a")) + " " + to_string(collections::set_items(sv3())));
+  print(to_string(collections::set_len(collections::set_remove(sv3(), "a"))));
+  print(to_string(collections::set_union(sv3(), tset())) + " " + to_string(collections::set_intersect(sv3(), tset())) + " " + to_string(collections::set_difference(sv3(), tset())) + " " + to_string(collections::set_is_subset(tset(), sv3())));
+}

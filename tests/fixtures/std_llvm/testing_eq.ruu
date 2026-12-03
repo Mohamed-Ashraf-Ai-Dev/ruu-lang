@@ -1,0 +1,68 @@
+struct Point { x: int32, y: float64 }
+struct Named { name: string, at: Point, tags: Vec<string> }
+enum Shape { Dot, Circle(float64), Rect(int32, int32) }
+
+fn report(r: Result<()>) {
+  match r {
+    Ok(_) => { print("ok"); }
+    Err(err) => { print(err.code + " | " + err.message); }
+  }
+}
+
+fn main() {
+  report(testing::eq(1, 1, "int same"));
+  report(testing::eq(1, 2, "int differ"));
+  let big: uint64 = 18446744073709551615;
+  report(testing::eq(big, 5, "uint64"));
+  report(testing::eq(2.5, 2.5, "float same"));
+  report(testing::eq(2.5, 3.0, "float differ"));
+  report(testing::eq(1.0, 2.0, "whole floats"));
+  report(testing::eq(0.1 + 0.2, 0.3, "float sum"));
+  report(testing::eq(1e21, 1e22, "huge floats"));
+  report(testing::eq(true, false, "bool"));
+  report(testing::eq("a", "a", "str same"));
+  report(testing::eq("say \"hi\"\n", "tab\there", "str quote"));
+  report(testing::eq("héllo", "hello", "str unicode"));
+  report(testing::eq(binary::hex_decode("00ff10"), binary::hex_decode("00ff11"), "bytes"));
+  let d1: decimal = 79.50d;
+  let d2: decimal = 79.5d;
+  let d3: decimal = 1.25d;
+  report(testing::eq(d1, d2, "decimal scale"));
+  report(testing::eq(d1, d3, "decimal differ"));
+  report(testing::eq((1, "a"), (1, "a"), "tuple same"));
+  report(testing::eq((1, "a", 2.5), (2, "b", 2.5), "tuple differ"));
+  let v1: Vec<int32> = Vec::from([1, 2, 3]);
+  let v2: Vec<int32> = Vec::from([1, 2]);
+  report(testing::eq(core::clone(&v1), core::clone(&v1), "vec same"));
+  report(testing::eq(core::clone(&v1), core::clone(&v2), "vec len"));
+  let vs: Vec<string> = Vec::from(["a", "b"]);
+  let vt: Vec<string> = Vec::from(["a", "c"]);
+  report(testing::eq(core::clone(&vs), core::clone(&vt), "vec of string"));
+  let vv: Vec<Vec<int32>> = Vec::from([Vec::from([1]), Vec::from([2, 3])]);
+  let vw: Vec<Vec<int32>> = Vec::from([Vec::from([1]), Vec::from([2, 4])]);
+  report(testing::eq(core::clone(&vv), core::clone(&vw), "vec of vec"));
+  let e1: Vec<int32> = Vec::new();
+  report(testing::eq(core::clone(&e1), core::clone(&e1), "empty vec"));
+  let p1 = Point { x: 1, y: 2.5 };
+  let p2 = Point { x: 1, y: 2.5 };
+  let p3 = Point { x: 2, y: 2.0 };
+  report(testing::eq(p1, p2, "struct same"));
+  report(testing::eq(p1, p3, "struct differ"));
+  let n1 = Named { name: "a", at: core::clone(&p1), tags: core::clone(&vs) };
+  let n2 = Named { name: "a", at: core::clone(&p1), tags: core::clone(&vt) };
+  report(testing::eq(core::clone(&n1), core::clone(&n1), "nested same"));
+  report(testing::eq(core::clone(&n1), core::clone(&n2), "nested differ"));
+  report(testing::eq(Shape::Dot, Shape::Dot, "enum dot"));
+  report(testing::eq(Shape::Dot, Shape::Circle(1.5), "enum kinds"));
+  report(testing::eq(Shape::Circle(1.5), Shape::Circle(1.5), "enum payload same"));
+  report(testing::eq(Shape::Rect(1, 2), Shape::Rect(1, 3), "enum payload differ"));
+  let r1: Result<int32> = core::ok(5);
+  let r2: Result<int32> = core::ok(6);
+  let r3: Result<int32> = core::err("bad", "nope");
+  report(testing::eq(r1, r1, "result same"));
+  report(testing::eq(r1, r2, "result differ"));
+  report(testing::eq(r1, r3, "result ok vs err"));
+  report(testing::eq(1, "1", "int vs string"));
+  report(testing::eq(1, 1.0, "int vs float"));
+  report(testing::eq(core::clone(&v1), (1, 2, 3), "vec vs tuple"));
+}

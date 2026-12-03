@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Shared helpers for the gfx example apps.
+
+// The character for an ASCII code (32..126); "" for anything else (backspace, enter, ...).
+pub fn ch(code: int32) -> string {
+  if code < 32 || code > 126 { return ""; }
+  let t = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{{|}}~";
+  let i = (code - 32) as uint64;
+  match string::slice(t, i, i + 1) {
+    Ok(s) => { return s; }
+    Err(err) => { return ""; }
+  }
+}
+
+// The text without its last character.
+pub fn drop_last(s: string) -> string {
+  let n = string::char_len(s);
+  if n == 0 { return s; }
+  match string::slice(s, 0, n - 1) {
+    Ok(t) => { return t; }
+    Err(err) => { return s; }
+  }
+}
+
+// The ASCII code of a one-character string (32..126), or 0.
+pub fn code_of(s: string) -> int32 {
+  var c: int32 = 32;
+  while c < 127 {
+    if ch(c) == s { return c; }
+    c += 1;
+  }
+  return 0;
+}
+
+// Maps a DOM keyCode (what the wasm page sends to key_down) to the ASCII a typist meant:
+// letters come as upper case codes whatever the shift state, digits as 48..57, the numeric
+// keypad as 96..111, punctuation as the US layout's unshifted keys (187 is '=', so a typed '+' needs the keypad). Returns 0 for the rest.
+pub fn from_key(code: int32) -> int32 {
+  if code >= 65 && code <= 90 { return code + 32; }
+  if code >= 48 && code <= 57 { return code; }
+  if code >= 96 && code <= 105 { return code - 48; }
+  if code == 106 { return 42; }
+  if code == 107 { return 43; }
+  if code == 187 { return 61; }
+  if code == 109 || code == 189 { return 45; }
+  if code == 110 || code == 190 { return 46; }
+  if code == 111 || code == 191 { return 47; }
+  if code == 32 { return 32; }
+  return 0;
+}

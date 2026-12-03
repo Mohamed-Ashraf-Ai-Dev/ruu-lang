@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// First canvas milestone: a clip + gradient + transform scene.
+import canvas;
+
+fn main() {
+  let c = canvas::create(480, 320);
+  canvas::mount(c);
+  canvas::fill_all(c, "#10131c");
+
+  // A linear gradient sky.
+  let sky = canvas::linear_gradient(c, 0.0, 0.0, 0.0, 200.0);
+  canvas::color_stop(sky, 0.0, "#1b2a6b");
+  canvas::color_stop(sky, 1.0, "#f6a65a");
+  canvas::set_fill_gradient(c, sky);
+  canvas::fill_rect(c, 0.0, 0.0, 480.0, 200.0);
+
+  // A radial gradient sun, clipped to a rounded window.
+  canvas::save(c);
+  canvas::begin_path(c);
+  canvas::round_rect(c, 20.0, 20.0, 200.0, 140.0, 24.0);
+  canvas::clip(c);
+  let sun = canvas::radial_gradient(c, 120.0, 130.0, 4.0, 120.0, 130.0, 90.0);
+  canvas::color_stop(sun, 0.0, "#fffbe0");
+  canvas::color_stop(sun, 0.4, "#ffd24a");
+  canvas::color_stop(sun, 1.0, "rgba(255,120,40,0)");
+  canvas::set_fill_gradient(c, sun);
+  canvas::fill_rect(c, 0.0, 0.0, 480.0, 320.0);
+  canvas::restore(c);
+
+  // Transforms: a ring of rotated squares around a pivot.
+  canvas::save(c);
+  canvas::translate(c, 340.0, 100.0);
+  var i: int32 = 0;
+  while i < 12 {
+    canvas::save(c);
+    canvas::rotate(c, (i) as float64 * canvas::TAU / 12.0);
+    canvas::translate(c, 48.0, 0.0);
+    canvas::set_fill(c, canvas::hsl((i) as float64 * 30.0, 80.0, 60.0));
+    canvas::fill_rect(c, -10.0, -10.0, 20.0, 20.0);
+    canvas::restore(c);
+    i += 1;
+  }
+  canvas::restore(c);
+
+  // Ground and text with a shadow.
+  canvas::set_fill(c, "#243b2a");
+  canvas::fill_rect(c, 0.0, 200.0, 480.0, 120.0);
+  canvas::set_shadow(c, "rgba(0,0,0,0.6)", 6.0, 3.0, 3.0);
+  canvas::set_font(c, "bold 36px sans-serif");
+  canvas::set_fill(c, "#ffffff");
+  canvas::fill_text(c, "Ruu canvas", 40.0, 260.0);
+
+  // A circular clip with diagonal stripes: the stripes stop dead at the circle's edge.
+  canvas::save(c);
+  canvas::begin_path(c);
+  canvas::circle(c, 400.0, 250.0, 50.0);
+  canvas::clip(c);
+  canvas::set_stroke(c, "#ffd24a");
+  canvas::set_line_width(c, 8.0);
+  var k: int32 = -6;
+  while k < 14 {
+    let o = (k as float64) * 16.0;
+    canvas::line(c, 340.0 + o, 190.0, 300.0 + o, 320.0);
+    k += 1;
+  }
+  canvas::restore(c);
+}

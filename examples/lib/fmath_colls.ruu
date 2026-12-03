@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+import fmath;
+import colls;
+fn main() {
+  print("{fmath::floor(2.7)} {fmath::floor(-2.2)} {fmath::floor(-2.0)} {fmath::floor(0.3)} {fmath::floor(-0.3)}");
+  print("{fmath::ceil(2.2)} {fmath::ceil(-2.7)} {fmath::ceil(3.0)} {fmath::ceil(-0.5)} {1.0 / fmath::ceil(-0.5)}");
+  print("{fmath::trunc(2.9)} {fmath::trunc(-2.9)} {1.0 / fmath::trunc(-0.5)} {fmath::trunc(0.5)}");
+  print("{fmath::round(2.5)} {fmath::round(-2.5)} {fmath::round(2.4)} {fmath::round(-2.6)} {fmath::round(0.49999999999999994)} {1.0 / fmath::round(-0.2)}");
+  print("{fmath::fract(2.75)} {fmath::fract(-2.75)} {fmath::fract(5.0)}");
+  let big: float64 = 1.0e308;
+  let inf = big + big;
+  let nan = inf - inf;
+  print("{fmath::floor(inf)} {fmath::ceil(-inf)} {fmath::round(nan)} {fmath::trunc(inf)} {fmath::fract(inf)} {fmath::fract(nan)}");
+  print("{fmath::floor(1.0e300)} {fmath::round(-1.0e300)} {fmath::ceil(4503599627370497.0)} {fmath::round(4503599627370497.0)}");
+  print("{fmath::is_nan(nan)} {fmath::is_nan(1.0)} {fmath::is_nan(inf)} {fmath::is_finite(1.0)} {fmath::is_finite(inf)} {fmath::is_finite(-inf)} {fmath::is_finite(nan)} {fmath::is_finite(big)}");
+  print("{fmath::clamp(5.0, 0.0, 3.0)} {fmath::clamp(-5.0, 0.0, 3.0)} {fmath::clamp(1.5, 0.0, 3.0)} {fmath::clamp(1.0, 3.0, 0.0)} {fmath::clamp(nan, 0.0, 1.0)} {fmath::clamp(1.0, nan, 2.0)}");
+  let s: Vec<string> = Vec::from(["pear", "apple", "fig", "é", "Zed"]);
+  let e: Vec<string> = Vec::new();
+  print("{colls::min_string(&s) ?? "-"} {colls::max_string(&s) ?? "-"} {colls::min_string(&e) ?? "-"} {colls::max_string(&e) ?? "-"}");
+  let f: Vec<float64> = Vec::from([1.0, 2.0, 4.5]);
+  let g: Vec<float64> = Vec::new();
+  print("{colls::mean_float(&f) ?? -1.0} {colls::mean_float(&g) ?? -1.0}");
+}

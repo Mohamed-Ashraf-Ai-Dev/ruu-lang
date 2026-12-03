@@ -1,0 +1,17 @@
+// Tuple field stores: plain, compound, and through a nested tuple.
+fn main() {
+  var t = (1, 2);
+  t.0 = 5;
+  t.1 += 1;
+  print(to_string(t.0) + " " + to_string(t.1));
+  var n = ((1, 2), "a");
+  var inner = n.0;
+  inner.1 = 9;
+  n.0 = inner;
+  n.1 = "b";
+  print(to_string(inner.0) + to_string(inner.1) + n.1);
+  var s: (int64, string) = (3, "x");
+  s.0 *= 4;
+  s.1 = s.1 + "y";
+  print(to_string(s.0) + s.1);
+}

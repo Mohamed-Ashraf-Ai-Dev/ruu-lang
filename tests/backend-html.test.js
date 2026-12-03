@@ -1,0 +1,127 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import * as nc from 'node:crypto';
+import { browserCrypto as B, crypto as C } from '../compiler/backend/runtime.js';
+
+// --target=html: one page that runs in a browser. The page is run for real in headless Chrome
+// when `google-chrome` (or chromium) is on the box, and that test is skipped otherwise.
+const dir = mkdtempSync(join(tmpdir(), 'ruu-html-'));
+test.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+const RUU = join(process.cwd(), 'bin', 'ruu.js');
+const SRC = `fn main() -> int32 {
+  print("hello from ruu");
+  match io::read_line() { Ok(n) => { print("you typed: {n}"); } Err(e) => { print("no input"); } }
+  print("args: {os::args().len()}");
+  print(crypto::to_hex(crypto::sha256(crypto::utf8("abc"))));
+  print("dec {79.93d * 3.0d}");
+  io::eprint_line("to stderr");
+  match fs::read_text("x.txt") { Ok(t) => { print(t); } Err(e) => { print("fs: {e.code}"); } }
+  match crypto::sha512(crypto::utf8("abc")) { _ => { print("unreachable"); } }
+  return 3;
+}
+`;
+const WANT_FIRST = ['hello from ruu', 'you typed: Mo', 'args: 3', 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', 'dec 239.790', 'to stderr', 'fs: fs::unsupported'];
+
+function build(name, src) {
+  const f = join(dir, `${name}.ruu`);
+  writeFileSync(f, src);
+  const out = join(dir, name);
+  const r = spawnSync(process.execPath, [RUU, 'build', f, '--backend=js', '--target=html', `--out=${out}`], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  return join(out, 'program.html');
+}
+
+const chromeBin = ['google-chrome', 'chromium', 'chromium-browser'].find((b) => spawnSync('which', [b]).status === 0);
+
+async function drive(file, stdin, args) {
+  const port = 9800 + Math.floor(Math.random() * 400);
+  const chrome = spawn(chromeBin, ['--headless=new', '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(dir, 'chr-'))}`, 'about:blank'], { stdio: 'ignore' });
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    let page;
+    for (let i = 0; i < 60 && !page; i++) {
+      try { page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === 'page'); } catch { /* not up yet */ }
+      if (!page) await sleep(200);
+    }
+    const ws = new WebSocket(page.webSocketDebuggerUrl);
+    await new Promise((r) => ws.addEventListener('open', r));
+    let id = 0;
+    const pending = new Map();
+    ws.addEventListener('message', (m) => { const d = JSON.parse(m.data); if (pending.has(d.id)) { pending.get(d.id)(d); pending.delete(d.id); } });
+    const send = (method, params = {}) => new Promise((r) => { const i = ++id; pending.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
+    const ev = async (expression) => (await send('Runtime.evaluate', { expression, returnByValue: true })).result.result.value;
+    await send('Page.navigate', { url: `file://${file}` });
+    await sleep(800);
+    await ev(`document.getElementById('stdin').value=${JSON.stringify(stdin)};document.getElementById('args').value=${JSON.stringify(args)};document.getElementById('run').click();1`);
+    for (let i = 0; i < 100 && !(await ev("document.getElementById('out').dataset.done")); i++) await sleep(200);
+    const res = JSON.parse(await ev("JSON.stringify({out:document.getElementById('out').textContent,status:document.getElementById('status').textContent})"));
+    ws.close();
+    return res;
+  } finally {
+    const gone = new Promise((r) => chrome.once('exit', r));
+    chrome.kill('SIGKILL');
+    await gone;
+    await sleep(300);
+  }
+}
+
+test('the html build is one self-contained page', () => {
+  const html = readFileSync(build('page', SRC), 'utf8');
+  assert.match(html, /^<!doctype html>/);
+  assert.ok(!/<script[^>]*\ssrc=/.test(html), 'no external script');
+  assert.match(html, /setFsRoot\(null\)/, 'no filesystem root is baked into the page');
+  assert.equal((html.match(/<\/script>/g) || []).length, 1, 'the embedded text cannot end the script block');
+});
+
+test('the page\u2019s splitArgs matches the wasm page: quotes group, unterminated takes the rest', () => {
+  const html = readFileSync(build('page', SRC), 'utf8');
+  const m = /const splitArgs = \(s\) => \{[\s\S]*?\n\};/ .exec(html);
+  assert.ok(m, 'splitArgs found in the page');
+  const splitArgs = new Function(`return ${m[0].replace('const splitArgs =', '')}`)();
+  assert.deepEqual(splitArgs('a b c'), ['a', 'b', 'c']);
+  assert.deepEqual(splitArgs('"a b" \'c d\''), ['a b', 'c d']);
+  assert.deepEqual(splitArgs(''), []);
+  assert.deepEqual(splitArgs('"" x'), ['', 'x']);
+  assert.deepEqual(splitArgs('a"b c"d'), ['ab cd'], 'quotes group in the middle of a word');
+  assert.deepEqual(splitArgs('"unterminated rest'), ['unterminated rest']);
+});
+
+test('the node build is unchanged: still two files, still runs', () => {
+  const f = join(dir, 'n.ruu');
+  writeFileSync(f, 'fn main() { print("node ok"); }\n');
+  const out = join(dir, 'n');
+  assert.equal(spawnSync(process.execPath, [RUU, 'build', f, '--backend=js', `--out=${out}`]).status, 0);
+  assert.ok(existsSync(join(out, 'program.mjs')) && existsSync(join(out, 'ruu-runtime.mjs')) && !existsSync(join(out, 'program.html')));
+  assert.equal(spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8' }).stdout, 'node ok\n');
+});
+
+test('the browser crypto matches node byte for byte', () => {
+  const sec = (u) => ({ $secret: u });
+  const hex = (u) => Buffer.from(u).toString('hex');
+  for (const n of [0, 1, 55, 56, 63, 64, 65, 120, 1000]) {
+    const d = new Uint8Array(n).map((_, i) => i * 7);
+    const k = new Uint8Array((n % 100) + 1).fill(9);
+    for (const name of ['crypto::sha256', 'crypto::blake2b']) assert.equal(hex(B[name]([d])), hex(C[name]([d])), `${name} ${n}`);
+    assert.equal(hex(B['crypto::hmac_sha256']([sec(k), d])), hex(C['crypto::hmac_sha256']([sec(k), d])), `hmac ${n}`);
+    assert.equal(hex(B['crypto::hkdf_sha256']([sec(k), d, d.slice(0, 5), 80]).$secret), hex(C['crypto::hkdf_sha256']([sec(k), d, d.slice(0, 5), 80]).$secret), `hkdf ${n}`);
+  }
+  assert.equal(nc.createHash('sha256').update('abc').digest('hex'), hex(B['crypto::sha256']([new TextEncoder().encode('abc')])));
+});
+
+test('the page runs in headless Chrome: print, stdin, args, exit code, stderr, fs and crypto refusals', { skip: !chromeBin && 'no chrome on this machine' }, async () => {
+  const res = await drive(build('run', SRC), 'Mo', 'a "b c" d');
+  const lines = res.out.split('\n');
+  assert.deepEqual(lines.slice(0, WANT_FIRST.length), WANT_FIRST);
+  assert.match(res.out, /runtime error \[crypto\] crypto::unsupported: sha512/);
+  assert.equal(res.status, 'exit code 1', 'the sha512 refusal is a runtime error, exit 1');
+});
+
+test('the page shows a main Result error and the exit code', { skip: !chromeBin && 'no chrome on this machine' }, async () => {
+  const res = await drive(build('err', 'fn main() -> Result<()> {\n  print("start");\n  let x = string::parse_int("zz")?;\n  print("{x}");\n  return core::ok(());\n}\n'), '', '');
+  assert.equal(res.out, 'start\nerror: std::bad_number: "zz" is not an integer\n');
+  assert.equal(res.status, 'exit code 1');
+});

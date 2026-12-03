@@ -1,0 +1,2 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn main() { let a: int8 = -128; print(to_string(-a)); }

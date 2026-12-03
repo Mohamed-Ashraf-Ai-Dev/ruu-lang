@@ -1,0 +1,198 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// webaudio: simple sound from Ruu through the browser's Web Audio API, on top of `js`.
+// Browser only: build with `--backend=js --target=html`. It is written entirely with the `js`
+// library (no new host functions), so it refuses the way `js` does everywhere else:
+//   - `ruu run` stops with a located "extern JS functions require the JS backend" error;
+//   - `--backend=llvm` fails to build with E-BACKEND ("extern JS functions need a host");
+//   - `--backend=wasm` builds only for the html page host (`--target=html`).
+// In a JS runtime without Web Audio (plain node), `create` returns an Err and nothing else runs.
+//
+//   import webaudio;
+//   let a = webaudio::create()?;          // Result<Audio>; call it from a click or key handler
+//   webaudio::resume(&a)?;                // browsers keep the context suspended until a gesture
+//   webaudio::tone(&a, 440.0, 0.3, "sine", 0.5, 0.0)?;
+//
+// Rules, checked by the tests against a stub AudioContext (tests/game/webaudio_stub.mjs):
+//  - Arguments are validated in Ruu before any JS call: frequency in (0, 24000] Hz, duration in
+//    (0, 60] s, volume in [0, 1], delay in [0, 60] s, all finite; wave "sine", "square",
+//    "sawtooth" or "triangle". A bad argument gives Err("webaudio::bad_arg", ...) and plays nothing.
+//  - Every tone gets a 5 ms attack and a linear fade to silence at its end, so there is no click,
+//    and its nodes are disconnected when it ends.
+//  - Memory: a tone's nodes and its `onended` handler are pinned until it ends, then all are
+//    released (js::live_count() returns to its earlier value once every tone has ended).
+//  - The 24000 Hz limit is above Nyquist for a 44.1 kHz context (22050 Hz); a browser clamps a
+//    frequency above Nyquist silently, and so does this library (it does not read sampleRate).
+//  - tone() on a suspended context is allowed: the browser keeps currentTime frozen (the stub
+//    models that), so the note is scheduled at that frozen time and sounds when resume() runs.
+//    Call resume() from a user gesture first if you want it to start on time.
+//  - Master volume is a gain node before the output. Real sound quality, latency and what
+//    each browser does with autoplay are NOT tested here (no browser in the test setup).
+import js;
+
+// Every public function runs inside a js scope (mark / reset): temporary handles are freed when it
+// returns, also when called outside a callback. Pinned handles (the context, the master gain and a
+// playing tone's nodes) survive until released.
+pub struct Audio { pub ctx: js::Value, pub master: js::Value }
+
+fn bad(msg: string) -> Result<bool> { return core::err("webaudio::bad_arg", msg); }
+
+fn fin(x: float64) -> bool { return x - x == 0.0; }
+
+// True when the page has an AudioContext (or the old webkit name).
+fn available_inner() -> bool {
+  let g = js::global();
+  if g.has("AudioContext") { return true; }
+  return g.has("webkitAudioContext");
+}
+
+fn create_inner() -> Result<Audio> {
+  let g = js::global();
+  var ctor = js::undefined();
+  if g.has("AudioContext") { ctor = g.get("AudioContext")?; }
+  else if g.has("webkitAudioContext") { ctor = g.get("webkitAudioContext")?; }
+  else { return core::err("webaudio::unavailable", "this page has no AudioContext"); }
+  let ctx = js::pin(ctor.construct(Vec::new())?);
+  let master = js::pin(ctx.call0("createGain")?);
+  let dest = ctx.get("destination")?;
+  master.call1("connect", dest)?;
+  return core::ok(Audio { ctx: ctx, master: master });
+}
+
+// Start (or continue) the context. The promise result is not waited for.
+fn resume_inner(a: &Audio) -> Result<bool> {
+  a.ctx.call0("resume")?;
+  return core::ok(true);
+}
+
+fn close_inner(a: &Audio) -> Result<bool> {
+  a.ctx.call0("close")?;
+  return core::ok(true);
+}
+
+// "suspended", "running" or "closed".
+fn state_inner(a: &Audio) -> string {
+  let r = a.ctx.get("state");
+  match r { Ok(v) => { return v.to_str(); } Err(e) => { return "error"; } }
+}
+
+fn now_inner(a: &Audio) -> float64 {
+  let r = a.ctx.get("currentTime");
+  match r { Ok(v) => { return v.to_num(); } Err(e) => { return 0.0; } }
+}
+
+fn set_master_volume_inner(a: &Audio, volume: float64) -> Result<bool> {
+  if !fin(volume) || volume < 0.0 || volume > 1.0 { return bad("volume must be in [0, 1]"); }
+  let p = a.master.get("gain")?;
+  p.set_num("value", volume)?;
+  return core::ok(true);
+}
+
+fn wave_ok(w: string) -> bool {
+  return w == "sine" || w == "square" || w == "sawtooth" || w == "triangle";
+}
+
+// One note: `freq` Hz for `duration` seconds, starting `delay` seconds from now.
+fn tone_inner(a: &Audio, freq: float64, duration: float64, wave: string, volume: float64, delay: float64) -> Result<bool> {
+  if !fin(freq) || !(freq > 0.0) || freq > 24000.0 { return bad("frequency must be in (0, 24000] Hz"); }
+  if !fin(duration) || !(duration > 0.0) || duration > 60.0 { return bad("duration must be in (0, 60] seconds"); }
+  if !fin(volume) || volume < 0.0 || volume > 1.0 { return bad("volume must be in [0, 1]"); }
+  if !fin(delay) || delay < 0.0 || delay > 60.0 { return bad("delay must be in [0, 60] seconds"); }
+  if !wave_ok(wave) { return bad("wave must be sine, square, sawtooth or triangle"); }
+  let ct = a.ctx.get("currentTime")?;
+  let t0 = ct.to_num() + delay;
+  let osc = a.ctx.call0("createOscillator")?;
+  let gain = a.ctx.call0("createGain")?;
+  osc.set_str("type", wave)?;
+  let fp = osc.get("frequency")?;
+  fp.set_num("value", freq)?;
+  let g = gain.get("gain")?;
+  var attack = 0.005;
+  if attack > duration * 0.5 { attack = duration * 0.5; }
+  g.call2("setValueAtTime", js::num(0.0), js::num(t0))?;
+  g.call2("linearRampToValueAtTime", js::num(volume), js::num(t0 + attack))?;
+  g.call2("linearRampToValueAtTime", js::num(0.0), js::num(t0 + duration))?;
+  osc.call1("connect", gain)?;
+  gain.call1("connect", a.master)?;
+  osc.call1("start", js::num(t0))?;
+  osc.call1("stop", js::num(t0 + duration))?;
+  let po = js::pin(osc);
+  let pg = js::pin(gain);
+  // The handler frees everything the tone still holds when it ends: both nodes and the handler's
+  // own handle (`self`, assigned right below). Without that, each tone leaked one pinned handle.
+  var self = js::undefined();
+  self = js::callback(|_x: js::Args| -> js::Value {
+    po.call0("disconnect");
+    pg.call0("disconnect");
+    js::release(po);
+    js::release(pg);
+    js::release(self);
+    return js::undefined();
+  });
+  let sr = osc.set("onended", self);
+  match sr {
+    Ok(v) => { return core::ok(true); }
+    Err(e) => {
+      js::release(po);
+      js::release(pg);
+      js::release(self);
+      return core::err("webaudio::js_error", e.message);
+    }
+  }
+}
+
+pub fn available() -> bool {
+  let m = js::mark();
+  let r = available_inner();
+  js::reset(m);
+  return r;
+}
+
+pub fn create() -> Result<Audio> {
+  let m = js::mark();
+  let r = create_inner();
+  js::reset(m);
+  return r;
+}
+
+pub fn resume(a: &Audio) -> Result<bool> {
+  let m = js::mark();
+  let r = resume_inner(a);
+  js::reset(m);
+  return r;
+}
+
+pub fn close(a: &Audio) -> Result<bool> {
+  let m = js::mark();
+  let r = close_inner(a);
+  js::reset(m);
+  return r;
+}
+
+pub fn state(a: &Audio) -> string {
+  let m = js::mark();
+  let r = state_inner(a);
+  js::reset(m);
+  return r;
+}
+
+pub fn now(a: &Audio) -> float64 {
+  let m = js::mark();
+  let r = now_inner(a);
+  js::reset(m);
+  return r;
+}
+
+pub fn set_master_volume(a: &Audio, volume: float64) -> Result<bool> {
+  let m = js::mark();
+  let r = set_master_volume_inner(a, volume);
+  js::reset(m);
+  return r;
+}
+
+pub fn tone(a: &Audio, freq: float64, duration: float64, wave: string, volume: float64, delay: float64) -> Result<bool> {
+  let m = js::mark();
+  let r = tone_inner(a, freq, duration, wave, volume, delay);
+  js::reset(m);
+  return r;
+}
+

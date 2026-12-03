@@ -1,0 +1,27 @@
+// Match guards that read a binding from their own pattern, and guarded catch-alls.
+fn bucket(n: int32) -> string { match n { x if x < 0 => "neg", 0 => "zero", _ => "other" } }
+
+enum Cmd { Move(int32, int32), Stop }
+fn run(c: Cmd) -> string {
+  match c {
+    Cmd::Move(x, _) if x < 0 => "left",
+    Cmd::Move(x, y) if y > 0 => "up",
+    Cmd::Move(_, _) => "still",
+    Cmd::Stop => "halt",
+  }
+}
+
+fn cls(s: string) -> string { match s { x if x == "a" => "A", "b" => "B", _ => "?" } }
+
+fn main() {
+  print(bucket(-4));
+  print(bucket(0));
+  print(bucket(7));
+  print(run(Cmd::Move(-3, 5)));
+  print(run(Cmd::Move(3, 5)));
+  print(run(Cmd::Move(3, -5)));
+  print(run(Cmd::Stop));
+  print(cls("a"));
+  print(cls("b"));
+  print(cls("z"));
+}

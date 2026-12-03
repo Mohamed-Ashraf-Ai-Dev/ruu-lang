@@ -1,0 +1,183 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// android: platform services for programs built with `ruu build android`: HTTPS GET, sound,
+// the accelerometer and the system keyboard. Written in Ruu over the wrapper activity's file
+// bridge (files in the app directory, named by $GFX_DIR), so it needs no new compiler natives
+// and works on the llvm android target only. Elsewhere (host, js, wasm) every call returns
+// Err("android::no_wrapper", ...) after the wait time, or "android::no_dir" at once when
+// GFX_DIR is unset.
+//
+//   import android;
+//   match android::http_get("https://example.com/") { Ok(body) => ..., Err(e) => ... }
+//   match android::http_post("https://example.com/x", "application/json", "{}") { ... }
+//   android::play_tone(440, 400)?;                 // blocks about 400 ms
+//   let a = android::accel()?;                     // a.x, a.y, a.z in 1/1000 m/s2, a.count events so far
+//   android::keyboard_show(); ... android::keyboard_text() ... android::keyboard_hide();
+//
+// Rules: http_get and http_post answer Ok(full body) for a 2xx reply, Err("android::status", "HTTP n")
+// otherwise, Err("android::net", java exception) for a network or TLS failure; TLS is the
+// platform's (certificates are checked by Android). INTERNET must be requested at build time:
+// `--permission=android.permission.INTERNET`. Cleartext http is refused by Android's default
+// network policy for new apps (use Ruu's own net:: with --net-allow for plain http).
+// play_tone: 1..20000 Hz, 1..3000 ms, mono 22.05 kHz; Ok means the platform's playback head
+// reached the end, not that anyone heard it.
+fn dir_inner() -> Result<string> {
+  let d = os::env("GFX_DIR") ?? "";
+  if string::char_len(d) == 0 { return core::err("android::no_dir", "GFX_DIR is not set: not running inside the Android wrapper"); }
+  return core::ok(d);
+}
+
+fn pint(s: string) -> int64 {
+  match string::parse_int(s) {
+    Ok(v) => { return v; }
+    Err(e) => { return 0; }
+  }
+}
+
+// Writes "<id> <rest>" to req, waits up to wait_ms for resp to start with the id. Returns the reply.
+fn call(req: string, resp: string, rest: string, wait_ms: int64) -> Result<string> {
+  match dir_inner() {
+    Err(e) => { return core::err("android::no_dir", "GFX_DIR is not set: not running inside the Android wrapper"); }
+    Ok(dir) => {
+      let id = to_string(time::now_millis());
+      match fs::write_text(dir + "/" + req, id + " " + rest) {
+        Ok(_) => { }
+        Err(e) => { return core::err("android::io", "cannot write the request file"); }
+      }
+      let t0 = time::now_millis();
+      while time::now_millis() - t0 < wait_ms {
+        sleep_ms(100);
+        match fs::read_text(dir + "/" + resp) {
+          Ok(t) => { if (string::find(t, id + " ") ?? 99) == 0 { return core::ok(t); } }
+          Err(e) => { }
+        }
+      }
+      return core::err("android::no_wrapper", "the wrapper did not answer in time: this build is not running inside the Android wrapper, or it is an old wrapper without the platform bridge");
+    }
+  }
+}
+
+// The one declaration of ruu_gfx_sleep: a second extern with the same name in another module breaks the llvm build (invalid redefinition), so apps use android::sleep_ms.
+extern "C" fn ruu_gfx_sleep(ms: int64);
+pub fn sleep_ms(ms: int64) { unsafe { ruu_gfx_sleep(ms); } }
+
+fn rest_of(t: string) -> string {
+  let lines = string::split(t, "\n");
+  var out = "";
+  var i: uint64 = 1;
+  while i < lines.len() {
+    if i > 1 { out = out + "\n"; }
+    out = out + lines[i];
+    i += 1;
+  }
+  return out;
+}
+
+fn parse_http(t: string) -> Result<string> {
+  let lines = string::split(t, "\n");
+  let head = string::split(lines[0], " ");
+  if head.len() < 2 { return core::err("android::protocol", "bad reply from the wrapper"); }
+  if head[1] == "error" { return core::err("android::net", rest_of(t)); }
+  let code = pint(head[1]);
+  if code >= 200 && code < 300 { return core::ok(rest_of(t)); }
+  return core::err("android::status", "HTTP " + head[1]);
+}
+
+pub fn http_get(url: string) -> Result<string> {
+  match call("http_req.txt", "http_resp.txt", url, 30000) {
+    Err(e) => { return core::err("android::no_wrapper", "the wrapper did not answer the http request in time"); }
+    Ok(t) => { return parse_http(t); }
+  }
+}
+
+// POST body with a content type. Spaces are stripped from the content type (the bridge header
+// line is space-separated): "text/plain; charset=utf-8" goes over the bridge as
+// "text/plain;charset=utf-8", which is equivalent. The body is carried verbatim after the
+// first newline, including any newlines it contains.
+pub fn http_post(url: string, content_type: string, body: string) -> Result<string> {
+  let ct = string::replace_all(content_type, " ", "");
+  match call("http_req.txt", "http_resp.txt", "POST " + url + " " + ct + "\n" + body, 30000) {
+    Err(e) => { return core::err("android::no_wrapper", "the wrapper did not answer the http request in time"); }
+    Ok(t) => { return parse_http(t); }
+  }
+}
+
+pub fn play_tone(hz: int32, ms: int32) -> Result<bool> {
+  if hz < 1 || hz > 20000 || ms < 1 || ms > 3000 { return core::err("android::bad_arg", "hz must be 1..20000 and ms 1..3000"); }
+  match call("snd_req.txt", "snd_resp.txt", to_string(hz) + " " + to_string(ms), (ms as int64) + 4000) {
+    Err(e) => { return core::err("android::no_wrapper", "the wrapper did not answer the sound request in time"); }
+    Ok(t) => {
+      let p = string::split(string::replace_all(t, "\n", " "), " ");
+      if p.len() >= 2 && p[1] == "ok" { return core::ok(true); }
+      return core::err("android::audio", t);
+    }
+  }
+}
+
+pub struct Accel { pub x: int64, pub y: int64, pub z: int64, pub count: int64 }
+
+// The latest accelerometer reading (the wrapper listens from onResume on and writes about 10 per second).
+pub fn accel() -> Result<Accel> {
+  match dir_inner() {
+    Err(e) => { return core::err("android::no_dir", "GFX_DIR is not set: not running inside the Android wrapper"); }
+    Ok(dir) => {
+      match fs::read_text(dir + "/accel.txt") {
+        Err(e) => { return core::err("android::no_wrapper", "no accel.txt: not running inside the Android wrapper, or an old wrapper"); }
+        Ok(t) => {
+          if string::find(t, "unavailable") != none { return core::err("android::unavailable", t); }
+          let p = string::split(t, " ");
+          if p.len() < 4 { return core::err("android::protocol", "bad accel.txt"); }
+          return core::ok(Accel { count: pint(p[0]), x: pint(p[1]), y: pint(p[2]), z: pint(p[3]) });
+        }
+      }
+    }
+  }
+}
+
+// ---- system keyboard (IME): a hidden EditText in the wrapper; its text is mirrored to kbd_text.txt ----
+
+fn kbd_cmd(cmd: string) -> bool {
+  match dir_inner() {
+    Err(e) => { return false; }
+    Ok(dir) => {
+      match fs::write_text(dir + "/kbd_req.txt", to_string(time::now_millis()) + " " + cmd) {
+        Ok(_) => { return true; }
+        Err(e) => { return false; }
+      }
+    }
+  }
+}
+
+// Shows the system keyboard and focuses the hidden text field. False when there is no wrapper dir.
+pub fn keyboard_show() -> bool { return kbd_cmd("show"); }
+pub fn keyboard_hide() -> bool { return kbd_cmd("hide"); }
+pub fn keyboard_clear() -> bool { return kbd_cmd("clear"); }
+
+// The text typed so far ("" when none).
+pub fn keyboard_text() -> string {
+  match dir_inner() {
+    Err(e) => { return ""; }
+    Ok(dir) => {
+      match fs::read_text(dir + "/kbd_text.txt") {
+        Err(e) => { return ""; }
+        Ok(t) => { return rest_of(t); }
+      }
+    }
+  }
+}
+
+// True once the user pressed the keyboard's action key (Done/Enter) for the current text.
+pub fn keyboard_done() -> bool {
+  match dir_inner() {
+    Err(e) => { return false; }
+    Ok(dir) => {
+      match fs::read_text(dir + "/kbd_text.txt") {
+        Err(e) => { return false; }
+        Ok(t) => {
+          let lines = string::split(t, "\n");
+          let head = string::split(lines[0], " ");
+          return head.len() >= 2 && head[1] == "1";
+        }
+      }
+    }
+  }
+}

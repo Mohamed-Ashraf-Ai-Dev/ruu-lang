@@ -1,0 +1,9 @@
+fn main() {
+  let e: Vec<string> = Vec::from(["x"]);
+  print("[" + string::join(&string::split("", ","), "-") + "]");
+  print(string::join(&string::split("a,b,,c", ","), ", "));
+  print(string::join(&string::split("é😀z", ""), "·"));
+  print(string::join(&e, "--"));
+  print(string::join(&string::split("a b c", " "), ""));
+  print(string::join(&string::lines("l1\nl2\n\nl4"), "|"));
+}

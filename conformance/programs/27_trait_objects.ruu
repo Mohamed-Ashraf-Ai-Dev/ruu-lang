@@ -1,0 +1,24 @@
+// &dyn and &mut dyn dispatch, default trait method.
+trait Shape {
+  fn area(&self) -> int32;
+  fn name(&self) -> string { return "shape"; }
+}
+struct Sq { s: int32 }
+struct Rc { w: int32, h: int32 }
+impl Shape for Sq { fn area(&self) -> int32 { return self.s * self.s; } fn name(&self) -> string { return "sq"; } }
+impl Shape for Rc { fn area(&self) -> int32 { return self.w * self.h; } }
+
+trait Bump { fn bump(&mut self); fn value(&self) -> int32; }
+struct A { n: int32 }
+impl Bump for A { fn bump(&mut self) { self.n += 1; } fn value(&self) -> int32 { return self.n; } }
+
+fn info(s: &dyn Shape) -> string { return s.name() + " " + to_string(s.area()); }
+fn twice(b: &mut dyn Bump) { b.bump(); b.bump(); }
+
+fn main() {
+  print(info(&Sq { s: 3 }));
+  print(info(&Rc { w: 2, h: 5 }));
+  var a = A { n: 0 };
+  twice(&mut a);
+  print(to_string(a.value()));
+}

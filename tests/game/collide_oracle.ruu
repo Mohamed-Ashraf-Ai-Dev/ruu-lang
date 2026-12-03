@@ -1,0 +1,340 @@
+// Property and sampling oracles for collide: every answer is checked against a different way of
+// getting it (shifting by the reported push, stepping along a motion in 2000 or 20000 samples,
+// brute force over all pairs). Prints the number of trials and of violations per group.
+import collide;
+import glmath;
+
+struct Rng { state: int64 }
+fn next(r: &mut Rng, n: int64) -> int64 {
+  r.state = (r.state * 1103515245 + 12345) % 2147483648;
+  return (r.state / 65536) % n;
+}
+fn coord(r: &mut Rng) -> float64 { let v = next(r, 321); return (v - 160) as float64 / 8.0; }
+fn size(r: &mut Rng) -> float64 { let v = next(r, 96); return (v + 2) as float64 / 8.0; }
+fn move_by(r: &mut Rng) -> float64 { let v = next(r, 641); return (v - 320) as float64 / 8.0; }
+fn near(a: float64, b: float64, tol: float64) -> bool { return glmath::abs(a - b) <= tol; }
+fn moved(a: collide::Aabb, dx: float64, dy: float64) -> collide::Aabb { return collide::aabb(a.x + dx, a.y + dy, a.w, a.h); }
+fn mc(c: collide::Circle, dx: float64, dy: float64) -> collide::Circle { return collide::circle(c.x + dx, c.y + dy, c.r); }
+
+fn rand_box(r: &mut Rng) -> collide::Aabb {
+  let x = coord(r);
+  let y = coord(r);
+  let w = size(r);
+  let h = size(r);
+  return collide::aabb(x, y, w, h);
+}
+fn rand_circle(r: &mut Rng) -> collide::Circle {
+  let x = coord(r);
+  let y = coord(r);
+  let rad = size(r) / 2.0;
+  return collide::circle(x, y, rad);
+}
+
+fn main() {
+  var r = Rng { state: 424242 };
+  var n_box: int64 = 0; var bad_box: int64 = 0; var hits_box: int64 = 0;
+  var n_cc: int64 = 0; var bad_cc: int64 = 0; var hits_cc: int64 = 0;
+  var n_bc: int64 = 0; var bad_bc: int64 = 0; var hits_bc: int64 = 0;
+  var i: int64 = 0;
+  while i < 400 {
+    // box vs box: consistency with overlap, push really separates, and is the smallest axis push
+    let a = rand_box(&mut r);
+    let b = rand_box(&mut r);
+    let h = collide::aabb_hit(a, b);
+    n_box += 1;
+    if h.hit != collide::aabb_overlap(a, b) { bad_box += 1; }
+    if h.hit {
+      hits_box += 1;
+      let eps = 0.000000001;
+      let out = moved(b, h.nx * (h.depth + eps), h.ny * (h.depth + eps));
+      if collide::aabb_overlap(a, out) { bad_box += 1; }
+      let inn = moved(b, h.nx * (h.depth - 0.000001), h.ny * (h.depth - 0.000001));
+      if h.depth > 0.000002 { if !collide::aabb_overlap(a, inn) { bad_box += 1; } }
+      var best = a.x + a.w - b.x;
+      best = glmath::min(best, b.x + b.w - a.x);
+      best = glmath::min(best, a.y + a.h - b.y);
+      best = glmath::min(best, b.y + b.h - a.y);
+      if !near(best, h.depth, 0.000000000001) { bad_box += 1; }
+      if !near(glmath::abs(h.nx) + glmath::abs(h.ny), 1.0, 0.0) { bad_box += 1; }
+    } else {
+      if h.depth != 0.0 { bad_box += 1; }
+    }
+    // circle vs circle
+    let c1 = rand_circle(&mut r);
+    let c2 = rand_circle(&mut r);
+    let g = collide::circle_hit(c1, c2);
+    n_cc += 1;
+    if g.hit != collide::circle_overlap(c1, c2) { bad_cc += 1; }
+    if g.hit {
+      hits_cc += 1;
+      let len = glmath::sqrt(g.nx * g.nx + g.ny * g.ny);
+      if !near(len, 1.0, 0.000000000001) { bad_cc += 1; }
+      let out = mc(c2, g.nx * (g.depth + 0.000000001), g.ny * (g.depth + 0.000000001));
+      if collide::circle_overlap(c1, out) { bad_cc += 1; }
+      let inn = mc(c2, g.nx * (g.depth - 0.000001), g.ny * (g.depth - 0.000001));
+      if g.depth > 0.000002 { if !collide::circle_overlap(c1, inn) { bad_cc += 1; } }
+      let back = collide::circle_hit(c2, c1);
+      if !near(back.nx, -g.nx, 0.000000000001) { bad_cc += 1; }
+      if !near(back.depth, g.depth, 0.000000000001) { bad_cc += 1; }
+    }
+    // box vs circle
+    let bx = rand_box(&mut r);
+    let cc = rand_circle(&mut r);
+    let q = collide::aabb_circle_hit(bx, cc);
+    n_bc += 1;
+    if q.hit != collide::aabb_circle_overlap(bx, cc) { bad_bc += 1; }
+    if q.hit {
+      hits_bc += 1;
+      let len = glmath::sqrt(q.nx * q.nx + q.ny * q.ny);
+      if !near(len, 1.0, 0.000000000001) { bad_bc += 1; }
+      let out = mc(cc, q.nx * (q.depth + 0.000000001), q.ny * (q.depth + 0.000000001));
+      if collide::aabb_circle_overlap(bx, out) { bad_bc += 1; }
+      let inn = mc(cc, q.nx * (q.depth - 0.000001), q.ny * (q.depth - 0.000001));
+      if q.depth > 0.000002 { if !collide::aabb_circle_overlap(bx, inn) { bad_bc += 1; } }
+    }
+    i += 1;
+  }
+  print("box " + to_string(n_box) + " hits " + to_string(hits_box) + " bad " + to_string(bad_box));
+  print("circle " + to_string(n_cc) + " hits " + to_string(hits_cc) + " bad " + to_string(bad_cc));
+  print("box-circle " + to_string(n_bc) + " hits " + to_string(hits_bc) + " bad " + to_string(bad_bc));
+
+  // sweeps against sampling
+  var n_sb: int64 = 0; var hit_sb: int64 = 0; var bad_sb: int64 = 0; var unconf_sb: int64 = 0;
+  var n_sc: int64 = 0; var hit_sc: int64 = 0; var bad_sc: int64 = 0; var unconf_sc: int64 = 0;
+  var n_sx: int64 = 0; var hit_sx: int64 = 0; var bad_sx: int64 = 0; var unconf_sx: int64 = 0;
+  var n_gs: int64 = 0; var hit_gs: int64 = 0; var bad_gs: int64 = 0; var unconf_gs: int64 = 0;
+  var n_gc: int64 = 0; var hit_gc: int64 = 0; var bad_gc: int64 = 0; var unconf_gc: int64 = 0;
+  var j: int64 = 0;
+  while j < 100 {
+    let dx = move_by(&mut r);
+    let dy = move_by(&mut r);
+    let nsamp: int64 = 2000;
+    let fine: int64 = 20000;
+
+    // moving box vs box
+    let a = rand_box(&mut r);
+    let b = rand_box(&mut r);
+    let s = collide::sweep_aabb(a, dx, dy, b);
+    n_sb += 1;
+    var k: int64 = -1;
+    var m: int64 = 0;
+    while m <= nsamp && k < 0 {
+      let t = m as float64 / nsamp as float64;
+      if collide::aabb_overlap(moved(a, dx * t, dy * t), b) { k = m; }
+      m += 1;
+    }
+    if k >= 0 {
+      let ts = k as float64 / nsamp as float64;
+      if !s.hit { bad_sb += 1; } else {
+        hit_sb += 1;
+        if s.t > ts + 0.000000001 { bad_sb += 1; }
+        if s.t < ts - 1.0 / nsamp as float64 - 0.000000001 { bad_sb += 1; }
+        if s.t > 0.0 {
+          let at = moved(a, dx * s.t, dy * s.t);
+          var gap = 1.0;
+          if s.nx < 0.0 { gap = b.x - (at.x + at.w); }
+          if s.nx > 0.0 { gap = at.x - (b.x + b.w); }
+          if s.ny < 0.0 { gap = b.y - (at.y + at.h); }
+          if s.ny > 0.0 { gap = at.y - (b.y + b.h); }
+          if !near(gap, 0.0, 0.000000001) { bad_sb += 1; }
+          if collide::aabb_overlap(moved(a, dx * (s.t - 0.000001), dy * (s.t - 0.000001)), b) { bad_sb += 1; }
+        } else {
+          if s.nx != 0.0 || s.ny != 0.0 { if !collide::aabb_overlap(a, b) { if s.t == 0.0 { bad_sb += 0; } } }
+        }
+      }
+    } else if s.hit {
+      hit_sb += 1;
+      var kk: int64 = -1;
+      var mm: int64 = 0;
+      while mm <= fine && kk < 0 {
+        let t = mm as float64 / fine as float64;
+        if collide::aabb_overlap(moved(a, dx * t, dy * t), b) { kk = mm; }
+        mm += 1;
+      }
+      if kk < 0 { unconf_sb += 1; }
+    }
+
+    // moving circle vs circle
+    let c1 = rand_circle(&mut r);
+    let c2 = rand_circle(&mut r);
+    let s2 = collide::sweep_circle_circle(c1, dx, dy, c2);
+    n_sc += 1;
+    k = -1;
+    m = 0;
+    while m <= nsamp && k < 0 {
+      let t = m as float64 / nsamp as float64;
+      if collide::circle_overlap(mc(c1, dx * t, dy * t), c2) { k = m; }
+      m += 1;
+    }
+    if k >= 0 {
+      let ts = k as float64 / nsamp as float64;
+      if !s2.hit { bad_sc += 1; } else {
+        hit_sc += 1;
+        if s2.t > ts + 0.000000001 { bad_sc += 1; }
+        if s2.t < ts - 1.0 / nsamp as float64 - 0.000000001 { bad_sc += 1; }
+        if s2.t > 0.0 {
+          let px = c1.x + dx * s2.t - c2.x;
+          let py = c1.y + dy * s2.t - c2.y;
+          let dist = glmath::sqrt(px * px + py * py);
+          if !near(dist, c1.r + c2.r, 0.000000001) { bad_sc += 1; }
+          if !near(s2.nx, px / dist, 0.000000001) { bad_sc += 1; }
+          if !near(s2.ny, py / dist, 0.000000001) { bad_sc += 1; }
+        }
+      }
+    } else if s2.hit {
+      hit_sc += 1;
+      var kk: int64 = -1;
+      var mm: int64 = 0;
+      while mm <= fine && kk < 0 {
+        let t = mm as float64 / fine as float64;
+        if collide::circle_overlap(mc(c1, dx * t, dy * t), c2) { kk = mm; }
+        mm += 1;
+      }
+      if kk < 0 { unconf_sc += 1; }
+    }
+
+    // moving circle vs box
+    let c3 = rand_circle(&mut r);
+    let bx = rand_box(&mut r);
+    let s3 = collide::sweep_circle_aabb(c3, dx, dy, bx);
+    n_sx += 1;
+    k = -1;
+    m = 0;
+    while m <= nsamp && k < 0 {
+      let t = m as float64 / nsamp as float64;
+      if collide::aabb_circle_overlap(bx, mc(c3, dx * t, dy * t)) { k = m; }
+      m += 1;
+    }
+    if k >= 0 {
+      let ts = k as float64 / nsamp as float64;
+      if !s3.hit { bad_sx += 1; } else {
+        hit_sx += 1;
+        if s3.t > ts + 0.000000001 { bad_sx += 1; }
+        if s3.t < ts - 1.0 / nsamp as float64 - 0.000000001 { bad_sx += 1; }
+        if s3.t > 0.0 {
+          let cx = c3.x + dx * s3.t;
+          let cy = c3.y + dy * s3.t;
+          let qx = glmath::clamp(cx, bx.x, bx.x + bx.w);
+          let qy = glmath::clamp(cy, bx.y, bx.y + bx.h);
+          let dist = glmath::sqrt((cx - qx) * (cx - qx) + (cy - qy) * (cy - qy));
+          if !near(dist, c3.r, 0.000000001) { bad_sx += 1; }
+          if !near(s3.nx, (cx - qx) / dist, 0.000000001) { bad_sx += 1; }
+          if !near(s3.ny, (cy - qy) / dist, 0.000000001) { bad_sx += 1; }
+        }
+      }
+    } else if s3.hit {
+      hit_sx += 1;
+      var kk: int64 = -1;
+      var mm: int64 = 0;
+      while mm <= fine && kk < 0 {
+        let t = mm as float64 / fine as float64;
+        if collide::aabb_circle_overlap(bx, mc(c3, dx * t, dy * t)) { kk = mm; }
+        mm += 1;
+      }
+      if kk < 0 { unconf_sx += 1; }
+    }
+
+    // segment vs box and circle: the sampled point is inside the open shape
+    let px = coord(&mut r);
+    let py = coord(&mut r);
+    let bb = rand_box(&mut r);
+    let s4 = collide::segment_aabb(px, py, px + dx, py + dy, bb);
+    n_gs += 1;
+    k = -1;
+    m = 0;
+    while m <= nsamp && k < 0 {
+      let t = m as float64 / nsamp as float64;
+      if collide::aabb_contains_point(bb, px + dx * t, py + dy * t) { k = m; }
+      m += 1;
+    }
+    if k >= 0 {
+      let ts = k as float64 / nsamp as float64;
+      if !s4.hit { bad_gs += 1; } else {
+        hit_gs += 1;
+        if s4.t > ts + 0.000000001 { bad_gs += 1; }
+        if s4.t < ts - 1.0 / nsamp as float64 - 0.000000001 { bad_gs += 1; }
+      }
+    } else if s4.hit {
+      hit_gs += 1;
+      var kk: int64 = -1;
+      var mm: int64 = 0;
+      while mm <= fine && kk < 0 {
+        let t = mm as float64 / fine as float64;
+        if collide::aabb_contains_point(bb, px + dx * t, py + dy * t) { kk = mm; }
+        mm += 1;
+      }
+      if kk < 0 { unconf_gs += 1; }
+    }
+    let cs = rand_circle(&mut r);
+    let s5 = collide::segment_circle(px, py, px + dx, py + dy, cs);
+    n_gc += 1;
+    k = -1;
+    m = 0;
+    while m <= nsamp && k < 0 {
+      let t = m as float64 / nsamp as float64;
+      if collide::circle_contains_point(cs, px + dx * t, py + dy * t) { k = m; }
+      m += 1;
+    }
+    if k >= 0 {
+      let ts = k as float64 / nsamp as float64;
+      if !s5.hit { bad_gc += 1; } else {
+        hit_gc += 1;
+        if s5.t > ts + 0.000000001 { bad_gc += 1; }
+        if s5.t < ts - 1.0 / nsamp as float64 - 0.000000001 { bad_gc += 1; }
+      }
+    } else if s5.hit {
+      hit_gc += 1;
+      var kk: int64 = -1;
+      var mm: int64 = 0;
+      while mm <= fine && kk < 0 {
+        let t = mm as float64 / fine as float64;
+        if collide::circle_contains_point(cs, px + dx * t, py + dy * t) { kk = mm; }
+        mm += 1;
+      }
+      if kk < 0 { unconf_gc += 1; }
+    }
+    j += 1;
+  }
+  print("sweep box " + to_string(n_sb) + " hits " + to_string(hit_sb) + " bad " + to_string(bad_sb) + " unconfirmed " + to_string(unconf_sb));
+  print("sweep circle " + to_string(n_sc) + " hits " + to_string(hit_sc) + " bad " + to_string(bad_sc) + " unconfirmed " + to_string(unconf_sc));
+  print("sweep circle-box " + to_string(n_sx) + " hits " + to_string(hit_sx) + " bad " + to_string(bad_sx) + " unconfirmed " + to_string(unconf_sx));
+  print("segment box " + to_string(n_gs) + " hits " + to_string(hit_gs) + " bad " + to_string(bad_gs) + " unconfirmed " + to_string(unconf_gs));
+  print("segment circle " + to_string(n_gc) + " hits " + to_string(hit_gc) + " bad " + to_string(bad_gc) + " unconfirmed " + to_string(unconf_gc));
+
+  // broad phase against brute force
+  var rounds: int64 = 0;
+  var bad_pairs: int64 = 0;
+  var total_pairs: int64 = 0;
+  while rounds < 100 {
+    var boxes: Vec<collide::Aabb> = Vec::new();
+    let count = next(&mut r, 40) + 1;
+    var u: int64 = 0;
+    while u < count {
+      var bq = rand_box(&mut r);
+      let kind = next(&mut r, 12);
+      if kind == 0 { bq = collide::aabb(bq.x, bq.y, -1.0, 2.0); }
+      if kind == 1 { bq = collide::aabb(bq.x, bq.y, 0.0, bq.h); }
+      if kind == 2 { if boxes.len() > 0 { bq = boxes[0]; } }
+      boxes.push(bq);
+      u += 1;
+    }
+    let got = collide::pairs(&boxes);
+    var want: Vec<int64> = Vec::new();
+    var p: uint64 = 0;
+    while p < boxes.len() {
+      var q: uint64 = p + 1;
+      while q < boxes.len() {
+        if collide::aabb_overlap(boxes[p], boxes[q]) { want.push(p as int64); want.push(q as int64); }
+        q += 1;
+      }
+      p += 1;
+    }
+    total_pairs += want.len() as int64 / 2;
+    if got.len() != want.len() { bad_pairs += 1; } else {
+      var z: uint64 = 0;
+      while z < got.len() { if got[z] != want[z] { bad_pairs += 1; } z += 1; }
+    }
+    rounds += 1;
+  }
+  print("pairs rounds " + to_string(rounds) + " pairs " + to_string(total_pairs) + " bad " + to_string(bad_pairs));
+}

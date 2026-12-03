@@ -1,0 +1,195 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// gpu_main: Stage 4 proof scene, same source on host and device.
+// 1. draws the reference scene with the CPU rasterizer (paths::fill),
+// 2. captures reference pixels,
+// 3. redraws the same shapes through the GPU triangle path (tess + batch draw),
+// 4. diffs GPU vs CPU per pixel and prints metrics,
+// 5. exercises gradient, texture and the FBO blur path.
+// Solid fills are expected near-exact (edge pixels may differ by rasterization
+// rule); gradients and blends are approximate by design; all numbers printed.
+import gfx;
+import paths;
+import tess;
+import gpu;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+
+fn fsin(x: float64) -> float64 {
+  var t = x;
+  while t > 3.141592653589793 { t = t - 6.283185307179586; }
+  while t < 0.0 - 3.141592653589793 { t = t + 6.283185307179586; }
+  var term = t;
+  var sum = t;
+  var k: int64 = 1;
+  while k <= 9 {
+    term = 0.0 - term * t * t / (((2 * k) * (2 * k + 1)) as float64);
+    sum = sum + term;
+    k += 1;
+  }
+  return sum;
+}
+fn fcos(x: float64) -> float64 { return fsin(x + 1.5707963267948966); }
+
+fn star(cx: float64, cy: float64, ro: float64, ri: float64, n: int64) -> paths::Path {
+  var p = paths::new();
+  var i: int64 = 0;
+  while i < n * 2 {
+    var r = ro;
+    if i % 2 == 1 { r = ri; }
+    let ang = (i as float64) * 3.141592653589793 / (n as float64) - 1.5707963267948966;
+    let x = cx + r * fcos(ang);
+    let y = cy + r * fsin(ang);
+    if i == 0 { paths::move_to(&mut p, x, y); } else { paths::line_to(&mut p, x, y); }
+    i += 1;
+  }
+  paths::close(&mut p);
+  return p;
+}
+
+fn donut(cx: float64, cy: float64, ro: float64, ri: float64) -> paths::Path {
+  var p = paths::new();
+  var i: int64 = 0;
+  while i < 24 {
+    let ang = (i as float64) * 6.283185307179586 / 24.0;
+    if i == 0 { paths::move_to(&mut p, cx + ro * fcos(ang), cy + ro * fsin(ang)); } else { paths::line_to(&mut p, cx + ro * fcos(ang), cy + ro * fsin(ang)); }
+    i += 1;
+  }
+  paths::close(&mut p);
+  i = 0;
+  while i < 16 {
+    let ang = (i as float64) * 6.283185307179586 / 16.0;
+    if i == 0 { paths::move_to(&mut p, cx + ri * fcos(ang), cy + ri * fsin(ang)); } else { paths::line_to(&mut p, cx + ri * fcos(ang), cy + ri * fsin(ang)); }
+    i += 1;
+  }
+  paths::close(&mut p);
+  return p;
+}
+
+// channel-diff helper
+fn chan_diff(a: uint32, b: uint32) -> int64 {
+  var d: int64 = 0;
+  var s: uint64 = 24;
+  while true {
+    var ca = ((a >> s) & 255) as int64;
+    var cb = ((b >> s) & 255) as int64;
+    var dd = ca - cb;
+    if dd < 0 { dd = 0 - dd; }
+    if dd > d { d = dd; }
+    if s == 8 { break; }
+    s -= 8;
+  }
+  return d;
+}
+
+fn main() {
+  let W: int32 = 512;
+  let H: int32 = 512;
+  var c = gfx::new_canvas(W, H);
+  gfx::clear(&mut c, gfx::rgb(24, 28, 40));
+
+  var st = star(140.0, 140.0, 110.0, 48.0, 5);
+  var dn = donut(370.0, 140.0, 100.0, 55.0);
+
+  // coverage map first (one shared framebuffer: no second canvas): red = cover
+  gfx::clear(&mut c, gfx::rgb(0, 0, 0));
+  paths::fill(&mut c, &st, gfx::rgb(255, 0, 0));
+  paths::fill(&mut c, &dn, gfx::rgb(255, 0, 0));
+  var covs: Vec<int64> = Vec::new();
+  var cy2: int32 = 0;
+  while cy2 < 260 {
+    var cx2: int32 = 0;
+    while cx2 < W {
+      covs.push(gfx::red(gfx::px_get(&c, cx2, cy2)) as int64);
+      cx2 += 1;
+    }
+    cy2 += 1;
+  }
+
+  // reference scene, CPU rasterizer: solid star, translucent donut
+  gfx::clear(&mut c, gfx::rgb(24, 28, 40));
+  paths::fill(&mut c, &st, gfx::rgb(240, 90, 60));
+  paths::fill(&mut c, &dn, gfx::rgba(80, 200, 255, 180));
+
+  // capture reference pixels (RGBA) for the whole scene region
+  var refpx: Vec<int64> = Vec::new();
+  var y: int32 = 0;
+  while y < 260 {
+    var x: int32 = 0;
+    while x < W {
+      refpx.push(gfx::px_get(&c, x, y) as int64);
+      x += 1;
+    }
+    y += 1;
+  }
+
+  // GPU pass over the same region: clear, redraw via tessellated triangles
+  gfx::fill_rect(&mut c, 0, 0, W, 260, gfx::rgb(24, 28, 40));
+  gpu::solid();
+  let n1 = gpu::draw_path(&st, gfx::rgb(240, 90, 60));
+  let n2 = gpu::draw_path(&dn, gfx::rgba(80, 200, 255, 180));
+
+  // diff
+  var same: int64 = 0;
+  var le2: int64 = 0;
+  var le16: int64 = 0;
+  var worse: int64 = 0;
+  var maxd: int64 = 0;
+  var isame: int64 = 0;
+  var ibad: int64 = 0;
+  var itot: int64 = 0;
+  var i: int64 = 0;
+  let tot: int64 = 512 * 260;
+  while i < tot {
+    let g = gpu::read_px(i % 512, i / 512);
+    let d = chan_diff(g, refpx[i as uint64] as uint32);
+    if d == 0 { same += 1; }
+    else { if d <= 2 { le2 += 1; } else { if d <= 16 { le16 += 1; } else { worse += 1; } } }
+    if d > maxd { maxd = d; }
+    let cov = covs[i as uint64] as uint32;
+    if cov == 255 {
+      itot += 1;
+      if d == 0 { isame += 1; } else { if d > 2 { ibad += 1; } }
+    }
+    i += 1;
+  }
+  print("GPU-TRIS tris=" + to_string(n1) + "+" + to_string(n2) + " same=" + to_string(same * 100 / tot) + "% le2=" + to_string(le2) + " le16=" + to_string(le16) + " worse=" + to_string(worse) + " maxd=" + to_string(maxd));
+  print("GPU-TRIS-INTERIOR n=" + to_string(itot) + " same=" + to_string(isame * 100 / itot) + "% bad=" + to_string(ibad));
+
+  // gradient + texture + blur exercise (lower half; numbers only, stills on device)
+  gpu::grad_linear(40.0, 300.0, 470.0, 300.0, gfx::rgba(255, 0, 0, 255), gfx::rgba(0, 60, 255, 255));
+  var st2 = star(256.0, 390.0, 100.0, 42.0, 7);
+  let n3 = gpu::draw_path(&st2, gfx::rgb(255, 255, 255));
+  gpu::solid();
+  // texture: 64x64 checker, uploaded and stretched over the canvas rect via a quad
+  if gpu::tex_init(64, 64) == 1 {
+    var ty: int64 = 0;
+    while ty < 64 {
+      var tx: int64 = 0;
+      while tx < 64 {
+        var v: int64 = 0xFFEEDDFF;
+        if (tx / 8 + ty / 8) % 2 == 0 { v = 0x224466FF; }
+        gpu::tex_set(tx, ty, v);
+        tx += 1;
+      }
+      ty += 1;
+    }
+    let tex = gpu::tex_upload();
+    if tex > 0 {
+      gpu::tris_clear();
+      let x0: int64 = 380 * 256; let y0: int64 = 300 * 256; let x1: int64 = 500 * 256; let y1: int64 = 460 * 256;
+      gpu::tris_add_uv(x0, y0, 0, 0, x1, y0, 256, 0, x0, y1, 0, 256);
+      gpu::tris_add_uv(x1, y0, 256, 0, x1, y1, 256, 256, x0, y1, 0, 256);
+      gpu::tris_draw(gfx::rgb(255, 255, 255));
+      gpu::solid();
+      let mid = gpu::read_px(384, 304);
+      print("GPU-TEX id=" + to_string(tex) + " mid=" + to_string(mid));
+    } else { print("GPU-TEX upload-failed"); }
+  } else { print("GPU-TEX init-failed"); }
+  // blur the star region of the gradient star
+  let bk = gpu::blur(150, 290, 220, 200, 12);
+  let bp = gpu::read_px(256, 390);
+  print("GPU-GRAD tris=" + to_string(n3) + " blur=" + to_string(bk) + " center=" + to_string(bp));
+
+  let ok = unsafe { ruu_gfx_blit(0, 0) };
+  print("blit=" + to_string(ok));
+}

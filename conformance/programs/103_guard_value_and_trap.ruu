@@ -1,0 +1,25 @@
+// A guarded match used as a value, nested, returning from an arm, and a guard that traps.
+fn pick(n: int32) -> int32 {
+  let r = match n { y if y > 3 => y * 2, y => y };
+  match r {
+    z if z > 100 => { return 100; }
+    z => { return z + 1; }
+  }
+}
+fn nested(a: int32, b: int32) -> string {
+  match a {
+    x if x > 0 => match b { y if y > x => "b bigger", y => "a positive " + to_string(y) },
+    x => "a not positive " + to_string(x),
+  }
+}
+fn main() {
+  print(to_string(pick(5)));
+  print(to_string(pick(2)));
+  print(to_string(pick(60)));
+  print(nested(1, 5)); print(nested(3, 2)); print(nested(-1, 0));
+  let big: int32 = 2147483647;
+  match big {
+    n if n + 1 > 0 => { print("unreachable"); }
+    _ => { print("none"); }
+  }
+}

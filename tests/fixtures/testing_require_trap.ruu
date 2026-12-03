@@ -1,0 +1,7 @@
+// testing::require turns a failed Result into a language trap, at the call site.
+fn main() {
+  let r = testing::eq_int(1 as int64, 2 as int64, "one");
+  print(testing::describe(r));
+  testing::require(r, "check one");
+  print("not reached");
+}

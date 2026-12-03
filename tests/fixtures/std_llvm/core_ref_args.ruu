@@ -1,0 +1,29 @@
+// Read-only core natives see through a reference, the way the interpreter dereferences
+// every native argument: core::is_none(&z) reads the optional z, not the reference.
+struct P { s: ?int32 }
+fn main() {
+  let z: ?int32 = none;
+  let o: ?int32 = 4;
+  let q = P { s: none };
+  print(to_string(core::is_none(&z)));
+  print(to_string(core::is_none(&o)));
+  print(to_string(core::is_none(&q.s)));
+  print(to_string(core::or_else(&z, 9)));
+  print(to_string(core::or_else(&o, 9)));
+  let rz = &z;
+  print(to_string(core::is_none(rz)));
+  print(to_string(core::or_else(rz, 8)));
+  let r = core::ok(3);
+  print(to_string(core::is_ok(&r)));
+  print(to_string(core::is_err(&r)));
+  print(to_string(core::unwrap_or(&r, 7)));
+  let e: Result<int64> = core::err("x", "m");
+  print(core::error_code(&e));
+  print(core::error_message(&e));
+  let a = 5;
+  let b = 5;
+  print(to_string(core::equal(&a, &b)));
+  print(core::type_name(&a));
+  print(to_string(core::to_int(&"42")));
+  print(to_string(core::to_bool(&"yes")));
+}

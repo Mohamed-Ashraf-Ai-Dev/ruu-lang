@@ -1,0 +1,11 @@
+fn show(v: JsonValue) {
+  match json::as_int(v) {
+    Ok(n) => { match n > 1 { true => { print("big"); } false => { print("small"); } } }
+    Err(err) => { print(err.code); }
+  }
+}
+fn main() {
+  show(json::int(5));
+  show(json::int(0));
+  show(json::str("x"));
+}

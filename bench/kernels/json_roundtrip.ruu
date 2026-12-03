@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Benchmark kernel: build a JSON document, parse it, walk it, stringify it back.
+// Prints "RESULT <checksum>" so bench/run.mjs can cross-check implementations.
+fn build_text(n: uint64) -> string {
+  var s: string = "[";
+  var i: uint64 = 0;
+  while i < n {
+    if i > 0 { s = s + ","; }
+    s = s + "{{\"id\":" + to_string(i) + ",\"name\":\"item" + to_string(i % 997) + "\",\"price\":" + to_string(i % 100) + ".5,\"tags\":[\"a\",\"b\",\"c\"]}}";
+    i += 1;
+  }
+  s = s + "]";
+  return s;
+}
+
+fn main() {
+  var n: uint64 = 20000;
+  let args = os::args();
+  for a in args {
+    if a == "quick" { n = 2000; }
+  }
+  let text = build_text(n);
+  let parsed = json::parse(text);
+  match parsed {
+    Ok(v) => {
+      var sum: int64 = 0;
+      var count: uint64 = 0;
+      match json::array_len(v) {
+        Ok(c) => { count = c; },
+        Err(e) => { print("ERR " + e.message); },
+      }
+      var i: uint64 = 0;
+      while i < count {
+        match json::at(v, i) {
+          some(item) => {
+            match json::get(item, "id") {
+              some(idv) => {
+                match json::as_int(idv) {
+                  Ok(x) => { sum += x; },
+                  Err(e) => { print("ERR " + e.message); },
+                }
+              },
+              none => { print("ERR missing id"); },
+            }
+          },
+          none => { print("ERR missing item"); },
+        }
+        i += 1;
+      }
+      match json::stringify(v) {
+        Ok(out) => { print("RESULT {sum}:{len(out)}"); },
+        Err(e) => { print("ERR " + e.message); },
+      }
+    },
+    Err(e) => { print("ERR " + e.message); },
+  }
+}

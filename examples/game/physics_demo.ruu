@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Physics demo: three balls drop onto a floor and a block; prints where they settle.
+import physics2d;
+
+fn main() {
+  var w = physics2d::new(0.0, 9.8);
+  physics2d::add_box(&mut w, 0.0, 10.0, 20.0, 1.0, 0.0);
+  let block = physics2d::add_box(&mut w, 3.0, 9.0, 2.0, 1.0, 5.0);
+  let b1 = physics2d::add_circle(&mut w, -3.0, 0.0, 0.5, 1.0);
+  let b2 = physics2d::add_circle(&mut w, 3.0, 0.0, 0.5, 1.0);
+  physics2d::set_restitution(&mut w, b1, 0.8);
+  physics2d::set_restitution(&mut w, b2, 0.0);
+  var i = 0;
+  while i < 300 {
+    physics2d::step(&mut w, 1.0 / 60.0);
+    i += 1;
+  }
+  print("ball 1 rests at y " + to_string(physics2d::y(&w, b1)));
+  print("ball 2 rests at y " + to_string(physics2d::y(&w, b2)) + " on the block (top y 8.5)");
+  print("block y " + to_string(physics2d::y(&w, block)));
+}

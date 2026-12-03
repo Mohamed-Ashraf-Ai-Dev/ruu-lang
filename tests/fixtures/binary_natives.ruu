@@ -1,0 +1,61 @@
+fn showb(r: Result<bytes>) -> string {
+  match r {
+    Result::Ok(v) => { return binary::hex_encode(v); }
+    Result::Err(e) => { return e.code; }
+  }
+}
+fn showu8(r: Result<uint8>) -> string {
+  match r {
+    Result::Ok(v) => { return to_string(v); }
+    Result::Err(e) => { return e.code; }
+  }
+}
+fn showu32(r: Result<uint32>) -> string {
+  match r {
+    Result::Ok(v) => { return to_string(v); }
+    Result::Err(e) => { return e.code; }
+  }
+}
+fn showu64(r: Result<uint64>) -> string {
+  match r {
+    Result::Ok(v) => { return to_string(v); }
+    Result::Err(e) => { return e.code; }
+  }
+}
+fn shows(r: Result<string>) -> string {
+  match r {
+    Result::Ok(v) => { return v; }
+    Result::Err(e) => { return e.code; }
+  }
+}
+fn h3() -> bytes {
+  match binary::hex_decode("00ff10") {
+    Result::Ok(v) => { return v; }
+    Result::Err(e) => { return binary::zero(0 as uint64); }
+  }
+}
+fn one_byte_ff() -> bytes {
+  match binary::hex_decode("ff") {
+    Result::Ok(v) => { return v; }
+    Result::Err(e) => { return binary::zero(0 as uint64); }
+  }
+}
+fn main() {
+  let h = h3();
+  print(to_string(binary::len(h)) + " " + binary::hex_encode(h));
+  print(showu8(binary::get(h, 1 as uint64)) + " " + showu8(binary::get(h, 9 as uint64)));
+  print(showb(binary::slice(h, 1 as uint64, 3 as uint64)) + " " + showb(binary::slice(h, 2 as uint64, 1 as uint64)));
+  print(binary::hex_encode(binary::concat(h, h)) + " " + binary::hex_encode(binary::repeat(h, 2 as uint32)));
+  print(to_string(binary::len(binary::zero(3 as uint64))) + " " + binary::hex_encode(binary::copy(h)));
+  print(binary::hex_encode(binary::from_utf8("hé")) + " " + shows(binary::to_utf8(h)));
+  print(shows(binary::to_utf8(one_byte_ff())));
+  print(showb(binary::hex_decode("abc")) + " " + showb(binary::hex_decode("zz")));
+  print(binary::base64_encode(binary::from_utf8("hello")) + " " + showb(binary::base64_decode("aGVsbG8=")));
+  print(showb(binary::base64_decode("aGVsbG8")) + " " + showb(binary::base64_decode("a*b=")));
+  print(showb(binary::xor(h, h)) + " " + showb(binary::xor(h, binary::zero(1 as uint64))));
+  print(to_string(binary::compare(h, h)) + " " + to_string(binary::compare(h, binary::zero(1 as uint64))));
+  print(to_string(binary::equal_ct(h, h)) + " " + to_string(binary::equal_ct(h, binary::zero(1 as uint64))));
+  print(binary::hex_encode(binary::u32_be(1)) + " " + showu32(binary::u32_from_be(binary::u32_be(4294967295))));
+  print(binary::hex_encode(binary::u64_be(1 as uint64)) + " " + showu64(binary::u64_from_be(binary::u64_be(18446744073709551615 as uint64))));
+  print(showu32(binary::u32_from_be(binary::zero(3 as uint64))) + " " + showu64(binary::u64_from_be(binary::zero(4 as uint64))));
+}

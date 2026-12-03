@@ -1,0 +1,6 @@
+// Decimal divide by zero through div_round and through std.
+fn main() {
+  print(to_string(div_round(1d, 8d, 3, "half_even")));
+  match math::decimal_div(1d, 0d, 2, "down") { Ok(x) => { print(to_string(x)); } Err(e) => { print(e.code); } }
+  print(to_string(div_round(1d, 0d, 2, "down")));
+}

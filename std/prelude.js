@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The small prelude of types that standard-library signatures refer to.
+//
+// These are ordinary Ruu declarations. The compiler is expected to check them
+// once, before the program, so a program can name `Result`, `StdError` and the
+// JSON tree without importing anything. They add no runtime behaviour of their
+// own: the library builds the same shapes the interpreter already uses for
+// structs and enums.
+//
+// Keep this file in step with std/signatures.js; tests/stdlib_registry.test.js
+// checks that every type named there is declared here.
+
+export const PRELUDE = `// Ruu prelude: types used by the standard library signatures.
+struct StdError {
+  code: string,
+  message: string,
+}
+
+enum Result<T> { Ok(T), Err(StdError) }
+
+enum JsonValue {
+  Null,
+  Bool(bool),
+  Int(int64),
+  Float(float64),
+  Str(string),
+  Arr(JsonArray),
+  Obj(JsonObject),
+}
+
+struct JsonArray {
+  items: Vec<JsonValue>,
+}
+
+struct JsonObject {
+  keys: Vec<string>,
+  vals: Vec<JsonValue>,
+}
+
+struct Map {
+  keys: Vec<string>,
+  values: Vec<int64>,
+}
+
+struct StrMap {
+  keys: Vec<string>,
+  values: Vec<string>,
+}
+
+struct StrSet {
+  items: Vec<string>,
+}
+`;
+
+export default PRELUDE;

@@ -1,0 +1,19 @@
+// Generic function with a trait bound, impls on a struct and on a primitive.
+trait Describe { fn describe(&self) -> string; }
+struct Cat { lives: int32 }
+impl Describe for Cat { fn describe(&self) -> string { return "cat " + to_string(self.lives); } }
+impl Describe for int32 { fn describe(&self) -> string { return "int " + to_string(*self); } }
+
+fn show<T: Describe>(x: &T) -> string { return x.describe(); }
+fn twice<T: Describe>(x: &T) -> string { return show(x) + "," + show(x); }
+
+struct Box<T> { v: T }
+impl<T> Box<T> { fn get(&self) -> T { return self.v; } }
+
+fn main() {
+  print(show(&Cat { lives: 9 }));
+  print(show(&5));
+  print(twice(&7));
+  let b: Box<int32> = Box { v: 21 };
+  print(to_string(b.get() * 2));
+}

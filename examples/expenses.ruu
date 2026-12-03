@@ -1,0 +1,157 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Expense calculator: parses "date;category;amount;note" lines, totals per category in
+// exact decimal, shows each category's share of the whole, and splits the total between people.
+struct Entry {
+  date: string,
+  category: string,
+  amount: decimal,
+  note: string,
+}
+
+struct CategoryTotal {
+  name: string,
+  total: decimal,
+  count: uint64,
+}
+
+fn parse_entry(line: string) -> Result<Entry> {
+  let parts = string::split(line, ";");
+  if parts.len() != 4 {
+    return core::err("entry::shape", "expected date;category;amount;note, got " + to_string(parts.len()) + " fields");
+  }
+  let date = string::trim(parts[0]);
+  if string::char_len(date) != 10 {
+    return core::err("entry::date", "bad date '" + date + "'");
+  }
+  let amount = math::decimal_parse(string::trim(parts[2]))?;
+  if math::decimal_is_negative(amount) {
+    return core::err("entry::amount", "negative amount on " + date);
+  }
+  return core::ok(Entry {
+      date: date,
+      category: string::to_lower(string::trim(parts[1])),
+      amount: amount,
+      note: string::trim(parts[3]),
+    });
+}
+
+fn find_category(totals: &Vec<CategoryTotal>, name: string) -> ?uint64 {
+  var i: uint64 = 0;
+  while i < totals.len() {
+    if totals[i].name == name {
+      return i;
+    }
+    i += 1;
+  }
+  return none;
+}
+
+fn add_entry(totals: &mut Vec<CategoryTotal>, e: Entry) {
+  let found = find_category(totals, e.category);
+  if core::is_none(found) {
+    totals.push(CategoryTotal { name: e.category, total: e.amount, count: 1 });
+    return;
+  }
+  let i = found ?? 0;
+  totals[i].total = math::decimal_add(totals[i].total, e.amount);
+  totals[i].count += 1;
+}
+
+fn money(d: decimal) -> string {
+  match math::decimal_rescale(d, 2, "half_up") {
+    Ok(v) => math::decimal_format(v),
+    Err(e) => "?",
+  }
+}
+
+fn share(part: decimal, whole: decimal) -> string {
+  if math::decimal_is_zero(whole) {
+    return "0.0%";
+  }
+  match math::decimal_div(math::decimal_mul(part, 100d), whole, 1, "half_up") {
+    Ok(v) => math::decimal_format(v) + "%",
+    Err(e) => "?",
+  }
+}
+
+fn sorted_desc(totals: Vec<CategoryTotal>) -> Vec<CategoryTotal> {
+  var out: Vec<CategoryTotal> = Vec::new();
+  for t in totals {
+    var pos: uint64 = 0;
+    while pos < out.len() && math::decimal_compare(out[pos].total, t.total) >= 0 {
+      pos += 1;
+    }
+    var rest: Vec<CategoryTotal> = Vec::new();
+    var k: uint64 = 0;
+    while k < out.len() {
+      if k >= pos { rest.push(out[k]); }
+      k += 1;
+    }
+    var head: Vec<CategoryTotal> = Vec::new();
+    k = 0;
+    while k < pos {
+      head.push(out[k]);
+      k += 1;
+    }
+    head.push(t);
+    for r in rest { head.push(r); }
+    out = head;
+  }
+  return out;
+}
+
+fn split_evenly(total: decimal, people: uint32) -> Result<Vec<decimal>> {
+  let cents = math::decimal_rescale(total, 2, "half_up")?;
+  let each = math::decimal_div(cents, people as decimal, 2, "down")?;
+  var shares: Vec<decimal> = Vec::new();
+  var assigned = 0.00d;
+  var i: uint32 = 0;
+  while i < people {
+    shares.push(each);
+    assigned = math::decimal_add(assigned, each);
+    i += 1;
+  }
+  // The leftover cents go to the first person so the shares add back up to the total.
+  let leftover = math::decimal_sub(cents, assigned);
+  shares[0] = math::decimal_add(shares[0], leftover);
+  return core::ok(shares);
+}
+
+fn main() {
+  let raw = "2026-11-01;Rent;1200.00;november rent\n2026-11-02;Food;42.50;groceries\n2026-11-03;food;18.25;lunch\n2026-11-05;Transport;33.10;metro card\n2026-11-07;Food;61.99;dinner out\n2026-11-09;Fun;25;cinema\n2026-11-10;Food;oops;typo\n2026-11-11;Fun;-5.00;refund?\n2026-11-12;Transport;12.4;taxi\n2026-11-13;Utilities;87.333;electricity";
+  var totals: Vec<CategoryTotal> = Vec::new();
+  var grand = 0d;
+  var rejected: uint64 = 0;
+  var n: uint64 = 0;
+  for line in string::lines(raw) {
+    n += 1;
+    match parse_entry(line) {
+      Ok(e) => {
+        grand = math::decimal_add(grand, e.amount);
+        add_entry(&mut totals, e);
+      }
+      Err(err) => {
+        rejected += 1;
+        print("line " + to_string(n) + ": " + err.message);
+      }
+    }
+  }
+  print("");
+  print(string::pad_right("category", 12, " ") + string::pad_left("total", 10, " ") + string::pad_left("n", 4, " ") + string::pad_left("share", 8, " "));
+  for t in sorted_desc(totals) {
+    print(string::pad_right(t.name, 12, " ") + string::pad_left(money(t.total), 10, " ") + string::pad_left(to_string(t.count), 4, " ") + string::pad_left(share(t.total, grand), 8, " "));
+  }
+  print(string::repeat("-", 34));
+  print(string::pad_right("total", 12, " ") + string::pad_left(money(grand), 10, " "));
+  print("rejected lines: " + to_string(rejected));
+  match split_evenly(grand, 3) {
+    Ok(shares) => {
+      var i: uint64 = 0;
+      for s in shares {
+        i += 1;
+        print("person " + to_string(i) + " pays " + money(s));
+      }
+    }
+    Err(err) => print("split failed: " + err.message),
+  }
+}

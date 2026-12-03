@@ -1,0 +1,7 @@
+// A program with output, then a runtime trap, for the wasm strip test.
+fn main() {
+  let v = [1, 2, 3];
+  print("before");
+  var i: uint64 = 0;
+  while i < 10 { print(to_string(v[i])); i += 1; }
+}

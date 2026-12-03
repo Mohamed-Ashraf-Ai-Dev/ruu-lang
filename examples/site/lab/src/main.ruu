@@ -1,0 +1,142 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A lab page for three things a routed `ui` page must be able to do:
+//   /       a keyed list (rows keep their DOM, input text and focus when the list changes)
+//   /gl     a WebGL canvas owned by the page (gl::start_in), gone when the route changes
+//   /chart  a Chart.js chart that fits a phone (chartjs::canvas_in)
+import ui;
+import web;
+import gl;
+import js;
+import chartjs;
+
+struct Item { id: int64, label: string }
+
+var builds: int32 = 0;
+var next_id: int64 = 4;
+
+fn list_page(p: web::Node) {
+  let box = ui::container(p);
+  ui::h1(box, "Keyed list");
+  let items = ui::state(Vec::from([Item { id: 1, label: "one" }, Item { id: 2, label: "two" }, Item { id: 3, label: "three" }]));
+  let bar = ui::row(box);
+  ui::id(ui::button(bar, "Add", || {
+    items.update(|v: Vec<Item>| -> Vec<Item> { var w = v; w.push(Item { id: next_id, label: "new" + to_string(next_id) }); next_id += 1; return w; });
+  }), "add");
+  ui::id(ui::button(bar, "Reverse", || {
+    items.update(|v: Vec<Item>| -> Vec<Item> {
+      var w: Vec<Item> = Vec::new();
+      var i: uint64 = v.len();
+      while i > 0 { i -= 1; w.push(Item { id: v[i].id, label: v[i].label }); }
+      return w;
+    });
+  }), "reverse");
+  ui::id(ui::button(bar, "Drop first", || {
+    items.update(|v: Vec<Item>| -> Vec<Item> {
+      var w: Vec<Item> = Vec::new();
+      var i: uint64 = 1;
+      while i < v.len() { w.push(Item { id: v[i].id, label: v[i].label }); i += 1; }
+      return w;
+    });
+  }), "drop");
+  let list = ui::el(box, "ul");
+  ui::id(list, "list");
+  ui::each_keyed(list, items, |it: &Item| -> string { return to_string(it.id); }, |w: web::Node, it: Item, i: uint64| {
+    builds += 1;
+    let li = ui::el(w, "li");
+    li.set_attr("data-build", to_string(builds));
+    li.set_attr("data-id", to_string(it.id));
+    ui::el_text(li, "span", it.label + " ");
+    let text = ui::state("");
+    let inp = ui::input(li, "text", "note", text);
+    inp.set_attr("class", "note");
+    let n = ui::state(0);
+    ui::bind_text(ui::el(li, "b"), || { return " clicks:" + to_string(n.get()); });
+    ui::button(li, "+", || { n.update(|x: int32| { return x + 1; }); });
+  });
+}
+
+fn gl_page(p: web::Node) {
+  let box = ui::container(p);
+  ui::h1(box, "WebGL");
+  let holder = ui::el(box, "div");
+  ui::id(holder, "glbox");
+  let ctx = gl::start_in(holder, 320, 200, false);
+  if ctx != 0 {
+    gl::gl_clear_color(0.1, 0.8, 0.3, 1.0);
+    gl::gl_clear(16384);
+  }
+  ui::p(box, "context " + to_string(ctx));
+}
+
+fn chart_page(p: web::Node) {
+  let box = ui::container(p);
+  ui::h1(box, "Chart");
+  let holder = ui::el(box, "div");
+  ui::id(holder, "chartbox");
+  let status = ui::p(box, "loading");
+  ui::id(status, "chart-status");
+  chartjs::load("assets/chart.umd.js", || {
+    match chartjs::canvas_in(holder, 560, 320) {
+      Result::Ok(c) => {
+        let labels = Vec::from(["a", "b", "c"]);
+        let data = Vec::from([3.0, 5.0, 2.0]);
+        match chartjs::chart(c, "bar", "Sales", labels, "n", data, "#2a9d8f") {
+          Result::Ok(ch) => {
+            chartjs::fit_on_resize(holder, ch, 560, 320);
+            status.set_text("chart type " + chartjs::chart_type(ch));
+          }
+          Result::Err(e) => { status.set_text("chart failed " + e.code); }
+        }
+      }
+      Result::Err(e) => { status.set_text("canvas failed " + e.code); }
+    }
+  }, |m: string| { status.set_text("load failed " + m); });
+}
+
+// One effect traps (index out of range) when `s` becomes 1; the page must carry on.
+fn trap_page(p: web::Node) {
+  let box = ui::container(p);
+  ui::h1(box, "Trap");
+  let s = ui::state(0);
+  let n = ui::state(0);
+  let ok = ui::p(box, "");
+  ui::id(ok, "counter");
+  ui::bind_text(ok, || { return "n=" + to_string(n.get()); });
+  let bad = ui::p(box, "");
+  ui::id(bad, "bad");
+  ui::bind_text(bad, || {
+    let v: Vec<int32> = Vec::from([1, 2, 3]);
+    let k = (s.get() as uint64) * 10;
+    return "s=" + to_string(s.get()) + " v=" + to_string(v[k]);
+  });
+  let good = ui::p(box, "");
+  ui::id(good, "good");
+  ui::bind_text(good, || { return "g=" + to_string(s.get()); });
+  ui::id(ui::button(box, "boom", || { s.set(1); }), "boom");
+  ui::id(ui::button(box, "inc", || { n.update(|x: int32| { return x + 1; }); }), "inc");
+  ui::id(ui::button(box, "late", || {
+    let late = ui::p(box, "");
+    ui::id(late, "late-text");
+    ui::bind_text(late, || { return "late n=" + to_string(n.get()); });
+  }), "late");
+}
+
+fn main() {
+  ui::description("lab first");
+  ui::description("lab second");
+  ui::css(".lab-x{{color:red}}");
+  ui::css(".lab-x{{color:red}}");
+  let root = ui::mount();
+  let header = ui::el(root, "header");
+  ui::link(header, "/", "List");
+  ui::link(header, "/gl", "GL");
+  ui::link(header, "/chart", "Chart");
+  ui::link(header, "/trap", "Trap");
+  let routes = Vec::from([
+    ui::route("/", "List", |p: web::Node| { list_page(p); }),
+    ui::route("/gl", "GL", |p: web::Node| { gl_page(p); }),
+    ui::route("/chart", "Chart", |p: web::Node| { chart_page(p); }),
+    ui::route("/trap", "Trap", |p: web::Node| { trap_page(p); }),
+  ]);
+  ui::id(ui::outlet(root, routes, |p: web::Node| { ui::h1(p, "Not found"); }), "page");
+}

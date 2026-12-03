@@ -1,0 +1,11 @@
+// A reference to a trait object whose data is a dead local: must be refused or trap, never print wrong output.
+trait Shape { fn area(&self) -> float64; }
+struct Sq { s: float64 }
+impl Shape for Sq { fn area(&self) -> float64 { return self.s * self.s; } }
+
+fn pick() -> &Shape {
+  let a: Shape = Sq { s: 4.0 };
+  return &a;
+}
+
+fn main() { print(to_string(pick().area())); }

@@ -1,0 +1,29 @@
+fn bump(x: &mut int32) { *x = *x + 1; }
+fn show(x: &int32) -> int32 { return *x * 2; }
+fn clos() -> int32 {
+  var a: int32 = 1; var i = 0; var t: int32 = 0;
+  let f = |y: int32| -> int32 { return y + a; };
+  while i < 3 { a = a + 1; t = t + f(i); i = i + 1; }
+  return t;
+}
+fn borrow() -> int32 {
+  var a: int32 = 5; var i = 0; var t: int32 = 0;
+  while i < 3 { bump(&mut a); t = t + show(&a); i = i + 1; }
+  return t;
+}
+fn tup() -> int32 {
+  var a: int32 = 1; var b: int32 = 2; var i = 0;
+  while i < 3 { let (p, q) = (b, a + b); a = p; b = q; i = i + 1; }
+  return a * 10 + b;
+}
+fn mat() -> int32 {
+  var a: int32 = 0; var i = 0; var t: int32 = 0;
+  while i < 4 { match a { 0 => { t = t + 1; }, 1 => { t = t + 10; }, _ => { t = t + 100; } } a = a + 1; i = i + 1; }
+  return t;
+}
+fn shadow() -> int32 {
+  var a: int32 = 1; var i = 0; var t: int32 = 0;
+  while i < 3 { let b = a + i; { let c = b * 2; t = t + c; } a = a + 1; i = i + 1; }
+  return t;
+}
+fn main() { print("{clos()} {borrow()} {tup()} {mat()} {shadow()}"); }

@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// touch: pointer gestures on Android, written in Ruu on top of `channel`.
+//
+//   import touch;
+//
+// The wrapper reports every pointer event as a channel event under the service "touch":
+// "down x y", "move x y", "up x y vx vy" (vx/vy are the release velocity in px/s, from the
+// Android VelocityTracker), "long x y" (finger held 500ms without moving), "cancel 0 0".
+// Call touch::poll() once per frame; it drains the new events into a list you then read.
+// The legacy req.txt "tap"/"drag" lines keep working for older programs; new code should use
+// this module, which also classifies taps and swipes for you.
+//
+// On any other target the poll returns an empty list and the helpers return zero/false.
+
+import channel;
+
+pub struct Event {
+  pub kind: string,   // "down", "move", "up", "long", "cancel"
+  pub x: int64,
+  pub y: int64,
+  pub vx: int64,      // release velocity px/s, only meaningful on "up"
+  pub vy: int64,
+}
+
+var evs: Vec<Event> = Vec::new();
+var pressed: bool = false;
+var press_x: int64 = 0;
+var press_y: int64 = 0;
+var max_d2: int64 = 0;   // farthest distance squared from the down point during this press
+
+fn atoi(s: string) -> int64 {
+  match string::parse_int(s) {
+    Ok(n) => { return n; }
+    Err(e) => { return 0; }
+  }
+}
+
+fn feed(kind: string, x: int64, y: int64, vx: int64, vy: int64) {
+  if kind == "down" {
+    pressed = true; press_x = x; press_y = y; max_d2 = 0;
+  } else if kind == "move" {
+    if pressed {
+      let dx = x - press_x; let dy = y - press_y;
+      let d2 = dx * dx + dy * dy;
+      if d2 > max_d2 { max_d2 = d2; }
+    }
+  } else if kind == "up" || kind == "cancel" {
+    pressed = false;
+  }
+}
+
+// Drains the wrapper's new touch events. Returns the events since the last call.
+pub fn poll() -> Vec<Event> {
+  let lines = string::split(channel::poll(), "\n");
+  var out: Vec<Event> = Vec::new();
+  evs = Vec::new();
+  var i: uint64 = 0;
+  while i < lines.len() {
+    let ln = lines[i];
+    if len(ln) > 0 {
+      let p = string::split(ln, " ");
+      // "<seq> touch <kind> <x> <y> [vx vy]"
+      if p.len() >= 5 && p[1] == "touch" {
+        let kind = p[2];
+        let x = atoi(p[3]);
+        let y = atoi(p[4]);
+        var vx: int64 = 0; var vy: int64 = 0;
+        if p.len() >= 7 { vx = atoi(p[5]); vy = atoi(p[6]); }
+        feed(kind, x, y, vx, vy);
+        out.push(Event { kind: kind, x: x, y: y, vx: vx, vy: vy });
+      }
+    }
+    i += 1;
+  }
+  return out;
+}
+
+// True while a finger is on the screen (down seen, no up/cancel yet).
+pub fn is_down() -> bool { return pressed; }
+pub fn down_x() -> int64 { return press_x; }
+pub fn down_y() -> int64 { return press_y; }
+
+fn iabs(v: int64) -> int64 {
+  if v < 0 { return 0 - v; }
+  return v;
+}
+
+// A tap: an "up" event whose press never moved farther than `slop` px from where it started.
+pub fn is_tap(e: Event, slop: int64) -> bool {
+  return e.kind == "up" && max_d2 <= slop * slop;
+}
+
+// A swipe: an "up" event released fast enough. Returns the dominant direction
+// ("left", "right", "up", "down"), or "" when the release was slower than `min_v` px/s.
+pub fn swipe_dir(e: Event, min_v: int64) -> string {
+  if e.kind != "up" { return ""; }
+  let ax = iabs(e.vx);
+  let ay = iabs(e.vy);
+  if ax < min_v && ay < min_v { return ""; }
+  if ax > ay {
+    if e.vx < 0 { return "left"; }
+    return "right";
+  }
+  if e.vy < 0 { return "up"; }
+  return "down";
+}

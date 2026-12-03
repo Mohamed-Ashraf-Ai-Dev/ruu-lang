@@ -1,0 +1,15 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn main() {
+  let a: float64 = 3.99;
+  print(to_string(a as int32));
+  let b: float64 = -3.99;
+  print(to_string(b as int32));
+  let c: float64 = 255.5;
+  print(to_string(c as uint8));
+  let d: float64 = 4294967295.9;
+  print(to_string(d as uint32));
+  let e: int64 = 9007199254740993;
+  print(to_string(e as float64));
+  let g: uint64 = 18446744073709551615;
+  print(to_string(g as float64));
+}

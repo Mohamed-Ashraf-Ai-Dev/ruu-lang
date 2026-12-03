@@ -1,0 +1,18 @@
+// What happens to writes made before a `?` early return from inside an atomic block.
+fn g(x: int32) -> ?int32 { if x > 0 { return x; } return none; }
+
+fn f(v: &mut Vec<int32>, x: int32) -> ?int32 {
+  atomic {
+    v.push(1);
+    let y = g(x)?;
+    v.push(y);
+  }
+  return v.len() as int32;
+}
+
+fn main() {
+  var v: Vec<int32> = Vec::new();
+  print(to_string(f(&mut v, 5) ?? -1));
+  print(to_string(f(&mut v, 0) ?? -1));
+  print(to_string(v));
+}

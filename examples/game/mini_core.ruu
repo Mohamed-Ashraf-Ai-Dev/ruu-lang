@@ -1,0 +1,125 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// mini_core: the game logic of examples/game/mini_game.ruu, with no drawing and no browser calls,
+// so it runs the same on the interpreter, js, llvm and wasm. It uses scene, collide, physics2d,
+// particles and tween. Coins fall onto a floor; the player (a box) moves, jumps and collects them.
+import scene;
+import collide;
+import physics2d;
+import particles;
+import tween;
+
+pub const W: float64 = 320.0;
+pub const H: float64 = 200.0;
+
+pub struct Game {
+  world: physics2d::World,
+  sc: scene::Scene,
+  ps: particles::System,
+  player: int64,
+  player_node: int64,
+  coins: Vec<int64>,
+  coin_nodes: Vec<int64>,
+  score: int64,
+  frame: int64,
+  pulse: tween::Tween,
+  spawn_state: int64,
+}
+
+pub fn new() -> Game {
+  var w = physics2d::new(0.0, 400.0);
+  physics2d::add_box(&mut w, W * 0.5, H - 5.0, W, 10.0, 0.0);
+  physics2d::add_box(&mut w, -5.0, H * 0.5, 10.0, H, 0.0);
+  physics2d::add_box(&mut w, W + 5.0, H * 0.5, 10.0, H, 0.0);
+  let p = physics2d::add_box(&mut w, W * 0.5, H - 25.0, 20.0, 20.0, 2.0);
+  var s = scene::new();
+  let world_node = scene::add(&mut s, scene::ROOT, 0.0, 0.0);
+  let pn = scene::add(&mut s, world_node, W * 0.5, H - 25.0);
+  scene::set_size(&mut s, pn, 20.0, 20.0);
+  return Game {
+    world: w, sc: s, ps: particles::new(11, 400), player: p, player_node: pn,
+    coins: Vec::new(), coin_nodes: Vec::new(), score: 0, frame: 0,
+    pulse: tween::new(1.0, 1.0, 0.0, tween::LINEAR, 0.0), spawn_state: 12345,
+  };
+}
+
+fn next_rand(g: &mut Game) -> float64 {
+  g.spawn_state = (g.spawn_state * 1103515245 + 12345) % 2147483648;
+  return ((g.spawn_state / 65536) % 1024) as float64 / 1024.0;
+}
+
+fn spawn_coin(g: &mut Game) {
+  let r = next_rand(g);
+  let x = 20.0 + r * (W - 40.0);
+  let id = physics2d::add_circle(&mut g.world, x, 0.0, 6.0, 0.5);
+  if id < 0 { return; }
+  physics2d::set_restitution(&mut g.world, id, 0.5);
+  let n = scene::add(&mut g.sc, scene::ROOT, x, 0.0);
+  g.coins.push(id);
+  g.coin_nodes.push(n);
+}
+
+// Advance one frame of `dt` seconds. `ax` is the horizontal stick (-1 to 1), `jump` the jump button.
+pub fn step(g: &mut Game, dt: float64, ax: float64, jump: bool) {
+  g.frame += 1;
+  if g.frame % 20 == 1 && g.coins.len() < 12 { spawn_coin(g); }
+  var stick = ax;
+  if !(stick - stick == 0.0) { stick = 0.0; }
+  if stick > 1.0 { stick = 1.0; }
+  if stick < -1.0 { stick = -1.0; }
+  let vy = physics2d::vy(&g.world, g.player);
+  var vyn = vy;
+  let py = physics2d::y(&g.world, g.player);
+  if jump && py > H - 26.0 { vyn = -220.0; }
+  physics2d::set_velocity(&mut g.world, g.player, stick * 120.0, vyn);
+  physics2d::step(&mut g.world, dt);
+  // pickups: the player's box grown by 2 touches a coin
+  let px = physics2d::x(&g.world, g.player);
+  let py2 = physics2d::y(&g.world, g.player);
+  let pbox = collide::aabb(px - 12.0, py2 - 12.0, 24.0, 24.0);
+  var i: uint64 = 0;
+  while i < g.coins.len() {
+    let cid = g.coins[i];
+    let cx = physics2d::x(&g.world, cid);
+    let cy = physics2d::y(&g.world, cid);
+    if collide::aabb_circle_overlap(pbox, collide::circle(cx, cy, 6.0)) {
+      physics2d::remove(&mut g.world, cid);
+      scene::remove(&mut g.sc, g.coin_nodes[i]);
+      g.coins.remove(i);
+      g.coin_nodes.remove(i);
+      g.score += 1;
+      particles::burst(&mut g.ps, 12, cx, cy, 30.0, 90.0, -1.5707963267948966, 3.0, 0.3, 0.8, 3.0, 0.0);
+      g.pulse = tween::new(1.6, 1.0, 0.4, tween::QUAD_OUT, 0.0);
+    } else {
+      scene::set_position(&mut g.sc, g.coin_nodes[i], cx, cy);
+      i += 1;
+    }
+  }
+  scene::set_position(&mut g.sc, g.player_node, px, py2);
+  particles::update(&mut g.ps, dt, 0.0, 200.0);
+  tween::update(&mut g.pulse, dt);
+}
+
+pub fn score(g: &Game) -> int64 { return g.score; }
+pub fn frame(g: &Game) -> int64 { return g.frame; }
+pub fn pulse(g: &Game) -> float64 { return tween::value(&g.pulse); }
+pub fn coin_count(g: &Game) -> int64 { return g.coins.len() as int64; }
+pub fn particle_count(g: &Game) -> int64 { return particles::count(&g.ps); }
+pub fn player_x(g: &Game) -> float64 { return physics2d::x(&g.world, g.player); }
+pub fn player_y(g: &Game) -> float64 { return physics2d::y(&g.world, g.player); }
+
+// One log line for a frame.
+pub fn line(g: &Game) -> string {
+  return "frame " + to_string(g.frame) + " player " + to_string(player_x(g)) + "," + to_string(player_y(g)) + " coins " + to_string(coin_count(g)) + " score " + to_string(g.score) + " particles " + to_string(particle_count(g)) + " pulse " + to_string(pulse(g));
+}
+
+// The scene node under the player's centre (the player node's id when the scene is in sync), or -1.
+pub fn scene_hit(g: &mut Game) -> int64 { return scene::hit_test(&mut g.sc, physics2d::x(&g.world, g.player), physics2d::y(&g.world, g.player)); }
+pub fn scene_ok(g: &mut Game) -> bool { return scene::validate(&g.sc) && scene::count(&g.sc) == 3 + g.coins.len() as int64; }
+pub fn player_node(g: &Game) -> int64 { return g.player_node; }
+
+// For drawing: centre of coin i (0 to coin_count - 1), or 0.0 out of range.
+pub fn coin_x(g: &Game, i: int64) -> float64 { if i < 0 || i >= g.coins.len() as int64 { return 0.0; } return physics2d::x(&g.world, g.coins[i as uint64]); }
+pub fn coin_y(g: &Game, i: int64) -> float64 { if i < 0 || i >= g.coins.len() as int64 { return 0.0; } return physics2d::y(&g.world, g.coins[i as uint64]); }
+pub fn particle_x(g: &Game, i: int64) -> float64 { return particles::x(&g.ps, i); }
+pub fn particle_y(g: &Game, i: int64) -> float64 { return particles::y(&g.ps, i); }
+pub fn particle_size(g: &Game, i: int64) -> float64 { return particles::size(&g.ps, i); }

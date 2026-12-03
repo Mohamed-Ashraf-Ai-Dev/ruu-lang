@@ -1,0 +1,17 @@
+// div_round: the seven rounding modes on positive and negative operands, plus ties.
+fn main() {
+  let modes = ["down", "up", "floor", "ceil", "half_up", "half_down", "half_even"];
+  var i: uint64 = 0;
+  while i < 7 {
+    let m = modes[i];
+    print(m + " " + to_string(div_round(10.00d, 3d, 2, m)) + " " + to_string(div_round(-10.00d, 3d, 2, m)));
+    i += 1;
+  }
+  print(to_string(div_round(2.5d, 1d, 0, "half_up")));
+  print(to_string(div_round(2.5d, 1d, 0, "half_down")));
+  print(to_string(div_round(2.5d, 1d, 0, "half_even")));
+  print(to_string(div_round(3.5d, 1d, 0, "half_even")));
+  print(to_string(div_round(-2.5d, 1d, 0, "half_even")));
+  print(to_string(div_round(-2.5d, 1d, 0, "half_up")));
+  print(to_string(div_round(1d, 8d, 4, "half_even")));
+}

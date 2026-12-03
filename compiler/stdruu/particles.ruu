@@ -1,0 +1,143 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// particles: a deterministic 2D particle system in plain Ruu. Same bytes on the interpreter, js,
+// llvm and wasm. No random source from the OS: each system has its own seeded generator, so a
+// run is repeatable.
+//
+//   import particles;
+//   var p = particles::new(42, 1000);                       // seed, capacity
+//   particles::burst(&mut p, 50, 100.0, 100.0, 20.0, 80.0, 0.0, 6.28, 0.5, 1.5, 4.0, 0.0);
+//   particles::update(&mut p, 1.0 / 60.0, 0.0, 98.0);       // dt, gravity (gx, gy)
+//   var i: int64 = 0;
+//   while i < particles::count(&p) { let x = particles::x(&p, i); i += 1; }
+//
+// Rules, all checked by the tests:
+//  - Capacity is fixed when the system is made (1 to 100000). `emit` and `burst` stop at capacity:
+//    `emit` returns false, `burst` returns how many it made. Nothing grows without bound.
+//  - Particles are indexed 0..count-1 in creation order. When one dies the rest keep their order
+//    and shift down, so an index is only good until the next `update`.
+//  - Life is in seconds. A particle is removed in the update where its age reaches its life.
+//    `life_frac(i)` is age / life in [0, 1). `size(i)` goes linearly from its start to its end size.
+//  - Every number must be finite. Bad input (NaN, infinity, life <= 0, negative size, an angle
+//    over 1e9 radians, dt outside (0, 1], positions over 1e7, speed over 1e4) is refused:
+//    the call returns false or makes no particles, and nothing changes. Positions are capped at 1e7.
+//  - `burst`: n particles from (x, y); each speed is uniform in [smin, smax], each direction is
+//    uniform in [angle - spread/2, angle + spread/2], each life uniform in [lmin, lmax].
+//    The generator is a 31-bit linear congruential generator; the numbers are not high quality.
+import glmath;
+
+pub struct Particle {
+  pub x: float64, pub y: float64, pub vx: float64, pub vy: float64,
+  pub age: float64, pub life: float64, pub s0: float64, pub s1: float64,
+}
+
+pub struct System { pub items: Vec<Particle>, pub cap: int64, pub state: int64 }
+
+const MAXP: float64 = 10000000.0;
+const MAXV: float64 = 10000.0;
+
+fn fin(x: float64) -> bool { return x - x == 0.0; }
+
+// Only seed % 2^31 with its sign dropped matters: seeds s, -s and s + 2^31 give the same stream.
+pub fn new(seed: int64, capacity: int64) -> System {
+  var c = capacity;
+  if c < 1 { c = 1; }
+  if c > 100000 { c = 100000; }
+  var s = seed % 2147483648;
+  if s < 0 { s = -s; }
+  return System { items: Vec::new(), cap: c, state: s };
+}
+
+fn rnd(s: &mut System) -> float64 {
+  s.state = (s.state * 1103515245 + 12345) % 2147483648;
+  return (s.state / 256) as float64 / 8388608.0;     // [0, 1)
+}
+
+pub fn count(s: &System) -> int64 { return s.items.len() as int64; }
+pub fn capacity(s: &System) -> int64 { return s.cap; }
+
+fn pos_ok(v: float64) -> bool { return fin(v) && v <= MAXP && v >= -MAXP; }
+fn vel_ok(v: float64) -> bool { return fin(v) && v <= MAXV && v >= -MAXV; }
+
+// One particle with an exact start. Returns false at capacity or for bad input.
+pub fn emit(s: &mut System, x: float64, y: float64, vx: float64, vy: float64, life: float64, size0: float64, size1: float64) -> bool {
+  if count(s) >= s.cap { return false; }
+  if !pos_ok(x) || !pos_ok(y) || !vel_ok(vx) || !vel_ok(vy) { return false; }
+  if !fin(life) || !(life > 0.0) || life > 1000000.0 { return false; }
+  if !fin(size0) || !fin(size1) || size0 < 0.0 || size1 < 0.0 || size0 > MAXP || size1 > MAXP { return false; }
+  s.items.push(Particle { x: x, y: y, vx: vx, vy: vy, age: 0.0, life: life, s0: size0, s1: size1 });
+  return true;
+}
+
+// Up to n particles from (x, y). Returns the number made.
+pub fn burst(s: &mut System, n: int64, x: float64, y: float64, smin: float64, smax: float64, angle: float64, spread: float64, lmin: float64, lmax: float64, size0: float64, size1: float64) -> int64 {
+  if n < 1 { return 0; }
+  if !pos_ok(x) || !pos_ok(y) { return 0; }
+  if !vel_ok(smin) || !vel_ok(smax) || smin > smax { return 0; }
+  if !fin(angle) || angle > 1000000000.0 || angle < -1000000000.0 { return 0; }
+  if !fin(spread) || spread < 0.0 || spread > 1000.0 { return 0; }
+  if !fin(lmin) || !fin(lmax) || !(lmin > 0.0) || lmin > lmax || lmax > 1000000.0 { return 0; }
+  if !fin(size0) || !fin(size1) || size0 < 0.0 || size1 < 0.0 || size0 > MAXP || size1 > MAXP { return 0; }
+  var made: int64 = 0;
+  while made < n && count(s) < s.cap {
+    let r1 = rnd(s);
+    let r2 = rnd(s);
+    let r3 = rnd(s);
+    let sp = smin + (smax - smin) * r1;
+    let a = angle + (r2 - 0.5) * spread;
+    let life = lmin + (lmax - lmin) * r3;
+    s.items.push(Particle { x: x, y: y, vx: glmath::cos(a) * sp, vy: glmath::sin(a) * sp, age: 0.0, life: life, s0: size0, s1: size1 });
+    made += 1;
+  }
+  return made;
+}
+
+fn capp(v: float64) -> float64 {
+  if v > MAXP { return MAXP; }
+  if v < -MAXP { return -MAXP; }
+  return v;
+}
+
+fn capv(v: float64) -> float64 {
+  if v > MAXV { return MAXV; }
+  if v < -MAXV { return -MAXV; }
+  return v;
+}
+
+// Advance dt seconds under gravity (gx, gy) and drop the dead. Returns false for bad input.
+pub fn update(s: &mut System, dt: float64, gx: float64, gy: float64) -> bool {
+  if !fin(dt) || !(dt > 0.0) || dt > 1.0 { return false; }
+  if !fin(gx) || !fin(gy) { return false; }
+  var keep: Vec<Particle> = Vec::new();
+  var i: uint64 = 0;
+  while i < s.items.len() {
+    let p = s.items[i];
+    i += 1;
+    let age = p.age + dt;
+    if age >= p.life { continue; }
+    let vx = capv(p.vx + gx * dt);
+    let vy = capv(p.vy + gy * dt);
+    keep.push(Particle { x: capp(p.x + vx * dt), y: capp(p.y + vy * dt), vx: vx, vy: vy, age: age, life: p.life, s0: p.s0, s1: p.s1 });
+  }
+  s.items = keep;
+  return true;
+}
+
+pub fn clear(s: &mut System) { s.items = Vec::new(); }
+
+fn ok(s: &System, i: int64) -> bool { return i >= 0 && i < s.items.len() as int64; }
+
+// Readers return 0.0 for an index out of range.
+pub fn x(s: &System, i: int64) -> float64 { if !ok(s, i) { return 0.0; } return s.items[i as uint64].x; }
+pub fn y(s: &System, i: int64) -> float64 { if !ok(s, i) { return 0.0; } return s.items[i as uint64].y; }
+pub fn vx(s: &System, i: int64) -> float64 { if !ok(s, i) { return 0.0; } return s.items[i as uint64].vx; }
+pub fn vy(s: &System, i: int64) -> float64 { if !ok(s, i) { return 0.0; } return s.items[i as uint64].vy; }
+pub fn life_frac(s: &System, i: int64) -> float64 {
+  if !ok(s, i) { return 0.0; }
+  let p = s.items[i as uint64];
+  return p.age / p.life;
+}
+pub fn size(s: &System, i: int64) -> float64 {
+  if !ok(s, i) { return 0.0; }
+  let p = s.items[i as uint64];
+  return p.s0 + (p.s1 - p.s0) * (p.age / p.life);
+}

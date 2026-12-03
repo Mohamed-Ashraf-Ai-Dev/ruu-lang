@@ -1,0 +1,109 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Cons list walks in more shapes (guarded arms, return/continue in arms, an `if` statement
+// in an arm, a nested match) stay linear, and a take that would be wrong still copies.
+enum List { Nil, Cons(int32, List) }
+fn build(n: int32) -> List {
+  var l = List::Nil;
+  var i: int32 = 0;
+  while i < n { l = List::Cons(i, l); i += 1; }
+  return l;
+}
+
+fn sum_all(start: List) -> int64 {
+  var c = start;
+  var t: int64 = 0;
+  var go = true;
+  while go {
+    match c {
+      List::Nil => { go = false; },
+      List::Cons(v, r) => { t += v as int64; c = r; },
+    }
+  }
+  return t;
+}
+
+fn guarded(n: int32) -> int64 {
+  var cur = build(n);
+  var total: int64 = 0;
+  var go = true;
+  while go {
+    match cur {
+      List::Nil => { go = false; },
+      List::Cons(v, rest) if v % 2 == 0 => { total += v as int64; cur = rest; },
+      List::Cons(v, rest) => { total -= v as int64; cur = rest; },
+    }
+  }
+  return total;
+}
+
+fn diverging(start: List) -> int64 {
+  var cur = start;
+  var total: int64 = 0;
+  while true {
+    match cur {
+      List::Nil => { return total; },
+      List::Cons(v, rest) => {
+        if v % 3 == 0 { cur = rest; continue; }
+        total += v as int64;
+        cur = rest;
+      },
+    }
+  }
+  return -1;
+}
+
+fn nested(start: List) -> int64 {
+  var cur = start;
+  var total: int64 = 0;
+  var go = true;
+  while go {
+    match cur {
+      List::Nil => { go = false; },
+      List::Cons(a, r1) => {
+        total += a as int64;
+        match r1 {
+          List::Nil => { go = false; },
+          List::Cons(b, r2) => { total += b as int64; cur = r2; },
+        }
+      },
+    }
+  }
+  return total;
+}
+
+// `cur` is read again after the match, so the payload must be copied, not shared.
+fn wrong_take() -> int64 {
+  let l = build(5);
+  var cur = l;
+  var seen: int64 = 0;
+  match cur {
+    List::Nil => { },
+    List::Cons(v, rest) => {
+      cur = List::Cons(100, rest);
+      seen = sum_all(l) * 1000 + sum_all(cur);
+    },
+  }
+  return seen * 100 + sum_all(l);
+}
+
+struct Box { v: int32, l: List }
+
+// A name used only in a closure nested inside a closure is still not taken at a dead read.
+fn nested_closure() {
+  var x = Box { v: 1, l: List::Cons(1, List::Nil) };
+  let outer = || { let inner = || x.v; return inner(); };
+  let y = x;
+  x.v = 5;
+  print(to_string(y.v));
+  print(to_string(outer()));
+  let z = y;
+  print(to_string(z.v));
+}
+
+fn main() {
+  nested_closure();
+  print(to_string(guarded(50000)));
+  print(to_string(diverging(build(50000))));
+  print(to_string(nested(build(2001))));
+  print(to_string(wrong_take()));
+}

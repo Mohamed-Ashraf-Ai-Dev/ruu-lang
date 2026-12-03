@@ -1,0 +1,162 @@
+# kit: app UI in Ruu
+
+`import kit;` and friends. The kit modules are bundled (`compiler/stdruu/`) and written in plain
+Ruu with no native calls, so nothing in them is platform-specific: the same tree lays out on a
+phone canvas and headlessly on the host, which is how the tests drive it. `tests/kit/layout.ruu`
+prints byte-identical output on the interpreter, the js backend and the llvm backend (checked on
+this tree); `tests/kit*.test.js` build it for llvm, and kit-demo for the Android target.
+Example: `examples/kit-demo/`.
+
+| Module | What it does | Imports |
+|---|---|---|
+| `kit` | the `Box` tree, flexbox layout, hit testing, themes | nothing |
+| `kitdraw` | draws a laid-out tree onto a software `gfx::Canvas` | `kit`, app's `gfx`, `comp` |
+| `kitscroll` | vertical scroll container: state, offset, fling, hit | `kit`, `touch` |
+| `kitscrolldraw` | draws a scrolled tree clipped to its viewport | `kit`, `kitscroll`, `kitdraw`, app's `gfx`, `comp` |
+| `kitbutton` | buttons as tagged boxes plus a touch state machine | `kit`, `touch` |
+| `kittext` | text metrics by injection, text runs, mute/unmute | `kit` |
+| `kittext_gpu` | Android adapter: real font metrics, CPU or atlas text, GPU clip | `kit`, `kittext`, `ttf`, `shape`, `gfx`, `gpu`, `text_gpu` |
+
+`kitdraw` and `kitscrolldraw` need the app's `gfx.ruu` and `comp.ruu` next to its entry file;
+`kittext_gpu` needs `shape`, `ttf`, `text_gpu` and `gpu` there too. That is why `kit` itself
+imports nothing: a tree can be laid out and hit-tested with no graphics at all.
+
+## The tree
+
+A `Box` has an `id` (0 = untagged), colours (`bg` 0xRRGGBB or -1 for transparent, `fg`), a
+`radius`, an optional drop shadow (`sh_blur`, `sh_color` 0xRRGGBBAA), an optional `img` index into
+the image table, a direction (`"row"` / `"column"`), a `gap`, `pad` (`Insets`), cross alignment
+(`"start"`, `"center"`, `"end"`, `"stretch"`), an `rtl` flag, a `main_size` and `cross_size`, leaf
+`text`, `children`, and the `rect` that `layout` assigns.
+
+Sizes are `kit::fixed(px)`, `kit::fill(weight)` and `kit::hug()`.
+
+- `fill` children share what is left after the fixed and hug ones and the gaps:
+  `left * imax(1, weight) / total_weight`, so weights are relative and a weight of 0 counts as 1.
+  Leftover from integer division stays unused at the end.
+- `hug` on a leaf with text is `measure(text)` along the main axis and `line_height()` across it.
+  On a container it is the subtree's natural size, measured on the PARENT's axes: a row inside a
+  column contributes its height, not its width. A container sums its children along its own
+  stacking axis (plus gaps) and takes the largest across it.
+- `stretch` on the parent, or `fill` on the child's cross size, gives the child the whole cross
+  extent. Padding and gaps are subtracted first, and a negative remainder is clamped to 0.
+- `layout(root, w, h)` gives the root the full size and lays out downwards. Call it again after
+  any change to the tree or the size; it is cheap but not incremental.
+
+`kit::hit(root, x, y)` returns the deepest tagged box containing the point, needs a `layout`
+first, and returns 0 outside the root. Children later in the list are on top, so they are tested
+first. A containing child that is untagged and has no tagged descendant ends the search with 0:
+an opaque untagged box swallows the tap rather than letting it fall through to a sibling
+underneath it.
+
+`kit::measure` is a fixed 8px per character and `kit::line_height()` is 20, so layout works with
+no font at all. `kittext` replaces those numbers with real metrics.
+
+## Themes and widgets
+
+`kit::light()` (0xFAFAFA page, 0x1A1A1A text, 0x0066CC accent) and `kit::dark()` (0x121212,
+0xF5F5F5, 0x66A3FF) give a `Theme`. `themed_card`, `themed_widget` (a button: accent background,
+text in the page colour), `themed_leaf` and `themed_muted_leaf` apply it; the plain constructors
+(`box_row`, `box_col`, `leaf`, `card`, `widget`, `with_image`) keep working unchanged.
+
+`kit::rtl(box)` mirrors that box's own child placement: rows run right to left (first child
+rightmost) and on a column the horizontal cross `start`/`end` swap. Wrap nested boxes
+individually. Hit testing is rect-based and needs no change.
+
+## Drawing
+
+`kitdraw::draw(&root, &mut canvas, &imgs)` draws each box in order: shadow (round rect, offset
+3px down), background (round rect when `radius > 0`), image (scaled to the box), text (the
+`gfx` bitmap font at scale 2, vertically centred in the box, in `fg`), then its children. It
+draws the whole tree, so clip or cull before calling it if the tree is bigger than the screen.
+
+## Scrolling
+
+`kitscroll::new(x, y, w, h)` is a viewport. `kitscroll::layout(&mut s, &mut content)` lays the
+content out once at the viewport width, at its natural height when that is taller than the
+viewport, and records `content_h`. Scrolling then only translates the already laid-out rects:
+`kitscroll::sync(&mut s, &mut content)` moves the subtree by the delta since the last sync, so
+flexbox does not re-run every frame. Call `layout` again when the tree or the viewport changes.
+
+- The offset is kept in 1/256 px so slow flings keep sub-pixel progress; `offset()` gives whole
+  pixels and is always clamped to `[0, content_h - viewport_h]` (0 when the content fits).
+- `on_event(&mut s, e)` returns 0 when the event was not for the scroller, 1 while a finger is
+  down inside it without having scrolled yet (a tap is still possible), 2 once it is scrolling.
+  Movement past `slop` starts the scroll from the current position, so there is no jump.
+- `tick(&mut s, dt_ms)` advances a fling in fixed 16ms steps, multiplying the speed by
+  `decay_pct/100` per step and stopping under 20 px/s or at a bound. Returns true while moving,
+  and does nothing while a finger is down.
+- `hit(&mut s, &content, x, y)` is `kit::hit` restricted to the viewport.
+
+`kitscrolldraw::draw(&s, &content, &mut canvas, &imgs)` is `kitdraw::draw` inside
+`gfx::set_clip(viewport)`: the previous clip is intersected and restored, so scrollers can nest.
+
+## Buttons
+
+`kitbutton::new_state(slop)` holds the state; `register(&mut st, id, style)` adds a button id and
+`default_style()` gives the normal colours. `kitbutton::button(text, id, w, h, &style)` builds the
+box. Per frame: `on_event(&mut st, &root, e)` (or `on_event_in` with a viewport rect, so touches
+outside a scroller never hit a button), then `take_tapped(&mut st)` (0 = none) and
+`apply(&mut root, &st)` to swap bg/fg for the current state (disabled beats pressed beats normal).
+A tap is a down on an enabled button and an up over the same button where `touch::is_tap` holds;
+moving off the button or past the slop clears the press, and `cancel` drops it without a tap when
+a scroller takes over.
+
+## Real text
+
+`kittext` takes metrics from the app instead of probing a font, because `text::` natives trap on
+the host interpreter. `kittext::layout(&mut root, w, h, &m)` is `apply` + `kit::layout`: `apply`
+rewrites hug text leaves to fixed sizes measured through `m`, so call it once on a freshly built
+tree (a second call with other metrics finds nothing left to measure). `fixed_metrics()` is
+bit-identical to `kit::measure`; `table_metrics(default_w, line_h)` plus `set_width` (per code
+point) and `set_text_width` (an exact shaped string) cover the rest.
+
+`collect_runs(&root)` lists every text box with its rect, colour and direction, parents before
+children, so a renderer can draw real glyphs. `mute(&mut root)` blanks the texts (and returns
+them) before `kitdraw::draw` so the bitmap font does not draw over the real text, and
+`unmute(&mut root, &saved)` puts them back.
+
+`kittext_gpu` is the Android side: `build_metrics(&font, px, &texts)` fills a `Metrics` from a
+parsed `ttf::Font` through `shape::measure_ltr`/`measure_rtl` (kerning, ligatures and Arabic
+shaping in every number), `draw_runs_cpu` draws the runs with the CPU shaper, and
+`atlas_for_runs` + `draw_runs_gpu` draw them as tinted atlas quads. The baseline sits 0.8 em below
+the top of the em box, which is centred in the run's rect; LTR text is left-aligned at `Run.x`
+and RTL text right-aligned at `Run.x + Run.w`. `gpu_clip_begin`/`gpu_clip_end` bracket a GPU draw
+with the scroller's viewport.
+
+## Presenting on Android
+
+The canvas is the app's own; presenting it is `gfx` + the runtime's `ruu_gfx_*` entry points.
+`ruu_gfx_blit_rect(x, y, w, h)` is the nearest-sampled scaled present, so an integer upscale is
+pixel-exact, and `ruu_gfx_ready()` (also done lazily by blit and swap) reports the surface size.
+Read `ruu_gfx_width()`/`ruu_gfx_height()` only after `ruu_gfx_ready()` has returned true: before
+the surface exists they are 0, and a program that scaled by a size read too early drew at 1:1 in
+the corner of the screen. See docs/ANDROID_PLATFORM.md.
+
+## The rest of the API
+
+- `kit`: `pad2(h, v)` for symmetric insets, and `Rect { x, y, w, h }` for a viewport or a clip.
+- `kitscroll`: `max_offset(s)` (`content_h - viewport_h`, 0 when the content fits),
+  `set_offset(s, px)` and `scroll_by(s, dy)` (both clamped), `is_flinging(s)`, `is_dragging(s)`,
+  `in_viewport(s, x, y)`, and `shift(b, dx, dy)` to translate a subtree.
+- `kitbutton`: `Style` (bg/fg for normal, pressed and disabled, plus `radius`; `default_style()`
+  is 0x3366FF on white, 0x224399 pressed, 0x999999/0xCCCCCC disabled, radius 8) and
+  `style(...)` to build one;
+  `State` (the registered ids, styles, disabled flags, pressed and tapped ids, slop);
+  `set_disabled(&mut st, id, bool)`, `is_disabled(&st, id)`, `pressed_id(&st)`.
+- `kittext`: `codepoints(s)` decodes UTF-8 to code points, and `is_rtl(t)` is true when the text
+  has a strong right-to-left letter: a code point in 1424-1983 (Hebrew, Arabic and the
+  blocks between them), 1872-1919 (Arabic supplement) or 64336-65279 (the Arabic presentation
+  forms). Those runs are drawn right-anchored through the RTL shaper.
+- `kittext_gpu`: `layout_run(&font, &run, px)` gives one run's glyph layout as fixed-point
+  `gid, x, y` triples, and `all_layouts(&font, &runs, px)` concatenates them, which is the `lay1`
+  input `text_gpu::atlas_build` takes.
+
+## Tests
+
+`node --test tests/kit.test.js` (flexbox layout, theme and RTL), `tests/kit_nested.test.js` (hug
+measured on the parent's axes), `tests/kitdraw.test.js` (card, shadow and image pixels),
+`tests/kitwidgets.test.js` (scroll clamp/drag/slop/fling/hit, button states and clip, text metrics
+and runs, clipped draw, the GPU adapter), `tests/kit_surface.test.js` (the host shim reports no
+surface size until the surface is up). The host tests use the fixtures in `tests/kit/` and
+`tests/kitdraw/`.

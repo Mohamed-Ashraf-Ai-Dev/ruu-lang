@@ -1,0 +1,32 @@
+fn main() {
+  print(fs::join("a", "b.txt"));
+  print(fs::basename("a/b/c.txt"));
+  print(fs::dirname("a/b/c.txt"));
+  print(to_string(fs::create_dir_all("t_dir/x/y")));
+  print(to_string(fs::create_dir("t_dir/z")));
+  print(to_string(fs::create_dir("t_dir/z")));
+  print(to_string(fs::write_text("t_dir/f.txt", "héy\n")));
+  print(to_string(fs::append_text("t_dir/f.txt", "more")));
+  print(to_string(fs::read_text("t_dir/f.txt")));
+  print(to_string(fs::size("t_dir/f.txt")));
+  print(to_string(fs::write_bytes("t_dir/b.bin", binary::from_utf8("ab"))));
+  print(to_string(fs::read_bytes("t_dir/b.bin")));
+  print(to_string(fs::exists("t_dir/f.txt")));
+  print(to_string(fs::is_file("t_dir/f.txt")));
+  print(to_string(fs::is_dir("t_dir")));
+  print(to_string(fs::list_dir("t_dir")));
+  print(to_string(fs::rename("t_dir/f.txt", "t_dir/g.txt")));
+  print(to_string(fs::read_text("t_dir/f.txt")));
+  print(to_string(fs::remove_file("t_dir/g.txt")));
+  print(to_string(fs::remove_file("t_dir/g.txt")));
+  print(to_string(fs::remove_dir("t_dir")));
+  print(to_string(fs::read_text("../etc/passwd")));
+  print(to_string(fs::exists("/etc/passwd")));
+  io::print("a");
+  io::print_line("b");
+  io::eprint("e");
+  io::eprint_line("f");
+  print(to_string(io::read_line()));
+  print(to_string(io::read_all()));
+  print(to_string(io::read_line()));
+}

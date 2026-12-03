@@ -1,0 +1,5 @@
+fn main() {
+  print(to_string(math::sqrt_float(4.0)));
+  let x: float64 = math::sqrt_float(-1.0);
+  print(to_string(x + 1.0));
+}

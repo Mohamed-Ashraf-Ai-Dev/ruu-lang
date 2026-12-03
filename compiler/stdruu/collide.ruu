@@ -1,0 +1,413 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// collide: 2D collision tests in plain Ruu: boxes, circles, segments, swept motion and a broad
+// phase. Plain structs and functions, no closures, so the interpreter, js, llvm and wasm all give
+// the same answers (the tests compare them byte for byte).
+//
+//   import collide;
+//   let a = collide::aabb(0.0, 0.0, 10.0, 10.0);
+//   let b = collide::aabb(8.0, 3.0, 10.0, 10.0);
+//   let h = collide::aabb_hit(a, b);                 // h.hit, h.nx, h.ny, h.depth
+//   let s = collide::sweep_aabb(a, 20.0, 0.0, b);    // moving a by (20, 0) against still b
+//
+// Conventions, all checked by the tests:
+//  - A box is its top-left corner and size, (x, y, w, h), covering x..x+w and y..y+h. A box with
+//    w < 0 or h < 0 is invalid, and a box with w == 0 or h == 0 is empty (shapes are open, so it
+//    has no interior). Either way it overlaps nothing, contains nothing, is never hit by a segment
+//    or sweep, hits nothing as a mover and is skipped by `pairs`. Only `aabb_union` still accepts
+//    an empty box (a point or a line is a fine thing to grow a box around).
+//    A circle is (x, y, r) with the centre first; r <= 0 is invalid in the same way.
+//  - Shapes are OPEN: touching edges or tangent circles do not overlap. Sliding along a wall is
+//    therefore not a hit. A segment or sweep hits only if it enters the open interior, so one
+//    that ends exactly on the surface, or only grazes a corner or a tangent, does not hit.
+//  - Radii whose sum squared overflows (about 1e154 and up) give no hit, so a Hit never has an
+//    infinite depth.
+//  - Every input must be finite. A NaN or infinite number anywhere gives "no hit" and never a trap.
+//  - Hit: `hit`, a unit normal (nx, ny) pointing from the FIRST shape towards the SECOND, and
+//    `depth`, the overlap along it. Moving the second shape by normal * depth (or the first by
+//    -normal * depth) separates them. On a tie between axes the x axis wins. Concentric circles
+//    give normal (1, 0) and depth ra + rb. A circle whose centre is inside a box leaves through
+//    the nearest face (left, right, top, bottom in that order on a tie).
+//  - Sweep: `t` in [0, 1) is the fraction of the move done at first contact, and (nx, ny) is
+//    the unit surface normal of the still shape at the contact, pointing away from it. If the mover
+//    already overlaps at the start, t is 0 and the normal is (0, 0). No hit gives t = 0, hit = false.
+//  - Square roots are correctly rounded on every backend, so results match bit for bit.
+import glmath;
+
+pub struct Aabb { pub x: float64, pub y: float64, pub w: float64, pub h: float64 }
+pub struct Circle { pub x: float64, pub y: float64, pub r: float64 }
+pub struct Hit { pub hit: bool, pub nx: float64, pub ny: float64, pub depth: float64 }
+pub struct Sweep { pub hit: bool, pub t: float64, pub nx: float64, pub ny: float64 }
+
+pub fn aabb(x: float64, y: float64, w: float64, h: float64) -> Aabb { return Aabb { x: x, y: y, w: w, h: h }; }
+pub fn circle(x: float64, y: float64, r: float64) -> Circle { return Circle { x: x, y: y, r: r }; }
+
+fn fin(x: float64) -> bool { return x - x == 0.0; }
+fn no_hit() -> Hit { return Hit { hit: false, nx: 0.0, ny: 0.0, depth: 0.0 }; }
+fn no_sweep() -> Sweep { return Sweep { hit: false, t: 0.0, nx: 0.0, ny: 0.0 }; }
+
+fn box_ok(a: Aabb) -> bool {
+  if !fin(a.x) { return false; }
+  if !fin(a.y) { return false; }
+  if !fin(a.w) { return false; }
+  if !fin(a.h) { return false; }
+  if !fin(a.x + a.w) { return false; }
+  if !fin(a.y + a.h) { return false; }
+  return a.w >= 0.0 && a.h >= 0.0;
+}
+
+// A box with an interior: valid and w > 0 and h > 0. Shapes are open, so a box with zero width or
+// height is empty: it overlaps nothing, contains nothing, is never hit and does not hit anything.
+fn solid(a: Aabb) -> bool { return box_ok(a) && a.w > 0.0 && a.h > 0.0; }
+
+fn circle_ok(c: Circle) -> bool {
+  if !fin(c.x) { return false; }
+  if !fin(c.y) { return false; }
+  if !fin(c.r) { return false; }
+  return c.r > 0.0;
+}
+
+pub fn aabb_center_x(a: Aabb) -> float64 { return a.x + a.w * 0.5; }
+pub fn aabb_center_y(a: Aabb) -> float64 { return a.y + a.h * 0.5; }
+
+pub fn aabb_contains_point(a: Aabb, px: float64, py: float64) -> bool {
+  if !solid(a) { return false; }
+  if !fin(px) { return false; }
+  if !fin(py) { return false; }
+  return px > a.x && px < a.x + a.w && py > a.y && py < a.y + a.h;
+}
+
+pub fn circle_contains_point(c: Circle, px: float64, py: float64) -> bool {
+  if !circle_ok(c) { return false; }
+  if !fin(px) { return false; }
+  if !fin(py) { return false; }
+  let dx = px - c.x;
+  let dy = py - c.y;
+  return dx * dx + dy * dy < c.r * c.r;
+}
+
+// The smallest box holding both. An invalid box is ignored; two of them give a 0 box.
+pub fn aabb_union(a: Aabb, b: Aabb) -> Aabb {
+  let oka = box_ok(a);
+  let okb = box_ok(b);
+  if !oka && !okb { return Aabb { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; }
+  if !oka { return b; }
+  if !okb { return a; }
+  let x0 = glmath::min(a.x, b.x);
+  let y0 = glmath::min(a.y, b.y);
+  let x1 = glmath::max(a.x + a.w, b.x + b.w);
+  let y1 = glmath::max(a.y + a.h, b.y + b.h);
+  return Aabb { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+// The overlapping box, or none when the boxes do not overlap (touching is none).
+pub fn aabb_intersection(a: Aabb, b: Aabb) -> ?Aabb {
+  if !aabb_overlap(a, b) { return none; }
+  let x0 = glmath::max(a.x, b.x);
+  let y0 = glmath::max(a.y, b.y);
+  let x1 = glmath::min(a.x + a.w, b.x + b.w);
+  let y1 = glmath::min(a.y + a.h, b.y + b.h);
+  return Aabb { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+pub fn aabb_overlap(a: Aabb, b: Aabb) -> bool {
+  if !solid(a) { return false; }
+  if !solid(b) { return false; }
+  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
+pub fn circle_overlap(a: Circle, b: Circle) -> bool {
+  if !circle_ok(a) { return false; }
+  if !circle_ok(b) { return false; }
+  let dx = b.x - a.x;
+  let dy = b.y - a.y;
+  let rr = a.r + b.r;
+  if !fin(rr * rr) { return false; }   // radii too big to square: no hit, never an infinite depth
+  if !fin(dx * dx + dy * dy) { return false; }
+  return dx * dx + dy * dy < rr * rr;
+}
+
+fn clamp(v: float64, lo: float64, hi: float64) -> float64 {
+  if v < lo { return lo; }
+  if v > hi { return hi; }
+  return v;
+}
+
+pub fn aabb_circle_overlap(a: Aabb, c: Circle) -> bool {
+  if !solid(a) { return false; }
+  if !circle_ok(c) { return false; }
+  let px = clamp(c.x, a.x, a.x + a.w);
+  let py = clamp(c.y, a.y, a.y + a.h);
+  let dx = c.x - px;
+  let dy = c.y - py;
+  if !fin(dx * dx + dy * dy) { return false; }
+  return dx * dx + dy * dy < c.r * c.r;
+}
+
+// Box against box, by the separating-axis rule: on each axis, the smaller of the two ways to push
+// `b` clear of `a` (so a box inside another leaves by its nearest side, not by its own width);
+// the axis with the smaller push wins, x on a tie, and +x / +y on an exact tie within an axis.
+// The normal points from `a` towards `b`.
+pub fn aabb_hit(a: Aabb, b: Aabb) -> Hit {
+  if !aabb_overlap(a, b) { return no_hit(); }
+  let right = a.x + a.w - b.x;
+  let left = b.x + b.w - a.x;
+  let down = a.y + a.h - b.y;
+  let up = b.y + b.h - a.y;
+  var px = right;
+  var sx = 1.0;
+  if left < right { px = left; sx = -1.0; }
+  var py = down;
+  var sy = 1.0;
+  if up < down { py = up; sy = -1.0; }
+  if px <= py { return Hit { hit: true, nx: sx, ny: 0.0, depth: px }; }
+  return Hit { hit: true, nx: 0.0, ny: sy, depth: py };
+}
+
+// Circle against circle. The normal points from `a` towards `b`.
+pub fn circle_hit(a: Circle, b: Circle) -> Hit {
+  if !circle_overlap(a, b) { return no_hit(); }
+  let dx = b.x - a.x;
+  let dy = b.y - a.y;
+  let d2 = dx * dx + dy * dy;
+  let rr = a.r + b.r;
+  if d2 == 0.0 { return Hit { hit: true, nx: 1.0, ny: 0.0, depth: rr }; }
+  let d = glmath::sqrt(d2);
+  return Hit { hit: true, nx: dx / d, ny: dy / d, depth: rr - d };
+}
+
+// Box against circle. The normal points from the box towards the circle.
+pub fn aabb_circle_hit(a: Aabb, c: Circle) -> Hit {
+  if !aabb_circle_overlap(a, c) { return no_hit(); }
+  let px = clamp(c.x, a.x, a.x + a.w);
+  let py = clamp(c.y, a.y, a.y + a.h);
+  let dx = c.x - px;
+  let dy = c.y - py;
+  let d2 = dx * dx + dy * dy;
+  if d2 > 0.0 {
+    let d = glmath::sqrt(d2);
+    return Hit { hit: true, nx: dx / d, ny: dy / d, depth: c.r - d };
+  }
+  // The centre is inside the box or on its edge: leave through the nearest face.
+  let left = c.x - a.x;
+  let right = a.x + a.w - c.x;
+  let top = c.y - a.y;
+  let bottom = a.y + a.h - c.y;
+  var best = left;
+  var nx = -1.0;
+  var ny = 0.0;
+  if right < best { best = right; nx = 1.0; ny = 0.0; }
+  if top < best { best = top; nx = 0.0; ny = -1.0; }
+  if bottom < best { best = bottom; nx = 0.0; ny = 1.0; }
+  return Hit { hit: true, nx: nx, ny: ny, depth: best + c.r };
+}
+
+// ---- segments and sweeps ----
+
+// A segment from (x1, y1) to (x2, y2) against the box with the given bounds: the slab method on
+// the open interior; see the conventions above for the edge cases.
+fn seg_bounds(x1: float64, y1: float64, x2: float64, y2: float64, minx: float64, miny: float64, maxx: float64, maxy: float64) -> Sweep {
+  if !fin(x1) { return no_sweep(); }
+  if !fin(y1) { return no_sweep(); }
+  if !fin(x2) { return no_sweep(); }
+  if !fin(y2) { return no_sweep(); }
+  if !fin(minx) { return no_sweep(); }
+  if !fin(miny) { return no_sweep(); }
+  if !fin(maxx) { return no_sweep(); }
+  if !fin(maxy) { return no_sweep(); }
+  if !(minx < maxx) { return no_sweep(); }
+  if !(miny < maxy) { return no_sweep(); }
+  let dx = x2 - x1;
+  let dy = y2 - y1;
+  if !fin(dx) { return no_sweep(); }
+  if !fin(dy) { return no_sweep(); }
+  var txmin = -1.0e308;
+  var txmax = 1.0e308;
+  var tymin = -1.0e308;
+  var tymax = 1.0e308;
+  if dx == 0.0 {
+    if !(x1 > minx && x1 < maxx) { return no_sweep(); }
+  } else {
+    let a = (minx - x1) / dx;
+    let b = (maxx - x1) / dx;
+    txmin = glmath::min(a, b);
+    txmax = glmath::max(a, b);
+  }
+  if dy == 0.0 {
+    if !(y1 > miny && y1 < maxy) { return no_sweep(); }
+  } else {
+    let a = (miny - y1) / dy;
+    let b = (maxy - y1) / dy;
+    tymin = glmath::min(a, b);
+    tymax = glmath::max(a, b);
+  }
+  let enter = glmath::max(txmin, tymin);
+  let leave = glmath::min(txmax, tymax);
+  var t = enter;
+  if t < 0.0 { t = 0.0; }
+  if !(t < leave) { return no_sweep(); }
+  if !(t < 1.0) { return no_sweep(); }
+  if enter < 0.0 { return Sweep { hit: true, t: 0.0, nx: 0.0, ny: 0.0 }; }
+  if txmin >= tymin {
+    if dx > 0.0 { return Sweep { hit: true, t: t, nx: -1.0, ny: 0.0 }; }
+    return Sweep { hit: true, t: t, nx: 1.0, ny: 0.0 };
+  }
+  if dy > 0.0 { return Sweep { hit: true, t: t, nx: 0.0, ny: -1.0 }; }
+  return Sweep { hit: true, t: t, nx: 0.0, ny: 1.0 };
+}
+
+pub fn segment_aabb(x1: float64, y1: float64, x2: float64, y2: float64, b: Aabb) -> Sweep {
+  if !solid(b) { return no_sweep(); }
+  return seg_bounds(x1, y1, x2, y2, b.x, b.y, b.x + b.w, b.y + b.h);
+}
+
+// A segment against a circle: the first point where it enters the open disc.
+pub fn segment_circle(x1: float64, y1: float64, x2: float64, y2: float64, c: Circle) -> Sweep {
+  if !circle_ok(c) { return no_sweep(); }
+  if !fin(x1) { return no_sweep(); }
+  if !fin(y1) { return no_sweep(); }
+  if !fin(x2) { return no_sweep(); }
+  if !fin(y2) { return no_sweep(); }
+  let dx = x2 - x1;
+  let dy = y2 - y1;
+  let fx = x1 - c.x;
+  let fy = y1 - c.y;
+  let c0 = fx * fx + fy * fy - c.r * c.r;
+  if !fin(c0) { return no_sweep(); }
+  if c0 < 0.0 { return Sweep { hit: true, t: 0.0, nx: 0.0, ny: 0.0 }; }
+  let a = dx * dx + dy * dy;
+  if !fin(a) { return no_sweep(); }
+  if a == 0.0 { return no_sweep(); }
+  let b = 2.0 * (fx * dx + fy * dy);
+  let disc = b * b - 4.0 * a * c0;
+  if !(disc > 0.0) { return no_sweep(); }
+  let t = (-b - glmath::sqrt(disc)) / (2.0 * a);
+  if !(t >= 0.0) { return no_sweep(); }
+  if !(t < 1.0) { return no_sweep(); }
+  let qx = x1 + dx * t - c.x;
+  let qy = y1 + dy * t - c.y;
+  return Sweep { hit: true, t: t, nx: qx / c.r, ny: qy / c.r };
+}
+
+// Box `a` moving by (dx, dy) against the still box `b`.
+pub fn sweep_aabb(a: Aabb, dx: float64, dy: float64, b: Aabb) -> Sweep {
+  if !solid(a) { return no_sweep(); }
+  if !solid(b) { return no_sweep(); }
+  return seg_bounds(a.x, a.y, a.x + dx, a.y + dy, b.x - a.w, b.y - a.h, b.x + b.w, b.y + b.h);
+}
+
+// Circle `m` moving by (dx, dy) against the still circle `c`.
+pub fn sweep_circle_circle(m: Circle, dx: float64, dy: float64, c: Circle) -> Sweep {
+  if !circle_ok(m) { return no_sweep(); }
+  if !circle_ok(c) { return no_sweep(); }
+  return segment_circle(m.x, m.y, m.x + dx, m.y + dy, Circle { x: c.x, y: c.y, r: c.r + m.r });
+}
+
+fn earlier(best: Sweep, other: Sweep) -> Sweep {
+  if !other.hit { return best; }
+  if !best.hit { return other; }
+  if other.t < best.t { return other; }
+  return best;
+}
+
+// Circle `m` moving by (dx, dy) against the still box `b`. The box grown by the radius is two
+// widened boxes plus four corner circles; the contact is the earliest of the six.
+pub fn sweep_circle_aabb(m: Circle, dx: float64, dy: float64, b: Aabb) -> Sweep {
+  if !circle_ok(m) { return no_sweep(); }
+  if !solid(b) { return no_sweep(); }
+  let x2 = m.x + dx;
+  let y2 = m.y + dy;
+  let r = m.r;
+  var best = seg_bounds(m.x, m.y, x2, y2, b.x - r, b.y, b.x + b.w + r, b.y + b.h);
+  best = earlier(best, seg_bounds(m.x, m.y, x2, y2, b.x, b.y - r, b.x + b.w, b.y + b.h + r));
+  best = earlier(best, segment_circle(m.x, m.y, x2, y2, Circle { x: b.x, y: b.y, r: r }));
+  best = earlier(best, segment_circle(m.x, m.y, x2, y2, Circle { x: b.x + b.w, y: b.y, r: r }));
+  best = earlier(best, segment_circle(m.x, m.y, x2, y2, Circle { x: b.x, y: b.y + b.h, r: r }));
+  best = earlier(best, segment_circle(m.x, m.y, x2, y2, Circle { x: b.x + b.w, y: b.y + b.h, r: r }));
+  return best;
+}
+
+// ---- broad phase ----
+
+// Stable merge sort of `idx` by keys[idx] ascending (equal keys keep their order).
+fn sort_by_key(idx: Vec<int64>, keys: &Vec<float64>) -> Vec<int64> {
+  var src = idx;
+  let n = src.len();
+  var width: uint64 = 1;
+  while width < n {
+    var dst: Vec<int64> = Vec::new();
+    var lo: uint64 = 0;
+    while lo < n {
+      var mid = lo + width;
+      if mid > n { mid = n; }
+      var hi = lo + width * 2;
+      if hi > n { hi = n; }
+      var i = lo;
+      var j = mid;
+      while i < mid && j < hi {
+        if keys[src[j] as uint64] < keys[src[i] as uint64] {
+          dst.push(src[j]);
+          j += 1;
+        } else {
+          dst.push(src[i]);
+          i += 1;
+        }
+      }
+      while i < mid { dst.push(src[i]); i += 1; }
+      while j < hi { dst.push(src[j]); j += 1; }
+      lo = hi;
+    }
+    src = dst;
+    width = width * 2;
+  }
+  return src;
+}
+
+// Every overlapping pair among `boxes` as [i0, j0, i1, j1, ...] with i < j, in ascending (i, j)
+// order. Sweep and prune along x: O(n log n + k) on typical scenes, O(n^2) if every box shares
+// the same x range. Invalid boxes are skipped.
+pub fn pairs(boxes: &Vec<Aabb>) -> Vec<int64> {
+  let n = boxes.len();
+  var idx: Vec<int64> = Vec::new();
+  var keys: Vec<float64> = Vec::new();
+  var i: uint64 = 0;
+  while i < n {
+    keys.push(boxes[i].x);
+    if solid(boxes[i]) { idx.push(i as int64); }
+    i += 1;
+  }
+  let order = sort_by_key(idx, &keys);
+  var found: Vec<int64> = Vec::new();
+  let m = order.len();
+  let stride = n as int64;
+  var a: uint64 = 0;
+  while a < m {
+    let ia = order[a];
+    let ba = boxes[ia as uint64];
+    var b = a + 1;
+    while b < m {
+      let ib = order[b];
+      let bb = boxes[ib as uint64];
+      if !(bb.x < ba.x + ba.w) {
+        b = m;
+      } else {
+        if ba.x < bb.x + bb.w && ba.y < bb.y + bb.h && bb.y < ba.y + ba.h {
+          var lo = ia;
+          var hi = ib;
+          if hi < lo { lo = ib; hi = ia; }
+          found.push(lo * stride + hi);
+        }
+        b += 1;
+      }
+    }
+    a += 1;
+  }
+  let sorted = collections::sort_int(found);
+  var out: Vec<int64> = Vec::new();
+  var k: uint64 = 0;
+  while k < sorted.len() {
+    out.push(sorted[k] / stride);
+    out.push(sorted[k] % stride);
+    k += 1;
+  }
+  return out;
+}

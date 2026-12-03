@@ -1,0 +1,40 @@
+struct Acct { id: secure_id, n: int32 }
+enum Ref { ById(secure_id), Anon }
+
+fn fixed(s: string) -> secure_id {
+  return crypto::secure_id_parse(s) ?? crypto::secure_id();
+}
+
+fn describe(r: Ref) -> string {
+  return match r {
+    Ref::ById(x) => "id " + to_string(x),
+    _ => "anon",
+  };
+}
+
+fn main() {
+  let a = fixed("00112233445566778899aabbccddeeff");
+  let b = fixed("ffeeddccbbaa99887766554433221100");
+  print(to_string(a));
+  print(to_string(a == a));
+  print(to_string(a == b));
+  print(to_string(a != b));
+  let fresh = crypto::secure_id();
+  print(to_string(len(to_string(fresh))));
+  print(to_string(fresh == crypto::secure_id()));
+  print(to_string((crypto::secure_id_parse(to_string(fresh)) ?? a) == fresh));
+  print(to_string(crypto::secure_id_parse("00112233445566778899AABBCCDDEEFF") == none));
+  print(to_string(crypto::secure_id_parse("0011") == none));
+  print(to_string(crypto::secure_id_parse("00112233445566778899aabbccddeefg") == none));
+  let acc = Acct { id: a, n: 3 };
+  print(to_string(acc.id == a));
+  print(describe(Ref::ById(b)));
+  print(describe(Ref::Anon));
+  let t = (a, 7);
+  print(to_string(t.0 == a));
+  var v: Vec<secure_id> = Vec::new();
+  v.push(a);
+  v.push(b);
+  print(to_string((v.get(1) ?? a) == b));
+  print(to_string(v.len()));
+}

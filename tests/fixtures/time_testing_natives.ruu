@@ -1,0 +1,84 @@
+// time and testing natives: the same bytes on the interpreter and on the js backend.
+fn shows(r: Result<string>) -> string {
+  match r {
+    Result::Ok(v) => { return v; }
+    Result::Err(e) => { return e.code; }
+  }
+}
+fn showi(r: Result<int64>) -> string {
+  match r {
+    Result::Ok(v) => { return to_string(v); }
+    Result::Err(e) => { return e.code; }
+  }
+}
+fn showu(r: Result<uint32>) -> string {
+  match r {
+    Result::Ok(v) => { return to_string(v); }
+    Result::Err(e) => { return e.code; }
+  }
+}
+fn showr(r: Result<()>) -> string {
+  match r {
+    Result::Ok(u) => { return "ok"; }
+    Result::Err(e) => { return e.code; }
+  }
+}
+
+fn main() {
+  // Instants are int64 milliseconds since the epoch, and every format is UTC and fixed width.
+  print(time::format_iso(0 as int64));
+  print(time::format_iso(-1 as int64));
+  print(time::format_date(1764320400000 as int64) + " " + time::format_time(1764320400000 as int64));
+  print(time::format_month_name(1764320400000 as int64) + " " + time::weekday(1764320400000 as int64));
+  print(time::weekday(-1 as int64) + " " + time::weekday(0 as int64));
+
+  // Parsing, with and without a zone, and the round trip back out.
+  print(showi(time::parse_iso("2025-11-28T09:00:00Z")));
+  print(showi(time::parse_iso("2025-11-28T11:00:00+02:00")));
+  print(showi(time::parse_iso("2025-11-28")));
+  print(showi(time::parse_iso("2025-11-28T09:00:00.1234Z")));
+  print(showi(time::parse_iso("yesterday")));
+  print(showi(time::parse_iso("2025-13-01T00:00:00Z")));
+  print(showi(time::parse_iso("2025-02-29T00:00:00Z")));
+
+  // Arithmetic and the edges of the range the formats can write.
+  print(to_string(time::diff_millis(1000 as int64, 250 as int64)));
+  print(showi(time::add_millis(1000 as int64, -500 as int64)));
+  print(showi(time::add_millis(253402300799999 as int64, 1 as int64)));
+  print(to_string(time::days_between(86400000 as int64, 0 as int64)));
+  print(to_string(time::days_between(82800000 as int64, 3600000 as int64)));
+
+  // Calendar facts.
+  print(to_string(time::is_leap_year(2024 as uint32)) + " " + to_string(time::is_leap_year(1900 as uint32)) + " " + to_string(time::is_leap_year(2000 as uint32)));
+  print(showu(time::days_in_month(2024 as uint32, 2 as uint32)) + " " + showu(time::days_in_month(2023 as uint32, 2 as uint32)));
+  print(showu(time::days_in_month(2023 as uint32, 13 as uint32)));
+  print(time::format_iso(253402300799999 as int64));
+
+  // now_millis is the only moving value, so the program checks where it lands rather than
+  // printing it: inside this decade, and a round trip through parse_iso.
+  let now = time::now_millis();
+  print(to_string(now > 1700000000000 as int64) + " " + to_string(now < 1900000000000 as int64));
+  match time::parse_iso(time::format_iso(now)) {
+    Result::Ok(back) => { print(to_string(back == now)); }
+    Result::Err(e) => { print(e.code); }
+  }
+
+  // testing: a pass is Ok, a failure is Err('test::failed') with both values in the message.
+  print(showr(testing::eq_int(2 as int64, 2 as int64, "two")));
+  print(testing::describe(testing::eq_int(1 as int64, 2 as int64, "one")));
+  print(testing::describe(testing::eq_string("a", "b", "text")));
+  print(showr(testing::eq_bool(true, false, "flag")));
+  print(testing::describe(testing::eq_bool(true, false, "flag")));
+  print(showr(testing::eq_decimal(0.10d, 0.100d, "money")));
+  print(testing::describe(testing::eq_decimal(0.10d, 0.100d, "money")));
+  print(showr(testing::check(1 < 2, "less")));
+  print(testing::describe(testing::check(1 > 2, "less")));
+  print(testing::describe(testing::fail("boom")));
+  print(to_string(testing::passed(testing::eq_int(1 as int64, 1 as int64, "one"))) + " " + to_string(testing::passed(testing::fail("no"))));
+  testing::require(testing::eq_int(7 as int64, 7 as int64, "seven"), "seven is seven");
+  print("require passed");
+  print(testing::describe(testing::eq_bytes(binary::from_utf8("a"), binary::from_utf8("b"), "bytes")));
+  print(testing::describe(testing::eq([1, 2], [1, 2], "array")));
+  let unix = time::now_unix();
+  print(to_string(unix > 1700000000 as int64) + " " + to_string(unix < 1900000000 as int64));
+}

@@ -1,0 +1,218 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// kitscroll: a vertical scroll container over a kit::Box subtree. Pure state and layout math:
+// no gfx or text import, so it runs headlessly (tests drive it with synthetic touch::Events).
+// Drawing lives in kitscrolldraw.ruu (software canvas) and kittext_gpu.ruu (GPU clip helpers).
+//
+//   import kit; import kitscroll;
+//   var sc = kitscroll::new(0, 80, 360, 500);      // viewport x, y, w, h
+//   kitscroll::layout(&mut sc, &mut content);      // after content changes / viewport resize
+//   // each frame:
+//   for e in touch::poll(): kitscroll::on_event(&mut sc, e);
+//   kitscroll::tick(&mut sc, dt_ms);               // fling
+//   kitscroll::sync(&mut sc, &mut content);        // move the content rects to the offset
+//   // then draw clipped (kitscrolldraw::draw) and hit-test with kitscroll::hit.
+//
+// DESIGN CHOICE (offset strategy): layout() lays the content out ONCE at the viewport width
+// (at its natural height when that is taller than the viewport). Scrolling then only
+// translates the already laid-out rects (sync() shifts the whole subtree by the delta since the
+// last sync) instead of re-running flexbox every frame. kit::hit works unchanged on the
+// shifted rects; use kitscroll::hit, which also rejects points outside the viewport. Call
+// layout() again whenever the content tree or the viewport size changes.
+//
+// Offset is held in 1/256 px so slow flings keep sub-pixel progress; offset() gives whole px.
+// The offset is always clamped to [0, content_h - viewport_h] (0 when the content fits).
+
+import kit;
+import touch;
+
+pub struct Scroll {
+  pub vx: int64, pub vy: int64, pub vw: int64, pub vh: int64,   // viewport rect
+  pub content_h: int64,
+  pub pos_fp: int64,        // scroll offset x256
+  pub vel: int64,           // fling velocity of the offset, px/s (positive = content moves up)
+  pub acc_ms: int64,        // leftover ms between 16ms fling steps
+  pub state: int64,         // 0 idle, 1 finger down (not yet past slop), 2 scrolling by drag
+  pub last_y: int64,
+  pub down_y: int64,
+  pub slop: int64,          // px of movement before a press becomes a scroll
+  pub min_fling: int64,     // release speed (px/s) below which there is no fling
+  pub decay_pct: int64,     // per 16ms step the fling speed is multiplied by decay_pct/100
+  pub applied_x: int64,     // translation currently applied to the content rects
+  pub applied_y: int64,
+}
+
+pub fn new(x: int64, y: int64, w: int64, h: int64) -> Scroll {
+  return Scroll { vx: x, vy: y, vw: w, vh: h, content_h: h, pos_fp: 0, vel: 0, acc_ms: 0,
+    state: 0, last_y: 0, down_y: 0, slop: 8, min_fling: 50, decay_pct: 95, applied_x: 0, applied_y: 0 };
+}
+
+fn imax(a: int64, b: int64) -> int64 {
+  if a > b { return a; }
+  return b;
+}
+
+fn iabs(v: int64) -> int64 {
+  if v < 0 { return 0 - v; }
+  return v;
+}
+
+pub fn viewport(s: &Scroll) -> kit::Rect {
+  return kit::Rect { x: s.vx, y: s.vy, w: s.vw, h: s.vh };
+}
+
+pub fn max_offset(s: &Scroll) -> int64 {
+  return imax(0, s.content_h - s.vh);
+}
+
+// Whole-pixel scroll offset.
+pub fn offset(s: &Scroll) -> int64 {
+  return s.pos_fp / 256;
+}
+
+// Clamps the offset into range; kills the fling when it sits on a bound.
+pub fn clamp(s: &mut Scroll) {
+  let mx = max_offset(s) * 256;
+  if s.pos_fp < 0 { s.pos_fp = 0; s.vel = 0; }
+  if s.pos_fp > mx { s.pos_fp = mx; s.vel = 0; }
+}
+
+pub fn set_offset(s: &mut Scroll, px: int64) {
+  s.pos_fp = px * 256;
+  s.vel = 0;
+  clamp(s);
+}
+
+pub fn scroll_by(s: &mut Scroll, dy: int64) {
+  s.pos_fp = s.pos_fp + dy * 256;
+  clamp(s);
+}
+
+pub fn is_flinging(s: &Scroll) -> bool { return s.vel != 0; }
+pub fn is_dragging(s: &Scroll) -> bool { return s.state == 2; }
+
+fn bottom_of(b: &kit::Box) -> int64 {
+  var m = b.rect.y + b.rect.h;
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    m = imax(m, bottom_of(&b.children[i]));
+    i += 1;
+  }
+  return m;
+}
+
+// Translates every rect of the subtree.
+pub fn shift(b: &mut kit::Box, dx: int64, dy: int64) {
+  b.rect.x = b.rect.x + dx;
+  b.rect.y = b.rect.y + dy;
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    shift(&mut b.children[i], dx, dy);
+    i += 1;
+  }
+}
+
+// Lays the content out at the viewport width and measures its height. The content root takes
+// the viewport height, or its overflowed extent (including bottom padding) when taller.
+pub fn layout(s: &mut Scroll, content: &mut kit::Box) {
+  kit::layout(content, s.vw, s.vh);
+  var e = content.pad.b;
+  var i: uint64 = 0;
+  while i < content.children.len() {
+    e = imax(e, bottom_of(&content.children[i]) + content.pad.b);
+    i += 1;
+  }
+  if e > s.vh {
+    kit::layout(content, s.vw, e);
+    s.content_h = e;
+  } else {
+    s.content_h = s.vh;
+  }
+  s.applied_x = 0;
+  s.applied_y = 0;
+  clamp(s);
+  sync(s, content);
+}
+
+// Moves the content rects to match the current offset (idempotent).
+pub fn sync(s: &mut Scroll, content: &mut kit::Box) {
+  let tx = s.vx;
+  let ty = s.vy - offset(s);
+  let dx = tx - s.applied_x;
+  let dy = ty - s.applied_y;
+  if dx != 0 || dy != 0 {
+    shift(content, dx, dy);
+    s.applied_x = tx;
+    s.applied_y = ty;
+  }
+}
+
+pub fn in_viewport(s: &Scroll, x: int64, y: int64) -> bool {
+  return x >= s.vx && y >= s.vy && x < s.vx + s.vw && y < s.vy + s.vh;
+}
+
+// kit::hit restricted to the viewport: 0 outside it. Needs layout()/sync() first.
+pub fn hit(s: &Scroll, content: &kit::Box, x: int64, y: int64) -> int64 {
+  if !in_viewport(s, x, y) { return 0; }
+  return kit::hit(content, x, y);
+}
+
+// Feeds one touch event. Returns 0 when the event was not for the scroller, 1 while a finger is
+// down inside it without scrolling yet (a tap is still possible), 2 once it is scrolling
+// (taps on children should be cancelled: see kitbutton::cancel).
+// Down inside the viewport starts tracking and stops any fling; move deltas past the slop
+// scroll the content with the finger; up flings with -Event.vy when fast enough.
+pub fn on_event(s: &mut Scroll, e: touch::Event) -> int64 {
+  if e.kind == "down" {
+    if in_viewport(s, e.x, e.y) {
+      s.state = 1; s.last_y = e.y; s.down_y = e.y; s.vel = 0; s.acc_ms = 0;
+      return 1;
+    }
+    s.state = 0;
+    return 0;
+  }
+  if s.state == 0 { return 0; }
+  if e.kind == "move" {
+    if s.state == 1 {
+      if iabs(e.y - s.down_y) > s.slop {
+        s.state = 2;
+        s.last_y = e.y;   // start from here: no jump when the slop is crossed
+      }
+      return s.state;
+    }
+    let d = e.y - s.last_y;
+    s.last_y = e.y;
+    s.pos_fp = s.pos_fp - d * 256;
+    clamp(s);
+    return 2;
+  }
+  if e.kind == "up" {
+    let was = s.state;
+    s.state = 0;
+    if was == 2 {
+      let v = 0 - e.vy;
+      if iabs(v) >= s.min_fling { s.vel = v; s.acc_ms = 0; }
+    }
+    return was;
+  }
+  if e.kind == "cancel" || e.kind == "long" {
+    if e.kind == "cancel" { s.state = 0; return 0; }
+  }
+  return s.state;
+}
+
+// Advances the fling by dt_ms (fixed 16ms steps, remainder carried). Each step moves by
+// vel*16ms and multiplies vel by decay_pct/100; stops under 20 px/s or at a bound.
+// Returns true while still moving. Does nothing while a finger is down.
+pub fn tick(s: &mut Scroll, dt_ms: int64) -> bool {
+  if s.state != 0 { return false; }
+  if s.vel == 0 { return false; }
+  s.acc_ms = s.acc_ms + dt_ms;
+  while s.acc_ms >= 16 && s.vel != 0 {
+    s.acc_ms = s.acc_ms - 16;
+    s.pos_fp = s.pos_fp + s.vel * 4096 / 1000;
+    s.vel = s.vel * s.decay_pct / 100;
+    if iabs(s.vel) < 20 { s.vel = 0; }
+    clamp(s);
+  }
+  return s.vel != 0;
+}

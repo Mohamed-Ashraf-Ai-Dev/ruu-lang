@@ -1,0 +1,9 @@
+// Deliberate runtime trap: a failed assert.
+fn check(n: int32) {
+  assert n < 3;
+  print("ok " + to_string(n));
+}
+
+fn main() {
+  for i in 0..6 { check(i); }
+}

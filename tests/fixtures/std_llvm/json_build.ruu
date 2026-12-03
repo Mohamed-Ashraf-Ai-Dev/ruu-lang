@@ -1,0 +1,31 @@
+fn main() {
+  var rows: Vec<JsonValue> = Vec::new();
+  for i in 0..3 {
+    let keys: Vec<string> = Vec::from(["name", "n", "x"]);
+    let vals: Vec<JsonValue> = Vec::from([json::str("a\"b\n\tc"), json::int(i as int64), json::float(1.5)]);
+    rows.push(json::obj(keys, vals));
+  }
+  rows.push(json::null());
+  rows.push(json::bool(true));
+  rows.push(json::float(2.0));
+  rows.push(json::float(1e21));
+  rows.push(json::float(0.0001));
+  rows.push(json::arr(Vec::new()));
+  let d = json::arr(rows);
+  print(to_string(json::stringify(core::clone(&d))));
+  print(to_string(json::stringify_pretty(core::clone(&d), 2)));
+  print(json::kind(core::clone(&d)));
+  print(json::kind(json::null()));
+  print(to_string(json::stringify_pretty(core::clone(&d), 9)));
+  print(to_string(json::array_len(core::clone(&d))));
+  let f = json::at(core::clone(&d), 0) ?? json::null();
+  print(json::kind(core::clone(&f)));
+  print(to_string(json::as_int(json::get(core::clone(&f), "n") ?? json::null())));
+  print(to_string(json::as_int(core::clone(&d))));
+  print(to_string(json::is_null(json::null())));
+  print(to_string(json::as_float(json::int(3))));
+  print(to_string(json::as_bool(json::bool(false))));
+  print(to_string(json::as_string(json::str("s"))));
+  print(to_string(json::object_len(core::clone(&f))));
+  print(to_string(json::object_keys(f)));
+}

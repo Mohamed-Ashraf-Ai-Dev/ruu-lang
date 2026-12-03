@@ -1,0 +1,80 @@
+import kit;
+import kittext;
+import kittext_gpu;
+import kitdraw;
+import ttf;
+import gfx;
+import comp;
+import text_gpu;
+import font_data;
+
+fn count_ink(c: &gfx::Canvas, x0: int32, y0: int32, x1: int32, y1: int32, bg: uint32) -> int64 {
+  var n: int64 = 0;
+  var y = y0;
+  while y < y1 {
+    var x = x0;
+    while x < x1 {
+      if gfx::px_get(c, x, y) != bg { n += 1; }
+      x += 1;
+    }
+    y += 1;
+  }
+  return n;
+}
+
+fn main() {
+  var fb64: string = "";
+  let fchunks = font_data::font_b64();
+  var fi: uint64 = 0;
+  while fi < fchunks.len() { fb64 = fb64 + fchunks[fi]; fi += 1; }
+  var fdata = binary::zero(0);
+  match binary::base64_decode(fb64) {
+    Ok(d) => { fdata = d; }
+    Err(e) => { print("font-failed"); return; }
+  }
+  var fnt = ttf::parse(fdata);
+  print("font_ok=" + to_string(fnt.ok));
+  let px: int64 = 16;
+  var texts: Vec<string> = Vec::new();
+  texts.push("Total");
+  texts.push("العربية");
+  let m = kittext_gpu::build_metrics(&fnt, px, &texts);
+  let wi = kittext::measure(&m, "i");
+  let wm = kittext::measure(&m, "m");
+  print("i_lt_m=" + to_string(wi < wm) + " proportional=" + to_string(wi != wm));
+  print("total_w_positive=" + to_string(kittext::measure(&m, "Total") > 20) + " ar_w_positive=" + to_string(kittext::measure(&m, "العربية") > 20));
+  print("lh=" + to_string(kittext::line_height(&m)));
+
+  var root = kit::box_col(6, kit::pad(10));
+  kit::add(&mut root, kit::widget(kit::leaf("Total", kit::hug(), kit::hug()), 1, 3368703, 16777215));
+  kit::add(&mut root, kit::widget(kit::leaf("العربية", kit::hug(), kit::hug()), 2, 2245529, 16777215));
+  kittext::layout(&mut root, 200, 120, &m);
+  let r0 = root.children[0].rect;
+  print("leaf0_w=" + to_string(r0.w) + " h=" + to_string(r0.h) + " match=" + to_string(r0.w == kittext::measure(&m, "Total")));
+
+  var c = gfx::new_canvas(200, 120);
+  let bg = gfx::rgb(0, 0, 0);
+  gfx::clear(&mut c, bg);
+  let imgs: Vec<comp::Img> = Vec::new();
+  let runs = kittext::collect_runs(&root);
+  print("runs=" + to_string(runs.len()) + " rtl1=" + to_string(runs[1].rtl));
+  let saved = kittext::mute(&mut root);
+  kitdraw::draw(&root, &mut c, &imgs);
+  kittext::unmute(&mut root, &saved);
+  // backgrounds only: leaf 0 filled with its bg colour everywhere (no bitmap-font ink): count pixels != bg colour
+  let bgc = gfx::rgba(51, 102, 255, 255);
+  let r0x = r0.x as int32; let r0y = r0.y as int32;
+  print("muted_bitmap_ink=" + to_string(count_ink(&c, r0x, r0y, r0x + (r0.w as int32), r0y + (r0.h as int32), bgc)));
+  kittext_gpu::draw_runs_cpu(&mut c, &fnt, &runs, px);
+  let ink0 = count_ink(&c, r0x, r0y, r0x + (r0.w as int32), r0y + (r0.h as int32), bgc);
+  print("cpu_ink0=" + to_string(ink0 > 20));
+  let r1 = root.children[1].rect;
+  let bg1 = gfx::rgba(34, 85, 153, 255);
+  let ink1 = count_ink(&c, r1.x as int32, r1.y as int32, (r1.x + r1.w) as int32, (r1.y + r1.h) as int32, bg1);
+  print("cpu_ink1=" + to_string(ink1 > 20));
+  // atlas: builds cells for all glyphs of both runs
+  var at = text_gpu::atlas_new(512, 512);
+  var c2 = gfx::new_canvas(512, 600);
+  let cells = kittext_gpu::atlas_for_runs(&mut at, &mut c2, &fnt, &runs, px, 400, bg);
+  print("atlas_cells=" + to_string(cells > 8));
+}

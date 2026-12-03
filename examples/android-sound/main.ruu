@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// android-sound: demonstrates the `sound` module on a phone. The app writes a small wav it
+// carries in code (a 440 Hz square wave, 1.5 s) into the app files dir, plays it looping at
+// 70% volume, fires two overlapping one-shots on top of the loop, then stops. Real files
+// (wav/ogg/mp3, whatever the platform decodes) work the same way: get the bytes onto the
+// filesystem (fs::write_bytes, a download, ...) and hand sound::load the path.
+//
+// Build: node bin/ruu.js build android examples/android-sound/main.ruu \
+//          --package=dev.ruu.snd0 --name=RuuSound --type=debug-apk --out=build
+import gfx;
+import sound;
+import android;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+
+fn show(c: gfx::Canvas, line1: string, line2: string) {
+  gfx::clear(c, gfx::rgb(24, 28, 40));
+  gfx::draw_text(c, "ruu sound demo", 40, 80, 4, gfx::rgb(235, 240, 250));
+  gfx::draw_text(c, line1, 40, 180, 3, gfx::rgb(180, 220, 180));
+  gfx::draw_text(c, line2, 40, 240, 3, gfx::rgb(160, 170, 190));
+  unsafe { ruu_gfx_blit(0, 0); ruu_gfx_swap(); }
+}
+
+// A 44-byte PCM wav header for 8000 Hz mono 16-bit, data size 23976 (666 periods x 36 bytes),
+// then the periods: 9 samples at +8000 (0x1F40 little-endian), 9 at -8000 (0xE0C0) = ~441 Hz.
+fn make_beep() -> Result<string> {
+  let hdr = binary::hex_decode("52494646CC5D000057415645666d74201000000001000100401F0000803E00000200100064617461A85D0000")?;
+  let period = binary::hex_decode("401F401F401F401F401F401F401F401F401FC0E0C0E0C0E0C0E0C0E0C0E0C0E0C0E0C0E0")?;
+  let wav = binary::concat(hdr, binary::repeat(period, 666));
+  let dir = os::env("GFX_DIR") ?? ".";
+  let path = dir + "/beep.wav";
+  fs::write_bytes(path, wav)?;
+  return core::ok(path);
+}
+
+fn main() {
+  var c = gfx::new_canvas(1080, 2400);
+  match make_beep() {
+    Err(e) => { show(c, "cannot write beep.wav", e.code); }
+    Ok(path) => {
+      match sound::load(path) {
+        Err(e) => { show(c, "load failed", e.code); }
+        Ok(s) => {
+          sound::set_volume(&s, 0.7);
+          sound::set_looping(&s, true);
+          sound::play(&s);
+          show(c, "looping 440 Hz for 5 s", "dur=" + to_string(s.duration_ms) + " ms");
+          android::sleep_ms(5000);
+          show(c, "two one-shots on top", "they overlap the loop");
+          sound::play_once(path, 1.0);
+          android::sleep_ms(300);
+          sound::play_once(path, 0.5);
+          android::sleep_ms(5000);
+          sound::stop(&s);
+          sound::free(&s);
+          show(c, "done", "the loop is stopped and freed");
+        }
+      }
+    }
+  }
+  // keep the process alive so the presented frame stays on screen
+  while true { android::sleep_ms(1000); }
+}

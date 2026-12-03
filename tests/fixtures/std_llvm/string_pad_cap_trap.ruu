@@ -1,0 +1,5 @@
+fn main() {
+  print("before");
+  print(string::pad_left("x", 30000000, "a"));
+  print("not reached");
+}

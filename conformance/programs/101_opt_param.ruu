@@ -1,0 +1,9 @@
+// Optional parameters: a literal value, a copy of it, and none.
+fn f(a: ?int32) -> int32 { return a ?? 0; }
+fn main() {
+  let x: ?int32 = 4;
+  let y: ?int32 = x;
+  print(to_string(f(x)));
+  print(to_string(f(y)));
+  print(to_string(f(none)));
+}

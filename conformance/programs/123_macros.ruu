@@ -1,0 +1,32 @@
+// Macros: expression use, statement use with break/continue, hygiene, nesting, string holes,
+// an `ident` parameter as a member name, and arguments that must not regroup.
+macro double(x) { x * 2 }
+macro swap(a, b) { let t = a; a = b; b = t; }
+macro stop_at(i, k) { if i == k { break; } }
+macro skip_odd(i) { if i % 2 == 1 { continue; } }
+macro inc(x) { x + 1 }
+macro inc2(x) { inc!(inc!(x)) }
+macro get(f: ident, o) { o.f }
+macro callp(f: ident, v) { math::f(v) }
+
+struct P { x: int64, y: int64 }
+
+fn main() {
+  print(to_string(double!(3 + 1)));
+  print(to_string(inc2!(5)));
+  var a = 1;
+  var b = 2;
+  swap!(a, b);
+  print("{a},{b}");
+  var s = 0;
+  for i in 0..10 {
+    skip_odd!(i);
+    if i >= 6 { stop_at!(i, 6); }
+    s = s + i;
+  }
+  print(to_string(s));
+  let p = P { x: 7, y: 8 };
+  print(to_string(get!(x, p)));
+  print(to_string(callp!(sign_int, -9)));
+  print("hole {double!(a)}");
+}

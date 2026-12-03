@@ -1,0 +1,19 @@
+// verify traps like assert, and a rule's require/ensure are ordinary contracts.
+rule withdraw(balance: int64, amount: int64) -> int64
+  require amount > 0
+  require amount <= balance
+  ensure result == balance - amount
+{
+  return balance - amount;
+}
+
+fn main() {
+  let n = 3;
+  assert n > 0, "n must be positive";
+  verify n < 10;
+  print("checks passed");
+  print(to_string(withdraw(100, 30)));
+  var i = 0;
+  while i < 3 { verify i < 5; i += 1; }
+  print(to_string(i));
+}

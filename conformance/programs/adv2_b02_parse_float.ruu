@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn showf(s: string) {
+  match string::parse_float(s) { Ok(n) => { print("ok " + to_string(n)); } Err(e) => { print("err " + e.code + " " + e.message); } }
+}
+fn main() {
+  showf("0");
+  showf("1.5");
+  showf("-0.0");
+  showf(".5");
+  showf("5.");
+  showf("1e3");
+  showf("1E-2");
+  showf("inf");
+  showf("NaN");
+  showf("-Infinity");
+  showf("1_0");
+  showf("0x1p3");
+  showf(" 1");
+  showf("1 ");
+  showf("1e400");
+  showf("4.9e-324");
+  showf("1e-400");
+  showf("+1.5");
+  showf("--1");
+  showf("");
+}

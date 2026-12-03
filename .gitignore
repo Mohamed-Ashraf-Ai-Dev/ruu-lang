@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Build artifacts written by `ruu build` and `ruu clean`
+build/
+
+# Packed tarballs
+*.tgz
+
+# Editor and OS noise
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Local toolchain downloads (see docs/BACKENDS.md)
+zig/
+*.tar.xz
+
+# Logs and coverage
+*.log
+coverage/
+tools/webharness/artifacts/

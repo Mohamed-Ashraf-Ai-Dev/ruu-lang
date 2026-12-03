@@ -1,0 +1,10 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn pick(v: &Vec<int64>, i: uint64) -> ?int64 { return v.get(i); }
+fn main() {
+  var v: Vec<int64> = Vec::new();
+  v.push(7);
+  let a: ?int64 = pick(&v, 0);
+  print("{core::unwrap(a) + 1}");
+  let b: ?int64 = pick(&v, 5);
+  print("{core::unwrap(b)}");
+}

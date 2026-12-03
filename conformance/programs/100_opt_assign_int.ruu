@@ -1,0 +1,7 @@
+// Optional int32 declared none, assigned a value later, read with ??.
+fn main() {
+  var a: ?int32 = none;
+  print(to_string(a ?? 3));
+  a = 10;
+  print(to_string(a ?? 3));
+}

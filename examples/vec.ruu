@@ -1,0 +1,24 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A sieve of Eratosthenes built on Vec<bool> and Vec<uint32>.
+fn primes_below(n: uint32) -> Vec<uint32> {
+  var composite: Vec<bool> = Vec::new();
+  for i in 0..n { composite.push(false); }
+  var primes: Vec<uint32> = Vec::new();
+  for i in 2..n {
+    if composite[i as uint64] { continue; }
+    primes.push(i);
+    var j: uint32 = i * i;
+    while j < n {
+      composite[j as uint64] = true;
+      j += i;
+    }
+  }
+  return primes;
+}
+
+fn main() {
+  let p = primes_below(20);
+  print(to_string(p));
+  print(to_string(p.len()));
+  print(to_string(p.get(100) == none));
+}

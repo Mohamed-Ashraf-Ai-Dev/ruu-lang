@@ -1,0 +1,6 @@
+// MIN / -1 does not fit; it must trap, not wrap.
+fn main() {
+  let d: int64 = -9223372036854775807 - 1;
+  print(to_string(d + 1));
+  print(to_string(d / -1));
+}

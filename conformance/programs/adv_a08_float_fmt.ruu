@@ -1,0 +1,14 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn main() {
+  let xs: Vec<float64> = Vec::from([0.1 + 0.2, 1.0, -0.0, 1e21, 1e-7, 123456789.125, 1.5e300, 5e-324, 0.000001, 100.0, 1e15, 1e16, 123456789012345680.0]);
+  var i: uint64 = 0;
+  while i < xs.len() { print(to_string(xs[i])); i += 1; }
+  let z: float64 = 0.0;
+  print(to_string(1.0 / z));
+  print(to_string(-1.0 / z));
+  print(to_string(z / z));
+  let f: float32 = 0.1;
+  print(to_string(f));
+  print(to_string(f as float64));
+  print(to_string(16777217.0 as float32));
+}

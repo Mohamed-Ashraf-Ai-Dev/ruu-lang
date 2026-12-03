@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn main() {
+  print(to_string(string::split("", ",")));
+  print(to_string(string::split(",", ",")));
+  print(to_string(string::split("abc", "")));
+  print(string::repeat("x", 0) + "|");
+  print(string::replace_all("aaa", "a", "aa"));
+  print(string::replace_all("abc", "", "-"));
+  print(string::pad_left("abc", 2, "0"));
+  print(string::pad_left("a", 4, "xy"));
+  print(string::join(&string::lines("a\nb\r\nc\n"), "|"));
+  print(to_string(string::lines("")));
+  print(to_string(string::find("abc", "")));
+  print(to_string(string::rfind("abc", "")));
+  print(to_string(string::find("", "a")));
+  print(to_string(string::is_empty("")));
+  
+}

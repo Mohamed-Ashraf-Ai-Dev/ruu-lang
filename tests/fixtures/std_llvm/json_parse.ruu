@@ -1,0 +1,36 @@
+fn show(s: string) {
+  let r = json::parse(s);
+  match r {
+    Result::Ok(v) => print(to_string(json::stringify(v))),
+    Result::Err(e) => print(e.code + " | " + e.message),
+  }
+}
+fn main() {
+  show("\{\"a\": [1, 2.50, -0.0, 1.5e3, 79.50, 9223372036854775807, -9223372036854775808, true, null, \"x\\u00e9\\ud83d\\ude00\"], \"b\": \{\}\}");
+  show("[1,]");
+  show("\{\"a\":1,\"a\":2\}");
+  show("  ");
+  show("[1] x");
+  show("\"abc");
+  show("\"\\q\"");
+  show("\"\\u12\"");
+  show("tru");
+  show("-");
+  show("1.");
+  show("1e");
+  show("é");
+  show("\"é\" x");
+  show("[\"é\", ?]");
+  show("\"a\tb\"");
+  show("01");
+  show("0.1e-3");
+  show("123456789012345678.5");
+  show("0.30000000000000004");
+  show("1E2");
+  show("-0");
+  show("1e400");
+  show("[12345678901234567890]");
+  show("\{\"k\" 1\}");
+  show("\{1:2\}");
+  show("[[[]]]");
+}

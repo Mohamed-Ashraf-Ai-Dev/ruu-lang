@@ -1,0 +1,15 @@
+fn show(r: Result<string>) {
+  match r { Ok(s) => { io::print_line("[" + s + "]"); } Err(e) => { io::print_line("ERR " + e.code + " " + e.message); } }
+}
+fn main() {
+  io::print("a");
+  io::print_line("b");
+  io::eprint("e1");
+  io::eprint_line("e2");
+  show(io::read_line());
+  show(io::read_line());
+  show(io::read_line());
+  show(io::read_all());
+  show(io::read_line());
+  show(io::read_all());
+}

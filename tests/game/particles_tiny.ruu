@@ -1,0 +1,29 @@
+// particles with the smallest lifetimes: every division by life must stay finite.
+import particles;
+
+fn main() {
+  var s = particles::new(1, 10);
+  let e1 = particles::emit(&mut s, 0.0, 0.0, 1.0, 1.0, 5.0e-324, 1.0, 3.0);
+  // age 0, life 5e-324: age / life = 0, so the size is the start size 1
+  print("emit " + to_string(e1) + " frac " + to_string(particles::life_frac(&s, 0)) + " size " + to_string(particles::size(&s, 0)));
+  // any dt > 0 is far above that life: the particle dies at the first update
+  let u = particles::update(&mut s, 1.0e-300, 0.0, 0.0);
+  print("update " + to_string(u) + " count " + to_string(particles::count(&s)));
+  let n = particles::burst(&mut s, 5, 0.0, 0.0, 1.0, 2.0, 0.0, 6.0, 5.0e-324, 5.0e-324, 1.0, 2.0);
+  print("burst " + to_string(n) + " count " + to_string(particles::count(&s)));
+  var i: int64 = 0;
+  var bad = 0;
+  while i < particles::count(&s) {
+    let f = particles::life_frac(&s, i);
+    let z = particles::size(&s, i);
+    if f - f != 0.0 || z - z != 0.0 || f < 0.0 || f > 1.0 { bad += 1; }
+    i += 1;
+  }
+  print("bad " + to_string(bad));
+  let u2 = particles::update(&mut s, 0.5, 0.0, 0.0);
+  print("after update count " + to_string(particles::count(&s)));
+  // a life just inside the (tiny, large) range
+  let e2 = particles::emit(&mut s, 0.0, 0.0, 0.0, 0.0, 1.0e6, 1.0, 3.0);
+  let u3 = particles::update(&mut s, 1.0, 0.0, 0.0);
+  print("long " + to_string(e2) + " frac " + to_string(particles::life_frac(&s, 0)) + " size " + to_string(particles::size(&s, 0)));
+}

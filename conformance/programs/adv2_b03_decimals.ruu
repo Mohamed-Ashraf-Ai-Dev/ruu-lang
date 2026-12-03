@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn main() {
+  let a = 0.10d;
+  let b = 3d;
+  print(to_string(a * b));
+  print(to_string(a - 0.30d));
+  print(to_string(-a));
+  print(to_string(1.50d == 1.5d));
+  print(to_string(1.50d < 1.5000001d));
+  print(to_string(div_round(1d, 3d, 10, "half_up")));
+  print(to_string(div_round(-1d, 3d, 3, "half_even")));
+  print(to_string(div_round(2.5d, 1d, 0, "half_even")));
+  print(to_string(div_round(3.5d, 1d, 0, "half_even")));
+  print(to_string(div_round(-2.5d, 1d, 0, "half_up")));
+  print(to_string(div_round(-2.5d, 1d, 0, "half_down")));
+  print(to_string(div_round(-2.1d, 1d, 0, "ceil")));
+  print(to_string(div_round(-2.1d, 1d, 0, "up")));
+  print(to_string(123456789012345678901234567890.123456789d * 10d));
+  print(to_string(0.000000000000000001d * 0.000000000000000001d));
+}

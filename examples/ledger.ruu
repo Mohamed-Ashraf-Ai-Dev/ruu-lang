@@ -1,0 +1,69 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A small ledger: exact money, an enum for the direction, a contract on posting,
+// and a balance that can never be computed with floating point.
+enum Kind { Deposit, Withdrawal }
+
+struct Entry {
+  label: string,
+  kind: Kind,
+  amount: money,
+}
+
+impl Entry {
+  // The amount with its direction applied.
+  fn signed(self) -> money {
+    match self.kind {
+      Kind::Deposit => self.amount,
+      Kind::Withdrawal => 0d - self.amount,
+    }
+  }
+
+  fn line(&self) -> string {
+    match self.kind {
+      Kind::Deposit => "in   " + self.label,
+      Kind::Withdrawal => "out  " + self.label,
+    }
+  }
+}
+
+struct Ledger {
+  entries: Vec<Entry>,
+}
+
+impl Ledger {
+  fn new() -> Self {
+    return Self { entries: Vec::new() };
+  }
+
+  // Posting one entry adds exactly one row: the contract checks it.
+  fn post(&mut self, e: Entry)
+    ensure self.entries.len() == old(self.entries.len()) + 1
+  {
+    self.entries.push(e);
+  }
+
+  fn balance(&self) -> money {
+    var total: money = 0d;
+    for e in self.entries { total += e.signed(); }
+    return total;
+  }
+}
+
+fn main() {
+  var book = Ledger::new();
+  book.post(Entry { label: "salary", kind: Kind::Deposit, amount: 2500.00d });
+  book.post(Entry { label: "rent", kind: Kind::Withdrawal, amount: 900.00d });
+  book.post(Entry { label: "groceries", kind: Kind::Withdrawal, amount: 123.45d });
+  book.post(Entry { label: "refund", kind: Kind::Deposit, amount: 12.05d });
+
+  for e in book.entries {
+    print(e.line() + "  " + to_string(e.amount));
+  }
+  print("-------");
+  print("balance  " + to_string(book.balance()));
+  // Share of the balance that rent took, rounded once, with a named rule.
+  let rent: money = 900.00d;
+  let share = div_round(rent, book.balance(), 4, "half_even");
+  print("rent share  " + to_string(share));
+  print("entries  " + to_string(book.entries.len()));
+}

@@ -1,0 +1,165 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Float helpers, written in Ruu. None of them traps: NaN and the infinities come back unchanged
+// (or NaN where noted), and every |x| >= 4e15 is already a whole number, so it is returned as is.
+// The sign of zero is kept: trunc(-0.5), ceil(-0.5) and round(-0.2) are -0.0.
+
+// The largest whole number below or equal to `x`.
+pub fn floor(x: float64) -> float64 {
+  if x != x { return x; }
+  if x == 0.0 { return x; }
+  if x >= 4000000000000000.0 { return x; }
+  if x <= -4000000000000000.0 { return x; }
+  let t = x as int64 as float64;
+  if t > x { return t - 1.0; }
+  return t;
+}
+
+// The smallest whole number above or equal to `x`.
+pub fn ceil(x: float64) -> float64 {
+  return -floor(-x);
+}
+
+// `x` with its fraction cut off (toward zero).
+pub fn trunc(x: float64) -> float64 {
+  if x < 0.0 { return ceil(x); }
+  return floor(x);
+}
+
+// The nearest whole number; halves round away from zero (2.5 is 3.0, -2.5 is -3.0).
+pub fn round(x: float64) -> float64 {
+  if x != x { return x; }
+  if x < 0.0 { return -round(-x); }
+  let f = floor(x);
+  if x - f >= 0.5 { return f + 1.0; }
+  return f;
+}
+
+// `x` minus its whole part, with the sign of `x`. NaN for NaN and the infinities.
+pub fn fract(x: float64) -> float64 {
+  if !is_finite(x) { return 0.0 / 0.0; }
+  return x - trunc(x);
+}
+
+// True for NaN only.
+pub fn is_nan(x: float64) -> bool {
+  return x != x;
+}
+
+// True unless `x` is NaN or an infinity.
+pub fn is_finite(x: float64) -> bool {
+  return x == x && x <= 1.7976931348623157e308 && x >= -1.7976931348623157e308;
+}
+
+// `x` limited to [lo, hi]. NaN when `lo` or `hi` is NaN or `lo` is above `hi`; a NaN `x` stays NaN.
+pub fn clamp(x: float64, lo: float64, hi: float64) -> float64 {
+  if lo != lo || hi != hi || lo > hi { return 0.0 / 0.0; }
+  if x != x { return x; }
+  if x < lo { return lo; }
+  if x > hi { return hi; }
+  return x;
+}
+
+// The sign of `x` as -1.0, 0.0 or 1.0. NaN stays NaN and the sign of zero is kept.
+pub fn sign(x: float64) -> float64 {
+  if x != x { return x; }
+  if x > 0.0 { return 1.0; }
+  if x < 0.0 { return -1.0; }
+  return x;
+}
+
+// The smaller of `a` and `b`. When one is NaN the other comes back; NaN only when both are.
+pub fn min(a: float64, b: float64) -> float64 {
+  if a != a { return b; }
+  if b != b { return a; }
+  if a < b { return a; }
+  return b;
+}
+
+// The larger of `a` and `b`. When one is NaN the other comes back; NaN only when both are.
+pub fn max(a: float64, b: float64) -> float64 {
+  if a != a { return b; }
+  if b != b { return a; }
+  if a > b { return a; }
+  return b;
+}
+
+// The point `t` of the way from `a` to `b`: t = 0.0 gives `a`, t = 1.0 gives `b`,
+// values outside [0, 1] extrapolate.
+pub fn lerp(a: float64, b: float64, t: float64) -> float64 {
+  return a + (b - a) * t;
+}
+
+// The remainder of `x / y` with the sign of `x` (like C fmod). NaN when `y` is zero or NaN
+// or `x` is not finite; an infinite `y` leaves `x` unchanged.
+pub fn fmod(x: float64, y: float64) -> float64 {
+  if x != x || y != y || y == 0.0 || !is_finite(x) { return 0.0 / 0.0; }
+  if !is_finite(y) { return x; }
+  return x - trunc(x / y) * y;
+}
+
+// sqrt(x*x + y*y) computed without overflowing on large inputs. NaN when either is NaN.
+pub fn hypot(x: float64, y: float64) -> float64 {
+  if is_nan(x) || is_nan(y) { return 0.0 / 0.0; }
+  if !is_finite(x) || !is_finite(y) { return 1.0 / 0.0; }
+  let ax = math::abs_float(x);
+  let ay = math::abs_float(y);
+  let hi = if ax > ay { ax } else { ay };
+  if hi == 0.0 { return 0.0; }
+  if !is_finite(hi) { return hi; }
+  let lo = if ax > ay { ay } else { ax };
+  let r = lo / hi;
+  return hi * math::sqrt_float(1.0 + r * r);
+}
+
+// `x` rounded to `places` decimal places, halves away from zero (like round). Exact for
+// |places| up to 22; larger magnitudes still compute but lose meaning. NaN and the
+// infinities come back unchanged.
+pub fn round_to(x: float64, places: int64) -> float64 {
+  if !is_finite(x) { return x; }
+  var p = 1.0;
+  var n = places;
+  if n < 0 { n = -n; }
+  var i: int64 = 0;
+  while i < n { p = p * 10.0; i = i + 1; }
+  if places < 0 { p = 1.0 / p; }
+  return round(x * p) / p;
+}
+
+// True when `a` and `b` are within `eps` of each other. False when any of them is NaN;
+// two equal infinities count as equal.
+pub fn approx_eq(a: float64, b: float64, eps: float64) -> bool {
+  if is_nan(a) || is_nan(b) || is_nan(eps) { return false; }
+  if !is_finite(a) || !is_finite(b) { return a == b; }
+  let d = a - b;
+  if !is_finite(d) { return false; }
+  return math::abs_float(d) <= eps;
+}
+
+// Degrees to radians and back.
+pub fn deg_to_rad(deg: float64) -> float64 { return deg * 0.017453292519943295; }
+
+pub fn rad_to_deg(rad: float64) -> float64 { return rad * 57.29577951308232; }
+
+// `x` to the integer power `n`, by squaring. A negative n inverts the result, 0^0 is 1,
+// and over- or underflow gives the natural infinity or zero instead of an error.
+pub fn powi(x: float64, n: int64) -> float64 {
+  var base = x;
+  var e = n;
+  if e < 0 { base = 1.0 / x; e = -e; }
+  var r = 1.0;
+  while e > 0 {
+    if e % 2 == 1 { r = r * base; }
+    base = base * base;
+    e = e / 2;
+  }
+  return r;
+}
+
+// `mag` with the sign of `sgn`. The sign of zero counts (so does the sign of an infinity);
+// a NaN `sgn` counts as positive and a NaN `mag` stays NaN.
+pub fn copysign(mag: float64, sgn: float64) -> float64 {
+  if mag != mag { return mag; }
+  let neg = sgn < 0.0 || (sgn == 0.0 && 1.0 / sgn < 0.0);
+  if neg { return if mag < 0.0 { mag } else { -mag }; }
+  return if mag < 0.0 { -mag } else { mag };
+}

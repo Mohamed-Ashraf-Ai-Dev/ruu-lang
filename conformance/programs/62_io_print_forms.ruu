@@ -1,0 +1,7 @@
+// io:: print forms: print adds a newline, print_line too, eprint goes to stderr only.
+fn main() {
+  io::print("no newline, ");
+  io::print_line("then newline");
+  io::eprint_line("to stderr");
+  print("last");
+}

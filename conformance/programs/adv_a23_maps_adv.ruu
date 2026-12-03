@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn main() {
+  var m = collections::map_new();
+  m = collections::map_set(m, "é", 1);
+  m = collections::map_set(m, "e", 2);
+  m = collections::map_set(m, "😀", 3);
+  m = collections::map_set(m, "～", 4);
+  m = collections::map_set(m, "", 5);
+  m = collections::map_set(m, "Z", 6);
+  m = collections::map_set(m, "a", 7);
+  print(to_string(collections::map_keys(core::clone(&m))));
+  print(to_string(collections::map_values(core::clone(&m))));
+  m = collections::map_remove(m, "missing");
+  print(to_string(collections::map_len(core::clone(&m))));
+  var s = collections::set_new();
+  s = collections::set_add(s, "b");
+  s = collections::set_add(s, "a");
+  s = collections::set_add(s, "b");
+  print(to_string(collections::set_len(core::clone(&s))));
+}

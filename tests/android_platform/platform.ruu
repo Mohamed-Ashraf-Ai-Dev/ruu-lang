@@ -1,0 +1,35 @@
+import android;
+fn main() {
+  match android::http_get("http://127.0.0.1:" + (os::env("TEST_PORT") ?? "0") + "/ok") {
+    Ok(b) => { print("http ok " + b); }
+    Err(e) => { print("http ERR " + to_string(e)); }
+  }
+  match android::http_get("http://127.0.0.1:" + (os::env("TEST_PORT") ?? "0") + "/missing") {
+    Ok(b) => { print("missing ok " + b); }
+    Err(e) => { print("missing ERR " + to_string(e)); }
+  }
+  match android::http_post("http://127.0.0.1:" + (os::env("TEST_PORT") ?? "0") + "/echo", "text/plain; charset=utf-8", "line1\nline2") {
+    Ok(b) => { print("post ok " + b); }
+    Err(e) => { print("post ERR " + to_string(e)); }
+  }
+  match android::http_get("http://127.0.0.1:" + (os::env("TEST_PORT") ?? "0") + "/big") {
+    Ok(b) => { print("big len " + to_string(string::byte_len(b))); }
+    Err(e) => { print("big ERR " + to_string(e)); }
+  }
+  match android::play_tone(440, 100) {
+    Ok(_) => { print("tone ok"); }
+    Err(e) => { print("tone ERR " + to_string(e)); }
+  }
+  match android::play_tone(0, 100) {
+    Ok(_) => { print("tone0 ok"); }
+    Err(e) => { print("tone0 ERR " + to_string(e)); }
+  }
+  match android::accel() {
+    Ok(a) => { print("accel " + to_string(a.x) + " " + to_string(a.y) + " " + to_string(a.z)); }
+    Err(e) => { print("accel ERR " + to_string(e)); }
+  }
+  android::keyboard_show();
+  var i: int32 = 0;
+  while i < 30 && !android::keyboard_done() { android::sleep_ms(50); i += 1; }
+  print("kbd " + android::keyboard_text() + " done=" + to_string(android::keyboard_done()));
+}

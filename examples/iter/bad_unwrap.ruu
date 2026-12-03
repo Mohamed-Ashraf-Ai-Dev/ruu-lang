@@ -1,0 +1,2 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn main() { let x: int64 = 3; print("{core::unwrap(x)}"); }

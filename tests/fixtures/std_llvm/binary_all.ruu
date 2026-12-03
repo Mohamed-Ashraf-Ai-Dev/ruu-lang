@@ -1,0 +1,47 @@
+fn show(r: Result<bytes>) {
+  match r { Ok(b) => print("ok " + binary::hex_encode(b)), Err(e) => print("err " + to_string(e)) }
+}
+fn main() {
+  let b = binary::from_utf8("héllo");
+  print(to_string(binary::len(b)));
+  print(binary::hex_encode(b));
+  print(binary::base64_encode(b));
+  print(binary::base64_encode(binary::from_utf8("a")));
+  print(binary::base64_encode(binary::from_utf8("ab")));
+  print(binary::base64_encode(binary::from_utf8("")));
+  show(binary::hex_decode("00 ff 10"));
+  show(binary::hex_decode("abc"));
+  show(binary::hex_decode("zz"));
+  show(binary::base64_decode("aGVsbG8="));
+  show(binary::base64_decode("aGVsbG8"));
+  show(binary::base64_decode("aGVsbG9="));
+  show(binary::base64_decode("a=Vs"));
+  show(binary::base64_decode("a*Vs"));
+  show(binary::base64_decode(""));
+  show(binary::slice(b, 1, 3));
+  show(binary::slice(b, 3, 1));
+  show(binary::slice(b, 0, 99));
+  match binary::get(b, 1) { Ok(x) => print(to_string(x)), Err(e) => print(to_string(e)) }
+  match binary::get(b, 9) { Ok(x) => print(to_string(x)), Err(e) => print(to_string(e)) }
+  print(binary::hex_encode(binary::concat(b, binary::zero(2))));
+  print(binary::hex_encode(binary::repeat(binary::from_utf8("ab"), 3)));
+  print(binary::hex_encode(binary::copy(b)));
+  match binary::to_utf8(b) { Ok(s) => print(s), Err(e) => print(to_string(e)) }
+  match binary::hex_decode("c328") { Ok(x) => match binary::to_utf8(x) { Ok(s) => print(s), Err(e) => print(to_string(e)) }, Err(e) => print(to_string(e)) }
+  match binary::hex_decode("f09f9880") { Ok(x) => match binary::to_utf8(x) { Ok(s) => print(s), Err(e) => print(to_string(e)) }, Err(e) => print(to_string(e)) }
+  match binary::hex_decode("eda080") { Ok(x) => match binary::to_utf8(x) { Ok(s) => print(s), Err(e) => print(to_string(e)) }, Err(e) => print(to_string(e)) }
+  show(binary::xor(binary::from_utf8("ab"), binary::from_utf8("  ")));
+  show(binary::xor(binary::from_utf8("ab"), binary::from_utf8(" ")));
+  print(to_string(binary::compare(binary::from_utf8("a"), binary::from_utf8("b"))));
+  print(to_string(binary::compare(binary::from_utf8("ab"), binary::from_utf8("a"))));
+  print(to_string(binary::compare(binary::from_utf8("a"), binary::from_utf8("a"))));
+  print(to_string(binary::equal_ct(b, binary::copy(b))));
+  print(to_string(binary::equal_ct(b, binary::from_utf8("x"))));
+  print(binary::hex_encode(binary::u32_be(4294967295)));
+  print(binary::hex_encode(binary::u32_be(258)));
+  print(binary::hex_encode(binary::u64_be(18446744073709551615)));
+  match binary::u32_from_be(binary::u32_be(3000000000)) { Ok(x) => print(to_string(x)), Err(e) => print(to_string(e)) }
+  match binary::u64_from_be(binary::u64_be(18446744073709551615)) { Ok(x) => print(to_string(x)), Err(e) => print(to_string(e)) }
+  match binary::u32_from_be(b) { Ok(x) => print(to_string(x)), Err(e) => print(to_string(e)) }
+  match binary::u64_from_be(b) { Ok(x) => print(to_string(x)), Err(e) => print(to_string(e)) }
+}

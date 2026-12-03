@@ -1,0 +1,19 @@
+// webaudio: tone() before resume() on a suspended context (run with STUB_FROZEN=1: currentTime
+// stays 0 until resume). The note is scheduled at the frozen time, then a later one at the real time.
+import webaudio;
+
+fn main() {
+  let c = webaudio::create();
+  match c {
+    Err(e) => { print("create err"); }
+    Ok(a) => {
+      print("state " + webaudio::state(&a) + " now " + to_string(webaudio::now(&a)));
+      let r = webaudio::tone(&a, 440.0, 1.0, "sine", 0.5, 0.5);
+      match r { Ok(v) => { print("early tone ok"); } Err(e) => { print("early tone err " + e.message); } }
+      let rr = webaudio::resume(&a);
+      print("state " + webaudio::state(&a) + " now " + to_string(webaudio::now(&a)));
+      let r2 = webaudio::tone(&a, 440.0, 1.0, "sine", 0.5, 0.5);
+      match r2 { Ok(v) => { print("late tone ok"); } Err(e) => { print("late tone err " + e.message); } }
+    }
+  }
+}

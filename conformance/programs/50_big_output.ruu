@@ -1,0 +1,5 @@
+// 5000 lines of output through a pipe: buffering and flush at exit must not lose or reorder bytes.
+fn main() {
+  for i in 0..5000 { print("line " + to_string(i)); }
+  print("done");
+}

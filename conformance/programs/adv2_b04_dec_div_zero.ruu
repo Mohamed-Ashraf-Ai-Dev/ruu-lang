@@ -1,0 +1,2 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn main() { print(to_string(div_round(1d, 0d, 2, "down"))); }

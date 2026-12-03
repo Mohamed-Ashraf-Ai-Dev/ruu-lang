@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A command-line tool: statistics for the file named on the command line.
+//
+//   ruu run --cap=args examples/filestats.ruu -- notes.txt
+//
+// Needs --cap=args (os::args is denied by default). Uses os::args, `?` in main, a Result return from main (an Err prints the error and
+// exits 1), os::exit for the usage case, and the Unicode-aware string classes.
+// With no file name it prints usage and exits 0, so it also runs as a plain example.
+struct Stats {
+  lines: uint64,
+  words: uint64,
+  chars: uint64,
+  letters: uint64,
+  digits: uint64,
+  upper: uint64,
+  punct: uint64,
+  spaces: uint64,
+  longest: uint64,
+}
+
+fn measure(text: string) -> Stats {
+  var s = Stats { lines: 0, words: 0, chars: 0, letters: 0, digits: 0, upper: 0, punct: 0, spaces: 0, longest: 0 };
+  for line in string::split(text, "\n") {
+    if string::is_empty(line) { continue; }
+    s.lines = s.lines + 1;
+    var width: uint64 = 0;
+    var in_word = false;
+    for c in string::chars(line) {
+      width = width + 1;
+      s.chars = s.chars + 1;
+      if string::is_whitespace(c) {
+        s.spaces = s.spaces + 1;
+        in_word = false;
+        continue;
+      }
+      if !in_word { s.words = s.words + 1; in_word = true; }
+      if string::is_alphabetic(c) { s.letters = s.letters + 1; }
+      if string::is_digit(c) { s.digits = s.digits + 1; }
+      if string::is_uppercase(c) { s.upper = s.upper + 1; }
+      if string::is_punctuation(c) { s.punct = s.punct + 1; }
+    }
+    if width > s.longest { s.longest = width; }
+  }
+  return s;
+}
+
+fn main() -> Result<()> {
+  let args = os::args();
+  if args.len() == 0 {
+    print("usage: filestats FILE");
+    print("prints line, word and character counts for FILE");
+    os::exit(0);
+  }
+  let path = args[0];
+  let text = fs::read_text(path)?;
+  let s = measure(text);
+  print("file:     {path}");
+  print("lines:    {s.lines}");
+  print("words:    {s.words}");
+  print("chars:    {s.chars}");
+  print("letters:  {s.letters}");
+  print("digits:   {s.digits}");
+  print("upper:    {s.upper}");
+  print("punct:    {s.punct}");
+  print("spaces:   {s.spaces}");
+  print("longest:  {s.longest}");
+  return core::ok(());
+}

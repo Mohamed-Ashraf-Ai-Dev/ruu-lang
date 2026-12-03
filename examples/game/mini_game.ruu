@@ -1,0 +1,175 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Mini game for the browser: a player on a floor catches falling coins.
+// Logic is in mini_core.ruu (scene, collide, physics2d, particles, tween). This file reads input,
+// drives the frames with canvas::request_frame and draws.
+//   Move: gamepad stick 0 (dead zone 0.15), arrow keys or A/D, or the on-screen buttons.
+//   Jump: gamepad button 0, space or W or the up arrow, or the on-screen button.
+// Build for the browser with either backend:
+//   ruu build --backend=wasm --target=html examples/game/mini_game.ruu   (pure Ruu compiled to wasm)
+//   ruu build --backend=js --target=html examples/game/mini_game.ruu
+import mini_core;
+import canvas;
+import gamepad;
+import js;
+
+// The frame callback re-requests itself, so it is kept in a one-element list the closure can read.
+var LOOP: Vec<fn(float64)> = Vec::new();
+// Held controls, set by keyboard and touch events: 0 left, 1 right, 2 jump (keys), 3 left, 4 right, 5 jump (touch).
+var HELD: Vec<int64> = Vec::new();
+
+fn hold(slot: int64, v: int64) { HELD[slot as uint64] = v; }
+
+fn input_x() -> float64 {
+  var x = 0.0;
+  if gamepad::available() {
+    let pr = gamepad::read(0);
+    match pr {
+      Ok(p) => { x = gamepad::axis(&p, 0, 0.15); }
+      Err(_) => { x = 0.0; }
+    }
+  }
+  var k = 0.0;
+  if HELD[0] + HELD[3] > 0 { k -= 1.0; }
+  if HELD[1] + HELD[4] > 0 { k += 1.0; }
+  if k != 0.0 { return k; }
+  return x;
+}
+
+fn input_jump() -> bool {
+  if HELD[2] + HELD[5] > 0 { return true; }
+  if !gamepad::available() { return false; }
+  let pr = gamepad::read(0);
+  match pr {
+    Ok(p) => { return gamepad::button_pressed(&p, 0); }
+    Err(_) => { return false; }
+  }
+}
+
+// 0 = not a game key, 1 = left, 2 = right, 3 = jump
+fn classify(k: string) -> int64 {
+  if k == "ArrowLeft" || k == "a" || k == "A" { return 1; }
+  if k == "ArrowRight" || k == "d" || k == "D" { return 2; }
+  if k == "ArrowUp" || k == "w" || k == "W" || k == " " { return 3; }
+  return 0;
+}
+
+fn key_of(a: js::Args) -> int64 {
+  let ev = a.get(0);
+  let kr = ev.get("key");
+  match kr {
+    Ok(kv) => {
+      let c = classify(kv.to_str());
+      if c > 0 { ev.call0("preventDefault"); }
+      return c;
+    }
+    Err(_) => { return 0; }
+  }
+}
+
+fn style(el: js::Value, css: string) {
+  let r = el.get("style");
+  match r { Ok(st) => { st.set_str("cssText", css); } Err(_) => {} }
+}
+
+// Keyboard and on-screen buttons. Any failure here (no window, no document) just leaves them out.
+fn setup_controls() {
+  let win = js::global();
+  let down = js::callback(|a: js::Args| -> js::Value {
+    let c = key_of(a);
+    if c > 0 { hold(c - 1, 1); }
+    return js::undefined();
+  });
+  let up = js::callback(|a: js::Args| -> js::Value {
+    let c = key_of(a);
+    if c > 0 { hold(c - 1, 0); }
+    return js::undefined();
+  });
+  win.call2("addEventListener", js::str("keydown"), down);
+  win.call2("addEventListener", js::str("keyup"), up);
+  let dr = win.get("document");
+  match dr {
+    Err(_) => {}
+    Ok(doc) => {
+      let box = doc.call1("createElement", js::str("div"));
+      match box {
+        Err(_) => {}
+        Ok(bx) => {
+          style(bx, "display:flex;gap:8px;margin-top:8px;touch-action:none;user-select:none");
+          var slot: int64 = 3;
+          while slot < 6 {
+            let label = if slot == 3 { "<" } else if slot == 4 { ">" } else { "jump" };
+            let br = doc.call1("createElement", js::str("button"));
+            match br {
+              Err(_) => {}
+              Ok(b) => {
+                b.set_str("textContent", label);
+                style(b, "font:20px monospace;padding:12px 22px;touch-action:none");
+                let s2 = slot;
+                let press = js::callback(|a: js::Args| -> js::Value { hold(s2, 1); return js::undefined(); });
+                let release = js::callback(|a: js::Args| -> js::Value { hold(s2, 0); return js::undefined(); });
+                b.call2("addEventListener", js::str("pointerdown"), press);
+                b.call2("addEventListener", js::str("pointerup"), release);
+                b.call2("addEventListener", js::str("pointerleave"), release);
+                b.call2("addEventListener", js::str("pointercancel"), release);
+                bx.call1("appendChild", b);
+              }
+            }
+            slot += 1;
+          }
+          let ui = doc.call1("getElementById", js::str("ui"));
+          match ui { Ok(u) => { u.call1("appendChild", bx); } Err(_) => {} }
+        }
+      }
+    }
+  }
+}
+
+fn draw(cv: int32, g: &mini_core::Game) {
+  canvas::set_fill(cv, "#10131c");
+  canvas::fill_rect(cv, 0.0, 0.0, 320.0, 200.0);
+  canvas::set_fill(cv, "#3b4252");
+  canvas::fill_rect(cv, 0.0, 190.0, 320.0, 10.0);
+  canvas::set_fill(cv, "#ebcb8b");
+  var i: int64 = 0;
+  while i < mini_core::coin_count(g) {
+    canvas::fill_circle(cv, mini_core::coin_x(g, i), mini_core::coin_y(g, i), 6.0);
+    i += 1;
+  }
+  canvas::set_fill(cv, "#a3be8c");
+  var k: int64 = 0;
+  while k < mini_core::particle_count(g) {
+    let sz = mini_core::particle_size(g, k);
+    canvas::fill_rect(cv, mini_core::particle_x(g, k) - sz * 0.5, mini_core::particle_y(g, k) - sz * 0.5, sz, sz);
+    k += 1;
+  }
+  canvas::set_fill(cv, "#88c0d0");
+  canvas::fill_rect(cv, mini_core::player_x(g) - 10.0, mini_core::player_y(g) - 10.0, 20.0, 20.0);
+  canvas::set_fill(cv, "#ffffff");
+  canvas::set_font(cv, to_string(12.0 * mini_core::pulse(g)) + "px monospace");
+  canvas::fill_text(cv, "score " + to_string(mini_core::score(g)), 8.0, 16.0);
+}
+
+fn main() {
+  var n: int64 = 0;
+  while n < 6 { HELD.push(0); n += 1; }
+  let cv = canvas::create(320, 200);
+  canvas::mount(cv);
+  setup_controls();
+  var g = mini_core::new();
+  var last = -1.0;
+  let tick = |t: float64| {
+    var dt = 1.0 / 60.0;
+    if last >= 0.0 {
+      dt = (t - last) / 1000.0;
+      if dt > 0.05 { dt = 0.05; }
+      if dt < 0.0 { dt = 0.0; }
+    }
+    last = t;
+    mini_core::step(&mut g, dt, input_x(), input_jump());
+    draw(cv, &g);
+    let next = LOOP[0];
+    let id = canvas::request_frame(next);
+  };
+  LOOP.push(tick);
+  let id = canvas::request_frame(tick);
+}

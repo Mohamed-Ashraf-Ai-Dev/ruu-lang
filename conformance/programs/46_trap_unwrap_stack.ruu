@@ -1,0 +1,13 @@
+// Trap inside nested calls and a method; position is the innermost operation.
+struct M { d: int32 }
+impl M { fn go(&self, x: int32) -> int32 { return x / self.d; } }
+
+fn outer(m: &M, x: int32) -> int32 { return inner(m, x) + 1; }
+fn inner(m: &M, x: int32) -> int32 { return m.go(x) * 2; }
+
+fn main() {
+  let ok = M { d: 2 };
+  print(to_string(outer(&ok, 10)));
+  let bad = M { d: 0 };
+  print(to_string(outer(&bad, 10)));
+}

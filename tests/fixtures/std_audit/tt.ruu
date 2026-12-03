@@ -1,0 +1,20 @@
+fn main() {
+  print(time::format_iso(1700000000123));
+  print(to_string(testing::eq_int(1, 1, "m")));
+  print(to_string(testing::eq_int(1, 2, "m")));
+  print(to_string(testing::eq_string("a", "b", "s")));
+  print(to_string(testing::eq_bool(true, true, "b")));
+  print(to_string(testing::eq_bytes(binary::zero(1), binary::zero(2), "y")));
+  print(to_string(testing::eq_decimal(1.5d, 1.50d, "d")));
+  print(to_string(testing::eq(Vec::from([1]), Vec::from([1]), "v")));
+  print(to_string(testing::eq(1, 2, "v")));
+  print(to_string(testing::check(false, "chk")));
+  print(to_string(testing::fail("boom")));
+  let r = testing::check(false, "q");
+  print(testing::describe(r));
+  print(to_string(testing::passed(r)));
+  print(to_string(testing::passed(testing::check(true, "q"))));
+  testing::require(testing::check(true, "ok"), "fine");
+  testing::require(r, "must hold");
+  print("unreached");
+}

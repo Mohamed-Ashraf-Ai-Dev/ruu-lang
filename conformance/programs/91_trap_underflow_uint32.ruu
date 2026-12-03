@@ -1,0 +1,9 @@
+// Unsigned underflow at uint32: the trap message carries the offending value, so a wrong value is a MISMATCH.
+fn sub(a: uint32, b: uint32) -> uint32 { return a - b; }
+fn main() {
+  let a: uint32 = 70000;
+  let b: uint32 = 4000000000;
+  print(to_string(sub(b, a)));
+  print(to_string(sub(a, b)));
+  print("unreachable");
+}

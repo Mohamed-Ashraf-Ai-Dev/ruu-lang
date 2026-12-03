@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The interpreter's pure-plan fast path must handle `??` and optional chains exactly
+// like the full evaluator: a one-line helper with `??` in its return crashed the
+// planner with "bad int op ??" (attacker 2). Regression lock on every backend.
+struct Inner { v: int32 }
+struct Outer { inner: ?Inner }
+
+fn half(x: int32) -> ?int32 { if x > 0 { return x; } return none; }
+fn pick(x: int32) -> int32 { return half(x) ?? -1; }
+fn deep(o: Outer) -> int32 { return o.inner?.v ?? 0; }
+fn first(a: ?int32, b: ?int32) -> int32 { return a ?? b ?? 9; }
+
+fn main() {
+  print(to_string(pick(3)));
+  print(to_string(pick(0)));
+  print(to_string(deep(Outer { inner: Inner { v: 5 } })));
+  print(to_string(deep(Outer { inner: none })));
+  print(to_string(first(none, 4)));
+  print(to_string(first(none, none)));
+}

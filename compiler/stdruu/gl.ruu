@@ -1,0 +1,433 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// gl: WebGL from Ruu. The raw layer is the gl_* functions (one per WebGL call, handles are
+// int32, 0 is "none"); on top of it are helpers written in Ruu that compile programs,
+// upload Vec data, check errors and make textures. Use it from the html build:
+//   ruu build prog.ruu --backend=js --target=html --out=out     (open out/program.html)
+// `ruu run` has no page, so a gl call there stops with a located host error.
+//
+// Typical start:
+//   import gl;
+//   let ctx = gl::start(640, 480, true);          // canvas + context (0 on failure)
+//   let p = gl::program(VS, FS);                  // 0 on failure, the log goes to stderr
+//   gl::loop_frames(|| { ... draw ... });         // once per animation frame
+//
+// Numbers cross the host boundary through a staging list (gl_stage_*), so data never has to
+// be an array: upload_f32 / upload_u16 do the loop for you.
+
+import web;
+import reactive;
+
+pub const DEPTH_BUFFER_BIT: int32 = 256;
+pub const STENCIL_BUFFER_BIT: int32 = 1024;
+pub const COLOR_BUFFER_BIT: int32 = 16384;
+pub const POINTS: int32 = 0;
+pub const LINES: int32 = 1;
+pub const LINE_LOOP: int32 = 2;
+pub const LINE_STRIP: int32 = 3;
+pub const TRIANGLES: int32 = 4;
+pub const TRIANGLE_STRIP: int32 = 5;
+pub const TRIANGLE_FAN: int32 = 6;
+pub const ZERO: int32 = 0;
+pub const ONE: int32 = 1;
+pub const SRC_ALPHA: int32 = 770;
+pub const ONE_MINUS_SRC_ALPHA: int32 = 771;
+pub const DST_ALPHA: int32 = 772;
+pub const ONE_MINUS_DST_ALPHA: int32 = 773;
+pub const SRC_COLOR: int32 = 768;
+pub const ONE_MINUS_SRC_COLOR: int32 = 769;
+pub const FRONT: int32 = 1028;
+pub const BACK: int32 = 1029;
+pub const CW: int32 = 2304;
+pub const CCW: int32 = 2305;
+pub const NEVER: int32 = 512;
+pub const LESS: int32 = 513;
+pub const EQUAL: int32 = 514;
+pub const LEQUAL: int32 = 515;
+pub const GREATER: int32 = 516;
+pub const NOTEQUAL: int32 = 517;
+pub const GEQUAL: int32 = 518;
+pub const ALWAYS: int32 = 519;
+pub const CULL_FACE: int32 = 2884;
+pub const BLEND: int32 = 3042;
+pub const DEPTH_TEST: int32 = 2929;
+pub const SCISSOR_TEST: int32 = 3089;
+pub const STENCIL_TEST: int32 = 2960;
+pub const POLYGON_OFFSET_FILL: int32 = 32823;
+pub const BYTE: int32 = 5120;
+pub const UNSIGNED_BYTE: int32 = 5121;
+pub const SHORT: int32 = 5122;
+pub const UNSIGNED_SHORT: int32 = 5123;
+pub const INT: int32 = 5124;
+pub const UNSIGNED_INT: int32 = 5125;
+pub const FLOAT: int32 = 5126;
+pub const ARRAY_BUFFER: int32 = 34962;
+pub const ELEMENT_ARRAY_BUFFER: int32 = 34963;
+pub const STATIC_DRAW: int32 = 35044;
+pub const DYNAMIC_DRAW: int32 = 35048;
+pub const STREAM_DRAW: int32 = 35040;
+pub const VERTEX_SHADER: int32 = 35633;
+pub const FRAGMENT_SHADER: int32 = 35632;
+pub const TEXTURE_2D: int32 = 3553;
+pub const TEXTURE_CUBE_MAP: int32 = 34067;
+pub const NEAREST: int32 = 9728;
+pub const LINEAR: int32 = 9729;
+pub const NEAREST_MIPMAP_NEAREST: int32 = 9984;
+pub const LINEAR_MIPMAP_NEAREST: int32 = 9985;
+pub const NEAREST_MIPMAP_LINEAR: int32 = 9986;
+pub const LINEAR_MIPMAP_LINEAR: int32 = 9987;
+pub const REPEAT: int32 = 10497;
+pub const CLAMP_TO_EDGE: int32 = 33071;
+pub const MIRRORED_REPEAT: int32 = 33648;
+pub const ALPHA: int32 = 6406;
+pub const RGB: int32 = 6407;
+pub const RGBA: int32 = 6408;
+pub const LUMINANCE: int32 = 6409;
+pub const DEPTH_COMPONENT: int32 = 6402;
+pub const DEPTH_COMPONENT16: int32 = 33189;
+pub const DEPTH_STENCIL: int32 = 34041;
+pub const DEPTH_STENCIL_ATTACHMENT: int32 = 33306;
+pub const COLOR_ATTACHMENT0: int32 = 36064;
+pub const DEPTH_ATTACHMENT: int32 = 36096;
+pub const STENCIL_ATTACHMENT: int32 = 36128;
+pub const FRAMEBUFFER_COMPLETE: int32 = 36053;
+pub const UNPACK_FLIP_Y_WEBGL: int32 = 37440;
+pub const UNPACK_PREMULTIPLY_ALPHA_WEBGL: int32 = 37441;
+pub const UNPACK_ALIGNMENT: int32 = 3317;
+pub const MAX_TEXTURE_SIZE: int32 = 3379;
+pub const MAX_TEXTURE_IMAGE_UNITS: int32 = 34930;
+pub const MAX_VERTEX_ATTRIBS: int32 = 34921;
+pub const NO_ERROR: int32 = 0;
+pub const INVALID_ENUM: int32 = 1280;
+pub const INVALID_VALUE: int32 = 1281;
+pub const INVALID_OPERATION: int32 = 1282;
+pub const OUT_OF_MEMORY: int32 = 1285;
+pub const INVALID_FRAMEBUFFER_OPERATION: int32 = 1286;
+
+pub extern "js" fn gl_canvas(w: int32, h: int32) -> int32;
+pub extern "js" fn gl_mount(c: int32);
+pub extern "js" fn gl_create(canvas: int32, antialias: bool) -> int32;
+pub extern "js" fn gl_use(ctx: int32);
+pub extern "js" fn gl_version() -> int32;
+pub extern "js" fn gl_last_log() -> string;
+pub extern "js" fn gl_error() -> int32;
+pub extern "js" fn gl_ext(name: string) -> bool;
+pub extern "js" fn gl_param_int(p: int32) -> int32;
+pub extern "js" fn gl_param_string(p: int32) -> string;
+pub extern "js" fn gl_canvas_w() -> int32;
+pub extern "js" fn gl_canvas_h() -> int32;
+pub extern "js" fn gl_resize(w: int32, h: int32);
+pub extern "js" fn gl_shader(kind: int32, src: string) -> int32;
+pub extern "js" fn gl_program(vs: int32, fs: int32, attribs: string) -> int32;
+pub extern "js" fn gl_bind_attrib(p: int32, loc: int32, name: string);
+pub extern "js" fn gl_use_program(p: int32);
+pub extern "js" fn gl_attrib_loc(p: int32, name: string) -> int32;
+pub extern "js" fn gl_uniform_loc(p: int32, name: string) -> int32;
+pub extern "js" fn gl_delete_object(h: int32);
+pub extern "js" fn gl_u1f(l: int32, x: float64);
+pub extern "js" fn gl_u2f(l: int32, x: float64, y: float64);
+pub extern "js" fn gl_u3f(l: int32, x: float64, y: float64, z: float64);
+pub extern "js" fn gl_u4f(l: int32, x: float64, y: float64, z: float64, w: float64);
+pub extern "js" fn gl_u1i(l: int32, x: int32);
+pub extern "js" fn gl_u_mat4(l: int32);
+pub extern "js" fn gl_u_mat3(l: int32);
+pub extern "js" fn gl_u_vec3_array(l: int32);
+pub extern "js" fn gl_u_vec4_array(l: int32);
+pub extern "js" fn gl_u_float_array(l: int32);
+pub extern "js" fn gl_stage_clear();
+pub extern "js" fn gl_stage_push(x: float64);
+pub extern "js" fn gl_stage_push2(a: float64, b: float64);
+pub extern "js" fn gl_stage_push3(a: float64, b: float64, c: float64);
+pub extern "js" fn gl_stage_push4(a: float64, b: float64, c: float64, d: float64);
+pub extern "js" fn gl_stage_len() -> int32;
+pub extern "js" fn gl_stage_parse(s: string);
+pub extern "js" fn gl_buffer() -> int32;
+pub extern "js" fn gl_bind_buffer(target: int32, b: int32);
+pub extern "js" fn gl_buffer_data_f32(target: int32, usage: int32);
+pub extern "js" fn gl_buffer_data_u16(target: int32, usage: int32);
+pub extern "js" fn gl_buffer_data_u32(target: int32, usage: int32);
+pub extern "js" fn gl_buffer_data_u8(target: int32, usage: int32);
+pub extern "js" fn gl_buffer_sub_f32(target: int32, byte_offset: int32);
+pub extern "js" fn gl_buffer_alloc(target: int32, bytes: int32, usage: int32);
+pub extern "js" fn gl_vao() -> int32;
+pub extern "js" fn gl_bind_vao(v: int32);
+pub extern "js" fn gl_enable_attrib(loc: int32);
+pub extern "js" fn gl_disable_attrib(loc: int32);
+pub extern "js" fn gl_attrib_ptr(loc: int32, size: int32, kind: int32, normalized: bool, stride: int32, offset: int32);
+pub extern "js" fn gl_attrib_divisor(loc: int32, d: int32);
+pub extern "js" fn gl_viewport(x: int32, y: int32, w: int32, h: int32);
+pub extern "js" fn gl_scissor(x: int32, y: int32, w: int32, h: int32);
+pub extern "js" fn gl_destroy(ctx: int32);
+pub extern "js" fn gl_create_web(canvas: int32, antialias: bool) -> int32;
+pub extern "js" fn gl_clear_color(r: float64, g: float64, b: float64, a: float64);
+pub extern "js" fn gl_clear_depth(d: float64);
+pub extern "js" fn gl_clear(mask: int32);
+pub extern "js" fn gl_enable(cap: int32);
+pub extern "js" fn gl_disable(cap: int32);
+pub extern "js" fn gl_blend_func(s: int32, d: int32);
+pub extern "js" fn gl_blend_func_separate(s: int32, d: int32, sa: int32, da: int32);
+pub extern "js" fn gl_depth_func(f: int32);
+pub extern "js" fn gl_depth_mask(b: bool);
+pub extern "js" fn gl_color_mask(r: bool, g: bool, b: bool, a: bool);
+pub extern "js" fn gl_cull_face(m: int32);
+pub extern "js" fn gl_front_face(m: int32);
+pub extern "js" fn gl_line_width(w: float64);
+pub extern "js" fn gl_pixel_store(p: int32, v: int32);
+pub extern "js" fn gl_draw_arrays(mode: int32, first: int32, count: int32);
+pub extern "js" fn gl_draw_elements(mode: int32, count: int32, kind: int32, offset: int32);
+pub extern "js" fn gl_draw_arrays_instanced(mode: int32, first: int32, count: int32, n: int32);
+pub extern "js" fn gl_draw_elements_instanced(mode: int32, count: int32, kind: int32, offset: int32, n: int32);
+pub extern "js" fn gl_texture() -> int32;
+pub extern "js" fn gl_bind_texture(target: int32, t: int32, unit: int32);
+pub extern "js" fn gl_tex_params(target: int32, min_filter: int32, mag_filter: int32, wrap_s: int32, wrap_t: int32);
+pub extern "js" fn gl_generate_mipmap(target: int32);
+pub extern "js" fn gl_tex_image_bytes(target: int32, w: int32, h: int32);
+pub extern "js" fn gl_tex_image_empty(target: int32, w: int32, h: int32, internal: int32, format: int32, kind: int32);
+pub extern "js" fn gl_tex_from_url(t: int32, url: string, ready: fn());
+pub extern "js" fn gl_tex_from_text(t: int32, s: string, px: float64, css: string, family: string) -> int32;
+pub extern "js" fn gl_tex_from_canvas(t: int32, canvas: int32);
+pub extern "js" fn gl_text_texture(s: string, px: float64, css: string) -> int32;
+pub extern "js" fn gl_tex_w(t: int32) -> int32;
+pub extern "js" fn gl_tex_h(t: int32) -> int32;
+pub extern "js" fn gl_framebuffer() -> int32;
+pub extern "js" fn gl_bind_framebuffer(f: int32);
+pub extern "js" fn gl_fb_texture(attachment: int32, t: int32);
+pub extern "js" fn gl_renderbuffer() -> int32;
+pub extern "js" fn gl_rb_storage(rb: int32, format: int32, w: int32, h: int32);
+pub extern "js" fn gl_fb_renderbuffer(attachment: int32, rb: int32);
+pub extern "js" fn gl_fb_status() -> int32;
+pub extern "js" fn gl_read_pixels(x: int32, y: int32, w: int32, h: int32);
+pub extern "js" fn gl_pixel(i: int32) -> int32;
+pub extern "js" fn gl_loop(frame: fn());
+pub extern "js" fn gl_stop();
+pub extern "js" fn gl_time() -> float64;
+pub extern "js" fn gl_frames() -> int32;
+pub extern "js" fn gl_key(code: string) -> bool;
+pub extern "js" fn gl_key_pressed(code: string) -> bool;
+pub extern "js" fn gl_mouse_x() -> float64;
+pub extern "js" fn gl_mouse_y() -> float64;
+pub extern "js" fn gl_mouse_down() -> bool;
+pub extern "js" fn gl_mouse_pressed() -> bool;
+pub extern "js" fn gl_wheel() -> float64;
+pub extern "js" fn gl_dpr() -> float64;
+// ---------------------------------------------------------------------------------------
+// Helpers written in Ruu
+// ---------------------------------------------------------------------------------------
+
+fn log_error(msg: string) { io::eprint_line("gl: " + msg); }
+
+// Name of a WebGL error code.
+pub fn error_name(code: int32) -> string {
+  if code == 0 { return "NO_ERROR"; }
+  if code == INVALID_ENUM { return "INVALID_ENUM"; }
+  if code == INVALID_VALUE { return "INVALID_VALUE"; }
+  if code == INVALID_OPERATION { return "INVALID_OPERATION"; }
+  if code == OUT_OF_MEMORY { return "OUT_OF_MEMORY"; }
+  if code == INVALID_FRAMEBUFFER_OPERATION { return "INVALID_FRAMEBUFFER_OPERATION"; }
+  return "error " + to_string(code);
+}
+
+// Reads WebGL's error flag; prints `label: NAME` to stderr and returns false when one was set.
+pub fn check(label: string) -> bool {
+  var ok = true;
+  var n = 0;
+  while n < 8 {
+    let e = gl_error();
+    if e == 0 { return ok; }
+    log_error(label + ": " + error_name(e));
+    ok = false;
+    n += 1;
+  }
+  return ok;
+}
+
+// A canvas of the given size added to the page, with a WebGL context on it that becomes the
+// current one. Returns the context id, or 0 (and prints why) when WebGL is not available.
+pub fn start(w: int32, h: int32, antialias: bool) -> int32 {
+  let c = gl_canvas(w, h);
+  gl_mount(c);
+  let ctx = gl_create(c, antialias);
+  if ctx == 0 { log_error("cannot create a WebGL context: " + gl_last_log()); }
+  return ctx;
+}
+
+// Like `start`, but the canvas goes inside `parent` (a `web::Node`, for example a `ui` page
+// element) instead of the top of the page, so a routed page can own its canvas: it leaves the
+// DOM with the page. Works with the web host's handles whether or not the ui host is installed (a plain web page or a ui site).
+// The canvas scales down to the width of its container (CSS max-width 100%).
+pub fn start_in(parent: web::Node, w: int32, h: int32, antialias: bool) -> int32 {
+  let c = web::create("canvas");
+  c.set_attr("width", to_string(w));
+  c.set_attr("height", to_string(h));
+  c.set_style("max-width", "100%");
+  c.set_style("display", "block");
+  parent.append(c);
+  let ctx = gl_create_web(c.h, antialias);
+  if ctx == 0 { log_error("cannot create a WebGL context: " + gl_last_log()); }
+  // On a ui page this ends with the page: leaving the route frees the context.
+  if ctx != 0 { reactive::cleanup(|| { gl_destroy(ctx); }); }
+  return ctx;
+}
+
+// Frees a context: its objects, its frame loop (when it owns the running one) and the browser's
+// WebGL context. `start_in` does this by itself when its ui page goes away.
+pub fn destroy(ctx: int32) { gl_destroy(ctx); }
+
+// The same on a canvas you made yourself (gl_canvas, or ui's canvas element).
+pub fn start_on(canvas: int32, antialias: bool) -> int32 {
+  let ctx = gl_create(canvas, antialias);
+  if ctx == 0 { log_error("cannot create a WebGL context: " + gl_last_log()); }
+  return ctx;
+}
+
+// Compiles and links a program from two source strings. On failure prints the compiler log
+// and returns 0.
+pub fn program(vs_src: string, fs_src: string) -> int32 {
+  return program_attribs(vs_src, fs_src, "");
+}
+
+// Like program, but binds the named attributes (separated by spaces) to locations 0, 1, 2...
+// so a VAO can be set up without asking the program.
+pub fn program_attribs(vs_src: string, fs_src: string, attribs: string) -> int32 {
+  let vs = gl_shader(VERTEX_SHADER, vs_src);
+  if vs == 0 { log_error("vertex shader: " + gl_last_log()); return 0; }
+  let fs = gl_shader(FRAGMENT_SHADER, fs_src);
+  if fs == 0 { log_error("fragment shader: " + gl_last_log()); return 0; }
+  let p = gl_program(vs, fs, attribs);
+  if p == 0 { log_error("link: " + gl_last_log()); return 0; }
+  gl_delete_object(vs);
+  gl_delete_object(fs);
+  return p;
+}
+
+// Stages a Vec and uploads it to the buffer currently bound to `target`.
+pub fn stage(v: &Vec<float64>) {
+  gl_stage_clear();
+  var i: uint64 = 0;
+  let n = v.len();
+  while i < n {
+    gl_stage_push(v[i]);
+    i += 1;
+  }
+}
+
+pub fn upload_f32(target: int32, v: &Vec<float64>, usage: int32) {
+  stage(v);
+  gl_buffer_data_f32(target, usage);
+}
+
+pub fn upload_u16(target: int32, v: &Vec<int32>, usage: int32) {
+  gl_stage_clear();
+  var i: uint64 = 0;
+  let n = v.len();
+  while i < n {
+    gl_stage_push(v[i] as float64);
+    i += 1;
+  }
+  gl_buffer_data_u16(target, usage);
+}
+
+// A new ARRAY_BUFFER holding the floats (left bound).
+pub fn vertex_buffer(v: &Vec<float64>, usage: int32) -> int32 {
+  let b = gl_buffer();
+  gl_bind_buffer(ARRAY_BUFFER, b);
+  upload_f32(ARRAY_BUFFER, v, usage);
+  return b;
+}
+
+// A new ELEMENT_ARRAY_BUFFER holding 16-bit indices. Bind the VAO first: the binding is
+// part of the VAO's state.
+pub fn index_buffer(v: &Vec<int32>, usage: int32) -> int32 {
+  let b = gl_buffer();
+  gl_bind_buffer(ELEMENT_ARRAY_BUFFER, b);
+  upload_u16(ELEMENT_ARRAY_BUFFER, v, usage);
+  return b;
+}
+
+// Points attribute `name` of program p at the bound ARRAY_BUFFER: `size` floats per vertex,
+// `stride` and `offset` in floats. Returns false when the program has no such attribute.
+pub fn attrib(p: int32, name: string, size: int32, stride: int32, offset: int32) -> bool {
+  let loc = gl_attrib_loc(p, name);
+  if loc < 0 { return false; }
+  gl_enable_attrib(loc);
+  gl_attrib_ptr(loc, size, FLOAT, false, stride * 4, offset * 4);
+  return true;
+}
+
+// Texture settings in one call: nearest or linear filtering, clamped or repeated.
+pub fn texture_style(smooth: bool, repeat: bool) {
+  var f = NEAREST;
+  if smooth { f = LINEAR; }
+  var w = CLAMP_TO_EDGE;
+  if repeat { w = REPEAT; }
+  gl_tex_params(TEXTURE_2D, f, f, w, w);
+}
+
+// An RGBA texture from bytes (r,g,b,a each 0..255; row 0 is the bottom row).
+pub fn texture_rgba(w: int32, h: int32, bytes: &Vec<int32>, smooth: bool) -> int32 {
+  let t = gl_texture();
+  gl_bind_texture(TEXTURE_2D, t, 0);
+  gl_stage_clear();
+  var i: uint64 = 0;
+  let n = bytes.len();
+  while i < n {
+    gl_stage_push(bytes[i] as float64);
+    i += 1;
+  }
+  gl_pixel_store(UNPACK_ALIGNMENT, 1);
+  gl_tex_image_bytes(TEXTURE_2D, w, h);
+  texture_style(smooth, false);
+  return t;
+}
+
+// A 1x1 texture of one colour.
+pub fn texture_solid(r: int32, g: int32, b: int32, a: int32) -> int32 {
+  return texture_rgba(1, 1, &Vec::from([r, g, b, a]), false);
+}
+
+// A texture loaded from a url (grey 1x1 until it arrives; `ready` runs when it has).
+pub fn texture_url(url: string, smooth: bool, ready: fn()) -> int32 {
+  let t = gl_texture();
+  gl_tex_from_url(t, url, ready);
+  gl_bind_texture(TEXTURE_2D, t, 0);
+  texture_style(smooth, false);
+  return t;
+}
+
+// A render target: framebuffer `fb` drawing into colour texture `tex` (w*h, with a 16-bit
+// depth buffer). fb is 0 when the browser says the framebuffer is not complete.
+pub struct Target { pub fb: int32, pub tex: int32, pub w: int32, pub h: int32 }
+
+pub fn render_target(w: int32, h: int32) -> Target {
+  let t = gl_texture();
+  gl_bind_texture(TEXTURE_2D, t, 0);
+  gl_tex_image_empty(TEXTURE_2D, w, h, RGBA, RGBA, UNSIGNED_BYTE);
+  texture_style(true, false);
+  let rb = gl_renderbuffer();
+  gl_rb_storage(rb, DEPTH_COMPONENT16, w, h);
+  let fb = gl_framebuffer();
+  gl_bind_framebuffer(fb);
+  gl_fb_texture(COLOR_ATTACHMENT0, t);
+  gl_fb_renderbuffer(DEPTH_ATTACHMENT, rb);
+  let st = gl_fb_status();
+  gl_bind_framebuffer(0);
+  // leave no texture bound: drawing into a texture that is also bound is a WebGL error
+  gl_bind_texture(TEXTURE_2D, 0, 0);
+  if st != FRAMEBUFFER_COMPLETE {
+    log_error("framebuffer incomplete: status " + to_string(st));
+    return Target { fb: 0, tex: t, w: w, h: h };
+  }
+  return Target { fb: fb, tex: t, w: w, h: h };
+}
+
+// Calls `frame` once per animation frame (about 60 times a second) until gl_stop().
+pub fn loop_frames(frame: fn()) { gl_loop(frame); }
+
+// Seconds since the loop started.
+pub fn seconds() -> float64 { return gl_time() / 1000.0; }
+
+// Reads one pixel of the bound framebuffer as 0xRRGGBBAA text "r,g,b,a" (x from the left,
+// y from the BOTTOM). For tests and debugging.
+pub fn pixel_text(x: int32, y: int32) -> string {
+  gl_read_pixels(x, y, 1, 1);
+  return to_string(gl_pixel(0)) + "," + to_string(gl_pixel(1)) + "," + to_string(gl_pixel(2)) + "," + to_string(gl_pixel(3));
+}

@@ -1,0 +1,2 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn main() { var a: uint8 = 255; a *= 255; print(to_string(a)); }

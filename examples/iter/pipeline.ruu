@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+import iter;
+fn main() {
+  let a = iter::range(0, 10).filter(|x: int64| x % 2 == 0).map(|x: int64| x * x);
+  print("{iter::sum(a)}");
+  let v = iter::range(1, 6).map(|x: int64| x + 100).collect();
+  print("{v.len()} {v[4]}");
+  print("{iter::range(0, 100).take(7).count()}");
+  print("{iter::range(0, 5).any(|x: int64| x == 3)} {iter::range(0, 5).all(|x: int64| x < 3)}");
+  let f = iter::range(10, 20).find(|x: int64| x % 7 == 0);
+  print("{f ?? -1}");
+  let z = iter::zip(iter::range(0, 3), iter::range(10, 20)).map(|p: (int64, int64)| p.0 + p.1);
+  print("{iter::sum(z)}");
+  let e = iter::enumerate(iter::range(5, 8)).map(|p: (int64, int64)| p.0 * 100 + p.1);
+  print("{iter::sum(e)}");
+  print("{iter::range(0, 3).chain(iter::range(10, 12)).count()} {iter::count_from(5).skip(2).take(3).fold(0, |a: int64, x: int64| a + x)}");
+  print("{iter::count_from(1).take_while(|x: int64| x < 5).count()}");
+}

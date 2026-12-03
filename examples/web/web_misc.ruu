@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Hash router (works from file://), WebSocket close/error/send-when-closed, observers,
+// binary fetch/upload, blob URLs and shortcuts. Checked by tests/web/misc.e2e.mjs.
+import web;
+
+fn rec(lg: web::Node, k: string, v: string) {
+  let li = web::create("li");
+  li.set_text(k + "=" + v);
+  lg.append(li);
+}
+
+fn main() {
+  let root = web::root();
+  let view = web::create("div");
+  view.set_id("view");
+  let lg = web::create("ul");
+  lg.set_id("log");
+  let target = web::create("div");
+  target.set_id("target");
+  target.set_html_unsafe("<div style=\"height:30px\">t</div>");
+  let spacer = web::create("div");
+  spacer.set_attr("style", "height:2000px");
+  let far = web::create("div");
+  far.set_id("far");
+  far.set_text("far away");
+  root.append(view); root.append(target); root.append(spacer); root.append(far); root.append(lg);
+
+  web::hash_router()
+    .add("/", |r: web::Route| { view.set_text("home"); })
+    .add("/item/:id", |r: web::Route| { view.set_text("item " + (r.param("id") ?? "?") + " q=" + (r.query_param("q") ?? "-")); })
+    .add("/files/*", |r: web::Route| { view.set_text("files " + (r.param("*") ?? "")); })
+    .not_found(|r: web::Route| { view.set_text("missing " + r.path); })
+    .start();
+
+  // WebSocket paths (only when served over http)
+  if web::protocol() == "http:" {
+    let ws = web::ws_open("ws://" + web::hostname() + ":" + web::location_port() + "/ws");
+    rec(lg, "ws.send_early", if ws.send("too soon") { "true" } else { "false" });
+    ws.on_open(|| {
+      rec(lg, "ws.open", to_string(ws.state()));
+      ws.send("bye");
+    });
+    ws.on_close(|c: string| { rec(lg, "ws.close", c + " state=" + to_string(ws.state())); rec(lg, "ws.send_closed", if ws.send("x") { "true" } else { "false" }); });
+    let bad = web::ws_open("ws://127.0.0.1:1/none");
+    bad.on_error(|| { rec(lg, "ws.error", "1"); });
+    bad.on_close(|c: string| { rec(lg, "ws.bad_close", "1"); });
+    let ws2 = web::ws_open("ws://" + web::hostname() + ":" + web::location_port() + "/ws");
+    ws2.on_open(|| { ws2.close(); });
+    ws2.on_close(|c: string| { rec(lg, "ws.client_close", c); });
+
+    // binary fetch and upload
+    web::get("/api/bin").as_binary().send(|r: Result<web::Response>| {
+      match r {
+        Result::Err(e) => { rec(lg, "bin", e.code); }
+        Result::Ok(x) => {
+          match x.bytes() {
+            Result::Ok(b) => { rec(lg, "bin", to_string(binary::len(b)) + " " + binary::hex_encode(core::unwrap_or(binary::slice(b, 0, 4), b)) + " ct=" + (x.header("content-type") ?? "")); }
+            Result::Err(e) => { rec(lg, "bin", e.code); }
+          }
+        }
+      }
+    });
+    web::request("POST", "/api/upload").with_header("content-type", "application/octet-stream").with_base64_body("AAEC/f7/").send(|r: Result<web::Response>| {
+      match r { Result::Ok(x) => { rec(lg, "upload", x.text()); } Result::Err(e) => { rec(lg, "upload", e.code); } }
+    });
+  }
+
+  // observers
+  web::on_visible(far, |vis: bool, ratio: float64| { rec(lg, "visible", if vis { "true" } else { "false" }); });
+  web::on_resize(target, |w: float64, h: float64| { rec(lg, "resize", to_string(w as int32) + "x" + to_string(h as int32)); });
+  web::on_change_of(view, |kind: string, name: string, added: int32, removed: int32| { rec(lg, "mutation", kind + ":" + name + ":" + to_string(added) + ":" + to_string(removed)); });
+  let bu = web::blob_url("text/plain", "aGVsbG8=");
+  rec(lg, "blob_url", if string::starts_with(bu, "blob:") { "blob" } else { bu });
+  web::revoke_url(bu);
+
+  web::shortcut("mod+k", || { rec(lg, "shortcut", "mod+k"); });
+  web::shortcut("shift+?", || { rec(lg, "shortcut", "shift+?"); });
+  web::shortcut("escape", || { rec(lg, "shortcut", "escape"); });
+  rec(lg, "ready", "1");
+}

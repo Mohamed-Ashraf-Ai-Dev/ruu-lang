@@ -1,0 +1,183 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// filesystem: reading, writing and listing files, with explicit errors.
+//
+// Every call that can fail returns Result with a stable code:
+//   fs::not_found     the path does not exist
+//   fs::exists        create_dir hit an existing path
+//   fs::not_a_dir     list_dir or remove_dir on something that is not a directory
+//   fs::is_dir        read_text or write_text on a directory
+//   fs::permission    the OS refused (EACCES/EPERM/EROFS)
+//   fs::outside_root  the path escapes the registry's root, when one is set
+//   fs::not_utf8      read_text on a file that is not valid UTF-8
+//   fs::io            any other operating-system error
+//
+// The registry may be created with a root directory. When it is, every path is
+// resolved inside that root and `..` can never climb out. With no root, paths
+// behave like any other program's paths: relative to the working directory.
+//
+// Three functions answer a yes/no question: exists, is_file and is_dir. Their
+// signature is bool, so a path that cannot be used at all (empty, a NUL byte,
+// outside the root) is answered `false` rather than turned into an error a bool
+// position cannot carry; the functions that open the path report the reason.
+
+import { readFileSync, writeFileSync, appendFileSync, existsSync, statSync, readdirSync, mkdirSync, rmSync, rmdirSync, renameSync, realpathSync, lstatSync } from 'node:fs';
+import { resolve, join, basename, dirname, sep, isAbsolute } from 'node:path';
+import { BadArg, safe, ok } from './values.js';
+
+const checkPath = (p, what = 'path') => {
+  if (typeof p !== 'string') throw new BadArg('std::bad_arg', `${what} must be a string`);
+  if (p.length === 0) throw new BadArg('fs::bad_path', 'path is empty');
+  if (p.includes('\0')) throw new BadArg('fs::bad_path', 'path contains a NUL byte');
+  return p;
+};
+
+// Symlinks: the textual check above cannot see them. Resolve the nearest existing ancestor
+// of the path (and of the root) and require the real location to stay inside the real root.
+// A dangling symlink counts as an escape. (A race between check and use is not closed.)
+const realInsideRoot = (abs, root) => {
+  const real = (p) => {
+    const rest = [];
+    let cur = p;
+    for (;;) {
+      try { return join(realpathSync(cur), ...rest.reverse()); } catch {
+        try { if (lstatSync(cur).isSymbolicLink()) return null; } catch { /* not there */ }
+        const d = dirname(cur);
+        if (d === cur) return p;
+        rest.push(basename(cur));
+        cur = d;
+      }
+    }
+  };
+  const r = real(root), a = real(abs);
+  return r !== null && a !== null && (a === r || a.startsWith(r + sep));
+};
+
+export function register(reg) {
+  const full = (p, what) => {
+    const raw = checkPath(p, what);
+    // resolve() first: a root given as "/tmp/x/" must not turn every child into
+    // "/tmp/x//child", which the prefix test below would then reject.
+    const root = reg.fsRoot ? resolve(reg.fsRoot) : null;
+    if (!root) return isAbsolute(raw) ? resolve(raw) : resolve(process.cwd(), raw);
+    const abs = resolve(root, raw);
+    if ((abs !== root && !abs.startsWith(root + sep)) || !realInsideRoot(abs, root)) {
+      throw new BadArg('fs::outside_root', `path escapes the filesystem root: ${raw}`);
+    }
+    return abs;
+  };
+
+  // For the three predicates: an unusable path is "not there".
+  const probe = (p, fn) => {
+    try {
+      return fn(full(p));
+    } catch (e) {
+      if (e instanceof BadArg) return false;
+      throw e;
+    }
+  };
+
+  // join, basename and dirname are text operations: they touch no filesystem, so
+  // an empty component is not an error and their string signature stays true.
+  const textPath = (p, what) => {
+    if (typeof p !== 'string') throw new BadArg('std::bad_arg', `${what} must be a string`);
+    return p;
+  };
+
+  // Maps a Node error to one of the stable codes above.
+  const ioErr = (e, path) => {
+    const code = e && e.code;
+    if (code === 'ENOENT') return ['fs::not_found', `no such file or directory: ${path}`];
+    if (code === 'EEXIST') return ['fs::exists', `already exists: ${path}`];
+    if (code === 'ENOTDIR') return ['fs::not_a_dir', `not a directory: ${path}`];
+    if (code === 'EISDIR' || code === 'ERR_FS_EISDIR') return ['fs::is_dir', `is a directory: ${path}`];
+    if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') return ['fs::permission', `permission denied: ${path}`];
+    return ['fs::io', `${path}: ${e && e.message ? e.message : String(e)}`];
+  };
+
+  const attempt = (path, fn) => {
+    try {
+      return ok(fn());
+    } catch (e) {
+      if (e instanceof BadArg) throw e;
+      const [code, message] = ioErr(e, path);
+      throw new BadArg(code, message);
+    }
+  };
+
+  reg.define('fs::read_text', 1, safe((p) => {
+    const path = full(p);
+    // Strict: a file that is not valid UTF-8 is an error value, not text with replacement
+    // characters in it. Returning a silently altered string is the one thing a language that
+    // promises exact values must not do. `fs::read_bytes` is there for bytes.
+    return attempt(p, () => {
+      const bytes = readFileSync(path);
+      try {
+        return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      } catch {
+        throw new BadArg('fs::not_utf8', `file is not valid UTF-8: ${p}`);
+      }
+    });
+  }));
+  reg.define('fs::read_bytes', 1, safe((p) => {
+    const path = full(p);
+    return attempt(p, () => new Uint8Array(readFileSync(path)));
+  }));
+  reg.define('fs::write_text', 2, safe((p, s) => {
+    const path = full(p);
+    if (typeof s !== 'string') throw new BadArg('std::bad_arg', 'text must be a string');
+    return attempt(p, () => { writeFileSync(path, s, 'utf8'); return undefined; });
+  }));
+  reg.define('fs::write_bytes', 2, safe((p, b) => {
+    const path = full(p);
+    if (!(b instanceof Uint8Array)) throw new BadArg('std::bad_arg', 'bytes must be a bytes value');
+    return attempt(p, () => { writeFileSync(path, b); return undefined; });
+  }));
+  reg.define('fs::append_text', 2, safe((p, s) => {
+    const path = full(p);
+    if (typeof s !== 'string') throw new BadArg('std::bad_arg', 'text must be a string');
+    return attempt(p, () => { appendFileSync(path, s, 'utf8'); return undefined; });
+  }));
+  reg.define('fs::exists', 1, safe((p) => probe(p, (path) => existsSync(path))));
+  reg.define('fs::is_file', 1, safe((p) => probe(p, (path) => {
+    try { return statSync(path).isFile(); } catch { return false; }
+  })));
+  reg.define('fs::is_dir', 1, safe((p) => probe(p, (path) => {
+    try { return statSync(path).isDirectory(); } catch { return false; }
+  })));
+  reg.define('fs::size', 1, safe((p) => {
+    const path = full(p);
+    return attempt(p, () => BigInt(statSync(path).size));
+  }));
+  reg.define('fs::list_dir', 1, safe((p) => {
+    const path = full(p);
+    return attempt(p, () => {
+      const names = readdirSync(path, { withFileTypes: true }).map((d) => d.name);
+      names.sort();
+      return { $vec: names };
+    });
+  }));
+  reg.define('fs::create_dir', 1, safe((p) => {
+    const path = full(p);
+    return attempt(p, () => { mkdirSync(path); return undefined; });
+  }));
+  reg.define('fs::create_dir_all', 1, safe((p) => {
+    const path = full(p);
+    return attempt(p, () => { mkdirSync(path, { recursive: true }); return undefined; });
+  }));
+  reg.define('fs::remove_file', 1, safe((p) => {
+    const path = full(p);
+    return attempt(p, () => { rmSync(path); return undefined; });
+  }));
+  reg.define('fs::remove_dir', 1, safe((p) => {
+    const path = full(p);
+    return attempt(p, () => { rmdirSync(path); return undefined; });
+  }));
+  reg.define('fs::rename', 2, safe((from, to) => {
+    const a = full(from, 'from');
+    const b = full(to, 'to');
+    return attempt(`${from} -> ${to}`, () => { renameSync(a, b); return undefined; });
+  }));
+  reg.define('fs::join', 2, safe((a, b) => join(textPath(a, 'a'), textPath(b, 'b'))));
+  reg.define('fs::basename', 1, safe((p) => basename(textPath(p))));
+  reg.define('fs::dirname', 1, safe((p) => dirname(textPath(p))));
+}

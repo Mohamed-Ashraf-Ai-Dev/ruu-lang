@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Interop checks run in a browser: exceptions, callbacks of any arity, promises, typed
+// arrays, math.js, marked, an ES module from a CDN. Prints PASS/FAIL lines.
+import js;
+
+fn check(name: string, ok: bool) {
+  if ok { print("PASS " + name); } else { print("FAIL " + name); }
+}
+
+fn part2() {
+  let g = js::global();
+  // callback with 3 args, returns a value to JS
+  let add3 = js::callback(|a: js::Args| -> js::Value {
+    return js::num(a.get(0).to_num() + a.get(1).to_num() + a.get(2).to_num());
+  });
+  var args: Vec<js::Value> = Vec::new();
+  args.push(js::num(1.0)); args.push(js::num(2.0)); args.push(js::num(39.0));
+  let r = add3.apply(js::undefined(), args);
+  match r { Ok(v) => { check("callback arity 3 -> 42", v.to_num() == 42.0); } Err(e) => { check("callback arity 3: " + e.message, false); } }
+
+  // Array.prototype.map with a Ruu callback (callback gets (item, index, array))
+  let arr = js::from_json("[10,20,30]");
+  match arr {
+    Ok(a) => {
+      let f = js::callback(|x: js::Args| -> js::Value { return js::num(x.get(0).to_num() + x.get(1).to_num()); });
+      let m = a.call1("map", f);
+      match m { Ok(v) => { check("Array.map with Ruu callback", v.to_json() == "[10,21,32]"); } Err(e) => { check("map: " + e.message, false); } }
+    }
+    Err(e) => { check("json: " + e.message, false); }
+  }
+
+  // exception from JS comes back as Err
+  let bad = g.call0("noSuchFunction");
+  match bad { Ok(v) => { check("exception caught", false); } Err(e) => { check("exception caught: " + e.message, e.message == "TypeError: noSuchFunction is not a function"); } }
+  let thrown = js::eval("(function(){{ throw new RangeError(\"boom\"); }})");
+  match thrown {
+    Ok(f) => {
+      let rr = f.apply(js::undefined(), Vec::new());
+      match rr { Ok(v) => { check("throw caught", false); } Err(e) => { check("throw caught: " + e.message, e.message == "RangeError: boom"); } }
+    }
+    Err(e) => { check("eval: " + e.message, false); }
+  }
+
+  // typed arrays
+  let ta = js::typed("f64", 3);
+  ta.ta_set(0, 1.5); ta.ta_set(1, 2.5); ta.ta_set(2, 3.0);
+  let sum = js::eval("(function(t){{ return t.reduce((a,b)=>a+b,0); }})");
+  match sum {
+    Ok(f) => { var a2: Vec<js::Value> = Vec::new(); a2.push(ta); let s = f.apply(js::undefined(), a2); match s { Ok(v) => { check("Float64Array sum", v.to_num() == 7.0); } Err(e) => { check("sum " + e.message, false); } } }
+    Err(e) => { check("eval2", false); }
+  }
+  let bytes = js::bytes_from_hex("00ff10");
+  check("bytes hex roundtrip", bytes.to_hex() == "00ff10" && bytes.len() == 3);
+  check("to_floats", ta.to_floats().len() == 3);
+
+  // handle ownership: released handle is an error, not another value
+  let tmp = js::str("x");
+  js::release(tmp);
+  let st = tmp.get("length");
+  match st { Ok(v) => { check("stale handle rejected", false); } Err(e) => { check("stale handle rejected", true); } }
+
+  // math.js loaded as a classic script
+  js::load_script("math.min.js", || {
+    let math = js::global().get("math");
+    match math {
+      Ok(m) => {
+        let r = m.call1("evaluate", js::str("sqrt(3^2 + 4^2) + det([[1,2],[3,4]])"));
+        match r { Ok(v) => { check("math.js evaluate = 3", v.to_num() == 3.0); } Err(e) => { check("math " + e.message, false); } }
+      }
+      Err(e) => { check("math global", false); }
+    }
+    js::load_script("marked.min.js", || {
+      let mk = js::global().get("marked");
+      match mk {
+        Ok(m) => {
+          let h = m.call1("parse", js::str("# Hi\n\n*Ruu* rocks"));
+          match h { Ok(v) => { check("marked html", string::contains(v.to_str(), "<h1>") && string::contains(v.to_str(), "<em>Ruu</em>")); } Err(e) => { check("marked " + e.message, false); } }
+        }
+        Err(e) => { check("marked global", false); }
+      }
+      // Promise: fetch-like async
+      let p = js::eval("new Promise(r => setTimeout(() => r(123), 50))");
+      match p {
+        Ok(pv) => { pv.then(|v: js::Value| { check("promise resolved 123", v.to_num() == 123.0); done(); }, |e: string| { check("promise: " + e, false); }); }
+        Err(e) => { check("promise eval", false); }
+      }
+    }, |e: string| { check("marked load: " + e, false); });
+  }, |e: string| { check("math load: " + e, false); });
+  // a failing load reports an error
+  js::load_script("does-not-exist.js", || { check("missing script errors", false); }, |e: string| { check("missing script errors", true); });
+}
+
+fn done() {
+  // ES module vendored under examples/js/nanoid, namespace handed to Ruu
+  js::import_module("./nanoid/index.browser.js", |m: js::Value| {
+    let f = m.get("nanoid");
+    match f { Ok(fv) => { let id = fv.apply(js::undefined(), Vec::new()); match id { Ok(v) => { check("ES module nanoid (vendored) len 21", string::char_len(v.to_str()) == 21); } Err(e) => { check("nanoid: " + e.message, false); } } } Err(e) => { check("nanoid get", false); } }
+    print("DONE");
+  }, |e: string| { check("ES import: " + e, false); print("DONE"); });
+}
+
+fn main() {
+  part2();
+}

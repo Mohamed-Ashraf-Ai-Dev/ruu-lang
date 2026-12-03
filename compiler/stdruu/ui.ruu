@@ -1,0 +1,774 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// ui: the site framework, written in Ruu. Real DOM, real CSS, a router and reactive state.
+//
+//   import ui;
+//
+// Elements are `web::Node` values (the `web` library), so every Node method works on what ui
+// returns. A page is built by plain functions that take the parent element and add to it. A component is just such a function: props are its arguments, children are a closure
+// `fn(int32)`. State is `ui::state(x)`; reading it with `.get()` inside `ui::view`, `ui::bind_*`
+// or a route page subscribes that spot to the state, and `.set(v)` updates exactly those
+// spots. Layout and style are CSS (`ui::css`, classes, `ui::style`); the base classes
+// (`ui::use_base_css()`) are flex and grid rules.
+//
+// The browser side is the fixed host in compiler/backend/site_host.js; `ruu site build`
+// prerenders every declared route to real HTML and ships the program for the page to take over.
+
+import web;
+import reactive;
+
+extern "js" fn web_release_tree(h: int32);
+extern "js" fn rt_declare(path: string);
+extern "js" fn dom_base() -> string;
+
+// ---------------------------------------------------------------- state
+
+// A reactive cell. The value lives in a closure; `get` inside a view subscribes, `set` re-runs
+// the subscribers. A State is a small copy value: capture it in as many closures as you like.
+pub struct State<T> { pub id: uint64, pub read: fn() -> T, write: fn(T) }
+
+pub fn state<T>(init: T) -> State<T> {
+  var v = init;
+  let id = reactive::signal();
+  let r = || -> T { return core::clone(&v); };
+  let w = |x: T| { v = x; reactive::write(id); };
+  return State { id: id, read: r, write: w };
+}
+
+impl<T> State<T> {
+  pub fn get(&self) -> T {
+    reactive::read(self.id);
+    let f = self.read;
+    return f();
+  }
+  // The current value without subscribing (use it in event handlers).
+  pub fn peek(&self) -> T {
+    let f = self.read;
+    return f();
+  }
+  pub fn set(&self, x: T) {
+    let f = self.write;
+    f(x);
+  }
+  pub fn update(&self, change: fn(T) -> T) {
+    let r = self.read;
+    let w = self.write;
+    w(change(r()));
+  }
+}
+
+// A string state kept in local storage under `key` (read once now, written on every change).
+pub fn persisted(key: string, fallback: string) -> State<string> {
+  let s = state(web::local_storage().get(key) ?? fallback);
+  reactive::effect(|| { web::local_storage().set(key, s.get()); });
+  return s;
+}
+
+// ---------------------------------------------------------------- elements
+
+// The page's root (#ui). `mount` clears what the build prerendered there and returns it, so a
+// program's main starts with `let root = ui::mount();`.
+pub fn mount() -> web::Node {
+  clear(web::root());
+  return web::root();
+}
+
+pub fn el(parent: web::Node, tag: string) -> web::Node {
+  let n = web::create(tag);
+  parent.append(n);
+  return n;
+}
+
+pub fn el_text(parent: web::Node, tag: string, s: string) -> web::Node {
+  let n = el(parent, tag);
+  n.set_text(s);
+  return n;
+}
+
+pub fn raw_text(parent: web::Node, s: string) -> web::Node {
+  let n = web::text_node(s);
+  parent.append(n);
+  return n;
+}
+
+pub fn div(parent: web::Node) -> web::Node { return el(parent, "div"); }
+pub fn h1(parent: web::Node, s: string) -> web::Node { return el_text(parent, "h1", s); }
+pub fn h2(parent: web::Node, s: string) -> web::Node { return el_text(parent, "h2", s); }
+pub fn h3(parent: web::Node, s: string) -> web::Node { return el_text(parent, "h3", s); }
+pub fn p(parent: web::Node, s: string) -> web::Node { return el_text(parent, "p", s); }
+pub fn span(parent: web::Node, s: string) -> web::Node { return el_text(parent, "span", s); }
+pub fn li(parent: web::Node, s: string) -> web::Node { return el_text(parent, "li", s); }
+
+pub fn img(parent: web::Node, src: string, alt: string) -> web::Node {
+  let n = el(parent, "img");
+  n.set_attr("src", src);
+  n.set_attr("alt", alt);
+  return n;
+}
+
+// Chainable setters: they return the node they were given.
+pub fn attr(n: web::Node, k: string, v: string) -> web::Node { n.set_attr(k, v); return n; }
+pub fn style(n: web::Node, k: string, v: string) -> web::Node { n.set_style(k, v); return n; }
+pub fn class(n: web::Node, names: string) -> web::Node { n.set_attr("class", names); return n; }
+pub fn id(n: web::Node, name: string) -> web::Node { n.set_attr("id", name); return n; }
+
+// Removes the children and forgets their handles, so rebuilding a region does not pile up
+// detached elements.
+pub fn clear(n: web::Node) {
+  web_release_tree(n.h);
+  n.clear();
+}
+
+// A stylesheet rule set, added once to the page's head (the same text is added only once).
+var css_seen: Vec<string> = Vec::new();
+var css_scanned: bool = false;
+pub fn css(text: string) {
+  if !css_scanned {
+    // styles a prerendered page already carries count as added
+    css_scanned = true;
+    let kids = web::head().children();
+    var j: uint64 = 0;
+    while j < kids.len() {
+      if kids[j].has_attr("data-ruu") { css_seen.push(kids[j].text()); }
+      j += 1;
+    }
+  }
+  var i: uint64 = 0;
+  while i < css_seen.len() { if css_seen[i] == text { return; } i += 1; }
+  css_seen.push(text);
+  let st = web::create("style");
+  st.set_attr("data-ruu", "");
+  st.set_text(text);
+  web::head().append(st);
+}
+
+pub fn title(s: string) { web::set_title(s); }
+pub fn description(s: string) { meta("description", s); }
+
+var meta_names: Vec<string> = Vec::new();
+var meta_nodes: Vec<web::Node> = Vec::new();
+// Sets <meta name=`name` content=`content`> in the head: an existing one (for example from the
+// prerendered page) is updated, otherwise one is added.
+pub fn meta(name: string, content: string) {
+  var i: uint64 = 0;
+  while i < meta_names.len() {
+    if meta_names[i] == name { meta_nodes[i].set_attr("content", content); return; }
+    i += 1;
+  }
+  let kids = web::head().children();
+  var j: uint64 = 0;
+  while j < kids.len() {
+    let k = kids[j];
+    let t = k.tag();
+    if t == "META" || t == "meta" {
+      let n = k.attr("name") ?? "";
+      if n == name {
+        k.set_attr("content", content);
+        meta_names.push(name); meta_nodes.push(k);
+        return;
+      }
+    }
+    j += 1;
+  }
+  let m = web::create("meta");
+  m.set_attr("name", name);
+  m.set_attr("content", content);
+  web::head().append(m);
+  meta_names.push(name); meta_nodes.push(m);
+}
+
+// ---------------------------------------------------------------- reactive bindings
+
+// Runs `f` now and again whenever a state it read changes. Effects made while another one runs
+// belong to it and end when it re-runs.
+pub fn effect(f: fn()) { reactive::effect(f); }
+pub fn on_cleanup(f: fn()) { reactive::cleanup(f); }
+pub fn untracked(f: fn()) { reactive::untrack(f); }
+
+// Text that follows state: an element whose text is `f()`.
+pub fn bind_text(n: web::Node, f: fn() -> string) {
+  reactive::effect(|| { n.set_text(f()); });
+}
+
+pub fn text_of(parent: web::Node, tag: string, f: fn() -> string) -> web::Node {
+  let n = el(parent, tag);
+  bind_text(n, f);
+  return n;
+}
+
+pub fn bind_attr(n: web::Node, k: string, f: fn() -> string) {
+  reactive::effect(|| { n.set_attr(k, f()); });
+}
+
+pub fn bind_class(n: web::Node, f: fn() -> string) {
+  reactive::effect(|| { n.set_attr("class", f()); });
+}
+
+// Adds or removes one class as `f()` is true or false.
+pub fn bind_toggle(n: web::Node, name: string, f: fn() -> bool) {
+  reactive::effect(|| { n.toggle_class(name, f()); });
+}
+
+pub fn bind_style(n: web::Node, k: string, f: fn() -> string) {
+  reactive::effect(|| { n.set_style(k, f()); });
+}
+
+// A region that rebuilds itself: `render` runs now and again when a state it read changes.
+pub fn view(parent: web::Node, render: fn(web::Node)) -> web::Node {
+  let box = el(parent, "div");
+  box.set_style("display", "contents");
+  reactive::effect(|| {
+    clear(box);
+    render(box);
+  });
+  return box;
+}
+
+// Shows `render` only while `cond()` holds.
+pub fn show(parent: web::Node, cond: fn() -> bool, render: fn(web::Node)) -> web::Node {
+  let box = el(parent, "div");
+  box.set_style("display", "contents");
+  reactive::effect(|| {
+    clear(box);
+    if cond() { reactive::untrack(|| { render(box); }); }
+  });
+  return box;
+}
+
+// One child per item. The list rebuilds when `items` changes (no keyed diffing: keep per-row
+// input state in the item, not in the row's DOM). `render` gets the container, the item and
+// its index.
+pub fn each<T>(parent: web::Node, items: State<Vec<T>>, render: fn(web::Node, T, uint64)) -> web::Node {
+  let box = el(parent, "div");
+  box.set_style("display", "contents");
+  reactive::effect(|| {
+    clear(box);
+    let all = items.get();
+    reactive::untrack(|| {
+      var i: uint64 = 0;
+      while i < all.len() {
+        render(box, core::clone(&all[i]), i);
+        i += 1;
+      }
+    });
+  });
+  return box;
+}
+
+struct Row { key: string, node: web::Node, owner: uint64 }
+
+// Like `each`, with a key per item. A row is built once for a key and kept (with its DOM, its
+// focus, its inner state and its bindings) while that key stays in the list; new keys get new
+// rows, vanished keys lose theirs, and rows are moved, not rebuilt, when the order changes.
+// `render` runs once per row, with the item as it was when the row was created, so read changing
+// fields through a State inside the item. Keys must be unique.
+pub fn each_keyed<T>(parent: web::Node, items: State<Vec<T>>, key: fn(&T) -> string, render: fn(web::Node, T, uint64)) -> web::Node {
+  let box = el(parent, "div");
+  box.set_style("display", "contents");
+  var rows: Vec<Row> = Vec::new();
+  reactive::cleanup(|| {
+    var i: uint64 = 0;
+    while i < rows.len() { reactive::drop_root(rows[i].owner); i += 1; }
+    rows.clear();
+  });
+  reactive::effect(|| {
+    let all = items.get();
+    reactive::untrack(|| {
+      var next: Vec<Row> = Vec::new();
+      var seen: Vec<bool> = Vec::new();
+      var j: uint64 = 0;
+      while j < rows.len() { seen.push(false); j += 1; }
+      var i: uint64 = 0;
+      while i < all.len() {
+        let k = key(&all[i]);
+        var found = false;
+        var at: uint64 = 0;
+        var j2: uint64 = 0;
+        while j2 < rows.len() && !found {
+          if rows[j2].key == k { found = true; at = j2; }
+          j2 += 1;
+        }
+        if found {
+          seen[at] = true;
+          next.push(Row { key: k, node: rows[at].node, owner: rows[at].owner });
+        } else {
+          let w = el(box, "div");
+          w.set_style("display", "contents");
+          let item = core::clone(&all[i]);
+          let idx = i;
+          let owner = reactive::root(|| { render(w, item, idx); });
+          next.push(Row { key: k, node: w, owner: owner });
+        }
+        i += 1;
+      }
+      // drop vanished rows
+      var d: uint64 = 0;
+      while d < rows.len() {
+        if !seen[d] {
+          reactive::drop_root(rows[d].owner);
+          clear(rows[d].node);
+          rows[d].node.remove();
+          rows[d].node.release();
+        }
+        d += 1;
+      }
+      // put the rows in order, moving only the ones out of place
+      var want = box.first_child();
+      var o: uint64 = 0;
+      while o < next.len() {
+        let nd = next[o].node;
+        match want {
+          some(cur_node) => {
+            if cur_node.h == nd.h { want = cur_node.next_sibling(); }
+            else { box.insert_before(nd, cur_node); }
+          }
+          none => { box.append(nd); }
+        }
+        o += 1;
+      }
+      rows = next;
+    });
+  });
+  return box;
+}
+
+// ---------------------------------------------------------------- async data
+
+// Calls `done` with the parsed JSON of a 2xx answer; `failed` gets a short message for a network
+// error, a non-2xx status or unparsable JSON. For a status the caller wants to look at, use web::get.
+pub fn get_json(url: string, done: fn(JsonValue), failed: fn(string)) {
+  web::get(url).send(|r: Result<web::Response>| {
+    match r {
+      Result::Err(e) => { failed("Could not load: " + e.code); }
+      Result::Ok(resp) => {
+        if !resp.ok { failed("Server said " + to_string(resp.status)); return; }
+        match resp.json() {
+          Result::Err(e) => { failed("Bad data: " + e.code); }
+          Result::Ok(v) => { done(v); }
+        }
+      }
+    }
+  });
+}
+
+// Field readers for JsonValue objects: "" / 0 when the field is missing or of another type.
+pub fn json_str(v: &JsonValue, name: string) -> string {
+  match json::get(core::clone(v), name) {
+    some(x) => { match json::as_string(x) { Result::Ok(s) => { return s; } Result::Err(e) => { return ""; } } }
+    none => { return ""; }
+  }
+}
+
+pub fn json_int(v: &JsonValue, name: string) -> int64 {
+  match json::get(core::clone(v), name) {
+    some(x) => { match json::as_int(x) { Result::Ok(n) => { return n; } Result::Err(e) => { return 0; } } }
+    none => { return 0; }
+  }
+}
+
+pub fn json_items(v: &JsonValue) -> Vec<JsonValue> {
+  var out: Vec<JsonValue> = Vec::new();
+  var i: uint64 = 0;
+  loop {
+    match json::at(core::clone(v), i) {
+      none => { break; }
+      some(x) => { out.push(x); }
+    }
+    i += 1;
+  }
+  return out;
+}
+
+// A function that runs `f` once, `ms` milliseconds after the last time it was called.
+pub fn debounce(ms: float64, f: fn()) -> fn() {
+  var pending: web::Timer = web::set_timeout(0.0, || {});
+  return || {
+    pending.cancel();
+    pending = web::set_timeout(ms, f);
+  };
+}
+
+// ---------------------------------------------------------------- theme
+
+// Dark mode: the body gets class "dark". The choice is stored under `key` ("dark" / "light");
+// with no stored choice the system setting decides and is followed while it changes.
+pub fn dark_mode(key: string) -> State<bool> {
+  let saved = web::local_storage().get(key) ?? "";
+  var start = web::media_matches("(prefers-color-scheme: dark)");
+  if saved == "dark" { start = true; }
+  if saved == "light" { start = false; }
+  let d = state(start);
+  reactive::effect(|| { web::body().toggle_class("dark", d.get()); });
+  web::on_media("(prefers-color-scheme: dark)", |on: bool| {
+    if string::is_empty(web::local_storage().get(key) ?? "") { d.set(on); }
+  });
+  return d;
+}
+
+// Flips dark mode and remembers the choice.
+pub fn toggle_dark(key: string, d: State<bool>) {
+  let now = !d.peek();
+  d.set(now);
+  if now { web::local_storage().set(key, "dark"); } else { web::local_storage().set(key, "light"); }
+}
+
+// ---------------------------------------------------------------- forms
+
+pub fn button(parent: web::Node, label: string, on_click: fn()) -> web::Node {
+  let b = el_text(parent, "button", label);
+  b.set_attr("type", "button");
+  b.set_attr("class", "ruu-btn");
+  b.on_click(|e: web::Event| { on_click(); });
+  return b;
+}
+
+// A form: submit does not reload the page; `on_submit` runs instead. novalidate: your code
+// decides what is valid.
+pub fn form(parent: web::Node, on_submit: fn()) -> web::Node {
+  let f = el(parent, "form");
+  f.set_attr("novalidate", "");
+  f.on_submit(|e: web::Event| { e.prevent_default(); on_submit(); });
+  return f;
+}
+
+pub fn submit_button(parent: web::Node, label: string) -> web::Node {
+  let b = el_text(parent, "button", label);
+  b.set_attr("type", "submit");
+  b.set_attr("class", "ruu-btn primary");
+  return b;
+}
+
+// A label plus a control, stacked. Returns the wrapper; the control goes inside it.
+pub fn field(parent: web::Node, label_text: string) -> web::Node {
+  let w = el(parent, "label");
+  w.set_attr("class", "ruu-field");
+  let t = el_text(w, "span", label_text);
+  t.set_attr("class", "ruu-label");
+  return w;
+}
+
+// A text-like input two-way bound to a state. `kind` is the HTML type: text, email, password...
+pub fn input(parent: web::Node, kind: string, placeholder: string, value: State<string>) -> web::Node {
+  let i = el(parent, "input");
+  i.set_attr("type", kind);
+  i.set_attr("placeholder", placeholder);
+  i.on_input(|e: web::Event| { value.set(i.value()); });
+  reactive::effect(|| { let v = value.get(); if i.value() != v { i.set_value(v); } });
+  return i;
+}
+
+pub fn textarea(parent: web::Node, placeholder: string, value: State<string>) -> web::Node {
+  let i = el(parent, "textarea");
+  i.set_attr("placeholder", placeholder);
+  i.on_input(|e: web::Event| { value.set(i.value()); });
+  reactive::effect(|| { let v = value.get(); if i.value() != v { i.set_value(v); } });
+  return i;
+}
+
+pub fn checkbox(parent: web::Node, label_text: string, value: State<bool>) -> web::Node {
+  let w = el(parent, "label");
+  w.set_attr("class", "ruu-check");
+  let i = el(w, "input");
+  i.set_attr("type", "checkbox");
+  i.on_change(|e: web::Event| { value.set(i.checked()); });
+  reactive::effect(|| { i.set_checked(value.get()); });
+  el_text(w, "span", label_text);
+  return i;
+}
+
+// A drop-down over `options`; the state holds the chosen option's text.
+pub fn select(parent: web::Node, options: Vec<string>, value: State<string>) -> web::Node {
+  let s = el(parent, "select");
+  var i: uint64 = 0;
+  while i < options.len() {
+    let o = el_text(s, "option", options[i]);
+    o.set_attr("value", options[i]);
+    i += 1;
+  }
+  s.on_change(|e: web::Event| { value.set(s.value()); });
+  reactive::effect(|| { s.set_value(value.get()); });
+  return s;
+}
+
+// ---------------------------------------------------------------- layout (real CSS)
+
+pub fn row(parent: web::Node) -> web::Node { return class(el(parent, "div"), "ruu-row"); }
+pub fn col(parent: web::Node) -> web::Node { return class(el(parent, "div"), "ruu-col"); }
+pub fn card(parent: web::Node) -> web::Node { return class(el(parent, "div"), "ruu-card"); }
+pub fn container(parent: web::Node) -> web::Node { return class(el(parent, "div"), "ruu-container"); }
+pub fn spacer(parent: web::Node) -> web::Node { return class(el(parent, "div"), "ruu-spacer"); }
+
+// A responsive grid: as many columns as fit, each at least `min_px` wide.
+pub fn grid(parent: web::Node, min_px: int32) -> web::Node {
+  let g = class(el(parent, "div"), "ruu-grid");
+  g.set_style("display", "grid");
+  g.set_style("gap", "1rem");
+  g.set_style("grid-template-columns", "repeat(auto-fill, minmax({min_px}px, 1fr))");
+  return g;
+}
+
+pub fn base_css() -> string {
+  return "*,*::before,*::after{{box-sizing:border-box}}
+body{{margin:0;font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#1d2433;background:#f6f7fb}}
+a{{color:#2f5bd8}}
+.ruu-container{{max-width:60rem;margin:0 auto;padding:0 1rem}}
+.ruu-row{{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center}}
+.ruu-col{{display:flex;flex-direction:column;gap:.75rem}}
+.ruu-grid{{display:grid;gap:1rem}}
+.ruu-spacer{{flex:1}}
+.ruu-card{{background:#fff;border:1px solid #dde1ec;border-radius:12px;padding:1rem 1.25rem;box-shadow:0 1px 2px #0001}}
+.ruu-btn{{font:inherit;padding:.55rem 1.1rem;border-radius:8px;border:1px solid #b9c1d6;background:#fff;color:#1d2433;cursor:pointer}}
+.ruu-btn:hover{{background:#eef1fa}}
+.ruu-btn.primary{{background:#2f5bd8;border-color:#2f5bd8;color:#fff}}
+.ruu-btn.primary:hover{{background:#2548b0}}
+.ruu-field{{display:flex;flex-direction:column;gap:.25rem;margin:.6rem 0}}
+.ruu-label{{font-size:.85rem;color:#596280}}
+.ruu-field input,.ruu-field textarea,.ruu-field select,input.ruu-in,select.ruu-in{{font:inherit;padding:.55rem .7rem;border:1px solid #b9c1d6;border-radius:8px;background:#fff;width:100%}}
+.ruu-field input:focus,.ruu-field textarea:focus{{outline:2px solid #2f5bd8;outline-offset:1px}}
+.ruu-check{{display:flex;gap:.5rem;align-items:center;margin:.6rem 0}}
+.ruu-nav{{background:#fff;border-bottom:1px solid #dde1ec}}
+.ruu-nav a{{text-decoration:none;padding:.9rem .9rem;display:inline-block;color:#1d2433;border-bottom:3px solid transparent}}
+.ruu-nav a.active{{border-bottom-color:#2f5bd8;color:#2f5bd8;font-weight:600}}
+.ruu-nav a:hover{{background:#f0f2f9}}
+.ruu-error{{color:#b3261e;font-size:.9rem}}
+.ruu-ok{{color:#1b6e3c}}
+";
+}
+
+pub fn use_base_css() { css(base_css()); }
+
+// ---------------------------------------------------------------- router
+
+pub struct Route { pub pattern: string, pub title: string, pub page: fn(web::Node) }
+
+// `pattern` is "/", "/about", "/user/:id" ... ; `page` builds the page into the element it is
+// given. Inside a page, `ui::param("id")` reads a `:id` segment.
+pub fn route(pattern: string, title_text: string, page: fn(web::Node)) -> Route {
+  return Route { pattern: pattern, title: title_text, page: page };
+}
+
+// ---- router state: the current cur_route is a signal; history and location come from `web` ----
+var cur_route: string = "/";
+var route_sig: uint64 = 0;
+var route_ready: bool = false;
+var hash_mode: bool = false;
+var param_keys: Vec<string> = Vec::new();
+var param_vals: Vec<string> = Vec::new();
+
+fn sl(s: string, a: uint64, b: uint64) -> string {
+  match string::slice(s, a, b) {
+    Result::Ok(t) => { return t; }
+    Result::Err(e) => { return ""; }
+  }
+}
+
+fn normalize(p: string) -> string {
+  var q = string::split(p, "?")[0];
+  q = string::split(q, "#")[0];
+  if string::ends_with(q, "index.html") { q = sl(q, 0, string::char_len(q) - 10); }
+  while string::contains(q, "//") { q = string::replace_all(q, "//", "/"); }
+  if !string::starts_with(q, "/") { q = "/" + q; }
+  if string::char_len(q) > 1 && string::ends_with(q, "/") { q = sl(q, 0, string::char_len(q) - 1); }
+  return q;
+}
+
+// The directory the page is served from, with a trailing slash ("/" at the site root).
+fn base_dir() -> string {
+  var u = dom_base();
+  match string::find(u, "://") {
+    some(i) => {
+      let rest = sl(u, i + 3, string::char_len(u));
+      match string::find(rest, "/") {
+        some(j) => { u = sl(rest, j, string::char_len(rest)); }
+        none => { u = "/"; }
+      }
+    }
+    none => { u = "/"; }
+  }
+  u = string::split(u, "?")[0];
+  u = string::split(u, "#")[0];
+  var parts = string::split(u, "/");
+  parts.pop();
+  return string::join(parts, "/") + "/";
+}
+
+fn from_location() -> string {
+  let h = web::hash();
+  if hash_mode && string::starts_with(h, "#/") {
+    return normalize(sl(h, 1, string::char_len(h)));
+  }
+  let b = base_dir();
+  let pn = web::pathname();
+  var rel = "";
+  if string::starts_with(pn, b) {
+    rel = sl(pn, string::char_len(b), string::char_len(pn));
+  } else if string::starts_with(pn, "/") {
+    rel = sl(pn, 1, string::char_len(pn));
+  } else {
+    rel = pn;
+  }
+  return normalize("/" + rel);
+}
+
+fn set_route(p: string) {
+  let n = normalize(p);
+  if n != cur_route { cur_route = n; reactive::write(route_sig); }
+}
+
+// Runs once, before the first read of the cur_route.
+fn route_init() {
+  if route_ready { return; }
+  route_ready = true;
+  route_sig = reactive::signal();
+  hash_mode = web::protocol() == "file:";
+  cur_route = from_location();
+  web::window().on("popstate", |e: web::Event| { set_route(from_location()); });
+  web::window().on("hashchange", |e: web::Event| { if hash_mode { set_route(from_location()); } });
+}
+
+fn rt_href(p: string) -> string {
+  let n = normalize(p);
+  if n == "/" { return "./"; }
+  return (sl(n, 1, string::char_len(n))) + "/";
+}
+
+fn rt_path() -> string {
+  route_init();
+  reactive::read(route_sig);
+  return cur_route;
+}
+
+fn go(p: string, replace: bool) {
+  route_init();
+  let n = normalize(p);
+  var query = "";
+  if string::contains(p, "?") { query = "?" + string::split(string::split(p, "?")[1], "#")[0]; }
+  var done = false;
+  if !hash_mode {
+    if replace { done = web::replace_state(rt_href(n) + query); } else { done = web::push_state(rt_href(n) + query); }
+    if !done { hash_mode = true; }
+  }
+  if hash_mode {
+    if replace { web::replace_state("#" + n + query); } else { web::push_state("#" + n + query); }
+  }
+  cur_route = n;
+  reactive::write(route_sig); // fires even for the same path with a new query
+  if !replace { web::scroll_to(0.0, 0.0, false); }
+}
+
+fn rt_push(p: string) { go(p, false); }
+fn rt_replace(p: string) { go(p, true); }
+fn rt_back() { web::back(); }
+
+fn rt_set_param(k: string, v: string) { param_keys.push(k); param_vals.push(v); }
+fn rt_clear_params() { param_keys.clear(); param_vals.clear(); }
+fn rt_param(k: string) -> string {
+  var i: uint64 = 0;
+  while i < param_keys.len() {
+    if param_keys[i] == k { return param_vals[i]; }
+    i += 1;
+  }
+  return "";
+}
+
+fn rt_query(name: string) -> string {
+  route_init();
+  var q = web::search();
+  if string::is_empty(q) && hash_mode {
+    let parts = string::split(web::hash(), "?");
+    if parts.len() > 1 { q = parts[1]; }
+  }
+  let pairs = web::parse_query(q);
+  var i: uint64 = 0;
+  while i < pairs.len() {
+    if pairs[i].0 == name { return pairs[i].1; }
+    i += 1;
+  }
+  return "";
+}
+
+
+pub fn param(name: string) -> string { return rt_param(name); }
+pub fn query(name: string) -> string { return rt_query(name); }
+pub fn path() -> string { return rt_path(); }
+pub fn navigate(to: string) { rt_push(to); }
+pub fn redirect(to: string) { rt_replace(to); }
+pub fn back() { rt_back(); }
+
+fn segments(s: string) -> Vec<string> {
+  let parts = string::split(s, "/");
+  var out: Vec<string> = Vec::new();
+  var i: uint64 = 0;
+  while i < parts.len() {
+    if !string::is_empty(parts[i]) { out.push(parts[i]); }
+    i += 1;
+  }
+  return out;
+}
+
+// True when `pattern` matches `at`; a `:name` segment is stored for `param`.
+fn matches(pattern: string, at: string) -> bool {
+  let a = segments(pattern);
+  let b = segments(at);
+  if a.len() != b.len() { return false; }
+  var i: uint64 = 0;
+  while i < a.len() {
+    if string::starts_with(a[i], ":") {
+      rt_set_param(string::replace(a[i], ":", ""), b[i]);
+    } else if a[i] != b[i] {
+      return false;
+    }
+    i += 1;
+  }
+  return true;
+}
+
+// The place where the current route's page shows. Returns the element so it can be styled.
+pub fn outlet(parent: web::Node, routes: Vec<Route>, not_found: fn(web::Node)) -> web::Node {
+  let box = el(parent, "main");
+  var k: uint64 = 0;
+  while k < routes.len() {
+    if !string::contains(routes[k].pattern, ":") { rt_declare(routes[k].pattern); }
+    k += 1;
+  }
+  reactive::effect(|| {
+    let at = rt_path();
+    clear(box);
+    rt_clear_params();
+    var found = false;
+    var i: uint64 = 0;
+    while i < routes.len() && !found {
+      if matches(routes[i].pattern, at) {
+        found = true;
+        web::set_title(routes[i].title);
+        let page = routes[i].page;
+        reactive::untrack(|| { page(box); });
+      }
+      i += 1;
+    }
+    if !found {
+      web::set_title("Not found");
+      reactive::untrack(|| { not_found(box); });
+    }
+  });
+  return box;
+}
+
+// A link that stays inside the page (real <a href>, so it also works without scripts). Plain
+// left clicks are handled here; modified clicks go to the browser.
+pub fn link(parent: web::Node, to: string, label: string) -> web::Node {
+  let a = el_text(parent, "a", label);
+  a.set_attr("href", rt_href(to));
+  a.on_click(|e: web::Event| {
+    if e.button() > 0 || e.meta() || e.ctrl() || e.shift() || e.alt() { return; }
+    e.prevent_default();
+    rt_push(to);
+  });
+  return a;
+}
+
+// Like `link`, and carries class "active" while the page is at `to`.
+pub fn nav_link(parent: web::Node, to: string, label: string) -> web::Node {
+  let a = link(parent, to, label);
+  reactive::effect(|| { a.toggle_class("active", rt_path() == to); });
+  return a;
+}

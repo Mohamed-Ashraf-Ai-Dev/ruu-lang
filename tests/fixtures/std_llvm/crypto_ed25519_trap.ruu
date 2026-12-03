@@ -1,0 +1,6 @@
+fn main() {
+  let k = crypto::secret_from_bytes(crypto::from_hex("0a0b"));
+  print(to_string(crypto::ed25519_verify(crypto::from_hex("00"), crypto::from_hex("00"), crypto::from_hex("00"))));
+  print(crypto::to_hex(crypto::ed25519_public(k)));
+  print("not reached");
+}

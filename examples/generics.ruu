@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Generic functions, types, impls and trait bounds.
+trait Describe { fn describe(&self) -> string; }
+impl Describe for int32 {
+  fn describe(&self) -> string { return "int " + to_string(*self); }
+}
+
+struct Pair<A, B> { a: A, b: B }
+
+impl<A, B> Pair<A, B> {
+  fn new(a: A, b: B) -> Self { return Self { a, b }; }
+  fn swap(self) -> Pair<B, A> { return Pair { a: self.b, b: self.a }; }
+}
+
+enum Opt<T> { Some(T), Nothing }
+
+impl<T> Opt<T> {
+  fn or(self, fallback: T) -> T {
+    match self { Opt::Some(x) => x, Opt::Nothing => fallback }
+  }
+}
+
+fn largest<T>(a: T, b: T) -> T { if a > b { return a; } return b; }
+fn show<T: Describe>(x: &T) -> string { return x.describe(); }
+
+fn main() {
+  print(to_string(largest(1, 3)));
+  print(largest("a", "b"));
+  let none_int: Opt<int32> = Opt::Nothing;
+  print(to_string(none_int.or(2)));
+  print(show(&7));
+  let p = Pair::new(1, "x").swap();
+  print(p.a);
+}

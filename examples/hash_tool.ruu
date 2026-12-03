@@ -1,0 +1,30 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A hashing utility: digests of a message, an HMAC, and the checks a caller
+// usually wants around them. Every digest is bytes; hex is for humans only.
+fn line(name: string, digest: bytes) -> string {
+  return name + " " + crypto::to_hex(digest);
+}
+
+fn main() {
+  let message = crypto::utf8("ruu hashes its own messages");
+  print(line("sha256", crypto::sha256(message)));
+  print(line("sha512", crypto::sha512(message)));
+  print(line("sha3  ", crypto::sha3_256(message)));
+  print(line("blake2", crypto::blake2b(message)));
+
+  shield let key = crypto::random_secret(32);
+  let tag = crypto::hmac_sha256(key, message);
+  print("hmac   " + crypto::to_hex(tag));
+
+  // The tag is a function of key and message: same inputs, same tag.
+  print("same inputs agree      " + to_string(crypto::hmac_sha256(key, message) == tag));
+  // A one-byte change in the message changes the tag.
+  print("changed message agrees " + to_string(crypto::hmac_sha256(key, crypto::utf8("ruu hashes its own message")) == tag));
+
+  // Lengths are part of the contract.
+  print("digest sizes " + to_string(len(crypto::sha256(message))) + " " +
+        to_string(len(crypto::sha512(message))) + " " +
+        to_string(len(tag)));
+  // Round-trip through hex.
+  print("hex round trip " + to_string(crypto::from_hex(crypto::to_hex(tag)) == tag));
+}

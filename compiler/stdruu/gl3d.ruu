@@ -1,0 +1,394 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// gl3d: a small 3D scene library on top of gl: meshes (cube, sphere, plane, cylinder, or
+// your own), a camera, Blinn-Phong lighting (one directional light, one point light,
+// ambient), flat colours or textures, and depth testing. Written in Ruu; the shaders are
+// GLSL strings below.
+//
+//   import gl; import gl3d; import glmath;
+//   let ctx = gl::start(640, 480, true);
+//   let r = gl3d::renderer();
+//   let cube = gl3d::cube();
+//   gl::loop_frames(|| {
+//     let t = gl::seconds();
+//     gl3d::begin(&r, 0.05, 0.05, 0.1);
+//     let cam = gl3d::camera(glmath::v3(0.0, 1.5, 4.0), glmath::v3(0.0, 0.0, 0.0), 640.0 / 480.0);
+//     gl3d::set_camera(&r, cam);
+//     gl3d::draw(&r, cube, glmath::Mat4::rotate_y(t), gl3d::material(0.9, 0.3, 0.2));
+//   });
+//
+// Every value here is plain ints and floats (handles), so they are cheap to copy and keep
+// in closures. Shader source uses {{ and }} for braces because Ruu strings interpolate.
+import gl;
+import glmath;
+
+const VS: string = "
+attribute vec3 a_pos;
+attribute vec3 a_nrm;
+attribute vec2 a_uv;
+uniform mat4 u_mvp;
+uniform mat4 u_model;
+uniform mat3 u_nmat;
+varying vec3 v_world;
+varying vec3 v_nrm;
+varying vec2 v_uv;
+void main() {{
+  vec4 w = u_model * vec4(a_pos, 1.0);
+  v_world = w.xyz;
+  v_nrm = u_nmat * a_nrm;
+  v_uv = a_uv;
+  gl_Position = u_mvp * vec4(a_pos, 1.0);
+}}
+";
+
+const FS: string = "
+precision mediump float;
+varying vec3 v_world;
+varying vec3 v_nrm;
+varying vec2 v_uv;
+uniform vec3 u_color;
+uniform float u_shine;
+uniform float u_spec;
+uniform float u_unlit;
+uniform float u_use_tex;
+uniform sampler2D u_tex;
+uniform vec3 u_cam;
+uniform vec3 u_ldir;
+uniform vec3 u_lcol;
+uniform vec3 u_ambient;
+uniform vec3 u_ppos;
+uniform vec3 u_pcol;
+void main() {{
+  vec3 base = u_color;
+  if (u_use_tex > 0.5) {{ base = base * texture2D(u_tex, v_uv).rgb; }}
+  if (u_unlit > 0.5) {{ gl_FragColor = vec4(base, 1.0); return; }}
+  vec3 n = normalize(v_nrm);
+  vec3 v = normalize(u_cam - v_world);
+  vec3 l = normalize(-u_ldir);
+  float nl = max(dot(n, l), 0.0);
+  vec3 h = normalize(l + v);
+  float sp = 0.0;
+  if (nl > 0.0) {{ sp = pow(max(dot(n, h), 0.0), u_shine) * u_spec; }}
+  vec3 lit = u_ambient + u_lcol * nl;
+  vec3 spec = u_lcol * sp;
+  vec3 pl = u_ppos - v_world;
+  float d = length(pl);
+  vec3 pd = pl / max(d, 0.0001);
+  float att = 1.0 / (1.0 + 0.09 * d + 0.032 * d * d);
+  float pnl = max(dot(n, pd), 0.0);
+  lit += u_pcol * pnl * att;
+  if (pnl > 0.0) {{ spec += u_pcol * pow(max(dot(n, normalize(pd + v)), 0.0), u_shine) * u_spec * att; }}
+  gl_FragColor = vec4(base * lit + spec, 1.0);
+}}
+";
+
+// Uniform locations and the shader program. Make one with renderer().
+pub struct Renderer {
+  pub prog: int32,
+  pub mvp: int32, pub model: int32, pub nmat: int32,
+  pub color: int32, pub shine: int32, pub spec: int32, pub unlit: int32, pub use_tex: int32, pub tex: int32,
+  pub cam: int32, pub ldir: int32, pub lcol: int32, pub ambient: int32, pub ppos: int32, pub pcol: int32,
+  pub view_proj: [float64; 16],
+  pub eye: glmath::Vec3
+}
+
+// A mesh in GPU memory: interleaved position(3) normal(3) uv(2), 16-bit indices.
+pub struct Mesh { pub vao: int32, pub vbo: int32, pub ibo: int32, pub count: int32 }
+
+pub struct Material { pub r: float64, pub g: float64, pub b: float64, pub shine: float64, pub spec: float64, pub tex: int32, pub unlit: bool }
+
+pub struct Camera { pub eye: glmath::Vec3, pub target: glmath::Vec3, pub up: glmath::Vec3, pub fovy: float64, pub aspect: float64, pub near: float64, pub far: float64 }
+
+pub struct Lights {
+  pub dir: glmath::Vec3, pub color: glmath::Vec3, pub ambient: glmath::Vec3,
+  pub point_pos: glmath::Vec3, pub point_color: glmath::Vec3
+}
+
+// ---- setup ----
+
+// Compiles the lit-mesh shader. Needs a current context (gl::start). The program id is 0
+// when compilation failed (the log is on stderr).
+pub fn renderer() -> Renderer {
+  let p = gl::program_attribs(VS, FS, "a_pos a_nrm a_uv");
+  let u = |n: string| -> int32 { return gl::gl_uniform_loc(p, n); };
+  return Renderer {
+    prog: p,
+    mvp: u("u_mvp"), model: u("u_model"), nmat: u("u_nmat"),
+    color: u("u_color"), shine: u("u_shine"), spec: u("u_spec"), unlit: u("u_unlit"), use_tex: u("u_use_tex"), tex: u("u_tex"),
+    cam: u("u_cam"), ldir: u("u_ldir"), lcol: u("u_lcol"), ambient: u("u_ambient"), ppos: u("u_ppos"), pcol: u("u_pcol"),
+    view_proj: glmath::Mat4::identity().m,
+    eye: glmath::v3(0.0, 0.0, 0.0)
+  };
+}
+
+pub fn material(r: float64, g: float64, b: float64) -> Material {
+  return Material { r: r, g: g, b: b, shine: 32.0, spec: 0.5, tex: 0, unlit: false };
+}
+
+pub fn shiny(r: float64, g: float64, b: float64, shine: float64, spec: float64) -> Material {
+  return Material { r: r, g: g, b: b, shine: shine, spec: spec, tex: 0, unlit: false };
+}
+
+pub fn textured(tex: int32) -> Material {
+  return Material { r: 1.0, g: 1.0, b: 1.0, shine: 32.0, spec: 0.3, tex: tex, unlit: false };
+}
+
+pub fn flat(r: float64, g: float64, b: float64) -> Material {
+  return Material { r: r, g: g, b: b, shine: 1.0, spec: 0.0, tex: 0, unlit: true };
+}
+
+pub fn camera(eye: glmath::Vec3, target: glmath::Vec3, aspect: float64) -> Camera {
+  return Camera { eye: eye, target: target, up: glmath::v3(0.0, 1.0, 0.0), fovy: glmath::radians(55.0), aspect: aspect, near: 0.1, far: 100.0 };
+}
+
+pub fn default_lights() -> Lights {
+  return Lights {
+    dir: glmath::v3(-0.4, -0.8, -0.5).normalize(), color: glmath::v3(0.9, 0.9, 0.85), ambient: glmath::v3(0.18, 0.18, 0.22),
+    point_pos: glmath::v3(2.0, 2.0, 2.0), point_color: glmath::v3(0.0, 0.0, 0.0)
+  };
+}
+
+// ---- frame ----
+
+// Clears colour and depth, turns on depth testing and back-face culling, and uses the program.
+pub fn begin(r: &Renderer, cr: float64, cg: float64, cb: float64) {
+  gl::gl_use_program(r.prog);
+  gl::gl_bind_framebuffer(0);
+  gl::gl_viewport(0, 0, gl::gl_canvas_w(), gl::gl_canvas_h());
+  gl::gl_clear_color(cr, cg, cb, 1.0);
+  gl::gl_clear_depth(1.0);
+  gl::gl_enable(gl::DEPTH_TEST);
+  gl::gl_depth_func(gl::LEQUAL);
+  gl::gl_enable(gl::CULL_FACE);
+  gl::gl_cull_face(gl::BACK);
+  gl::gl_disable(gl::BLEND);
+  gl::gl_clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+}
+
+fn set_vec3(loc: int32, v: glmath::Vec3) { gl::gl_u3f(loc, v.x, v.y, v.z); }
+
+fn stage_mat4(m: [float64; 16]) {
+  gl::gl_stage_clear();
+  var i: uint64 = 0;
+  while i < 16 {
+    gl::gl_stage_push(m[i]);
+    i += 1;
+  }
+}
+
+pub fn set_camera(r: &mut Renderer, c: Camera) {
+  let view = glmath::Mat4::look_at(c.eye, c.target, c.up);
+  let proj = glmath::Mat4::perspective(c.fovy, c.aspect, c.near, c.far);
+  r.view_proj = proj.mul(view).m;
+  r.eye = c.eye;
+  gl::gl_use_program(r.prog);
+  set_vec3(r.cam, c.eye);
+}
+
+pub fn set_lights(r: &Renderer, l: Lights) {
+  gl::gl_use_program(r.prog);
+  set_vec3(r.ldir, l.dir.normalize());
+  set_vec3(r.lcol, l.color);
+  set_vec3(r.ambient, l.ambient);
+  set_vec3(r.ppos, l.point_pos);
+  set_vec3(r.pcol, l.point_color);
+}
+
+// Draws a mesh with a model matrix (object -> world) and a material.
+pub fn draw(r: &Renderer, m: Mesh, model: glmath::Mat4, mat: Material) {
+  let mvp = glmath::Mat4 { m: r.view_proj }.mul(model);
+  stage_mat4(mvp.m);
+  gl::gl_u_mat4(r.mvp);
+  stage_mat4(model.m);
+  gl::gl_u_mat4(r.model);
+  let nm = model.normal_matrix();
+  gl::gl_stage_clear();
+  var i: uint64 = 0;
+  while i < 9 {
+    gl::gl_stage_push(nm[i]);
+    i += 1;
+  }
+  gl::gl_u_mat3(r.nmat);
+  gl::gl_u3f(r.color, mat.r, mat.g, mat.b);
+  gl::gl_u1f(r.shine, mat.shine);
+  gl::gl_u1f(r.spec, mat.spec);
+  if mat.unlit { gl::gl_u1f(r.unlit, 1.0); } else { gl::gl_u1f(r.unlit, 0.0); }
+  if mat.tex != 0 {
+    gl::gl_bind_texture(gl::TEXTURE_2D, mat.tex, 0);
+    gl::gl_u1i(r.tex, 0);
+    gl::gl_u1f(r.use_tex, 1.0);
+  } else {
+    gl::gl_u1f(r.use_tex, 0.0);
+  }
+  gl::gl_bind_vao(m.vao);
+  gl::gl_draw_elements(gl::TRIANGLES, m.count, gl::UNSIGNED_SHORT, 0);
+}
+
+// ---- meshes ----
+
+// Uploads interleaved vertices (pos3 normal3 uv2) and triangle indices.
+pub fn mesh(verts: &Vec<float64>, idx: &Vec<int32>) -> Mesh {
+  let vao = gl::gl_vao();
+  gl::gl_bind_vao(vao);
+  let vbo = gl::vertex_buffer(verts, gl::STATIC_DRAW);
+  let ibo = gl::index_buffer(idx, gl::STATIC_DRAW);
+  // attribute slots are fixed by bind order in the shader: 0 pos, 1 nrm, 2 uv
+  gl::gl_enable_attrib(0);
+  gl::gl_attrib_ptr(0, 3, gl::FLOAT, false, 32, 0);
+  gl::gl_enable_attrib(1);
+  gl::gl_attrib_ptr(1, 3, gl::FLOAT, false, 32, 12);
+  gl::gl_enable_attrib(2);
+  gl::gl_attrib_ptr(2, 2, gl::FLOAT, false, 32, 24);
+  gl::gl_bind_vao(0);
+  return Mesh { vao: vao, vbo: vbo, ibo: ibo, count: idx.len() as int32 };
+}
+
+fn vert(v: &mut Vec<float64>, p: glmath::Vec3, n: glmath::Vec3, u: float64, w: float64) {
+  v.push(p.x); v.push(p.y); v.push(p.z);
+  v.push(n.x); v.push(n.y); v.push(n.z);
+  v.push(u); v.push(w);
+}
+
+fn quad(v: &mut Vec<float64>, idx: &mut Vec<int32>, a: glmath::Vec3, b: glmath::Vec3, c: glmath::Vec3, d: glmath::Vec3, n: glmath::Vec3) {
+  let base = (v.len() / 8) as int32;
+  vert(v, a, n, 0.0, 0.0);
+  vert(v, b, n, 1.0, 0.0);
+  vert(v, c, n, 1.0, 1.0);
+  vert(v, d, n, 0.0, 1.0);
+  idx.push(base); idx.push(base + 1); idx.push(base + 2);
+  idx.push(base); idx.push(base + 2); idx.push(base + 3);
+}
+
+// A cube of side 1 centred on the origin, one normal per face.
+pub fn cube() -> Mesh {
+  var v: Vec<float64> = Vec::new();
+  var i: Vec<int32> = Vec::new();
+  let h = 0.5;
+  let p = |x: float64, y: float64, z: float64| -> glmath::Vec3 { return glmath::v3(x, y, z); };
+  quad(&mut v, &mut i, p(-h, -h,  h), p( h, -h,  h), p( h,  h,  h), p(-h,  h,  h), p(0.0, 0.0, 1.0));
+  quad(&mut v, &mut i, p( h, -h, -h), p(-h, -h, -h), p(-h,  h, -h), p( h,  h, -h), p(0.0, 0.0, -1.0));
+  quad(&mut v, &mut i, p( h, -h,  h), p( h, -h, -h), p( h,  h, -h), p( h,  h,  h), p(1.0, 0.0, 0.0));
+  quad(&mut v, &mut i, p(-h, -h, -h), p(-h, -h,  h), p(-h,  h,  h), p(-h,  h, -h), p(-1.0, 0.0, 0.0));
+  quad(&mut v, &mut i, p(-h,  h,  h), p( h,  h,  h), p( h,  h, -h), p(-h,  h, -h), p(0.0, 1.0, 0.0));
+  quad(&mut v, &mut i, p(-h, -h, -h), p( h, -h, -h), p( h, -h,  h), p(-h, -h,  h), p(0.0, -1.0, 0.0));
+  return mesh(&v, &i);
+}
+
+// A flat square on the XZ plane facing up, w by d, centred on the origin. `tiles` repeats
+// the texture that many times each way.
+pub fn plane(w: float64, d: float64, tiles: float64) -> Mesh {
+  var v: Vec<float64> = Vec::new();
+  var i: Vec<int32> = Vec::new();
+  let n = glmath::v3(0.0, 1.0, 0.0);
+  let x = w / 2.0;
+  let z = d / 2.0;
+  vert(&mut v, glmath::v3(-x, 0.0,  z), n, 0.0, 0.0);
+  vert(&mut v, glmath::v3( x, 0.0,  z), n, tiles, 0.0);
+  vert(&mut v, glmath::v3( x, 0.0, -z), n, tiles, tiles);
+  vert(&mut v, glmath::v3(-x, 0.0, -z), n, 0.0, tiles);
+  i.push(0); i.push(1); i.push(2); i.push(0); i.push(2); i.push(3);
+  return mesh(&v, &i);
+}
+
+// A sphere of radius 0.5 (diameter 1) with `seg` segments around and seg/2 rings (seg >= 4).
+pub fn sphere(seg: int32) -> Mesh {
+  var v: Vec<float64> = Vec::new();
+  var idx: Vec<int32> = Vec::new();
+  let rings = seg / 2;
+  var a: int32 = 0;
+  while a <= rings {
+    let phi = glmath::PI * (a as float64) / (rings as float64);
+    var b: int32 = 0;
+    while b <= seg {
+      let theta = glmath::TAU * (b as float64) / (seg as float64);
+      let n = glmath::v3(glmath::sin(phi) * glmath::cos(theta), glmath::cos(phi), glmath::sin(phi) * glmath::sin(theta));
+      vert(&mut v, n.scale(0.5), n, (b as float64) / (seg as float64), (a as float64) / (rings as float64));
+      b += 1;
+    }
+    a += 1;
+  }
+  let row = seg + 1;
+  a = 0;
+  while a < rings {
+    var b: int32 = 0;
+    while b < seg {
+      let p0 = a * row + b;
+      let p1 = p0 + row;
+      idx.push(p0); idx.push(p0 + 1); idx.push(p1);
+      idx.push(p0 + 1); idx.push(p1 + 1); idx.push(p1);
+      b += 1;
+    }
+    a += 1;
+  }
+  return mesh(&v, &idx);
+}
+
+// A closed cylinder of radius 0.5 and height 1 along Y, centred on the origin.
+pub fn cylinder(seg: int32) -> Mesh {
+  var v: Vec<float64> = Vec::new();
+  var idx: Vec<int32> = Vec::new();
+  var b: int32 = 0;
+  while b <= seg {
+    let t = glmath::TAU * (b as float64) / (seg as float64);
+    let n = glmath::v3(glmath::cos(t), 0.0, glmath::sin(t));
+    vert(&mut v, glmath::v3(n.x * 0.5, -0.5, n.z * 0.5), n, (b as float64) / (seg as float64), 0.0);
+    vert(&mut v, glmath::v3(n.x * 0.5,  0.5, n.z * 0.5), n, (b as float64) / (seg as float64), 1.0);
+    b += 1;
+  }
+  b = 0;
+  while b < seg {
+    let q = b * 2;
+    idx.push(q); idx.push(q + 2); idx.push(q + 1);
+    idx.push(q + 1); idx.push(q + 2); idx.push(q + 3);
+    b += 1;
+  }
+  // caps
+  var cap: int32 = 0;
+  while cap < 2 {
+    var y = -0.5;
+    var ny = -1.0;
+    if cap == 1 { y = 0.5; ny = 1.0; }
+    let centre = (v.len() / 8) as int32;
+    vert(&mut v, glmath::v3(0.0, y, 0.0), glmath::v3(0.0, ny, 0.0), 0.5, 0.5);
+    var k: int32 = 0;
+    while k <= seg {
+      let t = glmath::TAU * (k as float64) / (seg as float64);
+      vert(&mut v, glmath::v3(glmath::cos(t) * 0.5, y, glmath::sin(t) * 0.5), glmath::v3(0.0, ny, 0.0), 0.5 + glmath::cos(t) * 0.5, 0.5 + glmath::sin(t) * 0.5);
+      k += 1;
+    }
+    k = 0;
+    while k < seg {
+      if cap == 1 {
+        idx.push(centre); idx.push(centre + 2 + k); idx.push(centre + 1 + k);
+      } else {
+        idx.push(centre); idx.push(centre + 1 + k); idx.push(centre + 2 + k);
+      }
+      k += 1;
+    }
+    cap += 1;
+  }
+  return mesh(&v, &idx);
+}
+
+// A checkerboard texture (cells x cells squares of two colours, 8 pixels each), handy for
+// floors and for seeing texture coordinates.
+pub fn checker_texture(cells: int32, r1: int32, g1: int32, b1: int32, r2: int32, g2: int32, b2: int32) -> int32 {
+  let px = cells * 8;
+  var bytes: Vec<int32> = Vec::new();
+  var y: int32 = 0;
+  while y < px {
+    var x: int32 = 0;
+    while x < px {
+      if ((x / 8) + (y / 8)) % 2 == 0 {
+        bytes.push(r1); bytes.push(g1); bytes.push(b1); bytes.push(255);
+      } else {
+        bytes.push(r2); bytes.push(g2); bytes.push(b2); bytes.push(255);
+      }
+      x += 1;
+    }
+    y += 1;
+  }
+  let t = gl::texture_rgba(px, px, &bytes, false);
+  gl::gl_bind_texture(gl::TEXTURE_2D, t, 0);
+  gl::texture_style(false, true);
+  return t;
+}

@@ -1,0 +1,59 @@
+fn u(label: string, x: Result<()>) { match x { Ok(_) => { print(label + " ok"); } Err(e) => { print(label + " " + e.code + " | " + e.message); } } }
+fn r(label: string, x: Result<string>) { match x { Ok(t) => { print(label + " ok [" + t + "] " + to_string(string::byte_len(t))); } Err(e) => { print(label + " " + e.code + " | " + e.message); } } }
+fn rb(label: string, x: Result<bytes>) { match x { Ok(b) => { print(label + " " + crypto::to_hex(b)); } Err(e) => { print(label + " " + e.code + " | " + e.message); } } }
+fn main() {
+  u("mk-all", fs::create_dir_all("a/b/c"));
+  u("mk-all-again", fs::create_dir_all("a/b/c"));
+  u("w", fs::write_text("a/f", "x"));
+  u("mk-all-over-file", fs::create_dir_all("a/f"));
+  u("mk-all-through-file", fs::create_dir_all("a/f/g"));
+  u("mkdir-exists", fs::create_dir("a"));
+  u("mkdir-noparent", fs::create_dir("q/r"));
+  u("rm-nonempty-code", fs::remove_dir("a/b"));
+  u("rm-missing", fs::remove_file("nope"));
+  u("rm-dir-file", fs::remove_file("a/b"));
+  u("rm-dir-missing", fs::remove_dir("nope"));
+  u("wt-in-file", fs::write_text("a/f/x", "y"));
+  r("rt-in-file", fs::read_text("a/f/x"));
+  u("names", fs::write_text("Z", "1"));
+  u("names", fs::write_text("a2", "1"));
+  u("names", fs::write_text("é", "1"));
+  u("names", fs::write_text("😀", "1"));
+  u("names", fs::write_text("ｚ", "1"));
+  u("names", fs::write_text("B", "1"));
+  match fs::list_dir(".") { Ok(v) => { print(to_string(v)); } Err(e) => { print(e.code); } }
+  match fs::list_dir("a") { Ok(v) => { print(to_string(v)); } Err(e) => { print(e.code); } }
+  match fs::list_dir("nope") { Ok(v) => { print(to_string(v)); } Err(e) => { print(e.code + " | " + e.message); } }
+  u("bad", fs::write_bytes("bad.bin", crypto::from_hex("ff")));
+  r("bad-utf8", fs::read_text("bad.bin"));
+  u("bom", fs::write_bytes("bom.txt", crypto::from_hex("efbbbf6869")));
+  r("bom", fs::read_text("bom.txt"));
+  rb("bom-bytes", fs::read_bytes("bom.txt"));
+  u("surr", fs::write_bytes("s.bin", crypto::from_hex("eda080")));
+  r("surr", fs::read_text("s.bin"));
+  u("over", fs::write_bytes("o.bin", crypto::from_hex("c080")));
+  r("over", fs::read_text("o.bin"));
+  u("trunc", fs::write_bytes("t.bin", crypto::from_hex("e282")));
+  r("trunc", fs::read_text("t.bin"));
+  u("emoji", fs::write_bytes("e.bin", crypto::from_hex("f09f9880")));
+  r("emoji", fs::read_text("e.bin"));
+  u("big", fs::write_bytes("big.bin", crypto::from_hex("f4908080")));
+  r("big", fs::read_text("big.bin"));
+  u("empty", fs::write_bytes("empty.bin", crypto::from_hex("")));
+  rb("empty", fs::read_bytes("empty.bin"));
+  r("empty-text", fs::read_text("empty.bin"));
+  rb("rb-missing", fs::read_bytes("nope"));
+  rb("rb-dir", fs::read_bytes("a"));
+  u("ap", fs::append_text("log", "l1\n"));
+  u("ap", fs::append_text("log", "l2\n"));
+  r("log", fs::read_text("log"));
+  u("w-over", fs::write_text("log", "new"));
+  r("log", fs::read_text("log"));
+  match fs::size("nope") { Ok(n) => { print(to_string(n)); } Err(e) => { print(e.code + " | " + e.message); } }
+  u("rn", fs::rename("log", "a/log2"));
+  u("rn-missing", fs::rename("log", "a/log3"));
+  u("rn-dir", fs::rename("a/b", "a/bb"));
+  u("rn-outside", fs::rename("a/bb", "../zz"));
+  print(to_string(fs::exists("a/bb/c")) + to_string(fs::exists("")) + to_string(fs::is_file("a/f")) + to_string(fs::is_dir("a/bb")) + to_string(fs::is_dir("a/f")));
+  print(fs::join("a", "../b") + " " + fs::join("", "x") + " " + fs::basename("/") + fs::dirname("/"));
+}

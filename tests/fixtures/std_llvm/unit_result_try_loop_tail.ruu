@@ -1,0 +1,25 @@
+// `?` over Result<()>, matching Ok(v) on a unit payload, and a for/while/loop body that ends in an
+// if/else-if chain inside a function that returns a value.
+fn a(n: int64) -> Result<()> { if n > 1 { return core::err("x", "big"); } return core::ok(()); }
+fn b(n: int64) -> Result<()> { a(n)?; a(n + 1)?; return core::ok(()); }
+fn c() -> Result<()> { b(0)?; b(1)?; return core::ok(()); }
+fn count(s: string) -> int64 {
+  var n: int64 = 0;
+  var pending = false;
+  for ch in string::chars(s) {
+    if pending { n += 10; pending = false; }
+    else if ch == "\\" { pending = true; }
+    else { n += 1; }
+  }
+  var i = 0;
+  while i < 3 {
+    i += 1;
+    if i == 2 { n += 100; } else { n += 1000; }
+  }
+  return n;
+}
+fn main() {
+  match b(0) { Ok(v) => print("ok"), Err(e) => print(e.message) }
+  match c() { Ok(_) => print("ok"), Err(e) => print(e.code + " " + e.message) }
+  print(to_string(count("ab\\cd")));
+}

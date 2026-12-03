@@ -1,0 +1,32 @@
+// ? in a while header, an if/else-if chain, a match scrutinee, and a match arm body.
+fn next(i: int32) -> ?int32 { if i >= 3 { return none; } return i + 1; }
+fn g(x: int32) -> ?int32 { if x > 0 { return x; } return none; }
+
+fn run() -> ?int32 {
+  var i = 0;
+  while next(i)? < 10 { i += 1; }
+  return i;
+}
+
+fn chain(x: int32) -> ?int32 {
+  if g(x)? > 5 { return 1; } else if g(x - 10)? > 0 { return 2; }
+  return 3;
+}
+
+fn arm(x: int32) -> ?int32 {
+  return match g(x)? { 1 => 10, n => n * 2 };
+}
+
+fn inside(x: int32) -> ?int32 {
+  match x {
+    0 => { return 0; }
+    _ => { let y = g(x)?; return y + 100; }
+  }
+}
+
+fn main() {
+  print(to_string(run() ?? -1));
+  print(to_string(chain(7) ?? -1) + to_string(chain(2) ?? -1) + to_string(chain(20) ?? -1));
+  print(to_string(arm(1) ?? -1) + " " + to_string(arm(4) ?? -1) + " " + to_string(arm(0) ?? -1));
+  print(to_string(inside(0) ?? -1) + " " + to_string(inside(5) ?? -1) + " " + to_string(inside(-5) ?? -1));
+}

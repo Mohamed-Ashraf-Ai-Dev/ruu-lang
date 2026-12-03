@@ -1,0 +1,82 @@
+import glmath;
+
+fn show(name: string, v: float64) {
+  var t = to_string(v);
+  if v != v { t = "NaN"; }
+  print(name + " " + t);
+}
+
+// -0.0 made at run time: the js backend folds a constant `-0.0` to plain 0 (reported, not fixed here).
+fn neg_zero(k: float64) -> float64 { return 0.0 * k; }
+
+fn main() {
+  var ks: Vec<float64> = Vec::new();
+  ks.push(-1.0);
+  let nan = 0.0 / 0.0;
+  let inf = 1.0 / 0.0;
+  let ninf = -1.0 / 0.0;
+  let nz = neg_zero(ks[0]);
+  show("sqrt nan", glmath::sqrt(nan));
+  show("sqrt inf", glmath::sqrt(inf));
+  show("sqrt -inf", glmath::sqrt(ninf));
+  show("sqrt 2", glmath::sqrt(2.0));
+  show("floor nan", glmath::floor(nan));
+  show("floor inf", glmath::floor(inf));
+  show("floor 1e300", glmath::floor(1.0e300));
+  show("floor -2.5", glmath::floor(-2.5));
+  show("floor 3.7", glmath::floor(3.7));
+  show("sin nan", glmath::sin(nan));
+  show("sin inf", glmath::sin(inf));
+  show("sin 4e18", glmath::sin(4.0e18));
+  show("sin 9e18", glmath::sin(9.0e18));
+  show("cos 9e18", glmath::cos(9.0e18));
+  show("sin 1e9", glmath::sin(1.0e9));
+  show("sin 1", glmath::sin(1.0));
+  show("cos 1", glmath::cos(1.0));
+  show("atan nan", glmath::atan(nan));
+  show("atan inf", glmath::atan(inf));
+  show("atan -inf", glmath::atan(ninf));
+  show("atan 1", glmath::atan(1.0));
+  show("atan2 nan x", glmath::atan2(nan, 1.0));
+  show("atan2 y nan", glmath::atan2(1.0, nan));
+  show("atan2 inf inf", glmath::atan2(inf, inf));
+  show("atan2 inf -inf", glmath::atan2(inf, ninf));
+  show("atan2 -inf inf", glmath::atan2(ninf, inf));
+  show("atan2 -inf -inf", glmath::atan2(ninf, ninf));
+  show("atan2 1 inf", glmath::atan2(1.0, inf));
+  show("atan2 1 -inf", glmath::atan2(1.0, ninf));
+  show("atan2 -1 -inf", glmath::atan2(-1.0, ninf));
+  show("atan2 inf 5", glmath::atan2(inf, 5.0));
+  show("atan2 -inf -5", glmath::atan2(ninf, -5.0));
+  show("atan2 -0 -1", glmath::atan2(nz, -1.0));
+  show("atan2 0 -1", glmath::atan2(0.0, -1.0));
+  show("atan2 0 -0", glmath::atan2(0.0, nz));
+  show("atan2 -0 -0", glmath::atan2(nz, nz));
+  show("atan2 0 0", glmath::atan2(0.0, 0.0));
+  show("atan2 1 0", glmath::atan2(1.0, 0.0));
+  show("atan2 -1 -1", glmath::atan2(-1.0, -1.0));
+  show("atan2 1 -1", glmath::atan2(1.0, -1.0));
+  show("asin 2", glmath::asin(2.0));
+  show("acos nan", glmath::acos(nan));
+  show("cos 1e9", glmath::cos(1.0e9));
+  show("cos -1e9", glmath::cos(-1.0e9));
+  show("cos 999999999", glmath::cos(999999999.0));
+  show("cos 1000000001", glmath::cos(1000000001.0));
+  show("tan 1e9", glmath::tan(1.0e9));
+  show("tan pi/2", glmath::tan(glmath::PI / 2.0));
+  print("signed zero sqrt " + to_string(1.0 / glmath::sqrt(nz)) + " sin " + to_string(1.0 / glmath::sin(nz)) + " tan " + to_string(1.0 / glmath::tan(nz)) + " atan " + to_string(1.0 / glmath::atan(nz)) + " asin " + to_string(1.0 / glmath::asin(nz)) + " sin+0 " + to_string(1.0 / glmath::sin(0.0)));
+  print("abs zero " + to_string(1.0 / glmath::abs(nz)) + " " + to_string(1.0 / glmath::abs(0.0)) + " " + to_string(glmath::abs(-3.5)) + " " + to_string(glmath::abs(ninf)));
+  show("abs nan", glmath::abs(nan));
+  print("floor zero " + to_string(1.0 / glmath::floor(nz)) + " " + to_string(1.0 / glmath::floor(0.0)) + " " + to_string(glmath::floor(-0.5)));
+  // sweep of sin/cos over a large range stays within [-1, 1]
+  var bad = 0;
+  var x = -1.0e9;
+  while x < 1.0e9 {
+    let s = glmath::sin(x);
+    let c = glmath::cos(x);
+    if !(s >= -1.0 && s <= 1.0) { bad += 1; }
+    if !(c >= -1.0 && c <= 1.0) { bad += 1; }
+    x += 3.3e7 + 0.7;
+  }
+  print("range bad " + to_string(bad));
+}

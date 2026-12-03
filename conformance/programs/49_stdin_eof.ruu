@@ -1,0 +1,5 @@
+// Reading stdin when there is none: end of input is an error value, not a crash.
+fn main() {
+  match io::read_line() { Ok(l) => { print("line " + l); } Err(e) => { print(e.code); } }
+  match io::read_all() { Ok(t) => { print("all [" + t + "]"); } Err(e) => { print(e.code); } }
+}

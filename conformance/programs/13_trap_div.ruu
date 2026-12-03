@@ -1,0 +1,10 @@
+// Deliberate runtime trap: integer division by zero.
+fn divide(a: int32, b: int32) -> int32 {
+  return a / b;
+}
+
+fn main() {
+  print(to_string(divide(10, 2)));
+  print(to_string(divide(1, 0)));
+  print("unreachable");
+}

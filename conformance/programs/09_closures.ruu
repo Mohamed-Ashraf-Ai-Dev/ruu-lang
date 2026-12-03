@@ -1,0 +1,14 @@
+// Closures: capture by reference, returned closures, higher-order functions.
+fn apply(f: fn(int32) -> int32, x: int32) -> int32 { return f(x); }
+
+fn main() {
+  let make = |base: int32| { return |x: int32| x + base; };
+  let add10 = make(10);
+  print(to_string(add10(5)));
+  print(to_string(apply(|x: int32| x * x, 9)));
+  var total: int32 = 0;
+  let add = |n: int32| { total += n; };
+  add(5);
+  add(7);
+  print(to_string(total));
+}

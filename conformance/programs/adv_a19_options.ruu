@@ -1,0 +1,16 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn f(n: int32) -> ?int32 { if n > 0 { return n; } return none; }
+struct S { a: ?int32 }
+fn main() {
+  print(to_string(f(1) ?? 5));
+  print(to_string(f(0) ?? 5));
+  let s = S { a: f(3) };
+  print(to_string(s.a ?? 0));
+  var t = S { a: none };
+  t.a = 4;
+  print(to_string(t.a ?? 0));
+  print(to_string(f(0) == none));
+  print(to_string(f(2) == none));
+  print(to_string(f(2)));
+  print(to_string(f(0)));
+}

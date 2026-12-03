@@ -1,0 +1,88 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// gfx_app: the gfx demo screen as a live app on the wasm backend. Ruu draws every pixel into the
+// wasm framebuffer; the host page only blits it to a canvas and calls the exports below.
+//
+//   ruu build examples/gfx/gfx_app.ruu --backend=wasm --target=html --out=app
+//
+// Ruu has no globals, so the state that must outlive an event lives in wasm state slots:
+//   slot 0 = the count, slot 1 = the button held down (-1 none). The Ui is rebuilt on each event.
+import gfx_fb;
+
+fn shapes(c: &mut gfx_fb::Canvas) {
+  // A row of discs and rings, with a translucent rectangle over them.
+  gfx_fb::fill_circle(c, 30, 150, 18, gfx_fb::rgb(220, 60, 60));
+  gfx_fb::fill_circle(c, 70, 150, 18, gfx_fb::rgb(60, 160, 80));
+  gfx_fb::fill_circle(c, 110, 150, 18, gfx_fb::rgb(60, 100, 220));
+  gfx_fb::ring(c, 160, 150, 18, 4, gfx_fb::rgb(120, 40, 160));
+  gfx_fb::fill_rect(c, 10, 135, 130, 14, gfx_fb::rgba(255, 220, 0, 110));
+
+  // Rounded rectangles: filled, and a rim.
+  gfx_fb::fill_round_rect(c, 10, 182, 100, 40, 12, gfx_fb::rgb(40, 40, 60));
+  gfx_fb::stroke_round_rect(c, 120, 182, 100, 40, 12, 3, gfx_fb::rgb(40, 40, 60));
+
+  // Lines.
+  gfx_fb::line(c, 10, 232, 230, 232, gfx_fb::rgb(0, 0, 0));
+  gfx_fb::line(c, 10, 240, 230, 262, gfx_fb::rgb(200, 90, 0));
+  gfx_fb::line(c, 10, 262, 230, 240, gfx_fb::rgb(0, 130, 160));
+
+  // Clipping: this big circle and text only show inside the small window.
+  gfx_fb::set_clip(c, 150, 114, 80, 18);
+  gfx_fb::fill_circle(c, 190, 123, 30, gfx_fb::rgb(250, 160, 190));
+  gfx_fb::draw_text(c, "clipped text runs off the end", 140, 119, 1, gfx_fb::rgb(60, 0, 40));
+  gfx_fb::clear_clip(c);
+  gfx_fb::stroke_rect(c, 150, 114, 80, 18, 1, gfx_fb::rgb(60, 0, 40));
+}
+
+fn build(n: int32) -> gfx_fb::Ui {
+  var ui = gfx_fb::new_ui(gfx_fb::rgb(245, 246, 250));
+  gfx_fb::add_label(&mut ui, 10, 10, "gfx in plain Ruu", 2, gfx_fb::rgb(20, 20, 40));
+  gfx_fb::add_label(&mut ui, 10, 36, "count: {n}", 2, gfx_fb::rgb(20, 90, 40));
+  gfx_fb::add_label(&mut ui, 10, 62, "ABC xyz 0123 !?@#$%", 1, gfx_fb::rgb(80, 80, 80));
+  gfx_fb::add_button(&mut ui, 10, 76, 64, 36, "+1", gfx_fb::rgb(40, 110, 220));
+  gfx_fb::add_button(&mut ui, 84, 76, 64, 36, "-1", gfx_fb::rgb(200, 80, 60));
+  gfx_fb::add_button(&mut ui, 158, 76, 72, 36, "reset", gfx_fb::rgb(90, 90, 100));
+  return ui;
+}
+
+fn redraw(ui: &gfx_fb::Ui) {
+  var c = gfx_fb::new_canvas(240, 280);
+  gfx_fb::draw_ui(&mut c, ui);
+  shapes(&mut c);
+}
+
+fn main() {
+  wasm::state_set_i(1, -1);
+  let ui = build(wasm::state_i(0) as int32);
+  redraw(&ui);
+}
+
+export fn pointer_down(x: int32, y: int32) {
+  var ui = build(wasm::state_i(0) as int32);
+  gfx_fb::pointer_down(&mut ui, x, y);
+  wasm::state_set_i(1, ui.pressed as int64);
+  redraw(&ui);
+}
+
+export fn pointer_move(x: int32, y: int32) {
+  var ui = build(wasm::state_i(0) as int32);
+  let held = wasm::state_i(1) as int32;
+  if held >= 0 {
+    ui.pressed = held;
+    gfx_fb::pointer_move(&mut ui, x, y);
+    redraw(&ui);
+  }
+}
+
+export fn pointer_up(x: int32, y: int32) {
+  var n = wasm::state_i(0) as int32;
+  var ui = build(n);
+  ui.pressed = wasm::state_i(1) as int32;
+  let hit = gfx_fb::pointer_up(&mut ui, x, y);
+  wasm::state_set_i(1, -1);
+  if hit == 0 { n += 1; }
+  if hit == 1 { n -= 1; }
+  if hit == 2 { n = 0; }
+  wasm::state_set_i(0, n as int64);
+  let ui2 = build(n);
+  redraw(&ui2);
+}

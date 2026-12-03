@@ -1,0 +1,105 @@
+fn mix(n: int32) -> int32 {
+  var acc: int32 = 7;
+  var i: int32 = 0 - n;
+  while i < n {
+    let q = acc / 3 - i % 5;
+    acc = (acc * 31 + q - i * 2) % 100003;
+    acc = acc ^ (i & 255) | (i >> 1);
+    i = i + 1;
+  }
+  return acc;
+}
+fn negs(n: int32) -> int32 {
+  var s: int32 = 0;
+  var k: int32 = 0;
+  while k < n {
+    let a = 0 - 17 - k;
+    s = s + a / 4 + a % 4 + (a >> 2);
+    k = k + 1;
+  }
+  print("{0 - 17 / 5} {(0 - 17) / 5} {(0 - 17) % 5} {17 % (0 - 5)} {(0 - 17) >> 2}");
+  return s;
+}
+fn bits32(n: uint32) -> uint32 {
+  var x: uint32 = 4000000000;
+  var i: uint32 = 0;
+  while i < n {
+    x = (x & 4294967295) ^ (x >> 3) | (i << 4);
+    i = i + 1;
+  }
+  let big: uint32 = 4294967295;
+  print("{big & 65535} {big | 1} {big ^ 4294967295} {big >> 31} {x}");
+  return x;
+}
+fn smalls() -> int32 {
+  var a: int8 = 100;
+  var b: int16 = 20000;
+  var c: uint8 = 200;
+  var d: uint16 = 60000;
+  var i = 0;
+  while i < 3 {
+    a = a - 60;
+    b = b + 1000;
+    c = c - 50;
+    d = d + 1000;
+    i = i + 1;
+  }
+  print("{a} {b} {c} {d}");
+  return 0;
+}
+fn cmp(n: int32) -> int32 {
+  var i: int32 = 0 - 3;
+  var hits: int32 = 0;
+  while i <= n {
+    if i == 0 { hits = hits + 10; }
+    if i != 1 && i < 2 && i > 0 - 2 { hits = hits + 1; }
+    if i >= n { hits = hits + 100; }
+    i += 1;
+  }
+  return hits;
+}
+fn extremes() -> int32 {
+  var lo: int32 = 0 - 2147483647 - 1;
+  var hi: int32 = 2147483647;
+  var i = 0;
+  while i < 2 {
+    lo = lo + 1;
+    hi = hi - 1;
+    i = i + 1;
+  }
+  print("{lo} {hi} {lo / 2} {hi % 1000} {lo % 1000}");
+  return lo / hi;
+}
+fn trap1() -> int32 { var x: int32 = 2000000000; var i = 0; while i < 2 { x = x + 1000000000; i = i + 1; } return x; }
+fn trap2() -> int32 { var x: int32 = 2147483647; var i = 0; while i < 2 { x = x * 2147483647; i = i + 1; } return x; }
+fn trap3() -> int32 { var m: int32 = 0 - 2147483647 - 1; var i = 0; while i < 1 { m = 0 - m; i = i + 1; } return m; }
+fn trap4() -> int32 { var m: int32 = 0 - 2147483647 - 1; var d: int32 = 0 - 1; var i = 0; while i < 1 { m = m / d; i = i + 1; } return m; }
+fn trap5() -> int32 { var z: int32 = 0; var i = 0; while i < 1 { z = 5 / z; i = i + 1; } return z; }
+fn trap6() -> int32 { var z: int32 = 0; var i = 0; while i < 1 { z = 5 % z; i = i + 1; } return z; }
+fn trap7() -> int32 { var s: int32 = 32; var x: int32 = 1; var i = 0; while i < 1 { x = x << s; i = i + 1; } return x; }
+fn trap8() -> uint32 { var u: uint32 = 0; var i = 0; while i < 1 { u = u - 1; i = i + 1; } return u; }
+fn trap9() -> int8 { var a: int8 = 100; var i = 0; while i < 2 { a = a + 100; i = i + 1; } return a; }
+fn trap10() -> uint8 { var a: uint8 = 16; var i = 0; while i < 1 { a = a * 16; i = i + 1; } return a; }
+fn trap11() -> int32 { var s: int32 = 0 - 1; var x: int32 = 8; var i = 0; while i < 1 { x = x >> s; i = i + 1; } return x; }
+fn trap12() -> int32 { var x: int32 = 65536; var i = 0; while i < 1 { x = x * x; i = i + 1; } return x; }
+fn main() {
+  let line = core::unwrap_or(io::read_all(), "0");
+  let k = core::unwrap_or(string::parse_int(string::trim(line)), 0);
+  if k == 0 {
+    print("{mix(50)} {mix(1000)}");
+    print("{negs(10)} {bits32(20)}");
+    print("{smalls()} {cmp(5)} {extremes()}");
+  }
+  if k == 1 { print("{trap1()}"); }
+  if k == 2 { print("{trap2()}"); }
+  if k == 3 { print("{trap3()}"); }
+  if k == 4 { print("{trap4()}"); }
+  if k == 5 { print("{trap5()}"); }
+  if k == 6 { print("{trap6()}"); }
+  if k == 7 { print("{trap7()}"); }
+  if k == 8 { print("{trap8()}"); }
+  if k == 9 { print("{trap9()}"); }
+  if k == 10 { print("{trap10()}"); }
+  if k == 11 { print("{trap11()}"); }
+  if k == 12 { print("{trap12()}"); }
+}

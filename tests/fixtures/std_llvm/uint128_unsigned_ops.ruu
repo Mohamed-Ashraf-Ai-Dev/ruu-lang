@@ -1,0 +1,13 @@
+fn main() {
+  let m: uint128 = 340282366920938463463374607431768211455;
+  let h: uint128 = 170141183460469231731687303715884105728;
+  print(to_string(m - 1));
+  print(to_string(m - h));
+  print(to_string(h * 1));
+  print(to_string(m > h));
+  print(to_string(h < m));
+  print(to_string(m / 3));
+  print(to_string(m % 10));
+  print(to_string(m >> 1));
+  print(to_string(m + 1));
+}

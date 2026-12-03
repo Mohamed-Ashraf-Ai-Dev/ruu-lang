@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Benchmark: synchronous canvas frames (host-call cost) and a pure compute loop.
+// Prints "BENCH name value unit" lines. No raf, so vsync does not hide the cost.
+import canvas;
+
+fn fib(n: int32) -> int32 {
+  if n < 2 { return n; }
+  return fib(n - 1) + fib(n - 2);
+}
+
+fn frame(c: int32, t: int32) {
+  canvas::fill_all(c, "#10131c");
+  var i: int32 = 0;
+  while i < 300 {
+    canvas::set_fill(c, canvas::hsl(((i + t) % 360) as float64, 70.0, 55.0));
+    canvas::fill_rect(c, ((i * 7) % 440) as float64, ((i * 13) % 280) as float64, 30.0, 30.0);
+    i += 1;
+  }
+  var k: int32 = 0;
+  while k < 100 {
+    canvas::begin_path(c);
+    canvas::circle(c, ((k * 11) % 480) as float64, ((k * 17) % 320) as float64, 12.0);
+    canvas::set_stroke(c, "#ffd24a");
+    canvas::stroke(c);
+    k += 1;
+  }
+  canvas::set_fill(c, "#ffffff");
+  canvas::fill_text(c, "frame", 10.0, 20.0);
+}
+
+fn main() {
+  let c = canvas::create(480, 320);
+  canvas::mount(c);
+  // warm up
+  var w: int32 = 0;
+  while w < 5 { frame(c, w); w += 1; }
+  let n: int32 = 200;
+  let t0 = canvas::now();
+  var f: int32 = 0;
+  while f < n { frame(c, f); f += 1; }
+  let t1 = canvas::now();
+  print("BENCH canvas_frame_ms {(t1 - t0) / (n as float64)}");
+  // 400 draw calls per frame
+  let t2 = canvas::now();
+  let r = fib(32);
+  let t3 = canvas::now();
+  print("BENCH fib32_ms {t3 - t2} result {r}");
+}

@@ -1,0 +1,23 @@
+// Optional fields, ?. and ?? chains, none comparisons.
+struct Node { val: int32, next: ?Inner }
+struct Inner { n: int32 }
+
+fn find(v: &Vec<int32>, x: int32) -> ?uint64 {
+  var i: uint64 = 0;
+  for e in v { if e == x { return i; } i += 1; }
+  return none;
+}
+
+fn lookup(n: &Node) -> ?int32 { return n.next?.n; }
+
+fn main() {
+  let a = Node { val: 1, next: Inner { n: 5 } };
+  let b = Node { val: 2, next: none };
+  print(to_string(lookup(&a) ?? -1));
+  print(to_string(lookup(&b) ?? -1));
+  print(to_string(a.next?.n ?? 0 + 100));
+  let v: Vec<int32> = Vec::from([4, 8, 15]);
+  print(to_string(find(&v, 15) ?? 99));
+  print(to_string(find(&v, 16) ?? 99));
+  print(to_string(core::is_none(find(&v, 1))));
+}

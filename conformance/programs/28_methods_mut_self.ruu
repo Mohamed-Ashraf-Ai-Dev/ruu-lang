@@ -1,0 +1,23 @@
+// &mut self methods, chained calls, nested structs mutated through methods.
+struct Acc { total: int64, count: int64 }
+struct Stats { acc: Acc, label: string }
+
+impl Acc {
+  fn add(&mut self, x: int64) { self.total += x; self.count += 1; }
+  fn mean(&self) -> int64 { if self.count == 0 { return 0; } return self.total / self.count; }
+}
+
+impl Stats {
+  fn feed(&mut self, x: int64) { self.acc.add(x); }
+  fn report(&self) -> string { return self.label + ":" + to_string(self.acc.mean()); }
+}
+
+fn main() {
+  var s = Stats { acc: Acc { total: 0, count: 0 }, label: "m" };
+  for i in 1..6 { s.feed(i as int64 * 10); }
+  print(s.report());
+  let copy = s;
+  s.feed(1000);
+  print(copy.report());
+  print(s.report());
+}

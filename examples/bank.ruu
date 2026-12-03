@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Contracts and invariants: the account can never go negative.
+struct Account {
+  owner: string,
+  balance: money,
+  invariant balance >= 0d
+}
+
+fn withdraw(acct: &mut Account, amount: money) -> money
+  require amount > 0d
+  ensure result == old(acct.balance) - amount
+{
+  acct.balance -= amount;
+  return acct.balance;
+}
+
+fn main() {
+  var a = Account { owner: "Mona", balance: 100.50d };
+  print(to_string(withdraw(&mut a, 40.25d)));
+  print(to_string(a));
+  // Overdrawing breaks the invariant, so this call is expected to trap.
+  withdraw(&mut a, 1000.00d);
+}

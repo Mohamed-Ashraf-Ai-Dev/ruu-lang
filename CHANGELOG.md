@@ -1,0 +1,229 @@
+# Changelog
+
+All notable changes to Ruu are recorded here. Releases carry a version number (`0.7.0` is the first public one); each build also has a build id, printed by `ruu --version`.
+
+## 0.7.0
+
+- Android GL apps: `ruu_gfx_surface_gen()` reports how many times the wrapper has handed the
+program a surface. A repaint loop cannot use `ruu_gfx_ready()` for that (ready() brings the
+surface up itself, so it always answers 1 and the "it was down" edge never happens), which left a
+recreated window showing the previous frame instead of redrawing the scene. `docs/ANDROID_PLATFORM.md`
+documents it and `tests/gfx_surface_gen.test.js` pins it on the host.
+- Android C interop: a library compiled with `zig cc` (Debug mode, UBSan on) referenced
+`__ubsan_handle_*`, and no UBSan runtime exists for `aarch64-linux-android`, so the strict
+Android link failed with raw `ld.lld: undefined symbol` output. The build now names the library,
+says why, and gives the way out (`-fno-sanitize=undefined`); `docs/C_ABI.md` documents the flag
+in the Termux and Android section.
+- `ruu build android` for a program that does not use the graphics engine: the runtime called
+`ruu_gfx_auto_present` from `ruu_run` unconditionally, but that function is only compiled into the
+gfx block, so the cross-compile failed to link (`undefined symbol: ruu_gfx_auto_present`) for every
+plain JNI app. The symbol is now weak and called only when it resolved; a gfx program still gets
+the auto-present diagnostic.
+- `docs/KIT.md`: the kit UI modules (`kit`, `kitdraw`, `kitscroll`, `kitscrolldraw`, `kitbutton`,
+`kittext`, `kittext_gpu`) were documented only in their source headers. The page covers the layout
+model (fill weights, hug measured on the parent's axes, cross stretch), hit testing, themes and
+RTL, the scroll offset and fling rules, the button state machine, the text-metrics injection
+contract, and the Android present path (`ruu_gfx_ready` before reading the surface size).
+`docs/STDLIB.md` points to it, and gained the `img::` and `text::` sections it was missing
+(both are llvm-only: the interpreter and js backends trap with `<ns>::unsupported_backend` and
+the wasm build fails at link).
+- `ruu_gfx_blit_rect(x, y, w, h)`: nearest-sampled scaled present for a CPU canvas, and
+`ruu_gfx_blit`/`ruu_gfx_swap` bring EGL up themselves instead of returning 0 when a program never
+called `ruu_gfx_ready` (a program that only blitted and swapped ran, reported frames and showed a
+black screen). kit-demo presents its 360x640 logical screen at an integer scale, so it fills a
+phone screen; its chrome footer sits at the bottom of the screen instead of under the header,
+where the content viewport used to draw over it and leave a clipped glyph at the left edge.
+- `ruu build android`: `classes.dex` is the prebuilt wrapper used verbatim. The wrapper keeps its
+own package (`dev.ruu.app0`), the manifest names the activity by full class name and the `.so`
+exports `Java_dev_ruu_app0_Program_run`, so `--package` no longer rewrites any dex byte. Every app
+whose package name was not the same length as the wrapper placeholder used to die on the phone
+before its first line: the rewrite appended `string_data` items after `map_list`, which the dex
+format forbids. `tests/android_dex.test.js` checks the dex is the template byte for byte and that
+the activity descriptor is found by the binary search Android uses.
+- Documentation corrected against the tree: the `llvm` and `wasm` backends are no longer
+described as refusing most programs. Both lower every program in `examples/` (18) and
+`conformance/programs/` (206), trait objects by value, `Result` of a user enum, contracts,
+`Vec`, references, closures and `string::to_upper`/`to_lower` included; what is still refused
+is a `Vec` or fixed array of `int128`, `core::clone` of an optional holding an aggregate, a
+closure that captures a shielded local, `os::exit` on the Android target, and std calls with
+no lowering. `README.md`, `docs/BACKENDS.md`, `docs/STABILITY.md`, `docs/GFX.md` and
+`RUU-CURRENT.md` were updated; each claim was re-checked on this tree, and figures that come
+from a run with zig are marked as that recorded run rather than as a check made here.
+
+- `os::args` and `os::env` are default-deny on every backend and need `--cap=args` / `--cap=env` (BREAKING).
+- Native LLVM threads and channels, including string and bytes channels and `spawn_string`/`spawn_bytes` (same output and traps as the interpreter and js).
+- Macros: an `ident` parameter is now also replaced after `.` and `::` and before `::` (field, method and path segments, also after `?.`). It is replaced even when a field or method of that name exists; rename the parameter if you meant the literal member. See docs/MACROS.md.
+- Native LLVM `AtomicBool` and `mutex_try_update` (same results and traps as the interpreter and js).
+- Fewer leaks: scalar-Vec locals, for-iteration, by-value params, compared string temporaries and grow buffers are freed.
+- Wasm builds are stripped and compiled with `-Os`; wasm GC exists behind `RUU_WASM_GC=1` (off by default).
+- Game library (`scene`, `collide`, `glmath`, `physics2d`, `particles`, `tween`, `webaudio`, `gamepad`) and the `mini_game` example.
+- Negative zero is kept correctly; the borrow checker now checks Vec element borrows.
+- Library modules `text` and `vecs` (compiler/stdruu), plain Ruu; `iter` gains skip_while, step_by, nth, last, position, sum_float, product, min, max. See docs/STDLIB.md.
+- Library modules `fmath` (floor, ceil, trunc, round, fract, is_nan, is_finite, clamp) and `colls` (min_string, max_string, mean_float), plain Ruu, same on all four backends. See docs/STDLIB.md.
+- Fixes: symlinks can no longer escape the filesystem root; the capability scan sees natives inside string interpolation holes and macro-split names; `?` runs ensures and exit frees on llvm; js index writes are bounds-checked; native `for x in v` no longer walks a live module Vec; `time::parse_iso` range check; a leading UTF-8 BOM is accepted; unknown flags and unknown backends are errors; a new statement after a block-like statement is no longer read as a binary operator; borrow checks for returned references, tuple references and branch moves.
+- A `net::` call has a 10 second total deadline on the interpreter, js and llvm, not just an idle timeout: a server that sends a byte now and then can no longer hold a call open past `net::timeout`.
+- A module can use its own types and enums through two-segment paths (`S::make`, `E::A(3)`, `match Dir::Up`) and through its own prefix; a module's own items shadow a std namespace of the same name.
+- A `pub` item may not expose a private type in its signature, and a trait method needs the trait to be visible where it is called (E0404).
+- Or-patterns that bind names (`A(x) | B(x)`) work on the interpreter and all backends; a constant that depends on itself is a located runtime trap.
+- A read inside a string interpolation hole or a struct literal field is now seen by the copy-elision pass, so a moved value can no longer print its later value.
+- `<<` discards the bits shifted out like C (`int8` 127 `<<` 1 is -2); only a shift count at or past the width of the type traps.
+- `export fn` is refused by the js backend (any target) instead of building a function nothing calls; it builds with `--backend=wasm`.
+- MIT license, copyright notices in first-party source files.
+- Member visibility is enforced across modules (BREAKING): a struct field, a method and an associated function of an imported type need `pub` to be used from another module (E0404). A method in a trait impl follows its trait, so it needs no `pub`, and direct, generic-bound and `dyn` calls agree. The library modules `collide`, `gamepad`, `gl`, `gl2d`, `gl3d`, `glmath`, `iter`, `js`, `particles`, `physics2d`, `scene`, `tween`, `ui`, `web`, `webaudio` and the `gfx` and `gfx_fb` examples mark the fields they expose as `pub`.
+- A recursive enum such as a cons list is built and walked in linear time on all four backends (was quadratic): a local read for the last time is moved instead of deep-copied.
+
+## Wasm size - 2026-11-30
+
+- `wasm` builds compile `program.ll` and the C runtime with `-Os`: a game-sized module is 24% smaller than at `-O1` (131,468 to 99,816 bytes, hello world 24,067 to 24,018), and the wasm conformance column and the four-way game suites are identical at either level.
+- `wasm` builds strip debug information and the function name section by default: they were 92% of a game-sized module (1.57 MB of 1.71 MB) and 98% of hello world. `--mode=debug` keeps them, and code and data are the same either way. The `mini_game` page drops from 2,377,263 to 275,031 bytes and its module from 1,708,142 to 131,468. `tests/wasm_strip.test.js` checks the sections, the sizes, and that a stripped build, an unstripped build and the interpreter agree byte for byte, including a located bounds trap. See docs/BACKENDS.md.
+
+## Game library - 2026-11-30
+
+- `scene` (compiler/stdruu/scene.ruu): 2D scene graph in plain Ruu. See docs/GAME_SCENE.md.
+- `collide` (compiler/stdruu/collide.ruu): 2D overlap, hit, segment, sweep and broad-phase tests in plain Ruu. See docs/GAME_COLLIDE.md.
+- `glmath` (compiler/stdruu/glmath.ruu): `sqrt`, `floor`, `sin`, `cos`, `atan`, `atan2` no longer trap on NaN or infinity; `atan2` follows IEEE for infinities and signed zeros; `sin` and `cos` stay within [-1, 1] and give NaN above 1e9. `abs` and `floor` keep the IEEE sign of zero.
+- `physics2d` (compiler/stdruu/physics2d.ruu): 2D circles and boxes with gravity, impulses and restitution, on `collide`. Refuses masses outside [1e-300, 1e300] (a tiny mass made contacts NaN). See docs/GAME_PHYSICS2D.md.
+- `particles` (compiler/stdruu/particles.ruu): seeds alias (documented); deterministic 2D particle system with a fixed capacity. See docs/GAME_PARTICLES.md.
+- `tween` (compiler/stdruu/tween.ruu): easings and delayed value tweens, no closures. Delay and duration are capped at 1e300 and endpoints are exact. See docs/GAME_TWEEN.md.
+- Example game (examples/game/mini_game.ruu, mini_core.ruu, mini_game_headless.ruu): all the game libraries in one small game, with a headless run and a node test with a fake canvas. See docs/GAME_MINI.md.
+- `webaudio` and `gamepad` (compiler/stdruu/webaudio.ruu, gamepad.ruu): browser-only sound and controller input on top of `js`, tested against stubs. See docs/GAME_WEBHOST.md.
+
+## Initial build - 2026-11-28
+
+First build. It is a working compiler for a documented subset of the
+language, not a finished language. This entry lists both sides plainly.
+
+### What works
+
+- **Front end**: lexer, parser and AST; a type checker with inference, no implicit
+  conversions, decimal and money rules, secret rules, exhaustive `match`, contracts and
+  invariants; an ownership and borrow pass (moves, double moves, borrow conflicts,
+  returned references) reporting `E07xx` diagnostics.
+- **Language**: functions, `let`/`var`, integers up to 128 bits, floats, `bool`,
+  `string`, decimals and money, structs, enums, tuples, arrays, `Vec<T>`, `match`,
+  `if` as an expression, `while`, `loop`, `for` over a range, `break`, `continue`,
+  generics (functions, structs, enums, `impl<T>`, bounds, monomorphization), traits
+  with default methods, generic methods, `&dyn` trait objects, closures, `?` and `?.`,
+  `atomic`, `shield`, `unsafe`.
+- **IR and optimizer**: lowering to a typed IR, constant folding, constant propagation,
+  dead code elimination and branch folding. `ruu run` executes the optimized IR, so the
+  optimizer is on the path of every program.
+- **Backends**:
+  - `interpreted` - every construct the checker accepts. This is the semantic reference.
+  - `js` - ahead-of-time JavaScript, `program.mjs` plus `ruu-runtime.mjs`, runs on plain
+    `node` with Ruu not installed. It needs node 20 or newer and only the modules that ship
+    with node: `node:crypto`, `node:fs` and `node:path`. It accepts the widest subset of the
+    three compiled targets, including trait objects by value and by reference, closures,
+    `?`, contracts, `unsafe`/`atomic`, and the `core`, `crypto`, `string::`, `collections::`,
+    `math::`, `binary::`, `json::`, `io::`, `fs::`, `time::` and `testing::` natives. It
+    confines `fs::` to the directory of the source program exactly as `ruu run` does. Where
+    it cannot compile something exactly it refuses it with a located `E-BACKEND` error rather
+    than approximating it; a match guard that reads the names its own pattern bound now
+    compiles (it used to be the one refusal). Closures and their captures compile.
+  - `llvm` - textual LLVM IR, an object file and a native executable for this machine,
+    assembled and linked by the `clang` inside a zig distribution (`zig cc`). Integers up to
+    64 bits with checked arithmetic, `float32` and `float64`, `bool`, `string`, structs by
+    value, enums with payloads, `match`, tuples, fixed arrays, exact decimals and money,
+    control flow, functions and recursion. `--target` also builds for android, windows,
+    aarch64 and armv7; the Windows and Android artifacts have not been run.
+  - `wasm` - the same lowering and the same subset, assembled by `zig cc -target
+    wasm32-wasi` into a WebAssembly module plus a small harness that runs it on `node:wasi`.
+    Stdout, stderr and the exit code pass through unchanged.
+- **CLI**: `check`, `run`, `test`, `build`, `add`, `backends`, `fmt`, `audit`, `clean`, and
+  `--version` / `-v`, which reads the version out of the installed `package.json` so the
+  tarball and the binary cannot disagree. `ruu build` on a file with no `fn main()` reports
+  `error[E-MAIN]` instead of writing an artifact that dies at run time. Build-only flags are
+  refused everywhere else instead of ignored: `ruu run` with `--backend`, `--target` or
+  `--jni-class` exits 2 and says the flag applies to build only, so a run can never be mistaken
+  for a backend check.
+- **Standard library**: `core`, `collections`, `math`, `string`, `io`, `fs`, `time`,
+  `json`, `binary`, `testing` and `crypto`, callable from Ruu source.
+  `fs::` is confined to the directory of the program being run unless `--fs-root` or
+  `--fs-open` says otherwise.
+- **Modules and imports**: `import lib.util;` resolves `lib/util.ruu` or
+  `lib/util/mod.ruu`.
+- **Packages**: a `ruu.json` manifest (name, version, entry, dependencies), `ruu add` for
+  local path, git and registry sources, vendoring into `deps/`, and `ruu.lock` with a
+  tree integrity hash per package. Versions are exact; ranges are refused rather than
+  nearest-matched, and two versions of one package are an error that names both
+  requirements. See docs/PACKAGES.md.
+- **Cryptography**: SHA-2, SHA-3, BLAKE2b, HMAC, HKDF, Argon2id, ChaCha20-Poly1305,
+  AES-256-GCM, Ed25519 and `seal`, with known-answer and differential tests.
+- **Examples**: programs in `examples/`, each runnable with `ruu run`.
+- **Docs**: `docs/REFERENCE.md`, the reference for what this tree implements. Every
+  program in it was run with `ruu run`, and `tests/reference.test.js` re-runs each one
+  through the interpreter and the `js` backend on every test run.
+- **Tests**: the full suite, run with `npm test`. It needs a zig toolchain on the `PATH`
+  for the native-execution tests; see the packaging notes below.
+
+### Language decisions
+
+- **Optional chains.** `a?.b.c` is `a?.b?.c`: a plain `.field` or `.method(args)` after `?.`
+  continues the chain, the receiver is evaluated once, and `none` skips the rest, arguments
+  included. A parenthesis ends the chain. A `?.` through an optional field gives `?T`, not `??T`.
+- **`??`** is lazy (the fallback runs only on `none`), needs an optional on the left, and
+  has the payload type. It groups to the left.
+- **Scalar math** is fail-fast. `sqrt_float`, `abs_float` and `pow_float` return a plain
+  `float64` and trap at the call site on a domain or range error. `abs_int` and `pow_int` can
+  carry the failure and return a `Result` with `std::overflow`.
+
+### Fixed
+
+- The time natives `format_iso`, `format_date`, `format_time`, `format_month_name`, `weekday`,
+  `diff_millis`, `days_between` and `is_leap_year` returned an Err Result into a string, int64
+  or bool slot when the instant was outside 0000..9999: the interpreter printed
+  `[object Object]` and js printed `Result::Err(...)`. Both now trap with a located `[std]`
+  error carrying `time::out_of_range`.
+- `match` on a reference to an enum reads through the reference, so `match &e { A(x) => ... }`
+  binds `x` by reference to the payload instead of asking for a dereference first.
+- `string::replace`, `replace_all`, `pad_left` and `pad_right` had the same defect with an empty
+  pattern or a pad fill that is not one code point. Both backends now trap with a located `[std]`
+  error carrying `std::bad_arg`.
+- A sweep of every std function with a plain return type found the same defect in
+  `math::decimal_mul`, `string::format_int`, `json::float`, `json::obj`, `json::get`, `json::at`,
+  `binary::repeat` and `binary::zero`: an Err Result went into a decimal, string, JsonValue,
+  optional or bytes slot (the interpreter printed `[object Object]`, js printed
+  `Result::Err(...)`, and `core::is_none` of a failed `json::get` answered false). They now trap
+  with a located `[std]` error. The interpreter and js keep one list of all 136 plain-returning
+  functions, and `tests/std_plain_return.test.js` fails if it drifts from `std/signatures.js`.
+- `ruu run`, `check`, `test` and `audit` silently ignored `--out=<dir>` and `-o <dir>`: nothing
+  was written and nothing was said. They now stop with exit code 2 and a message that `--out`
+  applies to `ruu build` only, the same way the other build-only flags are refused.
+
+### What does not work
+
+- **`async`/`await`**: parsed, and the checker reports `E0900` rather than guessing.
+- **The `llvm` and `wasm` backends cover a small subset**: no `int128`, `Vec`, references,
+  closures, methods and `impl` blocks, `?` and optional types, trait objects, contracts,
+  `unsafe`/`atomic` blocks, crypto natives, or standard-library calls the backend has not
+  wired (`math::sqrt_float` is one). They refuse those with a located diagnostic; they do
+  not approximate them. Their runtime leaks concatenated strings, the wasm module runs
+  behind node's experimental WASI notice, and the Windows `.exe` and Android `.so` that
+  `--target` can produce have not been run. The native binaries carry no hardening flags:
+  no stack protector, no RELRO, no explicit PIE, no stripping.
+- **Constant-time cryptography**: the primitives in `crypto/` are reference
+  implementations, not hardened ones. `docs/CRYPTO.md` states exactly what they promise.
+- **Language server, `ruu new`/`ruu init`**: not implemented.
+- **Version ranges in the package manager**: versions are exact, and `^1.0.0` is refused
+  rather than nearest-matched. There is no `ruu update` and no separate `ruu install`.
+- **Full taint analysis and capability types**: `proof` and `verified` can be declared,
+  passed and returned, and nothing more.
+- **Generic traits, where-clauses, associated types, const generics**: not implemented.
+
+### Packaging notes
+
+- Ruu is distributed from GitHub releases, not the npm registry: `package.json` is
+  `private`, so `npm publish` refuses to run, and the `Release` workflow attaches
+  `ruu-lang-<version>.tgz` and its sha256 to a tagged release. `docs/RELEASING.md` is the
+  process.
+- The Unicode case-table test compares against the engine only when the engine's Unicode version equals the one recorded in the table header, and is skipped with a message otherwise (node 20 has an older Unicode than the tables). `engines` stays `>=20`: only the test depends on the engine's Unicode version, not the runtime.
+
+- The `llvm` and `wasm` backends need a zig toolchain at build time. `ruu backends` and
+  `ruu build` report honestly when none is found. Without zig the tests that execute native
+  and WebAssembly artifacts cannot run, so `npm test` is red for a missing toolchain rather
+  than for a regression. With zig 0.17.1 the whole suite passes. `npm test` therefore wants
+  zig on the `PATH` for a clean run.
+- `conformance/run.js` runs every conformance program and every example on each backend and
+  exits 1 on any mismatch. `npm run conformance` runs it; CI runs it after the tests.
+- There is no `repository` field yet: the source is not hosted anywhere public, and a
+  made-up URL is worse than none. Add one when it is, and npm will link to it.

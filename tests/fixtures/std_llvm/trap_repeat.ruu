@@ -1,0 +1,4 @@
+fn main() {
+  print(string::repeat("ab", 2 as uint32));
+  print(to_string(len(string::repeat("ab", 600000 as uint32))));
+}

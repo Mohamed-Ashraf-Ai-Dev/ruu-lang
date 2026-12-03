@@ -1,0 +1,230 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// kittext: text metrics and text runs for kit, by dependency injection.
+//
+// kit.ruu measures with a fixed 8px/char and a 20px line (kit::measure / kit::line_height) and
+// does not import text::. text:: natives trap on the host interpreter, so kit never probes a
+// font itself. Instead the app builds a Metrics value and kittext rewrites the HUG text
+// leaves of a tree to FIXED sizes measured through it, right before kit::layout:
+//
+//   var m = kittext::fixed_metrics();          // default: bit-identical to kit::measure
+//   kittext::layout(&mut root, w, h, &m);      // == kit::layout when m is the default
+//
+//   var m = kittext::table_metrics(9, 24);     // 9px unknown glyph, 24px line
+//   kittext::set_width(&mut m, 105, 13);       // 'i' (code point 105) is 13px... etc
+//   kittext::set_text_width(&mut m, "Total", 61);   // exact width of a shaped string
+//   kittext::layout(&mut root, w, h, &m);
+//
+// The Android adapter (kittext_gpu.ruu) fills a table from the real font (shape::measure_ltr /
+// measure_rtl, so kerning, ligatures and Arabic shaping are in the numbers) and draws the
+// text runs through the glyph atlas or the CPU shaper.
+//
+// Contract for apply()/layout(): call it ONCE on a freshly built tree (it turns hug text
+// leaves into fixed boxes, so a second call with other metrics finds nothing to measure). With
+// fixed_metrics() it changes nothing at all.
+//
+// Text runs: after layout, collect_runs() lists every text leaf with its rect, colour and
+// direction so a renderer can draw real glyphs. kitdraw still draws the bitmap font for
+// boxes that have text; mute() blanks the text (returning it) before kitdraw::draw and
+// unmute() puts it back, so the real renderer draws the text instead of the bitmap font.
+
+import kit;
+
+pub struct Metrics {
+  pub custom: bool,            // false = the kit default (8px/char, 20px line)
+  pub line_h: int64,
+  pub def_w: int64,            // advance for code points not in the table
+  pub ascii: Vec<int64>,       // 128 advances for code points 0..127 (-1 = use def_w)
+  pub strs: Vec<string>,       // exact-string overrides (shaped widths)
+  pub strw: Vec<int64>,
+}
+
+// The default: identical numbers to kit::measure and kit::line_height.
+pub fn fixed_metrics() -> Metrics {
+  return Metrics { custom: false, line_h: 20, def_w: 8, ascii: Vec::new(), strs: Vec::new(), strw: Vec::new() };
+}
+
+pub fn table_metrics(def_w: int64, line_h: int64) -> Metrics {
+  var a: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < 128 { a.push(0 - 1); i += 1; }
+  return Metrics { custom: true, line_h: line_h, def_w: def_w, ascii: a, strs: Vec::new(), strw: Vec::new() };
+}
+
+// Sets the advance of an ASCII code point (0..127); others use def_w.
+pub fn set_width(m: &mut Metrics, cp: int64, w: int64) {
+  if cp >= 0 && cp < 128 && m.ascii.len() == 128 { m.ascii[cp as uint64] = w; }
+}
+
+// Sets the exact width of a whole string (wins over per-glyph advances).
+pub fn set_text_width(m: &mut Metrics, text: string, w: int64) {
+  var i: uint64 = 0;
+  while i < m.strs.len() {
+    if m.strs[i] == text { m.strw[i] = w; return; }
+    i += 1;
+  }
+  m.strs.push(text);
+  m.strw.push(w);
+}
+
+fn byte_at(b: bytes, i: int64) -> int64 {
+  match binary::get(b, i as uint64) {
+    Ok(x) => { return x as int64; }
+    Err(e) => { return 0; }
+  }
+}
+
+// UTF-8 decode to code points.
+pub fn codepoints(s: string) -> Vec<int64> {
+  let b = binary::from_utf8(s);
+  var out: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  let n = binary::len(b) as int64;
+  while i < n {
+    let b0 = byte_at(b, i);
+    if b0 < 128 {
+      out.push(b0); i += 1;
+    } else if b0 < 224 {
+      out.push((b0 - 192) * 64 + byte_at(b, i + 1) - 128); i += 2;
+    } else if b0 < 240 {
+      out.push((b0 - 224) * 4096 + (byte_at(b, i + 1) - 128) * 64 + byte_at(b, i + 2) - 128); i += 3;
+    } else {
+      out.push((b0 - 240) * 262144 + (byte_at(b, i + 1) - 128) * 4096 + (byte_at(b, i + 2) - 128) * 64 + byte_at(b, i + 3) - 128); i += 4;
+    }
+  }
+  return out;
+}
+
+// Width in px of `t`.
+pub fn measure(m: &Metrics, t: string) -> int64 {
+  if !m.custom { return (string::char_len(t) as int64) * 8; }
+  var i: uint64 = 0;
+  while i < m.strs.len() {
+    if m.strs[i] == t { return m.strw[i]; }
+    i += 1;
+  }
+  let cps = codepoints(t);
+  var total: int64 = 0;
+  var k: uint64 = 0;
+  while k < cps.len() {
+    var w = m.def_w;
+    if cps[k] < 128 && m.ascii.len() == 128 {
+      if m.ascii[cps[k] as uint64] >= 0 { w = m.ascii[cps[k] as uint64]; }
+    }
+    total = total + w;
+    k += 1;
+  }
+  return total;
+}
+
+pub fn line_height(m: &Metrics) -> int64 { return m.line_h; }
+
+// True when the text has a strong right-to-left letter (Hebrew, Arabic blocks and the Arabic
+// presentation forms): such runs are drawn right-anchored through the RTL shaper.
+pub fn is_rtl(t: string) -> bool {
+  let cps = codepoints(t);
+  var i: uint64 = 0;
+  while i < cps.len() {
+    let c = cps[i];
+    if c >= 1424 && c <= 1983 { return true; }
+    if c >= 1872 && c <= 1919 { return true; }
+    if c >= 64336 && c <= 65023 { return true; }
+    if c >= 65136 && c <= 65279 { return true; }
+    i += 1;
+  }
+  return false;
+}
+
+fn is_text_leaf(b: &kit::Box) -> bool {
+  return b.children.len() == 0 && len(b.text) > 0;
+}
+
+// Rewrites hug text leaves under `b` to fixed sizes measured with `m` (see the header).
+pub fn apply(b: &mut kit::Box, m: &Metrics) {
+  if !m.custom { return; }
+  let is_row = b.dir == "row";
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    let leafy = is_text_leaf(&b.children[i]);
+    if leafy {
+      let tx = b.children[i].text;
+      let w = measure(m, tx);
+      let h = m.line_h;
+      if b.children[i].main_size.kind == "hug" {
+        if is_row { b.children[i].main_size = kit::fixed(w); } else { b.children[i].main_size = kit::fixed(h); }
+      }
+      if b.children[i].cross_size.kind == "hug" {
+        if is_row { b.children[i].cross_size = kit::fixed(h); } else { b.children[i].cross_size = kit::fixed(w); }
+      }
+    } else {
+      apply(&mut b.children[i], m);
+    }
+    i += 1;
+  }
+}
+
+// apply + kit::layout. A text-leaf root is left to kit.
+pub fn layout(root: &mut kit::Box, w: int64, h: int64, m: &Metrics) {
+  apply(root, m);
+  kit::layout(root, w, h);
+}
+
+pub struct Run {
+  pub text: string,
+  pub x: int64, pub y: int64, pub w: int64, pub h: int64,   // the leaf's rect
+  pub fg: int64,                                             // 0xRRGGBB
+  pub rtl: bool,
+}
+
+fn collect_into(b: &kit::Box, out: &mut Vec<Run>) {
+  if len(b.text) > 0 {
+    // a leaf's own pad insets its text, the same way kitdraw draws it, so the run is the padded
+    // inner rect and not the box's outer rect
+    out.push(Run { text: b.text, x: b.rect.x + b.pad.l, y: b.rect.y + b.pad.t, w: b.rect.w - b.pad.l - b.pad.r, h: b.rect.h - b.pad.t - b.pad.b, fg: b.fg, rtl: is_rtl(b.text) });
+  }
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    collect_into(&b.children[i], out);
+    i += 1;
+  }
+}
+
+// Every text-carrying box of the laid-out tree, parents before children (draw order).
+pub fn collect_runs(root: &kit::Box) -> Vec<Run> {
+  var out: Vec<Run> = Vec::new();
+  collect_into(root, &mut out);
+  return out;
+}
+
+fn mute_into(b: &mut kit::Box, out: &mut Vec<string>) {
+  out.push(b.text);
+  b.text = "";
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    mute_into(&mut b.children[i], out);
+    i += 1;
+  }
+}
+
+// Blanks every box's text (so kitdraw draws no bitmap text) and returns the saved texts in
+// tree order. Rects are already assigned, so layout is unaffected until the next layout().
+pub fn mute(root: &mut kit::Box) -> Vec<string> {
+  var out: Vec<string> = Vec::new();
+  mute_into(root, &mut out);
+  return out;
+}
+
+fn unmute_into(b: &mut kit::Box, saved: &Vec<string>, k: &mut uint64) {
+  if *k < saved.len() { b.text = saved[*k]; }
+  *k = *k + 1;
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    unmute_into(&mut b.children[i], saved, k);
+    i += 1;
+  }
+}
+
+// Restores the texts that mute() returned (same tree shape).
+pub fn unmute(root: &mut kit::Box, saved: &Vec<string>) {
+  var k: uint64 = 0;
+  unmute_into(root, saved, &mut k);
+}

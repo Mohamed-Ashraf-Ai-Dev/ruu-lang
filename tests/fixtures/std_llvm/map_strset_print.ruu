@@ -1,0 +1,25 @@
+struct W { m: Map, n: int32 }
+enum E { M(StrSet), N }
+fn main() {
+  var m = collections::map_new();
+  print(to_string(m));
+  m = collections::map_set(m, "b\"x", -20);
+  m = collections::map_set(m, "a", 10);
+  let w = W { m: m, n: 3 };
+  print(to_string(w));
+  var v: Vec<StrSet> = Vec::new();
+  v.push(collections::set_add(collections::set_new(), "q"));
+  print(to_string(v));
+  print(to_string(collections::set_new()));
+  print(to_string(w.m == w.m));
+  let w2 = W { m: collections::map_set(collections::map_new(), "a", 10), n: 3 };
+  let w3 = W { m: collections::map_set(collections::map_new(), "a", 10), n: 3 };
+  print(to_string(w2 == w3));
+  print(to_string(w2 == w));
+  let e = E::M(collections::set_add(collections::set_new(), "z"));
+  print(to_string(e));
+  let t = collections::smap_set(collections::smap_new(), "k", "v");
+  print(to_string(t));
+  print(to_string(t == t));
+  print(to_string((collections::set_new(), 1)));
+}

@@ -1,0 +1,14 @@
+// atomic rollback: a trap inside the block undoes its writes before the trap exits.
+fn main() {
+  var a: int64 = 1;
+  var v: Vec<int64> = Vec::new();
+  v.push(1);
+  print("start");
+  atomic {
+    a += 10;
+    v.push(a);
+    let z: int64 = a - 11;
+    print(to_string(a / z));
+  }
+  print("unreachable");
+}

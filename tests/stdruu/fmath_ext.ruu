@@ -1,0 +1,87 @@
+// fmath:: additions: sign, min/max with NaN-loses, lerp, fmod, hypot, round_to, approx_eq and
+// the angle conversions. The same answers must come out of the interpreter, the js backend
+// and the llvm backend.
+import fmath;
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+
+  let big: float64 = 1.0e308;
+  let inf = big + big;
+  let nan = inf - inf;
+
+  // sign: -1, 0, 1; NaN stays NaN and -0.0 keeps its sign
+  failures = failures + check(fmath::sign(3.5) == 1.0, "sign positive");
+  failures = failures + check(fmath::sign(-2.0) == -1.0, "sign negative");
+  failures = failures + check(fmath::sign(0.0) == 0.0, "sign zero");
+  failures = failures + check(1.0 / fmath::sign(-0.0) == -inf, "sign keeps -0.0");
+  failures = failures + check(fmath::is_nan(fmath::sign(nan)), "sign NaN");
+
+  // min/max: NaN loses, NaN only when both are
+  failures = failures + check(fmath::min(2.5, -1.0) == -1.0, "min");
+  failures = failures + check(fmath::max(2.5, -1.0) == 2.5, "max");
+  failures = failures + check(fmath::min(nan, 3.0) == 3.0, "min NaN first");
+  failures = failures + check(fmath::max(4.0, nan) == 4.0, "max NaN second");
+  failures = failures + check(fmath::is_nan(fmath::min(nan, nan)), "min both NaN");
+
+  // lerp
+  failures = failures + check(fmath::lerp(0.0, 10.0, 0.25) == 2.5, "lerp inside");
+  failures = failures + check(fmath::lerp(10.0, 20.0, 1.5) == 25.0, "lerp extrapolates");
+  failures = failures + check(fmath::lerp(7.0, 9.0, 0.0) == 7.0, "lerp zero");
+
+  // fmod: sign of x, NaN on a zero divisor, infinite divisor leaves x alone
+  failures = failures + check(fmath::approx_eq(fmath::fmod(5.3, 2.0), 1.3, 1.0e-12), "fmod");
+  failures = failures + check(fmath::approx_eq(fmath::fmod(-5.3, 2.0), -1.3, 1.0e-12), "fmod negative");
+  failures = failures + check(fmath::fmod(6.0, 3.0) == 0.0, "fmod exact");
+  failures = failures + check(fmath::is_nan(fmath::fmod(5.0, 0.0)), "fmod zero divisor");
+  failures = failures + check(fmath::fmod(2.0, inf) == 2.0, "fmod infinite divisor");
+  failures = failures + check(fmath::is_nan(fmath::fmod(inf, 2.0)), "fmod infinite x");
+  failures = failures + check(fmath::is_nan(fmath::fmod(nan, 2.0)), "fmod NaN");
+
+  // hypot: no overflow where x*x would
+  failures = failures + check(fmath::hypot(3.0, 4.0) == 5.0, "hypot 3-4-5");
+  failures = failures + check(fmath::approx_eq(fmath::hypot(1.0e300, 1.0e300), 1.4142135623730951e300, 1.0e286), "hypot huge");
+  failures = failures + check(fmath::hypot(0.0, 0.0) == 0.0, "hypot zero");
+  failures = failures + check(fmath::hypot(inf, 3.0) == inf, "hypot infinite");
+  failures = failures + check(fmath::is_nan(fmath::hypot(nan, 3.0)), "hypot NaN");
+
+  // round_to: decimal places, halves away from zero
+  failures = failures + check(fmath::round_to(2.5, 0) == 3.0, "round_to half up");
+  failures = failures + check(fmath::round_to(-2.5, 0) == -3.0, "round_to half down");
+  failures = failures + check(fmath::round_to(123.456, -1) == 120.0, "round_to negative places");
+  failures = failures + check(fmath::approx_eq(fmath::round_to(2.345, 2), 2.35, 1.0e-12), "round_to two places");
+  failures = failures + check(fmath::round_to(inf, 2) == inf, "round_to infinite");
+  failures = failures + check(fmath::is_nan(fmath::round_to(nan, 2)), "round_to NaN");
+
+  // approx_eq
+  failures = failures + check(fmath::approx_eq(1.0, 1.001, 0.01), "approx_eq within");
+  failures = failures + check(!fmath::approx_eq(1.0, 1.1, 0.01), "approx_eq outside");
+  failures = failures + check(!fmath::approx_eq(nan, nan, 0.01), "approx_eq NaN");
+  failures = failures + check(fmath::approx_eq(inf, inf, 0.01), "approx_eq same infinity");
+  failures = failures + check(!fmath::approx_eq(inf, -inf, 1000.0), "approx_eq opposite infinities");
+
+  // powi: integer powers by squaring
+  failures = failures + check(fmath::powi(2.0, 10) == 1024.0, "powi");
+  failures = failures + check(fmath::powi(2.0, -2) == 0.25, "powi negative");
+  failures = failures + check(fmath::powi(0.0, 0) == 1.0, "powi 0^0");
+  failures = failures + check(fmath::powi(1.5, 3) == 3.375, "powi fractional base");
+  failures = failures + check(fmath::powi(0.0, -1) == inf, "powi zero negative");
+
+  // copysign
+  failures = failures + check(fmath::copysign(3.5, -1.0) == -3.5, "copysign");
+  failures = failures + check(fmath::copysign(-3.5, 0.0) == 3.5, "copysign to positive");
+  failures = failures + check(fmath::copysign(2.0, -0.0) == -2.0, "copysign -0.0");
+  failures = failures + check(fmath::copysign(inf, -2.0) == -inf, "copysign infinity");
+  failures = failures + check(fmath::is_nan(fmath::copysign(nan, -1.0)), "copysign NaN");
+
+  // angle conversions
+  failures = failures + check(fmath::approx_eq(fmath::deg_to_rad(180.0), 3.141592653589793, 1.0e-15), "deg_to_rad");
+  failures = failures + check(fmath::approx_eq(fmath::rad_to_deg(fmath::deg_to_rad(270.0)), 270.0, 1.0e-12), "round trip");
+
+  if failures > 0 { print("FAILURES: " + to_string(failures)); return; }
+  print("ALL PASS");
+}

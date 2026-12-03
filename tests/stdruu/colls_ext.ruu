@@ -1,0 +1,158 @@
+// colls:: helpers: first/last, deep-equality search, dedup, the int64 family, stable sort_by,
+// is_sorted_by, binary search and the median. The same answers must come out of the
+// interpreter, the js backend and the llvm backend.
+import colls;
+
+fn longer_first(a: string, b: string) -> bool { return string::char_len(a) > string::char_len(b); }
+fn shorter(a: string, b: string) -> bool { return string::char_len(a) < string::char_len(b); }
+fn len_of(s: string) -> int64 { return string::char_len(s) as int64; }
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+
+  let words: Vec<string> = Vec::from(["pear", "fig", "apple", "fig"]);
+  let none_words: Vec<string> = Vec::new();
+
+  // first / last
+  failures = failures + check((colls::first(&words) ?? "-") == "pear", "first");
+  failures = failures + check((colls::last(&words) ?? "-") == "fig", "last");
+  failures = failures + check((colls::first(&none_words) ?? "-") == "-", "first of empty");
+  failures = failures + check((colls::last(&none_words) ?? "-") == "-", "last of empty");
+
+  // contains / index_of / last_index_of (deep equality)
+  failures = failures + check(colls::contains(&words, "fig"), "contains hit");
+  failures = failures + check(!colls::contains(&words, "plum"), "contains miss");
+  failures = failures + check((colls::index_of(&words, "fig") ?? 99) == 1, "index_of");
+  failures = failures + check((colls::last_index_of(&words, "fig") ?? 99) == 3, "last_index_of");
+  failures = failures + check((colls::index_of(&words, "plum") ?? 99) == 99, "index_of miss");
+  let pairs: Vec<Vec<int64>> = Vec::from([Vec::from([1, 2]), Vec::from([3])]);
+  failures = failures + check((colls::index_of(&pairs, Vec::from([3])) ?? 99) == 1, "deep index_of");
+
+  // dedup keeps first occurrences in order
+  let dd = colls::dedup(&words);
+  failures = failures + check(core::equal(dd, Vec::from(["pear", "fig", "apple"])), "dedup strings");
+  let di = colls::dedup(&Vec::from([7, 3, 7, 3, 1]));
+  failures = failures + check(core::equal(di, Vec::from([7, 3, 1])), "dedup ints");
+
+  // int64 family
+  let nums: Vec<int64> = Vec::from([3, -1, 7, 7, 0]);
+  let no_nums: Vec<int64> = Vec::new();
+  failures = failures + check(colls::sum_int(&nums) == 16, "sum_int");
+  failures = failures + check(colls::sum_int(&no_nums) == 0, "sum_int empty");
+  failures = failures + check((colls::min_int(&nums) ?? 99) == -1, "min_int");
+  failures = failures + check((colls::max_int(&nums) ?? 99) == 7, "max_int");
+  failures = failures + check((colls::min_int(&no_nums) ?? 99) == 99, "min_int empty");
+
+  // sort_by: ascending, descending, and stable on ties
+  let up = colls::sort_by(&nums, |a: int64, b: int64| a < b);
+  failures = failures + check(core::equal(up, Vec::from([-1, 0, 3, 7, 7])), "sort_by asc");
+  let down = colls::sort_by(&nums, |a: int64, b: int64| a > b);
+  failures = failures + check(core::equal(down, Vec::from([7, 7, 3, 0, -1])), "sort_by desc");
+  let ties: Vec<string> = Vec::from(["bb", "a", "cc", "dd", "b"]);
+  let stable = colls::sort_by(&ties, |a: string, b: string| string::char_len(a) < string::char_len(b));
+  failures = failures + check(core::equal(stable, Vec::from(["a", "b", "bb", "cc", "dd"])), "sort_by stable");
+
+  // sorted_* helpers
+  failures = failures + check(core::equal(colls::sorted_ints(&nums), Vec::from([-1, 0, 3, 7, 7])), "sorted_ints");
+  let mixed: Vec<string> = Vec::from(["pear", "apple", "fig", "é", "Zed"]);
+  failures = failures + check(core::equal(colls::sorted_strings(&mixed), Vec::from(["Zed", "apple", "fig", "pear", "é"])), "sorted_strings");
+  let fl: Vec<float64> = Vec::from([2.5, -1.0, 0.25]);
+  failures = failures + check(core::equal(colls::sorted_floats(&fl), Vec::from([-1.0, 0.25, 2.5])), "sorted_floats");
+
+  // is_sorted_by
+  let sorted_up: Vec<int64> = Vec::from([-1, 0, 3, 7, 7]);
+  failures = failures + check(colls::is_sorted_by(&sorted_up, |a: int64, b: int64| a <= b), "is_sorted hit");
+  failures = failures + check(!colls::is_sorted_by(&nums, |a: int64, b: int64| a <= b), "is_sorted miss");
+  failures = failures + check(colls::is_sorted_by(&no_nums, |a: int64, b: int64| a <= b), "is_sorted empty");
+
+  // binary search on sorted Vecs
+  let sorted: Vec<int64> = Vec::from([1, 3, 5, 7, 9]);
+  failures = failures + check((colls::binary_search_ints(&sorted, 7) ?? 99) == 3, "bsearch hit");
+  failures = failures + check((colls::binary_search_ints(&sorted, 1) ?? 99) == 0, "bsearch first");
+  failures = failures + check((colls::binary_search_ints(&sorted, 9) ?? 99) == 4, "bsearch last");
+  failures = failures + check((colls::binary_search_ints(&sorted, 4) ?? 99) == 99, "bsearch miss");
+  failures = failures + check((colls::binary_search_ints(&no_nums, 4) ?? 99) == 99, "bsearch empty");
+  let swords = colls::sorted_strings(&mixed);
+  failures = failures + check((colls::binary_search_strings(&swords, "fig") ?? 99) == 2, "bsearch strings");
+  failures = failures + check((colls::binary_search_strings(&swords, "plum") ?? 99) == 99, "bsearch strings miss");
+
+  // median
+  failures = failures + check((colls::median_float(&Vec::from([1.0, 9.0, 2.0])) ?? -1.0) == 2.0, "median odd");
+  failures = failures + check((colls::median_float(&Vec::from([1.0, 2.0, 3.0, 10.0])) ?? -1.0) == 2.5, "median even");
+  failures = failures + check((colls::median_float(&Vec::from([5.0])) ?? -1.0) == 5.0, "median single");
+  let no_floats: Vec<float64> = Vec::new();
+  failures = failures + check((colls::median_float(&no_floats) ?? -1.0) == -1.0, "median empty");
+
+  // windows
+  let v4: Vec<int64> = Vec::from([1, 2, 3, 4]);
+  let w3 = colls::windows(&v4, 3);
+  failures = failures + check(w3.len() == 2 && core::equal(w3[0], Vec::from([1, 2, 3])) && core::equal(w3[1], Vec::from([2, 3, 4])), "windows");
+  failures = failures + check(colls::windows(&v4, 0).len() == 0, "windows size 0");
+  failures = failures + check(colls::windows(&v4, 5).len() == 0, "windows too big");
+  failures = failures + check(colls::windows(&v4, 4).len() == 1, "windows exact fit");
+
+  // rotation
+  let v5: Vec<int64> = Vec::from([1, 2, 3, 4, 5]);
+  failures = failures + check(core::equal(colls::rotate_left(&v5, 2), Vec::from([3, 4, 5, 1, 2])), "rotate_left");
+  failures = failures + check(core::equal(colls::rotate_left(&v5, 7), Vec::from([3, 4, 5, 1, 2])), "rotate_left wraps");
+  failures = failures + check(core::equal(colls::rotate_right(&v5, 1), Vec::from([5, 1, 2, 3, 4])), "rotate_right");
+  failures = failures + check(colls::rotate_left(&no_nums, 3).len() == 0, "rotate empty");
+  failures = failures + check(colls::rotate_right(&no_nums, 3).len() == 0, "rotate_right empty");
+
+  // split_at
+  let (head, tail) = colls::split_at(&v4, 1);
+  failures = failures + check(core::equal(head, Vec::from([1])) && core::equal(tail, Vec::from([2, 3, 4])), "split_at");
+  let (all, nothing) = colls::split_at(&v4, 9);
+  failures = failures + check(all.len() == 4 && nothing.len() == 0, "split_at past end");
+
+  // count_distinct
+  failures = failures + check(colls::count_distinct(&Vec::from([7, 3, 7, 3, 1])) == 3, "count_distinct");
+  failures = failures + check(colls::count_distinct(&no_nums) == 0, "count_distinct empty");
+
+  // min_by / max_by / sort_by_key
+  failures = failures + check((colls::min_by(&words, shorter) ?? "-") == "fig", "vec min_by");
+  failures = failures + check((colls::max_by(&words, shorter) ?? "-") == "apple", "vec max_by");
+  failures = failures + check((colls::min_by(&none_words, shorter) ?? "-") == "-", "vec min_by empty");
+  let keyed = colls::sort_by_key(&words, len_of);
+  failures = failures + check(core::equal(keyed, Vec::from(["fig", "fig", "pear", "apple"])), "sort_by_key stable");
+
+  // binary_search_floats
+  let sfl: Vec<float64> = Vec::from([0.25, 2.5, 9.0]);
+  failures = failures + check((colls::binary_search_floats(&sfl, 2.5) ?? 99) == 1, "bsearch floats");
+  failures = failures + check((colls::binary_search_floats(&sfl, 2.0) ?? 99) == 99, "bsearch floats miss");
+
+  // variance / stddev (population)
+  let spread: Vec<float64> = Vec::from([2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]);
+  failures = failures + check((colls::variance_float(&spread) ?? -1.0) == 4.0, "variance");
+  failures = failures + check((colls::stddev_float(&spread) ?? -1.0) == 2.0, "stddev");
+  failures = failures + check((colls::variance_float(&no_floats) ?? -1.0) == -1.0, "variance empty");
+
+  // take / drop
+  failures = failures + check(core::equal(colls::take(&v5, 2), Vec::from([1, 2])), "take");
+  failures = failures + check(core::equal(colls::take(&v5, 9), Vec::from([1, 2, 3, 4, 5])), "take past end");
+  failures = failures + check(colls::take(&v5, 0).len() == 0, "take zero");
+  failures = failures + check(core::equal(colls::drop(&v5, 2), Vec::from([3, 4, 5])), "drop");
+  failures = failures + check(colls::drop(&v5, 9).len() == 0, "drop past end");
+
+  // zip_vecs stops with the shorter
+  let zv = colls::zip_vecs(&v4, &words);
+  failures = failures + check(zv.len() == 4 && zv[0].0 == 1 && zv[0].1 == "pear" && zv[3].1 == "fig", "zip_vecs");
+  failures = failures + check(colls::zip_vecs(&no_nums, &words).len() == 0, "zip_vecs empty");
+
+  // flatten_vecs
+  let nested: Vec<Vec<int64>> = Vec::from([Vec::from([1, 2]), Vec::new(), Vec::from([3])]);
+  failures = failures + check(core::equal(colls::flatten_vecs(&nested), Vec::from([1, 2, 3])), "flatten_vecs");
+  let no_nested: Vec<Vec<int64>> = Vec::new();
+  failures = failures + check(colls::flatten_vecs(&no_nested).len() == 0, "flatten_vecs empty");
+
+  // longer_first named comparator, passed as a value
+  let by_len = colls::sort_by(&words, longer_first);
+  failures = failures + check(core::equal(by_len, Vec::from(["apple", "pear", "fig", "fig"])), "sort_by named fn");
+
+  if failures > 0 { print("FAILURES: " + to_string(failures)); return; }
+  print("ALL PASS");
+}

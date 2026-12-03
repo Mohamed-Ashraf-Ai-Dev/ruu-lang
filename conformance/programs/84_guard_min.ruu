@@ -1,0 +1,13 @@
+// Smallest guard reproduction: the guard reads the arm's own binding.
+fn bucket(n: int32) -> string {
+  match n {
+    x if x < 0 => "neg",
+    0 => "zero",
+    _ => "other",
+  }
+}
+fn main() {
+  print(bucket(-4));
+  print(bucket(0));
+  print(bucket(7));
+}

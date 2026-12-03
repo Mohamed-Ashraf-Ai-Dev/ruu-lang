@@ -1,0 +1,12 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+import iter;
+fn main() {
+  var seen: int64 = 0;
+  for x in iter::range(1, 4) {
+    let x = x * 10;
+    seen = seen + x;
+    if x == 20 { continue; }
+    print("{x}");
+  }
+  print("{seen}");
+}

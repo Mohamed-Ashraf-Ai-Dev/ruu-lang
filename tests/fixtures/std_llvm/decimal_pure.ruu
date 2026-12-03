@@ -1,0 +1,6 @@
+fn main() {
+  let ds: [decimal; 6] = [0.0d, -0.0d, 12.345d, -0.5d, 100d, -99999999999999999999999999999999999999d];
+  for d in ds {
+    print(to_string(math::sign_decimal(d)) + " " + to_string(math::decimal_scale(d)) + " " + to_string(math::decimal_is_zero(d)) + " " + to_string(math::decimal_is_negative(d)));
+  }
+}

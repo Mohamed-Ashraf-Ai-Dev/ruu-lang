@@ -1,0 +1,9 @@
+fn p(s: string) -> Result<int64> { return string::parse_int(s); }
+fn sum(a: string, b: string) -> Result<int64> { let x = p(a)?; let y = p(b)?; return core::ok(x + y); }
+fn msg(a: string) -> Result<string> { let x = p(a)?; return core::ok("n=" + to_string(x)); }
+fn run() -> Result<()> { print(to_string(sum("1", "2"))); let m = msg("42")?; print(m); let z = msg("zz")?; print(z); return core::ok(()); }
+fn main() -> int32 {
+  match run() { Ok(_) => print("done"), Err(e) => print("failed " + e.code) }
+  match sum("1", "q") { Ok(v) => print(to_string(v)), Err(e) => print(e.message) }
+  return 4;
+}

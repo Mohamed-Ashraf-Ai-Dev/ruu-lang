@@ -1,0 +1,15 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A sealed message whose key lives in a shield: it cannot be copied, is only lent to
+// functions by reference, and its buffer is zeroed when main ends.
+fn encrypt(key: &secret, nonce: bytes, text: string) -> bytes {
+  return crypto::aead_seal(*key, nonce, crypto::utf8(text), crypto::utf8("vault"));
+}
+
+fn main() {
+  shield let key = crypto::random_secret(32);
+  let nonce = crypto::random_bytes(12);
+  let box = encrypt(&key, nonce, "meet at noon");
+  let back = crypto::aead_open(key, nonce, box, crypto::utf8("vault")) ?? crypto::utf8("REJECTED");
+  print(to_string(len(box)));
+  print(to_string(back == crypto::utf8("meet at noon")));
+}

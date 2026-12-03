@@ -1,0 +1,97 @@
+import particles;
+
+fn f(x: float64) -> string { return to_string(x); }
+
+fn main() {
+  var p = particles::new(7, 5);
+  // exact emit: (0,0) moving (10, 0), life 1s, size 4 to 0, gravity (0, 10), dt 0.25
+  print("emit " + to_string(particles::emit(&mut p, 0.0, 0.0, 10.0, 0.0, 1.0, 4.0, 0.0)));
+  var i = 0;
+  while i < 2 {
+    particles::update(&mut p, 0.25, 0.0, 10.0);
+    i += 1;
+  }
+  // step 1: vy 2.5, y 0.625, x 2.5; step 2: vy 5.0, y 0.625 + 1.25 = 1.875, x 5.0; frac 0.5; size 2.0
+  print("alive " + to_string(particles::count(&p)) + " x " + f(particles::x(&p, 0)) + " y " + f(particles::y(&p, 0)) + " vy " + f(particles::vy(&p, 0)) + " frac " + f(particles::life_frac(&p, 0)) + " size " + f(particles::size(&p, 0)));
+  particles::update(&mut p, 0.25, 0.0, 10.0);
+  particles::update(&mut p, 0.25, 0.0, 10.0);
+  print("after life " + to_string(particles::count(&p)));
+  // order is kept when one in the middle dies
+  particles::emit(&mut p, 1.0, 0.0, 0.0, 0.0, 10.0, 1.0, 1.0);
+  particles::emit(&mut p, 2.0, 0.0, 0.0, 0.0, 0.3, 1.0, 1.0);
+  particles::emit(&mut p, 3.0, 0.0, 0.0, 0.0, 10.0, 1.0, 1.0);
+  particles::update(&mut p, 0.5, 0.0, 0.0);
+  print("order " + to_string(particles::count(&p)) + " " + f(particles::x(&p, 0)) + " " + f(particles::x(&p, 1)));
+  // capacity: 5 total, 2 already used
+  let made = particles::burst(&mut p, 100, 0.0, 0.0, 1.0, 2.0, 0.0, 1.0, 1.0, 2.0, 1.0, 1.0);
+  let em = particles::emit(&mut p, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
+  print("cap made " + to_string(made) + " count " + to_string(particles::count(&p)) + " emit " + to_string(em));
+  // determinism: the same seed gives the same burst
+  var a = particles::new(99, 100);
+  var b = particles::new(99, 100);
+  particles::burst(&mut a, 10, 5.0, 5.0, 10.0, 20.0, 1.0, 3.0, 1.0, 2.0, 2.0, 0.0);
+  particles::burst(&mut b, 10, 5.0, 5.0, 10.0, 20.0, 1.0, 3.0, 1.0, 2.0, 2.0, 0.0);
+  var same = true;
+  var k: int64 = 0;
+  while k < 10 { if particles::vx(&a, k) != particles::vx(&b, k) || particles::vy(&a, k) != particles::vy(&b, k) { same = false; } k += 1; }
+  print("same seed " + to_string(same) + " first " + f(particles::vx(&a, 0)) + " " + f(particles::vy(&a, 0)));
+  // burst speeds and directions are inside the requested ranges
+  var c = particles::new(5, 1000);
+  particles::burst(&mut c, 500, 0.0, 0.0, 10.0, 20.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0);
+  var badsp = 0;
+  var badang = 0;
+  var j: int64 = 0;
+  while j < 500 {
+    let vx = particles::vx(&c, j);
+    let vy = particles::vy(&c, j);
+    let sp2 = vx * vx + vy * vy;
+    if sp2 < 99.99 || sp2 > 400.01 { badsp += 1; }
+    if vx <= 0.0 || vy > 0.5 * 20.0 || vy < -0.5 * 20.0 { badang += 1; }
+    j += 1;
+  }
+  print("ranges badspeed " + to_string(badsp) + " badangle " + to_string(badang));
+  // refusals
+  let nan = 0.0 / 0.0;
+  let inf = 1.0 / 0.0;
+  var r = particles::new(1, 10);
+  let r1 = particles::emit(&mut r, nan, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
+  let r2 = particles::emit(&mut r, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0);
+  let r3 = particles::emit(&mut r, 0.0, 0.0, 1.0e9, 0.0, 1.0, 1.0, 1.0);
+  let r4 = particles::emit(&mut r, 0.0, 0.0, 0.0, 0.0, inf, 1.0, 1.0);
+  let r5 = particles::emit(&mut r, 0.0, 0.0, 0.0, 0.0, 1.0, -1.0, 1.0);
+  print("refused emit " + to_string(r1) + to_string(r2) + to_string(r3) + to_string(r4) + to_string(r5));
+  let b1 = particles::burst(&mut r, 5, 0.0, 0.0, 1.0, 2.0, 1.0e30, 1.0, 1.0, 1.0, 1.0, 1.0);
+  let b2 = particles::burst(&mut r, 5, 0.0, 0.0, 1.0, 2.0, nan, 1.0, 1.0, 1.0, 1.0, 1.0);
+  let b3 = particles::burst(&mut r, 5, 0.0, 0.0, 3.0, 2.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0);
+  let b4 = particles::burst(&mut r, 0, 0.0, 0.0, 1.0, 2.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0);
+  let b5 = particles::burst(&mut r, 5, 0.0, 0.0, 1.0, 2.0, 1.0e9, 1.0, 1.0, 1.0, 1.0, 1.0);
+  print("refused burst " + to_string(b1) + " " + to_string(b2) + " " + to_string(b3) + " " + to_string(b4) + " ok-edge " + to_string(b5) + " count " + to_string(particles::count(&r)));
+  let d1 = particles::update(&mut r, 0.0, 0.0, 0.0);
+  let d2 = particles::update(&mut r, nan, 0.0, 0.0);
+  let d3 = particles::update(&mut r, 2.0, 0.0, 0.0);
+  let d4 = particles::update(&mut r, 0.1, nan, 0.0);
+  let d5 = particles::update(&mut r, 0.1, 0.0, 0.0);
+  print("dt " + to_string(d1) + to_string(d2) + to_string(d3) + to_string(d4) + to_string(d5));
+  let c0 = particles::capacity(&particles::new(1, 0));
+  let c1 = particles::capacity(&particles::new(1, 999999999));
+  print("range read " + f(particles::x(&r, -1)) + " " + f(particles::x(&r, 99)) + " cap " + to_string(particles::capacity(&r)) + " " + to_string(c0) + " " + to_string(c1));
+  // long run with gravity at the caps: nothing grows, nothing is non-finite
+  var g = particles::new(3, 200);
+  var step = 0;
+  var bad = 0;
+  var maxc: int64 = 0;
+  while step < 300 {
+    particles::burst(&mut g, 7, 0.0, 0.0, 0.0, 9000.0, 0.0, 6.28, 0.2, 3.0, 1.0, 5.0);
+    particles::update(&mut g, 0.05, 0.0, 9.8);
+    var q: int64 = 0;
+    while q < particles::count(&g) {
+      let px = particles::x(&g, q);
+      let py = particles::y(&g, q);
+      if !(px - px == 0.0) || !(py - py == 0.0) || px > 10000000.0 || py < -10000000.0 { bad += 1; }
+      q += 1;
+    }
+    if particles::count(&g) > maxc { maxc = particles::count(&g); }
+    step += 1;
+  }
+  print("long bad " + to_string(bad) + " max " + to_string(maxc));
+}

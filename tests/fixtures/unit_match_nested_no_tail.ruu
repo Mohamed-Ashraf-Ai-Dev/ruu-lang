@@ -1,0 +1,12 @@
+fn f(r: Result<int64>, q: Result<int64>) {
+  match r {
+    Ok(v) => {
+      match q {
+        Ok(w) => { print("ok"); }
+        Err(e) => { print("err"); }
+      }
+    }
+    Err(e) => { print("err"); }
+  }
+}
+fn main() { f(core::ok(1), core::ok(2)); }

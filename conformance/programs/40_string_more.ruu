@@ -1,0 +1,17 @@
+// More string functions: find, slice, lines, chars, reverse, parse, format.
+fn main() {
+  let s = "héllo wörld";
+  print(to_string(string::find(s, "wör") ?? 999));
+  print(to_string(string::find(s, "zzz") ?? 999));
+  print(to_string(string::rfind("a.b.c", ".") ?? 999));
+  print(to_string(string::count("aaaa", "aa")));
+  print(string::reverse("abc"));
+  print(to_string(string::lines("one\ntwo\nthree")));
+  print(string::pad_right("ab", 5, ".") + "|");
+  match string::slice(s, 1, 4) { Ok(t) => { print(t); } Err(e) => { print(e.code); } }
+  match string::slice(s, 5, 99) { Ok(t) => { print(t); } Err(e) => { print(e.code); } }
+  match string::parse_int(" 12") { Ok(n) => { print(to_string(n)); } Err(e) => { print(e.code); } }
+  match string::parse_int("-0042") { Ok(n) => { print(to_string(n)); } Err(e) => { print(e.code); } }
+  match string::parse_int("99999999999999999999") { Ok(n) => { print(to_string(n)); } Err(e) => { print(e.code); } }
+  print(to_string(string::is_empty("")) + to_string(string::contains("abc", "")));
+}

@@ -1,0 +1,9 @@
+// int64 minimum divided by -1 overflows; the trap message carries 9223372036854775808.
+fn main() {
+  let m: int64 = -9223372036854775807 - 1;
+  let d: int64 = -1;
+  print(to_string(m));
+  print(to_string(m / 1));
+  print(to_string(m / d));
+  print("unreachable");
+}

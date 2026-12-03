@@ -1,0 +1,21 @@
+fn mk(n: int64) -> Result<int64> {
+  if n < 0 { return core::err("t::neg", "negative"); }
+  return core::ok(n);
+}
+fn show(n: int64) {
+  match mk(n) {
+    Ok(a) => {
+      match mk(a - 5) {
+        Ok(m) => print("inner " + to_string(m)),
+        Err(e) => print("inner err " + e.message),
+      }
+    }
+    Err(e) => print("outer " + e.message),
+  }
+}
+fn main() {
+  show(9);
+  show(3);
+  show(-1);
+  print("done");
+}

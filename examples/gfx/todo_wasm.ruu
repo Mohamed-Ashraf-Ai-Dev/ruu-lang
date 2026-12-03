@@ -1,0 +1,10 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// todo_app as a page: ruu build examples/gfx/todo_wasm.ruu --backend=wasm --target=html --out=todo
+// Type a task (letters come out lower case), Enter adds it; tap a row to check it, the x to delete.
+import todo_live;
+
+fn main() { todo_live::init(); }
+export fn pointer_down(x: int32, y: int32) { todo_live::on_pointer_down(x, y); }
+export fn pointer_move(x: int32, y: int32) { todo_live::on_pointer_move(x, y); }
+export fn pointer_up(x: int32, y: int32) { todo_live::on_pointer_up(x, y); }
+export fn key_down(code: int32) { todo_live::on_key_down(code); }

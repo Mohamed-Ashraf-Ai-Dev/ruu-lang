@@ -1,0 +1,90 @@
+// A `let s = <fresh string>` is freed at the end of its block only when the block reads it in
+// ways that keep no pointer. Every other use below keeps s alive past the block end.
+struct Box { name: string }
+
+fn echo(x: string) -> string { return x; }
+fn pick(i: int64) -> string {
+  let s = "pick-{i}-" + "z";
+  if i > 0 { return s; }
+  return "none";
+}
+fn first_big(n: int64) -> string {
+  var i: int64 = 0;
+  while i < n {
+    let s = "big-{i}-" + "q";
+    if i == 3 { return s; }
+    i = i + 1;
+  }
+  return "x";
+}
+
+fn main() {
+  var v: Vec<string> = Vec::new();
+  var boxes: Vec<Box> = Vec::new();
+  var keep: string = "";
+  var fns: Vec<fn() -> string> = Vec::new();
+  var i: int64 = 0;
+  var n: uint64 = 0;
+  while i < 40 {
+    let a = "a{i}-" + "x";          // plain reads only: freed
+    n = n + len(a);
+    print("{a}!");
+    if a == "a3-x" { n = n + 1; }
+
+    let b = "b{i}-" + "x";          // pushed into a Vec
+    v.push(b);
+
+    let c = "c{i}-" + "x";          // stored in a struct field
+    boxes.push(Box { name: c });
+
+    let d = "d{i}-" + "x";          // copied to an outer variable
+    if i == 20 { keep = d; }
+
+    let e = "e{i}-" + "x";          // passed to a function that returns it
+    let e2 = echo(e);
+    v.push(e2);
+
+    let f = "f{i}-" + "x";          // aliased by another let
+    let g = f;
+    v.push(g);
+
+    let h = "h{i}-" + "x";          // single-part interpolation is the same pointer
+    let h2 = "{h}";
+    v.push(h2);
+
+    let k = "k{i}-" + "x";          // captured by a closure
+    let cl = || -> string { return k; };
+    if i == 7 { keep = cl(); }
+
+    var m = "m{i}-" + "x";          // appended to: its own buffer logic
+    m += "+";
+    v.push(m);
+
+    {
+      let inner = "in{i}-" + "x";   // nested block, read-only
+      n = n + len(inner);
+    }
+    {
+      let inner2 = "i2{i}-" + "x";  // nested block, kept
+      v.push(inner2);
+    }
+    if i % 2 == 0 {
+      let w = "w{i}-" + "x";        // in an if branch, kept via break path
+      if i == 10 { keep = w; }
+    }
+    i = i + 1;
+  }
+  var t: uint64 = 0;
+  var j: uint64 = 0;
+  while j < v.len() { t = t + len(v[j]); j = j + 1; }
+  print("{n} {t} {v[0]} {v[v.len() - 1]} {boxes[0].name} {boxes[39].name} {keep}");
+  print("{pick(5)} {pick(0)} {first_big(10)}");
+  var q: int64 = 0;
+  while q < 5 {
+    let z = "z{q}-" + "x";
+    if q == 2 { q = q + 1; continue; }   // early continue: no free, no crash
+    if q == 4 { break; }
+    q = q + 1;
+    print(z);
+  }
+}

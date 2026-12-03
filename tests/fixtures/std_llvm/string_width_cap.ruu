@@ -1,0 +1,7 @@
+fn main() {
+  print(to_string(string::char_len(string::pad_left("x", 1048576, "a"))));
+  print(to_string(string::char_len(string::pad_right("x", 1048576, "é"))));
+  print(to_string(string::char_len(string::format_int(-5, 1048576))));
+  print(to_string(string::char_len(string::repeat("ab", 524288))));
+  print(string::pad_left("hello", 3, "a"));
+}

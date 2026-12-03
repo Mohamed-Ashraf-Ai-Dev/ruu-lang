@@ -1,0 +1,8 @@
+// Deliberate runtime trap: array index out of bounds.
+fn main() {
+  var v: Vec<int32> = Vec::new();
+  v.push(1);
+  print("before");
+  let i: uint64 = 5;
+  print(to_string(v[i]));
+}

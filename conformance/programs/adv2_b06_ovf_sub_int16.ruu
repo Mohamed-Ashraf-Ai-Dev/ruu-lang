@@ -1,0 +1,2 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn main() { var a: int16 = -32768; a -= 1; print(to_string(a)); }

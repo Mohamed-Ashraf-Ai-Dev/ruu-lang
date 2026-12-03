@@ -1,0 +1,20 @@
+// ? propagation on Option and Result, Result from std, matching Ok/Err.
+fn half(x: int32) -> ?int32 {
+  if x % 2 != 0 { return none; }
+  return x / 2;
+}
+
+fn quarter(x: int32) -> ?int32 { return half(half(x)?)?; }
+
+fn parse_sum(a: string, b: string) -> Result<int64> {
+  let x = string::parse_int(a)?;
+  let y = string::parse_int(b)?;
+  return Result::Ok(x + y);
+}
+
+fn main() {
+  print(to_string(quarter(16) ?? -1));
+  print(to_string(quarter(6) ?? -1));
+  match parse_sum("20", "22") { Ok(n) => { print(to_string(n)); } Err(e) => { print(e.code); } }
+  match parse_sum("20", "zz") { Ok(n) => { print(to_string(n)); } Err(e) => { print("err " + e.code); } }
+}

@@ -1,0 +1,32 @@
+import kit;
+import kitdraw;
+import gfx;
+import comp;
+
+// A leaf's text is drawn inside its own padding: the root's pad(20) puts the leaf at x=20 and the
+// leaf's pad2(12, 8) puts its first glyph 12px further in, at column 32.
+fn main() {
+  var c = gfx::new_canvas(120, 60);
+  gfx::clear(&mut c, gfx::rgb(240, 240, 240));
+  var imgs: Vec<comp::Img> = Vec::new();
+  var root = kit::box_col(0, kit::pad(20));
+  var lab = kit::leaf("H", kit::hug(), kit::hug());
+  lab.pad = kit::pad2(12, 8);
+  kit::add(&mut root, lab);
+  kit::layout(&mut root, 120, 60);
+  kitdraw::draw(&root, &mut c, &imgs);
+  let bg = gfx::rgb(240, 240, 240);
+  var first = 0 - 1;
+  var x = 0;
+  while x < 120 {
+    var y = 0;
+    while y < 60 {
+      if gfx::px_get(&c, x, y) != bg { if first < 0 { first = x; } }
+      y += 1;
+    }
+    x += 1;
+  }
+  print("first_col=" + to_string(first));
+  print("leaf_x=" + to_string(root.children[0].rect.x));
+  print("leaf_w=" + to_string(root.children[0].rect.w));
+}

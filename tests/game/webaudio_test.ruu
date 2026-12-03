@@ -1,0 +1,39 @@
+import webaudio;
+
+fn say(label: string, r: Result<bool>) {
+  match r {
+    Ok(v) => { print(label + " ok"); }
+    Err(e) => { print(label + " err " + e.code + ": " + e.message); }
+  }
+}
+
+fn main() {
+  print("available " + to_string(webaudio::available()));
+  let c = webaudio::create();
+  match c {
+    Err(e) => { print("create err " + e.code + ": " + e.message); }
+    Ok(a) => {
+      print("state " + webaudio::state(&a) + " now " + to_string(webaudio::now(&a)));
+      say("resume", webaudio::resume(&a));
+      print("state " + webaudio::state(&a));
+      say("master 0.5", webaudio::set_master_volume(&a, 0.5));
+      say("master 2", webaudio::set_master_volume(&a, 2.0));
+      say("master nan", webaudio::set_master_volume(&a, 0.0 / 0.0));
+      say("square", webaudio::tone(&a, 220.0, 1.0, "square", 1.0, 0.25));
+      say("short", webaudio::tone(&a, 1000.0, 0.004, "triangle", 0.1, 0.0));
+      print("-- bad arguments below must not create any node");
+      say("freq 0", webaudio::tone(&a, 0.0, 1.0, "sine", 0.5, 0.0));
+      say("freq 25000", webaudio::tone(&a, 25000.0, 1.0, "sine", 0.5, 0.0));
+      say("freq nan", webaudio::tone(&a, 0.0 / 0.0, 1.0, "sine", 0.5, 0.0));
+      say("dur 0", webaudio::tone(&a, 440.0, 0.0, "sine", 0.5, 0.0));
+      say("dur 61", webaudio::tone(&a, 440.0, 61.0, "sine", 0.5, 0.0));
+      say("dur inf", webaudio::tone(&a, 440.0, 1.0 / 0.0, "sine", 0.5, 0.0));
+      say("vol 1.5", webaudio::tone(&a, 440.0, 1.0, "sine", 1.5, 0.0));
+      say("delay -1", webaudio::tone(&a, 440.0, 1.0, "sine", 0.5, -1.0));
+      say("wave noise", webaudio::tone(&a, 440.0, 1.0, "noise", 0.5, 0.0));
+      print("-- end of bad arguments");
+      say("close", webaudio::close(&a));
+      print("state " + webaudio::state(&a));
+    }
+  }
+}

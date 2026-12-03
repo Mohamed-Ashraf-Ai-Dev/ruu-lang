@@ -1,0 +1,1098 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// `web`: the browser, from Ruu. DOM, events, timers, fetch, WebSocket, storage, IndexedDB,
+// history and a router, clipboard, files and downloads, media queries, audio.
+//
+//   import web;           (build with --backend=js --target=html; see docs/WEB.md)
+//
+// Everything here is ordinary Ruu on top of a small fixed host (compiler/backend/web_host.js,
+// the extern "js" functions named web_*). Elements are `Node` values: a Node is a handle, so
+// copying it is cheap and two Nodes with the same handle are the same element.
+//
+// Asynchronous calls take a closure that runs when the work is done; failures arrive as
+// `Err` values with a stable code (web::network, web::timeout, web::storage, ...), never as
+// exceptions. Event handlers are closures that get an `Event`; an Event is only valid while
+// its handler runs, so copy out what you need.
+
+// ---------------------------------------------------------------- host bindings
+extern "js" fn web_query(root: int32, sel: string) -> int32;
+extern "js" fn web_query_all(root: int32, sel: string) -> string;
+extern "js" fn web_closest(h: int32, sel: string) -> int32;
+extern "js" fn web_matches(h: int32, sel: string) -> bool;
+extern "js" fn web_by_id(id: string) -> int32;
+extern "js" fn web_create(tag: string) -> int32;
+extern "js" fn web_create_ns(ns: string, tag: string) -> int32;
+extern "js" fn web_create_text(s: string) -> int32;
+extern "js" fn web_append(p: int32, c: int32);
+extern "js" fn web_prepend(p: int32, c: int32);
+extern "js" fn web_insert_before(p: int32, c: int32, r: int32);
+extern "js" fn web_replace(prev: int32, n: int32);
+extern "js" fn web_remove(h: int32);
+extern "js" fn web_clear(h: int32);
+extern "js" fn web_clone(h: int32, deep: bool) -> int32;
+extern "js" fn web_parent(h: int32) -> int32;
+extern "js" fn web_children(h: int32) -> string;
+extern "js" fn web_first_child(h: int32) -> int32;
+extern "js" fn web_next_sibling(h: int32) -> int32;
+extern "js" fn web_prev_sibling(h: int32) -> int32;
+extern "js" fn web_contains(a: int32, b: int32) -> bool;
+extern "js" fn web_release(h: int32);
+extern "js" fn web_tag(h: int32) -> string;
+extern "js" fn web_set_text(h: int32, s: string);
+extern "js" fn web_get_text(h: int32) -> string;
+extern "js" fn web_set_html(h: int32, s: string);
+extern "js" fn web_append_html(h: int32, s: string);
+extern "js" fn web_prepend_html(h: int32, s: string);
+extern "js" fn web_set_html_raw(h: int32, s: string);
+extern "js" fn web_get_html(h: int32) -> string;
+extern "js" fn web_set_attr(h: int32, k: string, v: string);
+extern "js" fn web_get_attr(h: int32, k: string) -> string;
+extern "js" fn web_has_attr(h: int32, k: string) -> bool;
+extern "js" fn web_remove_attr(h: int32, k: string);
+extern "js" fn web_class_add(h: int32, c: string);
+extern "js" fn web_class_remove(h: int32, c: string);
+extern "js" fn web_class_toggle(h: int32, c: string, force: bool) -> bool;
+extern "js" fn web_class_has(h: int32, c: string) -> bool;
+extern "js" fn web_set_style(h: int32, k: string, v: string);
+extern "js" fn web_get_style(h: int32, k: string) -> string;
+extern "js" fn web_computed_style(h: int32, k: string) -> string;
+extern "js" fn web_remove_style(h: int32, k: string);
+extern "js" fn web_dataset_set(h: int32, k: string, v: string);
+extern "js" fn web_dataset_get(h: int32, k: string) -> string;
+extern "js" fn web_prop_str(h: int32, k: string) -> string;
+extern "js" fn web_prop_num(h: int32, k: string) -> float64;
+extern "js" fn web_prop_bool(h: int32, k: string) -> bool;
+extern "js" fn web_set_prop_str(h: int32, k: string, v: string);
+extern "js" fn web_set_prop_num(h: int32, k: string, v: float64);
+extern "js" fn web_set_prop_bool(h: int32, k: string, v: bool);
+extern "js" fn web_call(h: int32, name: string, arg: string);
+extern "js" fn web_rect(h: int32, i: int32) -> float64;
+extern "js" fn web_scroll_into_view(h: int32);
+extern "js" fn web_form_pairs(h: int32) -> string;
+extern "js" fn web_form_valid(h: int32) -> bool;
+extern "js" fn web_form_message(h: int32) -> string;
+extern "js" fn web_input_files(h: int32) -> int32;
+extern "js" fn web_input_file(h: int32, i: int32) -> int32;
+extern "js" fn web_file_name(f: int32) -> string;
+extern "js" fn web_file_size(f: int32) -> float64;
+extern "js" fn web_file_type(f: int32) -> string;
+extern "js" fn web_file_read(f: int32, mode: string, cb: fn(string));
+extern "js" fn web_on(h: int32, ty: string, opts: string, cb: fn(string)) -> int32;
+extern "js" fn web_on_delegate(h: int32, ty: string, sel: string, opts: string, cb: fn(string)) -> int32;
+extern "js" fn web_off(id: int32);
+extern "js" fn web_dispatch(h: int32, ty: string, bubbles: bool);
+extern "js" fn web_ev_str(p: string) -> string;
+extern "js" fn web_ev_num(p: string) -> float64;
+extern "js" fn web_ev_bool(p: string) -> bool;
+extern "js" fn web_ev_target() -> int32;
+extern "js" fn web_ev_current() -> int32;
+extern "js" fn web_ev_prevent();
+extern "js" fn web_ev_stop();
+extern "js" fn web_ev_stop_now();
+extern "js" fn web_ev_touch_count(kind: int32) -> int32;
+extern "js" fn web_ev_touch(kind: int32, i: int32, p: string) -> float64;
+extern "js" fn web_ev_dt_get(ty: string) -> string;
+extern "js" fn web_ev_dt_set(ty: string, v: string);
+extern "js" fn web_ev_dt_effect(e: string);
+extern "js" fn web_ev_dt_files() -> int32;
+extern "js" fn web_ev_dt_file(i: int32) -> int32;
+extern "js" fn web_ev_clip_get(ty: string) -> string;
+extern "js" fn web_set_timeout(ms: float64, cb: fn()) -> int32;
+extern "js" fn web_set_interval(ms: float64, cb: fn()) -> int32;
+extern "js" fn web_raf(cb: fn(string)) -> int32;
+extern "js" fn web_clear_timer(id: int32);
+extern "js" fn web_now() -> float64;
+extern "js" fn web_epoch_ms() -> float64;
+extern "js" fn web_fetch(method: string, url: string, headers: string, body: string, opts: string, cb: fn(string));
+extern "js" fn web_slot_ok(id: int32) -> bool;
+extern "js" fn web_slot_text(id: int32) -> string;
+extern "js" fn web_slot_err(id: int32) -> string;
+extern "js" fn web_slot_num(id: int32) -> float64;
+extern "js" fn web_slot_field(id: int32, k: string) -> string;
+extern "js" fn web_slot_free(id: int32);
+extern "js" fn web_ws_open(url: string, protocols: string) -> int32;
+extern "js" fn web_ws_on(h: int32, what: string, cb: fn(string));
+extern "js" fn web_ws_on0(h: int32, what: string, cb: fn());
+extern "js" fn web_ws_send(h: int32, s: string) -> bool;
+extern "js" fn web_ws_close(h: int32, code: int32, reason: string);
+extern "js" fn web_ws_state(h: int32) -> int32;
+extern "js" fn web_storage_get(k: int32, key: string) -> string;
+extern "js" fn web_storage_has(k: int32, key: string) -> bool;
+extern "js" fn web_storage_set(k: int32, key: string, v: string) -> bool;
+extern "js" fn web_storage_remove(k: int32, key: string);
+extern "js" fn web_storage_clear(k: int32);
+extern "js" fn web_storage_len(k: int32) -> int32;
+extern "js" fn web_storage_key(k: int32, i: int32) -> string;
+extern "js" fn web_cookie_get() -> string;
+extern "js" fn web_cookie_set(s: string);
+extern "js" fn web_idb_open(name: string, store: string, cb: fn(string));
+extern "js" fn web_idb_op(h: int32, op: string, key: string, value: string, cb: fn(string));
+extern "js" fn web_loc(part: string) -> string;
+extern "js" fn web_history_push(url: string) -> bool;
+extern "js" fn web_history_replace(url: string) -> bool;
+extern "js" fn web_history_go(n: int32);
+extern "js" fn web_history_len() -> int32;
+extern "js" fn web_navigate(url: string);
+extern "js" fn web_reload();
+extern "js" fn web_url_encode(s: string) -> string;
+extern "js" fn web_url_decode(s: string) -> string;
+extern "js" fn web_win_num(p: string) -> float64;
+extern "js" fn web_scroll_to(x: float64, y: float64, smooth: bool);
+extern "js" fn web_doc_str(p: string) -> string;
+extern "js" fn web_set_doc_str(p: string, v: string);
+extern "js" fn web_nav_str(p: string) -> string;
+extern "js" fn web_nav_bool(p: string) -> bool;
+extern "js" fn web_alert(s: string);
+extern "js" fn web_confirm(s: string) -> bool;
+extern "js" fn web_prompt(s: string, d: string) -> string;
+extern "js" fn web_console(level: string, s: string);
+extern "js" fn web_mq_matches(q: string) -> bool;
+extern "js" fn web_mq_on(q: string, cb: fn(string)) -> int32;
+extern "js" fn web_clip_write(text: string, cb: fn(string));
+extern "js" fn web_clip_read(cb: fn(string));
+extern "js" fn web_download(name: string, mime: string, data: string, b64: bool);
+extern "js" fn web_observe(kind: string, h: int32, opts: string, cb: fn(string)) -> int32;
+extern "js" fn web_observer_stop(id: int32);
+extern "js" fn web_blob_url(mime: string, data: string) -> string;
+extern "js" fn web_blob_revoke(url: string);
+extern "js" fn web_audio_new(url: string) -> int32;
+extern "js" fn web_audio_play(h: int32, cb: fn(string));
+extern "js" fn web_tone(freq: float64, ms: float64, vol: float64) -> bool;
+
+// ---------------------------------------------------------------- small helpers
+fn fail<T>(code: string, message: string) -> Result<T> {
+  return Result::Err(StdError { code: code, message: message });
+}
+
+fn sub(s: string, a: uint64, b: uint64, fallback: string) -> string {
+  match string::slice(s, a, b) {
+    Result::Ok(t) => { return t; }
+    Result::Err(e) => { return fallback; }
+  }
+}
+
+fn arr_len(v: &JsonValue) -> uint64 {
+  match json::array_len(core::clone(v)) {
+    Result::Ok(k) => { return k; }
+    Result::Err(e) => { return 0; }
+  }
+}
+
+fn str_at(v: JsonValue, i: uint64) -> string {
+  match json::at(v, i) {
+    some(x) => { match json::as_string(x) { Result::Ok(s) => { return s; } Result::Err(e) => { return ""; } } }
+    none => { return ""; }
+  }
+}
+
+fn to_i32(s: string) -> int32 {
+  match string::parse_int(s) {
+    Result::Ok(n) => { return n as int32; }
+    Result::Err(e) => { return -1; }
+  }
+}
+
+fn to_f64(s: string) -> float64 {
+  match string::parse_float(s) {
+    Result::Ok(n) => { return n; }
+    Result::Err(e) => { return 0.0; }
+  }
+}
+
+// Escapes text for use inside HTML (element content and quoted attribute values).
+pub fn escape_html(s: string) -> string {
+  var t = string::replace_all(s, "&", "&amp;");
+  t = string::replace_all(t, "<", "&lt;");
+  t = string::replace_all(t, ">", "&gt;");
+  t = string::replace_all(t, "\"", "&quot;");
+  t = string::replace_all(t, "'", "&#39;");
+  return t;
+}
+
+pub fn url_encode(s: string) -> string { return web_url_encode(s); }
+pub fn url_decode(s: string) -> string { return web_url_decode(s); }
+
+// ---------------------------------------------------------------- nodes
+pub struct Node { pub h: int32 }
+
+fn opt_node(h: int32) -> ?Node {
+  if h < 0 { return none; }
+  return Node { h: h };
+}
+
+fn nodes_of(csv: string) -> Vec<Node> {
+  var out: Vec<Node> = Vec::new();
+  if string::is_empty(csv) { return out; }
+  for part in string::split(csv, ",") { out.push(Node { h: to_i32(part) }); }
+  return out;
+}
+
+// The page's UI area (what `ruu build --target=html` puts programs in), document, window, body, head.
+pub fn root() -> Node { return Node { h: 0 }; }
+pub fn document() -> Node { return Node { h: 1 }; }
+pub fn window() -> Node { return Node { h: 2 }; }
+pub fn body() -> Node { return Node { h: 3 }; }
+pub fn head() -> Node { return Node { h: 4 }; }
+
+// First element matching a CSS selector in the whole document, or none.
+pub fn query(sel: string) -> ?Node { return opt_node(web_query(1, sel)); }
+pub fn query_all(sel: string) -> Vec<Node> { return nodes_of(web_query_all(1, sel)); }
+pub fn by_id(id: string) -> ?Node { return opt_node(web_by_id(id)); }
+pub fn create(tag: string) -> Node { return Node { h: web_create(tag) }; }
+// An element in another namespace, for example svg: create_ns("http://www.w3.org/2000/svg", "circle").
+pub fn create_ns(ns: string, tag: string) -> Node { return Node { h: web_create_ns(ns, tag) }; }
+pub fn text_node(s: string) -> Node { return Node { h: web_create_text(s) }; }
+
+impl Node {
+  pub fn query(&self, sel: string) -> ?Node { return opt_node(web_query(self.h, sel)); }
+  pub fn query_all(&self, sel: string) -> Vec<Node> { return nodes_of(web_query_all(self.h, sel)); }
+  pub fn closest(&self, sel: string) -> ?Node { return opt_node(web_closest(self.h, sel)); }
+  pub fn matches(&self, sel: string) -> bool { return web_matches(self.h, sel); }
+  pub fn tag(&self) -> string { return web_tag(self.h); }
+
+  pub fn append(&self, child: Node) { web_append(self.h, child.h); }
+  pub fn prepend(&self, child: Node) { web_prepend(self.h, child.h); }
+  pub fn insert_before(&self, child: Node, reference: Node) { web_insert_before(self.h, child.h, reference.h); }
+  pub fn replace_with(&self, other: Node) { web_replace(self.h, other.h); }
+  // Takes the element out of the page. The handle stays valid until release().
+  pub fn remove(&self) { web_remove(self.h); }
+  pub fn clear(&self) { web_clear(self.h); }
+  pub fn clone_node(&self, deep: bool) -> Node { return Node { h: web_clone(self.h, deep) }; }
+  pub fn parent(&self) -> ?Node { return opt_node(web_parent(self.h)); }
+  pub fn children(&self) -> Vec<Node> { return nodes_of(web_children(self.h)); }
+  pub fn first_child(&self) -> ?Node { return opt_node(web_first_child(self.h)); }
+  pub fn next_sibling(&self) -> ?Node { return opt_node(web_next_sibling(self.h)); }
+  pub fn prev_sibling(&self) -> ?Node { return opt_node(web_prev_sibling(self.h)); }
+  pub fn contains(&self, other: Node) -> bool { return web_contains(self.h, other.h); }
+  // Forget the handle (after remove) so the page can free the element.
+  pub fn release(&self) { web_release(self.h); }
+
+  // Text goes in as text: markup in it is shown, not parsed.
+  pub fn set_text(&self, s: string) { web_set_text(self.h, s); }
+  pub fn text(&self) -> string { return web_get_text(self.h); }
+  // Sanitized HTML: an allow-list of tags and attributes; script, style, iframe, event
+  // handler attributes and javascript: URLs are removed. This is the safe way to show
+  // markup that did not come from your own program.
+  pub fn set_html(&self, html: string) { web_set_html(self.h, html); }
+  pub fn append_html(&self, html: string) { web_append_html(self.h, html); }
+  pub fn prepend_html(&self, html: string) { web_prepend_html(self.h, html); }
+  // Unsanitized innerHTML. Only for markup you built yourself (escape_html the parts).
+  pub fn set_html_unsafe(&self, html: string) { web_set_html_raw(self.h, html); }
+  pub fn html(&self) -> string { return web_get_html(self.h); }
+
+  pub fn set_attr(&self, name: string, value: string) { web_set_attr(self.h, name, value); }
+  pub fn attr(&self, name: string) -> ?string {
+    if !web_has_attr(self.h, name) { return none; }
+    return web_get_attr(self.h, name);
+  }
+  pub fn has_attr(&self, name: string) -> bool { return web_has_attr(self.h, name); }
+  pub fn remove_attr(&self, name: string) { web_remove_attr(self.h, name); }
+  pub fn set_id(&self, id: string) { web_set_attr(self.h, "id", id); }
+
+  pub fn add_class(&self, c: string) { web_class_add(self.h, c); }
+  pub fn remove_class(&self, c: string) { web_class_remove(self.h, c); }
+  // Adds the class when `on` is true, removes it when false. Returns whether it is present.
+  pub fn toggle_class(&self, c: string, on: bool) -> bool { return web_class_toggle(self.h, c, on); }
+  pub fn has_class(&self, c: string) -> bool { return web_class_has(self.h, c); }
+
+  pub fn set_style(&self, name: string, value: string) { web_set_style(self.h, name, value); }
+  pub fn style(&self, name: string) -> string { return web_get_style(self.h, name); }
+  pub fn computed_style(&self, name: string) -> string { return web_computed_style(self.h, name); }
+  pub fn remove_style(&self, name: string) { web_remove_style(self.h, name); }
+  pub fn set_data(&self, key: string, value: string) { web_dataset_set(self.h, key, value); }
+  pub fn data(&self, key: string) -> string { return web_dataset_get(self.h, key); }
+
+  // Form controls.
+  pub fn value(&self) -> string { return web_prop_str(self.h, "value"); }
+  pub fn set_value(&self, s: string) { web_set_prop_str(self.h, "value", s); }
+  pub fn checked(&self) -> bool { return web_prop_bool(self.h, "checked"); }
+  pub fn set_checked(&self, b: bool) { web_set_prop_bool(self.h, "checked", b); }
+  pub fn disabled(&self) -> bool { return web_prop_bool(self.h, "disabled"); }
+  pub fn set_disabled(&self, b: bool) { web_set_prop_bool(self.h, "disabled", b); }
+  pub fn focus(&self) { web_call(self.h, "focus", ""); }
+  pub fn blur(&self) { web_call(self.h, "blur", ""); }
+  pub fn click(&self) { web_call(self.h, "click", ""); }
+  pub fn select_text(&self) { web_call(self.h, "select", ""); }
+
+  // Any DOM property by name (read), and the common types to write. innerHTML and
+  // outerHTML cannot be written this way; use set_html.
+  pub fn prop(&self, name: string) -> string { return web_prop_str(self.h, name); }
+  pub fn prop_num(&self, name: string) -> float64 { return web_prop_num(self.h, name); }
+  pub fn prop_bool(&self, name: string) -> bool { return web_prop_bool(self.h, name); }
+  pub fn set_prop(&self, name: string, v: string) { web_set_prop_str(self.h, name, v); }
+  pub fn set_prop_num(&self, name: string, v: float64) { web_set_prop_num(self.h, name, v); }
+  pub fn set_prop_bool(&self, name: string, v: bool) { web_set_prop_bool(self.h, name, v); }
+  // Call a method of the element that takes no argument, or one string.
+  pub fn call(&self, method: string) { web_call(self.h, method, ""); }
+  pub fn call_with(&self, method: string, arg: string) { web_call(self.h, method, arg); }
+
+  // Layout: x, y, width, height, right, bottom relative to the viewport.
+  pub fn x(&self) -> float64 { return web_rect(self.h, 0); }
+  pub fn y(&self) -> float64 { return web_rect(self.h, 1); }
+  pub fn width(&self) -> float64 { return web_rect(self.h, 2); }
+  pub fn height(&self) -> float64 { return web_rect(self.h, 3); }
+  pub fn scroll_into_view(&self) { web_scroll_into_view(self.h); }
+
+  // Forms: the successful controls of a <form> as (name, value) pairs; validation.
+  pub fn form_values(&self) -> Vec<(string, string)> { return pairs_of(web_form_pairs(self.h)); }
+  pub fn form_get(&self, name: string) -> ?string {
+    for p in self.form_values() { if p.0 == name { return p.1; } }
+    return none;
+  }
+  pub fn is_valid(&self) -> bool { return web_form_valid(self.h); }
+  pub fn validation_message(&self) -> string { return web_form_message(self.h); }
+  pub fn reset(&self) { web_call(self.h, "reset", ""); }
+  pub fn files(&self) -> Vec<File> {
+    var out: Vec<File> = Vec::new();
+    let n = web_input_files(self.h);
+    var i: int32 = 0;
+    while i < n { out.push(File { h: web_input_file(self.h, i) }); i += 1; }
+    return out;
+  }
+}
+
+fn pairs_of(json_text: string) -> Vec<(string, string)> {
+  var out: Vec<(string, string)> = Vec::new();
+  match json::parse(json_text) {
+    Result::Err(e) => { return out; }
+    Result::Ok(v) => {
+      let n = arr_len(&v);
+      var i: uint64 = 0;
+      while i < n {
+        match json::at(core::clone(&v), i) {
+          some(item) => { out.push((str_at(core::clone(&item), 0), str_at(item, 1))); }
+          none => {}
+        }
+        i += 1;
+      }
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- events
+// An Event is valid only while its handler runs. Properties that do not exist for an event
+// type read as 0, false or "".
+pub struct Event { pub kind: string }
+
+impl Event {
+  pub fn kind(&self) -> string { return self.kind; }
+  // keyboard
+  pub fn key(&self) -> string { return web_ev_str("key"); }
+  pub fn code(&self) -> string { return web_ev_str("code"); }
+  pub fn ctrl(&self) -> bool { return web_ev_bool("ctrlKey"); }
+  pub fn shift(&self) -> bool { return web_ev_bool("shiftKey"); }
+  pub fn alt(&self) -> bool { return web_ev_bool("altKey"); }
+  pub fn meta(&self) -> bool { return web_ev_bool("metaKey"); }
+  pub fn repeat(&self) -> bool { return web_ev_bool("repeat"); }
+  // mouse and pointer: client (viewport), page, offset (inside the target) coordinates
+  pub fn x(&self) -> float64 { return web_ev_num("clientX"); }
+  pub fn y(&self) -> float64 { return web_ev_num("clientY"); }
+  pub fn page_x(&self) -> float64 { return web_ev_num("pageX"); }
+  pub fn page_y(&self) -> float64 { return web_ev_num("pageY"); }
+  pub fn offset_x(&self) -> float64 { return web_ev_num("offsetX"); }
+  pub fn offset_y(&self) -> float64 { return web_ev_num("offsetY"); }
+  pub fn movement_x(&self) -> float64 { return web_ev_num("movementX"); }
+  pub fn movement_y(&self) -> float64 { return web_ev_num("movementY"); }
+  pub fn button(&self) -> int32 { return web_ev_num("button") as int32; }
+  pub fn buttons(&self) -> int32 { return web_ev_num("buttons") as int32; }
+  pub fn pointer_id(&self) -> int32 { return web_ev_num("pointerId") as int32; }
+  pub fn pointer_type(&self) -> string { return web_ev_str("pointerType"); }
+  pub fn pressure(&self) -> float64 { return web_ev_num("pressure"); }
+  // wheel
+  pub fn delta_x(&self) -> float64 { return web_ev_num("deltaX"); }
+  pub fn delta_y(&self) -> float64 { return web_ev_num("deltaY"); }
+  // input events
+  pub fn data(&self) -> string { return web_ev_str("data"); }
+  pub fn input_type(&self) -> string { return web_ev_str("inputType"); }
+  // touch: the current touches, or the ones that changed (changed_*)
+  pub fn touch_count(&self) -> int32 { return web_ev_touch_count(0); }
+  pub fn touch_x(&self, i: int32) -> float64 { return web_ev_touch(0, i, "clientX"); }
+  pub fn touch_y(&self, i: int32) -> float64 { return web_ev_touch(0, i, "clientY"); }
+  pub fn changed_count(&self) -> int32 { return web_ev_touch_count(1); }
+  pub fn changed_x(&self, i: int32) -> float64 { return web_ev_touch(1, i, "clientX"); }
+  pub fn changed_y(&self, i: int32) -> float64 { return web_ev_touch(1, i, "clientY"); }
+  // the element the event happened on, and the one the handler is attached to (or, for
+  // delegate(), the element the selector matched)
+  pub fn target(&self) -> Node { return Node { h: web_ev_target() }; }
+  pub fn current(&self) -> Node { return Node { h: web_ev_current() }; }
+  // value of the target when it is a form control
+  pub fn value(&self) -> string { return web_prop_str(web_ev_target(), "value"); }
+  pub fn checked(&self) -> bool { return web_prop_bool(web_ev_target(), "checked"); }
+  pub fn prevent_default(&self) { web_ev_prevent(); }
+  pub fn stop_propagation(&self) { web_ev_stop(); }
+  pub fn stop_immediate(&self) { web_ev_stop_now(); }
+  pub fn default_prevented(&self) -> bool { return web_ev_bool("defaultPrevented"); }
+  // drag and drop (dataTransfer) and paste (clipboardData)
+  pub fn drag_data(&self, mime: string) -> string { return web_ev_dt_get(mime); }
+  pub fn set_drag_data(&self, mime: string, v: string) { web_ev_dt_set(mime, v); }
+  pub fn set_drag_effect(&self, effect: string) { web_ev_dt_effect(effect); }
+  pub fn dropped_files(&self) -> Vec<File> {
+    var out: Vec<File> = Vec::new();
+    let n = web_ev_dt_files();
+    var i: int32 = 0;
+    while i < n { out.push(File { h: web_ev_dt_file(i) }); i += 1; }
+    return out;
+  }
+  pub fn pasted_text(&self) -> string { return web_ev_clip_get("text/plain"); }
+  // media queries (see on_media) and storage events
+  pub fn old_value(&self) -> string { return web_ev_str("oldValue"); }
+  pub fn new_value(&self) -> string { return web_ev_str("newValue"); }
+}
+
+pub struct Listener { pub id: int32 }
+impl Listener { pub fn remove(&self) { web_off(self.id); } }
+
+// on(node, "click", |e: Event| { ... }) for any event name the page supports: click,
+// dblclick, mousedown, mouseup, mousemove, mouseenter, mouseleave, contextmenu, wheel,
+// keydown, keyup, input, change, submit, reset, focus, blur, focusin, focusout, scroll,
+// resize (on window()), pointerdown/up/move/cancel, touchstart/move/end, dragstart, dragover,
+// drop, dragend, paste, copy, popstate, hashchange, online, offline, transitionend, ...
+pub fn on(n: Node, kind: string, f: fn(Event)) -> Listener {
+  return Listener { id: web_on(n.h, kind, "", |k: string| { f(Event { kind: k }); }) };
+}
+
+// Same with options: a ";"-separated list of capture, once, passive (passive=0 for
+// "not passive", needed to call prevent_default on touch and wheel events).
+pub fn on_opts(n: Node, kind: string, opts: string, f: fn(Event)) -> Listener {
+  return Listener { id: web_on(n.h, kind, opts, |k: string| { f(Event { kind: k }); }) };
+}
+
+// One listener on `root` for every descendant matching `selector`, including ones added
+// later. e.current() is the matched element.
+pub fn delegate(root_node: Node, kind: string, selector: string, f: fn(Event)) -> Listener {
+  return Listener { id: web_on_delegate(root_node.h, kind, selector, "", |k: string| { f(Event { kind: k }); }) };
+}
+
+// Fire an event on a node by name (it bubbles when `bubbles` is true).
+pub fn dispatch(n: Node, kind: string, bubbles: bool) { web_dispatch(n.h, kind, bubbles); }
+
+impl Node {
+  pub fn on(&self, kind: string, f: fn(Event)) -> Listener { return on(*self, kind, f); }
+  pub fn on_opts(&self, kind: string, opts: string, f: fn(Event)) -> Listener { return on_opts(*self, kind, opts, f); }
+  pub fn on_click(&self, f: fn(Event)) -> Listener { return on(*self, "click", f); }
+  pub fn on_input(&self, f: fn(Event)) -> Listener { return on(*self, "input", f); }
+  pub fn on_change(&self, f: fn(Event)) -> Listener { return on(*self, "change", f); }
+  pub fn on_submit(&self, f: fn(Event)) -> Listener { return on(*self, "submit", f); }
+  pub fn on_key(&self, f: fn(Event)) -> Listener { return on(*self, "keydown", f); }
+}
+
+// ---------------------------------------------------------------- timers, frames, clock
+pub struct Timer { pub id: int32 }
+impl Timer { pub fn cancel(&self) { web_clear_timer(self.id); } }
+
+pub fn set_timeout(ms: float64, f: fn()) -> Timer { return Timer { id: web_set_timeout(ms, f) }; }
+pub fn set_interval(ms: float64, f: fn()) -> Timer { return Timer { id: web_set_interval(ms, f) }; }
+// Runs f before the next repaint with the frame time in milliseconds.
+pub fn request_animation_frame(f: fn(float64)) -> Timer {
+  return Timer { id: web_raf(|s: string| { f(to_f64(s)); }) };
+}
+// Milliseconds since the page started (monotonic) and since 1970 (wall clock).
+pub fn now() -> float64 { return web_now(); }
+pub fn epoch_ms() -> float64 { return web_epoch_ms(); }
+
+// ---------------------------------------------------------------- fetch
+pub struct Request {
+  pub method: string,
+  pub url: string,
+  pub headers: string,
+  pub body: string,
+  pub opts: string,
+}
+
+pub struct Response {
+  pub status: int32,
+  pub ok: bool,
+  pub status_text: string,
+  pub url: string,
+  pub body: string,
+  pub headers_json: string,
+}
+
+pub fn request(method: string, url: string) -> Request {
+  return Request { method: method, url: url, headers: "", body: "", opts: "" };
+}
+pub fn get(url: string) -> Request { return request("GET", url); }
+pub fn post(url: string, body: string) -> Request { return request("POST", url).with_body(body); }
+// POST with a JSON text body and the content-type header set.
+pub fn post_json(url: string, json_text: string) -> Request {
+  return request("POST", url).with_body(json_text).with_header("content-type", "application/json");
+}
+
+impl Request {
+  pub fn with_header(self, name: string, value: string) -> Request {
+    return Request { method: self.method, url: self.url, headers: self.headers + name + ": " + value + "\n", body: self.body, opts: self.opts };
+  }
+  pub fn with_body(self, body: string) -> Request {
+    return Request { method: self.method, url: self.url, headers: self.headers, body: body, opts: self.opts + ";has_body" };
+  }
+  // fetch options: credentials=include|same-origin|omit, mode=cors|no-cors|same-origin,
+  // cache=no-store|..., redirect=follow|manual|error, timeout=<ms>, binary (body as base64)
+  pub fn with_opt(self, key: string, value: string) -> Request {
+    return Request { method: self.method, url: self.url, headers: self.headers, body: self.body, opts: self.opts + ";" + key + "=" + value };
+  }
+  // The response body as base64 text (see Response.bytes).
+  pub fn as_binary(self) -> Request { return self.with_opt("binary", "1"); }
+  // Send raw bytes: the body is given as base64 text.
+  pub fn with_base64_body(self, b64: string) -> Request {
+    return Request { method: self.method, url: self.url, headers: self.headers, body: b64, opts: self.opts + ";has_body;body_b64=1" };
+  }
+  pub fn with_timeout(self, ms: int32) -> Request { return self.with_opt("timeout", to_string(ms)); }
+  // Sends the request. `done` gets Ok(response) for any HTTP answer, 404 and 500 included
+  // (check response.ok), or Err with code web::network or web::timeout when there was none.
+  pub fn send(self, done: fn(Result<Response>)) {
+    web_fetch(self.method, self.url, self.headers, self.body, self.opts, |sid: string| {
+      let id = to_i32(sid);
+      if web_slot_ok(id) {
+        let st = web_slot_num(id) as int32;
+        let r = Response {
+          status: st,
+          ok: st >= 200 && st < 300,
+          status_text: web_slot_field(id, "statusText"),
+          url: web_slot_field(id, "url"),
+          body: web_slot_text(id),
+          headers_json: web_slot_field(id, "headers"),
+        };
+        web_slot_free(id);
+        done(Result::Ok(r));
+      } else {
+        let msg = web_slot_err(id);
+        web_slot_free(id);
+        if msg == "timeout" { done(fail("web::timeout", "request timed out: " + self.url)); }
+        else { done(fail("web::network", msg)); }
+      }
+    });
+  }
+}
+
+impl Response {
+  pub fn text(&self) -> string { return self.body; }
+  pub fn json(&self) -> Result<JsonValue> { return json::parse(self.body); }
+  // The body bytes, for a request made with as_binary().
+  pub fn bytes(&self) -> Result<bytes> { return binary::base64_decode(self.body); }
+  // A response header by name (any case), or none.
+  pub fn header(&self, name: string) -> ?string {
+    match json::parse(self.headers_json) {
+      Result::Err(e) => { return none; }
+      Result::Ok(v) => {
+        match json::get(v, string::to_lower(name)) {
+          some(x) => { match json::as_string(x) { Result::Ok(s) => { return s; } Result::Err(e) => { return none; } } }
+          none => { return none; }
+        }
+      }
+    }
+  }
+  // Err (web::http) when the status is not 2xx.
+  pub fn error_for_status(self) -> Result<Response> {
+    if self.ok { return Result::Ok(self); }
+    return fail("web::http", "HTTP " + to_string(self.status) + " " + self.status_text);
+  }
+}
+
+// ---------------------------------------------------------------- WebSocket
+pub struct Socket { pub h: int32 }
+
+pub fn ws_open(url: string) -> Socket { return Socket { h: web_ws_open(url, "") }; }
+pub fn ws_open_with(url: string, protocols: string) -> Socket { return Socket { h: web_ws_open(url, protocols) }; }
+
+impl Socket {
+  pub fn on_open(&self, f: fn()) { web_ws_on0(self.h, "open", f); }
+  pub fn on_message(&self, f: fn(string)) { web_ws_on(self.h, "message", f); }
+  // "code reason", for example "1000 bye"
+  pub fn on_close(&self, f: fn(string)) { web_ws_on(self.h, "close", f); }
+  pub fn on_error(&self, f: fn()) { web_ws_on0(self.h, "error", f); }
+  // false when the socket is not open.
+  pub fn send(&self, text: string) -> bool { return web_ws_send(self.h, text); }
+  pub fn close(&self) { web_ws_close(self.h, 1000, ""); }
+  // 0 connecting, 1 open, 2 closing, 3 closed
+  pub fn state(&self) -> int32 { return web_ws_state(self.h); }
+}
+
+// ---------------------------------------------------------------- storage
+pub struct Storage { pub kind: int32 }
+pub fn local_storage() -> Storage { return Storage { kind: 0 }; }
+pub fn session_storage() -> Storage { return Storage { kind: 1 }; }
+
+impl Storage {
+  pub fn get(&self, key: string) -> ?string {
+    if !web_storage_has(self.kind, key) { return none; }
+    return web_storage_get(self.kind, key);
+  }
+  // false when the browser refuses (quota, private mode).
+  pub fn set(&self, key: string, value: string) -> bool { return web_storage_set(self.kind, key, value); }
+  pub fn remove(&self, key: string) { web_storage_remove(self.kind, key); }
+  pub fn clear(&self) { web_storage_clear(self.kind); }
+  pub fn len(&self) -> int32 { return web_storage_len(self.kind); }
+  pub fn keys(&self) -> Vec<string> {
+    var out: Vec<string> = Vec::new();
+    let n = web_storage_len(self.kind);
+    var i: int32 = 0;
+    while i < n { out.push(web_storage_key(self.kind, i)); i += 1; }
+    return out;
+  }
+}
+
+pub fn cookies() -> string { return web_cookie_get(); }
+// A full cookie string: "name=value; path=/; max-age=3600"
+pub fn set_cookie(s: string) { web_cookie_set(s); }
+
+// ---------------------------------------------------------------- IndexedDB (string keys and values)
+pub struct Db { pub h: int32 }
+
+// Opens (creating when needed) database `name` with one object store `store`.
+pub fn idb_open(name: string, store: string, done: fn(Result<Db>)) {
+  web_idb_open(name, store, |sid: string| {
+    let id = to_i32(sid);
+    if web_slot_ok(id) {
+      let h = web_slot_num(id) as int32;
+      web_slot_free(id);
+      done(Result::Ok(Db { h: h }));
+    } else {
+      let m = web_slot_err(id);
+      web_slot_free(id);
+      done(fail("web::storage", m));
+    }
+  });
+}
+
+fn idb_run(h: int32, op: string, key: string, value: string, done: fn(Result<string>)) {
+  web_idb_op(h, op, key, value, |sid: string| {
+    let id = to_i32(sid);
+    if web_slot_ok(id) {
+      let found = web_slot_field(id, "found");
+      let t = web_slot_text(id);
+      let n = web_slot_num(id) as int64;
+      web_slot_free(id);
+      // "found:" / "missing:" prefix lets get() tell an absent key from an empty value.
+      if op == "get" { if found == "1" { done(Result::Ok("1" + t)); } else { done(Result::Ok("0")); } }
+      else if op == "count" { done(Result::Ok(to_string(n))); }
+      else { done(Result::Ok(t)); }
+    } else {
+      let m = web_slot_err(id);
+      web_slot_free(id);
+      done(fail("web::storage", m));
+    }
+  });
+}
+
+impl Db {
+  pub fn put(&self, key: string, value: string, done: fn(Result<bool>)) {
+    idb_run(self.h, "put", key, value, |r: Result<string>| {
+      match r { Result::Ok(s) => { done(Result::Ok(true)); } Result::Err(e) => { done(Result::Err(e)); } }
+    });
+  }
+  // Ok(none) when the key is absent.
+  pub fn get(&self, key: string, done: fn(Result<?string>)) {
+    idb_run(self.h, "get", key, "", |r: Result<string>| {
+      match r {
+        Result::Ok(s) => {
+          if string::starts_with(s, "1") { done(Result::Ok(sub(s, 1, string::char_len(s), ""))); }
+          else { done(Result::Ok(none)); }
+        }
+        Result::Err(e) => { done(Result::Err(e)); }
+      }
+    });
+  }
+  pub fn delete(&self, key: string, done: fn(Result<bool>)) {
+    idb_run(self.h, "delete", key, "", |r: Result<string>| {
+      match r { Result::Ok(s) => { done(Result::Ok(true)); } Result::Err(e) => { done(Result::Err(e)); } }
+    });
+  }
+  pub fn clear(&self, done: fn(Result<bool>)) {
+    idb_run(self.h, "clear", "", "", |r: Result<string>| {
+      match r { Result::Ok(s) => { done(Result::Ok(true)); } Result::Err(e) => { done(Result::Err(e)); } }
+    });
+  }
+  pub fn count(&self, done: fn(Result<int64>)) {
+    idb_run(self.h, "count", "", "", |r: Result<string>| {
+      match r {
+        Result::Ok(s) => { match string::parse_int(s) { Result::Ok(n) => { done(Result::Ok(n)); } Result::Err(e) => { done(Result::Err(e)); } } }
+        Result::Err(e) => { done(Result::Err(e)); }
+      }
+    });
+  }
+  pub fn keys(&self, done: fn(Result<Vec<string>>)) {
+    idb_run(self.h, "keys", "", "", |r: Result<string>| {
+      match r {
+        Result::Ok(s) => {
+          var out: Vec<string> = Vec::new();
+          match json::parse(s) {
+            Result::Ok(v) => {
+              let n = arr_len(&v);
+              var i: uint64 = 0;
+              while i < n { out.push(str_at(core::clone(&v), i)); i += 1; }
+              done(Result::Ok(out));
+            }
+            Result::Err(e) => { done(Result::Err(e)); }
+          }
+        }
+        Result::Err(e) => { done(Result::Err(e)); }
+      }
+    });
+  }
+}
+
+// ---------------------------------------------------------------- location, history, router
+pub fn url() -> string { return web_loc("href"); }
+pub fn origin() -> string { return web_loc("origin"); }
+pub fn pathname() -> string { return web_loc("pathname"); }
+pub fn search() -> string { return web_loc("search"); }
+pub fn hash() -> string { return web_loc("hash"); }
+pub fn location_port() -> string { return web_loc("port"); }
+pub fn hostname() -> string { return web_loc("hostname"); }
+pub fn protocol() -> string { return web_loc("protocol"); }
+
+// Adds a history entry / replaces the current one without loading a page. false when the
+// browser refuses (a file:// page cannot rewrite its path; use hash routing there).
+pub fn push_state(u: string) -> bool { return web_history_push(u); }
+pub fn replace_state(u: string) -> bool { return web_history_replace(u); }
+pub fn back() { web_history_go(-1); }
+pub fn forward() { web_history_go(1); }
+pub fn history_go(n: int32) { web_history_go(n); }
+pub fn history_length() -> int32 { return web_history_len(); }
+// Leaves the page for another one.
+pub fn navigate_away(u: string) { web_navigate(u); }
+pub fn reload() { web_reload(); }
+
+// "a=1&b=x%20y" (with or without a leading ?) as pairs, decoded.
+pub fn parse_query(q: string) -> Vec<(string, string)> {
+  var out: Vec<(string, string)> = Vec::new();
+  var s = q;
+  if string::starts_with(s, "?") { s = sub(s, 1, string::char_len(s), ""); }
+  if string::is_empty(s) { return out; }
+  for part in string::split(s, "&") {
+    if string::is_empty(part) { continue; }
+    match string::find(part, "=") {
+      some(i) => {
+        let k = sub(part, 0, i, "");
+        let v = sub(part, i + 1, string::char_len(part), "");
+        out.push((web_url_decode(k), web_url_decode(v)));
+      }
+      none => { out.push((web_url_decode(part), "")); }
+    }
+  }
+  return out;
+}
+
+pub fn build_query(pairs: &Vec<(string, string)>) -> string {
+  var parts: Vec<string> = Vec::new();
+  for p in pairs { parts.push(web_url_encode(p.0) + "=" + web_url_encode(p.1)); }
+  return string::join(&parts, "&");
+}
+
+// What a route handler gets: the path that matched, `:name` captures, the query string.
+pub struct Route {
+  pub path: string,
+  pub names: Vec<string>,
+  pub values: Vec<string>,
+  pub query: string,
+}
+
+impl Route {
+  pub fn param(&self, name: string) -> ?string {
+    var i: uint64 = 0;
+    while i < self.names.len() {
+      if self.names[i] == name { return self.values[i]; }
+      i += 1;
+    }
+    return none;
+  }
+  pub fn query_param(&self, name: string) -> ?string {
+    for p in parse_query(self.query) { if p.0 == name { return p.1; } }
+    return none;
+  }
+}
+
+fn segments(path: string) -> Vec<string> {
+  var out: Vec<string> = Vec::new();
+  for s in string::split(path, "/") { if !string::is_empty(s) { out.push(s); } }
+  return out;
+}
+
+// Does `path` fit `pattern`? "/users/:id" captures id; a trailing "*" matches the rest.
+// Returns the captured names and values, or none.
+fn match_pattern(pattern: string, path: string) -> ?(Vec<string>, Vec<string>) {
+  let ps = segments(pattern);
+  let xs = segments(path);
+  var names: Vec<string> = Vec::new();
+  var values: Vec<string> = Vec::new();
+  var i: uint64 = 0;
+  while i < ps.len() {
+    let p = ps[i];
+    if p == "*" { 
+      var rest: Vec<string> = Vec::new();
+      var j = i;
+      while j < xs.len() { rest.push(xs[j]); j += 1; }
+      names.push("*");
+      values.push(string::join(&rest, "/"));
+      return (names, values);
+    }
+    if i >= xs.len() { return none; }
+    if string::starts_with(p, ":") {
+      names.push(sub(p, 1, string::char_len(p), ""));
+      values.push(web_url_decode(xs[i]));
+    } else if p != xs[i] {
+      return none;
+    }
+    i += 1;
+  }
+  if xs.len() != ps.len() { return none; }
+  return (names, values);
+}
+
+pub struct Router {
+  pub patterns: Vec<string>,
+  pub handlers: Vec<fn(Route)>,
+  pub missing: fn(Route),
+  pub hash_mode: bool,
+}
+
+// A router. History mode (default) uses real paths and needs a server that answers every
+// path with the page; hash mode uses #/path and works from file://.
+pub fn router() -> Router {
+  return Router { patterns: Vec::new(), handlers: Vec::new(), missing: |r: Route| {}, hash_mode: false };
+}
+pub fn hash_router() -> Router {
+  return Router { patterns: Vec::new(), handlers: Vec::new(), missing: |r: Route| {}, hash_mode: true };
+}
+
+// Go to a path. Rewrites the address bar (or the hash) and runs the matching route.
+pub fn navigate(path: string) {
+  if !web_history_push(path) { web_set_hash_path(path); }
+  web_dispatch(2, "ruu-route", false);
+}
+
+fn web_set_hash_path(path: string) {
+  web_history_replace(web_loc("pathname") + web_loc("search") + "#" + path);
+  web_dispatch(2, "ruu-route", false);
+}
+
+// Hash mode navigation: "#/path".
+pub fn navigate_hash(path: string) {
+  web_history_push("#" + path);
+  web_dispatch(2, "ruu-route", false);
+}
+
+impl Router {
+  pub fn add(self, pattern: string, handler: fn(Route)) -> Router {
+    var ps = self.patterns; var hs = self.handlers;
+    ps.push(pattern); hs.push(handler);
+    return Router { patterns: ps, handlers: hs, missing: self.missing, hash_mode: self.hash_mode };
+  }
+  pub fn not_found(self, handler: fn(Route)) -> Router {
+    return Router { patterns: self.patterns, handlers: self.handlers, missing: handler, hash_mode: self.hash_mode };
+  }
+  // Runs the route for `path` (which may carry ?query).
+  pub fn dispatch(&self, full: string) {
+    var path = full; var q = "";
+    match string::find(full, "?") {
+      some(i) => { path = sub(full, 0, i, full); q = sub(full, i, string::char_len(full), ""); }
+      none => {}
+    }
+    var i: uint64 = 0;
+    while i < self.patterns.len() {
+      match match_pattern(self.patterns[i], path) {
+        some(m) => { self.handlers[i](Route { path: path, names: m.0, values: m.1, query: q }); return; }
+        none => {}
+      }
+      i += 1;
+    }
+    (self.missing)(Route { path: path, names: Vec::new(), values: Vec::new(), query: q });
+  }
+  // The current location as a router path.
+  pub fn current(&self) -> string {
+    if self.hash_mode {
+      var h = web_loc("hash");
+      if string::starts_with(h, "#") { h = sub(h, 1, string::char_len(h), ""); }
+      if string::is_empty(h) { return "/"; }
+      return h;
+    }
+    return web_loc("pathname") + web_loc("search");
+  }
+  // Starts listening (back/forward, navigate(), and clicks on same-site links in history
+  // mode) and runs the route for the current location.
+  pub fn start(self) {
+    let r = self;
+    web_on(2, "ruu-route", "", |k: string| { r.dispatch(r.current()); });
+    if r.hash_mode {
+      web_on(2, "hashchange", "", |k: string| { r.dispatch(r.current()); });
+    } else {
+      web_on(2, "popstate", "", |k: string| { r.dispatch(r.current()); });
+      web_on_delegate(1, "click", "a[href]", "", |k: string| {
+        if web_ev_bool("defaultPrevented") || web_ev_num("button") != 0.0 { return; }
+        if web_ev_bool("ctrlKey") || web_ev_bool("metaKey") || web_ev_bool("shiftKey") || web_ev_bool("altKey") { return; }
+        let a = web_ev_current();
+        if web_has_attr(a, "target") || web_has_attr(a, "download") { return; }
+        let href = web_get_attr(a, "href");
+        if !string::starts_with(href, "/") || string::starts_with(href, "//") { return; }
+        web_ev_prevent();
+        navigate(href);
+      });
+    }
+    r.dispatch(r.current());
+  }
+}
+
+// ---------------------------------------------------------------- window, document, device
+pub fn width() -> float64 { return web_win_num("innerWidth"); }
+pub fn height() -> float64 { return web_win_num("innerHeight"); }
+pub fn scroll_x() -> float64 { return web_win_num("scrollX"); }
+pub fn scroll_y() -> float64 { return web_win_num("scrollY"); }
+pub fn pixel_ratio() -> float64 { return web_win_num("devicePixelRatio"); }
+pub fn scroll_to(x: float64, y: float64, smooth: bool) { web_scroll_to(x, y, smooth); }
+pub fn title() -> string { return web_doc_str("title"); }
+pub fn set_title(s: string) { web_set_doc_str("title", s); }
+pub fn referrer() -> string { return web_doc_str("referrer"); }
+pub fn visibility() -> string { return web_doc_str("visibilityState"); }
+pub fn user_agent() -> string { return web_nav_str("userAgent"); }
+pub fn language() -> string { return web_nav_str("language"); }
+pub fn is_online() -> bool { return web_nav_bool("onLine"); }
+pub fn alert(s: string) { web_alert(s); }
+pub fn confirm(s: string) -> bool { return web_confirm(s); }
+pub fn prompt(s: string, default_value: string) -> string { return web_prompt(s, default_value); }
+// level: log, info, warn, error, debug
+pub fn console(level: string, s: string) { web_console(level, s); }
+pub fn log(s: string) { web_console("log", s); }
+
+// CSS media queries: matches("(prefers-color-scheme: dark)"), on_media(q, |on| ...).
+pub fn media_matches(q: string) -> bool { return web_mq_matches(q); }
+pub fn on_media(q: string, f: fn(bool)) { web_mq_on(q, |s: string| { f(s == "true"); }); }
+
+// ---------------------------------------------------------------- clipboard, files, download
+pub fn clipboard_write(text: string, done: fn(Result<bool>)) {
+  web_clip_write(text, |sid: string| {
+    let id = to_i32(sid);
+    if web_slot_ok(id) { web_slot_free(id); done(Result::Ok(true)); }
+    else { let m = web_slot_err(id); web_slot_free(id); done(fail("web::clipboard", m)); }
+  });
+}
+pub fn clipboard_read(done: fn(Result<string>)) {
+  web_clip_read(|sid: string| {
+    let id = to_i32(sid);
+    if web_slot_ok(id) { let t = web_slot_text(id); web_slot_free(id); done(Result::Ok(t)); }
+    else { let m = web_slot_err(id); web_slot_free(id); done(fail("web::clipboard", m)); }
+  });
+}
+
+pub struct File { pub h: int32 }
+impl File {
+  pub fn name(&self) -> string { return web_file_name(self.h); }
+  pub fn size(&self) -> float64 { return web_file_size(self.h); }
+  pub fn mime(&self) -> string { return web_file_type(self.h); }
+  pub fn read_text(&self, done: fn(Result<string>)) { file_read(self.h, "text", done); }
+  // The bytes as base64 text.
+  pub fn read_base64(&self, done: fn(Result<string>)) { file_read(self.h, "base64", done); }
+}
+
+fn file_read(h: int32, mode: string, done: fn(Result<string>)) {
+  web_file_read(h, mode, |sid: string| {
+    let id = to_i32(sid);
+    if web_slot_ok(id) { let t = web_slot_text(id); web_slot_free(id); done(Result::Ok(t)); }
+    else { let m = web_slot_err(id); web_slot_free(id); done(fail("web::file", m)); }
+  });
+}
+
+// Offers `text` to the user as a downloaded file.
+pub fn download_text(filename: string, mime: string, text: string) { web_download(filename, mime, text, false); }
+pub fn download_base64(filename: string, mime: string, data: string) { web_download(filename, mime, data, true); }
+
+// ---------------------------------------------------------------- audio
+pub struct Audio { pub h: int32 }
+pub fn audio(url: string) -> Audio { return Audio { h: web_audio_new(url) }; }
+
+impl Audio {
+  // Err when the browser refuses to start playback (for example before any user gesture).
+  pub fn play(&self, done: fn(Result<bool>)) {
+    web_audio_play(self.h, |sid: string| {
+      let id = to_i32(sid);
+      if web_slot_ok(id) { web_slot_free(id); done(Result::Ok(true)); }
+      else { let m = web_slot_err(id); web_slot_free(id); done(fail("web::audio", m)); }
+    });
+  }
+  pub fn pause(&self) { web_call(self.h, "pause", ""); }
+  pub fn set_volume(&self, v: float64) { web_set_prop_num(self.h, "volume", v); }
+  pub fn set_loop(&self, b: bool) { web_set_prop_bool(self.h, "loop", b); }
+  pub fn set_muted(&self, b: bool) { web_set_prop_bool(self.h, "muted", b); }
+  pub fn seek(&self, seconds: float64) { web_set_prop_num(self.h, "currentTime", seconds); }
+  pub fn time(&self) -> float64 { return web_prop_num(self.h, "currentTime"); }
+  pub fn duration(&self) -> float64 { return web_prop_num(self.h, "duration"); }
+  pub fn is_paused(&self) -> bool { return web_prop_bool(self.h, "paused"); }
+  pub fn ended(&self) -> bool { return web_prop_bool(self.h, "ended"); }
+  pub fn on(&self, kind: string, f: fn(Event)) -> Listener { return on(Node { h: self.h }, kind, f); }
+}
+
+// A short beep through the Web Audio oscillator: frequency in Hz, length in ms, volume 0..1.
+pub fn tone(freq: float64, ms: float64, volume: float64) -> bool { return web_tone(freq, ms, volume); }
+
+// ---------------------------------------------------------------- observers, blobs, shortcuts
+pub struct Observer { pub id: int32 }
+impl Observer { pub fn stop(&self) { web_observer_stop(self.id); } }
+
+// Calls f(visible, ratio) when `n` enters or leaves the viewport.
+pub fn on_visible(n: Node, f: fn(bool, float64)) -> Observer {
+  return Observer { id: web_observe("intersection", n.h, "", |s: string| {
+    let parts = string::split(s, "|");
+    f(parts[0] == "1", to_f64(parts[1]));
+  }) };
+}
+// Calls f(width, height) when the element's content box changes size (and once at the start).
+pub fn on_resize(n: Node, f: fn(float64, float64)) -> Observer {
+  return Observer { id: web_observe("resize", n.h, "", |s: string| {
+    let parts = string::split(s, "|");
+    f(to_f64(parts[0]), to_f64(parts[1]));
+  }) };
+}
+// Calls f(kind, attribute_name, nodes_added, nodes_removed) for every DOM change under `n`:
+// kind is childList, attributes or characterData.
+pub fn on_change_of(n: Node, f: fn(string, string, int32, int32)) -> Observer {
+  return Observer { id: web_observe("mutation", n.h, "subtree=1", |s: string| {
+    let p = string::split(s, "|");
+    f(p[0], p[1], to_i32(p[2]), to_i32(p[3]));
+  }) };
+}
+
+// A URL for bytes (given as base64) that an <img>, <a download> or audio element can use.
+// Release it with revoke_url when done.
+pub fn blob_url(mime: string, base64: string) -> string { return web_blob_url(mime, base64); }
+pub fn revoke_url(u: string) { web_blob_revoke(u); }
+
+// A keyboard shortcut anywhere on the page: "ctrl+k", "shift+?", "alt+arrowleft", "escape".
+// Modifiers ctrl, shift, alt, meta, "mod" (ctrl or meta); the key is compared lowercase.
+// A match calls prevent_default and then f.
+pub fn shortcut(spec: string, f: fn()) -> Listener {
+  let parts = string::split(string::to_lower(spec), "+");
+  var want_ctrl = false; var want_shift = false; var want_alt = false; var want_meta = false; var want_mod = false;
+  var key = "";
+  for p in parts {
+    if p == "ctrl" { want_ctrl = true; }
+    else if p == "shift" { want_shift = true; }
+    else if p == "alt" { want_alt = true; }
+    else if p == "meta" { want_meta = true; }
+    else if p == "mod" { want_mod = true; }
+    else { key = p; }
+  }
+  return on(document(), "keydown", |e: Event| {
+    if string::to_lower(e.key()) != key { return; }
+    var ctrl_ok = e.ctrl() == want_ctrl;
+    var meta_ok = e.meta() == want_meta;
+    if want_mod {
+      if !(e.ctrl() || e.meta()) { return; }
+      ctrl_ok = true;
+      meta_ok = true;
+    }
+    if !ctrl_ok || !meta_ok || e.shift() != want_shift || e.alt() != want_alt { return; }
+    e.prevent_default();
+    f();
+  });
+}
+
+// ---------------------------------------------------------------- page shell
+// The html build wraps a program in a small shell (title, Restart button, output box).
+// fullpage() hides the shell so the program owns the whole page; print() output is hidden
+// with it, so call it once the page is built.
+pub fn fullpage() {
+  for sel in ["h1", "#run", "#out", "#status", "#inputs"] {
+    match query(sel) { some(n) => { n.set_style("display", "none"); } none => {} }
+  }
+  body().set_style("max-width", "none");
+  body().set_style("padding", "0");
+}

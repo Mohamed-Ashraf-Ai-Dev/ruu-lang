@@ -1,0 +1,25 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn main() {
+  let a: int128 = -170141183460469231731687303715884105728;
+  let b: int128 = 170141183460469231731687303715884105727;
+  print(to_string(a / 3));
+  print(to_string(a % 7));
+  print(to_string(b / -3));
+  print(to_string(b % -7));
+  print(to_string(a >> 100));
+  print(to_string(b >> 127));
+  print(to_string(a >> 127));
+  let one: int128 = 1;
+  print(to_string(one << 126));
+  print(to_string((one << 126) * 1));
+  let u: uint128 = 340282366920938463463374607431768211455;
+  print(to_string(u / 10));
+  print(to_string(u % 1000000007));
+  print(to_string(u >> 64));
+  print(to_string((u >> 1) << 1));
+  print(to_string(u & 255));
+  print(to_string(a ^ b));
+  print(to_string((a | 1) & b));
+  print(to_string(b - 1 + 1));
+  print(to_string(u - u));
+}

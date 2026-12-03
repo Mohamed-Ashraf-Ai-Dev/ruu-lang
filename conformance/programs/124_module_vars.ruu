@@ -1,0 +1,29 @@
+// Module variables: initializer order, shadowing, closures resolving them by name,
+// and a global Vec of callbacks pushed, read and invoked through closures.
+var count: int64 = 0;
+fn init() -> int64 { count += 1; return count + 4; }
+var n: int64 = init();
+var subscribers: Vec<fn()> = Vec::new();
+var current: int64 = 0;
+
+fn bump() { n += 1; }
+fn getn() -> int64 { return n; }
+
+fn main() {
+  bump();
+  bump();
+  let n = 99;
+  print(to_string(n));
+  let register = || { subscribers.push(|| { current += 1; }); };
+  register();
+  register();
+  let notify = || {
+    var i: uint64 = 0;
+    while i < subscribers.len() { let f = subscribers[i]; f(); i += 1; }
+  };
+  notify();
+  notify();
+  print(to_string(current));
+  print(to_string(count));
+  print(to_string(getn()));
+}

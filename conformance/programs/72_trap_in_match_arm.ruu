@@ -1,0 +1,15 @@
+// A trap in a match arm after output; stdout before the trap must be intact.
+enum E { A(int32), B }
+
+fn pick(e: E, d: int32) -> int32 {
+  match e {
+    E::A(n) => n / d,
+    E::B => 0,
+  }
+}
+
+fn main() {
+  print(to_string(pick(E::A(8), 2)));
+  print(to_string(pick(E::B, 0)));
+  print(to_string(pick(E::A(8), 0)));
+}

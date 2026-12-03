@@ -1,0 +1,25 @@
+// A Result and an Option-like enum carrying a Vec payload, built by user code.
+enum Pick { Many(Vec<int64>), Nothing }
+fn firsts(v: Vec<int64>, n: uint64) -> Result<Vec<int64>> {
+  return collections::slice(v, 0, n);
+}
+fn pick(v: Vec<int64>) -> Pick {
+  if len(v) == 0 { return Pick::Nothing; }
+  return Pick::Many(v);
+}
+fn mk() -> Vec<int64> {
+  return Vec::from([7, 8, 9]);
+}
+fn main() {
+  let r = firsts(mk(), 2);
+  print(to_string(r));
+  let r2 = firsts(mk(), 9);
+  print(to_string(r2));
+  print(to_string(r == firsts(mk(), 2)));
+  let c = core::clone(r);
+  print(to_string(c));
+  match pick(mk()) { Pick::Many(x) => { print(to_string(x)); } Pick::Nothing => { print("none"); } }
+  let e: Vec<int64> = Vec::from([]);
+  match pick(e) { Pick::Many(x) => { print(to_string(x)); } Pick::Nothing => { print("none"); } }
+  print(to_string(pick(mk())));
+}

@@ -1,0 +1,10 @@
+fn row(s: string) -> string {
+  return to_string(string::is_alphabetic(s)) + to_string(string::is_digit(s)) + to_string(string::is_alphanumeric(s)) + to_string(string::is_whitespace(s)) + to_string(string::is_uppercase(s)) + to_string(string::is_lowercase(s)) + to_string(string::is_punctuation(s));
+}
+fn main() {
+  var v: Vec<string> = Vec::new();
+  v.push(""); v.push("abc"); v.push("ABC"); v.push("aBc"); v.push("123"); v.push("a1"); v.push(" "); v.push(" \t\n");
+  v.push("!?."); v.push("é"); v.push("É"); v.push("日本"); v.push("٣٤"); v.push("ǅ"); v.push("ß"); v.push("a b"); v.push("_"); v.push("-");
+  v.push("¿"); v.push("😀"); v.push("Ⅷ"); v.push("ⅷ"); v.push("²"); v.push("\u{00a0}"); v.push("\u{2003}"); v.push("ª"); v.push("ʰ");
+  for s in v { print(s + ":" + row(s)); }
+}

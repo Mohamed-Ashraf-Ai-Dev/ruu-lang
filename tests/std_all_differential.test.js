@@ -1,0 +1,131 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+
+// Differential test over every std function (the older std_differential.test.js covers a different set): each case is one std call (usually with input that
+// makes it fail) printed between two marker lines. The interpreter and the js build must give
+// the same stdout, stderr (a trap text with its line and column) and exit code, and neither may
+// let an Err Result leak into a plain value: no "[object Object]", no "Result::Err(...)", no
+// raw host error. A case that traps is fine as long as both trap alike. Add a case whenever a
+// std function is added or a new way to make one fail is found.
+// Each case is [label, setup, expression that prints as a string].
+const NINES = '99999999999999999999999999999999999999d';
+const TINY = '0.00000000000000000000000000000000000001d';
+export const CASES = [
+  ['math::decimal_mul scale', '', `math::decimal_format(math::decimal_mul(${TINY}, ${TINY}))`],
+  ['math::decimal_mul overflow', '', `math::decimal_format(math::decimal_mul(${NINES}, ${NINES}))`],
+  ['math::decimal_add overflow', '', `math::decimal_format(math::decimal_add(${NINES}, ${NINES}))`],
+  ['math::decimal_sub overflow', '', `math::decimal_format(math::decimal_sub(${NINES}, -${NINES}))`],
+  ['math::decimal_abs_diff overflow', '', `math::decimal_format(math::decimal_abs_diff(${NINES}, -${NINES}))`],
+  ['math::abs_decimal ok', '', `math::decimal_format(math::abs_decimal(-${NINES}))`],
+  ['math::sign_decimal', '', `to_string(math::sign_decimal(-${NINES}))`],
+  ['math::decimal_compare', '', `to_string(math::decimal_compare(${NINES}, ${TINY}))`],
+  ['math::decimal_scale', '', `to_string(math::decimal_scale(${TINY}))`],
+  ['math::min_float nan-free', '', 'to_string(math::min_float(1.0, 2.0))'],
+  ['math::sign_int min', '', 'to_string(math::sign_int(-9223372036854775807 - 1))'],
+  ['math::is_even min', '', 'to_string(math::is_even(-9223372036854775807 - 1))'],
+  ['string::format_int huge width', '', 'string::format_int(5, 4294967296)'],
+  ['string::format_int big width', '', 'string::format_int(5, 1099511627776)'],
+  ['string::format_int ok', '', 'string::format_int(-5, 4)'],
+  ['string::repeat huge', '', 'string::repeat("abc", 4294967295)'],
+  ['string::pad_left huge', '', 'string::pad_left("a", 1099511627776, "x")'],
+  ['string::pad_right huge', '', 'string::pad_right("a", 4294967296, "x")'],
+  ['string::split empty sep', '', 'to_string(string::split("abc", "").len())'],
+  ['string::join', 'let v: Vec<string> = Vec::from(["a", "b"]);', 'string::join(&v, "")'],
+  ['process::run without the capability', 'let av: Vec<string> = Vec::from(["sh", "-c", "exit 0"]);', 'core::error_code(process::run(&av))'],
+  ['process::spawn without the capability', 'let av: Vec<string> = Vec::from(["sh", "-c", "exit 0"]);', 'core::error_code(process::spawn(&av))'],
+  ['ffi::open on the interpreter and js', '', 'core::error_code(unsafe { ffi::open("/nonexistent/libruu-x.so") })'],
+  ['ffi::sym on a handle that was never opened', '', 'core::error_code(unsafe { ffi::sym(0, "x") })'],
+  ['string::find empty', '', 'to_string(string::find("abc", "") ?? 99)'],
+  ['string::rfind empty', '', 'to_string(string::rfind("abc", "") ?? 99)'],
+  ['string::count empty', '', 'to_string(string::count("abc", ""))'],
+  ['string::contains empty', '', 'to_string(string::contains("abc", ""))'],
+  ['string::chars', '', 'to_string(string::chars("a😀").len())'],
+  ['string::lines', '', 'to_string(string::lines("a\\nb\\r\\nc").len())'],
+  ['string::compare', '', 'to_string(string::compare("a", "b"))'],
+  ['json::float nan', '', 'json::kind(json::float(0.0 / 0.0))'],
+  ['json::float huge', '', 'json::kind(json::float(1.0e308 * 10.0))'],
+  ['json::obj mismatch', 'let ks: Vec<string> = Vec::from(["a"]); let vs: Vec<JsonValue> = Vec::new();', 'json::kind(json::obj(ks, vs))'],
+  ['json::obj dup keys', 'let ks: Vec<string> = Vec::from(["a", "a"]); let vs: Vec<JsonValue> = Vec::from([json::null(), json::null()]);', 'json::kind(json::obj(ks, vs))'],
+  ['json::get on null', '', 'to_string(core::is_none(json::get(json::null(), "a")))'],
+  ['json::get missing', 'let ks: Vec<string> = Vec::from(["a"]); let vs: Vec<JsonValue> = Vec::from([json::null()]);', 'to_string(core::is_none(json::get(json::obj(ks, vs), "b")))'],
+  ['json::at on null', '', 'to_string(core::is_none(json::at(json::null(), 0)))'],
+  ['json::at out of range', 'let vs: Vec<JsonValue> = Vec::from([json::null()]);', 'to_string(core::is_none(json::at(json::arr(vs), 5)))'],
+  ['json::at huge index', 'let vs: Vec<JsonValue> = Vec::from([json::null()]);', 'to_string(core::is_none(json::at(json::arr(vs), 18446744073709551615)))'],
+  ['json::kind', '', 'json::kind(json::int(3))'],
+  ['binary::repeat huge', '', 'to_string(binary::len(binary::repeat(binary::from_utf8("abc"), 4294967295)))'],
+  ['binary::zero huge', '', 'to_string(binary::len(binary::zero(18446744073709551615)))'],
+  ['binary::zero big', '', 'to_string(binary::len(binary::zero(1099511627776)))'],
+  ['binary::u32_be', '', 'binary::hex_encode(binary::u32_be(4294967295))'],
+  ['binary::compare', '', 'to_string(binary::compare(binary::from_utf8("a"), binary::from_utf8("b")))'],
+  ['binary::equal_ct', '', 'to_string(binary::equal_ct(binary::from_utf8("a"), binary::from_utf8("ab")))'],
+  ['collections::map_get missing', 'let m = collections::map_new();', 'to_string(collections::map_get(m, "x") ?? -1)'],
+  ['collections::map_set big', 'let m = collections::map_set(collections::map_new(), "k", 9223372036854775807);', 'to_string(collections::map_get(m, "k") ?? -1)'],
+  ['collections::min_int empty', 'let v: Vec<int64> = Vec::new();', 'to_string(collections::min_int(&v) ?? -1)'],
+  ['collections::index_of_int', 'let v: Vec<int64> = Vec::from([1, 2]);', 'to_string(collections::index_of_int(&v, 9) ?? 99)'],
+  ['collections::sort_decimal', 'let v: Vec<decimal> = Vec::from([2.5d, 1.5d]);', 'math::decimal_format(collections::sort_decimal(v).get(0) ?? 0d)'],
+  ['collections::set_has', 'let s = collections::set_add(collections::set_new(), "a");', 'to_string(collections::set_has(s, "b"))'],
+  ['time::format_iso ok edge', '', 'time::format_iso(-62167219200000)'],
+  ['time::weekday ok', '', 'time::weekday(0)'],
+  ['time::format_iso i64 max', '', 'time::format_iso(9223372036854775807)'],
+  ['time::diff_millis overflow', '', 'to_string(time::diff_millis(9223372036854775807, -9223372036854775807))'],
+  ['time::is_leap_year 0', '', 'to_string(time::is_leap_year(0))'],
+  ['core::type_name', '', 'core::type_name(5)'],
+  ['core::equal', '', 'to_string(core::equal(1, 2))'],
+  ['core::unwrap_or err', 'let r: Result<int64> = core::err("c", "m");', 'to_string(core::unwrap_or(r, 7))'],
+  ['core::error_code', 'let r: Result<int64> = core::err("c", "m");', 'core::error_code(r)'],
+  ['core::error_message ok', 'let r: Result<int64> = core::ok(1);', 'core::error_message(r)'],
+  ['core::error_code ok', 'let r: Result<int64> = core::ok(1);', 'core::error_code(r)'],
+  ['core::is_none', '', 'to_string(core::is_none(5))'],
+  ['core::or_else', 'let o: ?int64 = none;', 'to_string(core::or_else(o, 3))'],
+  ['math::pow_int overflow', '', 'to_string(core::is_err(math::pow_int(2, 70)))'],
+  ['math::gcd min', '', 'to_string(core::is_err(math::gcd(-9223372036854775807 - 1, 0)))'],
+  ['math::abs_float nan', '', 'to_string(math::abs_float(0.0 / 0.0))'],
+  ['math::sqrt_float neg', '', 'to_string(math::sqrt_float(-1.0))'],
+  ['math::pow_float range', '', 'to_string(math::pow_float(0.0, -1.0))'],
+  ['math::min_float', '', 'to_string(math::min_float(1.0, 0.0 / 0.0))'],
+  ['math::max_float', '', 'to_string(math::max_float(1.0, 0.0 / 0.0))'],
+  ['math::rounding_modes', '', 'to_string(math::rounding_modes().len())'],
+];
+
+const dir = mkdtempSync(join(tmpdir(), 'ruu-stddiff-'));
+test.after(() => rmSync(dir, { recursive: true, force: true }));
+const RUU = join(process.cwd(), 'bin', 'ruu.js');
+const sh = (args) => new Promise((res) => {
+  const c = spawn(process.execPath, args);
+  let o = '', e = '';
+  c.stdout.on('data', (d) => { o += d; });
+  c.stderr.on('data', (d) => { e += d; });
+  c.on('close', (code) => res({ code, o, e }));
+});
+async function one(i, [, setup, obs]) {
+  const p = join(dir, `c${i}.ruu`);
+  writeFileSync(p, `fn main() {\n  ${setup}\n  print("before");\n  print(${obs});\n  print("after");\n}\n`);
+  const a = await sh([RUU, 'run', p]);
+  const out = join(dir, `o${i}`);
+  const b = await sh([RUU, 'build', p, '--backend=js', `--out=${out}`]);
+  const j = b.code === 0 ? await sh([join(out, 'program.mjs')]) : { code: 'build failed', o: '', e: b.e + b.o };
+  const norm = (t) => t.split(p).join('P');
+  return { p, a: { ...a, o: norm(a.o), e: norm(a.e) }, j: { ...j, o: norm(j.o), e: norm(j.e) } };
+}
+const results = [];
+let next = 0;
+await Promise.all(Array.from({ length: 6 }, async () => {
+  while (next < CASES.length) { const i = next++; results[i] = await one(i, CASES[i]); }
+}));
+const LEAK = /\[object Object\]|Result::Err|StdError|internal error|TypeError|Cannot read propert|undefined/;
+CASES.forEach(([label], i) => {
+  test(`std differential: ${label}`, () => {
+    const { a, j } = results[i];
+    assert.equal(a.e.includes('error[E'), false, `the program compiles: ${a.e}`);
+    assert.notEqual(j.code, 'build failed', j.e);
+    assert.doesNotMatch(a.o + a.e, LEAK, 'interpreter output leaks an Err or a host error');
+    assert.doesNotMatch(j.o + j.e, LEAK, 'js output leaks an Err or a host error');
+    assert.equal(j.o, a.o, 'stdout differs between js and the interpreter');
+    assert.equal(j.e, a.e, 'stderr (trap text or position) differs between js and the interpreter');
+    assert.equal(j.code, a.code, 'exit code differs');
+  });
+});

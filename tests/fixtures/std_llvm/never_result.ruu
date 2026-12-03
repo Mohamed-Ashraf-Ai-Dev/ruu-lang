@@ -1,0 +1,46 @@
+// A bare core::err(code, message) has type Result<never>: its Ok payload is uninhabited.
+// The llvm and wasm backends lower such values like any other enum: the never payload
+// slot stays zeroed and no match arm, to_string, equality or ? on it can ever read it.
+fn fail() -> Result<int64> {
+  return core::err("E1", "boom");
+}
+fn wrap() -> Result<int64> {
+  let r = fail()?;
+  return core::ok(r);
+}
+fn take(r: Result<string>) -> string {
+  match r { Ok(v) => { return v; } Err(e) => { return "err:" + e.code; } }
+}
+fn main() {
+  let e = core::err("nope", "it failed");
+  print(to_string(core::is_err(e)));
+  print(to_string(core::is_ok(e)));
+  print(core::error_code(e));
+  print(core::error_message(e));
+  match e { Ok(x) => { print("ok"); } Err(err) => { print("err " + err.code); } }
+  // The Ok arm binds the never payload and uses it: unreachable, but it must still compile.
+  match e { Ok(x) => { print(to_string(x)); let z: int64 = x; print(to_string(z)); print(to_string(x == x)); match x { _ => { print("inner"); } } let w = [x]; print(to_string(len(w))); } Err(err) => { print("no " + err.code); } }
+  let c = core::clone(e);
+  print(core::error_code(c));
+  print(to_string(e));
+
+  let r = wrap();
+  print(to_string(core::is_err(r)));
+  print(core::error_code(r));
+  print(take(core::err("P", "msg")));
+
+  let a = core::err("x", "1");
+  let b = core::err("x", "1");
+  print(to_string(a == b));
+  print(to_string(a != b));
+  let cc = core::err("y", "2");
+  print(to_string(a == cc));
+
+  let arr = [core::err("a", "1"), core::err("b", "2")];
+  print(to_string(len(arr)));
+  print(to_string(arr[0]));
+
+  let v: Vec<Result<int64>> = Vec::from([core::err("E2", "two"), core::err("E3", "three")]);
+  print(to_string(len(v)));
+  print(core::error_code(v[1]));
+}

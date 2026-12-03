@@ -1,0 +1,165 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Text statistics over stdin: lines, words, characters, longest line, top words,
+// a histogram of word lengths. Reads all of stdin once.
+struct Counts {
+  lines: uint64,
+  words: uint64,
+  chars: uint64,
+  bytes: uint64,
+  blank: uint64,
+}
+
+fn clean_word(w: string) -> string {
+  var out = "";
+  for c in string::chars(string::to_lower(w)) {
+    let keep = (c >= "a" && c <= "z") || (c >= "0" && c <= "9") || c == "'";
+    if keep { out = out + c; }
+  }
+  return out;
+}
+
+fn split_words(line: string) -> Vec<string> {
+  var words: Vec<string> = Vec::new();
+  for piece in string::split(line, " ") {
+    let w = clean_word(piece);
+    if !string::is_empty(w) { words.push(w); }
+  }
+  return words;
+}
+
+fn bar(n: uint64, scale: uint64) -> string {
+  var width = n / scale;
+  if width == 0 && n > 0 { width = 1; }
+  return string::repeat("#", width as uint32);
+}
+
+fn top_words(freq: Map, limit: uint64) -> Vec<(string, int64)> {
+  var pairs = collections::map_pairs(freq);
+  var out: Vec<(string, int64)> = Vec::new();
+  var taken: uint64 = 0;
+  while taken < limit && pairs.len() > 0 {
+    var best: uint64 = 0;
+    var i: uint64 = 1;
+    while i < pairs.len() {
+      let a = pairs[i];
+      let b = pairs[best];
+      if a.1 > b.1 || (a.1 == b.1 && string::compare(a.0, b.0) < 0) { best = i; }
+      i += 1;
+    }
+    out.push(pairs[best]);
+    var rest: Vec<(string, int64)> = Vec::new();
+    var j: uint64 = 0;
+    while j < pairs.len() {
+      if j != best { rest.push(pairs[j]); }
+      j += 1;
+    }
+    pairs = rest;
+    taken += 1;
+  }
+  return out;
+}
+
+fn count_sentences(text: string) -> uint64 {
+  var n: uint64 = 0;
+  var in_sentence = false;
+  for c in string::chars(text) {
+    if c == "." || c == "!" || c == "?" {
+      if in_sentence { n += 1; }
+      in_sentence = false;
+    } else if c != " " && c != "\n" && c != "\r" && c != "\t" {
+      in_sentence = true;
+    }
+  }
+  if in_sentence { n += 1; }
+  return n;
+}
+
+fn is_palindrome(w: string) -> bool {
+  return string::char_len(w) > 2 && w == string::reverse(w);
+}
+
+fn letter_counts(text: string) -> Map {
+  var counts = collections::map_new();
+  for c in string::chars(string::to_lower(text)) {
+    if c >= "a" && c <= "z" {
+      let seen = collections::map_get(core::clone(&counts), c) ?? 0;
+      counts = collections::map_set(counts, c, seen + 1);
+    }
+  }
+  return counts;
+}
+
+fn main() {
+  let input = match io::read_all() {
+    Ok(t) => t,
+    Err(e) => {
+      io::eprint_line("cannot read stdin: " + e.message);
+      return;
+    }
+  };
+  var counts = Counts { lines: 0, words: 0, chars: 0, bytes: string::byte_len(input), blank: 0 };
+  var freq = collections::map_new();
+  var lengths = collections::map_new();
+  var longest = "";
+  for line in string::lines(input) {
+    counts.lines += 1;
+    counts.chars += string::char_len(line);
+    if string::is_empty(string::trim(line)) {
+      counts.blank += 1;
+      continue;
+    }
+    if string::char_len(line) > string::char_len(longest) { longest = line; }
+    for w in split_words(line) {
+      counts.words += 1;
+      let seen = collections::map_get(core::clone(&freq), w) ?? 0;
+      freq = collections::map_set(freq, w, seen + 1);
+      let key = string::pad_left(to_string(string::char_len(w)), 2, "0");
+      let l = collections::map_get(core::clone(&lengths), key) ?? 0;
+      lengths = collections::map_set(lengths, key, l + 1);
+    }
+  }
+  print("lines  " + to_string(counts.lines) + " (" + to_string(counts.blank) + " blank)");
+  print("words  " + to_string(counts.words));
+  print("chars  " + to_string(counts.chars) + " in " + to_string(counts.bytes) + " bytes");
+  print("longest line: " + string::trim(longest));
+  if counts.words == 0 {
+    print("no words");
+    return;
+  }
+  let avg = div_round(counts.chars as decimal, counts.lines as decimal, 1, "half_up");
+  print("average line length " + to_string(avg));
+  print("unique words " + to_string(collections::map_len(core::clone(&freq))));
+  print("top words:");
+  for p in top_words(core::clone(&freq), 5) {
+    print("  " + string::pad_right(p.0, 10, " ") + string::pad_left(to_string(p.1), 3, " "));
+  }
+  let sentences = count_sentences(input);
+  print("sentences " + to_string(sentences));
+  if sentences > 0 {
+    print("words per sentence " + to_string(div_round(counts.words as decimal, sentences as decimal, 2, "half_up")));
+  }
+  var palindromes: Vec<string> = Vec::new();
+  for w in collections::map_keys(core::clone(&freq)) {
+    if is_palindrome(w) { palindromes.push(w); }
+  }
+  if palindromes.len() > 0 {
+    print("palindromes: " + string::join(&palindromes, ", "));
+  }
+  let letters = letter_counts(input);
+  var common = "";
+  var common_n: int64 = 0;
+  for l in collections::map_keys(core::clone(&letters)) {
+    let n = collections::map_get(core::clone(&letters), l) ?? 0;
+    if n > common_n {
+      common = l;
+      common_n = n;
+    }
+  }
+  print("most common letter: " + common + " (" + to_string(common_n) + ")");
+  print("word lengths:");
+  var keys = collections::sort_string(collections::map_keys(core::clone(&lengths)));
+  for k in keys {
+    let n = collections::map_get(core::clone(&lengths), k) ?? 0;
+    print("  " + k + " " + bar(n as uint64, 1) + " " + to_string(n));
+  }
+}

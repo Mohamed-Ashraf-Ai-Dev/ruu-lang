@@ -1,0 +1,53 @@
+fn main() {
+  print(string::to_upper("hi there"));
+  print(string::to_lower("HI"));
+  print(string::trim("  x  ") + "|");
+  print(string::trim_start("  x") + "|");
+  print(string::trim_end("x  ") + "|");
+  print(string::replace("a-b-c", "-", "+"));
+  print(string::replace_all("a-b-c", "-", "+"));
+  print(to_string(string::find("hello", "ll") ?? 999 as uint64) + " " + to_string(string::find("hello", "zz") ?? 999 as uint64));
+  print(to_string(string::rfind("hello", "l") ?? 999 as uint64));
+  print(to_string(string::contains("hello", "ell")) + " " + to_string(string::starts_with("hello", "he")) + " " + to_string(string::ends_with("hello", "lo")));
+  print(to_string(string::count("aaa", "a")) + " " + to_string(string::count("abc", "")));
+  print(string::repeat("ab", 3 as uint32));
+  print(string::reverse("abc"));
+  print(to_string(string::char_len("héllo")) + " " + to_string(string::byte_len("héllo")) + " " + to_string(string::is_empty("")));
+  print(string::pad_left("7", 3 as uint64, "0") + " " + string::pad_right("7", 3 as uint64, "."));
+  print(string::format_int(42, 5 as uint64) + " " + string::format_int(-7, 4 as uint64));
+  print(to_string(string::compare("a", "b")) + " " + to_string(string::compare("b", "a")) + " " + to_string(string::compare("a", "a")));
+  let parts = string::split("a,b,c", ",");
+  print(to_string(parts.len()) + " " + string::join(parts, "+"));
+  let cs = string::chars("ab");
+  print(to_string(cs.len()) + " " + (cs.get(0 as uint64) ?? "-"));
+  let lines = string::lines("one\ntwo\n");
+  print(to_string(lines.len()) + " " + (lines.get(1 as uint64) ?? "-"));
+  match string::slice("hello", 1 as uint64, 3 as uint64) {
+    Result::Ok(s) => { print(s); }
+    Result::Err(e) => { print(e.message); }
+  }
+  match string::parse_int("42") {
+    Result::Ok(v) => { print(to_string(v)); }
+    Result::Err(e) => { print(e.code); }
+  }
+  match string::parse_int("nope") {
+    Result::Ok(v) => { print(to_string(v)); }
+    Result::Err(e) => { print(e.code + " " + e.message); }
+  }
+  match string::parse_float("1.5") {
+    Result::Ok(v) => { print(to_string(v)); }
+    Result::Err(e) => { print(e.code); }
+  }
+  match string::parse_int("99999999999999999999999") {
+    Result::Ok(v) => { print(to_string(v)); }
+    Result::Err(e) => { print(e.code); }
+  }
+  match string::slice("abc", 2 as uint64, 1 as uint64) {
+    Result::Ok(s) => { print(s); }
+    Result::Err(e) => { print(e.code + " " + e.message); }
+  }
+  match string::slice("abc", 0 as uint64, 9 as uint64) {
+    Result::Ok(s) => { print(s); }
+    Result::Err(e) => { print(e.code + " " + e.message); }
+  }
+}

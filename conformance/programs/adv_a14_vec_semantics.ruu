@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+struct P { x: int32, y: int32 }
+fn bump(v: &mut Vec<int32>) { v.push(99); v[0] = 7; }
+fn main() {
+  var a: Vec<int32> = Vec::from([1, 2, 3]);
+  var b = core::clone(&a);
+  b.push(4);
+  print(to_string(a));
+  print(to_string(b));
+  bump(&mut a);
+  print(to_string(a));
+  var ps: Vec<P> = Vec::new();
+  ps.push(P { x: 1, y: 2 });
+  var q = core::clone(&ps[0]);
+  q.x = 50;
+  print(to_string(ps[0].x));
+  print(to_string(q.x));
+  ps[0].y = 9;
+  print(to_string(ps[0].y));
+  var nested: Vec<Vec<int32>> = Vec::new();
+  nested.push(Vec::from([1]));
+  var inner = core::clone(&nested[0]);
+  inner.push(2);
+  print(to_string(nested));
+  nested[0].push(3);
+  print(to_string(nested));
+  print(to_string(a.pop()));
+  var e: Vec<int32> = Vec::new();
+  print(to_string(e.pop()));
+  print(to_string(e.get(0)));
+  a.insert(1, 55);
+  print(to_string(a));
+  print(to_string(a.remove(0)));
+  a.clear();
+  print(to_string(a.is_empty()));
+}

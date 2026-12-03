@@ -1,0 +1,14 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+import iter;
+fn main() {
+  var v: Vec<int64> = Vec::new();
+  v.push(3); v.push(4); v.push(5);
+  var t: int64 = 0;
+  for x in iter::from_vec(&v) { t = t + x; }
+  print("{t} {v.len()}");
+  let up = iter::chars("abc").map(|c: string| string::to_upper(c)).collect();
+  print("{up[0]}{up[1]}{up[2]}");
+  var n: int64 = 0;
+  for c in iter::chars("héllo") { n = n + 1; }
+  print("{n}");
+}

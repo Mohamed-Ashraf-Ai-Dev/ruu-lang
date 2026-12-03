@@ -1,0 +1,63 @@
+{
+  "when": "2026-12-03T08:30:01.834Z",
+  "host": {
+    "node": "v22.23.5",
+    "platform": "linux",
+    "arch": "x64"
+  },
+  "c_compiler": "gcc -O2 (zig cc unavailable in this environment)",
+  "reps": 3,
+  "quick": true,
+  "interpreter_frontend_ms": 236.74732799999992,
+  "interpreter_note": "interpreter wall time includes check+lower+optimize front end; interpreter always runs the quick size",
+  "rows": [
+    {
+      "kernel": "fib",
+      "size": "n=22",
+      "c_ms": 0.9362929999999778,
+      "node_ms": 30.35674599999993,
+      "ruu_js_ms": 105.0850210000001,
+      "ruu_interp_ms": 300.6315989999998,
+      "interp_size": "n=22",
+      "ratio_js_vs_c": 112.23518813021414,
+      "ratio_js_vs_node": 3.4616694753779056,
+      "ratio_node_vs_c": 32.422271660688104
+    },
+    {
+      "kernel": "strings",
+      "size": "n=20000 appends",
+      "c_ms": 2.2070630000002893,
+      "node_ms": 34.378405000000384,
+      "ruu_js_ms": 106.34235799999988,
+      "ruu_interp_ms": 338.3697669999997,
+      "interp_size": "n=20000 appends",
+      "ratio_js_vs_c": 48.182746935627094,
+      "ratio_js_vs_node": 3.093289464708985,
+      "ratio_node_vs_c": 15.576539953773807
+    },
+    {
+      "kernel": "json_roundtrip",
+      "size": "n=2000 objects",
+      "c_ms": 3.5993909999997413,
+      "node_ms": 31.497639999999592,
+      "ruu_js_ms": 198.8237909999998,
+      "ruu_interp_ms": 11634.882119,
+      "interp_size": "n=2000 objects",
+      "ratio_js_vs_c": 55.238175291324026,
+      "ratio_js_vs_node": 6.312339305421053,
+      "ratio_node_vs_c": 8.750824792305659
+    },
+    {
+      "kernel": "sort_int",
+      "size": "n=30000 elements",
+      "c_ms": 4.445683999998437,
+      "node_ms": 44.05717200000072,
+      "ruu_js_ms": 142.36849499999516,
+      "ruu_interp_ms": 434.90896000000066,
+      "interp_size": "n=30000 elements",
+      "ratio_js_vs_c": 32.023979887019685,
+      "ratio_js_vs_node": 3.2314487865901342,
+      "ratio_node_vs_c": 9.910099773176908
+    }
+  ]
+}

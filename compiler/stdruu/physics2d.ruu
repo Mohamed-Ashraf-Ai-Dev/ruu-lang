@@ -1,0 +1,257 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// physics2d: a small 2D rigid-body world in plain Ruu: circles and axis-aligned boxes that move
+// and collide, no rotation. Built on `collide`. Plain structs and functions, so the interpreter,
+// js, llvm and wasm give the same bytes.
+//
+//   import physics2d;
+//   var w = physics2d::new(0.0, 9.8);                       // gravity (gx, gy); y grows downward
+//   let ground = physics2d::add_box(&mut w, 0.0, 10.0, 20.0, 1.0, 0.0);   // mass 0: static
+//   let ball = physics2d::add_circle(&mut w, 0.0, 0.0, 0.5, 1.0);
+//   physics2d::step(&mut w, 1.0 / 60.0);
+//   let y = physics2d::y(&w, ball);
+//
+// What it does, all checked by the tests:
+//  - Bodies are circles (centre x, y and radius) or boxes (centre x, y and FULL width and height).
+//    mass <= 0 makes a body static: it never moves and has infinite mass. A mass above 0 must be
+//    in [1e-300, 1e300]; anything else (also NaN, infinity) is refused with -1.
+//  - `step(dt)`: semi-implicit Euler (velocity first, then position), then 4 rounds of contact
+//    resolution: push the pair apart along the collide normal, split by inverse mass, then an
+//    impulse with restitution min(a, b) on the approach speed. No friction, no rotation, no
+//    sleeping, no continuous collision: a body that moves more than its own size in one step can
+//    tunnel through a thin one. Pick dt small enough (the speed cap below helps).
+//  - Ids are never reused (like scene): the next id is always the number of bodies ever added, so
+//    after a remove the new body gets a NEW id, not the freed one. A removed body is gone for good.
+//  - Restitution of a pair is min(a, b), and a body starts at 0. Static walls too: set the walls'
+//    restitution as well as the ball's, or a ball in a closed box loses its bounce at the walls.
+//  - Every number must be finite. Bad input (NaN, infinity, a non-positive size, a dt outside
+//    (0, 1]) is refused: `add_*` returns -1 and setters return false, changing nothing. Speed is
+//    capped at 10000 per axis and positions at +-1e7, so the arithmetic cannot overflow to
+//    infinity and a step never traps. A body that hits the position cap stops there.
+//  - Bodies are resolved in pair order (ascending ids), so a run is deterministic.
+import collide;
+
+pub struct Body {
+  pub kind: int64, pub x: float64, pub y: float64, pub a: float64, pub b: float64,
+  pub vx: float64, pub vy: float64, pub inv: float64, pub rest: float64, pub alive: bool,
+}
+
+pub struct World { pub bodies: Vec<Body>, pub gx: float64, pub gy: float64, pub contacts: int64 }
+
+const MAXV: float64 = 10000.0;
+const MAXP: float64 = 10000000.0;
+
+fn fin(x: float64) -> bool { return x - x == 0.0; }
+
+pub fn new(gx: float64, gy: float64) -> World {
+  var g = gx;
+  var h = gy;
+  if !fin(g) { g = 0.0; }
+  if !fin(h) { h = 0.0; }
+  if g > MAXV { g = MAXV; }
+  if g < -MAXV { g = -MAXV; }
+  if h > MAXV { h = MAXV; }
+  if h < -MAXV { h = -MAXV; }
+  return World { bodies: Vec::new(), gx: g, gy: h, contacts: 0 };
+}
+
+fn valid(w: &World, id: int64) -> bool {
+  if id < 0 { return false; }
+  if id >= w.bodies.len() as int64 { return false; }
+  return w.bodies[id as uint64].alive;
+}
+
+pub fn is_alive(w: &World, id: int64) -> bool { return valid(w, id); }
+
+fn in_range(v: float64) -> bool { return fin(v) && v <= MAXP && v >= -MAXP; }
+
+// Masses above 0 must lie in [MINMASS, MAXMASS]. Outside that, 1 / mass overflows (a mass below
+// about 5.6e-309 gives +inf, which turned the first contact into inf / inf = NaN) or underflows,
+// and sums of inverse masses could overflow too. With this range every inverse mass is in
+// [1e-300, 1e300], so tot = inv_a + inv_b is finite and j * inv <= 2 * |vn|.
+const MINMASS: float64 = 1.0e-300;
+const MAXMASS: float64 = 1.0e300;
+
+fn mass_ok(mass: float64) -> bool {
+  if !fin(mass) { return false; }
+  if mass <= 0.0 { return true; }      // static
+  return mass >= MINMASS && mass <= MAXMASS;
+}
+
+fn inv_of(mass: float64) -> float64 {
+  if mass > 0.0 { return 1.0 / mass; }
+  return 0.0;
+}
+
+// A circle of radius r at (x, y). Returns its id or -1 for bad input.
+pub fn add_circle(w: &mut World, x: float64, y: float64, r: float64, mass: float64) -> int64 {
+  if !in_range(x) || !in_range(y) { return -1; }
+  if !fin(r) || !(r > 0.0) || r > MAXP { return -1; }
+  if !mass_ok(mass) { return -1; }
+  w.bodies.push(Body { kind: 0, x: x, y: y, a: r, b: r, vx: 0.0, vy: 0.0, inv: inv_of(mass), rest: 0.0, alive: true });
+  return w.bodies.len() as int64 - 1;
+}
+
+// A box centred at (x, y), full size width by height.
+pub fn add_box(w: &mut World, x: float64, y: float64, width: float64, height: float64, mass: float64) -> int64 {
+  if !in_range(x) || !in_range(y) { return -1; }
+  if !fin(width) || !(width > 0.0) || width > MAXP { return -1; }
+  if !fin(height) || !(height > 0.0) || height > MAXP { return -1; }
+  if !mass_ok(mass) { return -1; }
+  w.bodies.push(Body { kind: 1, x: x, y: y, a: width * 0.5, b: height * 0.5, vx: 0.0, vy: 0.0, inv: inv_of(mass), rest: 0.0, alive: true });
+  return w.bodies.len() as int64 - 1;
+}
+
+pub fn remove(w: &mut World, id: int64) -> bool {
+  if !valid(w, id) { return false; }
+  w.bodies[id as uint64].alive = false;
+  return true;
+}
+
+fn clampv(v: float64) -> float64 {
+  if v > MAXV { return MAXV; }
+  if v < -MAXV { return -MAXV; }
+  return v;
+}
+
+pub fn set_velocity(w: &mut World, id: int64, vx: float64, vy: float64) -> bool {
+  if !valid(w, id) { return false; }
+  if !fin(vx) || !fin(vy) { return false; }
+  if w.bodies[id as uint64].inv == 0.0 { return false; }
+  w.bodies[id as uint64].vx = clampv(vx);
+  w.bodies[id as uint64].vy = clampv(vy);
+  return true;
+}
+
+pub fn set_position(w: &mut World, id: int64, x: float64, y: float64) -> bool {
+  if !valid(w, id) { return false; }
+  if !in_range(x) || !in_range(y) { return false; }
+  w.bodies[id as uint64].x = x;
+  w.bodies[id as uint64].y = y;
+  return true;
+}
+
+// Restitution 0 (no bounce) to 1 (perfect bounce).
+pub fn set_restitution(w: &mut World, id: int64, e: float64) -> bool {
+  if !valid(w, id) { return false; }
+  if !fin(e) || e < 0.0 || e > 1.0 { return false; }
+  w.bodies[id as uint64].rest = e;
+  return true;
+}
+
+// An instant change of velocity of (jx, jy) divided by the mass. Static bodies ignore it.
+pub fn apply_impulse(w: &mut World, id: int64, jx: float64, jy: float64) -> bool {
+  if !valid(w, id) { return false; }
+  if !fin(jx) || !fin(jy) { return false; }
+  let inv = w.bodies[id as uint64].inv;
+  if inv == 0.0 { return false; }
+  let nx = w.bodies[id as uint64].vx + jx * inv;
+  let ny = w.bodies[id as uint64].vy + jy * inv;
+  if !fin(nx) || !fin(ny) { return false; }
+  w.bodies[id as uint64].vx = clampv(nx);
+  w.bodies[id as uint64].vy = clampv(ny);
+  return true;
+}
+
+pub fn x(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].x; }
+pub fn y(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].y; }
+pub fn vx(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].vx; }
+pub fn vy(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].vy; }
+pub fn count(w: &World) -> int64 {
+  var n: int64 = 0;
+  var i: uint64 = 0;
+  while i < w.bodies.len() { if w.bodies[i].alive { n += 1; } i += 1; }
+  return n;
+}
+// Number of touching pairs resolved in the last step (counted once per round).
+pub fn contacts(w: &World) -> int64 { return w.contacts; }
+
+fn box_of(b: Body) -> collide::Aabb { return collide::aabb(b.x - b.a, b.y - b.b, b.a * 2.0, b.b * 2.0); }
+fn circ_of(b: Body) -> collide::Circle { return collide::circle(b.x, b.y, b.a); }
+
+fn bounds(b: Body) -> collide::Aabb {
+  if b.kind == 0 { return collide::aabb(b.x - b.a, b.y - b.a, b.a * 2.0, b.a * 2.0); }
+  return box_of(b);
+}
+
+fn hit_of(p: Body, q: Body) -> collide::Hit {
+  if p.kind == 0 && q.kind == 0 { return collide::circle_hit(circ_of(p), circ_of(q)); }
+  if p.kind == 1 && q.kind == 1 { return collide::aabb_hit(box_of(p), box_of(q)); }
+  if p.kind == 1 { return collide::aabb_circle_hit(box_of(p), circ_of(q)); }
+  // circle first, box second: the library gives box -> circle, so flip the normal
+  let h = collide::aabb_circle_hit(box_of(q), circ_of(p));
+  return collide::Hit { hit: h.hit, nx: -h.nx, ny: -h.ny, depth: h.depth };
+}
+
+fn cap_pos(v: float64) -> float64 {
+  if v > MAXP { return MAXP; }
+  if v < -MAXP { return -MAXP; }
+  return v;
+}
+
+pub fn step(w: &mut World, dt: float64) -> bool {
+  if !fin(dt) || !(dt > 0.0) || dt > 1.0 { return false; }
+  let n = w.bodies.len();
+  var i: uint64 = 0;
+  while i < n {
+    if w.bodies[i].alive && w.bodies[i].inv > 0.0 {
+      let vx = clampv(w.bodies[i].vx + w.gx * dt);
+      let vy = clampv(w.bodies[i].vy + w.gy * dt);
+      w.bodies[i].vx = vx;
+      w.bodies[i].vy = vy;
+      w.bodies[i].x = cap_pos(w.bodies[i].x + vx * dt);
+      w.bodies[i].y = cap_pos(w.bodies[i].y + vy * dt);
+    }
+    i += 1;
+  }
+  w.contacts = 0;
+  var round = 0;
+  while round < 4 {
+    var ids: Vec<int64> = Vec::new();
+    var bs: Vec<collide::Aabb> = Vec::new();
+    var k: uint64 = 0;
+    while k < n {
+      if w.bodies[k].alive {
+        ids.push(k as int64);
+        bs.push(bounds(w.bodies[k]));
+      }
+      k += 1;
+    }
+    let pr = collide::pairs(&bs);
+    var m: uint64 = 0;
+    var any = false;
+    while m + 1 < pr.len() {
+      let ia = ids[pr[m] as uint64] as uint64;
+      let ib = ids[pr[m + 1] as uint64] as uint64;
+      m += 2;
+      let pa = w.bodies[ia];
+      let pb = w.bodies[ib];
+      let tot = pa.inv + pb.inv;
+      if tot > 0.0 {
+        let h = hit_of(pa, pb);
+        if h.hit {
+          any = true;
+          w.contacts += 1;
+          let sa = h.depth * pa.inv / tot;
+          let sb = h.depth * pb.inv / tot;
+          w.bodies[ia].x = cap_pos(pa.x - h.nx * sa);
+          w.bodies[ia].y = cap_pos(pa.y - h.ny * sa);
+          w.bodies[ib].x = cap_pos(pb.x + h.nx * sb);
+          w.bodies[ib].y = cap_pos(pb.y + h.ny * sb);
+          let vn = (pb.vx - pa.vx) * h.nx + (pb.vy - pa.vy) * h.ny;
+          if vn < 0.0 {
+            var e = pa.rest;
+            if pb.rest < e { e = pb.rest; }
+            let j = -(1.0 + e) * vn / tot;
+            w.bodies[ia].vx = clampv(pa.vx - j * pa.inv * h.nx);
+            w.bodies[ia].vy = clampv(pa.vy - j * pa.inv * h.ny);
+            w.bodies[ib].vx = clampv(pb.vx + j * pb.inv * h.nx);
+            w.bodies[ib].vy = clampv(pb.vy + j * pb.inv * h.ny);
+          }
+        }
+      }
+    }
+    if !any { return true; }
+    round += 1;
+  }
+  return true;
+}

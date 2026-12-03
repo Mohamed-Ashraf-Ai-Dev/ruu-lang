@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Memory growth across the wasm boundary: 100000 crossings of each kind. The host prints the
+// growth of the C heap between marks (tests/wasm_leak.test.js reads it).
+extern "js" fn t_mark(label: string);
+extern "js" fn t_len(s: string) -> int32;
+extern "js" fn t_const() -> string;
+extern "js" fn t_cycle(i: int32) -> string;
+extern "js" fn t_uniq(i: int32) -> string;
+extern "js" fn t_bytes(b: bytes) -> bytes;
+extern "js" fn t_cb(f: fn(string));
+extern "js" fn t_cb_cycle(f: fn(string), i: int32);
+extern "js" fn t_cb_uniq(f: fn(string), i: int32);
+
+fn main() {
+  let n: int32 = 100000;
+  var seen: int32 = 0;
+  let cb = |s: string| { seen += 1; };
+  var i: int32 = 0;
+  t_mark("start");
+  while i < n { t_len("a constant literal string"); i += 1; }
+  t_mark("string argument to host (same literal)");
+  i = 0;
+  while i < n { t_const(); i += 1; }
+  t_mark("string result, same text every time");
+  i = 0;
+  while i < n { t_cycle(i); i += 1; }
+  t_mark("string result, one of 16 texts");
+  i = 0;
+  while i < n { t_uniq(i); i += 1; }
+  t_mark("string result, a new text every time");
+  i = 0;
+  var total: int32 = 0;
+  let b = binary::zero(64);
+  while i < n { total += binary::len(t_bytes(b)) as int32; i += 1; }
+  t_mark("bytes result, 64 bytes, same content");
+  i = 0;
+  while i < n { t_cb(cb); i += 1; }
+  t_mark("callback string, same text every time");
+  i = 0;
+  while i < n { t_cb_cycle(cb, i); i += 1; }
+  t_mark("callback string, one of 16 texts");
+  i = 0;
+  while i < n { t_cb_uniq(cb, i); i += 1; }
+  t_mark("callback string, a new text every time");
+  print("seen {seen} total {total}");
+}

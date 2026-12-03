@@ -1,0 +1,9 @@
+fn main() {
+  let xs: [float64; 8] = [0.0, -0.0, 2.0, 1e300, 5e-324, 0.1, -2.5, 123456789.987654321];
+  for x in xs {
+    print(to_string(math::abs_float(x)));
+    if x >= 0.0 { print(to_string(math::sqrt_float(x))); }
+  }
+  print(string::repeat("ab", 3 as uint32) + "|" + string::repeat("é😀", 2 as uint32) + "|" + string::repeat("", 1000000 as uint32) + "|" + string::repeat("x", 0 as uint32));
+  print(to_string(len(string::repeat("日", 1048576 as uint32))));
+}

@@ -1,0 +1,20 @@
+// Structs, methods, value semantics, nested structs.
+struct Point { x: int32, y: int32 }
+struct Line { a: Point, b: Point }
+
+impl Point {
+  fn new(x: int32, y: int32) -> Self { return Self { x: x, y: y }; }
+  fn manhattan(&self) -> int32 { return self.x + self.y; }
+  fn shift(&mut self, d: int32) { self.x += d; self.y += d; }
+}
+
+fn main() {
+  var p = Point::new(1, 2);
+  let q = p;
+  p.shift(10);
+  print(to_string(p.manhattan()));
+  print(to_string(q.manhattan()));
+  let l = Line { a: p, b: q };
+  print(to_string(l.b.x - l.a.x));
+  print(to_string(q == Point::new(1, 2)));
+}

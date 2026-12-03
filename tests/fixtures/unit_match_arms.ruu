@@ -1,0 +1,28 @@
+fn a(n: int32) {
+  if n > 0 {
+    match n { 1 => print("one"), _ => print("pos") }
+  } else {
+    match n { 0 => print("zero"), _ => print("neg") }
+  }
+}
+fn b(v: Vec<int32>) {
+  for x in v {
+    match x { 1 => print("1"), _ => print("o") }
+  }
+}
+fn c(n: int32) {
+  var i: int32 = 0;
+  while i < n {
+    match i % 2 { 0 => print("even"), _ => print("odd") }
+    i += 1;
+  }
+}
+fn d(n: int32) -> int32 {
+  let r = match n { 1 => { print("x"); 10 }, _ => 20 };
+  return r;
+}
+fn e(n: int32) {
+  let f = |x: int32| { match x { 1 => print("c1"), _ => print("c2") } };
+  f(n);
+}
+fn main() { a(1); a(5); a(0); a(-1); b(Vec::from([1, 2])); c(3); print("{d(1)}"); e(1); e(2); }

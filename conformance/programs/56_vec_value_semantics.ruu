@@ -1,0 +1,21 @@
+// Vec inside structs and by-value passing copies; Vec of structs mutated by index.
+struct P { x: int32 }
+struct Bag { items: Vec<P>, tag: string }
+
+fn grow(v: Vec<int32>) -> Vec<int32> { var w = v; w.push(99); return w; }
+
+fn main() {
+  var b = Bag { items: Vec::new(), tag: "t" };
+  b.items.push(P { x: 1 });
+  b.items.push(P { x: 2 });
+  let snapshot = core::clone(&b);
+  let i: uint64 = 1;
+  b.items[i].x = 50;
+  print(to_string(b.items[i].x) + " " + to_string(snapshot.items[i].x));
+  let base: Vec<int32> = Vec::from([1, 2]);
+  let bigger = grow(core::clone(&base));
+  print(to_string(base) + " " + to_string(bigger));
+  var total = 0;
+  for p in &b.items { total += p.x; }
+  print(to_string(total));
+}

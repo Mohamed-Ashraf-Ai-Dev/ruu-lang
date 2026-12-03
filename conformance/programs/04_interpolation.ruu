@@ -1,0 +1,13 @@
+// String interpolation: expressions, escapes, adjacency, unicode, decimals.
+fn main() {
+  let a = 7;
+  let name = "ruu";
+  let d = 1.50d;
+  print("a={a} name={name}");
+  print("sum={a + 1} d={d}");
+  print("lit \{a} {{x}}");
+  print("call {to_string(a * 2)} end");
+  print("{name}{name}");
+  print("é{a}ü");
+  print("cmp={a > 3} neg={-a}");
+}

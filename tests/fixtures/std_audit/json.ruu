@@ -1,0 +1,36 @@
+fn main() {
+  let p = json::parse("{{\"a\": [1, 2.5, \"x\", true, null], \"b\": {{\"c\": 7}}}}");
+  match p {
+    Ok(v) => {
+      print(json::kind(core::clone(&v)));
+      print(to_string(json::stringify(core::clone(&v))));
+      print(to_string(json::stringify_pretty(core::clone(&v), 2)));
+      print(to_string(json::object_len(core::clone(&v))));
+      print(to_string(json::object_keys(core::clone(&v))));
+      let a = json::get(core::clone(&v), "a") ?? json::null();
+      print(to_string(json::array_len(core::clone(&a))));
+      let x0 = json::at(core::clone(&a), 0) ?? json::null();
+      print(to_string(json::as_int(core::clone(&x0))));
+      print(to_string(json::as_string(x0)));
+      let x1 = json::at(core::clone(&a), 1) ?? json::null();
+      print(to_string(json::as_float(x1)));
+      let x2 = json::at(core::clone(&a), 2) ?? json::null();
+      print(to_string(json::as_string(x2)));
+      let x3 = json::at(core::clone(&a), 3) ?? json::null();
+      print(to_string(json::as_bool(x3)));
+      let x4 = json::at(core::clone(&a), 4) ?? json::null();
+      print(to_string(json::is_null(x4)));
+      let x9 = json::at(a, 9) ?? json::str("missing");
+      print(to_string(json::as_string(x9)));
+      let zz = json::get(v, "zz") ?? json::str("nokey");
+      print(to_string(json::as_string(zz)));
+    }
+    Err(e) => { print(e.code); }
+  }
+  print(to_string(json::parse("{{bad")));
+  print(to_string(json::parse("")));
+  let built = json::obj(Vec::from(["k", "n"]), Vec::from([json::int(1), json::arr(Vec::from([json::str("é\n"), json::float(0.5), json::bool(false), json::null()]))]));
+  print(to_string(json::stringify(built)));
+  print(to_string(json::stringify(json::float(1.0e300))));
+  print(to_string(json::parse("12345678901234567890")));
+}

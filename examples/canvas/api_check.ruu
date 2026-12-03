@@ -1,0 +1,479 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Exercises the canvas library against real pixels. Prints `ok name` / `FAIL name` lines and a
+// final `done` on the page output. Run it in a browser (js or wasm html build);
+// tests/canvas_browser.test.js and the report in docs/CANVAS.md describe how.
+import canvas;
+
+fn check(name: string, ok: bool) {
+  if ok { print("ok " + name); } else { print("FAIL " + name); }
+}
+
+// The pixel at (x,y) of canvas c, as 0xRRGGBBAA.
+fn px(c: int32, x: int32, y: int32) -> uint32 {
+  let d = canvas::get_image_data(c, x, y, 1, 1);
+  let v = canvas::pixel(d, 0, 0);
+  canvas::release(d);
+  return v;
+}
+fn red(v: uint32) -> int32 { return (v / 16777216) as int32; }
+fn green(v: uint32) -> int32 { return ((v / 65536) % 256) as int32; }
+fn blue(v: uint32) -> int32 { return ((v / 256) % 256) as int32; }
+fn alpha(v: uint32) -> int32 { return (v % 256) as int32; }
+fn near(a: int32, b: int32, tol: int32) -> bool { return a - b <= tol && b - a <= tol; }
+
+fn new_canvas() -> int32 {
+  let c = canvas::create_with(100, 100, true, true);
+  return c;
+}
+
+fn basics() {
+  let c = new_canvas();
+  check("create size", canvas::width(c) == 100 && canvas::height(c) == 100);
+  check("blank is transparent", px(c, 5, 5) == 0);
+  canvas::set_fill(c, "#ff0000");
+  canvas::fill_rect(c, 10.0, 10.0, 20.0, 20.0);
+  check("fill_rect red", px(c, 15, 15) == 4278190335);
+  check("outside rect untouched", px(c, 40, 40) == 0);
+  canvas::clear_rect(c, 0.0, 0.0, 100.0, 100.0);
+  check("clear_rect", px(c, 15, 15) == 0);
+  canvas::fill_all(c, "#00ff00");
+  check("fill_all", px(c, 99, 99) == 16711935);
+  canvas::clear(c);
+  check("clear", px(c, 50, 50) == 0);
+  canvas::resize(c, 40, 30);
+  check("resize", canvas::width(c) == 40 && canvas::height(c) == 30);
+  canvas::release(c);
+}
+
+fn transforms() {
+  let c = new_canvas();
+  canvas::translate(c, 50.0, 50.0);
+  canvas::scale(c, 2.0, 2.0);
+  canvas::set_fill(c, "#0000ff");
+  canvas::fill_rect(c, 0.0, 0.0, 10.0, 10.0);
+    check("translate+scale blue", blue(px(c, 60, 60)) == 255 && red(px(c, 60, 60)) == 0);
+  check("translate+scale outside", px(c, 75, 75) == 0);
+  check("get_transform a,d,e,f", canvas::get_transform(c, 0) == 2.0 && canvas::get_transform(c, 3) == 2.0 && canvas::get_transform(c, 4) == 50.0 && canvas::get_transform(c, 5) == 50.0);
+  canvas::reset_transform(c);
+  check("reset_transform", canvas::get_transform(c, 0) == 1.0 && canvas::get_transform(c, 4) == 0.0);
+  canvas::set_transform(c, 1.0, 0.0, 0.0, 1.0, 5.0, 6.0);
+  check("set_transform", canvas::get_transform(c, 4) == 5.0 && canvas::get_transform(c, 5) == 6.0);
+  canvas::transform(c, 2.0, 0.0, 0.0, 2.0, 0.0, 0.0);
+  check("transform multiplies", canvas::get_transform(c, 0) == 2.0 && canvas::get_transform(c, 4) == 5.0);
+  canvas::reset_transform(c);
+  canvas::save(c);
+  canvas::rotate(c, canvas::PI / 2.0);
+  check("rotate 90 -> b=1", near((canvas::get_transform(c, 1) * 1000.0) as int32, 1000, 1));
+  canvas::restore(c);
+  check("restore", canvas::get_transform(c, 1) == 0.0);
+  canvas::release(c);
+}
+
+fn clipping() {
+  let c = new_canvas();
+  canvas::save(c);
+  canvas::begin_path(c);
+  canvas::rect(c, 20.0, 20.0, 30.0, 30.0);
+  canvas::clip(c);
+  canvas::set_fill(c, "#ff00ff");
+  canvas::fill_rect(c, 0.0, 0.0, 100.0, 100.0);
+  canvas::restore(c);
+  check("clip inside", px(c, 30, 30) == 4278255615);
+  check("clip outside", px(c, 60, 60) == 0 && px(c, 10, 10) == 0);
+  // After restore the clip is gone.
+  canvas::set_fill(c, "#ffffff");
+  canvas::fill_rect(c, 70.0, 70.0, 10.0, 10.0);
+  check("clip removed by restore", px(c, 75, 75) == 4294967295);
+  // Even-odd clip: a donut.
+  let d = new_canvas();
+  canvas::save(d);
+  canvas::begin_path(d);
+  canvas::rect(d, 10.0, 10.0, 80.0, 80.0);
+  canvas::rect(d, 30.0, 30.0, 40.0, 40.0);
+  canvas::clip_evenodd(d);
+  canvas::set_fill(d, "#000000");
+  canvas::fill_rect(d, 0.0, 0.0, 100.0, 100.0);
+  canvas::restore(d);
+  check("evenodd clip ring", px(d, 15, 15) == 255 && px(d, 50, 50) == 0);
+  // clip_path with a Path2D
+  let p = canvas::path_new();
+  canvas::circle(p, 50.0, 50.0, 20.0);
+  let e = new_canvas();
+  canvas::save(e);
+  canvas::clip_path(e, p);
+  canvas::set_fill(e, "#ff8800");
+  canvas::fill_rect(e, 0.0, 0.0, 100.0, 100.0);
+  canvas::restore(e);
+  check("clip_path circle", alpha(px(e, 50, 50)) == 255 && alpha(px(e, 5, 5)) == 0);
+}
+
+fn gradients() {
+  let c = new_canvas();
+  let g = canvas::linear_gradient(c, 0.0, 0.0, 100.0, 0.0);
+  canvas::color_stop(g, 0.0, "#000000");
+  canvas::color_stop(g, 1.0, "#ffffff");
+  canvas::set_fill_gradient(c, g);
+  canvas::fill_rect(c, 0.0, 0.0, 100.0, 100.0);
+  check("linear gradient left dark", red(px(c, 2, 50)) < 15);
+  check("linear gradient mid", near(red(px(c, 50, 50)), 128, 6));
+  check("linear gradient right light", red(px(c, 97, 50)) > 240);
+  let r = canvas::radial_gradient(c, 50.0, 50.0, 0.0, 50.0, 50.0, 50.0);
+  canvas::color_stop(r, 0.0, "#ff0000");
+  canvas::color_stop(r, 1.0, "#0000ff");
+  canvas::set_fill_gradient(c, r);
+  canvas::fill_rect(c, 0.0, 0.0, 100.0, 100.0);
+  check("radial center red", red(px(c, 50, 50)) > 240 && blue(px(c, 50, 50)) < 15);
+  check("radial edge blue", blue(px(c, 50, 98)) > 230);
+  let k = canvas::conic_gradient(c, 0.0, 50.0, 50.0);
+  canvas::color_stop(k, 0.0, "#ff0000");
+  canvas::color_stop(k, 0.5, "#00ff00");
+  canvas::color_stop(k, 1.0, "#ff0000");
+  canvas::set_fill_gradient(c, k);
+  canvas::fill_rect(c, 0.0, 0.0, 100.0, 100.0);
+  check("conic opposite sides differ", px(c, 95, 50) != px(c, 5, 50));
+  canvas::set_stroke_gradient(c, g);
+  canvas::set_line_width(c, 10.0);
+  canvas::clear(c);
+  canvas::line(c, 0.0, 50.0, 100.0, 50.0);
+  check("stroke gradient", red(px(c, 90, 50)) > 200 && red(px(c, 10, 50)) < 60);
+}
+
+fn patterns() {
+  let tile = canvas::create(10, 10);
+  canvas::set_fill(tile, "#ff0000");
+  canvas::fill_rect(tile, 0.0, 0.0, 5.0, 10.0);
+  canvas::set_fill(tile, "#0000ff");
+  canvas::fill_rect(tile, 5.0, 0.0, 5.0, 10.0);
+  let c = new_canvas();
+  let p = canvas::pattern(c, tile, "repeat");
+  canvas::set_fill_pattern(c, p);
+  canvas::fill_rect(c, 0.0, 0.0, 100.0, 100.0);
+  check("pattern tile 1", red(px(c, 2, 2)) == 255 && blue(px(c, 7, 2)) == 255);
+  check("pattern repeats", red(px(c, 52, 42)) == 255 && blue(px(c, 57, 42)) == 255);
+  let d = new_canvas();
+  let q = canvas::pattern(d, tile, "no-repeat");
+  canvas::set_fill_pattern(d, q);
+  canvas::fill_rect(d, 0.0, 0.0, 100.0, 100.0);
+  check("pattern no-repeat", red(px(d, 2, 2)) == 255 && px(d, 50, 50) == 0);
+  canvas::pattern_transform(p, 2.0, 0.0, 0.0, 2.0, 0.0, 0.0);
+  canvas::clear(c);
+  canvas::fill_rect(c, 0.0, 0.0, 100.0, 100.0);
+  check("pattern_transform scales tiles", red(px(c, 8, 2)) == 255 && blue(px(c, 15, 2)) == 255);
+}
+
+fn paths() {
+  let c = new_canvas();
+  canvas::set_fill(c, "#00ff00");
+  canvas::begin_path(c);
+  canvas::move_to(c, 10.0, 10.0);
+  canvas::line_to(c, 90.0, 10.0);
+  canvas::line_to(c, 50.0, 80.0);
+  canvas::close_path(c);
+  canvas::fill(c);
+  check("triangle fill", green(px(c, 50, 20)) == 255 && px(c, 5, 80) == 0);
+  check("in_path", canvas::in_path(c, 50.0, 20.0) && !canvas::in_path(c, 5.0, 80.0));
+  let b = new_canvas();
+  canvas::set_fill(b, "#ff0000");
+  canvas::begin_path(b);
+  canvas::move_to(b, 0.0, 100.0);
+  canvas::bezier_to(b, 0.0, 0.0, 100.0, 0.0, 100.0, 100.0);
+  canvas::close_path(b);
+  canvas::fill(b);
+  check("bezier fill", red(px(b, 50, 90)) == 255 && px(b, 50, 5) == 0);
+  let q = new_canvas();
+  canvas::set_fill(q, "#0000ff");
+  canvas::begin_path(q);
+  canvas::move_to(q, 0.0, 100.0);
+  canvas::quad_to(q, 50.0, -20.0, 100.0, 100.0);
+  canvas::fill(q);
+  check("quad fill", blue(px(q, 50, 90)) == 255 && px(q, 5, 10) == 0);
+  let a = new_canvas();
+  canvas::set_fill(a, "#ffff00");
+  canvas::begin_path(a);
+  canvas::arc(a, 50.0, 50.0, 30.0, 0.0, canvas::TAU);
+  canvas::fill(a);
+  check("arc disc", red(px(a, 50, 50)) == 255 && px(a, 5, 5) == 0 && px(a, 50, 90) == 0);
+  canvas::clear(a);
+  canvas::begin_path(a);
+  canvas::arc(a, 50.0, 50.0, 30.0, 0.0, canvas::PI);
+  canvas::fill(a);
+  check("half arc (clockwise = lower half)", alpha(px(a, 50, 70)) == 255 && alpha(px(a, 50, 30)) == 0);
+  canvas::clear(a);
+  canvas::begin_path(a);
+  canvas::arc_ccw(a, 50.0, 50.0, 30.0, 0.0, canvas::PI);
+  canvas::fill(a);
+  check("arc_ccw = upper half", alpha(px(a, 50, 30)) == 255 && alpha(px(a, 50, 70)) == 0);
+  let e = new_canvas();
+  canvas::set_fill(e, "#000000");
+  canvas::begin_path(e);
+  canvas::ellipse(e, 50.0, 50.0, 40.0, 10.0, 0.0, 0.0, canvas::TAU);
+  canvas::fill(e);
+  check("ellipse wide not tall", alpha(px(e, 85, 50)) == 255 && alpha(px(e, 50, 70)) == 0);
+  let r = new_canvas();
+  canvas::set_fill(r, "#000000");
+  canvas::fill_round_rect(r, 10.0, 10.0, 80.0, 80.0, 30.0);
+  check("round_rect corner cut", alpha(px(r, 11, 11)) == 0 && alpha(px(r, 50, 50)) == 255);
+  let at = new_canvas();
+  canvas::set_stroke(at, "#000000");
+  canvas::set_line_width(at, 4.0);
+  canvas::begin_path(at);
+  canvas::move_to(at, 10.0, 10.0);
+  canvas::arc_to(at, 90.0, 10.0, 90.0, 90.0, 20.0);
+  canvas::line_to(at, 90.0, 90.0);
+  canvas::stroke(at);
+  check("arc_to strokes", alpha(px(at, 50, 10)) == 255 && alpha(px(at, 50, 50)) == 0);
+  // even-odd fill
+  let eo = new_canvas();
+  canvas::set_fill(eo, "#000000");
+  canvas::begin_path(eo);
+  canvas::rect(eo, 10.0, 10.0, 80.0, 80.0);
+  canvas::rect(eo, 30.0, 30.0, 40.0, 40.0);
+  canvas::fill_evenodd(eo);
+  check("fill_evenodd hole", alpha(px(eo, 50, 50)) == 0 && alpha(px(eo, 15, 15)) == 255);
+  let nz = new_canvas();
+  canvas::set_fill(nz, "#000000");
+  canvas::begin_path(nz);
+  canvas::rect(nz, 10.0, 10.0, 80.0, 80.0);
+  canvas::rect(nz, 30.0, 30.0, 40.0, 40.0);
+  canvas::fill(nz);
+  check("fill nonzero same winding no hole", alpha(px(nz, 50, 50)) == 255);
+  // dash + stroke hit test
+  let s = new_canvas();
+  canvas::set_line_width(s, 6.0);
+  canvas::begin_path(s);
+  canvas::move_to(s, 0.0, 50.0);
+  canvas::line_to(s, 100.0, 50.0);
+  check("in_stroke on line", canvas::in_stroke(s, 50.0, 51.0) && !canvas::in_stroke(s, 50.0, 70.0));
+  canvas::set_line_dash(s, "10,10");
+  check("line_dash round trip", canvas::line_dash(s) == "10,10");
+  canvas::stroke(s);
+  let on = alpha(px(s, 5, 50));
+  let off = alpha(px(s, 15, 50));
+  check("dashed line has gaps", on == 255 && off == 0);
+}
+
+fn path2d() {
+  let p = canvas::path_new();
+  canvas::move_to(p, 10.0, 10.0);
+  canvas::line_to(p, 60.0, 10.0);
+  canvas::line_to(p, 60.0, 60.0);
+  canvas::close_path(p);
+  let c = new_canvas();
+  canvas::set_fill(c, "#ff0000");
+  canvas::fill_path(c, p);
+  check("fill_path", red(px(c, 50, 20)) == 255 && px(c, 20, 50) == 0);
+  check("path_contains", canvas::path_contains(c, p, 50.0, 20.0) && !canvas::path_contains(c, p, 20.0, 50.0));
+  let svg = canvas::path_from_svg("M10 10 H 90 V 90 H 10 Z");
+  let d = new_canvas();
+  canvas::set_fill(d, "#0000ff");
+  canvas::fill_path(d, svg);
+  check("path_from_svg square", blue(px(d, 50, 50)) == 255 && px(d, 95, 95) == 0);
+  let all = canvas::path_new();
+  canvas::path_add(all, p);
+  canvas::path_add_transformed(all, p, 1.0, 0.0, 0.0, 1.0, 0.0, 30.0);
+  let e = new_canvas();
+  canvas::set_fill(e, "#000000");
+  canvas::fill_path(e, all);
+  check("path_add + transformed", alpha(px(e, 50, 20)) == 255 && alpha(px(e, 50, 50)) == 255);
+  let ev = new_canvas();
+  let two = canvas::path_new();
+  canvas::rect(two, 10.0, 10.0, 80.0, 80.0);
+  canvas::rect(two, 30.0, 30.0, 40.0, 40.0);
+  canvas::set_fill(ev, "#000000");
+  canvas::fill_path_evenodd(ev, two);
+  check("fill_path_evenodd", alpha(px(ev, 50, 50)) == 0 && alpha(px(ev, 15, 15)) == 255);
+  let st = new_canvas();
+  canvas::set_line_width(st, 4.0);
+  canvas::stroke_path(st, p);
+  check("stroke_path", alpha(px(st, 35, 10)) == 255);
+  check("path_in_stroke", canvas::path_in_stroke(st, p, 35.0, 10.0));
+}
+
+fn text() {
+  let c = new_canvas();
+  canvas::set_font(c, "20px sans-serif");
+  let w20 = canvas::measure(c, "Hello");
+  canvas::set_font(c, "40px sans-serif");
+  let w40 = canvas::measure(c, "Hello");
+  check("measure positive", w20 > 10.0);
+  check("measure scales with size", near((w40 * 100.0) as int32, (w20 * 200.0) as int32, 60));
+  check("font round trip", canvas::font(c) == "40px sans-serif");
+  check("metric width = measure", canvas::metric(c, "width") == w40);
+  check("metric ascent positive", canvas::metric(c, "actualBoundingBoxAscent") > 10.0 && canvas::metric(c, "fontBoundingBoxAscent") > 10.0);
+  canvas::set_fill(c, "#000000");
+  canvas::set_text_baseline(c, "top");
+  canvas::fill_text(c, "HHHH", 5.0, 5.0);
+  check("fill_text draws", alpha(px(c, 10, 20)) > 0 || alpha(px(c, 12, 20)) > 0 || alpha(px(c, 14, 20)) > 0);
+  let d = new_canvas();
+  canvas::set_font(d, "40px sans-serif");
+  canvas::set_fill(d, "#000000");
+  canvas::set_text_baseline(d, "top");
+  canvas::fill_text_max(d, "WWWWWWWWWWWWWWWW", 0.0, 5.0, 50.0);
+  check("fill_text_max squeezes", alpha(px(d, 70, 20)) == 0);
+  let e = new_canvas();
+  canvas::set_font(e, "bold 60px sans-serif");
+  canvas::set_stroke(e, "#000000");
+  canvas::set_line_width(e, 2.0);
+  canvas::set_text_baseline(e, "top");
+  canvas::stroke_text(e, "O", 20.0, 10.0);
+  check("stroke_text draws", alpha(px(e, 25, 40)) > 0 || alpha(px(e, 22, 40)) > 0 || alpha(px(e, 21, 40)) > 0);
+  canvas::set_font(e, "20px sans-serif");
+  canvas::set_text_align(e, "center");
+  canvas::set_letter_spacing(e, "5px");
+  let ls = canvas::measure(e, "abc");
+  canvas::set_letter_spacing(e, "0px");
+  let ns = canvas::measure(e, "abc");
+  check("letter spacing widens", ls > ns + 5.0);
+}
+
+fn shadows_and_compose() {
+  let c = new_canvas();
+  canvas::set_shadow(c, "#000000", 0.0, 20.0, 20.0);
+  canvas::set_fill(c, "#ff0000");
+  canvas::fill_rect(c, 10.0, 10.0, 20.0, 20.0);
+  check("shadow drawn offset", alpha(px(c, 40, 40)) == 255 && red(px(c, 40, 40)) == 0);
+  canvas::clear_shadow(c);
+  canvas::clear(c);
+  canvas::fill_rect(c, 10.0, 10.0, 20.0, 20.0);
+  check("clear_shadow", px(c, 40, 40) == 0);
+  let d = new_canvas();
+  canvas::set_fill(d, "#ff0000");
+  canvas::fill_rect(d, 0.0, 0.0, 100.0, 100.0);
+  canvas::set_composite(d, "destination-out");
+  canvas::fill_rect(d, 20.0, 20.0, 30.0, 30.0);
+  check("destination-out erases", px(d, 30, 30) == 0 && alpha(px(d, 80, 80)) == 255);
+  check("composite getter", canvas::composite(d) == "destination-out");
+  let e = new_canvas();
+  canvas::set_fill(e, "#ff0000");
+  canvas::fill_rect(e, 0.0, 0.0, 100.0, 100.0);
+  canvas::set_alpha(e, 0.5);
+  canvas::set_fill(e, "#0000ff");
+  canvas::fill_rect(e, 0.0, 0.0, 100.0, 100.0);
+  check("global alpha blends", near(red(px(e, 50, 50)), 128, 3) && near(blue(px(e, 50, 50)), 128, 3));
+  check("alpha getter", canvas::alpha(e) == 0.5);
+  let f = new_canvas();
+  canvas::set_fill(f, "#ffffff");
+  canvas::fill_rect(f, 0.0, 0.0, 100.0, 100.0);
+  canvas::set_composite(f, "multiply");
+  canvas::set_fill(f, "#ff8000");
+  canvas::fill_rect(f, 0.0, 0.0, 100.0, 100.0);
+  check("multiply", red(px(f, 50, 50)) == 255 && near(green(px(f, 50, 50)), 128, 2) && blue(px(f, 50, 50)) == 0);
+  let g = new_canvas();
+  canvas::set_fill(g, "#808080");
+  canvas::fill_rect(g, 0.0, 0.0, 100.0, 100.0);
+  canvas::set_filter(g, "invert(1)");
+  canvas::set_fill(g, "#ffffff");
+  canvas::fill_rect(g, 0.0, 0.0, 50.0, 100.0);
+  check("filter invert", red(px(g, 25, 50)) == 0);
+  canvas::set_line_width(g, 7.0);
+  check("line_width round trip", canvas::line_width(g) == 7.0);
+}
+
+fn pixels() {
+  let c = new_canvas();
+  let d = canvas::image_data_new(4, 4);
+  check("image_data size", canvas::image_data_width(d) == 4 && canvas::image_data_height(d) == 4);
+  canvas::set_pixel(d, 1, 2, 4278190335);
+  check("set_pixel/pixel", canvas::pixel(d, 1, 2) == 4278190335 && canvas::pixel(d, 0, 0) == 0);
+  canvas::put_image_data(c, d, 10, 10);
+  check("put_image_data", px(c, 11, 12) == 4278190335);
+  let b = canvas::image_data_bytes(d);
+  check("image_data_bytes length", binary::len(b) == 64);
+  let nb = binary::repeat(binary::u32_be(270545151), 16);
+  canvas::image_data_set_bytes(d, nb);
+  check("image_data_set_bytes", canvas::pixel(d, 3, 3) == 270545151);
+  canvas::put_image_data_part(c, d, 50, 50, 1, 1, 2, 2);
+  check("put_image_data_part", px(c, 51, 51) == 270545151 && px(c, 53, 53) == 0);
+  let url = canvas::to_data_url(c);
+  check("to_data_url png", string::starts_with(url, "data:image/png;base64,"));
+  let jpg = canvas::to_data_url_as(c, "image/jpeg", 0.8);
+  check("to_data_url jpeg", string::starts_with(jpg, "data:image/jpeg;base64,"));
+}
+
+fn images() {
+  let src = new_canvas();
+  canvas::set_fill(src, "#ff0000");
+  canvas::fill_rect(src, 0.0, 0.0, 50.0, 100.0);
+  canvas::set_fill(src, "#0000ff");
+  canvas::fill_rect(src, 50.0, 0.0, 50.0, 100.0);
+  let c = new_canvas();
+  canvas::draw_image(c, src, 0.0, 0.0);
+  check("draw_image canvas", red(px(c, 10, 10)) == 255 && blue(px(c, 90, 10)) == 255);
+  let d = new_canvas();
+  canvas::draw_image_scaled(d, src, 0.0, 0.0, 50.0, 50.0);
+  check("draw_image_scaled", red(px(d, 10, 10)) == 255 && blue(px(d, 40, 10)) == 255 && px(d, 70, 70) == 0);
+  let e = new_canvas();
+  canvas::draw_image_sub(e, src, 50.0, 0.0, 50.0, 100.0, 0.0, 0.0, 100.0, 100.0);
+  check("draw_image_sub", blue(px(e, 5, 5)) == 255 && blue(px(e, 95, 95)) == 255);
+  // Image from encoded bytes: take the PNG out of a data url.
+  let url = canvas::to_data_url(src);
+  let b64 = string::replace(url, "data:image/png;base64,", "");
+  match binary::base64_decode(b64) {
+    Ok(png) => {
+      let img = canvas::image_from_bytes(png, "image/png");
+      canvas::image_on_load(img, || {
+        check("image_from_bytes ready", canvas::image_ready(img));
+        check("image size", canvas::image_width(img) == 100.0 && canvas::image_height(img) == 100.0);
+        let f = new_canvas();
+        canvas::draw_image(f, img, 0.0, 0.0);
+        check("draw_image decoded", red(px(f, 10, 10)) == 255 && blue(px(f, 90, 10)) == 255);
+        let pat = canvas::pattern(f, img, "repeat");
+        check("pattern from image", pat > 0);
+      });
+    }
+    Err(err) => { check("base64 decode " + err.code, false); }
+  }
+  let bad = canvas::image_load("data:image/png;base64,AAAA");
+  check("image_ready false while loading or failed", !canvas::image_ready(bad));
+}
+
+fn fonts() {
+  let f = canvas::font_load("NoSuchFace", "data:font/woff2;base64,AAAA");
+  check("font_load starts loading", canvas::font_status(f) == "loading" || canvas::font_status(f) == "error");
+  check("fonts_ready is a bool", canvas::fonts_ready() || !canvas::fonts_ready());
+}
+
+fn errors_are_reported() {
+  // A bad property name is a host error, not silent. The program only checks that a good
+  // call after it still works (the host reports the error on stderr and the run stops).
+  let c = new_canvas();
+  canvas::set_line_cap(c, "round");
+  canvas::set_line_join(c, "bevel");
+  canvas::set_miter_limit(c, 3.0);
+  canvas::set_smoothing(c, false);
+  canvas::set_smoothing_quality(c, "high");
+  check("misc setters accepted", true);
+}
+
+fn frames() {
+  var n: int32 = 0;
+  var last = 0.0;
+  let c = new_canvas();
+  let id = canvas::request_frame(|t: float64| {
+    n += 1;
+    last = t;
+    canvas::fill_all(c, "#123456");
+    check("request_frame runs with a time", n == 1 && t > 0.0);
+    print("done");
+  });
+  check("request_frame id", id > 0);
+  let id2 = canvas::request_frame(|t: float64| { check("cancelled frame must not run", false); });
+  canvas::cancel_frame(id2);
+}
+
+fn main() {
+  basics();
+  transforms();
+  clipping();
+  gradients();
+  patterns();
+  paths();
+  path2d();
+  text();
+  shadows_and_compose();
+  pixels();
+  images();
+  fonts();
+  errors_are_reported();
+  frames();
+}

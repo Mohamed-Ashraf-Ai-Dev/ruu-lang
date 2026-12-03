@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Or-patterns whose alternatives bind the same names at the same types, in any position,
+// with strings, with a guard, and nested in a tuple.
+enum K { C(int32), D(int32), E }
+enum P { A(int32, int32), B(int32, int32), Z }
+enum S { X(string), Y(string), W }
+
+fn h(k: K) -> int32 {
+  match k {
+    C(v) | D(v) => { return v; },
+    E => { return -1; },
+  }
+}
+
+fn swap(p: P) -> int32 {
+  match p {
+    A(a, b) | B(b, a) => { return a * 10 + b; },
+    Z => { return 0; },
+  }
+}
+
+fn name(s: S) -> string {
+  match s {
+    X(t) | Y(t) => { return t + "!"; },
+    W => { return "w"; },
+  }
+}
+
+fn big(k: K) -> int32 {
+  match k {
+    C(v) | D(v) if v > 10 => { return v; },
+    C(v) | D(v) => { return 0 - v; },
+    E => { return 0; },
+  }
+}
+
+fn main() {
+  print(to_string(h(K::C(4))));
+  print(to_string(h(K::D(5))));
+  print(to_string(h(K::E)));
+  print(to_string(swap(P::A(1, 2))));
+  print(to_string(swap(P::B(1, 2))));
+  print(to_string(swap(P::Z)));
+  print(name(S::X("x")));
+  print(name(S::Y("y")));
+  print(name(S::W));
+  print(to_string(big(K::C(20))));
+  print(to_string(big(K::D(3))));
+  print(to_string(big(K::E)));
+}

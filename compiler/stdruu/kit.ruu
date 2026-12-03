@@ -1,0 +1,339 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// kit: app UI in Ruu — flexbox layout, then widgets on top of canvas + text:: + touch.
+// Written entirely in Ruu; nothing here is platform-specific. The same tree lays out on
+// Android (canvas) and headlessly on the host, which is how the tests drive it.
+//
+//   import kit;
+//
+// Model: a tree of Box nodes. Each Box has a direction (row/column), padding, gap,
+// cross alignment, and children with a main-axis size each: fixed px, fill weight
+// (share of what is left), or hug (fit content: text through kit::measure, or the
+// child's own subtree). kit::layout(&mut root, width, height) assigns every rect.
+//
+// Themes: kit::light()/kit::dark() palettes plus themed_card/themed_widget/themed_leaf
+// constructors that apply a palette; the plain constructors keep working as before.
+// RTL: kit::rtl(box) mirrors that box's child placement (rows run right-to-left,
+// column cross start/end swap); hit-testing is rect-based and works unchanged.
+
+pub struct Insets { pub l: int64, pub t: int64, pub r: int64, pub b: int64 }
+
+pub fn pad(all: int64) -> Insets { return Insets { l: all, t: all, r: all, b: all }; }
+pub fn pad2(h: int64, v: int64) -> Insets { return Insets { l: h, t: v, r: h, b: v }; }
+
+// Size of a box along an axis: fixed px, fill weight, or hug content.
+pub struct Size { pub kind: string, pub px: int64, pub weight: int64 }
+
+pub fn fixed(px: int64) -> Size { return Size { kind: "fixed", px: px, weight: 0 }; }
+pub fn fill(w: int64) -> Size { return Size { kind: "fill", px: 0, weight: w }; }
+pub fn hug() -> Size { return Size { kind: "hug", px: 0, weight: 0 }; }
+
+pub struct Rect { pub x: int64, pub y: int64, pub w: int64, pub h: int64 }
+
+pub struct Box {
+  pub id: int64,           // app-assigned widget id; hit() returns it (0 = untagged)
+  pub bg: int64,           // 0xRRGGBB background, or -1 for transparent
+  pub fg: int64,           // 0xRRGGBB text color
+  pub radius: int64,       // corner radius of the background, 0 = square
+  pub sh_blur: int64,      // drop shadow blur radius, 0 = no shadow
+  pub sh_color: int64,     // shadow color 0xRRGGBBAA (default black 47% alpha)
+  pub img: int64,          // index into the image table given to kitdraw::draw, -1 = none
+  pub dir: string,          // "row" or "column"
+  pub gap: int64,
+  pub pad: Insets,
+  pub cross: string,        // "start" | "center" | "end" | "stretch"
+  pub rtl: bool,            // right-to-left: rows run right-to-left, column cross start/end swap
+  pub main_size: Size,      // size in the parent's direction (ignored on the root)
+  pub cross_size: Size,     // size across the parent's direction
+  pub text: string,         // leaf content; measured through kit::measure when hug
+  pub children: Vec<Box>,
+  pub rect: Rect,           // assigned by layout()
+}
+
+// Color palette for themed widgets. Colors are 0xRRGGBB decimals, same as Box.bg/fg.
+pub struct Theme {
+  pub bg: int64,        // app background
+  pub fg: int64,        // primary text
+  pub accent: int64,    // primary action background
+  pub card_bg: int64,
+  pub card_fg: int64,
+  pub muted: int64,     // secondary text
+  pub border: int64,
+  pub danger: int64,
+}
+
+// Light palette (0xFAFAFA bg, 0x1A1A1A text, 0x0066CC accent).
+pub fn light() -> Theme {
+  return Theme { bg: 16448250, fg: 1710618, accent: 26316, card_bg: 16777215, card_fg: 1710618,
+    muted: 7041664, border: 15067115, danger: 14427686 };
+}
+
+// Dark palette (0x121212 bg, 0xF5F5F5 text, 0x66A3FF accent).
+pub fn dark() -> Theme {
+  return Theme { bg: 1184274, fg: 16119285, accent: 6726655, card_bg: 1973790, card_fg: 16119285,
+    muted: 10265519, border: 3621201, danger: 15680580 };
+}
+
+pub fn box_row(gap: int64, p: Insets) -> Box {
+  return Box { id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "row", gap: gap, pad: p, cross: "start", rtl: false,
+    main_size: hug(), cross_size: hug(), text: "", children: Vec::new(),
+    rect: Rect { x: 0, y: 0, w: 0, h: 0 } };
+}
+
+pub fn box_col(gap: int64, p: Insets) -> Box {
+  return Box { id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "column", gap: gap, pad: p, cross: "start", rtl: false,
+    main_size: hug(), cross_size: hug(), text: "", children: Vec::new(),
+    rect: Rect { x: 0, y: 0, w: 0, h: 0 } };
+}
+
+pub fn leaf(text: string, w: Size, h: Size) -> Box {
+  return Box { id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "row", gap: 0, pad: pad(0), cross: "start", rtl: false,
+    main_size: w, cross_size: h, text: text, children: Vec::new(),
+    rect: Rect { x: 0, y: 0, w: 0, h: 0 } };
+}
+
+pub fn add(b: &mut Box, child: Box) {
+  b.children.push(child);
+}
+
+// Card look: rounded corners plus a drop shadow (drawn by kitdraw).
+pub fn card(b: Box, radius: int64, blur: int64) -> Box {
+  var o = b;
+  o.radius = radius;
+  o.sh_blur = blur;
+  return o;
+}
+
+// Shows image number `i` of the table given to kitdraw::draw, scaled to the box.
+pub fn with_image(b: Box, i: int64) -> Box {
+  var o = b;
+  o.img = i;
+  return o;
+}
+
+// Tags a box with a widget id and optional colors (0xRRGGBB; bg -1 = transparent).
+pub fn widget(b: Box, id: int64, bg: int64, fg: int64) -> Box {
+  var o = b;
+  o.id = id;
+  o.bg = bg;
+  o.fg = fg;
+  return o;
+}
+
+// Card look in the theme's card colors.
+pub fn themed_card(t: &Theme, b: Box, radius: int64, blur: int64) -> Box {
+  var o = b;
+  o.bg = t.card_bg;
+  o.fg = t.card_fg;
+  o.radius = radius;
+  o.sh_blur = blur;
+  return o;
+}
+
+// Action widget look (button): accent background, text in the page background color.
+pub fn themed_widget(t: &Theme, b: Box, id: int64) -> Box {
+  var o = b;
+  o.id = id;
+  o.bg = t.accent;
+  o.fg = t.bg;
+  return o;
+}
+
+// Text leaf in the theme's primary text color.
+pub fn themed_leaf(t: &Theme, text: string, w: Size, h: Size) -> Box {
+  var o = leaf(text, w, h);
+  o.fg = t.fg;
+  return o;
+}
+
+// Text leaf in the theme's muted (secondary) text color.
+pub fn themed_muted_leaf(t: &Theme, text: string, w: Size, h: Size) -> Box {
+  var o = leaf(text, w, h);
+  o.fg = t.muted;
+  return o;
+}
+
+// Right-to-left placement for this box's children: rows run right-to-left (first child
+// rightmost) and on columns the horizontal cross axis swaps "start" and "end". Applies
+// to this box only; wrap nested boxes that should also lay out right-to-left.
+pub fn rtl(b: Box) -> Box {
+  var o = b;
+  o.rtl = true;
+  return o;
+}
+
+// Text measurement for hug sizing. Default is a fixed 8px per character so the layout
+// works headlessly; apps using text:: can wrap their real font metrics here.
+pub fn measure(t: string) -> int64 {
+  return (string::char_len(t) as int64) * 8;
+}
+
+// Line height used for text leaves on the cross axis.
+pub fn line_height() -> int64 { return 20; }
+
+fn imax(a: int64, b: int64) -> int64 {
+  if a > b { return a; }
+  return b;
+}
+
+// Natural size of a subtree along one axis, for hug sizing. The axis is the PARENT's:
+// a row inside a column takes its height from this, not its width, so a container whose
+// direction differs from its parent's is measured on the parent's axes, not its own.
+// A leaf is text: its width is measure(text), its height is line_height(). A container sums
+// its children along its main axis (plus gaps) and takes the largest along its cross axis.
+fn nat_along(b: Box, horiz: bool) -> int64 {
+  let own_horiz = b.dir == "row";
+  if b.children.len() == 0 {
+    if len(b.text) > 0 {
+      if horiz { return measure(b.text) + b.pad.l + b.pad.r; }
+      return line_height() + b.pad.t + b.pad.b;
+    }
+    if horiz { return b.pad.l + b.pad.r; }
+    return b.pad.t + b.pad.b;
+  }
+  var along: int64 = 0;
+  var i: uint64 = 0;
+  if own_horiz == horiz {
+    // this box stacks along the axis being measured: children add up
+    while i < b.children.len() {
+      along = along + nat_along(b.children[i], horiz);
+      i += 1;
+    }
+    if b.children.len() > 0 { along = along + b.gap * ((b.children.len() as int64) - 1); }
+  } else {
+    // the axis being measured is this box's cross axis: the largest child wins
+    while i < b.children.len() {
+      along = imax(along, nat_along(b.children[i], horiz));
+      i += 1;
+    }
+  }
+  if horiz { return along + b.pad.l + b.pad.r; }
+  return along + b.pad.t + b.pad.b;
+}
+
+fn nat_main(b: Box, horiz: bool) -> int64 { return nat_along(b, horiz); }
+fn nat_cross(b: Box, horiz: bool) -> int64 { return nat_along(b, !horiz); }
+
+fn layout_into(b: &mut Box) {
+  let is_row = b.dir == "row";
+  let px0 = b.rect.x + b.pad.l;
+  let py0 = b.rect.y + b.pad.t;
+  var main_avail: int64 = 0;
+  var cross_avail: int64 = 0;
+  if is_row {
+    main_avail = b.rect.w - b.pad.l - b.pad.r;
+    cross_avail = b.rect.h - b.pad.t - b.pad.b;
+  } else {
+    main_avail = b.rect.h - b.pad.t - b.pad.b;
+    cross_avail = b.rect.w - b.pad.l - b.pad.r;
+  }
+
+  // pass 1: natural sizes + fill weights
+  var nat: Vec<int64> = Vec::new();
+  var total_fixed: int64 = 0;
+  var total_weight: int64 = 0;
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    let c = b.children[i];
+    var cm: int64 = 0;
+    if c.main_size.kind == "fill" {
+      total_weight = total_weight + imax(1, c.main_size.weight);
+    } else {
+      if c.main_size.kind == "fixed" {
+        cm = c.main_size.px;
+      } else if len(c.text) > 0 && c.children.len() == 0 {
+        // a hug text leaf is its text plus its own padding, the same sum nat_along gives and the
+        // same inset kitdraw draws the text at
+        if is_row { cm = measure(c.text) + c.pad.l + c.pad.r; } else { cm = line_height() + c.pad.t + c.pad.b; }
+      } else {
+        cm = nat_main(c, is_row);
+      }
+      total_fixed = total_fixed + cm;
+    }
+    nat.push(cm);
+    i += 1;
+  }
+  var gaps: int64 = 0;
+  if b.children.len() > 0 { gaps = b.gap * ((b.children.len() as int64) - 1); }
+  let left = imax(0, main_avail - total_fixed - gaps);
+
+  // pass 2: assign rects, then recurse
+  var pos: int64 = 0;
+  i = 0;
+  while i < b.children.len() {
+    var cm = nat[i];
+    let ckind = b.children[i].main_size.kind;
+    var cweight: int64 = 1;
+    if ckind == "fill" {
+      cweight = imax(1, b.children[i].main_size.weight);
+      if total_weight > 0 { cm = left * cweight / total_weight; }
+    }
+    var cc: int64 = 0;
+    if b.children[i].cross_size.kind == "fixed" {
+      cc = b.children[i].cross_size.px;
+    } else if len(b.children[i].text) > 0 && b.children[i].children.len() == 0 {
+      if is_row { cc = line_height() + b.children[i].pad.t + b.children[i].pad.b; } else { cc = measure(b.children[i].text) + b.children[i].pad.l + b.children[i].pad.r; }
+    } else {
+      cc = nat_cross(b.children[i], is_row);
+    }
+    var co: int64 = 0;
+    if b.cross == "stretch" || b.children[i].cross_size.kind == "fill" {
+      cc = imax(0, cross_avail);
+      co = 0;
+    } else if b.cross == "center" {
+      co = imax(0, (cross_avail - cc) / 2);
+    } else if b.cross == "end" {
+      co = imax(0, cross_avail - cc);
+    }
+    if !is_row && b.rtl {
+      // RTL on a column: the horizontal cross axis swaps start and end.
+      if b.cross == "start" { co = imax(0, cross_avail - cc); }
+      else if b.cross == "end" { co = 0; }
+    }
+    if is_row {
+      var cx: int64 = px0 + pos;
+      if b.rtl { cx = px0 + main_avail - pos - cm; }
+      b.children[i].rect = Rect { x: cx, y: py0 + co, w: cm, h: cc };
+    } else {
+      b.children[i].rect = Rect { x: px0 + co, y: py0 + pos, w: cc, h: cm };
+    }
+    layout_into(&mut b.children[i]);
+    pos = pos + cm + b.gap;
+    i += 1;
+  }
+}
+
+// Lays out the tree with the root taking the full given size.
+pub fn layout(root: &mut Box, w: int64, h: int64) {
+  root.rect = Rect { x: 0, y: 0, w: w, h: h };
+  layout_into(root);
+}
+
+fn inside(b: &Box, x: int64, y: int64) -> bool {
+  return x >= b.rect.x && y >= b.rect.y && x < b.rect.x + b.rect.w && y < b.rect.y + b.rect.h;
+}
+
+fn hit_into(b: &Box, x: int64, y: int64) -> int64 {
+  var best: int64 = 0;
+  var i: int64 = (b.children.len() as int64) - 1;
+  while i >= 0 {
+    if inside(&b.children[i as uint64], x, y) {
+      let deep = hit_into(&b.children[i as uint64], x, y);
+      if deep != 0 { return deep; }
+      if b.children[i as uint64].id != 0 { return b.children[i as uint64].id; }
+      return 0;
+    }
+    i = i - 1;
+  }
+  return best;
+}
+
+// Deepest tagged box containing (x, y); children later in the list win (topmost).
+// Returns 0 when the point lands on no tagged box. Needs a layout() first.
+pub fn hit(root: &Box, x: int64, y: int64) -> int64 {
+  if !inside(root, x, y) { return 0; }
+  let deep = hit_into(root, x, y);
+  if deep != 0 { return deep; }
+  return root.id;
+}
+
+

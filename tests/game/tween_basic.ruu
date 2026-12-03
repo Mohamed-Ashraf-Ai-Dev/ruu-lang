@@ -1,0 +1,76 @@
+import tween;
+
+fn f(x: float64) -> string { return to_string(x); }
+
+fn main() {
+  // easing table at 0, 0.25, 0.5, 0.75, 1 (hand-computed)
+  var k: int64 = 0;
+  while k < 9 {
+    print("ease " + to_string(k) + " " + f(tween::ease(k, 0.0)) + " " + f(tween::ease(k, 0.25)) + " " + f(tween::ease(k, 0.5)) + " " + f(tween::ease(k, 0.75)) + " " + f(tween::ease(k, 1.0)));
+    k += 1;
+  }
+  let nan = 0.0 / 0.0;
+  let inf = 1.0 / 0.0;
+  print("clamp " + f(tween::ease(2, -5.0)) + " " + f(tween::ease(2, 5.0)) + " " + f(tween::ease(2, nan)) + " " + f(tween::ease(2, inf)) + " " + f(tween::ease(99, 0.3)) + " " + f(tween::ease(-1, 0.3)));
+  // a tween with a delay: from 10 to 20, 2 seconds, linear, delay 1
+  var t = tween::new(10.0, 20.0, 2.0, tween::LINEAR, 1.0);
+  print("start " + f(tween::value(&t)) + " done " + to_string(tween::done(&t)));
+  var r = tween::update(&mut t, 0.5);
+  print("in delay " + to_string(r) + " " + f(tween::value(&t)) + " progress " + f(tween::progress(&t)));
+  r = tween::update(&mut t, 1.0);
+  print("running " + to_string(r) + " " + f(tween::value(&t)) + " progress " + f(tween::progress(&t)));
+  r = tween::update(&mut t, 1.0);
+  print("half " + to_string(r) + " " + f(tween::value(&t)));
+  r = tween::update(&mut t, 0.5);
+  print("end " + to_string(r) + " " + f(tween::value(&t)) + " done " + to_string(tween::done(&t)));
+  r = tween::update(&mut t, 100.0);
+  print("past " + to_string(r) + " " + f(tween::value(&t)));
+  tween::reverse(&mut t);
+  tween::update(&mut t, 1.0);
+  tween::update(&mut t, 1.0);
+  print("reversed " + f(tween::value(&t)));
+  tween::restart(&mut t);
+  print("restarted " + f(tween::value(&t)) + " " + to_string(tween::done(&t)));
+  // zero duration jumps to the end after its delay
+  var z = tween::new(1.0, 2.0, 0.0, tween::QUAD_IN, 0.5);
+  print("zero before " + f(tween::value(&z)));
+  tween::update(&mut z, 0.5);
+  print("zero after " + f(tween::value(&z)) + " " + to_string(tween::done(&z)));
+  // bad input and bad dt
+  var b = tween::new(nan, inf, -3.0, 0, -1.0);
+  print("bad " + f(tween::value(&b)) + " " + to_string(tween::done(&b)));
+  var d = tween::new(0.0, 10.0, 1.0, 0, 0.0);
+  tween::update(&mut d, -1.0);
+  tween::update(&mut d, nan);
+  tween::update(&mut d, inf);
+  print("dt ignored " + f(tween::value(&d)) + " " + to_string(tween::done(&d)));
+  tween::update(&mut d, 0.25);
+  print("dt ok " + f(tween::value(&d)));
+  // extremes do not overflow
+  var big = tween::new(-1.0e308, 1.0e308, 2.0, 0, 0.0);
+  tween::update(&mut big, 1.0);
+  print("big mid " + f(tween::value(&big)));
+  tween::update(&mut big, 1.0);
+  print("big end " + f(tween::value(&big)));
+  var huge = tween::new(0.0, 1.0, 1.0e308, 0, 1.0e308);
+  tween::update(&mut huge, 1.0e308);
+  tween::update(&mut huge, 1.0e308);
+  tween::update(&mut huge, 1.0e308);
+  print("huge " + f(tween::value(&huge)) + " " + to_string(tween::done(&huge)));
+  // monotone easings stay in [0, 1] over a fine sweep
+  var bad = 0;
+  var e: int64 = 0;
+  while e < 9 {
+    var i = 0;
+    var prev = 0.0;
+    while i <= 1000 {
+      let v = tween::ease(e, i as float64 / 1000.0);
+      if !(v >= 0.0 && v <= 1.0) { bad += 1; }
+      if e != 8 && v < prev - 0.000000000001 { bad += 1; }
+      prev = v;
+      i += 1;
+    }
+    e += 1;
+  }
+  print("sweep bad " + to_string(bad));
+}

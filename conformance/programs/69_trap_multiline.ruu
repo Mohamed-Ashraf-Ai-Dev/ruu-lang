@@ -1,0 +1,10 @@
+// Position of a trap in a multi-line expression.
+fn main() {
+  let a: int32 = 2147483000;
+  let b: int32 = 1000;
+  let total =
+    a
+    + b
+    + 1;
+  print(to_string(total));
+}

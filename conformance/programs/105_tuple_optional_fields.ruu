@@ -1,0 +1,10 @@
+// Optional tuple fields: assign a value into a none field, then clear it back.
+fn main() {
+  var t: (?int32, ?string) = (none, none);
+  print(to_string(t.0 ?? -1) + (t.1 ?? "-"));
+  t.0 = 7;
+  t.1 = "q";
+  print(to_string(t.0 ?? -1) + (t.1 ?? "-"));
+  t.0 = none;
+  print(to_string(t.0 ?? -1) + (t.1 ?? "-"));
+}

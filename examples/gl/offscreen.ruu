@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Render to a texture: a spinning cube is drawn into a 128x128 render target, then that
+// texture is drawn as a sprite (four times, tinted) by gl2d. Also times 3000 sprites.
+import gl;
+import gl2d;
+import gl3d;
+import glmath;
+
+fn main() {
+  let ctx = gl::start(512, 300, false);
+  if ctx == 0 { return; }
+  var r3 = gl3d::renderer();
+  var r2 = gl2d::renderer(512.0, 300.0);
+  let cube = gl3d::cube();
+  let tg = gl::render_target(128, 128);
+  if tg.fb == 0 { return; }
+  // pass 1: the cube into the target
+  gl::gl_bind_framebuffer(tg.fb);
+  gl::gl_viewport(0, 0, 128, 128);
+  gl::gl_clear_color(0.2, 0.0, 0.3, 1.0);
+  gl::gl_clear_depth(1.0);
+  gl::gl_enable(gl::DEPTH_TEST);
+  gl::gl_clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+  gl::gl_use_program(r3.prog);
+  gl3d::set_camera(&mut r3, gl3d::camera(glmath::v3(1.3, 1.1, 1.7), glmath::v3(0.0, 0.0, 0.0), 1.0));
+  gl3d::set_lights(&r3, gl3d::default_lights());
+  gl3d::draw(&r3, cube, glmath::Mat4::rotate_y(0.6), gl3d::shiny(0.2, 0.5, 0.95, 32.0, 0.5));
+  // a 9x9 grid of the target, read back (y counts from the bottom): the test compares the
+  // screenshot against it
+  var gy: int32 = 0;
+  while gy < 9 {
+    var gx: int32 = 0;
+    while gx < 9 {
+      print("grid {gx * 15 + 4},{gy * 15 + 4} " + gl::pixel_text(gx * 15 + 4, gy * 15 + 4));
+      gx += 1;
+    }
+    gy += 1;
+  }
+  print("target-center " + gl::pixel_text(64, 64));
+  print("target-corner " + gl::pixel_text(2, 2));
+  gl::gl_bind_framebuffer(0);
+  // pass 2: onto the screen
+  gl2d::begin(&mut r2, 0.0, 0.0, 0.0);
+  let reg = gl2d::target_region(tg);
+  gl2d::sprite(&mut r2, reg, 10.0, 10.0, 128.0, 128.0);
+  gl2d::sprite_tint(&mut r2, reg, 150.0, 10.0, 128.0, 128.0, 1.0, 0.5, 0.5, 1.0, false);
+  gl2d::sprite_tint(&mut r2, reg, 290.0, 10.0, 128.0, 128.0, 1.0, 1.0, 1.0, 1.0, true);
+  gl2d::end(&mut r2);
+  print("screen-copy " + gl::pixel_text(74, 300 - 74));
+  print("screen-tint " + gl::pixel_text(214, 300 - 74));
+  gl::check("offscreen");
+}

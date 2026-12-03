@@ -1,0 +1,125 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A 2D scene: a tilemap (tiles drawn in Ruu pixel code), an animated character, a rotating
+// sprite, camera movement with the arrow keys, and text. All textures are built here from
+// pixels, no image files.
+import gl;
+import gl2d;
+import glmath;
+
+// 4 tiles of 16x16 in one row: grass, dirt, water, brick.
+fn make_tiles() -> int32 {
+  var px: Vec<int32> = Vec::new();
+  var y: int32 = 0;
+  while y < 16 {
+    var x: int32 = 0;
+    while x < 64 {
+      let t = x / 16;
+      let lx = x % 16;
+      var r = 0; var g = 0; var b = 0;
+      if t == 0 {
+        r = 60; g = 160 + ((lx * 7 + y * 13) % 5) * 6; b = 70;
+      } else if t == 1 {
+        r = 140 + ((lx + y) % 3) * 8; g = 100; b = 60;
+      } else if t == 2 {
+        r = 40; g = 90 + ((lx + y * 2) % 4) * 10; b = 200;
+      } else {
+        r = 170; g = 70; b = 50;
+        if y % 8 == 0 || (lx + (y / 8) * 8) % 16 == 0 { r = 220; g = 200; b = 190; }
+      }
+      px.push(r); px.push(g); px.push(b); px.push(255);
+      x += 1;
+    }
+    y += 1;
+  }
+  return gl::texture_rgba(64, 16, &px, false);
+}
+
+// 4 animation frames of a 16x16 blob that squashes and stretches; transparent outside.
+fn make_hero() -> int32 {
+  var px: Vec<int32> = Vec::new();
+  var y: int32 = 0;
+  while y < 16 {
+    var x: int32 = 0;
+    while x < 64 {
+      let f = x / 16;
+      let lx = x % 16;
+      // vertical radius changes per frame: 7, 6, 5, 6
+      var ry = 7.0;
+      if f == 1 { ry = 6.0; }
+      if f == 2 { ry = 5.0; }
+      if f == 3 { ry = 6.0; }
+      let rx = 11.0 - ry * 0.5;
+      let dx = ((lx as float64) - 7.5) / rx;
+      let dy = ((y as float64) - (15.0 - ry) + 0.5) / ry;
+      let inside = dx * dx + dy * dy <= 1.0;
+      var r = 0; var g = 0; var b = 0; var a = 0;
+      if inside {
+        r = 250; g = 200; b = 60; a = 255;
+        // eyes
+        let ey = (15.0 - ry) - 1.0;
+        if ((lx == 5 || lx == 10) && (y as float64) >= ey - 1.0 && (y as float64) <= ey) { r = 30; g = 30; b = 40; }
+      }
+      px.push(r); px.push(g); px.push(b); px.push(a);
+      x += 1;
+    }
+    y += 1;
+  }
+  return gl::texture_rgba(64, 16, &px, false);
+}
+
+fn main() {
+  let w = 640;
+  let h = 400;
+  let ctx = gl::start(w, h, false);
+  if ctx == 0 { return; }
+  var r = gl2d::renderer(w as float64, h as float64);
+  let tiles_tex = make_tiles();
+  let hero_tex = make_hero();
+  // 24 x 14 map: dirt path, a pond, brick wall along the bottom
+  var map: Vec<int32> = Vec::new();
+  var my: int32 = 0;
+  while my < 14 {
+    var mx: int32 = 0;
+    while mx < 24 {
+      var t = 0;
+      if my == 7 { t = 1; }
+      if mx >= 14 && mx <= 18 && my >= 2 && my <= 4 { t = 2; }
+      if my == 13 { t = 3; }
+      map.push(t);
+      mx += 1;
+    }
+    my += 1;
+  }
+  var cam_x = 0.0;
+  let draw = |t: float64, probe: bool| {
+    if gl::gl_key("ArrowRight") { cam_x += 4.0; }
+    if gl::gl_key("ArrowLeft") { cam_x -= 4.0; }
+    gl2d::begin(&mut r, 0.45, 0.7, 0.95);
+    gl2d::camera(&mut r, cam_x, 40.0, 2.0);
+    gl2d::tilemap(&mut r, tiles_tex, 4, 1, 16.0, &map, 24, 14);
+    let frame = gl2d::frame_at(t, 6.0, 4);
+    let hero = gl2d::cell(hero_tex, 4, 1, frame, 64.0, 16.0);
+    gl2d::sprite(&mut r, hero, 40.0, 7.0 * 16.0 - 16.0, 16.0, 16.0);
+    gl2d::sprite_tint(&mut r, hero, 90.0, 7.0 * 16.0 - 16.0, 16.0, 16.0, 0.4, 0.8, 1.0, 1.0, true);
+    gl2d::sprite_rot(&mut r, hero, 200.0, 60.0, 32.0, 32.0, t * 2.0, 1.0, 1.0, 1.0, 1.0);
+    gl2d::line(&mut r, 20.0, 20.0, 120.0, 50.0, 3.0, 1.0, 0.2, 0.2, 1.0);
+    gl2d::rect(&mut r, 10.0, 150.0, 60.0, 14.0, 0.0, 0.0, 0.0, 0.5);
+    gl2d::camera(&mut r, 0.0, 0.0, 1.0);
+    gl2d::text(&mut r, "Ruu gl2d  frame {frame}", 8.0, 6.0, 20.0, "white");
+    gl2d::end(&mut r);
+    if probe {
+      // bottom-origin pixel reads; canvas is 640x400
+      // gl pixel reads count y from the bottom of the 640x400 canvas
+      print("grass " + gl::pixel_text(300, 300));
+      print("brick " + gl::pixel_text(100, 49));
+      print("water " + gl::pixel_text(500, 359));
+      print("hero " + gl::pixel_text(96, 259));
+      print("shade " + gl::pixel_text(60, 169));
+      print("path " + gl::pixel_text(300, 239));
+      print("draws {r.draws}");
+      gl::check("frame");
+    }
+  };
+  draw(1.0, true);
+  gl::loop_frames(|| { draw(gl::seconds(), false); });
+}

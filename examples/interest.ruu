@@ -1,0 +1,10 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Exact decimal arithmetic. Division always names its scale and rounding rule.
+fn main() {
+  let principal: money = 1000.00d;
+  let rate: decimal = 0.035d;
+  let interest: money = principal * rate;
+  print(to_string(interest));
+  print(to_string(div_round(interest, 12d, 2, "half_even")));
+  print(to_string(0.1d + 0.2d == 0.3d));
+}

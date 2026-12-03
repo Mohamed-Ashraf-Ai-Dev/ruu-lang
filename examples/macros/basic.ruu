@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+macro double(x) { x * 2 }
+macro unless(cond, body) { if !cond { body } }
+macro swap(a, b) { let t = a; a = b; b = t; }
+macro maxof(a, b) { let t = a; let u = b; if t > u { t } else { u } }
+macro twice(f, x) { f(f(x)) }
+macro sum_to(n) {
+  var acc = 0;
+  for i in 0..n { acc = acc + i; }
+  acc
+}
+
+fn main() {
+  let a = 3;
+  print("{double!(a + 1)}");
+  unless!(a > 5, { print("small"); });
+  var t = 1;
+  var u = 2;
+  swap!(t, u);
+  print("{t} {u}");
+  let t2 = 10;
+  print("{maxof!(t2, t * 4)}");
+  print("{twice!(|v: int64| v + 5, 1)}");
+  print("{sum_to!(5)}");
+  print("{double!(double!(a))}");
+}

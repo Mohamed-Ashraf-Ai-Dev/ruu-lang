@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Frame-time benchmark (no rAF): the cube3d scene for 100 frames, then 200 cubes per frame for 40
+// frames, on a 160x120 canvas so software rendering stays small. Each batch ends with a pixel
+// read, which waits for the GPU. Prints ms per frame. Compare --backend=js and --backend=wasm.
+import gl;
+import gl3d;
+import glmath;
+
+fn main() {
+  let ctx = gl::start(160, 120, false);
+  if ctx == 0 { return; }
+  var r = gl3d::renderer();
+  let cube = gl3d::cube();
+  let ball = gl3d::sphere(32);
+  let post = gl3d::cylinder(24);
+  let floor = gl3d::plane(10.0, 10.0, 4.0);
+  let checker = gl3d::checker_texture(8, 230, 230, 230, 60, 60, 80);
+  let lights = gl3d::default_lights();
+  let cam = gl3d::camera(glmath::v3(0.0, 2.2, 5.0), glmath::v3(0.0, 0.3, 0.0), 160.0 / 120.0);
+  let scene = |t: float64| {
+    gl3d::begin(&r, 0.08, 0.09, 0.14);
+    gl3d::set_camera(&mut r, cam);
+    gl3d::set_lights(&r, lights);
+    gl3d::draw(&r, floor, glmath::Mat4::translate(0.0, -0.5, 0.0), gl3d::textured(checker));
+    let spin = glmath::Mat4::translate(0.0, 0.5, 0.0).mul(glmath::Mat4::rotate_y(t)).mul(glmath::Mat4::rotate_x(t * 0.5));
+    gl3d::draw(&r, cube, spin.mul(glmath::Mat4::scale(1.4, 1.4, 1.4)), gl3d::shiny(0.9, 0.2, 0.15, 48.0, 0.8));
+    gl3d::draw(&r, ball, glmath::Mat4::translate(2.2, 0.0, 0.0).mul(glmath::Mat4::scale(1.2, 1.2, 1.2)), gl3d::shiny(0.2, 0.8, 0.3, 24.0, 0.5));
+    gl3d::draw(&r, post, glmath::Mat4::translate(-2.2, 0.0, 0.0).mul(glmath::Mat4::scale(0.8, 1.0, 0.8)), gl3d::textured(checker));
+  };
+  let many = |t: float64| {
+    gl3d::begin(&r, 0.08, 0.09, 0.14);
+    gl3d::set_camera(&mut r, cam);
+    gl3d::set_lights(&r, lights);
+    var i: int32 = 0;
+    while i < 200 {
+      let a = (i as float64) * 0.31 + t;
+      let m = glmath::Mat4::translate(((i % 20) as float64) * 0.3 - 3.0, ((i / 20) as float64) * 0.3 - 1.0, 0.0).mul(glmath::Mat4::rotate_y(a)).mul(glmath::Mat4::scale(0.2, 0.2, 0.2));
+      gl3d::draw(&r, cube, m, gl3d::shiny(0.9, 0.2, 0.15, 48.0, 0.8));
+      i += 1;
+    }
+  };
+  scene(0.5); many(0.5);
+  let p0 = gl::pixel_text(80, 60);
+  let t0 = gl::gl_time();
+  var f: int32 = 0;
+  while f < 100 { scene((f as float64) * 0.05); f += 1; }
+  let p1 = gl::pixel_text(80, 60);
+  let t1 = gl::gl_time();
+  f = 0;
+  while f < 40 { many((f as float64) * 0.05); f += 1; }
+  let p2 = gl::pixel_text(80, 60);
+  let t2 = gl::gl_time();
+  print("scene ms/frame {(t1 - t0) / 100.0}");
+  print("cubes200 ms/frame {(t2 - t1) / 40.0}");
+  gl::check("bench");
+}

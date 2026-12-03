@@ -1,0 +1,297 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// glmath: the small maths the gl libraries need, written in Ruu (the language has no sin or
+// cos of its own). Vec3 and Mat4 are plain copy values. Matrices are column-major like
+// WebGL: element (row r, column c) is m[c * 4 + r], so a Mat4 can be uploaded as it is.
+//
+//   let model = glmath::Mat4::rotate_y(t).mul(glmath::Mat4::translate(0.0, 1.0, 0.0));
+
+pub const PI: float64 = 3.141592653589793;
+pub const TAU: float64 = 6.283185307179586;
+
+pub fn sqrt(x: float64) -> float64 {
+  if x != x { return x; }          // NaN stays NaN
+  if x == 0.0 { return x; }        // keeps the sign of -0.0
+  if x <= 0.0 { return 0.0; }
+  if x - x != 0.0 { return x; }    // +infinity
+  return math::sqrt_float(x);
+}
+
+pub fn abs(x: float64) -> float64 {
+  if x <= 0.0 { return 0.0 - x; }   // -0.0 gives +0.0; NaN falls through unchanged
+  return x;
+}
+
+pub fn min(a: float64, b: float64) -> float64 {
+  if a < b { return a; }
+  return b;
+}
+
+pub fn max(a: float64, b: float64) -> float64 {
+  if a > b { return a; }
+  return b;
+}
+
+pub fn clamp(x: float64, lo: float64, hi: float64) -> float64 {
+  if x < lo { return lo; }
+  if x > hi { return hi; }
+  return x;
+}
+
+pub fn lerp(a: float64, b: float64, t: float64) -> float64 {
+  return a + (b - a) * t;
+}
+
+pub fn radians(deg: float64) -> float64 { return deg * PI / 180.0; }
+
+pub fn floor(x: float64) -> float64 {
+  // NaN, infinity and every |x| >= 4e15 (already a whole number) come back unchanged; the cast
+  // below only ever sees values it can hold.
+  if x != x { return x; }
+  if x == 0.0 { return x; }        // keeps the sign of -0.0
+  if x >= 4000000000000000.0 { return x; }
+  if x <= -4000000000000000.0 { return x; }
+  let t = x as int64 as float64;
+  if t > x { return t - 1.0; }
+  return t;
+}
+
+// sin by range reduction to [-pi/2, pi/2] and a Taylor series (error below 1e-11).
+// NaN or infinity gives NaN. |x| above 1e9 also gives NaN: the 2*pi reduction loses about 1e-7 there and more beyond, and a float that large has a step of
+// 1e-7 or more, so the sine means little (exact reduction is not implemented).
+// The result is always within [-1, 1] or NaN.
+pub fn sin(x0: float64) -> float64 {
+  if x0 != x0 { return x0; }
+  if x0 == 0.0 { return x0; }      // keeps the sign of -0.0
+  if x0 > 1000000000.0 || x0 < -1000000000.0 { return 0.0 / 0.0; }
+  var x = x0 - TAU * floor(x0 / TAU + 0.5);   // [-pi, pi]
+  if x > PI / 2.0 { x = PI - x; }
+  if x < -PI / 2.0 { x = -PI - x; }
+  let x2 = x * x;
+  var term = x;
+  var sum = x;
+  var n = 1.0;
+  while n < 19.0 {
+    term = -term * x2 / ((n + 1.0) * (n + 2.0));
+    sum += term;
+    n += 2.0;
+  }
+  if sum > 1.0 { return 1.0; }
+  if sum < -1.0 { return -1.0; }
+  return sum;
+}
+
+// cos(x) = sin(x + pi/2). Within 1.6 of the 1e9 limit that sum would leave sin's range, so there
+// cos(x) = sin(pi/2 - |x|) is used instead: cos works for exactly the same |x| <= 1e9 as sin.
+pub fn cos(x: float64) -> float64 {
+  if x != x { return x; }
+  if x > 1000000000.0 || x < -1000000000.0 { return 0.0 / 0.0; }
+  if x > 999999998.0 { return sin(PI / 2.0 - x); }
+  if x < -999999998.0 { return sin(PI / 2.0 + x); }
+  return sin(x + PI / 2.0);
+}
+
+// sin / cos. The float nearest pi/2 has a cos of about 6e-17, so tan of it is large but finite
+// in IEEE; here cos can come out exactly 0, giving infinity. Treat tan near odd multiples of pi/2
+// as unreliable.
+pub fn tan(x: float64) -> float64 { return sin(x) / cos(x); }
+
+// atan for any x, by halving the argument twice and a series on the small one.
+pub fn atan(x0: float64) -> float64 {
+  if x0 != x0 { return x0; }
+  if x0 == 0.0 { return x0; }      // keeps the sign of -0.0
+  var x = x0;
+  var neg = false;
+  if x < 0.0 { x = -x; neg = true; }
+  var inv = false;
+  if x > 1.0 { x = 1.0 / x; inv = true; }
+  // atan(x) = 2 * atan(x / (1 + sqrt(1 + x^2))), twice: x <= 0.2
+  x = x / (1.0 + sqrt(1.0 + x * x));
+  x = x / (1.0 + sqrt(1.0 + x * x));
+  let x2 = x * x;
+  var term = x;
+  var sum = x;
+  var k = 1.0;
+  while k < 12.0 {
+    term = -term * x2;
+    sum += term / (k * 2.0 + 1.0);
+    k += 1.0;
+  }
+  var r = sum * 4.0;
+  if inv { r = PI / 2.0 - r; }
+  if neg { r = -r; }
+  return r;
+}
+
+// IEEE results, including signed zeros and infinities; NaN in gives NaN out.
+pub fn atan2(y: float64, x: float64) -> float64 {
+  if y != y { return y; }
+  if x != x { return x; }
+  let yneg = y < 0.0 || (y == 0.0 && 1.0 / y < 0.0);
+  let xneg = x < 0.0 || (x == 0.0 && 1.0 / x < 0.0);
+  let yinf = y - y != 0.0;
+  let xinf = x - x != 0.0;
+  if yinf && xinf {
+    var q = PI / 4.0;
+    if xneg { q = 3.0 * PI / 4.0; }
+    if yneg { return -q; }
+    return q;
+  }
+  if xinf {
+    if !xneg { if yneg { return -0.0; } return 0.0; }
+    if yneg { return -PI; }
+    return PI;
+  }
+  if x == 0.0 {
+    if y == 0.0 {
+      if !xneg { if yneg { return -0.0; } return 0.0; }
+      if yneg { return -PI; }
+      return PI;
+    }
+    if yneg { return -PI / 2.0; }
+    return PI / 2.0;
+  }
+  if !xneg { return atan(y / x); }
+  if yneg { return atan(y / x) - PI; }
+  return atan(y / x) + PI;
+}
+
+pub fn asin(x: float64) -> float64 { return atan2(x, sqrt(1.0 - x * x)); }
+pub fn acos(x: float64) -> float64 { return PI / 2.0 - asin(x); }
+
+pub struct Vec3 { pub x: float64, pub y: float64, pub z: float64 }
+
+pub fn v3(x: float64, y: float64, z: float64) -> Vec3 { return Vec3 { x: x, y: y, z: z }; }
+
+impl Vec3 {
+  pub fn add(self, o: Vec3) -> Vec3 { return Vec3 { x: self.x + o.x, y: self.y + o.y, z: self.z + o.z }; }
+  pub fn sub(self, o: Vec3) -> Vec3 { return Vec3 { x: self.x - o.x, y: self.y - o.y, z: self.z - o.z }; }
+  pub fn scale(self, k: float64) -> Vec3 { return Vec3 { x: self.x * k, y: self.y * k, z: self.z * k }; }
+  pub fn dot(self, o: Vec3) -> float64 { return self.x * o.x + self.y * o.y + self.z * o.z; }
+  pub fn cross(self, o: Vec3) -> Vec3 {
+    return Vec3 { x: self.y * o.z - self.z * o.y, y: self.z * o.x - self.x * o.z, z: self.x * o.y - self.y * o.x };
+  }
+  pub fn length(self) -> float64 { return sqrt(self.x * self.x + self.y * self.y + self.z * self.z); }
+  pub fn normalize(self) -> Vec3 {
+    let l = self.length();
+    if l < 0.000000001 { return Vec3 { x: 0.0, y: 0.0, z: 0.0 }; }
+    return Vec3 { x: self.x / l, y: self.y / l, z: self.z / l };
+  }
+  pub fn lerp(self, o: Vec3, t: float64) -> Vec3 {
+    return Vec3 { x: self.x + (o.x - self.x) * t, y: self.y + (o.y - self.y) * t, z: self.z + (o.z - self.z) * t };
+  }
+}
+
+pub struct Mat4 { pub m: [float64; 16] }
+
+impl Mat4 {
+  pub fn identity() -> Mat4 {
+    return Mat4 { m: [1.0, 0.0, 0.0, 0.0,  0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  0.0, 0.0, 0.0, 1.0] };
+  }
+
+  pub fn translate(x: float64, y: float64, z: float64) -> Mat4 {
+    return Mat4 { m: [1.0, 0.0, 0.0, 0.0,  0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  x, y, z, 1.0] };
+  }
+
+  pub fn scale(x: float64, y: float64, z: float64) -> Mat4 {
+    return Mat4 { m: [x, 0.0, 0.0, 0.0,  0.0, y, 0.0, 0.0,  0.0, 0.0, z, 0.0,  0.0, 0.0, 0.0, 1.0] };
+  }
+
+  pub fn rotate_x(a: float64) -> Mat4 {
+    let c = cos(a);
+    let s = sin(a);
+    return Mat4 { m: [1.0, 0.0, 0.0, 0.0,  0.0, c, s, 0.0,  0.0, -s, c, 0.0,  0.0, 0.0, 0.0, 1.0] };
+  }
+
+  pub fn rotate_y(a: float64) -> Mat4 {
+    let c = cos(a);
+    let s = sin(a);
+    return Mat4 { m: [c, 0.0, -s, 0.0,  0.0, 1.0, 0.0, 0.0,  s, 0.0, c, 0.0,  0.0, 0.0, 0.0, 1.0] };
+  }
+
+  pub fn rotate_z(a: float64) -> Mat4 {
+    let c = cos(a);
+    let s = sin(a);
+    return Mat4 { m: [c, s, 0.0, 0.0,  -s, c, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  0.0, 0.0, 0.0, 1.0] };
+  }
+
+  // self * o: o is applied first when a column vector is multiplied.
+  pub fn mul(self, o: Mat4) -> Mat4 {
+    var r: [float64; 16] = [0.0, 0.0, 0.0, 0.0,  0.0, 0.0, 0.0, 0.0,  0.0, 0.0, 0.0, 0.0,  0.0, 0.0, 0.0, 0.0];
+    var c: uint64 = 0;
+    while c < 4 {
+      var row: uint64 = 0;
+      while row < 4 {
+        var sum = 0.0;
+        var k: uint64 = 0;
+        while k < 4 {
+          sum += self.m[k * 4 + row] * o.m[c * 4 + k];
+          k += 1;
+        }
+        r[c * 4 + row] = sum;
+        row += 1;
+      }
+      c += 1;
+    }
+    return Mat4 { m: r };
+  }
+
+  // fovy in radians, depth range [near, far] mapped to clip z in [-1, 1].
+  pub fn perspective(fovy: float64, aspect: float64, near: float64, far: float64) -> Mat4 {
+    let f = 1.0 / tan(fovy / 2.0);
+    let nf = 1.0 / (near - far);
+    return Mat4 { m: [f / aspect, 0.0, 0.0, 0.0,  0.0, f, 0.0, 0.0,  0.0, 0.0, (far + near) * nf, -1.0,  0.0, 0.0, 2.0 * far * near * nf, 0.0] };
+  }
+
+  pub fn ortho(l: float64, r: float64, b: float64, t: float64, n: float64, f: float64) -> Mat4 {
+    return Mat4 { m: [2.0 / (r - l), 0.0, 0.0, 0.0,  0.0, 2.0 / (t - b), 0.0, 0.0,  0.0, 0.0, -2.0 / (f - n), 0.0,
+                      -(r + l) / (r - l), -(t + b) / (t - b), -(f + n) / (f - n), 1.0] };
+  }
+
+  pub fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Mat4 {
+    let f = target.sub(eye).normalize();
+    let s = f.cross(up).normalize();
+    let u = s.cross(f);
+    return Mat4 { m: [s.x, u.x, -f.x, 0.0,  s.y, u.y, -f.y, 0.0,  s.z, u.z, -f.z, 0.0,
+                      -s.dot(eye), -u.dot(eye), f.dot(eye), 1.0] };
+  }
+
+  pub fn transpose(self) -> Mat4 {
+    var r: [float64; 16] = [0.0, 0.0, 0.0, 0.0,  0.0, 0.0, 0.0, 0.0,  0.0, 0.0, 0.0, 0.0,  0.0, 0.0, 0.0, 0.0];
+    var c: uint64 = 0;
+    while c < 4 {
+      var row: uint64 = 0;
+      while row < 4 {
+        r[c * 4 + row] = self.m[row * 4 + c];
+        row += 1;
+      }
+      c += 1;
+    }
+    return Mat4 { m: r };
+  }
+
+  // Applies the matrix to a point (w = 1), without the perspective divide.
+  pub fn transform_point(self, p: Vec3) -> Vec3 {
+    return Vec3 {
+      x: self.m[0] * p.x + self.m[4] * p.y + self.m[8] * p.z + self.m[12],
+      y: self.m[1] * p.x + self.m[5] * p.y + self.m[9] * p.z + self.m[13],
+      z: self.m[2] * p.x + self.m[6] * p.y + self.m[10] * p.z + self.m[14] };
+  }
+
+  // The matrix for normals: the inverse transpose of the upper 3x3, as 9 numbers
+  // (column-major 3x3). Falls back to the plain upper 3x3 when it is singular.
+  pub fn normal_matrix(self) -> [float64; 9] {
+    let a = self.m[0]; let b = self.m[1]; let c = self.m[2];
+    let d = self.m[4]; let e = self.m[5]; let f = self.m[6];
+    let g = self.m[8]; let h = self.m[9]; let i = self.m[10];
+    let c00 = e * i - f * h;
+    let c01 = f * g - d * i;
+    let c02 = d * h - e * g;
+    let det = a * c00 + b * c01 + c * c02;
+    if abs(det) < 0.000000000001 { return [a, b, c, d, e, f, g, h, i]; }
+    let k = 1.0 / det;
+    // inverse transpose = cofactor matrix / det; stored column by column
+    return [c00 * k, c01 * k, c02 * k,
+            (c * h - b * i) * k, (a * i - c * g) * k, (b * g - a * h) * k,
+            (b * f - c * e) * k, (c * d - a * f) * k, (a * e - b * d) * k];
+  }
+}

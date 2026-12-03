@@ -1,0 +1,425 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A small shop written only with `web`: catalog with debounced search (URL kept in sync),
+// product pages, a cart in localStorage, a checkout form with client and server validation,
+// order confirmation, dark mode (stored choice, else the system setting), and shortcuts.
+// Test server: tests/web/server.mjs. Checked by tests/web/shop.e2e.mjs.
+import web;
+
+const CSS: string = ":root{{--bg:#f6f3ee;--fg:#1d1d1f;--card:#fff;--line:#ddd5c8;--accent:#0b7a5a;--err:#b3261e}}body.dark{{--bg:#16181c;--fg:#ececec;--card:#22252b;--line:#383c44;--accent:#3ecf9e;--err:#ff8a80}}*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,sans-serif}}header{{display:flex;align-items:center;gap:18px;padding:12px 20px;background:var(--card);border-bottom:1px solid var(--line)}}header .brand{{font-weight:800;font-size:20px;color:var(--accent)}}header a{{color:var(--fg);text-decoration:none}}header .sp{{flex:1}}.badge{{display:inline-block;min-width:22px;padding:1px 7px;border-radius:11px;background:var(--accent);color:#fff;text-align:center;font-size:13px}}main{{max-width:880px;margin:0 auto;padding:18px 20px}}h1{{margin:6px 0 14px;font-size:28px}}.grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:14px}}.card{{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}}.card .pic{{height:96px;display:flex;align-items:center;justify-content:center;font-size:40px;font-weight:800;color:#fff}}.card .body{{padding:10px 12px}}.card a{{color:var(--fg);text-decoration:none;font-weight:600}}.price{{color:var(--accent);font-weight:700}}button,.btn{{font:inherit;border:0;border-radius:8px;padding:8px 14px;background:var(--accent);color:#fff;cursor:pointer;text-decoration:none;display:inline-block}}button.alt{{background:transparent;color:var(--fg);border:1px solid var(--line)}}input{{font:inherit;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg);width:100%}}input.bad{{border-color:var(--err)}}label{{display:block;margin:12px 0 4px;font-weight:600}}.msg{{color:var(--err);font-size:14px;min-height:18px}}.row{{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}}.row .grow{{flex:1}}.ok{{color:var(--accent);font-weight:700}}.search{{margin-bottom:14px}}";
+
+// ---------------------------------------------------------------- small helpers
+fn el(tag: string, cls: string, text: string) -> web::Node {
+  let n = web::create(tag);
+  if !string::is_empty(cls) { n.set_attr("class", cls); }
+  n.set_text(text);
+  return n;
+}
+
+fn link(href: string, cls: string, text: string) -> web::Node {
+  let a = el("a", cls, text);
+  a.set_attr("href", href);
+  return a;
+}
+
+fn money(cents: int64) -> string {
+  let r = cents % 100;
+  var rs = to_string(r);
+  if r < 10 { rs = "0" + rs; }
+  return "$" + to_string(cents / 100) + "." + rs;
+}
+
+fn jstr(v: JsonValue, name: string) -> string {
+  match json::get(v, name) {
+    some(x) => { match json::as_string(x) { Result::Ok(s) => { return s; } Result::Err(e) => { return ""; } } }
+    none => { return ""; }
+  }
+}
+
+fn jint(v: JsonValue, name: string) -> int64 {
+  match json::get(v, name) {
+    some(x) => { match json::as_int(x) { Result::Ok(n) => { return n; } Result::Err(e) => { return 0; } } }
+    none => { return 0; }
+  }
+}
+
+fn jitems(v: JsonValue) -> Vec<JsonValue> {
+  var out: Vec<JsonValue> = Vec::new();
+  var i: uint64 = 0;
+  loop {
+    match json::at(core::clone(&v), i) {
+      none => { break; }
+      some(x) => { out.push(x); }
+    }
+    i += 1;
+  }
+  return out;
+}
+
+// Runs `then` with the parsed JSON of a 2xx response; shows the problem in `box` otherwise.
+fn load_json(url: string, box: web::Node, then: fn(JsonValue)) {
+  web::get(url).send(|r: Result<web::Response>| {
+    match r {
+      Result::Err(e) => { box.set_attr("class", "msg"); box.set_text("Could not load: " + e.code); }
+      Result::Ok(resp) => {
+        if !resp.ok { box.set_attr("class", "msg"); box.set_text("Server said " + to_string(resp.status)); return; }
+        match resp.json() {
+          Result::Err(e) => { box.set_text("Bad data: " + e.code); }
+          Result::Ok(v) => { then(v); }
+        }
+      }
+    }
+  });
+}
+
+// ---------------------------------------------------------------- cart (localStorage "cart" = "id:qty,id:qty")
+fn cart_load() -> Vec<(int64, int64)> {
+  var out: Vec<(int64, int64)> = Vec::new();
+  let raw = web::local_storage().get("cart") ?? "";
+  if string::is_empty(raw) { return out; }
+  for part in string::split(raw, ",") {
+    let kv = string::split(part, ":");
+    if kv.len() != 2 { continue; }
+    let id: int64 = core::unwrap_or(string::parse_int(kv[0]), 0);
+    let qty: int64 = core::unwrap_or(string::parse_int(kv[1]), 0);
+    if qty > 0 { out.push((id, qty)); }
+  }
+  return out;
+}
+
+fn cart_save(items: &Vec<(int64, int64)>) {
+  var parts: Vec<string> = Vec::new();
+  for it in items { parts.push(to_string(it.0) + ":" + to_string(it.1)); }
+  web::local_storage().set("cart", string::join(&parts, ","));
+  refresh_badge();
+}
+
+fn cart_count() -> int64 {
+  var n: int64 = 0;
+  for it in cart_load() { n += it.1; }
+  return n;
+}
+
+fn cart_change(id: int64, delta: int64) {
+  var out: Vec<(int64, int64)> = Vec::new();
+  var seen = false;
+  for it in cart_load() {
+    if it.0 == id { seen = true; if it.1 + delta > 0 { out.push((id, it.1 + delta)); } }
+    else { out.push(it); }
+  }
+  if !seen && delta > 0 { out.push((id, delta)); }
+  cart_save(&out);
+}
+
+fn refresh_badge() {
+  match web::by_id("badge") { some(n) => { n.set_text(to_string(cart_count())); } none => {} }
+}
+
+// ---------------------------------------------------------------- theme
+fn apply_theme(dark: bool) {
+  web::body().toggle_class("dark", dark);
+}
+
+fn init_theme() {
+  let saved = web::local_storage().get("theme") ?? "";
+  if saved == "dark" { apply_theme(true); }
+  else if saved == "light" { apply_theme(false); }
+  else { apply_theme(web::media_matches("(prefers-color-scheme: dark)")); }
+  // follow the system only while the user has not chosen
+  web::on_media("(prefers-color-scheme: dark)", |on: bool| {
+    if string::is_empty(web::local_storage().get("theme") ?? "") { apply_theme(on); }
+  });
+}
+
+fn toggle_theme() {
+  let dark = !web::body().has_class("dark");
+  apply_theme(dark);
+  if dark { web::local_storage().set("theme", "dark"); } else { web::local_storage().set("theme", "light"); }
+}
+
+// ---------------------------------------------------------------- pages
+fn product_card(p: JsonValue) -> web::Node {
+  let id = jint(core::clone(&p), "id");
+  let card = el("div", "card", "");
+  let pic = el("div", "pic", core::unwrap_or(string::slice(jstr(core::clone(&p), "name"), 0, 1), "?"));
+  pic.set_style("background", jstr(core::clone(&p), "color"));
+  card.append(pic);
+  let body = el("div", "body", "");
+  body.append(link("/product/" + to_string(id), "", jstr(core::clone(&p), "name")));
+  body.append(el("div", "price", money(jint(core::clone(&p), "price_cents"))));
+  let add = el("button", "", "Add to cart");
+  add.set_attr("data-add", to_string(id));
+  add.on_click(move |e: web::Event| { cart_change(id, 1); });
+  body.append(add);
+  card.append(body);
+  return card;
+}
+
+fn catalog(page: web::Node, r: web::Route) {
+  page.append(el("h1", "", "Shop"));
+  let search = web::create("input");
+  search.set_id("search");
+  search.set_attr("class", "search");
+  search.set_attr("placeholder", "Search products ( / )");
+  search.set_value(r.query_param("q") ?? "");
+  page.append(search);
+  let grid = el("div", "grid", "");
+  grid.set_id("grid");
+  page.append(grid);
+  let status = el("div", "msg", "");
+  status.set_id("status");
+  page.append(status);
+
+  let load = |q: string| {
+    status.set_text("");
+    load_json("/api/products?q=" + web::url_encode(q), status, |v: JsonValue| {
+      grid.clear();
+      let items = jitems(v);
+      if items.len() == 0 { status.set_attr("class", "msg"); status.set_text("Nothing matches \"" + q + "\""); }
+      for p in items { grid.append(product_card(p)); }
+    });
+  };
+  load(search.value());
+
+  // debounce: wait until typing pauses, then search and keep the URL in sync
+  var pending: web::Timer = web::set_timeout(0.0, || {});
+  search.on_input(|e: web::Event| {
+    pending.cancel();
+    let q = search.value();
+    pending = web::set_timeout(200.0, || {
+      if string::is_empty(q) { web::replace_state("/"); } else { web::replace_state("/?q=" + web::url_encode(q)); }
+      load(q);
+    });
+  });
+}
+
+fn product_page(page: web::Node, r: web::Route) {
+  let id = r.param("id") ?? "0";
+  let box = el("div", "", "loading...");
+  box.set_id("product");
+  page.append(link("/", "", "< back to shop"));
+  page.append(box);
+  web::get("/api/products/" + id).send(|res: Result<web::Response>| {
+    match res {
+      Result::Err(e) => { box.set_text("Could not load: " + e.code); }
+      Result::Ok(resp) => {
+        if resp.status == 404 { box.set_attr("class", "msg"); box.set_text("No such product"); return; }
+        match resp.json() {
+          Result::Err(e) => { box.set_text(e.code); }
+          Result::Ok(v) => {
+            box.clear();
+            box.set_attr("class", "card");
+            web::set_title(jstr(core::clone(&v), "name") + " - Ruu Shop");
+            let body = el("div", "body", "");
+            body.append(el("h1", "", jstr(core::clone(&v), "name")));
+            body.append(el("p", "", jstr(core::clone(&v), "desc")));
+            body.append(el("p", "price", money(jint(core::clone(&v), "price_cents"))));
+            let pid = jint(v, "id");
+            let add = el("button", "", "Add to cart");
+            add.set_id("add");
+            add.on_click(move |e: web::Event| { cart_change(pid, 1); });
+            body.append(add);
+            box.append(body);
+          }
+        }
+      }
+    }
+  });
+}
+
+fn cart_page(page: web::Node, r: web::Route) {
+  page.append(el("h1", "", "Your cart"));
+  let box = el("div", "", "");
+  box.set_id("cart");
+  page.append(box);
+  let status = el("div", "msg", "");
+  page.append(status);
+  load_json("/api/products", status, |v: JsonValue| {
+    box.clear();
+    var total: int64 = 0;
+    var any = false;
+    for it in cart_load() {
+      for p in jitems(core::clone(&v)) {
+        if jint(core::clone(&p), "id") != it.0 { continue; }
+        any = true;
+        let price = jint(core::clone(&p), "price_cents");
+        total += price * it.1;
+        let row = el("div", "row", "");
+        row.append(el("span", "grow", jstr(core::clone(&p), "name")));
+        let id = it.0;
+        let minus = el("button", "alt", "-");
+        minus.set_attr("data-minus", to_string(id));
+        minus.on_click(move |e: web::Event| { cart_change(id, -1); web::navigate("/cart"); });
+        let plus = el("button", "alt", "+");
+        plus.on_click(move |e: web::Event| { cart_change(id, 1); web::navigate("/cart"); });
+        row.append(minus);
+        row.append(el("span", "", to_string(it.1)));
+        row.append(plus);
+        row.append(el("span", "price", money(price * it.1)));
+        box.append(row);
+      }
+    }
+    if !any { box.append(el("p", "", "The cart is empty.")); return; }
+    let t = el("p", "price", "Total " + money(total));
+    t.set_id("total");
+    box.append(t);
+    box.append(link("/checkout", "btn", "Checkout"));
+  });
+}
+
+fn field(form: web::Node, name: string, label: string, kind: string) -> web::Node {
+  let l = el("label", "", label);
+  form.append(l);
+  let i = web::create("input");
+  i.set_attr("name", name);
+  i.set_attr("type", kind);
+  i.set_id("f-" + name);
+  form.append(i);
+  let m = el("div", "msg", "");
+  m.set_id("m-" + name);
+  form.append(m);
+  return i;
+}
+
+// The client-side rule for each field: "" when fine, else the message.
+fn check(name: string, value: string) -> string {
+  if name == "name" && string::char_len(string::trim(value)) < 2 { return "Name is required"; }
+  if name == "email" && (!string::contains(value, "@") || !string::contains(value, ".")) { return "Email looks wrong"; }
+  if name == "zip" && (string::char_len(value) != 5 || !string::is_digit(value)) { return "ZIP must be 5 digits"; }
+  return "";
+}
+
+fn show_field(name: string, msg: string) {
+  match web::by_id("m-" + name) { some(m) => { m.set_text(msg); } none => {} }
+  match web::by_id("f-" + name) { some(i) => { i.toggle_class("bad", !string::is_empty(msg)); } none => {} }
+}
+
+fn checkout_page(page: web::Node, r: web::Route) {
+  page.append(el("h1", "", "Checkout"));
+  let form = web::create("form");
+  form.set_attr("novalidate", "");
+  form.set_id("checkout");
+  let nm = field(form, "name", "Full name", "text");
+  let em = field(form, "email", "Email", "text");
+  let zp = field(form, "zip", "ZIP code", "text");
+  let go = el("button", "", "Place order");
+  go.set_attr("type", "submit");
+  form.append(go);
+  let status = el("p", "msg", "");
+  status.set_id("form-status");
+  form.append(status);
+  page.append(form);
+  // remembered between visits
+  nm.set_value(web::local_storage().get("name") ?? "");
+  em.set_value(web::local_storage().get("email") ?? "");
+
+  // validate a field when the user leaves it
+  nm.on("blur", |e: web::Event| { show_field("name", check("name", nm.value())); });
+  em.on("blur", |e: web::Event| { show_field("email", check("email", em.value())); });
+  zp.on("blur", |e: web::Event| { show_field("zip", check("zip", zp.value())); });
+
+  form.on_submit(|ev: web::Event| {
+    ev.prevent_default();
+    var bad = false;
+    for p in form.form_values() {
+      let msg = check(p.0, p.1);
+      show_field(p.0, msg);
+      if !string::is_empty(msg) { bad = true; }
+    }
+    if bad { status.set_text("Please fix the highlighted fields."); return; }
+    status.set_text("");
+    var items: Vec<JsonValue> = Vec::new();
+    for it in cart_load() {
+      items.push(json::obj(Vec::from(["id", "qty"]), Vec::from([json::int(it.0), json::int(it.1)])));
+    }
+    var keys: Vec<string> = Vec::new();
+    var vals: Vec<JsonValue> = Vec::new();
+    for p in form.form_values() { keys.push(p.0); vals.push(json::str(p.1)); }
+    keys.push("items");
+    vals.push(json::arr(items));
+    let body = core::unwrap_or(json::stringify(json::obj(keys, vals)), "");
+    go.set_disabled(true);
+    web::post_json("/api/orders", body).send(|res: Result<web::Response>| {
+      go.set_disabled(false);
+      match res {
+        Result::Err(e) => { status.set_text("Network problem (" + e.code + "), nothing was ordered."); }
+        Result::Ok(resp) => {
+          match resp.json() {
+            Result::Err(e) => { status.set_text("Unexpected reply"); }
+            Result::Ok(v) => {
+              if resp.status == 201 {
+                web::local_storage().set("name", nm.value());
+                web::local_storage().set("email", em.value());
+                web::local_storage().remove("cart");
+                refresh_badge();
+                web::navigate("/order/" + to_string(jint(v, "id")));
+              } else if resp.status == 422 {
+                match json::get(v, "errors") {
+                  some(errs) => {
+                    for k in ["name", "email", "zip", "items"] {
+                      let m = jstr(core::clone(&errs), k);
+                      if k == "items" { if !string::is_empty(m) { status.set_text(m); } }
+                      else { show_field(k, m); }
+                    }
+                  }
+                  none => { status.set_text("Order rejected"); }
+                }
+              } else { status.set_text("Server error " + to_string(resp.status)); }
+            }
+          }
+        }
+      }
+    });
+  });
+}
+
+fn order_page(page: web::Node, r: web::Route) {
+  let box = el("div", "", "loading...");
+  box.set_id("order");
+  page.append(box);
+  load_json("/api/orders/" + (r.param("id") ?? "0"), box, |v: JsonValue| {
+    box.clear();
+    box.append(el("h1", "ok", "Thank you, " + jstr(core::clone(&v), "name") + "!"));
+    box.append(el("p", "", "Order #" + to_string(jint(core::clone(&v), "id")) + " for " + money(jint(core::clone(&v), "total_cents")) + "."));
+    box.append(link("/", "btn", "Back to shop"));
+  });
+}
+
+// ---------------------------------------------------------------- app shell
+fn main() {
+  let style = web::create("style");
+  style.set_text(CSS);
+  web::head().append(style);
+  web::fullpage();
+  init_theme();
+
+  let header = web::create("header");
+  header.append(link("/", "brand", "Ruu Shop"));
+  header.append(link("/", "", "Catalog"));
+  let cart_link = link("/cart", "", "Cart ");
+  let badge = el("span", "badge", "0");
+  badge.set_id("badge");
+  cart_link.append(badge);
+  header.append(cart_link);
+  header.append(el("span", "sp", ""));
+  let theme = el("button", "alt", "Theme");
+  theme.set_id("theme");
+  theme.on_click(|e: web::Event| { toggle_theme(); });
+  header.append(theme);
+  web::root().append(header);
+  let page = web::create("main");
+  page.set_id("page");
+  web::root().append(page);
+  refresh_badge();
+
+  web::shortcut("/", || { match web::by_id("search") { some(s) => { s.focus(); } none => {} } });
+  web::shortcut("shift+t", || { toggle_theme(); });
+
+  web::router()
+    .add("/", |r: web::Route| { page.clear(); web::set_title("Ruu Shop"); catalog(page, r); })
+    .add("/product/:id", |r: web::Route| { page.clear(); product_page(page, r); })
+    .add("/cart", |r: web::Route| { page.clear(); web::set_title("Cart - Ruu Shop"); cart_page(page, r); })
+    .add("/checkout", |r: web::Route| { page.clear(); web::set_title("Checkout - Ruu Shop"); checkout_page(page, r); })
+    .add("/order/:id", |r: web::Route| { page.clear(); web::set_title("Order - Ruu Shop"); order_page(page, r); })
+    .not_found(|r: web::Route| { page.clear(); page.append(el("h1", "", "Page not found: " + r.path)); })
+    .start();
+}

@@ -1,0 +1,7 @@
+// A negative value cast to an unsigned type traps.
+fn main() {
+  let x: int32 = 5;
+  print(to_string(x as uint32));
+  let y: int32 = x - 10;
+  print(to_string(y as uint32));
+}

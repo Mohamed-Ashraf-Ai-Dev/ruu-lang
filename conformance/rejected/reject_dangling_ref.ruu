@@ -1,0 +1,14 @@
+// A reference to a local must not outlive it: rejected before any backend sees the program.
+trait T { fn v(&self) -> int32; }
+struct S { n: int32 }
+impl T for S { fn v(&self) -> int32 { return self.n; } }
+
+fn make() -> &T {
+  let s = S { n: 3 };
+  return &s;
+}
+
+fn main() {
+  let r = make();
+  print(to_string(r.v()));
+}

@@ -1,0 +1,15 @@
+// Functions: recursion, mutual recursion, early return, &mut params.
+fn is_even(n: uint32) -> bool { if n == 0 { return true; } return is_odd(n - 1); }
+fn is_odd(n: uint32) -> bool { if n == 0 { return false; } return is_even(n - 1); }
+fn gcd(a: int64, b: int64) -> int64 { if b == 0 { return a; } return gcd(b, a % b); }
+fn bump(x: &mut int32) { *x += 1; }
+
+fn main() {
+  print(to_string(is_even(10)));
+  print(to_string(is_odd(7)));
+  print(to_string(gcd(84, 36)));
+  var c: int32 = 5;
+  bump(&mut c);
+  bump(&mut c);
+  print(to_string(c));
+}

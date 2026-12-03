@@ -1,0 +1,12 @@
+// Unsigned underflow through -= on a variable and on a struct field.
+struct C { n: uint8 }
+fn main() {
+  var x: uint32 = 2;
+  x -= 2;
+  print(to_string(x));
+  var c = C { n: 1 };
+  c.n -= 1;
+  print(to_string(c.n));
+  c.n -= 1;
+  print("unreachable");
+}

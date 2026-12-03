@@ -1,0 +1,167 @@
+import sqlite;
+
+struct Cat {
+  id: int64,
+  name: string,
+}
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+
+  // open + exec
+  let db = match sqlite::open(":memory:") {
+    Ok(d) => d,
+    Err(e) => { print("FAIL open: " + e.code + ": " + e.message); return; }
+  };
+  failures = failures + check(core::is_ok(db.exec("create table cats(id integer primary key, name text, weight real, pic blob)")), "create table");
+
+  // prepared insert with binds
+  match db.prepare("insert into cats(name, weight, pic) values (?, ?, ?)") {
+    Ok(stmt) => {
+      match stmt.bind_all(Vec::from([sqlite::text("mishmish"), sqlite::float(4.2), sqlite::blob(crypto::utf8("png"))])) {
+        Ok(n) => { }
+        Err(e) => { print("FAIL bind_all: " + e.message); failures = failures + 1; }
+      }
+      match stmt.step() { Ok(done) => { failures = failures + check(!done, "insert step done"); }, Err(e) => { print("FAIL step: " + e.message); failures = failures + 1; } }
+      stmt.reset();
+      // named parameter bind
+      failures = failures + check(core::is_ok(stmt.bind(1, sqlite::text("lulu"))), "bind named idx");
+      failures = failures + check(core::is_ok(stmt.bind(2, sqlite::float(3.8))), "bind float");
+      failures = failures + check(core::is_ok(stmt.bind(3, sqlite::null())), "bind null");
+      match stmt.step() { Ok(done) => { failures = failures + check(!done, "insert step2 done"); }, Err(e) => { print("FAIL step2: " + e.message); failures = failures + 1; } }
+      stmt.close();
+    }
+    Err(e) => { print("FAIL prepare: " + e.message); failures = failures + 1; }
+  }
+  match db.changes() {
+    Ok(n) => { failures = failures + check(n == 1, "changes==1"); }
+    Err(e) => { print("FAIL changes: " + e.message); failures = failures + 1; }
+  }
+  match db.last_insert_id() {
+    Ok(n) => { failures = failures + check(n == 2, "last_insert_id==2"); }
+    Err(e) => { print("FAIL last_insert_id: " + e.message); failures = failures + 1; }
+  }
+
+  // query rows
+  match db.query("select id, name, weight, pic from cats order by id", Vec::new()) {
+    Ok(rows) => {
+      failures = failures + check(rows.len() == 2, "two rows");
+      let r0 = rows[0];
+      failures = failures + check(r0.len() == 4, "row width");
+      failures = failures + check(r0.int("id") == 1, "r0.id");
+      failures = failures + check(r0.text("name") == "mishmish", "r0.name");
+      failures = failures + check(r0.float("weight") > 4.1, "r0.weight");
+      failures = failures + check(!r0.is_null("pic"), "r0.pic not null");
+      let r1 = rows[1];
+      failures = failures + check(r1.text("name") == "lulu", "r1.name");
+      failures = failures + check(r1.is_null("pic"), "r1.pic null");
+      failures = failures + check(core::is_none(r1.get("nope")), "missing column none");
+      let m = r1.to_smap();
+      match collections::smap_get(&m, "name") {
+        some(v) => { failures = failures + check(v == "lulu", "to_smap name"); }
+        none => { print("FAIL to_smap none"); failures = failures + 1; }
+      }
+    }
+    Err(e) => { print("FAIL query: " + e.message); failures = failures + 1; }
+  }
+
+  // query_one
+  match db.query_one("select weight from cats where name = ?", Vec::from([sqlite::text("lulu")])) {
+    Ok(mr) => {
+      match mr {
+        some(r) => { failures = failures + check(r.float("weight") > 3.7, "query_one weight"); },
+        none => { print("FAIL query_one none"); failures = failures + 1; }
+      }
+    }
+    Err(e) => { print("FAIL query_one: " + e.message); failures = failures + 1; }
+  }
+
+  // query_into
+  match db.query_into("select id, name from cats order by id", Vec::new(), |r: sqlite::Row| -> Cat {
+    return Cat { id: r.int("id"), name: r.text("name") };
+  }) {
+    Ok(cats) => {
+      failures = failures + check(cats.len() == 2, "query_into len");
+      failures = failures + check(cats[1].name == "lulu", "query_into name");
+    }
+    Err(e) => { print("FAIL query_into: " + e.code + ": " + e.message); failures = failures + 1; }
+  }
+
+  // query_maps
+  match db.query_maps("select name from cats where id = ?", Vec::from([sqlite::int(2)])) {
+    Ok(ms) => {
+      failures = failures + check(ms.len() == 1, "query_maps len");
+      match collections::smap_get(&ms[0], "name") {
+        some(v) => { failures = failures + check(v == "lulu", "query_maps value"); }
+        none => { print("FAIL query_maps none"); failures = failures + 1; }
+      }
+    }
+    Err(e) => { print("FAIL query_maps: " + e.message); failures = failures + 1; }
+  }
+
+  // transaction helper
+  match db.transaction(|d: sqlite::Db| -> Result<int64> {
+    match d.exec_params("insert into cats(name, weight) values (?, ?)", Vec::from([sqlite::text("txcat"), sqlite::float(1.0)])) {
+      Ok(n) => { return core::ok(n); }
+      Err(e) => { return core::err(e.code, e.message); }
+    }
+  }) {
+    Ok(n) => { }
+    Err(e) => { print("FAIL transaction: " + e.message); failures = failures + 1; }
+  }
+  match db.query_one("select count(*) as n from cats", Vec::new()) {
+    Ok(mr) => {
+      match mr {
+        some(r) => { failures = failures + check(r.int("n") == 3, "count after tx"); },
+        none => { print("FAIL count none"); failures = failures + 1; }
+      }
+    }
+    Err(e) => { print("FAIL count: " + e.message); failures = failures + 1; }
+  }
+
+  // manual transaction rollback on error
+  failures = failures + check(core::is_ok(db.begin()), "begin");
+  match db.exec("insert into cats(nope) values (1)") {
+    Ok(n) => { print("FAIL bad insert worked"); failures = failures + 1; }
+    Err(e) => { failures = failures + check(e.code == "sql::exec", "error code sql::exec"); },
+  }
+  failures = failures + check(core::is_ok(db.rollback()), "rollback");
+  failures = failures + check(db.errmsg() != "", "errmsg nonempty");
+  failures = failures + check(db.close() == 0, "close");
+
+  // file database persists across open/close
+  let path = "ruu-test.db";
+  match fs::remove_file(path) { Ok(u) => { } Err(e) => { } }
+  match sqlite::open(path) {
+    Ok(f) => {
+      match f.exec("create table k(v integer)") { Ok(n) => { } Err(e) => { print("FAIL file create: " + e.message); failures = failures + 1; } }
+      match f.exec_params("insert into k values (?)", Vec::from([sqlite::int(42)])) { Ok(n) => { } Err(e) => { print("FAIL file insert: " + e.message); failures = failures + 1; } }
+      f.close();
+    }
+    Err(e) => { print("FAIL file open: " + e.code + ": " + e.message); failures = failures + 1; }
+  }
+  match sqlite::open(path) {
+    Ok(f) => {
+      match f.query_one("select v from k", Vec::new()) {
+        Ok(mr) => {
+          match mr {
+            some(r) => { failures = failures + check(r.int("v") == 42, "file persisted 42"); },
+            none => { print("FAIL file row none"); failures = failures + 1; }
+          }
+        }
+        Err(e) => { print("FAIL file query: " + e.message); failures = failures + 1; }
+      }
+      f.close();
+    }
+    Err(e) => { print("FAIL file reopen: " + e.message); failures = failures + 1; }
+  }
+  match fs::remove_file(path) { Ok(u) => { } Err(e) => { } }
+
+  failures = failures + check(sqlite::libversion() != "", "libversion");
+
+  if failures == 0 { print("ALL PASS"); } else { print("FAILURES: " + to_string(failures)); }
+}

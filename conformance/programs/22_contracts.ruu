@@ -1,0 +1,15 @@
+// require/ensure with old(); the second call breaks require and traps.
+fn withdraw(balance: int64, amount: int64) -> int64
+  require amount > 0
+  require amount <= balance
+  ensure result == balance - amount
+  ensure result >= 0
+{
+  return balance - amount;
+}
+
+fn main() {
+  print(to_string(withdraw(100, 30)));
+  print(to_string(withdraw(70, 70)));
+  print(to_string(withdraw(10, 20)));
+}

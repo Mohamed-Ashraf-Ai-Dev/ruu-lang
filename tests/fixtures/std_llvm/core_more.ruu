@@ -1,0 +1,42 @@
+struct P { x: int32, tag: string }
+struct Bag { items: Vec<P>, names: Vec<string>, n: int64, d: decimal }
+enum Shape { Dot(P), Many(Vec<int64>), Nothing }
+
+fn pick(v: &Vec<int64>, x: int64) -> ?int64 {
+  var seen: int64 = 0;
+  for e in v { if e == x { return e; } seen += 1; }
+  return none;
+}
+fn parse(s: string) -> Result<int64> { return string::parse_int(s); }
+
+fn main() {
+  let v: Vec<int64> = Vec::from([3, 1, 2]);
+  print(to_string(core::is_none(pick(&v, 2))) + to_string(core::is_none(pick(&v, 9))));
+  let a = parse("41");
+  let b = parse("x1");
+  print(to_string(core::is_ok(a)) + to_string(core::is_err(a)) + to_string(core::is_ok(b)) + to_string(core::is_err(b)));
+  print("[" + core::error_code(a) + "][" + core::error_code(b) + "][" + core::error_message(b) + "]");
+  print(to_string(core::unwrap_or(a, -1)) + " " + to_string(core::unwrap_or(b, -1)));
+  match b { Result::Err(e) => { print(core::error_code(e) + "|" + core::error_message(e)); } Result::Ok(n) => { print(to_string(n)); } }
+  var bag = Bag { items: Vec::new(), names: Vec::from(["a", "b"]), n: 7, d: 1.5d };
+  bag.items.push(P { x: 1, tag: "one" });
+  bag.items.push(P { x: 2, tag: "two" });
+  let snap = core::clone(&bag);
+  let i: uint64 = 1;
+  bag.items[i].x = 50;
+  bag.names.push("c");
+  bag.n = 8;
+  print(to_string(bag.items[i].x) + " " + to_string(snap.items[i].x) + " " + to_string(bag.names) + " " + to_string(snap.names) + " " + to_string(snap.n));
+  let w = core::clone(&v);
+  var w2 = w;
+  w2.push(9);
+  print(to_string(v) + " " + to_string(w2));
+  let sh = Shape::Many(Vec::from([1, 2]));
+  let sh2 = core::clone(&sh);
+  print(to_string(sh2));
+  let p = P { x: 5, tag: "t" };
+  var q = core::clone(&p);
+  q.x = 6;
+  print(to_string(p.x) + to_string(q.x));
+  print(core::clone(&"str") + to_string(core::clone(&3)) + to_string(core::clone(&2.5)));
+}

@@ -1,0 +1,34 @@
+fn main() {
+  let msg = crypto::utf8("abc");
+  print(crypto::to_hex(crypto::sha256(msg)));
+  print(crypto::to_hex(crypto::sha512(msg)));
+  print(crypto::to_hex(crypto::sha3_256(msg)));
+  print(crypto::to_hex(crypto::blake2b(msg)));
+  let key = crypto::secret_from_bytes(crypto::from_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"));
+  print(crypto::to_hex(crypto::hmac_sha256(key, msg)));
+  let ikm = crypto::secret_from_bytes(crypto::utf8("ikm"));
+  let derived = crypto::hkdf_sha256(ikm, crypto::utf8("salt"), crypto::utf8("info"), 42);
+  print(to_string(crypto::secret_len(derived)));
+  unsafe { print(crypto::to_hex(crypto::reveal(derived))); }
+  let nonce = crypto::from_hex("000102030405060708090a0b");
+  let sealed = crypto::aead_seal(key, nonce, msg, crypto::utf8("aad"));
+  print(crypto::to_hex(sealed));
+  let back = crypto::aead_open(key, nonce, sealed, crypto::utf8("aad")) ?? crypto::utf8("REJECTED");
+  print(to_string(back == crypto::utf8("abc")));
+  print(to_string(crypto::aead_open(key, nonce, sealed, crypto::utf8("other")) == none));
+  let gsealed = crypto::aes_gcm_seal(key, nonce, msg, crypto::utf8("aad"));
+  print(crypto::to_hex(gsealed));
+  let gback = crypto::aes_gcm_open(key, nonce, gsealed, crypto::utf8("aad")) ?? crypto::utf8("REJECTED");
+  print(to_string(gback == crypto::utf8("abc")));
+  print(to_string(crypto::secret_len(key)));
+  print(to_string(crypto::secret_eq(key, crypto::secret_copy(key))));
+  print(to_string(crypto::secret_eq(key, crypto::secret_from_bytes(crypto::utf8("x")))));
+  let seed = crypto::secret_from_bytes(crypto::from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"));
+  print(crypto::to_hex(crypto::ed25519_public(seed)));
+  let sig = crypto::ed25519_sign(seed, msg);
+  print(crypto::to_hex(sig));
+  print(to_string(crypto::ed25519_verify(crypto::ed25519_public(seed), msg, sig)));
+  print(to_string(crypto::ed25519_verify(crypto::ed25519_public(seed), crypto::utf8("abd"), sig)));
+  print(to_string(len(crypto::from_hex(crypto::to_hex(sig))) == len(sig)));
+  unsafe { print(crypto::to_hex(crypto::reveal(seed))); }
+}

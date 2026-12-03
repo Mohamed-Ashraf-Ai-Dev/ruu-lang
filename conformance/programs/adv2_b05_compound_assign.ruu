@@ -1,0 +1,24 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn main() {
+  var a: uint8 = 200;
+  a += 55;
+  print(to_string(a));
+  var b: int8 = -100;
+  b -= 28;
+  print(to_string(b));
+  var c: int16 = 181;
+  c *= 181;
+  print(to_string(c));
+  var d: int64 = 3037000499;
+  d *= d;
+  print(to_string(d));
+  var e: uint32 = 65536;
+  e *= 65535;
+  print(to_string(e));
+  var f: int32 = -2147483647;
+  f -= 1;
+  print(to_string(f));
+  var g: uint64 = 4294967296;
+  g *= 4294967295;
+  print(to_string(g));
+}

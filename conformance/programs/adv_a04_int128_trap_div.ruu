@@ -1,0 +1,6 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn main() {
+  let a: int128 = -170141183460469231731687303715884105728;
+  let m: int128 = -1;
+  print(to_string(a / m));
+}

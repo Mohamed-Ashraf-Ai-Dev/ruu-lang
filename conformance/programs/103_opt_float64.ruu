@@ -1,0 +1,7 @@
+// Optional float64 with a value and with none.
+fn main() {
+  let a: ?float64 = 2.5;
+  let b: ?float64 = none;
+  print(to_string(a ?? 1.0));
+  print(to_string(b ?? 1.0));
+}

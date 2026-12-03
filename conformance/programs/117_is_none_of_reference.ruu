@@ -1,0 +1,9 @@
+// core::is_none is (?T) -> bool. The checker accepts &?T where ?T is expected.
+// run: "local none"/"field none"; js: "local has"/"field has" (is_none compares the ref object with null).
+struct P { s: ?int32 }
+fn main() {
+  let q = P { s: none };
+  let z: ?int32 = none;
+  if core::is_none(&z) { print("local none"); } else { print("local has"); }
+  if core::is_none(&q.s) { print("field none"); } else { print("field has"); }
+}

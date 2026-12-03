@@ -1,0 +1,31 @@
+// An if whose branches all diverge (return/break, or a loop that never falls through) has
+// type never: it yields no value, so llvm/wasm lower it as control flow whose join is
+// unreachable, the same control flow the interpreter runs.
+fn chain(a: bool, b: bool) -> int64 {
+  if a { return 1; } else if b { return 2; } else { return 3; }
+}
+fn nested(a: bool, b: bool) -> int64 {
+  if a { if b { return 1; } else { return 2; } } else { return 3; }
+}
+fn mtch(n: int64) -> int64 {
+  match n { 1 => { return 10; } 2 => { return 20; } _ => { return 30; } }
+}
+fn brk(n: int64) -> int64 {
+  loop { if n > 0 { return n; } }
+}
+fn main() {
+  print(to_string(chain(true, false)));
+  print(to_string(chain(false, true)));
+  print(to_string(chain(false, false)));
+  print(to_string(nested(true, true)));
+  print(to_string(nested(true, false)));
+  print(to_string(nested(false, true)));
+  print(to_string(mtch(1)));
+  print(to_string(mtch(2)));
+  print(to_string(mtch(9)));
+  print(to_string(brk(5)));
+  // A diverging if chain in statement position: the else branches return, so execution
+  // can only continue past the if through the first branch.
+  if true { print("stmt"); } else if false { return; } else { return; }
+  print("done");
+}

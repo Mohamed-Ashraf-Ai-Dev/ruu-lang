@@ -1,0 +1,12 @@
+// 128-bit integers and mixed-width casts.
+fn main() {
+  let a: int128 = 170141183460469231731687303715884105727;
+  print(to_string(a));
+  let b: uint128 = 340282366920938463463374607431768211455;
+  print(to_string(b));
+  let c: int128 = 9223372036854775807;
+  print(to_string(c * c));
+  print(to_string((c * 4) as int128 / 3));
+  let d: uint16 = 65535;
+  print(to_string(d as int128 + 1));
+}

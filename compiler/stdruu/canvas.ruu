@@ -1,0 +1,357 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// canvas: the complete HTML Canvas 2D API, written in Ruu.
+//
+//   import canvas;
+//   let c = canvas::create(400, 300);   canvas::mount(c);       // a canvas, shown on the page
+//   canvas::set_fill(c, "tomato");      canvas::fill_rect(c, 10.0, 10.0, 100.0, 60.0);
+//
+// A canvas, an image, a gradient, a pattern, image data, a Path2D and a font are all int32
+// handles. Build for the browser:
+//   ruu build prog.ruu --backend=js   --target=html --out=out     (or --backend=wasm)
+// The same source runs on both: the c2d_ externs below are host functions the js page binds
+// directly and the wasm page binds as wasm imports (compiler/backend/canvas_host.js).
+// Angles are radians; colors are CSS strings ("#336", "rgba(0,0,0,.5)", "hsl(200 80% 50%)").
+// Path functions take either a canvas (its current path) or a path handle from path_new().
+// `ruu run` has no page: the first c2d_ call stops with a located host error.
+
+extern "js" fn c2d_create(w: int32, h: int32) -> int32;
+extern "js" fn c2d_create_ex(w: int32, h: int32, alpha: bool, will_read: bool) -> int32;
+extern "js" fn c2d_release(h: int32);
+extern "js" fn c2d_width(c: int32) -> int32;
+extern "js" fn c2d_height(c: int32) -> int32;
+extern "js" fn c2d_resize(c: int32, w: int32, h: int32);
+extern "js" fn c2d_dpr() -> float64;
+extern "js" fn c2d_save(c: int32);
+extern "js" fn c2d_restore(c: int32);
+extern "js" fn c2d_reset(c: int32);
+extern "js" fn c2d_scale(c: int32, x: float64, y: float64);
+extern "js" fn c2d_rotate(c: int32, a: float64);
+extern "js" fn c2d_translate(c: int32, x: float64, y: float64);
+extern "js" fn c2d_transform(c: int32, a: float64, b: float64, cc: float64, d: float64, e: float64, f: float64);
+extern "js" fn c2d_set_transform(c: int32, a: float64, b: float64, cc: float64, d: float64, e: float64, f: float64);
+extern "js" fn c2d_reset_transform(c: int32);
+extern "js" fn c2d_get_transform(c: int32, i: int32) -> float64;
+extern "js" fn c2d_set_num(c: int32, p: string, v: float64);
+extern "js" fn c2d_get_num(c: int32, p: string) -> float64;
+extern "js" fn c2d_set_str(c: int32, p: string, v: string);
+extern "js" fn c2d_get_str(c: int32, p: string) -> string;
+extern "js" fn c2d_set_bool(c: int32, p: string, v: bool);
+extern "js" fn c2d_get_bool(c: int32, p: string) -> bool;
+extern "js" fn c2d_set_fill_gradient(c: int32, g: int32);
+extern "js" fn c2d_set_stroke_gradient(c: int32, g: int32);
+extern "js" fn c2d_set_fill_pattern(c: int32, p: int32);
+extern "js" fn c2d_set_stroke_pattern(c: int32, p: int32);
+extern "js" fn c2d_set_line_dash(c: int32, csv: string);
+extern "js" fn c2d_get_line_dash(c: int32) -> string;
+extern "js" fn c2d_clear_rect(c: int32, x: float64, y: float64, w: float64, h: float64);
+extern "js" fn c2d_fill_rect(c: int32, x: float64, y: float64, w: float64, h: float64);
+extern "js" fn c2d_stroke_rect(c: int32, x: float64, y: float64, w: float64, h: float64);
+extern "js" fn c2d_begin_path(c: int32);
+extern "js" fn c2d_close_path(t: int32);
+extern "js" fn c2d_move_to(t: int32, x: float64, y: float64);
+extern "js" fn c2d_line_to(t: int32, x: float64, y: float64);
+extern "js" fn c2d_bezier_to(t: int32, a: float64, b: float64, c1: float64, d: float64, e: float64, f: float64);
+extern "js" fn c2d_quad_to(t: int32, a: float64, b: float64, c1: float64, d: float64);
+extern "js" fn c2d_arc(t: int32, x: float64, y: float64, r: float64, a0: float64, a1: float64, ccw: bool);
+extern "js" fn c2d_arc_to(t: int32, x1: float64, y1: float64, x2: float64, y2: float64, r: float64);
+extern "js" fn c2d_ellipse(t: int32, x: float64, y: float64, rx: float64, ry: float64, rot: float64, a0: float64, a1: float64, ccw: bool);
+extern "js" fn c2d_rect(t: int32, x: float64, y: float64, w: float64, h: float64);
+extern "js" fn c2d_round_rect(t: int32, x: float64, y: float64, w: float64, h: float64, r: float64);
+extern "js" fn c2d_fill(c: int32, r: string);
+extern "js" fn c2d_stroke(c: int32);
+extern "js" fn c2d_clip(c: int32, r: string);
+extern "js" fn c2d_fill_path(c: int32, p: int32, r: string);
+extern "js" fn c2d_stroke_path(c: int32, p: int32);
+extern "js" fn c2d_clip_path(c: int32, p: int32, r: string);
+extern "js" fn c2d_in_path(c: int32, x: float64, y: float64, r: string) -> bool;
+extern "js" fn c2d_in_path_p(c: int32, p: int32, x: float64, y: float64, r: string) -> bool;
+extern "js" fn c2d_in_stroke(c: int32, x: float64, y: float64) -> bool;
+extern "js" fn c2d_in_stroke_p(c: int32, p: int32, x: float64, y: float64) -> bool;
+extern "js" fn c2d_path_new() -> int32;
+extern "js" fn c2d_path_from_svg(d: string) -> int32;
+extern "js" fn c2d_path_add(p: int32, q: int32, a: float64, b: float64, c1: float64, d: float64, e: float64, f: float64);
+extern "js" fn c2d_fill_text(c: int32, s: string, x: float64, y: float64, maxw: float64);
+extern "js" fn c2d_stroke_text(c: int32, s: string, x: float64, y: float64, maxw: float64);
+extern "js" fn c2d_measure(c: int32, s: string) -> float64;
+extern "js" fn c2d_metric(c: int32, name: string) -> float64;
+extern "js" fn c2d_linear_gradient(c: int32, x0: float64, y0: float64, x1: float64, y1: float64) -> int32;
+extern "js" fn c2d_radial_gradient(c: int32, x0: float64, y0: float64, r0: float64, x1: float64, y1: float64, r1: float64) -> int32;
+extern "js" fn c2d_conic_gradient(c: int32, a: float64, x: float64, y: float64) -> int32;
+extern "js" fn c2d_gradient_stop(g: int32, off: float64, css: string);
+extern "js" fn c2d_pattern(c: int32, src: int32, rep: string) -> int32;
+extern "js" fn c2d_pattern_transform(p: int32, a: float64, b: float64, c1: float64, d: float64, e: float64, f: float64);
+extern "js" fn c2d_image_load(url: string) -> int32;
+extern "js" fn c2d_image_from_bytes(b: bytes, mime: string) -> int32;
+extern "js" fn c2d_image_ready(h: int32) -> bool;
+extern "js" fn c2d_image_failed(h: int32) -> bool;
+extern "js" fn c2d_image_on_load(h: int32, f: fn());
+extern "js" fn c2d_image_width(h: int32) -> float64;
+extern "js" fn c2d_image_height(h: int32) -> float64;
+extern "js" fn c2d_draw_image(c: int32, s: int32, x: float64, y: float64);
+extern "js" fn c2d_draw_image_scaled(c: int32, s: int32, x: float64, y: float64, w: float64, h: float64);
+extern "js" fn c2d_draw_image_sub(c: int32, s: int32, sx: float64, sy: float64, sw: float64, sh: float64, dx: float64, dy: float64, dw: float64, dh: float64);
+extern "js" fn c2d_to_data_url(c: int32, t: string, q: float64) -> string;
+extern "js" fn c2d_get_image_data(c: int32, x: int32, y: int32, w: int32, h: int32) -> int32;
+extern "js" fn c2d_image_data_new(w: int32, h: int32) -> int32;
+extern "js" fn c2d_image_data_width(d: int32) -> int32;
+extern "js" fn c2d_image_data_height(d: int32) -> int32;
+extern "js" fn c2d_pixel(d: int32, x: int32, y: int32) -> uint32;
+extern "js" fn c2d_set_pixel(d: int32, x: int32, y: int32, v: uint32);
+extern "js" fn c2d_image_data_bytes(d: int32) -> bytes;
+extern "js" fn c2d_image_data_set_bytes(d: int32, b: bytes);
+extern "js" fn c2d_put_image_data(c: int32, d: int32, x: int32, y: int32);
+extern "js" fn c2d_put_image_data_dirty(c: int32, d: int32, x: int32, y: int32, sx: int32, sy: int32, sw: int32, sh: int32);
+extern "js" fn c2d_font_load(family: string, url: string) -> int32;
+extern "js" fn c2d_font_status(h: int32) -> string;
+extern "js" fn c2d_font_on_load(h: int32, f: fn());
+extern "js" fn c2d_fonts_ready() -> bool;
+extern "js" fn c2d_on(c: int32, name: string, f: fn());
+extern "js" fn c2d_ev_num(c: int32, k: string) -> float64;
+extern "js" fn c2d_ev_str(c: int32, k: string) -> string;
+extern "js" fn c2d_raf(f: fn(float64)) -> int32;
+extern "js" fn c2d_cancel_raf(id: int32);
+extern "js" fn c2d_now() -> float64;
+
+pub const PI: float64 = 3.141592653589793;
+pub const TAU: float64 = 6.283185307179586;
+
+// ---- canvases ----
+
+// A new canvas of w by h pixels. It is not on the page until `mount`; an unmounted canvas is
+// an offscreen canvas (draw on it, then draw_image it onto another, or read its pixels).
+pub fn create(w: int32, h: int32) -> int32 { return c2d_create(w, h); }
+// Like create, with the context options: alpha (false = opaque), will_read (many pixel reads).
+pub fn create_with(w: int32, h: int32, alpha: bool, will_read: bool) -> int32 { return c2d_create_ex(w, h, alpha, will_read); }
+// Puts the canvas at the end of the page's UI area.
+pub fn mount(c: int32) { ui_append(0, c); }
+pub fn mount_in(parent: int32, c: int32) { ui_append(parent, c); }
+pub fn style(c: int32, name: string, value: string) { ui_set_style(c, name, value); }
+pub fn release(h: int32) { c2d_release(h); }
+pub fn width(c: int32) -> int32 { return c2d_width(c); }
+pub fn height(c: int32) -> int32 { return c2d_height(c); }
+// Resizing clears the canvas and resets its state, like setting canvas.width.
+pub fn resize(c: int32, w: int32, h: int32) { c2d_resize(c, w, h); }
+pub fn device_pixel_ratio() -> float64 { return c2d_dpr(); }
+pub fn to_data_url(c: int32) -> string { return c2d_to_data_url(c, "image/png", 1.0); }
+pub fn to_data_url_as(c: int32, mime: string, quality: float64) -> string { return c2d_to_data_url(c, mime, quality); }
+
+// ---- state and transforms ----
+
+pub fn save(c: int32) { c2d_save(c); }
+pub fn restore(c: int32) { c2d_restore(c); }
+pub fn reset(c: int32) { c2d_reset(c); }
+pub fn scale(c: int32, x: float64, y: float64) { c2d_scale(c, x, y); }
+pub fn rotate(c: int32, radians: float64) { c2d_rotate(c, radians); }
+pub fn translate(c: int32, x: float64, y: float64) { c2d_translate(c, x, y); }
+// Multiplies the current matrix by [a c e; b d f; 0 0 1].
+pub fn transform(c: int32, a: float64, b: float64, cc: float64, d: float64, e: float64, f: float64) { c2d_transform(c, a, b, cc, d, e, f); }
+pub fn set_transform(c: int32, a: float64, b: float64, cc: float64, d: float64, e: float64, f: float64) { c2d_set_transform(c, a, b, cc, d, e, f); }
+pub fn reset_transform(c: int32) { c2d_reset_transform(c); }
+// One entry of the current matrix: 0=a 1=b 2=c 3=d 4=e 5=f.
+pub fn get_transform(c: int32, i: int32) -> float64 { return c2d_get_transform(c, i); }
+
+// ---- styles ----
+
+pub fn set_fill(c: int32, css: string) { c2d_set_str(c, "fillStyle", css); }
+pub fn set_stroke(c: int32, css: string) { c2d_set_str(c, "strokeStyle", css); }
+pub fn set_fill_gradient(c: int32, g: int32) { c2d_set_fill_gradient(c, g); }
+pub fn set_stroke_gradient(c: int32, g: int32) { c2d_set_stroke_gradient(c, g); }
+pub fn set_fill_pattern(c: int32, p: int32) { c2d_set_fill_pattern(c, p); }
+pub fn set_stroke_pattern(c: int32, p: int32) { c2d_set_stroke_pattern(c, p); }
+pub fn set_alpha(c: int32, a: float64) { c2d_set_num(c, "globalAlpha", a); }
+pub fn alpha(c: int32) -> float64 { return c2d_get_num(c, "globalAlpha"); }
+// "source-over" (default), "multiply", "screen", "lighter", "destination-out", "xor", ...
+pub fn set_composite(c: int32, op: string) { c2d_set_str(c, "globalCompositeOperation", op); }
+pub fn composite(c: int32) -> string { return c2d_get_str(c, "globalCompositeOperation"); }
+pub fn set_line_width(c: int32, w: float64) { c2d_set_num(c, "lineWidth", w); }
+pub fn line_width(c: int32) -> float64 { return c2d_get_num(c, "lineWidth"); }
+// "butt" | "round" | "square"
+pub fn set_line_cap(c: int32, cap: string) { c2d_set_str(c, "lineCap", cap); }
+// "miter" | "round" | "bevel"
+pub fn set_line_join(c: int32, join: string) { c2d_set_str(c, "lineJoin", join); }
+pub fn set_miter_limit(c: int32, v: float64) { c2d_set_num(c, "miterLimit", v); }
+// Dash lengths, alternating dash and gap: "5,3". "" is a solid line.
+pub fn set_line_dash(c: int32, csv: string) { c2d_set_line_dash(c, csv); }
+pub fn line_dash(c: int32) -> string { return c2d_get_line_dash(c); }
+pub fn set_line_dash_offset(c: int32, v: float64) { c2d_set_num(c, "lineDashOffset", v); }
+pub fn set_shadow(c: int32, css: string, blur: float64, dx: float64, dy: float64) {
+  c2d_set_str(c, "shadowColor", css);
+  c2d_set_num(c, "shadowBlur", blur);
+  c2d_set_num(c, "shadowOffsetX", dx);
+  c2d_set_num(c, "shadowOffsetY", dy);
+}
+pub fn clear_shadow(c: int32) { c2d_set_str(c, "shadowColor", "rgba(0,0,0,0)"); c2d_set_num(c, "shadowBlur", 0.0); c2d_set_num(c, "shadowOffsetX", 0.0); c2d_set_num(c, "shadowOffsetY", 0.0); }
+pub fn set_smoothing(c: int32, on: bool) { c2d_set_bool(c, "imageSmoothingEnabled", on); }
+// "low" | "medium" | "high"
+pub fn set_smoothing_quality(c: int32, q: string) { c2d_set_str(c, "imageSmoothingQuality", q); }
+// A CSS filter list: "blur(2px) grayscale(1)". "none" removes it.
+pub fn set_filter(c: int32, css: string) { c2d_set_str(c, "filter", css); }
+
+// ---- rectangles ----
+
+pub fn clear_rect(c: int32, x: float64, y: float64, w: float64, h: float64) { c2d_clear_rect(c, x, y, w, h); }
+pub fn fill_rect(c: int32, x: float64, y: float64, w: float64, h: float64) { c2d_fill_rect(c, x, y, w, h); }
+pub fn stroke_rect(c: int32, x: float64, y: float64, w: float64, h: float64) { c2d_stroke_rect(c, x, y, w, h); }
+// Clears the whole canvas to transparent, whatever the current transform.
+pub fn clear(c: int32) {
+  c2d_save(c);
+  c2d_reset_transform(c);
+  c2d_clear_rect(c, 0.0, 0.0, (c2d_width(c)) as float64, (c2d_height(c)) as float64);
+  c2d_restore(c);
+}
+// Paints the whole canvas with a solid color, whatever the current transform.
+pub fn fill_all(c: int32, css: string) {
+  c2d_save(c);
+  c2d_reset_transform(c);
+  c2d_set_str(c, "fillStyle", css);
+  c2d_fill_rect(c, 0.0, 0.0, (c2d_width(c)) as float64, (c2d_height(c)) as float64);
+  c2d_restore(c);
+}
+
+// ---- paths ----
+// `t` is a canvas (its current path) or a handle from path_new / path_from_svg.
+
+pub fn begin_path(c: int32) { c2d_begin_path(c); }
+pub fn close_path(t: int32) { c2d_close_path(t); }
+pub fn move_to(t: int32, x: float64, y: float64) { c2d_move_to(t, x, y); }
+pub fn line_to(t: int32, x: float64, y: float64) { c2d_line_to(t, x, y); }
+// Cubic bezier through control points (x1,y1) and (x2,y2) to (x,y).
+pub fn bezier_to(t: int32, x1: float64, y1: float64, x2: float64, y2: float64, x: float64, y: float64) { c2d_bezier_to(t, x1, y1, x2, y2, x, y); }
+// Quadratic bezier through control point (x1,y1) to (x,y).
+pub fn quad_to(t: int32, x1: float64, y1: float64, x: float64, y: float64) { c2d_quad_to(t, x1, y1, x, y); }
+pub fn arc(t: int32, x: float64, y: float64, r: float64, from: float64, to: float64) { c2d_arc(t, x, y, r, from, to, false); }
+pub fn arc_ccw(t: int32, x: float64, y: float64, r: float64, from: float64, to: float64) { c2d_arc(t, x, y, r, from, to, true); }
+pub fn arc_to(t: int32, x1: float64, y1: float64, x2: float64, y2: float64, r: float64) { c2d_arc_to(t, x1, y1, x2, y2, r); }
+pub fn ellipse(t: int32, x: float64, y: float64, rx: float64, ry: float64, rotation: float64, from: float64, to: float64) { c2d_ellipse(t, x, y, rx, ry, rotation, from, to, false); }
+pub fn rect(t: int32, x: float64, y: float64, w: float64, h: float64) { c2d_rect(t, x, y, w, h); }
+pub fn round_rect(t: int32, x: float64, y: float64, w: float64, h: float64, r: float64) { c2d_round_rect(t, x, y, w, h, r); }
+pub fn circle(t: int32, x: float64, y: float64, r: float64) { c2d_move_to(t, x + r, y); c2d_arc(t, x, y, r, 0.0, TAU, false); c2d_close_path(t); }
+pub fn fill(c: int32) { c2d_fill(c, "nonzero"); }
+pub fn fill_evenodd(c: int32) { c2d_fill(c, "evenodd"); }
+pub fn stroke(c: int32) { c2d_stroke(c); }
+// Everything drawn after this is clipped to the path, until restore.
+pub fn clip(c: int32) { c2d_clip(c, "nonzero"); }
+pub fn clip_evenodd(c: int32) { c2d_clip(c, "evenodd"); }
+pub fn fill_path(c: int32, p: int32) { c2d_fill_path(c, p, "nonzero"); }
+pub fn fill_path_evenodd(c: int32, p: int32) { c2d_fill_path(c, p, "evenodd"); }
+pub fn stroke_path(c: int32, p: int32) { c2d_stroke_path(c, p); }
+pub fn clip_path(c: int32, p: int32) { c2d_clip_path(c, p, "nonzero"); }
+pub fn in_path(c: int32, x: float64, y: float64) -> bool { return c2d_in_path(c, x, y, "nonzero"); }
+pub fn path_contains(c: int32, p: int32, x: float64, y: float64) -> bool { return c2d_in_path_p(c, p, x, y, "nonzero"); }
+pub fn in_stroke(c: int32, x: float64, y: float64) -> bool { return c2d_in_stroke(c, x, y); }
+pub fn path_in_stroke(c: int32, p: int32, x: float64, y: float64) -> bool { return c2d_in_stroke_p(c, p, x, y); }
+// A reusable path. SVG path data works too: path_from_svg("M10 10 L90 90 Z").
+pub fn path_new() -> int32 { return c2d_path_new(); }
+pub fn path_from_svg(d: string) -> int32 { return c2d_path_from_svg(d); }
+pub fn path_add(p: int32, q: int32) { c2d_path_add(p, q, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0); }
+pub fn path_add_transformed(p: int32, q: int32, a: float64, b: float64, cc: float64, d: float64, e: float64, f: float64) { c2d_path_add(p, q, a, b, cc, d, e, f); }
+
+// Convenience shapes (each begins its own path).
+pub fn fill_circle(c: int32, x: float64, y: float64, r: float64) { c2d_begin_path(c); circle(c, x, y, r); c2d_fill(c, "nonzero"); }
+pub fn stroke_circle(c: int32, x: float64, y: float64, r: float64) { c2d_begin_path(c); circle(c, x, y, r); c2d_stroke(c); }
+pub fn fill_round_rect(c: int32, x: float64, y: float64, w: float64, h: float64, r: float64) { c2d_begin_path(c); c2d_round_rect(c, x, y, w, h, r); c2d_fill(c, "nonzero"); }
+pub fn stroke_round_rect(c: int32, x: float64, y: float64, w: float64, h: float64, r: float64) { c2d_begin_path(c); c2d_round_rect(c, x, y, w, h, r); c2d_stroke(c); }
+pub fn line(c: int32, x1: float64, y1: float64, x2: float64, y2: float64) { c2d_begin_path(c); c2d_move_to(c, x1, y1); c2d_line_to(c, x2, y2); c2d_stroke(c); }
+
+// ---- text ----
+// Fonts are CSS font shorthand: "italic 600 24px Georgia, serif". A font loaded with font_load
+// is used by its family name.
+
+pub fn set_font(c: int32, css: string) { c2d_set_str(c, "font", css); }
+pub fn font(c: int32) -> string { return c2d_get_str(c, "font"); }
+// "left" | "right" | "center" | "start" | "end"
+pub fn set_text_align(c: int32, v: string) { c2d_set_str(c, "textAlign", v); }
+// "top" | "hanging" | "middle" | "alphabetic" | "ideographic" | "bottom"
+pub fn set_text_baseline(c: int32, v: string) { c2d_set_str(c, "textBaseline", v); }
+pub fn set_text_direction(c: int32, v: string) { c2d_set_str(c, "direction", v); }
+pub fn set_letter_spacing(c: int32, css: string) { c2d_set_str(c, "letterSpacing", css); }
+pub fn set_word_spacing(c: int32, css: string) { c2d_set_str(c, "wordSpacing", css); }
+pub fn set_font_kerning(c: int32, v: string) { c2d_set_str(c, "fontKerning", v); }
+pub fn set_font_stretch(c: int32, v: string) { c2d_set_str(c, "fontStretch", v); }
+pub fn set_font_variant_caps(c: int32, v: string) { c2d_set_str(c, "fontVariantCaps", v); }
+pub fn set_text_rendering(c: int32, v: string) { c2d_set_str(c, "textRendering", v); }
+pub fn fill_text(c: int32, s: string, x: float64, y: float64) { c2d_fill_text(c, s, x, y, -1.0); }
+pub fn stroke_text(c: int32, s: string, x: float64, y: float64) { c2d_stroke_text(c, s, x, y, -1.0); }
+// Squeezes the text to at most max_width when it would be wider.
+pub fn fill_text_max(c: int32, s: string, x: float64, y: float64, max_width: float64) { c2d_fill_text(c, s, x, y, max_width); }
+pub fn stroke_text_max(c: int32, s: string, x: float64, y: float64, max_width: float64) { c2d_stroke_text(c, s, x, y, max_width); }
+// Width of the text in the current font.
+pub fn measure(c: int32, s: string) -> float64 { return c2d_measure(c, s); }
+// Any TextMetrics field of the LAST measure call on this canvas: "width", "actualBoundingBoxLeft",
+// "actualBoundingBoxRight", "actualBoundingBoxAscent", "actualBoundingBoxDescent",
+// "fontBoundingBoxAscent", "fontBoundingBoxDescent", "emHeightAscent", "emHeightDescent",
+// "hangingBaseline", "alphabeticBaseline", "ideographicBaseline".
+pub fn metric(c: int32, name: string) -> float64 { return c2d_metric(c, name); }
+// Starts loading a font file (a url or data: url) under a family name. Check font_status
+// ("loading" | "loaded" | "error") or wait with font_on_load before drawing with it.
+pub fn font_load(family: string, url: string) -> int32 { return c2d_font_load(family, url); }
+pub fn font_status(f: int32) -> string { return c2d_font_status(f); }
+pub fn font_on_load(f: int32, then: fn()) { c2d_font_on_load(f, then); }
+pub fn fonts_ready() -> bool { return c2d_fonts_ready(); }
+
+// ---- gradients and patterns ----
+
+pub fn linear_gradient(c: int32, x0: float64, y0: float64, x1: float64, y1: float64) -> int32 { return c2d_linear_gradient(c, x0, y0, x1, y1); }
+pub fn radial_gradient(c: int32, x0: float64, y0: float64, r0: float64, x1: float64, y1: float64, r1: float64) -> int32 { return c2d_radial_gradient(c, x0, y0, r0, x1, y1, r1); }
+pub fn conic_gradient(c: int32, start: float64, x: float64, y: float64) -> int32 { return c2d_conic_gradient(c, start, x, y); }
+// offset runs 0.0 to 1.0.
+pub fn color_stop(g: int32, offset: float64, css: string) { c2d_gradient_stop(g, offset, css); }
+// src is a canvas or a loaded image. repeat: "repeat" | "repeat-x" | "repeat-y" | "no-repeat".
+pub fn pattern(c: int32, src: int32, repeat: string) -> int32 { return c2d_pattern(c, src, repeat); }
+pub fn pattern_transform(p: int32, a: float64, b: float64, cc: float64, d: float64, e: float64, f: float64) { c2d_pattern_transform(p, a, b, cc, d, e, f); }
+
+// ---- images ----
+// An image loads in the background: draw it from the callback, or check image_ready.
+
+pub fn image_load(url: string) -> int32 { return c2d_image_load(url); }
+// Decodes PNG/JPEG/GIF/WebP/SVG bytes; mime like "image/png".
+pub fn image_from_bytes(data: bytes, mime: string) -> int32 { return c2d_image_from_bytes(data, mime); }
+pub fn image_ready(i: int32) -> bool { return c2d_image_ready(i); }
+pub fn image_failed(i: int32) -> bool { return c2d_image_failed(i); }
+pub fn image_on_load(i: int32, then: fn()) { c2d_image_on_load(i, then); }
+pub fn image_width(i: int32) -> float64 { return c2d_image_width(i); }
+pub fn image_height(i: int32) -> float64 { return c2d_image_height(i); }
+// src is a loaded image or another canvas.
+pub fn draw_image(c: int32, src: int32, x: float64, y: float64) { c2d_draw_image(c, src, x, y); }
+pub fn draw_image_scaled(c: int32, src: int32, x: float64, y: float64, w: float64, h: float64) { c2d_draw_image_scaled(c, src, x, y, w, h); }
+pub fn draw_image_sub(c: int32, src: int32, sx: float64, sy: float64, sw: float64, sh: float64, dx: float64, dy: float64, dw: float64, dh: float64) { c2d_draw_image_sub(c, src, sx, sy, sw, sh, dx, dy, dw, dh); }
+
+// ---- pixels ----
+// Image data is w*h*4 bytes of R,G,B,A (0..255), row by row; a pixel packs as 0xRRGGBBAA.
+
+pub fn get_image_data(c: int32, x: int32, y: int32, w: int32, h: int32) -> int32 { return c2d_get_image_data(c, x, y, w, h); }
+pub fn image_data_new(w: int32, h: int32) -> int32 { return c2d_image_data_new(w, h); }
+pub fn image_data_width(d: int32) -> int32 { return c2d_image_data_width(d); }
+pub fn image_data_height(d: int32) -> int32 { return c2d_image_data_height(d); }
+pub fn pixel(d: int32, x: int32, y: int32) -> uint32 { return c2d_pixel(d, x, y); }
+pub fn set_pixel(d: int32, x: int32, y: int32, rgba: uint32) { c2d_set_pixel(d, x, y, rgba); }
+pub fn image_data_bytes(d: int32) -> bytes { return c2d_image_data_bytes(d); }
+pub fn image_data_set_bytes(d: int32, data: bytes) { c2d_image_data_set_bytes(d, data); }
+pub fn put_image_data(c: int32, d: int32, x: int32, y: int32) { c2d_put_image_data(c, d, x, y); }
+pub fn put_image_data_part(c: int32, d: int32, x: int32, y: int32, sx: int32, sy: int32, sw: int32, sh: int32) { c2d_put_image_data_dirty(c, d, x, y, sx, sy, sw, sh); }
+
+// ---- events and animation ----
+// Event names are the DOM's: "pointerdown" "pointermove" "pointerup" "click" "wheel" ... on the
+// canvas, and "keydown" "keyup" for the page. Inside the handler read the event with ev_num
+// ("x" and "y" in canvas pixels, "button", "buttons", "dx", "dy", "shift", "ctrl", "alt",
+// "meta" as 0/1) and ev_str ("key", "code").
+
+pub fn on(c: int32, name: string, handler: fn()) { c2d_on(c, name, handler); }
+pub fn ev_num(c: int32, k: string) -> float64 { return c2d_ev_num(c, k); }
+pub fn ev_str(c: int32, k: string) -> string { return c2d_ev_str(c, k); }
+// Runs `frame` once at the next repaint with the time in milliseconds. Call it again from
+// inside `frame` to keep animating. Returns an id for cancel_frame.
+pub fn request_frame(frame: fn(float64)) -> int32 { return c2d_raf(frame); }
+pub fn cancel_frame(id: int32) { c2d_cancel_raf(id); }
+pub fn now() -> float64 { return c2d_now(); }
+
+// ---- colors ----
+
+pub fn rgb(r: int32, g: int32, b: int32) -> string { return "rgb({r}, {g}, {b})"; }
+pub fn rgba(r: int32, g: int32, b: int32, a: float64) -> string { return "rgba({r}, {g}, {b}, {a})"; }
+pub fn hsl(h: float64, s: float64, l: float64) -> string { return "hsl({h} {s}% {l}%)"; }
+pub fn hsla(h: float64, s: float64, l: float64, a: float64) -> string { return "hsl({h} {s}% {l}% / {a})"; }
+
+// ---- the page glue canvas needs (a subset of the ui_ host functions) ----
+extern "js" fn ui_append(parent: int32, child: int32);
+extern "js" fn ui_set_style(h: int32, name: string, value: string);

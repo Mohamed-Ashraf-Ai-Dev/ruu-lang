@@ -1,0 +1,188 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// kitbutton: buttons as tagged kit::Boxes plus a touch state machine. Host-testable: feed it
+// synthetic touch::Events (touch::poll() is empty on the host).
+//
+//   import kit; import kitbutton;
+//   var st = kitbutton::new_state(10);                       // tap slop in px
+//   kitbutton::register(&mut st, 1, kitbutton::default_style());
+//   kit::add(&mut root, kitbutton::button("OK", 1, kit::fixed(100), kit::fixed(44), &kitbutton::default_style()));
+//   kit::layout(&mut root, w, h);
+//   // each frame, for every event e from touch::poll():
+//   kitbutton::on_event(&mut st, &root, e);
+//   let id = kitbutton::take_tapped(&mut st);                // 0 = none
+//   kitbutton::apply(&mut root, &st);                        // swap bg/fg for the current state
+//
+// States per button id: normal, pressed (finger down on it and still over it), disabled
+// (ignores touches). A tap = down on an enabled button, then "up" over the same button where
+// touch::is_tap(e, slop) holds and the press never strayed more than slop (tracked here too,
+// because touch::is_tap only sees events that went through touch::poll). Moving off the
+// button, or past the slop, clears the press (a scroller takes over: see cancel()). "cancel"
+// clears it without a tap.
+
+import kit;
+import touch;
+
+pub struct Style {
+  pub bg: int64, pub fg: int64,                 // 0xRRGGBB normal
+  pub bg_pressed: int64, pub fg_pressed: int64,
+  pub bg_disabled: int64, pub fg_disabled: int64,
+  pub radius: int64,
+}
+
+pub fn default_style() -> Style {
+  return Style { bg: 3368703, fg: 16777215, bg_pressed: 2245529, fg_pressed: 16777215,
+    bg_disabled: 10066329, fg_disabled: 13421772, radius: 8 };
+}
+
+pub fn style(bg: int64, fg: int64, bg_pressed: int64, fg_pressed: int64, bg_disabled: int64, fg_disabled: int64, radius: int64) -> Style {
+  return Style { bg: bg, fg: fg, bg_pressed: bg_pressed, fg_pressed: fg_pressed,
+    bg_disabled: bg_disabled, fg_disabled: fg_disabled, radius: radius };
+}
+
+pub struct State {
+  pub ids: Vec<int64>,          // registered button ids
+  pub styles: Vec<Style>,       // parallel to ids
+  pub off: Vec<bool>,           // parallel: disabled
+  pub pressed: int64,           // id currently pressed, 0 = none
+  pub tapped: int64,            // id of the last unconsumed tap, 0 = none
+  pub slop: int64,
+  pub down_x: int64,
+  pub down_y: int64,
+  pub strayed: bool,            // the current press moved farther than slop
+}
+
+pub fn new_state(slop: int64) -> State {
+  return State { ids: Vec::new(), styles: Vec::new(), off: Vec::new(), pressed: 0, tapped: 0,
+    slop: slop, down_x: 0, down_y: 0, strayed: false };
+}
+
+// A button box: centred text leaf with padding, tagged with `id` and the normal colours.
+pub fn button(text: string, id: int64, w: kit::Size, h: kit::Size, s: &Style) -> kit::Box {
+  var b = kit::leaf(text, w, h);
+  b.pad = kit::pad2(12, 8);
+  // the label is centred in the button on the cross axis too: a leaf is one line tall, so with
+  // the default "start" a fixed-height button drew its label against the top edge
+  b.cross = "center";
+  b.radius = s.radius;
+  return kit::widget(b, id, s.bg, s.fg);
+}
+
+fn index_of(st: &State, id: int64) -> int64 {
+  var i: uint64 = 0;
+  while i < st.ids.len() {
+    if st.ids[i] == id { return i as int64; }
+    i += 1;
+  }
+  return 0 - 1;
+}
+
+// Registers (or restyles) a button id.
+pub fn register(st: &mut State, id: int64, s: Style) {
+  let k = index_of(st, id);
+  if k >= 0 {
+    st.styles[k as uint64] = s;
+    return;
+  }
+  st.ids.push(id);
+  st.styles.push(s);
+  st.off.push(false);
+}
+
+pub fn set_disabled(st: &mut State, id: int64, disabled: bool) {
+  let k = index_of(st, id);
+  if k >= 0 { st.off[k as uint64] = disabled; }
+  if disabled && st.pressed == id { st.pressed = 0; }
+}
+
+pub fn is_disabled(st: &State, id: int64) -> bool {
+  let k = index_of(st, id);
+  if k < 0 { return false; }
+  return st.off[k as uint64];
+}
+
+pub fn pressed_id(st: &State) -> int64 { return st.pressed; }
+
+// Returns the last tap and clears it (0 = no tap since the last call).
+pub fn take_tapped(st: &mut State) -> int64 {
+  let t = st.tapped;
+  st.tapped = 0;
+  return t;
+}
+
+// Drops the current press without a tap (e.g. a scroller started scrolling).
+pub fn cancel(st: &mut State) {
+  st.pressed = 0;
+  st.strayed = false;
+}
+
+fn iabs(v: int64) -> int64 {
+  if v < 0 { return 0 - v; }
+  return v;
+}
+
+fn id_at(root: &kit::Box, clip: &kit::Rect, x: int64, y: int64) -> int64 {
+  if x < clip.x || y < clip.y || x >= clip.x + clip.w || y >= clip.y + clip.h { return 0; }
+  return kit::hit(root, x, y);
+}
+
+// Like on_event, but touches outside `clip` (e.g. a scroll viewport) never hit anything.
+pub fn on_event_in(st: &mut State, root: &kit::Box, clip: kit::Rect, e: touch::Event) {
+  if e.kind == "down" {
+    st.strayed = false;
+    st.pressed = 0;
+    let id = id_at(root, &clip, e.x, e.y);
+    if id != 0 && index_of(st, id) >= 0 && !is_disabled(st, id) {
+      st.pressed = id;
+      st.down_x = e.x;
+      st.down_y = e.y;
+    }
+    return;
+  }
+  if st.pressed == 0 { return; }
+  if e.kind == "move" {
+    if iabs(e.x - st.down_x) > st.slop || iabs(e.y - st.down_y) > st.slop {
+      st.strayed = true;
+      st.pressed = 0;
+      return;
+    }
+    if id_at(root, &clip, e.x, e.y) != st.pressed { st.pressed = 0; }
+    return;
+  }
+  if e.kind == "up" {
+    let id = st.pressed;
+    let over = id_at(root, &clip, e.x, e.y);
+    st.pressed = 0;
+    if over == id && !st.strayed && touch::is_tap(e, st.slop) { st.tapped = id; }
+    return;
+  }
+  if e.kind == "cancel" { st.pressed = 0; st.strayed = false; }
+}
+
+// Feeds one touch event; the whole root rect is the touchable area.
+pub fn on_event(st: &mut State, root: &kit::Box, e: touch::Event) {
+  let clip = root.rect;
+  on_event_in(st, root, clip, e);
+}
+
+// Sets bg/fg of every registered button box in the tree from its state
+// (disabled > pressed > normal). Boxes whose id is not registered are left alone.
+pub fn apply(b: &mut kit::Box, st: &State) {
+  if b.id != 0 {
+    let k = index_of(st, b.id);
+    if k >= 0 {
+      let s = st.styles[k as uint64];
+      if st.off[k as uint64] {
+        b.bg = s.bg_disabled; b.fg = s.fg_disabled;
+      } else if st.pressed == b.id {
+        b.bg = s.bg_pressed; b.fg = s.fg_pressed;
+      } else {
+        b.bg = s.bg; b.fg = s.fg;
+      }
+    }
+  }
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    apply(&mut b.children[i], st);
+    i += 1;
+  }
+}

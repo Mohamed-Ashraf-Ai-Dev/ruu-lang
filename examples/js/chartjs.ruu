@@ -1,0 +1,145 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A Ruu wrapper over Chart.js (https://www.chartjs.org, loaded as a plain <script>).
+// Written entirely in Ruu on top of the js library.
+import js;
+import web;
+import reactive;
+
+// Load Chart.js from `url`, then run `ready`.
+pub fn load(url: string, ready: fn(), failed: fn(string)) {
+  js::load_script(url, ready, failed);
+}
+
+// A new <canvas> appended to the page's UI area (id "ui"), sized w x h.
+pub fn canvas(w: int32, h: int32) -> Result<js::Value> {
+  let doc = js::global().get("document")?;
+  let c = doc.call1("createElement", js::str("canvas"))?;
+  c.set_num("width", w as float64)?;
+  c.set_num("height", h as float64)?;
+  let host = doc.call1("getElementById", js::str("ui"))?;
+  host.call1("appendChild", c)?;
+  return core::ok(c);
+}
+
+var canvas_seq: int32 = 0;
+
+// A canvas inside `parent` (a web::Node, for example a ui page element), so a routed page owns
+// its chart. It is `w` x `h` at most: on a narrower container it shrinks to the container's
+// width with the same aspect ratio (a 560x320 canvas becomes 358x205 on a 390 px phone with
+// a 16 px page margin), so it is never clipped. Chart.js keeps the canvas size (responsive is
+// off in `chart`), so make the canvas the size you want before calling `chart`.
+pub fn canvas_in(parent: web::Node, w: int32, h: int32) -> Result<js::Value> {
+  let avail = fit_width(parent, w);
+  let ph = (h as float64) * (avail as float64) / (w as float64);
+  canvas_seq += 1;
+  let id = "ruu-chart-" + to_string(canvas_seq);
+  let c = web::create("canvas");
+  c.set_attr("id", id);
+  c.set_attr("width", to_string(avail));
+  c.set_attr("height", to_string(ph as int32));
+  c.set_style("max-width", "100%");
+  c.set_style("display", "block");
+  parent.append(c);
+  let doc = js::global().get("document")?;
+  return doc.call1("getElementById", js::str(id));
+}
+
+// Chart.js (responsive off) writes the canvas style once and never again, so clear it first and
+// let `resize` write the new one.
+fn resize_to(ch: js::Value, cw: float64, chh: float64) -> Result<bool> {
+  let cv = ch.get("canvas")?;
+  let st = cv.get("style")?;
+  st.set_str("width", "")?;
+  st.set_str("height", "")?;
+  ch.call2("resize", js::num(cw), js::num(chh))?;
+  return core::ok(true);
+}
+
+// Keeps a chart made by `canvas_in` fitted when its container changes size (a phone turned
+// sideways, a desktop window dragged): a ResizeObserver on `parent` calls Chart.js
+// `chart.resize(width, height)` with the container's new width (capped at `w`, at least 120) and
+// the `w` x `h` aspect ratio. `w` and `h` are the numbers you gave `canvas_in`. The observer is
+// stopped when the ui page goes away, if you call this while a page or effect is rendering. From a
+// later callback (after `load`, as in the lab) there is no page to attach to, so it stays until
+// the element is gone; a removed element is never measured again, so it costs one idle observer.
+pub fn fit_on_resize(parent: web::Node, ch: js::Value, w: int32, h: int32) {
+  js::pin(ch);
+  let ob = web::on_resize(parent, |cw: float64, chh: float64| {
+    if cw <= 0.0 { return; }
+    var avail = cw as int32;
+    if avail < 120 { avail = 120; }
+    if avail > w { avail = w; }
+    let ph = (h as float64) * (avail as float64) / (w as float64);
+    resize_to(ch, avail as float64, ph);
+  });
+  reactive::cleanup(|| { ob.stop(); js::release(ch); });
+}
+
+// The width to draw at: `want`, or the container's width when that is smaller (at least 120).
+pub fn fit_width(parent: web::Node, want: int32) -> int32 {
+  var have = parent.width() as int32;
+  if have <= 0 { have = web::width() as int32 - 32; }
+  if have < 120 { have = 120; }
+  if have < want { return have; }
+  return want;
+}
+
+// The type of a chart ("bar", "line", ...), read from its config. (js::Value.kind() is the
+// JavaScript typeof, "object" for any chart.)
+pub fn chart_type(ch: js::Value) -> string {
+  match ch.get("config") {
+    Result::Ok(cfg) => {
+      match cfg.get("type") {
+        Result::Ok(t) => { return t.to_str(); }
+        Result::Err(e) => { return ""; }
+      }
+    }
+    Result::Err(e) => { return ""; }
+  }
+}
+
+fn labels_of(labels: Vec<string>) -> js::Value {
+  let a = js::array();
+  var i: uint64 = 0;
+  while i < labels.len() { a.push(js::str(labels[i])); i += 1; }
+  return a;
+}
+
+fn numbers_of(xs: Vec<float64>) -> js::Value {
+  let a = js::array();
+  var i: uint64 = 0;
+  while i < xs.len() { a.push(js::num(xs[i])); i += 1; }
+  return a;
+}
+
+// kind: "bar", "line", "pie", "doughnut", "radar" ...
+pub fn chart(c: js::Value, kind: string, title: string, labels: Vec<string>, name: string, data: Vec<float64>, color: string) -> Result<js::Value> {
+  let ds = js::object();
+  ds.set_str("label", name)?;
+  ds.set("data", numbers_of(data))?;
+  ds.set_str("backgroundColor", color)?;
+  ds.set_str("borderColor", color)?;
+  let dss = js::array();
+  dss.push(ds);
+  let d = js::object();
+  d.set("labels", labels_of(labels))?;
+  d.set("datasets", dss)?;
+  let title_o = js::object();
+  title_o.set_bool("display", true)?;
+  title_o.set_str("text", title)?;
+  let plugins = js::object();
+  plugins.set("title", title_o)?;
+  let options = js::object();
+  options.set_bool("responsive", false)?;
+  options.set_bool("animation", false)?;
+  options.set("plugins", plugins)?;
+  let cfg = js::object();
+  cfg.set_str("type", kind)?;
+  cfg.set("data", d)?;
+  cfg.set("options", options)?;
+  let ctor = js::global().get("Chart")?;
+  var args: Vec<js::Value> = Vec::new();
+  args.push(c);
+  args.push(cfg);
+  return ctor.construct(args);
+}

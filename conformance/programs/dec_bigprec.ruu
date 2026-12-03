@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Decimals past 128 bits: every backend keeps full precision.
+fn main() {
+  let big = 123456789012345678901234567890.123456789d;
+  print(to_string(big * 10d));
+  let huge = big * big * big;
+  print(to_string(huge));
+  print(to_string(huge + huge));
+  print(to_string(huge - huge));
+  print(to_string(huge - 1d));
+  print(to_string(huge > big));
+  print(to_string(huge == huge));
+  print(to_string(math::decimal_compare(big, huge)));
+  print(to_string(-huge));
+  print(to_string(math::abs_decimal(-huge)));
+  print(to_string(math::sign_decimal(-huge)));
+  print(to_string(math::decimal_is_negative(-huge)));
+  print(to_string(math::decimal_is_zero(huge - huge)));
+  match math::decimal_div(huge, 7d, 5, "half_up") { Ok(x) => { print(to_string(x)); } Err(e) => { print(e.code); } }
+  match math::decimal_div(huge, huge, 3, "down") { Ok(x) => { print(to_string(x)); } Err(e) => { print(e.code); } }
+  match math::decimal_rescale(huge, 2, "half_even") { Ok(x) => { print(to_string(x)); } Err(e) => { print(e.code); } }
+  match math::decimal_rescale(big, 40, "down") { Ok(x) => { print(to_string(x)); } Err(e) => { print(e.code); } }
+  print(to_string(div_round(huge, 3d, 6, "floor")));
+  match math::decimal_parse("99999999999999999999999999999999999999999999.5") { Ok(x) => { print(to_string(x * 2d)); } Err(e) => { print(e.code); } }
+  print(math::decimal_format(huge));
+  print(to_string(100000000000000000000000000000000000000000.00d + 0.01d));
+  print(to_string(1.5d * 1000000000000000000000000000000000000000000d));
+}

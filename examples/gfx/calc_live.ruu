@@ -1,0 +1,235 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The calculator of calc_app.ruu as a live wasm app: the same logic on gfx_fb (the wasm
+// framebuffer), with its state in wasm state slots between events. calc_wasm.ruu exports the
+// handlers; tests/gfx_wasm_apps.test.js drives them in Chrome and on the interpreter.
+//
+// Slots: 0 acc, 1 entry, 2 digits, 3 op, 4 typing, 5 error code (0 none, 1 div by 0, 2 overflow),
+// 6 the key held down (-1 none).
+import gfx_fb;
+import kit;
+
+pub struct Calc {
+  ui: gfx_fb::Ui,
+  acc: int64,       // the left operand
+  entry: int64,     // the number being typed
+  digits: int32,    // digits typed so far (at most 9, so a product fits in int64)
+  op: int32,        // 0 none, 1 +, 2 -, 3 *, 4 /
+  typing: bool,     // entry holds typed digits (false right after an operator or equals)
+  error: int32,     // 0, or a code shown as text instead of the number (1 div by 0, 2 overflow)
+  shown: int32,     // id of the display label
+}
+
+// Key layout, row by row. Ids are the order of add_button.
+fn key_labels() -> Vec<string> {
+  return Vec::from(["C", "<", "/", "*", "7", "8", "9", "-", "4", "5", "6", "+", "1", "2", "3", "0", "00", ".", "="]);
+}
+
+struct Pos { x: int32, y: int32, h: int32 }
+
+// Column, row and extra height of key i. The last key ("=") is two rows tall.
+fn key_pos(i: uint64) -> Pos {
+  if i == 18 { return Pos { x: 3, y: 3, h: 50 }; }
+  if i < 15 { return Pos { x: (i % 4) as int32, y: (i / 4) as int32, h: 0 }; }
+  return Pos { x: ((i + 1) % 4) as int32, y: ((i + 1) / 4) as int32, h: 0 };
+}
+
+pub fn new_calc() -> Calc {
+  var ui = gfx_fb::new_ui(gfx_fb::rgb(30, 32, 40));
+  let shown = gfx_fb::add_label(&mut ui, 14, 22, "0", 3, gfx_fb::rgb(255, 255, 255));
+  let labels = key_labels();
+  var i: uint64 = 0;
+  while i < labels.len() {
+    let p = key_pos(i);
+    var color = gfx_fb::rgb(70, 74, 90);
+    if p.x == 3 { color = gfx_fb::rgb(230, 130, 30); }
+    if p.y == 0 && p.x < 2 { color = gfx_fb::rgb(160, 60, 60); }
+    gfx_fb::add_button(&mut ui, 8 + p.x * 58, 70 + p.y * 50, 54, 46 + p.h, labels[i], color);
+    i += 1;
+  }
+  return Calc { ui: ui, acc: 0, entry: 0, digits: 0, op: 0, typing: false, error: 0, shown: shown };
+}
+
+fn apply(a: int64, op: int32, b: int64) -> int64 {
+  if op == 1 { return a + b; }
+  if op == 2 { return a - b; }
+  if op == 3 { return a * b; }
+  return a / b;
+}
+
+fn too_big(v: int64) -> bool {
+  return v > 999999999 || v < -999999999;
+}
+
+fn refresh(c: &mut Calc) {
+  if c.error != 0 {
+    gfx_fb::set_label(&mut c.ui, c.shown, if c.error == 1 { "div by 0" } else { "overflow" });
+    return;
+  }
+  let v = if c.typing { c.entry } else { c.acc };
+  gfx_fb::set_label(&mut c.ui, c.shown, "{v}");
+}
+
+fn clear_all(c: &mut Calc) {
+  c.acc = 0; c.entry = 0; c.digits = 0; c.op = 0; c.typing = false; c.error = 0;
+}
+
+fn type_digit(c: &mut Calc, d: int64) {
+  if c.error != 0 { clear_all(c); }
+  if !c.typing { c.entry = 0; c.digits = 0; c.typing = true; }
+  if c.digits >= 9 { return; }
+  c.entry = c.entry * 10 + d;
+  if c.entry != 0 { c.digits += 1; }
+}
+
+// Applies the pending operator to what is on screen.
+fn evaluate(c: &mut Calc) {
+  if c.op == 0 {
+    if c.typing { c.acc = c.entry; c.typing = false; }
+    return;
+  }
+  let rhs = if c.typing { c.entry } else { c.acc };
+  if c.op == 4 && rhs == 0 {
+    clear_all(c);
+    c.error = 1;
+    return;
+  }
+  let r = apply(c.acc, c.op, rhs);
+  if too_big(r) {
+    clear_all(c);
+    c.error = 2;
+    return;
+  }
+  c.acc = r; c.op = 0; c.typing = false;
+}
+
+fn press_op(c: &mut Calc, op: int32) {
+  if c.error != 0 { return; }
+  if c.typing && c.op != 0 { evaluate(c); }
+  else if c.typing { c.acc = c.entry; c.typing = false; }
+  c.op = op;
+}
+
+// The value of a one-digit key, or -1.
+fn digit_of(key: string) -> int64 {
+  match string::parse_int(key) {
+    Ok(d) => { return d; }
+    Err(err) => { return -1; }
+  }
+}
+
+fn backspace(c: &mut Calc) {
+  if !c.typing { return; }
+  c.entry = c.entry / 10;
+  c.digits = if c.digits > 0 { c.digits - 1 } else { 0 };
+}
+
+// A key by its label: "7", "+", "C" ...
+pub fn press(c: &mut Calc, key: string) {
+  if key == "C" { clear_all(c); }
+  else if key == "<" { backspace(c); }
+  else if key == "+" { press_op(c, 1); }
+  else if key == "-" { press_op(c, 2); }
+  else if key == "*" { press_op(c, 3); }
+  else if key == "/" { press_op(c, 4); }
+  else if key == "=" { evaluate(c); }
+  else if key == "00" { type_digit(c, 0); type_digit(c, 0); }
+  else if key == "." { }
+  else if digit_of(key) >= 0 { type_digit(c, digit_of(key)); }
+  refresh(c);
+}
+
+pub fn pointer_down(c: &mut Calc, x: int32, y: int32) { gfx_fb::pointer_down(&mut c.ui, x, y); }
+pub fn pointer_move(c: &mut Calc, x: int32, y: int32) { gfx_fb::pointer_move(&mut c.ui, x, y); }
+
+pub fn pointer_up(c: &mut Calc, x: int32, y: int32) {
+  let id = gfx_fb::pointer_up(&mut c.ui, x, y);
+  if id >= 0 {
+    let labels = key_labels();
+    press(c, labels[id as uint64]);
+  }
+}
+
+// Keyboard (DOM key codes, see kit::from_key): digits, - * / on the keypad or main keys, Enter or
+// '=' for equals, Backspace (8), 'c' or Escape (27) to clear. A typed '+' needs the keypad.
+pub fn key_down(c: &mut Calc, code: int32) {
+  if code == 13 { press(c, "="); }
+  else if code == 8 { press(c, "<"); }
+  else if code == 67 || code == 27 { press(c, "C"); }
+  else if string::char_len(kit::ch(kit::from_key(code))) > 0 { press(c, kit::ch(kit::from_key(code))); }
+}
+
+pub fn render(cv: &mut gfx_fb::Canvas, c: &Calc) {
+  gfx_fb::draw_ui(cv, &c.ui);
+  gfx_fb::stroke_rect(cv, 8, 12, 224, 46, 1, gfx_fb::rgb(90, 94, 110));
+  if c.op != 0 && !c.typing {
+    let sym = if c.op == 1 { "+" } else if c.op == 2 { "-" } else if c.op == 3 { "*" } else { "/" };
+    gfx_fb::draw_text(cv, sym, 216, 14, 1, gfx_fb::rgb(230, 130, 30));
+  }
+}
+
+
+// ---- the live layer: state in slots, one event in, one picture out ----
+
+fn load() -> Calc {
+  var c = new_calc();
+  c.acc = wasm::state_i(0);
+  c.entry = wasm::state_i(1);
+  c.digits = wasm::state_i(2) as int32;
+  c.op = wasm::state_i(3) as int32;
+  c.typing = wasm::state_i(4) != 0;
+  c.error = wasm::state_i(5) as int32;
+  refresh(&mut c);
+  return c;
+}
+
+fn store(c: &Calc) {
+  wasm::state_set_i(0, c.acc);
+  wasm::state_set_i(1, c.entry);
+  wasm::state_set_i(2, c.digits as int64);
+  wasm::state_set_i(3, c.op as int64);
+  wasm::state_set_i(4, if c.typing { 1 } else { 0 });
+  wasm::state_set_i(5, c.error as int64);
+}
+
+fn draw(c: &Calc) {
+  var cv = gfx_fb::new_canvas(240, 320);
+  render(&mut cv, c);
+}
+
+pub fn init() {
+  wasm::state_set_i(6, -1);
+  let c = load();
+  draw(&c);
+}
+
+pub fn on_pointer_down(x: int32, y: int32) {
+  var c = load();
+  pointer_down(&mut c, x, y);
+  wasm::state_set_i(6, c.ui.pressed as int64);
+  draw(&c);
+}
+
+pub fn on_pointer_move(x: int32, y: int32) {
+  let held = wasm::state_i(6) as int32;
+  if held < 0 { return; }
+  var c = load();
+  c.ui.pressed = held;
+  pointer_move(&mut c, x, y);
+  draw(&c);
+}
+
+pub fn on_pointer_up(x: int32, y: int32) {
+  var c = load();
+  c.ui.pressed = wasm::state_i(6) as int32;
+  wasm::state_set_i(6, -1);
+  pointer_up(&mut c, x, y);
+  store(&c);
+  draw(&c);
+}
+
+pub fn on_key_down(code: int32) {
+  var c = load();
+  key_down(&mut c, code);
+  store(&c);
+  draw(&c);
+}

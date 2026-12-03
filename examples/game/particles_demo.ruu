@@ -1,0 +1,15 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Particles demo: a firework burst under gravity; prints how many are alive over time.
+import particles;
+
+fn main() {
+  var p = particles::new(2024, 500);
+  let made = particles::burst(&mut p, 120, 100.0, 200.0, 30.0, 90.0, -1.5707963267948966, 3.0, 0.8, 2.0, 3.0, 0.0);
+  print("burst made " + to_string(made));
+  var t = 0;
+  while t < 180 {
+    particles::update(&mut p, 1.0 / 60.0, 0.0, 60.0);
+    if t % 30 == 29 { print("t=" + to_string(t + 1) + " alive " + to_string(particles::count(&p))); }
+    t += 1;
+  }
+}

@@ -1,0 +1,5 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn main() {
+  let big: int128 = 18446744073709551616;
+  print(to_string(big as int64));
+}

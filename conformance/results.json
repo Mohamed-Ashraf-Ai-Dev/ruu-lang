@@ -1,0 +1,5993 @@
+{
+  "reference": "interpreted",
+  "backends": [
+    {
+      "id": "js",
+      "ready": true,
+      "reason": null
+    },
+    {
+      "id": "llvm",
+      "ready": true,
+      "reason": null
+    },
+    {
+      "id": "wasm",
+      "ready": true,
+      "reason": null
+    }
+  ],
+  "summary": {
+    "cells": 693,
+    "total": {
+      "PASS": 690,
+      "NONDETERMINISTIC": 3,
+      "REFUSED": 0,
+      "MISMATCH": 0,
+      "SKIP": 0
+    },
+    "perBackend": {
+      "js": {
+        "PASS": 230,
+        "NONDETERMINISTIC": 1,
+        "REFUSED": 0,
+        "MISMATCH": 0,
+        "SKIP": 0
+      },
+      "llvm": {
+        "PASS": 230,
+        "NONDETERMINISTIC": 1,
+        "REFUSED": 0,
+        "MISMATCH": 0,
+        "SKIP": 0
+      },
+      "wasm": {
+        "PASS": 230,
+        "NONDETERMINISTIC": 1,
+        "REFUSED": 0,
+        "MISMATCH": 0,
+        "SKIP": 0
+      }
+    },
+    "refusal_split": {
+      "js": {
+        "std-or-native-call": 0,
+        "language-feature": 0
+      },
+      "llvm": {
+        "std-or-native-call": 0,
+        "language-feature": 0
+      },
+      "wasm": {
+        "std-or-native-call": 0,
+        "language-feature": 0
+      }
+    },
+    "invalid_programs": 0
+  },
+  "programs": [
+    {
+      "program": "conformance/programs/01_integers.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 70,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/02_decimals.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 44,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/03_strings.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 94,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/04_interpolation.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 79,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/05_arrays.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 62,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/06_maps.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 60,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/07_control.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 10,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/08_functions.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 15,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/09_closures.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 9,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/100_guard_enum_payload.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 51,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/100_opt_assign_int.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 5,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/101_guard_tuple_fallthrough.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 26,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/101_opt_param.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 6,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/102_guard_effects_in_loop.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 58,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/102_opt_struct_field_assign.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 4,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/103_guard_value_and_trap.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 22,
+          "col": 12,
+          "message": "[overflow] integer overflow: 2147483648 does not fit in int32"
+        },
+        "stdout_bytes": 49,
+        "summary": "trap 22:12 [overflow] integer overflow: 2147483648 does not fit in int32"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/103_opt_float64.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 8,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/104_tuple_field_assign.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 13,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/105_tuple_optional_fields.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 11,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/106_array_optional_elements.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 11,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/107_mut_self_optional_call.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 7,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/108_optional_chain.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 124,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/109_time_out_of_range_trap.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 5,
+          "col": 9,
+          "message": "[std] time::format_date: instant is outside the representable range (time::out_of_range)"
+        },
+        "stdout_bytes": 39,
+        "summary": "trap 5:9 [std] time::format_date: instant is outside the representable range (time::out_of_range)"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/10_structs.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 14,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/110_string_bad_arg_trap.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 4,
+          "col": 9,
+          "message": "[std] string::pad_right: fill must be exactly one code point (std::bad_arg)"
+        },
+        "stdout_bytes": 8,
+        "summary": "trap 4:9 [std] string::pad_right: fill must be exactly one code point (std::bad_arg)"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/111_iter_extras.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 50,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/112_for_live_global_vec.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 6,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/113_for_live_global_array.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 2,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/114_text_vecs.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 141,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/115_try_for_header.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 5,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/116_fmath_colls.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 302,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/117_is_none_of_reference.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 22,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/118_dirname_basename_edges.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 88,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/119_cons_list_linear.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 68,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/11_enums_match.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 32,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/120_nullish_plan.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 13,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/121_or_pattern_bindings.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 31,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/122_cons_list_shapes.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 39,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/123_macros.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 22,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/124_module_vars.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 9,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/125_destructure.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 8,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/126_div_round_modes.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 145,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/127_string_case_unicode.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 70,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/128_verify_and_rule.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 19,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/129_trap_verify.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 5,
+          "col": 3,
+          "message": "[contract] verify failed: condition is false"
+        },
+        "stdout_bytes": 7,
+        "summary": "trap 5:3 [contract] verify failed: condition is false"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/12_try_result.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 28,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/13_trap_div.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 3,
+          "col": 12,
+          "message": "[divzero] division by zero"
+        },
+        "stdout_bytes": 2,
+        "summary": "trap 3:12 [divzero] division by zero"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/14_trap_bounds.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 7,
+          "col": 20,
+          "message": "[bounds] index 5 out of bounds for length 1"
+        },
+        "stdout_bytes": 7,
+        "summary": "trap 7:20 [bounds] index 5 out of bounds for length 1"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/15_trap_assert.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 3,
+          "col": 3,
+          "message": "[contract] assert failed: condition is false"
+        },
+        "stdout_bytes": 15,
+        "summary": "trap 3:3 [contract] assert failed: condition is false"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/16_trap_overflow.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 5,
+          "col": 7,
+          "message": "[overflow] integer overflow: 256 does not fit in uint8"
+        },
+        "stdout_bytes": 20,
+        "summary": "trap 5:7 [overflow] integer overflow: 256 does not fit in uint8"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/17_value_copy.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 15,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/18_trap_vec_set.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 7,
+          "col": 8,
+          "message": "[bounds] index 3 out of bounds for length 1"
+        },
+        "stdout_bytes": 4,
+        "summary": "trap 7:8 [bounds] index 3 out of bounds for length 1"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/19_unsafe_block.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 67,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/20_atomic_commit.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 8,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/21_atomic_rollback.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 11,
+          "col": 23,
+          "message": "[divzero] division by zero"
+        },
+        "stdout_bytes": 6,
+        "summary": "trap 11:23 [divzero] division by zero"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/22_contracts.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 4,
+          "col": 18,
+          "message": "[contract] precondition failed in 'withdraw'"
+        },
+        "stdout_bytes": 5,
+        "summary": "trap 4:18 [contract] precondition failed in 'withdraw'"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/23_contract_ensure.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 5,
+          "col": 14,
+          "message": "[contract] postcondition failed in 'bump'"
+        },
+        "stdout_bytes": 2,
+        "summary": "trap 5:14 [contract] postcondition failed in 'bump'"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/24_invariant.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 10,
+          "col": 8,
+          "message": "[contract] invariant of 'Range' violated"
+        },
+        "stdout_bytes": 4,
+        "summary": "trap 10:8 [contract] invariant of 'Range' violated"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/25_shield_secret.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 137,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/26_generic_bound.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 27,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/27_trait_objects.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 16,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/28_methods_mut_self.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 16,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/29_string_ops.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 80,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/30_int_edges.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 101,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/31_trap_cast.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 5,
+          "col": 23,
+          "message": "[overflow] integer overflow: 300 does not fit in uint8"
+        },
+        "stdout_bytes": 4,
+        "summary": "trap 5:23 [overflow] integer overflow: 300 does not fit in uint8"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/32_trap_neg_min.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 5,
+          "col": 19,
+          "message": "[overflow] integer overflow: 2147483648 does not fit in int32"
+        },
+        "stdout_bytes": 12,
+        "summary": "trap 5:19 [overflow] integer overflow: 2147483648 does not fit in int32"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/33_trap_shift.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 6,
+          "col": 23,
+          "message": "[overflow] shift by 32 is out of range for uint32"
+        },
+        "stdout_bytes": 11,
+        "summary": "trap 6:23 [overflow] shift by 32 is out of range for uint32"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/34_trap_min_div_neg1.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 5,
+          "col": 21,
+          "message": "[overflow] integer overflow: 9223372036854775808 does not fit in int64"
+        },
+        "stdout_bytes": 21,
+        "summary": "trap 5:21 [overflow] integer overflow: 9223372036854775808 does not fit in int64"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/35_floats.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 95,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/36_tuples_patterns.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 47,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/37_negative_ranges.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 48,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/38_collections.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 120,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/39_map_set.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 63,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/40_string_more.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 92,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/41_math_std.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 169,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/42_option_chain.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 17,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/43_closures_vec.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 11,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/44_recursion.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 16,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/45_int128.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 146,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/46_trap_unwrap_stack.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 3,
+          "col": 53,
+          "message": "[divzero] division by zero"
+        },
+        "stdout_bytes": 3,
+        "summary": "trap 3:53 [divzero] division by zero"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/47_trap_decimal.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 5,
+          "col": 28,
+          "message": "[divzero] division by zero"
+        },
+        "stdout_bytes": 20,
+        "summary": "trap 5:28 [divzero] division by zero"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/48_trap_array_static.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 6,
+          "col": 22,
+          "message": "[bounds] index 3 out of bounds for length 3"
+        },
+        "stdout_bytes": 9,
+        "summary": "trap 6:22 [bounds] index 3 out of bounds for length 3"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/49_stdin_eof.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 15,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/50_big_output.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 48895,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/51_bit_ops.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 70,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/52_div_signs.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 70,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/53_trap_neg_to_unsigned.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 6,
+          "col": 21,
+          "message": "[overflow] integer overflow: -5 does not fit in uint32"
+        },
+        "stdout_bytes": 2,
+        "summary": "trap 6:21 [overflow] integer overflow: -5 does not fit in uint32"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/54_unicode_len.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 43,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/55_scopes.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 21,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/56_vec_value_semantics.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 26,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/57_string_order_astral.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 28,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/58_fs_roundtrip.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 124,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/59_fs_outside_root.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 56,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/60_time_format.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 136,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/61_time_clock_sane.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 15,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/62_io_print_forms.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 30,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/63_trait_objects_by_value.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 23,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/64_trait_object_trap.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 10,
+          "col": 5,
+          "message": "[contract] assert failed: n must be positive"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 10:5 [contract] assert failed: n must be positive"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/65_fs_edges.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 389,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/65_match_guard_binding.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 40,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/66_fs_roots.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 247,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/67_fs_bytes.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 49,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/68_trap_in_closure.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 8,
+          "col": 24,
+          "message": "[divzero] division by zero"
+        },
+        "stdout_bytes": 2,
+        "summary": "trap 8:24 [divzero] division by zero"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/69_trap_multiline.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 7,
+          "col": 5,
+          "message": "[overflow] integer overflow: 2147484000 does not fit in int32"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 7:5 [overflow] integer overflow: 2147484000 does not fit in int32"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/70_trap_unsigned_sub.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 58,
+          "message": "[overflow] integer overflow: -1 does not fit in uint64"
+        },
+        "stdout_bytes": 2,
+        "summary": "trap 2:58 [overflow] integer overflow: -1 does not fit in uint64"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/71_trap_float_cast.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 9,
+          "col": 21,
+          "message": "[overflow] integer overflow: 10000000000 does not fit in int32"
+        },
+        "stdout_bytes": 17,
+        "summary": "trap 9:21 [overflow] integer overflow: 10000000000 does not fit in int32"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/72_trap_in_match_arm.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 6,
+          "col": 18,
+          "message": "[divzero] division by zero"
+        },
+        "stdout_bytes": 4,
+        "summary": "trap 6:18 [divzero] division by zero"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/73_trap_ensure_result.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 3,
+          "col": 17,
+          "message": "[contract] postcondition failed in 'clamp_pos'"
+        },
+        "stdout_bytes": 6,
+        "summary": "trap 3:17 [contract] postcondition failed in 'clamp_pos'"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/74_trap_compound_field.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 12,
+          "col": 10,
+          "message": "[overflow] integer overflow: 256 does not fit in uint8"
+        },
+        "stdout_bytes": 8,
+        "summary": "trap 12:10 [overflow] integer overflow: 256 does not fit in uint8"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/75_argon2id_vectors.ruu",
+      "oracle": "PASS",
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 504,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/76_try_headers.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 25,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/77_match_guards.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 65,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/78_atomic_early_return.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 15,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/79_atomic_trap_in_loop.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 18,
+          "col": 25,
+          "message": "[divzero] division by zero"
+        },
+        "stdout_bytes": 16,
+        "summary": "trap 18:25 [divzero] division by zero"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/81_trait_object_outlives.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 5,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/83_trait_object_in_struct.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 33,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/84_guard_min.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 15,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/85_single_arm_match.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 12,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/86_optional_call.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 20,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/87_collections_map_filter.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 74,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/88_float32_literals.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 118,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/89_trap_underflow_uint8.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 48,
+          "message": "[overflow] integer overflow: -7 does not fit in uint8"
+        },
+        "stdout_bytes": 2,
+        "summary": "trap 2:48 [overflow] integer overflow: -7 does not fit in uint8"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/90_trap_underflow_uint16.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 51,
+          "message": "[overflow] integer overflow: -700 does not fit in uint16"
+        },
+        "stdout_bytes": 4,
+        "summary": "trap 2:51 [overflow] integer overflow: -700 does not fit in uint16"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/91_trap_underflow_uint32.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 51,
+          "message": "[overflow] integer overflow: -3999930000 does not fit in uint32"
+        },
+        "stdout_bytes": 11,
+        "summary": "trap 2:51 [overflow] integer overflow: -3999930000 does not fit in uint32"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/92_trap_underflow_uint64.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 51,
+          "message": "[overflow] integer overflow: -18446744073709551610 does not fit in uint64"
+        },
+        "stdout_bytes": 21,
+        "summary": "trap 2:51 [overflow] integer overflow: -18446744073709551610 does not fit in uint64"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/93_trap_int64_min_div.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 7,
+          "col": 21,
+          "message": "[overflow] integer overflow: 9223372036854775808 does not fit in int64"
+        },
+        "stdout_bytes": 42,
+        "summary": "trap 7:21 [overflow] integer overflow: 9223372036854775808 does not fit in int64"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/94_trap_int32_min_div.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 6,
+          "col": 21,
+          "message": "[overflow] integer overflow: 2147483648 does not fit in int32"
+        },
+        "stdout_bytes": 12,
+        "summary": "trap 6:21 [overflow] integer overflow: 2147483648 does not fit in int32"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/95_trap_unsigned_compound.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 10,
+          "col": 7,
+          "message": "[overflow] integer overflow: -1 does not fit in uint8"
+        },
+        "stdout_bytes": 4,
+        "summary": "trap 10:7 [overflow] integer overflow: -1 does not fit in uint8"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/96_float32_roundtrip.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 199,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/97_opt_string_assign.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 4,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/98_opt_in_tuple.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 7,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/99_vec_of_optionals.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 6,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b01_parse_int.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 694,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b02_parse_float.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 476,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b03_decimals.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 144,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b04_dec_div_zero.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 38,
+          "message": "[divzero] division by zero"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:38 [divzero] division by zero"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b05_compound_assign.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 79,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_add_int16.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 37,
+          "message": "[overflow] integer overflow: 32768 does not fit in int16"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:37 [overflow] integer overflow: 32768 does not fit in int16"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_add_int32.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 42,
+          "message": "[overflow] integer overflow: 2147483648 does not fit in int32"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:42 [overflow] integer overflow: 2147483648 does not fit in int32"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_add_int64.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 51,
+          "message": "[overflow] integer overflow: 9223372036854775808 does not fit in int64"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:51 [overflow] integer overflow: 9223372036854775808 does not fit in int64"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_add_int8.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 34,
+          "message": "[overflow] integer overflow: 128 does not fit in int8"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:34 [overflow] integer overflow: 128 does not fit in int8"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_add_uint16.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 38,
+          "message": "[overflow] integer overflow: 65536 does not fit in uint16"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:38 [overflow] integer overflow: 65536 does not fit in uint16"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_add_uint32.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 43,
+          "message": "[overflow] integer overflow: 4294967296 does not fit in uint32"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:43 [overflow] integer overflow: 4294967296 does not fit in uint32"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_add_uint64.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 53,
+          "message": "[overflow] integer overflow: 18446744073709551616 does not fit in uint64"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:53 [overflow] integer overflow: 18446744073709551616 does not fit in uint64"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_add_uint8.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 35,
+          "message": "[overflow] integer overflow: 256 does not fit in uint8"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:35 [overflow] integer overflow: 256 does not fit in uint8"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_mul_int16.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 37,
+          "message": "[overflow] integer overflow: 1073676289 does not fit in int16"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:37 [overflow] integer overflow: 1073676289 does not fit in int16"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_mul_int32.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 42,
+          "message": "[overflow] integer overflow: 4611686014132420609 does not fit in int32"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:42 [overflow] integer overflow: 4611686014132420609 does not fit in int32"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_mul_int64.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 51,
+          "message": "[overflow] integer overflow: 85070591730234615847396907784232501249 does not fit in int64"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:51 [overflow] integer overflow: 85070591730234615847396907784232501249 does not fit in int64"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_mul_int8.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 34,
+          "message": "[overflow] integer overflow: 16129 does not fit in int8"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:34 [overflow] integer overflow: 16129 does not fit in int8"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_mul_uint16.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 38,
+          "message": "[overflow] integer overflow: 4294836225 does not fit in uint16"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:38 [overflow] integer overflow: 4294836225 does not fit in uint16"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_mul_uint32.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 43,
+          "message": "[overflow] integer overflow: 18446744065119617025 does not fit in uint32"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:43 [overflow] integer overflow: 18446744065119617025 does not fit in uint32"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_mul_uint64.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 53,
+          "message": "[overflow] integer overflow: 340282366920938463426481119284349108225 does not fit in uint64"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:53 [overflow] integer overflow: 340282366920938463426481119284349108225 does not fit in uint64"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_mul_uint8.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 35,
+          "message": "[overflow] integer overflow: 65025 does not fit in uint8"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:35 [overflow] integer overflow: 65025 does not fit in uint8"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_neg_int16.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 52,
+          "message": "[overflow] integer overflow: 32768 does not fit in int16"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:52 [overflow] integer overflow: 32768 does not fit in int16"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_neg_int32.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 57,
+          "message": "[overflow] integer overflow: 2147483648 does not fit in int32"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:57 [overflow] integer overflow: 2147483648 does not fit in int32"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_neg_int64.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 66,
+          "message": "[overflow] integer overflow: 9223372036854775808 does not fit in int64"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:66 [overflow] integer overflow: 9223372036854775808 does not fit in int64"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_neg_int8.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 49,
+          "message": "[overflow] integer overflow: 128 does not fit in int8"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:49 [overflow] integer overflow: 128 does not fit in int8"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_sub_int16.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 38,
+          "message": "[overflow] integer overflow: -32769 does not fit in int16"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:38 [overflow] integer overflow: -32769 does not fit in int16"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_sub_int32.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 43,
+          "message": "[overflow] integer overflow: -2147483649 does not fit in int32"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:43 [overflow] integer overflow: -2147483649 does not fit in int32"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_sub_int64.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 52,
+          "message": "[overflow] integer overflow: -9223372036854775809 does not fit in int64"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:52 [overflow] integer overflow: -9223372036854775809 does not fit in int64"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_sub_int8.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 35,
+          "message": "[overflow] integer overflow: -129 does not fit in int8"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:35 [overflow] integer overflow: -129 does not fit in int8"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_sub_uint16.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 34,
+          "message": "[overflow] integer overflow: -1 does not fit in uint16"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:34 [overflow] integer overflow: -1 does not fit in uint16"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_sub_uint32.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 34,
+          "message": "[overflow] integer overflow: -1 does not fit in uint32"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:34 [overflow] integer overflow: -1 does not fit in uint32"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_sub_uint64.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 34,
+          "message": "[overflow] integer overflow: -1 does not fit in uint64"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:34 [overflow] integer overflow: -1 does not fit in uint64"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b06_ovf_sub_uint8.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 33,
+          "message": "[overflow] integer overflow: -1 does not fit in uint8"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:33 [overflow] integer overflow: -1 does not fit in uint8"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b07_recursion_depth.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 1,
+          "message": "[stack] call depth limit exceeded"
+        },
+        "stdout_bytes": 5,
+        "summary": "trap 2:1 [stack] call depth limit exceeded"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b09_tuples.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 47,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b10_interp_nested.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 203,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b11_match_adv.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 53,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv2_b12_result_try.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 30,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a01_int128_ops.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 340,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a02_int128_trap_mul.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 4,
+          "col": 21,
+          "message": "[overflow] integer overflow: 340282366920938463463374607431768211454 does not fit in int128"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 4:21 [overflow] integer overflow: 340282366920938463463374607431768211454 does not fit in int128"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a03_int128_trap_neg.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 4,
+          "col": 19,
+          "message": "[overflow] integer overflow: 170141183460469231731687303715884105728 does not fit in int128"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 4:19 [overflow] integer overflow: 170141183460469231731687303715884105728 does not fit in int128"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a04_int128_trap_div.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 5,
+          "col": 21,
+          "message": "[overflow] integer overflow: 170141183460469231731687303715884105728 does not fit in int128"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 5:21 [overflow] integer overflow: 170141183460469231731687303715884105728 does not fit in int128"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a05_int128_trap_shl.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 5,
+          "col": 21,
+          "message": "[overflow] shift by 128 is out of range for int128"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 5:21 [overflow] shift by 128 is out of range for int128"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a06_casts.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 11,
+          "col": 21,
+          "message": "[overflow] integer overflow: 255 does not fit in int8"
+        },
+        "stdout_bytes": 34,
+        "summary": "trap 11:21 [overflow] integer overflow: 255 does not fit in int8"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a07_cast_trap_int16.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 4,
+          "col": 23,
+          "message": "[overflow] integer overflow: 18446744073709551616 does not fit in int16"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 4:23 [overflow] integer overflow: 18446744073709551616 does not fit in int16"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a07_cast_trap_int32.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 4,
+          "col": 23,
+          "message": "[overflow] integer overflow: 18446744073709551616 does not fit in int32"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 4:23 [overflow] integer overflow: 18446744073709551616 does not fit in int32"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a07_cast_trap_int64.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 4,
+          "col": 23,
+          "message": "[overflow] integer overflow: 18446744073709551616 does not fit in int64"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 4:23 [overflow] integer overflow: 18446744073709551616 does not fit in int64"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a07_cast_trap_int8.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 4,
+          "col": 23,
+          "message": "[overflow] integer overflow: 18446744073709551616 does not fit in int8"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 4:23 [overflow] integer overflow: 18446744073709551616 does not fit in int8"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a07_cast_trap_uint16.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 4,
+          "col": 23,
+          "message": "[overflow] integer overflow: 18446744073709551616 does not fit in uint16"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 4:23 [overflow] integer overflow: 18446744073709551616 does not fit in uint16"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a07_cast_trap_uint32.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 4,
+          "col": 23,
+          "message": "[overflow] integer overflow: 18446744073709551616 does not fit in uint32"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 4:23 [overflow] integer overflow: 18446744073709551616 does not fit in uint32"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a07_cast_trap_uint64.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 4,
+          "col": 23,
+          "message": "[overflow] integer overflow: 18446744073709551616 does not fit in uint64"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 4:23 [overflow] integer overflow: 18446744073709551616 does not fit in uint64"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a07_cast_trap_uint8.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 4,
+          "col": 23,
+          "message": "[overflow] integer overflow: 18446744073709551616 does not fit in uint8"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 4:23 [overflow] integer overflow: 18446744073709551616 does not fit in uint8"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a08_float_fmt.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 218,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a09_float_casts.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 62,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a10_float_cast_trap_nan.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 5,
+          "col": 21,
+          "message": "[cast] cannot convert NaN to int32"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 5:21 [cast] cannot convert NaN to int32"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a11_float_cast_trap_big.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 4,
+          "col": 21,
+          "message": "[overflow] integer overflow: 3000000000 does not fit in int32"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 4:21 [overflow] integer overflow: 3000000000 does not fit in int32"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a12_unicode_strings.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 128,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a13_string_edge.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 8,
+          "col": 9,
+          "message": "[std] string::replace_all: replace_all needs a non-empty pattern (std::bad_arg)"
+        },
+        "stdout_bytes": 27,
+        "summary": "trap 8:9 [std] string::replace_all: replace_all needs a non-empty pattern (std::bad_arg)"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a14_vec_semantics.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 93,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a15_vec_trap_insert.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 4,
+          "col": 11,
+          "message": "[bounds] index 3 out of bounds for length 2"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 4:11 [bounds] index 3 out of bounds for length 2"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a16_vec_trap_remove.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 4,
+          "col": 11,
+          "message": "[bounds] index 0 out of bounds for length 0"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 4:11 [bounds] index 0 out of bounds for length 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a17_closures.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 13,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a18_struct_enum.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 24,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a19_options.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 26,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a20_loops_labels.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 24,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a21_int_div_signs.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 96,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a22_shift_widths_signed.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 50,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/adv_a23_maps_adv.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 53,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/dec_bigjson.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 64,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/dec_biglit.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 294,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/dec_bigprec.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 1243,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/index_num_ok.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 12,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/index_num_trap_get.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 6,
+          "col": 20,
+          "message": "[bounds] index 4294967295 out of bounds for length 1"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 6:20 [bounds] index 4294967295 out of bounds for length 1"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/index_num_trap_set.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 6,
+          "col": 4,
+          "message": "[bounds] index 65535 out of bounds for length 1"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 6:4 [bounds] index 65535 out of bounds for length 1"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/int_ops_widths.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 48,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/shift_widths.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 4500,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/trap_int32_div_min.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 46,
+          "message": "[overflow] integer overflow: 2147483648 does not fit in int32"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:46 [overflow] integer overflow: 2147483648 does not fit in int32"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/trap_int64_add.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 46,
+          "message": "[overflow] integer overflow: 9223372036854775808 does not fit in int64"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:46 [overflow] integer overflow: 9223372036854775808 does not fit in int64"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/trap_uint64_divzero.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 49,
+          "message": "[divzero] division by zero"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:49 [divzero] division by zero"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/trap_uint64_mul.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 49,
+          "message": "[overflow] integer overflow: 36893488147419103230 does not fit in uint64"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:49 [overflow] integer overflow: 36893488147419103230 does not fit in uint64"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "conformance/programs/trap_uint64_sub.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 2,
+          "col": 49,
+          "message": "[overflow] integer overflow: -1 does not fit in uint64"
+        },
+        "stdout_bytes": 0,
+        "summary": "trap 2:49 [overflow] integer overflow: -1 does not fit in uint64"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "examples/bank.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 13,
+          "col": 16,
+          "message": "[contract] invariant of 'Account' violated"
+        },
+        "stdout_bytes": 46,
+        "summary": "trap 13:16 [contract] invariant of 'Account' violated"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "examples/csv_report.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 731,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "examples/expenses.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 427,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "examples/fib.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 23,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "examples/filestats.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 70,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "examples/generics.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 14,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "examples/hash_tool.ruu",
+      "oracle": null,
+      "nondeterministic": true,
+      "nondeterministic_reason": "reference output differs between two runs; source uses crypto::random_secret",
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 587,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "NONDETERMINISTIC",
+          "note": "output not comparable byte for byte; exit code, trap, line count and the lines stable across two reference runs all match"
+        },
+        "llvm": {
+          "status": "NONDETERMINISTIC",
+          "note": "output not comparable byte for byte; exit code, trap, line count and the lines stable across two reference runs all match"
+        },
+        "wasm": {
+          "status": "NONDETERMINISTIC",
+          "note": "output not comparable byte for byte; exit code, trap, line count and the lines stable across two reference runs all match"
+        }
+      }
+    },
+    {
+      "program": "examples/interest.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 19,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "examples/inventory.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 532,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "examples/kvstore.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 329,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "examples/ledger.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 136,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "examples/shapes.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 23,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "examples/shapes2.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 1,
+        "trap": {
+          "line": 13,
+          "col": 44,
+          "message": "[contract] invariant of 'Rect' violated"
+        },
+        "stdout_bytes": 22,
+        "summary": "trap 13:44 [contract] invariant of 'Rect' violated"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "examples/structures.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 122,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "examples/textstats.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 104,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "examples/vault.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 8,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "examples/vec.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 36,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    },
+    {
+      "program": "examples/wordstats.ruu",
+      "oracle": null,
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
+      "reference": {
+        "exit": 0,
+        "trap": null,
+        "stdout_bytes": 72,
+        "summary": "exit 0"
+      },
+      "invalid": null,
+      "cells": {
+        "js": {
+          "status": "PASS"
+        },
+        "llvm": {
+          "status": "PASS"
+        },
+        "wasm": {
+          "status": "PASS"
+        }
+      }
+    }
+  ]
+}

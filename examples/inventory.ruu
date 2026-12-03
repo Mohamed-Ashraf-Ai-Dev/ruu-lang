@@ -1,0 +1,175 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Small inventory manager: an enum for categories and movements, a trait for anything that
+// can be priced, a generic Stack used as an audit log, and contracts on stock changes.
+enum Category {
+  Tool,
+  Food,
+  Toy,
+}
+
+enum Movement {
+  Received(uint32),
+  Sold(uint32),
+  Adjusted(int32),
+  Discontinued,
+}
+
+trait Priced {
+  fn unit_price(&self) -> decimal;
+  fn label(&self) -> string;
+  fn stock_value(&self) -> decimal;
+}
+
+struct Item {
+  sku: string,
+  name: string,
+  category: Category,
+  price: decimal,
+  qty: uint32,
+  active: bool,
+}
+
+struct Stack<T> {
+  items: Vec<T>,
+}
+
+impl<T> Stack<T> {
+  fn new() -> Self { return Self { items: Vec::new() }; }
+  fn push_item(&mut self, x: T) { self.items.push(x); }
+  fn size(&self) -> uint64 { return self.items.len(); }
+}
+
+fn category_name(c: &Category) -> string {
+  match c {
+    Category::Tool => "tool",
+    Category::Food => "food",
+    Category::Toy => "toy",
+  }
+}
+
+impl Priced for Item {
+  fn unit_price(&self) -> decimal { return self.price; }
+  fn label(&self) -> string { return self.sku + " " + self.name; }
+  fn stock_value(&self) -> decimal { return math::decimal_mul(self.price, self.qty as decimal); }
+}
+
+impl Item {
+  fn apply(&mut self, m: Movement) -> Result<uint32> {
+    match m {
+      Movement::Received(n) => {
+        self.qty = self.qty + n;
+      }
+      Movement::Sold(n) => {
+        if n > self.qty {
+          return core::err("stock::short", "only " + to_string(self.qty) + " of " + self.name + " left, asked for " + to_string(n));
+        }
+        self.qty = self.qty - n;
+      }
+      Movement::Adjusted(d) => {
+        let next = (self.qty as int64) + (d as int64);
+        if next < 0 {
+          return core::err("stock::negative", "adjustment would make " + self.name + " negative");
+        }
+        self.qty = next as uint32;
+      }
+      Movement::Discontinued => {
+        self.active = false;
+      }
+    }
+    return core::ok(self.qty);
+  }
+}
+
+struct Warehouse {
+  items: Vec<Item>,
+  log: Stack<string>,
+}
+
+impl Warehouse {
+  fn new() -> Self { return Self { items: Vec::new(), log: Stack::new() }; }
+
+  fn add(&mut self, item: Item) -> Result<uint64> {
+    for existing in &self.items {
+      if existing.sku == item.sku {
+        return core::err("sku::duplicate", "sku " + item.sku + " already exists");
+      }
+    }
+    self.log.push_item("added " + item.sku);
+    self.items.push(item);
+    return core::ok(self.items.len());
+  }
+
+  fn index_of(&self, sku: string) -> Result<uint64> {
+    var i: uint64 = 0;
+    while i < self.items.len() {
+      if self.items[i].sku == sku { return core::ok(i); }
+      i += 1;
+    }
+    return core::err("sku::unknown", "no item with sku " + sku);
+  }
+
+  fn record(&mut self, sku: string, m: Movement) -> Result<uint32> {
+    let i = self.index_of(sku)?;
+    let left = self.items[i].apply(m)?;
+    self.log.push_item("moved " + sku + " -> " + to_string(left));
+    return core::ok(left);
+  }
+
+  fn total_value(&self) -> decimal {
+    var sum = 0.00d;
+    for it in &self.items {
+      sum = math::decimal_add(sum, it.stock_value());
+    }
+    return sum;
+  }
+}
+
+fn describe_all<T: Priced>(things: &Vec<T>) -> Vec<string> {
+  var lines: Vec<string> = Vec::new();
+  for t in things {
+    lines.push(string::pad_right(t.label(), 20, " ") + string::pad_left(math::decimal_format(t.stock_value()), 9, " "));
+  }
+  return lines;
+}
+
+fn try_move(w: &mut Warehouse, sku: string, m: Movement) {
+  match w.record(sku, m) {
+    Ok(left) => print("  ok, " + to_string(left) + " in stock"),
+    Err(e) => print("  refused: " + e.message + " [" + e.code + "]"),
+  }
+}
+
+fn main() {
+  var w = Warehouse::new();
+  let seed: Vec<Item> = Vec::from([
+      Item { sku: "T-100", name: "hammer", category: Category::Tool, price: 12.50d, qty: 8, active: true },
+      Item { sku: "F-200", name: "rice 5kg", category: Category::Food, price: 7.25d, qty: 40, active: true },
+      Item { sku: "Y-300", name: "robot", category: Category::Toy, price: 29.99d, qty: 3, active: true },
+      Item { sku: "T-100", name: "duplicate hammer", category: Category::Tool, price: 1.00d, qty: 1, active: true },
+    ]);
+  for it in seed {
+    match w.add(it) {
+      Ok(n) => print("added, " + to_string(n) + " items"),
+      Err(e) => print("add failed: " + e.message),
+    }
+  }
+  print("moves:");
+  try_move(&mut w, "T-100", Movement::Sold(3));
+  try_move(&mut w, "Y-300", Movement::Sold(5));
+  try_move(&mut w, "F-200", Movement::Received(10));
+  try_move(&mut w, "F-200", Movement::Adjusted(-60));
+  try_move(&mut w, "Y-300", Movement::Adjusted(-1));
+  try_move(&mut w, "Z-999", Movement::Received(1));
+  try_move(&mut w, "Y-300", Movement::Discontinued);
+  print("stock:");
+  for line in describe_all(&w.items) {
+    print("  " + line);
+  }
+  for it in &w.items {
+    var tag = "";
+    if !it.active { tag = " (discontinued)"; }
+    print("  " + category_name(&it.category) + ": " + it.name + tag);
+  }
+  print("total value " + math::decimal_format(w.total_value()));
+  print("log entries " + to_string(w.log.size()));
+}

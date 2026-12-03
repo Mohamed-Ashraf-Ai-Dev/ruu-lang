@@ -1,0 +1,35 @@
+fn mk() -> Map {
+  var m = collections::map_new();
+  m = collections::map_set(m, "b", 2);
+  m = collections::map_set(m, "a", 1);
+  m = collections::map_set(m, "b", 3);
+  return m;
+}
+fn st(a: string, b: string) -> StrSet {
+  var s = collections::set_new();
+  s = collections::set_add(s, a);
+  s = collections::set_add(s, b);
+  s = collections::set_add(s, a);
+  return s;
+}
+fn main() {
+  print(to_string(collections::map_len(mk())));
+  print(to_string(collections::map_get(mk(), "b")));
+  print(to_string(collections::map_get(mk(), "z")));
+  print(to_string(collections::map_has(mk(), "a")));
+  print(to_string(collections::map_keys(mk())));
+  print(to_string(collections::map_values(mk())));
+  print(to_string(collections::map_pairs(mk())));
+  let m2 = collections::map_set(collections::map_new(), "c", 9);
+  print(to_string(collections::map_pairs(collections::map_merge(mk(), m2))));
+  print(to_string(collections::map_keys(collections::map_remove(mk(), "a"))));
+  print(to_string(collections::set_len(st("x", "y"))));
+  print(to_string(collections::set_has(st("x", "y"), "y")));
+  print(to_string(collections::set_items(st("x", "y"))));
+  print(to_string(collections::set_items(collections::set_union(st("x", "y"), st("y", "z")))));
+  print(to_string(collections::set_items(collections::set_intersect(st("x", "y"), st("y", "z")))));
+  print(to_string(collections::set_items(collections::set_difference(st("x", "y"), st("y", "z")))));
+  print(to_string(collections::set_items(collections::set_remove(st("x", "y"), "x"))));
+  print(to_string(collections::set_is_subset(st("x", "x"), st("x", "y"))));
+  print(to_string(collections::set_is_subset(st("x", "y"), st("y", "z"))));
+}

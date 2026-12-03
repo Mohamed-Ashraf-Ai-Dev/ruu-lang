@@ -1,0 +1,9 @@
+// Dynamic array index past the end and a negative-looking cast.
+fn main() {
+  let a = [10, 20, 30];
+  var i: uint64 = 0;
+  while i < 5 {
+    print(to_string(a[i]));
+    i += 1;
+  }
+}

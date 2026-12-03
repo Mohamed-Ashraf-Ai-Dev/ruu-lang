@@ -1,0 +1,32 @@
+fn size(m: StrMap) -> uint64 { return collections::smap_len(&m); }
+fn main() {
+  var m = collections::smap_new();
+  m = collections::smap_set(m, "pear", "green");
+  m = collections::smap_set(m, "apple", "red");
+  m = collections::smap_set(m, "pear", "yellow");
+  m = collections::smap_set(m, "😀", "");
+  print(to_string(collections::smap_len(&m)));
+  print(collections::smap_get(&m, "pear") ?? "none");
+  print(collections::smap_get(&m, "kiwi") ?? "none");
+  print(to_string(collections::smap_has(&m, "apple")) + to_string(collections::smap_has(m, "x")));
+  print(to_string(collections::smap_keys(&m)));
+  print(to_string(collections::smap_values(&m)));
+  print(to_string(collections::smap_pairs(&m)));
+  var n = collections::smap_set(collections::smap_new(), "apple", "A");
+  n = collections::smap_set(n, "fig", "F");
+  let u = collections::smap_merge(core::clone(&m), n);
+  print(to_string(collections::smap_pairs(&u)));
+  m = collections::smap_remove(m, "apple");
+  m = collections::smap_remove(m, "nope");
+  print(to_string(collections::smap_keys(&m)) + to_string(size(core::clone(&m))));
+  for p in collections::smap_pairs(&u) { print(p.0 + "=" + p.1); }
+  var count = collections::smap_new();
+  var i = 0;
+  while i < 50 {
+    let k = "k" + to_string(i % 7);
+    let cur = collections::smap_get(&count, k) ?? "";
+    count = collections::smap_set(count, k, cur + "x");
+    i = i + 1;
+  }
+  print(to_string(collections::smap_pairs(&count)));
+}

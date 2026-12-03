@@ -1,0 +1,8 @@
+// from_hex traps [crypto] on an odd length or a non-hex digit. The js backend reports this
+// trap without a line and column (known gap), so tests/std_llvm.test.js compares the trap
+// position for llvm and wasm only on this fixture.
+fn main() {
+  print(crypto::to_hex(crypto::from_hex("0a0b")));
+  print(crypto::to_hex(crypto::from_hex("abc")));
+  print("not reached");
+}

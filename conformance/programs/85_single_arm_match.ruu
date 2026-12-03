@@ -1,0 +1,9 @@
+// A match with one arm: the js backend once lowered it to a bare `else {` with no `if`.
+fn main() {
+  match 3 { _ => { print("x"); } }
+  print(to_string(one(4)));
+  two();
+}
+fn one(n: int32) -> int32 { match n { v => { return v + 1; } } }
+enum E { A }
+fn two() { match E::A { E::A => { print("variant"); } } }

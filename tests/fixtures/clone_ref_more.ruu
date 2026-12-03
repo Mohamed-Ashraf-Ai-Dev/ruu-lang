@@ -1,0 +1,26 @@
+struct P { name: string, n: int64 }
+fn cs(v: &Vec<string>) -> fn(uint64) -> string {
+  let c = core::clone(v);
+  return |i: uint64| c[i];
+}
+fn cp(p: &P) -> fn() -> string {
+  let q = core::clone(p);
+  return || "{q.name}:{q.n}";
+}
+fn cv(v: &Vec<int64>) -> int64 {
+  var c = core::clone(v);
+  c.push(100);
+  return c.len() as int64;
+}
+fn main() {
+  var w: Vec<string> = Vec::new();
+  w.push("a"); w.push("bb");
+  let f = cs(&w);
+  print("{f(0 as uint64)} {f(1 as uint64)}");
+  let p = P { name: "x", n: 7 };
+  let g = cp(&p);
+  print(g());
+  var v: Vec<int64> = Vec::new();
+  v.push(1);
+  print("{cv(&v)} {v.len()}");
+}

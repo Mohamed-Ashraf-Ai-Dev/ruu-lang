@@ -1,0 +1,20 @@
+// A guard that reads the payload its own arm bound: the js backend used to refuse this.
+enum Shape { Circle(int32), Rect(int32, int32), Dot }
+fn classify(s: Shape) -> string {
+  match s {
+    Shape::Circle(r) if r > 10 => "big circle",
+    Shape::Circle(r) => "circle " + to_string(r),
+    Shape::Rect(w, h) if w == h => "square " + to_string(w),
+    Shape::Rect(w, h) if w * h > 50 => "large rect",
+    Shape::Rect(w, h) => "rect " + to_string(w * h),
+    Shape::Dot => "dot",
+  }
+}
+fn main() {
+  print(classify(Shape::Circle(20)));
+  print(classify(Shape::Circle(3)));
+  print(classify(Shape::Rect(4, 4)));
+  print(classify(Shape::Rect(10, 6)));
+  print(classify(Shape::Rect(2, 3)));
+  print(classify(Shape::Dot));
+}

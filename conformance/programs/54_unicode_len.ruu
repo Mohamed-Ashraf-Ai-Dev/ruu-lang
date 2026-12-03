@@ -1,0 +1,13 @@
+// Code points vs UTF-16 units: astral characters count as one.
+fn main() {
+  let s = "a😀b";
+  print(to_string(len(s)));
+  print(to_string(string::char_len(s)) + " " + to_string(string::byte_len(s)));
+  print(string::reverse(s));
+  print(to_string(string::find(s, "b") ?? 999));
+  match string::slice(s, 1, 2) { Ok(t) => { print(t); } Err(e) => { print(e.code); } }
+  print(to_string("😀" < "\u{FFFF}"));
+  print(to_string("\u{FFFF}" < "😀"));
+  print(to_string(string::compare("😀", "\u{FFFF}")));
+  print(string::to_upper("ǆ ß ﬁ"));
+}

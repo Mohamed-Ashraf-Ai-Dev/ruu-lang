@@ -1,0 +1,9 @@
+fn main() {
+  let a = os::args();
+  print(to_string(len(&a)));
+  print(os::env("RUU_SURELY_NOT_SET_9Z") ?? "unset");
+  print(to_string(core::is_none(os::env("RUU_SURELY_NOT_SET_9Z"))));
+  print("before exit");
+  os::exit(3);
+  print("not reached");
+}

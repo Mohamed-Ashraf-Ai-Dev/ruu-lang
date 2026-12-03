@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+struct In { v: Vec<int32>, s: string }
+struct Out { i: In, n: int64 }
+enum T { A(In), B(Out), C }
+fn mut_it(o: &mut Out) { o.i.v.push(1); o.i.s = o.i.s + "!"; o.n += 1; }
+fn main() {
+  var o = Out { i: In { v: Vec::new(), s: "hi" }, n: 0 };
+  var p = core::clone(&o);
+  mut_it(&mut o);
+  mut_it(&mut o);
+  print(to_string(o.i.v) + o.i.s + to_string(o.n));
+  print(to_string(p.i.v) + p.i.s + to_string(p.n));
+  let t = T::B(core::clone(&o));
+  match t {
+    T::A(i) => print(i.s),
+    T::B(x) => print(x.i.s + to_string(x.n)),
+    T::C => print("c"),
+  }
+}

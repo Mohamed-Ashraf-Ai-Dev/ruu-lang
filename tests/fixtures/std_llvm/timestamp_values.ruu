@@ -1,0 +1,33 @@
+struct Ev { at: timestamp, name: string }
+enum Tick { At(timestamp), Never }
+fn later(a: timestamp, b: timestamp) -> timestamp { if a > b { return a; } return b; }
+fn span(a: timestamp, b: timestamp) -> int64 { return (b as int64) - (a as int64); }
+fn main() {
+  let base: int64 = 1700000000000;
+  let a = base as timestamp;
+  let b = (base + 86400000) as timestamp;
+  let e = Ev { at: a, name: "login" };
+  print(to_string(e));
+  print(to_string(later(a, b)));
+  print(to_string(span(a, b)));
+  print(to_string(a < b));
+  print(to_string(a <= b));
+  print(to_string(a >= b));
+  print(to_string(a == b));
+  print(to_string(a != b));
+  print(to_string(e.at == a));
+  let t = Tick::At(b);
+  print(match t { Tick::At(x) => time::format_iso(x as int64), Tick::Never => "never" });
+  print(to_string(t));
+  let neg = ((0 as int64) - 1000) as timestamp;
+  print(to_string(neg));
+  print(time::format_iso(neg as int64));
+  let tup = (a, 5);
+  print(to_string(tup));
+  var v: Vec<timestamp> = Vec::new();
+  v.push(a);
+  v.push(b);
+  print(to_string(v));
+  let o: ?timestamp = a;
+  print(to_string(o ?? b));
+}

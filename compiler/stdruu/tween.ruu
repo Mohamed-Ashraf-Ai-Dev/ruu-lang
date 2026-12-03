@@ -1,0 +1,137 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// tween: easing functions and value tweens in plain Ruu. No closures or callbacks: a tween is a
+// small struct you update and read, so the interpreter, js, llvm and wasm give the same bytes.
+//
+//   import tween;
+//   var t = tween::new(0.0, 100.0, 2.0, tween::QUAD_OUT, 0.5);   // from, to, seconds, easing, delay
+//   tween::update(&mut t, 1.0 / 60.0);
+//   let v = tween::value(&t);
+//   if tween::done(&t) { ... }
+//
+// Rules, all checked by the tests:
+//  - Easings take a progress p and return the eased progress: 0 gives 0 and 1 gives 1 exactly, and
+//    p outside [0, 1] is clamped first. NaN counts as 0. An unknown easing number is LINEAR.
+//    LINEAR, QUAD_IN/OUT/INOUT, CUBIC_IN/OUT/INOUT, SMOOTHSTEP, BOUNCE_OUT. All are polynomials or
+//    pieces of them, so no sin, pow or int casts, and every backend gives the same bits.
+//    Results stay in [0, 1].
+//  - value = from * (1 - e) + to * e, so it never overflows for finite from and to. It returns
+//    `from` itself when the eased progress is 0 and `to` itself when it is 1 (so the endpoints are
+//    exact, signed zero and 1.797e308 included), and `from` when from == to. In between it is
+//    that formula, correct to rounding.
+//  - `delay` seconds pass before the tween starts (value stays `from`). Then it runs `duration`
+//    seconds. `done` is true once delay + duration have passed. A duration <= 0 makes the tween
+//    jump to `to` the moment its delay is over.
+//  - `update(dt)` ignores a negative, NaN or infinite dt and returns the running state (true while
+//    not done). Huge dt just finishes the tween.
+//  - delay and duration above 1e300 are capped at 1e300, so delay + duration stays finite and a
+//    huge update always finishes the tween.
+//  - Non-finite from, to, duration or delay are replaced: from and to by 0.0, duration by 0.0,
+//    delay by 0.0. Negative delay counts as 0.
+//  - `reverse` swaps from and to and restarts; `restart` keeps them and restarts.
+pub const LINEAR: int64 = 0;
+pub const QUAD_IN: int64 = 1;
+pub const QUAD_OUT: int64 = 2;
+pub const QUAD_INOUT: int64 = 3;
+pub const CUBIC_IN: int64 = 4;
+pub const CUBIC_OUT: int64 = 5;
+pub const CUBIC_INOUT: int64 = 6;
+pub const SMOOTHSTEP: int64 = 7;
+pub const BOUNCE_OUT: int64 = 8;
+
+const MAXT: float64 = 1.0e300;   // delay and duration are capped here so delay + duration is finite
+
+pub struct Tween { pub from: float64, pub to: float64, pub duration: float64, pub delay: float64, pub kind: int64, pub elapsed: float64 }
+
+fn fin(x: float64) -> bool { return x - x == 0.0; }
+
+fn clamp01(p: float64) -> float64 {
+  if !(p > 0.0) { return 0.0; }     // also NaN
+  if p > 1.0 { return 1.0; }
+  return p;
+}
+
+fn bounce(p: float64) -> float64 {
+  if p < 0.36363636363636365 { return 7.5625 * p * p; }
+  if p < 0.7272727272727273 {
+    let q = p - 0.5454545454545454;
+    return 7.5625 * q * q + 0.75;
+  }
+  if p < 0.9090909090909091 {
+    let q = p - 0.8181818181818182;
+    return 7.5625 * q * q + 0.9375;
+  }
+  let q = p - 0.9545454545454546;
+  return 7.5625 * q * q + 0.984375;
+}
+
+// Eased progress for easing `kind` at progress p.
+pub fn ease(kind: int64, p0: float64) -> float64 {
+  let p = clamp01(p0);
+  if p == 0.0 { return 0.0; }
+  if p == 1.0 { return 1.0; }
+  var r = p;
+  if kind == QUAD_IN { r = p * p; }
+  if kind == QUAD_OUT { r = p * (2.0 - p); }
+  if kind == QUAD_INOUT {
+    if p < 0.5 { r = 2.0 * p * p; } else { r = -1.0 + (4.0 - 2.0 * p) * p; }
+  }
+  if kind == CUBIC_IN { r = p * p * p; }
+  if kind == CUBIC_OUT { let q = p - 1.0; r = q * q * q + 1.0; }
+  if kind == CUBIC_INOUT {
+    if p < 0.5 { r = 4.0 * p * p * p; } else { let q = 2.0 * p - 2.0; r = 0.5 * q * q * q + 1.0; }
+  }
+  if kind == SMOOTHSTEP { r = p * p * (3.0 - 2.0 * p); }
+  if kind == BOUNCE_OUT { r = bounce(p); }
+  if r < 0.0 { return 0.0; }
+  if r > 1.0 { return 1.0; }
+  return r;
+}
+
+pub fn new(from: float64, to: float64, duration: float64, kind: int64, delay: float64) -> Tween {
+  var f = from;
+  var t = to;
+  var d = duration;
+  var w = delay;
+  if !fin(f) { f = 0.0; }
+  if !fin(t) { t = 0.0; }
+  if !fin(d) || d < 0.0 { d = 0.0; }
+  if !fin(w) || w < 0.0 { w = 0.0; }
+  if d > MAXT { d = MAXT; }
+  if w > MAXT { w = MAXT; }
+  return Tween { from: f, to: t, duration: d, delay: w, kind: kind, elapsed: 0.0 };
+}
+
+pub fn done(t: &Tween) -> bool { return t.elapsed >= t.delay + t.duration; }
+
+pub fn update(t: &mut Tween, dt: float64) -> bool {
+  if fin(dt) && dt > 0.0 {
+    let e = t.elapsed + dt;
+    if fin(e) { t.elapsed = e; } else { t.elapsed = t.delay + t.duration; }
+  }
+  return !done(t);
+}
+
+// Progress of the running part, 0 before the delay is over and 1 at the end.
+pub fn progress(t: &Tween) -> float64 {
+  if t.elapsed < t.delay { return 0.0; }
+  if t.duration <= 0.0 { return 1.0; }
+  if done(t) { return 1.0; }
+  return clamp01((t.elapsed - t.delay) / t.duration);
+}
+
+pub fn value(t: &Tween) -> float64 {
+  let e = ease(t.kind, progress(t));
+  if e == 0.0 { return t.from; }     // exact endpoints, signed zero and DBL_MAX included
+  if e == 1.0 { return t.to; }
+  if t.from == t.to { return t.from; }
+  return t.from * (1.0 - e) + t.to * e;
+}
+
+pub fn restart(t: &mut Tween) { t.elapsed = 0.0; }
+
+pub fn reverse(t: &mut Tween) {
+  let a = t.from;
+  t.from = t.to;
+  t.to = a;
+  t.elapsed = 0.0;
+}

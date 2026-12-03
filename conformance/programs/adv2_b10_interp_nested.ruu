@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+struct P { x: int32, name: string, v: Vec<int32>, o: ?int32 }
+enum E { A, B(int32), C(string, P) }
+fn main() {
+  let p = P { x: 1, name: "n\"q", v: Vec::from([1, 2]), o: 5 };
+  print(to_string(p));
+  print("{p.x} {p.name} {p.v} {p.o}");
+  print(to_string(E::A));
+  print(to_string(E::B(3)));
+  print(to_string(E::C("s", p)));
+  print(to_string(Vec::from(["a", "b"])));
+  print(to_string(Vec::from([Vec::from([1]), Vec::new()])));
+  let m = collections::map_set(collections::map_new(), "k", 1);
+  print(to_string(m));
+  print("{{literal}} {1 + 2} {"in"}");
+  print(to_string(Vec::from([1.5, 2.0])));
+  print(to_string(Vec::from([true, false])));
+}

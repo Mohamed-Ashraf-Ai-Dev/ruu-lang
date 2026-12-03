@@ -1,0 +1,240 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// WebAssembly backend: the same lowering as the llvm backend, assembled for
+// wasm32-wasi and linked with the same C runtime, so a compiled program keeps its
+// checked arithmetic and its trap messages.
+//
+// The artifact is program.ll (the LLVM IR), program.wasm (the module) and program.mjs,
+// a harness that runs the module on node's WASI implementation, forwarding stdout,
+// stderr and the exit code. `node program.mjs` is all it takes; there is no Ruu or zig
+// involvement at run time.
+//
+// The accepted subset is exactly the llvm backend's: anything it refuses, this refuses,
+// because they share one code generator (compiler/backend/llvm.js).
+
+import { writeFileSync, readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { UnsupportedByBackend } from './errors.js';
+import { llvmInternals } from './llvm.js';
+import { sourceDir as sourceDirOf } from './js.js';
+import { wasmHtml } from './wasm_html.js';
+import { ruuWasmImports } from './wasm_host.js';
+
+const { Generator, RUU_RT_C, findZig, fsDefines, capDefines } = llvmInternals;
+
+// The harness is copied verbatim into the build output, so it must not import anything
+// beyond node builtins. It reads program.wasm from its own directory.
+const HARNESS = `// Runs the wasm32-wasi program built by \`ruu build --backend=wasm\`.
+import { readFileSync, writeSync } from 'node:fs';
+import { isMainThread, Worker } from 'node:worker_threads';
+if (isMainThread) {
+ process.stdout._handle?.setBlocking?.(true);process.stderr._handle?.setBlocking?.(true);
+ const forward=(fd,data)=>{let at=0;while(at<data.length){try{at+=writeSync(fd,data,at,data.length-at);}catch(error){if(error?.code==='EPIPE')process.exit(0);if(error?.code==='EINTR')continue;throw error;}}};
+ const worker = new Worker(new URL(import.meta.url), { argv: process.argv.slice(2), resourceLimits: { stackSizeMb: 1024 }, stdout: true, stderr: true });
+ const drained=stream=>new Promise(resolve=>stream.on('end',resolve));
+ const stdoutDone=drained(worker.stdout),stderrDone=drained(worker.stderr);
+ worker.stdout.on('data',data=>forward(1,data));worker.stderr.on('data',data=>forward(2,data));
+ worker.on('error', error => { console.error(error.message); process.exitCode = 1; });
+ const code=await new Promise(resolve => worker.on('exit', resolve));
+ await Promise.all([stdoutDone,stderrDone]);
+ process.exitCode=code;
+} else {
+// node:wasi prints an ExperimentalWarning when it is imported; that warning is about
+// the platform, not this program, so it is filtered here and everything else still prints.
+const wasiEmitWarning = process.emitWarning;
+process.emitWarning = (warning, ...args) => { if (!String(warning).includes('WASI')) wasiEmitWarning(warning, ...args); };
+const { WASI } = await import('node:wasi');
+process.emitWarning = wasiEmitWarning;
+const wasi = new WASI({ version: 'preview1', args: ['program', ...process.argv.slice(2)], env: { ...process.env, RUU_CWD: process.cwd() }, preopens: { '/': '/' }, returnOnExit: true });
+const bytes = readFileSync(new URL('./program.wasm', import.meta.url));
+let memory;
+const imports={...wasi.wasiImport};
+const sleep=new Int32Array(new SharedArrayBuffer(4));
+const originalWrite=imports.fd_write;
+imports.fd_write=(fd,iovs,count,written)=>{
+ if(fd!==1 && fd!==2)return originalWrite(fd,iovs,count,written);
+ const view=new DataView(memory.buffer);let total=0;
+ for(let i=0;i<count;i++){
+  const ptr=view.getUint32(iovs+i*8,true),len=view.getUint32(iovs+i*8+4,true);
+  let offset=0;
+  while(offset<len){
+   try{const n=writeSync(fd,new Uint8Array(memory.buffer,ptr+offset,len-offset));if(!n){Atomics.wait(sleep,0,0,1);continue;}offset+=n;total+=n;}
+   catch(error){if(error?.code==='EAGAIN'||error?.code==='EINTR'){Atomics.wait(sleep,0,0,1);continue;}view.setUint32(written,total,true);return error?.code==='EPIPE'?64:29;}
+  }
+ }
+ view.setUint32(written,total,true);return 0;
+};
+const { instance } = await WebAssembly.instantiate(bytes, { wasi_snapshot_preview1: imports });
+memory=instance.exports.memory;
+process.exitCode=wasi.start(instance);
+}
+`;
+
+// A reactor module has exports instead of _start. This harness initializes it, runs the
+// program's main once (ruu_main) and exits with its code; calling the exports is the host's job.
+const REACTOR_HARNESS = `// Runs the wasm32-wasi reactor built by \`ruu build --backend=wasm\` (a program with export fn).
+import { readFileSync, writeSync } from 'node:fs';
+// node:wasi prints an ExperimentalWarning when it is imported; that warning is about
+// the platform, not this program, so it is filtered here and everything else still prints.
+const wasiEmitWarning = process.emitWarning;
+process.emitWarning = (warning, ...args) => { if (!String(warning).includes('WASI')) wasiEmitWarning(warning, ...args); };
+const { WASI } = await import('node:wasi');
+process.emitWarning = wasiEmitWarning;
+const wasi = new WASI({ version: 'preview1', args: [], env: { RUU_CWD: process.cwd() }, preopens: { '/': '/' }, returnOnExit: true });
+const bytes = readFileSync(new URL('./program.wasm', import.meta.url));
+let memory = null;
+const sleeper = new Int32Array(new SharedArrayBuffer(4));
+// A pipe can be full: writeSync then throws EAGAIN or writes only part, and the C library gives up
+// on the first short or failed write, which truncated piped output. Keep going until all is out.
+const fdWrite = (fd, iovs, iovsLen, nwritten) => {
+ if (fd !== 1 && fd !== 2) return wasi.wasiImport.fd_write(fd, iovs, iovsLen, nwritten);
+ const view = new DataView(memory.buffer);
+ let total = 0;
+ for (let i = 0; i < iovsLen; i++) {
+  const ptr = view.getUint32(iovs + i * 8, true);
+  const len = view.getUint32(iovs + i * 8 + 4, true);
+  const chunk = new Uint8Array(memory.buffer, ptr, len);
+  let off = 0;
+  while (off < len) {
+   try { off += writeSync(fd, chunk, off, len - off); }
+   catch (e) { if (e.code === 'EAGAIN') Atomics.wait(sleeper, 0, 0, 1); else return 29; }
+  }
+  total += len;
+ }
+ view.setUint32(nwritten, total, true);
+ return 0;
+};
+const { instance } = await WebAssembly.instantiate(bytes, { wasi_snapshot_preview1: { ...wasi.wasiImport, fd_write: fdWrite } });
+memory = instance.exports.memory;
+wasi.initialize(instance);
+process.exit(instance.exports.ruu_main());
+`;
+
+// A program with extern "js" imports. The harness reads program.imports.json (the manifest) and
+// ./host.mjs, whose default export is an object of plain JS host functions (same names and
+// JS-value types the js backend's globalThis.ruuHost uses). host.out / host.err default to
+// stdout / stderr. Written by the compiler; host.mjs is the embedder's to provide.
+const hostHarness = () => `// Runs the wasm32-wasi program with host imports, built by \`ruu build --backend=wasm\`.
+import { readFileSync, existsSync } from 'node:fs';
+${ruuWasmImports.toString().replace('export function', 'function')}
+// node:wasi prints an ExperimentalWarning when it is imported; that warning is about
+// the platform, not this program, so it is filtered here and everything else still prints.
+const wasiEmitWarning = process.emitWarning;
+process.emitWarning = (warning, ...args) => { if (!String(warning).includes('WASI')) wasiEmitWarning(warning, ...args); };
+const { WASI } = await import('node:wasi');
+process.emitWarning = wasiEmitWarning;
+
+const here = (f) => new URL(f, import.meta.url);
+const manifest = JSON.parse(readFileSync(here('./program.imports.json'), 'utf8'));
+const user = existsSync(here('./host.mjs')) ? (await import(here('./host.mjs').href)).default : {};
+const host = { out: (s) => process.stdout.write(s), err: (s) => process.stderr.write(s), ...user };
+const wasi = new WASI({ version: 'preview1', args: [], env: { RUU_CWD: process.cwd() }, preopens: { '/': '/' }, returnOnExit: true });
+const module = await WebAssembly.compile(readFileSync(here('./program.wasm')));
+let instance;
+host.exports = () => instance.exports; // for hosts that measure or poke the module
+const ruu = ruuWasmImports(manifest, host, () => instance.exports);
+instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: wasi.wasiImport, ruu });
+wasi.initialize(instance);
+const code = instance.exports.ruu_main();
+if (host.run) await host.run(instance);
+process.exit(code);
+`;
+
+export default {
+  id: 'wasm',
+  target: 'a WebAssembly module (wasm32-wasi) plus a node harness that runs it',
+  status: 'works',
+  summary: 'Compiles to WebAssembly through the llvm backend\'s lowering; runs on node:wasi.',
+  coverage: ['everything the llvm backend accepts (they share one code generator)'],
+  rejects: ['everything the llvm backend refuses'],
+  executable: false,
+
+  available() {
+    if (!findZig()) return { ok: false, reason: 'zig cc not found (set RUU_ZIG, put zig on the PATH, or see docs/BACKENDS.md for the download)' };
+    try {
+      const v = execFileSync(process.execPath, ['--version'], { encoding: 'utf8' });
+      const major = Number(v.trim().replace(/^v/, '').split('.')[0]);
+      if (major < 20) return { ok: false, reason: `node:wasi needs node 20 or later; this is ${v.trim()}` };
+    } catch {
+      return { ok: false, reason: 'cannot run node to check for node:wasi' };
+    }
+    return { ok: true };
+  },
+
+  emit(unit, opts = {}) {
+    if (opts.target && opts.target !== 'host' && opts.target !== 'wasm32-wasi' && opts.target !== 'html') {
+      throw new UnsupportedByBackend('wasm', null, `the wasm backend only builds wasm32-wasi; --target '${opts.target}' belongs to --backend=llvm`);
+    }
+    const zig = findZig();
+    if (!zig) throw new UnsupportedByBackend('wasm', null, 'zig cc toolchain not found on this machine');
+    opts = { ...opts, srcDir: opts.srcDir ?? sourceDirOf(unit.program) };
+    let ll, gen;
+    // The collector is a build flag (RUU_WASM_GC=1, or opts.gc), off by default. It needs a page build (host
+    // imports) and no `export fn`: an export hands pointers to the host that it would not know to root.
+    const gcWanted = !!(opts.gc || process.env.RUU_WASM_GC === '1');
+    try {
+      gen = new Generator(unit.env, { wasmExports: true, wasm: true, noNet: true, gc: gcWanted });
+      ll = gen.program(unit.program);
+    } catch (e) {
+      // The shared lowering still says 'llvm'; the refusal must name the backend the user asked for.
+      if (e instanceof UnsupportedByBackend && e.backend === 'llvm') {
+        throw new UnsupportedByBackend('wasm', { type: e.nodeType, line: e.line, col: e.col }, e.message.replace(/^llvm cannot compile [^:]+? at \d+:\d+: |^llvm cannot compile [^:]+?: /, '').replace(/\bllvm backend\b/g, 'wasm backend'));
+      }
+      throw e;
+    }
+    const dir = mkdtempSync(join(tmpdir(), 'ruu-wasm-'));
+    try {
+      writeFileSync(join(dir, 'program.ll'), ll);
+      if (gcWanted && gen.exportList.length) throw new UnsupportedByBackend('wasm', null, 'RUU_WASM_GC cannot be used in a program with export fn: the host would hold pointers the collector does not know about');
+      const gcOn = gcWanted && gen.externList.length > 0; // a plain command-line program has no idle point to collect at
+      const gcDefs = (gcOn ? '#define RUU_WASM_GC 1\n#define RUU_WASM_INITIAL_MEM 536870912u\n' : '') + (gcOn && process.env.RUU_WASM_GC_TEST === '1' ? '#define RUU_WASM_GC_TEST 1\n' : '');
+      writeFileSync(join(dir, 'ruu_rt.c'), (gen.externList.length ? '#define RUU_WASM_HOST 1\n' : '') + gcDefs + fsDefines(opts) + capDefines(opts) + RUU_RT_C);
+      // A compiler that dies (a signal, usually the out-of-memory kill on a function with very many
+      // locals) or fails must reach the user as a build refusal that names the step, the signal and
+      // a memory hint, not as an internal error.
+      const cc = (args) => {
+        try { return execFileSync(zig, ['cc', '-target', 'wasm32-wasi', ...args], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) {
+          const step = args.includes('-c') ? `compiling ${args[args.indexOf('-c') + 1]}` : 'linking program.wasm';
+          if (e.signal || e.status === null) throw new UnsupportedByBackend('wasm', null, `the wasm build failed while ${step}: the C compiler was killed by ${e.signal ?? 'a signal'}. This is usually the machine running out of memory: wasm code generation needs far more memory than native for a function with thousands of locals. Split the function, or build with --backend=llvm`);
+          const err = String(e.stderr ?? e.message).split('\n').filter((l) => l.trim()).slice(0, 8).join('\n');
+          throw new UnsupportedByBackend('wasm', null, `the wasm build failed while ${step} (compiler exit ${e.status}):\n${err}`);
+        }
+      };
+      // -Os on both compiles: a game-sized module is 24% smaller than at -O1 (131468 to 99816 bytes) and
+      // the wasm conformance column and the four-way game suites are identical at either level.
+      cc(['-Os', '-c', 'program.ll', '-o', 'program.o']);
+      cc(['-Os', '-c', 'ruu_rt.c', '-o', 'ruu_rt.o']);
+      // A program with export fn is a reactor: no _start, the host calls _initialize and then
+      // ruu_main once, and the exports stay callable afterwards.
+      // Initial memory 512 MiB: node on this class of machine crashes (SIGSEGV, no trap) when a program
+      // touches tens of megabytes of memory that grew from a small initial size. Pages are reserved, not touched.
+      const reactor = gen.exportList.length > 0 || gen.externList.length > 0;
+      // -s drops the DWARF sections and the name section: they were 92% of a game-sized wasm (1.57 MB of
+      // 1.71 MB) and 98% of hello world. `--mode=debug` keeps them. Code and data are the same either way.
+      cc(['program.o', 'ruu_rt.o', '-Wl,-z,stack-size=268435456', '-Wl,--initial-memory=536870912', '-Wl,--max-memory=2147483648', ...(reactor ? ['-mexec-model=reactor', '-Wl,--export=__stack_pointer', '-Wl,--export=ruu_rt_depth_get', '-Wl,--export=ruu_rt_depth_set', '-Wl,--export=ruu_rt_heap_taken'] : []), ...(opts.mode === 'debug' ? [] : ['-s']), '-o', 'program.wasm']);
+      if (opts.target === 'html') {
+        return {
+          backend: this.id,
+          files: [{ path: 'program.html', contents: wasmHtml(readFileSync(join(dir, 'program.wasm')), gen.externList) }],
+          entry: 'program.html',
+          runHint: false,
+          note: 'program.html is one self-contained page: open it in a browser. It runs the embedded wasm with a small WASI shim (Arguments and Input boxes, Run button, stderr in red, exit code line). There is no file system in the page.',
+        };
+      }
+      return {
+        backend: this.id,
+        files: [
+          { path: 'program.ll', contents: ll },
+          { path: 'program.wasm', contents: readFileSync(join(dir, 'program.wasm')) },
+          { path: 'program.mjs', contents: gen.externList.length ? hostHarness() : reactor ? REACTOR_HARNESS : HARNESS },
+          ...(gen.externList.length ? [{ path: 'program.imports.json', contents: JSON.stringify(gen.externList, null, 1) + '\n' }] : []),
+        ],
+        entry: 'program.mjs',
+        note: 'program.mjs runs program.wasm on node:wasi (node 20+); stdout, stderr and the exit code pass through',
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+};

@@ -1,0 +1,5 @@
+fn main() {
+  print("before");
+  print(os::env("HOME") ?? "none");
+  print("not reached");
+}

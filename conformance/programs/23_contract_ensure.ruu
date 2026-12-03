@@ -1,0 +1,15 @@
+// A failing ensure (the body is wrong), with old().
+struct Counter { n: int64 }
+
+fn bump(c: &mut Counter)
+  ensure c.n == old(c.n) + 1
+{
+  c.n += 2;
+}
+
+fn main() {
+  var c = Counter { n: 0 };
+  print(to_string(c.n));
+  bump(&mut c);
+  print("unreachable");
+}

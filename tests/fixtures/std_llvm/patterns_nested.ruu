@@ -1,0 +1,86 @@
+enum Inner { A(int32), B(string), C }
+enum Outer { P(Inner, int32), Q(Inner), R((int32, string)), S }
+enum Two { L(int32), M(int32), N(string) }
+
+fn describe(o: Outer) -> string {
+  return match o {
+    Outer::P(Inner::A(1), n) => "P-A1 " + to_string(n),
+    Outer::P(Inner::A(k), 7) => "P-A-seven " + to_string(k),
+    Outer::P(Inner::A(k), _) => "P-A " + to_string(k),
+    Outer::P(Inner::B("x"), q) => "P-Bx " + to_string(q),
+    Outer::P(Inner::B(t), q) => "P-B " + t + to_string(q),
+    Outer::P(Inner::C, q) if q > 5 => "P-C big",
+    Outer::P(Inner::C, _) => "P-C",
+    Outer::Q(Inner::A(1)) | Outer::Q(Inner::C) => "Q-A1-or-C",
+    Outer::Q(Inner::A(r)) => "Q-A " + to_string(r),
+    Outer::Q(_) => "Q-other",
+    Outer::R((1, s)) => "R1 " + s,
+    Outer::R((a, "z")) => "R-z " + to_string(a),
+    Outer::R((b, c)) => "R " + to_string(b) + c,
+    Outer::S => "S",
+    _ => "none",
+  };
+}
+
+fn pick(t: Two) -> string {
+  return match t {
+    Two::L(n) => "L " + to_string(n),
+    Two::M(_) | Two::N("zz") => "M-or-zz",
+    Two::N("a") | Two::N("b") => "N-ab",
+    Two::N(w) => "N " + w,
+  };
+}
+
+fn tup(a: int32, b: int32, c: string) -> string {
+  return match (a, (b, c)) {
+    (1, (2, w)) => "12 " + w,
+    (1, (_, "q")) => "1-q",
+    (x, (2, "r")) => "x2r " + to_string(x),
+    (x, (y, z)) if x == y => "eq " + z,
+    _ => "other",
+  };
+}
+
+fn pair(a: Inner, b: Inner) -> string {
+  return match (a, b) {
+    (Inner::A(p), Inner::A(q)) => "AA " + to_string(p + q),
+    (Inner::A(1), Inner::B(s)) => "A1B " + s,
+    (Inner::C, Inner::C) => "CC",
+    (Inner::B(s1), _) => "B? " + s1,
+    _ => "rest",
+  };
+}
+
+fn main() {
+  print(describe(Outer::P(Inner::A(1), 9)));
+  print(describe(Outer::P(Inner::A(4), 7)));
+  print(describe(Outer::P(Inner::A(4), 8)));
+  print(describe(Outer::P(Inner::B("x"), 3)));
+  print(describe(Outer::P(Inner::B("yy"), 3)));
+  print(describe(Outer::P(Inner::C, 6)));
+  print(describe(Outer::P(Inner::C, 1)));
+  print(describe(Outer::Q(Inner::A(1))));
+  print(describe(Outer::Q(Inner::C)));
+  print(describe(Outer::Q(Inner::A(5))));
+  print(describe(Outer::Q(Inner::B("k"))));
+  print(describe(Outer::R((1, "one"))));
+  print(describe(Outer::R((5, "z"))));
+  print(describe(Outer::R((5, "w"))));
+  print(describe(Outer::S));
+  print(pick(Two::L(1)));
+  print(pick(Two::M(2)));
+  print(pick(Two::N("zz")));
+  print(pick(Two::N("a")));
+  print(pick(Two::N("b")));
+  print(pick(Two::N("c")));
+  print(tup(1, 2, "v"));
+  print(tup(1, 3, "q"));
+  print(tup(9, 2, "r"));
+  print(tup(4, 4, "e"));
+  print(tup(4, 5, "e"));
+  print(pair(Inner::A(1), Inner::A(2)));
+  print(pair(Inner::A(1), Inner::B("s")));
+  print(pair(Inner::C, Inner::C));
+  print(pair(Inner::B("t"), Inner::C));
+  print(pair(Inner::C, Inner::A(0)));
+}

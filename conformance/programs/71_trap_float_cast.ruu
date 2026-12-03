@@ -1,0 +1,11 @@
+// float to int casts: exact, truncating, and out of range.
+fn main() {
+  let a: float64 = 3.99;
+  print(to_string(a as int32));
+  let b: float64 = -3.99;
+  print(to_string(b as int32));
+  let c: float64 = 1e10;
+  print(to_string(c as int64));
+  print(to_string(c as int32));
+  print("unreachable");
+}

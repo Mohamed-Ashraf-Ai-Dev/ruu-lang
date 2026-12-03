@@ -1,0 +1,27 @@
+// gamepad: handles. read, available and count must leave live_count where it was, also when read
+// returns early on an error (slot with no axes array, empty slot, bad index).
+import gamepad;
+import js;
+
+fn main() {
+  let l0 = js::live_count();
+  var i: int64 = 0;
+  var oks: int64 = 0;
+  var errs: int64 = 0;
+  var av: int64 = 0;
+  while i < 300 {
+    let r = gamepad::read(0);
+    match r { Ok(p) => { oks += 1; } Err(e) => { errs += 1; } }
+    let r2 = gamepad::read(1);
+    match r2 { Ok(p) => { oks += 1; } Err(e) => { errs += 1; } }
+    let r3 = gamepad::read(2);
+    match r3 { Ok(p) => { oks += 1; } Err(e) => { errs += 1; } }
+    let r4 = gamepad::read(99);
+    match r4 { Ok(p) => { oks += 1; } Err(e) => { errs += 1; } }
+    if gamepad::available() { av += 1; }
+    let n = gamepad::count();
+    i += 1;
+  }
+  print("ok " + to_string(oks) + " err " + to_string(errs) + " available " + to_string(av));
+  print("live delta " + to_string(js::live_count() - l0));
+}

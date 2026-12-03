@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// arabic_data: Arabic joining table keyed by GLYPH ID in the subset Amiri
+// (amiri-flat3.ttf): six int64 per letter - base codepoint, joining class
+// (0 = non-joining, 1 = right-joining, 2 = dual-joining), then the GSUB form
+// glyph ids for isolated, final, initial and medial. Derived by shaping probe
+// strings with HarfBuzz against the subset font itself. Lam-alef is not a GSUB
+// ligature in Amiri, so it maps to the Presentation Forms-B codepoints instead.
+fn flat() -> Vec<int64> {
+  return Vec::from([1568, 0, 16, 580, 499, 508, 1569, 0, 17, 17, 17, 1324, 1570, 1, 18, 488, 18, 488, 1571, 1, 19, 487, 19, 487, 1572, 1, 20, 573, 20, 573, 1573, 1, 21, 485, 21, 485, 1574, 2, 22, 579, 498, 507, 1575, 1, 23, 486, 23, 486, 1576, 2, 24, 497, 501, 510, 1577, 1, 25, 533, 25, 533, 1578, 2, 26, 495, 503, 512, 1579, 2, 27, 496, 505, 514, 1580, 2, 28, 525, 528, 531, 1581, 2, 29, 524, 527, 530, 1582, 2, 30, 523, 526, 529, 1583, 1, 31, 517, 31, 517, 1584, 1, 32, 516, 32, 516, 1585, 1, 33, 554, 33, 554, 1586, 1, 34, 553, 34, 553, 1587, 2, 35, 561, 563, 565, 1588, 2, 36, 562, 564, 566, 1589, 2, 37, 556, 558, 560, 1590, 2, 38, 555, 557, 559, 1591, 2, 39, 568, 570, 572, 1592, 2, 40, 567, 569, 571, 1593, 2, 41, 490, 492, 494, 1594, 2, 42, 489, 491, 493, 1595, 0, 43, 536, 539, 542, 1596, 0, 44, 537, 540, 543, 1597, 0, 45, 576, 504, 513, 1598, 0, 46, 577, 1429, 1431, 1599, 0, 47, 575, 1430, 1432, 1601, 2, 49, 518, 520, 522, 1602, 2, 50, 552, 519, 521, 1603, 2, 51, 538, 541, 544, 1604, 2, 52, 545, 546, 547, 1605, 2, 53, 548, 549, 550, 1606, 2, 54, 551, 502, 511, 1607, 2, 55, 532, 534, 535, 1608, 1, 56, 574, 56, 574, 1609, 1, 57, 578, 506, 515, 1610, 2, 58, 581, 500, 509, 1600, 2, 1358, 1358, 1358, 1358]);
+}
+
+// Look up a base codepoint: [class, gid_isol, gid_final, gid_init, gid_medi],
+// or an empty Vec when it is not an Arabic letter we shape.
+pub fn forms(cp: int64) -> Vec<int64> {
+  let t = flat();
+  var i: uint64 = 0;
+  while i < t.len() {
+    if t[i] == cp { return Vec::from([t[i + 1], t[i + 2], t[i + 3], t[i + 4], t[i + 5]]); }
+    i += 6;
+  }
+  return Vec::new();
+}
+
+// Lam-alef mandatory ligature: for an alef-variant codepoint, [isolated, final]
+// lam-alef PRESENTATION codepoints (resolve through cmap), or empty.
+pub fn lam_alef(alef: int64) -> Vec<int64> {
+  if alef == 1570 { return Vec::from([65269, 65270]); }
+  if alef == 1571 { return Vec::from([65271, 65272]); }
+  if alef == 1573 { return Vec::from([65273, 65274]); }
+  if alef == 1575 { return Vec::from([65275, 65276]); }
+  return Vec::new();
+}

@@ -1,0 +1,153 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { getBackend } from '../compiler/backend/index.js';
+
+// A `let/var v: Vec<scalar> = Vec::new()` whose block only touches v through the Vec's own
+// methods (push, len, is_empty, get, pop, contains_int, index_of_int), a prelude len(v), or
+// v[i] is freed at the end of its block. Everything else - a return, a call argument, a
+// closure capture, a store into another value, an assignment to the name, a loop over it -
+// leaves the Vec to leak, as before. These tests pin both halves: the IR carries exactly one
+// `ruu_rt_vec_free` call for the shape that is freed and none for every escape shape, and the
+// program's output is identical on the interpreter, wasm and llvm, so a wrong free would show
+// up as a crash, a trap or a changed line rather than as a silent leak.
+const BIN = new URL('../bin/ruu.js', import.meta.url).pathname;
+const dirs = [];
+function tempDir() {
+  const d = mkdtempSync(join(tmpdir(), 'ruu-vecfree-'));
+  dirs.push(d);
+  return d;
+}
+test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+const ruu = (...args) => spawnSync(process.execPath, [BIN, ...args], { encoding: 'utf8' });
+
+const llvm = getBackend('llvm');
+const wasm = getBackend('wasm');
+const haveLlvm = llvm.available().ok;
+const haveWasm = wasm.available().ok;
+const skipLlvm = haveLlvm ? {} : { skip: `llvm backend unavailable: ${llvm.available().reason}` };
+const skipWasm = haveWasm ? {} : { skip: `wasm backend unavailable: ${wasm.available().reason}` };
+
+// The one shape that must be freed: created in a loop body, pushed to, indexed, never escaping.
+const CONTROL = `fn main() {
+  var i = 0;
+  var total = 0;
+  while i < 1000 {
+    var v: Vec<int32> = Vec::new();
+    v.push(i);
+    v.push(i + 1);
+    total += v[0] + v[1];
+    i += 1;
+  }
+  print(to_string(total));
+}
+`;
+
+// Every way a Vec can leave the block that created it, plus a `Vec<string>` (its elements are
+// pointers, so it is not a scalar-element Vec and is left alone).
+const ESCAPES = `struct Holder {
+  v: Vec<int32>
+}
+
+fn make() -> Vec<int32> {
+  var v: Vec<int32> = Vec::new();
+  v.push(7);
+  return v;
+}
+
+fn take(v: Vec<int32>) -> uint64 { return v.len(); }
+
+fn early(n: int32) -> int32 {
+  var v: Vec<int32> = Vec::new();
+  v.push(n);
+  if n > 5 { return -1; }
+  return v[0];
+}
+
+fn main() {
+  let r = make();
+  print("returned len " + to_string(r.len()));
+  print("returned[0] " + to_string(r[0]));
+
+  var p: Vec<int32> = Vec::new();
+  p.push(1);
+  p.push(2);
+  print("passed " + to_string(take(p)));
+
+  var c: Vec<int32> = Vec::new();
+  c.push(3);
+  let f = move || { return c.len(); };
+  print("captured " + to_string(f()));
+
+  var g: Vec<int32> = Vec::new();
+  g.push(4);
+  g = Vec::new();
+  g.push(5);
+  print("reassigned " + to_string(g[0]));
+
+  var h: Vec<int32> = Vec::new();
+  h.push(6);
+  let holder = Holder { v: h };
+  print("struct " + to_string(holder.v[0]));
+
+  print("early " + to_string(early(3)));
+  print("early " + to_string(early(9)));
+
+  var s: Vec<string> = Vec::new();
+  s.push("a");
+  s.push("b");
+  print("strings " + to_string(s.len()));
+}
+`;
+
+function program(src) {
+  const p = join(tempDir(), 'main.ruu');
+  writeFileSync(p, src);
+  return p;
+}
+
+function ir(src, backend) {
+  const file = program(src);
+  const out = join(tempDir(), 'out');
+  const r = ruu('build', file, `--backend=${backend}`, `--out=${out}`);
+  assert.equal(r.status, 0, r.stderr);
+  return readFileSync(join(out, 'program.ll'), 'utf8');
+}
+
+const vecFrees = (text) => (text.match(/call void @ruu_rt_vec_free/g) ?? []).length;
+
+test('a Vec local that cannot escape is freed once at the end of its block', skipLlvm, () => {
+  assert.equal(vecFrees(ir(CONTROL, 'llvm')), 1);
+});
+
+test('the wasm build carries the same free', skipWasm, () => {
+  assert.equal(vecFrees(ir(CONTROL, 'wasm')), 1);
+});
+
+test('every escape shape is left to leak: only early() (two returns) and the by-value parameter of take free', skipLlvm, () => {
+  // early() keeps its Vec to itself, so it is dropped on both of its return paths. The returned,
+  // passed, captured, reassigned, stored and string Vecs in the other shapes stay unfreed.
+  assert.equal(vecFrees(ir(ESCAPES, 'llvm')), 3);
+});
+
+test('the escape program prints the same thing on the interpreter, wasm and llvm', () => {
+  const file = program(ESCAPES);
+  const ref = ruu('run', file);
+  assert.equal(ref.status, 0, ref.stderr);
+  const expected = 'returned len 1\nreturned[0] 7\npassed 2\ncaptured 1\nreassigned 5\nstruct 6\nearly 3\nearly -1\nstrings 2\n';
+  assert.equal(ref.stdout, expected);
+  for (const [backend, skip] of [['wasm', skipWasm], ['llvm', skipLlvm]]) {
+    if (skip.skip) continue;
+    const out = join(tempDir(), backend);
+    const b = ruu('build', file, `--backend=${backend}`, `--out=${out}`);
+    assert.equal(b.status, 0, b.stderr);
+    const run = backend === 'wasm'
+      ? spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8' })
+      : spawnSync(join(out, 'program'), [], { encoding: 'utf8' });
+    assert.equal(run.status, 0, `${backend} exited ${run.status}: ${run.stderr}`);
+    assert.equal(run.stdout, expected, `${backend} prints the interpreter's lines`);
+  }
+});

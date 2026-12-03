@@ -1,0 +1,34 @@
+fn show(r: Result<decimal>) {
+  match r { Ok(x) => { print(to_string(x)); } Err(e) => { print(e.code); print(e.message); } }
+}
+fn main() {
+  show(math::decimal_div(1d, 3d, 5, "down"));
+  show(math::decimal_div(10.25d, 3d, 2, "half_even"));
+  show(math::decimal_div(-10.25d, 4d, 1, "half_up"));
+  show(math::decimal_div(-10.25d, 4d, 1, "ceil"));
+  show(math::decimal_div(-10.25d, 4d, 1, "floor"));
+  show(math::decimal_div(7d, 0d, 2, "down"));
+  show(math::decimal_div(1d, 3d, 2, "bogus"));
+  show(math::decimal_div(1d, 3d, 39, "down"));
+  show(math::decimal_div(1.5d, 0.25d, 0, "up"));
+  show(math::decimal_rescale(1.2345d, 2, "half_up"));
+  show(math::decimal_rescale(1.2345d, 6, "half_up"));
+  show(math::decimal_rescale(1.2345d, 40, "half_up"));
+  show(math::decimal_rescale(1.2345d, 2, "zz"));
+  show(math::round_dec(-2.5d, 0, "half_even"));
+  show(math::trunc_dec(-2.75d));
+  show(math::decimal_parse(" 12.50 "));
+  show(math::decimal_parse(".5"));
+  show(math::decimal_parse("-0.0"));
+  show(math::decimal_parse("1."));
+  show(math::decimal_parse("abc"));
+  show(math::decimal_parse("."));
+  show(math::decimal_parse("0.1234567890123456789012345678901234567890"));
+  print(math::decimal_format(math::abs_decimal(-3.10d)));
+  print(math::decimal_format(math::min_decimal(1.5d, 1.50d)));
+  print(math::decimal_format(math::decimal_add(1.5d, 2.25d)));
+  print(math::decimal_format(math::decimal_sub(1.5d, 2.25d)));
+  print(math::decimal_format(math::decimal_abs_diff(1.5d, 2.25d)));
+  print(to_string(math::decimal_compare(1.5d, 1.50d)));
+  print(to_string(math::decimal_compare(-1.5d, 1.4d)));
+}

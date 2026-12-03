@@ -1,0 +1,19 @@
+// Argon2id against an independent implementation (argon2-cffi / the reference C library).
+// The Ruu API takes password, salt, t, m, p and tag length; it has no secret or associated-data
+// input, so the RFC 9106 vector with those is checked at library level, see conformance/crypto/.
+fn kdf(pw_hex: string, salt_hex: string, t: uint32, m: uint32, p: uint32, n: uint32) -> string {
+  let pw = crypto::secret_from_bytes(crypto::from_hex(pw_hex));
+  let k = crypto::argon2id(pw, crypto::from_hex(salt_hex), t, m, p, n);
+  var out = crypto::utf8("");
+  unsafe { out = crypto::reveal(k); }
+  return crypto::to_hex(out);
+}
+
+fn main() {
+  print(kdf("70617373776f7264", "736f6d6573616c743030303030303030", 2, 64, 1, 32));
+  print(kdf("0101010101010101010101010101010101010101010101010101010101010101", "02020202020202020202020202020202", 3, 32, 4, 32));
+  print(kdf("7077", "73616c7473616c74", 1, 8, 1, 16));
+  print(kdf("", "7373737373737373", 1, 8, 1, 4));
+  print(kdf("6c6f6e672070617373776f72642068657265", "30313233343536373839616263646566", 2, 24, 2, 100));
+  print(kdf("78", "79797979797979797979797979797979", 4, 16, 2, 65));
+}

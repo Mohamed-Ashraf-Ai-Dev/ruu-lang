@@ -1,0 +1,117 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A recursive enum cons list is built and walked in linear time, and a value that is still
+// used afterwards is still copied (no aliasing through the last-use ownership take).
+enum List { Nil, Cons(int32, List) }
+struct Box { l: List, n: int32 }
+
+fn build(n: int32) -> List {
+  var l = List::Nil;
+  var i: int32 = 0;
+  while i < n {
+    l = List::Cons(i, l);
+    i += 1;
+  }
+  return l;
+}
+
+fn sum_all(start: List) -> int64 {
+  var cur = start;
+  var total: int64 = 0;
+  loop {
+    match cur {
+      List::Nil => { break; },
+      List::Cons(v, rest) => {
+        total += v as int64;
+        cur = rest;
+      },
+    }
+  }
+  return total;
+}
+
+fn head(l: List) -> int32 {
+  match l {
+    List::Nil => { return -1; },
+    List::Cons(v, rest) => { return v; },
+  }
+}
+
+fn bump(mut b: Box) -> int32 {
+  b.n += 5;
+  return b.n;
+}
+
+// The same walk, controlled by a flag instead of loop/break: `Nil` loops back to the match.
+fn sum_flag(start: List) -> int64 {
+  var cur = start;
+  var total: int64 = 0;
+  var go = true;
+  while go {
+    match cur {
+      List::Nil => { go = false; },
+      List::Cons(v, rest) => {
+        total += v as int64;
+        cur = rest;
+      },
+    }
+  }
+  return total;
+}
+
+// The matched name is read again inside the arm, so the payload must still be copied.
+fn reuse(start: List) -> int64 {
+  var cur = start;
+  var seen: int64 = 0;
+  var go = true;
+  while go {
+    match cur {
+      List::Nil => { go = false; },
+      List::Cons(v, rest) => {
+        var r = rest;
+        r = List::Cons(1000, r);
+        seen += sum_all(cur) + sum_all(r);
+        cur = rest;
+      },
+    }
+  }
+  return seen;
+}
+
+fn main() {
+  print(to_string(sum_flag(build(50000))));
+  print(to_string(reuse(build(3))));
+  let l = build(50000);
+  print(to_string(sum_all(l)));
+  // l is used again after the call above, so the call had to copy it
+  print(to_string(sum_all(l)));
+
+  let small = build(3);
+  let copy = small;
+  print(to_string(head(small)));
+  print(to_string(head(copy)));
+
+  var b = Box { l: build(2), n: 1 };
+  print(to_string(bump(b)));
+  print(to_string(b.n));
+
+  var c = b;
+  c.n = 9;
+  print(to_string(b.n));
+  print(to_string(c.n));
+
+  var x = build(2);
+  let y = x;
+  x = List::Cons(7, x);
+  print(to_string(sum_all(x)));
+  print(to_string(sum_all(y)));
+
+  var k = 0;
+  var cur = build(4);
+  while k < 3 {
+    let keep = cur;
+    cur = List::Cons(100, cur);
+    print(to_string(sum_all(keep)));
+    k += 1;
+  }
+  print(to_string(sum_all(cur)));
+}

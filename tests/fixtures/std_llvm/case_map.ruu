@@ -1,0 +1,7 @@
+fn main() {
+  let ss: [string; 24] = ["", "abc XYZ 123", "straße", "ǆ ß ﬁ", "ÀBC àbc", "ΑΣ", "ΑΣ Β", "Σ", "ΑΣΣ", "ΑΣ.", "Α.Σ", "Σ.Α", "ΑΣ'", "'Σ", "İstanbul", "ŉ ΐ ΰ ǰ ẖ", "日本語", "😀 𐐨𐐀", "ᾳ ῼ ᾼ", "ﬃ ﬆ", "Ǆ ǅ ǆ", "ΣΑΣ ΑΣΑ", "ΑΣ\u{300}", "a\u{ad}Σ"];
+  for s in ss {
+    print("[" + string::to_upper(s) + "][" + string::to_lower(s) + "]");
+    print(to_string(string::char_len(string::to_upper(s))) + " " + to_string(string::char_len(string::to_lower(s))));
+  }
+}

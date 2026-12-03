@@ -1,0 +1,117 @@
+import kit;
+import kitscroll;
+import touch;
+
+fn ev(kind: string, x: int64, y: int64, vy: int64) -> touch::Event {
+  return touch::Event { kind: kind, x: x, y: y, vx: 0, vy: vy };
+}
+
+fn build() -> kit::Box { return build_n(20); }
+
+fn build_n(n: int64) -> kit::Box {
+  var c = kit::box_col(0, kit::pad(0));
+  var i: int64 = 1;
+  while i <= n {
+    var r = kit::leaf("row", kit::fixed(50), kit::fill(1));
+    r = kit::widget(r, i, 255 * i, 16777215);
+    kit::add(&mut c, r);
+    i += 1;
+  }
+  return c;
+}
+
+fn main() {
+  var content = build();
+  var sc = kitscroll::new(10, 20, 200, 300);
+  kitscroll::layout(&mut sc, &mut content);
+  print("content_h=" + to_string(sc.content_h) + " max=" + to_string(kitscroll::max_offset(&sc)));
+  print("r0=" + to_string(content.children[0].rect.x) + "," + to_string(content.children[0].rect.y) + " " + to_string(content.children[0].rect.w) + "x" + to_string(content.children[0].rect.h));
+  print("hit_top=" + to_string(kitscroll::hit(&sc, &content, 50, 30)));
+  print("hit_outside=" + to_string(kitscroll::hit(&sc, &content, 50, 10)));
+
+  // press outside the viewport is ignored
+  let k0 = kitscroll::on_event(&mut sc, ev("down", 300, 100, 0));
+  print("out_down=" + to_string(k0));
+  // drag: down at 200, move 5px (within slop 8: still tap-capable), then 200->100
+  let kd = kitscroll::on_event(&mut sc, ev("down", 50, 200, 0));
+  print("down=" + to_string(kd));
+  let k1 = kitscroll::on_event(&mut sc, ev("move", 50, 196, 0));
+  print("m_slop=" + to_string(k1) + " off=" + to_string(kitscroll::offset(&sc)));
+  let k2 = kitscroll::on_event(&mut sc, ev("move", 50, 190, 0));
+  print("m_cross=" + to_string(k2) + " off=" + to_string(kitscroll::offset(&sc)));
+  kitscroll::on_event(&mut sc, ev("move", 50, 150, 0));
+  print("drag_off=" + to_string(kitscroll::offset(&sc)));   // 190-150 = 40
+  kitscroll::on_event(&mut sc, ev("move", 50, 100, 0));
+  print("drag_off2=" + to_string(kitscroll::offset(&sc)));  // 90
+  kitscroll::sync(&mut sc, &mut content);
+  print("r0_y=" + to_string(content.children[0].rect.y));   // 20 - 90 = -70
+  print("hit_scrolled=" + to_string(kitscroll::hit(&sc, &content, 50, 30)));  // content y 30-20+90=100 -> row 3
+  // slow release: no fling
+  kitscroll::on_event(&mut sc, ev("up", 50, 100, 10));
+  print("slow_fling=" + to_string(kitscroll::is_flinging(&sc)));
+  // drag past the top clamps at 0
+  kitscroll::on_event(&mut sc, ev("down", 50, 100, 0));
+  kitscroll::on_event(&mut sc, ev("move", 50, 120, 0));
+  kitscroll::on_event(&mut sc, ev("move", 50, 400, 0));
+  print("clamp_top=" + to_string(kitscroll::offset(&sc)));
+  // drag far down the list clamps at max 700
+  kitscroll::on_event(&mut sc, ev("move", 50, 300, 0));
+  kitscroll::on_event(&mut sc, ev("move", 50, 0, 0));
+  kitscroll::on_event(&mut sc, ev("move", 50, 0 - 2000, 0));
+  print("clamp_bottom=" + to_string(kitscroll::offset(&sc)));
+  kitscroll::on_event(&mut sc, ev("cancel", 0, 0, 0));
+  print("cancel_no_fling=" + to_string(kitscroll::is_flinging(&sc)));
+
+  // fling from the top: release with vy=-1500 (finger moving up -> offset grows)
+  kitscroll::set_offset(&mut sc, 0);
+  kitscroll::on_event(&mut sc, ev("down", 50, 250, 0));
+  kitscroll::on_event(&mut sc, ev("move", 50, 230, 0));
+  kitscroll::on_event(&mut sc, ev("move", 50, 200, 0));
+  let before = kitscroll::offset(&sc);
+  kitscroll::on_event(&mut sc, ev("up", 50, 200, 0 - 1500));
+  let fl = kitscroll::is_flinging(&sc);
+  print("fling_started=" + to_string(fl) + " before=" + to_string(before));
+  var steps: int64 = 0;
+  var prev = kitscroll::offset(&sc);
+  var mono = true;
+  var go = true;
+  while go && steps < 1000 {
+    go = kitscroll::tick(&mut sc, 16);
+    let o = kitscroll::offset(&sc);
+    if o < prev { mono = false; }
+    prev = o;
+    steps += 1;
+  }
+  let after = kitscroll::offset(&sc);
+  print("fling_moved=" + to_string(after > before + 100) + " mono=" + to_string(mono) + " stopped=" + to_string(!kitscroll::is_flinging(&sc)) + " within=" + to_string(after <= 700));
+  print("fling_steps_ok=" + to_string(steps > 5 && steps < 200));
+  // fling uses decay: dt in a single big tick equals the same as 16ms steps (remainder carried)
+  var a = kitscroll::new(0, 0, 100, 100);
+  a.content_h = 100000; a.vel = 1000;
+  var b = kitscroll::new(0, 0, 100, 100);
+  b.content_h = 100000; b.vel = 1000;
+  kitscroll::tick(&mut a, 160);
+  var t: int64 = 0;
+  while t < 10 { kitscroll::tick(&mut b, 16); t += 1; }
+  print("tick_equiv=" + to_string(a.pos_fp == b.pos_fp) + " pos=" + to_string(a.pos_fp));
+  // fling into the bottom bound stops there
+  var d = kitscroll::new(0, 0, 100, 100);
+  d.content_h = 300; d.vel = 5000;
+  var n: int64 = 0;
+  var go2 = true;
+  while go2 && n < 500 { go2 = kitscroll::tick(&mut d, 16); n += 1; }
+  print("bound=" + to_string(kitscroll::offset(&d)) + " vel=" + to_string(d.vel));
+  // a touch stops an in-flight fling
+  var e = kitscroll::new(0, 0, 100, 100);
+  e.content_h = 10000; e.vel = 2000;
+  kitscroll::on_event(&mut e, ev("down", 10, 10, 0));
+  print("touch_stops=" + to_string(e.vel == 0));
+  // short content never scrolls
+  var s2 = kitscroll::new(0, 0, 200, 600);
+  var c2 = build_n(3);
+  kitscroll::layout(&mut s2, &mut c2);
+  print("short=" + to_string(s2.content_h) + " max=" + to_string(kitscroll::max_offset(&s2)));
+  kitscroll::on_event(&mut s2, ev("down", 5, 500, 0));
+  kitscroll::on_event(&mut s2, ev("move", 5, 300, 0));
+  print("short_off=" + to_string(kitscroll::offset(&s2)));
+}

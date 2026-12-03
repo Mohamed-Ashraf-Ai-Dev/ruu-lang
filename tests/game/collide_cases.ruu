@@ -1,0 +1,115 @@
+import collide;
+
+fn b(x: bool) -> string { if x { return "T"; } return "F"; }
+fn hit(label: string, h: collide::Hit) {
+  print(label + " " + b(h.hit) + " " + to_string(h.nx) + " " + to_string(h.ny) + " " + to_string(h.depth));
+}
+fn sw(label: string, s: collide::Sweep) {
+  print(label + " " + b(s.hit) + " t=" + to_string(s.t) + " n=" + to_string(s.nx) + "," + to_string(s.ny));
+}
+
+fn main() {
+  let unit = collide::aabb(0.0, 0.0, 10.0, 10.0);
+  print("overlap " + b(collide::aabb_overlap(unit, collide::aabb(5.0, 5.0, 10.0, 10.0))) + b(collide::aabb_overlap(unit, collide::aabb(10.0, 0.0, 5.0, 5.0))) + b(collide::aabb_overlap(unit, collide::aabb(2.0, 2.0, 1.0, 1.0))) + b(collide::aabb_overlap(unit, collide::aabb(-20.0, -20.0, 5.0, 5.0))) + b(collide::aabb_overlap(unit, collide::aabb(0.0, 10.0, 5.0, 5.0))));
+  print("degenerate " + b(collide::aabb_overlap(unit, collide::aabb(5.0, 5.0, 0.0, 0.0))) + b(collide::aabb_overlap(unit, collide::aabb(5.0, 5.0, -3.0, 3.0))) + b(collide::aabb_overlap(collide::aabb(5.0, 0.0, 0.0, 10.0), collide::aabb(0.0, 0.0, 10.0, 10.0))) + b(collide::aabb_overlap(collide::aabb(5.0, 5.0, 0.0, 0.0), collide::aabb(5.0, 5.0, 0.0, 0.0))));
+  let nan = 0.0 / 0.0;
+  let inf = 1.0e308 * 10.0;
+  print("nan inf " + b(collide::aabb_overlap(unit, collide::aabb(nan, 0.0, 5.0, 5.0))) + b(collide::aabb_overlap(unit, collide::aabb(0.0, 0.0, inf, 5.0))) + b(collide::circle_overlap(collide::circle(nan, 0.0, 1.0), collide::circle(0.0, 0.0, 1.0))) + b(collide::aabb_contains_point(unit, nan, 1.0)));
+  print("point " + b(collide::aabb_contains_point(unit, 5.0, 5.0)) + b(collide::aabb_contains_point(unit, 0.0, 5.0)) + b(collide::aabb_contains_point(unit, 10.0, 5.0)) + b(collide::circle_contains_point(collide::circle(0.0, 0.0, 5.0), 3.0, 3.9)) + b(collide::circle_contains_point(collide::circle(0.0, 0.0, 5.0), 3.0, 4.0)));
+
+  hit("box right", collide::aabb_hit(unit, collide::aabb(8.0, 2.0, 10.0, 4.0)));
+  hit("box left", collide::aabb_hit(unit, collide::aabb(-8.0, 2.0, 10.0, 4.0)));
+  hit("box below", collide::aabb_hit(unit, collide::aabb(2.0, 7.0, 4.0, 10.0)));
+  hit("box above", collide::aabb_hit(unit, collide::aabb(2.0, -7.0, 4.0, 10.0)));
+  hit("box tie", collide::aabb_hit(unit, collide::aabb(7.0, 7.0, 10.0, 10.0)));
+  hit("box inside", collide::aabb_hit(unit, collide::aabb(1.0, 4.0, 2.0, 2.0)));
+  hit("box same", collide::aabb_hit(unit, unit));
+  hit("box touch", collide::aabb_hit(unit, collide::aabb(10.0, 0.0, 5.0, 5.0)));
+  hit("circle", collide::circle_hit(collide::circle(0.0, 0.0, 2.0), collide::circle(3.0, 0.0, 2.0)));
+  hit("circle diag", collide::circle_hit(collide::circle(0.0, 0.0, 2.0), collide::circle(3.0, 4.0, 3.5)));
+  hit("circle tangent", collide::circle_hit(collide::circle(0.0, 0.0, 2.0), collide::circle(3.0, 4.0, 3.0)));
+  hit("circle same", collide::circle_hit(collide::circle(1.0, 1.0, 2.0), collide::circle(1.0, 1.0, 3.0)));
+  hit("circle zero r", collide::circle_hit(collide::circle(0.0, 0.0, 0.0), collide::circle(0.0, 0.0, 3.0)));
+  hit("box-circle side", collide::aabb_circle_hit(unit, collide::circle(12.0, 5.0, 3.0)));
+  hit("box-circle corner", collide::aabb_circle_hit(unit, collide::circle(13.0, 14.0, 6.0)));
+  hit("box-circle corner miss", collide::aabb_circle_hit(unit, collide::circle(13.0, 14.0, 5.0)));
+  hit("box-circle inside", collide::aabb_circle_hit(unit, collide::circle(7.0, 5.0, 1.0)));
+  hit("box-circle inside tie", collide::aabb_circle_hit(unit, collide::circle(5.0, 5.0, 1.0)));
+  hit("box-circle on edge", collide::aabb_circle_hit(unit, collide::circle(0.0, 5.0, 1.0)));
+
+  sw("seg through", collide::segment_aabb(-5.0, 5.0, 15.0, 5.0, unit));
+  sw("seg back", collide::segment_aabb(15.0, 5.0, -5.0, 5.0, unit));
+  sw("seg down", collide::segment_aabb(5.0, -10.0, 5.0, 20.0, unit));
+  sw("seg up", collide::segment_aabb(5.0, 20.0, 5.0, -10.0, unit));
+  sw("seg short", collide::segment_aabb(-5.0, 5.0, -1.0, 5.0, unit));
+  sw("seg ends on face", collide::segment_aabb(-5.0, 5.0, 0.0, 5.0, unit));
+  sw("seg ends inside", collide::segment_aabb(-5.0, 5.0, 0.5, 5.0, unit));
+  sw("seg start inside", collide::segment_aabb(5.0, 5.0, 50.0, 5.0, unit));
+  sw("seg graze edge", collide::segment_aabb(-5.0, 0.0, 15.0, 0.0, unit));
+  sw("seg graze corner", collide::segment_aabb(-5.0, 5.0, 5.0, -5.0, unit));
+  sw("seg diag", collide::segment_aabb(-5.0, -5.0, 15.0, 15.0, unit));
+  sw("seg start on face in", collide::segment_aabb(0.0, 5.0, 20.0, 5.0, unit));
+  sw("seg start on face out", collide::segment_aabb(0.0, 5.0, -20.0, 5.0, unit));
+  sw("seg zero", collide::segment_aabb(3.0, 3.0, 3.0, 3.0, unit));
+  sw("seg zero out", collide::segment_aabb(-3.0, 3.0, -3.0, 3.0, unit));
+  sw("seg nan", collide::segment_aabb(nan, 5.0, 15.0, 5.0, unit));
+  let c = collide::circle(10.0, 0.0, 2.0);
+  sw("circle seg", collide::segment_circle(0.0, 0.0, 20.0, 0.0, c));
+  sw("circle seg off", collide::segment_circle(0.0, 1.0, 20.0, 1.0, c));
+  sw("circle seg tangent", collide::segment_circle(0.0, 2.0, 20.0, 2.0, c));
+  sw("circle seg short", collide::segment_circle(0.0, 0.0, 7.0, 0.0, c));
+  sw("circle seg start in", collide::segment_circle(10.0, 1.0, 20.0, 1.0, c));
+  sw("circle seg on edge out", collide::segment_circle(12.0, 0.0, 20.0, 0.0, c));
+  sw("circle seg zero", collide::segment_circle(0.0, 0.0, 0.0, 0.0, c));
+  sw("sweep box", collide::sweep_aabb(collide::aabb(0.0, 0.0, 4.0, 4.0), 20.0, 0.0, collide::aabb(10.0, 1.0, 5.0, 5.0)));
+  sw("sweep box slide", collide::sweep_aabb(collide::aabb(0.0, 0.0, 4.0, 4.0), 20.0, 0.0, collide::aabb(10.0, 4.0, 5.0, 5.0)));
+  sw("sweep box diag", collide::sweep_aabb(collide::aabb(0.0, 0.0, 4.0, 4.0), 10.0, 10.0, collide::aabb(8.0, 8.0, 5.0, 5.0)));
+  sw("sweep box overlap", collide::sweep_aabb(collide::aabb(0.0, 0.0, 4.0, 4.0), 1.0, 0.0, collide::aabb(2.0, 2.0, 5.0, 5.0)));
+  sw("sweep circles", collide::sweep_circle_circle(collide::circle(0.0, 0.0, 1.0), 20.0, 0.0, collide::circle(10.0, 0.0, 2.0)));
+  sw("sweep circle box face", collide::sweep_circle_aabb(collide::circle(-10.0, 5.0, 2.0), 20.0, 0.0, unit));
+  sw("sweep circle box corner", collide::sweep_circle_aabb(collide::circle(-10.0, -10.0, 2.0), 20.0, 20.0, unit));
+  sw("sweep circle box miss corner", collide::sweep_circle_aabb(collide::circle(-10.0, -1.0, 2.0), 20.0, 0.0, collide::aabb(0.0, 0.0, 10.0, 10.0)));
+  sw("sweep circle box top", collide::sweep_circle_aabb(collide::circle(5.0, -10.0, 2.0), 0.0, 20.0, unit));
+  sw("sweep circle box graze", collide::sweep_circle_aabb(collide::circle(-10.0, -2.0, 2.0), 20.0, 0.0, unit));
+
+  var boxes: Vec<collide::Aabb> = Vec::new();
+  boxes.push(collide::aabb(0.0, 0.0, 10.0, 10.0));
+  boxes.push(collide::aabb(5.0, 5.0, 10.0, 10.0));
+  boxes.push(collide::aabb(10.0, 0.0, 5.0, 5.0));
+  boxes.push(collide::aabb(100.0, 100.0, 1.0, 1.0));
+  boxes.push(collide::aabb(-3.0, -3.0, 5.0, 5.0));
+  boxes.push(collide::aabb(0.0, 0.0, -1.0, -1.0));
+  boxes.push(collide::aabb(6.0, 6.0, 2.0, 2.0));
+  let ps = collide::pairs(&boxes);
+  var out = "pairs";
+  var i: uint64 = 0;
+  while i < ps.len() { out = out + " " + to_string(ps[i]); i += 1; }
+  print(out);
+  let none_boxes: Vec<collide::Aabb> = Vec::new();
+  print("no boxes " + to_string(collide::pairs(&none_boxes).len()));
+  let un = collide::aabb_union(unit, collide::aabb(20.0, -5.0, 2.0, 2.0));
+  print("union " + to_string(un.x) + " " + to_string(un.y) + " " + to_string(un.w) + " " + to_string(un.h));
+  let it = collide::aabb_intersection(unit, collide::aabb(5.0, 6.0, 10.0, 10.0)) ?? collide::aabb(-1.0, -1.0, -1.0, -1.0);
+  print("inter " + to_string(it.x) + " " + to_string(it.y) + " " + to_string(it.w) + " " + to_string(it.h));
+  print("inter none " + b(collide::aabb_intersection(unit, collide::aabb(10.0, 0.0, 5.0, 5.0)) == none));
+  // empty boxes (w == 0 or h == 0) have no interior: nothing hits them and they hit nothing
+  let flat = collide::aabb(2.0, 2.0, 0.0, 5.0);
+  let pt = collide::aabb(5.0, 5.0, 0.0, 0.0);
+  let hh = collide::aabb_hit(unit, flat);
+  let h2 = collide::aabb_hit(pt, unit);
+  let h3 = collide::aabb_circle_hit(flat, collide::circle(2.0, 4.0, 3.0));
+  print("empty hit " + b(hh.hit) + b(h2.hit) + b(h3.hit) + " contains " + b(collide::aabb_contains_point(flat, 2.0, 3.0)) + b(collide::aabb_contains_point(pt, 5.0, 5.0)) + " circle " + b(collide::aabb_circle_overlap(flat, collide::circle(2.0, 4.0, 3.0))));
+  sw("empty seg", collide::segment_aabb(-5.0, 4.0, 9.0, 4.0, flat));
+  sw("empty target", collide::sweep_aabb(collide::aabb(-5.0, 3.0, 1.0, 1.0), 20.0, 0.0, flat));
+  sw("empty mover", collide::sweep_aabb(pt, 20.0, 0.0, collide::aabb(10.0, 0.0, 4.0, 10.0)));
+  sw("empty circle target", collide::sweep_circle_aabb(collide::circle(-5.0, 4.0, 1.0), 20.0, 0.0, flat));
+  var eb: Vec<collide::Aabb> = Vec::new();
+  eb.push(unit);
+  eb.push(flat);
+  eb.push(pt);
+  eb.push(collide::aabb(5.0, 5.0, 3.0, 3.0));
+  let ep = collide::pairs(&eb);
+  print("empty pairs " + to_string(ep.len()) + " " + to_string(ep[0]) + " " + to_string(ep[1]));
+  let u = collide::aabb_union(unit, pt);
+  print("union keeps empty " + to_string(u.w) + " " + to_string(u.h));
+}

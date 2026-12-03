@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn show(s: string) {
+  match string::parse_int(s) { Ok(n) => { print("ok " + to_string(n)); } Err(e) => { print("err " + e.code + " " + e.message); } }
+}
+fn main() {
+  show("0");
+  show("+5");
+  show("-0");
+  show("- 5");
+  show(" 5");
+  show("5 ");
+  show("9223372036854775807");
+  show("9223372036854775808");
+  show("-9223372036854775808");
+  show("-9223372036854775809");
+  show("1_000");
+  show("0x10");
+  show("1e3");
+  show("");
+  show("٣");
+  show("００５");
+  show("5.0");
+  show("007");
+  show("-");
+  show("+");
+  show("12abc");
+  show("\t7");
+}

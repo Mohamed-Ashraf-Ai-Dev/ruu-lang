@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ZIG_URL: https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+
+jobs:
+  test:
+    name: test (node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      # The llvm backend drives the clang inside a zig distribution. Without it two tests
+      # fail and fourteen skip, so the job would be red for a missing toolchain rather than
+      # for a real regression.
+      - name: Install zig 0.17.1
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      - name: Report toolchain
+        run: |
+          node --version
+          npm --version
+          zig version
+
+      - name: Test
+        run: npm test
+
+      # The conformance suite runs every program through every backend and exits 1 on the
+      # first mismatch, so it needs the same zig toolchain the tests use.
+      - name: Conformance
+        run: node conformance/run.js
+
+  package:
+    name: pack and install from the tarball
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install zig 0.17.1
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      - name: Pack
+        run: |
+          set -euo pipefail
+          npm pack
+          ls -l ./*.tgz
+          tar -tzf ./ruu-lang-*.tgz > "$RUNNER_TEMP/tarball.txt"
+          echo "files in the tarball: $(wc -l < "$RUNNER_TEMP/tarball.txt")"
+          # tests/ and node_modules/ must never ship; crypto/ must, because std/ imports it.
+          if grep -qE '^package/(tests|node_modules)/' "$RUNNER_TEMP/tarball.txt"; then
+            echo "the tarball must not ship tests/ or node_modules/" >&2
+            exit 1
+          fi
+          if ! grep -q '^package/crypto/' "$RUNNER_TEMP/tarball.txt"; then
+            echo "the tarball is missing crypto/, which std/ imports" >&2
+            exit 1
+          fi
+
+      - name: Install into a throwaway prefix
+        run: |
+          set -euo pipefail
+          npm i -g --prefix "$RUNNER_TEMP/prefix" ./ruu-lang-*.tgz
+          ls -l "$RUNNER_TEMP/prefix/bin"
+
+      # Everything below runs from a directory that is not the checkout, so a path that only
+      # works relative to the repository fails here.
+      - name: Smoke test the installed binary
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/prefix/bin:$PATH"
+          cp "$GITHUB_WORKSPACE/examples/fib.ruu" .
+          ruu --version
+          ruu run fib.ruu
+          ruu build --backend=js --out=jsbuild fib.ruu
+          node jsbuild/program.mjs
+          ruu build --backend=llvm --out=llvmbuild fib.ruu
+          ./llvmbuild/program
+          test ! -d "$RUNNER_TEMP/prefix/lib/node_modules/ruu-lang/build"

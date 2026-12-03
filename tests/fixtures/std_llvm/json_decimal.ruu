@@ -1,0 +1,66 @@
+fn dec_of(raw: string) -> string {
+  match json::parse(raw) {
+    Err(err) => { return "parse " + err.code; }
+    Ok(v) => { return dec_of_value(v); }
+  }
+}
+fn dec_of_value(v: JsonValue) -> string {
+  match json::as_decimal(v) {
+    Ok(d) => { return math::decimal_format(d) + " s" + to_string(math::decimal_scale(d)); }
+    Err(err) => { return err.code + ": " + err.message; }
+  }
+}
+fn txt(r: Result<string>) -> string {
+  match r { Ok(t) => { return t; } Err(err) => { return err.code; } }
+}
+fn main() {
+  print(dec_of("79.93"));
+  print(dec_of("-0.50"));
+  print(dec_of("1.5e2"));
+  print(dec_of("3E-2"));
+  print(dec_of("42"));
+  print(dec_of("-0"));
+  print(dec_of("0.0"));
+  print(dec_of("1e5"));
+  print(dec_of("12.5e-3"));
+  print(dec_of("9223372036854775807"));
+  print(dec_of("-9223372036854775808"));
+  print(dec_of("\"x\""));
+  print(dec_of("true"));
+  print(dec_of("0.1234567890123456789012345678901234567890"));
+  print(dec_of("0.12345678901234567890123456789012345678"));
+  print(dec_of("1e-39"));
+  print(dec_of("1e300"));
+  print(dec_of("123456789012345678901234567890123456.78"));
+  print(dec_of("0e400"));
+  print(dec_of_value(json::float(1.5)));
+  print(dec_of_value(json::float(100.0)));
+  print(dec_of_value(json::float(0.1)));
+  print(dec_of_value(json::float(-2.5e-7)));
+  print(dec_of_value(json::float(1e21)));
+  print(dec_of_value(json::float(1e-7)));
+  print(dec_of_value(json::float(-0.0)));
+  print(dec_of_value(json::int(-7)));
+  let d: decimal = 79.50d;
+  print(txt(json::stringify(json::decimal(d))));
+  let o = json::obj(Vec::from(["price"]), Vec::from([json::decimal(d)]));
+  print(txt(json::stringify(o)));
+  let neg: decimal = -0.05d;
+  print(txt(json::stringify(json::decimal(neg))));
+  let whole: decimal = 5d;
+  print(txt(json::stringify(json::decimal(whole))));
+  let zero: decimal = 0.00d;
+  print(txt(json::stringify(json::decimal(zero))));
+  let big: decimal = 123456789012345678901234567890.123456789d;
+  print(txt(json::stringify(json::decimal(big))));
+  print(dec_of_value(json::decimal(big)));
+  print(txt(json::stringify_pretty(json::decimal(d), 2)));
+  match json::as_float(json::decimal(d)) {
+    Ok(f) => { print(to_string(f)); }
+    Err(err) => { print(err.code); }
+  }
+  match json::parse("\{\"p\": 12.30, \"q\": [1.10, 2]}") {
+    Ok(v) => { print(txt(json::stringify(v))); }
+    Err(err) => { print(err.code); }
+  }
+}

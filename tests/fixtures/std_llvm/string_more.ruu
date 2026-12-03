@@ -1,0 +1,51 @@
+fn show(r: Result<string>) {
+  match r {
+    Result::Ok(t) => print("ok [" + t + "]"),
+    Result::Err(e) => print("err " + e.code + " | " + e.message),
+  }
+}
+fn showi(r: Result<int64>) {
+  match r {
+    Result::Ok(n) => print("ok " + to_string(n)),
+    Result::Err(e) => print("err " + e.code + " | " + e.message),
+  }
+}
+fn showf(r: Result<float64>) {
+  match r {
+    Result::Ok(n) => print("ok " + to_string(n)),
+    Result::Err(e) => print("err " + e.code + " | " + e.message),
+  }
+}
+fn main() {
+  let ss: [string; 8] = ["", "abc", "a😀b", "héllo wörld", "a,b,,c", "x\n", "l1\nl2\n\nl4\n", "日本語日本"];
+  let ns: [string; 6] = ["", "b", "é", "日本", "😀", "zz"];
+  for s in ss {
+    print(string::reverse(s));
+    print(to_string(string::chars(s)));
+    print(to_string(string::lines(s)));
+    for n in ns {
+      print(to_string(string::find(s, n) ?? 999) + " " + to_string(string::rfind(s, n) ?? 999));
+      print(to_string(string::split(s, n)));
+    }
+    let len2: uint64 = string::char_len(s);
+    var i: uint64 = 0;
+    while i <= len2 + 1 {
+      var j: uint64 = 0;
+      while j <= len2 + 1 {
+        show(string::slice(s, i, j));
+        j += 1;
+      }
+      i += 1;
+    }
+  }
+  show(string::slice("abc", 9007199254740992, 1));
+  show(string::slice("abc", 1, 18446744073709551615));
+  let ps: [string; 14] = ["12", " 12", "-0042", "+7", "", "-", "1_0", "99999999999999999999", "9223372036854775807", "9223372036854775808", "-9223372036854775808", "-9223372036854775809", "\t 5\n", "0000000000000000000000000000000000000005"];
+  for p in ps { showi(string::parse_int(p)); }
+  let fs: [string; 16] = ["1.5", " 2 ", ".5", "5.", "-.5e1", "+1e5", "1e", "e5", "1e999", "-1e999", "1e-999", "abc", "", ".", "0.1", "123456789.123456789"];
+  for f in fs { showf(string::parse_float(f)); }
+  let cs: [string; 8] = ["", "a", "b", "apple", "banana", "Z", "\u{FFFF}", "😀"];
+  for a in cs { for b in cs {
+    print(to_string(string::compare(a, b)) + to_string(a < b) + to_string(a > b) + to_string(a <= b) + to_string(a >= b));
+  } }
+}

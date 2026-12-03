@@ -1,0 +1,37 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Sound and gamepad demo. Browser only: ruu build examples/game/audio_demo.ruu --backend=js --target=html --out=out
+// Click the page once (browsers keep audio off until a gesture), then it plays a note per frame
+// of a short tune on click and prints the first controller's left stick. Not run in a browser by the
+// test suite; the tests drive the same calls against stub objects.
+import js;
+import webaudio;
+import gamepad;
+
+fn main() {
+  let ar = webaudio::create();
+  match ar {
+    Err(e) => { print("no audio: " + e.message); }
+    Ok(a) => {
+      print("click the page to start the sound");
+      let doc = js::global().get("document");
+      match doc {
+        Err(e) => { print("no document"); }
+        Ok(d) => {
+          let handler = js::callback(|_x: js::Args| -> js::Value {
+            webaudio::resume(&a);
+            webaudio::tone(&a, 440.0, 0.2, "sine", 0.4, 0.0);
+            webaudio::tone(&a, 554.37, 0.2, "sine", 0.4, 0.25);
+            webaudio::tone(&a, 659.25, 0.4, "sine", 0.4, 0.5);
+            let pr = gamepad::read(0);
+            match pr {
+              Ok(p) => { print("left stick " + to_string(gamepad::axis(&p, 0, 0.15)) + ", " + to_string(gamepad::axis(&p, 1, 0.15))); }
+              Err(e) => { print("pad: " + e.message); }
+            }
+            return js::undefined();
+          });
+          d.call2("addEventListener", js::str("click"), handler);
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,9 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// for-in over a module array that the body clobbers through a call: iterates the snapshot.
+var A: [int64; 3] = [1, 2, 3];
+fn clobber() { A[1] = 100; A[2] = 200; }
+fn main() {
+  var t: int64 = 0;
+  for x in A { clobber(); t += x; }
+  print(to_string(t));
+}

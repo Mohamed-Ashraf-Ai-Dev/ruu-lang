@@ -1,0 +1,7 @@
+// A failing verify traps with the contract tag, its message and its position.
+fn main() {
+  let n = 12;
+  print("before");
+  verify n < 10;
+  print("after");
+}

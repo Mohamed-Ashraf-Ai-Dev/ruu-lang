@@ -1,0 +1,109 @@
+import kit;
+import kitbutton;
+import kitscroll;
+import touch;
+
+fn ev(kind: string, x: int64, y: int64) -> touch::Event {
+  return touch::Event { kind: kind, x: x, y: y, vx: 0, vy: 0 };
+}
+
+fn main() {
+  let st0 = kitbutton::default_style();
+  var root = kit::box_col(10, kit::pad(10));
+  kit::add(&mut root, kitbutton::button("OK", 1, kit::fixed(40), kit::fixed(100), &st0));
+  kit::add(&mut root, kitbutton::button("Cancel", 2, kit::fixed(40), kit::fixed(100), &st0));
+  kit::add(&mut root, kitbutton::button("Off", 3, kit::fixed(40), kit::fixed(100), &st0));
+  kit::layout(&mut root, 200, 300);
+  // column: b1 y=10..50, b2 60..100, b3 110..150, all x=10..110
+  var st = kitbutton::new_state(10);
+  kitbutton::register(&mut st, 1, kitbutton::default_style());
+  kitbutton::register(&mut st, 2, kitbutton::default_style());
+  kitbutton::register(&mut st, 3, kitbutton::default_style());
+  kitbutton::set_disabled(&mut st, 3, true);
+  print("rect1=" + to_string(root.children[0].rect.y) + "," + to_string(root.children[0].rect.h) + " rect2=" + to_string(root.children[1].rect.y));
+  print("colors0=" + to_string(root.children[0].bg) + "," + to_string(root.children[0].fg));
+
+  // tap on button 1
+  kitbutton::on_event(&mut st, &root, ev("down", 15, 30));
+  print("pressed=" + to_string(kitbutton::pressed_id(&st)));
+  kitbutton::apply(&mut root, &st);
+  print("pressed_bg=" + to_string(root.children[0].bg) + " other_bg=" + to_string(root.children[1].bg));
+  kitbutton::on_event(&mut st, &root, ev("up", 15, 30));
+  print("after_up_pressed=" + to_string(kitbutton::pressed_id(&st)));
+  kitbutton::apply(&mut root, &st);
+  print("restored_bg=" + to_string(root.children[0].bg));
+  print("tap1=" + to_string(kitbutton::take_tapped(&mut st)));
+  print("tap_consumed=" + to_string(kitbutton::take_tapped(&mut st)));
+
+  // down on 1, move off to 2, up on 2: no tap
+  kitbutton::on_event(&mut st, &root, ev("down", 15, 30));
+  kitbutton::on_event(&mut st, &root, ev("move", 15, 56));
+  print("moved_off_pressed=" + to_string(kitbutton::pressed_id(&st)));
+  kitbutton::on_event(&mut st, &root, ev("up", 15, 56));
+  print("no_tap=" + to_string(kitbutton::take_tapped(&mut st)));
+
+  // down on 1, move far onto 2 (past the slop): press cleared, no tap
+  kitbutton::on_event(&mut st, &root, ev("down", 15, 30));
+  kitbutton::on_event(&mut st, &root, ev("move", 15, 80));
+  kitbutton::on_event(&mut st, &root, ev("up", 15, 80));
+  print("far_no_tap=" + to_string(kitbutton::take_tapped(&mut st)));
+
+  // down on 1, wiggle within slop, up: tap
+  kitbutton::on_event(&mut st, &root, ev("down", 15, 30));
+  kitbutton::on_event(&mut st, &root, ev("move", 18, 33));
+  kitbutton::on_event(&mut st, &root, ev("up", 18, 33));
+  print("wiggle_tap=" + to_string(kitbutton::take_tapped(&mut st)));
+
+  // cancel: no tap
+  kitbutton::on_event(&mut st, &root, ev("down", 15, 80));
+  print("press2=" + to_string(kitbutton::pressed_id(&st)));
+  kitbutton::on_event(&mut st, &root, ev("cancel", 0, 0));
+  kitbutton::on_event(&mut st, &root, ev("up", 15, 80));
+  let ct = kitbutton::take_tapped(&mut st);
+  print("cancel_tap=" + to_string(ct) + " pressed=" + to_string(kitbutton::pressed_id(&st)));
+
+  // disabled button: never pressed, never tapped, grey colours
+  kitbutton::on_event(&mut st, &root, ev("down", 15, 130));
+  print("disabled_pressed=" + to_string(kitbutton::pressed_id(&st)));
+  kitbutton::on_event(&mut st, &root, ev("up", 15, 130));
+  print("disabled_tap=" + to_string(kitbutton::take_tapped(&mut st)));
+  kitbutton::apply(&mut root, &st);
+  print("disabled_bg=" + to_string(root.children[2].bg) + " fg=" + to_string(root.children[2].fg));
+  kitbutton::set_disabled(&mut st, 3, false);
+  kitbutton::apply(&mut root, &st);
+  print("reenabled_bg=" + to_string(root.children[2].bg));
+
+  // touch outside any button
+  kitbutton::on_event(&mut st, &root, ev("down", 190, 290));
+  print("empty_pressed=" + to_string(kitbutton::pressed_id(&st)));
+
+  // inside a scroller: clip rejects touches outside the viewport; scrolling cancels the press
+  var content = kit::box_col(0, kit::pad(0));
+  var i: int64 = 1;
+  while i <= 10 {
+    kit::add(&mut content, kitbutton::button("b", 10 + i, kit::fixed(50), kit::fill(1), &st0));
+    kitbutton::register(&mut st, 10 + i, kitbutton::default_style());
+    i += 1;
+  }
+  var sc = kitscroll::new(0, 100, 200, 150);
+  kitscroll::layout(&mut sc, &mut content);
+  kitbutton::on_event_in(&mut st, &content, kitscroll::viewport(&sc), ev("down", 20, 90));  // above viewport
+  print("clip_out=" + to_string(kitbutton::pressed_id(&st)));
+  kitbutton::on_event_in(&mut st, &content, kitscroll::viewport(&sc), ev("down", 20, 110));
+  print("clip_in=" + to_string(kitbutton::pressed_id(&st)));
+  // scroller sees the drag, tells the button to cancel
+  kitscroll::on_event(&mut sc, ev("down", 20, 110));
+  kitscroll::on_event(&mut sc, ev("move", 20, 60));
+  let kind = kitscroll::on_event(&mut sc, ev("move", 20, 40));
+  if kind == 2 { kitbutton::cancel(&mut st); }
+  kitscroll::sync(&mut sc, &mut content);
+  kitbutton::on_event_in(&mut st, &content, kitscroll::viewport(&sc), ev("up", 20, 40));
+  let sct = kitbutton::take_tapped(&mut st);
+  print("scroll_cancel_tap=" + to_string(sct) + " off=" + to_string(kitscroll::offset(&sc)));
+  // tap a scrolled button: offset 20: y=120 is content y 40 -> button idx 0 (id 11)
+  kitscroll::on_event(&mut sc, ev("up", 20, 40));
+  kitscroll::on_event(&mut sc, ev("down", 20, 120));
+  kitbutton::on_event_in(&mut st, &content, kitscroll::viewport(&sc), ev("down", 20, 120));
+  kitbutton::on_event_in(&mut st, &content, kitscroll::viewport(&sc), ev("up", 20, 120));
+  print("scrolled_tap=" + to_string(kitbutton::take_tapped(&mut st)));
+}

@@ -1,0 +1,7 @@
+// fs::dirname and fs::basename are text operations with node's POSIX path semantics on
+// every backend: a double-slash root keeps both slashes (the reviewed "//y" case).
+fn main() {
+  for p in ["//y", "/", "a//b", ""] {
+    print("[" + p + "] dir=[" + fs::dirname(p) + "] base=[" + fs::basename(p) + "]");
+  }
+}

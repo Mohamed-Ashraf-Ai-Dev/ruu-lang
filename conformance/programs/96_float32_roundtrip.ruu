@@ -1,0 +1,20 @@
+// float32 literal round trip: literal -> float32 -> float64 -> float32 must be stable and print identically.
+fn main() {
+  let a: float32 = 0.1;
+  let b: float64 = a as float64;
+  let c: float32 = b as float32;
+  print(to_string(a));
+  print(to_string(b));
+  print(to_string(c));
+  print(to_string(c == a));
+  let big: float32 = 3.4028235e38;
+  let tiny: float32 = 1.4e-45;
+  let odd: float32 = 16777217.0;
+  print(to_string(big) + " " + to_string(tiny) + " " + to_string(odd));
+  print(to_string((a + 0.2) as float64));
+  print(to_string((a * 3.0) as float64));
+  var acc: float32 = 0.0;
+  for i in 0..10 { acc += 0.1; }
+  print(to_string(acc));
+  print(to_string(acc as float64));
+}

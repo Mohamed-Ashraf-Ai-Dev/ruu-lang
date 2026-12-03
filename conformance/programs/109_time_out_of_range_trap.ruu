@@ -1,0 +1,7 @@
+fn main() {
+  print(time::format_iso(253402300799999));
+  print(time::weekday(0));
+  print(to_string(time::is_leap_year(2024)));
+  print(time::format_date(253402300800000));
+  print("unreachable");
+}

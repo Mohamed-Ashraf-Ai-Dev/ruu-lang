@@ -1,0 +1,9 @@
+enum Box<T> { Full(T), Empty }
+fn main() {
+  let b: Box<int64> = Box::Full(3);
+  print(to_string(b));
+  print(to_string(math::abs_int(-2)));
+  print(to_string(math::abs_int(-9223372036854775807 - 1)));
+  print(to_string(math::div_rem(7, -2)));
+  print(to_string(math::div_rem(7, 0)));
+}

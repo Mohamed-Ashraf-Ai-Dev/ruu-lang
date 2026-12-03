@@ -1,0 +1,13 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Tween demo: slide a value from 0 to 100 over one second with a bounce, after a short delay.
+import tween;
+
+fn main() {
+  var t = tween::new(0.0, 100.0, 1.0, tween::BOUNCE_OUT, 0.25);
+  var step = 0;
+  while step < 12 {
+    let running = tween::update(&mut t, 0.125);
+    print("t=" + to_string((step + 1) as float64 * 0.125) + " value " + to_string(tween::value(&t)) + " running " + to_string(running));
+    step += 1;
+  }
+}

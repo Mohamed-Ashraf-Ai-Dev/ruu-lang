@@ -1,0 +1,170 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The drawing pad of pad_app.ruu as a live wasm app. The picture lives in the framebuffer itself
+// (strokes are drawn straight onto it, clipped to the paper), so only the toolbar is redrawn
+// when a button changes; the paper is saved to an array around that redraw.
+// Slots: 0 color, 1 brush radius, 2 drawing, 3 last x, 4 last y, 5 strokes, 8 key held (-1 none),
+// 9 scratch array (the paper).
+import gfx_fb;
+
+fn paper_x() -> int32 { return 10; }
+fn paper_y() -> int32 { return 84; }
+fn paper_w() -> int32 { return 220; }
+fn paper_h() -> int32 { return 226; }
+
+fn palette() -> Vec<uint32> {
+  return Vec::from([gfx_fb::rgb(20, 20, 30), gfx_fb::rgb(220, 50, 50), gfx_fb::rgb(240, 160, 30), gfx_fb::rgb(50, 160, 80), gfx_fb::rgb(50, 110, 220), gfx_fb::rgb(150, 70, 200)]);
+}
+
+fn build_ui() -> gfx_fb::Ui {
+  var ui = gfx_fb::new_ui(gfx_fb::rgb(226, 228, 234));
+  gfx_fb::add_label(&mut ui, 10, 8, "pad", 2, gfx_fb::rgb(40, 40, 60));
+  let pal = palette();
+  var i: uint64 = 0;
+  while i < pal.len() {
+    gfx_fb::add_button(&mut ui, 10 + (i as int32) * 37, 28, 33, 24, "", pal[i]);
+    i += 1;
+  }
+  gfx_fb::add_button(&mut ui, 10, 56, 40, 22, "S", gfx_fb::rgb(90, 90, 100));
+  gfx_fb::add_button(&mut ui, 56, 56, 40, 22, "M", gfx_fb::rgb(90, 90, 100));
+  gfx_fb::add_button(&mut ui, 102, 56, 40, 22, "L", gfx_fb::rgb(90, 90, 100));
+  gfx_fb::add_button(&mut ui, 170, 56, 60, 22, "clear", gfx_fb::rgb(180, 70, 60));
+  return ui;
+}
+
+// The screen's canvas, without touching the framebuffer.
+fn screen() -> gfx_fb::Canvas {
+  return gfx_fb::Canvas { w: 240, h: 320, cx0: 0, cy0: 0, cx1: 240, cy1: 320 };
+}
+
+fn abs32(a: int32) -> int32 { if a < 0 { return -a; } return a; }
+
+fn on_paper(x: int32, y: int32) -> bool {
+  return x >= paper_x() && y >= paper_y() && x < paper_x() + paper_w() && y < paper_y() + paper_h();
+}
+
+fn dab(c: &mut gfx_fb::Canvas, x: int32, y: int32) {
+  let col = palette()[wasm::state_i(0) as uint64];
+  let r = wasm::state_i(1) as int32;
+  if r <= 1 { gfx_fb::plot(c, x, y, col, 255); }
+  else { gfx_fb::fill_circle(c, x, y, r, col); }
+}
+
+// A stroke segment in screen coordinates, clipped to the paper: a dab at every pixel step.
+fn segment(x0: int32, y0: int32, x1: int32, y1: int32) {
+  var c = screen();
+  gfx_fb::set_clip(&mut c, paper_x(), paper_y(), paper_w(), paper_h());
+  let dx = x1 - x0;
+  let dy = y1 - y0;
+  let n = if abs32(dx) > abs32(dy) { abs32(dx) } else { abs32(dy) };
+  if n == 0 { dab(&mut c, x0, y0); return; }
+  var i: int32 = 0;
+  while i <= n {
+    dab(&mut c, x0 + dx * i / n, y0 + dy * i / n);
+    i += 1;
+  }
+}
+
+fn border(c: &mut gfx_fb::Canvas) {
+  gfx_fb::stroke_rect(c, paper_x() - 1, paper_y() - 1, paper_w() + 2, paper_h() + 2, 1, gfx_fb::rgb(90, 90, 110));
+}
+
+// Redraws the toolbar (draw_ui repaints the whole screen, so the paper is saved and put back).
+fn toolbar(ui: &gfx_fb::Ui) {
+  let h = wasm::state_i(9) as int32;
+  var y: int32 = 0;
+  while y < paper_h() {
+    var x: int32 = 0;
+    while x < paper_w() {
+      wasm::arr_set(h, y * paper_w() + x, wasm::fb_get(paper_x() + x, paper_y() + y) as int64);
+      x += 1;
+    }
+    y += 1;
+  }
+  var c = screen();
+  gfx_fb::draw_ui(&mut c, ui);
+  let color = wasm::state_i(0) as int32;
+  let brush = wasm::state_i(1) as int32;
+  gfx_fb::stroke_round_rect(&mut c, 10 + color * 37 - 2, 26, 37, 28, 8, 2, gfx_fb::rgb(20, 20, 30));
+  let bx = if brush == 1 { 10 } else if brush == 3 { 56 } else { 102 };
+  gfx_fb::stroke_round_rect(&mut c, bx - 2, 54, 44, 26, 8, 2, gfx_fb::rgb(20, 20, 30));
+  y = 0;
+  while y < paper_h() {
+    var x: int32 = 0;
+    while x < paper_w() {
+      wasm::fb_set(paper_x() + x, paper_y() + y, wasm::arr_get(h, y * paper_w() + x) as uint32);
+      x += 1;
+    }
+    y += 1;
+  }
+  border(&mut c);
+}
+
+pub fn init() {
+  var c = gfx_fb::new_canvas(240, 320);
+  wasm::state_set_i(0, 0);
+  wasm::state_set_i(1, 3);
+  wasm::state_set_i(8, -1);
+  wasm::state_set_i(9, wasm::arr_new(paper_w() * paper_h()) as int64);
+  gfx_fb::fill_rect(&mut c, paper_x(), paper_y(), paper_w(), paper_h(), gfx_fb::rgb(255, 255, 255));
+  toolbar(&build_ui());
+}
+
+pub fn on_pointer_down(x: int32, y: int32) {
+  if on_paper(x, y) {
+    wasm::state_set_i(2, 1);
+    wasm::state_set_i(3, x as int64);
+    wasm::state_set_i(4, y as int64);
+    wasm::state_set_i(5, wasm::state_i(5) + 1);
+    segment(x, y, x, y);
+    return;
+  }
+  var ui = build_ui();
+  gfx_fb::pointer_down(&mut ui, x, y);
+  wasm::state_set_i(8, ui.pressed as int64);
+  toolbar(&ui);
+}
+
+pub fn on_pointer_move(x: int32, y: int32) {
+  if wasm::state_i(2) != 0 {
+    segment(wasm::state_i(3) as int32, wasm::state_i(4) as int32, x, y);
+    wasm::state_set_i(3, x as int64);
+    wasm::state_set_i(4, y as int64);
+    return;
+  }
+  let held = wasm::state_i(8) as int32;
+  if held < 0 { return; }
+  var ui = build_ui();
+  ui.pressed = held;
+  gfx_fb::pointer_move(&mut ui, x, y);
+  toolbar(&ui);
+}
+
+pub fn on_pointer_up(x: int32, y: int32) {
+  if wasm::state_i(2) != 0 {
+    wasm::state_set_i(2, 0);
+    return;
+  }
+  let held = wasm::state_i(8) as int32;
+  if held < 0 { return; }
+  var ui = build_ui();
+  ui.pressed = held;
+  wasm::state_set_i(8, -1);
+  let id = gfx_fb::pointer_up(&mut ui, x, y);
+  if id >= 0 && id < 6 { wasm::state_set_i(0, id as int64); }
+  if id == 6 { wasm::state_set_i(1, 1); }
+  if id == 7 { wasm::state_set_i(1, 3); }
+  if id == 8 { wasm::state_set_i(1, 6); }
+  if id == 9 {
+    wasm::fb_rect(paper_x(), paper_y(), paper_w(), paper_h(), 0xffffffff);
+    wasm::state_set_i(5, 0);
+  }
+  toolbar(&ui);
+}
+
+pub fn on_key_down(code: int32) {
+  // C clears the paper.
+  if code == 67 {
+    wasm::fb_rect(paper_x(), paper_y(), paper_w(), paper_h(), 0xffffffff);
+    wasm::state_set_i(5, 0);
+  }
+}

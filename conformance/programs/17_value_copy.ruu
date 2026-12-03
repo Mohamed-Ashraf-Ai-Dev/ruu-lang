@@ -1,0 +1,17 @@
+// Value semantics: copying a struct or array must not alias the original.
+struct P { x: int32 }
+
+fn main() {
+  var p = P { x: 1 };
+  let q = p;
+  p.x = 10;
+  print(to_string(q.x));
+  var a = [1, 2, 3];
+  let b = a;
+  a[0] = 9;
+  print(to_string(b));
+  var r = P { x: 0 };
+  r = p;
+  p.x = 20;
+  print(to_string(r.x));
+}

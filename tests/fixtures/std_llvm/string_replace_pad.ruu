@@ -1,0 +1,14 @@
+fn main() {
+  print(string::replace("a.b.c", ".", "$&-"));
+  print(string::replace_all("a.b.c", ".", "$&"));
+  print(string::replace("héé", "é", "e"));
+  print(string::replace_all("aaa", "aa", "b"));
+  print(string::replace("abc", "x", "y"));
+  print(string::pad_left("é", 3, "·"));
+  print(string::pad_right("abc", 2, "0"));
+  print(string::pad_right("ab", 5, "😀"));
+
+
+
+  print("end");
+}

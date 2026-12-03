@@ -1,0 +1,5 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn main() {
+  var a: Vec<int32> = Vec::from([1, 2]);
+  a.insert(3, 5);
+}

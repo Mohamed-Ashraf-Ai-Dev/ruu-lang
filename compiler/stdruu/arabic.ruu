@@ -1,0 +1,205 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// arabic: shaping for Arabic text in pure Ruu, with no font and no native code, so it runs
+// on every backend (interpreter, js, wasm, llvm). Two steps, both needed for display:
+//
+//   arabic::shape(t)    logical-order Arabic -> presentation forms (Arabic Presentation
+//                       Forms-B), still in logical order: contextual letterforms plus the
+//                       lam-alef ligatures. Marks (tashkeel) are transparent to joining.
+//   arabic::display(t)  shape(t) with every right-to-left run reversed into display order,
+//                       the way a canvas that draws left-to-right needs it.
+//
+// The native text:: shaper (HarfBuzz) still wins when a font is loaded: kerning, mark
+// positioning and real glyph ids come from the font. This module answers "which Arabic
+// letterforms, in which visual order" without one, which is what the software renderer and
+// the non-native backends have. Return values are plain strings; there are no errors.
+//
+//   arabic::display("سلام")  // visually correct سلام, ready to draw left-to-right
+
+fn byte_at(b: bytes, i: int64) -> int64 {
+  match binary::get(b, i as uint64) {
+    Ok(x) => { return x as int64; }
+    Err(e) => { return 0; }
+  }
+  return 0;
+}
+
+// UTF-8 decode to code points.
+pub fn codepoints(s: string) -> Vec<int64> {
+  let b = binary::from_utf8(s);
+  var out: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  let n = binary::len(b) as int64;
+  while i < n {
+    let b0 = byte_at(b, i);
+    if b0 < 128 {
+      out.push(b0); i += 1;
+    } else if b0 < 224 {
+      out.push((b0 - 192) * 64 + byte_at(b, i + 1) - 128); i += 2;
+    } else if b0 < 240 {
+      out.push((b0 - 224) * 4096 + (byte_at(b, i + 1) - 128) * 64 + byte_at(b, i + 2) - 128); i += 3;
+    } else {
+      out.push((b0 - 240) * 262144 + (byte_at(b, i + 1) - 128) * 4096 + (byte_at(b, i + 2) - 128) * 64 + byte_at(b, i + 3) - 128); i += 4;
+    }
+  }
+  return out;
+}
+
+// Code point -> one-character string (UTF-8 encode, built out of binary::u32_be slices).
+pub fn char_string(cp: int64) -> string {
+  var b = binary::zero(0);
+  if cp < 128 {
+    b = match binary::slice(binary::u32_be(cp as uint32), 3, 4) { Ok(x) => x, Err(e) => binary::zero(0) };
+  } else if cp < 2048 {
+    let v = (192 + cp / 64) * 256 + 128 + cp % 64;
+    b = match binary::slice(binary::u32_be(v as uint32), 2, 4) { Ok(x) => x, Err(e) => binary::zero(0) };
+  } else if cp < 65536 {
+    let v = (224 + cp / 4096) * 65536 + (128 + (cp / 64) % 64) * 256 + 128 + cp % 64;
+    b = match binary::slice(binary::u32_be(v as uint32), 1, 4) { Ok(x) => x, Err(e) => binary::zero(0) };
+  } else {
+    let hi = binary::slice(binary::u32_be((240 + cp / 262144) as uint32), 3, 4);
+    let hb = match hi { Ok(x) => x, Err(e) => binary::zero(0) };
+    let v = (128 + (cp / 4096) % 64) * 65536 + (128 + (cp / 64) % 64) * 256 + 128 + cp % 64;
+    let lo = binary::slice(binary::u32_be(v as uint32), 1, 4);
+    let lb = match lo { Ok(x) => x, Err(e) => binary::zero(0) };
+    b = binary::concat(hb, lb);
+  }
+  return match binary::to_utf8(b) { Ok(s) => s, Err(e) => "" };
+}
+
+// Joining classes. Dual-joining letters join both sides; right-joining letters join the
+// previous letter only; everything else never joins. Returns (isolated, final) for
+// right-joining letters and (isolated, final, initial, medial) for dual-joining ones.
+fn right_forms(cp: int64) -> Vec<int64> {
+  if cp == 0x0622 { return Vec::from([0xFE81, 0xFE82]); }  // alef madda
+  if cp == 0x0623 { return Vec::from([0xFE83, 0xFE84]); }  // alef hamza above
+  if cp == 0x0624 { return Vec::from([0xFE85, 0xFE86]); }  // waw hamza
+  if cp == 0x0625 { return Vec::from([0xFE87, 0xFE88]); }  // alef hamza below
+  if cp == 0x0627 { return Vec::from([0xFE8D, 0xFE8E]); }  // alef
+  if cp == 0x0629 { return Vec::from([0xFE93, 0xFE94]); }  // teh marbuta
+  if cp == 0x062F { return Vec::from([0xFEA9, 0xFEAA]); }  // dal
+  if cp == 0x0630 { return Vec::from([0xFEAB, 0xFEAC]); }  // thal
+  if cp == 0x0631 { return Vec::from([0xFEAD, 0xFEAE]); }  // reh
+  if cp == 0x0632 { return Vec::from([0xFEAF, 0xFEB0]); }  // zain
+  if cp == 0x0648 { return Vec::from([0xFEED, 0xFEEE]); }  // waw
+  if cp == 0x0649 { return Vec::from([0xFEEF, 0xFEF0]); }  // alef maksura
+  return Vec::new();
+}
+
+fn dual_forms(cp: int64) -> Vec<int64> {
+  if cp == 0x0626 { return Vec::from([0xFE89, 0xFE8A, 0xFE8B, 0xFE8C]); }  // yeh hamza
+  if cp == 0x0628 { return Vec::from([0xFE8F, 0xFE90, 0xFE91, 0xFE92]); }  // beh
+  if cp == 0x062A { return Vec::from([0xFE95, 0xFE96, 0xFE97, 0xFE98]); }  // teh
+  if cp == 0x062B { return Vec::from([0xFE99, 0xFE9A, 0xFE9B, 0xFE9C]); }  // theh
+  if cp == 0x062C { return Vec::from([0xFE9D, 0xFE9E, 0xFE9F, 0xFEA0]); }  // jeem
+  if cp == 0x062D { return Vec::from([0xFEA1, 0xFEA2, 0xFEA3, 0xFEA4]); }  // hah
+  if cp == 0x062E { return Vec::from([0xFEA5, 0xFEA6, 0xFEA7, 0xFEA8]); }  // khah
+  if cp == 0x0633 { return Vec::from([0xFEB1, 0xFEB2, 0xFEB3, 0xFEB4]); }  // seen
+  if cp == 0x0634 { return Vec::from([0xFEB5, 0xFEB6, 0xFEB7, 0xFEB8]); }  // sheen
+  if cp == 0x0635 { return Vec::from([0xFEB9, 0xFEBA, 0xFEBB, 0xFEBC]); }  // sad
+  if cp == 0x0636 { return Vec::from([0xFEBD, 0xFEBE, 0xFEBF, 0xFEC0]); }  // dad
+  if cp == 0x0637 { return Vec::from([0xFEC1, 0xFEC2, 0xFEC3, 0xFEC4]); }  // tah
+  if cp == 0x0638 { return Vec::from([0xFEC5, 0xFEC6, 0xFEC7, 0xFEC8]); }  // zah
+  if cp == 0x0639 { return Vec::from([0xFEC9, 0xFECA, 0xFECB, 0xFECC]); }  // ain
+  if cp == 0x063A { return Vec::from([0xFECD, 0xFECE, 0xFECF, 0xFED0]); }  // ghain
+  if cp == 0x0641 { return Vec::from([0xFED1, 0xFED2, 0xFED3, 0xFED4]); }  // feh
+  if cp == 0x0642 { return Vec::from([0xFED5, 0xFED6, 0xFED7, 0xFED8]); }  // qaf
+  if cp == 0x0643 { return Vec::from([0xFED9, 0xFEDA, 0xFEDB, 0xFEDC]); }  // kaf
+  if cp == 0x0644 { return Vec::from([0xFEDD, 0xFEDE, 0xFEDF, 0xFEE0]); }  // lam
+  if cp == 0x0645 { return Vec::from([0xFEE1, 0xFEE2, 0xFEE3, 0xFEE4]); }  // meem
+  if cp == 0x0646 { return Vec::from([0xFEE5, 0xFEE6, 0xFEE7, 0xFEE8]); }  // noon
+  if cp == 0x0647 { return Vec::from([0xFEE9, 0xFEEA, 0xFEEB, 0xFEEC]); }  // heh
+  if cp == 0x064A { return Vec::from([0xFEF1, 0xFEF2, 0xFEF3, 0xFEF4]); }  // yeh
+  return Vec::new();
+}
+
+fn is_mark(cp: int64) -> bool {
+  // Tashkeel and friends: transparent to joining, carried through in place.
+  return (cp >= 0x064B && cp <= 0x0652) || cp == 0x0670 || (cp >= 0x06D6 && cp <= 0x06DC);
+}
+
+fn joins_right(cp: int64) -> bool { return right_forms(cp).len() > 0 || dual_forms(cp).len() > 0; }
+fn joins_left(cp: int64) -> bool { return dual_forms(cp).len() > 0; }
+
+// lam-alef ligatures: alef variant -> (isolated, final) presentation form.
+fn lam_alef(alef: int64) -> Vec<int64> {
+  if alef == 0x0622 { return Vec::from([0xFEF5, 0xFEF6]); }
+  if alef == 0x0623 { return Vec::from([0xFEF7, 0xFEF8]); }
+  if alef == 0x0625 { return Vec::from([0xFEF9, 0xFEFA]); }
+  if alef == 0x0627 { return Vec::from([0xFEFB, 0xFEFC]); }
+  return Vec::new();
+}
+
+// Logical-order Arabic text -> presentation forms, logical order preserved.
+pub fn shape(t: string) -> string {
+  let cps = codepoints(t);
+  var out = "";
+  var i: int64 = 0;
+  let n = cps.len() as int64;
+  while i < n {
+    let cp = cps[i as uint64];
+    // Previous and next joining letters, skipping transparent marks.
+    var j = i - 1;
+    var prev: int64 = 0;
+    var looking = true;
+    while j >= 0 && looking {
+      if is_mark(cps[j as uint64]) { j -= 1; } else { prev = cps[j as uint64]; looking = false; }
+    }
+    var k = i + 1;
+    var next: int64 = 0;
+    var skip: int64 = 0;
+    looking = true;
+    while k < n && looking {
+      if is_mark(cps[k as uint64]) { k += 1; } else { next = cps[k as uint64]; skip = k; looking = false; }
+    }
+    let joinp = prev > 0 && joins_left(prev);
+    if cp == 0x0644 && next > 0 && lam_alef(next).len() > 0 {
+      // Lam-alef ligature: takes the final form when it joins the previous letter.
+      let lig = lam_alef(next);
+      out = out + char_string(if joinp { lig[1] } else { lig[0] });
+      i = skip + 1;
+    } else {
+      let dual = dual_forms(cp);
+      let right = right_forms(cp);
+      if dual.len() > 0 {
+        let joinn = next > 0 && joins_right(next);
+        if joinp && joinn { out = out + char_string(dual[3]); }
+        else if joinp { out = out + char_string(dual[1]); }
+        else if joinn { out = out + char_string(dual[2]); }
+        else { out = out + char_string(dual[0]); }
+      } else if right.len() > 0 {
+        out = out + char_string(if joinp { right[1] } else { right[0] });
+      } else {
+        out = out + char_string(cp);
+      }
+      i += 1;
+    }
+  }
+  return out;
+}
+
+fn is_rtl_char(cp: int64) -> bool {
+  return (cp >= 0x0590 && cp <= 0x06FF) || (cp >= 0xFB50 && cp <= 0xFDFF) || (cp >= 0xFE70 && cp <= 0xFEFF);
+}
+
+// shape(t) with each right-to-left run reversed into display order. Embedded ASCII digits
+// stay in reading order inside the run (common for counts and years).
+pub fn display(t: string) -> string {
+  let cps = codepoints(shape(t));
+  var out = "";
+  var run = "";
+  var i: int64 = 0;
+  let n = cps.len() as int64;
+  while i < n {
+    let cp = cps[i as uint64];
+    let ch = char_string(cp);
+    let rtl = is_rtl_char(cp) || is_mark(cp) || (cp >= 0x30 && cp <= 0x39 && string::char_len(run) > 0);
+    if rtl {
+      run = ch + run;
+    } else {
+      out = out + run + ch;
+      run = "";
+    }
+    i += 1;
+  }
+  return out + run;
+}

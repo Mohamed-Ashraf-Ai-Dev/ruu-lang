@@ -1,0 +1,20 @@
+// Map pairs/merge and StrSet operations.
+fn main() {
+  var a = collections::map_new();
+  a = collections::map_set(a, "x", 1);
+  a = collections::map_set(a, "y", 2);
+  var b = collections::map_new();
+  b = collections::map_set(b, "y", 20);
+  b = collections::map_set(b, "z", 30);
+  let m = collections::map_merge(a, b);
+  print(to_string(collections::map_keys(core::clone(&m))));
+  print(to_string(collections::map_values(core::clone(&m))));
+  print(to_string(collections::map_pairs(core::clone(&m))));
+  var s = collections::set_new();
+  s = collections::set_add(s, "b");
+  s = collections::set_add(s, "a");
+  s = collections::set_add(s, "b");
+  print(to_string(collections::set_len(core::clone(&s))));
+  print(to_string(collections::set_items(core::clone(&s))));
+  print(to_string(collections::set_has(core::clone(&s), "a")));
+}

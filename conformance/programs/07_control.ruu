@@ -1,0 +1,23 @@
+// if/else, while, loop, for, break, continue, if as expression.
+fn main() {
+  var total = 0;
+  for i in 0..10 {
+    if i % 2 == 0 { continue; }
+    if i > 7 { break; }
+    total += i;
+  }
+  print(to_string(total));
+  var n = 27;
+  var steps = 0;
+  while n != 1 {
+    n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 };
+    steps += 1;
+  }
+  print(to_string(steps));
+  var k = 0;
+  loop {
+    k += 3;
+    if k > 10 { break; }
+  }
+  print(to_string(k));
+}

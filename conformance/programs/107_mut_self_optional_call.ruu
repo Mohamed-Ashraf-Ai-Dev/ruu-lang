@@ -1,0 +1,16 @@
+// An impl method taking &mut self, and ?.() chaining on an optional value.
+struct Counter { n: int32 }
+impl Counter {
+  fn bump(&mut self, by: int32) -> int32 { self.n += by; return self.n; }
+  fn get(&self) -> int32 { return self.n; }
+}
+fn main() {
+  var c = Counter { n: 1 };
+  c.bump(2);
+  c.bump(3);
+  print(to_string(c.get()));
+  var o: ?Counter = Counter { n: 5 };
+  print(to_string(o?.get() ?? -1));
+  var z: ?Counter = none;
+  print(to_string(z?.get() ?? -1));
+}

@@ -1,0 +1,198 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// File-based key-value store. Every change is appended to a log file as one line
+// ("set<TAB>key<TAB>value" or "del<TAB>key"); opening the store replays the log, and compact()
+// rewrites it with only the live keys. The demo opens the store several times to show that the
+// data survives, then removes its files.
+struct Store {
+  dir: string,
+  log_path: string,
+  keys: Vec<string>,
+  values: Vec<string>,
+  ops: uint64,
+}
+
+fn escape(s: string) -> string {
+  let a = string::replace_all(s, "\\", "\\\\");
+  let b = string::replace_all(a, "\t", "\\t");
+  return string::replace_all(b, "\n", "\\n");
+}
+
+fn unescape(s: string) -> string {
+  var out = "";
+  var pending = false;
+  for c in string::chars(s) {
+    if pending {
+      if c == "t" { out = out + "\t"; }
+      else if c == "n" { out = out + "\n"; }
+      else { out = out + c; }
+      pending = false;
+    } else if c == "\\" {
+      pending = true;
+    } else {
+      out = out + c;
+    }
+  }
+  return out;
+}
+
+fn position(keys: &Vec<string>, key: string) -> ?uint64 {
+  var i: uint64 = 0;
+  while i < keys.len() {
+    if keys[i] == key { return i; }
+    i += 1;
+  }
+  return none;
+}
+
+impl Store {
+  fn put_mem(&mut self, key: string, value: string) {
+    let at = position(&self.keys, key);
+    if core::is_none(at) {
+      self.keys.push(key);
+      self.values.push(value);
+    } else {
+      let i = at ?? 0;
+      self.values[i] = value;
+    }
+  }
+
+  fn drop_mem(&mut self, key: string) {
+    var keys: Vec<string> = Vec::new();
+    var values: Vec<string> = Vec::new();
+    var i: uint64 = 0;
+    while i < self.keys.len() {
+      if self.keys[i] != key {
+        keys.push(self.keys[i]);
+        values.push(self.values[i]);
+      }
+      i += 1;
+    }
+    self.keys = keys;
+    self.values = values;
+  }
+
+  fn set(&mut self, key: string, value: string) -> Result<()> {
+    if string::is_empty(key) { return core::err("kv::empty_key", "keys cannot be empty"); }
+    fs::append_text(self.log_path, "set\t" + escape(key) + "\t" + escape(value) + "\n")?;
+    self.put_mem(key, value);
+    self.ops += 1;
+    return core::ok(());
+  }
+
+  fn get(&self, key: string) -> Result<string> {
+    let at = position(&self.keys, key);
+    if core::is_none(at) { return core::err("kv::missing", "no key '" + key + "'"); }
+    return core::ok(self.values[at ?? 0]);
+  }
+
+  fn delete(&mut self, key: string) -> Result<()> {
+    if core::is_none(position(&self.keys, key)) { return core::err("kv::missing", "no key '" + key + "'"); }
+    fs::append_text(self.log_path, "del\t" + escape(key) + "\n")?;
+    self.drop_mem(key);
+    self.ops += 1;
+    return core::ok(());
+  }
+
+  fn compact(&mut self) -> Result<()> {
+    var text = "";
+    var i: uint64 = 0;
+    while i < self.keys.len() {
+      text = text + "set\t" + escape(self.keys[i]) + "\t" + escape(self.values[i]) + "\n";
+      i += 1;
+    }
+    let tmp = fs::join(self.dir, "log.tmp");
+    fs::write_text(tmp, text)?;
+    fs::rename(tmp, self.log_path)?;
+    self.ops = 0;
+    return core::ok(());
+  }
+}
+
+fn open(dir: string) -> Result<Store> {
+  fs::create_dir_all(dir)?;
+  let path = fs::join(dir, "store.log");
+  var s = Store { dir: dir, log_path: path, keys: Vec::new(), values: Vec::new(), ops: 0 };
+  if !fs::exists(path) { return core::ok(s); }
+  let text = fs::read_text(path)?;
+  var n: uint64 = 0;
+  for line in string::lines(text) {
+    n += 1;
+    let f = string::split(line, "\t");
+    if f.len() == 3 && f[0] == "set" {
+      s.put_mem(unescape(f[1]), unescape(f[2]));
+    } else if f.len() == 2 && f[0] == "del" {
+      s.drop_mem(unescape(f[1]));
+    } else {
+      return core::err("kv::corrupt", "bad record on line " + to_string(n) + " of " + path);
+    }
+    s.ops += 1;
+  }
+  return core::ok(s);
+}
+
+fn show(s: &Store) {
+  let sorted = collections::sort_string(core::clone(&s.keys));
+  for k in sorted {
+    match s.get(k) {
+      Ok(v) => print("  " + k + " = " + string::replace_all(v, "\n", "\\n")),
+      Err(e) => print("  " + k + " ?? " + e.message),
+    }
+  }
+}
+
+fn session(dir: string) -> Result<()> {
+  var s = open(dir)?;
+  print("opened, " + to_string(s.keys.len()) + " keys, " + to_string(s.ops) + " log records");
+  s.set("name", "ruu")?;
+  s.set("tabs", "a\tb")?;
+  s.set("multi", "line one\nline two")?;
+  s.set("name", "ruu-lang")?;
+  s.delete("tabs")?;
+  match s.delete("nothing") {
+    Ok(u) => print("deleted nothing?"),
+    Err(e) => print("expected: " + e.code),
+  }
+  match s.set("", "x") {
+    Ok(u) => print("empty key accepted?"),
+    Err(e) => print("expected: " + e.code),
+  }
+  show(&s);
+  return core::ok(());
+}
+
+fn reopen(dir: string) -> Result<()> {
+  var s = open(dir)?;
+  print("reopened, " + to_string(s.keys.len()) + " keys, " + to_string(s.ops) + " log records");
+  show(&s);
+  s.compact()?;
+  let again = open(dir)?;
+  print("after compact, " + to_string(again.ops) + " log records, size " + to_string(fs::size(again.log_path)?) + " bytes");
+  return core::ok(());
+}
+
+fn cleanup(dir: string) -> Result<()> {
+  for name in fs::list_dir(dir)? {
+    fs::remove_file(fs::join(dir, name))?;
+  }
+  fs::remove_dir(dir)?;
+  return core::ok(());
+}
+
+fn report(step: string, r: Result<()>) {
+  match r {
+    Ok(u) => print(step + ": ok"),
+    Err(e) => print(step + " failed: " + e.code + ": " + e.message),
+  }
+}
+
+fn main() {
+  let dir = "kv_demo_" + to_string(time::now_millis());
+  report("session", session(dir));
+  report("reopen", reopen(dir));
+  report("cleanup", cleanup(dir));
+  print("directory gone: " + to_string(!fs::exists(dir)));
+  match open("../outside") {
+    Ok(s) => print("escaped the root?"),
+    Err(e) => print("confined: " + e.code),
+  }
+}

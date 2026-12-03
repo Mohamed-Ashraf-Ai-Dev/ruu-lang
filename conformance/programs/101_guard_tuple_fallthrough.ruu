@@ -1,0 +1,22 @@
+// Guards over tuple bindings: a failed guard falls through to the next arm, in order.
+fn pair(t: (int32, int32)) -> int32 {
+  match t {
+    (a, b) if a > b => a,
+    (a, b) if a < b => b,
+    (a, _) => a + 100,
+  }
+}
+fn sign(n: int64) -> string {
+  match n {
+    x if x < 0 => "neg",
+    0 => "zero",
+    x if x % 2 == 0 => "even",
+    _ => "odd",
+  }
+}
+fn main() {
+  print(to_string(pair((5, 2))));
+  print(to_string(pair((1, 9))));
+  print(to_string(pair((4, 4))));
+  print(sign(-3)); print(sign(0)); print(sign(8)); print(sign(9));
+}

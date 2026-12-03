@@ -1,0 +1,19 @@
+// Trait objects stored in struct fields and Option, replaced in place, dispatched after the swap.
+trait Animal { fn noise(&self) -> string; }
+struct Dog { n: int32 }
+struct Cat { n: int32 }
+impl Animal for Dog { fn noise(&self) -> string { return "woof" + to_string(self.n); } }
+impl Animal for Cat { fn noise(&self) -> string { return "meow" + to_string(self.n); } }
+
+struct Pen { a: Animal, spare: ?Animal }
+
+fn main() {
+  var p = Pen { a: Dog { n: 1 }, spare: Cat { n: 2 } };
+  print(p.a.noise());
+  p.a = Cat { n: 3 };
+  print(p.a.noise());
+  if core::is_none(p.spare) { print("none"); } else { print("has spare"); }
+  var q = Pen { a: Cat { n: 9 }, spare: none };
+  if core::is_none(q.spare) { print("none"); } else { print("has spare"); }
+  print(q.a.noise());
+}

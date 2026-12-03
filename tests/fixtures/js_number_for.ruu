@@ -1,0 +1,48 @@
+fn show(x: &int32) -> int32 { return *x + 1; }
+fn neg() -> int32 {
+  var s: int32 = 0;
+  for i in 0 - 5..5 { s = s + i * i - i / 2 + i % 3; }
+  return s;
+}
+fn top() -> int32 {
+  var s: int32 = 0;
+  for i in 2147483645..=2147483647 { s = s + i % 10; }
+  var u: uint8 = 0;
+  let lo8: uint8 = 250;
+  let hi8: uint8 = 255;
+  for b in lo8..=hi8 { u = b - 250; }
+  print("{s} {u}");
+  return s;
+}
+fn empty() -> int32 {
+  var c: int32 = 0;
+  for i in 5..5 { c = c + 1; }
+  for i in 5..3 { c = c + 1; }
+  for i in 5..=4 { c = c + 1; }
+  return c;
+}
+fn clos() -> int32 {
+  var t: int32 = 0;
+  for i in 0..4 {
+    let f = |y: int32| -> int32 { return y + i; };
+    t = t + f(10);
+  }
+  for k in 0..3 { t = t + show(&k); }
+  return t;
+}
+fn shadow() -> int32 {
+  var t: int32 = 0;
+  for i in 0..3 { let i = i * 10; t = t + i; { let i = 1; t = t + i; } }
+  for i in 0..2 { t = t + i; }
+  return t;
+}
+fn trapfor() -> int32 { var s: int32 = 0; for i in 2147483646..=2147483647 { s = s + i; } return s; }
+fn trapmul() -> int32 { var s: int32 = 0; for i in 46340..46343 { s = i * i; } return s; }
+fn trapneg() -> int32 { var s: int32 = 0; for i in 0 - 2147483647 - 1..0 - 2147483646 { s = 0 - i; } return s; }
+fn main() {
+  let k = core::unwrap_or(string::parse_int(string::trim(core::unwrap_or(io::read_all(), "0"))), 0);
+  if k == 0 { print("{neg()} {top()} {empty()} {clos()} {shadow()}"); }
+  if k == 1 { print("{trapfor()}"); }
+  if k == 2 { print("{trapmul()}"); }
+  if k == 3 { print("{trapneg()}"); }
+}

@@ -1,0 +1,14 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn main() {
+  var v: Vec<int32> = Vec::new();
+  var i: int32 = 0;
+  while i < 10 { v.push(i * 3); i += 1; }
+  var j: uint32 = 0;
+  var s: int32 = 0;
+  while j < 10 { s += v[j]; j += 1; }
+  var k: uint8 = 9;
+  v[k] = 100;
+  let a = [1, 2, 3];
+  var m: uint16 = 2;
+  print("{s} {v[k]} {a[m]} {v[m + 1]}");
+}

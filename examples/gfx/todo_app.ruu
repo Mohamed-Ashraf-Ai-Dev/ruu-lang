@@ -1,0 +1,193 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A todo list on gfx.ruu: type a task (key codes), press Enter or "add", tap a row to check
+// it off, tap the x to delete it. All state is in `Todo`; `render` draws it from scratch.
+//
+//   ruu run examples/gfx/todo_app.ruu              scripted session, then a checksum
+//   ruu run examples/gfx/todo_app.ruu -- ppm > todo.ppm
+import gfx;
+import kit;
+
+pub struct Item {
+  text: string,
+  done: bool,
+}
+
+pub struct Todo {
+  ui: gfx::Ui,
+  items: Vec<Item>,
+  entry: string,
+  add_id: int32,    // the add button
+  pressed: int32,   // row under the pointer at press time, -1 none, -2 the x of a row is encoded below
+  press_x: bool,    // the press was on the delete x
+}
+
+fn row_y(i: int32) -> int32 { return 44 + i * 26; }
+fn max_rows() -> int32 { return 7; }
+fn max_chars() -> int32 { return 14; }
+
+pub fn new_todo() -> Todo {
+  var ui = gfx::new_ui(gfx::rgb(250, 248, 240));
+  gfx::add_label(&mut ui, 10, 10, "todo", 3, gfx::rgb(40, 40, 60));
+  let add_id = gfx::add_button(&mut ui, 176, 254, 54, 34, "add", gfx::rgb(40, 140, 90));
+  return Todo { ui: ui, items: Vec::new(), entry: "", add_id: add_id, pressed: -1, press_x: false };
+}
+
+pub fn left(t: &Todo) -> int32 {
+  var n: int32 = 0;
+  var i: uint64 = 0;
+  while i < t.items.len() {
+    if !t.items[i].done { n += 1; }
+    i += 1;
+  }
+  return n;
+}
+
+pub fn add_item(t: &mut Todo) {
+  if string::char_len(t.entry) == 0 { return; }
+  if (t.items.len() as int32) >= max_rows() { return; }
+  t.items.push(Item { text: t.entry, done: false });
+  t.entry = "";
+}
+
+pub fn key_down(t: &mut Todo, code: int32) {
+  if code == 13 { add_item(t); return; }
+  if code == 8 { t.entry = kit::drop_last(t.entry); return; }
+  put(t, kit::ch(code));
+}
+
+// Appends a typed character (as text) to the entry, up to the box width.
+fn put(t: &mut Todo, k: string) {
+  if string::char_len(k) > 0 && (string::char_len(t.entry) as int32) < max_chars() {
+    t.entry = t.entry + k;
+  }
+}
+
+// The row whose area is under the point, or -1.
+fn row_at(t: &Todo, x: int32, y: int32) -> int32 {
+  var i: int32 = 0;
+  while i < (t.items.len() as int32) {
+    let ry = row_y(i);
+    if y >= ry && y < ry + 24 && x >= 10 && x < 230 { return i; }
+    i += 1;
+  }
+  return -1;
+}
+
+pub fn pointer_down(t: &mut Todo, x: int32, y: int32) {
+  gfx::pointer_down(&mut t.ui, x, y);
+  t.pressed = row_at(t, x, y);
+  t.press_x = x >= 204;
+}
+
+pub fn pointer_move(t: &mut Todo, x: int32, y: int32) {
+  gfx::pointer_move(&mut t.ui, x, y);
+}
+
+pub fn pointer_up(t: &mut Todo, x: int32, y: int32) {
+  let id = gfx::pointer_up(&mut t.ui, x, y);
+  if id == t.add_id { add_item(t); }
+  let row = row_at(t, x, y);
+  if row >= 0 && row == t.pressed {
+    if t.press_x && x >= 204 {
+      t.items.remove(row as uint64);
+    } else {
+      var it = t.items[row as uint64];
+      it.done = !it.done;
+      t.items[row as uint64] = it;
+    }
+  }
+  t.pressed = -1;
+}
+
+pub fn render(c: &mut gfx::Canvas, t: &Todo) {
+  gfx::draw_ui(c, &t.ui);
+  let n = left(t);
+  gfx::draw_text(c, "{n} left", 150, 16, 2, gfx::rgb(100, 100, 120));
+  var i: int32 = 0;
+  while i < (t.items.len() as int32) {
+    let it = &t.items[i as uint64];
+    let y = row_y(i);
+    gfx::fill_round_rect(c, 10, y, 220, 24, 6, gfx::rgb(255, 255, 255));
+    gfx::stroke_round_rect(c, 10, y, 220, 24, 6, 1, gfx::rgb(210, 208, 200));
+    gfx::stroke_rect(c, 16, y + 5, 14, 14, 2, gfx::rgb(60, 60, 80));
+    var tc = gfx::rgb(30, 30, 50);
+    if it.done {
+      gfx::fill_rect(c, 19, y + 8, 8, 8, gfx::rgb(40, 140, 90));
+      tc = gfx::rgb(150, 150, 160);
+    }
+    gfx::draw_text(c, it.text, 38, y + 5, 2, tc);
+    if it.done {
+      gfx::hline(c, 38, y + 12, gfx::text_width(it.text, 2), gfx::rgb(150, 150, 160));
+    }
+    gfx::draw_text_centered(c, "x", 206, y, 24, 24, 2, gfx::rgb(190, 60, 60));
+    i += 1;
+  }
+  gfx::fill_round_rect(c, 10, 254, 160, 34, 6, gfx::rgb(255, 255, 255));
+  gfx::stroke_round_rect(c, 10, 254, 160, 34, 6, 2, gfx::rgb(60, 60, 80));
+  if string::char_len(t.entry) == 0 {
+    gfx::draw_text(c, "new task", 18, 264, 2, gfx::rgb(180, 180, 190));
+  } else {
+    gfx::draw_text(c, t.entry, 18, 264, 2, gfx::rgb(30, 30, 50));
+    let cx = 18 + gfx::text_width(t.entry, 2) + 2;
+    gfx::vline(c, cx, 262, 18, gfx::rgb(40, 110, 220));
+  }
+}
+
+fn tap(t: &mut Todo, x: int32, y: int32) {
+  pointer_down(t, x, y);
+  pointer_up(t, x, y);
+}
+
+fn type_text(t: &mut Todo, s: string) {
+  let cs = string::chars(s);
+  var i: uint64 = 0;
+  while i < cs.len() {
+    put(t, cs[i]);
+    i += 1;
+  }
+}
+
+fn titles(t: &Todo) -> string {
+  var out = "";
+  var i: uint64 = 0;
+  while i < t.items.len() {
+    let it = &t.items[i];
+    let mark = if it.done { "x" } else { "-" };
+    out = out + "[{mark}]" + it.text + " ";
+    i += 1;
+  }
+  return out;
+}
+
+// Progress lines; silent when the program is asked for the PPM so stdout is a clean image.
+fn say(s: string) {
+  let args = os::args();
+  if args.len() > 0 && args[0] == "ppm" { return; }
+  print(s);
+}
+
+fn main() {
+  var t = new_todo();
+  type_text(&mut t, "buy milk"); key_down(&mut t, 13);
+  type_text(&mut t, "write Ruu"); tap(&mut t, 200, 270);     // the add button
+  type_text(&mut t, "walk"); key_down(&mut t, 8); key_down(&mut t, 8); type_text(&mut t, "tch tv");
+  key_down(&mut t, 13);
+  type_text(&mut t, "call mom"); key_down(&mut t, 13);
+  say("{titles(&t)}| left {left(&t)}");
+  tap(&mut t, 120, row_y(1) + 10);                            // check "write Ruu"
+  tap(&mut t, 120, row_y(0) + 10);                            // check "buy milk"
+  tap(&mut t, 120, row_y(0) + 10);                            // and uncheck it again
+  say("{titles(&t)}| left {left(&t)}");
+  tap(&mut t, 216, row_y(2) + 10);                            // the x of row 2 ("watch tv")
+  say("{titles(&t)}| left {left(&t)}");
+  pointer_down(&mut t, 120, row_y(0) + 10);                   // a press that slides to another row: no toggle
+  pointer_up(&mut t, 120, row_y(1) + 10);
+  type_text(&mut t, "tidy desk");
+  say("{titles(&t)}| left {left(&t)}, typing '{t.entry}'");
+
+  var c = gfx::new_canvas(240, 320);
+  render(&mut c, &t);
+  let args = os::args();
+  if args.len() > 0 && args[0] == "ppm" { print(gfx::ppm(&c)); }
+  else { print("checksum {gfx::checksum(&c)}"); }
+}

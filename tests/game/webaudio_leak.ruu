@@ -1,0 +1,27 @@
+// webaudio: handles held by tones. After every `ended` event the live handle count must be back to
+// what it was before the tones. (Verifier repro: 200 tones left 201 extra handles.)
+import webaudio;
+import js;
+
+fn main() {
+  let c = webaudio::create();
+  match c {
+    Err(e) => { print("create err"); }
+    Ok(a) => {
+      let l0 = js::live_count();
+      var i: int64 = 0;
+      var oks: int64 = 0;
+      while i < 200 {
+        let r = webaudio::tone(&a, 440.0, 0.01, "sine", 0.5, 0.0);
+        match r { Ok(v) => { oks += 1; } Err(e) => {} }
+        i += 1;
+      }
+      let l1 = js::live_count();
+      // The check timer is set after the tones, so it runs after their ended events. Its own
+      // handle is one live handle (measured: a run with no tones shows delta 1), so it is subtracted.
+      js::set_timeout(10, || { print("live after all ended, delta " + to_string(js::live_count() - l0 - 1)); });
+      print("tones ok " + to_string(oks));
+      print("live while playing is above the start: " + to_string(l1 > l0));
+    }
+  }
+}

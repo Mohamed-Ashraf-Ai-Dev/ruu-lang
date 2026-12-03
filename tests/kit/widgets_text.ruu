@@ -1,0 +1,66 @@
+import kit;
+import kittext;
+
+fn dump(r: &kit::Rect) -> string {
+  return to_string(r.x) + "," + to_string(r.y) + "," + to_string(r.w) + "x" + to_string(r.h);
+}
+
+fn tree() -> kit::Box {
+  var root = kit::box_col(5, kit::pad(10));
+  kit::add(&mut root, kit::leaf("header", kit::hug(), kit::hug()));
+  var row = kit::box_row(4, kit::pad(2));
+  kit::add(&mut row, kit::leaf("hello", kit::hug(), kit::hug()));
+  kit::add(&mut row, kit::leaf("wörld", kit::hug(), kit::hug()));
+  kit::add(&mut root, row);
+  kit::add(&mut root, kit::leaf("foot", kit::fixed(40), kit::hug()));
+  return root;
+}
+
+fn walk(b: &kit::Box, out: &mut string) {
+  *out = *out + dump(&b.rect) + ";";
+  var i: uint64 = 0;
+  while i < b.children.len() { walk(&b.children[i], out); i += 1; }
+}
+
+fn main() {
+  // 1. default metrics are bit-identical to kit::measure / kit::line_height
+  let m0 = kittext::fixed_metrics();
+  var samples: Vec<string> = Vec::new();
+  samples.push(""); samples.push("a"); samples.push("hello"); samples.push("wörld"); samples.push("العربية"); samples.push("日本語テキスト");
+  var same = true;
+  var i: uint64 = 0;
+  while i < samples.len() {
+    if kittext::measure(&m0, samples[i]) != kit::measure(samples[i]) { same = false; }
+    i += 1;
+  }
+  print("default_measure_same=" + to_string(same) + " lh=" + to_string(kittext::line_height(&m0) == kit::line_height()));
+  // 2. layout through default metrics == plain kit::layout, rect for rect
+  var a = tree();
+  kit::layout(&mut a, 300, 400);
+  var b = tree();
+  kittext::layout(&mut b, 300, 400, &m0);
+  var sa = ""; var sb = "";
+  walk(&a, &mut sa); walk(&b, &mut sb);
+  print("default_layout_same=" + to_string(sa == sb));
+  print("layout_a=" + sa);
+  // 3. table metrics change hug text sizes
+  var m = kittext::table_metrics(10, 24);
+  kittext::set_width(&mut m, 108, 5);        // 'l' narrow
+  kittext::set_text_width(&mut m, "header", 77);
+  print("table_measure=" + to_string(kittext::measure(&m, "hello")) + " " + to_string(kittext::measure(&m, "header")) + " " + to_string(kittext::measure(&m, "wörld")));
+  var c = tree();
+  kittext::layout(&mut c, 300, 400, &m);
+  var sc = "";
+  walk(&c, &mut sc);
+  print("layout_c=" + sc);
+  // 4. rtl detection and run collection
+  print("rtl=" + to_string(kittext::is_rtl("العربية")) + " ltr=" + to_string(kittext::is_rtl("hello")) + " mixed=" + to_string(kittext::is_rtl("ab مرحبا")));
+  let runs = kittext::collect_runs(&c);
+  print("runs=" + to_string(runs.len()) + " first=" + runs[0].text + " w=" + to_string(runs[0].w));
+  // 5. mute / unmute round trip
+  let saved = kittext::mute(&mut c);
+  let empty = kittext::collect_runs(&c);
+  kittext::unmute(&mut c, &saved);
+  let back = kittext::collect_runs(&c);
+  print("mute_runs=" + to_string(empty.len()) + " restored=" + to_string(back.len()) + " t1=" + back[1].text);
+}

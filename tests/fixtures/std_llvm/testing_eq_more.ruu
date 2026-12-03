@@ -1,0 +1,55 @@
+struct Box { inner: ?int32, label: string, raw: bytes }
+
+fn report(r: Result<()>) {
+  match r {
+    Ok(_) => { print("ok"); }
+    Err(err) => { print(err.code + " | " + err.message); }
+  }
+}
+
+fn bytes_of(text: string) -> bytes {
+  return binary::from_utf8(text);
+}
+
+fn main() {
+  report(testing::eq(bytes_of("ab"), bytes_of("ab"), "bytes same"));
+  report(testing::eq(bytes_of("ab"), bytes_of("ac"), "bytes differ"));
+  report(testing::eq(bytes_of(""), bytes_of("x"), "empty bytes"));
+  let nan: float64 = 0.0 / 0.0;
+  report(testing::eq(nan, nan, "nan"));
+  let neg: float64 = -0.0;
+  report(testing::eq(neg, 0.0, "negative zero"));
+  report(testing::eq(neg, 1.5, "negative zero vs"));
+  report(testing::eq(1e-7, 2e-7, "tiny floats"));
+  report(testing::eq(123456789012345680000.0, 1.0, "big whole float"));
+  let u: uint64 = 7;
+  let i: int32 = 7;
+  let m: int64 = -1;
+  report(testing::eq(u, i, "uint64 vs int32 equal"));
+  report(testing::eq(u, m, "uint64 vs negative"));
+  let big: uint64 = 18446744073709551615;
+  report(testing::eq(big, m, "uint64 max vs -1"));
+  report(testing::eq(0 - 5, 0 - 6, "negative ints"));
+  report(testing::eq("", "", "empty strings"));
+  report(testing::eq("tab\there\u{1}", "x", "control chars"));
+  report(testing::eq("", "x", "empty vs x"));
+  let a: Box = Box { inner: 5, label: "a", raw: bytes_of("z") };
+  let b: Box = Box { inner: 5, label: "a", raw: bytes_of("z") };
+  let c: Box = Box { inner: none, label: "a", raw: bytes_of("z") };
+  report(testing::eq(a, b, "box same"));
+  let a2: Box = Box { inner: 5, label: "a", raw: bytes_of("z") };
+  report(testing::eq(a2, c, "box some vs none"));
+  let t1 = (Vec::from([1, 2]), "s", (true, 2.5));
+  let t2 = (Vec::from([1, 2]), "s", (false, 2.5));
+  report(testing::eq(t1, t2, "nested tuple"));
+  let arr1 = [1, 2, 3];
+  let arr2 = [1, 2, 4];
+  report(testing::eq(arr1, arr2, "array"));
+  let m1: decimal = 1.50d;
+  let m2: decimal = 1.5d;
+  report(testing::eq(m1, m2, "decimal same value"));
+  let k: Result<string> = core::ok("x");
+  let l: Result<string> = core::ok("y");
+  report(testing::eq(k, l, "result string"));
+  report(testing::eq(Vec::from(["a\"b"]), Vec::from(["a"]), "quoted in vec"));
+}

@@ -1,0 +1,103 @@
+import scene;
+import glmath;
+
+fn r3(x: float64) -> float64 { return glmath::floor(x * 1000.0 + 0.5) / 1000.0 + 0.0; }
+fn show(label: string, p: scene::Point) { print(label + " " + to_string(r3(p.x)) + " " + to_string(r3(p.y))); }
+fn list(label: string, v: Vec<int64>) {
+  var out = label;
+  var i: uint64 = 0;
+  while i < v.len() { out = out + " " + to_string(v[i]); i += 1; }
+  print(out);
+}
+
+fn main() {
+  var s = scene::new();
+  print("fresh " + to_string(scene::count(&s)) + " " + to_string(scene::validate(&s)));
+  let a = scene::add(&mut s, scene::ROOT, 10.0, 20.0);
+  let b = scene::add(&mut s, a, 5.0, 0.0);
+  let c = scene::add(&mut s, scene::ROOT, 0.0, 0.0);
+  let d = scene::add(&mut s, b, 1.0, 1.0);
+  print("ids " + to_string(a) + " " + to_string(b) + " " + to_string(c) + " " + to_string(d));
+  let bad1 = scene::add(&mut s, -1, 0.0, 0.0);
+  let bad2 = scene::add(&mut s, 99, 0.0, 0.0);
+  print("bad parents " + to_string(bad1) + " " + to_string(bad2));
+  show("d plain", scene::world_position(&mut s, d));
+  scene::set_scale(&mut s, a, 2.0, 3.0);
+  show("d scaled", scene::world_position(&mut s, d));
+  scene::set_scale(&mut s, a, 1.0, 1.0);
+  scene::set_rotation(&mut s, a, glmath::PI / 2.0);
+  show("b rotated", scene::world_position(&mut s, b));
+  show("d rotated", scene::world_position(&mut s, d));
+  print("d angle " + to_string(r3(scene::world_angle(&mut s, d))));
+  let back = scene::world_to_local(&mut s, d, 9.0, 26.0) ?? scene::Point { x: 99.0, y: 99.0 };
+  show("d back", back);
+  scene::set_scale(&mut s, a, 0.0, 1.0);
+  let sing = scene::world_to_local(&mut s, b, 1.0, 1.0);
+  print("singular " + to_string(sing == none));
+  scene::set_scale(&mut s, a, 1.0, 1.0);
+  scene::set_rotation(&mut s, a, 0.0);
+
+  let q1 = scene::reparent(&mut s, a, d);
+  let q2 = scene::reparent(&mut s, a, a);
+  let q3 = scene::reparent(&mut s, scene::ROOT, a);
+  let q4 = scene::reparent(&mut s, a, 55);
+  print("cycle " + to_string(q1) + " self " + to_string(q2) + " root " + to_string(q3) + " dead parent " + to_string(q4));
+  list("kids a", scene::children(&s, a));
+  let q5 = scene::reparent(&mut s, b, c);
+  print("move b under c " + to_string(q5));
+  list("kids a", scene::children(&s, a));
+  list("kids c", scene::children(&s, c));
+  show("d after move", scene::world_position(&mut s, d));
+  print("parent d " + to_string(scene::parent(&s, d)) + " valid " + to_string(scene::validate(&s)));
+
+  let e = scene::add(&mut s, scene::ROOT, 0.0, 0.0);
+  let f = scene::add(&mut s, scene::ROOT, 0.0, 0.0);
+  list("root kids", scene::children(&s, scene::ROOT));
+  scene::bring_to_front(&mut s, a);
+  list("front a", scene::children(&s, scene::ROOT));
+  scene::send_to_back(&mut s, f);
+  list("back f", scene::children(&s, scene::ROOT));
+  scene::send_to_back(&mut s, f);
+  scene::bring_to_front(&mut s, f);
+  list("f front", scene::children(&s, scene::ROOT));
+  list("draw", scene::draw_order(&mut s));
+  scene::set_visible(&mut s, c, false);
+  list("draw c hidden", scene::draw_order(&mut s));
+  scene::set_visible(&mut s, c, true);
+
+  scene::set_position(&mut s, e, 100.0, 100.0);
+  scene::set_size(&mut s, e, 50.0, 50.0);
+  scene::set_position(&mut s, f, 120.0, 120.0);
+  scene::set_size(&mut s, f, 50.0, 50.0);
+  let h1 = scene::hit_test(&mut s, 130.0, 130.0);
+  let h2 = scene::hit_test(&mut s, 100.0, 100.0);
+  let h3 = scene::hit_test(&mut s, 150.0, 120.0);
+  let h4 = scene::hit_test(&mut s, 0.0, 0.0);
+  print("hit overlap " + to_string(h1) + " edge " + to_string(h2) + " far edge " + to_string(h3) + " none " + to_string(h4));
+  scene::bring_to_front(&mut s, e);
+  print("hit after front " + to_string(scene::hit_test(&mut s, 130.0, 130.0)));
+  scene::set_visible(&mut s, e, false);
+  print("hit hidden " + to_string(scene::hit_test(&mut s, 130.0, 130.0)));
+  scene::set_rotation(&mut s, f, glmath::PI / 2.0);
+  let r1 = scene::hit_test(&mut s, 110.0, 130.0);
+  let r2 = scene::hit_test(&mut s, 160.0, 160.0);
+  let r3b = scene::hit_test(&mut s, 80.0, 160.0);
+  let r4 = scene::hit_test(&mut s, 130.0, 130.0);
+  print("hit rotated " + to_string(r1) + " " + to_string(r2) + " " + to_string(r3b) + " " + to_string(r4));
+  scene::set_visible(&mut s, e, true);
+
+  let m1 = scene::remove(&mut s, c);
+  let m2 = scene::remove(&mut s, c);
+  let m3 = scene::remove(&mut s, scene::ROOT);
+  print("remove c " + to_string(m1) + " again " + to_string(m2) + " root " + to_string(m3));
+  let t1 = scene::set_position(&mut s, d, 1.0, 1.0);
+  let t2 = scene::add(&mut s, d, 0.0, 0.0);
+  print("stale " + to_string(scene::is_alive(&s, d)) + " " + to_string(t1) + " " + to_string(scene::parent(&s, d)) + " " + to_string(t2));
+  show("stale world", scene::world_position(&mut s, d));
+  print("count " + to_string(scene::count(&s)) + " valid " + to_string(scene::validate(&s)));
+  let u1 = scene::set_position(&mut s, scene::ROOT, 5.0, 5.0);
+  let u2 = scene::set_scale(&mut s, scene::ROOT, 2.0, 2.0);
+  print("root fixed " + to_string(u1) + " " + to_string(u2));
+  let g = scene::add(&mut s, scene::ROOT, 0.0, 0.0);
+  print("no reuse " + to_string(g));
+}

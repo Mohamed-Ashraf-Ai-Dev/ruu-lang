@@ -1,0 +1,24 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn main() {
+  let s = "aé中😀z";
+  print(to_string(len(s)));
+  print(to_string(string::byte_len(s)));
+  print(string::reverse(s));
+  print(string::to_upper("straße σς"));
+  print(string::to_lower("İIΣ"));
+  print(to_string(string::find(s, "z")));
+  print(to_string(string::find(s, "😀")));
+  print(to_string(string::rfind(s, "é")));
+  print(string::pad_left("中", 4, "*"));
+  print(string::pad_right("😀", 3, "-"));
+  print(to_string("😀" < "～"));
+  print(to_string("～" < "😀"));
+  print(to_string(string::compare("😀", "￿")));
+  print(to_string(string::chars(s)));
+  print(string::trim("  x  "));
+  print(to_string(string::split("a😀b😀c", "😀")));
+  print(string::replace_all("aéaé", "é", "😀"));
+  print(to_string(string::contains(s, "")));
+  print(to_string(string::count("aaaa", "aa")));
+  print(to_string(string::starts_with(s, "aé")));
+}

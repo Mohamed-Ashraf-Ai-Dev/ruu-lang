@@ -1,0 +1,40 @@
+// crypto::from_hex, to_hex, utf8, secret_from_bytes, secret_copy, secret_eq, secret_len,
+// reveal and sha256 on bytes and secret values. 
+fn h(s: string) -> string {
+  return crypto::to_hex(crypto::sha256(crypto::utf8(s)));
+}
+fn pass(b: bytes) -> bytes {
+  return b;
+}
+fn main() {
+  print(crypto::to_hex(crypto::from_hex(" 00 Ff\t10\n80 7f ")));
+  print(crypto::to_hex(crypto::from_hex("")));
+  print(crypto::to_hex(crypto::from_hex("00\u{a0}ff\u{2003}10\u{3000}")));
+  print(crypto::to_hex(crypto::from_hex("DEADbeef")));
+  print(to_string(crypto::secret_len(crypto::secret_from_bytes(crypto::from_hex("0102030405")))));
+  var i = 0;
+  var text = "";
+  while i < 200 {
+    print(to_string(i) + " " + h(text));
+    text = text + "ab";
+    i = i + 1;
+  }
+  print(h("héllo wörld 😀"));
+  print(h(string::repeat("z", 55)));
+  print(h(string::repeat("z", 56)));
+  print(h(string::repeat("z", 63)));
+  print(h(string::repeat("z", 64)));
+  print(h(string::repeat("z", 119)));
+  print(h(string::repeat("z", 120)));
+  print(h(string::repeat("z", 1000)));
+  print(crypto::to_hex(pass(crypto::from_hex("a1b2"))));
+  let k = crypto::secret_from_bytes(crypto::utf8("fixed key"));
+  let k2 = crypto::secret_copy(k);
+  print(to_string(crypto::secret_len(k)));
+  print(to_string(crypto::secret_eq(k, k2)));
+  print(to_string(crypto::secret_eq(k, crypto::secret_from_bytes(crypto::utf8("fixed kex")))));
+  print(to_string(crypto::secret_eq(k, crypto::secret_from_bytes(crypto::utf8("fixed")))));
+  var d = crypto::utf8("");
+  unsafe { d = crypto::reveal(k); }
+  print(crypto::to_hex(d));
+}

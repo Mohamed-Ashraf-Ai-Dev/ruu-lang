@@ -1,0 +1,30 @@
+struct P { a: int64, b: string }
+fn main() {
+  var v: Vec<int64> = Vec::new();
+  v.push(10); v.push(30);
+  v.insert(1, 20);
+  v.insert(0, 5);
+  v.insert(4, 40);
+  print(to_string(v));
+  let x = v.remove(0);
+  let y = v.remove(2);
+  let z = v.remove(v.len() - 1);
+  print(to_string(x) + " " + to_string(y) + " " + to_string(z) + " " + to_string(v));
+  var s: Vec<string> = Vec::new();
+  s.insert(0, "b"); s.insert(0, "a"); s.insert(2, "c");
+  let t = s.remove(1);
+  print(t + to_string(s) + to_string(s.len()));
+  var f: Vec<float64> = Vec::new();
+  f.insert(0, 1.5); f.insert(1, 2.5);
+  print(to_string(f.remove(0) + f.remove(0)));
+  var o: Vec<?int64> = Vec::new();
+  o.insert(0, 3); o.insert(0, none);
+  print(to_string(o.len()) + to_string(o.remove(1) ?? -1) + to_string(o.remove(0) ?? -1));
+  var ps: Vec<P> = Vec::new();
+  ps.insert(0, P { a: 1, b: "x" }); ps.insert(0, P { a: 2, b: "y" });
+  let q = ps.remove(1);
+  print(to_string(q.a) + q.b + to_string(ps.len()));
+  while v.len() > 0 { v.remove(0); }
+  print(to_string(v.is_empty()));
+  v.insert(2, 1);
+}

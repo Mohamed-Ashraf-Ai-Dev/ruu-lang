@@ -1,0 +1,6 @@
+fn main() {
+  print(to_string(math::abs_float(-3.5)));
+  let zero: float64 = 0.0;
+  let nan: float64 = zero / zero;
+  print(to_string(math::abs_float(nan)));
+}

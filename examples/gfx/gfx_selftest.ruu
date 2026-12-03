@@ -1,0 +1,130 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Pixel-exact checks of gfx.ruu, written in Ruu so the same program can run on every backend.
+// Prints one line per check, `ok name` or `FAIL name`, and a final count.
+import gfx;
+
+fn check(name: string, ok: bool) -> int32 {
+  if ok {
+    print("ok {name}");
+    return 0;
+  }
+  print("FAIL {name}");
+  return 1;
+}
+
+fn main() -> int32 {
+  var bad: int32 = 0;
+  let red = gfx::rgb(255, 0, 0);
+  let blue = gfx::rgb(0, 0, 255);
+  let white = gfx::rgb(255, 255, 255);
+
+  // colors
+  bad += check("rgba packs 0xRRGGBBAA", gfx::rgba(1, 2, 3, 4) == 16909060);
+  bad += check("channels", gfx::red(16909060) == 1 && gfx::green(16909060) == 2 && gfx::blue(16909060) == 3 && gfx::alpha(16909060) == 4);
+  bad += check("blend opaque", gfx::blend(white, red, 255) == red);
+  bad += check("blend half", gfx::blend(gfx::rgb(0, 0, 0), gfx::rgb(200, 100, 50), 128) == gfx::rgb(100, 50, 25));
+  bad += check("blend none", gfx::blend(white, red, 0) == white);
+
+  // buffer and fill_rect
+  var c = gfx::new_canvas(20, 10);
+  bad += check("new canvas is opaque black", gfx::px_get(&c, 3, 3) == 255);
+  gfx::clear(&mut c, white);
+  gfx::fill_rect(&mut c, 2, 2, 5, 3, red);
+  bad += check("rect inside", gfx::px_get(&c, 2, 2) == red && gfx::px_get(&c, 6, 4) == red);
+  bad += check("rect edges", gfx::px_get(&c, 7, 4) == white && gfx::px_get(&c, 6, 5) == white && gfx::px_get(&c, 1, 2) == white);
+  bad += check("outside reads 0", gfx::px_get(&c, -1, 0) == 0 && gfx::px_get(&c, 20, 0) == 0);
+  gfx::fill_rect(&mut c, -5, -5, 8, 8, blue);
+  bad += check("rect cut by the canvas", gfx::px_get(&c, 0, 0) == blue && gfx::px_get(&c, 2, 2) == blue && gfx::px_get(&c, 3, 2) == red && gfx::px_get(&c, 2, 3) == red);
+
+  // clipping
+  gfx::clear(&mut c, white);
+  gfx::set_clip(&mut c, 5, 5, 4, 3);
+  gfx::fill_rect(&mut c, 0, 0, 20, 10, red);
+  gfx::line(&mut c, 0, 0, 19, 9, blue);
+  gfx::clear_clip(&mut c);
+  bad += check("clip keeps inside", gfx::px_get(&c, 5, 5) == red && gfx::px_get(&c, 8, 7) == red);
+  bad += check("clip protects outside", gfx::px_get(&c, 4, 5) == white && gfx::px_get(&c, 9, 5) == white && gfx::px_get(&c, 5, 4) == white && gfx::px_get(&c, 5, 8) == white);
+
+  // lines
+  gfx::clear(&mut c, white);
+  gfx::line(&mut c, 1, 1, 8, 1, red);
+  gfx::line(&mut c, 3, 8, 3, 3, blue);
+  gfx::line(&mut c, 10, 2, 15, 7, red);
+  bad += check("horizontal line includes both ends", gfx::px_get(&c, 1, 1) == red && gfx::px_get(&c, 8, 1) == red && gfx::px_get(&c, 9, 1) == white);
+  bad += check("vertical line backwards", gfx::px_get(&c, 3, 8) == blue && gfx::px_get(&c, 3, 3) == blue && gfx::px_get(&c, 3, 2) == white);
+  bad += check("diagonal", gfx::px_get(&c, 10, 2) == red && gfx::px_get(&c, 12, 4) == red && gfx::px_get(&c, 15, 7) == red);
+
+  // circle: centre in, far corner out, edge pixel partly covered
+  var d = gfx::new_canvas(41, 41);
+  gfx::clear(&mut d, white);
+  gfx::fill_circle(&mut d, 20, 20, 10, red);
+  bad += check("circle centre", gfx::px_get(&d, 20, 20) == red && gfx::px_get(&d, 25, 20) == red);
+  bad += check("circle outside", gfx::px_get(&d, 20, 5) == white && gfx::px_get(&d, 31, 31) == white);
+  let edge = gfx::px_get(&d, 30, 20);
+  bad += check("circle edge is anti-aliased", edge != white && edge != red);
+  gfx::clear(&mut d, white);
+  gfx::ring(&mut d, 20, 20, 10, 3, red);
+  bad += check("ring has a hole", gfx::px_get(&d, 20, 20) == white && gfx::px_get(&d, 28, 20) == red);
+
+  // rounded rect: the corner pixel is not painted, the middle is
+  gfx::clear(&mut d, white);
+  gfx::fill_round_rect(&mut d, 5, 5, 30, 20, 8, blue);
+  bad += check("round rect corner cut", gfx::px_get(&d, 5, 5) == white);
+  bad += check("round rect middle and edge", gfx::px_get(&d, 20, 15) == blue && gfx::px_get(&d, 20, 5) == blue && gfx::px_get(&d, 5, 15) == blue);
+  gfx::clear(&mut d, white);
+  gfx::stroke_round_rect(&mut d, 5, 5, 30, 20, 8, 2, blue);
+  bad += check("round rect rim hollow", gfx::px_get(&d, 20, 15) == white && gfx::px_get(&d, 20, 5) == blue && gfx::px_get(&d, 20, 6) == blue);
+
+  // text: widths, and the glyph for I is a bar with serifs
+  bad += check("text width", gfx::text_width("abc", 1) == 17 && gfx::text_width("abc", 2) == 34 && gfx::text_width("", 3) == 0);
+  var t = gfx::new_canvas(20, 10);
+  gfx::clear(&mut t, white);
+  gfx::draw_text(&mut t, " ", 0, 0, 1, red);
+  bad += check("space draws nothing", gfx::checksum(&t) == gfx::checksum(&t) && gfx::px_get(&t, 2, 3) == white);
+  gfx::draw_text(&mut t, "I", 0, 0, 1, red);
+  var lit: int32 = 0;
+  var y: int32 = 0;
+  while y < 7 {
+    var x: int32 = 0;
+    while x < 5 {
+      if gfx::px_get(&t, x, y) == red { lit += 1; }
+      x += 1;
+    }
+    y += 1;
+  }
+  bad += check("glyph I lights some pixels, inside its 5x7 cell", lit >= 9 && lit <= 17 && gfx::px_get(&t, 5, 0) == white && gfx::px_get(&t, 0, 7) == white);
+  var u = gfx::new_canvas(20, 16);
+  gfx::clear(&mut u, white);
+  gfx::draw_text(&mut u, "I", 0, 0, 2, red);
+  bad += check("scale 2 doubles the glyph", gfx::px_get(&u, 0, 0) == gfx::px_get(&u, 1, 1) && gfx::px_get(&u, 9, 13) == white && gfx::px_get(&u, 10, 0) == white);
+  gfx::clear(&mut t, white);
+  gfx::draw_text(&mut t, "\u{e9}", 0, 0, 1, red);
+  bad += check("unknown character draws a box", gfx::px_get(&t, 0, 0) == red && gfx::px_get(&t, 4, 6) == red && gfx::px_get(&t, 2, 3) == white);
+
+  // widgets
+  var ui = gfx::new_ui(white);
+  let a = gfx::add_button(&mut ui, 10, 10, 40, 20, "A", blue);
+  let b = gfx::add_button(&mut ui, 30, 10, 40, 20, "B", red);
+  bad += check("button ids", a == 0 && b == 1);
+  bad += check("hit testing, topmost wins", gfx::button_at(&ui, 15, 15) == a && gfx::button_at(&ui, 35, 15) == b && gfx::button_at(&ui, 69, 29) == b && gfx::button_at(&ui, 70, 29) == -1 && gfx::button_at(&ui, 9, 15) == -1);
+  gfx::pointer_down(&mut ui, 15, 15);
+  bad += check("press shows down", ui.buttons[0].down && ui.pressed == a);
+  let up = gfx::pointer_up(&mut ui, 15, 15);
+  bad += check("press and release over the same button clicks", up == a && !ui.buttons[0].down && ui.clicked == a);
+  gfx::pointer_down(&mut ui, 15, 15);
+  gfx::pointer_move(&mut ui, 100, 100);
+  bad += check("sliding off un-presses", !ui.buttons[0].down);
+  gfx::pointer_move(&mut ui, 15, 15);
+  bad += check("sliding back presses again", ui.buttons[0].down);
+  gfx::pointer_move(&mut ui, 100, 100);
+  let none_up = gfx::pointer_up(&mut ui, 100, 100);
+  bad += check("release away from the button is no click", none_up == -1 && ui.clicked == -1);
+  gfx::pointer_down(&mut ui, 150, 150);
+  bad += check("press on nothing", ui.pressed == -1 && gfx::pointer_up(&mut ui, 150, 150) == -1);
+  let l = gfx::add_label(&mut ui, 0, 0, "x", 1, red);
+  gfx::set_label(&mut ui, l, "hello");
+  bad += check("set_label", ui.labels[0].text == "hello");
+
+  print("{bad} failed");
+  return bad;
+}

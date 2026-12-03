@@ -1,0 +1,11 @@
+fn main() {
+  let ss: [string; 9] = ["", "abc", "  x \t\n", "héllo wörld", "\u{a0}\u{2003}mid\u{3000}\u{feff}", "日本語日本", "a,b,,c", "😀x😀", "   "];
+  for s in ss {
+    print("[" + string::trim(s) + "][" + string::trim_start(s) + "][" + string::trim_end(s) + "]");
+    print(to_string(string::char_len(s)) + " " + to_string(string::byte_len(s)) + " " + to_string(string::is_empty(s)));
+    for n in ss {
+      print(to_string(string::contains(s, n)) + to_string(string::starts_with(s, n)) + to_string(string::ends_with(s, n)) + " " + to_string(string::count(s, n)));
+    }
+  }
+  print(to_string(string::count("aaaa", "aa")) + " " + to_string(string::count("日本日本", "本")) + " " + to_string(string::count("héé", "")));
+}

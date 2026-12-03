@@ -1,0 +1,65 @@
+import kit;
+import kitscroll;
+import kitscrolldraw;
+import kitbutton;
+import kittext;
+import kitdraw;
+import gfx;
+import comp;
+
+fn main() {
+  var c = gfx::new_canvas(200, 200);
+  gfx::clear(&mut c, gfx::rgb(240, 240, 240));
+  let imgs: Vec<comp::Img> = Vec::new();
+  // viewport (20,40) 100x100; content: rows of 50px alternating red / green / blue, 6 rows
+  var content = kit::box_col(0, kit::pad(0));
+  var i: int64 = 0;
+  while i < 6 {
+    var col: int64 = 16711680;
+    if i % 3 == 1 { col = 65280; }
+    if i % 3 == 2 { col = 255; }
+    kit::add(&mut content, kit::widget(kit::leaf("", kit::fixed(50), kit::fill(1)), i + 1, col, 16777215));
+    i += 1;
+  }
+  var sc = kitscroll::new(20, 40, 100, 100);
+  kitscroll::layout(&mut sc, &mut content);
+  kitscrolldraw::draw(&sc, &content, &mut c, &imgs);
+  print("top_in=" + to_string(gfx::px_get(&c, 50, 60)));      // row 1 red
+  print("above=" + to_string(gfx::px_get(&c, 50, 30)));       // outside viewport: untouched
+  print("below=" + to_string(gfx::px_get(&c, 50, 150)));      // outside viewport: untouched
+  print("left=" + to_string(gfx::px_get(&c, 10, 60)));
+  // scroll by 70: viewport y=40 shows content y=70 (row 2 green), y=100 shows content 130 (row 3 blue)
+  kitscroll::set_offset(&mut sc, 70);
+  kitscroll::sync(&mut sc, &mut content);
+  gfx::clear(&mut c, gfx::rgb(240, 240, 240));
+  kitscrolldraw::draw(&sc, &content, &mut c, &imgs);
+  print("s_top=" + to_string(gfx::px_get(&c, 50, 41)));      // content y 71: row 2 (50..100) green
+  print("s_mid=" + to_string(gfx::px_get(&c, 50, 100)));     // content y 130: row 3 (150..200)? 130 is row 2 -> green
+  print("s_low=" + to_string(gfx::px_get(&c, 50, 135)));     // content y 165: row 3 blue
+  print("s_above=" + to_string(gfx::px_get(&c, 50, 39)));
+  print("s_below=" + to_string(gfx::px_get(&c, 50, 140)));
+  print("clip_restored=" + to_string(c.cx0 == 0 && c.cy0 == 0 && c.cx1 == 200 && c.cy1 == 200));
+  // an enclosing clip is intersected and restored
+  gfx::clear(&mut c, gfx::rgb(240, 240, 240));
+  gfx::set_clip(&mut c, 0, 0, 200, 80);
+  kitscrolldraw::draw(&sc, &content, &mut c, &imgs);
+  print("outer_in=" + to_string(gfx::px_get(&c, 50, 60)));
+  print("outer_cut=" + to_string(gfx::px_get(&c, 50, 90)));
+  print("outer_restored=" + to_string(c.cy1 == 80));
+  // kit-default text still goes through kitdraw unchanged with kittext default metrics
+  gfx::clear_clip(&mut c);
+  var lbl = kit::box_col(0, kit::pad(0));
+  kit::add(&mut lbl, kit::widget(kit::leaf("Hi", kit::fixed(30), kit::fixed(60)), 1, 3368703, 16777215));
+  let m = kittext::fixed_metrics();
+  kittext::layout(&mut lbl, 100, 100, &m);
+  gfx::clear(&mut c, gfx::rgb(240, 240, 240));
+  kitdraw::draw(&lbl, &mut c, &imgs);
+  print("btn_bg=" + to_string(gfx::px_get(&c, 55, 2)));
+  // pressed look through kitbutton.apply, drawn
+  var st = kitbutton::new_state(10);
+  kitbutton::register(&mut st, 1, kitbutton::default_style());
+  st.pressed = 1;
+  kitbutton::apply(&mut lbl, &st);
+  kitdraw::draw(&lbl, &mut c, &imgs);
+  print("btn_pressed_bg=" + to_string(gfx::px_get(&c, 55, 2)));
+}

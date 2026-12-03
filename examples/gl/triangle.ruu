@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+import gl;
+
+fn main() {
+  let ctx = gl::start(200, 200, false);
+  if ctx == 0 { return; }
+  let p = gl::program(
+    "attribute vec2 a_pos; attribute vec3 a_col; varying vec3 v_col; void main() {{ v_col = a_col; gl_Position = vec4(a_pos, 0.0, 1.0); }}",
+    "precision mediump float; varying vec3 v_col; void main() {{ gl_FragColor = vec4(v_col, 1.0); }}");
+  gl::gl_clear_color(0.0, 0.0, 0.2, 1.0);
+  gl::gl_clear(gl::COLOR_BUFFER_BIT);
+  gl::gl_use_program(p);
+  let vb = gl::vertex_buffer(&Vec::from([-0.8, -0.8, 1.0, 0.0, 0.0,  0.8, -0.8, 0.0, 1.0, 0.0,  0.0, 0.8, 0.0, 0.0, 1.0]), gl::STATIC_DRAW);
+  gl::attrib(p, "a_pos", 2, 5, 0);
+  gl::attrib(p, "a_col", 3, 5, 2);
+  gl::gl_draw_arrays(gl::TRIANGLES, 0, 3);
+  gl::check("draw");
+  print("center " + gl::pixel_text(100, 80));
+  print("corner " + gl::pixel_text(2, 2));
+}

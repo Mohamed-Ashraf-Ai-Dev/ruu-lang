@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// texture_url: a 2x2 PNG (red, green / blue, yellow; data: url) loads asynchronously,
+// is drawn nearest-filtered over 64x64 pixels, and the loop prints probes once it has arrived.
+import gl;
+import gl2d;
+
+fn main() {
+  let ctx = gl::start(64, 64, false);
+  if ctx == 0 { return; }
+  var r = gl2d::renderer(64.0, 64.0);
+  var loaded = false;
+  var probed = false;
+  let tex = gl::texture_url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGP4z8DwHwyBNBAw/AcAR8oI+ItOQ4UAAAAASUVORK5CYII=", false, || { loaded = true; });
+  gl::loop_frames(|| {
+    gl2d::begin(&mut r, 0.0, 0.0, 0.0);
+    gl2d::sprite(&mut r, gl2d::region(tex, 2.0, 2.0), 0.0, 0.0, 64.0, 64.0);
+    gl2d::end(&mut r);
+    if loaded && !probed {
+      probed = true;
+      print("size {gl::gl_tex_w(tex)}x{gl::gl_tex_h(tex)}");
+      // gl pixel reads count y from the bottom: the PNG's top row is at the top of the canvas
+      print("topleft " + gl::pixel_text(16, 48));
+      print("topright " + gl::pixel_text(48, 48));
+      print("botleft " + gl::pixel_text(16, 16));
+      print("botright " + gl::pixel_text(48, 16));
+      gl::check("texture_url");
+    }
+  });
+}

@@ -1,0 +1,336 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Small Vec helpers, written in Ruu. An empty Vec gives none instead of an error.
+
+// The smallest string by `<` (code unit order, like string::compare), or none for an empty Vec.
+pub fn min_string(v: &Vec<string>) -> ?string {
+  if v.len() == 0 { return none; }
+  var m = v[0];
+  var i: uint64 = 1;
+  while i < v.len() { if v[i] < m { m = v[i]; } i = i + 1; }
+  return m;
+}
+
+// The largest string by `>`, or none for an empty Vec.
+pub fn max_string(v: &Vec<string>) -> ?string {
+  if v.len() == 0 { return none; }
+  var m = v[0];
+  var i: uint64 = 1;
+  while i < v.len() { if v[i] > m { m = v[i]; } i = i + 1; }
+  return m;
+}
+
+// The sum divided by the count, or none for an empty Vec.
+pub fn mean_float(v: &Vec<float64>) -> ?float64 {
+  if v.len() == 0 { return none; }
+  var s = 0.0;
+  var i: uint64 = 0;
+  while i < v.len() { s = s + v[i]; i = i + 1; }
+  return s / (v.len() as float64);
+}
+
+// ---- first and last ----
+
+// The first item, or none for an empty Vec.
+pub fn first<T>(v: &Vec<T>) -> ?T {
+  if v.len() == 0 { return none; }
+  return v[0];
+}
+
+// The last item, or none for an empty Vec.
+pub fn last<T>(v: &Vec<T>) -> ?T {
+  if v.len() == 0 { return none; }
+  return v[v.len() - 1];
+}
+
+// ---- deep-equality helpers (core::equal) ----
+
+// True when `x` is one of the items, by deep equality.
+pub fn contains<T>(v: &Vec<T>, x: T) -> bool {
+  var i: uint64 = 0;
+  while i < v.len() { if core::equal(v[i], x) { return true; } i = i + 1; }
+  return false;
+}
+
+// The position of the first item equal to `x`, or none.
+pub fn index_of<T>(v: &Vec<T>, x: T) -> ?uint64 {
+  var i: uint64 = 0;
+  while i < v.len() { if core::equal(v[i], x) { return i; } i = i + 1; }
+  return none;
+}
+
+// The position of the last item equal to `x`, or none.
+pub fn last_index_of<T>(v: &Vec<T>, x: T) -> ?uint64 {
+  var i = v.len();
+  while i > 0 { i = i - 1; if core::equal(v[i], x) { return i; } }
+  return none;
+}
+
+// One copy of each item, first occurrences, order kept. Compares O(n^2) times.
+pub fn dedup<T>(v: &Vec<T>) -> Vec<T> {
+  var out: Vec<T> = Vec::new();
+  var i: uint64 = 0;
+  while i < v.len() {
+    if !contains(&out, v[i]) { out.push(v[i]); }
+    i = i + 1;
+  }
+  return out;
+}
+
+// ---- int64 family ----
+
+pub fn sum_int(v: &Vec<int64>) -> int64 {
+  var s: int64 = 0;
+  var i: uint64 = 0;
+  while i < v.len() { s = s + v[i]; i = i + 1; }
+  return s;
+}
+
+// The smallest and largest item, or none for an empty Vec.
+pub fn min_int(v: &Vec<int64>) -> ?int64 {
+  if v.len() == 0 { return none; }
+  var m = v[0];
+  var i: uint64 = 1;
+  while i < v.len() { if v[i] < m { m = v[i]; } i = i + 1; }
+  return m;
+}
+
+pub fn max_int(v: &Vec<int64>) -> ?int64 {
+  if v.len() == 0 { return none; }
+  var m = v[0];
+  var i: uint64 = 1;
+  while i < v.len() { if v[i] > m { m = v[i]; } i = i + 1; }
+  return m;
+}
+
+// ---- sorting ----
+
+// A sorted copy of `v`, smallest first by `less` (strict: less(a, b) is true when a comes
+// before b). Stable: equal items keep their relative order. Bottom-up merge sort, O(n log n).
+pub fn sort_by<T>(v: &Vec<T>, less: fn(T, T) -> bool) -> Vec<T> {
+  var src: Vec<T> = Vec::new();
+  var i: uint64 = 0;
+  while i < v.len() { src.push(v[i]); i = i + 1; }
+  let n = src.len();
+  var width: uint64 = 1;
+  while width < n {
+    var dst: Vec<T> = Vec::new();
+    var lo: uint64 = 0;
+    while lo < n {
+      var mid = lo + width;
+      if mid > n { mid = n; }
+      var hi = lo + width * 2;
+      if hi > n { hi = n; }
+      var a = lo;
+      var b = mid;
+      while a < mid && b < hi {
+        if less(src[b], src[a]) { dst.push(src[b]); b = b + 1; }
+        else { dst.push(src[a]); a = a + 1; }
+      }
+      while a < mid { dst.push(src[a]); a = a + 1; }
+      while b < hi { dst.push(src[b]); b = b + 1; }
+      lo = hi;
+    }
+    src = dst;
+    width = width * 2;
+  }
+  return src;
+}
+
+// Sorted copies, smallest first. A NaN compares equal to everything, so it stays in place.
+pub fn sorted_ints(v: &Vec<int64>) -> Vec<int64> { return sort_by(v, |a: int64, b: int64| a < b); }
+
+pub fn sorted_floats(v: &Vec<float64>) -> Vec<float64> { return sort_by(v, |a: float64, b: float64| a < b); }
+
+pub fn sorted_strings(v: &Vec<string>) -> Vec<string> { return sort_by(v, |a: string, b: string| string::compare(a, b) < 0); }
+
+// True when every item is `le` the next (non-strict). Empty and one-item Vecs are sorted.
+pub fn is_sorted_by<T>(v: &Vec<T>, le: fn(T, T) -> bool) -> bool {
+  var i: uint64 = 1;
+  while i < v.len() { if !le(v[i - 1], v[i]) { return false; } i = i + 1; }
+  return true;
+}
+
+// ---- binary search on sorted Vecs ----
+
+// The position of `x` in a Vec sorted ascending, or none when it is not there.
+pub fn binary_search_ints(v: &Vec<int64>, x: int64) -> ?uint64 {
+  var lo: uint64 = 0;
+  var hi = v.len();
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2;
+    let m = v[mid];
+    if m == x { return mid; }
+    if m < x { lo = mid + 1; } else { hi = mid; }
+  }
+  return none;
+}
+
+pub fn binary_search_strings(v: &Vec<string>, x: string) -> ?uint64 {
+  var lo: uint64 = 0;
+  var hi = v.len();
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2;
+    let c = string::compare(v[mid], x);
+    if c == 0 { return mid; }
+    if c < 0 { lo = mid + 1; } else { hi = mid; }
+  }
+  return none;
+}
+
+// ---- median ----
+
+// The middle value of a sorted copy: the exact middle for an odd count, the mean of the two
+// middle values for an even one; none for an empty Vec. NaN inputs do not sort meaningfully.
+pub fn median_float(v: &Vec<float64>) -> ?float64 {
+  let n = v.len();
+  if n == 0 { return none; }
+  let s = sorted_floats(v);
+  let mid = n / 2;
+  if n % 2 == 1 { return s[mid]; }
+  return (s[mid - 1] + s[mid]) / 2.0;
+}
+
+// ---- windows, rotation, splitting ----
+
+// Overlapping pieces of `size` items, each shifted by one. Empty when size is 0 or above the length.
+pub fn windows<T>(v: &Vec<T>, size: uint64) -> Vec<Vec<T>> {
+  var out: Vec<Vec<T>> = Vec::new();
+  if size == 0 || size > v.len() { return out; }
+  var i: uint64 = 0;
+  while i + size <= v.len() {
+    var w: Vec<T> = Vec::new();
+    var k: uint64 = 0;
+    while k < size { w.push(v[i + k]); k = k + 1; }
+    out.push(w);
+    i = i + 1;
+  }
+  return out;
+}
+
+// A copy rotated so the item at position n (wrapping) comes first.
+pub fn rotate_left<T>(v: &Vec<T>, n: uint64) -> Vec<T> {
+  var out: Vec<T> = Vec::new();
+  let len = v.len();
+  if len == 0 { return out; }
+  let s = n % len;
+  var i: uint64 = 0;
+  while i < len { out.push(v[(s + i) % len]); i = i + 1; }
+  return out;
+}
+
+// A copy rotated so the last n items (wrapping) come first.
+pub fn rotate_right<T>(v: &Vec<T>, n: uint64) -> Vec<T> {
+  let len = v.len();
+  if len == 0 { return Vec::new(); }
+  return rotate_left(v, len - (n % len));
+}
+
+// The first `mid` items and the rest. A mid beyond the length takes everything.
+pub fn split_at<T>(v: &Vec<T>, mid: uint64) -> (Vec<T>, Vec<T>) {
+  var a: Vec<T> = Vec::new();
+  var b: Vec<T> = Vec::new();
+  var i: uint64 = 0;
+  while i < v.len() {
+    if i < mid { a.push(v[i]); } else { b.push(v[i]); }
+    i = i + 1;
+  }
+  return (a, b);
+}
+
+// How many distinct items the Vec holds, by deep equality.
+pub fn count_distinct<T>(v: &Vec<T>) -> uint64 { return dedup(v).len(); }
+
+// ---- comparators on Vecs ----
+
+// The smallest item by `less` (strict), or none for an empty Vec.
+pub fn min_by<T>(v: &Vec<T>, less: fn(T, T) -> bool) -> ?T {
+  if v.len() == 0 { return none; }
+  var best = v[0];
+  var i: uint64 = 1;
+  while i < v.len() { if less(v[i], best) { best = v[i]; } i = i + 1; }
+  return best;
+}
+
+// The largest item by `less` (strict), or none for an empty Vec.
+pub fn max_by<T>(v: &Vec<T>, less: fn(T, T) -> bool) -> ?T {
+  if v.len() == 0 { return none; }
+  var best = v[0];
+  var i: uint64 = 1;
+  while i < v.len() { if less(best, v[i]) { best = v[i]; } i = i + 1; }
+  return best;
+}
+
+// A sorted copy by integer key, smallest first; stable on equal keys.
+pub fn sort_by_key<T>(v: &Vec<T>, key: fn(T) -> int64) -> Vec<T> {
+  return sort_by(v, |a: T, b: T| key(a) < key(b));
+}
+
+// The position of `x` in a Vec sorted ascending, or none when it is not there.
+// NaN does not sort meaningfully, so searching for it never matches.
+pub fn binary_search_floats(v: &Vec<float64>, x: float64) -> ?uint64 {
+  var lo: uint64 = 0;
+  var hi = v.len();
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2;
+    let m = v[mid];
+    if m == x { return mid; }
+    if m < x { lo = mid + 1; } else { hi = mid; }
+  }
+  return none;
+}
+
+// ---- spread ----
+
+// The population variance: the mean squared distance from the mean. none for an empty Vec.
+pub fn variance_float(v: &Vec<float64>) -> ?float64 {
+  let m = mean_float(v)?;
+  var s = 0.0;
+  var i: uint64 = 0;
+  while i < v.len() { let d = v[i] - m; s = s + d * d; i = i + 1; }
+  return s / (v.len() as float64);
+}
+
+// The population standard deviation: the square root of the variance. none for an empty Vec.
+pub fn stddev_float(v: &Vec<float64>) -> ?float64 {
+  let spread = variance_float(v)?;
+  return math::sqrt_float(spread);
+}
+
+// ---- take, drop, zip, flatten ----
+
+// The first `n` items (or all of them when n is past the end).
+pub fn take<T>(v: &Vec<T>, n: uint64) -> Vec<T> {
+  var out: Vec<T> = Vec::new();
+  var i: uint64 = 0;
+  while i < v.len() && i < n { out.push(v[i]); i = i + 1; }
+  return out;
+}
+
+// Everything after the first `n` items (empty when n is past the end).
+pub fn drop<T>(v: &Vec<T>, n: uint64) -> Vec<T> {
+  var out: Vec<T> = Vec::new();
+  var i = n;
+  while i < v.len() { out.push(v[i]); i = i + 1; }
+  return out;
+}
+
+// Item-wise pairs; stops with the shorter Vec.
+pub fn zip_vecs<A, B>(a: &Vec<A>, b: &Vec<B>) -> Vec<(A, B)> {
+  var out: Vec<(A, B)> = Vec::new();
+  let n = if a.len() < b.len() { a.len() } else { b.len() };
+  var i: uint64 = 0;
+  while i < n { out.push((a[i], b[i])); i = i + 1; }
+  return out;
+}
+
+// Every inner Vec's items in turn, as one flat Vec.
+pub fn flatten_vecs<T>(v: &Vec<Vec<T>>) -> Vec<T> {
+  var out: Vec<T> = Vec::new();
+  var i: uint64 = 0;
+  while i < v.len() {
+    var k: uint64 = 0;
+    while k < v[i].len() { out.push(v[i][k]); k = k + 1; }
+    i = i + 1;
+  }
+  return out;
+}

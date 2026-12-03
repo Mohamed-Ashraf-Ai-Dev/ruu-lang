@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Benchmark kernel: recursive Fibonacci (function-call + checked-arithmetic cost).
+// Prints "RESULT <checksum>" so bench/run.mjs can cross-check implementations.
+fn fib(n: int32) -> int32 {
+  if n < 2 { return n; }
+  return fib(n - 1) + fib(n - 2);
+}
+
+fn main() {
+  var n: int32 = 32;
+  let args = os::args();
+  for a in args {
+    if a == "quick" { n = 22; }
+  }
+  let r = fib(n);
+  print("RESULT {r}");
+}

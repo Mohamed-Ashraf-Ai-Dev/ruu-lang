@@ -1,0 +1,15 @@
+fn main() {
+  print(to_string(math::decimal_mul(1.5d, 2.25d)));
+  print(to_string(math::decimal_mul(-1.50d, 0d)));
+  print(to_string(math::decimal_mul(12345678901234567890d, 3d)));
+  let y = math::decimal_mul(0.1234567890123456789d, 0.1234567890123456789d);
+  print(to_string(y));
+  print(to_string(collections::len(&math::rounding_modes())));
+  print(to_string(math::rounding_modes()));
+  var v: Vec<decimal> = Vec::new();
+  v.push(2.5d); v.push(-1d); v.push(2.50d); v.push(0d); v.push(1.25d); v.push(-1.0d); v.push(100d); v.push(2.5d);
+  print(to_string(collections::sort_decimal(core::clone(&v))));
+  let e: Vec<decimal> = Vec::new();
+  print(to_string(collections::sort_decimal(e)));
+  print(to_string(math::decimal_mul(y, y)));
+}

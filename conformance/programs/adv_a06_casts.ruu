@@ -1,0 +1,12 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn main() {
+  let a: int64 = -1;
+  print(to_string(a as int128));
+  let b: uint64 = 18446744073709551615;
+  print(to_string(b as int128));
+  let c: int8 = -128;
+  print(to_string(c as int64));
+  print(to_string(c as int32 as int16));
+  let d: uint8 = 255;
+  print(to_string(d as int8 == d as int8));
+}

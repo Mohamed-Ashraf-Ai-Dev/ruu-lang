@@ -1,0 +1,20 @@
+import text;
+import vecs;
+fn main() {
+  print("{text::strip_prefix("foobar", "foo") ?? "-"} {text::strip_prefix("foobar", "x") ?? "-"} {text::strip_prefix("é-é", "é") ?? "-"}");
+  print("{text::strip_suffix("foobar", "bar") ?? "-"} {text::strip_suffix("foobar", "x") ?? "-"} {text::strip_suffix("a", "a") ?? "-"}");
+  let p = text::split_once("k=v=w", "=");
+  match p { some((a, b)) => { print("{a}|{b}"); } none => { print("none"); } }
+  print("{text::split_once("kv", "=") == none} {text::split_once("kv", "") == none}");
+  let q = text::rsplit_once("k=v=w", "=");
+  match q { some((a, b)) => { print("{a}|{b}"); } none => { print("none"); } }
+  print("{text::is_blank("  \t")} {text::is_blank(" a ")} {text::truncate("héllo", 2)} {text::truncate("hi", 9)}");
+  print("{text::words("  a  bb\tccc\nd ")}");
+  let n: Vec<int64> = Vec::from([1, -2, 3]);
+  print("{text::join_int(&n, ", ")}");
+  print("{vecs::reversed(&n)} {vecs::fold(&n, 0, |a: int64, x: int64| a + x)}");
+  print("{vecs::any(&n, |x: int64| x < 0)} {vecs::all(&n, |x: int64| x < 0)} {vecs::count_where(&n, |x: int64| x > 0)} {vecs::position(&n, |x: int64| x == 3) ?? 99}");
+  print("{vecs::chunks(&n, 2)} {vecs::chunks(&n, 0)}");
+  let f: Vec<float64> = Vec::from([2.5, -1.0, 4.0]);
+  print("{vecs::sum_float(&f)} {vecs::min_float(&f) ?? 0.0} {vecs::max_float(&f) ?? 0.0}");
+}

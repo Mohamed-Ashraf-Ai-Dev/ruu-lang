@@ -1,0 +1,7 @@
+// Narrowing cast that does not fit traps instead of wrapping.
+fn main() {
+  let big: int32 = 300;
+  print(to_string(big as int16));
+  print(to_string(big as uint8));
+  print("unreachable");
+}

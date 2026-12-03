@@ -1,0 +1,32 @@
+rule withdraw(balance: int64, amount: int64) -> int64
+  require amount > 0
+  require amount <= balance
+  ensure result == balance - amount
+{
+  return balance - amount;
+}
+
+pub rule clamp(x: int64, lo: int64, hi: int64) -> int64
+  require lo <= hi
+  ensure result >= lo
+  ensure result <= hi
+{
+  if x < lo { return lo; }
+  if x > hi { return hi; }
+  return x;
+}
+
+rule first_positive(a: int64, b: int64) -> int64
+  require a > 0 || b > 0
+{
+  if a > 0 { return a; }
+  return b;
+}
+
+fn main() {
+  print(to_string(withdraw(100, 30)));
+  print(to_string(clamp(-5, 0, 10)));
+  print(to_string(clamp(50, 0, 10)));
+  print(to_string(clamp(7, 0, 10)));
+  print(to_string(first_positive(-1, 4)));
+}

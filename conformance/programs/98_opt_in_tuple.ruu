@@ -1,0 +1,10 @@
+// An optional int64 stored in a tuple field, read back with ??.
+fn main() {
+  let e: ?int64 = 7;
+  let n: ?int64 = none;
+  let t: (?int64, string) = (e, "x");
+  let u: (?int64, string) = (n, "y");
+  print(to_string(t.0 ?? 3));
+  print(to_string(u.0 ?? 3));
+  print(t.1 + u.1);
+}

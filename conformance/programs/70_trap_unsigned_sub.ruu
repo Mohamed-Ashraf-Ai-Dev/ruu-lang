@@ -1,0 +1,10 @@
+// Unsigned underflow traps; len() - 1 on an empty Vec is the classic case.
+fn last_index(v: &Vec<int32>) -> uint64 { return v.len() - 1; }
+
+fn main() {
+  var v: Vec<int32> = Vec::new();
+  v.push(7);
+  print(to_string(last_index(&v)));
+  let e: Vec<int32> = Vec::new();
+  print(to_string(last_index(&e)));
+}

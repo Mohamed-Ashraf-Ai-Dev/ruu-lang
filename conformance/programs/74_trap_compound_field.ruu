@@ -1,0 +1,14 @@
+// Overflow through compound assignment on a field and on an indexed element.
+struct S { n: uint8, v: Vec<uint8> }
+
+fn main() {
+  var s = S { n: 250, v: Vec::new() };
+  s.v.push(254);
+  let i: uint64 = 0;
+  s.v[i] += 1;
+  print(to_string(s.v[i]));
+  s.n += 5;
+  print(to_string(s.n));
+  s.v[i] += 1;
+  print("unreachable");
+}

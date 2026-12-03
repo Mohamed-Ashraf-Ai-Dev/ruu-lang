@@ -1,0 +1,226 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Exercises most of the `web` library and writes "name=value" lines into #log, so a test
+// driver (tests/web/api.e2e.mjs) can check them against a real browser. Not a tutorial:
+// see notes.ruu for a readable app.
+import web;
+
+fn rec(lg: web::Node, k: string, v: string) {
+  let li = web::create("li");
+  li.set_text(k + "=" + v);
+  lg.append(li);
+}
+
+fn b2s(b: bool) -> string { if b { return "true"; } return "false"; }
+
+fn res_str(r: Result<web::Response>) -> string {
+  match r {
+    Result::Ok(x) => { return "ok:" + to_string(x.status) + ":" + b2s(x.ok); }
+    Result::Err(e) => { return "err:" + e.code; }
+  }
+}
+
+fn main() {
+  let root = web::root();
+  let lg = web::create("ul");
+  lg.set_id("log");
+
+  // ---------- a stage for interactive tests
+  let stage = web::create("div");
+  stage.set_html_unsafe("<div id=\"box\" style=\"width:200px;height:120px;background:#cde;touch-action:none\">box</div><input id=\"kb\" type=\"text\"><input id=\"cb\" type=\"checkbox\"><input id=\"fi\" type=\"file\"><div id=\"sc\" style=\"width:100px;height:50px;overflow:auto\"><div style=\"height:400px\">tall</div></div><div id=\"src\" draggable=\"true\">drag me</div><div id=\"dst\" style=\"height:30px\">drop here</div><ul id=\"items\"><li class=\"it\">a</li></ul><input id=\"txt\" type=\"text\"><form id=\"f\"><input name=\"a\" value=\"1\"><input name=\"b\" value=\"two words\"><input type=\"checkbox\" name=\"c\" checked><input name=\"req\" required></form>");
+  root.append(stage);
+  let box = web::query("#box") ?? web::root();
+  let kb = web::query("#kb") ?? web::root();
+
+  box.on("click", |e: web::Event| { rec(lg, "click", to_string(e.x() as int32) + "," + to_string(e.y() as int32) + " btn=" + to_string(e.button()) + " mods=" + b2s(e.ctrl()) + b2s(e.shift()) + b2s(e.alt()) + b2s(e.meta())); });
+  box.on("dblclick", |e: web::Event| { rec(lg, "dblclick", "1"); });
+  box.on("contextmenu", |e: web::Event| { e.prevent_default(); rec(lg, "contextmenu", "btn=" + to_string(e.button())); });
+  box.on("mousedown", |e: web::Event| { rec(lg, "mousedown", "buttons=" + to_string(e.buttons())); });
+  box.on("pointerdown", |e: web::Event| { rec(lg, "pointerdown", e.pointer_type() + " id>0=" + b2s(e.pointer_id() > 0)); });
+  box.on_opts("wheel", "passive=0", |e: web::Event| { e.prevent_default(); rec(lg, "wheel", to_string(e.delta_y() as int32) + " prevented"); });
+  box.on("touchstart", |e: web::Event| { rec(lg, "touchstart", to_string(e.touch_count()) + " at " + to_string(e.touch_x(0) as int32) + "," + to_string(e.touch_y(0) as int32)); });
+  box.on("touchend", |e: web::Event| { rec(lg, "touchend", "changed=" + to_string(e.changed_count())); });
+  kb.on("keydown", |e: web::Event| { rec(lg, "keydown", e.key() + "/" + e.code() + " ctrl=" + b2s(e.ctrl()) + " shift=" + b2s(e.shift()) + " alt=" + b2s(e.alt()) + " meta=" + b2s(e.meta())); });
+  kb.on("input", |e: web::Event| { rec(lg, "input", e.value() + " data=" + e.data()); });
+  kb.on("focus", |e: web::Event| { rec(lg, "focus", "1"); });
+  kb.on("blur", |e: web::Event| { rec(lg, "blur", "1"); });
+  let cb = web::query("#cb") ?? web::root();
+  cb.on_change(|e: web::Event| { rec(lg, "change", b2s(e.checked())); });
+  let sc = web::query("#sc") ?? web::root();
+  sc.on("scroll", |e: web::Event| { rec(lg, "scroll", to_string(sc.prop_num("scrollTop") as int32)); });
+  web::window().on("resize", |e: web::Event| { rec(lg, "resize", to_string(web::width() as int32) + "x" + to_string(web::height() as int32)); });
+  let dst = web::query("#dst") ?? web::root();
+  let src = web::query("#src") ?? web::root();
+  src.on("dragstart", |e: web::Event| { e.set_drag_data("text/plain", "payload-1"); e.set_drag_effect("copy"); rec(lg, "dragstart", "1"); });
+  dst.on("dragover", |e: web::Event| { e.prevent_default(); });
+  dst.on("drop", |e: web::Event| {
+    e.prevent_default();
+    rec(lg, "drop", e.drag_data("text/plain") + " files=" + to_string(e.dropped_files().len()));
+    for f in e.dropped_files() { f.read_text(|r: Result<string>| { match r { Result::Ok(t) => { rec(lg, "dropfile", t); } Result::Err(er) => { rec(lg, "dropfile", er.code); } } }); }
+  });
+  web::document().on("paste", |e: web::Event| { rec(lg, "paste", e.pasted_text()); });
+  let fi = web::query("#fi") ?? web::root();
+  fi.on_change(|e: web::Event| {
+    for f in fi.files() {
+      rec(lg, "file", f.name() + " " + to_string(f.size() as int32) + " " + f.mime());
+      f.read_text(|r: Result<string>| { match r { Result::Ok(t) => { rec(lg, "filetext", t); } Result::Err(er) => { rec(lg, "filetext", er.code); } } });
+    }
+  });
+  // delegation: items added later still fire; e.current() is the matched li
+  let items = web::query("#items") ?? web::root();
+  let d = web::delegate(items, "click", "li.it", |e: web::Event| { rec(lg, "delegate", e.current().text() + " target=" + e.target().tag()); });
+  let extra = web::create("li");
+  extra.add_class("it");
+  extra.set_text("late");
+  items.append(extra);
+  // once + remove
+  let once_n = web::create("button");
+  once_n.set_id("once");
+  once_n.set_text("once");
+  root.append(once_n);
+  once_n.on_click(|e: web::Event| { rec(lg, "plain-click", "1"); });
+  web::on_opts(once_n, "click", "once", |e: web::Event| { rec(lg, "once-click", "1"); });
+  let rm = once_n.on("click", |e: web::Event| { rec(lg, "removed-listener", "SHOULD NOT FIRE"); });
+  rm.remove();
+  // stop propagation
+  let outer = web::create("div"); let inner = web::create("button");
+  outer.set_id("outer"); inner.set_id("inner"); inner.set_text("inner");
+  outer.append(inner); root.append(outer);
+  outer.on_click(|e: web::Event| { rec(lg, "outer", "SHOULD NOT FIRE"); });
+  inner.on_click(|e: web::Event| { e.stop_propagation(); rec(lg, "inner", "stopped"); });
+  // form
+  let f = web::query("#f") ?? web::root();
+  f.on_submit(|e: web::Event| { e.prevent_default(); rec(lg, "submit", b2s(f.is_valid())); });
+  rec(lg, "form", to_string(f.form_values().len()) + " b=" + (f.form_get("b") ?? "none") + " c=" + (f.form_get("c") ?? "none") + " z=" + (f.form_get("z") ?? "none"));
+
+  // ---------- DOM operations
+  let p = web::create("div");
+  p.set_id("dom");
+  p.set_html_unsafe("<p class=\"x y\" data-k=\"v\" id=\"p1\">one</p><p id=\"p2\">two</p><span id=\"s\"><b>deep</b></span>");
+  root.append(p);
+  let p1 = p.query("#p1") ?? p;
+  let p2 = p.query("#p2") ?? p;
+  rec(lg, "dom.query_all", to_string(p.query_all("p").len()));
+  rec(lg, "dom.class", b2s(p1.has_class("x")) + b2s(p1.has_class("zz")));
+  p1.toggle_class("zz", true); p1.remove_class("x");
+  rec(lg, "dom.class2", b2s(p1.has_class("zz")) + b2s(p1.has_class("x")));
+  rec(lg, "dom.data", p1.data("k"));
+  p1.set_data("k2", "w");
+  rec(lg, "dom.attr", (p1.attr("data-k2") ?? "none") + "," + (p1.attr("nope") ?? "none"));
+  p1.set_style("color", "rgb(1, 2, 3)");
+  rec(lg, "dom.style", p1.style("color") + " computed=" + p1.computed_style("color"));
+  rec(lg, "dom.closest", ((p.query("b") ?? p).closest("#s") ?? p).prop("id"));
+  rec(lg, "dom.matches", b2s(p1.matches("p.zz")));
+  p.insert_before(p2, p1);
+  rec(lg, "dom.order", (p.first_child() ?? p).text());
+  let c = p1.clone_node(true);
+  c.set_text("copy");
+  p1.replace_with(c);
+  rec(lg, "dom.replace", to_string(p.children().len()) + " " + c.text() + " " + b2s(p.contains(c)) + b2s(p.contains(p1)));
+  rec(lg, "dom.parent", (c.parent() ?? c).prop("id"));
+  rec(lg, "dom.sib", (p2.next_sibling() ?? p2).text());
+  c.remove();
+  rec(lg, "dom.removed", to_string(p.children().len()));
+  rec(lg, "dom.rect", b2s(box.width() > 0.0 && box.height() > 0.0));
+  let hx = web::create("div");
+  hx.set_html("a<script>window.__x=1</script><iframe src=\"http://x\"></iframe><p onclick=\"window.__x=2\">p</p>");
+  rec(lg, "dom.sanitize", hx.html());
+  rec(lg, "dom.escape", web::escape_html("<a href=\"x\">&'</a>"));
+  let svg = web::create_ns("http://www.w3.org/2000/svg", "circle");
+  rec(lg, "dom.svg", svg.prop("namespaceURI"));
+  web::set_title("api check");
+  rec(lg, "doc.title", web::title());
+
+  // ---------- storage, cookies, url
+  let ls = web::local_storage();
+  ls.clear();
+  ls.set("k1", "v1"); ls.set("empty", "");
+  rec(lg, "ls", (ls.get("k1") ?? "none") + "," + (ls.get("empty") ?? "none") + "," + (ls.get("zz") ?? "none") + " len=" + to_string(ls.len()));
+  ls.remove("k1");
+  rec(lg, "ls.keys", string::join(&ls.keys(), "|"));
+  web::set_cookie("ruu=1; path=/");
+  rec(lg, "cookie", b2s(string::contains(web::cookies(), "ruu=1")));
+  let q = web::parse_query("?a=1&b=x%20y&c");
+  var qs: Vec<string> = Vec::new();
+  for kv in &q { qs.push(kv.0 + ":" + kv.1); }
+  rec(lg, "query", string::join(&qs, ","));
+  rec(lg, "query.build", web::build_query(&q));
+
+  // ---------- timers
+  var order: Vec<string> = Vec::new();
+  web::set_timeout(60.0, || { order.push("t60"); });
+  web::set_timeout(10.0, || { order.push("t10"); });
+  let cancelled = web::set_timeout(20.0, || { order.push("CANCELLED"); });
+  cancelled.cancel();
+  var ticks: int32 = 0;
+  var iv = web::set_interval(15.0, || {});
+  iv.cancel();
+  iv = web::set_interval(15.0, || { ticks += 1; if ticks == 3 { iv.cancel(); } });
+  web::request_animation_frame(|t: float64| { order.push("raf"); rec(lg, "raf", b2s(t > 0.0)); });
+  web::set_timeout(300.0, || { rec(lg, "timers", string::join(&order, ",") + " ticks=" + to_string(ticks)); });
+
+  // ---------- fetch
+  web::get("/api/status/500").send(|r: Result<web::Response>| { rec(lg, "fetch.500", res_str(r)); });
+  web::get("/api/status/404").send(|r: Result<web::Response>| {
+    match r { Result::Ok(x) => { rec(lg, "fetch.404.err", core::error_code(x.error_for_status())); } Result::Err(e) => { rec(lg, "fetch.404.err", e.code); } }
+  });
+  web::get("http://127.0.0.1:1/nothing").send(|r: Result<web::Response>| { rec(lg, "fetch.network", res_str(r)); });
+  web::get("/api/slow").with_timeout(200).send(|r: Result<web::Response>| { rec(lg, "fetch.timeout", res_str(r)); });
+  web::get("/api/text").send(|r: Result<web::Response>| {
+    match r { Result::Ok(x) => { rec(lg, "fetch.text", x.text() + " ct=" + (x.header("Content-Type") ?? "none")); } Result::Err(e) => { rec(lg, "fetch.text", e.code); } }
+  });
+  web::request("PUT", "/api/echo").with_header("x-test", "hdr1").with_body("{{\"a\":[1,2]}}").send(|r: Result<web::Response>| {
+    match r {
+      Result::Ok(x) => {
+        rec(lg, "fetch.echo", x.text());
+      }
+      Result::Err(e) => { rec(lg, "fetch.echo", e.code); }
+    }
+  });
+
+  // ---------- IndexedDB
+  web::idb_open("apicheck", "kv", |r: Result<web::Db>| {
+    match r {
+      Result::Err(e) => { rec(lg, "idb", e.code + " " + e.message); }
+      Result::Ok(db) => {
+        db.put("a", "1", |r1: Result<bool>| {
+          db.put("b", "", |r2: Result<bool>| {
+            db.get("a", |r3: Result<?string>| {
+              rec(lg, "idb.get", match r3 { Result::Ok(v) => { (v ?? "NONE") } Result::Err(e) => { e.code } });
+              db.get("b", |r4: Result<?string>| {
+                rec(lg, "idb.get_empty", match r4 { Result::Ok(v) => { (v ?? "NONE") + "|" } Result::Err(e) => { e.code } });
+                db.get("zz", |r5: Result<?string>| {
+                  rec(lg, "idb.get_missing", match r5 { Result::Ok(v) => { (v ?? "NONE") } Result::Err(e) => { e.code } });
+                  db.keys(|r6: Result<Vec<string>>| {
+                    rec(lg, "idb.keys", match r6 { Result::Ok(v) => { string::join(&v, ",") } Result::Err(e) => { e.code } });
+                    db.delete("a", |r7: Result<bool>| {
+                      db.count(|r8: Result<int64>| {
+                        rec(lg, "idb.count", match r8 { Result::Ok(n) => { to_string(n) } Result::Err(e) => { e.code } });
+                        db.clear(|r9: Result<bool>| { rec(lg, "idb.cleared", "1"); });
+                      });
+                    });
+                  });
+                });
+              });
+            });
+          });
+        });
+      }
+    }
+  });
+
+  // ---------- media queries, device, audio, clipboard
+  rec(lg, "media", b2s(web::media_matches("(min-width: 100px)")) + b2s(web::media_matches("(max-width: 1px)")));
+  web::on_media("(prefers-color-scheme: dark)", |on: bool| { rec(lg, "media.dark", b2s(on)); });
+  rec(lg, "device", b2s(web::pixel_ratio() > 0.0) + b2s(string::contains(web::user_agent(), "Chrome")) + b2s(web::is_online()) + web::language());
+  rec(lg, "tone", b2s(web::tone(440.0, 50.0, 0.01)));
+  let wav = web::audio("data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=");
+  rec(lg, "audio.paused", b2s(wav.is_paused()));
+  wav.play(|r: Result<bool>| { rec(lg, "audio.play", match r { Result::Ok(b) => { "ok" } Result::Err(e) => { "err:" + e.code } }); });
+  web::clipboard_write("copied by ruu", |r: Result<bool>| {
+    rec(lg, "clip.write", match r { Result::Ok(b) => { "ok" } Result::Err(e) => { "err:" + e.code } });
+    web::clipboard_read(|r2: Result<string>| { rec(lg, "clip.read", match r2 { Result::Ok(t) => { t } Result::Err(e) => { "err:" + e.code } }); });
+  });
+  web::download_text("hello.txt", "text/plain", "download body é");
+  root.append(lg);
+  rec(lg, "ready", "1");
+}

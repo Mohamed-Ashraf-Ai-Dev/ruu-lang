@@ -1,0 +1,33 @@
+struct S { a: int128, b: uint128, n: int32 }
+enum E { W(int128), P(int32, uint128), N }
+fn mk(x: int128) -> S { return S { a: x, b: 340282366920938463463374607431768211455, n: 7 }; }
+fn sum(t: (int128, int128)) -> int128 { return t.0 + t.1; }
+fn d(e: E) -> string {
+  return match e { E::W(v) => "w " + to_string(v), E::P(n, u) => "p " + to_string(n) + " " + to_string(u), E::N => "n" };
+}
+fn opt(x: int128) -> ?int128 { if x > 0 { return x; } return none; }
+fn main() {
+  var s = mk(-170141183460469231731687303715884105728);
+  print(to_string(s));
+  s.a = s.a + 5;
+  s.b = s.b - 1;
+  print(to_string(s.a));
+  print(to_string(s.b));
+  let c = s;
+  print(to_string(c == s));
+  let t = (10 as int128, 20 as int128);
+  print(to_string(sum(t)));
+  print(to_string(t));
+  print(d(E::W(123456789012345678901234567890)));
+  print(d(E::P(4, 99)));
+  print(d(E::N));
+  print(to_string(opt(5)));
+  print(to_string(opt(-5)));
+  let (x, y) = t;
+  print(to_string(x * y));
+  let e = E::W(1);
+  print(to_string(e == E::W(1)));
+  print(to_string(e == E::W(2)));
+  let big = mk(170141183460469231731687303715884105727);
+  print(to_string(big.a + 1));
+}

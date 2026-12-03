@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A ship with a gun and a guard: parents move children, hit testing picks the top node.
+import scene;
+
+fn show(label: string, p: scene::Point) {
+  print(label + " " + to_string(p.x) + " " + to_string(p.y));
+}
+
+fn main() {
+  var s = scene::new();
+  let ship = scene::add(&mut s, scene::ROOT, 100.0, 50.0);
+  let gun = scene::add(&mut s, ship, 10.0, 0.0);
+  let guard = scene::add(&mut s, ship, -20.0, -20.0);
+  scene::set_size(&mut s, ship, 40.0, 20.0);
+  scene::set_size(&mut s, guard, 40.0, 40.0);
+  scene::set_tag(&mut s, guard, 7);
+  show("gun at", scene::world_position(&mut s, gun));
+  scene::set_scale(&mut s, ship, 2.0, 2.0);
+  show("gun scaled", scene::world_position(&mut s, gun));
+  let hit = scene::hit_test(&mut s, 100.0, 50.0);
+  print("hit tag " + to_string(scene::tag(&s, hit)));
+  scene::set_visible(&mut s, guard, false);
+  print("hit after hide " + to_string(scene::hit_test(&mut s, 100.0, 50.0)));
+  print("order " + to_string(scene::draw_order(&mut s).len()));
+  scene::remove(&mut s, ship);
+  print("alive " + to_string(scene::count(&s)) + " valid " + to_string(scene::validate(&s)));
+}

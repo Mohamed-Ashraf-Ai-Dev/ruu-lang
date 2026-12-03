@@ -1,0 +1,176 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A drawing pad on gfx.ruu: pick a color and a brush, drag on the paper, press "clear".
+// The picture lives in its own Canvas (`art`) and `render` copies it onto the screen.
+//
+//   ruu run examples/gfx/pad_app.ruu              scripted strokes, then a checksum
+//   ruu run examples/gfx/pad_app.ruu -- ppm > pad.ppm
+import gfx;
+
+pub struct Pad {
+  ui: gfx::Ui,
+  art: gfx::Canvas,
+  color: int32,     // palette index
+  brush: int32,     // brush radius in pixels (1, 3 or 6)
+  drawing: bool,
+  lx: int32,        // last point of the current stroke, in art coordinates
+  ly: int32,
+  strokes: int32,   // strokes started since the last clear
+}
+
+fn paper_x() -> int32 { return 10; }
+fn paper_y() -> int32 { return 84; }
+fn paper_w() -> int32 { return 220; }
+fn paper_h() -> int32 { return 226; }
+
+fn palette() -> Vec<uint32> {
+  return Vec::from([gfx::rgb(20, 20, 30), gfx::rgb(220, 50, 50), gfx::rgb(240, 160, 30), gfx::rgb(50, 160, 80), gfx::rgb(50, 110, 220), gfx::rgb(150, 70, 200)]);
+}
+
+fn brushes() -> Vec<int32> { return Vec::from([1, 3, 6]); }
+
+pub fn new_pad() -> Pad {
+  var ui = gfx::new_ui(gfx::rgb(226, 228, 234));
+  gfx::add_label(&mut ui, 10, 8, "pad", 2, gfx::rgb(40, 40, 60));
+  let pal = palette();
+  var i: uint64 = 0;
+  while i < pal.len() {
+    gfx::add_button(&mut ui, 10 + (i as int32) * 37, 28, 33, 24, "", pal[i]);
+    i += 1;
+  }
+  gfx::add_button(&mut ui, 10, 56, 40, 22, "S", gfx::rgb(90, 90, 100));
+  gfx::add_button(&mut ui, 56, 56, 40, 22, "M", gfx::rgb(90, 90, 100));
+  gfx::add_button(&mut ui, 102, 56, 40, 22, "L", gfx::rgb(90, 90, 100));
+  gfx::add_button(&mut ui, 170, 56, 60, 22, "clear", gfx::rgb(180, 70, 60));
+  var art = gfx::new_canvas(paper_w(), paper_h());
+  gfx::clear(&mut art, gfx::rgb(255, 255, 255));
+  return Pad { ui: ui, art: art, color: 0, brush: 3, drawing: false, lx: 0, ly: 0, strokes: 0 };
+}
+
+fn abs32(a: int32) -> int32 { if a < 0 { return -a; } return a; }
+
+fn dab(p: &mut Pad, x: int32, y: int32) {
+  let col = palette()[p.color as uint64];
+  if p.brush <= 1 { gfx::plot(&mut p.art, x, y, col, 255); }
+  else { gfx::fill_circle(&mut p.art, x, y, p.brush, col); }
+}
+
+// A stroke segment: a dab at every pixel step, so thick brushes leave no gaps.
+fn segment(p: &mut Pad, x0: int32, y0: int32, x1: int32, y1: int32) {
+  let dx = x1 - x0;
+  let dy = y1 - y0;
+  let n = if abs32(dx) > abs32(dy) { abs32(dx) } else { abs32(dy) };
+  if n == 0 { dab(p, x0, y0); return; }
+  var i: int32 = 0;
+  while i <= n {
+    dab(p, x0 + dx * i / n, y0 + dy * i / n);
+    i += 1;
+  }
+}
+
+fn on_paper(x: int32, y: int32) -> bool {
+  return x >= paper_x() && y >= paper_y() && x < paper_x() + paper_w() && y < paper_y() + paper_h();
+}
+
+pub fn pointer_down(p: &mut Pad, x: int32, y: int32) {
+  gfx::pointer_down(&mut p.ui, x, y);
+  if on_paper(x, y) {
+    p.drawing = true;
+    p.lx = x - paper_x();
+    p.ly = y - paper_y();
+    p.strokes += 1;
+    segment(p, p.lx, p.ly, p.lx, p.ly);
+  }
+}
+
+pub fn pointer_move(p: &mut Pad, x: int32, y: int32) {
+  gfx::pointer_move(&mut p.ui, x, y);
+  if !p.drawing { return; }
+  let ax = x - paper_x();
+  let ay = y - paper_y();
+  segment(p, p.lx, p.ly, ax, ay);
+  p.lx = ax;
+  p.ly = ay;
+}
+
+pub fn pointer_up(p: &mut Pad, x: int32, y: int32) {
+  p.drawing = false;
+  let id = gfx::pointer_up(&mut p.ui, x, y);
+  if id < 0 { return; }
+  if id < 6 { p.color = id; }
+  else if id == 6 { p.brush = 1; }
+  else if id == 7 { p.brush = 3; }
+  else if id == 8 { p.brush = 6; }
+  else if id == 9 {
+    gfx::clear(&mut p.art, gfx::rgb(255, 255, 255));
+    p.strokes = 0;
+  }
+}
+
+pub fn render(c: &mut gfx::Canvas, p: &Pad) {
+  gfx::draw_ui(c, &p.ui);
+  // Ring the chosen color and brush.
+  let sx = 10 + p.color * 37;
+  gfx::stroke_round_rect(c, sx - 2, 26, 37, 28, 8, 2, gfx::rgb(20, 20, 30));
+  let bx = if p.brush == 1 { 10 } else if p.brush == 3 { 56 } else { 102 };
+  gfx::stroke_round_rect(c, bx - 2, 54, 44, 26, 8, 2, gfx::rgb(20, 20, 30));
+  // The paper: copy art onto the screen.
+  var y: int32 = 0;
+  while y < paper_h() {
+    var x: int32 = 0;
+    while x < paper_w() {
+      gfx::px_set(c, paper_x() + x, paper_y() + y, gfx::px_get(&p.art, x, y));
+      x += 1;
+    }
+    y += 1;
+  }
+  gfx::stroke_rect(c, paper_x() - 1, paper_y() - 1, paper_w() + 2, paper_h() + 2, 1, gfx::rgb(90, 90, 110));
+}
+
+fn tap(p: &mut Pad, x: int32, y: int32) {
+  pointer_down(p, x, y);
+  pointer_up(p, x, y);
+}
+
+fn drag(p: &mut Pad, pts: Vec<int32>) {
+  pointer_down(p, pts[0], pts[1]);
+  var i: uint64 = 2;
+  while i + 1 < pts.len() {
+    pointer_move(p, pts[i], pts[i + 1]);
+    i += 2;
+  }
+  pointer_up(p, pts[i - 2], pts[i - 1]);
+}
+
+// Progress lines; silent when the program is asked for the PPM so stdout is a clean image.
+fn say(s: string) {
+  let args = os::args();
+  if args.len() > 0 && args[0] == "ppm" { return; }
+  print(s);
+}
+
+fn main() {
+  var p = new_pad();
+  // A scribble to be cleared, then three strokes in three colors and brushes.
+  drag(&mut p, Vec::from([30, 100, 200, 280]));
+  tap(&mut p, 200, 67);                 // the clear button
+  say("after clear: strokes {p.strokes}");
+  tap(&mut p, 10 + 37 * 1 + 16, 40);                   // red
+  tap(&mut p, 102 + 20, 67);                           // L brush
+  drag(&mut p, Vec::from([40, 110, 80, 160, 120, 130, 160, 190, 200, 120]));
+  tap(&mut p, 10 + 37 * 4 + 16, 40);                   // blue
+  tap(&mut p, 56 + 20, 67);                            // M brush
+  drag(&mut p, Vec::from([30, 290, 120, 240, 220, 290]));
+  tap(&mut p, 10 + 37 * 3 + 16, 40);                   // green
+  tap(&mut p, 10 + 20, 67);                            // S brush
+  drag(&mut p, Vec::from([30, 250, 215, 250]));
+  pointer_down(&mut p, 5, 5);                          // a press off the paper draws nothing
+  pointer_move(&mut p, 100, 150);
+  pointer_up(&mut p, 100, 150);
+  say("strokes {p.strokes}, color {p.color}, brush {p.brush}");
+
+  var c = gfx::new_canvas(240, 320);
+  render(&mut c, &p);
+  let args = os::args();
+  if args.len() > 0 && args[0] == "ppm" { print(gfx::ppm(&c)); }
+  else { print("checksum {gfx::checksum(&c)}"); }
+}

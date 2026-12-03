@@ -1,0 +1,19 @@
+// Unicode case mapping is locale-independent: ß grows to SS, final sigma appears on lowercasing,
+// lengths are code points, and the property tests read Unicode tables.
+fn main() {
+  print(string::to_upper("straße"));
+  print(string::to_lower("STRASSE"));
+  print(string::to_lower("ΟΣ"));
+  print(string::to_upper("οσ"));
+  print(string::to_lower("İ"));
+  print(to_string(string::char_len(string::to_upper("ß"))));
+  print(to_string(string::is_alphabetic("héllo")));
+  print(to_string(string::is_digit("123٤")));
+  print(to_string(string::is_uppercase("ABC")));
+  print(to_string(string::is_lowercase("abc")));
+  print(to_string(string::is_whitespace(" \t")));
+  print(to_string(string::is_punctuation("!?.")));
+  print(to_string(string::char_len("a😀b")));
+  print(to_string(string::byte_len("a😀b")));
+  print(string::reverse("abc"));
+}

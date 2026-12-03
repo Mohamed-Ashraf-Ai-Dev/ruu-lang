@@ -1,0 +1,25 @@
+// Shadowing, block scopes, early return from nested loops.
+fn first_pair(limit: int32) -> int32 {
+  for i in 1..limit {
+    for j in 1..limit {
+      if i * j == 24 && i < j { return i * 100 + j; }
+    }
+  }
+  return -1;
+}
+
+fn main() {
+  let x = 1;
+  {
+    let x = x + 10;
+    print(to_string(x));
+    {
+      let x = "inner";
+      print(x);
+    }
+    print(to_string(x));
+  }
+  print(to_string(x));
+  print(to_string(first_pair(30)));
+  print(to_string(first_pair(5)));
+}

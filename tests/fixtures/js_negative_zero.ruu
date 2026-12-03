@@ -1,0 +1,10 @@
+fn main() {
+  let z = 0.0;
+  let nz = -z;
+  print(to_string(1.0 / nz));
+  let w = 0.0 - 0.0;
+  print(to_string(1.0 / (-w)));
+  var v = 0.0; v = -v; lit();
+  print(to_string(1.0 / v));
+}
+fn lit() { let a = -0.0; print(to_string(1.0 / a)); let f: float32 = 0.0; let g = -f; print(to_string(1.0 / g)); }

@@ -1,0 +1,14 @@
+import iter;
+fn main() {
+  print("{iter::range(0, 10).skip_while(|x: int64| x < 4).count()}");
+  let a = iter::range(0, 10).step_by(3).collect();
+  print("{a}");
+  print("{iter::range(0, 3).step_by(5).collect()}");
+  print("{iter::range(0, 10).nth(4) ?? -1} {iter::range(0, 3).nth(5) ?? -1}");
+  print("{iter::range(0, 10).last() ?? -1} {iter::range(0, 0).last() ?? -1}");
+  print("{iter::range(0, 10).position(|x: int64| x == 7) ?? -1} {iter::range(0, 3).position(|x: int64| x == 7) ?? -1}");
+  print("{iter::product(iter::range(1, 6))}");
+  print("{iter::min(iter::range(3, 9)) ?? -1} {iter::max(iter::range(3, 9)) ?? -1} {iter::min(iter::range(3, 3)) ?? -1}");
+  let fs: Vec<float64> = Vec::from([1.5, 2.25]);
+  print("{iter::sum_float(iter::from_vec(&fs))}");
+}

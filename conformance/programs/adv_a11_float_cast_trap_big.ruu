@@ -1,0 +1,5 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn main() {
+  let x: float64 = 3000000000.0;
+  print(to_string(x as int32));
+}

@@ -1,0 +1,83 @@
+import scene;
+
+fn main() {
+  var s = scene::new();
+  let nan = 0.0 / 0.0;
+  let inf = 1.0 / 0.0;
+  let ninf = -1.0 / 0.0;
+  let a = scene::add(&mut s, scene::ROOT, 1.0, 0.0);
+  let an = scene::add(&mut s, scene::ROOT, nan, 0.0);
+  let ai = scene::add(&mut s, scene::ROOT, 0.0, inf);
+  print("add nan " + to_string(an) + " inf " + to_string(ai) + " count " + to_string(scene::count(&s)));
+  let r1 = scene::set_rotation(&mut s, a, nan);
+  let r2 = scene::set_rotation(&mut s, a, inf);
+  let r3 = scene::set_rotation(&mut s, a, ninf);
+  let r4 = scene::set_rotation(&mut s, a, 1.0e30);
+  let r5 = scene::set_rotation(&mut s, a, -1.0e30);
+  let r6 = scene::set_rotation(&mut s, a, 1.0e10);
+  print("rot " + to_string(r1) + " " + to_string(r2) + " " + to_string(r3) + " " + to_string(r4) + " " + to_string(r5) + " " + to_string(r6));
+  let ok = scene::set_rotation(&mut s, a, 1000.0);
+  print("rot ok " + to_string(ok));
+  print("angle " + to_string(scene::world_angle(&mut s, a)));
+  let p1 = scene::set_position(&mut s, a, nan, 0.0);
+  let p2 = scene::set_position(&mut s, a, 0.0, inf);
+  let c1 = scene::set_scale(&mut s, a, nan, 1.0);
+  let c2 = scene::set_scale(&mut s, a, 1.0, ninf);
+  let z1 = scene::set_size(&mut s, a, nan, 1.0);
+  let z2 = scene::set_size(&mut s, a, 1.0, inf);
+  print("others " + to_string(p1) + to_string(p2) + to_string(c1) + to_string(c2) + to_string(z1) + to_string(z2));
+  let q = scene::local_position(&s, a);
+  print("pos " + to_string(q.x) + " " + to_string(q.y));
+  let w = scene::world_position(&mut s, a);
+  print("world finite " + to_string(w.x - w.x == 0.0));
+  // huge finite scale chain: matrices overflow to infinity, reads must not trap
+  let b = scene::add(&mut s, a, 0.0, 0.0);
+  scene::set_scale(&mut s, a, 1.0e200, 1.0e200);
+  scene::set_scale(&mut s, b, 1.0e200, 1.0e200);
+  scene::set_size(&mut s, b, 1.0, 1.0);
+  let wb = scene::world_position(&mut s, b);
+  let ang = scene::world_angle(&mut s, b);
+  let h = scene::hit_test(&mut s, 0.5, 0.5);
+  let tl = scene::world_to_local(&mut s, b, 1.0, 1.0);
+  print("overflow read ok " + to_string(wb.x == wb.x));
+  print("overflow hit " + to_string(h >= -1));
+  var tn = "some";
+  if tl == none { tn = "none"; }
+  print("overflow w2l " + tn);
+  print("angle fin " + to_string(ang - ang == 0.0 || ang != ang));
+  scene::set_scale(&mut s, b, 1.0, 1.0);
+  scene::set_rotation(&mut s, a, 0.5);
+  print("big finite angle " + to_string(scene::world_angle(&mut s, b)));
+  // rotation at the limit: the world position and angle agree and are finite
+  let lim = scene::add(&mut s, scene::ROOT, 0.0, 0.0);
+  scene::set_rotation(&mut s, lim, 1.0e9);
+  let lw = scene::local_to_world(&mut s, lim, 1.0, 0.0);
+  let la = scene::world_angle(&mut s, lim);
+  print("limit " + to_string(lw.x * lw.x + lw.y * lw.y > 0.99 && lw.x * lw.x + lw.y * lw.y < 1.01) + " " + to_string(la - la == 0.0 && lw.x - lw.x == 0.0));
+  scene::set_rotation(&mut s, lim, -1.0e9);
+  let lw2 = scene::local_to_world(&mut s, lim, 1.0, 0.0);
+  print("limit neg " + to_string(lw2.x * lw2.x + lw2.y * lw2.y > 0.99 && lw2.x * lw2.x + lw2.y * lw2.y < 1.01));
+  print("over limit " + to_string(scene::set_rotation(&mut s, lim, 1.0000001e9)));
+  // unapply: tiny uniform scales invert, zero and non-finite do not
+  let m = scene::local_xform(0.0, 0.0, 0.0, 1.0e-7, 1.0e-7);
+  let u = scene::unapply(m, 1.0e-7, 2.0e-7);
+  var us = "none";
+  if u != none { let v = u ?? scene::Point { x: 0.0, y: 0.0 }; us = to_string(v.x) + " " + to_string(v.y); }
+  print("tiny " + us);
+  let z = scene::local_xform(0.0, 0.0, 0.0, 0.0, 1.0);
+  var zs = "some";
+  if scene::unapply(z, 1.0, 1.0) == none { zs = "none"; }
+  print("zero " + zs);
+  var ns = "some";
+  if scene::unapply(m, nan, 1.0) == none { ns = "none"; }
+  print("nan pt " + ns);
+  // churn: arena grows, live count does not
+  var i = 0;
+  while i < 100 {
+    let t = scene::add(&mut s, scene::ROOT, 0.0, 0.0);
+    scene::remove(&mut s, t);
+    i += 1;
+  }
+  print("churn live " + to_string(scene::count(&s)) + " arena " + to_string(scene::arena_size(&s)));
+  print("validate " + to_string(scene::validate(&s)));
+}

@@ -1,0 +1,186 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A CSV to JSON report tool. The CSV is embedded so the example is self-contained.
+// It parses rows into structs, reports bad rows without stopping, groups sales by region,
+// and prints the result as pretty JSON. Fields may be quoted ("a, b" keeps its comma and ""
+// is a quote), a second summary groups by product, and the JSON is parsed back and read.
+struct Sale {
+  region: string,
+  product: string,
+  units: int64,
+  price: decimal,
+}
+
+struct BadRow {
+  line: uint64,
+  reason: string,
+}
+
+// Splits one CSV line into fields, honouring double quotes.
+fn split_csv(text: string) -> Result<Vec<string>> {
+  var fields: Vec<string> = Vec::new();
+  var cur = "";
+  var quoted = false;
+  var chars = string::chars(text);
+  var i: uint64 = 0;
+  while i < chars.len() {
+    let c = chars[i];
+    if quoted {
+      if c == "\"" {
+        if i + 1 < chars.len() && chars[i + 1] == "\"" {
+          cur = cur + "\"";
+          i += 1;
+        } else {
+          quoted = false;
+        }
+      } else {
+        cur = cur + c;
+      }
+    } else if c == "\"" {
+      quoted = true;
+    } else if c == "," {
+      fields.push(cur);
+      cur = "";
+    } else {
+      cur = cur + c;
+    }
+    i += 1;
+  }
+  if quoted {
+    return core::err("csv::quote", "unterminated quote");
+  }
+  fields.push(cur);
+  return core::ok(fields);
+}
+
+fn parse_row(line_no: uint64, text: string) -> Result<Sale> {
+  let cols = split_csv(text)?;
+  if cols.len() != 4 {
+    return core::err("csv::columns", "expected 4 columns, found " + to_string(cols.len()));
+  }
+  let units = string::parse_int(string::trim(cols[2]))?;
+  if units < 0 {
+    return core::err("csv::negative", "units cannot be negative");
+  }
+  let price = math::decimal_parse(string::trim(cols[3]))?;
+  return core::ok(Sale {
+      region: string::trim(cols[0]),
+      product: string::trim(cols[1]),
+      units: units,
+      price: price,
+    });
+}
+
+struct Total {
+  region: string,
+  units: int64,
+  revenue: decimal,
+}
+
+fn add_to(totals: &mut Vec<Total>, s: &Sale) {
+  var i: uint64 = 0;
+  while i < totals.len() {
+    if totals[i].region == s.region {
+      totals[i].units += s.units;
+      totals[i].revenue += s.price * (s.units as decimal);
+      return;
+    }
+    i += 1;
+  }
+  totals.push(Total { region: s.region, units: s.units, revenue: s.price * (s.units as decimal) });
+}
+
+fn to_json(totals: &Vec<Total>, bad: &Vec<BadRow>) -> JsonValue {
+  var rows: Vec<JsonValue> = Vec::new();
+  for t in totals {
+    let keys: Vec<string> = Vec::from(["region", "units", "revenue"]);
+    let vals: Vec<JsonValue> = Vec::from([json::str(t.region), json::int(t.units), json::str(to_string(t.revenue))]);
+    rows.push(json::obj(keys, vals));
+  }
+  var problems: Vec<JsonValue> = Vec::new();
+  for b in bad {
+    let keys: Vec<string> = Vec::from(["line", "reason"]);
+    let vals: Vec<JsonValue> = Vec::from([json::int(b.line as int64), json::str(b.reason)]);
+    problems.push(json::obj(keys, vals));
+  }
+  let keys: Vec<string> = Vec::from(["regions", "problems"]);
+  let vals: Vec<JsonValue> = Vec::from([json::arr(rows), json::arr(problems)]);
+  return json::obj(keys, vals);
+}
+
+struct ProductTotal {
+  product: string,
+  units: int64,
+  revenue: decimal,
+}
+
+fn by_product(sales: &Vec<Sale>) -> Vec<ProductTotal> {
+  var out: Vec<ProductTotal> = Vec::new();
+  for s in sales {
+    var found = false;
+    var i: uint64 = 0;
+    while i < out.len() {
+      if out[i].product == s.product {
+        out[i].units += s.units;
+        out[i].revenue += s.price * (s.units as decimal);
+        found = true;
+      }
+      i += 1;
+    }
+    if !found {
+      out.push(ProductTotal { product: s.product, units: s.units, revenue: s.price * (s.units as decimal) });
+    }
+  }
+  return out;
+}
+
+fn read_back(text: string) -> Result<string> {
+  let doc = json::parse(text)?;
+  let regions = json::get(doc, "regions") ?? json::null();
+  var best = "";
+  var best_units: int64 = -1;
+  var i: uint64 = 0;
+  let n = json::array_len(core::clone(&regions))?;
+  while i < n {
+    let row = json::at(core::clone(&regions), i) ?? json::null();
+    let units = json::as_int(json::get(core::clone(&row), "units") ?? json::null())?;
+    if units > best_units {
+      best_units = units;
+      best = json::as_string(json::get(row, "region") ?? json::null())?;
+    }
+    i += 1;
+  }
+  return core::ok(best + " sold the most (" + to_string(best_units) + " units)");
+}
+
+fn main() {
+  let data = "region,product,units,price\nnorth, widget, 10, 2.50\nsouth, widget, 4, 2.50\nnorth, gadget, 3, 10.00\n\"east, \"\"far\"\"\", widget, 2, 2.50\nwest, \"gadget, x, 1, 9.99\neast, widget, x, 2.50\nsouth, gadget, 2\nwest, gadget, -1, 9.99\nsouth, gadget, 7, 9.99";
+  var totals: Vec<Total> = Vec::new();
+  var all: Vec<Sale> = Vec::new();
+  var bad: Vec<BadRow> = Vec::new();
+  var line_no: uint64 = 0;
+  for text in string::lines(data) {
+    line_no += 1;
+    if line_no == 1 { continue; }
+    match parse_row(line_no, text) {
+      Ok(s) => {
+        add_to(&mut totals, &s);
+        all.push(s);
+      }
+      Err(e) => bad.push(BadRow { line: line_no, reason: e.code + ": " + e.message }),
+    }
+  }
+  match json::stringify_pretty(to_json(&totals, &bad), 2) {
+    Ok(text) => {
+      print(text);
+      match read_back(text) {
+        Ok(msg) => print(msg),
+        Err(e) => print("cannot read it back: " + e.message),
+      }
+    }
+    Err(e) => print("cannot write json: " + e.message),
+  }
+  print("by product:");
+  for p in by_product(&all) {
+    print("  " + string::pad_right(p.product, 8, " ") + string::pad_left(to_string(p.units), 4, " ") + string::pad_left(math::decimal_format(p.revenue), 9, " "));
+  }
+}

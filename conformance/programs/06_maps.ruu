@@ -1,0 +1,17 @@
+// The std Map (string -> int64, sorted by key).
+fn main() {
+  var m = collections::map_new();
+  m = collections::map_set(m, "pear", 3);
+  m = collections::map_set(m, "apple", 5);
+  m = collections::map_set(m, "fig", 1);
+  m = collections::map_set(m, "apple", 6);
+  print(to_string(collections::map_len(core::clone(&m))));
+  print(to_string(collections::map_has(core::clone(&m), "fig")));
+  print(to_string(collections::map_has(core::clone(&m), "kiwi")));
+  print(to_string(collections::map_keys(core::clone(&m))));
+  print(to_string(collections::map_values(core::clone(&m))));
+  print(to_string(collections::map_get(core::clone(&m), "apple") ?? -1));
+  print(to_string(collections::map_get(core::clone(&m), "kiwi") ?? -1));
+  m = collections::map_remove(m, "pear");
+  print(to_string(collections::map_keys(core::clone(&m))));
+}

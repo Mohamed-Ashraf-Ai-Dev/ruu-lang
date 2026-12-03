@@ -1,0 +1,16 @@
+// ? in a for-loop header: the unwrapped Vec is iterated, none returns from the function.
+fn items(ok: bool) -> ?Vec<int32> {
+  if ok { return Vec::from([1, 2, 3]); }
+  return none;
+}
+
+fn total(ok: bool) -> ?int32 {
+  var t = 0;
+  for x in items(ok)? { t += x; }
+  return t;
+}
+
+fn main() {
+  print(to_string(total(true) ?? -1));
+  print(to_string(total(false) ?? -1));
+}

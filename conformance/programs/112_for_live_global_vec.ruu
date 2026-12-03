@@ -1,0 +1,10 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// for-in over a module Vec that the body grows through a call: iterates the snapshot.
+var G: Vec<int64> = Vec::new();
+fn grow() { var i = 0; while i < 50 { G.push(i as int64 + 777); i += 1; } }
+fn main() {
+  G.push(1); G.push(2); G.push(3);
+  var t: int64 = 0;
+  for x in G { grow(); t += x; }
+  print(to_string(t)); print(to_string(G.len()));
+}

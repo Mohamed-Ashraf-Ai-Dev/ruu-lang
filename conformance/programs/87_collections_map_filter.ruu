@@ -1,0 +1,18 @@
+// collections::map and collections::filter with closures (one capturing a let) and a named fn.
+struct P { x: int64 }
+fn dbl(n: int64) -> int64 { return n * 2; }
+fn main() {
+  let v: Vec<int64> = Vec::from([1, 2, 3, 4]);
+  let k: int64 = 10;
+  let d = collections::map(&v, |x| x * 2 + k);
+  print(to_string(d));
+  let e = collections::filter(&v, |x| x % 2 == 0);
+  print(to_string(e));
+  print(to_string(collections::map(&v, dbl)));
+  let s = collections::map(&v, |x| to_string(x));
+  print(to_string(s));
+  print(to_string(len(&v)));
+  let ps = collections::map(&v, |x| P { x: x });
+  print(to_string(len(&ps)));
+  print(to_string(collections::map(&collections::filter(&v, |x| x > 1), |x| x > 2)));
+}

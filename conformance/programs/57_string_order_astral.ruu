@@ -1,0 +1,14 @@
+// String ordering and length with astral characters, using only operators and len.
+fn lt(a: string, b: string) -> bool { return a < b; }
+fn gt(a: string, b: string) -> bool { return a > b; }
+fn size(a: string) -> uint64 { return len(a); }
+
+fn main() {
+  let e = "😀";
+  let f = "\u{FFFF}";
+  print(to_string(size(e)) + " " + to_string(size(f)) + " " + to_string(size("a" + e + "b")));
+  print(to_string(lt(e, f)));
+  print(to_string(gt(e, f)));
+  print(to_string(lt("a", "B")));
+  print(to_string(gt("é", "z")));
+}

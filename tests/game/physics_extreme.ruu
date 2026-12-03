@@ -1,0 +1,66 @@
+// Extreme masses, id numbering and wall restitution for physics2d. Every expectation is worked out
+// by hand in the comment next to it.
+import physics2d;
+
+fn bounce_pair(ma: float64, mb: float64, va: float64) -> string {
+  var w = physics2d::new(0.0, 0.0);
+  let a = physics2d::add_circle(&mut w, 0.0, 0.0, 1.0, ma);
+  let b = physics2d::add_circle(&mut w, 1.9, 0.0, 1.0, mb);
+  let r1 = physics2d::set_restitution(&mut w, a, 1.0);
+  let r2 = physics2d::set_restitution(&mut w, b, 1.0);
+  let v = physics2d::set_velocity(&mut w, a, va, 0.0);
+  let ok = physics2d::step(&mut w, 0.001);
+  return to_string(physics2d::vx(&w, a)) + " " + to_string(physics2d::vx(&w, b)) + " x " + to_string(physics2d::x(&w, a)) + " " + to_string(physics2d::x(&w, b));
+}
+
+fn main() {
+  var w = physics2d::new(0.0, 0.0);
+  // refused: below 1e-300 (the verifier's repro: 5e-324 made inv = inf and the contact NaN), above 1e300
+  let r1 = physics2d::add_circle(&mut w, 0.0, 0.0, 1.0, 5.0e-324);
+  let r2 = physics2d::add_circle(&mut w, 0.0, 0.0, 1.0, 1.0e-310);
+  let r3 = physics2d::add_circle(&mut w, 0.0, 0.0, 1.0, 1.0e-301);
+  let r4 = physics2d::add_box(&mut w, 0.0, 0.0, 1.0, 1.0, 5.0e-324);
+  let r5 = physics2d::add_box(&mut w, 0.0, 0.0, 1.0, 1.0, 1.0e301);
+  let r6 = physics2d::add_circle(&mut w, 0.0, 0.0, 1.0, 1.7976931348623157e308);
+  print("refused " + to_string(r1) + " " + to_string(r2) + " " + to_string(r3) + " " + to_string(r4) + " " + to_string(r5) + " " + to_string(r6));
+  print("count after refusals " + to_string(physics2d::count(&w)));
+  // accepted at the limits, and static
+  let lo = physics2d::add_circle(&mut w, 0.0, 0.0, 1.0, 1.0e-300);
+  let hi = physics2d::add_circle(&mut w, 100.0, 0.0, 1.0, 1.0e300);
+  let st = physics2d::add_circle(&mut w, 200.0, 0.0, 1.0, 0.0);
+  let st2 = physics2d::add_circle(&mut w, 300.0, 0.0, 1.0, -5.0);
+  print("limits " + to_string(lo) + " " + to_string(hi) + " " + to_string(st) + " " + to_string(st2));
+  // the verifier's repro with the smallest allowed mass: no NaN
+  // 1e-300 against 1: head on, e = 0.0 (default): the light one is stopped relative to the heavy
+  // elastic cases (hand: light a at vx 100 hits a static-like heavy b (1e300, at rest) with e = 1: va -> -100, vb -> 0)
+  print("light on heavy " + bounce_pair(1.0e-300, 1.0e300, 100.0));
+  // heavy 1e300 moving at 100 into a light 1e-300 at rest, e = 1: va stays 100, vb -> 200 (capped no: 200 < 10000)
+  print("heavy on light " + bounce_pair(1.0e300, 1.0e-300, 100.0));
+  // both 1e-300, equal masses, e = 1: velocities swap (100, 0) -> (0, 100)
+  print("tiny pair " + bounce_pair(1.0e-300, 1.0e-300, 100.0));
+  print("huge pair " + bounce_pair(1.0e300, 1.0e300, 100.0));
+  // ids: never reused
+  var w2 = physics2d::new(0.0, 0.0);
+  let a = physics2d::add_circle(&mut w2, 0.0, 0.0, 1.0, 1.0);
+  let b = physics2d::add_circle(&mut w2, 10.0, 0.0, 1.0, 1.0);
+  let rm = physics2d::remove(&mut w2, a);
+  let c = physics2d::add_circle(&mut w2, 20.0, 0.0, 1.0, 1.0);
+  print("ids " + to_string(a) + " " + to_string(b) + " " + to_string(c) + " removed " + to_string(rm) + " alive " + to_string(physics2d::is_alive(&w2, a)) + " " + to_string(physics2d::is_alive(&w2, c)));
+  // walls: restitution is min(a, b). Ball (e = 1) at x = 2 moving left at 10 hits a static wall box
+  // whose right face is at x = 0 (centre -5, width 10): with wall e = 0 it stops dead (vx 0),
+  // with wall e = 1 it leaves at +10.
+  var t = 0;
+  while t < 2 {
+    var w3 = physics2d::new(0.0, 0.0);
+    let wall = physics2d::add_box(&mut w3, -5.0, 0.0, 10.0, 10.0, 0.0);
+    let ball = physics2d::add_circle(&mut w3, 1.05, 0.0, 1.0, 1.0);
+    let r1 = physics2d::set_restitution(&mut w3, ball, 1.0);
+    var wr = 0.0;
+    if t == 1 { wr = 1.0; }
+    let r2 = physics2d::set_restitution(&mut w3, wall, wr);
+    let v = physics2d::set_velocity(&mut w3, ball, -10.0, 0.0);
+    let ok = physics2d::step(&mut w3, 0.01);
+    print("wall e=" + to_string(wr) + " ball vx " + to_string(physics2d::vx(&w3, ball)));
+    t += 1;
+  }
+}

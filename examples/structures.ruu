@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Two data structures built on the built-in Vec<T>: a stack and a queue, plus a
+// bubble sort written against get/set so the bounds checks stay in play.
+struct Stack {
+  items: Vec<int64>,
+}
+
+impl Stack {
+  fn new() -> Self { return Self { items: Vec::new() }; }
+  fn push(&mut self, x: int64) { self.items.push(x); }
+  fn pop(&mut self) -> ?int64 { return self.items.pop(); }
+  fn size(&self) -> uint64 { return self.items.len(); }
+}
+
+struct Queue {
+  items: Vec<int64>,
+  head: uint64,
+}
+
+impl Queue {
+  fn new() -> Self { return Self { items: Vec::new(), head: 0 }; }
+  fn push(&mut self, x: int64) { self.items.push(x); }
+  fn pop(&mut self) -> ?int64 {
+    if self.head >= self.items.len() { return none; }
+    let v = self.items.get(self.head) ?? 0;
+    self.head += 1;
+    return v;
+  }
+  fn size(&self) -> uint64 { return self.items.len() - self.head; }
+}
+
+fn sort(values: &mut Vec<int64>) {
+  let n = values.len();
+  var i: uint64 = 0;
+  while i < n {
+    var j: uint64 = 0;
+    while j + 1 < n - i {
+      if values[j] > values[j + 1] {
+        let a = values[j];
+        values[j] = values[j + 1];
+        values[j + 1] = a;
+      }
+      j += 1;
+    }
+    i += 1;
+  }
+}
+
+fn main() {
+  var s = Stack::new();
+  for i in 1..4 { s.push(i as int64); }
+  print("stack size " + to_string(s.size()));
+  print("popped     " + to_string(s.pop() ?? 0));
+  print("popped     " + to_string(s.pop() ?? 0));
+
+  var q = Queue::new();
+  for i in 1..4 { q.push(i as int64); }
+  print("queue size " + to_string(q.size()));
+  print("served     " + to_string(q.pop() ?? 0));
+  print("served     " + to_string(q.pop() ?? 0));
+  print("queue left " + to_string(q.size()));
+
+  var values: Vec<int64> = Vec::from([5, -2, 9, 0, 5, 3]);
+  sort(&mut values);
+  print("sorted     " + to_string(values));
+}

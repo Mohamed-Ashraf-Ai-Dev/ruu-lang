@@ -1,0 +1,262 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// ttf: a minimal TrueType reader in pure Ruu. Parses the sfnt directory, a format-4
+// cmap, head/hhea/maxp/hmtx, long or short loca, and simple glyf outlines (quadratic,
+// with implied on-curve midpoints). Composite glyphs must be flattened offline first
+// (Amiri uses point-matched composites; the build pipeline decomposes them with
+// fontTools, so every glyph here is simple). All integer math: outlines come out in
+// paths fixed point (1/256 px), so every backend rasterizes byte-identical pixels.
+//
+//   let f = ttf::parse(font_bytes);
+//   var p = ttf::glyph_path(&f, ttf::glyph_id(&f, cp), px_size);
+//   paths::fill_nonzero(c, &p, color);
+import paths;
+
+pub struct Font {
+  pub data: bytes,
+  pub upe: int64,        // units per em
+  pub num_glyphs: int64,
+  pub num_hm: int64,     // number of hmtx advance entries
+  pub loca_long: bool,
+  pub cmap4: int64,      // offset of the chosen format-4 cmap subtable
+  pub glyf: int64,
+  pub loca: int64,
+  pub hmtx: int64,
+  pub ok: bool,
+}
+
+fn gb(d: bytes, o: int64) -> int64 {
+  match binary::get(d, o as uint64) {
+    Ok(x) => { return x as int64; }
+    Err(e) => { return 0; }
+  }
+}
+
+fn u16(d: bytes, o: int64) -> int64 { return gb(d, o) * 256 + gb(d, o + 1); }
+fn i16(d: bytes, o: int64) -> int64 { let v = u16(d, o); if v >= 32768 { return v - 65536; } return v; }
+fn u32(d: bytes, o: int64) -> int64 { return u16(d, o) * 65536 + u16(d, o + 2); }
+
+pub fn parse(data: bytes) -> Font {
+  var f = Font { data: data, upe: 0, num_glyphs: 0, num_hm: 0, loca_long: false,
+    cmap4: 0, glyf: 0, loca: 0, hmtx: 0, ok: false };
+  let n = u16(f.data, 4);
+  var head: int64 = 0; var hhea: int64 = 0; var maxp: int64 = 0; var cmap: int64 = 0;
+  var glyf: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    let off = 12 + i * 16;
+    let t0 = gb(f.data, off); let t1 = gb(f.data, off + 1);
+    let t2 = gb(f.data, off + 2); let t3 = gb(f.data, off + 3);
+    let toff = u32(f.data, off + 8);
+    if t0 == 99 && t1 == 109 && t2 == 97 && t3 == 112 { cmap = toff; }        // cmap
+    if t0 == 103 && t1 == 108 && t2 == 121 && t3 == 102 { f.glyf = toff; }   // glyf
+    if t0 == 108 && t1 == 111 && t2 == 99 && t3 == 97 { f.loca = toff; }     // loca
+    if t0 == 104 && t1 == 109 && t2 == 116 && t3 == 120 { f.hmtx = toff; }   // hmtx
+    if t0 == 104 && t1 == 101 && t2 == 97 && t3 == 100 { head = toff; }      // head
+    if t0 == 104 && t1 == 104 && t2 == 101 && t3 == 97 { hhea = toff; }      // hhea
+    if t0 == 109 && t1 == 97 && t2 == 120 && t3 == 112 { maxp = toff; }      // maxp
+    i += 1;
+  }
+  f.upe = u16(f.data, head + 18);
+  f.loca_long = i16(f.data, head + 50) == 1;
+  f.num_glyphs = u16(f.data, maxp + 4);
+  f.num_hm = u16(f.data, hhea + 34);
+  // cmap: pick a format-4 subtable (platform 3 enc 1, or platform 0 any).
+  let ns = u16(f.data, cmap + 2);
+  var s: int64 = 0;
+  while s < ns {
+    let ro = cmap + 4 + s * 8;
+    let plat = u16(f.data, ro); let enc = u16(f.data, ro + 2);
+    let sub = cmap + u32(f.data, ro + 4);
+    let fmt = u16(f.data, sub);
+    if fmt == 4 && (plat == 0 || (plat == 3 && enc == 1) || (plat == 3 && enc == 0)) {
+      f.cmap4 = sub;
+    }
+    s += 1;
+  }
+  f.ok = f.upe > 0 && f.cmap4 > 0 && f.glyf > 0 && f.loca > 0 && f.hmtx > 0;
+  return f;
+}
+
+// Format-4 cmap lookup. Returns the glyph id, or 0 (.notdef).
+pub fn glyph_id(f: &Font, cp: int64) -> int64 {
+  if f.cmap4 == 0 || cp < 0 || cp > 65535 { return 0; }
+  let t = f.cmap4;
+  let seg_count = u16(f.data, t + 6) / 2;
+  let end_base = t + 14;
+  let start_base = end_base + 2 * seg_count + 2;
+  let delta_base = start_base + 2 * seg_count;
+  let ro_base = delta_base + 2 * seg_count;
+  // binary search over endCode
+  var lo: int64 = 0;
+  var hi: int64 = seg_count - 1;
+  var seg: int64 = -1;
+  while lo <= hi {
+    let mid = (lo + hi) / 2;
+    let ec = u16(f.data, end_base + 2 * mid);
+    if cp > ec { lo = mid + 1; } else { seg = mid; hi = mid - 1; }
+  }
+  if seg < 0 { return 0; }
+  let sc = u16(f.data, start_base + 2 * seg);
+  if cp < sc { return 0; }
+  let delta = i16(f.data, delta_base + 2 * seg);
+  let ro = u16(f.data, ro_base + 2 * seg);
+  if ro == 0 { return (cp + delta) % 65536; }
+  let gi = u16(f.data, ro_base + 2 * seg + ro + 2 * (cp - sc));
+  if gi == 0 { return 0; }
+  return (gi + delta) % 65536;
+}
+
+fn loca_at(f: &Font, gid: int64) -> int64 {
+  if f.loca_long { return u32(f.data, f.loca + 4 * gid); }
+  return u16(f.data, f.loca + 2 * gid) * 2;
+}
+
+// Advance width in font units.
+pub fn advance(f: &Font, gid: int64) -> int64 {
+  var g = gid;
+  if g >= f.num_hm { g = f.num_hm - 1; }
+  if g < 0 { return 0; }
+  return u16(f.data, f.hmtx + 4 * g);
+}
+
+// Rounded division, deterministic (half up, away from zero on negatives).
+fn rdiv(a: int64, b: int64) -> int64 {
+  if a < 0 { return 0 - rdiv(0 - a, b); }
+  return (a + b / 2) / b;
+}
+
+// Glyph outline as a fixed-point path, scaled to `px` pixels per em, y flipped
+// (font space is y-up, the canvas is y-down). The caller translates to position.
+pub fn glyph_path(f: &Font, gid: int64, px: int64) -> paths::Path {
+  var p = paths::new();
+  if !f.ok || gid <= 0 || gid >= f.num_glyphs { return p; }
+  let start = f.glyf + loca_at(f, gid);
+  let stop = f.glyf + loca_at(f, gid + 1);
+  if stop <= start { return p; }                 // empty glyph (space)
+  let nc = i16(f.data, start);
+  if nc <= 0 { return p; }                       // composite: flattened offline, never here
+  let npts = u16(f.data, start + 10 + 2 * (nc - 1)) + 1;
+  let instr_len = u16(f.data, start + 10 + 2 * nc);
+  var pos = start + 10 + 2 * nc + 2 + instr_len;
+  // flags, expanding repeats
+  var flags: Vec<int64> = Vec::new();
+  var k: int64 = 0;
+  while k < npts {
+    let fl = gb(f.data, pos);
+    pos += 1;
+    flags.push(fl);
+    k += 1;
+    if fl % 16 >= 8 {                            // bit 3: repeat
+      var rep = gb(f.data, pos);
+      pos += 1;
+      while rep > 0 { flags.push(fl); k += 1; rep -= 1; }
+    }
+  }
+  // x coordinates (delta encoded)
+  var xs: Vec<int64> = Vec::new();
+  var x: int64 = 0;
+  k = 0;
+  while k < npts {
+    let fl = flags[k as uint64];
+    if fl % 4 >= 2 {                             // bit 1: x-short
+      let v = gb(f.data, pos);
+      pos += 1;
+      if fl % 32 >= 16 { x += v; } else { x -= v; }
+    } else {
+      if fl % 32 >= 16 { } else { x += i16(f.data, pos); pos += 2; }
+    }
+    xs.push(x);
+    k += 1;
+  }
+  // y coordinates
+  var ys: Vec<int64> = Vec::new();
+  var y: int64 = 0;
+  k = 0;
+  while k < npts {
+    let fl = flags[k as uint64];
+    if fl % 8 >= 4 {                             // bit 2: y-short
+      let v = gb(f.data, pos);
+      pos += 1;
+      if fl % 64 >= 32 { y += v; } else { y -= v; }
+    } else {
+      if fl % 64 >= 32 { } else { y += i16(f.data, pos); pos += 2; }
+    }
+    ys.push(y);
+    k += 1;
+  }
+  // contours -> path, scaling to fixed point and flipping y
+  let sn = px * 256;
+  let sd = f.upe;
+  var pt: int64 = 0;
+  var ci: int64 = 0;
+  while ci < nc {
+    let last = u16(f.data, start + 10 + 2 * ci);
+    // expand implied midpoints: build on/off lists for this contour
+    var cx: Vec<int64> = Vec::new();
+    var cy: Vec<int64> = Vec::new();
+    var con: Vec<int64> = Vec::new();
+    var j = pt;
+    while j <= last {
+      cx.push(xs[j as uint64]);
+      cy.push(ys[j as uint64]);
+      con.push(flags[j as uint64] % 2);          // bit 0: on-curve
+      j += 1;
+    }
+    let cnt = last - pt + 1;
+    if cnt > 0 {
+      // find the starting on-curve point (or synthesize from midpoints)
+      var sx: int64 = 0; var sy: int64 = 0; var si: int64 = 0;
+      if con[0] == 1 {
+        sx = cx[0]; sy = cy[0]; si = 0;
+      } else if con[(cnt - 1) as uint64] == 1 {
+        sx = cx[(cnt - 1) as uint64]; sy = cy[(cnt - 1) as uint64]; si = cnt - 1;
+      } else {
+        sx = (cx[0] + cx[(cnt - 1) as uint64]) / 2;
+        sy = (cy[0] + cy[(cnt - 1) as uint64]) / 2;
+        si = 0 - 1;                              // virtual start, process all points
+      }
+      paths::move_to(&mut p, paths::i2f(rdiv(sx * sn, sd)), paths::i2f(0 - rdiv(sy * sn, sd)));
+      var cur = si + 1;
+      var steps: int64 = 0;
+      while steps < cnt {
+        let idx = (si + 1 + steps) % cnt;
+        if con[idx as uint64] == 1 {
+          paths::line_to(&mut p, paths::i2f(rdiv(cx[idx as uint64] * sn, sd)), paths::i2f(0 - rdiv(cy[idx as uint64] * sn, sd)));
+          cur = idx;
+          steps += 1;
+        } else {
+          // control point; the next point is either on-curve or implies a midpoint
+          let nidx = (idx + 1) % cnt;
+          var ex = cx[nidx as uint64]; var ey = cy[nidx as uint64];
+          if con[nidx as uint64] == 0 {
+            ex = (cx[idx as uint64] + cx[nidx as uint64]) / 2;
+            ey = (cy[idx as uint64] + cy[nidx as uint64]) / 2;
+            paths::quad_to(&mut p,
+              paths::i2f(rdiv(cx[idx as uint64] * sn, sd)), paths::i2f(0 - rdiv(cy[idx as uint64] * sn, sd)),
+              paths::i2f(rdiv(ex * sn, sd)), paths::i2f(0 - rdiv(ey * sn, sd)));
+            steps += 2;
+          } else {
+            paths::quad_to(&mut p,
+              paths::i2f(rdiv(cx[idx as uint64] * sn, sd)), paths::i2f(0 - rdiv(cy[idx as uint64] * sn, sd)),
+              paths::i2f(rdiv(ex * sn, sd)), paths::i2f(0 - rdiv(ey * sn, sd)));
+            steps += 1;
+          }
+        }
+      }
+      paths::close(&mut p);
+    }
+    pt = last + 1;
+    ci += 1;
+  }
+  return p;
+}
+
+// Advance width scaled to pixels, in fixed point (1/256 px).
+pub fn advance_fp(f: &Font, gid: int64, px: int64) -> int64 {
+  return rdiv(advance(f, gid) * px * 256, f.upe);
+}
+
+// Any font-units length scaled to pixels, in fixed point (1/256 px).
+pub fn scale_fp(f: &Font, v: int64, px: int64) -> int64 {
+  return rdiv(v * px * 256, f.upe);
+}

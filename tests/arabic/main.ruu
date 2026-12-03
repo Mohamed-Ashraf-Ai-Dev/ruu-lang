@@ -1,0 +1,32 @@
+import arabic;
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+
+  // Contextual forms: seen joins forward, lam-alef ligature joins back, meem stands alone.
+  failures = failures + check(arabic::shape("سلام") == "ﺳﻼﻡ", "shape salam");
+  // Display order reverses the RTL run: ﻡﻼﺳ.
+  failures = failures + check(arabic::display("سلام") == "ﻡﻼﺳ", "display salam");
+  // Lam-alef at a word start takes the isolated ligature.
+  failures = failures + check(arabic::shape("لام") == "ﻻﻡ", "shape lam-alef initial");
+  // Alef hamza: non-joining on the left, so hah takes the initial form.
+  failures = failures + check(arabic::shape("أحمد") == "ﺃﺣﻤﺪ", "shape ahmed");
+  // Teh marbuta is right-joining: final after a dual-joining letter, isolated otherwise.
+  failures = failures + check(arabic::shape("مدرسة") == "ﻣﺪﺭﺳﺔ", "shape madrasa");
+  // Marks (tashkeel) are transparent to joining and stay in place.
+  failures = failures + check(arabic::shape("سَلام") == "ﺳَﻼﻡ", "shape with fatha");
+  // Non-Arabic text passes through untouched.
+  failures = failures + check(arabic::shape("abc") == "abc", "shape latin");
+  failures = failures + check(arabic::display("abc") == "abc", "display latin");
+  // A single Arabic letter between Latin text reverses nothing but itself.
+  failures = failures + check(arabic::display("a س b") == "a ﺱ b", "display mixed");
+  // Digits inside an RTL run keep reading order.
+  failures = failures + check(arabic::display("عدد 3") == "ﺩﺪﻋ 3", "display digits");
+
+  if failures > 0 { print("FAILURES: " + to_string(failures)); return; }
+  print("ALL PASS");
+}

@@ -1,0 +1,31 @@
+fn main() {
+  let b = binary::from_utf8("héllo");
+  print(to_string(binary::len(b)));
+  print(to_string(binary::get(b, 1)));
+  print(to_string(binary::get(b, 99)));
+  print(to_string(binary::slice(b, 1, 3)));
+  print(to_string(binary::slice(b, 3, 99)));
+  print(to_string(binary::concat(b, binary::zero(2))));
+  print(to_string(binary::repeat(binary::from_utf8("ab"), 3)));
+  print(to_string(binary::copy(b)));
+  print(to_string(binary::to_utf8(b)));
+  print(to_string(binary::to_utf8(core::unwrap_or(binary::hex_decode("ff"), binary::zero(0)))));
+  print(binary::hex_encode(b));
+  print(to_string(binary::hex_decode("zz")));
+  print(to_string(binary::hex_decode("abc")));
+  print(binary::base64_encode(b));
+  print(to_string(binary::base64_decode("aOlsbG8=")));
+  print(to_string(binary::base64_decode("!!")));
+  print(to_string(binary::xor(binary::from_utf8("ab"), binary::from_utf8("  "))));
+  print(to_string(binary::xor(b, binary::zero(1))));
+  print(to_string(binary::compare(binary::from_utf8("a"), binary::from_utf8("b"))));
+  print(to_string(binary::compare(b, b)));
+  print(to_string(binary::equal_ct(b, b)));
+  print(to_string(binary::equal_ct(b, binary::zero(6))));
+  print(to_string(binary::u32_be(258)));
+  print(to_string(binary::u32_from_be(binary::u32_be(258))));
+  print(to_string(binary::u32_from_be(binary::zero(3))));
+  print(to_string(binary::u64_be(1)));
+  print(to_string(binary::u64_from_be(binary::u64_be(18446744073709551615))));
+  print(to_string(binary::u64_from_be(binary::zero(7))));
+}

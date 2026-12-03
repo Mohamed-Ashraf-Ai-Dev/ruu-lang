@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Build: node bin/ruu.js build examples/web/reactive_store.ruu --backend=js --target=html --out=build/reactive-js
+// Or use --backend=wasm with the same --target=html.
+extern "js" fn ui_create(tag:string)->int32;
+extern "js" fn ui_append(parent:int32,child:int32);
+extern "js" fn ui_set_text(node:int32,text:string);
+extern "js" fn ui_on_click(node:int32,callback:fn());
+extern "js" fn ui_on_input(node:int32,callback:fn(string));
+
+var subscribers:Vec<fn()> =Vec::new();
+var count:int32=0;
+var label:string="Counter";
+var current_effect:int32=0;
+var output:int32=0;
+
+fn subscribe(callback:fn()) { subscribers.push(callback); }
+fn notify() {
+  // Fix the length before calling user code. A subscriber added during this
+  // notification is called on the next one, not recursively in this pass.
+  let length=subscribers.len();
+  var i:uint64=0;
+  while i<length { let callback=subscribers[i]; callback(); i+=1; }
+}
+fn render() {
+  current_effect=1;
+  ui_set_text(output,label+": "+to_string(count));
+  current_effect=0;
+}
+fn main() {
+  let heading=ui_create("h2");ui_set_text(heading,"Reactive store");ui_append(0,heading);
+  let input=ui_create("input");ui_append(0,input);
+  output=ui_create("p");ui_append(0,output);
+  let button=ui_create("button");ui_set_text(button,"Increment");ui_append(0,button);
+  // This reusable closure refers to globals by name, not by captured ownership.
+  let register=||{subscribe(||{render();});};register();
+  ui_on_click(button,||{count+=1;notify();});
+  ui_on_input(input,|text:string|{label=text;notify();});
+  notify();
+}

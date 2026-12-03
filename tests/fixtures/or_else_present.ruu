@@ -1,0 +1,21 @@
+fn pick(o: ?string, d: string) -> string { return core::or_else(o, d); }
+fn main() {
+  let b: ?string = "q";
+  print(core::or_else(b, "z"));
+  let n: ?string = none;
+  print(core::or_else(n, "z"));
+  let i: ?int32 = 5;
+  print("{core::or_else(i, 7)}");
+  let j: ?int32 = none;
+  print("{core::or_else(j, 7)}");
+  print("{core::or_else(none, 7)}");
+  print("{b ?? "w"}");
+  print(pick("p", "d"));
+  print(pick(none, "d"));
+  let f: ?float64 = 1.5;
+  print("{core::or_else(f, 2.5)}");
+  let t: ?bool = true;
+  print("{core::or_else(t, false)}");
+  let k: ?int64 = 9;
+  print("{core::or_else(k, 1)}");
+}

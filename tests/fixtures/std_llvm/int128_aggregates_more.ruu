@@ -1,0 +1,42 @@
+struct In { v: int128 }
+struct Out { i: In, o: ?int128, t: (int128, uint128), tag: string }
+enum E { A(int128), B(In), C }
+impl In {
+  fn bump(&mut self, d: int128) { self.v = self.v + d; }
+  fn get(&self) -> int128 { return self.v; }
+}
+fn twice(x: In) -> In { return In { v: x.v * 2 }; }
+fn main() {
+  var a = In { v: 21 };
+  let b = a;
+  a.bump(100);
+  print(to_string(a.get()));
+  print(to_string(b.v));
+  let o = Out { i: twice(In { v: 5 }), o: 77, t: (1, 2), tag: "x" };
+  print(to_string(o));
+  var o2 = o;
+  o2.i.v = 1000;
+  o2.t.0 = 9;
+  print(to_string(o.i.v));
+  print(to_string(o2.i.v));
+  print(to_string(o2.t.0));
+  var v: Vec<In> = Vec::new();
+  v.push(In { v: 3 });
+  v.push(In { v: 4 });
+  let w = v;
+  print(to_string(w[1].v));
+  let es = E::B(In { v: 8 });
+  let es2 = es;
+  print(match es2 { E::A(x) => to_string(x), E::B(i) => to_string(i.v + 1), E::C => "c" });
+  match E::A(7) { E::A(n) if n > 5 => print("big " + to_string(n)), E::A(_) => print("small"), _ => print("other") }
+  let z: ?In = In { v: 4 };
+  print(to_string(z?.v));
+  let q = o.o ?? 5;
+  print(to_string(q));
+  var t = (1 as int128, "a");
+  t.0 = t.0 + 41;
+  print(to_string(t));
+  print(to_string(t == (42 as int128, "a")));
+  let k = In { v: 9223372036854775807 };
+  print(to_string(k.v * k.v));
+}

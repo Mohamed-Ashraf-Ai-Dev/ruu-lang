@@ -1,0 +1,119 @@
+import physics2d;
+
+fn f(x: float64) -> string { return to_string(x); }
+
+fn main() {
+  // free fall: one step of dt = 0.5 under g = 10: v = 5, y = 2.5 (semi-implicit Euler)
+  var w = physics2d::new(0.0, 10.0);
+  let a = physics2d::add_circle(&mut w, 0.0, 0.0, 1.0, 2.0);
+  physics2d::step(&mut w, 0.5);
+  print("fall " + f(physics2d::y(&w, a)) + " " + f(physics2d::vy(&w, a)));
+
+  // rest on a static box: ball radius 0.5 on top of a box whose top is y = 9.5, so it stops at 9.0
+  var r = physics2d::new(0.0, 9.8);
+  physics2d::add_box(&mut r, 0.0, 10.0, 20.0, 1.0, 0.0);
+  let b = physics2d::add_circle(&mut r, 0.0, 0.0, 0.5, 1.0);
+  var i = 0;
+  while i < 200 { physics2d::step(&mut r, 1.0 / 60.0); i += 1; }
+  print("rest " + f(physics2d::y(&r, b)) + " " + f(physics2d::vy(&r, b)) + " contacts " + to_string(physics2d::contacts(&r)));
+
+  // bounce: restitution 1 on both, the ball comes back up at the speed it arrived with
+  var e = physics2d::new(0.0, 0.0);
+  let fl = physics2d::add_box(&mut e, 0.0, 10.0, 20.0, 1.0, 0.0);
+  let ball = physics2d::add_circle(&mut e, 0.0, 8.0, 0.5, 1.0);
+  physics2d::set_restitution(&mut e, fl, 1.0);
+  physics2d::set_restitution(&mut e, ball, 1.0);
+  physics2d::set_velocity(&mut e, ball, 0.0, 10.0);
+  var steps = 0;
+  var hit = false;
+  while steps < 60 && !hit {
+    physics2d::step(&mut e, 0.01);
+    if physics2d::vy(&e, ball) < 0.0 { hit = true; }
+    steps += 1;
+  }
+  print("bounce " + to_string(hit) + " vy " + f(physics2d::vy(&e, ball)) + " y " + f(physics2d::y(&e, ball)));
+
+  // head-on, equal mass, e = 1: velocities swap
+  var h = physics2d::new(0.0, 0.0);
+  let c1 = physics2d::add_circle(&mut h, 0.0, 0.0, 1.0, 1.0);
+  let c2 = physics2d::add_circle(&mut h, 3.0, 0.0, 1.0, 1.0);
+  physics2d::set_restitution(&mut h, c1, 1.0);
+  physics2d::set_restitution(&mut h, c2, 1.0);
+  physics2d::set_velocity(&mut h, c1, 4.0, 0.0);
+  var t = 0;
+  while t < 100 { physics2d::step(&mut h, 0.01); t += 1; }
+  print("swap " + f(physics2d::vx(&h, c1)) + " " + f(physics2d::vx(&h, c2)));
+
+  // heavy against light, e = 0: shared velocity = momentum / total mass = 3 * 1 / 4
+  var m = physics2d::new(0.0, 0.0);
+  let l = physics2d::add_circle(&mut m, 0.0, 0.0, 1.0, 3.0);
+  let q = physics2d::add_circle(&mut m, 2.5, 0.0, 1.0, 1.0);
+  physics2d::set_velocity(&mut m, l, 1.0, 0.0);
+  var u = 0;
+  while u < 100 { physics2d::step(&mut m, 0.01); u += 1; }
+  print("inelastic " + f(physics2d::vx(&m, l)) + " " + f(physics2d::vx(&m, q)));
+
+  // static bodies ignore velocity and impulses; bad input is refused
+  var s = physics2d::new(0.0, 0.0);
+  let st = physics2d::add_box(&mut s, 0.0, 0.0, 2.0, 2.0, 0.0);
+  let nan = 0.0 / 0.0;
+  let inf = 1.0 / 0.0;
+  let q60_0 = physics2d::set_velocity(&mut s, st, 1.0, 0.0);
+  let q60_1 = physics2d::apply_impulse(&mut s, st, 1.0, 0.0);
+  print("static " + to_string(q60_0) + " " + to_string(q60_1));
+  let d = physics2d::add_circle(&mut s, 5.0, 5.0, 1.0, 1.0);
+  let bad1 = physics2d::add_circle(&mut s, nan, 0.0, 1.0, 1.0);
+  let bad2 = physics2d::add_circle(&mut s, 0.0, 0.0, 0.0, 1.0);
+  let bad3 = physics2d::add_box(&mut s, 0.0, 0.0, inf, 1.0, 1.0);
+  let bad4 = physics2d::add_box(&mut s, 1.0e9, 0.0, 1.0, 1.0, 1.0);
+  print("refused " + to_string(bad1) + " " + to_string(bad2) + " " + to_string(bad3) + " " + to_string(bad4));
+  let q69_0 = physics2d::set_velocity(&mut s, d, nan, 0.0);
+  let q69_1 = physics2d::set_position(&mut s, d, inf, 0.0);
+  let q69_2 = physics2d::set_restitution(&mut s, d, 2.0);
+  let q69_3 = physics2d::apply_impulse(&mut s, d, 1.0e308, 0.0);
+  print("setters " + to_string(q69_0) + " " + to_string(q69_1) + " " + to_string(q69_2) + " " + to_string(q69_3));
+  let q74_0 = physics2d::step(&mut s, 0.0);
+  let q74_1 = physics2d::step(&mut s, nan);
+  let q74_2 = physics2d::step(&mut s, 2.0);
+  let q74_3 = physics2d::step(&mut s, 1.0);
+  print("dt " + to_string(q74_0) + " " + to_string(q74_1) + " " + to_string(q74_2) + " " + to_string(q74_3));
+  // speed cap and position cap: nothing overflows
+  physics2d::set_velocity(&mut s, d, 1.0e300, -1.0e300);
+  var z = 0;
+  while z < 50 { physics2d::step(&mut s, 1.0); z += 1; }
+  let q83_0 = physics2d::vx(&s, d);
+  let q83_1 = physics2d::vy(&s, d);
+  let q83_2 = physics2d::x(&s, d);
+  let q83_3 = physics2d::y(&s, d);
+  print("capped " + f(q83_0) + " " + f(q83_1) + " " + f(q83_2) + " " + f(q83_3));
+
+  // ids: removed bodies stay dead, ids not reused
+  let q90_0 = physics2d::remove(&mut s, d);
+  let q90_1 = physics2d::remove(&mut s, d);
+  let q90_2 = physics2d::add_circle(&mut s, 0.0, 0.0, 1.0, 1.0);
+  let q90_3 = physics2d::is_alive(&s, d);
+  let q90_4 = physics2d::count(&s);
+  print("remove " + to_string(q90_0) + " " + to_string(q90_1) + " " + to_string(q90_3) + " count " + to_string(q90_4) + " next " + to_string(q90_2));
+  let q96_0 = physics2d::set_velocity(&mut s, -1, 0.0, 0.0);
+  let q96_1 = physics2d::x(&s, 99);
+  print("stale " + f(q96_1) + " " + to_string(q96_0));
+
+  // restitution is the smaller of the two: ball 1.0 on ground 0.0 does not bounce
+  var rm = physics2d::new(0.0, 0.0);
+  let rg = physics2d::add_box(&mut rm, 0.0, 10.0, 20.0, 1.0, 0.0);
+  let rb = physics2d::add_circle(&mut rm, 0.0, 8.0, 0.5, 1.0);
+  physics2d::set_restitution(&mut rm, rb, 1.0);
+  physics2d::set_velocity(&mut rm, rb, 0.0, 10.0);
+  var rs = 0;
+  while rs < 40 { physics2d::step(&mut rm, 0.01); rs += 1; }
+  print("min rest " + f(physics2d::vy(&rm, rb)) + " " + f(physics2d::y(&rm, rb)) + " " + f(physics2d::y(&rm, rg)));
+
+  // a circle created BEFORE the box it lands on is pushed out the right way (circle first, box second)
+  var oc = physics2d::new(0.0, 0.0);
+  let ob = physics2d::add_circle(&mut oc, 0.0, 8.0, 0.5, 1.0);
+  physics2d::add_box(&mut oc, 0.0, 10.0, 20.0, 1.0, 0.0);
+  physics2d::set_velocity(&mut oc, ob, 0.0, 10.0);
+  var os = 0;
+  while os < 40 { physics2d::step(&mut oc, 0.01); os += 1; }
+  print("order " + f(physics2d::vy(&oc, ob)) + " " + f(physics2d::y(&oc, ob)));
+}

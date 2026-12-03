@@ -1,0 +1,134 @@
+// channel: a typed call bridge between the app and the Android wrapper. Each call writes
+// chan_req.txt "<id> <service> <payload>" and the wrapper answers chan_resp.txt "<id> ok|error ...".
+// Async host events (share launched, file picked) arrive in chan_evt.txt as "<seq> <service> <payload>"
+// lines; poll returns the new ones. Outside the wrapper, calls fail with channel::no_wrapper.
+//
+// Services (wrapper-built): ping, gps, notify, share, pick, clipset, clipget, permcheck, permreq.
+
+fn dir_inner() -> Result<string> {
+  let d = os::env("GFX_DIR") ?? "";
+  if string::char_len(d) == 0 { return core::err("channel::no_dir", "GFX_DIR is not set: not running inside the Android wrapper"); }
+  return core::ok(d);
+}
+
+fn nap(ms: int64) {
+  let t0 = time::now_millis();
+  while time::now_millis() - t0 < ms { }
+}
+
+fn rest_of(t: string) -> string {
+  let lines = string::split(t, "\n");
+  var out = "";
+  var i: uint64 = 1;
+  while i < lines.len() {
+    if i > 1 { out = out + "\n"; }
+    out = out + lines[i];
+    i += 1;
+  }
+  return out;
+}
+
+// Low-level call. Answers Ok(payload-after-"ok ") or Err("channel::<service>", message-from-the-reply).
+pub fn call(service: string, payload: string, wait_ms: int64) -> Result<string> {
+  match dir_inner() {
+    Err(e) => { return core::err("channel::no_dir", "GFX_DIR is not set: not running inside the Android wrapper"); }
+    Ok(dir) => {
+      let id = to_string(time::now_millis());
+      match fs::write_text(dir + "/chan_req.txt", id + " " + service + " " + payload) {
+        Ok(_) => { }
+        Err(e) => { return core::err("channel::io", "cannot write the request file"); }
+      }
+      let t0 = time::now_millis();
+      while time::now_millis() - t0 < wait_ms {
+        nap(100);
+        match fs::read_text(dir + "/chan_resp.txt") {
+          Ok(t) => {
+            if (string::find(t, id + " ") ?? 99) == 0 {
+              let p = string::split(t, " ");
+              if p.len() >= 2 && p[1] == "ok" {
+                let parts = string::split(t, " ");
+                var out = "";
+                var i: uint64 = 2;
+                while i < parts.len() { if i > 2 { out = out + " "; } out = out + parts[i]; i += 1; }
+                return core::ok(out);
+              }
+              // The error message is the rest of the reply line after "error " (single line;
+              // rest_of would drop a one-line message entirely, losing e.g. clipget's "empty").
+              var msg = string::replace_all(t, id + " error ", "");
+              if string::find(msg, "\n") != none { msg = rest_of(msg); }
+              return core::err("channel::" + service, msg);
+            }
+          }
+          Err(e) => { }
+        }
+      }
+      return core::err("channel::no_wrapper", "the wrapper did not answer in time: this build is not running inside the Android wrapper, or it is an old wrapper without the platform channel");
+    }
+  }
+}
+
+pub fn ping(payload: string) -> Result<string> { return call("ping", payload, 10000); }
+
+// Last known location: Ok("<lat_e6> <lon_e6> <acc_m> <age_ms>").
+pub fn gps() -> Result<string> { return call("gps", "", 10000); }
+
+// Posts a system notification: notify("title", "body").
+pub fn notify(title: string, body: string) -> Result<string> { return call("notify", title + "|" + body, 10000); }
+
+// Opens the system share sheet with text.
+pub fn share(text: string) -> Result<string> { return call("share", text, 10000); }
+
+// Copies text to the system clipboard.
+pub fn clipboard_set(text: string) -> Result<string> { return call("clipset", text, 10000); }
+
+// Reads the system clipboard: Ok(text) or Err("channel::clipget", "empty").
+pub fn clipboard_get() -> Result<string> { return call("clipget", "", 10000); }
+
+// Is a runtime permission granted? Names: camera, files, all_files, location, notify, or a full
+// android.permission.* name.
+pub fn perm_granted(name: string) -> Result<bool> {
+  match call("permcheck", name, 10000) {
+    Err(e) => { return core::err("channel::permcheck", "permcheck failed"); }
+    Ok(t) => { return core::ok(t == "1"); }
+  }
+}
+
+// Shows the system permission dialog; the user's answer arrives via poll as "perm <name> 1|0".
+pub fn perm_request(name: string) -> Result<string> { return call("permreq", name, 10000); }
+
+// Opens the system file picker (mime filter, "" for any); the picked uri arrives via poll as "pick <uri>".
+pub fn pick(mime: string) -> Result<string> { return call("pick", mime, 10000); }
+
+var last_seq: int64 = -1;
+
+// New host events since the last poll, one "<seq> <service> <payload>" per line, or "".
+pub fn poll() -> string {
+  match dir_inner() {
+    Err(e) => { return ""; }
+    Ok(dir) => {
+      match fs::read_text(dir + "/chan_evt.txt") {
+        Err(e) => { return ""; }
+        Ok(t) => {
+          let lines = string::split(t, "\n");
+          var out = "";
+          var i: uint64 = 0;
+          while i < lines.len() {
+            let ln = lines[i];
+            if len(ln) > 0 {
+              let sp = string::split(ln, " ");
+              if sp.len() >= 2 {
+                let s = string::parse_int(sp[0]);
+                match s {
+                  Ok(n) => { if n > last_seq { last_seq = n; if len(out) > 0 { out = out + "\n"; } out = out + ln; } }
+                  Err(e) => { }
+                }
+              }
+            }
+            i += 1;
+          }
+          return out;
+        }
+      }
+    }
+  }
+}

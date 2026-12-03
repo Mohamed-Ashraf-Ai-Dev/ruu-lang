@@ -1,0 +1,2746 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+import { parse } from '../parser/parser.js';
+import * as ty from '../types/types.js';
+import { STD, stdTypeFor, splitTypeArgs, stdParseType, SIGNATURES_PROBLEM } from './stdlib.js';
+import { withPrelude, PRELUDE_PROBLEM } from './prelude.js';
+import { checkOwnership } from './ownership.js';
+import { checkDefiniteAssignment } from './definite-assignment.js';
+
+const { UNIT, NEVER, ERR } = ty;
+const prim = ty.prim;
+const LITERALS = new Set(['IntLit', 'FloatLit', 'DecimalLit', 'NoneLit']);
+const COMPARE = new Set(['<', '>', '<=', '>=']);
+const BITWISE = new Set(['&', '|', '^']);
+
+const isLiteralish = (e) =>
+  LITERALS.has(e.type) || (e.type === 'Unary' && e.op === '-' && LITERALS.has(e.operand.type)) ||
+  (e.type === 'Paren' && isLiteralish(e.expr));
+
+// Does a `break` in this subtree belong to the enclosing loop?
+function hasBreak(n) {
+  if (!n || typeof n !== 'object') return false;
+  if (Array.isArray(n)) return n.some(hasBreak);
+  if (n.type === 'Break') return true;
+  if (n.type === 'While' || n.type === 'Loop' || n.type === 'For' || n.type === 'Closure') return false;
+  return Object.entries(n).some(([k, v]) => k !== 'ty' && hasBreak(v));
+}
+
+// Does a resolved type contain an already-reported error anywhere inside it?
+function hasErr(t) {
+  if (!t) return false;
+  if (t.k === 'err') return true;
+  if (t.k === 'ref' || t.k === 'opt') return hasErr(t.inner);
+  if (t.k === 'array') return hasErr(t.elem);
+  if (t.k === 'tuple') return t.elems.some(hasErr);
+  if (t.k === 'fn') return t.params.some(hasErr) || hasErr(t.ret);
+  return false;
+}
+
+// The first `return <value>` in a subtree, skipping nested closures (they have their own).
+function firstReturn(n) {
+  if (!n || typeof n !== 'object') return null;
+  if (Array.isArray(n)) {
+    for (const x of n) { const r = firstReturn(x); if (r) return r; }
+    return null;
+  }
+  if (n.type === 'Return') return n.value ? n : null;
+  if (n.type === 'Closure') return null;
+  for (const [k, v] of Object.entries(n)) {
+    if (k === 'ty' || k === 'resolved' || k === 'resolvedSegs') continue;
+    if (v && typeof v === 'object') { const r = firstReturn(v); if (r) return r; }
+  }
+  return null;
+}
+
+function exprDiverges(e) {
+  switch (e.type) {
+    case 'Block': return blockDiverges(e);
+    case 'UnsafeBlock': case 'AtomicBlock': return blockDiverges(e.body);
+    case 'If': return !!e.otherwise && exprDiverges(e.then) && exprDiverges(e.otherwise);
+    case 'Match': return e.arms.length > 0 && e.arms.every((a) => exprDiverges(a.body));
+    default: return false;
+  }
+}
+function stmtDiverges(s) {
+  if (s.type === 'Return') return true;
+  if (s.type === 'ExprStmt') return exprDiverges(s.expr);
+  if (s.type === 'Loop') return !hasBreak(s.body);
+  return false;
+}
+function blockDiverges(b) {
+  return b.stmts.some(stmtDiverges) || (!!b.tail && exprDiverges(b.tail));
+}
+
+class Checker {
+  constructor(opts = {}) {
+    this.file = opts.file ?? null;
+    this.diags = [];
+    this.structs = new Map(['JoinInt64','SenderInt64','ReceiverInt64','AtomicInt64','MutexInt64','FutureInt64','TaskInt64','AtomicBool','SenderString','ReceiverString','SenderBytes','ReceiverBytes'].map(name=>[name,{node:null,fields:new Map()}]));
+    this.enums = new Map();
+    this.aliases = new Map();
+    this.fns = new Map();
+    this.consts = new Map();
+    this.globals=new Map();
+    this.traits = new Map();
+    this.genericFns = new Map();   // templates, instantiated per set of type arguments
+    this.genericTypes = new Map();
+    this.genericImpls = [];
+    // Vec<T> is a built-in generic type: a template with no fields whose methods are native.
+    this.genericTypes.set('Vec', { type: 'Struct', name: 'Vec', generics: [{ name: 'T', bounds: [] }], fields: [], invariants: [], builtin: 'Vec', line: 0, col: 0 });
+    this.instanceInfo = new Map(); // instance name -> { base, args }
+    this.implsOf = new Map();      // type name -> Set of trait names
+    this.pending = [];             // instance bodies still to be checked
+    this.stdSigs = new Map();      // std function name -> its resolved signature type
+    this.tyEnv = null;             // type parameter -> concrete type, while resolving an instance
+    this.instanceCount = 0;
+    this.methods = new Map(); // type name -> Map(method name -> signature)
+    this.methodTemplates = new Map(); // type name -> Map(method name -> generic method node)
+    this.traitDefaults = new Map();   // trait name -> Map(method name -> node with a body)
+    this.traitSigs = new Map();       // trait name -> Map(method name -> signature, self = dyn)
+    this.selfType = null;
+    this.scopes = [];
+    this.ctx = null;
+  }
+
+  report(severity, code, message, n) {
+    // A node from an imported module carries the file it was read from.
+    const file = n?.file ?? this.file;
+    this.diags.push({ severity, code, message, line: n?.line ?? 0, col: n?.col ?? 0, ...(file ? { file } : {}) });
+  }
+  err(code, message, n) { this.report('error', code, message, n); return ERR; }
+
+  // Member privacy mirrors the top-level E0404 rule: a struct field or an impl
+  // method crosses a module (file) boundary only when it is marked `pub`.
+  sameModule(defNode, n) {
+    const a = defNode?.file, b = n?.file ?? this.file;
+    return !a || !b || a === b;
+  }
+
+  memberVisible(defNode, n) {
+    return !defNode || !!defNode.pub || this.sameModule(defNode, n);
+  }
+
+  memberPrivate(what, owner, n) {
+    return this.err('E0404', `${what} of '${owner}' is not marked 'pub' and is private to its module`, n);
+  }
+  unsupported(what, n) {
+    return this.err('E0900', `${what} is not supported by the checker yet`, n);
+  }
+
+  // ---- scopes ----
+  push() { this.scopes.push(new Map()); }
+  pop() { this.scopes.pop(); }
+  declare(name, type, mutable, n, shield = false) {
+    const top = this.scopes[this.scopes.length - 1];
+    if (top.has(name)) this.err('E0102', `'${name}' is already declared in this scope`, n);
+    top.set(name, { ty: type, mutable, shield });
+  }
+
+  // ---- shield: no silent copies of sensitive values ----
+  // The expressions whose value ends up as the result of `e` (through blocks, if, match).
+  leaves(e) {
+    switch (e.type) {
+      case 'Paren': return this.leaves(e.expr);
+      case 'Block': return e.tail ? this.leaves(e.tail) : [];
+      case 'UnsafeBlock': case 'AtomicBlock': return this.leaves(e.body);
+      case 'If': return [...this.leaves(e.then), ...(e.otherwise ? this.leaves(e.otherwise) : [])];
+      case 'Match': return e.arms.flatMap((a) => this.leaves(a.body));
+      default: return [e];
+    }
+  }
+  isShielded(e) {
+    if (e.type === 'Path' && e.segments.length === 1) return !!this.lookup(e.segments[0])?.shield;
+    // Reading through a reference to a secret copies it out of whatever shields it.
+    return e.type === 'Unary' && e.op === '*' && !!e.ty && ty.isPrim(e.ty, 'secret');
+  }
+  copyGuard(e) {
+    for (const l of this.leaves(e)) {
+      if (this.isShielded(l)) this.err('E0312', 'a shielded value cannot be copied; borrow it with & or pass it straight to a crypto function', l);
+    }
+  }
+  // A function value, bare or inside a tuple, array, optional, reference, struct or enum.
+  containsFn(t, seen = new Set()) {
+    switch (t.k) {
+      case 'fn': return true;
+      case 'opt': case 'ref': return this.containsFn(t.inner, seen);
+      case 'array': return this.containsFn(t.elem, seen);
+      case 'tuple': return t.elems.some((x) => this.containsFn(x, seen));
+      case 'named': {
+        if (seen.has(t.name)) return false;
+        seen.add(t.name);
+        if (t.kind === 'struct') {
+          const info = this.structs.get(t.name);
+          return !!info && [...info.fields.values()].some((x) => this.containsFn(x, seen));
+        }
+        const info = this.enums.get(t.name);
+        return !!info && [...info.variants.values()].some((vs) => vs.some((x) => this.containsFn(x, seen)));
+      }
+      default: return false;
+    }
+  }
+
+  // Borrowed vectors do not yet have a shared string representation on every backend.
+  containsBorrowedVec(t, borrowed = false, seen = new Set()) {
+    if (!t) return false;
+    if (t.k === 'ref') return this.containsBorrowedVec(t.inner, true, seen);
+    if (t.k === 'opt') return this.containsBorrowedVec(t.inner, borrowed, seen);
+    if (t.k === 'array') return this.containsBorrowedVec(t.elem, borrowed, seen);
+    if (t.k === 'tuple') return t.elems.some(x => this.containsBorrowedVec(x, borrowed, seen));
+    if (t.k !== 'named') return false;
+    if (this.vecElem(t)) return borrowed || this.containsBorrowedVec(this.vecElem(t), false, seen);
+    const key = `${borrowed}:${t.name}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    const fields = t.kind === 'struct' ? [...(this.structs.get(t.name)?.fields.values() ?? [])]
+      : [...(this.enums.get(t.name)?.variants.values() ?? [])].flat();
+    return fields.some(x => this.containsBorrowedVec(x, borrowed, seen));
+  }
+  containsJoin(t, seen=new Set()) {
+    if(!t)return false;
+    if(['JoinInt64','SenderInt64','ReceiverInt64','AtomicInt64','MutexInt64','FutureInt64','TaskInt64','AtomicBool','SenderString','ReceiverString','SenderBytes','ReceiverBytes'].includes(t.name))return true;
+    if(t.inner)return this.containsJoin(t.inner,seen);
+    if(t.elem)return this.containsJoin(t.elem,seen);
+    if(t.elems)return t.elems.some(x=>this.containsJoin(x,seen));
+    if(t.k==='named'&&!seen.has(t.name)){
+      seen.add(t.name);
+      const fields=t.kind==='struct'?[...(this.structs.get(t.name)?.fields.values()??[])]:[...(this.enums.get(t.name)?.variants.values()??[])].flat();
+      return fields.some(x=>this.containsJoin(x,seen));
+    }
+    return false;
+  }
+  checkStringValue(t, n) {
+    if(this.containsJoin(t))this.err('E0800','worker handles cannot be converted to strings',n);
+    if (this.containsSecret(t)) this.err('E0303', "values containing a 'secret' cannot be converted to a string", n);
+    if (this.containsBorrowedVec(t)) this.err('E0200', 'borrowed Vec values cannot be converted to a string; format their elements instead', n);
+  }
+  containsSecret(t, seen = new Set()) {
+    switch (t.k) {
+      case 'prim': return t.name === 'secret';
+      case 'opt': case 'ref': return this.containsSecret(t.inner, seen);
+      case 'array': return this.containsSecret(t.elem, seen);
+      case 'tuple': return t.elems.some((x) => this.containsSecret(x, seen));
+      case 'named': {
+        if (seen.has(t.name)) return false;
+        seen.add(t.name);
+        // A type the checker has not declared (a standard-library instance name, for one)
+        // holds no secret as far as this check can tell.
+        if (t.kind === 'struct') {
+          const info = this.structs.get(t.name);
+          if (!info) return false;
+          return [...info.fields.values()].some((x) => this.containsSecret(x, seen));
+        }
+        const info = this.enums.get(t.name);
+        if (!info) return false;
+        return [...info.variants.values()].some((vs) => vs.some((x) => this.containsSecret(x, seen)));
+      }
+    }
+    return false;
+  }
+  hasReference(t,seen=new Set()){
+    if(!t)return false;if(t.k==='ref')return true;
+    if(t.inner)return this.hasReference(t.inner,seen);if(t.elem)return this.hasReference(t.elem,seen);if(t.elems)return t.elems.some(x=>this.hasReference(x,seen));
+    if(t.k==='named'&&!seen.has(t.name)){seen.add(t.name);const fields=t.kind==='struct'?[...(this.structs.get(t.name)?.fields.values()??[])]:[...(this.enums.get(t.name)?.variants.values()??[])].flat();return fields.some(x=>this.hasReference(x,seen));}return false;
+  }
+  // ` (did you mean 'x'?)` for the closest name in scope, or '' when nothing is close.
+  didYouMean(name) {
+    const cands = new Set();
+    for (const sc of this.scopes) for (const k of sc.keys()) cands.add(k);
+    for (const k of this.globals.keys()) cands.add(k);
+    for (const k of this.consts.keys()) cands.add(k);
+    for (const k of this.fns.keys()) cands.add(k);
+    const limit = name.length <= 3 ? 1 : 2;
+    const near = [...cands].filter((c) => typeof c === 'string' && c !== name && !c.startsWith('__') && Math.abs(c.length - name.length) <= limit
+      && (editDistance(c, name) <= limit || c.toLowerCase() === name.toLowerCase()))
+      .sort((a, b) => editDistance(a, name) - editDistance(b, name) || a.localeCompare(b));
+    return near.length ? ` (did you mean '${near[0]}'?)` : '';
+  }
+
+  lookup(name) {
+    for (let i = this.scopes.length - 1; i >= 0; i--) {
+      if (this.scopes[i].has(name)) return this.scopes[i].get(name);
+    }
+    return this.globals.get(name)??null;
+  }
+
+  // ---- declarations ----
+  run(program) {
+    for (const it of program.items) this.collect(it);
+    // Trait facts are needed by bounds before any impl has been fully resolved.
+    for (const it of program.items) {
+      if (it.type === 'Impl' && it.trait && !it.generics.length && it.target.type === 'NamedType' && !it.target.args.length) {
+        this.noteImpl(it.target.name, it.trait.name);
+      }
+    }
+    for (const it of program.items) this.resolveSignature(it);
+    for (const it of program.items) this.checkPublicInterface(it);
+    for (const it of program.items) this.checkItem(it);
+    this.drainPending();
+    const env = {
+      structs: this.structs, enums: this.enums, fns: this.fns, consts: this.consts, globals:this.globals,
+      methods: this.methods, traits: this.traits, instanceInfo: this.instanceInfo,
+      // type name -> traits it implements, and the trait signatures: the js backend builds
+      // one vtable per (trait, type) pair from these two.
+      implsOf: this.implsOf, traitSigs: this.traitSigs,
+    };
+    // Ownership runs on the checked program: it needs the resolved types and methods.
+    if (!this.diags.some((d) => d.code === 'E0900')) {
+      this.diags.push(...checkDefiniteAssignment(program, { file: this.file }));
+      this.diags.push(...checkOwnership(program, env, { file: this.file }));
+    }
+    return {
+      diagnostics: this.diags,
+      ok: !this.diags.some((d) => d.severity === 'error'),
+      env,
+    };
+  }
+
+  // A module's pub items are its contract: every type a pub signature names must be
+  // visible outside the module too, or callers receive values they cannot even name
+  // (and whose members then answer to no export check). The entry file has no export
+  // boundary, so only mangled (module) names are checked.
+  checkPublicInterface(it) {
+    const declOf = (name) =>
+      this.structs.get(name)?.node ?? this.enums.get(name)?.node ??
+      this.traits.get(name) ?? this.genericTypes.get(name) ?? null;
+    const walkType = (label) => {
+      const go = (t) => {
+        if (!t || typeof t !== 'object') return;
+        switch (t.type) {
+          case 'NamedType': case 'DynType': {
+            const d = declOf(t.name);
+            // Only mangled (module-declared) names: builtins like Vec/Map/Result are
+            // registered without pub and are public by nature.
+            if (d && !d.pub && t.name.includes('::'))
+              this.err('E0404', `pub item '${label}' names '${t.name}', which is not marked 'pub'`, t);
+            (t.args ?? []).forEach(go);
+            return;
+          }
+          case 'RefType': go(t.inner); return;
+          case 'ArrayType': go(t.elem); return;
+          case 'TupleType': (t.elems ?? []).forEach(go); return;
+          case 'FnType': (t.params ?? []).forEach(go); go(t.ret); return;
+        }
+      };
+      return go;
+    };
+    if (it.type === 'Fn') {
+      if (!it.pub || !it.name?.includes('::')) return;
+      const go = walkType(it.name);
+      for (const p of it.params) if (p.ty) go(p.ty);
+      if (it.ret) go(it.ret);
+    } else if (it.type === 'Struct') {
+      if (!it.pub || !it.name?.includes('::')) return;
+      const go = walkType(it.name);
+      for (const f of it.fields) if (f.pub && f.ty) go(f.ty);
+    } else if (it.type === 'Impl') {
+      // Only impls inside a module have an export boundary; the target's mangled
+      // name carries the prefix.
+      if (!(it.target?.name ?? '').includes('::')) return;
+      for (const m of it.methods) {
+        if (!m.pub) continue;
+        const go = walkType(`${it.target.name}::${m.name}`);
+        for (const p of m.params) if (p.ty) go(p.ty);
+        if (m.ret) go(m.ret);
+      }
+    }
+  }
+
+  typeNameTaken(name) {
+    return this.structs.has(name) || this.enums.has(name) || this.aliases.has(name) || this.traits.has(name) ||
+      this.genericTypes.has(name) || ty.PRIM_NAMES.has(name);
+  }
+
+  collect(it) {
+    const dupType = (n) => this.err('E0102', `type '${it.name}' is already defined`, n);
+    switch (it.type) {
+      case 'Struct':
+        if(['JoinInt64','SenderInt64','ReceiverInt64','AtomicInt64','MutexInt64','FutureInt64','TaskInt64','AtomicBool','SenderString','ReceiverString','SenderBytes','ReceiverBytes'].includes(it.name)){this.err('E0800','this name is reserved for opaque concurrency handles',it);break;}
+        if (this.typeNameTaken(it.name)) return dupType(it);
+        if (it.generics.length) this.genericTypes.set(it.name, it);
+        else this.structs.set(it.name, { node: it, fields: new Map(), pubFields: new Set(it.fields.filter((f) => f.pub).map((f) => f.name)) });
+        break;
+      case 'Enum':
+        if (this.typeNameTaken(it.name)) return dupType(it);
+        if (it.generics.length) this.genericTypes.set(it.name, it);
+        else this.enums.set(it.name, { node: it, variants: new Map() });
+        break;
+      case 'Impl':
+        if (it.generics.length) this.genericImpls.push(it);
+        break;
+      case 'TypeAlias':
+        if (this.typeNameTaken(it.name)) return dupType(it);
+        this.aliases.set(it.name, { node: it, resolving: false, ty: null });
+        break;
+      case 'Fn':
+        if (this.globals.has(it.name)||this.fns.has(it.name) || this.genericFns.has(it.name)) return this.err('E0102', `function '${it.name}' is already defined`, it);
+        if (it.extern && it.generics.length) return this.err('E0901', 'extern functions cannot be generic', it);
+        if (it.generics.length) this.genericFns.set(it.name, it);
+        else this.fns.set(it.name, null);
+        break;
+      case 'GlobalVar':
+        if(this.globals.has(it.name)||this.consts.has(it.name)||this.fns.has(it.name))return this.err('E0102',`value '${it.name}' is already defined`,it);
+        this.globals.set(it.name,{ty:null,mutable:true,global:true,node:it});break;
+      case 'Const':
+        if (this.globals.has(it.name)||this.consts.has(it.name)) return this.err('E0102', `constant '${it.name}' is already defined`, it);
+        this.consts.set(it.name, null);
+        break;
+      case 'Import':
+        this.report('warning', 'W0001', `import '${it.path.join('.')}' was not resolved by the module loader`, it);
+        break;
+      case 'Module': break;
+      case 'Trait':
+        if (this.typeNameTaken(it.name)) return dupType(it);
+        this.traits.set(it.name, it);
+        break;
+    }
+  }
+
+  resolveType(t) {
+    switch (t.type) {
+      case 'OptionalType': return ty.opt(this.resolveType(t.inner));
+      case 'RefType': return ty.ref(t.mut, this.resolveType(t.inner));
+      case 'ArrayType': return ty.array(this.resolveType(t.elem), t.len);
+      case 'TupleType': return t.elems.length ? ty.tuple(t.elems.map((e) => this.resolveType(e))) : UNIT;
+      case 'FnType': return ty.fnType(t.params.map((p) => this.resolveType(p)), t.ret ? this.resolveType(t.ret) : UNIT);
+      case 'DynType': {
+        const name = this.typeName(t.name);
+        if (!this.traits.has(name)) return this.err('E0101', `unknown trait '${t.name}'`, t);
+        return ty.dynType(name);
+      }
+      case 'NamedType': {
+        if (this.tyEnv && !t.args.length && this.tyEnv.has(t.name)) return this.tyEnv.get(t.name);
+        if (t.name === 'Self') {
+          if (!this.selfType) return this.err('E0224', "'Self' can only be used inside an impl block", t);
+          return this.selfType;
+        }
+        const gt = this.genericTypes.get(t.name);
+        if (gt) return this.instantiateType(gt, t.args.map((a) => this.resolveType(a)), t);
+        if (t.args.length) return this.err('E0232', `type '${t.name}' takes no type arguments`, t);
+        if (ty.PRIM_NAMES.has(t.name)) return prim(t.name);
+        if (this.structs.has(t.name)) return ty.named('struct', t.name);
+        if (this.enums.has(t.name)) return ty.named('enum', t.name);
+        // A trait used as a type is a trait object, so `Shape` and `dyn Shape` are the
+        // same type. Both spellings are accepted; neither is a separate concept.
+        if (this.traits.has(t.name)) return ty.dynType(t.name);
+        const al = this.aliases.get(t.name);
+        if (al) {
+          if (al.resolving) return this.err('E0103', `type alias '${t.name}' refers to itself`, t);
+          if (!al.ty) { al.resolving = true; al.ty = this.resolveType(al.node.ty); al.resolving = false; }
+          return al.ty;
+        }
+        return this.err('E0101', `unknown type '${t.name}'`, t);
+      }
+    }
+    return ERR;
+  }
+
+  typeName(n) {
+    return n === 'Self' && this.selfType && this.selfType.k === 'named' ? this.selfType.name : n;
+  }
+
+  sigOf(f) {
+    const params = f.params.map((p) => {
+      if (p.name === 'self' && !p.ty) {
+        if (!this.selfType) {
+          this.err('E0224', "'self' can only be used inside an impl block", f);
+          return { name: 'self', mut: p.mut, ty: ERR, isSelf: true };
+        }
+        return { name: 'self', mut: p.mut, ty: p.ref ? ty.ref(!!p.refMut, this.selfType) : this.selfType, isSelf: true };
+      }
+      return { name: p.name, mut: p.mut, ty: p.ty ? this.resolveType(p.ty) : ERR };
+    });
+    return { params, ret: f.ret ? this.resolveType(f.ret) : UNIT, node: f };
+  }
+
+  resolveImpl(it) {
+    if (it.generics.length) {
+      if (!(it.target.type === 'NamedType' && this.genericTypes.has(it.target.name))) {
+        this.err('E0234', 'an impl with type parameters must target a generic struct or enum', it);
+      }
+      return; // a template: instantiated together with each instance of its type
+    }
+    const target = this.resolveType(it.target);
+    if(['JoinInt64','SenderInt64','ReceiverInt64','AtomicInt64','MutexInt64','FutureInt64','TaskInt64','AtomicBool','SenderString','ReceiverString','SenderBytes','ReceiverBytes'].includes(target.name))return void this.err('E0800','opaque concurrency types cannot have user impl blocks',it);
+    if (target.k === 'err') return;
+    if (target.k !== 'named' && target.k !== 'prim') return void this.err('E0223', 'impl blocks are only supported for structs, enums and primitive types', it);
+    it.targetTy = target;
+    const saved = this.selfType;
+    this.selfType = target;
+    let table = this.methods.get(target.name);
+    if (!table) { table = new Map(); this.methods.set(target.name, table); }
+    for (const m of it.methods) {
+      if (table.has(m.name)) { this.err('E0102', `method '${m.name}' is already defined for '${target.name}'`, m); continue; }
+      if (m.isAsync) { this.unsupported('async methods', m); continue; }
+      if (m.generics.length) { this.templateFor(target.name, m); continue; }
+      table.set(m.name, this.sigOf(m));
+    }
+    if (it.trait) { this.conform(it, table); this.noteImpl(target.name, it.trait.name); }
+    this.selfType = saved;
+  }
+
+  // A generic method is a template too: each call with a new set of type arguments
+  // produces a concrete method named `m<T,...>`, checked like ordinary code.
+  templateFor(typeName, m) {
+    if (!this.methodTemplates.has(typeName)) this.methodTemplates.set(typeName, new Map());
+    const table = this.methodTemplates.get(typeName);
+    if (table.has(m.name)) return void this.err('E0102', `method '${m.name}' is already defined for '${typeName}'`, m);
+    // The impl's own type parameters are part of the template's environment.
+    table.set(m.name, { node: m, env: this.tyEnv ? new Map(this.tyEnv) : new Map() });
+  }
+
+  // Trait method signatures, resolved once with `self` standing for the trait object,
+  // plus the table of methods that have default bodies.
+  resolveTrait(it) {
+    const saved = this.selfType;
+    this.selfType = ty.dynType(it.name);
+    const sigs = new Map(), defaults = new Map();
+    for (const m of it.methods) {
+      if (sigs.has(m.name)) { this.err('E0102', `method '${m.name}' is declared twice in trait '${it.name}'`, m); continue; }
+      if (m.generics.length) { this.unsupported('generic trait methods', m); continue; }
+      sigs.set(m.name, this.sigOf(m));
+      if (m.body) defaults.set(m.name, m);
+    }
+    this.selfType = saved;
+    this.traitSigs.set(it.name, sigs);
+    this.traitDefaults.set(it.name, defaults);
+  }
+
+  // A value of type `from` may be used where `to` is expected. On top of the plain type
+  // rules, `&T` becomes `&dyn Trait` when T implements the trait.
+  fits(from, to) {
+    if (ty.assignable(from, to)) return true;
+    if (from.k === 'named' && to.k === 'named') {
+      const source = this.instanceInfo.get(from.name), target = this.instanceInfo.get(to.name);
+      if (source?.base === 'Result' && target?.base === 'Result' && source.args[0]?.k === 'never') return true;
+    }
+    if (to.k === 'opt' && this.fits(from, to.inner)) return true;
+    if (to.k === 'array' && from.k === 'array') return this.fits(from.elem, to.elem);
+    if (to.k === 'ref' && to.inner.k === 'dyn' && from.k === 'ref') {
+      const src = from.inner;
+      if (to.mut && !from.mut) return false;
+      return (src.k === 'named' || src.k === 'prim') && this.implements(src, to.inner.name);
+    }
+    // A concrete value moves into an owning trait object: `let x: Shape = Sq { s: 2.0 };`.
+    // A struct or enum carries its own type name at run time, which is what dispatch reads.
+    // A primitive carries nothing, so that one coercion is refused in `mismatch` (E0602).
+    if (to.k === 'dyn' && from.k === 'named') return this.implements(from, to.name);
+    return false;
+  }
+
+  // A standard library signature, with the generic instances it names actually created in
+  // this checker. Cached per checker, so a signature is instantiated once.
+  // ---- std signatures with a type variable (`&Vec<T>`) ----
+  hasTvar(t) {
+    if (!t || typeof t !== 'object') return false;
+    if (t.k === 'named') return t.kind === 'tvar' || /[<,]\s*[A-Z]\s*[>,]/.test(t.name);
+    if (t.k === 'ref') return this.hasTvar(t.inner);
+    if (t.k === 'opt') return this.hasTvar(t.inner);
+    if (t.k === 'array') return this.hasTvar(t.elem);
+    if (t.k === 'tuple') return t.elems.some((x) => this.hasTvar(x));
+    if (t.k === 'fn') return t.params.some((x) => this.hasTvar(x)) || this.hasTvar(t.ret);
+    return false;
+  }
+
+  // Splits a spelled-out instance `Vec<T>` into its base and parsed argument types.
+  instanceParts(t) {
+    const i = t.name.indexOf('<');
+    return { base: t.name.slice(0, i), args: splitTypeArgs(t.name.slice(i + 1, -1)).map((a) => stdParseType(a)) };
+  }
+
+  bindTvar(want, got, map) {
+    if (!want || !got) return;
+    if (want.k === 'fn') {
+      if (got.k === 'fn' && got.params.length === want.params.length) {
+        want.params.forEach((w, i) => this.bindTvar(w, got.params[i], map));
+        this.bindTvar(want.ret, got.ret, map);
+      }
+      return;
+    }
+    if (want.k === 'ref') return this.bindTvar(want.inner, got.k === 'ref' ? got.inner : got, map);
+    if (want.k === 'named' && want.kind === 'tvar') {
+      if (!map.has(want.name)) map.set(want.name, got);
+      return;
+    }
+    if (want.k === 'named' && want.name.includes('<') && got.k === 'named') {
+      const info = this.instanceInfo.get(got.name);
+      const parts = this.instanceParts(want);
+      if (info && info.base === parts.base) parts.args.forEach((a, i) => this.bindTvar(a, info.args[i], map));
+    }
+  }
+
+  substTvar(t, map, at) {
+    if (!t || typeof t !== 'object') return t;
+    if (t.k === 'ref') return ty.ref(t.mut, this.substTvar(t.inner, map, at));
+    if (t.k === 'opt') return ty.opt(this.substTvar(t.inner, map, at));
+    if (t.k === 'array') return ty.array(this.substTvar(t.elem, map, at), t.len);
+    if (t.k === 'tuple') return ty.tuple(t.elems.map((x) => this.substTvar(x, map, at)));
+    if (t.k === 'fn') return ty.fnType(t.params.map((x) => this.substTvar(x, map, at)), this.substTvar(t.ret, map, at));
+    if (t.k === 'named' && t.kind === 'tvar') return map.get(t.name) ?? ERR;
+    if (t.k === 'named' && t.name.includes('<') && this.hasTvar(t)) {
+      const { base, args } = this.instanceParts(t);
+      const g = this.genericTypes.get(base);
+      const real = args.map((a) => this.substTvar(a, map, at));
+      if (!g || real.some((a) => a.k === 'err')) return ERR;
+      return this.instantiateType(g, real, at);
+    }
+    return t;
+  }
+
+  // A call to a std function whose signature mentions a type variable. T is read off the
+  // arguments, then the parameters and the result are instantiated for that T.
+  genericStdCall(e, sig) {
+    if (e.args.length !== sig.params.length) {
+      this.err('E0216', `expected ${sig.params.length} argument(s), found ${e.args.length}`, e);
+      e.args.forEach((a) => this.expr(a, null));
+      return ERR;
+    }
+    const got = new Array(e.args.length);
+    const map = new Map();
+    const at0 = { line: e.line ?? 0, col: e.col ?? 0 };
+    // Value arguments first, so a function argument (a closure for map or filter) is
+    // checked knowing what T is; its result type then binds U.
+    const isFn = (i) => sig.params[i].k === 'fn';
+    e.args.forEach((a, i) => {
+      if (isFn(i)) return;
+      got[i] = this.expr(a, this.hasTvar(sig.params[i]) ? null : sig.params[i]);
+      if (this.hasTvar(sig.params[i])) this.bindTvar(sig.params[i], got[i], map);
+    });
+    e.args.forEach((a, i) => {
+      if (!isFn(i)) return;
+      got[i] = this.expr(a, this.substTvar(sig.params[i], map, at0));
+      this.bindTvar(sig.params[i], got[i], map);
+    });
+    if (got.some((g, i) => this.hasTvar(sig.params[i]) && g.k === 'err')) return ERR;
+    const at = { line: e.line ?? 0, col: e.col ?? 0 };
+    const params = sig.params.map((p) => this.substTvar(p, map, at));
+    sig.params.forEach((p, i) => {
+      if (this.hasTvar(p) && params[i].k === 'err') {
+        this.err('E0231', `cannot work out the element type for argument ${i + 1}; annotate the type of the value you pass`, e.args[i]);
+      }
+    });
+    e.args.forEach((a, i) => {
+      if (params[i].k === 'err') return;
+      if (this.borrowArg(e, i, params[i], got[i])) return;
+      // Std adapters read the value behind shared borrows and never retain them.
+      // A temporary such as core::clone(&v) can be read for this call too, even
+      // though it has no place to borrow. Mutable parameters still need a place.
+      if (params[i].k === 'ref' && !params[i].mut && this.fits(got[i], params[i].inner)) return;
+      if (!this.fits(got[i], params[i])) this.mismatch(params[i], got[i], a);
+    });
+    return this.substTvar(sig.ret, map, at);
+  }
+
+  stdSignature(key, sig) {
+    const hit = this.stdSigs.get(key);
+    if (hit) return hit;
+    // A signature with a type variable is instantiated per call, in genericStdCall.
+    if (sig.params.some((p) => this.hasTvar(p)) || this.hasTvar(sig.ret)) {
+      const raw = ty.fnType(sig.params, sig.ret);
+      this.stdSigs.set(key, raw);
+      return raw;
+    }
+    const params = sig.params.map((p) => stdTypeFor(this, p));
+    const ret = stdTypeFor(this, sig.ret);
+    const t = ty.fnType(params, ret);
+    this.stdSigs.set(key, t);
+    return t;
+  }
+
+  // A place of type `T` where `&T` or `&mut T` is expected is borrowed implicitly, so a
+  // function that only reads its argument does not take it away from the caller. This is
+  // the same courtesy a method receiver already gets: `json::kind(v)` leaves `v` usable.
+  borrowArg(e, i, want, got) {
+    if (!want || want.k !== 'ref') return false;
+    if (got && got.k === 'ref') return false;
+    if (!this.fits(got, want.inner)) return false;
+    const arg = e.args[i];
+    if (!arg) return false;
+    const placeable = arg.type === 'Path' || arg.type === 'Field' || arg.type === 'Index' ||
+      (arg.type === 'Unary' && arg.op === '*');
+    if (!placeable) return false;
+    e.args[i] = { type: 'Borrow', mut: !!want.mut, operand: arg, ty: want, line: arg.line, col: arg.col, file: arg.file, implicit: true };
+    return true;
+  }
+
+  noteImpl(typeName, trait) {
+    if (!this.implsOf.has(typeName)) this.implsOf.set(typeName, new Set());
+    this.implsOf.get(typeName).add(trait);
+  }
+  implements(t, trait) {
+    return (t.k === 'named' || t.k === 'prim') && !!this.implsOf.get(t.name)?.has(trait);
+  }
+
+  // ---- generics: monomorphization ----
+  // A generic definition is a template. Each distinct list of type arguments produces a
+  // concrete copy (`Pair<int32,string>`) whose body is checked like ordinary code, so a
+  // generic function that is never used is only checked for syntax.
+  withEnv(env, fn) {
+    const saved = this.tyEnv;
+    this.tyEnv = env;
+    try { return fn(); } finally { this.tyEnv = saved; }
+  }
+
+  // Reports every unmet bound. A failed instantiation is dropped, so its body is never
+  // checked and cannot produce follow-on errors about the wrong type.
+  checkBounds(generics, args, at) {
+    let ok = true;
+    generics.forEach((g, i) => {
+      for (const b of g.bounds) {
+        if (!this.traits.has(b.name)) { this.err('E0101', `unknown trait '${b.name}'`, b); ok = false; }
+        else if (!this.implements(args[i], b.name)) {
+          this.err('E0230', `type ${ty.show(args[i])} does not implement trait '${b.name}' (required by '${g.name}')`, at);
+          ok = false;
+        }
+      }
+    });
+    return ok;
+  }
+
+  instantiateType(node, args, at) {
+    const params = node.generics.map((g) => g.name);
+    if (args.length !== params.length) {
+      return this.err('E0232', `'${node.name}' expects ${params.length} type argument(s), found ${args.length}`, at);
+    }
+    if (args.some((a) => a.k === 'err')) return ERR;
+    const kind = node.type === 'Struct' ? 'struct' : 'enum';
+    const key = `${node.name}<${args.map(ty.show).join(',')}>`;
+    if (this.instanceInfo.has(key)) return ty.named(kind, key);
+    if (++this.instanceCount > 500) return this.err('E0233', 'too many generic instantiations (is a generic type or function instantiating itself with ever-growing types?)', at);
+    if (!this.checkBounds(node.generics, args, at)) return ERR;
+    const env = new Map(params.map((p, i) => [p, args[i]]));
+    const clone = structuredClone(node);
+    clone.generics = [];
+    clone.name = key;
+    this.instanceInfo.set(key, { base: node.name, args });
+    const savedSelf = this.selfType;
+    this.selfType = null;
+    this.withEnv(env, () => {
+      if (kind === 'struct') {
+        const info = { node: clone, fields: new Map(), pubFields: new Set(clone.fields.filter((f) => f.pub).map((f) => f.name)) };
+        this.structs.set(key, info); // registered first so recursive types resolve
+        for (const f of clone.fields) info.fields.set(f.name, this.resolveType(f.ty));
+        if (node.builtin === 'Vec') {
+          info.fields.set('$items', ty.array(args[0])); // lets secret-containment see the element type
+          this.installVec(key, args[0]);
+        }
+        this.pending.push({ kind: 'struct', node: clone, env });
+      } else {
+        const info = { node: clone, variants: new Map() };
+        this.enums.set(key, info);
+        for (const v of clone.variants) info.variants.set(v.name, v.fields.map((f) => this.resolveType(f)));
+      }
+    });
+    this.selfType = savedSelf;
+    for (const im of this.genericImpls) this.instantiateImpl(im, node.name, key, kind, args);
+    return ty.named(kind, key);
+  }
+
+  vecElem(t) {
+    if (t.k !== 'named') return null;
+    const info = this.instanceInfo.get(t.name);
+    return info && info.base === 'Vec' ? info.args[0] : null;
+  }
+
+  lenable(a) {
+    const t = a.k === 'ref' ? a.inner : a;
+    return t.k === 'err' || t.k === 'array' || ty.isPrim(t, 'string') || ty.isPrim(t, 'bytes') || !!this.vecElem(t);
+  }
+
+  installVec(key, elem) {
+    const vecT = ty.named('struct', key);
+    const self = (mut) => ({ name: 'self', mut: false, isSelf: true, ty: ty.ref(mut, vecT) });
+    const p = (name, t) => ({ name, mut: false, ty: t });
+    const u64 = prim('uint64');
+    const m = (params, ret, native) => ({ params, ret, native, node: null });
+    this.methods.set(key, new Map(Object.entries({
+      new: m([], vecT, 'vec_new'),
+      from: m([p('items', ty.array(elem))], vecT, 'vec_from'),
+      len: m([self(false)], u64, 'vec_len'),
+      is_empty: m([self(false)], prim('bool'), 'vec_is_empty'),
+      get: m([self(false), p('i', u64)], ty.opt(elem), 'vec_get'),
+      push: m([self(true), p('x', elem)], UNIT, 'vec_push'),
+      pop: m([self(true)], ty.opt(elem), 'vec_pop'),
+      set: m([self(true), p('i', u64), p('x', elem)], UNIT, 'vec_set'),
+      insert: m([self(true), p('i', u64), p('x', elem)], UNIT, 'vec_insert'),
+      remove: m([self(true), p('i', u64)], elem, 'vec_remove'),
+      clear: m([self(true)], UNIT, 'vec_clear'),
+    })));
+  }
+
+  // Vec::new() (type from context) and Vec::from([..]) (type from the elements).
+  builtinTypeCall(e, g, name, exp) {
+    const c = e.callee;
+    const params = new Set(['T']);
+    const binds = new Map();
+    this.preBind(g, exp?.k === 'opt' ? exp.inner : exp, params, binds);
+    const arity = (n) => {
+      if (e.args.length === n) return false;
+      e.args.forEach((a) => this.expr(a, null));
+      this.err('E0216', `expected ${n} argument(s), found ${e.args.length}`, e);
+      return true;
+    };
+    if (name === 'new') {
+      if (arity(0)) return ERR;
+    } else if (name === 'from') {
+      if (arity(1)) return ERR;
+      const arrNode = { type: 'ArrayType', elem: { type: 'NamedType', name: 'T', args: [] }, len: null };
+      const types = this.inferArgs(e.args, [arrNode], params, binds, null);
+      const bad = this.unbound(g.generics, binds, 'Vec', e);
+      if (bad) return bad;
+      const inst = this.instantiateType(g, [binds.get('T')], e);
+      if (inst.k === 'err') return ERR;
+      if (!this.fits(types[0], ty.array(binds.get('T')))) this.mismatch(ty.array(binds.get('T')), types[0], e.args[0]);
+      c.resolvedSegs = [inst.name, 'from'];
+      return inst;
+    } else {
+      e.args.forEach((a) => this.expr(a, null));
+      return this.err('E0100', `Vec has no associated function '${name}'`, e);
+    }
+    const bad = this.unbound(g.generics, binds, 'Vec', e);
+    if (bad) return bad;
+    const inst = this.instantiateType(g, [binds.get('T')], e);
+    if (inst.k === 'err') return ERR;
+    c.resolvedSegs = [inst.name, 'new'];
+    return inst;
+  }
+
+  instantiateImpl(im, base, key, kind, instArgs) {
+    if (im.target.type !== 'NamedType' || im.target.name !== base) return;
+    const params = new Set(im.generics.map((g) => g.name));
+    const binds = new Map();
+    if (!im.target.args.every((tn, i) => this.infer(tn, instArgs[i], params, binds))) return;
+    if (im.generics.some((g) => !binds.has(g.name))) return;
+    for (const g of im.generics) {
+      for (const b of g.bounds) if (!this.traits.has(b.name) || !this.implements(binds.get(g.name), b.name)) return;
+    }
+    const clone = structuredClone(im);
+    clone.generics = [];
+    const selfType = ty.named(kind, key);
+    const savedSelf = this.selfType;
+    this.selfType = selfType;
+    this.withEnv(binds, () => {
+      let table = this.methods.get(key);
+      if (!table) { table = new Map(); this.methods.set(key, table); }
+      for (const m of clone.methods) {
+        if (table.has(m.name)) { this.err('E0102', `method '${m.name}' is already defined for '${key}'`, m); continue; }
+        if (m.generics.length) { this.templateFor(key, m); continue; }
+        table.set(m.name, this.sigOf(m));
+      }
+      if (clone.trait) { this.conform(clone, table); this.noteImpl(key, clone.trait.name); }
+      this.pending.push({ kind: 'impl', node: clone, env: binds, selfType, table });
+    });
+    this.selfType = savedSelf;
+  }
+
+  instantiateFn(node, typeArgs, at) {
+    const key = `${node.name}<${typeArgs.map(ty.show).join(',')}>`;
+    const existing = this.fns.get(key);
+    if (existing) return existing;
+    if (++this.instanceCount > 500) {
+      this.err('E0233', 'too many generic instantiations (is a generic function instantiating itself with ever-growing types?)', at);
+      return null;
+    }
+    if (!this.checkBounds(node.generics, typeArgs, at)) return null;
+    const env = new Map(node.generics.map((g, i) => [g.name, typeArgs[i]]));
+    const clone = structuredClone(node);
+    clone.generics = [];
+    clone.name = key;
+    const saved = this.selfType;
+    this.selfType = null;
+    const sig = this.withEnv(env, () => this.sigOf(clone));
+    this.selfType = saved;
+    this.fns.set(key, sig);
+    this.pending.push({ kind: 'fn', node: clone, sig, env });
+    return sig;
+  }
+
+  drainPending() {
+    while (this.pending.length) {
+      const j = this.pending.shift();
+      this.tyEnv = j.env;
+      this.selfType = j.kind === 'impl' ? j.selfType : null;
+      if (j.kind === 'fn') this.checkBody(j.node, j.sig);
+      else if (j.kind === 'struct') this.checkStructInvariants(j.node);
+      else for (const m of j.node.methods) {
+        const sig = j.table.get(m.name);
+        if (sig && sig.node === m) this.checkBody(m, sig);
+      }
+    }
+    this.tyEnv = null;
+    this.selfType = null;
+  }
+
+  // Matches a declared type (an AST node mentioning type parameters) against a concrete type,
+  // recording what each parameter stands for. Returns false on a structural mismatch.
+  infer(tn, actual, params, binds, selfNode = null) {
+    if (actual.k === 'err') return true;
+    switch (tn.type) {
+      case 'NamedType': {
+        if (tn.name === 'Self' && selfNode) return this.infer(selfNode, actual, params, binds, null);
+        if (params.has(tn.name) && !tn.args.length) {
+          if (binds.has(tn.name)) return ty.equal(binds.get(tn.name), actual);
+          binds.set(tn.name, actual);
+          return true;
+        }
+        if (tn.args.length) {
+          if (actual.k !== 'named') return false;
+          const info = this.instanceInfo.get(actual.name);
+          if (!info || info.base !== tn.name || info.args.length !== tn.args.length) return false;
+          return tn.args.every((a, i) => this.infer(a, info.args[i], params, binds, selfNode));
+        }
+        return true;
+      }
+      case 'OptionalType': return actual.k === 'opt' && this.infer(tn.inner, actual.inner, params, binds, selfNode);
+      case 'RefType': return actual.k === 'ref' && this.infer(tn.inner, actual.inner, params, binds, selfNode);
+      case 'ArrayType': return actual.k === 'array' && this.infer(tn.elem, actual.elem, params, binds, selfNode);
+      case 'TupleType':
+        return actual.k === 'tuple' && actual.elems.length === tn.elems.length &&
+          tn.elems.every((x, i) => this.infer(x, actual.elems[i], params, binds, selfNode));
+      case 'FnType':
+        return actual.k === 'fn' && actual.params.length === tn.params.length &&
+          tn.params.every((x, i) => this.infer(x, actual.params[i], params, binds, selfNode)) &&
+          (!tn.ret || this.infer(tn.ret, actual.ret, params, binds, selfNode));
+    }
+    return true;
+  }
+
+  mentions(tn, params, out = new Set()) {
+    if (!tn) return out;
+    switch (tn.type) {
+      case 'NamedType':
+        if (params.has(tn.name) || tn.name === 'Self') out.add(tn.name);
+        tn.args.forEach((a) => this.mentions(a, params, out));
+        break;
+      case 'OptionalType': case 'RefType': this.mentions(tn.inner, params, out); break;
+      case 'ArrayType': this.mentions(tn.elem, params, out); break;
+      case 'TupleType': tn.elems.forEach((x) => this.mentions(x, params, out)); break;
+      case 'FnType': tn.params.forEach((x) => this.mentions(x, params, out)); this.mentions(tn.ret, params, out); break;
+    }
+    return out;
+  }
+
+  // The declared type if every parameter it mentions is already known, else null.
+  tryResolve(tn, params, binds) {
+    if (!tn) return null;
+    const m = this.mentions(tn, params);
+    if (m.has('Self')) return null;
+    // A name the enclosing impl already bound (its own type parameters) is known too.
+    for (const p of m) if (!binds.has(p) && !(this.tyEnv && this.tyEnv.has(p))) return null;
+    return this.withEnv(new Map([...(this.tyEnv ?? []), ...binds]), () => this.resolveType(tn));
+  }
+
+  // Types each argument exactly once. Non-literal arguments go first so that a literal
+  // next to them takes the type they fixed (`same(x_int64, 7)`).
+  inferArgs(args, pnodes, params, binds, selfNode) {
+    const types = new Array(args.length);
+    for (const literals of [false, true]) {
+      args.forEach((a, i) => {
+        if (isLiteralish(a) !== literals) return;
+        types[i] = this.expr(a, this.tryResolve(pnodes[i], params, binds));
+        if (pnodes[i]) this.infer(pnodes[i], types[i], params, binds, selfNode);
+      });
+    }
+    return types;
+  }
+
+  preBind(g, exp, params, binds) {
+    const info = exp && exp.k === 'named' ? this.instanceInfo.get(exp.name) : null;
+    if (info && info.base === g.name) g.generics.forEach((x, i) => { if (!binds.has(x.name)) binds.set(x.name, info.args[i]); });
+    return info && info.base === g.name ? info : null;
+  }
+
+  // Returns false (after reporting) when the explicit type arguments have the wrong count.
+  explicitArgs(node, c, binds, at) {
+    if (!c.typeArgs || !c.typeArgs.length) return true;
+    if (c.typeArgs.length !== node.generics.length) {
+      this.err('E0232', `'${node.name}' expects ${node.generics.length} type argument(s), found ${c.typeArgs.length}`, at);
+      return false;
+    }
+    node.generics.forEach((g, i) => binds.set(g.name, this.resolveType(c.typeArgs[i])));
+    return true;
+  }
+
+  unbound(generics, binds, name, at) {
+    const missing = generics.filter((g) => !binds.has(g.name));
+    if (!missing.length) return null;
+    return this.err('E0231', name === 'Vec' ? "cannot infer type parameter T of 'Vec'; use an annotated binding, for example let v: Vec<int64> = Vec::new();" : `cannot infer type parameter ${missing.map((g) => g.name).join(', ')} of '${name}'; add a type annotation or give it explicitly (${name}::<Type>)`, at);
+  }
+
+  genericFnCall(e, exp) {
+    const c = e.callee, node = this.genericFns.get(c.segments[0]);
+    const params = new Set(node.generics.map((g) => g.name));
+    const binds = new Map();
+    if (!this.explicitArgs(node, c, binds, e)) { e.args.forEach((a) => this.expr(a, null)); return ERR; }
+    if (e.args.length !== node.params.length) {
+      e.args.forEach((a) => this.expr(a, null));
+      return this.err('E0216', `expected ${node.params.length} argument(s), found ${e.args.length}`, e);
+    }
+    const types = this.inferArgs(e.args, node.params.map((p) => p.ty), params, binds, null);
+    if (node.ret && exp) this.infer(node.ret, exp, params, binds);
+    const bad = this.unbound(node.generics, binds, node.name, e);
+    if (bad) return bad;
+    const sig = this.instantiateFn(node, node.generics.map((g) => binds.get(g.name)), e);
+    if (!sig) return ERR;
+    c.instance = sig.node.name;
+    sig.params.forEach((p, i) => {
+      if (!this.borrowArg(e, i, p.ty, types[i]) && !this.fits(types[i], p.ty)) this.mismatch(p.ty, types[i], e.args[i]);
+    });
+    this.guardUserArgs(e);
+    return sig.ret;
+  }
+
+  genericStructLit(e, exp) {
+    const g = this.genericTypes.get(this.typeName(e.path[0]));
+    if (g.builtin) return this.err('E0101', `'${g.name}' cannot be built with a struct literal; use ${g.name}::new() or ${g.name}::from([...])`, e);
+    if (g.type !== 'Struct') return this.err('E0101', `'${g.name}' is an enum; construct it with ${g.name}::Variant`, e);
+    const params = new Set(g.generics.map((x) => x.name));
+    const binds = new Map();
+    if (!this.explicitArgs(g, e, binds, e)) { e.fields.forEach((f) => this.expr(f.value, null)); return ERR; }
+    this.preBind(g, exp, params, binds);
+    const fieldNode = new Map(g.fields.map((f) => [f.name, f.ty]));
+    const types = this.inferArgs(e.fields.map((f) => f.value), e.fields.map((f) => fieldNode.get(f.name) ?? null), params, binds, null);
+    const bad = this.unbound(g.generics, binds, g.name, e);
+    if (bad) return bad;
+    const inst = this.instantiateType(g, g.generics.map((x) => binds.get(x.name)), e);
+    if (inst.k === 'err') return ERR;
+    e.resolved = inst.name;
+    const info = this.structs.get(inst.name);
+    const seen = new Set();
+    e.fields.forEach((f, i) => {
+      const want = info.fields.get(f.name);
+      if (!want) return void this.err('E0208', `struct '${g.name}' has no field '${f.name}'`, e);
+      if (info.pubFields && !info.pubFields.has(f.name) && !this.sameModule(info.node, e)) { seen.add(f.name); return void this.memberPrivate(`field '${f.name}'`, g.name, e); }
+      if (seen.has(f.name)) this.err('E0102', `field '${f.name}' given twice`, e);
+      seen.add(f.name);
+      if (!this.fits(types[i], want)) this.mismatch(want, types[i], f.value);
+      this.copyGuard(f.value);
+    });
+    const missing = [...info.fields.keys()].filter((k) => !seen.has(k));
+    if (missing.length) this.err('E0215', `missing field(s) in '${g.name}': ${missing.join(', ')}`, e);
+    return inst;
+  }
+
+  // `Opt::Some(x)` and `Pair::new(a, b)` where the type is generic.
+  genericTypeCall(e, base, name, exp) {
+    const c = e.callee, g = this.genericTypes.get(base);
+    if (g.builtin) return this.builtinTypeCall(e, g, name, exp);
+    const typed = () => e.args.forEach((a) => this.expr(a, null));
+    const arity = (n) => {
+      if (e.args.length === n) return false;
+      typed();
+      this.err('E0216', `expected ${n} argument(s), found ${e.args.length}`, e);
+      return true;
+    };
+    const variant = g.type === 'Enum' ? g.variants.find((v) => v.name === name) : null;
+    if (variant) {
+      const params = new Set(g.generics.map((x) => x.name));
+      const binds = new Map();
+      this.preBind(g, exp, params, binds);
+      if (arity(variant.fields.length)) return ERR;
+      const types = this.inferArgs(e.args, variant.fields, params, binds, null);
+      const bad = this.unbound(g.generics, binds, g.name, e);
+      if (bad) return bad;
+      const inst = this.instantiateType(g, g.generics.map((x) => binds.get(x.name)), e);
+      if (inst.k === 'err') return ERR;
+      c.resolvedSegs = [inst.name, name];
+      this.enums.get(inst.name).variants.get(name).forEach((ft, i) => {
+        if (base === 'Result' && name === 'Err' && types[i].k === 'err') {
+          this.err('E0231', 'cannot verify Result::Err payload; expected StdError', e.args[i]);
+        } else if (!this.fits(types[i], ft)) this.mismatch(ft, types[i], e.args[i]);
+      });
+      return inst;
+    }
+    let found = null;
+    for (const im of this.genericImpls) {
+      if (im.target.type === 'NamedType' && im.target.name === base) {
+        const m = im.methods.find((x) => x.name === name);
+        if (m) { found = { im, m }; break; }
+      }
+    }
+    if (!found) { typed(); return this.err('E0100', `type '${base}' has no variant or associated function '${name}'`, e); }
+    const { im, m } = found;
+    const params = new Set(im.generics.map((x) => x.name));
+    const binds = new Map();
+    const wantInfo = exp && exp.k === 'named' ? this.instanceInfo.get(exp.name) : null;
+    if (wantInfo && wantInfo.base === base) im.target.args.forEach((tn, i) => this.infer(tn, wantInfo.args[i], params, binds));
+    if (arity(m.params.length)) return ERR;
+    const selfRef = { type: 'NamedType', name: 'Self', args: [] };
+    const pnodes = m.params.map((p) => p.ty ?? (p.ref ? { type: 'RefType', mut: !!p.refMut, inner: selfRef } : selfRef));
+    const types = this.inferArgs(e.args, pnodes, params, binds, im.target);
+    if (m.ret && exp) this.infer(m.ret, exp, params, binds, im.target);
+    const bad = this.unbound(im.generics, binds, base, e);
+    if (bad) return bad;
+    const instArgs = im.target.args.map((a) => this.withEnv(binds, () => this.resolveType(a)));
+    const inst = this.instantiateType(g, instArgs, e);
+    if (inst.k === 'err') return ERR;
+    const sig = this.methods.get(inst.name)?.get(name);
+    if (!sig) return this.err('E0225', `'${name}' is not available on '${inst.name}' (an impl bound is not satisfied)`, e);
+    if (!this.memberVisible(sig.node, e)) return this.memberPrivate(`associated function '${name}'`, inst.name, e);
+    c.resolvedSegs = [inst.name, name];
+    sig.params.forEach((p, i) => {
+      if (!this.borrowArg(e, i, p.ty, types[i]) && !this.fits(types[i], p.ty)) this.mismatch(p.ty, types[i], e.args[i]);
+    });
+    this.guardUserArgs(e);
+    return sig.ret;
+  }
+
+  // An `impl Trait for Type` must provide exactly the trait's methods, with matching signatures.
+  conform(it, table) {
+    if (it.trait.args.length) return void this.unsupported('generic traits', it);
+    const trait = this.traits.get(it.trait.name);
+    if (!trait) return void this.err('E0101', `unknown trait '${it.trait.name}'`, it.trait);
+    const mine = (name) => { const s = table.get(name); return s && it.methods.includes(s.node) ? s : null; };
+    for (const tm of trait.methods) {
+      const im = mine(tm.name);
+      if (!im) {
+        // A trait method with a body is a default: the impl inherits a copy of it,
+        // checked against this impl's own type.
+        if (tm.body) {
+          const clone = structuredClone(tm);
+          // A trait default is part of the trait's contract: it is exactly as
+          // visible as the trait itself, no more.
+          clone.pub = !!trait.pub;
+          const sig = this.sigOf(clone);
+          table.set(tm.name, sig);
+          this.pending.push({ kind: 'impl', node: { methods: [clone] }, env: this.tyEnv ?? new Map(), selfType: this.selfType, table });
+          continue;
+        }
+        this.err('E0220', `impl of '${trait.name}' is missing method '${tm.name}'`, it);
+        continue;
+      }
+      // Visibility comes from the trait: a non-pub trait's methods stay private to
+      // the module even though the impl itself is visible.
+      if (im.node) im.node.pub = !!trait.pub;
+      const ts = this.sigOf(tm);
+      const same = ts.params.length === im.params.length &&
+        ts.params.every((p, i) => ty.equal(p.ty, im.params[i].ty)) && ty.equal(ts.ret, im.ret);
+      if (!same) this.err('E0221', `method '${tm.name}' does not match the signature declared in trait '${trait.name}'`, im.node);
+    }
+    for (const m of it.methods) {
+      if (!trait.methods.some((tm) => tm.name === m.name)) this.err('E0222', `'${m.name}' is not a method of trait '${trait.name}'`, m);
+    }
+  }
+
+  resolveSignature(it) {
+    switch (it.type) {
+      case 'Struct': {
+        if (it.generics.length) return;
+        const info = this.structs.get(it.name);
+        if (!info || info.node !== it) return;
+        for (const f of it.fields) {
+          if (info.fields.has(f.name)) this.err('E0102', `duplicate field '${f.name}'`, it);
+          info.fields.set(f.name, this.resolveType(f.ty));
+        }
+        break;
+      }
+      case 'Enum': {
+        if (it.generics.length) return;
+        const info = this.enums.get(it.name);
+        if (!info || info.node !== it) return;
+        for (const v of it.variants) {
+          if (info.variants.has(v.name)) this.err('E0102', `duplicate variant '${v.name}'`, it);
+          info.variants.set(v.name, v.fields.map((f) => this.resolveType(f)));
+        }
+        break;
+      }
+      case 'Fn': {
+        if (it.generics.length){if(it.isAsync)this.err('E0800','generic async functions are not supported',it);return;}
+        const sg = this.sigOf(it);
+        if(it.isAsync){
+          if(it.name.startsWith('test_'))this.err('E0800','async test functions are not supported by the synchronous test runner',it);
+          if(it.requires.length||it.ensures.length||sg.params.some(p=>!ty.isPrim(p.ty,'int64'))||(it.name==='main'?sg.ret.k!=='unit':!ty.isPrim(sg.ret,'int64')))this.err('E0800','async gate requires int64 parameters/results, unit main and no contracts',it);
+          const scan=(n,parent=null,key=null)=>{if(!n||typeof n!=='object')return;if(Array.isArray(n)){n.forEach(x=>scan(x,parent,key));return;}
+            if(n.type==='Let'&&n.pattern)this.err('E0800','async destructuring is not supported in this gate',n);
+            if(n.type==='Await'&&!((parent?.type==='Let'&&key==='init')||(parent?.type==='Return'&&key==='value')||(parent?.type==='ExprStmt'&&key==='expr')))this.err('E0800','await must be a let initializer, return value or statement in this gate',n);
+            if(['Closure','Borrow','AtomicBlock','UnsafeBlock','For','Match','Try'].includes(n.type))this.err('E0800',`${n.type} is not supported in async functions yet`,n);
+            for(const [k,v]of Object.entries(n))if(!['ty','resolved'].includes(k))scan(v,n,k);
+          };scan(it.body);
+          const hasAwait=n=>n&&typeof n==='object'&&(n.type==='Await'||Object.entries(n).some(([k,v])=>!['ty','resolved'].includes(k)&&(Array.isArray(v)?v.some(hasAwait):hasAwait(v))));
+          const validate=(n,parent=null,key=null)=>{if(!n||typeof n!=='object')return;if(Array.isArray(n)){n.forEach(x=>validate(x,parent,key));return;}
+            if(n.type==='Block'&&hasAwait(n)&&parent&&!((['If','While','Loop'].includes(parent.type)&&['then','otherwise','body'].includes(key))))this.err('E0800','await-containing blocks must be statements in this gate',n);
+            if(n.type==='If'&&hasAwait(n)&&!(parent?.type==='ExprStmt'&&key==='expr'))this.err('E0800','await-containing if must be a statement in this gate',n);
+            if(hasAwait(n)&&!['Block','Let','Return','ExprStmt','While','Loop','If','Await'].includes(n.type))this.err('E0800','this expression cannot contain await in the first async gate',n);
+            for(const[k,v]of Object.entries(n))if(!['ty','resolved'].includes(k))validate(v,n,k);
+          };validate(it.body);
+        }
+        if (it.extern && it.extern.abi === 'C') {
+          // C ABI, step 1: scalars, plus a string argument that expands to (pointer, byte length).
+          // The call itself is unsafe: foreign code can corrupt memory or abort.
+          const cScalar = new Set(['bool', 'int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64', 'float32', 'float64']);
+          const cName = t => t && t.k === 'prim' ? t.name : t && t.k === 'unit' ? 'unit' : null;
+          // A callback parameter: fn with 0-3 scalar-or-string parameters and a scalar or unit
+          // result. It crosses as a plain C function pointer; a string parameter expands to
+          // (pointer, byte length) like an extern "C" argument.
+          const cbType = t => {
+            if (!t || t.k !== 'fn') return null;
+            const ps = t.params.map(p => p && p.k === 'prim' ? p.name : null);
+            const r = t.ret && t.ret.k === 'unit' ? 'unit' : t.ret && t.ret.k === 'prim' && cScalar.has(t.ret.name) ? t.ret.name : null;
+            return ps.length <= 3 && ps.every(p => p && (cScalar.has(p) || p === 'string')) && r ? 'callback:' + (ps.join(',') || 'unit') + ':' + r : null;
+          };
+          // A record parameter or result: a named struct whose fields are all scalars. It
+          // crosses BY VALUE with the C layout of its fields (bool -> unsigned char, the
+          // fixed-width integers at their width, float32 -> float, float64 -> double), so a
+          // struct with non-scalar fields, generics or no known fields is refused.
+          const cStruct = t => {
+            if (!t || t.k !== 'named' || t.kind !== 'struct') return null;
+            const info = this.structs.get(t.name);
+            if (!info || !(info.fields instanceof Map) || info.fields.size === 0) return null;
+            for (const ft of info.fields.values()) {
+              const n = ft && ft.k === 'prim' ? ft.name : null;
+              if (!n || !cScalar.has(n)) return null;
+            }
+            return 'struct:' + t.name;
+          };
+          if (it.body || it.isAsync || it.requires.length || it.ensures.length) this.err('E0901', 'extern functions must have a semicolon, no body, async marker or contracts', it);
+          if (it.name === 'main') this.err('E0901', 'main cannot be an extern function', it);
+          const params = sg.params.map(p => cName(p.ty) ?? cbType(p.ty) ?? cStruct(p.ty)), ret = cName(sg.ret) ?? cStruct(sg.ret);
+          const badP = params.findIndex(t => !(cScalar.has(t) || t === 'string' || (t && (t.startsWith('callback:') || t.startsWith('struct:')))));
+          if (badP >= 0) this.err('E0901', `extern "C" parameter '${sg.params[badP].name ?? badP + 1}' must be a fixed-width integer, float32, float64, bool, string (passed as a pointer and a byte length), a callback fn with scalar-or-string parameters and a scalar or unit result, or a struct with only scalar fields (passed by value)`, it);
+          else if (!(ret === 'unit' || cScalar.has(ret) || ret === 'string' || (ret && ret.startsWith('struct:')))) this.err('E0901', 'extern "C" return type must be unit, bool, a fixed-width integer, float32, float64, string (an owned, NUL-terminated pointer the C side allocated with the C library\'s own allocator) or a struct with only scalar fields (returned by value)', it);
+          else it.extern = {...it.extern, params, ret};
+          (this.externC ??= new Set()).add(it.name);
+        } else if (it.extern) {
+          const allowed = new Set(['bool','string','bytes','int32','uint32','int64','float64']);
+          const callbackScalar=t=>t.k==='prim'&&['int32','float64','bool','string'].includes(t.name);
+          const abiType=t=>t.k==='fn'?(t.ret.k==='unit'&&t.params.length<=3&&t.params.every(callbackScalar)?'callback:'+(t.params.map(p=>p.name).join(',')||'unit'):null):t.k==='unit'?'unit':t.k==='prim'&&allowed.has(t.name)?t.name:null;
+          if (it.extern.abi !== 'js') this.err('E0901', 'supported extern ABI is "js"', it);
+          if (it.body || it.isAsync || it.requires.length || it.ensures.length) this.err('E0901', 'extern functions must have a semicolon, no body, async marker or contracts', it);
+          if (it.name === 'main') this.err('E0901', 'main cannot be an extern function', it);
+          const params = sg.params.map(p => abiType(p.ty)), ret = abiType(sg.ret);
+          if (params.some(t => !t || t === 'unit') || !ret || ret.startsWith('callback:')) this.err('E0901', 'extern JS signatures support bool, string, bytes, int32, uint32, int64, float64, unit returns, and unit-returning callback parameters with 0 to 3 int32/float64/bool/string arguments only', it);
+          it.extern = {...it.extern, params, ret};
+        }
+        if (this.fns.get(it.name) === null) this.fns.set(it.name, sg);
+        break;
+      }
+      case 'Trait':
+        if (it.generics.length) { this.unsupported('generic traits', it); break; }
+        this.resolveTrait(it);
+        break;
+      case 'Impl': this.resolveImpl(it); break;
+      case 'GlobalVar':
+        this.globals.get(it.name).ty=this.resolveType(it.ty);
+        if(this.hasReference(this.globals.get(it.name).ty))this.err('E0703','module vars cannot store references',it);break;
+      case 'Const':
+        if (this.consts.get(it.name) === null) this.consts.set(it.name, this.resolveType(it.ty));
+        break;
+      case 'TypeAlias': this.resolveType({ type: 'NamedType', name: it.name, args: [], line: it.line, col: it.col }); break;
+    }
+  }
+
+  checkItem(it) {
+    if (it.type === 'Struct') this.checkStructInvariants(it);
+    else if (it.type === 'Fn') this.checkFn(it);
+    else if (it.type === 'Impl') this.checkImpl(it);
+    else if (it.type === 'Const'||it.type==='GlobalVar') {
+      this.scopes = [new Map()];
+      this.ctx = { ret: UNIT, loops: 0, inEnsure: false, unsafe: 0 };
+      const t = it.type==='GlobalVar'?this.globals.get(it.name).ty:this.consts.get(it.name);
+      const vt = this.expr(it.value, t);
+      if (!this.fits(vt, t)) this.mismatch(t, vt, it.value);
+    }
+  }
+
+  checkStructInvariants(it) {
+    const info = this.structs.get(it.name);
+    if (!info || info.node !== it) return;
+    this.scopes = [new Map()];
+    this.ctx = { ret: UNIT, loops: 0, inEnsure: false, unsafe: 0 };
+    for (const [name, t] of info.fields) this.declare(name, t, false, it);
+    for (const inv of it.invariants) this.expectBool(inv);
+  }
+
+  checkImpl(it) {
+    const target = it.targetTy; // set by resolveImpl; absent when the impl itself was rejected
+    if (!target) return;
+    const saved = this.selfType;
+    this.selfType = target;
+    const table = this.methods.get(target.name);
+    for (const m of it.methods) {
+      const sig = table.get(m.name);
+      if (sig && sig.node === m) this.checkBody(m, sig);
+    }
+    this.selfType = saved;
+  }
+
+  checkFn(f) {
+    const sig = this.fns.get(f.name);
+    if (!sig || sig.node !== f) return;
+    this.checkBody(f, sig);
+  }
+
+  checkBody(f, sig) {
+    this.scopes = [new Map()];
+    this.ctx = { ret: sig.ret, loops: 0, inEnsure: false, unsafe: 0, fnName: f.name, isAsync:!!f.isAsync, inContract:false };
+    for (const p of sig.params) this.declare(p.name, p.ty, p.mut, f);
+    this.ctx.inContract=true;
+    for (const r of f.requires) this.expectBool(r);
+    if (f.ensures.length) {
+      this.push();
+      if (sig.ret.k !== 'unit') this.declare('result', sig.ret, false, f);
+      this.ctx.inEnsure = true;
+      for (const e of f.ensures) this.expectBool(e);
+      this.ctx.inEnsure = false;
+      this.pop();
+    }
+    this.ctx.inContract=false;
+    if (!f.body) return;
+    const bt = this.block(f.body, sig.ret);
+    if (f.body.tail) {
+      for (const l of this.leaves(f.body.tail)) {
+        if (this.isShielded(l) && l.type !== 'Path') this.err('E0312', 'a shielded value cannot be copied out through a reference', l);
+      }
+      if (!this.fits(bt, sig.ret)) {
+        // A body whose last statement is an `if` without `else` (or a loop) has no value;
+        // say that the end is reachable instead of the bare type mismatch.
+        if (bt?.k === 'unit' && sig.ret.k !== 'err' && f.body.tail.type === 'If') {
+          this.err('E0204', `function '${f.name}' can reach its end without returning ${ty.show(sig.ret)}`, f);
+        } else this.mismatch(sig.ret, bt, f.body.tail);
+      }
+    } else if (sig.ret.k !== 'unit' && sig.ret.k !== 'err' && !blockDiverges(f.body)) {
+      this.err('E0204', `function '${f.name}' can reach its end without returning ${ty.show(sig.ret)}`, f);
+    }
+  }
+
+  mismatch(expected, found, n) {
+    if (expected?.k === 'dyn' && found?.k === 'prim' && this.implements(found, expected.name)) {
+      return void this.err('E0602',
+        `a ${found.name} cannot be a '${expected.name}' trait object by value: a primitive carries no type tag at run time, so dispatch has nothing to read. Take a reference instead (declare the parameter or binding as '&${expected.name}'), or wrap the value in a struct`,
+        n);
+    }
+    this.err('E0200', `expected ${ty.show(expected)}, found ${ty.show(found)}`, n);
+  }
+  expectBool(e) {
+    const t = this.expr(e, prim('bool'));
+    if (!this.fits(t, prim('bool'))) this.mismatch(prim('bool'), t, e);
+  }
+
+  // ---- statements ----
+  block(b, expected) {
+    this.push();
+    for (const s of b.stmts) this.stmt(s);
+    // A `for` over an iter::Iter became two statements (see desugarIterFor); put them in the block.
+    if (b.stmts.some((s) => s.type === 'Splice')) b.stmts = b.stmts.flatMap((s) => (s.type === 'Splice' ? s.stmts : [s]));
+    let t = UNIT;
+    if (b.tail) t = this.expr(b.tail, expected);
+    else if (blockDiverges(b)) t = NEVER;
+    this.pop();
+    b.ty = t;
+    return t;
+  }
+
+  stmt(s) {
+    switch (s.type) {
+      case 'Let': {
+        // `let (a, b) = pair();`: each name takes the type of its element.
+        if (s.pattern) {
+          const it = s.init ? this.expr(s.init, null) : ERR;
+          const elems = s.pattern.elems ?? [];
+          if (it.k !== 'err') {
+            if (it.k !== 'tuple' || it.elems.length !== elems.length) {
+              this.err('E0219', `this pattern takes ${elems.length} value(s) apart, but the initialiser is ${ty.show(it)}`, s);
+            } else {
+              for (const [i, pat] of elems.entries()) {
+                if (pat.type === 'WildcardPattern') continue;
+                if (pat.type !== 'BindingPattern') {
+                  this.err('E0219', 'a let pattern may only name values, as in (a, b) or (a, _)', pat);
+                  continue;
+                }
+                this.declare(pat.name, it.elems[i], s.mutable, pat);
+              }
+            }
+          }
+          if (s.init) this.copyGuard(s.init);
+          break;
+        }
+        const ann = s.ty ? this.resolveType(s.ty) : null;
+        // An annotation that failed to resolve must not type the initialiser too, or
+        // one bad type name turns into two unrelated errors.
+        const want = ann && hasErr(ann) ? ERR : ann;
+        let t = ann;
+        if (s.init) {
+          const it = this.expr(s.init, want);
+          if (want) { if (!this.fits(it, want)) this.mismatch(want, it, s.init); }
+          else if (it.k === 'unit' || it.k === 'never') t = this.err('E0202', `cannot infer a type for '${s.name}' from ${ty.show(it)}`, s);
+          else t = it;
+        } else if (!ann) t = this.err('E0202', `cannot infer a type for '${s.name}'; add an annotation`, s);
+        else if (!s.mutable) this.err('E0203', `'let ${s.name}' needs an initial value`, s);
+        if (s.init) this.copyGuard(s.init);
+        if (s.shield && t && t.k !== 'err' && !ty.isPrim(t, 'secret')) {
+          this.err('E0311', `only 'secret' values can be shielded, found ${ty.show(t)}`, s);
+        }
+        this.declare(s.name, t, s.mutable, s, !!s.shield);
+        break;
+      }
+      case 'Return': {
+        const ret = this.ctx.ret;
+        if (s.value) {
+          const t = this.expr(s.value, ret);
+          if (this.ctx.returns) this.ctx.returns.push(t);
+          if (!this.fits(t, ret)) this.mismatch(ret, t, s.value);
+          for (const l of this.leaves(s.value)) {
+            if (this.isShielded(l) && l.type !== 'Path') this.err('E0312', 'a shielded value cannot be copied out through a reference', l);
+          }
+        } else {
+          if (this.ctx.returns) this.ctx.returns.push(UNIT);
+          if (ret.k !== 'unit' && ret.k !== 'err') this.err('E0200', `expected a ${ty.show(ret)} value after 'return'`, s);
+        }
+        break;
+      }
+      case 'Break': case 'Continue':
+        if (this.ctx.loops === 0) this.err('E0206', `'${s.type.toLowerCase()}' outside of a loop`, s);
+        break;
+      case 'While':
+        this.expectBool(s.cond);
+        this.loopBody(s.body);
+        break;
+      case 'Loop': this.loopBody(s.body); break;
+      case 'For': {
+        let it = this.expr(s.iter, null);
+        if (it.k === 'ref') it = it.inner;
+        let elem = ERR;
+        if (it.k === 'range') elem = it.elem;
+        else if (it.k === 'array') elem = it.elem;
+        else if (this.vecElem(it)) elem = this.vecElem(it);
+        else if (it.k === 'named' && this.instanceInfo.get(it.name)?.base === 'iter::Iter') {
+          // `for x in it` over an iter::Iter<T> is the loop its next() closure describes.
+          this.desugarIterFor(s);
+          for (const part of s.stmts) this.stmt(part);
+          break;
+        } else if (it.k !== 'err') this.err('E0214', `cannot iterate over ${ty.show(it)}`, s.iter);
+        if (this.containsJoin(elem)) this.err('E0800', 'iteration cannot copy concurrency handles; consume endpoints explicitly', s);
+        this.push();
+        this.declare(s.name, elem, false, s);
+        this.loopBody(s.body);
+        this.pop();
+        break;
+      }
+      case 'Assert': case 'Verify': {
+        this.expectBool(s.cond);
+        if (s.message) {
+          const mt = this.expr(s.message, prim('string'));
+          if (!this.fits(mt, prim('string'))) this.mismatch(prim('string'), mt, s.message);
+        }
+        break;
+      }
+      case 'ExprStmt': this.expr(s.expr, null); break;
+    }
+  }
+
+  // Rewrites `for x in <iter::Iter<T>> { body }` in place into the two statements
+  //   let it = <iter>;
+  //   loop { let n = (it.next)(); if core::is_none(n) { break; } let x = core::unwrap(n); body }
+  // (a 'Splice' that block() flattens), so the checker, the interpreter and every backend only
+  // see constructs they already have. The body stays a block of its own inside the loop, so it
+  // can shadow the loop variable like an ordinary for. `continue` runs the loop again and so asks
+  // for the next item; `break` and `return` act on the real enclosing loop and function.
+  desugarIterFor(s) {
+    const id = (this.iterForCount = (this.iterForCount ?? 0) + 1);
+    const src = `fn f() { let __it${id} = 0; loop { let __n${id} = (__it${id}.next)(); if core::is_none(__n${id}) { break; } let ${s.name} = core::unwrap(__n${id}); } }`;
+    const fn = parse(src).items[0];
+    const relocate = (n) => {
+      if (Array.isArray(n)) { n.forEach(relocate); return; }
+      if (!n || typeof n !== 'object') return;
+      if (typeof n.line === 'number') { n.line = s.line; n.col = s.col; }
+      for (const k of Object.keys(n)) if (k !== 'line' && k !== 'col') relocate(n[k]);
+    };
+    relocate(fn.body);
+    const [letIt, loop] = fn.body.stmts;
+    letIt.init = s.iter;
+    // The body is its own block, so it may redeclare the loop variable, as in an ordinary for.
+    loop.body.stmts.push({ type: 'ExprStmt', line: s.line, col: s.col, expr: s.body });
+    for (const k of Object.keys(s)) delete s[k];
+    Object.assign(s, { type: 'Splice', line: letIt.line, col: letIt.col, stmts: [letIt, loop] });
+  }
+
+  loopBody(b) {
+    this.ctx.loops++;
+    this.block(b, null);
+    this.ctx.loops--;
+  }
+
+  // ---- expressions ----
+  expr(e, expected) {
+    const t = this.exprInner(e, expected);
+    if(this.ctx?.inContract&&this.containsJoin(t))this.err('E0800','contracts cannot observe or consume concurrency handles',e);
+    if(this.ctx?.isAsync&&t?.k==='ref')this.err('E0800','references in async functions are not supported in this gate',e);
+    e.ty = t;
+    return t;
+  }
+
+  exprInner(e, exp) {
+    const want = exp && exp.k === 'opt' ? exp.inner : exp;
+    switch (e.type) {
+      case 'IntLit': return this.intLiteral(e.value, want, e);
+      case 'FloatLit': return want && ty.isFloat(want) ? want : prim('float64');
+      case 'DecimalLit': return want && ty.isPrim(want, 'money') ? want : prim('decimal');
+      case 'StringLit': return prim('string');
+      case 'Interp': {
+        // A hole takes any value `to_string` takes, and refuses a secret for the same
+        // reason `to_string` does: interpolation is a way to read a value out as text.
+        for (const part of e.parts) {
+          if (part.kind !== 'expr') continue;
+          const t = this.expr(part.expr, null);
+          this.checkStringValue(t, part.expr);
+        }
+        return prim('string');
+      }
+      case 'BoolLit': return prim('bool');
+      case 'NoneLit':
+        if (exp && exp.k === 'opt') return exp;
+        if (exp && exp.k === 'err') return ERR; // the expected type already failed; not a second error
+        return this.err('E0202', "cannot infer the type of 'none' here", e);
+      case 'Paren': return this.expr(e.expr, exp);
+      case 'Path': return this.path(e, want);
+      case 'StructLit': return this.structLit(e, want);
+      case 'TupleLit': {
+        if (!e.elems.length) return UNIT;
+        const want2 = exp && exp.k === 'tuple' && exp.elems.length === e.elems.length ? exp.elems : [];
+        return ty.tuple(e.elems.map((x, i) => { const t = this.expr(x, want2[i] ?? null); this.copyGuard(x); return t; }));
+      }
+      case 'ArrayLit': return this.arrayLit(e, exp);
+      case 'Block': return this.block(e, exp);
+      case 'UnsafeBlock': {
+        this.ctx.unsafe++;
+        try { return this.block(e.body, exp); } finally { this.ctx.unsafe--; }
+      }
+      case 'AtomicBlock': return this.block(e.body, exp);
+      case 'If': return this.ifExpr(e, exp);
+      case 'Match': return this.matchExpr(e, exp);
+      case 'Unary': return this.unary(e, exp);
+      case 'Binary': return this.binary(e, exp);
+      case 'Cast': return this.cast(e);
+      case 'Assign': return this.assign(e);
+      case 'Borrow': {
+        const root=this.placeRoot(e.operand);
+        if(!e.directGlobalBorrow&&root?.kind==='var'&&this.lookup(root.name)?.global)this.err('E0703','explicit references to module vars cannot escape; pass the global place directly to a borrowing function',e);
+        const t = this.expr(e.operand, exp && exp.k === 'ref' ? exp.inner : null);
+        if (e.mut) this.requireMutablePlace(e.operand, 'borrow as mutable');
+        return ty.ref(e.mut, t);
+      }
+      case 'Call': return this.call(e, exp);
+      case 'Field': return this.field(e);
+      case 'Index': return this.index(e);
+      case 'Range': {
+        const [lt, rt] = this.operands(e.lo, e.hi, null);
+        if (lt.k !== 'err' && !ty.isInt(lt)) return this.err('E0201', `ranges need integer bounds, found ${ty.show(lt)}`, e);
+        if (!this.fits(rt, lt)) this.mismatch(lt, rt, e.hi);
+        return ty.rangeType(lt);
+      }
+      case 'Old':
+        if (!this.ctx.inEnsure) this.err('E0305', "old() can only be used inside an 'ensure' clause", e);
+        return this.expr(e.expr, null);
+      case 'Closure': return this.closure(e, exp);
+      case 'Await': {
+        const t=this.expr(e.operand,null);
+        if(!this.ctx?.isAsync)this.err('E0800','await requires an async function',e);
+        if(t.name!=='FutureInt64')this.err('E0800','await requires an owned FutureInt64',e);
+        return prim('int64');
+      }
+      case 'Try': return this.tryExpr(e);
+      case 'OptionalField': return this.optionalField(e);
+      case 'OptRecv': return e.inner;
+    }
+    return this.unsupported(e.type, e);
+  }
+
+  // A closure: its parameter types come from the annotations or from the expected
+  // function type, its return type from the annotation or from the body. Free names are
+  // recorded on the node; the interpreter captures those bindings by reference, so a
+  // `var` declared outside and mutated inside stays one value.
+  closure(e, exp) {
+    const want = exp && exp.k === 'fn' && exp.params.length === e.params.length ? exp : null;
+    const params = e.params.map((p, i) => {
+      if (p.ty) return this.resolveType(p.ty);
+      if (want) return want.params[i];
+      return this.err('E0410', `cannot infer the type of closure parameter '${p.name}'; annotate it`, e);
+    });
+    const retAnn = e.ret ? this.resolveType(e.ret) : null;
+    const savedCtx = this.ctx;
+    this.push();
+    e.params.forEach((p, i) => this.declare(p.name, params[i], false, e));
+    let ret;
+    try {
+      this.ctx = {
+        ret: retAnn ?? (want ? want.ret : ERR), returns: [],
+        loops: 0, inEnsure: false, unsafe: savedCtx.unsafe, inClosure: true,
+      };
+      if (e.ret) {
+        const bt = this.block(e.body, retAnn);
+        if (!this.fits(bt, retAnn)) this.mismatch(retAnn, bt, e.body);
+        ret = retAnn;
+      } else {
+        ret = this.expr(e.body, want ? want.ret : null);
+        // Explicit returns belong to this closure, not the enclosing function.
+        // Combine every return with the body tail; never contributes no value.
+        for (const returned of this.ctx.returns) ret = this.unify(ret, returned, e);
+        if (want && ret.k === 'never') ret = want.ret;
+      }
+    } finally {
+      this.pop();
+      this.ctx = savedCtx;
+    }
+    // Free names, resolved against the scopes visible where the closure sits.
+    const captures = [];
+    const seen = new Set();
+    const collect = (n, local) => {
+      if (!n || typeof n !== 'object') return;
+      if (Array.isArray(n)) return n.forEach((x) => collect(x, local));
+      if (n.type === 'Path' && n.segments.length === 1) {
+        const name = n.segments[0];
+        if (local.has(name) || seen.has(name)) return;
+        const b = this.lookup(name);
+        if (b&&!b.global) {
+          seen.add(name);
+          captures.push({ name, mut: b.mutable, shield: !!b.shield, ty: b.ty });
+        }
+        return;
+      }
+      if (n.type === 'Block') {
+        const inner = new Set(local);
+        for (const stmt of n.stmts) collect(stmt, inner);
+        if (n.tail) collect(n.tail, inner);
+        return;
+      }
+      if (n.type === 'Let') {
+        if (n.init) collect(n.init, local);
+        const bindPattern = p => {
+          if (p.type === 'BindingPattern') local.add(p.name);
+          for (const child of p.elems ?? []) bindPattern(child);
+        };
+        if (n.pattern) bindPattern(n.pattern); else local.add(n.name);
+        return;
+      }
+      if (n.type === 'For') {
+        collect(n.iter, local);
+        const inner = new Set(local);
+        inner.add(n.name);
+        collect(n.body, inner);
+        return;
+      }
+      if (n.type === 'Closure') {
+        // A nested closure's free names are ours too, unless it binds them itself.
+        const inner = new Set(local);
+        for (const p of n.params) inner.add(p.name);
+        collect(n.body, inner);
+        return;
+      }
+      if (n.type === 'Match') {
+        collect(n.scrutinee, local);
+        for (const arm of n.arms) {
+          const inner = new Set(local);
+          const bindPattern = p => {
+            if (p.type === 'BindingPattern') inner.add(p.name);
+            for (const child of p.elems ?? []) bindPattern(child);
+            for (const child of p.alts ?? []) bindPattern(child);
+          };
+          bindPattern(arm.pattern);
+          if (arm.guard) collect(arm.guard, inner);
+          collect(arm.body, inner);
+        }
+        return;
+      }
+      for (const [k, v] of Object.entries(n)) {
+        if (k === 'ty' || k === 'resolved' || k === 'resolvedSegs' || k === 'captures' || k === 'instance' || k === 'method') continue;
+        if (v && typeof v === 'object') collect(v, local);
+      }
+    };
+    collect(e.body, new Set(e.params.map((p) => p.name)));
+    for(const c of captures)if(this.containsJoin(c.ty))this.err('E0800','closures cannot capture concurrency handles until consuming closures are implemented',e);
+    e.captures = captures;
+    e.params.forEach((p, i) => { p.tyResolved = params[i]; });
+    return ty.fnType(params, ret);
+  }
+
+  // `expr?` unwraps an optional and returns `none` from the enclosing function when it
+  // is empty, so the function's own return type has to be an optional it can produce.
+  tryExpr(e) {
+    const t = this.expr(e.operand, null);
+    if (t.k === 'err') return ERR;
+    const base = t.k === 'named' ? (this.instanceInfo.get(t.name)?.base ?? t.name) : null;
+    if (base === 'Result') return this.tryResult(e, t);
+    if (t.k !== 'opt') {
+      if (e.trap) return this.err('E0500', `core::unwrap needs an optional value, found ${ty.show(t)}`, e);
+      return this.err('E0500', `'?' needs an optional value, found ${ty.show(t)}`, e);
+    }
+    if (e.trap) return t.inner;
+    const ret = this.ctx.ret;
+    if (ret.k !== 'opt') {
+      if (ret.k !== 'err' && ret.k !== 'never') {
+        this.err('E0501', `'?' needs the enclosing function to return an optional, but it returns ${ty.show(ret)}`, e);
+      }
+      return t.inner;
+    }
+    // Only none propagates; the unwrapped payload need not match the return payload.
+    return t.inner;
+  }
+
+  // `expr?` on a Result: an Err leaves the enclosing function with that same Err, an Ok
+  // yields its payload. The enclosing function has to return a Result.
+  tryResult(e, t) {
+    const ret = this.ctx.ret;
+    const retBase = ret.k === 'named' ? (this.instanceInfo.get(ret.name)?.base ?? ret.name) : null;
+    const ok = this.enums.get(t.name)?.variants.get('Ok');
+    const payload = ok && ok.length === 1 ? ok[0] : ERR;
+    if (retBase !== 'Result') {
+      if (ret.k !== 'err' && ret.k !== 'never') {
+        this.err('E0501', `'?' on a Result needs the enclosing function to return a Result, but it returns ${ty.show(ret)}${this.ctx.fnName === 'main' && ret.k === 'unit' ? "; declare it as 'fn main() -> Result<()>' to use '?' in main" : ''}`, e);
+      }
+      return payload;
+    }
+    // Only the Err crosses the boundary, so check its fields rather than Ok's.
+    const fromErr = this.enums.get(t.name)?.variants.get('Err');
+    const toErr = this.enums.get(ret.name)?.variants.get('Err');
+    if (!fromErr || !toErr || fromErr.length !== toErr.length ||
+        fromErr.some((ft, i) => !this.fits(ft, toErr[i]))) this.mismatch(ret, t, e);
+    return payload;
+  }
+
+  // `expr?.field`: the field of the value inside an optional, or none. A receiver that is
+  // not optional has nothing to short-circuit, so `?.` reads the field plainly and the
+  // result keeps its own type.
+  //
+  // The result is `?F` for a field of type `F`, and stays `?F` (never `??F`) when the field is
+  // itself optional: at run time `none` is one value, so the two cannot be told apart and the
+  // type does not pretend they can. When the `?` came only from the short circuit (the field
+  // is not itself optional), the node is marked `chainWrapped`: an ordinary `.field` or
+  // `.method()` written right after it belongs to the same chain, see `continueChain`.
+  optionalField(e) {
+    const t = this.expr(e.object, null);
+    return this.optionalFieldOn(e, t);
+  }
+
+  optionalFieldOn(e, t) {
+    if (t.k === 'err') return ERR;
+    if (t.k !== 'opt') return this.fieldOn(t, e.name, e);
+    const ft = this.fieldOn(t.inner, e.name, e);
+    if (ft.k === 'err') return ERR;
+    if (ft.k === 'opt') return ft;
+    e.chainWrapped = true;
+    return ty.opt(ft);
+  }
+
+  // A `.field` or `.method(...)` whose receiver is a `chainWrapped` optional continues the
+  // optional chain: `a?.b.c` is `a?.b?.c`, so `none` anywhere in front skips everything after
+  // it, arguments included, and the whole chain is one `?T`. The receiver is checked once and
+  // evaluated once. A parenthesised receiver ends the chain, and so does an optional that the
+  // field itself declared (`a?.m.x` with `m: ?M` needs the explicit `?.`).
+  continueChain(object, t) {
+    return t.k === 'opt' && object.chainWrapped === true;
+  }
+
+  // `expr?.method(args)`: the receiver is checked once. When it is optional the call runs on
+  // the value inside and the result is optional too; `none` skips the call, and the
+  // arguments, entirely. A receiver that is not optional is called plainly. The callee is
+  // rewritten into an ordinary method call on an `OptRecv` node standing for the inner value.
+  optionalCall(e, known = null) {
+    const c = e.callee;
+    const t = known ?? this.expr(c.object, null);
+    if (t.k === 'err') { e.args.forEach((a) => this.expr(a, null)); return ERR; }
+    const isOpt = t.k === 'opt';
+    const recv = { type: 'OptRecv', origin: c.object, inner: isOpt ? t.inner : t, line: c.object.line, col: c.object.col, file: c.object.file };
+    e.callee = { type: 'Field', object: recv, name: c.name, line: c.line, col: c.col, file: c.file };
+    e.optional = true;
+    const r = this.methodCall(e);
+    if (r.k === 'err' || !isOpt || r.k === 'opt' || r.k === 'unit' || r.k === 'never') return r;
+    e.chainWrapped = true;
+    return ty.opt(r);
+  }
+
+  intLiteral(v, want, n) {
+    let t = want && ty.isInt(want) ? want : prim('int32');
+    if (want && ty.isFloat(want)) {
+      return this.err('E0200', `integer literal used as ${ty.show(want)}; write ${v}.0`, n);
+    }
+    const [lo, hi] = ty.intRange(t);
+    if (v < lo || v > hi) this.err('E0210', `literal ${v} does not fit in ${ty.show(t)} (${lo}..${hi})`, n);
+    return t;
+  }
+
+  path(e, exp = null) {
+    const segs = e.segments;
+    if (segs.length === 1) {
+      const name = segs[0];
+      const local = this.lookup(name);
+      if (local) return local.ty;
+      if (this.consts.has(name)) return this.consts.get(name);
+      const f = this.fns.get(name);
+      if (f && this.externC?.has(name) && !this.ctx.unsafe) this.err('E0310', `'${name}' is a foreign C function and may only be used inside an 'unsafe' block`, e);
+      if (f) {
+        if(f.node?.extern && !e.directExternCall)return this.err('E0901', 'extern JS functions must be called directly, not used as values', e);
+        if(f.node?.isAsync&&name==='main')return this.err('E0800','async main is an entry point and cannot be called',e);
+        if(f.node?.isAsync&&!e.directExternCall)return this.err('E0800','async functions must be called directly in this gate',e);
+        return ty.fnType(f.params.map((p) => p.ty), f.node?.isAsync?ty.named('struct','FutureInt64'):f.ret);
+      }
+      return this.err('E0100', `unknown name '${name}'${this.didYouMean(name)}`, e);
+    }
+    if (segs.length >= 2) {
+      const key = segs.join('::');
+      const sig = STD[key];
+      if (sig) return this.stdSignature(key, sig);
+      if (segs[0] === 'crypto') return this.err('E0100', `unknown standard library function '${segs.join('::')}'`, e);
+      const near = Object.keys(STD).filter((k) => k.startsWith(segs[0] + '::')).map((k) => k.slice(segs[0].length + 2))
+        .filter((n) => n.includes(segs[1]) || segs[1].includes(n) || editDistance(n, segs[1]) <= 2);
+      if (segs.length === 2 && near.length) {
+        return this.err('E0100', `unknown name '${key}'; did you mean ${near.slice(0, 3).map((n) => `'${segs[0]}::${n}'`).join(', ')}?`, e);
+      }
+    }
+    if (segs.length === 2) {
+      const tn = this.typeName(segs[0]);
+      const gen = this.genericTypes.get(tn);
+      if (gen) {
+        const v = gen.type === 'Enum' ? gen.variants.find((x) => x.name === segs[1]) : null;
+        if (!v) return this.err('E0100', `type '${tn}' has no variant '${segs[1]}'`, e);
+        if (v.fields.length) return this.err('E0217', `variant '${segs[1]}' carries data; call it like a function`, e);
+        const info = exp && exp.k === 'named' ? this.instanceInfo.get(exp.name) : null;
+        if (!info || info.base !== tn) return this.err('E0231', `cannot infer the type arguments of '${tn}' for '${segs[1]}'; annotate the type`, e);
+        e.resolvedSegs = [exp.name, segs[1]];
+        return exp;
+      }
+      const fields = this.enums.get(tn)?.variants.get(segs[1]);
+      if (fields) {
+        e.resolvedSegs = [tn, segs[1]];
+        const en = ty.named('enum', tn);
+        return fields.length ? ty.fnType(fields, en) : en;
+      }
+      const m = this.methods.get(tn)?.get(segs[1]);
+      if (m) {
+        if (!this.memberVisible(m.node, e)) return this.memberPrivate(`associated function '${segs[1]}'`, tn, e);
+        e.resolvedSegs = [tn, segs[1]];
+        return ty.fnType(m.params.map((p) => p.ty), m.ret);
+      }
+      if (this.enums.has(tn)) return this.err('E0100', `enum '${tn}' has no variant or function '${segs[1]}'`, e);
+      if (this.structs.has(tn)) return this.err('E0100', `type '${tn}' has no associated function '${segs[1]}'`, e);
+    }
+    return this.err('E0100', `unknown name '${segs.join('::')}'`, e);
+  }
+
+  structLit(e, exp = null) {
+    if(['JoinInt64','SenderInt64','ReceiverInt64','AtomicInt64','MutexInt64','FutureInt64','TaskInt64','AtomicBool','SenderString','ReceiverString','SenderBytes','ReceiverBytes'].includes(e.path?.join('::')))return this.err('E0800','concurrency handles are opaque and cannot be constructed',e);
+    if (e.path.length === 1 && this.genericTypes.has(this.typeName(e.path[0]))) return this.genericStructLit(e, exp);
+    const sname = this.typeName(e.path[0]);
+    if(['JoinInt64','SenderInt64','ReceiverInt64','AtomicInt64','MutexInt64','FutureInt64','TaskInt64','AtomicBool','SenderString','ReceiverString','SenderBytes','ReceiverBytes'].includes(sname))return this.err('E0800','concurrency handles are opaque and cannot be constructed',e);
+    if (e.path.length === 1 && ['Map', 'StrMap', 'StrSet'].includes(sname)) return this.err('E0801', `${sname} is a library collection and cannot be built with a struct literal; use collections::${sname === 'Map' ? 'map_new' : sname === 'StrMap' ? 'smap_new' : 'set_new'}()`, e);
+    if (e.path.length !== 1 || !this.structs.has(sname)) {
+      return this.err('E0101', `unknown struct '${e.path.join('::')}'`, e);
+    }
+    e.resolved = sname;
+    const info = this.structs.get(sname);
+    const seen = new Set();
+    for (const f of e.fields) {
+      if (!info.fields.has(f.name)) { this.err('E0208', `struct '${e.path[0]}' has no field '${f.name}'`, e); this.expr(f.value, null); continue; }
+      if (info.pubFields && !info.pubFields.has(f.name) && !this.sameModule(info.node, e)) { seen.add(f.name); this.memberPrivate(`field '${f.name}'`, sname, e); this.expr(f.value, null); continue; }
+      if (seen.has(f.name)) this.err('E0102', `field '${f.name}' given twice`, e);
+      seen.add(f.name);
+      const want = info.fields.get(f.name);
+      const t = this.expr(f.value, want);
+      this.copyGuard(f.value);
+      if (!this.fits(t, want)) this.mismatch(want, t, f.value);
+    }
+    const missing = [...info.fields.keys()].filter((k) => !seen.has(k));
+    if (missing.length) this.err('E0215', `missing field(s) in '${sname}': ${missing.join(', ')}`, e);
+    return ty.named('struct', sname);
+  }
+
+  arrayLit(e, exp) {
+    const want = exp && exp.k === 'array' ? exp.elem : null;
+    if (!e.elems.length) {
+      if (want) return ty.array(want, 0n);
+      return this.err('E0202', 'cannot infer the element type of an empty array', e);
+    }
+    const first = this.expr(e.elems[0], want);
+    this.copyGuard(e.elems[0]);
+    for (const x of e.elems.slice(1)) {
+      const t = this.expr(x, first);
+      this.copyGuard(x);
+      if (!this.fits(t, first)) this.mismatch(first, t, x);
+    }
+    return ty.array(first, BigInt(e.elems.length));
+  }
+
+  unify(a, b, n) {
+    if (a.k === 'never') return b;
+    if (b.k === 'never') return a;
+    if (ty.assignable(b, a)) return a;
+    if (ty.assignable(a, b)) return b;
+    this.err('E0200', `branches have different types: ${ty.show(a)} and ${ty.show(b)}`, n);
+    return ERR;
+  }
+
+  ifExpr(e, exp) {
+    this.expectBool(e.cond);
+    const a = this.block(e.then, exp);
+    if (!e.otherwise) {
+      if (exp && exp.k !== 'unit' && a.k !== 'unit' && a.k !== 'never') {
+        return this.err('E0205', "'if' without 'else' has no value", e);
+      }
+      return UNIT;
+    }
+    const b = e.otherwise.type === 'If' ? this.expr(e.otherwise, exp) : this.block(e.otherwise, exp);
+    return this.unify(a, b, e);
+  }
+
+  // Types the operand that is not a bare literal first, so the literal can adopt its type.
+  operands(l, r, exp) {
+    if (isLiteralish(l) && !isLiteralish(r)) {
+      const rt = this.expr(r, exp);
+      const lt = this.expr(l, rt);
+      return [lt, rt];
+    }
+    const lt = this.expr(l, exp);
+    const rt = this.expr(r, lt);
+    return [lt, rt];
+  }
+
+  // A decimal literal next to money stays a plain decimal: money * 3d scales the amount,
+  // it is not money * money.
+  mulOperands(l, r, exp) {
+    const decLit = (x) => x.type === 'DecimalLit';
+    if (decLit(r) && !isLiteralish(l)) {
+      const lt = this.expr(l, exp);
+      return [lt, this.expr(r, ty.isPrim(lt, 'money') ? prim('decimal') : lt)];
+    }
+    if (decLit(l) && !isLiteralish(r)) {
+      const rt = this.expr(r, exp);
+      return [this.expr(l, ty.isPrim(rt, 'money') ? prim('decimal') : rt), rt];
+    }
+    return this.operands(l, r, exp);
+  }
+
+  unary(e, exp) {
+    if (e.op === '-' && e.operand.type === 'IntLit') {
+      const want = exp && exp.k === 'opt' ? exp.inner : exp;
+      const t = want && ty.isInt(want) ? want : prim('int32');
+      if (!ty.isSigned(t)) return this.err('E0201', `cannot negate a literal of unsigned type ${ty.show(t)}`, e);
+      const [lo, hi] = ty.intRange(t);
+      const v = -e.operand.value;
+      if (v < lo || v > hi) this.err('E0210', `literal ${v} does not fit in ${ty.show(t)}`, e);
+      e.operand.ty = t;
+      return t;
+    }
+    const t = this.expr(e.operand, e.op === '*' ? null : exp);
+    if (t.k === 'err') return ERR;
+    switch (e.op) {
+      case '-':
+        if ((ty.isInt(t) && ty.isSigned(t)) || ty.isFloat(t) || ty.isPrim(t, 'decimal') || ty.isPrim(t, 'money')) return t;
+        return this.err('E0201', `cannot negate ${ty.show(t)}`, e);
+      case '!':
+        if (ty.isPrim(t, 'bool')) return t;
+        return this.err('E0201', `'!' needs bool, found ${ty.show(t)}`, e);
+      case '~':
+        if (ty.isInt(t)) return t;
+        return this.err('E0201', `'~' needs an integer, found ${ty.show(t)}`, e);
+      case '*':
+        if (t.k === 'ref') return t.inner;
+        return this.err('E0201', `cannot dereference ${ty.show(t)}`, e);
+    }
+    return ERR;
+  }
+
+  binary(e, exp) {
+    const op = e.op;
+    if (op === '&&' || op === '||') {
+      this.expectBool(e.left);
+      this.expectBool(e.right);
+      return prim('bool');
+    }
+    if (op === '??') {
+      const lt = this.expr(e.left, null);
+      if (lt.k === 'err') return ERR;
+      if (lt.k !== 'opt') return this.err('E0201', `'??' needs an optional on the left, found ${ty.show(lt)}`, e);
+      const rt = this.expr(e.right, lt.inner);
+      if (!this.fits(rt, lt.inner)) this.mismatch(lt.inner, rt, e.right);
+      return lt.inner;
+    }
+    const isCmp = COMPARE.has(op) || op === '==' || op === '!=';
+    let lt, rt;
+    if (op === '<<' || op === '>>') {
+      // The shift amount never decides the result type, so `1 << n` follows the context.
+      lt = this.expr(e.left, exp);
+      rt = this.expr(e.right, null);
+    } else if (op === '*') [lt, rt] = this.mulOperands(e.left, e.right, exp);
+    else [lt, rt] = this.operands(e.left, e.right, isCmp ? null : exp);
+    return this.binResult(op, lt, rt, e);
+  }
+
+  binResult(op, lt, rt, n) {
+    if (lt.k === 'err' || rt.k === 'err') return COMPARE.has(op) || op === '==' || op === '!=' ? prim('bool') : ERR;
+    const bad = (hint = '') => this.err('E0201', `operator '${op}' cannot be applied to ${ty.show(lt)} and ${ty.show(rt)}${hint}`, n);
+
+    if (op === '==' || op === '!=') {
+      if (!ty.equal(lt, rt)) return bad(' (convert one side with `as`)'), prim('bool');
+      if (this.containsSecret(lt)) {
+        this.err('E0301', "values containing a 'secret' cannot be compared with '=='; use crypto::secret_eq", n);
+      } else if (lt.k === 'fn') this.err('E0201', 'functions cannot be compared', n);
+      return prim('bool');
+    }
+    if (COMPARE.has(op)) {
+      const orderable = ty.isInt(lt) || ty.isFloat(lt) || ['decimal', 'money', 'timestamp', 'string'].some((p) => ty.isPrim(lt, p));
+      if (!orderable || !ty.equal(lt, rt)) bad(ty.equal(lt, rt) ? '' : ' (convert one side with `as`)');
+      return prim('bool');
+    }
+    if (op === '<<' || op === '>>') {
+      if (!ty.isInt(lt) || !ty.isInt(rt)) return bad();
+      return lt;
+    }
+    if (BITWISE.has(op)) {
+      if (!ty.isInt(lt) || !ty.equal(lt, rt)) return bad();
+      return lt;
+    }
+    // + - * / %
+    if (ty.isInt(lt) || ty.isFloat(lt)) {
+      if (!ty.equal(lt, rt)) return bad(' (there are no implicit numeric conversions; use `as`)');
+      if (op === '%' && ty.isFloat(lt)) return bad();
+      return lt;
+    }
+    const isDec = ty.isPrim(lt, 'decimal'), isMoney = ty.isPrim(lt, 'money');
+    const noRound = () => this.err('E0211', `'${op}' on ${ty.show(lt)} needs an explicit rounding rule; use div_round(a, b, scale, mode)`, n);
+    if (isDec && ty.isPrim(rt, 'decimal')) {
+      if (op === '/') return noRound();
+      if (op === '%') return bad();
+      return lt;
+    }
+    if (isMoney) {
+      if ((op === '+' || op === '-') && ty.isPrim(rt, 'money')) return lt;
+      if (op === '*' && ty.isPrim(rt, 'decimal')) return lt;
+      if (op === '/' && (ty.isPrim(rt, 'decimal') || ty.isPrim(rt, 'money'))) return noRound();
+      return bad(' (money may be added to money or scaled by a decimal)');
+    }
+    if (ty.isPrim(lt, 'decimal') && ty.isPrim(rt, 'money') && op === '*') return rt;
+    if (ty.isPrim(lt, 'string') && ty.isPrim(rt, 'string') && op === '+') return lt;
+    return bad();
+  }
+
+  cast(e) {
+    const to = this.resolveType(e.ty);
+    const from = this.expr(e.expr, isLiteralish(e.expr) && ty.isInt(to) ? to : null);
+    if (from.k === 'err' || to.k === 'err' || ty.equal(from, to)) return to;
+    if (ty.isPrim(from, 'secret') || ty.isPrim(to, 'secret')) {
+      return this.err('E0303', "'secret' values cannot be converted with 'as'", e), to;
+    }
+    const num = (t) => ty.isInt(t) || ty.isFloat(t);
+    const ok =
+      (num(from) && num(to)) ||
+      (ty.isInt(from) && ty.isPrim(to, 'decimal')) ||
+      (ty.isPrim(from, 'decimal') && (ty.isInt(to) || ty.isFloat(to) || ty.isPrim(to, 'money'))) ||
+      (ty.isPrim(from, 'money') && ty.isPrim(to, 'decimal')) ||
+      (ty.isPrim(from, 'timestamp') && ty.isPrim(to, 'int64')) ||
+      (ty.isPrim(from, 'int64') && ty.isPrim(to, 'timestamp'));
+    if (!ok) {
+      const why = ty.isFloat(from) && ty.isPrim(to, 'decimal') ? ' (a float cannot become an exact decimal)' : '';
+      this.err('E0207', `cannot convert ${ty.show(from)} to ${ty.show(to)}${why}`, e);
+    }
+    return to;
+  }
+
+  // The variable a place expression ultimately lives in, or null if it is not a place.
+  placeRoot(e) {
+    switch (e.type) {
+      case 'Path': return e.segments.length === 1 ? { kind: 'var', name: e.segments[0] } : null;
+      case 'Paren': return this.placeRoot(e.expr);
+      case 'OptRecv': return this.placeRoot(e.origin);
+      case 'Field': case 'Index': return this.placeRoot(e.object);
+      case 'Unary':
+        return e.op === '*' ? { kind: 'deref', ref: e.operand.ty } : null;
+    }
+    return null;
+  }
+
+  requireMutablePlace(e, what) {
+    const root = this.placeRoot(e);
+    if (!root) return this.err('E0304', `cannot ${what}: not an assignable place`, e);
+    if (root.kind === 'deref') {
+      if (root.ref && root.ref.k === 'ref' && !root.ref.mut) this.err('E0300', `cannot ${what} through a shared reference`, e);
+      return;
+    }
+    const local = this.lookup(root.name);
+    if (!local) {
+      if (this.consts.has(root.name)) this.err('E0300', `cannot ${what}: '${root.name}' is a constant`, e);
+      return;
+    }
+    if (!local.mutable && !(local.ty.k === 'ref' && local.ty.mut)) {
+      this.err('E0300', `cannot ${what}: '${root.name}' is not mutable (declare it with 'var')`, e);
+    }
+  }
+
+  assign(e) {
+    const tt = this.expr(e.target, null);
+    this.requireMutablePlace(e.target, 'assign');
+    const vt = this.expr(e.value, tt);
+    if (e.op === '=') this.copyGuard(e.value);
+    if (e.op === '=') {
+      if (!this.fits(vt, tt)) this.mismatch(tt, vt, e.value);
+    } else {
+      const res = this.binResult(e.op.slice(0, -1), tt, vt, e);
+      if (!this.fits(res, tt)) this.mismatch(tt, res, e);
+    }
+    return UNIT;
+  }
+
+  concurrentCall(e) {
+    const name=e.callee.segments.join('::');
+    if(this.ctx?.inContract)this.err('E0800','concurrency operations are not allowed in contracts',e);
+    const integer=prim('int64'), handle=ty.named('struct','JoinInt64');
+    const sender=ty.named('struct','SenderInt64'),receiver=ty.named('struct','ReceiverInt64');
+    const atomic=ty.named('struct','AtomicInt64'),mutex=ty.named('struct','MutexInt64');
+    if(this.ctx?.isAsync&&!['concurrent::sleep_int64','concurrent::start_int64','concurrent::task_result','concurrent::cancel_task'].includes(name))this.err('E0800','blocking concurrency operations cannot run inside async functions in this gate',e);
+    if(name==='concurrent::mutex_try_update'){
+      const ret=this.builtin(e,[ty.ref(false,mutex),ty.fnType([integer],integer)],ty.opt(integer));
+      const fn=e.args[1],sig=fn?.type==='Path'&&fn.segments.length===1&&!this.lookup(fn.segments[0])?this.fns.get(fn.segments[0]):null;
+      if(!sig||sig.node?.extern)this.err('E0800','mutex_try_update requires a top-level fn(int64) -> int64',fn??e);
+      e.concurrentWorker=sig?.node?.name??null;return ret;
+    }
+    if(name==='concurrent::mutex_update'){
+      const ret=this.builtin(e,[ty.ref(false,mutex),ty.fnType([integer],integer)],integer);
+      const fn=e.args[1],sig=fn?.type==='Path'&&fn.segments.length===1&&!this.lookup(fn.segments[0])?this.fns.get(fn.segments[0]):null;
+      if(!sig||sig.node?.extern)this.err('E0800','mutex_update requires a top-level fn(int64) -> int64',fn??e);
+      e.concurrentWorker=sig?.node?.name??null;return ret;
+    }
+    const task=ty.named('struct','TaskInt64'),future=ty.named('struct','FutureInt64');
+    if(['concurrent::start_int64','concurrent::task_result','concurrent::cancel_task'].includes(name)&&!this.ctx?.isAsync)this.err('E0800','async task operations require an async function',e);
+    const str=prim('string'),byt=prim('bytes');
+    const mk=(tag,pay)=>{const S=ty.named('struct','Sender'+tag),R=ty.named('struct','Receiver'+tag);const l=tag.toLowerCase();return {['channel_'+l]:[[integer],ty.tuple([S,R])],['send_'+l]:[[ty.ref(false,S),pay],UNIT],['recv_'+l]:[[ty.ref(false,R)],pay],['try_send_'+l]:[[ty.ref(false,S),pay],prim('bool')],['try_recv_'+l]:[[ty.ref(false,R)],ty.opt(pay)],['clone_sender_'+l]:[[ty.ref(false,S)],S],['close_sender_'+l]:[[S],UNIT],['close_receiver_'+l]:[[R],UNIT]};};
+    const payloadOps={...mk('String',str),...mk('Bytes',byt)};
+    const payloadWant={spawn_atomic_bool:ty.named('struct','AtomicBool'),spawn_string:str,spawn_bytes:byt,spawn_sender_string:ty.named('struct','SenderString'),spawn_receiver_string:ty.named('struct','ReceiverString'),spawn_sender_bytes:ty.named('struct','SenderBytes'),spawn_receiver_bytes:ty.named('struct','ReceiverBytes')};
+    const abool=ty.named('struct','AtomicBool'),boolean=prim('bool');
+    const ops={...payloadOps,atomic_bool:[[boolean],abool],clone_atomic_bool:[[ty.ref(false,abool)],abool],atomic_load_bool:[[ty.ref(false,abool)],boolean],atomic_store_bool:[[ty.ref(false,abool),boolean],UNIT],atomic_swap_bool:[[ty.ref(false,abool),boolean],boolean],atomic_compare_swap_bool:[[ty.ref(false,abool),boolean,boolean],boolean],clone_sender:[[ty.ref(false,sender)],sender],try_send_int64:[[ty.ref(false,sender),integer],prim('bool')],try_recv_int64:[[ty.ref(false,receiver)],ty.opt(integer)],start_int64:[[future],task],task_result:[[task],future],cancel_task:[[task],UNIT],sleep_int64:[[integer],ty.named('struct','FutureInt64')],atomic_int64:[[integer],atomic],clone_atomic:[[ty.ref(false,atomic)],atomic],atomic_load:[[ty.ref(false,atomic)],integer],atomic_store:[[ty.ref(false,atomic),integer],UNIT],atomic_add:[[ty.ref(false,atomic),integer],integer],mutex_int64:[[integer],mutex],clone_mutex:[[ty.ref(false,mutex)],mutex],channel_int64:[[integer],ty.tuple([sender,receiver])],send_int64:[[ty.ref(false,sender),integer],UNIT],recv_int64:[[ty.ref(false,receiver)],integer],close_sender:[[sender],UNIT],close_receiver:[[receiver],UNIT]};
+    const op=e.callee.segments.length===2?ops[e.callee.segments[1]]:null;if(op)return this.builtin(e,op[0],op[1]);
+    if((['spawn_int64','spawn_sender_int64','spawn_receiver_int64','spawn_atomic_int64','spawn_mutex_int64'].includes(e.callee.segments[1])||payloadWant[e.callee.segments[1]])&&e.callee.segments.length===2){
+      if(e.args.length!==2){for(const a of e.args)this.expr(a,null);return this.err('E0800','spawn_int64 takes a top-level worker and an int64 input',e);}
+      const worker=e.args[0];
+      const want=payloadWant[e.callee.segments[1]]??({spawn_sender_int64:sender,spawn_receiver_int64:receiver,spawn_atomic_int64:atomic,spawn_mutex_int64:mutex})[e.callee.segments[1]]??integer;
+      this.expr(worker,null);const input=this.expr(e.args[1],want);
+      const sig=worker.type==='Path'&&worker.segments.length===1&&!this.lookup(worker.segments[0])?this.fns.get(worker.segments[0]):null;
+      if(!sig||(sig.node?.extern||sig.node?.isAsync)||sig.params.length!==1||!this.fits(sig.params[0].ty,want)||!ty.isPrim(sig.ret,'int64'))this.err('E0800',`worker must be a top-level fn(${ty.show(want)}) -> int64; references and capturing closures are not Send in this gate`,worker);
+      if(!this.fits(input,want))this.mismatch(want,input,e.args[1]);
+      e.concurrentWorker=sig?.node?.name??null;
+      return handle;
+    }
+    if(name==='concurrent::join_int64'){
+      if(e.args.length!==1){for(const a of e.args)this.expr(a,null);return this.err('E0800','join_int64 takes one owned JoinInt64 handle',e);}
+      const ht=this.expr(e.args[0],handle);
+      if(!this.fits(ht,handle))this.mismatch(handle,ht,e.args[0]);
+      return integer;
+    }
+    for(const a of e.args)this.expr(a,null);
+    return this.err('E0800',`unknown concurrency operation '${name}'`,e);
+  }
+
+  call(e, exp = null) {
+    for(const arg of e.args)if(arg.type==='Borrow')arg.directGlobalBorrow=true;
+    const c = e.callee;
+    if(c.type==='Path'&&c.segments[0]==='concurrent')return this.concurrentCall(e);
+
+    if (c.type === 'Path' && c.segments.length === 1 && !this.lookup(c.segments[0]) && this.genericFns.has(c.segments[0])) {
+      return this.genericFnCall(e, exp);
+    }
+    if (c.type === 'Path' && c.segments.length === 2 && this.genericTypes.has(this.typeName(c.segments[0]))) {
+      return this.genericTypeCall(e, this.typeName(c.segments[0]), c.segments[1], exp);
+    }
+    if (c.type === 'Path' && c.segments.length === 1) {
+      const name = c.segments[0];
+      if (!this.lookup(name) && !this.fns.has(name)) {
+        if (name === 'print') return this.builtin(e, [prim('string')], UNIT);
+        if (name === 'len') {
+          const a = e.args.length === 1 ? this.expr(e.args[0], null) : ERR;
+          if (e.args.length !== 1) this.err('E0216', "'len' takes one argument", e);
+          else if (!this.lenable(a)) this.err('E0200', `'len' needs an array, string or bytes, found ${ty.show(a)}`, e.args[0]);
+          return prim('uint64');
+        }
+      }
+    }
+    if (c.type === 'Path' && c.segments.length === 1 && !this.lookup(c.segments[0]) && !this.fns.has(c.segments[0])) {
+      if (c.segments[0] === 'to_string') {
+        if (e.args.length !== 1) return this.err('E0216', "'to_string' takes one argument", e);
+        const a = this.expr(e.args[0], null);
+        this.checkStringValue(a, e.args[0]);
+        return prim('string');
+      }
+      if (c.segments[0] === 'div_round') return this.divRound(e);
+    }
+    if (c.type === 'Field') return this.methodCall(e);
+    if (c.type === 'OptionalField') return this.optionalCall(e);
+    if(c.type === 'Path')c.directExternCall=true;
+    const ct = this.expr(c, null);
+    if (ct.k === 'err') { e.args.forEach((a) => this.expr(a, null)); return ERR; }
+    if (ct.k !== 'fn') {
+      e.args.forEach((a) => this.expr(a, null));
+      return this.err('E0217', `${ty.show(ct)} is not callable`, e);
+    }
+    if (c.type === 'Path' && c.segments.length >= 2 && STD[c.segments.join('::')] &&
+        (ct.params.some((p) => this.hasTvar(p)) || this.hasTvar(ct.ret))) {
+      return this.genericStdCall(e, ct);
+    }
+    if (c.type === 'Path' && c.segments.join('::') === 'core::ok') {
+      if (e.args.length !== 1) return this.err('E0216', 'core::ok takes one argument', e);
+      const info = exp?.k === 'named' ? this.instanceInfo.get(exp.name) : null;
+      const payload = this.expr(e.args[0], info?.base === 'Result' ? info.args[0] : null);
+      const result = this.genericTypes.get('Result');
+      return result ? this.instantiateType(result, [payload], e) : ERR;
+    }
+    // An Err is still a Result, not an untyped escape hatch. When no success
+    // payload is known, never records that this value cannot contain an Ok.
+    if (c.type === 'Path' && c.segments.join('::') === 'core::err') {
+      this.builtin(e, ct.params, ct.ret);
+      const info = exp?.k === 'named' ? this.instanceInfo.get(exp.name) : null;
+      const payload = info?.base === 'Result' ? info.args[0] : NEVER;
+      const result = this.genericTypes.get('Result');
+      if (!result) return this.err('E0231', 'core::err needs the generic Result type from the prelude', e);
+      return this.instantiateType(result, [payload], e);
+    }
+    // unwrap_or gives the Ok payload type of its Result argument, so `let n = core::unwrap_or(r, 0)`
+    // has a concrete type; as `any` the binding stayed untyped and arithmetic on it failed.
+    if (c.type === 'Path' && c.segments.join('::') === 'core::unwrap_or' && e.args.length === 2) {
+      const rt = this.expr(e.args[0], null);
+      const info = rt.k === 'named' ? this.instanceInfo.get(rt.name) : null;
+      const payload = info?.base === 'Result' ? info.args[0] : null;
+      const ft = this.expr(e.args[1], payload);
+      if (payload && !this.fits(ft, payload)) this.mismatch(payload, ft, e.args[1]);
+      this.guardUserArgs(e);
+      if(e.args.some(a=>this.containsJoin(a.ty)))this.err('E0800','generic standard-library value helpers cannot read concurrency handles; use explicit consuming operations',e);
+      return payload ?? ct.ret;
+    }
+    // or_else on an optional has the optional's payload type (or the optional itself when the
+    // fallback is optional too), for the same reason as unwrap_or above.
+    if (c.type === 'Path' && c.segments.join('::') === 'core::or_else' && e.args.length === 2 && e.args[0].type !== 'NoneLit') {
+      const ot = this.expr(e.args[0], null);
+      const known = ot.k === 'opt' && ot.inner.k !== 'never' && ot.inner.k !== 'err';
+      const ft = this.expr(e.args[1], known ? ot.inner : null);
+      this.guardUserArgs(e);
+      if(e.args.some(a=>this.containsJoin(a.ty)))this.err('E0800','generic standard-library value helpers cannot read concurrency handles; use explicit consuming operations',e);
+      if (!known) return ct.ret;
+      if (ft.k === 'opt') return this.fits(ft, ot) ? ot : (this.mismatch(ot, ft, e.args[1]), ot);
+      if (!this.fits(ft, ot.inner)) this.mismatch(ot.inner, ft, e.args[1]);
+      return ot.inner;
+    }
+    // clone returns the value behind a reference, with its concrete type intact.
+    // Treating its result as `any` loses method resolution for inferred bindings.
+    if (c.type === 'Path' && c.segments.join('::') === 'core::clone') {
+      if (e.args.length !== 1) {
+        e.args.forEach((a) => this.expr(a, null));
+        return this.err('E0216', `expected 1 argument(s), found ${e.args.length}`, e);
+      }
+      const value = this.expr(e.args[0], null);
+      if(this.containsJoin(value))return this.err('E0800','concurrency handles cannot be cloned',e);
+      this.guardUserArgs(e);
+      return value.k === 'ref' ? value.inner : value;
+    }
+    const isStd = c.type === 'Path' && c.segments.length === 2 && c.segments[0] === 'crypto';
+    if (isStd && c.segments[1] === 'reveal' && !this.ctx.unsafe) {
+      this.err('E0310', "crypto::reveal exposes secret bytes and may only be called inside an 'unsafe' block", e);
+    }
+    // The ffi:: natives call an address the compiler never saw the signature of: a wrong call
+    // shape is undefined behaviour, not a located error, so they need the same marker the
+    // extern "C" declarations do.
+    if (c.type === 'Path' && c.segments.length === 2 && c.segments[0] === 'ffi' && !this.ctx.unsafe) {
+      this.err('E0310', `'${c.segments.join('::')}' calls into foreign code and may only be used inside an 'unsafe' block`, e);
+    }
+    const r = this.builtin(e, ct.params, ct.ret);
+    if (c.type === 'Path' && c.segments.join('::') === 'testing::eq') {
+      for (const arg of e.args.slice(0, 2)) {
+        if (arg.ty && this.containsFn(arg.ty)) this.err('E0200', `testing::eq cannot compare functions: the argument is ${ty.show(arg.ty)}; compare the values the function returns`, arg);
+      }
+    }
+    if(c.type==='Path'&&STD[c.segments.join('::')]&&e.args.some(a=>this.containsJoin(a.ty)))this.err('E0800','generic standard-library value helpers cannot read concurrency handles; use explicit consuming operations',e);
+    if (!isStd) {
+      for (const a of e.args) {
+        for (const l of this.leaves(a)) {
+          if (this.isShielded(l)) this.err('E0313', 'a shielded value cannot be passed by value to this call; pass a reference (&name) or use a crypto function', l);
+        }
+      }
+    }
+    return r;
+  }
+
+  guardUserArgs(e) {
+    for (const a of e.args) {
+      for (const l of this.leaves(a)) {
+        if (this.isShielded(l)) this.err('E0313', 'a shielded value cannot be passed by value to this call; pass a reference (&name) or use a crypto function', l);
+      }
+    }
+  }
+
+  methodCall(e) {
+    const c = e.callee;
+    const ot = this.expr(c.object, null);
+    if (!e.optional && this.continueChain(c.object, ot)) {
+      e.callee = { type: 'OptionalField', object: c.object, name: c.name, line: c.line, col: c.col, file: c.file };
+      return this.optionalCall(e, ot);
+    }
+    const untyped = () => e.args.forEach((a) => this.expr(a, null));
+    if (ot.k === 'err') { untyped(); return ERR; }
+    const objIsRef = ot.k === 'ref';
+    const base = objIsRef ? ot.inner : ot;
+    if (base.k === 'dyn') return this.dynMethodCall(e, base, ot);
+    if (base.k !== 'named' && base.k !== 'prim') { untyped(); return this.err('E0225', `${ty.show(base)} has no methods`, e); }
+    if(this.vecElem(base)&&c.name==='get'&&this.containsJoin(this.vecElem(base)))this.err('E0800','Vec.get cannot copy a concurrency handle; use pop or remove',e);
+    const m = this.methods.get(base.name)?.get(c.name);
+    if (!m) {
+      const tmpl = this.methodTemplates.get(base.name)?.get(c.name);
+      if (tmpl) return this.genericMethodCall(e, base, tmpl, ot, objIsRef);
+      untyped();
+      // A field holding a function is not a method, and "no method" would send the reader
+      // looking for a missing impl. The field is there; it just needs brackets.
+      const fieldTy = base.kind === 'struct' ? this.structs.get(base.name)?.fields.get(c.name) : null;
+      if (fieldTy && fieldTy.k === 'fn') {
+        return this.err('E0225', `'${c.name}' is a field of '${base.name}' that holds a function, not a method; call it as (value.${c.name})(...)`, e);
+      }
+      let hint = '';
+      if (base.name === 'string') {
+        const lib = Object.keys(STD).filter((k) => k.startsWith('string::') && k.slice(8) === c.name);
+        if (c.name === 'len') hint = "; use len(s) or string::char_len(s)";
+        else if (lib.length) hint = `; strings use the library function ${lib[0]}(s, ...)`;
+      }
+      return this.err('E0225', `type '${base.name}' has no method '${c.name}'${hint}`, e);
+    }
+    if (!this.memberVisible(m.node, e)) {
+      untyped();
+      return this.memberPrivate(`method '${c.name}'`, base.name, e);
+    }
+    if (!m.params[0] || !m.params[0].isSelf) {
+      untyped();
+      return this.err('E0226', `'${c.name}' is an associated function; call it as ${base.name}::${c.name}(...)`, e);
+    }
+    const st = m.params[0].ty;
+    const mode = st.k === 'ref' ? (st.mut ? 'refmut' : 'ref') : 'value';
+    if (mode === 'refmut') {
+      if (objIsRef) {
+        if (!ot.mut) this.err('E0300', `cannot call '${c.name}', which mutates its receiver, through a shared reference`, e);
+      } else this.requireMutablePlace(c.object, `call '${c.name}', which mutates its receiver`);
+    } else if (mode === 'value') this.copyGuard(c.object);
+    e.method = { owner: base.name, name: c.name, mode, objIsRef };
+    const r = this.builtin(e, m.params.slice(1).map((p) => p.ty), m.ret);
+    this.guardUserArgs(e);
+    return r;
+  }
+
+  // A call on a trait object: the signature comes from the trait, the implementation
+  // from the value's own type at run time.
+  dynMethodCall(e, base, ot) {
+    const c = e.callee;
+    const untyped = () => e.args.forEach((a) => this.expr(a, null));
+    const sig = this.traitSigs.get(base.name)?.get(c.name);
+    if (!sig) { untyped(); return this.err('E0225', `trait '${base.name}' has no method '${c.name}'`, e); }
+    const st = sig.params[0]?.ty;
+    const mode = st && st.k === 'ref' ? (st.mut ? 'refmut' : 'ref') : 'value';
+    if (mode === 'value') {
+      untyped();
+      return this.err('E0601', `'${c.name}' takes self by value, so it cannot be called on a trait object; declare it with &self`, e);
+    }
+    if (mode === 'refmut') {
+      if (ot.k === 'ref') {
+        if (!ot.mut) this.err('E0300', `cannot call '${c.name}', which mutates its receiver, through a shared reference`, e);
+      } else {
+        // An owning trait object is a place like any other: a mutating method needs the
+        // binding itself to be mutable, exactly as it would on the concrete type.
+        this.requireMutablePlace(c.object, `call '${c.name}', which mutates its receiver`);
+      }
+    }
+    e.method = { owner: base.name, name: c.name, mode, dyn: true, objIsRef: ot.k === 'ref' };
+    return this.builtin(e, sig.params.slice(1).map((p) => p.ty), sig.ret);
+  }
+
+  // `x.m<T>(...)` where `m` is a generic method: T comes from the arguments, and the
+  // call goes to a fresh copy named `m<T>`.
+  genericMethodCall(e, base, tmpl, ot, objIsRef) {
+    const c = e.callee;
+    const untyped = () => e.args.forEach((a) => this.expr(a, null));
+    const node = tmpl.node;
+    if (!this.memberVisible(node, e)) { untyped(); return this.memberPrivate(`method '${c.name}'`, base.name, e); }
+    const rest = node.params.filter((p) => p.name !== 'self');
+    if (e.args.length !== rest.length) {
+      untyped();
+      return this.err('E0216', `expected ${rest.length} argument(s), found ${e.args.length}`, e);
+    }
+    const params = new Set(node.generics.map((g) => g.name));
+    const binds = new Map();
+    let types;
+    this.withEnv(tmpl.env, () => {
+      types = this.inferArgs(e.args, rest.map((p) => p.ty ?? null), params, binds, null);
+    });
+    const bad = this.unbound(node.generics, binds, node.name, e);
+    if (bad) return bad;
+    const args = node.generics.map((g) => binds.get(g.name));
+    const key = `${node.name}<${args.map(ty.show).join(',')}>`;
+    let table = this.methods.get(base.name);
+    if (!table) { table = new Map(); this.methods.set(base.name, table); }
+    let sig = table.get(key);
+    if (!sig) {
+      const clone = structuredClone(node);
+      clone.generics = [];
+      clone.name = key;
+      const env = new Map([...tmpl.env, ...node.generics.map((g, i) => [g.name, args[i]])]);
+      const savedSelf = this.selfType;
+      this.selfType = base;
+      this.withEnv(env, () => {
+        sig = this.sigOf(clone);
+        table.set(key, sig);
+        this.pending.push({ kind: 'impl', node: { methods: [clone] }, env, selfType: base, table });
+      });
+      this.selfType = savedSelf;
+    }
+    const st = sig.params[0].ty;
+    const mode = st.k === 'ref' ? (st.mut ? 'refmut' : 'ref') : 'value';
+    if (mode === 'refmut') {
+      if (objIsRef) {
+        if (!ot.mut) this.err('E0300', `cannot call '${key}', which mutates its receiver, through a shared reference`, e);
+      } else this.requireMutablePlace(c.object, `call '${key}', which mutates its receiver`);
+    } else if (mode === 'value') this.copyGuard(c.object);
+    e.method = { owner: base.name, name: key, mode, objIsRef };
+    sig.params.slice(1).forEach((p, i) => { if (!this.fits(types[i], p.ty)) this.mismatch(p.ty, types[i], e.args[i]); });
+    this.guardUserArgs(e);
+    return sig.ret;
+  }
+
+  // div_round(a, b, scale, mode): the only way to divide exact numbers. The caller must
+  // pick the scale and the rounding mode, so no rounding ever happens silently.
+  divRound(e) {
+    if (e.args.length !== 4) return this.err('E0216', "'div_round' takes (a, b, scale, mode)", e);
+    const a = this.expr(e.args[0], null);
+    const b = this.expr(e.args[1], null);
+    const sc = this.expr(e.args[2], prim('uint32'));
+    const md = this.expr(e.args[3], prim('string'));
+    if (!this.fits(sc, prim('uint32'))) this.mismatch(prim('uint32'), sc, e.args[2]);
+    if (!this.fits(md, prim('string'))) this.mismatch(prim('string'), md, e.args[3]);
+    if (a.k === 'err' || b.k === 'err') return ERR;
+    const dm = (t) => ty.isPrim(t, 'decimal') || ty.isPrim(t, 'money');
+    if (!dm(a) || !dm(b) || (ty.isPrim(a, 'decimal') && ty.isPrim(b, 'money'))) {
+      return this.err('E0200', `div_round needs decimal or money operands, found ${ty.show(a)} and ${ty.show(b)}`, e);
+    }
+    return ty.isPrim(a, 'money') && ty.isPrim(b, 'decimal') ? a : prim('decimal');
+  }
+
+  globalBorrowSafe(e){
+    const c=e.callee;
+    if(c.type==='Field')return !!e.method&&!!this.methods.get(e.method.owner)?.get(e.method.name)?.native;
+    if(c.type!=='Path')return false;
+    const key=c.segments.join('::');if(STD[key]||key.startsWith('concurrent::'))return true;
+    const sig=this.fns.get(c.segments[0]);if(!sig?.node?.body)return false;
+    const unsafe=n=>{if(!n||typeof n!=='object')return false;if(Array.isArray(n))return n.some(unsafe);
+      if(n.type==='Closure')return true;
+      if(n.type==='Call'){const cal=n.callee;if(cal.type==='Field'&&['len','is_empty'].includes(cal.name)&&sig.params.some(p=>p.name===cal.object?.segments?.[0]&&p.ty?.k==='ref'&&this.vecElem(p.ty.inner))){}else if(cal.type!=='Path'||!STD[cal.segments.join('::')])return true;}
+      return Object.entries(n).some(([k,v])=>!['ty','resolved','target','method'].includes(k)&&unsafe(v));};
+    return !unsafe(sig.node.body);
+  }
+
+  builtin(e, params, ret) {
+    if (e.args.length !== params.length) {
+      this.err('E0216', `expected ${params.length} argument(s), found ${e.args.length}`, e);
+      e.args.forEach((a) => this.expr(a, null));
+      return ret;
+    }
+    e.args.forEach((a, i) => {
+      const t = this.expr(a, params[i]);
+      if (this.borrowArg(e, i, params[i], t)) return;
+      // A temporary such as core::clone(&m) is read for this call, as it is for a
+      // generic std call; mutable parameters still need a place.
+      if (params[i].k === 'ref' && !params[i].mut && this.fits(t, params[i].inner)) return;
+      if (!this.fits(t, params[i])) this.mismatch(params[i], t, a);
+    });
+    if(this.hasReference(ret)||!this.globalBorrowSafe(e)){for(const arg of e.args){if(arg.type!=='Borrow'&&arg.ty?.k!=='ref')continue;const place=arg.type==='Borrow'?arg.operand:arg,root=this.placeRoot(place);if(root?.kind==='var'&&this.lookup(root.name)?.global)this.err('E0703','a global borrow requires a non-escaping leaf function with no closures or indirect calls',e);}}
+    return ret;
+  }
+
+  field(e) {
+    let ot = this.expr(e.object, null);
+    if (this.continueChain(e.object, ot)) {
+      e.type = 'OptionalField';
+      return this.optionalFieldOn(e, ot);
+    }
+    if (ot.k === 'ref') ot = ot.inner;
+    return this.fieldOn(ot, e.name, e);
+  }
+
+  fieldOn(ot, name, n) {
+    if (ot.k === 'err') return ERR;
+    if (ot.k === 'dyn') return this.err('E0208', `a 'dyn ${ot.name}' value has no fields; call a trait method instead`, n);
+    if (ot.k === 'named' && ot.kind === 'struct') {
+      const info = this.structs.get(ot.name);
+      const t = info.fields.get(name);
+      if (!t) return this.err('E0208', `struct '${ot.name}' has no field '${name}'`, n);
+      if (info.pubFields && !info.pubFields.has(name) && !this.sameModule(info.node, n)) {
+        return this.memberPrivate(`field '${name}'`, ot.name, n);
+      }
+      return t;
+    }
+    if (ot.k === 'tuple' && /^\d+$/.test(name)) {
+      const t = ot.elems[Number(name)];
+      return t ?? this.err('E0208', `tuple has no element ${name}`, n);
+    }
+    return this.err('E0208', `${ty.show(ot)} has no field '${name}'`, n);
+  }
+
+  index(e) {
+    let ot = this.expr(e.object, null);
+    if (ot.k === 'ref') ot = ot.inner;
+    const it = this.expr(e.index, prim('uint64'));
+    if (it.k !== 'err' && !ty.isInt(it)) this.err('E0209', `index must be an integer, found ${ty.show(it)}`, e.index);
+    else if (it.k !== 'err' && ty.isSigned(it)) this.err('E0209', `index must be unsigned, found ${ty.show(it)}; convert explicitly with \`as\``, e.index);
+    if (ot.k === 'err') return ERR;
+    if(this.containsJoin(ot.k==='array'?ot.elem:this.vecElem(ot)))this.err('E0800','indexing cannot copy concurrency handles; use Vec.pop or remove',e);
+    if (this.vecElem(ot)) return this.vecElem(ot);
+    if (ot.k !== 'array') return this.err('E0209', `cannot index ${ty.show(ot)}`, e);
+    if (e.index.type === 'IntLit' && ot.len !== null && e.index.value >= ot.len) {
+      this.err('E0218', `index ${e.index.value} is out of bounds for an array of length ${ot.len}`, e.index);
+    }
+    return ot.elem;
+  }
+
+  // ---- match ----
+  matchExpr(e, exp) {
+    let st = this.expr(e.scrutinee, null);
+    // Enum matching reads the value behind a reference. Use the ordinary dereference
+    // node so every backend and the ownership pass see the same checked operation.
+    let target = st;
+    while (target.k === 'ref') target = target.inner;
+    if (target.k === 'named' && target.kind === 'enum') {
+      while (st.k === 'ref') {
+        st = st.inner;
+        const operand = e.scrutinee;
+        e.scrutinee = {type:'Unary', op:'*', operand, ty:st,
+          line:operand.line, col:operand.col, file:operand.file};
+      }
+    }
+    let result = null;
+    let invalidPattern = false;
+    const total = { all: false, variants: new Set(), bools: new Set() };
+    for (const arm of e.arms) {
+      this.push();
+      const info = { all: false, variants: new Set(), bools: new Set() };
+      const beforePattern = this.diags.length;
+      this.pattern(arm.pattern, st, info);
+      invalidPattern ||= info.invalid || this.diags.slice(beforePattern).some(d => d.severity === 'error');
+      if (arm.guard) this.expectBool(arm.guard);
+      else {
+        total.all ||= info.all;
+        info.variants.forEach((v) => total.variants.add(v));
+        info.bools.forEach((v) => total.bools.add(v));
+      }
+      const bt = this.expr(arm.body, exp);
+      result = result === null ? bt : this.unify(result, bt, arm);
+      this.pop();
+    }
+    if (st.k !== 'err' && !invalidPattern) total.all = this.patternsExhaustive(e.arms.filter(a => !a.guard).map(a => a.pattern), st);
+    if (st.k !== 'err' && !invalidPattern && !total.all) {
+      const enumInfo = st.k === 'named' && st.kind === 'enum' ? this.enums.get(st.name) : null;
+      if (enumInfo) {
+        const missing = [...enumInfo.variants.keys()].filter((v) => !total.variants.has(v));
+        this.err('E0213', missing.length ? `non-exhaustive match: missing ${missing.join(', ')}` : 'non-exhaustive match: missing payload cases', e);
+      } else if (st.k === 'opt') {
+        const missing = ['some(_)', 'none'].filter(v => !total.variants.has(v));
+        this.err('E0213', missing.length ? `non-exhaustive match: missing ${missing.join(', ')}` : 'non-exhaustive match: missing payload cases', e);
+      } else if (ty.isPrim(st, 'bool')) {
+        if (total.bools.size < 2) this.err('E0213', 'non-exhaustive match on bool', e);
+      } else this.err('E0213', `non-exhaustive match on ${ty.show(st)}: add a '_' arm`, e);
+    }
+    return result ?? NEVER;
+  }
+
+  // Pattern-matrix coverage keeps payload combinations together. Collecting variant
+  // names alone loses the distinction between some(A(_)) and all of some(_).
+  patternsExhaustive(patterns, type) {
+    let budget = 4096;
+    const wildcard = { type: 'WildcardPattern' };
+    const any = p => p.type === 'WildcardPattern' || p.type === 'BindingPattern';
+    const alternatives = p => p.type === 'OrPattern' ? p.alts.flatMap(alternatives) : [p];
+    const covered = (rows, types) => {
+      if (--budget < 0 || !rows.length) return false;
+      if (!types.length) return true;
+      rows = rows.flatMap(row => alternatives(row[0]).map(p => [p, ...row.slice(1)]));
+      const [head, ...tail] = types;
+      const defaults = rows.filter(row => any(row[0])).map(row => row.slice(1));
+      if (defaults.length && covered(defaults, tail)) return true;
+      let constructors;
+      if (head.k === 'opt') constructors = [
+        { key: 'none', fields: [] }, { key: 'some', fields: [head.inner] },
+      ];
+      else if (head.k === 'tuple') constructors = [{ key: 'tuple', fields: head.elems }];
+      else if (ty.isPrim(head, 'bool')) constructors = [{ key: 'true', fields: [] }, { key: 'false', fields: [] }];
+      else if (head.k === 'named' && head.kind === 'enum') constructors =
+        [...(this.enums.get(head.name)?.variants ?? [])].map(([key, fields]) => ({ key, fields }));
+      else return false;
+      const keyOf = p => p.type === 'TuplePattern' ? 'tuple'
+        : p.type === 'OptionalPattern' ? 'some'
+        : p.type === 'VariantPattern' ? p.path.at(-1)
+        : p.type === 'LiteralPattern' && p.value.type === 'NoneLit' ? 'none'
+        : p.type === 'LiteralPattern' && p.value.type === 'BoolLit' ? String(p.value.value) : null;
+      return constructors.every(c => {
+        const specialized = [];
+        for (const [p, ...rest] of rows) {
+          if (any(p)) specialized.push([...c.fields.map(() => wildcard), ...rest]);
+          else if (keyOf(p) === c.key) specialized.push([...(p.elems ?? []), ...rest]);
+        }
+        return covered(specialized, [...c.fields, ...tail]);
+      });
+    };
+    return covered(patterns.map(p => [p]), [type]);
+  }
+
+  pattern(p, st, info) {
+    if (st.k === 'err') { info.invalid = true; this.bindAll(p); return; }
+    switch (p.type) {
+      case 'WildcardPattern': info.all = true; return;
+      case 'BindingPattern':
+        if (this.lookup(p.name)) {
+          this.err('E0102', `pattern name '${p.name}' is already in use; a match pattern cannot reuse the name of a variable, constant or global that is in scope (pick another name)`, p);
+          info.invalid = true;
+          return;
+        }
+        this.declare(p.name, st, false, p);
+        info.all = true;
+        return;
+      case 'OrPattern': {
+        // Each alternative is checked in its own scope, so a name bound by one alternative
+        // is not "already in use" for the next (E0102 is about names from outside the
+        // pattern). All alternatives must bind the same names with the same types; those
+        // names are then declared once for the arm body.
+        const altBindings = [];
+        const errCount = () => this.diags.filter((d) => d.severity === 'error').length;
+        const before = errCount();
+        for (const a of p.alts) {
+          this.push();
+          this.pattern(a, st, info);
+          altBindings.push(this.scopes[this.scopes.length - 1]);
+          this.pop();
+          // An error inside one alternative (a name that shadows an outer variable, say) would
+          // repeat for every other alternative and cascade; report it once.
+          if (errCount() > before) {
+            for (const b of altBindings[altBindings.length - 1].keys()) this.declare(b, ERR, false, p);
+            info.invalid = true;
+            return;
+          }
+        }
+        const keyOf = (m) => [...m.keys()].sort().join(' ');
+        const first = altBindings[0];
+        for (const alt of altBindings) {
+          if (keyOf(alt) !== keyOf(first)) {
+            this.err('E0102', 'each alternative of an or-pattern must bind the same names', p);
+            info.invalid = true;
+            return;
+          }
+          for (const [name, entry] of alt) {
+            if (ty.show(entry.ty) !== ty.show(first.get(name).ty)) {
+              this.err('E0102', `or-pattern alternatives bind '${name}' at different types`, p);
+              info.invalid = true;
+              return;
+            }
+          }
+        }
+        for (const [name, entry] of first) this.declare(name, entry.ty, false, p);
+        return;
+      }
+      case 'LiteralPattern': {
+        const v = p.value;
+        if (v.type === 'IntLit') {
+          if (!ty.isInt(st)) return this.patMismatch(st, 'integer', p);
+          this.intLiteral(v.value, st, v);
+        } else if (v.type === 'StringLit') {
+          if (!ty.isPrim(st, 'string')) this.patMismatch(st, 'string', p);
+        } else if (v.type === 'BoolLit') {
+          if (!ty.isPrim(st, 'bool')) return this.patMismatch(st, 'bool', p);
+          info.bools.add(v.value);
+        } else if (v.type === 'NoneLit') {
+          if (st.k !== 'opt') this.patMismatch(st, 'none', p);
+          else info.variants.add('none');
+        }
+        return;
+      }
+      case 'RangePattern':
+        if (!ty.isInt(st)) return this.patMismatch(st, 'integer range', p);
+        this.intLiteral(p.lo.value, st, p.lo);
+        this.intLiteral(p.hi.value, st, p.hi);
+        return;
+      case 'TuplePattern': {
+        if (st.k !== 'tuple' || st.elems.length !== p.elems.length) return this.patMismatch(st, 'tuple', p);
+        let irrefutable = true;
+        p.elems.forEach((sp, i) => {
+          const sub = { all: false, variants: new Set(), bools: new Set() };
+          this.pattern(sp, st.elems[i], sub);
+          info.invalid ||= sub.invalid;
+          irrefutable &&= sub.all;
+        });
+        if (irrefutable) info.all = true;
+        return;
+      }
+      case 'OptionalPattern':
+      case 'VariantPattern': {
+        if (st.k === 'opt' && p.path.length === 1 && p.path[0] === 'some') {
+          if (p.elems.length !== 1) return this.err('E0212', "some pattern needs exactly one payload pattern", p);
+          p.type = 'OptionalPattern';
+          const sub = {all:false, variants:new Set(), bools:new Set()};
+          this.pattern(p.elems[0], st.inner, sub);
+          info.invalid ||= sub.invalid;
+          if (sub.all) info.variants.add('some(_)');
+          return;
+        }
+        if ((st.k !== 'named' || st.kind !== 'enum') && p.path.length === 1 && p.elems.length === 0 && this.consts.has(p.path[0])) {
+          info.invalid = true;
+          return this.err('E0212', `'${p.path[0]}' is a constant, and a constant cannot be used as a match pattern; match a literal, or bind a name and compare it ('n if n == ${p.path[0]}')`, p);
+        }
+        if (st.k !== 'named' || st.kind !== 'enum') return this.patMismatch(st, 'enum variant', p);
+        const vname = p.path[p.path.length - 1];
+        const named = p.path.length === 2 ? this.typeName(p.path[0]) : null;
+        const baseOfSt = this.instanceInfo.get(st.name)?.base ?? st.name;
+        if (p.path.length > 2 || (named !== null && named !== st.name && named !== baseOfSt)) {
+          return this.err('E0212', `pattern '${p.path.join('::')}' does not belong to ${st.name}`, p);
+        }
+        const enumInfo = this.enums.get(st.name);
+        if (!enumInfo) return this.patMismatch(st, 'enum variant', p);
+        const fields = enumInfo.variants.get(vname);
+        if (!fields) return this.err('E0212', `enum '${st.name}' has no variant '${vname}'`, p);
+        if (fields.length !== p.elems.length) {
+          return this.err('E0212', `variant '${vname}' has ${fields.length} field(s), pattern has ${p.elems.length}`, p);
+        }
+        let irrefutable = true;
+        p.elems.forEach((sp, i) => {
+          const sub = { all: false, variants: new Set(), bools: new Set() };
+          this.pattern(sp, fields[i], sub);
+          info.invalid ||= sub.invalid;
+          irrefutable &&= sub.all;
+        });
+        if (irrefutable) info.variants.add(vname);
+        return;
+      }
+    }
+  }
+
+  patMismatch(st, what, p) {
+    const deref = st.k === 'ref' && st.inner.k !== 'named' ? `; match on the value behind the reference instead (write *name)` : '';
+    this.err('E0212', `${/^[aeiou]/i.test(what) ? 'an' : 'a'} ${what} pattern cannot match ${ty.show(st)}${deref}`, p);
+  }
+
+  // After a type error, still declare names so later uses don't cascade into "unknown name".
+  bindAll(p) {
+    if (!p || typeof p !== 'object') return;
+    if (p.type === 'BindingPattern') this.declare(p.name, ERR, false, p);
+    for (const k of ['alts', 'elems']) if (p[k]) p[k].forEach((x) => this.bindAll(x));
+  }
+}
+
+function editDistance(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+
+// std/ is optional, but a std/ file that is present and broken is not: say so, once per
+// process, before the check turns it into a pile of unknown-type and unknown-function
+// errors. Reported here rather than at import time so that it lands in the process that
+// actually checks something, and so `ruu --version` and `ruu fmt` stay quiet.
+let stdProblemsReported = false;
+function reportStdProblems() {
+  if (stdProblemsReported) return;
+  stdProblemsReported = true;
+  for (const p of [PRELUDE_PROBLEM, SIGNATURES_PROBLEM]) if (p) process.stderr.write(`ruu: ${p}\n`);
+}
+
+export function check(program, opts = {}) {
+  reportStdProblems();
+  program = withPrelude(program);
+  return new Checker(opts).run(program);
+}
+
+export function checkSource(src, opts = {}) {
+  return check(parse(src), opts);
+}

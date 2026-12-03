@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+enum E { A(int32), B(int32, int32), C }
+fn f(e: E) -> string {
+  match e {
+    E::A(x) if x < 0 => "neg",
+    E::A(0) => "zero",
+    E::A(1 | 2) => "small",
+    E::A(x) => "a" + to_string(x),
+    E::B(a, b) if a == b => "same",
+    E::B(_, b) => "b" + to_string(b),
+    E::C => "c",
+  }
+}
+fn g(n: uint8) -> string { match n { 0..=9 => "digit", 10..100 => "tens", 255 => "max", _ => "other" } }
+fn main() {
+  print(f(E::A(-1)) + f(E::A(0)) + f(E::A(2)) + f(E::A(9)) + f(E::B(1, 1)) + f(E::B(1, 2)) + f(E::C));
+  print(g(0) + g(9) + g(10) + g(99) + g(100) + g(255));
+  let s = "b";
+  match s { "a" => print("A"), "b" => print("B"), _ => print("?") }
+  match true { true => print("T"), false => print("F") }
+}

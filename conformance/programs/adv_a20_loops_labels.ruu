@@ -1,0 +1,16 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn main() {
+  var s = 0;
+  for i in 0..10 { if i % 2 == 0 { continue; } if i > 7 { break; } s += i; }
+  print(to_string(s));
+  var j = 0;
+  while true { j += 1; if j >= 5 { break; } }
+  print(to_string(j));
+  for i in 5..0 { print("never"); }
+  for i in -3..-1 { print(to_string(i)); }
+  let v = Vec::from([10, 20, 30]);
+  for x in v { print(to_string(x)); }
+  var k: uint8 = 250;
+  while k < 255 { k += 1; }
+  print(to_string(k));
+}

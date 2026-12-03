@@ -1,0 +1,51 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Pixel-diff scene C: an offscreen tile used as a pattern and as scaled/sub images, a conic
+// gradient, and non-uniform transforms.
+import canvas;
+
+fn main() {
+  let tile = canvas::create(16, 16);
+  canvas::set_fill(tile, "#2d6a4f");
+  canvas::fill_rect(tile, 0.0, 0.0, 16.0, 16.0);
+  canvas::set_fill(tile, "#95d5b2");
+  canvas::fill_rect(tile, 0.0, 0.0, 8.0, 8.0);
+  canvas::fill_rect(tile, 8.0, 8.0, 8.0, 8.0);
+
+  let c = canvas::create(480, 320);
+  canvas::mount(c);
+  canvas::fill_all(c, "#ffffff");
+  let pat = canvas::pattern(c, tile, "repeat");
+  canvas::pattern_transform(pat, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+  canvas::set_fill_pattern(c, pat);
+  canvas::fill_rect(c, 10.0, 10.0, 220.0, 120.0);
+
+  canvas::draw_image_scaled(c, tile, 250.0, 10.0, 96.0, 96.0);
+  canvas::draw_image_sub(c, tile, 0.0, 0.0, 8.0, 8.0, 360.0, 10.0, 64.0, 64.0);
+  canvas::set_smoothing(c, false);
+  canvas::draw_image_scaled(c, tile, 360.0, 80.0, 64.0, 64.0);
+
+  let cg = canvas::conic_gradient(c, 0.0, 120.0, 230.0);
+  canvas::color_stop(cg, 0.0, "#ff595e");
+  canvas::color_stop(cg, 0.33, "#ffca3a");
+  canvas::color_stop(cg, 0.66, "#1982c4");
+  canvas::color_stop(cg, 1.0, "#ff595e");
+  canvas::set_fill_gradient(c, cg);
+  canvas::begin_path(c);
+  canvas::circle(c, 120.0, 230.0, 70.0);
+  canvas::fill(c);
+
+  canvas::save(c);
+  canvas::transform(c, 1.0, 0.3, -0.4, 0.8, 300.0, 170.0);
+  canvas::set_alpha(c, 0.7);
+  let lg = canvas::linear_gradient(c, 0.0, 0.0, 120.0, 0.0);
+  canvas::color_stop(lg, 0.0, "#7209b7");
+  canvas::color_stop(lg, 1.0, "#f72585");
+  canvas::set_fill_gradient(c, lg);
+  canvas::fill_rect(c, 0.0, 0.0, 120.0, 90.0);
+  canvas::set_stroke(c, "#000000");
+  canvas::set_line_width(c, 3.0);
+  canvas::scale(c, 1.0, 0.5);
+  canvas::stroke_rect(c, 10.0, 10.0, 100.0, 100.0);
+  canvas::restore(c);
+  print("PNG " + canvas::to_data_url(c));
+}

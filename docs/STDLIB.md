@@ -1,0 +1,711 @@
+# Ruu standard library
+
+Created by Mohamed Ashraf. https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang
+
+Both parts are wired into the compiler and callable from Ruu source:
+
+1. **`crypto::*` and `Vec<T>`** are natives, implemented in `std/crypto.js` and `std/vec.js`
+   and reached from the interpreter through its native table.
+2. **Eighteen modules in `std/`** (core, collections, math, string, io, os, process, ffi, filesystem, network,
+   reflect, time, json, binary, testing, wasm) are JavaScript modules registered through one interface. The checker
+   takes their signatures from `std/signatures.js`, the interpreter takes their
+   implementations from `std/registry.js`, and the types they name (`Result`, `StdError`,
+   `JsonValue`, `Map`, `StrMap`, `StrSet`) come from `std/prelude.js`. Nothing has to be imported:
+   `string::trim` and `math::abs_int` are names like any other.
+
+"Wiring" at the end of this file says where each of those pieces is picked up.
+
+## Result values
+
+Everything that can fail returns a `Result` instead of throwing:
+
+    enum Result<T> { Ok(T), Err(StdError) }
+    struct StdError { code: string, message: string }
+
+so Ruu code can match on it:
+
+    match string::parse_int(text) {
+      Result::Ok(n) => print("parsed " + to_string(n)),
+      Result::Err(e) => print(e.code + ": " + e.message),
+    }
+
+The arms may also be written `Ok(n)` and `Err(e)`: when the matched value is a `Result` from
+a library call, the checker infers the enum and does not need the qualifier. Both spellings
+work, including inside a `match` on the call itself:
+
+    match math::decimal_parse("12.50") {
+      Ok(n) => { print(to_string(n)); }
+      Err(e) => { print(e.code); }
+    }
+
+A `let` binding does not need an annotation either: `let r = math::abs_int(-4);` is a
+`Result<int64>`, and `?` propagates its error the same way it propagates a `none`.
+
+Codes are stable strings, one per failure kind: `std::bad_arg`, `std::out_of_range`,
+`std::overflow`, `std::div_zero`, `std::bad_scale`, `std::bad_rounding_mode`,
+`fs::not_found`, `fs::permission`, `fs::outside_root`, `fs::not_utf8`, `json::bad_value`, `time::bad_format`,
+`binary::bad_base64`, `test::failed`, and so on. The full list is the `BadArg` codes in the
+modules; each module's header lists its own.
+
+A function whose signature returns `T` rather than `Result<T>` is total for well-typed
+arguments (`string::trim`, `collections::sort_int`, `fs::exists`, ...). Those still return
+`Err('std::bad_arg')` if a value of the wrong runtime type reaches them, which can only
+happen when the checker is bypassed; that is a safety net, not part of the type.
+
+The three filesystem predicates (`exists`, `is_file`, `is_dir`) are total in a second sense:
+a path they cannot use at all (empty, containing a NUL byte, or outside the registry's root)
+is answered `false`, because a `bool` position cannot carry an error. The functions that
+open the path (`read_text`, `write_text`, `list_dir`, ...) report the reason.
+
+## `crypto::` (callable from Ruu today)
+
+Types: `bytes` (immutable byte string), `secret` (opaque; cannot be printed, converted,
+compared with `==`, or cast).
+
+| Function | Signature |
+|---|---|
+| utf8 / from_hex / to_hex | string -> bytes / string -> bytes / bytes -> string |
+| sha256, sha512, sha3_256, blake2b | bytes -> bytes |
+| hmac_sha256 | (secret, bytes) -> bytes |
+| hkdf_sha256 | (ikm: secret, salt: bytes, info: bytes, len: uint32) -> secret |
+| argon2id | (password: secret, salt: bytes, t, m, p, len: uint32) -> secret |
+| random_bytes / random_secret | uint32 -> bytes / secret (OS CSPRNG) |
+| prove | (key: secret, context: string, payload: bytes) -> proof (Ed25519 over the seal.js canonical message; empty context traps) |
+| verify_proof | (public: bytes, context: string, proof) -> ?verified (`none` on any mismatch) |
+| verified_payload | verified -> bytes |
+| proof_to_bytes / proof_from_bytes | proof -> bytes / bytes -> ?proof (layout check only) |
+| secure_id / secure_id_parse | () -> secure_id (16 CSPRNG bytes, shown as 32 hex characters) / string -> ?secure_id (`none` unless 32 lowercase hex) |
+| secret_from_bytes / secret_copy | bytes -> secret / secret -> secret (explicit copies) |
+| secret_eq | (secret, secret) -> bool, constant-time compare of the bytes |
+| secret_len | secret -> uint64 |
+| reveal | secret -> bytes, only inside `unsafe` |
+| aead_seal / aead_open | ChaCha20-Poly1305; open returns `?bytes`, `none` on authentication failure |
+| aes_gcm_seal / aes_gcm_open | AES-256-GCM, same shape |
+| ed25519_generate / _public / _sign / _verify | seed as secret; verify returns bool |
+
+Wrong key or nonce sizes trap with `[crypto]`. The caller owns nonce uniqueness. Sizes are
+checked too: `random_bytes` and `random_secret` take 0..65536 bytes, `hkdf_sha256` at most
+255 hash outputs (8160 bytes), `argon2id` at most 2^20 KiB of memory and a 1024-byte tag.
+`docs/CRYPTO.md` states the limits of these implementations.
+
+## `Vec<T>` (callable from Ruu today)
+
+| Operation | Notes |
+|---|---|
+| `Vec::new()` | element type from context (`let v: Vec<int32> = Vec::new();`), else E0231 |
+| `Vec::from([a, b, c])` | element type inferred from the array |
+| `v.push(x)`, `v.pop() -> ?T` | `pop` on an empty vector gives `none` |
+| `v.len()` / `len(v)`, `v.is_empty()` | length is `uint64` |
+| `v.get(i) -> ?T` | out of range gives `none` |
+| `v[i]`, `v[i] = x`, `v.set(i, x)` | out of range traps with `[bounds]`; index must be unsigned |
+| `v.insert(i, x)`, `v.remove(i) -> T` | `insert` shifts the tail right (`i == len` appends), `remove` returns the element and shifts the tail left; `insert` past the end and `remove` out of range trap with `[bounds]`. Both are O(n) |
+| `v.clear()` | |
+| `for x in v`, `for x in &v` | iterates over a snapshot of the elements |
+| `==`, `to_string` | structural; a `Vec` holding secrets cannot be printed or compared |
+
+Vectors are values: `let b = a;` and passing by value copy every element. Mutations made
+inside an `atomic` block are rolled back if it traps. Not built in as methods: insert, remove,
+extend, slicing, sorting. `collections::` is wired in and callable from Ruu today: it covers
+sorting, slicing, concatenation, reversal, de-duplication, search, the integer summaries, and
+`collections::map(&v, f)` / `collections::filter(&v, f)`, which take a closure or a function
+value (`filter` needs `f` to return `bool`).
+
+```ruu
+fn main() {
+  let v: Vec<int64> = Vec::from([3, 1, 2, 1]);
+  print(to_string(collections::len(&v)));
+  print(to_string(collections::sort_int(core::clone(&v))));
+  match collections::slice(&v, 1, 3) {
+    Ok(s) => { print(to_string(s)); }
+    Err(e) => { print(e.code); }
+  }
+  print(to_string(v));
+}
+```
+
+```text
+4
+[1, 1, 2, 3]
+[1, 2]
+[3, 1, 2, 1]
+```
+
+The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrowed `v` and
+`sort_int` worked on a clone, so `v` is unchanged.
+
+## The `std/` modules
+
+Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
+function. 317 functions in total across 18 modules (binary 20, collections 51, core 15, ffi 5, fs 18, img 5, io 6,
+json 23, math 41, net 14, os 3, process 2, reflect 2, sql 24, string 41, testing 11, text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
+
+### core
+
+| Function | Signature |
+|---|---|
+| type_name | any -> string (`int`, `float`, `decimal`, `money`, `vec`, `struct:P`, ...) |
+| clone | any -> any (deep copy; bytes immutable, secrets never copied) |
+| equal | (any, any) -> bool (structural; secrets are never equal) |
+| to_int / to_float / to_bool | any -> Result<int64> / Result<float64> / Result<bool> |
+| ok / err | any -> Result / (string, string) -> Result |
+| is_ok / is_err | Result -> bool |
+| unwrap_or | (Result, T) -> T |
+| error_code / error_message | Result -> string (empty on Ok) |
+| is_none / or_else | ?T -> bool / (?T, T) -> T |
+
+### collections
+
+Vec helpers (never mutate their argument): `len`, `is_empty`, `get`, `slice`, `concat`,
+`reverse`, `contains_int`, `contains_string`, `index_of_int`, `index_of_string`, `sort_int`,
+`sort_string`, `sort_decimal`, `unique_int`, `unique_string`, `sum_int`, `min_int`, `max_int`,
+`count_int`, plus `map` and `filter`, which take a closure or function value.
+
+These read-only functions take `&Vec<T>`, and a place is borrowed for you:
+`collections::len(v)` and `collections::len(&v)` are the same call, and `v` is still usable
+afterwards. The functions that build a new value (`sort_int`, `reverse`, `concat`,
+`unique_int`, ...) take the vector by value, because they return a new one; passing a borrowed
+place to those is an error, which is the point: a sort you did not ask to keep cannot silently
+replace your vector.
+
+`unique_int` and `unique_string` sort before they de-duplicate, so their result is in
+ascending order and adjacent equal elements are the ones removed.
+
+Two ordered collections, both persistent (every update returns a new value):
+
+- `Map`: string keys, `int64` values, a persistent AVL tree: lookup, insert and remove are O(log n) and updates share untouched branches.
+  `map_new`, `map_len`, `map_set`, `map_get`, `map_has`, `map_remove`, `map_keys`,
+  `map_values`, `map_pairs`, `map_merge`.
+- `StrMap`: string keys, `string` values, kept sorted by key in flat vectors, binary-search lookup. `smap_new`, `smap_len`,
+  `smap_set`, `smap_get` (`?string`), `smap_has`, `smap_remove`, `smap_keys`, `smap_values`,
+  `smap_pairs`, `smap_merge`. The readers take `&StrMap`.
+- `StrSet`: sorted, unique strings. `set_new`, `set_len`, `set_add`, `set_has`, `set_remove`,
+  `set_items`, `set_union`, `set_intersect`, `set_difference`, `set_is_subset`.
+
+`StrMap` and `StrSet` are sorted flat vectors, not hash tables: lookup is O(log n), insertion is O(n).
+That is a deliberate trade for predictability. `Map` is the tree and does not have that cost. A
+`StrMap`, `StrSet` or `Map` cannot be built with a struct literal (E0801); use the `*_new` functions.
+
+### math
+
+`abs_int`, `abs_float`, `abs_decimal`, `sign_int`, `sign_decimal`, `min_int`, `max_int`,
+`min_float`, `max_float`, `min_decimal`, `max_decimal`, `clamp_int`, `pow_int`, `pow_float`,
+`sqrt_float`, `is_even`, `is_odd`, `gcd`, `lcm`, `div_floor`, `div_ceil`, `div_trunc`,
+`div_euclid`, `rem_trunc`, `rem_euclid`, `div_rem`, `round_dec`, `trunc_dec`,
+`rounding_modes`, `decimal_parse`, `decimal_format`, `decimal_scale`, `decimal_compare`,
+`decimal_is_zero`, `decimal_is_negative`, `decimal_rescale`, `decimal_add`, `decimal_sub`,
+`decimal_mul`, `decimal_div`, `decimal_abs_diff`.
+
+`abs_float` (non-finite argument), `sqrt_float` (negative or non-finite), `pow_float` (a
+non-finite result) and `string::repeat` (over 1 Mi code points) are declared to return a
+plain float64 or string. The std layer reports bad input as an `Err` Result, which cannot
+be used as either, so a program that calls them with bad input stops with a located
+`[std]` runtime error naming the function and its `std::` code. Check the argument first.
+The time natives that return a plain value behave the same way: `format_iso`, `format_date`,
+`format_time`, `format_month_name`, `weekday`, `diff_millis`, `days_between` and `is_leap_year`
+stop with a located `[std]` error carrying `time::out_of_range` when an instant is outside
+`0000-01-01T00:00:00.000Z` to `9999-12-31T23:59:59.999Z`. `add_millis`, `days_in_month` and
+`parse_iso` return a `Result`, so they report the same code as an `Err` you can match.
+
+The rule is general: a std function whose signature returns a plain type (not a `Result`) stops
+the program with a located `[std]` error when it is given input it cannot handle, and one that
+returns a `Result` reports the failure as an `Err`. Besides the ones above, the plain-returning
+functions that can fail are `math::decimal_mul` (a product scale over 38, `std::bad_scale`),
+`string::format_int` (a width too large to build), `json::float` (a non-finite float),
+`json::obj` (keys and values of different lengths, or a duplicate key), `json::get` and
+`json::decimal` (a non-decimal argument), `json::at` (a value of the wrong kind, or an index too large; a missing key or an index past the
+end is still `none`), and `binary::repeat` and `binary::zero` (a result too large).
+
+Rounding modes, the same seven the language's `div_round` accepts: `down` (toward zero),
+`up` (away from zero), `floor`, `ceil`, `half_up`, `half_down`, `half_even`. Division always
+takes an explicit scale and mode; `decimal_div(a, b, scale, mode)` returns `Result` and
+rejects a scale above 38. `gcd` and `lcm` take `int64 min` as an argument without failing on
+its magnitude, and report `std::overflow` only when the result itself has no `int64` spelling.
+
+### string
+
+Indices count code points, ranges are half-open `[start, end)`, and an out-of-range index is
+an `Err`, never a silent clamp. `char_len` counts code points; `byte_len` counts UTF-8 bytes.
+Case mapping uses the host's locale-independent Unicode mapping, so `ß` becomes `SS` and the
+length can change. Grapheme clusters (an emoji with a skin tone, a letter plus a combining
+mark) still count as several code points.
+
+`split`, `join`, `trim`, `trim_start`, `trim_end`, `replace`, `replace_all`, `find`, `rfind`,
+`contains`, `starts_with`, `ends_with`, `count`, `to_upper`, `to_lower`, `repeat`, `slice`,
+`char_len`, `byte_len`, `chars`, `reverse`, `is_empty`, `pad_left`, `pad_right`, `parse_int`,
+`parse_float`, `format_int`, `compare`, `lines`, `is_alphabetic`, `is_digit`, `is_alphanumeric`,
+`is_whitespace`, `is_uppercase`, `is_lowercase`, `is_punctuation`. The last seven are Unicode
+property tests (`/^[\\p{Alphabetic}]+$/u` and so on): true when the string is not empty and every
+code point has the property.
+
+Edge cases, the same on every backend: `lines` splits on `\n` and `\r\n` (the `\r` of a CRLF is
+not part of the line; a lone `\r` stays), and a final line break does not add an empty line, so
+`lines("a\r\nb\r\n")` is `["a", "b"]` and `lines("")` is `[]`. `split(text, sep)` keeps every
+empty piece: `split("", ",")` is `[""]` (one empty piece, like Python, JavaScript and Rust),
+`split("a,,b,", ",")` is `["a", "", "b", ""]`, and an empty `sep` splits into characters, so
+`split("", "")` is `[]`. `parse_float("-0")` is negative zero, which keeps its sign (`1.0 / x` is
+`-Infinity`) but prints as `0.0` like every other float zero.
+
+Input checks, for text that came from outside: `is_ascii(s)` (every byte below 0x80; true for
+the empty string), `is_valid_identifier(s)` (an ASCII letter or `_`, then ASCII letters, digits or
+`_`; not empty), `is_numeric_text(s)` (an optional `+` or `-`, then one or more ASCII digits; no range
+check, so `"99999999999999999999"` is true, and `parse_int` is what finds it too large),
+`has_control_chars(s)` (any code point below 0x20 other than tab, line feed and carriage return, or
+0x7f; a string holding a NUL only exists in the interpreter and js, and has it) and `max_len_ok(s, n)`
+(at most `n` code points; a negative `n` is `std::bad_arg`, a trap in this plain slot). All five are
+exact on every backend and read no locale or Unicode table. They check text; they do not clean it,
+and a `true` is not a proof that the text is safe for any particular use.
+
+The pattern and the replacement are both plain text, not patterns: `replace` and
+`replace_all` write the replacement literally (`$&` and `$$` mean themselves in both), and
+`count` counts non-overlapping matches. `replace` and `replace_all` need a non-empty pattern,
+and `pad_left` and `pad_right` need a fill of exactly one code point. They return a plain string, so
+a bad pattern or fill stops the program with a located `[std]` error carrying `std::bad_arg`.
+
+### io
+
+`print`, `print_line`, `eprint`, `eprint_line`, `read_line`, `read_all`. The registry owns the
+streams (`createRegistry({ out, err, readStdin })`), which is how the tests run them without
+touching the process. `read_line` returns `Err('io::eof')` at end of input; `read_all` returns
+`Ok("")`.
+
+### os
+
+`args`, `env`, `exit`. The registry owns the values (`createRegistry({ args, env })`; the
+defaults are the command line after the program and `process.env`). `exit` throws `ProgramExit`
+from `std/os.js`, which is deliberately not caught by the std layer, so the code reaches whoever
+started the program. See REFERENCE.md section 15.
+
+### process
+
+`run`, `spawn`. Both take a `Vec<string>` whose first element is the program to run and give
+back `Result<int64>`: `run` waits for the child and returns its exit code, `spawn` returns the
+child's pid and does not wait (if the program exits first the child keeps running on its own,
+like a shell's `&`). `argv[0]` is looked up on `PATH` when it has no slash, so `"sh"` finds
+`/bin/sh`; the rest are the child's arguments. The child inherits this program's stdin, stdout
+and stderr, so its output arrives in the same stream and in order, and there is no pipe to
+drain.
+
+A normal exit gives 0 to 255. A child killed by a signal gives 128 plus the signal number, the
+shell's convention (`SIGTERM` gives 143), and all three backends report the same number. A
+program that cannot be started is an `Err`, never a trap: `process::not_found` for a name that
+does not resolve, `process::denied` for one the system will not execute, `process::failed`
+otherwise, and `std::bad_arg` for an empty `argv`.
+
+Starting a child is a capability, `process.spawn`, because a child is a whole program running
+with this process's own rights. Without it both calls answer `Err(process::denied)`; the native
+binary traps with the same code. What the child may then do is the operating system's business,
+not the language's.
+
+Available on the interpreter, the js backend and the native llvm targets (Linux, macOS,
+Windows; the Windows path uses `_spawnvp`/`_cwait` and is compile-verified only). Android
+refuses `process::` at build time, because an app cannot start another program: the sandbox
+denies exec. wasm refuses it at build time, because there are no processes there.
+
+Deliberately missing: no pipes (so no way to read a child's output separately), no environment
+or working-directory arguments, and no way to kill a child. Each needs a handle type and an
+ownership story, and a half-built one would be worse than none.
+
+### ffi
+
+`open`, `sym`, `close`, `call_i64`, `call_f64`: the run-time half of the C ABI
+(docs/C_ABI.md, "step 2"). `ffi::open(path)` loads a shared library and gives back a handle
+(`Result<int64>`), `ffi::sym(handle, name)` resolves one symbol to an address
+(`Result<int64>`), `ffi::close(handle)` unloads it, and `ffi::call_i64(address, args)` /
+`ffi::call_f64(address, args)` call that address with up to six `int64` or `float64` arguments
+(`Result<int64>` / `Result<float64>`).
+
+Nothing can check a resolved symbol's real signature against the call, so the program is
+responsible for calling it with the shape the C function really has; a wrong shape is undefined
+behaviour, not an error this layer can catch. That is why the whole namespace is the `ffi`
+capability, the same one `extern "C"` needs, and why it exists only where `dlopen` does. Every
+`ffi::` call must also be inside an `unsafe { }` block (E0310), exactly like an `extern "C"`
+call: foreign code can corrupt memory or abort the program.
+
+Errors: `ffi::open_failed` (the loader refused the path), `ffi::no_symbol` (the library does not
+export that name), `ffi::close_failed`, `ffi::bad_handle` (handle 0), `ffi::null_symbol`
+(address 0), `ffi::too_many_args` (more than six arguments). `ffi::close(0)` is `Ok(())`.
+
+The native llvm targets implement it: Linux and macOS through `dlopen`/`dlsym`/`dlclose`,
+Windows through `LoadLibraryA`/`GetProcAddress`/`FreeLibrary` (compile-verified only), Android
+through bionic's `dlopen` (build-verified only; not run on a device here). The interpreter and
+the js backend answer `Err(ffi::unsupported_backend)`, and wasm refuses it at build time.
+
+### filesystem
+
+`read_text`, `read_bytes`, `write_text`, `write_bytes`, `append_text`, `exists`, `is_file`,
+`is_dir`, `size`, `list_dir`, `create_dir`, `create_dir_all`, `remove_file`, `remove_dir`,
+`rename`, `join`, `basename`, `dirname`.
+
+Errors are mapped to stable codes: `fs::not_found`, `fs::exists`, `fs::not_a_dir`,
+`fs::is_dir`, `fs::permission`, `fs::io`, `fs::bad_path`. With `createRegistry({ fsRoot })`
+every path is resolved inside that root and `..` cannot climb out (`fs::outside_root`);
+without a root, paths behave like any other program's.
+
+Under the CLI, `ruu run` and `ruu test` set that root to the directory of the program being
+run. A built artifact is relocatable and confines `fs::` to the working directory it is started
+in, unless `--fs-root=<dir>` bakes another root in at build time (`RUU_FS_ROOT` overrides it at
+runtime). All three modes accept `--fs-root=<dir>`, which
+replaces the root, and `--fs-open`, which lifts the confinement so relative paths resolve
+against the working directory. A path that leaves the root is `fs::outside_root`, and
+`exists`/`is_file`/`is_dir` answer `false` for it.
+
+`fs::read_text` is strict about encoding: a file that is not valid UTF-8 comes back as
+`fs::not_utf8` rather than as text with replacement characters in it, because a silently
+altered string is the one thing a language that promises exact values must not return. Use
+`fs::read_bytes` when you want the bytes whatever they are. A program built with the js
+backend carries the same rule, and carries its root with it: the artifact writes to the
+directory the source file was in, not to wherever it happens to be run from.
+
+A registry root may be written with or without a trailing separator. `exists`, `is_file` and
+`is_dir` answer `false` for a path they cannot use; `join`, `basename` and `dirname` are text
+operations with no filesystem access, so they are total.
+
+### network
+
+`net::http_get(url: string) -> Result<string>` and `net::http_post(url: string, body: string) ->
+Result<string>` are a small HTTP client. There is no server, no redirect following and no
+header access. A program can reach no host unless the run names it: `--net-allow=host[,host]` on
+`ruu run`, `ruu test` and `ruu build` (the list is baked into a built program, like `--fs-root`).
+The default is deny: a call to any other host returns `Err` with code `net::denied` and opens no
+socket. A host matches by its exact lower-case name, with no wildcard and no subdomains, and only
+flags before a bare `--` count, so the program's own arguments cannot grant access.
+
+`http://host[:port]/path` and `https://host[:port]/path` are spoken. `https` runs TLS with a
+vendored BearSSL client: the certificate chain is validated against trust anchors and the name in
+the certificate must match the url's host. Anchors come from the directory named by the
+`RUU_TLS_CA_DIR` environment variable (PEM files), else, on Android, `/system/etc/security/cacerts`,
+else `/etc/ssl/certs`. With no anchors at all the call fails with `net::tls`. The default port is
+443 for `https` and 80 for `http`, and a request is never downgraded from https to http. TLS is
+compiled in on the native `llvm` targets only (it is linked whenever `--net-allow` is used); on the
+interpreter, `js` and `wasm`, `https://` is refused with `net::unsupported_scheme`. The request is HTTP/1.0 with
+`Connection: close`, a `Host` header, `User-Agent: ruu`, and for a post a
+`Content-Type: text/plain; charset=utf-8` and `Content-Length`. The reply body is whatever follows
+the header until the server closes. A fragment in the url is dropped, a path may hold only visible
+ASCII, and the host is a name or an IPv4 address (no IPv6 literal). A 2xx reply gives the body as
+`Ok(string)`; a body that is not valid UTF-8, or holds a NUL byte, is `net::not_utf8`. Each limit
+is 10 seconds without a byte, and 16 MiB of reply. Error codes: `net::bad_url`,
+`net::unsupported_scheme`, `net::denied`, `net::connect`, `net::timeout`, `net::protocol`,
+`net::status` (any non-2xx, message `HTTP <code>`, the body is not returned), `net::not_utf8`,
+`net::too_large` and, for https, `net::tls` (no trust anchors, a rejected certificate, a name
+mismatch, or a peer that is not speaking TLS).
+
+The interpreter and `js` (on Node) run the socket work in a short-lived child process of the same
+Node, so the call blocks like any other. The native `llvm` backend on Linux and macOS uses POSIX
+sockets and gives the same bytes, codes and messages. `wasm`, the Windows and Android llvm targets,
+and the browser build have no sockets here and refuse by name. On those backends the client is
+plain text: nothing is encrypted, so it is not safe for secrets on an untrusted network. On the
+native `llvm` targets `https` is encrypted and authenticated as described above.
+
+The native `llvm` backend also has interactive sockets, on Linux, macOS and Android (the Android
+build links; it is not device-tested):
+
+- `net::dns_resolve(host: string) -> Result<string>`: the first IPv4 address as `Ok("a.b.c.d")`.
+- `net::tcp_connect(host: string, port: int64) -> Result<int64>`: a connected socket as an int64
+  handle. `net::tcp_send(fd, bytes) -> Result<int64>` sends, `net::tcp_recv(fd, max: int64) ->
+  Result<bytes>` reads up to `max` bytes, `net::tcp_close(fd) -> int64` closes. A clean close by
+  the peer reads as `Ok("")`.
+- `net::ws_connect(url: string) -> Result<int64>`: a WebSocket client handshake over a `ws://` or
+  `wss://` url. `wss` runs the same handshake and framing through the TLS client described above,
+  with the same anchors and the same `--net-allow` host check, default port 443; a failed
+  handshake is `net::tls` and is never downgraded to `ws`. TLS here is compiled in on the native
+  `llvm` targets only. `net::ws_send_text(fd,
+  string)` and `net::ws_send(fd, bytes)` send one frame, `net::ws_recv(fd) -> Result<bytes>` and
+  `net::ws_recv_text(fd) -> Result<string>` read the next data frame. Ping frames are answered
+  internally; a peer close frame ends reads with `net::closed`. `net::ws_close(fd) -> int64`
+  sends a close frame and closes.
+
+The same `--net-allow` rule covers them: the host must be named or the call is `net::denied` and
+opens no socket. Sockets are plain text, never encrypted. New codes: `net::dns` (no answer or no
+IPv4 address), `net::io` (a send or recv that failed mid-stream), `net::closed` (the peer closed
+a WebSocket), `net::protocol` (a bad WebSocket handshake or frame). Every call has a 10 second
+deadline (`net::timeout`). Handles are closed automatically at process exit, like the `sql::`
+ones. The interpreter and the `js` backend have no interactive sockets: there these functions
+return `Err` with code `net::unsupported_backend`, and `wasm` refuses the build by name.
+
+### wasm
+
+The 18 `wasm::` functions (`fb_*`, `state_*`, `arr_*`) are the native-rendering surface: a framebuffer, state
+slots and int64 arrays for programs built with the wasm or html target. They are listed in docs/WASM.md.
+
+### reflect
+
+`reflect::variant_name(e) -> string` gives the name of the variant an enum value holds:
+`Color::Blue(3)` is `"Blue"`, `Color::Red` is `"Red"`, a `Result` is `"Ok"` or `"Err"`. That is all
+of the variant half.
+
+`reflect::field_names(s) -> Vec<string>` gives a struct value's field names in declaration order,
+whatever order the literal wrote them in (`P { m: true, z: 1 }` still gives `z`, `m`). A generic
+struct instance gives its own declared names. The argument must be a struct value; the interpreter and
+`js` take anything else as `std::bad_arg`, and `llvm` and `wasm` refuse it at build time from the
+static type. There is no field read or write by a name chosen at run time, and no lookup of a type
+by name: those are refused, not approximated. The interpreter and `js` take a non-enum argument as `std::bad_arg`;
+`llvm` and `wasm` decide it from the static type and refuse the call at build time, so a program that
+passes a non-enum value is rejected there rather than trapping. The argument must be an enum
+value whose type is known at the call (not an optional or a reference).
+
+### time
+
+`now_millis`, `now_unix`, `format_iso`, `parse_iso`, `format_date`, `format_time`,
+`format_month_name`, `weekday`, `diff_millis`, `add_millis`, `days_between`, `is_leap_year`,
+`days_in_month`.
+
+Instants are `int64` milliseconds since the Unix epoch. Everything is UTC and fixed-width;
+there is no local-time zone handling, because a time zone needs a database that changes
+several times a year and a wrong answer would be silent. The representable range is
+`0000-01-01T00:00:00.000Z` to `9999-12-31T23:59:59.999Z`, which is exactly the range the
+four-digit formats can write; anything outside it is `time::out_of_range` (an `Err` from the
+functions that return a `Result`, a trap from the ones that return a plain value). `parse_iso`
+accepts `YYYY-MM-DD` and `YYYY-MM-DDTHH:MM[:SS[.fff]]` (a space may stand in for the `T`),
+with `Z`, a `±HH:MM` or `±HHMM` offset, or no zone (which means UTC), and validates the
+calendar date (2023-02-29 is `time::bad_format`). A fraction finer than a millisecond is
+refused rather than truncated.
+
+### json
+
+`parse`, `stringify`, `stringify_pretty`, `kind`, `null`, `bool`, `int`, `float`, `str`,
+`arr`, `obj`, `as_int`, `as_float`, `as_string`, `as_bool`, `array_len`, `object_len`,
+`object_keys`, `get`, `at`, `is_null`.
+
+The tree is `enum JsonValue { Null, Bool(bool), Int(int64), Float(float64), Str(string),
+Arr(JsonArray), Obj(JsonObject) }`, with `struct JsonArray { items: Vec<JsonValue> }` and
+`struct JsonObject { keys: Vec<string>, vals: Vec<JsonValue> }`.
+
+Parsing is strict RFC 8259: no comments, no trailing commas, no `NaN`/`Infinity`, no single
+quotes, no leading zeros, and duplicate object keys are rejected (keeping both would make a
+round trip change the document). An integer that does not fit `int64` is an error rather than
+a silent rounding. Printing a float that is integral writes `2.0`, so `parse(stringify(v))`
+gives back the same kind of number; that suffix is only added to a plain decimal form, so an
+exponent form stays `1e+21` rather than becoming the invalid `1e+21.0`. Nesting deeper than
+200 levels is refused.
+
+### binary
+
+`len`, `get`, `slice`, `concat`, `repeat`, `zero`, `copy`, `from_utf8`, `to_utf8`,
+`hex_encode`, `hex_decode`, `base64_encode`, `base64_decode`, `xor`, `compare`, `equal_ct`,
+`u32_be`, `u32_from_be`, `u64_be`, `u64_from_be`.
+
+Hex and base64 are written out by hand, not delegated to the host. `to_utf8` is strict: an
+invalid byte sequence is `Err('binary::bad_utf8')`, not U+FFFD, and `from_utf8` is strict in
+the other direction: text with an unpaired surrogate has no UTF-8 encoding and is refused
+rather than written as a replacement character. `to_utf8` keeps a leading byte order mark as the
+character U+FEFF, while `fs::read_text` and the `net::` bodies drop it. `base64_decode` accepts only canonical
+text: padding is required where the length calls for it and the unused padding bits must be
+zero. `equal_ct` compares in constant time (see the caveat in docs/CRYPTO.md). `u32_be` and
+`u64_be` take the whole unsigned range of their width and the `_from_be` counterparts return
+it.
+
+### testing
+
+`eq_int`, `eq_string`, `eq_bool`, `eq_bytes`, `eq_decimal`, `eq`, `check`, `fail`, `describe`,
+`passed`, `require`.
+
+The `eq_*`/`check`/`fail` helpers return `Result<()>` with code `test::failed`, so a program
+can collect failures and print a report. `require` raises a language-level trap, which is what
+`ruu test` already reports as the failure of one test.
+
+### image
+
+`img::decode(bytes)` answers a handle above 0, or 0 when the bytes are not a PNG or JPEG;
+`img::width(h)`, `img::height(h)` and `img::px(h, x, y)` (RGBA as `r<<24|g<<16|b<<8|a`, 0 outside
+the image) read it, and `img::free(h)` releases the pixels. Decoding is native (vendored
+stb_image) and only the llvm backend has it: the interpreter and the js backend trap with
+`img::unsupported_backend`, and the wasm backend refuses the call at build time with a located
+`E-BACKEND` naming it (a wasm module cannot call a native archive). A handle left unclosed is the
+E-A120 audit warning.
+
+### text
+
+Shaping and rasterizing text with vendored FreeType, HarfBuzz and SheenBidi. Positions are 26.6
+fixed point (divide by 64). `text::font_load(bytes)` answers a handle (0 when the bytes are not a
+font); `font_glyphs(h)`, `font_ascent/descent/height(h, px)`; `shape(h, px, s)` answers a run
+handle in visual order with bidi resolved, read by `run_len`, `run_width`, `run_rtl`,
+`run_gid/xadv/xoff/yoff/cluster(run, i)`; `glyph_render(run, i)` answers an A8 coverage bitmap
+read by `bm_w/h/left/top` and `bm_px(bm, x, y)` (0..255); `font_free`, `run_free` and `bm_free`
+release. Native on the llvm backend only: the interpreter and the js backend trap with
+`text::unsupported_backend`, and the wasm backend refuses the call at build time with a located
+`E-BACKEND` naming it. A handle left unclosed is the E-A120 audit warning.
+
+### sql
+
+`open`, `close`, `exec`, `prepare`, `bind_null`, `bind_int`, `bind_float`, `bind_text`,
+`bind_bytes`, `clear_bindings`, `step`, `reset`, `finalize`, `changes`, `last_insert_id`,
+`errmsg`, `column_count`, `column_name`, `column_type`, `column_int`, `column_float`,
+`column_text`, `column_bytes`, `libversion`.
+
+The low-level SQLite engine (the vendored amalgamation, linked by the llvm backend on the
+host and on Android). These are the plumbing of the `sqlite` module below; programs should
+`import sqlite;` rather than call `sql::` directly. On the interpreter and the js backend
+every one answers `Err(sql::unsupported_backend)`; the wasm backend refuses the build.
+
+## Bundled Ruu modules: `sqlite`
+
+`import sqlite;` gives a small SQL database in one file or in memory, on top of `sql::`.
+`open(path)` / `open_memory()` answer a `Db`; `exec` runs statements, `exec_params` and
+`query` bind parameters (`sqlite::int/float/text/blob/null`), `prepare` gives a reusable
+`Stmt` (bind, step, row, reset, close). `query_one` answers `?Row`, `query_into` maps rows
+to your own struct type with a closure, `query_maps` answers `Vec<StrMap>` for dumps.
+`transaction` runs a closure between begin and commit, rolling back on Err. Rows read by
+column name (`row.int("id")`, `row.text("name")`, ...) or position (`row.at(0)`), and
+`sqlite::show(v)` prints one `Value`. Errors keep the Result shape with codes `sql::open`,
+`sql::exec`, `sql::prepare`, `sql::bind`, `sql::step` and SQLite's own message.
+
+## Bundled Ruu modules: `arabic`
+
+`import arabic;` shapes Arabic text in pure Ruu, with no font and no native code, so it runs
+identically on the interpreter, js, llvm and wasm. `arabic::shape(t)` maps logical-order
+Arabic to presentation forms (contextual letterforms plus the lam-alef ligatures; tashkeel
+marks are transparent to joining) and `arabic::display(t)` additionally reverses each
+right-to-left run into display order for a left-to-right canvas. Both answer plain strings;
+nothing traps. When a real font is loaded the native `text::` shaper (HarfBuzz) is still the
+one to use: kerning, mark positioning and glyph ids come from the font. Drawing the shaped
+glyphs needs a font engine, which stays native-only (see `GFX.md`).
+
+## Bundled Ruu modules: `text`, `vecs`
+
+Two more libraries ship with the compiler, written in Ruu on top of the natives above, so they
+behave the same on the interpreter, js, llvm and wasm. `import text;` or `import vecs;`; a
+program's own file of the same name wins.
+
+`text`: `strip_prefix(s, p) -> ?string`, `strip_suffix(s, p) -> ?string`,
+`split_once(s, sep) -> ?(string, string)`, `rsplit_once`, `is_blank(s)`, `truncate(s, n)`,
+`words(s) -> Vec<string>`, `join_int(&Vec<int64>, sep)`. Indices count code points. A missing
+prefix, suffix or separator is `none`, never an error.
+
+`vecs` (all take `&Vec<T>` and leave it unchanged): `reversed`, `fold`, `any`, `all`,
+`count_where`, `position`, `chunks`, `sum_float`, `min_float`, `max_float`. The last two give
+`none` for an empty Vec. `examples/lib/text_vecs.ruu` uses every function.
+
+## Bundled Ruu modules: `fmath`, `colls`
+
+Two more plain-Ruu libraries (`import fmath;`, `import colls;`), identical on all four backends.
+None of their functions traps.
+
+`fmath` (float64): `floor`, `ceil`, `trunc`, `round` (halves away from zero), `fract`, `is_nan`,
+`is_finite`, `clamp(x, lo, hi)`. NaN and the infinities pass through unchanged (`fract` of an
+infinity is NaN); a whole-number float (|x| >= 4e15) is returned as is; the sign of zero is kept.
+`clamp` gives NaN when `lo` or `hi` is NaN or `lo > hi`.
+
+`colls` (take `&Vec<T>`): `min_string`, `max_string`, `mean_float`. All give `none` for an empty
+Vec. `examples/lib/fmath_colls.ruu` uses every function.
+
+## Bundled Ruu modules: `bignum`
+
+`import bignum;` gives arbitrary-precision integers, written in Ruu on top of `Vec<uint32>`
+and `string`, with no native code and no library. Values are `bignum::Big`: a sign and
+base-2^32 limbs, so an integer of any size is exact. Nothing aliases its input; every
+operation returns a new value.
+
+`bignum::from_i64(n)` and `bignum::from_decimal(s)` (a `Result`, `"-123..."` or `"123..."`)
+build values; `bignum::to_decimal(&b)` and `bignum::to_string(&b)` print them in base 10, and
+`bignum::to_i64(&b)` gives `Err("bignum::overflow")` when the value does not fit an int64.
+`add`, `sub` and `mul` are exact, `divmod` gives a `DivMod` of `q` and `r` (truncated
+division, like int64: the quotient rounds toward zero, the remainder takes the sign of the
+dividend) or `Err("bignum::div_zero")`, `pow(&b, e)` takes a `uint32` exponent, and `shl`/`shr`
+shift by bits (`shr` truncates toward zero). `cmp` answers -1, 0 or 1; `neg`, `abs`,
+`is_zero` and `bits` round out the surface.
+
+```ruu
+import bignum;
+
+fn main() {
+  let f = bignum::pow(&bignum::from_i64(3), 40 as uint32);
+  print(bignum::to_decimal(&f));
+  match bignum::from_decimal("123456789012345678901234567890") {
+    Ok(v) => {
+      let p = bignum::mul(&v, &v);
+      print(bignum::to_decimal(&p));
+    }
+    Err(e) => { print(core::error_code(&e)); }
+  }
+  match bignum::divmod(&bignum::from_i64(-7), &bignum::from_i64(2)) {
+    Ok(dm) => { print(bignum::to_decimal(&dm.q) + " " + bignum::to_decimal(&dm.r)); }
+    Err(e) => { print(core::error_code(&e)); }
+  }
+}
+```
+
+```text
+12157665459056928801
+15241578753238836750495351562536198787501905199875019052100
+-3 -1
+```
+
+Division is binary long division, so it is O(bits^2) in the worst case: right for keys,
+hashes and a few hundred digits, not a fast path for million-digit arithmetic. The module
+depends only on `Vec<uint32>` and `string`, so it carries no backend condition;
+`tests/bignum.test.js` runs it on the interpreter, the js backend and the llvm backend
+against JavaScript BigInt, and no test covers the wasm backend.
+
+## Bundled Ruu modules: `kit`, `kitdraw`, `kitscroll`, `kitscrolldraw`, `kitbutton`, `kittext`, `kittext_gpu`
+
+An app UI toolkit in plain Ruu: a `Box` tree with flexbox layout (fixed, fill weight, hug) and
+hit testing, a software-canvas renderer for it, a vertical scroll container with drag, fling and
+clipping, a button state machine, and text metrics by injection so a tree can be measured with a
+real font. `kit` itself imports nothing, so a tree lays out and hit-tests headlessly; the drawing
+modules need the app's own `gfx` and `comp` next to its entry file. The full API, the layout
+rules and the Android present path are in `docs/KIT.md`; `examples/kit-demo/` is the worked
+example and `tests/kit*.test.js` covers each module.
+
+## Index of the bundled Ruu modules
+
+Every module below is one `.ruu` file in `compiler/stdruu/`. The sections above describe
+`sqlite`, `arabic`, `text`, `vecs`, `fmath`, `colls`, `bignum` and the `kit` family in full;
+this list is the map, so a module is findable from here.
+
+- `android`: platform services for programs built with `ruu build android`: HTTPS GET, sound, the accelerometer and the ...
+- `arabic`: shaping for Arabic text in pure Ruu, with no font and no native code, so it runs on every backend ...
+- `bignum`: arbitrary-precision integers in pure Ruu.
+- `canvas`: the complete HTML Canvas 2D API, written in Ruu.
+- `channel`: a typed call bridge between the app and the Android wrapper.
+- `collide`: 2D collision tests in plain Ruu: boxes, circles, segments, swept motion and a broad phase. (docs/GAME_COLLIDE.md)
+- `colls`: Small Vec helpers, written in Ruu.
+- `fmath`: Float helpers, written in Ruu.
+- `gamepad`: read game controllers through the browser's Gamepad API, on top of `js`. (docs/GAME_WEBHOST.md)
+- `gl`: WebGL from Ruu. The raw layer is the gl_* functions (one per WebGL call, handles are int32, 0 is "none"); on ... (docs/GL.md)
+- `gl2d`: a 2D sprite library on top of gl. (docs/GL.md)
+- `gl3d`: a small 3D scene library on top of gl: meshes (cube, sphere, plane, cylinder, or your own), a camera ... (docs/GL.md)
+- `glmath`: the small maths the gl libraries need, written in Ruu (the language has no sin or cos of its own). (docs/GL.md)
+- `iter`: Lazy iterators, written in Ruu.
+- `js`: call ANY JavaScript library from Ruu (browser build, `--backend=js --target=html`). (docs/SITE.md)
+- `kit`: app UI in Ruu — flexbox layout, then widgets on top of canvas + text:: + touch. (docs/KIT.md)
+- `kitbutton`: buttons as tagged kit::Boxes plus a touch state machine. (docs/KIT.md)
+- `kitdraw`: draws a kit layout tree onto the software canvas of the app's `gfx` module (the same Canvas the Android ... (docs/KIT.md)
+- `kitscroll`: a vertical scroll container over a kit::Box subtree. (docs/KIT.md)
+- `kitscrolldraw`: draws a kitscroll content tree on the software canvas, clipped to the viewport. (docs/KIT.md)
+- `kittext`: text metrics and text runs for kit, by dependency injection. (docs/KIT.md)
+- `kittext_gpu`: Android-side adapter that plugs the real text stack into kit. (docs/KIT.md)
+- `particles`: a deterministic 2D particle system in plain Ruu. (docs/GAME_PARTICLES.md)
+- `physics2d`: a small 2D rigid-body world in plain Ruu: circles and axis-aligned boxes that move and collide, no rotation. (docs/GAME_PHYSICS2D.md)
+- `reactive`: signals and effects with automatic dependency tracking, written in Ruu. (docs/SITE.md)
+- `scene`: a 2D scene graph in plain Ruu. (docs/GAME_SCENE.md)
+- `sound`: real sound-file playback (wav/ogg/mp3 and anything else the platform decodes) for programs built with `ruu ... (docs/GAME_WEBHOST.md)
+- `sqlite`: a small SQL database in one file, or in memory.
+- `text`: Small text helpers, written in Ruu on top of the string natives.
+- `touch`: pointer gestures on Android, written in Ruu on top of `channel`.
+- `tween`: easing functions and value tweens in plain Ruu. (docs/GAME_TWEEN.md)
+- `ui`: the site framework, written in Ruu. (docs/SITE.md)
+- `vecs`: Generic helpers over a borrowed Vec, written in Ruu.
+- `web`: the browser, from Ruu. (docs/WEB.md)
+- `webaudio`: simple sound from Ruu through the browser's Web Audio API, on top of `js`. (docs/GAME_WEBHOST.md)
+
+## How the modules are wired
+
+Three pieces, all on the compiler side, all present in this tree:
+
+1. **Interpreter dispatch.** `compiler/interpreter/interpreter.js` merges the crypto natives
+   with `STD_IMPL` from `std/registry.js` into one table and resolves any `a::b` path against
+   it. A module that fails to load is reported as a problem, never thrown, so a checkout
+   without `std/` still runs the crypto natives.
+2. **Checker signatures.** `compiler/semantic/stdlib.js` merges `STD_TYPES` from
+   `std/signatures.js` over the built-in crypto table, and instantiates the generic types the
+   signatures name (`Result<int64>`, `Vec<string>`) so the checker can match on them. This is
+   what makes `match string::parse_int(s) { Ok(n) => ... }` resolve.
+3. **Prelude.** `compiler/semantic/prelude.js` reads `PRELUDE` from `std/prelude.js`, parses it
+   and prepends it to the program, so `Result`, `StdError`, `JsonValue`, `JsonArray`,
+   `JsonObject`, `Map`, `StrMap` and `StrSet` exist without an import. A program that declares one of
+   those names itself keeps its own declaration.
+
+Adding a function to an existing module is a change in two files: the implementation in
+`std/<module>.js` and its signature in `std/signatures.js`. `tests/stdlib_registry.test.js`
+fails if the two disagree, and `tests/stdlib_ruu.test.js` runs Ruu source that calls the
+library, so a signature that the checker cannot use is caught there.

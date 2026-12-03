@@ -1,0 +1,24 @@
+import gamepad;
+
+fn show(p: gamepad::Pad) {
+  print("pad " + to_string(p.index) + " id " + p.id + " mapping " + p.mapping + " axes " + to_string(gamepad::axis_count(&p)) + " buttons " + to_string(gamepad::button_count(&p)));
+  print("axes " + to_string(gamepad::axis(&p, 0, 0.0)) + " " + to_string(gamepad::axis(&p, 1, 0.0)) + " " + to_string(gamepad::axis(&p, 2, 0.0)) + " " + to_string(gamepad::axis(&p, 3, 0.0)) + " bad " + to_string(gamepad::axis(&p, 99, 0.0)) + " " + to_string(gamepad::axis(&p, -1, 0.0)));
+  print("deadzone " + to_string(gamepad::axis(&p, 0, 0.25)) + " " + to_string(gamepad::axis(&p, 1, 0.25)) + " " + to_string(gamepad::axis(&p, 4, 0.5)) + " " + to_string(gamepad::axis(&p, 4, 5.0)) + " " + to_string(gamepad::axis(&p, 1, 0.0 / 0.0)));
+  print("buttons " + to_string(gamepad::button_pressed(&p, 0)) + " " + to_string(gamepad::button_value(&p, 0)) + " " + to_string(gamepad::button_pressed(&p, 1)) + " " + to_string(gamepad::button_value(&p, 1)) + " " + to_string(gamepad::button_value(&p, 2)) + " " + to_string(gamepad::button_value(&p, 3)) + " bad " + to_string(gamepad::button_pressed(&p, 50)) + " " + to_string(gamepad::button_value(&p, -1)));
+}
+
+fn main() {
+  print("available " + to_string(gamepad::available()) + " count " + to_string(gamepad::count()));
+  let r0 = gamepad::read(0);
+  match r0 { Ok(p) => { show(p); } Err(e) => { print("read 0 err " + e.code + ": " + e.message); } }
+  let r1 = gamepad::read(1);
+  match r1 { Ok(p) => { show(p); } Err(e) => { print("read 1 err " + e.code + ": " + e.message); } }
+  let r2 = gamepad::read(2);
+  match r2 { Ok(p) => { show(p); } Err(e) => { print("read 2 err " + e.code + ": " + e.message); } }
+  let r9 = gamepad::read(64);
+  match r9 { Ok(p) => { show(p); } Err(e) => { print("read 64 err " + e.code + ": " + e.message); } }
+  let rn = gamepad::read(-1);
+  match rn { Ok(p) => { show(p); } Err(e) => { print("read -1 err " + e.code + ": " + e.message); } }
+  let r3 = gamepad::read(3);
+  match r3 { Ok(p) => { print("big pad axes " + to_string(gamepad::axis_count(&p)) + " buttons " + to_string(gamepad::button_count(&p)) + " last axis " + to_string(gamepad::axis(&p, 15, 0.0)) + " beyond " + to_string(gamepad::axis(&p, 16, 0.0))); } Err(e) => { print("read 3 err " + e.message); } }
+}

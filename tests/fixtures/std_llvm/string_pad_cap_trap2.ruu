@@ -1,0 +1,3 @@
+fn main() {
+  print(string::pad_right("x", 1048577, "a"));
+}

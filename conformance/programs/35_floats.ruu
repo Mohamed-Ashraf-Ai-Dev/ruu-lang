@@ -1,0 +1,15 @@
+// float64 arithmetic and printing.
+fn main() {
+  let a: float64 = 0.1;
+  let b: float64 = 0.2;
+  print(to_string(a + b));
+  print(to_string(1.0 / 3.0));
+  print(to_string(2.5 * 4.0));
+  print(to_string(1e21));
+  print(to_string(1.5e-7));
+  print(to_string(100.0));
+  print(to_string(-0.0));
+  print(to_string(math::sqrt_float(2.0)));
+  print(to_string(a < b));
+  print(to_string(7.0 / 2.0));
+}

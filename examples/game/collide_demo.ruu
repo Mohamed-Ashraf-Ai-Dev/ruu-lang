@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Collision demo: a ball falls through a few boxes using swept tests, then a broad phase finds
+// the overlapping pairs. Prints text only.
+import collide;
+
+fn main() {
+  let wall = collide::aabb(10.0, -5.0, 2.0, 30.0);
+  let ball = collide::circle(0.0, 5.0, 1.5);
+  let s = collide::sweep_circle_aabb(ball, 20.0, 0.0, wall);
+  print("ball hits wall: " + to_string(s.hit) + " at t=" + to_string(s.t) + " normal " + to_string(s.nx) + "," + to_string(s.ny));
+
+  let ray = collide::segment_aabb(0.0, 0.0, 30.0, 20.0, collide::aabb(10.0, 5.0, 4.0, 4.0));
+  print("ray hits box: " + to_string(ray.hit) + " at t=" + to_string(ray.t));
+
+  var boxes: Vec<collide::Aabb> = Vec::new();
+  boxes.push(collide::aabb(0.0, 0.0, 4.0, 4.0));
+  boxes.push(collide::aabb(3.0, 3.0, 4.0, 4.0));
+  boxes.push(collide::aabb(20.0, 0.0, 2.0, 2.0));
+  boxes.push(collide::aabb(6.0, 6.0, 4.0, 4.0));
+  let p = collide::pairs(&boxes);
+  var i: uint64 = 0;
+  while i + 1 < p.len() {
+    let h = collide::aabb_hit(boxes[p[i] as uint64], boxes[p[i + 1] as uint64]);
+    print("pair " + to_string(p[i]) + " " + to_string(p[i + 1]) + " push " + to_string(h.nx) + "," + to_string(h.ny) + " depth " + to_string(h.depth));
+    i += 2;
+  }
+}

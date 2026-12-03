@@ -1,0 +1,158 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A small widget library for the browser build: page, text, button, input, row and a canvas.
+//
+//   import widgets;           (a file next to yours; see ui_demo.ruu)
+//
+// Every widget is an int32 handle to a page element. Handlers are ordinary closures, so the
+// state a program keeps lives in captured `var`s. Build with
+//   ruu build ui_demo.ruu --backend=js --target=html --out=out
+// and open out/program.html in a browser; `ruu run` has no page, so the ui_ calls there stop
+// with a located error. The extern bindings are the host functions in
+// compiler/backend/ui_host.js.
+
+extern "js" fn ui_create(tag: string) -> int32;
+extern "js" fn ui_append(parent: int32, child: int32);
+extern "js" fn ui_clear(h: int32);
+extern "js" fn ui_set_text(h: int32, s: string);
+extern "js" fn ui_set_attr(h: int32, name: string, value: string);
+extern "js" fn ui_set_style(h: int32, name: string, value: string);
+extern "js" fn ui_get_value(h: int32) -> string;
+extern "js" fn ui_set_value(h: int32, s: string);
+extern "js" fn ui_on_click(h: int32, f: fn());
+extern "js" fn ui_on_input(h: int32, f: fn(string));
+extern "js" fn ui_width() -> float64;
+extern "js" fn cv_create(w: int32, h: int32) -> int32;
+extern "js" fn cv_clear(c: int32);
+extern "js" fn cv_fill_style(c: int32, css: string);
+extern "js" fn cv_fill_rect(c: int32, x: float64, y: float64, w: float64, h: float64);
+extern "js" fn cv_stroke_rect(c: int32, x: float64, y: float64, w: float64, h: float64);
+extern "js" fn cv_line(c: int32, x1: float64, y1: float64, x2: float64, y2: float64);
+extern "js" fn cv_fill_text(c: int32, s: string, x: float64, y: float64, px: float64);
+extern "js" fn cv_text_width(c: int32, s: string, px: float64) -> float64;
+extern "js" fn cv_on_click(c: int32, f: fn());
+extern "js" fn cv_click_x(c: int32) -> float64;
+extern "js" fn cv_click_y(c: int32) -> float64;
+
+// The page itself: handle 0 is the page's UI area. `page` adds a heading and returns the
+// container to put widgets in.
+pub fn page(title: string) -> int32 {
+  let box = ui_create("div");
+  let h = ui_create("h2");
+  ui_set_text(h, title);
+  ui_set_style(h, "margin", "0 0 8px");
+  ui_append(box, h);
+  ui_append(0, box);
+  return box;
+}
+
+pub fn text(parent: int32, s: string) -> int32 {
+  let p = ui_create("p");
+  ui_set_text(p, s);
+  ui_set_style(p, "margin", "6px 0");
+  ui_append(parent, p);
+  return p;
+}
+
+pub fn set_text(w: int32, s: string) {
+  ui_set_text(w, s);
+}
+
+// A row lays its children out side by side and wraps on a narrow screen.
+pub fn row(parent: int32) -> int32 {
+  let r = ui_create("div");
+  ui_set_style(r, "display", "flex");
+  ui_set_style(r, "flex-wrap", "wrap");
+  ui_set_style(r, "gap", "8px");
+  ui_set_style(r, "align-items", "center");
+  ui_set_style(r, "margin", "6px 0");
+  ui_append(parent, r);
+  return r;
+}
+
+// A big, tappable button. `on_click` runs on every tap.
+pub fn button(parent: int32, caption: string, on_click: fn()) -> int32 {
+  let b = ui_create("button");
+  ui_set_text(b, caption);
+  ui_set_style(b, "font-size", "1.1rem");
+  ui_set_style(b, "padding", "12px 18px");
+  ui_set_style(b, "min-height", "44px");
+  ui_append(parent, b);
+  ui_on_click(b, on_click);
+  return b;
+}
+
+// A text box. `on_change` gets the whole text after each keystroke.
+pub fn input(parent: int32, placeholder: string, on_change: fn(string)) -> int32 {
+  let i = ui_create("input");
+  ui_set_attr(i, "type", "text");
+  ui_set_attr(i, "placeholder", placeholder);
+  ui_set_style(i, "font-size", "1.1rem");
+  ui_set_style(i, "padding", "10px");
+  ui_set_style(i, "min-height", "24px");
+  ui_set_style(i, "flex", "1");
+  ui_append(parent, i);
+  ui_on_input(i, on_change);
+  return i;
+}
+
+pub fn value(w: int32) -> string {
+  return ui_get_value(w);
+}
+
+pub fn set_value(w: int32, s: string) {
+  ui_set_value(w, s);
+}
+
+pub fn style(w: int32, name: string, value: string) {
+  ui_set_style(w, name, value);
+}
+
+// A canvas of w by h drawing units. Colors are CSS strings ("#336", "tomato").
+pub fn canvas(parent: int32, w: int32, h: int32) -> int32 {
+  let c = cv_create(w, h);
+  ui_set_style(c, "border", "1px solid #8886");
+  ui_set_style(c, "background", "#fff");
+  ui_append(parent, c);
+  return c;
+}
+
+pub fn clear(c: int32) {
+  cv_clear(c);
+}
+
+pub fn rect(c: int32, color: string, x: float64, y: float64, w: float64, h: float64) {
+  cv_fill_style(c, color);
+  cv_fill_rect(c, x, y, w, h);
+}
+
+pub fn outline(c: int32, color: string, x: float64, y: float64, w: float64, h: float64) {
+  cv_fill_style(c, color);
+  cv_stroke_rect(c, x, y, w, h);
+}
+
+pub fn line(c: int32, color: string, x1: float64, y1: float64, x2: float64, y2: float64) {
+  cv_fill_style(c, color);
+  cv_line(c, x1, y1, x2, y2);
+}
+
+pub fn label(c: int32, color: string, s: string, x: float64, y: float64, px: float64) {
+  cv_fill_style(c, color);
+  cv_fill_text(c, s, x, y, px);
+}
+
+pub fn text_width(c: int32, s: string, px: float64) -> float64 {
+  return cv_text_width(c, s, px);
+}
+
+// `on_tap` runs on each tap of the canvas; read the spot with tap_x and tap_y.
+pub fn on_tap(c: int32, handler: fn()) {
+  cv_on_click(c, handler);
+}
+
+pub fn tap_x(c: int32) -> float64 {
+  return cv_click_x(c);
+}
+
+pub fn tap_y(c: int32) -> float64 {
+  return cv_click_y(c);
+}

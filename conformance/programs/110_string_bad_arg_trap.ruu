@@ -1,0 +1,6 @@
+fn main() {
+  print(string::pad_left("7", 3, "0"));
+  print(string::replace_all("aXa", "a", "b"));
+  print(string::pad_right("abc", 6, "ab"));
+  print("unreachable");
+}

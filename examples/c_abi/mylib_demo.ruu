@@ -1,0 +1,30 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+extern "C" fn mylib_add(a: int32, b: int32) -> int32;
+extern "C" fn mylib_mul64(a: int64, b: int64) -> int64;
+extern "C" fn mylib_u8(a: uint8) -> uint8;
+extern "C" fn mylib_neg16(a: int16) -> int16;
+extern "C" fn mylib_u32max() -> uint32;
+extern "C" fn mylib_u64big() -> uint64;
+extern "C" fn mylib_hyp(a: float64, b: float64) -> float64;
+extern "C" fn mylib_half(a: float32) -> float32;
+extern "C" fn mylib_is_even(a: int32) -> bool;
+extern "C" fn mylib_len(s: string) -> int64;
+extern "C" fn mylib_bump(by: int32);
+extern "C" fn mylib_counter() -> int32;
+fn main() {
+  unsafe {
+    print("{mylib_add(40, 2)}");
+    print("{mylib_add(-5, 2)}");
+    print("{mylib_mul64(3000000000, 3)}");
+    print("{mylib_u8(100)}");
+    print("{mylib_neg16(-300)}");
+    print("{mylib_u32max()}");
+    print("{mylib_u64big()}");
+    print("{mylib_hyp(3.0, 4.0)}");
+    print("{mylib_half(5.0)}");
+    print("{mylib_is_even(4)} {mylib_is_even(7)}");
+    print("{mylib_len("héllo")}");
+    mylib_bump(5); mylib_bump(6);
+    print("{mylib_counter()}");
+  }
+}

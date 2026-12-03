@@ -1,0 +1,9 @@
+// Vec of optional int64: push none and a value, read both with ??.
+fn main() {
+  var v: Vec<?int64> = Vec::new();
+  v.push(none);
+  v.push(5);
+  print(to_string(v[0] ?? 1));
+  print(to_string(v[1] ?? 1));
+  print(to_string(v.len()));
+}

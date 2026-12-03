@@ -1,0 +1,26 @@
+fn main() {
+  print(to_string(testing::eq_int(3, 3, "same")));
+  print(to_string(testing::eq_int(3, 4, "ints")));
+  print(to_string(testing::eq_int(-9223372036854775807, 1, "neg")));
+  print(to_string(testing::eq_string("a", "a", "s")));
+  print(to_string(testing::eq_string("a\"b\\c\n\t", "x\u{1}é😀", "str")));
+  print(to_string(testing::eq_bool(true, false, "b")));
+  print(to_string(testing::eq_bool(true, true, "b")));
+  print(to_string(testing::eq_bytes(binary::from_utf8("ab"), binary::from_utf8("ab"), "y")));
+  print(to_string(testing::eq_bytes(binary::from_utf8("ab"), binary::from_utf8("ac"), "y")));
+  print(to_string(testing::eq_decimal(1.0d, 1.00d, "d")));
+  print(to_string(testing::eq_decimal(1.5d, 2d, "d")));
+  print(to_string(testing::check(true, "c")));
+  print(to_string(testing::check(false, "c")));
+  print(to_string(testing::fail("nope")));
+  let a = testing::eq_int(1, 2, "q");
+  let b = testing::eq_int(1, 1, "q");
+  print(testing::describe(a));
+  print(testing::describe(b));
+  print(to_string(testing::passed(a)));
+  print(to_string(testing::passed(b)));
+  testing::require(b, "fine");
+  print("before");
+  testing::require(a, "must pass");
+  print("never");
+}

@@ -1,0 +1,22 @@
+// Integer arithmetic, casts, bit ops, wrapping-free checked math.
+fn main() {
+  let a: int32 = 17;
+  let b: int32 = -5;
+  print(to_string(a + b));
+  print(to_string(a * b));
+  print(to_string(a / b));
+  print(to_string(a % b));
+  print(to_string(-a));
+  let big: int64 = 9_000_000_000;
+  print(to_string(big * 2));
+  let u: uint8 = 200;
+  print(to_string(u as int32 + 100));
+  print(to_string((a as int64) << 40));
+  print(to_string(a & 6));
+  print(to_string(a | 6));
+  print(to_string(a ^ 6));
+  print(to_string(-17 / 4));
+  print(to_string(-17 % 4));
+  print(to_string(0xFF as uint16));
+  print(to_string(a > b && b < 0));
+}

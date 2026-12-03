@@ -1,0 +1,258 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// js: call ANY JavaScript library from Ruu (browser build, `--backend=js --target=html`).
+//
+//   import js;
+//
+// A Value is a handle to a real JavaScript value that lives in the page. Ruu never sees the
+// object itself; it asks the page to read a property, call a method, build an object, and gets
+// handles back. Everything is written in Ruu on top of the fixed host in
+// compiler/backend/js_host.js.
+//
+// OWNERSHIP RULE
+//   * A Value returned by any function here is owned by the caller until `release()`, or until the
+//     enclosing scope ends. Scopes are `mark()` / `reset(m)` (frees every unpinned Value made
+//     since the mark) and the automatic scope around every JS->Ruu callback, promise
+//     continuation and timer: the arguments and every Value created inside die when it returns.
+//   * `pin(v)` exempts a Value from scope ends; it lives until `release(v)`.
+//   * Handles are never reused, so using a released Value gives an Err, not another value.
+//   * Anything that can throw in JavaScript returns Result<Value>; the Err message is the JS
+//     exception ("TypeError: x is not a function").
+//
+// Not supported: 64-bit integers (JS numbers are float64), JS Symbols as keys.
+
+extern "js" fn js_str(s: string) -> int32;
+extern "js" fn js_num(x: float64) -> int32;
+extern "js" fn js_bool(b: bool) -> int32;
+extern "js" fn js_to_str(h: int32) -> string;
+extern "js" fn js_to_num(h: int32) -> float64;
+extern "js" fn js_to_bool(h: int32) -> bool;
+extern "js" fn js_is_finite(h: int32) -> bool;
+extern "js" fn js_typeof(h: int32) -> string;
+extern "js" fn js_is_nullish(h: int32) -> bool;
+extern "js" fn js_same(a: int32, b: int32) -> bool;
+extern "js" fn js_instanceof(a: int32, c: int32) -> bool;
+extern "js" fn js_json_parse(s: string) -> int32;
+extern "js" fn js_json(h: int32) -> string;
+extern "js" fn js_obj_new() -> int32;
+extern "js" fn js_arr_new() -> int32;
+extern "js" fn js_arr_push(a: int32, v: int32) -> int32;
+extern "js" fn js_get(h: int32, k: string) -> int32;
+extern "js" fn js_set(h: int32, k: string, v: int32) -> int32;
+extern "js" fn js_has(h: int32, k: string) -> bool;
+extern "js" fn js_delete(h: int32, k: string) -> int32;
+extern "js" fn js_get_idx(h: int32, i: int32) -> int32;
+extern "js" fn js_set_idx(h: int32, i: int32, v: int32) -> int32;
+extern "js" fn js_len(h: int32) -> int32;
+extern "js" fn js_keys(h: int32) -> int32;
+extern "js" fn js_call(o: int32, name: string, args: int32) -> int32;
+extern "js" fn js_apply(f: int32, this: int32, args: int32) -> int32;
+extern "js" fn js_new(c: int32, args: int32) -> int32;
+extern "js" fn js_eval(src: string) -> int32;
+extern "js" fn js_last_error() -> string;
+extern "js" fn js_release(h: int32) -> int32;
+extern "js" fn js_pin(h: int32) -> int32;
+extern "js" fn js_mark() -> int32;
+extern "js" fn js_reset(m: int32) -> int32;
+extern "js" fn js_live() -> int32;
+extern "js" fn js_callback(f: fn(string)) -> int32;
+extern "js" fn js_cb_argc() -> int32;
+extern "js" fn js_cb_arg(i: int32) -> int32;
+extern "js" fn js_cb_this() -> int32;
+extern "js" fn js_cb_return(h: int32) -> int32;
+extern "js" fn js_then(p: int32, ok: fn(string), err: fn(string)) -> int32;
+extern "js" fn js_import(url: string, ok: fn(string), err: fn(string)) -> int32;
+extern "js" fn js_load_script(url: string, ok: fn(string), err: fn(string)) -> int32;
+extern "js" fn js_load_css(url: string, ok: fn(string), err: fn(string)) -> int32;
+extern "js" fn js_fetch_text(url: string, ok: fn(string), err: fn(string)) -> int32;
+extern "js" fn js_timeout(ms: int32, f: fn(string)) -> int32;
+extern "js" fn js_interval(ms: int32, f: fn(string)) -> int32;
+extern "js" fn js_clear_timer(h: int32) -> int32;
+extern "js" fn js_ta_new(kind: string, n: int32) -> int32;
+extern "js" fn js_ta_set(h: int32, i: int32, x: float64) -> int32;
+extern "js" fn js_ta_get(h: int32, i: int32) -> float64;
+extern "js" fn js_bytes_from_hex(s: string) -> int32;
+extern "js" fn js_bytes_to_hex(h: int32) -> string;
+extern "js" fn js_ta_from_csv(kind: string, s: string) -> int32;
+extern "js" fn js_ta_to_csv(h: int32) -> string;
+
+pub struct Value { pub h: int32 }
+
+// What a JS->Ruu callback receives: the JS arguments, valid only while the callback runs.
+pub struct Args { pub n: int32 }
+
+fn wrap(h: int32) -> Result<Value> {
+  if h < 0 { return core::err("js::exception", js_last_error()); }
+  return core::ok(Value { h: h });
+}
+
+// ---- constants and constructors of plain values ----
+pub fn undefined() -> Value { return Value { h: 1 }; }
+pub fn null() -> Value { return Value { h: 2 }; }
+pub fn global() -> Value { return Value { h: 3 }; }
+pub fn str(s: string) -> Value { return Value { h: js_str(s) }; }
+pub fn num(x: float64) -> Value { return Value { h: js_num(x) }; }
+pub fn int(x: int64) -> Value { return Value { h: js_num(x as float64) }; }
+pub fn bool_(b: bool) -> Value { return Value { h: js_bool(b) }; }
+pub fn object() -> Value { return Value { h: js_obj_new() }; }
+pub fn array() -> Value { return Value { h: js_arr_new() }; }
+pub fn from_json(text: string) -> Result<Value> { return wrap(js_json_parse(text)); }
+// Run JavaScript source text and return its value (an expression or `(function(){...})`).
+pub fn eval(src: string) -> Result<Value> { return wrap(js_eval(src)); }
+
+// ---- ownership ----
+pub fn release(v: Value) { js_release(v.h); }
+pub fn pin(v: Value) -> Value { js_pin(v.h); return v; }
+pub fn mark() -> int32 { return js_mark(); }
+pub fn reset(m: int32) { js_reset(m); }
+pub fn live_count() -> int32 { return js_live(); }
+
+// Build a JS array Value from the handles of a Vec.
+pub fn list(items: Vec<Value>) -> Value {
+  let a = js_arr_new();
+  var i: uint64 = 0;
+  while i < items.len() { js_arr_push(a, items[i].h); i += 1; }
+  return Value { h: a };
+}
+
+impl Value {
+  // ---- reading ----
+  pub fn to_str(self) -> string { return js_to_str(self.h); }
+  pub fn to_num(self) -> float64 { return js_to_num(self.h); }
+  pub fn to_int(self) -> int64 { return js_to_num(self.h) as int64; }
+  pub fn to_bool(self) -> bool { return js_to_bool(self.h); }
+  // The JavaScript typeof: "object", "string", "number", ... (not a Chart.js chart type: see chartjs::chart_type).
+  pub fn type_of(self) -> string { return js_typeof(self.h); }
+  // Old name of type_of.
+  pub fn kind(self) -> string { return js_typeof(self.h); }
+  pub fn is_nullish(self) -> bool { return js_is_nullish(self.h); }
+  pub fn is_undefined(self) -> bool { return self.h == 1 || js_typeof(self.h) == "undefined"; }
+  pub fn same(self, other: Value) -> bool { return js_same(self.h, other.h); }
+  pub fn instance_of(self, ctor: Value) -> bool { return js_instanceof(self.h, ctor.h); }
+  pub fn to_json(self) -> string { return js_json(self.h); }
+  pub fn len(self) -> int32 { return js_len(self.h); }
+  pub fn has(self, key: string) -> bool { return js_has(self.h, key); }
+  pub fn keys(self) -> Result<Value> { return wrap(js_keys(self.h)); }
+
+  // ---- properties ----
+  pub fn get(self, key: string) -> Result<Value> { return wrap(js_get(self.h, key)); }
+  pub fn at(self, i: int32) -> Result<Value> { return wrap(js_get_idx(self.h, i)); }
+  pub fn set(self, key: string, v: Value) -> Result<Value> {
+    let r = js_set(self.h, key, v.h);
+    if r < 0 { return core::err("js::exception", js_last_error()); }
+    return core::ok(Value { h: 1 });
+  }
+  pub fn set_str(self, key: string, s: string) -> Result<Value> {
+    let v = js_str(s); let r = self.set(key, Value { h: v }); js_release(v); return r;
+  }
+  pub fn set_num(self, key: string, x: float64) -> Result<Value> {
+    let v = js_num(x); let r = self.set(key, Value { h: v }); js_release(v); return r;
+  }
+  pub fn set_bool(self, key: string, b: bool) -> Result<Value> {
+    let v = js_bool(b); let r = self.set(key, Value { h: v }); js_release(v); return r;
+  }
+  pub fn set_at(self, i: int32, v: Value) -> Result<Value> {
+    let r = js_set_idx(self.h, i, v.h);
+    if r < 0 { return core::err("js::exception", js_last_error()); }
+    return core::ok(Value { h: 1 });
+  }
+  pub fn push(self, v: Value) { js_arr_push(self.h, v.h); }
+
+  // ---- calls ----
+  // obj.name(...args)
+  pub fn call(self, name: string, args: Vec<Value>) -> Result<Value> {
+    let a = list(args);
+    let r = js_call(self.h, name, a.h);
+    js_release(a.h);
+    return wrap(r);
+  }
+  pub fn call0(self, name: string) -> Result<Value> { return self.call(name, Vec::new()); }
+  pub fn call1(self, name: string, a: Value) -> Result<Value> {
+    var v: Vec<Value> = Vec::new(); v.push(a); return self.call(name, v);
+  }
+  pub fn call2(self, name: string, a: Value, b: Value) -> Result<Value> {
+    var v: Vec<Value> = Vec::new(); v.push(a); v.push(b); return self.call(name, v);
+  }
+  // this(...args), with `this_v` as the receiver
+  pub fn apply(self, this_v: Value, args: Vec<Value>) -> Result<Value> {
+    let a = list(args);
+    let r = js_apply(self.h, this_v.h, a.h);
+    js_release(a.h);
+    return wrap(r);
+  }
+  // new this(...args)
+  pub fn construct(self, args: Vec<Value>) -> Result<Value> {
+    let a = list(args);
+    let r = js_new(self.h, a.h);
+    js_release(a.h);
+    return wrap(r);
+  }
+  // A Promise: run `ok` with the resolved value or `err` with the message.
+  pub fn then(self, ok: fn(Value), err: fn(string)) {
+    let okf = |_s: string| { ok(Value { h: js_cb_arg(0) }); };
+    let erf = |_s: string| { err(js_to_str(js_cb_arg(0))); };
+    js_then(self.h, okf, erf);
+  }
+}
+
+// ---- callbacks: a Ruu closure of ANY arity as a JS function ----
+impl Args {
+  pub fn count(self) -> int32 { return self.n; }
+  pub fn get(self, i: int32) -> Value { return Value { h: js_cb_arg(i) }; }
+  pub fn this_value(self) -> Value { return Value { h: js_cb_this() }; }
+}
+
+// The closure gets the call's arguments and returns the value JS sees (or undefined()).
+// Its Values are released when it returns; the returned Value is read before that.
+pub fn callback(f: fn(Args) -> Value) -> Value {
+  let g = |_s: string| {
+    let r = f(Args { n: js_cb_argc() });
+    js_cb_return(r.h);
+  };
+  return pin(Value { h: js_callback(g) });
+}
+
+// ---- loading libraries (each runs ok/err when done; Values inside are scoped as above) ----
+// A classic <script src>: the library puts itself on `global()`.
+pub fn load_script(url: string, ok: fn(), err: fn(string)) {
+  js_load_script(url, |_s: string| { ok(); }, |_s: string| { err(js_to_str(js_cb_arg(0))); });
+}
+pub fn load_css(url: string, ok: fn(), err: fn(string)) {
+  js_load_css(url, |_s: string| { ok(); }, |_s: string| { err(js_to_str(js_cb_arg(0))); });
+}
+// An ES module (dynamic import): ok gets the module namespace.
+pub fn import_module(url: string, ok: fn(Value), err: fn(string)) {
+  js_import(url, |_s: string| { ok(Value { h: js_cb_arg(0) }); }, |_s: string| { err(js_to_str(js_cb_arg(0))); });
+}
+pub fn fetch_text(url: string, ok: fn(string), err: fn(string)) {
+  js_fetch_text(url, |_s: string| { ok(js_to_str(js_cb_arg(0))); }, |_s: string| { err(js_to_str(js_cb_arg(0))); });
+}
+pub fn set_timeout(ms: int32, f: fn()) -> Value { return Value { h: js_timeout(ms, |_s: string| { f(); }) }; }
+pub fn set_interval(ms: int32, f: fn()) -> Value { return Value { h: js_interval(ms, |_s: string| { f(); }) }; }
+pub fn clear_timer(t: Value) { js_clear_timer(t.h); }
+
+// ---- typed arrays and bytes. kind: "u8" "i8" "u16" "i16" "u32" "i32" "f32" "f64" "u8c" ----
+pub fn typed(kind: string, n: int32) -> Value { return Value { h: js_ta_new(kind, n) }; }
+pub fn typed_from(kind: string, xs: Vec<float64>) -> Value {
+  var s = "";
+  var i: uint64 = 0;
+  while i < xs.len() {
+    if i > 0 { s = s + ","; }
+    s = s + to_string(xs[i]);
+    i += 1;
+  }
+  return Value { h: js_ta_from_csv(kind, s) };
+}
+pub fn bytes_from_hex(s: string) -> Value { return Value { h: js_bytes_from_hex(s) }; }
+impl Value {
+  pub fn ta_set(self, i: int32, x: float64) { js_ta_set(self.h, i, x); }
+  pub fn ta_get(self, i: int32) -> float64 { return js_ta_get(self.h, i); }
+  pub fn to_hex(self) -> string { return js_bytes_to_hex(self.h); }
+  // The elements as a Vec<float64> (copy).
+  pub fn to_floats(self) -> Vec<float64> {
+    var out: Vec<float64> = Vec::new();
+    let n = js_len(self.h);
+    var i: int32 = 0;
+    while i < n { out.push(js_ta_get(self.h, i)); i += 1; }
+    return out;
+  }
+}

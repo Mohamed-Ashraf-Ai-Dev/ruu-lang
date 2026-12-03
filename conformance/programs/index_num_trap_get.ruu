@@ -1,0 +1,7 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+fn main() {
+  var v: Vec<int32> = Vec::new();
+  v.push(1);
+  var i: uint32 = 4294967295;
+  print(to_string(v[i]));
+}

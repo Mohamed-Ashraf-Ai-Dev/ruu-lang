@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+enum Shape { Dot, Circle(float64), Rect(float64, float64) }
+
+fn area(s: Shape) -> float64 {
+  match s {
+    Shape::Dot => 0.0,
+    Shape::Circle(r) => r * r * 3.0,
+    Shape::Rect(w, h) => w * h,
+  }
+}
+
+fn test_areas() {
+  assert area(Shape::Rect(2.0, 3.5)) == 7.0, "rect";
+  assert area(Shape::Dot) == 0.0;
+}
+
+fn main() {
+  print(to_string(area(Shape::Rect(2.0, 3.5))));
+  print(to_string(Shape::Circle(1.5)));
+}

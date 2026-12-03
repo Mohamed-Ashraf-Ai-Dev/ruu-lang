@@ -1,0 +1,20 @@
+fn mark(name: string) {
+  match fs::write_text(name, "1") { Result::Ok(_) => { } Result::Err(e) => { print(e.code); } }
+}
+fn wa(n: int64) -> int64 {
+  mark("a.flag");
+  var i: int64 = 0;
+  while i < 3000000 { if fs::exists("b.flag") { return 1; } i = i + 1; }
+  return 0;
+}
+fn wb(n: int64) -> int64 {
+  mark("b.flag");
+  var i: int64 = 0;
+  while i < 3000000 { if fs::exists("a.flag") { return 1; } i = i + 1; }
+  return 0;
+}
+fn main() {
+  let x = concurrent::spawn_int64(wa, 0);
+  let y = concurrent::spawn_int64(wb, 0);
+  print("{concurrent::join_int64(x) + concurrent::join_int64(y)}");
+}

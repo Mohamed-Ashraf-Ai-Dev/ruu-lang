@@ -1,0 +1,35 @@
+// Tuples, destructuring, tuple and nested enum patterns.
+enum Op { Push(int32), Pair(int32, int32), Neg(Box2), Stop }
+struct Box2 { v: int32 }
+
+fn pair() -> (int32, string) { return (4, "four"); }
+
+fn run(o: Op) -> int32 {
+  match o {
+    Op::Push(n) => n,
+    Op::Pair(a, b) => a * 10 + b,
+    Op::Neg(b) => 0 - b.v,
+    Op::Stop => -1,
+  }
+}
+
+fn classify(t: (int32, int32)) -> string {
+  match t {
+    (0, 0) => "origin",
+    (0, _) => "y-axis",
+    (_, 0) => "x-axis",
+    _ => "plane",
+  }
+}
+
+fn main() {
+  let (n, s) = pair();
+  print(to_string(n) + s);
+  let p = pair();
+  print(to_string(p.0 + 1) + p.1);
+  print(to_string(run(Op::Push(3))));
+  print(to_string(run(Op::Pair(4, 2))));
+  print(to_string(run(Op::Neg(Box2 { v: 9 }))));
+  print(to_string(run(Op::Stop)));
+  print(classify((0, 0)) + classify((0, 5)) + classify((3, 0)) + classify((1, 1)));
+}

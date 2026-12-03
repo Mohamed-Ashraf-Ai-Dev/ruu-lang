@@ -1,0 +1,58 @@
+// tween: huge values, endpoints and signed zero. Expectations are in the comments.
+import tween;
+
+fn show(t: &tween::Tween) -> string { return to_string(tween::value(t)) + " p=" + to_string(tween::progress(t)) + " done=" + to_string(tween::done(t)); }
+fn sign(x: float64) -> string { if x == 0.0 { if 1.0 / x < 0.0 { return "-0"; } return "+0"; } return to_string(x); }
+
+fn main() {
+  let big = 1.7976931348623157e308;
+  // delay and duration both DBL_MAX: their sum used to be +inf and done() never became true.
+  // One huge update finishes it: done, progress 1, value exactly `to` (1.0).
+  var t4 = tween::new(0.0, 1.0, big, 0, big);
+  let r1 = tween::update(&mut t4, big);
+  print("overflow delay+dur: running " + to_string(r1) + " " + show(&t4));
+  // each is capped at 1e300, so a second huge update changes nothing
+  let r2 = tween::update(&mut t4, big);
+  print("second: running " + to_string(r2) + " " + show(&t4));
+  // delay only huge, duration normal
+  var t5 = tween::new(0.0, 10.0, 1.0, 0, big);
+  let r3 = tween::update(&mut t5, big);
+  print("huge delay: running " + to_string(r3) + " " + show(&t5));
+  // from == to == DBL_MAX at many points (verifier: was one ulp off): always exactly big
+  var bad = 0;
+  var i: int64 = 0;
+  while i < 1000 {
+    var t = tween::new(big, big, 1000.0, i % 9, 0.0);
+    let u = tween::update(&mut t, (i as float64) * 0.9973);
+    if tween::value(&t) != big { bad += 1; }
+    i += 1;
+  }
+  print("from=to=max not exact: " + to_string(bad) + " of 1000");
+  var t2 = tween::new(1.0, 1.0, 10.0, 0, 0.0);
+  var cnt = 0;
+  var j = 1;
+  while j <= 1000 { let u = tween::update(&mut t2, 0.0137); if tween::value(&t2) != 1.0 { cnt += 1; } j += 1; }
+  print("1 -> 1 not exactly 1: " + to_string(cnt) + " of 1000");
+  // endpoints keep the sign of zero: start from -0 shows -0, end at -0 shows -0
+  // negative zero made at run time (var, not a constant: the js backend emits a constant -0.0 as 0, a known core bug)
+  var m1 = -1.0;
+  var zz = 0.0;
+  let negz = m1 * zz;
+  var s0 = tween::new(negz, 5.0, 1.0, 0, 0.0);
+  print("start from=-0: " + sign(tween::value(&s0)));
+  var s1 = tween::new(5.0, negz, 1.0, 0, 0.0);
+  let u1 = tween::update(&mut s1, 2.0);
+  print("end to=-0: " + sign(tween::value(&s1)));
+  var s2 = tween::new(-big, big, 1.0, 0, 0.0);
+  print("start -max: " + to_string(tween::value(&s2)));
+  let u2 = tween::update(&mut s2, 5.0);
+  print("end max: " + to_string(tween::value(&s2)));
+  // middle of -max to max, linear at 0.5: -max * 0.5 + max * 0.5 = 0 (and never inf or NaN)
+  var s3 = tween::new(-big, big, 1.0, 0, 0.0);
+  let u3 = tween::update(&mut s3, 0.5);
+  print("mid: " + sign(tween::value(&s3)));
+  // an ordinary tween is unchanged: 0 -> 100 over 2 s at 0.5 s is 25
+  var s4 = tween::new(0.0, 100.0, 2.0, 0, 0.0);
+  let u4 = tween::update(&mut s4, 0.5);
+  print("ordinary: " + to_string(tween::value(&s4)));
+}

@@ -1,0 +1,9 @@
+// Deliberate runtime trap: Vec::set past the end.
+fn main() {
+  var v: Vec<int32> = Vec::new();
+  v.push(1);
+  v.set(0, 7);
+  print(to_string(v));
+  v.set(3, 9);
+  print("unreachable");
+}

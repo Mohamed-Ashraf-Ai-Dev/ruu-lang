@@ -1,0 +1,25 @@
+// ?. on a method call: none skips the call and its arguments; present calls on the inner value.
+trait Named { fn name(&self) -> string; }
+struct P { x: int32 }
+impl P {
+  fn get(&self) -> int32 { return self.x; }
+  fn bump(&mut self) { self.x = self.x + 1; }
+  fn add(&self, n: int32) -> int32 { return self.x + n; }
+  fn me(&self) -> ?int32 { return self.x; }
+}
+impl Named for P { fn name(&self) -> string { return "pee"; } }
+fn side() -> int32 { print("side"); return 1; }
+fn main() {
+  var p: ?P = P { x: 7 };
+  var q: ?P = none;
+  p?.bump();
+  q?.bump();
+  print(to_string(p?.get() ?? -1));
+  print(to_string(p?.add(side()) ?? -1));
+  print(to_string(q?.add(side()) ?? -1));
+  print(to_string(p?.me() ?? -1));
+  let r: P = P { x: 3 };
+  print(to_string(r?.get()));
+  let o: ?&dyn Named = &r;
+  print(o?.name() ?? "none");
+}
