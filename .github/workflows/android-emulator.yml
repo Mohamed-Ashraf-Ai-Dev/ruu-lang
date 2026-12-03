@@ -93,26 +93,9 @@ jobs:
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: |
-            set -x
-            mkdir -p shots
-            adb shell getprop ro.product.cpu.abilist | tee shots/abilist.txt
-            adb shell getprop ro.build.version.sdk | tee -a shots/abilist.txt
-            adb shell wm size | tee -a shots/abilist.txt
-            for f in out/*.apk; do
-              echo "== install $f"
-              adb install -r -t "$f" 2>&1 | tee -a shots/install.txt
-            done
-            adb shell am start -n dev.ruu.kitdemo/dev.ruu.app0.MainActivity || true
-            sleep 25
-            adb exec-out screencap -p > shots/kit.png
-            adb shell run-as dev.ruu.kitdemo cat files/steps.txt > shots/kit-steps.txt 2>/dev/null || true
-            adb logcat -d > shots/logcat-kit.txt || true
-            adb shell am force-stop dev.ruu.kitdemo || true
-            adb shell am start -n dev.ruu.gpu2/dev.ruu.app0.MainActivity || true
-            sleep 45
-            adb exec-out screencap -p > shots/gpu.png
-            adb logcat -d > shots/logcat-gpu.txt || true
+          # The emulator action runs each line of `script:` in its own shell, so the work lives
+          # in one script file instead of an inline loop.
+          script: bash .github/ci/emu.sh
 
       - uses: actions/upload-artifact@v4
         if: always()
