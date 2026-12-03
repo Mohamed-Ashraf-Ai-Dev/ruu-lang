@@ -43,6 +43,43 @@ jobs:
           tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
+      # The llvm backend links vendored C archives for net::/TLS, img::, sql::, text:: and the
+      # APK toolchain. They are not committed (they are large and target-specific), so a runner
+      # has to build them the way a developer does, or tests that link them fail with undefined
+      # symbols. Cached on the vendored sources so an unchanged tree pays nothing.
+      - name: Cache the vendored C archives
+        id: vendor-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            compiler/backend/vendor/bearssl/*.a
+            compiler/backend/vendor/freetype/*.a
+            compiler/backend/vendor/harfbuzz/*.a
+            compiler/backend/vendor/sheenbidi/*.a
+            compiler/backend/vendor/text/*.a
+            compiler/backend/vendor/sqlite/*.a
+            compiler/backend/vendor/stb/*.a
+          key: vendor-host-0.17.1-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
+
+      - name: Build the vendored C libraries
+        if: steps.vendor-cache.outputs.cache-hit != 'true'
+        env:
+          # Host archives only: these jobs build and test for the host, and the device archives
+          # need a freestanding target that nothing here links. The emulator workflows build the
+          # device ones.
+          RUU_VENDOR_HOST_ONLY: '1'
+        run: |
+          set -euo pipefail
+          export RUU_ZIG="$RUNNER_TEMP/zig/zig"
+          cd compiler/backend/vendor
+          ( cd bearssl && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libbearssl-host.a )
+          for d in freetype harfbuzz sheenbidi text sqlite; do
+            echo "== $d"
+            ( cd "$d" && sh build.sh )
+          done
+          ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
+          ls -l */*.a
+
       - name: Smoke suite
         run: |
           set -euo pipefail
@@ -81,6 +118,43 @@ jobs:
           node --version
           npm --version
           zig version
+
+      # The llvm backend links vendored C archives for net::/TLS, img::, sql::, text:: and the
+      # APK toolchain. They are not committed (they are large and target-specific), so a runner
+      # has to build them the way a developer does, or tests that link them fail with undefined
+      # symbols. Cached on the vendored sources so an unchanged tree pays nothing.
+      - name: Cache the vendored C archives
+        id: vendor-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            compiler/backend/vendor/bearssl/*.a
+            compiler/backend/vendor/freetype/*.a
+            compiler/backend/vendor/harfbuzz/*.a
+            compiler/backend/vendor/sheenbidi/*.a
+            compiler/backend/vendor/text/*.a
+            compiler/backend/vendor/sqlite/*.a
+            compiler/backend/vendor/stb/*.a
+          key: vendor-host-0.17.1-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
+
+      - name: Build the vendored C libraries
+        if: steps.vendor-cache.outputs.cache-hit != 'true'
+        env:
+          # Host archives only: these jobs build and test for the host, and the device archives
+          # need a freestanding target that nothing here links. The emulator workflows build the
+          # device ones.
+          RUU_VENDOR_HOST_ONLY: '1'
+        run: |
+          set -euo pipefail
+          export RUU_ZIG="$RUNNER_TEMP/zig/zig"
+          cd compiler/backend/vendor
+          ( cd bearssl && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libbearssl-host.a )
+          for d in freetype harfbuzz sheenbidi text sqlite; do
+            echo "== $d"
+            ( cd "$d" && sh build.sh )
+          done
+          ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
+          ls -l */*.a
 
       - name: Test
         run: npm test

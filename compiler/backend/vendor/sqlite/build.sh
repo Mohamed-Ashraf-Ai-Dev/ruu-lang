@@ -33,7 +33,10 @@ one() { # <out.a> <extra zig cc flags...>
 
 if [ $# -eq 0 ]; then
   one libsqlite-host.a
-  one libsqlite-android.a -target aarch64-linux-android -ffreestanding -isystem "$DIR/shim"
+  # RUU_VENDOR_HOST_ONLY=1 builds only the host archive (CI needs no device archive).
+  if [ "${RUU_VENDOR_HOST_ONLY:-0}" != 1 ]; then
+    one libsqlite-android.a -target aarch64-linux-android -ffreestanding -isystem "$DIR/shim"
+  fi
 else
   one "libsqlite-$1.a" -target "$2"
 fi

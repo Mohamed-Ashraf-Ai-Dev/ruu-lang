@@ -267,12 +267,16 @@ fn main() {
   let dir = os::env("GFX_DIR") ?? "";
   if string::char_len(dir) == 0 { print("GFX_DIR is not set: the status file will not be written"); }
   status(dir, "boot", "");
+  // Every step from here on is logged before and after, because a run that dies between two
+  // stage lines is otherwise indistinguishable from one that never started.
+  status(dir, "msaa-request", "");
   // ask for a multisampled config before the surface comes up; plain config
   // stays the fallback (and the default for every other app)
   unsafe { ruu_gfx_set_msaa(1); }
+  status(dir, "msaa-done", "msaa=" + to_string(unsafe { ruu_gfx_msaa() }));
   var spins: int64 = 0;
   while unsafe { ruu_gfx_ready() } == 0 {
-    status(dir, "wait-surface", "spins=" + to_string(spins));
+    if spins < 3 || (spins % 10) == 0 { status(dir, "wait-surface", "spins=" + to_string(spins)); }
     spins += 1;
     unsafe { ruu_gfx_sleep(200); }
   }

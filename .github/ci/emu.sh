@@ -96,7 +96,10 @@ shoot() {
   adb logcat -d -s ruu:I > "$SHOTS/ruu-$pkg-$png.txt" 2>&1 || true
   # Everything the app wrote into its private directory, listed first so an empty pull is
   # visibly empty rather than silently missing.
-  adb shell run-as "$pkg" sh -c 'ls -l files 2>/dev/null; for f in files/*; do echo "== $f"; cat "$f" 2>/dev/null; echo; done' > "$SHOTS/$pkg-$png-files.txt" 2>&1 || true
+  {
+    echo "pid: $(adb shell pidof "$pkg" 2>&1 | tr -d '\r')"
+    adb shell run-as "$pkg" sh -c 'ls -l files; for f in files/*; do echo "== $f"; cat "$f"; echo; done' 2>&1
+  } > "$SHOTS/$pkg-$png-files.txt" 2>&1 || true
   sleep "$wait_s"
 }
 

@@ -3,6 +3,8 @@
 # android target is freestanding: shim/ declares the libc symbols bionic provides at load.
 set -e
 Z=${RUU_ZIG:-zig}
+# RUU_VENDOR_HOST_ONLY=1 builds only the host archive (CI needs no device archive).
+HOSTONLY=${RUU_VENDOR_HOST_ONLY:-0}
 # ftbase.c already #includes ftadvanc/ftcalc/ftcolor/ftdbgmem/fterrors/ftfntfmt/ftgloadr/
 # fthash/ftlcdfil/ftmac/ftobjs/ftoutln/ftpsprop/ftrfork/ftsnames/ftstream/fttrigon/ftutil,
 # so those must NOT be compiled separately (duplicate symbols at link).
@@ -11,10 +13,14 @@ mkdir -p obj obja
 for m in $SRC; do
   n=$(basename $m)
   $Z cc -O2 -fPIC -DFT2_BUILD_LIBRARY -Iinclude -c src/$m.c -o obj/$n.o
-  $Z cc -O2 -fPIC -target aarch64-linux-android -DFT2_BUILD_LIBRARY -isystem shim -Iinclude -c src/$m.c -o obja/$n.o
+  if [ "$HOSTONLY" != 1 ]; then
+    $Z cc -O2 -fPIC -target aarch64-linux-android -DFT2_BUILD_LIBRARY -isystem shim -Iinclude -c src/$m.c -o obja/$n.o
+  fi
 done
 rm -f libfreetype-host.a
 $Z ar rcs libfreetype-host.a obj/*.o
-rm -f libfreetype-android.a
-$Z ar rcs libfreetype-android.a obja/*.o
+if [ "$HOSTONLY" != 1 ]; then
+  rm -f libfreetype-android.a
+  $Z ar rcs libfreetype-android.a obja/*.o
+fi
 rm -rf obj obja

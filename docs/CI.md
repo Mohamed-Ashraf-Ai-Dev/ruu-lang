@@ -4,12 +4,25 @@ Three workflows live in `.github/workflows/`.
 
 | workflow | runner | what it proves |
 | --- | --- | --- |
-| `ci.yml` | ubuntu, node 20 and 22 | the test suite, the conformance suite, and that the packed tarball installs and runs from a throwaway prefix |
+| `ci.yml` | ubuntu | on a push: the smoke suite (`tests/smoke.txt`, every suite that finishes in about 20 seconds or less) and the packed tarball installing and running from a throwaway prefix. On `workflow_dispatch` or the nightly schedule: the full suite on node 20 and 22, plus the conformance suite |
 | `release.yml` | ubuntu | tag `v*`: the same checks, then the tarball and its sha256 attached to the release. Nothing goes to the npm registry (`package.json` is private) |
 | `android-emulator.yml`, `android-emulator-arm64.yml` | ubuntu (x86_64 image), macOS (arm64 image) | the two demo APKs build from source and run in an emulator, with screenshots and logcat uploaded as the `android-emulator-shots` artifact |
 
 `ci.yml` and `release.yml` install zig 0.17.1, because the llvm backend drives the clang inside
 a zig distribution.
+
+## Why a push runs only the smoke suite
+
+The full suite is the honest gate, but it is slow enough that a push spends its whole life in
+it, and a run nobody waits for is a run nobody reads. `tests/smoke.txt` lists every suite that
+finishes in about twenty seconds or less on the reference machine - 49 of them, 324 tests, under
+two minutes on one core - and covers the parser, ownership, types, optionals, pattern matching,
+the standard library's error helpers, the JS and HTML backends and the interpreter's fat-frame
+cases, which is where a compiler change usually shows up first. Everything else runs on
+`workflow_dispatch` and once a night.
+
+All three workflows cancel a superseded run (`concurrency` with `cancel-in-progress`) and every
+job has a `timeout-minutes`, so a hung job cannot hold a queue slot for an hour.
 
 ## What "emulator-confirmed" means
 
