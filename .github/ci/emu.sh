@@ -32,10 +32,33 @@ sleep 3
   echo "wm density: $(adb shell wm density | tr -d '\r')"
 } | tee "$SHOTS/abilist.txt"
 
-for f in out/*.apk; do
+# Install strictly. A cached AVD can still hold a build signed with an older debug key, and
+# `adb install -r` then fails with INSTALL_FAILED_UPDATE_INCOMPATIBLE while the old app keeps
+# running - which is how a run once reported screenshots of a previous build. So: uninstall
+# first, and treat anything but "Success" as a hard failure.
+install_strict() {
+  f=$1
+  pkg=$2
   echo "== install $f" | tee -a "$SHOTS/install.txt"
-  adb install -r -t "$f" 2>&1 | tee -a "$SHOTS/install.txt"
-done
+  adb uninstall "$pkg" >/dev/null 2>&1 || true
+  out=$(adb install -r -t "$f" 2>&1)
+  echo "$out" | tee -a "$SHOTS/install.txt"
+  case "$out" in
+    *Success*) ;;
+    *) echo "::error::install of $f failed: $out"; exit 1 ;;
+  esac
+}
+
+install_strict "$(ls out/*kitdemo*.apk | head -1)" dev.ruu.kitdemo
+install_strict "$(ls out/*gpu2*.apk | head -1)" dev.ruu.gpu2
+
+# What is actually installed, as opposed to what we think we installed.
+{
+  for pkg in dev.ruu.kitdemo dev.ruu.gpu2; do
+    echo "== dumpsys $pkg"
+    adb shell dumpsys package "$pkg" 2>/dev/null | grep -E "versionName|versionCode|lastUpdateTime|firstInstallTime" | head -4
+  done
+} | tee -a "$SHOTS/install.txt"
 
 # tap_label <label> : tap the centre of the UI node whose text contains <label>.
 # Uses a uiautomator dump so it follows the real layout at whatever resolution is in effect;

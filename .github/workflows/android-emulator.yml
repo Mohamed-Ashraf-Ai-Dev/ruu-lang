@@ -119,14 +119,22 @@ jobs:
           done
           ls -l */*.a
 
+      # One debug key for every run. A fresh key per run means a cached AVD holding an older
+      # build rejects the new APK with INSTALL_FAILED_UPDATE_INCOMPATIBLE.
+      - name: Cache the debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.ruu/keystore
+          key: ruu-debug-keystore-v1
+
       - name: Build the demo APKs
         run: |
           set -euo pipefail
           mkdir -p out
           node bin/ruu.js build android examples/kit-demo/kitdemo.ruu \
-            --package=dev.ruu.kitdemo --name="Ruu Kit" --version-code=12 --cap=env --out=out
+            --package=dev.ruu.kitdemo --name="Ruu Kit" --version-code=13 --cap=env --out=out
           node bin/ruu.js build android engine/gpu/android/gpu_main.ruu \
-            --package=dev.ruu.gpu2 --name="Ruu GPU" --version-code=12 --out=out
+            --package=dev.ruu.gpu2 --name="Ruu GPU" --version-code=13 --out=out
           ls -l out
           sha256sum out/*.apk
 
