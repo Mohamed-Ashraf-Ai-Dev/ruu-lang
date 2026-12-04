@@ -113,7 +113,7 @@ function describe(r) {
 // Run one built program: stdout and stderr go to files, not pipes, so a crash or a kill cannot
 // take the lines the child already wrote with it. A deadline kills the case and, just before the
 // kill, gdb attaches and takes a backtrace of every thread.
-function runChild(dir, outDir, env, input) {
+function runChild(dir, outDir, env, stdinFd) {
   return new Promise((resolve) => {
     const outPath = join(dir, 'child.out');
     const errPath = join(dir, 'child.err');
@@ -123,7 +123,7 @@ function runChild(dir, outDir, env, input) {
       '--no-warnings', '--report-on-signal', '--report-signal=SIGSEGV',
       `--report-directory=${dir}`, '--report-filename=report.json',
       join(outDir, 'program.mjs'),
-    ], { cwd: outDir, env, stdio: ['pipe', outFd, errFd] });
+    ], { cwd: outDir, env, stdio: [stdinFd === null ? 'ignore' : stdinFd, outFd, errFd] });
     let timedOut = false;
     let gdb = '';
     let gdbDone = false;
@@ -136,7 +136,7 @@ function runChild(dir, outDir, env, input) {
     };
     const gdbTimer = setTimeout(attach, Math.max(1000, GDB_AT_MS));
     const killTimer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, CASE_TIMEOUT_MS);
-    if (input) child.stdin.end(input); else child.stdin.end();
+
     child.on('close', (code, signal) => {
       clearTimeout(killTimer);
       clearTimeout(gdbTimer);
@@ -176,12 +176,21 @@ async function runCase(c) {
   mkdirSync(outDir);
   for (const f of artifact.files) writeFileSync(join(outDir, f.path), f.contents);
   const bytes = STDIN_OVERRIDE ?? c.stdin ?? 0;
-  const input = bytes > 0 ? Buffer.alloc(bytes, 97) : undefined;
+  // The child's stdin is a file, not a pipe: 20 MB pushed through a pipe can take the parent down
+  // with the child (EPIPE, or the write itself), and a probe that dies while measuring a case
+  // measures nothing.
+  let stdinFd = null;
+  if (bytes > 0) {
+    const p = join(dir, 'stdin.bin');
+    writeFileSync(p, Buffer.alloc(bytes, 97));
+    stdinFd = openSync(p, 'r');
+  }
   // Node's own diagnostic report is the one thing that can name a native fault from inside a
   // child: it is written when the process dies by a signal, and it carries the native stack and
   // the JS frames. Without it a SIGSEGV on CI is a bare "signal=SIGSEGV" and nothing else.
   const reportPath = join(dir, 'report.json');
-  const r = await runChild(dir, outDir, buildEnv, input);
+  const r = await runChild(dir, outDir, buildEnv, stdinFd);
+  if (stdinFd !== null) { try { closeSync(stdinFd); } catch {} }
   const died = r.signal !== null || r.status === null;
   const verdict = r.timedOut ? 'HUNG' : (died ? 'DIED' : 'ok');
   let line = `CASE ${c.name} ${verdict} ${describe(r)}`;
@@ -198,7 +207,8 @@ async function runCase(c) {
     // the import that was running and the wasm memory size at that moment, which is the one fact a
     // bare signal does not carry.
     const tr = spawnSync(process.execPath, ['--no-warnings', join(outDir, 'program.mjs')], {
-      input, encoding: 'utf8', maxBuffer: 1 << 26, cwd: outDir, env: { ...buildEnv, RUU_WASM_TRACE: '1' },
+      input: stdinFd === null ? undefined : readFileSync(join(dir, 'stdin.bin')),
+      encoding: 'utf8', maxBuffer: 1 << 26, cwd: outDir, env: { ...buildEnv, RUU_WASM_TRACE: '1' },
     });
     const traces = String(tr.stderr ?? '').split('\n').filter((l) => l.startsWith('trace '));
     line += ` trace_rerun_status=${tr.status} trace_rerun_signal=${tr.signal} trace_lines=${traces.length}`
@@ -229,17 +239,40 @@ if (!cases.length) {
 // pipe is buffered in node, and a cancelled job loses whatever had not been flushed - which is how
 // a probe that printed nothing looked like a probe that hung before its first line. A file written
 // synchronously cannot be lost that way.
-const LOG = process.env.PROBE_LOG;
+// A one-case child writes to stdout only: its line reaches the log through the parent, once.
+const LOG = flag('run-one') ? null : process.env.PROBE_LOG;
 function emit(line) {
   console.log(line);
   if (LOG) { try { appendFileSync(LOG, line + '\n'); } catch {} }
 }
 
+const RUN_ONE = flag('run-one');
+if (RUN_ONE) {
+  // Child mode: one case, in this process, so the parent survives whatever this case does.
+  const one = CASES.filter((c) => c.name === RUN_ONE);
+  if (!one.length) { emit(`CASE ${RUN_ONE} UNKNOWN`); process.exit(0); }
+  const res = await runCase(one[0]);
+  emit(res.line);
+  process.exit(0);
+}
+
+// Every case runs in its own process. The probe used to run them in one, and a case that took the
+// probe down ended the whole run with the remaining cases unmeasured - which is what happened on
+// the runner with the 20 MB stdin case.
 const results = [];
 for (const c of cases) {
-  const res = await runCase(c);
-  emit(res.line);
-  results.push(res);
+  const args = [fileURLToPath(import.meta.url), `--run-one=${c.name}`, `--case-timeout=${CASE_TIMEOUT_MS / 1000}`];
+  if (STDIN_OVERRIDE !== undefined) args.push(`--stdin-bytes=${STDIN_OVERRIDE}`);
+  const r = spawnSync(process.execPath, args, { encoding: 'utf8', maxBuffer: 1 << 28, env: process.env });
+  const out = String(r.stdout ?? '').trim();
+  if (out) { for (const line of out.split('\n')) emit(line); }
+  const ok = r.status === 0 && out.startsWith('CASE ');
+  if (!ok) {
+    emit(`CASE ${c.name} PROBE-DIED status=${r.status} signal=${r.signal} stderr_head=${JSON.stringify(String(r.stderr ?? '').slice(0, 200))}`);
+    results.push({ line: `CASE ${c.name} PROBE-DIED`, died: true });
+  } else {
+    results.push({ line: out.split('\n')[0], died: / (DIED|HUNG|PROBE-DIED) /.test(out) });
+  }
 }
 const died = results.filter((r) => r.died).length;
 const failed = results.filter((r) => r.buildFailed).length;

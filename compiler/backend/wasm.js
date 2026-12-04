@@ -37,8 +37,14 @@ if (isMainThread) {
  worker.stdout.on('data',data=>forward(1,data));worker.stderr.on('data',data=>forward(2,data));
  worker.on('error', error => { console.error(error.message); process.exitCode = 1; });
  const code=await new Promise(resolve => worker.on('exit', resolve));
- await Promise.all([stdoutDone,stderrDone]);
- process.exitCode=code;
+ // A worker that dies by a signal can leave its stdio streams open for good: awaiting 'end' on
+ // them then hangs the parent with every byte the program printed already written, which is the
+ // shape of "printed nothing and never exits" on CI, and it is the parent that hangs, not the
+ // program. Wait a bounded moment for the pipes, then leave with what is already out.
+ await Promise.race([Promise.all([stdoutDone,stderrDone]), new Promise(resolve => setTimeout(resolve, 500))]);
+ // exit gives undefined when the worker was killed by a signal, and an undefined exitCode means
+ // success: a crashed program must not be reported as one that ran and printed nothing.
+ process.exitCode=(typeof code==='number')?code:1;
 } else {
 // node:wasi prints an ExperimentalWarning when it is imported; that warning is about
 // the platform, not this program, so it is filtered here and everything else still prints.
@@ -58,10 +64,14 @@ imports.fd_write=(fd,iovs,count,written)=>{
  for(let i=0;i<count;i++){
   const ptr=view.getUint32(iovs+i*8,true),len=view.getUint32(iovs+i*8+4,true);
   let offset=0;
+  // A write that neither advances nor fails would spin here for ever: the program looks like it
+  // blocked inside fd_write, with everything it printed already written. Give the retry a
+  // deadline and turn a stuck write into an error that names itself.
+  let spins=0;
   while(offset<len){
-   try{const n=writeSync(fd,new Uint8Array(memory.buffer,ptr+offset,len-offset));if(!n){Atomics.wait(sleep,0,0,1);continue;}offset+=n;total+=n;}
+   try{const n=writeSync(fd,new Uint8Array(memory.buffer,ptr+offset,len-offset));if(!n){if(++spins>2000)throw new Error('fd_write made no progress on fd '+fd+' at '+offset+' of '+len+' bytes');Atomics.wait(sleep,0,0,1);continue;}spins=0;offset+=n;total+=n;}
    catch(error){
-    if(error?.code==='EAGAIN'||error?.code==='EINTR'){Atomics.wait(sleep,0,0,1);continue;}
+    if(error?.code==='EAGAIN'||error?.code==='EINTR'){if(++spins>2000)throw new Error('fd_write kept returning '+error.code+' on fd '+fd+' at '+offset+' of '+len+' bytes');Atomics.wait(sleep,0,0,1);continue;}
     view.setUint32(written,total,true);
     if(error?.code==='EPIPE')return 64;
     // Returning an error code here would drop the line: the C library gives up on the first
@@ -117,10 +127,13 @@ const fdWrite = (fd, iovs, iovsLen, nwritten) => {
   const len = view.getUint32(iovs + i * 8 + 4, true);
   const chunk = new Uint8Array(memory.buffer, ptr, len);
   let off = 0;
+  // Same deadline as the program harness: a write that stops making progress must become an
+  // error, not a hang.
+  let spins = 0;
   while (off < len) {
-   try { off += writeSync(fd, chunk, off, len - off); }
+   try { const n = writeSync(fd, chunk, off, len - off); if (!n) { if (++spins > 2000) throw new Error('fd_write made no progress on fd ' + fd + ' at ' + off + ' of ' + len + ' bytes'); Atomics.wait(sleeper, 0, 0, 1); continue; } spins = 0; off += n; }
    catch (e) {
-    if (e.code === 'EAGAIN' || e.code === 'EINTR') { Atomics.wait(sleeper, 0, 0, 1); continue; }
+    if (e.code === 'EAGAIN' || e.code === 'EINTR') { if (++spins > 2000) throw new Error('fd_write kept returning ' + e.code + ' on fd ' + fd + ' at ' + off + ' of ' + len + ' bytes'); Atomics.wait(sleeper, 0, 0, 1); continue; }
     // A dropped write is a silent wrong answer, not an exit code: throw so it is visible.
     view.setUint32(nwritten, total, true);
     throw new Error('writing to fd ' + fd + ' failed after ' + total + ' bytes: ' + (e.code || e.message || e));
