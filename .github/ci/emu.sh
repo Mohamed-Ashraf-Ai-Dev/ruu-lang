@@ -22,6 +22,7 @@ mkdir -p "$SHOTS"
 # `adb shell input ...` in that window dies with ServiceNotFoundException (a run was lost to it
 # before a single screenshot was taken). Wait for the service, then retry each input call.
 wait_for_input() {
+  local i
   i=0
   while [ "$i" -lt 90 ]; do
     if adb shell service check input 2>/dev/null | grep -q found; then
@@ -37,6 +38,7 @@ wait_for_input() {
 
 # input_cmd <args...> : one retried `adb shell input`, so a boot race cannot kill a run.
 input_cmd() {
+  local try out
   try=0
   while [ "$try" -lt 5 ]; do
     out=$(adb shell input "$@" 2>&1)
@@ -75,11 +77,11 @@ input_cmd keyevent 82 || true
 # running - which is how a run once reported screenshots of a previous build. So: uninstall
 # first, and treat anything but "Success" as a hard failure.
 install_strict() {
-  f=$1
-  pkg=$2
+  local f=$1
+  local pkg=$2
   echo "== install $f" | tee -a "$SHOTS/install.txt"
   adb uninstall "$pkg" >/dev/null 2>&1 || true
-  out=$(adb install -r -t "$f" 2>&1)
+  local out=$(adb install -r -t "$f" 2>&1)
   echo "$out" | tee -a "$SHOTS/install.txt"
   case "$out" in
     *Success*) ;;
@@ -103,6 +105,7 @@ install_strict "$(ls out/*gpu2*.apk | head -1)" dev.ruu.gpu2
 # needs tens of seconds on an emulator, and a fixed sleep either wastes minutes or photographs a
 # black screen. This waits for the program's own words instead of guessing.
 wait_for_log() {
+  local pkg pat max i
   pkg=$1
   pat=$2
   max=$3
@@ -123,12 +126,12 @@ wait_for_log() {
 # Uses a uiautomator dump so it follows the real layout at whatever resolution is in effect;
 # falls back to a proportional tap near the bottom of the screen.
 tap_label() {
-  label=$1
+  local label=$1
   adb shell service check input >/dev/null 2>&1 || wait_for_input
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
   if adb shell cat /sdcard/ui.xml > "$SHOTS/ui.xml" 2>/dev/null &&
      tr '>' '\n' < "$SHOTS/ui.xml" | grep -Fq "$label"; then
-    b=$(tr '>' '\n' < "$SHOTS/ui.xml" | grep -F "$label" |
+    local b=$(tr '>' '\n' < "$SHOTS/ui.xml" | grep -F "$label" |
         sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p' | head -1)
     if [ -n "$b" ]; then
       set -- $b
@@ -146,9 +149,9 @@ tap_label() {
 
 # shoot <package> <png> <seconds-to-draw>
 shoot() {
-  pkg=$1
-  png=$2
-  wait_s=$3
+  local pkg=$1
+  local png=$2
+  local wait_s=$3
   adb exec-out screencap -p > "$SHOTS/$png" || true
   adb logcat -d > "$SHOTS/logcat-$pkg-$png.txt" 2>&1 || true
   # The runtime prints its own breadcrumbs under the "ruu" tag, which survives even when the
@@ -165,7 +168,7 @@ shoot() {
 
 # launch <package> : fresh launch, waiting for the launcher menu to be up
 launch() {
-  pkg=$1
+  local pkg=$1
   adb logcat -c >/dev/null 2>&1 || true
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
   sleep 1
@@ -175,9 +178,9 @@ launch() {
 
 # run_app <package> <prefix> <seconds-to-draw>
 run_app() {
-  pkg=$1
-  pre=$2
-  wait_s=$3
+  local pkg=$1
+  local pre=$2
+  local wait_s=$3
   for n in 1 2 3; do
     launch "$pkg"
     shoot "$pkg" "$pre-$n-menu.png" 0
@@ -190,7 +193,7 @@ run_app() {
       # "Run the program" is the only step that does real work. Wait for the app to report a
       # finished frame before photographing it; the cap is generous because a software-GL
       # emulator is far slower than the host for the same CPU loops.
-      wait_for_log "$pkg" "cpu-on-screen|stage done|gfx swap #1|mark frame 1|stage font-failed" "$wait_s"
+      wait_for_log "$pkg" "gfx swap #1|mark frame 1|stage font-failed" "$wait_s"
     else
       sleep 3
     fi
@@ -207,8 +210,8 @@ run_app() {
   cp -f "$SHOTS/$pre-3-tapped.png" "$SHOTS/$pre-final.png" 2>/dev/null || true
 }
 
-run_app dev.ruu.kitdemo kit 60
-run_app dev.ruu.gpu2 gpu 360
+run_app dev.ruu.kitdemo kit 90
+run_app dev.ruu.gpu2 gpu 90
 
 cp -f "$SHOTS/kit-3-tapped.png" "$SHOTS/kit.png" 2>/dev/null || true
 cp -f "$SHOTS/gpu-3-tapped.png" "$SHOTS/gpu.png" 2>/dev/null || true
