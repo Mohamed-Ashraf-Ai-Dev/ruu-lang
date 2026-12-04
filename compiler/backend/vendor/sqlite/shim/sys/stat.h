@@ -11,8 +11,10 @@ struct stat {
   uid_t st_uid;
   gid_t st_gid;
   dev_t st_rdev;
+  unsigned long long __pad1;
   off_t st_size;
-  long st_blksize;
+  int st_blksize;
+  int __pad2;
   long long st_blocks;
   struct timespec st_atim;
   struct timespec st_mtim;
@@ -48,4 +50,13 @@ mode_t umask(mode_t);
 #define S_IWOTH 02
 #define S_IXOTH 01
 #define S_IRWXO 07
+/* The layout above is the ABI: bionic's libc.so writes this struct into the caller's buffer, so a
+   field at the wrong offset reads whatever happens to be there. This shim once lacked __pad1 after
+   st_rdev and made st_blksize a long, which put st_size at 40 instead of 48: sqlite's unix VFS read
+   the pad bytes as the file size, got zero, and the next page read failed as SQLITE_CORRUPT 11 on a
+   real device while the host build (real libc headers) was fine. These asserts make the build fail
+   instead of shipping that. */
+_Static_assert(__builtin_offsetof(struct stat, st_size) == 48, "bionic aarch64 st_size is at offset 48");
+_Static_assert(__builtin_offsetof(struct stat, st_blocks) == 64, "bionic aarch64 st_blocks is at offset 64");
+_Static_assert(sizeof(struct stat) == 128, "bionic aarch64 struct stat is 128 bytes");
 #endif

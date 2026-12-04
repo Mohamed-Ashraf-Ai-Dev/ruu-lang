@@ -3,7 +3,9 @@
 #include <stddef.h>
 typedef long time_t;
 typedef long clock_t;
+/* bionic aarch64: 16 bytes, same as timeval. */
 struct timespec { long tv_sec; long tv_nsec; };
+_Static_assert(sizeof(struct timespec) == 16, "bionic aarch64 struct timespec is 16 bytes");
 struct tm {
   int tm_sec;
   int tm_min;

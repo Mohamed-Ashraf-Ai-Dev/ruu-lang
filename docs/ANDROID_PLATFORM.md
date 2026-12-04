@@ -19,7 +19,18 @@ A build that enables `net::` with `--net-allow` and does not also pass
 `--permission=android.permission.INTERNET` is refused by name: without that permission every
 socket call fails on the phone with EACCES, after a build that otherwise looked fine. The same
 rule applies to a project file, through its `permissions` list. `net::` on Android is compiled
-and linked here, but TLS and wss on a device are not yet proven (host-verified only).
+and linked here and host-verified. On a device, the project owner confirmed http and https each
+returning a 577-byte reply on a realme RMX5070, Android 16 (API 36); wss and the `tcp_*`/`ws_*`
+sockets have no device result yet.
+
+Device-confirmed so far (same phone, same API level, reported by the project owner, not run by the
+build tools): networking as above, the text-input widget, the three-button menu and SQLite. The
+emulator (API 30) and the host cover the rest; each claim in these docs says which level it has.
+
+A `ruu.json` that sits beside the entry file is read by `ruu build android main.ruu` exactly as a
+zip project's is (package, name, icon, permissions, version, orientation, SDK levels, signing); a
+command-line flag overrides it, and an invalid file is an error. `modules` and `dependencies` are
+read by the compiler.
 
 Errors: `android::no_dir`, `android::no_wrapper`, `android::net`, `android::status`, `android::audio`,
 `android::unavailable`, `android::bad_arg`, `android::protocol`, `android::io`.
@@ -41,9 +52,24 @@ apps whose package name was not the same length as the placeholder died on the p
 ClassNotFoundException before their first line ran. `tests/android_dex.test.js` holds the line:
 the dex in an APK must equal the wrapper template byte for byte.)
 
+## The surface, the system bars and coordinates
+
+With targetSdk 35, Android 15 and later draw the window edge to edge: the system no longer insets the
+content. The wrapper therefore applies the status-bar, navigation-bar and cutout insets to its root
+view as padding, so the surface is the content area, drawing and touch share one origin, and a program
+never subtracts anything. `import screen;` reads the numbers (`screen::area()`, `screen::insets()`,
+`screen::full_bleed()`, from `files/screen.txt`). `ruu build android ... --full-bleed` asks for the whole
+window instead: no padding, `screen::insets()` reports what to keep clear. The wrapper logs the insets
+and, for the first twelve touches, the raw and local touch coordinates and the surface origin to
+`files/steps.txt`, which the report gate shows.
+
 ## Starting a stage without a tap
 
-A launched app shows a report gate: the previous run's log, and three buttons that load the
+A normal `ruu build android` opens straight into the program: there is no gate and nothing to tap.
+The report gate below is the test harness, built in only with `--report-gate` (it adds an
+`assets/ruu_gate` marker the wrapper looks for), and it also shows when the library fails to load,
+since the report is then the only place the reason can be read. In a `--report-gate` build the
+launch screen is the report gate: the previous run's log, and three buttons that load the
 library only, create the surface only, or run the program. The report fills the screen and grows
 with the log, so the buttons sit at a height that changes from run to run, and a script that taps
 them by y coordinate is guessing. A CI run that guessed wrong tapped the report's text, left the
@@ -57,8 +83,8 @@ The stage can be chosen at launch instead:
 `ruu_mode` takes `program`, `surface` or `library`; `--ez autorun true` is the short form for
 `program`. With it the wrapper skips the gate and calls the same code the button would, and writes
 `autorun <mode>` to both `steps.txt` and the `ruu` logcat tag, so a script can wait for that line
-instead of sleeping. With no extra, or an unknown value, the gate appears exactly as before and a
-manual launch keeps its buttons.
+instead of sleeping. With no extra, or an unknown value, a `--report-gate` build shows its gate and keeps its
+buttons, and a normal build starts the program.
 
 `tools/emu.sh` is the driver the emulator workflow runs. It starts each of the three stages with
 that extra, waits for the marker, and falls back to `tap_label` only if the marker never appears,

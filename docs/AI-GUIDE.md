@@ -42,68 +42,191 @@ compiler refuses and why.
 
 ## 3. One-page syntax cheat sheet
 
+Every `ruu` block on this page is a complete program, not a fragment: `tests/docs_examples.test.js`
+compiles each one and, where the block prints something, checks the output against what the page
+says. Copy any block into a file and it builds as it stands.
+
+### Functions and bindings
+
 ```ruu
-fn add(a: int64, b: int64) -> int64 { return a + b; }   // free function
-fn main() { print(to_string(add(2, 3))); }               // entry point
+fn add(a: int64, b: int64) -> int64 { return a + b; }
 
-let x = 41;            // immutable binding
-var y: int64 = 0;      // mutable
-y += 1;                // compound assignment
-x as int64             // explicit cast; there are no implicit narrowing casts
+fn main() {
+  let x = 41;                      // immutable binding; the type is inferred
+  var y: int64 = 0;                // mutable
+  y += 1;                          // compound assignment
+  let cast: int64 = x as int64;    // explicit cast; there are no implicit narrowing casts
+  print(to_string(add(cast, y)));  // 42
+}
+```
 
-if x > 0 { ... } else if x == 0 { ... } else { ... }
-while y < 10 { y += 1; }
-for i in 1..n { print(to_string(i)); }                   // 1 .. n-1
-for v in items { print(to_string(v)); }                  // iterate a collection
-loop { break; }                                          // unconditional loop
+```text
+42
+```
 
-match v {
-  0 => print("zero"),
-  1 | 2 => print("small"),
-  n if n < 0 => print("negative " + to_string(n)),
-  _ => print("other"),
+### Control flow
+
+```ruu
+fn main() {
+  let x = 41;
+  var y: int64 = 0;
+  if x > 0 { print("positive"); } else if x == 0 { print("zero"); } else { print("negative"); }
+  while y < 3 { y += 1; }
+  for i in 1..4 { print(to_string(i)); }          // 1, 2, 3: the end is exclusive
+  let items: Vec<int64> = Vec::from([7, 8]);
+  for v in items { print(to_string(v)); }         // iterate a collection
+  loop { break; }                                 // unconditional loop
+}
+```
+
+```text
+positive
+1
+2
+3
+7
+8
+```
+
+### `match`
+
+A `match` arm is an expression, so a `return` inside one needs a block.
+
+```ruu
+fn classify(n: int64) -> string {
+  match n {
+    0 => { return "zero"; }
+    1 | 2 => { return "small"; }
+    k if k < 0 => { return "negative " + to_string(k); }
+    _ => { return "other"; }
+  }
 }
 
+fn main() {
+  print(classify(2));
+  print(classify(-5));
+}
+```
+
+```text
+small
+negative -5
+```
+
+### Structs and `impl`
+
+```ruu
 struct Point { x: int64, y: int64 }
+
 impl Point {
   fn new(x: int64, y: int64) -> Self { return Self { x: x, y: y }; }
   fn len2(&self) -> int64 { return self.x * self.x + self.y * self.y; }
   fn move_by(&mut self, d: int64) { self.x += d; }
 }
-let p = Point::new(3, 4);   print(to_string(p.len2()));
 
-enum Shape { Circle(int64), Rect(int64, int64), Empty }
-match s { Shape::Circle(r) => ..., Shape::Rect(w, h) => ..., Shape::Empty => ... }
-
-let maybe: ?int64 = some(5);                             // optional
-if maybe != none { print(to_string(maybe ?? 0)); }        // ?? is "or this default"
-let name: ?string = none;
-
-fn parse(s: string) -> Result<int64> {
-  if s == "" { return Err("empty"); }
-  return Ok(1);
+fn main() {
+  var p = Point::new(3, 4);
+  p.move_by(1);
+  print(to_string(p.len2()));   // 32
 }
-match parse("x") { Ok(n) => print(to_string(n)), Err(e) => print(e) }
-let n = parse("x")?;                                     // ? propagates Err unchanged
-
-let v: Vec<int64> = Vec::new();
-v.push(1);  let n = v.len();  let first = v.get(0) ?? 0;
-let s = "text";  let joined = a + b;                     // + on strings copies
-let h = string::byte_len(s);  let up = string::to_upper(s);
-
-extern "C" fn ruu_gfx_swap() -> int64;                   // a native symbol from the host
-unsafe { ruu_gfx_swap(); }                               // calling it needs unsafe
-extern "js" fn log(s: string);                           // a JS host function (js/wasm)
-
-shield let key = crypto::random_secret(32);              // wiped when the scope exits
-import gfx;                                              // a module root (ruu.json "modules")
 ```
+
+```text
+32
+```
+
+### Enums, and `match` as an expression
+
+```ruu
+enum Shape { Circle(int64), Rect(int64, int64), Empty }
+
+fn area(s: Shape) -> int64 {
+  return match s {
+    Shape::Circle(r) => r * r * 3,
+    Shape::Rect(w, h) => w * h,
+    Shape::Empty => 0,
+  };
+}
+
+fn main() {
+  print(to_string(area(Shape::Rect(2, 3))));   // 6
+}
+```
+
+```text
+6
+```
+
+### Optionals and `Result`
+
+A plain value is allowed where `?T` is expected. `core::ok(v)` and `core::err(code, message)`
+build a `Result`; `?` returns the `Err` unchanged.
+
+```ruu
+fn parse(s: string) -> Result<int64> {
+  if s == "" { return core::err("empty", "parse: the text is empty"); }
+  return core::ok(1);
+}
+
+fn twice(s: string) -> Result<int64> {
+  let n = parse(s)?;              // ? returns the Err unchanged
+  return core::ok(n * 2);
+}
+
+fn main() {
+  let maybe: ?int64 = 5;
+  if maybe != none { print(to_string(maybe ?? 0)); }   // ?? is "or this default"
+  let name: ?string = none;
+  print(to_string(name == none));
+  match parse("x") { Ok(n) => print(to_string(n)), Err(e) => print(e.code) }
+  match twice("") { Ok(n) => print(to_string(n)), Err(e) => print(e.code) }
+}
+```
+
+```text
+5
+true
+1
+empty
+```
+
+### Collections, strings, secrets
+
+`push` mutates, so the `Vec` has to be `var`. A `secret` is opaque: it cannot be printed,
+compared or converted, only measured, compared in constant time with `secret_eq`, or revealed
+inside `unsafe`.
+
+```ruu
+fn main() {
+  var v: Vec<int64> = Vec::new();
+  v.push(1);
+  print(to_string(v.len()) + " " + to_string(v.get(0) ?? 0));
+  let s = "text";
+  let joined = s + "!";                    // + on strings copies
+  print(to_string(string::byte_len(joined)) + " " + string::to_upper(joined));
+  shield let key = crypto::random_secret(32);   // wiped when the scope exits
+  print(to_string(crypto::secret_len(key)));
+}
+```
+
+```text
+1 1
+5 TEXT!
+32
+```
+
+### Native symbols, `unsafe`, and imports
+
+`extern "C" fn` declares a symbol the host provides, and calling one needs `unsafe`. `import gfx;`
+pulls in a module; a program built straight from a file resolves it through `--module-root`, and a
+project through `"modules"` in `ruu.json`. Both are shown together in the canvas program below.
 
 Conventions that surprise people:
 
 - `print(x)` prints a line and takes a string; convert with `to_string(...)`.
 - There is no implicit truthiness: write `if n != 0`, not `if n`.
 - `&T` borrows, `&mut T` borrows mutably, and the borrow checker rejects aliasing at compile time.
+- A method that mutates its receiver (`Vec::push`) needs the receiver bound with `var`.
 - Integer arithmetic is checked: overflow traps (`[std]` runtime error), it does not wrap.
 - Struct fields are private outside the module unless the struct is `pub`.
 
@@ -135,11 +258,14 @@ And the higher-level modules in `compiler/stdruu/`, which a project imports thro
 
 ### Minimal canvas app (the smallest thing that draws)
 
-```ruu
+This one is compile-checked rather than run: it needs a device surface, and it never returns.
+Put it in a project with `engine/gpu` in `"modules"` and build the APK.
+
+```ruu check
 import gfx;
 extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_swap() -> int64;
-extern "C" fn ruu_gfx_sleep(ms: int64) -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
 
 fn main() {
   var c = gfx::new_canvas(1080, 2400);
@@ -175,6 +301,17 @@ fn main() {
 The full loop - layout the tree, draw it, poll `touch::poll()`, hand each event to
 `kitscroll::on_event` and `kitbutton::on_event_in`, then `kitbutton::take_tapped` - is in
 `examples/kit-demo/kitdemo.ruu`. Copy that shape; do not invent your own event plumbing.
+
+### Coordinates: what you draw at is what you hit at
+
+Draw and hit-test in one space. A widget laid out at `(x, y)` is hit at `(x, y)`: `kit::layout`
+puts a rect on every box, `kitdraw::draw` paints at that rect, and `kit::hit(&root, x, y)` and the
+touch events (`touch::Event.x`, `.y`) use the same numbers. Never add or subtract a margin, an
+inset or a status-bar height to a touch point. The wrapper applies the system-bar insets itself, so
+the surface is the content area; `screen::area()` gives its size to lay out in (`w`, `h`) and
+`screen::insets()` is zero. Only a build made with `--full-bleed` puts the surface under the system
+bars; then `screen::insets()` says how far to keep controls clear. If your taps only work above a
+button, your own code is offsetting them. `tests/kit_hit_space.test.js` pins this.
 
 ## 5. Commands
 
@@ -221,8 +358,11 @@ node bin/ruu.js build android my-app/main.ruu \
 - `--package` sets the install identity, the label and the data directory; it must be a valid Java
   package name (lowercase segments, no spaces, no non-ASCII).
 - The wrapper hosts the app: it creates the surface, loads `libprogram.so` and calls the program.
-  On launch it shows a report gate with three buttons; `am start -n <pkg>/dev.ruu.app0.MainActivity
-  --es ruu_mode program` starts the program directly without a tap (see `docs/ANDROID_PLATFORM.md`).
+  A normal build opens straight into the app's own UI: no gate, no tap. The black "report gate"
+  with the buttons "1. Load the library only / 2. Create the surface only / 3. Run the program" is
+  the test harness and is not part of any app; it exists only in a build made with `--report-gate`
+  (the emulator tests use that). It also appears, on purpose, when `libprogram.so` fails to load,
+  because the report is then the only place the reason is shown. See `docs/ANDROID_PLATFORM.md`.
 - CI builds the same two commands for the demo apps: see the workflow that runs
   `node bin/ruu.js build android examples/kit-demo/kitdemo.ruu --package=dev.ruu.kitdemo ...` and
   `node bin/ruu.js build android engine/gpu/android/gpu_main.ruu --package=dev.ruu.gpu2 ...`, then

@@ -301,66 +301,163 @@ run_app() {
   cp -f "$SHOTS/$pre-3-tapped.png" "$SHOTS/$pre-final.png" 2>/dev/null || true
 }
 
-# menu_pass <package> <prefix> : prove the report gate itself shows all three buttons.
-# The autorun path bypasses the gate, so a run that only ever launches with --es ruu_mode never
-# photographs the menu. The v47 layout put "3. Run the program" at bounds [0,0][0,0]: the gate
-# looked fine in a screenshot and every tap at the button's centre landed on (0,0). So this pass
-# launches with no extra, dumps the view tree, and asserts each button is present by text AND
-# has real bounds. A missing button or a zero-size box fails the run.
-node_bounds() {
-  local label=$1
-  local xml=$2
-  # The button text carries a number ("1. Load the library only"), so match the label as a
-  # substring of the node's text, then take that node's bounds.
-  grep -o "text=\"[^\"]*$label[^\"]*\"[^>]*bounds=\"[^\"]*\"" "$xml" 2>/dev/null | grep -o 'bounds="[^"]*"' | head -1
-}
+run_app dev.ruu.kitdemo kit 90
+run_app dev.ruu.gpu2 gpu 90
 
-menu_pass() {
-  local pkg=$1
-  local pre=$2
-  local xml="$SHOTS/$pre-menu-dump.xml"
-  local missing=0
-  launch "$pkg"
-  sleep 4
-  adb shell uiautomator dump "/sdcard/$pre-menu.xml" >/dev/null 2>&1 || \
-    echo "::warning::uiautomator dump returned non-zero for $pkg" | tee -a "$SHOTS/taps.txt"
-  adb pull "/sdcard/$pre-menu.xml" "$xml" >/dev/null 2>&1 || \
-    adb shell cat "/sdcard/$pre-menu.xml" > "$xml" 2>/dev/null || true
-  shoot "$pkg" "$pre-menu.png" 0
-  echo "menu: dumped $xml ($(stat -c %s "$xml" 2>/dev/null || echo 0) bytes)" | tee -a "$SHOTS/taps.txt"
-  for label in "Load the library only" "Create the surface only" "Run the program"; do
-    local b
-    b=$(node_bounds "$label" "$xml")
-    if [ -z "$b" ]; then
-      echo "::error::MENU ASSERTION FAILED: the report gate for $pkg has no button labelled \"$label\" (dump: $xml); the menu does not show all three buttons" | tee -a "$SHOTS/taps.txt"
-      missing=1
-    elif [ "$b" = 'bounds="[0,0][0,0]"' ]; then
-      echo "::error::MENU ASSERTION FAILED: \"$label\" in $pkg is laid out at $b, so it is outside the window and cannot be tapped" | tee -a "$SHOTS/taps.txt"
-      missing=1
-    else
-      echo "menu: \"$label\" at $b" | tee -a "$SHOTS/taps.txt"
-    fi
-  done
-  if ! grep -q "package=\"$pkg\"" "$xml" 2>/dev/null; then
-    echo "::error::MENU ASSERTION FAILED: the dump for $pkg contains no node from that package, so the gate was not on screen" | tee -a "$SHOTS/taps.txt"
-    missing=1
+# SQLite round trip on the device. The Android archive is compiled freestanding against a
+# hand-written bionic ABI shim, and a wrong struct stat layout there once made every fstat()
+# report size zero, which sqlite answered as SQLITE_CORRUPT 11 on a real phone while the same
+# program passed on the host. Only a real fstat() against bionic proves the archive, so this
+# stage runs the round trip on the device and fails the run unless it prints the PASS line.
+sqlite_stage() {
+  local apk
+  apk=$(ls out/*sqlite*.apk 2>/dev/null | head -1)
+  if [ -z "$apk" ] && command -v node >/dev/null 2>&1; then
+    echo "== build the sqlite demo" | tee -a "$SHOTS/taps.txt"
+    node bin/ruu.js build android tests/sqlite/roundtrip.ruu --package=dev.ruu.sqlite \
+      --name="Ruu SQLite" --version-code=1 --out=out >>"$SHOTS/sqlite-build.txt" 2>&1 || true
+    apk=$(ls out/*sqlite*.apk 2>/dev/null | head -1)
   fi
-  if [ "$missing" != "0" ]; then
-    dump_state "$pkg" "$pre-menu"
+  if [ -z "$apk" ]; then
+    echo "::error::no sqlite APK in out/ and it could not be built: the device sqlite check did not run" | tee -a "$SHOTS/taps.txt"
     FAILED=1
     return 1
   fi
-  echo "menu: $pkg shows all three buttons with real bounds" | tee -a "$SHOTS/taps.txt"
-  adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
-  sleep 1
-  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  install_strict "$apk" dev.ruu.sqlite
+  launch dev.ruu.sqlite program
+  if wait_for_log dev.ruu.sqlite "sqlite roundtrip PASS" 90; then
+    echo "sqlite: write-then-read-back PASS on the device" | tee -a "$SHOTS/taps.txt"
+  else
+    echo "::error::sqlite round trip did not report PASS on the device" | tee -a "$SHOTS/taps.txt"
+    dump_state dev.ruu.sqlite sqlite-fail
+    FAILED=1
+    return 1
+  fi
+  adb shell am force-stop dev.ruu.sqlite >/dev/null 2>&1 || true
+}
+
+sqlite_stage
+
+# THE MENU, ON THE DEVICE. Autorun skips the report gate on purpose, so nothing above proves the
+# three buttons are on screen: the layout once put "Run the program" at bounds [0,0][0,0] - present
+# in the tree, laid out outside the window - and a source review cannot see that. This pass takes
+# the only path that reaches the gate (a launch with NO extras), dumps the view hierarchy, and
+# asserts every button by text and by bounds. An empty or wrong-window dump fails too, so a silent
+# dump cannot pass.
+menu_button() { # <xml> <label> <package>
+  local xml=$1 label=$2 pkg=$3 node bounds
+  # The button labels carry a number prefix ("3. Run the program"), so match the label as a
+  # substring of the node's text rather than as the whole attribute.
+  node=$(tr '>' '\n' < "$xml" | grep -F "text=\"" | grep -F "$label" | head -1)
+  if [ -z "$node" ]; then
+    echo "::error::menu: no node whose text contains \"$label\" in the dump for $pkg" | tee -a "$SHOTS/taps.txt"
+    FAILED=1
+    return 1
+  fi
+  bounds=$(printf '%s' "$node" | sed -n 's/.*bounds="\(\[[0-9,-]*\]\[[0-9,-]*\]\)".*/\1/p')
+  if [ -z "$bounds" ] || [ "$bounds" = "[0,0][0,0]" ]; then
+    echo "::error::menu: \"$label\" is at bounds=$bounds in $pkg: present but laid out outside the window" | tee -a "$SHOTS/taps.txt"
+    FAILED=1
+    return 1
+  fi
+  echo "menu: \"$label\" bounds=$bounds" | tee -a "$SHOTS/taps.txt"
   return 0
 }
 
-run_app dev.ruu.kitdemo kit 90
-run_app dev.ruu.gpu2 gpu 90
-menu_pass dev.ruu.kitdemo kit
-menu_pass dev.ruu.gpu2 gpu
+menu_stage() {
+  local pkg=$1 tag=$2
+  echo "== menu check $pkg" | tee -a "$SHOTS/taps.txt"
+  # A normal build opens straight into the program and has no gate to check. The menu pass needs
+  # an APK built with --report-gate, so say so plainly instead of reporting a missing button.
+  local gapk
+  gapk=$(ls out/*"${pkg##*.}"*.apk 2>/dev/null | head -1)
+  if [ -n "$gapk" ] && ! unzip -Z1 "$gapk" 2>/dev/null | grep -qx 'assets/ruu_gate'; then
+    echo "::error::menu: $gapk was built without --report-gate, so it opens into the program and has no gate to check: add --report-gate to the build of $pkg" | tee -a "$SHOTS/taps.txt"
+    FAILED=1
+    return 1
+  fi
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  adb shell run-as "$pkg" sh -c "rm -f files/autorun.txt" >/dev/null 2>&1 || true
+  adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" 2>&1 | tee -a "$SHOTS/launch.txt"
+  sleep 6
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
+  local xml="$SHOTS/$tag-menu.xml"
+  adb pull /sdcard/ui.xml "$xml" >/dev/null 2>&1 || true
+  shoot "$pkg" "$tag-menu.png" 0
+  if [ ! -s "$xml" ]; then
+    echo "::error::menu: no uiautomator dump for $pkg, so the buttons cannot be checked" | tee -a "$SHOTS/taps.txt"
+    dump_state "$pkg" "$tag-menu"
+    FAILED=1
+    return 1
+  fi
+  if ! grep -q "package=\"$pkg\"" "$xml"; then
+    echo "::error::menu: the dump for $pkg has no node from that package (wrong window?)" | tee -a "$SHOTS/taps.txt"
+    FAILED=1
+    return 1
+  fi
+  local ok=0
+  menu_button "$xml" "Load the library only" "$pkg" || ok=1
+  menu_button "$xml" "Create the surface only" "$pkg" || ok=1
+  menu_button "$xml" "Run the program" "$pkg" || ok=1
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  return $ok
+}
+
+menu_stage dev.ruu.kitdemo kit || true
+menu_stage dev.ruu.gpu2 gpu || true
+
+# A TAP AT A BUTTON'S EXACT CENTRE MUST START ITS STAGE. A device owner reported that every gate button
+# only worked when tapped above it, a constant vertical offset. The dump gives each button's bounds; this
+# taps the centre of each in turn and requires the stage to start (the wrapper writes "tap: <stage>" to
+# files/steps.txt). When the centre tap does not start it, taps at -40, -80, -120, -160, -200 px are tried
+# and every result is printed, so the offset in pixels is in the log, and the run fails either way.
+gate_centre_tap() { # <pkg> <tag> <label> <step text>
+  local pkg=$1 tag=$2 label=$3 want=$4 xml node b x1 y1 x2 y2 cx cy dy hit=""
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" >/dev/null 2>&1
+  sleep 5
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
+  xml="$SHOTS/$tag-gate-tap.xml"
+  adb pull /sdcard/ui.xml "$xml" >/dev/null 2>&1 || true
+  node=$(tr '>' '\n' < "$xml" | grep -F 'text="' | grep -F "$label" | head -1)
+  b=$(printf '%s' "$node" | sed -n 's/.*bounds="\[\([0-9-]*\),\([0-9-]*\)\]\[\([0-9-]*\),\([0-9-]*\)\]".*/\1 \2 \3 \4/p')
+  if [ -z "$b" ]; then
+    echo "::error::gate tap: no bounds for \"$label\" in $pkg" | tee -a "$SHOTS/taps.txt"; FAILED=1; return 1
+  fi
+  read -r x1 y1 x2 y2 <<EOF2
+$b
+EOF2
+  cx=$(( (x1 + x2) / 2 )); cy=$(( (y1 + y2) / 2 ))
+  for dy in 0 40 80 120 160 200; do
+    adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+    adb shell run-as "$pkg" sh -c "rm -f files/steps.txt" >/dev/null 2>&1 || true
+    adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" >/dev/null 2>&1
+    sleep 5
+    adb shell input tap "$cx" "$((cy - dy))"
+    sleep 3
+    if adb shell run-as "$pkg" sh -c "cat files/steps.txt" 2>/dev/null | grep -qF "$want"; then
+      echo "gate tap: \"$label\" centre=($cx,$cy) tapped at y=$((cy - dy)) (offset $dy px above centre): stage started" | tee -a "$SHOTS/taps.txt"
+      adb shell run-as "$pkg" sh -c "grep 'input down' files/steps.txt" 2>/dev/null | tee -a "$SHOTS/taps.txt"
+      hit=$dy
+      break
+    fi
+    echo "gate tap: \"$label\" centre=($cx,$cy) tapped at y=$((cy - dy)) (offset $dy px above centre): nothing started" | tee -a "$SHOTS/taps.txt"
+  done
+  adb shell run-as "$pkg" sh -c "grep 'input down' files/steps.txt" 2>/dev/null | tee -a "$SHOTS/taps.txt"
+  if [ "$hit" != "0" ]; then
+    echo "::error::gate tap: a tap at the exact centre of \"$label\" did not start its stage (first working offset above centre: ${hit:-none} px)" | tee -a "$SHOTS/taps.txt"
+    FAILED=1
+    return 1
+  fi
+  return 0
+}
+gate_tap_stage() { # <pkg> <tag>
+  gate_centre_tap "$1" "$2-lib" "Load the library only" "tap: load library only" || true
+  gate_centre_tap "$1" "$2-surf" "Create the surface only" "tap: surface only" || true
+  gate_centre_tap "$1" "$2-run" "Run the program" "tap: run program" || true
+  adb shell am force-stop "$1" >/dev/null 2>&1 || true
+}
+gate_tap_stage dev.ruu.kitdemo kit
 
 cp -f "$SHOTS/kit-3-tapped.png" "$SHOTS/kit.png" 2>/dev/null || true
 cp -f "$SHOTS/gpu-3-tapped.png" "$SHOTS/gpu.png" 2>/dev/null || true

@@ -1,0 +1,71 @@
+// screen: the drawable area of the app, as values a program reads instead of infers.
+//
+//   import screen;
+//   let a = screen::area();          // a.x, a.y, a.w, a.h
+//   let i = screen::insets();        // i.l, i.t, i.r, i.b: system bars and cutout, in pixels
+//
+// On Android the wrapper publishes the surface's rectangle in window coordinates and the system-bar
+// insets (files/screen.txt). By default the wrapper applies those insets itself, so the surface IS the
+// content area, and a coordinate you draw at is the coordinate a touch arrives at, with nothing to add
+// or subtract: program coordinates start at the surface's own (0, 0) for drawing and touch alike.
+// area().x and .y say where that surface sits inside the window (the inset the wrapper applied), for
+// information only. area().w and .h are the size to lay out in.
+// A build made with `--full-bleed` keeps the surface under the system bars; then insets() says how far
+// to keep controls clear of them. Where there is no wrapper (the host, the interpreter) every value is
+// zero and available() is false.
+
+import channel;
+
+pub struct Area { pub x: int64, pub y: int64, pub w: int64, pub h: int64 }
+pub struct Insets { pub l: int64, pub t: int64, pub r: int64, pub b: int64 }
+
+fn atoi(s: string) -> int64 {
+  match string::parse_int(s) {
+    Ok(n) => { return n; }
+    Err(e) => { return 0; }
+  }
+}
+
+// The nine numbers of the last published line, or an empty list when there is no wrapper.
+fn fields() -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  let d = os::env("GFX_DIR") ?? "";
+  if string::char_len(d) == 0 { return out; }
+  match fs::read_text(d + "/screen.txt") {
+    Ok(t) => {
+      let p = string::split(string::trim(t), " ");
+      var i: uint64 = 0;
+      while i < p.len() {
+        out.push(atoi(p[i]));
+        i += 1;
+      }
+    }
+    Err(e) => { return out; }
+  }
+  return out;
+}
+
+// True when the wrapper has published the surface's rectangle.
+pub fn available() -> bool { return fields().len() >= 9; }
+
+// The drawable area: w and h are the size to lay out in, x and y where the surface sits in the window.
+// Draw and hit-test at coordinates from (0, 0) to (w, h) and never add or subtract x and y.
+pub fn area() -> Area {
+  let f = fields();
+  if f.len() < 9 { return Area { x: 0, y: 0, w: 0, h: 0 }; }
+  return Area { x: f[0], y: f[1], w: f[2], h: f[3] };
+}
+
+// The system-bar and cutout insets at the window's edges. Zero when the wrapper applied them (the
+// default), and the amount to keep clear of in a --full-bleed build.
+pub fn insets() -> Insets {
+  let f = fields();
+  if f.len() < 9 { return Insets { l: 0, t: 0, r: 0, b: 0 }; }
+  return Insets { l: f[4], t: f[5], r: f[6], b: f[7] };
+}
+
+// True in a --full-bleed build.
+pub fn full_bleed() -> bool {
+  let f = fields();
+  return f.len() >= 9 && f[8] == 1;
+}

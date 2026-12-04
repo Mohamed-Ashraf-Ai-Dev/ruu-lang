@@ -1,0 +1,38 @@
+// Two device bugs, pinned as far as a host can: (1) a normal build must not draw the
+// "native returned; drawing" status strip, (2) the surface the wrapper hands over on resume is
+// applied on the render thread, never destroyed from the UI thread. These are structure checks
+// on the wrapper source and the built library; the behaviour itself needs a device.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { llvmInternals } from '../compiler/backend/llvm.js';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const java = readFileSync(join(root, 'compiler/backend/apk/wrapper/dev/ruu/app0/MainActivity.java'), 'utf8');
+
+test('the status strip is on only for a gate build, never for a default autorun', () => {
+  const m = /step\("autorun " \+ auto\);\s*\n\s*forceStrip = ([^;]+);/.exec(java);
+  assert.ok(m, 'the autorun path sets forceStrip');
+  assert.equal(m[1].trim(), 'gateRequested()');
+  // the only messages a normal build may show are failures
+  const f = /private void showStatus[\s\S]*?runOnUiThread/.exec(java)[0];
+  for (const w of ['failed', 'error', 'stopped', 'crash']) assert.ok(f.includes(`"${w}"`), w);
+  assert.ok(!f.includes('"drawing"'));
+});
+
+const ZIG = (() => { try { return llvmInternals.findZig(); } catch { return null; } })();
+test('the built Android library applies a new surface on the render thread', { skip: ZIG ? false : 'needs zig' }, () => {
+  const d = mkdtempSync(join(tmpdir(), 'ruu-life-'));
+  try {
+    writeFileSync(join(d, 'main.ruu'), 'fn main() { print("hi"); }\n');
+    const r = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', 'android', join(d, 'main.ruu'), '--package=dev.ruu.life1', `--out=${join(d, 'o')}`],
+      { env: { ...process.env, RUU_ZIG: ZIG }, encoding: 'utf8', timeout: 180000 });
+    assert.equal(r.status, 0, (r.stdout + r.stderr).slice(-500));
+    const so = spawnSync('unzip', ['-p', join(d, 'o', 'dev.ruu.life1-debug.apk'), 'lib/arm64-v8a/libprogram.so'], { maxBuffer: 128 << 20 }).stdout;
+    assert.ok(so.includes(Buffer.from('gfx: surface replaced')), 'the render thread applies the recorded surface');
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});

@@ -196,6 +196,12 @@ function onlyVecSafe(name, nodes) {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
     if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+    if (n.type === 'Closure') {
+      // A closure that does not capture this name cannot reach it, so it does not block the free;
+      // one that does capture it could outlive the block, and does.
+      if ((n.captures ?? []).some((c) => c.name === name)) ok = false;
+      return;
+    }
     if (VEC_DENY.has(n.type)) { ok = false; return; }
     if (n.type === 'For') {
       // `for x in v` reads v's scalars; the only other mentions allowed are the whitelisted uses in the body.
@@ -270,6 +276,59 @@ function assignsName(name, nodes) {
   walk(nodes);
   return hit;
 }
+// True when every mention of `name` in these nodes is a call through it (`cb(...)`). A closure
+// value that is only ever called cannot outlive the block: it is not returned, stored, passed,
+// captured by another closure or iterated. That is what makes its environment block - and the
+// captured cells it points at - private to the block, and so freeable at its end.
+function onlyCalled(name, nodes) {
+  let mentions = 0, allowed = 0, ok = true;
+  const seen = new Set();
+  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+    if (n.type === 'Call' && isP(n.callee)) {
+      mentions++; allowed++;
+      for (const x of n.args ?? []) walk(x);
+      return;
+    }
+    if (n.type === 'Closure') { ok = false; return; } // another closure capturing it could escape
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (typeof v === 'string') { if (v === name) mentions++; }
+      else walk(v);
+    }
+  };
+  walk(nodes);
+  return ok && mentions === allowed;
+}
+
+// True when every mention of `name` is a field read on it (`p.x`). A struct value is a heap block
+// built fresh by its literal, so when nothing keeps it - it is not returned, stored, passed,
+// borrowed, captured or reassigned - the block can be freed at the end of the block. Field reads
+// copy the value out; a string field hands back the string, never a pointer into the block.
+function onlyFieldReads(name, nodes) {
+  let mentions = 0, allowed = 0, ok = true;
+  const seen = new Set();
+  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+    if (n.type === 'Field' && isP(n.object)) { mentions++; allowed++; return; }
+    if (n.type === 'Assign' || n.type === 'Return' || n.type === 'Closure' || n.type === 'Borrow' ||
+        n.type === 'Try' || n.type === 'For' || n.type === 'AtomicBlock' || n.type === 'UnsafeBlock') { ok = false; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (typeof v === 'string') { if (v === name) mentions++; }
+      else walk(v);
+    }
+  };
+  walk(nodes);
+  return ok && mentions === allowed && mentions > 0;
+}
+
 function onlyPlainReads(name, nodes) {
   let mentions = 0, allowed = 0, ok = true;
   const seen = new Set();
@@ -1040,8 +1099,13 @@ function crossEmit(zig, ll, target, opts, prof) {
       ...(target.int32 ? ['-std=gnu2x', '-D__int128=_BitInt(128)'] : []),
       ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []),
     ];
-    run(['cc', ...cflags, ...macSafe(prof.irFlags), '-c', 'program.ll', '-o', 'program.o']);
-    run(['cc', ...cflags, ...defs, prof.optFlag, '-c', 'ruu_rt.c', '-o', 'ruu_rt.o']);
+    // Android's loader has no emutls runtime to resolve: a library lowered with emulated TLS carries
+    // an undefined __emutls_get_address and dlopen refuses the whole .so on the device, so the app
+    // shows nothing. Clang defaults to emulated TLS for an Android triple without an API level >= 29,
+    // and which default applies depends on the zig/clang version, so native TLS is requested outright.
+    const tlsFlags = target.kind === 'android' ? [process.env.RUU_TEST_FORCE_EMUTLS ? '-femulated-tls' : '-fno-emulated-tls'] : [];
+    run(['cc', ...cflags, ...tlsFlags, ...macSafe(prof.irFlags), '-c', 'program.ll', '-o', 'program.o']);
+    run(['cc', ...cflags, ...tlsFlags, ...defs, prof.optFlag, '-c', 'ruu_rt.c', '-o', 'ruu_rt.o']);
     let outName, files;
     if (target.kind === 'android') {
       // Empty stubs named like the system libraries give the library DT_NEEDED entries
@@ -1626,12 +1690,22 @@ class Generator {
   // C has no namespaces, so they are one function. Emit the declare once per
   // symbol or llc reports an invalid redefinition.
   cDecls() {
-    const seen = new Set();
+    const seen = new Map();
     const uniq = [];
     for (const f of this.cExterns) {
       const s = this.cSym(f.name);
-      if (seen.has(s)) continue;
-      seen.add(s);
+      const sig = JSON.stringify([f.extern.params, f.extern.ret]);
+      if (seen.has(s)) {
+        // One C function, two Ruu declarations that disagree: the call would
+        // pass or read the wrong ABI shape, a wrong answer, so refuse.
+        const prev = seen.get(s);
+        if (prev.sig !== sig) {
+          const show = (e) => `fn(${e.params.join(', ')}) -> ${e.ret}`;
+          throw new UnsupportedByBackend('llvm', null, `extern "C" fn ${s} is declared twice with different signatures: ${show(prev.f.extern)} and ${show(f.extern)}. C has one function per name; make every declaration match, or call the module that already declares it (android::sleep_ms for ruu_gfx_sleep).`);
+        }
+        continue;
+      }
+      seen.set(s, { sig, f });
       uniq.push(f);
     }
     return uniq.map((f) => {
@@ -3029,6 +3103,28 @@ class FnGen {
       st.freeAtEnd = !vecOnly && onlyPlainReads(st.name, tail ? [rest, tail] : rest);
       st.ownedVecLet = ((vecOfScalar(st.ty) && isFreshVecInit(st.init)) || this.isScalarVecAliasRead(st.init)) && !assignsName(st.name, tail ? [rest, tail] : rest);
       if ((vecOfScalar(st.ty) && isFreshVecInit(st.init)) || this.isScalarVecAliasRead(st.init)) st.freeVecAtEnd = onlyVecSafe(st.name, tail ? [rest, tail] : rest);
+      // A closure that is only ever called cannot outlive the block, so its environment block and
+      // the cells of the locals it captures can be freed at the block's end. The captures are
+      // restricted to fresh Vecs bound earlier in the same block that the closure only reads
+      // through the Vec whitelist, so freeing the value cannot pull memory out from under anyone.
+      // A struct local built by its literal owns a fresh block; free it when only its fields are read.
+      if (st.init.type === 'StructLit' && onlyFieldReads(st.name, tail ? [rest, tail] : rest)) st.freeStructAtEnd = true;
+      if (st.init.type === 'Closure' && onlyCalled(st.name, tail ? [rest, tail] : rest)) {
+        const caps = [];
+        for (const c of st.init.captures ?? []) {
+          const at = stmts.findIndex((x, j) => j < i && x.type === 'Let' && !x.pattern && x.name === c.name && x.init);
+          if (at < 0) continue;
+          const cap = stmts[at];
+          if (assignsName(cap.name, tail ? [rest, tail] : rest)) continue;
+          if (this.borrowedLocals && this.borrowedLocals.has(cap.name)) continue;
+          if (!this.promote || !this.promote.has(cap.name)) continue;
+          // A Vec capture is freed with its value only when the closure reads it through the Vec
+          // whitelist; any other capture is freed as the cell alone, which is always private.
+          if (vecOfScalar(cap.ty) && isFreshVecInit(cap.init) && onlyVecSafe(cap.name, [st.init.body])) caps.push({ name: cap.name, vec: true });
+          else caps.push({ name: cap.name, vec: false });
+        }
+        st.closureFree = { caps };
+      }
     }
   }
 
@@ -3050,6 +3146,22 @@ class FnGen {
     for (let i = st.length - 1; i >= downTo; i--) {
       const f = st[i];
       const slot = this.scope.get(f.name);
+      if (f.closure || f.promoted) {
+        if (!slot) continue;
+        if (f.closure) {
+          const r0 = this.reg();
+          this.ins(`  ${r0} = load ptr, ptr ${slot.ptr}`);
+          this.ins(`  call void @ruu_rt_free(ptr ${r0})`);
+        } else if (f.cellOnly) {
+          this.ins(`  call void @ruu_rt_free(ptr ${slot.ptr})`);
+        } else {
+          const v0 = this.reg();
+          this.ins(`  ${v0} = load ${slot.lty}, ptr ${slot.ptr}`);
+          this.ins(`  call void @${f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${v0})`);
+          this.ins(`  call void @ruu_rt_free(ptr ${slot.ptr})`);
+        }
+        continue;
+      }
       if (!slot || slot.lty !== 'ptr' || this.promote?.has(f.name) || !this.borrowedLocals || this.borrowedLocals.has(f.name)) continue;
       const r = this.reg();
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
@@ -3065,6 +3177,24 @@ class FnGen {
       const f = this.frees().pop();
       const name = f.name;
       const slot = this.scope.get(name);
+      if (f.closure || f.promoted) {
+        if (!slot) continue;
+        if (f.closure) {
+          const r = this.reg();
+          this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
+          this.ins(`  call void @ruu_rt_free(ptr ${r})`);
+        } else if (f.cellOnly) {
+          // A captured scalar: the cell is private to the block, the value inside is not a pointer.
+          this.ins(`  call void @ruu_rt_free(ptr ${slot.ptr})`);
+        } else {
+          // The cell is the local's storage: free the value it holds, then the cell.
+          const val = this.reg();
+          this.ins(`  ${val} = load ${slot.lty}, ptr ${slot.ptr}`);
+          this.ins(`  call void @${f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${val})`);
+          this.ins(`  call void @ruu_rt_free(ptr ${slot.ptr})`);
+        }
+        continue;
+      }
       if (!slot || slot.lty !== 'ptr' || this.promote?.has(name) || !this.borrowedLocals || this.borrowedLocals.has(name)) continue;
       const r = this.reg();
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
@@ -3220,6 +3350,13 @@ class FnGen {
           v = new V(lty, lty === 'i1' ? '0' : lty === 'ptr' ? 'null' : '0', typeName(ty), ty);
         }
         this.bindLocal(s.name, v);
+        if (s.closureFree && s.init && v.lty === 'ptr' && !s.shield) {
+          // Captures first, then the closure: the stack is popped in reverse, so the environment
+          // block goes before the cells it points at.
+          for (const cap of s.closureFree.caps) this.frees().push({ name: cap.name, promoted: true, vec: cap.vec, cellOnly: !cap.vec });
+          this.frees().push({ name: s.name, closure: true });
+        }
+        if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name });
         if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
         else if (s.freeVecAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true });
         if (s.ownedVecLet && s.init && v.freshVecLet && !s.shield) {
@@ -5360,6 +5497,8 @@ FnGen.prototype.call = function (e) {
     if (elem.k === 'opt') throw new UnsupportedByBackend('llvm', e, 'Vec::from over optional elements is not in the llvm backend yet');
     const r = this.reg();
     this.ins(`  ${r} = call ptr @ruu_rt_vec_from(ptr ${arr.text}, i64 ${Number(arr.ty.len)})`);
+    // vec_from copies the slots into its own buffer, so the literal's temporary block is dead here.
+    this.ins(`  call void @ruu_rt_free(ptr ${arr.text})`);
     return new V('ptr', r, vecName, vecTy);
   }
   if (t.owner) {
@@ -11986,17 +12125,46 @@ static int64_t g_gfx_w = 0, g_gfx_h = 0;
 // repaint branch never ran). Compare ruu_gfx_surface_gen() instead.
 static int64_t g_gfx_gen = 0;
 int64_t ruu_gfx_surface_gen(void) { return g_gfx_gen; }
+// The wrapper calls ruu_gfx_set_surface on the UI thread, but the EGL context is current on the
+// render thread. Destroying the EGL surface here raced the frame in flight and left a freeze after
+// leaving the app and coming back. So the UI thread only records the new window (and bumps the
+// generation); the render thread applies it at its next gfx call (ruu_gfx_sync).
+static void* g_gfx_pend_win = 0;
+static int g_gfx_pend = 0;
+static int g_gfx_lock = 0;
+static int64_t g_gfx_shown_gen = 0;
+static int g_blit_last_ok = 0;
+static int64_t g_blit_last_x = 0, g_blit_last_y = 0, g_blit_last_w = 0, g_blit_last_h = 0;
+static void ruu_gfx_lock(void) { while (__atomic_exchange_n(&g_gfx_lock, 1, __ATOMIC_ACQUIRE)) { } }
+static void ruu_gfx_unlock(void) { __atomic_store_n(&g_gfx_lock, 0, __ATOMIC_RELEASE); }
 void ruu_gfx_set_surface(void* env, void* surf) {
-  if (g_gfx_surf) { eglDestroySurface(g_gfx_dpy, g_gfx_surf); g_gfx_surf = 0; }
-  if (g_gfx_win) { ANativeWindow_release(g_gfx_win); g_gfx_win = 0; }
-  if (surf) g_gfx_win = ANativeWindow_fromSurface(env, surf);
+  void* nw = surf ? ANativeWindow_fromSurface(env, surf) : 0;
+  ruu_gfx_lock();
+  if (g_gfx_pend_win) ANativeWindow_release(g_gfx_pend_win);
+  g_gfx_pend_win = nw;
+  g_gfx_pend = 1;
   g_gfx_gen++;
+  ruu_gfx_unlock();
+}
+// Render thread only: swap in the window the UI thread recorded, dropping the old EGL surface.
+static void ruu_gfx_sync(void) {
+  if (!__atomic_load_n(&g_gfx_pend, __ATOMIC_ACQUIRE)) return;
+  ruu_gfx_lock();
+  void* nw = g_gfx_pend_win;
+  g_gfx_pend_win = 0;
+  g_gfx_pend = 0;
+  ruu_gfx_unlock();
+  ruu_step("gfx: surface replaced");
+  if (g_gfx_surf) { eglMakeCurrent(g_gfx_dpy, 0, 0, 0); eglDestroySurface(g_gfx_dpy, g_gfx_surf); g_gfx_surf = 0; }
+  if (g_gfx_win) { ANativeWindow_release(g_gfx_win); g_gfx_win = 0; }
+  g_gfx_win = nw;
 }
 static int g_gfx_want_msaa = 0;
 static int g_gfx_msaa = 0;
 void ruu_gfx_set_msaa(int64_t v) { g_gfx_want_msaa = v ? 1 : 0; }
 int64_t ruu_gfx_msaa(void) { return (int64_t)g_gfx_msaa; }
 static int ruu_gfx_egl_up(void) {
+  ruu_gfx_sync();
   if (g_gfx_surf) return 1;
   // Breadcrumbs for every step that can block or fault. A bring-up that dies inside EGL used to
   // look exactly like a program that never ran: the app is black and its last log line is
@@ -12109,6 +12277,7 @@ int64_t ruu_gfx_swap(void) {
   // A program may present without ever calling ruu_gfx_ready (kit-demo calls only blit+swap):
   // bring EGL up here, so a first frame is never thrown away. Before this, swap returned 0,
   // the screen stayed black and the program kept running as if it were drawing.
+  ruu_gfx_sync();
   if (!g_gfx_surf && !ruu_gfx_egl_up()) {
     static int warned = 0;
     if (!warned) { warned = 1; __android_log_write(4, "ruu", "gfx swap: no EGL surface (bring-up failed); nothing can be displayed"); }
@@ -12130,7 +12299,7 @@ int64_t ruu_gfx_swap(void) {
       __android_log_write(4, "ruu", b);
     }
   }
-  if (ok) g_fb_dirty = 0;
+  if (ok) { g_fb_dirty = 0; g_gfx_shown_gen = g_gfx_gen; }
   return ok;
 }
 
@@ -12370,7 +12539,9 @@ static int blit_prog_up(void) {
 // upscale is pixel-exact: every source pixel becomes an SxS block, no blurring, no resampling
 // of glyph edges. ruu_gfx_blit(x, y) is the 1:1 case (dest size = canvas size).
 int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
+  ruu_gfx_sync();
   if (!g_gfx_surf && !ruu_gfx_egl_up()) return 0; // same lazy bring-up as swap
+  g_blit_last_ok = 1; g_blit_last_x = x; g_blit_last_y = y; g_blit_last_w = dw; g_blit_last_h = dh;
   if (!g_fb || g_fb_w <= 0 || g_fb_h <= 0) return 0;
   if (dw <= 0 || dh <= 0) return 0;
   if (!blit_prog_up()) return 0;
@@ -12398,6 +12569,14 @@ int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
 }
 int64_t ruu_gfx_blit(int64_t x, int64_t y) { return ruu_gfx_blit_rect(x, y, g_fb_w, g_fb_h); }
 void ruu_gfx_sleep(int64_t ms) {
+  // A program that paints only when something changes would show a blank or stale screen after
+  // the app is left and reopened: the new window has no picture. Every program that waits calls
+  // sleep, so repaint the last blitted canvas here once per surface change, on the render thread.
+  ruu_gfx_sync();
+  if (g_blit_last_ok && g_gfx_gen != g_gfx_shown_gen && (g_gfx_win || g_gfx_surf) && ruu_gfx_egl_up()) {
+    if (ruu_gfx_blit_rect(g_blit_last_x, g_blit_last_y, g_blit_last_w, g_blit_last_h)) ruu_gfx_swap();
+    else g_gfx_shown_gen = g_gfx_gen;
+  }
   if (ms <= 0) return;
   struct ruu_gfx_ts ts; ts.sec = ms / 1000; ts.nsec = (ms % 1000) * 1000000L;
   nanosleep(&ts, 0);

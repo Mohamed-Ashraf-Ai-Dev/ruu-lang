@@ -7,7 +7,7 @@
 // that every dynamic import of libprogram.so is a bionic symbol, like android_crosscompile.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, existsSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -18,8 +18,23 @@ const ruu = new URL('../bin/ruu.js', import.meta.url).pathname;
 const src = new URL('./sqlite/main.ruu', import.meta.url).pathname;
 const hostArchive = new URL('../compiler/backend/vendor/sqlite/libsqlite-host.a', import.meta.url).pathname;
 const androidArchive = new URL('../compiler/backend/vendor/sqlite/libsqlite-android.a', import.meta.url).pathname;
+const vendorDir = new URL('../compiler/backend/vendor/sqlite/', import.meta.url).pathname;
 const dir = mkdtempSync(join(tmpdir(), 'ruu-sqlite-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
+
+// A test that needs the vendored archive builds it, so the archive being absent can never turn a
+// red run into a SIGILL from a half-linked binary or a skip nobody reads. The archive is rebuilt
+// when it is missing or older than the amalgamation it is built from; RUU_VENDOR_HOST_ONLY keeps
+// the CI job to the one archive the host test links.
+let builtArchive = false;
+function ensureHostArchive() {
+  const stale = !existsSync(hostArchive) || statSync(hostArchive).mtimeMs < statSync(join(vendorDir, 'sqlite3.c')).mtimeMs;
+  if (!stale || builtArchive) return;
+  const r = spawnSync('sh', [join(vendorDir, 'build.sh')], { env: { ...process.env, RUU_ZIG: ZIG, RUU_VENDOR_HOST_ONLY: '1' }, encoding: 'utf8', timeout: 900000 });
+  assert.equal(r.status, 0, `compiler/backend/vendor/sqlite/build.sh failed: ${(r.stdout + r.stderr).slice(-800)}`);
+  assert.ok(existsSync(hostArchive), 'build.sh did not write libsqlite-host.a');
+  builtArchive = true;
+}
 
 // The error every non-native backend answers, identical in the interpreter stub (std/sqlite.js)
 // and the js backend's nativeCall (compiler/backend/runtime.js).
@@ -50,7 +65,8 @@ test('sqlite: wasm backend refuses the build with a named error', { skip: !ZIG &
   assert.doesNotMatch(log, /llvm backend/); // the refusal names the wasm backend, not llvm
 });
 
-test('sqlite: host llvm build runs the full feature program', { skip: (!ZIG && 'needs RUU_ZIG') || (!existsSync(hostArchive) && 'run compiler/backend/vendor/sqlite/build.sh first') }, () => {
+test('sqlite: host llvm build runs the full feature program', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+  ensureHostArchive();
   const out = join(dir, 'llvm');
   const b = spawnSync(process.execPath, [ruu, 'build', src, '--backend=llvm', `--out=${out}`], { env: { ...process.env, RUU_ZIG: ZIG }, encoding: 'utf8', timeout: 180000 });
   assert.equal(b.status, 0, (b.stdout + b.stderr).slice(-800));
@@ -82,7 +98,9 @@ test('sqlite: android cross-compile links the vendored archive, bionic imports o
 });
 
 // A missing archive is a clear build error, not a link failure: it names the target and build.sh.
-test('sqlite: missing vendored archive explains how to build it', { skip: (!ZIG && 'needs RUU_ZIG') || (existsSync(hostArchive) && 'archive is present') }, () => {
+test('sqlite: missing vendored archive explains how to build it', { skip: !ZIG && 'needs RUU_ZIG' }, (t) => {
+  // The host test above builds the archive, so decide this at run time, not at registration.
+  if (existsSync(hostArchive)) return t.skip('archive is present: the error path needs it absent');
   const out = join(dir, 'llvm-noarch');
   const b = spawnSync(process.execPath, [ruu, 'build', src, '--backend=llvm', `--out=${out}`], { env: { ...process.env, RUU_ZIG: ZIG }, encoding: 'utf8', timeout: 60000 });
   assert.notEqual(b.status, 0);

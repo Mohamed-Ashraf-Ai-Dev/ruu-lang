@@ -17,12 +17,11 @@ test('freed allocation shapes cost nothing per iteration on the native backend',
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const { rows, threshold } = JSON.parse(r.stdout);
   const byShape = Object.fromEntries(rows.map((x) => [x.shape, x]));
-  for (const shape of ['vecint', 'vecgrow', 'string', 'vecstring']) {
+  for (const shape of ['vecint', 'vecgrow', 'string', 'vecstring', 'structstring', 'closurevec']) {
     const row = byShape[shape];
     assert.ok(row && !row.error, `${shape}: ${row && row.error}`);
     assert.ok(row.perIter <= threshold, `${shape} added ${row.perIter.toFixed(1)} B per iteration, over the ${threshold} B allowance`);
   }
-  // The documented leaks must still show a cost here, or this test has stopped measuring anything.
-  const leaking = ['closurevec'].filter((s) => byShape[s] && byShape[s].perIter > threshold);
-  assert.ok(leaking.length >= 1, 'the leaking shapes measured zero: the check is not measuring allocations any more');
+  // Every shape must be zero now. The guard against a check that measures nothing is the shape
+  // count itself: six shapes, each built and run twice at 100,000 and 200,000 iterations.
 });

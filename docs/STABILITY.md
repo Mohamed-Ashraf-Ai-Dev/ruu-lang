@@ -49,9 +49,11 @@ as usable with a fallback, not as load-bearing.
 - **Cross-target native builds.** `--target=aarch64-linux-android`, `x86_64-windows`,
   `aarch64-linux`, `armv7-linux`, `x86_64-macos` and `aarch64-macos` produce artifacts, and
   the Windows and Android targets build the full runtime, fs::, net::, concurrent:: and
-  crypto entropy included, but the Windows, Android and macOS artifacts have never been run
-  (macOS runtime verification needs a Mac). Host `x86_64-linux` is the only native target
-  exercised here.
+  crypto entropy included. The Windows and macOS artifacts have never been run (macOS runtime
+  verification needs a Mac). Android artifacts run in an API 30 emulator (aarch64, CI) and, per
+  the project owner, on a realme RMX5070 on API 36 for networking, text input, the menu and
+  SQLite; other Android behaviour, and emutls and insets on his toolchain, are host-verified only.
+  Host `x86_64-linux` is the only native target exercised in this tree's own tests.
 - **`ruu site serve`.** A development server: it rebuilds on change and reloads the page. It
   is not a production server, and it has no authentication, TLS or range requests.
 - **Scalar extern callbacks and module-level variables.** The ABI is fixed and documented

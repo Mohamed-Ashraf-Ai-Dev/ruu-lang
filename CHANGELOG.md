@@ -2,7 +2,48 @@
 
 All notable changes to Ruu are recorded here. Releases carry a version number (`0.7.0` is the first public one); each build also has a build id, printed by `ruu --version`.
 
-## Unreleased (build 50)
+## Unreleased (build 51)
+
+Labels: host-verified means built and run on the build machine; device-verified means he ran it on his phone.
+
+- **Android apps no longer die with `__emutls_get_address`.** The Android compile now passes
+  `-fno-emulated-tls` for program.ll and the runtime, and the APK builder refuses to package a
+  `.so` that still needs `__emutls_get_address`. Reproduced by forcing emulated TLS; host-verified
+  only, not yet confirmed on his toolchain. `tests/android_no_emutls.test.js`.
+- **A normal app opens straight into the program.** The black report gate (load / surface / run)
+  appears only in an APK built with `--report-gate`; autorun bypasses it; it still shows if the
+  library fails to load. `tests/apk_default_no_gate.test.js`. The emulator workflows need
+  `--report-gate`.
+- **Edge-to-edge on targetSdk 35 and up.** The wrapper pads the app by the system bars and cutout;
+  `--full-bleed` opts out. New `screen` module: `area()`, `insets()`, `full_bleed()`, `available()`.
+  The wrapper logs the first 12 touch-downs (raw, local, root and surface origin, insets) to
+  steps.txt. `tests/kit_hit_space.test.js` pins draw space and hit space as the same space. Host-verified;
+  inset numbers on API 36 still need one tap on a `--report-gate` build.
+- **Leaks: zero measured on all six shapes, native and wasm.** Closure, `Vec`, string frees, and
+  wasm `Vec::from` array-literal temps. `tests/leak_zero.test.js`.
+- **Two externs for one C symbol with different signatures are refused** instead of compiling a
+  wrong-ABI call; identical ones still build. AI guide fixed. `tests/extern_dup_sig.test.js`.
+- **`ruu build android main.ruu` reads the `ruu.json` beside it**, flags override.
+  `tests/apk_beside_manifest.test.js`.
+- **STDLIB and ANDROID_PLATFORM wording**: Android has sockets; device-confirmed networking,
+  text input, menu and SQLite stated as his results on RMX5070, API 36.
+- **The "native returned; drawing" bar is gone from a normal build.** The wrapper's autorun path
+  forced the status strip on (`forceStrip = true`, MainActivity.java), and since a default build
+  now autoruns, every app showed it. It is on only with `--report-gate`; failures still show.
+- **Leaving the app and coming back no longer freezes on a stale or blank frame (device result
+  pending).** The UI thread used to destroy the EGL surface while the render thread held the
+  context, and a program that repaints only on change never redrew into the new window. Now the UI
+  thread only records the window; the render thread applies it at its next gfx call, and
+  `ruu_gfx_sleep` repaints the last blitted canvas once per surface change.
+  `tests/android_lifecycle.test.js` checks structure only. Not run on a device or emulator.
+- **AI-GUIDE** section 3 is seven complete programs; every example is compiled by
+  `tests/docs_examples.test.js`.
+
+## Build 50
+
+(Build 50 entries follow.)
+
+## Build 50
 
 - **`Vec<string>` is freed at scope end.** The free rule in the `llvm` and `wasm` backends only
   accepted a `Vec` of scalars, so a `Vec<string>` local leaked its element buffer and block on

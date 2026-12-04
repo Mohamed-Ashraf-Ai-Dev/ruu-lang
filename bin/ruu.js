@@ -93,7 +93,7 @@ if (stray) {
 
 // A misspelled flag is just as silent: `--alllow=fs.read` grants nothing and tells no one.
 // Every flag must be one of these names (with `=<value>` where the usage line shows one).
-const KNOWN_FLAGS = new Set(['-v', '-h', '--help', '--wasm',
+const KNOWN_FLAGS = new Set(['-v', '-h', '--help', '--wasm', '--report-gate', '--full-bleed',
   '--version', '--emit-ir', '--emit-ir=raw',
   '--backend', '--out', '--mode', '--lto', '--target', '--jni-class', '--android-gfx', '--link',
   '--check', '--quiet', '--deps-only', '--advisories',
@@ -102,7 +102,7 @@ const KNOWN_FLAGS = new Set(['-v', '-h', '--help', '--wasm',
   '--package', '--icon', '--permission', '--type', '--keystore', '--key-alias', '--keystore-pass-file', '--version-code', '--version-name', '--cn', '--alias',
   '--include-dependencies', '--test-steps', '--test-timeout-ms',
 ]);
-const NO_VALUE_FLAGS = new Set(['-v', '-h', '--help', '--wasm', '--version', '--lto', '--check', '--quiet', '--deps-only', '--fs-open', '--include-dependencies', '--android-gfx', '--no-fullscreen']);
+const NO_VALUE_FLAGS = new Set(['-v', '-h', '--help', '--wasm', '--version', '--lto', '--check', '--quiet', '--deps-only', '--fs-open', '--include-dependencies', '--android-gfx', '--no-fullscreen', '--report-gate', '--full-bleed']);
 for (const f of flags) {
   const name = f.includes('=') ? f.slice(0, f.indexOf('=')) : f;
   if (!KNOWN_FLAGS.has(name) && !KNOWN_FLAGS.has(f)) {
@@ -535,14 +535,14 @@ try {
 
   if (cmd === 'build' && file === 'android') {
     const appFile = rest[2];
-    if (!appFile) { console.error('usage: ruu build android <app.ruu|project.zip> --package=<pkg> [--name=<label>] [--icon=<icon.png>] [--permission=<p> ...] [--type=debug-apk|release-apk|release-aab] [--keystore=<path>] [--key-alias=<a>] [--keystore-pass-file=<path>] [--no-fullscreen] [--version-code=N] [--version-name=S] [--net-allow=host,...] [--link=<lib>] [--out=<dir>]'); process.exit(2); }
+    if (!appFile) { console.error('usage: ruu build android <app.ruu|project.zip> --package=<pkg> [--name=<label>] [--icon=<icon.png>] [--permission=<p> ...] [--type=debug-apk|release-apk|release-aab] [--keystore=<path>] [--key-alias=<a>] [--keystore-pass-file=<path>] [--no-fullscreen] [--report-gate] [--full-bleed] [--version-code=N] [--version-name=S] [--net-allow=host,...] [--link=<lib>] [--out=<dir>]'); process.exit(2); }
     if (appFile.endsWith('.zip')) {
       const { buildProjectZip } = await import('../compiler/backend/apk/project.js');
       try {
         const r = await buildProjectZip({
           zipPath: appFile, type: flagValue('--type'), outDir: flagValue('--out') ?? 'build',
           keystorePath: flagValue('--keystore'), keyAlias: flagValue('--key-alias'), passFile: flagValue('--keystore-pass-file'),
-          compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), log: (m) => console.log(m),
+          compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed'), log: (m) => console.log(m),
         });
         console.log(`apk built: ${r.outPath}`);
         console.log(`sha256 ${r.sha256}`);
@@ -550,17 +550,28 @@ try {
       } catch (e) { console.error(`ruu build android: ${e.message}`); process.exit(1); }
     }
     const { buildAndroid } = await import('../compiler/backend/apk/build_android.js');
-    const perms = argv.filter((a) => a.startsWith('--permission=')).map((a) => a.slice(13));
+    let perms = argv.filter((a) => a.startsWith('--permission=')).map((a) => a.slice(13));
     try {
+      // A ruu.json beside the entry file is the app's manifest; a flag on the command line wins over it.
+      let bm = null;
+      const besidePath = join(dirname(resolve(appFile)), 'ruu.json');
+      if (existsSync(besidePath)) {
+        const { parseBesideManifest } = await import('../compiler/backend/apk/project.js');
+        bm = parseBesideManifest(readFileSync(besidePath, 'utf8'), basename(appFile).replace(/\.ruu$/, ''));
+        console.log(`using ${relative(process.cwd(), besidePath) || 'ruu.json'} beside ${basename(appFile)} (command-line flags override it)`);
+        perms = [...new Set([...(bm.permissions ?? []), ...perms])];
+      }
+      const bdir = dirname(resolve(appFile));
       const { androidBuildArgs } = await import('../compiler/backend/apk/build_android.js');
       const r = await buildAndroid(androidBuildArgs({
-        appFile, pkg: flagValue('--package') ?? undefined,
-        label: flagValue('--name'), iconPath: flagValue('--icon'), permissions: perms,
-        versionCode: flagValue('--version-code') ? Number(flagValue('--version-code')) : undefined,
-        versionName: flagValue('--version-name') ?? undefined,
-        type: flagValue('--type') ?? undefined, fullscreen: !argv.includes('--no-fullscreen'), keystorePath: flagValue('--keystore'), keyAlias: flagValue('--key-alias'),
-        passFile: flagValue('--keystore-pass-file'), outDir: flagValue('--out') ?? undefined,
-        compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), log: (m) => console.log(m),
+        appFile, pkg: flagValue('--package') ?? bm?.pkg ?? undefined,
+        label: flagValue('--name') ?? (bm ? bm.label : undefined), iconPath: flagValue('--icon') ?? (bm?.icon ? join(bdir, bm.icon) : undefined), permissions: perms,
+        versionCode: flagValue('--version-code') ? Number(flagValue('--version-code')) : bm?.versionCode,
+        versionName: flagValue('--version-name') ?? bm?.versionName ?? undefined,
+        orientation: bm?.orientation, minSdk: bm?.minSdk, targetSdk: bm?.targetSdk,
+        type: flagValue('--type') ?? bm?.type ?? undefined, fullscreen: argv.includes('--no-fullscreen') ? false : (bm?.fullscreen ?? true), keystorePath: flagValue('--keystore') ?? (bm?.keystore ? join(bdir, bm.keystore) : undefined), keyAlias: flagValue('--key-alias') ?? bm?.keyAlias ?? undefined,
+        passFile: flagValue('--keystore-pass-file') ?? (bm?.keystorePassFile ? join(bdir, bm.keystorePassFile) : undefined), outDir: flagValue('--out') ?? undefined,
+        compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed'), log: (m) => console.log(m),
       }));
       console.log(`apk built: ${r.outPath}`);
       console.log(`sha256 ${r.sha256}`);

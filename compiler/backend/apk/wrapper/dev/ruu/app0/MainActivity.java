@@ -670,6 +670,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
         android.view.Gravity.BOTTOM));
     setContentView(root);
+    setupInsets(root, sv);
     step("content view set");
     note("content view set");
     beat();
@@ -691,7 +692,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     } else {
       note("autorun " + auto);
       step("autorun " + auto);
-      forceStrip = true;
+      forceStrip = gateRequested(); // the status strip is the gate build's diagnostic; a normal build shows only failures
       if (auto.equals("library")) startLibraryOnly();
       else if (auto.equals("surface")) startSurfaceOnly();
       else startProgram();
@@ -823,8 +824,87 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     step("start: surface added");
   }
 
+  // Where a finger actually landed, against where the views are. Every touch is Android's own for the
+  // gate's buttons, and the surface view reports coordinates in its own space, so a tap that has to
+  // land above a button means the window, its insets or its origin differ from what was laid out.
+  // The first few touches write raw screen coordinates, the root view's screen origin, and the
+  // system-bar insets into steps.txt (shown in the report), so the offset is a measured number.
+  private int inputLogged = 0;
+  @Override public boolean dispatchTouchEvent(MotionEvent ev) {
+    try {
+      if (ev.getActionMasked() == MotionEvent.ACTION_DOWN && inputLogged < 12 && root != null) {
+        inputLogged++;
+        int[] on = new int[2];
+        root.getLocationOnScreen(on);
+        int[] sw = new int[2];
+        if (sv != null) sv.getLocationOnScreen(sw);
+        String ins = "n/a";
+        if (android.os.Build.VERSION.SDK_INT >= 23 && root.getRootWindowInsets() != null) {
+          android.view.WindowInsets wi = root.getRootWindowInsets();
+          ins = "top=" + wi.getSystemWindowInsetTop() + " bottom=" + wi.getSystemWindowInsetBottom();
+        }
+        step("input down raw=" + (int) ev.getRawX() + "," + (int) ev.getRawY() + " local=" + (int) ev.getX() + "," + (int) ev.getY()
+          + " rootOnScreen=" + on[0] + "," + on[1] + " root=" + root.getWidth() + "x" + root.getHeight()
+          + (sv != null ? " surfaceOnScreen=" + sw[0] + "," + sw[1] + " surface=" + sv.getWidth() + "x" + sv.getHeight() : "")
+          + " insets " + ins);
+      }
+    } catch (Throwable ignored) { }
+    return super.dispatchTouchEvent(ev);
+  }
+
+  // targetSdk 35 makes Android 15+ draw the window edge to edge: the decor no longer insets the
+  // content, so the root view (and the surface in it) started under the status bar and the
+  // navigation bar while the program thought (0,0) was the top-left of what the user sees. The
+  // wrapper now applies the system-bar insets to the root as padding, so the surface IS the content
+  // area and a coordinate drawn at is the coordinate received. On an older API the decor already
+  // insets the content, the listener sees zero, and nothing is applied twice. A build made with
+  // --full-bleed asks for the whole window instead: no padding, and the insets are published so the
+  // program can keep its controls clear of the bars itself.
+  private boolean fullBleed() {
+    try { getAssets().open("ruu_fullbleed").close(); return true; } catch (Throwable t) { return false; }
+  }
+
+  private void setupInsets(final FrameLayout root, final SurfaceView sv) {
+    final boolean bleed = fullBleed();
+    root.setOnApplyWindowInsetsListener((v, wi) -> {
+      int l, t, r, b;
+      if (android.os.Build.VERSION.SDK_INT >= 30) {
+        android.graphics.Insets in = wi.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+        l = in.left; t = in.top; r = in.right; b = in.bottom;
+      } else {
+        l = wi.getSystemWindowInsetLeft(); t = wi.getSystemWindowInsetTop();
+        r = wi.getSystemWindowInsetRight(); b = wi.getSystemWindowInsetBottom();
+      }
+      insL = l; insT = t; insR = r; insB = b;
+      if (!bleed) v.setPadding(l, t, r, b); else v.setPadding(0, 0, 0, 0);
+      step("insets l=" + l + " t=" + t + " r=" + r + " b=" + b + (bleed ? " (full bleed: not applied)" : " applied as padding"));
+      return wi;
+    });
+    sv.addOnLayoutChangeListener((v, a, b2, c, d, e, f, g, h) -> publishScreen(root, sv, bleed));
+    root.requestApplyInsets();
+  }
+
+  private int insL, insT, insR, insB;
+
+  // files/screen.txt: "<x> <y> <w> <h> <insetL> <insetT> <insetR> <insetB> <fullbleed 0|1>", the
+  // surface's rectangle in window coordinates (informational) and the insets the program still has to
+  // keep clear of (zero unless full bleed), read by compiler/stdruu/screen.ruu. Program coordinates
+  // start at the surface's own (0,0), draw and touch alike: that origin is never to be subtracted.
+  private void publishScreen(FrameLayout root, SurfaceView sv, boolean bleed) {
+    try {
+      int[] on = new int[2];
+      sv.getLocationInWindow(on);
+      atomicWrite("screen.txt", on[0] + " " + on[1] + " " + sv.getWidth() + " " + sv.getHeight() + " "
+        + (bleed ? insL : 0) + " " + (bleed ? insT : 0) + " " + (bleed ? insR : 0) + " " + (bleed ? insB : 0) + " " + (bleed ? 1 : 0) + "\n");
+    } catch (Throwable ignored) { }
+  }
+
+  private boolean gateRequested() {
+    try { getAssets().open("ruu_gate").close(); return true; } catch (Throwable t) { return false; }
+  }
+
   // ruu_mode=program|surface|library starts that stage at launch, or --ez autorun true for
-  // program. Anything else, including no extra at all, leaves the report gate in place.
+  // program. With no extra at all the program starts directly, unless the build carries the report-gate marker.
   private String autoMode() {
     try {
       android.content.Intent it = getIntent();
@@ -837,7 +917,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         String f = readFile("autorun.txt");
         if (f != null && f.trim().length() > 0) m = f.trim();
       }
-      if (m == null) return null;
+      if (m == null) {
+        // No stage was asked for. A normal build opens straight into the program. The report gate
+        // is the test harness: it appears only in a build made with --report-gate (an assets/ruu_gate
+        // marker), or when the library failed to load, because the report is then the only place
+        // the reason can be read.
+        if (libLoadError != null || gateRequested()) return null;
+        return "program";
+      }
       m = m.trim().toLowerCase(java.util.Locale.ROOT);
       if (m.equals("run")) m = "program";
       if (m.equals("lib")) m = "library";

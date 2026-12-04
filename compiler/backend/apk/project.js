@@ -111,6 +111,16 @@ export function parseManifest(text, zipName) {
 }
 
 
+// A ruu.json that sits beside a loose .ruu entry (ruu build android main.ruu) is the same
+// manifest a zip carries. "modules" and "dependencies" belong to the compiler's own reader,
+// so they are set aside here; every other key is validated exactly as in a zip.
+export function parseBesideManifest(text, label) {
+  let m;
+  try { m = JSON.parse(text); } catch (e) { fail('manifest.invalid_json', `ruu.json is not valid JSON (${e.message})`); }
+  if (typeof m === 'object' && m !== null && !Array.isArray(m)) { delete m.modules; delete m.dependencies; }
+  return parseManifest(JSON.stringify(m), label);
+}
+
 // Map lower-layer build errors to stable keys. Already-keyed errors pass through.
 export function wrapBuildError(e) {
   if (e.message.startsWith('RUUZIP ')) throw e;
@@ -160,7 +170,7 @@ export async function buildProjectZip(opts) {
     outDir,
     compileFileToIr: opts.compileFileToIr, getBackend: opts.getBackend, projectFor: opts.projectFor,
     capabilityErrors: opts.capabilityErrors, loadFile: opts.loadFile,
-    netAllow: opts.netAllow ?? [], link: opts.link ?? [],
+    netAllow: opts.netAllow ?? [], link: opts.link ?? [], gate: !!opts.gate, fullBleed: !!opts.fullBleed,
     capList: () => m.caps, log,
   }));
   } catch (e) { wrapBuildError(e); }

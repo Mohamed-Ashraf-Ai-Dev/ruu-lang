@@ -150,12 +150,12 @@ jobs:
           # the harness, so they ask for the gate explicitly. Without it the menu pass has no
           # buttons to find and the run fails with "built without --report-gate".
           node bin/ruu.js build android examples/kit-demo/kitdemo.ruu \
-            --package=dev.ruu.kitdemo --name="Ruu Kit" --version-code=50 --cap=env --report-gate --out=out
+            --package=dev.ruu.kitdemo --name="Ruu Kit" --version-code=51 --cap=env --report-gate --out=out
           node bin/ruu.js build android engine/gpu/android/gpu_main.ruu \
-            --package=dev.ruu.gpu2 --name="Ruu GPU" --version-code=50 --report-gate --out=out
+            --package=dev.ruu.gpu2 --name="Ruu GPU" --version-code=51 --report-gate --out=out
           # One APK built the way a real app is built: no --report-gate.
           node bin/ruu.js build android engine/gpu/android/gpu_main.ruu \
-            --package=dev.ruu.nogate --name="Ruu NoGate" --version-code=50 --out=out/nogate
+            --package=dev.ruu.nogate --name="Ruu NoGate" --version-code=51 --out=out/nogate
           ls -l out out/nogate
           sha256sum out/*.apk out/nogate/*.apk
 

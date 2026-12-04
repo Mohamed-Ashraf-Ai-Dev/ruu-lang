@@ -7,6 +7,11 @@ typedef long long off64_t;
 typedef long long off_t;
 #endif
 struct flock { short l_type; short l_whence; off_t l_start; off_t l_len; int l_pid; };
+/* asm-generic layout, which bionic follows: the two shorts are followed by four bytes of padding,
+   so the 64-bit offsets start at 8. */
+_Static_assert(__builtin_offsetof(struct flock, l_start) == 8, "bionic aarch64 flock l_start offset");
+_Static_assert(__builtin_offsetof(struct flock, l_len) == 16, "bionic aarch64 flock l_len offset");
+_Static_assert(sizeof(struct flock) == 32, "bionic aarch64 struct flock is 32 bytes");
 struct flock64 { short l_type; short l_whence; off_t l_start; off_t l_len; int l_pid; };
 int open(const char*, int, ...);
 int fcntl(int, int, ...);

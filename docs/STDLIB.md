@@ -391,13 +391,23 @@ mismatch, or a peer that is not speaking TLS).
 
 The interpreter and `js` (on Node) run the socket work in a short-lived child process of the same
 Node, so the call blocks like any other. The native `llvm` backend on Linux and macOS uses POSIX
-sockets and gives the same bytes, codes and messages. `wasm`, the Windows and Android llvm targets,
-and the browser build have no sockets here and refuse by name. On those backends the client is
-plain text: nothing is encrypted, so it is not safe for secrets on an untrusted network. On the
-native `llvm` targets `https` is encrypted and authenticated as described above.
+sockets and gives the same bytes, codes and messages. The Windows and Android `llvm` targets have
+sockets too (see Android below). `wasm` and the browser build have none and refuse by name. On the
+interpreter and `js`, `https` is refused. On the native `llvm` targets (host, Windows, Android)
+`https` is encrypted and authenticated as described above.
+
+Android: `net::` works in an APK built with `--net-allow=<host>` plus
+`--permission=android.permission.INTERNET` (the build refuses the first without the second), and
+it is the way to reach a cleartext `http://` host, which `android::http_get` cannot (Android policy
+refuses cleartext through the platform client). Verification level, stated plainly: host-verified
+(the Android-target build links and the socket code runs on the host), and device-confirmed by the
+project owner on a realme RMX5070 running Android 16 (API 36), where an http and an https request
+each returned a 577-byte reply. The record of that device run does not say which module made the
+request, so treat `net::` on a device as confirmed for http and https only to the extent that run
+covers, and report any other device result with its API level. Not emulator-verified in this tree.
 
 The native `llvm` backend also has interactive sockets, on Linux, macOS and Android (the Android
-build links; it is not device-tested):
+build links; interactive sockets, `tcp_*` and `ws_*`, have no device result yet):
 
 - `net::dns_resolve(host: string) -> Result<string>`: the first IPv4 address as `Ok("a.b.c.d")`.
 - `net::tcp_connect(host: string, port: int64) -> Result<int64>`: a connected socket as an int64

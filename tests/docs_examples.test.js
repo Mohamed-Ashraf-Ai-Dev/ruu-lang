@@ -12,11 +12,18 @@ const docs = ['README.md', ...readdirSync(join(process.cwd(), 'docs')).filter((f
 const dir = mkdtempSync(join(tmpdir(), 'ruu-docs-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 
+// The module roots a doc example may import from: the bundled standard library and the engine
+// modules (gfx and friends) that ship with the tree. A program printed in a doc has no ruu.json
+// beside it, so the roots it would get from a project are passed here instead.
+const MODULE_ROOTS = ['compiler/stdruu', 'engine/gpu'].map((d) => `--module-root=${join(process.cwd(), d)}`);
+
 function blocks(md) {
   const out = [];
   // A fence marked `ruu fragment` is an excerpt shown for shape, not a program on its own.
-  const re = /```ruu( fragment)?\n([\s\S]*?)```(?:\s*\n```text\n([\s\S]*?)```)?/g;
-  for (const m of md.matchAll(re)) if (!m[1]) out.push({ src: m[2], expected: m[3] ?? null });
+  // A fence marked `ruu check` is a complete program that is compiled but not run here: it needs a
+  // device (a canvas blit and swap, say) or it never returns. It still has to compile.
+  const re = /```ruu( fragment| check)?\n([\s\S]*?)```(?:\s*\n```text\n([\s\S]*?)```)?/g;
+  for (const m of md.matchAll(re)) if (m[1] !== ' fragment') out.push({ src: m[2], expected: m[3] ?? null, checkOnly: m[1] === ' check' });
   return out;
 }
 
@@ -30,13 +37,13 @@ test('the documentation has programs in it', () => {
   assert.ok(cases.length > 0, 'no ruu blocks found in any doc');
 });
 
-for (const { doc, i, src, expected } of cases) {
+for (const { doc, i, src, expected, checkOnly } of cases) {
   const label = `${doc} block ${i + 1}`;
   test(`${label} is a program the compiler accepts`, () => {
     const file = join(dir, `${doc.replace(/[\\/.]/g, '_')}_${i}.ruu`);
     writeFileSync(file, src);
-    const full = /fn\s+main\s*\(/.test(src);
-    const r = spawnSync(process.execPath, [join(process.cwd(), 'bin', 'ruu.js'), ...(full ? ['run', '--cap=args,env'] : ['check']), file], { encoding: 'utf8' });
+    const full = !checkOnly && /fn\s+main\s*\(/.test(src);
+    const r = spawnSync(process.execPath, [join(process.cwd(), 'bin', 'ruu.js'), ...(full ? ['run', '--cap=args,env'] : ['check']), ...MODULE_ROOTS, file], { encoding: 'utf8' });
     // A page is allowed to show a program the language refuses on purpose, but then it must
     // say so in the block itself; anything else is a broken example.
     const saysSo = /not supported|refused|error|does not compile/i.test(src);

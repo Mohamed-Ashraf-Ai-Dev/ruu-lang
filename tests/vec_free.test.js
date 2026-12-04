@@ -46,8 +46,9 @@ const CONTROL = `fn main() {
 }
 `;
 
-// Every way a Vec can leave the block that created it, plus a `Vec<string>` (its elements are
-// pointers, so it is not a scalar-element Vec and is left alone).
+// Every way a Vec can leave the block that created it, plus a `Vec<string>`: string elements are
+// covered by the rule because a push stores the borrowed pointer, so freeing the buffer and the
+// block never frees an element.
 const ESCAPES = `struct Holder {
   v: Vec<int32>
 }
@@ -127,10 +128,29 @@ test('the wasm build carries the same free', skipWasm, () => {
   assert.equal(vecFrees(ir(CONTROL, 'wasm')), 1);
 });
 
-test('every escape shape is left to leak: only early() (two returns) and the by-value parameter of take free', skipLlvm, () => {
-  // early() keeps its Vec to itself, so it is dropped on both of its return paths. The returned,
-  // passed, captured, reassigned, stored and string Vecs in the other shapes stay unfreed.
-  assert.equal(vecFrees(ir(ESCAPES, 'llvm')), 3);
+// vec_free calls inside one function's body, so each shape is pinned where it is decided instead
+// of summed into one number that cannot say which shape moved.
+function vecFreesIn(text, fn) {
+  const start = text.indexOf(`define `) >= 0 ? text.indexOf(`@ruuf_${fn}(`) : -1;
+  assert.ok(start > 0, `no definition for ${fn} in the IR`);
+  const body = text.slice(start, text.indexOf('\n}', start));
+  return (body.match(/call void @ruu_rt_vec_free/g) ?? []).length;
+}
+
+test('each escape shape is pinned: returned leaks, a by-value parameter and a two-return body free', skipLlvm, () => {
+  const text = ir(ESCAPES, 'llvm');
+  // make() returns its Vec, so it escapes and is left to leak.
+  assert.equal(vecFreesIn(text, 'make'), 0);
+  // take() owns its by-value parameter, so the parameter is dropped at function end.
+  assert.equal(vecFreesIn(text, 'take'), 1);
+  // early() keeps its Vec to itself and has two return paths, so each one frees it.
+  assert.equal(vecFreesIn(text, 'early'), 2);
+  // main() frees exactly two: `s` (a Vec<string> at the end of its block - the rule covers string
+  // elements, which are borrowed pointers, so the buffer and the block go and no element does) and
+  // `c`, whose only use after the capture is `f()`, an only-called closure: the env block, the
+  // capture cell and the captured Vec are all dead when the block ends, so all three are freed.
+  // `p` is passed by value to take(), which frees it there; main must not free it again.
+  assert.equal(vecFreesIn(text, 'main'), 2);
 });
 
 test('the escape program prints the same thing on the interpreter, wasm and llvm', () => {

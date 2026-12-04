@@ -2,7 +2,9 @@
 //   .so via the llvm backend (--android-gfx), the prebuilt wrapper dex exactly as built,
 //   binary AXML manifest, minimal resources.arsc when an icon is given, STORED zip,
 //   APK Signature Scheme v2 (in-house). The SDK is never used to build.
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync, readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, scryptSync, createCipheriv, createDecipheriv } from 'node:crypto';
@@ -18,6 +20,34 @@ import { jarSign } from './jar_sign.js';
 // native symbols. SDK-style activities work the same way (com.unity3d.player.*,
 // org.libsdl.app.*): the activity class lives in the library's package, not the app's.
 const WRAPPER_PKG = 'dev.ruu.app0';
+
+// The wrapper dex is copied into every APK byte for byte, so a Java change that was not followed by
+// tools/build-wrapper.sh would ship nothing: an emulator run once showed the menu with no autorun
+// marker while the Java source did have the branch, because the dex in the tree was older than the
+// source. Recency is the check that actually prevents that, so the build makes it: when any wrapper
+// source is newer than the dex, rebuild it here and fail rather than ship a stale one. A fresh dex
+// is used as it is, byte for byte.
+function wrapperDex(log) {
+  const dexUrl = new URL('./wrapper/classes.dex', import.meta.url);
+  const sources = [];
+  const walk = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, e.name);
+      if (e.isDirectory()) walk(p); else if (e.name.endsWith('.java')) sources.push(p);
+    }
+  };
+  walk(fileURLToPath(new URL('./wrapper/dev/', import.meta.url)));
+  const newest = sources.reduce((m, f) => Math.max(m, statSync(f).mtimeMs), 0);
+  if (existsSync(dexUrl) && statSync(dexUrl).mtimeMs >= newest) return readFileSync(dexUrl);
+  const script = fileURLToPath(new URL('../../../tools/build-wrapper.sh', import.meta.url));
+  log?.(`wrapper classes.dex is older than its Java source: rebuilding it with ${script}`);
+  const r = spawnSync('bash', [script], { encoding: 'utf8' });
+  if (r.status !== 0) {
+    throw new Error(`the wrapper dex is older than its Java source and tools/build-wrapper.sh failed, so this build would ship a stale wrapper. Fix the Java build first (needs a JDK or ecj plus an Android SDK with d8):\n${(String(r.stdout) + String(r.stderr)).trim().slice(-1200)}`);
+  }
+  if (!existsSync(dexUrl) || statSync(dexUrl).mtimeMs < newest) throw new Error('tools/build-wrapper.sh ran but wrote no classes.dex newer than the wrapper source');
+  return readFileSync(dexUrl);
+}
 
 // Capability policy of every Android build; the regression test builds a host binary with the same policy.
 export function androidEmitPolicy(extraCaps = [], netAllow = []) {
@@ -52,6 +82,8 @@ export function androidBuildArgs(raw) {
     keyAlias: raw.keyAlias,
     passFile: raw.passFile,
     netAllow: raw.netAllow ?? [],
+    gate: !!raw.gate,
+    fullBleed: !!raw.fullBleed,
     link: raw.link ?? [],
     outDir: raw.outDir ?? 'build',
     compileFileToIr: raw.compileFileToIr,
@@ -121,7 +153,7 @@ export async function buildAndroid(opts) {
   const {
     appFile, pkg, label, iconPath, permissions, versionCode = 1, versionName = '1.0',
     type = 'debug-apk', fullscreen = true, orientation = null, minSdk, targetSdk, keystorePath, keyAlias, passFile, outDir,
-    compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow = [], link = [], log,
+    compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow = [], link = [], gate = false, fullBleed = false, log,
   } = opts;
   if (type !== 'debug-apk' && type !== 'release-apk' && type !== 'release-aab') throw new Error(`unknown --type '${type}' (known: debug-apk, release-apk, release-aab)`);
   // classes.dex is used verbatim (see axml.js): the wrapper keeps its own package, so
@@ -145,8 +177,13 @@ export async function buildAndroid(opts) {
   });
   const soFile = artifact.files.find((f) => f.path.endsWith('.so'));
   if (!soFile) throw new Error('llvm backend did not produce a .so');
+  // Emulated TLS leaves an undefined __emutls_get_address in the .so; Android's linker then refuses
+  // to load the whole library and the app opens to nothing. Refuse to package such a library.
+  if (Buffer.from(soFile.contents).includes('__emutls_get_address')) {
+    throw new Error('the Android library references __emutls_get_address (emulated thread-local storage). Android cannot resolve it, so the app would fail to load on the device. The build must use native TLS for this target (-fno-emulated-tls).');
+  }
 
-  const dex = readFileSync(new URL('./wrapper/classes.dex', import.meta.url));
+  const dex = wrapperDex(log);
 
   const manifest = writeManifest({
     pkg, versionCode, versionName, label: label ?? pkg,
@@ -159,6 +196,12 @@ export async function buildAndroid(opts) {
 
   const entries = [{ name: 'AndroidManifest.xml', data: manifest, align: 4 }];
   entries.push({ name: 'classes.dex', data: dex, align: 4 });
+  // The report gate ("1. Load the library only / 2. ... / 3. Run the program") is the test harness.
+  // A normal build opens straight into the program; only an explicit --report-gate build carries
+  // this marker, which the wrapper looks for in its assets.
+  // --full-bleed: the surface covers the whole window, under the system bars; the wrapper then applies no insets.
+  if (fullBleed) entries.push({ name: 'assets/ruu_fullbleed', data: Buffer.from('full bleed requested at build time\n') });
+  if (gate) entries.push({ name: 'assets/ruu_gate', data: Buffer.from('report gate requested at build time\n') });
   if (iconPath) {
     const iconData = readFileSync(iconPath);
     const arsc = writeArsc(pkg, [{ name: 'ic_launcher', path: 'res/mipmap-xxxhdpi/ic_launcher.png' }]);
