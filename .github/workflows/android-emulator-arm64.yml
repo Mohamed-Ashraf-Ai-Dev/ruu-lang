@@ -68,6 +68,7 @@ jobs:
             compiler/backend/vendor/harfbuzz/*.a
             compiler/backend/vendor/sheenbidi/*.a
             compiler/backend/vendor/text/*.a
+            compiler/backend/vendor/sqlite/*.a
           key: vendor-macos-0.17.1-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
 
       # text:: links vendored C libraries, and a cross target refuses to build without its
@@ -84,6 +85,23 @@ jobs:
             ( cd "$d" && sh build.sh )
           done
           ls -l */*.a
+
+
+      # The sqlite stage builds its own APK and runs it on the device; that APK needs
+      # libsqlite-android.a. build.sh with no arguments builds host and Android; do not set
+      # RUU_VENDOR_HOST_ONLY here, that is what skipped the Android archive.
+      - name: Build the Android SQLite archive
+        run: |
+          set -euo pipefail
+          export RUU_ZIG="$HOME/zig/zig"
+          cd compiler/backend/vendor/sqlite
+          if [ -f libsqlite-android.a ]; then
+            echo "libsqlite-android.a restored from cache"
+          else
+            sh build.sh
+          fi
+          ls -l *.a
+          test -f libsqlite-android.a
 
       # One debug key for every run. A fresh key per run means a cached AVD holding an older
       # build rejects the new APK with INSTALL_FAILED_UPDATE_INCOMPATIBLE.

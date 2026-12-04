@@ -108,6 +108,7 @@ jobs:
             compiler/backend/vendor/harfbuzz/*.a
             compiler/backend/vendor/sheenbidi/*.a
             compiler/backend/vendor/text/*.a
+            compiler/backend/vendor/sqlite/*.a
           key: vendor-${{ env.ZIG_VERSION }}-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh', 'compiler/backend/vendor/**/*.cpp') }}
 
       - name: Build the vendored C libraries
@@ -120,6 +121,24 @@ jobs:
             ( cd "$d" && sh build.sh )
           done
           ls -l */*.a
+
+
+      # The sqlite stage builds its own APK and runs it on the device, and that APK needs
+      # libsqlite-android.a: the Android archive is compiled freestanding against a hand-written
+      # bionic ABI shim, and a wrong struct stat there once made every fstat() report size zero.
+      # build.sh with no arguments builds both archives; RUU_VENDOR_HOST_ONLY must stay unset,
+      # because setting it is what skipped the Android archive and failed the stage.
+      - name: Build the Android SQLite archive
+        run: |
+          set -euo pipefail
+          cd compiler/backend/vendor/sqlite
+          if [ -f libsqlite-android.a ]; then
+            echo "libsqlite-android.a restored from cache"
+          else
+            sh build.sh
+          fi
+          ls -l *.a
+          test -f libsqlite-android.a
 
       # One debug key for every run. A fresh key per run means a cached AVD holding an older
       # build rejects the new APK with INSTALL_FAILED_UPDATE_INCOMPATIBLE.
