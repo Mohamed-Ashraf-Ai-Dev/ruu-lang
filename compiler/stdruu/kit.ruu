@@ -45,6 +45,8 @@ pub struct Box {
   pub main_size: Size,      // size in the parent's direction (ignored on the root)
   pub cross_size: Size,     // size across the parent's direction
   pub text: string,         // leaf content; measured through kit::measure when hug
+  pub min_w: int64,         // floor for this box's width (0 = none): a button is never narrower
+  pub text_align: string,   // where a leaf's text sits in its padded rect: "start" | "center"
   pub children: Vec<Box>,
   pub rect: Rect,           // assigned by layout()
 }
@@ -75,19 +77,19 @@ pub fn dark() -> Theme {
 
 pub fn box_row(gap: int64, p: Insets) -> Box {
   return Box { id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "row", gap: gap, pad: p, cross: "start", rtl: false,
-    main_size: hug(), cross_size: hug(), text: "", children: Vec::new(),
+    main_size: hug(), cross_size: hug(), text: "", min_w: 0, text_align: "start", children: Vec::new(),
     rect: Rect { x: 0, y: 0, w: 0, h: 0 } };
 }
 
 pub fn box_col(gap: int64, p: Insets) -> Box {
   return Box { id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "column", gap: gap, pad: p, cross: "start", rtl: false,
-    main_size: hug(), cross_size: hug(), text: "", children: Vec::new(),
+    main_size: hug(), cross_size: hug(), text: "", min_w: 0, text_align: "start", children: Vec::new(),
     rect: Rect { x: 0, y: 0, w: 0, h: 0 } };
 }
 
 pub fn leaf(text: string, w: Size, h: Size) -> Box {
   return Box { id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "row", gap: 0, pad: pad(0), cross: "start", rtl: false,
-    main_size: w, cross_size: h, text: text, children: Vec::new(),
+    main_size: w, cross_size: h, text: text, min_w: 0, text_align: "start", children: Vec::new(),
     rect: Rect { x: 0, y: 0, w: 0, h: 0 } };
 }
 
@@ -163,7 +165,7 @@ pub struct Tokens {
   pub lh_title: int64, pub lh_body: int64,
   pub r_card: int64, pub r_btn: int64,
   pub ev_card: int64, pub ev_btn: int64,
-  pub appbar_h: int64, pub btn_h: int64, pub btn_padx: int64, pub card_pad: int64, pub row_gap: int64,
+  pub appbar_h: int64, pub btn_h: int64, pub btn_padx: int64, pub btn_min_w: int64, pub card_pad: int64, pub row_gap: int64,
 }
 
 // The default scale: 4px grid, 18px title with a 24px line, 15px body with a 22px line.
@@ -174,7 +176,7 @@ pub fn tokens() -> Tokens {
     lh_title: 24, lh_body: 22,
     r_card: 16, r_btn: 12,
     ev_card: 16, ev_btn: 8,
-    appbar_h: 56, btn_h: 46, btn_padx: 18, card_pad: 16, row_gap: 10 };
+    appbar_h: 56, btn_h: 46, btn_padx: 18, btn_min_w: 88, card_pad: 16, row_gap: 10 };
 }
 
 // App bar from tokens: accent card, title hug-sized so kittext sizes it from the metrics
@@ -202,12 +204,26 @@ pub fn tcard(t: &Theme, tk: &Tokens, b: Box) -> Box {
 pub fn tbutton(t: &Theme, tk: &Tokens, text: string, id: int64) -> Box {
   var l = leaf(text, fill(1), fixed(tk.btn_h));
   l.pad = pad2(tk.btn_padx, 0);
+  l.text_align = "center";
   var o = themed_widget(t, card(l, tk.r_btn, tk.ev_btn), id);
   o.sh_color = 40;   // low-alpha neutral (black 16%)
   return o;
 }
 
 // Body text leaf at the theme's primary color, hug-sized so kittext measures it.
+// A button that is as wide as its label needs: the label leaf is hug, so kittext::layout sizes
+// it from the real shaped advance, and the button is that plus its horizontal padding. Use this
+// wherever a label must never be clipped; tbutton's fill width is for rows that stretch.
+pub fn tbutton_fit(t: &Theme, tk: &Tokens, text: string, id: int64) -> Box {
+  var l = leaf(text, hug(), fixed(tk.btn_h));
+  l.pad = pad2(tk.btn_padx, 0);
+  l.text_align = "center";
+  var o = themed_widget(t, card(l, tk.r_btn, tk.ev_btn), id);
+  o.sh_color = 40;
+  o.min_w = tk.btn_min_w;
+  return o;
+}
+
 pub fn tbody_leaf(t: &Theme, tk: &Tokens, text: string) -> Box {
   return themed_leaf(t, text, hug(), hug());
 }
@@ -258,16 +274,32 @@ fn nat_along(b: Box, horiz: bool) -> int64 {
   var along: int64 = 0;
   var i: uint64 = 0;
   if own_horiz == horiz {
-    // this box stacks along the axis being measured: children add up
+    // this box stacks along the axis being measured: children add up. A child with an explicit
+    // size contributes that size, not its content: a row given a fixed height (a button row)
+    // otherwise reports the height of its tallest word, and a card that hugs its content comes
+    // out shorter than the rows it holds - the RTL row drawn below the card's edge.
     while i < b.children.len() {
-      along = along + nat_along(b.children[i], horiz);
+      let mw: int64 = b.children[i].min_w;
+      let fk: string = b.children[i].main_size.kind;
+      let fp: int64 = b.children[i].main_size.px;
+      var add = nat_along(b.children[i], horiz);
+      if fk == "fixed" { add = fp; }
+      if horiz && mw > 0 && add < mw { add = mw; }
+      along = along + add;
       i += 1;
     }
     if b.children.len() > 0 { along = along + b.gap * ((b.children.len() as int64) - 1); }
   } else {
-    // the axis being measured is this box's cross axis: the largest child wins
+    // the axis being measured is this box's cross axis: the largest child wins, and a child with
+    // an explicit cross size contributes that size
     while i < b.children.len() {
-      along = imax(along, nat_along(b.children[i], horiz));
+      let mw: int64 = b.children[i].min_w;
+      let fk: string = b.children[i].cross_size.kind;
+      let fp: int64 = b.children[i].cross_size.px;
+      var add = nat_along(b.children[i], horiz);
+      if fk == "fixed" { add = fp; }
+      if horiz && mw > 0 && add < mw { add = mw; }
+      along = imax(along, add);
       i += 1;
     }
   }
@@ -299,6 +331,8 @@ fn layout_into(b: &mut Box) {
   var i: uint64 = 0;
   while i < b.children.len() {
     let c = b.children[i];
+    // read before c is passed by value below (nat_main takes it by value)
+    let cmin: int64 = c.min_w;
     var cm: int64 = 0;
     if c.main_size.kind == "fill" {
       total_weight = total_weight + imax(1, c.main_size.weight);
@@ -312,6 +346,7 @@ fn layout_into(b: &mut Box) {
       } else {
         cm = nat_main(c, is_row);
       }
+      if is_row && cmin > 0 && cm < cmin { cm = cmin; }
       total_fixed = total_fixed + cm;
     }
     nat.push(cm);
@@ -333,6 +368,7 @@ fn layout_into(b: &mut Box) {
       if total_weight > 0 { cm = left * cweight / total_weight; }
     }
     var cc: int64 = 0;
+    let cw: int64 = b.children[i].min_w;
     if b.children[i].cross_size.kind == "fixed" {
       cc = b.children[i].cross_size.px;
     } else if len(b.children[i].text) > 0 && b.children[i].children.len() == 0 {
@@ -340,6 +376,7 @@ fn layout_into(b: &mut Box) {
     } else {
       cc = nat_cross(b.children[i], is_row);
     }
+    if !is_row && cw > 0 && cc < cw { cc = cw; }
     var co: int64 = 0;
     if b.cross == "stretch" || b.children[i].cross_size.kind == "fill" {
       cc = imax(0, cross_avail);

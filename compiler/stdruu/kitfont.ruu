@@ -68,6 +68,7 @@ fn fill(k: &mut FontKit, root: &kit::Box, lh_title: int64) {
     var px = k.ty_body;
     var lh: int64 = 0 - 1;
     if is_title(k, texts[i]) { px = k.ty_title; lh = lh_title; }
+    if lh <= 0 { lh = ttf::ascent_px(&k.f, px) + ttf::descent_px(&k.f, px); }
     var w: int64 = 0;
     if kittext::is_rtl(texts[i]) && k.ok_rtl { w = shape::measure_rtl(&k.fr, texts[i], px); }
     else { w = shape::measure_ltr(&k.f, texts[i], px); }
@@ -86,6 +87,12 @@ pub fn build(root: &kit::Box, title_texts: &Vec<string>, ty_title: int64, ty_bod
   while i < title_texts.len() { k.titles.push(title_texts[i]); i += 1; }
   k.f = load_font(font_plex::font_b64());
   if !k.f.ok { return k; }
+  // A negative line height means "use the font's own": ascent + descent at that size. Without
+  // this a caller that does not carry type tokens (the gpu demo) laid text out at height -1 and
+  // stacked every line on top of the last.
+  if k.m.line_h <= 0 || lh_body <= 0 {
+    k.m.line_h = ttf::ascent_px(&k.f, ty_body) + ttf::descent_px(&k.f, ty_body);
+  }
   k.fr = load_font(font_data::font_b64());
   k.ok_rtl = k.fr.ok;
   let ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{{|}}~";
@@ -137,10 +144,24 @@ pub fn draw_runs(k: &FontKit, c: &mut gfx::Canvas, runs: &Vec<kittext::Run>, lh_
     var px = k.ty_body;
     if is_title(k, runs[i].text) { px = k.ty_title; }
     let base = run_base(k, &runs[i], px, lh_title, lh_body);
+    // A centred label sits in the middle of its rect, measured with the same shaper that draws
+    // it: a stretched button (tbutton) and a hug button both put the label in the middle of the
+    // button, never at the padding edge.
+    var x0 = runs[i].x;
+    if runs[i].align == "center" {
+      var adv: int64 = 0;
+      if runs[i].rtl && k.ok_rtl { adv = ceil_fp(shape::measure_rtl(&k.fr, runs[i].text, px)); }
+      else { adv = ceil_fp(shape::measure_ltr(&k.f, runs[i].text, px)); }
+      let slack = runs[i].w - adv;
+      if slack > 0 { x0 = runs[i].x + slack / 2; }
+    }
     if runs[i].rtl && k.ok_rtl {
-      shape::draw_rtl(c, &k.fr, runs[i].text, (runs[i].x + runs[i].w) * 256, base, px, pack(runs[i].fg));
+      var advr: int64 = 0;
+      if runs[i].align == "center" { advr = ceil_fp(shape::measure_rtl(&k.fr, runs[i].text, px)); }
+      else { advr = runs[i].w; }
+      shape::draw_rtl(c, &k.fr, runs[i].text, (x0 + advr) * 256, base, px, pack(runs[i].fg));
     } else {
-      shape::draw_ltr(c, &k.f, runs[i].text, runs[i].x * 256, base, px, pack(runs[i].fg));
+      shape::draw_ltr(c, &k.f, runs[i].text, x0 * 256, base, px, pack(runs[i].fg));
     }
     i += 1;
   }

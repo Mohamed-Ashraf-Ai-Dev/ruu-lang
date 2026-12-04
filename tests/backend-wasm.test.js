@@ -1245,10 +1245,21 @@ test('wasm: a 20 MB stdin is read whole, and an oversize width is a clean trap, 
   const dir = tempDir();
   for (const f of artifact.files) writeFileSync(join(dir, f.path), f.contents);
   const input = Buffer.alloc(20000000, 97);
+  // The child's own result goes into every message: an assertion on stdout first used to hide a
+  // null status, a signal or a stderr line, which is the difference between "the program printed
+  // the wrong thing" and "the program never ran".
+  const describe = (r) => `status=${r.status} signal=${r.signal} error=${r.error ? r.error.code ?? r.error.message : 'none'}`
+    + ` stdout_bytes=${Buffer.byteLength(r.stdout ?? '')} stdout_head=${JSON.stringify((r.stdout ?? '').slice(0, 40))}`
+    + ` stderr=${JSON.stringify((r.stderr ?? '').slice(0, 400))}`;
   for (let i = 0; i < 3; i++) {
     const r = spawnSync(process.execPath, ['--no-warnings', join(dir, 'program.mjs')], { input, encoding: 'utf8', maxBuffer: 1 << 26 });
-    assert.equal(r.stdout, '20000000\n', `run ${i}: stdout`);
-    assert.equal(r.status, 0, `run ${i}: exit status`);
+    // A second data point on the same runner, only when the first one is wrong: the same program
+    // reading a 1 MB stdin. Working small and failing big points at the 20 MB read (memory or the
+    // stdin pipe); failing at both points at stdin never reaching the child at all.
+    const probe = r.stdout === '20000000\n' ? '' : ' | 1 MB stdin: ' + describe(spawnSync(process.execPath, ['--no-warnings', join(dir, 'program.mjs')], { input: Buffer.alloc(1 << 20, 97), encoding: 'utf8', maxBuffer: 1 << 26 }));
+    assert.equal(r.status, 0, `run ${i}: the child must exit 0 - ${describe(r)}${probe}`);
+    assert.equal(r.signal, null, `run ${i}: the child must not be killed by a signal - ${describe(r)}${probe}`);
+    assert.equal(r.stdout, '20000000\n', `run ${i}: stdout must be the byte count - ${describe(r)}${probe}`);
   }
   sameAsRun('fn main() {\n  print("before");\n  print(string::pad_left("x", 30000000, "a"));\n}\n', 'pad_left past the cap');
   sameAsRun('fn main() {\n  print("before");\n  print(string::format_int(5, 20000000));\n}\n', 'format_int past the cap');

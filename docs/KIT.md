@@ -102,6 +102,34 @@ A tap is a down on an enabled button and an up over the same button where `touch
 moving off the button or past the slop clears the press, and `cancel` drops it without a tap when
 a scroller takes over.
 
+## Widgets from tokens
+
+`kit::tokens()` is the one place widget metrics live: a 4px spacing grid, the type scale
+(`ty_title`/`ty_body` with `lh_title`/`lh_body`), radii, elevation (shadow blur), and widget sizes
+(`appbar_h`, `btn_h`, `btn_padx`, `btn_min_w`, `card_pad`, `row_gap`). The constructors below take
+every metric from it, so a font or scale change moves the whole UI instead of overlapping it:
+
+- `tcard(t, tk, box)` - card colours, radius and shadow.
+- `tbutton(t, tk, text, id)` - a button that fills its slot (a row that stretches), label centred.
+- `tbutton_fit(t, tk, text, id)` - a button as wide as its label needs: the label leaf is `hug`, so
+  `kittext::apply` sizes it from the real shaped advance, and the button is that advance plus
+  `2 * btn_padx`, never narrower than `btn_min_w`. This is the one to use wherever a label must
+  never be clipped.
+- `tbody_leaf` / `tmuted_leaf` - body text in the theme's primary and muted colours.
+
+Two `Box` fields carry the fit rules: `min_w` is a floor on a box's width (applied on whichever
+axis is horizontal in its parent, and honoured by `kit::layout`'s hug sizing), and `text_align` is
+`"start"` (default) or `"center"`, which centres a leaf's shaped text in its padded rect.
+
+A button is a row child: kit sizes a box along its *parent's* axes, so `tbutton_fit` inside a
+column would take its fixed height as a width. Put buttons in a `box_row`.
+
+`tests/kitfont_ink.test.js` builds `examples/kit-demo/widgettest.ruu`, which lays out the gpu2
+widget card, the demo's stretched button row and the longest demo label, draws every text run on
+its own canvas, and asserts each run's ink lies fully inside the rect of the widget that owns it
+(and that a centred label really is centred). A label that spills out of its button fails there,
+not on a phone.
+
 ## Real text
 
 `kittext` takes metrics from the app instead of probing a font, because `text::` natives trap on
@@ -121,7 +149,8 @@ parsed `ttf::Font` through `shape::measure_ltr`/`measure_rtl` (kerning, ligature
 shaping in every number), `draw_runs_cpu` draws the runs with the CPU shaper, and
 `atlas_for_runs` + `draw_runs_gpu` draw them as tinted atlas quads. The baseline sits 0.8 em below
 the top of the em box, which is centred in the run's rect; LTR text is left-aligned at `Run.x`
-and RTL text right-aligned at `Run.x + Run.w`. `gpu_clip_begin`/`gpu_clip_end` bracket a GPU draw
+and RTL text right-aligned at `Run.x + Run.w`, unless the run's `align` is `"center"`, which
+centres the shaped advance in the run's rect. `gpu_clip_begin`/`gpu_clip_end` bracket a GPU draw
 with the scroller's viewport.
 
 ## Presenting on Android

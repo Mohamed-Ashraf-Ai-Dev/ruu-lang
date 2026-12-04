@@ -27,3 +27,19 @@ test('every printable ASCII char, Latin ligature sequence, accented char and Ara
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.trim(), 'INK-OK', r.stdout);
 });
+
+
+// A label must sit inside its own widget, and a centred label must be centred. The bug this pins:
+// a hug button took its width from the shaped advance but not from its own horizontal padding, so
+// "Cancel" drew as "Cance" with the label starting at the padding edge and ending past the fill.
+// widgettest.ruu lays out the gpu2 widget card, the kit demo's stretched button row and the
+// longest demo label, draws every text run on its own canvas, and asserts each run's ink lies
+// fully inside the rect of the widget that owns it.
+test('every widget label paints inside its own widget rect', { skip: !zig || !shim || !existsSync(shim) ? 'set RUU_ZIG and RUU_SHIMENV=/path/libshimenv.a' : false }, () => {
+  const out = join(dir, 'widgetbuild');
+  const b = spawnSync('node', [join(root, 'bin', 'ruu.js'), 'build', join(root, 'examples', 'kit-demo', 'widgettest.ruu'), '--backend=llvm', `--link=${shim}`, '--cap=env', `--out=${out}`], { encoding: 'utf8', env: process.env, cwd: root });
+  assert.equal(b.status, 0, b.stderr);
+  const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8', env: process.env, timeout: 120000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^WIDGET-INK-OK checked=\d+$/m, r.stdout);
+});

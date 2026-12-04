@@ -165,16 +165,56 @@ jobs:
       # starve a 4-core runner: children then die with no output and a null status, which reads
       # as a wrong answer instead of a load problem. They run in their own serial lane; the rest
       # of the battery keeps the default concurrency.
+      #
+      # Every lane records its own outcome and the gate below turns the run red if any of them
+      # failed. One red lane must never cost us the rest of the picture: before this, the first
+      # failing test step stopped the job, so a single wasm test meant no full battery and no
+      # conformance run at all. A continue-on-error step alone is not enough - it reports failed
+      # but leaves the job green - so the gate is what fails the run.
       - name: Test (wasm suites, serial lane)
-        run: node --test --test-concurrency=1 tests/backend-wasm.test.js tests/backend-wasm-canvas.test.js tests/gfx_wasm_apps.test.js
+        id: wasm
+        continue-on-error: true
+        run: npm run test:wasm
 
-      - name: Test
-        run: npm test
+      - name: Test (everything else)
+        id: rest
+        continue-on-error: true
+        run: npm run test:rest
 
       # The conformance suite runs every program through every backend and exits 1 on the
       # first mismatch, so it needs the same zig toolchain the tests use.
       - name: Conformance
+        id: conformance
+        continue-on-error: true
         run: node conformance/run.js
+
+      # The one place the job's status comes from: red when any lane failed, green only when all
+      # of them passed, and the summary table says which lane was which.
+      - name: Lane gate
+        if: always()
+        run: |
+          set -uo pipefail
+          wasm='${{ steps.wasm.outcome }}'
+          rest='${{ steps.rest.outcome }}'
+          conf='${{ steps.conformance.outcome }}'
+          {
+            echo "| lane | outcome |"
+            echo "| --- | --- |"
+            echo "| wasm (serial) | $wasm |"
+            echo "| everything else | $rest |"
+            echo "| conformance | $conf |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "wasm=$wasm rest=$rest conformance=$conf"
+          bad=0
+          for lane in "wasm:$wasm" "rest:$rest" "conformance:$conf"; do
+            name="${lane%%:*}"
+            outcome="${lane#*:}"
+            case "$outcome" in
+              success|skipped) ;;
+              *) echo "::error::the $name lane did not pass (outcome: $outcome)"; bad=1 ;;
+            esac
+          done
+          exit $bad
 
   package:
     name: pack and install from the tarball

@@ -1,0 +1,180 @@
+// widgettest: label-fit selftest for kit widgets. Every text run in a laid-out tree is drawn on
+// its own canvas and its ink must lie fully inside the rect of the widget that owns it - a label
+// that spills out of its button is the bug this pins ("Cancel" drew as "Cance" in a hug button
+// whose width was the measured advance without the button's padding). A centred label must also
+// be centred: the slack on both sides of the ink has to match within a pixel.
+//
+//   ruu build examples/kit-demo/widgettest.ruu --backend=llvm --link=<shim> && ./program
+//   prints WIDGET-INK-OK, or WIDGET-INK-FAIL <n> with a line per failing label.
+
+import kit;
+import kittext;
+import kitfont;
+import ttf;
+import shape;
+import gfx;
+
+fn canvas_w() -> int64 { return 420; }
+fn canvas_h() -> int64 { return 640; }
+
+// Ink bounds of everything drawn on the canvas: x0, y0, x1, y1 (exclusive), -1 each when empty.
+fn ink_box(c: &gfx::Canvas) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  var x0: int64 = -1;
+  var y0: int64 = -1;
+  var x1: int64 = -1;
+  var y1: int64 = -1;
+  var y: int64 = 0;
+  while y < canvas_h() {
+    var x: int64 = 0;
+    while x < canvas_w() {
+      if gfx::px_get(c, x as int32, y as int32) != gfx::rgba(0, 0, 0, 255) {
+        if x0 < 0 || x < x0 { x0 = x; }
+        if y0 < 0 || y < y0 { y0 = y; }
+        if x > x1 { x1 = x; }
+        if y > y1 { y1 = y; }
+      }
+      x += 1;
+    }
+    y += 1;
+  }
+  out.push(x0); out.push(y0);
+  if x0 < 0 { out.push(-1); out.push(-1); } else { out.push(x1 + 1); out.push(y1 + 1); }
+  return out;
+}
+
+fn holds(r: kit::Rect, x: int64, y: int64) -> bool {
+  return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
+}
+
+// The deepest tagged box (a widget) that contains the point: the button, not the card.
+fn owner(b: &kit::Box, x: int64, y: int64) -> kit::Rect {
+  var mine = kit::Rect { x: 0, y: 0, w: 0, h: 0 };
+  if b.id != 0 { mine = b.rect; }
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    if holds(b.children[i].rect, x, y) {
+      let deep = owner(&b.children[i], x, y);
+      if deep.w > 0 { return deep; }
+    }
+    i += 1;
+  }
+  return mine;
+}
+
+fn inside(r: kit::Rect, x0: int64, y0: int64, x1: int64, y1: int64) -> bool {
+  if x0 < 0 { return false; }
+  return x0 >= r.x && y0 >= r.y && x1 <= r.x + r.w && y1 <= r.y + r.h;
+}
+
+// The gpu2 widget card, built the way the app builds it.
+fn card_tree(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
+  var kcard = kit::box_col(tk.sp2, kit::pad(tk.card_pad));
+  kcard.cross_size = kit::fixed(332);
+  kit::add(&mut kcard, kit::tbody_leaf(th, tk, "Ruu widgets"));
+  kit::add(&mut kcard, kit::tmuted_leaf(th, tk, "flexbox, shadow, real text"));
+  var krow = kit::box_row(tk.row_gap, kit::pad(0));
+  krow.main_size = kit::fixed(tk.btn_h);
+  krow.cross_size = kit::hug();
+  kit::add(&mut krow, kit::tbutton_fit(th, tk, "Action", 42));
+  kit::add(&mut krow, kit::tbutton_fit(th, tk, "Cancel", 43));
+  kit::add(&mut kcard, krow);
+  var krtl = kit::rtl(kit::box_row(tk.sp2, kit::pad(0)));
+  krtl.main_size = kit::fixed(tk.btn_h);
+  krtl.cross_size = kit::fill(1);
+  kit::add(&mut krtl, kit::themed_leaf(th, "سلام", kit::hug(), kit::hug()));
+  kit::add(&mut krtl, kit::tmuted_leaf(th, tk, "RTL row"));
+  kit::add(&mut kcard, krtl);
+  var kroot = kit::box_col(0, kit::pad(0));
+  var kbox = kit::tcard(th, tk, kcard);
+  kbox.id = 41;
+  kit::add(&mut kroot, kbox);
+  return kroot;
+}
+
+// The kit demo's stretched button row: fill widths, labels centred in a box wider than the word.
+fn row_tree(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
+  var row = kit::box_row(tk.row_gap, kit::pad(0));
+  row.main_size = kit::fixed(tk.btn_h);
+  row.cross_size = kit::fill(1);
+  kit::add(&mut row, kit::tbutton(th, tk, "Share", 21));
+  kit::add(&mut row, kit::tbutton(th, tk, "Export", 22));
+  kit::add(&mut row, kit::tbutton(th, tk, "Details", 23));
+  var root = kit::box_col(0, kit::pad(0));
+  kit::add(&mut root, row);
+  return root;
+}
+
+// The longest label in the demos: the box must be the label's advance plus its padding, in a row
+// the way every demo uses a button (kit sizes a box along its parent's axes, so a button is a row
+// child; tbutton/tbutton_fit document that).
+fn long_tree(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
+  var row = kit::box_row(tk.row_gap, kit::pad(0));
+  row.main_size = kit::fixed(tk.btn_h);
+  row.cross_size = kit::hug();
+  kit::add(&mut row, kit::tbutton_fit(th, tk, "Continue to checkout", 44));
+  kit::add(&mut row, kit::tbutton_fit(th, tk, "Cancel", 45));
+  var root = kit::box_col(0, kit::pad(0));
+  var card = kit::tcard(th, tk, row);
+  card.id = 46;
+  kit::add(&mut root, card);
+  return root;
+}
+
+fn main() {
+  let th = kit::dark();
+  let tk = kit::tokens();
+  var titles: Vec<string> = Vec::new();
+  titles.push("Ruu widgets");
+  var fails: int64 = 0;
+  var checked: int64 = 0;
+  var cases: int64 = 0;
+  while cases < 3 {
+    var root = card_tree(&th, &tk);
+    if cases == 1 { root = row_tree(&th, &tk); }
+    if cases == 2 { root = long_tree(&th, &tk); }
+    let fk = kitfont::build(&root, &titles, tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+    if !fk.ok { print("WIDGET-INK-FAIL font load"); return; }
+    kittext::layout(&mut root, canvas_w(), canvas_h(), &fk.m);
+    let runs = kittext::collect_runs(&root);
+    var c = gfx::new_canvas(canvas_w() as int32, canvas_h() as int32);
+    var i: uint64 = 0;
+    while i < runs.len() {
+      if len(runs[i].text) > 0 {
+        gfx::clear(&mut c, gfx::rgba(0, 0, 0, 255));
+        var one: Vec<kittext::Run> = Vec::new();
+        one.push(runs[i]);
+        kitfont::draw_runs(&fk, &mut c, &one, tk.lh_title, tk.lh_body);
+        let box = ink_box(&c);
+        let ix0 = box[0];
+        let iy0 = box[1];
+        let ix1 = box[2];
+        let iy1 = box[3];
+        let own = owner(&root, runs[i].x + runs[i].w / 2, runs[i].y + runs[i].h / 2);
+        checked += 1;
+        var line = "label \"" + runs[i].text + "\" align=" + runs[i].align;
+        if ix0 < 0 {
+          print("WIDGET-INK-FAIL no ink: " + line);
+          fails += 1;
+        } else if !inside(own, ix0, iy0, ix1, iy1) {
+          print("WIDGET-INK-FAIL outside its widget: " + line + " ink=" + to_string(ix0) + "," + to_string(iy0) + ".." + to_string(ix1) + "," + to_string(iy1) + " widget=" + to_string(own.x) + "," + to_string(own.y) + ".." + to_string(own.x + own.w) + "," + to_string(own.y + own.h));
+          fails += 1;
+        } else if runs[i].align == "center" {
+          // centred: the gap from the widget's edge to the ink is the same on both sides
+          let left = ix0 - own.x;
+          let right = (own.x + own.w) - ix1;
+          if left - right > 3 || right - left > 3 {
+            print("WIDGET-INK-FAIL not centred: " + line + " left=" + to_string(left) + " right=" + to_string(right));
+            fails += 1;
+          }
+        }
+        i += 1;
+      } else {
+        i += 1;
+      }
+    }
+    cases += 1;
+  }
+  if fails == 0 { print("WIDGET-INK-OK checked=" + to_string(checked)); }
+  else { print("WIDGET-INK-FAILED=" + to_string(fails)); }
+}

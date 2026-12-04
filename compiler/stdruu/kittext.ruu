@@ -174,11 +174,16 @@ pub fn apply(b: &mut kit::Box, m: &Metrics) {
       let tx = b.children[i].text;
       let w = measure(m, tx);
       let h = text_h(m, tx);
+      // The leaf's own padding belongs to its hug size: kit::layout's own hug path adds it, and
+      // kitdraw draws the text inside it, so a measured width without it is a box narrower than
+      // the word it holds - the button that clipped "Cancel" to "Cance".
+      let pw = b.children[i].pad.l + b.children[i].pad.r;
+      let ph = b.children[i].pad.t + b.children[i].pad.b;
       if b.children[i].main_size.kind == "hug" {
-        if is_row { b.children[i].main_size = kit::fixed(w); } else { b.children[i].main_size = kit::fixed(h); }
+        if is_row { b.children[i].main_size = kit::fixed(w + pw); } else { b.children[i].main_size = kit::fixed(h + ph); }
       }
       if b.children[i].cross_size.kind == "hug" {
-        if is_row { b.children[i].cross_size = kit::fixed(h); } else { b.children[i].cross_size = kit::fixed(w); }
+        if is_row { b.children[i].cross_size = kit::fixed(h + ph); } else { b.children[i].cross_size = kit::fixed(w + pw); }
       }
     } else {
       apply(&mut b.children[i], m);
@@ -198,13 +203,14 @@ pub struct Run {
   pub x: int64, pub y: int64, pub w: int64, pub h: int64,   // the leaf's rect
   pub fg: int64,                                             // 0xRRGGBB
   pub rtl: bool,
+  pub align: string,                                         // "start" | "center" inside the rect
 }
 
 fn collect_into(b: &kit::Box, out: &mut Vec<Run>) {
   if len(b.text) > 0 {
     // a leaf's own pad insets its text, the same way kitdraw draws it, so the run is the padded
     // inner rect and not the box's outer rect
-    out.push(Run { text: b.text, x: b.rect.x + b.pad.l, y: b.rect.y + b.pad.t, w: b.rect.w - b.pad.l - b.pad.r, h: b.rect.h - b.pad.t - b.pad.b, fg: b.fg, rtl: is_rtl(b.text) });
+    out.push(Run { text: b.text, x: b.rect.x + b.pad.l, y: b.rect.y + b.pad.t, w: b.rect.w - b.pad.l - b.pad.r, h: b.rect.h - b.pad.t - b.pad.b, fg: b.fg, rtl: is_rtl(b.text), align: b.text_align });
   }
   var i: uint64 = 0;
   while i < b.children.len() {

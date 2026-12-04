@@ -78,6 +78,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   private volatile boolean beatStop = false;
   private long launchAt = 0;
   private long installedAt = 0;
+  private long firstInstall = 0;
+  private String markDropped = "";
   private String prevSteps = "";
   private String prevLog = "";
   private String prevBeat = "";
@@ -601,8 +603,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     try {
       android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
       installedAt = pi.lastUpdateTime;
+      firstInstall = pi.firstInstallTime;
       versionCode = android.os.Build.VERSION.SDK_INT >= 28 ? (int) pi.getLongVersionCode() : pi.versionCode;
       versionName = String.valueOf(pi.versionName);
+      // A marker written by a different build can never describe a run of this one. Key on
+      // identity, not time: an emulator snapshot restores its clock hours behind real time, so a
+      // stale marker's stamp can sit *after* this install's lastUpdateTime and a time test alone
+      // reports the old build's run as this build's. The marker carries the build it belongs to.
+      prevMark = discardStaleMark(prevMark, installedAt, firstInstall, versionCode, versionName);
     } catch (Throwable ignored) { }
     try { new File(dir, "steps.txt").delete(); } catch (Throwable ignored) { }
     try { new File(dir, "beat.txt").delete(); } catch (Throwable ignored) { }
@@ -612,7 +620,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     note("run marker set, previous files read");
     // Set before anything native is loaded and cleared only by a clean onDestroy, so a death at
     // any point, even one that leaves no crash file, is visible on the next launch.
-    atomicWrite("running.txt", "build " + versionCode + " " + versionName + " at " + System.currentTimeMillis());
+    atomicWrite("running.txt", "build " + versionCode + " " + versionName + " first " + firstInstall + " at " + System.currentTimeMillis());
     try { android.system.Os.setenv("GFX_DIR", dir.getAbsolutePath(), true); } catch (Throwable ignored) { }
     final FrameLayout root = new FrameLayout(this);
     this.root = root;
@@ -825,12 +833,65 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }, "ruu-report").start();
   }
 
+
+  // Drops a running marker that does not belong to the build now installed. The marker is
+  // "build <code> <name> first <firstInstallMillis> at <millis>". Identity decides first: a
+  // marker whose build code, build name or install identity differs was written by another
+  // build (an AVD snapshot, a reinstall) and cannot describe this build's run, whatever its
+  // clock says - the emulator's clock runs hours behind real time before it syncs, so a stale
+  // stamp can land after lastUpdateTime. The timestamp is only a fallback for markers written
+  // by a build that did not record an identity.
+  private static String discardStaleMark(String mark, long installedAtMs, long firstInstallMs, int code, String name) {
+    String t = mark.trim();
+    if (t.length() == 0) return mark;
+    if (!t.startsWith("build ")) return t.length() > 0 ? legacyMark(t, installedAtMs) : mark;
+    int at = t.lastIndexOf(" at ");
+    int first = t.lastIndexOf(" first ");
+    int headEnd = t.length();
+    if (at > 0) headEnd = at;
+    if (first > 0 && first < headEnd) headEnd = first;
+    String head = t.substring("build ".length(), headEnd).trim();
+    int sp = head.indexOf(' ');
+    String markCode = sp < 0 ? head : head.substring(0, sp);
+    String markName = sp < 0 ? "" : head.substring(sp + 1).trim();
+    if (!markCode.equals(String.valueOf(code)) || !markName.equals(name)) {
+      markDropped = "build " + markCode + " " + markName + " is not this build (" + code + " " + name + ")";
+      return "";
+    }
+    if (first > 0 && at > first) {
+      try {
+        long f = Long.parseLong(t.substring(first + 7, at).trim());
+        if (firstInstallMs > 0 && f > 0 && f != firstInstallMs) {
+          markDropped = "build " + markCode + " " + markName + " came from a different install";
+          return "";
+        }
+      } catch (Throwable ignored) { }
+    }
+    return legacyMark(t, installedAtMs);
+  }
+
+  // The timestamp fallback: a marker older than this install cannot describe this run.
+  private static String legacyMark(String t, long installedAtMs) {
+    int at = t.lastIndexOf(" at ");
+    if (at < 0 || installedAtMs <= 0) return t;
+    try {
+      long when = Long.parseLong(t.substring(at + 4).trim());
+      if (when < installedAtMs) return "";
+    } catch (Throwable ignored) { }
+    return t;
+  }
+
   private String buildReport() {
     StringBuilder sb = new StringBuilder("last run " + pkgName + " (tap to hide):\n");
     reportBad = false;
     sb.append("build ").append(versionCode).append(' ').append(versionName).append("  device ").append(android.os.Build.MANUFACTURER).append(' ').append(android.os.Build.MODEL)
       .append("  api ").append(android.os.Build.VERSION.SDK_INT)
       .append("  abi ").append(android.os.Build.SUPPORTED_ABIS.length > 0 ? android.os.Build.SUPPORTED_ABIS[0] : "?").append('\n');
+    if (markDropped.length() > 0) {
+      // Say what was ignored and why: a stale marker from another build is not this run, and the
+      // report must not imply either that the last run was clean or that it crashed.
+      sb.append("last run marker: ignored (it was written by ").append(markDropped).append(")\n");
+    }
     if (prevMark.trim().length() > 0) {
       // The marker alone is not a crash: a process can be killed while it was running with no
       // fault of its own. Say what is known, and only turn the report red when there is real

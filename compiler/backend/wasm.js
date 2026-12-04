@@ -60,14 +60,25 @@ imports.fd_write=(fd,iovs,count,written)=>{
   let offset=0;
   while(offset<len){
    try{const n=writeSync(fd,new Uint8Array(memory.buffer,ptr+offset,len-offset));if(!n){Atomics.wait(sleep,0,0,1);continue;}offset+=n;total+=n;}
-   catch(error){if(error?.code==='EAGAIN'||error?.code==='EINTR'){Atomics.wait(sleep,0,0,1);continue;}view.setUint32(written,total,true);return error?.code==='EPIPE'?64:29;}
+   catch(error){
+    if(error?.code==='EAGAIN'||error?.code==='EINTR'){Atomics.wait(sleep,0,0,1);continue;}
+    view.setUint32(written,total,true);
+    if(error?.code==='EPIPE')return 64;
+    // Returning an error code here would drop the line: the C library gives up on the first
+    // failed write, so the program would exit 0 with empty or truncated output and nothing on
+    // stderr - a silent wrong answer. Throw, so the failure names itself.
+    throw new Error('writing to fd '+fd+' failed after '+total+' bytes: '+(error&&(error.code||error.message)||error));
+   }
   }
  }
  view.setUint32(written,total,true);return 0;
 };
 const { instance } = await WebAssembly.instantiate(bytes, { wasi_snapshot_preview1: imports });
 memory=instance.exports.memory;
-process.exitCode=wasi.start(instance);
+// A program that never runs must not look like a program that ran and printed nothing: name
+// the failure on stderr and use an exit code no test expects.
+try { process.exitCode = wasi.start(instance); }
+catch (error) { process.stderr.write('harness: the program did not finish: ' + (error && (error.stack || error.message) || String(error)) + '\\n'); process.exitCode = 70; }
 }
 `;
 
@@ -98,7 +109,12 @@ const fdWrite = (fd, iovs, iovsLen, nwritten) => {
   let off = 0;
   while (off < len) {
    try { off += writeSync(fd, chunk, off, len - off); }
-   catch (e) { if (e.code === 'EAGAIN') Atomics.wait(sleeper, 0, 0, 1); else return 29; }
+   catch (e) {
+    if (e.code === 'EAGAIN' || e.code === 'EINTR') { Atomics.wait(sleeper, 0, 0, 1); continue; }
+    // A dropped write is a silent wrong answer, not an exit code: throw so it is visible.
+    view.setUint32(nwritten, total, true);
+    throw new Error('writing to fd ' + fd + ' failed after ' + total + ' bytes: ' + (e.code || e.message || e));
+   }
   }
   total += len;
  }
@@ -107,8 +123,13 @@ const fdWrite = (fd, iovs, iovsLen, nwritten) => {
 };
 const { instance } = await WebAssembly.instantiate(bytes, { wasi_snapshot_preview1: { ...wasi.wasiImport, fd_write: fdWrite } });
 memory = instance.exports.memory;
-wasi.initialize(instance);
-process.exit(instance.exports.ruu_main());
+try {
+ wasi.initialize(instance);
+ process.exit(instance.exports.ruu_main());
+} catch (error) {
+ process.stderr.write('harness: the program did not finish: ' + (error && (error.stack || error.message) || String(error)) + '\\n');
+ process.exit(70);
+}
 `;
 
 // A program with extern "js" imports. The harness reads program.imports.json (the manifest) and
