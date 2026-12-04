@@ -205,7 +205,6 @@ test('every conformance program the wasm backend accepts matches ruu run', opts,
   }
   for (const file of sweep) {
       const name = file.split('/').pop();
-      if (name === 'hash_tool.ruu') continue; // nondeterministic by design (random key)
       // fs programs write next to their source, so a second run in place differs; the conformance
       // runner and tests/std_llvm.test.js run them in a clean directory per backend.
       if (readFileSync(file, 'utf8').includes('fs::')) continue;

@@ -12,7 +12,11 @@ fn main() {
   print(line("sha3  ", crypto::sha3_256(message)));
   print(line("blake2", crypto::blake2b(message)));
 
-  shield let key = crypto::random_secret(32);
+  // A fixed key: this example's output has to be the same on every run, or it cannot be
+  // compared between backends, and it is part of the conformance set. The key below is a
+  // published test vector, not a secret.
+  let key = crypto::secret_from_bytes(crypto::from_hex(
+    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"));
   let tag = crypto::hmac_sha256(key, message);
   print("hmac   " + crypto::to_hex(tag));
 
@@ -27,4 +31,10 @@ fn main() {
         to_string(len(tag)));
   // Round-trip through hex.
   print("hex round trip " + to_string(crypto::from_hex(crypto::to_hex(tag)) == tag));
+
+  // Random key material is shown by what can be checked about it, never by the bytes: printing
+  // them would make this program's output differ on every run.
+  shield let secret = crypto::random_secret(32);
+  let secret_tag = crypto::hmac_sha256(secret, message);
+  print("a random secret gives a 32-byte tag " + to_string(len(secret_tag) == 32));
 }

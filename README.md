@@ -232,9 +232,10 @@ example. They still compile to JavaScript, and the compiled program reports the 
 same file, line and column.
 
 Every example compiles with the `js` backend and produces the same stdout, exit status
-and trap position as `ruu run`. The one exception is by design: `hash_tool` prints an HMAC
-under a random key, so that line differs between runs and the conformance runner compares
-only its stable lines and calls the cell NONDETERMINISTIC. The built program is two files and runs on node 20 or newer
+and trap position as `ruu run`, byte for byte, with no exceptions. `hash_tool` draws a random
+secret but never prints it: its HMAC key is a published test vector and the random one is shown
+only through the length of the tag it produces, so an example stays comparable between runs and
+between backends. The built program is two files and runs on node 20 or newer
 with nothing installed; the only host modules it uses are `node:crypto`, `node:fs` and
 `node:path`, all of which ship with node. It accepts structs, enums, `match` on every pattern
 shape, tuples, fixed arrays, decimals and money, floats, `Vec`, references, closures and what

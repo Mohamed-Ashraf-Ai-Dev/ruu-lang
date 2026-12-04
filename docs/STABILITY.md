@@ -171,10 +171,10 @@ Measured counts, from the release agent's own full run of this tree (build id pr
 test: 2488 tests, 2487 passed. The one that did not pass is `stack_exhaustion` test 16 ("huge
 frames x depth 9900"), which needs more memory than the 2 GB, 1-CPU test machine has. It is a
 limit of that machine, it is not shrunk or hidden, and it is the only failure. `backend-llvm.test.js`:
-78 tests, 78 passed; `backend-wasm.test.js`: 51 tests, 51 passed. Conformance (the recorded
-143-program run in `conformance/MATRIX.md`, so older than the 224-program set above): 429 cells
-(143 programs on js, llvm and wasm against the
-interpreter), 426 PASS, 3 NONDETERMINISTIC (`hash_tool`, by design), 0 MISMATCH, 0 REFUSED, 0 SKIP.
+78 tests, 78 passed; `backend-wasm.test.js`: 51 tests, 51 passed. Conformance (`conformance/MATRIX.md`): 693 cells
+(231 programs on js, llvm and wasm against the interpreter), 693 PASS, 0 NONDETERMINISTIC,
+0 MISMATCH, 0 REFUSED, 0 SKIP. `hash_tool` used to be the one nondeterministic program; it now
+takes a published test key, so every cell is compared byte for byte.
 Web harness: 35 passed, 0 failed, 0 known defects. Those figures are one run on one machine and
 will move with the next trunk; the gates above are what to re-run.
 

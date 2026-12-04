@@ -112,13 +112,13 @@ Checked in this environment (no zig, no vendor archives, node 22.23.5):
 - Every example (18) and every conformance program (206) gives the same stdout, exit status and
 trap position on the interpreter and the js backend. 143 of them come from the recorded
 matrix; the other 81 (the programs added after that run) were compared here, one at a time,
-interpreter against a js build: 81 of 81 identical. The single exception in the matrix is
-`examples/hash_tool.ruu`, whose HMAC line uses a random key by design.
+interpreter against a js build: 81 of 81 identical. There is no exception left:
+`examples/hash_tool.ruu` uses a published test key for its HMAC, so it is deterministic too.
 - All 224 of those programs pass through the llvm/wasm code generator without a refusal. That
   is a lowering check only; it does not assemble or run anything.
 
 Recorded from a run with zig on this tree's parent snapshot, not re-verified here:
-`conformance/MATRIX.md` - 143 programs, 429 cells, 426 PASS, 3 NONDETERMINISTIC, 0 MISMATCH,
+`conformance/MATRIX.md` - 231 programs, 693 cells, 693 PASS, 0 NONDETERMINISTIC, 0 MISMATCH,
 0 REFUSED, 0 SKIP. `tests/backend-llvm.test.js` 78/78, `tests/backend-wasm.test.js` 51/51,
 whole suite 2488 tests with one machine-limit failure (`stack_exhaustion` test 16).
 

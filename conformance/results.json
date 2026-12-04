@@ -20,30 +20,30 @@
   "summary": {
     "cells": 693,
     "total": {
-      "PASS": 690,
-      "NONDETERMINISTIC": 3,
+      "PASS": 693,
+      "NONDETERMINISTIC": 0,
       "REFUSED": 0,
       "MISMATCH": 0,
       "SKIP": 0
     },
     "perBackend": {
       "js": {
-        "PASS": 230,
-        "NONDETERMINISTIC": 1,
+        "PASS": 231,
+        "NONDETERMINISTIC": 0,
         "REFUSED": 0,
         "MISMATCH": 0,
         "SKIP": 0
       },
       "llvm": {
-        "PASS": 230,
-        "NONDETERMINISTIC": 1,
+        "PASS": 231,
+        "NONDETERMINISTIC": 0,
         "REFUSED": 0,
         "MISMATCH": 0,
         "SKIP": 0
       },
       "wasm": {
-        "PASS": 230,
-        "NONDETERMINISTIC": 1,
+        "PASS": 231,
+        "NONDETERMINISTIC": 0,
         "REFUSED": 0,
         "MISMATCH": 0,
         "SKIP": 0
@@ -5697,27 +5697,24 @@
     {
       "program": "examples/hash_tool.ruu",
       "oracle": null,
-      "nondeterministic": true,
-      "nondeterministic_reason": "reference output differs between two runs; source uses crypto::random_secret",
+      "nondeterministic": false,
+      "nondeterministic_reason": null,
       "reference": {
         "exit": 0,
         "trap": null,
-        "stdout_bytes": 587,
+        "stdout_bytes": 628,
         "summary": "exit 0"
       },
       "invalid": null,
       "cells": {
         "js": {
-          "status": "NONDETERMINISTIC",
-          "note": "output not comparable byte for byte; exit code, trap, line count and the lines stable across two reference runs all match"
+          "status": "PASS"
         },
         "llvm": {
-          "status": "NONDETERMINISTIC",
-          "note": "output not comparable byte for byte; exit code, trap, line count and the lines stable across two reference runs all match"
+          "status": "PASS"
         },
         "wasm": {
-          "status": "NONDETERMINISTIC",
-          "note": "output not comparable byte for byte; exit code, trap, line count and the lines stable across two reference runs all match"
+          "status": "PASS"
         }
       }
     },

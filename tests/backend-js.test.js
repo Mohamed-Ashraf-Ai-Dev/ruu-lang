@@ -48,9 +48,10 @@ function same(src, why) {
   return b;
 }
 
-// Lines whose digest is a function of constant input, per example. hash_tool.ruu draws a random
-// HMAC key, so its hmac line is masked, but sha256/sha512/sha3/blake2 of a fixed message are not.
-const DETERMINISTIC_LINES = { 'hash_tool.ruu': /^(sha256|sha512|sha3|blake2) / };
+// Lines that are a function of constant input, per example. hash_tool.ruu draws a random secret
+// but never prints it - the HMAC key is a published test vector and the random one is shown only
+// through the length of its tag - so every line of it must match byte for byte.
+const DETERMINISTIC_LINES = { 'hash_tool.ruu': /./ };
 
 test('the artifact is a program plus the runtime it imports', () => {
   const b = compiled('fn main() { print("hi"); }');

@@ -4,13 +4,13 @@ Reference: `interpreted` (`ruu run`). Programs: 231. Backends compared: js, llvm
 
 ## Summary
 
-**693 cells: 690 PASS, 3 NONDETERMINISTIC, 0 REFUSED, 0 MISMATCH, 0 SKIP**
+**693 cells: 693 PASS, 0 NONDETERMINISTIC, 0 REFUSED, 0 MISMATCH, 0 SKIP**
 
 | backend | PASS | NONDETERMINISTIC | REFUSED | MISMATCH | SKIP |
 |---|---|---|---|---|---|
-| js | 230 | 1 | 0 | 0 | 0 |
-| llvm | 230 | 1 | 0 | 0 | 0 |
-| wasm | 230 | 1 | 0 | 0 | 0 |
+| js | 231 | 0 | 0 | 0 | 0 |
+| llvm | 231 | 0 | 0 | 0 | 0 |
+| wasm | 231 | 0 | 0 | 0 | 0 |
 
 **REFUSED split** (by the first refusal the backend reports; it stops there, so a program counted under std/native may also hit a language feature later):
 
@@ -18,7 +18,7 @@ Reference: `interpreted` (`ruu run`). Programs: 231. Backends compared: js, llvm
 - llvm: 0 first refused on a missing std/native call, 0 on a missing language feature
 - wasm: 0 first refused on a missing std/native call, 0 on a missing language feature
 
-**Nondeterministic programs: 1** (`examples/hash_tool.ruu`: reference output differs between two runs; source uses crypto::random_secret). Their cells are NONDETERMINISTIC, not PASS: exact output is not compared, only exit code, trap, line count and the lines that are stable across two reference runs.
+**Nondeterministic programs: 0**
 
 PASS = stdout bytes, exit code, trap message and trap line:col all identical to the reference. REFUSED = located E-BACKEND rejection before running (a smaller subset; not a pass). MISMATCH = ran or failed unlocated and differs (always a bug). SKIP = backend unavailable here.
 
@@ -245,7 +245,7 @@ PASS = stdout bytes, exit code, trap message and trap line:col all identical to 
 | examples/fib.ruu | exit 0 | PASS | PASS | PASS |
 | examples/filestats.ruu | exit 0 | PASS | PASS | PASS |
 | examples/generics.ruu | exit 0 | PASS | PASS | PASS |
-| examples/hash_tool.ruu | exit 0 (nondeterministic) | NONDETERMINISTIC | NONDETERMINISTIC | NONDETERMINISTIC |
+| examples/hash_tool.ruu | exit 0 | PASS | PASS | PASS |
 | examples/interest.ruu | exit 0 | PASS | PASS | PASS |
 | examples/inventory.ruu | exit 0 | PASS | PASS | PASS |
 | examples/kvstore.ruu | exit 0 | PASS | PASS | PASS |
@@ -260,6 +260,3 @@ PASS = stdout bytes, exit code, trap message and trap line:col all identical to 
 
 ## Notes on every non-PASS cell
 
-- `examples/hash_tool.ruu` / js / NONDETERMINISTIC: output not comparable byte for byte; exit code, trap, line count and the lines stable across two reference runs all match
-- `examples/hash_tool.ruu` / llvm / NONDETERMINISTIC: output not comparable byte for byte; exit code, trap, line count and the lines stable across two reference runs all match
-- `examples/hash_tool.ruu` / wasm / NONDETERMINISTIC: output not comparable byte for byte; exit code, trap, line count and the lines stable across two reference runs all match

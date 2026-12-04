@@ -260,9 +260,7 @@ test('every example the backend accepts matches ruu run; the rest refuse with a 
       if (f.mode) chmodSync(p, f.mode);
     }
     const b = spawnSync(join(dir, artifact.entry), [], { encoding: 'utf8' });
-    // hash_tool prints an HMAC under a fresh random key: that one line differs run to run.
-    const norm = (t) => (name === 'hash_tool.ruu' ? t.replace(/^hmac {3}[0-9a-f]+$/m, 'hmac   <random-key tag>') : t);
-    assert.equal(norm(b.stdout), norm(a.stdout), `${name}: same output`);
+    assert.equal(b.stdout, a.stdout, `${name}: same output`);
     assert.equal(b.status, a.status, `${name}: same exit status`);
   }
 });
@@ -1321,7 +1319,6 @@ test('every conformance program the llvm backend accepts matches ruu run', opts,
   }
   for (const file of sweep) {
       const name = file.split('/').pop();
-      if (name === 'hash_tool.ruu') continue; // nondeterministic by design (random key)
       // fs programs write next to their source, so a second run in place differs; the conformance
       // runner and tests/std_llvm.test.js run them in a clean directory per backend.
       if (readFileSync(file, 'utf8').includes('fs::')) continue;
