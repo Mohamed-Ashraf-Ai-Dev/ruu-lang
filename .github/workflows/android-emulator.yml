@@ -161,7 +161,12 @@ jobs:
           AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platform-tools" "emulator" "system-images;android-30;google_apis;x86_64" >/tmp/sdkmanager.log 2>&1
-          echo no | "$AVDMANAGER" create avd -n test -k "system-images;android-30;google_apis;x86_64" --device pixel_5 --force
+          # ANDROID_AVD_HOME matters: without it avdmanager can place the AVD under the SDK
+          # directory and emu-boot.sh, which looks in ~/.android/avd, finds nothing.
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$AVDMANAGER" create avd -n test -k "system-images;android-30;google_apis;x86_64" --device pixel_5 --path "$ANDROID_AVD_HOME/test.avd" --force
+          "$AVDMANAGER" list avd
 
       # Boot the AVD ourselves: the action runs its own `adb shell input keyevent 82`
       # after boot, before `script:`, and it dies with ServiceNotFoundException whenever the
