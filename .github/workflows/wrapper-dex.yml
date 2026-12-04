@@ -39,11 +39,15 @@ jobs:
           echo "d8=$d8"
           [ -n "$d8" ] && "$d8" --version || true
 
+      # RUU_DEX_OUT keeps the tree as committed: build-wrapper.sh otherwise overwrites the
+      # committed dex, and then the comparison and the test below would both be reading the
+      # fresh build and could never report a difference.
       - name: Rebuild the wrapper dex
         run: |
           set -euo pipefail
-          bash tools/build-wrapper.sh | tee "$RUNNER_TEMP/build-wrapper.log"
-          sha256sum compiler/backend/apk/wrapper/classes.dex | tee "$RUNNER_TEMP/sha.txt"
+          RUU_DEX_OUT="$RUNNER_TEMP/classes.dex" bash tools/build-wrapper.sh | tee "$RUNNER_TEMP/build-wrapper.log"
+          sha256sum "$RUNNER_TEMP/classes.dex" | tee "$RUNNER_TEMP/sha.txt"
+          sha256sum compiler/backend/apk/wrapper/classes.dex
 
       - name: Compare with the committed dex
         run: |
@@ -63,5 +67,6 @@ jobs:
         with:
           name: wrapper-dex
           path: |
+            ${{ runner.temp }}/classes.dex
             compiler/backend/apk/wrapper/classes.dex
             compiler/backend/apk/wrapper/dev/ruu/app0/MainActivity.java
