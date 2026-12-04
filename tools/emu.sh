@@ -301,8 +301,66 @@ run_app() {
   cp -f "$SHOTS/$pre-3-tapped.png" "$SHOTS/$pre-final.png" 2>/dev/null || true
 }
 
+# menu_pass <package> <prefix> : prove the report gate itself shows all three buttons.
+# The autorun path bypasses the gate, so a run that only ever launches with --es ruu_mode never
+# photographs the menu. The v47 layout put "3. Run the program" at bounds [0,0][0,0]: the gate
+# looked fine in a screenshot and every tap at the button's centre landed on (0,0). So this pass
+# launches with no extra, dumps the view tree, and asserts each button is present by text AND
+# has real bounds. A missing button or a zero-size box fails the run.
+node_bounds() {
+  local label=$1
+  local xml=$2
+  # The button text carries a number ("1. Load the library only"), so match the label as a
+  # substring of the node's text, then take that node's bounds.
+  grep -o "text=\"[^\"]*$label[^\"]*\"[^>]*bounds=\"[^\"]*\"" "$xml" 2>/dev/null | grep -o 'bounds="[^"]*"' | head -1
+}
+
+menu_pass() {
+  local pkg=$1
+  local pre=$2
+  local xml="$SHOTS/$pre-menu-dump.xml"
+  local missing=0
+  launch "$pkg"
+  sleep 4
+  adb shell uiautomator dump "/sdcard/$pre-menu.xml" >/dev/null 2>&1 || \
+    echo "::warning::uiautomator dump returned non-zero for $pkg" | tee -a "$SHOTS/taps.txt"
+  adb pull "/sdcard/$pre-menu.xml" "$xml" >/dev/null 2>&1 || \
+    adb shell cat "/sdcard/$pre-menu.xml" > "$xml" 2>/dev/null || true
+  shoot "$pkg" "$pre-menu.png" 0
+  echo "menu: dumped $xml ($(stat -c %s "$xml" 2>/dev/null || echo 0) bytes)" | tee -a "$SHOTS/taps.txt"
+  for label in "Load the library only" "Create the surface only" "Run the program"; do
+    local b
+    b=$(node_bounds "$label" "$xml")
+    if [ -z "$b" ]; then
+      echo "::error::MENU ASSERTION FAILED: the report gate for $pkg has no button labelled \"$label\" (dump: $xml); the menu does not show all three buttons" | tee -a "$SHOTS/taps.txt"
+      missing=1
+    elif [ "$b" = 'bounds="[0,0][0,0]"' ]; then
+      echo "::error::MENU ASSERTION FAILED: \"$label\" in $pkg is laid out at $b, so it is outside the window and cannot be tapped" | tee -a "$SHOTS/taps.txt"
+      missing=1
+    else
+      echo "menu: \"$label\" at $b" | tee -a "$SHOTS/taps.txt"
+    fi
+  done
+  if ! grep -q "package=\"$pkg\"" "$xml" 2>/dev/null; then
+    echo "::error::MENU ASSERTION FAILED: the dump for $pkg contains no node from that package, so the gate was not on screen" | tee -a "$SHOTS/taps.txt"
+    missing=1
+  fi
+  if [ "$missing" != "0" ]; then
+    dump_state "$pkg" "$pre-menu"
+    FAILED=1
+    return 1
+  fi
+  echo "menu: $pkg shows all three buttons with real bounds" | tee -a "$SHOTS/taps.txt"
+  adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+  sleep 1
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  return 0
+}
+
 run_app dev.ruu.kitdemo kit 90
 run_app dev.ruu.gpu2 gpu 90
+menu_pass dev.ruu.kitdemo kit
+menu_pass dev.ruu.gpu2 gpu
 
 cp -f "$SHOTS/kit-3-tapped.png" "$SHOTS/kit.png" 2>/dev/null || true
 cp -f "$SHOTS/gpu-3-tapped.png" "$SHOTS/gpu.png" 2>/dev/null || true
