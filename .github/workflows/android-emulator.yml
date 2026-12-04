@@ -14,8 +14,10 @@ name: android-emulator
 # install.txt, taps.txt, logcat and steps files).
 #
 # Speed: the zig and NDK downloads and the vendored C archives are cached, so a warm run
-# skips roughly four minutes of work; the AVD snapshot is cached too, following the
-# documented reactivecircus pattern, so the emulator boots from a snapshot instead of cold.
+# skips roughly four minutes of work. The AVD is NOT cached and never boots from a snapshot:
+# every restored snapshot today produced a system server that died at install ("cmd: Can't find
+# service: package") while a cold boot takes about 32s and installs fine. So each run creates the
+# AVD fresh and boots it with -no-snapshot.
 
 on:
   workflow_dispatch:
@@ -150,34 +152,23 @@ jobs:
           ls -l out
           sha256sum out/*.apk
 
-      # Documented reactivecircus pattern: cache the AVD, and on a cold cache boot once to
-      # write the snapshot that later runs start from.
-      - name: AVD cache
-        uses: actions/cache@v4
-        id: avd-cache
-        with:
-          path: |
-            ~/.android/avd/*
-            ~/.android/adb*
-          key: avd-api-30-x86_64-${{ env.NDK_VERSION }}
+      # Create the AVD fresh on every run; no cache, no snapshot. See the Speed note above.
+      - name: Create the AVD
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)"
+          AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "emulator" "system-images;android-30;google_apis;x86_64" >/tmp/sdkmanager.log 2>&1
+          echo no | "$AVDMANAGER" create avd -n test -k "system-images;android-30;google_apis;x86_64" --device pixel_5 --force
 
-      - name: Create the AVD and generate a snapshot for caching
-        if: steps.avd-cache.outputs.cache-hit != 'true'
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 30
-          target: google_apis
-          arch: x86_64
-          profile: pixel_5
-          force-avd-creation: false
-          disable-animations: false
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: echo "Generated AVD snapshot for caching."
-
-      # Boot the cached AVD ourselves: the action runs its own `adb shell input keyevent 82`
+      # Boot the AVD ourselves: the action runs its own `adb shell input keyevent 82`
       # after boot, before `script:`, and it dies with ServiceNotFoundException whenever the
       # input service lags the boot broadcast - an unretryable flake inside the action.
       - name: Run both apps in the emulator and screenshot
+        env:
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
         run: |
           bash .github/ci/emu-boot.sh
           bash .github/ci/emu.sh
