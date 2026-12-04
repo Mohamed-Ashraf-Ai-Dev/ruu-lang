@@ -14,8 +14,9 @@
 // RUU_ZIG must point at a zig that can compile to wasm32-wasi (the same one the backend uses).
 import { mkdtempSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { join, dirname, resolve } from 'node:path';
+import { spawnSync, spawn } from 'node:child_process';
+import { openSync, closeSync, readFileSync as readText, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { getBackend } from '../compiler/backend/index.js';
 import { compileFileToIr } from '../compiler/ir/run.js';
@@ -29,6 +30,15 @@ function flag(name) {
 }
 const ONLY = (flag('only') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const STDIN_OVERRIDE = flag('stdin-bytes') ? Number(flag('stdin-bytes')) : undefined;
+// A case that hangs tells you less than a case that dies, and a cancelled job tells you nothing:
+// the job timeout used to swallow the whole probe before it printed a single CASE line. Every
+// case now gets its own deadline, and a case that passes it is reported as HUNG with whatever the
+// child had already written.
+const CASE_TIMEOUT_MS = Number(flag('case-timeout') ?? 20) * 1000;
+// When a case is still alive this long, gdb attaches and takes a backtrace before the kill: a
+// process spinning in wasm, one blocked in a host import and one blocked in node's own fs call
+// look identical from outside and completely different in the backtrace.
+const GDB_AT_MS = Math.min(CASE_TIMEOUT_MS - 2000, Number(flag('gdb-at') ?? 15) * 1000);
 
 // One case per suspected trigger. Keep each program as small as it can be while still doing the
 // one thing: a crash in a six-line program names its own cause, a crash in a 200-line one does not.
@@ -45,6 +55,22 @@ const CASES = [
   {
     name: 'fs_missing',
     source: 'fn main() {\n  match fs::read_text("nope.txt") { Ok(s) => print("got"), Err(e) => print(e.code) }\n}\n',
+  },
+  {
+    // The two halves of the 58 prefix, apart: "the first fs call of any kind" and "reading a name
+    // that is not there". 58 prints false from fs::exists and then reads the same missing file.
+    name: 'fs_exists',
+    source: 'fn main() {\n  print(to_string(fs::exists("nope.txt")));\n}\n',
+  },
+  {
+    name: 'fs_exists_then_read',
+    source: 'fn main() {\n  print(to_string(fs::exists("nope.txt")));\n  match fs::read_text("nope.txt") { Ok(s) => print("got"), Err(e) => print(e.code) }\n}\n',
+  },
+  {
+    // The same read after a successful write: if this one is fine and fs_missing is not, the
+    // missing file is the trigger; if both hang, the fs import itself is.
+    name: 'fs_write_then_read',
+    source: 'fn main() {\n  match fs::write_text("a.txt", "hello\\n") { Ok(_) => print("wrote"), Err(e) => print(e.code) }\n  match fs::read_text("a.txt") { Ok(s) => print(to_string(len(s))), Err(e) => print(e.code) }\n}\n',
   },
   {
     name: 'fs_list',
@@ -84,7 +110,51 @@ function describe(r) {
     + ` stdout_head=${JSON.stringify(out.slice(0, 60))} stderr_head=${JSON.stringify(errOut.slice(0, 300))}`;
 }
 
-function runCase(c) {
+// Run one built program: stdout and stderr go to files, not pipes, so a crash or a kill cannot
+// take the lines the child already wrote with it. A deadline kills the case and, just before the
+// kill, gdb attaches and takes a backtrace of every thread.
+function runChild(dir, outDir, env, input) {
+  return new Promise((resolve) => {
+    const outPath = join(dir, 'child.out');
+    const errPath = join(dir, 'child.err');
+    const outFd = openSync(outPath, 'w');
+    const errFd = openSync(errPath, 'w');
+    const child = spawn(process.execPath, [
+      '--no-warnings', '--report-on-signal', '--report-signal=SIGSEGV',
+      `--report-directory=${dir}`, '--report-filename=report.json',
+      join(outDir, 'program.mjs'),
+    ], { cwd: outDir, env, stdio: ['pipe', outFd, errFd] });
+    let timedOut = false;
+    let gdb = '';
+    let gdbDone = false;
+    const attach = () => {
+      if (gdbDone || child.exitCode !== null) return;
+      gdbDone = true;
+      const g = spawnSync('gdb', ['-batch', '-nx', '-ex', 'thread apply all bt 15', '-p', String(child.pid)], { encoding: 'utf8', timeout: 15000 });
+      gdb = g ? `${g.stdout ?? ''}${g.stderr ?? ''}`.trim() : '';
+      if (!gdb) gdb = 'gdb-unavailable';
+    };
+    const gdbTimer = setTimeout(attach, Math.max(1000, GDB_AT_MS));
+    const killTimer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, CASE_TIMEOUT_MS);
+    if (input) child.stdin.end(input); else child.stdin.end();
+    child.on('close', (code, signal) => {
+      clearTimeout(killTimer);
+      clearTimeout(gdbTimer);
+      closeSync(outFd); closeSync(errFd);
+      let stdout = '', stderr = '';
+      try { stdout = readText(outPath, 'utf8'); } catch {}
+      try { stderr = readText(errPath, 'utf8'); } catch {}
+      resolve({ status: code, signal, error: null, stdout, stderr, timedOut, gdb });
+    });
+    child.on('error', (e) => {
+      clearTimeout(killTimer); clearTimeout(gdbTimer);
+      closeSync(outFd); closeSync(errFd);
+      resolve({ status: null, signal: null, error: e, stdout: '', stderr: '', timedOut, gdb });
+    });
+  });
+}
+
+async function runCase(c) {
   const dir = mkdtempSync(join(tmpdir(), 'ruu-probe-'));
   const src = c.file ? readFileSync(c.file, 'utf8') : c.source;
   const prog = join(dir, 'p.ruu');
@@ -111,15 +181,18 @@ function runCase(c) {
   // child: it is written when the process dies by a signal, and it carries the native stack and
   // the JS frames. Without it a SIGSEGV on CI is a bare "signal=SIGSEGV" and nothing else.
   const reportPath = join(dir, 'report.json');
-  const r = spawnSync(process.execPath, [
-    '--no-warnings', '--report-on-signal', '--report-signal=SIGSEGV',
-    `--report-directory=${dir}`, '--report-filename=report.json',
-    join(outDir, 'program.mjs'),
-  ], {
-    input, encoding: 'utf8', maxBuffer: 1 << 26, cwd: outDir, env: buildEnv,
-  });
+  const r = await runChild(dir, outDir, buildEnv, input);
   const died = r.signal !== null || r.status === null;
-  let line = `CASE ${c.name} ${died ? 'DIED' : 'ok'} ${describe(r)}`;
+  const verdict = r.timedOut ? 'HUNG' : (died ? 'DIED' : 'ok');
+  let line = `CASE ${c.name} ${verdict} ${describe(r)}`;
+  // Where the child ran and what it took for its filesystem root: a missing-file read that blocks
+  // on one machine and not another is a path-resolution difference until it is proven otherwise.
+  // The runtime resolves its filesystem root as RUU_FS_ROOT || the root it was handed || cwd
+  // (compiler/backend/runtime.js); print that value, not just the env var, so a runner whose
+  // root lands somewhere unexpected says so in the CASE line.
+  line += ` cwd=${outDir} fs_root=${JSON.stringify(buildEnv.RUU_FS_ROOT ?? '(unset)')} fs_root_resolved=${resolve(buildEnv.RUU_FS_ROOT ?? outDir)}`;
+  if (r.timedOut) line += ` last_stdout=${JSON.stringify(r.stdout.slice(-300))} last_stderr=${JSON.stringify(r.stderr.slice(-300))}`;
+  if (r.gdb) line += ` gdb=${JSON.stringify(r.gdb.slice(0, 900))}`;
   if (died) {
     // Re-run the same child with the harness tracing every host import: the last trace line names
     // the import that was running and the wasm memory size at that moment, which is the one fact a
@@ -154,7 +227,7 @@ if (!cases.length) {
 }
 const results = [];
 for (const c of cases) {
-  const res = runCase(c);
+  const res = await runCase(c);
   console.log(res.line);
   results.push(res);
 }

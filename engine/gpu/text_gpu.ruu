@@ -119,14 +119,15 @@ fn collect(at: &mut Atlas, f: &ttf::Font, lay: &Vec<int64>, px: int64, seen: &mu
   return (seen.len() / 3) as int64;
 }
 
-// Build the atlas for two layouts (pass an empty Vec for the second when only
-// one string is needed). Glyphs are rendered into the canvas scratch strip at
+// Build the atlas for up to three layouts (pass an empty Vec for any that are
+// not needed). Glyphs are rendered into the canvas scratch strip at
 // (0, strip_y) and the strip is restored to bg afterwards. Returns the number
 // of cells, 0-2 when the atlas is full or a glyph exceeds the atlas size.
-pub fn atlas_build(at: &mut Atlas, c: &mut gfx::Canvas, f: &ttf::Font, lay1: &Vec<int64>, lay2: &Vec<int64>, px: int64, strip_y: int32, bg: uint32) -> int64 {
+pub fn atlas_build(at: &mut Atlas, c: &mut gfx::Canvas, f: &ttf::Font, lay1: &Vec<int64>, lay2: &Vec<int64>, lay3: &Vec<int64>, px: int64, strip_y: int32, bg: uint32) -> int64 {
   var seen: Vec<int64> = Vec::new();
   collect(at, f, lay1, px, &mut seen);
   collect(at, f, lay2, px, &mut seen);
+  collect(at, f, lay3, px, &mut seen);
   if at.cell_w % 2 == 1 { at.cell_w += 1; }
   if at.cell_h % 2 == 1 { at.cell_h += 1; }
   if at.cell_w <= 0 || at.cell_h <= 0 || at.cell_w > at.w || at.cell_h > at.h { return 0 - 2; }

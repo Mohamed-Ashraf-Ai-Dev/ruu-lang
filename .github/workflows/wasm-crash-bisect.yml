@@ -20,6 +20,10 @@ on:
         description: Override the stdin size every case reads (0 to keep each case's own)
         required: false
         default: ''
+      case_timeout:
+        description: Seconds each case may run before it is killed and reported HUNG
+        required: false
+        default: '20'
 
 permissions:
   contents: read
@@ -75,15 +79,30 @@ jobs:
           echo "meminfo:"; grep -E 'MemTotal|MemAvailable|CommitLimit' /proc/meminfo || true
           echo "ulimit -v: $(ulimit -v 2>/dev/null || echo unset)"
 
+      - name: gdb
+        # A hang and a crash look identical from outside the child. gdb attaches just before the
+        # kill and prints every thread's backtrace, which is what separates "spinning in wasm" from
+        # "blocked in a host import" from "blocked in node's fs call".
+        run: |
+          set -euo pipefail
+          if command -v gdb >/dev/null 2>&1; then
+            gdb --version | head -1
+          else
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq gdb
+            gdb --version | head -1
+          fi
+
       - name: Probe
         run: |
           set -uo pipefail
           ARGS=()
           if [ -n "${{ inputs.cases }}" ]; then ARGS+=("--only=${{ inputs.cases }}"); fi
           if [ -n "${{ inputs.stdin_bytes }}" ]; then ARGS+=("--stdin-bytes=${{ inputs.stdin_bytes }}"); fi
+          ARGS+=("--case-timeout=${{ inputs.case_timeout }}")
           node tools/wasm-crash-probe.mjs "${ARGS[@]}" 2>&1 | tee /tmp/probe.log
-          echo "--- DIED lines ---"
-          grep -c '^CASE .* DIED ' /tmp/probe.log || echo "0"
+          echo "--- DIED/HUNG lines ---"
+          grep -cE '^CASE .* (DIED|HUNG) ' /tmp/probe.log || echo "0"
 
       - name: Upload the log
         if: always()
@@ -143,6 +162,9 @@ jobs:
             echo "----- $p"
             rm -rf /tmp/cw && mkdir -p /tmp/cw
             node bin/ruu.js build "$p" --backend=wasm --out=/tmp/cw || { echo "BUILD FAILED $p"; status=1; continue; }
-            ( cd /tmp/cw && node --no-warnings program.mjs; echo "exit=$?" )
+            # stdio to a file, not a pipe: a child that dies by a signal can take the lines it had
+            # already written with it, and those lines are the evidence. 60s bound, so a hang is a
+            # printed timeout instead of a job that never finishes.
+            ( cd /tmp/cw && timeout -s KILL 60 node --no-warnings program.mjs > run.log 2>&1; echo "exit=$?"; cat run.log )
           done
           exit $status

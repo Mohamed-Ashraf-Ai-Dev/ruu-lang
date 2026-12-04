@@ -398,6 +398,28 @@ fn label_name(row: uint64, col: uint64) -> string {
   return "Text: LTR + RTL";
 }
 
+// The same labels as one concatenated layout, so the atlas can hold their glyphs and the GPU
+// pass can draw them from the same quads as the big text. A label drawn only through the CPU
+// shaper exists in the reference and not on screen: that is what the diff band was reporting.
+fn label_layouts(f: &ttf::Font, b: &kit::Box, px: int64) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  var row: uint64 = 0;
+  while row < 4 {
+    let n = label_cols(row);
+    var ci: uint64 = 0;
+    while ci < n {
+      let r = label_rect(f, cell_at(b, row, ci), label_name(row, ci), px);
+      let base = r.y + ttf::ascent_px(f, px);
+      let lay = shape::layout_ltr(f, label_name(row, ci), r.x * 256, base * 256, px);
+      var i: uint64 = 0;
+      while i < lay.len() { out.push(lay[i]); i += 1; }
+      ci += 1;
+    }
+    row += 1;
+  }
+  return out;
+}
+
 fn draw_all_labels(c: &mut gfx::Canvas, f: &ttf::Font, b: &kit::Box, col: uint32, px: int64) {
   var row: uint64 = 0;
   while row < 4 {
@@ -690,6 +712,10 @@ fn main() {
   if (os::env("RUU_GFX_TIPDUMP") ?? "0") == "1" { tipdump = 1; }
   if (os::env("RUU_GFX_TIPDUMP") ?? "0") == "2" { tipdump = 2; }
   if (os::env("RUU_GFX_TIPDUMP") ?? "0") == "3" { tipdump = 3; }
+  // RUU_SKIP_DIFF=1 renders and presents without the pixel comparison. The comparison reads
+  // every pixel back through the shim one at a time, which costs minutes at 1080x2400; a run
+  // that only needs the presented frame (to look at it, or to dump it) can skip it.
+  let skipdiff = (os::env("RUU_SKIP_DIFF") ?? "0") == "1";
   // The scene is one laid-out grid under the widget card, and every element is built from its
   // cell: the shapes, the images, the card, the texture and the clip test, each with a label.
   let gs = gs_of(sw, sh);
@@ -751,7 +777,9 @@ fn main() {
   status(dir, "layout-start", "");
   let lay1 = shape::layout_ltr(&fnt, "Ruu GPU", tx1, ty1, tpx);
   let lay2 = shape::layout_rtl(&fnt, "العربية", tx2, ty2, tpx);
-  status(dir, "layout-done", "");
+  // the grid labels, in the same form, so they go through the atlas like everything else
+  let lablay = label_layouts(&fnt, &sgrid, lpx);
+  status(dir, "layout-done", "lab=" + to_string(lablay.len() as int64));
 
   // blur radius rounded to nearest (17 at f=2.109 -> spacing 4.25): exercises
   // the fractional-spacing lerp reconciliation between CPU, shim and device
@@ -847,7 +875,7 @@ fn main() {
   let kchit = kit::hit(&kroot, kcardr.x + 4, kcardr.y + 4);
   var at = text_gpu::atlas_new(512, 512);
   status(dir, "kit-draw-done", "");
-  let ncells = text_gpu::atlas_build(&mut at, &mut c, &fnt, &lay1, &lay2, tpx, 2000, gfx::rgb(24, 28, 40));
+  let ncells = text_gpu::atlas_build(&mut at, &mut c, &fnt, &lay1, &lay2, &lablay, tpx, 2000, gfx::rgb(24, 28, 40));
   status(dir, "atlas-done", "cells=" + to_string(ncells));
   let fbh = gfx::checksum(&c);
   var refpx: Vec<int64> = Vec::new();
@@ -934,8 +962,78 @@ fn main() {
     if text_gpu::atlas_upload(&at) == 1 {
       let d1 = text_gpu::draw_layout(&at, &lay1, tcol);
       let d2 = text_gpu::draw_layout(&at, &lay2, tcol);
+      let d3 = text_gpu::draw_layout(&at, &lablay, tcol);
       gpu::solid();
       if d1 > 0 && d2 > 0 { txtcode = 1; }
+    }
+  }
+  // RUU_DUMP_GPULABEL=<row> writes the label strip of one grid row at 1:1, read back from the
+  // presented surface: the GPU pass's own ink for those labels. Row 2 carries three labels, so
+  // one strip shows three strings at once.
+  let glabel = (os::env("RUU_DUMP_GPULABEL") ?? "");
+  if glabel != "" {
+    var lrow: uint64 = 2;
+    if glabel == "0" { lrow = 0; }
+    if glabel == "1" { lrow = 1; }
+    if glabel == "3" { lrow = 3; }
+    let ncell = label_cols(lrow);
+    var ly0: int64 = sh;
+    var ly1: int64 = 0;
+    var ci2: uint64 = 0;
+    while ci2 < ncell {
+      let r2 = label_rect(&fnt, cell_at(&sgrid, lrow, ci2), label_name(lrow, ci2), lpx);
+      if r2.y < ly0 { ly0 = r2.y; }
+      if r2.y + r2.h > ly1 { ly1 = r2.y + r2.h; }
+      ci2 += 1;
+    }
+    var lines: Vec<string> = Vec::new();
+    lines.push("P3\n" + to_string(sw) + " " + to_string(ly1 - ly0) + "\n255");
+    var yy4: int64 = ly0;
+    while yy4 < ly1 {
+      var line = "";
+      var xx4: int64 = 0;
+      while xx4 < sw {
+        let v = gpu::read_px(xx4, yy4);
+        line = line + to_string((v / 16777216) % 256) + " " + to_string((v / 65536) % 256) + " " + to_string((v / 256) % 256) + " ";
+        xx4 += 1;
+      }
+      lines.push(line);
+      yy4 += 1;
+    }
+    var body = "";
+    var li3: uint64 = 0;
+    while li3 < lines.len() { body = body + lines[li3] + "\n"; li3 += 1; }
+    match fs::write_text(dir + "/gpu-label.ppm", body) {
+      Ok(_) => { status(dir, "gpu-label", "row=" + to_string(lrow) + " y=" + to_string(ly0) + ".." + to_string(ly1)); }
+      Err(e) => { status(dir, "gpu-label", e.code); }
+    }
+  }
+  // RUU_DUMP_GPUGRID=1 writes the presented surface from the top of the grid to the bottom edge,
+  // every second pixel, read back one pixel at a time. This is the GPU pass's own ink: a label
+  // that only the CPU shaper drew cannot appear in it.
+  if (os::env("RUU_DUMP_GPUGRID") ?? "") == "1" {
+    let gy0 = gtop - ((8.0 * gs) as int64);
+    let gh = sh - gy0;
+    var lines: Vec<string> = Vec::new();
+    lines.push("P3\n" + to_string(sw / 2) + " " + to_string(gh / 2) + "\n255");
+    var yy3: int64 = 0;
+    while yy3 < gh {
+      var line = "";
+      var xx3: int64 = 0;
+      while xx3 < sw {
+        let v = gpu::read_px(xx3, yy3 + gy0);
+        line = line + to_string((v / 16777216) % 256) + " " + to_string((v / 65536) % 256) + " " + to_string((v / 256) % 256) + " ";
+        xx3 += 2;
+      }
+      lines.push(line);
+      yy3 += 2;
+    }
+    var body = "";
+    var li2: uint64 = 0;
+    while li2 < lines.len() { body = body + lines[li2] + "\n"; li2 += 1; }
+    match fs::write_text(dir + "/gpu-grid.ppm", body) {
+      Ok(_) => { status(dir, "gpu-grid", "written " + to_string(sw / 2) + "x" + to_string(gh / 2)); }
+      Err(e) => { status(dir, "gpu-grid", e.code); }
     }
   }
   let texcode = packed % 16;
@@ -968,7 +1066,7 @@ fn main() {
   var dbg3: string = "";
   var i: int64 = 0;
   let tot = rw * cdh;
-  while i < tot {
+  while i < tot && !skipdiff {
     let g = gpu::read_px(i % rw + ox, i / rw + oy);
     let d = chan_diff(g, refpx[i as uint64] as uint32);
     if d == 0 { same += 1; }
@@ -1119,6 +1217,7 @@ fn main() {
           if text_gpu::atlas_upload(&at) == 1 {
             text_gpu::draw_layout(&at, &lay1, tcol);
             text_gpu::draw_layout(&at, &lay2, tcol);
+            text_gpu::draw_layout(&at, &lablay, tcol);
             gpu::solid();
           }
         }

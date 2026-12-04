@@ -99,7 +99,7 @@ pub fn all_layouts(f: &ttf::Font, runs: &Vec<kittext::Run>, px: int64) -> Vec<in
 pub fn atlas_for_runs(at: &mut text_gpu::Atlas, c: &mut gfx::Canvas, f: &ttf::Font, runs: &Vec<kittext::Run>, px: int64, strip_y: int32, bg: uint32) -> int64 {
   let lay = all_layouts(f, runs, px);
   let empty: Vec<int64> = Vec::new();
-  return text_gpu::atlas_build(at, c, f, &lay, &empty, px, strip_y, bg);
+  return text_gpu::atlas_build(at, c, f, &lay, &empty, &empty, px, strip_y, bg);
 }
 
 // GPU draw of all runs as tinted quads. The atlas must hold their glyphs and be uploaded
