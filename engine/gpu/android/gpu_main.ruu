@@ -306,7 +306,9 @@ fn main() {
   let oxf = ox as float64;
   let oyf = oy as float64;
 
+  status(dir, "canvas-new", to_string(sw) + "x" + to_string(sh));
   var c = gfx::new_canvas(sw as int32, sh as int32);
+  status(dir, "canvas-ok", "");
   // font for the text element (embedded b64, same pattern as the calc demo)
   var fb64: string = "";
   let fchunks = font_data::font_b64();
@@ -317,8 +319,10 @@ fn main() {
     Ok(d) => { fdata = d; }
     Err(e) => { status(dir, "font-failed", "b64"); return; }
   }
+  status(dir, "font-bytes", "len=" + to_string(binary::len(fdata)));
   var fnt = ttf::parse(fdata);
   if !fnt.ok { status(dir, "font-failed", "parse"); return; }
+  status(dir, "font-ok", "");
   let tpx = (13.0 * f) as int64;
   // LTR line snapped to whole device px: subpixel phase 0, so the GPU atlas
   // draw must match the CPU reference texel-for-texel (the Arabic line below
@@ -328,8 +332,10 @@ fn main() {
   let tx2 = ((ox as float64 + 226.0 * f) * 256.0) as int64;
   let ty2 = ((oy as float64 + 284.0 * f) * 256.0) as int64;
   let tcol = gfx::rgb(242, 227, 198);
+  status(dir, "layout-start", "");
   let lay1 = shape::layout_ltr(&fnt, "Ruu GPU", tx1, ty1, tpx);
   let lay2 = shape::layout_rtl(&fnt, "العربية", tx2, ty2, tpx);
+  status(dir, "layout-done", "");
   // opt-in resolve FBO (device-safe readback): RUU_GFX_RESOLVE=1 renders the
   // scene into a single-sampled FBO and presents it at swap. Readbacks then
   // hit the FBO, which survives swap and is never MSAA-undefined. Must come
@@ -356,12 +362,14 @@ fn main() {
   // the fractional-spacing lerp reconciliation between CPU, shim and device
   var brad: int64 = ((8.0 * f) + 0.5) as int64;
   if brad < 1 { brad = 1; }
+  status(dir, "scene-parts", "brad=" + to_string(brad));
 
   // pass 0: coverage map (red channel = CPU cover), captured from the fb
   gfx::clear(&mut c, gfx::rgb(0, 0, 0));
   paths::fill(&mut c, &st, gfx::rgb(255, 0, 0));
   paths::fill(&mut c, &dn, gfx::rgb(255, 0, 0));
   var covs: Vec<int64> = Vec::new();
+  status(dir, "pass0-start", "w=" + to_string(rw) + " h=" + to_string(cdh));
   var yy: int64 = 0;
   while yy < cdh {
     var xx: int64 = 0;
@@ -372,6 +380,7 @@ fn main() {
     yy += 1;
   }
 
+  status(dir, "pass0-done", "covs=" + to_string(covs.len() as int64));
   // pass 1: CPU reference scene in the fb
   gfx::clear(&mut c, gfx::rgb(24, 28, 40));
   paths::fill(&mut c, &st, gfx::rgb(240, 90, 60));
@@ -480,12 +489,15 @@ fn main() {
     }
     yy += 1;
   }
+  status(dir, "pass1-done", "");
   // put the reference on screen, hash it
   unsafe { ruu_gfx_clear(0, 0, 0); }
   let ok0 = unsafe { ruu_gfx_blit(0, 0) };
+  status(dir, "blit-done", "ok=" + to_string(ok0));
   let surfh_cpu = unsafe { ruu_gfx_hash_rgb(ox, oy, rw, cdh) };
   let ge0 = unsafe { ruu_gfx_gl_error() };
   unsafe { ruu_gfx_swap(); }
+  status(dir, "first-swap", "");
   status(dir, "cpu-on-screen", "FBH=" + to_string(fbh) + " SURFH_CPU=" + surfh_cpu + " glerr=" + to_string(ge0) + " blit=" + to_string(ok0) + " surf=" + to_string(sw) + "x" + to_string(sh) + " msaa=" + to_string(msaa) + " scale=" + to_string(f));
   unsafe { ruu_gfx_sleep(4000); }
 

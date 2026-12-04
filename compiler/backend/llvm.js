@@ -6573,6 +6573,11 @@ static void ruu_fd_dec(int fd, long v) {
 void ruu_step(const char* msg) {
   int n = ruu_step_n;
   if (n < RUU_STEP_SLOTS) { ruu_steps[n] = msg; ruu_step_n = n + 1; }
+#ifdef RUU_ANDROID
+  // steps.txt needs run-as, which needs a debuggable package; logcat does not. A breadcrumb
+  // that cannot be read is not a breadcrumb.
+  __android_log_write(4, "ruu", msg);
+#endif
   const char* d = getenv("GFX_DIR");
   if (!d) return;
   char p[320];

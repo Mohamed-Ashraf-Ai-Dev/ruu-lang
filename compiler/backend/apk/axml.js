@@ -45,6 +45,7 @@ const A_TARGET_SDK = 0x01010270;
 const A_EXPORTED = 0x01010010;
 const A_SCREEN_ORIENTATION = 0x01010227;
 const A_EXTRACT_NATIVE_LIBS = 0x010104ea; // android:extractNativeLibs
+const A_DEBUGGABLE = 0x0101000f; // android:debuggable
 
 const T_STRING = 0x03;
 const T_INT_DEC = 0x10;
@@ -81,9 +82,9 @@ export function writeManifest(spec) {
   ];
   const sp = stringPool(strings);
   const i = (s) => sp.idx.get(s);
-  const resMapIds = [A_THEME, A_NAME, A_LABEL, A_ICON, A_VERSION_CODE, A_VERSION_NAME, A_MIN_SDK, A_TARGET_SDK, A_EXPORTED, A_SCREEN_ORIENTATION, A_EXTRACT_NATIVE_LIBS];
+  const resMapIds = [A_THEME, A_NAME, A_LABEL, A_ICON, A_VERSION_CODE, A_VERSION_NAME, A_MIN_SDK, A_TARGET_SDK, A_EXPORTED, A_SCREEN_ORIENTATION, A_EXTRACT_NATIVE_LIBS, A_DEBUGGABLE];
   // attribute name indices must be the first resMapIds.length strings; rebuild pool with that guarantee
-  const nameStrs = ['theme', 'name', 'label', 'icon', 'versionCode', 'versionName', 'minSdkVersion', 'targetSdkVersion', 'exported', 'screenOrientation', 'extractNativeLibs'];
+  const nameStrs = ['theme', 'name', 'label', 'icon', 'versionCode', 'versionName', 'minSdkVersion', 'targetSdkVersion', 'exported', 'screenOrientation', 'extractNativeLibs', 'debuggable'];
   const all = [...nameStrs, ...strings.filter((s) => !nameStrs.includes(s))];
   const sp2 = stringPool(all);
   const j = (s) => sp2.idx.get(s);
@@ -112,6 +113,9 @@ export function writeManifest(spec) {
   // extractNativeLibs=true: the installer must unpack lib/<abi>/*.so into the app's
   // lib directory. Without it an uncompressed library can end up never extracted,
   // and System.loadLibrary then fails at run time with no clue at install time.
+  // debuggable=true so `adb shell run-as <pkg>` works: it is the only way to read the app's own
+  // files (steps.txt, crash.txt, resp.txt) off a CI emulator. These are demo/test APKs.
+  if (spec.debuggable !== false) appAttrs.push(A('debuggable', 0xffffffff, T_INT_BOOL, 0xffffffff));
   appAttrs.push(A('extractNativeLibs', 0xffffffff, T_INT_BOOL, 0xffffffff));
   chunks.push(startEl(j('application'), appAttrs));
   const actAttrs = [
