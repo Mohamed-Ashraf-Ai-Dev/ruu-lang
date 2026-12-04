@@ -98,6 +98,27 @@ install_strict "$(ls out/*gpu2*.apk | head -1)" dev.ruu.gpu2
   done
 } | tee -a "$SHOTS/install.txt"
 
+# wait_for_log <package> <extended-regex> <max-seconds> : poll the ruu logcat tag until the
+# program says it got somewhere. A demo that does seconds of CPU work before its first present
+# needs tens of seconds on an emulator, and a fixed sleep either wastes minutes or photographs a
+# black screen. This waits for the program's own words instead of guessing.
+wait_for_log() {
+  pkg=$1
+  pat=$2
+  max=$3
+  i=0
+  while [ "$i" -lt "$max" ]; do
+    if adb logcat -d -s ruu:I 2>/dev/null | grep -qE "$pat"; then
+      echo "logcat marker /$pat/ for $pkg after ${i}s" | tee -a "$SHOTS/taps.txt"
+      return 0
+    fi
+    sleep 2
+    i=$((i + 2))
+  done
+  echo "::warning::no logcat marker /$pat/ for $pkg within ${max}s" | tee -a "$SHOTS/taps.txt"
+  return 1
+}
+
 # tap_label <label> : tap the centre of the UI node whose text contains <label>.
 # Uses a uiautomator dump so it follows the real layout at whatever resolution is in effect;
 # falls back to a proportional tap near the bottom of the screen.
@@ -165,8 +186,15 @@ run_app() {
       2) tap_label "Create the surface only" ;;
       3) tap_label "Run the program" ;;
     esac
-    sleep 3
-    shoot "$pkg" "$pre-$n-tapped.png" "$wait_s"
+    if [ "$n" = "3" ]; then
+      # "Run the program" is the only step that does real work. Wait for the app to report a
+      # finished frame before photographing it; the cap is generous because a software-GL
+      # emulator is far slower than the host for the same CPU loops.
+      wait_for_log "$pkg" "stage done|gfx swap #1|mark frame 1|stage font-failed" "$wait_s"
+    else
+      sleep 3
+    fi
+    shoot "$pkg" "$pre-$n-tapped.png" 0
     if [ "$n" = "3" ]; then
       # A second look later: a demo that draws once and then presents a black frame looks
       # identical to a demo that never drew if you only ever take one picture.
@@ -179,8 +207,8 @@ run_app() {
   cp -f "$SHOTS/$pre-3-tapped.png" "$SHOTS/$pre-final.png" 2>/dev/null || true
 }
 
-run_app dev.ruu.kitdemo kit 20
-run_app dev.ruu.gpu2 gpu 40
+run_app dev.ruu.kitdemo kit 60
+run_app dev.ruu.gpu2 gpu 240
 
 cp -f "$SHOTS/kit-3-tapped.png" "$SHOTS/kit.png" 2>/dev/null || true
 cp -f "$SHOTS/gpu-3-tapped.png" "$SHOTS/gpu.png" 2>/dev/null || true
