@@ -39,25 +39,55 @@ const chromeBin = ['google-chrome', 'chromium', 'chromium-browser'].find((b) => 
 
 async function drive(file, stdin, args) {
   const port = 9800 + Math.floor(Math.random() * 400);
-  const chrome = spawn(chromeBin, ['--headless=new', '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(dir, 'chr-'))}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
-  let chromeErr = '';
-  chrome.stderr.on('data', (d) => { chromeErr = (chromeErr + d).slice(-4000); });
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  try {
-    // Poll the DevTools endpoint with bounded backoff: on a loaded CI box headless
-    // Chrome can take many seconds to open its debugging port. Fail with a message
-    // that says so instead of a bare undefined.webSocketDebuggerUrl.
-    let page;
+  // One launch attempt: poll the DevTools endpoint with bounded backoff (on a loaded CI box
+  // headless Chrome can take many seconds to open its debugging port). The result says exactly
+  // how it ended - a page target, chrome exiting early, or a timeout - so the caller can retry
+  // once and the failure message can name which of the two happened. The battery flake this
+  // pins: Chrome logged "DevTools listening on ws://..." yet the 45s probe reported the
+  // endpoint missing; the probe now also records the last fetch error and what /json returned.
+  const launch = () => {
+    const chrome = spawn(chromeBin, ['--headless=new', '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(dir, 'chr-'))}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+    chrome.err = '';
+    chrome.stderr.on('data', (d) => { chrome.err = (chrome.err + d).slice(-4000); });
+    return chrome;
+  };
+  const waitForPage = async (chrome, budgetMs) => {
     let delay = 100;
-    const deadline = Date.now() + 45000;
-    while (!page && Date.now() < deadline) {
-      if (chrome.exitCode !== null || chrome.signalCode !== null) {
-        throw new Error(`headless chrome (${chromeBin}) exited before its DevTools endpoint came up (code ${chrome.exitCode}, signal ${chrome.signalCode}): ${chromeErr.trim()}`);
-      }
-      try { page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === 'page'); } catch { /* not up yet */ }
-      if (!page) { await sleep(delay); delay = Math.min(delay * 1.5, 1000); }
+    let lastFetchErr = '';
+    let lastTargets = '';
+    const deadline = Date.now() + budgetMs;
+    while (Date.now() < deadline) {
+      if (chrome.exitCode !== null || chrome.signalCode !== null) return { exited: true };
+      try {
+        const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+        lastTargets = targets.map((t) => t.type).join(',');
+        const page = targets.find((t) => t.type === 'page');
+        if (page) return { page };
+      } catch (e) { lastFetchErr = String(e && e.cause && e.cause.code || e && e.message || e); }
+      await sleep(delay);
+      delay = Math.min(delay * 1.5, 1000);
     }
-    if (!page) throw new Error(`headless chrome DevTools endpoint did not come up within 45s on port ${port}: ${chromeErr.trim()}`);
+    return { timeout: true, lastFetchErr, lastTargets };
+  };
+  let chrome;
+  let page;
+  let firstResult;
+  try {
+    for (let attempt = 1; attempt <= 2 && !page; attempt++) {
+      chrome = launch();
+      const res = await waitForPage(chrome, 90000);
+      if (res.page) { page = res.page; break; }
+      firstResult = res;
+      if (res.exited) break; // a chrome that cannot stay up is not helped by a relaunch here
+      try { chrome.kill('SIGKILL'); } catch { /* already gone */ }
+    }
+    if (!page) {
+      const how = firstResult && firstResult.exited
+        ? `chrome exited before its DevTools endpoint came up (code ${chrome.exitCode}, signal ${chrome.signalCode})`
+        : `chrome stayed up but no page target appeared within 90s x2 attempts (last fetch error: ${firstResult && firstResult.lastFetchErr || 'none'}, last /json target types: [${firstResult && firstResult.lastTargets || ''}])`;
+      throw new Error(`headless chrome (${chromeBin}) DevTools probe failed on port ${port}: ${how}: ${chrome.err.trim()}`);
+    }
     const ws = new WebSocket(page.webSocketDebuggerUrl);
     await new Promise((r) => ws.addEventListener('open', r));
     let id = 0;
@@ -76,7 +106,7 @@ async function drive(file, stdin, args) {
     const elapsed = () => `${((Date.now() - t0) / 1000).toFixed(1)}s`;
     const diagnostics = (why) => {
       const console_tail = consoleLog.slice(-10).join(' | ') || '<none>';
-      throw new Error(`${why} after ${elapsed()} (port ${port}); page console: ${console_tail}; chrome stderr: ${chromeErr.trim().slice(-500) || '<empty>'}`);
+      throw new Error(`${why} after ${elapsed()} (port ${port}); page console: ${console_tail}; chrome stderr: ${chrome.err.trim().slice(-500) || '<empty>'}`);
     };
     const ev = async (expression) => (await send('Runtime.evaluate', { expression, returnByValue: true })).result.result.value;
     await send('Page.navigate', { url: `file://${file}` });

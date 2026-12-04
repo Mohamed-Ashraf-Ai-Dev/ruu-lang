@@ -50,10 +50,16 @@ test('freed shapes show no growth between 1M and 4M iterations, native and wasm'
     const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', src, `--backend=${be}`, `--out=${out}`, '--cap=args'], { encoding: 'utf8' });
     assert.equal(b.status, 0, b.stdout + b.stderr);
     const [cmd, pre] = be === 'llvm' ? [join(out, 'program'), []] : [process.execPath, [join(out, 'program.mjs')]];
+    // wasm runs under node: V8's baseline and the wasm memory high-water mark (64 KiB pages,
+    // never returned) make a 1M-vs-4M comparison read one-time warm-up as growth. Measured on
+    // vecstring at 1M/4M/8M/16M: 65412/65676/65300/65420 kB - flat, so no per-iteration leak,
+    // but a single small-vs-big pair can jitter past 1 MiB on a loaded runner. wasm therefore
+    // compares 4M against 16M: warm-up cancels, and a real leak would be 4x more visible.
+    const [smallN, bigN, span] = be === 'wasm' ? ['4000000', '16000000', 12000000] : ['1000000', '4000000', 3000000];
     for (const shape of SHAPES0) {
-      const small = rss(cmd, [...pre, shape, '1000000']);
-      const big = rss(cmd, [...pre, shape, '4000000']);
-      assert.ok(big - small <= 1024, `${be} ${shape}: peak memory grew ${big - small} kB between 1M and 4M iterations (that is a leak of about ${((big - small) * 1024 / 3000000).toFixed(2)} B per iteration)`);
+      const small = rss(cmd, [...pre, shape, smallN]);
+      const big = rss(cmd, [...pre, shape, bigN]);
+      assert.ok(big - small <= 1024, `${be} ${shape}: peak memory grew ${big - small} kB between ${smallN} and ${bigN} iterations (that is a leak of about ${((big - small) * 1024 / span).toFixed(2)} B per iteration)`);
     }
   }
 });
