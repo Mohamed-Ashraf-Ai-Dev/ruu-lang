@@ -15,6 +15,12 @@
 
 set -uo pipefail
 
+# adb and the emulator are not on PATH in a plain run step; point at the SDK explicitly.
+if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
+  ANDROID_HOME="$ANDROID_SDK_ROOT"
+fi
+export PATH="${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools:${ANDROID_HOME:-/usr/local/lib/android/sdk}/emulator:$PATH"
+
 SHOTS=${SHOTS_DIR:-shots}
 mkdir -p "$SHOTS"
 
