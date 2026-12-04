@@ -18,11 +18,49 @@ set -uo pipefail
 SHOTS=${SHOTS_DIR:-shots}
 mkdir -p "$SHOTS"
 
+# The input service is not registered the instant the emulator reports itself booted, and every
+# `adb shell input ...` in that window dies with ServiceNotFoundException (a run was lost to it
+# before a single screenshot was taken). Wait for the service, then retry each input call.
+wait_for_input() {
+  i=0
+  while [ "$i" -lt 90 ]; do
+    if adb shell service check input 2>/dev/null | grep -q found; then
+      echo "input service up after ${i}s" | tee -a "$SHOTS/taps.txt"
+      return 0
+    fi
+    i=$((i + 1))
+    sleep 1
+  done
+  echo "::warning::the input service never reported 'found'; input events may fail"
+  return 1
+}
+
+# input_cmd <args...> : one retried `adb shell input`, so a boot race cannot kill a run.
+input_cmd() {
+  try=0
+  while [ "$try" -lt 5 ]; do
+    out=$(adb shell input "$@" 2>&1)
+    case "$out" in
+      *ServiceNotFoundException*|*"Can't find service"*)
+        try=$((try + 1))
+        sleep 2
+        continue
+        ;;
+    esac
+    return 0
+  done
+  echo "::warning::adb shell input $* failed: $out" | tee -a "$SHOTS/taps.txt"
+  return 1
+}
+
 # Try to put the emulator on a phone-sized screen so the captures are comparable with device
 # captures. Report what actually took effect rather than what was asked for.
 adb shell wm size 1080x2400 >/dev/null 2>&1 || true
 adb shell wm density 440 >/dev/null 2>&1 || true
 sleep 3
+
+wait_for_input
+input_cmd keyevent 82 || true
 
 {
   echo "abilist: $(adb shell getprop ro.product.cpu.abilist | tr -d '\r')"
@@ -65,6 +103,7 @@ install_strict "$(ls out/*gpu2*.apk | head -1)" dev.ruu.gpu2
 # falls back to a proportional tap near the bottom of the screen.
 tap_label() {
   label=$1
+  adb shell service check input >/dev/null 2>&1 || wait_for_input
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
   if adb shell cat /sdcard/ui.xml > "$SHOTS/ui.xml" 2>/dev/null &&
      tr '>' '\n' < "$SHOTS/ui.xml" | grep -Fq "$label"; then
@@ -73,7 +112,7 @@ tap_label() {
     if [ -n "$b" ]; then
       set -- $b
       echo "tap '$label' at $(( ($1 + $3) / 2 )),$(( ($2 + $4) / 2 ))" | tee -a "$SHOTS/taps.txt"
-      adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 ))
+      input_cmd tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 ))
       return 0
     fi
   fi
@@ -81,7 +120,7 @@ tap_label() {
   size=$(adb shell wm size | tr -d '\r' | sed -n 's/.*: \([0-9]*\)x\([0-9]*\).*/\1 \2/p')
   set -- $size
   echo "tap '$label' by proportion (uiautomator dump unavailable)" | tee -a "$SHOTS/taps.txt"
-  adb shell input tap $(( $1 / 2 )) $(( $2 * 95 / 100 ))
+  input_cmd tap $(( $1 / 2 )) $(( $2 * 95 / 100 ))
 }
 
 # shoot <package> <png> <seconds-to-draw>

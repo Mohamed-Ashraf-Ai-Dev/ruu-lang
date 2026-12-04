@@ -36,11 +36,16 @@ test.before(async () => {
           if (at < 0) return;
           const key = /sec-websocket-key:\\s*(\\S+)/i.exec(t)[1];
           const acc = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
-          s.write('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: ' + acc + '\\r\\n\\r\\n');
-          shook = true; buf = buf.subarray(at + 4);
-          // greet the client with one unmasked text frame
+          // The 101 and the greeting go out in ONE write on purpose: a real server does exactly
+          // that, the two coalesce into one segment, and a client that throws away the tail of
+          // the handshake read loses the greeting and then waits for it until the timeout. That
+          // is the bug this test exists to catch, so the reply is never split here.
           const g = Buffer.from('hello');
-          s.write(Buffer.concat([Buffer.from([0x81, g.length]), g]));
+          s.write(Buffer.concat([
+            Buffer.from('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: ' + acc + '\\r\\n\\r\\n'),
+            Buffer.from([0x81, g.length]), g,
+          ]));
+          shook = true; buf = buf.subarray(at + 4);
         }
         for (;;) {
           if (buf.length < 2) return;

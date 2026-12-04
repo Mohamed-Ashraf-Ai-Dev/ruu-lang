@@ -14336,6 +14336,48 @@ static void net_close_all(void) { for (int i = 0; i < RUU_NET_MAX_FD; i++) if (g
 static int net_reg(net_fd_t fd) { ruu_handles_arm(); for (int i = 0; i < RUU_NET_MAX_FD; i++) if (!g_net_fds[i]) { g_net_fds[i] = fd; return 0; } return -1; }
 static void net_unreg(net_fd_t fd) { for (int i = 0; i < RUU_NET_MAX_FD; i++) if (g_net_fds[i] == fd) { g_net_fds[i] = 0; return; } }
 
+// Bytes that arrive in the same read as the websocket handshake reply belong to the first frame.
+// A server that writes the 101 and then a greeting often gets both into one segment; discarding
+// the tail of that read lost the greeting, and the next ws_recv waited for a message that had
+// already arrived (a 10 s timeout that only showed up on a loaded machine). The tail is kept per
+// socket here and handed back to ws_read_n before any further read.
+#define RUU_WS_PUSH_MAX 16
+static int g_ws_push_used[RUU_WS_PUSH_MAX];
+static net_fd_t g_ws_push_fd[RUU_WS_PUSH_MAX];
+static unsigned char* g_ws_push_buf[RUU_WS_PUSH_MAX];
+static size_t g_ws_push_len[RUU_WS_PUSH_MAX], g_ws_push_off[RUU_WS_PUSH_MAX];
+static int ws_push_slot(net_fd_t fd) {
+  for (int i = 0; i < RUU_WS_PUSH_MAX; i++) if (g_ws_push_used[i] && g_ws_push_fd[i] == fd) return i;
+  return -1;
+}
+static void ws_push_clear(net_fd_t fd) {
+  int i = ws_push_slot(fd);
+  if (i < 0) return;
+  free(g_ws_push_buf[i]);
+  g_ws_push_buf[i] = NULL; g_ws_push_len[i] = 0; g_ws_push_off[i] = 0; g_ws_push_used[i] = 0;
+}
+static void ws_push_set(net_fd_t fd, const unsigned char* d, size_t n) {
+  ws_push_clear(fd);
+  if (n == 0) return;
+  int i = -1;
+  for (int k = 0; k < RUU_WS_PUSH_MAX; k++) if (!g_ws_push_used[k]) { i = k; break; }
+  if (i < 0) return; // no slot: the frame is read from the socket instead, never silently dropped
+  unsigned char* b = (unsigned char*)malloc(n);
+  if (!b) return;
+  memcpy(b, d, n);
+  g_ws_push_used[i] = 1; g_ws_push_fd[i] = fd; g_ws_push_buf[i] = b; g_ws_push_len[i] = n; g_ws_push_off[i] = 0;
+}
+static size_t ws_push_take(net_fd_t fd, unsigned char* out, size_t n) {
+  int i = ws_push_slot(fd);
+  if (i < 0) return 0;
+  size_t avail = g_ws_push_len[i] - g_ws_push_off[i];
+  size_t k = avail < n ? avail : n;
+  if (k) memcpy(out, g_ws_push_buf[i] + g_ws_push_off[i], k);
+  g_ws_push_off[i] += k;
+  if (g_ws_push_off[i] >= g_ws_push_len[i]) ws_push_clear(fd);
+  return k;
+}
+
 #ifdef RUU_NET_TLS
 // ---- TLS on interactive sockets (wss) ----
 // A wss socket outlives the call that opened it, so its BearSSL contexts live in this slot
@@ -14390,7 +14432,7 @@ static int ws_write_all(net_fd_t fd, const unsigned char* d, size_t n, long long
   if (br_sslio_write_all(&s->ioc, d, n) < 0 || br_sslio_flush(&s->ioc) < 0) return net_now_ms() >= deadline ? 0 : -1;
   return 1;
 }
-static int ws_read_n(net_fd_t fd, unsigned char* out, size_t n, long long deadline) {
+static int ws_read_n_raw(net_fd_t fd, unsigned char* out, size_t n, long long deadline) {
   ruu_ws_tls_slot* s = ws_tls_find(fd);
   if (!s) return net_read_n(fd, out, n, deadline);
   size_t got = 0;
@@ -14406,8 +14448,14 @@ static int ws_read_n(net_fd_t fd, unsigned char* out, size_t n, long long deadli
 // No TLS in this build: wss is refused in ws_connect, and the framing path stays plain.
 static void ws_tls_drop(net_fd_t fd) { (void)fd; }
 static int ws_write_all(net_fd_t fd, const unsigned char* d, size_t n, long long deadline) { return net_write_n(fd, d, n, deadline); }
-static int ws_read_n(net_fd_t fd, unsigned char* out, size_t n, long long deadline) { return net_read_n(fd, out, n, deadline); }
+static int ws_read_n_raw(net_fd_t fd, unsigned char* out, size_t n, long long deadline) { return net_read_n(fd, out, n, deadline); }
 #endif
+// Frame reads drain the handshake tail first (see the push table above), then the socket.
+static int ws_read_n(net_fd_t fd, unsigned char* out, size_t n, long long deadline) {
+  size_t k = ws_push_take(fd, out, n);
+  if (k == n) return 1;
+  return ws_read_n_raw(fd, out + k, n - k, deadline);
+}
 static int ws_read_some_plain(net_fd_t fd, unsigned char* out, size_t len, long long deadline) {
   int w = net_wait(fd, POLLIN, deadline);
   if (w == 0) return 0;
@@ -14765,6 +14813,8 @@ char* ruu_std_net_ws_connect(const char* url) {
   }
   if (!okacc) { ws_tls_drop(fd); net_sock_close(fd); return std_err("net::protocol", "the handshake accept key does not match"); }
   if (net_reg(fd) != 0) { ws_tls_drop(fd); net_sock_close(fd); return std_err("net::connect", "too many open sockets"); }
+  // Anything after the blank line is already the peer's first frame, not handshake text.
+  ws_push_set(fd, buf + at + 4, n - (at + 4));
   return std_ok_i64((int64_t)fd);
 }
 char* ruu_std_net_ws_send_text(int64_t fdv, const char* s) {
@@ -14806,6 +14856,7 @@ char* ruu_std_net_ws_recv_text(int64_t fdv) {
 }
 int64_t ruu_std_net_ws_close(int64_t fdv) {
   net_fd_t fd = (net_fd_t)fdv;
+  ws_push_clear(fd);
   net_ws_send_frame(fd, 8, NULL, 0);
   ws_tls_drop(fd);
   net_unreg(fd);
