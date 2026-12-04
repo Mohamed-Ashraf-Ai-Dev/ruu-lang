@@ -110,8 +110,8 @@ jobs:
           set -euo pipefail
           export RUU_ZIG="$HOME/zig/zig"
           mkdir -p out
-          node bin/ruu.js build android examples/kit-demo/kitdemo.ruu --package=dev.ruu.kitdemo --name="Ruu Kit" --version-code=38 --cap=env --out=out
-          node bin/ruu.js build android engine/gpu/android/gpu_main.ruu --package=dev.ruu.gpu2 --name="Ruu GPU" --version-code=38 --out=out
+          node bin/ruu.js build android examples/kit-demo/kitdemo.ruu --package=dev.ruu.kitdemo --name="Ruu Kit" --version-code=39 --cap=env --out=out
+          node bin/ruu.js build android engine/gpu/android/gpu_main.ruu --package=dev.ruu.gpu2 --name="Ruu GPU" --version-code=39 --out=out
           ls -l out
           shasum -a 256 out/*.apk
 

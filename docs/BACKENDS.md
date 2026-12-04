@@ -435,6 +435,20 @@ of failure to read:
   to files rather than pipes when it needs the bytes a crash would otherwise take with it
   (`tools/wasm-crash-probe.mjs`).
 
+### Memory sizing
+
+A wasm build links with `-Wl,-z,stack-size=268435456` and `-Wl,--initial-memory=536870912`: a
+256 MiB stack, which has to sit inside the initial linear memory, and 512 MiB of initial memory to
+hold it. The heap does not need any of that - `ruu_wasm_take` grows the memory on demand - and the
+initial memory is reserved rather than committed: a child running a small program shows about
+110 MB of `VmSize` and 17 MB of `VmRSS` on this machine, not 512 MB. The size is not smaller by
+default because node has been seen to fault when a program touches tens of megabytes of memory
+that grew from a small initial size.
+
+`RUU_WASM_STACK_MB` and `RUU_WASM_INITIAL_MB` override both for an experiment (a 16 MiB stack with
+32 MiB of initial memory builds and runs the conformance programs fine). They are a knob for
+finding a fault, not a policy: a program that recurses deeper than the stack traps.
+
 The module is linked with `-s` unless the build is `--mode=debug`, so the DWARF sections and
 the name section are dropped: they were 92% of a game-sized module (1.57 MB of 1.71 MB) and
 98% of hello world. Code and data are identical either way, so behaviour does not change;

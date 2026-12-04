@@ -12,7 +12,7 @@
 //   node tools/wasm-crash-probe.mjs --stdin-bytes=1000000 # override the stdin sizes
 //
 // RUU_ZIG must point at a zig that can compile to wasm32-wasi (the same one the backend uses).
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, appendFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, appendFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { spawnSync, spawn } from 'node:child_process';
@@ -96,6 +96,14 @@ const CASES = [
     source: 'fn main() {\n  var i: int64 = 0;\n  var keep = "";\n  while i < 2000 { keep = keep + "abc"; i += 1; }\n  print(to_string(len(keep)));\n}\n',
   },
   {
+    // A program that never finishes, on purpose: the only way to test the probe's own HUNG path -
+    // the deadline, the process snapshot, the diagnostic report and its raw stack text - without
+    // waiting for the runner to hang. It runs only when named with --only.
+    name: 'spin_forever',
+    slow: true,
+    source: 'fn main() {\n  var i: int64 = 0;\n  while i >= 0 { i += 1; }\n}\n',
+  },
+  {
     name: 'kvstore',
     file: join(root, 'examples/kvstore.ruu'),
     stdin: 0,
@@ -125,6 +133,7 @@ function runChild(dir, outDir, env, stdinFd) {
       join(outDir, 'program.mjs'),
     ], { cwd: outDir, env, stdio: [stdinFd === null ? 'ignore' : stdinFd, outFd, errFd] });
     let timedOut = false;
+    let diag = '';
     let gdb = '';
     let gdbDone = false;
     const attach = () => {
@@ -143,8 +152,38 @@ function runChild(dir, outDir, env, stdinFd) {
       if (child.exitCode !== null) return;
       if (gdb && gdb !== 'gdb-unavailable') return;
       try { child.kill('SIGSEGV'); } catch {}
-    }, Math.max(1500, CASE_TIMEOUT_MS - 1500));
-    const killTimer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, CASE_TIMEOUT_MS);
+    }, Math.max(800, Math.floor(CASE_TIMEOUT_MS * 0.6)));
+    // What the child was doing when the deadline came: resident size, threads, the cgroup's own
+    // memory accounting, and which kernel wait each thread is parked in. A write that never
+    // returns and a thread starved of memory look identical from outside and completely different
+    // in wchan and memory.events.
+    const snapshot = () => {
+      const pid = child.pid;
+      const read = (p) => { try { return readText(p, 'utf8'); } catch { return ''; } };
+      const out = [];
+      const st = read(`/proc/${pid}/status`);
+      for (const key of ['VmRSS', 'VmSize', 'VmSwap', 'Threads']) {
+        const m = new RegExp(`^${key}:\\s*(.*)$`, 'm').exec(st);
+        if (m) out.push(`${key}=${m[1].trim()}`);
+      }
+      const cg = read(`/proc/${pid}/cgroup`).trim().split('\n').filter(Boolean).pop() ?? '';
+      if (cg) {
+        const rel = cg.split(':').pop();
+        for (const f of ['memory.current', 'memory.events', 'memory.max', 'cpu.stat']) {
+          const v = read(`/sys/fs/cgroup${rel}/${f}`).trim().replace(/\n/g, ';');
+          if (v) out.push(`${f}=${v.slice(0, 200)}`);
+        }
+      }
+      const tasks = (() => { try { return readdirSync(`/proc/${pid}/task`); } catch { return []; } })();
+      const waits = tasks.map((t) => `${t}:${read(`/proc/${pid}/task/${t}/wchan`).trim() || '?'}`).slice(0, 8);
+      if (waits.length) out.push(`wchan=${waits.join(',')}`);
+      return out.join(' ');
+    };
+    const killTimer = setTimeout(() => {
+      timedOut = true;
+      diag = snapshot();
+      child.kill('SIGKILL');
+    }, CASE_TIMEOUT_MS);
 
     child.on('close', (code, signal) => {
       clearTimeout(killTimer);
@@ -154,7 +193,7 @@ function runChild(dir, outDir, env, stdinFd) {
       let stdout = '', stderr = '';
       try { stdout = readText(outPath, 'utf8'); } catch {}
       try { stderr = readText(errPath, 'utf8'); } catch {}
-      resolve({ status: code, signal, error: null, stdout, stderr, timedOut, gdb });
+      resolve({ status: code, signal, error: null, stdout, stderr, timedOut, gdb, diag });
     });
     child.on('error', (e) => {
       clearTimeout(killTimer); clearTimeout(gdbTimer);
@@ -211,20 +250,46 @@ async function runCase(c) {
   // root lands somewhere unexpected says so in the CASE line.
   line += ` cwd=${outDir} fs_root=${JSON.stringify(buildEnv.RUU_FS_ROOT ?? '(unset)')} fs_root_resolved=${resolve(buildEnv.RUU_FS_ROOT ?? outDir)}`;
   if (r.timedOut) line += ` last_stdout=${JSON.stringify(r.stdout.slice(-300))} last_stderr=${JSON.stringify(r.stderr.slice(-300))}`;
+  if (r.diag) line += ` diag=${JSON.stringify(r.diag.slice(0, 900))}`;
   if (r.gdb) line += ` gdb=${JSON.stringify(r.gdb.slice(0, 900))}`;
   if (died) {
     // Re-run the same child with the harness tracing every host import: the last trace line names
     // the import that was running and the wasm memory size at that moment, which is the one fact a
     // bare signal does not carry.
+    // The trace rerun has its own deadline: it re-runs the same program, so if the program hangs
+    // this rerun hangs too, and without a timeout it hung the probe itself - the instrument
+    // waiting for ever on the thing it is measuring.
     const tr = spawnSync(process.execPath, ['--no-warnings', join(outDir, 'program.mjs')], {
       input: stdinFd === null ? undefined : readFileSync(join(dir, 'stdin.bin')),
       encoding: 'utf8', maxBuffer: 1 << 26, cwd: outDir, env: { ...buildEnv, RUU_WASM_TRACE: '1' },
+      timeout: CASE_TIMEOUT_MS, killSignal: 'SIGKILL',
     });
     const traces = String(tr.stderr ?? '').split('\n').filter((l) => l.startsWith('trace '));
     line += ` trace_rerun_status=${tr.status} trace_rerun_signal=${tr.signal} trace_lines=${traces.length}`
       + ` trace_last=${JSON.stringify(traces.slice(-5).join(' | ').slice(0, 600))}`;
   }
   if (died || r.timedOut) {
+    // The report is written while the process is dying, so it can be truncated: wait for its size
+    // to stop growing, then read it as text. JSON.parse on a half-written report was throwing
+    // away the one stack we had.
+    for (let i = 0; i < 40; i++) {
+      let a = -1, b = 0;
+      try { a = readFileSync(reportPath).length; } catch { break; }
+      await new Promise((r2) => setTimeout(r2, 100));
+      try { b = readFileSync(reportPath).length; } catch { b = 0; }
+      if (a === b && a > 0) break;
+    }
+    try {
+      const raw = readText(reportPath, 'utf8');
+      const grab = (name) => {
+        const at = raw.indexOf(name);
+        if (at < 0) return '';
+        return raw.slice(at, at + 1600).replace(/\\n/g, ' | ').slice(0, 1200);
+      };
+      line += ` report_size=${raw.length} report_js=${JSON.stringify(grab('javascriptStack'))} report_native=${JSON.stringify(grab('nativeStack'))}`;
+    } catch (e) {
+      line += ` report=none (${String(e.message).slice(0, 80)})`;
+    }
     try {
       const rep = JSON.parse(readFileSync(reportPath, 'utf8'));
       const frames = (rep.javascriptStack && rep.javascriptStack.stack) || '';
@@ -240,7 +305,8 @@ async function runCase(c) {
   return { line, died };
 }
 
-const cases = ONLY.length ? CASES.filter((c) => ONLY.includes(c.name)) : CASES;
+// The deliberately hanging case is opt-in: a default run must not spend its deadline on it.
+const cases = ONLY.length ? CASES.filter((c) => ONLY.includes(c.name)) : CASES.filter((c) => !c.slow);
 if (!cases.length) {
   console.log(`no cases matched --only=${ONLY.join(',')}; known: ${CASES.map((c) => c.name).join(',')}`);
   process.exit(0);

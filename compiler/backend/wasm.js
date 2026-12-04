@@ -236,7 +236,13 @@ export default {
       writeFileSync(join(dir, 'program.ll'), ll);
       if (gcWanted && gen.exportList.length) throw new UnsupportedByBackend('wasm', null, 'RUU_WASM_GC cannot be used in a program with export fn: the host would hold pointers the collector does not know about');
       const gcOn = gcWanted && gen.externList.length > 0; // a plain command-line program has no idle point to collect at
-      const gcDefs = (gcOn ? '#define RUU_WASM_GC 1\n#define RUU_WASM_INITIAL_MEM 536870912u\n' : '') + (gcOn && process.env.RUU_WASM_GC_TEST === '1' ? '#define RUU_WASM_GC_TEST 1\n' : '');
+      // Memory sizing is an experiment knob, not a policy: the defaults are what ships. The 256 MiB
+      // stack has to live inside the initial linear memory, which is why the initial memory is 512
+      // MiB - the heap does not need it, it grows on demand (ruu_wasm_take -> memory.grow). The
+      // comment on the link line below says why it is not smaller by default.
+      const stackMb = Number(process.env.RUU_WASM_STACK_MB ?? 256) || 256;
+      const initialMb = Number(process.env.RUU_WASM_INITIAL_MB ?? 512) || 512;
+      const gcDefs = (gcOn ? '#define RUU_WASM_GC 1\n#define RUU_WASM_INITIAL_MEM ' + (initialMb * 1048576) + 'u\n' : '') + (gcOn && process.env.RUU_WASM_GC_TEST === '1' ? '#define RUU_WASM_GC_TEST 1\n' : '');
       writeFileSync(join(dir, 'ruu_rt.c'), (gen.externList.length ? '#define RUU_WASM_HOST 1\n' : '') + gcDefs + fsDefines(opts) + capDefines(opts) + RUU_RT_C);
       // A compiler that dies (a signal, usually the out-of-memory kill on a function with very many
       // locals) or fails must reach the user as a build refusal that names the step, the signal and
@@ -260,7 +266,7 @@ export default {
       const reactor = gen.exportList.length > 0 || gen.externList.length > 0;
       // -s drops the DWARF sections and the name section: they were 92% of a game-sized wasm (1.57 MB of
       // 1.71 MB) and 98% of hello world. `--mode=debug` keeps them. Code and data are the same either way.
-      cc(['program.o', 'ruu_rt.o', '-Wl,-z,stack-size=268435456', '-Wl,--initial-memory=536870912', '-Wl,--max-memory=2147483648', ...(reactor ? ['-mexec-model=reactor', '-Wl,--export=__stack_pointer', '-Wl,--export=ruu_rt_depth_get', '-Wl,--export=ruu_rt_depth_set', '-Wl,--export=ruu_rt_heap_taken'] : []), ...(opts.mode === 'debug' ? [] : ['-s']), '-o', 'program.wasm']);
+      cc(['program.o', 'ruu_rt.o', `-Wl,-z,stack-size=${stackMb * 1048576}`, `-Wl,--initial-memory=${initialMb * 1048576}`, '-Wl,--max-memory=2147483648', ...(reactor ? ['-mexec-model=reactor', '-Wl,--export=__stack_pointer', '-Wl,--export=ruu_rt_depth_get', '-Wl,--export=ruu_rt_depth_set', '-Wl,--export=ruu_rt_heap_taken'] : []), ...(opts.mode === 'debug' ? [] : ['-s']), '-o', 'program.wasm']);
       if (opts.target === 'html') {
         return {
           backend: this.id,

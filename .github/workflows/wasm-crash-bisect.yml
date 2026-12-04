@@ -24,6 +24,10 @@ on:
         description: Seconds each case may run before it is killed and reported HUNG
         required: false
         default: '20'
+      probe_env:
+        description: Space-separated extra environment for the probe child, e.g. RUU_WASM_STACK_MB=16 RUU_WASM_INITIAL_MB=32
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -102,7 +106,7 @@ jobs:
           ARGS+=("--case-timeout=${{ inputs.case_timeout }}")
           # No pipe between the probe and its log: the probe appends each line to PROBE_LOG
           # itself, so a cancelled job still has every line the probe reached.
-          PROBE_LOG=/tmp/probe.log node tools/wasm-crash-probe.mjs "${ARGS[@]}" > /tmp/probe.stdout 2>&1 || true
+          PROBE_LOG=/tmp/probe.log env ${{ inputs.probe_env }} node tools/wasm-crash-probe.mjs "${ARGS[@]}" > /tmp/probe.stdout 2>&1 || true
           cat /tmp/probe.log 2>/dev/null || cat /tmp/probe.stdout
           echo "--- DIED/HUNG lines ---"
           grep -cE '^CASE .* (DIED|HUNG) ' /tmp/probe.log || echo "0"
