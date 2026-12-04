@@ -62,15 +62,46 @@ async function drive(file, stdin, args) {
     await new Promise((r) => ws.addEventListener('open', r));
     let id = 0;
     const pending = new Map();
-    ws.addEventListener('message', (m) => { const d = JSON.parse(m.data); if (pending.has(d.id)) { pending.get(d.id)(d); pending.delete(d.id); } });
+    const consoleLogBuf = [];
+    ws.addEventListener('message', (m) => {
+      const d = JSON.parse(m.data);
+      if (pending.has(d.id)) { pending.get(d.id)(d); pending.delete(d.id); }
+      else if (d.method === 'Runtime.consoleAPICalled') consoleLogBuf.push(d.params.args.map((a) => a.value ?? a.description ?? '').join(' '));
+      else if (d.method === 'Runtime.exceptionThrown') consoleLogBuf.push('EXCEPTION: ' + (d.params.exceptionDetails.exception?.description || d.params.exceptionDetails.text));
+    });
     const send = (method, params = {}) => new Promise((r) => { const i = ++id; pending.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
+    await send('Runtime.enable');
+    const consoleLog = consoleLogBuf;
+    const t0 = Date.now();
+    const elapsed = () => `${((Date.now() - t0) / 1000).toFixed(1)}s`;
+    const diagnostics = (why) => {
+      const console_tail = consoleLog.slice(-10).join(' | ') || '<none>';
+      throw new Error(`${why} after ${elapsed()} (port ${port}); page console: ${console_tail}; chrome stderr: ${chromeErr.trim().slice(-500) || '<empty>'}`);
+    };
     const ev = async (expression) => (await send('Runtime.evaluate', { expression, returnByValue: true })).result.result.value;
     await send('Page.navigate', { url: `file://${file}` });
-    await sleep(800);
+    // Wait for the page to really be ready: Page.navigate resolves at commit, and an
+    // evaluate that lands mid-parse (or in the old document) sees no #run button and the
+    // click silently no-ops - the run then never starts and the done-poll times out on an
+    // empty page. readyState 'complete' only fires after the deferred module script has
+    // attached the click handler.
+    let ready = false;
+    for (let i = 0; i < 150 && !ready; i++) {
+      try { ready = await ev("document.readyState === 'complete' && !!document.getElementById('run')") === true; } catch { /* still navigating */ }
+      if (!ready) await sleep(200);
+    }
+    if (!ready) diagnostics('page did not become ready within 30s after navigate');
     await ev(`document.getElementById('stdin').value=${JSON.stringify(stdin)};document.getElementById('args').value=${JSON.stringify(args)};document.getElementById('run').click();1`);
-    for (let i = 0; i < 100 && !(await ev("document.getElementById('out').dataset.done")); i++) await sleep(200);
+    let done = false;
+    for (let i = 0; i < 100 && !done; i++) {
+      done = await ev("!!document.getElementById('out') && document.getElementById('out').dataset.done === '1'") === true;
+      if (!done) await sleep(200);
+    }
+    if (!done) diagnostics('page run did not finish within the poll window');
     const res = JSON.parse(await ev("JSON.stringify({out:document.getElementById('out').textContent,status:document.getElementById('status').textContent})"));
-    ws.close();
+    // An empty capture means the page produced nothing: never let it read as a passing diff.
+    if (res.out === '' && res.status === '') diagnostics('page produced an empty capture');
+        ws.close();
     return res;
   } finally {
     // Tear the browser down on every path, including the timeout throws above, so a
