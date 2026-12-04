@@ -52,13 +52,16 @@ jobs:
       - name: Compare with the committed dex
         run: |
           set -euo pipefail
-          git status --porcelain compiler/backend/apk/wrapper/classes.dex
-          if git diff --quiet -- compiler/backend/apk/wrapper/classes.dex; then
+          # Compare the fresh build with the committed dex itself. Checking `git diff` here would
+          # always say "identical", because RUU_DEX_OUT left the tree untouched: that bug once
+          # reported byte-identical while the two files differed by 3984 bytes.
+          committed=compiler/backend/apk/wrapper/classes.dex
+          sha256sum "$RUNNER_TEMP/classes.dex" "$committed"
+          if cmp -s "$RUNNER_TEMP/classes.dex" "$committed"; then
             echo "VERDICT: the committed dex is byte-identical to a fresh build on this runner"
           else
-            echo "VERDICT: the committed dex differs from a fresh build on this runner"
+            echo "VERDICT: the committed dex differs from a fresh build on this runner ($(stat -c %s "$committed") B committed, $(stat -c %s "$RUNNER_TEMP/classes.dex") B fresh); d8 is not byte-stable across toolchain versions"
           fi
-          git diff --stat -- compiler/backend/apk/wrapper/classes.dex || true
 
 
       # Uploaded before the tests and always: when a test fails, the built dex is exactly what the
