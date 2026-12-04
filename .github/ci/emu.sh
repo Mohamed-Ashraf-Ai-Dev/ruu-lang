@@ -21,6 +21,20 @@ if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
 fi
 export PATH="${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools:${ANDROID_HOME:-/usr/local/lib/android/sdk}/emulator:$PATH"
 
+# Teardown: never leave the emulator holding the step open after the script exits.
+emu_cleanup() {
+  adb emu kill 2>/dev/null || true
+  local i
+  i=0
+  while [ "$i" -lt 30 ]; do
+    adb devices 2>/dev/null | grep -q "emulator-" || return 0
+    i=$((i + 1))
+    sleep 1
+  done
+  return 0
+}
+trap emu_cleanup EXIT
+
 SHOTS=${SHOTS_DIR:-shots}
 mkdir -p "$SHOTS"
 

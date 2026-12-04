@@ -110,8 +110,8 @@ jobs:
           set -euo pipefail
           export RUU_ZIG="$HOME/zig/zig"
           mkdir -p out
-          node bin/ruu.js build android examples/kit-demo/kitdemo.ruu --package=dev.ruu.kitdemo --name="Ruu Kit" --version-code=18 --cap=env --out=out
-          node bin/ruu.js build android engine/gpu/android/gpu_main.ruu --package=dev.ruu.gpu2 --name="Ruu GPU" --version-code=18 --out=out
+          node bin/ruu.js build android examples/kit-demo/kitdemo.ruu --package=dev.ruu.kitdemo --name="Ruu Kit" --version-code=19 --cap=env --out=out
+          node bin/ruu.js build android engine/gpu/android/gpu_main.ruu --package=dev.ruu.gpu2 --name="Ruu GPU" --version-code=19 --out=out
           ls -l out
           shasum -a 256 out/*.apk
 
@@ -127,6 +127,7 @@ jobs:
       - name: Run both apps in the emulator and screenshot
         env:
           EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          EMU_SYSIMG: system-images;android-30;google_apis;arm64-v8a
         run: |
           bash .github/ci/emu-boot.sh
           bash .github/ci/emu.sh
