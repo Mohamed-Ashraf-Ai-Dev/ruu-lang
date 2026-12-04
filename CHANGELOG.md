@@ -17,10 +17,15 @@ Labels: host-verified means built and run on the build machine; device-verified 
 - **Edge-to-edge on targetSdk 35 and up.** The wrapper pads the app by the system bars and cutout;
   `--full-bleed` opts out. New `screen` module: `area()`, `insets()`, `full_bleed()`, `available()`.
   The wrapper logs the first 12 touch-downs (raw, local, root and surface origin, insets) to
-  steps.txt. `tests/kit_hit_space.test.js` pins draw space and hit space as the same space. Host-verified;
+  files/crashlog.txt and logcat (the wrapper log). `tests/kit_hit_space.test.js` pins draw space and hit space as the same space. Host-verified;
   inset numbers on API 36 still need one tap on a `--report-gate` build.
-- **Leaks: zero measured on all six shapes, native and wasm.** Closure, `Vec`, string frees, and
-  wasm `Vec::from` array-literal temps. `tests/leak_zero.test.js`.
+- **Leaks: zero measured on all seven shapes (vecint, vecgrow, string, vecstring, structstring,
+  closurevec, movevec), native and wasm.** Closure, `Vec`, string frees, `move`-closure captured
+  `Vec` copies, and wasm `Vec::from` array-literal temps. Method: `tests/leak_zero.test.js` runs
+  every shape at 1M and 4M iterations on both backends and fails if peak memory grows more than
+  1 MiB (a 1 B/iter leak would add 3 MiB); it fails on the pre-fix `move` closure code
+  (about 96 B/iter). The older `tools/leak-check.mjs` n=100000 report has a noise floor of a few
+  B/iter and an 8 B/iter threshold, so a small reading from it alone is not a leak.
 - **Two externs for one C symbol with different signatures are refused** instead of compiling a
   wrong-ABI call; identical ones still build. AI guide fixed. `tests/extern_dup_sig.test.js`.
 - **`ruu build android main.ruu` reads the `ruu.json` beside it**, flags override.

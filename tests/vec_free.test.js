@@ -145,12 +145,15 @@ test('each escape shape is pinned: returned leaks, a by-value parameter and a tw
   assert.equal(vecFreesIn(text, 'take'), 1);
   // early() keeps its Vec to itself and has two return paths, so each one frees it.
   assert.equal(vecFreesIn(text, 'early'), 2);
-  // main() frees exactly two: `s` (a Vec<string> at the end of its block - the rule covers string
+  // main() frees exactly three: `s` (a Vec<string> at the end of its block - the rule covers string
   // elements, which are borrowed pointers, so the buffer and the block go and no element does) and
   // `c`, whose only use after the capture is `f()`, an only-called closure: the env block, the
   // capture cell and the captured Vec are all dead when the block ends, so all three are freed.
+  // A `move` closure also holds its own deep copy of `c` (the original stays with main), so the
+  // closure's environment frees that copy too: one more Vec free, a different pointer. Before v51
+  // the copy leaked, about 94 B per call natively and 134 B on wasm (shape movevec in leak_zero).
   // `p` is passed by value to take(), which frees it there; main must not free it again.
-  assert.equal(vecFreesIn(text, 'main'), 2);
+  assert.equal(vecFreesIn(text, 'main'), 3);
 });
 
 test('the escape program prints the same thing on the interpreter, wasm and llvm', () => {

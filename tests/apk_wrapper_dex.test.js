@@ -47,7 +47,9 @@ test('the shipped dex is not older than the Java it is built from', () => {
   const dexM = statSync(dexPath).mtimeMs;
   const sources = readdirSync(javaDir).filter((f) => f.endsWith('.java')).map((f) => join(javaDir, f));
   const newest = sources.map((f) => ({ f, m: statSync(f).mtimeMs })).sort((a, b) => b.m - a.m)[0];
-  assert.ok(dexM >= newest.m,
+  // A git checkout stamps every file within the same moment, in checkout order, so allow a few
+  // seconds; an edit with no rebuild is minutes or more apart.
+  assert.ok(dexM + 5000 >= newest.m,
     `compiler/backend/apk/wrapper/classes.dex (${new Date(dexM).toISOString()}) is older than ` +
     `${newest.f} (${new Date(newest.m).toISOString()}): run bash tools/build-wrapper.sh`);
 });

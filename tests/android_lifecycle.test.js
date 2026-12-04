@@ -36,3 +36,16 @@ test('the built Android library applies a new surface on the render thread', { s
     assert.ok(so.includes(Buffer.from('gfx: surface replaced')), 'the render thread applies the recorded surface');
   } finally { rmSync(d, { recursive: true, force: true }); }
 });
+
+test('the touch log goes where the emulator harness reads it', () => {
+  // step() is the wrapper's logger: it writes files/crashlog.txt and logcat tag ruu, NOT steps.txt
+  // (that file belongs to the native runtime). The gate-tap stage must read the former.
+  assert.match(java, /private void step\(String s\) \{[^}]*appendLog\(s\)/);
+  assert.match(java, /new File\(dir, "crashlog\.txt"\), true/);
+  assert.match(java, /step\("input down raw=/);
+  const emu = readFileSync(join(root, 'tools/emu.sh'), 'utf8');
+  const fn = /gate_centre_tap\(\) \{[\s\S]*?\n\}\n/.exec(emu)[0];
+  assert.ok(!/cat files\/steps\.txt/.test(fn), 'gate_centre_tap must not decide from steps.txt');
+  assert.match(fn, /wrapper_log "\$pkg"/);
+  assert.match(emu, /wrapper_log\(\) \{[\s\S]*?crashlog\.txt[\s\S]*?logcat -d -s ruu:I/);
+});

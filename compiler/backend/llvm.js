@@ -3138,6 +3138,21 @@ class FnGen {
     return !!el && VEC_ELEM_SCALARS.has(typeName(el));
   }
 
+  // The cells (and, for a Vec capture, the copied Vec) a `move` closure's environment owns.
+  emitMoveEnvFrees(env, f) {
+    (f.moveCaps ?? []).forEach((c, i) => {
+      const a = this.reg(); const cell = this.reg();
+      this.ins(`  ${a} = getelementptr i8, ptr ${env}, i64 ${(1 + i) * 8}`);
+      this.ins(`  ${cell} = load ptr, ptr ${a}`);
+      if (c.vec) {
+        const v = this.reg();
+        this.ins(`  ${v} = load ptr, ptr ${cell}`);
+        this.ins(`  call void @ruu_rt_vec_free(ptr ${v})`);
+      }
+      this.ins(`  call void @ruu_rt_free(ptr ${cell})`);
+    });
+  }
+
   // The drop stack is also flushed, without popping, on an early exit: every free that a path
   // out of the function (return) or out of a loop body (break, continue, down to the loop's
   // mark) would otherwise skip.
@@ -3151,6 +3166,7 @@ class FnGen {
         if (f.closure) {
           const r0 = this.reg();
           this.ins(`  ${r0} = load ptr, ptr ${slot.ptr}`);
+          this.emitMoveEnvFrees(r0, f);
           this.ins(`  call void @ruu_rt_free(ptr ${r0})`);
         } else if (f.cellOnly) {
           this.ins(`  call void @ruu_rt_free(ptr ${slot.ptr})`);
@@ -3182,6 +3198,7 @@ class FnGen {
         if (f.closure) {
           const r = this.reg();
           this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
+          this.emitMoveEnvFrees(r, f);
           this.ins(`  call void @ruu_rt_free(ptr ${r})`);
         } else if (f.cellOnly) {
           // A captured scalar: the cell is private to the block, the value inside is not a pointer.
@@ -3354,7 +3371,8 @@ class FnGen {
           // Captures first, then the closure: the stack is popped in reverse, so the environment
           // block goes before the cells it points at.
           for (const cap of s.closureFree.caps) this.frees().push({ name: cap.name, promoted: true, vec: cap.vec, cellOnly: !cap.vec });
-          this.frees().push({ name: s.name, closure: true });
+          const mv = s.init.isMove && this.lastClosureEnv ? this.lastClosureEnv.map((n) => { const c = s.closureFree.caps.find((x) => x.name === n); return { vec: !!(c && c.vec) }; }) : null;
+          this.frees().push({ name: s.name, closure: true, moveCaps: mv });
         }
         if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name });
         if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
@@ -6022,6 +6040,9 @@ FnGen.prototype.closureLit = function (e) {
     this.ins(`  ${addr} = getelementptr i8, ptr ${env}, i64 ${(1 + i) * 8}`);
     this.ins(`  store ptr ${cell}, ptr ${addr}`);
   });
+  // A `move` closure owns private cells and copies (the originals stay with the enclosing scope), so
+  // the owner of the closure must free those too: remember the env layout for the let that binds it.
+  this.lastClosureEnv = e.isMove ? caps.map((c) => c.name) : null;
   return new V('ptr', env, null, fnty);
 };
 

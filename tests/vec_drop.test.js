@@ -20,6 +20,17 @@ const file = join(tmp('ruu-drop-'), 'main.ruu');
 writeFileSync(file, SRC);
 const want = ruu('run', file);
 const frees = (t) => (t.match(/call void @ruu_rt_vec_free/g) ?? []).length;
+// vec_free calls per Ruu function, from the IR: the total hides which function a drop belongs to.
+const freesByFn = (t) => {
+  const out = {};
+  let fn = null;
+  for (const line of t.split('\n')) {
+    const m = /^define [^@]*@ruuf_(\w+)\(/.exec(line);
+    if (m) fn = m[1]; else if (line === '}') fn = null;
+    if (fn && /call void @ruu_rt_vec_free/.test(line)) out[fn] = (out[fn] ?? 0) + 1;
+  }
+  return out;
+};
 
 test('interpreter reference', () => {
   assert.equal(want.status, 0, want.stderr);
@@ -28,12 +39,18 @@ test('interpreter reference', () => {
 
 for (const be of ['llvm', 'wasm']) {
   const a = getBackend(be).available();
-  test(`${be}: same output, and exactly the 8 expected drops`, a.ok ? {} : { skip: a.reason }, () => {
+  test(`${be}: same output, and exactly the 10 expected drops`, a.ok ? {} : { skip: a.reason }, () => {
     const out = join(tmp('ruu-drop-o-'), 'out');
     const r = ruu('build', file, `--backend=${be}`, `--out=${out}`);
     assert.equal(r.status, 0, r.stderr);
-    // early(): 2 returns, fnbody(): 1, loops(): continue + break + fall-through, copyelem(): 1, take(v): its by-value parameter (S1b).
-    assert.equal(frees(readFileSync(join(out, 'program.ll'), 'utf8')), 8);
+    // early(): 2 returns, fnbody(): 1, loops(): continue + break + fall-through, copyelem(): 1, take(v): its by-value parameter (S1b),
+    // main(): 2, both from `let f = move || c.len()`. A move closure captures a deep copy, so there
+    // are two Vecs: the original `c`, which stays main's and is dropped at the end of main (it
+    // leaked before v51), and the closure's copy, freed with the closure's environment. Each is
+    // freed once, and they are different pointers (a double free would abort under MALLOC_CHECK_).
+    const ll = readFileSync(join(out, 'program.ll'), 'utf8');
+    assert.deepEqual(freesByFn(ll), { early: 2, fnbody: 1, loops: 3, copyelem: 1, take: 1, main: 2 });
+    assert.equal(frees(ll), 10);
     const run = be === 'llvm' ? spawnSync(join(out, 'program'), { encoding: 'utf8' }) : spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8' });
     assert.equal(run.stdout, want.stdout);
   });

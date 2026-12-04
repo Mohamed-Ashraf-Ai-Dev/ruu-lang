@@ -43,6 +43,7 @@ const SHAPES = [
   { shape: 'vecstring', expect: 'leaks', what: 'Vec<string> with one push' },
   { shape: 'structstring', expect: 'leaks', what: 'struct holding a string' },
   { shape: 'closurevec', expect: 'leaks', what: 'closure capturing a Vec' },
+  { shape: 'movevec', expect: 'freed', what: 'move closure capturing a Vec (original and copy)' },
 ];
 
 const work = mkdtempSync(join(tmpdir(), 'ruu-leakcheck-'));

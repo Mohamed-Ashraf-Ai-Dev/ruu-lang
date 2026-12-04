@@ -38,14 +38,17 @@ function wrapperDex(log) {
   };
   walk(fileURLToPath(new URL('./wrapper/dev/', import.meta.url)));
   const newest = sources.reduce((m, f) => Math.max(m, statSync(f).mtimeMs), 0);
-  if (existsSync(dexUrl) && statSync(dexUrl).mtimeMs >= newest) return readFileSync(dexUrl);
+  // A git checkout gives every file the same time, in checkout order, so the dex can look a few
+  // milliseconds older than the Java beside it. Only a real gap (an edit with no rebuild) is stale.
+  const SLACK_MS = 5000;
+  if (existsSync(dexUrl) && statSync(dexUrl).mtimeMs + SLACK_MS >= newest) return readFileSync(dexUrl);
   const script = fileURLToPath(new URL('../../../tools/build-wrapper.sh', import.meta.url));
   log?.(`wrapper classes.dex is older than its Java source: rebuilding it with ${script}`);
   const r = spawnSync('bash', [script], { encoding: 'utf8' });
   if (r.status !== 0) {
     throw new Error(`the wrapper dex is older than its Java source and tools/build-wrapper.sh failed, so this build would ship a stale wrapper. Fix the Java build first (needs a JDK or ecj plus an Android SDK with d8):\n${(String(r.stdout) + String(r.stderr)).trim().slice(-1200)}`);
   }
-  if (!existsSync(dexUrl) || statSync(dexUrl).mtimeMs < newest) throw new Error('tools/build-wrapper.sh ran but wrote no classes.dex newer than the wrapper source');
+  if (!existsSync(dexUrl) || statSync(dexUrl).mtimeMs + SLACK_MS < newest) throw new Error('tools/build-wrapper.sh ran but wrote no classes.dex newer than the wrapper source');
   return readFileSync(dexUrl);
 }
 

@@ -61,7 +61,7 @@ never subtracts anything. `import screen;` reads the numbers (`screen::area()`, 
 `screen::full_bleed()`, from `files/screen.txt`). `ruu build android ... --full-bleed` asks for the whole
 window instead: no padding, `screen::insets()` reports what to keep clear. The wrapper logs the insets
 and, for the first twelve touches, the raw and local touch coordinates and the surface origin to
-`files/steps.txt`, which the report gate shows.
+`files/crashlog.txt` and the `ruu` logcat tag (the wrapper's own log; `steps.txt` is the native runtime's and exists only once the program runs).
 
 ## Starting a stage without a tap
 
@@ -82,7 +82,7 @@ The stage can be chosen at launch instead:
 
 `ruu_mode` takes `program`, `surface` or `library`; `--ez autorun true` is the short form for
 `program`. With it the wrapper skips the gate and calls the same code the button would, and writes
-`autorun <mode>` to both `steps.txt` and the `ruu` logcat tag, so a script can wait for that line
+`autorun <mode>` to both `files/crashlog.txt` and the `ruu` logcat tag, so a script can wait for that line
 instead of sleeping. With no extra, or an unknown value, a `--report-gate` build shows its gate and keeps its
 buttons, and a normal build starts the program.
 

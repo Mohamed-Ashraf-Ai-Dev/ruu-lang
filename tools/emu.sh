@@ -409,8 +409,13 @@ menu_stage dev.ruu.gpu2 gpu || true
 # A TAP AT A BUTTON'S EXACT CENTRE MUST START ITS STAGE. A device owner reported that every gate button
 # only worked when tapped above it, a constant vertical offset. The dump gives each button's bounds; this
 # taps the centre of each in turn and requires the stage to start (the wrapper writes "tap: <stage>" to
-# files/steps.txt). When the centre tap does not start it, taps at -40, -80, -120, -160, -200 px are tried
+# files/crashlog.txt and logcat tag ruu). When the centre tap does not start it, taps at -40, -80, -120, -160, -200 px are tried
 # and every result is printed, so the offset in pixels is in the log, and the run fails either way.
+# The wrapper's own log: files/crashlog.txt through run-as, plus logcat tag ruu. Either can carry a line.
+wrapper_log() { # <pkg>
+  adb shell run-as "$1" sh -c 'cat files/crashlog.txt' 2>/dev/null
+  adb logcat -d -s ruu:I 2>/dev/null
+}
 gate_centre_tap() { # <pkg> <tag> <label> <step text>
   local pkg=$1 tag=$2 label=$3 want=$4 xml node b x1 y1 x2 y2 cx cy dy hit=""
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
@@ -430,21 +435,25 @@ EOF2
   cx=$(( (x1 + x2) / 2 )); cy=$(( (y1 + y2) / 2 ))
   for dy in 0 40 80 120 160 200; do
     adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
-    adb shell run-as "$pkg" sh -c "rm -f files/steps.txt" >/dev/null 2>&1 || true
+    adb logcat -c >/dev/null 2>&1 || true
     adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" >/dev/null 2>&1
     sleep 5
     adb shell input tap "$cx" "$((cy - dy))"
     sleep 3
-    if adb shell run-as "$pkg" sh -c "cat files/steps.txt" 2>/dev/null | grep -qF "$want"; then
+    # The wrapper's own log is files/crashlog.txt (step() in MainActivity.java) and logcat tag "ruu";
+    # steps.txt belongs to the native runtime and only exists once the program runs.
+    wrapper_log "$pkg" > "$SHOTS/$tag-gate-tap-log.txt" 2>&1 || true
+    if grep -qF "$want" "$SHOTS/$tag-gate-tap-log.txt"; then
       echo "gate tap: \"$label\" centre=($cx,$cy) tapped at y=$((cy - dy)) (offset $dy px above centre): stage started" | tee -a "$SHOTS/taps.txt"
-      adb shell run-as "$pkg" sh -c "grep 'input down' files/steps.txt" 2>/dev/null | tee -a "$SHOTS/taps.txt"
+      grep 'input down' "$SHOTS/$tag-gate-tap-log.txt" | tee -a "$SHOTS/taps.txt"
       hit=$dy
       break
     fi
     echo "gate tap: \"$label\" centre=($cx,$cy) tapped at y=$((cy - dy)) (offset $dy px above centre): nothing started" | tee -a "$SHOTS/taps.txt"
   done
-  adb shell run-as "$pkg" sh -c "grep 'input down' files/steps.txt" 2>/dev/null | tee -a "$SHOTS/taps.txt"
+  grep 'input down' "$SHOTS/$tag-gate-tap-log.txt" | tee -a "$SHOTS/taps.txt"
   if [ "$hit" != "0" ]; then
+    { echo "== files"; adb shell run-as "$pkg" sh -c 'ls -l files' 2>&1; echo "== wrapper log tail"; tail -40 "$SHOTS/$tag-gate-tap-log.txt"; } >> "$SHOTS/taps.txt" 2>&1 || true
     echo "::error::gate tap: a tap at the exact centre of \"$label\" did not start its stage (first working offset above centre: ${hit:-none} px)" | tee -a "$SHOTS/taps.txt"
     FAILED=1
     return 1

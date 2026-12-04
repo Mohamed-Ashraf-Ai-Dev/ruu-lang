@@ -17,11 +17,43 @@ test('freed allocation shapes cost nothing per iteration on the native backend',
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const { rows, threshold } = JSON.parse(r.stdout);
   const byShape = Object.fromEntries(rows.map((x) => [x.shape, x]));
-  for (const shape of ['vecint', 'vecgrow', 'string', 'vecstring', 'structstring', 'closurevec']) {
+  for (const shape of ['vecint', 'vecgrow', 'string', 'vecstring', 'structstring', 'closurevec', 'movevec']) {
     const row = byShape[shape];
     assert.ok(row && !row.error, `${shape}: ${row && row.error}`);
     assert.ok(row.perIter <= threshold, `${shape} added ${row.perIter.toFixed(1)} B per iteration, over the ${threshold} B allowance`);
   }
   // Every shape must be zero now. The guard against a check that measures nothing is the shape
-  // count itself: six shapes, each built and run twice at 100,000 and 200,000 iterations.
+  // count itself: seven shapes, each built and run twice at 100,000 and 200,000 iterations.
+});
+
+// The threshold test above allows 8 B per iteration at n=100000, which is a loose bar and covers
+// only the native backend. This one is the "zero" claim: each freed shape runs at 1M and 4M
+// iterations on the native AND the wasm backend, and the peak memory may not grow by more than
+// 1 MiB between them (a leak of even 1 byte per iteration would add 3 MiB). Peak RSS is read the
+// way tools/leak-check.mjs reads it. wasm runs under node, whose own baseline cancels in the subtraction.
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+const SHAPES0 = ['vecint', 'vecgrow', 'string', 'vecstring', 'structstring', 'closurevec', 'movevec'];
+const RU = 'import resource,subprocess,sys\nr=subprocess.run(sys.argv[1:],capture_output=True)\nif r.returncode!=0: sys.exit(r.returncode)\nprint("maxrss",resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n';
+const rss = (cmd, args) => {
+  const r = spawnSync('python3', ['-c', RU, cmd, ...args], { encoding: 'utf8' });
+  const m = /maxrss (\d+)/.exec(r.stdout || '');
+  assert.ok(r.status === 0 && m, `run failed: ${cmd} ${args.join(' ')}: ${(r.stderr || '') + (r.stdout || '')}`);
+  return Number(m[1]); // kB
+};
+test('freed shapes show no growth between 1M and 4M iterations, native and wasm', { skip: !zig || !have('python3'), timeout: 900000 }, (t) => {
+  const d = mkdtempSync(join(tmpdir(), 'ruu-leak0-'));
+  t.after(() => rmSync(d, { recursive: true, force: true }));
+  const src = join(root, 'examples/leak/leakcheck.ruu');
+  for (const be of ['llvm', 'wasm']) {
+    const out = join(d, be);
+    const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', src, `--backend=${be}`, `--out=${out}`, '--cap=args'], { encoding: 'utf8' });
+    assert.equal(b.status, 0, b.stdout + b.stderr);
+    const [cmd, pre] = be === 'llvm' ? [join(out, 'program'), []] : [process.execPath, [join(out, 'program.mjs')]];
+    for (const shape of SHAPES0) {
+      const small = rss(cmd, [...pre, shape, '1000000']);
+      const big = rss(cmd, [...pre, shape, '4000000']);
+      assert.ok(big - small <= 1024, `${be} ${shape}: peak memory grew ${big - small} kB between 1M and 4M iterations (that is a leak of about ${((big - small) * 1024 / 3000000).toFixed(2)} B per iteration)`);
+    }
+  }
 });
