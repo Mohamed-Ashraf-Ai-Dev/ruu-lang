@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// inktest: golden-ink selftest for the Arabic draw path (kittext bidi pass + gsub.ruu shaping
+// + ttf.ruu outlines). Draws the hard cases - mixed RTL/LTR digits, bracket and guillemet
+// mirroring, ZWNJ, Persian letters, a shadda+fatha mark stack - at fixed positions and sizes,
+// prints the canvas as a P2 PGM, and prints INK=<count> as a cheap non-emptiness assertion.
+// tests/arabic_ink.test.js builds this with the llvm backend and compares a golden pixel hash:
+// any shaping, joining, mirroring, hiding or mark-placement regression changes the hash.
+// Run: ruu build examples/kit-demo-ar/inktest.ruu --backend=llvm --link=<shim> && ./program
+import ttf;
+import shape;
+import gfx;
+import font_data;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn main() {
+  let f = load(font_data::font_b64());
+  var lines: Vec<string> = Vec::new();
+  lines.push("بسم الله الرحمن الرحيم");
+  lines.push("السلام عليكم ورحمة الله وبركاته");
+  lines.push("سنة 2024 ميلادية");
+  lines.push("(قوسان)");
+  lines.push("«نص»");
+  lines.push("می‌خواهم");
+  lines.push("کتاب‌ها");
+  lines.push("عَلَّمَ");
+  lines.push("سلام دنیا");
+  var c = gfx::new_canvas(1000, 640);
+  let white = gfx::rgba(255, 255, 255, 255);
+  let black = gfx::rgba(0, 0, 0, 255);
+  gfx::clear(&mut c, white);
+  let px: int64 = 40;
+  var i: uint64 = 0;
+  while i < lines.len() {
+    let base = (70 + (i as int64) * 66) * 256;
+    shape::draw_rtl(&mut c, &f, lines[i], 970 * 256, base, px, black);
+    i += 1;
+  }
+  // dump P2 PGM to stdout; the test hashes the pixels.
+  var ink: int64 = 0;
+  print("P2");
+  print("1000 640");
+  print("255");
+  var y: int32 = 0;
+  while y < 640 {
+    var row = "";
+    var x: int32 = 0;
+    while x < 1000 {
+      let p = gfx::px_get(&c, x, y);
+      let r = (p / 16777216) % 256;
+      if r < 128 { ink += 1; }
+      row = row + to_string(r as int64) + " ";
+      x += 1;
+    }
+    print(row);
+    y += 1;
+  }
+  print("INK=" + to_string(ink));
+}

@@ -2,6 +2,29 @@
 
 All notable changes to Ruu are recorded here. Releases carry a version number (`0.7.0` is the first public one); each build also has a build id, printed by `ruu --version`.
 
+## Unreleased (build 52)
+
+- **Kit RTL font: `--font-full` generation option for the full Arabic coverage.**
+  `tools/gen_arabic_tables.py build` now emits the kit font modules from a two-phase layout
+  closure subset (GSUB/GPOS/GDEF kept, composites kept) and takes `--font-full`: the default kit
+  charset is 4168 glyphs (~300 KB embedded), the full 0600-06FF plus Supplement closure is 5302
+  glyphs (~360 KB embedded), for apps that need Quranic text and the rare marks. Default
+  unchanged; regenerating the default modules reproduces the shipped font byte for byte.
+- **Hardening: an exception inside the wrapper's init() before its first logged step now reaches
+  logcat and files/crashlog.txt, not only the on-screen trace view.** The INIT FAILED catch in
+  MainActivity.onCreate routes through appendLog() as well as note(); previously such a failure
+  was invisible from logcat and indistinguishable from an activity that never ran. Audit showed
+  nothing before the first step can realistically throw, so this is hardening, not a bug fix.
+  Wrapper dex regenerated. v52 only; v51b keeps its certified wrapper.
+- **Relative paths on Android resolve in the app's files directory, not "/".** An app's working
+  directory on Android is "/", so `fs::write_file("out.txt")` or `sqlite::open("app.db")`
+  silently became "/out.txt" / "/app.db" and failed with EACCES/CANTOPEN; the sqlite emulator
+  run surfaced it as `sql::open: unable to open database file`. The runtime now chdir()s to the
+  app files directory (the GFX_DIR directory, set from /proc/self/cmdline) at startup, so a
+  relative path does what the same program does on the host. Android-only; host and wasm are
+  unchanged. `tests/sqlite/roundtrip.ruu` (relative) covers the fix, `roundtrip_abs.ruu`
+  (GFX_DIR-absolute) is the control. v52 only.
+
 ## Unreleased (build 51)
 
 Labels: host-verified means built and run on the build machine; device-verified means he ran it on his phone.

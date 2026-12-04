@@ -78,6 +78,22 @@ test('sqlite: host llvm build runs the full feature program', { skip: !ZIG && 'n
   assert.equal(r.stdout.trim(), 'ALL PASS', r.stdout);
 });
 
+test('sqlite: a relative sql::open lands under the working directory', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+  // Host mirror of the Android chdir-to-files-dir fix: a built program opening a relative
+  // database path creates it in its own working directory, never in "/".
+  ensureHostArchive();
+  const cwdSrc = new URL('./sqlite/cwd_check.ruu', import.meta.url).pathname;
+  const out = join(dir, 'llvm-cwd');
+  const b = spawnSync(process.execPath, [ruu, 'build', cwdSrc, '--backend=llvm', `--out=${out}`], { env: { ...process.env, RUU_ZIG: ZIG }, encoding: 'utf8', timeout: 180000 });
+  assert.equal(b.status, 0, (b.stdout + b.stderr).slice(-800));
+  const dbfile = join(dir, 'ruu-cwd-check.db');
+  rmSync(dbfile, { force: true });
+  const r = spawnSync(join(out, 'program'), [], { cwd: dir, encoding: 'utf8', timeout: 30000 });
+  assert.equal(r.status, 0, `status=${r.status} signal=${r.signal} stderr=${r.stderr}`);
+  assert.ok(r.stdout.includes('CWD PASS'), r.stdout);
+  assert.ok(existsSync(dbfile), 'relative database path was created in the process working directory');
+});
+
 test('sqlite: android cross-compile links the vendored archive, bionic imports only', { skip: (!ZIG && 'needs RUU_ZIG') || (!existsSync(androidArchive) && 'run compiler/backend/vendor/sqlite/build.sh first') }, () => {
   const out = mkdtempSync(join(tmpdir(), 'ruu-sqlxc-'));
   const r = spawnSync('node', [ruu, 'build', 'android', src, '--package=dev.ruu.sqlxc', '--name=SqlXC', '--type=debug-apk', `--out=${out}`], { env: { ...process.env, RUU_ZIG: ZIG }, encoding: 'utf8', timeout: 180000 });

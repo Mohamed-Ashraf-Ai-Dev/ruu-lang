@@ -7,10 +7,10 @@
 // are transparent to joining and render zero-advance at positions probed from
 // HarfBuzz (mark_data.ruu), with mark-on-mark stacking and a centered fallback.
 //
-// Bidi (v1 approximation of UAX#9, one paragraph per call): characters classify
-// as Arabic-letter / Latin-or-digit / neutral; runs split on strong direction,
-// neutrals take the surrounding direction when both sides agree (else the
-// paragraph base), and brackets mirror inside RTL runs.
+// Bidi: kittext's pass (one implementation for every backend): levels from a UAX#9
+// subset, mirror pairs swapped where the level is odd, default ignorables hidden after
+// shaping (zero advance, no ink; joining already happened inside GSUB). Arabic runs
+// shape through the GSUB port (gsub.ruu); Latin runs keep the ligature/kern walk.
 import ttf;
 import paths;
 import gfx;
@@ -18,6 +18,8 @@ import arabic_data;
 import mark_data;
 import kern_data;
 import liga_data;
+import gsub;
+import kittext;
 
 fn byte_at(b: bytes, i: int64) -> int64 {
   match binary::get(b, i as uint64) {
@@ -56,9 +58,13 @@ pub fn codepoints(s: string) -> Vec<int64> {
 }
 
 pub fn is_mark(cp: int64) -> bool {
-  if cp >= 1611 && cp <= 1618 { return true; }   // fatha..sukun (064B-0652)
+  if cp >= 1552 && cp <= 1562 { return true; }   // honorific signs (0610-061A)
+  if cp >= 1611 && cp <= 1631 { return true; }   // fathatan..hamza below (064B-065F)
   if cp == 1648 { return true; }                 // dagger alef (0670)
-  if cp >= 1750 && cp <= 1773 { return true; }   // Quranic annotation signs (06D6-06ED)
+  if cp >= 1750 && cp <= 1756 { return true; }   // Quranic annotation signs (06D6-06DC)
+  if cp >= 1759 && cp <= 1764 { return true; }   // (06DF-06E4)
+  if cp == 1767 || cp == 1768 { return true; }   // (06E7-06E8)
+  if cp >= 1770 && cp <= 1773 { return true; }   // (06EA-06ED)
   return false;
 }
 
@@ -76,10 +82,10 @@ pub struct Shaped {
 // stream right after their base letter, flagged as marks.
 
 // Amiri-subset tables (liga_data, kern_data) are keyed by Amiri glyph ids: they apply only
-// when the font IS that subset (334 glyphs, upem 1000). For any other font the standard
+// when the font IS that subset (the glyph count kern_data::num_glyphs() reports, upem 1000). For any other font the standard
 // Latin ligatures are resolved through the font's own cmap (U+FB00..FB04), and kern pairs
 // are skipped - a wrong-font gid must never substitute or shift a glyph.
-fn amiri(f: &ttf::Font) -> bool { return f.num_glyphs == 334 && f.upe == 1000; }
+fn amiri(f: &ttf::Font) -> bool { return f.num_glyphs == kern_data::num_glyphs() && f.upe == 1000; }
 
 fn lig2_cp(c1: int64, c2: int64) -> int64 {
   if c1 == 102 && c2 == 102 { return 0xFB00; }
@@ -120,7 +126,7 @@ pub fn shape_arabic(cps: &Vec<int64>, a: int64, b: int64) -> Shaped {
     let cp = cps[i as uint64];
     if is_mark(cp) { cls.push(0 - 1); } else {
       let fm = arabic_data::forms(cp);
-      if fm.len() > 0 { cls.push(fm[0]); } else { cls.push(0); }
+      if fm.len() > 0 { cls.push(fm[0]); } else { if cp == 8205 { cls.push(2); } else { cls.push(0); } }   // ZWJ joins both sides; ZWNJ and anything else breaks
     }
     i += 1;
   }
@@ -247,6 +253,7 @@ fn draw_gid_at(c: &mut gfx::Canvas, f: &ttf::Font, gid: int64, x_fp: int64, y_ba
 // Marks that sit below their base (for the centered fallback).
 fn mark_below(cp: int64) -> bool {
   if cp == 1613 { return true; }   // tanween kasr
+  if cp == 1621 || cp == 1622 { return true; }   // hamza below, subscript alef
   if cp == 1616 { return true; }   // kasra
   if cp == 1753 { return true; }   // small high dot-less head of khah is above; keep above
   if cp == 1757 { return true; }   // small low seen
@@ -255,99 +262,96 @@ fn mark_below(cp: int64) -> bool {
   return false;
 }
 
-// Draw a paragraph with RTL base direction; x_right = right edge, y_base = baseline,
-// both fixed point. Shapes Arabic, stacks marks, mirrors brackets in RTL runs.
-pub fn layout_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -> Vec<int64> {
+// One layout for RTL paragraphs: kittext's bidi pass (levels, mirror, hiding) plus the
+// GSUB port for Arabic runs. x_right = right edge, y_base = baseline, both fixed point.
+// Returns the glyph triples (gid, x_fp, y_fp) and the total advance width.
+pub struct Lay {
+  pub g: Vec<int64>,
+  pub w: int64,
+}
+
+fn lay_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -> Lay {
   var out: Vec<int64> = Vec::new();   // triples: gid, x_fp, y_fp
   let cps = codepoints(s);
   let n = cps.len() as int64;
-  // runs by strong direction; a neutral joins the surrounding run when both
-  // neighbors share a strong direction, otherwise the paragraph direction (RTL).
-  var runs: Vec<int64> = Vec::new();   // triples: start, end, dir
+  let lv = kittext::bidi_levels(&cps);
+  let mc = kittext::mirror_rtl(&cps, &lv);
+  // default ignorables in this line hide after shaping: zero advance, no ink
+  var hidg: Vec<int64> = Vec::new();
   var i: int64 = 0;
   while i < n {
-    var dir = bidi_class(cps[i as uint64]);
-    if dir == 1 {
-      // look back then forward for a strong neighbor
-      var back: int64 = 0 - 1;
-      var k = i - 1;
-      while k >= 0 {
-        let bk = bidi_class(cps[k as uint64]);
-        if bk != 1 { back = bk; k = -1; }
-        k -= 1;
-      }
-      var fwd: int64 = 0 - 1;
-      k = i + 1;
-      while k < n {
-        let fk = bidi_class(cps[k as uint64]);
-        if fk != 1 { fwd = fk; k = n; }
-        k += 1;
-      }
-      if back == fwd && back >= 0 { dir = back; } else { if back >= 0 { dir = back; } else { dir = 2; } }
-    }
+    if kittext::bidi_hidden(mc[i as uint64]) { hidg.push(ttf::glyph_id(f, mc[i as uint64])); }
+    i += 1;
+  }
+  let gs = gsub::find_table(f.data, 1196643650);   // 'GSUB'
+  let gd = gsub::find_table(f.data, 1195656518);   // 'GDEF'
+  let lang = gsub::lang_tag("ar");
+  // runs: maximal segments of one level parity (odd = RTL, even = LTR)
+  var runs: Vec<int64> = Vec::new();   // triples: start, end, rtl(1/0)
+  i = 0;
+  while i < n {
+    let rtl = lv[i as uint64] % 2;
     var j = i + 1;
-    var stop = false;
-    while j < n && !stop {
-      var d2 = bidi_class(cps[j as uint64]);
-      if d2 != 1 && d2 != dir { stop = true; } else { j += 1; }
-    }
-    runs.push(i); runs.push(j); runs.push(dir);
+    while j < n && lv[j as uint64] % 2 == rtl { j += 1; }
+    runs.push(i); runs.push(j); runs.push(rtl);
     i = j;
   }
   var xr = x_right;
   var r: int64 = 0;
   while r < runs.len() as int64 {
-    let a = runs[r as uint64]; let b = runs[(r + 1) as uint64]; let dir = runs[(r + 2) as uint64];
-    if dir == 2 {
-      // Arabic run: shape, then lay out in logical order, each glyph placed left
-      // of the pen (first logical letter lands rightmost). Marks ride their base.
-      let sh = shape_arabic(&cps, a, b);
-      var k: int64 = 0;
+    let a = runs[r as uint64]; let b = runs[(r + 1) as uint64]; let rtl = runs[(r + 2) as uint64];
+    if rtl == 1 {
+      // Arabic run: shape through the GSUB port, lay out in logical order, each glyph
+      // placed left of the pen (first logical letter lands rightmost). Marks ride their base.
+      var sub: Vec<int64> = Vec::new();
+      var k = a;
+      while k < b { sub.push(mc[k as uint64]); k += 1; }
+      let gl = gsub::shape_arabic(f.data, gs, gd, f, sub, lang);
+      k = 0;
       var last_gid: int64 = -1;
       var last_adv: int64 = 0;
       var last_origin: int64 = 0;
-      var last_mark_cp: int64 = -1;
+      var last_mark_gid: int64 = -1;
       var last_mark_org: int64 = 0;
-      while k < sh.gids.len() as int64 {
-        if sh.mark[k as uint64] {
-          let mcp = sh.cps[k as uint64];
-          let mgid = ttf::glyph_id(f, mcp);
+      while k < gl.len() as int64 {
+        let gid = gl[k as uint64];
+        var hidden = false;
+        var h: uint64 = 0;
+        while h < hidg.len() { if gid == hidg[h] { hidden = true; } h += 1; }
+        if hidden {
+          // zero advance, no ink; joining already happened inside GSUB
+        } else { if gsub::gdef_class(f.data, gd, gid) == 3 {
+          // Anchor lookup by the glyph ids actually drawn (post-GSUB): the mark attaches to
+          // the anchor of the drawn base or mark glyph, from the font's GPOS MarkBasePos /
+          // MarkMarkPos. A pair the font does not anchor gets HarfBuzz's own no-anchor
+          // placement (zero offset at the pen). A pair the font DOES anchor cannot miss: the
+          // generator asserts every shaped pair against HarfBuzz at table build time.
           var dx: int64 = 0; var dy: int64 = 0;
-          var orgx = last_origin;
-          if last_mark_cp >= 0 {
-            let mm = mark_data::mark_mark(last_mark_cp, mcp);
-            if mm.len() == 2 { dx = mm[0]; dy = mm[1]; orgx = last_mark_org; }
-            else { orgx = 0 - 1; }
-            if orgx == 0 - 1 {
-              let bm = mark_data::base_mark(last_gid, mcp);
-              if bm.len() == 2 { dx = bm[0]; dy = bm[1]; orgx = last_origin; }
-            }
-          } else if last_gid >= 0 {
-            let bm = mark_data::base_mark(last_gid, mcp);
-            if bm.len() == 2 { dx = bm[0]; dy = bm[1]; }
+          var orgx = last_origin + last_adv;
+          var found = false;
+          if last_mark_gid >= 0 {
+            let mm = mark_data::mark_mark(last_mark_gid, gid);
+            if mm.len() == 2 { dx = mm[0]; dy = mm[1]; orgx = last_mark_org; found = true; }
           }
-          if orgx < 0 && last_gid < 0 { orgx = xr; }
-          if dx == 0 && dy == 0 {
-            // fallback: center the mark over the base advance, fixed height
-            let mgadv = ttf::advance_fp(f, mgid, px);
-            dx = 0; dy = 0;
-            orgx = last_origin + last_adv / 2 - mgadv / 2;
-            if mark_below(mcp) { dy = 0 - 300; } else { dy = 800; }
+          if found == false && last_gid >= 0 {
+            let bm = mark_data::base_mark(last_gid, gid);
+            if bm.len() == 2 { dx = bm[0]; dy = bm[1]; orgx = last_origin; found = true; }
           }
+          // No anchor: HarfBuzz leaves the mark at zero offset from the BASE origin, never
+          // at the previous mark's origin and never at the pen (spacing honorifics U+0610-061A).
+          if found == false && last_gid >= 0 { orgx = last_origin; }
           let ox2 = orgx + ttf::scale_fp(f, dx, px);
-          out.push(mgid); out.push(ox2); out.push(y_base + ttf::scale_fp(f, dy, px));
-          last_mark_cp = mcp;
+          out.push(gid); out.push(ox2); out.push(y_base + ttf::scale_fp(f, dy, px));
+          last_mark_gid = gid;
           last_mark_org = ox2;
         } else {
-          var gid = sh.gids[k as uint64];
-          if gid < 0 { gid = ttf::glyph_id(f, mirror_of(sh.cps[k as uint64])); }
           let adv = ttf::advance_fp(f, gid, px);
           xr = xr - adv;
           if last_gid >= 0 && amiri(f) { xr = xr - ttf::scale_fp(f, kern_data::adj(last_gid, gid), px); }
           out.push(gid); out.push(xr); out.push(y_base);
           last_gid = gid; last_adv = adv; last_origin = xr;
-          last_mark_cp = -1;
-        }
+          last_mark_gid = -1;
+        } }
         k += 1;
       }
     } else {
@@ -356,48 +360,60 @@ pub fn layout_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: i
       var k = a;
       var pg: int64 = -1;
       while k < b {
-        var g: int64 = 0 - 1;
-        var used: int64 = 1;
-        if k + 2 < b {
-          let g3 = lig3_gid(f, cps[k as uint64], cps[(k + 1) as uint64], cps[(k + 2) as uint64]);
-          if g3 > 0 && g3 < f.num_glyphs { g = g3; used = 3; }
+        let cp = mc[k as uint64];
+        if kittext::bidi_hidden(cp) { k += 1; }
+        else {
+          var g: int64 = 0 - 1;
+          var used: int64 = 1;
+          if k + 2 < b {
+            let g3 = lig3_gid(f, mc[k as uint64], mc[(k + 1) as uint64], mc[(k + 2) as uint64]);
+            if g3 > 0 && g3 < f.num_glyphs { g = g3; used = 3; }
+          }
+          if g < 0 && k + 1 < b {
+            let g2 = lig2_gid(f, mc[k as uint64], mc[(k + 1) as uint64]);
+            if g2 > 0 && g2 < f.num_glyphs { g = g2; used = 2; }
+          }
+          if g < 0 { g = ttf::glyph_id(f, cp); }
+          w += ttf::advance_fp(f, g, px);
+          if pg >= 0 && amiri(f) { w += ttf::scale_fp(f, kern_data::adj(pg, g), px); }
+          pg = g;
+          k += used;
         }
-        if g < 0 && k + 1 < b {
-          let g2 = lig2_gid(f, cps[k as uint64], cps[(k + 1) as uint64]);
-          if g2 > 0 && g2 < f.num_glyphs { g = g2; used = 2; }
-        }
-        if g < 0 { g = ttf::glyph_id(f, cps[k as uint64]); }
-        w += ttf::advance_fp(f, g, px);
-        if pg >= 0 && amiri(f) { w += ttf::scale_fp(f, kern_data::adj(pg, g), px); }
-        pg = g;
-        k += used;
       }
       var x = xr - w;
       k = a;
       pg = -1;
       while k < b {
-        var gid: int64 = 0 - 1;
-        var used: int64 = 1;
-        if k + 2 < b {
-          let g3 = lig3_gid(f, cps[k as uint64], cps[(k + 1) as uint64], cps[(k + 2) as uint64]);
-          if g3 > 0 && g3 < f.num_glyphs { gid = g3; used = 3; }
+        let cp = mc[k as uint64];
+        if kittext::bidi_hidden(cp) { k += 1; }
+        else {
+          var gid: int64 = 0 - 1;
+          var used: int64 = 1;
+          if k + 2 < b {
+            let g3 = lig3_gid(f, mc[k as uint64], mc[(k + 1) as uint64], mc[(k + 2) as uint64]);
+            if g3 > 0 && g3 < f.num_glyphs { gid = g3; used = 3; }
+          }
+          if gid < 0 && k + 1 < b {
+            let g2 = lig2_gid(f, mc[k as uint64], mc[(k + 1) as uint64]);
+            if g2 > 0 && g2 < f.num_glyphs { gid = g2; used = 2; }
+          }
+          if gid < 0 { gid = ttf::glyph_id(f, cp); }
+          out.push(gid); out.push(x); out.push(y_base);
+          x += ttf::advance_fp(f, gid, px);
+          if pg >= 0 && amiri(f) { x += ttf::scale_fp(f, kern_data::adj(pg, gid), px); }
+          pg = gid;
+          k += used;
         }
-        if gid < 0 && k + 1 < b {
-          let g2 = lig2_gid(f, cps[k as uint64], cps[(k + 1) as uint64]);
-          if g2 > 0 && g2 < f.num_glyphs { gid = g2; used = 2; }
-        }
-        if gid < 0 { gid = ttf::glyph_id(f, cps[k as uint64]); }
-        out.push(gid); out.push(x); out.push(y_base);
-        x += ttf::advance_fp(f, gid, px);
-        if pg >= 0 && amiri(f) { x += ttf::scale_fp(f, kern_data::adj(pg, gid), px); }
-        pg = gid;
-        k += used;
       }
       xr = xr - w;
     }
     r += 3;
   }
-  return out;
+  return Lay { g: out, w: x_right - xr };
+}
+
+pub fn layout_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -> Vec<int64> {
+  return lay_rtl(f, s, x_right, y_base, px).g;
 }
 
 // Draw a right-anchored RTL line: layout_rtl + the CPU glyph draw.
@@ -451,81 +467,9 @@ pub fn draw_ltr(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_left: int64, y_
 
 // Width (fp, 256-scale) of a right-anchored RTL line: same runs and advances as
 // draw_rtl, without drawing. Used to center or right-align shaped text.
+// Width (fp) of an RTL line: the same layout the draw uses, so the number and the ink agree.
 pub fn measure_rtl(f: &ttf::Font, s: string, px: int64) -> int64 {
-  let cps = codepoints(s);
-  let n = cps.len() as int64;
-  var runs: Vec<int64> = Vec::new();
-  var i: int64 = 0;
-  while i < n {
-    var dir = bidi_class(cps[i as uint64]);
-    if dir == 1 {
-      var back: int64 = 0 - 1;
-      var k = i - 1;
-      while k >= 0 {
-        let bk = bidi_class(cps[k as uint64]);
-        if bk != 1 { back = bk; k = -1; }
-        k -= 1;
-      }
-      var fwd: int64 = 0 - 1;
-      k = i + 1;
-      while k < n {
-        let fk = bidi_class(cps[k as uint64]);
-        if fk != 1 { fwd = fk; k = n; }
-        k += 1;
-      }
-      if back == fwd && back >= 0 { dir = back; } else { if back >= 0 { dir = back; } else { dir = 2; } }
-    }
-    var j = i + 1;
-    var stop = false;
-    while j < n && !stop {
-      var d2 = bidi_class(cps[j as uint64]);
-      if d2 != 1 && d2 != dir { stop = true; } else { j += 1; }
-    }
-    runs.push(i); runs.push(j); runs.push(dir);
-    i = j;
-  }
-  var total: int64 = 0;
-  var r: int64 = 0;
-  while r < runs.len() as int64 {
-    let a = runs[r as uint64]; let b = runs[(r + 1) as uint64]; let dir = runs[(r + 2) as uint64];
-    if dir == 2 {
-      let sh = shape_arabic(&cps, a, b);
-      var pg: int64 = -1;
-      var k: int64 = 0;
-      while k < sh.gids.len() as int64 {
-        if !sh.mark[k as uint64] {
-          var gid = sh.gids[k as uint64];
-          if gid < 0 { gid = ttf::glyph_id(f, mirror_of(sh.cps[k as uint64])); }
-          total += ttf::advance_fp(f, gid, px);
-          if pg >= 0 { total += ttf::scale_fp(f, kern_data::adj(pg, gid), px); }
-          pg = gid;
-        }
-        k += 1;
-      }
-    } else {
-      var k = a;
-      var pg: int64 = -1;
-      while k < b {
-        var g: int64 = 0 - 1;
-        var used: int64 = 1;
-        if k + 2 < b {
-          let g3 = lig3_gid(f, cps[k as uint64], cps[(k + 1) as uint64], cps[(k + 2) as uint64]);
-          if g3 > 0 && g3 < f.num_glyphs { g = g3; used = 3; }
-        }
-        if g < 0 && k + 1 < b {
-          let g2 = lig2_gid(f, cps[k as uint64], cps[(k + 1) as uint64]);
-          if g2 > 0 && g2 < f.num_glyphs { g = g2; used = 2; }
-        }
-        if g < 0 { g = ttf::glyph_id(f, cps[k as uint64]); }
-        total += ttf::advance_fp(f, g, px);
-        if pg >= 0 { total += ttf::scale_fp(f, kern_data::adj(pg, g), px); }
-        pg = g;
-        k += used;
-      }
-    }
-    r += 3;
-  }
-  return total;
+  return lay_rtl(f, s, 0, 0, px).w;
 }
 
 // Width (fp) of an LTR line: same ligature/kern logic as draw_ltr.

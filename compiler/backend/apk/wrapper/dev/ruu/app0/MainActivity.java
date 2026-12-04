@@ -575,8 +575,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     try {
       init(b);
     } catch (Throwable t) {
+      // Through appendLog too, not only note(): note() reaches the screen and nothing else, so
+      // an init failure before the first step() left logcat and files/ silent and looked
+      // exactly like an activity that never ran.
+      appendLog("INIT FAILED: " + describe(t));
       note("INIT FAILED: " + describe(t));
-      for (StackTraceElement el : t.getStackTrace()) note("  at " + el);
+      for (StackTraceElement el : t.getStackTrace()) { appendLog("  at " + el); note("  at " + el); }
     }
   }
 

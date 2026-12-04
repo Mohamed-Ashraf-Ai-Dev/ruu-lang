@@ -1,9 +1,10 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // ttf: a minimal TrueType reader in pure Ruu. Parses the sfnt directory, a format-4
-// cmap, head/hhea/maxp/hmtx, long or short loca, and simple glyf outlines (quadratic,
-// with implied on-curve midpoints). Composite glyphs must be flattened offline first
-// (Amiri uses point-matched composites; the build pipeline decomposes them with
-// fontTools, so every glyph here is simple). All integer math: outlines come out in
+// cmap, head/hhea/maxp/hmtx, long or short loca, and glyf outlines (quadratic, with
+// implied on-curve midpoints). Composite glyphs are resolved here, not flattened
+// offline: Amiri places every component by matching one of its points onto a point of
+// the outline accumulated so far, so flattening would triple the embedded bytes for no
+// rendering difference. All integer math: outlines come out in
 // paths fixed point (1/256 px), so every backend rasterizes byte-identical pixels.
 //
 //   let f = ttf::parse(font_bytes);
@@ -37,6 +38,7 @@ fn gb(d: bytes, o: int64) -> int64 {
 
 fn u16(d: bytes, o: int64) -> int64 { return gb(d, o) * 256 + gb(d, o + 1); }
 fn i16(d: bytes, o: int64) -> int64 { let v = u16(d, o); if v >= 32768 { return v - 65536; } return v; }
+fn i8(d: bytes, o: int64) -> int64 { let v = gb(d, o); if v >= 128 { return v - 256; } return v; }
 fn u32(d: bytes, o: int64) -> int64 { return u16(d, o) * 65536 + u16(d, o + 2); }
 
 pub fn parse(data: bytes) -> Font {
@@ -137,14 +139,87 @@ fn rdiv(a: int64, b: int64) -> int64 {
 
 // Glyph outline as a fixed-point path, scaled to `px` pixels per em, y flipped
 // (font space is y-up, the canvas is y-down). The caller translates to position.
-pub fn glyph_path(f: &Font, gid: int64, px: int64) -> paths::Path {
-  var p = paths::new();
-  if !f.ok || gid < 0 || gid >= f.num_glyphs { return p; }   // gid 0 is .notdef: a missing codepoint must draw visibly, never nothing
+// One glyph's resolved outline in font units: every contour's points in order, the on-curve
+// flag per point, and the last point index of every contour. Composites are resolved by
+// recursion, so a caller never sees a component list.
+pub struct GlyphPts {
+  pub xs: Vec<int64>,
+  pub ys: Vec<int64>,
+  pub on: Vec<int64>,
+  pub ends: Vec<int64>,
+}
+
+fn empty_pts() -> GlyphPts {
+  return GlyphPts { xs: Vec::new(), ys: Vec::new(), on: Vec::new(), ends: Vec::new() };
+}
+
+// 2.14 fixed-point multiply, rounded (composite transforms; Amiri uses none, but a reader
+// that only knows offsets cannot take a font that scales a component).
+fn dot14(a: int64, s: int64) -> int64 {
+  let v = a * s;
+  if v >= 0 { return (v + 8192) / 16384; }
+  return 0 - ((0 - v + 8192) / 16384);
+}
+
+// The glyph's outline in font units. Simple glyphs parse directly. A composite glyph's
+// components are resolved recursively: Amiri places every component by matching one of the
+// component's points onto a point of the outline accumulated so far (byte arguments, no
+// scales), so the placement is measured from the points, never stored in the font.
+pub fn glyph_points(f: &Font, gid: int64, depth: int64) -> GlyphPts {
+  var out = empty_pts();
+  if !f.ok || gid < 0 || gid >= f.num_glyphs || depth > 8 { return out; }
   let start = f.glyf + loca_at(f, gid);
   let stop = f.glyf + loca_at(f, gid + 1);
-  if stop <= start { return p; }                 // empty glyph (space)
+  if stop <= start { return out; }                 // empty glyph (space)
   let nc = i16(f.data, start);
-  if nc <= 0 { return p; }                       // composite: flattened offline, never here
+  if nc == 0 { return out; }
+  if nc < 0 {
+    var pos = start + 10;
+    var more = true;
+    while more {
+      let cf = u16(f.data, pos);
+      let cgid = u16(f.data, pos + 2);
+      pos += 4;
+      var arg1: int64 = 0; var arg2: int64 = 0;
+      if cf % 2 == 1 { arg1 = i16(f.data, pos); arg2 = i16(f.data, pos + 2); pos += 4; }
+      else { arg1 = i8(f.data, pos); arg2 = i8(f.data, pos + 1); pos += 2; }
+      var m00: int64 = 16384; var m01: int64 = 0; var m10: int64 = 0; var m11: int64 = 16384;
+      if cf % 16 >= 8 { m00 = i16(f.data, pos); m11 = m00; pos += 2; }          // 0x0008 WE_HAVE_A_SCALE
+      else {
+        if cf % 128 >= 64 { m00 = i16(f.data, pos); m11 = i16(f.data, pos + 2); pos += 4; }   // 0x0040 X_AND_Y_SCALE
+        else {
+          if cf % 256 >= 128 {                                                                // 0x0080 TWO_BY_TWO
+            m00 = i16(f.data, pos); m01 = i16(f.data, pos + 2);
+            m10 = i16(f.data, pos + 4); m11 = i16(f.data, pos + 6); pos += 8;
+          }
+        }
+      }
+      let cp = glyph_points(f, cgid, depth + 1);
+      var dx: int64 = 0; var dy: int64 = 0;
+      if cf % 4 >= 2 {
+        dx = arg1; dy = arg2;                      // stored x/y offset
+      } else {
+        // match the component's point arg2 onto the accumulated outline's point arg1
+        if arg1 >= 0 && arg1 < out.xs.len() as int64 && arg2 >= 0 && arg2 < cp.xs.len() as int64 {
+          dx = out.xs[arg1 as uint64] - dot14(cp.xs[arg2 as uint64], m00) - dot14(cp.ys[arg2 as uint64], m10);
+          dy = out.ys[arg1 as uint64] - dot14(cp.xs[arg2 as uint64], m01) - dot14(cp.ys[arg2 as uint64], m11);
+        }
+      }
+      let base = out.xs.len() as int64;
+      var i: int64 = 0;
+      while i < cp.xs.len() as int64 {
+        let x = cp.xs[i as uint64]; let y = cp.ys[i as uint64];
+        out.xs.push(dx + dot14(x, m00) + dot14(y, m10));
+        out.ys.push(dy + dot14(x, m01) + dot14(y, m11));
+        out.on.push(cp.on[i as uint64]);
+        i += 1;
+      }
+      i = 0;
+      while i < cp.ends.len() as int64 { out.ends.push(base + cp.ends[i as uint64]); i += 1; }
+      more = cf % 64 >= 32;                        // MORE_COMPONENTS = 0x0020 (0x0200 is USE_MY_METRICS)
+    }
+    return out;
+  }
   let npts = u16(f.data, start + 10 + 2 * (nc - 1)) + 1;
   let instr_len = u16(f.data, start + 10 + 2 * nc);
   var pos = start + 10 + 2 * nc + 2 + instr_len;
@@ -156,60 +231,70 @@ pub fn glyph_path(f: &Font, gid: int64, px: int64) -> paths::Path {
     pos += 1;
     flags.push(fl);
     k += 1;
-    if fl % 16 >= 8 {                            // bit 3: repeat
+    if fl % 16 >= 8 {                              // bit 3: repeat
       var rep = gb(f.data, pos);
       pos += 1;
       while rep > 0 { flags.push(fl); k += 1; rep -= 1; }
     }
   }
   // x coordinates (delta encoded)
-  var xs: Vec<int64> = Vec::new();
   var x: int64 = 0;
   k = 0;
   while k < npts {
     let fl = flags[k as uint64];
-    if fl % 4 >= 2 {                             // bit 1: x-short
+    if fl % 4 >= 2 {                               // bit 1: x-short
       let v = gb(f.data, pos);
       pos += 1;
       if fl % 32 >= 16 { x += v; } else { x -= v; }
     } else {
       if fl % 32 >= 16 { } else { x += i16(f.data, pos); pos += 2; }
     }
-    xs.push(x);
+    out.xs.push(x);
+    out.on.push(fl % 2);                           // bit 0: on-curve
     k += 1;
   }
   // y coordinates
-  var ys: Vec<int64> = Vec::new();
   var y: int64 = 0;
   k = 0;
   while k < npts {
     let fl = flags[k as uint64];
-    if fl % 8 >= 4 {                             // bit 2: y-short
+    if fl % 8 >= 4 {                               // bit 2: y-short
       let v = gb(f.data, pos);
       pos += 1;
       if fl % 64 >= 32 { y += v; } else { y -= v; }
     } else {
       if fl % 64 >= 32 { } else { y += i16(f.data, pos); pos += 2; }
     }
-    ys.push(y);
+    out.ys.push(y);
     k += 1;
   }
+  var ci: int64 = 0;
+  while ci < nc { out.ends.push(u16(f.data, start + 10 + 2 * ci)); ci += 1; }
+  return out;
+}
+
+pub fn glyph_path(f: &Font, gid: int64, px: int64) -> paths::Path {
+  var p = paths::new();
+  if !f.ok || gid < 0 || gid >= f.num_glyphs { return p; }   // gid 0 is .notdef: a missing codepoint must draw visibly, never nothing
+  let pts = glyph_points(f, gid, 0);
+  let nc = pts.ends.len() as int64;
+  if nc == 0 { return p; }
   // contours -> path, scaling to fixed point and flipping y
   let sn = px * 256;
   let sd = f.upe;
   var pt: int64 = 0;
   var ci: int64 = 0;
   while ci < nc {
-    let last = u16(f.data, start + 10 + 2 * ci);
+    let last = pts.ends[ci as uint64];
     // expand implied midpoints: build on/off lists for this contour
     var cx: Vec<int64> = Vec::new();
     var cy: Vec<int64> = Vec::new();
     var con: Vec<int64> = Vec::new();
     var j = pt;
     while j <= last {
-      cx.push(xs[j as uint64]);
-      cy.push(ys[j as uint64]);
-      con.push(flags[j as uint64] % 2);          // bit 0: on-curve
+      cx.push(pts.xs[j as uint64]);
+      cy.push(pts.ys[j as uint64]);
+      con.push(pts.on[j as uint64]);
       j += 1;
     }
     let cnt = last - pt + 1;
@@ -223,7 +308,7 @@ pub fn glyph_path(f: &Font, gid: int64, px: int64) -> paths::Path {
       } else {
         sx = (cx[0] + cx[(cnt - 1) as uint64]) / 2;
         sy = (cy[0] + cy[(cnt - 1) as uint64]) / 2;
-        si = 0 - 1;                              // virtual start, process all points
+        si = 0 - 1;                                // virtual start, process all points
       }
       paths::move_to(&mut p, paths::i2f(rdiv(sx * sn, sd)), paths::i2f(0 - rdiv(sy * sn, sd)));
       var cur = si + 1;
@@ -260,6 +345,7 @@ pub fn glyph_path(f: &Font, gid: int64, px: int64) -> paths::Path {
   }
   return p;
 }
+
 
 // Advance width scaled to pixels, in fixed point (1/256 px).
 pub fn advance_fp(f: &Font, gid: int64, px: int64) -> int64 {

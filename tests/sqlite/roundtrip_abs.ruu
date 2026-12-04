@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The Android sqlite archive is built freestanding against a hand-written bionic ABI shim, so the
+// only honest test of it is a real fstat() against bionic: this program writes rows to a file
+// database, closes it, opens it again and reads the rows back. tools/emu.sh runs it on the
+// emulator and fails the run unless it prints the PASS line, because a wrong struct stat layout in
+// the shim once made every fstat() report size zero and sqlite answered SQLITE_CORRUPT 11 on a
+// device while the same program passed on the host.
+//
+// Prints: sqlite roundtrip-abs PASS wrote <id> read <id> n=<rows> file=<bytes> v=<version>
+// On any failure it prints sqlite roundtrip-abs FAIL <what> and exits 1.
+import sqlite;
+
+fn main() -> Result<()> {
+  // Control variant: absolute path under the app files dir, isolating path resolution from
+  // everything else. The android build grants the env cap (project.js), and GFX_DIR is set
+  // natively at startup. A PASS here with a FAIL on the relative roundtrip.ruu means the
+  // relative path was the whole problem; a FAIL here points at the bionic/VFS layer instead.
+  var path = "ruu-roundtrip-abs.db";
+  let gfxd = os::env("GFX_DIR") ?? "";
+  if string::char_len(gfxd) > 0 { path = gfxd + "/ruu-roundtrip-abs.db"; }
+  // Start clean so the byte count is about this run.
+  match fs::remove_file(path) { Ok(u) => { } Err(e) => { } }
+  let n: int64 = 42;
+  let tag = "roundtrip-tag";
+  match sqlite::open(path) {
+    Err(e) => { print("sqlite roundtrip-abs FAIL open: {e.code}: {e.message}"); return core::err("sqlite", "open"); }
+    Ok(db) => {
+      match db.exec("create table t(id integer primary key, tag text)") {
+        Err(e) => { print("sqlite roundtrip-abs FAIL create: {e.message}"); return core::err("sqlite", "create"); }
+        Ok(u) => { }
+      }
+      var i: int64 = 1;
+      while i <= n {
+        match db.exec("insert into t(id, tag) values ({i}, '{tag}')") {
+          Err(e) => { print("sqlite roundtrip-abs FAIL insert {i}: {e.message}"); return core::err("sqlite", "insert"); }
+          Ok(u) => { }
+        }
+        i += 1;
+      }
+      db.close();
+    }
+  }
+  // Reopen: this is the part that needs a correct fstat on the file.
+  match sqlite::open(path) {
+    Err(e) => { print("sqlite roundtrip-abs FAIL reopen: {e.code}: {e.message}"); return core::err("sqlite", "reopen"); }
+    Ok(db2) => {
+      var count: int64 = 0;
+      match db2.query_one("select count(*) as n from t", Vec::new()) {
+        Err(e) => { print("sqlite roundtrip-abs FAIL count: {e.message}"); return core::err("sqlite", "count"); }
+        Ok(mr) => {
+          match mr {
+            some(row) => { count = row.int("n"); }
+            none => { print("sqlite roundtrip-abs FAIL count: no row"); return core::err("sqlite", "count"); }
+          }
+        }
+      }
+      var first: int64 = 0;
+      match db2.query_one("select id as i from t order by id limit 1", Vec::new()) {
+        Err(e) => { print("sqlite roundtrip-abs FAIL first: {e.message}"); return core::err("sqlite", "first"); }
+        Ok(mr) => {
+          match mr {
+            some(row) => { first = row.int("i"); }
+            none => { print("sqlite roundtrip-abs FAIL first: no row"); return core::err("sqlite", "first"); }
+          }
+        }
+      }
+      db2.close();
+      let bytes = match fs::size(path) { Ok(s) => { s as int64 } Err(e) => { 0 as int64 } };
+      let v = sqlite::libversion();
+      if count != n {
+        print("sqlite roundtrip-abs FAIL count {count} wanted {n}");
+        return core::err("sqlite", "count");
+      }
+      if bytes <= 0 {
+        print("sqlite roundtrip-abs FAIL file size {bytes}: fstat saw an empty file");
+        return core::err("sqlite", "size");
+      }
+      print("sqlite roundtrip-abs PASS wrote {first} read {first} n={count} file={bytes} v={v}");
+    }
+  }
+  return core::ok(());
+}

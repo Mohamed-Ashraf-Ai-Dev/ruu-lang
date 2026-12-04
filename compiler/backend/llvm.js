@@ -6860,9 +6860,17 @@ void ruu_gfx_auto_present(void) __attribute__((weak));
 // name in /proc/self/cmdline is the package name, and the wrapper's files directory is
 // /data/data/<package>/files. Native setenv is not restricted, and an already-set GFX_DIR wins.
 extern int setenv(const char* name, const char* value, int overwrite);
+extern int chdir(const char* path);
+// An Android app's working directory is "/", so a relative path in fs:: or sql:: would
+// silently become "/<name>" and fail with EACCES/CANTOPEN. The files directory is the one
+// writable place the app already owns, so make it the working directory too: relative paths
+// then do what the same program does on the host.
+static void ruu_android_chdir_files(const char* dir) {
+  if (chdir(dir) == 0) ruu_step("env: cwd is the files dir"); else ruu_step("env: chdir to files dir failed");
+}
 static void ruu_android_set_gfx_dir(void) {
   const char* cur = getenv("GFX_DIR");
-  if (cur && *cur) { ruu_step("env: GFX_DIR already set"); return; }
+  if (cur && *cur) { ruu_step("env: GFX_DIR already set"); ruu_android_chdir_files(cur); return; }
   char buf[256];
   FILE* f = fopen("/proc/self/cmdline", "rb");
   if (!f) return;
@@ -6881,6 +6889,7 @@ static void ruu_android_set_gfx_dir(void) {
   snprintf(dir, sizeof dir, "/data/data/%s/files", buf);
   setenv("GFX_DIR", dir, 1);
   ruu_step("env: GFX_DIR from cmdline");
+  ruu_android_chdir_files(dir);
 }
 #endif
 int ruu_run(void) {

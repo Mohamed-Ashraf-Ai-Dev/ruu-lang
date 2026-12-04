@@ -239,7 +239,10 @@ fn fill_rule(c: &mut gfx::Canvas, p: &Path, color: uint32, even_odd: bool) {
         // the old per-column increments produced, so pixels are unchanged.
         var ca = sa;
         if ca < clo { ca = clo; }
-        if ca < sb {
+        // A path clipped on the right (canvas or clip edge inside its bounds) has
+        // spans starting past the cover window; they paint nothing, so skip them
+        // instead of writing past the array.
+        if ca < sb && ca < clo + cw_sub {
           cover[(ca - clo) as uint64] = cover[(ca - clo) as uint64] + 1;
           touched.push(ca - clo);
           if sb < clo + cw_sub {

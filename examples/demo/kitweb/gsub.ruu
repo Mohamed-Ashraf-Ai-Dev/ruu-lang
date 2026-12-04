@@ -1,0 +1,770 @@
+// gsub.ruu - GSUB/GDEF binary parsing and lookup enumeration for the Ruu shaper.
+// Reads the raw OpenType tables straight from the font bytes (no fontTools):
+// ScriptList -> LangSys -> FeatureList -> LookupList, Coverage and ClassDef.
+// Verified against fontTools on the Amiri subset (see dbg7).
+
+fn gb(d: bytes, o: int64) -> int64 {
+  match binary::get(d, o as uint64) {
+    Ok(x) => { return x as int64; }
+    Err(e) => { return 0; }
+  }
+}
+pub fn u16(d: bytes, o: int64) -> int64 { return gb(d, o) * 256 + gb(d, o + 1); }
+fn i16(d: bytes, o: int64) -> int64 { let v = u16(d, o); if v >= 32768 { return v - 65536; } return v; }
+pub fn u32(d: bytes, o: int64) -> int64 { return u16(d, o) * 65536 + u16(d, o + 2); }
+fn tag4(d: bytes, o: int64) -> int64 { return gb(d, o) * 16777216 + gb(d, o + 1) * 65536 + gb(d, o + 2) * 256 + gb(d, o + 3); }
+
+// Table directory scan: offset of a table tag, 0 when missing.
+pub fn find_table(data: bytes, tag: int64) -> int64 {
+  let n = u16(data, 4);
+  var i: int64 = 0;
+  while i < n {
+    let off = 12 + i * 16;
+    if tag4(data, off) == tag { return u32(data, off + 8); }
+    i += 1;
+  }
+  return 0;
+}
+
+// ---- ScriptList / LangSys / FeatureList / LookupList ----
+
+// Script table offset for a 4-byte script tag (e.g. 'arab' = 0x61726162), 0 when absent.
+fn script_table(data: bytes, gsub: int64, script: int64) -> int64 {
+  let sl = gsub + u16(data, gsub + 4);
+  let n = u16(data, sl);
+  var i: int64 = 0;
+  while i < n {
+    let rec = sl + 2 + i * 6;
+    if tag4(data, rec) == script { return sl + u16(data, rec + 4); }
+    i += 1;
+  }
+  return 0;
+}
+
+// LangSys offset: the named lang when present (tag e.g. 'ARA ' = 0x41524120), else DefaultLangSys.
+fn langsys(data: bytes, script: int64, lang: int64) -> int64 {
+  if lang != 0 {
+    let n = u16(data, script + 2);
+    var i: int64 = 0;
+    while i < n {
+      let rec = script + 4 + i * 6;
+      if tag4(data, rec) == lang { return script + u16(data, rec + 4); }
+      i += 1;
+    }
+  }
+  let d = u16(data, script);
+  if d == 0 { return 0; }
+  return script + d;
+}
+
+// Sorted lookup indices for one feature tag in the chosen LangSys.
+// lang 0 = DefaultLangSys. Includes the LangSys's required feature.
+pub fn feature_lookups(data: bytes, gsub: int64, script_tag: int64, lang: int64, feature_tag: int64) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  let st = script_table(data, gsub, script_tag);
+  if st == 0 { return out; }
+  let ls = langsys(data, st, lang);
+  if ls == 0 { return out; }
+  let fl = gsub + u16(data, gsub + 6);
+  let nfeat = u16(data, fl);
+  let req = i16(data, ls + 2);                       // requiredFeatureIndex (0xFFFF = none)
+  let nfi = u16(data, ls + 4);
+  var k: int64 = 0 - 1;
+  if req < 0 { k = 0; }
+  while k < nfi {
+    var fi: int64 = 0;
+    if k < 0 { fi = req; } else { fi = u16(data, ls + 6 + 2 * k); }
+    if fi >= 0 && fi < nfeat {
+      let rec = fl + 2 + fi * 6;
+      if tag4(data, rec) == feature_tag {
+        let feat = fl + u16(data, rec + 4);
+        let nl = u16(data, feat + 2);
+        var j: int64 = 0;
+        while j < nl {
+          out.push(u16(data, feat + 4 + 2 * j));
+          j += 1;
+        }
+      }
+    }
+    k += 1;
+  }
+  // sort ascending and dedupe (lists are short: insertion sort)
+  var a: uint64 = 1;
+  while a < out.len() {
+    let key = out[a];
+    var t = a;
+    while t > 0 && out[t - 1] > key { out[t] = out[t - 1]; t -= 1; }
+    out[t] = key;
+    a += 1;
+  }
+  var dedup: Vec<int64> = Vec::new();
+  a = 0;
+  while a < out.len() {
+    if dedup.len() == 0 || dedup[dedup.len() - 1] != out[a] { dedup.push(out[a]); }
+    a += 1;
+  }
+  return dedup;
+}
+
+// ---- Lookup table ----
+
+pub struct Lookup {
+  pub ltype: int64,
+  pub flag: int64,
+  pub mark_set: int64,   // -1 when the lookup has no mark filtering set
+  pub base: int64,       // offset of the lookup table
+  pub nsub: int64,
+}
+
+pub fn lookup(data: bytes, gsub: int64, li: int64) -> Lookup {
+  let ll = gsub + u16(data, gsub + 8);
+  let base = ll + u16(data, ll + 2 + 2 * li);
+  let flag = u16(data, base + 2);
+  var ms: int64 = 0 - 1;
+  if flag % 256 >= 16 { ms = u16(data, base + 6 + 2 * u16(data, base + 4)); }   // 0x0010 useMarkFilteringSet
+  return Lookup { ltype: u16(data, base), flag: flag, mark_set: ms, base: base, nsub: u16(data, base + 4) };
+}
+
+pub fn subtable(data: bytes, lk: Lookup, i: int64) -> int64 { return lk.base + u16(data, lk.base + 6 + 2 * i); }
+
+// ---- Coverage: does it contain gid? ----
+
+pub fn cov_has(data: bytes, cov: int64, gid: int64) -> bool {
+  let fmt = u16(data, cov);
+  if fmt == 1 {
+    let n = u16(data, cov + 2);
+    var lo: int64 = 0; var hi: int64 = n;
+    while lo < hi {
+      let mid = (lo + hi) / 2;
+      let g = u16(data, cov + 4 + 2 * mid);
+      if g == gid { return true; }
+      if g < gid { lo = mid + 1; } else { hi = mid; }
+    }
+    return false;
+  }
+  if fmt == 2 {
+    let n = u16(data, cov + 2);
+    var i: int64 = 0;
+    while i < n {
+      let s = u16(data, cov + 4 + i * 6);
+      let e = u16(data, cov + 6 + i * 6);
+      if gid >= s && gid <= e { return true; }
+      if gid < s { return false; }
+      i += 1;
+    }
+    return false;
+  }
+  return false;
+}
+
+// ---- ClassDef: class of gid (0 when not listed) ----
+
+pub fn class_of(data: bytes, cd: int64, gid: int64) -> int64 {
+  let fmt = u16(data, cd);
+  if fmt == 1 {
+    let s = u16(data, cd + 2);
+    let n = u16(data, cd + 4);
+    if gid >= s && gid < s + n { return u16(data, cd + 6 + 2 * (gid - s)); }
+    return 0;
+  }
+  if fmt == 2 {
+    let n = u16(data, cd + 2);
+    var i: int64 = 0;
+    while i < n {
+      let s = u16(data, cd + 4 + i * 6);
+      let e = u16(data, cd + 6 + i * 6);
+      if gid >= s && gid <= e { return u16(data, cd + 8 + i * 6); }
+      if gid < s { return 0; }
+      i += 1;
+    }
+    return 0;
+  }
+  return 0;
+}
+
+// ---- GDEF ----
+
+// GlyphClassDef class for gid: 1 base, 2 ligature, 3 mark, 4 component; 0 when no GDEF/class.
+pub fn gdef_class(data: bytes, gdef: int64, gid: int64) -> int64 {
+  if gdef == 0 { return 0; }
+  let gcd = u16(data, gdef + 4);
+  if gcd == 0 { return 0; }
+  return class_of(data, gdef + gcd, gid);
+}
+
+// Does mark set index si contain gid? (MarkGlyphSetsDef)
+pub fn gdef_mark_set_has(data: bytes, gdef: int64, si: int64, gid: int64) -> bool {
+  if gdef == 0 { return false; }
+  let mgs = u16(data, gdef + 8);                 // v1.2: offset at +8
+  if mgs == 0 { return false; }
+  let base = gdef + mgs;
+  if u16(data, base) != 1 { return false; }
+  let n = u16(data, base + 2);
+  if si < 0 || si >= n { return false; }
+  let cov = u32(data, base + 4 + 4 * si);
+  if cov == 0 { return false; }
+  return cov_has(data, base + cov, gid);
+}
+
+// ---- Coverage index (position of gid in the coverage, -1 when absent) ----
+
+fn cov_index(data: bytes, cov: int64, gid: int64) -> int64 {
+  let fmt = u16(data, cov);
+  if fmt == 1 {
+    let n = u16(data, cov + 2);
+    var lo: int64 = 0; var hi: int64 = n;
+    while lo < hi {
+      let mid = (lo + hi) / 2;
+      let g = u16(data, cov + 4 + 2 * mid);
+      if g == gid { return mid; }
+      if g < gid { lo = mid + 1; } else { hi = mid; }
+    }
+    return 0 - 1;
+  }
+  if fmt == 2 {
+    let n = u16(data, cov + 2);
+    var i: int64 = 0;
+    while i < n {
+      let s = u16(data, cov + 4 + i * 6);
+      let e = u16(data, cov + 6 + i * 6);
+      if gid >= s && gid <= e { return u16(data, cov + 8 + i * 6) + (gid - s); }
+      if gid < s { break; }
+      i += 1;
+    }
+    return 0 - 1;
+  }
+  return 0 - 1;
+}
+
+// ---- Shaping buffer ----
+
+pub struct Buf {
+  pub g: Vec<int64>,   // glyph ids
+  pub m: Vec<int64>,   // per-glyph feature masks
+}
+
+pub fn buf_new(gl: Vec<int64>, masks: Vec<int64>) -> Buf { return Buf { g: gl, m: masks }; }
+
+fn buf_del(b: &mut Buf, at: int64) {
+  var i: int64 = at;
+  while i + 1 < b.g.len() as int64 {
+    b.g[i as uint64] = b.g[(i + 1) as uint64];
+    b.m[i as uint64] = b.m[(i + 1) as uint64];
+    i += 1;
+  }
+  b.g.pop(); b.m.pop();
+}
+
+fn buf_replace_seq(b: &mut Buf, at: int64, seq: Vec<int64>) {
+  // replace the glyph at `at` with seq (len >= 1), duplicating its mask
+  var ng: Vec<int64> = Vec::new();
+  var nm: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < at { ng.push(b.g[i as uint64]); nm.push(b.m[i as uint64]); i += 1; }
+  let mask = b.m[at as uint64];
+  i = 0;
+  while i < seq.len() as int64 { ng.push(seq[i as uint64]); nm.push(mask); i += 1; }
+  i = at + 1;
+  while i < b.g.len() as int64 { ng.push(b.g[i as uint64]); nm.push(b.m[i as uint64]); i += 1; }
+  b.g = ng; b.m = nm;
+}
+
+// ---- Ignore rules (GDEF glyph class + lookup flags + mark filtering set) ----
+
+fn ignored(data: bytes, gdef: int64, gid: int64, flags: int64, mset: int64) -> bool {
+  let c = gdef_class(data, gdef, gid);
+  if c == 1 && flags % 4 >= 2 { return true; }                    // 0x0002 ignore bases
+  if c == 2 && flags % 8 >= 4 { return true; }                    // 0x0004 ignore ligatures
+  if c == 3 {
+    if flags % 16 >= 8 { return true; }                           // 0x0008 ignore marks
+    if flags % 32 >= 16 && mset >= 0 && !gdef_mark_set_has(data, gdef, mset, gid) { return true; }
+  }
+  return false;
+}
+
+fn skip_next(data: bytes, gdef: int64, b: &Buf, i: int64, flags: int64, mset: int64) -> int64 {
+  var j = i + 1;
+  while j < b.g.len() as int64 {
+    if !ignored(data, gdef, b.g[j as uint64], flags, mset) { return j; }
+    j += 1;
+  }
+  return 0 - 1;
+}
+
+fn skip_prev(data: bytes, gdef: int64, b: &Buf, i: int64, flags: int64, mset: int64) -> int64 {
+  var j = i - 1;
+  while j >= 0 {
+    if !ignored(data, gdef, b.g[j as uint64], flags, mset) { return j; }
+    j -= 1;
+  }
+  return 0 - 1;
+}
+
+// ---- Substitution records (shared by context formats) ----
+
+fn run_records(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, idx0: Vec<int64>, recs: int64, nrec: int64, depth: int64) {
+  var idx = idx0;
+  var r: int64 = 0;
+  while r < nrec {
+    let si = u16(data, recs + 4 * r);
+    let li = u16(data, recs + 4 * r + 2);
+    if si < idx.len() as int64 && depth <= 6 {
+      let pos = idx[si as uint64];
+      let before = b.g.len() as int64;
+      apply_lookup_at(data, gdef, gsub, b, li, pos, 0, depth + 1);
+      let d = b.g.len() as int64 - before;
+      if d != 0 {
+        var k = si + 1;
+        while k < idx.len() as int64 { idx[k as uint64] = idx[k as uint64] + d; k += 1; }
+      }
+    }
+    r += 1;
+  }
+}
+
+// ---- Subtable application. Returns true when applied. ----
+
+fn apply_sub(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, t: int64, st: int64, i: int64, flags: int64, mset: int64, mask: int64, depth: int64) -> bool {
+  let gid = b.g[i as uint64];
+  if t == 1 {
+    // single substitution
+    let fmt = u16(data, st);
+    let cov = st + u16(data, st + 2);
+    if fmt == 1 {
+      if !cov_has(data, cov, gid) { return false; }
+      let delta = i16(data, st + 4);
+      b.g[i as uint64] = gid + delta;
+      return true;
+    }
+    if fmt == 2 {
+      let ci = cov_index(data, cov, gid);
+      if ci < 0 { return false; }
+      b.g[i as uint64] = u16(data, st + 6 + 2 * ci);
+      return true;
+    }
+    return false;
+  }
+  if t == 2 {
+    // multiple substitution
+    let cov = st + u16(data, st + 2);
+    let ci = cov_index(data, cov, gid);
+    if ci < 0 { return false; }
+    let seq = st + u16(data, st + 6 + 2 * ci);
+    let n = u16(data, seq);
+    if n == 0 { return false; }
+    var out: Vec<int64> = Vec::new();
+    var k: int64 = 0;
+    while k < n { out.push(u16(data, seq + 2 + 2 * k)); k += 1; }
+    buf_replace_seq(b, i, out);
+    return true;
+  }
+  if t == 4 {
+    // ligature substitution
+    let cov = st + u16(data, st + 2);
+    let ci = cov_index(data, cov, gid);
+    if ci < 0 { return false; }
+    let set = st + u16(data, st + 6 + 2 * ci);
+    let nlig = u16(data, set);
+    var l: int64 = 0;
+    while l < nlig {
+      let lig = set + u16(data, set + 2 + 2 * l);
+      let ncomp = u16(data, lig + 2);
+      var idx: Vec<int64> = Vec::new();
+      idx.push(i);
+      var j = i;
+      var ok = true;
+      var c: int64 = 1;
+      while c < ncomp {
+        j = skip_next(data, gdef, b, j, flags, mset);
+        if j < 0 || b.g[j as uint64] != u16(data, lig + 4 + 2 * (c - 1)) { ok = false; break; }
+        if mask != 0 && b.m[j as uint64] % (2 * mask) < mask { ok = false; break; }
+        idx.push(j);
+        c += 1;
+      }
+      if ok {
+        b.g[i as uint64] = u16(data, lig);
+        var d = idx.len() as int64 - 1;
+        while d >= 1 { buf_del(b, idx[d as uint64]); d -= 1; }
+        return true;
+      }
+      l += 1;
+    }
+    return false;
+  }
+  if t == 5 {
+    // context substitution, format 3 (coverage list) - the only format Amiri uses
+    if u16(data, st) != 3 { return false; }
+    // ContextSubst fmt3: format @0, glyphCount @2, substCount @4,
+    // coverageOffsets[glyphCount] @6, then the records (substCount BEFORE the coverages).
+    let ncov = u16(data, st + 2);
+    if ncov == 0 { return false; }
+    let nrec = u16(data, st + 4);
+    if !cov_has(data, st + u16(data, st + 6), gid) { return false; }
+    var idx: Vec<int64> = Vec::new();
+    idx.push(i);
+    var j = i;
+    var k: int64 = 1;
+    while k < ncov {
+      j = skip_next(data, gdef, b, j, flags, mset);
+      if j < 0 { return false; }
+      if !cov_has(data, st + u16(data, st + 6 + 2 * k), b.g[j as uint64]) { return false; }
+      if mask != 0 && b.m[j as uint64] % (2 * mask) < mask { return false; }
+      idx.push(j);
+      k += 1;
+    }
+    run_records(data, gdef, gsub, b, idx, st + 6 + 2 * ncov, nrec, depth);
+    return true;
+  }
+  if t == 6 {
+    let fmt = u16(data, st);
+    if fmt == 3 {
+      let nback = u16(data, st + 2);
+      var p = st + 4 + 2 * nback;
+      let nin = u16(data, p);
+      let incov = p + 2;
+      if nin == 0 { return false; }
+      if !cov_has(data, st + u16(data, incov), gid) { return false; }
+      p = incov + 2 * nin;
+      let nlook = u16(data, p);
+      let lookcov = p + 2;
+      p = lookcov + 2 * nlook;
+      let nrec = u16(data, p);
+      let recs = p + 2;
+      // input sequence
+      var idx: Vec<int64> = Vec::new();
+      idx.push(i);
+      var j = i;
+      var k: int64 = 1;
+      while k < nin {
+        j = skip_next(data, gdef, b, j, flags, mset);
+        if j < 0 { return false; }
+        if !cov_has(data, st + u16(data, incov + 2 * k), b.g[j as uint64]) { return false; }
+        if mask != 0 && b.m[j as uint64] % (2 * mask) < mask { return false; }
+        idx.push(j);
+        k += 1;
+      }
+      // backtrack, nearest first
+      j = i;
+      k = 0;
+      while k < nback {
+        j = skip_prev(data, gdef, b, j, flags, mset);
+        if j < 0 { return false; }
+        if !cov_has(data, st + u16(data, st + 4 + 2 * k), b.g[j as uint64]) { return false; }
+        k += 1;
+      }
+      // lookahead
+      j = idx[idx.len() - 1];
+      k = 0;
+      while k < nlook {
+        j = skip_next(data, gdef, b, j, flags, mset);
+        if j < 0 { return false; }
+        if !cov_has(data, st + u16(data, lookcov + 2 * k), b.g[j as uint64]) { return false; }
+        k += 1;
+      }
+      run_records(data, gdef, gsub, b, idx, recs, nrec, depth);
+      return true;
+    }
+    if fmt == 1 {
+      let cov = st + u16(data, st + 2);
+      let ci = cov_index(data, cov, gid);
+      if ci < 0 { return false; }
+      let setoff = u16(data, st + 6 + 2 * ci);
+      if setoff == 0 { return false; }
+      let set = st + setoff;
+      let nrule = u16(data, set);
+      var r: int64 = 0;
+      while r < nrule {
+        let rbase = set + u16(data, set + 2 + 2 * r);
+        if chain_rule_match(data, gdef, b, i, rbase, flags, mset, mask, false, 0, 0, 0) {
+          let nback = u16(data, rbase);
+          let nin = u16(data, rbase + 2 + 2 * nback);
+          let nlook = u16(data, rbase + 2 + 2 * nback + 2 + 2 * (nin - 1));
+          let nrec = u16(data, rbase + 2 + 2 * nback + 2 + 2 * (nin - 1) + 2 + 2 * nlook);
+          let recs = rbase + 2 + 2 * nback + 2 + 2 * (nin - 1) + 2 + 2 * nlook + 2;
+          var idx = chain_rule_idx(data, gdef, b, i, rbase, flags, mset, mask);
+          run_records(data, gdef, gsub, b, idx, recs, nrec, depth);
+          return true;
+        }
+        r += 1;
+      }
+      return false;
+    }
+    if fmt == 2 {
+      let cov = st + u16(data, st + 2);
+      if !cov_has(data, cov, gid) { return false; }
+      let bcd = st + u16(data, st + 4);
+      let icd = st + u16(data, st + 6);
+      let lcd = st + u16(data, st + 8);
+      let icl = class_of(data, icd, gid);
+      let setoff = u16(data, st + 12 + 2 * icl);
+      if setoff == 0 { return false; }
+      let set = st + setoff;
+      let nrule = u16(data, set);
+      var r: int64 = 0;
+      while r < nrule {
+        let rbase = set + u16(data, set + 2 + 2 * r);
+        if chain_rule_match(data, gdef, b, i, rbase, flags, mset, mask, true, bcd, icd, lcd) {
+          let nback = u16(data, rbase);
+          let nin = u16(data, rbase + 2 + 2 * nback);
+          let nlook = u16(data, rbase + 2 + 2 * nback + 2 + 2 * (nin - 1));
+          let nrec = u16(data, rbase + 2 + 2 * nback + 2 + 2 * (nin - 1) + 2 + 2 * nlook);
+          let recs = rbase + 2 + 2 * nback + 2 + 2 * (nin - 1) + 2 + 2 * nlook + 2;
+          var idx = chain_rule_idx_cls(data, gdef, b, i, rbase, flags, mset, mask, icd);
+          run_records(data, gdef, gsub, b, idx, recs, nrec, depth);
+          return true;
+        }
+        r += 1;
+      }
+      return false;
+    }
+    return false;
+  }
+  return false;
+}
+
+// ChainSubRule / ChainSubClassRule match check (glyph ids or classes via cls flag).
+fn chain_rule_match(data: bytes, gdef: int64, b: &Buf, i: int64, rbase: int64, flags: int64, mset: int64, mask: int64, cls: bool, bcd: int64, icd: int64, lcd: int64) -> bool {
+  let nback = u16(data, rbase);
+  let back = rbase + 2;
+  let nin = u16(data, back + 2 * nback);
+  let inp = back + 2 * nback + 2;              // nin - 1 entries (the first glyph matched already)
+  let nlook = u16(data, inp + 2 * (nin - 1));
+  let look = inp + 2 * (nin - 1) + 2;
+  var j = i;
+  var k: int64 = 0;
+  while k < nin - 1 {
+    j = skip_next(data, gdef, b, j, flags, mset);
+    if j < 0 { return false; }
+    let want = u16(data, inp + 2 * k);
+    let got = b.g[j as uint64];
+    if cls { if class_of(data, icd, got) != want { return false; } } else { if got != want { return false; } }
+    if mask != 0 && b.m[j as uint64] % (2 * mask) < mask { return false; }
+    k += 1;
+  }
+  j = i;
+  k = 0;
+  while k < nback {
+    j = skip_prev(data, gdef, b, j, flags, mset);
+    if j < 0 { return false; }
+    let want = u16(data, back + 2 * k);
+    let got = b.g[j as uint64];
+    if cls { if class_of(data, bcd, got) != want { return false; } } else { if got != want { return false; } }
+    k += 1;
+  }
+  // lookahead starts after the last input glyph
+  j = i;
+  k = 0;
+  while k < nin - 1 { j = skip_next(data, gdef, b, j, flags, mset); k += 1; }
+  k = 0;
+  while k < nlook {
+    j = skip_next(data, gdef, b, j, flags, mset);
+    if j < 0 { return false; }
+    let want = u16(data, look + 2 * k);
+    let got = b.g[j as uint64];
+    if cls { if class_of(data, lcd, got) != want { return false; } } else { if got != want { return false; } }
+    k += 1;
+  }
+  return true;
+}
+
+fn chain_rule_idx(data: bytes, gdef: int64, b: &Buf, i: int64, rbase: int64, flags: int64, mset: int64, mask: int64) -> Vec<int64> {
+  let nback = u16(data, rbase);
+  let nin = u16(data, rbase + 2 + 2 * nback);
+  var idx: Vec<int64> = Vec::new();
+  idx.push(i);
+  var j = i;
+  var k: int64 = 1;
+  while k < nin { j = skip_next(data, gdef, b, j, flags, mset); idx.push(j); k += 1; }
+  return idx;
+}
+
+fn chain_rule_idx_cls(data: bytes, gdef: int64, b: &Buf, i: int64, rbase: int64, flags: int64, mset: int64, mask: int64, icd: int64) -> Vec<int64> {
+  return chain_rule_idx(data, gdef, b, i, rbase, flags, mset, mask);
+}
+
+// ---- Lookup application ----
+
+pub fn apply_lookup_at(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, li: int64, i: int64, mask: int64, depth: int64) -> bool {
+  let lk = lookup(data, gsub, li);
+  if ignored(data, gdef, b.g[i as uint64], lk.flag, lk.mark_set) { return false; }
+  if mask != 0 && b.m[i as uint64] % (2 * mask) < mask { return false; }
+  var s: int64 = 0;
+  while s < lk.nsub {
+    var st = subtable(data, lk, s);
+    var t = lk.ltype;
+    if t == 7 {
+      // extension substitution: format 1, real type and offset follow
+      t = u16(data, st + 2);
+      st = st + u32(data, st + 4);
+    }
+    if apply_sub(data, gdef, gsub, b, t, st, i, lk.flag, lk.mark_set, mask, depth) { return true; }
+    s += 1;
+  }
+  return false;
+}
+
+pub fn apply_lookup(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, li: int64, mask: int64) {
+  var i: int64 = 0;
+  while i < b.g.len() as int64 {
+    apply_lookup_at(data, gdef, gsub, b, li, i, mask, 0);
+    i += 1;
+  }
+}
+
+// ---- Arabic shaping driver (port of gsub_proto.py) ----
+
+import ttf;
+import joining_data;
+
+const TAG_ARAB: int64 = 1634885986;   // 'arab'
+const TAG_CCMP: int64 = 1667460464;   // 'ccmp'
+const TAG_LOCL: int64 = 1819239276;   // 'locl'
+const TAG_ISOL: int64 = 1769172844;   // 'isol'
+const TAG_FINA: int64 = 1718185569;   // 'fina'
+const TAG_MEDI: int64 = 1835361385;   // 'medi'
+const TAG_INIT: int64 = 1768843636;   // 'init'
+const TAG_RLIG: int64 = 1919707495;   // 'rlig'
+const TAG_LIGA: int64 = 1818847073;   // 'liga'
+const TAG_RTLM: int64 = 1920232557;   // 'rtlm'
+const TAG_MARK: int64 = 1835102827;   // 'mark'
+
+const MASK_ISOL: int64 = 1;
+const MASK_FINA: int64 = 2;
+const MASK_MEDI: int64 = 4;
+const MASK_INIT: int64 = 8;
+const MASK_GLOBAL: int64 = 16;
+
+// LangSys tag for a two-letter language code (0 = DefaultLangSys). Amiri ships ARA, KSH,
+// MLY, SND and URD; 'ar' selects ARA, which adds the language-specific lookups (ddal fix).
+pub fn lang_tag(code: string) -> int64 {
+  if code == "ar" { return 1095909664; }   // 'ARA '
+  if code == "ks" { return 1263749152; }   // 'KSH '
+  if code == "ms" { return 1296849184; }   // 'MLY '
+  if code == "sd" { return 1397638176; }   // 'SND '
+  if code == "ur" { return 1431454752; }   // 'URD '
+  return 0;
+}
+
+// Stable reorder of mark runs by modified combining class (HarfBuzz Arabic mark ordering).
+fn reorder_marks(cps: Vec<int64>) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  let n = cps.len() as int64;
+  while i < n {
+    if joining_data::mcm(cps[i as uint64]) > 0 {
+      var run: Vec<int64> = Vec::new();
+      var j = i;
+      while j < n && joining_data::mcm(cps[j as uint64]) > 0 { run.push(cps[j as uint64]); j += 1; }
+      // stable insertion sort by mcm
+      var a: uint64 = 1;
+      while a < run.len() {
+        let key = run[a];
+        let km = joining_data::mcm(key);
+        var t = a;
+        while t > 0 && joining_data::mcm(run[t - 1]) > km { run[t] = run[t - 1]; t -= 1; }
+        run[t] = key;
+        a += 1;
+      }
+      a = 0;
+      while a < run.len() { out.push(run[a]); a += 1; }
+      i = j;
+    } else {
+      out.push(cps[i as uint64]);
+      i += 1;
+    }
+  }
+  return out;
+}
+
+// Joining actions: per codepoint one of isol/fina/medi/init (its mask) or 0 (joins nowhere).
+fn action_masks(cps: Vec<int64>) -> Vec<int64> {
+  let n = cps.len() as int64;
+  var ty: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < n { ty.push(joining_data::jtype(cps[i as uint64])); i += 1; }
+  var act: Vec<int64> = Vec::new();
+  i = 0;
+  while i < n { act.push(0); i += 1; }
+  // indices of non-transparent codepoints
+  var nont: Vec<int64> = Vec::new();
+  i = 0;
+  while i < n { if ty[i as uint64] != 5 { nont.push(i); } i += 1; }
+  var k: int64 = 0;
+  while k < nont.len() as int64 {
+    let at = nont[k as uint64];
+    let t = ty[at as uint64];
+    if t != 0 {
+      var prev: int64 = 0 - 1;
+      var nxt: int64 = 0 - 1;
+      if k > 0 { prev = ty[nont[(k - 1) as uint64] as uint64]; }
+      if k + 1 < nont.len() as int64 { nxt = ty[nont[(k + 1) as uint64] as uint64]; }
+      var pj = false;
+      var nj = false;
+      if (prev == 2 || prev == 3 || prev == 4) && (t == 2 || t == 1 || t == 4) { pj = true; }
+      if (nxt == 2 || nxt == 1 || nxt == 4) && (t == 2 || t == 3 || t == 4) { nj = true; }
+      if pj && nj { act[at as uint64] = MASK_MEDI; }
+      else { if pj { act[at as uint64] = MASK_FINA; } else { if nj { act[at as uint64] = MASK_INIT; } else { act[at as uint64] = MASK_ISOL; } } }
+    }
+    k += 1;
+  }
+  return act;
+}
+
+pub fn stage(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, tags: &Vec<int64>, lang: int64, mask: int64) {
+  var lks: Vec<int64> = Vec::new();
+  var t: uint64 = 0;
+  while t < tags.len() {
+    let fl = feature_lookups(data, gsub, TAG_ARAB, lang, tags[t]);
+    var j: uint64 = 0;
+    while j < fl.len() { lks.push(fl[j]); j += 1; }
+    t += 1;
+  }
+  // sort + dedupe
+  var a: uint64 = 1;
+  while a < lks.len() {
+    let key = lks[a];
+    var q = a;
+    while q > 0 && lks[q - 1] > key { lks[q] = lks[q - 1]; q -= 1; }
+    lks[q] = key;
+    a += 1;
+  }
+  var prev: int64 = 0 - 1;
+  a = 0;
+  while a < lks.len() {
+    if lks[a] != prev { apply_lookup(data, gdef, gsub, b, lks[a], mask); prev = lks[a]; }
+    a += 1;
+  }
+}
+
+// Shape Arabic codepoints to glyph ids. lang from lang_tag(). The proto's stage order:
+// ccmp+locl, then isol/fina/medi/init under their action masks, then rlig, then liga+rtlm+mark.
+pub fn shape_arabic(data: bytes, gsub: int64, gdef: int64, f: &ttf::Font, cps0: Vec<int64>, lang: int64) -> Vec<int64> {
+  let cps = reorder_marks(cps0);
+  let n = cps.len() as int64;
+  var gl: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < n { gl.push(ttf::glyph_id(f, cps[i as uint64])); i += 1; }
+  let act = action_masks(cps);
+  var masks: Vec<int64> = Vec::new();
+  i = 0;
+  while i < n { masks.push(MASK_GLOBAL + act[i as uint64]); i += 1; }
+  var b = buf_new(gl, masks);
+  var cc: Vec<int64> = Vec::new();
+  cc.push(TAG_CCMP); cc.push(TAG_LOCL);
+  stage(data, gdef, gsub, &mut b, &cc, lang, MASK_GLOBAL);
+  var one: Vec<int64> = Vec::new();
+  one.push(TAG_ISOL);
+  stage(data, gdef, gsub, &mut b, &one, lang, MASK_ISOL);
+  one[0] = TAG_FINA;
+  stage(data, gdef, gsub, &mut b, &one, lang, MASK_FINA);
+  one[0] = TAG_MEDI;
+  stage(data, gdef, gsub, &mut b, &one, lang, MASK_MEDI);
+  one[0] = TAG_INIT;
+  stage(data, gdef, gsub, &mut b, &one, lang, MASK_INIT);
+  one[0] = TAG_RLIG;
+  stage(data, gdef, gsub, &mut b, &one, lang, MASK_GLOBAL);
+  var three: Vec<int64> = Vec::new();
+  three.push(TAG_LIGA); three.push(TAG_RTLM); three.push(TAG_MARK);
+  stage(data, gdef, gsub, &mut b, &three, lang, MASK_GLOBAL);
+  return b.g;
+}

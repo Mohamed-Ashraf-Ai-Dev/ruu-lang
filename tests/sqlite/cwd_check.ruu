@@ -1,0 +1,20 @@
+// Relative sql::open must land under the process working directory (host behaviour the Android
+// chdir-to-files-dir fix reproduces). The test asserts the file exists in the child's cwd.
+import sqlite;
+
+fn main() -> Result<()> {
+  let path = "ruu-cwd-check.db";
+  match fs::remove_file(path) { Ok(u) => { } Err(e) => { } }
+  match sqlite::open(path) {
+    Err(e) => { print("CWD FAIL open: {e.code}: {e.message}"); return core::err("sqlite", "open"); }
+    Ok(db) => {
+      match db.exec("create table t(id integer primary key)") {
+        Err(e) => { print("CWD FAIL create: {e.message}"); return core::err("sqlite", "create"); }
+        Ok(u) => { }
+      }
+      db.close();
+    }
+  }
+  print("CWD PASS");
+  return core::ok(());
+}
