@@ -12,7 +12,7 @@
 //   node tools/wasm-crash-probe.mjs --stdin-bytes=1000000 # override the stdin sizes
 //
 // RUU_ZIG must point at a zig that can compile to wasm32-wasi (the same one the backend uses).
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { spawnSync, spawn } from 'node:child_process';
@@ -225,15 +225,25 @@ if (!cases.length) {
   console.log(`no cases matched --only=${ONLY.join(',')}; known: ${CASES.map((c) => c.name).join(',')}`);
   process.exit(0);
 }
+// Every line also goes straight to PROBE_LOG when the workflow sets one. console.log through a
+// pipe is buffered in node, and a cancelled job loses whatever had not been flushed - which is how
+// a probe that printed nothing looked like a probe that hung before its first line. A file written
+// synchronously cannot be lost that way.
+const LOG = process.env.PROBE_LOG;
+function emit(line) {
+  console.log(line);
+  if (LOG) { try { appendFileSync(LOG, line + '\n'); } catch {} }
+}
+
 const results = [];
 for (const c of cases) {
   const res = await runCase(c);
-  console.log(res.line);
+  emit(res.line);
   results.push(res);
 }
 const died = results.filter((r) => r.died).length;
 const failed = results.filter((r) => r.buildFailed).length;
-console.log(`SUMMARY cases=${results.length} died=${died} build_failed=${failed} node=${process.version} zig=${process.env.RUU_ZIG ?? '(unset)'}`);
+emit(`SUMMARY cases=${results.length} died=${died} build_failed=${failed} node=${process.version} zig=${process.env.RUU_ZIG ?? '(unset)'}`);
 const summaryFile = process.env.GITHUB_STEP_SUMMARY;
 if (summaryFile) {
   const rows = ['| case | result | detail |', '| --- | --- | --- |',

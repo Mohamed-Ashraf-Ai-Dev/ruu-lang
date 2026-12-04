@@ -100,7 +100,10 @@ jobs:
           if [ -n "${{ inputs.cases }}" ]; then ARGS+=("--only=${{ inputs.cases }}"); fi
           if [ -n "${{ inputs.stdin_bytes }}" ]; then ARGS+=("--stdin-bytes=${{ inputs.stdin_bytes }}"); fi
           ARGS+=("--case-timeout=${{ inputs.case_timeout }}")
-          node tools/wasm-crash-probe.mjs "${ARGS[@]}" 2>&1 | tee /tmp/probe.log
+          # No pipe between the probe and its log: the probe appends each line to PROBE_LOG
+          # itself, so a cancelled job still has every line the probe reached.
+          PROBE_LOG=/tmp/probe.log node tools/wasm-crash-probe.mjs "${ARGS[@]}" > /tmp/probe.stdout 2>&1 || true
+          cat /tmp/probe.log 2>/dev/null || cat /tmp/probe.stdout
           echo "--- DIED/HUNG lines ---"
           grep -cE '^CASE .* (DIED|HUNG) ' /tmp/probe.log || echo "0"
 
