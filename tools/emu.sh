@@ -333,7 +333,7 @@ sqlite_stage() {
   fi
   install_strict "$apk" dev.ruu.sqlite
   launch dev.ruu.sqlite program
-  if wait_for_log dev.ruu.sqlite "sqlite roundtrip PASS" 90; then
+  if wait_for_log dev.ruu.sqlite "sqlite roundtrip(-abs)? PASS" 90; then
     echo "sqlite: write-then-read-back PASS on the device" | tee -a "$SHOTS/taps.txt"
   else
     echo "::error::sqlite round trip did not report PASS on the device" | tee -a "$SHOTS/taps.txt"
