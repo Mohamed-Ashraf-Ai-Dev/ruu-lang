@@ -39,14 +39,25 @@ const chromeBin = ['google-chrome', 'chromium', 'chromium-browser'].find((b) => 
 
 async function drive(file, stdin, args) {
   const port = 9800 + Math.floor(Math.random() * 400);
-  const chrome = spawn(chromeBin, ['--headless=new', '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(dir, 'chr-'))}`, 'about:blank'], { stdio: 'ignore' });
+  const chrome = spawn(chromeBin, ['--headless=new', '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(dir, 'chr-'))}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let chromeErr = '';
+  chrome.stderr.on('data', (d) => { chromeErr = (chromeErr + d).slice(-4000); });
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   try {
+    // Poll the DevTools endpoint with bounded backoff: on a loaded CI box headless
+    // Chrome can take many seconds to open its debugging port. Fail with a message
+    // that says so instead of a bare undefined.webSocketDebuggerUrl.
     let page;
-    for (let i = 0; i < 60 && !page; i++) {
+    let delay = 100;
+    const deadline = Date.now() + 45000;
+    while (!page && Date.now() < deadline) {
+      if (chrome.exitCode !== null || chrome.signalCode !== null) {
+        throw new Error(`headless chrome (${chromeBin}) exited before its DevTools endpoint came up (code ${chrome.exitCode}, signal ${chrome.signalCode}): ${chromeErr.trim()}`);
+      }
       try { page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === 'page'); } catch { /* not up yet */ }
-      if (!page) await sleep(200);
+      if (!page) { await sleep(delay); delay = Math.min(delay * 1.5, 1000); }
     }
+    if (!page) throw new Error(`headless chrome DevTools endpoint did not come up within 45s on port ${port}: ${chromeErr.trim()}`);
     const ws = new WebSocket(page.webSocketDebuggerUrl);
     await new Promise((r) => ws.addEventListener('open', r));
     let id = 0;
@@ -62,10 +73,13 @@ async function drive(file, stdin, args) {
     ws.close();
     return res;
   } finally {
+    // Tear the browser down on every path, including the timeout throws above, so a
+    // leaked chrome cannot accumulate across tests. once('exit') never fires for a
+    // process that already exited, so cap the wait.
     const gone = new Promise((r) => chrome.once('exit', r));
-    chrome.kill('SIGKILL');
-    await gone;
-    await sleep(300);
+    if (chrome.exitCode === null && chrome.signalCode === null) try { chrome.kill('SIGKILL'); } catch { /* already gone */ }
+    await Promise.race([gone, sleep(5000)]);
+    await sleep(200);
   }
 }
 

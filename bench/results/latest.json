@@ -1,5 +1,5 @@
 {
-  "when": "2026-12-03T22:08:00.995Z",
+  "when": "2026-12-04T00:44:28.414Z",
   "host": {
     "node": "v22.23.5",
     "platform": "linux",
@@ -8,56 +8,56 @@
   "c_compiler": "gcc -O2 (zig cc unavailable in this environment)",
   "reps": 3,
   "quick": true,
-  "interpreter_frontend_ms": 136.65585299999998,
+  "interpreter_frontend_ms": 180.35874300000003,
   "interpreter_note": "interpreter wall time includes check+lower+optimize front end; interpreter always runs the quick size",
   "rows": [
     {
       "kernel": "fib",
       "size": "n=22",
-      "c_ms": 0.5973109999999906,
-      "node_ms": 18.47509500000001,
-      "ruu_js_ms": 73.14075099999991,
-      "ruu_interp_ms": 174.49119600000017,
+      "c_ms": 0.796387999999979,
+      "node_ms": 23.315308999999957,
+      "ruu_js_ms": 83.03777799999989,
+      "ruu_interp_ms": 230.282915,
       "interp_size": "n=22",
-      "ratio_js_vs_c": 122.45003189293527,
-      "ratio_js_vs_node": 3.958883621437393,
-      "ratio_node_vs_c": 30.930444944091604
+      "ratio_js_vs_c": 104.26799248607723,
+      "ratio_js_vs_node": 3.5615130813835685,
+      "ratio_node_vs_c": 29.27631882951598
     },
     {
       "kernel": "strings",
       "size": "n=20000 appends",
-      "c_ms": 1.0987330000002657,
-      "node_ms": 19.192677000000003,
-      "ruu_js_ms": 62.332340000000386,
-      "ruu_interp_ms": 204.21907299999975,
+      "c_ms": 1.563568000000032,
+      "node_ms": 25.047488000000158,
+      "ruu_js_ms": 81.74680799999987,
+      "ruu_interp_ms": 263.759325,
       "interp_size": "n=20000 appends",
-      "ratio_js_vs_c": 56.7311075575097,
-      "ratio_js_vs_node": 3.247714740366879,
-      "ratio_node_vs_c": 17.468008151202667
+      "ratio_js_vs_c": 52.28222117618051,
+      "ratio_js_vs_node": 3.2636729080376985,
+      "ratio_node_vs_c": 16.01944271051828
     },
     {
       "kernel": "json_roundtrip",
       "size": "n=2000 objects",
-      "c_ms": 2.0858240000002297,
-      "node_ms": 20.72557999999981,
-      "ruu_js_ms": 134.9087800000002,
-      "ruu_interp_ms": 6104.196638000001,
+      "c_ms": 2.938687999999729,
+      "node_ms": 24.642491000000064,
+      "ruu_js_ms": 162.57514200000014,
+      "ruu_interp_ms": 7723.095507,
       "interp_size": "n=2000 objects",
-      "ratio_js_vs_c": 64.67888949402507,
-      "ratio_js_vs_node": 6.509288521720572,
-      "ratio_node_vs_c": 9.936399235984208
+      "ratio_js_vs_c": 55.322355418477606,
+      "ratio_js_vs_node": 6.597350162367908,
+      "ratio_node_vs_c": 8.38554177918933
     },
     {
       "kernel": "sort_int",
       "size": "n=30000 elements",
-      "c_ms": 2.804344999996829,
-      "node_ms": 26.09262999999919,
-      "ruu_js_ms": 87.0878870000015,
-      "ruu_interp_ms": 255.57682099999874,
+      "c_ms": 3.47064699999828,
+      "node_ms": 34.845101999999315,
+      "ruu_js_ms": 108.4768010000007,
+      "ruu_interp_ms": 323.62641500000245,
       "interp_size": "n=30000 elements",
-      "ratio_js_vs_c": 31.054626659736936,
-      "ratio_js_vs_node": 3.3376431199156316,
-      "ratio_node_vs_c": 9.30435805866564
+      "ratio_js_vs_c": 31.25549818234308,
+      "ratio_js_vs_node": 3.1131147499583394,
+      "ratio_node_vs_c": 10.039944137221845
     }
   ]
 }

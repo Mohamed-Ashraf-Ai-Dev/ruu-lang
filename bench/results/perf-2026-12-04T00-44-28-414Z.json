@@ -1,0 +1,63 @@
+{
+  "when": "2026-12-04T00:44:28.414Z",
+  "host": {
+    "node": "v22.23.5",
+    "platform": "linux",
+    "arch": "x64"
+  },
+  "c_compiler": "gcc -O2 (zig cc unavailable in this environment)",
+  "reps": 3,
+  "quick": true,
+  "interpreter_frontend_ms": 180.35874300000003,
+  "interpreter_note": "interpreter wall time includes check+lower+optimize front end; interpreter always runs the quick size",
+  "rows": [
+    {
+      "kernel": "fib",
+      "size": "n=22",
+      "c_ms": 0.796387999999979,
+      "node_ms": 23.315308999999957,
+      "ruu_js_ms": 83.03777799999989,
+      "ruu_interp_ms": 230.282915,
+      "interp_size": "n=22",
+      "ratio_js_vs_c": 104.26799248607723,
+      "ratio_js_vs_node": 3.5615130813835685,
+      "ratio_node_vs_c": 29.27631882951598
+    },
+    {
+      "kernel": "strings",
+      "size": "n=20000 appends",
+      "c_ms": 1.563568000000032,
+      "node_ms": 25.047488000000158,
+      "ruu_js_ms": 81.74680799999987,
+      "ruu_interp_ms": 263.759325,
+      "interp_size": "n=20000 appends",
+      "ratio_js_vs_c": 52.28222117618051,
+      "ratio_js_vs_node": 3.2636729080376985,
+      "ratio_node_vs_c": 16.01944271051828
+    },
+    {
+      "kernel": "json_roundtrip",
+      "size": "n=2000 objects",
+      "c_ms": 2.938687999999729,
+      "node_ms": 24.642491000000064,
+      "ruu_js_ms": 162.57514200000014,
+      "ruu_interp_ms": 7723.095507,
+      "interp_size": "n=2000 objects",
+      "ratio_js_vs_c": 55.322355418477606,
+      "ratio_js_vs_node": 6.597350162367908,
+      "ratio_node_vs_c": 8.38554177918933
+    },
+    {
+      "kernel": "sort_int",
+      "size": "n=30000 elements",
+      "c_ms": 3.47064699999828,
+      "node_ms": 34.845101999999315,
+      "ruu_js_ms": 108.4768010000007,
+      "ruu_interp_ms": 323.62641500000245,
+      "interp_size": "n=30000 elements",
+      "ratio_js_vs_c": 31.25549818234308,
+      "ratio_js_vs_node": 3.1131147499583394,
+      "ratio_node_vs_c": 10.039944137221845
+    }
+  ]
+}

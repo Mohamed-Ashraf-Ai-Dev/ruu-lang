@@ -473,6 +473,7 @@ fn main() {
   var kimgs: Vec<comp::Img> = Vec::new();
   status(dir, "kit-layout-done", "");
   kitdraw::draw(&kroot, &mut c, &kimgs);
+  status(dir, "kitdraw-done", "");
   kittext::unmute(&mut kroot, &ksaved);
   kittext_gpu::draw_runs_cpu(&mut c, &fnt, &kruns, kpx);
   let kitw = kroot.children[0].rect.w;
