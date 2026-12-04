@@ -60,13 +60,17 @@ jobs:
           fi
           git diff --stat -- compiler/backend/apk/wrapper/classes.dex || true
 
-      - name: Run the wrapper dex tests
-        run: node --test tests/apk_wrapper_dex.test.js
 
+      # Uploaded before the tests and always: when a test fails, the built dex is exactly what the
+      # next commit needs, and an artifact that only appears on success is useless here.
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: wrapper-dex
           path: |
             ${{ runner.temp }}/classes.dex
             compiler/backend/apk/wrapper/classes.dex
             compiler/backend/apk/wrapper/dev/ruu/app0/MainActivity.java
+
+      - name: Run the wrapper dex tests
+        run: node --test tests/apk_wrapper_dex.test.js
