@@ -1,0 +1,67 @@
+name: wrapper-dex
+
+# Rebuilds compiler/backend/apk/wrapper/classes.dex with tools/build-wrapper.sh on the same
+# runner image the battery uses, uploads the dex, and then runs the two wrapper-dex tests against
+# the tree as it stands. The APK builder copies that dex into every APK byte for byte, so a dex
+# that drifts from the Java ships nothing - which is how autorun stayed broken through v48.
+#
+# Why this exists: tests/apk_wrapper_dex.test.js compares the committed dex with a fresh build
+# byte for byte. That only holds when both were built by the same JDK and d8. This workflow is the
+# way to produce a dex the check agrees with, and it says which case a failure is:
+#   * committed dex matches a fresh build here -> the committed dex was stale, rebuild and commit;
+#   * committed dex differs here while the string test passes -> the byte-identity check is
+#     stricter than the toolchain allows, and the string and structure checks are the real ones.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wrapper-dex:
+    name: build and check the wrapper dex
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Report the Android toolchain
+        run: |
+          set -euo pipefail
+          echo "ANDROID_HOME=${ANDROID_HOME:-unset}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-unset}"
+          java -version 2>&1 | head -3
+          d8=$(find "${ANDROID_HOME:-/nonexistent}" -maxdepth 3 -name d8 -type f 2>/dev/null | sort -V | tail -1)
+          echo "d8=$d8"
+          [ -n "$d8" ] && "$d8" --version || true
+
+      - name: Rebuild the wrapper dex
+        run: |
+          set -euo pipefail
+          bash tools/build-wrapper.sh | tee "$RUNNER_TEMP/build-wrapper.log"
+          sha256sum compiler/backend/apk/wrapper/classes.dex | tee "$RUNNER_TEMP/sha.txt"
+
+      - name: Compare with the committed dex
+        run: |
+          set -euo pipefail
+          git status --porcelain compiler/backend/apk/wrapper/classes.dex
+          if git diff --quiet -- compiler/backend/apk/wrapper/classes.dex; then
+            echo "VERDICT: the committed dex is byte-identical to a fresh build on this runner"
+          else
+            echo "VERDICT: the committed dex differs from a fresh build on this runner"
+          fi
+          git diff --stat -- compiler/backend/apk/wrapper/classes.dex || true
+
+      - name: Run the wrapper dex tests
+        run: node --test tests/apk_wrapper_dex.test.js
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wrapper-dex
+          path: |
+            compiler/backend/apk/wrapper/classes.dex
+            compiler/backend/apk/wrapper/dev/ruu/app0/MainActivity.java

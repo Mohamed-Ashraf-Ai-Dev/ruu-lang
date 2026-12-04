@@ -90,9 +90,10 @@ jobs:
     name: test (node ${{ matrix.node }})
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
-    # The full battery took 3263 s of a 3600 s limit on run 21: 90 minutes so a slow suite
-    # cannot kill a run that was about to pass.
-    timeout-minutes: 90
+    # This job now carries only the wasm and rest lanes. On v50 the rest lane alone took 52
+    # minutes, so 100 minutes leaves room for the wasm lane and a slow suite without letting the
+    # cap decide whether the run passes.
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
@@ -181,13 +182,6 @@ jobs:
         continue-on-error: true
         run: npm run test:rest
 
-      # The conformance suite runs every program through every backend and exits 1 on the
-      # first mismatch, so it needs the same zig toolchain the tests use.
-      - name: Conformance
-        id: conformance
-        continue-on-error: true
-        run: node conformance/run.js
-
       # The one place the job's status comes from: red when any lane failed, green only when all
       # of them passed, and the summary table says which lane was which.
       - name: Lane gate
@@ -196,17 +190,15 @@ jobs:
           set -uo pipefail
           wasm='${{ steps.wasm.outcome }}'
           rest='${{ steps.rest.outcome }}'
-          conf='${{ steps.conformance.outcome }}'
           {
             echo "| lane | outcome |"
             echo "| --- | --- |"
             echo "| wasm (serial) | $wasm |"
             echo "| everything else | $rest |"
-            echo "| conformance | $conf |"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "wasm=$wasm rest=$rest conformance=$conf"
+          echo "wasm=$wasm rest=$rest"
           bad=0
-          for lane in "wasm:$wasm" "rest:$rest" "conformance:$conf"; do
+          for lane in "wasm:$wasm" "rest:$rest"; do
             name="${lane%%:*}"
             outcome="${lane#*:}"
             case "$outcome" in
@@ -215,6 +207,87 @@ jobs:
             esac
           done
           exit $bad
+
+  # The conformance suite is its own job on purpose. It runs 231 programs through three backends
+  # and takes roughly 10 s per program, so about 39 minutes on its own. While it shared the test
+  # job with the wasm and rest lanes, a slow rest lane (52 minutes on v50) pushed the job into its
+  # timeout and the matrix line was never written: the run showed 56 of 231 programs and no
+  # 693-cell line at all, which reads like coverage while proving nothing. A separate job has its
+  # own clock, so the matrix always gets to finish and write its line.
+  conformance:
+    name: conformance (node 22)
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # The conformance suite compiles every program for every backend, and the llvm backend
+      # links the vendored C archives, so this job needs the same toolchain the test job has.
+      - name: Install zig 0.17.1
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      - name: Cache the vendored C archives
+        id: vendor-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            compiler/backend/vendor/bearssl/*.a
+            compiler/backend/vendor/freetype/*.a
+            compiler/backend/vendor/harfbuzz/*.a
+            compiler/backend/vendor/sheenbidi/*.a
+            compiler/backend/vendor/text/*.a
+            compiler/backend/vendor/sqlite/*.a
+            compiler/backend/vendor/stb/*.a
+          key: vendor-host-0.17.1-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
+
+      - name: Build the vendored C libraries
+        if: steps.vendor-cache.outputs.cache-hit != 'true'
+        env:
+          RUU_VENDOR_HOST_ONLY: '1'
+        run: |
+          set -euo pipefail
+          export RUU_ZIG="$RUNNER_TEMP/zig/zig"
+          cd compiler/backend/vendor
+          ( cd bearssl && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libbearssl-host.a )
+          for d in freetype harfbuzz sheenbidi text sqlite; do
+            echo "== $d"
+            ( cd "$d" && sh build.sh )
+          done
+          ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
+          ls -l */*.a
+
+      - name: Conformance
+        id: conformance
+        continue-on-error: true
+        run: node conformance/run.js
+
+      # Same rule as the test job's gate: the lane records its own outcome and this is the only
+      # place the job turns red, so the matrix line is always written before the run fails.
+      - name: Lane gate
+        if: always()
+        run: |
+          set -uo pipefail
+          conf='${{ steps.conformance.outcome }}'
+          {
+            echo "| lane | outcome |"
+            echo "| --- | --- |"
+            echo "| conformance | $conf |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "conformance=$conf"
+          case "$conf" in
+            success|skipped) ;;
+            *) echo "::error::the conformance lane did not pass (outcome: $conf)"; exit 1 ;;
+          esac
 
   package:
     name: pack and install from the tarball
