@@ -30,7 +30,11 @@ import { readFileSync, writeSync } from 'node:fs';
 import { isMainThread, Worker } from 'node:worker_threads';
 if (isMainThread) {
  process.stdout._handle?.setBlocking?.(true);process.stderr._handle?.setBlocking?.(true);
- const forward=(fd,data)=>{let at=0;while(at<data.length){try{at+=writeSync(fd,data,at,data.length-at);}catch(error){if(error?.code==='EPIPE')process.exit(0);if(error?.code==='EINTR')continue;throw error;}}};
+ // The parent forwards the worker's output to its own stdout. A write that returns 0 without
+ // throwing used to spin here for ever with no wait at all - a busy loop in the parent, which
+ // looks exactly like a program that printed everything and then hung. Bound it, like fd_write.
+ const nap=new Int32Array(new SharedArrayBuffer(4));
+ const forward=(fd,data)=>{let at=0,stall=0;while(at<data.length){try{const n=writeSync(fd,data,at,data.length-at);if(!n){if(++stall>2000)throw new Error('forwarding output made no progress on fd '+fd+' at '+at+' of '+data.length+' bytes');Atomics.wait(nap,0,0,1);continue;}stall=0;at+=n;}catch(error){if(error?.code==='EPIPE')process.exit(0);if(error?.code==='EINTR'){if(++stall>2000)throw new Error('forwarding output kept hitting EINTR on fd '+fd);continue;}throw error;}}};
  const worker = new Worker(new URL(import.meta.url), { argv: process.argv.slice(2), resourceLimits: { stackSizeMb: 64 }, stdout: true, stderr: true });
  const drained=stream=>new Promise(resolve=>stream.on('end',resolve));
  const stdoutDone=drained(worker.stdout),stderrDone=drained(worker.stderr);

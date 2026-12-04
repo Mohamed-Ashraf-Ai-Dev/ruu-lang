@@ -421,9 +421,11 @@ of failure to read:
   length. Before that bound, a write that stopped advancing spun in `Atomics.wait` for ever: the
   program looked as if it had blocked inside `fd_write`, with everything it had printed already
   written out.
-- The program runs in a worker thread and the parent forwards its output. After the worker exits
-  the parent waits at most 500 ms for the two streams to close. A worker killed by a signal can
-  leave them open, and an unbounded wait there hangs the parent, not the program.
+- The program runs in a worker thread and the parent forwards its output, with the same bound on a
+  write that makes no progress (it used to spin with no wait at all, a busy loop in the parent).
+  After the worker exits the parent waits at most 500 ms for the two streams to close: a worker
+  killed by a signal can leave them open, and an unbounded wait there hangs the parent, not the
+  program.
 - The exit code is the worker's, and 1 when the worker was killed by a signal. Node reports an
   undefined code for a signal and an undefined `process.exitCode` means success, so a crashed
   program used to exit 0 having printed nothing - a wrong answer that reads like a clean run.
