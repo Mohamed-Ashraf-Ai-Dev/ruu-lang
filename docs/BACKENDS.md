@@ -430,7 +430,8 @@ of failure to read:
   undefined code for a signal and an undefined `process.exitCode` means success, so a crashed
   program used to exit 0 having printed nothing - a wrong answer that reads like a clean run.
 - `RUU_WASM_TRACE=1` writes every host import and the wasm memory size to stderr before the call
-  runs, so the last line names the import a crash or a stall happened in.
+  and again when it returns. The enter line names the import; the missing done line is what proves
+  a stall was inside it rather than after it.
 - stdin comes from the process's own stdin; a harness run under a test writes the child's output
   to files rather than pipes when it needs the bytes a crash would otherwise take with it
   (`tools/wasm-crash-probe.mjs`).

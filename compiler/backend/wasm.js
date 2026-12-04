@@ -94,7 +94,12 @@ if(process.env.RUU_WASM_TRACE){
  const pages=()=>{try{return memory?memory.buffer.byteLength/65536:0;}catch(e){return -1;}};
  for(const k of Object.keys(imports)){
   const f=imports[k];
-  imports[k]=(...a)=>{try{writeSync(2,'trace '+k+' pages='+pages()+' args='+a.join(',')+'\\n');}catch(e){}return f(...a);};
+  imports[k]=(...a)=>{try{writeSync(2,'trace '+k+' pages='+pages()+' args='+a.join(',')+'\\n');}catch(e){}
+   const r=f(...a);
+   // The done line is what says whether a hang is inside the import or after it: with only
+   // the enter line, a last line of "trace fd_write" cannot tell the two apart.
+   try{writeSync(2,'trace '+k+' done pages='+pages()+'\\n');}catch(e){}
+   return r;};
  }
 }
 const { instance } = await WebAssembly.instantiate(bytes, { wasi_snapshot_preview1: imports });
