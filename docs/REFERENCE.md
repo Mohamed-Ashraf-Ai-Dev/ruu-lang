@@ -1855,10 +1855,29 @@ fn main() {
 
 `module path;` declares the current file as a module and `import path;` brings another file's
 `pub` items in under the module's name. The module loader resolves imports before the checker
-runs: `import lib;` reads `lib.ruu` next to the importing file, checks it, and makes its `pub`
-items ordinary names prefixed by `lib::`. `import util as u;` renames the prefix. Only `pub`
+runs: `import lib;` reads `lib.ruu` from the entry file's directory, checks it, and makes its
+`pub` items ordinary names prefixed by `lib::`. `import util as u;` renames the prefix. Only `pub`
 items are visible; a private function in the module is not. The same holds for members: a struct field, a method and an associated function of an imported type need `pub` to be used from another module (error E0404 otherwise), and a method in a trait impl follows its trait, so it needs no `pub` of its own. A module's own items shadow a std namespace of the same name, inside the module and out: a `string.ruu` that defines `char_len` makes `string::char_len` mean its own item. A path may have several segments
 (`import a.b;` reads `a/b.ruu`).
+
+Where a module is looked for: the entry file's directory, then the module roots the project
+declares, in that order. A root is a directory listed under `"modules"` in `ruu.json` next to
+the entry file, or `--module-root=<dir>` for a program built straight from a file. Nothing
+above the entry directory is searched, and never the importing file's own directory: a bare
+name means one file for the whole build, whatever directory the module that imports it sits in.
+A name that resolves to two files is error E0402, which names both. An import that resolves
+nowhere is E0401, which lists the files it looked for and says how to declare a root.
+
+One module can have one file per target. Next to the portable `gfx.ruu`, a module may ship
+`gfx.llvm.ruu`, `gfx.wasm.ruu`, `gfx.js.ruu` (backend) and `gfx.canvas.ruu` (surface). `import
+gfx;` reads the file for the backend the build is for, and for the surface its target draws on
+before that (`--target=html` draws on a canvas, so `gfx.canvas.ruu` wins over `gfx.wasm.ruu`),
+falling back to `gfx.ruu`. The recognised suffixes are `canvas`, `llvm`, `wasm`, `js` and
+`interpreted`; `ruu run`, `check` and `test` resolve as `interpreted`, `ruu build` as the
+backend you asked for (js by default). A plain file next to a suffixed one is one module in two
+variants and is not a duplicate; two plain files, or two with the same suffix, still are
+(E0402). This is how one program draws through the GLES framebuffer on a phone and through a
+canvas in a browser while every file keeps a single `import gfx;`.
 
 Two files, run as `ruu run main.ruu`:
 

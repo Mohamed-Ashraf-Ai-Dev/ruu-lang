@@ -1,0 +1,148 @@
+name: wasm-crash-bisect
+
+# A two-minute instrument for the wasm SIGSEGV, not a gate. It builds a short list of minimal
+# programs to wasm and runs each one as a child, printing status, signal, error code, stdout bytes
+# and the head of stderr per program, then a summary line. Read the log: the first case that says
+# DIED is the smallest reproducer on this runner, and --only bisects from there.
+#
+# Why a separate workflow: the fault does not reproduce on a developer machine, so the runner is
+# the only place it can be bisected, and a battery run takes an hour to say what this says in two
+# minutes. Nothing here is a correctness gate.
+
+on:
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: Comma-separated case names, empty for all (see tools/wasm-crash-probe.mjs)
+        required: false
+        default: ''
+      stdin_bytes:
+        description: Override the stdin size every case reads (0 to keep each case's own)
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wasm-crash-bisect-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ZIG_VERSION: 0.17.1
+  ZIG_URL: https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Cache zig
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/zig
+          key: zig-${{ env.ZIG_VERSION }}-linux-x86_64
+
+      - name: Install zig
+        if: steps.zig-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$HOME/zig" --strip-components=1
+
+      - name: Put zig on the path
+        # GITHUB_PATH matters as much as RUU_ZIG: several tests decide whether to exercise the wasm
+        # backend with `spawnSync('zig', ['version'])`, so with only RUU_ZIG set they quietly skip
+        # every wasm case. The lane installs zig on PATH, and so must this.
+        run: |
+          set -euo pipefail
+          "$HOME/zig/zig" version
+          echo "RUU_ZIG=$HOME/zig/zig" >> "$GITHUB_ENV"
+          echo "$HOME/zig" >> "$GITHUB_PATH"
+
+      - name: What this runner is
+        run: |
+          node --version
+          uname -a
+          echo "meminfo:"; grep -E 'MemTotal|MemAvailable|CommitLimit' /proc/meminfo || true
+          echo "ulimit -v: $(ulimit -v 2>/dev/null || echo unset)"
+
+      - name: Probe
+        run: |
+          set -uo pipefail
+          ARGS=()
+          if [ -n "${{ inputs.cases }}" ]; then ARGS+=("--only=${{ inputs.cases }}"); fi
+          if [ -n "${{ inputs.stdin_bytes }}" ]; then ARGS+=("--stdin-bytes=${{ inputs.stdin_bytes }}"); fi
+          node tools/wasm-crash-probe.mjs "${ARGS[@]}" 2>&1 | tee /tmp/probe.log
+          echo "--- DIED lines ---"
+          grep -c '^CASE .* DIED ' /tmp/probe.log || echo "0"
+
+      - name: Upload the log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-crash-probe-log
+          path: /tmp/probe.log
+          if-no-files-found: warn
+
+  # The probe answers "does a six-line program die here". This job answers the other half: do the
+  # real tests that went red in the lane go red in this workflow too? Same runner image, same node,
+  # same zig on PATH, but only these files - so if they pass here and failed in the lane, the
+  # difference is the lane's concurrency and not the runner; if they fail here too, the reproducer
+  # is a test file and not a guess.
+  failing-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Cache zig
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/zig
+          key: zig-${{ env.ZIG_VERSION }}-linux-x86_64
+
+      - name: Install zig
+        if: steps.zig-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$HOME/zig" --strip-components=1
+
+      - name: Put zig on the path
+        run: |
+          set -euo pipefail
+          "$HOME/zig/zig" version
+          echo "RUU_ZIG=$HOME/zig/zig" >> "$GITHUB_ENV"
+          echo "$HOME/zig" >> "$GITHUB_PATH"
+
+      - name: Run the tests that went red, one file at a time
+        run: |
+          set -uo pipefail
+          status=0
+          for f in tests/iofs_natives.test.js tests/js_number_locals.test.js tests/extern_callbacks_scalar.test.js tests/canvas_host.test.js tests/relocatable_fs.test.js tests/wasm_gc.test.js; do
+            echo "===== $f"
+            node --test "$f" 2>&1 | tail -n 25 || status=1
+          done
+          echo "=== conformance programs 58 and 65 on wasm ==="
+          for p in conformance/programs/58_fs_roundtrip.ruu conformance/programs/65_fs_edges.ruu examples/kvstore.ruu; do
+            echo "----- $p"
+            rm -rf /tmp/cw && mkdir -p /tmp/cw
+            node bin/ruu.js build "$p" --backend=wasm --out=/tmp/cw || { echo "BUILD FAILED $p"; status=1; continue; }
+            ( cd /tmp/cw && node --no-warnings program.mjs; echo "exit=$?" )
+          done
+          exit $status

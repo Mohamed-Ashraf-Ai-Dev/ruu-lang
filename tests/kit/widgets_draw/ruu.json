@@ -1,0 +1,7 @@
+{
+  "name": "widgets_draw",
+  "version": "0.1.0",
+  "entry": "main.ruu",
+  "modules": ["../../../engine/gpu"],
+  "dependencies": {}
+}

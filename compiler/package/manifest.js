@@ -6,7 +6,7 @@
 // checked and refused with a message that names the field, instead of being ignored.
 
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, isAbsolute } from 'node:path';
 import { PackageError } from './errors.js';
 
 export const MANIFEST = 'ruu.json';
@@ -49,9 +49,19 @@ export function validateManifest(raw, where) {
   if (typeof raw.entry !== 'string' || !raw.entry.endsWith('.ruu')) {
     throw bad(`"entry" must be the path of a .ruu file inside the package, got ${JSON.stringify(raw.entry)}`);
   }
+  const mods = raw.modules ?? [];
+  if (!Array.isArray(mods) || mods.some((m) => typeof m !== 'string' || !m)) {
+    throw bad('"modules" must be an array of directory paths, each relative to the project root');
+  }
+  for (const m of mods) {
+    // Relative only: a root is a directory, and an absolute path would make the manifest
+    // depend on where the project happens to sit. `..` is allowed on purpose - a shared
+    // library directory next to several apps is the case this exists for.
+    if (isAbsolute(m)) throw bad(`"modules": ${JSON.stringify(m)} must be relative to the project root, not absolute`);
+  }
   const deps = raw.dependencies ?? {};
   if (!deps || typeof deps !== 'object' || Array.isArray(deps)) throw bad('"dependencies" must be an object');
-  const out = { name: raw.name, version: raw.version, entry: raw.entry, dependencies: {} };
+  const out = { name: raw.name, version: raw.version, entry: raw.entry, modules: mods, dependencies: {} };
   for (const [name, spec] of Object.entries(deps)) {
     if (!NAME_RE.test(name)) throw bad(`dependency name ${JSON.stringify(name)} is not a package name`);
     out.dependencies[name] = validateSpec(spec, name, where);

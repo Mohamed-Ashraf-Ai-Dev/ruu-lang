@@ -1,0 +1,36 @@
+// A drop shadow must be generated from the box's own silhouette, never from the surface
+// it is drawn on. If it blurred the framebuffer in place, a shape drawn before the shadow
+// would have its colour smeared up into the shadow band - and the smear would stop at the
+// blur region's edge, which is what made the old bug look like a rendering artifact.
+//
+// The program prints the column above a bright shape's topmost point twice: once with the
+// shape alone, once after a shadowed box whose shadow reaches down to that point. The
+// test asserts the two columns are identical above the shape's own antialiased edge, and
+// that the shadow did something on the background (otherwise the test would pass by
+// doing nothing).
+import gfx;
+import paths;
+
+fn column(c: &gfx::Canvas, tag: string) {
+  var s = tag;
+  var y: int32 = 28;
+  while y <= 41 {
+    s = s + " " + to_string(gfx::px_get(c, 32, y));
+    y += 1;
+  }
+  print(s);
+}
+
+fn main() {
+  var c = gfx::new_canvas(64, 64);
+  gfx::clear(&mut c, gfx::rgb(24, 28, 40));
+  var p = paths::new();
+  paths::move_to(&mut p, 32.0, 40.0);
+  paths::line_to(&mut p, 56.0, 60.0);
+  paths::line_to(&mut p, 8.0, 60.0);
+  paths::close(&mut p);
+  paths::fill(&mut c, &p, gfx::rgb(240, 90, 60));
+  column(&c, "shape");
+  gfx::shadow_round_rect(&mut c, 8, 8, 48, 20, 6, 8, gfx::rgba(10, 10, 20, 120));
+  column(&c, "shadowed");
+}

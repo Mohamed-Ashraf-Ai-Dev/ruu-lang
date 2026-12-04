@@ -1044,12 +1044,13 @@ export function loadFile(path, opts = {}) {
     !(d.code === 'E0100' && hidden.some(h => h.file === d.file && h.line === d.line && h.col === d.col)))];
   return {
     program: loaded.program, env: res.env, diagnostics, modules: loaded.modules, cycles: loaded.cycles,
+    notes: loaded.notes ?? [],
     ok: !diagnostics.some((d) => d.severity === 'error'),
   };
 }
 
-export function runFile(path, { out = (s) => console.log(s), trackWipes = false, ir = false, roots } = {}) {
-  const r = loadFile(path, { roots });
+export function runFile(path, { out = (s) => console.log(s), trackWipes = false, ir = false, ...loaderOpts } = {}) {
+  const r = loadFile(path, loaderOpts);
   if (!r.ok) throw new CheckFailed(r.diagnostics);
   const interp = new Interp(r.program, r.env, out, { trackWipes, ir });
   if (!r.env.fns.has('main')) throw new MissingMain();

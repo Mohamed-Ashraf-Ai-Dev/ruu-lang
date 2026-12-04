@@ -187,13 +187,23 @@ test('the loader reports the module table it linked', () => {
   p.done();
 });
 
-test('an import of a module that only exists next to the importing file is found', () => {
+test('an import of a module that only exists next to the importing file needs a declared root', () => {
   const p = project({
     'lib/deep/inner.ruu': 'pub fn v() -> int32 { return 9; }',
     'lib/deep/user.ruu': 'import inner;\npub fn v() -> int32 { return inner::v(); }',
     'main.ruu': 'import lib.deep.user;\nfn main() { print(to_string(user::v())); }',
   });
-  assert.deepEqual(run(p), ['9']);
+  // The importing file's own directory is not a search path: resolution is the entry
+  // directory plus the roots the project declares. Undeclared, this is a located error
+  // that says how to declare the root.
+  const d = loadFile(p.entry).diagnostics.find((x) => x.code === 'E0401');
+  assert.ok(d, 'the import must fail loudly rather than resolve by accident');
+  assert.match(d.message, /ruu\.json/);
+  assert.match(d.message, /--module-root/);
+  // Declared, the same program runs.
+  const out = [];
+  runFile(p.entry, { out: (s) => out.push(s), moduleRoots: [join(p.dir, 'lib/deep')] });
+  assert.deepEqual(out, ['9']);
   p.done();
 });
 
@@ -410,5 +420,84 @@ test('a pub impl method cannot expose a non-pub type either', () => {
     'main.ruu': 'import lib;\nfn main() { let p = lib::P { x: 1 }; }',
   });
   assert.deepEqual(codes(p), ['E0404']);
+  p.done();
+});
+
+// One module, one file per target: gfx.llvm.ruu / gfx.wasm.ruu / gfx.canvas.ruu next to the
+// portable gfx.ruu, chosen by what the build is for. One import line, one meaning.
+test('a backend-specific variant is read for its backend and the portable file is the fallback', () => {
+  const p = project({
+    'gfx.ruu': 'pub fn seam() -> string { return "portable"; }',
+    'gfx.llvm.ruu': 'pub fn seam() -> string { return "llvm"; }',
+    'main.ruu': 'import gfx;\nfn main() { print(gfx::seam()); }',
+  });
+  assert.equal(loadFile(p.entry, { backend: 'llvm' }).diagnostics.length, 0, 'a plain and a suffixed file are one module, not a duplicate');
+  const seen = (opts) => { const out = []; runFile(p.entry, { ...opts, out: (s) => out.push(s) }); return out; };
+  assert.deepEqual(seen({ backend: 'llvm' }), ['llvm']);
+  assert.deepEqual(seen({ backend: 'wasm' }), ['portable'], 'no wasm file: the portable one is used');
+  assert.deepEqual(seen({}), ['portable'], 'no backend: the portable one is used');
+  p.done();
+});
+
+test('a surface variant wins over the backend variant, because it is what the target draws on', () => {
+  const p = project({
+    'gfx.ruu': 'pub fn seam() -> string { return "portable"; }',
+    'gfx.wasm.ruu': 'pub fn seam() -> string { return "wasm"; }',
+    'gfx.canvas.ruu': 'pub fn seam() -> string { return "canvas"; }',
+    'main.ruu': 'import gfx;\nfn main() { print(gfx::seam()); }',
+  });
+  const out = [];
+  runFile(p.entry, { backend: 'wasm', surface: 'canvas', out: (s) => out.push(s) });
+  assert.deepEqual(out, ['canvas']);
+  p.done();
+});
+
+test('two files with the same suffix are still a duplicate, and the error names the suffix', () => {
+  const p = project({
+    'a/gfx.llvm.ruu': 'pub fn seam() -> string { return "a"; }',
+    'b/gfx.llvm.ruu': 'pub fn seam() -> string { return "b"; }',
+    'main.ruu': 'import gfx;\nfn main() { print(gfx::seam()); }',
+  });
+  const d = loadFile(p.entry, { backend: 'llvm', moduleRoots: [join(p.dir, 'a'), join(p.dir, 'b')] }).diagnostics.find((x) => x.code === 'E0402');
+  assert.ok(d, 'two llvm variants of one name must not resolve by search order');
+  assert.match(d.message, /for llvm/);
+  p.done();
+});
+
+test('a missing module names the suffixes it looked for', () => {
+  const p = project({ 'main.ruu': 'import gfx;\nfn main() { }' });
+  const d = loadFile(p.entry, { backend: 'wasm', surface: 'canvas' }).diagnostics.find((x) => x.code === 'E0401');
+  assert.ok(d);
+  assert.match(d.message, /gfx\.canvas\.ruu/);
+  assert.match(d.message, /gfx\.wasm\.ruu/);
+  assert.match(d.message, /recognised suffixes are canvas, llvm, wasm, js, interpreted/);
+  p.done();
+});
+
+test('two implementations and no backend named is an error that asks which one', () => {
+  const p = project({
+    'm.llvm.ruu': 'pub fn f() -> int32 { return 1; }',
+    'm.wasm.ruu': 'pub fn f() -> int32 { return 2; }',
+    'main.ruu': 'import m;\nfn main() { print(to_string(m::f())); }',
+  });
+  const d = loadFile(p.entry).diagnostics.find((x) => x.code === 'E0403');
+  assert.ok(d, 'no portable file and no backend must not pick one by luck');
+  assert.match(d.message, /m\.llvm\.ruu \(llvm\)/);
+  assert.match(d.message, /--backend=<id>/);
+  p.done();
+});
+
+test('the only implementation present is read, and the build says so', () => {
+  const p = project({
+    'm.llvm.ruu': 'pub fn f() -> int32 { return 7; }',
+    'main.ruu': 'import m;\nfn main() { print(to_string(m::f())); }',
+  });
+  const r = loadFile(p.entry);
+  assert.equal(r.ok, true);
+  assert.equal(r.notes.length, 1, 'one note, however many imports name the module');
+  assert.match(r.notes[0], /--backend=llvm/);
+  const out = [];
+  runFile(p.entry, { out: (s) => out.push(s) });
+  assert.deepEqual(out, ['7']);
   p.done();
 });

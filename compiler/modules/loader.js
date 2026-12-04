@@ -6,9 +6,20 @@
 // that pointed at them and hands the checker one merged program. That keeps the whole
 // pipeline single-program and means nothing after this file has to know about modules.
 //
-// Resolution: `import lib.util;` looks for `lib/util.ruu` and `lib/util/mod.ruu`,
-// first next to the entry file, then next to the importing file. Imports are not
-// transitive: a module sees its own items, its imports and nothing else.
+// Resolution: `import lib.util;` looks for `lib/util.ruu` and `lib/util/mod.ruu` in the
+// entry file's directory and then in the directories the project declares as module roots
+// (ruu.json "modules", or --module-root), nearest first. Resolution never looks next to the
+// importing file and never walks above the entry directory, so a bare name means the same
+// file in every module of one build, whatever directory that module sits in. A name that
+// resolves to two files of the same kind is an error (E0402) naming both: a search order
+// would let one copy shadow the other silently. Imports are not transitive: a module sees
+// its own items, its imports and nothing else.
+//
+// One module, one file per target: a module may ship an implementation per backend or
+// surface next to the portable file - gfx.llvm.ruu, gfx.wasm.ruu, gfx.js.ruu, gfx.canvas.ruu
+// - and `import gfx;` reads the file for the backend being compiled for, falling back to
+// gfx.ruu. A plain file and a suffixed one are one module in two variants, not a duplicate;
+// two plain files, or two files with the same suffix, still are a duplicate (E0402).
 //
 // A cycle is fine. A module that is already being loaded is handed back as-is, so
 // mutually recursive modules link instead of hanging.
@@ -29,10 +40,25 @@ const CANDIDATES = (parts) => {
   return [`${base}.ruu`, `${base}/mod.ruu`];
 };
 
+// The suffixes a module file may carry. A suffix is a backend id (llvm, wasm, js,
+// interpreted) or a surface a target draws on (canvas, for --target=html). The list is
+// closed on purpose: `import gfx;` must not depend on a suffix nobody documented, and the
+// E0401 error names exactly these.
+export const VARIANT_SUFFIXES = ['canvas', 'llvm', 'wasm', 'js', 'interpreted'];
+
+// The target surfaces that select a variant. A page target draws on a canvas.
+export const SURFACE_BY_TARGET = { html: 'canvas' };
+
+// `gfx.llvm` -> `gfx`: a variant file is the same module as its portable file.
+function stripVariant(name) {
+  for (const s of VARIANT_SUFFIXES) if (name.endsWith('.' + s)) return name.slice(0, -(s.length + 1));
+  return name;
+}
+
 // `lib/util.ruu` -> `lib::util`; the entry file gets no prefix so `main` keeps its name.
 // A file inside a package root is keyed by the package name rather than by where it sits
 // on disk, so `deps/util/lib.ruu` is `util::lib` and not `deps::util::lib`.
-function keyFor(entryDir, file, entryFile, roots = []) {
+function keyFor(entryDir, file, entryFile, roots = [], moduleRoots = []) {
   if (file === entryFile) return '';
   for (const [name, f] of BUNDLED) if (file === f) return name;
   for (const r of roots) {
@@ -40,9 +66,16 @@ function keyFor(entryDir, file, entryFile, roots = []) {
     if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue;
     // A package's own entry file is the package: its items are `util::x`, not `util::lib::x`.
     if (r.entry && rel.split(sep).join('/') === r.entry) return r.prefix;
-    return `${r.prefix}/${rel.split(sep).join('/').replace(/\.ruu$/, '')}`;
+    return `${r.prefix}/${stripVariant(rel.split(sep).join('/').replace(/\.ruu$/, ''))}`;
   }
-  return relative(entryDir, file).split(sep).join('/').replace(/\.ruu$/, '');
+  // A file inside a declared module root is named relative to that root, so `import gfx;`
+  // from any project that declares engine/gpu names the module `gfx`, not a path.
+  for (const r of moduleRoots) {
+    const rel = relative(r, file);
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue;
+    return stripVariant(rel.split(sep).join('/').replace(/\.ruu$/, ''));
+  }
+  return stripVariant(relative(entryDir, file).split(sep).join('/').replace(/\.ruu$/, ''));
 }
 
 function qualify(prefix, name) {
@@ -59,9 +92,18 @@ class Loader {
     this.order = [];          // dependency order, entry last
     this.diags = [];
     this.cycles = [];
+    // Things the user should know about resolution but that are not errors: a module read
+    // through the only implementation present, when the build named no backend.
+    this.notes = [];
     // Package roots from the package manager: `import util.strings;` finds
     // `roots[util].dir/strings.ruu`. Empty for a plain single-tree program.
     this.roots = opts.roots ?? [];
+    // Module roots declared by the project manifest (ruu.json "modules"), absolute.
+    this.moduleRoots = (opts.moduleRoots ?? []).map((d) => resolve(d));
+    // What this build is for: the backend id (llvm, wasm, js, interpreted) and the surface
+    // its target draws on (canvas). Both null means no variants: portable files only.
+    this.backend = opts.backend ?? null;
+    this.surface = opts.surface ?? null;
     // Optional policy hook from the package manager, asked about every resolved import:
     // (segments, importing file, resolved file) -> a message, or null to accept it.
     this.checkImport = opts.checkImport ?? null;
@@ -78,15 +120,79 @@ class Loader {
   // `import util.strings;` is `strings.ruu` inside it. Resolution into a package is directed
   // by the first segment, so two packages that both hold `strings.ruu` cannot shadow each
   // other.
+  // The directories a bare module name is looked up in: the entry file's own directory
+  // first, then the roots the project declares. Nothing else - walking up to the
+  // filesystem root made a stray `b.ruu` in /tmp a second definition of a module for every
+  // project under /tmp, and resolution must not depend on what sits above a project. A
+  // project that keeps modules in a sibling directory declares that directory.
+  moduleDirs() {
+    return [this.entryDir, ...this.moduleRoots];
+  }
+
+  // The variant suffixes this build tries, most specific first: the surface its target
+  // draws on, then its backend. A page target built for wasm tries gfx.canvas.ruu before
+  // gfx.wasm.ruu, because the canvas is what the program actually draws into.
+  variants() {
+    const out = [];
+    for (const v of [this.surface, this.backend]) if (v && !out.includes(v)) out.push(v);
+    return out;
+  }
+
   resolveSpec(parts, fromFile, at) {
+    const base = parts.join('/');
+    const suffixes = this.variants();
     const tried = [];
-    for (const dir of [this.entryDir, dirname(fromFile)]) {
+    const found = [];       // one entry per directory: { file, cls }, cls '' for the portable file
+    for (const dir of this.moduleDirs()) {
+      const avail = new Map();  // suffix ('' for the portable file) -> file
+      for (const sfx of VARIANT_SUFFIXES) {
+        const full = join(dir, `${base}.${sfx}.ruu`);
+        tried.push(full);
+        if (this.exists(full)) avail.set(sfx, full);
+      }
       for (const rel of CANDIDATES(parts)) {
         const full = join(dir, rel);
         tried.push(full);
-        if (this.exists(full)) return full;
+        if (this.exists(full)) { avail.set('', full); break; }
       }
+      if (!avail.size) continue;
+      let hit = null;
+      for (const sfx of suffixes) if (avail.has(sfx)) { hit = { file: avail.get(sfx), cls: sfx }; break; }
+      if (!hit && avail.has('')) hit = { file: avail.get(''), cls: '' };
+      if (!hit) {
+        // No portable file and nothing for this build's backend. One implementation is
+        // unambiguous, so read it and say so; more than one is a question only the user
+        // can answer, so ask.
+        if (avail.size === 1) {
+          const [sfx, file] = [...avail.entries()][0];
+          hit = { file, cls: sfx };
+          const how = sfx === 'canvas' ? '--target=html' : `--backend=${sfx}`;
+          const note = `module '${parts.join('.')}' has only the ${sfx} implementation (${relative(this.entryDir, file)}), so that is what this build reads; pass ${how} to make the choice explicit`;
+          if (!this.notes.includes(note)) this.notes.push(note);
+        } else {
+          const files = [...avail.entries()].map(([sfx, f]) => `${relative(this.entryDir, f)} (${sfx})`);
+          this.report('E0403',
+            `module '${parts.join('.')}' has more than one implementation and this build names no backend for it: ${files.join(', ')}. Pass --backend=<id> (or --target=html for the canvas surface) so the build reads the one it is for; the recognised suffixes are ${VARIANT_SUFFIXES.join(', ')}.`,
+            at, fromFile);
+          return null;
+        }
+      }
+      if (!found.some((f) => f.file === hit.file)) found.push(hit);
     }
+    // A duplicate is two files of the same kind: gfx.ruu next to gfx.llvm.ruu is one
+    // module in two variants, gfx.ruu in two directories is a fork that must not resolve
+    // by search order.
+    const byCls = new Map();
+    for (const f of found) byCls.set(f.cls, [...(byCls.get(f.cls) ?? []), f.file]);
+    for (const [cls, files] of byCls) {
+      if (files.length < 2) continue;
+      const which = cls ? ` for ${cls}` : '';
+      this.report('E0402',
+        `module '${parts.join('.')}' is defined more than once${which}: ${files.map((p) => relative(this.entryDir, p)).join(', ')}. A module name must name one file of each kind across the entry directory and the declared module roots: keep one copy, or reach the other by package name. A file named <name>.<backend>.ruu is the implementation for that backend, so two of the same suffix are still a duplicate.`,
+        at, fromFile);
+      return files[0];
+    }
+    if (found.length) return found[0].file;
     const root = this.roots.find((r) => r.prefix === parts[0]);
     if (!root && parts.length === 1 && BUNDLED.has(parts[0]) && this.exists(BUNDLED.get(parts[0]))) return BUNDLED.get(parts[0]);
     if (root) {
@@ -98,14 +204,15 @@ class Loader {
         if (this.exists(full)) return full;
       }
     }
+    const forWhat = suffixes.length ? ` (this build: ${suffixes.join(', ')})` : '';
     this.report('E0401',
-      `cannot find module '${parts.join('.')}': looked for ${tried.map((p) => relative(this.entryDir, p)).join(', ')}`,
+      `cannot find module '${parts.join('.')}': looked for ${tried.map((p) => relative(this.entryDir, p)).join(', ')}. A module is found in the entry file's directory or in a directory the project declares: list it under "modules" in ruu.json next to the entry file, or pass --module-root=<dir> on the command line. A file named <name>.<backend>.ruu is the implementation for that backend or surface${forWhat}; the recognised suffixes are ${VARIANT_SUFFIXES.join(', ')}.`,
       at, fromFile);
     return null;
   }
 
   load(file, spec) {
-    const key = keyFor(this.entryDir, file, this.entryFile, this.roots);
+    const key = keyFor(this.entryDir, file, this.entryFile, this.roots, this.moduleRoots);
     const known = this.modules.get(key);
     if (known) {
       if (known.loading) this.cycles.push([key, spec ?? key]);
@@ -292,7 +399,7 @@ class Loader {
     for (const rec of this.order) {
       modules.set(rec.key || '<entry>', { key: rec.key, file: rec.file, prefix: rec.prefix, exports: [...rec.exports], imports: [...rec.imports.keys()] });
     }
-    return { program, modules, diagnostics: this.diags, cycles: this.cycles, entry: this.entryFile, importSpecs: this.importSpecs };
+    return { program, modules, diagnostics: this.diags, cycles: this.cycles, entry: this.entryFile, importSpecs: this.importSpecs, notes: this.notes };
   }
 }
 

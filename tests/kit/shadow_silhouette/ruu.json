@@ -1,0 +1,7 @@
+{
+  "name": "shadow_silhouette",
+  "version": "0.1.0",
+  "entry": "main.ruu",
+  "modules": ["../../../engine/gpu"],
+  "dependencies": {}
+}

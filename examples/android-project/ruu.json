@@ -5,10 +5,15 @@
   "versionCode": 1,
   "entry": "main.ruu",
   "icon": "icon.png",
-  "permissions": ["android.permission.CAMERA"],
+  "permissions": [
+    "android.permission.CAMERA"
+  ],
   "fullscreen": true,
   "orientation": "portrait",
   "minSdk": 24,
   "targetSdk": 35,
-  "sign": "debug"
+  "sign": "debug",
+  "modules": [
+    "../../engine/gpu"
+  ]
 }

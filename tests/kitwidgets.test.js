@@ -1,6 +1,6 @@
 // Host tests for kitscroll, kitbutton, kittext (+ kitscrolldraw, kittext_gpu adapter).
 // Pure-logic fixtures need only RUU_ZIG; draw/adapter fixtures also need RUU_SHIMENV
-// (libshimenv.a built from fb/shim_env.c) and, for the adapter, engine/gpu/android/text_gpu.ruu.
+// (libshimenv.a built from fb/shim_env.c) and, for the adapter, engine/gpu/text_gpu.ruu.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, existsSync, readdirSync, copyFileSync } from 'node:fs';
@@ -109,10 +109,15 @@ test('kitscrolldraw: clipped to the viewport, offset applied, clip restored', { 
   assert.match(out, /btn_pressed_bg=574855679\b/);
 });
 
-const engine = new URL('../engine/gpu/android/', import.meta.url).pathname;
-test('kittext_gpu adapter: font metrics, CPU text runs, atlas build', { skip: (!ZIG || !shimOk || !existsSync(engine + 'text_gpu.ruu')) && 'needs RUU_ZIG, RUU_SHIMENV and engine/gpu/android/text_gpu.ruu' }, () => {
+const engine = new URL('../engine/gpu/', import.meta.url).pathname;
+// The android-only modules (ttf, shape, the font data) live in engine/gpu/android; the
+// shared ones (gfx, comp, paths, tess, gpu, text_gpu) live in engine/gpu. The adapter test
+// needs both sets in one directory.
+const engineAndroid = new URL('../engine/gpu/android/', import.meta.url).pathname;
+test('kittext_gpu adapter: font metrics, CPU text runs, atlas build', { skip: (!ZIG || !shimOk || !existsSync(engine + 'text_gpu.ruu')) && 'needs RUU_ZIG, RUU_SHIMENV and engine/gpu/text_gpu.ruu' }, () => {
   const d = mkdtempSync(join(tmpdir(), 'ruu-kitw-android-'));
   for (const f of readdirSync(engine)) if (f.endsWith('.ruu') && f !== 'gpu_main.ruu') copyFileSync(engine + f, join(d, f));
+  for (const f of readdirSync(engineAndroid)) if (f.endsWith('.ruu') && f !== 'gpu_main.ruu') copyFileSync(engineAndroid + f, join(d, f));
   copyFileSync(fx('widgets_android/main.ruu'), join(d, 'main.ruu'));
   const out = run(join(d, 'main.ruu'), { shim: true, w: 200, h: 120 });
   assert.match(out, /font_ok=true/);

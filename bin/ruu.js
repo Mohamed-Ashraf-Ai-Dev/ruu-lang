@@ -12,6 +12,7 @@ import { LexError } from '../compiler/lexer/lexer.js';
 import { ParseError } from '../compiler/parser/parser.js';
 import { describeInternalError } from '../compiler/tools/internal-error.js';
 import { getBackend, listBackends, BackendError } from '../compiler/backend/index.js';
+import { SURFACE_BY_TARGET } from '../compiler/modules/loader.js';
 import { PackageError, renderPackageError } from '../compiler/package/errors.js';
 import { addDependency, findProjectRoot, importChecker, prepareEntry, removeDependency, relock, verifyProject, renderTree } from '../compiler/package/project.js';
 import { cacheList, cacheVerify, cacheClean } from '../compiler/package/cache.js';
@@ -93,7 +94,7 @@ const KNOWN_FLAGS = new Set(['-v', '-h', '--help', '--wasm',
   '--version', '--emit-ir', '--emit-ir=raw',
   '--backend', '--out', '--mode', '--lto', '--target', '--jni-class', '--android-gfx', '--link',
   '--check', '--quiet', '--deps-only', '--advisories',
-  '--allow', '--fs-root', '--fs-open', '--cap', '--net-allow',
+  '--allow', '--fs-root', '--fs-open', '--cap', '--net-allow', '--module-root',
   '--registry', '--rev', '--name', '--port',
   '--package', '--icon', '--permission', '--type', '--keystore', '--key-alias', '--keystore-pass-file', '--version-code', '--version-name', '--cn', '--alias',
   '--include-dependencies', '--test-steps', '--test-timeout-ms',
@@ -197,6 +198,7 @@ flags: --emit-ir  print the optimized IR,  --emit-ir=raw  print it before optimi
        --allow=<cap,cap>  (check, run, test, build) the only std capabilities any package may use; ruu.caps.json grants per package
        --fs-root=<dir>  let fs:: reach this directory (default: the program's own directory for run and test, the working directory for a built artifact)
        --fs-open  let fs:: reach the whole filesystem
+       --module-root=<dir>  (check, run, test, build) a directory imports also resolve in, for a program built straight from a file with no ruu.json (repeatable; ruu.json "modules" does the same for a project)
        --cap=<env[,args]>  let os::env / os::args work (default: none, they trap with os::denied)
        --cap=spawn         let process::run / process::spawn start a child (default: none, process::denied)
        --net-allow=<host[,host]>  let net:: reach these hosts, by exact name (default: none; http only)
@@ -296,11 +298,38 @@ if (file && (cmd === 'run' || cmd === 'test')) setProgramArgs(programArgs);
 
 // Imports resolve through deps/ when the entry file sits inside a package with a ruu.json.
 // Without one this returns nothing and the compiler behaves exactly as it did before.
+// `--module-root=<dir>` declares a module root for one build, the same thing a ruu.json
+// "modules" entry does for a project. Repeatable. Without it, a program built straight
+// from a file (a test, a one-off) has no way to say where its modules live.
+function moduleRootFlags() {
+  const out = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--module-root' || a.startsWith('--module-root=')) {
+      const v = a === '--module-root' ? argv[++i] : a.slice('--module-root='.length);
+      if (!v) { console.error('ruu: --module-root needs a directory, as --module-root=<dir>'); process.exit(2); }
+      out.push(resolve(v));
+    }
+  }
+  return out;
+}
+
+// What this invocation compiles for: a module may ship gfx.llvm.ruu, gfx.wasm.ruu,
+// gfx.canvas.ruu and a portable gfx.ruu, and the loader reads the file for this build.
+// `run`, `check` and `test` execute in the interpreter, so that is their backend; `build`
+// defaults to js, as the build path does. --target=html draws on a canvas.
+function variantFor() {
+  const backend = flagValue('--backend') ?? (cmd === 'build' ? 'js' : 'interpreted');
+  const target = flagValue('--target');
+  return { backend, surface: SURFACE_BY_TARGET[target] ?? null };
+}
+
 async function projectFor(file) {
+  const variant = variantFor();
   const p = await prepareEntry(file);
-  if (!p) return {};
+  if (!p) return { moduleRoots: moduleRootFlags(), ...variant };
   for (const note of p.notes) console.error(`ruu: ${note}`);
-  return { roots: p.roots, checkImport: importChecker(p.manifest, p.lock, join(p.projectDir, 'deps')) };
+  return { roots: p.roots, moduleRoots: [...(p.moduleRoots ?? []), ...moduleRootFlags()], checkImport: importChecker(p.manifest, p.lock, join(p.projectDir, 'deps')), ...variant };
 }
 
 // Capability gate (docs/CAPABILITIES.md): a package that names a std native it was not granted is
@@ -397,6 +426,7 @@ try {
     if (!file) usage();
     const ctx = await projectFor(file);
     const r = loadFile(file, ctx);
+    for (const note of r.notes ?? []) console.error(`ruu: ${note}`);
     const errors = r.diagnostics.filter((d) => d.severity === 'error');
     const capErrors = await capabilityErrors(file, r.modules);
     if (cmd === 'check') {
@@ -566,7 +596,9 @@ try {
       process.exit(1);
     }
     const buildCtx = await projectFor(file);
-    const buildCaps = await capabilityErrors(file, loadFile(file, buildCtx).modules);
+    const preloaded = loadFile(file, buildCtx);
+    for (const note of preloaded.notes ?? []) console.error(`ruu: ${note}`);
+    const buildCaps = await capabilityErrors(file, preloaded.modules);
     if (buildCaps.length) { for (const l of buildCaps) console.error(l); process.exit(1); }
     const { optimized } = compileFileToIr(file, buildCtx);
     // A build produces something meant to run, so it needs an entry point. Without this the

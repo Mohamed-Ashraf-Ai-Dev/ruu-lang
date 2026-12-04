@@ -73,6 +73,16 @@ imports.fd_write=(fd,iovs,count,written)=>{
  }
  view.setUint32(written,total,true);return 0;
 };
+// RUU_WASM_TRACE=1 logs every host import call and the wasm memory size to stderr before it
+// runs. A crash inside a child leaves no stack and no stderr of its own, so the last line here is
+// what names the import and the memory state it died in.
+if(process.env.RUU_WASM_TRACE){
+ const pages=()=>{try{return memory?memory.buffer.byteLength/65536:0;}catch(e){return -1;}};
+ for(const k of Object.keys(imports)){
+  const f=imports[k];
+  imports[k]=(...a)=>{try{writeSync(2,'trace '+k+' pages='+pages()+' args='+a.join(',')+'\\n');}catch(e){}return f(...a);};
+ }
+}
 const { instance } = await WebAssembly.instantiate(bytes, { wasi_snapshot_preview1: imports });
 memory=instance.exports.memory;
 // A program that never runs must not look like a program that ran and printed nothing: name

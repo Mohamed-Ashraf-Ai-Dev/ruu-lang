@@ -42,6 +42,13 @@ function vendorAll(nodes, projectDir) {
   }
 }
 
+// The project's own module roots: ruu.json may list directories, relative to the project
+// root, that a bare module name resolves in as well as the entry's own directory. That is
+// how several apps share one library directory without each carrying a copy of it.
+function moduleRootsFrom(projectDir, manifest) {
+  return (manifest?.modules ?? []).map((m) => join(projectDir, m));
+}
+
 function rootsFrom(projectDir, lock) {
   return Object.keys(lock.packages).sort().map((name) => ({
     dir: join(projectDir, DEPS, name),
@@ -122,12 +129,12 @@ export async function prepareEntry(entryFile) {
     lock = makeLock(nodes, rootVersions(nodes, manifest));
     writeLock(projectDir, lock);
     notes.push(`resolved ${nodes.size} package(s) and wrote ${join(projectDir, 'ruu.lock')}`);
-    return { projectDir, manifest, lock, roots: rootsFrom(projectDir, lock), notes };
+    return { projectDir, manifest, lock, roots: rootsFrom(projectDir, lock), moduleRoots: moduleRootsFrom(projectDir, manifest), notes };
   }
 
   checkManifestMatchesLock(projectDir, manifest, lock);
   await ensureVendored(projectDir, lock, notes);
-  return { projectDir, manifest, lock, roots: rootsFrom(projectDir, lock), notes };
+  return { projectDir, manifest, lock, roots: rootsFrom(projectDir, lock), moduleRoots: moduleRootsFrom(projectDir, manifest), notes };
 }
 
 function checkManifestMatchesLock(projectDir, manifest, lock) {

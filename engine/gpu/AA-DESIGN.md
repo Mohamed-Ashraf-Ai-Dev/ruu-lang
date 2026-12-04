@@ -1,8 +1,11 @@
 # Smooth-edge AA for GPU paths — design (not shipped)
 
-Status: design only, per Main 2026-12-02. Baseline pain: GPU triangle edges are
-point-sampled; host diff vs the CPU analytic-AA reference shows maxd=122 at
-edges (interiors 100% exact). Device MSAA (msaa=1) smooths on screen but its
+Status: fringe AA and the silhouette shadow are in the android gfx module and in
+the host proof; the metric below is the one Main set on 2026-12-04. Baseline pain:
+GPU triangle edges are point-sampled; the host diff against the CPU analytic-AA
+reference was bad at the edges (maxd 122 in the first measurement, 218 after the
+silhouette shadow landed, 42 after the grid labels moved to the Plex face).
+Device MSAA (msaa=1) smooths on screen but its
 default-framebuffer readback is undefined on GLES2 — the Android 16 phone reads
 back all zeros, which is why the resolve FBO exists. So MSAA can never be the
 proof path; it is display-only decoration.
@@ -70,10 +73,23 @@ multiply the same coverage term.
   never against the shape's own fan (draw fan first, fringe after, same paint).
 - Tiny paths (bird): fringe wider than the feature → degenerate; clamp.
 
-### Success metric (matches the existing proof style)
-- Edge-band maxd vs CPU reference: target ≤ 16 (from 122).
-- same/le16/worse and interior-exact stay the report format; FRINGE-PASS line
-  in the host proof; stills inspected for star + donut at 1080x2400.
+### The metric (Main, 2026-12-04)
+The gate is **interior parity**: every pixel the CPU reference draws as interior
+must match within 2 levels. It is a pass/fail number, and it is 0 bad today.
+
+Edge pixels are reported as a **distribution**, never as one number: how many are
+exact, how many are within 2, and the share within 16. The share within 16 is the
+headline for edges; a distribution is what tells a reader whether a change moved
+the whole edge or a handful of pixels.
+
+`maxd` is a **diagnostic only**. It is the single worst pixel in the band, so one
+stray pixel can dominate it; it is recorded to find that pixel, never as a target
+to tune. Nothing in this document is allowed to chase maxd down by softening the
+reference or widening the band - if maxd is bad, name the pixel.
+
+Report format: FBH, same/le2/le16/worse, maxd (diagnostic), interior n/same/bad.
+Stills are inspected at 1:1 on the phone frame (1080x2400) and on the host
+surface (360x800); the FRINGE-PASS line belongs to the host proof.
 
 ### Later: supersample quality mode
 gpu::set_ssaa(2): scene renders into a 2x resolve FBO (machinery exists),
