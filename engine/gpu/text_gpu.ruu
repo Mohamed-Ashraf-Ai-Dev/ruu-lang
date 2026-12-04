@@ -132,6 +132,22 @@ pub fn atlas_build(at: &mut Atlas, c: &mut gfx::Canvas, f: &ttf::Font, lay1: &Ve
   if at.cell_w <= 0 || at.cell_h <= 0 || at.cell_w > at.w || at.cell_h > at.h { return 0 - 2; }
   at.cols = at.w / at.cell_w;
   let cap = at.cols * (at.h / at.cell_h);
+  // The capture paints black-and-white glyphs into the live framebuffer and then fills the
+  // strip with bg, so it destroys whatever was drawn there. The atlas is an off-screen
+  // operation: save the band first and put it back afterwards. At 360x800 the strip at
+  // strip_y=2000 fell outside the surface and nobody noticed; at 1080x2400 it lands on the
+  // grid and wiped a row of labels.
+  var saved: Vec<int64> = Vec::new();
+  var sy: int64 = strip_y as int64;
+  var syy: int64 = 0;
+  while syy < at.cell_h {
+    var sxx: int64 = 0;
+    while sxx < at.w {
+      saved.push(gfx::px_get(c, sxx as int32, (sy + syy) as int32) as int64);
+      sxx += 1;
+    }
+    syy += 1;
+  }
   var s: uint64 = 0;
   while s < seen.len() {
     let gid = seen[s]; let qx = seen[s + 1]; let qy = seen[s + 2];
@@ -163,6 +179,16 @@ pub fn atlas_build(at: &mut Atlas, c: &mut gfx::Canvas, f: &ttf::Font, lay1: &Ve
     }
   }
   gfx::px_fill_rect(c, 0, strip_y, at.w as int32, strip_y + (at.cell_h as int32), bg);
+  // Put the frame back exactly as it was before the capture.
+  var ryy: int64 = 0;
+  while ryy < at.cell_h {
+    var rxx: int64 = 0;
+    while rxx < at.w {
+      gfx::px_set(c, rxx as int32, (sy + ryy) as int32, saved[(ryy * (at.w as int64) + rxx) as uint64] as uint32);
+      rxx += 1;
+    }
+    ryy += 1;
+  }
   return at.n;
 }
 

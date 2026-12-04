@@ -3596,6 +3596,17 @@ class FnGen {
     throw new UnsupportedByBackend('llvm', objectExpr, `field access on ${describeType(ty)} is not in the llvm backend yet`);
   }
 
+  // The operands of a `+` chain whose leftmost leaf is this local, in evaluation order, or
+  // null when the value is not such a chain. `s + a + b` parses as `(s + a) + b`, so the
+  // operands come back [a, b].
+  selfAppendOperands(target, value) {
+    const parts = [];
+    let v = value;
+    while (v.type === 'Binary' && v.op === '+') { parts.push(v.right); v = v.left; }
+    if (v.type !== 'Path' || v.segments.length !== 1 || v.segments[0] !== target.segments[0]) return null;
+    return parts.reverse();
+  }
+
   assign(target, op, value, node) {
     this.curStmt = node;
     // The interpreter evaluates the right side before it resolves the target. Only a plain
@@ -3605,7 +3616,26 @@ class FnGen {
     const localTarget = target.type === 'Path' && target.segments.length === 1;
     let p = localTarget ? this.place(target) : null;
     const slot = target.type === 'Path' && target.segments.length === 1 ? this.scope.get(target.segments[0]) : null;
+    // `s = s + a + b + ...`: the whole chain folds into one amortised append per operand.
+    // Matching only `s = s + oneOperand` meant the natural way to build a string in a loop
+    // (a chain with the separator, a prefix, a to_string) fell back to a fresh malloc and a
+    // full copy per iteration, which is quadratic: a report generator that works on a small
+    // input gets killed on a real one.
+    const appendChain = (op === '=' && slot?.append) ? this.selfAppendOperands(target, value) : null;
     const selfAppend = slot?.append && (op === '+=' || (op === '=' && value.type === 'Binary' && value.op === '+' && value.left.type === 'Path' && value.left.segments.length === 1 && value.left.segments[0] === target.segments[0]));
+    if (appendChain && appendChain.length) {
+      const before = this.reg();
+      this.ins(`  ${before} = load ptr, ptr ${p.addr}`);
+      let acc = before;
+      for (const operand of appendChain) {
+        const rhs = this.expr(operand);
+        const result = this.reg();
+        this.ins(`  ${result} = call ptr @ruu_rt_append_local(ptr ${slot.append}, ptr ${acc}, ptr ${rhs.text})`);
+        acc = result;
+      }
+      this.ins(`  store ptr ${acc}, ptr ${p.addr}`);
+      return;
+    }
     if (selfAppend) {
       const before = this.reg();
       this.ins(`  ${before} = load ptr, ptr ${p.addr}`);

@@ -275,6 +275,15 @@ with `==`, `!=` and the ordering operators, and `+` concatenates two strings. A 
 concatenated with anything else is a type error: numbers go through `to_string` first, or
 through a `{...}` hole in a literal.
 
+`+` on strings allocates a new string and copies both sides, every time. A loop that builds a
+string therefore has to assign the result back to the same local, as one `+` chain:
+`s = s + piece + "\n"`. That shape is the fast path: the compiler folds the whole chain into
+the runtime's amortised append (a buffer that doubles its capacity), so the loop is linear.
+Anything else copies: `s = s + a + b` is folded, but `s += a` followed by a separate
+`s = s + b`, a call that returns a new string each time, or appending to a field or an element
+of a vector is not. When a program that builds a large string gets slow or is killed for
+memory, look for a `+` that is not the folded chain shape.
+
 ```ruu
 fn main() {
   let f: float32 = 1.5;

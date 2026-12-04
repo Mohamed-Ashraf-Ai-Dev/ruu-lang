@@ -376,7 +376,10 @@ fn label_rect(f: &ttf::Font, cell: kit::Rect, s: string, px: int64) -> kit::Rect
 fn draw_label(c: &mut gfx::Canvas, f: &ttf::Font, cell: kit::Rect, s: string, col: uint32, px: int64) {
   let r = label_rect(f, cell, s, px);
   let base = r.y + ttf::ascent_px(f, px);
-  shape::draw_ltr(c, f, s, r.x, base, px, col);
+  // draw_ltr takes fixed-point (1/256 px) coordinates, like the rest of the shaper: passing
+  // plain pixels drew every label at the top-left corner, where the last one drawn covered
+  // the rest. The big text has always multiplied by 256 here; the labels did not.
+  shape::draw_ltr(c, f, s, r.x * 256, base * 256, px, col);
 }
 
 // The grid's labels, in one table: the drawing loop and the check loop both read it, so an
