@@ -135,11 +135,21 @@ function runChild(dir, outDir, env, stdinFd) {
       if (!gdb) gdb = 'gdb-unavailable';
     };
     const gdbTimer = setTimeout(attach, Math.max(1000, GDB_AT_MS));
+    // When gdb cannot attach (ptrace_scope on a hosted runner refuses), fall back to the child's
+    // own diagnostic report: --report-on-signal is armed for SIGSEGV, so sending it makes node
+    // write report.json - JS stack, native stack, memory - before the process dies. That is a
+    // backtrace without ptrace, and it is the only one available on a runner that forbids gdb.
+    const reportTimer = setTimeout(() => {
+      if (child.exitCode !== null) return;
+      if (gdb && gdb !== 'gdb-unavailable') return;
+      try { child.kill('SIGSEGV'); } catch {}
+    }, Math.max(1500, CASE_TIMEOUT_MS - 1500));
     const killTimer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, CASE_TIMEOUT_MS);
 
     child.on('close', (code, signal) => {
       clearTimeout(killTimer);
       clearTimeout(gdbTimer);
+      clearTimeout(reportTimer);
       closeSync(outFd); closeSync(errFd);
       let stdout = '', stderr = '';
       try { stdout = readText(outPath, 'utf8'); } catch {}
@@ -214,7 +224,7 @@ async function runCase(c) {
     line += ` trace_rerun_status=${tr.status} trace_rerun_signal=${tr.signal} trace_lines=${traces.length}`
       + ` trace_last=${JSON.stringify(traces.slice(-5).join(' | ').slice(0, 600))}`;
   }
-  if (died) {
+  if (died || r.timedOut) {
     try {
       const rep = JSON.parse(readFileSync(reportPath, 'utf8'));
       const frames = (rep.javascriptStack && rep.javascriptStack.stack) || '';

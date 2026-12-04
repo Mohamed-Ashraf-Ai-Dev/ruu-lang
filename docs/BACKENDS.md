@@ -410,6 +410,29 @@ and the exit code pass through unchanged. The generated IR emits a `__main_void`
 because the WASI C runtime enters through it. `tests/backend-wasm.test.js` replays every
 conformance program the backend accepts and compares it against `ruu run`.
 
+### The `program.mjs` harness
+
+`program.mjs` is a small host, and every wait in it is bounded. A host that can wait for ever
+turns a program bug into a job that never finishes with an empty log, which is the hardest kind
+of failure to read:
+
+- Writing to stdout or stderr retries a short write, `EAGAIN` or `EINTR`, but a write that makes
+  no progress for 2000 retries (about two seconds) throws, naming the fd, the offset and the
+  length. Before that bound, a write that stopped advancing spun in `Atomics.wait` for ever: the
+  program looked as if it had blocked inside `fd_write`, with everything it had printed already
+  written out.
+- The program runs in a worker thread and the parent forwards its output. After the worker exits
+  the parent waits at most 500 ms for the two streams to close. A worker killed by a signal can
+  leave them open, and an unbounded wait there hangs the parent, not the program.
+- The exit code is the worker's, and 1 when the worker was killed by a signal. Node reports an
+  undefined code for a signal and an undefined `process.exitCode` means success, so a crashed
+  program used to exit 0 having printed nothing - a wrong answer that reads like a clean run.
+- `RUU_WASM_TRACE=1` writes every host import and the wasm memory size to stderr before the call
+  runs, so the last line names the import a crash or a stall happened in.
+- stdin comes from the process's own stdin; a harness run under a test writes the child's output
+  to files rather than pipes when it needs the bytes a crash would otherwise take with it
+  (`tools/wasm-crash-probe.mjs`).
+
 The module is linked with `-s` unless the build is `--mode=debug`, so the DWARF sections and
 the name section are dropped: they were 92% of a game-sized module (1.57 MB of 1.71 MB) and
 98% of hello world. Code and data are identical either way, so behaviour does not change;
