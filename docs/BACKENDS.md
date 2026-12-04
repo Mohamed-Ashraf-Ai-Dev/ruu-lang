@@ -435,34 +435,33 @@ of failure to read:
 - stdin comes from the process's own stdin; a harness run under a test writes the child's output
   to files rather than pipes when it needs the bytes a crash would otherwise take with it
   (`tools/wasm-crash-probe.mjs`).
+- Reading stdin and writing stdout are both done by the harness, not left to `node:wasi`. Node's
+  WASI keeps its own view of the wasm memory, and a program that grows the heap while a read is
+  in flight (20 MB of stdin at the default 32 MiB initial memory) left that view stale: the host
+  died with `SIGSEGV` and printed nothing, and at a larger initial memory the same grow showed up
+  as a hang instead. Both directions now build a fresh view from `memory.buffer` on every call,
+  which is safe across a grow. `tests/wasm_harness_guards.test.js` reads 8 MB from a file and
+  through a pipe to keep it that way.
 
 ### Memory sizing
 
-A wasm build links with `-Wl,-z,stack-size=268435456` and `-Wl,--initial-memory=536870912`: a
-256 MiB stack, which has to sit inside the initial linear memory, and 512 MiB of initial memory to
-hold it. The heap does not need any of that - `ruu_wasm_take` grows the memory on demand - and the
-initial memory is reserved rather than committed: a child running a small program shows about
-110 MB of `VmSize` and 17 MB of `VmRSS` on this machine, not 512 MB. The size is not smaller by
-default because node has been seen to fault when a program touches tens of megabytes of memory
-that grew from a small initial size.
+A wasm build links with `-Wl,-z,stack-size=16777216` and `-Wl,--initial-memory=33554432`: a 16 MiB
+stack inside 32 MiB of initial memory. The stack is the only reason the initial memory is not
+smaller - wasm-ld places the stack inside the linear memory - and the heap grows on demand through
+`ruu_wasm_take` and `memory.grow`.
 
-`RUU_WASM_STACK_MB` and `RUU_WASM_INITIAL_MB` override both for an experiment (a 16 MiB stack with
-32 MiB of initial memory builds and runs the conformance programs fine). They are a knob for
-finding a fault, not a policy: a program that recurses deeper than the stack traps.
+These were 256 MiB and 512 MiB. On a hosted runner that reservation is what stalled the wasm lane:
+with the old sizes 4 to 7 of 13 probe programs (and a varying set each run) stopped with no output
+at all, and with these sizes 12 of 13 passed, the thirteenth being a real stdin bug that is now
+fixed. A reservation that size is also reserved rather than committed - a child running a small
+program shows about 17 MB of `VmRSS` - so the cost was never RSS; it was what node did with the
+memory at instantiation on a machine under load.
 
-The module is linked with `-s` unless the build is `--mode=debug`, so the DWARF sections and
-the name section are dropped: they were 92% of a game-sized module (1.57 MB of 1.71 MB) and
-98% of hello world. Code and data are identical either way, so behaviour does not change;
-`--mode=debug` keeps them for a stack trace or a debugger. `tests/wasm_strip.test.js` checks
-the sections and compares a stripped build, an unstripped build and the interpreter, including
-a located bounds trap.
-
-Both compiles use `-Os`: a game-sized module is 24% smaller than at `-O1` (131,468 to 99,816
-bytes, hello world 24,067 to 24,018) and the wasm conformance column and the four-way game
-suites are identical at either level.
-
-Closures returning `Result<T>` or an optional compile on LLVM and WASM when their payload
-type is supported. `?` returns Err or none from the closure, not its enclosing function.
+The language's call-depth limit is 10000. At 16 MiB the stack covers that full depth with frames up
+to about 1.6 KiB; a program with larger frames traps with `[stack]` and exits 1 rather than
+crashing, which is the property `tests/wasm_stack_limit.test.js` holds: depth 4000 runs, depth 10001
+traps cleanly. `RUU_WASM_STACK_MB` and `RUU_WASM_INITIAL_MB` raise both when a program genuinely
+needs a deeper stack.
 
 ### Testing portable SHA-256
 

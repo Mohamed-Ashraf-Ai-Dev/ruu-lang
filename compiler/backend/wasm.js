@@ -26,7 +26,7 @@ const { Generator, RUU_RT_C, findZig, fsDefines, capDefines } = llvmInternals;
 // The harness is copied verbatim into the build output, so it must not import anything
 // beyond node builtins. It reads program.wasm from its own directory.
 const HARNESS = `// Runs the wasm32-wasi program built by \`ruu build --backend=wasm\`.
-import { readFileSync, writeSync } from 'node:fs';
+import { readFileSync, writeSync, readSync } from 'node:fs';
 import { isMainThread, Worker } from 'node:worker_threads';
 if (isMainThread) {
  process.stdout._handle?.setBlocking?.(true);process.stderr._handle?.setBlocking?.(true);
@@ -87,6 +87,34 @@ imports.fd_write=(fd,iovs,count,written)=>{
  }
  view.setUint32(written,total,true);return 0;
 };
+// fd_read is done here, not left to node:wasi. node:wasi keeps its own view of the wasm
+// memory; when the program grows the heap mid-read (a 20 MB read at a small initial memory)
+// that view goes stale and the host dies inside fd_read with no error of its own.
+// Reading with a fresh view on every call, exactly like fd_write above, keeps it correct.
+const originalRead=imports.fd_read;
+imports.fd_read=(fd,iovs,count,read)=>{
+ if(fd!==0)return originalRead(fd,iovs,count,read);
+ let total=0;
+ for(let i=0;i<count;i++){
+  const view=new DataView(memory.buffer);
+  const ptr=view.getUint32(iovs+i*8,true),len=view.getUint32(iovs+i*8+4,true);
+  if(!len)continue;
+  let n=0;
+  for(let spins=0;;spins++){
+   try{n=readSync(0,new Uint8Array(memory.buffer,ptr,len),0,len,null);break;}
+   catch(error){
+    if(error?.code==='EAGAIN'||error?.code==='EINTR'){if(spins>2000){new DataView(memory.buffer).setUint32(read,total,true);return 0;}Atomics.wait(sleep,0,0,1);continue;}
+    if(error?.code==='EOF'){n=0;break;}
+    throw new Error('reading fd 0 failed after '+total+' bytes: '+(error&&(error.code||error.message)||error));
+   }
+  }
+  total+=n;
+  // A short read means the buffer is empty right now: report what arrived, as a pipe does.
+  if(n<len)break;
+ }
+ new DataView(memory.buffer).setUint32(read,total,true);
+ return 0;
+};
 // RUU_WASM_TRACE=1 logs every host import call and the wasm memory size to stderr before it
 // runs. A crash inside a child leaves no stack and no stderr of its own, so the last line here is
 // what names the import and the memory state it died in.
@@ -114,7 +142,7 @@ catch (error) { process.stderr.write('harness: the program did not finish: ' + (
 // A reactor module has exports instead of _start. This harness initializes it, runs the
 // program's main once (ruu_main) and exits with its code; calling the exports is the host's job.
 const REACTOR_HARNESS = `// Runs the wasm32-wasi reactor built by \`ruu build --backend=wasm\` (a program with export fn).
-import { readFileSync, writeSync } from 'node:fs';
+import { readFileSync, writeSync, readSync } from 'node:fs';
 // node:wasi prints an ExperimentalWarning when it is imported; that warning is about
 // the platform, not this program, so it is filtered here and everything else still prints.
 const wasiEmitWarning = process.emitWarning;
@@ -245,8 +273,8 @@ export default {
       // stack has to live inside the initial linear memory, which is why the initial memory is 512
       // MiB - the heap does not need it, it grows on demand (ruu_wasm_take -> memory.grow). The
       // comment on the link line below says why it is not smaller by default.
-      const stackMb = Number(process.env.RUU_WASM_STACK_MB ?? 256) || 256;
-      const initialMb = Number(process.env.RUU_WASM_INITIAL_MB ?? 512) || 512;
+      const stackMb = Number(process.env.RUU_WASM_STACK_MB ?? 16) || 16;
+      const initialMb = Number(process.env.RUU_WASM_INITIAL_MB ?? 32) || 32;
       const gcDefs = (gcOn ? '#define RUU_WASM_GC 1\n#define RUU_WASM_INITIAL_MEM ' + (initialMb * 1048576) + 'u\n' : '') + (gcOn && process.env.RUU_WASM_GC_TEST === '1' ? '#define RUU_WASM_GC_TEST 1\n' : '');
       writeFileSync(join(dir, 'ruu_rt.c'), (gen.externList.length ? '#define RUU_WASM_HOST 1\n' : '') + gcDefs + fsDefines(opts) + capDefines(opts) + RUU_RT_C);
       // A compiler that dies (a signal, usually the out-of-memory kill on a function with very many
@@ -266,8 +294,13 @@ export default {
       cc(['-Os', '-c', 'ruu_rt.c', '-o', 'ruu_rt.o']);
       // A program with export fn is a reactor: no _start, the host calls _initialize and then
       // ruu_main once, and the exports stay callable afterwards.
-      // Initial memory 512 MiB: node on this class of machine crashes (SIGSEGV, no trap) when a program
-      // touches tens of megabytes of memory that grew from a small initial size. Pages are reserved, not touched.
+      // 16 MiB of stack inside 32 MiB of initial memory. The stack is the reason the initial memory
+      // is not smaller than it is (wasm-ld puts the stack inside the linear memory); the heap grows
+      // on demand. It used to be 256 MiB / 512 MiB, and on a hosted runner that reservation is what
+      // hung the wasm lane: 4-7 of 13 probe programs stalled with no output at 512 MiB, and 12 of 13
+      // passed at 32 MiB with the same programs. The language's call-depth limit is 10000, so the
+      // stack covers the full depth with frames up to about 1.6 KiB; a program with bigger frames
+      // traps with [stack] rather than crashing, and RUU_WASM_STACK_MB raises it.
       const reactor = gen.exportList.length > 0 || gen.externList.length > 0;
       // -s drops the DWARF sections and the name section: they were 92% of a game-sized wasm (1.57 MB of
       // 1.71 MB) and 98% of hello world. `--mode=debug` keeps them. Code and data are the same either way.

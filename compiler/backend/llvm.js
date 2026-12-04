@@ -13384,12 +13384,16 @@ static void std_stdin_load(void) {
   size_t cap = 4096, n = 0;
   unsigned char* raw = (unsigned char*)malloc(cap);
 #if !defined(RUU_ANDROID)
+  // A short read is not the end of the input: a pipe hands over what it has, and the old
+  // an early if (n < cap) break took that for EOF and cut the program's stdin short. Only a read that
+  // returns nothing is the end. The buffer is 64 KiB so libc stops asking for two bytes at a
+  // time - at 20 MB that was 20 million read calls, which reads as a stall, not a slow program.
+  setvbuf(stdin, NULL, _IOFBF, 1 << 16);
   for (;;) {
+    if (n == cap) { cap *= 2; raw = (unsigned char*)realloc(raw, cap); }
     size_t got = fread(raw + n, 1, cap - n, stdin);
+    if (got == 0) break;
     n += got;
-    if (n < cap) break;
-    cap *= 2;
-    raw = (unsigned char*)realloc(raw, cap);
   }
 #endif
   unsigned char* out = (unsigned char*)malloc(3 * n + 1);

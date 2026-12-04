@@ -70,3 +70,24 @@ test('a program that traps exits nonzero and says why', { skip, timeout: 120000 
   assert.match(String(r.stderr) + String(r.stdout), /too large|out_of_range|trap|out of range/i, 'the failure must name itself');
   assert.match(String(r.stdout), /before/, 'output written before the failure must survive');
 });
+
+test('a multi-megabyte stdin is read whole at the default small initial memory', { skip, timeout: 180000 }, () => {
+  // The harness used to leave fd_read to node:wasi, which keeps its own view of the wasm memory.
+  // Reading a big stdin at the default 32 MiB initial memory grows the heap mid-read, that view
+  // goes stale, and the host died with SIGSEGV (exit 139, nothing printed). A 20 MB read is what
+  // the probe's io_read_all_20mb case does; 8 MB here keeps the test quick and still crosses the
+  // grow boundary several times.
+  const bytes = 8 << 20;
+  const out = build('fn main() {\n  match io::read_all() { Ok(s) => print(to_string(string::byte_len(s))), Err(e) => print(e.code) }\n}\n', 'bigstdin');
+  const input = join(dir, 'bigstdin.txt');
+  writeFileSync(input, Buffer.alloc(bytes, 0x61));
+  const fromFile = spawnSync(process.execPath, ['--no-warnings', join(out, 'program.mjs')], {
+    encoding: 'utf8', maxBuffer: 1 << 26, input: readFileSync(input),
+  });
+  assert.equal(fromFile.status, 0, `exit ${fromFile.status} (a signal shows as 139/-11), stderr: ${String(fromFile.stderr).slice(0, 400)}`);
+  assert.equal(String(fromFile.stdout).trim(), String(bytes), 'every byte of stdin must be read');
+  // The same through a pipe, which delivers in short reads rather than one big one.
+  const piped = spawnSync('sh', ['-c', `cat ${JSON.stringify(input)} | ${JSON.stringify(process.execPath)} --no-warnings ${JSON.stringify(join(out, 'program.mjs'))}`], { encoding: 'utf8', maxBuffer: 1 << 26 });
+  assert.equal(piped.status, 0, `piped exit ${piped.status}, stderr: ${String(piped.stderr).slice(0, 400)}`);
+  assert.equal(String(piped.stdout).trim(), String(bytes), 'every byte of a piped stdin must be read');
+});
