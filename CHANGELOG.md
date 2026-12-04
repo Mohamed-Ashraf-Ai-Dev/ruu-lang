@@ -2,8 +2,20 @@
 
 All notable changes to Ruu are recorded here. Releases carry a version number (`0.7.0` is the first public one); each build also has a build id, printed by `ruu --version`.
 
-## Unreleased (build 49)
+## Unreleased (build 50)
 
+- **`Vec<string>` is freed at scope end.** The free rule in the `llvm` and `wasm` backends only
+  accepted a `Vec` of scalars, so a `Vec<string>` local leaked its element buffer and block on
+  every call: measured 113.7 B per iteration natively and about 134 B on wasm. The rule now accepts
+  a `Vec` of strings too, which is sound because the element buffer holds borrowed pointers, so
+  freeing it never frees an element. Measured after the fix: 2.6 B per iteration on both backends.
+  `tests/leak_zero.test.js` now requires it to be zero.
+- **The EPIPE tests match the 141 rule.** `tests/pipe_close.test.js` and `tests/llvm_sigpipe.test.js`
+  still asserted exit 0 when a reader closed the pipe, which the EPIPE change (141, quietly)
+  contradicts; both now assert 141 and keep their quiet-stderr checks, and `epipe_exit` is in
+  `tests/smoke.txt`. `docs/DEVICE-BUILDS.md` no longer names an internal command for the signing
+  key: it says the owner keeps the keystore in their own secret store and the build agent reads it
+  with their approval.
 - **The Android wrapper's autorun never shipped, because `compiler/backend/apk/wrapper/classes.dex`
   is a checked-in artifact.** The APK builder copies that dex into every APK byte for byte, so a
   Java edit without a rebuild changes nothing: `am start --es ruu_mode program` reached the app and

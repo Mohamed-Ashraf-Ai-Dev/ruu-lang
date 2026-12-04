@@ -8,9 +8,9 @@ The persistent device key lives in the owner's vault as the login entry
 "Ruu device signing keystore" (its password field holds the keystore JSON). It is not in
 this repo and never goes through chat.
 
-- CI device builds: a build agent copies the entry's password to a file with
-  `tools vault write-file` (the owner approves sandbox use), writes it to
-  `~/.ruu/keystore/debug.json`, and builds as usual. `ruu keygen` must NOT be run on the
+- CI device builds: the owner stores the keystore JSON once in their own secret store, and the
+  build agent reads it from there into `~/.ruu/keystore/debug.json` before building, with the
+  owner's approval for that use. Nothing about the key goes through chat or the repository. `ruu keygen` must NOT be run on the
   build machine afterwards, or it would replace the persistent key.
 - GitHub Actions: if the secret `RUU_KEYSTORE_JSON` is set (keystore JSON as the value),
   both emulator workflows write it over the cached debug keystore before building, so

@@ -8,8 +8,8 @@ import { llvmInternals } from '../compiler/backend/llvm.js';
 const opts = { skip: !llvmInternals.findZig() && 'Zig unavailable' };
 const dir = mkdtempSync(join(tmpdir(), 'ruu-sigpipe-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
-// A reader that closes the pipe early (like `| head -c 100`) is a normal stop: exit 0 on every
-// backend, never a SIGPIPE death (141) from the native one.
+// A reader that closes the pipe early (like `| head -c 100`) is the EPIPE case: the program stops
+// at once with exit 141 (128 + SIGPIPE), quietly, on every backend, and never dies by the signal.
 const SRC = 'fn main() { var i: int64 = 0; while i < 200000 { print("line {i} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"); i = i + 1; } }\n';
 function closedEarly(cmd, args) {
   return new Promise((resolve) => {
@@ -20,14 +20,14 @@ function closedEarly(cmd, args) {
     p.on('exit', (code, signal) => resolve({ code, signal, got, err }));
   });
 }
-test('llvm: a reader closing the pipe early ends the program with exit 0, not SIGPIPE', opts, async () => {
+test('llvm: a reader closing the pipe early ends the program with exit 141, not a signal', opts, async () => {
   const src = join(dir, 'p.ruu'), out = join(dir, 'out');
   writeFileSync(src, SRC);
   const b = spawnSync(process.execPath, ['bin/ruu.js', 'build', src, '--backend=llvm', `--out=${out}`], { encoding: 'utf8' });
   assert.equal(b.status, 0, b.stderr);
   const llvm = await closedEarly(join(out, 'program'), []);
   assert.equal(llvm.signal, null);
-  assert.equal(llvm.code, 0, llvm.err);
+  assert.equal(llvm.code, 141, llvm.err);
   assert.equal(llvm.err, '');
   const interp = await closedEarly(process.execPath, ['bin/ruu.js', 'run', src]);
   assert.equal(interp.code, llvm.code);

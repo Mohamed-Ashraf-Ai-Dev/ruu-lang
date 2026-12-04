@@ -169,10 +169,16 @@ const CMP_OPS = new Set(['==', '!=', '<', '>', '<=', '>=']);
 // declaration, a for loop over it - leaves the Vec to leak as before.
 const VEC_METHODS = new Set(['push', 'len', 'is_empty', 'get', 'pop', 'contains_int', 'index_of_int']);
 const VEC_ELEM_SCALARS = new Set(['int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64', 'float32', 'float64', 'bool']);
+// A Vec whose block can be freed at scope end. Scalar elements live inside the element buffer, and
+// string elements are borrowed pointers (push stores the pointer it was given), so freeing the
+// buffer and the block never touches an element: the rule is sound for both, and a string the
+// program pushed fresh still leaks as the string leak it already was. Nested Vecs stay out for
+// now: their inner blocks are heap values, so freeing only the outer block would leak the rest.
 function vecOfScalar(ty) {
   if (!ty || ty.type !== 'NamedType' || ty.name !== 'Vec' || !Array.isArray(ty.args) || ty.args.length !== 1) return false;
   const e = ty.args[0];
-  return !!e && e.type === 'NamedType' && e.name !== 'Vec' && (!e.args || e.args.length === 0) && VEC_ELEM_SCALARS.has(e.name);
+  return !!e && e.type === 'NamedType' && e.name !== 'Vec' && (!e.args || e.args.length === 0) &&
+    (VEC_ELEM_SCALARS.has(e.name) || e.name === 'string');
 }
 function isFreshVecInit(init) {
   if (!init || init.type !== 'Call' || !init.callee || init.callee.type !== 'Path') return false;

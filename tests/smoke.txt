@@ -2,6 +2,7 @@ backend-html
 backend-js
 backend-js-argon2
 backend-js-propagation
+epipe_exit
 interp-fat-frames
 js-stack-trap
 native_perf2
