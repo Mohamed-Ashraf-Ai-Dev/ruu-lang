@@ -109,6 +109,10 @@ install_strict() {
     *Success*) ;;
     *) echo "::error::install of $f failed: $out"; exit 1 ;;
   esac
+  # Identity of what actually landed, for every package, not only the first two: a stage that
+  # tests a stale or wrong build reads as an app bug otherwise.
+  shasum -a 256 "$f" | tee -a "$SHOTS/install.txt"
+  adb shell dumpsys package "$pkg" 2>/dev/null | grep -E "versionCode|versionName|lastUpdateTime" | head -3 | tee -a "$SHOTS/install.txt"
 }
 
 install_strict "$(ls out/*kitdemo*.apk | head -1)" dev.ruu.kitdemo
@@ -144,7 +148,7 @@ wait_for_log() {
   # build that cannot reach logcat still proves the stage started.
   local i2=0
   while [ "$i2" -lt "$max" ]; do
-    if adb shell run-as "$pkg" sh -c 'cat files/crashlog.txt' 2>/dev/null | grep -Eq "$pat"; then
+    if adb shell "run-as $pkg sh -c 'cat files/crashlog.txt'" 2>/dev/null | grep -Eq "$pat"; then
       echo "app log marker /$pat/ for $pkg after ${i2}s (file)" | tee -a "$SHOTS/taps.txt"
       return 0
     fi
@@ -192,10 +196,14 @@ dump_state() {
     adb shell dumpsys activity activities 2>&1 | grep -m 20 -E "mResumedActivity|topResumedActivity|$pkg" || true
     echo "== pidof $pkg"
     adb shell pidof "$pkg" 2>&1 | tr -d '\r'
+    echo "== ruu tag, full window (low volume: no tail truncation needed)"
+    adb logcat -d -s ruu:V 2>&1 | tail -100
+    echo "== everything from the app's pid"
+    adb logcat -d --pid="$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')" -v brief 2>&1 | tail -100
     echo "== crash and main log"
     adb logcat -d -b crash,main -v brief 2>&1 | tail -200
     echo "== the app's own files"
-    adb shell run-as "$pkg" sh -c 'ls -l files; echo "-- steps.txt"; cat files/steps.txt; echo "-- autorun.txt"; cat files/autorun.txt' 2>&1
+    adb shell "run-as $pkg sh -c 'ls -l files; echo \"-- steps.txt\"; cat files/steps.txt; echo \"-- autorun.txt\"; cat files/autorun.txt'" 2>&1
   } > "$SHOTS/$tag-dump.txt" 2>&1 || true
   echo "diagnostics: $SHOTS/$tag-dump.txt" | tee -a "$SHOTS/taps.txt"
 }
@@ -214,7 +222,7 @@ shoot() {
   # visibly empty rather than silently missing.
   {
     echo "pid: $(adb shell pidof "$pkg" 2>&1 | tr -d '\r')"
-    adb shell run-as "$pkg" sh -c 'ls -l files; for f in files/*; do echo "== $f"; cat "$f"; echo; done' 2>&1
+    adb shell "run-as $pkg sh -c 'ls -l files; for f in files/*; do echo \"== \$f\"; cat \"\$f\"; echo; done'" 2>&1
   } > "$SHOTS/$pkg-$png-files.txt" 2>&1 || true
   sleep "$wait_s"
 }
@@ -236,11 +244,11 @@ launch() {
     # Two independent paths to the same place, because one of them failed silently once: the
     # intent extra, and a file the app reads at launch (written through run-as, which works for a
     # debuggable APK). If either arrives, the stage starts; steps.txt records which.
-    adb shell run-as "$pkg" sh -c "echo $mode > files/autorun.txt" >/dev/null 2>&1 || \
+    adb shell "run-as $pkg sh -c 'echo $mode > files/autorun.txt'" >/dev/null 2>&1 || \
       echo "::warning::could not write files/autorun.txt for $pkg (not debuggable?)" | tee -a "$SHOTS/taps.txt"
     adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" --es ruu_mode "$mode" 2>&1 | tee -a "$SHOTS/launch.txt"
   else
-    adb shell run-as "$pkg" sh -c "rm -f files/autorun.txt" >/dev/null 2>&1 || true
+    adb shell "run-as $pkg sh -c 'rm -f files/autorun.txt'" >/dev/null 2>&1 || true
     adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" 2>&1 | tee -a "$SHOTS/launch.txt"
   fi
   sleep 5
@@ -377,7 +385,7 @@ menu_stage() {
     return 1
   fi
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
-  adb shell run-as "$pkg" sh -c "rm -f files/autorun.txt" >/dev/null 2>&1 || true
+  adb shell "run-as $pkg sh -c 'rm -f files/autorun.txt'" >/dev/null 2>&1 || true
   adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" 2>&1 | tee -a "$SHOTS/launch.txt"
   sleep 6
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
@@ -413,7 +421,7 @@ menu_stage dev.ruu.gpu2 gpu || true
 # and every result is printed, so the offset in pixels is in the log, and the run fails either way.
 # The wrapper's own log: files/crashlog.txt through run-as, plus logcat tag ruu. Either can carry a line.
 wrapper_log() { # <pkg>
-  adb shell run-as "$1" sh -c 'cat files/crashlog.txt' 2>/dev/null
+  adb shell "run-as $1 sh -c 'cat files/crashlog.txt'" 2>/dev/null
   adb logcat -d -s ruu:I 2>/dev/null
 }
 gate_centre_tap() { # <pkg> <tag> <label> <step text>
@@ -453,7 +461,7 @@ EOF2
   done
   grep 'input down' "$SHOTS/$tag-gate-tap-log.txt" | tee -a "$SHOTS/taps.txt"
   if [ "$hit" != "0" ]; then
-    { echo "== files"; adb shell run-as "$pkg" sh -c 'ls -l files' 2>&1; echo "== wrapper log tail"; tail -40 "$SHOTS/$tag-gate-tap-log.txt"; } >> "$SHOTS/taps.txt" 2>&1 || true
+    { echo "== files"; adb shell "run-as $pkg sh -c 'ls -l files'" 2>&1; echo "== wrapper log tail"; tail -40 "$SHOTS/$tag-gate-tap-log.txt"; } >> "$SHOTS/taps.txt" 2>&1 || true
     echo "::error::gate tap: a tap at the exact centre of \"$label\" did not start its stage (first working offset above centre: ${hit:-none} px)" | tee -a "$SHOTS/taps.txt"
     FAILED=1
     return 1
