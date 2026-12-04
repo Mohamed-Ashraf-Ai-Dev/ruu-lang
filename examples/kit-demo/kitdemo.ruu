@@ -137,6 +137,9 @@ fn register_all(st: &mut kitbutton::State, th: &kit::Theme) {
 
 fn layout_all(chrome: &mut kit::Box, content: &mut kit::Box, sc: &mut kitscroll::Scroll, m: &kittext::Metrics) {
   kittext::layout(chrome, scr_w(), scr_h(), m);
+  // kitscroll lays the content out with kit::layout, and kit::layout traps on a hug text leaf it
+  // reaches with no metrics - so the content gets the same font table the chrome got.
+  kittext::apply(content, m);
   kitscroll::layout(sc, content);
   kitscroll::sync(sc, content);
 }

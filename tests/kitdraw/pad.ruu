@@ -1,4 +1,5 @@
 import kit;
+import kittext;
 import kitdraw;
 import gfx;
 import comp;
@@ -13,6 +14,9 @@ fn main() {
   var lab = kit::leaf("H", kit::hug(), kit::hug());
   lab.pad = kit::pad2(12, 8);
   kit::add(&mut root, lab);
+  // Pinned to the default 8px/char table: a hug text leaf that reaches kit::layout
+  // without metrics traps, so a test that wants the old numbers says so here.
+  kittext::apply(&mut root, &kittext::fixed_metrics());
   kit::layout(&mut root, 120, 60);
   kitdraw::draw(&root, &mut c, &imgs);
   let bg = gfx::rgb(240, 240, 240);

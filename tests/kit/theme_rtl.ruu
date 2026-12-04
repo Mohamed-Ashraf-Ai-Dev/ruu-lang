@@ -1,4 +1,5 @@
 import kit;
+import kittext;
 
 fn main() {
   // theme: card, action widget, primary + muted leaves pick up palette colors
@@ -18,6 +19,9 @@ fn main() {
   kit::add(&mut row, kit::leaf("a", kit::fixed(50), kit::hug()));
   kit::add(&mut row, kit::leaf("b", kit::fixed(50), kit::hug()));
   kit::add(&mut row, kit::leaf("c", kit::fixed(50), kit::hug()));
+  // Pinned to the default 8px/char table: a hug text leaf that reaches kit::layout
+  // without metrics traps, so a test that wants the old numbers says so here.
+  kittext::apply(&mut row, &kittext::fixed_metrics());
   kit::layout(&mut row, 300, 40);
   print("ra x=" + to_string(row.children[0].rect.x));
   print("rb x=" + to_string(row.children[1].rect.x));
@@ -26,6 +30,9 @@ fn main() {
   // rtl column: cross "start" aligns children to the right edge
   var col = kit::rtl(kit::box_col(0, kit::pad(0)));
   kit::add(&mut col, kit::leaf("n", kit::fixed(20), kit::fixed(30)));
+  // Pinned to the default 8px/char table: a hug text leaf that reaches kit::layout
+  // without metrics traps, so a test that wants the old numbers says so here.
+  kittext::apply(&mut col, &kittext::fixed_metrics());
   kit::layout(&mut col, 100, 60);
   print("cs x=" + to_string(col.children[0].rect.x));
 
@@ -33,18 +40,27 @@ fn main() {
   var col2 = kit::rtl(kit::box_col(0, kit::pad(0)));
   col2.cross = "end";
   kit::add(&mut col2, kit::leaf("n", kit::fixed(20), kit::fixed(30)));
+  // Pinned to the default 8px/char table: a hug text leaf that reaches kit::layout
+  // without metrics traps, so a test that wants the old numbers says so here.
+  kittext::apply(&mut col2, &kittext::fixed_metrics());
   kit::layout(&mut col2, 100, 60);
   print("ce x=" + to_string(col2.children[0].rect.x));
 
   // ltr control: same row without rtl keeps left-to-right positions
   var plain = kit::box_row(0, kit::pad(10));
   kit::add(&mut plain, kit::leaf("a", kit::fixed(50), kit::hug()));
+  // Pinned to the default 8px/char table: a hug text leaf that reaches kit::layout
+  // without metrics traps, so a test that wants the old numbers says so here.
+  kittext::apply(&mut plain, &kittext::fixed_metrics());
   kit::layout(&mut plain, 300, 40);
   print("pa x=" + to_string(plain.children[0].rect.x));
 
   // hit() still finds the tagged child at its mirrored position
   var hr = kit::rtl(kit::box_row(0, kit::pad(0)));
   kit::add(&mut hr, kit::widget(kit::leaf("x", kit::fixed(100), kit::hug()), 33, 0, 16777215));
+  // Pinned to the default 8px/char table: a hug text leaf that reaches kit::layout
+  // without metrics traps, so a test that wants the old numbers says so here.
+  kittext::apply(&mut hr, &kittext::fixed_metrics());
   kit::layout(&mut hr, 200, 40);
   print("hitr=" + to_string(kit::hit(&hr, 150, 10)));
 }

@@ -1,0 +1,14 @@
+// The trap: a hug text leaf that reaches kit::layout without a font metrics table must fail
+// loudly. "Cancel" drew as "Cance" because kit sized a hug label with a fixed 8px per character
+// guess; the guess is now unreachable, and this program is the proof that a caller who forgets
+// kittext::apply gets an error instead of a plausible wrong width.
+import kit;
+
+fn main() {
+  var row = kit::box_row(0, kit::pad(0));
+  row.main_size = kit::fixed(60);
+  row.cross_size = kit::hug();
+  kit::add(&mut row, kit::leaf("Cancel", kit::hug(), kit::hug()));
+  kit::layout(&mut row, 300, 60);
+  print("NO-TRAP");
+}

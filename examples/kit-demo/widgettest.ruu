@@ -14,20 +14,20 @@ import ttf;
 import shape;
 import gfx;
 
-fn canvas_w() -> int64 { return 420; }
-fn canvas_h() -> int64 { return 640; }
+fn canvas_w(ks: int64) -> int64 { return 420 * ks; }
+fn canvas_h(ks: int64) -> int64 { return 640 * ks; }
 
 // Ink bounds of everything drawn on the canvas: x0, y0, x1, y1 (exclusive), -1 each when empty.
-fn ink_box(c: &gfx::Canvas) -> Vec<int64> {
+fn ink_box(c: &gfx::Canvas, wx0: int64, wy0: int64, wx1: int64, wy1: int64) -> Vec<int64> {
   var out: Vec<int64> = Vec::new();
   var x0: int64 = -1;
   var y0: int64 = -1;
   var x1: int64 = -1;
   var y1: int64 = -1;
-  var y: int64 = 0;
-  while y < canvas_h() {
-    var x: int64 = 0;
-    while x < canvas_w() {
+  var y: int64 = wy0;
+  while y < wy1 {
+    var x: int64 = wx0;
+    while x < wx1 {
       if gfx::px_get(c, x as int32, y as int32) != gfx::rgba(0, 0, 0, 255) {
         if x0 < 0 || x < x0 { x0 = x; }
         if y0 < 0 || y < y0 { y0 = y; }
@@ -62,15 +62,47 @@ fn owner(b: &kit::Box, x: int64, y: int64) -> kit::Rect {
   return mine;
 }
 
+// Id of the widget that owns a point, deepest first (0 when no box holds it).
+fn own_id(b: &kit::Box, x: int64, y: int64) -> int64 {
+  if !holds(b.rect, x, y) { return 0; }
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    if holds(b.children[i].rect, x, y) {
+      let deep = own_id(&b.children[i], x, y);
+      if deep != 0 { return deep; }
+    }
+    i += 1;
+  }
+  return b.id;
+}
+
 fn inside(r: kit::Rect, x0: int64, y0: int64, x1: int64, y1: int64) -> bool {
   if x0 < 0 { return false; }
   return x0 >= r.x && y0 >= r.y && x1 <= r.x + r.w && y1 <= r.y + r.h;
 }
 
+// The design tokens scaled to the surface, exactly as the app scales them: a widget that is
+// measured in fixed px on one scale and scaled on another is the bug this file exists for.
+fn stokens(ks: int64) -> kit::Tokens {
+  let t = kit::tokens();
+  let f = ks as float64;
+  return kit::Tokens {
+    sp1: (t.sp1 as float64 * f) as int64, sp2: (t.sp2 as float64 * f) as int64,
+    sp3: (t.sp3 as float64 * f) as int64, sp4: (t.sp4 as float64 * f) as int64,
+    sp5: (t.sp5 as float64 * f) as int64, sp6: (t.sp6 as float64 * f) as int64,
+    ty_title: (t.ty_title as float64 * f) as int64, ty_body: (t.ty_body as float64 * f) as int64,
+    lh_title: (t.lh_title as float64 * f) as int64, lh_body: (t.lh_body as float64 * f) as int64,
+    r_card: (t.r_card as float64 * f) as int64, r_btn: (t.r_btn as float64 * f) as int64,
+    ev_card: (t.ev_card as float64 * f) as int64, ev_btn: (t.ev_btn as float64 * f) as int64,
+    appbar_h: (t.appbar_h as float64 * f) as int64, btn_h: (t.btn_h as float64 * f) as int64,
+    btn_padx: (t.btn_padx as float64 * f) as int64, btn_min_w: (t.btn_min_w as float64 * f) as int64,
+    card_pad: (t.card_pad as float64 * f) as int64, row_gap: (t.row_gap as float64 * f) as int64 };
+}
+
 // The gpu2 widget card, built the way the app builds it.
-fn card_tree(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
+fn card_tree(th: &kit::Theme, tk: &kit::Tokens, ks: int64) -> kit::Box {
   var kcard = kit::box_col(tk.sp2, kit::pad(tk.card_pad));
-  kcard.cross_size = kit::fixed(332);
+  kcard.cross_size = kit::fixed(332 * ks);
   kit::add(&mut kcard, kit::tbody_leaf(th, tk, "Ruu widgets"));
   kit::add(&mut kcard, kit::tmuted_leaf(th, tk, "flexbox, shadow, real text"));
   var krow = kit::box_row(tk.row_gap, kit::pad(0));
@@ -93,7 +125,7 @@ fn card_tree(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
 }
 
 // The kit demo's stretched button row: fill widths, labels centred in a box wider than the word.
-fn row_tree(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
+fn row_tree(th: &kit::Theme, tk: &kit::Tokens, ks: int64) -> kit::Box {
   var row = kit::box_row(tk.row_gap, kit::pad(0));
   row.main_size = kit::fixed(tk.btn_h);
   row.cross_size = kit::fill(1);
@@ -108,7 +140,7 @@ fn row_tree(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
 // The longest label in the demos: the box must be the label's advance plus its padding, in a row
 // the way every demo uses a button (kit sizes a box along its parent's axes, so a button is a row
 // child; tbutton/tbutton_fit document that).
-fn long_tree(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
+fn long_tree(th: &kit::Theme, tk: &kit::Tokens, ks: int64) -> kit::Box {
   var row = kit::box_row(tk.row_gap, kit::pad(0));
   row.main_size = kit::fixed(tk.btn_h);
   row.cross_size = kit::hug();
@@ -121,23 +153,107 @@ fn long_tree(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
   return root;
 }
 
+// One tree per text-bearing widget type in the kit, each carrying the longest label that widget
+// realistically holds, so the per-widget assertion is not just about buttons: an app bar title, a
+// card body, muted secondary text, a fixed-width button in a fill row, a fit button in a hug row,
+// and an RTL leaf. Any widget type added later inherits the same trap in kit::layout, so a label
+// that outgrows its box fails the build rather than shipping clipped.
+fn types_tree(th: &kit::Theme, tk: &kit::Tokens, ks: int64) -> kit::Box {
+  var root = kit::box_col(tk.sp3, kit::pad(0));
+  root.cross_size = kit::fill(1);
+  kit::add(&mut root, kit::tapp_bar(th, tk, "Notifications and updates"));
+  var card_body = kit::box_col(tk.sp2, kit::pad(tk.card_pad));
+  card_body.cross_size = kit::fill(1);
+  kit::add(&mut card_body, kit::tbody_leaf(th, tk, "Ruu widgets: flexbox, shadow, real text"));
+  kit::add(&mut card_body, kit::tmuted_leaf(th, tk, "Measured with the font, not a character count"));
+  var rtl = kit::rtl(kit::box_row(tk.sp2, kit::pad(0)));
+  rtl.main_size = kit::fixed(tk.btn_h);
+  rtl.cross_size = kit::fill(1);
+  kit::add(&mut rtl, kit::themed_leaf(th, "قائمة الإعدادات", kit::hug(), kit::hug()));
+  kit::add(&mut card_body, rtl);
+  var fixed_row = kit::box_row(tk.row_gap, kit::pad(0));
+  fixed_row.main_size = kit::fixed(tk.btn_h);
+  fixed_row.cross_size = kit::fill(1);
+  kit::add(&mut fixed_row, kit::tbutton(th, tk, "Continue to checkout", 53));
+  kit::add(&mut card_body, fixed_row);
+  var fit_row = kit::box_row(tk.row_gap, kit::pad(0));
+  fit_row.main_size = kit::fixed(tk.btn_h);
+  fit_row.cross_size = kit::hug();
+  kit::add(&mut fit_row, kit::tbutton_fit(th, tk, "Continue to checkout", 54));
+  kit::add(&mut fit_row, kit::tbutton_fit(th, tk, "Cancel", 55));
+  kit::add(&mut card_body, fit_row);
+  var card = kit::tcard(th, tk, card_body);
+  card.id = 52;
+  kit::add(&mut root, card);
+  return root;
+}
+
+// The list, tab, chip, input and table-cell types, each with the longest label it realistically
+// holds: the button case is where the clipping showed, but the bug is text sizing, so every type
+// that takes a label carries the same assertion.
+fn types2_tree(th: &kit::Theme, tk: &kit::Tokens, ks: int64) -> kit::Box {
+  var body = kit::box_col(tk.sp2, kit::pad(tk.card_pad));
+  body.cross_size = kit::fill(1);
+  kit::add(&mut body, kit::tlist_row(th, tk, "Download all attachments", "2.4 MB", 61));
+  kit::add(&mut body, kit::tlist_row(th, tk, "Message notifications", "On", 62));
+  var tabs = kit::box_row(tk.sp1, kit::pad(0));
+  tabs.main_size = kit::fixed(tk.btn_h);
+  tabs.cross_size = kit::fill(1);
+  kit::add(&mut tabs, kit::ttab(th, tk, "Notifications", true, 63));
+  kit::add(&mut tabs, kit::ttab(th, tk, "Appearance and display", false, 64));
+  kit::add(&mut body, tabs);
+  var chips = kit::box_row(tk.sp2, kit::pad(0));
+  chips.main_size = kit::fixed(tk.btn_h);
+  chips.cross_size = kit::hug();
+  kit::add(&mut chips, kit::tchip(th, tk, "Unread only", 65));
+  kit::add(&mut chips, kit::tchip(th, tk, "Photos and videos", 66));
+  kit::add(&mut body, chips);
+  kit::add(&mut body, kit::tinput(th, tk, "Search messages and files", 67));
+  kit::add(&mut body, kit::tcell(th, tk, "Total including shipping and tax", 68));
+  var card = kit::tcard(th, tk, body);
+  card.id = 60;
+  var root = kit::box_col(0, kit::pad(0));
+  kit::add(&mut root, card);
+  return root;
+}
+
+// Is this widget one that must be at least its label's advance plus both paddings? Buttons are
+// the class of widget that shipped a clipped label ("Cance"), so their width is checked against
+// the shaped advance, not against a character count.
+fn is_button(id: int64) -> bool {
+  if id == 21 || id == 22 || id == 23 { return true; }
+  if id == 42 || id == 43 || id == 44 || id == 45 { return true; }
+  if id == 53 || id == 54 || id == 55 { return true; }
+  return false;
+}
+
 fn main() {
   let th = kit::dark();
-  let tk = kit::tokens();
   var titles: Vec<string> = Vec::new();
   titles.push("Ruu widgets");
+  titles.push("Notifications and updates");
+  titles.push("Ruu widgets: flexbox, shadow, real text");
+  titles.push("Download all attachments");
+  titles.push("Search messages and files");
+  titles.push("Total including shipping and tax");
   var fails: int64 = 0;
   var checked: int64 = 0;
+  var si: int64 = 1;
+  while si <= 3 {
+  let ks = si;
+  let tk = stokens(ks);
   var cases: int64 = 0;
-  while cases < 3 {
-    var root = card_tree(&th, &tk);
-    if cases == 1 { root = row_tree(&th, &tk); }
-    if cases == 2 { root = long_tree(&th, &tk); }
+  while cases < 5 {
+    var root = card_tree(&th, &tk, ks);
+    if cases == 1 { root = row_tree(&th, &tk, ks); }
+    if cases == 2 { root = long_tree(&th, &tk, ks); }
+    if cases == 3 { root = types_tree(&th, &tk, ks); }
+    if cases == 4 { root = types2_tree(&th, &tk, ks); }
     let fk = kitfont::build(&root, &titles, tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
     if !fk.ok { print("WIDGET-INK-FAIL font load"); return; }
-    kittext::layout(&mut root, canvas_w(), canvas_h(), &fk.m);
+    kittext::layout(&mut root, canvas_w(ks), canvas_h(ks), &fk.m);
     let runs = kittext::collect_runs(&root);
-    var c = gfx::new_canvas(canvas_w() as int32, canvas_h() as int32);
+    var c = gfx::new_canvas(canvas_w(ks) as int32, canvas_h(ks) as int32);
     var i: uint64 = 0;
     while i < runs.len() {
       if len(runs[i].text) > 0 {
@@ -145,13 +261,33 @@ fn main() {
         var one: Vec<kittext::Run> = Vec::new();
         one.push(runs[i]);
         kitfont::draw_runs(&fk, &mut c, &one, tk.lh_title, tk.lh_body);
-        let box = ink_box(&c);
+        // Ink is read from a window around the widget that owns the label: large enough to catch
+        // a spill, small enough that three scales stay cheap.
+        let win = 16 * ks;
+        var wx0 = runs[i].x - win;
+        var wy0 = runs[i].y - win;
+        var wx1 = runs[i].x + runs[i].w + win;
+        var wy1 = runs[i].y + runs[i].h + win;
+        if wx0 < 0 { wx0 = 0; }
+        if wy0 < 0 { wy0 = 0; }
+        if wx1 > canvas_w(ks) { wx1 = canvas_w(ks); }
+        if wy1 > canvas_h(ks) { wy1 = canvas_h(ks); }
+        let box = ink_box(&c, wx0, wy0, wx1, wy1);
         let ix0 = box[0];
         let iy0 = box[1];
         let ix1 = box[2];
         let iy1 = box[3];
         let own = owner(&root, runs[i].x + runs[i].w / 2, runs[i].y + runs[i].h / 2);
         checked += 1;
+        if is_button(own_id(&root, runs[i].x + runs[i].w / 2, runs[i].y + runs[i].h / 2)) {
+          // A button must be at least its label's shaped advance plus both paddings: that is the
+          // difference between "Cance" and "Cancel", and it has to hold at every scale.
+          let need = kittext::measure(&fk.m, runs[i].text) + 2 * tk.btn_padx;
+          if own.w < need {
+            print("WIDGET-INK-FAIL too narrow: \"" + runs[i].text + "\" scale=" + to_string(ks) + " w=" + to_string(own.w) + " need=" + to_string(need));
+            fails += 1;
+          }
+        }
         var line = "label \"" + runs[i].text + "\" align=" + runs[i].align;
         if ix0 < 0 {
           print("WIDGET-INK-FAIL no ink: " + line);
@@ -163,8 +299,14 @@ fn main() {
           // centred: the gap from the widget's edge to the ink is the same on both sides
           let left = ix0 - own.x;
           let right = (own.x + own.w) - ix1;
-          if left - right > 3 || right - left > 3 {
-            print("WIDGET-INK-FAIL not centred: " + line + " left=" + to_string(left) + " right=" + to_string(right));
+          // Centred means the layout centred the text's own box in the widget. The ink inside that
+          // box is not symmetric - a glyph's side bearings are the typeface's, and they grow with
+          // the size (2px at 1x, 4px at 2x on "Action") - so the ink is checked for containment
+          // above and the box is checked for centring here.
+          let run_left = runs[i].x - own.x;
+          let run_right = (own.x + own.w) - (runs[i].x + runs[i].w);
+          if run_left - run_right > 1 || run_right - run_left > 1 {
+            print("WIDGET-INK-FAIL not centred: " + line + " box left=" + to_string(run_left) + " right=" + to_string(run_right));
             fails += 1;
           }
         }
@@ -174,6 +316,9 @@ fn main() {
       }
     }
     cases += 1;
+  }
+  print("scale " + to_string(ks) + " checked=" + to_string(checked));
+  si += 1;
   }
   if fails == 0 { print("WIDGET-INK-OK checked=" + to_string(checked)); }
   else { print("WIDGET-INK-FAILED=" + to_string(fails)); }

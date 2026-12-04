@@ -42,4 +42,10 @@ test('every widget label paints inside its own widget rect', { skip: !zig || !sh
   const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8', env: process.env, timeout: 120000 });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /^WIDGET-INK-OK checked=\d+$/m, r.stdout);
+  // Three surface scales, each with its own token set: the same widget types and the same labels,
+  // so a widget measured in fixed px on one scale and scaled on another fails here.
+  // 28 labels per scale: the app card, the stretched button row, the long-label card, the
+  // per-widget-type tree (app bar, card body, muted, RTL leaf, fixed button, fit buttons) and the
+  // list/tab/chip/input/table-cell tree.
+  for (const n of [28, 56, 84]) assert.match(r.stdout, new RegExp('^scale \\d+ checked=' + n + '$', 'm'), r.stdout);
 });

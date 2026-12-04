@@ -36,6 +36,9 @@ fn main() {
   print("default_measure_same=" + to_string(same) + " lh=" + to_string(kittext::line_height(&m0) == kit::line_height()));
   // 2. layout through default metrics == plain kit::layout, rect for rect
   var a = tree();
+  // Pinned to the default 8px/char table: a hug text leaf that reaches kit::layout
+  // without metrics traps, so a test that wants the old numbers says so here.
+  kittext::apply(&mut a, &kittext::fixed_metrics());
   kit::layout(&mut a, 300, 400);
   var b = tree();
   kittext::layout(&mut b, 300, 400, &m0);

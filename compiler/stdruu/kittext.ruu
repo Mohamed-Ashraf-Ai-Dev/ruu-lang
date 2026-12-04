@@ -165,7 +165,10 @@ fn is_text_leaf(b: &kit::Box) -> bool {
 
 // Rewrites hug text leaves under `b` to fixed sizes measured with `m` (see the header).
 pub fn apply(b: &mut kit::Box, m: &Metrics) {
-  if !m.custom { return; }
+  // No early-out for the default table: kit::layout now traps on a hug text leaf it reaches with
+  // no metrics at all, so a caller that explicitly pins the default (a test asserting the old
+  // 8px/char numbers) must still have its leaves rewritten to fixed sizes here.
+  apply_root(b, m);
   let is_row = b.dir == "row";
   var i: uint64 = 0;
   while i < b.children.len() {
@@ -192,7 +195,19 @@ pub fn apply(b: &mut kit::Box, m: &Metrics) {
   }
 }
 
-// apply + kit::layout. A text-leaf root is left to kit.
+// The root of a tree laid out on its own can itself be the text leaf.
+fn apply_root(b: &mut kit::Box, m: &Metrics) {
+  if !is_text_leaf(b) { return; }
+  let tx = b.text;
+  let w = measure(m, tx);
+  let h = text_h(m, tx);
+  let pw = b.pad.l + b.pad.r;
+  let ph = b.pad.t + b.pad.b;
+  if b.main_size.kind == "hug" { b.main_size = kit::fixed(w + pw); }
+  if b.cross_size.kind == "hug" { b.cross_size = kit::fixed(h + ph); }
+}
+
+// apply + kit::layout.
 pub fn layout(root: &mut kit::Box, w: int64, h: int64, m: &Metrics) {
   apply(root, m);
   kit::layout(root, w, h);

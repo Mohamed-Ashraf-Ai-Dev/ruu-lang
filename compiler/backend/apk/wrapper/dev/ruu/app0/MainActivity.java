@@ -76,6 +76,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   private String pkgName = "?";
   private volatile String stage = "start";
   private volatile boolean beatStop = false;
+  private Thread beatThread;
   private long launchAt = 0;
   private long installedAt = 0;
   private long firstInstall = 0;
@@ -93,6 +94,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   private int versionCode = 0;
   private String versionName = "?";
   private String prevMark = "";
+  // The running marker. RunMarker owns the rule (identity, never the clock) and the ordering
+  // (a clean stop wins over every later write); this class only writes it at start and clears
+  // it on the stop path.
+  private RunMarker mark;
   // The status strip is a diagnostic. Normal runs show nothing; set DEBUG_STRIP to true to
   // see every stage again.
   private static final boolean DEBUG_STRIP = false;
@@ -600,17 +605,20 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     prevBeat = readFile("beat.txt");
     prevCrash = readFile("crash.txt");
     prevMark = readFile("running.txt");
+    mark = new RunMarker(dir);
     try {
       android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
       installedAt = pi.lastUpdateTime;
       firstInstall = pi.firstInstallTime;
       versionCode = android.os.Build.VERSION.SDK_INT >= 28 ? (int) pi.getLongVersionCode() : pi.versionCode;
       versionName = String.valueOf(pi.versionName);
-      // A marker written by a different build can never describe a run of this one. Key on
-      // identity, not time: an emulator snapshot restores its clock hours behind real time, so a
+      // A marker written by a different build can never describe a run of this one. Identity
+      // decides, never time: an emulator snapshot restores its clock hours behind real time, so a
       // stale marker's stamp can sit *after* this install's lastUpdateTime and a time test alone
-      // reports the old build's run as this build's. The marker carries the build it belongs to.
-      prevMark = discardStaleMark(prevMark, installedAt, firstInstall, versionCode, versionName);
+      // reports the old build's run as this build's.
+      mark.readPrevious(versionCode, versionName, firstInstall);
+      prevMark = mark.previous();
+      markDropped = mark.dropped();
     } catch (Throwable ignored) { }
     try { new File(dir, "steps.txt").delete(); } catch (Throwable ignored) { }
     try { new File(dir, "beat.txt").delete(); } catch (Throwable ignored) { }
@@ -618,9 +626,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     try { new File(dir, "crash.txt").delete(); } catch (Throwable ignored) { }
     step("onCreate start");
     note("run marker set, previous files read");
-    // Set before anything native is loaded and cleared only by a clean onDestroy, so a death at
-    // any point, even one that leaves no crash file, is visible on the next launch.
-    atomicWrite("running.txt", "build " + versionCode + " " + versionName + " first " + firstInstall + " at " + System.currentTimeMillis());
+    // Set before anything native is loaded and cleared only by a clean stop, so a death at any
+    // point, even one that leaves no crash file, is visible on the next launch. A write that
+    // arrives after the clear is dropped, so a late write cannot put a marker back under a run
+    // that has already ended cleanly.
+    if (mark == null) mark = new RunMarker(dir);
+    mark.write(versionCode, versionName, firstInstall, System.currentTimeMillis());
     try { android.system.Os.setenv("GFX_DIR", dir.getAbsolutePath(), true); } catch (Throwable ignored) { }
     final FrameLayout root = new FrameLayout(this);
     this.root = root;
@@ -834,51 +845,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   }
 
 
-  // Drops a running marker that does not belong to the build now installed. The marker is
-  // "build <code> <name> first <firstInstallMillis> at <millis>". Identity decides first: a
-  // marker whose build code, build name or install identity differs was written by another
-  // build (an AVD snapshot, a reinstall) and cannot describe this build's run, whatever its
-  // clock says - the emulator's clock runs hours behind real time before it syncs, so a stale
-  // stamp can land after lastUpdateTime. The timestamp is only a fallback for markers written
-  // by a build that did not record an identity.
-  private static String discardStaleMark(String mark, long installedAtMs, long firstInstallMs, int code, String name) {
-    String t = mark.trim();
-    if (t.length() == 0) return mark;
-    if (!t.startsWith("build ")) return t.length() > 0 ? legacyMark(t, installedAtMs) : mark;
-    int at = t.lastIndexOf(" at ");
-    int first = t.lastIndexOf(" first ");
-    int headEnd = t.length();
-    if (at > 0) headEnd = at;
-    if (first > 0 && first < headEnd) headEnd = first;
-    String head = t.substring("build ".length(), headEnd).trim();
-    int sp = head.indexOf(' ');
-    String markCode = sp < 0 ? head : head.substring(0, sp);
-    String markName = sp < 0 ? "" : head.substring(sp + 1).trim();
-    if (!markCode.equals(String.valueOf(code)) || !markName.equals(name)) {
-      markDropped = "build " + markCode + " " + markName + " is not this build (" + code + " " + name + ")";
-      return "";
-    }
-    if (first > 0 && at > first) {
-      try {
-        long f = Long.parseLong(t.substring(first + 7, at).trim());
-        if (firstInstallMs > 0 && f > 0 && f != firstInstallMs) {
-          markDropped = "build " + markCode + " " + markName + " came from a different install";
-          return "";
-        }
-      } catch (Throwable ignored) { }
-    }
-    return legacyMark(t, installedAtMs);
-  }
-
-  // The timestamp fallback: a marker older than this install cannot describe this run.
-  private static String legacyMark(String t, long installedAtMs) {
-    int at = t.lastIndexOf(" at ");
-    if (at < 0 || installedAtMs <= 0) return t;
-    try {
-      long when = Long.parseLong(t.substring(at + 4).trim());
-      if (when < installedAtMs) return "";
-    } catch (Throwable ignored) { }
-    return t;
+  // Clears the running marker for a clean stop, and records that it happened in the step trail,
+  // so the next launch's report can say which path cleared it. Idempotent and ordered: RunMarker
+  // latches the stop, so a write that arrives after this one cannot put the marker back.
+  private void clearMark(String why) {
+    if (mark == null) mark = new RunMarker(dir);
+    boolean gone = mark.clear();
+    step("marker cleared by " + why + (gone ? "" : " (the file is still on disk)"));
   }
 
   private String buildReport() {
@@ -888,9 +861,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       .append("  api ").append(android.os.Build.VERSION.SDK_INT)
       .append("  abi ").append(android.os.Build.SUPPORTED_ABIS.length > 0 ? android.os.Build.SUPPORTED_ABIS[0] : "?").append('\n');
     if (markDropped.length() > 0) {
-      // Say what was ignored and why: a stale marker from another build is not this run, and the
-      // report must not imply either that the last run was clean or that it crashed.
-      sb.append("last run marker: ignored (it was written by ").append(markDropped).append(")\n");
+      // Name the rule that discarded the marker, not just that one was there: "ignored" alone
+      // reads as if the previous run's ending were known, and it is not.
+      sb.append("last run marker: ignored, written by ").append(markDropped).append("\n");
     }
     if (prevMark.trim().length() > 0) {
       // The marker alone is not a crash: a process can be killed while it was running with no
@@ -902,7 +875,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       } else {
         sb.append("previous run did not shut down cleanly (marker: ").append(prevMark.trim()).append("; no crash recorded)\n");
       }
-    } else {
+    } else if (markDropped.length() == 0) {
       sb.append("last run marker: clear (previous run ended cleanly)\n");
     }
     if (prevCrash.trim().length() > 0) {
@@ -940,15 +913,25 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     return sb.toString();
   }
 
-  @Override protected void onStart() { super.onStart(); step("onStart"); }
+  @Override protected void onStart() {
+    super.onStart();
+    step("onStart");
+    // A resume after a stop has to get its heartbeat back: onStop stopped it to make the final
+    // beat the last write, and a run that comes back to the foreground with no beats would leave
+    // the next launch reading a beat from before the stop.
+    beatStop = false;
+    if (beatThread == null || !beatThread.isAlive()) beat();
+  }
   @Override protected void onStop() {
     super.onStop();
+    // The heartbeat stops first, then one final beat is written by hand, then the marker is
+    // cleared: that order is the whole point. A stop is a clean end, so the last thing the next
+    // launch can read is "stage=onStop" and no marker - never a marker left by the heartbeat or
+    // by a write that was still in flight when the delete ran.
+    beatStop = true;
     step("onStop");
-    // A run that reached a deliberate background transition is not a crashed run: clear the
-    // running marker here too, so a stop by the system, a swipe away or the screenshot script's
-    // force-stop after Home never reads as "LAST RUN DID NOT FINISH" on the next launch. Only a
-    // death while foreground (no onStop, no onDestroy) leaves the marker for the next launch.
-    try { new File(dir, "running.txt").delete(); } catch (Throwable ignored) { }
+    beatNow();
+    clearMark("onStop");
   }
   @Override public void onAttachedToWindow() { super.onAttachedToWindow(); step("attached to window"); }
   @Override public void onWindowFocusChanged(boolean has) { super.onWindowFocusChanged(has); step("window focus " + has); }
@@ -957,7 +940,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     super.onDestroy();
     beatStop = true;
     step("onDestroy");
-    try { new File(dir, "running.txt").delete(); } catch (Throwable ignored) { }
+    // Idempotent: onStop has usually cleared it already, and a destroy without a stop (or the
+    // other way round) must end the same way - no marker, whatever order the callbacks arrive in.
+    clearMark("onDestroy");
     synchronized (sfxPlayers) {
       for (MediaPlayer mp : sfxPlayers.values()) { try { mp.release(); } catch (Throwable ignored) { } }
       sfxPlayers.clear();
@@ -1015,18 +1000,27 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   private void beat() {
     Thread t = new Thread(() -> {
       while (!beatStop) {
-        try {
-          long nheap = android.os.Debug.getNativeHeapAllocatedSize() / (1024 * 1024);
-          Runtime rt = Runtime.getRuntime();
-          long jheap = (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024);
-          boolean alive = renderThread != null && renderThread.isAlive();
-          atomicWrite("beat.txt", (android.os.SystemClock.elapsedRealtime() - launchAt) + "ms stage=" + stage + " render=" + (alive ? 1 : 0) + " nheap=" + nheap + "MB jheap=" + jheap + "MB");
-        } catch (Throwable ignored) { }
+        try { beatWrite(); } catch (Throwable ignored) { }
         try { Thread.sleep(400); } catch (Throwable e) { return; }
       }
     }, "ruu-beat");
     t.setDaemon(true);
+    beatThread = t;
     t.start();
+  }
+
+  // One beat, written by the caller. onStop uses it so the final beat is written by the stop path
+  // itself, before the marker is cleared, instead of leaving a thread's next tick to race it.
+  private void beatNow() {
+    try { beatWrite(); } catch (Throwable ignored) { }
+  }
+
+  private void beatWrite() {
+    long nheap = android.os.Debug.getNativeHeapAllocatedSize() / (1024 * 1024);
+    Runtime rt = Runtime.getRuntime();
+    long jheap = (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024);
+    boolean alive = renderThread != null && renderThread.isAlive();
+    atomicWrite("beat.txt", (android.os.SystemClock.elapsedRealtime() - launchAt) + "ms stage=" + stage + " render=" + (alive ? 1 : 0) + " nheap=" + nheap + "MB jheap=" + jheap + "MB");
   }
 
   private void appendLog(String s) {

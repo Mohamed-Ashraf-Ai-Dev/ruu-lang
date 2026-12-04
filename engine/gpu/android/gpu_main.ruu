@@ -63,6 +63,8 @@ fn fcos(x: float64) -> float64 { return fsin(x + 1.5707963267948966); }
 
 fn fp(v: float64) -> int64 { return (v * 256.0) as int64; }
 
+fn min_i(a: int64, b: int64) -> int64 { if a < b { return a; } return b; }
+
 fn star(cx: float64, cy: float64, ro: float64, ri: float64, n: int64) -> paths::Path {
   var p = paths::new();
   var i: int64 = 0;
@@ -192,7 +194,264 @@ fn draw_one(p: &paths::Path, color: uint32, fringe: int64) -> int64 {
   return gpu::draw_path(p, color);
 }
 
-fn draw_gpu_scene(st: &paths::Path, dn: &paths::Path, st2: &paths::Path, shp: &paths::Path, img: &comp::Img, f: float64, ox: float64, oy: float64, sw: int64, sh: int64, fringe: int64, brad: int64) -> int64 {
+// ---- the scene is a laid-out grid ----
+// Every element of the scene sits in a cell of a grid that covers the surface under the widget
+// card, with its own label under it, and the shape is built from the cell's rect: nothing is
+// placed by a hand-computed offset, nothing is left as empty dark space, and every element that is
+// in the frame can be named. Labels are the bitmap font at scale 2 (12x14 px glyphs), legible at
+// 1:1 on a 360x800 frame.
+struct Scene {
+  pub star5: kit::Rect, pub ring: kit::Rect, pub img1: kit::Rect, pub img2: kit::Rect,
+  pub card: kit::Rect, pub star7: kit::Rect, pub tex: kit::Rect,
+  pub clipel: kit::Rect, pub clipr: kit::Rect, pub textc: kit::Rect,
+}
+
+// The grid is authored at the 360x800 host surface (f = 0.703125 there) and scaled by the surface
+// it lands on: gs = f / 0.703125, so the same layout appears at any size, the 1:1 host frame is
+// the phone frame at one third, and the labels grow with the surface instead of staying 12px.
+fn gs_of(sw: int64, sh: int64) -> float64 {
+  var mn = sw;
+  if sh < mn { mn = sh; }
+  return ((mn as float64) / 512.0) / 0.703125;
+}
+
+fn cell_el(c: kit::Rect, lh: int64) -> kit::Rect {
+  return kit::Rect { x: c.x, y: c.y, w: c.w, h: c.h - lh };
+}
+
+fn cell_at(b: &kit::Box, row: uint64, col: uint64) -> kit::Rect {
+  return b.children[row].children[col].rect;
+}
+
+fn grid_row(gap: int64, h: int64, n: int64) -> kit::Box {
+  var row = kit::box_row(gap, kit::pad(0));
+  row.main_size = kit::fixed(h);
+  row.cross_size = kit::fill(1);
+  var i: int64 = 0;
+  while i < n {
+    kit::add(&mut row, kit::leaf("", kit::fill(1), kit::fill(1)));
+    i += 1;
+  }
+  return row;
+}
+
+// Four rows under the widget card: shapes, images and the card, the 7-point star with the texture
+// and the clip test, then the outline-text element. Heights add up to the space the card leaves.
+fn scene_grid(sw: int64, top: int64, bot: int64, gs: float64) -> kit::Box {
+  let gap = (8.0 * gs) as int64;
+  let pad = (12.0 * gs) as int64;
+  // The four rows keep their proportions (138:108:108:58) and share out whatever height is left
+  // between the card's laid-out bottom and the bottom edge, so the band fills the frame on any
+  // surface instead of stopping at a fixed pixel row.
+  let avail = bot - top - 2 * pad - 3 * gap;
+  var unit = avail as float64 / 412.0;
+  if unit < 0.1 { unit = 0.1; }
+  var root = kit::box_col(gap, kit::pad2(pad, top));
+  root.cross_size = kit::fixed(sw);
+  kit::add(&mut root, grid_row(gap, (138.0 * unit) as int64, 2));
+  kit::add(&mut root, grid_row(gap, (108.0 * unit) as int64, 3));
+  kit::add(&mut root, grid_row(gap, (108.0 * unit) as int64, 3));
+  kit::add(&mut root, grid_row(gap, (58.0 * unit) as int64, 1));
+  return root;
+}
+
+// The design tokens scaled by the surface: every metric the card uses comes from the token set,
+// so scaling the set scales the card the way the grid scales. Nothing in the demo is fixed px on
+// one surface and scaled on another.
+fn ktokens(ks: float64) -> kit::Tokens {
+  let t = kit::tokens();
+  return kit::Tokens {
+    sp1: (t.sp1 as float64 * ks) as int64, sp2: (t.sp2 as float64 * ks) as int64,
+    sp3: (t.sp3 as float64 * ks) as int64, sp4: (t.sp4 as float64 * ks) as int64,
+    sp5: (t.sp5 as float64 * ks) as int64, sp6: (t.sp6 as float64 * ks) as int64,
+    ty_title: (t.ty_title as float64 * ks) as int64, ty_body: (t.ty_body as float64 * ks) as int64,
+    lh_title: (t.lh_title as float64 * ks) as int64, lh_body: (t.lh_body as float64 * ks) as int64,
+    r_card: (t.r_card as float64 * ks) as int64, r_btn: (t.r_btn as float64 * ks) as int64,
+    ev_card: (t.ev_card as float64 * ks) as int64, ev_btn: (t.ev_btn as float64 * ks) as int64,
+    appbar_h: (t.appbar_h as float64 * ks) as int64, btn_h: (t.btn_h as float64 * ks) as int64,
+    btn_padx: (t.btn_padx as float64 * ks) as int64, btn_min_w: (t.btn_min_w as float64 * ks) as int64,
+    card_pad: (t.card_pad as float64 * ks) as int64, row_gap: (t.row_gap as float64 * ks) as int64 };
+}
+
+// The widget card for a surface, laid out and put in its place at the top: token-scaled metrics,
+// kit::layout for the height, and the same scaled font sizes the renderer draws with. Its
+// laid-out bottom is where the scene grid starts.
+fn kit_card(sw: int64, sh: int64, f: float64) -> kit::Box {
+  let ks = gs_of(sw, sh);
+  let tk = ktokens(ks);
+  let thm = kit::dark();
+  let kw: int64 = sw - ((40.0 * f) as int64);
+  var kcard = kit::box_col(tk.sp2, kit::pad(tk.card_pad));
+  kcard.cross_size = kit::fixed(kw);
+  kit::add(&mut kcard, kit::tbody_leaf(&thm, &tk, "Ruu widgets"));
+  kit::add(&mut kcard, kit::tmuted_leaf(&thm, &tk, "flexbox, shadow, real text"));
+  var krow = kit::box_row(tk.row_gap, kit::pad(0));
+  krow.main_size = kit::fixed(tk.btn_h);
+  krow.cross_size = kit::hug();
+  kit::add(&mut krow, kit::tbutton_fit(&thm, &tk, "Action", 42));
+  kit::add(&mut krow, kit::tbutton_fit(&thm, &tk, "Cancel", 43));
+  kit::add(&mut kcard, krow);
+  var krtl = kit::rtl(kit::box_row(tk.sp2, kit::pad(0)));
+  krtl.main_size = kit::fixed(tk.btn_h);
+  krtl.cross_size = kit::fill(1);
+  kit::add(&mut krtl, kit::themed_leaf(&thm, "سلام", kit::hug(), kit::hug()));
+  kit::add(&mut krtl, kit::tmuted_leaf(&thm, &tk, "RTL row"));
+  kit::add(&mut kcard, krtl);
+  var kroot = kit::box_col(0, kit::pad(0));
+  var kcardbox = kit::tcard(&thm, &tk, kcard);
+  kcardbox.id = 41;
+  kit::add(&mut kroot, kcardbox);
+  var ktitles: Vec<string> = Vec::new();
+  ktitles.push("Ruu widgets");
+  let kfk = kitfont::build(&kroot, &ktitles, tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+  let kh: int64 = (240.0 * f) as int64;
+  kittext::layout(&mut kroot, kw, kh, &kfk.m);
+  var rw2: int64 = (512.0 * f) as int64;
+  if sw < rw2 { rw2 = sw; }
+  let ox2: int64 = (sw - rw2) / 2;
+  let kx: int64 = ox2 + ((20.0 * f) as int64);
+  let ky: int64 = ((sh - rw2) / 2) / 4;
+  kitscroll::shift(&mut kroot, kx, ky);
+  return kroot;
+}
+
+// The label's own rect, derived from the cell and the label's measured width, so the drawn label
+// and the checked label are the same rect: centred when it fits, clamped to the cell when it does
+// not, and always on the label row at the bottom of the cell.
+fn label_rect(cell: kit::Rect, s: string, ls: int64, lh: int64) -> kit::Rect {
+  let w = gfx::text_width(s, ls as int32) as int64;
+  var x = cell.x + (cell.w - w) / 2;
+  if x < cell.x { x = cell.x; }
+  return kit::Rect { x: x, y: cell.y + cell.h - lh, w: w, h: 7 * ls };
+}
+
+fn draw_label(c: &mut gfx::Canvas, cell: kit::Rect, s: string, col: uint32, ls: int64, lh: int64) {
+  let r = label_rect(cell, s, ls, lh);
+  gfx::draw_text(c, s, r.x as int32, r.y as int32, ls as int32, col);
+}
+
+// The grid's labels, in one table: the drawing loop and the check loop both read it, so an
+// element cannot be drawn with a label that nothing checked, or checked with a name it does not
+// carry.
+fn label_cols(row: uint64) -> uint64 {
+  if row == 0 { return 2; }
+  if row == 3 { return 1; }
+  return 3;
+}
+
+fn label_name(row: uint64, col: uint64) -> string {
+  if row == 0 { if col == 0 { return "Star"; } return "Ring"; }
+  if row == 1 { if col == 0 { return "Image"; } if col == 1 { return "Scaled"; } return "Card"; }
+  if row == 2 { if col == 0 { return "Star 7"; } if col == 1 { return "Texture"; } return "Clip"; }
+  return "Text: LTR + RTL";
+}
+
+fn draw_all_labels(c: &mut gfx::Canvas, b: &kit::Box, col: uint32, ls: int64, lh: int64) {
+  var row: uint64 = 0;
+  while row < 4 {
+    let n = label_cols(row);
+    var ci: uint64 = 0;
+    while ci < n {
+      draw_label(c, cell_at(b, row, ci), label_name(row, ci), col, ls, lh);
+      ci += 1;
+    }
+    row += 1;
+  }
+}
+
+// Every label must be legible in its own cell and must not touch the element it names: the label
+// row is the bottom 20px of the cell and the element is everything above it. This is the property
+// that failed on the device - labels pinned to the bottom edge, 400px below their shapes - so it
+// is checked on every run, including RUU_SCENE_CHECK=1, which checks the grid before any GPU work
+// so a test can hold it without a surface.
+fn scene_check(sw: int64, sh: int64) -> int64 {
+  let gs = gs_of(sw, sh);
+  let lh = (20.0 * gs) as int64;
+  let elh = (24.0 * gs) as int64;
+  var ls = (2.0 * gs) as int64;
+  if ls < 2 { ls = 2; }
+  var fchk = sw as float64;
+  if (sh as float64) < fchk { fchk = sh as float64; }
+  fchk = fchk / 512.0;
+  var kroot = kit_card(sw, sh, fchk);
+  let kcardr = kroot.children[0].rect;
+  let gtop = kcardr.y + kcardr.h + ((12.0 * gs) as int64);
+  var sgrid = scene_grid(sw, gtop, sh, gs);
+  kit::layout(&mut sgrid, sw, sh);
+  var bad: int64 = 0;
+  var row: uint64 = 0;
+  while row < 4 {
+    let n = label_cols(row);
+    var ci: uint64 = 0;
+    while ci < n {
+      let cell = cell_at(&sgrid, row, ci);
+      let el = cell_el(cell, elh);
+      let name = label_name(row, ci);
+      let r = label_rect(cell, name, ls, lh);
+      var ok: int64 = 1;
+      if r.w > cell.w { ok = 0; }
+      if r.x < cell.x { ok = 0; }
+      if r.x + r.w > cell.x + cell.w { ok = 0; }
+      if r.y < el.y + el.h { ok = 0; }
+      if r.y + r.h > cell.y + cell.h { ok = 0; }
+      if cell.x < 0 { ok = 0; }
+      if cell.x + cell.w > sw { ok = 0; }
+      if cell.y + cell.h > sh { ok = 0; }
+      if ok == 0 { bad += 1; print("scene-label " + to_string(sw) + "x" + to_string(sh) + " " + name + " BAD"); }
+      else { print("scene-label " + to_string(sw) + "x" + to_string(sh) + " " + name + " ok"); }
+      ci += 1;
+    }
+    row += 1;
+  }
+  return bad;
+}
+
+// The checker the GPU samples as a texture, drawn op for op on the CPU reference so the frame
+// shows the same element in both passes.
+// One region of the CPU frame as an ASCII PPM, written to the app's own directory.
+fn dump_region(c: &gfx::Canvas, dir: string, name: string, x0: int64, y0: int64, ww: int64, hh: int64) {
+  var lines: Vec<string> = Vec::new();
+  lines.push("P3\n" + to_string(ww) + " " + to_string(hh) + "\n255");
+  var yy: int64 = 0;
+  while yy < hh {
+    var line = "";
+    var xx: int64 = 0;
+    while xx < ww {
+      let v = gfx::px_get(c, (xx + x0) as int32, (yy + y0) as int32);
+      line = line + to_string((v / 16777216) % 256) + " " + to_string((v / 65536) % 256) + " " + to_string((v / 256) % 256) + " ";
+      xx += 1;
+    }
+    lines.push(line);
+    yy += 1;
+  }
+  var body = "";
+  var li: uint64 = 0;
+  while li < lines.len() { body = body + lines[li] + "\n"; li += 1; }
+  match fs::write_text(dir + "/" + name, body) {
+    Ok(_) => { status(dir, name, "written w=" + to_string(ww) + " h=" + to_string(hh)); }
+    Err(e) => { status(dir, name, e.code); }
+  }
+}
+
+fn checker(c: &mut gfx::Canvas, r: kit::Rect, cell: int64, a: uint32, b: uint32) {
+  var y: int64 = 0;
+  while y < r.h {
+    var x: int64 = 0;
+    while x < r.w {
+      var col = a;
+      if ((x / cell) + (y / cell)) % 2 == 0 { col = b; }
+      var x1 = r.x + x + cell;
+      var y1 = r.y + y + cell;
+      if x1 > r.x + r.w { x1 = r.x + r.w; }
+      if y1 > r.y + r.h { y1 = r.y + r.h; }
+      gfx::px_fill_rect(c, (r.x + x) as int32, (r.y + y) as int32, x1 as int32, y1 as int32, col);
+      x += cell;
+    }
+    y += cell;
+  }
+}
+
+fn draw_gpu_scene(st: &paths::Path, dn: &paths::Path, st2: &paths::Path, shp: &paths::Path, img: &comp::Img, sc: &Scene, sw: int64, sh: int64, fringe: int64, brad: int64) -> int64 {
   gpu::solid();
   // background through the triangle batch (faithful on both destinations: the
   // device surface and the host shim fb, where ruu_gfx_clear is a no-op)
@@ -206,29 +465,25 @@ fn draw_gpu_scene(st: &paths::Path, dn: &paths::Path, st2: &paths::Path, shp: &p
   var imgcode: int64 = 0;
   let iid = gpu::img_upload(img);
   if iid > 0 {
-    if gpu::draw_img(iid, img, (ox + 36.0 * f) as int64, (oy + 216.0 * f) as int64, img.w as int64, img.h as int64) == 1 {
-      imgcode = gpu::draw_img(iid, img, (ox + 96.0 * f) as int64, (oy + 216.0 * f) as int64, (40.0 * f) as int64, (29.0 * f) as int64);
+    if gpu::draw_img(iid, img, sc.img1.x, sc.img1.y, img.w as int64, img.h as int64) == 1 {
+      imgcode = gpu::draw_img(iid, img, sc.img2.x, sc.img2.y, sc.img2.w, sc.img2.h);
     }
   }
   // card with drop shadow: shadow path, FBO blur over its expanded bbox, card
   draw_one(shp, gfx::rgba(10, 10, 20, 120), fringe);
   let e2 = brad + 2;
-  let bk2 = gpu::blur((ox + 230.0 * f) as int64 - e2, (oy + 212.0 * f) as int64 - e2, (150.0 * f) as int64 + 2 * e2, (64.0 * f) as int64 + 2 * e2, brad);
+  let bk2 = gpu::blur(sc.card.x - e2, sc.card.y - e2, sc.card.w + 2 * e2, sc.card.h + 2 * e2, brad);
   draw_one(shp, gfx::rgb(240, 242, 248), fringe);
   // clip-rect test element, mirroring the CPU reference block op for op
-  let ccx: int64 = (ox + 440.0 * f) as int64;
-  let ccy: int64 = (oy + 60.0 * f) as int64;
-  let ccw: int64 = (56.0 * f) as int64;
-  let cch: int64 = (120.0 * f) as int64;
-  var cc = rrect(ccx as float64, ccy as float64, ccw as float64, cch as float64, 10.0 * f);
-  gpu::set_clip((ox + 460.0 * f) as int64, (oy + 100.0 * f) as int64, (60.0 * f) as int64, (140.0 * f) as int64);
+  var cc = rrect((sc.clipel.x + 4) as float64, (sc.clipel.y + 4) as float64, (sc.clipel.w - 8) as float64, (sc.clipel.h - 8) as float64, 10.0);
+  gpu::set_clip(sc.clipr.x, sc.clipr.y, sc.clipr.w, sc.clipr.h);
   draw_one(&cc, gfx::rgba(10, 10, 20, 120), fringe);
-  let bk3 = gpu::blur(ccx - e2, ccy - e2, ccw + 2 * e2, cch + 2 * e2, brad);
+  let bk3 = gpu::blur(sc.clipel.x - e2, sc.clipel.y - e2, sc.clipel.w + 2 * e2, sc.clipel.h + 2 * e2, brad);
   draw_one(&cc, gfx::rgb(240, 242, 248), fringe);
   var imgcode2: int64 = 0;
-  if iid > 0 { imgcode2 = gpu::draw_img(iid, img, (ox + 440.0 * f) as int64, (oy + 190.0 * f) as int64, img.w as int64, img.h as int64); }
+  if iid > 0 { imgcode2 = gpu::draw_img(iid, img, sc.clipel.x + 10, sc.clipel.y + 10, sc.clipel.w - 20, sc.clipel.h - 20); }
   gpu::clear_clip();
-  gpu::grad_linear(ox + 40.0 * f, oy + 300.0 * f, ox + 470.0 * f, oy + 300.0 * f, gfx::rgba(255, 0, 0, 255), gfx::rgba(0, 60, 255, 255));
+  gpu::grad_linear(sc.star7.x as float64, (sc.star7.y + sc.star7.h / 2) as float64, (sc.star7.x + sc.star7.w) as float64, (sc.star7.y + sc.star7.h / 2) as float64, gfx::rgba(255, 0, 0, 255), gfx::rgba(0, 60, 255, 255));
   draw_one(st2, gfx::rgb(255, 255, 255), fringe);
   gpu::solid();
   var texcode: int64 = 0;
@@ -245,10 +500,10 @@ fn draw_gpu_scene(st: &paths::Path, dn: &paths::Path, st2: &paths::Path, shp: &p
       ty += 1;
     }
     if gpu::tex_upload() > 0 {
-      let qx0 = fp(ox + 380.0 * f);
-      let qy0 = fp(oy + 300.0 * f);
-      let qx1 = fp(ox + 500.0 * f);
-      let qy1 = fp(oy + 460.0 * f);
+      let qx0 = sc.tex.x * 256;
+      let qy0 = sc.tex.y * 256;
+      let qx1 = (sc.tex.x + sc.tex.w) * 256;
+      let qy1 = (sc.tex.y + sc.tex.h) * 256;
       gpu::tris_clear();
       gpu::tris_add_uv(qx0, qy0, 0, 0, qx1, qy0, 256, 0, qx0, qy1, 0, 256);
       gpu::tris_add_uv(qx1, qy0, 256, 0, qx1, qy1, 256, 256, qx0, qy1, 0, 256);
@@ -257,7 +512,7 @@ fn draw_gpu_scene(st: &paths::Path, dn: &paths::Path, st2: &paths::Path, shp: &p
       texcode = 1;
     } else { texcode = 2; }
   } else { texcode = 3; }
-  let bk = gpu::blur((ox + 150.0 * f) as int64, (oy + 290.0 * f) as int64, (220.0 * f) as int64, (200.0 * f) as int64, (12.0 * f) as int64);
+  let bk = gpu::blur(sc.tex.x, sc.tex.y, sc.tex.w, sc.tex.h, 12);
   return bk * 65536 + bk2 * 256 + imgcode * 16 + texcode + bk3 * 1048576 + imgcode2 * 16777216;
 }
 
@@ -300,6 +555,17 @@ fn main() {
   let dir = os::env("GFX_DIR") ?? "";
   if string::char_len(dir) == 0 { print("GFX_DIR is not set: the status file will not be written"); }
   status(dir, "boot", "");
+  // The grid's label fit, checked before any GPU work: RUU_SCENE_CHECK=1 runs only this, so a
+  // host test can hold the property without a surface.
+  if (os::env("RUU_SCENE_CHECK") ?? "0") == "1" {
+    // The host surface the 1:1 frame is taken on, and the emulator's 1080x2400: the grid must lay
+    // out on both, with the labels scaled to the surface rather than fixed at 12px.
+    var bad: int64 = 0;
+    bad += scene_check(360, 800);
+    bad += scene_check(1080, 2400);
+    print("scene-check bad=" + to_string(bad));
+    return;
+  }
   // Every step from here on is logged before and after, because a run that dies between two
   // stage lines is otherwise indistinguishable from one that never started.
   status(dir, "msaa-request", "");
@@ -356,44 +622,10 @@ fn main() {
   var fnt = ttf::parse(fdata);
   if !fnt.ok { status(dir, "font-failed", "parse"); return; }
   status(dir, "font-ok", "");
-  let tpx = (13.0 * f) as int64;
-  // The star's label and the ring's label are laid out, not placed by hand: one row across the
-  // design box, one cell per shape, each label centred in its own cell, the row sitting under the
-  // shapes on the token grid, in the clear band at the bottom of the surface: at 266*f the row sat
-  // on the white card (and, at this surface size, under the widget card and its shadow), so the
-  // cream text was invisible in both passes. The cells still span the design box, so each label
-  // stays centred over the shape it names.
-  // The glyph-atlas pass draws the same rects, so the CPU reference and the GPU pass still put
-  // the same pixels down.
-  let labh: int64 = ttf::ascent_px(&fnt, tpx) + ttf::descent_px(&fnt, tpx) + 6;
-  var klab = kit::box_col(0, kit::pad2(0, sh - oy - labh - 12));
-  klab.cross_size = kit::fixed(rw);
-  var klabrow = kit::box_row(0, kit::pad(0));
-  klabrow.main_size = kit::fixed(labh);
-  klabrow.cross_size = kit::fill(1);
-  kit::add(&mut klabrow, kit::leaf("", kit::fill(1), kit::fixed(labh)));
-  kit::add(&mut klabrow, kit::leaf("", kit::fill(1), kit::fixed(labh)));
-  kit::add(&mut klab, klabrow);
-  kit::layout(&mut klab, rw, sh);
-  let lr1 = klab.children[0].children[0].rect;
-  let lr2 = klab.children[0].children[1].rect;
-  let lasc = ttf::ascent_px(&fnt, tpx);
-  let ldesc = ttf::descent_px(&fnt, tpx);
-  let ladv1 = shape::measure_ltr(&fnt, "Ruu GPU", tpx);
-  let ladv2 = shape::measure_rtl(&fnt, "العربية", tpx);
-  // LTR line snapped to whole device px: subpixel phase 0, so the GPU atlas
-  // draw must match the CPU reference texel-for-texel (the Arabic line below
-  // keeps its natural fractional position to exercise the phase cache).
-  let tx1 = (((ox + lr1.x) * 256 + (lr1.w * 256 - ladv1) / 2) + 128) / 256 * 256;
-  let ty1 = (oy + lr1.y + (lr1.h - (lasc + ldesc)) / 2 + lasc) * 256;
-  let tx2 = (ox + lr2.x) * 256 + (lr2.w * 256 - ladv2) / 2;
-  let ty2 = (oy + lr2.y + (lr2.h - (lasc + ldesc)) / 2 + lasc) * 256;
-  status(dir, "labels", "1=" + to_string(ox + lr1.x) + "," + to_string(oy + lr1.y) + " " + to_string(lr1.w) + "x" + to_string(lr1.h) + " 2=" + to_string(ox + lr2.x) + "," + to_string(oy + lr2.y));
-  let tcol = gfx::rgb(242, 227, 198);
-  status(dir, "layout-start", "");
-  let lay1 = shape::layout_ltr(&fnt, "Ruu GPU", tx1, ty1, tpx);
-  let lay2 = shape::layout_rtl(&fnt, "العربية", tx2, ty2, tpx);
-  status(dir, "layout-done", "");
+  // 18px at the demo's scale: the RTL line is the point of the element, so it has to be legible at
+  // 1:1 rather than a 9px smudge next to its label, and the Arabic face reads smaller than the
+  // Latin one at the same px size.
+  let tpx = (26.0 * f) as int64;
   // opt-in resolve FBO (device-safe readback): RUU_GFX_RESOLVE=1 renders the
   // scene into a single-sampled FBO and presents it at swap. Readbacks then
   // hit the FBO, which survives swap and is never MSAA-undefined. Must come
@@ -410,12 +642,71 @@ fn main() {
   if (os::env("RUU_GFX_TIPDUMP") ?? "0") == "1" { tipdump = 1; }
   if (os::env("RUU_GFX_TIPDUMP") ?? "0") == "2" { tipdump = 2; }
   if (os::env("RUU_GFX_TIPDUMP") ?? "0") == "3" { tipdump = 3; }
-  var st = star(oxf + 125.0 * f, oyf + 115.0 * f, 80.0 * f, 34.0 * f, 5);
-  var dn = donut(oxf + 360.0 * f, oyf + 115.0 * f, 72.0 * f, 40.0 * f);
-  var st2 = star(oxf + 256.0 * f, oyf + 390.0 * f, 100.0 * f, 42.0 * f, 7);
+  // The scene is one laid-out grid under the widget card, and every element is built from its
+  // cell: the shapes, the images, the card, the texture and the clip test, each with a label.
+  let gs = gs_of(sw, sh);
+  let lh = (20.0 * gs) as int64;
+  let elh = (24.0 * gs) as int64;
+  var lsc = (2.0 * gs) as int64;
+  if lsc < 2 { lsc = 2; }
+  var kroot = kit_card(sw, sh, f);
+  let kcardr = kroot.children[0].rect;
+  let gtop = kcardr.y + kcardr.h + ((12.0 * gs) as int64);
+  var sgrid = scene_grid(sw, gtop, sh, gs);
+  kit::layout(&mut sgrid, sw, sh);
+  let c_star = cell_at(&sgrid, 0, 0);
+  let c_ring = cell_at(&sgrid, 0, 1);
+  let c_img1 = cell_at(&sgrid, 1, 0);
+  let c_img2 = cell_at(&sgrid, 1, 1);
+  let c_card = cell_at(&sgrid, 1, 2);
+  let c_star7 = cell_at(&sgrid, 2, 0);
+  let c_tex = cell_at(&sgrid, 2, 1);
+  let c_clip = cell_at(&sgrid, 2, 2);
+  let c_text = cell_at(&sgrid, 3, 0);
+  let e_star = cell_el(c_star, elh);
+  let e_ring = cell_el(c_ring, elh);
+  let e_img1 = cell_el(c_img1, elh);
+  let e_img2 = cell_el(c_img2, elh);
+  let e_card = cell_el(c_card, elh);
+  let e_star7 = cell_el(c_star7, elh);
+  let e_tex = cell_el(c_tex, elh);
+  let e_clip = cell_el(c_clip, elh);
+  let e_text = cell_el(c_text, elh);
+  // The clip cuts the element's own rect at 62% of its width, so the cut edge crosses every op
+  // type (the card's fill and shadow, the blur write, the image blit) and the frame shows what a
+  // clip is: part of a card, cut off at a straight edge, with the rest of it missing.
+  let clip_r = kit::Rect { x: e_clip.x, y: e_clip.y, w: (e_clip.w * 62) / 100, h: e_clip.h };
+  var sc = Scene { star5: e_star, ring: e_ring, img1: e_img1, img2: e_img2, card: e_card, star7: e_star7, tex: e_tex, clipel: e_clip, clipr: clip_r, textc: e_text };
+  // a shape is as big as its cell allows on the short side, so it never crosses into the label
+  let r_star = (min_i(e_star.w, e_star.h) as float64) / 2.0 - 2.0;
+  let r_ring = (min_i(e_ring.w, e_ring.h) as float64) / 2.0 - 2.0;
+  let r_star7 = (min_i(e_star7.w, e_star7.h) as float64) / 2.0 - 2.0;
+  var st = star((e_star.x + e_star.w / 2) as float64, (e_star.y + e_star.h / 2) as float64, r_star, r_star * 0.42, 5);
+  var dn = donut((e_ring.x + e_ring.w / 2) as float64, (e_ring.y + e_ring.h / 2) as float64, r_ring, r_ring * 0.55);
+  var st2 = star((e_star7.x + e_star7.w / 2) as float64, (e_star7.y + e_star7.h / 2) as float64, r_star7, r_star7 * 0.45, 7);
   // run-7 additions: test image, card/shadow path, integer-spacing blur radius
   var img = make_test_img();
-  var shp = rrect(oxf + 230.0 * f, oyf + 212.0 * f, 150.0 * f, 64.0 * f, 12.0 * f);
+  var shp = rrect(e_card.x as float64 + 4.0, e_card.y as float64 + 4.0, e_card.w as float64 - 8.0, e_card.h as float64 - 8.0, 12.0);
+  // The outline-text element lives in the last grid cell: LTR at the left of the cell, RTL
+  // right-aligned inside it, both drawn from the same rects the glyph atlas uses.
+  let lasc = ttf::ascent_px(&fnt, tpx);
+  let ldesc = ttf::descent_px(&fnt, tpx);
+  let ladv1 = shape::measure_ltr(&fnt, "Ruu GPU", tpx);
+  let ladv2 = shape::measure_rtl(&fnt, "العربية", tpx);
+  // LTR line snapped to whole device px: subpixel phase 0, so the GPU atlas
+  // draw must match the CPU reference texel-for-texel (the Arabic line below
+  // keeps its natural fractional position to exercise the phase cache).
+  let tx1 = (((e_text.x + 6) * 256 + 128) / 256) * 256;
+  let ty1 = (e_text.y + (e_text.h - (lasc + ldesc)) / 2 + lasc) * 256;
+  let tx2 = ((e_text.x + e_text.w - 6) * 256 - ladv2);
+  let ty2 = (e_text.y + (e_text.h - (lasc + ldesc)) / 2 + lasc) * 256;
+  status(dir, "text-cell", to_string(e_text.x) + "," + to_string(e_text.y) + " " + to_string(e_text.w) + "x" + to_string(e_text.h));
+  let tcol = gfx::rgb(242, 227, 198);
+  status(dir, "layout-start", "");
+  let lay1 = shape::layout_ltr(&fnt, "Ruu GPU", tx1, ty1, tpx);
+  let lay2 = shape::layout_rtl(&fnt, "العربية", tx2, ty2, tpx);
+  status(dir, "layout-done", "");
+
   // blur radius rounded to nearest (17 at f=2.109 -> spacing 4.25): exercises
   // the fractional-spacing lerp reconciliation between CPU, shim and device
   var brad: int64 = ((8.0 * f) + 0.5) as int64;
@@ -443,80 +734,50 @@ fn main() {
   gfx::clear(&mut c, gfx::rgb(24, 28, 40));
   paths::fill(&mut c, &st, gfx::rgb(240, 90, 60));
   paths::fill(&mut c, &dn, gfx::rgba(80, 200, 255, 180));
-  comp::blit_img(&mut c, &img, (ox + (36.0 * f) as int64) as int32, (oy + (216.0 * f) as int64) as int32);
-  comp::blit_img_scaled(&mut c, &img, (ox + (96.0 * f) as int64) as int32, (oy + (216.0 * f) as int64) as int32, ((40.0 * f) as int64) as int32, ((29.0 * f) as int64) as int32);
+  // the 1:1 image and the scaled one, both centred in their cells
+  comp::blit_img(&mut c, &img, (e_img1.x + (e_img1.w - img.w as int64) / 2) as int32, (e_img1.y + (e_img1.h - img.h as int64) / 2) as int32);
+  comp::blit_img_scaled(&mut c, &img, e_img2.x as int32, e_img2.y as int32, e_img2.w as int32, e_img2.h as int32);
   paths::fill(&mut c, &shp, gfx::rgba(10, 10, 20, 120));
   let e2 = brad + 2;
-  gfx::blur_region(&mut c, ((ox + (230.0 * f) as int64) - e2) as int32, ((oy + (212.0 * f) as int64) - e2) as int32, ((150.0 * f) as int64 + 2 * e2) as int32, ((64.0 * f) as int64 + 2 * e2) as int32, brad as int32);
+  gfx::blur_region(&mut c, (e_card.x - e2) as int32, (e_card.y - e2) as int32, (e_card.w + 2 * e2) as int32, (e_card.h + 2 * e2) as int32, brad as int32);
   paths::fill(&mut c, &shp, gfx::rgb(240, 242, 248));
-  // clip-rect test element (free column x 440..512): card + shadow blur +
-  // image, all cut to R = virtual (460, 100, 60, 140); the clip boundary
-  // crosses every op type (fringe path, blur write, image blit).
-  let ccx: int64 = (oxf + 440.0 * f) as int64;
-  let ccy: int64 = (oyf + 60.0 * f) as int64;
-  let ccw: int64 = (56.0 * f) as int64;
-  let cch: int64 = (120.0 * f) as int64;
-  var cc = rrect(ccx as float64, ccy as float64, ccw as float64, cch as float64, 10.0 * f);
-  let crx: int64 = (oxf + 460.0 * f) as int64;
-  let cry: int64 = (oyf + 100.0 * f) as int64;
-  let crw: int64 = (60.0 * f) as int64;
-  let crh: int64 = (140.0 * f) as int64;
-  gfx::set_clip(&mut c, crx as int32, cry as int32, crw as int32, crh as int32);
+  // the 7-point star (a gradient on the GPU pass, white on the CPU reference) and the checker
+  // texture quad the GPU samples
+  paths::fill(&mut c, &st2, gfx::rgb(255, 255, 255));
+  checker(&mut c, e_tex, 8, 4293844479, 574908159);
+  // clip-rect test element: card + shadow blur + image, all cut to the element's own rect inset,
+  // so the clip boundary crosses every op type (fringe path, blur write, image blit)
+  var cc = rrect((e_clip.x + 4) as float64, (e_clip.y + 4) as float64, (e_clip.w - 8) as float64, (e_clip.h - 8) as float64, 10.0);
+  gfx::set_clip(&mut c, clip_r.x as int32, clip_r.y as int32, clip_r.w as int32, clip_r.h as int32);
   paths::fill(&mut c, &cc, gfx::rgba(10, 10, 20, 120));
-  gfx::blur_region(&mut c, (ccx - e2) as int32, (ccy - e2) as int32, (ccw + 2 * e2) as int32, (cch + 2 * e2) as int32, brad as int32);
+  gfx::blur_region(&mut c, (e_clip.x - e2) as int32, (e_clip.y - e2) as int32, (e_clip.w + 2 * e2) as int32, (e_clip.h + 2 * e2) as int32, brad as int32);
   paths::fill(&mut c, &cc, gfx::rgb(240, 242, 248));
-  comp::blit_img(&mut c, &img, (oxf + 440.0 * f) as int32, (oyf + 190.0 * f) as int32);
+  comp::blit_img_scaled(&mut c, &img, (e_clip.x + 10) as int32, (e_clip.y + 10) as int32, (e_clip.w - 20) as int32, (e_clip.h - 20) as int32);
   gfx::clear_clip(&mut c);
-  // text reference lines (the GPU pass redraws them from the glyph atlas)
+  // the outline-text element: LTR on the left of its cell, RTL on the right, both from the atlas
+  // in the GPU pass
   shape::draw_ltr(&mut c, &fnt, "Ruu GPU", tx1, ty1, tpx, tcol);
   shape::draw_rtl(&mut c, &fnt, "العربية", tx2, ty2, tpx, tcol);
+  // every element is named, in the cell it belongs to
+  draw_all_labels(&mut c, &sgrid, tcol, lsc, lh);
   // ---- kit widget scene (the post-gpu4 UI path): flexbox layout, a themed card with a
   // drop shadow, a button row and an RTL row. Layout metrics come from the real font
   // (kittext_gpu::build_metrics -> kittext::layout), backgrounds and shadow from kitdraw,
   // and the labels from the same shaper the rest of this scene uses. It sits below the
   // 512x512 design box where the surface is empty, so it is outside the diff band: it is
   // CPU-drawn in both passes by construction, and this is the frame to look at on the phone.
-  let thm = kit::dark();
-  let kw: int64 = rw - ((40.0 * f) as int64);
-  let kx: int64 = ox + ((20.0 * f) as int64);
-  // top free area above the 512x512 design box: the glyph-atlas scratch strip lives at
-  // y=2000 and would erase anything drawn there, so the widget card must stay above it.
-  let ky: int64 = oy / 4;
-  // The card is built the way the kit demo and the web page are built: type tokens, kit::layout
-  // and content-derived height. No hand-tuned offsets, so a font change can never make two
-  // lines overlap again.
-  let tk = kit::tokens();
-  var kcard = kit::box_col(tk.sp2, kit::pad(tk.card_pad));
-  kcard.cross_size = kit::fixed(kw);
-  kit::add(&mut kcard, kit::tbody_leaf(&thm, &tk, "Ruu widgets"));
-  kit::add(&mut kcard, kit::tmuted_leaf(&thm, &tk, "flexbox, shadow, real text"));
-  var krow = kit::box_row(tk.row_gap, kit::pad(0));
-  krow.main_size = kit::fixed(tk.btn_h);
-  krow.cross_size = kit::hug();
-  kit::add(&mut krow, kit::tbutton_fit(&thm, &tk, "Action", 42));
-  kit::add(&mut krow, kit::tbutton_fit(&thm, &tk, "Cancel", 43));
-  kit::add(&mut kcard, krow);
-  var krtl = kit::rtl(kit::box_row(tk.sp2, kit::pad(0)));
-  krtl.main_size = kit::fixed(tk.btn_h);
-  krtl.cross_size = kit::fill(1);
-  kit::add(&mut krtl, kit::themed_leaf(&thm, "سلام", kit::hug(), kit::hug()));
-  kit::add(&mut krtl, kit::tmuted_leaf(&thm, &tk, "RTL row"));
-  kit::add(&mut kcard, krtl);
-  var kroot = kit::box_col(0, kit::pad(0));
-  var kcardbox = kit::tcard(&thm, &tk, kcard);
-  kcardbox.id = 41;
-  kit::add(&mut kroot, kcardbox);
-  let kpx: int64 = tk.ty_body;
+  // The card was built and laid out above (kit_card), because the grid starts under its laid-out
+  // bottom. Everything here reads that layout: the runs, the draw and the metrics the renderer
+  // uses must come from the same scaled token set the layout used.
+  let ktk = ktokens(gs);
+  let kpx: int64 = ktk.ty_body;
   status(dir, "kit-start", "");
   // Widget text goes through the same kitfont path as the kit demo and the web page: IBM Plex
   // Sans for LTR and the Amiri subset for RTL runs, with the real shaped advances. The big
   // heading above still uses the atlas path (text_gpu) - it is a GPU text test, not UI text.
   var ktitles: Vec<string> = Vec::new();
   ktitles.push("Ruu widgets");
-  let kfk = kitfont::build(&kroot, &ktitles, tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
-  let kh: int64 = (240.0 * f) as int64;
-  kittext::layout(&mut kroot, kw, kh, &kfk.m);
-  kitscroll::shift(&mut kroot, kx, ky);
+  let kfk = kitfont::build(&kroot, &ktitles, ktk.ty_title, ktk.ty_body, ktk.lh_title, ktk.lh_body);
   let kruns = kittext::collect_runs(&kroot);
   let ksaved = kittext::mute(&mut kroot);
   var kimgs: Vec<comp::Img> = Vec::new();
@@ -524,10 +785,10 @@ fn main() {
   kitdraw::draw(&kroot, &mut c, &kimgs);
   status(dir, "kitdraw-done", "");
   kittext::unmute(&mut kroot, &ksaved);
-  if kfk.ok { kitfont::draw_runs(&kfk, &mut c, &kruns, tk.lh_title, tk.lh_body); } else { kittext_gpu::draw_runs_cpu(&mut c, &fnt, &kruns, kpx); }
-  let kitw = kroot.children[0].rect.w;
-  let kith = kroot.children[0].rect.h;
-  let kchit = kit::hit(&kroot, kx + 4, ky + 4);
+  if kfk.ok { kitfont::draw_runs(&kfk, &mut c, &kruns, ktk.lh_title, ktk.lh_body); } else { kittext_gpu::draw_runs_cpu(&mut c, &fnt, &kruns, kpx); }
+  let kitw = kcardr.w;
+  let kith = kcardr.h;
+  let kchit = kit::hit(&kroot, kcardr.x + 4, kcardr.y + 4);
   var at = text_gpu::atlas_new(512, 512);
   status(dir, "kit-draw-done", "");
   let ncells = text_gpu::atlas_build(&mut at, &mut c, &fnt, &lay1, &lay2, tpx, 2000, gfx::rgb(24, 28, 40));
@@ -594,37 +855,24 @@ fn main() {
   // The whole CPU scene in one image, every second pixel: the card crop above shows one widget,
   // and a layout regression in the star, the ring or the text beside them has to be visible in
   // the same frame. Same frame, same pixels, half resolution.
+  // 1:1, from the top of the scene grid to the bottom edge: the frame a person looks at, at the
+  // size a person looks at it. The card crop above is 1:1 too, so the two together are the whole
+  // frame with no resampling.
   if (os::env("RUU_DUMP_SCENE") ?? "") == "1" {
-    let ww = sw;
-    let hh = sh;
-    var lines: Vec<string> = Vec::new();
-    lines.push("P3\n" + to_string(ww / 2) + " " + to_string(hh / 2) + "\n255");
-    var yy2: int64 = 0;
-    while yy2 < hh {
-      var line = "";
-      var xx2: int64 = 0;
-      while xx2 < ww {
-        let v = gfx::px_get(&c, xx2 as int32, yy2 as int32);
-        line = line + to_string((v / 16777216) % 256) + " " + to_string((v / 65536) % 256) + " " + to_string((v / 256) % 256) + " ";
-        xx2 += 2;
-      }
-      lines.push(line);
-      yy2 += 2;
-    }
-    var body = "";
-    var li: uint64 = 0;
-    while li < lines.len() { body = body + lines[li] + "\n"; li += 1; }
-    match fs::write_text(dir + "/cpu-scene.ppm", body) {
-      Ok(_) => { status(dir, "cpu-scene", "written w=" + to_string(ww / 2) + " h=" + to_string(hh / 2)); }
-      Err(e) => { status(dir, "cpu-scene", e.code); }
-    }
+    // The whole frame, 1:1: the widget card at the top and the grid under it, which is what a
+    // person looks at. It goes out in two pieces because one PPM string for the whole frame is
+    // more allocation churn than the program survives; the pieces are adjacent and are stitched
+    // back together without resampling.
+    let sy0: int64 = gtop - ((12.0 * gs) as int64);
+    if sy0 > 0 { dump_region(&c, dir, "scene-top.ppm", 0, 0, sw, sy0); }
+    dump_region(&c, dir, "cpu-scene.ppm", 0, sy0, sw, sh - sy0);
   }
   unsafe { ruu_gfx_sleep(4000); }
 
   // pass 2: GPU scene on the surface (tessellated triangles + gradient +
   // texture + blur). The fb still holds the reference for the diff.
   unsafe { ruu_gfx_clear(24, 28, 40); }
-  let packed = draw_gpu_scene(&st, &dn, &st2, &shp, &img, f, oxf, oyf, sw, sh, fringe_on, brad);
+  let packed = draw_gpu_scene(&st, &dn, &st2, &shp, &img, &sc, sw, sh, fringe_on, brad);
   var txtcode: int64 = 0;
   if ncells > 0 {
     if text_gpu::atlas_upload(&at) == 1 {
@@ -751,7 +999,7 @@ fn main() {
   let pl8 = "gen=" + to_string(unsafe { ruu_gfx_surface_gen() });
   let pcol = gfx::rgb(235, 240, 250);
   let wcol = gfx::rgb(255, 220, 140);
-  var pan = kit::box_col(tk.sp2, kit::pad2(24, 24));
+  var pan = kit::box_col(ktk.sp2, kit::pad2(24, 24));
   pan.cross_size = kit::fixed(panw);
   var plines: Vec<string> = Vec::new();
   var pscales: Vec<int64> = Vec::new();
@@ -810,7 +1058,7 @@ fn main() {
       if g2 != gen {
         gen = g2;
         unsafe { ruu_gfx_clear(24, 28, 40); }
-        draw_gpu_scene(&st, &dn, &st2, &shp, &img, f, oxf, oyf, sw, sh, fringe_on, brad);
+        draw_gpu_scene(&st, &dn, &st2, &shp, &img, &sc, sw, sh, fringe_on, brad);
         if ncells > 0 {
           if text_gpu::atlas_upload(&at) == 1 {
             text_gpu::draw_layout(&at, &lay1, tcol);

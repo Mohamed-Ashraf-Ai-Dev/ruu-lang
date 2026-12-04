@@ -233,6 +233,84 @@ pub fn tmuted_leaf(t: &Theme, tk: &Tokens, text: string) -> Box {
   return themed_muted_leaf(t, text, hug(), hug());
 }
 
+// A list row: a label on the start side and an optional muted trailing value on the end side,
+// token height, token padding. Both labels are hug leaves, so their widths come from the font
+// metrics plus their own padding - never from a character count.
+pub fn tlist_row(t: &Theme, tk: &Tokens, label: string, trailing: string, id: int64) -> Box {
+  var row = box_row(tk.sp3, pad2(tk.sp4, tk.sp2));
+  row.main_size = fixed(tk.btn_h);
+  row.cross_size = fill(1);
+  row.cross = "center";
+  add(&mut row, themed_leaf(t, label, hug(), hug()));
+  if len(trailing) > 0 { add(&mut row, themed_muted_leaf(t, trailing, hug(), hug())); }
+  var o = themed_widget(t, row, id);
+  o.bg = t.card_bg;
+  o.fg = t.fg;
+  return o;
+}
+
+// A tab: its label plus token padding, muted until selected. The label is a hug leaf, so a tab is
+// exactly as wide as its word and the strip cannot clip it.
+pub fn ttab(t: &Theme, tk: &Tokens, label: string, active: bool, id: int64) -> Box {
+  // A tab lives in a horizontal strip, so its own main axis is the parent's main axis: width hugs
+  // its label and the height is the token height.
+  var row = box_row(0, pad2(tk.sp3, tk.sp1));
+  row.main_size = hug();
+  row.cross_size = fixed(tk.btn_h);
+  row.cross = "center";
+  var l = themed_leaf(t, label, hug(), hug());
+  if !active { l.fg = t.muted; }
+  add(&mut row, l);
+  var o = themed_widget(t, row, id);
+  o.bg = t.card_bg;
+  o.fg = t.fg;
+  return o;
+}
+
+// A chip: a rounded leaf whose padding is part of its hug size, so the pill grows with the word.
+pub fn tchip(t: &Theme, tk: &Tokens, label: string, id: int64) -> Box {
+  // Same as a tab: a chip sits in a row, so its width hugs the label and its height is the token.
+  var row = box_row(0, pad2(tk.sp3, tk.sp1));
+  row.main_size = hug();
+  row.cross_size = fixed(tk.btn_h);
+  row.cross = "center";
+  add(&mut row, themed_leaf(t, label, hug(), hug()));
+  var o = themed_widget(t, card(row, tk.r_btn, 0), id);
+  o.bg = t.card_bg;
+  o.fg = t.fg;
+  return o;
+}
+
+// An input field: a token-height box whose placeholder is a hug leaf inset by token padding.
+pub fn tinput(t: &Theme, tk: &Tokens, placeholder: string, id: int64) -> Box {
+  var l = themed_muted_leaf(t, placeholder, hug(), hug());
+  l.pad = pad2(tk.sp3, 0);
+  var row = box_row(0, pad2(0, 0));
+  row.main_size = fixed(tk.btn_h);
+  row.cross_size = fill(1);
+  row.cross = "center";
+  add(&mut row, l);
+  var o = themed_widget(t, card(row, tk.r_btn, tk.ev_btn), id);
+  o.bg = t.card_bg;
+  o.fg = t.fg;
+  return o;
+}
+
+// A table cell: one hug label inset by token padding, on the cell's own background.
+pub fn tcell(t: &Theme, tk: &Tokens, text: string, id: int64) -> Box {
+  var l = themed_leaf(t, text, hug(), hug());
+  l.pad = pad2(tk.sp2, tk.sp1);
+  var row = box_row(0, pad2(0, 0));
+  row.main_size = fixed(tk.btn_h);
+  row.cross_size = fill(1);
+  row.cross = "center";
+  add(&mut row, l);
+  var o = themed_widget(t, row, id);
+  o.bg = t.card_bg;
+  o.fg = t.fg;
+  return o;
+}
+
 // Right-to-left placement for this box's children: rows run right-to-left (first child
 // rightmost) and on columns the horizontal cross axis swaps "start" and "end". Applies
 // to this box only; wrap nested boxes that should also lay out right-to-left.
@@ -242,10 +320,21 @@ pub fn rtl(b: Box) -> Box {
   return o;
 }
 
-// Text measurement for hug sizing. Default is a fixed 8px per character so the layout
-// works headlessly; apps using text:: can wrap their real font metrics here.
+// Text measurement for hug sizing. Default is a fixed 8px per character, kept only for tests that
+// pin the fallback: layout() no longer uses it (see text_w).
 pub fn measure(t: string) -> int64 {
   return (string::char_len(t) as int64) * 8;
+}
+
+// Width of a hug text leaf at layout time. The only width kit can compute by itself is the 8px
+// per-character default, which is how a label shipped clipped ("Cance" in a button that was as
+// wide as its character count). So a hug text leaf reaching layout is a caller that skipped the
+// real font metrics, not a fallback: it traps. Call kittext::apply or kittext::layout with a
+// Metrics table built from the font first; that rewrites hug text leaves to their shaped width
+// plus padding before kit::layout runs.
+fn text_w(b: &Box) -> int64 {
+  assert false, "kit::layout: hug text leaf '" + b.text + "' reached layout without metrics - run kittext::apply or kittext::layout with a font metrics table first";
+  return 0;
 }
 
 // Line height used for text leaves on the cross axis.
@@ -264,8 +353,11 @@ fn imax(a: int64, b: int64) -> int64 {
 fn nat_along(b: Box, horiz: bool) -> int64 {
   let own_horiz = b.dir == "row";
   if b.children.len() == 0 {
+    // Only a hug leaf is its text: it needs real metrics, and text_w traps when the caller
+    // skipped them. A leaf with an explicit size is handled by its parent (below), which knows
+    // which of the leaf's two sizes belongs to the axis being measured.
     if len(b.text) > 0 {
-      if horiz { return measure(b.text) + b.pad.l + b.pad.r; }
+      if horiz { return text_w(&b) + b.pad.l + b.pad.r; }
       return line_height() + b.pad.t + b.pad.b;
     }
     if horiz { return b.pad.l + b.pad.r; }
@@ -282,8 +374,11 @@ fn nat_along(b: Box, horiz: bool) -> int64 {
       let mw: int64 = b.children[i].min_w;
       let fk: string = b.children[i].main_size.kind;
       let fp: int64 = b.children[i].main_size.px;
-      var add = nat_along(b.children[i], horiz);
-      if fk == "fixed" { add = fp; }
+      // A sized child never needs measuring: fixed is its size, and a fill child takes leftover
+      // space, so inside a hug box it adds nothing. Only a hug child is its content, and for a
+      // hug text leaf that means the real shaped width - text_w traps without metrics.
+      var add: int64 = 0;
+      if fk == "fixed" { add = fp; } else if fk == "fill" { add = 0; } else { add = nat_along(b.children[i], horiz); }
       if horiz && mw > 0 && add < mw { add = mw; }
       along = along + add;
       i += 1;
@@ -296,8 +391,8 @@ fn nat_along(b: Box, horiz: bool) -> int64 {
       let mw: int64 = b.children[i].min_w;
       let fk: string = b.children[i].cross_size.kind;
       let fp: int64 = b.children[i].cross_size.px;
-      var add = nat_along(b.children[i], horiz);
-      if fk == "fixed" { add = fp; }
+      var add: int64 = 0;
+      if fk == "fixed" { add = fp; } else if fk == "fill" { add = 0; } else { add = nat_along(b.children[i], horiz); }
       if horiz && mw > 0 && add < mw { add = mw; }
       along = imax(along, add);
       i += 1;
@@ -342,7 +437,7 @@ fn layout_into(b: &mut Box) {
       } else if len(c.text) > 0 && c.children.len() == 0 {
         // a hug text leaf is its text plus its own padding, the same sum nat_along gives and the
         // same inset kitdraw draws the text at
-        if is_row { cm = measure(c.text) + c.pad.l + c.pad.r; } else { cm = line_height() + c.pad.t + c.pad.b; }
+        if is_row { cm = text_w(&c) + c.pad.l + c.pad.r; } else { cm = line_height() + c.pad.t + c.pad.b; }
       } else {
         cm = nat_main(c, is_row);
       }
@@ -371,8 +466,13 @@ fn layout_into(b: &mut Box) {
     let cw: int64 = b.children[i].min_w;
     if b.children[i].cross_size.kind == "fixed" {
       cc = b.children[i].cross_size.px;
+    } else if b.children[i].cross_size.kind == "fill" {
+      // takes the whole cross axis, set below; asking its content for a width would need metrics
+      // it does not have and does not need
+      cc = 0;
     } else if len(b.children[i].text) > 0 && b.children[i].children.len() == 0 {
-      if is_row { cc = line_height() + b.children[i].pad.t + b.children[i].pad.b; } else { cc = measure(b.children[i].text) + b.children[i].pad.l + b.children[i].pad.r; }
+      // a hug text leaf on the cross axis is its shaped text plus padding - real metrics, or trap
+      if is_row { cc = line_height() + b.children[i].pad.t + b.children[i].pad.b; } else { cc = text_w(&b.children[i]) + b.children[i].pad.l + b.children[i].pad.r; }
     } else {
       cc = nat_cross(b.children[i], is_row);
     }
