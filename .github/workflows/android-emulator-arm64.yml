@@ -110,10 +110,35 @@ jobs:
           set -euo pipefail
           export RUU_ZIG="$HOME/zig/zig"
           mkdir -p out
-          node bin/ruu.js build android examples/kit-demo/kitdemo.ruu --package=dev.ruu.kitdemo --name="Ruu Kit" --version-code=50 --cap=env --out=out
-          node bin/ruu.js build android engine/gpu/android/gpu_main.ruu --package=dev.ruu.gpu2 --name="Ruu GPU" --version-code=50 --out=out
-          ls -l out
-          shasum -a 256 out/*.apk
+          # --report-gate adds the three-button report screen; a plain build opens straight into
+          # the program. The demos are the harness, so they ask for the gate explicitly.
+          node bin/ruu.js build android examples/kit-demo/kitdemo.ruu --package=dev.ruu.kitdemo --name="Ruu Kit" --version-code=50 --cap=env --report-gate --out=out
+          node bin/ruu.js build android engine/gpu/android/gpu_main.ruu --package=dev.ruu.gpu2 --name="Ruu GPU" --version-code=50 --report-gate --out=out
+          # One APK built the way a real app is built: no --report-gate.
+          node bin/ruu.js build android engine/gpu/android/gpu_main.ruu --package=dev.ruu.nogate --name="Ruu NoGate" --version-code=50 --out=out/nogate
+          ls -l out out/nogate
+          shasum -a 256 out/*.apk out/nogate/*.apk
+
+      - name: Assert the report gate is opt-in
+        run: |
+          set -euo pipefail
+          for apk in out/dev.ruu.kitdemo-debug.apk out/dev.ruu.gpu2-debug.apk; do
+            if ! unzip -l "$apk" | grep -q 'assets/ruu_gate'; then
+              echo "::error::$apk has no assets/ruu_gate: it was built without --report-gate, so the report gate cannot appear" >&2
+              exit 1
+            fi
+            echo "gated: $apk carries assets/ruu_gate"
+          done
+          nogate=$(ls out/nogate/*.apk)
+          if unzip -l "$nogate" | grep -q 'assets/ruu_gate'; then
+            echo "::error::$nogate carries assets/ruu_gate although it was built without --report-gate: the gate is not opt-in" >&2
+            exit 1
+          fi
+          if unzip -p "$nogate" AndroidManifest.xml | strings | grep -qi 'ruu_gate'; then
+            echo "::error::$nogate references ruu_gate in its manifest: a plain build must have no gate launch path" >&2
+            exit 1
+          fi
+          echo "plain build: no assets/ruu_gate and no ruu_gate in the manifest"
 
       # Boot the AVD ourselves: the action runs its own `adb shell input keyevent 82` after
       # boot, before `script:`, and it dies with ServiceNotFoundException whenever the input
