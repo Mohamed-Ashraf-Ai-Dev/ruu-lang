@@ -24,10 +24,12 @@ const nodeRequire = (() => {
   return p.getBuiltinModule('node:module').createRequire(import.meta.url);
 })();
 
-// A closed pipe is normal CLI termination, not a language or host failure.
+// A closed pipe on stdout is normal termination, and it is the termination a native program
+// gets from SIGPIPE: 128+13, silently. A closed stderr is ignored and the program carries on,
+// because stderr is not the output the reader asked for. Every backend does the same.
 if (typeof process !== 'undefined' && process.versions?.node) {
-  const pipeError = error => { if(error?.code === 'EPIPE')process.exit(0);throw error; };
-  process.stdout.on('error',pipeError);process.stderr.on('error',pipeError);
+  const pipeError = (fd) => (error) => { if(error?.code === 'EPIPE'){ if(fd===1)process.exit(141); return; } throw error; };
+  process.stdout.on('error',pipeError(1));process.stderr.on('error',pipeError(2));
 }
 
 // x ** y by the fdlibm e_pow.c algorithm, written out here so that the result does not depend on

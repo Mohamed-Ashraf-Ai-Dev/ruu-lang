@@ -670,8 +670,23 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     // has no evidence files, so a gate that only appeared after a bad run never appeared at all.
     // The report itself is built on a background thread (it runs logcat and reads files) so the
     // screen is up and interactive before any of that work starts.
-    note("showing the report screen");
-    showReportGate("reading the previous run...");
+    // A stage can be started by an intent extra instead of a tap. The gate's buttons sit at the
+    // bottom of a full-screen report whose height follows the last run's log, so a tap by y
+    // coordinate is a guess about that height: a runner that tapped the report's text instead of
+    // "3. Run the program" photographed an unchanged menu three times and reported nothing.
+    // `am start ... --es ruu_mode program` cannot miss, whatever the layout is.
+    final String auto = autoMode();
+    if (auto == null) {
+      note("showing the report screen");
+      showReportGate("reading the previous run...");
+    } else {
+      note("autorun " + auto);
+      step("autorun " + auto);
+      forceStrip = true;
+      if (auto.equals("library")) startLibraryOnly();
+      else if (auto.equals("surface")) startSurfaceOnly();
+      else startProgram();
+    }
     sv.setOnTouchListener((v, ev) -> {
       switch (ev.getAction()) {
         case MotionEvent.ACTION_DOWN:
@@ -797,6 +812,24 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     root.addView(sv, 0, new FrameLayout.LayoutParams(
         FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
     step("start: surface added");
+  }
+
+  // ruu_mode=program|surface|library starts that stage at launch, or --ez autorun true for
+  // program. Anything else, including no extra at all, leaves the report gate in place.
+  private String autoMode() {
+    try {
+      android.content.Intent it = getIntent();
+      if (it == null) return null;
+      String m = it.getStringExtra("ruu_mode");
+      if (m == null && it.getBooleanExtra("autorun", false)) m = "program";
+      if (m == null) return null;
+      m = m.trim().toLowerCase(java.util.Locale.ROOT);
+      if (m.equals("run")) m = "program";
+      if (m.equals("lib")) m = "library";
+      if (m.equals("program") || m.equals("surface") || m.equals("library")) return m;
+      note("ignoring unknown ruu_mode: " + m);
+      return null;
+    } catch (Throwable t) { return null; }
   }
 
   // The report, full screen and scrollable, with the program start behind a tap. This is the

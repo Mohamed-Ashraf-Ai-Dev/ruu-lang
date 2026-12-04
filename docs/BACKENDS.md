@@ -429,6 +429,10 @@ of failure to read:
 - The exit code is the worker's, and 1 when the worker was killed by a signal. Node reports an
   undefined code for a signal and an undefined `process.exitCode` means success, so a crashed
   program used to exit 0 having printed nothing - a wrong answer that reads like a clean run.
+- A stdout whose reader goes away ends the run with 141 (128+SIGPIPE) and nothing on stderr, in
+  every harness and in the interpreter and the native backend, so a pipeline sees one exit status
+  whichever backend built the program. A closed stderr is ignored. `tests/epipe_exit.test.js`
+  holds all four backends to that.
 - `RUU_WASM_TRACE=1` writes every host import and the wasm memory size to stderr before the call
   and again when it returns. The enter line names the import; the missing done line is what proves
   a stall was inside it rather than after it.

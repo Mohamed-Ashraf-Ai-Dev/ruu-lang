@@ -6534,10 +6534,11 @@ static void ruu_handles_arm(void) { if (!ruu_handles_armed) { ruu_handles_armed 
 #include <dlfcn.h>      // dlopen/dlsym/dlclose: the ffi:: natives
 #endif
 // A reader that closes the pipe early (for example piped into head) is a normal stop, like on the other
-// backends: SIGPIPE is ignored (see ruu_rt_set_args), and the first write that fails with
-// EPIPE ends the program with exit 0 instead of a signal death (141).
+// backends: SIGPIPE is ignored (see ruu_rt_set_args), and the first write to a closed stdout
+// ends the program with 128+SIGPIPE, silently, which is what a native program's SIGPIPE death
+// looks like to a shell. A closed stderr is not the program's output and is ignored.
 static void ruu_pipe_check(void) {
-  if (ferror(stdout) && errno == EPIPE) _exit(0);
+  if (ferror(stdout) && errno == EPIPE) _exit(141);
 }
 #else
 static void ruu_pipe_check(void) {}

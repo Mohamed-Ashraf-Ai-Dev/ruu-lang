@@ -33,8 +33,13 @@ if (isMainThread) {
  // The parent forwards the worker's output to its own stdout. A write that returns 0 without
  // throwing used to spin here for ever with no wait at all - a busy loop in the parent, which
  // looks exactly like a program that printed everything and then hung. Bound it, like fd_write.
+ // The parent's own streams can lose their reader too: the worker's output arrives here and is
+ // written on to the process's stdout. A closed stdout ends the run as SIGPIPE would, 141 and
+ // silent; a closed stderr is ignored, because stderr is not the output the reader asked for.
+ const parentPipe=(fd)=>(error)=>{if(error?.code==='EPIPE'){if(fd===1)process.exit(141);return;}throw error;};
+ process.stdout.on('error',parentPipe(1));process.stderr.on('error',parentPipe(2));
  const nap=new Int32Array(new SharedArrayBuffer(4));
- const forward=(fd,data)=>{let at=0,stall=0;while(at<data.length){try{const n=writeSync(fd,data,at,data.length-at);if(!n){if(++stall>2000)throw new Error('forwarding output made no progress on fd '+fd+' at '+at+' of '+data.length+' bytes');Atomics.wait(nap,0,0,1);continue;}stall=0;at+=n;}catch(error){if(error?.code==='EPIPE')process.exit(0);if(error?.code==='EINTR'){if(++stall>2000)throw new Error('forwarding output kept hitting EINTR on fd '+fd);continue;}throw error;}}};
+ const forward=(fd,data)=>{let at=0,stall=0;while(at<data.length){try{const n=writeSync(fd,data,at,data.length-at);if(!n){if(++stall>2000)throw new Error('forwarding output made no progress on fd '+fd+' at '+at+' of '+data.length+' bytes');Atomics.wait(nap,0,0,1);continue;}stall=0;at+=n;}catch(error){if(error?.code==='EPIPE')process.exit(141);if(error?.code==='EINTR'){if(++stall>2000)throw new Error('forwarding output kept hitting EINTR on fd '+fd);continue;}throw error;}}};
  const worker = new Worker(new URL(import.meta.url), { argv: process.argv.slice(2), resourceLimits: { stackSizeMb: 64 }, stdout: true, stderr: true });
  const drained=stream=>new Promise(resolve=>stream.on('end',resolve));
  const stdoutDone=drained(worker.stdout),stderrDone=drained(worker.stderr);
@@ -76,8 +81,11 @@ imports.fd_write=(fd,iovs,count,written)=>{
    try{const n=writeSync(fd,new Uint8Array(memory.buffer,ptr+offset,len-offset));if(!n){if(++spins>2000)throw new Error('fd_write made no progress on fd '+fd+' at '+offset+' of '+len+' bytes');Atomics.wait(sleep,0,0,1);continue;}spins=0;offset+=n;total+=n;}
    catch(error){
     if(error?.code==='EAGAIN'||error?.code==='EINTR'){if(++spins>2000)throw new Error('fd_write kept returning '+error.code+' on fd '+fd+' at '+offset+' of '+len+' bytes');Atomics.wait(sleep,0,0,1);continue;}
+    // A reader that closed the pipe ends the program the way SIGPIPE ends a native one: 128+13,
+    // silently. stderr is not the program's output, so a closed stderr is ignored and the run
+    // continues, which keeps a program whose stderr reader left from stopping.
+    if(error?.code==='EPIPE'){if(fd===2){total+=len-offset;offset=len;continue;}process.exit(141);}
     view.setUint32(written,total,true);
-    if(error?.code==='EPIPE')return 64;
     // Returning an error code here would drop the line: the C library gives up on the first
     // failed write, so the program would exit 0 with empty or truncated output and nothing on
     // stderr - a silent wrong answer. Throw, so the failure names itself.
@@ -171,6 +179,9 @@ const fdWrite = (fd, iovs, iovsLen, nwritten) => {
    try { const n = writeSync(fd, chunk, off, len - off); if (!n) { if (++spins > 2000) throw new Error('fd_write made no progress on fd ' + fd + ' at ' + off + ' of ' + len + ' bytes'); Atomics.wait(sleeper, 0, 0, 1); continue; } spins = 0; off += n; }
    catch (e) {
     if (e.code === 'EAGAIN' || e.code === 'EINTR') { if (++spins > 2000) throw new Error('fd_write kept returning ' + e.code + ' on fd ' + fd + ' at ' + off + ' of ' + len + ' bytes'); Atomics.wait(sleeper, 0, 0, 1); continue; }
+    // A reader that closed the pipe ends the program the way SIGPIPE ends a native one: 141,
+    // silently. A closed stderr is ignored: stderr is not the output the reader asked for.
+    if (e.code === 'EPIPE') { if (fd === 2) { total += len - off; off = len; continue; } process.exit(141); }
     // A dropped write is a silent wrong answer, not an exit code: throw so it is visible.
     view.setUint32(nwritten, total, true);
     throw new Error('writing to fd ' + fd + ' failed after ' + total + ' bytes: ' + (e.code || e.message || e));
@@ -181,7 +192,33 @@ const fdWrite = (fd, iovs, iovsLen, nwritten) => {
  view.setUint32(nwritten, total, true);
  return 0;
 };
-const { instance } = await WebAssembly.instantiate(bytes, { wasi_snapshot_preview1: { ...wasi.wasiImport, fd_write: fdWrite } });
+// fd_read is the harness's own for the same reason as fd_write: node:wasi's view of the wasm
+// memory goes stale when the program grows the heap mid-read, and the host dies or hangs with no
+// error of its own. A fresh view per call is safe across a grow.
+const fdRead = (fd, iovs, iovsLen, nread) => {
+ if (fd !== 0) return wasi.wasiImport.fd_read(fd, iovs, iovsLen, nread);
+ let total = 0;
+ for (let i = 0; i < iovsLen; i++) {
+  const view = new DataView(memory.buffer);
+  const ptr = view.getUint32(iovs + i * 8, true);
+  const len = view.getUint32(iovs + i * 8 + 4, true);
+  if (!len) continue;
+  let n = 0;
+  for (let spins = 0; ; spins++) {
+   try { n = readSync(0, new Uint8Array(memory.buffer, ptr, len), 0, len, null); break; }
+   catch (e) {
+    if (e.code === 'EAGAIN' || e.code === 'EINTR') { if (spins > 2000) { new DataView(memory.buffer).setUint32(nread, total, true); return 0; } Atomics.wait(sleeper, 0, 0, 1); continue; }
+    if (e.code === 'EOF') { n = 0; break; }
+    throw new Error('reading fd 0 failed after ' + total + ' bytes: ' + (e.code || e.message || e));
+   }
+  }
+  total += n;
+  if (n < len) break;
+ }
+ new DataView(memory.buffer).setUint32(nread, total, true);
+ return 0;
+};
+const { instance } = await WebAssembly.instantiate(bytes, { wasi_snapshot_preview1: { ...wasi.wasiImport, fd_write: fdWrite, fd_read: fdRead } });
 memory = instance.exports.memory;
 try {
  wasi.initialize(instance);
@@ -197,7 +234,7 @@ try {
 // JS-value types the js backend's globalThis.ruuHost uses). host.out / host.err default to
 // stdout / stderr. Written by the compiler; host.mjs is the embedder's to provide.
 const hostHarness = () => `// Runs the wasm32-wasi program with host imports, built by \`ruu build --backend=wasm\`.
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, readSync, writeSync } from 'node:fs';
 ${ruuWasmImports.toString().replace('export function', 'function')}
 // node:wasi prints an ExperimentalWarning when it is imported; that warning is about
 // the platform, not this program, so it is filtered here and everything else still prints.
@@ -212,10 +249,54 @@ const user = existsSync(here('./host.mjs')) ? (await import(here('./host.mjs').h
 const host = { out: (s) => process.stdout.write(s), err: (s) => process.stderr.write(s), ...user };
 const wasi = new WASI({ version: 'preview1', args: [], env: { RUU_CWD: process.cwd() }, preopens: { '/': '/' }, returnOnExit: true });
 const module = await WebAssembly.compile(readFileSync(here('./program.wasm')));
-let instance;
 host.exports = () => instance.exports; // for hosts that measure or poke the module
 const ruu = ruuWasmImports(manifest, host, () => instance.exports);
-instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: wasi.wasiImport, ruu });
+// Both stdio directions are the harness's own: node:wasi's view of the wasm memory goes stale
+// when the program grows the heap inside a call, which crashes or hangs the host.
+const stdio = (memory) => ({
+ fd_read: (fd, iovs, iovsLen, nread) => {
+  if (fd !== 0) return wasi.wasiImport.fd_read(fd, iovs, iovsLen, nread);
+  let total = 0;
+  for (let i = 0; i < iovsLen; i++) {
+   const view = new DataView(memory.buffer);
+   const ptr = view.getUint32(iovs + i * 8, true), len = view.getUint32(iovs + i * 8 + 4, true);
+   if (!len) continue;
+   let n = 0;
+   try { n = readSync(0, new Uint8Array(memory.buffer, ptr, len), 0, len, null); }
+   catch (e) { if (e.code === 'EOF') n = 0; else throw new Error('reading fd 0 failed after ' + total + ' bytes: ' + (e.code || e.message || e)); }
+   total += n;
+   if (n < len) break;
+  }
+  new DataView(memory.buffer).setUint32(nread, total, true);
+  return 0;
+ },
+ fd_write: (fd, iovs, iovsLen, nwritten) => {
+  const view = new DataView(memory.buffer);
+  let total = 0;
+  for (let i = 0; i < iovsLen; i++) {
+   const ptr = view.getUint32(iovs + i * 8, true), len = view.getUint32(iovs + i * 8 + 4, true);
+   let off = 0;
+   while (off < len) {
+    let n = 0;
+    try { n = writeSync(fd, new Uint8Array(memory.buffer, ptr + off, len - off)); }
+    catch (e) {
+     // A closed stdout ends the program as SIGPIPE ends a native one: 141, silently. A closed
+     // stderr is ignored, so the program keeps running.
+     if (e.code === 'EPIPE') { if (fd === 2) { total += len - off; off = len; continue; } process.exit(141); }
+     throw e;
+    }
+    if (!n) throw new Error('fd_write made no progress on fd ' + fd + ' at ' + off + ' of ' + len + ' bytes');
+    off += n; total += n;
+   }
+  }
+  new DataView(memory.buffer).setUint32(nwritten, total, true);
+  return 0;
+ },
+});
+let instance;
+const memoryProxy = { get buffer() { return instance.exports.memory.buffer; } };
+const stdioImports = stdio(memoryProxy);
+instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: { ...wasi.wasiImport, ...stdioImports }, ruu });
 wasi.initialize(instance);
 const code = instance.exports.ruu_main();
 if (host.run) await host.run(instance);

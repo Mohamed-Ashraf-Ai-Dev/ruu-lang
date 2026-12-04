@@ -2436,6 +2436,12 @@ The `print` builtin writes one line to stdout; `io::print` writes without a newl
 `io::print_line` adds one, and the `e` forms write to stderr. `read_line` returns
 `Err('io::eof')` at end of input and `read_all` returns `Ok("")` when there is nothing to read.
 
+A stdout whose reader goes away ends the program the way SIGPIPE ends a native one: exit 141
+(128+13), with nothing printed. Every backend does this, so `prog | head -1` reports the same
+status whichever backend built the program, instead of claiming success after the reader has
+thrown most of the output away. A closed stderr is ignored and the program keeps running: stderr
+is not the output the reader asked for.
+
 ```ruu
 fn main() {
   io::print_line("to stdout");

@@ -41,6 +41,29 @@ apps whose package name was not the same length as the placeholder died on the p
 ClassNotFoundException before their first line ran. `tests/android_dex.test.js` holds the line:
 the dex in an APK must equal the wrapper template byte for byte.)
 
+## Starting a stage without a tap
+
+A launched app shows a report gate: the previous run's log, and three buttons that load the
+library only, create the surface only, or run the program. The report fills the screen and grows
+with the log, so the buttons sit at a height that changes from run to run, and a script that taps
+them by y coordinate is guessing. A CI run that guessed wrong tapped the report's text, left the
+gate up, and uploaded three identical menu screenshots with nothing in the log about the program
+having been asked to start.
+
+The stage can be chosen at launch instead:
+
+    adb shell am start -n <pkg>/dev.ruu.app0.MainActivity --es ruu_mode program
+
+`ruu_mode` takes `program`, `surface` or `library`; `--ez autorun true` is the short form for
+`program`. With it the wrapper skips the gate and calls the same code the button would, and writes
+`autorun <mode>` to both `steps.txt` and the `ruu` logcat tag, so a script can wait for that line
+instead of sleeping. With no extra, or an unknown value, the gate appears exactly as before and a
+manual launch keeps its buttons.
+
+`tools/emu.sh` is the driver the emulator workflow runs. It starts each of the three stages with
+that extra, waits for the marker, and falls back to `tap_label` only if the marker never appears,
+logging that the extra was ignored (an older APK, or a build without this change).
+
 ## Presenting a CPU canvas to the surface
 
 A program that draws into a software canvas (`ruu_gfx_fb_init`) has three calls:

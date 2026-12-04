@@ -5,7 +5,7 @@
 
 import { readFileSync, writeSync, writeFileSync, mkdirSync, chmodSync, existsSync, statSync } from 'node:fs';
 import { join, dirname, resolve, basename, relative } from 'node:path';
-import { runTestsFile, loadFile, Trap, CheckFailed, MissingMain, setFsRoot, setNetAllow, setCaps, setProgramArgs, ProgramExit } from '../compiler/interpreter/interpreter.js';
+import { runTestsFile, loadFile, Trap, CheckFailed, MissingMain, setFsRoot, setNetAllow, setCaps, setProgramArgs, ProgramExit, pipeSink } from '../compiler/interpreter/interpreter.js';
 import { runIrFile, compileFileToIr } from '../compiler/ir/run.js';
 import { printIr } from '../compiler/ir/print.js';
 import { LexError } from '../compiler/lexer/lexer.js';
@@ -20,8 +20,11 @@ import { renderDiagnostic } from '../compiler/semantic/snippet.js';
 
 // Downstream readers may deliberately stop early (head, tail -0).
 process.stdout._handle?.setBlocking?.(true);process.stderr._handle?.setBlocking?.(true);
-const pipeError = error => { if(error?.code === 'EPIPE')process.exit(0);throw error; };
-process.stdout.on('error',pipeError);process.stderr.on('error',pipeError);
+// A reader that closed the pipe is normal termination, and it is the same termination a
+// native program gets from SIGPIPE: stop with 128+13 and say nothing. stderr is not the
+// program's output, so a closed stderr is ignored and the run continues.
+const pipeError = (fd) => (error) => { if(error?.code === 'EPIPE'){ if(fd===1)process.exit(141); return; } throw error; };
+process.stdout.on('error',pipeError(1));process.stderr.on('error',pipeError(2));
 function forward(fd,data){try{writeSync(fd,data);}catch(error){pipeError(error);}}
 
 // Run user code on a measured 64 MiB worker stack, not Node's small default stack.
@@ -230,7 +233,7 @@ function render(file, d) {
 }
 
 function fail(file, e) {
-  if(e?.code === 'EPIPE')process.exit(0);
+  if(e?.code === 'EPIPE')process.exit(141);
   if (e instanceof PackageError) {
     console.error(renderPackageError(e));
   } else if (e instanceof CheckFailed) {
@@ -458,7 +461,7 @@ try {
         process.exit(2);
       }
       const results = runTestsFile(file, {
-        out: s => writeSync(1, String(s) + '\n'), ...ctx,
+        out: pipeSink(1, s => writeSync(1, String(s) + '\n')), ...ctx,
         includeDependencies: flags.has('--include-dependencies'),
         testSteps,
         testTimeoutMs,
@@ -481,7 +484,7 @@ try {
     // directly has no queue to lose, and the exit is then only about the exit code.
     let main;
     try {
-      main = await runIrFile(file, { out: (s) => writeSync(1, `${s}\n`), ...ctx }).value;
+      main = await runIrFile(file, { out: pipeSink(1, (s) => writeSync(1, `${s}\n`)), ...ctx }).value;
     } catch (e) {
       if (e instanceof ProgramExit) process.exit(e.code);
       throw e;

@@ -146,9 +146,9 @@ jobs:
           set -euo pipefail
           mkdir -p out
           node bin/ruu.js build android examples/kit-demo/kitdemo.ruu \
-            --package=dev.ruu.kitdemo --name="Ruu Kit" --version-code=42 --cap=env --out=out
+            --package=dev.ruu.kitdemo --name="Ruu Kit" --version-code=47 --cap=env --out=out
           node bin/ruu.js build android engine/gpu/android/gpu_main.ruu \
-            --package=dev.ruu.gpu2 --name="Ruu GPU" --version-code=42 --out=out
+            --package=dev.ruu.gpu2 --name="Ruu GPU" --version-code=47 --out=out
           ls -l out
           sha256sum out/*.apk
 
@@ -176,7 +176,7 @@ jobs:
           EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
         run: |
           bash .github/ci/emu-boot.sh
-          bash .github/ci/emu.sh
+          bash tools/emu.sh
 
       - uses: actions/upload-artifact@v4
         if: always()

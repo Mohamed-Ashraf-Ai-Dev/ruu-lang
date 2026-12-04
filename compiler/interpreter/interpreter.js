@@ -17,12 +17,23 @@ import { STD_IMPL as CRYPTO_IMPL } from '../../std/crypto.js';
 // The standard library's own registry (std/registry.js) is optional: a checkout without
 // std/ still compiles and runs, it just has no extra natives. It is merged over the
 // crypto table so a name defined in both resolves to the registry's implementation.
+// A write to a closed pipe ends the program the way SIGPIPE ends a native one: exit 141 and say
+// nothing. A closed stderr is ignored, so a program whose stderr reader left still runs. The
+// interpreter, the js runtime and the wasm harnesses all do this, so a pipeline sees the same
+// exit status whichever backend produced the binary.
+export const pipeSink = (fd, write) => (s) => {
+  try { return write(s); }
+  catch (error) {
+    if (error?.code === 'EPIPE') { if (fd === 1) process.exit(141); return undefined; }
+    throw error;
+  }
+};
 let REGISTRY_IMPL = {};
 let FS_REGISTRY = null;
 try {
   const std = await import('../../std/registry.js');
   // The interpreter owns its registry so the CLI can decide which directory fs:: may touch.
-  FS_REGISTRY = std.createRegistry({ out: s => writeSync(1, s), err: s => writeSync(2, s) });
+  FS_REGISTRY = std.createRegistry({ out: pipeSink(1, s => writeSync(1, s)), err: pipeSink(2, s => writeSync(2, s)) });
   REGISTRY_IMPL = std.implTable(FS_REGISTRY);
 } catch {
   REGISTRY_IMPL = {};
