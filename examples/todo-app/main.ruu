@@ -1,0 +1,360 @@
+// todo-app: a small but real app in three screens - the list, an add screen and an about
+// screen - with a todo list you tap to toggle, buttons, keyboard text entry on Android and
+// persistence to a file.
+//
+//   ruu run examples/todo-app/main.ruu           deterministic selftest on the host, then exit
+//   ruu test examples/todo-app/main.ruu          the logic tests (fn test_*)
+//   ruu build android examples/todo-app/main.ruu --package=dev.ruu.todo --name="Ruu Todo" --version-code=1 --out=out
+//
+// Inside the Android wrapper (channel::ping answers) it runs the frame loop instead of the
+// selftest. This file is the worked example in docs/AI-GUIDE.md.
+import gfx;
+import touch;
+import channel;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
+extern "C" fn ruu_gfx_ready() -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+struct Todo {
+  text: string,
+  done: bool,
+}
+
+fn scr_w() -> int32 { return 360; }
+fn scr_h() -> int32 { return 640; }
+
+// ---- the model -------------------------------------------------------------------------
+
+// string::slice returns Result; a todo line never has a bad range, but the compiler does not
+// know that, so the helper is where the empty fallback lives.
+fn slice_or(s: string, a: uint64, b: uint64) -> string {
+  match string::slice(s, a, b) { Ok(v) => { return v; }, Err(e) => { return ""; } }
+}
+
+fn add(items: &mut Vec<Todo>, text: string) -> bool {
+  let t = string::trim(text);
+  if string::byte_len(t) == 0 { return false; }
+  items.push(Todo { text: t, done: false });
+  return true;
+}
+
+fn toggle(items: &mut Vec<Todo>, i: uint64) {
+  if i >= items.len() { return; }
+  let cur = items.get(i) ?? Todo { text: "", done: false };
+  items.set(i, Todo { text: cur.text, done: !cur.done });
+}
+
+fn remove_done(items: &mut Vec<Todo>) -> uint64 {
+  var kept: Vec<Todo> = Vec::new();
+  var removed: uint64 = 0;
+  var i: uint64 = 0;
+  while i < items.len() {
+    let t = items.get(i) ?? Todo { text: "", done: false };
+    if t.done { removed += 1; } else { kept.push(t); }
+    i += 1;
+  }
+  items.clear();
+  var j: uint64 = 0;
+  while j < kept.len() {
+    items.push(kept.get(j) ?? Todo { text: "", done: false });
+    j += 1;
+  }
+  return removed;
+}
+
+fn counts(items: &Vec<Todo>) -> string {
+  var done: uint64 = 0;
+  var i: uint64 = 0;
+  while i < items.len() {
+    let t = items.get(i) ?? Todo { text: "", done: false };
+    if t.done { done += 1; }
+    i += 1;
+  }
+  return to_string(done) + " of " + to_string(items.len()) + " done";
+}
+
+fn line_for(t: &Todo) -> string {
+  if t.done { return "[x] " + t.text; }
+  return "[ ] " + t.text;
+}
+
+// One line per todo: "1" or "0", a tab, then the text. A tab cannot appear in a todo, because
+// the add path trims and rejects an empty one and nothing else writes this file.
+fn encode(items: &Vec<Todo>) -> string {
+  var out = "";
+  var i: uint64 = 0;
+  while i < items.len() {
+    let t = items.get(i) ?? Todo { text: "", done: false };
+    if t.done { out = out + "1\t" + t.text + "\n"; } else { out = out + "0\t" + t.text + "\n"; }
+    i += 1;
+  }
+  return out;
+}
+
+fn decode(text: string) -> Vec<Todo> {
+  var items: Vec<Todo> = Vec::new();
+  let lines = string::split(text, "\n");
+  var i: uint64 = 0;
+  while i < lines.len() {
+    let line = lines.get(i) ?? "";
+    if string::byte_len(line) > 2 {
+      let done = string::starts_with(line, "1\t");
+      let body = string::trim(slice_or(line, 2, string::byte_len(line)));
+      if string::byte_len(body) > 0 { items.push(Todo { text: body, done: done }); }
+    }
+    i += 1;
+  }
+  return items;
+}
+
+fn save(items: &Vec<Todo>, path: string) {
+  match fs::write_text(path, encode(items)) {
+    Ok(_) => { },
+    Err(e) => print("save failed: " + e.code),
+  }
+}
+
+fn load(path: string) -> Vec<Todo> {
+  if !fs::exists(path) { return Vec::new(); }
+  match fs::read_text(path) {
+    Ok(text) => { return decode(text); },
+    Err(e) => { print("load failed: " + e.code); return Vec::new(); },
+  }
+}
+
+// ---- tests: `ruu test examples/todo-app/main.ruu` runs every fn test_*() ------------------
+
+fn test_add_rejects_empty() {
+  var items: Vec<Todo> = Vec::new();
+  assert(!add(&mut items, "   "));
+  assert(items.len() == 0);
+}
+
+fn test_add_toggle_and_counts() {
+  var items: Vec<Todo> = Vec::new();
+  assert(add(&mut items, "  buy milk "));
+  assert(add(&mut items, "write docs"));
+  assert(items.len() == 2);
+  assert(counts(&items) == "0 of 2 done");
+  toggle(&mut items, 0);
+  assert(counts(&items) == "1 of 2 done");
+  let first = items.get(0) ?? Todo { text: "", done: false };
+  assert(first.text == "buy milk");
+  assert(line_for(&first) == "[x] buy milk");
+}
+
+fn test_remove_done_keeps_the_rest_in_order() {
+  var items: Vec<Todo> = Vec::new();
+  add(&mut items, "a");
+  add(&mut items, "b");
+  add(&mut items, "c");
+  toggle(&mut items, 1);
+  assert(remove_done(&mut items) == 1);
+  assert(items.len() == 2);
+  assert((items.get(0) ?? Todo { text: "", done: false }).text == "a");
+  assert((items.get(1) ?? Todo { text: "", done: false }).text == "c");
+}
+
+fn test_encode_decode_round_trip() {
+  var items: Vec<Todo> = Vec::new();
+  add(&mut items, "one");
+  add(&mut items, "two");
+  toggle(&mut items, 1);
+  let back = decode(encode(&items));
+  assert(back.len() == 2);
+  let r0 = back.get(0) ?? Todo { text: "", done: false };
+  let r1 = back.get(1) ?? Todo { text: "", done: false };
+  assert(line_for(&r0) == "[ ] one");
+  assert(line_for(&r1) == "[x] two");
+}
+
+// ---- the host selftest: what `ruu run` prints --------------------------------------------
+
+fn selftest() {
+  var items: Vec<Todo> = Vec::new();
+  add(&mut items, "buy milk");
+  add(&mut items, "write the guide");
+  toggle(&mut items, 0);
+  print("todos " + to_string(items.len()) + " " + counts(&items));
+  let s0 = items.get(0) ?? Todo { text: "", done: false };
+  let s1 = items.get(1) ?? Todo { text: "", done: false };
+  print(line_for(&s0));
+  print(line_for(&s1));
+  let saved = encode(&items);
+  let back = decode(saved);
+  print("round trip " + to_string(back.len()) + " " + to_string(encode(&back) == saved));
+  let removed = remove_done(&mut items);
+  print("removed " + to_string(removed) + " left " + to_string(items.len()));
+}
+
+// ---- the UI: three screens drawn with the canvas, driven by touch -------------------------
+
+fn bg() -> uint32 { return gfx::rgb(18, 22, 30); }
+fn ink() -> uint32 { return gfx::rgb(235, 240, 250); }
+fn muted() -> uint32 { return gfx::rgb(150, 160, 180); }
+fn accent() -> uint32 { return gfx::rgb(80, 160, 255); }
+fn row_bg() -> uint32 { return gfx::rgb(30, 36, 48); }
+
+fn bar_h() -> int32 { return 72; }
+fn row_h() -> int32 { return 56; }
+fn btn_h() -> int32 { return 64; }
+
+fn hit(x: int64, y: int64, bx: int32, by: int32, bw: int32, bh: int32) -> bool {
+  return x >= bx as int64 && x < (bx + bw) as int64 && y >= by as int64 && y < (by + bh) as int64;
+}
+
+fn draw_button(c: &mut gfx::Canvas, label: string, y: int32, on: bool) {
+  let col = if on { accent() } else { row_bg() };
+  gfx::fill_rect(c, 24, y, scr_w() - 48, btn_h(), col);
+  gfx::draw_text(c, label, 40, y + 20, 2, ink());
+}
+
+fn draw_list(c: &mut gfx::Canvas, items: &Vec<Todo>) {
+  gfx::draw_text(c, "Tasks", 24, 24, 3, ink());
+  gfx::draw_text(c, counts(items), 24, 56, 2, muted());
+  var y: int32 = bar_h() + 8;
+  var i: uint64 = 0;
+  while i < items.len() && y < scr_h() - 200 {
+    let t = items.get(i) ?? Todo { text: "", done: false };
+    gfx::fill_rect(c, 16, y, scr_w() - 32, row_h() - 8, row_bg());
+    gfx::draw_text(c, line_for(&t), 32, y + 16, 2, if t.done { muted() } else { ink() });
+    y += row_h();
+    i += 1;
+  }
+  if items.len() == 0 { gfx::draw_text(c, "nothing yet - add one below", 32, bar_h() + 24, 2, muted()); }
+  draw_button(c, "Add a task", scr_h() - 2 * btn_h() - 32, true);
+  draw_button(c, "Clear done", scr_h() - btn_h() - 16, false);
+}
+
+fn draw_add(c: &mut gfx::Canvas, typed: string) {
+  gfx::draw_text(c, "New task", 24, 24, 3, ink());
+  gfx::fill_rect(c, 16, bar_h() + 8, scr_w() - 32, row_h(), row_bg());
+  if string::byte_len(typed) == 0 { gfx::draw_text(c, "type on the keyboard", 32, bar_h() + 26, 2, muted()); }
+  else { gfx::draw_text(c, typed, 32, bar_h() + 26, 2, ink()); }
+  gfx::draw_text(c, "Enter saves, Back cancels", 24, bar_h() + 80, 2, muted());
+  draw_button(c, "Back to the list", scr_h() - btn_h() - 16, false);
+}
+
+fn draw_about(c: &mut gfx::Canvas) {
+  gfx::draw_text(c, "About", 24, 24, 3, ink());
+  gfx::draw_text(c, "Ruu Todo: a worked example", 24, bar_h() + 8, 2, ink());
+  gfx::draw_text(c, "canvas + touch + files", 24, bar_h() + 40, 2, muted());
+  draw_button(c, "Back to the list", scr_h() - btn_h() - 16, true);
+}
+
+// The wrapper writes the keyboard into files/kbd_text.txt as "<seq> <done>\n<text>" on every
+// keystroke. Reading it is how a canvas app gets typed text today.
+fn read_keyboard(path: string) -> string {
+  if !fs::exists(path) { return ""; }
+  match fs::read_text(path) {
+    Ok(t) => {
+      match string::find(t, "\n") {
+        some(at) => { return slice_or(t, at + 1, string::byte_len(t)); },
+        none => { return ""; },
+      }
+    },
+    Err(e) => { return ""; },
+  }
+}
+
+fn keyboard_done(path: string) -> bool {
+  if !fs::exists(path) { return false; }
+  match fs::read_text(path) {
+    Ok(t) => { return string::starts_with(t, "1 ") == false && string::contains(t, " 1\n"); },
+    Err(e) => { return false; },
+  }
+}
+
+fn run_ui() {
+  var items = load("todos.txt");
+  var screen: int64 = 0;
+  var typed = "";
+  var frames: int64 = 0;
+  var sw: int64 = 360;
+  var sh: int64 = 640;
+  var up: int64 = 0;
+  var tries: int64 = 0;
+  while up == 0 && tries < 200 {
+    up = unsafe { ruu_gfx_ready() };
+    if up == 0 { unsafe { ruu_gfx_sleep(10); } }
+    tries += 1;
+  }
+  sw = unsafe { ruu_gfx_width() };
+  sh = unsafe { ruu_gfx_height() };
+  var k: int64 = sw / 360;
+  let kh = sh / 640;
+  if kh < k { k = kh; }
+  if k < 1 { k = 1; }
+  while true {
+    let evs = touch::poll();
+    var i: uint64 = 0;
+    while i < evs.len() {
+      let e = evs[i];
+      if e.kind == "up" {
+        if screen == 0 {
+          if hit(e.x, e.y, 24, scr_h() - 2 * btn_h() - 32, scr_w() - 48, btn_h()) {
+            screen = 1;
+            typed = "";
+          } else if hit(e.x, e.y, 24, scr_h() - btn_h() - 16, scr_w() - 48, btn_h()) {
+            remove_done(&mut items);
+            save(&items, "todos.txt");
+          } else {
+            var y: int32 = bar_h() + 8;
+            var j: uint64 = 0;
+            while j < items.len() && y < scr_h() - 200 {
+              if hit(e.x, e.y, 16, y, scr_w() - 32, row_h() - 8) {
+                toggle(&mut items, j);
+                save(&items, "todos.txt");
+              }
+              y += row_h();
+              j += 1;
+            }
+          }
+        } else if screen == 1 {
+          if hit(e.x, e.y, 24, scr_h() - btn_h() - 16, scr_w() - 48, btn_h()) { screen = 0; }
+        } else if screen == 2 {
+          if hit(e.x, e.y, 24, scr_h() - btn_h() - 16, scr_w() - 48, btn_h()) { screen = 0; }
+        }
+      }
+      i += 1;
+    }
+    if screen == 1 {
+      let now = read_keyboard("kbd_text.txt");
+      if string::byte_len(now) > 0 { typed = now; }
+      if keyboard_done("kbd_text.txt") && string::byte_len(typed) > 0 {
+        let added = add(&mut items, typed);
+        if added { save(&items, "todos.txt"); }
+        typed = "";
+        screen = 0;
+      }
+    }
+    var c = gfx::new_canvas(scr_w(), scr_h());
+    gfx::clear(&mut c, bg());
+    if screen == 0 { draw_list(&mut c, &items); }
+    else if screen == 1 { draw_add(&mut c, typed); }
+    else { draw_about(&mut c); }
+    gfx::draw_text(&mut c, "tap the title for about", 24, scr_h() - 2 * btn_h() - 60, 1, muted());
+    unsafe {
+      let dw = 360 * k;
+      let dh = 640 * k;
+      ruu_gfx_clear(18, 22, 30);
+      ruu_gfx_blit_rect((sw - dw) / 2, (sh - dh) / 2, dw, dh);
+      ruu_gfx_swap();
+      ruu_gfx_sleep(16);
+    }
+    frames += 1;
+  }
+}
+
+fn main() {
+  match channel::ping("todo") {
+    Ok(_) => { run_ui(); },
+    Err(e) => { selftest(); },
+  }
+}

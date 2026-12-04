@@ -2,6 +2,34 @@
 
 All notable changes to Ruu are recorded here. Releases carry a version number (`0.7.0` is the first public one); each build also has a build id, printed by `ruu --version`.
 
+## Unreleased (build 49)
+
+- **The Android wrapper's autorun never shipped, because `compiler/backend/apk/wrapper/classes.dex`
+  is a checked-in artifact.** The APK builder copies that dex into every APK byte for byte, so a
+  Java edit without a rebuild changes nothing: `am start --es ruu_mode program` reached the app and
+  every mode showed the report gate. `tools/build-wrapper.sh` rebuilds the dex from the Java in
+  `wrapper/dev/`, prints its sha256 and fails unless the dex contains the autorun strings, and
+  `tests/apk_wrapper_dex.test.js` fails with "the wrapper source and the shipped dex disagree"
+  when the two drift apart. `docs/ANDROID_PLATFORM.md` documents both.
+- **The wrapper menu lays out above the log.** The three buttons are added before the ScrollView,
+  which takes the remaining height with weight 1, so all three are visible without scrolling; a
+  uiautomator dump of the old layout reported the third button at `[0,0][0,0]`.
+- **The wrapper also autoruns from `files/autorun.txt`**, for a package that cannot be launched
+  with extras, and every log line now goes to logcat (`Log.i("ruu", ...)`) as well as to the on
+  screen log, so a stage marker can be read with `adb logcat` instead of a screenshot.
+- **`tools/emu.sh` fails hard.** A stage with no autorun marker and no scene frame is an error, the
+  tap fallback is tried once and also fails the run, an empty screenshot is an error, and a failed
+  stage writes `$SHOTS/<tag>-dump.txt` (am start output, activity state, pid, logcat, app files).
+- **`tools/leak-check.mjs` measures memory growth per iteration.** Peak RSS comes from the kernel's
+  own accounting for one child run at n and at 2n, so nothing depends on a sampling rate: the
+  native backend frees the shapes it claims to free (0.9, -0.6, -0.0 B per iteration) and leaks
+  what `docs/STABILITY.md` says it leaks (113.7 B for a `Vec<string>` push, 158.6 B for a closure
+  capturing a `Vec`). `tests/leak_zero.test.js` pins the freed shapes at zero.
+- **`AGENTS.md` and `docs/AI-GUIDE.md`**: a self-teaching guide for an AI or a new developer, with
+  the syntax cheat sheet, the module list, the commands, how to build an APK, the common mistakes
+  and the honest limits, plus `examples/todo-app/` - a three-screen app with a model, unit tests
+  and a host self test - and `tests/ai_guide.test.js`, which runs the guide's commands.
+
 ## 0.7.0
 
 - Android GL apps: `ruu_gfx_surface_gen()` reports how many times the wrapper has handed the

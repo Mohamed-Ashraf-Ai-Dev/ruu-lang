@@ -114,3 +114,24 @@ RSASSA-PKCS1-v1_5 with SHA-256) followed by a length-prefixed digest. The sequen
 record inside it carry their own length prefix. The signature is over the signed-data contents
 (without the outer prefix), the digest covers the zip entries, the central directory, and the
 end-of-central-directory record with its central-directory offset pointing at the signing block.
+
+## Rebuilding the wrapper (the dex in the tree is the wrapper)
+
+The Java wrapper in `compiler/backend/apk/wrapper/dev/ruu/app0/` is not compiled at APK build
+time. `compiler/backend/apk/wrapper/classes.dex` is a checked-in build artifact, and the APK
+builder copies it into every APK byte for byte. A Java change without a rebuild ships nothing,
+and the APK looks exactly like the old one: that is how a menu with no autorun branch reached the
+emulator while the source in the tree did have it.
+
+    ANDROID_HOME=/path/to/sdk bash tools/build-wrapper.sh
+
+The script finds `android.jar` and `d8` under the SDK, compiles the wrapper with `javac` (or
+`RUU_ECJ=/path/ecj.jar`), runs `d8 --release --min-api 24`, writes the dex, prints its sha256 and
+fails unless the dex contains `ruu_mode`, `autorun.txt` and `intent action=`. `RUU_DEX_OUT=path`
+writes the dex somewhere else, which is how the test compares a fresh build with the committed
+one without touching the tree.
+
+`tests/apk_wrapper_dex.test.js` is the line that keeps the two together: it greps the shipped dex
+for the strings the wrapper needs, and when a Java compiler and d8 are present it rebuilds and
+compares the bytes, failing with "the wrapper source and the shipped dex disagree" when they do
+not match. Run it after every Java edit.

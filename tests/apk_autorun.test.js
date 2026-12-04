@@ -35,5 +35,6 @@ test('the emulator driver starts each stage by extra, not by tapping', () => {
   const firstTap = emu.indexOf('tap_label "');
   assert.ok(firstTap > marker, 'a tap may only be used after the marker check');
   const fallback = emu.slice(marker, firstTap);
-  assert.match(fallback, /ignored --es ruu_mode/, 'the fallback must say the extra was ignored');
+  assert.match(fallback, /--es ruu_mode/, 'the fallback must name the extra that was ignored');
+  assert.match(fallback, /was ignored|were ignored/, 'the fallback must say the extra was ignored');
 });

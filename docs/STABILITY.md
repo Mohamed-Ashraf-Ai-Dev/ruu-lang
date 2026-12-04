@@ -112,7 +112,17 @@ as usable with a fallback, not as load-bearing.
   `to_string` that is compared right away. Everything else leaks until the process ends:
   `Vec<string>`, `Vec` of `Vec` and other nested values, structs and closures that hold a `Vec`,
   a `Vec` passed to a callback, a method or a function the freeing rule does not cover, strings
-  passed to a function, and the web page's own allocations on wasm. Measured by the core and verifier agents (not by the release run): 1,000,000 early-return
+  passed to a function, and the web page's own allocations on wasm.
+  Re-measured on this tree with `node tools/leak-check.mjs` (native rows are exact, from the
+  kernel's peak RSS for one child run at n and at 2n): the three freed shapes above cost 0.9,
+  -0.6 and -0.0 B per iteration, while a `Vec<string>` push costs 113.7 B and a closure capturing
+  a `Vec` costs 158.6 B per iteration, and a struct holding a string is freed natively (-0.2 B).
+  The wasm rows of the same tool are an upper bound from node's own peak RSS (133.7, 37.3 and
+  210.9 B per iteration for the three leaking shapes); the exact wasm figure is
+  `tests/wasm_leak.test.js`, which reads the wasm heap and holds every boundary crossing under
+  4 KB per 100,000 crossings. The native numbers only appear once the loop is long enough: at
+  20,000 iterations the leaking shapes still sit inside the allocator's own footprint, so the
+  tool uses 100,000 and 200,000. Measured by the core and verifier agents (not by the release run): 1,000,000 early-return
   calls, 108 MB before and 9 MB after (native); 1,000,000 calls with 100 pushes each, 978 MB before
   and 9 MB after (native); 100,000 calls on wasm, 166 MB before and 67 MB after (node alone is about
   50 MB). Measured per loop iteration on wasm before these fixes: a `Vec<string>` with one fresh

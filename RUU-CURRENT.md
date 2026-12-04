@@ -16,7 +16,7 @@ of another agent's run rather than a check made here, it says so.
   `channel`, `touch`, `android`, `sqlite`.
 - `engine/` (`gpu`, `text`), `fb/` - the native framebuffer/text/GPU work and its state notes.
 - `examples/`, `conformance/`, `tests/` - 18 top-level example programs, 206 conformance
-  programs, 254 test files.
+  programs, 285 test files.
 
 The vendored C/C++ sources are **not** in this tarball. They ship as three separate
 archives and are unpacked into `compiler/backend/vendor/`: harfbuzz, sqlite, and

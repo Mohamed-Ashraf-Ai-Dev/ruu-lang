@@ -625,6 +625,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     try { new File(dir, "crashlog.txt").delete(); } catch (Throwable ignored) { }
     try { new File(dir, "crash.txt").delete(); } catch (Throwable ignored) { }
     step("onCreate start");
+    // What the launcher actually delivered, in the app's own log: without this, "the extra did
+    // not arrive" and "the extra arrived and was ignored" look identical from outside.
+    try {
+      android.content.Intent it0 = getIntent();
+      String act = it0 == null ? "(none)" : String.valueOf(it0.getAction());
+      String ex = it0 == null ? "(none)" : String.valueOf(it0.getExtras());
+      String dat = it0 == null ? "(none)" : String.valueOf(it0.getData());
+      step("intent action=" + act + " data=" + dat + " extras=" + ex);
+    } catch (Throwable t) { step("intent unreadable: " + describe(t)); }
     note("run marker set, previous files read");
     // Set before anything native is loaded and cleared only by a clean stop, so a death at any
     // point, even one that leaves no crash file, is visible on the next launch. A write that
@@ -822,6 +831,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       if (it == null) return null;
       String m = it.getStringExtra("ruu_mode");
       if (m == null && it.getBooleanExtra("autorun", false)) m = "program";
+      if (m == null) {
+        // A second path that does not depend on the intent arriving at all: a driver with adb
+        // can write files/autorun.txt with `run-as` before launching, and the app reads it.
+        String f = readFile("autorun.txt");
+        if (f != null && f.trim().length() > 0) m = f.trim();
+      }
       if (m == null) return null;
       m = m.trim().toLowerCase(java.util.Locale.ROOT);
       if (m.equals("run")) m = "program";
@@ -848,8 +863,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     tv.setTextIsSelectable(true);
     ScrollView sc = new ScrollView(this);
     sc.addView(tv);
-    box.addView(sc, new LinearLayout.LayoutParams(
-        LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+    // The buttons go ABOVE the log, not below it. With the log carrying weight 1 the buttons
+    // were laid out after it and, on a phone-sized screen, ended up outside the window: a
+    // uiautomator dump showed "3. Run the program" at bounds [0,0][0,0], so every tap at its
+    // centre landed on (0,0) and nothing started. Fixed positions from the top do not depend on
+    // how long the last run's log is.
     Button lib = new Button(this);
     lib.setText("1. Load the library only");
     lib.setOnClickListener((v) -> { forceStrip = true; step("tap: load library only"); root.removeView(box); startLibraryOnly(); });
@@ -865,6 +883,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     run.setOnClickListener((v) -> { forceStrip = true; step("tap: run program"); root.removeView(box); startProgram(); });
     box.addView(run, new LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+    // The log gets whatever height is left, and only it scrolls.
+    box.addView(sc, new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
     root.addView(box, new FrameLayout.LayoutParams(
         FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
     step("report gate shown, waiting for a tap");
@@ -1057,11 +1078,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   }
 
   private void appendLog(String s) {
+    // The file survives a death with no logcat, and logcat is what a driver can watch without
+    // run-as. Both, always: a stage that only reached the file looked like a stage that never ran.
     try {
       FileWriter w = new FileWriter(new File(dir, "crashlog.txt"), true);
       w.write(System.currentTimeMillis() + " " + pkgName + " " + s + "\n");
       w.close();
     } catch (Throwable ignored) { }
+    try { android.util.Log.i("ruu", s); } catch (Throwable ignored) { }
   }
 
   private void showStatus(final String s) {

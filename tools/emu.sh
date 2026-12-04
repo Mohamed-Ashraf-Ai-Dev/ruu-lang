@@ -38,6 +38,7 @@ trap emu_cleanup EXIT
 
 SHOTS=${SHOTS_DIR:-shots}
 mkdir -p "$SHOTS"
+FAILED=0
 
 # The input service is not registered the instant the emulator reports itself booted, and every
 # `adb shell input ...` in that window dies with ServiceNotFoundException (a run was lost to it
@@ -139,7 +140,18 @@ wait_for_log() {
     sleep 2
     i=$((i + 2))
   done
-  echo "::warning::no logcat marker /$pat/ for $pkg within ${max}s" | tee -a "$SHOTS/taps.txt"
+  # The app writes its steps to files/crashlog.txt as well as to logcat; accept either, so a
+  # build that cannot reach logcat still proves the stage started.
+  local i2=0
+  while [ "$i2" -lt "$max" ]; do
+    if adb shell run-as "$pkg" sh -c 'cat files/crashlog.txt' 2>/dev/null | grep -Eq "$pat"; then
+      echo "app log marker /$pat/ for $pkg after ${i2}s (file)" | tee -a "$SHOTS/taps.txt"
+      return 0
+    fi
+    i2=$((i2 + 1))
+    sleep 1
+  done
+  echo "::warning::no logcat or app-log marker /$pat/ for $pkg within ${max}s" | tee -a "$SHOTS/taps.txt"
   return 1
 }
 
@@ -166,6 +178,26 @@ tap_label() {
   set -- $size
   echo "tap '$label' by proportion (uiautomator dump unavailable)" | tee -a "$SHOTS/taps.txt"
   input_cmd tap $(( $1 / 2 )) $(( $2 * 95 / 100 ))
+}
+
+# dump_state <package> <tag> : everything needed to see why a launch did not reach the program.
+# A warning is not enough: three runs went green with a menu screenshot and no scene at all.
+dump_state() {
+  local pkg=$1
+  local tag=$2
+  {
+    echo "== am start output"
+    cat "$SHOTS/launch.txt" 2>/dev/null | tail -20
+    echo "== activities"
+    adb shell dumpsys activity activities 2>&1 | grep -m 20 -E "mResumedActivity|topResumedActivity|$pkg" || true
+    echo "== pidof $pkg"
+    adb shell pidof "$pkg" 2>&1 | tr -d '\r'
+    echo "== crash and main log"
+    adb logcat -d -b crash,main -v brief 2>&1 | tail -200
+    echo "== the app's own files"
+    adb shell run-as "$pkg" sh -c 'ls -l files; echo "-- steps.txt"; cat files/steps.txt; echo "-- autorun.txt"; cat files/autorun.txt' 2>&1
+  } > "$SHOTS/$tag-dump.txt" 2>&1 || true
+  echo "diagnostics: $SHOTS/$tag-dump.txt" | tee -a "$SHOTS/taps.txt"
 }
 
 # shoot <package> <png> <seconds-to-draw>
@@ -201,8 +233,14 @@ launch() {
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
   sleep 1
   if [ -n "$mode" ]; then
+    # Two independent paths to the same place, because one of them failed silently once: the
+    # intent extra, and a file the app reads at launch (written through run-as, which works for a
+    # debuggable APK). If either arrives, the stage starts; steps.txt records which.
+    adb shell run-as "$pkg" sh -c "echo $mode > files/autorun.txt" >/dev/null 2>&1 || \
+      echo "::warning::could not write files/autorun.txt for $pkg (not debuggable?)" | tee -a "$SHOTS/taps.txt"
     adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" --es ruu_mode "$mode" 2>&1 | tee -a "$SHOTS/launch.txt"
   else
+    adb shell run-as "$pkg" sh -c "rm -f files/autorun.txt" >/dev/null 2>&1 || true
     adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" 2>&1 | tee -a "$SHOTS/launch.txt"
   fi
   sleep 5
@@ -225,14 +263,20 @@ run_app() {
     # The stage is already running: the extra chose it at launch. Only if the app never says so
     # does this fall back to a tap, and the log then says the extra was ignored.
     if wait_for_log "$pkg" "autorun $mode" 20; then
-      echo "stage $mode started by --es ruu_mode $mode" | tee -a "$SHOTS/taps.txt"
+      echo "stage $mode started by the launch extra or files/autorun.txt" | tee -a "$SHOTS/taps.txt"
     else
-      echo "::warning::the APK ignored --es ruu_mode $mode; falling back to a tap" | tee -a "$SHOTS/taps.txt"
+      echo "::error::the app never reported 'autorun $mode': the launch extra (--es ruu_mode $mode) was ignored and the stage did not start" | tee -a "$SHOTS/taps.txt"
+      dump_state "$pkg" "$pre-$n"
       case $n in
         1) tap_label "Load the library only" ;;
         2) tap_label "Create the surface only" ;;
         3) tap_label "Run the program" ;;
       esac
+      if ! wait_for_log "$pkg" "autorun $mode" 5; then
+        echo "::error::the tap fallback did not start the stage either; failing this run" | tee -a "$SHOTS/taps.txt"
+        FAILED=1
+        return 1
+      fi
     fi
     if [ "$n" = "3" ]; then
       # "Run the program" is the only step that does real work. Wait for the app to report a
@@ -270,6 +314,11 @@ for p in kit gpu; do
   sz=$(stat -c %s "$SHOTS/$p.png" 2>/dev/null || echo 0)
   echo "$p.png: $sz bytes"
   if [ "$sz" -lt 10000 ]; then
-    echo "::warning::$p.png looks empty ($sz bytes)"
+    echo "::error::$p.png is empty or missing ($sz bytes): the app did not draw" | tee -a "$SHOTS/taps.txt"
+    FAILED=1
   fi
 done
+if [ "$FAILED" != "0" ]; then
+  echo "::error::the emulator run did not show the scene; see $SHOTS/*-dump.txt" | tee -a "$SHOTS/taps.txt"
+  exit 1
+fi
