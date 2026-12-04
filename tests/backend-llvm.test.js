@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, writeFileSync, chmodSync, existsSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { getBackend, UnsupportedByBackend } from '../compiler/backend/index.js';
@@ -55,6 +57,17 @@ function same(src, why) {
   assert.equal(b.stdout, a.stdout, why ?? 'compiled output matches the interpreter');
   assert.equal(b.status, a.status, why ?? 'exit status matches the interpreter');
   return b;
+}
+const vendorDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'compiler', 'backend', 'vendor');
+
+// CI builds host archives only (RUU_VENDOR_HOST_ONLY=1) because these jobs build and test for
+// the host; the device archives need a freestanding target nothing here links, and the emulator
+// workflows build those. A test that needs a device archive therefore skips with the reason
+// stated, never passes silently and never fails for a missing toolchain step.
+function missingCrossArchives() {
+  const need = ['bearssl/libbearssl-x86_64-windows.a', 'bearssl/libbearssl-android.a', 'stb/libstb-x86_64-windows.a', 'stb/libstb-android.a'];
+  const missing = need.filter((f) => !existsSync(join(vendorDir, f)));
+  return missing.length > 0 ? missing.join(' ') : null;
 }
 
 test('the llvm backend reports itself and the artifact is ll + object + native binary', () => {
@@ -1234,7 +1247,9 @@ test('--target x86_64-windows builds a PE32+ executable', opts, () => {
   assert.equal(bytes.readUInt16LE(pe + 4), 0x8664, 'IMAGE_FILE_MACHINE_AMD64');
 });
 
-test('Windows and Android targets build fs::, net::, concurrent:: and crypto programs (never run here)', opts, () => {
+test('Windows and Android targets build fs::, net::, concurrent:: and crypto programs (never run here)', opts, (t) => {
+  const miss = missingCrossArchives();
+  if (miss) { t.skip(`device archives not built here (${miss}): run compiler/backend/vendor/*/build.sh without RUU_VENDOR_HOST_ONLY`); return; }
   const srcs = {
     fs: 'fn main() { match fs::write_text("t.txt", "hi") { Ok(_) => { print("w"); } Err(e) => { print(e.code); } } match fs::read_text("t.txt") { Ok(t) => { print(t); } Err(e) => { print(e.code); } } }',
     net: 'fn main() { let r = net::http_get("http://example.com/"); print("net"); }',
@@ -1272,7 +1287,9 @@ test('--target x86_64-macos and aarch64-macos build Mach-O executables for their
   assert.throws(() => llvm.emit(optimized, { target: 'aarch64-macos', lto: true }), /--lto is not supported for the aarch64-macos target/);
 });
 
-test('img:: links the per-target stb archive; text:: without a per-target archive is a clear error', opts, () => {
+test('img:: links the per-target stb archive; text:: without a per-target archive is a clear error', opts, (t) => {
+  const miss = missingCrossArchives();
+  if (miss) { t.skip(`device archives not built here (${miss}): run compiler/backend/vendor/*/build.sh without RUU_VENDOR_HOST_ONLY`); return; }
   // stb archives exist for every supported target, so an img:: program builds everywhere.
   const { optimized: imgIr } = compileFileToIr(tempProgram('fn main() { let b = crypto::random_bytes(8); print(to_string(img::decode(b))); }'));
   for (const target of ['x86_64-windows', 'aarch64-linux', 'armv7-linux', 'x86_64-macos', 'aarch64-macos']) {

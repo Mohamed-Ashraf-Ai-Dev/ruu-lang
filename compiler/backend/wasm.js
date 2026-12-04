@@ -31,7 +31,7 @@ import { isMainThread, Worker } from 'node:worker_threads';
 if (isMainThread) {
  process.stdout._handle?.setBlocking?.(true);process.stderr._handle?.setBlocking?.(true);
  const forward=(fd,data)=>{let at=0;while(at<data.length){try{at+=writeSync(fd,data,at,data.length-at);}catch(error){if(error?.code==='EPIPE')process.exit(0);if(error?.code==='EINTR')continue;throw error;}}};
- const worker = new Worker(new URL(import.meta.url), { argv: process.argv.slice(2), resourceLimits: { stackSizeMb: 1024 }, stdout: true, stderr: true });
+ const worker = new Worker(new URL(import.meta.url), { argv: process.argv.slice(2), resourceLimits: { stackSizeMb: 64 }, stdout: true, stderr: true });
  const drained=stream=>new Promise(resolve=>stream.on('end',resolve));
  const stdoutDone=drained(worker.stdout),stderrDone=drained(worker.stderr);
  worker.stdout.on('data',data=>forward(1,data));worker.stderr.on('data',data=>forward(2,data));

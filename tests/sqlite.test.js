@@ -56,7 +56,9 @@ test('sqlite: host llvm build runs the full feature program', { skip: (!ZIG && '
   assert.equal(b.status, 0, (b.stdout + b.stderr).slice(-800));
   // cwd is the fs sandbox root; the program creates and deletes ruu-test.db inside it.
   const r = spawnSync(join(out, 'program'), [], { cwd: dir, encoding: 'utf8', timeout: 30000 });
-  assert.equal(r.status, 0, r.stderr);
+  // A null status is a killed or unstartable child, not a failing program: say which, so a red
+  // CI run names the cause (signal, spawn error) instead of only "expected 0, actual null".
+  assert.equal(r.status, 0, `status=${r.status} signal=${r.signal} error=${r.error && r.error.code} stderr=${r.stderr}`);
   assert.equal(r.stdout.trim(), 'ALL PASS', r.stdout);
 });
 

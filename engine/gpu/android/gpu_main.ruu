@@ -32,6 +32,7 @@ import kit;
 import kitdraw;
 import kittext;
 import kittext_gpu;
+import kitfont;
 import kitscroll;
 
 fn status(dir: string, stage: string, extra: string) {
@@ -456,17 +457,14 @@ fn main() {
   kcardbox.id = 41;
   kit::add(&mut kroot, kcardbox);
   let kpx: int64 = (11.0 * f) as int64;
-  var ktexts: Vec<string> = Vec::new();
-  ktexts.push("Ruu widgets");
-  ktexts.push("flexbox, shadow, real text");
-  ktexts.push("Action");
-  ktexts.push("Cancel");
-  ktexts.push("سلام");
-  ktexts.push("RTL row");
   status(dir, "kit-start", "");
-  let km = kittext_gpu::build_metrics(&fnt, kpx, &ktexts);
+  // Widget text goes through the same kitfont path as the kit demo and the web page: IBM Plex
+  // Sans for LTR and the Amiri subset for RTL runs, with the real shaped advances. The big
+  // heading above still uses the atlas path (text_gpu) - it is a GPU text test, not UI text.
+  var ktitles: Vec<string> = Vec::new();
+  let kfk = kitfont::build(&kroot, &ktitles, kpx, kpx, 0 - 1, 0 - 1);
   let kh: int64 = (240.0 * f) as int64;
-  kittext::layout(&mut kroot, kw, kh, &km);
+  kittext::layout(&mut kroot, kw, kh, &kfk.m);
   kitscroll::shift(&mut kroot, kx, ky);
   let kruns = kittext::collect_runs(&kroot);
   let ksaved = kittext::mute(&mut kroot);
@@ -475,7 +473,7 @@ fn main() {
   kitdraw::draw(&kroot, &mut c, &kimgs);
   status(dir, "kitdraw-done", "");
   kittext::unmute(&mut kroot, &ksaved);
-  kittext_gpu::draw_runs_cpu(&mut c, &fnt, &kruns, kpx);
+  if kfk.ok { kitfont::draw_runs(&kfk, &mut c, &kruns, 0 - 1, 0 - 1); } else { kittext_gpu::draw_runs_cpu(&mut c, &fnt, &kruns, kpx); }
   let kitw = kroot.children[0].rect.w;
   let kith = kroot.children[0].rect.h;
   let kchit = kit::hit(&kroot, kx + 4, ky + 4);

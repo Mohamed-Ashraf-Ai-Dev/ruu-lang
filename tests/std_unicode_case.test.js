@@ -21,5 +21,8 @@ test('unicode_case.js matches the case mapping of this JavaScript engine', (t) =
       `Unicode ${process.versions.unicode}; byte comparison is only meaningful on the same version`);
     return;
   }
-  assert.equal(text, generate());
+  // Compare the mapping, not the engine string: the header records which node produced the
+  // file, and a different node version with the same Unicode version must not fail the test.
+  const strip = (t) => t.replace(/^\/\/ Engine: .*$/m, '');
+  assert.equal(strip(text), strip(generate()));
 });

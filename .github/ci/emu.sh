@@ -190,6 +190,11 @@ shoot() {
 launch() {
   local pkg=$1
   adb logcat -c >/dev/null 2>&1 || true
+  # Home first, so the app gets onStop and clears its running marker: a force-stop straight
+  # from the foreground leaves the marker set and the next launch reports a run that did not
+  # finish, which is exactly what a deliberate stop is not.
+  adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+  sleep 1
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
   sleep 1
   adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" 2>&1 | tee -a "$SHOTS/launch.txt"
@@ -224,6 +229,8 @@ run_app() {
       sleep 15
       shoot "$pkg" "$pre-3-late.png" 0
     fi
+    adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+    sleep 1
     adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
   done
   # The two names the earlier runs uploaded, so downstream readers keep working.

@@ -221,8 +221,8 @@ test('every conformance program the wasm backend accepts matches ruu run', opts,
       const d = tempDir();
       for (const f of artifact.files) writeFileSync(join(d, f.path), f.contents);
       const b = spawnSync(process.execPath, ['--no-warnings', join(d, 'program.mjs')], { encoding: 'utf8' });
-      assert.equal(b.stdout, a.stdout, `${file}: stdout`);
-      assert.equal(b.status, a.status, `${file}: exit status`);
+      assert.equal(b.stdout, a.stdout, `${file}: stdout (wasm stderr=${b.stderr.slice(0, 400)} signal=${b.signal} error=${b.error && b.error.code})`);
+      assert.equal(b.status, a.status, `${file}: exit status (signal=${b.signal} error=${b.error && b.error.code} stderr=${b.stderr.slice(0, 400)})`);
   }
 });
 

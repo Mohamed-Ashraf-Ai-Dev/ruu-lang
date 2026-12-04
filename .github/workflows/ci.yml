@@ -90,11 +90,16 @@ jobs:
     name: test (node ${{ matrix.node }})
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # The full battery took 3263 s of a 3600 s limit on run 21: 90 minutes so a slow suite
+    # cannot kill a run that was about to pass.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        node: [20, 22]
+        # Node 22 only. The browser suites need the global WebSocket that node 22 has and
+        # node 20 does not; node 20 is end-of-life, and six tests that cannot run there are
+        # worse than an honest single-version matrix. The local battery runs node 22 too.
+        node: [22]
     steps:
       - uses: actions/checkout@v4
 
@@ -155,6 +160,13 @@ jobs:
           done
           ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
           ls -l */*.a
+
+      # The wasm suites spawn zig cc and a node worker per case, so a few of them at once can
+      # starve a 4-core runner: children then die with no output and a null status, which reads
+      # as a wrong answer instead of a load problem. They run in their own serial lane; the rest
+      # of the battery keeps the default concurrency.
+      - name: Test (wasm suites, serial lane)
+        run: node --test --test-concurrency=1 tests/backend-wasm.test.js tests/backend-wasm-canvas.test.js tests/gfx_wasm_apps.test.js
 
       - name: Test
         run: npm test

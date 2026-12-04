@@ -832,8 +832,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       .append("  api ").append(android.os.Build.VERSION.SDK_INT)
       .append("  abi ").append(android.os.Build.SUPPORTED_ABIS.length > 0 ? android.os.Build.SUPPORTED_ABIS[0] : "?").append('\n');
     if (prevMark.trim().length() > 0) {
-      sb.append("LAST RUN DID NOT FINISH (marker still set: ").append(prevMark.trim()).append(")\n");
-      reportBad = true;
+      // The marker alone is not a crash: a process can be killed while it was running with no
+      // fault of its own. Say what is known, and only turn the report red when there is real
+      // crash evidence (a crash file or a native tombstone) to go with it.
+      if (prevCrash.trim().length() > 0) {
+        sb.append("LAST RUN DID NOT FINISH (marker still set: ").append(prevMark.trim()).append(")\n");
+        reportBad = true;
+      } else {
+        sb.append("previous run did not shut down cleanly (marker: ").append(prevMark.trim()).append("; no crash recorded)\n");
+      }
     } else {
       sb.append("last run marker: clear (previous run ended cleanly)\n");
     }
@@ -873,7 +880,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   }
 
   @Override protected void onStart() { super.onStart(); step("onStart"); }
-  @Override protected void onStop() { super.onStop(); step("onStop"); }
+  @Override protected void onStop() {
+    super.onStop();
+    step("onStop");
+    // A run that reached a deliberate background transition is not a crashed run: clear the
+    // running marker here too, so a stop by the system, a swipe away or the screenshot script's
+    // force-stop after Home never reads as "LAST RUN DID NOT FINISH" on the next launch. Only a
+    // death while foreground (no onStop, no onDestroy) leaves the marker for the next launch.
+    try { new File(dir, "running.txt").delete(); } catch (Throwable ignored) { }
+  }
   @Override public void onAttachedToWindow() { super.onAttachedToWindow(); step("attached to window"); }
   @Override public void onWindowFocusChanged(boolean has) { super.onWindowFocusChanged(has); step("window focus " + has); }
 
