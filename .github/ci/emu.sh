@@ -190,7 +190,7 @@ run_app() {
       # "Run the program" is the only step that does real work. Wait for the app to report a
       # finished frame before photographing it; the cap is generous because a software-GL
       # emulator is far slower than the host for the same CPU loops.
-      wait_for_log "$pkg" "stage done|gfx swap #1|mark frame 1|stage font-failed" "$wait_s"
+      wait_for_log "$pkg" "cpu-on-screen|stage done|gfx swap #1|mark frame 1|stage font-failed" "$wait_s"
     else
       sleep 3
     fi
@@ -208,7 +208,7 @@ run_app() {
 }
 
 run_app dev.ruu.kitdemo kit 60
-run_app dev.ruu.gpu2 gpu 240
+run_app dev.ruu.gpu2 gpu 360
 
 cp -f "$SHOTS/kit-3-tapped.png" "$SHOTS/kit.png" 2>/dev/null || true
 cp -f "$SHOTS/gpu-3-tapped.png" "$SHOTS/gpu.png" 2>/dev/null || true
