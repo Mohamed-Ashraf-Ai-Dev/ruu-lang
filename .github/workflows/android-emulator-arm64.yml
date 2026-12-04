@@ -93,28 +93,43 @@ jobs:
           path: ~/.ruu/keystore
           key: ruu-debug-keystore-v1
 
+
+      # When the persistent device key exists as a secret, sign with it instead of the cached
+      # debug key, so device builds install over each other. See docs/DEVICE-BUILDS.md.
+      - name: Use the persistent signing key when present
+        run: |
+          if [ -n "${{ secrets.RUU_KEYSTORE_JSON }}" ]; then
+            mkdir -p ~/.ruu/keystore
+            printf '%s' '${{ secrets.RUU_KEYSTORE_JSON }}' > ~/.ruu/keystore/debug.json
+            chmod 600 ~/.ruu/keystore/debug.json
+            echo "signing with the persistent device key"
+          fi
+
       - name: Build the demo APKs
         run: |
           set -euo pipefail
           export RUU_ZIG="$HOME/zig/zig"
           mkdir -p out
-          node bin/ruu.js build android examples/kit-demo/kitdemo.ruu --package=dev.ruu.kitdemo --name="Ruu Kit" --version-code=16 --cap=env --out=out
-          node bin/ruu.js build android engine/gpu/android/gpu_main.ruu --package=dev.ruu.gpu2 --name="Ruu GPU" --version-code=16 --out=out
+          node bin/ruu.js build android examples/kit-demo/kitdemo.ruu --package=dev.ruu.kitdemo --name="Ruu Kit" --version-code=17 --cap=env --out=out
+          node bin/ruu.js build android engine/gpu/android/gpu_main.ruu --package=dev.ruu.gpu2 --name="Ruu GPU" --version-code=17 --out=out
           ls -l out
           shasum -a 256 out/*.apk
 
+      # Boot the AVD ourselves: the action runs its own `adb shell input keyevent 82` after
+      # boot, before `script:`, and it dies with ServiceNotFoundException whenever the input
+      # service lags the boot broadcast - an unretryable flake inside the action.
+      - name: Create the AVD
+        run: |
+          set -euo pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "system-images;android-30;google_apis;arm64-v8a" >/dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n emu -k "system-images;android-30;google_apis;arm64-v8a" --device pixel_5 --force
+
       - name: Run both apps in the emulator and screenshot
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 30
-          target: google_apis
-          arch: arm64-v8a
-          profile: pixel_5
-          disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          # The emulator action runs each line of `script:` in its own shell, so the work lives
-          # in one script file instead of an inline loop.
-          script: bash .github/ci/emu.sh
+        env:
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+        run: |
+          bash .github/ci/emu-boot.sh
+          bash .github/ci/emu.sh
 
       - uses: actions/upload-artifact@v4
         if: always()
