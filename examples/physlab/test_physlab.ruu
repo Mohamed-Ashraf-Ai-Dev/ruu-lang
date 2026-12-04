@@ -1,0 +1,105 @@
+// Physics checks for PhysLab: each experiment is compared with its closed-form answer.
+// Run: node bin/ruu.js test examples/physlab/test_physlab.ruu --module-root=examples/gfx --module-root=examples/physlab
+import physlab;
+
+fn absf(x: float64) -> float64 { if x < 0.0 { return 0.0 - x; } return x; }
+
+fn test_projectile_range_matches_formula() {
+  var app = physlab::new_app();
+  physlab::on_down(&mut app, 300, 70);
+  physlab::on_up(&mut app, 300, 70);          // LAUNCH
+  var n: int64 = 0;
+  while app.p_fly && n < 2000 { physlab::update(&mut app); n += 1; }
+  // 45 deg, 24 m/s: R = v^2 sin(2a) / g = 576 / 9.81
+  let expect = 576.0 / 9.81;
+  assert !app.p_fly, "the projectile lands";
+  assert absf(app.p_range - expect) < 0.05, "range " + to_string(app.p_range) + " vs " + to_string(expect);
+  let hmax = 576.0 * 0.5 / 19.62;
+  assert absf(app.p_maxh - hmax) < 0.3, "max height";
+}
+
+fn test_pendulum_period_small_angle() {
+  var app = physlab::new_app();
+  app.scene = 1;
+  app.d_th0 = 0.1; app.d_len = 2.0;
+  app.d_th = 0.1; app.d_w = 0.0;
+  var prev = app.d_th;
+  var first: int64 = -1;
+  var second: int64 = -1;
+  var f: int64 = 0;
+  while f < 1500 && second < 0 {
+    physlab::update(&mut app);
+    f += 1;
+    if prev < 0.0 && app.d_th >= 0.0 {
+      if first < 0 { first = f; } else { second = f; }
+    }
+    prev = app.d_th;
+  }
+  assert second > 0, "two upward zero crossings";
+  let period = (second - first) as float64 / 60.0;
+  let expect = 6.283185 * 0.4515 ;            // 2 pi sqrt(2.0 / 9.81)
+  assert absf(period - expect) < 0.05, "period " + to_string(period) + " vs " + to_string(expect);
+}
+
+fn test_pendulum_energy_never_grows() {
+  var app = physlab::new_app();
+  app.scene = 1;
+  let e0 = physlab::scene_energy_note(&app);
+  var worst = 0.0;
+  var f: int64 = 0;
+  while f < 1200 {
+    physlab::update(&mut app);
+    let e = physlab::scene_energy_note(&app);
+    if e - e0 > worst { worst = e - e0; }
+    f += 1;
+  }
+  assert worst < 0.01, "energy above the start by " + to_string(worst);
+}
+
+fn test_spring_period() {
+  var app = physlab::new_app();
+  app.scene = 2;
+  app.s_c = 0.0; app.s_k = 25.0;            // w = 5 rad/s, T = 1.2566 s
+  app.s_x = 1.0; app.s_v = 0.0;
+  var prev = app.s_x;
+  var first: int64 = -1;
+  var second: int64 = -1;
+  var f: int64 = 0;
+  while f < 900 && second < 0 {
+    physlab::update(&mut app);
+    f += 1;
+    if prev > 0.0 && app.s_x <= 0.0 {
+      if first < 0 { first = f; } else { second = f; }
+    }
+    prev = app.s_x;
+  }
+  assert second > 0, "two downward zero crossings";
+  let period = (second - first) as float64 / 60.0;
+  assert absf(period - 1.2566) < 0.03, "period " + to_string(period);
+}
+
+fn test_orbit_conserves_energy() {
+  var app = physlab::new_app();
+  app.scene = 3;
+  let e0 = physlab::scene_energy_note(&app);
+  var f: int64 = 0;
+  while f < 900 { physlab::update(&mut app); f += 1; }
+  let e1 = physlab::scene_energy_note(&app);
+  assert absf(e1 - e0) < absf(e0) * 0.01, "energy drift " + to_string(e1 - e0) + " from " + to_string(e0);
+}
+
+fn test_balls_stay_inside_the_box() {
+  var app = physlab::new_app();
+  app.scene = 4;
+  var f: int64 = 0;
+  while f < 600 { physlab::update(&mut app); f += 1; }
+  var i: uint64 = 0;
+  var ok = true;
+  while i < app.c_ids.len() {
+    let id = app.c_ids[i];
+    let b = app.c_w.bodies[id as uint64];
+    if b.x < 0.0 || b.x > 18.0 || b.y < 0.0 || b.y > 17.4 { ok = false; }
+    i += 1;
+  }
+  assert ok, "every ball is inside the walls";
+}

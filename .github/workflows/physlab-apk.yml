@@ -1,0 +1,29 @@
+name: PhysLab APK
+on:
+  workflow_dispatch:
+  push:
+    paths: ['examples/physlab/**', '.github/workflows/physlab-apk.yml']
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Physics tests (interpreter)
+        run: |
+          node bin/ruu.js test examples/physlab/test_physlab.ruu \
+            --module-root=examples/gfx --module-root=examples/physlab \
+            --test-steps=100000000 --test-timeout-ms=120000
+      - name: Install zig (the llvm/Android backend needs it)
+        run: |
+          curl -sL -o zig.tar.xz https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+          tar xf zig.tar.xz
+          echo "RUU_ZIG=$PWD/zig-x86_64-linux-0.17.1/zig" >> "$GITHUB_ENV"
+      - name: Build the APK
+        run: |
+          node bin/ruu.js build android examples/physlab/main.ruu \
+            --package=com.moashraf.physlab --name=PhysLab --version-code=1 --out=out
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with: { name: PhysLab-apk, path: out/*.apk }

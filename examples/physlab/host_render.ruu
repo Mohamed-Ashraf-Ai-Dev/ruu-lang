@@ -1,0 +1,19 @@
+// Host harness: simulate each scene, print physics checks, write PPM frames (needs --fs-root).
+import gfx;
+import physlab;
+
+fn main() {
+  var app = physlab::new_app();
+  var s: int64 = 0;
+  while s < 5 {
+    app.scene = s;
+    if s == 0 { physlab::on_down(&mut app, 300, 70); physlab::on_up(&mut app, 300, 70); }
+    var f: int64 = 0;
+    while f < 120 { physlab::update(&mut app); f += 1; }
+    var c = gfx::new_canvas(physlab::logical_w(), physlab::logical_h());
+    physlab::draw(&app, &mut c);
+    print("scene " + to_string(s) + " checksum " + to_string(gfx::checksum(&c)));
+    fs::write_text("scene" + to_string(s) + ".ppm", gfx::ppm(&c));
+    s += 1;
+  }
+}

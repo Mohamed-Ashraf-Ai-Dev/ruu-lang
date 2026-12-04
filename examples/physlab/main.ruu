@@ -1,0 +1,66 @@
+// PhysLab: Android entry. Runs the lab from physlab.ruu on a 360x640 logical canvas and presents it
+// scaled by an integer factor (nearest sampling), centred on the surface. Touch events arrive in
+// surface pixels, so they are mapped back into the logical canvas before the lab sees them.
+import gfx;
+import physlab;
+import touch;
+
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
+extern "C" fn ruu_gfx_ready() -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+fn run_lab() {
+  // The surface size is only known once EGL is up.
+  var up: int64 = 0;
+  var tries: int64 = 0;
+  while up == 0 && tries < 300 {
+    up = unsafe { ruu_gfx_ready() };
+    if up == 0 { unsafe { ruu_gfx_sleep(10); } }
+    tries += 1;
+  }
+  var sw: int64 = unsafe { ruu_gfx_width() };
+  var sh: int64 = unsafe { ruu_gfx_height() };
+  if sw < 360 { sw = 360; }
+  if sh < 640 { sh = 640; }
+  var k: int64 = sw / 360;
+  let kh = sh / 640;
+  if kh < k { k = kh; }
+  if k < 1 { k = 1; }
+  let dw = 360 * k;
+  let dh = 640 * k;
+  let ox = (sw - dw) / 2;
+  let oy = (sh - dh) / 2;
+
+  var app = physlab::new_app();
+  var c = gfx::new_canvas(physlab::logical_w(), physlab::logical_h());
+  while true {
+    let evs = touch::poll();
+    var i: uint64 = 0;
+    while i < evs.len() {
+      let e = evs[i];
+      let lx = (e.x - ox) / k;
+      let ly = (e.y - oy) / k;
+      if e.kind == "down" { physlab::on_down(&mut app, lx, ly); }
+      else if e.kind == "move" { physlab::on_move(&mut app, lx, ly); }
+      else if e.kind == "up" { physlab::on_up(&mut app, lx, ly); }
+      else if e.kind == "cancel" { physlab::on_up(&mut app, -1, -1); }
+      i += 1;
+    }
+    physlab::update(&mut app);
+    physlab::draw(&app, &mut c);
+    unsafe {
+      ruu_gfx_clear(10, 14, 32);
+      ruu_gfx_blit_rect(ox, oy, dw, dh);
+      ruu_gfx_swap();
+      ruu_gfx_sleep(8);
+    }
+  }
+}
+
+fn main() {
+  run_lab();
+}
