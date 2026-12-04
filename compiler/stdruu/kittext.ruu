@@ -36,18 +36,19 @@ pub struct Metrics {
   pub ascii: Vec<int64>,       // 128 advances for code points 0..127 (-1 = use def_w)
   pub strs: Vec<string>,       // exact-string overrides (shaped widths)
   pub strw: Vec<int64>,
+  pub strh: Vec<int64>,        // exact-string line-height overrides (-1 = use line_h)
 }
 
 // The default: identical numbers to kit::measure and kit::line_height.
 pub fn fixed_metrics() -> Metrics {
-  return Metrics { custom: false, line_h: 20, def_w: 8, ascii: Vec::new(), strs: Vec::new(), strw: Vec::new() };
+  return Metrics { custom: false, line_h: 20, def_w: 8, ascii: Vec::new(), strs: Vec::new(), strw: Vec::new(), strh: Vec::new() };
 }
 
 pub fn table_metrics(def_w: int64, line_h: int64) -> Metrics {
   var a: Vec<int64> = Vec::new();
   var i: int64 = 0;
   while i < 128 { a.push(0 - 1); i += 1; }
-  return Metrics { custom: true, line_h: line_h, def_w: def_w, ascii: a, strs: Vec::new(), strw: Vec::new() };
+  return Metrics { custom: true, line_h: line_h, def_w: def_w, ascii: a, strs: Vec::new(), strw: Vec::new(), strh: Vec::new() };
 }
 
 // Sets the advance of an ASCII code point (0..127); others use def_w.
@@ -64,6 +65,30 @@ pub fn set_text_width(m: &mut Metrics, text: string, w: int64) {
   }
   m.strs.push(text);
   m.strw.push(w);
+  m.strh.push(0 - 1);
+}
+
+// Sets the exact width AND line height of a whole string (wins over per-glyph advances and
+// the table line height for this text only).
+pub fn set_text_metrics(m: &mut Metrics, text: string, w: int64, h: int64) {
+  var i: uint64 = 0;
+  while i < m.strs.len() {
+    if m.strs[i] == text { m.strw[i] = w; m.strh[i] = h; return; }
+    i += 1;
+  }
+  m.strs.push(text);
+  m.strw.push(w);
+  m.strh.push(h);
+}
+
+// Line height of a text: its exact override when set, else the table line height.
+fn text_h(m: &Metrics, t: string) -> int64 {
+  var i: uint64 = 0;
+  while i < m.strs.len() {
+    if m.strs[i] == t && m.strh[i] >= 0 { return m.strh[i]; }
+    i += 1;
+  }
+  return m.line_h;
 }
 
 fn byte_at(b: bytes, i: int64) -> int64 {
@@ -148,7 +173,7 @@ pub fn apply(b: &mut kit::Box, m: &Metrics) {
     if leafy {
       let tx = b.children[i].text;
       let w = measure(m, tx);
-      let h = m.line_h;
+      let h = text_h(m, tx);
       if b.children[i].main_size.kind == "hug" {
         if is_row { b.children[i].main_size = kit::fixed(w); } else { b.children[i].main_size = kit::fixed(h); }
       }

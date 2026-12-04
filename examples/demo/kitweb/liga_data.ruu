@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// liga_data: Latin standard ligatures of the subset Amiri, probed with HarfBuzz.
+// Maps codepoint pairs/triples to the ligature glyph id; 0 when none.
+pub fn lig2(c1: int64, c2: int64) -> int64 {
+  if c1 == 102 && c2 == 98 { return 1681; }
+  if c1 == 102 && c2 == 102 { return 1676; }
+  if c1 == 102 && c2 == 104 { return 1685; }
+  if c1 == 102 && c2 == 105 { return 1677; }
+  if c1 == 102 && c2 == 106 { return 1687; }
+  if c1 == 102 && c2 == 107 { return 1683; }
+  if c1 == 102 && c2 == 108 { return 1679; }
+  return 0;
+}
+pub fn lig3(c1: int64, c2: int64, c3: int64) -> int64 {
+  if c1 == 102 && c2 == 102 && c3 == 105 { return 1678; }
+  if c1 == 102 && c2 == 102 && c3 == 108 { return 1680; }
+  return 0;
+}

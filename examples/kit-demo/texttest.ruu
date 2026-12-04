@@ -1,0 +1,80 @@
+// texttest: glyph-coverage selftest for the kitfont text path (kit.ruu tokens fonts:
+// IBM Plex Sans subset for LTR, Amiri subset for RTL). For every printable ASCII char,
+// every standard Latin ligature sequence, accented Latin, and Arabic, it draws the text
+// and asserts real ink in the painted pixels - a missing glyph must fail, never pass
+// silently. Run: ruu run examples/kit-demo/texttest.ruu (host), prints INK-OK or INK-FAIL.
+
+import kit;
+import kittext;
+import kitfont;
+import ttf;
+import shape;
+import gfx;
+
+fn ink_in(c: &gfx::Canvas, x0: int64, y0: int64, x1: int64, y1: int64) -> int64 {
+  var n: int64 = 0;
+  var y = y0 as int32;
+  while y < y1 as int32 {
+    var x = x0 as int32;
+    while x < x1 as int32 {
+      if gfx::px_get(c, x, y) != gfx::rgba(255, 255, 255, 255) { n += 1; }
+      x += 1;
+    }
+    y += 1;
+  }
+  return n;
+}
+
+fn main() {
+  var fails: int64 = 0;
+  var root = kit::box_col(4, kit::pad(0));
+  kit::add(&mut root, kit::leaf("x", kit::hug(), kit::hug()));
+  let titles: Vec<string> = Vec::new();
+  var fk = kitfont::build(&root, &titles, 20, 20, 26, 26);
+  if !fk.ok { print("INK-FAIL font load"); return; }
+  if !fk.ok_rtl { print("INK-FAIL rtl font load"); return; }
+  var c = gfx::new_canvas(400, 120);
+  let px: int64 = 20;
+  let base: int64 = 80 * 256;
+  let black = gfx::rgba(0, 0, 0, 255);
+  let white = gfx::rgba(255, 255, 255, 255);
+  // every printable ASCII char, individually
+  let ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{{|}}~";
+  let cs = string::chars(ascii);
+  var i: uint64 = 0;
+  while i < cs.len() {
+    gfx::clear(&mut c, white);
+    shape::draw_ltr(&mut c, &fk.f, cs[i], 10 * 256, base, px, black);
+    let cp = 32 + (i as int64);
+    let w = (ttf::advance_fp(&fk.f, ttf::glyph_id(&fk.f, cp), px) + 255) / 256 + 4;
+    if cs[i] != " " {
+      if ink_in(&c, 10, 30, 10 + w, 100) == 0 { print("INK-FAIL ascii cp=" + to_string(cp)); fails += 1; }
+    }
+    i += 1;
+  }
+  // ligature sequences: ink present, and the ligature contributes width (no collapse)
+  var ligs: Vec<string> = Vec::new();
+  ligs.push("fi"); ligs.push("fl"); ligs.push("ff"); ligs.push("ffi"); ligs.push("ffl");
+  ligs.push("finds"); ligs.push("kit::hit finds"); ligs.push("office"); ligs.push("fluff");
+  i = 0;
+  while i < ligs.len() {
+    gfx::clear(&mut c, white);
+    shape::draw_ltr(&mut c, &fk.f, ligs[i], 10 * 256, base, px, black);
+    let w = (shape::measure_ltr(&fk.f, ligs[i], px) + 255) / 256 + 4;
+    if ink_in(&c, 10, 30, 10 + w, 100) == 0 { print("INK-FAIL lig " + ligs[i]); fails += 1; }
+    i += 1;
+  }
+  gfx::clear(&mut c, white);
+  let wfi = shape::measure_ltr(&fk.f, "finds", px);
+  let wnd = shape::measure_ltr(&fk.f, "nds", px);
+  if wfi <= wnd { print("INK-FAIL lig width finds<=nds"); fails += 1; }
+  // accented Latin (outside the subset): must draw .notdef ink, not nothing
+  gfx::clear(&mut c, white);
+  shape::draw_ltr(&mut c, &fk.f, "ÀéîõÇ", 10 * 256, base, px, black);
+  if ink_in(&c, 10, 30, 200, 100) == 0 { print("INK-FAIL accented notdef"); fails += 1; }
+  // Arabic via the RTL font
+  gfx::clear(&mut c, white);
+  shape::draw_rtl(&mut c, &fk.fr, "العربية", 300 * 256, base, px, black);
+  if ink_in(&c, 10, 30, 310, 100) == 0 { print("INK-FAIL arabic"); fails += 1; }
+  if fails == 0 { print("INK-OK"); } else { print("INK-FAILS=" + to_string(fails)); }
+}

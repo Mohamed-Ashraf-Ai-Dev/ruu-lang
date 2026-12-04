@@ -74,6 +74,43 @@ pub struct Shaped {
 
 // Shape one Arabic run: cps[a..b] are Arabic letters and marks. Marks stay in the
 // stream right after their base letter, flagged as marks.
+
+// Amiri-subset tables (liga_data, kern_data) are keyed by Amiri glyph ids: they apply only
+// when the font IS that subset (334 glyphs, upem 1000). For any other font the standard
+// Latin ligatures are resolved through the font's own cmap (U+FB00..FB04), and kern pairs
+// are skipped - a wrong-font gid must never substitute or shift a glyph.
+fn amiri(f: &ttf::Font) -> bool { return f.num_glyphs == 334 && f.upe == 1000; }
+
+fn lig2_cp(c1: int64, c2: int64) -> int64 {
+  if c1 == 102 && c2 == 102 { return 0xFB00; }
+  if c1 == 102 && c2 == 105 { return 0xFB01; }
+  if c1 == 102 && c2 == 108 { return 0xFB02; }
+  return 0;
+}
+
+fn lig3_cp(c1: int64, c2: int64, c3: int64) -> int64 {
+  if c1 == 102 && c2 == 102 && c3 == 105 { return 0xFB03; }
+  if c1 == 102 && c2 == 102 && c3 == 108 { return 0xFB04; }
+  return 0;
+}
+
+// Resolves a Latin ligature pair/triple to a glyph id in `f`: the font's own cmap first
+// (works for any font that ships the ligature), then the Amiri-subset tables when the font
+// is that subset; 0 when neither has it, and the caller falls back to the base glyphs.
+fn lig2_gid(f: &ttf::Font, c1: int64, c2: int64) -> int64 {
+  let g = ttf::glyph_id(f, lig2_cp(c1, c2));
+  if g > 0 { return g; }
+  if amiri(f) { return liga_data::lig2(c1, c2); }
+  return 0;
+}
+
+fn lig3_gid(f: &ttf::Font, c1: int64, c2: int64, c3: int64) -> int64 {
+  let g = ttf::glyph_id(f, lig3_cp(c1, c2, c3));
+  if g > 0 { return g; }
+  if amiri(f) { return liga_data::lig3(c1, c2, c3); }
+  return 0;
+}
+
 pub fn shape_arabic(cps: &Vec<int64>, a: int64, b: int64) -> Shaped {
   var out = Shaped { gids: Vec::new(), cps: Vec::new(), mark: Vec::new() };
   // class per position: -1 mark, 0/1/2 joining class of a letter
@@ -189,6 +226,21 @@ fn translate(p: &mut paths::Path, dx: int64, dy: int64) {
 fn draw_gid_at(c: &mut gfx::Canvas, f: &ttf::Font, gid: int64, x_fp: int64, y_base_fp: int64, px: int64, color: uint32) {
   var p = ttf::glyph_path(f, gid, px);
   translate(&mut p, x_fp, y_base_fp);
+  if gid == 0 && p.xs.len() == 0 {
+    // Synthesized .notdef: the subset's glyph 0 can be empty, and an unmapped codepoint must
+    // draw a visible placeholder, never nothing. A hollow box the width of the advance.
+    let x = (x_fp / 256) as int32;
+    let yb = (y_base_fp / 256) as int32;
+    let w = (ttf::advance_fp(f, 0, px) / 256) as int32;
+    let h = ttf::cap_px(f, px) as int32;
+    if w > 2 && h > 2 {
+      gfx::hline(c, x + 1, yb - h, w - 2, color);
+      gfx::hline(c, x + 1, yb - 1, w - 2, color);
+      gfx::vline(c, x + 1, yb - h, h - 1, color);
+      gfx::vline(c, x + w - 2, yb - h, h - 1, color);
+    }
+    return;
+  }
   paths::fill_nonzero(c, &p, color);
 }
 
@@ -291,7 +343,7 @@ pub fn layout_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: i
           if gid < 0 { gid = ttf::glyph_id(f, mirror_of(sh.cps[k as uint64])); }
           let adv = ttf::advance_fp(f, gid, px);
           xr = xr - adv;
-          if last_gid >= 0 { xr = xr - ttf::scale_fp(f, kern_data::adj(last_gid, gid), px); }
+          if last_gid >= 0 && amiri(f) { xr = xr - ttf::scale_fp(f, kern_data::adj(last_gid, gid), px); }
           out.push(gid); out.push(xr); out.push(y_base);
           last_gid = gid; last_adv = adv; last_origin = xr;
           last_mark_cp = -1;
@@ -307,16 +359,16 @@ pub fn layout_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: i
         var g: int64 = 0 - 1;
         var used: int64 = 1;
         if k + 2 < b {
-          let g3 = liga_data::lig3(cps[k as uint64], cps[(k + 1) as uint64], cps[(k + 2) as uint64]);
-          if g3 > 0 { g = g3; used = 3; }
+          let g3 = lig3_gid(f, cps[k as uint64], cps[(k + 1) as uint64], cps[(k + 2) as uint64]);
+          if g3 > 0 && g3 < f.num_glyphs { g = g3; used = 3; }
         }
         if g < 0 && k + 1 < b {
-          let g2 = liga_data::lig2(cps[k as uint64], cps[(k + 1) as uint64]);
-          if g2 > 0 { g = g2; used = 2; }
+          let g2 = lig2_gid(f, cps[k as uint64], cps[(k + 1) as uint64]);
+          if g2 > 0 && g2 < f.num_glyphs { g = g2; used = 2; }
         }
         if g < 0 { g = ttf::glyph_id(f, cps[k as uint64]); }
         w += ttf::advance_fp(f, g, px);
-        if pg >= 0 { w += ttf::scale_fp(f, kern_data::adj(pg, g), px); }
+        if pg >= 0 && amiri(f) { w += ttf::scale_fp(f, kern_data::adj(pg, g), px); }
         pg = g;
         k += used;
       }
@@ -327,17 +379,17 @@ pub fn layout_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: i
         var gid: int64 = 0 - 1;
         var used: int64 = 1;
         if k + 2 < b {
-          let g3 = liga_data::lig3(cps[k as uint64], cps[(k + 1) as uint64], cps[(k + 2) as uint64]);
-          if g3 > 0 { gid = g3; used = 3; }
+          let g3 = lig3_gid(f, cps[k as uint64], cps[(k + 1) as uint64], cps[(k + 2) as uint64]);
+          if g3 > 0 && g3 < f.num_glyphs { gid = g3; used = 3; }
         }
         if gid < 0 && k + 1 < b {
-          let g2 = liga_data::lig2(cps[k as uint64], cps[(k + 1) as uint64]);
-          if g2 > 0 { gid = g2; used = 2; }
+          let g2 = lig2_gid(f, cps[k as uint64], cps[(k + 1) as uint64]);
+          if g2 > 0 && g2 < f.num_glyphs { gid = g2; used = 2; }
         }
         if gid < 0 { gid = ttf::glyph_id(f, cps[k as uint64]); }
         out.push(gid); out.push(x); out.push(y_base);
         x += ttf::advance_fp(f, gid, px);
-        if pg >= 0 { x += ttf::scale_fp(f, kern_data::adj(pg, gid), px); }
+        if pg >= 0 && amiri(f) { x += ttf::scale_fp(f, kern_data::adj(pg, gid), px); }
         pg = gid;
         k += used;
       }
@@ -370,17 +422,17 @@ pub fn layout_ltr(f: &ttf::Font, s: string, x_left: int64, y_base: int64, px: in
     var gid: int64 = 0 - 1;
     var used: uint64 = 1;
     if i + 2 < cps.len() {
-      let g3 = liga_data::lig3(cps[i], cps[i + 1], cps[i + 2]);
-      if g3 > 0 { gid = g3; used = 3; }
+      let g3 = lig3_gid(f, cps[i], cps[i + 1], cps[i + 2]);
+      if g3 > 0 && g3 < f.num_glyphs { gid = g3; used = 3; }
     }
     if gid < 0 && i + 1 < cps.len() {
-      let g2 = liga_data::lig2(cps[i], cps[i + 1]);
-      if g2 > 0 { gid = g2; used = 2; }
+      let g2 = lig2_gid(f, cps[i], cps[i + 1]);
+      if g2 > 0 && g2 < f.num_glyphs { gid = g2; used = 2; }
     }
     if gid < 0 { gid = ttf::glyph_id(f, cps[i]); }
     out.push(gid); out.push(x); out.push(y_base);
     x += ttf::advance_fp(f, gid, px);
-    if pg >= 0 { x += ttf::scale_fp(f, kern_data::adj(pg, gid), px); }
+    if pg >= 0 && amiri(f) { x += ttf::scale_fp(f, kern_data::adj(pg, gid), px); }
     pg = gid;
     i += used;
   }
@@ -457,12 +509,12 @@ pub fn measure_rtl(f: &ttf::Font, s: string, px: int64) -> int64 {
         var g: int64 = 0 - 1;
         var used: int64 = 1;
         if k + 2 < b {
-          let g3 = liga_data::lig3(cps[k as uint64], cps[(k + 1) as uint64], cps[(k + 2) as uint64]);
-          if g3 > 0 { g = g3; used = 3; }
+          let g3 = lig3_gid(f, cps[k as uint64], cps[(k + 1) as uint64], cps[(k + 2) as uint64]);
+          if g3 > 0 && g3 < f.num_glyphs { g = g3; used = 3; }
         }
         if g < 0 && k + 1 < b {
-          let g2 = liga_data::lig2(cps[k as uint64], cps[(k + 1) as uint64]);
-          if g2 > 0 { g = g2; used = 2; }
+          let g2 = lig2_gid(f, cps[k as uint64], cps[(k + 1) as uint64]);
+          if g2 > 0 && g2 < f.num_glyphs { g = g2; used = 2; }
         }
         if g < 0 { g = ttf::glyph_id(f, cps[k as uint64]); }
         total += ttf::advance_fp(f, g, px);
@@ -486,12 +538,12 @@ pub fn measure_ltr(f: &ttf::Font, s: string, px: int64) -> int64 {
     var gid: int64 = 0 - 1;
     var used: uint64 = 1;
     if i + 2 < cps.len() {
-      let g3 = liga_data::lig3(cps[i], cps[i + 1], cps[i + 2]);
-      if g3 > 0 { gid = g3; used = 3; }
+      let g3 = lig3_gid(f, cps[i], cps[i + 1], cps[i + 2]);
+      if g3 > 0 && g3 < f.num_glyphs { gid = g3; used = 3; }
     }
     if gid < 0 && i + 1 < cps.len() {
-      let g2 = liga_data::lig2(cps[i], cps[i + 1]);
-      if g2 > 0 { gid = g2; used = 2; }
+      let g2 = lig2_gid(f, cps[i], cps[i + 1]);
+      if g2 > 0 && g2 < f.num_glyphs { gid = g2; used = 2; }
     }
     if gid < 0 { gid = ttf::glyph_id(f, cps[i]); }
     total += ttf::advance_fp(f, gid, px);

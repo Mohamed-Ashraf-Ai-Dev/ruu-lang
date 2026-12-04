@@ -656,8 +656,11 @@ pub fn blur_region(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, radiu
         let fr = off - i0 * 65536; // 0..65535
         let sx0 = imin(imax(xx + i0 as int32, 0), w - 1);
         let sx1 = imin(imax(xx + i0 as int32 + 1, 0), w - 1);
-        let v0 = px_get(c, x + sx0, y + yy);
-        let v1 = px_get(c, x + sx1, y + yy);
+        // Clamp the sample to the canvas, not just to the region: px_get outside the canvas
+        // returns transparent black, and mixing that into the blur painted a dark grey strip
+        // along the canvas edge wherever a shadow's blur region ran past it.
+        let v0 = px_get(c, imin(imax(x + sx0, 0), c.w - 1), imin(imax(y + yy, 0), c.h - 1));
+        let v1 = px_get(c, imin(imax(x + sx1, 0), c.w - 1), imin(imax(y + yy, 0), c.h - 1));
         let wt = blur_wt(k);
         let inv = 65536 - fr;
         ar += wt * (red(v0) as int64 * inv + red(v1) as int64 * fr);

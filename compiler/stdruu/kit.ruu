@@ -152,6 +152,71 @@ pub fn themed_muted_leaf(t: &Theme, text: string, w: Size, h: Size) -> Box {
   return o;
 }
 
+// ---- design tokens ----
+// All widget metrics in one place: spacing on a 4px grid, type sizes in px per em for the
+// outline font, radii, elevation (shadow blur) and widget sizes. The token constructors
+// below (tapp_bar, tcard, tbutton, tbody_leaf, tmuted_leaf) take every metric from these;
+// the plain constructors keep working unchanged. The palette roles live in Theme.
+pub struct Tokens {
+  pub sp1: int64, pub sp2: int64, pub sp3: int64, pub sp4: int64, pub sp5: int64, pub sp6: int64,
+  pub ty_title: int64, pub ty_body: int64,
+  pub lh_title: int64, pub lh_body: int64,
+  pub r_card: int64, pub r_btn: int64,
+  pub ev_card: int64, pub ev_btn: int64,
+  pub appbar_h: int64, pub btn_h: int64, pub btn_padx: int64, pub card_pad: int64, pub row_gap: int64,
+}
+
+// The default scale: 4px grid, 18px title with a 24px line, 15px body with a 22px line.
+pub fn tokens() -> Tokens {
+  return Tokens {
+    sp1: 4, sp2: 8, sp3: 12, sp4: 16, sp5: 24, sp6: 32,
+    ty_title: 18, ty_body: 15,
+    lh_title: 24, lh_body: 22,
+    r_card: 16, r_btn: 12,
+    ev_card: 16, ev_btn: 8,
+    appbar_h: 56, btn_h: 46, btn_padx: 18, card_pad: 16, row_gap: 10 };
+}
+
+// App bar from tokens: accent card, title hug-sized so kittext sizes it from the metrics
+// (the renderer centers it optically inside the bar). Widget id 1.
+pub fn tapp_bar(t: &Theme, tk: &Tokens, title: string) -> Box {
+  var bar = box_row(tk.sp2, pad2(tk.sp4, 0));
+  bar.main_size = fixed(tk.appbar_h);
+  bar.cross_size = fill(1);
+  bar.cross = "center";
+  add(&mut bar, leaf(title, hug(), hug()));
+  var o = card(widget(bar, 1, t.accent, t.bg), tk.r_card, tk.ev_card);
+  o.sh_color = 36;   // low-alpha neutral (black 14%): a soft shadow, not a grey fill
+  return o;
+}
+
+// Card look in the theme's card colors, radius and shadow from tokens.
+pub fn tcard(t: &Theme, tk: &Tokens, b: Box) -> Box {
+  var o = themed_card(t, b, tk.r_card, tk.ev_card);
+  o.sh_color = 36;   // low-alpha neutral (black 14%)
+  return o;
+}
+
+// Button from tokens: accent card, fixed token height, label hug-inset by token padding,
+// label vertically centered by the renderer (cap-height centering in the leaf's rect).
+pub fn tbutton(t: &Theme, tk: &Tokens, text: string, id: int64) -> Box {
+  var l = leaf(text, fill(1), fixed(tk.btn_h));
+  l.pad = pad2(tk.btn_padx, 0);
+  var o = themed_widget(t, card(l, tk.r_btn, tk.ev_btn), id);
+  o.sh_color = 40;   // low-alpha neutral (black 16%)
+  return o;
+}
+
+// Body text leaf at the theme's primary color, hug-sized so kittext measures it.
+pub fn tbody_leaf(t: &Theme, tk: &Tokens, text: string) -> Box {
+  return themed_leaf(t, text, hug(), hug());
+}
+
+// Body text leaf at the theme's muted (secondary) color, hug-sized so kittext measures it.
+pub fn tmuted_leaf(t: &Theme, tk: &Tokens, text: string) -> Box {
+  return themed_muted_leaf(t, text, hug(), hug());
+}
+
 // Right-to-left placement for this box's children: rows run right-to-left (first child
 // rightmost) and on columns the horizontal cross axis swaps "start" and "end". Applies
 // to this box only; wrap nested boxes that should also lay out right-to-left.

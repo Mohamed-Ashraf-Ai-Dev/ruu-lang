@@ -1,0 +1,184 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// kitweb: an interactive phone page written entirely in Ruu and built for the browser:
+//
+//   - a kit widget tree (app bar, themed cards, buttons) laid out by kit and painted by
+//     kitdraw into a gfx::Canvas software pixel buffer, blitted onto a <canvas> element
+//     (canvas::image_data_new / set_pixel / put_image_data);
+//   - all widget metrics come from the kit design tokens (kit::tokens: spacing grid, type
+//     scale, radii, elevation, palette roles);
+//   - text is a real embedded outline font (IBM Plex Sans, OFL; font_plex.ruu) shaped and
+//     rasterized with analytic AA by kitfont + shape, sized from the font's own metrics
+//     (kittext::Metrics) - the bitmap font of kitdraw is only the fallback when the font
+//     fails to load (kitfont::build reports ok=false and the leaves stay unmuted);
+//   - pointer taps on the canvas hit-tested through the SAME kit tree that was drawn
+//     (kit::hit over the laid-out boxes), repainting with the new state;
+//   - a Chart.js chart (the ordinary JS library, chart.umd.js next to this page)
+//     created and fed data by Ruu through the js and chartjs modules.
+//
+// No JavaScript is written by hand. Build:
+//   ruu build examples/demo/kitweb/main.ruu --backend=js --target=html --out=kitweb
+//   cp examples/site/lab/assets/chart.umd.js kitweb/chart.umd.js
+//   open kitweb/program.html
+import kit;
+import kitdraw;
+import kittext;
+import kitfont;
+import gfx;
+import comp;
+import canvas;
+import web;
+import js;
+import chartjs;
+
+const W: int32 = 390;
+const H: int32 = 580;
+const CSS: string = "body{{margin:0;background:#0d1117;font:16px/1.5 system-ui,sans-serif}}#ui{{max-width:430px;margin:0 auto;padding:14px}}h2{{color:#e6edf3;font:600 15px system-ui;margin:18px 4px 8px}}canvas{{display:block;touch-action:none}}";
+
+fn titles() -> Vec<string> {
+  var v: Vec<string> = Vec::new();
+  v.push("Ruu kit");
+  v.push("This quarter");
+  return v;
+}
+
+fn build_tree(count: int64) -> kit::Box {
+  let t = kit::dark();
+  let tk = kit::tokens();
+  var root = kit::box_col(tk.sp3 + 2, kit::pad2(tk.sp4 + 2, tk.sp4 + 2));
+
+  kit::add(&mut root, kit::tapp_bar(&t, &tk, "Ruu kit"));
+
+  // Stats card.
+  var card1 = kit::tcard(&t, &tk, kit::box_col(tk.sp2, kit::pad(tk.card_pad)));
+  card1.cross_size = kit::fill(1);
+  kit::add(&mut card1, kit::tbody_leaf(&t, &tk, "This quarter"));
+  kit::add(&mut card1, kit::tmuted_leaf(&t, &tk, "Revenue is up 24%."));
+  kit::add(&mut card1, kit::tmuted_leaf(&t, &tk, "This card, its shadow"));
+  kit::add(&mut card1, kit::tmuted_leaf(&t, &tk, "and text were drawn by"));
+  kit::add(&mut card1, kit::tmuted_leaf(&t, &tk, "kit into pixels, not"));
+  kit::add(&mut card1, kit::tmuted_leaf(&t, &tk, "the DOM or the GPU."));
+  kit::add(&mut root, card1);
+
+  // Button row.
+  var row = kit::box_row(tk.row_gap, kit::pad(0));
+  row.main_size = kit::fixed(tk.btn_h);
+  row.cross_size = kit::fill(1);
+  kit::add(&mut row, kit::tbutton(&t, &tk, "Share", 2));
+  kit::add(&mut row, kit::tbutton(&t, &tk, "Export", 3));
+  kit::add(&mut row, kit::tbutton(&t, &tk, "Details", 4));
+  kit::add(&mut root, row);
+
+  // Taps card: the visible state the buttons change.
+  var card2 = kit::tcard(&t, &tk, kit::box_col(tk.sp2, kit::pad(tk.card_pad)));
+  card2.cross_size = kit::fill(1);
+  kit::add(&mut card2, kit::tbody_leaf(&t, &tk, "Taps so far: " + to_string(count)));
+  kit::add(&mut card2, kit::tmuted_leaf(&t, &tk, "kit::layout placed the"));
+  kit::add(&mut card2, kit::tmuted_leaf(&t, &tk, "boxes; kit::hit finds"));
+  kit::add(&mut card2, kit::tmuted_leaf(&t, &tk, "the widget you tapped"));
+  kit::add(&mut card2, kit::tmuted_leaf(&t, &tk, "and kitdraw repaints."));
+  kit::add(&mut root, card2);
+
+  return root;
+}
+
+// Copy the software pixel buffer onto the page canvas in one ImageData upload.
+fn blit(g: &gfx::Canvas, ctx: int32) {
+  let d = canvas::image_data_new(W, H);
+  var y: int32 = 0;
+  while y < H {
+    var x: int32 = 0;
+    while x < W {
+      canvas::set_pixel(d, x, y, gfx::px_get(g, x, y) | 255);
+      x += 1;
+    }
+    y += 1;
+  }
+  canvas::put_image_data(ctx, d, 0, 0);
+}
+
+fn redraw(root: &mut kit::Box, fk: &kitfont::FontKit, ctx: int32) {
+  var c = gfx::new_canvas(W, H);
+  let t = kit::dark();
+  let tk = kit::tokens();
+  gfx::clear(&mut c, gfx::rgb(13, 17, 23));
+  let imgs: Vec<comp::Img> = Vec::new();
+  if fk.ok {
+    let runs = kittext::collect_runs(root);
+    let saved = kittext::mute(root);
+    kitdraw::draw(root, &mut c, &imgs);
+    kitfont::draw_runs(fk, &mut c, &runs, tk.lh_title, tk.lh_body);
+    kittext::unmute(root, &saved);
+  } else {
+    kitdraw::draw(root, &mut c, &imgs);
+  }
+  blit(&c, ctx);
+}
+
+fn main() {
+  web::set_title("Ruu kit + Chart.js");
+  let st = web::create("style");
+  st.set_text(CSS);
+  web::head().append(st);
+
+  let tk = kit::tokens();
+  var count: int64 = 0;
+  var root = build_tree(0);
+  var fk = kitfont::build(&root, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+  kittext::layout(&mut root, W as int64, H as int64, &fk.m);
+  let ctx = canvas::create(W, H);
+  canvas::mount(ctx);
+  redraw(&mut root, &fk, ctx);
+
+  let status = web::create("h2");
+  status.set_id("kit-status");
+  if fk.ok { status.set_text("taps: 0"); }
+  else { status.set_text("taps: 0 (bitmap font fallback)"); }
+  web::body().append(status);
+
+  match web::query("canvas") {
+    some(cv) => {
+      cv.set_style("width", "390px");
+      cv.on("pointerdown", |e: web::Event| {
+        let id = kit::hit(&root, e.offset_x() as int64, e.offset_y() as int64);
+        status.set_text("tap " + to_string(e.offset_x() as int64) + "," + to_string(e.offset_y() as int64) + " id=" + to_string(id));
+        if id >= 2 && id <= 4 {
+          count += 1;
+          root = build_tree(count);
+          fk = kitfont::build(&root, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+          kittext::layout(&mut root, W as int64, H as int64, &fk.m);
+          redraw(&mut root, &fk, ctx);
+          status.set_text("taps: " + to_string(count));
+        }
+      });
+    }
+    none => { }
+  }
+
+  // An ordinary JS library, Chart.js, called from the same Ruu program.
+  let h = web::create("h2");
+  h.set_text("Chart.js, called from the same Ruu program");
+  web::body().append(h);
+  let cstat = web::create("h2");
+  cstat.set_text("loading chart.umd.js ...");
+  web::body().append(cstat);
+
+  chartjs::load("chart.umd.js", || {
+    let m = js::mark();
+    match chartjs::canvas_in(web::body(), W, 240) {
+      Ok(cv) => {
+        var labels: Vec<string> = Vec::new();
+        var data: Vec<float64> = Vec::new();
+        labels.push("Q1"); labels.push("Q2"); labels.push("Q3"); labels.push("Q4");
+        data.push(18.0); data.push(27.0); data.push(31.0); data.push(42.0);
+        match chartjs::chart(cv, "bar", "Revenue, computed in Ruu", labels, "k$", data, "#2a9d8f") {
+          Ok(ch) => { cstat.set_text("chart ok: " + chartjs::chart_type(ch)); }
+          Err(e) => { cstat.set_text("chart failed: " + e.message); }
+        }
+      }
+      Err(e) => { cstat.set_text("canvas failed: " + e.message); }
+    }
+    js::reset(m);
+  }, |e: string| { cstat.set_text("chart.umd.js not found next to this page: " + e); });
+
+  print("kitweb ready");
+}

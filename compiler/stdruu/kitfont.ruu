@@ -1,0 +1,147 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// kitfont: real outline text for kit, shared by every app that supplies the font modules
+// (font_plex.ruu, font_data.ruu, ttf.ruu, shape.ruu, paths.ruu) next to its entry file -
+// the same app-supplied-module pattern as kitdraw. Loads the embedded IBM Plex Sans Latin
+// subset (font_plex; OFL 1.1, docs/fonts/OFL-ibm-plex.txt) for LTR text and the embedded
+// Amiri subset (font_data) for RTL text, builds kittext::Metrics from the fonts' true
+// advances (shape::measure_ltr/rtl, so kerning and shaping are in the numbers) and draws
+// each text run with analytic AA (shape::draw_ltr/rtl) onto the same gfx canvas the boxes
+// were drawn into. Text edges are deterministically smoothed by that AA, not bit-identical
+// to a GPU framebuffer. kitdraw's bitmap font stays as the fallback: when build() reports
+// ok=false the caller draws text leaves unmuted through kitdraw.
+//
+//   var fk = kitfont::build(&root, &titles, tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+//   kittext::layout(&mut root, w, h, &fk.m);
+//   let runs = kittext::collect_runs(&root);
+//   let saved = kittext::mute(&mut root);
+//   kitdraw::draw(&root, &mut canvas, &imgs);
+//   kitfont::draw_runs(&fk, &mut canvas, &runs, tk.lh_title, tk.lh_body);
+//   kittext::unmute(&mut root, &saved);
+
+import kit;
+import kittext;
+import ttf;
+import shape;
+import gfx;
+import font_plex;
+import font_data;
+
+pub struct FontKit {
+  pub f: ttf::Font,          // LTR font (IBM Plex Sans subset)
+  pub fr: ttf::Font,         // RTL font (Amiri subset); used for RTL runs when ok_rtl
+  pub m: kittext::Metrics,
+  pub ok: bool,
+  pub ok_rtl: bool,
+  pub ty_title: int64, pub ty_body: int64,
+  pub titles: Vec<string>,   // texts that render at ty_title
+}
+
+fn ceil_fp(v: int64) -> int64 { return (v + 255) / 256; }
+
+fn collect_texts(b: &kit::Box, out: &mut Vec<string>) {
+  if len(b.text) > 0 { out.push(b.text); }
+  var i: uint64 = 0;
+  while i < b.children.len() { collect_texts(&b.children[i], out); i += 1; }
+}
+
+fn is_title(k: &FontKit, t: string) -> bool {
+  var i: uint64 = 0;
+  while i < k.titles.len() { if k.titles[i] == t { return true; } i += 1; }
+  return false;
+}
+
+fn load_font(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn fill(k: &mut FontKit, root: &kit::Box, lh_title: int64) {
+  var texts: Vec<string> = Vec::new();
+  collect_texts(root, &mut texts);
+  var i: uint64 = 0;
+  while i < texts.len() {
+    var px = k.ty_body;
+    var lh: int64 = 0 - 1;
+    if is_title(k, texts[i]) { px = k.ty_title; lh = lh_title; }
+    var w: int64 = 0;
+    if kittext::is_rtl(texts[i]) && k.ok_rtl { w = shape::measure_rtl(&k.fr, texts[i], px); }
+    else { w = shape::measure_ltr(&k.f, texts[i], px); }
+    kittext::set_text_metrics(&mut k.m, texts[i], ceil_fp(w), lh);
+    i += 1;
+  }
+}
+
+// Loads the fonts and builds metrics: per-glyph ASCII advances at the body size, plus the
+// exact shaped width and line height of every text in the tree at its own size.
+pub fn build(root: &kit::Box, title_texts: &Vec<string>, ty_title: int64, ty_body: int64, lh_title: int64, lh_body: int64) -> FontKit {
+  var k = FontKit { f: ttf::parse(binary::zero(0)), fr: ttf::parse(binary::zero(0)),
+    m: kittext::table_metrics(ty_body / 2, lh_body), ok: false, ok_rtl: false,
+    ty_title: ty_title, ty_body: ty_body, titles: Vec::new() };
+  var i: uint64 = 0;
+  while i < title_texts.len() { k.titles.push(title_texts[i]); i += 1; }
+  k.f = load_font(font_plex::font_b64());
+  if !k.f.ok { return k; }
+  k.fr = load_font(font_data::font_b64());
+  k.ok_rtl = k.fr.ok;
+  let ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{{|}}~";
+  let cs = string::chars(ascii);
+  i = 0;
+  while i < cs.len() {
+    kittext::set_width(&mut k.m, 32 + (i as int64), ceil_fp(shape::measure_ltr(&k.f, cs[i], ty_body)));
+    i += 1;
+  }
+  fill(&mut k, root, lh_title);
+  k.ok = true;
+  return k;
+}
+
+// build() over two trees (chrome + content), so one metrics table serves both.
+pub fn build2(root1: &kit::Box, root2: &kit::Box, title_texts: &Vec<string>, ty_title: int64, ty_body: int64, lh_title: int64, lh_body: int64) -> FontKit {
+  var k = build(root1, title_texts, ty_title, ty_body, lh_title, lh_body);
+  if k.ok { fill(&mut k, root2, lh_title); }
+  return k;
+}
+
+fn pack(rgb: int64) -> uint32 {
+  return gfx::rgba(((rgb / 65536) % 256) as uint32, ((rgb / 256) % 256) as uint32, (rgb % 256) as uint32, 255);
+}
+
+// Baseline of a run from the real font metrics: a single-line label in a box taller than
+// its line height (buttons, app bar) is optically centered by cap height; a line-height
+// row centers the ascent+descent box (the CSS-like default).
+fn run_base(k: &FontKit, r: &kittext::Run, px: int64, lh_title: int64, lh_body: int64) -> int64 {
+  var asc = ttf::ascent_px(&k.f, px);
+  var desc = ttf::descent_px(&k.f, px);
+  var cap = ttf::cap_px(&k.f, px);
+  if r.rtl && k.ok_rtl {
+    asc = ttf::ascent_px(&k.fr, px);
+    desc = ttf::descent_px(&k.fr, px);
+    cap = ttf::cap_px(&k.fr, px);
+  }
+  if r.h > lh_title && r.h > lh_body {
+    return (r.y + (r.h - cap) / 2 + cap) * 256;
+  }
+  return (r.y + (r.h - (asc + desc)) / 2 + asc) * 256;
+}
+
+// Draws the runs (from kittext::collect_runs, taken before mute) onto the canvas. The runs'
+// rects must already be in canvas coordinates (kitscroll::sync offsets scrolled content).
+pub fn draw_runs(k: &FontKit, c: &mut gfx::Canvas, runs: &Vec<kittext::Run>, lh_title: int64, lh_body: int64) {
+  var i: uint64 = 0;
+  while i < runs.len() {
+    var px = k.ty_body;
+    if is_title(k, runs[i].text) { px = k.ty_title; }
+    let base = run_base(k, &runs[i], px, lh_title, lh_body);
+    if runs[i].rtl && k.ok_rtl {
+      shape::draw_rtl(c, &k.fr, runs[i].text, (runs[i].x + runs[i].w) * 256, base, px, pack(runs[i].fg));
+    } else {
+      shape::draw_ltr(c, &k.f, runs[i].text, runs[i].x * 256, base, px, pack(runs[i].fg));
+    }
+    i += 1;
+  }
+}
