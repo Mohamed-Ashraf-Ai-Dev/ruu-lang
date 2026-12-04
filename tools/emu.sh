@@ -335,6 +335,9 @@ sqlite_stage() {
   launch dev.ruu.sqlite program
   if wait_for_log dev.ruu.sqlite "sqlite roundtrip(-abs)? PASS" 90; then
     echo "sqlite: write-then-read-back PASS on the device" | tee -a "$SHOTS/taps.txt"
+    # A green run keeps its payload too: the marker alone does not say how many rows came back,
+    # and the payload is what shows a wrong fstat or a short read after the fact.
+    adb logcat -d -s ruu:I 2>/dev/null | grep -F 'sqlite roundtrip' | tail -20 | tee -a "$SHOTS/taps.txt"
   else
     echo "::error::sqlite round trip did not report PASS on the device" | tee -a "$SHOTS/taps.txt"
     dump_state dev.ruu.sqlite sqlite-fail
