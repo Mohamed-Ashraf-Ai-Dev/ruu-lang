@@ -18,6 +18,10 @@ fn load(chunks: Vec<string>) -> ttf::Font {
   }
 }
 
+// The corpus size is pinned: a corpus that grows or shrinks changes what a capture sha means,
+// so the count is printed and a mismatch is loud rather than silent.
+const CORPUS_EXPECTED: int64 = 360;
+
 fn main() {
   let f = load(font_data::font_b64());
   let g = gsub::find_table(f.data, 1196643650);   // 'GSUB'
@@ -58,5 +62,11 @@ fn main() {
     }
     print(line);
     i += 1;
+  }
+  let shaped = c.len() as int64;
+  if shaped == CORPUS_EXPECTED {
+    print("CORPUS " + to_string(shaped) + " strings shaped");
+  } else {
+    print("CORPUS-MISMATCH shaped=" + to_string(shaped) + " expected=" + to_string(CORPUS_EXPECTED) + " - update the constant and the parity baseline together");
   }
 }
