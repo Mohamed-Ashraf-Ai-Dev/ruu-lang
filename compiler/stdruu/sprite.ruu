@@ -18,12 +18,16 @@
 import gpu;
 
 pub struct Batch {
-  pub tex: int64, pub tint: uint32, pub quads: int64, pub draws: int64, pub failed: int64,
+  pub tex: int64, pub tint: uint32,
+  pub quads: int64,       // quads in the batch not yet drawn
+  pub quads_total: int64, // quads pushed since begin(), across all flushes
+  pub draws: int64,       // draw calls issued since begin()
+  pub failed: int64,
 }
 
 pub fn begin() -> Batch {
   gpu::tris_clear();
-  return Batch { tex: -1, tint: 0, quads: 0, draws: 0, failed: 0 };
+  return Batch { tex: -1, tint: 0, quads: 0, quads_total: 0, draws: 0, failed: 0 };
 }
 
 pub fn flush(b: &mut Batch) {
@@ -47,6 +51,7 @@ pub fn push(b: &mut Batch, tex: int64, tint: uint32,
   gpu::tris_add_uv(x0, y0, u0, v0, x1, y1, u1, v0, x2, y2, u1, v1);
   gpu::tris_add_uv(x0, y0, u0, v0, x2, y2, u1, v1, x3, y3, u0, v1);
   b.quads += 1;
+  b.quads_total += 1;
 }
 
 fn fp(v: float64) -> int64 { return (v * 256.0) as int64; }

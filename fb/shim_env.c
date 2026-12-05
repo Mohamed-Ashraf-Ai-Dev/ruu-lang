@@ -40,10 +40,16 @@ int64_t ruu_gfx_ready(void) { s_up = 1; return 1; }
 int64_t ruu_gfx_width(void) { if (!s_up && getenv("SHIM_LATE_SURFACE")) return 0; return env_dim("SHIM_W", 512); }
 int64_t ruu_gfx_height(void) { if (!s_up && getenv("SHIM_LATE_SURFACE")) return 0; return env_dim("SHIM_H", 512); }
 void ruu_gfx_clear(int64_t r, int64_t g, int64_t b) {
-  // The shim's framebuffer IS the canvas, so a clear has nothing to do for the 1:1 path. For the
-  // scaled path (ruu_gfx_blit_rect) it paints the surface around the canvas, exactly as the
-  // device's GL clear does, so a host run at SHIM_W/SHIM_H shows the picture a phone shows.
-  if (!s_surf) return;
+  // The shim's framebuffer IS the canvas. For the scaled path (ruu_gfx_blit_rect) a clear paints
+  // the surface around the canvas, exactly as the device's GL clear does, so a host run at
+  // SHIM_W/SHIM_H shows the picture a phone shows. Without a scaled surface the fb is the picture
+  // the device's glClear would produce, so fill it: returning early here left every frame drawn
+  // over the last one, which on a HUD made live numbers pile up into solid blocks.
+  if (!s_surf) {
+    if (!fb) return;
+    for (int64_t i = 0; i < fw * fh; i++) { fb[i * 4] = (unsigned char)r; fb[i * 4 + 1] = (unsigned char)g; fb[i * 4 + 2] = (unsigned char)b; fb[i * 4 + 3] = 255; }
+    return;
+  }
   for (int64_t i = 0; i < s_sw * s_sh; i++) { s_surf[i * 4] = (unsigned char)r; s_surf[i * 4 + 1] = (unsigned char)g; s_surf[i * 4 + 2] = (unsigned char)b; s_surf[i * 4 + 3] = 255; }
 }
 void ruu_gfx_resolve_present(void); // defined in the appended Stage 4 part
