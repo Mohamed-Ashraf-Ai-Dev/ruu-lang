@@ -86,7 +86,7 @@ public final class BridgeHarness {
     t("P java.lang.Boolean TRUE z0", "error final_field java.lang.Boolean.TRUE");
     t("G java.lang.Boolean NOSUCH", "error no_field java.lang.Boolean.NOSUCH");
     t("", "error bad_op empty request");
-    t("q", "error bad_op 'q'");
+    t("Z x", "error bad_op 'Z'");
     t("h x", "error bad_op h takes nothing");
 
     // signatures: what exists, so a program (or an AI writing one) looks it up instead of guessing
@@ -134,6 +134,19 @@ public final class BridgeHarness {
     String over = Bridge.handle(big.toString());
     if (over.equals("error bad_op batch_too_large 65 of 64")) { pass++; System.out.println("PASS  batch of 65  ->  " + over); }
     else { fail++; System.out.println("FAIL  batch of 65  ->  " + over); }
+
+    // events: a proxy for any interface, and a posted call answered into the ring buffer
+    has("W java.lang.Runnable 9", "ok h");
+    t("W java.lang.String 9", "error bad_arg java.lang.String is not an interface");
+    t("W java.lang.NoSuchIface 9", "error no_class java.lang.NoSuchIface");
+    t("w h999 set java.lang.Runnable 9", "error bad_handle h999");
+    t("U 4 s java.lang.Integer toHexString i255", "ok v");
+    t("U 5 s java.lang.Math max i3 i7", "ok v");
+    String drained = Bridge.handle("q");
+    for (int i = 0; i < 200 && drained.equals("ok s"); i++) { Thread.sleep(10); drained = Bridge.handle("q"); }
+    if (drained.equals("ok s4%20A%20ok%20sff%0A5%20A%20ok%20i7")) { pass++; System.out.println("PASS  posted answers  ->  " + drained); }
+    else { fail++; System.out.println("FAIL  posted answers\n        want: ok s4%20A%20ok%20sff%0A5%20A%20ok%20i7\n        got:  " + drained); }
+    t("q", "ok s");
 
     // the handle cap is an error, not silent growth
     System.out.println("--- cap: filling handles ---");

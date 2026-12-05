@@ -10,6 +10,11 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.ArrayDeque;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Proxy;
 
 // The dynamic bridge: a Ruu program names a Java class, method or field at run time and this
 // class performs the call with java.lang.reflect. It is one more service on the channel the
@@ -41,6 +46,10 @@ import java.util.Map;
 //   h                               how many handles are live, and the cap
 //   x <class> [method]              the public signatures, so a program (or an AI writing one)
 //                                   can look up what exists instead of inventing it
+//   W <iface> <id>                  a proxy for any listener interface, as a handle
+//   w <handle> <attach> <iface> <id>  the same, attached by one of the target's methods
+//   U <id> <op>                     run one op on the UI thread, answered as an event
+//   q                               every event since the last drain, as one escaped value
 //
 // BATCHING: A REQUEST THAT HOLDS MORE THAN ONE LINE IS A BATCH
 //   One request carrying N ops (one per line) is answered with N lines, one per op, in the same
@@ -75,10 +84,16 @@ import java.util.Map;
 //   with the candidates listed, and the program settles it with a T<type>= prefix on the argument
 //   it cares about. Guessing a winner silently is how a bridge calls the wrong overload.
 //
+// CALLBACKS: A RING BUFFER, NOT A CALL INTO RUU
+//   A listener is a java.lang.reflect.Proxy over any interface, tagged with an event id; when it
+//   fires, the handler writes one line into a fixed ring buffer and returns the type's default.
+//   A call posted with U runs on the UI thread and writes its answer line into the same buffer.
+//   Ruu drains the buffer with q on its own loop, so a Java thread never calls into the program:
+//   that is what makes a callback safe, and it is why a listener argument crosses as a value (a
+//   string, a number, a bool, an enum name, or an object's class name) rather than as a handle.
+//   A burst that fills the buffer is not lost silently: the drain reports how many were dropped.
+//
 // WHAT THIS DOES NOT DO
-//   Callbacks. A listener, a Handler.post, a result callback into Ruu needs a registry here that
-//   holds a reference and calls back into the app, plus an answer to which thread calls Ruu. That
-//   is the next milestone and it is deliberately not half-built here.
 //   Lifecycle and permissions. Anything that needs a system dialog, an ActivityResult or a
 //   permission grant still needs a method here: reflection cannot answer a dialog.
 //   Non-SDK interfaces. Android 9+ refuses reflection on hidden members of public classes and on
@@ -240,7 +255,176 @@ final class Bridge {
       else { Object target = target(t[1]); writeField(fieldOf(target.getClass(), t[2], t[2]), target, false, v, t[2]); }
       return "ok v";
     }
+    // W: a proxy for any listener interface, as a handle the program can pass to any call.
+    if (op.equals("W")) {
+      if (t.length != 3) throw new Bad("bad_op", "W needs an interface and an event id");
+      Long eid = parseLong(t[2]);
+      if (eid == null) throw new Bad("bad_arg", "event id '" + t[2] + "'");
+      return "ok h" + retain(makeProxy(t[1], eid.longValue()));
+    }
+    // w: the same proxy, attached to an object by one of its methods (setOnClickListener, addListener).
+    if (op.equals("w")) {
+      if (t.length != 5) throw new Bad("bad_op", "w needs a handle, an attach method, an interface and an event id");
+      Object target = target(t[1]);
+      Class<?> iface = loadClass(t[3]);
+      Long eid = parseLong(t[4]);
+      if (eid == null) throw new Bad("bad_arg", "event id '" + t[4] + "'");
+      Object proxy = makeProxy(t[3], eid.longValue());
+      Method attach = null;
+      Method[] cands = target.getClass().getMethods();
+      for (int i = 0; i < cands.length; i++) {
+        if (!cands[i].getName().equals(t[2])) continue;
+        Class<?>[] ps = cands[i].getParameterTypes();
+        if (ps.length == 1 && ps[0].isAssignableFrom(iface)) { attach = cands[i]; break; }
+      }
+      if (attach == null) throw new Bad("no_method", t[2] + "(" + t[3] + ") on " + typeName(target.getClass()));
+      try {
+        attach.invoke(target, new Object[] { proxy });
+      } catch (InvocationTargetException e) {
+        throw threw(e);
+      } catch (IllegalAccessException e) {
+        throw new Bad("not_public", t[2]);
+      }
+      return "ok h" + retain(proxy);
+    }
+    // U: run one op on the UI thread and answer it as an event. Ruu gets its id back immediately
+    // and never blocks on the UI thread.
+    if (op.equals("U")) {
+      if (t.length < 3) throw new Bad("bad_op", "U needs an event id and one op");
+      final Long eid = parseLong(t[1]);
+      if (eid == null) throw new Bad("bad_arg", "event id '" + t[1] + "'");
+      final String inner = joinFrom(t, 2);
+      poster().execute(new Runnable() {
+        public void run() { post(eid.longValue() + " A " + one(inner)); }
+      });
+      return "ok v";
+    }
+    // q: everything that has happened since the last drain, as one escaped value.
+    if (op.equals("q")) {
+      if (t.length != 1) throw new Bad("bad_op", "q takes nothing");
+      StringBuilder out = new StringBuilder();
+      synchronized (eventLock) {
+        while (!events.isEmpty()) {
+          if (out.length() > 0) out.append('\n');
+          out.append(events.removeFirst());
+        }
+        if (eventsDropped > 0) {
+          if (out.length() > 0) out.append('\n');
+          out.append("0 D ").append(eventsDropped);
+          eventsDropped = 0;
+        }
+      }
+      return "ok s" + esc(out.toString());
+    }
     throw new Bad("bad_op", "'" + op + "'");
+  }
+
+  // ---- events: listener callbacks and posted UI answers ------------------------------------
+  //
+  // One ring buffer carries both producers, because they are one mechanism. A listener fires on
+  // whatever thread Android calls it on; a posted call answers on the UI thread. Both write the
+  // same two shapes and Ruu reads both the same way, on its own loop:
+  //
+  //   <id> L <method> <arg>...     a listener fired
+  //   <id> A <answer line>         a posted call finished
+  //   <id> D <count>               events were dropped (the buffer was full)
+  //
+  // Nothing here calls into Ruu. That is the whole point: a Java thread must never re-enter the
+  // program, so a callback cannot deadlock the Ruu thread or run on top of it. Ruu drains the
+  // buffer when it chooses.
+  //
+  // A listener argument crosses as a value: a string, a number, a bool, null, an enum name, or for
+  // an object just its class name. It does not take a handle slot, because a burst of callbacks
+  // must not be able to exhaust the handle table.
+  private static final Object eventLock = new Object();
+  private static final ArrayDeque<String> events = new ArrayDeque<String>();
+  private static final int EVENT_CAP = 4096;
+  private static long eventsDropped = 0;
+
+  // Where a posted call runs. MainActivity attaches runOnUiThread at startup, which is the real
+  // UI thread; a build that does not attach gets one background thread, and a View call posted
+  // there throws into the answer event where the program can see it.
+  private static volatile Executor uiPoster = null;
+
+  static void attachUiThread(Executor poster) {
+    if (poster != null) uiPoster = poster;
+  }
+
+  private static Executor poster() {
+    Executor p = uiPoster;
+    if (p != null) return p;
+    synchronized (eventLock) {
+      if (uiPoster == null) {
+        // Daemon, so a posted call can never keep the process alive after the program is done.
+        uiPoster = Executors.newSingleThreadExecutor(new java.util.concurrent.ThreadFactory() {
+          public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "ruu-ui-fallback");
+            t.setDaemon(true);
+            return t;
+          }
+        });
+      }
+      return uiPoster;
+    }
+  }
+
+  private static void post(String line) {
+    synchronized (eventLock) {
+      if (events.size() >= EVENT_CAP) { eventsDropped++; return; }
+      events.addLast(line);
+    }
+  }
+
+  // A proxy for any listener interface: one handler, whatever the interface. A method that returns
+  // something answers the type's default, because a listener is being faked, not implemented.
+  private static Object makeProxy(String ifaceName, final long eid) throws Bad {
+    Class<?> iface = loadClass(ifaceName);
+    if (!iface.isInterface()) throw new Bad("bad_arg", ifaceName + " is not an interface");
+    try {
+      return Proxy.newProxyInstance(iface.getClassLoader(), new Class<?>[] { iface },
+          new InvocationHandler() {
+            public Object invoke(Object self, Method m, Object[] args) {
+              String name = m.getName();
+              if (name.equals("toString") && (args == null || args.length == 0)) return "ruu-listener-" + eid;
+              if (name.equals("hashCode") && (args == null || args.length == 0)) return Integer.valueOf((int) eid);
+              if (name.equals("equals") && args != null && args.length == 1) return Boolean.valueOf(self == args[0]);
+              StringBuilder sb = new StringBuilder();
+              sb.append(eid).append(" L ").append(name);
+              if (args != null) for (int i = 0; i < args.length; i++) sb.append(' ').append(eventArg(args[i]));
+              post(sb.toString());
+              return defaultValue(m.getReturnType());
+            }
+          });
+    } catch (Throwable e) {
+      throw new Bad("internal", "proxy " + ifaceName + ": " + simpleName(e) + ": " + e.getMessage());
+    }
+  }
+
+  private static String eventArg(Object o) {
+    if (o == null) return "n";
+    if (o instanceof String) return "s" + esc((String) o);
+    if (o instanceof CharSequence) return "s" + esc(o.toString());
+    if (o instanceof Boolean) return ((Boolean) o).booleanValue() ? "z1" : "z0";
+    if (o instanceof Float || o instanceof Double) return "d" + ((Number) o).doubleValue();
+    if (o instanceof Number) return "i" + ((Number) o).longValue();
+    if (o instanceof Enum) return "s" + esc(((Enum<?>) o).name());
+    if (o.getClass().isArray()) {
+      return "s" + esc("[" + o.getClass().getComponentType().getName() + " len=" + Array.getLength(o) + "]");
+    }
+    return "s" + esc(o.getClass().getName());
+  }
+
+  private static Object defaultValue(Class<?> t) {
+    if (t == void.class) return null;
+    if (t == boolean.class) return Boolean.FALSE;
+    if (t == char.class) return Character.valueOf('\u0000');
+    if (t == byte.class) return Byte.valueOf((byte) 0);
+    if (t == short.class) return Short.valueOf((short) 0);
+    if (t == int.class) return Integer.valueOf(0);
+    if (t == long.class) return Long.valueOf(0L);
+    if (t == float.class) return Float.valueOf(0f);
+    if (t == double.class) return Double.valueOf(0d);
+    return null;
   }
 
   // ---- handles ---------------------------------------------------------------------------
@@ -565,6 +749,14 @@ final class Bridge {
   }
 
   // ---- parsing ---------------------------------------------------------------------------
+
+  // The rest of a request line, rebuilt: an op that carries another op inside it (U) must not
+  // have its inner text normalised away.
+  private static String joinFrom(String[] t, int from) {
+    StringBuilder sb = new StringBuilder();
+    for (int i = from; i < t.length; i++) { if (sb.length() > 0) sb.append(' '); sb.append(t[i]); }
+    return sb.toString();
+  }
 
   private static Val[] parseArgs(String[] t, int from) throws Bad {
     Val[] out = new Val[t.length - from];

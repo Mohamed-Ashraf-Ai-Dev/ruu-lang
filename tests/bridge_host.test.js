@@ -113,3 +113,65 @@ test('the direct bridge answers a batch from Ruu in one in-process call', { time
     rmSync(out, { recursive: true, force: true });
   }
 });
+
+// Step 2: one ring buffer, two producers. A listener fires on Android's thread; a call posted to the
+// UI thread answers on the UI thread. Neither calls into Ruu. This asserts the part that is easy to
+// claim and hard to get right: a burst of 1000 callbacks arrives complete, in order, with no drops
+// and no duplicates, and the posted answers arrive in the order they were posted.
+test('a listener burst and posted UI answers share one ring buffer, in order and without loss', { timeout: 300000 }, (t) => {
+  const jc = compiler();
+  if (!jc) return t.skip('no javac and no RUU_ECJ jar here: set one to run the events test');
+  const jvm = process.env.RUU_JVM_LIB || '';
+  if (!jvm || !existsSync(jvm)) return t.skip('set RUU_JVM_LIB to a libjvm.so to run the events test');
+  if (!has('cc')) return t.skip('no C compiler here: the fixture links android_bridge.c into the program');
+
+  const out = mkdtempSync(join(tmpdir(), 'ruu-bridge-events-'));
+  try {
+    const classes = join(out, 'classes');
+    const sink = join(root, 'tests/bridge_host/fixture/Sink.java');
+    const buildJava = spawnSync(jc.cmd, [
+      ...jc.args, '-source', '1.8', '-target', '1.8', '-encoding', 'UTF-8', '-nowarn',
+      '-d', classes, bridgeJava, sink,
+    ], { encoding: 'utf8' });
+    assert.equal(buildJava.status, 0, `compiling the bridge and the fixture failed:\n${buildJava.stdout}${buildJava.stderr}`);
+
+    const objs = [];
+    for (const [src, name, extra] of [[bridgeC, 'android_bridge', ['-DRUU_BRIDGE_HOST']], [jvmhostC, 'jvmhost', []]]) {
+      const o = join(out, `${name}.o`);
+      const c = spawnSync('cc', ['-O2', '-c', ...extra, '-o', o, src], { encoding: 'utf8' });
+      assert.equal(c.status, 0, `compiling ${name}.c failed:\n${c.stdout}${c.stderr}`);
+      objs.push(o);
+    }
+
+    const bin = join(out, 'bin');
+    const build = spawnSync(process.execPath, [
+      ruu, 'build', join(root, 'tests/bridge_host/events.ruu'), '--backend=llvm', '--target=host',
+      `--link=${objs[0]}`, `--link=${objs[1]}`, `--out=${bin}`,
+    ], { encoding: 'utf8', env: process.env });
+    assert.equal(build.status, 0, `building the events program failed:\n${build.stdout}${build.stderr}`);
+
+    const run = spawnSync(join(bin, 'program'), [], {
+      encoding: 'utf8',
+      timeout: 120000,
+      env: { ...process.env, RUU_JVM_LIB: jvm, RUU_JVM_CLASSPATH: classes },
+    });
+    const log = String(run.stdout) + String(run.stderr);
+    assert.equal(run.status, 0, `the events program failed:\n${log.slice(-3000)}`);
+
+    assert.match(log, /^transport=direct$/m);
+    // The proxy exists and is attached by name, without any Java written for this listener.
+    assert.match(log, /^watch=h\d+$/m, 'the proxy must be a handle');
+    // Posted calls answer on the poster's thread, in the order they were posted.
+    assert.match(log, /^answers=3 ids=1,2,3 texts=ff,7,10$/m);
+    // 1001 callbacks: one fire, then a burst of 1000, complete and in order.
+    assert.match(log, /^listener=1001 first=hello last=b999 out_of_order=0$/m);
+    assert.match(log, /^dropped=0$/m);
+    // Nothing is delivered twice.
+    assert.match(log, /^second_drain=0$/m);
+    // And the drain says so if it ever fails: an empty list alone cannot tell "nothing happened"
+    // from "the wrapper does not understand q".
+    assert.match(log, /^events_error=$/m);
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});

@@ -877,7 +877,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
     // The dynamic bridge. Bridge.handle never throws and never returns an empty answer: it is
     // either "ok <value>" or "error <code> <detail>", and a batch answer is one line per op.
-    if (svc.equals("reflect")) { atomicWrite("chan_resp.txt", id + " " + Bridge.handle(rest)); return; }
+if (svc.equals("reflect")) { atomicWrite("chan_resp.txt", id + " " + Bridge.handle(rest)); return; }
     atomicWrite("chan_resp.txt", id + " error unknown_service");
   }
 
@@ -1118,6 +1118,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     traceView.setTextDirection(TextView.TEXT_DIRECTION_LTR);
     traceView.setText("Ruu wrapper 6 starting\n");
     try { setContentView(traceView); } catch (Throwable t) { }
+    // The dynamic bridge posts a UI call here, so a program can reach a View without the Ruu
+    // thread ever waiting on the UI thread. Bridge keeps no android import of its own: this is
+    // the one place the wrapper tells it what the UI thread is.
+    Bridge.attachUiThread(new java.util.concurrent.Executor() {
+      public void execute(Runnable r) { runOnUiThread(r); }
+    });
     try {
       init(b);
     } catch (Throwable t) {
