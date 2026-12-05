@@ -117,7 +117,16 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/shim"
-          "$RUNNER_TEMP/zig/zig" cc -O2 -c fb/shim_env.c -o "$RUNNER_TEMP/shim/shim_env.o"
+          # -mcpu=baseline, never the runner's own CPU. zig cc targets the host's native CPU by
+          # default, so a shim built on a machine with AVX-512 VBMI carries vpermt2b and dies with
+          # SIGILL on a machine without it - which is exactly what happened to the compiler lane:
+          # the fault was inside ruu_gfx_fb_blend_span, took strace plus disassembly to find, and
+          # reads as a compiler bug to anyone who hits it. Any archive that can outlive the machine
+          # that built it, or reach a different one, is built for a baseline; only a build for the
+          # user's own machine may use native. If this archive is ever cached, key the cache on the
+          # target as well as the sources: a key of sources alone hands a VBMI archive to a host
+          # without it and the failure looks random.
+          "$RUNNER_TEMP/zig/zig" cc -O2 -mcpu=baseline -c fb/shim_env.c -o "$RUNNER_TEMP/shim/shim_env.o"
           ar rcs "$RUNNER_TEMP/shim/libshimenv.a" "$RUNNER_TEMP/shim/shim_env.o"
           ls -l "$RUNNER_TEMP/shim/libshimenv.a"
           echo "RUU_SHIMENV=$RUNNER_TEMP/shim/libshimenv.a" >> "$GITHUB_ENV"
@@ -283,7 +292,16 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/shim"
-          "$RUNNER_TEMP/zig/zig" cc -O2 -c fb/shim_env.c -o "$RUNNER_TEMP/shim/shim_env.o"
+          # -mcpu=baseline, never the runner's own CPU. zig cc targets the host's native CPU by
+          # default, so a shim built on a machine with AVX-512 VBMI carries vpermt2b and dies with
+          # SIGILL on a machine without it - which is exactly what happened to the compiler lane:
+          # the fault was inside ruu_gfx_fb_blend_span, took strace plus disassembly to find, and
+          # reads as a compiler bug to anyone who hits it. Any archive that can outlive the machine
+          # that built it, or reach a different one, is built for a baseline; only a build for the
+          # user's own machine may use native. If this archive is ever cached, key the cache on the
+          # target as well as the sources: a key of sources alone hands a VBMI archive to a host
+          # without it and the failure looks random.
+          "$RUNNER_TEMP/zig/zig" cc -O2 -mcpu=baseline -c fb/shim_env.c -o "$RUNNER_TEMP/shim/shim_env.o"
           ar rcs "$RUNNER_TEMP/shim/libshimenv.a" "$RUNNER_TEMP/shim/shim_env.o"
           ls -l "$RUNNER_TEMP/shim/libshimenv.a"
           echo "RUU_SHIMENV=$RUNNER_TEMP/shim/libshimenv.a" >> "$GITHUB_ENV"
