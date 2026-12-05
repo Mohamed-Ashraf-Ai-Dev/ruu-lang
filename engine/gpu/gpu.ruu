@@ -149,6 +149,11 @@ pub fn img_upload(img: &comp::Img) -> int64 {
 // Draws an uploaded image axis-aligned and alpha-blended at (dx, dy), scaled to
 // dw x dh with the exact corner-aligned bilinear mapping of comp::blit_img_scaled
 // (dw/dh == image size is an exact 1:1 blit). Returns 1 on success.
+// Releases a named texture. The id must not be drawn from afterwards.
+pub fn img_free(id: int64) {
+  if id > 0 { unsafe { ruu_gfx_img_free(id); } }
+}
+
 pub fn draw_img(id: int64, img: &comp::Img, dx: int64, dy: int64, dw: int64, dh: int64) -> int64 {
   if id <= 0 || dw <= 0 || dh <= 0 { return 0; }
   return unsafe { ruu_gfx_img_draw(id, img.w as int64, img.h as int64, dx, dy, dw, dh) };

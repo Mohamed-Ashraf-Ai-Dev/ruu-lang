@@ -163,7 +163,7 @@ pub fn draw(t: &mut Text, c: &mut gfx::Canvas, s: string, x_right: int64, y_base
 pub struct Atlas {
   pub w: int64,
   pub h: int64,
-  pub tex: int64,      // texture id; stable across uploads on the device path
+  pub tex: int64,      // the named texture this atlas owns (gpu::img_commit)
   pub packed: int64,   // runs packed since the atlas was made
   pub uploads: int64,  // full uploads (each one is w*h native set calls)
   pub rejected: int64, // runs that did not fit and were drawn the canvas way instead
@@ -173,6 +173,7 @@ pub struct Atlas {
   row_h: int64,        // tallest cell on the current shelf
   cell_x: Vec<int64>,  // per cache slot, -1 when the run is not in the atlas
   cell_y: Vec<int64>,
+  prev: int64,         // the texture before the last upload, freed one upload later
   dirty: bool,
 }
 
@@ -182,7 +183,7 @@ pub fn atlas_new(w: int64, h: int64) -> Atlas {
   var i: int64 = 0;
   while i < w * h { px.push(0); i += 1; }
   return Atlas { w: w, h: h, tex: 0, packed: 0, uploads: 0, rejected: 0, px: px,
-                 cx: 0, cy: 0, row_h: 0, cell_x: Vec::new(), cell_y: Vec::new(), dirty: false };
+                 cx: 0, cy: 0, row_h: 0, cell_x: Vec::new(), cell_y: Vec::new(), prev: 0, dirty: false };
 }
 
 // Forgets every packed run. Call it together with clear_cache on the Text: the cells are indexed by
@@ -228,17 +229,19 @@ fn atlas_pack(a: &mut Atlas, t: &Text, i: uint64) -> int64 {
 
 // Uploads the atlas if a run was packed since the last upload; otherwise returns the id it already
 // has. 0 means the upload failed and nothing from this atlas can be drawn.
+//
+// The texture is a named image (gpu::img_commit), so this atlas owns its id and can live next to a
+// glyph atlas, a tileset or a sprite sheet in the same frame. The id it replaces is freed one
+// upload later, never immediately: a quad pushed earlier in the same frame may still name it.
 pub fn atlas_upload(a: &mut Atlas) -> int64 {
   if !a.dirty && a.tex > 0 { return a.tex; }
-  if gpu::tex_init(a.w, a.h) != 1 { return 0; }
-  var y: int64 = 0;
-  while y < a.h {
-    var x: int64 = 0;
-    while x < a.w { gpu::tex_set(x, y, a.px[(y * a.w + x) as uint64] as int64); x += 1; }
-    y += 1;
-  }
-  let id = gpu::tex_upload();
+  var copy: Vec<uint32> = Vec::new();
+  var i: int64 = 0;
+  while i < a.w * a.h { copy.push(a.px[i as uint64]); i += 1; }
+  let id = gpu::img_upload(&comp::Img { w: a.w as int32, h: a.h as int32, px: copy });
   if id <= 0 { return 0; }
+  if a.prev > 0 { gpu::img_free(a.prev); }
+  a.prev = a.tex;
   a.tex = id;
   a.uploads += 1;
   a.dirty = false;

@@ -7,6 +7,10 @@
 //   - 300 moving sprites in a 20 x 15 field, ordered by texture then tint so they batch (9 draw
 //     calls for 300 quads) - this is the sprite load the frame-cost numbers are about;
 //   - three deliberately overlapping pairs where the alpha blend is obvious;
+//   - the shaped Arabic run twice, from the same string at the same size and colour: once from a
+//     texture baked at startup (the old path, and the oracle) and once drawn every frame through
+//     fontdraw's GPU atlas, one line lower. The HUD reports what the atlas's first draw cost, what
+//     100 cached pushes cost, and whether the two lines matched pixel for pixel on a readback;
 //   - HUD lines that show LIVE numbers every frame: frame count, dt and measured interval,
 //     draw calls this frame, quads this frame, the frame split (work inside the loop, the present
 //     itself, and the worst single frame of each), and the sound state with its position;
@@ -127,18 +131,11 @@ fn build_atlas() -> comp::Img {
   return comp::Img { w: 256, h: 256, px: v };
 }
 
+// The glyph atlas is a NAMED texture (gpu::img_upload), not the single staging slot: this program
+// also holds fontdraw's atlas, and two atlases that share one slot overwrite each other. Returns the
+// texture id, or 0.
 fn upload_atlas(img: &comp::Img) -> int64 {
-  if gpu::tex_init(256, 256) != 1 { return 0; }
-  var y: int64 = 0;
-  while y < 256 {
-    var x: int64 = 0;
-    while x < 256 {
-      gpu::tex_set(x, y, img.px[(y * 256 + x) as uint64] as int64);
-      x += 1;
-    }
-    y += 1;
-  }
-  return gpu::tex_upload();
+  return gpu::img_upload(img);
 }
 
 fn glyph(gi: int64, x: float64, y: float64, scale: float64) {
@@ -309,7 +306,8 @@ fn main() {
   report(dir, "bench_ruu_game surface " + to_string(f.w) + "x" + to_string(f.h));
   var _cv = gfx::new_canvas(f.w as int32, f.h as int32);
   let atlas = build_atlas();
-  if upload_atlas(&atlas) != 1 { report(dir, "bench_ruu_game atlas upload failed"); return; }
+  let glyph_tex = upload_atlas(&atlas);
+  if glyph_tex <= 0 { report(dir, "bench_ruu_game atlas upload failed"); return; }
   let tex_disc = gpu::img_upload(&make_disc());
   let tex_ring = gpu::img_upload(&make_ring());
   if tex_disc <= 0 || tex_ring <= 0 { report(dir, "bench_ruu_game texture upload failed"); return; }
@@ -352,6 +350,11 @@ fn main() {
     }
     Err(e) => { report(dir, "bench_ruu_game font failed: " + e.message); }
   }
+
+  // fontdraw's atlas, 512x512, packed on demand: a second texture, live next to the glyph atlas.
+  // 512 wide is what keeps the uv exact - the uv handed to the GPU is in 1/256 of the texture, so
+  // one unit is half a texel, and cells pack at even origins with even sizes.
+  var fat = fontdraw::atlas_new(512, 512);
 
   // three tints, all clearly different: white (unchanged), green, amber
   let tints = Vec::from([gfx::rgba(255, 255, 255, 255), gfx::rgba(120, 255, 140, 255), gfx::rgba(255, 190, 60, 255)]);
@@ -402,6 +405,14 @@ fn main() {
   var snd_toggle_ms: int64 = 0;
   var snd_plays: int64 = 0;
   var snd_stops: int64 = 0;
+  // The GPU text line: the same word, size and colour as the baked one above, drawn every frame
+  // through fontdraw's atlas instead of from a texture baked at startup. Two numbers come out of it
+  // - what the first draw costs (shape + bake + pack + upload) and what 100 cached pushes cost -
+  // and one verdict: whether the two lines matched on a readback.
+  var atlas_push_ms: int64 = 0;
+  var atlas_bake_ms: int64 = 0;
+  var pix_checked: int64 = 0;
+  var pix_diff: int64 = 0;
   // The two trigger paths a game has today, each timed on every trigger, alternating every 400 ms
   // so both numbers come out of the same run on the same sound, while A is already playing:
   //   once - sound::play_once: a player allocated, the file decoded, the player released at the end
@@ -425,6 +436,7 @@ fn main() {
   let sw_x0 = f.w as float64 * 0.04;
   let py = sw_y + sw_size + 44.0;
   let ar_y = py + sw_size * 2.0 + 34.0;
+  let ar2_y = ar_y + (ar_h as float64) + 26.0;
   let pair_y = f.h as float64 - 240.0;
   let pair_size = fmin(f.w as float64 * 0.16, 120.0);
 
@@ -433,7 +445,7 @@ fn main() {
   // surface so the phone and the host show the same scene. Sprites are emitted ordered by texture
   // then tint, so 300 quads leave in 9 draw calls.
   let n: int64 = 300;
-  let field_top = ar_y + (ar_h as float64) + 18.0;
+  let field_top = ar2_y + (ar_h as float64) + 18.0;
   let field_bottom = f.h as float64 - 300.0;
   let field_w = f.w as float64 * 0.94;
   let field_h = field_bottom - field_top;
@@ -603,10 +615,39 @@ fn main() {
     }
     sprite::flush(&mut b);
 
-    // ---- the shaped Arabic string, from the fontdraw cache as a texture
+    // ---- the shaped Arabic string, from the fontdraw cache as a texture (the old path, the oracle)
     if ar_ok {
       sprite::rect(&mut b, tex_ar, tints[0], (f.w - 24 - ar_w) as float64, ar_y, ar_w as float64, ar_h as float64);
       sprite::flush(&mut b);
+      // ---- and the same string one line lower, drawn through fontdraw's atlas this frame: one
+      // quad, no CPU pixels. Same word, size and colour, so the two lines can be compared pixel for
+      // pixel instead of described.
+      fontdraw::draw_atlas(&mut t, &mut fat, &mut b, &mut _cv, word,
+                           (f.w - 24) as int64, (ar2_y as int64) + ar_px, ar_px, gfx::rgb(240, 235, 225));
+      sprite::flush(&mut b);
+    }
+    // What the first draw of a run the atlas has not seen costs: shape, bake, pack, upload. Drawn
+    // off-screen and thrown away, because it is a number, not a picture.
+    if ar_ok && f.n == 2 {
+      let tb0 = time::now_millis();
+      var probe = sprite::begin();
+      fontdraw::draw_atlas(&mut t, &mut fat, &mut probe, &mut _cv, "أهلا بالعالم",
+                           (f.w - 24) as int64, 0 - 400, ar_px, gfx::rgb(240, 235, 225));
+      gpu::tris_clear();
+      atlas_bake_ms = time::now_millis() - tb0;
+    }
+    // What a push costs once it is cached: 100 of them, so the 1 ms clock still resolves it.
+    if ar_ok && (f.n % 120) == 60 {
+      let tp0 = time::now_millis();
+      var probe2 = sprite::begin();
+      var pr: int64 = 0;
+      while pr < 100 {
+        fontdraw::draw_atlas(&mut t, &mut fat, &mut probe2, &mut _cv, word,
+                             (f.w - 24) as int64, (ar2_y as int64) + ar_px, ar_px, gfx::rgb(240, 235, 225));
+        pr += 1;
+      }
+      gpu::tris_clear();
+      atlas_push_ms = time::now_millis() - tp0;
     }
 
     // ---- three overlapping pairs with translucent tints: the overlap is where alpha shows
@@ -626,8 +667,7 @@ fn main() {
     quads_now = b.quads_total;
 
     // ---- labels under the swatches, centred by drawn width
-    gpu::tex_bind(0);
-    gpu::tint();
+    gpu::tex_bind(glyph_tex);
     var li: int64 = 0;
     while li < 6 {
       let lbl = if li < 3 { "D" + to_string(li + 1) } else { "R" + to_string(li - 2) };
@@ -648,10 +688,14 @@ fn main() {
     } else {
       text(&("SND NONE NO WRAPPER"), 20.0, hud_y + 90.0, 2.0);
     }
-    text(&("PNG " + to_string(png_w) + "X" + to_string(png_hh) + " AR " + to_string(ar_bake_ms) + "MS"), 20.0, hud_y + 120.0, 2.0);
+    // AR is the startup bake of the old path; ATLB is the first draw of a run through the atlas
+    // (shape + bake + pack + upload); ATLP is 100 cached pushes; PIX is the readback verdict with
+    // the sample count behind it, so an "OK" over nothing cannot be printed.
+    let pixv = if pix_checked == 0 { "WAIT" } else { (if pix_diff == pix_checked { "OK" } else { "DIFF" }) };
+    text(&("PNG " + to_string(png_w) + "X" + to_string(png_hh) + " AR " + to_string(ar_bake_ms) + " ATLB " + to_string(atlas_bake_ms) + " ATLP " + to_string(atlas_push_ms)), 20.0, hud_y + 120.0, 2.0);
     // W and SW are the frame split: the work inside the loop before the present, and the present
     // itself. WMAX/SWMAX are the worst single frame, because an average hides a hitch.
-    text(&("W " + to_string(work_avg10 / 10) + "." + to_string(work_avg10 % 10) + " SW " + to_string(swap_avg10 / 10) + "." + to_string(swap_avg10 % 10) + " WMAX " + to_string(work_mx) + " SWMAX " + to_string(swap_mx)), 20.0, hud_y + 150.0, 2.0);
+    text(&("W " + to_string(work_avg10 / 10) + "." + to_string(work_avg10 % 10) + " SW " + to_string(swap_avg10 / 10) + "." + to_string(swap_avg10 % 10) + " MAX " + to_string(work_mx) + "/" + to_string(swap_mx) + " PIX " + pixv), 20.0, hud_y + 150.0, 2.0);
     if snd_b_ok {
       let once_avg = if_n(once_n, once_sum);
       let pool_avg = if_n(pool_n, pool_sum);
@@ -665,11 +709,32 @@ fn main() {
     if gpu::tris_draw(gfx::rgba(255, 255, 255, 255)) != 1 { report(dir, "bench_ruu_game text draw failed"); return; }
     gpu::tris_clear();
 
+    // ---- once, at frame 3, read the two Arabic lines back and compare them: every fourth pixel of
+    // every fourth row, because a readback is a pipeline stall and a shifted or empty run shows up
+    // in a sample as well as in every pixel.
+    if ar_ok && f.n == 3 {
+      var yy: int64 = 0;
+      while yy < ar_h {
+        var xx: int64 = 0;
+        while xx < ar_w {
+          let px2 = (f.w - 24 - ar_w) as int64 + xx;
+          let ya = (ar_y as int64) + yy;
+          let yb = (ar2_y as int64) + yy;
+          if px2 >= 0 && px2 < f.w && ya >= 0 && ya < f.h && yb >= 0 && yb < f.h {
+            if gpu::read_px(px2, ya) != 0xFF12141E { pix_diff += 1; }
+            if gpu::read_px(px2, yb) != 0xFF12141E { pix_checked += 1; }
+          }
+          xx += 4;
+        }
+        yy += 4;
+      }
+    }
+
     // ---- report at frame 600; the draw count is asserted: 7 swatch + 7 moving + 1 arabic + 6 pair groups
     if f.n == phase {
       let total = f.last_ms - t_start;
       let avg10 = (total * 10) / (phase - 1);
-      let want = if ar_ok { 23 } else { 22 };
+      let want = if ar_ok { 24 } else { 22 };
       let ok = if draws_now == (want as int64) { "OK" } else { "FAIL" };
       let sprites_total = n + 6 + 3 + (if ar_ok { 1 } else { 0 }) + 6;
       let line = "bench_ruu_game " + to_string(f.w) + "x" + to_string(f.h) + " sprites=" + to_string(sprites_total)
@@ -682,6 +747,9 @@ fn main() {
         + " png=" + to_string(png_w) + "x" + to_string(png_hh) + " ar=" + (if ar_ok { "ok" } else { "FAIL" })
         + " snd=" + (if snd_ok { "ok" } else { "none" }) + " plays=" + to_string(snd_plays) + " stops=" + to_string(snd_stops)
         + " work_max_ms=" + to_string(work_mx) + " swap_max_ms=" + to_string(swap_mx)
+        + " atlas_bake_ms=" + to_string(atlas_bake_ms) + " atlas_push100_ms=" + to_string(atlas_push_ms)
+        + " atlas_packed=" + to_string(fat.packed) + " atlas_uploads=" + to_string(fat.uploads) + " atlas_rejected=" + to_string(fat.rejected)
+        + " pix_diff=" + to_string(pix_diff) + " pix_samples=" + to_string(pix_checked)
         + " blip=" + (if snd_b_ok { "ok" } else { "none" }) + " once_n=" + to_string(once_n) + " once_avg_ms*10=" + to_string(if_n(once_n, once_sum)) + " once_max_ms=" + to_string(once_ms)
         + " pool_n=" + to_string(pool_n) + " pool_avg_ms*10=" + to_string(if_n(pool_n, pool_sum)) + " pool_max_ms=" + to_string(pool_ms)
         + " blip_playing=" + (if blip_b_playing { "1" } else { "0" })
