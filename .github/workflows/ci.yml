@@ -316,6 +316,92 @@ jobs:
             *) echo "::error::the conformance lane did not pass (outcome: $conf)"; exit 1 ;;
           esac
 
+  # tests/site was run by nothing. test:rest globs tests/*.test.js only, test:wasm names three
+  # files, and no script or workflow mentioned tests/site, so a whole subsystem (selector, reactive,
+  # routing, prerender, wasm boot, the fake DOM) had no gate and its local passes had never been
+  # repeated by CI. Its own job, because it needs neither the vendored archives nor the wasm lane,
+  # and blocking, because a suite nobody runs is not a suite.
+  site:
+    name: site (node 22)
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install zig 0.17.1
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      - name: Site suite
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -o pipefail
+          npm run test:site:tap 2>&1 | tee "$RUNNER_TEMP/site.tap"
+
+      - name: Skip gate
+        if: always()
+        run: node tools/skip-gate.mjs "$RUNNER_TEMP/site.tap"
+
+  # conformance/native covers what the interpreter-referenced matrix cannot: the namespaces the
+  # interpreter refuses, built with the llvm backend. Nothing ran it, so it was one commit away from
+  # rotting quietly. It builds its own archives instead of trusting the cache step, because a cache
+  # hit would leave them absent and the job would fail for a reason that is not the code's. The wall
+  # time goes in the summary so the cost of keeping it is visible.
+  native:
+    name: conformance (native lane)
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install zig 0.17.1
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      - name: Build the archives the native lane links
+        env:
+          RUU_VENDOR_HOST_ONLY: '1'
+        run: |
+          set -euo pipefail
+          export RUU_ZIG="$RUNNER_TEMP/zig/zig"
+          cd compiler/backend/vendor
+          ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
+          ( cd sqlite && sh build.sh )
+          ls -l stb/*.a sqlite/*.a
+
+      - name: Native lane
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          node conformance/native/run-native.mjs
+          end=$(date +%s)
+          {
+            echo "| lane | wall time |"
+            echo "| --- | --- |"
+            echo "| native (img, text, sql) | $((end - start)) s |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   package:
     name: pack and install from the tarball
     runs-on: ubuntu-latest

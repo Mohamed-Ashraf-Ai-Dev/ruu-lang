@@ -48,6 +48,8 @@
     "test:wasm": "node --test --test-concurrency=1 tests/backend-wasm.test.js tests/backend-wasm-canvas.test.js tests/gfx_wasm_apps.test.js",
     "test:rest": "node --test $(ls tests/*.test.js | grep -vE 'backend-wasm|gfx_wasm_apps')",
     "test:wasm:tap": "node --test --test-concurrency=1 --test-reporter=tap tests/backend-wasm.test.js tests/backend-wasm-canvas.test.js tests/gfx_wasm_apps.test.js",
-    "test:rest:tap": "node --test --test-reporter=tap $(ls tests/*.test.js | grep -vE 'backend-wasm|gfx_wasm_apps')"
+    "test:rest:tap": "node --test --test-reporter=tap $(ls tests/*.test.js | grep -vE 'backend-wasm|gfx_wasm_apps')",
+    "test:site": "node --test tests/site/*.test.js",
+    "test:site:tap": "node --test --test-reporter=tap tests/site/*.test.js"
   }
 }

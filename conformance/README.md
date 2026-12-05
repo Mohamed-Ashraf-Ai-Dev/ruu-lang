@@ -79,6 +79,8 @@ field per program). `75_argon2id_vectors` uses vectors computed with the referen
   (`std/signatures.js` plus the crypto table) against the programs here, the examples and the tests,
   so a stdlib function no program calls is visible. `--strict` exits 1 when a function is called
   nowhere in the repository. Counts are a lower bound: macros and imported bare names are not followed.
+  This is a manual tool and no CI job runs it: it is not a gate, and a green run says nothing about
+  it either way.
 
 ## known/
 
