@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmp, clean, interp, built, HAVE_ZIG } from './_fourway.js';
+import { tmp, clean, interp, built } from './_fourway.js';
 
 // A user `impl` on the built-in `Vec<T>` is part of the language (GRAMMAR.md, "Methods and
 // traits": `impl Type { ... }` works for user structs, enums and the built-in `Vec<T>`), and the
@@ -11,8 +11,8 @@ import { tmp, clean, interp, built, HAVE_ZIG } from './_fourway.js';
 // interpreter and failed to build for js, llvm and wasm: "Vec method 'total' is not in this
 // backend yet". A user method is an ordinary compiled function here, so it is called directly.
 //
-// js is always asserted; llvm and wasm are asserted when a zig toolchain is set (RUU_ZIG), which is
-// what the release lane has.
+// All three backends are always asserted. Native lanes are not skipped when the toolchain is
+// missing: a box without zig goes red, on purpose.
 const CASES = {
   'impl Vec<int64>, &self method': `
 impl Vec<int64> {
@@ -96,7 +96,7 @@ for (const [label, src] of Object.entries(CASES)) {
     const want = interp(file);
     assert.equal(want.status, 0, want.err);
     assert.match(want.out, /\S/, 'the case must print something');
-    for (const backend of HAVE_ZIG ? ['js', 'llvm', 'wasm'] : ['js']) {
+    for (const backend of ['js', 'llvm', 'wasm']) {
       const got = built(file, backend, dir);
       assert.ok(!got.buildFailed, `${backend}: ${got.err}`);
       assert.equal(got.status, 0, `${backend}: ${got.err}`);
