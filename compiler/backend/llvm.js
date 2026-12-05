@@ -1265,6 +1265,17 @@ function requireVendor(ll, opts, target) {
   if (usesNative('img::') && !stbLink(target).length) need('img:: (image decoding)', 'stb_image', 'compiler/backend/vendor/stb/build.sh');
   if (usesNative('text::') && !textLink(target).length) need('text:: (shaping and glyph rendering)', 'FreeType/HarfBuzz/SheenBidi', 'the build.sh in vendor/{text,freetype,harfbuzz,sheenbidi}');
   if ((opts.netAllow ?? []).length && !bearsslLink(opts, target).length) need('net:: with TLS (--net-allow)', 'BearSSL', 'compiler/backend/vendor/bearssl/build.sh');
+  // gfx:: has no vendored archive: its framebuffer lives in fb/shim_env.c, which the kit suites
+  // link with --link. The runtime defines those symbols for android only, so on every other target
+  // a program that touches a canvas used to die in the linker with "undefined symbol:
+  // ruu_gfx_fb_init >>> referenced by program.o:(ruuf_gfx::new_canvas)" - a raw link error that
+  // says nothing about the shim, on the one path a person takes when they build an example from a
+  // fresh checkout. Refuse it here instead, with the command that fixes it.
+  const usesGfxFb = /\bcall\s[^\n]*@ruu_gfx_fb_/.test(ll);
+  if (usesGfxFb && !(target && target.kind === 'android') && !(opts.link ?? []).length) {
+    throw new UnsupportedByBackend('llvm', null,
+      'this program draws through gfx::, and the framebuffer it draws into is not part of the runtime for this target: pass --link=<libshimenv.a> built from fb/shim_env.c (zig cc -O2 -mcpu=baseline -c fb/shim_env.c && ar rcs libshimenv.a shim_env.o), or set RUU_SHIMENV, which the kit suites do. A program that does not touch gfx:: needs neither.');
+  }
 }
 function crossEmit(zig, ll, target, opts, prof) {
   if (prof.lto && (target.kind === 'android' || target.windows || target.macos)) throw new UnsupportedByBackend('llvm', null, `--lto is not supported for the ${target.name} target yet`);
