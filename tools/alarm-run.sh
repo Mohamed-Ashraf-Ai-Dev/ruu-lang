@@ -258,19 +258,18 @@ esac
 say "== camera"
 adb logcat -c >/dev/null 2>&1 || true
 adb shell "run-as $PKG sh -c 'mkdir -p files; echo camera > files/alarmdemo_mode.txt'" >/dev/null 2>&1 || true
-adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
-i=0
-while [ "$i" -lt 20 ]; do
-  [ -z "$(adb shell pidof "$PKG" 2>/dev/null | tr -d '\r')" ] && break
-  sleep 1
-  i=$((i + 1))
-done
+# The share step leaves its chooser on top of the app's task, and the app's activity record stays in
+# the stack after its process dies, so a plain start is answered with "Activity not started, intent
+# has been delivered to currently running top-most instance" and no program runs. Back out of the
+# chooser, then use -S, which stops the package and starts the activity in one step.
+adb shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
+sleep 1
 adb shell "run-as $PKG sh -c 'echo program > files/autorun.txt'" >/dev/null 2>&1 || true
-start_out=$(adb shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode program 2>&1)
+start_out=$(adb shell am start -S -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode program 2>&1)
 printf '%s\n' "$start_out" >> "$LOG"
 case "$start_out" in
   *"Warning: Activity not started"*)
-    # The intent went to an instance that was still finishing, so nothing new ran: start again.
+    # Still answered with the running-instance warning: finish the stop and start once more.
     adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
     sleep 3
     adb shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode program >>"$LOG" 2>&1 ;;
