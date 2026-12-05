@@ -1,13 +1,20 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // androidapi-demo: the dynamic bridge, end to end on the phone.
 //
-// It does five things and draws the answers, and the counter on screen is the point: thirteen ops
-// in four exchanges. One exchange is one request file and one answer file, about 150-250 ms, so
-// the batch is what makes the bridge affordable.
+// One screen, five things, all of them things that have never run on hardware:
 //
-//   build:  ruu build android examples/androidapi --out=build
-//   install the APK, open it: the screen shows the values, the failing op in its own line, and
-//   the number of exchanges.
+//   1. a static Android call through the bridge           Build.MODEL, Integer.toHexString, Math.max
+//   2. a live object through a handle                      Build.SUPPORTED_ABIS, a String[]
+//   3. a callback that actually fires                      a Runnable proxy posted to the main looper
+//   4. a UI call posted and answered asynchronously        post_ui(), answered on the UI thread
+//   5. a permission asked, answered and reported           granted / denied / blocked
+//
+// The transport line says which road the calls took: "direct" is the in-process JNI path, and
+// "file" is the 150 ms request file (which is also what a wrapper without the bridge would use).
+//
+//   build:  ruu build android examples/androidapi --package=dev.ruu.bridg --out=build
+//   install the APK, open it: the screen shows each answer, the callback firing, the permission
+//   answer, and the number of exchanges it took.
 import gfx;
 import androidapi;
 
@@ -15,12 +22,51 @@ extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_swap() -> int64;
 extern "C" fn ruu_gfx_sleep(ms: int64);
 
+fn handle_of(r: Result<androidapi::Ref>) -> int64 {
+  match r {
+    Ok(v) => { match androidapi::as_handle(v) { Ok(h) => { return h; } Err(e) => { return -1; } } }
+    Err(e) => { return -1; }
+  }
+}
+
+fn draw(lines: &Vec<string>) {
+  var c = gfx::new_canvas(1080, 2400);
+  gfx::clear(c, gfx::rgb(24, 28, 40));
+  var y: int64 = 90;
+  var i: uint64 = 0;
+  while i < lines.len() {
+    gfx::draw_text(c, lines[i], 40, y as int32, 3, gfx::rgb(235, 240, 250));
+    y += 60;
+    i += 1;
+  }
+  unsafe {
+    ruu_gfx_blit(0, 0);
+    ruu_gfx_swap();
+  }
+}
+
+// Waits for one event of a given kind and id, and returns its text. Empty on a timeout: the screen
+// says "no answer", never a made-up one.
+fn wait_for(kind: string, id: int64, ms: int64) -> string {
+  let t0 = time::now_millis();
+  while time::now_millis() - t0 < ms {
+    match androidapi::next_event(500) {
+      Ok(e) => {
+        if e.kind == kind && e.id == id { return e.text; }
+      }
+      Err(e) => { }
+    }
+  }
+  return "";
+}
+
 fn main() {
   var lines: Vec<string> = Vec::new();
   lines.push("androidapi: the dynamic bridge");
+  lines.push("transport: " + androidapi::transport());
 
-  // Exchange 1: five ops, one trip. Two static fields, two static calls with arguments, and one
-  // static field that is a String[].
+  // Exchange 1: five ops, one exchange. Two static fields, two static calls with arguments, and
+  // one static field that is a String[].
   let b1 = androidapi::run(Vec::from([
     androidapi::op_static_field("android.os.Build", "MODEL"),
     androidapi::op_static_field("android.os.Build", "MANUFACTURER"),
@@ -35,7 +81,7 @@ fn main() {
   match b1[1] { Ok(r) => { lines.push("MANUFACTURER = " + androidapi::to_text(r)); } Err(e) => { lines.push("MANUFACTURER failed: " + core::error_message(e)); } }
   match b1[2] { Ok(r) => { lines.push("Integer.toHexString(255) = " + androidapi::to_text(r)); } Err(e) => { lines.push("toHexString failed: " + core::error_message(e)); } }
   match b1[3] { Ok(r) => { lines.push("Math.max(3, 7) = " + androidapi::to_text(r)); } Err(e) => { lines.push("max failed: " + core::error_message(e)); } }
-  match b1[4] { Ok(r) => { match androidapi::as_handle(r) { Ok(h) => { abis = h; lines.push("SUPPORTED_ABIS = a String[] handle"); } Err(e) => { lines.push("SUPPORTED_ABIS is not an object"); } } } Err(e) => { lines.push("SUPPORTED_ABIS failed: " + core::error_message(e)); } }
+  match b1[4] { Ok(r) => { abis = handle_of(b1[4]); lines.push("SUPPORTED_ABIS = a String[] handle"); } Err(e) => { lines.push("SUPPORTED_ABIS failed: " + core::error_message(e)); } }
 
   // Exchange 2: the array through its handle, plus one op that is meant to fail, to show that a
   // failure keeps to its own line.
@@ -56,7 +102,7 @@ fn main() {
     }
   }
 
-  // Exchange 3: an object, then exchange 4: three calls on it, one trip.
+  // Exchange 3: an object, then exchange 4: three calls on it, one exchange.
   match androidapi::new_object("java.util.ArrayList", Vec::new()) {
     Err(e) => { lines.push("ArrayList failed: " + core::error_message(e)); }
     Ok(r) => {
@@ -76,24 +122,100 @@ fn main() {
     }
   }
 
+  // A callback that fires. A Handler on the main looper, given a proxy for java.lang.Runnable: when
+  // the UI thread runs it, the proxy writes into the ring buffer and this thread reads it. Nothing
+  // calls into Ruu, so the program cannot be re-entered while it is in the middle of a call.
+  var handler: int64 = -1;
+  let looper = handle_of(androidapi::static_call("android.os.Looper", "getMainLooper", Vec::new()));
+  if looper >= 0 {
+    handler = handle_of(androidapi::new_object("android.os.Handler", Vec::from([androidapi::arg_handle(looper)])));
+  }
+  var posted = false;
+  if handler >= 0 {
+    match androidapi::proxy("java.lang.Runnable", 5) {
+      Ok(p) => {
+        match androidapi::call(handler, "post", Vec::from([androidapi::arg_handle(p)])) {
+          Ok(_) => { posted = true; }
+          Err(e) => { lines.push("post failed: " + core::error_code(e) + " " + core::error_message(e)); }
+        }
+      }
+      Err(e) => { lines.push("proxy failed: " + core::error_code(e) + " " + core::error_message(e)); }
+    }
+  } else {
+    lines.push("no main looper: cannot post a callback");
+  }
+
+  // A UI call posted and answered asynchronously: the answer arrives as an event, and this thread
+  // never waits on the UI thread.
+  var uiPosted = false;
+  match androidapi::post_ui(1, "s android.os.Build MODEL") {
+    Ok(_) => { uiPosted = true; }
+    Err(e) => { lines.push("post_ui failed: " + core::error_code(e) + " " + core::error_message(e)); }
+  }
+
+  if posted {
+    let fired = wait_for("listener", 5, 5000);
+    if string::char_len(fired) > 0 { lines.push("callback fired on the UI thread: " + fired); }
+    else { lines.push("callback: no event in 5 s (the post did not run)"); }
+  }
+  if uiPosted {
+    let answer = wait_for("answer", 1, 5000);
+    if string::char_len(answer) > 0 { lines.push("posted UI call answered: " + answer); }
+    else { lines.push("posted UI call: no answer in 5 s"); }
+  }
+
+  // A permission, asked and answered. The three outcomes are all reachable in one run: grant it and
+  // the answer is "granted"; deny it and the answer is "denied", then the second ask lets the user
+  // choose "don't ask again", which answers "blocked" and means asking again is pointless.
+  lines.push("permission: asking for the camera...");
+  draw(&lines);
+
+  match androidapi::request_permissions(2, "android.permission.CAMERA") {
+    Ok(code) => { lines.push("permission: asked, request code " + to_string(code)); }
+    Err(e) => { lines.push("permission: " + core::error_code(e) + " " + core::error_message(e)); }
+  }
+  var state = "";
+  let asked = time::now_millis();
+  while time::now_millis() - asked < 120000 && string::char_len(state) == 0 {
+    match androidapi::next_event(500) {
+      Ok(e) => { if e.kind == "permission" { state = androidapi::permission_state(e); } }
+      Err(e) => { }
+    }
+  }
+  if string::char_len(state) == 0 {
+    lines.push("permission: no answer in 2 minutes");
+  } else if state == "denied" {
+    lines.push("permission: denied (Android will ask again)");
+    lines.push("permission: asking once more, for the blocked case");
+    match androidapi::request_permissions(3, "android.permission.CAMERA") {
+      Ok(code) => { }
+      Err(e) => { lines.push("permission: second ask failed " + core::error_code(e)); }
+    }
+    state = "";
+    let again = time::now_millis();
+    while time::now_millis() - again < 120000 && string::char_len(state) == 0 {
+      match androidapi::next_event(500) {
+        Ok(e) => { if e.kind == "permission" { state = androidapi::permission_state(e); } }
+        Err(e) => { }
+      }
+    }
+    if string::char_len(state) > 0 { lines.push("permission: " + state); }
+    else { lines.push("permission: second ask had no answer"); }
+  } else {
+    lines.push("permission: " + state);
+  }
+
   lines.push("round trips: " + to_string(androidapi::exchanges()));
   match androidapi::live_handles() {
     Ok(t) => { lines.push("handles live: " + t); }
     Err(e) => { lines.push("handles: " + core::error_message(e)); }
   }
-
-  var c = gfx::new_canvas(1080, 2400);
-  gfx::clear(c, gfx::rgb(24, 28, 40));
-  var y: int64 = 120;
-  var i: uint64 = 0;
-  while i < lines.len() {
-    gfx::draw_text(c, lines[i], 40, y as int32, 3, gfx::rgb(235, 240, 250));
-    y += 64;
-    i += 1;
+  if string::char_len(androidapi::events_error()) > 0 {
+    lines.push("events: " + androidapi::events_error());
   }
+
+  draw(lines);
   unsafe {
-    ruu_gfx_blit(0, 0);
-    ruu_gfx_swap();
     // Keep the process alive so the presented frame stays on screen.
     while true { ruu_gfx_sleep(500); }
   }

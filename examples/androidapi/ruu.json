@@ -1,11 +1,11 @@
 {
   "name": "ruu_bridge",
-  "package": "dev.ruu.bridg",
+  "package": "dev.ruu.apib",
   "version": "1.0.0",
   "versionCode": 1,
   "entry": "main.ruu",
   "icon": "icon.png",
-  "permissions": [],
+  "permissions": ["android.permission.CAMERA"],
   "fullscreen": true,
   "orientation": "portrait",
   "minSdk": 24,
