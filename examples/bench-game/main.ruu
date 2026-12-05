@@ -340,6 +340,7 @@ fn main() {
     }
   }
   var snd_playing: bool = snd_ok;
+  var snd_pos_last: int64 = 0;
   var snd_toggle_ms: int64 = 0;
   var snd_plays: int64 = 0;
   var snd_stops: int64 = 0;
@@ -384,17 +385,40 @@ fn main() {
   var int_avg10: int64 = 0;
   var draws_now: int64 = 0;
   var quads_now: int64 = 0;
+  // The three numbers the frame cost breaks into: the raw delta between loop starts (never
+  // clamped - f.dt_ms is the simulation step, clamped to 50 ms), the work inside the loop before
+  // the present, and the present itself. snd_ms is the part of the work that is the sound
+  // position query, because that one crosses the wrapper bridge.
+  var raw_win: int64 = 0;
+  var raw_mn: int64 = 1000000;
+  var raw_mx: int64 = 0;
+  var raw_avg10: int64 = 0;
+  var work_win: int64 = 0;
+  var swap_win: int64 = 0;
+  var snd_win: int64 = 0;
+  var brk_n: int64 = 0;
+  var prev_loop_ms: int64 = time::now_millis();
+  var work_avg10: int64 = 0;
+  var swap_avg10: int64 = 0;
+  var snd_avg10: int64 = 0;
 
   while true {
+    let t_loop0 = time::now_millis();
+    let raw_dt = t_loop0 - prev_loop_ms;
+    prev_loop_ms = t_loop0;
     frame::begin(&mut f);
     if f.n == 1 { t_start = f.last_ms; }
     if f.n > 1 && f.n <= phase {
       if f.dt_ms < mn { mn = f.dt_ms; }
       if f.dt_ms > mx { mx = f.dt_ms; }
+      if raw_dt < raw_mn { raw_mn = raw_dt; }
+      if raw_dt > raw_mx { raw_mx = raw_dt; }
       // cumulative over every measured frame: a window that has not filled yet would print 0.0
       int_win += f.dt_ms;
       int_n += 1;
       int_avg10 = (int_win * 10) / int_n;
+      raw_win += raw_dt;
+      raw_avg10 = (raw_win * 10) / int_n;
     }
 
     // ---- sound lifecycle: tap toggles, and a 4 s timer flips it so the cycle runs on its own
@@ -417,10 +441,15 @@ fn main() {
         }
       }
     }
-    var snd_pos: int64 = 0;
-    if snd_ok {
-      match sound::position_ms(&snd) { Ok(p) => { snd_pos = p; } Err(e) => { } }
+    // The position query crosses the wrapper bridge and channel::call polls in 100 ms naps, so it
+    // costs about 100 ms. Asked every frame it is the whole frame budget; ask every 30 frames and
+    // keep the last answer in between, which is what a HUD needs anyway.
+    var snd_pos: int64 = snd_pos_last;
+    let t_snd0 = time::now_millis();
+    if snd_ok && (f.n % 30) == 0 {
+      match sound::position_ms(&snd) { Ok(p) => { snd_pos = p; snd_pos_last = p; } Err(e) => { } }
     }
+    let snd_ms = time::now_millis() - t_snd0;
 
     unsafe { ruu_gfx_clear(18, 20, 30); }
     var b = sprite::begin();
@@ -494,7 +523,7 @@ fn main() {
 
     // ---- HUD: live values, read after this frame's flush
     text(&("FRAME " + to_string(f.n)), 20.0, hud_y, 2.0);
-    text(&("DT " + to_string(f.dt_ms) + "MS INT " + to_string(int_avg10 / 10) + "." + to_string(int_avg10 % 10) + "MS"), 20.0, hud_y + 30.0, 2.0);
+    text(&("DT " + to_string(raw_dt) + "MS INT " + to_string(raw_avg10 / 10) + "." + to_string(raw_avg10 % 10) + "MS"), 20.0, hud_y + 30.0, 2.0);
     text(&("DRAWS " + to_string(draws_now) + " QUADS " + to_string(quads_now)), 20.0, hud_y + 60.0, 2.0);
     if snd_ok {
       let st = if snd_playing { "PLAY" } else { "STOP" };
@@ -503,7 +532,7 @@ fn main() {
       text(&("SND NONE NO WRAPPER"), 20.0, hud_y + 90.0, 2.0);
     }
     text(&("PNG " + to_string(png_w) + "X" + to_string(png_hh) + " AR " + to_string(ar_bake_ms) + "MS"), 20.0, hud_y + 120.0, 2.0);
-    text(&("TAP TO TOGGLE SOUND"), 20.0, hud_y + 150.0, 2.0);
+    text(&("W " + to_string(work_avg10 / 10) + "." + to_string(work_avg10 % 10) + "MS SW " + to_string(swap_avg10 / 10) + "." + to_string(swap_avg10 % 10) + "MS TAP TOGGLE"), 20.0, hud_y + 150.0, 2.0);
     if gpu::tris_draw(gfx::rgba(255, 255, 255, 255)) != 1 { report(dir, "bench_ruu_game text draw failed"); return; }
     gpu::tris_clear();
 
@@ -516,6 +545,9 @@ fn main() {
       let line = "bench_ruu_game " + to_string(f.w) + "x" + to_string(f.h) + " sprites=" + to_string(n + 16)
         + " quads=" + to_string(quads_now) + " draws=" + to_string(draws_now) + " expected_draws=" + to_string(want) + " " + ok
         + " interval_avg_ms*10=" + to_string(avg10) + " int_window_ms*10=" + to_string(int_avg10)
+        + " raw_dt_avg_ms*10=" + to_string(raw_avg10) + " raw_dt_min=" + to_string(raw_mn) + " raw_dt_max=" + to_string(raw_mx)
+        + " work_avg_ms*10=" + to_string(work_avg10) + " swap_avg_ms*10=" + to_string(swap_avg10)
+        + " snd_call_avg_ms*10=" + to_string(snd_avg10)
         + " dt_min=" + to_string(mn) + " dt_max=" + to_string(mx) + " clamped_ms=" + to_string(f.lost_ms)
         + " png=" + to_string(png_w) + "x" + to_string(png_hh) + " ar=" + (if ar_ok { "ok" } else { "FAIL" })
         + " snd=" + (if snd_ok { "ok" } else { "none" }) + " plays=" + to_string(snd_plays) + " stops=" + to_string(snd_stops)
@@ -534,7 +566,21 @@ fn main() {
       sy[k] = ny;
       k += 1;
     }
+    let t_swap0 = time::now_millis();
     frame::end(&mut f);
+    let swap_ms = time::now_millis() - t_swap0;
+    let work_ms = t_swap0 - t_loop0;
+    if f.n > 1 && f.n <= phase {
+      work_win += work_ms;
+      swap_win += swap_ms;
+      snd_win += snd_ms;
+      brk_n += 1;
+      if brk_n > 0 {
+        work_avg10 = (work_win * 10) / brk_n;
+        swap_avg10 = (swap_win * 10) / brk_n;
+        snd_avg10 = (snd_win * 10) / brk_n;
+      }
+    }
     if os::env("BENCH_FRAMES") != none { if f.n >= 8 { return; } }
   }
 }
