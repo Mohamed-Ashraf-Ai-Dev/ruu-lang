@@ -10,7 +10,9 @@
 //   - the shaped Arabic run twice, from the same string at the same size and colour: once from a
 //     texture baked at startup (the old path, and the oracle) and once drawn every frame through
 //     fontdraw's GPU atlas, one line lower. The HUD reports what the atlas's first draw cost, what
-//     100 cached pushes cost, and whether the two lines matched pixel for pixel on a readback;
+//     100 cached pushes cost, and PIX: the two paths drawn alone at the SAME offset and compared
+//     pixel for pixel on a readback, which is the verdict that actually proves the atlas draws the
+//     same pixels rather than the same amount of ink;
 //   - HUD lines that show LIVE numbers every frame: frame count, dt and measured interval,
 //     draw calls this frame, quads this frame, the frame split (work inside the loop, the present
 //     itself, and the worst single frame of each), and the sound state with its position;
@@ -340,7 +342,11 @@ fn main() {
       ar_bake_ms = time::now_millis() - b0;
       let rw = w_fp / 256 + 8;
       let rh = ar_px + 24;
-      let rx = f.w - 24 - rw - 4;
+      // The crop is anchored so that its RIGHT edge is the run's right edge (x_right = f.w - 24):
+      // the crop is drawn at f.w - 24 - rw, so anything taken 4 px further left used to shift the
+      // whole line 4 px and clip its right edge. That is the offset that made the two lines
+      // impossible to compare pixel for pixel, and it was a bench bug, not a fontdraw one.
+      let rx = f.w - 24 - rw;
       let ry = 160 - ar_px - 12;
       if rw > 4 && ry >= 0 && rx >= 0 {
         var arimg = grab_img(&_cv, rx as int32, ry as int32, rw as int32, rh as int32);
@@ -411,8 +417,15 @@ fn main() {
   // and one verdict: whether the two lines matched on a readback.
   var atlas_push_ms: int64 = 0;
   var atlas_bake_ms: int64 = 0;
-  var pix_checked: int64 = 0;
+  // PIX: the atlas path against the startup bake, at one exact offset, compared pixel for pixel.
+  // pix_samples is the number of pixels in one pass, pix_diff how many of them differ, and the two
+  // ink counts are there so a verdict over two empty boxes cannot pass.
+  var pix_samples: int64 = 0;
   var pix_diff: int64 = 0;
+  var pix_ink_a: int64 = 0;
+  var pix_ink_b: int64 = 0;
+  var pix_ok: bool = false;
+  var pix_probe_ms: int64 = 0;
   // The two trigger paths a game has today, each timed on every trigger, alternating every 400 ms
   // so both numbers come out of the same run on the same sound, while A is already playing:
   //   once - sound::play_once: a player allocated, the file decoded, the player released at the end
@@ -581,6 +594,71 @@ fn main() {
     }
     let snd_ms = time::now_millis() - t_snd0;
 
+    // ---- the atlas path's proof, at one position, before this frame is drawn: the startup bake and
+    // the atlas run, each alone in an empty frame at the SAME integer offset, compared pixel for
+    // pixel. Two lines at two different offsets cannot be compared that way - that compares two
+    // translations and always differs, which is why the first version of this check could only ask
+    // whether both drew the same amount of ink. The offset is exact: the crop keeps ar_px + 12 px
+    // above the baseline and ends at f.w - 24, and the atlas run is drawn at that same right edge
+    // and baseline. The visible second line stays one line lower, where the eye can compare them.
+    if ar_ok && f.n == 3 {
+      let t_p0 = time::now_millis();
+      let bx = (f.w - 24 - ar_w) as int64;
+      let by = ar_y as int64;
+      var snap: Vec<uint32> = Vec::new();
+      let zero: uint32 = 0;
+      var rz: int64 = 0;
+      while rz < ar_w * ar_h { snap.push(zero); rz += 1; }
+      // pass A: the bake, exactly where the visible line draws it. The background is read off the
+      // frame instead of written as a literal: read_px answers the packed bytes (r<<24|g<<16|b<<8|a),
+      // not the rgba() order, and a literal here once made every pixel count as ink, which is how a
+      // comparison of two translations came out "OK".
+      unsafe { ruu_gfx_clear(18, 20, 30); }
+      let bg = gpu::read_px(2, 2);
+      var pa = sprite::begin();
+      sprite::rect(&mut pa, tex_ar, tints[0], bx as float64, by as float64, ar_w as float64, ar_h as float64);
+      sprite::end(&mut pa);
+      var ya: int64 = 0;
+      while ya < ar_h {
+        var xa: int64 = 0;
+        while xa < ar_w {
+          let sx = bx + xa;
+          let sy = by + ya;
+          if sx >= 0 && sx < f.w && sy >= 0 && sy < f.h {
+            let px = gpu::read_px(sx, sy);
+            snap[(ya * ar_w + xa) as uint64] = px;
+            if px != bg { pix_ink_a += 1; }
+            pix_samples += 1;
+          }
+          xa += 4;
+        }
+        ya += 4;
+      }
+      // pass B: the atlas run, same right edge, same baseline
+      unsafe { ruu_gfx_clear(18, 20, 30); }
+      var pb = sprite::begin();
+      fontdraw::draw_atlas(&mut t, &mut fat, &mut pb, &mut _cv, word,
+                           (f.w - 24) as int64, by + ar_px + 12, ar_px, gfx::rgb(240, 235, 225));
+      sprite::end(&mut pb);
+      var yb: int64 = 0;
+      while yb < ar_h {
+        var xb: int64 = 0;
+        while xb < ar_w {
+          let sx = bx + xb;
+          let sy = by + yb;
+          if sx >= 0 && sx < f.w && sy >= 0 && sy < f.h {
+            let px = gpu::read_px(sx, sy);
+            if px != snap[(yb * ar_w + xb) as uint64] { pix_diff += 1; }
+            if px != bg { pix_ink_b += 1; }
+          }
+          xb += 4;
+        }
+        yb += 4;
+      }
+      pix_probe_ms = time::now_millis() - t_p0;
+      pix_ok = pix_samples > 0 && pix_ink_a > 0 && pix_ink_b > 0 && pix_diff == 0;
+    }
+
     unsafe { ruu_gfx_clear(18, 20, 30); }
     var b = sprite::begin();
 
@@ -689,9 +767,9 @@ fn main() {
       text(&("SND NONE NO WRAPPER"), 20.0, hud_y + 90.0, 2.0);
     }
     // AR is the startup bake of the old path; ATLB is the first draw of a run through the atlas
-    // (shape + bake + pack + upload); ATLP is 100 cached pushes; PIX is the readback verdict with
-    // the sample count behind it, so an "OK" over nothing cannot be printed.
-    let pixv = if pix_checked == 0 { "WAIT" } else { (if pix_diff == pix_checked { "OK" } else { "DIFF" }) };
+    // (shape + bake + pack + upload); ATLP is 100 cached pushes; PIX is the point-for-point readback
+    // verdict at one offset, with the differing/sample counts on screen when it fails.
+    let pixv = if pix_samples == 0 { "WAIT" } else { (if pix_ok { "OK" } else { "DIFF " + to_string(pix_diff) + "/" + to_string(pix_samples) }) };
     text(&("PNG " + to_string(png_w) + "X" + to_string(png_hh) + " AR " + to_string(ar_bake_ms) + " ATLB " + to_string(atlas_bake_ms) + " ATLP " + to_string(atlas_push_ms)), 20.0, hud_y + 120.0, 2.0);
     // W and SW are the frame split: the work inside the loop before the present, and the present
     // itself. WMAX/SWMAX are the worst single frame, because an average hides a hitch.
@@ -708,27 +786,6 @@ fn main() {
     }
     if gpu::tris_draw(gfx::rgba(255, 255, 255, 255)) != 1 { report(dir, "bench_ruu_game text draw failed"); return; }
     gpu::tris_clear();
-
-    // ---- once, at frame 3, read the two Arabic lines back and compare them: every fourth pixel of
-    // every fourth row, because a readback is a pipeline stall and a shifted or empty run shows up
-    // in a sample as well as in every pixel.
-    if ar_ok && f.n == 3 {
-      var yy: int64 = 0;
-      while yy < ar_h {
-        var xx: int64 = 0;
-        while xx < ar_w {
-          let px2 = (f.w - 24 - ar_w) as int64 + xx;
-          let ya = (ar_y as int64) + yy;
-          let yb = (ar2_y as int64) + yy;
-          if px2 >= 0 && px2 < f.w && ya >= 0 && ya < f.h && yb >= 0 && yb < f.h {
-            if gpu::read_px(px2, ya) != 0xFF12141E { pix_diff += 1; }
-            if gpu::read_px(px2, yb) != 0xFF12141E { pix_checked += 1; }
-          }
-          xx += 4;
-        }
-        yy += 4;
-      }
-    }
 
     // ---- report at frame 600; the draw count is asserted: 7 swatch + 7 moving + 1 arabic + 6 pair groups
     if f.n == phase {
@@ -749,7 +806,9 @@ fn main() {
         + " work_max_ms=" + to_string(work_mx) + " swap_max_ms=" + to_string(swap_mx)
         + " atlas_bake_ms=" + to_string(atlas_bake_ms) + " atlas_push100_ms=" + to_string(atlas_push_ms)
         + " atlas_packed=" + to_string(fat.packed) + " atlas_uploads=" + to_string(fat.uploads) + " atlas_rejected=" + to_string(fat.rejected)
-        + " pix_diff=" + to_string(pix_diff) + " pix_samples=" + to_string(pix_checked)
+        + " pix_diff=" + to_string(pix_diff) + " pix_samples=" + to_string(pix_samples)
+        + " pix_ink_old=" + to_string(pix_ink_a) + " pix_ink_atlas=" + to_string(pix_ink_b)
+        + " pix_ok=" + (if pix_ok { "1" } else { "0" }) + " pix_probe_ms=" + to_string(pix_probe_ms)
         + " blip=" + (if snd_b_ok { "ok" } else { "none" }) + " once_n=" + to_string(once_n) + " once_avg_ms*10=" + to_string(if_n(once_n, once_sum)) + " once_max_ms=" + to_string(once_ms)
         + " pool_n=" + to_string(pool_n) + " pool_avg_ms*10=" + to_string(if_n(pool_n, pool_sum)) + " pool_max_ms=" + to_string(pool_ms)
         + " blip_playing=" + (if blip_b_playing { "1" } else { "0" })
