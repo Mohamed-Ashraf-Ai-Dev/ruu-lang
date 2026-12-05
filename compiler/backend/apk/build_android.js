@@ -152,7 +152,7 @@ function wrapperDex(log) {
   log?.(`wrapper classes.dex is older than its Java source: rebuilding it with ${script}`);
   const r = spawnSync('bash', [script], { encoding: 'utf8' });
   if (r.status !== 0) {
-    throw new Error(`the wrapper dex is older than its Java source and tools/build-wrapper.sh failed, so this build would ship a stale wrapper. Fix the Java build first (needs a JDK or ecj plus an Android SDK with d8):\n${(String(r.stdout) + String(r.stderr)).trim().slice(-1200)}`);
+    throw new Error(`the wrapper dex is older than its Java source and tools/build-wrapper.sh failed, so this build would ship a stale wrapper. The rebuild needs a Java compiler (a JDK on PATH, or RUU_ECJ=/path/ecj.jar) and an Android SDK with d8 (ANDROID_HOME, else ANDROID_SDK_ROOT, else a standard SDK directory); the script names the one it could not find:\n${(String(r.stdout) + String(r.stderr)).trim().slice(-1200)}`);
   }
   if (!existsSync(dexUrl) || statSync(dexUrl).mtimeMs + SLACK_MS < newest) throw new Error('tools/build-wrapper.sh ran but wrote no classes.dex newer than the wrapper source');
   return readFileSync(dexUrl);
@@ -235,7 +235,13 @@ export function keygen({ out, alias = 'debug', cn = 'Ruu Debug', passFile = null
 export function loadKey({ keystorePath, alias = 'debug', passFile = null }) {
   const ks = JSON.parse(readFileSync(keystorePath, 'utf8'));
   const rec = ks.keys?.[alias];
-  if (!rec) throw new Error(`keystore ${keystorePath} has no alias '${alias}'`);
+  if (!rec) {
+    // The keystore is this file's own JSON format, so the aliases it holds are right here:
+    // naming them, and the keygen call that adds one, is what the reader needs next.
+    const have = Object.keys(ks.keys ?? {});
+    const which = have.length ? `the aliases in it are ${have.map((a) => `'${a}'`).join(', ')}` : 'it holds no keys yet';
+    throw new Error(`keystore ${keystorePath} has no alias '${alias}': ${which}. Add one with 'ruu keygen --out=${keystorePath} --alias=${alias} --cn="Your Name"'`);
+  }
   const cert = Buffer.from(rec.cert_b64, 'base64');
   let pkcs8;
   if (rec.enc) {
@@ -268,7 +274,9 @@ export async function buildAndroid(opts) {
   // classes.dex is used verbatim (see axml.js): the wrapper keeps its own package, so
   // no string table, index or offset in it depends on the app's package name.
 
-  if (!/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/.test(pkg)) throw new Error(`--package '${pkg}' is not a valid Java package name`);
+  // The rule, not just the verdict: Android wants a reverse-domain name and the app name is
+  // what a reader types first.
+  if (!/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/.test(pkg)) throw new Error(`--package '${pkg}' is not a valid Java package name: use lowercase letters, digits and underscores in at least two dot-separated segments, each starting with a letter, as in com.example.app`);
 
   const backend = getBackend('llvm');
   const avail = backend.available();
