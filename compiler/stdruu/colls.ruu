@@ -19,13 +19,23 @@ pub fn max_string(v: &Vec<string>) -> ?string {
   return m;
 }
 
-// The sum divided by the count, or none for an empty Vec.
+// The arithmetic mean, or none for an empty Vec. The sum divided by the count, as before, so a
+// short mean is bit-for-bit the total over the length. When that sum overflows although every item
+// is finite, the mean is computed by dividing each item by the count first, which keeps an answer
+// that is inside the float range: the mean of [1e308, 1e308] is 1e308, where the sum alone is inf.
+// An item that is itself infinite or NaN comes back as the plain sum gives it.
 pub fn mean_float(v: &Vec<float64>) -> ?float64 {
-  if v.len() == 0 { return none; }
-  var s = 0.0;
+  let n = v.len();
+  if n == 0 { return none; }
+  let d = n as float64;
+  let total = sum_float(v);
+  if total - total == 0.0 { return total / d; }
   var i: uint64 = 0;
-  while i < v.len() { s = s + v[i]; i = i + 1; }
-  return s / (v.len() as float64);
+  while i < n { if v[i] - v[i] != 0.0 { return total / d; } i = i + 1; }
+  var s = 0.0;
+  i = 0;
+  while i < n { s = s + v[i] / d; i = i + 1; }
+  return s;
 }
 
 // ---- first and last ----

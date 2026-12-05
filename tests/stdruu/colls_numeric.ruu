@@ -1,0 +1,103 @@
+// The numeric summaries at the edges of the float range: mean_float must not overflow on the way
+// to an answer that is in range, and must still give inf and NaN for inputs that contain them.
+import colls;
+
+fn is_nan(x: float64) -> bool { return x != x; }
+fn is_pos_inf(x: float64) -> bool { return x > 0.0 && x - x != 0.0; }
+fn is_neg_inf(x: float64) -> bool { return x < 0.0 && x - x != 0.0; }
+fn near(a: float64, b: float64) -> bool { let d = a - b; return d < 0.000000001 && d > -0.000000001; }
+
+fn vec2(a: float64, b: float64) -> Vec<float64> {
+  var v: Vec<float64> = Vec::new();
+  v.push(a); v.push(b);
+  return v;
+}
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+
+  failures = failures + check(core::is_none(colls::mean_float(&Vec::new())), "empty Vec has no mean");
+
+  // The overflow case: two values that sum past the float range but average inside it.
+  let big = vec2(1e308, 1e308);
+  var m_ok = false;
+  let m = colls::mean_float(&big);
+  if !core::is_none(m) { m_ok = core::unwrap(m) == 1e308; }
+  failures = failures + check(m_ok, "mean of two 1e308 is 1e308, not inf");
+
+  let bigger = vec2(1.7e308, 1.7e308);
+  var b_ok = false;
+  let bm = colls::mean_float(&bigger);
+  if !core::is_none(bm) { b_ok = core::unwrap(bm) == 1.7e308; }
+  failures = failures + check(b_ok, "mean of two 1.7e308 is 1.7e308, not inf");
+
+  // A sum that overflows with mixed signs must still come out right.
+  let cancel = vec2(1.5e308, -1.5e308);
+  var c_ok = false;
+  let cm = colls::mean_float(&cancel);
+  if !core::is_none(cm) { c_ok = core::unwrap(cm) == 0.0; }
+  failures = failures + check(c_ok, "mean of 1.5e308 and -1.5e308 is 0");
+
+  // Non-finite items keep the behaviour a plain sum gives.
+  var i_ok = false;
+  let im = colls::mean_float(&vec2(1.0 / 0.0, 1.0));
+  if !core::is_none(im) { i_ok = is_pos_inf(core::unwrap(im)); }
+  failures = failures + check(i_ok, "mean with +inf is +inf");
+  var n_ok = false;
+  let nm = colls::mean_float(&vec2(-1.0 / 0.0, 1.0));
+  if !core::is_none(nm) { n_ok = is_neg_inf(core::unwrap(nm)); }
+  failures = failures + check(n_ok, "mean with -inf is -inf");
+  var x_ok = false;
+  let xm = colls::mean_float(&vec2(1.0 / 0.0, -1.0 / 0.0));
+  if !core::is_none(xm) { x_ok = is_nan(core::unwrap(xm)); }
+  failures = failures + check(x_ok, "mean of +inf and -inf is NaN");
+  var q_ok = false;
+  let qm = colls::mean_float(&vec2(0.0 / 0.0, 2.0));
+  if !core::is_none(qm) { q_ok = is_nan(core::unwrap(qm)); }
+  failures = failures + check(q_ok, "mean with NaN is NaN");
+
+  // Ordinary data, and agreement with the integer summary.
+  let three = vec2(1.0, 2.0);
+  var t3: Vec<float64> = Vec::new();
+  t3.push(1.0); t3.push(2.0); t3.push(6.0);
+  var s_ok = false;
+  let sm = colls::mean_float(&t3);
+  if !core::is_none(sm) { s_ok = near(core::unwrap(sm), 3.0); }
+  failures = failures + check(s_ok, "mean of 1, 2, 6 is 3");
+  var one: Vec<float64> = Vec::new();
+  one.push(7.5);
+  var o_ok = false;
+  let om = colls::mean_float(&one);
+  if !core::is_none(om) { o_ok = core::unwrap(om) == 7.5; }
+  failures = failures + check(o_ok, "mean of one item is that item");
+  var ints: Vec<int64> = Vec::new();
+  var i: int64 = 1;
+  while i <= 1000 { ints.push(i); i = i + 1; }
+  var fints: Vec<float64> = Vec::new();
+  i = 1;
+  while i <= 1000 { fints.push(i as float64); i = i + 1; }
+  var a_ok = false;
+  let am = colls::mean_float(&fints);
+  if !core::is_none(am) { a_ok = near(core::unwrap(am), 500.5); }
+  failures = failures + check(a_ok, "mean of 1..1000 is 500.5");
+  var p_ok = false;
+  let pm = colls::mean_float(&fints);
+  if !core::is_none(pm) { p_ok = near(core::unwrap(pm), (colls::sum_int(&ints) as float64) / 1000.0); }
+  failures = failures + check(p_ok, "mean agrees with the integer sum over the count");
+
+  // The summaries built on the mean still answer at the top of the range.
+  var v_ok = false;
+  let vr = colls::variance_float(&big);
+  if !core::is_none(vr) { v_ok = core::unwrap(vr) == 0.0; }
+  failures = failures + check(v_ok, "variance of two equal 1e308 is 0");
+  var sd_ok = false;
+  let sd = colls::stddev_float(&big);
+  if !core::is_none(sd) { sd_ok = core::unwrap(sd) == 0.0; }
+  failures = failures + check(sd_ok, "stddev of two equal 1e308 is 0");
+
+  if failures == 0 { print("ALL PASS"); }
+}
