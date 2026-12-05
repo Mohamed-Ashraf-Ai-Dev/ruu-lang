@@ -44,16 +44,28 @@ fn main() {
         Ok(s) => {
           sound::set_volume(&s, 0.7);
           sound::set_looping(&s, true);
-          sound::play(&s);
-          show(&mut c, "looping 440 Hz for 5 s", "dur=" + to_string(s.duration_ms) + " ms");
+          // Every step prints. print is what reaches logcat on a phone, and logcat is the only
+          // record of a run that outlives the screen: the frame says "looping" whether or not the
+          // platform agreed, so the play call's own answer is printed instead of dropped.
+          match sound::play(&s) {
+            Err(e) => { print("sound: play failed " + e.code + " " + e.message); show(&mut c, "play failed", e.code); }
+            Ok(_) => { print("sound: loop playing, dur=" + to_string(s.duration_ms) + " ms"); show(&mut c, "looping 440 Hz for 5 s", "dur=" + to_string(s.duration_ms) + " ms"); }
+          }
           android::sleep_ms(5000);
           show(&mut c, "two one-shots on top", "they overlap the loop");
-          sound::play_once(path, 1.0);
+          match sound::play_once(path, 1.0) {
+            Err(e) => { print("sound: one-shot 1 failed " + e.code + " " + e.message); }
+            Ok(d) => { print("sound: one-shot 1 playing, dur=" + to_string(d) + " ms"); }
+          }
           android::sleep_ms(300);
-          sound::play_once(path, 0.5);
+          match sound::play_once(path, 0.5) {
+            Err(e) => { print("sound: one-shot 2 failed " + e.code + " " + e.message); }
+            Ok(d) => { print("sound: one-shot 2 playing, dur=" + to_string(d) + " ms"); }
+          }
           android::sleep_ms(5000);
           sound::stop(&s);
           sound::free(&s);
+          print("sound: loop stopped and freed");
           show(&mut c, "done", "the loop is stopped and freed");
         }
       }
