@@ -24,3 +24,20 @@ The emulator workflows boot the AVD with `.github/ci/emu-boot.sh` instead of the
 reactivecircus action's built-in boot, whose post-boot `input keyevent 82` races the input
 service and fails runs with ServiceNotFoundException before the script gets a chance to
 retry.
+
+## A signing key has to outlive the machine that made it
+
+An app's signing key is its identity on the phone. If the key is lost, the installed app can
+never be updated in place: the only way out is to uninstall it (and lose its data) and install a
+build signed with a new key. A key that exists only in `~/.ruu/keystore` on one build machine,
+a CI runner or a sandbox that can be wiped, is one disk failure away from that. Copy the keystore
+file somewhere that survives (the owner's vault or secret store) the first time a key is made
+for an app that will ship, and before the first release build, not after.
+
+`ruu keygen` helps in two ways. It writes to the file given by `--out` (default
+`~/.ruu/keystore/debug.json`) under the name given by `--alias`, and one file can hold many aliases.
+It refuses to replace an alias that already exists in that file and leaves the file untouched;
+`--force` replaces it on purpose. `tests/keygen_keeps_keys.test.js` holds this. A build that
+signs with the default keystore creates a `debug` key if the file does not exist yet, so a machine
+that has never been given the persistent key will sign with a fresh one and the result cannot
+update an install made with the persistent key.

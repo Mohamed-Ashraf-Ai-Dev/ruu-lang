@@ -205,7 +205,14 @@ export function keystoreDefaultPath() {
   return join(homedir(), '.ruu', 'keystore', 'debug.json');
 }
 
-export function keygen({ out, alias = 'debug', cn = 'Ruu Debug', passFile = null }) {
+export function keygen({ out, alias = 'debug', cn = 'Ruu Debug', passFile = null, force = false }) {
+  // An app's signing key cannot be regenerated: a new key means the installed app can never be
+  // updated. So a second keygen for an alias that already exists in this file is refused, and
+  // the existing file is left byte for byte as it was, unless the caller passes force.
+  if (!force && existsSync(out)) {
+    const prev = JSON.parse(readFileSync(out, 'utf8'));
+    if (prev.keys && prev.keys[alias]) throw new Error(`keystore ${out} already has a key for alias '${alias}'; refusing to replace it (an app signed with the old key could no longer be updated). Use another --out or --alias, or pass --force to replace it on purpose.`);
+  }
   const key = generateRsaKey();
   const cert = makeSelfSignedCert(key, cn);
   const rec = { cn, created: new Date().toISOString(), cert_b64: cert.toString('base64') };
