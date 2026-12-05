@@ -18,6 +18,20 @@
 // Numbers on screen are never a stored value from an earlier frame: DRAWS/Q are read after
 // this frame's flush, and the report line at frame 600 asserts the draw-call count against the
 // expected group count, printing OK or FAIL.
+//
+// Confirmed on the phone: the realme 14 5G run of v0.2.0 at 2026-12-05 23:43, read off the
+// user's own screenshot of this HUD:
+//   - sound: "SND PLAY 1374MS" - the program wrote beep.wav, the wrapper decoded it, playback
+//     started, and position_ms reported the playback head at 1374 ms;
+//   - PNG: "PNG 72X72" - img::decode returned the embedded PNG at its real 72x72 size.
+// Every other number in this file is measured on the host, where host cost is a lower bound on
+// device cost and never a prediction of it.
+//
+// Everything this frame draws goes through GL: the background is a GL clear, the sprites and the
+// labels and the HUD are batched triangles from gpu::tris_add_uv (the HUD through the 256x256
+// glyph atlas in build_atlas, uploaded once), and the PNG and the shaped Arabic run are uploaded
+// textures. The software framebuffer is touched exactly once, to bake the Arabic run through
+// fontdraw at startup.
 import gpu;
 import comp;
 import gfx;
