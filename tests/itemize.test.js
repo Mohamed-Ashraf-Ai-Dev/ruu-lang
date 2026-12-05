@@ -62,6 +62,13 @@ test('itemization puts each character in the font that has it', { skip: !zig ? '
     // Han: neither face has it, so it is the fallback signal and stays in the previous font.
     assert.equal(line('A-han-A'), 'items=65:0,19968:0!,65:0 runs=0+3:0 missing=1');
 
+    // A leading neutral in an RTL run takes the run's own face, not coverage: "123" as a
+    // right-aligned label in an Arabic app stays in the Arabic face. With no run direction,
+    // coverage decides, which is the Latin face here.
+    assert.ok(Number(line('amiri-digit')) > 0, 'the Arabic face must be able to draw ASCII digits for this case to mean anything');
+    assert.equal(line('rtl-digits-base'), '111');
+    assert.equal(line('digits-coverage'), '000');
+
     // Line height comes from the fonts used: the taller face sets it, and a Latin-only line is
     // shorter than a line that also used the Arabic face.
     const both = Number(line('line-both'));
@@ -69,6 +76,41 @@ test('itemization puts each character in the font that has it', { skip: !zig ? '
     const amiri = Number(line('line-amiri'));
     assert.equal(both, Math.max(plex, amiri));
     assert.ok(plex < both, `a Latin-only line must be shorter than a mixed one (${plex} vs ${both})`);
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+// The drawing path itself: kitfont::draw_runs over a canvas. Mixed text must change pixels when the
+// chain gains the Arabic face, and Latin-only text must not change at all.
+test('the kit draws Arabic in the fallback face and Latin exactly as before', { skip: !zig ? 'set RUU_ZIG to the zig binary' : false }, () => {
+  const d = mkdtempSync(join(tmpdir(), 'ruu-chaindraw-'));
+  try {
+    const fromDemo = ['ttf.ruu', 'font_plex.ruu', 'font_data.ruu', 'shape.ruu', 'arabic_data.ruu',
+      'mark_data.ruu', 'kern_data.ruu', 'liga_data.ruu', 'gsub.ruu', 'joining_data.ruu'];
+    for (const f of fromDemo) copyFileSync(join(repo, 'examples/kit-demo', f), join(d, f));
+    for (const f of ['paths.ruu', 'gfx.llvm.ruu']) copyFileSync(join(repo, 'engine/gpu', f), join(d, f));
+    for (const f of ['kit.ruu', 'kittext.ruu', 'kitfont.ruu', 'itemize.ruu']) copyFileSync(join(repo, 'compiler/stdruu', f), join(d, f));
+    copyFileSync(join(repo, 'tests/itemize/chain_draw.ruu'), join(d, 'prog.ruu'));
+    writeFileSync(join(d, 'ruu.json'), JSON.stringify({ name: 'chain_draw_fixture', version: '0.1.0', entry: 'prog.ruu' }));
+    const b = spawnSync(process.execPath, [join(repo, 'bin/ruu.js'), 'build', 'prog.ruu', '--backend=llvm', `--link=${shimLib(d)}`, '-o', join(d, 'p')], { encoding: 'utf8', cwd: d, timeout: 180000 });
+    assert.equal(b.status, 0, b.stderr);
+    const r = spawnSync(join(d, 'p', 'program'), [], { encoding: 'utf8', cwd: d, timeout: 30000 });
+    assert.equal(r.status, 0, r.stderr);
+    const val = (k) => {
+      const m = r.stdout.split('\n').find((x) => x.startsWith(k + '='));
+      assert.ok(m, `no ${k} line in:\n${r.stdout}`);
+      return m.slice(k.length + 1);
+    };
+    assert.notEqual(val('mixed-chain'), val('mixed-plex'),
+      'a line holding Arabic must not look the same with and without the Arabic face in the chain');
+    assert.equal(val('latin-chain'), val('latin-plex'),
+      'a Latin-only line must render identically whether or not the chain holds a second face');
+    // RTL: an itemized RTL run must land each stretch exactly where a hand-placed draw puts it.
+    assert.equal(val('rtl-latin-itemized'), val('rtl-latin-hand'),
+      'a Latin letter inside an RTL run must sit where the LTR draw of it sits');
+    assert.equal(val('rtl-mixed-itemized'), val('rtl-mixed-hand'),
+      'Arabic then Latin in an RTL run: the Arabic at the right edge, the Latin immediately left of it');
   } finally {
     rmSync(d, { recursive: true, force: true });
   }

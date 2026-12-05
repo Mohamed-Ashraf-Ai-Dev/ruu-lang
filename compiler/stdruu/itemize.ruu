@@ -11,7 +11,10 @@
 //      chosen, not a reason to split the run (splitting there would break the mark off its base).
 //   2. A neutral (space, punctuation, digit, format character) inherits the font of the character
 //      before it. That is what keeps "ب ب" one run in the Arabic face and "A 1" one run in Latin.
-//      At the start of a string there is nothing to inherit, so a neutral is placed by coverage.
+//      At the start of a run there is nothing to inherit, so a neutral takes the run's own face -
+//      the base the caller passes in - and only falls back to coverage when that face has no glyph
+//      for it. The run's direction is the stronger signal for a label: "123" right-aligned in an
+//      Arabic app should look like the app, not like a Latin fragment dropped into it.
 //   3. A letter is placed by coverage: the first font in the chain whose cmap maps it to a real
 //      glyph (an id other than 0) gets it. When no font in the chain has it, that is the fallback
 //      signal: the character stays in the previous font, marked missing, and the caller decides.
@@ -163,23 +166,33 @@ pub fn cover(chain: &Vec<ttf::Font>, cp: int64) -> int64 {
   return -1;
 }
 
-// One font index per codepoint, in the order given (display order).
-pub fn itemize(cps: &Vec<int64>, chain: &Vec<ttf::Font>) -> Vec<Item> {
+// One font index per codepoint, in the order given (display order). `base` is the face the run
+// starts in: 0 for a left-to-right run, the right-to-left face's index for an RTL one, -1 when the
+// caller has no run direction to offer and coverage should decide from the first character.
+pub fn itemize_from(cps: &Vec<int64>, chain: &Vec<ttf::Font>, base: int64) -> Vec<Item> {
   var out: Vec<Item> = Vec::new();
   if chain.len() == 0 {
     var j: uint64 = 0;
     while j < cps.len() { out.push(Item { cp: cps[j], font: 0, missing: true }); j += 1; }
     return out;
   }
-  var prev: int64 = -1;
+  var prev: int64 = base;
   var i: uint64 = 0;
   while i < cps.len() {
     let cp = cps[i];
     var font: int64 = -1;
-    if is_mark(cp) || !is_letter(cp) {
-      // rule 1 and rule 2: inherit, and only look at coverage when there is nothing to inherit
+    if is_mark(cp) {
+      // rule 1: a mark inherits, and only coverage can place it when there is nothing to inherit
       font = prev;
       if font < 0 { font = cover(chain, cp); }
+    } else if !is_letter(cp) {
+      // rule 2: a neutral inherits the run's face; coverage takes over only when that face has no
+      // glyph for it (a mark keeps its base even when the base cannot draw it: rule 1 wins there)
+      font = prev;
+      if font < 0 || ttf::glyph_id(&chain[font as uint64], cp) == 0 {
+        let c = cover(chain, cp);
+        if c >= 0 { font = c; }
+      }
     } else {
       // rule 3: a letter goes to the first font that has it
       font = cover(chain, cp);
@@ -199,6 +212,11 @@ pub fn itemize(cps: &Vec<int64>, chain: &Vec<ttf::Font>) -> Vec<Item> {
     i += 1;
   }
   return out;
+}
+
+// Itemization with no run direction: coverage decides the first character.
+pub fn itemize(cps: &Vec<int64>, chain: &Vec<ttf::Font>) -> Vec<Item> {
+  return itemize_from(cps, chain, 0 - 1);
 }
 
 // The runs of equal font: contiguous, covering every codepoint exactly once.

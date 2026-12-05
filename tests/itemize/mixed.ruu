@@ -64,6 +64,17 @@ fn main() {
   show("mark", cps_of(Vec::from([1576, 1614])), &ch);
   // A, Han, A: neither face has Han, so it is the fallback signal and stays in the previous font
   show("A-han-A", cps_of(Vec::from([65, 19968, 65])), &ch);
+  // a leading neutral in an RTL run takes the run's own face (the Arabic face, index 1) when that
+  // face can draw it; with no run direction, coverage decides
+  var digits: Vec<int64> = Vec::new();
+  digits.push(49);
+  digits.push(50);
+  digits.push(51);
+  let it1 = itemize::itemize_from(&digits, &ch, 1);
+  print("rtl-digits-base=" + to_string(it1[0].font) + to_string(it1[1].font) + to_string(it1[2].font));
+  let it0 = itemize::itemize(&digits, &ch);
+  print("digits-coverage=" + to_string(it0[0].font) + to_string(it0[1].font) + to_string(it0[2].font));
+  print("amiri-digit=" + to_string(ttf::glyph_id(&ch[1], 49)));
   // line height from the fonts used, not from the first font in the chain
   var both: Vec<int64> = Vec::new();
   both.push(0);

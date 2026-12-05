@@ -19,12 +19,15 @@
 //   kittext::unmute(&mut root, &saved);
 
 import kit;
+import sysfont;
 import kittext;
 import ttf;
 import shape;
 import gfx;
 import font_plex;
 import font_data;
+import itemize;
+import arabic;
 
 pub struct FontKit {
   pub f: ttf::Font,          // LTR font (IBM Plex Sans subset)
@@ -37,6 +40,223 @@ pub struct FontKit {
 }
 
 fn ceil_fp(v: int64) -> int64 { return (v + 255) / 256; }
+
+// The fallback chain this app can draw with: the Latin face first, then the RTL face when the app
+// supplied one. Itemization walks it in order, so the first font that has a character gets it.
+// The device's own fallback faces, read once through the metrics-only path and kept: a chain of
+// five faces costs a few hundred KB each instead of a whole-file read, but it is still not
+// something to do per text run.
+var device_faces: Vec<sysfont::Opened> = Vec::new();
+var device_read: bool = false;
+
+var device_outlines: Vec<bool> = Vec::new();
+
+fn load_device() {
+  if !device_read {
+    device_read = true;
+    device_faces = sysfont::open_chain_metrics();
+    var i: uint64 = 0;
+    while i < device_faces.len() {
+      device_outlines.push(false);
+      i += 1;
+    }
+  }
+}
+
+// How many faces the app itself supplies; anything past that is a device face.
+fn app_faces(k: &FontKit) -> int64 {
+  if k.ok_rtl { return 2; }
+  return 1;
+}
+
+// A device face is read with its metrics only. The first time a glyph from it has to be drawn, its
+// outlines are read too and the entry is replaced, so the draw path gets real paths to fill.
+fn hydrate_device(i: uint64) {
+  if device_outlines[i] { return; }
+  let c = sysfont::Candidate { path: device_faces[i].path, index: device_faces[i].index };
+  match sysfont::open_outlines(&c) {
+    Ok(o) => { device_faces[i] = o; device_outlines[i] = true; }
+    Err(e) => { }
+  }
+}
+
+// For a lane log: how many device faces the chain has, how many have had their outlines read, and
+// which font each character of a sample itemizes onto ("x" for a character no font has). This is
+// the difference between "the device chain was used" and "it looked fine because nothing needed it".
+pub fn device_stats() -> string {
+  load_device();
+  var n: int64 = 0;
+  var i: uint64 = 0;
+  while i < device_outlines.len() {
+    if device_outlines[i] { n += 1; }
+    i += 1;
+  }
+  return "device_faces=" + to_string(device_faces.len()) + " outlines_read=" + to_string(n);
+}
+
+pub fn itemize_fonts(k: &FontKit, t: string) -> string {
+  let ch = chain_of(k);
+  let cps = kittext::codepoints(t);
+  let it = itemize::itemize_from(&cps, &ch, 0);
+  var s = "";
+  var i: uint64 = 0;
+  while i < it.len() {
+    if i > 0 { s = s + ","; }
+    if it[i].missing { s = s + "x"; } else { s = s + to_string(it[i].font); }
+    i += 1;
+  }
+  return s;
+}
+
+fn device_run(rs: &Vec<itemize::Run>, app: int64) -> bool {
+  var i: uint64 = 0;
+  while i < rs.len() {
+    if rs[i].font >= app { return true; }
+    i += 1;
+  }
+  return false;
+}
+
+fn hydrate_runs(rs: &Vec<itemize::Run>, app: int64) {
+  var i: uint64 = 0;
+  while i < rs.len() {
+    if rs[i].font >= app { hydrate_device((rs[i].font - app) as uint64); }
+    i += 1;
+  }
+}
+
+// The app's own faces first, then the device's fallback faces: a character the app's fonts have is
+// drawn by them exactly as before, and one they do not have (CJK, Devanagari, a script the app
+// never embedded) comes from the device instead of being flagged missing.
+fn chain_of(k: &FontKit) -> Vec<ttf::Font> {
+  var ch: Vec<ttf::Font> = Vec::new();
+  ch.push(k.f);
+  if k.ok_rtl { ch.push(k.fr); }
+  load_device();
+  var i: uint64 = 0;
+  while i < device_faces.len() {
+    ch.push(device_faces[i].font);
+    i += 1;
+  }
+  return ch;
+}
+
+// The substring covering codepoints [a, b), rebuilt as a string so it can be shaped on its own:
+// two characters in different fonts are two shaping runs, and kerning does not cross the boundary.
+fn run_text(cps: &Vec<int64>, a: int64, b: int64) -> string {
+  var s = "";
+  var i = a;
+  while i < b { s = s + arabic::char_string(cps[i as uint64]); i += 1; }
+  return s;
+}
+
+// The width of an LTR text at px, itemized: each stretch measured in the font that draws it.
+fn measure_chain_ltr(k: &FontKit, t: string, px: int64) -> int64 {
+  var ch = chain_of(k);
+  let cps = kittext::codepoints(t);
+  var it = itemize::itemize_from(&cps, &ch, 0);
+  var rs = itemize::runs(&it);
+  if device_run(&rs, app_faces(k)) {
+    hydrate_runs(&rs, app_faces(k));
+    ch = chain_of(k);
+    it = itemize::itemize_from(&cps, &ch, 0);
+    rs = itemize::runs(&it);
+  }
+  var w: int64 = 0;
+  var i: uint64 = 0;
+  while i < rs.len() {
+    let sub = run_text(&cps, rs[i].start, rs[i].start + rs[i].len);
+    w = w + ceil_fp(shape::measure_ltr(&ch[rs[i].font as uint64], sub, px));
+    i += 1;
+  }
+  return w;
+}
+
+
+// The width of an RTL text at px, itemized the same way: each stretch measured in its own font.
+fn measure_chain_rtl(k: &FontKit, t: string, px: int64) -> int64 {
+  var ch = chain_of(k);
+  let cps = kittext::codepoints(t);
+  var it = itemize::itemize_from(&cps, &ch, 1);
+  var rs = itemize::runs(&it);
+  if device_run(&rs, app_faces(k)) {
+    hydrate_runs(&rs, app_faces(k));
+    ch = chain_of(k);
+    it = itemize::itemize_from(&cps, &ch, 1);
+    rs = itemize::runs(&it);
+  }
+  var w: int64 = 0;
+  var i: uint64 = 0;
+  while i < rs.len() {
+    let sub = run_text(&cps, rs[i].start, rs[i].start + rs[i].len);
+    w = w + shape::measure_rtl(&ch[rs[i].font as uint64], sub, px);
+    i += 1;
+  }
+  return w;
+}
+
+// Draws an RTL text itemized across the chain. The logical text is split into stretches by font,
+// and each stretch is drawn right-aligned at the edge the one before it started from: the first
+// logical stretch sits at the right edge and the line grows leftwards, which is RTL order. Widths
+// are the shaper's own 1/256 px, so a stretch starts exactly where the previous one ended.
+pub fn draw_rtl_chain(k: &FontKit, c: &mut gfx::Canvas, t: string, x_right_fp: int64, base: int64, px: int64, color: uint32) {
+  var ch = chain_of(k);
+  let cps = kittext::codepoints(t);
+  var it = itemize::itemize_from(&cps, &ch, 1);
+  var rs = itemize::runs(&it);
+  if device_run(&rs, app_faces(k)) {
+    hydrate_runs(&rs, app_faces(k));
+    ch = chain_of(k);
+    it = itemize::itemize_from(&cps, &ch, 1);
+    rs = itemize::runs(&it);
+  }
+  if rs.len() <= 1 {
+    var fi: uint64 = 0;
+    if rs.len() == 1 { fi = rs[0].font as uint64; }
+    shape::draw_rtl(c, &ch[fi], t, x_right_fp, base, px, color);
+    return;
+  }
+  var xr = x_right_fp;
+  var i: uint64 = 0;
+  while i < rs.len() {
+    let sub = run_text(&cps, rs[i].start, rs[i].start + rs[i].len);
+    let fi = rs[i].font as uint64;
+    shape::draw_rtl(c, &ch[fi], sub, xr, base, px, color);
+    xr = xr - shape::measure_rtl(&ch[fi], sub, px);
+    i += 1;
+  }
+}
+
+// Draws an LTR text itemized across the chain: each stretch of characters goes to the font that
+// has them, placed at the advance the stretch before it ended on. A text the chain draws with one
+// font takes exactly the old path, which is every Latin label in the kit.
+pub fn draw_ltr_chain(k: &FontKit, c: &mut gfx::Canvas, t: string, x_fp: int64, base: int64, px: int64, color: uint32) {
+  var ch = chain_of(k);
+  let cps = kittext::codepoints(t);
+  var it = itemize::itemize_from(&cps, &ch, 0);
+  var rs = itemize::runs(&it);
+  if device_run(&rs, app_faces(k)) {
+    hydrate_runs(&rs, app_faces(k));
+    ch = chain_of(k);
+    it = itemize::itemize_from(&cps, &ch, 0);
+    rs = itemize::runs(&it);
+  }
+  if rs.len() <= 1 {
+    var fi: uint64 = 0;
+    if rs.len() == 1 { fi = rs[0].font as uint64; }
+    shape::draw_ltr(c, &ch[fi], t, x_fp, base, px, color);
+    return;
+  }
+  var at = x_fp;
+  var i: uint64 = 0;
+  while i < rs.len() {
+    let sub = run_text(&cps, rs[i].start, rs[i].start + rs[i].len);
+    let fi = rs[i].font as uint64;
+    shape::draw_ltr(c, &ch[fi], sub, at, base, px, color);
+    at = at + ceil_fp(shape::measure_ltr(&ch[fi], sub, px)) * 256;
+    i += 1;
+  }
+}
 
 fn collect_texts(b: &kit::Box, out: &mut Vec<string>) {
   if len(b.text) > 0 { out.push(b.text); }
@@ -150,8 +370,8 @@ pub fn draw_runs(k: &FontKit, c: &mut gfx::Canvas, runs: &Vec<kittext::Run>, lh_
     var x0 = runs[i].x;
     if runs[i].align == "center" {
       var adv: int64 = 0;
-      if runs[i].rtl && k.ok_rtl { adv = ceil_fp(shape::measure_rtl(&k.fr, runs[i].text, px)); }
-      else { adv = ceil_fp(shape::measure_ltr(&k.f, runs[i].text, px)); }
+      if runs[i].rtl && k.ok_rtl { adv = ceil_fp(measure_chain_rtl(k, runs[i].text, px)); }
+      else { adv = measure_chain_ltr(k, runs[i].text, px); }
       let slack = runs[i].w - adv;
       if slack > 0 { x0 = runs[i].x + slack / 2; }
     }
@@ -159,9 +379,9 @@ pub fn draw_runs(k: &FontKit, c: &mut gfx::Canvas, runs: &Vec<kittext::Run>, lh_
       var advr: int64 = 0;
       if runs[i].align == "center" { advr = ceil_fp(shape::measure_rtl(&k.fr, runs[i].text, px)); }
       else { advr = runs[i].w; }
-      shape::draw_rtl(c, &k.fr, runs[i].text, (x0 + advr) * 256, base, px, pack(runs[i].fg));
+      draw_rtl_chain(k, c, runs[i].text, (x0 + advr) * 256, base, px, pack(runs[i].fg));
     } else {
-      shape::draw_ltr(c, &k.f, runs[i].text, x0 * 256, base, px, pack(runs[i].fg));
+      draw_ltr_chain(k, c, runs[i].text, x0 * 256, base, px, pack(runs[i].fg));
     }
     i += 1;
   }

@@ -1,0 +1,108 @@
+// Host proof that the kit's drawing path itemizes: the same text drawn with the chain (Plex then
+// Amiri) and with Plex alone must give different pixels when the text holds Arabic, and identical
+// pixels when it is Latin only. The second half is what keeps the single-font path honest: every
+// Latin label in the kit must render exactly as it did before itemization existed.
+import gfx;
+import kit;
+import kittext;
+import kitfont;
+import ttf;
+import font_plex;
+import font_data;
+import arabic;
+import shape;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn fb_hash(c: &gfx::Canvas) -> string {
+  let M: int64 = 140737488355328;
+  var hh: int64 = 0;
+  var y: int32 = 0;
+  while y < c.h {
+    var x: int32 = 0;
+    while x < c.w {
+      let v = gfx::px_get(c, x, y);
+      hh = (hh * 131 + (((v >> 24) & 255) as int64)) % M;
+      hh = (hh * 131 + (((v >> 16) & 255) as int64)) % M;
+      hh = (hh * 131 + (((v >> 8) & 255) as int64)) % M;
+      x += 1;
+    }
+    y += 1;
+  }
+  return to_string(hh);
+}
+
+fn draw_with(f: ttf::Font, fr: ttf::Font, ok_rtl: bool, text: string) -> string {
+  var titles: Vec<string> = Vec::new();
+  let k = kitfont::FontKit { f: f, fr: fr, m: kittext::fixed_metrics(), ok: true, ok_rtl: ok_rtl,
+    ty_title: 24, ty_body: 24, titles: titles };
+  var runs: Vec<kittext::Run> = Vec::new();
+  runs.push(kittext::Run { text: text, x: 4, y: 8, w: 192, h: 40, fg: 16777215, rtl: false, align: "start" });
+  var c = gfx::new_canvas(200, 60);
+  kitfont::draw_runs(&k, &mut c, &runs, 24, 22);
+  return fb_hash(&c);
+}
+
+
+// ---- RTL: the itemized draw must land each stretch exactly where a hand-placed draw would ----
+
+fn canvas() -> gfx::Canvas { return gfx::new_canvas(200, 60); }
+
+fn fontkit(f: ttf::Font, fr: ttf::Font, ok_rtl: bool) -> kitfont::FontKit {
+  var titles: Vec<string> = Vec::new();
+  return kitfont::FontKit { f: f, fr: fr, m: kittext::fixed_metrics(), ok: true, ok_rtl: ok_rtl,
+    ty_title: 24, ty_body: 24, titles: titles };
+}
+
+// The itemized RTL draw of `text`, right-aligned at x=196, baseline 40, 24px, white on black.
+fn itemized_rtl(f: ttf::Font, fr: ttf::Font, text: string) -> string {
+  let k = fontkit(f, fr, true);
+  var c = canvas();
+  let xr: int64 = 196 * 256;
+  let base: int64 = 40 * 256;
+  kitfont::draw_rtl_chain(&k, &mut c, text, xr, base, 24, 16777215);
+  return fb_hash(&c);
+}
+
+// The same picture built by hand, one stretch at a time, in the places they belong.
+fn hand_rtl(f: ttf::Font, fr: ttf::Font, first: string, second: string) -> string {
+  var c = canvas();
+  let xr: int64 = 196 * 256;
+  let base: int64 = 40 * 256;
+  var at: int64 = xr;
+  if len(first) > 0 {
+    shape::draw_rtl(&mut c, &fr, first, at, base, 24, 16777215);
+    at = at - shape::measure_rtl(&fr, first, 24);
+  }
+  if len(second) > 0 {
+    let w2: int64 = shape::measure_ltr(&f, second, 24);
+    shape::draw_ltr(&mut c, &f, second, at - w2, base, 24, 16777215);
+  }
+  return fb_hash(&c);
+}
+
+fn main() {
+  let f = load(font_plex::font_b64());
+  let fr = load(font_data::font_b64());
+  let mixed = "A" + arabic::char_string(1576) + "A";
+  let latin = "A1A";
+  print("mixed-chain=" + draw_with(f, fr, true, mixed));
+  print("mixed-plex=" + draw_with(f, fr, false, mixed));
+  print("latin-chain=" + draw_with(f, fr, true, latin));
+  print("latin-plex=" + draw_with(f, fr, false, latin));
+  let beh = arabic::char_string(1576);
+  // an RTL run holding one Latin letter: the letter goes to Plex and sits where an LTR draw puts it
+  print("rtl-latin-itemized=" + itemized_rtl(f, fr, "A"));
+  print("rtl-latin-hand=" + hand_rtl(f, fr, "", "A"));
+  // Arabic then Latin inside an RTL run: beh at the right edge, the A immediately to its left
+  print("rtl-mixed-itemized=" + itemized_rtl(f, fr, beh + "A"));
+  print("rtl-mixed-hand=" + hand_rtl(f, fr, beh, "A"));
+}
