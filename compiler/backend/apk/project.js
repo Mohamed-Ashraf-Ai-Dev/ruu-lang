@@ -94,7 +94,12 @@ export function parseManifest(text, zipName) {
   };
   if (typeof out.label !== 'string' || !out.label) fail('manifest.bad_name', '"name" must be a non-empty string');
   if (typeof out.pkg !== 'string' || !PKG_RE.test(out.pkg)) fail('manifest.bad_package', `"package" '${out.pkg}' is not a valid Java package name (like dev.example.app)`);
-  if (out.pkg.length !== 12) fail('manifest.bad_package_length', `"package" '${out.pkg}' must be exactly 12 characters; got ${out.pkg.length}`);
+  // The format's own limit, not a number of our choosing: the resources.arsc package header carries
+  // the name in a 256-byte char16 field (ResTable_package.name[128]), NUL-terminated, so 127
+  // characters is the most it can hold. Android itself allows reverse-DNS names far longer than the
+  // 12 this used to demand, and every name it rejected was a reasonable one (dev.ruu.arcache,
+  // dev.ruu.ar, dev.ruu.bridg). Refuse only what the format cannot carry, and say what it can.
+  if (out.pkg.length > 127) fail('manifest.bad_package_length', `"package" '${out.pkg}' is ${out.pkg.length} characters; the resources.arsc package name field holds at most 127 (char16[128], NUL-terminated). Use a reverse-DNS name like com.example.app, up to 127 characters.`);
   if (!Number.isInteger(out.versionCode) || out.versionCode < 1) fail('manifest.bad_version_code', '"versionCode" must be a positive integer');
   if (typeof out.versionName !== 'string') fail('manifest.bad_version', '"version" must be a string (like "1.0")');
   if (typeof out.entry !== 'string' || !out.entry.endsWith('.ruu')) fail('manifest.bad_entry', '"entry" must be a .ruu file path inside the zip');
