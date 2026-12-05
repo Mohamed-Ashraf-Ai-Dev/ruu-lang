@@ -11,6 +11,11 @@ trap 'rm -rf "$TMP"' EXIT
 EXTRA=""
 case "$TARGET" in
   *android*) EXTRA="-ffreestanding -isystem $DIR/shim" ;;
+  # "native" means this machine, but a cached archive outlives the machine it was built on (a shared
+  # home, a moved cache, a sandbox that restarts on another CPU). -target native alone emits AVX/AVX-512
+  # for the build host and the archive then dies with "Illegal instruction" elsewhere, so pin the CPU
+  # to the target's baseline.
+  native) EXTRA="-mcpu=baseline" ;;
 esac
 # shellcheck disable=SC2086
 "$ZIG" cc -target "$TARGET" -fPIC -O2 -ffunction-sections -fdata-sections $EXTRA \
