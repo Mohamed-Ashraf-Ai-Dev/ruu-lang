@@ -73,7 +73,9 @@ Nothing in this tree holds a sha now.
 
 The sha comes from the checkout at run time instead: `ruu --version` prints `ruu <version>` and,
 when the package directory is the top of its own git checkout, `+<short sha>` after it, which is
-semver build metadata. A build from any head therefore names its own tree, and a bug report that
+semver build metadata. If the working tree has uncommitted changes the suffix ends `-dirty`, and
+a `git status` that cannot be read counts as dirty: the sha names the commit that is checked out,
+and `-dirty` says the running tree is not that commit. A build from any head therefore names its own tree, and a bug report that
 says `ruu 0.9.0+1a2b3c4` can be reproduced. An installed package prints the bare version, because
 there is no checkout to name and it must not borrow the sha of the repository it is installed
 into. The provenance of a release lives on the tag: the tag annotation carries the sha and the

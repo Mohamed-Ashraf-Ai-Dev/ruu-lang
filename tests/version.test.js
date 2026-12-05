@@ -9,7 +9,7 @@
 // repository's sha.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, mkdirSync, cpSync, copyFileSync, rmSync } from 'node:fs';
+import { readFileSync, mkdtempSync, mkdirSync, cpSync, copyFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -39,9 +39,32 @@ function copyPackage(dir) {
 test('in this checkout, --version prints the version and this tree\'s own sha', () => {
   const sha = gitSha(root);
   if (!sha) return; // not a checkout here; the next test covers what must happen then
-  // Exact equality, not a prefix match: a suffix that is well formed but wrong is the bug this
-  // replaced, so the only accepted output is the sha git reports for this very tree.
-  assert.equal(printed(binPath), `ruu ${version}+${sha}`);
+  // The sha must be git's answer for this very tree, not a well-formed value of its own: that was
+  // the 602b863 failure. The dirty flag is checked exactly in its own test below, because a test
+  // run may itself leave the tree dirty and this one must not depend on that.
+  const out = printed(binPath);
+  assert.ok(out === `ruu ${version}+${sha}` || out === `ruu ${version}+${sha}-dirty`, `expected ruu ${version}+${sha}[-dirty], got ${out}`);
+});
+
+test('uncommitted changes in the running tree show up as -dirty', () => {
+  if (!haveGit) return;
+  const dir = mkdtempSync(join(tmpdir(), 'ruu-dirty-'));
+  try {
+    const pkgDir = join(dir, 'pkg');
+    const bin = copyPackage(pkgDir);
+    for (const args of [['init', '-q'], ['add', '-A'], ['-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-q', '-m', 'x']]) {
+      const r = spawnSync('git', ['-C', pkgDir, ...args], { encoding: 'utf8' });
+      assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+    }
+    const sha = gitSha(pkgDir);
+    assert.equal(printed(bin), `ruu ${version}+${sha}`, 'a clean checkout prints the sha and no -dirty');
+    writeFileSync(join(pkgDir, 'uncommitted.txt'), 'x');
+    assert.equal(printed(bin), `ruu ${version}+${sha}-dirty`, 'an uncommitted change must be visible in the suffix');
+    rmSync(join(pkgDir, 'uncommitted.txt'));
+    assert.equal(printed(bin), `ruu ${version}+${sha}`, 'putting the tree back removes -dirty');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('a tree that is not a repository prints the bare version, with no suffix', () => {

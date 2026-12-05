@@ -168,7 +168,13 @@ function buildMetadata() {
     }).trim();
     if (realpathSync(git(['rev-parse', '--show-toplevel'])) !== root) return '';
     const sha = git(['rev-parse', '--short', 'HEAD']);
-    return /^[0-9a-f]{4,40}$/.test(sha) ? `+${sha}` : '';
+    if (!/^[0-9a-f]{4,40}$/.test(sha)) return '';
+    // HEAD answers "which commit is checked out", not "which tree is running": with uncommitted
+    // changes the sha names a tree that is not the one executing. `-dirty` says so. A status check
+    // that fails counts as dirty, because "I could not tell" must never render as "clean".
+    let dirty = true;
+    try { dirty = git(['status', '--porcelain']) !== ''; } catch { dirty = true; }
+    return `+${sha}${dirty ? '-dirty' : ''}`;
   } catch {
     return '';
   }
