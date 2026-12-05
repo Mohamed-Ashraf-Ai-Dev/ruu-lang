@@ -62,7 +62,7 @@ adb shell dumpsys package "$PKG" 2>/dev/null | grep -E "versionCode|versionName|
 run_mode() {
   local mode=$1 marker=$2 max=$3
   say "== mode: $mode"
-  adb shell "run-as $PKG sh -c 'echo $mode > files/alarmdemo_mode.txt'" >/dev/null 2>&1 || fail "cannot write files/alarmdemo_mode.txt (is the APK debuggable?)"
+  adb shell "run-as $PKG sh -c 'mkdir -p files; echo $mode > files/alarmdemo_mode.txt'" >/dev/null 2>&1 || fail "cannot write files/alarmdemo_mode.txt (is the APK debuggable?)"
   adb logcat -c >/dev/null 2>&1 || true
   adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
   sleep 1
@@ -231,7 +231,7 @@ esac
 # image has no camera app the call must say no_camera_app, which is a named answer, not a hang.
 say "== camera"
 adb logcat -c >/dev/null 2>&1 || true
-adb shell "run-as $PKG sh -c 'echo camera > files/alarmdemo_mode.txt'" >/dev/null 2>&1 || true
+adb shell "run-as $PKG sh -c 'mkdir -p files; echo camera > files/alarmdemo_mode.txt'" >/dev/null 2>&1 || true
 adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
 sleep 1
 adb shell "run-as $PKG sh -c 'echo program > files/autorun.txt'" >/dev/null 2>&1 || true
