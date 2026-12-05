@@ -436,23 +436,8 @@ pub fn memo_stats() -> string {
   return "hits=" + to_string(mo_hit) + " misses=" + to_string(mo_miss) + " entries=" + to_string(mo_t.len() as int64);
 }
 
-// Identify the face: the file length plus the sfnt checksum in its header. A regular and a
-// bold cut of one family have the same glyph count, so the glyph count alone cannot key it.
-fn font_fp(f: &ttf::Font) -> int64 {
-  var v: int64 = binary::len(f.data) as int64;
-  var i: int64 = 4;
-  while i < 8 {
-    match binary::get(f.data, i as uint64) {
-      Ok(x) => { v = v * 256 + (x as int64); }
-      Err(e) => { v = v * 256; }
-    }
-    i += 1;
-  }
-  return v;
-}
-
 fn lay_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -> Lay {
-  let fp = font_fp(f);
+  let fp = ttf::face_identity(f.data, f.face);
   var i: uint64 = 0;
   while i < mo_t.len() {
     if mo_fp[i] == fp && mo_px[i] == px && mo_xr[i] == x_right && mo_yb[i] == y_base && mo_t[i] == s {

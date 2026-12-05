@@ -98,6 +98,24 @@ pub fn parse_face(data: bytes, index: int64) -> Font {
 
 // The face whose sfnt directory starts at `base`. Every table offset in the directory is absolute
 // from the start of the file, which is why only the directory moves between faces.
+// Identity of one face inside a font file: the file length plus the sfnt checksum in that
+// face's own directory. Two faces of one family share a file and a glyph count, so the
+// checksum at the face's offset is what tells them apart; anything caching per-font data
+// keys on this rather than on its own idea of what a font is.
+pub fn face_identity(data: bytes, face: int64) -> int64 {
+  var v: int64 = binary::len(data) as int64;
+  var i: int64 = face + 4;
+  let e = face + 8;
+  while i < e {
+    match binary::get(data, i as uint64) {
+      Ok(x) => { v = v * 256 + (x as int64); }
+      Err(err) => { v = v * 256; }
+    }
+    i += 1;
+  }
+  return v;
+}
+
 pub fn parse_at(data: bytes, base: int64) -> Font {
   var f = empty_font(data);
   f.face = base;
