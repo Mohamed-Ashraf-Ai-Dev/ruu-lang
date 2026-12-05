@@ -179,7 +179,11 @@ ready() brings the surface up itself, so a poll of it always answers 1 and the "
 never occurs (that is exactly how the GPU demo ended up showing a stale frame after a recreate).
 Compare `ruu_gfx_surface_gen()` instead: it counts surface changes, so a repaint loop keeps the
 value from the last frame it drew and redraws when a later poll sees a different one.
-`tests/gfx_surface_gen.test.js` pins the contract on the host.
+
+The contract in one line: the generation moves when the framebuffer comes up or changes size, and
+a present does not move it. A present must not move it, or an app that polls the generation to
+decide whether to repaint would repaint on every frame and never stop. `tests/gfx_surface_gen.test.js`
+pins the contract on the host, and `fb/shim_env.c` implements it the same way.
 
 ## Verifying a debug APK before you hand it to anyone
 
