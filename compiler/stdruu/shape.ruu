@@ -313,6 +313,7 @@ fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int6
       var last_origin: int64 = 0;
       var last_mark_gid: int64 = -1;
       var last_mark_org: int64 = 0;
+      var last_mark_y: int64 = 0;
       while k < gl.len() as int64 {
         let gid = gl[k as uint64];
         var hidden = false;
@@ -328,10 +329,11 @@ fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int6
           // generator asserts every shaped pair against HarfBuzz at table build time.
           var dx: int64 = 0; var dy: int64 = 0;
           var orgx = last_origin + last_adv;
+          var oy = y_base;   // base_mark offsets are from the base baseline; mark_mark offsets from the stacked-on mark
           var found = false;
           if last_mark_gid >= 0 {
             let mm = mark_data::mark_mark(last_mark_gid, gid);
-            if mm.len() == 2 { dx = mm[0]; dy = mm[1]; orgx = last_mark_org; found = true; }
+            if mm.len() == 2 { dx = mm[0]; dy = mm[1]; orgx = last_mark_org; oy = last_mark_y; found = true; }
           }
           if found == false && last_gid >= 0 {
             let bm = mark_data::base_mark(last_gid, gid);
@@ -341,9 +343,11 @@ fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int6
           // at the previous mark's origin and never at the pen (spacing honorifics U+0610-061A).
           if found == false && last_gid >= 0 { orgx = last_origin; }
           let ox2 = orgx + ttf::scale_fp(f, dx, px);
-          out.push(gid); out.push(ox2); out.push(y_base + ttf::scale_fp(f, dy, px));
+          let oy2 = oy + ttf::scale_fp(f, dy, px);
+          out.push(gid); out.push(ox2); out.push(oy2);
           last_mark_gid = gid;
           last_mark_org = ox2;
+          last_mark_y = oy2;
         } else {
           let adv = ttf::advance_fp(f, gid, px);
           xr = xr - adv;

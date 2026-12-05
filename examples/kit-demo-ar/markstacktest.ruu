@@ -1,0 +1,27 @@
+// markstacktest (see tests/arabic_markstack.test.js): lays out ONE string through shape::layout_rtl at 64 px and
+// prints "<gid> <x> <y>" per glyph (1/256 px), logical order. The string has the same shadda + raised fatha
+// mark pair twice, once on a letter whose below-mark anchor lowers the first mark (y != 0) and once on one that
+// does not, so a stacking offset applied to the baseline instead of to the mark below it shows up.
+import ttf;
+import shape;
+import font_data;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn main() {
+  let f = load(font_data::font_b64());
+  let lay = shape::layout_rtl(&f, "مُحَمَّدٌ رَسُولُ اللَّهِ", 0, 0, 64);
+  var k: uint64 = 0;
+  while k < lay.len() {
+    print("{lay[k]} {lay[k + 1]} {lay[k + 2]}");
+    k += 3;
+  }
+}
