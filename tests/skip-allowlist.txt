@@ -5,8 +5,13 @@
 # be missing today. A missing zig is NOT on this list on purpose - RUU_ZIG is exported to the test
 # lanes, so a zig-dependent skip means the export was lost, and that must be red.
 #
+# In CI a reason that names an unset environment variable is a failure whatever this file says: the
+# workflow exports the variables the suite reads, so "set RUU_SHIMENV" means an export was lost, not
+# that the capability is absent. If what is missing is really something a hosted runner cannot have,
+# say that in the reason and mark the line `ci-exempt: <why>`; the gate prints every exemption it uses.
+#
 # The reasons below are the ones a GitHub-hosted runner genuinely cannot satisfy.
 
-no Android SDK here: set ANDROID_HOME to check this  # capability: ANDROID_HOME, the SDK is not installed on a hosted runner
+no Android SDK here: set ANDROID_HOME to check this  # capability: ANDROID_HOME, the SDK is not installed on a hosted runner; ci-exempt: the emulator workflows install an SDK and run the device targets, the unit lanes have none
 no Java compiler, android.jar or d8 here  # capability: ANDROID_HOME plus a JDK, neither is on a hosted runner
 no chrome on this machine  # capability: a Chrome binary; the browser suites run where one is installed

@@ -10,6 +10,16 @@
 // editing the allowlist, deliberately, with the flag named - not slipping in a `skip:` that turns a
 // whole lane into a no-op.
 //
+// In CI a skip that names an unset environment variable is a failure, not a skip, and the allowlist
+// cannot make it a skip. The workflow exports the variables the suite reads, so "set RUU_SHIMENV"
+// means the export was lost, not that the capability is absent: seven font and widget suites skipped
+// that way for a week while the run read as green. Locally the same skip is still just a skip, since
+// a developer without the shim should get on with the rest of the suite.
+//
+// The one way out in CI is to say what is really missing: a reason naming something a hosted runner
+// genuinely cannot have carries `# ci-exempt: <why>` in the allowlist, and the gate prints every
+// exemption it uses, so an exemption stays visible instead of becoming furniture.
+//
 // Node's TAP reporter prints a skipped test as `ok 12 - name # SKIP reason`, at any indent, so the
 // reason is read from there. A skip with no reason is itself an offender.
 import { readFileSync, existsSync } from 'node:fs';
@@ -18,6 +28,14 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ALLOW_FILE = join(ROOT, 'tests', 'skip-allowlist.txt');
+const IN_CI = !!process.env.CI;
+
+// A reason that says "set X", "needs X" or "X is not set" about an upper-case name is talking about
+// an environment variable. That is the class CI cannot tolerate: the workflow is where those
+// variables come from, so the fix is a workflow change and never a line in the allowlist.
+function namesAnEnvironmentVariable(reason) {
+  return /\b(?:set|export|needs?|missing|unset|not set)\b/i.test(reason) && /\b[A-Z][A-Z0-9_]{2,}\b/.test(reason);
+}
 
 function readAllow() {
   if (!existsSync(ALLOW_FILE)) {
@@ -30,7 +48,7 @@ function readAllow() {
     if (!line || line.startsWith('#')) continue;
     const [reason, note] = line.split('  #').map((s) => s.trim());
     if (!reason) continue;
-    allow.set(reason, note ?? '');
+    allow.set(reason, { note: note ?? '', ciExempt: /ci-exempt:/i.test(note ?? '') });
   }
   return allow;
 }
@@ -43,6 +61,8 @@ if (!lanes.length) {
 
 const allow = readAllow();
 const offenders = new Map();
+const envOffenders = new Map();
+const exempted = new Set();
 let total = 0;
 let allowed = 0;
 
@@ -57,7 +77,17 @@ for (const lane of lanes) {
     if (!m || m[2] === undefined) continue;
     total++;
     const reason = (m[2] ?? '').trim();
-    if (reason && allow.has(reason)) { allowed++; continue; }
+    const entry = reason ? allow.get(reason) : undefined;
+    if (IN_CI && reason && namesAnEnvironmentVariable(reason) && !(entry && entry.ciExempt)) {
+      if (!envOffenders.has(reason)) envOffenders.set(reason, []);
+      envOffenders.get(reason).push(`${basename(lane)}: ${m[1].trim()}`);
+      continue;
+    }
+    if (entry) {
+      allowed++;
+      if (entry.ciExempt) exempted.add(reason);
+      continue;
+    }
     const key = reason || '(skip with no reason given)';
     if (!offenders.has(key)) offenders.set(key, []);
     offenders.get(key).push(`${basename(lane)}: ${m[1].trim()}`);
@@ -67,17 +97,34 @@ for (const lane of lanes) {
 if (total) {
   console.log(`skip-gate: ${total} skip${total === 1 ? '' : 's'} across ${lanes.length} lane file(s), ${allowed} allowed`);
 }
-if (!offenders.size) {
+if (exempted.size) {
+  console.log(`skip-gate: ${exempted.size} reason(s) exempt in CI by tests/skip-allowlist.txt: ${[...exempted].map((r) => `"${r}"`).join(', ')}`);
+}
+if (envOffenders.size) {
+  console.error('skip-gate: in CI a skip that names an unset environment variable is a failure, not a skip.');
+  console.error('The workflow exports the variables the suite reads, so a skip like this means the');
+  console.error('export was lost, or this lane is running without the capability it is meant to have.');
+  console.error('Fix the workflow. This reason cannot be allowed in tests/skip-allowlist.txt; if what is');
+  console.error('really missing is something a hosted runner cannot have, say that instead, and mark the');
+  console.error('line `# ci-exempt: <why>` so the exemption is printed on every run that uses it.');
+  for (const [reason, where] of envOffenders) {
+    console.error(`  - ${reason}`);
+    for (const w of where.slice(0, 5)) console.error(`      ${w}`);
+    if (where.length > 5) console.error(`      ... and ${where.length - 5} more`);
+  }
+}
+if (offenders.size) {
+  console.error('skip-gate: these tests skipped for a reason tests/skip-allowlist.txt does not carry.');
+  console.error('A lane that skips is not a lane that passed: install the missing capability, or add');
+  console.error('the reason to the allowlist with the flag it stands for, in the same change.');
+  for (const [reason, where] of offenders) {
+    console.error(`  - ${reason}`);
+    for (const w of where.slice(0, 5)) console.error(`      ${w}`);
+    if (where.length > 5) console.error(`      ... and ${where.length - 5} more`);
+  }
+}
+if (!offenders.size && !envOffenders.size) {
   console.log('skip-gate: every skip is accounted for in tests/skip-allowlist.txt');
   process.exit(0);
-}
-
-console.error('skip-gate: these tests skipped for a reason tests/skip-allowlist.txt does not carry.');
-console.error('A lane that skips is not a lane that passed: install the missing capability, or add');
-console.error('the reason to the allowlist with the flag it stands for, in the same change.');
-for (const [reason, where] of offenders) {
-  console.error(`  - ${reason}`);
-  for (const w of where.slice(0, 5)) console.error(`      ${w}`);
-  if (where.length > 5) console.error(`      ... and ${where.length - 5} more`);
 }
 process.exit(1);

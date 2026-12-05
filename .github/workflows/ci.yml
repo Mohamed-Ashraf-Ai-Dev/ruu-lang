@@ -108,6 +108,19 @@ jobs:
           ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
           ls -l */*.a
 
+      # The font and widget suites link a host shim, fb/shim_env.c, that gives them a surface to
+      # paint into and dumps it as PPM. Without RUU_SHIMENV they skipped, and the skip reason named
+      # the variable: seven suites sat at "SKIP set RUU_ZIG and RUU_SHIMENV=..." while the run read
+      # as green. It is two commands, so the lane runs them instead of skipping the suites.
+      - name: Build the font shim the kit tests link
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/shim"
+          "$RUNNER_TEMP/zig/zig" cc -O2 -c fb/shim_env.c -o "$RUNNER_TEMP/shim/shim_env.o"
+          ar rcs "$RUNNER_TEMP/shim/libshimenv.a" "$RUNNER_TEMP/shim/shim_env.o"
+          ls -l "$RUNNER_TEMP/shim/libshimenv.a"
+          echo "RUU_SHIMENV=$RUNNER_TEMP/shim/libshimenv.a" >> "$GITHUB_ENV"
+
       - name: Smoke suite
         env:
           # The same export the full test job has: without it the suites that read RUU_ZIG skip
@@ -225,6 +238,19 @@ jobs:
           done
           ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
           ls -l */*.a
+
+      # The font and widget suites link a host shim, fb/shim_env.c, that gives them a surface to
+      # paint into and dumps it as PPM. Without RUU_SHIMENV they skipped, and the skip reason named
+      # the variable: seven suites sat at "SKIP set RUU_ZIG and RUU_SHIMENV=..." while the run read
+      # as green. It is two commands, so the lane runs them instead of skipping the suites.
+      - name: Build the font shim the kit tests link
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/shim"
+          "$RUNNER_TEMP/zig/zig" cc -O2 -c fb/shim_env.c -o "$RUNNER_TEMP/shim/shim_env.o"
+          ar rcs "$RUNNER_TEMP/shim/libshimenv.a" "$RUNNER_TEMP/shim/shim_env.o"
+          ls -l "$RUNNER_TEMP/shim/libshimenv.a"
+          echo "RUU_SHIMENV=$RUNNER_TEMP/shim/libshimenv.a" >> "$GITHUB_ENV"
 
       # The wasm suites spawn zig cc and a node worker per case, so a few of them at once can
       # starve a 4-core runner: children then die with no output and a null status, which reads
