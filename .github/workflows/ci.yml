@@ -191,6 +191,20 @@ jobs:
           npm --version
           zig version
 
+      # The reference faces two suites compare against: the five fallback cases measure their
+      # metrics against HarfBuzz on the CJK collection, and the sysfont chain tests open it. They
+      # are distribution files, not repo files, so a runner has to install them or those tests
+      # skip - and a test that only runs on a machine with the fonts is a test that runs nowhere.
+      - name: Install the reference fonts
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-dejavu-core fonts-noto-cjk
+          mkdir -p /tmp/realfont
+          cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /tmp/realfont/DejaVuSans.ttf
+          cp /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc /tmp/realfont/NotoSansCJK-Regular.ttc
+          ls -l /tmp/realfont
+
       # The llvm backend links vendored C archives for net::/TLS, img::, sql::, text:: and the
       # APK toolchain. They are not committed (they are large and target-specific), so a runner
       # has to build them the way a developer does, or tests that link them fail with undefined
@@ -408,6 +422,17 @@ jobs:
           done
           ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
           ls -l */*.a
+
+      # sqlite's build.sh builds both archives; the vendor step above runs it with
+      # RUU_VENDOR_HOST_ONLY=1, which skips the device one. The cross-target sqlite test links
+      # libsqlite-android.a, so build it here rather than leaving that test to skip. It is a
+      # freestanding object against the hand-declared bionic ABI, no SDK needed.
+      - name: Build the sqlite device archive
+        run: |
+          set -euo pipefail
+          cd compiler/backend/vendor/sqlite
+          RUU_ZIG="$RUNNER_TEMP/zig/zig" sh build.sh
+          ls -l libsqlite-android.a
 
       - name: Conformance
         id: conformance

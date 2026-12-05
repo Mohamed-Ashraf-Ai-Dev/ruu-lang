@@ -7,7 +7,7 @@
 // that every dynamic import of libprogram.so is a bionic symbol, like android_crosscompile.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, existsSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, existsSync, rmSync, renameSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -94,7 +94,7 @@ test('sqlite: a relative sql::open lands under the working directory', { skip: !
   assert.ok(existsSync(dbfile), 'relative database path was created in the process working directory');
 });
 
-test('sqlite: android cross-compile links the vendored archive, bionic imports only', { skip: (!ZIG && 'needs RUU_ZIG') || (!existsSync(androidArchive) && 'run compiler/backend/vendor/sqlite/build.sh first') }, () => {
+test('sqlite: android cross-compile links the vendored archive, bionic imports only', { skip: (!ZIG && 'needs RUU_ZIG') || (!existsSync(androidArchive) && 'run compiler/backend/vendor/sqlite/build.sh first') || (!process.env.ANDROID_HOME && 'no Android SDK here: set ANDROID_HOME to check this') }, () => {
   const out = mkdtempSync(join(tmpdir(), 'ruu-sqlxc-'));
   const r = spawnSync('node', [ruu, 'build', 'android', src, '--package=dev.ruu.sqlxc', '--name=SqlXC', '--type=debug-apk', `--out=${out}`], { env: { ...process.env, RUU_ZIG: ZIG }, encoding: 'utf8', timeout: 180000 });
   const log = r.stdout + r.stderr;
@@ -115,10 +115,18 @@ test('sqlite: android cross-compile links the vendored archive, bionic imports o
 
 // A missing archive is a clear build error, not a link failure: it names the target and build.sh.
 test('sqlite: missing vendored archive explains how to build it', { skip: !ZIG && 'needs RUU_ZIG' }, (t) => {
-  // The host test above builds the archive, so decide this at run time, not at registration.
-  if (existsSync(hostArchive)) return t.skip('archive is present: the error path needs it absent');
+  // The host test above builds the archive, so the error path would never run on a machine that
+  // has built anything. Move it aside for the length of this test and put it back: a skip here was
+  // coverage that only existed on a machine that had never built sqlite.
+  const stashed = hostArchive + '.stashed-by-missing-archive-test';
+  const had = existsSync(hostArchive);
+  if (had) renameSync(hostArchive, stashed);
+  try {
   const out = join(dir, 'llvm-noarch');
   const b = spawnSync(process.execPath, [ruu, 'build', src, '--backend=llvm', `--out=${out}`], { env: { ...process.env, RUU_ZIG: ZIG }, encoding: 'utf8', timeout: 60000 });
   assert.notEqual(b.status, 0);
   assert.match(b.stdout + b.stderr, /vendor\/sqlite\/build\.sh/);
+  } finally {
+    if (had) renameSync(stashed, hostArchive);
+  }
 });
