@@ -128,7 +128,9 @@ test('the native llvm binary agrees on the exit code, the signal and the errors'
   // Without the capability the native build traps with the same code the other backends return.
   const denied = native(EXIT(0), '--cap=env');
   assert.equal(denied.status, 1);
-  assert.match(denied.stderr, /process::run: process::run needs the capability: run with --cap=spawn \(process::denied\)/);
+  // A built binary cannot be granted a capability at run time, so the fix it names is a rebuild,
+  // not a run flag. The split is the same one cap.test.js makes for os::env and os::args.
+  assert.match(denied.stderr, /process::run: process::run needs the capability: this binary was built without the capability: rebuild with --cap=spawn \(process::denied\)/);
 });
 test('the native llvm binary starts a child that keeps running on its own', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
   const mark = join(dir, 'native-spawned.txt');
