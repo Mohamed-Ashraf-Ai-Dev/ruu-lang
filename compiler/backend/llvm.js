@@ -30,6 +30,7 @@ import { fileURLToPath } from 'node:url';
 import { UnsupportedByBackend } from './errors.js';
 import { UNICODE_CASE_C } from './unicode_case.js';
 import { sourceDir as sourceDirOf } from './js.js';
+import { show as showType } from '../types/types.js';
 
 // Integers the backend represents in one 64-bit word. Wider types need a multi-word
 // representation this version does not have, so they are refused instead of truncated.
@@ -496,6 +497,75 @@ function parseInstanceName(name) {
   }
   if (cur.trim()) args.push(cur.trim());
   return { base: String(name).slice(0, open), args };
+}
+
+// Splits a type's argument list at top-level commas: 'Vec<int64>, (int64, int64)' is two
+// entries, 'Result<Vec<int64>>' is one.
+function splitTypeList(src) {
+  const out = []; let depth = 0, cur = '';
+  for (const ch of src) {
+    if (ch === '<' || ch === '(' || ch === '[') depth++;
+    else if (ch === '>' || ch === ')' || ch === ']') depth--;
+    if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; } else cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+// The ';' separating an array's element type from its length, at top level.
+function arraySemi(src) {
+  let depth = 0;
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (c === '<' || c === '(' || c === '[') depth++;
+    else if (c === '>' || c === ')' || c === ']') depth--;
+    else if (c === ';' && depth === 0) return i;
+  }
+  return -1;
+}
+// The index of the ')' that closes the '(' at `open`, or -1.
+function closeParen(src, open) {
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === '(') depth++;
+    else if (src[i] === ')' && --depth === 0) return i;
+  }
+  return -1;
+}
+
+// The inverse of ty.show (compiler/types/types.js): a type spelled the way the checker spells it,
+// parsed back into the same shape. Every place that rebuilds a type from a name goes through this
+// one function - a generic instantiation carries its type arguments as text, and the old
+// hand-written parser here only knew primitives, named types and optionals, so a tuple, array, fn,
+// ref or trait spelling came back as a primitive named by its own text and no machine type could
+// represent it. `isStruct` and `isEnum` answer for the names the program declares, including
+// instances such as `Vec<int64>`.
+export function parseShownType(name, isStruct = () => false, isEnum = () => false) {
+  const s = String(name).trim();
+  if (s.startsWith('struct:') && parseInstanceName(s.slice(7)).base === 'Vec') return { k: 'named', kind: 'struct', name: s.slice(7) };
+  if (s.startsWith('&mut ')) { const inner = parseShownType(s.slice(5), isStruct, isEnum); return inner ? { k: 'ref', mut: true, inner } : null; }
+  if (s.startsWith('&')) { const inner = parseShownType(s.slice(1), isStruct, isEnum); return inner ? { k: 'ref', mut: false, inner } : null; }
+  if (s.startsWith('?')) { const inner = parseShownType(s.slice(1), isStruct, isEnum); return inner ? { k: 'opt', inner } : null; }
+  if (s === '()') return { k: 'unit' };
+  if (s.startsWith('(') && s.endsWith(')')) return { k: 'tuple', elems: splitTypeList(s.slice(1, -1)).map((x) => parseShownType(x, isStruct, isEnum)) };
+  if (s.startsWith('[') && s.endsWith(']')) {
+    const inner = s.slice(1, -1);
+    const semi = arraySemi(inner);
+    const elem = parseShownType(semi < 0 ? inner : inner.slice(0, semi), isStruct, isEnum);
+    const len = semi < 0 ? null : Number(inner.slice(semi + 1).trim());
+    return elem ? { k: 'array', elem, len: Number.isFinite(len) ? len : null } : null;
+  }
+  if (s.startsWith('fn(')) {
+    const close = closeParen(s, 2);
+    const rest = close < 0 ? '' : s.slice(close + 1).trim();
+    if (close < 0 || !rest.startsWith('->')) return null;
+    return { k: 'fn', params: splitTypeList(s.slice(3, close)).map((x) => parseShownType(x, isStruct, isEnum)), ret: parseShownType(rest.slice(2), isStruct, isEnum) };
+  }
+  if (s.startsWith('dyn ')) return { k: 'dyn', name: s.slice(4) };
+  if (s.startsWith('range<') && s.endsWith('>')) { const elem = parseShownType(s.slice(6, -1), isStruct, isEnum); return elem ? { k: 'range', elem } : null; }
+  if (INT_TYPES.has(s) || WIDE_INTS.has(s) || FLOAT_TYPES.has(s) || s === 'bool' || s === 'string' || s === 'secure_id' || s === 'proof' || s === 'verified' || s === 'bytes' || s === 'secret' || s === 'timestamp' || DEC_TYPES.has(s)) return { k: 'prim', name: s };
+  if (isStruct(s)) return { k: 'named', kind: 'struct', name: s };
+  if (isEnum(s)) return { k: 'named', kind: 'enum', name: s };
+  return { k: 'prim', name: s };
 }
 
 // ---- std natives lowered exactly -------------------------------------------------
@@ -1967,18 +2037,11 @@ class Generator {
     if (t.k) return t;
     if (t.type === 'NamedType') {
       if (subst && subst.has(t.name)) return subst.get(t.name);
-      // Instance names are keyed exactly as the checker keys them: base<arg,arg> with
-      // no spaces, each argument shown as ty.show shows it (a named type by its full
-      // instance name, no kind prefix).
-      const showArg = (ty) => {
-        if (ty && (ty.k === 'prim' || ty.k === 'named')) return ty.name;
-        // A tuple argument is shown as the checker shows it: (string, int64).
-        if (ty && ty.k === 'tuple') return `(${ty.elems.map(showArg).join(', ')})`;
-        // An optional argument is shown as the checker shows it: ?string.
-        if (ty && ty.k === 'opt') return `?${showArg(ty.inner)}`;
-        return typeKey(ty);
-      };
-      const name = t.args && t.args.length ? `${t.name}<${t.args.map((a) => showArg(this.resolveSyntax(a, subst))).join(',')}>` : t.name;
+      // Instance names are keyed exactly as the checker keys them: base<arg,arg>, each argument
+      // spelled by ty.show (compiler/types/types.js). Spelling them here by hand drifted: an
+      // array argument came out '[int64;3]' where the checker writes '[int64; 3]', so the instance
+      // was never found and the type fell through to a prim named by its own text.
+      const name = t.args && t.args.length ? `${t.name}<${t.args.map((a) => showType(this.resolveSyntax(a, subst))).join(',')}>` : t.name;
       if (this.env?.structs?.has(name)) return { k: 'named', kind: 'struct', name };
       if (this.env?.enums?.has(name)) return { k: 'named', kind: 'enum', name };
       if (this.items.structs.has(name)) return { k: 'named', kind: 'struct', name };
@@ -2154,17 +2217,15 @@ class Generator {
       || !!this.env?.traits?.has?.(name) || !!this.env?.traitSigs?.has?.(name);
   }
 
+  // A type spelled the way the checker spells it: parseShownType below does the work, so the
+  // inverse of ty.show is one function that a test can enumerate rather than a method that only
+  // a full build reaches.
   resolveTypeName(name) {
-    // The checker names a Vec inside an enum instance 'struct:Vec<T>'.
-    if (name.startsWith('struct:') && parseInstanceName(name.slice(7)).base === 'Vec') return { k: 'named', kind: 'struct', name: name.slice(7) };
-    if (name.startsWith('?')) { const inner = this.resolveTypeName(name.slice(1)); return inner ? { k: 'opt', inner } : null; }
-    if (INT_TYPES.has(name) || WIDE_INTS.has(name) || FLOAT_TYPES.has(name) || name === 'bool' || name === 'string' || name === 'secure_id' || name === 'proof' || name === 'verified' || DEC_TYPES.has(name)) return { k: 'prim', name };
-    if (this.env?.structs?.has(name) || this.items.structs.has(name)) return { k: 'named', kind: 'struct', name };
-    if (this.env?.enums?.has(name) || this.items.enums.has(name)) return { k: 'named', kind: 'enum', name };
-    const { base } = parseInstanceName(name);
-    if (this.items.structs.has(base)) return { k: 'named', kind: 'struct', name };
-    if (this.items.enums.has(base)) return { k: 'named', kind: 'enum', name };
-    return { k: 'prim', name };
+    return parseShownType(
+      name,
+      (n) => !!(this.env?.structs?.has(n) || this.items.structs.has(n) || this.items.structs.has(parseInstanceName(n).base)),
+      (n) => !!(this.env?.enums?.has(n) || this.items.enums.has(n) || this.items.enums.has(parseInstanceName(n).base)),
+    );
   }
 
   // ---- generated helpers: to_string, equality, clone, invariants ----
