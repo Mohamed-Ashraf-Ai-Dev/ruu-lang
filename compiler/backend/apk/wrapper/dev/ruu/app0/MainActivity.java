@@ -259,6 +259,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // thread so a synchronous prepare() (decode) never stalls the 150 ms poll loop.
   private final Map<Integer, MediaPlayer> sfxPlayers = new HashMap<>();
   private int sfxNext = 1;
+  // Handles that were playing when the app lost the foreground, so onResume restarts exactly those
+  // and never a sound the program had paused itself. One-shot effects ("once") are not in that set:
+  // they are dropped instead, because an effect that resumes minutes later is a bug you can hear.
+  private final java.util.Set<Integer> sfxPausedByLifecycle = new java.util.HashSet<>();
+  private final java.util.List<MediaPlayer> sfxOnce = new java.util.ArrayList<>();
 
   private void handleSfx(final String id, final String rest) {
     new Thread(() -> {
@@ -304,7 +309,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       }
       int dur = mp.getDuration();
       mp.setVolume(vol, vol);
-      mp.setOnCompletionListener((m) -> { try { m.release(); } catch (Throwable ignored) { } });
+      synchronized (sfxOnce) { sfxOnce.add(mp); }
+      mp.setOnCompletionListener((m) -> {
+        synchronized (sfxOnce) { sfxOnce.remove(m); }
+        try { m.release(); } catch (Throwable ignored) { }
+      });
       mp.start();
       return id + " ok dur=" + dur;
     }
@@ -369,7 +378,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
           buf[i] = (short) (Math.sin(2 * Math.PI * hz * i / sr) * 12000 * env);
         }
         t = new AudioTrack.Builder()
-          .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+          .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
           .setAudioFormat(new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(sr).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
           .setBufferSizeInBytes(n * 2).setTransferMode(AudioTrack.MODE_STATIC).build();
         int w = t.write(buf, 0, n);
@@ -1044,6 +1053,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   @Override protected void onResume() {
     super.onResume();
     step("onResume");
+    // Sound that was playing when the app went to the background continues from where it stopped.
+    // The players are collected under the lock and started outside it, so a platform call never runs
+    // while the sfx worker thread is waiting for the same lock.
+    java.util.List<MediaPlayer> resumeSfx = new java.util.ArrayList<>();
+    synchronized (sfxPlayers) {
+      for (Integer h : sfxPausedByLifecycle) {
+        MediaPlayer mp = sfxPlayers.get(h);
+        if (mp != null) resumeSfx.add(mp);
+      }
+      sfxPausedByLifecycle.clear();
+    }
+    for (MediaPlayer mp : resumeSfx) { try { mp.start(); } catch (Throwable ignored) { } }
     refreshPermState();
     try {
       sm = (SensorManager) getSystemService(SENSOR_SERVICE);
@@ -1056,6 +1077,23 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   @Override protected void onPause() {
     super.onPause();
     step("onPause");
+    // Sound does not outlive the foreground. A loaded sound or music track pauses and resumes where
+    // it stopped; a one-shot effect is released, because the moment it was played for is gone.
+    java.util.List<Map.Entry<Integer, MediaPlayer>> allSfx = new java.util.ArrayList<>();
+    synchronized (sfxPlayers) { allSfx.addAll(sfxPlayers.entrySet()); }
+    for (Map.Entry<Integer, MediaPlayer> e : allSfx) {
+      MediaPlayer mp = e.getValue();
+      try {
+        if (mp.isPlaying()) { mp.pause(); sfxPausedByLifecycle.add(e.getKey()); }
+      } catch (Throwable ignored) { }
+    }
+    synchronized (sfxOnce) {
+      for (MediaPlayer mp : sfxOnce) {
+        try { if (mp.isPlaying()) mp.pause(); } catch (Throwable ignored) { }
+        try { mp.release(); } catch (Throwable ignored) { }
+      }
+      sfxOnce.clear();
+    }
     try { if (sm != null) sm.unregisterListener(accelListener); } catch (Throwable ignored) { }
   }
 
@@ -1593,6 +1631,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       for (MediaPlayer mp : sfxPlayers.values()) { try { mp.release(); } catch (Throwable ignored) { } }
       sfxPlayers.clear();
     }
+    synchronized (sfxOnce) {
+      for (MediaPlayer mp : sfxOnce) { try { mp.release(); } catch (Throwable ignored) { } }
+      sfxOnce.clear();
+    }
+    synchronized (sfxPlayers) { sfxPausedByLifecycle.clear(); }
   }
 
   private static String describe(Throwable t) {
