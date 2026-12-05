@@ -38,7 +38,7 @@ program.ruu:3:8: warning[E-A110]: untrusted text from a file read (fs::read_text
 
 This is the one rule that looks at data flow rather than at one node.
 
-**Sources.** `fs::read_text`, `fs::read_bytes`, `fs::list_dir`, `io::read_line`,
+**Sources.** `fs::read_text`, `fs::read_bytes`, `fs::read_range`, `fs::list_dir`, `io::read_line`,
 `io::read_all`, `os::args`, `os::env`, `json::parse` and `crypto::reveal`. Anything that came from outside the
 program is untrusted until the program says otherwise.
 

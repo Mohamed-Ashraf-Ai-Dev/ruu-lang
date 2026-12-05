@@ -11,20 +11,17 @@ import { spawnSync } from 'node:child_process';
 const ZIG = process.env.RUU_ZIG;
 test('touch gestures over the channel event inbox', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
   const d = mkdtempSync(join(tmpdir(), 'ruu-touch-'));
-  writeFileSync(join(d, 'chan_evt.txt'), [
-    '1 touch down 100 200',
-    '2 touch move 150 220',
-    '3 touch up 400 500 1200 -300',
-    '4 touch long 60 60',
-    '5 touch cancel 0 0',
-    '',
-  ].join('\n'));
+  // Empty to start with: the events below are appended by the program itself, the way the wrapper
+  // appends them while the app runs (a pre-filled inbox is what a stale log from a previous session
+  // looks like, and channel::poll treats it as one).
+  writeFileSync(join(d, 'chan_evt.txt'), '');
   const ruu = new URL('../bin/ruu.js', import.meta.url).pathname;
   const src = new URL('./android_touch/gestures.ruu', import.meta.url).pathname;
   const b = spawnSync('node', [ruu, 'build', src, '-o', join(d, 'p'), '--backend=llvm', '--fs-open', '--cap=env'], { env: { ...process.env, RUU_ZIG: ZIG } });
   assert.equal(b.status, 0, String(b.stdout) + String(b.stderr));
   const r = spawnSync(join(d, 'p', 'program'), [], { env: { ...process.env, GFX_DIR: d } });
   const out = String(r.stdout);
+  assert.match(out, /warm=0/);            // the baseline poll sees nothing
   assert.match(out, /n=5/);
   assert.match(out, /e0 down 100 200/);
   assert.match(out, /e1 move/);

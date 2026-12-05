@@ -332,7 +332,7 @@ the js backend answer `Err(ffi::unsupported_backend)`, and wasm refuses it at bu
 
 ### filesystem
 
-`read_text`, `read_bytes`, `write_text`, `write_bytes`, `append_text`, `exists`, `is_file`,
+`read_text`, `read_bytes`, `read_range`, `write_text`, `write_bytes`, `append_text`, `exists`, `is_file`,
 `is_dir`, `size`, `list_dir`, `create_dir`, `create_dir_all`, `remove_file`, `remove_dir`,
 `rename`, `join`, `basename`, `dirname`.
 
@@ -355,6 +355,13 @@ altered string is the one thing a language that promises exact values must not r
 `fs::read_bytes` when you want the bytes whatever they are. A program built with the js
 backend carries the same rule, and carries its root with it: the artifact writes to the
 directory the source file was in, not to wherever it happens to be run from.
+
+`fs::read_range(path, offset, len)` reads a window instead of the whole file: at most `len` bytes
+starting at `offset`. A window that runs past the end returns the bytes that are there, never an
+error, because the caller walking a table reads its last record with a full-size window; an offset
+at or past the end returns empty. A negative offset or length is `std::bad_arg`, and so is a length
+above 67108864 bytes: a read is bounded so a wrong size cannot ask for an unbounded allocation.
+Every backend reads the same windows and agrees byte for byte (`tests/fs_read_range.test.js`).
 
 A registry root may be written with or without a trailing separator. `exists`, `is_file` and
 `is_dir` answer `false` for a path they cannot use; `join`, `basename` and `dirname` are text

@@ -16,7 +16,7 @@ import { T } from '../lexer/tokens.js';
 // native name -> capability. A capability is `<area>.<action>` and is what a package declares
 // in ruu.json and what the user grants on the command line.
 export const CAPABILITY_OF = {
-  'fs::read_text': 'fs.read', 'fs::read_bytes': 'fs.read', 'fs::exists': 'fs.read', 'fs::is_file': 'fs.read',
+  'fs::read_text': 'fs.read', 'fs::read_bytes': 'fs.read', 'fs::read_range': 'fs.read', 'fs::exists': 'fs.read', 'fs::is_file': 'fs.read',
   'fs::is_dir': 'fs.read', 'fs::size': 'fs.read', 'fs::list_dir': 'fs.read',
   'fs::write_text': 'fs.write', 'fs::write_bytes': 'fs.write', 'fs::append_text': 'fs.write',
   'fs::create_dir': 'fs.write', 'fs::create_dir_all': 'fs.write', 'fs::remove_file': 'fs.write',

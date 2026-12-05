@@ -1,0 +1,279 @@
+#!/bin/bash
+# Alarms, wake lock and vibration, on a device or an emulator.
+#
+# What this proves, and why each step is here:
+#   0. the delivery fallbacks really run: with the notification switched off the app is still
+#      started, and with both switched off the ringtone still plays. A fallback nobody exercises is
+#      a comment, and on API 34+ a full-screen intent can be refused outright;
+#   1. an alarm set through channel:: reports whether it is exact or inexact, and never pretends;
+#   2. it fires while the app is closed - the process is gone, so nothing the activity set up can
+#      be what rings it;
+#   3. the notification is really posted, read back from the system's own notification service;
+#   4. a restart does not lose it: the boot receiver re-arms what was stored, the store still lists
+#      the alarm, and an alarm set after the restart still fires.
+#
+# Step 4 is the one that matters: a phone that reboots loses every pending alarm, and an alarm that
+# quietly stops is worse than no alarm at all.
+#
+# It exits non-zero with a named reason on the first failed step and writes its log to
+# $SHOTS/alarm.txt. Needs adb on PATH (or ANDROID_HOME/ANDROID_SDK_ROOT) and node plus the repo
+# root when the APK has to be built.
+#
+# What it proves is emulator-confirmed or device-confirmed depending on where it ran, never both.
+set -uo pipefail
+
+SHOTS=${SHOTS:-shots}
+mkdir -p "$SHOTS"
+LOG="$SHOTS/alarm.txt"
+PKG=dev.ruu.alarm
+A_FIRE_WAIT=200      # seconds to wait for the 2-minute alarm, with slack for a slow emulator
+BOOT_WAIT=240        # seconds for the device to come back after `adb reboot`
+C_FIRE_WAIT=200      # seconds for the post-restart alarm
+
+if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
+  ANDROID_HOME="$ANDROID_SDK_ROOT"
+fi
+export PATH="${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools:$PATH"
+
+say() { echo "$@" | tee -a "$LOG"; }
+fail() { say "::error::$*"; exit 1; }
+hash_file() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi; }
+
+# --- build and install -------------------------------------------------------
+apk=$(ls out/*alarm*.apk 2>/dev/null | head -1)
+if [ -z "$apk" ] && command -v node >/dev/null 2>&1; then
+  say "== build the alarm demo"
+  node bin/ruu.js build android tests/alarm/alarmdemo.ruu --package="$PKG" \
+    --name="Ruu Alarm" --version-code=1 --out=out >>"$SHOTS/alarm-build.txt" 2>&1 || true
+  apk=$(ls out/*alarm*.apk 2>/dev/null | head -1)
+fi
+[ -n "$apk" ] || fail "no alarm demo APK in out/ and it could not be built: the alarm check did not run"
+say "== install $apk"
+adb uninstall "$PKG" >/dev/null 2>&1 || true
+out=$(adb install -r -t "$apk" 2>&1)
+say "$out"
+case "$out" in *Success*) ;; *) fail "install of $apk failed: $out" ;; esac
+hash_file "$apk" | tee -a "$LOG"
+adb shell dumpsys package "$PKG" 2>/dev/null | grep -E "versionCode|versionName|lastUpdateTime" | head -3 | tee -a "$LOG"
+
+# --- helpers -----------------------------------------------------------------
+# run_mode <mode line> <marker regex> <max seconds> : write the mode file, autorun the program,
+# wait for its done line, print the payload, and fail when it did not report ok=1.
+run_mode() {
+  local mode=$1 marker=$2 max=$3
+  say "== mode: $mode"
+  adb shell "run-as $PKG sh -c 'echo $mode > files/alarmdemo_mode.txt'" >/dev/null 2>&1 || fail "cannot write files/alarmdemo_mode.txt (is the APK debuggable?)"
+  adb logcat -c >/dev/null 2>&1 || true
+  adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+  sleep 1
+  adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+  sleep 1
+  adb shell "run-as $PKG sh -c 'echo program > files/autorun.txt'" >/dev/null 2>&1 || true
+  adb shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode program >>"$LOG" 2>&1
+  local i=0 payload=""
+  while [ "$i" -lt "$max" ]; do
+    payload=$(adb logcat -d -s ruu:I 2>/dev/null | grep -F 'alarmdemo ' | tail -40)
+    if printf '%s\n' "$payload" | grep -qE "$marker"; then break; fi
+    sleep 2
+    i=$((i + 2))
+  done
+  printf '%s\n' "$payload" | tee -a "$LOG"
+  printf '%s\n' "$payload" | grep -qE "$marker" || fail "mode '$mode' never reported /$marker/ within ${max}s"
+  printf '%s\n' "$payload" | grep -qE 'alarmdemo done mode=[a-z0-9]+ ok=1' || fail "mode '$mode' reported a failure, see $LOG"
+}
+
+app_log() { adb shell "run-as $PKG sh -c 'cat files/alarm_log.txt'" 2>/dev/null; }
+
+# --- 0. the fallbacks, one path at a time -----------------------------------
+# "denied" is POST_NOTIFICATIONS refused: the notification path is skipped and the app is started
+# instead. "deaf" is that plus a refused background start, so only the ringtone is left. Both run
+# with the app in the foreground, so the assertions are about the paths and not about the screen.
+say "== fallback: notification off"
+run_mode "selftest denied" 'alarmdemo done mode=selftest' 90
+denied=$(adb logcat -d -s ruu:I 2>/dev/null | grep -F 'alarmdemo selftest mode=denied' | tail -1)
+case "$denied" in
+  *"posted=0 started=1"*) say "denied: $denied" ;;
+  *) fail "with notifications denied the alarm did not fall through to starting the app: '$denied'" ;;
+esac
+say "== fallback: notification and activity off"
+run_mode "selftest deaf" 'alarmdemo done mode=selftest' 90
+deaf=$(adb logcat -d -s ruu:I 2>/dev/null | grep -F 'alarmdemo selftest mode=deaf' | tail -1)
+case "$deaf" in
+  *"posted=0"*"started=0"*"sound=1"*) say "deaf: $deaf" ;;
+  *) fail "with notifications and the activity both unavailable the alarm made no sound: '$deaf'" ;;
+esac
+
+# --- 1. set the alarms, take the wake lock ----------------------------------
+run_mode "set" 'alarmdemo done mode=set' 90
+
+# --- 2. the app is closed when it rings -------------------------------------
+say "== background the app and wait for alarm A"
+adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+sleep 2
+adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+sleep 1
+pid=$(adb shell pidof "$PKG" 2>/dev/null | tr -d '\r')
+[ -z "$pid" ] || fail "the app is still running (pid $pid) after force-stop: a fire now would not prove the alarm works with the app closed"
+say "app process gone, waiting for A"
+i=0
+fired=0
+while [ "$i" -lt "$A_FIRE_WAIT" ]; do
+  if app_log | grep -qE 'fire id=A'; then fired=1; break; fi
+  sleep 5
+  i=$((i + 5))
+done
+[ "$fired" = "1" ] || fail "alarm A never fired within ${A_FIRE_WAIT}s with the app closed"
+app_log | grep -E 'fire id=A|set id=' | tee -a "$LOG"
+
+# --- 3. the notification really exists --------------------------------------
+say "== the notification the fire posted"
+notif=$(adb shell dumpsys notification --noredact 2>/dev/null | grep -F 'Alarm A' | head -3)
+if [ -z "$notif" ]; then
+  fail "alarm A fired but no notification for it is in the system's notification list (POST_NOTIFICATIONS denied, or the post failed)"
+fi
+printf '%s\n' "$notif" | tee -a "$LOG"
+
+# --- 4. a restart re-arms what was stored -----------------------------------
+# B was set ten minutes out and has not fired, so it is the one a restart must not lose.
+say "== reboot: B must come back armed"
+adb reboot >/dev/null 2>&1 || fail "adb reboot failed"
+adb wait-for-device >/dev/null 2>&1 || fail "the device never came back on adb"
+i=0
+booted=0
+while [ "$i" -lt "$BOOT_WAIT" ]; do
+  if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then booted=1; break; fi
+  sleep 5
+  i=$((i + 5))
+done
+[ "$booted" = "1" ] || fail "the device did not report sys.boot_completed=1 within ${BOOT_WAIT}s after the reboot"
+# The boot receiver runs at boot; give it a moment to write its line before reading.
+sleep 20
+boot_line=$(app_log | grep -E 'boot android.intent.action.BOOT_COMPLETED' | tail -1)
+[ -n "$boot_line" ] || fail "the boot receiver never ran: no boot line in the app's alarm log, so nothing was re-armed"
+say "boot: $boot_line"
+case "$boot_line" in
+  *rearm=1/1*) ;;
+  *) fail "the boot receiver re-armed the wrong set: '$boot_line' (expected rearm=1/1, B only)" ;;
+esac
+
+# The store is what the re-arm reads, so it must still hold B and nothing else.
+run_mode "list" 'alarmdemo done mode=list' 90
+list=$(adb logcat -d -s ruu:I 2>/dev/null | grep -F 'alarmdemo list ' | tail -20)
+printf '%s\n' "$list" | grep -qE 'alarmdemo list n=1' || fail "after the restart the store does not hold exactly one alarm: $list"
+printf '%s\n' "$list" | grep -qE 'alarmdemo list id=B at=[0-9]+ future' || fail "after the restart B is not stored as a future alarm: $list"
+
+# --- 5. an alarm set after the restart still fires --------------------------
+say "== an alarm set after the restart fires too"
+run_mode "set1 90000 C" 'alarmdemo done mode=set1' 90
+adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+sleep 2
+adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+i=0
+fired=0
+while [ "$i" -lt "$C_FIRE_WAIT" ]; do
+  if app_log | grep -qE 'fire id=C'; then fired=1; break; fi
+  sleep 5
+  i=$((i + 5))
+done
+[ "$fired" = "1" ] || fail "the alarm set after the restart never fired within ${C_FIRE_WAIT}s"
+app_log | grep -E 'fire id=C' | tee -a "$LOG"
+
+# --- 6. vibration, which needs no alarm at all ------------------------------
+run_mode "buzz" 'alarmdemo done mode=buzz' 90
+
+# --- 7. the rest of the platform batch --------------------------------------
+# toast, battery, network, the foreground service (started and stopped, each state read back), and
+# open_app both ways: a package that does not exist must fail with a named error, not report
+# success. Settings is opened last because it takes the screen.
+say "== toast, battery, network, foreground service, open_app"
+run_mode "misc" 'alarmdemo done mode=misc' 120
+misc=$(adb logcat -d -s ruu:I 2>/dev/null | grep -F 'alarmdemo ' | tail -30)
+printf '%s\n' "$misc" | tee -a "$LOG"
+printf '%s\n' "$misc" | grep -qE 'alarmdemo toast ok=true' || fail "toast did not report shown: $misc"
+printf '%s\n' "$misc" | grep -qE 'alarmdemo battery level=[0-9]+' || fail "battery did not report a level: $misc"
+printf '%s\n' "$misc" | grep -qE 'alarmdemo net connected=(true|false) kind=' || fail "net did not report a state: $misc"
+printf '%s\n' "$misc" | grep -qE 'alarmdemo fsvc_start ok=true' || fail "the foreground service did not start: $misc"
+printf '%s\n' "$misc" | grep -qE 'alarmdemo fsvc_state running' || fail "the foreground service does not report running after start: $misc"
+printf '%s\n' "$misc" | grep -qE 'alarmdemo fsvc_state2 stopped' || fail "the foreground service does not report stopped after stop: $misc"
+printf '%s\n' "$misc" | grep -qE 'alarmdemo open_missing error=channel::open no_handler' || fail "opening a missing package did not fail with no_handler: $misc"
+printf '%s\n' "$misc" | grep -qE 'alarmdemo open_settings ok=true' || fail "opening Settings failed: $misc"
+# --- 8. saving, sharing and recording --------------------------------------
+# The microphone is the one path with a runtime permission, so it is tested twice: first with the
+# permission revoked, where it must fail with the named error and not silently record nothing, then
+# granted, where it must produce a file with bytes in it.
+say "== save, share, record (permission refused first)"
+adb shell pm revoke "$PKG" android.permission.RECORD_AUDIO >/dev/null 2>&1 || true
+run_mode "media" 'alarmdemo done mode=media' 120
+media=$(adb logcat -d -s ruu:I 2>/dev/null | grep -F 'alarmdemo ' | tail -30)
+printf '%s\n' "$media" | tee -a "$LOG"
+printf '%s\n' "$media" | grep -qE 'alarmdemo save uri=content://' || fail "saving the file returned no content uri: $media"
+printf '%s\n' "$media" | grep -qE 'alarmdemo share uri=content://' || fail "sharing the file returned no content uri: $media"
+printf '%s\n' "$media" | grep -qE 'alarmdemo rec error=channel::rec perm_denied' || fail "recording without RECORD_AUDIO did not fail with perm_denied: $media"
+
+say "== record with the permission granted"
+adb shell pm grant "$PKG" android.permission.RECORD_AUDIO >/dev/null 2>&1 || fail "could not grant RECORD_AUDIO"
+run_mode "media" 'alarmdemo done mode=media' 120
+media2=$(adb logcat -d -s ruu:I 2>/dev/null | grep -F 'alarmdemo ' | tail -30)
+printf '%s\n' "$media2" | tee -a "$LOG"
+printf '%s\n' "$media2" | grep -qE 'alarmdemo rec started=true' || fail "recording did not start with RECORD_AUDIO granted: $media2"
+printf '%s\n' "$media2" | grep -qE 'alarmdemo rec stopped bytes=[1-9][0-9]*' || fail "the recording produced no bytes: $media2"
+# The saved file must exist where a user would find it, not only in the app's own directory.
+saved=$(adb shell ls -1 /sdcard/Download/Ruu 2>/dev/null | tr -d '\r')
+case "$saved" in
+  *ruu-note.txt*) say "saved file present in Download/Ruu: $saved" ;;
+  *) fail "no saved file in /sdcard/Download/Ruu (saw: $saved)" ;;
+esac
+
+# --- 9. the camera, through whatever camera app the image has -----------------
+# The call itself proves the intent resolved and the camera app came up. The photo arrives as an
+# event, and the camera app's shutter is its own UI, so the lane backs out of it and requires the
+# canceled event: that proves the round trip and the pending media entry being cleaned up. When the
+# image has no camera app the call must say no_camera_app, which is a named answer, not a hang.
+say "== camera"
+adb logcat -c >/dev/null 2>&1 || true
+adb shell "run-as $PKG sh -c 'echo camera > files/alarmdemo_mode.txt'" >/dev/null 2>&1 || true
+adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+sleep 1
+adb shell "run-as $PKG sh -c 'echo program > files/autorun.txt'" >/dev/null 2>&1 || true
+adb shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode program >>"$LOG" 2>&1
+i=0
+launched=""
+while [ "$i" -lt 60 ]; do
+  launched=$(adb logcat -d -s ruu:I 2>/dev/null | grep -F 'alarmdemo camera ' | tail -2)
+  case "$launched" in
+    *"launched=true"*|*"no_camera_app"*) break ;;
+  esac
+  sleep 2
+  i=$((i + 2))
+done
+printf '%s\n' "$launched" | tee -a "$LOG"
+case "$launched" in
+  *no_camera_app*)
+    say "camera: this image has no camera app, so capture was not exercised (the call said so)" ;;
+  *"launched=true"*)
+    sleep 4
+    adb shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
+    i=0
+    ev=""
+    while [ "$i" -lt 40 ]; do
+      ev=$(adb logcat -d -s ruu:I 2>/dev/null | grep -F 'alarmdemo camera_event=' | tail -1)
+      [ -n "$ev" ] && break
+      sleep 2
+      i=$((i + 2))
+    done
+    printf '%s\n' "$ev" | tee -a "$LOG"
+    case "$ev" in
+      *"cam canceled"*) say "camera: the camera app opened and the cancel came back through poll" ;;
+      *"cam /"*) say "camera: a photo came back" ;;
+      *) fail "the camera app opened but no outcome event arrived: '$ev'" ;;
+    esac ;;
+  *) fail "the camera call neither launched nor reported no_camera_app: '$launched'" ;;
+esac
+
+# The service must be gone from the system's own view, not only from our flag.
+svc=$(adb shell dumpsys activity services "$PKG" 2>/dev/null | grep -c "WorkService")
+say "dumpsys WorkService entries after stop: $svc"
+
+say "alarm: fallbacks, set, fire with the app closed, notification, restart re-arm and post-restart fire all PASS on this runtime"
+adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+exit 0

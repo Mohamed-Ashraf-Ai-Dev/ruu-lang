@@ -20,9 +20,9 @@
 // outside the root) is answered `false` rather than turned into an error a bool
 // position cannot carry; the functions that open the path report the reason.
 
-import { readFileSync, writeFileSync, appendFileSync, existsSync, statSync, readdirSync, mkdirSync, rmSync, rmdirSync, renameSync, realpathSync, lstatSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, existsSync, statSync, readdirSync, mkdirSync, rmSync, rmdirSync, renameSync, realpathSync, lstatSync, openSync, readSync, closeSync } from 'node:fs';
 import { resolve, join, basename, dirname, sep, isAbsolute } from 'node:path';
-import { BadArg, safe, ok } from './values.js';
+import { BadArg, safe, ok, int64 } from './values.js';
 
 const checkPath = (p, what = 'path') => {
   if (typeof p !== 'string') throw new BadArg('std::bad_arg', `${what} must be a string`);
@@ -121,6 +121,36 @@ export function register(reg) {
   reg.define('fs::read_bytes', 1, safe((p) => {
     const path = full(p);
     return attempt(p, () => new Uint8Array(readFileSync(path)));
+  }));
+  // A window into a file: at most len bytes starting at offset. Reading past the end returns what
+  // is there (possibly nothing) rather than an error, which is what a parser walking a table wants;
+  // a file that is shorter than the window is not a failure. The length is bounded so a wrong size
+  // cannot ask for an unbounded allocation, and both numbers must be non-negative.
+  reg.define('fs::read_range', 3, safe((p, off, len) => {
+    const path = full(p);
+    const o = int64(off, 'std::bad_arg', 'offset');
+    const n = int64(len, 'std::bad_arg', 'len');
+    if (o < 0n) throw new BadArg('std::bad_arg', 'offset must not be negative');
+    if (n < 0n) throw new BadArg('std::bad_arg', 'len must not be negative');
+    if (n > 67108864n) throw new BadArg('std::bad_arg', 'len must be at most 67108864 bytes');
+    if (o > BigInt(Number.MAX_SAFE_INTEGER)) throw new BadArg('std::bad_arg', 'offset is too large');
+    const start = Number(o);
+    const want = Number(n);
+    return attempt(p, () => {
+      const fd = openSync(path, 'r');
+      try {
+        const buf = Buffer.allocUnsafe(want);
+        let got = 0;
+        while (got < want) {
+          const r = readSync(fd, buf, got, want - got, start + got);
+          if (r === 0) break;
+          got += r;
+        }
+        return new Uint8Array(buf.subarray(0, got));
+      } finally {
+        closeSync(fd);
+      }
+    });
   }));
   reg.define('fs::write_text', 2, safe((p, s) => {
     const path = full(p);

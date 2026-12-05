@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Device probe for system font access. An app on Android can only fall back to the device's own
+// CJK font if its uid may stat and read /system/fonts. The sepolicy and NDK docs say it may, but
+// a doc is not a device: this program asks the real file system. tools/emu.sh runs it on the
+// emulator (fontprobe_stage) and fails the run unless the PASS line is printed.
+//
+// For every candidate path it prints: fontprobe file <path> exists=<b> is_file=<b> size=<n>
+// and, when readable, the first four bytes in hex and the whole-file length it read.
+// It also lists /system/fonts: fontprobe dir count=<n> cjk=<names>.
+// It never reads /system/etc/font_fallback.xml, which app.te explicitly denies.
+//
+// Final line: fontprobe PASS ttc=<tag> ttf=<tag> | fontprobe FAIL <what>
+// ttc is the first four bytes of the CJK collection (expected 74746366 = ttcf), ttf the same for
+// a plain font (expected 00010000, 74727565 true or 4f54544f OTTO).
+
+fn hexd(v: int64) -> string {
+  if v == 0 { return "0"; } if v == 1 { return "1"; } if v == 2 { return "2"; } if v == 3 { return "3"; }
+  if v == 4 { return "4"; } if v == 5 { return "5"; } if v == 6 { return "6"; } if v == 7 { return "7"; }
+  if v == 8 { return "8"; } if v == 9 { return "9"; } if v == 10 { return "a"; } if v == 11 { return "b"; }
+  if v == 12 { return "c"; } if v == 13 { return "d"; } if v == 14 { return "e"; }
+  return "f";
+}
+
+fn hex2(v: int64) -> string { return hexd(v / 16) + hexd(v % 16); }
+
+// Returns the first four bytes as hex, "" when the file could not be read.
+fn probe_file(path: string) -> string {
+  let ex = fs::exists(path);
+  let isf = fs::is_file(path);
+  var size: int64 = -1;
+  match fs::size(path) { Ok(n) => { size = n as int64; } Err(e) => { print("fontprobe size-error " + path + " " + e.code); } }
+  print("fontprobe file " + path + " exists=" + to_string(ex) + " is_file=" + to_string(isf) + " size=" + to_string(size));
+  if isf == false { return ""; }
+  match fs::read_bytes(path) {
+    Err(e) => { print("fontprobe read-error " + path + " " + e.code + " " + e.message); return ""; }
+    Ok(b) => {
+      var tag = "";
+      var i: uint64 = 0;
+      while i < 4 {
+        match binary::get(b, i) { Ok(x) => { tag = tag + hex2(x as int64); } Err(e) => { tag = tag + "??"; } }
+        i += 1;
+      }
+      print("fontprobe read " + path + " head=" + tag + " len=" + to_string(binary::len(b) as int64));
+      return tag;
+    }
+  }
+}
+
+fn main() -> Result<()> {
+  // FONTPROBE_DIR only exists so the host test can point at a fixture directory; on the device it
+  // is unset and the real /system/fonts is probed.
+  var root = "/system/fonts";
+  let envroot = os::env("FONTPROBE_DIR") ?? "";
+  if string::char_len(envroot) > 0 { root = envroot; }
+  var cjk_names = "";
+  var count: int64 = 0;
+  var first_ttf = "";
+  match fs::list_dir(root) {
+    Err(e) => { print("fontprobe FAIL list " + root + ": " + e.code + " " + e.message); return core::err("fontprobe", "list"); }
+    Ok(names) => {
+      count = names.len() as int64;
+      var i: uint64 = 0;
+      while i < names.len() {
+        let n = names[i];
+        if string::contains(n, "CJK") { cjk_names = cjk_names + n + ","; }
+        if first_ttf == "" && string::ends_with(n, ".ttf") { first_ttf = n; }
+        i += 1;
+      }
+    }
+  }
+  print("fontprobe dir count=" + to_string(count) + " cjk=" + cjk_names + " first_ttf=" + first_ttf);
+
+  let ttc = probe_file(root + "/NotoSansCJK-Regular.ttc");
+  var ttf = "";
+  if first_ttf != "" { ttf = probe_file(root + "/" + first_ttf); }
+  // The two plain candidates are probed as well so one missing name does not hide the answer.
+  let roboto = probe_file(root + "/Roboto-Regular.ttf");
+
+  if ttc == "" { print("fontprobe FAIL ttc unreadable (list saw cjk=" + cjk_names + ")"); return core::err("fontprobe", "ttc"); }
+  if ttf == "" && roboto == "" { print("fontprobe FAIL no plain ttf readable"); return core::err("fontprobe", "ttf"); }
+  if ttf == "" { ttf = roboto; }
+  print("fontprobe PASS ttc=" + ttc + " ttf=" + ttf);
+  return core::ok(());
+}

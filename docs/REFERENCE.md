@@ -2462,7 +2462,7 @@ stdin was 0 chars
 
 ### filesystem
 
-`read_text`, `read_bytes`, `write_text`, `write_bytes`, `append_text`, `exists`, `is_file`,
+`read_text`, `read_bytes`, `read_range`, `write_text`, `write_bytes`, `append_text`, `exists`, `is_file`,
 `is_dir`, `size`, `list_dir`, `create_dir`, `create_dir_all`, `remove_file`, `remove_dir`,
 `rename`, `join`, `basename`, `dirname`.
 

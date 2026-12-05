@@ -315,6 +315,7 @@ export const SIGNATURES = {
   // ---- filesystem ----
   'fs::read_text': { params: ['string'], ret: 'Result<string>' },
   'fs::read_bytes': { params: ['string'], ret: 'Result<bytes>' },
+  'fs::read_range': { params: ['string', 'int64', 'int64'], ret: 'Result<bytes>' },
   'fs::write_text': { params: ['string', 'string'], ret: 'Result<()>' },
   'fs::write_bytes': { params: ['string', 'bytes'], ret: 'Result<()>' },
   'fs::append_text': { params: ['string', 'string'], ret: 'Result<()>' },

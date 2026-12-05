@@ -1,0 +1,239 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// itemize: which font draws which character. Bidi decides the order (kittext::bidi_levels,
+// kittext::display_order); this decides the font, one character at a time, over the display
+// string a renderer walks. It never reorders anything: give it the display-order codepoints and
+// the runs it returns are contiguous in that string.
+//
+// The rules, in the order they are applied:
+//
+//   1. A combining mark never switches font on its own: it takes the font of the character it
+//      sits on. A mark the chosen font has no glyph for is a missing glyph in the font already
+//      chosen, not a reason to split the run (splitting there would break the mark off its base).
+//   2. A neutral (space, punctuation, digit, format character) inherits the font of the character
+//      before it. That is what keeps "ب ب" one run in the Arabic face and "A 1" one run in Latin.
+//      At the start of a string there is nothing to inherit, so a neutral is placed by coverage.
+//   3. A letter is placed by coverage: the first font in the chain whose cmap maps it to a real
+//      glyph (an id other than 0) gets it. When no font in the chain has it, that is the fallback
+//      signal: the character stays in the previous font, marked missing, and the caller decides.
+//      On Android the system CJK face has no Arabic and no Hebrew, so an Arabic letter reaching
+//      this path is exactly the case a chain is supposed to answer.
+//
+// Kern pairs are applied inside one run only: two characters that landed in different fonts have
+// no shared advance to kern against, and kerning across the boundary would move the second run's
+// origin behind the first font's advance.
+//
+// Line height comes from the fonts actually used, not from the first font in the chain: a line
+// holding Han next to Latin is as tall as the taller face's ascent+descent+gap.
+//
+// The character classes below are the ranges this renderer meets, not a Unicode database: marks
+// are the combining ranges of Latin, Hebrew, Arabic and the general mark blocks; a letter is a
+// letter of Latin/Greek/Cyrillic, Hebrew, Arabic, Han, kana or Hangul. Everything else is neutral,
+// which is the safe direction: an unknown character inherits its neighbour's font instead of
+// forcing a new run.
+
+import ttf;
+
+pub struct Item {
+  pub cp: int64,
+  pub font: int64,      // index into the chain
+  pub missing: bool,    // no font in the chain has a glyph for it
+}
+
+pub struct Run {
+  pub start: int64,     // index into the display-order codepoints
+  pub len: int64,
+  pub font: int64,
+}
+
+// [lo, hi, lo, hi, ...] pairs, the same shape kittext uses for its bidi tables.
+var MARKS: Vec<int64> = Vec::from([768, 879, 1155, 1161, 1425, 1469, 1471, 1471, 1473, 1474,
+  1476, 1477, 1479, 1479, 1552, 1562, 1611, 1631, 1648, 1648, 1750, 1756, 1759, 1764, 1767, 1768,
+  1770, 1773, 1809, 1809, 1840, 1866, 1958, 1968, 2027, 2035, 2045, 2045, 2070, 2073, 2075, 2083,
+  2085, 2087, 2089, 2093, 2137, 2139, 2200, 2207, 2250, 2307, 2364, 2381, 2385, 2391, 2402, 2403,
+  2433, 2435, 2492, 2500, 2503, 2504, 2507, 2509, 2519, 2519, 2530, 2531, 2546, 2547, 2554, 2554,
+  2561, 2563, 2620, 2632, 2635, 2637, 2641, 2641, 2672, 2673, 2677, 2677, 2689, 2691, 2748, 2757,
+  2759, 2761, 2765, 2765, 2786, 2787, 2810, 2815, 2817, 2817, 2876, 2883, 2887, 2888, 2891, 2892,
+  2902, 2903, 2946, 2946, 3006, 3010, 3014, 3016, 3018, 3021, 3031, 3031, 3072, 3076, 3132, 3140,
+  3142, 3144, 3146, 3149, 3157, 3158, 3170, 3171, 3201, 3203, 3260, 3268, 3270, 3272, 3274, 3277,
+  3285, 3286, 3298, 3299, 3328, 3331, 3387, 3388, 3393, 3396, 3405, 3405, 3426, 3427, 3457, 3459,
+  3530, 3530, 3535, 3540, 3542, 3542, 3544, 3551, 3570, 3571, 3633, 3633, 3636, 3642, 3655, 3662,
+  3761, 3769, 3771, 3772, 3784, 3789, 3864, 3865, 3893, 3893, 3895, 3895, 3897, 3897, 3953, 3972,
+  3974, 3975, 3981, 3991, 3993, 4028, 4038, 4038, 4141, 4144, 4146, 4151, 4153, 4154, 4157, 4158,
+  4184, 4185, 4190, 4192, 4209, 4212, 4226, 4237, 4253, 4253, 4957, 4959, 5906, 5909, 5938, 5940,
+  5970, 5971, 6002, 6003, 6068, 6099, 6109, 6109, 6155, 6157, 6277, 6278, 6313, 6313, 6432, 6443,
+  6448, 6459, 6679, 6683, 6741, 6750, 6752, 6780, 6783, 6793, 6800, 6809, 6832, 6877, 6912, 6916,
+  6964, 6980, 7019, 7027, 7040, 7042, 7073, 7085, 7142, 7155, 7204, 7223, 7376, 7378, 7380, 7400,
+  7405, 7405, 7412, 7412, 7416, 7417, 7616, 7679, 8208, 8208, 8400, 8432, 11503, 11505, 11647, 11647,
+  11744, 11775, 12330, 12335, 12441, 12442, 42607, 42610, 42620, 42621, 42654, 42655, 42736, 42737,
+  43010, 43010, 43014, 43014, 43019, 43019, 43045, 43046, 43204, 43204, 43232, 43249, 43302, 43309,
+  43335, 43345, 43392, 43394, 43443, 43443, 43446, 43449, 43452, 43453, 43493, 43493, 43561, 43566,
+  43569, 43570, 43573, 43574, 43587, 43587, 43596, 43596, 43644, 43644, 43696, 43696, 43698, 43700,
+  43703, 43704, 43710, 43711, 43713, 43713, 43756, 43757, 43766, 43766, 44005, 44005, 44008, 44008,
+  44013, 44013, 64286, 64286, 65024, 65039, 65056, 65071, 66045, 66045, 66272, 66272, 66422, 66426,
+  68097, 68099, 68101, 68102, 68108, 68111, 68152, 68154, 68159, 68159, 68325, 68326, 68900, 68903,
+  69291, 69292, 69373, 69375, 69446, 69456, 69506, 69509, 69633, 69633, 69688, 69702, 69744, 69744,
+  69747, 69748, 69759, 69761, 69811, 69814, 69817, 69818, 69826, 69826, 69888, 69890, 69927, 69931,
+  69933, 69940, 70003, 70003, 70016, 70017, 70070, 70078, 70089, 70092, 70095, 70095, 70191, 70193,
+  70196, 70196, 70198, 70199, 70206, 70206, 70209, 70209, 70367, 70367, 70371, 70378, 70400, 70401,
+  70459, 70460, 70464, 70464, 70502, 70508, 70512, 70516, 70712, 70719, 70722, 70724, 70726, 70726,
+  70750, 70750, 70835, 70840, 70842, 70842, 70847, 70848, 70850, 70851, 71090, 71093, 71100, 71101,
+  71103, 71104, 71132, 71133, 71219, 71226, 71229, 71229, 71231, 71232, 71339, 71339, 71341, 71341,
+  71344, 71349, 71351, 71351, 71453, 71455, 71458, 71461, 71463, 71467, 71727, 71735, 71737, 71738,
+  71995, 71996, 71998, 71998, 72003, 72003, 72148, 72151, 72154, 72155, 72160, 72160, 72193, 72202,
+  72243, 72248, 72251, 72254, 72263, 72263, 72273, 72278, 72281, 72283, 72330, 72342, 72344, 72345,
+  72752, 72758, 72760, 72765, 72767, 72767, 72850, 72871, 72874, 72880, 72882, 72883, 72885, 72886,
+  73009, 73014, 73018, 73018, 73020, 73021, 73023, 73029, 73031, 73031, 73098, 73102, 73104, 73105,
+  73107, 73108, 73110, 73110, 73459, 73462, 73537, 73537, 73539, 73539, 92912, 92916, 92976, 92982,
+  94031, 94031, 94033, 94087, 94095, 94098, 94180, 94180, 94192, 94193, 113821, 113822, 119141, 119145,
+  119149, 119154, 119163, 119170, 119173, 119179, 119210, 119213, 119362, 119364, 121344, 121365,
+  121403, 121452, 121461, 121461, 121476, 121476, 121499, 121503, 121505, 121519, 122880, 122886,
+  122888, 122904, 122907, 122913, 122915, 122916, 122918, 122922, 123023, 123023, 123184, 123190,
+  123566, 123566, 123628, 123631, 124140, 124143, 124643, 124643, 124646, 124647, 124654, 124655,
+  124661, 124661, 125136, 125142, 125252, 125258, 125259, 125259, 127462, 127462]);
+
+// Letters, by script. The Latin block here is Latin/Greek/Cyrillic: the faces this renderer ships
+// cover ASCII, Latin-1 and Latin Extended-A, and the Greek and Cyrillic ranges are there so a
+// mixed line does not fall back to a notdef when the chain's first font happens to have them.
+var LETTERS: Vec<int64> = Vec::from([65, 90, 97, 122, 170, 170, 181, 181, 186, 186, 192, 214,
+  216, 246, 248, 655, 660, 661, 663, 687, 688, 705, 710, 721, 736, 740, 748, 750, 880, 883,
+  886, 887, 890, 893, 895, 895, 900, 900, 902, 902, 904, 906, 908, 908, 910, 929, 931, 974,
+  976, 1013, 1015, 1153, 1162, 1327, 1329, 1366, 1369, 1418, 4256, 4293, 4295, 4295, 4301, 4301,
+  5024, 5109, 5112, 5117, 7296, 7304, 7312, 7354, 7357, 7367, 7379, 7379, 7401, 7404, 7406, 7411,
+  7413, 7415, 7418, 7418, 7424, 7461, 7462, 7516, 7522, 7525, 7530, 7615, 7680, 7957, 7960, 7965,
+  7968, 8005, 8008, 8013, 8016, 8023, 8025, 8025, 8027, 8027, 8029, 8029, 8031, 8061, 8064, 8116,
+  8118, 8124, 8126, 8126, 8130, 8132, 8134, 8140, 8144, 8147, 8150, 8155, 8160, 8172, 8178, 8180,
+  8182, 8188, 8305, 8305, 8319, 8319, 8336, 8348, 8450, 8450, 8455, 8455, 8458, 8467, 8469, 8469,
+  8473, 8477, 8484, 8484, 8486, 8486, 8488, 8488, 8490, 8493, 8495, 8500, 8505, 8505, 8508, 8511,
+  8517, 8521, 8526, 8526, 8579, 8580, 11264, 11387, 11392, 11499, 11520, 11557, 11559, 11559,
+  11565, 11565, 42560, 42606, 42624, 42651, 42786, 42887, 42891, 42894, 42896, 42957, 42960, 42961,
+  42963, 42963, 42965, 42972, 42994, 42997, 43000, 43001, 43002, 43002, 43824, 43866, 43868, 43881,
+  43888, 43898, 64256, 64262, 64275, 64279, 65313, 65338, 65345, 65370, 66560, 66599, 66600, 66637,
+  66640, 66717, 66736, 66771, 66776, 66811, 66816, 66855, 66928, 66938, 66940, 66954, 66956, 66962,
+  66964, 66965, 66967, 66977, 66979, 66993, 66995, 67001, 67003, 67004, 68736, 68786, 68800, 68850,
+  68938, 68963, 68965, 68965, 68969, 68973, 68975, 68997, 71840, 71871, 71872, 71903, 93760, 93791,
+  93792, 93823, 119808, 119892, 119894, 119964, 119966, 119967, 119970, 119970, 119973, 119974,
+  119977, 119980, 119982, 119993, 119995, 119995, 119997, 120003, 120005, 120069, 120071, 120074,
+  120077, 120084, 120086, 120092, 120094, 120121, 120123, 120126, 120128, 120132, 120134, 120134,
+  120138, 120144, 120146, 120485, 120488, 120512, 120514, 120538, 120540, 120570, 120572, 120596,
+  120598, 120628, 120630, 120654, 120656, 120686, 120688, 120712, 120714, 120744, 120746, 120770,
+  120772, 120779, 122624, 122633, 122635, 122654, 122661, 122666,
+  // Hebrew
+  1488, 1514, 1519, 1522, 64285, 64285, 64287, 64296, 64298, 64310, 64312, 64316, 64318, 64318,
+  64320, 64321, 64323, 64324, 64326, 64335,
+  // Arabic
+  1568, 1599, 1601, 1610, 1622, 1631, 1646, 1647, 1649, 1652, 1653, 1670, 1672, 1681, 1683, 1691,
+  1692, 1694, 1695, 1697, 1698, 1698, 1700, 1700, 1701, 1701, 1702, 1702, 1703, 1703, 1704, 1704,
+  1705, 1706, 1707, 1707, 1708, 1708, 1709, 1709, 1710, 1710, 1711, 1711, 1712, 1712, 1713, 1713,
+  1714, 1714, 1715, 1715, 1716, 1716, 1717, 1717, 1718, 1718, 1719, 1719, 1720, 1720, 1721, 1721,
+  1722, 1726, 1728, 1742, 1744, 1747, 1749, 1749, 1774, 1775, 1786, 1788, 1791, 1791, 1872, 1919,
+  2160, 2190, 2208, 2249, 64336, 64450, 64467, 64829, 64848, 64911, 64914, 64967, 65008, 65021,
+  65136, 65140, 65142, 65276, 69248, 69289, 69291, 69292, 69376, 69415, 69424, 69445,
+  // Han, kana, Hangul
+  4352, 4607, 12352, 12440, 12445, 12447, 12449, 12538, 12540, 12543, 12592, 12687, 12704, 12735,
+  13312, 19903, 19968, 40959, 40960, 42124, 42128, 42182, 44032, 55203, 63744, 64109, 64112, 64217,
+  94208, 100343, 131072, 173789, 173824, 177972, 178208, 183969, 183984, 191456, 194560, 195101,
+  196608, 201546]);
+
+// Invisible by definition: ZWSP/ZWNJ/ZWJ, the bidi controls, the word joiner and BOM, soft hyphen.
+// They take their neighbour's font and never count as a missing glyph, because no font is
+// expected to map them.
+var INVISIBLE: Vec<int64> = Vec::from([173, 173, 847, 847, 8203, 8207, 8234, 8238, 8288, 8291,
+  8294, 8303, 65279, 65279]);
+
+fn in_ranges(tab: &Vec<int64>, cp: int64) -> bool {
+  var i: uint64 = 0;
+  while i + 1 < tab.len() {
+    if cp >= tab[i] && cp <= tab[i + 1] { return true; }
+    i += 2;
+  }
+  return false;
+}
+
+pub fn is_mark(cp: int64) -> bool { return in_ranges(&MARKS, cp); }
+pub fn is_letter(cp: int64) -> bool { return in_ranges(&LETTERS, cp); }
+pub fn is_invisible(cp: int64) -> bool { return in_ranges(&INVISIBLE, cp); }
+
+// The first font in the chain that maps cp to a real glyph, or -1 when none does.
+pub fn cover(chain: &Vec<ttf::Font>, cp: int64) -> int64 {
+  var i: uint64 = 0;
+  while i < chain.len() {
+    if ttf::glyph_id(&chain[i], cp) != 0 { return i as int64; }
+    i += 1;
+  }
+  return -1;
+}
+
+// One font index per codepoint, in the order given (display order).
+pub fn itemize(cps: &Vec<int64>, chain: &Vec<ttf::Font>) -> Vec<Item> {
+  var out: Vec<Item> = Vec::new();
+  if chain.len() == 0 {
+    var j: uint64 = 0;
+    while j < cps.len() { out.push(Item { cp: cps[j], font: 0, missing: true }); j += 1; }
+    return out;
+  }
+  var prev: int64 = -1;
+  var i: uint64 = 0;
+  while i < cps.len() {
+    let cp = cps[i];
+    var font: int64 = -1;
+    if is_mark(cp) || !is_letter(cp) {
+      // rule 1 and rule 2: inherit, and only look at coverage when there is nothing to inherit
+      font = prev;
+      if font < 0 { font = cover(chain, cp); }
+    } else {
+      // rule 3: a letter goes to the first font that has it
+      font = cover(chain, cp);
+    }
+    var missing = false;
+    if font < 0 {
+      // nothing in the chain has it: stay where we are and say so
+      if prev >= 0 { font = prev; } else { font = 0; }
+      missing = true;
+    } else if !is_invisible(cp) && ttf::glyph_id(&chain[font as uint64], cp) == 0 {
+      // inherited into a font that has no glyph for it (a mark, a neutral, or a letter that only
+      // the previous font was left holding)
+      missing = true;
+    }
+    out.push(Item { cp: cp, font: font, missing: missing });
+    prev = font;
+    i += 1;
+  }
+  return out;
+}
+
+// The runs of equal font: contiguous, covering every codepoint exactly once.
+pub fn runs(items: &Vec<Item>) -> Vec<Run> {
+  var out: Vec<Run> = Vec::new();
+  var i: uint64 = 0;
+  while i < items.len() {
+    let f = items[i].font;
+    var n: uint64 = 1;
+    while i + n < items.len() && items[i + n].font == f { n += 1; }
+    out.push(Run { start: i as int64, len: n as int64, font: f });
+    i += n;
+  }
+  return out;
+}
+
+// How many codepoints the chain has no glyph for. Zero is a line every font in play can draw.
+pub fn missing_count(items: &Vec<Item>) -> int64 {
+  var n: int64 = 0;
+  var i: uint64 = 0;
+  while i < items.len() { if items[i].missing { n += 1; } i += 1; }
+  return n;
+}
+
+// Line height for a line drawn with these fonts: the tallest ascent+descent+gap in the line.
+pub fn line_px(chain: &Vec<ttf::Font>, used: &Vec<int64>, px: int64) -> int64 {
+  var m: int64 = 0;
+  var i: uint64 = 0;
+  while i < used.len() {
+    let k = used[i];
+    if k >= 0 && (k as uint64) < chain.len() {
+      let h = ttf::line_px(&chain[k as uint64], px);
+      if h > m { m = h; }
+    }
+    i += 1;
+  }
+  return m;
+}

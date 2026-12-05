@@ -15,7 +15,7 @@ Status first, because a security feature that overstates itself is worse than no
 
 ## Capabilities
 
-`fs.read` (exists, is_file, is_dir, size, read_text, read_bytes, list_dir), `fs.write` (write_text,
+`fs.read` (exists, is_file, is_dir, size, read_text, read_bytes, read_range, list_dir), `fs.write` (write_text,
 write_bytes, append_text, create_dir, create_dir_all, remove_file, remove_dir, rename), `io.stdin`,
 `io.stdout` (io::print, print_line, eprint, eprint_line), `os.env`, `os.exit`, `os.args`,
 `time.clock` (now_millis, now_unix), `random` (crypto::random_bytes, random_secret),

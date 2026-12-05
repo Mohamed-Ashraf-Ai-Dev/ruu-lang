@@ -48,7 +48,7 @@ function elem(name, attrs, children, nsDecls) {
 const A_NAME = 0x01010003, A_LABEL = 0x01010001, A_ICON = 0x01010002;
 const A_VERSION_CODE = 0x0101021b, A_VERSION_NAME = 0x0101021c;
 const A_MIN_SDK = 0x0101020c, A_TARGET_SDK = 0x01010270;
-const A_EXPORTED = 0x01010010, A_THEME = 0x01010000;
+const A_EXPORTED = 0x01010010, A_THEME = 0x01010000, A_FOREGROUND_SERVICE_TYPE = 0x01010599;
 const A_SCREEN_ORIENTATION = 0x01010227;
 
 // Proto AndroidManifest.xml (XmlNode). Same spec shape as axml.js writeManifest.
@@ -73,7 +73,28 @@ export function writeManifestPb(spec) {
   ];
   if (spec.orientation) activityAttrs.push(attr(ANDROID_NS, 'screenOrientation', spec.orientation, A_SCREEN_ORIENTATION, itemStr(spec.orientation)));
   const activity = elem('activity', activityAttrs, [intentFilter]);
-  const application = elem('application', appAttrs, [activity]);
+  // Receivers and services, declared from the build spec exactly as axml.js does for the APK, so
+  // the AAB and the APK advertise the same components.
+  const components = [activity];
+  for (const r of (spec.receivers || [])) {
+    const rattrs = [
+      attr(ANDROID_NS, 'name', r.name, A_NAME, itemStr(r.name)),
+      attr(ANDROID_NS, 'exported', r.exported ? 'true' : 'false', A_EXPORTED, itemPrimBool(!!r.exported)),
+    ];
+    const acts = r.actions || [];
+    const kids = acts.length === 0 ? [] : [elem('intent-filter', [], acts.map((a) =>
+      elem('action', [attr(ANDROID_NS, 'name', a, A_NAME, itemStr(a))])))];
+    components.push(elem('receiver', rattrs, kids));
+  }
+  for (const v of (spec.services || [])) {
+    const sattrs = [
+      attr(ANDROID_NS, 'name', v.name, A_NAME, itemStr(v.name)),
+      attr(ANDROID_NS, 'exported', v.exported ? 'true' : 'false', A_EXPORTED, itemPrimBool(!!v.exported)),
+    ];
+    if (v.foregroundServiceType) sattrs.push(attr(ANDROID_NS, 'foregroundServiceType', String(v.foregroundServiceType), A_FOREGROUND_SERVICE_TYPE, itemPrimInt(v.foregroundServiceType)));
+    components.push(elem('service', sattrs));
+  }
+  const application = elem('application', appAttrs, components);
   const manifest = elem('manifest', [
     attr(null, 'package', spec.pkg, 0, itemStr(spec.pkg)),
     attr(ANDROID_NS, 'versionCode', String(spec.versionCode), A_VERSION_CODE, itemPrimInt(spec.versionCode)),

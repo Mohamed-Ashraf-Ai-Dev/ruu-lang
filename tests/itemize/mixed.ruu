@@ -1,0 +1,78 @@
+// Font itemization after bidi: which font draws which character, over the display string.
+// The chain is the app's two real faces - IBM Plex Sans (Latin ASCII subset) then Amiri
+// (Arabic subset) - so the cases below are decided by the fonts' own cmaps, not by a stub.
+import ttf;
+import itemize;
+import font_plex;
+import font_data;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn chain() -> Vec<ttf::Font> {
+  var c: Vec<ttf::Font> = Vec::new();
+  c.push(load(font_plex::font_b64()));
+  c.push(load(font_data::font_b64()));
+  return c;
+}
+
+fn cps_of(v: Vec<int64>) -> Vec<int64> { return v; }
+
+// "<cp>:<font>" for every character, then the runs as "start+len:font", then the missing count.
+fn show(label: string, cps: Vec<int64>, ch: &Vec<ttf::Font>) {
+  let it = itemize::itemize(&cps, ch);
+  var s = label + " items=";
+  var i: uint64 = 0;
+  while i < it.len() {
+    if i > 0 { s = s + ","; }
+    s = s + to_string(it[i].cp) + ":" + to_string(it[i].font);
+    if it[i].missing { s = s + "!"; }
+    i += 1;
+  }
+  let rs = itemize::runs(&it);
+  s = s + " runs=";
+  var j: uint64 = 0;
+  while j < rs.len() {
+    if j > 0 { s = s + ","; }
+    s = s + to_string(rs[j].start) + "+" + to_string(rs[j].len) + ":" + to_string(rs[j].font);
+    j += 1;
+  }
+  s = s + " missing=" + to_string(itemize::missing_count(&it));
+  print(s);
+}
+
+fn main() {
+  let ch = chain();
+  // the two faces are real: Plex has Latin and no Arabic, Amiri has Arabic
+  print("plex-A=" + to_string(ttf::glyph_id(&ch[0], 65)));
+  print("plex-arabic=" + to_string(ttf::glyph_id(&ch[0], 1576)));
+  print("amiri-arabic=" + to_string(ttf::glyph_id(&ch[1], 1576)));
+  // A, Arabic beh, A: three characters, three runs, nothing missing
+  show("A-b-A", cps_of(Vec::from([65, 1576, 65])), &ch);
+  // Arabic beh, space, Arabic beh: the space inherits the Arabic font, so one run
+  show("ar-sp-ar", cps_of(Vec::from([1576, 32, 1576])), &ch);
+  // A, space, 1: the space and the digit inherit Latin, so one run
+  show("A-sp-1", cps_of(Vec::from([65, 32, 49])), &ch);
+  // Arabic beh with a fatha (U+064E) on it: the mark never switches font on its own
+  show("mark", cps_of(Vec::from([1576, 1614])), &ch);
+  // A, Han, A: neither face has Han, so it is the fallback signal and stays in the previous font
+  show("A-han-A", cps_of(Vec::from([65, 19968, 65])), &ch);
+  // line height from the fonts used, not from the first font in the chain
+  var both: Vec<int64> = Vec::new();
+  both.push(0);
+  both.push(1);
+  print("line-both=" + to_string(itemize::line_px(&ch, &both, 16)));
+  var only0: Vec<int64> = Vec::new();
+  only0.push(0);
+  var only1: Vec<int64> = Vec::new();
+  only1.push(1);
+  print("line-plex=" + to_string(itemize::line_px(&ch, &only0, 16)));
+  print("line-amiri=" + to_string(itemize::line_px(&ch, &only1, 16)));
+}

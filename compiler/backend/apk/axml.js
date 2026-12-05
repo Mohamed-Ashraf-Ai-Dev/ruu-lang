@@ -46,6 +46,7 @@ const A_EXPORTED = 0x01010010;
 const A_SCREEN_ORIENTATION = 0x01010227;
 const A_EXTRACT_NATIVE_LIBS = 0x010104ea; // android:extractNativeLibs
 const A_DEBUGGABLE = 0x0101000f; // android:debuggable
+const A_FOREGROUND_SERVICE_TYPE = 0x01010599; // android:foregroundServiceType (aapt2 dump of android-35)
 
 const T_STRING = 0x03;
 const T_INT_DEC = 0x10;
@@ -75,16 +76,21 @@ export function writeManifest(spec) {
   const strings = [
     'manifest', 'uses-sdk', 'uses-permission', 'application', 'activity', 'intent-filter', 'action', 'category',
     'package', 'versionCode', 'versionName', 'name', 'label', 'icon', 'minSdkVersion', 'targetSdkVersion', 'exported', 'screenOrientation',
+    'receiver', 'service', 'foregroundServiceType',
     spec.pkg, spec.versionName, spec.label, spec.activity,
     'android.intent.action.MAIN', 'android.intent.category.LAUNCHER',
+    ...(spec.receivers || []).map((r) => r.name),
+    ...(spec.receivers || []).flatMap((r) => r.actions || []),
+    ...(spec.services || []).map((v) => v.name),
+    ...(spec.services || []).flatMap((v) => v.actions || []),
     ...spec.permissions,
     ANDROID,
   ];
   const sp = stringPool(strings);
   const i = (s) => sp.idx.get(s);
-  const resMapIds = [A_THEME, A_NAME, A_LABEL, A_ICON, A_VERSION_CODE, A_VERSION_NAME, A_MIN_SDK, A_TARGET_SDK, A_EXPORTED, A_SCREEN_ORIENTATION, A_EXTRACT_NATIVE_LIBS, A_DEBUGGABLE];
+  const resMapIds = [A_THEME, A_NAME, A_LABEL, A_ICON, A_VERSION_CODE, A_VERSION_NAME, A_MIN_SDK, A_TARGET_SDK, A_EXPORTED, A_SCREEN_ORIENTATION, A_EXTRACT_NATIVE_LIBS, A_DEBUGGABLE, A_FOREGROUND_SERVICE_TYPE];
   // attribute name indices must be the first resMapIds.length strings; rebuild pool with that guarantee
-  const nameStrs = ['theme', 'name', 'label', 'icon', 'versionCode', 'versionName', 'minSdkVersion', 'targetSdkVersion', 'exported', 'screenOrientation', 'extractNativeLibs', 'debuggable'];
+  const nameStrs = ['theme', 'name', 'label', 'icon', 'versionCode', 'versionName', 'minSdkVersion', 'targetSdkVersion', 'exported', 'screenOrientation', 'extractNativeLibs', 'debuggable', 'foregroundServiceType'];
   const all = [...nameStrs, ...strings.filter((s) => !nameStrs.includes(s))];
   const sp2 = stringPool(all);
   const j = (s) => sp2.idx.get(s);
@@ -136,6 +142,36 @@ export function writeManifest(spec) {
   chunks.push(endEl(j('category')));
   chunks.push(endEl(j('intent-filter')));
   chunks.push(endEl(j('activity')));
+  // Receivers and services come after the activity and before </application>. Both are declared
+  // from the build spec rather than hard-coded, so a service the wrapper does not implement is
+  // never advertised: the wrapper's own set is passed by build_android.js.
+  for (const r of (spec.receivers || [])) {
+    chunks.push(startEl(j('receiver'), [
+      A('name', j(r.name), T_STRING, j(r.name)),
+      A('exported', 0xffffffff, T_INT_BOOL, r.exported ? 0xffffffff : 0),
+    ]));
+    const acts = r.actions || [];
+    if (acts.length > 0) {
+      chunks.push(startEl(j('intent-filter'), []));
+      for (const a of acts) {
+        chunks.push(startEl(j('action'), [A('name', j(a), T_STRING, j(a))]));
+        chunks.push(endEl(j('action')));
+      }
+      chunks.push(endEl(j('intent-filter')));
+    }
+    chunks.push(endEl(j('receiver')));
+  }
+  for (const v of (spec.services || [])) {
+    const attrs = [
+      A('name', j(v.name), T_STRING, j(v.name)),
+      A('exported', 0xffffffff, T_INT_BOOL, v.exported ? 0xffffffff : 0),
+    ];
+    // foregroundServiceType is a flags int: dataSync=1, mediaPlayback=2, mediaProjection=4,
+    // phoneCall=8, location=16, connectedDevice=32, mediaCapture=128, microphone=256, camera=64.
+    if (v.foregroundServiceType) attrs.push(A('foregroundServiceType', 0xffffffff, T_INT_DEC, v.foregroundServiceType));
+    chunks.push(startEl(j('service'), attrs));
+    chunks.push(endEl(j('service')));
+  }
   chunks.push(endEl(j('application')));
   chunks.push(endEl(j('manifest')));
   chunks.push(Buffer.concat([chunkHeader(0x0101, 16, 24), u32(0xffffffff), u32(0xffffffff), u32(j(ANDROID)), u32(j(ANDROID))])); // end ns

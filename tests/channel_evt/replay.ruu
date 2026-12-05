@@ -1,0 +1,22 @@
+import channel;
+
+// Drives channel::poll against a stand-in for the wrapper's event inbox, so the replay bug can be
+// reproduced on the host: the wrapper restarts its event numbers at zero on every activity start,
+// but chan_evt.txt survives in the app's files directory. MODE=fresh is the case where the file
+// already belongs to this session (a share or pick event that landed before the first poll).
+fn main() {
+  let dir = os::env("GFX_DIR") ?? ".";
+  let mode = os::env("MODE") ?? "stale";
+  if mode == "stale" {
+    print("first=[" + channel::poll() + "]");
+    // The wrapper appends this session's events, numbered from 1 again.
+    fs::append_text(dir + "/chan_evt.txt", "1 touch down 5 5\n2 touch up 6 6\n");
+    print("second=[" + channel::poll() + "]");
+    print("third=[" + channel::poll() + "]");
+    fs::append_text(dir + "/chan_evt.txt", "3 gps 1 2\n");
+    print("fourth=[" + channel::poll() + "]");
+  } else {
+    print("first=[" + channel::poll() + "]");
+    print("second=[" + channel::poll() + "]");
+  }
+}

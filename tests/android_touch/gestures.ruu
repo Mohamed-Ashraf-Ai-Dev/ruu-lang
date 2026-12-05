@@ -1,6 +1,13 @@
 import touch;
 
+// The wrapper appends its events while the app is already running, so this stand-in does the same:
+// the first poll only sets the baseline (a file with no sequence restart in it is the previous
+// session's log, see channel::poll), then the events arrive and the next poll decodes them.
 fn main() {
+  let warm = touch::poll();
+  print("warm=" + to_string(warm.len()));
+  let dir = os::env("GFX_DIR") ?? ".";
+  fs::append_text(dir + "/chan_evt.txt", "1 touch down 100 200\n2 touch move 150 220\n3 touch up 400 500 1200 -300\n4 touch long 60 60\n5 touch cancel 0 0\n");
   let evs = touch::poll();
   print("n=" + to_string(evs.len()));
   if evs.len() >= 5 {

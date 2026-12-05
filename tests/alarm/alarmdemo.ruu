@@ -1,0 +1,274 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The alarm demo: drives the wrapper's alarm, wake-lock and vibration services through channel::,
+// and prints one machine-checkable line per action so a lane can assert each one. tools/alarm-run.sh
+// runs it on the emulator; nothing here proves anything on a host, where channel:: answers
+// Err("channel::no_wrapper") by design.
+//
+// Mode comes from $GFX_DIR/alarmdemo_mode.txt, written by the lane before the launch:
+//   set              (default) alarm A two minutes out, alarm B ten minutes out, then a 5 s wake lock
+//   set1 <ms> <id>   one alarm <ms> from now, so a lane can pick a time that fits its budget
+//   list             what the wrapper still has stored, which is how a reboot re-arm becomes visible
+//   cancel <id>      cancel one alarm and report whether it was known
+//   buzz             a 300 ms vibration and a pattern
+//   selftest <mode>  run the alarm fire path with paths switched off (normal|denied|deaf), so the
+//                    fallbacks are exercised rather than assumed
+//   misc             toast, battery, network, the foreground service, and opening an app (both a
+//                    real one and a package that does not exist, so the named error is checked)
+//   media            write a text file, save it into Downloads, share it, and record 1.5 s of
+//                    audio (the first run reports perm_denied unless RECORD_AUDIO was granted)
+//   camera           ask the camera app for one photo, then wait up to 20 s for the outcome event
+// The mode line is read as "<cmd> [arg] [arg]".
+// Every mode ends with "alarmdemo done mode=<m> ok=<1|0>".
+import channel;
+import android;
+
+fn mode_file() -> string {
+  let d = os::env("GFX_DIR") ?? "";
+  if string::char_len(d) == 0 { return ""; }
+  match fs::read_text(d + "/alarmdemo_mode.txt") {
+    Ok(t) => { return string::trim(t); }
+    Err(e) => { return ""; }
+  }
+}
+
+fn now_ms() -> int64 {
+  // time::now_millis is wall-clock milliseconds since the epoch, the same clock AlarmManager uses.
+  return time::now_millis();
+}
+
+// One alarm, <ms> from now, under the given id.
+fn do_set1(offset_ms: int64, id: string) -> bool {
+  let at = now_ms() + offset_ms;
+  match channel::alarm_set(at, id, "Alarm " + id, "in " + to_string(offset_ms) + " ms") {
+    Ok(kind) => { print("alarmdemo set id=" + id + " kind=" + kind + " at=" + to_string(at)); return true; }
+    Err(e) => { print("alarmdemo set id=" + id + " error=" + e.code + " " + e.message); return false; }
+  }
+}
+
+fn do_set() -> bool {
+  let t0 = now_ms();
+  var ok = true;
+  match channel::alarm_set(t0 + 120000, "A", "Alarm A", "two minutes") {
+    Ok(kind) => { print("alarmdemo set id=A kind=" + kind + " at=" + to_string(t0 + 120000)); }
+    Err(e) => { print("alarmdemo set id=A error=" + e.code + " " + e.message); ok = false; }
+  }
+  match channel::alarm_set(t0 + 600000, "B", "Alarm B", "ten minutes") {
+    Ok(kind) => { print("alarmdemo set id=B kind=" + kind + " at=" + to_string(t0 + 600000)); }
+    Err(e) => { print("alarmdemo set id=B error=" + e.code + " " + e.message); ok = false; }
+  }
+  match channel::perm_granted("alarm") {
+    Ok(b) => { print("alarmdemo exact_perm=" + to_string(b)); }
+    Err(e) => { print("alarmdemo exact_perm=unknown"); }
+  }
+  match channel::wake_acquire(5000) {
+    Ok(ms) => {
+      print("alarmdemo wake held=" + to_string(ms));
+      match channel::wake_state() {
+        Ok(st) => { print("alarmdemo wake_state=" + st); }
+        Err(e) => { print("alarmdemo wake_state error=" + e.code); ok = false; }
+      }
+      match channel::wake_release() {
+        Ok(b) => { print("alarmdemo wake released=" + to_string(b)); }
+        Err(e) => { print("alarmdemo wake release error=" + e.code); ok = false; }
+      }
+    }
+    Err(e) => { print("alarmdemo wake error=" + e.code + " " + e.message); ok = false; }
+  }
+  return ok;
+}
+
+fn do_list() -> bool {
+  match channel::alarm_list() {
+    Ok(v) => {
+      print("alarmdemo list n=" + to_string(v.len() as int64));
+      var i: uint64 = 0;
+      while i < v.len() {
+        let a = v[i];
+        print("alarmdemo list id=" + a.id + " at=" + to_string(a.at_ms) + " " + (if a.future { "future" } else { "past" }));
+        i += 1;
+      }
+      return true;
+    }
+    Err(e) => { print("alarmdemo list error=" + e.code + " " + e.message); return false; }
+  }
+}
+
+fn do_cancel(id: string) -> bool {
+  match channel::alarm_cancel(id) {
+    Ok(had) => { print("alarmdemo cancel id=" + id + " had=" + to_string(had)); return true; }
+    Err(e) => { print("alarmdemo cancel error=" + e.code + " " + e.message); return false; }
+  }
+}
+
+// Sets a throwaway alarm, runs the fire path with the given paths switched off, then cancels the
+// armed intent. The alarm is an hour out so nothing rings for real while the test runs.
+fn do_selftest(mode: string) -> bool {
+  let id = "selftest";
+  match channel::alarm_set(now_ms() + 3600000, id, "Selftest", "fire path check") {
+    Ok(kind) => { print("alarmdemo selftest_set kind=" + kind); }
+    Err(e) => { print("alarmdemo selftest_set error=" + e.code + " " + e.message); return false; }
+  }
+  var ok = false;
+  match channel::alarm_selftest(mode) {
+    Ok(st) => { print("alarmdemo selftest mode=" + mode + " " + st); ok = true; }
+    Err(e) => { print("alarmdemo selftest error=" + e.code + " " + e.message); }
+  }
+  match channel::alarm_cancel(id) {
+    Ok(had) => { print("alarmdemo selftest_cancel had=" + to_string(had)); }
+    Err(e) => { print("alarmdemo selftest_cancel error=" + e.code + " " + e.message); ok = false; }
+  }
+  return ok;
+}
+
+// Everything that needs no permission of its own, plus the foreground service and a named error.
+fn do_misc() -> bool {
+  var ok = true;
+  match channel::toast("ruu toast") {
+    Ok(b) => { print("alarmdemo toast ok=" + to_string(b)); }
+    Err(e) => { print("alarmdemo toast error=" + e.code + " " + e.message); ok = false; }
+  }
+  match channel::battery() {
+    Ok(b) => { print("alarmdemo battery level=" + to_string(b.level) + " charging=" + to_string(b.charging) + " plugged=" + b.plugged); }
+    Err(e) => { print("alarmdemo battery error=" + e.code + " " + e.message); ok = false; }
+  }
+  match channel::net() {
+    Ok(n) => { print("alarmdemo net connected=" + to_string(n.connected) + " kind=" + n.kind + " metered=" + to_string(n.metered)); }
+    Err(e) => { print("alarmdemo net error=" + e.code + " " + e.message); ok = false; }
+  }
+  match channel::fsvc_start("Ruu work", "lane check") {
+    Ok(b) => { print("alarmdemo fsvc_start ok=" + to_string(b)); }
+    Err(e) => { print("alarmdemo fsvc_start error=" + e.code + " " + e.message); ok = false; }
+  }
+  match channel::fsvc_state() {
+    Ok(st) => { print("alarmdemo fsvc_state " + st); }
+    Err(e) => { print("alarmdemo fsvc_state error=" + e.code + " " + e.message); ok = false; }
+  }
+  match channel::fsvc_stop() {
+    Ok(b) => { print("alarmdemo fsvc_stop ok=" + to_string(b)); }
+    Err(e) => { print("alarmdemo fsvc_stop error=" + e.code + " " + e.message); ok = false; }
+  }
+  match channel::fsvc_state() {
+    Ok(st) => { print("alarmdemo fsvc_state2 " + st); }
+    Err(e) => { print("alarmdemo fsvc_state2 error=" + e.code + " " + e.message); ok = false; }
+  }
+  // A package that cannot exist: the call must fail with a named error, not report success.
+  match channel::open_app("dev.ruu.definitely.not.installed") {
+    Ok(b) => { print("alarmdemo open_missing ok=" + to_string(b)); ok = false; }
+    Err(e) => { print("alarmdemo open_missing error=" + e.code + " " + e.message); }
+  }
+  // A real one, last: it takes the screen away from this app.
+  match channel::open_app("com.android.settings") {
+    Ok(b) => { print("alarmdemo open_settings ok=" + to_string(b)); }
+    Err(e) => { print("alarmdemo open_settings error=" + e.code + " " + e.message); ok = false; }
+  }
+  return ok;
+}
+
+// Saving, sharing and recording. The text file stands in for any file the app already has: the
+// media store path is the same for an image, only the collection differs.
+fn do_media() -> bool {
+  var ok = true;
+  let d = os::env("GFX_DIR") ?? "";
+  if string::char_len(d) == 0 { print("alarmdemo media error=no_dir"); return false; }
+  let p = d + "/note.txt";
+  match fs::write_text(p, "hello from ruu") {
+    Ok(_) => { print("alarmdemo media wrote=" + p); }
+    Err(e) => { print("alarmdemo media write_error=" + e.code + " " + e.message); return false; }
+  }
+  match channel::save_file(p, "ruu-note.txt", "text/plain") {
+    Ok(uri) => { print("alarmdemo save uri=" + uri); }
+    Err(e) => { print("alarmdemo save error=" + e.code + " " + e.message); ok = false; }
+  }
+  match channel::share_file(p, "ruu-note-share.txt", "text/plain") {
+    Ok(uri) => { print("alarmdemo share uri=" + uri); }
+    Err(e) => { print("alarmdemo share error=" + e.code + " " + e.message); ok = false; }
+  }
+  let rec = d + "/rec.m4a";
+  match channel::record_start(rec, 1500) {
+    Ok(b) => {
+      print("alarmdemo rec started=" + to_string(b));
+      // Let the auto-stop timer do its work, then ask for the size.
+      android::sleep_ms(2500);
+      match channel::record_stop() {
+        Ok(n) => { print("alarmdemo rec stopped bytes=" + to_string(n)); }
+        Err(e) => { print("alarmdemo rec stop_error=" + e.code + " " + e.message); }
+      }
+    }
+    Err(e) => { print("alarmdemo rec error=" + e.code + " " + e.message); }
+  }
+  return ok;
+}
+
+// One photo through whatever camera app the device has. The call returns when the camera UI is up;
+// the outcome comes back through poll() as "cam <path> <bytes>", "cam canceled" or "cam failed".
+fn do_camera() -> bool {
+  let d = os::env("GFX_DIR") ?? "";
+  if string::char_len(d) == 0 { print("alarmdemo camera error=no_dir"); return false; }
+  let p = d + "/shot.jpg";
+  match channel::camera_capture(p) {
+    Err(e) => { print("alarmdemo camera error=" + e.code + " " + e.message); return false; }
+    Ok(b) => {
+      print("alarmdemo camera launched=" + to_string(b));
+      var waited: int64 = 0;
+      while waited < 20000 {
+        let ev = channel::poll();
+        if string::contains(ev, " cam ") {
+          print("alarmdemo camera_event=" + ev);
+          return true;
+        }
+        android::sleep_ms(200);
+        waited += 200;
+      }
+      print("alarmdemo camera_event=timeout");
+      return false;
+    }
+  }
+}
+
+fn do_buzz() -> bool {
+  var ok = true;
+  match channel::vibrate(300) {
+    Ok(ms) => { print("alarmdemo vibrate ms=" + to_string(ms)); }
+    Err(e) => { print("alarmdemo vibrate error=" + e.code + " " + e.message); ok = false; }
+  }
+  match channel::vibrate_pattern("0,200,100,200", false) {
+    Ok(t) => { print("alarmdemo pattern " + t); }
+    Err(e) => { print("alarmdemo pattern error=" + e.code + " " + e.message); ok = false; }
+  }
+  return ok;
+}
+
+fn main() -> Result<()> {
+  var mode = mode_file();
+  if string::char_len(mode) == 0 { mode = "set"; }
+  let f = string::split(mode, " ");
+  let cmd = f[0];
+  var ok = false;
+  if cmd == "set" { ok = do_set(); }
+  else if cmd == "set1" {
+    var offset: int64 = 0;
+    if f.len() >= 2 { match string::parse_int(f[1]) { Ok(v) => { offset = v; } Err(e) => { } } }
+    var id = "C";
+    if f.len() >= 3 { id = f[2]; }
+    ok = do_set1(offset, id);
+  }
+  else if cmd == "list" { ok = do_list(); }
+  else if cmd == "cancel" {
+    var id = "A";
+    if f.len() >= 2 { id = f[1]; }
+    ok = do_cancel(id);
+  }
+  else if cmd == "buzz" { ok = do_buzz(); }
+  else if cmd == "misc" { ok = do_misc(); }
+  else if cmd == "media" { ok = do_media(); }
+  else if cmd == "camera" { ok = do_camera(); }
+  else if cmd == "selftest" {
+    var m = "normal";
+    if f.len() >= 2 { m = f[1]; }
+    ok = do_selftest(m);
+  }
+  else { print("alarmdemo unknown mode=" + mode); }
+  print("alarmdemo done mode=" + cmd + " ok=" + (if ok { "1" } else { "0" }));
+  if ok { return core::ok(()); }
+  return core::err("alarmdemo", "mode " + mode + " failed");
+}

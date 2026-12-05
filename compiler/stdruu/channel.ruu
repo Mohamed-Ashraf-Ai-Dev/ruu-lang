@@ -3,7 +3,9 @@
 // Async host events (share launched, file picked) arrive in chan_evt.txt as "<seq> <service> <payload>"
 // lines; poll returns the new ones. Outside the wrapper, calls fail with channel::no_wrapper.
 //
-// Services (wrapper-built): ping, gps, notify, share, pick, clipset, clipget, permcheck, permreq.
+// Services (wrapper-built): ping, gps, notify, share, pick, clipset, clipget, permcheck, permreq,
+// wake, vibrate, alarm, alarm_cancel, alarm_list, alarm_selftest, fsvc, toast, battery, net, open,
+// save, share_file, rec.
 
 fn dir_inner() -> Result<string> {
   let d = os::env("GFX_DIR") ?? "";
@@ -99,7 +101,436 @@ pub fn perm_request(name: string) -> Result<string> { return call("permreq", nam
 // Opens the system file picker (mime filter, "" for any); the picked uri arrives via poll as "pick <uri>".
 pub fn pick(mime: string) -> Result<string> { return call("pick", mime, 10000); }
 
+// ---- foreground service, toast, battery, network, opening things ----
+
+// Starts a foreground service: the work keeps running while the user is in another app, and the
+// system shows the notification that says so. Err("channel::fsvc", ...) when the platform refuses
+// (a missing FOREGROUND_SERVICE permission, or API 34+ without the matching type).
+pub fn fsvc_start(title: string, body: string) -> Result<bool> {
+  if string::contains(title, "|") || string::contains(body, "|") {
+    return core::err("channel::bad_arg", "the title and body must not contain '|'");
+  }
+  match call("fsvc", "start|" + title + "|" + body, 15000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t2) => {
+      if t2 == "started" { return core::ok(true); }
+      return core::err("channel::protocol", "unexpected fsvc reply: " + t2);
+    }
+  }
+}
+
+pub fn fsvc_stop() -> Result<bool> {
+  match call("fsvc", "stop", 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if t == "stopped" { return core::ok(true); }
+      return core::err("channel::protocol", "unexpected fsvc reply: " + t);
+    }
+  }
+}
+
+// "running" or "stopped".
+pub fn fsvc_state() -> Result<string> {
+  match call("fsvc", "state", 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if t == "running" || t == "stopped" { return core::ok(t); }
+      return core::err("channel::protocol", "unexpected fsvc reply: " + t);
+    }
+  }
+}
+
+// A short message on screen.
+pub fn toast(text: string) -> Result<bool> {
+  if string::char_len(text) == 0 { return core::err("channel::bad_arg", "the toast text must not be empty"); }
+  match call("toast", text, 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if t == "shown" { return core::ok(true); }
+      return core::err("channel::protocol", "unexpected toast reply: " + t);
+    }
+  }
+}
+
+pub struct Battery { pub level: int64, pub charging: bool, pub plugged: string }
+pub struct Net { pub connected: bool, pub kind: string, pub metered: bool }
+
+fn field(t: string, key: string) -> string {
+  let parts = string::split(t, " ");
+  var i: uint64 = 0;
+  while i < parts.len() {
+    let kv = string::split(parts[i], "=");
+    if kv.len() == 2 && kv[0] == key { return kv[1]; }
+    i += 1;
+  }
+  return "";
+}
+
+// Battery level in percent (-1 when the platform did not say), whether it is charging, and what
+// it is plugged into.
+pub fn battery() -> Result<Battery> {
+  match call("battery", "", 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      var level: int64 = -1;
+      match string::parse_int(field(t, "level")) { Ok(v) => { level = v; } Err(e) => { } }
+      return core::ok(Battery { level: level, charging: field(t, "charging") == "1", plugged: field(t, "plugged") });
+    }
+  }
+}
+
+// Whether there is a network right now, what kind, and whether it is metered.
+pub fn net() -> Result<Net> {
+  match call("net", "", 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      return core::ok(Net { connected: field(t, "connected") == "1", kind: field(t, "kind"), metered: field(t, "metered") == "1" });
+    }
+  }
+}
+
+fn open_thing(kind: string, what: string) -> Result<bool> {
+  if string::char_len(what) == 0 { return core::err("channel::bad_arg", "nothing to open"); }
+  match call("open", kind + "|" + what, 15000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if t == "opened" { return core::ok(true); }
+      return core::err("channel::protocol", "unexpected open reply: " + t);
+    }
+  }
+}
+
+// Opens a URL in whatever the user has chosen to handle it. Err("channel::open", "no_handler")
+// when nothing on the device can open it.
+pub fn open_url(url: string) -> Result<bool> { return open_thing("url", url); }
+
+// Opens another app by package name. Err("channel::open", "no_handler") when it is not installed.
+pub fn open_app(pkg: string) -> Result<bool> { return open_thing("app", pkg); }
+
+// ---- camera ----
+
+// Asks whatever camera app the device has to take one photo into path. The camera app holds the
+// CAMERA permission, so this app needs none. The call returns when the camera UI is up; the photo
+// arrives through poll() as a "cam <path> <bytes>" event, or "cam canceled" / "cam failed <reason>".
+// Err("channel::camcap", "no_camera_app") when nothing on the device can take a photo.
+pub fn camera_capture(path: string) -> Result<bool> {
+  if string::char_len(path) == 0 { return core::err("channel::bad_arg", "the path must not be empty"); }
+  match call("camcap", path, 15000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if t == "launched" { return core::ok(true); }
+      return core::err("channel::protocol", "unexpected camcap reply: " + t);
+    }
+  }
+}
+
+// ---- media: saving to the gallery, sharing a file, recording audio ----
+
+// Copies a file the app already has into the device's gallery (an image/* mime) or Downloads
+// (anything else) and returns its content uri, e.g. "content://media/external/images/media/42".
+// From API 29 this needs no permission: the media store owns shared storage. Below API 29 the call
+// fails with Err("channel::save", "needs_api29 ...") rather than writing into a shared path.
+pub fn save_file(path: string, name: string, mime: string) -> Result<string> {
+  if string::char_len(path) == 0 { return core::err("channel::bad_arg", "the path must not be empty"); }
+  if string::contains(name, "|") || string::contains(mime, "|") {
+    return core::err("channel::bad_arg", "the name and mime must not contain '|'");
+  }
+  var kind = "file";
+  if string::starts_with(mime, "image/") { kind = "image"; }
+  match call("save", kind + "|" + path + "|" + name + "|" + mime, 30000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if string::starts_with(t, "content://") { return core::ok(t); }
+      return core::err("channel::protocol", "unexpected save reply: " + t);
+    }
+  }
+}
+
+// Saves the file the same way and then opens the system share sheet with it, so the app's own
+// private file never leaves its directory: the other app gets the media store uri. Returns that uri.
+pub fn share_file(path: string, name: string, mime: string) -> Result<string> {
+  if string::char_len(path) == 0 { return core::err("channel::bad_arg", "the path must not be empty"); }
+  var kind = "file";
+  if string::starts_with(mime, "image/") { kind = "image"; }
+  match call("share_file", kind + "|" + path + "|" + name + "|" + mime, 30000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      // "shared <uri>"
+      let p = string::split(t, " ");
+      if p.len() >= 2 && p[0] == "shared" { return core::ok(p[1]); }
+      return core::err("channel::protocol", "unexpected share_file reply: " + t);
+    }
+  }
+}
+
+// Starts recording audio (AAC in an .m4a at path), stopping by itself after max_ms.
+// RECORD_AUDIO is a runtime permission: without it this is Err("channel::rec", "perm_denied"), and
+// the app asks for it with perm_request("mic") - perm_granted("mic") says whether it is there.
+pub fn record_start(path: string, max_ms: int64) -> Result<bool> {
+  if string::char_len(path) == 0 { return core::err("channel::bad_arg", "the path must not be empty"); }
+  if max_ms < 100 || max_ms > 3600000 { return core::err("channel::bad_arg", "max_ms must be 100..3600000"); }
+  match call("rec", "start|" + path + "|" + to_string(max_ms), 30000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if string::starts_with(t, "recording") { return core::ok(true); }
+      return core::err("channel::protocol", "unexpected rec reply: " + t);
+    }
+  }
+}
+
+// Stops recording and returns the size of the file it wrote, in bytes. Err("channel::rec",
+// "not_recording") when nothing is recording.
+pub fn record_stop() -> Result<int64> {
+  match call("rec", "stop", 30000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      let p = string::split(t, " ");
+      if p.len() >= 3 && p[0] == "stopped" {
+        match string::parse_int(p[1]) { Ok(v) => { return core::ok(v); } Err(e) => { } }
+      }
+      return core::err("channel::protocol", "unexpected rec reply: " + t);
+    }
+  }
+}
+
+// ---- scheduled alarms, the wake lock, vibration ----
+//
+// All three are wrapper services; outside the wrapper every call fails with channel::no_wrapper
+// after its wait, never with a silent success.
+//
+// Permission story, one line each:
+//   alarm   - exact delivery needs SCHEDULE_EXACT_ALARM from API 31. It is special access, granted
+//             in Settings, not a dialog: ask with perm_granted("alarm") and perm_request("alarm").
+//             Without it alarm_set still schedules, but returns "inexact" and the system may hold
+//             the alarm back by minutes, so the app can tell the user instead of guessing.
+//   wake    - WAKE_LOCK is a normal permission, granted at install; nothing to ask.
+//   vibrate - VIBRATE is a normal permission, granted at install; a device with no vibrator
+//             answers Err("channel::vibrate", "no_vibrator") rather than pretending it buzzed.
+
+pub struct Alarm { pub id: string, pub at_ms: int64, pub future: bool }
+
+fn bad_id(id: string) -> bool {
+  if string::char_len(id) == 0 { return true; }
+  if string::contains(id, "|") { return true; }
+  if string::contains(id, " ") { return true; }
+  if string::contains(id, ",") { return true; }
+  if string::contains(id, ";") { return true; }
+  return false;
+}
+
+// Schedules one alarm at an absolute epoch time in milliseconds. Ok("exact") when the platform
+// will deliver it on time, Ok("inexact") when it may be late. The id is the handle for
+// alarm_cancel, and it survives a restart: the wrapper saves every alarm and re-arms it at boot.
+pub fn alarm_set(at_ms: int64, id: string, title: string, body: string) -> Result<string> {
+  if bad_id(id) { return core::err("channel::bad_arg", "the alarm id must be non-empty and must not contain '|', ' ', ',' or ';'"); }
+  if string::contains(title, "|") || string::contains(body, "|") {
+    return core::err("channel::bad_arg", "the alarm title and body must not contain '|'");
+  }
+  match call("alarm", id + "|" + to_string(at_ms) + "|" + title + "|" + body, 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      let p = string::split(t, " ");
+      if p.len() >= 1 && (p[0] == "exact" || p[0] == "inexact") { return core::ok(p[0]); }
+      return core::err("channel::protocol", "unexpected alarm reply: " + t);
+    }
+  }
+}
+
+// Cancels an alarm. Ok(true) when the wrapper knew the id, Ok(false) when it did not (already
+// fired, or never set): a cancel that finds nothing is not an error.
+pub fn alarm_cancel(id: string) -> Result<bool> {
+  if bad_id(id) { return core::err("channel::bad_arg", "the alarm id must be non-empty and must not contain '|', ' ', ',' or ';'"); }
+  match call("alarm_cancel", id, 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if t == "canceled" { return core::ok(true); }
+      if t == "none" { return core::ok(false); }
+      return core::err("channel::protocol", "unexpected alarm_cancel reply: " + t);
+    }
+  }
+}
+
+// Every alarm the wrapper still has stored, in the order it stored them. This is what a restart
+// re-arms from, so it is how an app - or a test - can see that the alarms survived.
+pub fn alarm_list() -> Result<Vec<Alarm>> {
+  match call("alarm_list", "", 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      var out: Vec<Alarm> = Vec::new();
+      let parts = string::split(t, " ");
+      var i: uint64 = 1;
+      while i < parts.len() {
+        let items = string::split(parts[i], ";");
+        var j: uint64 = 0;
+        while j < items.len() {
+          let f = string::split(items[j], ",");
+          if f.len() >= 3 {
+            var at: int64 = 0;
+            match string::parse_int(f[1]) { Ok(v) => { at = v; } Err(e) => { } }
+            out.push(Alarm { id: f[0], at_ms: at, future: f[2] == "future" });
+          }
+          j += 1;
+        }
+        i += 1;
+      }
+      return core::ok(out);
+    }
+  }
+}
+
+// Runs the alarm fire path in-process with one or both delivery paths switched off, and reports
+// which of them ran: "posted=<0|1> fullscreen=<0|1> started=<0|1> sound=<0|1>".
+//   "normal" - every path on, as a real fire.
+//   "denied" - no notification, as if POST_NOTIFICATIONS were refused.
+//   "deaf"   - no notification and no activity start, so only the ringtone is left.
+// It rings the alarm with this id and removes it, exactly like a real fire. This exists because a
+// fallback nobody exercises is a comment: a lane can call it and see the last path work.
+pub fn alarm_selftest(mode: string) -> Result<string> {
+  if mode != "normal" && mode != "denied" && mode != "deaf" {
+    return core::err("channel::bad_arg", "the selftest mode must be normal, denied or deaf");
+  }
+  match call("alarm_selftest", mode, 20000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => { return core::ok(t); }
+  }
+}
+
+// Holds the CPU awake with the screen off for at most ms milliseconds. The timeout is required by
+// design: an untimed lock drains the battery in a pocket, so there is no way to ask for one.
+pub fn wake_acquire(ms: int64) -> Result<int64> {
+  if ms < 1000 || ms > 86400000 { return core::err("channel::bad_arg", "the wake timeout must be 1000..86400000 ms"); }
+  match call("wake", "acquire " + to_string(ms), 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      let p = string::split(t, " ");
+      if p.len() >= 2 && p[0] == "held" { return core::ok(ms); }
+      return core::err("channel::protocol", "unexpected wake reply: " + t);
+    }
+  }
+}
+
+pub fn wake_release() -> Result<bool> {
+  match call("wake", "release", 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if t == "released" { return core::ok(true); }
+      return core::err("channel::protocol", "unexpected wake reply: " + t);
+    }
+  }
+}
+
+// "held" or "free".
+pub fn wake_state() -> Result<string> {
+  match call("wake", "state", 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if t == "held" || t == "free" { return core::ok(t); }
+      return core::err("channel::protocol", "unexpected wake reply: " + t);
+    }
+  }
+}
+
+// Buzzes for ms milliseconds.
+pub fn vibrate(ms: int64) -> Result<int64> {
+  if ms < 1 || ms > 60000 { return core::err("channel::bad_arg", "the vibration length must be 1..60000 ms"); }
+  match call("vibrate", to_string(ms), 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      let p = string::split(t, " ");
+      if p.len() >= 2 && p[0] == "vibrated" { return core::ok(ms); }
+      return core::err("channel::protocol", "unexpected vibrate reply: " + t);
+    }
+  }
+}
+
+// Buzzes a pattern: alternating off/on lengths in ms, comma separated, e.g. "0,200,100,200".
+// repeat keeps it going until vibrate_stop; the wrapper stops it when the app asks or the
+// activity ends.
+pub fn vibrate_pattern(pattern: string, repeat: bool) -> Result<string> {
+  if string::char_len(pattern) == 0 { return core::err("channel::bad_arg", "the pattern must not be empty"); }
+  var p = pattern;
+  if repeat { p = "!" + pattern; }
+  match call("vibrate", p, 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      let f = string::split(t, " ");
+      if f.len() >= 2 && f[0] == "vibrated" { return core::ok(t); }
+      return core::err("channel::protocol", "unexpected vibrate reply: " + t);
+    }
+  }
+}
+
+// Stops a running vibration, repeating or not.
+pub fn vibrate_stop() -> Result<bool> {
+  match call("vibrate", "stop", 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      let f = string::split(t, " ");
+      if f.len() >= 1 && f[0] == "stopped" { return core::ok(true); }
+      return core::err("channel::protocol", "unexpected vibrate reply: " + t);
+    }
+  }
+}
+
 var last_seq: int64 = -1;
+var evt_ready: bool = false;
+var evt_start: int64 = -1;
+
+// Where this session's events begin in the file: one past the last place the sequence restarts, or
+// -1 when the file has no restart in it and is therefore one session's log end to end.
+//
+// The wrapper numbers its events from zero again on every activity start (its evtSeq is an activity
+// field), but chan_evt.txt lives in the app's files directory and survives, so the first poll of a
+// process finds the whole previous session's log in front of this session's events. Delivering that
+// log pushed last_seq to the old maximum, and then every event of the new session - numbered from 1
+// again - failed the "newer than the last one I saw" test for the rest of the process: the app kept
+// drawing and never saw another touch. So a file with no restart in it is treated as somebody
+// else's log and only sets the baseline; a file with a restart is read from that point on, which is
+// also what keeps a share or pick event that landed before the first poll from being discarded.
+fn session_start(t: string) -> int64 {
+  let lines = string::split(t, "\n");
+  var start: int64 = -1;
+  var prev: int64 = -1;
+  var i: uint64 = 0;
+  while i < lines.len() {
+    let ln = lines[i];
+    if len(ln) > 0 {
+      let sp = string::split(ln, " ");
+      if sp.len() >= 2 {
+        match string::parse_int(sp[0]) {
+          Ok(n) => {
+            if prev >= 0 && n <= prev { start = i as int64; }
+            prev = n;
+          }
+          Err(e) => { }
+        }
+      }
+    }
+    i += 1;
+  }
+  return start;
+}
+
+// The highest sequence number in the file, or -1 when it holds none.
+fn evt_max(t: string) -> int64 {
+  let lines = string::split(t, "\n");
+  var m: int64 = -1;
+  var i: uint64 = 0;
+  while i < lines.len() {
+    let ln = lines[i];
+    if len(ln) > 0 {
+      let sp = string::split(ln, " ");
+      if sp.len() >= 2 {
+        match string::parse_int(sp[0]) {
+          Ok(n) => { if n > m { m = n; } }
+          Err(e) => { }
+        }
+      }
+    }
+    i += 1;
+  }
+  return m;
+}
 
 // New host events since the last poll, one "<seq> <service> <payload>" per line, or "".
 pub fn poll() -> string {
@@ -109,9 +540,21 @@ pub fn poll() -> string {
       match fs::read_text(dir + "/chan_evt.txt") {
         Err(e) => { return ""; }
         Ok(t) => {
+          let st = session_start(t);
+          if !evt_ready {
+            evt_ready = true;
+            evt_start = st;
+            if st >= 0 { last_seq = -1; } else { last_seq = evt_max(t); }
+          } else if st != evt_start {
+            // a new activity start: the wrapper began numbering again
+            evt_start = st;
+            last_seq = -1;
+          }
+          var from: int64 = 0;
+          if st >= 0 { from = st; }
           let lines = string::split(t, "\n");
           var out = "";
-          var i: uint64 = 0;
+          var i: uint64 = from as uint64;
           while i < lines.len() {
             let ln = lines[i];
             if len(ln) > 0 {

@@ -9,6 +9,16 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
+import android.os.PowerManager;
+import android.os.Vibrator;
+import android.os.BatteryManager;
+import android.content.IntentFilter;
+import android.net.ConnectivityManager;
+import android.net.NetworkInfo;
+import android.content.ActivityNotFoundException;
+import android.content.ContentValues;
+import android.provider.MediaStore;
+import android.media.MediaRecorder;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
 import android.view.SurfaceHolder;
@@ -57,6 +67,31 @@ import android.location.LocationManager;
 //   snd_req.txt   "<id> <hz> <ms>"  -> snd_resp.txt   "<id> ok|error <detail>"
 //   accel.txt     (written by the wrapper) "<count> <x> <y> <z> <sensor name>" (x y z in 1/1000 m/s2) or "unavailable"
 //   kbd_req.txt   "<id> show|hide|clear" -> kbd_text.txt "<seq> <done 0|1>\n<text>" (hidden EditText + system IME)
+//   chan service "camcap": "capture|<dest path>" -> "ok launched", then the outcome arrives through
+//     poll() as "cam <path> <bytes>" | "cam canceled" | "cam failed <reason>". Errors on the call
+//     itself: no_camera_app, needs_api29, insert_failed.
+//   chan service "save": "image|file|<path>|<name>|<mime>" -> "ok <content uri>"
+//     errors: no_file, needs_api29 (the media store path needs API 29+), insert_failed
+//   chan service "share_file": "image|file|<path>|<name>|<mime>" -> "ok shared <content uri>"
+//   chan service "rec": "start|<path>|<max_ms>" | "stop" -> "ok recording <path>" | "ok stopped <bytes>"
+//     errors: perm_denied (RECORD_AUDIO), busy, not_recording
+//   chan service "toast": short on-screen message -> "ok shown" | "error empty_text"
+//   chan service "battery": -> "ok level=<pct> charging=<0|1> plugged=<ac|usb|wireless|none>"
+//   chan service "net": -> "ok connected=<0|1> kind=<wifi|cell|ethernet|none> metered=<0|1>"
+//   chan service "open": "url|<https://...>" | "app|<package>" -> "ok opened" | "error no_handler"
+//   chan service "fsvc": foreground service, so work keeps running while the user is elsewhere.
+//     start|<title>|<body> | stop | state -> "ok started" | "ok stopped" | "ok running|stopped"
+//   chan service "wake": partial wake lock, so the CPU keeps running with the screen off.
+//     acquire <timeout_ms> | release | state -> "ok held <ms>" | "ok released" | "ok held|free"
+//   chan service "vibrate": "<ms>" or "100,200,100", leading "!" to repeat -> "ok vibrated <ms>"
+//   chan services "alarm" | "alarm_cancel" | "alarm_list": scheduled alarms through AlarmManager.
+//     alarm        "<id>|<at_ms>|<title>|<body>" -> "ok <exact|inexact> <at_ms>"
+//     alarm_cancel "<id>"                        -> "ok canceled|none"
+//     alarm_list   ""                            -> "ok n=<n> <id>,<at_ms>,<future|past>;..."
+//     alarm_selftest <normal|denied|deaf>        -> "ok <mode> posted=0|1 fullscreen=0|1 started=0|1 sound=0|1"
+//       runs the fire path with paths switched off, so the fallbacks are tested, not assumed.
+//     The alarm is written to files/alarms.txt before it is armed, so AlarmReceiver can ring it and
+//     BootReceiver can re-arm it after a restart; AlarmStore, Alarms and Notifier own that work.
 //   chan service "sfx": sound-file playback via MediaPlayer. "<id> sfx <cmd> ..." with
 //     load <path> -> "ok h=<n> dur=<ms>";  once <vol_milli> <path> -> "ok dur=<ms>" (transient, released on completion);
 //     play|pause|stop|free|state|pos <h>;  seek <h> <ms>;  vol <h> <milli>;  loop <h> <0|1>
@@ -121,6 +156,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   private EditText kb;
   private int kbSeq = 0;
   private SensorManager sm;
+  // The wake lock the channel's "wake" service holds. One lock per activity, not a pool: the app
+  // asks to stay awake and later asks to stop, and a second acquire only extends the timeout.
+  private PowerManager.WakeLock wakeLock;
+  // The recorder the channel's "rec" service is running, or null. One at a time: a second start
+  // while one is recording answers error busy instead of silently replacing the file.
+  private MediaRecorder recorder;
+  private String recPath = "";
+  // A photo the camera app is writing for us: the media store uri it writes into, and where the
+  // copy lands in the app's own directory.
+  private Uri captureUri;
+  private String capturePath = "";
   private Sensor accel;
   private long accelCount = 0, accelLastWrite = 0;
   private final SensorEventListener accelListener = new SensorEventListener() {
@@ -376,17 +422,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       runOnUiThread(() -> {
         String out;
         try {
-          NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-          String ch = "ruu";
-          if (android.os.Build.VERSION.SDK_INT >= 26) nm.createNotificationChannel(new NotificationChannel(ch, "App", NotificationManager.IMPORTANCE_DEFAULT));
           String title = rest, body = "";
           int sp = rest.indexOf('|');
           if (sp >= 0) { title = rest.substring(0, sp); body = rest.substring(sp + 1); }
-          Notification n;
-          if (android.os.Build.VERSION.SDK_INT >= 26) n = new Notification.Builder(this, ch).setContentTitle(title).setContentText(body).setSmallIcon(android.R.drawable.ic_dialog_info).build();
-          else n = new Notification.Builder(this).setContentTitle(title).setContentText(body).setSmallIcon(android.R.drawable.ic_dialog_info).build();
-          nm.notify((int) (System.currentTimeMillis() % 100000), n);
-          out = id + " ok posted";
+          // Same path the alarm receiver uses, so a notification from a closed app and one from
+          // the running app cannot differ. "notify_denied" is reported rather than hidden: on
+          // API 33+ a missing POST_NOTIFICATIONS makes the post a silent no-op.
+          boolean ok = Notifier.post(this, (int) (System.currentTimeMillis() % 100000), title, body, Notifier.CH_APP, null);
+          out = id + (ok ? " ok posted" : " error notify_denied");
         } catch (Throwable t) { out = id + " error " + t.getClass().getName(); }
         atomicWrite("chan_resp.txt", out);
       });
@@ -447,9 +490,372 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       atomicWrite("chan_resp.txt", id + " ok " + permGranted(rest));
       return;
     }
+    if (svc.equals("wake")) {
+      // "acquire <timeout_ms>" | "release" | "state". A partial wake lock keeps the CPU running
+      // with the screen off, which is what a timer or a long render needs; without it the device
+      // sleeps and the work stops until something else wakes it. Always timed: an untimed lock is
+      // how an app drains a battery flat in a pocket.
+      String[] f = rest.trim().split(" ", 2);
+      String cmd = f.length > 0 ? f[0] : "";
+      try {
+        if (cmd.equals("state")) {
+          atomicWrite("chan_resp.txt", id + " ok " + (wakeLock != null && wakeLock.isHeld() ? "held" : "free"));
+        } else if (cmd.equals("release")) {
+          if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+          atomicWrite("chan_resp.txt", id + " ok released");
+        } else if (cmd.equals("acquire")) {
+          long ms = 600000L;
+          if (f.length > 1) { try { ms = Long.parseLong(f[1].trim()); } catch (Throwable t) { ms = 600000L; } }
+          if (ms <= 0) ms = 600000L;
+          PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+          if (pm == null) { atomicWrite("chan_resp.txt", id + " error no_power"); return; }
+          if (wakeLock == null) wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ruu:work");
+          wakeLock.setReferenceCounted(false);
+          wakeLock.acquire(ms);
+          atomicWrite("chan_resp.txt", id + " ok held " + ms);
+        } else {
+          atomicWrite("chan_resp.txt", id + " error bad_payload");
+        }
+      } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + t.getClass().getName()); }
+      return;
+    }
+    if (svc.equals("vibrate")) {
+      // "<ms>" or a comma pattern "100,200,100", optional leading "!" for a repeating pattern.
+      // A device with no vibrator answers error no_vibrator instead of pretending it buzzed.
+      runOnUiThread(() -> {
+        String out;
+        try {
+          Vibrator v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+          if (v == null || !v.hasVibrator()) { atomicWrite("chan_resp.txt", id + " error no_vibrator"); return; }
+          String spec = rest.trim();
+          if (spec.equals("stop")) { v.cancel(); atomicWrite("chan_resp.txt", id + " ok stopped"); return; }
+          boolean repeat = spec.startsWith("!");
+          if (repeat) spec = spec.substring(1);
+          long total = 0;
+          if (spec.indexOf(',') < 0) {
+            long ms = Long.parseLong(spec);
+            if (ms <= 0) ms = 200;
+            v.vibrate(ms);
+            total = ms;
+          } else {
+            String[] parts = spec.split(",");
+            long[] pat = new long[parts.length];
+            for (int i = 0; i < parts.length; i++) { pat[i] = Long.parseLong(parts[i].trim()); total += pat[i]; }
+            v.vibrate(pat, repeat ? 0 : -1);
+          }
+          out = id + " ok vibrated " + total;
+        } catch (Throwable t) { out = id + " error " + t.getClass().getName(); }
+        atomicWrite("chan_resp.txt", out);
+      });
+      return;
+    }
+    if (svc.equals("alarm")) {
+      // "<id>|<at_ms>|<title>|<body>": the reply names the kind the platform actually gave us,
+      // exact or inexact, so the app can tell the user instead of assuming.
+      String[] f = rest.split("\\|", 4);
+      if (f.length < 2 || f[0].length() == 0) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+      long at;
+      try { at = Long.parseLong(f[1].trim()); } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error bad_time"); return; }
+      String title = f.length > 2 && f[2].length() > 0 ? f[2] : "Alarm";
+      String body = f.length > 3 ? f[3] : "";
+      try {
+        String kind = Alarms.schedule(this, f[0], at, title, body);
+        atomicWrite("chan_resp.txt", id + " ok " + kind + " " + at);
+      } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + t.getClass().getName()); }
+      return;
+    }
+    if (svc.equals("camcap")) {
+      // "capture|<dest path>": asks whatever camera app the device has to take one photo, writing
+      // into a media store entry we created, then copies it to the app's own path. The camera app
+      // holds the CAMERA permission, so this app needs none - and a device with no camera app
+      // answers error no_camera_app instead of failing later.
+      // The result is asynchronous: the reply is "ok launched" and the outcome arrives through
+      // poll() as "cam <path> <bytes>" or "cam failed <reason>" / "cam canceled".
+      String dest = rest.trim();
+      if (dest.length() == 0) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+      runOnUiThread(() -> {
+        try {
+          if (android.os.Build.VERSION.SDK_INT < 29) throw new IllegalStateException("needs_api29");
+          String nm = "ruu-" + System.currentTimeMillis() + ".jpg";
+          ContentValues v = new ContentValues();
+          v.put(MediaStore.MediaColumns.DISPLAY_NAME, nm);
+          v.put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg");
+          v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Ruu");
+          v.put(MediaStore.MediaColumns.IS_PENDING, 1);
+          Uri item = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+          if (item == null) throw new IllegalStateException("insert_failed");
+          Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+          i.putExtra(MediaStore.EXTRA_OUTPUT, item);
+          i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+          if (i.resolveActivity(getPackageManager()) == null) {
+            getContentResolver().delete(item, null, null);
+            atomicWrite("chan_resp.txt", id + " error no_camera_app");
+            return;
+          }
+          captureUri = item;
+          capturePath = dest;
+          startActivityForResult(i, 773);
+          atomicWrite("chan_resp.txt", id + " ok launched");
+        } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      });
+      return;
+    }
+    if (svc.equals("save")) {
+      // "image|<path>|<name>|<mime>" or "file|<path>|<name>|<mime>": copies a file the app already
+      // has into the device's media store, so it appears in the gallery or Downloads and survives
+      // the app. From API 29 nothing is written to a shared path directly; the media store owns it.
+      String[] f = rest.split("\\|", 4);
+      String path = f.length > 1 ? f[1] : "";
+      String name = f.length > 2 ? f[2] : "";
+      String mime = f.length > 3 ? f[3] : "";
+      if (path.length() == 0) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+      try {
+        Uri u = saveToMediaStore(path, name, mime);
+        atomicWrite("chan_resp.txt", id + " ok " + u.toString());
+      } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      return;
+    }
+    if (svc.equals("share_file")) {
+      // "image|<path>|<name>|<mime>": saves it first, then shares the media store uri. The uri is
+      // what other apps may read, so the app's private file never leaves its own directory.
+      String[] f = rest.split("\\|", 4);
+      String path = f.length > 1 ? f[1] : "";
+      String name = f.length > 2 ? f[2] : "";
+      String mime = f.length > 3 ? f[3] : "";
+      if (path.length() == 0) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+      final String m = mime.length() > 0 ? mime : "application/octet-stream";
+      runOnUiThread(() -> {
+        try {
+          final Uri u = saveToMediaStore(path, name, mime);
+          Intent i = new Intent(Intent.ACTION_SEND);
+          i.setType(m);
+          i.putExtra(Intent.EXTRA_STREAM, u);
+          i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+          startActivity(Intent.createChooser(i, null));
+          evt("share", "file " + u);
+          atomicWrite("chan_resp.txt", id + " ok shared " + u);
+        } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      });
+      return;
+    }
+    if (svc.equals("rec")) {
+      // "start|<path>|<max_ms>" | "stop". Records AAC into an .m4a in the app's own directory.
+      // RECORD_AUDIO is a runtime permission: without it this answers error perm_denied, and the
+      // app asks for it with perm_request("mic").
+      String[] f = rest.split("\\|", 3);
+      String cmd = f[0].trim();
+      runOnUiThread(() -> {
+        String out;
+        try {
+          if (cmd.equals("stop")) {
+            if (recorder == null) { atomicWrite("chan_resp.txt", id + " error not_recording"); return; }
+            String done = recPath;
+            try { recorder.stop(); } catch (Throwable t) { }
+            try { recorder.release(); } catch (Throwable t) { }
+            recorder = null;
+            long n = -1;
+            try { n = new File(done).length(); } catch (Throwable t) { }
+            out = id + " ok stopped " + n;
+          } else if (cmd.equals("start")) {
+            if (checkSelfPermission("android.permission.RECORD_AUDIO") != PackageManager.PERMISSION_GRANTED) {
+              atomicWrite("chan_resp.txt", id + " error perm_denied");
+              return;
+            }
+            if (recorder != null) { atomicWrite("chan_resp.txt", id + " error busy"); return; }
+            String path = f.length > 1 ? f[1] : "";
+            if (path.length() == 0) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+            long max = 60000;
+            if (f.length > 2) { try { max = Long.parseLong(f[2].trim()); } catch (Throwable t) { } }
+            MediaRecorder r;
+            if (android.os.Build.VERSION.SDK_INT >= 31) r = new MediaRecorder(MainActivity.this);
+            else r = new MediaRecorder();
+            r.setAudioSource(MediaRecorder.AudioSource.MIC);
+            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+            r.setAudioSamplingRate(44100);
+            r.setAudioEncodingBitRate(96000);
+            r.setOutputFile(path);
+            r.prepare();
+            r.start();
+            recorder = r;
+            recPath = path;
+            final long cap = max;
+            handler.postDelayed(() -> {
+              if (recorder != null) {
+                try { recorder.stop(); } catch (Throwable t) { }
+                try { recorder.release(); } catch (Throwable t) { }
+                recorder = null;
+                Alarms.log(MainActivity.this, "rec auto-stop at " + cap + " ms");
+              }
+            }, max);
+            out = id + " ok recording " + path;
+          } else {
+            out = id + " error bad_payload";
+          }
+        } catch (Throwable t) { out = id + " error " + reason(t); }
+        atomicWrite("chan_resp.txt", out);
+      });
+      return;
+    }
+    if (svc.equals("toast")) {
+      // A short message on screen, no permission and no notification. Empty text is refused rather
+      // than showing an empty bubble.
+      runOnUiThread(() -> {
+        String out;
+        try {
+          if (rest.trim().length() == 0) { atomicWrite("chan_resp.txt", id + " error empty_text"); return; }
+          android.widget.Toast.makeText(this, rest, android.widget.Toast.LENGTH_SHORT).show();
+          out = id + " ok shown";
+        } catch (Throwable t) { out = id + " error " + t.getClass().getName(); }
+        atomicWrite("chan_resp.txt", out);
+      });
+      return;
+    }
+    if (svc.equals("battery")) {
+      // The sticky battery broadcast carries everything, so nothing has to be registered and
+      // nothing keeps running afterwards.
+      try {
+        Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        if (b == null) { atomicWrite("chan_resp.txt", id + " error no_battery"); return; }
+        int level = b.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+        int scale = b.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+        int status = b.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+        int plugged = b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+        int pct = (level >= 0 && scale > 0) ? (level * 100) / scale : -1;
+        boolean charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL;
+        String kind = plugged == BatteryManager.BATTERY_PLUGGED_AC ? "ac"
+          : plugged == BatteryManager.BATTERY_PLUGGED_USB ? "usb"
+          : plugged == BatteryManager.BATTERY_PLUGGED_WIRELESS ? "wireless" : "none";
+        atomicWrite("chan_resp.txt", id + " ok level=" + pct + " charging=" + (charging ? "1" : "0") + " plugged=" + kind);
+      } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + t.getClass().getName()); }
+      return;
+    }
+    if (svc.equals("net")) {
+      // Whether there is a network right now, what kind, and whether it is metered (a metered
+      // connection is where an app should not download megabytes).
+      try {
+        ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        if (cm == null) { atomicWrite("chan_resp.txt", id + " error no_net_service"); return; }
+        NetworkInfo ni = cm.getActiveNetworkInfo();
+        boolean connected = ni != null && ni.isConnected();
+        String kind = "none";
+        if (ni != null) {
+          int t = ni.getType();
+          kind = t == ConnectivityManager.TYPE_WIFI ? "wifi"
+            : t == ConnectivityManager.TYPE_MOBILE ? "cell"
+            : t == ConnectivityManager.TYPE_ETHERNET ? "ethernet" : ni.getTypeName();
+        }
+        boolean metered = false;
+        try { metered = cm.isActiveNetworkMetered(); } catch (Throwable ignored) { }
+        atomicWrite("chan_resp.txt", id + " ok connected=" + (connected ? "1" : "0") + " kind=" + kind + " metered=" + (metered ? "1" : "0"));
+      } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + t.getClass().getName()); }
+      return;
+    }
+    if (svc.equals("open")) {
+      // "url|<https://...>" or "app|<package>". A url with no handler answers error no_handler
+      // instead of looking like it opened.
+      String[] f = rest.split("\\|", 2);
+      String kind = f[0].trim();
+      String what = f.length > 1 ? f[1].trim() : "";
+      if (what.length() == 0) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+      try {
+        Intent i = null;
+        if (kind.equals("app")) i = getPackageManager().getLaunchIntentForPackage(what);
+        else if (kind.equals("url")) i = new Intent(Intent.ACTION_VIEW, Uri.parse(what));
+        else { atomicWrite("chan_resp.txt", id + " error bad_kind"); return; }
+        if (i == null) { atomicWrite("chan_resp.txt", id + " error no_handler"); return; }
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        startActivity(i);
+        atomicWrite("chan_resp.txt", id + " ok opened");
+      } catch (ActivityNotFoundException e) {
+        atomicWrite("chan_resp.txt", id + " error no_handler");
+      } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + t.getClass().getName()); }
+      return;
+    }
+    if (svc.equals("fsvc")) {
+      // Foreground service control: "start|<title>|<body>" | "stop" | "state".
+      // Without it the process is a background process and Android may kill it mid-work; with it
+      // the system keeps it up and shows the notification that says so.
+      String[] f = rest.split("\\|", 3);
+      String cmd = f[0].trim();
+      try {
+        if (cmd.equals("state")) {
+          atomicWrite("chan_resp.txt", id + " ok " + (WorkService.running ? "running" : "stopped"));
+          return;
+        }
+        Intent si = new Intent(this, WorkService.class);
+        if (cmd.equals("stop")) {
+          si.setAction(WorkService.ACTION_STOP);
+          startService(si);
+          atomicWrite("chan_resp.txt", id + " ok stopped");
+        } else if (cmd.equals("start")) {
+          si.setAction(WorkService.ACTION_START);
+          si.putExtra(WorkService.EXTRA_TITLE, f.length > 1 && f[1].length() > 0 ? f[1] : "Working");
+          si.putExtra(WorkService.EXTRA_BODY, f.length > 2 ? f[2] : "");
+          if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(si); else startService(si);
+          atomicWrite("chan_resp.txt", id + " ok started");
+        } else {
+          atomicWrite("chan_resp.txt", id + " error bad_payload");
+        }
+      } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + t.getClass().getName()); }
+      return;
+    }
+    if (svc.equals("alarm_selftest")) {
+      // Runs the fire path in-process with one or both paths switched off, so the fallbacks can be
+      // proven instead of described. Modes: "normal" (both on), "denied" (no notification, as if
+      // POST_NOTIFICATIONS were refused), "deaf" (no notification and no activity start, so only
+      // the ringtone is left). It rings the stored alarm with that id and removes it, exactly like
+      // a real fire: a self-test that leaves state behind would make the next check lie.
+      String mode = rest.trim();
+      if (mode.length() == 0) mode = "normal";
+      boolean allowNotify = !mode.equals("denied") && !mode.equals("deaf");
+      boolean allowStart = !mode.equals("deaf");
+      try {
+        String st = Alarms.fire(this, "selftest", allowNotify, allowStart);
+        atomicWrite("chan_resp.txt", id + " ok " + mode + " " + st);
+      } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + t.getClass().getName()); }
+      return;
+    }
+    if (svc.equals("alarm_cancel")) {
+      try {
+        boolean had = Alarms.cancel(this, rest.trim());
+        atomicWrite("chan_resp.txt", id + " ok " + (had ? "canceled" : "none"));
+      } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + t.getClass().getName()); }
+      return;
+    }
+    if (svc.equals("alarm_list")) {
+      // "ok n=<n> <id>,<at_ms>,<future|past>;<id>,..." - what is stored right now, which is the
+      // only way to see from outside that a restart re-armed anything.
+      try {
+        java.util.List<AlarmStore.A> list = AlarmStore.load(this);
+        long now = System.currentTimeMillis();
+        StringBuilder sb = new StringBuilder();
+        sb.append("ok n=").append(list.size());
+        for (int i = 0; i < list.size(); i++) {
+          AlarmStore.A a = list.get(i);
+          sb.append(i == 0 ? " " : ";").append(a.id).append(",").append(a.at).append(",").append(a.at > now ? "future" : "past");
+        }
+        atomicWrite("chan_resp.txt", id + " " + sb.toString());
+      } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + t.getClass().getName()); }
+      return;
+    }
     if (svc.equals("sfx")) { handleSfx(id, rest); return; }
     if (svc.equals("permreq")) {
       if (rest.equals("all_files")) { atomicWrite("chan_resp.txt", id + " error use_settings"); return; }
+      if (rest.equals("alarm")) {
+        // SCHEDULE_EXACT_ALARM cannot be requested with requestPermissions: it is special access,
+        // granted only from Settings. The answer comes back through perm_state.txt like the others.
+        runOnUiThread(() -> {
+          try {
+            Intent i = new Intent("android.settings.REQUEST_SCHEDULE_EXACT_ALARM", Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+          } catch (Throwable t) {
+            try { startActivity(new Intent("android.settings.REQUEST_SCHEDULE_EXACT_ALARM")); } catch (Throwable t2) { }
+          }
+        });
+        atomicWrite("chan_resp.txt", id + " ok requested");
+        return;
+      }
       runOnUiThread(() -> requestPermissions(new String[]{ permName(rest) }, 771));
       atomicWrite("chan_resp.txt", id + " ok requested");
       return;
@@ -458,10 +864,97 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   }
 
   @Override protected void onActivityResult(int code, int rc, Intent data) {
+    if (code == 773) {
+      // The camera app has finished. Copy what it wrote into the app's own directory, then drop the
+      // pending media entry so the gallery does not keep a second copy of a photo the app owns.
+      final Uri u = captureUri;
+      final String dest = capturePath;
+      captureUri = null;
+      capturePath = "";
+      if (rc != RESULT_OK || u == null) {
+        if (u != null) try { getContentResolver().delete(u, null, null); } catch (Throwable ignored) { }
+        evt("cam", "canceled");
+        return;
+      }
+      new Thread(() -> {
+        try {
+          InputStream in = getContentResolver().openInputStream(u);
+          OutputStream os = new java.io.FileOutputStream(new File(dest));
+          byte[] buf = new byte[65536];
+          int n;
+          long total = 0;
+          while ((n = in.read(buf)) > 0) { os.write(buf, 0, n); total += n; }
+          in.close();
+          os.close();
+          try { getContentResolver().delete(u, null, null); } catch (Throwable ignored) { }
+          Alarms.log(MainActivity.this, "camcap " + dest + " bytes=" + total);
+          evt("cam", dest + " " + total);
+        } catch (Throwable t) { evt("cam", "failed " + reason(t)); }
+      }, "ruu-cam").start();
+      return;
+    }
     if (code == 772) {
       if (rc == RESULT_OK && data != null && data.getData() != null) evt("pick", data.getData().toString());
       else evt("pick", "canceled");
     }
+  }
+
+  // The error a caller sees: the exception's simple name, plus the message when it has one, so a
+  // failure names itself instead of saying "Exception".
+  private String reason(Throwable t) {
+    String m = t.getMessage();
+    String n = t.getClass().getSimpleName();
+    return m == null || m.length() == 0 ? n : n + " " + m;
+  }
+
+  private String guessMime(String name) {
+    String l = name.toLowerCase();
+    if (l.endsWith(".png")) return "image/png";
+    if (l.endsWith(".jpg") || l.endsWith(".jpeg")) return "image/jpeg";
+    if (l.endsWith(".webp")) return "image/webp";
+    if (l.endsWith(".m4a") || l.endsWith(".aac")) return "audio/mp4";
+    if (l.endsWith(".txt")) return "text/plain";
+    if (l.endsWith(".json")) return "application/json";
+    return "application/octet-stream";
+  }
+
+  // Copies a file into the device's media store and returns its content uri. From API 29 the media
+  // store owns shared storage, so this needs no permission at all; below 29 there is no way to do
+  // it without WRITE_EXTERNAL_STORAGE, so it refuses with a name instead of pretending.
+  private Uri saveToMediaStore(String path, String name, String mime) throws Exception {
+    if (android.os.Build.VERSION.SDK_INT < 29) throw new IllegalStateException("needs_api29");
+    File src = new File(path);
+    if (!src.isFile()) throw new IllegalStateException("no_file " + path);
+    String nm = name.length() > 0 ? name : src.getName();
+    String mt = mime.length() > 0 ? mime : guessMime(nm);
+    boolean image = mt.startsWith("image/");
+    Uri coll = image ? MediaStore.Images.Media.EXTERNAL_CONTENT_URI : MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+    String rel = (image ? Environment.DIRECTORY_PICTURES : Environment.DIRECTORY_DOWNLOADS) + "/Ruu";
+    ContentValues v = new ContentValues();
+    v.put(MediaStore.MediaColumns.DISPLAY_NAME, nm);
+    v.put(MediaStore.MediaColumns.MIME_TYPE, mt);
+    v.put(MediaStore.MediaColumns.RELATIVE_PATH, rel);
+    v.put(MediaStore.MediaColumns.IS_PENDING, 1);
+    Uri item = getContentResolver().insert(coll, v);
+    if (item == null) throw new IllegalStateException("insert_failed");
+    InputStream in = null;
+    OutputStream os = null;
+    try {
+      in = new java.io.FileInputStream(src);
+      os = getContentResolver().openOutputStream(item);
+      if (os == null) throw new IllegalStateException("no_stream");
+      byte[] buf = new byte[65536];
+      int n;
+      while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+    } finally {
+      try { if (in != null) in.close(); } catch (Throwable ignored) { }
+      try { if (os != null) os.close(); } catch (Throwable ignored) { }
+    }
+    ContentValues done = new ContentValues();
+    done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+    getContentResolver().update(item, done, null, null);
+    Alarms.log(this, "save " + nm + " -> " + item);
+    return item;
   }
 
   private void writeFile(String name, String s) {
@@ -489,6 +982,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     if (name.equals("files")) return "android.permission.MANAGE_EXTERNAL_STORAGE";
     if (name.equals("location")) return "android.permission.ACCESS_FINE_LOCATION";
     if (name.equals("notify")) return "android.permission.POST_NOTIFICATIONS";
+    if (name.equals("mic")) return "android.permission.RECORD_AUDIO";
     return name;
   }
 
@@ -497,18 +991,23 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     if (full.equals("android.permission.MANAGE_EXTERNAL_STORAGE")) return "files";
     if (full.equals("android.permission.ACCESS_FINE_LOCATION")) return "location";
     if (full.equals("android.permission.POST_NOTIFICATIONS")) return "notify";
+    if (full.equals("android.permission.RECORD_AUDIO")) return "mic";
     return full;
   }
 
   private int permGranted(String name) {
     try {
       if (name.equals("all_files")) return Environment.isExternalStorageManager() ? 1 : 0;
+      // "alarm" is not a runtime permission: from API 31 an exact alarm needs the SCHEDULE_EXACT_ALARM
+      // special access, which the user grants in Settings. Asked here so the app can tell whether an
+      // alarm will be exact instead of finding out when it rings late.
+      if (name.equals("alarm")) return Alarms.exactAllowed(this) ? 1 : 0;
       return checkSelfPermission(permName(name)) == PackageManager.PERMISSION_GRANTED ? 1 : 0;
     } catch (Throwable t) { return 0; }
   }
 
   private void refreshPermState() {
-    writeFile("perm_state.txt", "camera=" + permGranted("camera") + " files=" + permGranted("files") + " all_files=" + permGranted("all_files"));
+    writeFile("perm_state.txt", "camera=" + permGranted("camera") + " files=" + permGranted("files") + " all_files=" + permGranted("all_files") + " notify=" + permGranted("notify") + " alarm=" + permGranted("alarm"));
   }
 
   private void handlePermReq() {
@@ -1082,6 +1581,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   @Override public void onWindowFocusChanged(boolean has) { super.onWindowFocusChanged(has); step("window focus " + has); }
 
   @Override protected void onDestroy() {
+    // A wake lock that outlives the activity keeps the CPU up with nothing to do.
+    try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Throwable ignored) { }
     super.onDestroy();
     beatStop = true;
     step("onDestroy");

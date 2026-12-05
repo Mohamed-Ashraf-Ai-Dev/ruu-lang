@@ -473,6 +473,7 @@ const STD_NATIVES = {
   'string::pad_right': { c: 'ruu_std_str_pad_right', args: ['ptr', 'i64', 'ptr'], ret: 'ptr', loc: true },
   'fs::read_text': { c: 'ruu_std_fs_read_text', args: ['ptr'], ret: 'ptr', loc: true },
   'fs::read_bytes': { c: 'ruu_std_fs_read_bytes', args: ['ptr'], ret: 'ptr' },
+  'fs::read_range': { c: 'ruu_std_fs_read_range', args: ['ptr', 'i64', 'i64'], ret: 'ptr' },
   'fs::write_text': { c: 'ruu_std_fs_write_text', args: ['ptr', 'ptr'], ret: 'ptr' },
   'fs::write_bytes': { c: 'ruu_std_fs_write_bytes', args: ['ptr', 'ptr'], ret: 'ptr' },
   'fs::append_text': { c: 'ruu_std_fs_append_text', args: ['ptr', 'ptr'], ret: 'ptr' },
@@ -6503,6 +6504,10 @@ void longjmp(void*, int) __attribute__((noreturn));
 // Android release shares. Nothing is approximated: the device's libc.so resolves every
 // symbol at load time, and bionic's ABI for these types is stable.
 typedef long ssize_t;
+// The hand-declared block includes no headers, so off_t (used by pread below) does not exist
+// here. bionic's off_t is 64-bit on every Android ABI (long on LP64, long long on ILP32), and
+// long long is that same 64-bit value on both, so one typedef covers either ABI.
+typedef long long off_t;
 int* __errno(void);
 #define errno (*__errno())
 // The vendored HarfBuzz objects are built for aarch64-linux-musl (zig ships no bionic headers) and
@@ -12115,6 +12120,7 @@ void glDeleteShader(unsigned int);
 void glGenTextures(int, unsigned int*);
 void glBindTexture(unsigned int, unsigned int);
 void glTexImage2D(unsigned int, int, int, int, int, int, unsigned int, unsigned int, const void*);
+void glTexSubImage2D(unsigned int, int, int, int, int, int, unsigned int, unsigned int, const void*);
 void glTexParameteri(unsigned int, unsigned int, int);
 void glPixelStorei(unsigned int, int);
 void glUniform1i(int, int);
@@ -12147,6 +12153,14 @@ void ruu_gfx_resolve_present(void);
 static void* g_gfx_win = 0;
 static void* g_gfx_dpy = 0;
 static void* g_gfx_ctx = 0;
+// The config the context was created against. Kept so every later window surface is created
+// with the same one: a second bring-up that chose a different config made every following
+// eglMakeCurrent fail with EGL_BAD_MATCH, which looks like a frozen black screen.
+static void* g_gfx_cfg = 0;
+// The blit texture and the canvas size its store was allocated for. Declared up here because the
+// display bring-up below clears it when a fresh context replaces the old one.
+static unsigned int g_fb_tex = 0;
+static int64_t g_fb_tex_w = 0, g_fb_tex_h = 0;
 static void* g_gfx_surf = 0;
 static int64_t g_gfx_w = 0, g_gfx_h = 0;
 // Every surface change bumps this counter. A program cannot detect a re-created surface through
@@ -12205,23 +12219,31 @@ static int ruu_gfx_egl_up(void) {
     ruu_step("gfx: eglGetDisplay");
     g_gfx_dpy = eglGetDisplay(0);
     ruu_step("gfx: eglInitialize");
-    if (!g_gfx_dpy || eglInitialize(g_gfx_dpy, 0, 0) != 1) { g_gfx_dpy = 0; return 0; }
+    // A fresh display means a fresh context: every GL name from the old one is dead, so the
+    // blit texture goes with it (its size is cleared too, or the next blit would skip the
+    // allocation and upload into a texture with no store).
+    if (!g_gfx_dpy || eglInitialize(g_gfx_dpy, 0, 0) != 1) { g_gfx_dpy = 0; g_gfx_cfg = 0; g_gfx_ctx = 0; g_fb_tex = 0; g_fb_tex_w = 0; g_fb_tex_h = 0; return 0; }
     ruu_step("gfx: display up");
   }
   // MSAA is opt-in (ruu_gfx_set_msaa before the surface comes up): the plain
   // config stays the default so the calc/bird readback proofs are unaffected.
   const ruu_egl_int cfg[] = { RUU_EGL_RED, 8, RUU_EGL_GREEN, 8, RUU_EGL_BLUE, 8, RUU_EGL_ALPHA, 8, RUU_EGL_SURFACE_TYPE, RUU_EGL_WINDOW_BIT, RUU_EGL_RENDERABLE, RUU_EGL_ES2_BIT, RUU_EGL_NONE };
   const ruu_egl_int cfg_msaa[] = { RUU_EGL_RED, 8, RUU_EGL_GREEN, 8, RUU_EGL_BLUE, 8, RUU_EGL_ALPHA, 8, RUU_EGL_SURFACE_TYPE, RUU_EGL_WINDOW_BIT, RUU_EGL_RENDERABLE, RUU_EGL_ES2_BIT, 0x3032, 1, 0x3031, 4, RUU_EGL_NONE };
-  void* c = 0; ruu_egl_int nc = 0;
-  if (g_gfx_want_msaa) {
-    ruu_step("gfx: chooseConfig msaa");
-    if (eglChooseConfig(g_gfx_dpy, cfg_msaa, &c, 1, &nc) == 1 && nc >= 1) { g_gfx_msaa = 1; }
-    else { nc = 0; }
-    ruu_step(g_gfx_msaa ? "gfx: msaa config ok" : "gfx: msaa config missing");
+  // The config is chosen once per display and then reused: the context belongs to it, and a
+  // window surface created from a different config cannot be made current with that context.
+  void* c = g_gfx_cfg; ruu_egl_int nc = c ? 1 : 0;
+  if (!c) {
+    if (g_gfx_want_msaa) {
+      ruu_step("gfx: chooseConfig msaa");
+      if (eglChooseConfig(g_gfx_dpy, cfg_msaa, &c, 1, &nc) == 1 && nc >= 1) { g_gfx_msaa = 1; }
+      else { nc = 0; }
+      ruu_step(g_gfx_msaa ? "gfx: msaa config ok" : "gfx: msaa config missing");
+    }
+    if (nc < 1) ruu_step("gfx: chooseConfig plain");
+    if (nc < 1 && eglChooseConfig(g_gfx_dpy, cfg, &c, 1, &nc) != 1) return 0;
+    if (nc < 1) return 0;
+    g_gfx_cfg = c;
   }
-  if (nc < 1) ruu_step("gfx: chooseConfig plain");
-  if (nc < 1 && eglChooseConfig(g_gfx_dpy, cfg, &c, 1, &nc) != 1) return 0;
-  if (nc < 1) return 0;
   if (!g_gfx_ctx) {
     const ruu_egl_int ca[] = { RUU_EGL_CTX_VERSION, 2, RUU_EGL_NONE };
     g_gfx_ctx = eglCreateContext(g_gfx_dpy, c, 0, ca);
@@ -12538,7 +12560,6 @@ void ruu_gfx_fb_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t v) {
 static unsigned int g_blit_prog = 0;
 static int g_blit_bad = 0;
 static int g_blit_loc_c = -1, g_blit_loc_res = -1, g_blit_loc_rect = -1, g_blit_loc_tex = -1;
-static unsigned int g_fb_tex = 0;
 static int blit_prog_up(void) {
   if (g_blit_prog) return 1;
   if (g_blit_bad) return 0;
@@ -12580,7 +12601,15 @@ int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
   if (!g_fb_tex) return 0;
   glBindTexture(RUU_GL_TEXTURE_2D, g_fb_tex);
   glPixelStorei(RUU_GL_UNPACK_ALIGNMENT, 1);
-  glTexImage2D(RUU_GL_TEXTURE_2D, 0, (int)RUU_GL_RGBA, (int)g_fb_w, (int)g_fb_h, 0, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, g_fb);
+  // The texture store is allocated once per canvas size, not once per frame: re-specifying the
+  // whole image every blit made the driver free and allocate a texture store 60 times a second,
+  // which showed up on the phone as a stalling blit. Only the pixels change between frames.
+  if (g_fb_tex_w != g_fb_w || g_fb_tex_h != g_fb_h) {
+    glTexImage2D(RUU_GL_TEXTURE_2D, 0, (int)RUU_GL_RGBA, (int)g_fb_w, (int)g_fb_h, 0, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, 0);
+    g_fb_tex_w = g_fb_w;
+    g_fb_tex_h = g_fb_h;
+  }
+  glTexSubImage2D(RUU_GL_TEXTURE_2D, 0, 0, 0, (int)g_fb_w, (int)g_fb_h, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, g_fb);
   glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_MIN_FILTER, RUU_GL_NEAREST);
   glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_MAG_FILTER, RUU_GL_NEAREST);
   glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_WRAP_S, RUU_GL_CLAMP_TO_EDGE);
@@ -15767,6 +15796,54 @@ char* ruu_std_fs_read_bytes(const char* p) {
   char* blk = crypto_block((int64_t)n);
   memcpy(crypto_data(blk), b, n);
   free(b);
+  return std_ok_ptr(blk);
+}
+// A window into a file: at most len bytes starting at offset. pread is the portable way to do this
+// on POSIX (Linux, bionic, WASI): it reads at an offset without moving the file position, so one
+// descriptor per call is all the state there is. Windows has no pread, so it seeks once and reads.
+// The runtime compiles as plain C99 with no feature macros, so <unistd.h> does not declare pread;
+// declaring it here is the whole cost of using the call that needs no seek state. The declaration
+// matches Linux, bionic and WASI, and a platform that also declares it sees the same signature.
+#if !defined(_WIN32)
+extern ssize_t pread(int, void*, size_t, off_t);
+#endif
+// A read that ends early (the file is shorter than the window) returns what it got, never an
+// error, and the length is bounded so a wrong size cannot ask for an unbounded allocation.
+char* ruu_std_fs_read_range(const char* p, int64_t off, int64_t len) {
+  char* err = NULL; char* a = fs_abs(p, &err);
+  if (!a) return err;
+  if (off < 0) { free(a); return std_err("std::bad_arg", "offset must not be negative"); }
+  if (len < 0) { free(a); return std_err("std::bad_arg", "len must not be negative"); }
+  if (len > 67108864) { free(a); return std_err("std::bad_arg", "len must be at most 67108864 bytes"); }
+  int fd = fs_open_flags(a, O_RDONLY | O_BINARY);
+  if (fd < 0) { int en = errno; free(a); return fs_errno(en, p); }
+  unsigned char* buf = (unsigned char*)malloc((size_t)(len > 0 ? len : 1));
+  if (!buf) { close(fd); free(a); return fs_errv("std::bad_alloc", "out of memory reading %s", p); }
+#if defined(_WIN32)
+  if (_lseeki64(fd, (__int64)off, SEEK_SET) < 0) {
+    int en = errno; free(buf); close(fd); free(a); return fs_errno(en, p);
+  }
+#endif
+  size_t got = 0;
+  while (got < (size_t)len) {
+    long long r;
+#if defined(_WIN32)
+    r = _read(fd, buf + got, (unsigned)(len - got));
+#else
+    r = (long long)pread(fd, buf + got, (size_t)(len - got), (off_t)(off + (int64_t)got));
+#endif
+    if (r < 0) {
+      if (errno == EINTR) continue;
+      int en = errno; free(buf); close(fd); free(a); return fs_errno(en, p);
+    }
+    if (r == 0) break;
+    got += (size_t)r;
+  }
+  close(fd);
+  free(a);
+  char* blk = crypto_block((int64_t)got);
+  memcpy(crypto_data(blk), buf, got);
+  free(buf);
   return std_ok_ptr(blk);
 }
 char* ruu_std_fs_write_text(const char* p, const char* s) {

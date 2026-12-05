@@ -11,6 +11,8 @@ import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, scryptS
 import { writeZip } from './zip.js';
 import { signApkV2, makeSelfSignedCert, generateRsaKey } from './sign.js';
 import { writeManifest, writeArsc } from './axml.js';
+import { resolve } from 'node:path';
+import { blank } from '../../audit/native-use.js';
 import { writeManifestPb, writeResourcesPb, bundleConfigPb } from './proto.js';
 import { jarSign } from './jar_sign.js';
 
@@ -20,6 +22,110 @@ import { jarSign } from './jar_sign.js';
 // native symbols. SDK-style activities work the same way (com.unity3d.player.*,
 // org.libsdl.app.*): the activity class lives in the library's package, not the app's.
 const WRAPPER_PKG = 'dev.ruu.app0';
+
+// The wrapper's manifest components, keyed by the channel function that needs them. Every one is
+// a class that exists in the wrapper dex: a declared receiver with no class is a component that
+// silently never fires, which is exactly the failure mode an alarm cannot survive.
+const RECEIVER_ALARM = { name: `${WRAPPER_PKG}.AlarmReceiver`, exported: false, actions: ['dev.ruu.app0.ALARM_FIRE'] };
+// Exported because the system sends BOOT_COMPLETED; the action is a protected broadcast, so no
+// other app can forge it.
+const RECEIVER_BOOT = { name: `${WRAPPER_PKG}.BootReceiver`, exported: true, actions: ['android.intent.action.BOOT_COMPLETED'] };
+// The foreground service. dataSync (1) is the type that matches "the app is finishing work it
+// started"; API 34+ requires a type to be declared and a matching permission to be held.
+const SERVICE_WORK = { name: `${WRAPPER_PKG}.WorkService`, exported: false, foregroundServiceType: 1 };
+
+// What each channel function needs from the platform. A permission is added to an app's manifest
+// only when the program can actually reach the call that needs it: an alarm permission on a
+// calculator is a store problem and looks like spyware to the person installing it. Default is
+// none of them.
+//
+// The scan is lexical (comments and strings blanked first, see audit/native-use.js), and a
+// program cannot call channel::alarm_set without writing its name, so a name that is absent
+// cannot be called. A raw channel::call("alarm", ...) is the one shape the scan cannot see:
+// that app must pass --permission=android.permission.SCHEDULE_EXACT_ALARM itself.
+export const CHANNEL_NEEDS = {
+  notify: {
+    permissions: ['android.permission.POST_NOTIFICATIONS'],
+  },
+  gps: {
+    permissions: ['android.permission.ACCESS_FINE_LOCATION'],
+  },
+  alarm_set: {
+    permissions: [
+      'android.permission.SCHEDULE_EXACT_ALARM',   // exact delivery from API 31 (special access, may be refused)
+      'android.permission.POST_NOTIFICATIONS',     // the alarm is delivered as a notification
+      'android.permission.USE_FULL_SCREEN_INTENT', // over the lock screen where the platform allows it
+      'android.permission.RECEIVE_BOOT_COMPLETED', // so a restart does not lose the alarm
+    ],
+    receivers: [RECEIVER_ALARM, RECEIVER_BOOT],
+  },
+  wake_acquire: {
+    permissions: ['android.permission.WAKE_LOCK'],
+  },
+  vibrate: {
+    permissions: ['android.permission.VIBRATE'],
+  },
+  vibrate_pattern: {
+    permissions: ['android.permission.VIBRATE'],
+  },
+  fsvc_start: {
+    permissions: [
+      'android.permission.FOREGROUND_SERVICE',
+      'android.permission.FOREGROUND_SERVICE_DATA_SYNC', // required from API 34 for the dataSync type
+    ],
+    services: [SERVICE_WORK],
+  },
+  net: {
+    permissions: ['android.permission.ACCESS_NETWORK_STATE'],
+  },
+  record_start: {
+    permissions: ['android.permission.RECORD_AUDIO'],
+  },
+  // toast, battery and open need nothing: a Toast, the sticky battery broadcast and an ACTION_VIEW
+  // intent are all reachable without a permission.
+};
+
+// The channel functions a program mentions, from its own sources only. The stdruu module that
+// implements the channel (compiler/stdruu/channel.ruu) defines every one of these names, so
+// scanning it would report everything as used; only the program and its own dependencies count.
+const STDRUU = fileURLToPath(new URL('../../stdruu/', import.meta.url));
+export function channelUses(modules) {
+  const used = new Set();
+  const names = Object.keys(CHANNEL_NEEDS);
+  for (const m of modules.values()) {
+    if (!m.file) continue;
+    const abs = resolve(m.file);
+    if (abs.startsWith(STDRUU)) continue;
+    let src;
+    try { src = readFileSync(abs, 'utf8'); } catch { continue; }
+    const text = blank(src);
+    for (const n of names) {
+      if (used.has(n)) continue;
+      if (new RegExp(`\\bchannel::${n}\\b`).test(text)) used.add(n);
+    }
+  }
+  return used;
+}
+
+// The manifest additions for a set of used channel functions: permissions, receivers, services,
+// each deduplicated and in a stable order.
+export function wrapperNeeds(used) {
+  const permissions = new Set();
+  const receivers = new Map();
+  const services = new Map();
+  for (const fn of [...used].sort()) {
+    const need = CHANNEL_NEEDS[fn];
+    if (!need) continue;
+    for (const p of need.permissions ?? []) permissions.add(p);
+    for (const r of need.receivers ?? []) receivers.set(r.name, r);
+    for (const v of need.services ?? []) services.set(v.name, v);
+  }
+  return {
+    permissions: [...permissions].sort(),
+    receivers: [...receivers.values()],
+    services: [...services.values()],
+  };
+}
 
 // The wrapper dex is copied into every APK byte for byte, so a Java change that was not followed by
 // tools/build-wrapper.sh would ship nothing: an emulator run once showed the menu with no autorun
@@ -168,7 +274,8 @@ export async function buildAndroid(opts) {
   const avail = backend.available();
   if (!avail.ok) throw new Error(`backend 'llvm' is not available here: ${avail.reason}`);
   const buildCtx = await projectFor(appFile);
-  const capErrs = await capabilityErrors(appFile, loadFile(appFile, buildCtx).modules);
+  const programModules = loadFile(appFile, buildCtx).modules;
+  const capErrs = await capabilityErrors(appFile, programModules);
   if (capErrs.length) throw new Error(capErrs.join('\n'));
   const { optimized } = compileFileToIr(appFile, buildCtx);
   if (!optimized.env.fns.has('main')) throw new Error('app has no main()');
@@ -188,14 +295,24 @@ export async function buildAndroid(opts) {
 
   const dex = wrapperDex(log);
 
+  // Permissions and components follow usage: what the program can actually call decides what the
+  // manifest declares. An app that never sets an alarm ships without an alarm permission.
+  const needs = wrapperNeeds(channelUses(programModules));
+  const allPerms = [...new Set([...permissions, ...needs.permissions])];
+  if (needs.permissions.length) log?.(`manifest: ${needs.permissions.join(', ')} (from the channel calls this program can reach)`);
   const manifest = writeManifest({
     pkg, versionCode, versionName, label: label ?? pkg,
     iconResId: iconPath ? 0x7f010000 : 0, themeResId: fullscreen ? 0x0103012a : 0x01030129,
-    permissions, activity: `${WRAPPER_PKG}.MainActivity`, orientation,
+    permissions: allPerms, activity: `${WRAPPER_PKG}.MainActivity`, orientation,
+    // A release APK must not be debuggable: a debugger can attach to it and `adb shell run-as`
+    // can read its private data, and Play refuses it. A debug APK must stay debuggable, because
+    // run-as is the only way to read an app's own files off a CI emulator.
+    debuggable: type === 'debug-apk',
+    receivers: needs.receivers, services: needs.services,
     minSdk, targetSdk: targetSdk ?? (Number(process.env.RUU_TARGET_SDK) || undefined),
   });
 
-  if (type === 'release-aab') return buildAab({ fullscreen, orientation, minSdk, targetSdk, pkg, label: label ?? pkg, iconPath, permissions, versionCode, versionName, dex, so: soFile.contents, keystorePath, keyAlias, passFile, outDir, log });
+  if (type === 'release-aab') return buildAab({ fullscreen, orientation, minSdk, targetSdk, pkg, label: label ?? pkg, iconPath, permissions: allPerms, receivers: needs.receivers, services: needs.services, versionCode, versionName, dex, so: soFile.contents, keystorePath, keyAlias, passFile, outDir, log });
 
   const entries = [{ name: 'AndroidManifest.xml', data: manifest, align: 4 }];
   entries.push({ name: 'classes.dex', data: dex, align: 4 });
@@ -235,10 +352,11 @@ export async function buildAndroid(opts) {
 }
 
 // release-aab: base module with proto manifest + resources.pb, JAR (v1) signed. Bundletool turns it into split/universal APKs.
-function buildAab({ fullscreen, pkg, label, iconPath, permissions, versionCode, versionName, dex, so, keystorePath, keyAlias, passFile, outDir, log }) {
+function buildAab({ fullscreen, pkg, label, iconPath, permissions, receivers, services, versionCode, versionName, dex, so, keystorePath, keyAlias, passFile, outDir, log }) {
   const manifestPb = writeManifestPb({
     pkg, versionCode, versionName, label, iconResId: iconPath ? 0x7f010000 : 0, themeResId: fullscreen ? 0x0103012a : 0x01030129,
-    permissions, activity: `${WRAPPER_PKG}.MainActivity`, targetSdk: Number(process.env.RUU_TARGET_SDK) || undefined,
+    permissions, activity: `${WRAPPER_PKG}.MainActivity`, receivers, services,
+    targetSdk: Number(process.env.RUU_TARGET_SDK) || undefined,
   });
   const payload = [
     { name: 'BundleConfig.pb', data: bundleConfigPb() },

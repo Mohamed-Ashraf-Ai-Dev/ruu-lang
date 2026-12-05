@@ -40,6 +40,66 @@ The Java side compiles against android-35 and the dex re-parses with D8. The wra
 run on a device: the kit-demo and GPU builds open and draw on a phone (device-confirmed
 2026-12-03), which is what showed the package-rename defect below.
 
+## channel: the wrapper's platform services
+
+`import channel;` (compiler/stdruu/channel.ruu) is the typed bridge to the wrapper activity. It uses
+the same file protocol as `android` above (`chan_req.txt` / `chan_resp.txt`, async events in
+`chan_evt.txt` read by `poll()`), and every call fails with a named error rather than doing nothing.
+One line per call:
+
+| call | what it does | errors |
+| --- | --- | --- |
+| `ping(payload)` | round trip through the wrapper | `channel::no_wrapper` |
+| `gps()` | last known fix: `"<lat_e6> <lon_e6> <acc_m> <age_ms>"` | `channel::gps unavailable` |
+| `notify(title, body)` | posts a notification | `channel::notify notify_denied` when POST_NOTIFICATIONS is refused |
+| `share(text)` | system share sheet with text | `channel::no_wrapper` |
+| `pick(mime)` | system file picker; the uri arrives via `poll()` as `pick <uri>` | `channel::no_wrapper` |
+| `clipboard_set(text)` / `clipboard_get()` | system clipboard | `channel::clipget empty` |
+| `perm_granted(name)` / `perm_request(name)` | runtime permission state and request; names `camera`, `mic`, `notify`, `location`, `files`, `alarm` | `channel::permcheck` |
+| `alarm_set(at_ms, id, title, body) -> Result<string>` | schedules an alarm; `Ok("exact")` or `Ok("inexact")` says what the platform will do | `channel::bad_arg`, `channel::alarm <reason>` |
+| `alarm_cancel(id) -> Result<bool>` | cancels one; `false` when the id was unknown | `channel::bad_arg` |
+| `alarm_list() -> Result<Vec<Alarm>>` | what is stored right now, each with `id`, `at_ms`, `future` | - |
+| `alarm_selftest(mode) -> Result<string>` | runs the fire path with paths switched off (`normal`, `denied`, `deaf`) and reports `posted/fullscreen/started/sound` | `channel::bad_arg` |
+| `wake_acquire(ms)` / `wake_release()` / `wake_state()` | partial wake lock, always timed; `"held"` or `"free"` | `channel::bad_arg` |
+| `vibrate(ms)` / `vibrate_pattern(p, repeat)` / `vibrate_stop()` | vibration | `channel::vibrate no_vibrator` |
+| `fsvc_start(title, body)` / `fsvc_stop()` / `fsvc_state()` | foreground service, so work keeps running off-screen; `"running"` or `"stopped"` | `channel::fsvc <reason>` |
+| `toast(text)` | short on-screen message | `channel::toast empty_text` |
+| `battery() -> Result<Battery>` | `level` (percent, -1 unknown), `charging`, `plugged` | `channel::battery no_battery` |
+| `net() -> Result<Net>` | `connected`, `kind` (`wifi`/`cell`/`ethernet`/`none`), `metered` | `channel::net no_net_service` |
+| `open_url(url)` / `open_app(pkg)` | opens a link or another app | `channel::open no_handler` |
+| `camera_capture(path)` | asks the camera app for one photo; the outcome arrives via `poll()` as `cam <path> <bytes>`, `cam canceled` or `cam failed <reason>` | `channel::camcap no_camera_app`, `needs_api29` |
+| `save_file(path, name, mime)` | copies a file into the gallery (`image/*`) or Downloads and returns its `content://` uri | `channel::save no_file`, `needs_api29` |
+| `share_file(path, name, mime)` | saves it, then shares that uri (the app's own file never leaves its directory) | same as `save_file` |
+| `record_start(path, max_ms)` / `record_stop()` | AAC `.m4a` recording; stop returns the byte count | `channel::rec perm_denied`, `busy`, `not_recording` |
+
+Permissions follow usage. `build_android.js` scans the program's own sources for these names and
+declares only what they need, so an app that never sets an alarm ships without an alarm permission:
+
+| call | added to the manifest |
+| --- | --- |
+| `notify`, `alarm_set` | `POST_NOTIFICATIONS` |
+| `alarm_set` | `SCHEDULE_EXACT_ALARM`, `USE_FULL_SCREEN_INTENT`, `RECEIVE_BOOT_COMPLETED`, and the `AlarmReceiver` and `BootReceiver` components |
+| `gps` | `ACCESS_FINE_LOCATION` |
+| `wake_acquire` | `WAKE_LOCK` |
+| `vibrate`, `vibrate_pattern` | `VIBRATE` |
+| `fsvc_start` | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, and the `WorkService` component |
+| `net` | `ACCESS_NETWORK_STATE` |
+| `record_start` | `RECORD_AUDIO` |
+| `toast`, `battery`, `open_url`, `open_app`, `save_file`, `share_file`, `camera_capture` | nothing |
+
+The scan is lexical and cannot see a raw `channel::call("alarm", ...)`; an app that does that must
+pass `--permission=` itself. A release APK is never debuggable and a debug APK always is, decided
+by the build type (`tests/apk_debuggable.test.js`).
+
+Level of proof: the Ruu side and the Java side compile, the manifest each build produces is read
+back and asserted (`tests/alarm_wrapper.test.js`), and the wrapper dex is rebuilt from source. The
+runtime behaviour of every call above is covered by `tools/alarm-run.sh`, which drives the demo in
+`tests/alarm/alarmdemo.ruu` on a device or emulator; it also covers the fallbacks that are easy to
+claim and never exercise (a refused notification, a refused background activity start, the
+ringtone last resort) and the reboot re-arm. That script has not been run on any Android runtime
+yet: treat every one of these calls as host-verified only until it is, and say which runtime it
+ran on when it is.
+
 ## The wrapper keeps its own package
 
 `classes.dex` is the prebuilt wrapper, used verbatim: its classes stay in `dev.ruu.app0`, the

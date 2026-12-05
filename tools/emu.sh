@@ -349,6 +349,23 @@ sqlite_stage() {
 
 sqlite_stage
 
+# SYSTEM FONT ACCESS, ON THE DEVICE. The CJK fallback plan reads /system/fonts instead of bundling
+# an 18.7 MB collection, which rests on one claim: an app uid may stat and read those files. The
+# sepolicy says it may, but a doc is not a device. tools/fontprobe-run.sh is the whole check (it
+# builds, installs, runs and asserts the probe), so the CI script can call the same file and there
+# is one implementation; this stage only folds its verdict into this run's FAILED flag.
+fontprobe_stage() {
+  SHOTS="$SHOTS" bash tools/fontprobe-run.sh
+  local st=$?
+  if [ "$st" -ne 0 ]; then
+    dump_state dev.ruu.fontprobe fontprobe-fail
+    FAILED=1
+  fi
+  return "$st"
+}
+
+fontprobe_stage
+
 # THE MENU, ON THE DEVICE. Autorun skips the report gate on purpose, so nothing above proves the
 # three buttons are on screen: the layout once put "Run the program" at bounds [0,0][0,0] - present
 # in the tree, laid out outside the window - and a source review cannot see that. This pass takes
@@ -478,6 +495,23 @@ gate_tap_stage() { # <pkg> <tag>
   adb shell am force-stop "$1" >/dev/null 2>&1 || true
 }
 gate_tap_stage dev.ruu.kitdemo kit
+
+# LAST, because it reboots the device: a stage that restarts the emulator must not sit in the
+# middle of stages that assume a clean one. The screenshots above are taken first for that reason.
+# ALARMS, ON THE DEVICE. An alarm that rings while the app is closed, a notification the system
+# really posted, and a restart that re-arms what was stored: tools/alarm-run.sh is the whole check
+# (it builds, installs, reboots and asserts), so one file serves this run and the CI script.
+alarm_stage() {
+  SHOTS="$SHOTS" bash tools/alarm-run.sh
+  local st=$?
+  if [ "$st" -ne 0 ]; then
+    dump_state dev.ruu.alarm alarm-fail
+    FAILED=1
+  fi
+  return "$st"
+}
+
+alarm_stage
 
 cp -f "$SHOTS/kit-3-tapped.png" "$SHOTS/kit.png" 2>/dev/null || true
 cp -f "$SHOTS/gpu-3-tapped.png" "$SHOTS/gpu.png" 2>/dev/null || true

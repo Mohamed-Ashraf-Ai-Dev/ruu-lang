@@ -773,7 +773,7 @@ const nc = nodeMods ? nodeMods[0] : unavailable('crypto', 'this crypto primitive
 const hostCp = IS_NODE ? await import('node:child_process') : null;
 const hostFs = nodeMods ? nodeMods[1] : unavailable('fs', 'there is no filesystem in the browser build');
 const hostPath = nodeMods ? nodeMods[2] : unavailable('fs', 'there is no filesystem in the browser build');
-const { readFileSync, writeFileSync, appendFileSync, existsSync, statSync, readdirSync, mkdirSync, rmSync, rmdirSync, renameSync, realpathSync, lstatSync } = hostFs;
+const { readFileSync, writeFileSync, appendFileSync, existsSync, statSync, readdirSync, mkdirSync, rmSync, rmdirSync, renameSync, realpathSync, lstatSync, openSync, readSync, closeSync } = hostFs;
 const { resolve, join, basename, dirname, sep, isAbsolute } = hostPath;
 
 const utf8Encoder = new TextEncoder();
@@ -3001,6 +3001,34 @@ const fsNatives = {
   'fs::read_bytes': safeNative((p) => {
     const path = fullPath(p);
     return attempt(p, () => new Uint8Array(readFileSync(path)));
+  }),
+  // Same contract as std/filesystem.js: a short read at the end of the file is not an error, and
+  // the length is bounded so a wrong size cannot ask for an unbounded allocation.
+  'fs::read_range': safeNative((p, off, len) => {
+    const path = fullPath(p);
+    const o = BigInt(off);
+    const n = BigInt(len);
+    if (o < 0n) throw new BadArg('std::bad_arg', 'offset must not be negative');
+    if (n < 0n) throw new BadArg('std::bad_arg', 'len must not be negative');
+    if (n > 67108864n) throw new BadArg('std::bad_arg', 'len must be at most 67108864 bytes');
+    if (o > BigInt(Number.MAX_SAFE_INTEGER)) throw new BadArg('std::bad_arg', 'offset is too large');
+    const start = Number(o);
+    const want = Number(n);
+    return attempt(p, () => {
+      const fd = openSync(path, 'r');
+      try {
+        const buf = Buffer.allocUnsafe(want);
+        let got = 0;
+        while (got < want) {
+          const r = readSync(fd, buf, got, want - got, start + got);
+          if (r === 0) break;
+          got += r;
+        }
+        return new Uint8Array(buf.subarray(0, got));
+      } finally {
+        closeSync(fd);
+      }
+    });
   }),
   'fs::write_text': safeNative((p, s) => {
     const path = fullPath(p);
