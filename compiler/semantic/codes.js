@@ -64,6 +64,8 @@ export const CODES = {
   E0225: 'type or trait has no such method',
   E0226: 'associated function called as a method',
   E0227: 'assignment where a value is expected, such as a condition',
+  E0228: "binding is declared and never used",
+  E0229: 'expression statement has no effect',
   E0230: 'type does not implement a trait bound',
   E0231: 'cannot infer type arguments; annotate the type',
   E0232: 'wrong number of type arguments',

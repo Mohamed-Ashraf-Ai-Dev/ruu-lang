@@ -149,3 +149,61 @@ test('a string where a number belongs names the parse function', () => {
   assert.match(one('fn main() { let x: int32 = "s"; print(to_string(x)); }').message, /string::parse_int/);
   assert.match(one('fn main() { let x: float64 = "s"; print(to_string(x)); }').message, /string::parse_float/);
 });
+
+test('warnings are opt-in and change nothing by default', () => {
+  const src = 'fn main() { let a = 1; }';
+  assert.deepEqual(checkSource(src).diagnostics, []);
+  const r = checkSource(src, { warnings: true });
+  assert.equal(r.ok, true);
+  assert.equal(r.diagnostics.length, 1);
+  assert.equal(r.diagnostics[0].severity, 'warning');
+  assert.equal(r.diagnostics[0].code, 'E0228');
+  assert.match(r.diagnostics[0].message, /never used/);
+});
+
+test('a binding that is used is not reported, and _ says it is deliberate', () => {
+  const warns = (src) => checkSource(src, { warnings: true }).diagnostics.filter((d) => d.severity === 'warning');
+  assert.deepEqual(warns('fn main() { let a = 1; print(to_string(a)); }'), []);
+  // borrowing a name uses it
+  assert.deepEqual(warns('fn take(s: &string) { print(*s); }\nfn main() { let s = "x"; take(&s); }'), []);
+  // a leading underscore is the way to say the binding is deliberately unused
+  assert.deepEqual(warns('fn main() { let _a = 1; }'), []);
+  // a generic body checked for two type arguments reports its unused binding once
+  const dup = warns('fn id<T>(x: T) -> T { let unused = 1; return x; }\nfn main() { print(to_string(id(1) + id(2))); }');
+  assert.equal(dup.length, 1, JSON.stringify(dup));
+});
+
+test('a statement that cannot do anything is reported', () => {
+  const warns = (src) => checkSource(src, { warnings: true }).diagnostics.filter((d) => d.severity === 'warning');
+  const cmp = warns('fn main() { var x = 1; x == 2; }');
+  assert.equal(cmp.length, 1);
+  assert.equal(cmp[0].code, 'E0229');
+  assert.match(cmp[0].message, /write '=' to assign/);
+  const bare = warns('fn main() { let a = 1; a; }');
+  assert.equal(bare.length, 1);
+  assert.equal(bare[0].code, 'E0229');
+  assert.match(bare[0].message, /no effect/);
+  // a call is a statement even when its value is discarded
+  assert.deepEqual(warns('fn f() -> int32 { return 1; }\nfn main() { f(); }'), []);
+});
+
+test('no warning is reported while the program has an error', () => {
+  const ds = checkSource('fn main() { let a = 1; x == 2; print(y); }', { warnings: true }).diagnostics;
+  assert.ok(ds.length > 0);
+  assert.ok(ds.every((d) => d.severity === 'error'), JSON.stringify(ds));
+});
+
+test('the caret lines up under a wide or a combining character', () => {
+  const pad = (src) => {
+    const d = checkSource(src).diagnostics.find((x) => x.severity === 'error');
+    const lines = renderDiagnostic('t.ruu', src, d).split('\n');
+    return lines[lines.length - 1].indexOf('^') - '   | '.length;
+  };
+  // 32 characters stand before the token in every case; the columns are what differ.
+  assert.equal(pad('fn main() { let s = "ab"; print(y); }'), 32);
+  assert.equal(pad('fn main() { let s = "\u{1F600}"; print(y); }'), 32);
+  // a wide character takes two columns
+  assert.equal(pad('fn main() { let s = "\u53D8\u91CF"; print(y); }'), 34);
+  // a combining mark takes none
+  assert.equal(pad('fn main() { let s = "\u0645\u064F\u062D\u064E\u0645\u064E\u0651\u064E\u062F"; print(y); }'), 34);
+});

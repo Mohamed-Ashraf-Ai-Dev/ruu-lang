@@ -71,10 +71,33 @@ function blockDiverges(b) {
   return b.stmts.some(stmtDiverges) || (!!b.tail && exprDiverges(b.tail));
 }
 
+// Expressions that only read a value: evaluating one cannot change anything, so a
+// statement made of just this expression is dead code.
+function pureRead(e) {
+  switch (e.type) {
+    case 'IntLit': case 'FloatLit': case 'DecimalLit': case 'StringLit': case 'BoolLit': case 'NoneLit':
+    case 'Path':
+      return true;
+    case 'Interp': return e.parts.every((p) => p.kind !== 'expr' || pureRead(p.expr));
+    case 'Paren': return pureRead(e.expr);
+    case 'OptRecv': return pureRead(e.inner);
+    case 'Unary': return pureRead(e.operand);
+    case 'Cast': return pureRead(e.expr);
+    case 'Field': case 'OptionalField': return pureRead(e.object);
+    case 'Index': return pureRead(e.object) && pureRead(e.index);
+    case 'Binary': return pureRead(e.left) && pureRead(e.right);
+    case 'TupleLit': case 'ArrayLit': return e.elems.every(pureRead);
+    default: return false;
+  }
+}
+
 class Checker {
   constructor(opts = {}) {
     this.file = opts.file ?? null;
     this.diags = [];
+    // Warnings are opt-in: with the flag off, the checker produces exactly what it always has.
+    this.warnings = !!opts.warnings;
+    this.quiet = [];              // warnings held back until the check ends without errors
     this.structs = new Map(['JoinInt64','SenderInt64','ReceiverInt64','AtomicInt64','MutexInt64','FutureInt64','TaskInt64','AtomicBool','SenderString','ReceiverString','SenderBytes','ReceiverBytes'].map(name=>[name,{node:null,fields:new Map()}]));
     this.enums = new Map();
     this.aliases = new Map();
@@ -129,11 +152,24 @@ class Checker {
 
   // ---- scopes ----
   push() { this.scopes.push(new Map()); }
-  pop() { this.scopes.pop(); }
+  pop() {
+    const scope = this.scopes.pop();
+    if (!this.warnings || !scope) return;
+    for (const [name, b] of scope) {
+      if (b.used || !b.node || b.node.type !== 'Let') continue;
+      // A leading underscore is the way to say the binding is deliberately unused.
+      if (name.startsWith('_')) continue;
+      this.quiet.push({
+        severity: 'warning', code: 'E0228',
+        message: `'${name}' is declared here and never used; remove it, or name it '_${name}' if that is intended`,
+        line: b.node.line ?? 0, col: b.node.col ?? 0, ...((b.node.file ?? this.file) ? { file: b.node.file ?? this.file } : {}),
+      });
+    }
+  }
   declare(name, type, mutable, n, shield = false) {
     const top = this.scopes[this.scopes.length - 1];
     if (top.has(name)) this.err('E0102', `'${name}' is already declared in this scope`, n);
-    top.set(name, { ty: type, mutable, shield });
+    top.set(name, { ty: type, mutable, shield, node: n ?? null, used: false });
   }
 
   // ---- shield: no silent copies of sensitive values ----
@@ -300,7 +336,10 @@ class Checker {
 
   lookup(name) {
     for (let i = this.scopes.length - 1; i >= 0; i--) {
-      if (this.scopes[i].has(name)) return this.scopes[i].get(name);
+      const b = this.scopes[i].get(name);
+      // Resolving a name is using it, so an unused-binding warning never fires on a name
+      // that was read, borrowed or assigned anywhere.
+      if (b) { b.used = true; return b; }
     }
     return this.globals.get(name)??null;
   }
@@ -329,6 +368,18 @@ class Checker {
     if (!this.diags.some((d) => d.code === 'E0900')) {
       this.diags.push(...checkDefiniteAssignment(program, { file: this.file }));
       this.diags.push(...checkOwnership(program, env, { file: this.file }));
+    }
+    // Warnings are about code that is legal but probably wrong, so they are only worth
+    // reading when nothing above failed: a half-checked body makes "never used" untrue.
+    // Generic instances check the same body more than once, so identical warnings collapse.
+    if (this.warnings && !this.diags.some((d) => d.severity === 'error')) {
+      const seen = new Set();
+      for (const w of this.quiet) {
+        const key = `${w.code}|${w.file ?? ''}|${w.line}|${w.col}|${w.message}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        this.diags.push(w);
+      }
     }
     return {
       diagnostics: this.diags,
@@ -1401,6 +1452,22 @@ class Checker {
     return t;
   }
 
+  // A statement holding an expression whose value is thrown away and whose evaluation
+  // cannot change anything does nothing. Calls, assignments, awaits, blocks, borrows and
+  // closures are left alone: they have an effect even when their value is discarded.
+  noEffect(e) {
+    const x = e.type === 'Paren' ? e.expr : e;
+    const cmp = x.type === 'Binary' && (COMPARE.has(x.op) || x.op === '==' || x.op === '!=');
+    if (!cmp && !pureRead(x)) return;
+    const message = cmp
+      ? `'${x.op}' here compares and the result is thrown away, so this statement does nothing; write '=' to assign, or use the comparison in an 'if' or 'assert'`
+      : 'this expression has no effect and its value is thrown away; remove it, or use its value';
+    this.quiet.push({
+      severity: 'warning', code: 'E0229', message,
+      line: x.line ?? 0, col: x.col ?? 0, ...((x.file ?? this.file) ? { file: x.file ?? this.file } : {}),
+    });
+  }
+
   stmt(s) {
     switch (s.type) {
       case 'Let': {
@@ -1495,7 +1562,11 @@ class Checker {
         }
         break;
       }
-      case 'ExprStmt': this.expr(s.expr, null); break;
+      case 'ExprStmt': {
+        this.expr(s.expr, null);
+        if (this.warnings) this.noEffect(s.expr);
+        break;
+      }
     }
   }
 
