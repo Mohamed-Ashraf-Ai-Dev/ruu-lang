@@ -45,14 +45,34 @@ const rss = (cmd, args) => {
 // asks for is the thing a leak grows, and it is a number V8's garbage collector cannot move. The
 // harness below instantiates program.wasm directly and prints the memory's byte length after the
 // program exits; the bar is exact - the big run may not take a single byte more than the small one.
-const MEM_HARNESS = `import { readFileSync } from 'node:fs';
+const MEM_HARNESS = `import { readFileSync, writeSync } from 'node:fs';
 import { WASI } from 'node:wasi';
 process.emitWarning = () => {};
 const wasi = new WASI({ version: 'preview1', args: ['program', ...process.argv.slice(2)], env: { ...process.env, RUU_CWD: process.cwd() }, preopens: { '/': '/' }, returnOnExit: true });
-const { instance } = await WebAssembly.instantiate(readFileSync(new URL('./program.wasm', import.meta.url)), { wasi_snapshot_preview1: wasi.wasiImport });
+const bytes = readFileSync(new URL('./program.wasm', import.meta.url));
+let memory = null;
+// fd_write is done here with a fresh view on every call, not left to node:wasi: node:wasi keeps
+// its own view of the wasm memory, and a program that grows the heap while it is printing makes
+// that view stale - the host then dies inside the import with no error of its own (a segfault, not
+// a trap). The shipped program.mjs shims this for the same reason.
+const imports = { ...wasi.wasiImport };
+const originalWrite = imports.fd_write;
+imports.fd_write = (fd, iovs, count, written) => {
+  if (fd !== 1 && fd !== 2) return originalWrite(fd, iovs, count, written);
+  const view = new DataView(memory.buffer);
+  let total = 0;
+  for (let i = 0; i < count; i += 1) {
+    const ptr = view.getUint32(iovs + i * 8, true), len = view.getUint32(iovs + i * 8 + 4, true);
+    if (len) { writeSync(fd, new Uint8Array(memory.buffer, ptr, len)); total += len; }
+  }
+  new DataView(memory.buffer).setUint32(written, total, true);
+  return 0;
+};
+const { instance } = await WebAssembly.instantiate(bytes, { wasi_snapshot_preview1: imports });
+memory = instance.exports.memory;
 let code = 0;
 try { code = wasi.start(instance); } catch (e) { process.stdout.write('MEMBYTES=-1 code=threw ' + String(e && e.message).slice(0, 120) + '\\n'); process.exit(0); }
-process.stdout.write('MEMBYTES=' + instance.exports.memory.buffer.byteLength + ' code=' + code + '\\n');
+process.stdout.write('MEMBYTES=' + memory.buffer.byteLength + ' code=' + code + '\\n');
 `;
 // Runs the harness and returns the wasm memory byte length, or null when the program did not
 // finish (a trap, an exhausted heap): a run that cannot report is never read as zero growth.
