@@ -255,8 +255,22 @@ To run those two suites yourself, from the repo root:
 `RUU_ECJ` is only needed when the machine has no `javac` (any ecj jar works, and
 `tools/build-wrapper.sh` accepts the same variable). `RUU_JVM_LIB` is `lib/server/libjvm.so`
 inside any JDK. `RUU_ZIG` is the zig distribution the llvm backend uses. Each test skips with a
-reason when one of them is missing, so a skip is not a pass. It has **not** run on a device yet: treat every call above as host-verified only until it
-does, and say which runtime a device run used.
+reason when one of them is missing, so a skip is not a pass.
+
+**What has not been proven.** No step of this bridge has run on a device or on ART. Every result
+above is host-verified: a desktop JVM, and a host build of the same Ruu program. Specifically:
+the permission dialog has only run against a fake host that calls `onPermissionResult` directly, so
+"the Activity asks, the user taps, the result fires, the event lands" is unproven, and so is the
+mapping from `shouldShowRequestPermissionRationale` being false to `blocked` on the Android version
+in use. Non-SDK reflection has never been exercised on a real ART: the `no_method`/`not_public`
+answers for hidden members are the platform's documented policy, not something observed here. The
+handle cap of 128 is tested at its boundary (the 129th object is an error) but has never been
+approached under a real app's object churn, and the event buffer's 4096 cap has never been reached,
+so the drop path is implemented and reported but not observed. Every timing in this document is a
+host timing: there are no ART numbers, and the thread attach through `AttachCurrentThread`, the
+`JNI_OnLoad` ordering against `System.loadLibrary`, and the fallback poster used when no Activity
+attaches have all run only off-device. Treat a device run as the first real evidence, and say which
+Android version and runtime it used.
 ## The wrapper keeps its own package
 
 `classes.dex` is the prebuilt wrapper, used verbatim: its classes stay in `dev.ruu.app0`, the
