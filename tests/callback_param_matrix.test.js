@@ -118,6 +118,11 @@ const CASES = {
     src: vecShape('?(int64, int64)', '(1, 2)', 'match a { some(p) => { return p.0; }, none => { return -1; } }', ''),
     out: '1',
   },
+  'optarray': {
+    what: 'optional array',
+    src: vecShape('?[int64; 2]', '[1, 2]', 'match a { some(v) => { return v[0]; }, none => { return -1; } }', ''),
+    out: '1',
+  },
   'dyn': {
     what: 'trait object',
     src: vecShape('Shape', 'Sq { s: 3 }', 'return a.area();', 'trait Shape { fn area(&self) -> int64; }\nstruct Sq { s: int64 }\nimpl Shape for Sq { fn area(&self) -> int64 { return self.s; } }\n'),
