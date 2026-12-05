@@ -1,0 +1,113 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// fontdraw on screen: the same shaped word drawn once to bake it, then 20 times from the cache, and
+// the cached draw checked against shape::draw_rtl pixel by pixel over the word's own area.
+//
+// Arithmetic: time::now_millis() is whole milliseconds. per = (after - before) * 100 / 20 is
+// hundredths of a millisecond per cached draw, printed as hundredths / 100 with two decimals.
+import gfx;
+import comp;
+import ttf;
+import shape;
+import fontdraw;
+import font_data;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64) -> int64;
+
+pub const WORD: string = "محمد أشرف";
+const PX: int64 = 96;
+
+fn font_bytes() -> bytes {
+  var s = "";
+  let chunks = font_data::font_b64();
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return d; }
+    Err(e) => { return binary::zero(0); }
+  }
+}
+
+fn ms2(hundredths: int64) -> string {
+  let whole = hundredths / 100;
+  let frac = hundredths % 100;
+  var f = to_string(frac);
+  if frac < 10 { f = "0" + f; }
+  return to_string(whole) + "." + f;
+}
+
+fn grab(c: &gfx::Canvas, x0: int32, y0: int32, x1: int32, y1: int32) -> Vec<uint32> {
+  var v: Vec<uint32> = Vec::new();
+  var y: int32 = y0;
+  while y < y1 {
+    var x: int32 = x0;
+    while x < x1 { v.push(gfx::px_get(c, x, y)); x += 1; }
+    y += 1;
+  }
+  return v;
+}
+
+fn main() {
+  var c = gfx::new_canvas(1080, 2400);
+  let ink = gfx::rgb(240, 235, 225);
+  let dim = gfx::rgb(150, 160, 180);
+  var t = fontdraw::empty();
+  match fontdraw::from_bytes(font_bytes()) {
+    Ok(x) => { t = x; }
+    Err(e) => { print("font: " + e.message); return; }
+  }
+  // One bake: shaping, rasterizing, and the two read-back passes.
+  gfx::clear(&mut c, gfx::rgb(16, 18, 26));
+  let b0 = time::now_millis();
+  let w = fontdraw::draw(&mut t, &mut c, WORD, 1040, 400, PX, ink);
+  let bake_ms = time::now_millis() - b0;
+  // Twenty cached draws of the same word at the same size and color.
+  let t0 = time::now_millis();
+  var n: int64 = 0;
+  while n < 20 {
+    fontdraw::draw(&mut t, &mut c, WORD, 1040, 400, PX, ink);
+    n += 1;
+  }
+  let per = (time::now_millis() - t0) * 100 / 20;
+  // The cached draw against the shaped draw straight onto the same cleared canvas.
+  gfx::clear(&mut c, gfx::rgb(16, 18, 26));
+  shape::draw_rtl(&mut c, &t.font, WORD, 1040, 400, PX, ink);
+  let direct = grab(&c, 500, 250, 1080, 520);
+  gfx::clear(&mut c, gfx::rgb(16, 18, 26));
+  fontdraw::draw(&mut t, &mut c, WORD, 1040, 400, PX, ink);
+  let cached = grab(&c, 500, 250, 1080, 520);
+  var differing: int64 = 0;
+  var maxd: int64 = 0;
+  var i: uint64 = 0;
+  while i < direct.len() {
+    let a = direct[i];
+    let b = cached[i];
+    var d: int64 = (gfx::red(a) as int64) - (gfx::red(b) as int64);
+    if d < 0 { d = 0 - d; }
+    var dg: int64 = (gfx::green(a) as int64) - (gfx::green(b) as int64);
+    if dg < 0 { dg = 0 - dg; }
+    var db: int64 = (gfx::blue(a) as int64) - (gfx::blue(b) as int64);
+    if db < 0 { db = 0 - db; }
+    if dg > d { d = dg; }
+    if db > d { d = db; }
+    if d > 0 { differing += 1; }
+    if d > maxd { maxd = d; }
+    i += 1;
+  }
+  let total = direct.len() as int64;
+  print("word width fp=" + to_string(w) + "; bake ms=" + to_string(bake_ms) + "; cached per-frame hundredths=" + to_string(per) + "; differing pixels=" + to_string(differing) + "/" + to_string(total) + "; max channel delta=" + to_string(maxd) + "; cached runs=" + to_string(fontdraw::cached(&t)));
+  gfx::clear(&mut c, gfx::rgb(16, 18, 26));
+  gfx::draw_text(&mut c, "shaped arabic, rasterized once, drawn from a cache", 30, 60, 3, gfx::rgb(235, 240, 250));
+  fontdraw::draw(&mut t, &mut c, WORD, 1040, 300, 96, ink);
+  fontdraw::draw(&mut t, &mut c, WORD, 1040, 520, 64, ink);
+  fontdraw::draw(&mut t, &mut c, WORD, 1040, 700, 160, ink);
+  gfx::draw_text(&mut c, to_string(per) + " hundredths of ms per cached draw at 96 px", 30, 800, 2, dim);
+  gfx::draw_text(&mut c, "bake " + to_string(bake_ms) + " ms, then " + to_string(fontdraw::cached(&t)) + " runs cached", 30, 860, 2, dim);
+  gfx::draw_text(&mut c, "max channel delta vs shape::draw_rtl: " + to_string(maxd), 30, 920, 2, dim);
+  unsafe {
+    ruu_gfx_blit(0, 0);
+    ruu_gfx_swap();
+    while true { ruu_gfx_sleep(500); }
+  }
+}
