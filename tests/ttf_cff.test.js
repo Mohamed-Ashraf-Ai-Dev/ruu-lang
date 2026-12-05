@@ -111,7 +111,7 @@ const font = face(cff.buf);
 const faceBase = 12 + 6 * 16;   // the OTTO directory, then the tables in order, CFF first
 writeFileSync(join(dir, 'cff.ttf'), font);
 
-copyFileSync(new URL('../examples/kit-demo/ttf.ruu', import.meta.url), join(dir, 'ttf.ruu'));
+copyFileSync(new URL('../compiler/stdruu/ttf.ruu', import.meta.url), join(dir, 'ttf.ruu'));
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 writeFileSync(join(dir, 'ruu.json'), JSON.stringify({
   name: 'cff_fixture', version: '0.1.0', entry: 'prog.ruu',
