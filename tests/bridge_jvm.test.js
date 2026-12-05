@@ -39,10 +39,10 @@ test('the bridge marshals, batches and reports errors the way its docs say', { t
     ], { encoding: 'utf8' });
     assert.equal(build.status, 0, `compiling the bridge failed:\n${build.stdout}${build.stderr}`);
 
-    const run = spawnSync('java', ['-cp', out, 'dev.ruu.app0.BridgeHarness'], { encoding: 'utf8' });
+    const run = spawnSync('java', ['-Xmx192m', '-cp', out, 'dev.ruu.app0.BridgeHarness'], { encoding: 'utf8' });
     const log = String(run.stdout) + String(run.stderr);
     const last = log.trim().split('\n').pop();
-    assert.equal(run.status, 0, `the bridge harness failed:\n${log.slice(-2000)}`);
+    assert.equal(run.status, 0, `the bridge harness failed (status ${run.status}, signal ${run.signal}):\n${log.slice(-2000)}`);
     assert.match(last, /^pass=\d+ fail=0$/, `the harness must end with pass=N fail=0, got "${last}"`);
 
     // The batch case is the one that justifies the service, so its line is asserted by name: one
