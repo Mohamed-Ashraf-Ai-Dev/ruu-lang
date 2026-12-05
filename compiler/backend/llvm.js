@@ -13615,8 +13615,15 @@ void ruu_rt_set_args(int argc, char** argv) {
   // which reads as "the flag did nothing". Refuse it loudly instead.
   for (int i = 1; i < argc; i++) {
     if (argv[i] && (strcmp(argv[i], "--net-allow") == 0 || strncmp(argv[i], "--net-allow=", 12) == 0)) {
+#if defined(RUU_ANDROID)
+      // Logcat is where an app's developer reads this, and this runtime is a library there: exiting
+      // would kill the host process for a flag that has no meaning without a shell, and the next
+      // change to argv handling would arm it.
+      __android_log_write(6, "ruu", "ruu: --net-allow is a build flag, not a run flag: pass it to ruu build (the allowed hosts are baked into this binary at build time)");
+#else
       fprintf(stderr, "ruu: --net-allow is a build flag, not a run flag: pass it to ruu build (the allowed hosts are baked into this binary at build time)\n");
       exit(2);
+#endif
     }
   }
   ruu_argc_v = argc; ruu_argv_v = argv;
