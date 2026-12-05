@@ -1321,6 +1321,12 @@ function crossEmit(zig, ll, target, opts, prof) {
     // the runtime is compiled with __int128 spelled as that.
     const sqlLibs = sqliteLink(target, ll);
     const defs = [
+      // RUU_NO_FB follows the target, not whether a framebuffer seam is linked: a cross target
+      // that links its own seam still compiles the stub branch, and its img:: calls then trap
+      // saying they have no seam they do have. Known limitation, written down rather than
+      // rediscovered later: the flag would have to be derived from whether a shim was linked,
+      // which is a change to this build's flag logic, not a one-liner. It is loud and wrong
+      // instead of silent and wrong, which is why it was left for its own change.
       ...(target.kind === 'android' ? ['-DRUU_ANDROID'] : ['-DRUU_NO_FB']),
       ...(target.kind === 'android' && opts.androidGfx ? ['-DRUU_GFX'] : []),
       ...(target.int32 ? ['-std=gnu2x', '-D__int128=_BitInt(128)'] : []),
@@ -15508,20 +15514,35 @@ int64_t ruu_std_img_px(int64_t hd, int64_t x, int64_t y) {
 #if defined(RUU_NO_FB)
 // A cross build for another OS has no framebuffer seam: nothing links fb/shim_env.c for it, and
 // an executable with an undefined weak reference does not link at all on Mach-O ("undefined symbol:
-// _ruu_gfx_fb_blend_row", which is how the x86_64-macos cross target failed). So img::blit is a
-// stub that answers 0 - not drawn - instead of a call into a symbol that is not there. A host build
-// keeps the weak reference below, which a build that links the seam resolves, and android-gfx
-// defines the symbol outright.
+// _ruu_gfx_fb_blend_row", which is how the x86_64-macos cross target failed). So the four drawing
+// entry points exist here as stubs, and every one of them traps.
+//
+// They used to answer 0 - "not drawn" - and that is the failure this file is written against
+// everywhere else: a program that believes it drew a frame. There is no caller in this branch that
+// legitimately expects nothing to happen; a program that calls img::blit on a target with no
+// framebuffer wants a frame, and the honest answer is a trap that names what is missing, not a
+// silent no-op that leaves the caller's own output looking fine. A host build keeps the weak
+// reference below, which a build that links the seam resolves, and android-gfx defines the symbol
+// outright; neither reaches this branch.
+static int64_t ruu_img_no_fb(const char* what) {
+  ruu_rt_trap("<img>", 0, 0, "img", what);
+  return 0; // ruu_rt_trap does not return; this keeps the C compiler happy.
+}
 int64_t ruu_std_img_blit(int64_t hd, int64_t dx, int64_t dy, int64_t dw, int64_t dh) {
   (void)hd; (void)dx; (void)dy; (void)dw; (void)dh;
-  return 0;
+  return ruu_img_no_fb("img::blit needs a framebuffer and this target has no fb seam: build for the host or for android, or link one built from fb/shim_env.c (zig cc -O2 -mcpu=baseline -c fb/shim_env.c && ar rcs libshimenv.a shim_env.o)");
 }
-// img::blit_row goes with it: it calls the same seam, so on a cross target it would be the same
-// undefined symbol that failed the Mach-O link. A stub that answers 0 - not drawn - keeps the
-// cross target linking, and every target with a framebuffer gets the real one below.
 int64_t ruu_std_img_blit_row(const char* v, int64_t off, int64_t len, int64_t x, int64_t y) {
   (void)v; (void)off; (void)len; (void)x; (void)y;
-  return 0;
+  return ruu_img_no_fb("img::blit_row needs a framebuffer and this target has no fb seam: build for the host or for android, or link one built from fb/shim_env.c");
+}
+int64_t ruu_std_img_blit_rect(const char* v, int64_t w, int64_t c0, int64_t r0, int64_t cols, int64_t rows, int64_t x, int64_t y) {
+  (void)v; (void)w; (void)c0; (void)r0; (void)cols; (void)rows; (void)x; (void)y;
+  return ruu_img_no_fb("img::blit_rect needs a framebuffer and this target has no fb seam: build for the host or for android, or link one built from fb/shim_env.c");
+}
+int64_t ruu_std_img_blit_rect_scaled(const char* v, int64_t w, int64_t h, int64_t dw, int64_t dh, int64_t c0, int64_t r0, int64_t cols, int64_t rows, int64_t x, int64_t y) {
+  (void)v; (void)w; (void)h; (void)dw; (void)dh; (void)c0; (void)r0; (void)cols; (void)rows; (void)x; (void)y;
+  return ruu_img_no_fb("img::blit_rect_scaled needs a framebuffer and this target has no fb seam: build for the host or for android, or link one built from fb/shim_env.c");
 }
 #else
 #if !(defined(RUU_ANDROID) && defined(RUU_GFX))

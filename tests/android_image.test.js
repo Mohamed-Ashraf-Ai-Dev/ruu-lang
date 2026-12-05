@@ -5,7 +5,7 @@
 // the opaque centre shows the sprite colour. A host render is not a device run.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, existsSync, rmSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +21,27 @@ test('the row blend behind img::blit has one source, shared by the runtime and t
   assert.match(shim, /#include "\.\.\/compiler\/backend\/fbrow\/blend_row\.h"/);
   assert.ok(rt.includes('${FB_BLEND_ROW_SRC}') && rt.includes("'./fbrow/blend_row.h'"));
   for (const [name, text] of [['shim_env.c', shim], ['llvm.js', rt]]) assert.ok(!/src\[0\] \* a/.test(text), `${name} must not carry its own copy of the blend arithmetic`);
+});
+
+test('a cross target with no framebuffer links, and its img:: stubs say why they cannot draw', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+  // RUU_NO_FB is defined for a cross target: nothing links fb/shim_env.c for it, and on Mach-O an
+  // undefined weak reference does not link at all. The four drawing entry points exist there as
+  // stubs, and each traps with a message naming the missing seam instead of answering 0 - "not
+  // drawn" - which the caller reads as a frame that was drawn. Both halves are asserted: the link
+  // succeeds, and the message is in the linked binary, which is only true if the stub compiled and
+  // was kept.
+  const d = mkdtempSync(join(tmpdir(), 'ruu-crossstub-'));
+  try {
+    const src = join(d, 'probe.ruu');
+    writeFileSync(src, 'fn main() {\n  var px: Vec<uint32> = Vec::new();\n  var i = 0;\n  while i < 4 { px.push(4294901760 as uint32); i += 1; }\n  print(to_string(img::blit_rect(&px, 2, 0, 0, 2, 2, 0, 0)));\n  print(to_string(img::blit(0, 0, 0, 0, 0)));\n}\n');
+    const out = join(d, 'out');
+    const b = spawnSync(process.execPath, [ruu, 'build', src, '--backend=llvm', '--target=x86_64-macos', `--out=${out}`], { encoding: 'utf8' });
+    assert.equal(b.status, 0, b.stderr);
+    const exe = readFileSync(join(out, 'program'));
+    assert.match(exe.toString('latin1'), /needs a framebuffer and this target has no fb seam/, 'the stub must be in the binary, and it must say what is missing');
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
 });
 
 test('the bench example draws with the same draw.ruu as the image example, not a stale copy', () => {
