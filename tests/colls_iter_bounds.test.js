@@ -7,6 +7,11 @@
 //   tests/stdruu/colls_iter_hang.ruu    the cases where a wrong implementation loops for ever.
 //                                       Run with a short timeout; a child that had to be killed
 //                                       fails the test instead of hanging the suite.
+//   tests/stdruu/iter_props.ruu         invariants for the iterator module: a stream and its
+//                                       collected Vec agree, take/skip match take/drop, chunks
+//                                       rebuild through flat_map, enumerate positions, zip pairs,
+//                                       step_by picks every k-th, and the while/scan adapters
+//                                       compose as their names say.
 //   tests/stdruu/colls_props.ruu        invariants for the older colls functions: sort stability,
 //                                       dedup order, rotate and split round trips, take and drop,
 //                                       windows, binary search over sorted data, the numeric
@@ -31,7 +36,7 @@ const ruu = (...a) => spawnSync(process.execPath, ['bin/ruu.js', ...a], { encodi
 const NOISE = /\(node:\d+\)[^\n]*\n|\(Use `node[^\n]*\n/g;
 const HANG_TIMEOUT = 20000;
 
-const PROGRAMS = ['colls_iter_bounds', 'colls_iter_hang', 'colls_iter_props', 'colls_props'];
+const PROGRAMS = ['colls_iter_bounds', 'colls_iter_hang', 'colls_iter_props', 'colls_props', 'iter_props'];
 const BACKENDS = ['interp', 'js', 'llvm', 'wasm'];
 
 function build(name, backend) {
