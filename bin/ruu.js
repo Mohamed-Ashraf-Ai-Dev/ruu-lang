@@ -100,9 +100,9 @@ const KNOWN_FLAGS = new Set(['-v', '-h', '--help', '--wasm', '--report-gate', '-
   '--allow', '--fs-root', '--fs-open', '--cap', '--net-allow', '--module-root',
   '--registry', '--rev', '--name', '--port',
   '--package', '--icon', '--permission', '--type', '--keystore', '--key-alias', '--keystore-pass-file', '--version-code', '--version-name', '--cn', '--alias',
-  '--include-dependencies', '--test-steps', '--test-timeout-ms',
+  '--include-dependencies', '--test-steps', '--test-timeout-ms', '--warn',
 ]);
-const NO_VALUE_FLAGS = new Set(['-v', '-h', '--help', '--wasm', '--version', '--lto', '--check', '--quiet', '--deps-only', '--fs-open', '--include-dependencies', '--android-gfx', '--no-fullscreen', '--report-gate', '--full-bleed']);
+const NO_VALUE_FLAGS = new Set(['-v', '-h', '--help', '--wasm', '--version', '--lto', '--check', '--quiet', '--deps-only', '--fs-open', '--include-dependencies', '--android-gfx', '--no-fullscreen', '--report-gate', '--full-bleed', '--warn']);
 for (const f of flags) {
   const name = f.includes('=') ? f.slice(0, f.indexOf('=')) : f;
   if (!KNOWN_FLAGS.has(name) && !KNOWN_FLAGS.has(f)) {
@@ -428,7 +428,7 @@ try {
   if (cmd === 'check' || cmd === 'run' || cmd === 'test') {
     if (!file) usage();
     const ctx = await projectFor(file);
-    const r = loadFile(file, ctx);
+    const r = loadFile(file, { ...ctx, warnings: argv.includes('--warn') });
     for (const note of r.notes ?? []) console.error(`ruu: ${note}`);
     const errors = r.diagnostics.filter((d) => d.severity === 'error');
     const capErrors = await capabilityErrors(file, r.modules);
@@ -610,7 +610,7 @@ try {
       process.exit(1);
     }
     const buildCtx = await projectFor(file);
-    const preloaded = loadFile(file, buildCtx);
+    const preloaded = loadFile(file, { ...buildCtx, warnings: argv.includes('--warn') });
     for (const note of preloaded.notes ?? []) console.error(`ruu: ${note}`);
     const buildCaps = await capabilityErrors(file, preloaded.modules);
     if (buildCaps.length) { for (const l of buildCaps) console.error(l); process.exit(1); }

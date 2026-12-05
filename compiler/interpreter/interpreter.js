@@ -1049,7 +1049,7 @@ export function load(src) {
 export function loadFile(path, opts = {}) {
   const loaded = loadModules(path, opts);
   loaded.program = withPrelude(loaded.program);
-  const res = check(loaded.program, { file: path });
+  const res = check(loaded.program, { file: path, warnings: !!opts.warnings });
   const hidden = loaded.diagnostics.filter(d => d.code === 'E0404');
   const diagnostics = [...loaded.diagnostics, ...res.diagnostics.filter(d =>
     !(d.code === 'E0100' && hidden.some(h => h.file === d.file && h.line === d.line && h.col === d.col)))];
