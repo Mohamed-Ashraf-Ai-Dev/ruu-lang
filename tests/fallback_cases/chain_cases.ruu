@@ -1,0 +1,60 @@
+// Step 6: the five fallback cases from the HarfBuzz reference (/tmp/realfont/fallback_ref.py),
+// itemized against the chain [NotoSansCJK#0, DejaVuSans] read with the metrics-only path.
+import ttf;
+import sysfont;
+import itemize;
+
+fn case(label: string, cps: &Vec<int64>, chain: &Vec<ttf::Font>) {
+  let items = itemize::itemize_from(cps, chain, 0);
+  let rs = itemize::runs(&items);
+  var faces: string = "";
+  var gids: string = "";
+  var advs: string = "";
+  var i: uint64 = 0;
+  while i < items.len() {
+    if i > 0 { faces = faces + ","; gids = gids + ","; advs = advs + ","; }
+    let f = &chain[items[i].font as uint64];
+    let g = ttf::glyph_id(f, items[i].cp);
+    faces = faces + to_string(items[i].font);
+    gids = gids + to_string(g);
+    advs = advs + to_string(ttf::advance(f, g));
+    i += 1;
+  }
+  print(label + " faces=" + faces + " gids=" + gids + " adv=" + advs + " runs=" + to_string(rs.len()) + " missing=" + to_string(itemize::missing_count(&items)));
+}
+
+fn main() {
+  var chain: Vec<ttf::Font> = Vec::new();
+  match sysfont::open_metrics(&sysfont::Candidate { path: "/tmp/realfont/NotoSansCJK-Regular.ttc", index: 0 }) {
+    Ok(o) => { chain.push(o.font); }
+    Err(e) => { print("cjk_failed=" + e.code); }
+  }
+  match sysfont::open_metrics(&sysfont::Candidate { path: "/tmp/realfont/DejaVuSans.ttf", index: 0 }) {
+    Ok(o) => { chain.push(o.font); }
+    Err(e) => { print("lat_failed=" + e.code); }
+  }
+  print("chain=" + to_string(chain.len()));
+  var c_arabic_han_arabic: Vec<int64> = Vec::new();
+  c_arabic_han_arabic.push(1576);
+  c_arabic_han_arabic.push(19968);
+  c_arabic_han_arabic.push(1576);
+  case("arabic-han-arabic", &c_arabic_han_arabic, &chain);
+  var c_han_line_start: Vec<int64> = Vec::new();
+  c_han_line_start.push(19968);
+  c_han_line_start.push(65);
+  case("han-line-start", &c_han_line_start, &chain);
+  var c_han_line_end: Vec<int64> = Vec::new();
+  c_han_line_end.push(65);
+  c_han_line_end.push(19968);
+  case("han-line-end", &c_han_line_end, &chain);
+  var c_digit_between: Vec<int64> = Vec::new();
+  c_digit_between.push(1576);
+  c_digit_between.push(49);
+  c_digit_between.push(19968);
+  case("digit-between", &c_digit_between, &chain);
+  var c_mark_before_han: Vec<int64> = Vec::new();
+  c_mark_before_han.push(1576);
+  c_mark_before_han.push(1614);
+  c_mark_before_han.push(19968);
+  case("mark-before-han", &c_mark_before_han, &chain);
+}
