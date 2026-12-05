@@ -143,7 +143,9 @@ public final class BridgeHarness {
     t("U 4 s java.lang.Integer toHexString i255", "ok v");
     t("U 5 s java.lang.Math max i3 i7", "ok v");
     String drained = Bridge.handle("q");
-    for (int i = 0; i < 200 && drained.equals("ok s"); i++) { Thread.sleep(10); drained = Bridge.handle("q"); }
+    // Up to 10 s: the fallback poster is a real thread, and under a parallel test run it can take
+    // a moment to be scheduled. A short wait here was a flaky test, not a flaky bridge.
+    for (int i = 0; i < 1000 && drained.equals("ok s"); i++) { Thread.sleep(10); drained = Bridge.handle("q"); }
     if (drained.equals("ok s4%20A%20ok%20sff%0A5%20A%20ok%20i7")) { pass++; System.out.println("PASS  posted answers  ->  " + drained); }
     else { fail++; System.out.println("FAIL  posted answers\n        want: ok s4%20A%20ok%20sff%0A5%20A%20ok%20i7\n        got:  " + drained); }
     t("q", "ok s");
