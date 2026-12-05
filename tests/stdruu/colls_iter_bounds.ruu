@@ -160,7 +160,12 @@ fn main() {
   failures = failures + check((colls::percentile_float(&pf, 0.25) ?? -1.0) == 17.5, "percentile 0.25");
   failures = failures + check((colls::percentile_float(&pf, -1.0) ?? -1.0) == 10.0, "percentile clamped low");
   failures = failures + check((colls::percentile_float(&pf, 2.0) ?? -1.0) == 40.0, "percentile clamped high");
-  failures = failures + check((colls::percentile_float(&pf, nanv) ?? -1.0) == 10.0, "percentile NaN fraction");
+  // A percentile only exists for a fraction in [0, 1], and NaN is not one: the answer is NaN, not
+  // the smallest item, which is a number the caller never asked for. A self-inequality is the only
+  // test a NaN passes, and `?? 0.0` keeps the none case out of the comparison it would pass.
+  let pn = colls::percentile_float(&pf, nanv);
+  failures = failures + check(!core::is_none(pn), "percentile NaN fraction is some");
+  failures = failures + check((pn ?? 0.0) != (pn ?? 0.0), "percentile NaN fraction is NaN");
   let p1: Vec<float64> = Vec::from([7.5]);
   failures = failures + check((colls::percentile_float(&p1, 0.9) ?? -1.0) == 7.5, "percentile single");
   let unsorted: Vec<float64> = Vec::from([40.0, 10.0, 30.0, 20.0]);
