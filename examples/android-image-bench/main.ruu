@@ -47,8 +47,9 @@ fn verdict(hundredths: int64) -> string {
   return "too slow for 60 Hz (16.67 ms)";
 }
 
-// mode 0: clear only, 1: comp::blit_img (native row blend), 2: Ruu bilinear scaled, 3: img::blit,
-// 4: comp::blit_img_ref (per-pixel Ruu, the reference). Returns hundredths of ms per frame.
+// mode 0: clear only, 1: comp::blit_img (native rows), 2: comp::blit_img_scaled (nearest rows),
+// 3: img::blit, 4: comp::blit_img_ref (per-pixel, the reference), 5: comp::blit_img_bilinear.
+// Returns hundredths of ms per frame.
 fn run(c: &mut gfx::Canvas, mode: int32, frames: int64, s: &comp::Img, big: &comp::Img, hd: int64) -> int64 {
   var round: int64 = 0;
   var t0: int64 = 0;
@@ -68,6 +69,7 @@ fn run(c: &mut gfx::Canvas, mode: int32, frames: int64, s: &comp::Img, big: &com
           if mode == 2 { comp::blit_img_scaled(c, big, x, y, 32, 32); }
           if mode == 3 { img::blit(hd, x as int64, y as int64, 32, 32); }
           if mode == 4 { comp::blit_img_ref(c, s, x, y); }
+          if mode == 5 { comp::blit_img_bilinear(c, big, x, y, 32, 32); }
           i += 1;
         }
       }
@@ -90,6 +92,7 @@ fn main() {
   let h2 = run(&mut c, 2, 20, &s, &big, hd);
   let h3 = run(&mut c, 3, 200, &s, &big, hd);
   let h4 = run(&mut c, 4, 20, &s, &big, hd);
+  let h5 = run(&mut c, 5, 20, &s, &big, hd);
   let ink = gfx::rgb(180, 220, 180);
   gfx::clear(&mut c, gfx::rgb(24, 28, 40));
   gfx::draw_text(&mut c, "sprite bench: milliseconds per frame", 30, 60, 3, gfx::rgb(235, 240, 250));
@@ -98,16 +101,18 @@ fn main() {
   gfx::draw_text(&mut c, ms2(h0) + " ms", 30, 280, 4, gfx::rgb(235, 240, 250));
   gfx::draw_text(&mut c, "comp::blit_img (native rows):", 30, 400, 3, ink);
   gfx::draw_text(&mut c, ms2(h1) + " ms   " + verdict(h1), 30, 450, 3, gfx::rgb(235, 240, 250));
-  gfx::draw_text(&mut c, "Ruu loop, bilinear scaled:", 30, 570, 3, ink);
+  gfx::draw_text(&mut c, "comp::blit_img_scaled (nearest rows):", 30, 570, 3, ink);
   gfx::draw_text(&mut c, ms2(h2) + " ms   " + verdict(h2), 30, 620, 3, gfx::rgb(235, 240, 250));
   gfx::draw_text(&mut c, "img::blit (native):", 30, 740, 3, ink);
   gfx::draw_text(&mut c, ms2(h3) + " ms   " + verdict(h3), 30, 790, 3, gfx::rgb(235, 240, 250));
   gfx::draw_text(&mut c, "comp::blit_img_ref (per-pixel Ruu):", 30, 900, 3, ink);
   gfx::draw_text(&mut c, ms2(h4) + " ms   " + verdict(h4), 30, 950, 3, gfx::rgb(235, 240, 250));
-  gfx::draw_text(&mut c, "each line includes the clear. 20 frames", 30, 1120, 2, gfx::rgb(160, 170, 190));
-  gfx::draw_text(&mut c, "for the slow loops, 200 for the fast ones;", 30, 1160, 2, gfx::rgb(160, 170, 190));
-  gfx::draw_text(&mut c, "3 warm-up frames each, clock = 1 ms.", 30, 1200, 2, gfx::rgb(160, 170, 190));
-  print("clear " + ms2(h0) + " ms; blit_img " + ms2(h1) + " ms; bilinear " + ms2(h2) + " ms; img::blit " + ms2(h3) + " ms; blit_img_ref " + ms2(h4) + " ms");
+  gfx::draw_text(&mut c, "comp::blit_img_bilinear (not per-frame):", 30, 1060, 3, ink);
+  gfx::draw_text(&mut c, ms2(h5) + " ms   " + verdict(h5), 30, 1110, 3, gfx::rgb(235, 240, 250));
+  gfx::draw_text(&mut c, "each line includes the clear. 20 frames", 30, 1260, 2, gfx::rgb(160, 170, 190));
+  gfx::draw_text(&mut c, "for the slow loops, 200 for the fast ones;", 30, 1300, 2, gfx::rgb(160, 170, 190));
+  gfx::draw_text(&mut c, "3 warm-up frames each, clock = 1 ms.", 30, 1340, 2, gfx::rgb(160, 170, 190));
+  print("clear " + ms2(h0) + " ms; blit_img " + ms2(h1) + " ms; nearest scaled " + ms2(h2) + " ms; img::blit " + ms2(h3) + " ms; blit_img_ref " + ms2(h4) + " ms; bilinear " + ms2(h5) + " ms");
   unsafe {
     ruu_gfx_blit(0, 0);
     ruu_gfx_swap();

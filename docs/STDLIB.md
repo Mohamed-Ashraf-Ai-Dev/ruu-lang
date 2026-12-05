@@ -136,7 +136,7 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
-function. 320 functions in total across 18 modules (binary 20, collections 51, core 15, ffi 5, fs 19, img 7, io 6,
+function. 321 functions in total across 18 modules (binary 20, collections 51, core 15, ffi 5, fs 19, img 8, io 6,
 json 23, math 41, net 14, os 3, process 2, reflect 2, sql 24, string 41, testing 11, text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
 ### core
@@ -526,9 +526,12 @@ can collect failures and print a report. `require` raises a language-level trap,
 `img::width(h)`, `img::height(h)` and `img::px(h, x, y)` (RGBA as `r<<24|g<<16|b<<8|a`, 0 outside
 the image) read it, `img::blit(h, dx, dy, dw, dh)` draws it into the gfx framebuffer at (dx, dy),
 scaled by nearest neighbour to dw x dh, with its alpha respected (1 when drawn, 0 for a bad handle or a
-target with no framebuffer), `img::blit_row(px, off, len, x, y)` does the same for one row of a
-`Vec<uint32>` of `r<<24|g<<16|b<<8|a` pixels (the path `comp::blit_img` takes, one call per row
-instead of one per pixel, through the same row blend), and `img::free(h)` releases the pixels. Decoding is native (vendored
+target with no framebuffer), `img::blit_rect(px, w, c0, r0, cols, rows, x, y)` does the same for a visible
+rectangle of a `Vec<uint32>` of `r<<24|g<<16|b<<8|a` pixels (the path `comp::blit_img` takes: one call
+per sprite instead of one per pixel, through the same row blend, with the clip arithmetic left in Ruu),
+`img::blit_rect_scaled(px, w, h, dw, dh, c0, r0, cols, rows, x, y)` does the same for a
+nearest-neighbour scaled draw (source column `(c * w) / dw`, the rule `img::blit` uses), and
+`img::free(h)` releases the pixels. Decoding is native (vendored
 stb_image) and only the llvm backend has it: the interpreter and the js backend trap with
 `img::unsupported_backend`, and the wasm backend refuses the call at build time with a located
 `E-BACKEND` naming it (a wasm module cannot call a native archive). A handle left unclosed is the

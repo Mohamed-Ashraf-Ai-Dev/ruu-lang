@@ -9,9 +9,12 @@
 //   img::blit(h, dx, dy, dw, dh) -> int64  draws the image into the gfx framebuffer at (dx, dy),
 //                                 scaled (nearest) to dw x dh, alpha blended; 1 = drawn, 0 = no
 //                                 such handle or no framebuffer on this target
-//   img::blit_row(px, off, len, x, y) -> int64
-//                                 one row of packed RGBA words from a Vec<uint32> at (x, y),
-//                                 blended by the same row blend img::blit uses; 1 = drawn
+//   img::blit_rect(px, w, c0, r0, cols, rows, x, y) -> int64
+//                                 a visible rectangle of packed RGBA words from a Vec<uint32> at
+//                                 (x, y), blended by the same row blend img::blit uses; 1 = drawn
+//   img::blit_rect_scaled(px, w, h, dw, dh, c0, r0, cols, rows, x, y) -> int64
+//                                 the same for a nearest-neighbour scaled draw, source column
+//                                 (c * w) / dw, the rule img::blit uses
 //   img::free(h) -> int64         releases the decoded pixels
 import { BadArg, safe } from './values.js';
 
@@ -23,6 +26,7 @@ export function register(reg) {
   reg.define('img::height', 1, safe(native));
   reg.define('img::px', 3, safe(native));
   reg.define('img::blit', 5, safe(native));
-  reg.define('img::blit_row', 5, safe(native));
+  reg.define('img::blit_rect', 8, safe(native));
+  reg.define('img::blit_rect_scaled', 11, safe(native));
   reg.define('img::free', 1, safe(native));
 }

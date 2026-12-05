@@ -83,7 +83,7 @@ const ACCEPTED_BY_LLVM = new Set([
   'os::args', 'os::env', 'os::exit', 'process::run', 'process::spawn', 'ffi::open', 'ffi::sym', 'ffi::close', 'ffi::call_i64', 'ffi::call_f64', 'string::is_ascii', 'string::is_valid_identifier', 'string::is_numeric_text', 'string::has_control_chars', 'string::max_len_ok', 'string::is_alphabetic', 'string::is_digit', 'string::is_alphanumeric', 'string::is_whitespace', 'string::is_uppercase', 'string::is_lowercase', 'string::is_punctuation', 'string::format_int',
   'math::decimal_mul', 'math::rounding_modes', 'collections::sort_decimal',
   'net::https_get',
-  'img::width', 'img::height', 'img::px', 'img::blit', 'img::blit_row', 'img::free',
+  'img::width', 'img::height', 'img::px', 'img::blit', 'img::blit_rect', 'img::blit_rect_scaled', 'img::free',
   'text::font_free', 'text::font_glyphs', 'text::font_ascent', 'text::font_descent', 'text::font_height',
   'text::shape', 'text::run_free', 'text::run_len', 'text::run_width', 'text::run_rtl', 'text::run_gid',
   'text::run_xadv', 'text::run_xoff', 'text::run_yoff', 'text::run_cluster', 'text::glyph_render',

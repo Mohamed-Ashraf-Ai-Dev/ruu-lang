@@ -55,8 +55,8 @@ pub fn draw_scene(c: &mut gfx::Canvas, sprite: comp::Img, status: string) {
   gfx::draw_text(c, "ruu image demo", 40, 80, 4, gfx::rgb(235, 240, 250));
   gfx::draw_text(c, status, 40, 180, 2, gfx::rgb(180, 220, 180));
   comp::blit_img(c, sprite, 60, 360);
-  comp::blit_img_scaled(c, sprite, 300, 420, 192, 192);
-  comp::blit_img_scaled(c, sprite, 120, 800, 600, 600);
+  comp::blit_img_bilinear(c, sprite, 300, 420, 192, 192);
+  comp::blit_img_bilinear(c, sprite, 120, 800, 600, 600);
   native_row(c);
 }
 

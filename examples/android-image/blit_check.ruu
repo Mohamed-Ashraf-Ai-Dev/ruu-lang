@@ -37,6 +37,26 @@ fn main() {
     if !same { ok = false; }
     i += 1;
   }
+  // Scaled, nearest: the per-pixel reference, the native row path, and img::blit's own nearest
+  // scaling from a decoded handle must agree at every size, including a downscale and a large one.
+  let sws = [32, 96, 200];
+  let shs = [32, 96, 200];
+  var k: uint64 = 0;
+  while k < 3 {
+    bg(&mut c);
+    comp::blit_img_scaled_ref(&mut c, sprite, 100, 100, sws[k], shs[k]);
+    let ref_sum = gfx::checksum(c);
+    bg(&mut c);
+    comp::blit_img_scaled(&mut c, sprite, 100, 100, sws[k], shs[k]);
+    let row_sum = gfx::checksum(c);
+    bg(&mut c);
+    img::blit(hd, 100, 100, sws[k] as int64, shs[k] as int64);
+    let img_sum = gfx::checksum(c);
+    let same = ref_sum == row_sum && ref_sum == img_sum;
+    print("scaled " + to_string(k) + " ref=" + to_string(ref_sum) + " rows=" + to_string(row_sum) + " img=" + to_string(img_sum) + (if same { " same" } else { " DIFFERENT" }));
+    if !same { ok = false; }
+    k += 1;
+  }
   // Inside a clip rectangle: img::blit draws to the whole framebuffer and ignores the clip, so the
   // two comp paths are held to each other here, and to a whole-canvas sum only through the clip.
   let cxs = [80, 300];
