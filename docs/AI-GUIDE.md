@@ -296,13 +296,20 @@ fn main() {
   var content = kit::box_col(12, kit::pad(24));
   kit::add(&mut content, kit::tapp_bar(&t, &tk, "Tasks"));
   kit::add(&mut content, kit::tlist_row(&t, &tk, "Buy milk", "", 1));
-  kit::add(&mut content, kitbutton::button("Add", 2, kit::fill(1), kit::fixed(56), &kitbutton::default_style()));
+  kit::add(&mut content, kitbutton::button("Add", 2, kit::fixed(56), kit::fill(1), &kitbutton::default_style()));
   var st = kitbutton::new_state(24);
   kitbutton::register(&mut st, 2, kitbutton::default_style());
   // Draw the tree every frame and feed touch::poll() events into the widgets; see
   // examples/kit-demo/kitdemo.ruu for the full loop (layout, scroll, hit testing, redraw).
 }
 ```
+
+The two sizes on a child are read **along the parent first, across it second**. This tree is a
+column, so the first size is the button's height and the second is its width: `kit::fixed(56),
+kit::fill(1)` is a 56 px tall button across the full width. Reversed - which is what an earlier
+version of this example said - it lays out 56 px wide and the full height instead. Measured with
+`kit::layout` on a 1080x2280 surface with the column's 24 px pad: the corrected order gives w=1032
+h=56, the reversed one gives w=56 h=2232. In a row the first size is the width.
 
 The full loop - layout the tree, draw it, poll `touch::poll()`, hand each event to
 `kitscroll::on_event` and `kitbutton::on_event_in`, then `kitbutton::take_tapped` - is in
@@ -419,17 +426,29 @@ What a Ruu app can do now, verified where it says so:
   `sqlite` is available as a module; treat it as host-verified only until you run it on a device.
 - **Network**: `net::` is HTTP only and only to hosts you allow at build time. There is no TLS
   client for arbitrary hosts in the `js` backend, and Android network use is not verified here.
-- **Android services**: `channel::call` gives `gps`, `notify`, `share`, `clipboard_get`,
-  `clipboard_set`, `perm_granted`, `perm_request` and `pick` (file picker) through the wrapper.
+- **Android services**: `channel::` has 34 public functions, all over the wrapper's one
+  `channel::call` path: `call` itself, the original eight (`gps`, `notify`, `share`,
+  `clipboard_get`, `clipboard_set`, `perm_granted`, `perm_request`, `pick`), plus `ping`, `toast`,
+  `battery`, `net`, `open_url`, `open_app`, `camera_capture`, `save_file`, `share_file`,
+  `record_start`, `record_stop`, `alarm_set`, `alarm_cancel`, `alarm_list`, `alarm_selftest`,
+  `wake_acquire`, `wake_release`, `wake_state`, `vibrate`, `vibrate_pattern`, `vibrate_stop`,
+  `fsvc_start`, `fsvc_stop`, `fsvc_state` and `poll`. Signatures are in `docs/STDLIB.md`.
+- **Concurrency**: real workers, not an inline queue. `concurrent::spawn_int64` and
+  `join_int64` with move-only handles, bounded int64/string/bytes channels with blocking send and
+  receive, `AtomicInt64` and `AtomicBool`, `MutexInt64`, lazy int64 futures and structured int64
+  tasks. The interpreter and the Node JS backend run them on worker threads; native LLVM uses
+  POSIX threads on Linux and macOS; the Android and Windows targets build them but have never been
+  run here; WASM and browser JS refuse a concurrency call at build time. `docs/CONCURRENCY.md` is
+  the contract, gate by gate, including what each one refuses and what `atomic { }` is not.
 - **Sound**: `sound` and `webaudio` play files; the Android path goes through the wrapper's
   MediaPlayer.
 - **Fonts and RTL**: the kit draws text from shipped subset fonts with real metrics, kerning and
   ligatures, and Arabic shaping comes from a joining table for the shipped Amiri subset. Complex
   scripts outside those subsets, and system font fallback, are not supported.
 - **Not there yet**: background services, widgets on the home screen, push notifications, Play
-  Store bundles beyond the AAB path in `docs/DISTRIBUTION.md`, JNI beyond the wrapper, threads
-  inside a program (the language is single-threaded; `process::` can start children), and a
-  general text-input widget.
+  Store bundles beyond the AAB path in `docs/DISTRIBUTION.md`, JNI beyond the wrapper, general
+  (non-int64) concurrency payloads and a scheduler behind `await`, and a general text-input widget.
+  `process::` can start child processes; concurrency inside a program is in the bullet above.
 
 ## 9. A worked example
 
