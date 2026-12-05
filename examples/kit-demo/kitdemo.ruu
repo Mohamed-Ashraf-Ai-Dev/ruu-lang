@@ -110,7 +110,18 @@ fn make_content(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
   kit::add(&mut card2, kit::tmuted_leaf(th, tk, "boxes; kit::hit finds"));
   kit::add(&mut card2, kit::tmuted_leaf(th, tk, "the widget you tapped"));
   kit::add(&mut card2, kit::tmuted_leaf(th, tk, "and kitdraw repaints."));
+  kit::add(&mut card2, kit::tmuted_leaf(th, tk, "中文 漢字 device"));
   kit::add(&mut content, card2);
+
+  // CJK: the app embeds no CJK face, so this row is drawn from the device's own fallback font.
+  // It sits above the buttons so the lane screenshot always shows it: if the device chain works,
+  // these are real glyphs; if it does not, the characters draw as .notdef boxes or not at all.
+  var cjk = kit::box_row(tk.sp2, kit::pad2(tk.sp1, tk.sp1));
+  cjk.main_size = kit::fixed(56);
+  cjk.cross_size = kit::fill(1);
+  kit::add(&mut cjk, kit::themed_leaf(th, "中文 漢字", kit::hug(), kit::hug()));
+  kit::add(&mut cjk, kit::tmuted_leaf(th, tk, "device CJK"));
+  kit::add(&mut content, cjk);
 
   var i: int64 = 1;
   while i <= 12 {
@@ -171,6 +182,9 @@ fn selftest() {
   layout_all(&mut chrome, &mut content, &mut sc, &fk.m);
 
   print("font_ok=" + to_string(if fk.ok { 1 } else { 0 }) + " rtl_ok=" + to_string(if fk.ok_rtl { 1 } else { 0 }));
+  // the CJK row is drawn from the device's fallback face, not from an embedded one
+  print(kitfont::device_stats());
+  print("cjk_itemize=" + kitfont::itemize_fonts(&fk, "中文 漢字"));
   print("content_h=" + to_string(sc.content_h) + " max_off=" + to_string(kitscroll::max_offset(&sc)));
   print("toggle=" + to_string(chrome.children[0].children[1].rect.x) + "," + to_string(chrome.children[0].children[1].rect.y));
   print("rtl_x=" + to_string(content.children[15].children[0].rect.x) + " ar_rtl=" + to_string(kittext::is_rtl("العربية")));
