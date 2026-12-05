@@ -113,11 +113,14 @@ fn make_content(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
   kit::add(&mut card2, kit::tmuted_leaf(th, tk, "中文 漢字 device"));
   kit::add(&mut content, card2);
 
-  // CJK: the app embeds no CJK face, so this row is drawn from the device's own fallback font.
+  // CJK: the app embeds no CJK face, so these labels are drawn from the device's own fallback font.
   // It sits above the buttons so the lane screenshot always shows it: if the device chain works,
   // these are real glyphs; if it does not, the characters draw as .notdef boxes or not at all.
-  var cjk = kit::box_row(tk.sp2, kit::pad2(tk.sp1, tk.sp1));
-  cjk.main_size = kit::fixed(56);
+  // A column, not a row: the app's own face cannot measure these characters, so a row
+  // placed the second label where the first one's measured width ended - on top of it.
+  // Stacked, each label gets its own line whatever the device face measures.
+  var cjk = kit::box_col(tk.sp1, kit::pad2(tk.sp1, tk.sp1));
+  cjk.main_size = kit::hug();
   cjk.cross_size = kit::fill(1);
   kit::add(&mut cjk, kit::themed_leaf(th, "中文 漢字", kit::hug(), kit::hug()));
   kit::add(&mut cjk, kit::tmuted_leaf(th, tk, "device CJK"));
