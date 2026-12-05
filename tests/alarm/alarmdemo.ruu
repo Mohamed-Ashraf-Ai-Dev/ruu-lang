@@ -184,11 +184,14 @@ fn do_media() -> bool {
     Err(e) => { print("alarmdemo share error=" + e.code + " " + e.message); ok = false; }
   }
   let rec = d + "/rec.m4a";
-  match channel::record_start(rec, 1500) {
+  // Stop explicitly rather than waiting out the auto-stop: record_stop returns the byte count of a
+  // recording that is still running, and once max_ms has passed there is nothing left to stop, so
+  // it reports channel::rec not_recording - which is what the stdlib documents. max_ms stays as the
+  // safety net for a program that never stops.
+  match channel::record_start(rec, 30000) {
     Ok(b) => {
       print("alarmdemo rec started=" + to_string(b));
-      // Let the auto-stop timer do its work, then ask for the size.
-      android::sleep_ms(2500);
+      android::sleep_ms(800);
       match channel::record_stop() {
         Ok(n) => { print("alarmdemo rec stopped bytes=" + to_string(n)); }
         Err(e) => { print("alarmdemo rec stop_error=" + e.code + " " + e.message); }
