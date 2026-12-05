@@ -1,0 +1,52 @@
+// The sql:: binding calls that tests/sqlite does not already assert: bind_float, bind_bytes,
+// column_bytes, column_name, column_type, errmsg, changes, last_insert_id.
+fn main() {
+  match sql::open(":memory:") {
+    Ok(db) => {
+      match sql::exec(db, "create table t (id integer primary key, name text, score real, raw blob)") {
+        Ok(_) => { print("create ok"); }
+        Err(e) => { print("create err " + e.code); }
+      }
+      match sql::prepare(db, "insert into t (name, score, raw) values (?, ?, ?)") {
+        Ok(st) => {
+          print("bind_text " + to_string(sql::bind_text(st, 1, "alpha")));
+          print("bind_float " + to_string(sql::bind_float(st, 2, 2.5)));
+          print("bind_bytes " + to_string(sql::bind_bytes(st, 3, binary::from_utf8("xy"))));
+          print("step " + to_string(sql::step(st)));
+          match sql::changes(db) { Ok(v) => { print("changes " + to_string(v)); } Err(e) => { print("changes err " + e.code); } }
+          match sql::last_insert_id(db) { Ok(v) => { print("rowid " + to_string(v)); } Err(e) => { print("rowid err " + e.code); } }
+          print("finalize " + to_string(sql::finalize(st)));
+        }
+        Err(e) => { print("prepare err " + e.code); }
+      }
+      match sql::prepare(db, "select id, name, score, raw from t") {
+        Ok(st) => {
+          print("select step " + to_string(sql::step(st)));
+          print("cols " + to_string(sql::column_count(st)));
+          print("name0 " + sql::column_name(st, 0));
+          print("name1 " + sql::column_name(st, 1));
+          print("name2 " + sql::column_name(st, 2));
+          print("name3 " + sql::column_name(st, 3));
+          print("type0 " + to_string(sql::column_type(st, 0)));
+          print("type1 " + to_string(sql::column_type(st, 1)));
+          print("type2 " + to_string(sql::column_type(st, 2)));
+          print("type3 " + to_string(sql::column_type(st, 3)));
+          print("int0 " + to_string(sql::column_int(st, 0)));
+          print("text1 " + sql::column_text(st, 1));
+          print("float2 " + to_string(sql::column_float(st, 2)));
+          print("bytes3 " + binary::hex_encode(sql::column_bytes(st, 3)));
+          print("next " + to_string(sql::step(st)));
+          print("finalize " + to_string(sql::finalize(st)));
+        }
+        Err(e) => { print("prepare err " + e.code); }
+      }
+      match sql::exec(db, "insert into t (id, name) values (1, 'dup')") {
+        Ok(_) => { print("dup accepted"); }
+        Err(e) => { print("dup refused " + e.code); }
+      }
+      print("errmsg non-empty " + to_string(len(sql::errmsg(db)) > 0));
+      print("close " + to_string(sql::close(db)));
+    }
+    Err(e) => { print("open err " + e.code); }
+  }
+}

@@ -1,0 +1,26 @@
+// Decode a PNG the harness encoded and read the pixels back. img:: is llvm-only.
+fn main() {
+  match fs::read_bytes("oracle.png") {
+    Ok(b) => {
+      let h = img::decode(b);
+      print(to_string(h > 0));
+      print(to_string(img::width(h)));
+      print(to_string(img::height(h)));
+      print(to_string(img::px(h, 0, 0)));
+      print(to_string(img::px(h, 1, 0)));
+      print(to_string(img::px(h, 2, 0)));
+      print(to_string(img::px(h, 0, 1)));
+      print(to_string(img::px(h, 1, 1)));
+      print(to_string(img::px(h, 2, 1)));
+      print(to_string(img::px(h, 3, 0)));
+      print(to_string(img::px(h, 0, 2)));
+      img::free(h);
+      print("freed");
+    }
+    Err(e) => { print("read err " + e.code); }
+  }
+  match fs::read_bytes("broken.png") {
+    Ok(b) => { print("broken " + to_string(img::decode(b))); }
+    Err(e) => { print("read err " + e.code); }
+  }
+}
