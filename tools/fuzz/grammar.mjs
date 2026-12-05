@@ -237,6 +237,21 @@ export function synth(rng) {
   if (shape < 0.35) { // reserved words as names
     return 'fn ' + pick(rng, ['seal', 'ref', 'where', 'move', 'type', 'dyn']) + '() {}\nfn main() { let ' + pick(rng, KEYWORDS) + ' = 1; }';
   }
+  if (shape < 0.4) { // bug class: an enum associated fn that returns the enum, then matched
+    const name = pick(rng, ['make', 'pick', 'next', 'step']);
+    const n = ri(rng, 9);
+    return 'enum E { A, B, C }\nimpl E {\n  fn ' + name + '(n: int64) -> E {\n'
+      + '    if n % 3 == 0 { return E::A; }\n    if n % 3 == 1 { return E::B; }\n    return E::C;\n  }\n}\n'
+      + 'fn main() {\n  let v = E::' + name + '(' + n + ');\n  match v {\n'
+      + '    A => { print("A"); }\n    B => { print("B"); }\n    C => { print("C"); }\n  }\n}\n';
+  }
+  if (shape < 0.45) { // bug class: a user impl on the built-in Vec<T>
+    const which = rng();
+    if (which < 0.34) return 'impl Vec<int64> {\n  fn total(&self) -> int64 {\n    var s: int64 = 0;\n    for x in self { s = s + x; }\n    return s;\n  }\n}\nfn main() {\n  let v: Vec<int64> = Vec::from([1, 2, 3]);\n  print(to_string(v.total()));\n}\n';
+    if (which < 0.67) return 'impl Vec<int64> {\n  fn bump(&mut self) {\n    if self.len() > 0 { self.set(0, self.get(0) + 1); }\n  }\n  fn first_or(&self, d: int64) -> int64 {\n    if self.len() == 0 { return d; }\n    return self.get(0);\n  }\n}\nfn main() {\n  var v: Vec<int64> = Vec::from([5, 6]);\n  v.bump();\n  print(to_string(v.first_or(-1)));\n  let e: Vec<int64> = Vec::new();\n  print(to_string(e.first_or(-1)));\n}\n';
+    if (which < 0.84) return 'impl Vec<string> {\n  fn joined(&self) -> string {\n    return string::join(self, "+");\n  }\n}\nfn main() {\n  let v: Vec<string> = Vec::from(["a", "b"]);\n  print(v.joined());\n}\n';
+    return 'impl<T> Vec<T> {\n  fn second_len(&self) -> uint64 {\n    if self.len() < 2 { return 0; }\n    return self.len() - 1;\n  }\n}\nfn main() {\n  let v: Vec<int64> = Vec::from([1, 2, 3]);\n  print(to_string(v.second_len()));\n}\n';
+  }
   // structured random program, ~65%
   const scope = [];
   const nFns = ri(rng, 3);
