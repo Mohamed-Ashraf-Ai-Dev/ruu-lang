@@ -1,0 +1,14 @@
+// string:: predicates, trimming and integer formatting.
+fn main() {
+  print(string::format_int(42, 0));
+  print(string::format_int(-7, 3));
+  print(string::format_int(1234567, 2));
+  print(to_string(string::is_ascii("abc")) + " " + to_string(string::is_ascii("héllo")));
+  print(to_string(string::is_valid_identifier("a_b1")) + " " + to_string(string::is_valid_identifier("1a")) + " " + to_string(string::is_valid_identifier("a-b")));
+  print(to_string(string::is_numeric_text("123")) + " " + to_string(string::is_numeric_text("12a")) + " " + to_string(string::is_numeric_text("")));
+  print(to_string(string::has_control_chars("a\tb")) + " " + to_string(string::has_control_chars("ab")));
+  print(to_string(string::max_len_ok("abc", 3)) + " " + to_string(string::max_len_ok("abc", 2)));
+  print(to_string(string::is_alphanumeric("a1")) + " " + to_string(string::is_alphanumeric("a 1")) + " " + to_string(string::is_alphanumeric("")));
+  print("[" + string::trim_start("  x ") + "]");
+  print("[" + string::trim_end("  x ") + "]");
+}

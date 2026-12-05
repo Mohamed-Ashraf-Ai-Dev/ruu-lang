@@ -1,0 +1,15 @@
+// time:: calendar helpers on fixed instants.
+fn main() {
+  print(to_string(time::diff_millis(1700000000000, 1699999999000)));
+  print(to_string(time::days_between(0, 86400000)));
+  print(to_string(time::days_between(86400000, 0)));
+  match time::days_in_month(2024, 2) { Ok(n) => { print(to_string(n)); } Err(e) => { print(e.code); } }
+  match time::days_in_month(2023, 2) { Ok(n) => { print(to_string(n)); } Err(e) => { print(e.code); } }
+  match time::days_in_month(2023, 13) { Ok(n) => { print(to_string(n)); } Err(e) => { print(e.code); } }
+  print(time::format_month_name(1700000000000));
+  print(time::format_date(1700000000000));
+  print(time::weekday(1700000000000));
+  print(time::format_iso(1700000000000));
+  print(to_string(time::is_leap_year(2024)) + " " + to_string(time::is_leap_year(2023)));
+  match time::parse_iso("2023-11-14T22:13:20Z") { Ok(ms) => { print(to_string(ms)); } Err(e) => { print(e.code); } }
+}

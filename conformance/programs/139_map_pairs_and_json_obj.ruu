@@ -1,0 +1,33 @@
+// The remaining shared-surface calls: StrMap pairs/values/merge, json::obj, fs::read_range, io::eprint.
+fn main() {
+  let a = collections::smap_set(collections::smap_set(collections::smap_new(), "x", "1"), "y", "2");
+  let b = collections::smap_set(collections::smap_new(), "y", "20");
+  let m = collections::smap_merge(a, b);
+  print(to_string(collections::smap_len(&m)));
+  print(string::join(&collections::smap_keys(&m), ","));
+  print(string::join(&collections::smap_values(&m), ","));
+  var pairs = "";
+  for p in collections::smap_pairs(&m) {
+    pairs = pairs + p.0 + "=" + p.1 + ";";
+  }
+  print(pairs);
+  let ks: Vec<string> = Vec::from(["a", "b"]);
+  let vs: Vec<JsonValue> = Vec::from([json::int(1), json::str("two")]);
+  let o = json::obj(ks, vs);
+  print(json::kind(core::clone(&o)));
+  match json::stringify(core::clone(&o)) { Ok(s) => { print(s); } Err(e) => { print(e.code); } }
+  match fs::write_text("conformance_read_range.txt", "abcdef") {
+    Ok(_) => { print("wrote"); }
+    Err(e) => { print(e.code); }
+  }
+  match fs::read_range("conformance_read_range.txt", 1, 3) {
+    Ok(bytes_v) => { print(binary::hex_encode(bytes_v)); }
+    Err(e) => { print(e.code); }
+  }
+  match fs::read_range("conformance_read_range.txt", 4, 99) {
+    Ok(bytes_v) => { print(binary::hex_encode(bytes_v)); }
+    Err(e) => { print(e.code); }
+  }
+  io::eprint("to stderr\n");
+  print("done");
+}
