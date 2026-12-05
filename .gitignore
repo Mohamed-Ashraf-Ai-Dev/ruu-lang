@@ -21,3 +21,10 @@ zig/
 *.log
 coverage/
 tools/webharness/artifacts/
+
+# Scratch notes from the working trees: never part of the language, ignored so a
+# broad add or an archive step cannot sweep them in
+.item2-plan.md
+.item4-plan.md
+.tls-plan.md
+RESTORE.txt
