@@ -175,12 +175,33 @@ jobs:
       - name: Test (wasm suites, serial lane)
         id: wasm
         continue-on-error: true
-        run: npm run test:wasm
+        env:
+          # Exported here as well as on the PATH: 52 top-level test files read process.env.RUU_ZIG
+          # directly and tests/_fourway.js gates twelve more on it, so a PATH-only zig made those
+          # tests skip their llvm and wasm cases while the job stayed green. The parity tests for
+          # the Vec and enum fixes were among them, which is the one lane those fixes were for.
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -o pipefail
+          npm run test:wasm:tap 2>&1 | tee "$RUNNER_TEMP/wasm.tap"
 
       - name: Test (everything else)
         id: rest
         continue-on-error: true
-        run: npm run test:rest
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -o pipefail
+          npm run test:rest:tap 2>&1 | tee "$RUNNER_TEMP/rest.tap"
+
+      # A skip is not a pass. Every lane's TAP is read by tools/skip-gate.mjs, which fails the job
+      # for any skip whose reason tests/skip-allowlist.txt does not carry. Without this, forgetting
+      # a toolchain turns a whole lane into a no-op that still reports green.
+      - name: Skip gate
+        id: skips
+        continue-on-error: true
+        if: always()
+        run: node tools/skip-gate.mjs "$RUNNER_TEMP/wasm.tap" "$RUNNER_TEMP/rest.tap"
 
       # The one place the job's status comes from: red when any lane failed, green only when all
       # of them passed, and the summary table says which lane was which.
@@ -190,19 +211,25 @@ jobs:
           set -uo pipefail
           wasm='${{ steps.wasm.outcome }}'
           rest='${{ steps.rest.outcome }}'
+          skips='${{ steps.skips.outcome }}'
           {
             echo "| lane | outcome |"
             echo "| --- | --- |"
             echo "| wasm (serial) | $wasm |"
             echo "| everything else | $rest |"
+            echo "| skip gate | $skips |"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "wasm=$wasm rest=$rest"
+          echo "wasm=$wasm rest=$rest skips=$skips"
           bad=0
-          for lane in "wasm:$wasm" "rest:$rest"; do
+          for lane in "wasm:$wasm" "rest:$rest" "skips:$skips"; do
             name="${lane%%:*}"
             outcome="${lane#*:}"
             case "$outcome" in
-              success|skipped) ;;
+              success) ;;
+              skipped)
+                if [ "$name" = "skips" ]; then
+                  echo "::error::the skip gate did not run, so no lane's skips were audited"; bad=1
+                fi ;;
               *) echo "::error::the $name lane did not pass (outcome: $outcome)"; bad=1 ;;
             esac
           done

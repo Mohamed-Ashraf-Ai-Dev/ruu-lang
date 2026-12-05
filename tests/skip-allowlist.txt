@@ -1,0 +1,12 @@
+# Skip reasons the skip gate allows, one per line: `<exact reason>  # <capability: the flag>`
+#
+# Every other skip fails the lane it happened in (tools/skip-gate.mjs). Keep this file short: an
+# entry here is a promise that the capability cannot be present on a runner, not that it happens to
+# be missing today. A missing zig is NOT on this list on purpose - RUU_ZIG is exported to the test
+# lanes, so a zig-dependent skip means the export was lost, and that must be red.
+#
+# The reasons below are the ones a GitHub-hosted runner genuinely cannot satisfy.
+
+no Android SDK here: set ANDROID_HOME to check this  # capability: ANDROID_HOME, the SDK is not installed on a hosted runner
+no Java compiler, android.jar or d8 here  # capability: ANDROID_HOME plus a JDK, neither is on a hosted runner
+no chrome on this machine  # capability: a Chrome binary; the browser suites run where one is installed

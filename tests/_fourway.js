@@ -7,7 +7,21 @@ import { spawnSync } from 'node:child_process';
 
 export const ROOT = join(import.meta.dirname, '..');
 export const RUU = join(ROOT, 'bin', 'ruu.js');
-export const HAVE_ZIG = Boolean(process.env.RUU_ZIG);
+// A missing toolchain is a red lane, not a skipped one. Twelve files ask this question and then
+// skip their llvm and wasm cases when it is false, so a checkout without zig used to report green
+// with two thirds of each file never run - including the parity tests that exist to prove the
+// native backends. Throwing here fails the file instead. RUU_ALLOW_NO_ZIG=1 is for a machine that
+// genuinely cannot have zig; CI never sets it, and tools/skip-gate.mjs fails any skip it did not
+// allow.
+export const HAVE_ZIG = (() => {
+  if (process.env.RUU_ZIG) return true;
+  if (process.env.RUU_ALLOW_NO_ZIG === '1') return false;
+  throw new Error(
+    'RUU_ZIG is not set, so the llvm and wasm lanes cannot run. A missing toolchain must fail the '
+    + 'lane rather than skip it: set RUU_ZIG to a zig binary, or RUU_ALLOW_NO_ZIG=1 on a machine '
+    + 'that cannot have zig.',
+  );
+})();
 export const tmp = () => mkdtempSync(join(tmpdir(), 'ruu-game-'));
 export const clean = (d) => rmSync(d, { recursive: true, force: true });
 
