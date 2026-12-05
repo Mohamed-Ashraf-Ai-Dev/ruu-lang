@@ -445,8 +445,9 @@ What a Ruu app can do now, verified where it says so:
   through the wrapper's reflection bridge, so an API with no typed module is not out of reach. Calls
   go in-process through JNI (`transport()` says `direct`), so a call is microseconds, not a round
   trip; the file channel is still there for UI-thread work (`run_ui`) and as the fallback. No
-  callbacks yet, no permission dialogs, no hidden APIs. Host-verified only: it has not run on a
-  device yet.
+  callbacks into Ruu code: a listener writes into a ring buffer and `next_event()` reads it, and a
+  UI call is posted and answered the same way. No permission dialogs, no hidden APIs. Host-verified
+  only: it has not run on a device yet.
 - **Sound**: `sound` and `webaudio` play files; the Android path goes through the wrapper's
   MediaPlayer.
 - **Fonts and RTL**: the kit draws text from shipped subset fonts with real metrics, kerning and

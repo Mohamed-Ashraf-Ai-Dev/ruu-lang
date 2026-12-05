@@ -167,8 +167,28 @@ around it still answer. On the direct path a batch still saves the per-call entr
 but the reason it exists is the file channel: a screen that reads twenty values pays one trip, not
 twenty.
 
-**What it will not do.** No callbacks: a listener cannot call back into Ruu yet, so anything that
-calls you later still needs a typed service. No lifecycle and no permission dialog: reflection
+**Callbacks: a ring buffer, not a call into Ruu.** `watch(h, "set", "java.util.function.Consumer", 7)`
+builds a `java.lang.reflect.Proxy` for any interface, attaches it by name, and tags what it hears
+with event id 7; `proxy(iface, id)` gives the same proxy as a handle for an API that takes a
+listener as an argument. When it fires, one `InvocationHandler` writes a line into a fixed ring
+buffer (4096 events) and returns the type's default. `post_ui(id, op)` runs one op on the UI thread
+and writes its answer into the same buffer. Ruu drains both with `next_event(ms)` / `poll_events()`
+on its own loop, so a Java thread never calls into the program: a callback cannot run on top of the
+Ruu thread or deadlock it. Order is per producer (a burst of 1000 arrives complete and in order);
+between two threads there is no order to promise, only that nothing is lost. A listener argument
+crosses as a value (string, number, bool, enum name, or an object's class name), not a handle, so a
+burst cannot exhaust the handle table. If the buffer does fill, the drain reports a `dropped` event
+with a count instead of losing events quietly. Releasing a proxy handle frees the handle slot; it
+does not detach the listener, which lives as long as the object it is attached to.
+
+**Why a UI call is posted and not called.** A View method must run on the UI thread, and the Ruu
+thread must not wait for the UI thread: the moment it holds a lock or a handle the UI thread needs,
+that is a deadlock, and the 150 ms poll was never the reason to avoid it. So a UI call is posted and
+answered asynchronously through the same ring buffer as the callbacks. `run_ui()` remains the slow,
+safe, synchronous escape for the cases that genuinely must block.
+
+**What it will not do.** No callbacks *into* Ruu code: there is no way to run Ruu on a Java thread,
+only to be told what happened. No lifecycle and no permission dialog: reflection
 cannot answer a dialog, so those stay `channel` services (`perm_request`, `perm_granted`). No
 hidden APIs: from Android 9 the platform refuses reflection on non-SDK interfaces, so a hidden
 method answers `no_method` even though it exists. The bridge never calls `setAccessible` and reads

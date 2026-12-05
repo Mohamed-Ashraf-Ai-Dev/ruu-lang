@@ -61,8 +61,12 @@
 //   batch is capped at 64 ops. The bridge does not write chan_evt.txt at all.
 //
 // WHAT IT CANNOT DO
-//   - No callbacks. A listener, a result handler, anything that calls back into Ruu, needs a
-//     registry in the wrapper and is not part of this surface yet.
+//   - No callbacks INTO Ruu, on purpose. A listener is a proxy in the wrapper that writes into a
+//     ring buffer, and this module reads it on its own loop (watch, proxy, post_ui, next_event).
+//     Nothing a Java thread does can run on top of the Ruu thread, so no callback can deadlock it.
+//     A listener argument arrives as a value, not a handle: a string, a number, a bool, an enum
+//     name, or an object's class name. A burst that overflows the wrapper's buffer is reported
+//     as a dropped event with a count, never silently.
 //   - No lifecycle and no permission dialog: reflection cannot answer a dialog. Use the channel's
 //     permreq / permcheck services for permissions and keep lifecycle work in the wrapper.
 //   - No hidden Android APIs. From Android 9 the platform refuses reflection on non-SDK
@@ -81,7 +85,7 @@
 //   Err(e) with core::error_code(e) = "androidapi::<code>", where <code> is one of:
 //   no_class, no_method, no_field, not_static, not_instance, not_public, final_field, bad_arg,
 //   bad_handle, bad_index, not_array, ambiguous, threw, too_many_handles, unsupported_type,
-//   bad_op, internal, protocol, no_dir, io, no_wrapper, unknown_service.
+//   bad_op, internal, protocol, no_dir, io, no_wrapper, unknown_service, timeout, not_object.
 //   "threw" is the Android call itself throwing: core::error_message(e) is
 //   "<ExceptionClass>: <message>", e.g. "SecurityException: Permission Denial". "ambiguous" means
 //   two overloads fitted equally and the bridge refuses to guess; pass arg_as() on one argument to
@@ -260,6 +264,10 @@ pub fn parse_value(tok: string) -> Result<Ref> {
   if tag == "h" { return core::ok(Ref { kind: "object", text: "", num: pint(body), flag: false }); }
   return core::err("androidapi::protocol", "unknown tag '" + tag + "' in '" + tok + "'");
 }
+
+// A number from text, 0 when it is not one: for the drop count and other counts the wrapper
+// writes itself.
+pub fn parse_int_or(s: string) -> int64 { return pint(s); }
 
 fn pint(s: string) -> int64 {
   match string::parse_int(s) {
@@ -473,6 +481,160 @@ pub fn to_text(r: Ref) -> string {
   if r.kind == "null" { return "null"; }
   if r.kind == "void" { return ""; }
   return "object h" + to_string(r.num);
+}
+
+// ---- events: listener callbacks and posted UI answers ------------------------------------
+//
+// A listener fires on whatever thread Android calls it on, and a posted call answers on the UI
+// thread. Neither ever calls into Ruu: both write a line into the wrapper's ring buffer and Ruu
+// drains it on its own loop, so a callback cannot run on top of the program or deadlock it.
+//
+//   let sink = androidapi::new_object("fixture.Sink", Vec::new())?;
+//   let h = androidapi::as_handle(sink)?;
+//   androidapi::watch(h, "set", "java.util.function.Consumer", 7)?;   // events tagged 7
+//   androidapi::post_ui(1, "m h" + to_string(view) + " setText sHello")?;
+//   loop {
+//     match androidapi::next_event(2000) {
+//       Ok(e) => { ... e.id, e.kind, e.text ... }
+//       Err(e) => { break; }
+//     }
+//   }
+//
+// One ring buffer carries both producers, because they are one mechanism: the id says which call
+// or listener an event belongs to, and the order inside each producer is the order it happened in.
+// Between two threads there is no order to promise, only that nothing is lost and nothing is
+// reordered within a producer.
+pub struct Event {
+  pub id: int64,
+  pub kind: string,  // "listener", "answer" or "dropped"
+  pub text: string,  // the listener method and its argument tokens, the answer line, or a count
+}
+
+// Events the wrapper has sent and this program has not taken yet. Kept here so a drain of the
+// wrapper's buffer cannot throw away the events after the first one.
+var pending: Vec<Event> = Vec::new();
+
+// Why the last drain failed, if it did. A stale dex answers bad_op for q, and a program that only
+// sees an empty event list would never know the difference between "nothing happened" and "the
+// wrapper does not understand the question". Empty when the last drain worked.
+var event_error: string = "";
+
+pub fn events_error() -> string { return event_error; }
+
+// A proxy for any listener interface, as a handle to pass to any call: the general form, for an
+// API that takes a listener as an argument.
+pub fn proxy(iface: string, id: int64) -> Result<int64> {
+  match first("W " + iface + " " + to_string(id)) {
+    Ok(r) => { return as_handle(r); }
+    Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
+  }
+}
+
+// The same proxy, attached to an object by one of its methods (setOnClickListener, addListener).
+// The handle is the proxy: release it when the object it is attached to is released, and remember
+// that releasing the handle does not detach the listener.
+pub fn watch(target: int64, attach: string, iface: string, id: int64) -> Result<int64> {
+  match first("w h" + to_string(target) + " " + attach + " " + iface + " " + to_string(id)) {
+    Ok(r) => { return as_handle(r); }
+    Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
+  }
+}
+
+// Runs one op on the UI thread and answers it as an event with this id. Returns as soon as the op
+// is posted: the Ruu thread never waits on the UI thread, which is the deadlock this exists to
+// avoid. This is how a View call is made without run_ui()'s 150 ms.
+pub fn post_ui(id: int64, op: string) -> Result<bool> {
+  match first("U " + to_string(id) + " " + op) {
+    Ok(r) => { return core::ok(true); }
+    Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
+  }
+}
+
+// Everything that has happened since the last call, in the order each producer produced it.
+pub fn poll_events() -> Vec<Event> {
+  fill_pending();
+  var out: Vec<Event> = Vec::new();
+  var i: uint64 = 0;
+  while i < pending.len() { out.push(pending[i]); i += 1; }
+  pending = Vec::new();
+  return out;
+}
+
+// One event, waiting up to ms for it. Err("androidapi::timeout") when nothing arrived; events
+// already taken are never lost, they wait in the module.
+pub fn next_event(ms: int64) -> Result<Event> {
+  let t0 = time::now_millis();
+  var found: bool = false;
+  var out = Event { id: 0, kind: "", text: "" };
+  while !found {
+    fill_pending();
+    if pending.len() > 0 {
+      out = pending[0];
+      var rest: Vec<Event> = Vec::new();
+      var i: uint64 = 1;
+      while i < pending.len() { rest.push(pending[i]); i += 1; }
+      pending = rest;
+      found = true;
+    } else if time::now_millis() - t0 >= ms {
+      return core::err("androidapi::timeout", "no event within the timeout");
+    } else {
+      android::sleep_ms(5);
+    }
+  }
+  return core::ok(out);
+}
+
+// The first word of a listener event: the method that fired.
+pub fn event_method(e: Event) -> string {
+  let p = string::split(e.text, " ");
+  if p.len() == 0 { return ""; }
+  return p[0];
+}
+
+// The rest of a listener event, as values: exactly the tokens an answer would carry, so
+// as_string / as_int / as_bool read them the same way.
+pub fn event_args(e: Event) -> Vec<Ref> {
+  var out: Vec<Ref> = Vec::new();
+  let p = string::split(e.text, " ");
+  var i: uint64 = 1;
+  while i < p.len() {
+    match parse_value(p[i]) { Ok(v) => { out.push(v); } Err(e2) => { } }
+    i += 1;
+  }
+  return out;
+}
+
+// The answer line of a posted call, as a Result: post_ui() with an id, then this on the event.
+pub fn event_answer(e: Event) -> Result<Ref> {
+  return parse_answer(e.text);
+}
+
+fn fill_pending() {
+  match text_of("q") {
+    Ok(tok) => {
+      event_error = "";
+      let v = match parse_value(tok) { Ok(v) => v, Err(e) => { return; } };
+      if string::char_len(v.text) == 0 { return; }
+      let lines = string::split(v.text, "
+");
+      var i: uint64 = 0;
+      while i < lines.len() {
+        let p = string::split(lines[i], " ");
+        if p.len() >= 3 {
+          var kind = p[1];
+          if p[1] == "L" { kind = "listener"; }
+          if p[1] == "A" { kind = "answer"; }
+          if p[1] == "D" { kind = "dropped"; }
+          var text = "";
+          var j: uint64 = 2;
+          while j < p.len() { if j > 2 { text = text + " "; } text = text + p[j]; j += 1; }
+          pending.push(Event { id: pint(p[0]), kind: kind, text: text });
+        }
+        i += 1;
+      }
+    }
+    Err(e) => { event_error = core::error_code(e) + ":" + core::error_message(e); }
+  }
 }
 
 // ---- the escape that keeps a value one token ---------------------------------------------

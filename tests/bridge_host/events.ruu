@@ -1,0 +1,96 @@
+// Step 2 from Ruu, on a host JVM: a listener that fires on Android's thread and a call posted to the
+// UI thread, both answered through one ring buffer that Ruu drains on its own loop. Nothing here
+// calls into Ruu, which is the point: the Ruu thread is never re-entered.
+//
+// What it proves, in the order the test asserts it:
+//   - a proxy for any interface, attached by name (watch), fires and is tagged with its event id;
+//   - a posted UI call answers asynchronously and in the order it was posted;
+//   - a burst of 1000 callbacks arrives complete and in order, none lost, none reordered;
+//   - the two producers keep their own order and share one buffer.
+//
+// Built and run by tests/bridge_host.test.js. Host measurement only: a desktop JVM, not his phone.
+import androidapi;
+
+fn main() {
+  print("transport=" + androidapi::transport());
+
+  var sink: int64 = -1;
+  match androidapi::new_object("fixture.Sink", Vec::new()) {
+    Ok(v) => { sink = v.num; }
+    Err(e) => { print("sink!" + core::error_code(e)); }
+  }
+  if sink < 0 {
+    print("failed=no sink");
+    return;
+  }
+
+  match androidapi::watch(sink, "set", "java.util.function.Consumer", 7) {
+    Ok(h) => { print("watch=h" + to_string(h)); }
+    Err(e) => { print("watch!" + core::error_code(e) + ":" + core::error_message(e)); }
+  }
+
+  // Three posted calls: they answer on the poster's thread, not on this one.
+  match androidapi::post_ui(1, "s java.lang.Integer toHexString i255") { Ok(v) => { print("posted=1"); } Err(e) => { print("posted!1"); } }
+  match androidapi::post_ui(2, "s java.lang.Math max i3 i7") { Ok(v) => { print("posted=2"); } Err(e) => { print("posted!2"); } }
+  match androidapi::post_ui(3, "s java.lang.Integer toHexString i16") { Ok(v) => { print("posted=3"); } Err(e) => { print("posted!3"); } }
+
+  // One listener call, then a burst of 1000 on this thread.
+  match androidapi::call(sink, "fire", Vec::from([androidapi::arg_string("hello")])) { Ok(v) => { }, Err(e) => { print("fire!" + core::error_code(e)); } }
+  match androidapi::call(sink, "burst", Vec::from([androidapi::arg_int(1000)])) { Ok(v) => { }, Err(e) => { print("burst!" + core::error_code(e)); } }
+
+  var answerIds: Vec<int64> = Vec::new();
+  var answerTexts: Vec<string> = Vec::new();
+  var listenerCount: int64 = 0;
+  var first = "";
+  var last = "";
+  var outOfOrder: int64 = 0;
+  var dropped: int64 = 0;
+  var done: bool = false;
+  while !done {
+    match androidapi::next_event(2000) {
+      Ok(e) => {
+        if e.kind == "answer" {
+          answerIds.push(e.id);
+          match androidapi::event_answer(e) {
+            Ok(v) => { answerTexts.push(androidapi::to_text(v)); }
+            Err(e2) => { answerTexts.push("!" + core::error_code(e2)); }
+          }
+        } else if e.kind == "listener" {
+          let args = androidapi::event_args(e);
+          var payload = "";
+          if args.len() > 0 { payload = androidapi::to_text(args[0]); }
+          if listenerCount == 0 {
+            first = payload;
+            if payload != "hello" { outOfOrder += 1; }
+          } else {
+            let want = "b" + to_string(listenerCount - 1);
+            if payload != want { outOfOrder += 1; }
+          }
+          last = payload;
+          listenerCount += 1;
+        } else if e.kind == "dropped" {
+          dropped += androidapi::parse_int_or(e.text);
+        }
+      }
+      Err(e) => { done = true; }
+    }
+    if listenerCount >= 1001 && answerIds.len() >= 3 { done = true; }
+  }
+
+  var ids = "";
+  var i: uint64 = 0;
+  while i < answerIds.len() { if i > 0 { ids = ids + ","; } ids = ids + to_string(answerIds[i]); i += 1; }
+  var texts = "";
+  i = 0;
+  while i < answerTexts.len() { if i > 0 { texts = texts + ","; } texts = texts + answerTexts[i]; i += 1; }
+
+  print("answers=" + to_string(answerIds.len()) + " ids=" + ids + " texts=" + texts);
+  print("listener=" + to_string(listenerCount) + " first=" + first + " last=" + last + " out_of_order=" + to_string(outOfOrder));
+  print("dropped=" + to_string(dropped));
+
+  // A second drain after the first must be empty: nothing was left behind, and nothing is
+  // delivered twice.
+  let again = androidapi::poll_events();
+  print("second_drain=" + to_string(again.len()));
+  print("events_error=" + androidapi::events_error());
+}
