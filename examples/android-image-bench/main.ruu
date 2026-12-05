@@ -1,7 +1,15 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
-// Sprite cost (console build and, as bench_android.ruu, an on-screen phone build): 100 sprites of 32x32 per frame on a 1080x2400 canvas, 60 frames, per-pixel
-// alpha. Prints ms per frame for blit_img (1:1) and blit_img_scaled (48x48 source into 32x32),
-// and an empty-frame clear for reference. Build with --link=fb/shim_env.o (host) or run as an APK.
+// Sprite bench, on screen. Draws 100 sprites of 32x32 into a 1080x2400 canvas per frame, three ways,
+// and shows milliseconds per frame, each line as "<ms> ms" with two decimals.
+//
+// Arithmetic, so a number can be read as written: time::now_millis() returns whole milliseconds.
+// total = now_millis() after - before, over `frames` frames. hundredths = total * 100 / frames.
+// The screen shows hundredths / 100 with two decimals, e.g. total 1409 ms over 20 frames is
+// hundredths 7045 and is printed "70.45 ms". The clock has 1 ms resolution, so one printed value is
+// off by at most 1 / frames ms (0.05 ms at 20 frames, 0.005 ms at 200). Every case runs 3 untimed
+// frames first, so first-touch page faults on the canvas are not charged to whichever case runs first.
+// Each timed frame includes clearing the canvas (that is what a game does); the clear alone is shown
+// as its own line so it can be subtracted, but it is measured after warm-up like the rest.
 import gfx;
 import comp;
 import draw;
@@ -24,57 +32,77 @@ fn sprite32(src: &comp::Img) -> comp::Img {
   return comp::Img { w: 32, h: 32, px: v };
 }
 
+// hundredths of a millisecond per frame -> "12.34"
+fn ms2(hundredths: int64) -> string {
+  let whole = hundredths / 100;
+  let frac = hundredths % 100;
+  var f = to_string(frac);
+  if frac < 10 { f = "0" + f; }
+  return to_string(whole) + "." + f;
+}
+
+fn verdict(hundredths: int64) -> string {
+  if hundredths <= 833 { return "fits 120 Hz (8.33 ms)"; }
+  if hundredths <= 1667 { return "fits 60 Hz (16.67 ms), not 120"; }
+  return "too slow for 60 Hz (16.67 ms)";
+}
+
+// mode 0: clear only, 1: Ruu blit_img, 2: Ruu bilinear scaled, 3: img::blit. Returns hundredths of ms per frame.
+fn run(c: &mut gfx::Canvas, mode: int32, frames: int64, s: &comp::Img, big: &comp::Img, hd: int64) -> int64 {
+  var round: int64 = 0;
+  var t0: int64 = 0;
+  while round < 2 {
+    if round == 1 { t0 = time::now_millis(); }
+    var n_frames: int64 = frames;
+    if round == 0 { n_frames = 3; }
+    var f: int64 = 0;
+    while f < n_frames {
+      gfx::clear(c, gfx::rgb(24, 28, 40));
+      if mode > 0 {
+        var i: int32 = 0;
+        while i < 100 {
+          let x = (i % 10) * 100 + 20;
+          let y = (i / 10) * 200 + 50;
+          if mode == 1 { comp::blit_img(c, s, x, y); }
+          if mode == 2 { comp::blit_img_scaled(c, big, x, y, 32, 32); }
+          if mode == 3 { img::blit(hd, x as int64, y as int64, 32, 32); }
+          i += 1;
+        }
+      }
+      f += 1;
+    }
+    round += 1;
+  }
+  let total = time::now_millis() - t0;
+  return total * 100 / frames;
+}
+
 fn main() {
   var c = gfx::new_canvas(1080, 2400);
   let (big, status) = draw::load_sprite();
   let s = sprite32(&big);
-  let frames = 20;
-  var t0 = time::now_millis();
-  var f = 0;
-  while f < frames { gfx::clear(&mut c, gfx::rgb(24, 28, 40)); f += 1; }
-  let clear_ms = time::now_millis() - t0;
-  t0 = time::now_millis();
-  f = 0;
-  while f < frames {
-    gfx::clear(&mut c, gfx::rgb(24, 28, 40));
-    var i: int32 = 0;
-    while i < 100 { comp::blit_img(&mut c, s, (i % 10) * 100 + 20, (i / 10) * 200 + 50); i += 1; }
-    f += 1;
-  }
-  let blit_ms = time::now_millis() - t0;
-  t0 = time::now_millis();
-  f = 0;
-  while f < frames {
-    gfx::clear(&mut c, gfx::rgb(24, 28, 40));
-    var i: int32 = 0;
-    while i < 100 { comp::blit_img_scaled(&mut c, big, (i % 10) * 100 + 20, (i / 10) * 200 + 50, 32, 32); i += 1; }
-    f += 1;
-  }
-  let scaled_ms = time::now_millis() - t0;
-  // img::blit: the same 100 sprites, one native call each
   var hd: int64 = 0;
   match binary::base64_decode(draw::SPRITE_B64) { Ok(png) => { hd = img::decode(png); } Err(e) => { } }
-  t0 = time::now_millis();
-  f = 0;
-  while f < frames {
-    gfx::clear(&mut c, gfx::rgb(24, 28, 40));
-    var i: int32 = 0;
-    while i < 100 { img::blit(hd, ((i % 10) * 100 + 20) as int64, ((i / 10) * 200 + 50) as int64, 32, 32); i += 1; }
-    f += 1;
-  }
-  let native_ms = time::now_millis() - t0;
-  let l1 = "clear 1080x2400: " + to_string(clear_ms * 100 / (frames as int64)) + " /100 ms per frame";
-  let l2 = "100 sprites 32x32, Ruu blit_img: " + to_string(blit_ms * 100 / (frames as int64)) + " /100 ms";
-  let l3 = "100 sprites, Ruu bilinear scaled: " + to_string(scaled_ms * 100 / (frames as int64)) + " /100 ms";
-  let l4 = "100 sprites, img::blit: " + to_string(native_ms * 100 / (frames as int64)) + " /100 ms";
+  let h0 = run(&mut c, 0, 200, &s, &big, hd);
+  let h1 = run(&mut c, 1, 20, &s, &big, hd);
+  let h2 = run(&mut c, 2, 20, &s, &big, hd);
+  let h3 = run(&mut c, 3, 200, &s, &big, hd);
+  let ink = gfx::rgb(180, 220, 180);
   gfx::clear(&mut c, gfx::rgb(24, 28, 40));
-  gfx::draw_text(&mut c, "ruu sprite bench (" + to_string(frames) + " frames each)", 30, 80, 3, gfx::rgb(235, 240, 250));
-  gfx::draw_text(&mut c, l1, 30, 200, 2, gfx::rgb(180, 220, 180));
-  gfx::draw_text(&mut c, l2, 30, 280, 2, gfx::rgb(180, 220, 180));
-  gfx::draw_text(&mut c, l3, 30, 360, 2, gfx::rgb(180, 220, 180));
-  gfx::draw_text(&mut c, l4, 30, 440, 2, gfx::rgb(180, 220, 180));
-  gfx::draw_text(&mut c, "(values are hundredths of ms per frame)", 30, 540, 2, gfx::rgb(160, 170, 190));
-  print(l1); print(l2); print(l3); print(l4);
+  gfx::draw_text(&mut c, "sprite bench: milliseconds per frame", 30, 60, 3, gfx::rgb(235, 240, 250));
+  gfx::draw_text(&mut c, "100 sprites 32x32, 1080x2400 canvas", 30, 130, 2, gfx::rgb(160, 170, 190));
+  gfx::draw_text(&mut c, "clear only (reference):", 30, 230, 3, ink);
+  gfx::draw_text(&mut c, ms2(h0) + " ms", 30, 280, 4, gfx::rgb(235, 240, 250));
+  gfx::draw_text(&mut c, "Ruu loop blit_img, 1:1:", 30, 400, 3, ink);
+  gfx::draw_text(&mut c, ms2(h1) + " ms   " + verdict(h1), 30, 450, 3, gfx::rgb(235, 240, 250));
+  gfx::draw_text(&mut c, "Ruu loop, bilinear scaled:", 30, 570, 3, ink);
+  gfx::draw_text(&mut c, ms2(h2) + " ms   " + verdict(h2), 30, 620, 3, gfx::rgb(235, 240, 250));
+  gfx::draw_text(&mut c, "img::blit (native):", 30, 740, 3, ink);
+  gfx::draw_text(&mut c, ms2(h3) + " ms   " + verdict(h3), 30, 790, 3, gfx::rgb(235, 240, 250));
+  gfx::draw_text(&mut c, "each line includes the clear. 20 frames", 30, 960, 2, gfx::rgb(160, 170, 190));
+  gfx::draw_text(&mut c, "for the slow loops, 200 for the fast ones;", 30, 1000, 2, gfx::rgb(160, 170, 190));
+  gfx::draw_text(&mut c, "3 warm-up frames each, clock = 1 ms.", 30, 1040, 2, gfx::rgb(160, 170, 190));
+  print("clear " + ms2(h0) + " ms; blit_img " + ms2(h1) + " ms; bilinear " + ms2(h2) + " ms; img::blit " + ms2(h3) + " ms");
   unsafe {
     ruu_gfx_blit(0, 0);
     ruu_gfx_swap();

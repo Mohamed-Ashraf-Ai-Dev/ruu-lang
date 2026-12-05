@@ -23,6 +23,22 @@ test('the row blend behind img::blit has one source, shared by the runtime and t
   for (const [name, text] of [['shim_env.c', shim], ['llvm.js', rt]]) assert.ok(!/src\[0\] \* a/.test(text), `${name} must not carry its own copy of the blend arithmetic`);
 });
 
+test('the bench example draws with the same draw.ruu as the image example, not a stale copy', () => {
+  const a = readFileSync(join(root, 'examples/android-image/draw.ruu'), 'utf8');
+  const b = readFileSync(join(root, 'examples/android-image-bench/draw.ruu'), 'utf8');
+  assert.equal(b, a, 'examples/android-image-bench/draw.ruu has drifted from examples/android-image/draw.ruu; copy it over rather than editing one side');
+});
+
+test('the on-demand host stb archive is built for the baseline CPU, not the build machine', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+  const d = mkdtempSync(join(tmpdir(), 'ruu-stbcpu-'));
+  const out = join(d, 'libstb-host.a');
+  const r = spawnSync('sh', [join(root, 'compiler/backend/vendor/stb/build.sh'), ZIG, 'native', out], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const sh = readFileSync(join(root, 'compiler/backend/vendor/stb/build.sh'), 'utf8');
+  assert.match(sh, /native\) EXTRA="-mcpu=baseline"/);
+  assert.ok(existsSync(out));
+});
+
 test('an android APK with img:: builds, and the shared draw code respects alpha', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
   const d = mkdtempSync(join(tmpdir(), 'ruu-img-'));
   // The archive is built into a per-user cache, never the package directory (a global install is read-only).
@@ -48,7 +64,7 @@ test('an android APK with img:: builds, and the shared draw code respects alpha'
   assert.match(bcRun.stdout, /blit_check: ALL SAME/, bcRun.stdout);
   const run = spawnSync(join(d, 'program'), [], { env: { ...env, FB_DUMP: '1' }, encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
-  assert.match(run.stdout, /status: decoded 48x48 px0=3862702080 /);
+  assert.match(run.stdout, /status: decoded 48x48 px0=3862702080 ctr=3867439359 all=3645458100 OK/);
   const buf = readFileSync('/tmp/fb_dump.ppm');
   const m = /^P6\n(\d+) (\d+)\n255\n/.exec(buf.subarray(0, 32).toString('latin1'));
   const w = Number(m[1]);
