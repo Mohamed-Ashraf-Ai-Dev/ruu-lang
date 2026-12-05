@@ -19,7 +19,7 @@
 // instead of being skipped: a silent skip reads like a pass.
 
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, existsSync, copyFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -82,6 +82,27 @@ function encodePng(width, height, rgba) {
   ]);
 }
 
+// ---------- TrueType table reader (the oracle for text) ----------
+// Reads head/hhea/maxp straight out of the font file; the text expectations come from these
+// numbers, not from FreeType.
+function ttfTables(file) {
+  const b = readFileSync(file);
+  const numTables = b.readUInt16BE(4);
+  const tables = {};
+  for (let i = 0; i < numTables; i++) {
+    const o = 12 + i * 16;
+    tables[b.toString('latin1', o, o + 4)] = { offset: b.readUInt32BE(o + 8), length: b.readUInt32BE(o + 12) };
+  }
+  const head = tables.head.offset, hhea = tables.hhea.offset, maxp = tables.maxp.offset;
+  return {
+    unitsPerEm: b.readUInt16BE(head + 18),
+    ascender: b.readInt16BE(hhea + 4),
+    descender: b.readInt16BE(hhea + 6),
+    lineGap: b.readInt16BE(hhea + 8),
+    numGlyphs: b.readUInt16BE(maxp + 4),
+  };
+}
+
 // 3x2 image, distinct channels, one row with alpha 0 and 128.
 const PIXELS = [
   [255, 0, 0, 255], [0, 255, 0, 128], [0, 0, 255, 0],
@@ -112,6 +133,36 @@ const NAMESPACES = [
       'freed',
       'broken 0',
     ],
+  },
+  {
+    name: 'text',
+    program: 'programs/text_metrics.ruu',
+    archives: ['freetype', 'harfbuzz', 'sheenbidi', 'text'].map((n) => join(VENDOR, n, `lib${n === 'text' ? 'textglue' : n}-host.a`)),
+    prepare(dir) {
+      copyFileSync(join(ROOT, 'examples', 'kit-demo', 'amiri_subset.ttf'), join(dir, 'font.ttf'));
+    },
+    // glyph count is exact; the three metrics are the font's own table values scaled to the
+    // pixel size, allowed +-1 for the fixed-point rounding the backend may apply.
+    check(dir, got) {
+      const t = ttfTables(join(dir, 'font.ttf'));
+      const at = (px) => (t.ascender * px) / t.unitsPerEm;
+      const de = (px) => (t.descender * px) / t.unitsPerEm;
+      const he = (px) => ((t.ascender - t.descender + t.lineGap) * px) / t.unitsPerEm;
+      const bad = [];
+      // docs/STDLIB.md: text positions are 26.6 fixed point, so a pixel value comes back * 64.
+      const num = (i, want, tol, what) => {
+        const v = Number(got[i]) / 64;
+        if (!Number.isFinite(v) || Math.abs(v - want) > tol) bad.push(`  ${what}: want ${want.toFixed(2)} px +-${tol} got ${got[i]} (=${(v || 0).toFixed(2)} px)`);
+      };
+      if (got[0] !== 'true') bad.push(`  font_load: want true got ${got[0]}`);
+      if (Number(got[1]) !== t.numGlyphs) bad.push(`  font_glyphs (maxp numGlyphs): want ${t.numGlyphs} got ${got[1]}`);
+      num(2, at(64), 1, 'font_ascent 64 (hhea ascender scaled)');
+      num(3, de(64), 1, 'font_descent 64 (hhea descender scaled)');
+      num(4, he(64), 1, 'font_height 64 (ascender - descender + lineGap)');
+      num(5, at(128), 1, 'font_ascent 128 (linearity)');
+      if (got[6] !== 'freed') bad.push(`  font_free: want freed got ${got[6]}`);
+      return bad;
+    },
   },
   {
     name: 'sql',
@@ -167,11 +218,16 @@ for (const ns of picked) {
       continue;
     }
     const run = sh(join(dir, 'out', 'program'), [], { cwd: dir });
-    const want = ns.expected();
     const got = run.stdout.replace(/\n$/, '').split('\n');
-    const bad = [];
-    for (let i = 0; i < Math.max(want.length, got.length); i++) {
-      if (want[i] !== got[i]) bad.push(`  line ${i + 1}: want ${JSON.stringify(want[i] ?? '<missing>')} got ${JSON.stringify(got[i] ?? '<missing>')}`);
+    let want = [];
+    let bad = [];
+    if (ns.check) {
+      bad = ns.check(dir, got);
+    } else {
+      want = ns.expected();
+      for (let i = 0; i < Math.max(want.length, got.length); i++) {
+        if (want[i] !== got[i]) bad.push(`  line ${i + 1}: want ${JSON.stringify(want[i] ?? '<missing>')} got ${JSON.stringify(got[i] ?? '<missing>')}`);
+      }
     }
     if (run.status !== 0 || bad.length) {
       console.log(`${ns.name}: FAIL (exit ${run.status})`);
@@ -180,7 +236,7 @@ for (const ns of picked) {
       if (run.stderr.trim()) console.log('  stderr: ' + run.stderr.trim().split('\n').slice(0, 4).join(' | '));
       failures++;
     } else {
-      console.log(`${ns.name}: PASS (${want.length} lines, llvm)`);
+      console.log(`${ns.name}: PASS (${ns.check ? got.length : want.length} lines, llvm)`);
     }
   } finally {
     if (!keep) rmSync(dir, { recursive: true, force: true });

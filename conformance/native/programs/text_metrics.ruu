@@ -1,0 +1,18 @@
+// Font metrics through the vendored FreeType path, for comparison against the font's own
+// head/hhea/maxp tables parsed by the harness.
+fn main() {
+  match fs::read_bytes("font.ttf") {
+    Ok(b) => {
+      let f = text::font_load(b);
+      print(to_string(f > 0));
+      print(to_string(text::font_glyphs(f)));
+      print(to_string(text::font_ascent(f, 64)));
+      print(to_string(text::font_descent(f, 64)));
+      print(to_string(text::font_height(f, 64)));
+      print(to_string(text::font_ascent(f, 128)));
+      text::font_free(f);
+      print("freed");
+    }
+    Err(e) => { print("read err " + e.code); }
+  }
+}

@@ -34,11 +34,15 @@ silently. Build them once with zig:
     ( cd sqlite && sh build.sh )
     ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
 
-## Not here yet
+- `text` (`programs/text_metrics.ruu`): the harness parses `head`, `hhea` and `maxp` out of the
+  font file itself, so `font_glyphs` is compared with `maxp` exactly and `font_ascent`,
+  `font_descent` and `font_height` are compared with the hhea values scaled to 64 px and 128 px,
+  allowed one pixel for rounding. `docs/STDLIB.md` says text positions are 26.6 fixed point, so
+  the printed value is divided by 64 before the comparison; `font_ascent` at 128 px also has to be
+  twice the value at 64 px. Shaping and the UAX #9 ordering examples are deliberately left out.
 
-`text` (FreeType/HarfBuzz/SheenBidi metrics compared against the TTF tables parsed by the
-harness) is the next namespace; it needs the freetype, harfbuzz, sheenbidi and text archives,
-and the shaping and UAX #9 ordering assertions are deliberately left for later. `ffi`, `net` and
-`wasm` are not planned here: their existing tests (`tests/ffi_dlopen.test.js`,
+## Not planned here
+
+`ffi`, `net` and `wasm` are not planned here: their existing tests (`tests/ffi_dlopen.test.js`,
 `tests/net_tcp.test.js`, `tests/wss.test.js`, `tests/backend-wasm-canvas.test.js`) already assert
 against the same independent oracles, so a second runner would be a weaker duplicate.
