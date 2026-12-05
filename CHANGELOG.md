@@ -4,6 +4,16 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased (build 52)
 
+- **Composite literals now take their element types from the context they are written in.**
+  `let x: int64 = 1` and `let o: ?int64 = 1` worked, but `let t: ?(int64, int64) = (1, 2)` and
+  `let a: ?[int64; 2] = [1, 2]` were refused with E0200 "expected ?(int64, int64), found
+  (int32, int32)" at the literal: a tuple or array literal fell back to its int32 defaults
+  instead of reading the element types from the optional it was assigned to, so the language
+  looked inconsistent for a reason no reader could see. Both type-check now, so optional tuples
+  and arrays no longer need explicit casts. `tests/optional_composite_literals.test.js` pins one
+  case per hole on the interpreter, `js`, `llvm` and `wasm`, with the scalar and string cases
+  kept as controls.
+
 - **Docs re-checked against this tree, and two gaps closed.** README gains a section on native
   builds, `ruu build android` and binding a C library with `extern "C"` plus `--link` (the
   checker requires the call inside `unsafe`, E0310, and `ruu run` refuses it with a located
