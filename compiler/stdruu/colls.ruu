@@ -197,7 +197,11 @@ pub fn windows<T>(v: &Vec<T>, size: uint64) -> Vec<Vec<T>> {
   var out: Vec<Vec<T>> = Vec::new();
   if size == 0 || size > v.len() { return out; }
   var i: uint64 = 0;
-  while i + size <= v.len() {
+  // `i + size` is compared against the length only after the wrap check, so a size that could
+  // wrap the sum cannot turn the loop into a spin.
+  while true {
+    var end = i + size;
+    if end < i || end > v.len() { break; }
     var w: Vec<T> = Vec::new();
     var k: uint64 = 0;
     while k < size { w.push(v[i + k]); k = k + 1; }

@@ -45,8 +45,15 @@ fn main() {
   failures = failures + check(core::equal(colls::sorted_ints(&data), copy_of(&sorted)), "sorted_ints agrees with sort_by");
 
   // ---- sort is stable: equal keys keep their original order ----
-  // Key and position are packed into one int64 (key * 1000 + position), because a closure whose
-  // parameter is a tuple is not representable on the llvm and wasm backends yet.
+  // Key and position are packed into one int64 (key * 1000 + position) instead of sorting a
+  // Vec<(int64, int64)>, because a callback whose parameter is a tuple does not build on the llvm
+  // and wasm backends today: "E-BACKEND: cannot compile Index, closure call argument 1 has a type
+  // this backend cannot represent ((int64, int64))". A struct parameter works, and a tuple in a
+  // direct call works, so the gap is specific to a tuple-typed callback into a generic function.
+  // What this test would be: the same stability check written over pairs with
+  // `fn pair_lt(a: (int64, int64), b: (int64, int64)) -> bool`, which is the shape a user writes.
+  // Until the backends take it, this check covers stability for the packed shape only, so treat
+  // tuple-keyed sorting as untested here rather than as covered.
   var packed: Vec<int64> = Vec::new();
   var i: int64 = 0;
   while i < 40 {
