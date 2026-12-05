@@ -5,11 +5,12 @@ name: android-emulator-arm64
 # Everything here is emulator-confirmed, never device-confirmed.
 on:
   workflow_dispatch:
-  # Nightly on a macOS runner: the honest match for the arm64-v8a artifact, and the only run that
-  # installs it with no ARM translation. Pricier than the ubuntu job, which is why it is one run a
-  # night rather than one per push.
+  # Weekly on a macOS runner: the honest match for the arm64-v8a artifact, and the only run that
+  # installs it with no ARM translation. Pricier than the ubuntu job, so it is a periodic
+  # confirmation rather than a nightly gate: the ubuntu emulator run stays nightly, and this one
+  # leaves a record of the ABI and the install result every time it fires, including when green.
   schedule:
-    - cron: '30 2 * * *'
+    - cron: '30 2 * * 0'
 
 permissions:
   contents: read
@@ -179,6 +180,22 @@ jobs:
         run: |
           bash .github/ci/emu-boot.sh
           bash tools/emu.sh
+
+      # The weekly run's whole value is the record it leaves, so the ABI and the install result go
+      # into the summary whether the run passed or not. A green with no numbers in it is a claim.
+      - name: Record the ABI and the install result
+        if: always()
+        run: |
+          set -uo pipefail
+          {
+            echo "### arm64 emulator run"
+            echo '```'
+            echo "abilist: $(adb shell getprop ro.product.cpu.abilist 2>&1 || echo 'adb unavailable')"
+            echo "--- install output"
+            grep -iE 'INSTALL_FAILED|Success|installing|install ' /tmp/emulator.log 2>/dev/null | tail -20 \
+              || echo '(no install lines in /tmp/emulator.log)'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         if: always()
