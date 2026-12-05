@@ -98,7 +98,7 @@ fn test_balls_stay_inside_the_box() {
   while i < app.c_ids.len() {
     let id = app.c_ids[i];
     let b = app.c_w.bodies[id as uint64];
-    if b.x < 0.0 || b.x > 18.0 || b.y < 0.0 || b.y > 17.4 { ok = false; }
+    if b.x < 0.0 || b.x > 18.0 || b.y < 0.0 || b.y > physlab::world_h() { ok = false; }
     i += 1;
   }
   assert ok, "every ball is inside the walls";

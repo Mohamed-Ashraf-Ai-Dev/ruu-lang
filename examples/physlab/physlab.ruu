@@ -1,5 +1,5 @@
 // PhysLab: a physics lab for the phone, written in Ruu.
-// Five live experiments drawn on a 360x640 logical canvas:
+// Five live experiments on a 360-wide logical canvas whose height follows the phone's screen:
 //   0 projectile motion, 1 pendulum, 2 spring-mass, 3 orbit (gravity), 4 collisions (physics2d).
 // This module has no externs: the Android loop is in main.ruu, a host harness renders it in tests.
 import gfx;
@@ -7,8 +7,24 @@ import glmath;
 import physics2d;
 
 const W: int32 = 360;
+// The layout was designed at 360x640. The phone's screen sets the live logical height (LH): the
+// stage grows by the difference and everything under it shifts down, so the app fills the surface
+// instead of sitting in a letterbox with bars above and below it.
 const H: int32 = 640;
+var LH: int32 = 640;
 const NHIST: int64 = 168;
+
+// The stage panel IS the physics playfield: 8 px in from each side and 4 px top and bottom, at one
+// scale for both axes so a ball stays round. Before this, the walls sat at 0 and 360 px while the
+// frame ended at 352, so a ball drew past the edge it bounced off.
+const WORLD_W: float64 = 18.0;   // world units across the panel: walls at x = 0 and x = 18
+const INSET_X: float64 = 8.0;
+const INSET_Y: float64 = 4.0;
+
+fn shift_y() -> int32 { return LH - H; }
+fn world_scale() -> float64 { return (W as float64 - 2.0 * INSET_X) / WORLD_W; }
+
+pub fn set_logical_h(h: int32) { if h < H { LH = H; } else { LH = h; } }
 
 pub struct App {
   pub scene: int64,
@@ -95,11 +111,12 @@ fn lerp_c(a: uint32, b: uint32, t: float64) -> uint32 {
 // ---------------------------------------------------------------- layout
 
 fn stage_y() -> int32 { return 48; }
-fn stage_h() -> int32 { return 348; }
-fn graph_y() -> int32 { return 404; }
-fn row_a_y() -> int32 { return 500; }
-fn row_b_y() -> int32 { return 536; }
-fn tab_y() -> int32 { return 576; }
+fn stage_h() -> int32 { return 348 + shift_y(); }
+pub fn world_h() -> float64 { return (stage_h() as float64 - 2.0 * INSET_Y) / world_scale(); }
+fn graph_y() -> int32 { return 404 + shift_y(); }
+fn row_a_y() -> int32 { return 500 + shift_y(); }
+fn row_b_y() -> int32 { return 536 + shift_y(); }
+fn tab_y() -> int32 { return 576 + shift_y(); }
 
 // button ids: 0..4 tabs, 10/11 param A minus/plus, 12/13 param B minus/plus, 14 action
 fn button_at(px: int64, py: int64) -> int64 {
@@ -165,7 +182,8 @@ fn coll_walls(app: &mut App) {
   app.c_ids = Vec::new();
   let a = physics2d::add_box(&mut app.c_w, 0.0 - 0.5, 8.7, 1.0, 60.0, 0.0);
   let b = physics2d::add_box(&mut app.c_w, 18.5, 8.7, 1.0, 60.0, 0.0);
-  let f = physics2d::add_box(&mut app.c_w, 9.0, 17.9, 40.0, 1.0, 0.0);
+  // the floor follows the panel, so the box the balls bounce in is exactly the box on screen
+  let f = physics2d::add_box(&mut app.c_w, 9.0, world_h() + 0.5, 40.0, 1.0, 0.0);
   let t = physics2d::add_box(&mut app.c_w, 9.0, 0.0 - 0.5, 40.0, 1.0, 0.0);
   physics2d::set_restitution(&mut app.c_w, a, app.c_e);
   physics2d::set_restitution(&mut app.c_w, b, app.c_e);
@@ -286,7 +304,8 @@ pub fn on_down(app: &mut App, x: int64, y: int64) {
   if b >= 0 { return; }
   if y >= stage_y() as int64 && y < (stage_y() + stage_h()) as int64 {
     if app.scene == 4 {
-      spawn_ball(app, x as float64 / 20.0, (y - stage_y() as int64) as float64 / 20.0);
+      let s = world_scale();
+      spawn_ball(app, (x as float64 - INSET_X) / s, (y - (stage_y() as int64) - (INSET_Y as int64)) as float64 / s);
     } else if app.scene == 1 || app.scene == 2 {
       app.held = true;
       drag_stage(app, x, y);
@@ -506,8 +525,8 @@ fn background(c: &mut gfx::Canvas, scene: int64) {
   var y: int32 = 0;
   let top = col(10, 14, 32);
   let bot = col(22, 12, 44);
-  while y < H {
-    let t = y as float64 / H as float64;
+  while y < LH {
+    let t = y as float64 / LH as float64;
     gfx::hline(c, 0, y, W, lerp_c(top, bot, t));
     y += 1;
   }
@@ -748,10 +767,11 @@ fn ball_color(id: int64) -> uint32 {
 
 fn draw_collisions(c: &mut gfx::Canvas, app: &App) {
   var i: uint64 = 0;
+  let s = world_scale();
   while i < app.c_ids.len() {
     let id = app.c_ids[i];
     let b = app.c_w.bodies[id as uint64];
-    glow(c, b.x * 20.0, stage_y() as float64 + b.y * 20.0, ri(b.a * 20.0) - 3, ball_color(id));
+    glow(c, INSET_X + b.x * s, stage_y() as float64 + INSET_Y + b.y * s, ri(b.a * s) - 3, ball_color(id));
     i += 1;
   }
   var lines: Vec<string> = Vec::new();
@@ -951,4 +971,4 @@ pub fn draw(app: &App, c: &mut gfx::Canvas) {
 }
 
 pub fn logical_w() -> int32 { return W; }
-pub fn logical_h() -> int32 { return H; }
+pub fn logical_h() -> int32 { return LH; }

@@ -1,6 +1,7 @@
-// PhysLab: Android entry. Runs the lab from physlab.ruu on a 360x640 logical canvas and presents it
-// scaled by an integer factor (nearest sampling), centred on the surface. Touch events arrive in
-// surface pixels, so they are mapped back into the logical canvas before the lab sees them.
+// PhysLab: Android entry. Runs the lab from physlab.ruu on a 360-wide logical canvas whose height
+// comes from the phone's screen, and blits that canvas over the whole surface, so there is no
+// letterbox and no black bar. Touch events arrive in surface pixels and are mapped back into the
+// logical canvas before the lab sees them.
 import gfx;
 import physlab;
 import touch;
@@ -26,24 +27,21 @@ fn run_lab() {
   var sh: int64 = unsafe { ruu_gfx_height() };
   if sw < 360 { sw = 360; }
   if sh < 640 { sh = 640; }
-  var k: int64 = sw / 360;
-  let kh = sh / 640;
-  if kh < k { k = kh; }
-  if k < 1 { k = 1; }
-  let dw = 360 * k;
-  let dh = 640 * k;
-  let ox = (sw - dw) / 2;
-  let oy = (sh - dh) / 2;
+  // 360 logical units wide, and as tall as this screen's aspect ratio needs: the canvas then covers
+  // the surface exactly, and the lab lays itself out over the whole screen.
+  var lh: int64 = sh * 360 / sw;
+  if lh < 640 { lh = 640; }
+  physlab::set_logical_h(lh as int32);
 
   var app = physlab::new_app();
-  var c = gfx::new_canvas(physlab::logical_w(), physlab::logical_h());
+  var c = gfx::new_canvas(360, lh as int32);
   while true {
     let evs = touch::poll();
     var i: uint64 = 0;
     while i < evs.len() {
       let e = evs[i];
-      let lx = (e.x - ox) / k;
-      let ly = (e.y - oy) / k;
+      let lx = e.x * 360 / sw;
+      let ly = e.y * lh / sh;
       if e.kind == "down" { physlab::on_down(&mut app, lx, ly); }
       else if e.kind == "move" { physlab::on_move(&mut app, lx, ly); }
       else if e.kind == "up" { physlab::on_up(&mut app, lx, ly); }
@@ -54,7 +52,7 @@ fn run_lab() {
     physlab::draw(&app, &mut c);
     unsafe {
       ruu_gfx_clear(10, 14, 32);
-      ruu_gfx_blit_rect(ox, oy, dw, dh);
+      ruu_gfx_blit_rect(0, 0, sw, sh);
       ruu_gfx_swap();
       ruu_gfx_sleep(8);
     }
