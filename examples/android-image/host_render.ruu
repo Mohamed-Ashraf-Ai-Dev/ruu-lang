@@ -1,0 +1,16 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Host check for android-image: the same draw::load_sprite / draw::draw_scene the device loop
+// calls, then ruu_gfx_blit; run with FB_DUMP=1 and fb/shim_env.c linked and the canvas lands in /tmp/fb_dump.ppm so the pixels can be looked at.
+import gfx;
+import draw;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+
+fn main() {
+  var c = gfx::new_canvas(1080, 2400);
+  let (sprite, status) = draw::load_sprite();
+  draw::draw_scene(&mut c, sprite, status);
+  print("status: " + status);
+  print("checksum: " + to_string(gfx::checksum(c)));
+  unsafe { ruu_gfx_blit(0, 0); }
+}

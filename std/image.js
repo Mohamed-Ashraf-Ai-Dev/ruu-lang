@@ -6,6 +6,9 @@
 //   img::decode(bytes) -> int64   handle (> 0), or 0 when the bytes are not a PNG/JPEG
 //   img::width(h) / img::height(h) -> int64
 //   img::px(h, x, y) -> int64     RGBA as r<<24|g<<16|b<<8|a, 0 outside the image
+//   img::blit(h, dx, dy, dw, dh) -> int64  draws the image into the gfx framebuffer at (dx, dy),
+//                                 scaled (nearest) to dw x dh, alpha blended; 1 = drawn, 0 = no
+//                                 such handle or no framebuffer on this target
 //   img::free(h) -> int64         releases the decoded pixels
 import { BadArg, safe } from './values.js';
 
@@ -16,5 +19,6 @@ export function register(reg) {
   reg.define('img::width', 1, safe(native));
   reg.define('img::height', 1, safe(native));
   reg.define('img::px', 3, safe(native));
+  reg.define('img::blit', 5, safe(native));
   reg.define('img::free', 1, safe(native));
 }

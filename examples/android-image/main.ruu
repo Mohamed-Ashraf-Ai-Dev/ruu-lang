@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// android-image: img:: on a phone. Decodes a PNG that carries per-pixel alpha (an anti-aliased
+// disc on a transparent square) with the vendored stb_image, then draws it over a checkerboard
+// at its own size and scaled up 4x. The checkerboard must show through the transparent corners
+// and the soft edge of the disc.
+//
+// Build: node bin/ruu.js build android examples/android-image/main.ruu \
+//          --package=dev.ruu.img0 --name=RuuImage --type=debug-apk --out=build
+import gfx;
+import draw;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+fn main() {
+  var c = gfx::new_canvas(1080, 2400);
+  let (sprite, status) = draw::load_sprite();
+  draw::draw_scene(&mut c, sprite, status);
+  print("status: " + status);
+  print("checksum: " + to_string(gfx::checksum(c)));
+  unsafe {
+    ruu_gfx_blit(0, 0);
+    ruu_gfx_swap();
+    while true { ruu_gfx_sleep(500); }
+  }
+}

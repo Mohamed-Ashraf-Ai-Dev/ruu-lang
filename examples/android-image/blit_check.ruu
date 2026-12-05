@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// img::blit against the reference: comp::blit_img (per-pixel Ruu) and img::blit (one native call)
+// must leave identical pixels, including where the sprite is clipped by the canvas edges.
+// Needs the framebuffer seam: link fb/shim_env.o on the host.
+import gfx;
+import comp;
+import draw;
+
+fn bg(c: &mut gfx::Canvas) {
+  gfx::clear(c, gfx::rgb(24, 28, 40));
+  gfx::fill_rect(c, 0, 0, 200, 200, gfx::rgb(200, 90, 30));
+  gfx::fill_rect(c, 100, 100, 300, 300, gfx::rgb(40, 160, 220));
+}
+
+fn main() {
+  var c = gfx::new_canvas(400, 400);
+  let (sprite, status) = draw::load_sprite();
+  var hd: int64 = 0;
+  match binary::base64_decode(draw::SPRITE_B64) { Ok(png) => { hd = img::decode(png); } Err(e) => { } }
+  let xs = [60, -20, 370, -48, 400];
+  let ys = [60, 90, -30, 380, 0];
+  var i: uint64 = 0;
+  var ok = true;
+  while i < 5 {
+    bg(&mut c);
+    comp::blit_img(&mut c, sprite, xs[i], ys[i]);
+    let ref_sum = gfx::checksum(c);
+    bg(&mut c);
+    img::blit(hd, xs[i] as int64, ys[i] as int64, 48, 48);
+    let got = gfx::checksum(c);
+    print("case " + to_string(i) + " ref=" + to_string(ref_sum) + " blit=" + to_string(got) + (if ref_sum == got { " same" } else { " DIFFERENT" }));
+    if ref_sum != got { ok = false; }
+    i += 1;
+  }
+  print(if ok { "blit_check: ALL SAME" } else { "blit_check: FAILED" });
+}
