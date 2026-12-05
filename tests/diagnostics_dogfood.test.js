@@ -19,7 +19,11 @@ test('an unknown std name suggests the near ones', () => {
   const none = errs('fn main() { print(math::zzzzzz(1)); }');
   assert.equal(none[0].message, "unknown name 'math::zzzzzz'");
 });
+// Exact messages, not phrases: when the checker's wording changes, this is the one place it
+// lands, and a loose phrase matcher is how the len() hint went stale without anything going red.
 test('a method call on a string points at the library function', () => {
-  assert.match(errs('fn main() { let s = "abc"; print(to_string(s.len())); }')[0].message, /use len\(s\) or string::char_len\(s\)/);
-  assert.match(errs('fn main() { let s = "a b"; print(to_string(s.split(" "))); }')[0].message, /string::split\(s, \.\.\.\)/);
+  assert.equal(errs('fn main() { let s = "abc"; print(to_string(s.len())); }')[0].message,
+    "type 'string' has no method 'len'; use len(s) for bytes or string::char_len(s) for characters");
+  assert.equal(errs('fn main() { let s = "a b"; print(to_string(s.split(" "))); }')[0].message,
+    "type 'string' has no method 'split'; strings use the library function string::split(s, ...)");
 });
