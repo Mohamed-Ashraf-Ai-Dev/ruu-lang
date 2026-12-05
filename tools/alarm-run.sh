@@ -73,7 +73,15 @@ run_mode() {
   adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
   sleep 1
   adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
-  sleep 1
+  # Wait for the process to actually go: a start issued while the old instance is still finishing
+  # is delivered to that instance ("Activity not started, intent has been delivered to currently
+  # running top-most instance") and the program never runs again.
+  local k=0
+  while [ "$k" -lt 20 ]; do
+    [ -z "$(adb shell pidof "$PKG" 2>/dev/null | tr -d '\r')" ] && break
+    sleep 1
+    k=$((k + 1))
+  done
   adb shell "run-as $PKG sh -c 'echo program > files/autorun.txt'" >/dev/null 2>&1 || true
   adb shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode program >>"$LOG" 2>&1
   local i=0 payload="" now=0
@@ -251,9 +259,22 @@ say "== camera"
 adb logcat -c >/dev/null 2>&1 || true
 adb shell "run-as $PKG sh -c 'mkdir -p files; echo camera > files/alarmdemo_mode.txt'" >/dev/null 2>&1 || true
 adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
-sleep 1
+i=0
+while [ "$i" -lt 20 ]; do
+  [ -z "$(adb shell pidof "$PKG" 2>/dev/null | tr -d '\r')" ] && break
+  sleep 1
+  i=$((i + 1))
+done
 adb shell "run-as $PKG sh -c 'echo program > files/autorun.txt'" >/dev/null 2>&1 || true
-adb shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode program >>"$LOG" 2>&1
+start_out=$(adb shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode program 2>&1)
+printf '%s\n' "$start_out" >> "$LOG"
+case "$start_out" in
+  *"Warning: Activity not started"*)
+    # The intent went to an instance that was still finishing, so nothing new ran: start again.
+    adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+    sleep 3
+    adb shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode program >>"$LOG" 2>&1 ;;
+esac
 i=0
 launched=""
 while [ "$i" -lt 60 ]; do
