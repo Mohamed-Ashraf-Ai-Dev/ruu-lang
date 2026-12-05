@@ -5639,10 +5639,16 @@ FnGen.prototype.call = function (e) {
     return new V('ptr', r, vecName, vecTy);
   }
   if (t.owner) {
-    const elem = this.g.vecElemOf({ k: 'named', kind: 'struct', name: t.owner });
-    if (elem) return this.vecMethod(e, t, elem);
+    // A program may compile its own method on the built-in `Vec<T>` (GRAMMAR.md allows `impl` on
+    // user structs, enums and `Vec<T>`), and the checker rejects a user method that reuses a native
+    // name (E0102), so a compiled method of that owner is never one of the vec natives below.
+    const ownSig = this.g.fnTypes.get(`${t.owner}::${t.name}`);
+    if (!ownSig) {
+      const elem = this.g.vecElemOf({ k: 'named', kind: 'struct', name: t.owner });
+      if (elem) return this.vecMethod(e, t, elem);
+    }
     if (t.dyn) return this.dynCall(e, t);
-    const sig = this.g.fnTypes.get(`${t.owner}::${t.name}`);
+    const sig = ownSig;
     if (!sig) throw new UnsupportedByBackend('llvm', e, `method '${t.owner}::${t.name}' is not in the llvm backend yet`);
     if (!e.callee || e.callee.type !== 'Field') throw new UnsupportedByBackend('llvm', e, 'this method call is not in the llvm backend yet');
     const selfP = sig.params[0];

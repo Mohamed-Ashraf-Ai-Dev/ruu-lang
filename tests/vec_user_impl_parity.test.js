@@ -2,16 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmp, clean, interp, built } from './_fourway.js';
+import { tmp, clean, interp, built, HAVE_ZIG } from './_fourway.js';
 
 // A user `impl` on the built-in `Vec<T>` is part of the language (GRAMMAR.md, "Methods and
 // traits": `impl Type { ... }` works for user structs, enums and the built-in `Vec<T>`), and the
-// interpreter runs it. The js backend mapped every `Vec<T>` method call to one of its own natives
-// and refused anything else, so a program with its own Vec method ran on the interpreter and
-// failed to build for js: "Vec method 'total' is not in this backend yet". A user method is an
-// ordinary compiled function here, so it is called directly.
+// interpreter runs it. The js, llvm and wasm backends mapped every `Vec<T>` method call to one of
+// their own natives and refused anything else, so a program with its own Vec method ran on the
+// interpreter and failed to build for js, llvm and wasm: "Vec method 'total' is not in this
+// backend yet". A user method is an ordinary compiled function here, so it is called directly.
 //
-// Only js is asserted below: this checkout has no zig, so llvm and wasm cannot be built here.
+// js is always asserted; llvm and wasm are asserted when a zig toolchain is set (RUU_ZIG), which is
+// what the release lane has.
 const CASES = {
   'impl Vec<int64>, &self method': `
 impl Vec<int64> {
@@ -89,15 +90,17 @@ test.after(() => clean(dir));
 
 let n = 0;
 for (const [label, src] of Object.entries(CASES)) {
-  test(`user impl on Vec, ${label}: the js build matches the interpreter byte for byte`, () => {
+  test(`user impl on Vec, ${label}: every backend matches the interpreter byte for byte`, () => {
     const file = join(dir, `vec_impl${n++}.ruu`);
     writeFileSync(file, src);
     const want = interp(file);
     assert.equal(want.status, 0, want.err);
     assert.match(want.out, /\S/, 'the case must print something');
-    const got = built(file, 'js', dir);
-    assert.ok(!got.buildFailed, got.err);
-    assert.equal(got.status, 0, got.err);
-    assert.equal(got.out, want.out);
+    for (const backend of HAVE_ZIG ? ['js', 'llvm', 'wasm'] : ['js']) {
+      const got = built(file, backend, dir);
+      assert.ok(!got.buildFailed, `${backend}: ${got.err}`);
+      assert.equal(got.status, 0, `${backend}: ${got.err}`);
+      assert.equal(got.out, want.out, `${backend} printed something else`);
+    }
   });
 }
