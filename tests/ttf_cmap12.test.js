@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, copyFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, copyFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -132,7 +132,7 @@ const coll = Buffer.concat([tag('ttcf'), u32(0x00010000), u32(3), u32(headSize),
 writeFileSync(join(dir, 'coll.ttc'), coll);
 writeFileSync(join(dir, 'plain.ttf'), face(0, FACE0));
 
-copyFileSync(new URL('../examples/kit-demo/ttf.ruu', import.meta.url), join(dir, 'ttf.ruu'));
+copyFileSync(new URL('../compiler/stdruu/ttf.ruu', import.meta.url), join(dir, 'ttf.ruu'));
 // ttf.ruu imports paths, which lives in engine/gpu next to gfx; the fixture project points there
 // the same way examples/kit-demo's ruu.json does, so the test reads the one real copy of both.
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -220,13 +220,13 @@ test('the llvm backend reads the same collection', { skip: !zig ? 'set RUU_ZIG t
   assert.deepEqual(r.stdout.trim().split('\n'), EXPECTED, 'llvm must agree with the interpreter line for line');
 });
 
-// Four copies, not five: examples/kd_probe/ is a scratch probe and is not in the repo, so it must
-// not be a gate dependency. A copy that is not shipped cannot drift in a way this test should catch.
-test('the four shipped copies of ttf.ruu are one file', () => {
-  const copies = ['examples/kit-demo/ttf.ruu', 'examples/kit-demo-ar/ttf.ruu', 'examples/demo/kitweb/ttf.ruu',
-    'engine/gpu/android/ttf.ruu'];
-  const first = readFileSync(new URL('../examples/kit-demo/ttf.ruu', import.meta.url));
-  for (const c of copies) {
-    assert.ok(first.equals(readFileSync(new URL(`../${c}`, import.meta.url))), `${c} differs from examples/kit-demo/ttf.ruu`);
+// One copy, in compiler/stdruu: the shape family was four identical copies of every module, which
+// is how a fix lands in one of four places. This test used to assert the four were byte-identical;
+// now it asserts there is one, because a second copy reappearing is the failure it was written for.
+test('ttf.ruu has exactly one copy, in compiler/stdruu', () => {
+  assert.ok(existsSync(new URL('../compiler/stdruu/ttf.ruu', import.meta.url)), 'compiler/stdruu/ttf.ruu is the one copy');
+  for (const gone of ['examples/kit-demo/ttf.ruu', 'examples/kit-demo-ar/ttf.ruu', 'examples/demo/kitweb/ttf.ruu',
+    'engine/gpu/android/ttf.ruu']) {
+    assert.equal(existsSync(new URL(`../${gone}`, import.meta.url)), false, `${gone} must not exist: one copy, in compiler/stdruu`);
   }
 });
