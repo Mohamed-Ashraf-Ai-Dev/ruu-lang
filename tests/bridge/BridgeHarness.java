@@ -29,6 +29,29 @@ public final class BridgeHarness {
     return "h0";
   }
 
+  // Signatures in any order: reflection promises no order across JVMs, and a newer JDK adds
+  // methods, so an exact list or an exact count would fail on a different java than this one.
+  private static void sigs(String req, String want) {
+    String got = Bridge.handle(req);
+    String[] g = got.replaceFirst("^ok n=\\d+ ", "").split(";");
+    String[] w = want.split(";");
+    java.util.Arrays.sort(g);
+    java.util.Arrays.sort(w);
+    if (java.util.Arrays.equals(g, w)) { pass++; System.out.println("PASS  " + req + "  ->  " + got); }
+    else { fail++; System.out.println("FAIL  " + req + "\n        want (any order): " + want + "\n        got:  " + got); }
+  }
+
+  private static void sigCount(String req, int min, String needle) {
+    String got = Bridge.handle(req);
+    java.util.regex.Matcher m = java.util.regex.Pattern.compile("^ok n=(\\d+) ").matcher(got);
+    if (m.find() && Integer.parseInt(m.group(1)) >= min && got.contains(needle)) {
+      pass++; System.out.println("PASS  " + req + "  ->  n=" + m.group(1) + " (>= " + min + "), lists " + needle);
+    } else {
+      fail++; System.out.println("FAIL  " + req + "\n        want n >= " + min + " and " + needle
+          + "\n        got:  " + (got.length() > 160 ? got.substring(0, 160) + "..." : got));
+    }
+  }
+
   public static void main(String[] a) throws Exception {
     // static fields and methods, and overload resolution by score
     t("G java.lang.Boolean TRUE", "ok z1");
@@ -90,8 +113,8 @@ public final class BridgeHarness {
     t("h x", "error bad_op h takes nothing");
 
     // signatures: what exists, so a program (or an AI writing one) looks it up instead of guessing
-    t("x java.lang.Math max", "ok n=4 *max(double,double):double;*max(long,long):long;*max(int,int):int;*max(float,float):float");
-    has("x java.lang.Math", "ok n=89 ");
+    sigs("x java.lang.Math max", "*max(double,double):double;*max(long,long):long;*max(int,int):int;*max(float,float):float");
+    sigCount("x java.lang.Math", 89, "*sqrt(double):double");
     t("x java.lang.Math nosuch", "error no_method java.lang.Math.nosuch");
 
     // one request, many ops: thirteen ops in one exchange, one of them failing on its own line
