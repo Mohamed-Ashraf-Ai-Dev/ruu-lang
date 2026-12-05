@@ -67,12 +67,14 @@
 //     A listener argument arrives as a value, not a handle: a string, a number, a bool, an enum
 //     name, or an object's class name. A burst that overflows the wrapper's buffer is reported
 //     as a dropped event with a count, never silently.
-//   - No lifecycle and no permission dialog: reflection cannot answer a dialog. Use the channel's
-//     permreq / permcheck services for permissions and keep lifecycle work in the wrapper.
+//   - No lifecycle: onPause, onResume and the rest stay the wrapper's business; the bridge does not
+//     surface them. Permissions are the exception, because the wrapper can show Android's own
+//     dialog: request_permissions(id, name) asks for one and answers as an event, never a wait.
 //   - No hidden Android APIs. From Android 9 the platform refuses reflection on non-SDK
 //     interfaces, so a hidden method answers no_method even though it exists. Public APIs work.
-//   - No network off the UI thread: calls run on the wrapper's UI thread, so a call that does I/O
-//     throws NetworkOnMainThreadException. Use android::http_get for network.
+//   - No network on the UI thread: a call sent through run_ui() runs on the wrapper's UI thread, so
+//     one that does I/O throws NetworkOnMainThreadException there. Use android::http_get for
+//     network.
 //
 // HANDLES
 //   An object comes back as a handle: an integer that stands for the live Java object inside the

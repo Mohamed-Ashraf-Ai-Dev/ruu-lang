@@ -198,9 +198,10 @@ answered asynchronously through the same ring buffer as the callbacks. `run_ui()
 safe, synchronous escape for the cases that genuinely must block.
 
 **What it will not do.** No callbacks *into* Ruu code: there is no way to run Ruu on a Java thread,
-only to be told what happened. No lifecycle and no permission dialog: reflection
-cannot answer a dialog, so those stay `channel` services (`perm_request`, `perm_granted`). No
-hidden APIs: from Android 9 the platform refuses reflection on non-SDK interfaces, so a hidden
+only to be told what happened. No lifecycle: `onPause`, `onResume` and the rest stay the wrapper's
+business. Permissions are the exception, because the wrapper can show Android's own dialog:
+`request_permissions(id, name)` asks for one and answers as an event with `granted`, `denied` or
+`blocked`, as above. No hidden APIs: from Android 9 the platform refuses reflection on non-SDK interfaces, so a hidden
 method answers `no_method` even though it exists. The bridge never calls `setAccessible` and reads
 only public members, which is why the blocklist arrives as an error and not as a crash. **Threads:**
 the direct path runs on the Ruu thread, so a call that insists on the UI thread (a `View`, a dialog,
