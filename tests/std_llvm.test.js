@@ -46,8 +46,20 @@ for (const f of readdirSync(root).filter((x) => x.endsWith('.ruu'))) {
       assert.equal(mask(c.stdout), a.stdout);
       assert.equal(c.status, a.status);
       // The js backend gives the crypto trap no line and column: known gap, see the fixture.
-      if (!(backend === 'js' && /^crypto_.*trap\.ruu$/.test(f))) assert.equal(trap(c.stderr), trap(a.stderr));
+      // A built binary cannot be handed a capability at run time the way `ruu run --cap=` can, so
+      // its capability trap says "this binary was built without the capability: rebuild with
+      // --cap=env" where the interpreter says "run with --cap=env". That one sentence is the only
+      // allowance, and only for this fixture on the two built backends: the line:col prefix, the
+      // native name and the (os::denied) tail are still compared byte for byte.
+      const BUILT_CAP_HINT = 'this binary was built without the capability: rebuild with --cap=env';
+      const INTERP_CAP_HINT = 'run with --cap=env';
+      const capAllowance = f === 'cap_denied_trap.ruu' && backend !== 'js';
+      const norm = (t) => (capAllowance ? t.split(BUILT_CAP_HINT).join(INTERP_CAP_HINT) : t);
+      if (!(backend === 'js' && /^crypto_.*trap\.ruu$/.test(f))) assert.equal(norm(trap(c.stderr)), trap(a.stderr));
       else assert.match(c.stderr, /runtime error \[crypto\] /);
+      // Prove the allowance is in use rather than incidental: if the built trap ever stops saying
+      // it was built without the capability, this goes red so the allowance gets removed with it.
+      if (capAllowance) assert.ok(trap(c.stderr).includes(BUILT_CAP_HINT), `the built trap no longer carries the built-binary hint, remove the allowance: ${trap(c.stderr)}`);
     });
   }
 }
