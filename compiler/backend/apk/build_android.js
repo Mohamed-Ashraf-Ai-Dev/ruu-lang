@@ -4,6 +4,7 @@
 //   APK Signature Scheme v2 (in-house). The SDK is never used to build.
 import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { sourceDigest, recordedDigest } from '../../../tools/wrapper-src-digest.mjs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
@@ -130,31 +131,26 @@ export function wrapperNeeds(used) {
 // The wrapper dex is copied into every APK byte for byte, so a Java change that was not followed by
 // tools/build-wrapper.sh would ship nothing: an emulator run once showed the menu with no autorun
 // marker while the Java source did have the branch, because the dex in the tree was older than the
-// source. Recency is the check that actually prevents that, so the build makes it: when any wrapper
-// source is newer than the dex, rebuild it here and fail rather than ship a stale one. A fresh dex
-// is used as it is, byte for byte.
+// source. This used to be checked by mtime, which cannot work: a git checkout stamps every file in
+// the tree within the same second, in checkout order, so a fresh dex can look older than the Java
+// beside it and an edited Java can look the same age as a stale dex. The check is now the same
+// source digest tools/build-wrapper.sh records beside the dex: if the recorded digest is the digest
+// of the Java in the tree, the dex is the one that Java built, whatever the clocks say. If it is
+// not, the build rebuilds and refuses to ship if it cannot.
 function wrapperDex(log) {
   const dexUrl = new URL('./wrapper/classes.dex', import.meta.url);
-  const sources = [];
-  const walk = (dir) => {
-    for (const e of readdirSync(dir, { withFileTypes: true })) {
-      const p = join(dir, e.name);
-      if (e.isDirectory()) walk(p); else if (e.name.endsWith('.java')) sources.push(p);
-    }
-  };
-  walk(fileURLToPath(new URL('./wrapper/dev/', import.meta.url)));
-  const newest = sources.reduce((m, f) => Math.max(m, statSync(f).mtimeMs), 0);
-  // A git checkout gives every file the same time, in checkout order, so the dex can look a few
-  // milliseconds older than the Java beside it. Only a real gap (an edit with no rebuild) is stale.
-  const SLACK_MS = 5000;
-  if (existsSync(dexUrl) && statSync(dexUrl).mtimeMs + SLACK_MS >= newest) return readFileSync(dexUrl);
+  const digestUrl = new URL('./wrapper/classes.dex.java-sha256', import.meta.url);
+  const want = sourceDigest();
+  const have = recordedDigest(fileURLToPath(digestUrl));
+  if (existsSync(dexUrl) && have === want) return readFileSync(dexUrl);
   const script = fileURLToPath(new URL('../../../tools/build-wrapper.sh', import.meta.url));
-  log?.(`wrapper classes.dex is older than its Java source: rebuilding it with ${script}`);
+  log?.(`wrapper classes.dex was built from different Java (recorded ${have ?? 'nothing'}, sources ${want}): rebuilding it with ${script}`);
   const r = spawnSync('bash', [script], { encoding: 'utf8' });
   if (r.status !== 0) {
-    throw new Error(`the wrapper dex is older than its Java source and tools/build-wrapper.sh failed, so this build would ship a stale wrapper. The rebuild needs a Java compiler (a JDK on PATH, or RUU_ECJ=/path/ecj.jar) and an Android SDK with d8 (ANDROID_HOME, else ANDROID_SDK_ROOT, else a standard SDK directory); the script names the one it could not find:\n${(String(r.stdout) + String(r.stderr)).trim().slice(-1200)}`);
+    throw new Error(`the wrapper dex was built from different Java than the sources in this tree and tools/build-wrapper.sh failed, so this build would ship a stale wrapper. The rebuild needs a Java compiler (a JDK on PATH, or RUU_ECJ=/path/ecj.jar) and an Android SDK with d8 (ANDROID_HOME, else ANDROID_SDK_ROOT, else a standard SDK directory); the script names the one it could not find:\n${(String(r.stdout) + String(r.stderr)).trim().slice(-1200)}`);
   }
-  if (!existsSync(dexUrl) || statSync(dexUrl).mtimeMs + SLACK_MS < newest) throw new Error('tools/build-wrapper.sh ran but wrote no classes.dex newer than the wrapper source');
+  const after = recordedDigest(fileURLToPath(digestUrl));
+  if (!existsSync(dexUrl) || after !== want) throw new Error(`tools/build-wrapper.sh ran but the dex it left does not match the Java in the tree (recorded ${after ?? 'nothing'}, sources ${want})`);
   return readFileSync(dexUrl);
 }
 
