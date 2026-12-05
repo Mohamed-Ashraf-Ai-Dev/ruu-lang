@@ -117,10 +117,21 @@ run_mode "set" 'alarmdemo done mode=set' 90
 say "== background the app and wait for alarm A"
 adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
 sleep 2
-adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
-sleep 1
+# "Closed" has to mean the process is gone, not that the package was force-stopped: a force-stop
+# cancels every alarm the package holds, so A could never arrive and this stage would fail
+# whatever the app did. Kill the process and leave the alarm registered with the system.
+adb shell am kill "$PKG" >/dev/null 2>&1 || true
+sleep 2
 pid=$(adb shell pidof "$PKG" 2>/dev/null | tr -d '\r')
-[ -z "$pid" ] || fail "the app is still running (pid $pid) after force-stop: a fire now would not prove the alarm works with the app closed"
+if [ -n "$pid" ]; then
+  # A process the system will not reclaim on its own, because it still holds a service.
+  adb shell "run-as $PKG kill -9 $pid" >/dev/null 2>&1 || adb shell kill -9 "$pid" >/dev/null 2>&1 || true
+  sleep 1
+  pid=$(adb shell pidof "$PKG" 2>/dev/null | tr -d '\r')
+fi
+[ -z "$pid" ] || fail "the app is still running (pid $pid) after the kill: a fire now would not prove the alarm works with the app closed"
+say "== the alarm the system holds for A"
+adb shell dumpsys alarm 2>/dev/null | grep -F "$PKG" | head -10 | tee -a "$LOG"
 say "app process gone, waiting for A"
 i=0
 fired=0
