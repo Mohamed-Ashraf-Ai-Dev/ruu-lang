@@ -110,9 +110,8 @@ async function run() {
   if (globalThis.ruuHost && globalThis.ruuHost.gl_stop) globalThis.ruuHost.gl_stop();
   if (globalThis.ruuHost && globalThis.ruuHost.c2d_stop) globalThis.ruuHost.c2d_stop();
   if (globalThis.ruuHost && globalThis.ruuHost.gl_dispose) globalThis.ruuHost.gl_dispose();
-  // When web_host grows web_dispose (timers, sockets, observers of the old run), Restart calls
-  // it here; until then this is a no-op. See the note to core about old-run timers outliving
-  // a Restart.
+  // web_dispose stops the old run's timers, sockets, listeners and observers (web_host.js);
+  // the guard keeps older host files working.
   if (globalThis.ruuHost && globalThis.ruuHost.web_dispose) globalThis.ruuHost.web_dispose();
   $('ui').textContent = '';
   // The ui_* and cv_* host functions Ruu reaches through extern (compiler/backend/ui_host.js).

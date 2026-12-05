@@ -31,4 +31,6 @@
 
 ## Tests, and what they do not cover
 
-`node --test tests/game_webhost.test.js` builds the test programs for js and runs them in node with the real `js` host and stub `AudioContext` and `navigator.getGamepads` objects (`tests/game/jshost_harness.mjs`), comparing the exact list of calls made to the stub. It also checks every refusal above. It does NOT test: real sound, timing, autoplay rules, real controllers, or any real browser, and the demo was only built, never run in a page.
+`node --test tests/game_webhost.test.js` builds the test programs for js and runs them in node with the real `js` host and stub `AudioContext` and `navigator.getGamepads` objects (`tests/game/jshost_harness.mjs`), comparing the exact list of calls made to the stub. It also checks every refusal above.
+
+The demo was also run for real once (December 2026, not part of the suite): built with `--backend=js --target=html`, opened in headless Chrome and driven over the DevTools protocol with a trusted synthetic click. The page started by itself, a fresh `AudioContext` reached state `running` at 44100 Hz, `resume()` and the three `tone()` calls ran without an error on the real context, and `gamepad::read(0)` answered its expected `no pad in slot 0` error. What is still not covered: audible sound, note timing, the real autoplay policy (that run used `--autoplay-policy=no-user-gesture-required`), and a real controller.
