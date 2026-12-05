@@ -111,20 +111,29 @@ as usable with a fallback, not as load-bearing.
   by value to a plain top-level function that only uses it in simple ways, which the callee frees
   (the caller passes the block itself only for a fresh `Vec::new()` or `Vec::from()` or a local
   built by one, and otherwise passes a private copy); and a string built by a concat or
-  `to_string` that is compared right away. Everything else leaks until the process ends:
-  `Vec<string>`, `Vec` of `Vec` and other nested values, structs and closures that hold a `Vec`,
-  a `Vec` passed to a callback, a method or a function the freeing rule does not cover, strings
-  passed to a function, and the web page's own allocations on wasm.
-  Re-measured on this tree with `node tools/leak-check.mjs` (native rows are exact, from the
-  kernel's peak RSS for one child run at n and at 2n, n = 100,000): a `Vec<int>` local, a grown
-  `Vec<int>`, a concat string and a `Vec<string>` push all cost under 3 B per iteration, and a
-  struct holding a string is freed natively too (-0.2 B). What still costs memory every iteration
-  is a closure that captures a `Vec`: 158.6 B natively and about 210 B on wasm, because the
-  closure's environment block, the heap-promoted cells of the captured locals and the captured
-  `Vec` itself are never released. The wasm rows of the same tool are an upper bound from node's
-  own peak RSS; the exact wasm figure is `tests/wasm_leak.test.js`, which reads the wasm heap and
-  holds every boundary crossing under 4 KB per 100,000 crossings. A struct holding a string still
-  costs 37.5 B per iteration on wasm (it is freed natively), which is the remaining wasm gap. Measured by the core and verifier agents (not by the release run): 1,000,000 early-return
+  `to_string` that is compared right away; and, since the measurements below, a `Vec<string>`
+  local, a struct holding a string and a closure capturing a `Vec`. What is left, and should be
+  treated as leaking until it is measured: `Vec` of `Vec` and other nested values, a `Vec` passed
+  to a callback, a method or a function the freeing rule does not cover, strings passed to a
+  function, and the web page's own allocations on wasm.
+  Re-measured on this tree (2026-12-05) with `node tools/leak-check.mjs --n=1000000
+  --backend=llvm`: every shape the tool covers now costs about nothing per iteration on native -
+  a `Vec<int>` local 0.11 B, a grown `Vec<int>` 0.07 B, a concat string 0.06 B, a `Vec<string>`
+  push 0.13 B, a struct holding a string 0.02 B, a closure capturing a `Vec` -0.02 B, a `move`
+  closure capturing a `Vec` -0.05 B (the last two are noise around zero; a 4 KiB page over
+  1,000,000 iterations is 0.004 B). On wasm the same seven shapes are byte-identical in the
+  instance's own memory - 33,619,968 B at 1,000,000, 4,000,000 and 16,000,000 iterations for
+  every one of them, measured by instantiating `program.wasm` directly and reading
+  `instance.exports.memory.buffer.byteLength` (`tests/leak_zero.test.js`, which fails on a single
+  byte of growth and is self-tested against `examples/leak/leakretain.ruu`, a program that
+  deliberately retains memory). So the three shapes this file used to list as leaking - a
+  `Vec<string>` with one fresh push (112 B per iteration on wasm), a struct with a string field
+  (48 B, then 37.5 B after the native fix) and a closure capturing a `Vec` (158.6 B native, about
+  210 B on wasm) - no longer reproduce: they are freed on both backends. What is still unmeasured
+  here, and should be assumed to leak until it is: a `Vec` of `Vec` and other nested values,
+  strings passed to a function, a `Vec` passed to a callback or a method the freeing rule does not
+  cover, and the web page's own allocations. `tests/wasm_leak.test.js` still holds every wasm
+  boundary crossing under 4 KB per 100,000 crossings. Measured by the core and verifier agents (not by the release run): 1,000,000 early-return
   calls, 108 MB before and 9 MB after (native); 1,000,000 calls with 100 pushes each, 978 MB before
   and 9 MB after (native); 100,000 calls on wasm, 166 MB before and 67 MB after (node alone is about
   50 MB). Measured per loop iteration on wasm before these fixes: a `Vec<string>` with one fresh

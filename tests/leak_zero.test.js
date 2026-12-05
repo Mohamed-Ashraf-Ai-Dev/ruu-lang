@@ -31,7 +31,7 @@ test('freed allocation shapes cost nothing per iteration on the native backend',
 // iterations on the native AND the wasm backend, and the peak memory may not grow by more than
 // 1 MiB between them (a leak of even 1 byte per iteration would add 3 MiB). Peak RSS is read the
 // way tools/leak-check.mjs reads it. wasm runs under node, whose own baseline cancels in the subtraction.
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 const SHAPES0 = ['vecint', 'vecgrow', 'string', 'vecstring', 'structstring', 'closurevec', 'movevec'];
 const RU = 'import resource,subprocess,sys\nr=subprocess.run(sys.argv[1:],capture_output=True)\nif r.returncode!=0: sys.exit(r.returncode)\nprint("maxrss",resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n';
@@ -41,6 +41,28 @@ const rss = (cmd, args) => {
   assert.ok(r.status === 0 && m, `run failed: ${cmd} ${args.join(' ')}: ${(r.stderr || '') + (r.stdout || '')}`);
   return Number(m[1]); // kB
 };
+// The wasm lane measures the instance's own exported memory, not node's RSS: the heap the program
+// asks for is the thing a leak grows, and it is a number V8's garbage collector cannot move. The
+// harness below instantiates program.wasm directly and prints the memory's byte length after the
+// program exits; the bar is exact - the big run may not take a single byte more than the small one.
+const MEM_HARNESS = `import { readFileSync } from 'node:fs';
+import { WASI } from 'node:wasi';
+process.emitWarning = () => {};
+const wasi = new WASI({ version: 'preview1', args: ['program', ...process.argv.slice(2)], env: { ...process.env, RUU_CWD: process.cwd() }, preopens: { '/': '/' }, returnOnExit: true });
+const { instance } = await WebAssembly.instantiate(readFileSync(new URL('./program.wasm', import.meta.url)), { wasi_snapshot_preview1: wasi.wasiImport });
+let code = 0;
+try { code = wasi.start(instance); } catch (e) { process.stdout.write('MEMBYTES=-1 code=threw ' + String(e && e.message).slice(0, 120) + '\\n'); process.exit(0); }
+process.stdout.write('MEMBYTES=' + instance.exports.memory.buffer.byteLength + ' code=' + code + '\\n');
+`;
+// Runs the harness and returns the wasm memory byte length, or null when the program did not
+// finish (a trap, an exhausted heap): a run that cannot report is never read as zero growth.
+const wasmMem = (dir, shape, n) => {
+  const r = spawnSync(process.execPath, [join(dir, 'mem.mjs'), shape, String(n)], { encoding: 'utf8', timeout: 300000 });
+  const m = /MEMBYTES=(\d+) code=(\d+)/.exec(r.stdout || '');
+  if (!m || m[1] === '-1' || m[2] !== '0') return { bytes: null, why: (r.stdout || '') + (r.stderr || '') };
+  return { bytes: Number(m[1]), why: '' };
+};
+
 test('freed shapes show no growth between 1M and 4M iterations, native and wasm', { skip: !zig || !have('python3'), timeout: 900000 }, (t) => {
   const d = mkdtempSync(join(tmpdir(), 'ruu-leak0-'));
   t.after(() => rmSync(d, { recursive: true, force: true }));
@@ -50,16 +72,38 @@ test('freed shapes show no growth between 1M and 4M iterations, native and wasm'
     const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', src, `--backend=${be}`, `--out=${out}`, '--cap=args'], { encoding: 'utf8' });
     assert.equal(b.status, 0, b.stdout + b.stderr);
     const [cmd, pre] = be === 'llvm' ? [join(out, 'program'), []] : [process.execPath, [join(out, 'program.mjs')]];
-    // wasm runs under node: V8's baseline and the wasm memory high-water mark (64 KiB pages,
-    // never returned) make a 1M-vs-4M comparison read one-time warm-up as growth. Measured on
-    // vecstring at 1M/4M/8M/16M: 65412/65676/65300/65420 kB - flat, so no per-iteration leak,
-    // but a single small-vs-big pair can jitter past 1 MiB on a loaded runner. wasm therefore
-    // compares 4M against 16M: warm-up cancels, and a real leak would be 4x more visible.
+    // native: peak RSS from the kernel, 1M against 4M, 1 MiB bar. wasm: the instance's own memory,
+    // 4M against 16M so one-time warm-up cancels, exact bar.
     const [smallN, bigN, span] = be === 'wasm' ? ['4000000', '16000000', 12000000] : ['1000000', '4000000', 3000000];
+    if (be === 'wasm') writeFileSync(join(out, 'mem.mjs'), MEM_HARNESS);
     for (const shape of SHAPES0) {
-      const small = rss(cmd, [...pre, shape, smallN]);
-      const big = rss(cmd, [...pre, shape, bigN]);
-      assert.ok(big - small <= 1024, `${be} ${shape}: peak memory grew ${big - small} kB between ${smallN} and ${bigN} iterations (that is a leak of about ${((big - small) * 1024 / span).toFixed(2)} B per iteration)`);
+      if (be === 'wasm') {
+        const small = wasmMem(out, shape, smallN);
+        const big = wasmMem(out, shape, bigN);
+        assert.ok(small.bytes !== null, `wasm ${shape} at ${smallN}: the run did not finish: ${small.why}`);
+        assert.ok(big.bytes !== null, `wasm ${shape} at ${bigN}: the run did not finish: ${big.why}`);
+        assert.ok(big.bytes <= small.bytes, `wasm ${shape}: the instance's memory grew ${big.bytes - small.bytes} bytes between ${smallN} and ${bigN} iterations (that is a leak of about ${((big.bytes - small.bytes) / span).toFixed(2)} B per iteration)`);
+      } else {
+        const small = rss(cmd, [...pre, shape, smallN]);
+        const big = rss(cmd, [...pre, shape, bigN]);
+        assert.ok(big - small <= 1024, `${be} ${shape}: peak memory grew ${big - small} kB between ${smallN} and ${bigN} iterations (that is a leak of about ${((big - small) * 1024 / span).toFixed(2)} B per iteration)`);
+      }
     }
   }
+});
+
+// A bar nobody can fail is not a bar. This holds the wasm measurement against a program that
+// deliberately retains memory: it must either report a larger instance memory than the small run
+// or fail to finish. Both are red; a flat, successful run would mean the check measures nothing.
+test('the wasm memory bar goes red on a program that retains memory', { skip: !zig, timeout: 600000 }, (t) => {
+  const d = mkdtempSync(join(tmpdir(), 'ruu-leakretain-'));
+  t.after(() => rmSync(d, { recursive: true, force: true }));
+  const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', join(root, 'examples/leak/leakretain.ruu'), '--backend=wasm', `--out=${d}`, '--cap=args'], { encoding: 'utf8' });
+  assert.equal(b.status, 0, b.stdout + b.stderr);
+  writeFileSync(join(d, 'mem.mjs'), MEM_HARNESS);
+  const small = wasmMem(d, '2', 0);
+  const big = wasmMem(d, '8', 0);
+  assert.ok(small.bytes !== null, `the small retention run must finish to give the bar a baseline: ${small.why}`);
+  assert.ok(big.bytes === null || big.bytes > small.bytes,
+    `a program that keeps 8 MiB of buffers reported the same ${big.bytes} bytes as one that keeps 2 MiB: the bar cannot see a leak`);
 });

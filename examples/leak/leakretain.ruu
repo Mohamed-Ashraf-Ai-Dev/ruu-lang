@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Retention fixture for the leak bar's self-test: keep `k` buffers of one MiB alive at once.
+// A check that measures memory must go red on this and stay green on examples/leak/leakcheck.ruu,
+// which frees everything it allocates. usage: leakretain <k>   (needs --cap=args)
+fn main() -> Result<()> {
+  let args = os::args();
+  let k = string::parse_int(args[0])? as int32;
+  var keep: Vec<Vec<int32>> = Vec::new();
+  var i: int32 = 0;
+  while i < k {
+    var b: Vec<int32> = Vec::new();
+    var j: int32 = 0;
+    while j < 262144 { b.push(j); j += 1; }
+    keep.push(b);
+    i += 1;
+  }
+  print("kept {keep.len()}");
+  return core::ok(());
+}
