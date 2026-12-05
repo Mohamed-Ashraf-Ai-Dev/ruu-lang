@@ -288,6 +288,7 @@ export const SIGNATURES = {
   'img::height': { params: ['int64'], ret: 'int64' },
   'img::px': { params: ['int64', 'int64', 'int64'], ret: 'int64' },
   'img::blit': { params: ['int64', 'int64', 'int64', 'int64', 'int64'], ret: 'int64' },
+  'img::blit_row': { params: ['&Vec<uint32>', 'int64', 'int64', 'int64', 'int64'], ret: 'int64' },
   'img::free': { params: ['int64'], ret: 'int64' },
   'text::font_load': { params: ['bytes'], ret: 'int64' },
   'text::font_free': { params: ['int64'], ret: 'int64' },

@@ -152,7 +152,34 @@ pub fn fill_ellipse_aa(c: &mut gfx::Canvas, cx: int32, cy: int32, rx: int32, ry:
 }
 
 // Image at native size, alpha-blended, clipped by the canvas clip rect.
+// Draws the image at (dx, dy), 1:1, alpha respected, clipped to the canvas clip rectangle.
+// One native call per visible row (img::blit_row), whose blending is the same row blend
+// img::blit uses: fbrow/blend_row.h is the only implementation in the tree. The clip arithmetic
+// stays here, so a clipped sprite costs nothing outside the clip and the rows handed to the
+// native side are already inside it.
 pub fn blit_img(c: &mut gfx::Canvas, img: &Img, dx: int32, dy: int32) {
+  var sy: int32 = 0;
+  while sy < img.h {
+    let y = dy + sy;
+    if y >= c.cy0 && y < c.cy1 {
+      var sx: int32 = 0;
+      if dx < c.cx0 { sx = c.cx0 - dx; }
+      var sx1: int32 = img.w;
+      if dx + sx1 > c.cx1 { sx1 = c.cx1 - dx; }
+      if sx < sx1 {
+        let off = (sy as int64) * (img.w as int64) + (sx as int64);
+        img::blit_row(&img.px, off, (sx1 - sx) as int64, (dx + sx) as int64, y as int64);
+      }
+    }
+    sy += 1;
+  }
+}
+
+// The per-pixel Ruu loop this used to be: the reference the native row path is checked against
+// (examples/android-image/blit_check.ruu) and the portable drawing path for a target with no
+// native framebuffer. Slower by two orders of magnitude; keep it as the oracle, not as the path
+// a game draws with.
+pub fn blit_img_ref(c: &mut gfx::Canvas, img: &Img, dx: int32, dy: int32) {
   var sy: int32 = 0;
   while sy < img.h {
     var sx: int32 = 0;

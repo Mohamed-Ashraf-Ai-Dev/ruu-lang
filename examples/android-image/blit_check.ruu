@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
-// img::blit against the reference: comp::blit_img (per-pixel Ruu) and img::blit (one native call)
-// must leave identical pixels, including where the sprite is clipped by the canvas edges.
-// Needs the framebuffer seam: link fb/shim_env.o on the host.
+// comp::blit_img (one native row blend per visible row) against the two references it must agree
+// with: comp::blit_img_ref (the per-pixel Ruu loop it replaced) and img::blit (one native call per
+// sprite from a decoded handle). Checked at the canvas edges, where a sprite is partly off-canvas,
+// and inside a set clip rectangle. Needs the framebuffer seam: link fb/shim_env.o on the host.
 import gfx;
 import comp;
 import draw;
@@ -23,14 +24,37 @@ fn main() {
   var ok = true;
   while i < 5 {
     bg(&mut c);
-    comp::blit_img(&mut c, sprite, xs[i], ys[i]);
+    comp::blit_img_ref(&mut c, sprite, xs[i], ys[i]);
     let ref_sum = gfx::checksum(c);
     bg(&mut c);
+    comp::blit_img(&mut c, sprite, xs[i], ys[i]);
+    let nat_sum = gfx::checksum(c);
+    bg(&mut c);
     img::blit(hd, xs[i] as int64, ys[i] as int64, 48, 48);
-    let got = gfx::checksum(c);
-    print("case " + to_string(i) + " ref=" + to_string(ref_sum) + " blit=" + to_string(got) + (if ref_sum == got { " same" } else { " DIFFERENT" }));
-    if ref_sum != got { ok = false; }
+    let img_sum = gfx::checksum(c);
+    let same = ref_sum == nat_sum && ref_sum == img_sum;
+    print("case " + to_string(i) + " ref=" + to_string(ref_sum) + " rows=" + to_string(nat_sum) + " img=" + to_string(img_sum) + (if same { " same" } else { " DIFFERENT" }));
+    if !same { ok = false; }
     i += 1;
+  }
+  // Inside a clip rectangle: img::blit draws to the whole framebuffer and ignores the clip, so the
+  // two comp paths are held to each other here, and to a whole-canvas sum only through the clip.
+  let cxs = [80, 300];
+  let cys = [90, 320];
+  var j: uint64 = 0;
+  while j < 2 {
+    gfx::set_clip(&mut c, 100, 100, 150, 120);
+    bg(&mut c);
+    comp::blit_img_ref(&mut c, sprite, cxs[j], cys[j]);
+    let ref_sum = gfx::checksum(c);
+    bg(&mut c);
+    comp::blit_img(&mut c, sprite, cxs[j], cys[j]);
+    let nat_sum = gfx::checksum(c);
+    gfx::clear_clip(&mut c);
+    let same = ref_sum == nat_sum;
+    print("clip " + to_string(j) + " ref=" + to_string(ref_sum) + " rows=" + to_string(nat_sum) + (if same { " same" } else { " DIFFERENT" }));
+    if !same { ok = false; }
+    j += 1;
   }
   print(if ok { "blit_check: ALL SAME" } else { "blit_check: FAILED" });
 }

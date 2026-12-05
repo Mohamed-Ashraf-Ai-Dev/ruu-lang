@@ -831,6 +831,7 @@ const STD_NATIVES = {
   'img::px': { c: 'ruu_std_img_px', args: ['i64', 'i64', 'i64'], ret: 'i64' },
   'img::free': { c: 'ruu_std_img_free', args: ['i64'], ret: 'i64' },
   'img::blit': { c: 'ruu_std_img_blit', args: ['i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
+  'img::blit_row': { c: 'ruu_std_img_blit_row', args: ['ptr', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
   'sql::open': { c: 'ruu_std_sql_open', args: ['ptr'], ret: 'ptr' },
   'sql::close': { c: 'ruu_std_sql_close', args: ['i64'], ret: 'i64' },
   'sql::exec': { c: 'ruu_std_sql_exec', args: ['i64', 'ptr'], ret: 'ptr' },
@@ -15514,6 +15515,13 @@ int64_t ruu_std_img_blit(int64_t hd, int64_t dx, int64_t dy, int64_t dw, int64_t
   (void)hd; (void)dx; (void)dy; (void)dw; (void)dh;
   return 0;
 }
+// img::blit_row goes with it: it calls the same seam, so on a cross target it would be the same
+// undefined symbol that failed the Mach-O link. A stub that answers 0 - not drawn - keeps the
+// cross target linking, and every target with a framebuffer gets the real one below.
+int64_t ruu_std_img_blit_row(const char* v, int64_t off, int64_t len, int64_t x, int64_t y) {
+  (void)v; (void)off; (void)len; (void)x; (void)y;
+  return 0;
+}
 #else
 #if !(defined(RUU_ANDROID) && defined(RUU_GFX))
 extern void ruu_gfx_fb_blend_row(int64_t, int64_t, int64_t, const unsigned char*) __attribute__((weak));
@@ -15533,6 +15541,33 @@ int64_t ruu_std_img_blit(int64_t hd, int64_t dx, int64_t dy, int64_t dw, int64_t
       row[c * 4] = s[0]; row[c * 4 + 1] = s[1]; row[c * 4 + 2] = s[2]; row[c * 4 + 3] = s[3];
     }
     ruu_gfx_fb_blend_row(dx, dy + r, dw, row);
+  }
+  return 1;
+}
+// img::blit_row(px, off, len, x, y): one row of packed RGBA words from a Vec<uint32> blended into
+// the framebuffer by the row blend img::blit already uses (ruu_gfx_fb_blend_row, whose single
+// implementation is fbrow/blend_row.h). A sprite held in Ruu memory therefore costs one call per
+// row instead of one per pixel, and there is still only one implementation of the blending.
+// Vec slots are 8 bytes wide, so the words are read as int64 slots. 1 = drawn.
+int64_t ruu_std_img_blit_row(const char* v, int64_t off, int64_t len, int64_t x, int64_t y) {
+  if (!v || len <= 0 || off < 0 || !ruu_gfx_fb_blend_row) return 0;
+  const int64_t n = vec_len_of(v);
+  const int64_t* slots = (const int64_t*)vec_data(v);
+  if (!slots || off > n || len > n - off) return 0;
+  unsigned char row[4096 * 4];
+  int64_t done = 0;
+  while (done < len) {
+    int64_t m = len - done;
+    if (m > 4096) m = 4096;
+    for (int64_t i = 0; i < m; i++) {
+      uint32_t p = (uint32_t)slots[off + done + i];
+      row[i * 4 + 0] = (unsigned char)(p >> 24);
+      row[i * 4 + 1] = (unsigned char)(p >> 16);
+      row[i * 4 + 2] = (unsigned char)(p >> 8);
+      row[i * 4 + 3] = (unsigned char)(p & 255);
+    }
+    ruu_gfx_fb_blend_row(x + done, y, m, row);
+    done += m;
   }
   return 1;
 }
