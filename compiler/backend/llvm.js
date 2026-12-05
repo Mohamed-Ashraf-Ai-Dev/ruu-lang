@@ -180,6 +180,69 @@ function vecOfScalar(ty) {
   return !!e && e.type === 'NamedType' && e.name !== 'Vec' && (!e.args || e.args.length === 0) &&
     (VEC_ELEM_SCALARS.has(e.name) || e.name === 'string');
 }
+// A Vec<Vec<scalar>>: the outer block holds 8-byte element pointers (vecSlotAddr strides by 8),
+// each of which points at an inner Vec block with a buffer of its own, so freeing the outer
+// means freeing every inner block and its buffer first.
+function vecOfVecScalar(ty) {
+  if (!ty || ty.type !== 'NamedType' || ty.name !== 'Vec' || !Array.isArray(ty.args) || ty.args.length !== 1) return false;
+  return vecOfScalar(ty.args[0]);
+}
+// A fresh empty Vec::new() and nothing else: Vec::from([...]) would put the literal's elements
+// into the outer Vec, and those it does not own.
+function isFreshVecNewInit(init) {
+  if (!init || init.type !== 'Call' || !init.callee || init.callee.type !== 'Path') return false;
+  const seg = init.callee.segments ?? [];
+  return seg.length === 2 && seg[0] === 'Vec' && seg[1] === 'new' && (init.args ?? []).length === 0;
+}
+// The whitelist for a Vec<Vec<scalar>> local that owns its elements: only push, len and
+// is_empty may mention it, and every push argument must be a Vec this block owns outright - a
+// fresh Vec::new() expression, or a local declared in the same block with a fresh Vec init that
+// nothing else moves. An index read or get() would hand out an inner block the program could
+// keep, and a for loop would walk it, so both stay out, as does anything that could leave the block.
+function onlyVecDeepSafe(name, nodes) {
+  let mentions = 0, allowed = 0, ok = true;
+  const pushed = [];
+  const seen = new Set();
+  const isV = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+    if (n.type === 'Closure') { ok = false; return; }
+    if (VEC_DENY.has(n.type)) { ok = false; return; }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Field' && isV(n.callee.object) &&
+        (n.callee.name === 'push' || n.callee.name === 'len' || n.callee.name === 'is_empty')) {
+      mentions++; allowed++;
+      if (n.callee.name === 'push') {
+        const a = (n.args ?? [])[0];
+        if (a && a.type === 'Call' && isFreshVecNewInit(a)) return;
+        if (a && a.type === 'Path' && a.segments && a.segments.length === 1) { pushed.push(a.segments[0]); return; }
+        ok = false; return;
+      }
+      for (const x of n.args ?? []) walk(x);
+      return;
+    }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && (n.callee.segments ?? []).length === 1 &&
+        n.callee.segments[0] === 'len' && (n.args ?? []).length === 1 && isV(n.args[0])) { mentions++; allowed++; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (typeof v === 'string') { if (v === name) mentions++; }
+      else walk(v);
+    }
+  };
+  walk(nodes);
+  return { ok: ok && mentions === allowed, pushed };
+}
+// True when this statement is `outer.push(inner)`: the one mention of an inner Vec that the deep
+// free of `outer` is allowed to take over.
+function isPushOfOuter(st, inner, outer) {
+  const e = st && st.type === 'ExprStmt' ? st.expr : null;
+  if (!e || e.type !== 'Call' || !e.callee || e.callee.type !== 'Field' || e.callee.name !== 'push') return false;
+  const o = e.callee.object;
+  const a = (e.args ?? [])[0];
+  return !!o && o.type === 'Path' && o.segments && o.segments.length === 1 && o.segments[0] === outer &&
+    !!a && a.type === 'Path' && a.segments && a.segments.length === 1 && a.segments[0] === inner;
+}
 function isFreshVecInit(init) {
   if (!init || init.type !== 'Call' || !init.callee || init.callee.type !== 'Path') return false;
   const seg = init.callee.segments ?? [];
@@ -1812,6 +1875,7 @@ class Generator {
       'declare i64 @ruu_rt_f64_to_int(double, ptr, ptr, i32, i32)',
       'declare ptr @ruu_rt_vec_new()',
       'declare void @ruu_rt_vec_free(ptr)',
+      'declare void @ruu_rt_vec_free_deep(ptr)',
       'declare ptr @ruu_rt_vec_snapshot(ptr)',
       'declare ptr @ruu_rt_arr_snapshot(ptr, i64)',
       'declare ptr @ruu_rt_vec_from(ptr, i64)',
@@ -3104,6 +3168,27 @@ class FnGen {
       st.freeAtEnd = !vecOnly && onlyPlainReads(st.name, tail ? [rest, tail] : rest);
       st.ownedVecLet = ((vecOfScalar(st.ty) && isFreshVecInit(st.init)) || this.isScalarVecAliasRead(st.init)) && !assignsName(st.name, tail ? [rest, tail] : rest);
       if ((vecOfScalar(st.ty) && isFreshVecInit(st.init)) || this.isScalarVecAliasRead(st.init)) st.freeVecAtEnd = onlyVecSafe(st.name, tail ? [rest, tail] : rest);
+      // A Vec<Vec<scalar>> local that owns every inner block: its own push, len and is_empty only,
+      // and every pushed Vec a fresh local of this block that nothing else moves or keeps.
+      if (vecOfVecScalar(st.ty) && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
+        const d = onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest);
+        let owned = d.ok;
+        for (const nm of d.pushed) {
+          const lat = stmts.findIndex((x, j) => j !== i && x.type === 'Let' && !x.pattern && x.name === nm && x.init);
+          if (lat < 0) { owned = false; break; }
+          const el = stmts[lat];
+          if (!vecOfScalar(el.ty) || !isFreshVecInit(el.init)) { owned = false; break; }
+          if (this.promote?.has(nm) || this.borrowedLocals?.has(nm)) { owned = false; break; }
+          if (assignsName(nm, stmts)) { owned = false; break; }
+          let bad = false;
+          for (const s2 of stmts) {
+            if (s2 === el || isPushOfOuter(s2, nm, st.name)) continue;
+            if (mentionsName(nm, s2) && !onlyVecSafe(nm, [s2])) { bad = true; break; }
+          }
+          if (bad) { owned = false; break; }
+        }
+        st.freeVecDeepAtEnd = owned;
+      }
       // A closure that is only ever called cannot outlive the block, so its environment block and
       // the cells of the locals it captures can be freed at the block's end. The captures are
       // restricted to fresh Vecs bound earlier in the same block that the closure only reads
@@ -3174,7 +3259,7 @@ class FnGen {
         } else {
           const v0 = this.reg();
           this.ins(`  ${v0} = load ${slot.lty}, ptr ${slot.ptr}`);
-          this.ins(`  call void @${f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${v0})`);
+          this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${v0})`);
           this.ins(`  call void @ruu_rt_free(ptr ${slot.ptr})`);
         }
         continue;
@@ -3182,7 +3267,7 @@ class FnGen {
       if (!slot || slot.lty !== 'ptr' || this.promote?.has(f.name) || !this.borrowedLocals || this.borrowedLocals.has(f.name)) continue;
       const r = this.reg();
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
-      this.ins(`  call void @${f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${r})`);
+      this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${r})`);
     }
   }
 
@@ -3208,7 +3293,7 @@ class FnGen {
           // The cell is the local's storage: free the value it holds, then the cell.
           const val = this.reg();
           this.ins(`  ${val} = load ${slot.lty}, ptr ${slot.ptr}`);
-          this.ins(`  call void @${f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${val})`);
+          this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${val})`);
           this.ins(`  call void @ruu_rt_free(ptr ${slot.ptr})`);
         }
         continue;
@@ -3216,7 +3301,7 @@ class FnGen {
       if (!slot || slot.lty !== 'ptr' || this.promote?.has(name) || !this.borrowedLocals || this.borrowedLocals.has(name)) continue;
       const r = this.reg();
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
-      this.ins(`  call void @${f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${r})`);
+      this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${r})`);
     }
   }
 
@@ -3368,6 +3453,11 @@ class FnGen {
           v = new V(lty, lty === 'i1' ? '0' : lty === 'ptr' ? 'null' : '0', typeName(ty), ty);
         }
         this.bindLocal(s.name, v);
+        if (s.init && s.init.type === 'Closure') {
+          const cent = this.scope.get(s.name);
+          if (cent && this.lastClosureDrop) cent.closureDrop = this.lastClosureDrop;
+          this.lastClosureDrop = null;
+        }
         if (s.closureFree && s.init && v.lty === 'ptr' && !s.shield) {
           // Captures first, then the closure: the stack is popped in reverse, so the environment
           // block goes before the cells it points at.
@@ -3378,6 +3468,7 @@ class FnGen {
         if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name });
         if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
         else if (s.freeVecAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true });
+        else if (s.freeVecDeepAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, deep: true });
         if (s.ownedVecLet && s.init && v.freshVecLet && !s.shield) {
           const ent = this.scope.get(s.name);
           if (ent) { ent.ownedVec = true; ent.loopDepth = this.loops.length; }
@@ -6011,9 +6102,30 @@ FnGen.prototype.closureLit = function (e) {
     sub.ins(`  store ${paramLtys[i]} %p_${p.name}, ptr ${ptr}`);
     sub.scope.set(p.name, { ptr, lty: paramLtys[i], ruuTy: typeName(fnty.params[i]), ty: fnty.params[i] });
   });
+  // A closure that only touches a Vec parameter through the Vec whitelist takes ownership of it and
+  // frees it on every exit, exactly like a top-level function's by-value Vec parameter. A call site
+  // then passes a Vec it owns, or a private copy (callFnValue reads this through the closure's scope
+  // entry), so the block is freed once and never under a caller that still holds it.
+  {
+    const drop = new Set();
+    e.params.forEach((p, i) => {
+      const t = fnty.params[i];
+      if (!t || !isVecTy(t)) return;
+      const el = this.g.vecElemOf(t);
+      if (!el || !VEC_ELEM_SCALARS.has(typeName(el))) return;
+      if (sub.promote.has(p.name) || sub.borrowedLocals.has(p.name)) return;
+      if (onlyVecSafe(p.name, [e.body])) drop.add(i);
+    });
+    this.lastClosureDrop = drop.size ? drop : null;
+    if (drop.size) {
+      sub.sig.dropParams = drop;
+      for (const i of drop) sub.frees().push({ name: e.params[i].name, vec: true });
+    }
+  }
   sub.enterCall(e);
   sub.body(e.body);
   if (!sub.terminated) {
+    sub.emitExitFrees(0); // the owned parameter, on the fall-through exit
     if (retLty === 'void') sub.ins('  ret void');
     else sub.ins(`  ret ${retLty} ${retLty === 'i1' ? '0' : retLty === 'ptr' ? 'null' : '0'}`);
   }
@@ -6157,9 +6269,28 @@ FnGen.prototype.callFnValue = function (e) {
   const paramLtys = fnty.params.map((pt, i) => this.g.ltyChecked(pt, e.args[i] ?? e, `closure call argument ${i + 1}`));
   const fp = this.reg();
   this.ins(`  ${fp} = load ptr, ptr ${cv.text}`);
+  const cname0 = e.callee && e.callee.type === 'Path' && e.callee.segments && e.callee.segments.length === 1 ? e.callee.segments[0] : null;
+  const cent0 = cname0 ? this.scope.get(cname0) : null;
+  const cdrop = cent0 && cent0.closureDrop;
   const args = fnty.params.map((pt, i) => {
     let v = this.expr(e.args[i]);
     if (pt && pt.k === 'opt') v = this.wrapOpt(v, e.args[i], pt);
+    if (cdrop && cdrop.has(i) && isVecTy(v.ty)) {
+      // The closure frees this Vec. Pass the block itself only when it is provably ours: a fresh
+      // Vec expression, or a local made by one that is never assigned, captured or borrowed,
+      // declared at this loop depth, and not passed twice in this call. Otherwise a private copy.
+      const a = e.args[i];
+      const ent = a && a.type === 'Path' && a.segments?.length === 1 ? this.scope.get(a.segments[0]) : null;
+      const ownedLocal = !!ent && ent.ownedVec && ent.loopDepth === this.loops.length && !ent.captured &&
+        !this.promote?.has(a.segments[0]) && !(this.borrowedLocals && this.borrowedLocals.has(a.segments[0])) &&
+        !e.args.some((o, j) => j !== i && mentionsName(a.segments[0], o));
+      if (!ownedLocal && !isFreshVecInit(a)) {
+        const c = this.reg();
+        this.ins(`  ${c} = call ptr @${this.g.cloneName(v.ty, true)}(ptr ${v.text})`);
+        v = new V('ptr', c, v.ruuTy, v.ty);
+      }
+      return `${paramLtys[i]} ${v.text}`;
+    }
     v = this.maybeClone(v); // by-value arguments are copies
     return `${paramLtys[i]} ${v.text}`;
   });
@@ -7695,6 +7826,17 @@ char* ruu_rt_vec_new(void) {
 // block. Only emitted for a Vec the compiler proved cannot escape (onlyVecSafe in this file);
 // a Vec that grows has already leaked its previous buffers, which this does not change.
 void ruu_rt_vec_free(char* v) { if (!v) return; free(vec_data(v)); free(v); }
+// Frees a Vec<Vec<...>> that owns every element block: each inner block and its buffer, then the
+// outer buffer and block. Only emitted for an outer Vec whose every push argument is a Vec this
+// block allocated and names nowhere else (onlyVecDeepSafe in this file).
+void ruu_rt_vec_free_deep(char* v) {
+  if (!v) return;
+  char** d = (char**)vec_data(v);
+  int64_t n = vec_len_of(v);
+  for (int64_t i = 0; i < n; i++) { char* e = d[i]; if (e) { free(vec_data(e)); free(e); } }
+  free(d);
+  free(v);
+}
 
 // A private copy of a Vec elements for a for loop that may change the Vec it walks.
 char* ruu_rt_vec_snapshot(char* v) {

@@ -44,9 +44,9 @@ const SHAPES = [
   { shape: 'structstring', expect: 'leaks', what: 'struct holding a string' },
   { shape: 'closurevec', expect: 'leaks', what: 'closure capturing a Vec' },
   { shape: 'movevec', expect: 'freed', what: 'move closure capturing a Vec (original and copy)' },
-  { shape: 'vecvec', expect: 'leaks', what: 'Vec<Vec<int32>> holding one inner Vec' },
+  { shape: 'vecvec', expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
   { shape: 'stringarg', expect: 'freed', what: 'a fresh concat string passed to a function' },
-  { shape: 'veccallback', expect: 'leaks', what: 'a Vec passed to a closure' },
+  { shape: 'veccallback', expect: 'freed', what: 'a Vec passed to a closure' },
 ];
 
 const work = mkdtempSync(join(tmpdir(), 'ruu-leakcheck-'));
