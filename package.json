@@ -15,6 +15,7 @@
     "crypto/",
     "examples/",
     "docs/",
+    "engine/",
     "README.md",
     "CONTRIBUTING.md",
     "LICENSE",
