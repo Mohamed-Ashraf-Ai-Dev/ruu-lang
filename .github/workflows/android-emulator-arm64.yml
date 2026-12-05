@@ -5,6 +5,11 @@ name: android-emulator-arm64
 # Everything here is emulator-confirmed, never device-confirmed.
 on:
   workflow_dispatch:
+  # Nightly on a macOS runner: the honest match for the arm64-v8a artifact, and the only run that
+  # installs it with no ARM translation. Pricier than the ubuntu job, which is why it is one run a
+  # night rather than one per push.
+  schedule:
+    - cron: '30 2 * * *'
 
 permissions:
   contents: read

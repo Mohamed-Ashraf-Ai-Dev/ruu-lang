@@ -21,6 +21,11 @@ name: android-emulator
 
 on:
   workflow_dispatch:
+  # Nightly, alongside the rest of the battery: a 27/27 from a manual dispatch is a number from
+  # a day nobody recorded. This is the ubuntu x86_64 run, which records the ABIs and whether the
+  # arm64-only APK installs through translation.
+  schedule:
+    - cron: '30 2 * * *'
 
 permissions:
   contents: read

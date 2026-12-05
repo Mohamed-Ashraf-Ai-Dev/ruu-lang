@@ -417,6 +417,59 @@ jobs:
             echo "| native (img, text, sql) | $((end - start)) s |"
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # tools/fuzz was run by nothing. It is the only thing that has ever reproduced both INTERP bug
+  # classes from a seed, so letting it stop running would mean the corpus rots and the next bug of
+  # that shape lands unnoticed. Seeds are fixed and the budget is bounded, so a run is reproducible
+  # and finishes: program N depends only on seed N, and any finding prints the single seed that
+  # regenerates it.
+  #
+  # Dispatch and nightly only, never on push: fuzzing on every push is how a fuzz lane gets
+  # disabled the first time it flakes. It fails the run on any new finding rather than reporting.
+  fuzz:
+    name: fuzz (grammar + differential)
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Both lanes compare the interpreter against the js backend, which needs no toolchain, so this
+      # job deliberately does not install zig: the point is a lane that always runs, not one that
+      # depends on the most fragile thing in the setup.
+      - name: Grammar fuzz
+        run: |
+          set -o pipefail
+          start=$(date +%s)
+          node tools/fuzz/grammar.mjs --seed 1 --count 600 --mode all --budget-ms 1200000 --backends js \
+            2>&1 | tee "$RUNNER_TEMP/fuzz-grammar.log"
+          end=$(date +%s)
+          {
+            echo "### grammar fuzz"
+            echo '```'
+            tail -n 14 "$RUNNER_TEMP/fuzz-grammar.log"
+            echo '```'
+            echo "wall time: $((end - start)) s"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Differential fuzz
+        run: |
+          set -o pipefail
+          start=$(date +%s)
+          node tools/fuzz/differential.mjs --seed 1 --count 200 --timeout 10000 \
+            2>&1 | tee "$RUNNER_TEMP/fuzz-differential.log"
+          end=$(date +%s)
+          {
+            echo "### differential fuzz (interpreter vs js)"
+            echo '```'
+            tail -n 14 "$RUNNER_TEMP/fuzz-differential.log"
+            echo '```'
+            echo "wall time: $((end - start)) s"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   package:
     name: pack and install from the tarball
     runs-on: ubuntu-latest
