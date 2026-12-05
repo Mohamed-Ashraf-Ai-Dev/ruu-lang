@@ -1,7 +1,7 @@
 # Stability
 
 This page says what this build is good for, what it is not, and what it does not have. It is
-written to be useful before it is flattering: this is version 0.7.0 (build id in `ruu --version`), and nothing here is a promise about a later version.
+written to be useful before it is flattering: this is version 0.9.0 (`ruu --version` prints it), and nothing here is a promise about a later version.
 
 Ruu is `0.x`. Within `0.x` a minor bump may break source compatibility on purpose
 (docs/RELEASING.md). "Stable" below means: it is tested, several parts of the compiler and
@@ -198,8 +198,8 @@ the same stdout, exit status and trap position on the interpreter and on a js bu
 and wasm columns come from the recorded run with zig; their code generator was also run over
 all 231 programs here and refuses none of them.
 
-Measured counts, from the release agent's own full run of this tree (build id printed by
-`ruu --version`, `0.7.0-602b863`; see docs/RELEASING.md). Every `tests/**/*.test.js` file, including
+Measured counts, from the release agent's own full run of the 0.7.0 tree (version 0.7.0;
+see docs/RELEASING.md). This tree's counts are re-derived at the seal. Every `tests/**/*.test.js` file, including
 `tests/site/*.test.js`, was run on its own with no name filter, zig on the `PATH`, and no skipped
 test: 2488 tests, 2487 passed. The one that did not pass is `stack_exhaustion` test 16 ("huge
 frames x depth 9900"), which needs more memory than the 2 GB, 1-CPU test machine has. It is a

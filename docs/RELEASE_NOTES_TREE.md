@@ -88,20 +88,38 @@ every conformance program the backend accepts; that is why they are slow.
 ## Packing
 
 ```
-npm pack                                    # -> ruu-lang-0.7.0.tgz
+npm pack                                    # -> ruu-lang-0.9.0.tgz
 find . -name '*.rej' -o -name '*.orig'      # must print nothing before packing
 ```
 
 The published tarball must contain `compiler/`, `std/`, `crypto/`, `bin/`, `docs/`,
-`examples/` and `package.json`, and must not contain `tests/`, `conformance/`, `.github/` or
-`tools/fuzz`. Check with `tar tzf ruu-lang-0.7.0.tgz | grep -E '^(tests|conformance|\.github|tools/fuzz)/'`.
+`examples/`, `engine/`, `fb/` and `package.json`, and must not contain `tests/`, `conformance/`,
+`.github/` or `tools/fuzz`. Check with
+`tar tzf ruu-lang-0.9.0.tgz | grep -E '^(tests|conformance|\.github|tools/fuzz)/'`.
+
+`fb/` is in that list for a reason that cost a clean-prefix install: the compiler's own message
+for a native build tells you to compile `fb/shim_env.c`, and for one release the package did not
+ship it, so the first native link from an install failed on a file the compiler had just named.
+Anything the compiler names in a diagnostic has to be in the tarball.
 
 Clean-prefix install check:
 
 ```
-d=$(mktemp -d) && cd "$d" && npm init -y >/dev/null && npm i /path/to/ruu-lang-0.7.0.tgz
-npx ruu --version
-npx ruu run /path/to/examples/fib.ruu
+d=$(mktemp -d) && cd "$d" && npm init -y >/dev/null && npm i /path/to/ruu-lang-0.9.0.tgz
+./node_modules/.bin/ruu --version
+./node_modules/.bin/ruu run /path/to/examples/fib.ruu
+```
+
+`npx ruu` is not the command, and it was in this file until it was tried: the package is
+`private: true` and nothing named `ruu-lang` is published to the registry, so npx has nothing to
+fetch. After the install above the binary is `node_modules/.bin/ruu`, or `ruu` on the PATH when
+installed with `-g`.
+
+A native link has to work from that install too, which is the check that proves `fb/` shipped:
+
+```
+cd "$d" && zig cc -c node_modules/ruu-lang/fb/shim_env.c -o shim_env.o && ar rcs libshimenv.a shim_env.o
+./node_modules/.bin/ruu build /path/to/examples/kit-demo/kitdemo.ruu --backend=llvm --link=libshimenv.a
 ```
 
 ## Still refused on purpose

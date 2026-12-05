@@ -1,6 +1,6 @@
 # Ruu - current state of this tree
 
-Version `0.7.0`, build id `0.7.0-602b863` (`ruu --version` prints both). This page says what
+Version `0.9.0` (`ruu --version` prints it). This page says what
 this tree is, how to run it, and what has actually been verified. Where something is a record
 of another agent's run rather than a check made here, it says so.
 

@@ -22,8 +22,19 @@ anything is attached.
 
 ## Cutting one
 
-1. Bump `version` in `package.json` and add the matching `## <version>` section at the top of
-   `CHANGELOG.md`.
+1. Set the version, and check that the number the CLI prints is that same number. Three things
+   have to agree - `package.json`, what `ruu --version` prints, and the tag name - and the
+   evidence is the commands' own output pasted into the release notes, not a claim that they
+   were checked:
+
+       node -p "require('./package.json').version"    # -> 0.9.0
+       node bin/ruu.js --version                      # -> ruu 0.9.0
+       git tag v0.9.0                                 # the tag name
+
+   `tests/version.test.js` fails if those disagree, and it also fails if the install docs print
+   a version or a tarball name that is not this one, so a bump that misses a page is red and not
+   shipped. Add the matching `## <version>` section at the top of `CHANGELOG.md` in the same
+   commit.
 2. Run the suite and the conformance matrix locally if you can:
 
        npm test
@@ -50,19 +61,23 @@ anything is attached.
 If any step fails there is no release. Fix the tree and tag again with a new version; do not
 move a tag that a release was already created for.
 
-## The build id
+## The version and the tag
 
-The build id in `package.json` (`ruu --version` prints it) is set at the seal, not before. It
-names the commit the full gate ran on, `<version>-<short sha>`, and the tagged release commit
-differs from that one only by the seal edits: the build id, version text, counts, the changelog
-and the regenerated conformance matrix. The source archive of the tag carries its own sha256
-next to the tarball's.
+`ruu --version` prints one number: the version in `package.json`. The tag is that number with a
+`v` in front, and the Release workflow refuses a tag that does not match `package.json`.
+
+There is no separate build id. There used to be one, `<version>-<short sha>`, naming the commit
+the full gate ran on; a commit cannot name itself, so the seal commit that wrote the id was
+never the commit the id pointed at, and it always named a tree one edit away from the one that
+shipped. The provenance lives on the tag instead: the tag annotation carries the sha and the URL
+of the full dispatch that ran on that exact sha, and no tag goes on a sha whose green came from a
+different tree.
 
 ## What a user does
 
 Download the tarball from the releases page and install it:
 
-    npm i -g ./ruu-lang-0.7.0.tgz
+    npm i -g ./ruu-lang-0.9.0.tgz
     ruu --version
 
 Or clone the repository and install from the checkout:

@@ -55,7 +55,7 @@ test('tools/dist.mjs builds a self-contained linux-x64 tarball that runs with no
 
   const v = run(['--version']);
   assert.equal(v.status, 0, v.stderr);
-  assert.match(v.stdout, new RegExp(`ruu ${PKG.version} \\(build ${PKG.buildId}\\)`));
+  assert.equal(v.stdout.trim(), `ruu ${PKG.version}`);
 
   writeFileSync(join(x, 'fib.ruu'), readFileSync(new URL('../examples/fib.ruu', import.meta.url), 'utf8'));
   const r = run(['run', join(x, 'fib.ruu')]);

@@ -143,7 +143,10 @@ const PKG = (() => {
     return {};
   }
 })();
-const VERSION = PKG.buildId || 'unknown';
+// The version is the only identity the CLI prints. There is no separate build id: it used to
+// name the commit the gate ran on, and the commit it shipped in could never be that commit,
+// so it was a sha that was always one tree out of date. The tag annotation carries the sha and
+// the run URL instead (docs/RELEASING.md).
 const RELEASE = PKG.version || 'unknown';
 
 // `--name=value` flags. Everything else is a bare switch.
@@ -202,7 +205,7 @@ function usage() {
   site    build or serve a static site from a Ruu project (site build <dir>, site serve <dir>)
   keygen  write an Android signing key and print its cert sha256 (ruu keygen --out=<path> --alias=<name>)
 
-flags: --emit-ir  print the optimized IR,  --emit-ir=raw  print it before optimization,
+flags: --emit-ir  (run, build) print the optimized IR on stdout,  --emit-ir=raw  print it before optimization,
        --backend=<id>  (build) which backend,  --out=<dir>  (build) where to write,  -o <dir> is the same,
        --mode=<m>  (build, llvm) debug, release (default), audit or hardened (wasm: debug keeps the debug info and function names, any other mode strips them);  --lto  (build, llvm) link-time optimization,
        --target=<t>  (build, llvm/wasm) host (default), aarch64-linux-android, x86_64-windows, aarch64-linux, armv7-linux, x86_64-linux;  --jni-class=<a.b.C>  (android) JNI class,
@@ -272,7 +275,7 @@ function fail(file, e) {
 }
 
 if (flags.has('--version') || flags.has('-v')) {
-  console.log(`ruu ${RELEASE} (build ${VERSION})`);
+  console.log(`ruu ${RELEASE}`);
   process.exit(0);
 }
 

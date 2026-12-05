@@ -15,26 +15,26 @@ to produce the output printed under it.
 
 Ruu is distributed from this repository's GitHub releases, not from the npm registry. The
 standalone tarball needs nothing installed: no Node.js, no npm. It carries its own Node.js
-runtime. Download `ruu-lang-0.7.0-<platform>.tar.gz`, unpack it anywhere and call its
+runtime. Download `ruu-lang-0.9.0-<platform>.tar.gz`, unpack it anywhere and call its
 `bin/ruu` (or put that `bin/` on your PATH); `SHA256SUMS.txt` on the release covers every
 artifact. See docs/DISTRIBUTION.md for the layout and the zig setup that
 `--backend=llvm` and `--backend=wasm` need.
 
-    $ tar -xzf ruu-lang-0.7.0-linux-x64.tar.gz
-    $ ruu-lang-0.7.0-linux-x64/bin/ruu --version
-    ruu 0.7.0 (build 0.7.0-602b863)
+    $ tar -xzf ruu-lang-0.9.0-linux-x64.tar.gz
+    $ ruu-lang-0.9.0-linux-x64/bin/ruu --version
+    ruu 0.9.0
 
 On a machine that already has Node.js 20 or newer, the package tarball works too:
-`npm i -g ./ruu-lang-0.7.0.tgz`. Either way `ruu` is the only executable, and it works
+`npm i -g ./ruu-lang-0.9.0.tgz`. Either way `ruu` is the only executable, and it works
 from any directory once installed: the standard library, the examples and the docs are
 found relative to the installed package, not to your working directory. The package is
 marked `private`, so `npm publish` refuses to run on it.
 
 From a release tarball, downloaded from the releases page:
 
-    $ npm i -g ./ruu-lang-0.7.0.tgz
+    $ npm i -g ./ruu-lang-0.9.0.tgz
     $ ruu --version
-    ruu 0.7.0 (build 0.7.0-602b863)
+    ruu 0.9.0
 
 From a checkout of this repository:
 
@@ -45,11 +45,11 @@ To build that tarball yourself and check it the way the release workflow does be
 attaches one:
 
     $ npm pack
-    ruu-lang-0.7.0.tgz
-    $ npm i -g --prefix /tmp/prefix ./ruu-lang-0.7.0.tgz
+    ruu-lang-0.9.0.tgz
+    $ npm i -g --prefix /tmp/prefix ./ruu-lang-0.9.0.tgz
     $ export PATH=/tmp/prefix/bin:$PATH
     $ cd /tmp && ruu --version
-    ruu 0.7.0 (build 0.7.0-602b863)
+    ruu 0.9.0
 
 What ships in the package is `bin/`, `compiler/`, `std/`, `crypto/`, `examples/`, `docs/`,
 `README.md`, `CONTRIBUTING.md`, `LICENSE` and `CHANGELOG.md`. `crypto/` is in there because `std/` imports it;

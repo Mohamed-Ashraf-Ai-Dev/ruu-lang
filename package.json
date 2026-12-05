@@ -1,7 +1,6 @@
 {
   "name": "ruu-lang",
-  "version": "0.7.0",
-  "buildId": "0.7.0-602b863",
+  "version": "0.9.0",
   "private": true,
   "description": "Ruu: a small statically typed language with ownership and borrow checking, its own IR and optimizer, a package manager, and JavaScript, native LLVM and WebAssembly backends, implemented in JavaScript.",
   "type": "module",

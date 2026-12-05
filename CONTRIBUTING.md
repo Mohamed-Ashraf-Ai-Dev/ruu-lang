@@ -74,7 +74,7 @@ everything else goes through the CLI.
 `npm pack` must keep working, and the tarball must be installable on its own:
 
     npm pack
-    npm i -g --prefix /tmp/prefix ./ruu-lang-0.7.0.tgz
+    npm i -g --prefix /tmp/prefix ./ruu-lang-0.9.0.tgz
     cd /tmp && PATH=/tmp/prefix/bin:$PATH ruu run fib.ruu
 
 `crypto/` is in `files` because `std/` imports it. Removing it from `files` produces a
