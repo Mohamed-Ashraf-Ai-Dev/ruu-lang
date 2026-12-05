@@ -4,12 +4,18 @@
 //
 // The scene is built to be read at a glance:
 //   - a swatch strip of six sprites, one per (texture, tint) pair, each labelled;
-//   - 40 moving sprites in a grid, ordered by texture then tint so they batch;
+//   - 300 moving sprites in a 20 x 15 field, ordered by texture then tint so they batch (9 draw
+//     calls for 300 quads) - this is the sprite load the frame-cost numbers are about;
 //   - three deliberately overlapping pairs where the alpha blend is obvious;
 //   - HUD lines that show LIVE numbers every frame: frame count, dt and measured interval,
-//     draw calls this frame, quads this frame, and the sound state with its position.
-// Tap anywhere to toggle the sound. Sound also cycles on its own every few seconds so the
-// play/stop lifecycle runs without a tap.
+//     draw calls this frame, quads this frame, the frame split (work inside the loop, the present
+//     itself, and the worst single frame of each), and the sound state with its position;
+//   - two sounds at once: a long looping beep (A) that is left playing, and a short blip (B) two
+//     octaves up fired every 400 ms, alternating the two trigger paths a game has - play_once,
+//     which allocates a player and decodes the file, and a player loaded once, which does not.
+//     Each trigger is timed and shown with its running average.
+// Tap anywhere to toggle A. A also cycles on its own every few seconds so the play/stop lifecycle
+// runs without a tap, and B fires on its own every 400 ms.
 //
 // Every text() call passes &(...): a bare string literal where &string is expected compiles and
 // segfaults at runtime today (reported to the compiler lane). The &(...) form here is a workaround
@@ -162,6 +168,12 @@ fn text(s: &string, x: float64, y: float64, scale: float64) {
 }
 
 // Width of a drawn string: every glyph advances 12 px at scale 1.
+// Average of a measured sum over n, in tenths (0 when nothing was measured yet).
+fn if_n(n: int64, sum: int64) -> int64 {
+  if n < 1 { return 0; }
+  return (sum * 10) / n;
+}
+
 fn text_width(s: &string, scale: float64) -> float64 {
   return (string::chars(*s).len() as float64) * 12.0 * scale;
 }
@@ -223,6 +235,19 @@ fn make_beep() -> Result<string> {
   let wav = binary::concat(hdr, binary::repeat(period, 666));
   let dir = os::env("GFX_DIR") ?? ".";
   let path = dir + "/beep.wav";
+  fs::write_bytes(path, wav)?;
+  return core::ok(path);
+}
+
+// 8000 Hz mono 16-bit blip, 2000 Hz square, 3996 samples (0.4995 s): the short effect. Two octaves
+// above the beep, so two sounds playing at once are told apart by ear and not only by a counter.
+// Header sizes are computed for this exact length: data 7992 bytes, RIFF chunk 8028.
+fn make_blip() -> Result<string> {
+  let hdr = binary::hex_decode("524946465C1F000057415645666d74201000000001000100401F0000803E00000200100064617461381F0000")?;
+  let period = binary::hex_decode("401F401FC0E0C0E0")?;
+  let wav = binary::concat(hdr, binary::repeat(period, 999));
+  let dir = os::env("GFX_DIR") ?? ".";
+  let path = dir + "/blip.wav";
   fs::write_bytes(path, wav)?;
   return core::ok(path);
 }
@@ -334,6 +359,9 @@ fn main() {
   // sound: a 300 ms channel ping decides whether this build runs inside the Android wrapper.
   var snd_ok: bool = false;
   var snd = sound::Sound { handle: 0, duration_ms: 0 };
+  var snd_b_ok: bool = false;
+  var snd_b = sound::Sound { handle: 0, duration_ms: 0 };
+  var blip_file: string = "";
   var has_wrapper: bool = false;
   match channel::call("ping", "bench", 300) { Ok(_) => { has_wrapper = true; } Err(e) => { } }
   if has_wrapper {
@@ -352,41 +380,89 @@ fn main() {
         }
       }
     }
+    // B is loaded once and kept: that is the fastest trigger the API has today, and it is the
+    // thing the retrigger test measures against play_once.
+    match make_blip() {
+      Err(e) => { }
+      Ok(path) => {
+        blip_file = path;
+        match sound::load(path) {
+          Err(e) => { }
+          Ok(s) => {
+            snd_b = s;
+            snd_b_ok = true;
+            sound::set_volume(&snd_b, 0.6);
+          }
+        }
+      }
+    }
   }
   var snd_playing: bool = snd_ok;
   var snd_pos_last: int64 = 0;
   var snd_toggle_ms: int64 = 0;
   var snd_plays: int64 = 0;
   var snd_stops: int64 = 0;
+  // The two trigger paths a game has today, each timed on every trigger, alternating every 400 ms
+  // so both numbers come out of the same run on the same sound, while A is already playing:
+  //   once - sound::play_once: a player allocated, the file decoded, the player released at the end
+  //   pool - sound::stop + sound::play on the player loaded once: no allocation, no decode
+  var blip_path: int64 = 0;
+  var once_n: int64 = 0;
+  var once_ms: int64 = 0;
+  var once_sum: int64 = 0;
+  var pool_n: int64 = 0;
+  var pool_ms: int64 = 0;
+  var pool_sum: int64 = 0;
+  var blip_last_ms: int64 = 0;
+  var blip_b_playing: bool = false;
+  var snd_b_state_ms: int64 = 0;
 
   // ---- layout, all derived from the surface size so a phone and the host see the same scene
   let hud_y = 16.0;
   let sw_size = fmin(f.w as float64 * 0.11, 90.0);
-  let sw_y = 220.0;
+  let sw_y = 310.0;
   let sw_step = (f.w as float64 * 0.92) / 9.0;
   let sw_x0 = f.w as float64 * 0.04;
   let py = sw_y + sw_size + 44.0;
   let ar_y = py + sw_size * 2.0 + 34.0;
-  let mv_size = fmin(f.w as float64 * 0.09, 72.0);
-  let mv_top = ar_y + (ar_h as float64) + 26.0;
-  let mv_bottom = f.h as float64 - 300.0;
   let pair_y = f.h as float64 - 240.0;
   let pair_size = fmin(f.w as float64 * 0.16, 120.0);
 
-  let n: int64 = 24;
-  var sx: Vec<float64> = Vec::new();
-  var sy: Vec<float64> = Vec::new();
+  // ---- the 300-sprite field: the per-frame sprite load the frame-cost number is about. A 20 x 15
+  // grid in the band between the Arabic run and the overlapping pairs, cell size taken from the
+  // surface so the phone and the host show the same scene. Sprites are emitted ordered by texture
+  // then tint, so 300 quads leave in 9 draw calls.
+  let n: int64 = 300;
+  let field_top = ar_y + (ar_h as float64) + 18.0;
+  let field_bottom = f.h as float64 - 300.0;
+  let field_w = f.w as float64 * 0.94;
+  let field_h = field_bottom - field_top;
+  // Columns are chosen so square cells fill the band in both directions: the largest cell that
+  // still fits 300 sprites inside field_w x field_h. A search, because there is no sqrt here.
+  var f_cols: int64 = 1;
+  var f_rows: int64 = n;
+  var cell: float64 = 0.0;
+  var cc: int64 = 2;
+  while cc <= 60 {
+    let rr = (n + cc - 1) / cc;
+    let cz = fmin(field_w / (cc as float64), field_h / (rr as float64));
+    if cz > cell { cell = cz; f_cols = cc; f_rows = rr; }
+    cc += 1;
+  }
+  let field_x0 = (f.w as float64 - cell * (f_cols as float64)) * 0.5;
+  var fx: Vec<float64> = Vec::new();
+  var fy: Vec<float64> = Vec::new();
   var vx: Vec<float64> = Vec::new();
   var vy: Vec<float64> = Vec::new();
   var i: int64 = 0;
   while i < n {
     let fi = i as float64;
-    let col = i % 4;
-    let row = i / 4;
-    sx.push(f.w as float64 * 0.5 + ((col as float64) - 1.5) * (f.w as float64 * 0.22));
-    sy.push(mv_top + (row as float64) * ((mv_bottom - mv_top) / 5.0));
-    vx.push(fsin(fi * 1.7) * 45.0);
-    vy.push(fcos(fi * 2.3) * 45.0);
+    let col = i % f_cols;
+    let row = i / f_cols;
+    fx.push(field_x0 + (col as float64) * cell);
+    fy.push(field_top + (row as float64) * cell);
+    vx.push(fsin(fi * 1.7) * 30.0);
+    vy.push(fcos(fi * 2.3) * 30.0);
     i += 1;
   }
 
@@ -415,6 +491,8 @@ fn main() {
   var work_avg10: int64 = 0;
   var swap_avg10: int64 = 0;
   var snd_avg10: int64 = 0;
+  var work_mx: int64 = 0;
+  var swap_mx: int64 = 0;
 
   while true {
     let t_loop0 = time::now_millis();
@@ -455,6 +533,32 @@ fn main() {
         }
       }
     }
+    // ---- retrigger: fire the short blip every 400 ms, alternating the two trigger paths. A is
+    // still playing underneath, so every trigger is also a second sound starting over a first one.
+    if snd_b_ok && (f.last_ms - blip_last_ms) > 400 {
+      blip_last_ms = f.last_ms;
+      let t_b0 = time::now_millis();
+      if blip_path == 0 {
+        match sound::play_once(blip_file, 0.6) { Ok(_) => { } Err(e) => { } }
+        once_ms = time::now_millis() - t_b0;
+        once_sum += once_ms;
+        once_n += 1;
+      } else {
+        sound::stop(&snd_b);
+        match sound::play(&snd_b) { Ok(_) => { } Err(e) => { } }
+        pool_ms = time::now_millis() - t_b0;
+        pool_sum += pool_ms;
+        pool_n += 1;
+      }
+      blip_path = 1 - blip_path;
+    }
+    // B's state, asked on the frames the position query is not: a bridge call is not free, and the
+    // point of this build is to price the frame, not to pay for the HUD.
+    if snd_b_ok && (f.n % 30) == 15 {
+      let t_bs0 = time::now_millis();
+      blip_b_playing = sound::is_playing(&snd_b);
+      snd_b_state_ms = time::now_millis() - t_bs0;
+    }
     // The position query crosses the wrapper bridge and channel::call polls in 100 ms naps, so it
     // costs about 100 ms. Asked every frame it is the whole frame budget; ask every 30 frames and
     // keep the last answer in between, which is what a HUD needs anyway.
@@ -483,20 +587,19 @@ fn main() {
     sprite::rect(&mut b, tex_coin, tints[0], sw_x0 + sw_size * 1.75 + 60.0, py, sw_size * 2.0, sw_size * 2.0);
     sprite::flush(&mut b);
 
-    // ---- 24 moving sprites, ordered by texture then tint; the last 8 are the PNG coin
-    var g: uint64 = 0;
-    while g < 7 {
-      var j: uint64 = 0;
-      while j < (n as uint64) {
-        if (j >= 16 && g == 6) || (j < 16 && (j % 2) == g % 2 && (j % 3) == g / 2) {
-          let tex = if j >= 16 { tex_coin } else { (if g % 2 == 0 { tex_disc } else { tex_ring }) };
-          let tnt = if j >= 16 { tints[0] } else { tints[g / 2] };
-          sprite::rect(&mut b, tex, tnt,
-                       sx[j] - mv_size * 0.5, sy[j] - mv_size * 0.5, mv_size, mv_size);
+    // ---- the 300-sprite field: 9 groups of (texture, tint), 300 quads, one flush per group
+    var gr: int64 = 0;
+    while gr < 9 {
+      let gtex = if gr / 3 == 0 { tex_disc } else { (if gr / 3 == 1 { tex_ring } else { tex_coin }) };
+      let gtint = tints[(gr % 3) as uint64];
+      var fi: int64 = 0;
+      while fi < n {
+        if (fi % 3) == (gr / 3) && ((fi / 3) % 3) == (gr % 3) {
+          sprite::rect(&mut b, gtex, gtint, fx[fi as uint64], fy[fi as uint64], cell, cell);
         }
-        j += 1;
+        fi += 1;
       }
-      g += 1;
+      gr += 1;
     }
     sprite::flush(&mut b);
 
@@ -538,15 +641,27 @@ fn main() {
     // ---- HUD: live values, read after this frame's flush
     text(&("FRAME " + to_string(f.n)), 20.0, hud_y, 2.0);
     text(&("DT " + to_string(raw_dt) + "MS INT " + to_string(raw_avg10 / 10) + "." + to_string(raw_avg10 % 10) + "MS"), 20.0, hud_y + 30.0, 2.0);
-    text(&("DRAWS " + to_string(draws_now) + " QUADS " + to_string(quads_now)), 20.0, hud_y + 60.0, 2.0);
+    text(&("DRAWS " + to_string(draws_now) + " QUADS " + to_string(quads_now) + " SPR " + to_string(n)), 20.0, hud_y + 60.0, 2.0);
     if snd_ok {
       let st = if snd_playing { "PLAY" } else { "STOP" };
-      text(&("SND " + st + " " + to_string(snd_pos) + "MS P" + to_string(snd_plays) + " S" + to_string(snd_stops)), 20.0, hud_y + 90.0, 2.0);
+      text(&("SND A " + st + " " + to_string(snd_pos) + "MS P" + to_string(snd_plays) + " S" + to_string(snd_stops)), 20.0, hud_y + 90.0, 2.0);
     } else {
       text(&("SND NONE NO WRAPPER"), 20.0, hud_y + 90.0, 2.0);
     }
     text(&("PNG " + to_string(png_w) + "X" + to_string(png_hh) + " AR " + to_string(ar_bake_ms) + "MS"), 20.0, hud_y + 120.0, 2.0);
-    text(&("W " + to_string(work_avg10 / 10) + "." + to_string(work_avg10 % 10) + "MS SW " + to_string(swap_avg10 / 10) + "." + to_string(swap_avg10 % 10) + "MS TAP TOGGLE"), 20.0, hud_y + 150.0, 2.0);
+    // W and SW are the frame split: the work inside the loop before the present, and the present
+    // itself. WMAX/SWMAX are the worst single frame, because an average hides a hitch.
+    text(&("W " + to_string(work_avg10 / 10) + "." + to_string(work_avg10 % 10) + " SW " + to_string(swap_avg10 / 10) + "." + to_string(swap_avg10 % 10) + " WMAX " + to_string(work_mx) + " SWMAX " + to_string(swap_mx)), 20.0, hud_y + 150.0, 2.0);
+    if snd_b_ok {
+      let once_avg = if_n(once_n, once_sum);
+      let pool_avg = if_n(pool_n, pool_sum);
+      text(&("AUD ONCE " + to_string(once_ms) + "MS AVG " + to_string(once_avg / 10) + "." + to_string(once_avg % 10) + " X" + to_string(once_n)), 20.0, hud_y + 180.0, 2.0);
+      text(&("AUD POOL " + to_string(pool_ms) + "MS AVG " + to_string(pool_avg / 10) + "." + to_string(pool_avg % 10) + " X" + to_string(pool_n)), 20.0, hud_y + 210.0, 2.0);
+      let bst = if blip_b_playing { "PLAY" } else { "STOP" };
+      text(&("AUD B " + bst + " STATEQ " + to_string(snd_b_state_ms) + "MS SNDQ " + to_string(snd_avg10 / 10) + "." + to_string(snd_avg10 % 10) + "MS"), 20.0, hud_y + 240.0, 2.0);
+    } else {
+      text(&("AUD NONE NO WRAPPER"), 20.0, hud_y + 180.0, 2.0);
+    }
     if gpu::tris_draw(gfx::rgba(255, 255, 255, 255)) != 1 { report(dir, "bench_ruu_game text draw failed"); return; }
     gpu::tris_clear();
 
@@ -554,9 +669,10 @@ fn main() {
     if f.n == phase {
       let total = f.last_ms - t_start;
       let avg10 = (total * 10) / (phase - 1);
-      let want = if ar_ok { 21 } else { 20 };
+      let want = if ar_ok { 23 } else { 22 };
       let ok = if draws_now == (want as int64) { "OK" } else { "FAIL" };
-      let line = "bench_ruu_game " + to_string(f.w) + "x" + to_string(f.h) + " sprites=" + to_string(n + 16)
+      let sprites_total = n + 6 + 3 + (if ar_ok { 1 } else { 0 }) + 6;
+      let line = "bench_ruu_game " + to_string(f.w) + "x" + to_string(f.h) + " sprites=" + to_string(sprites_total)
         + " quads=" + to_string(quads_now) + " draws=" + to_string(draws_now) + " expected_draws=" + to_string(want) + " " + ok
         + " interval_avg_ms*10=" + to_string(avg10) + " int_window_ms*10=" + to_string(int_avg10)
         + " raw_dt_avg_ms*10=" + to_string(raw_avg10) + " raw_dt_min=" + to_string(raw_mn) + " raw_dt_max=" + to_string(raw_mx)
@@ -565,19 +681,24 @@ fn main() {
         + " dt_min=" + to_string(mn) + " dt_max=" + to_string(mx) + " clamped_ms=" + to_string(f.lost_ms)
         + " png=" + to_string(png_w) + "x" + to_string(png_hh) + " ar=" + (if ar_ok { "ok" } else { "FAIL" })
         + " snd=" + (if snd_ok { "ok" } else { "none" }) + " plays=" + to_string(snd_plays) + " stops=" + to_string(snd_stops)
+        + " work_max_ms=" + to_string(work_mx) + " swap_max_ms=" + to_string(swap_mx)
+        + " blip=" + (if snd_b_ok { "ok" } else { "none" }) + " once_n=" + to_string(once_n) + " once_avg_ms*10=" + to_string(if_n(once_n, once_sum)) + " once_max_ms=" + to_string(once_ms)
+        + " pool_n=" + to_string(pool_n) + " pool_avg_ms*10=" + to_string(if_n(pool_n, pool_sum)) + " pool_max_ms=" + to_string(pool_ms)
+        + " blip_playing=" + (if blip_b_playing { "1" } else { "0" })
         + " resizes=" + to_string(f.resizes) + " swap_fail=" + to_string(f.swap_fail);
       report(dir, line);
     }
 
     // ---- advance the simulation, kept inside the moving band
+    let field_right = field_x0 + cell * (f_cols as float64) - cell;
     var k: uint64 = 0;
     while k < (n as uint64) {
-      var nx = sx[k] + vx[k] * f.dt;
-      var ny = sy[k] + vy[k] * f.dt;
-      if nx < f.w as float64 * 0.10 || nx > f.w as float64 * 0.90 { vx[k] = 0.0 - vx[k]; nx = sx[k] + vx[k] * f.dt; }
-      if ny < mv_top - 30.0 || ny > mv_bottom + 30.0 { vy[k] = 0.0 - vy[k]; ny = sy[k] + vy[k] * f.dt; }
-      sx[k] = nx;
-      sy[k] = ny;
+      var nx = fx[k] + vx[k] * f.dt;
+      var ny = fy[k] + vy[k] * f.dt;
+      if nx < field_x0 || nx > field_right { vx[k] = 0.0 - vx[k]; nx = fx[k] + vx[k] * f.dt; }
+      if ny < field_top || ny > field_bottom - cell { vy[k] = 0.0 - vy[k]; ny = fy[k] + vy[k] * f.dt; }
+      fx[k] = nx;
+      fy[k] = ny;
       k += 1;
     }
     let t_swap0 = time::now_millis();
@@ -588,6 +709,8 @@ fn main() {
       work_win += work_ms;
       swap_win += swap_ms;
       snd_win += snd_ms;
+      if work_ms > work_mx { work_mx = work_ms; }
+      if swap_ms > swap_mx { swap_mx = swap_ms; }
       brk_n += 1;
       if brk_n > 0 {
         work_avg10 = (work_win * 10) / brk_n;
