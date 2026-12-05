@@ -567,3 +567,29 @@ pub fn binary_search_by<T>(v: &Vec<T>, x: T, less: fn(T, T) -> bool) -> ?uint64 
   }
   return none;
 }
+
+// ---- insertion points in sorted Vecs ----
+
+// The first position where `x` could be inserted into a Vec sorted ascending and keep it sorted:
+// the index of the first item equal to `x`, or the length when every item is smaller.
+pub fn lower_bound_ints(v: &Vec<int64>, x: int64) -> uint64 {
+  var lo: uint64 = 0;
+  var hi = v.len();
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2;
+    if v[mid] < x { lo = mid + 1; } else { hi = mid; }
+  }
+  return lo;
+}
+
+// The position after the last item equal to `x` in a Vec sorted ascending: where a copy of `x`
+// added to the run of equal items would go.
+pub fn upper_bound_ints(v: &Vec<int64>, x: int64) -> uint64 {
+  var lo: uint64 = 0;
+  var hi = v.len();
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2;
+    if v[mid] <= x { lo = mid + 1; } else { hi = mid; }
+  }
+  return lo;
+}

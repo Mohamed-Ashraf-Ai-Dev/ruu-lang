@@ -823,3 +823,18 @@ pub fn is_close(a: float64, b: float64, rel: float64, abs_tol: float64) -> bool 
   let m = max(abs(a), abs(b));
   return d <= rel * m;
 }
+
+// The log of `x` in base `b`: NaN when `x` is negative, `b` is not positive, or `b` is 1;
+// -inf for x = 0 with b > 1 and +inf for x = 0 with 0 < b < 1.
+pub fn log_base(x: float64, b: float64) -> float64 {
+  if x != x || b != b { return 0.0 / 0.0; }
+  if x < 0.0 || b <= 0.0 || b == 1.0 { return 0.0 / 0.0; }
+  return log(x) / log(b);
+}
+
+// a * b + c, the multiply-add spelled once so callers cannot get the association wrong. Not
+// fused: the product is rounded before the sum unless a backend happens to fuse it.
+pub fn fma(a: float64, b: float64, c: float64) -> float64 {
+  if a != a || b != b || c != c { return 0.0 / 0.0; }
+  return a * b + c;
+}
