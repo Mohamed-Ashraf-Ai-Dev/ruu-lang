@@ -1,0 +1,177 @@
+// Invariants that must hold whatever the values are, which the exact-value checks cannot cover:
+// slice then concat rebuilds the original, sorting then searching finds every element, the last
+// running total is the sum, reverse twice is the identity, the chunk pieces rebuild the Vec, the
+// merge is sorted and keeps every item, the percentile never decreases as p rises, take_last is
+// stable, and insert then remove at the same index restores the original.
+import colls;
+import iter;
+
+fn by_lt(a: int64, b: int64) -> bool { return a < b; }
+fn is_even(x: int64) -> bool { return x % 2 == 0; }
+fn is_odd(x: int64) -> bool { return x % 2 != 0; }
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+
+  // A deterministic pseudo-random Vec, so the invariants run over values nobody chose by hand.
+  var seed: int64 = 12345;
+  var data: Vec<int64> = Vec::new();
+  var n: int64 = 0;
+  while n < 64 {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    var x = seed % 2001;
+    if x < 0 { x = 0 - x; }
+    data.push(x - 1000);
+    n = n + 1;
+  }
+  let len = data.len();
+
+  // ---- slice then concat rebuilds the original, for every split point ----
+  var lo: uint64 = 0;
+  while lo <= len {
+    let left = colls::slice(&data, 0, lo);
+    let right = colls::slice(&data, lo, len);
+    let joined = colls::concat(&left, &right);
+    failures = failures + check(core::equal(joined, copy_of(&data)), "slice then concat at " + to_string(lo));
+    lo = lo + 1;
+  }
+
+  // ---- reverse twice is the identity, and reverse of reverse of reverse is reverse ----
+  failures = failures + check(core::equal(colls::reverse(&colls::reverse(&data)), copy_of(&data)), "reverse twice");
+  failures = failures + check(core::equal(colls::reverse(&colls::reverse(&colls::reverse(&data))), colls::reverse(&data)), "reverse thrice");
+
+  // ---- sorting then searching finds every element, at an index holding that element ----
+  let sorted = colls::sort_by(&data, by_lt);
+  var i: uint64 = 0;
+  var misses: int64 = 0;
+  while i < len {
+    let at = colls::binary_search_by(&sorted, data[i], by_lt);
+    match at {
+      none => { misses = misses + 1; }
+      some(k) => { if sorted[k] != data[i] { misses = misses + 1; } }
+    }
+    i = i + 1;
+  }
+  failures = failures + check(misses == 0, "search finds every element");
+  failures = failures + check(colls::is_sorted_by(&sorted, |a: int64, b: int64| a <= b), "sort output is sorted");
+  failures = failures + check((colls::binary_search_by(&sorted, 100000, by_lt) ?? 99) == 99, "search misses a value not there");
+
+  // ---- the last running total is the total ----
+  let cum = colls::cumulative_sum_int(&data);
+  failures = failures + check(cum.len() == len, "cumsum length");
+  failures = failures + check(cum[len - 1] == colls::sum_int(&data), "cumsum last is the sum");
+  var k: uint64 = 1;
+  var cum_ok = true;
+  while k < len {
+    if cum[k] - cum[k - 1] != data[k] { cum_ok = false; }
+    k = k + 1;
+  }
+  failures = failures + check(cum_ok, "cumsum steps are the items");
+
+  // ---- chunk pieces rebuild the Vec and match slice ----
+  var size: uint64 = 1;
+  while size <= 9 {
+    let pieces = colls::chunk(&data, size);
+    var total: uint64 = 0;
+    var start: uint64 = 0;
+    var j: uint64 = 0;
+    var ok = true;
+    while j < pieces.len() {
+      total = total + pieces[j].len();
+      if !core::equal(pieces[j], colls::slice(&data, start, start + size)) { ok = false; }
+      start = start + size;
+      j = j + 1;
+    }
+    failures = failures + check(ok, "chunk pieces match slice " + to_string(size));
+    failures = failures + check(total == len, "chunk sizes sum to len " + to_string(size));
+    failures = failures + check(pieces.len() == (len + size - 1) / size, "chunk count " + to_string(size));
+    size = size + 1;
+  }
+
+  // ---- merge is sorted and keeps every item ----
+  let half = len / 2;
+  let a = colls::sort_by(&colls::slice(&data, 0, half), by_lt);
+  let b = colls::sort_by(&colls::slice(&data, half, len), by_lt);
+  let merged = colls::merge_sorted_ints(&a, &b);
+  failures = failures + check(merged.len() == len, "merge length");
+  failures = failures + check(core::equal(copy_of(&merged), sorted), "merge equals a full sort");
+  failures = failures + check(colls::is_sorted_by(&merged, |x: int64, y: int64| x <= y), "merge is sorted");
+
+  // ---- percentile never decreases as p rises, and stays inside the range ----
+  var fl: Vec<float64> = Vec::new();
+  var m: uint64 = 0;
+  while m < len { fl.push(data[m] as float64); m = m + 1; }
+  var p: float64 = 0.0;
+  var prev = (colls::percentile_float(&fl, 0.0) ?? 0.0);
+  var mono = true;
+  while p <= 1.0 {
+    let cur = (colls::percentile_float(&fl, p) ?? 0.0);
+    if cur < prev { mono = false; }
+    prev = cur;
+    p = p + 0.05;
+  }
+  failures = failures + check(mono, "percentile monotonic");
+  failures = failures + check((colls::percentile_float(&fl, 0.0) ?? 1.0) == (colls::min_float(&fl) ?? 2.0), "percentile 0 is the min");
+  failures = failures + check((colls::percentile_float(&fl, 1.0) ?? 1.0) == (colls::max_float(&fl) ?? 2.0), "percentile 1 is the max");
+
+  // ---- take_last is stable and keeps the true tail ----
+  let tail = iter::take_last(iter::from_vec(&data), 10);
+  failures = failures + check(core::equal(copy_of(&tail), colls::slice(&data, len - 10, len)), "take_last is the tail");
+  failures = failures + check(core::equal(iter::take_last(iter::from_vec(&tail), 10), copy_of(&tail)), "take_last twice is stable");
+  failures = failures + check(iter::take_last(iter::from_vec(&data), 1000).len() == len, "take_last past len keeps all");
+
+  // ---- insert then remove at the same index restores the original ----
+  var at: uint64 = 0;
+  var insert_ok = true;
+  while at < len {
+    let grown = colls::insert_at(&data, at, 42);
+    if !core::equal(colls::remove_at(&grown, at), copy_of(&data)) { insert_ok = false; }
+    at = at + 1;
+  }
+  failures = failures + check(insert_ok, "insert then remove restores");
+
+  // ---- windows_iter count and contents ----
+  var wsz: int64 = 1;
+  while wsz <= 5 {
+    let wins = iter::windows_iter(iter::from_vec(&data), wsz).collect();
+    let expected_count = (len as int64) - wsz + 1;
+    failures = failures + check((wins.len() as int64) == expected_count, "windows count " + to_string(wsz));
+    if wins.len() > 0 {
+      failures = failures + check(core::equal(wins[0], colls::slice(&data, 0, wsz as uint64)), "windows first " + to_string(wsz));
+      let laststart = len - (wsz as uint64);
+      failures = failures + check(core::equal(wins[wins.len() - 1], colls::slice(&data, laststart, len)), "windows last " + to_string(wsz));
+    }
+    wsz = wsz + 1;
+  }
+
+  // ---- count_if over a test and its negation covers every item ----
+  failures = failures + check(colls::count_if(&data, is_even) + colls::count_if(&data, is_odd) == (len as int64), "even plus odd is len");
+  failures = failures + check(colls::all(&data, is_even) == (colls::count_if(&data, is_even) == (len as int64)), "all agrees with count_if");
+  failures = failures + check(colls::any(&data, is_even) == (colls::count_if(&data, is_even) > 0), "any agrees with count_if");
+
+  // ---- argmin/argmax agree with min/max ----
+  match colls::argmin_int(&data) {
+    none => { failures = failures + check(false, "argmin present"); }
+    some(am) => { failures = failures + check(data[am] == (colls::min_int(&data) ?? 1), "argmin holds the min"); }
+  }
+  match colls::argmax_int(&data) {
+    none => { failures = failures + check(false, "argmax present"); }
+    some(ax) => { failures = failures + check(data[ax] == (colls::max_int(&data) ?? 1), "argmax holds the max"); }
+  }
+
+  // ---- zip3 length is the shortest input, unzip round-trips ----
+  let z = iter::zip3(iter::range(0, 5), iter::range(0, 3), iter::range(0, 9)).collect();
+  failures = failures + check(z.len() == 3, "zip3 takes the shortest");
+  let pairs = colls::zip_vecs(&colls::slice(&data, 0, 5), &colls::slice(&data, 5, 10));
+  let (px, py) = iter::unzip(iter::from_vec(&pairs));
+  failures = failures + check(core::equal(px, colls::slice(&data, 0, 5)), "unzip left round trip");
+  failures = failures + check(core::equal(py, colls::slice(&data, 5, 10)), "unzip right round trip");
+
+  if failures == 0 { print("ALL PASS"); }
+}
+
+fn copy_of(v: &Vec<int64>) -> Vec<int64> { return colls::slice(v, 0, 1000000); }

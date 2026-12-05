@@ -398,13 +398,18 @@ pub fn slice<T>(v: &Vec<T>, lo: uint64, hi: uint64) -> Vec<T> {
 }
 
 // Non-overlapping pieces of `size` items, the last one possibly shorter. Empty when size is 0.
+// `i + size` is checked for wraparound first: with a size near the top of uint64 the sum wraps
+// below `i`, and an unguarded loop would then spin for ever instead of finishing.
 pub fn chunk<T>(v: &Vec<T>, size: uint64) -> Vec<Vec<T>> {
   var out: Vec<Vec<T>> = Vec::new();
   if size == 0 { return out; }
   var i: uint64 = 0;
   while i < v.len() {
-    out.push(slice(v, i, i + size));
-    i = i + size;
+    var end = i + size;
+    if end < i || end > v.len() { end = v.len(); }
+    out.push(slice(v, i, end));
+    if end == i { break; }
+    i = end;
   }
   return out;
 }

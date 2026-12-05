@@ -1,0 +1,67 @@
+// colls and iter: boundary pass, hang cases and invariants, on the interpreter, js, llvm and wasm.
+//
+//   tests/stdruu/colls_iter_bounds.ruu  every new function at its edges (empty, single item,
+//                                       index at and past the end, duplicate keys, NaN and the
+//                                       infinities, chunk size 0 and 1, a window wider than the
+//                                       stream, a cycle of an empty stream).
+//   tests/stdruu/colls_iter_hang.ruu    the cases where a wrong implementation loops for ever.
+//                                       Run with a short timeout; a child that had to be killed
+//                                       fails the test instead of hanging the suite.
+//   tests/stdruu/colls_iter_props.ruu   invariants over 64 pseudo-random values: slice then
+//                                       concat rebuilds, sort then search finds everything,
+//                                       the last running total is the sum, reverse twice is the
+//                                       identity, chunk pieces rebuild, the merge is sorted,
+//                                       percentile is monotonic, take_last is stable.
+//
+// Each program must print ALL PASS with identical output on all four backends.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { getBackend } from '../compiler/backend/index.js';
+
+const dir = mkdtempSync(join(tmpdir(), 'ruu-ci-bounds-'));
+test.after(() => rmSync(dir, { recursive: true, force: true }));
+const ruu = (...a) => spawnSync(process.execPath, ['bin/ruu.js', ...a], { encoding: 'utf8', timeout: 170000, maxBuffer: 1 << 28 });
+const nativeOk = getBackend('llvm').available().ok;
+const NOISE = /\(node:\d+\)[^\n]*\n|\(Use `node[^\n]*\n/g;
+const HANG_TIMEOUT = 20000;
+
+const PROGRAMS = ['colls_iter_bounds', 'colls_iter_hang', 'colls_iter_props'];
+const BACKENDS = ['interp', 'js', 'llvm', 'wasm'];
+const skipFor = (b) => ((b === 'llvm' || b === 'wasm') && !nativeOk ? 'no zig' : false);
+
+function build(name, backend) {
+  const out = join(dir, `${name}-${backend}`);
+  const b = ruu('build', `tests/stdruu/${name}.ruu`, `--backend=${backend}`, `--out=${out}`);
+  assert.equal(b.status, 0, b.stderr);
+  return out;
+}
+
+// Every run gets an explicit timeout. A child killed by it comes back with signal SIGTERM and a
+// null status; that is a hang, so it fails here rather than never finishing.
+function run(name, backend) {
+  const opts = { encoding: 'utf8', maxBuffer: 1 << 28, timeout: HANG_TIMEOUT };
+  if (backend === 'interp') return spawnSync(process.execPath, ['bin/ruu.js', 'run', `tests/stdruu/${name}.ruu`], opts);
+  if (backend === 'js') return spawnSync(process.execPath, [join(build(name, 'js'), 'program.mjs')], opts);
+  if (backend === 'llvm') return spawnSync(join(build(name, 'llvm'), 'program'), opts);
+  return spawnSync(process.execPath, ['--no-warnings', join(build(name, 'wasm'), 'program.mjs')], opts);
+}
+
+for (const name of PROGRAMS) {
+  const seen = new Map();
+  for (const b of BACKENDS) {
+    test(`${name} on ${b}`, { skip: skipFor(b) }, () => {
+      const r = run(name, b);
+      assert.notEqual(r.signal, 'SIGTERM', `${name} on ${b} did not finish within ${HANG_TIMEOUT} ms`);
+      assert.equal(r.stderr.replace(NOISE, ''), '');
+      assert.equal(r.status, 0, r.stdout);
+      const out = r.stdout.trim();
+      assert.equal(out, 'ALL PASS', out);
+      if (!seen.has('interp')) { seen.set('interp', out); return; }
+      assert.equal(out, seen.get('interp'), `output differs on ${b}`);
+    });
+  }
+}

@@ -724,16 +724,28 @@ pub fn take_last<T>(it: Iter<T>, n: int64) -> Vec<T> {
   if n <= 0 { return out; }
   let keep = n as uint64;
   let src = it.next;
+  // A ring of `keep` slots, so the cost is one pass and `keep` items of memory however long the
+  // stream is. Rebuilding the Vec on every item would be quadratic in the length of the stream.
+  var ring: Vec<T> = Vec::new();
+  var at: uint64 = 0;
+  var seen: uint64 = 0;
   while true {
     let x = src();
     if core::is_none(x) { break; }
-    out.push(core::unwrap(x));
-    if out.len() > keep {
-      var trimmed: Vec<T> = Vec::new();
-      var i: uint64 = 1;
-      while i < out.len() { trimmed.push(out[i]); i = i + 1; }
-      out = trimmed;
-    }
+    let v = core::unwrap(x);
+    if seen < keep { ring.push(v); } else { ring[at] = v; }
+    seen = seen + 1;
+    at = at + 1;
+    if at >= keep { at = 0; }
+  }
+  if seen <= keep { return ring; }
+  var i = at;
+  var k: uint64 = 0;
+  while k < keep {
+    out.push(ring[i]);
+    i = i + 1;
+    if i >= keep { i = 0; }
+    k = k + 1;
   }
   return out;
 }

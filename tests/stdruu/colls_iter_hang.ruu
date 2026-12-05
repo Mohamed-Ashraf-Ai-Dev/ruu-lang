@@ -1,0 +1,51 @@
+// Cases where a wrong colls/iter implementation loops for ever instead of returning. This
+// program must print ALL PASS and exit; the runner gives it a short timeout and fails the test
+// if the child had to be killed, so a hang is a red test in seconds rather than a test that
+// never finishes.
+import colls;
+import iter;
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+
+  // A cycle of an empty stream must stay empty; a cycle that yielded nothing would spin here.
+  failures = failures + check(iter::cycle(iter::empty::<int64>()).collect().len() == 0, "cycle of empty");
+  failures = failures + check(iter::cycle(iter::empty::<int64>()).take(5).collect().len() == 0, "cycle of empty take 5");
+
+  // A cycle of one item driven a million times must finish and keep the value.
+  let long_cycle = iter::cycle(iter::once(3)).take(1000000).collect();
+  failures = failures + check(long_cycle.len() == 1000000, "cycle million length");
+  failures = failures + check(long_cycle[999999] == 3, "cycle million last");
+
+  // take_last over a long stream with a large n: quadratic trimming would not finish in time.
+  let big = iter::range(0, 200000);
+  let last = iter::take_last(big, 1000);
+  failures = failures + check(last.len() == 1000, "take_last 1000 of 200000");
+  failures = failures + check(last[0] == 199000, "take_last first kept");
+  failures = failures + check(last[999] == 199999, "take_last last kept");
+
+  // A window wider than the stream must end immediately, not wait for more items.
+  failures = failures + check(iter::windows_iter(iter::range(1, 3), 50).collect().len() == 0, "windows wider than stream");
+  failures = failures + check(iter::windows_iter(iter::empty::<int64>(), 3).collect().len() == 0, "windows of empty stream");
+  failures = failures + check(iter::windows_iter(iter::range(1, 100), 1).collect().len() == 99, "windows size 1 of 99");
+
+  // zip3 over an empty stream must stop at once, not drive the longer ones.
+  failures = failures + check(iter::zip3(iter::empty::<int64>(), iter::range(1, 1000), iter::range(1, 1000)).collect().len() == 0, "zip3 empty first");
+  failures = failures + check(iter::zip3(iter::range(1, 1000), iter::empty::<int64>(), iter::range(1, 1000)).collect().len() == 0, "zip3 empty middle");
+
+  // chunk with a size near the top of uint64 must clamp, not wrap and spin.
+  let v: Vec<int64> = Vec::from([1, 2, 3]);
+  let huge: uint64 = 18446744073709551615;
+  failures = failures + check(colls::chunk(&v, huge).len() == 1, "chunk max size");
+  failures = failures + check(core::equal(colls::chunk(&v, huge)[0], copy_of(&v)), "chunk max size contents");
+  let big_size: uint64 = 9223372036854775807;
+  failures = failures + check(colls::chunk(&v, big_size).len() == 1, "chunk half-max size");
+
+  if failures == 0 { print("ALL PASS"); }
+}
+
+fn copy_of(v: &Vec<int64>) -> Vec<int64> { return colls::slice(v, 0, 1000000); }
