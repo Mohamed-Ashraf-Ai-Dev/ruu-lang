@@ -1,7 +1,7 @@
 {
   "name": "android_arabic_cache",
   "version": "0.1.0",
-  "package": "dev.ruu.arcache",
+  "package": "dev.ruu.arca",
   "versionCode": 1,
   "entry": "main.ruu",
   "minSdk": 24,

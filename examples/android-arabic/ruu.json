@@ -1,7 +1,7 @@
 {
   "name": "android_arabic",
   "version": "0.1.0",
-  "package": "dev.ruu.ar",
+  "package": "dev.ruu.arab",
   "versionCode": 1,
   "entry": "main.ruu",
   "minSdk": 24,
