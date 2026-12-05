@@ -1,0 +1,169 @@
+// Invariants for the iterator adapters that the other programs do not reach: cycle, take_last,
+// windows_iter, zip3, unzip, min_max, min_float, max_float, count_where, rposition, sorted_by,
+// dedup_adjacent. Compiled on every backend, so an adapter that only the interpreter can build
+// fails here.
+import colls;
+import iter;
+
+fn is_even(x: int64) -> bool { return x % 2 == 0; }
+fn by_lt(a: int64, b: int64) -> bool { return a < b; }
+fn by_gt(a: int64, b: int64) -> bool { return a > b; }
+fn by_le(a: int64, b: int64) -> bool { return a <= b; }
+fn half(x: int64) -> int64 { return x / 2; }
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+
+  var v: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < 10 { v.push(i); i = i + 1; }
+  let n = v.len();
+
+  // ---- cycle: the first 25 items of a 4-item stream are 0,1,2,3 repeating ----
+  var four: Vec<int64> = Vec::new();
+  four.push(0); four.push(1); four.push(2); four.push(3);
+  let cyc = iter::cycle(iter::from_vec(&four)).take(25).collect();
+  failures = failures + check(cyc.len() == 25, "cycle keeps yielding");
+  var k: uint64 = 0;
+  var cyc_ok = true;
+  while k < cyc.len() { if cyc[k] != (k % 4) as int64 { cyc_ok = false; } k = k + 1; }
+  failures = failures + check(cyc_ok, "cycle repeats in order");
+  var none_v: Vec<int64> = Vec::new();
+  failures = failures + check(iter::cycle(iter::from_vec(&none_v)).count() == 0, "cycle of an empty stream is empty");
+
+  // ---- take_last: the last k items, in order, for every k up to and past the length ----
+  var tk: int64 = 0;
+  var tl_ok = true;
+  while tk <= 12 {
+    let tail = iter::take_last(iter::from_vec(&v), tk);
+    let want = if tk as uint64 >= n { n } else { tk as uint64 };
+    if tail.len() != want { tl_ok = false; }
+    var j: uint64 = 0;
+    while j < tail.len() {
+      if tail[j] != v[n - tail.len() + j] { tl_ok = false; }
+      j = j + 1;
+    }
+    tk = tk + 1;
+  }
+  failures = failures + check(tl_ok, "take_last keeps the tail in order for every k");
+
+  // ---- windows_iter: size 0 and 1 and wider than the stream ----
+  failures = failures + check(iter::windows_iter(iter::from_vec(&v), 0).count() == 0, "windows of size 0 is empty");
+  failures = failures + check(iter::windows_iter(iter::from_vec(&v), 1).count() == n as int64, "windows of size 1 is one per item");
+  failures = failures + check(iter::windows_iter(iter::from_vec(&v), 20).count() == 0, "a window wider than the stream is empty");
+  let w3 = iter::windows_iter(iter::from_vec(&v), 3).collect();
+  failures = failures + check(w3.len() == n - 2, "windows of size 3 count");
+  failures = failures + check(w3[0][0] == 0 && w3[0][2] == 2 && w3[w3.len() - 1][2] == 9, "windows of size 3 contents");
+  let wc = colls::windows(&v, 3);
+  var w_ok = wc.len() == w3.len();
+  var wi: uint64 = 0;
+  while wi < wc.len() && w_ok {
+    var wj: uint64 = 0;
+    while wj < 3 { if wc[wi][wj] != w3[wi][wj] { w_ok = false; } wj = wj + 1; }
+    wi = wi + 1;
+  }
+  failures = failures + check(w_ok, "windows_iter agrees with colls::windows");
+
+  // ---- zip3 and unzip ----
+  var a: Vec<int64> = Vec::new();
+  var b: Vec<int64> = Vec::new();
+  var c: Vec<int64> = Vec::new();
+  i = 0;
+  while i < 5 { a.push(i); b.push(i * 10); c.push(i * 100); i = i + 1; }
+  let tri = iter::zip3(iter::from_vec(&a), iter::from_vec(&b), iter::from_vec(&c)).collect();
+  failures = failures + check(tri.len() == 5, "zip3 pairs the whole stream");
+  var tri_ok = true;
+  var t: uint64 = 0;
+  while t < tri.len() {
+    let (x, y, z) = tri[t];
+    if x != t as int64 || y != (t * 10) as int64 || z != (t * 100) as int64 { tri_ok = false; }
+    t = t + 1;
+  }
+  failures = failures + check(tri_ok, "zip3 triples in order");
+  var short_b: Vec<int64> = Vec::new();
+  short_b.push(1); short_b.push(2);
+  failures = failures + check(iter::zip3(iter::from_vec(&a), iter::from_vec(&short_b), iter::from_vec(&c)).count() == 2, "zip3 stops at the shortest");
+  let (ux, uy) = iter::unzip(iter::zip(iter::from_vec(&a), iter::from_vec(&b)));
+  failures = failures + check(core::equal(ux, copy_of(&a)), "unzip returns the first items");
+  failures = failures + check(core::equal(uy, copy_of(&b)), "unzip returns the second items");
+
+  // ---- min_max ----
+  failures = failures + check(core::is_none(iter::min_max(iter::empty())), "min_max of an empty stream is none");
+  let one42: int64 = 42;
+  let single: ?(int64, int64) = iter::min_max(iter::once(one42));
+  var single_ok = false;
+  if !core::is_none(single) { let (lo, hi) = core::unwrap(single); single_ok = lo == 42 && hi == 42; }
+  failures = failures + check(single_ok, "min_max of one item is that item twice");
+  var neg: Vec<int64> = Vec::new();
+  neg.push(5); neg.push(-9); neg.push(0); neg.push(-9); neg.push(12); neg.push(3);
+  let mm = iter::min_max(iter::from_vec(&neg));
+  var mm_ok = false;
+  if !core::is_none(mm) { let (lo, hi) = core::unwrap(mm); mm_ok = lo == -9 && hi == 12; }
+  failures = failures + check(mm_ok, "min_max finds the smallest and largest");
+
+  // ---- min_float, max_float: NaN items are dropped, not propagated ----
+  var fv: Vec<float64> = Vec::new();
+  fv.push(0.0 / 0.0); fv.push(3.5); fv.push(-2.25); fv.push(0.0 / 0.0); fv.push(8.0);
+  var mn_ok = false;
+  let mn = iter::min_float(iter::from_vec(&fv));
+  if !core::is_none(mn) { mn_ok = core::unwrap(mn) == -2.25; }
+  failures = failures + check(mn_ok, "min_float drops NaN");
+  var mx_ok = false;
+  let mx = iter::max_float(iter::from_vec(&fv));
+  if !core::is_none(mx) { mx_ok = core::unwrap(mx) == 8.0; }
+  failures = failures + check(mx_ok, "max_float drops NaN");
+  var all_nan: Vec<float64> = Vec::new();
+  all_nan.push(0.0 / 0.0);
+  failures = failures + check(core::is_none(iter::min_float(iter::from_vec(&all_nan))), "min_float of only NaN is none");
+  failures = failures + check(core::is_none(iter::max_float(iter::from_vec(&all_nan))), "max_float of only NaN is none");
+
+  // ---- count_where and rposition agree with colls ----
+  failures = failures + check(iter::count_where(iter::from_vec(&v), is_even) == colls::count_if(&v, is_even), "count_where agrees with count_if");
+  var rp_ok = false;
+  let rp = iter::rposition(iter::from_vec(&v), is_even);
+  if !core::is_none(rp) { rp_ok = core::unwrap(rp) == 8; }
+  failures = failures + check(rp_ok, "rposition finds the last even item");
+  failures = failures + check(core::is_none(iter::rposition(iter::from_vec(&v), |x: int64| x > 100)), "rposition of nothing is none");
+
+  // ---- sorted_by both ways ----
+  var mix: Vec<int64> = Vec::new();
+  mix.push(3); mix.push(-1); mix.push(7); mix.push(0); mix.push(-1); mix.push(5);
+  let up = iter::sorted_by(iter::from_vec(&mix), by_lt);
+  let down = iter::sorted_by(iter::from_vec(&mix), by_gt);
+  failures = failures + check(core::equal(copy_of(&up), colls::sort_by(&mix, by_lt)), "sorted_by agrees with sort_by");
+  failures = failures + check(up[0] == -1 && up[up.len() - 1] == 7, "sorted_by ascending ends");
+  failures = failures + check(down[0] == 7 && down[down.len() - 1] == -1, "sorted_by descending ends");
+  failures = failures + check(colls::is_sorted_by(&up, by_le), "sorted_by leaves a Vec sorted by a non-strict test");
+  failures = failures + check(!colls::is_sorted_by(&up, by_lt), "a strict test rejects the equal pair");
+
+  // ---- dedup_adjacent: no adjacent equal pair, idempotent, keeps the first of each run ----
+  var runs: Vec<int64> = Vec::new();
+  runs.push(1); runs.push(1); runs.push(1); runs.push(2); runs.push(1); runs.push(3); runs.push(3);
+  let dd = iter::dedup_adjacent(iter::from_vec(&runs)).collect();
+  failures = failures + check(dd.len() == 4, "dedup_adjacent shrinks the runs");
+  var dd_ok = dd[0] == 1 && dd[1] == 2 && dd[2] == 1 && dd[3] == 3;
+  failures = failures + check(dd_ok, "dedup_adjacent keeps the order and the first of each run");
+  let dd2 = iter::dedup_adjacent(iter::from_vec(&dd)).collect();
+  failures = failures + check(core::equal(dd2, copy_of(&dd)), "dedup_adjacent is idempotent");
+
+  // ---- flattening a stream of Vecs through flat_map ----
+  var parts: Vec<Vec<int64>> = Vec::new();
+  var p1: Vec<int64> = Vec::new();
+  p1.push(1); p1.push(2);
+  var p2: Vec<int64> = Vec::new();
+  var p3: Vec<int64> = Vec::new();
+  p3.push(9);
+  parts.push(p1); parts.push(p2); parts.push(p3);
+  let flat = iter::from_vec(&parts).flat_map(from_vec_i64).collect();
+  var flat_ok = flat.len() == 3 && flat[0] == 1 && flat[1] == 2 && flat[2] == 9;
+  failures = failures + check(flat_ok, "flat_map over Vecs skips the empty one");
+
+  if failures == 0 { print("ALL PASS"); }
+}
+
+fn copy_of(v: &Vec<int64>) -> Vec<int64> { return colls::slice(v, 0, 1000000); }
+fn from_vec_i64(v: Vec<int64>) -> iter::Iter<int64> { return iter::from_vec(&v); }
