@@ -1052,6 +1052,15 @@ if (svc.equals("reflect")) { atomicWrite("chan_resp.txt", id + " " + Bridge.hand
 
   @Override public void onRequestPermissionsResult(int code, String[] perms, int[] grants) {
     refreshPermState();
+    // A request the dynamic bridge made answers by event id; anything else falls through to the
+    // typed handling below, unchanged.
+    // A bridge request answers by event id, with the platform's own reading of the answer: the
+    // dialog comes back, or it does not. shouldShowRequestPermissionRationale is false after a
+    // "don't ask again", and true while Android will still show the dialog.
+    int state = 0;
+    if (grants != null && grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) state = 1;
+    else if (perms != null && perms.length > 0 && !shouldShowRequestPermissionRationale(perms[0])) state = -1;
+    if (Bridge.onPermissionResult(code, state)) return;
     if (code == 771) {
       for (int i = 0; i < perms.length; i++) {
         evt("perm", permShort(perms[i]) + " " + (i < grants.length && grants[i] == PackageManager.PERMISSION_GRANTED ? "1" : "0"));
@@ -1121,8 +1130,9 @@ if (svc.equals("reflect")) { atomicWrite("chan_resp.txt", id + " " + Bridge.hand
     // The dynamic bridge posts a UI call here, so a program can reach a View without the Ruu
     // thread ever waiting on the UI thread. Bridge keeps no android import of its own: this is
     // the one place the wrapper tells it what the UI thread is.
-    Bridge.attachUiThread(new java.util.concurrent.Executor() {
-      public void execute(Runnable r) { runOnUiThread(r); }
+    Bridge.attachHost(new Bridge.Host() {
+      public void post(Runnable r) { runOnUiThread(r); }
+      public void ask(String permission, int code) { requestPermissions(new String[]{ permission }, code); }
     });
     try {
       init(b);

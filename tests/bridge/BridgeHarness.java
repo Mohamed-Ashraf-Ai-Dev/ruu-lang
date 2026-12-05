@@ -148,6 +148,35 @@ public final class BridgeHarness {
     else { fail++; System.out.println("FAIL  posted answers\n        want: ok s4%20A%20ok%20sff%0A5%20A%20ok%20i7\n        got:  " + drained); }
     t("q", "ok s");
 
+    // No host attached yet: a request must be an explicit error, not a wait for a dialog that will
+    // never appear.
+    t("K 10 android.permission.CAMERA", "error internal no_permission_host");
+
+    // permissions: the ask goes to the Activity, the answer comes back as an event with the id the
+    // program chose, and granted / denied / blocked stay three distinguishable answers
+    final String[] asked = new String[1];
+    final int[] askedCode = new int[1];
+    Bridge.attachHost(new Bridge.Host() {
+      public void post(Runnable r) { r.run(); }
+      public void ask(String permission, int code) { asked[0] = permission; askedCode[0] = code; }
+    });
+    String k1 = Bridge.handle("K 11 android.permission.CAMERA");
+    if (k1.startsWith("ok i") && "android.permission.CAMERA".equals(asked[0])
+        && askedCode[0] == Integer.parseInt(k1.substring(4))) {
+      pass++; System.out.println("PASS  K asked the host  ->  " + k1 + " for " + asked[0]);
+    } else { fail++; System.out.println("FAIL  K did not reach the host: " + k1 + " asked=" + asked[0] + " code=" + askedCode[0]); }
+    Bridge.onPermissionResult(askedCode[0], 1);
+    String k2 = Bridge.handle("K 12 android.permission.RECORD_AUDIO");
+    Bridge.onPermissionResult(Integer.parseInt(k2.substring(4)), 0);
+    String k3 = Bridge.handle("K 13 android.permission.ACCESS_FINE_LOCATION");
+    Bridge.onPermissionResult(Integer.parseInt(k3.substring(4)), -1);
+    String perms = Bridge.handle("q");
+    String wantPerms = "ok s11%20P%20s%20granted%0A12%20P%20s%20denied%0A13%20P%20s%20blocked";
+    if (perms.equals(wantPerms)) { pass++; System.out.println("PASS  permission answers  ->  " + perms); }
+    else { fail++; System.out.println("FAIL  permission answers\n        want: " + wantPerms + "\n        got:  " + perms); }
+    // A code that is not ours must fall through to the wrapper's own handling, not be swallowed.
+    if (!Bridge.onPermissionResult(771, 1)) { pass++; System.out.println("PASS  771 is not the bridge's"); }
+    else { fail++; System.out.println("FAIL  771 was swallowed by the bridge"); }
     // the handle cap is an error, not silent growth
     System.out.println("--- cap: filling handles ---");
     String last = "";

@@ -168,6 +168,9 @@ test('a listener burst and posted UI answers share one ring buffer, in order and
     assert.match(log, /^dropped=0$/m);
     // Nothing is delivered twice.
     assert.match(log, /^second_drain=0$/m);
+    // No Activity in this fixture, so a permission request says so instead of waiting for a dialog
+    // that will never appear.
+    assert.match(log, /^perm!androidapi::internal:no_permission_host$/m);
     // And the drain says so if it ever fails: an empty list alone cannot tell "nothing happened"
     // from "the wrapper does not understand q".
     assert.match(log, /^events_error=$/m);

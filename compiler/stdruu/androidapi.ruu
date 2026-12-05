@@ -506,7 +506,7 @@ pub fn to_text(r: Ref) -> string {
 // reordered within a producer.
 pub struct Event {
   pub id: int64,
-  pub kind: string,  // "listener", "answer" or "dropped"
+  pub kind: string,  // "listener", "answer", "permission" or "dropped"
   pub text: string,  // the listener method and its argument tokens, the answer line, or a count
 }
 
@@ -538,6 +538,41 @@ pub fn watch(target: int64, attach: string, iface: string, id: int64) -> Result<
     Ok(r) => { return as_handle(r); }
     Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
   }
+}
+
+// Asks for one permission. The dialog is Android's; the answer arrives as an event with this id
+// and kind "permission", through the same buffer as a listener callback, so the program never
+// blocks on a dialog. One function for every permission: the string is the platform's name.
+//
+// The answer is one of three words, and a program must tell them apart:
+//   "granted"  the user said yes
+//   "denied"   the user said no; Android will show the dialog again next time
+//   "blocked"  the user said no and the dialog will not come back ("don't ask again", or a policy
+//              denial). Asking again produces nothing, so show why it is needed and stop asking.
+// A wrapper that cannot ask (no Activity attached) answers androidapi::internal with
+// no_permission_host rather than waiting forever for a dialog that was never shown.
+pub fn request_permissions(id: int64, permission: string) -> Result<int64> {
+  match first("K " + to_string(id) + " " + permission) {
+    Ok(r) => { return core::ok(r.num); }
+    Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
+  }
+}
+
+// The word a permission event carries: "granted", "denied" or "blocked".
+pub fn permission_state(e: Event) -> string {
+  match parse_value(e.text) {
+    Ok(v) => { return v.text; }
+    Err(e2) => { return ""; }
+  }
+}
+
+pub fn permission_granted(e: Event) -> bool {
+  return permission_state(e) == "granted";
+}
+
+// The value of any event, as a Ref.
+pub fn event_value(e: Event) -> Result<Ref> {
+  return parse_value(e.text);
 }
 
 // Runs one op on the UI thread and answers it as an event with this id. Returns as soon as the op
@@ -625,6 +660,7 @@ fn fill_pending() {
           if p[1] == "L" { kind = "listener"; }
           if p[1] == "A" { kind = "answer"; }
           if p[1] == "D" { kind = "dropped"; }
+          if p[1] == "P" { kind = "permission"; }
           var text = "";
           var j: uint64 = 2;
           while j < p.len() { if j > 2 { text = text + " "; } text = text + p[j]; j += 1; }

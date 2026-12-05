@@ -133,6 +133,7 @@ them, and it changes none of them.
 | `set_static_field(cls, field, v)` | writes a static field |
 | `run(Vec::from([op_..., op_...]))` | many ops in one exchange |
 | `run_ui(Vec::from([...]))` | the same batch, forced onto the wrapper's UI thread |
+| `request_permissions(id, permission)` | one permission, answered as an event with three states |
 | `transport()` | `"direct"` or `"file"`: which transport calls are using |
 
 Arguments are built with `arg_int`, `arg_long`, `arg_bool`, `arg_decimal`, `arg_string`,
@@ -180,6 +181,15 @@ crosses as a value (string, number, bool, enum name, or an object's class name),
 burst cannot exhaust the handle table. If the buffer does fill, the drain reports a `dropped` event
 with a count instead of losing events quietly. Releasing a proxy handle frees the handle slot; it
 does not detach the listener, which lives as long as the object it is attached to.
+
+**Permissions: one function, three answers.** `request_permissions(9, "android.permission.CAMERA")`
+posts a request through the Activity and returns the request code; the answer arrives as an event with
+id 9 and kind `permission`, whose word is `granted`, `denied` or `blocked`. The three are kept apart
+on purpose: `denied` means Android will show the dialog again, `blocked` means it will not (the user
+chose "don't ask again", or a policy refused it), and a program that cannot tell them apart asks
+again forever while the user sees an app that does nothing when tapped. A wrapper with no Activity
+attached answers `androidapi::internal` with `no_permission_host` instead of waiting for a dialog
+that was never shown.
 
 **Why a UI call is posted and not called.** A View method must run on the UI thread, and the Ruu
 thread must not wait for the UI thread: the moment it holds a lock or a handle the UI thread needs,
@@ -234,7 +244,18 @@ and the direct path is covered end to end by `tests/bridge_host.test.js`: a real
 batch of twelve mixed ops, a failure that stays in its own slot, the handle path, a signature query,
 the refusal of a character outside the BMP, and twenty thousand calls through the whole path. The
 JNI function tables are generated from a real `jni.h` by `tools/gen-jni-table.mjs` rather than
-retyped. It has **not** run on a device yet: treat every call above as host-verified only until it
+retyped.
+
+To run those two suites yourself, from the repo root:
+
+    RUU_ECJ=/path/to/ecj.jar node --test tests/bridge_jvm.test.js
+    RUU_ECJ=/path/to/ecj.jar RUU_JVM_LIB=/path/to/libjvm.so RUU_ZIG=/path/to/zig \
+      node --test tests/bridge_host.test.js
+
+`RUU_ECJ` is only needed when the machine has no `javac` (any ecj jar works, and
+`tools/build-wrapper.sh` accepts the same variable). `RUU_JVM_LIB` is `lib/server/libjvm.so`
+inside any JDK. `RUU_ZIG` is the zig distribution the llvm backend uses. Each test skips with a
+reason when one of them is missing, so a skip is not a pass. It has **not** run on a device yet: treat every call above as host-verified only until it
 does, and say which runtime a device run used.
 ## The wrapper keeps its own package
 
