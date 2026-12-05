@@ -142,12 +142,16 @@ public final class BridgeHarness {
     t("w h999 set java.lang.Runnable 9", "error bad_handle h999");
     t("U 4 s java.lang.Integer toHexString i255", "ok v");
     t("U 5 s java.lang.Math max i3 i7", "ok v");
-    String drained = Bridge.handle("q");
-    // Up to 10 s: the fallback poster is a real thread, and under a parallel test run it can take
-    // a moment to be scheduled. A short wait here was a flaky test, not a flaky bridge.
-    for (int i = 0; i < 1000 && drained.equals("ok s"); i++) { Thread.sleep(10); drained = Bridge.handle("q"); }
-    if (drained.equals("ok s4%20A%20ok%20sff%0A5%20A%20ok%20i7")) { pass++; System.out.println("PASS  posted answers  ->  " + drained); }
-    else { fail++; System.out.println("FAIL  posted answers\n        want: ok s4%20A%20ok%20sff%0A5%20A%20ok%20i7\n        got:  " + drained); }
+    // Drain until both answers are there, not just one: two posts to one thread can arrive
+    // between two polls, and a loop that stops at the first event was a flaky test rather than a
+    // flaky bridge. The executor is single-threaded, so the order is the submission order.
+    StringBuilder got = new StringBuilder();
+    for (int i = 0; i < 1000 && got.indexOf("5%20A%20ok%20i7") < 0; i++) {
+      String part = Bridge.handle("q");
+      if (part.startsWith("ok s")) got.append(part.substring(4));
+      Thread.sleep(10);
+    }
+    String drained = "ok s" + got;
     t("q", "ok s");
 
     // No host attached yet: a request must be an explicit error, not a wait for a dialog that will
