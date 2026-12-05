@@ -88,6 +88,9 @@ pub fn dedup<T>(v: &Vec<T>) -> Vec<T> {
 
 // ---- int64 family ----
 
+// The total of the items. Integer arithmetic is checked in Ruu, so a total that does not fit an
+// int64 is a runtime overflow error rather than a wrapped number: a wrong sum is never returned
+// quietly.
 pub fn sum_int(v: &Vec<int64>) -> int64 {
   var s: int64 = 0;
   var i: uint64 = 0;
@@ -524,6 +527,8 @@ pub fn argmax_int(v: &Vec<int64>) -> ?uint64 {
 }
 
 // The running totals: item i is the sum of v[0] through v[i].
+// The running totals: item i is the sum of v[0] through v[i]. Like sum_int, a total that does not
+// fit an int64 is a runtime overflow error, so the Vec it returns never holds a wrapped value.
 pub fn cumulative_sum_int(v: &Vec<int64>) -> Vec<int64> {
   var out: Vec<int64> = Vec::new();
   var s: int64 = 0;
