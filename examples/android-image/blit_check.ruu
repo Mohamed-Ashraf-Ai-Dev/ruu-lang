@@ -76,6 +76,50 @@ fn main() {
     if !same { ok = false; }
     j += 1;
   }
+  // The rect seam across a clip boundary. comp::blit_img hands the native side one rectangle:
+  // (source column, source row, visible columns, visible rows, dest x, dest y). Every way that
+  // arithmetic can be wrong shows up as pixels the per-pixel reference has and the rect path does
+  // not, or the other way round - so each case below is held to comp::blit_img_ref, which has no
+  // span arithmetic at all.
+  //   case 0: straddles the clip's right and bottom edges (a corner)
+  //   case 1: one visible column
+  //   case 2: a sprite larger than the clip on all four sides (the visible span is the clip)
+  //   case 3: straddles the clip's left and bottom edges
+  var big: Vec<uint32> = Vec::new();
+  var by2: int32 = 0;
+  while by2 < 200 {
+    var bx2: int32 = 0;
+    while bx2 < 200 {
+      let r2: uint32 = (((bx2 * 3) % 256 + 256) % 256) as uint32;
+      let g2: uint32 = (((by2 * 5) % 256 + 256) % 256) as uint32;
+      let b2: uint32 = (((bx2 + by2) % 256 + 256) % 256) as uint32;
+      big.push((r2 << 24) | (g2 << 16) | (b2 << 8) | 200);
+      bx2 += 1;
+    }
+    by2 += 1;
+  }
+  let bigimg = comp::Img { w: 200, h: 200, px: big };
+  let seam_x = [220, 249, 50, 60];
+  let seam_y = [190, 120, 50, 190];
+  var q: uint64 = 0;
+  while q < 4 {
+    // the 1-column case uses the synthetic image: the PNG sprite has a transparent left edge,
+    // so a single visible column of it would draw nothing and prove nothing.
+    let img = if q == 1 || q == 2 { &bigimg } else { &sprite };
+    gfx::set_clip(&mut c, 100, 100, 150, 120);
+    bg(&mut c);
+    comp::blit_img_ref(&mut c, img, seam_x[q], seam_y[q]);
+    let ref_sum = gfx::checksum(c);
+    bg(&mut c);
+    comp::blit_img(&mut c, img, seam_x[q], seam_y[q]);
+    let nat_sum = gfx::checksum(c);
+    gfx::clear_clip(&mut c);
+    let same = ref_sum == nat_sum;
+    print("seam " + to_string(q) + " ref=" + to_string(ref_sum) + " rect=" + to_string(nat_sum) + (if same { " same" } else { " DIFFERENT" }));
+    if !same { ok = false; }
+    q += 1;
+  }
+
   // Alpha and channel order, which the PNG sprite cannot prove on its own (if every pixel of it is
   // opaque, a packing bug in the alpha byte shows nowhere): a synthetic sprite whose bytes differ in
   // every channel and whose alpha runs 0, 1, 127, 254, 255 down the rows.
