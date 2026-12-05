@@ -90,11 +90,26 @@ pub fn lerp(a: float64, b: float64, t: float64) -> float64 {
 }
 
 // The remainder of `x / y` with the sign of `x` (like C fmod). NaN when `y` is zero or NaN
-// or `x` is not finite; an infinite `y` leaves `x` unchanged.
+// or `x` is not finite; an infinite `y` leaves `x` unchanged. Exact for every finite pair: the
+// remainder is built by subtracting y*2^k, and each of those subtractions is exact because the
+// two values are within a factor of two.
 pub fn fmod(x: float64, y: float64) -> float64 {
   if x != x || y != y || y == 0.0 || !is_finite(x) { return 0.0 / 0.0; }
   if !is_finite(y) { return x; }
-  return x - trunc(x / y) * y;
+  let neg = x < 0.0;
+  var ar = if neg { -x } else { x };
+  let ay = if y < 0.0 { -y } else { y };
+  if ar < ay { return x; }
+  var p = ay;
+  var guard: int64 = 0;
+  while p * 2.0 <= ar && guard < 4096 { p = p * 2.0; guard = guard + 1; }
+  while true {
+    if ar >= p { ar = ar - p; }
+    if ar < ay { break; }
+    if p > ay { p = p * 0.5; }
+  }
+  if neg { return -ar; }
+  return ar;
 }
 
 // sqrt(x*x + y*y) computed without overflowing on large inputs. NaN when either is NaN.
@@ -122,7 +137,10 @@ pub fn round_to(x: float64, places: int64) -> float64 {
   var i: int64 = 0;
   while i < n { p = p * 10.0; i = i + 1; }
   if places < 0 { p = 1.0 / p; }
-  return round(x * p) / p;
+  if p - p != 0.0 || p == 0.0 { return x; }
+  let y = x * p;
+  if y - y != 0.0 { return x; }
+  return round(y) / p;
 }
 
 // True when `a` and `b` are within `eps` of each other. False when any of them is NaN;
@@ -162,4 +180,626 @@ pub fn copysign(mag: float64, sgn: float64) -> float64 {
   let neg = sgn < 0.0 || (sgn == 0.0 && 1.0 / sgn < 0.0);
   if neg { return if mag < 0.0 { mag } else { -mag }; }
   return if mag < 0.0 { -mag } else { mag };
+}
+
+// ---- constants ----
+
+pub const PI: float64 = 3.141592653589793;
+pub const TAU: float64 = 6.283185307179586;
+pub const E: float64 = 2.718281828459045;
+pub const LN2: float64 = 0.6931471805599453;
+pub const LN10: float64 = 2.302585092994046;
+pub const SQRT2: float64 = 1.4142135623730951;
+
+// ---- small helpers the rest of the file builds on ----
+
+// True for a positive infinity.
+fn is_pos_inf(x: float64) -> bool { return x - x != 0.0 && x > 0.0; }
+
+// True for a negative infinity.
+fn is_neg_inf(x: float64) -> bool { return x - x != 0.0 && x < 0.0; }
+
+// 2^k for |k| <= 1023. Exact, and never traps.
+fn pow2i(k: int64) -> float64 {
+  var p = 1.0;
+  var n = k;
+  if n < 0 { n = -n; }
+  var i: int64 = 0;
+  while i < n { p = p * 2.0; i = i + 1; }
+  if k < 0 { return 1.0 / p; }
+  return p;
+}
+
+// y * 2^k, in steps small enough that the intermediate never overflows.
+fn scalbn(y0: float64, k: int64) -> float64 {
+  var y = y0;
+  var n = k;
+  while n > 1000 { y = y * pow2i(1000); n = n - 1000; if y - y != 0.0 { return y; } }
+  while n < -1000 { y = y * pow2i(-1000); n = n + 1000; if y == 0.0 { return y; } }
+  return y * pow2i(n);
+}
+
+// The square root of a value that is known to be non-negative, without the trap math::sqrt_float
+// raises on a negative or non-finite argument.
+fn sqrt_pos(v: float64) -> float64 {
+  if v != v { return v; }
+  if v <= 0.0 { return 0.0; }
+  if v - v != 0.0 { return v; }
+  return math::sqrt_float(v);
+}
+
+// `x` with its sign cleared; -0.0 becomes 0.0, NaN stays NaN.
+pub fn abs(x: float64) -> float64 {
+  if x != x { return x; }
+  if x < 0.0 { return -x; }
+  if x == 0.0 { return 0.0; }
+  return x;
+}
+
+// ---- sin, cos, tan ----
+
+// The kernel sine on [-pi/4, pi/4] (fdlibm coefficients, error below 1 ulp there).
+fn k_sin(y: float64) -> float64 {
+  let z = y * y;
+  let v = z * y;
+  let r = 8.33333333332248946124e-03 + z * (-1.98412698298579493134e-04 + z * (2.75573137070700676789e-06 + z * (-2.50507602534068634195e-08 + z * 1.58969099521155010221e-10)));
+  return y + v * (-1.66666666666666324348e-01 + z * r);
+}
+
+// The kernel cosine on [-pi/4, pi/4].
+fn k_cos(y: float64) -> float64 {
+  let z = y * y;
+  let r = z * (4.16666666666666019037e-02 + z * (-1.38888888888741095749e-03 + z * (2.48015872894767294178e-05 + z * (-2.75573143513906633035e-07 + z * (2.08757232129817482790e-09 + z * (-1.13596475577881948265e-11))))));
+  return 1.0 - (0.5 * z - z * r);
+}
+
+// 2*pi split into four doubles of 33 significant bits each: c * TAU_k is exact for every c
+// below 2^20, and the four together carry about 130 bits of 2*pi, so the reduction below keeps
+// its low bits all the way out to |x| = 9.2e18.
+const TAU_1: float64 = 6.2831853069365025;
+const TAU_2: float64 = 2.4308402025215864e-10;
+const TAU_3: float64 = 8.089064994844666e-21;
+const TAU_4: float64 = 3.3913710641392917e-31;
+
+// acc - c*2^k*t, keeping the rounding error of the subtraction in err. The error term is exact
+// whenever |acc| >= |c*2^k*t|, which holds because the terms come largest first (Fast2Sum).
+fn sub_term(acc0: float64, err0: float64, c: int64, k: int64, t: float64) -> (float64, float64) {
+  if c == 0 { return (acc0, err0); }
+  let f = (c as float64) * t * pow2i(k);
+  let s = acc0 - f;
+  let e = (acc0 - s) - f;
+  return (s, err0 + e);
+}
+
+// a - round(a / 2*pi) * 2*pi, with the low bits a plain subtraction would lose. One pass leaves
+// |result| below pi plus the error of the multiple count, which is why rem_pio2 repeats it when
+// the count itself had to be rounded (|a| above 2^53 * 2*pi).
+fn reduce_tau(a0: float64) -> float64 {
+  let neg = a0 < 0.0;
+  let a = if neg { -a0 } else { a0 };
+  let nf = round(a * 0.15915494309189535);
+  var m = nf as int64;
+  if m < 0 { m = 0; }
+  var rest = m;
+  let c0 = rest % 1048576;
+  rest = rest / 1048576;
+  let c1 = rest % 1048576;
+  rest = rest / 1048576;
+  let c2 = rest % 1048576;
+  let c3 = rest / 1048576;
+  let (a1, e1) = sub_term(a, 0.0, c3, 60, TAU_1);
+  let (a2, e2) = sub_term(a1, e1, c3, 60, TAU_2);
+  let (a3, e3) = sub_term(a2, e2, c3, 60, TAU_3);
+  let (a4, e4) = sub_term(a3, e3, c3, 60, TAU_4);
+  let (a5, e5) = sub_term(a4, e4, c2, 40, TAU_1);
+  let (a6, e6) = sub_term(a5, e5, c2, 40, TAU_2);
+  let (a7, e7) = sub_term(a6, e6, c2, 40, TAU_3);
+  let (a8, e8) = sub_term(a7, e7, c2, 40, TAU_4);
+  let (a9, e9) = sub_term(a8, e8, c1, 20, TAU_1);
+  let (a10, e10) = sub_term(a9, e9, c1, 20, TAU_2);
+  let (a11, e11) = sub_term(a10, e10, c1, 20, TAU_3);
+  let (a12, e12) = sub_term(a11, e11, c1, 20, TAU_4);
+  let (a13, e13) = sub_term(a12, e12, c0, 0, TAU_1);
+  let (a14, e14) = sub_term(a13, e13, c0, 0, TAU_2);
+  let (a15, e15) = sub_term(a14, e14, c0, 0, TAU_3);
+  let (a16, e16) = sub_term(a15, e15, c0, 0, TAU_4);
+  let res = a16 + e16;
+  if neg { return -res; }
+  return res;
+}
+
+// Splits `x` into `x = n * pi/2 + y` with |y| <= pi/4 and n a small integer: whole multiples of
+// 2*pi first (reduce_tau), then a two-term Cody-Waite step whose products are exact for the
+// small n left over. Accurate to about 1e-16 radians for every |x| below 9.2e18.
+fn rem_pio2(x: float64) -> (int64, float64) {
+  var r = x;
+  var guard: int64 = 0;
+  while (r > 6.283185307179586 || r < -6.283185307179586) && guard < 4 {
+    r = reduce_tau(r);
+    guard = guard + 1;
+  }
+  let nf = round(r * 0.6366197723675814);
+  let n = nf as int64;
+  var y = r - nf * 1.57079632673412561417;
+  y = y - nf * 6.07710050650619224932e-11;
+  return (n, y);
+}
+
+// The sine of `x` in radians. Exact for the signed zeros, NaN for NaN and for the infinities,
+// and accurate to about 1 ulp for every |x| below 9.2e18.
+pub fn sin(x: float64) -> float64 {
+  if x != x { return x; }
+  if x == 0.0 { return x; }
+  if x > 9.2e18 || x < -9.2e18 { return 0.0 / 0.0; }
+  let (n, y) = rem_pio2(x);
+  var m = n % 4;
+  if m < 0 { m = m + 4; }
+  if m == 0 { return k_sin(y); }
+  if m == 1 { return k_cos(y); }
+  if m == 2 { return -k_sin(y); }
+  return -k_cos(y);
+}
+
+// The cosine of `x` in radians. cos(0.0) is exactly 1.0, NaN for NaN and the infinities.
+pub fn cos(x: float64) -> float64 {
+  if x != x { return x; }
+  if x > 9.2e18 || x < -9.2e18 { return 0.0 / 0.0; }
+  let (n, y) = rem_pio2(x);
+  var m = n % 4;
+  if m < 0 { m = m + 4; }
+  if m == 0 { return k_cos(y); }
+  if m == 1 { return -k_sin(y); }
+  if m == 2 { return -k_cos(y); }
+  return k_sin(y);
+}
+
+// sin(x) / cos(x). Infinite where cos comes out exactly 0, so treat values at odd multiples of
+// pi/2 as unreliable, like any double-precision tan.
+pub fn tan(x: float64) -> float64 {
+  if x != x { return x; }
+  if x > 9.2e18 || x < -9.2e18 { return 0.0 / 0.0; }
+  return sin(x) / cos(x);
+}
+
+// ---- atan, atan2, asin, acos ----
+
+fn atan_hi(id: int64) -> float64 {
+  if id == 1 { return 4.63647609000806093515e-01; }
+  if id == 2 { return 7.85398163397448278999e-01; }
+  if id == 3 { return 9.82793723247329054082e-01; }
+  return 1.57079632679489655800e+00;
+}
+
+fn atan_lo(id: int64) -> float64 {
+  if id == 1 { return 2.26987774529616870924e-17; }
+  if id == 2 { return 3.06161699786838301793e-17; }
+  if id == 3 { return 1.39033110312309984516e-17; }
+  return 6.12323399573676603587e-17;
+}
+
+// The arctangent in radians, in [-pi/2, pi/2]. NaN for NaN, +-pi/2 for the infinities,
+// and the sign of the argument is kept (atan(-0.0) is -0.0).
+pub fn atan(x0: float64) -> float64 {
+  if x0 != x0 { return x0; }
+  if x0 == 0.0 { return x0; }
+  let neg = x0 < 0.0;
+  var x = if neg { -x0 } else { x0 };
+  if x > 9.2e18 {
+    let h = 1.57079632679489655800e+00;
+    return if neg { -h } else { h };
+  }
+  if x < 7.450580596923828e-09 { return x0; }
+  var id: int64 = 0;
+  if x < 0.4375 {
+    id = 0;
+  } else {
+    if x < 1.1875 {
+      if x < 0.6875 { id = 1; x = (2.0 * x - 1.0) / (2.0 + x); }
+      else { id = 2; x = (x - 1.0) / (x + 1.0); }
+    } else {
+      if x < 2.4375 { id = 3; x = (x - 1.5) / (1.0 + 1.5 * x); }
+      else { id = 4; x = -1.0 / x; }
+    }
+  }
+  let z = x * x;
+  let w = z * z;
+  let s1 = z * (3.33333333333329318027e-01 + w * (1.42857142725034663711e-01 + w * (9.09088713343650656196e-02 + w * (6.66107313738753120669e-02 + w * (4.97687799461593236017e-02 + w * 1.62858201153657823623e-02)))));
+  let s2 = w * (-1.99999999998764832476e-01 + w * (-1.11111104054623557880e-01 + w * (-7.69187620504482999495e-02 + w * (-5.83357013379057348645e-02 + w * (-3.65315727442169155270e-02)))));
+  let t = x * (s1 + s2);
+  if id == 0 {
+    let res = x - t;
+    if neg { return -res; }
+    return res;
+  }
+  let res = atan_hi(id) - ((t - atan_lo(id)) - x);
+  if neg { return -res; }
+  return res;
+}
+
+// The angle of the point (x, y) in radians, in [-pi, pi], with the IEEE signs for the zeros,
+// the infinities and NaN (atan2(+0.0, -0.0) is pi, atan2(-0.0, -0.0) is -pi).
+pub fn atan2(y: float64, x: float64) -> float64 {
+  if y != y { return y; }
+  if x != x { return x; }
+  let yneg = y < 0.0 || (y == 0.0 && 1.0 / y < 0.0);
+  let xneg = x < 0.0 || (x == 0.0 && 1.0 / x < 0.0);
+  let pi = 3.141592653589793;
+  let pi_lo = 1.2246467991473531772e-16;
+  let yinf = y - y != 0.0;
+  let xinf = x - x != 0.0;
+  if yinf {
+    if xinf {
+      let q = if xneg { 2.356194490192345 } else { 0.7853981633974483 };
+      return if yneg { -q } else { q };
+    }
+    let h = 1.5707963267948966;
+    return if yneg { -h } else { h };
+  }
+  if xinf {
+    if !xneg { return if yneg { -0.0 } else { 0.0 }; }
+    return if yneg { -pi } else { pi };
+  }
+  if y == 0.0 {
+    if !xneg { return y; }
+    return if yneg { -pi } else { pi };
+  }
+  if x == 0.0 {
+    let h = 1.5707963267948966;
+    return if yneg { -h } else { h };
+  }
+  let ay = if yneg { -y } else { y };
+  let ax = if xneg { -x } else { x };
+  let z = atan(ay / ax);
+  if !xneg { return if yneg { -z } else { z }; }
+  if yneg { return (z - pi_lo) - pi; }
+  return pi - (z - pi_lo);
+}
+
+// asin on [0, 0.5], where the atan2 form keeps full precision.
+fn asin_small(s: float64) -> float64 {
+  return atan2(s, sqrt_pos(1.0 - s * s));
+}
+
+// The arcsine in radians, in [-pi/2, pi/2]. NaN outside [-1, 1]; asin(-0.0) is -0.0.
+pub fn asin(x: float64) -> float64 {
+  if x != x { return x; }
+  if x == 0.0 { return x; }
+  let neg = x < 0.0;
+  let s = if neg { -x } else { x };
+  if s > 1.0 { return 0.0 / 0.0; }
+  var res = 0.0;
+  if s <= 0.5 {
+    res = asin_small(s);
+  } else {
+    // asin(s) = pi/2 - 2*asin(sqrt((1-s)/2)), and 1-s is exact here
+    res = 1.5707963267948966 - 2.0 * asin_small(sqrt_pos((1.0 - s) * 0.5));
+  }
+  if neg { return -res; }
+  return res;
+}
+
+// The arccosine in radians, in [0, pi]. NaN outside [-1, 1]. acos(1.0) is exactly 0.0 and
+// acos(-1.0) is exactly pi.
+pub fn acos(x: float64) -> float64 {
+  if x != x { return x; }
+  let pi = 3.141592653589793;
+  if x > 1.0 || x < -1.0 { return 0.0 / 0.0; }
+  if x == 1.0 { return 0.0; }
+  if x == -1.0 { return pi; }
+  if x >= 0.0 { return 2.0 * asin_small(sqrt_pos((1.0 - x) * 0.5)); }
+  return pi - 2.0 * asin_small(sqrt_pos((1.0 + x) * 0.5));
+}
+// ---- exp, log, pow ----
+
+// e to the power `x`. Underflow gives 0.0, overflow gives the infinity, NaN gives NaN.
+pub fn exp(x: float64) -> float64 {
+  if x != x { return x; }
+  if x > 709.782712893384 { return 1.0 / 0.0; }
+  if x < -745.1332191019411 { return 0.0; }
+  let nf = round(x * 1.4426950408889634);
+  let r = (x - nf * 6.93147180369123816490e-01) - nf * 1.90821492927058770002e-10;
+  let t = r * r;
+  let c = r - t * (1.66666666666666019037e-01 + t * (-2.77777777770155933842e-03 + t * (6.61375632143793436117e-05 + t * (-1.65339022054652515390e-06 + t * 4.13813679705723846039e-08))));
+  let y = 1.0 - ((r * c) / (c - 2.0) - r);
+  return scalbn(y, nf as int64);
+}
+
+// The natural logarithm. NaN for a negative argument, -infinity for 0.0, +infinity for +infinity.
+pub fn log(x: float64) -> float64 {
+  if x != x { return x; }
+  if x < 0.0 { return 0.0 / 0.0; }
+  if x == 0.0 { return -1.0 / 0.0; }
+  if x - x != 0.0 { return x; }
+  var m = x;
+  var k: int64 = 0;
+  if m < 2.2250738585072014e-308 { m = m * pow2i(54); k = -54; }
+  while m >= 2.0 { m = m * 0.5; k = k + 1; }
+  while m < 1.0 { m = m * 2.0; k = k - 1; }
+  if m >= 1.4142135623730951 { m = m * 0.5; k = k + 1; }
+  let f = m - 1.0;
+  let s = f / (2.0 + f);
+  let z = s * s;
+  let w = z * z;
+  let t1 = w * (3.999999999940941908e-01 + w * (2.222219843214978396e-01 + w * 1.531383769920937332e-01));
+  let t2 = z * (6.666666666666735130e-01 + w * (2.857142874366239149e-01 + w * (1.818357216161805012e-01 + w * 1.479819860511658591e-01)));
+  let rr = t2 + t1;
+  let hfsq = 0.5 * f * f;
+  let dk = k as float64;
+  return dk * 6.93147180369123816490e-01 - ((hfsq - (s * (hfsq + rr) + dk * 1.90821492927058770002e-10)) - f);
+}
+
+// The base-2 logarithm, exact for every power of two in range (log2(8.0) is exactly 3.0).
+pub fn log2(x: float64) -> float64 {
+  if x != x { return x; }
+  if x < 0.0 { return 0.0 / 0.0; }
+  if x == 0.0 { return -1.0 / 0.0; }
+  if x - x != 0.0 { return x; }
+  var m = x;
+  var k: int64 = 0;
+  if m < 2.2250738585072014e-308 { m = m * pow2i(54); k = -54; }
+  while m >= 2.0 { m = m * 0.5; k = k + 1; }
+  while m < 1.0 { m = m * 2.0; k = k - 1; }
+  if m == 1.0 { return k as float64; }
+  return log(x) * 1.4426950408889634;
+}
+
+// The base-10 logarithm, exact for every power of ten in range (log10(1000.0) is exactly 3.0).
+pub fn log10(x: float64) -> float64 {
+  if x != x { return x; }
+  if x < 0.0 { return 0.0 / 0.0; }
+  if x == 0.0 { return -1.0 / 0.0; }
+  if x - x != 0.0 { return x; }
+  var p = 1.0;
+  var k: int64 = 0;
+  while k <= 22 {
+    if x == p { return k as float64; }
+    p = p * 10.0;
+    k = k + 1;
+  }
+  var q = 1.0;
+  var j: int64 = 1;
+  while j <= 22 {
+    q = q * 10.0;
+    if x == 1.0 / q { return 0.0 - (j as float64); }
+    j = j + 1;
+  }
+  return log(x) / 2.302585092994046;
+}
+
+// True when the float is a whole number (an integer value, however large).
+pub fn is_whole(x: float64) -> bool {
+  if x != x { return false; }
+  if x - x != 0.0 { return false; }
+  if x == 0.0 { return true; }
+  let a = if x < 0.0 { -x } else { x };
+  if a >= 4503599627370496.0 { return true; }
+  return a == floor(a);
+}
+
+// `x` to the power `y`. A negative `x` with a non-whole `y` is NaN; 0.0 with a negative `y`
+// is the infinity the sign of the odd power would take; pow(1.0, anything) is 1.0.
+pub fn pow(x: float64, y: float64) -> float64 {
+  if y == 0.0 { return 1.0; }
+  if x == 1.0 { return 1.0; }
+  if x != x || y != y { return 0.0 / 0.0; }
+  let yneg = y < 0.0;
+  if x == 0.0 {
+    let odd = is_whole(y) && !is_whole(y * 0.5);
+    if yneg {
+      let inf = 1.0 / 0.0;
+      return if odd && x < 0.0 { -inf } else { inf };
+    }
+    return if odd { x } else { 0.0 };
+  }
+  if x - x != 0.0 {
+    let odd = is_whole(y) && !is_whole(y * 0.5);
+    if x > 0.0 { return if yneg { 0.0 } else { x }; }
+    if !is_whole(y) { return 0.0 / 0.0; }
+    if yneg { return if odd { -0.0 } else { 0.0 }; }
+    return if odd { -1.0 / 0.0 } else { 1.0 / 0.0 };
+  }
+  if y - y != 0.0 { return 0.0 / 0.0; }
+  let neg = x < 0.0;
+  if neg && !is_whole(y) { return 0.0 / 0.0; }
+  let ax = if neg { -x } else { x };
+  var res = 0.0;
+  if is_whole(y) && y >= -1024.0 && y <= 1024.0 {
+    res = powi(ax, y as int64);
+  } else if y == 0.5 {
+    res = sqrt_pos(ax);
+  } else {
+    let l = log(ax);
+    res = exp(y * l);
+  }
+  if neg && !is_whole(y * 0.5) { return -res; }
+  return res;
+}
+
+// The cube root, exact for the signed zeros and the infinities, NaN for NaN.
+pub fn cbrt(x: float64) -> float64 {
+  if x != x { return x; }
+  if x == 0.0 { return x; }
+  if x - x != 0.0 { return x; }
+  let neg = x < 0.0;
+  var a = if neg { -x } else { x };
+  var k: int64 = 0;
+  while a >= 8.0 { a = a * 0.125; k = k + 1; }
+  while a < 1.0 { a = a * 8.0; k = k - 1; }
+  var y = 1.0 + (a - 1.0) * 0.3333333333333333;
+  var i: int64 = 0;
+  while i < 6 {
+    y = (2.0 * y + a / (y * y)) / 3.0;
+    i = i + 1;
+  }
+  let res = scalbn(y, k);
+  if neg { return -res; }
+  return res;
+}
+// ---- expm1, log1p, the hyperbolics ----
+
+// e**x - 1, accurate for x near zero where exp(x) - 1 would lose every digit.
+pub fn expm1(x: float64) -> float64 {
+  if x != x { return x; }
+  if x > 709.782712893384 { return 1.0 / 0.0; }
+  if x < -37.42994775023705 { return -1.0; }
+  let a = if x < 0.0 { -x } else { x };
+  if a <= 0.0625 {
+    let p = 1.0 + x * (0.5 + x * (1.6666666666666666e-01 + x * (4.1666666666666664e-02 + x * (8.3333333333333332e-03 + x * (1.3888888888888889e-03 + x * (1.9841269841269841e-04 + x * (2.4801587301587302e-05 + x * 2.7557319223985893e-06)))))));
+    return x * p;
+  }
+  if x < 0.0 { return 1.0 / exp(-x) - 1.0; }
+  return exp(x) - 1.0;
+}
+
+// log(1 + x), accurate for x near zero where log(1 + x) would lose digits.
+pub fn log1p(x: float64) -> float64 {
+  if x != x { return x; }
+  if x == -1.0 { return -1.0 / 0.0; }
+  if x < -1.0 { return 0.0 / 0.0; }
+  if x - x != 0.0 { return x; }
+  // 1 + x as a double-double: hi keeps the sum, lo keeps the bit the sum rounded away.
+  let hi = 1.0 + x;
+  let lo = x - (hi - 1.0);
+  return log(hi) + lo / hi;
+}
+
+// sinh, cosh and tanh. The infinities follow the maths (cosh of an infinity is +infinity).
+pub fn sinh(x: float64) -> float64 {
+  if x != x { return x; }
+  if x == 0.0 { return x; }
+  if x - x != 0.0 { return x; }
+  let neg = x < 0.0;
+  let a = if neg { -x } else { x };
+  if a > 710.4758600739439 { let inf = 1.0 / 0.0; return if neg { -inf } else { inf }; }
+  var r = 0.0;
+  if a <= 1.0 {
+    r = (expm1(a) - expm1(-a)) * 0.5;
+  } else {
+    r = (exp(a) - exp(-a)) * 0.5;
+  }
+  if neg { return -r; }
+  return r;
+}
+
+pub fn cosh(x: float64) -> float64 {
+  if x != x { return x; }
+  if x - x != 0.0 { return 1.0 / 0.0; }
+  let a = if x < 0.0 { -x } else { x };
+  if a > 710.4758600739439 { return 1.0 / 0.0; }
+  if a <= 1.0 { return 1.0 + (expm1(a) + expm1(-a)) * 0.5; }
+  return (exp(a) + exp(-a)) * 0.5;
+}
+
+pub fn tanh(x: float64) -> float64 {
+  if x != x { return x; }
+  if x - x != 0.0 { let one = 1.0; return if x > 0.0 { one } else { -one }; }
+  if x == 0.0 { return x; }
+  let neg = x < 0.0;
+  let a = if neg { -x } else { x };
+  // past 20 the true value is 1.0 to the last bit, and expm1(2a) would overflow
+  if a > 20.0 { let one = 1.0; return if neg { -one } else { one }; }
+  let t = expm1(2.0 * a);
+  let r = t / (t + 2.0);
+  if neg { return -r; }
+  return r;
+}
+
+pub fn asinh(x: float64) -> float64 {
+  if x != x { return x; }
+  if x == 0.0 { return x; }
+  if x - x != 0.0 { return x; }
+  let neg = x < 0.0;
+  let a = if neg { -x } else { x };
+  var r = 0.0;
+  if a > 1.0e150 {
+    r = log(a) + 6.931471805599453e-01;
+  } else {
+    r = log(a + sqrt_pos(a * a + 1.0));
+  }
+  if neg { return -r; }
+  return r;
+}
+
+pub fn acosh(x: float64) -> float64 {
+  if x != x { return x; }
+  if x < 1.0 { return 0.0 / 0.0; }
+  if x - x != 0.0 { return x; }
+  if x == 1.0 { return 0.0; }
+  if x > 1.0e150 { return log(x) + 6.931471805599453e-01; }
+  return log(x + sqrt_pos((x - 1.0) * (x + 1.0)));
+}
+
+pub fn atanh(x: float64) -> float64 {
+  if x != x { return x; }
+  if x == 0.0 { return x; }
+  let a = if x < 0.0 { -x } else { x };
+  if a > 1.0 { return 0.0 / 0.0; }
+  if a == 1.0 { let inf = 1.0 / 0.0; return if x < 0.0 { -inf } else { inf }; }
+  let r = 0.5 * log1p(2.0 * a / (1.0 - a));
+  if x < 0.0 { return -r; }
+  return r;
+}
+
+// ---- clamped and eased helpers, the ones drawing and animation code keeps re-writing ----
+
+// `x` limited to [0, 1]; NaN stays NaN.
+pub fn saturate(x: float64) -> float64 { return clamp(x, 0.0, 1.0); }
+
+// 0.0 below the edge and 1.0 at or above it.
+pub fn step(edge: float64, x: float64) -> float64 {
+  if x != x || edge != edge { return 0.0 / 0.0; }
+  if x < edge { return 0.0; }
+  return 1.0;
+}
+
+// The smooth 0..1 ramp between the two edges (0 at e0, 1 at e1, an S-curve between).
+pub fn smoothstep(e0: float64, e1: float64, x: float64) -> float64 {
+  if x != x || e0 != e0 || e1 != e1 || e0 == e1 { return 0.0 / 0.0; }
+  let t = saturate((x - e0) / (e1 - e0));
+  return t * t * (3.0 - 2.0 * t);
+}
+
+// Where `x` sits between a and b: 0 at a, 1 at b, outside [0, 1] beyond them. The inverse of lerp.
+pub fn inverse_lerp(a: float64, b: float64, x: float64) -> float64 {
+  if a == b { return 0.0 / 0.0; }
+  return (x - a) / (b - a);
+}
+
+// Maps `x` from the range [a0, a1] onto [b0, b1].
+pub fn remap(x: float64, a0: float64, a1: float64, b0: float64, b1: float64) -> float64 {
+  return b0 + (b1 - b0) * inverse_lerp(a0, a1, x);
+}
+
+// `x` brought into [lo, hi) by whole steps of the width, so wrap(-0.1, 0.0, 1.0) is 0.9.
+pub fn wrap(x: float64, lo: float64, hi: float64) -> float64 {
+  if x != x || lo != lo || hi != hi || lo >= hi { return 0.0 / 0.0; }
+  let w = hi - lo;
+  let k = floor((x - lo) / w);
+  var r = x - k * w;
+  if r >= hi { r = r - w; }
+  if r < lo { r = r + w; }
+  return r;
+}
+
+// An angle brought into [-pi, pi).
+pub fn wrap_angle(a: float64) -> float64 { return wrap(a, -3.141592653589793, 3.141592653589793); }
+
+// The shortest way round from angle `a` to angle `b`, in [-pi, pi).
+pub fn angle_delta(a: float64, b: float64) -> float64 { return wrap_angle(b - a); }
+
+// The smaller of three values (NaN loses, as in min).
+pub fn min3(a: float64, b: float64, c: float64) -> float64 { return min(min(a, b), c); }
+
+// The larger of three values.
+pub fn max3(a: float64, b: float64, c: float64) -> float64 { return max(max(a, b), c); }
+
+// True when a and b are close: within `rel` times the larger magnitude, or within `abs_tol`.
+// Equal infinities are close, NaN never is.
+pub fn is_close(a: float64, b: float64, rel: float64, abs_tol: float64) -> bool {
+  if a != a || b != b { return false; }
+  if a - a != 0.0 || b - b != 0.0 { return a == b; }
+  let d = abs(a - b);
+  if d <= abs_tol { return true; }
+  let m = max(abs(a), abs(b));
+  return d <= rel * m;
 }

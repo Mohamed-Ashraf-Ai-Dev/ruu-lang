@@ -1,0 +1,109 @@
+import fmath;
+
+fn emit(name: string, x: float64, v: float64) {
+  print(name + " " + to_string(x) + " " + to_string(v));
+}
+
+fn emit2(name: string, a: float64, b: float64, v: float64) {
+  print(name + " " + to_string(a) + " " + to_string(b) + " " + to_string(v));
+}
+
+fn main() {
+  var i: int64 = 0;
+  while i < 800 {
+    let x = -20.0 + (i as float64) * 0.05;
+    emit("sin", x, fmath::sin(x));
+    emit("cos", x, fmath::cos(x));
+    emit("tan", x, fmath::tan(x));
+    i = i + 1;
+  }
+  var j: int64 = 0;
+  while j < 200 {
+    let x = (j as float64) * 7.3e9;
+    emit("sin", x, fmath::sin(x));
+    emit("cos", x, fmath::cos(x));
+    let y = 0.0 - (j as float64) * 3.1e12;
+    emit("sin", y, fmath::sin(y));
+    emit("cos", y, fmath::cos(y));
+    j = j + 1;
+  }
+  var k: int64 = 0;
+  while k < 600 {
+    let e = -30.0 + (k as float64) * 0.1;
+    let x = fmath::pow(10.0, e);
+    emit("atan", x, fmath::atan(x));
+    emit("atan", -x, fmath::atan(-x));
+    k = k + 1;
+  }
+  var m: int64 = 0;
+  while m < 400 {
+    let x = -3.0 + (m as float64) * 0.015;
+    emit("atan", x, fmath::atan(x));
+    m = m + 1;
+  }
+  var p: int64 = 0;
+  while p < 400 {
+    let a = -4.0 + (p as float64) * 0.02;
+    let y = fmath::sin(a);
+    let x = fmath::cos(a);
+    emit2("atan2", y, x, fmath::atan2(y, x));
+    p = p + 1;
+  }
+  var q: int64 = 0;
+  while q < 400 {
+    let x = -1.0 + (q as float64) * 0.005;
+    emit("asin", x, fmath::asin(x));
+    emit("acos", x, fmath::acos(x));
+    q = q + 1;
+  }
+  var r: int64 = 0;
+  while r < 400 {
+    let x = -700.0 + (r as float64) * 3.5;
+    emit("exp", x, fmath::exp(x));
+    r = r + 1;
+  }
+  var s: int64 = 0;
+  while s < 200 {
+    let x = -1.0 + (s as float64) * 0.01;
+    emit("expm1", x, fmath::expm1(x));
+    emit("log1p", x, fmath::log1p(x));
+    s = s + 1;
+  }
+  var t: int64 = 0;
+  while t < 600 {
+    let e = -300.0 + (t as float64) * 0.5;
+    let x = fmath::pow(10.0, e);
+    emit("log", x, fmath::log(x));
+    emit("log2", x, fmath::log2(x));
+    emit("log10", x, fmath::log10(x));
+    t = t + 1;
+  }
+  var u: int64 = 0;
+  while u < 200 {
+    let b = 0.25 + (u as float64) * 0.05;
+    var w: int64 = 0;
+    while w < 12 {
+      let e = -3.0 + (w as float64) * 0.5;
+      emit2("pow", b, e, fmath::pow(b, e));
+      w = w + 1;
+    }
+    u = u + 1;
+  }
+  var v: int64 = 0;
+  while v < 400 {
+    let x = -1000.0 + (v as float64) * 5.0;
+    emit("cbrt", x, fmath::cbrt(x));
+    v = v + 1;
+  }
+  var z: int64 = 0;
+  while z < 200 {
+    let x = -10.0 + (z as float64) * 0.1;
+    emit("sinh", x, fmath::sinh(x));
+    emit("cosh", x, fmath::cosh(x));
+    emit("tanh", x, fmath::tanh(x));
+    emit("asinh", x, fmath::asinh(x));
+    emit("acosh", 1.0 + (z as float64) * 0.5, fmath::acosh(1.0 + (z as float64) * 0.5));
+    emit("atanh", x * 0.09, fmath::atanh(x * 0.09));
+    z = z + 1;
+  }
+}

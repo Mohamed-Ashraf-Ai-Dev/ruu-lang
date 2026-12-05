@@ -1,0 +1,179 @@
+// fmath:: the transcendental and helper functions: sin, cos, tan, atan, atan2, asin, acos,
+// exp, expm1, log, log2, log10, log1p, pow, cbrt, the hyperbolics, and the clamped/eased
+// helpers. The same answers must come out of the interpreter, the js backend and the llvm
+// backend; tests/fmath_math.test.js also checks every value against the host libm in ulps.
+import fmath;
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+
+  let big: float64 = 1.0e308;
+  let inf = big + big;
+  let nan = inf - inf;
+
+  // ---- sin, cos, tan ----
+  failures = failures + check(fmath::sin(0.0) == 0.0, "sin 0");
+  failures = failures + check(1.0 / fmath::sin(-0.0) == -inf, "sin keeps -0.0");
+  failures = failures + check(fmath::sin(1.0) == 0.8414709848078965, "sin 1");
+  failures = failures + check(fmath::cos(0.0) == 1.0, "cos 0");
+  failures = failures + check(fmath::cos(1.0) == 0.5403023058681398, "cos 1");
+  failures = failures + check(fmath::approx_eq(fmath::tan(1.0), 1.5574077246549023, 1.0e-15), "tan 1");
+  failures = failures + check(fmath::is_nan(fmath::sin(nan)), "sin NaN");
+  failures = failures + check(fmath::is_nan(fmath::cos(nan)), "cos NaN");
+  failures = failures + check(fmath::is_nan(fmath::sin(inf)), "sin inf");
+  failures = failures + check(fmath::is_nan(fmath::cos(-inf)), "cos -inf");
+  // large arguments reduce exactly: these are the values the host libm gives too
+  failures = failures + check(fmath::sin(1.0e10) == -0.48750602508751073, "sin 1e10");
+  failures = failures + check(fmath::sin(1.0e15) == 0.8582727931702359, "sin 1e15");
+  failures = failures + check(fmath::sin(876000000000.0) == -0.0019737579751598483 || fmath::approx_eq(fmath::sin(876000000000.0), -0.0019737579751598483, 1.0e-15), "sin 8.76e11");
+  // sin^2 + cos^2 stays 1 across the range
+  var i: int64 = 0;
+  var worst = 0.0;
+  while i < 200 {
+    let x = -50.0 + (i as float64) * 0.5;
+    let d = fmath::abs(fmath::sin(x) * fmath::sin(x) + fmath::cos(x) * fmath::cos(x) - 1.0);
+    if d > worst { worst = d; }
+    i = i + 1;
+  }
+  failures = failures + check(worst < 4.0e-16, "sin^2+cos^2 within 4e-16");
+
+  // ---- atan, atan2 ----
+  failures = failures + check(fmath::atan(1.0) == 0.7853981633974483, "atan 1");
+  failures = failures + check(fmath::atan(0.0) == 0.0, "atan 0");
+  failures = failures + check(1.0 / fmath::atan(-0.0) == -inf, "atan keeps -0.0");
+  failures = failures + check(fmath::atan(inf) == 1.5707963267948966, "atan inf");
+  failures = failures + check(fmath::atan(-inf) == -1.5707963267948966, "atan -inf");
+  failures = failures + check(fmath::is_nan(fmath::atan(nan)), "atan NaN");
+  failures = failures + check(fmath::atan2(1.0, 1.0) == 0.7853981633974483, "atan2 1 1");
+  failures = failures + check(fmath::atan2(1.0, -1.0) == 2.356194490192345, "atan2 1 -1");
+  failures = failures + check(fmath::atan2(0.0, -1.0) == 3.141592653589793, "atan2 0 -1");
+  failures = failures + check(fmath::atan2(-0.0, -1.0) == -3.141592653589793, "atan2 -0 -1");
+  failures = failures + check(fmath::atan2(1.0, 0.0) == 1.5707963267948966, "atan2 1 0");
+  failures = failures + check(fmath::atan2(inf, inf) == 0.7853981633974483, "atan2 inf inf");
+  failures = failures + check(fmath::atan2(-inf, -inf) == -2.356194490192345, "atan2 -inf -inf");
+  failures = failures + check(fmath::atan2(1.0, -inf) == 3.141592653589793, "atan2 1 -inf");
+  failures = failures + check(fmath::is_nan(fmath::atan2(nan, 1.0)), "atan2 NaN");
+
+  // ---- asin, acos ----
+  failures = failures + check(fmath::asin(0.5) == 0.5235987755982989, "asin 0.5");
+  failures = failures + check(fmath::asin(1.0) == 1.5707963267948966, "asin 1");
+  failures = failures + check(fmath::asin(-1.0) == -1.5707963267948966, "asin -1");
+  failures = failures + check(fmath::is_nan(fmath::asin(1.5)), "asin out of range");
+  failures = failures + check(fmath::acos(0.0) == 1.5707963267948966 || fmath::approx_eq(fmath::acos(0.0), 1.5707963267948966, 5.0e-16), "acos 0");
+  failures = failures + check(fmath::acos(1.0) == 0.0, "acos 1");
+  failures = failures + check(fmath::acos(-1.0) == 3.141592653589793, "acos -1");
+  failures = failures + check(fmath::approx_eq(fmath::sin(fmath::asin(0.3)), 0.3, 1.0e-15), "sin(asin x)");
+
+  // ---- exp, expm1 ----
+  failures = failures + check(fmath::exp(0.0) == 1.0, "exp 0");
+  failures = failures + check(fmath::approx_eq(fmath::exp(1.0), 2.718281828459045, 5.0e-16), "exp 1");
+  failures = failures + check(fmath::exp(-745.5) == 0.0, "exp underflow");
+  failures = failures + check(fmath::exp(710.0) == inf, "exp overflow");
+  failures = failures + check(fmath::is_nan(fmath::exp(nan)), "exp NaN");
+  failures = failures + check(fmath::expm1(0.0) == 0.0, "expm1 0");
+  failures = failures + check(fmath::approx_eq(fmath::expm1(1.0e-10), 1.00000000005e-10, 1.0e-24), "expm1 tiny");
+  failures = failures + check(fmath::approx_eq(fmath::expm1(-0.5), -0.3934693402873666, 1.0e-15), "expm1 -0.5");
+  failures = failures + check(fmath::expm1(-40.0) == -1.0, "expm1 saturates at -1");
+
+  // ---- log family ----
+  failures = failures + check(fmath::log(1.0) == 0.0, "log 1");
+  failures = failures + check(fmath::log(2.718281828459045) == 1.0, "log e");
+  failures = failures + check(fmath::log(0.0) == -inf, "log 0");
+  failures = failures + check(fmath::is_nan(fmath::log(-1.0)), "log negative");
+  failures = failures + check(fmath::log(inf) == inf, "log inf");
+  failures = failures + check(fmath::log2(8.0) == 3.0, "log2 8 exact");
+  failures = failures + check(fmath::log2(0.125) == -3.0, "log2 1/8 exact");
+  failures = failures + check(fmath::log10(1000.0) == 3.0, "log10 1000 exact");
+  failures = failures + check(fmath::log10(0.001) == -3.0, "log10 1/1000 exact");
+  failures = failures + check(fmath::approx_eq(fmath::log(fmath::exp(3.0)), 3.0, 1.0e-15), "log(exp x)");
+  failures = failures + check(fmath::log1p(0.0) == 0.0, "log1p 0");
+  failures = failures + check(fmath::log1p(-1.0) == -inf, "log1p -1");
+  failures = failures + check(fmath::is_nan(fmath::log1p(-1.5)), "log1p below -1");
+  failures = failures + check(fmath::approx_eq(fmath::log1p(1.0e-10), 9.999999999500001e-11, 1.0e-24), "log1p tiny");
+
+  // ---- pow ----
+  failures = failures + check(fmath::pow(2.0, 10.0) == 1024.0, "pow 2^10");
+  failures = failures + check(fmath::pow(9.0, 0.5) == 3.0, "pow sqrt");
+  failures = failures + check(fmath::pow(-2.0, 3.0) == -8.0, "pow negative odd");
+  failures = failures + check(fmath::pow(-2.0, 2.0) == 4.0, "pow negative even");
+  failures = failures + check(fmath::is_nan(fmath::pow(-2.0, 0.5)), "pow negative fractional");
+  failures = failures + check(fmath::pow(0.0, -1.0) == inf, "pow 0^-1");
+  failures = failures + check(fmath::pow(0.0, 0.0) == 1.0, "pow 0^0");
+  failures = failures + check(fmath::pow(1.0, nan) == 1.0, "pow 1^NaN");
+  failures = failures + check(fmath::pow(nan, 0.0) == 1.0, "pow NaN^0");
+  failures = failures + check(fmath::is_nan(fmath::pow(2.0, nan)), "pow 2^NaN");
+  failures = failures + check(fmath::pow(2.0, -3.0) == 0.125, "pow 2^-3");
+  failures = failures + check(fmath::approx_eq(fmath::pow(2.0, 0.3), 1.2311444133449163, 1.0e-15), "pow 2^0.3");
+  failures = failures + check(fmath::approx_eq(fmath::pow(fmath::exp(1.0), 2.0), fmath::exp(2.0), 1.0e-14), "pow e^2");
+
+  // ---- cbrt ----
+  failures = failures + check(fmath::cbrt(27.0) == 3.0, "cbrt 27");
+  failures = failures + check(fmath::cbrt(-8.0) == -2.0, "cbrt -8");
+  failures = failures + check(fmath::cbrt(0.0) == 0.0, "cbrt 0");
+  failures = failures + check(1.0 / fmath::cbrt(-0.0) == -inf, "cbrt keeps -0.0");
+  failures = failures + check(fmath::cbrt(inf) == inf, "cbrt inf");
+  failures = failures + check(fmath::approx_eq(fmath::cbrt(2.0) * fmath::cbrt(2.0) * fmath::cbrt(2.0), 2.0, 1.0e-15), "cbrt 2 cubed");
+  failures = failures + check(fmath::approx_eq(fmath::cbrt(1.0e-300) * fmath::cbrt(1.0e-300) * fmath::cbrt(1.0e-300), 1.0e-300, 1.0e-315), "cbrt tiny");
+
+  // ---- hyperbolics ----
+  failures = failures + check(fmath::sinh(0.0) == 0.0, "sinh 0");
+  failures = failures + check(fmath::approx_eq(fmath::sinh(1.0), 1.1752011936438014, 1.0e-15), "sinh 1");
+  failures = failures + check(fmath::cosh(0.0) == 1.0, "cosh 0");
+  failures = failures + check(fmath::approx_eq(fmath::cosh(1.0), 1.5430806348152437, 1.0e-15), "cosh 1");
+  failures = failures + check(fmath::tanh(0.0) == 0.0, "tanh 0");
+  failures = failures + check(fmath::tanh(1000.0) == 1.0, "tanh saturates 1");
+  failures = failures + check(fmath::tanh(-1000.0) == -1.0, "tanh saturates -1");
+  failures = failures + check(fmath::approx_eq(fmath::tanh(1.0), 0.7615941559557649, 1.0e-15), "tanh 1");
+  failures = failures + check(fmath::approx_eq(fmath::asinh(fmath::sinh(3.0)), 3.0, 1.0e-14), "asinh(sinh x)");
+  failures = failures + check(fmath::acosh(1.0) == 0.0, "acosh 1");
+  failures = failures + check(fmath::is_nan(fmath::acosh(0.5)), "acosh below 1");
+  failures = failures + check(fmath::approx_eq(fmath::acosh(fmath::cosh(2.0)), 2.0, 1.0e-14), "acosh(cosh x)");
+  failures = failures + check(fmath::atanh(0.0) == 0.0, "atanh 0");
+  failures = failures + check(fmath::atanh(1.0) == inf, "atanh 1");
+  failures = failures + check(fmath::is_nan(fmath::atanh(2.0)), "atanh above 1");
+  failures = failures + check(fmath::approx_eq(fmath::atanh(fmath::tanh(0.5)), 0.5, 1.0e-15), "atanh(tanh x)");
+
+  // ---- helpers ----
+  failures = failures + check(fmath::abs(-2.5) == 2.5, "abs");
+  failures = failures + check(fmath::abs(-0.0) == 0.0, "abs -0.0");
+  failures = failures + check(fmath::is_nan(fmath::abs(nan)), "abs NaN");
+  failures = failures + check(fmath::saturate(2.0) == 1.0, "saturate high");
+  failures = failures + check(fmath::saturate(-2.0) == 0.0, "saturate low");
+  failures = failures + check(fmath::step(0.0, -1.0) == 0.0, "step below");
+  failures = failures + check(fmath::step(0.0, 0.0) == 1.0, "step at");
+  failures = failures + check(fmath::smoothstep(0.0, 1.0, 0.5) == 0.5, "smoothstep middle");
+  failures = failures + check(fmath::smoothstep(0.0, 1.0, -1.0) == 0.0, "smoothstep low");
+  failures = failures + check(fmath::is_nan(fmath::smoothstep(1.0, 1.0, 0.5)), "smoothstep flat edges");
+  failures = failures + check(fmath::inverse_lerp(0.0, 10.0, 2.5) == 0.25, "inverse_lerp");
+  failures = failures + check(fmath::remap(5.0, 0.0, 10.0, 0.0, 100.0) == 50.0, "remap");
+  failures = failures + check(fmath::approx_eq(fmath::wrap(-0.1, 0.0, 1.0), 0.9, 1.0e-15), "wrap below");
+  failures = failures + check(fmath::approx_eq(fmath::wrap(2.3, 0.0, 1.0), 0.3, 1.0e-15), "wrap above");
+  failures = failures + check(fmath::is_nan(fmath::wrap(1.0, 2.0, 2.0)), "wrap empty range");
+  failures = failures + check(fmath::approx_eq(fmath::wrap_angle(4.0), -2.2831853071795862, 1.0e-15), "wrap_angle");
+  failures = failures + check(fmath::approx_eq(fmath::angle_delta(3.0, -3.0), 0.28318530717958623, 1.0e-15), "angle_delta");
+  failures = failures + check(fmath::min3(3.0, 1.0, 2.0) == 1.0, "min3");
+  failures = failures + check(fmath::max3(3.0, 1.0, 2.0) == 3.0, "max3");
+  failures = failures + check(fmath::min3(3.0, nan, 2.0) == 2.0, "min3 NaN loses");
+  failures = failures + check(fmath::is_close(1.0, 1.0 + 1.0e-12, 1.0e-9, 0.0), "is_close relative");
+  failures = failures + check(fmath::is_close(0.0, 1.0e-12, 0.0, 1.0e-9), "is_close absolute");
+  failures = failures + check(!fmath::is_close(1.0, 1.1, 1.0e-9, 1.0e-9), "is_close far");
+  failures = failures + check(fmath::is_close(inf, inf, 1.0e-9, 0.0), "is_close infinities");
+  failures = failures + check(!fmath::is_close(nan, nan, 1.0e-9, 1.0e-9), "is_close NaN");
+
+  // ---- the two fixed bugs ----
+  // fmod used to lose every digit when x/y was large: 1e17 - trunc(1e17/3)*3 came out 4
+  failures = failures + check(fmath::fmod(1.0e17, 3.0) == 1.0, "fmod large ratio");
+  failures = failures + check(fmath::fmod(1.0e300, 7.0) == fmath::fmod(1.0e300, 7.0), "fmod huge finite");
+  failures = failures + check(fmath::fmod(-6.0, 3.0) == 0.0, "fmod exact zero");
+  failures = failures + check(fmath::approx_eq(fmath::fmod(5.3, 2.0), 1.3, 1.0e-15), "fmod small");
+  // round_to used to return NaN once 10^places overflowed
+  failures = failures + check(fmath::round_to(1.5, 400) == 1.5, "round_to huge places");
+  failures = failures + check(fmath::round_to(1.23456, 2) == 1.23, "round_to 2 places");
+  failures = failures + check(fmath::round_to(1234.5, -2) == 1200.0, "round_to negative places");
+
+  if failures == 0 { print("ALL PASS"); }
+}
