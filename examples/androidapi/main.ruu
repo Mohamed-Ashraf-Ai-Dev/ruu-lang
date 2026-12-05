@@ -1,0 +1,100 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// androidapi-demo: the dynamic bridge, end to end on the phone.
+//
+// It does five things and draws the answers, and the counter on screen is the point: thirteen ops
+// in four exchanges. One exchange is one request file and one answer file, about 150-250 ms, so
+// the batch is what makes the bridge affordable.
+//
+//   build:  ruu build android examples/androidapi --out=build
+//   install the APK, open it: the screen shows the values, the failing op in its own line, and
+//   the number of exchanges.
+import gfx;
+import androidapi;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+fn main() {
+  var lines: Vec<string> = Vec::new();
+  lines.push("androidapi: the dynamic bridge");
+
+  // Exchange 1: five ops, one trip. Two static fields, two static calls with arguments, and one
+  // static field that is a String[].
+  let b1 = androidapi::run(Vec::from([
+    androidapi::op_static_field("android.os.Build", "MODEL"),
+    androidapi::op_static_field("android.os.Build", "MANUFACTURER"),
+    androidapi::op_static_call("java.lang.Integer", "toHexString", Vec::from([androidapi::arg_int(255)])),
+    androidapi::op_static_call("java.lang.Math", "max", Vec::from([androidapi::arg_int(3), androidapi::arg_int(7)])),
+    androidapi::op_static_field("android.os.Build", "SUPPORTED_ABIS"),
+  ]));
+  lines.push("exchange 1: " + to_string(b1.len()) + " ops");
+
+  var abis: int64 = -1;
+  match b1[0] { Ok(r) => { lines.push("Build.MODEL = " + androidapi::to_text(r)); } Err(e) => { lines.push("MODEL failed: " + core::error_message(e)); } }
+  match b1[1] { Ok(r) => { lines.push("MANUFACTURER = " + androidapi::to_text(r)); } Err(e) => { lines.push("MANUFACTURER failed: " + core::error_message(e)); } }
+  match b1[2] { Ok(r) => { lines.push("Integer.toHexString(255) = " + androidapi::to_text(r)); } Err(e) => { lines.push("toHexString failed: " + core::error_message(e)); } }
+  match b1[3] { Ok(r) => { lines.push("Math.max(3, 7) = " + androidapi::to_text(r)); } Err(e) => { lines.push("max failed: " + core::error_message(e)); } }
+  match b1[4] { Ok(r) => { match androidapi::as_handle(r) { Ok(h) => { abis = h; lines.push("SUPPORTED_ABIS = a String[] handle"); } Err(e) => { lines.push("SUPPORTED_ABIS is not an object"); } } } Err(e) => { lines.push("SUPPORTED_ABIS failed: " + core::error_message(e)); } }
+
+  // Exchange 2: the array through its handle, plus one op that is meant to fail, to show that a
+  // failure keeps to its own line.
+  if abis >= 0 {
+    let b2 = androidapi::run(Vec::from([
+      androidapi::op_length(abis),
+      androidapi::op_element(abis, 0),
+      androidapi::op_element(abis, 1),
+      androidapi::op_static_call("android.os.Build", "noSuchMethodAtAll", Vec::new()),
+    ]));
+    lines.push("exchange 2: " + to_string(b2.len()) + " ops");
+    match b2[0] { Ok(r) => { lines.push("ABIS length = " + androidapi::to_text(r)); } Err(e) => { lines.push("length failed: " + core::error_message(e)); } }
+    match b2[1] { Ok(r) => { lines.push("ABIS[0] = " + androidapi::to_text(r)); } Err(e) => { lines.push("ABIS[0] failed: " + core::error_message(e)); } }
+    match b2[2] { Ok(r) => { lines.push("ABIS[1] = " + androidapi::to_text(r)); } Err(e) => { lines.push("ABIS[1] failed: " + core::error_message(e)); } }
+    match b2[3] {
+      Ok(r) => { lines.push("the op that should fail did not"); }
+      Err(e) => { lines.push("op 4 failed on its own: " + core::error_code(e)); }
+    }
+  }
+
+  // Exchange 3: an object, then exchange 4: three calls on it, one trip.
+  match androidapi::new_object("java.util.ArrayList", Vec::new()) {
+    Err(e) => { lines.push("ArrayList failed: " + core::error_message(e)); }
+    Ok(r) => {
+      match androidapi::as_handle(r) {
+        Err(e) => { lines.push("ArrayList gave no handle"); }
+        Ok(h) => {
+          let b3 = androidapi::run(Vec::from([
+            androidapi::op_call(h, "add", Vec::from([androidapi::arg_string("hello from Ruu")])),
+            androidapi::op_call(h, "size", Vec::new()),
+            androidapi::op_call(h, "get", Vec::from([androidapi::arg_int(0)])),
+          ]));
+          lines.push("exchanges 3 and 4: " + to_string(b3.len()) + " ops on a handle");
+          match b3[2] { Ok(v) => { lines.push("list.get(0) = " + androidapi::to_text(v)); } Err(e) => { lines.push("get failed: " + core::error_message(e)); } }
+          match androidapi::release(h) { Ok(_) => { lines.push("handle released"); } Err(e) => { lines.push("release failed: " + core::error_message(e)); } }
+        }
+      }
+    }
+  }
+
+  lines.push("round trips: " + to_string(androidapi::exchanges()));
+  match androidapi::live_handles() {
+    Ok(t) => { lines.push("handles live: " + t); }
+    Err(e) => { lines.push("handles: " + core::error_message(e)); }
+  }
+
+  var c = gfx::new_canvas(1080, 2400);
+  gfx::clear(c, gfx::rgb(24, 28, 40));
+  var y: int64 = 120;
+  var i: uint64 = 0;
+  while i < lines.len() {
+    gfx::draw_text(c, lines[i], 40, y as int32, 3, gfx::rgb(235, 240, 250));
+    y += 64;
+    i += 1;
+  }
+  unsafe {
+    ruu_gfx_blit(0, 0);
+    ruu_gfx_swap();
+    // Keep the process alive so the presented frame stays on screen.
+    while true { ruu_gfx_sleep(500); }
+  }
+}

@@ -96,6 +96,12 @@ import android.location.LocationManager;
 //     load <path> -> "ok h=<n> dur=<ms>";  once <vol_milli> <path> -> "ok dur=<ms>" (transient, released on completion);
 //     play|pause|stop|free|state|pos <h>;  seek <h> <ms>;  vol <h> <milli>;  loop <h> <0|1>
 //     errors: "error no_file|decode|bad_handle <detail>". stop = pause + rewind to 0.
+//   chan service "reflect": the dynamic bridge, in Bridge.java. A Ruu program names a class and a
+//     method or field at run time and reflection performs the call, so an app can reach a public
+//     Android API that has no typed service here. Public members only, never setAccessible: the
+//     Android 9+ non-SDK blocklist turns into a plain no_method rather than a crash. A request that
+//     holds more than one line is a batch and is answered with one line per op, in order, so N
+//     calls cost one round trip. No callbacks. Bridge.java owns the protocol and the value model.
 public class MainActivity extends Activity implements SurfaceHolder.Callback {
   private Thread renderThread;
   // Crash reporting. The render thread and the JNI surface call can fail before
@@ -869,6 +875,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       atomicWrite("chan_resp.txt", id + " ok requested");
       return;
     }
+    // The dynamic bridge. Bridge.handle never throws and never returns an empty answer: it is
+    // either "ok <value>" or "error <code> <detail>", and a batch answer is one line per op.
+    if (svc.equals("reflect")) { atomicWrite("chan_resp.txt", id + " " + Bridge.handle(rest)); return; }
     atomicWrite("chan_resp.txt", id + " error unknown_service");
   }
 

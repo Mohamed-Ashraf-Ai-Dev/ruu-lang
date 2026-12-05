@@ -1,0 +1,77 @@
+// The direct path, called from Ruu on a host JVM: the same androidapi module the APK uses, the same
+// compiler/backend/android_bridge.c, a real JVM instead of ART. It proves the calling convention
+// (string in as pointer plus length, malloc'd answer out that Ruu adopts), a batch of twelve mixed
+// ops in one exchange with a failure in the middle, the handle path, and that transport() reports
+// "direct" when the bridge is linked.
+//
+// Built and run by tests/bridge_host.test.js. Host measurement only: a desktop JVM, not his phone.
+import androidapi;
+
+fn line(label: string, r: Result<androidapi::Ref>) -> string {
+  match r {
+    Ok(v) => { return label + "=" + androidapi::to_text(v); }
+    Err(e) => { return label + "!" + core::error_code(e) + ":" + core::error_message(e); }
+  }
+}
+
+fn main() {
+  print("transport=" + androidapi::transport());
+
+  let before = androidapi::exchanges();
+  let rs = androidapi::run(Vec::from([
+    androidapi::op_static_call("java.lang.Integer", "toHexString", Vec::from([androidapi::arg_int(255)])),
+    androidapi::op_static_field("java.lang.Integer", "MAX_VALUE"),
+    androidapi::op_static_call("java.lang.Math", "max", Vec::from([androidapi::arg_int(3), androidapi::arg_int(7)])),
+    androidapi::op_static_call("java.lang.String", "valueOf", Vec::from([androidapi::arg_bool(true)])),
+    androidapi::op_new("java.util.ArrayList", Vec::new()),
+    androidapi::op_static_call("java.lang.NoSuchClass", "nope", Vec::new()),
+    androidapi::op_static_call("java.lang.Integer", "toHexString", Vec::from([androidapi::arg_int(-1)])),
+    androidapi::op_static_call("java.lang.Math", "abs", Vec::from([androidapi::arg_int(-9)])),
+    androidapi::op_static_call("java.lang.String", "valueOf", Vec::from([androidapi::arg_long(9000000000000)])),
+    androidapi::op_static_call("java.lang.Integer", "toHexString", Vec::from([androidapi::arg_int(0)])),
+    androidapi::op_static_call("java.lang.Integer", "parseInt", Vec::from([androidapi::arg_string("42")])),
+    androidapi::op_static_call("java.lang.Math", "min", Vec::from([androidapi::arg_int(4), androidapi::arg_int(2)])),
+  ]));
+  print("batch_ops=" + to_string(rs.len()));
+  print("batch_exchanges=" + to_string(androidapi::exchanges() - before));
+  var i: uint64 = 0;
+  while i < rs.len() {
+    print("op" + to_string(i) + " " + line("r", rs[i]));
+    i += 1;
+  }
+
+  // The handle from op 4: a call on it, then release.
+  var list: int64 = -1;
+  if rs.len() > 4 {
+    match rs[4] { Ok(v) => { list = v.num; } Err(e) => { } }
+  }
+  if list >= 0 {
+    let add = androidapi::call(list, "add", Vec::from([androidapi::arg_string("x")]));
+    print("list_add " + line("r", add));
+    let size = androidapi::call(list, "size", Vec::new());
+    print("list_size " + line("r", size));
+    let rel = androidapi::release(list);
+    match rel { Ok(v) => { print("list_release=" + to_string(v)); } Err(e) => { print("list_release!" + core::error_code(e)); } }
+  }
+
+  // A signature query: the part that serves "call an API I know nothing about".
+  let sigs = androidapi::signatures_of("java.lang.Integer", "toHexString");
+  match sigs { Ok(t) => { print("signatures=" + t); } Err(e) => { print("signatures!" + core::error_message(e)); } }
+
+  // A character outside the BMP cannot cross modified UTF-8, and must be refused, not mangled.
+  let emoji = androidapi::static_call("java.lang.String", "length", Vec::from([androidapi::arg_string("a\u{1F600}")]));
+  print("non_bmp " + line("r", emoji));
+
+  // N calls through the whole Ruu path: text build, JNI, parse. Host microseconds per call.
+  let n: int64 = 20000;
+  let t0 = time::now_millis();
+  var k: int64 = 0;
+  while k < n {
+    let one = androidapi::static_call("java.lang.Integer", "toHexString", Vec::from([androidapi::arg_int(255)]));
+    match one { Ok(v) => { }, Err(e) => { } }
+    k += 1;
+  }
+  let ms = time::now_millis() - t0;
+  print("n_calls=" + to_string(n) + " total_ms=" + to_string(ms) + " us_per_call=" + to_string((ms * 1000) / n));
+  print("exchanges_total=" + to_string(androidapi::exchanges()));
+}

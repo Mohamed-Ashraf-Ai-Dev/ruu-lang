@@ -258,7 +258,8 @@ And the higher-level modules in `compiler/stdruu/`, which a project imports thro
 `kit`, `kitbutton`, `kitdraw`, `kitfont`, `kittext`, `kitscroll`, `ui` (layout and widgets),
 `gfx` (CPU canvas: shapes, text, blit, swap), `gl`, `gl2d`, `gl3d`, `touch` (event polling),
 `scene`, `tween`, `particles`, `physics2d`, `collide`, `sound`, `channel` (Android services:
-`gps`, `notify`, `share`, `clipboard_get/set`, `perm_request`, `pick`), `web`, `reactive`.
+`gps`, `notify`, `share`, `clipboard_get/set`, `perm_request`, `pick`), `androidapi` (the dynamic
+bridge: any public Android class, method or field by name, batched), `web`, `reactive`.
 
 ### Minimal canvas app (the smallest thing that draws)
 
@@ -440,6 +441,12 @@ What a Ruu app can do now, verified where it says so:
   POSIX threads on Linux and macOS; the Android and Windows targets build them but have never been
   run here; WASM and browser JS refuse a concurrency call at build time. `docs/CONCURRENCY.md` is
   the contract, gate by gate, including what each one refuses and what `atomic { }` is not.
+- **Any other Android API**: `androidapi` reaches a public Android class, method or field by name
+  through the wrapper's reflection bridge, so an API with no typed module is not out of reach. Calls
+  go in-process through JNI (`transport()` says `direct`), so a call is microseconds, not a round
+  trip; the file channel is still there for UI-thread work (`run_ui`) and as the fallback. No
+  callbacks yet, no permission dialogs, no hidden APIs. Host-verified only: it has not run on a
+  device yet.
 - **Sound**: `sound` and `webaudio` play files; the Android path goes through the wrapper's
   MediaPlayer.
 - **Fonts and RTL**: the kit draws text from shipped subset fonts with real metrics, kerning and
