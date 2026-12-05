@@ -1229,7 +1229,7 @@ function crossEmit(zig, ll, target, opts, prof) {
     // the runtime is compiled with __int128 spelled as that.
     const sqlLibs = sqliteLink(target, ll);
     const defs = [
-      ...(target.kind === 'android' ? ['-DRUU_ANDROID'] : []),
+      ...(target.kind === 'android' ? ['-DRUU_ANDROID'] : ['-DRUU_NO_FB']),
       ...(target.kind === 'android' && opts.androidGfx ? ['-DRUU_GFX'] : []),
       ...(target.int32 ? ['-std=gnu2x', '-D__int128=_BitInt(128)'] : []),
       ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []),
@@ -15406,6 +15406,18 @@ int64_t ruu_std_img_px(int64_t hd, int64_t x, int64_t y) {
 // nearest-neighbour scaled to dw x dh (dw == width, dh == height is 1:1), alpha respected. One call
 // per sprite instead of one per pixel: the loop is C and rows are blended by the framebuffer seam
 // (ruu_gfx_fb_blend_row, declared weak: a target with no framebuffer answers 0). 1 = drawn.
+#if defined(RUU_NO_FB)
+// A cross build for another OS has no framebuffer seam: nothing links fb/shim_env.c for it, and
+// an executable with an undefined weak reference does not link at all on Mach-O ("undefined symbol:
+// _ruu_gfx_fb_blend_row", which is how the x86_64-macos cross target failed). So img::blit is a
+// stub that answers 0 - not drawn - instead of a call into a symbol that is not there. A host build
+// keeps the weak reference below, which a build that links the seam resolves, and android-gfx
+// defines the symbol outright.
+int64_t ruu_std_img_blit(int64_t hd, int64_t dx, int64_t dy, int64_t dw, int64_t dh) {
+  (void)hd; (void)dx; (void)dy; (void)dw; (void)dh;
+  return 0;
+}
+#else
 #if !(defined(RUU_ANDROID) && defined(RUU_GFX))
 extern void ruu_gfx_fb_blend_row(int64_t, int64_t, int64_t, const unsigned char*) __attribute__((weak));
 #endif
@@ -15427,6 +15439,7 @@ int64_t ruu_std_img_blit(int64_t hd, int64_t dx, int64_t dy, int64_t dw, int64_t
   }
   return 1;
 }
+#endif // RUU_NO_FB
 int64_t ruu_std_img_free(int64_t hd) {
   if (hd > 0 && hd < RUU_IMG_MAX && g_img[hd].px) { stbi_image_free(g_img[hd].px); g_img[hd].px = NULL; g_img[hd].w = g_img[hd].h = 0; }
   return 0;
