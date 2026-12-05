@@ -207,3 +207,22 @@ test('the caret lines up under a wide or a combining character', () => {
   // a combining mark takes none
   assert.equal(pad('fn main() { let s = "\u0645\u064F\u062D\u064E\u0645\u064E\u0651\u064E\u062F"; print(y); }'), 34);
 });
+
+test("an 'if' with a value and no 'else' says so at the if", () => {
+  const one = (src) => checkSource(src).diagnostics.filter((d) => d.severity === 'error')[0];
+  const d = one('fn main() { let a = if true { 1 }; }');
+  assert.equal(d.code, 'E0205');
+  assert.match(d.message, /add an 'else' branch/);
+  // a branch that is a statement needs no else
+  assert.deepEqual(checkSource('fn main() { if true { print("x"); } }').diagnostics, []);
+});
+
+test('a declaration inside a function says where it belongs', () => {
+  try { parse('fn main() { const X: int32 = 1; }'); assert.fail(); }
+  catch (e) {
+    assert.equal(e.code, 'E0400');
+    assert.match(e.message, /starts a declaration, which goes at the top level/);
+  }
+  // an ordinary stray keyword keeps the plain message
+  assert.match((() => { try { parse('fn main() { let a = seal; }'); } catch (e) { return e.message; } })(), /unexpected keyword 'seal'/);
+});

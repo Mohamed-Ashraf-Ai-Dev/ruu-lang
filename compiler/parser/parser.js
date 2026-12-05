@@ -11,6 +11,8 @@ export class ParseError extends Error {
   }
 }
 
+// Keywords that open a declaration rather than an expression.
+const DECL_KEYWORDS = new Set(['const', 'fn', 'struct', 'enum', 'trait', 'impl', 'import', 'module', 'pub']);
 const MAX_DEPTH = 1024;
 const MAX_INTERP_DEPTH = 64;
 const node = (type, tok, props) => ({ type, line: tok.line, col: tok.col, ...props });
@@ -796,6 +798,11 @@ class Parser {
     }
     if (t.value === 'return' || t.value === 'break' || t.value === 'continue') {
       throw new ParseError(`'${t.value}' is a statement, not a value: inside an expression such as a match arm, write it in a block, as in { ${t.value}${t.value === 'return' ? ' value' : ''}; }`, t);
+    }
+    // These start a declaration, which belongs at the top level: saying so beats
+    // "unexpected keyword 'const'" when the reader put it inside a function.
+    if (DECL_KEYWORDS.has(t.value)) {
+      throw new ParseError(`'${t.value}' starts a declaration, which goes at the top level, not inside a function or an expression`, t);
     }
     throw new ParseError(`unexpected keyword '${t.value}'${this.reservedNote()}`, t);
   }

@@ -2014,8 +2014,11 @@ class Checker {
     this.expectBool(e.cond);
     const a = this.block(e.then, exp);
     if (!e.otherwise) {
-      if (exp && exp.k !== 'unit' && a.k !== 'unit' && a.k !== 'never') {
-        return this.err('E0205', "'if' without 'else' has no value", e);
+      // A branch that produces a value needs an else to produce the other one. Without the
+      // context saying so, this used to surface as "cannot infer a type ... from ()" at the
+      // binding, which points at the wrong thing.
+      if ((!exp || exp.k !== 'unit') && a.k !== 'unit' && a.k !== 'never' && a.k !== 'err') {
+        return this.err('E0205', "'if' without 'else' has no value; add an 'else' branch, or make the branch a statement", e);
       }
       return UNIT;
     }
