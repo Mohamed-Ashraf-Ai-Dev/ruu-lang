@@ -15,8 +15,8 @@ of another agent's run rather than a check made here, it says so.
   `tween`, `iter`, `vecs`, `text`, `arabic`, `sound`, `webaudio`, `gamepad`, `reactive`,
   `channel`, `touch`, `android`, `sqlite`.
 - `engine/` (`gpu`, `text`), `fb/` - the native framebuffer/text/GPU work and its state notes.
-- `examples/`, `conformance/`, `tests/` - 18 top-level example programs, 206 conformance
-  programs, 285 test files.
+- `examples/`, `conformance/`, `tests/` - 18 top-level example programs, 213 conformance
+  programs, 317 test files.
 
 The vendored C/C++ sources are **not** in this tarball. They ship as three separate
 archives and are unpacked into `compiler/backend/vendor/`: harfbuzz, sqlite, and
@@ -104,23 +104,27 @@ protobuf encoder is ours, so treat the AAB as build-verified only.
 Checked in this environment (no zig, no vendor archives, node 22.23.5):
 
 - `ruu check`, `run`, `test`, `build` (js), `add`, `fmt`, `audit`, `clean`, `site build`,
-  `backends`, `--version`, and the capability flags: run by hand against the programs printed
+  `keygen`, `backends`, `--version`, and the capability flags: run by hand against the programs printed
   in `README.md` and `docs/QUICKSTART.md`, output compared to the text on those pages.
-- `tests/reference.test.js` (142 subtests), `tests/tutorial.test.js` (23) and
-  `tests/docs_examples.test.js` (81): green. They compile every `ruu` program printed in
+- `tests/reference.test.js` (144 subtests), `tests/tutorial.test.js` (23) and
+  `tests/docs_examples.test.js` (92): green. They compile every `ruu` program printed in
   `README.md` and `docs/` and compare printed output where the page shows it.
-- Every example (18) and every conformance program (206) gives the same stdout, exit status and
-trap position on the interpreter and the js backend. 143 of them come from the recorded
-matrix; the other 81 (the programs added after that run) were compared here, one at a time,
-interpreter against a js build: 81 of 81 identical. There is no exception left:
-`examples/hash_tool.ruu` uses a published test key for its HMAC, so it is deterministic too.
-- All 224 of those programs pass through the llvm/wasm code generator without a refusal. That
-  is a lowering check only; it does not assemble or run anything.
+- Every example (18) gives the same stdout, exit status and trap position on the interpreter
+  and the js backend, `examples/hash_tool.ruu` included (its HMAC key is a published test key,
+  so it is deterministic). That comparison was re-run here, 18 of 18 identical. The js column
+  for all 231 programs comes from `conformance/MATRIX.md` in this tree.
+- All 231 programs (18 examples and 213 conformance programs) pass through the llvm/wasm code
+  generator without a refusal. That is a lowering check only; it does not assemble or run
+  anything.
 
-Recorded from a run with zig on this tree's parent snapshot, not re-verified here:
-`conformance/MATRIX.md` - 231 programs, 693 cells, 693 PASS, 0 NONDETERMINISTIC, 0 MISMATCH,
-0 REFUSED, 0 SKIP. `tests/backend-llvm.test.js` 78/78, `tests/backend-wasm.test.js` 51/51,
-whole suite 2488 tests with one machine-limit failure (`stack_exhaustion` test 16).
+Recorded from a run with zig, not re-verified here (this environment has no zig):
+`conformance/MATRIX.md` in this tree - 231 programs, 693 cells, 693 PASS, 0 NONDETERMINISTIC,
+0 MISMATCH, 0 REFUSED, 0 SKIP. `tests/backend-llvm.test.js` 78/78,
+`tests/backend-wasm.test.js` 51/51, whole suite 2488 tests with one machine-limit failure
+(`stack_exhaustion` test 16). The leak measurements in docs/STABILITY.md are from
+`tools/leak-check.mjs` with zig and python3 present, which this environment does not have. The
+two shapes that used to leak (a `Vec` of `Vec`, a `Vec` passed to a closure) are fixed on a later
+tree, measured by core; not re-measured here.
 
 Device-verified: the canvas/tap-drag demo on a real phone, from an earlier build generation.
 Nothing in this tree has been run on a phone.

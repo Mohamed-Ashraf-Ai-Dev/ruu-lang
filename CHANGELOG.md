@@ -4,6 +4,25 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased (build 52)
 
+- **Docs re-checked against this tree, and two gaps closed.** README gains a section on native
+  builds, `ruu build android` and binding a C library with `extern "C"` plus `--link` (the
+  checker requires the call inside `unsafe`, E0310, and `ruu run` refuses it with a located
+  `[extern]` trap that names the llvm backend). Numbers and coverage statements corrected to
+  this tree: 317 test files, 213 conformance programs, 231 programs in the conformance matrix
+  (693 cells, all PASS), and all 231 lowered by the llvm/wasm code generator. The
+  `string::to_upper` refusal example in REFERENCE.md was stale (it is lowered now); the
+  `llvm`/`wasm` leak sentence in BACKENDS.md and the leak headline in STABILITY.md now match
+  the measurements; the `<repository>` placeholders in README and RELEASING.md carry the real
+  URL. The leak paragraphs in README and STABILITY now say what is measured: the ten shapes
+  `tools/leak-check.mjs` covers at zero on both backends, a string passed to a function freed, and
+  the last two shapes fixed on the current tree (measured by core), a `Vec` of `Vec` (223 B per
+  iteration native and 503,382,016 B of wasm heap at 1M, now 0 and a flat 33,619,968 B) and a
+  `Vec` passed to a closure (112 B native and 234,946,560 B wasm, now 0 and flat). The error table in AI-GUIDE.md
+  now quotes the messages the compiler actually prints (E0300 for a write to a `let`, E0700 for a
+  use after move, E0310 for a foreign call outside `unsafe`, `fs::outside_root`, `[overflow]`) and
+  names `fs::read_text`, `net::http_get` and `fs::write_text` where it had names that do not
+  exist; MACROS.md's `ident` example uses `math::abs_int`, which returns a `Result<int64>`.
+
 - **Kit RTL font: `--font-full` generation option for the full Arabic coverage.**
   `tools/gen_arabic_tables.py build` now emits the kit font modules from a two-phase layout
   closure subset (GSUB/GPOS/GDEF kept, composites kept) and takes `--font-full`: the default kit
@@ -17,7 +36,7 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   nothing before the first step can realistically throw, so this is hardening, not a bug fix.
   Wrapper dex regenerated. v52 only; v51b keeps its certified wrapper.
 - **Relative paths on Android resolve in the app's files directory, not "/".** An app's working
-  directory on Android is "/", so `fs::write_file("out.txt")` or `sqlite::open("app.db")`
+  directory on Android is "/", so `fs::write_text("out.txt")` or `sqlite::open("app.db")`
   silently became "/out.txt" / "/app.db" and failed with EACCES/CANTOPEN; the sqlite emulator
   run surfaced it as `sql::open: unable to open database file`. The runtime now chdir()s to the
   app files directory (the GFX_DIR directory, set from /proc/self/cmdline) at startup, so a

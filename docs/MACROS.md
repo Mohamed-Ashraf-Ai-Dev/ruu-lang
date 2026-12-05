@@ -18,10 +18,14 @@ The body is not checked until it is used; each use is checked as ordinary code.
 A parameter is a plain name. `name: kind` is accepted: `ident`, `ty`, `block` and `stmts` paste
 the argument as written, any other kind (or none) means an expression.
 
-An `ident` parameter is also replaced after `.` and `::` and before `::`, so it can name a field,
-a method, a function or a module: `macro get(f: ident, o) { o.f }` makes `get!(x, p)` read `p.x`,
-and `macro callp(f: ident, v) { math::f(v) }` makes `callp!(abs, -3)` call `math::abs`. The
-argument there must be one name (anything else is an error at the use). The same holds after `?.`. An `ident` parameter is replaced even when a field or method of that name exists (`macro get(f: ident, o) { o.f }` with `get!(x, p)` reads `p.x`, not a field called `f`); rename the parameter if you meant the literal member. Parameters of other kinds
+An `ident` parameter is also replaced after `.` and `::` and before `::`, so it can name a
+field, a method, a function or a module: `macro get(f: ident, o) { o.f }` makes `get!(x, p)` read
+`p.x`, and `macro callp(f: ident, v) { math::f(v) }` makes `callp!(abs_int, -3)` call
+`math::abs_int(-3)`, which returns a `Result<int64>` (`Ok(3)` here). The argument there must be
+one name (anything else is an error at the use). The same holds after `?.`. An `ident` parameter
+is replaced even when a field or method of that name exists (`macro get(f: ident, o) { o.f }`
+with `get!(x, p)` reads `p.x`, not a field called `f`); rename the parameter if you meant the
+literal member. Parameters of other kinds
 are never replaced in those positions, and no parameter is replaced as a struct field key
 (`P { x: x }` keeps its key); a name there is left as written.
 

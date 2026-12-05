@@ -220,6 +220,10 @@ fn main() {
 `extern "C" fn` declares a symbol the host provides, and calling one needs `unsafe`. `import gfx;`
 pulls in a module; a program built straight from a file resolves it through `--module-root`, and a
 project through `"modules"` in `ruu.json`. Both are shown together in the canvas program below.
+The device canvas modules (`gfx`, `gl`, `gl2d`, `gl3d`, `touch`, `scene`, `tween`, `particles`,
+`physics2d`, `collide`, `sound`) live in the source checkout's `engine/gpu` and `compiler/stdruu`,
+and `engine/gpu` is not part of the npm package, so point `--module-root` or `"modules"` at your
+checkout; the CPU canvas in `examples/gfx` does ship with the package.
 
 Conventions that surprise people:
 
@@ -259,7 +263,9 @@ And the higher-level modules in `compiler/stdruu/`, which a project imports thro
 ### Minimal canvas app (the smallest thing that draws)
 
 This one is compile-checked rather than run: it needs a device surface, and it never returns.
-Put it in a project with `engine/gpu` in `"modules"` and build the APK.
+Put it in a project with your checkout's `engine/gpu` in `"modules"` and build the APK with
+`--backend=llvm`: `gfx` has only the llvm implementation, and `ruu check` prints a line saying
+that is the one it read.
 
 ```ruu check
 import gfx;
@@ -382,17 +388,17 @@ An APK that built is not an APK that runs. If you did not install it, say "built
 |---|---|---|
 | `print(x)` with `x: int64` | `expected string, found int64` | `print(to_string(x))` |
 | `if n { }` with `n: int64` | `expected bool, found int64` | `if n != 0 { }` |
-| `let a = 1; a = 2;` | `cannot assign to an immutable binding` | `var a = 1;` |
+| `let a = 1; a = 2;` | `E0300: cannot assign: 'a' is not mutable` | `var a = 1;` |
 | two live `&mut` to the same value | a borrow error naming both uses | end the first borrow, or use one at a time |
-| using a value after moving it | `use after move` | borrow (`&x`) or clone explicitly |
+| using a value after moving it | `E0700: 'v' was moved and cannot be used here` | borrow (`&x`) or clone explicitly |
 | `s + n` with `n: int64` | `operator '+' cannot be applied to string and int64` | `s + to_string(n)` |
 | an import that is not in a module root | `E0401`/`E0402`: cannot read module file | add the directory to `ruu.json` `"modules"` or pass `--module-root=` |
-| `fs::read` outside the root | `fs::denied` at run time | `--fs-root=<dir>` |
+| `fs::read_text` outside the root | `fs::outside_root` at run time | `--fs-root=<dir>` |
 | `os::env` with no capability | `os::denied` at run time | `--cap=env` |
-| `net::get` to an unlisted host | `net::denied` at run time | `--net-allow=host` |
-| calling `extern` without `unsafe` | `extern calls need unsafe` | wrap the call in `unsafe { }` |
+| `net::http_get` to an unlisted host | `net::denied` at run time | `--net-allow=host` |
+| calling `extern` without `unsafe` | `E0310: 'abs' is a foreign C function and may only be used inside an 'unsafe' block` | wrap the call in `unsafe { }` |
 | `secret` used as `bytes` | `E0200: expected secret, found bytes` | `crypto::secret_from_bytes(b)` |
-| integer overflow | runtime trap `[std]` naming the operation | use a wider type or check first |
+| integer overflow | runtime trap `[overflow]` naming the value that does not fit | use a wider type or check first |
 
 Runtime traps are errors, not silent wraps: the program exits nonzero and names the operation and
 line. A trap is never "the program printed nothing".

@@ -67,7 +67,7 @@ Download the tarball from the releases page and install it:
 
 Or clone the repository and install from the checkout:
 
-    git clone <repository> && cd ruu-lang
+    git clone https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang && cd ruu-lang
     npm install -g .
 
 Both are in the README's Install section, which is the copy that has to stay true.
@@ -79,15 +79,14 @@ bump may break source compatibility; that is the point of the leading zero. Ever
 `CHANGELOG.md` section saying what changed for someone with existing code, not only what was
 added.
 
-## When the repository gets a public URL
+## The repository URL
 
-Two things are waiting on it, both one line:
+The source is public at https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang, and the docs, this
+README's install section and `package.json`'s `author.url` all carry it. One thing is still
+missing there: `package.json` has no `repository` field, so npm cannot link the package to its
+source. It is one line when someone wants it:
 
-- `package.json` has no `repository` field. Add it once the URL exists:
-
-      "repository": { "type": "git", "url": "<url>" }
-
-- The README says `git clone <repository>`. Replace the placeholder with the same URL.
+    "repository": { "type": "git", "url": "https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang" }
 
 Nothing else in the release path depends on the URL: the workflow uses `GITHUB_REF_NAME` and
 the checkout it is already on.

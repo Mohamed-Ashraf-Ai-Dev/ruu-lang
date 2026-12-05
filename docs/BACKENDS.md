@@ -376,9 +376,11 @@ compares the whole stderr line when both sides are built and run from the same d
   semantics, including banker's rounding on `/`-free division paths and every div_round
   mode. The unscaled value is arbitrary precision, as in the interpreter: small values use the inline 128-bit form and wider ones switch to a limb array, so every value agrees with the interpreter;
 - `ruu_rt_concat`, `ruu_rt_streq`, `ruu_rt_len`, `ruu_rt_print` cover strings. Length
-  counts code points, as the interpreter does. Heap blocks and concatenated strings
-  leak; programs in this subset are short-lived, and the allocator story belongs to the
-  version that supports the whole language.
+  counts code points, as the interpreter does. Heap blocks are freed by the lowering's free
+  pass for the shapes `docs/STABILITY.md` lists and measured with `tools/leak-check.mjs`. The
+  last two shapes that leaked, a `Vec` of `Vec` and a `Vec` passed to a closure, are freed on the
+  current tree (before and after in `docs/STABILITY.md`); any shape the pass does not cover is
+  still unmeasured.
 
 Generated code allocates through `ruu_rt_alloc` rather than calling libc malloc
 directly, so the same `program.ll` assembles on 64-bit native targets and on wasm32,
@@ -390,12 +392,12 @@ where libc's malloc takes a 32-bit size.
 native binaries, and asserts stdout, stderr (trap message and position) and exit status
 equal `ruu run`'s on the same file — including the programs whose only correct outcome
 is a trap. `node conformance/run.js` compares all three backends the same way across every
-program in `examples/` (18) and `conformance/programs/` (206).
+program in `examples/` (18) and `conformance/programs/` (213).
 
-What is verified without a zig toolchain: the code generator in this file lowers all 224 of
+What is verified without a zig toolchain: the code generator in this file lowers all 231 of
 those programs (run on this tree, no refusal). What is verified only with zig: that the
-artifacts assemble, link and behave — the last recorded full run is `conformance/MATRIX.md`,
-143 programs, 0 refusals, 0 mismatches.
+artifacts assemble, link and behave — `conformance/MATRIX.md` in this tree is that run: 231
+programs, 693 cells, 693 PASS, 0 refused, 0 mismatch.
 
 ## `wasm` — WebAssembly (wasm32-wasi) through the same lowering
 

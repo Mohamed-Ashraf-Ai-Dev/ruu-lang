@@ -38,7 +38,7 @@ From a release tarball, downloaded from the releases page:
 
 From a checkout of this repository:
 
-    git clone <repository> && cd ruu-lang
+    git clone https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang && cd ruu-lang
     npm install -g .
 
 To build that tarball yourself and check it the way the release workflow does before it
@@ -206,6 +206,46 @@ namespace and two versions of one name cannot both load), `ruu update`, and a se
 `ruu install` (restoring `deps/` from the lock is part of `run`, `build`, `check` and `test`).
 docs/PACKAGES.md has the whole contract, including the `E-PKG-` diagnostics.
 
+## Native builds, Android, and C libraries
+
+`ruu build --backend=llvm` writes a native executable, `--backend=wasm` a wasm32-wasi module,
+and `--target=` cross-builds for `aarch64-linux-android`, `x86_64-windows`, `aarch64-linux`,
+`armv7-linux`, `x86_64-linux`, `x86_64-macos` and `aarch64-macos`. All of them need the zig
+toolchain described above; `ruu backends` says whether it was found.
+
+An Android app is one command. No Android SDK, no NDK, no Java and no Gradle: the APK and AAB
+assembly, the signing and the protobuf manifest encoder are in this repository.
+
+    $ ruu build android examples/android-project/main.ruu \
+        --package=dev.ruu.sample --name=RuuSample --type=debug-apk --out=build
+
+`--type` is `debug-apk`, `release-apk` or `release-aab`; running `ruu build android` with no
+file prints the full flag list (`--icon`, `--permission`, `--version-code`, `--version-name`,
+`--net-allow`, `--link`, `--keystore`, `--key-alias`, `--full-bleed`, `--report-gate`,
+`--no-fullscreen`). It needs zig. Status,
+stated plainly: the debug APK and the release AAB were built and structurally checked (APK: v2
+signature, dex, arm64 `.so`; AAB: protobuf `AndroidManifest.xml`, `BundleConfig.pb`, `base/`
+layout, v1 JAR signature). The AAB has not been through Google's bundletool, and neither has
+been run on a phone.
+
+A static C library is called with an `extern "C"` declaration and `--link`:
+
+    extern "C" fn mylib_add(a: int32, b: int32) -> int32;
+
+    fn main() {
+      unsafe { print("{mylib_add(40, 2)}"); }
+    }
+
+    $ ruu build prog.ruu --backend=llvm --link=/path/libmylib.a --out=build
+
+The call has to sit in an `unsafe` block: the checker refuses it anywhere else (E0310), and
+`ruu run` refuses it at run time with a located `[extern]` trap that names the llvm backend
+and `--link`. docs/C_ABI.md has the argument and return rules, including how a `string`
+crosses the boundary. The standard library's own C dependencies - BearSSL for `net::https_*`,
+SQLite for `sql::`, FreeType with HarfBuzz and SheenBidi for `text::`, stb for `img::` - are
+vendored under `compiler/backend/vendor/` (separate archives), each with the `build.sh` that
+rebuilds its archive through zig cc.
+
 ## Examples and tests
 
 From a checkout, where `examples/` and `tests/` sit next to the source:
@@ -250,7 +290,7 @@ other guard.
 
 `llvm` and `wasm` share one lowering, and it is much wider than "a narrow subset" was when
 this page first said so. On this tree both lower every program in `examples/` (18) and in
-`conformance/programs/` (206): integers up to 128 bits with checked arithmetic, `float32` and
+`conformance/programs/` (213): integers up to 128 bits with checked arithmetic, `float32` and
 `float64` with the interpreter's semantics, `bool`, `string`, structs by value with their
 invariants, enums with payloads, `match` on every pattern shape, tuples, fixed arrays, `Vec`,
 references, optional types, `?` on a `Result` and a `Result` whose payload is a user enum,
@@ -267,12 +307,22 @@ captures a shielded local, `os::exit` on the Android target, and any std call th
 no lowering for. A generic function used as a value is refused earlier, by the checker
 (E0100), so it never reaches a backend. `docs/BACKENDS.md` has the full list.
 
-The native and wasm runtimes free some owned values and leak the rest until the process ends.
-What is freed: plain string temporaries in a chain, comparison, `print` or `len`, and a
-`Vec` of a scalar type held in a function or loop body. What leaks: `Vec<string>`, nested
-values, strings passed to a function, and structs or closures that hold a `Vec`, so a
-long-running native program that builds those in a loop grows without bound.
-`docs/STABILITY.md` has the measured detail.
+The native and wasm runtimes free the allocation shapes the leak check covers. On native, a
+`Vec<int>` local, a grown `Vec<int>`, a concat string, a `Vec<string>` push, a struct holding a
+string, a closure capturing a `Vec` and a `move` closure capturing a `Vec` all cost about nothing
+per iteration at 1,000,000 iterations (`tools/leak-check.mjs`). On wasm the same seven shapes
+leave the instance's own memory byte-identical at 1,000,000, 4,000,000 and 16,000,000 iterations
+(`tests/leak_zero.test.js`, which fails on a single byte of growth). A string passed to a
+function is freed too.
+
+All ten shapes the leak check now covers measure zero on both backends. The last two were fixed
+on the current tree, measured by core: a `Vec` of `Vec` (nested `Vec<Vec<int32>>`) went from about
+223 B per iteration on native and 503,382,016 B of wasm heap at 1,000,000 iterations to 0 and a
+flat 33,619,968 B at both sizes, because the inner `Vec`s are freed when the outer one dies; a
+`Vec` passed to a closure went from about 112 B native and 234,946,560 B wasm to 0 and flat,
+because a closure that only uses the `Vec` through the whitelist takes ownership and frees it on
+exit. Not measured yet: a `Vec` passed to a callback or a method the freeing rule does not cover,
+and the web page's own allocations on wasm. `docs/STABILITY.md` has the numbers and the method.
 
 Native binaries on Linux are built position-independent (PIE) with RELRO and stripped,
 statically linked against musl. That is a hardened link, not a security audit of the generated

@@ -102,7 +102,8 @@ as usable with a fallback, not as load-bearing.
   `--cap=env`, baked in at build time on `llvm` and `wasm` (docs/REFERENCE.md). Without the
   grant they trap with `os::denied`. This is an allow-list for the program's own calls, not a
   sandbox.
-- **Native and wasm programs still leak most owned values.** The `llvm` and `wasm` backends
+- **Native and wasm free every allocation shape the leak check measures: ten shapes, zero on
+  both backends.** The `llvm` and `wasm` backends
   share one lowering. They free plain string temporaries, and, for `Vec` of `int`, `uint`,
   `float` or `bool`: locals in function bodies and loop bodies, including on `return`,
   `break` and `continue` exits; the copies made when an aliased read is bound by `let`; and
@@ -111,14 +112,17 @@ as usable with a fallback, not as load-bearing.
   by value to a plain top-level function that only uses it in simple ways, which the callee frees
   (the caller passes the block itself only for a fresh `Vec::new()` or `Vec::from()` or a local
   built by one, and otherwise passes a private copy); and a string built by a concat or
-  `to_string` that is compared right away; a `Vec<string>` local, a struct holding a string and a
-  closure capturing a `Vec`; a fresh string passed to a plain function, which the callee frees; a
-  `Vec<Vec<scalar>>` local built with `Vec::new()` whose every pushed element is a fresh `Vec` of
-  the same block that nothing else names, which frees each inner block and its buffer before the
-  outer's; and a `Vec` handed to a closure whose body only reads it through the same whitelist -
-  the closure takes ownership of that parameter and frees it on every exit, and a call site passes
-  a block it owns or a private copy, so the block is freed once and never under a caller that
-  still holds it. What is left, and still assumed to leak: the web page's own allocations on wasm.
+  `to_string` that is compared right away; and, since the measurements below, a `Vec<string>`
+  local, a struct holding a string and a closure capturing a `Vec`. The last two shapes that
+  leaked were fixed on the current tree, measured by core: a `Vec` of `Vec` (nested
+  `Vec<Vec<int32>>`) went from about 223 B per iteration on native and 503,382,016 B of wasm heap
+  at 1,000,000 iterations to 0 and a flat 33,619,968 B at both sizes, because the inner `Vec`s are
+  freed when the outer one dies; a `Vec` passed to a closure went from about 112 B native and
+  234,946,560 B wasm to 0 and flat, because a closure that only uses the `Vec` through the
+  whitelist takes ownership and frees it on exit. Strings passed to a function are freed.
+  `tests/leak_zero.test.js` guards all ten shapes on both lanes. Not measured yet: a `Vec` passed
+  to a callback or a method the freeing rule does not cover, and the web page's own allocations on
+  wasm.
   Re-measured on this tree (2026-12-05) with `node tools/leak-check.mjs --n=1000000
   --backend=llvm`: every shape the tool covers now costs about nothing per iteration on native -
   a `Vec<int>` local 0.11 B, a grown `Vec<int>` 0.07 B, a concat string 0.06 B, a `Vec<string>`
@@ -132,19 +136,9 @@ as usable with a fallback, not as load-bearing.
   deliberately retains memory). So the three shapes this file used to list as leaking - a
   `Vec<string>` with one fresh push (112 B per iteration on wasm), a struct with a string field
   (48 B, then 37.5 B after the native fix) and a closure capturing a `Vec` (158.6 B native, about
-  210 B on wasm) - no longer reproduce: they are freed on both backends. The last two shapes were the
-  leaks this file used to assume: on the same tree before the fix (2026-12-05) a `Vec<Vec<int32>>`
-  holding one inner `Vec` cost 223 B per iteration on native (peak RSS 221,704 kB at 1,000,000 and
-  440,384 kB at 2,000,000) and grew wasm memory to 503,382,016 B at 1,000,000 iterations and
-  1,577,123,840 B at 4,000,000, and a `Vec` passed to a closure cost 112 B per iteration
-  (112,208 kB and 221,680 kB) and grew wasm memory to 234,946,560 B and 1,040,252,928 B. After
-  the fix both measure 0 B per iteration on native (11,464 kB against 11,436 kB, and 11,388 kB
-  against 11,280 kB, at 1,000,000 and 2,000,000) and leave wasm memory flat at 33,619,968 B at
-  1,000,000 and 4,000,000. A string passed to a plain function measures 0 B per iteration and
-  flat wasm memory too, so the 16 B figure this file used to quote was before the string fixes.
-  `tools/leak-check.mjs` now carries all ten shapes and fails on a freed one above 8 B per
-  iteration; `tests/leak_zero.test.js` runs the same shapes on both backends and fails on a single
-  byte of wasm growth. `tests/wasm_leak.test.js` still holds every wasm
+  210 B on wasm) - no longer reproduce: they are freed on both backends. What is still
+  unmeasured here: a `Vec` passed to a callback or a method the freeing rule does not cover, and
+  the web page's own allocations. `tests/wasm_leak.test.js` still holds every wasm
   boundary crossing under 4 KB per 100,000 crossings. Measured by the core and verifier agents (not by the release run): 1,000,000 early-return
   calls, 108 MB before and 9 MB after (native); 1,000,000 calls with 100 pushes each, 978 MB before
   and 9 MB after (native); 100,000 calls on wasm, 166 MB before and 67 MB after (node alone is about
@@ -188,15 +182,13 @@ Three gates matter, and they are the three the release workflow runs:
 is why a run without zig is not a release check. The browser tests need Chrome and are skipped
 when no `google-chrome`, `chromium` or `chromium-browser` is installed.
 
-On this tree `tests/` holds 254 `*.test.js` files (247 at the top level, 7 under `tests/*/`)
-and `conformance/programs/` holds 206 `.ruu` programs; with the 18 programs in `examples/`,
-`node conformance/run.js` has 224 programs to compare. The matrix checked in here is older
-than that set: it records a 143-program run (125 conformance programs plus the 18 examples).
-The js column of that matrix is current even though the file is not: all 224 programs give the
-same stdout, exit status and trap position on the interpreter and on a js build - the 81
-programs added after the recorded run were compared one at a time on this tree, and all 81
-matched. The llvm and wasm columns of the 81 have not been run here (no zig); their lowering
-was checked and none is refused.
+On this tree `tests/` holds 317 `*.test.js` files (305 at the top level, 12 under `tests/*/`)
+and `conformance/programs/` holds 213 `.ruu` programs; with the 18 programs in `examples/`,
+`node conformance/run.js` has 231 programs to compare, and the `conformance/MATRIX.md` in this
+tree is that run. The js column was re-checked here without zig as well: the 18 examples give
+the same stdout, exit status and trap position on the interpreter and on a js build. The llvm
+and wasm columns come from the recorded run with zig; their code generator was also run over
+all 231 programs here and refuses none of them.
 
 Measured counts, from the release agent's own full run of this tree (build id printed by
 `ruu --version`, `0.7.0-602b863`; see docs/RELEASING.md). Every `tests/**/*.test.js` file, including

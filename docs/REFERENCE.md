@@ -310,8 +310,9 @@ abc-3
 both, and the float natives are among the std calls they lower: `math::sqrt_float` and
 `math::abs_float` are compiled, so `conformance/programs/35_floats.ruu` and
 `88_float32_literals.ruu` build and print the same through `llvm` and `wasm` as through
-`ruu run`. What those two lack is the rest of the standard library: a call such as
-`string::to_upper` is refused by name (`no function is compiled for 'string::to_upper'`).
+`ruu run`. What those two lack is the few standard-library calls the backend has no lowering
+for: such a call is refused by name (`no function is compiled for '<name>'`) instead of being
+approximated, and `docs/BACKENDS.md` lists what is wired.
 
 ### decimal and money
 
