@@ -346,3 +346,83 @@ jobs:
           ruu build --backend=llvm --out=llvmbuild fib.ruu
           ./llvmbuild/program
           test ! -d "$RUNNER_TEMP/prefix/lib/node_modules/ruu-lang/build"
+
+  # Every example project must compile for Android. examples/android-sound did not compile at all
+  # at b13bb5a - four E0300 "cannot borrow as mutable" lines in its own show() helper, because the
+  # canvas was taken by value - and nothing noticed, because no job built an example for the
+  # phone. A documented example that does not compile is a documented command that does not work.
+  #
+  # Compile only: nothing is installed or run here, and the APKs go to $RUNNER_TEMP, never into
+  # the checkout. The emulator workflow is where two of these apps actually run. The list is
+  # discovered from examples/*/ruu.json, so a new example is covered the moment it lands and a
+  # deleted one cannot leave a stale entry behind. Every example is attempted even after one
+  # fails, and the job fails at the end with the whole table, so one break cannot hide the others.
+  android-examples:
+    name: every example compiles for android
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: ./.github/actions/android-toolchain
+
+      - name: Compile every example for android
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/apks"
+          mkdir -p "$out"
+          summary="$RUNNER_TEMP/examples.txt"
+          : > "$summary"
+          fail=0
+          count=0
+          for cfg in examples/*/ruu.json; do
+            dir=$(dirname "$cfg")
+            count=$((count + 1))
+            if ! entry=$(node -e 'const c=require(process.argv[1]); if(!c.entry){process.exit(3)} console.log(c.entry)' "$PWD/$cfg"); then
+              echo "FAIL $dir: ruu.json has no \"entry\"" | tee -a "$summary"
+              fail=$((fail + 1))
+              continue
+            fi
+            echo "== $dir ($entry)"
+            if node bin/ruu.js build android "$dir/$entry" --type=debug-apk --out="$out/$count" > "$RUNNER_TEMP/$count.log" 2>&1; then
+              apk=$(ls "$out/$count"/*.apk 2>/dev/null | head -1)
+              if [ -z "$apk" ]; then
+                echo "FAIL $dir: the build reported success but wrote no APK" | tee -a "$summary"
+                fail=$((fail + 1))
+                continue
+              fi
+              echo "PASS $dir -> $(basename "$apk") $(stat -c %s "$apk") bytes" | tee -a "$summary"
+            else
+              echo "FAIL $dir: the build exited non-zero" | tee -a "$summary"
+              # The diagnostics are the point of this job, so they go into the run log verbatim
+              # instead of being summarised.
+              sed -n '1,40p' "$RUNNER_TEMP/$count.log" | sed 's/^/    /'
+              fail=$((fail + 1))
+            fi
+          done
+          echo
+          echo "== every example project ($count found)"
+          cat "$summary"
+          echo
+          if [ "$count" -eq 0 ]; then
+            echo "::error::no examples/*/ruu.json found: the loop matched nothing, so this job proved nothing"
+            exit 1
+          fi
+          if [ "$fail" -ne 0 ]; then
+            echo "::error::$fail of $count example projects do not compile for Android; see the FAIL lines above"
+            exit 1
+          fi
+          echo "all $count example projects compile for the aarch64-linux-android target"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-examples-apks
+          path: |
+            ${{ runner.temp }}/apks
+            ${{ runner.temp }}/examples.txt
+          if-no-files-found: warn
