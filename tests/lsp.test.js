@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -151,5 +151,45 @@ test('hover on match bindings, closure parameters and loop variables; references
   assert.ok(labels.includes('total') && labels.includes('area') && labels.includes('Shape') && labels.includes('match'));
   const variants = await c.request('textDocument/completion', at(11, 32));
   assert.deepEqual(variants.items.map((i) => i.label).sort(), ['Circle', 'Square']);
+  assert.equal(await c.close(), 0);
+});
+
+test('signature help, rename and workspace symbols over the wire', async () => {
+  const file = join(dir, 'feat.ruu');
+  const uri = pathToFileURL(file).href;
+  const text = 'struct P { x: int32 }\nimpl P { fn get(&self) -> int32 { return self.x; } }\nfn main() {\n  let p = P { x: 1 };\n  let n = p.get();\n  let m = n + n;\n}\n';
+  const c = client();
+  const init = await c.request('initialize', {});
+  assert.deepEqual(init.capabilities.signatureHelpProvider.triggerCharacters, ['(', ',']);
+  assert.equal(init.capabilities.renameProvider.prepareProvider, true);
+  assert.equal(init.capabilities.workspaceSymbolProvider, true);
+  c.send({ method: 'textDocument/didOpen', params: { textDocument: { uri, text, languageId: 'ruu', version: 1 } } });
+  assert.deepEqual(await c.diagnostics(uri), []);
+  const sh = await c.request('textDocument/signatureHelp', { textDocument: { uri }, position: { line: 4, character: 16 } });
+  assert.equal(sh.signatures[0].label, 'fn get(&self) -> int32');
+  const pr = await c.request('textDocument/prepareRename', { textDocument: { uri }, position: { line: 5, character: 10 } });
+  assert.equal(pr.placeholder, 'n');
+  const ren = await c.request('textDocument/rename', { textDocument: { uri }, position: { line: 5, character: 10 }, newName: 'total' });
+  assert.equal(ren.changes[uri].length, 3);
+  const syms = await c.request('workspace/symbol', { query: 'P' });
+  assert.ok(syms.some((s) => s.name === 'P'));
+  assert.equal(await c.close(), 0);
+});
+
+test('an imported file that stops having errors is cleared in the editor', async () => {
+  const lib = join(dir, 'clearme.ruu');
+  const main = join(dir, 'usesclearme.ruu');
+  const libUri = pathToFileURL(lib).href;
+  const mainUri = pathToFileURL(main).href;
+  writeFileSync(lib, 'pub fn twice(n: int32) -> int32 { return "x"; }\n');
+  writeFileSync(main, 'import clearme;\nfn main() {\n  let n = clearme::twice(2);\n}\n');
+  const c = client();
+  await c.request('initialize', {});
+  c.send({ method: 'textDocument/didOpen', params: { textDocument: { uri: mainUri, text: readFileSync(main, 'utf8'), languageId: 'ruu', version: 1 } } });
+  const d1 = await c.diagnostics(libUri);
+  assert.ok(d1.length > 0);
+  writeFileSync(lib, 'pub fn twice(n: int32) -> int32 { return n * 2; }\n');
+  c.send({ method: 'textDocument/didSave', params: { textDocument: { uri: mainUri } } });
+  assert.deepEqual(await c.diagnostics(libUri), []);
   assert.equal(await c.close(), 0);
 });
