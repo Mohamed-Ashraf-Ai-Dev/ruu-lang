@@ -4,7 +4,8 @@
 // uharfbuzz). The claim this test can make is NARROW and it is stated here on purpose:
 //   - 360 strings (examples/kit-demo-ar/corpus_data.ruu), nothing else
 //   - ONE font (amiri_subset.ttf), ONE size (positions at 64 px), default features
-//   - NO real bidi: mixed-direction strings #38-#40 are shaped as a single RTL run in the reference
+//   - bidi runs: each string is split by UAX#9 level in an RTL paragraph and each run is shaped in its own
+//     direction, so digits (level 2) form an LTR run; #38-#40 compare a digit run in logical order on both sides
 //   - positions are compared with a 0.5 px tolerance at 64 px
 // Three tests:
 //   1. glyph ids: strict, all 360 strings (the arabictest path: GSUB + bidi post-pass).

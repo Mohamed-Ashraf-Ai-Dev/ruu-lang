@@ -1,0 +1,34 @@
+// digitstest (see tests/arabic_digits.test.js): shape::layout_rtl at 64 px for strings whose digits come from the
+// Arabic block. One line per string: "<idx> <gid> <x> <y> ..." (1/256 px, logical order).
+import ttf;
+import shape;
+import font_data;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn show(f: &ttf::Font, idx: int64, s: string) {
+  let lay = shape::layout_rtl(f, s, 0, 0, 64);
+  var line = "{idx}";
+  var k: uint64 = 0;
+  while k < lay.len() { line = line + " {lay[k]} {lay[k + 1]} {lay[k + 2]}"; k += 3; }
+  print(line);
+}
+
+fn main() {
+  let f = load(font_data::font_b64());
+  show(&f, 0, "١٢٣٤٥٦٧٨٩٠");            // Arabic-Indic digits only
+  show(&f, 1, "۰۱۲۳۴۵۶۷۸۹");            // Extended Arabic-Indic digits only
+  show(&f, 2, "١٢ ٣٤");                 // digits and a neutral
+  show(&f, 3, "سنة ٢٠٢٤ ميلادية");      // digits inside an Arabic sentence
+  show(&f, 4, "سنة 2024 ميلادية");      // the ASCII-digit twin (already worked, must not move)
+  show(&f, 5, "١٢٣٫٤٥");                // a decimal separator (U+066B, class AN) inside the number
+  show(&f, 6, "سنة ٢٠٢٤٫٥ ميلادية");    // the same separator inside a sentence
+}
