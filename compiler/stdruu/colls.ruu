@@ -334,3 +334,227 @@ pub fn flatten_vecs<T>(v: &Vec<Vec<T>>) -> Vec<T> {
   }
   return out;
 }
+
+// ---- rearranging ----
+
+// A copy of `v` in the opposite order.
+pub fn reverse<T>(v: &Vec<T>) -> Vec<T> {
+  var out: Vec<T> = Vec::new();
+  var i = v.len();
+  while i > 0 { i = i - 1; out.push(v[i]); }
+  return out;
+}
+
+// A copy of `v` with `x` inserted before position `i`. An `i` past the end appends.
+pub fn insert_at<T>(v: &Vec<T>, i: uint64, x: T) -> Vec<T> {
+  var out: Vec<T> = Vec::new();
+  var k: uint64 = 0;
+  while k < v.len() {
+    if k == i { out.push(x); }
+    out.push(v[k]);
+    k = k + 1;
+  }
+  if i >= v.len() { out.push(x); }
+  return out;
+}
+
+// A copy of `v` without the item at `i`. An `i` past the end returns a plain copy.
+pub fn remove_at<T>(v: &Vec<T>, i: uint64) -> Vec<T> {
+  var out: Vec<T> = Vec::new();
+  var k: uint64 = 0;
+  while k < v.len() {
+    if k != i { out.push(v[k]); }
+    k = k + 1;
+  }
+  return out;
+}
+
+// `a` followed by `b`.
+pub fn concat<T>(a: &Vec<T>, b: &Vec<T>) -> Vec<T> {
+  var out: Vec<T> = Vec::new();
+  var i: uint64 = 0;
+  while i < a.len() { out.push(a[i]); i = i + 1; }
+  var k: uint64 = 0;
+  while k < b.len() { out.push(b[k]); k = k + 1; }
+  return out;
+}
+
+// `x` repeated `n` times.
+pub fn repeat_vec<T>(x: T, n: uint64) -> Vec<T> {
+  var out: Vec<T> = Vec::new();
+  var i: uint64 = 0;
+  while i < n { out.push(x); i = i + 1; }
+  return out;
+}
+
+// The items from `lo` up to but not including `hi`, clamped to the Vec.
+pub fn slice<T>(v: &Vec<T>, lo: uint64, hi: uint64) -> Vec<T> {
+  var out: Vec<T> = Vec::new();
+  var i = lo;
+  var end = hi;
+  if end > v.len() { end = v.len(); }
+  while i < end { out.push(v[i]); i = i + 1; }
+  return out;
+}
+
+// Non-overlapping pieces of `size` items, the last one possibly shorter. Empty when size is 0.
+pub fn chunk<T>(v: &Vec<T>, size: uint64) -> Vec<Vec<T>> {
+  var out: Vec<Vec<T>> = Vec::new();
+  if size == 0 { return out; }
+  var i: uint64 = 0;
+  while i < v.len() {
+    out.push(slice(v, i, i + size));
+    i = i + size;
+  }
+  return out;
+}
+
+// ---- counting and testing ----
+
+// How many items the test accepts.
+pub fn count_if<T>(v: &Vec<T>, test: fn(T) -> bool) -> int64 {
+  var n: int64 = 0;
+  var i: uint64 = 0;
+  while i < v.len() { if test(v[i]) { n = n + 1; } i = i + 1; }
+  return n;
+}
+
+// True when the test accepts every item; an empty Vec counts as all.
+pub fn all<T>(v: &Vec<T>, test: fn(T) -> bool) -> bool {
+  var i: uint64 = 0;
+  while i < v.len() { if !test(v[i]) { return false; } i = i + 1; }
+  return true;
+}
+
+// True when the test accepts at least one item.
+pub fn any<T>(v: &Vec<T>, test: fn(T) -> bool) -> bool {
+  var i: uint64 = 0;
+  while i < v.len() { if test(v[i]) { return true; } i = i + 1; }
+  return false;
+}
+
+// The position of the first item the test accepts, or none.
+pub fn find_index_by<T>(v: &Vec<T>, test: fn(T) -> bool) -> ?uint64 {
+  var i: uint64 = 0;
+  while i < v.len() { if test(v[i]) { return i; } i = i + 1; }
+  return none;
+}
+
+// ---- numbers ----
+
+// The total of the items.
+pub fn sum_float(v: &Vec<float64>) -> float64 {
+  var s = 0.0;
+  var i: uint64 = 0;
+  while i < v.len() { s = s + v[i]; i = i + 1; }
+  return s;
+}
+
+// The smallest item, skipping NaN; none when the Vec is empty or all NaN.
+pub fn min_float(v: &Vec<float64>) -> ?float64 {
+  var best: ?float64 = none;
+  var i: uint64 = 0;
+  while i < v.len() {
+    let x = v[i];
+    if x == x {
+      match best {
+        none => { best = x; }
+        some(b) => { if x < b { best = x; } }
+      }
+    }
+    i = i + 1;
+  }
+  return best;
+}
+
+// The largest item, skipping NaN; none when the Vec is empty or all NaN.
+pub fn max_float(v: &Vec<float64>) -> ?float64 {
+  var best: ?float64 = none;
+  var i: uint64 = 0;
+  while i < v.len() {
+    let x = v[i];
+    if x == x {
+      match best {
+        none => { best = x; }
+        some(b) => { if x > b { best = x; } }
+      }
+    }
+    i = i + 1;
+  }
+  return best;
+}
+
+// The position of the smallest item (the first of equals), or none for an empty Vec.
+pub fn argmin_int(v: &Vec<int64>) -> ?uint64 {
+  if v.len() == 0 { return none; }
+  var at: uint64 = 0;
+  var best = v[0];
+  var i: uint64 = 1;
+  while i < v.len() { if v[i] < best { best = v[i]; at = i; } i = i + 1; }
+  return at;
+}
+
+// The position of the largest item (the first of equals), or none for an empty Vec.
+pub fn argmax_int(v: &Vec<int64>) -> ?uint64 {
+  if v.len() == 0 { return none; }
+  var at: uint64 = 0;
+  var best = v[0];
+  var i: uint64 = 1;
+  while i < v.len() { if v[i] > best { best = v[i]; at = i; } i = i + 1; }
+  return at;
+}
+
+// The running totals: item i is the sum of v[0] through v[i].
+pub fn cumulative_sum_int(v: &Vec<int64>) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  var s: int64 = 0;
+  var i: uint64 = 0;
+  while i < v.len() { s = s + v[i]; out.push(s); i = i + 1; }
+  return out;
+}
+
+// Two Vecs already sorted ascending, merged into one sorted Vec.
+pub fn merge_sorted_ints(a: &Vec<int64>, b: &Vec<int64>) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  var i: uint64 = 0;
+  var k: uint64 = 0;
+  while i < a.len() && k < b.len() {
+    if a[i] <= b[k] { out.push(a[i]); i = i + 1; } else { out.push(b[k]); k = k + 1; }
+  }
+  while i < a.len() { out.push(a[i]); i = i + 1; }
+  while k < b.len() { out.push(b[k]); k = k + 1; }
+  return out;
+}
+
+// The p-th percentile of the items, p in [0, 1], by linear interpolation between the two
+// neighbouring values of a sorted copy. p outside [0, 1] is clamped. none for an empty Vec.
+pub fn percentile_float(v: &Vec<float64>, p: float64) -> ?float64 {
+  let n = v.len();
+  if n == 0 { return none; }
+  var q = p;
+  if q != q { q = 0.0; }
+  if q < 0.0 { q = 0.0; }
+  if q > 1.0 { q = 1.0; }
+  let s = sorted_floats(v);
+  if n == 1 { return s[0]; }
+  let pos = q * ((n as float64) - 1.0);
+  let lo = pos as uint64;
+  if lo + 1 >= n { return s[n - 1]; }
+  let frac = pos - (lo as float64);
+  return s[lo] + (s[lo + 1] - s[lo]) * frac;
+}
+
+// ---- binary search with a comparator ----
+
+// The position of `x` in a Vec sorted by `less`, or none when it is not there. Equality is
+// "neither comes before the other", so no equality on T is needed.
+pub fn binary_search_by<T>(v: &Vec<T>, x: T, less: fn(T, T) -> bool) -> ?uint64 {
+  var lo: uint64 = 0;
+  var hi = v.len();
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2;
+    if less(v[mid], x) { lo = mid + 1; }
+    else { if less(x, v[mid]) { hi = mid; } else { return mid; } }
+  }
+  return none;
+}

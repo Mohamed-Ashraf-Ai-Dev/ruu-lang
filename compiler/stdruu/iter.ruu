@@ -5,6 +5,7 @@
 //
 // Every operation here is ordinary Ruu (generics, closures, optionals), so it runs on the
 // interpreter, js, llvm and wasm alike.
+import colls;
 
 pub struct Iter<T> { pub next: fn() -> ?T }
 
@@ -640,4 +641,174 @@ pub fn max_float(it: Iter<float64>) -> ?float64 {
   let src = clean.next;
   let first = src()?;
   return clean.fold(first, |a: float64, x: float64| if x > a { x } else { a });
+}
+
+// ---- pairing, splitting, joining ----
+
+// Pairs three iterators item by item, stopping with the shortest one.
+pub fn zip3<A, B, C>(a: Iter<A>, b: Iter<B>, c: Iter<C>) -> Iter<(A, B, C)> {
+  let na = a.next;
+  let nb = b.next;
+  let nc = c.next;
+  let g = || -> ?(A, B, C) {
+    let x = na()?;
+    let y = nb()?;
+    let z = nc()?;
+    return (x, y, z);
+  };
+  return Iter { next: g };
+}
+
+// Splits a stream of pairs into two Vecs.
+pub fn unzip<A, B>(it: Iter<(A, B)>) -> (Vec<A>, Vec<B>) {
+  var xs: Vec<A> = Vec::new();
+  var ys: Vec<B> = Vec::new();
+  let src = it.next;
+  while true {
+    let p = src();
+    if core::is_none(p) { break; }
+    let pair = core::unwrap(p);
+    let (a, b) = pair;
+    xs.push(a);
+    ys.push(b);
+  }
+  return (xs, ys);
+}
+
+// The items as text with `sep` between them.
+pub fn join(it: Iter<string>, sep: string) -> string {
+  var out = "";
+  var first = true;
+  let src = it.next;
+  while true {
+    let x = src();
+    if core::is_none(x) { break; }
+    let s = core::unwrap(x);
+    if first { out = s; first = false; } else { out = out + sep + s; }
+  }
+  return out;
+}
+
+// Repeats the whole stream for ever, keeping a copy of what it has already yielded. An empty
+// stream stays empty.
+pub fn cycle<T>(it: Iter<T>) -> Iter<T> {
+  let src = it.next;
+  var buf: Vec<T> = Vec::new();
+  var at: uint64 = 0;
+  var done = false;
+  let g = || -> ?T {
+    if !done {
+      let x = src();
+      if core::is_none(x) {
+        done = true;
+        if buf.len() == 0 { return none; }
+        at = 0;
+      } else {
+        let v = core::unwrap(x);
+        buf.push(v);
+        return v;
+      }
+    }
+    if buf.len() == 0 { return none; }
+    let v = buf[at];
+    at = at + 1;
+    if at >= buf.len() { at = 0; }
+    return v;
+  };
+  return Iter { next: g };
+}
+
+// The last `n` items, oldest first. n of 0 or less gives an empty Vec.
+pub fn take_last<T>(it: Iter<T>, n: int64) -> Vec<T> {
+  var out: Vec<T> = Vec::new();
+  if n <= 0 { return out; }
+  let keep = n as uint64;
+  let src = it.next;
+  while true {
+    let x = src();
+    if core::is_none(x) { break; }
+    out.push(core::unwrap(x));
+    if out.len() > keep {
+      var trimmed: Vec<T> = Vec::new();
+      var i: uint64 = 1;
+      while i < out.len() { trimmed.push(out[i]); i = i + 1; }
+      out = trimmed;
+    }
+  }
+  return out;
+}
+
+// Sliding windows of `size` items, each shifted by one, as Vecs.
+pub fn windows_iter<T>(it: Iter<T>, size: int64) -> Iter<Vec<T>> {
+  let src = it.next;
+  var win: Vec<T> = Vec::new();
+  var started = false;
+  var stop = false;
+  let g = || -> ?Vec<T> {
+    if stop || size <= 0 { stop = true; return none; }
+    if !started {
+      started = true;
+      var k: int64 = 0;
+      while k < size {
+        let x = src();
+        if core::is_none(x) { stop = true; return none; }
+        win.push(core::unwrap(x));
+        k = k + 1;
+      }
+      return win;
+    }
+    let nxt = src();
+    if core::is_none(nxt) { stop = true; return none; }
+    var out: Vec<T> = Vec::new();
+    var i: uint64 = 1;
+    while i < win.len() { out.push(win[i]); i = i + 1; }
+    out.push(core::unwrap(nxt));
+    win = out;
+    return win;
+  };
+  return Iter { next: g };
+}
+
+// ---- counting and searching ----
+
+// How many items the test accepts.
+pub fn count_where<T>(it: Iter<T>, test: fn(T) -> bool) -> int64 {
+  var n: int64 = 0;
+  let src = it.next;
+  while true {
+    let x = src();
+    if core::is_none(x) { break; }
+    if test(core::unwrap(x)) { n = n + 1; }
+  }
+  return n;
+}
+
+// The position of the last item the test accepts, or none.
+pub fn rposition<T>(it: Iter<T>, test: fn(T) -> bool) -> ?int64 {
+  let all = it.collect();
+  var i = all.len();
+  while i > 0 {
+    i = i - 1;
+    if test(all[i]) { return i as int64; }
+  }
+  return none;
+}
+
+// The smallest and largest item in one pass, or none for an empty stream.
+pub fn min_max(it: Iter<int64>) -> ?(int64, int64) {
+  let src = it.next;
+  let first = src()?;
+  return it.fold((first, first), |a: (int64, int64), x: int64| {
+    var lo = a.0;
+    var hi = a.1;
+    if x < lo { lo = x; }
+    if x > hi { hi = x; }
+    return (lo, hi);
+  });
+}
+
+// Every item, sorted by `less`. Collects the stream first.
+pub fn sorted_by<T>(it: Iter<T>, less: fn(T, T) -> bool) -> Vec<T> {
+  let v = it.collect();
+  return colls::sort_by(&v, less);
 }

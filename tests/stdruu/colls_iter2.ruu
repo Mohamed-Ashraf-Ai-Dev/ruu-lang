@@ -1,0 +1,145 @@
+// colls:: and iter:: additions: rearranging (reverse, insert_at, remove_at, concat, repeat_vec,
+// slice, chunk), testing (count_if, all, any, find_index_by), numbers (sum_float, min_float,
+// max_float, argmin_int, argmax_int, cumulative_sum_int, merge_sorted_ints, percentile_float),
+// binary_search_by, and the iterators (zip3, unzip, join, cycle, take_last, windows_iter,
+// count_where, rposition, min_max, sorted_by). The same answers must come out of every backend.
+import colls;
+import iter;
+
+fn is_even(x: int64) -> bool { return x % 2 == 0; }
+fn over_two(x: int64) -> bool { return x > 2; }
+fn is_neg(x: int64) -> bool { return x < 0; }
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+
+  let v: Vec<int64> = Vec::from([3, 1, 4, 1, 5]);
+  let w: Vec<int64> = Vec::from([9, 2]);
+  let empty: Vec<int64> = Vec::new();
+  let f_empty: Vec<float64> = Vec::new();
+
+  // ---- rearranging ----
+  failures = failures + check(core::equal(colls::reverse(&v), Vec::from([5, 1, 4, 1, 3])), "reverse");
+  failures = failures + check(colls::reverse(&empty).len() == 0, "reverse empty");
+  failures = failures + check(core::equal(colls::insert_at(&v, 2, 7), Vec::from([3, 1, 7, 4, 1, 5])), "insert_at middle");
+  failures = failures + check(core::equal(colls::insert_at(&v, 0, 7), Vec::from([7, 3, 1, 4, 1, 5])), "insert_at front");
+  failures = failures + check(core::equal(colls::insert_at(&v, 99, 7), Vec::from([3, 1, 4, 1, 5, 7])), "insert_at past end");
+  failures = failures + check(core::equal(colls::remove_at(&v, 0), Vec::from([1, 4, 1, 5])), "remove_at front");
+  failures = failures + check(core::equal(colls::remove_at(&v, 4), Vec::from([3, 1, 4, 1])), "remove_at last");
+  failures = failures + check(core::equal(colls::remove_at(&v, 99), colls::slice(&v, 0, 99)), "remove_at past end");
+  failures = failures + check(core::equal(colls::concat(&v, &w), Vec::from([3, 1, 4, 1, 5, 9, 2])), "concat");
+  failures = failures + check(core::equal(colls::concat(&empty, &w), colls::slice(&w, 0, 99)), "concat empty left");
+  failures = failures + check(core::equal(colls::repeat_vec(7, 3), Vec::from([7, 7, 7])), "repeat_vec");
+  failures = failures + check(colls::repeat_vec(7, 0).len() == 0, "repeat_vec zero");
+  failures = failures + check(core::equal(colls::slice(&v, 1, 3), Vec::from([1, 4])), "slice");
+  failures = failures + check(core::equal(colls::slice(&v, 2, 99), Vec::from([4, 1, 5])), "slice clamps");
+  failures = failures + check(colls::slice(&v, 3, 1).len() == 0, "slice backwards");
+  let ch = colls::chunk(&v, 2);
+  failures = failures + check(ch.len() == 3, "chunk count");
+  failures = failures + check(core::equal(ch[0], Vec::from([3, 1])), "chunk first");
+  failures = failures + check(core::equal(ch[2], Vec::from([5])), "chunk short tail");
+  failures = failures + check(colls::chunk(&v, 0).len() == 0, "chunk zero size");
+
+  // ---- testing ----
+  failures = failures + check(colls::count_if(&v, is_even) == 1, "count_if");
+  failures = failures + check(colls::count_if(&empty, is_even) == 0, "count_if empty");
+  failures = failures + check(!colls::all(&v, over_two), "not all over two");
+  failures = failures + check(!colls::all(&v, is_even), "all evens fails");
+  failures = failures + check(colls::all(&empty, is_even), "all of empty");
+  failures = failures + check(colls::any(&v, is_neg) == false, "any negative");
+  failures = failures + check(colls::any(&v, is_even), "any even");
+  failures = failures + check((colls::find_index_by(&v, is_even) ?? 99) == 2, "find_index_by");
+  failures = failures + check((colls::find_index_by(&v, is_neg) ?? 99) == 99, "find_index_by miss");
+
+  // ---- numbers ----
+  let f: Vec<float64> = Vec::from([1.5, -2.0, 3.25]);
+  failures = failures + check(colls::sum_float(&f) == 2.75, "sum_float");
+  failures = failures + check((colls::min_float(&f) ?? 0.0) == -2.0, "min_float");
+  failures = failures + check((colls::max_float(&f) ?? 0.0) == 3.25, "max_float");
+  let f_nan: Vec<float64> = Vec::from([1.0, 0.0 / 0.0, 4.0]);
+  failures = failures + check((colls::min_float(&f_nan) ?? 0.0) == 1.0, "min_float skips NaN");
+  failures = failures + check((colls::max_float(&f_nan) ?? 0.0) == 4.0, "max_float skips NaN");
+  failures = failures + check((colls::min_float(&f_empty) ?? 0.0) == 0.0, "min_float empty");
+  failures = failures + check((colls::argmin_int(&v) ?? 99) == 1, "argmin_int");
+  failures = failures + check((colls::argmax_int(&v) ?? 99) == 4, "argmax_int");
+  failures = failures + check((colls::argmin_int(&empty) ?? 99) == 99, "argmin_int empty");
+  failures = failures + check(core::equal(colls::cumulative_sum_int(&v), Vec::from([3, 4, 8, 9, 14])), "cumulative_sum_int");
+  failures = failures + check(core::equal(colls::merge_sorted_ints(&Vec::from([1, 4, 9]), &Vec::from([2, 3, 10])), Vec::from([1, 2, 3, 4, 9, 10])), "merge_sorted_ints");
+  failures = failures + check(core::equal(colls::merge_sorted_ints(&empty, &Vec::from([1])), Vec::from([1])), "merge_sorted_ints empty");
+  let sorted_f: Vec<float64> = Vec::from([10.0, 20.0, 30.0, 40.0]);
+  failures = failures + check((colls::percentile_float(&sorted_f, 0.0) ?? -1.0) == 10.0, "percentile 0");
+  failures = failures + check((colls::percentile_float(&sorted_f, 1.0) ?? -1.0) == 40.0, "percentile 100");
+  failures = failures + check((colls::percentile_float(&sorted_f, 0.5) ?? -1.0) == 25.0, "percentile median");
+  failures = failures + check((colls::percentile_float(&sorted_f, 0.25) ?? -1.0) == 17.5, "percentile quarter");
+  failures = failures + check((colls::percentile_float(&f_empty, 0.5) ?? -1.0) == -1.0, "percentile empty");
+  failures = failures + check((colls::percentile_float(&sorted_f, 2.0) ?? -1.0) == 40.0, "percentile clamps");
+
+  // ---- binary search with a comparator ----
+  let asc: Vec<int64> = Vec::from([1, 3, 5, 7, 9]);
+  failures = failures + check((colls::binary_search_by(&asc, 5, |a: int64, b: int64| a < b) ?? 99) == 2, "binary_search_by hit");
+  failures = failures + check((colls::binary_search_by(&asc, 4, |a: int64, b: int64| a < b) ?? 99) == 99, "binary_search_by miss");
+  let desc: Vec<int64> = Vec::from([9, 7, 5, 3, 1]);
+  failures = failures + check((colls::binary_search_by(&desc, 3, |a: int64, b: int64| a > b) ?? 99) == 3, "binary_search_by descending");
+
+  // ---- iterators ----
+  let nums = iter::range(1, 6);
+  let tripled = iter::zip3(nums, iter::range(10, 20), iter::range(100, 200));
+  let t3 = tripled.collect();
+  failures = failures + check(t3.len() == 5, "zip3 count");
+  failures = failures + check(t3[0] == (1, 10, 100), "zip3 first");
+  failures = failures + check(t3[4] == (5, 14, 104), "zip3 last");
+
+  let pairs: Vec<(int64, string)> = Vec::new();
+  var pv = pairs;
+  pv.push((1, "a"));
+  pv.push((2, "b"));
+  let (left, right) = iter::unzip(iter::from_vec(&pv));
+  failures = failures + check(core::equal(left, Vec::from([1, 2])), "unzip left");
+  failures = failures + check(core::equal(right, Vec::from(["a", "b"])), "unzip right");
+
+  let words: Vec<string> = Vec::from(["a", "b", "c"]);
+  failures = failures + check(iter::join(iter::from_vec(&words), "-") == "a-b-c", "join");
+  let no_words: Vec<string> = Vec::new();
+  failures = failures + check(iter::join(iter::from_vec(&no_words), "-") == "", "join empty");
+
+  let cyc = iter::cycle(iter::from_vec(&Vec::from([1, 2, 3]))).take(7).collect();
+  failures = failures + check(core::equal(cyc, Vec::from([1, 2, 3, 1, 2, 3, 1])), "cycle");
+
+  let tail = iter::take_last(iter::range(1, 10), 3);
+  failures = failures + check(core::equal(tail, Vec::from([7, 8, 9])), "take_last");
+  failures = failures + check(iter::take_last(iter::range(1, 3), 5).len() == 2, "take_last short");
+  failures = failures + check(iter::take_last(iter::range(1, 3), 0).len() == 0, "take_last zero");
+
+  let wins = iter::windows_iter(iter::range(1, 6), 3).collect();
+  failures = failures + check(wins.len() == 3, "windows_iter count");
+  failures = failures + check(core::equal(wins[0], Vec::from([1, 2, 3])), "windows_iter first");
+  failures = failures + check(core::equal(wins[2], Vec::from([3, 4, 5])), "windows_iter last");
+  failures = failures + check(iter::windows_iter(iter::range(1, 3), 5).collect().len() == 0, "windows_iter too short");
+
+  failures = failures + check(iter::count_where(iter::range(1, 10), is_even) == 4, "count_where");
+  failures = failures + check((iter::rposition(iter::range(1, 10), is_even) ?? 99) == 7, "rposition");
+  failures = failures + check((iter::rposition(iter::range(1, 10), is_neg) ?? 99) == 99, "rposition miss");
+  let mm = iter::min_max(iter::range(3, 9));
+  match mm {
+    none => { failures = failures + check(false, "min_max none"); }
+    some(t) => {
+      failures = failures + check(t.0 == 3, "min_max low");
+      failures = failures + check(t.1 == 8, "min_max high");
+    }
+  }
+  match iter::min_max(iter::empty::<int64>()) {
+    none => { }
+    some(t) => { failures = failures + check(false, "min_max of empty"); }
+  }
+
+  let by_len = iter::sorted_by(iter::from_vec(&Vec::from(["ccc", "a", "bb"])), |a: string, b: string| string::char_len(a) < string::char_len(b));
+  failures = failures + check(core::equal(by_len, Vec::from(["a", "bb", "ccc"])), "sorted_by");
+  let by_desc = iter::sorted_by(iter::range(1, 6), |a: int64, b: int64| a > b);
+  failures = failures + check(core::equal(by_desc, Vec::from([5, 4, 3, 2, 1])), "sorted_by descending");
+
+  if failures == 0 { print("ALL PASS"); }
+}
