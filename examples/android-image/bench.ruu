@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Sprite cost: 100 sprites of 32x32 per frame on a 1080x2400 canvas, 60 frames, per-pixel
+// alpha. Prints ms per frame for blit_img (1:1) and blit_img_scaled (48x48 source into 32x32),
+// and an empty-frame clear for reference. Build with --link=fb/shim_env.o (host) or run as an APK.
+import gfx;
+import comp;
+import draw;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+
+fn sprite32(src: &comp::Img) -> comp::Img {
+  var v: Vec<uint32> = Vec::new();
+  var y: int32 = 0;
+  while y < 32 {
+    var x: int32 = 0;
+    while x < 32 {
+      v.push(src.px[(((y * 48) / 32) as int64 * 48 + ((x * 48) / 32) as int64) as uint64]);
+      x += 1;
+    }
+    y += 1;
+  }
+  return comp::Img { w: 32, h: 32, px: v };
+}
+
+fn main() {
+  var c = gfx::new_canvas(1080, 2400);
+  let (big, status) = draw::load_sprite();
+  let s = sprite32(&big);
+  let frames = 60;
+  var t0 = time::now_millis();
+  var f = 0;
+  while f < frames { gfx::clear(&mut c, gfx::rgb(24, 28, 40)); f += 1; }
+  let clear_ms = time::now_millis() - t0;
+  t0 = time::now_millis();
+  f = 0;
+  while f < frames {
+    gfx::clear(&mut c, gfx::rgb(24, 28, 40));
+    var i: int32 = 0;
+    while i < 100 { comp::blit_img(&mut c, s, (i % 10) * 100 + 20, (i / 10) * 200 + 50); i += 1; }
+    f += 1;
+  }
+  let blit_ms = time::now_millis() - t0;
+  t0 = time::now_millis();
+  f = 0;
+  while f < frames {
+    gfx::clear(&mut c, gfx::rgb(24, 28, 40));
+    var i: int32 = 0;
+    while i < 100 { comp::blit_img_scaled(&mut c, big, (i % 10) * 100 + 20, (i / 10) * 200 + 50, 32, 32); i += 1; }
+    f += 1;
+  }
+  let scaled_ms = time::now_millis() - t0;
+  // img::blit: the same 100 sprites, one native call each
+  var hd: int64 = 0;
+  match binary::base64_decode(draw::SPRITE_B64) { Ok(png) => { hd = img::decode(png); } Err(e) => { } }
+  t0 = time::now_millis();
+  f = 0;
+  while f < frames {
+    gfx::clear(&mut c, gfx::rgb(24, 28, 40));
+    var i: int32 = 0;
+    while i < 100 { img::blit(hd, ((i % 10) * 100 + 20) as int64, ((i / 10) * 200 + 50) as int64, 32, 32); i += 1; }
+    f += 1;
+  }
+  let native_ms = time::now_millis() - t0;
+  print("100 x img::blit 48->32: " + to_string(native_ms) + " ms / " + to_string(frames) + " frames");
+  print("clear only: " + to_string(clear_ms) + " ms / " + to_string(frames) + " frames");
+  print("100 x blit_img 32x32: " + to_string(blit_ms) + " ms / " + to_string(frames) + " frames");
+  print("100 x blit_img_scaled 48->32: " + to_string(scaled_ms) + " ms / " + to_string(frames) + " frames");
+}

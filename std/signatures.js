@@ -287,6 +287,7 @@ export const SIGNATURES = {
   'img::width': { params: ['int64'], ret: 'int64' },
   'img::height': { params: ['int64'], ret: 'int64' },
   'img::px': { params: ['int64', 'int64', 'int64'], ret: 'int64' },
+  'img::blit': { params: ['int64', 'int64', 'int64', 'int64', 'int64'], ret: 'int64' },
   'img::free': { params: ['int64'], ret: 'int64' },
   'text::font_load': { params: ['bytes'], ret: 'int64' },
   'text::font_free': { params: ['int64'], ret: 'int64' },

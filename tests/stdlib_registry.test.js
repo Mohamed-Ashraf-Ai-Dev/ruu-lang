@@ -32,8 +32,8 @@ test('MODULES lists every module file and each one registers functions', () => {
   const names = reg.names().filter((n) => !n.startsWith('wasm::'));
   // The exact count docs/STDLIB.md states. A range would let a module quietly
   // lose half its functions and still pass. The doc and this line move together:
-  // fs::read_range is the 318th, and the doc's per-module tally says fs 19.
-  assert.equal(names.length, 318, `expected the 318 documented functions, got ${names.length}`);
+  // fs::read_range was the 318th (img::blit is the 319th), and the doc's per-module tally says fs 19.
+  assert.equal(names.length, 319, `expected the 319 documented functions, got ${names.length}`);
   for (const prefix of ['core::', 'collections::', 'math::', 'string::', 'io::', 'fs::', 'time::', 'json::', 'binary::', 'testing::', 'img::', 'text::', 'sql::', 'process::', 'ffi::']) {
     assert.ok(names.some((n) => n.startsWith(prefix)), `no functions registered for ${prefix}`);
   }

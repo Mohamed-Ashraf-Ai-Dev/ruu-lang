@@ -1,0 +1,53 @@
+// img:: inside an APK built by `ruu build android`. The stb archive is built on first use (it was
+// never committed and nothing built it, so every img:: Android build used to be refused), the APK
+// is built from examples/android-image, and the same draw code the device loop calls is rendered on
+// the host and checked pixel by pixel: the transparent corners of the sprite show the checkerboard,
+// the opaque centre shows the sprite colour. A host render is not a device run.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+
+const ZIG = process.env.RUU_ZIG;
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const ruu = join(root, 'bin', 'ruu.js');
+
+test('an android APK with img:: builds, and the shared draw code respects alpha', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+  const d = mkdtempSync(join(tmpdir(), 'ruu-img-'));
+  // The archive is built into a per-user cache, never the package directory (a global install is read-only).
+  const cache = join(d, 'cache');
+  const env = { ...process.env, RUU_CACHE_DIR: cache, TMPDIR: d };
+  rmSync(join(root, 'compiler/backend/vendor/stb/libstb-android.a'), { force: true });
+  const b = spawnSync('node', [ruu, 'build', 'android', join(root, 'examples/android-image/main.ruu'), '--package=dev.ruu.img0', '--name=RuuImage', '--type=debug-apk', `--out=${d}`], { env, encoding: 'utf8' });
+  assert.equal(b.status, 0, b.stdout + b.stderr);
+  assert.match(b.stdout, /apk built: .*dev\.ruu\.img0-debug\.apk/);
+  assert.ok(readdirSync(join(cache, 'vendor')).some((k) => existsSync(join(cache, 'vendor', k, 'libstb-android.a'))), 'libstb-android.a was built into the cache');
+  assert.ok(!existsSync(join(root, 'compiler/backend/vendor/stb/libstb-android.a')), 'the package directory stayed untouched');
+
+  const shim = join(d, 'shim_env.o');
+  const cc = spawnSync(ZIG, ['cc', '-O2', '-c', join(root, 'fb/shim_env.c'), '-o', shim], { encoding: 'utf8' });
+  assert.equal(cc.status, 0, cc.stderr);
+  const h = spawnSync('node', [ruu, 'build', join(root, 'examples/android-image/host_render.ruu'), '--backend=llvm', `--link=${shim}`, `--out=${d}`], { env, encoding: 'utf8' });
+  assert.equal(h.status, 0, h.stdout + h.stderr);
+  // img::blit (one native call per sprite) leaves the same pixels as the per-pixel Ruu blit_img,
+  // clipped or not.
+  const bc = spawnSync('node', [ruu, 'build', join(root, 'examples/android-image/blit_check.ruu'), '--backend=llvm', `--link=${shim}`, `--out=${join(d, 'bc')}`], { env, encoding: 'utf8' });
+  assert.equal(bc.status, 0, bc.stdout + bc.stderr);
+  const bcRun = spawnSync(join(d, 'bc', 'program'), [], { encoding: 'utf8' });
+  assert.match(bcRun.stdout, /blit_check: ALL SAME/, bcRun.stdout);
+  const run = spawnSync(join(d, 'program'), [], { env: { ...env, FB_DUMP: '1' }, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /status: decoded 48x48 px0=3862702080 /);
+  const buf = readFileSync('/tmp/fb_dump.ppm');
+  const m = /^P6\n(\d+) (\d+)\n255\n/.exec(buf.subarray(0, 32).toString('latin1'));
+  const w = Number(m[1]);
+  const px = buf.subarray(m[0].length);
+  const at = (x, y) => [px[(y * w + x) * 3], px[(y * w + x) * 3 + 1], px[(y * w + x) * 3 + 2]];
+  // sprite drawn 1:1 at (60,360); the checkerboard cell there is (1,6): odd sum -> dark grey (90)
+  assert.deepEqual(at(61, 361), [90, 90, 90], 'transparent corner shows the checkerboard');
+  const c = at(60 + 24, 360 + 24);
+  assert.ok(c[0] > 200 && c[1] < 200 && c[2] < 200, `opaque centre is the sprite colour, got ${c}`);
+});
