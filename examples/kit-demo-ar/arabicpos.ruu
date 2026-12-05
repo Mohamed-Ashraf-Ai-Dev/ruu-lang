@@ -1,0 +1,75 @@
+// arabicpos (oracle input, see tests/arabic_hb.test.js): prints our glyphs for the 360 corpus strings twice.
+//   G <idx> <gid...>  : the arabictest path (gsub::shape_arabic + bidi post-pass), logical order
+//   P <idx> <gid x y ...> : shape::layout_rtl / layout_ltr at 64 px (x, y in 1/256 px), the path the kit draws
+// Original header: arabictest: shape every corpus string through the GSUB port (gsub.ruu) plus the kittext
+// bidi post-pass (mirror in RTL context, hide default ignorables as the space glyph) and
+// print the glyph id sequence, one line per string, for the HarfBuzz parity check.
+import ttf;
+import gsub;
+import shape;
+import font_data;
+import corpus_data;
+import kittext;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn main() {
+  let f = load(font_data::font_b64());
+  let g = gsub::find_table(f.data, 1196643650);   // 'GSUB'
+  let gd = gsub::find_table(f.data, 1195656518);  // 'GDEF'
+  let lang = gsub::lang_tag("ar");
+  let space_gid = ttf::glyph_id(&f, 32);
+  let c = corpus_data::corpus();
+  var i: uint64 = 0;
+  while i < c.len() {
+    let cps = shape::codepoints(c[i]);
+    let lv = kittext::bidi_levels(&cps);
+    let mc = kittext::mirror_rtl(&cps, &lv);
+    // hide default ignorables: collect their cmap gids before mc moves into the shaper
+    // (GSUB reindexes the buffer, so hiding must match by glyph id, not by position)
+    var hidg: Vec<int64> = Vec::new();
+    var hj: uint64 = 0;
+    while hj < mc.len() {
+      if kittext::bidi_hidden(mc[hj]) { hidg.push(ttf::glyph_id(&f, mc[hj])); }
+      hj += 1;
+    }
+    var gl = gsub::shape_arabic(f.data, g, gd, &f, mc, lang);
+    // hiding = the space glyph with zero advance (gid list only here)
+    var j: uint64 = 0;
+    while j < gl.len() {
+      var h2: uint64 = 0;
+      while h2 < hidg.len() {
+        if gl[j] == hidg[h2] { gl[j] = space_gid; }
+        h2 += 1;
+      }
+      j += 1;
+    }
+    var line = "";
+    j = 0;
+    while j < gl.len() {
+      if j > 0 { line = line + " "; }
+      line = line + "{gl[j]}";
+      j += 1;
+    }
+    print("G " + to_string(i) + " " + line);
+    var lay: Vec<int64> = Vec::new();
+    if i == 41 || i == 42 { lay = shape::layout_ltr(&f, c[i], 0, 0, 64); }
+    else { lay = shape::layout_rtl(&f, c[i], 0, 0, 64); }
+    var pl = "";
+    var k: uint64 = 0;
+    while k < lay.len() {
+      pl = pl + " {lay[k]} {lay[k + 1]} {lay[k + 2]}";
+      k += 3;
+    }
+    print("P " + to_string(i) + pl);
+    i += 1;
+  }
+}

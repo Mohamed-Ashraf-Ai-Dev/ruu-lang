@@ -1,0 +1,102 @@
+// Arabic shaping against a HarfBuzz reference. Unlike examples/kit-demo-ar/arabictest.ruu, which only
+// prints our glyph ids, this compares our output with reference output that is committed:
+// tests/arabic_hb/hb_reference_64px.txt, produced by tools/gen_arabic_hb_ref.py (HarfBuzz via
+// uharfbuzz). The claim this test can make is NARROW and it is stated here on purpose:
+//   - 360 strings (examples/kit-demo-ar/corpus_data.ruu), nothing else
+//   - ONE font (amiri_subset.ttf), ONE size (positions at 64 px), default features
+//   - NO real bidi: mixed-direction strings #38-#40 are shaped as a single RTL run in the reference
+//   - positions are compared with a 0.5 px tolerance at 64 px
+// Three tests:
+//   1. glyph ids: strict, all 360 strings (the arabictest path: GSUB + bidi post-pass).
+//   2. position regression: no string outside tests/arabic_hb/known_position_diffs.txt may diverge.
+//   3. position parity: strict, all 360. It is a TODO while known_position_diffs.txt is not empty:
+//      node:test reports it as todo with the count, and CI does not go red for it. It is NOT green.
+// Needs RUU_ZIG and RUU_SHIMENV (libshimenv.a built from fb/shim_env.c), like tests/kitwidgets.test.js.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, existsSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+const ZIG = process.env.RUU_ZIG, SHIM = process.env.RUU_SHIMENV;
+const root = new URL('..', import.meta.url).pathname;
+const skip = (!ZIG || !SHIM || !existsSync(SHIM)) && 'needs RUU_ZIG and RUU_SHIMENV';
+const TOL_PX = 0.5, PX = 64;
+
+const refTxt = readFileSync(join(root, 'tests/arabic_hb/hb_reference_64px.txt'), 'utf8').split('\n');
+const upem = Number(/upem (\d+)/.exec(refTxt[0])[1]);
+const knownTxt = readFileSync(join(root, 'tests/arabic_hb/known_position_diffs.txt'), 'utf8').split('\n');
+const known = new Set(knownTxt.filter((l) => /^\d+/.test(l)).map((l) => Number(l.split(/\s+/)[0])));
+
+const refG = new Map(), refP = new Map();
+for (const l of refTxt) {
+  if (l.startsWith('G ')) { const p = l.split(' '); refG.set(Number(p[1]), p.slice(2).filter(Boolean).map(Number)); }
+  if (l.startsWith('P ')) {
+    const p = l.split(' ');
+    refP.set(Number(p[1]), p.slice(2).filter(Boolean).map((t) => t.split(':').map(Number)));
+  }
+}
+
+let cache = null;
+function ours() {
+  if (cache) return cache;
+  const d = mkdtempSync(join(tmpdir(), 'ruu-arhb-'));
+  const src = join(root, 'examples/kit-demo-ar/arabicpos.ruu');
+  const b = spawnSync('node', [join(root, 'bin/ruu.js'), 'build', src, '-o', join(d, 'p'), '--backend=llvm', `--link=${SHIM}`],
+    { env: { ...process.env, RUU_ZIG: ZIG } });
+  assert.equal(b.status, 0, String(b.stdout) + String(b.stderr));
+  const out = String(spawnSync(join(d, 'p', 'program'), [], { env: { ...process.env, GFX_DIR: d } }).stdout);
+  const G = new Map(), P = new Map();
+  for (const l of out.split('\n')) {
+    const p = l.split(' ');
+    if (p[0] === 'G') G.set(Number(p[1]), p.slice(2).filter(Boolean).map(Number));
+    if (p[0] === 'P') {
+      const n = p.slice(2).filter(Boolean).map(Number), g = [];
+      for (let i = 0; i + 2 < n.length + 0; i += 3) g.push([n[i], n[i + 1], n[i + 2]]);
+      P.set(Number(p[1]), g);
+    }
+  }
+  cache = { G, P };
+  return cache;
+}
+
+// Why string i's positions differ from the reference, or null when they match.
+function posDiff(P, i) {
+  const o = P.get(i), r = refP.get(i);
+  if (!o || !r) return 'missing';
+  if (o.length !== r.length || o.some((g, k) => g[0] !== r[k][0])) return 'glyph sequence differs';
+  const tol = TOL_PX * upem / PX;                 // px at 64 px -> font units
+  for (let k = 0; k < o.length; k++) {
+    const dx = Math.abs(o[k][1] * upem / (PX * 256) - r[k][1]);
+    const dy = Math.abs(o[k][2] * upem / (PX * 256) - r[k][2]);
+    if (dx > tol || dy > tol) return `glyph ${k} gid ${o[k][0]}: dx ${(dx * PX / upem).toFixed(2)} px, dy ${(dy * PX / upem).toFixed(2)} px`;
+  }
+  return null;
+}
+
+test('arabic vs HarfBuzz: glyph ids, 360 strings, strict', { skip }, () => {
+  const { G } = ours();
+  const bad = [];
+  for (let i = 0; i < 360; i++) if (JSON.stringify(G.get(i)) !== JSON.stringify(refG.get(i))) bad.push(i);
+  assert.equal(G.size, 360);
+  assert.deepEqual(bad, [], `${bad.length} of 360 strings differ in glyph ids: ${bad.join(',')}`);
+});
+
+test('arabic vs HarfBuzz: positions, no divergence outside the known list', { skip }, (t) => {
+  const { P } = ours();
+  const diff = [];
+  for (let i = 0; i < 360; i++) if (posDiff(P, i)) diff.push(i);
+  const fresh = diff.filter((i) => !known.has(i));
+  const stale = [...known].filter((i) => !diff.includes(i));
+  t.diagnostic(`positions: ${diff.length} of 360 strings differ (known list: ${known.size}); new: ${fresh.length}; fixed but still listed: ${stale.length}`);
+  assert.deepEqual(fresh, [], `new position divergences: ${fresh.map((i) => i + ' (' + posDiff(P, i) + ')').join('; ')}`);
+});
+
+test('arabic vs HarfBuzz: positions, all 360 strings, strict',
+  { skip, todo: known.size > 0 && `${known.size} of 360 strings differ from HarfBuzz, see tests/arabic_hb/known_position_diffs.txt` }, () => {
+  const { P } = ours();
+  const diff = [];
+  for (let i = 0; i < 360; i++) if (posDiff(P, i)) diff.push(i);
+  assert.equal(diff.length, 0, `${diff.length} of 360 strings differ in position`);
+});
