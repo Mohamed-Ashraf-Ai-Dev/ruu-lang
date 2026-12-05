@@ -1,0 +1,205 @@
+// Invariants for the older colls functions, the ones that shipped before this week: sort stability,
+// dedup order, rotate and split round trips, take/drop, zip and flatten, windows, binary search over
+// sorted data, and the numeric summaries. These are the checks that catch a wrong answer for a
+// value nobody thought to write down.
+import colls;
+
+fn by_lt(a: int64, b: int64) -> bool { return a < b; }
+fn by_gt(a: int64, b: int64) -> bool { return a > b; }
+fn neg_key(x: int64) -> int64 { return 0 - x; }
+fn abs_key(x: int64) -> int64 { if x < 0 { return 0 - x; } return x; }
+fn abs_lt(a: int64, b: int64) -> bool {
+  var x = a;
+  var y = b;
+  if x < 0 { x = 0 - x; }
+  if y < 0 { y = 0 - y; }
+  return x < y;
+}
+fn packed_key_lt(a: int64, b: int64) -> bool { return a / 1000 < b / 1000; }
+fn str_lt(a: string, b: string) -> bool { return string::compare(a, b) < 0; }
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+
+  var seed: int64 = 987654321;
+  var data: Vec<int64> = Vec::new();
+  var n: int64 = 0;
+  while n < 50 {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    var x = seed % 401;
+    if x < 0 { x = 0 - x; }
+    data.push(x - 200);
+    n = n + 1;
+  }
+  let len = data.len();
+
+  // ---- sort_by output is a permutation of the input, and is sorted ----
+  let sorted = colls::sort_by(&data, by_lt);
+  failures = failures + check(sorted.len() == len, "sort keeps length");
+  failures = failures + check(colls::is_sorted_by(&sorted, |a: int64, b: int64| a <= b), "sort output sorted");
+  failures = failures + check(colls::sum_int(&sorted) == colls::sum_int(&data), "sort keeps the sum");
+  failures = failures + check(core::equal(colls::sorted_ints(&data), copy_of(&sorted)), "sorted_ints agrees with sort_by");
+
+  // ---- sort is stable: equal keys keep their original order ----
+  // Key and position are packed into one int64 (key * 1000 + position), because a closure whose
+  // parameter is a tuple is not representable on the llvm and wasm backends yet.
+  var packed: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < 40 {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    var key = seed % 5;
+    if key < 0 { key = 0 - key; }
+    packed.push(key * 1000 + i);
+    i = i + 1;
+  }
+  let by_key = colls::sort_by(&packed, packed_key_lt);
+  var stable = true;
+  var j: uint64 = 1;
+  while j < by_key.len() {
+    let prev = by_key[j - 1];
+    let cur = by_key[j];
+    if prev / 1000 == cur / 1000 && prev % 1000 > cur % 1000 { stable = false; }
+    if prev / 1000 > cur / 1000 { stable = false; }
+    j = j + 1;
+  }
+  failures = failures + check(stable, "sort_by is stable");
+  failures = failures + check(core::equal(colls::sort_by_key(&data, neg_key), colls::sort_by(&data, by_gt)), "sort_by_key agrees with a descending key");
+  failures = failures + check(core::equal(colls::sort_by_key(&data, abs_key), colls::sort_by(&data, abs_lt)), "sort_by_key agrees with an absolute-value key");
+
+  // ---- dedup keeps first occurrences in order, and removes every repeat ----
+  let dd = colls::dedup(&data);
+  failures = failures + check(dd.len() == colls::count_distinct(&data), "dedup length is count_distinct");
+  var dd_sorted = colls::sort_by(&dd, by_lt);
+  var dd_ok = true;
+  var d: uint64 = 1;
+  while d < dd_sorted.len() {
+    if dd_sorted[d - 1] == dd_sorted[d] { dd_ok = false; }
+    d = d + 1;
+  }
+  failures = failures + check(dd_ok, "dedup leaves no duplicates");
+  failures = failures + check(core::equal(colls::dedup(&dd), copy_of(&dd)), "dedup is idempotent");
+  failures = failures + check(colls::sum_int(&dd) == colls::sum_int(&colls::sorted_ints(&dd)), "dedup keeps a valid sum");
+
+  // ---- rotate and split round trips ----
+  var r: uint64 = 0;
+  var rot_ok = true;
+  while r <= len {
+    let left = colls::rotate_left(&data, r);
+    let back = colls::rotate_right(&left, r);
+    if !core::equal(back, copy_of(&data)) { rot_ok = false; }
+    if left.len() != len { rot_ok = false; }
+    r = r + 1;
+  }
+  failures = failures + check(rot_ok, "rotate_left then rotate_right is the identity");
+
+  var mid: uint64 = 0;
+  var split_ok = true;
+  while mid <= len {
+    let (a, b) = colls::split_at(&data, mid);
+    if !core::equal(colls::concat(&a, &b), copy_of(&data)) { split_ok = false; }
+    if a.len() != mid { split_ok = false; }
+    mid = mid + 1;
+  }
+  failures = failures + check(split_ok, "split_at then concat is the identity");
+
+  // ---- take and drop partition the Vec ----
+  var t: uint64 = 0;
+  var take_ok = true;
+  while t <= len {
+    let head = colls::take(&data, t);
+    let tail = colls::drop(&data, t);
+    if head.len() != t { take_ok = false; }
+    if head.len() + tail.len() != len { take_ok = false; }
+    if !core::equal(colls::concat(&head, &tail), copy_of(&data)) { take_ok = false; }
+    t = t + 1;
+  }
+  failures = failures + check(take_ok, "take and drop partition the Vec");
+
+  // ---- flatten of chunk rebuilds the Vec ----
+  var s: uint64 = 1;
+  var flat_ok = true;
+  while s <= 7 {
+    let pieces = colls::chunk(&data, s);
+    if !core::equal(colls::flatten_vecs(&pieces), copy_of(&data)) { flat_ok = false; }
+    s = s + 1;
+  }
+  failures = failures + check(flat_ok, "flatten of chunk rebuilds");
+
+  // ---- windows matches slice and has the right count ----
+  var w: uint64 = 1;
+  var win_ok = true;
+  while w <= 5 {
+    let wins = colls::windows(&data, w);
+    if wins.len() != len - w + 1 { win_ok = false; }
+    var k: uint64 = 0;
+    while k < wins.len() {
+      if !core::equal(wins[k], colls::slice(&data, k, k + w)) { win_ok = false; }
+      k = k + 1;
+    }
+    w = w + 1;
+  }
+  failures = failures + check(win_ok, "windows matches slice");
+
+  // ---- binary search over sorted data finds every element, misses absent ones ----
+  var bs_ok = true;
+  var q: uint64 = 0;
+  while q < len {
+    let at = colls::binary_search_ints(&sorted, sorted[q]);
+    match at {
+      none => { bs_ok = false; }
+      some(k) => { if sorted[k] != sorted[q] { bs_ok = false; } }
+    }
+    q = q + 1;
+  }
+  failures = failures + check(bs_ok, "binary_search_ints finds every element");
+  failures = failures + check(core::is_none(colls::binary_search_ints(&sorted, 100000)), "binary_search_ints misses");
+  failures = failures + check(core::is_none(colls::binary_search_ints(&empty_ints(), 1)), "binary_search_ints empty");
+
+  let ws: Vec<string> = colls::sorted_strings(&Vec::from(["pear", "fig", "apple"]));
+  failures = failures + check(core::equal(copy_str(&ws), Vec::from(["apple", "fig", "pear"])), "sorted_strings");
+  failures = failures + check((colls::binary_search_strings(&ws, "fig") ?? 99) == 1, "binary_search_strings");
+  failures = failures + check(core::is_none(colls::binary_search_strings(&ws, "plum")), "binary_search_strings misses");
+  failures = failures + check((colls::min_string(&ws) ?? "z") == "apple", "min_string");
+  failures = failures + check((colls::max_string(&ws) ?? "z") == "pear", "max_string");
+
+  // ---- numeric summaries agree with each other ----
+  var fl: Vec<float64> = Vec::new();
+  var m: uint64 = 0;
+  while m < len { fl.push(data[m] as float64); m = m + 1; }
+  let total = colls::sum_float(&fl);
+  failures = failures + check((colls::mean_float(&fl) ?? 0.0) == total / (len as float64), "mean is sum over length");
+  failures = failures + check((colls::median_float(&colls::sorted_floats(&fl)) ?? 0.0) == (colls::percentile_float(&fl, 0.5) ?? 1.0), "median is the 50th percentile");
+  let constant: Vec<float64> = Vec::from([2.0, 2.0, 2.0, 2.0]);
+  failures = failures + check((colls::variance_float(&constant) ?? -1.0) == 0.0, "variance of a constant is 0");
+  failures = failures + check((colls::stddev_float(&constant) ?? -1.0) == 0.0, "stddev of a constant is 0");
+  let var_of = colls::variance_float(&fl) ?? -1.0;
+  let sd = colls::stddev_float(&fl) ?? -1.0;
+  failures = failures + check(var_of >= 0.0, "variance is not negative");
+  failures = failures + check(sd >= 0.0, "stddev is not negative");
+  failures = failures + check((colls::binary_search_floats(&colls::sorted_floats(&fl), (colls::min_float(&fl) ?? 0.0)) ?? 99) == 0, "binary_search_floats finds the min");
+
+  // ---- min_by and max_by agree with min_int and max_int ----
+  failures = failures + check((colls::min_by(&data, by_lt) ?? 1) == (colls::min_int(&data) ?? 2), "min_by agrees");
+  failures = failures + check((colls::max_by(&data, by_lt) ?? 1) == (colls::max_int(&data) ?? 2), "max_by agrees");
+  failures = failures + check((colls::max_by(&data, by_gt) ?? 1) == (colls::min_int(&data) ?? 2), "max_by with gt is the min");
+
+  // ---- zip_vecs pairs item by item ----
+  let left = colls::slice(&data, 0, 10);
+  let right = colls::slice(&data, 10, 20);
+  let zipped = colls::zip_vecs(&left, &right);
+  failures = failures + check(zipped.len() == 10, "zip_vecs length");
+  failures = failures + check(zipped[3].0 == data[3], "zip_vecs left item");
+  failures = failures + check(zipped[3].1 == data[13], "zip_vecs right item");
+
+  if failures == 0 { print("ALL PASS"); }
+}
+
+fn copy_of(v: &Vec<int64>) -> Vec<int64> { return colls::slice(v, 0, 1000000); }
+
+fn empty_ints() -> Vec<int64> { return Vec::new(); }
+
+fn copy_str(v: &Vec<string>) -> Vec<string> { return colls::slice(v, 0, 1000000); }

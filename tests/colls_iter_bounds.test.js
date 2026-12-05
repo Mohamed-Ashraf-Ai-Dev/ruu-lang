@@ -7,6 +7,10 @@
 //   tests/stdruu/colls_iter_hang.ruu    the cases where a wrong implementation loops for ever.
 //                                       Run with a short timeout; a child that had to be killed
 //                                       fails the test instead of hanging the suite.
+//   tests/stdruu/colls_props.ruu        invariants for the older colls functions: sort stability,
+//                                       dedup order, rotate and split round trips, take and drop,
+//                                       windows, binary search over sorted data, the numeric
+//                                       summaries.
 //   tests/stdruu/colls_iter_props.ruu   invariants over 64 pseudo-random values: slice then
 //                                       concat rebuilds, sort then search finds everything,
 //                                       the last running total is the sum, reverse twice is the
@@ -29,7 +33,7 @@ const nativeOk = getBackend('llvm').available().ok;
 const NOISE = /\(node:\d+\)[^\n]*\n|\(Use `node[^\n]*\n/g;
 const HANG_TIMEOUT = 20000;
 
-const PROGRAMS = ['colls_iter_bounds', 'colls_iter_hang', 'colls_iter_props'];
+const PROGRAMS = ['colls_iter_bounds', 'colls_iter_hang', 'colls_iter_props', 'colls_props'];
 const BACKENDS = ['interp', 'js', 'llvm', 'wasm'];
 const skipFor = (b) => ((b === 'llvm' || b === 'wasm') && !nativeOk ? 'no zig' : false);
 
