@@ -632,6 +632,18 @@ try {
     // js backend emitted `R.runMain(undefined)` and the artifact died with a ReferenceError
     // instead of saying what was missing.
     if (!optimized.env.fns.has('main')) throw new MissingMain();
+    // `--emit-ir` on `build` was accepted and silently ignored: it was in KNOWN_FLAGS, so the
+    // flag passed validation, and then nothing read it. A caller who wrote
+    // `ruu build --emit-ir > program.ll` got an empty file and no error, which is worse than a
+    // missing flag because they believed they had the IR. It now prints the same two views
+    // `ruu run --emit-ir` prints, on stdout, and the build goes on to write exactly the
+    // artifacts it wrote before.
+    if (flags.has('--emit-ir') || flags.has('--emit-ir=raw')) {
+      const dump = flags.has('--emit-ir=raw')
+        ? compileFileToIr(file, { ...buildCtx, raw: true }).unit.program
+        : optimized.program;
+      writeSync(1, printIr(dump) + '\n');
+    }
     const target = flagValue('--target');
     const jniClass = flagValue('--jni-class');
     // Only an explicit root is baked in; otherwise the artifact confines fs:: to runtime cwd.

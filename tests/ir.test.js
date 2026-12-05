@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { readFileSync, mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { runSource, runFile, loadFile, Trap } from '../compiler/interpreter/interpreter.js';
 import { compileIr } from '../compiler/ir/lower.js';
 import { optimize } from '../compiler/ir/optimize.js';
@@ -165,4 +165,25 @@ test('ruu run --emit-ir prints the optimized IR and then runs the program', () =
   const raw = execFileSync(process.execPath, [bin, 'run', path, '--emit-ir=raw'], { encoding: 'utf8' });
   assert.match(raw, /^; ruu ir/);
   assert.match(raw, /fn fib/);
+});
+
+test('ruu build --emit-ir prints the IR and still writes the artifacts', () => {
+  // The flag was accepted on `build` and never read: the output was empty and the exit code
+  // was 0, so `ruu build --emit-ir > program.ll` produced an empty file that looked like a
+  // successful dump. Both halves are asserted here: the IR is on stdout, and the build still
+  // wrote what it writes without the flag.
+  const bin = new URL('../bin/ruu.js', import.meta.url).pathname;
+  const path = new URL('../examples/fib.ruu', import.meta.url).pathname;
+  const dir = mkdtempSync(join(tmpdir(), 'ruu-buildeir-'));
+  try {
+    for (const [flag, out] of [['--emit-ir', join(dir, 'opt')], ['--emit-ir=raw', join(dir, 'raw')]]) {
+      const r = spawnSync(process.execPath, [bin, 'build', path, '--backend=js', `--out=${out}`, flag], { encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /^; ruu ir/, `${flag}: the IR goes to stdout`);
+      assert.match(r.stdout, /fn fib\(n: uint32\)/, `${flag}: it is the program's own function`);
+      assert.ok(existsSync(join(out, 'program.mjs')), `${flag}: the js artifact was still written`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
