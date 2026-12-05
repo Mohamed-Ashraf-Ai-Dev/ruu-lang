@@ -347,6 +347,11 @@ export function installGlHost(host, doc) {
     gl_dispose: () => {
       loopOn = false; loopCtx = null;
       for (const rec of ctxs) if (rec) rec.$disposed = true;
+      // Release the GPU contexts too. A Restart builds a fresh canvas, so the old context is
+      // unreachable from the new run and would otherwise sit in Chrome's live-context budget
+      // until the browser evicts it: 30 Restarts of one gl page make Chrome log "Too many
+      // active WebGL contexts. Oldest context will be lost."
+      for (const rec of ctxs) if (rec && !rec.$released) { rec.$released = true; try { const ext = rec.gl.getExtension('WEBGL_lose_context'); if (ext) ext.loseContext(); } catch { /* already lost */ } }
       // Restart also drops this install's input listeners: the canvas hooks of every live
       // context (gl_destroy only covers contexts the program destroyed) and the document key
       // listeners. They would otherwise keep writing into this install's input and stack up on
