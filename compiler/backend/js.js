@@ -1346,7 +1346,10 @@ class Generator {
       for (let i = 0; i < fnText.length; i++) { const ch = fnText[i]; if (ch === '<') depth++; else if (ch === '>') depth--; else if (depth === 0 && ch === ':' && fnText[i + 1] === ':') { cut = i; i++; } }
       const [head, tail] = cut < 0 ? [fnText, undefined] : [fnText.slice(0, cut), fnText.slice(cut + 2)];
       // `Shape::Circle(2.0)` builds a variant; the checker gives it a function target too.
-      if (tail && this.env?.enums?.has(head)) return `R.variant(${JSON.stringify(head)}, ${JSON.stringify(tail)}, [${args}], ${this.where(e.callee)})`;
+      // An associated function on an enum is a call whose head is the enum name too, so the test has
+      // to be the variant list, not the enum: `Color::of(2)` is a call, `Color::R` a construction.
+      const enumInfo = tail ? this.env?.enums?.get(head) : null;
+      if (enumInfo && enumInfo.variants && enumInfo.variants.has(tail)) return `R.variant(${JSON.stringify(head)}, ${JSON.stringify(tail)}, [${args}], ${this.where(e.callee)})`;
       // `Vec<T>::new()` and `Vec<T>::from(a)` are natives, not IR functions.
       if (String(t.fn).startsWith('Vec<')) {
         const native = `vec_${String(t.fn).split('::').pop()}`;
