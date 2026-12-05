@@ -2384,6 +2384,16 @@ class Checker {
       this.err('E0310', `'${c.segments.join('::')}' calls into foreign code and may only be used inside an 'unsafe' block`, e);
     }
     const r = this.builtin(e, ct.params, ct.ret);
+    // testing::require traps on a failed Result, and both native backends need the first argument to
+    // be a Result block. A plain bool or string runs in the interpreter and on js and refuses at build
+    // time on llvm and wasm, so the type is settled here, where every lane sees the same located error.
+    if (c.type === 'Path' && c.segments.join('::') === 'testing::require' && e.args.length === 2) {
+      const a0 = e.args[0];
+      const a0info = a0 && a0.ty && a0.ty.k === 'named' ? this.instanceInfo?.get(a0.ty.name) : null;
+      if (a0 && a0.ty && !(a0info && a0info.base === 'Result')) {
+        this.err('E0200', `testing::require takes a Result as its first argument, not ${ty.show(a0.ty)}; use testing::check(condition, "message") to fail on a plain bool, or pass the Result a call returned`, a0);
+      }
+    }
     if (c.type === 'Path' && c.segments.join('::') === 'testing::eq') {
       for (const arg of e.args.slice(0, 2)) {
         if (arg.ty && this.containsFn(arg.ty)) this.err('E0200', `testing::eq cannot compare functions: the argument is ${ty.show(arg.ty)}; compare the values the function returns`, arg);
