@@ -1,0 +1,552 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// androidapi: the dynamic bridge. A program names an Android class, method or field at run time
+// and the wrapper performs the call with reflection, so a program can reach an Android API that
+// has no typed module without new Java and without rebuilding classes.dex.
+//
+//   import androidapi;
+//
+//   // a static field: android.os.Build.MODEL
+//   let model = androidapi::static_field("android.os.Build", "MODEL")?;
+//   let name = androidapi::as_string(model)?;
+//
+//   // a static method with an argument: Integer.toHexString(255) -> "ff"
+//   let hex = androidapi::static_call("java.lang.Integer", "toHexString",
+//       [androidapi::arg_int(255)])?;
+//
+//   // an object, then a method on it
+//   let list = androidapi::new_object("java.util.ArrayList", [])?;
+//   let h = androidapi::as_handle(list)?;
+//   androidapi::call(h, "add", [androidapi::arg_string("x")])?;
+//   androidapi::release(h)?;
+//
+// BATCHING: ONE ROUND TRIP FOR MANY CALLS
+//   Through the file channel a call costs a round trip, about 100 to 250 ms; the reflection itself
+//   is microseconds. So the cost is the trip, not the call, and run() puts many ops in one trip:
+//
+//   let rs = androidapi::run(Vec::from([
+//     androidapi::op_static_field("android.os.Build", "MODEL"),
+//     androidapi::op_static_field("android.os.Build", "MANUFACTURER"),
+//     androidapi::op_static_call("java.lang.Integer", "toHexString", [androidapi::arg_int(255)]),
+//   ]));
+//   // rs is a Vec<Result<Ref>> of the same length, in the same order. One op failing is an Err in
+//   // its own slot and does not touch the others.
+//
+//   A batch of 64 ops is one exchange; the cap is 64. The single-call functions below are one-op
+//   batches, so there is one code path and one answer parser for both.
+//
+// THIS IS THE ESCAPE HATCH, NOT THE FAST PATH
+//   The typed modules (android, channel, kit, gfx, sound, sqlite, ...) stay the normal way to draw,
+//   play sound or read a sensor: they are one C call, they are checked at compile time, and they
+//   are what the wrapper is built around. This module is for the API that has no typed module, and
+//   it is slower: a direct call costs microseconds of text protocol on top of the reflection, and a
+//   file-channel call costs a round trip. Neither belongs in a per-frame loop for many calls.
+//
+// THE TWO TRANSPORTS
+//   direct  in-process JNI call on the Ruu thread, no file. Fast, but off the UI thread: a View, a
+//           dialog or an Activity method called here throws, because Android insists on the UI
+//           thread for those. run_ui() exists for exactly that case.
+//   file    the wrapper's request file, handled on the UI thread, polled every 150 ms. Slower, and
+//           the only transport for UI work, and the fallback when the direct path is not there.
+//
+// WHEN THE WRAPPER DOES NOT ANSWER
+//   The file channel waits 10 seconds for an answer and then returns Err("androidapi::no_wrapper")
+//   for every op in the batch. It never blocks forever and never returns a made-up value. A wrapper
+//   that is wedged, or an APK whose classes.dex predates this module (it answers unknown_service),
+//   produces an error the program can show, not a silent hang. The direct path cannot hang: it is a
+//   function call, and it answers "error internal ..." instead of returning nothing.
+//
+// THE FILES STAY BOUNDED
+//   chan_req.txt and chan_resp.txt are overwritten whole on every exchange, never appended, so
+//   neither grows with the length of the session: each holds one request and one answer, and a
+//   batch is capped at 64 ops. The bridge does not write chan_evt.txt at all.
+//
+// WHAT IT CANNOT DO
+//   - No callbacks. A listener, a result handler, anything that calls back into Ruu, needs a
+//     registry in the wrapper and is not part of this surface yet.
+//   - No lifecycle and no permission dialog: reflection cannot answer a dialog. Use the channel's
+//     permreq / permcheck services for permissions and keep lifecycle work in the wrapper.
+//   - No hidden Android APIs. From Android 9 the platform refuses reflection on non-SDK
+//     interfaces, so a hidden method answers no_method even though it exists. Public APIs work.
+//   - No network off the UI thread: calls run on the wrapper's UI thread, so a call that does I/O
+//     throws NetworkOnMainThreadException. Use android::http_get for network.
+//
+// HANDLES
+//   An object comes back as a handle: an integer that stands for the live Java object inside the
+//   wrapper. Handles are not garbage collected. There is a cap (128) and the next object past it
+//   answers too_many_handles, so a program that forgets release() sees an error instead of growing
+//   until the process dies. A handle keeps its object alive: release an Activity or a Context
+//   handle when the program is done with it, or it leaks.
+//
+// ERRORS
+//   Err(e) with core::error_code(e) = "androidapi::<code>", where <code> is one of:
+//   no_class, no_method, no_field, not_static, not_instance, not_public, final_field, bad_arg,
+//   bad_handle, bad_index, not_array, ambiguous, threw, too_many_handles, unsupported_type,
+//   bad_op, internal, protocol, no_dir, io, no_wrapper, unknown_service.
+//   "threw" is the Android call itself throwing: core::error_message(e) is
+//   "<ExceptionClass>: <message>", e.g. "SecurityException: Permission Denial". "ambiguous" means
+//   two overloads fitted equally and the bridge refuses to guess; pass arg_as() on one argument to
+//   choose. "no_method" may also mean "it exists but is not public API".
+import android;
+
+// THE DIRECT PATH
+//   compiler/backend/android_bridge.c puts two functions in the same .so as this program: JNI_OnLoad
+//   caches the JavaVM and the wrapper's Bridge class once at load, and ruu_bridge_call() calls
+//   Bridge.direct(request) in-process. No request file, no poll, no UI thread. The text format is
+//   the same one the file channel uses, so a batch is still one exchange and one answer.
+//
+//   A build that does not link android_bridge.c has no such symbols, so a program that imports this
+//   module must be built for the wrapper (the APK lane links it). Where the direct path is not
+//   ready at run time (an APK whose classes.dex predates Bridge.direct), request() falls back to the
+//   file channel by itself; transport() says which one is in use.
+extern "C" fn ruu_bridge_ready() -> int64;
+extern "C" fn ruu_bridge_call(req: string) -> string;
+
+// One value that came back. kind is "void", "null", "bool", "int", "long", "float", "double",
+// "string" or "object"; text holds a string value, num an int or a handle, flag a bool.
+pub struct Ref {
+  pub kind: string,
+  pub text: string,
+  pub num: int64,
+  pub flag: bool,
+}
+
+// Round trips this program has made. One per batch, however many ops it held, which is how a test
+// can assert that ten calls cost one exchange.
+var exchange_count: int64 = 0;
+
+pub fn exchanges() -> int64 { return exchange_count; }
+
+fn wait_ms() -> int64 { return 10000; }
+
+fn dir_inner() -> Result<string> {
+  let d = os::env("GFX_DIR") ?? "";
+  if string::char_len(d) == 0 { return core::err("androidapi::no_dir", "GFX_DIR is not set: not running inside the Android wrapper"); }
+  return core::ok(d);
+}
+
+// Writes one request and waits for the answer, returning everything after "<id> " in the answer
+// file. The id is the millisecond clock: two identical requests cannot share one, because a round
+// trip takes at least 100 ms.
+fn request_file(payload: string) -> Result<string> {
+  match dir_inner() {
+    Err(e) => { return core::err("androidapi::no_dir", "GFX_DIR is not set: not running inside the Android wrapper"); }
+    Ok(dir) => {
+      let id = to_string(time::now_millis());
+      match fs::write_text(dir + "/chan_req.txt", id + " reflect " + payload) {
+        Ok(_) => { }
+        Err(e) => { return core::err("androidapi::io", "cannot write the request file"); }
+      }
+      exchange_count += 1;
+      let t0 = time::now_millis();
+      while time::now_millis() - t0 < wait_ms() {
+        android::sleep_ms(100);
+        match fs::read_text(dir + "/chan_resp.txt") {
+          Ok(t) => {
+            if (string::find(t, id + " ") ?? 99) == 0 {
+              let rest = match string::slice(t, string::char_len(id) + 1, string::char_len(t)) { Ok(r) => r, Err(e) => "" };
+              return core::ok(rest);
+            }
+          }
+          Err(e) => { }
+        }
+      }
+      return core::err("androidapi::no_wrapper", "the wrapper did not answer in 10 s: this build is not running inside the Android wrapper, or the wrapper is wedged");
+    }
+  }
+}
+
+// The in-process call. Ruu adopts the returned buffer and frees it (docs/C_ABI.md), so there is
+// nothing to release here.
+fn bridge_ready() -> bool {
+  var ready = false;
+  unsafe { ready = ruu_bridge_ready() != 0; }
+  return ready;
+}
+
+fn request_direct(payload: string) -> Result<string> {
+  exchange_count += 1;
+  var answer = "";
+  unsafe { answer = ruu_bridge_call(payload); }
+  if string::char_len(answer) == 0 {
+    return core::err("androidapi::protocol", "the direct bridge returned an empty answer");
+  }
+  return core::ok(answer);
+}
+
+// One exchange: direct when the wrapper is in this process, the request file otherwise.
+fn request(payload: string) -> Result<string> {
+  if bridge_ready() { return request_direct(payload); }
+  return request_file(payload);
+}
+
+// "direct" when calls go through the in-process bridge, "file" when they go through the request
+// file. A program can print it; a test can assert on it.
+pub fn transport() -> string {
+  if bridge_ready() { return "direct"; }
+  return "file";
+}
+
+// Runs ops in one exchange. The answer has one line per op, in order; a failing op is an Err in
+// its own slot. A transport failure gives every op the same Err, so the caller can tell "the
+// wrapper is not there" from "this call failed".
+pub fn run(ops: Vec<string>) -> Vec<Result<Ref>> {
+  return exchange(ops, false);
+}
+
+// The same batch, always through the request file, which the wrapper handles on its UI thread. Use
+// this for anything that insists on the UI thread: a View, a dialog, an Activity. The direct path
+// runs on the Ruu thread, so a View touched there throws.
+pub fn run_ui(ops: Vec<string>) -> Vec<Result<Ref>> {
+  return exchange(ops, true);
+}
+
+fn exchange(ops: Vec<string>, on_ui_thread: bool) -> Vec<Result<Ref>> {
+  if ops.len() == 0 { return Vec::new(); }
+  let payload = string::join(ops, "\n");
+  let answered = if on_ui_thread { request_file(payload) } else { request(payload) };
+  match answered {
+    Err(e) => {
+      var out: Vec<Result<Ref>> = Vec::new();
+      var i: uint64 = 0;
+      while i < ops.len() { out.push(core::err(core::error_code(e), core::error_message(e))); i += 1; }
+      return out;
+    }
+    Ok(text) => { return parse_answers(text); }
+  }
+}
+
+// The answer text as one Result per line. Public so the parser can be tested without a phone.
+pub fn parse_answers(text: string) -> Vec<Result<Ref>> {
+  var out: Vec<Result<Ref>> = Vec::new();
+  if string::char_len(text) == 0 { return out; }
+  let lines = string::split(text, "\n");
+  var i: uint64 = 0;
+  while i < lines.len() { out.push(parse_answer(lines[i])); i += 1; }
+  return out;
+}
+
+pub fn parse_answer(line: string) -> Result<Ref> {
+  let p = string::split(line, " ");
+  if p.len() == 0 { return core::err("androidapi::protocol", "empty answer line"); }
+  if p[0] == "ok" {
+    if p.len() < 2 { return core::ok(Ref { kind: "void", text: "", num: 0, flag: false }); }
+    return parse_value(p[1]);
+  }
+  if p[0] == "error" {
+    let code = if p.len() >= 2 { p[1] } else { "protocol" };
+    var detail = "";
+    var i: uint64 = 2;
+    while i < p.len() { if i > 2 { detail = detail + " "; } detail = detail + p[i]; i += 1; }
+    if code == "unknown_service" { detail = "the wrapper answered unknown_service: this APK carries a classes.dex without the reflect service"; }
+    return core::err("androidapi::" + code, detail);
+  }
+  return core::err("androidapi::protocol", "an answer line starts with ok or error, this one starts with '" + p[0] + "'");
+}
+
+// Turns one value token into a Ref. Public so it can be tested without a phone.
+pub fn parse_value(tok: string) -> Result<Ref> {
+  let n = string::char_len(tok);
+  if n == 0 { return core::err("androidapi::protocol", "empty value"); }
+  let tag = match string::slice(tok, 0, 1) { Ok(r) => r, Err(e) => "" };
+  let body = match string::slice(tok, 1, n) { Ok(r) => r, Err(e) => "" };
+  if tag == "v" { return core::ok(Ref { kind: "void", text: "", num: 0, flag: false }); }
+  if tag == "n" { return core::ok(Ref { kind: "null", text: "", num: 0, flag: false }); }
+  if tag == "z" { return core::ok(Ref { kind: "bool", text: "", num: 0, flag: body == "1" }); }
+  if tag == "i" { return core::ok(Ref { kind: "int", text: body, num: pint(body), flag: false }); }
+  if tag == "j" { return core::ok(Ref { kind: "long", text: body, num: pint(body), flag: false }); }
+  if tag == "f" { return core::ok(Ref { kind: "float", text: body, num: 0, flag: false }); }
+  if tag == "d" { return core::ok(Ref { kind: "double", text: body, num: 0, flag: false }); }
+  if tag == "s" { return core::ok(Ref { kind: "string", text: unescape(body), num: 0, flag: false }); }
+  if tag == "h" { return core::ok(Ref { kind: "object", text: "", num: pint(body), flag: false }); }
+  return core::err("androidapi::protocol", "unknown tag '" + tag + "' in '" + tok + "'");
+}
+
+fn pint(s: string) -> int64 {
+  match string::parse_int(s) {
+    Ok(v) => { return v; }
+    Err(e) => { return 0; }
+  }
+}
+
+// The first answer of a one-op exchange, as a plain Result.
+fn first(op: string) -> Result<Ref> {
+  let rs = run(Vec::from([op]));
+  if rs.len() == 0 { return core::err("androidapi::protocol", "no answer"); }
+  return match rs[0] { Ok(r) => core::ok(r), Err(e) => core::err(core::error_code(e), core::error_message(e)) };
+}
+
+// ---- arguments ---------------------------------------------------------------------------
+// An argument is one token: a tag and the value. arg_as() forces one parameter's type, which is
+// how an ambiguous overload is settled: arg_as("java.lang.Object", arg_null()).
+
+pub fn arg_int(v: int64) -> string { return "i" + to_string(v); }
+
+// A Java long. Same body, different tag, so the overload that takes a long is picked.
+pub fn arg_long(v: int64) -> string { return "j" + to_string(v); }
+
+pub fn arg_bool(v: bool) -> string { if v { return "z1"; } return "z0"; }
+
+pub fn arg_decimal(v: decimal) -> string { return "d" + to_string(v); }
+
+pub fn arg_string(v: string) -> string { return "s" + escape(v); }
+
+pub fn arg_null() -> string { return "n"; }
+
+pub fn arg_handle(h: int64) -> string { return "h" + to_string(h); }
+
+pub fn arg_as(type_name: string, value: string) -> string { return "T" + type_name + "=" + value; }
+
+// ---- ops ---------------------------------------------------------------------------------
+// An op is one request line. Build them with these, then hand a Vec of them to run().
+
+fn join_args(args: Vec<string>) -> string {
+  var out = "";
+  var i: uint64 = 0;
+  while i < args.len() { out = out + " " + args[i]; i += 1; }
+  return out;
+}
+
+pub fn op_static_call(cls: string, method: string, args: Vec<string>) -> string {
+  return "s " + cls + " " + method + join_args(args);
+}
+
+pub fn op_static_field(cls: string, field: string) -> string {
+  return "G " + cls + " " + field;
+}
+
+pub fn op_set_static_field(cls: string, field: string, value: string) -> string {
+  return "P " + cls + " " + field + " " + value;
+}
+
+pub fn op_new(cls: string, args: Vec<string>) -> string {
+  return "n " + cls + join_args(args);
+}
+
+pub fn op_call(handle: int64, method: string, args: Vec<string>) -> string {
+  return "m h" + to_string(handle) + " " + method + join_args(args);
+}
+
+pub fn op_field(handle: int64, name: string) -> string {
+  return "g h" + to_string(handle) + " " + name;
+}
+
+pub fn op_set_field(handle: int64, name: string, value: string) -> string {
+  return "p h" + to_string(handle) + " " + name + " " + value;
+}
+
+pub fn op_element(handle: int64, index: int64) -> string {
+  return "e h" + to_string(handle) + " " + to_string(index);
+}
+
+pub fn op_set_element(handle: int64, index: int64, value: string) -> string {
+  return "E h" + to_string(handle) + " " + to_string(index) + " " + value;
+}
+
+pub fn op_length(handle: int64) -> string { return "L h" + to_string(handle); }
+
+pub fn op_release(handle: int64) -> string { return "r h" + to_string(handle); }
+
+// ---- one call ----------------------------------------------------------------------------
+
+pub fn static_call(cls: string, method: string, args: Vec<string>) -> Result<Ref> {
+  return first(op_static_call(cls, method, args));
+}
+
+pub fn static_field(cls: string, field: string) -> Result<Ref> {
+  return first(op_static_field(cls, field));
+}
+
+pub fn set_static_field(cls: string, field: string, value: string) -> Result<Ref> {
+  return first(op_set_static_field(cls, field, value));
+}
+
+pub fn new_object(cls: string, args: Vec<string>) -> Result<Ref> {
+  return first(op_new(cls, args));
+}
+
+pub fn call(handle: int64, method: string, args: Vec<string>) -> Result<Ref> {
+  return first(op_call(handle, method, args));
+}
+
+pub fn field(handle: int64, name: string) -> Result<Ref> {
+  return first(op_field(handle, name));
+}
+
+pub fn set_field(handle: int64, name: string, value: string) -> Result<Ref> {
+  return first(op_set_field(handle, name, value));
+}
+
+pub fn element(handle: int64, index: int64) -> Result<Ref> {
+  return first(op_element(handle, index));
+}
+
+pub fn set_element(handle: int64, index: int64, value: string) -> Result<Ref> {
+  return first(op_set_element(handle, index, value));
+}
+
+pub fn length(handle: int64) -> Result<int64> {
+  match first(op_length(handle)) {
+    Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
+    Ok(r) => { return core::ok(r.num); }
+  }
+}
+
+// Frees a handle. Releasing one that is already gone is an error, not a silent no-op, so a double
+// release shows up where it happens.
+pub fn release(handle: int64) -> Result<bool> {
+  match first(op_release(handle)) {
+    Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
+    Ok(r) => { return core::ok(true); }
+  }
+}
+
+// How many handles are live and what the cap is, as "n=<used> cap=<cap>".
+pub fn live_handles() -> Result<string> {
+  match request("h") {
+    Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
+    Ok(t) => { return core::ok(t); }
+  }
+}
+
+// What a class has, so a program (or a model writing one) can look instead of guess. Signatures
+// read name(params):return with a leading * for static: "*max(int,int):int".
+pub fn signatures(cls: string) -> Result<string> {
+  return text_of("x " + cls);
+}
+
+pub fn signatures_of(cls: string, method: string) -> Result<string> {
+  return text_of("x " + cls + " " + method);
+}
+
+fn text_of(payload: string) -> Result<string> {
+  match request(payload) {
+    Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
+    Ok(t) => {
+      if (string::find(t, "ok ") ?? 99) == 0 {
+        return core::ok(match string::slice(t, 3, string::char_len(t)) { Ok(r) => r, Err(e) => "" });
+      }
+      return match parse_answer(t) { Ok(r) => core::ok(to_text(r)), Err(e) => core::err(core::error_code(e), core::error_message(e)) };
+    }
+  }
+}
+
+// ---- reading a value ---------------------------------------------------------------------
+
+pub fn kind_of(r: Ref) -> string { return r.kind; }
+
+pub fn is_null(r: Ref) -> bool { return r.kind == "null"; }
+
+pub fn as_string(r: Ref) -> Result<string> {
+  if r.kind == "string" { return core::ok(r.text); }
+  return core::err("androidapi::not_string", "the value is a " + r.kind);
+}
+
+pub fn as_int(r: Ref) -> Result<int64> {
+  if r.kind == "int" || r.kind == "long" { return core::ok(r.num); }
+  return core::err("androidapi::not_int", "the value is a " + r.kind);
+}
+
+pub fn as_bool(r: Ref) -> Result<bool> {
+  if r.kind == "bool" { return core::ok(r.flag); }
+  return core::err("androidapi::not_bool", "the value is a " + r.kind);
+}
+
+// A Java float or double. Ruu calls the type float64; a decimal is exact and a Java float is not,
+// so this is the honest one to hand back.
+pub fn as_float(r: Ref) -> Result<float64> {
+  if r.kind == "float" || r.kind == "double" { return string::parse_float(r.text); }
+  return core::err("androidapi::not_number", "the value is a " + r.kind);
+}
+
+pub fn as_handle(r: Ref) -> Result<int64> {
+  if r.kind == "object" { return core::ok(r.num); }
+  return core::err("androidapi::not_object", "the value is a " + r.kind);
+}
+
+// Any value as text, for a screen or a log. A handle prints as "object h7" because the bridge has
+// no idea how to render a Java object and will not pretend to.
+pub fn to_text(r: Ref) -> string {
+  if r.kind == "string" { return r.text; }
+  if r.kind == "int" || r.kind == "long" { return to_string(r.num); }
+  if r.kind == "float" || r.kind == "double" { return r.text; }
+  if r.kind == "bool" { if r.flag { return "true"; } return "false"; }
+  if r.kind == "null" { return "null"; }
+  if r.kind == "void" { return ""; }
+  return "object h" + to_string(r.num);
+}
+
+// ---- the escape that keeps a value one token ---------------------------------------------
+
+// A value travels as one space-separated token, so a space and the four characters that would
+// break the line have to be escaped. Only ASCII is escaped, so Arabic and every other non-ASCII
+// character goes through as it is. Public because the wrapper's Java side must agree exactly.
+pub fn escape(s: string) -> string {
+  var out = string::replace_all(s, "%", "%25");
+  out = string::replace_all(out, " ", "%20");
+  out = string::replace_all(out, "\n", "%0A");
+  out = string::replace_all(out, "\r", "%0D");
+  out = string::replace_all(out, "\t", "%09");
+  return out;
+}
+
+// The inverse, in the order that cannot double-decode: %25 last, so a value that was literally
+// "%20" comes back as "%20" and not as a space.
+pub fn unescape(s: string) -> string {
+  if (string::find(s, "%") ?? 99) == 99 { return s; }
+  var out = string::replace_all(s, "%20", " ");
+  out = string::replace_all(out, "%0A", "\n");
+  out = string::replace_all(out, "%0D", "\r");
+  out = string::replace_all(out, "%09", "\t");
+  out = string::replace_all(out, "%25", "%");
+  return out;
+}
+
+// ---- tests (ruu test) --------------------------------------------------------------------
+
+fn test_escape_round_trip() {
+  let cases = Vec::from(["", "plain", "a b", "50%", "a%20b", "line\nbreak", "tab\there", "محمد أشرف", "%25 %20"]);
+  var i: uint64 = 0;
+  while i < cases.len() {
+    let e = escape(cases[i]);
+    if (string::find(e, " ") ?? 99) != 99 { testing::fail("escape left a space in: " + cases[i]); }
+    if (string::find(e, "\n") ?? 99) != 99 { testing::fail("escape left a newline in: " + cases[i]); }
+    if unescape(e) != cases[i] { testing::fail("round trip changed: " + cases[i]); }
+    i += 1;
+  }
+}
+
+fn test_parse_value() {
+  match parse_value("s") { Ok(r) => { testing::check(r.kind == "string" && r.text == "", "empty string"); } Err(e) => { testing::fail("s"); } }
+  match parse_value("s%20x") { Ok(r) => { testing::check(r.text == " x", "escaped space"); } Err(e) => { testing::fail("s%20x"); } }
+  match parse_value("i-42") { Ok(r) => { testing::check(r.num == -42, "int"); } Err(e) => { testing::fail("i-42"); } }
+  match parse_value("j9000000000000") { Ok(r) => { testing::check(r.num == 9000000000000, "long"); } Err(e) => { testing::fail("j"); } }
+  match parse_value("z1") { Ok(r) => { testing::check(r.flag, "bool"); } Err(e) => { testing::fail("z1"); } }
+  match parse_value("h7") { Ok(r) => { testing::check(r.kind == "object" && r.num == 7, "handle"); } Err(e) => { testing::fail("h7"); } }
+  match parse_value("v") { Ok(r) => { testing::check(r.kind == "void", "void"); } Err(e) => { testing::fail("v"); } }
+  match parse_value("n") { Ok(r) => { testing::check(r.kind == "null", "null"); } Err(e) => { testing::fail("n"); } }
+  match parse_value("q9") { Ok(r) => { testing::fail("an unknown tag must not parse"); } Err(e) => { testing::check(core::error_code(e) == "androidapi::protocol", "unknown tag"); } }
+}
+
+// A batch answer of twelve lines, with the sixth op failing: every line keeps its own result and
+// the failure stays in its own slot.
+fn test_batch_answer_attribution() {
+  let text = "ok si7\nok sPixel%207\nok sff\nerror no_method nosuch/0\nok z1\nok h3\nok v\nok n\nok d1.5\nok j9000000000000\nok s\nok i0";
+  let rs = parse_answers(text);
+  testing::check(rs.len() == 12, "twelve answers");
+  match rs[0] { Ok(r) => { testing::check(r.num == 7, "op 0"); } Err(e) => { testing::fail("op 0"); } }
+  match rs[1] { Ok(r) => { testing::check(r.text == "Pixel 7", "op 1 keeps its own text"); } Err(e) => { testing::fail("op 1"); } }
+  match rs[3] { Ok(r) => { testing::fail("op 3 must be the failure"); } Err(e) => {
+      testing::check(core::error_code(e) == "androidapi::no_method", "op 3 code");
+      testing::check(core::error_message(e) == "nosuch/0", "op 3 detail");
+  } }
+  match rs[4] { Ok(r) => { testing::check(r.flag, "op 4 still answered"); } Err(e) => { testing::fail("op 4"); } }
+  match rs[5] { Ok(r) => { testing::check(r.num == 3, "op 5 handle"); } Err(e) => { testing::fail("op 5"); } }
+  match rs[11] { Ok(r) => { testing::check(r.num == 0, "op 11"); } Err(e) => { testing::fail("op 11"); } }
+}
+
+fn test_unknown_service_hint() {
+  match parse_answer("error unknown_service ") {
+    Ok(r) => { testing::fail("unknown_service must be an error"); }
+    Err(e) => { testing::check(core::error_code(e) == "androidapi::unknown_service", "code"); }
+  }
+}

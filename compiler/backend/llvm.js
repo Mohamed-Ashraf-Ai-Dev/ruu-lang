@@ -33,6 +33,12 @@ import { UNICODE_CASE_C } from './unicode_case.js';
 import { sourceDir as sourceDirOf } from './js.js';
 import { show as showType } from '../types/types.js';
 
+// The direct JNI bridge (compiler/backend/android_bridge.c), compiled into every Android program
+// .so right after the runtime. It stays a C file instead of a template string because a table of
+// JNI function pointers is exactly the kind of thing that has to be generated from a real jni.h
+// and run against a real JVM (tests/bridge_host.test.js) rather than retyped by hand.
+const ANDROID_BRIDGE_C = readFileSync(new URL('./android_bridge.c', import.meta.url), 'utf8');
+
 // Integers the backend represents in one 64-bit word. Wider types need a multi-word
 // representation this version does not have, so they are refused instead of truncated.
 const INT_TYPES = new Set(['int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64']);
@@ -2446,9 +2452,15 @@ function crossEmit(zig, ll, target, opts, prof) {
     if (target.kind === 'android') {
       const cls = opts.jniClass ?? 'dev.ruu.Program';
       if (!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(cls)) throw new UnsupportedByBackend('llvm', null, `--jni-class '${cls}' is not a Java class name`);
+      // The bridge goes in before the JNI entries: JNI_OnLoad is what caches the JavaVM and the
+      // wrapper class, and androidapi needs it whether or not the program draws anything.
+      rt += "\n" + ANDROID_BRIDGE_C;
       const sym = jniName(cls, 'run');
       rt += `\n// JNI entry: static native int run() on ${cls}. env and clazz are unused.\nint ${sym}(void* env, void* clazz) { return ruu_run(); }\n`;
-      let exported = `ruu_run; ${sym};`;
+      // JNI_OnLoad must stay a dynamic symbol: the loader finds it with dlsym, and a local one is
+      // never called, which would leave the bridge uninitialised and every androidapi call on the
+      // slow file channel with no error to show for it.
+      let exported = `ruu_run; ${sym}; JNI_OnLoad; ruu_bridge_ready; ruu_bridge_call;`;
       if (opts.androidGfx) {
         const ssym = jniName(cls, 'nativeSurface');
         rt += `\n// JNI entry: static native void nativeSurface(android.view.Surface) on ${cls}: hands the window to the GLES2 layer (RUU_GFX).\nextern void ruu_gfx_set_surface(void*, void*);\nvoid ${ssym}(void* env, void* clazz, void* surf) { ruu_gfx_set_surface(env, surf); }\n`;

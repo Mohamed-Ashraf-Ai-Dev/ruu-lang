@@ -113,6 +113,109 @@ ringtone last resort) and the reboot re-arm. That script has not been run on any
 yet: treat every one of these calls as host-verified only until it is, and say which runtime it
 ran on when it is.
 
+## androidapi: the dynamic bridge
+
+`import androidapi;` (compiler/stdruu/androidapi.ruu) reaches Android APIs that have no typed
+service in the wrapper. A program names a class, a method or a field at run time and the wrapper
+performs the call with reflection, so a new device feature does not need a new Java method and a
+new `classes.dex`. The typed services above stay the fast path; this is the escape hatch beside
+them, and it changes none of them.
+
+| call | what it does |
+| --- | --- |
+| `static_field(cls, field)` | reads a static field: `static_field("android.os.Build", "MODEL")` |
+| `static_call(cls, method, args)` | calls a static method: `static_call("java.lang.Integer", "toHexString", Vec::from([arg_int(255)]))` |
+| `new_object(cls, args)` | constructs one and returns its handle |
+| `call(h, method, args)` / `field(h, name)` / `set_field(h, name, v)` | an instance method or field through a handle |
+| `length(h)` / `element(h, i)` / `set_element(h, i, v)` | an array is a handle like any other object |
+| `release(h)` / `live_handles()` | frees one; how many are live and what the cap is |
+| `signatures(cls)` / `signatures_of(cls, method)` | what the class actually has, as `*max(int,int):int` |
+| `set_static_field(cls, field, v)` | writes a static field |
+| `run(Vec::from([op_..., op_...]))` | many ops in one exchange |
+| `run_ui(Vec::from([...]))` | the same batch, forced onto the wrapper's UI thread |
+| `transport()` | `"direct"` or `"file"`: which transport calls are using |
+
+Arguments are built with `arg_int`, `arg_long`, `arg_bool`, `arg_decimal`, `arg_string`,
+`arg_null` and `arg_handle`; `arg_as(type, value)` forces one parameter's type.
+
+**Two transports, one protocol.** The request and the answer are the same text either way; only
+the road differs, and `transport()` says which one is in use.
+
+| transport | how | when |
+| --- | --- | --- |
+| direct | `compiler/backend/android_bridge.c` is compiled into the program's own `.so`. `JNI_OnLoad` caches the `JavaVM`, the `Bridge` class and its `direct` method once at load; `ruu_bridge_call()` attaches Ruu's thread on first use and calls `Bridge.direct(request)` in-process. | every call, when the bridge is there |
+| file | `chan_req.txt` in, `chan_resp.txt` out, handled on the wrapper's UI thread and polled every 150 ms. | UI work (`run_ui`), and the fallback when the direct path is not ready |
+
+Host measurements, a desktop JVM and not a phone: reflection with cached ids 82 ns, the text
+protocol on top of it 3.2 us, the direct call 3.8 us at the C entry and 19 us end to end from Ruu
+(building the request text and parsing the answer included), and the file channel 145 ms mean
+(min 100, max 201). The transport was the cost, not the reflection, which is why the direct path
+exists. Nothing here is a device number: on ART the direct call will be some other number of
+microseconds, and the ratio is what matters.
+
+The class must be resolved in `JNI_OnLoad` and not later: `FindClass` on a thread attached with
+`AttachCurrentThread` looks in the system class loader, which cannot see app classes, so
+`dev.ruu.app0.Bridge` would not be found there. `JNI_OnLoad` also has to stay a dynamic symbol in
+the program `.so`, or the loader never calls it and every call silently falls back to the file.
+
+**One exchange for many calls.** Through the file channel a call costs about 150 to 250 ms, which
+is the wrapper's file poll (150 ms) plus the Ruu-side wait (100 ms); the reflection itself is
+microseconds. So `run()` sends N ops in one request and gets N answers back, one per line, in
+order, each `ok <value>` or `error <code> <detail>`. A batch of 64 ops is one exchange; the cap is
+64 and a bigger request is refused whole. A failing op is an error in its own slot and the ops
+around it still answer. On the direct path a batch still saves the per-call entry and attach check,
+but the reason it exists is the file channel: a screen that reads twenty values pays one trip, not
+twenty.
+
+**What it will not do.** No callbacks: a listener cannot call back into Ruu yet, so anything that
+calls you later still needs a typed service. No lifecycle and no permission dialog: reflection
+cannot answer a dialog, so those stay `channel` services (`perm_request`, `perm_granted`). No
+hidden APIs: from Android 9 the platform refuses reflection on non-SDK interfaces, so a hidden
+method answers `no_method` even though it exists. The bridge never calls `setAccessible` and reads
+only public members, which is why the blocklist arrives as an error and not as a crash. **Threads:**
+the direct path runs on the Ruu thread, so a call that insists on the UI thread (a `View`, a dialog,
+an `Activity` method) throws there and belongs in `run_ui()`, which goes through the file channel and
+the UI thread. A call that does network I/O throws `NetworkOnMainThreadException` on the UI thread
+and is not a way around that: use `android::http_get` for network.
+
+**Handles.** An object, arrays included, comes back as an integer handle standing for the live Java
+object inside the wrapper. Handles are not garbage collected: the table is capped at 128 and the
+next object past it answers `too_many_handles`, so a missing `release()` shows up as an error
+instead of silent growth. A handle keeps its object alive, so a held Activity handle holds the
+Activity.
+
+**When the wrapper does not answer.** A request waits 10 s and then returns
+`androidapi::no_wrapper` for every op in it. It never blocks forever and never returns a made-up
+value. An APK whose `classes.dex` predates this service answers `unknown_service`, which the module
+reports with a message naming the stale dex.
+
+**The files stay bounded.** `chan_req.txt` and `chan_resp.txt` are overwritten whole on every
+exchange, never appended, so neither grows with the length of the session: each holds one request
+and one answer, and a batch is capped at 64 ops. The bridge never writes `chan_evt.txt`.
+
+**Errors.** `core::error_code(e)` is `androidapi::<code>`, one of `no_class`, `no_method`,
+`no_field`, `not_static`, `not_instance`, `not_public`, `final_field`, `bad_arg`, `bad_handle`,
+`bad_index`, `not_array`, `ambiguous`, `threw`, `too_many_handles`, `unsupported_type`, `bad_op`,
+`internal`, `protocol`, `no_dir`, `io`, `no_wrapper`. `threw` carries the platform's own exception
+as `<ExceptionClass>: <message>`, e.g. `SecurityException: Permission Denial`. `ambiguous` means two
+overloads fitted equally: the bridge refuses to guess which one was meant, and `arg_as()` on one
+argument settles it. `no_method` can also mean "it exists but is not public API".
+
+**Ask before you invent.** `signatures("android.bluetooth.BluetoothAdapter")` answers the public
+methods that exist on the phone in front of you. A program, or a model writing one, should call it
+before reaching for an API it is not sure about: a call to a method that is not there compiles and
+then fails at run time, which is worse than knowing in advance.
+
+**Level of proof.** The Java compiles against the API 35 `android.jar` at the same source level
+`tools/build-wrapper.sh` uses. The protocol, the value model, batch attribution, the handle cap and
+every error code are covered by a JVM harness that runs without a phone (`tests/bridge_jvm.test.js`),
+and the direct path is covered end to end by `tests/bridge_host.test.js`: a real JVM, the real
+`android_bridge.c`, and a real Ruu program built with `--target=host`, asserting one exchange for a
+batch of twelve mixed ops, a failure that stays in its own slot, the handle path, a signature query,
+the refusal of a character outside the BMP, and twenty thousand calls through the whole path. The
+JNI function tables are generated from a real `jni.h` by `tools/gen-jni-table.mjs` rather than
+retyped. It has **not** run on a device yet: treat every call above as host-verified only until it
+does, and say which runtime a device run used.
 ## The wrapper keeps its own package
 
 `classes.dex` is the prebuilt wrapper, used verbatim: its classes stay in `dev.ruu.app0`, the
