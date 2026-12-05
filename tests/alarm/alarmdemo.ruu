@@ -196,6 +196,22 @@ fn do_media() -> bool {
         Ok(n) => { print("alarmdemo rec stopped bytes=" + to_string(n)); }
         Err(e) => { print("alarmdemo rec stop_error=" + e.code + " " + e.message); }
       }
+      // The auto-stop is a promise of its own: start with a short max_ms, wait past it, then read
+      // the file the recorder closed by itself. Only here, where recording is permitted at all: the
+      // refused run must stay a clean perm_denied. record_stop cannot report a recording that has
+      // already ended, so the size is read from the file.
+      let rec2 = d + "/rec2.m4a";
+      match channel::record_start(rec2, 1200) {
+        Ok(b2) => {
+          print("alarmdemo rec2 started=" + to_string(b2));
+          android::sleep_ms(2400);
+          match fs::size(rec2) {
+            Ok(n) => { print("alarmdemo rec2 autostop bytes=" + to_string(n)); }
+            Err(e) => { print("alarmdemo rec2 size_error=" + e.code + " " + e.message); ok = false; }
+          }
+        }
+        Err(e) => { print("alarmdemo rec2 error=" + e.code + " " + e.message); ok = false; }
+      }
     }
     Err(e) => { print("alarmdemo rec error=" + e.code + " " + e.message); }
   }

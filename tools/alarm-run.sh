@@ -243,6 +243,8 @@ media2=$(adb logcat -d -s ruu:I 2>/dev/null | grep -F 'alarmdemo ' | tail -30)
 printf '%s\n' "$media2" | tee -a "$LOG"
 printf '%s\n' "$media2" | grep -qE 'alarmdemo rec started=true' || fail "recording did not start with RECORD_AUDIO granted: $media2"
 printf '%s\n' "$media2" | grep -qE 'alarmdemo rec stopped bytes=[1-9][0-9]*' || fail "the recording produced no bytes: $media2"
+# The auto-stop is a separate promise: the recorder must close its own file and leave bytes in it.
+printf '%s\n' "$media2" | grep -qE 'alarmdemo rec2 autostop bytes=[1-9][0-9]*' || fail "the auto-stop left no bytes in its file: $media2"
 # The saved file must exist where a user would find it, not only in the app's own directory.
 saved=$(adb shell ls -1 /sdcard/Download/Ruu 2>/dev/null | tr -d '\r')
 case "$saved" in
