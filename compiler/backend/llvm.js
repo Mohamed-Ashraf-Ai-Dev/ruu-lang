@@ -41,6 +41,19 @@ const FLOAT_TYPES = new Set(['float32', 'float64']);
 
 // Where `zig cc` can come from, in order: an explicit override, the PATH, then the
 // location docs/BACKENDS.md tells the reader to unpack it.
+// The version string of a zig binary, or null when it does not run.
+function zigVersionOf(path) {
+  try {
+    return String(execFileSync(path, ['version'], { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8' })).trim().split('\n')[0].trim();
+  } catch { return null; }
+}
+// The "major.minor" of a zig version, which is the part the C flags and the wasm/llvm targets follow.
+function zigMajorMinor(v) {
+  const m = /^(\d+)\.(\d+)/.exec(v ?? '');
+  return m ? `${m[1]}.${m[2]}` : null;
+}
+const ZIG_REQUIRED = '0.17';
+
 function findZig() {
   const candidates = [];
   if (process.env.RUU_ZIG) candidates.push(process.env.RUU_ZIG);
@@ -877,8 +890,22 @@ export default {
   native: true,
 
   available() {
-    if (findZig()) return { ok: true };
-    return { ok: false, reason: 'zig cc not found (set RUU_ZIG, put zig on the PATH, or see docs/BACKENDS.md for the download)' };
+    const zig = findZig();
+    if (!zig) {
+      // A RUU_ZIG that points at nothing is the common case on Termux, and the generic advice
+      // reads as advice the user already took, so say what the variable holds and that no zig ran there.
+      const want = process.env.RUU_ZIG;
+      if (want) return { ok: false, reason: `RUU_ZIG is set to '${want}', and no zig ran there: fix that path, put zig on the PATH, or see docs/BACKENDS.md for the download` };
+      return { ok: false, reason: 'zig cc not found (set RUU_ZIG, put zig on the PATH, or see docs/BACKENDS.md for the download)' };
+    }
+    // zig's C API and flags move every release, so the toolchain is pinned: say which one this
+    // build wants and which one it found, rather than letting zig cc fail with its own output.
+    const v = zigVersionOf(zig);
+    const mm = zigMajorMinor(v);
+    if (mm && mm !== ZIG_REQUIRED) {
+      return { ok: false, reason: `zig ${v} at ${zig} is not the toolchain this backend is built against: it needs zig ${ZIG_REQUIRED}.x, found ${v} (docs/BACKENDS.md has the download)` };
+    }
+    return { ok: true };
   },
 
   // emit() runs the whole pipeline because assembling and linking are part of producing
