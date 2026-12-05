@@ -6,7 +6,7 @@ export class LexError extends Error {
     super(`${line}:${col}: ${message}`);
     this.line = line;
     this.col = col;
-    this.code = 'E0001';
+    this.code = 'E0400';
   }
 }
 

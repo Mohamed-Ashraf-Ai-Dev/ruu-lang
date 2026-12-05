@@ -242,17 +242,60 @@ class Checker {
     if(t.k==='named'&&!seen.has(t.name)){seen.add(t.name);const fields=t.kind==='struct'?[...(this.structs.get(t.name)?.fields.values()??[])]:[...(this.enums.get(t.name)?.variants.values()??[])].flat();return fields.some(x=>this.hasReference(x,seen));}return false;
   }
   // ` (did you mean 'x'?)` for the closest name in scope, or '' when nothing is close.
+  // Closest candidate(s) to `name` among `cands`, as a message suffix; '' when none is close.
+  suggest(name, cands, many = 3) {
+    const list = [...new Set(cands)].filter((c) => typeof c === 'string' && c !== name && !c.startsWith('__'));
+    const limit = name.length <= 3 ? 1 : 2;
+    const near = list.filter((c) => Math.abs(c.length - name.length) <= limit
+      && (editDistance(c, name) <= limit || c.toLowerCase() === name.toLowerCase()))
+      .sort((a, b) => editDistance(a, name) - editDistance(b, name) || a.localeCompare(b));
+    if (!near.length) return '';
+    if (near.length === 1) return ` (did you mean '${near[0]}'?)`;
+    return ` (did you mean ${near.slice(0, many).map((n) => `'${n}'`).join(', ')}?)`;
+  }
+
   didYouMean(name) {
     const cands = new Set();
     for (const sc of this.scopes) for (const k of sc.keys()) cands.add(k);
     for (const k of this.globals.keys()) cands.add(k);
     for (const k of this.consts.keys()) cands.add(k);
     for (const k of this.fns.keys()) cands.add(k);
-    const limit = name.length <= 3 ? 1 : 2;
-    const near = [...cands].filter((c) => typeof c === 'string' && c !== name && !c.startsWith('__') && Math.abs(c.length - name.length) <= limit
-      && (editDistance(c, name) <= limit || c.toLowerCase() === name.toLowerCase()))
-      .sort((a, b) => editDistance(a, name) - editDistance(b, name) || a.localeCompare(b));
-    return near.length ? ` (did you mean '${near[0]}'?)` : '';
+    return this.suggest(name, cands, 1);
+  }
+
+  // Every type name a `NamedType` may resolve to.
+  typeNames() {
+    const s = new Set();
+    for (const k of this.structs.keys()) s.add(k);
+    for (const k of this.enums.keys()) s.add(k);
+    for (const k of this.traits.keys()) s.add(k);
+    for (const k of this.aliases.keys()) s.add(k);
+    for (const k of this.genericTypes.keys()) s.add(k);
+    for (const k of ty.PRIM_NAMES) s.add(k);
+    return s;
+  }
+
+  didYouMeanType(name) { return this.suggest(name, this.typeNames()); }
+
+  didYouMeanTrait(name) { return this.suggest(name, this.traits.keys()); }
+
+  didYouMeanField(typeName, name) {
+    const info = this.structs.get(typeName);
+    return info ? this.suggest(name, info.fields.keys()) : '';
+  }
+
+  didYouMeanMethod(typeName, name) {
+    const cands = new Set();
+    for (const k of this.methods.get(typeName)?.keys() ?? []) cands.add(k);
+    for (const k of this.methodTemplates.get(typeName)?.keys() ?? []) cands.add(k);
+    return this.suggest(name, cands);
+  }
+
+  didYouMeanVariant(typeName, name) {
+    const info = this.enums.get(typeName);
+    const cands = new Set(info ? info.variants.keys() : []);
+    for (const k of this.methods.get(typeName)?.keys() ?? []) cands.add(k);
+    return this.suggest(name, cands);
   }
 
   lookup(name) {
@@ -404,7 +447,7 @@ class Checker {
       case 'FnType': return ty.fnType(t.params.map((p) => this.resolveType(p)), t.ret ? this.resolveType(t.ret) : UNIT);
       case 'DynType': {
         const name = this.typeName(t.name);
-        if (!this.traits.has(name)) return this.err('E0101', `unknown trait '${t.name}'`, t);
+        if (!this.traits.has(name)) return this.err('E0101', `unknown trait '${t.name}'${this.didYouMeanTrait(name)}`, t);
         return ty.dynType(name);
       }
       case 'NamedType': {
@@ -428,7 +471,7 @@ class Checker {
           if (!al.ty) { al.resolving = true; al.ty = this.resolveType(al.node.ty); al.resolving = false; }
           return al.ty;
         }
-        return this.err('E0101', `unknown type '${t.name}'`, t);
+        return this.err('E0101', `unknown type '${t.name}'${this.didYouMeanType(t.name)}`, t);
       }
     }
     return ERR;
@@ -686,7 +729,7 @@ class Checker {
     let ok = true;
     generics.forEach((g, i) => {
       for (const b of g.bounds) {
-        if (!this.traits.has(b.name)) { this.err('E0101', `unknown trait '${b.name}'`, b); ok = false; }
+        if (!this.traits.has(b.name)) { this.err('E0101', `unknown trait '${b.name}'${this.didYouMeanTrait(b.name)}`, b); ok = false; }
         else if (!this.implements(args[i], b.name)) {
           this.err('E0230', `type ${ty.show(args[i])} does not implement trait '${b.name}' (required by '${g.name}')`, at);
           ok = false;
@@ -1008,7 +1051,7 @@ class Checker {
     const seen = new Set();
     e.fields.forEach((f, i) => {
       const want = info.fields.get(f.name);
-      if (!want) return void this.err('E0208', `struct '${g.name}' has no field '${f.name}'`, e);
+      if (!want) return void this.err('E0208', `struct '${g.name}' has no field '${f.name}'${this.didYouMeanField(inst.name, f.name)}`, e);
       if (info.pubFields && !info.pubFields.has(f.name) && !this.sameModule(info.node, e)) { seen.add(f.name); return void this.memberPrivate(`field '${f.name}'`, g.name, e); }
       if (seen.has(f.name)) this.err('E0102', `field '${f.name}' given twice`, e);
       seen.add(f.name);
@@ -1057,7 +1100,14 @@ class Checker {
         if (m) { found = { im, m }; break; }
       }
     }
-    if (!found) { typed(); return this.err('E0100', `type '${base}' has no variant or associated function '${name}'`, e); }
+    if (!found) {
+      typed();
+      const vc = new Set((g.variants ?? []).map((v) => v.name));
+      for (const im of this.genericImpls) {
+        if (im.target.type === 'NamedType' && im.target.name === base) for (const x of im.methods) vc.add(x.name);
+      }
+      return this.err('E0100', `type '${base}' has no variant or associated function '${name}'${this.suggest(name, vc)}`, e);
+    }
     const { im, m } = found;
     const params = new Set(im.generics.map((x) => x.name));
     const binds = new Map();
@@ -1088,7 +1138,7 @@ class Checker {
   conform(it, table) {
     if (it.trait.args.length) return void this.unsupported('generic traits', it);
     const trait = this.traits.get(it.trait.name);
-    if (!trait) return void this.err('E0101', `unknown trait '${it.trait.name}'`, it.trait);
+    if (!trait) return void this.err('E0101', `unknown trait '${it.trait.name}'${this.didYouMeanTrait(it.trait.name)}`, it.trait);
     const mine = (name) => { const s = table.get(name); return s && it.methods.includes(s.node) ? s : null; };
     for (const tm of trait.methods) {
       const im = mine(tm.name);
@@ -1790,7 +1840,7 @@ class Checker {
       const gen = this.genericTypes.get(tn);
       if (gen) {
         const v = gen.type === 'Enum' ? gen.variants.find((x) => x.name === segs[1]) : null;
-        if (!v) return this.err('E0100', `type '${tn}' has no variant '${segs[1]}'`, e);
+        if (!v) return this.err('E0100', `type '${tn}' has no variant '${segs[1]}'${this.didYouMeanVariant(tn, segs[1])}`, e);
         if (v.fields.length) return this.err('E0217', `variant '${segs[1]}' carries data; call it like a function`, e);
         const info = exp && exp.k === 'named' ? this.instanceInfo.get(exp.name) : null;
         if (!info || info.base !== tn) return this.err('E0231', `cannot infer the type arguments of '${tn}' for '${segs[1]}'; annotate the type`, e);
@@ -1809,8 +1859,8 @@ class Checker {
         e.resolvedSegs = [tn, segs[1]];
         return ty.fnType(m.params.map((p) => p.ty), m.ret);
       }
-      if (this.enums.has(tn)) return this.err('E0100', `enum '${tn}' has no variant or function '${segs[1]}'`, e);
-      if (this.structs.has(tn)) return this.err('E0100', `type '${tn}' has no associated function '${segs[1]}'`, e);
+      if (this.enums.has(tn)) return this.err('E0100', `enum '${tn}' has no variant or function '${segs[1]}'${this.didYouMeanVariant(tn, segs[1])}`, e);
+      if (this.structs.has(tn)) return this.err('E0100', `type '${tn}' has no associated function '${segs[1]}'${this.didYouMeanMethod(tn, segs[1])}`, e);
     }
     return this.err('E0100', `unknown name '${segs.join('::')}'`, e);
   }
@@ -1822,13 +1872,13 @@ class Checker {
     if(['JoinInt64','SenderInt64','ReceiverInt64','AtomicInt64','MutexInt64','FutureInt64','TaskInt64','AtomicBool','SenderString','ReceiverString','SenderBytes','ReceiverBytes'].includes(sname))return this.err('E0800','concurrency handles are opaque and cannot be constructed',e);
     if (e.path.length === 1 && ['Map', 'StrMap', 'StrSet'].includes(sname)) return this.err('E0801', `${sname} is a library collection and cannot be built with a struct literal; use collections::${sname === 'Map' ? 'map_new' : sname === 'StrMap' ? 'smap_new' : 'set_new'}()`, e);
     if (e.path.length !== 1 || !this.structs.has(sname)) {
-      return this.err('E0101', `unknown struct '${e.path.join('::')}'`, e);
+      return this.err('E0101', `unknown struct '${e.path.join('::')}'${this.didYouMeanType(sname)}`, e);
     }
     e.resolved = sname;
     const info = this.structs.get(sname);
     const seen = new Set();
     for (const f of e.fields) {
-      if (!info.fields.has(f.name)) { this.err('E0208', `struct '${e.path[0]}' has no field '${f.name}'`, e); this.expr(f.value, null); continue; }
+      if (!info.fields.has(f.name)) { this.err('E0208', `struct '${e.path[0]}' has no field '${f.name}'${this.didYouMeanField(sname, f.name)}`, e); this.expr(f.value, null); continue; }
       if (info.pubFields && !info.pubFields.has(f.name) && !this.sameModule(info.node, e)) { seen.add(f.name); this.memberPrivate(`field '${f.name}'`, sname, e); this.expr(f.value, null); continue; }
       if (seen.has(f.name)) this.err('E0102', `field '${f.name}' given twice`, e);
       seen.add(f.name);
@@ -2291,7 +2341,7 @@ class Checker {
         if (c.name === 'len') hint = "; use len(s) or string::char_len(s)";
         else if (lib.length) hint = `; strings use the library function ${lib[0]}(s, ...)`;
       }
-      return this.err('E0225', `type '${base.name}' has no method '${c.name}'${hint}`, e);
+      return this.err('E0225', `type '${base.name}' has no method '${c.name}'${hint}${this.didYouMeanMethod(base.name, c.name)}`, e);
     }
     if (!this.memberVisible(m.node, e)) {
       untyped();
@@ -2320,7 +2370,7 @@ class Checker {
     const c = e.callee;
     const untyped = () => e.args.forEach((a) => this.expr(a, null));
     const sig = this.traitSigs.get(base.name)?.get(c.name);
-    if (!sig) { untyped(); return this.err('E0225', `trait '${base.name}' has no method '${c.name}'`, e); }
+    if (!sig) { untyped(); return this.err('E0225', `trait '${base.name}' has no method '${c.name}'${this.suggest(c.name, this.traitSigs.get(base.name)?.keys() ?? [])}`, e); }
     const st = sig.params[0]?.ty;
     const mode = st && st.k === 'ref' ? (st.mut ? 'refmut' : 'ref') : 'value';
     if (mode === 'value') {
@@ -2457,7 +2507,7 @@ class Checker {
     if (ot.k === 'named' && ot.kind === 'struct') {
       const info = this.structs.get(ot.name);
       const t = info.fields.get(name);
-      if (!t) return this.err('E0208', `struct '${ot.name}' has no field '${name}'`, n);
+      if (!t) return this.err('E0208', `struct '${ot.name}' has no field '${name}'${this.didYouMeanField(ot.name, name)}`, n);
       if (info.pubFields && !info.pubFields.has(name) && !this.sameModule(info.node, n)) {
         return this.memberPrivate(`field '${name}'`, ot.name, n);
       }
@@ -2687,7 +2737,7 @@ class Checker {
         const enumInfo = this.enums.get(st.name);
         if (!enumInfo) return this.patMismatch(st, 'enum variant', p);
         const fields = enumInfo.variants.get(vname);
-        if (!fields) return this.err('E0212', `enum '${st.name}' has no variant '${vname}'`, p);
+        if (!fields) return this.err('E0212', `enum '${st.name}' has no variant '${vname}'${this.didYouMeanVariant(st.name, vname)}`, p);
         if (fields.length !== p.elems.length) {
           return this.err('E0212', `variant '${vname}' has ${fields.length} field(s), pattern has ${p.elems.length}`, p);
         }
@@ -2717,10 +2767,18 @@ class Checker {
   }
 }
 
+// Levenshtein with adjacent transposition (optimal string alignment): the commonest typo of
+// all, two letters swapped, costs 1 instead of 2.
 function editDistance(a, b) {
   const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
   for (let j = 1; j <= b.length; j++) d[0][j] = j;
-  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+  }
   return d[a.length][b.length];
 }
 

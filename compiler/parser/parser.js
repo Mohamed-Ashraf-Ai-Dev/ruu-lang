@@ -7,13 +7,42 @@ export class ParseError extends Error {
     super(`${tok.line}:${tok.col}: ${message}`);
     this.line = tok.line;
     this.col = tok.col;
-    this.code = 'E0002';
+    this.code = 'E0400';
   }
 }
 
 const MAX_DEPTH = 1024;
 const MAX_INTERP_DEPTH = 64;
 const node = (type, tok, props) => ({ type, line: tok.line, col: tok.col, ...props });
+
+// Edits between two names, counting a swapped pair as one (optimal string alignment). Shared
+// with the module loader, which suggests the export a reader probably meant.
+export function editDistance(a, b) {
+  a = String(a); b = String(b);
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+  }
+  return d[a.length][b.length];
+}
+
+// True when `a` is one or two edits from `b`. Used only to name the keyword a reader
+// probably meant, so the length cap keeps it cheap.
+function nearWord(a, b, maxDist = 0) {
+  a = String(a); b = String(b);
+  if (a === b || Math.abs(a.length - b.length) > 2) return false;
+  return editDistance(a, b) <= (maxDist || (b.length <= 3 ? 1 : 2));
+}
+
+// The keyword a misspelt word at the start of a declaration most likely meant.
+function nearKeyword(word, keywords, minLen = 0, maxDist = 0) {
+  return [...keywords].filter((k) => k.length >= minLen && nearWord(word, k, maxDist)).sort((x, y) => x.length - y.length || x.localeCompare(y));
+}
 
 // Binary operator binding power. Higher binds tighter. `??` is right-associative.
 const BIN = {
@@ -65,7 +94,10 @@ class Parser {
     return this.next();
   }
   expectKw(v) {
-    if (!this.isKw(v)) throw new ParseError(`expected '${v}', found ${this.describe()}`, this.tok);
+    if (!this.isKw(v)) {
+      const near = this.tok.kind === T.Ident && nearWord(this.tok.value, v) ? ` (did you mean '${v}'?)` : '';
+      throw new ParseError(`expected '${v}', found ${this.describe()}${near}`, this.tok);
+    }
     return this.next();
   }
   ident() {
@@ -208,7 +240,9 @@ class Parser {
         }
       }
     }
-    throw new ParseError(`expected a declaration, found ${this.describe()}${this.reservedNote()}`, t);
+    const near = t.kind === T.Ident ? nearKeyword(t.value, ITEM_START) : [];
+    const hint = near.length ? ` (did you mean '${near[0]}'?)` : '';
+    throw new ParseError(`expected a declaration, found ${this.describe()}${this.reservedNote()}${hint}`, t);
   }
 
   modPath() {
@@ -427,12 +461,39 @@ class Parser {
     let tail = null;
     while (!this.isOp('}')) {
       if (this.tok.kind === T.EOF) throw new ParseError('unterminated block', start);
-      const s = this.stmt();
+      const before = this.p;
+      let s;
+      try { s = this.stmt(); } catch (e) {
+        // In recovery mode (parseRecover) a bad statement does not abandon the whole body:
+        // record it, skip to the end of that statement, and keep going.
+        if (!this.errors || !(e instanceof ParseError)) throw e;
+        this.errors.push(e);
+        this.skipStatement(before);
+        continue;
+      }
       if (s.type === 'TailExpr') { tail = s.expr; break; }
       stmts.push(s);
     }
     this.expectOp('}');
     return node('Block', start, { stmts, tail });
+  }
+
+  // Recovery only: skip the rest of the statement that just failed, stopping at the ';' that
+  // ends it or at the '}' that closes the enclosing block (which the caller must consume).
+  skipStatement(from) {
+    if (this.p === from) this.next();
+    let depth = 0;
+    while (this.tok.kind !== T.EOF) {
+      const t = this.tok;
+      if (t.kind === T.Op) {
+        if (t.value === '{' || t.value === '(' || t.value === '[') depth++;
+        else if (t.value === '}' || t.value === ')' || t.value === ']') {
+          if (depth === 0) return;
+          depth--;
+        } else if (t.value === ';' && depth === 0) { this.next(); return; }
+      }
+      this.next();
+    }
   }
 
   // The `(a, b, _)` part of `let (a, b, _) = pair();`.
@@ -537,6 +598,15 @@ class Parser {
     if (this.eatOp(';')) return node('ExprStmt', t, { expr: e });
     if (this.isOp('}')) return { type: 'TailExpr', expr: e };
     if (BLOCKISH.has(e.type)) return node('ExprStmt', t, { expr: e });
+    // `retturn x;` reads as the expression statement `retturn` followed by `x`. When the
+    // expression is a single bare name that is one or two edits from a statement keyword,
+    // name the keyword instead of complaining about a missing ';'.
+    if (e.type === 'Path' && e.segments?.length === 1) {
+      // Only keywords of four letters or more: a three-letter name like `foo` is close to
+      // `for` and a name at the start of a statement is legal, so that guess would be noise.
+      const near = nearKeyword(e.segments[0], STMT_KW, 4, 1);
+      if (near.length) throw new ParseError(`unknown statement '${e.segments[0]}' (did you mean '${near[0]}'?)`, t);
+    }
     throw new ParseError(`expected ';', found ${this.describe()}`, this.tok);
   }
 
@@ -903,13 +973,17 @@ export function parse(src) {
 
 // Like parse(), but keeps going after a syntax error: each top-level item is parsed on its
 // own, and after a failure the parser skips to the next token that can start an item at
-// brace depth 0. Returns { program, errors } where errors are { code, line, col, message }.
+// brace depth 0. Returns { program, items, errors }: `items` holds the items that did parse
+// (for partial analysis), `program` is the whole program only when nothing failed, and
+// errors are { code, line, col, message }.
 // A lexical error cannot be recovered from (the token stream does not exist) and is
 // returned alone.
 const ITEM_START = new Set(['fn', 'struct', 'enum', 'impl', 'trait', 'import', 'module', 'const', 'pub', 'async', 'rule', 'extern', 'type', 'static', 'unsafe']);
+// Keywords that begin a statement; used to name the one a misspelt word probably meant.
+const STMT_KW = new Set(['let', 'var', 'if', 'while', 'for', 'loop', 'match', 'return', 'break', 'continue', 'shield', 'unsafe', 'atomic', 'assert', 'verify']);
 export function parseRecover(src) {
   const errors = [];
-  const toDiag = (e) => ({ code: e.code ?? 'E0002', line: e.line, col: e.col, message: String(e.message).replace(/^\d+:\d+: /, '') });
+  const toDiag = (e) => ({ code: e.code ?? 'E0400', line: e.line, col: e.col, message: String(e.message).replace(/^\d+:\d+: /, '') });
   let toks;
   const macros = new Map();
   try {
@@ -925,6 +999,7 @@ export function parseRecover(src) {
     throw e;
   }
   p.macros = macros;
+  p.errors = errors;
   const items = [];
   while (p.tok.kind !== T.EOF) {
     const startPos = p.p;
@@ -944,7 +1019,7 @@ export function parseRecover(src) {
       }
     }
   }
-  return { program: errors.length ? null : node('Program', toks[0], { items }), errors };
+  return { program: errors.length ? null : node('Program', toks[0], { items }), items, errors };
 }
 
 export function parseExpression(src) {

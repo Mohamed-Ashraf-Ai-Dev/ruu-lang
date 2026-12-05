@@ -27,13 +27,25 @@
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { dirname, resolve, relative, join, sep, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse } from '../parser/parser.js';
+import { parse, editDistance } from '../parser/parser.js';
 
 // Modules written in Ruu that ship with the compiler. `import iter;` finds this file when no
 // module of that name sits next to the program or in a package, so a program's own `iter.ruu`
 // still wins. They are ordinary modules: checked, compiled and run like user code.
 const BUNDLED_DIR = fileURLToPath(new URL('../stdruu/', import.meta.url));
 const BUNDLED = new Map(readdirSync(BUNDLED_DIR).filter((f) => f.endsWith('.ruu')).sort().map((f) => [f.slice(0, -4), join(BUNDLED_DIR, f)]));
+
+// The export a reader probably meant, as a message suffix; '' when nothing is close.
+function didYouMeanExport(word, exports) {
+  let best = null, bestD = 99;
+  for (const name of exports) {
+    if (name === word || name.startsWith('__') || Math.abs(name.length - word.length) > 2) continue;
+    const d = editDistance(name, word);
+    if (d < bestD || (d === bestD && best !== null && name.localeCompare(best) < 0)) { best = name; bestD = d; }
+  }
+  const cap = word.length <= 3 ? 1 : 2;
+  return best !== null && bestD <= cap ? ` (did you mean '${best}'?)` : '';
+}
 
 const CANDIDATES = (parts) => {
   const base = parts.join('/');
@@ -229,7 +241,7 @@ class Loader {
     }
     try { rec.program = parse(src); } catch (e) {
       // A syntax error in a module still carries its own file and position.
-      this.diags.push({ severity: 'error', code: 'E0400', message: e.message, line: e.line ?? 0, col: e.col ?? 0, file });
+      this.diags.push({ severity: 'error', code: e.code ?? 'E0400', message: e.message, line: e.line ?? 0, col: e.col ?? 0, file });
       rec.loading = false;
       return rec;
     }
@@ -297,7 +309,7 @@ class Loader {
       const head = segs[1];
       if (!imp.rec.exports.has(head)) {
         this.report('E0404', `'${head}' is not exported by module '${segs[0]}'` +
-          (imp.rec.localNames.has(head) ? " (it exists but is not marked 'pub')" : ''), node, rec.file);
+          (imp.rec.localNames.has(head) ? " (it exists but is not marked 'pub')" : didYouMeanExport(head, imp.rec.exports)), node, rec.file);
         return segs;
       }
       return [qualify(imp.rec.prefix, head), ...segs.slice(2)];
@@ -310,7 +322,7 @@ class Loader {
         const head = parts[1];
         if (!imp.rec.exports.has(head)) {
           this.report('E0404', `type '${head}' is not exported by module '${parts[0]}'` +
-            (imp.rec.localNames.has(head) ? " (it exists but is not marked 'pub')" : ''), node, rec.file);
+            (imp.rec.localNames.has(head) ? " (it exists but is not marked 'pub')" : didYouMeanExport(head, imp.rec.exports)), node, rec.file);
           return name;
         }
         return qualify(imp.rec.prefix, parts.slice(1).join('::'));

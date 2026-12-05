@@ -11,7 +11,7 @@ export function checkDefiniteAssignment(program, opts = {}) {
   const read = n => {
     if(n.segments.length!==1)return;
     const id=find(n.segments[0]);
-    if(id&&!assigned.has(id))diagnostics.push({severity:'error',code:'E0220',message:`'${id.name}' may be read before it is assigned`,line:n.line??0,col:n.col??0,...((n.file??opts.file)?{file:n.file??opts.file}:{})});
+    if(id&&!assigned.has(id))diagnostics.push({severity:'error',code:'E0706',message:`'${id.name}' may be read before it is assigned`,line:n.line??0,col:n.col??0,...((n.file??opts.file)?{file:n.file??opts.file}:{})});
   };
   const pattern = p => {
     if(!p)return;
