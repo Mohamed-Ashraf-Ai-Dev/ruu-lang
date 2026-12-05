@@ -81,10 +81,22 @@ jobs:
           ls -l */*.a
 
       - name: Smoke suite
+        env:
+          # The same export the full test job has: without it the suites that read RUU_ZIG skip
+          # their llvm and wasm cases and the push still looks answered.
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
         run: |
           set -euo pipefail
           echo "suites: $(wc -l < tests/smoke.txt)"
-          node --test $(sed 's|^|tests/|; s|$|.test.js|' tests/smoke.txt | tr '\n' ' ')
+          set -o pipefail
+          node --test --test-reporter=tap $(sed 's|^|tests/|; s|$|.test.js|' tests/smoke.txt | tr '\n' ' ') \
+            2>&1 | tee "$RUNNER_TEMP/smoke.tap"
+
+      # Blocking, not advisory: a push that skips something it should have run is the same lie as a
+      # dispatch that does, only cheaper. If this goes red the answer is the missing capability, not
+      # a softer gate.
+      - name: Skip gate
+        run: node tools/skip-gate.mjs "$RUNNER_TEMP/smoke.tap"
 
   test:
     name: test (node ${{ matrix.node }})
@@ -311,8 +323,11 @@ jobs:
             echo "| conformance | $conf |"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "conformance=$conf"
+          # A skipped lane is not a pass, here or anywhere: the run would report green having run
+          # nothing, which is the failure mode this gate exists to prevent.
           case "$conf" in
-            success|skipped) ;;
+            success) ;;
+            skipped) echo "::error::the conformance lane was skipped, so this run proves nothing about conformance"; exit 1 ;;
             *) echo "::error::the conformance lane did not pass (outcome: $conf)"; exit 1 ;;
           esac
 
