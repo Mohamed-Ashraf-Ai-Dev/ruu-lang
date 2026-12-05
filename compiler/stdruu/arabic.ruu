@@ -114,7 +114,19 @@ fn dual_forms(cp: int64) -> Vec<int64> {
 
 fn is_mark(cp: int64) -> bool {
   // Tashkeel and friends: transparent to joining, carried through in place.
-  return (cp >= 0x064B && cp <= 0x0652) || cp == 0x0670 || (cp >= 0x06D6 && cp <= 0x06DC);
+  if cp >= 0x064B && cp <= 0x0652 { return true; }
+  if cp == 0x0670 { return true; }
+  // The Quranic annotation marks are marks too, all of them: the six signs at 06D6-06DC, the
+  // small high signs at 06DF-06E4, the small waw and yeh marks at 06E7-06E8, and the
+  // open/closed signs at 06EA-06ED. Leaving the later groups out broke the join across a mark:
+  // a letter pair with one of them between it came out in isolated forms.
+  // The characters in 06DD-06DE, 06E5-06E6 and 06E9 are not marks (end of ayah, rub el hizb,
+  // the spacing small waw/yeh, place of sajdah) and are deliberately absent.
+  if cp >= 0x06D6 && cp <= 0x06DC { return true; }
+  if cp >= 0x06DF && cp <= 0x06E4 { return true; }
+  if cp == 0x06E7 || cp == 0x06E8 { return true; }
+  if cp >= 0x06EA && cp <= 0x06ED { return true; }
+  return false;
 }
 
 fn joins_right(cp: int64) -> bool { return right_forms(cp).len() > 0 || dual_forms(cp).len() > 0; }

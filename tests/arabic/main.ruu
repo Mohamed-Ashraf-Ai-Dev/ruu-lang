@@ -19,6 +19,37 @@ fn main() {
   failures = failures + check(arabic::shape("مدرسة") == "ﻣﺪﺭﺳﺔ", "shape madrasa");
   // Marks (tashkeel) are transparent to joining and stay in place.
   failures = failures + check(arabic::shape("سَلام") == "ﺳَﻼﻡ", "shape with fatha");
+
+  // Every Quranic annotation mark is a mark: transparent to joining, so beh keeps its initial and
+  // final forms across it exactly as it would with nothing in between. The characters around the
+  // marks (06DD end of ayah, 06DE rub el hizb, 06E5/06E6 the spacing small waw and yeh, 06E9 place
+  // of sajdah) are not marks and are deliberately not in this list.
+  var ms: Vec<int64> = Vec::new();
+  ms.push(0x06D6);
+  ms.push(0x06D7);
+  ms.push(0x06D8);
+  ms.push(0x06D9);
+  ms.push(0x06DA);
+  ms.push(0x06DB);
+  ms.push(0x06DC);
+  ms.push(0x06DF);
+  ms.push(0x06E0);
+  ms.push(0x06E1);
+  ms.push(0x06E2);
+  ms.push(0x06E3);
+  ms.push(0x06E4);
+  ms.push(0x06E7);
+  ms.push(0x06E8);
+  ms.push(0x06EA);
+  ms.push(0x06EB);
+  ms.push(0x06EC);
+  ms.push(0x06ED);
+  var mi: uint64 = 0;
+  while mi < ms.len() {
+    let one = arabic::char_string(ms[mi]);
+    failures = failures + check(arabic::shape("ب" + one + "ب") == "ﺑ" + one + "ﺐ", "mark transparent " + to_string(ms[mi]));
+    mi += 1;
+  }
   // Non-Arabic text passes through untouched.
   failures = failures + check(arabic::shape("abc") == "abc", "shape latin");
   failures = failures + check(arabic::display("abc") == "abc", "display latin");
