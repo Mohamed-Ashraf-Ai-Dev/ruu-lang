@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { sourceDigest, recordedDigest } from '../tools/wrapper-src-digest.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dexPath = join(root, 'compiler/backend/apk/wrapper/classes.dex');
@@ -41,17 +42,19 @@ test('the shipped dex carries the strings the wrapper needs to autorun and to la
   assert.match(activity, /setText\("3\. Run the program"\)/, 'the run button must still exist');
 });
 
-test('the shipped dex is not older than the Java it is built from', () => {
-  // Recency is the defect that actually shipped once: a Java change with no rebuild. The APK
-  // builder now rebuilds a stale dex itself, and this test keeps the tree honest about it.
-  const dexM = statSync(dexPath).mtimeMs;
-  const sources = readdirSync(javaDir).filter((f) => f.endsWith('.java')).map((f) => join(javaDir, f));
-  const newest = sources.map((f) => ({ f, m: statSync(f).mtimeMs })).sort((a, b) => b.m - a.m)[0];
-  // A git checkout stamps every file within the same moment, in checkout order, so allow a few
-  // seconds; an edit with no rebuild is minutes or more apart.
-  assert.ok(dexM + 5000 >= newest.m,
-    `compiler/backend/apk/wrapper/classes.dex (${new Date(dexM).toISOString()}) is older than ` +
-    `${newest.f} (${new Date(newest.m).toISOString()}): run bash tools/build-wrapper.sh`);
+test('the shipped dex was built from the Java in the tree', () => {
+  // This guard used to compare the dex's mtime with the newest .java mtime, and it could not
+  // work: a git checkout stamps every file within the same second, so the comparison passed on
+  // any fresh checkout whether or not the dex had been rebuilt. It never caught the defect it was
+  // written for (a Java change that shipped the old dex). The digest below is a content hash of
+  // the sources, recorded next to the dex by tools/build-wrapper.sh: a checkout cannot satisfy a
+  // wrong one, and a single changed byte of Java breaks it immediately.
+  const recorded = recordedDigest();
+  assert.ok(recorded, 'compiler/backend/apk/wrapper/classes.dex.java-sha256 is missing: run bash tools/build-wrapper.sh');
+  assert.equal(recorded, sourceDigest(),
+    'the dex in the tree was built from different Java than the sources here: run bash tools/build-wrapper.sh');
+  // The source must still implement what the strings above prove is in the dex.
+  assert.match(activity, /getStringExtra\("ruu_mode"\)/, 'the activity must read ruu_mode');
 });
 
 test('a fresh build from the wrapper source produces a dex with the same shape', { timeout: 600000 }, (t) => {

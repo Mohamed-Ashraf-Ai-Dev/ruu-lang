@@ -54,6 +54,19 @@ out=${RUU_DEX_OUT:-$wrap/classes.dex}
 cp "$dex/classes.dex" "$out"
 echo "wrote $out"
 sha256sum "$out"
+# Record which Java this dex was built from, as a content digest, next to the dex. The guard in
+# tests/apk_wrapper_dex.test.js compares it, because an mtime comparison passes on every checkout:
+# git stamps a whole tree within the same second, so it could never see a Java change that shipped
+# the old dex. With RUU_DEX_OUT the tree is left alone, so the digest is only printed.
+if command -v node >/dev/null 2>&1; then
+  if [ -n "${RUU_DEX_OUT:-}" ]; then
+    echo "source digest (not written, RUU_DEX_OUT is set): $(node "$here/tools/wrapper-src-digest.mjs")"
+  else
+    node "$here/tools/wrapper-src-digest.mjs" --write
+  fi
+else
+  echo "no node: the wrapper source digest was not written; tests/apk_wrapper_dex.test.js will fail" >&2
+fi
 # The string list goes to a file first: under `set -o pipefail`, `strings | grep -q` fails when grep
 # exits on the first match and strings takes SIGPIPE, which once reported a present string as missing.
 strings "$out" > "$dex/strs.txt"
