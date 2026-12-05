@@ -1321,6 +1321,19 @@ class Generator {
         return `R.dynCall($vt, ${JSON.stringify(t.owner)}, ${JSON.stringify(t.name)}, [${args.join(', ')}], ${this.where(e)})`;
       }
       if (String(t.owner).startsWith('Vec<')) {
+        // A program may compile its own method on the built-in `Vec<T>` (GRAMMAR.md allows `impl`
+        // on user structs, enums and `Vec<T>`), and the checker rejects a user method that reuses a
+        // native name, so a compiled method of that owner is never one of the natives below.
+        const own = this.fnNames.get(`${t.owner}::${t.name}`);
+        if (own) {
+          const m = e.method ?? {};
+          let recv;
+          if (m.mode === 'value') recv = this.take(e.callee.object, this.expr(e.callee.object));
+          else if (m.objIsRef) recv = this.expr(e.callee.object);
+          else recv = this.lend(e.callee.object);
+          const ownArgs = [recv, ...e.args.map((a) => this.take(a, this.expr(a)))];
+          return `${own}(${ownArgs.join(', ')})`;
+        }
         const native = `vec_${t.name}`;
         if (!VEC_METHODS.has(native)) throw new UnsupportedByBackend('js', e, `Vec method '${t.name}' is not in this backend yet`);
         const recv = this.lend(e.callee.object);
