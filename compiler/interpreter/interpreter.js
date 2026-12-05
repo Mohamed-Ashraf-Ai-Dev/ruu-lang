@@ -63,7 +63,7 @@ const VALUE_ONLY = new Set([
   'core::equal', 'core::error_code', 'core::error_message', 'core::is_err',
   'core::is_none', 'core::is_ok', 'core::type_name', 'fs::basename',
   'fs::dirname', 'fs::exists', 'fs::is_dir', 'fs::is_file',
-  'fs::join', 'img::decode', 'img::free', 'img::height',
+  'fs::join', 'img::blit', 'img::decode', 'img::free', 'img::height',
   'img::px', 'img::width', 'json::arr', 'json::at',
   'json::bool', 'json::decimal', 'json::float', 'json::get',
   'json::int', 'json::is_null', 'json::kind', 'json::null',
