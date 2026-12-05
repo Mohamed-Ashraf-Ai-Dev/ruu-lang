@@ -1,0 +1,540 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// bench_ruu_game: the combined game bench - frame loop, tinted batched sprites over two
+// textures, HUD text through the atlas, and sound playback with a live state readout.
+//
+// The scene is built to be read at a glance:
+//   - a swatch strip of six sprites, one per (texture, tint) pair, each labelled;
+//   - 40 moving sprites in a grid, ordered by texture then tint so they batch;
+//   - three deliberately overlapping pairs where the alpha blend is obvious;
+//   - HUD lines that show LIVE numbers every frame: frame count, dt and measured interval,
+//     draw calls this frame, quads this frame, and the sound state with its position.
+// Tap anywhere to toggle the sound. Sound also cycles on its own every few seconds so the
+// play/stop lifecycle runs without a tap.
+//
+// Every text() call passes &(...): a bare string literal where &string is expected compiles and
+// segfaults at runtime today (reported to the compiler lane). The &(...) form here is a workaround
+// for that defect, not a style choice, and can go once the compiler refuses the bare form.
+//
+// Numbers on screen are never a stored value from an earlier frame: DRAWS/Q are read after
+// this frame's flush, and the report line at frame 600 asserts the draw-call count against the
+// expected group count, printing OK or FAIL.
+import gpu;
+import comp;
+import gfx;
+import frame;
+import sprite;
+import sound;
+import touch;
+import channel;
+import android;
+import fontdraw;
+import font_data;
+import png_data;
+
+extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+fn fp(v: float64) -> int64 { return (v * 256.0) as int64; }
+fn fmin(a: float64, b: float64) -> float64 { if a < b { return a; } return b; }
+
+fn fsin(x: float64) -> float64 {
+  var t = x;
+  while t > 3.141592653589793 { t = t - 6.283185307179586; }
+  while t < 0.0 - 3.141592653589793 { t = t + 6.283185307179586; }
+  var term = t;
+  var sum = t;
+  var k: int64 = 1;
+  while k <= 9 {
+    term = 0.0 - term * t * t / (((2 * k) * (2 * k + 1)) as float64);
+    sum = sum + term;
+    k += 1;
+  }
+  return sum;
+}
+fn fcos(x: float64) -> float64 { return fsin(x + 1.5707963267948966); }
+
+// ---- 5x7 glyph atlas, ASCII only. The frame counter and labels use this; shaped Arabic
+// ---- text comes from the font module, not from here.
+fn font() -> Vec<uint64> {
+  return Vec::from([
+    0, 134353028, 10570, 368409920, 491197888,
+    277942561, 340857920, 4228, 136382532, 71438466,
+    340201792, 139432064, 2294284288, 491520, 207618048,
+    1118464, 145041732, 474091716, 505553190, 211032335,
+    138908868, 211033135, 211065894, 69341455, 211065126,
+    210183462, 207624384, 1147148480, 272699648, 15744000,
+    71569472, 134357316, 202814758, 311928102, 244620583,
+    210797862, 244622631, 504405039, 34642991, 479626534,
+    311737641, 474091662, 211034376, 307334313, 504398881,
+    311737833, 316058985, 211068198, 34841895, 8803099942,
+    307471655, 210897190, 138547342, 211068201, 207922473,
+    318219561, 311630121, 138553674, 504434959, 471926862,
+    8521760, 478421262, 324, 503316480, 130,
+    349485056, 244620321, 202414080, 479508744, 204904448,
+    69437764, 15072540672, 311729185, 474093572, 4639170568,
+    307336225, 474091654, 311923712, 311729152, 211064832,
+    1318362112, 9069443072, 34905088, 247576576, 404823106,
+    479503360, 145041408, 519349248, 308487168, 2292491264,
+    505560064, 272767112, 138547332, 71446658, 170,
+  ]);
+}
+
+fn build_atlas() -> comp::Img {
+  let fnt = font();
+  var v: Vec<uint32> = Vec::new();
+  var y: int64 = 0;
+  while y < 256 {
+    var x: int64 = 0;
+    while x < 256 {
+      var px: uint32 = 0;
+      if y >= 32 {
+        // printable run, 16x16 cells, 5x7 glyphs upscaled 2x inside the cell
+        let gi = ((y - 32) / 16) * 16 + x / 16;
+        if gi < 95 {
+          let cx = x % 16;
+          let cy = (y - 32) % 16;
+          if cx >= 2 && cx < 12 && cy >= 1 && cy < 15 {
+            let bit = ((((cy - 1) / 2) * 5) + (cx - 2) / 2) as uint64;
+            if ((fnt[gi as uint64] >> bit) & 1) == 1 { px = gfx::rgba(255, 255, 255, 255); }
+          }
+        }
+      }
+      v.push(px);
+      x += 1;
+    }
+    y += 1;
+  }
+  return comp::Img { w: 256, h: 256, px: v };
+}
+
+fn upload_atlas(img: &comp::Img) -> int64 {
+  if gpu::tex_init(256, 256) != 1 { return 0; }
+  var y: int64 = 0;
+  while y < 256 {
+    var x: int64 = 0;
+    while x < 256 {
+      gpu::tex_set(x, y, img.px[(y * 256 + x) as uint64] as int64);
+      x += 1;
+    }
+    y += 1;
+  }
+  return gpu::tex_upload();
+}
+
+fn glyph(gi: int64, x: float64, y: float64, scale: float64) {
+  let u0 = (gi % 16) * 16;
+  let v0 = 32 + (gi / 16) * 16;
+  let x0 = fp(x);
+  let y0 = fp(y);
+  let x1 = fp(x + 12.0 * scale);
+  let y1 = fp(y + 14.0 * scale);
+  gpu::tris_add_uv(x0, y0, u0, v0, x1, y0, u0 + 12, v0, x1, y1, u0 + 12, v0 + 14);
+  gpu::tris_add_uv(x0, y0, u0, v0, x1, y1, u0 + 12, v0 + 14, x0, y1, u0, v0 + 14);
+}
+
+fn text(s: &string, x: float64, y: float64, scale: float64) {
+  let cs = string::chars(*s);
+  let order = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{{|}}~";
+  let oc = string::chars(order);
+  var i: uint64 = 0;
+  while i < cs.len() {
+    let c = cs[i];
+    var gi: int64 = 0;
+    var k: uint64 = 0;
+    while k < oc.len() { if oc[k] == c { gi = k as int64; } k += 1; }
+    glyph(gi, x + (i as float64) * 12.0 * scale, y, scale);
+    i += 1;
+  }
+}
+
+// Width of a drawn string: every glyph advances 12 px at scale 1.
+fn text_width(s: &string, scale: float64) -> float64 {
+  return (string::chars(*s).len() as float64) * 12.0 * scale;
+}
+
+// Draws a string centred on cx. The width comes from the drawn advance, not a guessed one.
+fn text_c(s: &string, cx: float64, y: float64, scale: float64) {
+  text(s, cx - text_width(s, scale) * 0.5, y, scale);
+}
+
+fn report(dir: string, s: string) {
+  print(s);
+  match fs::write_text(dir + "/resp.txt", s) { Ok(_) => { } Err(e) => { } }
+}
+
+// A 64x64 opaque red disc.
+fn make_disc() -> comp::Img {
+  var v: Vec<uint32> = Vec::new();
+  var y: int64 = 0;
+  while y < 64 {
+    var x: int64 = 0;
+    while x < 64 {
+      let dx = x - 32;
+      let dy = y - 32;
+      var px: uint32 = 0;
+      if dx * dx + dy * dy < 30 * 30 { px = gfx::rgba(230, 70, 60, 255); }
+      v.push(px);
+      x += 1;
+    }
+    y += 1;
+  }
+  return comp::Img { w: 64, h: 64, px: v };
+}
+
+// A 64x64 blue ring with a soft inner edge: a shape with real alpha, clearly not the disc.
+fn make_ring() -> comp::Img {
+  var v: Vec<uint32> = Vec::new();
+  var y: int64 = 0;
+  while y < 64 {
+    var x: int64 = 0;
+    while x < 64 {
+      let dx = x - 32;
+      let dy = y - 32;
+      let d2 = dx * dx + dy * dy;
+      var px: uint32 = 0;
+      if d2 < 30 * 30 && d2 > 17 * 17 { px = gfx::rgba(80, 140, 245, 255); }
+      else if d2 <= 17 * 17 && d2 > 14 * 14 { px = gfx::rgba(80, 140, 245, 140); }
+      v.push(px);
+      x += 1;
+    }
+    y += 1;
+  }
+  return comp::Img { w: 64, h: 64, px: v };
+}
+
+// 8000 Hz mono 16-bit beep, ~1.5 s, written into the app files dir.
+fn make_beep() -> Result<string> {
+  let hdr = binary::hex_decode("52494646CC5D000057415645666d74201000000001000100401F0000803E00000200100064617461A85D0000")?;
+  let period = binary::hex_decode("401F401F401F401F401F401F401F401F401FC0E0C0E0C0E0C0E0C0E0C0E0C0E0C0E0C0E0")?;
+  let wav = binary::concat(hdr, binary::repeat(period, 666));
+  let dir = os::env("GFX_DIR") ?? ".";
+  let path = dir + "/beep.wav";
+  fs::write_bytes(path, wav)?;
+  return core::ok(path);
+}
+
+
+// ---- real asset helpers ----
+
+fn font_bytes() -> bytes {
+  var s = "";
+  let chunks = font_data::font_b64();
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return d; }
+    Err(e) => { return binary::zero(0); }
+  }
+}
+
+fn png_bytes() -> bytes {
+  var s = "";
+  let chunks = png_data::png_b64();
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return d; }
+    Err(e) => { return binary::zero(0); }
+  }
+}
+
+// Pixels of a decoded image handle as a comp::Img, for gpu::img_upload.
+fn img_from_handle(h: int64) -> comp::Img {
+  let w = img::width(h);
+  let hh = img::height(h);
+  var v: Vec<uint32> = Vec::new();
+  var y: int64 = 0;
+  while y < hh {
+    var x: int64 = 0;
+    while x < w { v.push(img::px(h, x, y) as uint32); x += 1; }
+    y += 1;
+  }
+  return comp::Img { w: w as int32, h: hh as int32, px: v };
+}
+
+// Copies a rectangle of the canvas into a comp::Img (the shaped Arabic run, once it is drawn).
+fn grab_img(c: &gfx::Canvas, x0: int32, y0: int32, w: int32, h: int32) -> comp::Img {
+  var v: Vec<uint32> = Vec::new();
+  var y: int32 = y0;
+  while y < y0 + h {
+    var x: int32 = x0;
+    while x < x0 + w { v.push(gfx::px_get(c, x, y)); x += 1; }
+    y += 1;
+  }
+  return comp::Img { w: w, h: h, px: v };
+}
+
+fn main() {
+  let dir = os::env("GFX_DIR") ?? "";
+  var f = frame::start();
+  report(dir, "bench_ruu_game surface " + to_string(f.w) + "x" + to_string(f.h));
+  var _cv = gfx::new_canvas(f.w as int32, f.h as int32);
+  let atlas = build_atlas();
+  if upload_atlas(&atlas) != 1 { report(dir, "bench_ruu_game atlas upload failed"); return; }
+  let tex_disc = gpu::img_upload(&make_disc());
+  let tex_ring = gpu::img_upload(&make_ring());
+  if tex_disc <= 0 || tex_ring <= 0 { report(dir, "bench_ruu_game texture upload failed"); return; }
+
+  // ---- real PNG through img::decode: a 72x72 coin with an alpha channel, drawn 0.5x, 1x, 2x
+  let png_h = img::decode(png_bytes());
+  if png_h <= 0 { report(dir, "bench_ruu_game png decode failed"); return; }
+  var coin = img_from_handle(png_h);
+  img::free(png_h);
+  let png_w = coin.w as int64;
+  let png_hh = coin.h as int64;
+  let tex_coin = gpu::img_upload(&coin);
+  if tex_coin <= 0 { report(dir, "bench_ruu_game coin upload failed"); return; }
+
+  // ---- shaped Arabic through fontdraw: baked once into the canvas, then carried as a texture
+  let word = "محمد أشرف";
+  var ar_ok: bool = false;
+  var tex_ar: int64 = 0;
+  var ar_w: int64 = 0;
+  var ar_h: int64 = 0;
+  var ar_bake_ms: int64 = 0;
+  let ar_px = fmin(f.w as float64 / 9.0, 64.0) as int64;
+  var t = fontdraw::empty();
+  match fontdraw::from_bytes(font_bytes()) {
+    Ok(x) => {
+      t = x;
+      gfx::clear(&mut _cv, gfx::rgb(18, 20, 30));
+      let b0 = time::now_millis();
+      let w_fp = fontdraw::draw(&mut t, &mut _cv, word, (f.w - 24) as int64, 160, ar_px, gfx::rgb(240, 235, 225));
+      ar_bake_ms = time::now_millis() - b0;
+      let rw = w_fp / 256 + 8;
+      let rh = ar_px + 24;
+      let rx = f.w - 24 - rw - 4;
+      let ry = 160 - ar_px - 12;
+      if rw > 4 && ry >= 0 && rx >= 0 {
+        var arimg = grab_img(&_cv, rx as int32, ry as int32, rw as int32, rh as int32);
+        tex_ar = gpu::img_upload(&arimg);
+        if tex_ar > 0 { ar_ok = true; ar_w = rw; ar_h = rh; }
+      }
+    }
+    Err(e) => { report(dir, "bench_ruu_game font failed: " + e.message); }
+  }
+
+  // three tints, all clearly different: white (unchanged), green, amber
+  let tints = Vec::from([gfx::rgba(255, 255, 255, 255), gfx::rgba(120, 255, 140, 255), gfx::rgba(255, 190, 60, 255)]);
+
+  // sound: a 300 ms channel ping decides whether this build runs inside the Android wrapper.
+  var snd_ok: bool = false;
+  var snd = sound::Sound { handle: 0, duration_ms: 0 };
+  var has_wrapper: bool = false;
+  match channel::call("ping", "bench", 300) { Ok(_) => { has_wrapper = true; } Err(e) => { } }
+  if has_wrapper {
+    match make_beep() {
+      Err(e) => { }
+      Ok(path) => {
+        match sound::load(path) {
+          Err(e) => { }
+          Ok(s) => {
+            snd = s;
+            snd_ok = true;
+            sound::set_volume(&snd, 0.5);
+            sound::set_looping(&snd, true);
+            sound::play(&snd);
+          }
+        }
+      }
+    }
+  }
+  var snd_playing: bool = snd_ok;
+  var snd_toggle_ms: int64 = 0;
+  var snd_plays: int64 = 0;
+  var snd_stops: int64 = 0;
+
+  // ---- layout, all derived from the surface size so a phone and the host see the same scene
+  let hud_y = 16.0;
+  let sw_size = fmin(f.w as float64 * 0.11, 90.0);
+  let sw_y = 220.0;
+  let sw_step = (f.w as float64 * 0.92) / 9.0;
+  let sw_x0 = f.w as float64 * 0.04;
+  let py = sw_y + sw_size + 44.0;
+  let ar_y = py + sw_size * 2.0 + 34.0;
+  let mv_size = fmin(f.w as float64 * 0.09, 72.0);
+  let mv_top = ar_y + (ar_h as float64) + 26.0;
+  let mv_bottom = f.h as float64 - 300.0;
+  let pair_y = f.h as float64 - 240.0;
+  let pair_size = fmin(f.w as float64 * 0.16, 120.0);
+
+  let n: int64 = 24;
+  var sx: Vec<float64> = Vec::new();
+  var sy: Vec<float64> = Vec::new();
+  var vx: Vec<float64> = Vec::new();
+  var vy: Vec<float64> = Vec::new();
+  var i: int64 = 0;
+  while i < n {
+    let fi = i as float64;
+    let col = i % 4;
+    let row = i / 4;
+    sx.push(f.w as float64 * 0.5 + ((col as float64) - 1.5) * (f.w as float64 * 0.22));
+    sy.push(mv_top + (row as float64) * ((mv_bottom - mv_top) / 5.0));
+    vx.push(fsin(fi * 1.7) * 45.0);
+    vy.push(fcos(fi * 2.3) * 45.0);
+    i += 1;
+  }
+
+  let phase: int64 = 600;
+  var t_start: int64 = 0;
+  var mn: int64 = 1000000;
+  var mx: int64 = 0;
+  var int_win: int64 = 0;
+  var int_n: int64 = 0;
+  var int_avg10: int64 = 0;
+  var draws_now: int64 = 0;
+  var quads_now: int64 = 0;
+
+  while true {
+    frame::begin(&mut f);
+    if f.n == 1 { t_start = f.last_ms; }
+    if f.n > 1 && f.n <= phase {
+      if f.dt_ms < mn { mn = f.dt_ms; }
+      if f.dt_ms > mx { mx = f.dt_ms; }
+      // cumulative over every measured frame: a window that has not filled yet would print 0.0
+      int_win += f.dt_ms;
+      int_n += 1;
+      int_avg10 = (int_win * 10) / int_n;
+    }
+
+    // ---- sound lifecycle: tap toggles, and a 4 s timer flips it so the cycle runs on its own
+    let evs = touch::poll();
+    var tapped: bool = false;
+    var ei: uint64 = 0;
+    while ei < evs.len() {
+      if touch::is_tap(evs[ei], 24) { tapped = true; }
+      ei += 1;
+    }
+    if snd_ok {
+      var toggle = tapped;
+      if f.last_ms - snd_toggle_ms > 4000 { toggle = true; }
+      if toggle {
+        snd_toggle_ms = f.last_ms;
+        if snd_playing {
+          match sound::stop(&snd) { Ok(_) => { snd_playing = false; snd_stops += 1; } Err(e) => { } }
+        } else {
+          match sound::play(&snd) { Ok(_) => { snd_playing = true; snd_plays += 1; } Err(e) => { } }
+        }
+      }
+    }
+    var snd_pos: int64 = 0;
+    if snd_ok {
+      match sound::position_ms(&snd) { Ok(p) => { snd_pos = p; } Err(e) => { } }
+    }
+
+    unsafe { ruu_gfx_clear(18, 20, 30); }
+    var b = sprite::begin();
+
+    // ---- swatch strip, labelled: D1 D2 D3 (disc tints), R1 R2 R3 (ring tints), P (PNG 1x), P2 (2x), P5 (0.5x)
+    var s: int64 = 0;
+    while s < 6 {
+      let tex = if s < 3 { tex_disc } else { tex_ring };
+      let ti = (s % 3) as uint64;
+      sprite::rect(&mut b, tex, tints[ti], sw_x0 + (s as float64) * sw_step, sw_y, sw_size, sw_size);
+      s += 1;
+    }
+    // the decoded PNG at 1x, 0.5x and 2x on its own row: nearest-neighbour scale in both
+    // directions, one batch group, alpha from the PNG itself
+    sprite::rect(&mut b, tex_coin, tints[0], sw_x0, py, sw_size, sw_size);
+    sprite::rect(&mut b, tex_coin, tints[0], sw_x0 + sw_size + 30.0, py, sw_size * 0.5, sw_size * 0.5);
+    sprite::rect(&mut b, tex_coin, tints[0], sw_x0 + sw_size * 1.75 + 60.0, py, sw_size * 2.0, sw_size * 2.0);
+    sprite::flush(&mut b);
+
+    // ---- 24 moving sprites, ordered by texture then tint; the last 8 are the PNG coin
+    var g: uint64 = 0;
+    while g < 7 {
+      var j: uint64 = 0;
+      while j < (n as uint64) {
+        if (j >= 16 && g == 6) || (j < 16 && (j % 2) == g % 2 && (j % 3) == g / 2) {
+          let tex = if j >= 16 { tex_coin } else { (if g % 2 == 0 { tex_disc } else { tex_ring }) };
+          let tnt = if j >= 16 { tints[0] } else { tints[g / 2] };
+          sprite::rect(&mut b, tex, tnt,
+                       sx[j] - mv_size * 0.5, sy[j] - mv_size * 0.5, mv_size, mv_size);
+        }
+        j += 1;
+      }
+      g += 1;
+    }
+    sprite::flush(&mut b);
+
+    // ---- the shaped Arabic string, from the fontdraw cache as a texture
+    if ar_ok {
+      sprite::rect(&mut b, tex_ar, tints[0], (f.w - 24 - ar_w) as float64, ar_y, ar_w as float64, ar_h as float64);
+      sprite::flush(&mut b);
+    }
+
+    // ---- three overlapping pairs with translucent tints: the overlap is where alpha shows
+    let off = pair_size * 0.5;
+    let a_white = gfx::rgba(255, 255, 255, 130);
+    let a_green = gfx::rgba(120, 255, 140, 140);
+    let a_amber = gfx::rgba(255, 190, 60, 140);
+    sprite::rect(&mut b, tex_disc, a_white, f.w as float64 * 0.06, pair_y, pair_size, pair_size);
+    sprite::rect(&mut b, tex_disc, a_green, f.w as float64 * 0.38, pair_y, pair_size, pair_size);
+    sprite::rect(&mut b, tex_disc, a_amber, f.w as float64 * 0.70, pair_y, pair_size, pair_size);
+    sprite::rect(&mut b, tex_ring, a_white, f.w as float64 * 0.06 + off, pair_y + off, pair_size, pair_size);
+    sprite::rect(&mut b, tex_ring, a_amber, f.w as float64 * 0.38 + off, pair_y + off, pair_size, pair_size);
+    sprite::rect(&mut b, tex_ring, a_green, f.w as float64 * 0.70 + off, pair_y + off, pair_size, pair_size);
+    sprite::flush(&mut b);
+
+    draws_now = b.draws;
+    quads_now = b.quads_total;
+
+    // ---- labels under the swatches, centred by drawn width
+    gpu::tex_bind(0);
+    gpu::tint();
+    var li: int64 = 0;
+    while li < 6 {
+      let lbl = if li < 3 { "D" + to_string(li + 1) } else { "R" + to_string(li - 2) };
+      text_c(&lbl, sw_x0 + ((li as float64) + 0.5) * sw_step, sw_y + sw_size + 8.0, 1.0);
+      li += 1;
+    }
+    text_c(&("P1"), sw_x0 + sw_size * 0.5, py + sw_size + 6.0, 1.0);
+    text_c(&("P5"), sw_x0 + sw_size * 1.5 + 30.0, py + sw_size * 0.5 + 6.0, 1.0);
+    text_c(&("P2"), sw_x0 + sw_size * 2.75 + 60.0, py + sw_size * 2.0 + 6.0, 1.0);
+
+    // ---- HUD: live values, read after this frame's flush
+    text(&("FRAME " + to_string(f.n)), 20.0, hud_y, 2.0);
+    text(&("DT " + to_string(f.dt_ms) + "MS INT " + to_string(int_avg10 / 10) + "." + to_string(int_avg10 % 10) + "MS"), 20.0, hud_y + 30.0, 2.0);
+    text(&("DRAWS " + to_string(draws_now) + " QUADS " + to_string(quads_now)), 20.0, hud_y + 60.0, 2.0);
+    if snd_ok {
+      let st = if snd_playing { "PLAY" } else { "STOP" };
+      text(&("SND " + st + " " + to_string(snd_pos) + "MS P" + to_string(snd_plays) + " S" + to_string(snd_stops)), 20.0, hud_y + 90.0, 2.0);
+    } else {
+      text(&("SND NONE NO WRAPPER"), 20.0, hud_y + 90.0, 2.0);
+    }
+    text(&("PNG " + to_string(png_w) + "X" + to_string(png_hh) + " AR " + to_string(ar_bake_ms) + "MS"), 20.0, hud_y + 120.0, 2.0);
+    text(&("TAP TO TOGGLE SOUND"), 20.0, hud_y + 150.0, 2.0);
+    if gpu::tris_draw(gfx::rgba(255, 255, 255, 255)) != 1 { report(dir, "bench_ruu_game text draw failed"); return; }
+    gpu::tris_clear();
+
+    // ---- report at frame 600; the draw count is asserted: 7 swatch + 7 moving + 1 arabic + 6 pair groups
+    if f.n == phase {
+      let total = f.last_ms - t_start;
+      let avg10 = (total * 10) / (phase - 1);
+      let want = if ar_ok { 21 } else { 20 };
+      let ok = if draws_now == (want as int64) { "OK" } else { "FAIL" };
+      let line = "bench_ruu_game " + to_string(f.w) + "x" + to_string(f.h) + " sprites=" + to_string(n + 16)
+        + " quads=" + to_string(quads_now) + " draws=" + to_string(draws_now) + " expected_draws=" + to_string(want) + " " + ok
+        + " interval_avg_ms*10=" + to_string(avg10) + " int_window_ms*10=" + to_string(int_avg10)
+        + " dt_min=" + to_string(mn) + " dt_max=" + to_string(mx) + " clamped_ms=" + to_string(f.lost_ms)
+        + " png=" + to_string(png_w) + "x" + to_string(png_hh) + " ar=" + (if ar_ok { "ok" } else { "FAIL" })
+        + " snd=" + (if snd_ok { "ok" } else { "none" }) + " plays=" + to_string(snd_plays) + " stops=" + to_string(snd_stops)
+        + " resizes=" + to_string(f.resizes) + " swap_fail=" + to_string(f.swap_fail);
+      report(dir, line);
+    }
+
+    // ---- advance the simulation, kept inside the moving band
+    var k: uint64 = 0;
+    while k < (n as uint64) {
+      var nx = sx[k] + vx[k] * f.dt;
+      var ny = sy[k] + vy[k] * f.dt;
+      if nx < f.w as float64 * 0.10 || nx > f.w as float64 * 0.90 { vx[k] = 0.0 - vx[k]; nx = sx[k] + vx[k] * f.dt; }
+      if ny < mv_top - 30.0 || ny > mv_bottom + 30.0 { vy[k] = 0.0 - vy[k]; ny = sy[k] + vy[k] * f.dt; }
+      sx[k] = nx;
+      sy[k] = ny;
+      k += 1;
+    }
+    frame::end(&mut f);
+    if os::env("BENCH_FRAMES") != none { if f.n >= 8 { return; } }
+  }
+}

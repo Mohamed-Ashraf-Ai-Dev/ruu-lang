@@ -117,12 +117,12 @@ pub fn draw(t: &mut Text, c: &mut gfx::Canvas, s: string, x_right: int64, y_base
   if w <= 2 || h <= 4 || w > (c.w as int64) || h > (c.h as int64) {
     // Too big to cache without a scratch strip that fits: draw it straight, and say nothing about it
     // being cached, because it is not.
-    shape::draw_rtl(c, &t.font, s, x_right, y_base, px, color);
+    shape::draw_rtl(c, &t.font, s, x_right * 256, y_base * 256, px, color);
     return w_fp;
   }
   let (tex, ok) = bake(c, t, s, w, h, base, px, color);
   if !ok {
-    shape::draw_rtl(c, &t.font, s, x_right, y_base, px, color);
+    shape::draw_rtl(c, &t.font, s, x_right * 256, y_base * 256, px, color);
     return w_fp;
   }
   t.keys.push(s);
@@ -159,7 +159,7 @@ fn bake(c: &mut gfx::Canvas, t: &Text, s: string, w: int64, h: int64, base: int6
   let solid = gfx::with_alpha(color, 255);
   // Pass one: over black.
   gfx::px_fill_rect(c, sx, sy, sx + w as int32, sy + h as int32, gfx::rgb(0, 0, 0));
-  shape::draw_rtl(c, &t.font, s, sx as int64 + w - 1, sy as int64 + base, px, solid);
+  shape::draw_rtl(c, &t.font, s, (sx as int64 + w - 1) * 256, (sy as int64 + base) * 256, px, solid);
   var black: Vec<uint32> = Vec::new();
   j = 0;
   while j < w * h {
@@ -168,7 +168,7 @@ fn bake(c: &mut gfx::Canvas, t: &Text, s: string, w: int64, h: int64, base: int6
   }
   // Pass two: over white.
   gfx::px_fill_rect(c, sx, sy, sx + w as int32, sy + h as int32, gfx::rgb(255, 255, 255));
-  shape::draw_rtl(c, &t.font, s, sx as int64 + w - 1, sy as int64 + base, px, solid);
+  shape::draw_rtl(c, &t.font, s, (sx as int64 + w - 1) * 256, (sy as int64 + base) * 256, px, solid);
   var white: Vec<uint32> = Vec::new();
   j = 0;
   while j < w * h {

@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// png_data: the test PNG (a 72x72 gold coin with a real alpha channel), base64 in chunks.
+pub fn png_b64() -> Vec<string> {
+  var v: Vec<string> = Vec::new();
+  v.push("iVBORw0KGgoAAAANSUhEUgAAAEgAAABICAYAAABV7bNHAAACQUlEQVR4nO2c23EDIQxFScYluAh3");
+  v.push("kCK2iVSQ75SQ71SQJlxEOkgR7iH+YmaNgSsJwfLQ+bZZdOZqXwPrnGEYK/Hzcf4/eg57XlofUEPA");
+  v.push("+/et2bybHKhmKmrLqjp4y3apJarKoCVitu3irtc/8bG1RakORhWzbRfxMajytESpCUJySqSkQLI0");
+  v.push("JBUPcISYkJqiigTl5LQQE5ITJZUkFpSSc4SYkJQoiaRXyQR6luNceh6SqytbUO9yPFqSWJGLDZ6a");
+  v.push("yPntE453+/3iHF5MrOWo7UZOkLYczu9Kic2TmqST5kQkBfv/tEoTF1KCOOnpFWmKoCCqnNJ2adFu");
+  v.push("Eknsq1gNOdrj5OAmPyuot7d7tcjVyUrQaOedFJw6koJWSY8nVS85QbOkx0OtJypotfR4YnWTEjRb");
+  v.push("ejyUukRP8yvxJGjV9vKE9cMEUWKo9Rx1xPMYqk+txUqLG/phdWVUX3f4FHCeqXpNjqdKgqhF9y7H");
+  v.push("OeUE7RmheAp2DgI8CArvAWa9gw4J69x7eBAUvukvWWUxEmGdew/WYgATBDBBABMEMEEAEwSAgma/");
+  v.push("1KP6ngS1XKTdI2H91mIAkqBZ24xSV1TQqm0Wq5vcYrOliFpPUtBqKUrVyzpJz5IiTh1ZQaukKFcn");
+  v.push("+zI/eoq484eCYnZHlSRZDkxK0AySpGul7U4aQBY0copKVtqzr1Kj7NVwTmfXD7vFUoP3liatLVGi");
+  v.push("c1DvkjT3i9mOQ4DtWQXYrmeA7ZsH2JcXAPbtDoB9/QVg3w8ajdUXshuzcQdvsSoE9IfR8gAAAABJ");
+  v.push("RU5ErkJggg==");
+  return v;
+}
