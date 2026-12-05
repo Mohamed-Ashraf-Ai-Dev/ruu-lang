@@ -13,6 +13,11 @@ fn dir_inner() -> Result<string> {
   return core::ok(d);
 }
 
+// How long the reply poll waits between looks. The wrapper answers a request in single-digit
+// milliseconds; 3 ms keeps a call at that cost while leaving the CPU mostly idle. The old value
+// was 100 ms, and it was paid before the first look, so it was a floor rather than a timeout.
+const CHAN_POLL_MS: int64 = 3;
+
 fn nap(ms: int64) {
   let t0 = time::now_millis();
   while time::now_millis() - t0 < ms { }
@@ -40,9 +45,13 @@ pub fn call(service: string, payload: string, wait_ms: int64) -> Result<string> 
         Ok(_) => { }
         Err(e) => { return core::err("channel::io", "cannot write the request file"); }
       }
+      // Poll the reply: look once before sleeping (a wrapper that answered while we wrote the
+      // request must not cost a sleep at all), then every CHAN_POLL_MS until the wait runs out.
+      // This used to nap(100) before the first look, which put a 100 ms floor under every service
+      // in the language - gps, notify, clipboard, sound position, permissions - whether or not the
+      // wrapper had already answered.
       let t0 = time::now_millis();
-      while time::now_millis() - t0 < wait_ms {
-        nap(100);
+      while true {
         match fs::read_text(dir + "/chan_resp.txt") {
           Ok(t) => {
             if (string::find(t, id + " ") ?? 99) == 0 {
@@ -63,6 +72,12 @@ pub fn call(service: string, payload: string, wait_ms: int64) -> Result<string> 
           }
           Err(e) => { }
         }
+        let spent = time::now_millis() - t0;
+        if spent >= wait_ms { break; }
+        // Bounded: never sleep past the caller's wait, so a wedged wrapper still returns.
+        var left = wait_ms - spent;
+        if left > CHAN_POLL_MS { left = CHAN_POLL_MS; }
+        nap(left);
       }
       return core::err("channel::no_wrapper", "the wrapper did not answer in time: this build is not running inside the Android wrapper, or it is an old wrapper without the platform channel");
     }
