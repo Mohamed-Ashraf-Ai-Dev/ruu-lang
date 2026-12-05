@@ -45,8 +45,15 @@ fn main() {
           sound::set_volume(&s, 0.7);
           sound::set_looping(&s, true);
           // Every step prints. print is what reaches logcat on a phone, and logcat is the only
-          // record of a run that outlives the screen: the frame says "looping" whether or not the
-          // platform agreed, so the play call's own answer is printed instead of dropped.
+          // record of a run that outlives the screen.
+          //
+          // This used to drop the results of play and both play_once calls, so the frame said
+          // "looping 440 Hz for 5 s" whether or not the platform agreed: a screenshot that claims
+          // playback and proves nothing. That is one defect in many costumes - a parity claim with
+          // no reference, a test pinning a case nobody ran, a declaration with no definition, a
+          // fix that was never committed. A thing that reports success without reading the answer.
+          // So the play call's own answer is printed instead of dropped, and a failure draws its
+          // error code on the frame rather than the word "looping".
           match sound::play(&s) {
             Err(e) => { print("sound: play failed " + e.code + " " + e.message); show(&mut c, "play failed", e.code); }
             Ok(_) => { print("sound: loop playing, dur=" + to_string(s.duration_ms) + " ms"); show(&mut c, "looping 440 Hz for 5 s", "dur=" + to_string(s.duration_ms) + " ms"); }

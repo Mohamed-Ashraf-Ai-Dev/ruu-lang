@@ -17,6 +17,10 @@ inputs:
   ndk-url:
     description: Android NDK zip
     default: "https://dl.google.com/android/repository/android-ndk-r27c-linux.zip"
+# Every run step below declares `shell: bash`. A composite action has no default shell - unlike a
+# workflow, where run defaults to bash - so a step without it is rejected before anything runs:
+# "Required property is missing: shell" once per step, and the job dies in about ten seconds having
+# built nothing. That is exactly what the first dispatch of this action did (run 47554779084).
 runs:
   using: composite
   steps:
