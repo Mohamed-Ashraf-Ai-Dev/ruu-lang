@@ -63,17 +63,24 @@ run_mode() {
   local mode=$1 marker=$2 max=$3
   say "== mode: $mode"
   adb shell "run-as $PKG sh -c 'mkdir -p files; echo $mode > files/alarmdemo_mode.txt'" >/dev/null 2>&1 || fail "cannot write files/alarmdemo_mode.txt (is the APK debuggable?)"
-  adb logcat -c >/dev/null 2>&1 || true
+  adb logcat -b all -c >/dev/null 2>&1 || true
+  # Clearing the buffer is best effort: on the emulator image it can return non-zero and leave the
+  # log intact, and then the done line from the previous mode satisfies the wait below on its
+  # first pass, so the mode is judged on the previous mode's output. Count the done lines already
+  # in the buffer and wait for one more; that holds whether or not the clear took.
+  local before
+  before=$(adb logcat -d -s ruu:I 2>/dev/null | grep -cF 'alarmdemo done mode=selftest' || true)
   adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
   sleep 1
   adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
   sleep 1
   adb shell "run-as $PKG sh -c 'echo program > files/autorun.txt'" >/dev/null 2>&1 || true
   adb shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode program >>"$LOG" 2>&1
-  local i=0 payload=""
+  local i=0 payload="" now=0
   while [ "$i" -lt "$max" ]; do
     payload=$(adb logcat -d -s ruu:I 2>/dev/null | grep -F 'alarmdemo ' | tail -40)
-    if printf '%s\n' "$payload" | grep -qE "$marker"; then break; fi
+    now=$(adb logcat -d -s ruu:I 2>/dev/null | grep -cF 'alarmdemo done mode=selftest' || true)
+    if [ "$now" -gt "$before" ] && printf '%s\n' "$payload" | grep -qE "$marker"; then break; fi
     sleep 2
     i=$((i + 2))
   done
