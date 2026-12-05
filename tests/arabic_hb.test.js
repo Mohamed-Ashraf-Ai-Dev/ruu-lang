@@ -61,6 +61,23 @@ function ours() {
   return cache;
 }
 
+// How many glyph positions in string i are outside the tolerance. posDiff below stops at the first
+// one because that is what a failure message needs; this counts them all, so a release note that
+// quotes a number of differing positions quotes one this test printed rather than one somebody
+// transcribed.
+function posEvents(P, i) {
+  const o = P.get(i), r = refP.get(i);
+  if (!o || !r || o.length !== r.length || o.some((g, k) => g[0] !== r[k][0])) return 0;
+  const tol = TOL_PX * upem / PX;
+  let n = 0;
+  for (let k = 0; k < o.length; k++) {
+    const dx = Math.abs(o[k][1] * upem / (PX * 256) - r[k][1]);
+    const dy = Math.abs(o[k][2] * upem / (PX * 256) - r[k][2]);
+    if (dx > tol || dy > tol) n++;
+  }
+  return n;
+}
+
 // Why string i's positions differ from the reference, or null when they match.
 function posDiff(P, i) {
   const o = P.get(i), r = refP.get(i);
@@ -89,8 +106,19 @@ test('arabic vs HarfBuzz: positions, no divergence outside the known list', { sk
   for (let i = 0; i < 360; i++) if (posDiff(P, i)) diff.push(i);
   const fresh = diff.filter((i) => !known.has(i));
   const stale = [...known].filter((i) => !diff.includes(i));
-  t.diagnostic(`positions: ${diff.length} of 360 strings differ (known list: ${known.size}); new: ${fresh.length}; fixed but still listed: ${stale.length}`);
+  const events = diff.reduce((n, i) => n + posEvents(P, i), 0);
+  // The unit here is a glyph position outside the 0.5 px tolerance, after converting our 26.6
+  // fixed-point x and y to the reference's font units. It is not the same unit as "a string that
+  // differs", and a note that quotes a number of positions has to say which rule produced it: this
+  // line is that rule's count, and the llvm build and the interpreter produce identical positions
+  // (checked on e807b57: 0 of 343 strings disagreed between the two backends).
+  t.diagnostic(`positions: ${diff.length} of 360 strings differ, ${events} glyph positions outside 0.5 px (known list: ${known.size}); new: ${fresh.length}; fixed but still listed: ${stale.length}`);
   assert.deepEqual(fresh, [], `new position divergences: ${fresh.map((i) => i + ' (' + posDiff(P, i) + ')').join('; ')}`);
+  // The list is an allow-list, so it has to be exact in both directions. Checking only for new
+  // divergences let it report completeness without containing everything: a string that got fixed
+  // stayed listed and nobody noticed, and a list that is wrong in the other direction is how a
+  // count in a release note stops matching the run it came from.
+  assert.deepEqual(stale, [], `listed as differing but they now match: ${stale.join(',')} - delete those lines from tests/arabic_hb/known_position_diffs.txt`);
 });
 
 test('arabic vs HarfBuzz: positions, all 360 strings, strict',
