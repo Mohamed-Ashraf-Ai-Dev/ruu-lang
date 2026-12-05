@@ -10,9 +10,9 @@ Unzip this over the repo root, then (needs zig, see docs/BACKENDS.md):
     node bin/ruu.js build android examples/physlab/main.ruu \
       --package=com.moashraf.physlab --name=PhysLab --version-code=1 --out=out
 
-The package goes on the command line on purpose: a `package` inside ruu.json must be exactly
-12 characters in this tree (project.js), a flag has no such limit. Or run the workflow
-`.github/workflows/physlab-apk.yml` on GitHub Actions.
+The package is passed on the command line, and `.github/workflows/physlab-apk.yml` passes the same
+one; `ruu.json` carries no `package` field. One set there would be held to the resources.arsc name
+field's 127 characters (project.js). Or run that workflow on GitHub Actions.
 
 ## Checks that were run (host, interpreter)
     node bin/ruu.js test examples/physlab/test_physlab.ruu --module-root=examples/gfx --module-root=examples/physlab
