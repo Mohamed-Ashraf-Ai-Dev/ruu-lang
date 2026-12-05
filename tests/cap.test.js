@@ -15,6 +15,10 @@ const ENV = join(dir, 'e.ruu'); writeFileSync(ENV, 'fn main() {\n  print("before
 const ARGS = join(dir, 'a.ruu'); writeFileSync(ARGS, 'fn main() {\n  let a = os::args();\n  print(to_string(len(&a)));\n}\n');
 const DENIED_ENV = /e\.ruu:3:\d+: runtime error \[std\] os::env: os::env needs the capability: run with --cap=env \(os::denied\)/;
 const DENIED_ARGS = /a\.ruu:2:\d+: runtime error \[std\] os::args: os::args needs the capability: run with --cap=args \(os::denied\)/;
+// A built artifact cannot be granted a capability at run time: the only fix is a rebuild, so the
+// native binary says so instead of naming a command that would reproduce the same trap.
+const DENIED_ENV_BUILT = /e\.ruu:3:\d+: runtime error \[std\] os::env: os::env needs the capability: this binary was built without the capability: rebuild with --cap=env \(os::denied\)/;
+const DENIED_ARGS_BUILT = /a\.ruu:2:\d+: runtime error \[std\] os::args: os::args needs the capability: this binary was built without the capability: rebuild with --cap=args \(os::denied\)/;
 
 test('the interpreter denies by default and grants with --cap', () => {
   let r = run([RUU, 'run', ENV]);
@@ -39,9 +43,13 @@ for (const b of ['js', 'llvm', 'wasm']) {
       assert.equal(br.status, 0, br.stderr);
       return b === 'llvm' ? spawnSync(join(out, 'program'), { encoding: 'utf8', env: { ...process.env, RUU_CAP_T: 'set' } }) : run([join(out, 'program.mjs')]);
     };
+    // llvm prints a real executable's sentence: the fix for it is a rebuild, not a run flag.
+    const built = b === 'llvm' || b === 'wasm'; // wasm links the same C runtime, so it prints the same sentence
+    const envRe = built ? DENIED_ENV_BUILT : DENIED_ENV;
+    const argsRe = built ? DENIED_ARGS_BUILT : DENIED_ARGS;
     let r = go(ENV, [], 'e0');
-    assert.equal(r.status, 1); assert.equal(r.stdout, 'before\n'); assert.match(r.stderr, DENIED_ENV);
-    r = go(ARGS, [], 'a0'); assert.equal(r.status, 1); assert.match(r.stderr, DENIED_ARGS);
+    assert.equal(r.status, 1); assert.equal(r.stdout, 'before\n'); assert.match(r.stderr, envRe);
+    r = go(ARGS, [], 'a0'); assert.equal(r.status, 1); assert.match(r.stderr, argsRe);
     r = go(ENV, ['--cap=env'], 'e1'); assert.equal(r.status, 0, r.stderr); assert.equal(r.stdout, 'before\nset\n');
     r = go(ARGS, ['--cap=args'], 'a1'); assert.equal(r.status, 0, r.stderr); assert.equal(r.stdout, '0\n');
   });

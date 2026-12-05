@@ -13664,7 +13664,7 @@ void ruu_rt_set_args(int argc, char** argv) {
   // binary it used to be silently ignored (os::args carried it and net:: still refused the host),
   // which reads as "the flag did nothing". Refuse it loudly instead.
   for (int i = 1; i < argc; i++) {
-    if (argv[i] && strncmp(argv[i], "--net-allow", 11) == 0) {
+    if (argv[i] && (strcmp(argv[i], "--net-allow") == 0 || strncmp(argv[i], "--net-allow=", 12) == 0)) {
       fprintf(stderr, "ruu: --net-allow is a build flag, not a run flag: pass it to ruu build (the allowed hosts are baked into this binary at build time)\n");
       exit(2);
     }
@@ -13688,13 +13688,13 @@ static int ruu_cap_has(const char* name) {
   return 0;
 }
 char* ruu_std_os_args(const char* file, int32_t line, int32_t col) {
-  if (!ruu_cap_has("args")) std_value_trap(file, line, col, "os::args: os::args needs the capability: run with --cap=args (os::denied)");
+  if (!ruu_cap_has("args")) std_value_trap(file, line, col, "os::args: os::args needs the capability: this binary was built without the capability: rebuild with --cap=args (os::denied)");
   char* v = ruu_rt_vec_new();
   for (int i = 1; i < ruu_argc_v; i++) std_vec_push_ptr(v, dup_range(ruu_argv_v[i], strlen(ruu_argv_v[i])));
   return v;
 }
 char* ruu_std_os_env(const char* name, const char* file, int32_t line, int32_t col) {
-  if (!ruu_cap_has("env")) std_value_trap(file, line, col, "os::env: os::env needs the capability: run with --cap=env (os::denied)");
+  if (!ruu_cap_has("env")) std_value_trap(file, line, col, "os::env: os::env needs the capability: this binary was built without the capability: rebuild with --cap=env (os::denied)");
   const char* v = getenv(name);
   if (!v) return NULL;
   return std_opt_i64((int64_t)(uintptr_t)dup_range(v, strlen(v)));
@@ -13768,14 +13768,14 @@ static char* process_start(const char* v, int64_t* pid) {
   return NULL;
 }
 char* ruu_std_process_spawn(const char* v, const char* file, int32_t line, int32_t col) {
-  if (!ruu_cap_has("spawn")) std_value_trap(file, line, col, "process::spawn: process::spawn needs the capability: run with --cap=spawn (process::denied)");
+  if (!ruu_cap_has("spawn")) std_value_trap(file, line, col, "process::spawn: process::spawn needs the capability: this binary was built without the capability: rebuild with --cap=spawn (process::denied)");
   int64_t pid = 0;
   char* e = process_start(v, &pid);
   if (e) return e;
   return std_ok_i64(pid);
 }
 char* ruu_std_process_run(const char* v, const char* file, int32_t line, int32_t col) {
-  if (!ruu_cap_has("spawn")) std_value_trap(file, line, col, "process::run: process::run needs the capability: run with --cap=spawn (process::denied)");
+  if (!ruu_cap_has("spawn")) std_value_trap(file, line, col, "process::run: process::run needs the capability: this binary was built without the capability: rebuild with --cap=spawn (process::denied)");
   int64_t pid = 0;
   char* e = process_start(v, &pid);
   if (e) return e;
