@@ -18,6 +18,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # One source of truth for the zig version: it appears in ZIG_URL, it is the version each job
+  # installs, and it keys the vendored archive cache. The install step checks that the binary it
+  # unpacked reports this version, so the three cannot drift apart without a red step.
+  ZIG_VERSION: 0.17.1
   ZIG_URL: https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
 
 jobs:
@@ -35,18 +39,42 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install zig 0.17.1
+      - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/zig"
           curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
           tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          # ZIG_VERSION keys the vendored archive cache, so the zig that actually arrived has to
+          # be that version: an archive built by a different zig is stale in the way that links
+          # wrongly later instead of failing here.
+          #
+          # The general rule, and it is the reason this check exists rather than a comment about
+          # the URL: verify the artifact you actually got, not the one you asked for. It applies to
+          # every cached toolchain we add later, not just zig.
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION (which keys the vendored archive cache) is $ZIG_VERSION" >&2
+            exit 1
+          fi
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
       # The llvm backend links vendored C archives for net::/TLS, img::, sql::, text:: and the
       # APK toolchain. They are not committed (they are large and target-specific), so a runner
       # has to build them the way a developer does, or tests that link them fail with undefined
       # symbols. Cached on the vendored sources so an unchanged tree pays nothing.
+      # A cache keyed on the sources alone would hand an arm64 or macOS runner an archive built
+      # for x86_64 Linux, and the compiler's new archive check would pass it: the failure would
+      # then land in the linker. The triple this job builds is fixed, so refuse any other runner
+      # before the cache is consulted.
+      - name: This job builds the vendored archives for x86_64 Linux only
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" != Linux ] || [ "$RUNNER_ARCH" != X64 ]; then
+            echo "the vendored archives are built with an x86_64-linux-gnu triple and this runner is $RUNNER_OS/$RUNNER_ARCH: a cached archive from another runner would pass the compiler's archive check and fail at the link" >&2
+            exit 1
+          fi
+
       - name: Cache the vendored C archives
         id: vendor-cache
         uses: actions/cache@v4
@@ -59,7 +87,7 @@ jobs:
             compiler/backend/vendor/text/*.a
             compiler/backend/vendor/sqlite/*.a
             compiler/backend/vendor/stb/*.a
-          key: vendor-host-0.17.1-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
+          key: vendor-host-${{ env.ZIG_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
 
       - name: Build the vendored C libraries
         if: steps.vendor-cache.outputs.cache-hit != 'true'
@@ -123,12 +151,24 @@ jobs:
       # The llvm backend drives the clang inside a zig distribution. Without it two tests
       # fail and fourteen skip, so the job would be red for a missing toolchain rather than
       # for a real regression.
-      - name: Install zig 0.17.1
+      - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/zig"
           curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
           tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          # ZIG_VERSION keys the vendored archive cache, so the zig that actually arrived has to
+          # be that version: an archive built by a different zig is stale in the way that links
+          # wrongly later instead of failing here.
+          #
+          # The general rule, and it is the reason this check exists rather than a comment about
+          # the URL: verify the artifact you actually got, not the one you asked for. It applies to
+          # every cached toolchain we add later, not just zig.
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION (which keys the vendored archive cache) is $ZIG_VERSION" >&2
+            exit 1
+          fi
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
       - name: Report toolchain
@@ -141,6 +181,18 @@ jobs:
       # APK toolchain. They are not committed (they are large and target-specific), so a runner
       # has to build them the way a developer does, or tests that link them fail with undefined
       # symbols. Cached on the vendored sources so an unchanged tree pays nothing.
+      # A cache keyed on the sources alone would hand an arm64 or macOS runner an archive built
+      # for x86_64 Linux, and the compiler's new archive check would pass it: the failure would
+      # then land in the linker. The triple this job builds is fixed, so refuse any other runner
+      # before the cache is consulted.
+      - name: This job builds the vendored archives for x86_64 Linux only
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" != Linux ] || [ "$RUNNER_ARCH" != X64 ]; then
+            echo "the vendored archives are built with an x86_64-linux-gnu triple and this runner is $RUNNER_OS/$RUNNER_ARCH: a cached archive from another runner would pass the compiler's archive check and fail at the link" >&2
+            exit 1
+          fi
+
       - name: Cache the vendored C archives
         id: vendor-cache
         uses: actions/cache@v4
@@ -153,7 +205,7 @@ jobs:
             compiler/backend/vendor/text/*.a
             compiler/backend/vendor/sqlite/*.a
             compiler/backend/vendor/stb/*.a
-          key: vendor-host-0.17.1-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
+          key: vendor-host-${{ env.ZIG_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
 
       - name: Build the vendored C libraries
         if: steps.vendor-cache.outputs.cache-hit != 'true'
@@ -267,13 +319,37 @@ jobs:
 
       # The conformance suite compiles every program for every backend, and the llvm backend
       # links the vendored C archives, so this job needs the same toolchain the test job has.
-      - name: Install zig 0.17.1
+      - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/zig"
           curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
           tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          # ZIG_VERSION keys the vendored archive cache, so the zig that actually arrived has to
+          # be that version: an archive built by a different zig is stale in the way that links
+          # wrongly later instead of failing here.
+          #
+          # The general rule, and it is the reason this check exists rather than a comment about
+          # the URL: verify the artifact you actually got, not the one you asked for. It applies to
+          # every cached toolchain we add later, not just zig.
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION (which keys the vendored archive cache) is $ZIG_VERSION" >&2
+            exit 1
+          fi
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      # A cache keyed on the sources alone would hand an arm64 or macOS runner an archive built
+      # for x86_64 Linux, and the compiler's new archive check would pass it: the failure would
+      # then land in the linker. The triple this job builds is fixed, so refuse any other runner
+      # before the cache is consulted.
+      - name: This job builds the vendored archives for x86_64 Linux only
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" != Linux ] || [ "$RUNNER_ARCH" != X64 ]; then
+            echo "the vendored archives are built with an x86_64-linux-gnu triple and this runner is $RUNNER_OS/$RUNNER_ARCH: a cached archive from another runner would pass the compiler's archive check and fail at the link" >&2
+            exit 1
+          fi
 
       - name: Cache the vendored C archives
         id: vendor-cache
@@ -287,7 +363,7 @@ jobs:
             compiler/backend/vendor/text/*.a
             compiler/backend/vendor/sqlite/*.a
             compiler/backend/vendor/stb/*.a
-          key: vendor-host-0.17.1-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
+          key: vendor-host-${{ env.ZIG_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
 
       - name: Build the vendored C libraries
         if: steps.vendor-cache.outputs.cache-hit != 'true'
@@ -348,12 +424,24 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install zig 0.17.1
+      - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/zig"
           curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
           tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          # ZIG_VERSION keys the vendored archive cache, so the zig that actually arrived has to
+          # be that version: an archive built by a different zig is stale in the way that links
+          # wrongly later instead of failing here.
+          #
+          # The general rule, and it is the reason this check exists rather than a comment about
+          # the URL: verify the artifact you actually got, not the one you asked for. It applies to
+          # every cached toolchain we add later, not just zig.
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION (which keys the vendored archive cache) is $ZIG_VERSION" >&2
+            exit 1
+          fi
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
       - name: Site suite
@@ -384,12 +472,24 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install zig 0.17.1
+      - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/zig"
           curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
           tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          # ZIG_VERSION keys the vendored archive cache, so the zig that actually arrived has to
+          # be that version: an archive built by a different zig is stale in the way that links
+          # wrongly later instead of failing here.
+          #
+          # The general rule, and it is the reason this check exists rather than a comment about
+          # the URL: verify the artifact you actually got, not the one you asked for. It applies to
+          # every cached toolchain we add later, not just zig.
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION (which keys the vendored archive cache) is $ZIG_VERSION" >&2
+            exit 1
+          fi
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
       - name: Build the archives the native lane links
@@ -481,12 +581,24 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install zig 0.17.1
+      - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/zig"
           curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
           tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          # ZIG_VERSION keys the vendored archive cache, so the zig that actually arrived has to
+          # be that version: an archive built by a different zig is stale in the way that links
+          # wrongly later instead of failing here.
+          #
+          # The general rule, and it is the reason this check exists rather than a comment about
+          # the URL: verify the artifact you actually got, not the one you asked for. It applies to
+          # every cached toolchain we add later, not just zig.
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION (which keys the vendored archive cache) is $ZIG_VERSION" >&2
+            exit 1
+          fi
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
       - name: Pack
