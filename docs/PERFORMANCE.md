@@ -219,6 +219,30 @@ they pass. A sound version needs iterative walks over deep values first; the
 re-exec alternative is measured above and costs 50 ms of start-up, so it is
 not the cheaper route either.
 
+### Measured: what the landed slices are worth, interleaved
+
+A before/after in one session on one host: the baseline tree (a046a2d) and the
+current tree, each run twice, alternating, minimum of the two runs per tree.
+The Node and C baselines come from the same runs, so the ratios are
+same-session and not stitched from different days.
+
+| kernel | baseline | current | change | js/node | js/c |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| fib n=32 | 170 | 153 | -10.0% | 4.85-5.30x | 58-60x |
+| strings (200k appends) | 141 | 118 | -16.3% | 2.71-2.76x | 17.4-17.7x |
+| json_roundtrip (20k objects) | 319 | 316 | -0.9% | 6.98-7.69x | 21.4-22.8x |
+| sort_int (300k) | 220 | 217 | -1.4% | 1.64-1.69x | 7.50-8.25x |
+
+The `len()` fix and the per-call bookkeeping change are what move fib and
+strings. json and sort do not move at full size: the mirror fix is worth
+-3.9% on the json kernel measured on its own, which is inside the noise of a
+full-kernel run. Node's own times moved up to 15% between the two pairs, which
+is why the ratios are ranges across the two pairs rather than one number.
+
+The "Results (full size)" table at the top of this page is from an earlier
+session and is not comparable with this one; use that table only for its own
+internal ratios.
+
 ### Landed: the two copies of json are one implementation again
 
 The json implementation exists twice: `std/json.js` is what the interpreter
