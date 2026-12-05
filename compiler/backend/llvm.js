@@ -22,9 +22,10 @@
 // a user enum and the rest of the list in docs/BACKENDS.md) are refused with a located error.
 
 import { profile, ModeError } from './modes.js';
-import { writeFileSync, readFileSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { writeFileSync, readFileSync, mkdtempSync, rmSync, existsSync, mkdirSync, renameSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
+import { tmpdir, homedir } from 'node:os';
 import { join, resolve as resolvePath, relative, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { UnsupportedByBackend } from './errors.js';
@@ -683,6 +684,7 @@ const STD_NATIVES = {
   'img::height': { c: 'ruu_std_img_height', args: ['i64'], ret: 'i64' },
   'img::px': { c: 'ruu_std_img_px', args: ['i64', 'i64', 'i64'], ret: 'i64' },
   'img::free': { c: 'ruu_std_img_free', args: ['i64'], ret: 'i64' },
+  'img::blit': { c: 'ruu_std_img_blit', args: ['i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
   'sql::open': { c: 'ruu_std_sql_open', args: ['ptr'], ret: 'ptr' },
   'sql::close': { c: 'ruu_std_sql_close', args: ['i64'], ret: 'i64' },
   'sql::exec': { c: 'ruu_std_sql_exec', args: ['i64', 'ptr'], ret: 'ptr' },
@@ -995,9 +997,51 @@ function bearsslLink(opts, target) {
 }
 // Vendored stb_image (img:: decode): always linked; gc-sections drops it when unused.
 const STB_DIR = new URL('./vendor/stb/', import.meta.url);
+const FB_BLEND_ROW_SRC = readFileSync(new URL('./fbrow/blend_row.h', import.meta.url), 'utf8');
 function stbLink(target) {
-  const a = vendorArchive(STB_DIR, 'libstb', target);
+  const a = vendorArchive(STB_DIR, 'libstb', target) ?? stbCachedArchive(target);
   return a ? [a] : [];
+}
+// stb_image is one C file that compiles in about a second and its archives are not committed, so a
+// missing one is built on first use into a per-user cache directory (never the package directory:
+// a global install is usually read-only). The cache key hashes the build script and the sources, so
+// an upgraded ruu never links a stale archive. Order: package dir (CI and checkouts that ran
+// build.sh), cache, then build into the cache, then the package dir as a last resort. No zig or no
+// writable place falls through to the existing clear error.
+const stbBuildTried = new Map();
+function stbCacheDirs() {
+  const dirs = [];
+  if (process.env.RUU_CACHE_DIR) dirs.push(process.env.RUU_CACHE_DIR);
+  else if (process.env.XDG_CACHE_HOME) dirs.push(join(process.env.XDG_CACHE_HOME, 'ruu'));
+  else if (homedir()) dirs.push(join(homedir(), '.cache', 'ruu'));
+  dirs.push(join(tmpdir(), 'ruu-cache-' + (process.getuid ? process.getuid() : 'u')));
+  return dirs;
+}
+function stbCachedArchive(target) {
+  const suf = vendorSuffix(target)[0];
+  if (stbBuildTried.has(suf)) return stbBuildTried.get(suf);
+  stbBuildTried.set(suf, null);
+  const srcDir = fileURLToPath(STB_DIR);
+  const h = createHash('sha256');
+  for (const f of ['build.sh', 'stb_image_impl.c', 'stb_image.h']) h.update(readFileSync(join(srcDir, f)));
+  const key = h.digest('hex').slice(0, 12);
+  const name = `libstb-${suf}.a`;
+  const zig = findZig();
+  const triple = !target ? 'native' : target.kind === 'android' ? 'aarch64-linux-android' : target.name === 'x86_64-linux' ? 'x86_64-linux-musl' : target.triple;
+  const places = stbCacheDirs().map((d) => join(d, 'vendor', 'stb-' + key));
+  for (const dir of places) { const f = join(dir, name); if (existsSync(f)) { stbBuildTried.set(suf, f); return f; } }
+  if (!zig) return null;
+  for (const dir of [...places, srcDir]) {
+    try {
+      mkdirSync(dir, { recursive: true });
+      const tmp = join(dir, `${name}.${process.pid}.tmp`);
+      execFileSync('sh', [join(srcDir, 'build.sh'), zig, triple, tmp], { stdio: ['ignore', 'pipe', 'pipe'] });
+      renameSync(tmp, join(dir, name));
+      stbBuildTried.set(suf, join(dir, name));
+      return join(dir, name);
+    } catch { /* not writable, or the build failed: try the next place */ }
+  }
+  return null;
 }
 // Vendored text stack (text:: shape/render): FreeType + HarfBuzz + SheenBidi behind the small
 // ruu_text_glue ABI. Always linked like stb; unreferenced archives contribute nothing. The glue
@@ -12541,6 +12585,12 @@ int64_t ruu_gfx_fb_get(int64_t x, int64_t y) {
   const unsigned char* p = g_fb + ((size_t)y * (size_t)g_fb_w + (size_t)x) * 4;
   return ((int64_t)p[0] << 24) | ((int64_t)p[1] << 16) | ((int64_t)p[2] << 8) | (int64_t)p[3];
 }
+// Row blend for img::blit: the single implementation lives in fbrow/blend_row.h, which the host
+// framebuffer seam (fb/shim_env.c) includes too.
+${FB_BLEND_ROW_SRC}
+void ruu_gfx_fb_blend_row(int64_t x, int64_t y, int64_t len, const unsigned char* src) {
+  if (ruu_fb_blend_row_impl(g_fb, g_fb_w, g_fb_h, x, y, len, src)) g_fb_dirty = 1;
+}
 void ruu_gfx_fb_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t v) {
   if (!g_fb || w <= 0 || h <= 0) return;
   g_fb_dirty = 1;
@@ -15176,6 +15226,31 @@ int64_t ruu_std_img_px(int64_t hd, int64_t x, int64_t y) {
   if (hd <= 0 || hd >= RUU_IMG_MAX || !g_img[hd].px || x < 0 || y < 0 || x >= g_img[hd].w || y >= g_img[hd].h) return 0;
   const unsigned char* p = g_img[hd].px + ((size_t)y * (size_t)g_img[hd].w + (size_t)x) * 4;
   return ((int64_t)p[0] << 24) | ((int64_t)p[1] << 16) | ((int64_t)p[2] << 8) | p[3];
+}
+// img::blit(h, dx, dy, dw, dh): draws the decoded image into the software framebuffer at (dx, dy),
+// nearest-neighbour scaled to dw x dh (dw == width, dh == height is 1:1), alpha respected. One call
+// per sprite instead of one per pixel: the loop is C and rows are blended by the framebuffer seam
+// (ruu_gfx_fb_blend_row, declared weak: a target with no framebuffer answers 0). 1 = drawn.
+#if !(defined(RUU_ANDROID) && defined(RUU_GFX))
+extern void ruu_gfx_fb_blend_row(int64_t, int64_t, int64_t, const unsigned char*) __attribute__((weak));
+#endif
+int64_t ruu_std_img_blit(int64_t hd, int64_t dx, int64_t dy, int64_t dw, int64_t dh) {
+  if (hd <= 0 || hd >= RUU_IMG_MAX || !g_img[hd].px || dw <= 0 || dh <= 0 || dw > 8192 || dh > 8192) return 0;
+  if (!ruu_gfx_fb_blend_row) return 0;
+  const int64_t w = g_img[hd].w, h = g_img[hd].h;
+  const unsigned char* px = g_img[hd].px;
+  unsigned char row[8192 * 4];
+  for (int64_t r = 0; r < dh; r++) {
+    int64_t sy = (r * h) / dh;
+    const unsigned char* srow = px + (size_t)sy * (size_t)w * 4;
+    if (dw == w) { ruu_gfx_fb_blend_row(dx, dy + r, dw, srow); continue; }
+    for (int64_t c = 0; c < dw; c++) {
+      const unsigned char* s = srow + (size_t)((c * w) / dw) * 4;
+      row[c * 4] = s[0]; row[c * 4 + 1] = s[1]; row[c * 4 + 2] = s[2]; row[c * 4 + 3] = s[3];
+    }
+    ruu_gfx_fb_blend_row(dx, dy + r, dw, row);
+  }
+  return 1;
 }
 int64_t ruu_std_img_free(int64_t hd) {
   if (hd > 0 && hd < RUU_IMG_MAX && g_img[hd].px) { stbi_image_free(g_img[hd].px); g_img[hd].px = NULL; g_img[hd].w = g_img[hd].h = 0; }

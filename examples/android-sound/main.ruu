@@ -14,7 +14,7 @@ import android;
 extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_swap() -> int64;
 
-fn show(c: gfx::Canvas, line1: string, line2: string) {
+fn show(c: &mut gfx::Canvas, line1: string, line2: string) {
   gfx::clear(c, gfx::rgb(24, 28, 40));
   gfx::draw_text(c, "ruu sound demo", 40, 80, 4, gfx::rgb(235, 240, 250));
   gfx::draw_text(c, line1, 40, 180, 3, gfx::rgb(180, 220, 180));
@@ -37,24 +37,24 @@ fn make_beep() -> Result<string> {
 fn main() {
   var c = gfx::new_canvas(1080, 2400);
   match make_beep() {
-    Err(e) => { show(c, "cannot write beep.wav", e.code); }
+    Err(e) => { show(&mut c, "cannot write beep.wav", e.code); }
     Ok(path) => {
       match sound::load(path) {
-        Err(e) => { show(c, "load failed", e.code); }
+        Err(e) => { show(&mut c, "load failed", e.code); }
         Ok(s) => {
           sound::set_volume(&s, 0.7);
           sound::set_looping(&s, true);
           sound::play(&s);
-          show(c, "looping 440 Hz for 5 s", "dur=" + to_string(s.duration_ms) + " ms");
+          show(&mut c, "looping 440 Hz for 5 s", "dur=" + to_string(s.duration_ms) + " ms");
           android::sleep_ms(5000);
-          show(c, "two one-shots on top", "they overlap the loop");
+          show(&mut c, "two one-shots on top", "they overlap the loop");
           sound::play_once(path, 1.0);
           android::sleep_ms(300);
           sound::play_once(path, 0.5);
           android::sleep_ms(5000);
           sound::stop(&s);
           sound::free(&s);
-          show(c, "done", "the loop is stopped and freed");
+          show(&mut c, "done", "the loop is stopped and freed");
         }
       }
     }

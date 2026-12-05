@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Shared by the device app (main.ruu) and the host render check: one draw path.
+import gfx;
+import comp;
+
+pub const SPRITE_B64: string = "iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAADi0lEQVR42t2ab08aQRCHn9KiqKCiooJapRiradN+gX7/9xqN1WiRiqAioqJYNJK+4Ldhe5xyIn+OTrJBk2P9PbczO7Ozvsv9WIf3DOz4UP9pcK3TAAFgDBgBhmhM/gQ8APfAHVDzE8AoEAOmgAkgLIBhB0BVALfANXAJFIBKvwCmgQVgHpgVwCQQEZTbClSAMnAlgHPgFDgBir0CiABJ4COwCMSBOWBGAOMCcFuBCnAjgAvgDMgDWeA3kBZg1wCWgVXgE7ACLAEJrUIMiALBFnM8AiW5zymQA471ImLAAZDpNEAA2AA+A2tASquwrFUIveIlBOVys5onq5cwK7c0cbTrJdi9AASBr8AXC2JVfzz8xg0gpLnm5YJRRwxta8XaBghI/DcLYl1vv5MWBr5b8WNvAJsvrUQrgA2JtiESXcxLSZfgfwB22gFYlrvYEN0UbyzhsvXePhfYzwFE5JtrgljvkXgbomrlDZP4yl4BktoqUwJJ0ntLKmeUlOQKwJYXgGklqRVNkupjrZZSwjtXwmvK2G4AC9rblxQH4T4ChKXBJLuFVgCj2pPj8sNFH1TMi9ISl7YDuwB0AsSUEef0cMgHACFpmZO2mL0jOQGmNGb0oF8sJk1GnytAQHXIpEbURwBRS9eEtNacAGMKmohSetBHAEFpikjjmMkJNsCIxqiG38zoMjqbAIZUh5hPv9mwQ2NTDDibFn4zV33/VVvlyTH8Zq76bIAHVYDm029WdWhsArjXqLy1V9MlM7qMziaAOx0cyipjH32UCx6lqSyNd24ANR0crjRKqj38YCVL17V9RnbuQpcaFzpA+AWgIE1G37PldEGHhzM1nVI+qEj/SMuZtBVeAqjo4bwOEVkdKftpWWnJS1ul1YnsRF86ptE27NepzHQjjqXpxMuZuEi90RpXDMyo6dQPO6Te8D2SpqLXrkRah4hp1eLjfehMpHV8PAR+6XfPfaGyvjxBo1c53MPeUA74CewB+9JSfm1nLiPfd/YqEz0Qv029nbgriIyXYs7Ndmm+aal20Z3SevM7DgjaBahpIiPe9Cpv6Ex73d5tDuUqexJtIGpvATB1yCb/3nGVlBnbueBwJqmsXCQtiH0LoiMXHGYldmjcMBaVFXN07orpSLtNV66Y7MA216N5GndbA3PJZ7bYLWXFgbxmtTN2UUs+kBfddgGY0RjIfzVwBnv5tX7sJ4Ce218RBSyQgf9FxQAAAABJRU5ErkJggg==";
+
+// Decoded stb pixels (r<<24|g<<16|b<<8|a) into the compositor's image type.
+pub fn from_decoded(h: int64) -> comp::Img {
+  let w = img::width(h);
+  let ht = img::height(h);
+  var v: Vec<uint32> = Vec::new();
+  var y: int64 = 0;
+  while y < ht {
+    var x: int64 = 0;
+    while x < w {
+      v.push(img::px(h, x, y) as uint32);
+      x += 1;
+    }
+    y += 1;
+  }
+  return comp::Img { w: w as int32, h: ht as int32, px: v };
+}
+
+pub fn draw_scene(c: &mut gfx::Canvas, sprite: comp::Img, status: string) {
+  gfx::clear(c, gfx::rgb(24, 28, 40));
+  var cy: int32 = 300;
+  while cy < 1500 {
+    var cx: int32 = 0;
+    while cx < 1080 {
+      if (((cx / 60) + (cy / 60)) % 2) == 0 { gfx::fill_rect(c, cx, cy, 60, 60, gfx::rgb(200, 200, 200)); }
+      else { gfx::fill_rect(c, cx, cy, 60, 60, gfx::rgb(90, 90, 90)); }
+      cx += 60;
+    }
+    cy += 60;
+  }
+  gfx::draw_text(c, "ruu image demo", 40, 80, 4, gfx::rgb(235, 240, 250));
+  gfx::draw_text(c, status, 40, 180, 3, gfx::rgb(180, 220, 180));
+  comp::blit_img(c, sprite, 60, 360);
+  comp::blit_img_scaled(c, sprite, 300, 420, 192, 192);
+  comp::blit_img_scaled(c, sprite, 120, 800, 600, 600);
+  native_row(c);
+}
+
+
+pub fn load_sprite() -> (comp::Img, string) {
+  var sprite: comp::Img = comp::img_from_rgba(binary::zero(4), 1, 1);
+  var status = "decode failed";
+  match binary::base64_decode(SPRITE_B64) {
+    Err(e) => { status = "base64 failed " + e.code; }
+    Ok(png) => {
+      let h = img::decode(png);
+      if h > 0 {
+        sprite = from_decoded(h);
+        status = "decoded " + to_string(img::width(h)) + "x" + to_string(img::height(h)) + " px0=" + to_string(img::px(h, 0, 0)) + " ctr=" + to_string(img::px(h, 24, 24));
+        img::free(h);
+      }
+    }
+  }
+  return (sprite, status);
+}
+
+// A row of eight 120x120 copies through img::blit: one native call per sprite, nearest scaled.
+fn native_row(c: &mut gfx::Canvas) {
+  match binary::base64_decode(SPRITE_B64) {
+    Err(e) => { }
+    Ok(png) => {
+      let h = img::decode(png);
+      if h > 0 {
+        var i: int64 = 0;
+        while i < 8 { img::blit(h, 20 + i * 130, 1560, 120, 120); i += 1; }
+        img::free(h);
+      }
+    }
+  }
+}

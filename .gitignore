@@ -28,3 +28,6 @@ tools/webharness/artifacts/
 .item4-plan.md
 .tls-plan.md
 RESTORE.txt
+
+# Vendored C archives built by build.sh / on first use
+compiler/backend/vendor/*/lib*.a
