@@ -194,6 +194,18 @@ export default {
   },
 };
 
+// True when the tree contains an atomic block, which is what fills the write journal.
+function hasAtomicBlock(n) {
+  if (!n || typeof n !== 'object') return false;
+  if (Array.isArray(n)) return n.some(hasAtomicBlock);
+  if (n.type === 'AtomicBlock') return true;
+  for (const [k, v] of Object.entries(n)) {
+    if (k === 'ty' || k === 'target' || k === 'method') continue;
+    if (v && typeof v === 'object' && hasAtomicBlock(v)) return true;
+  }
+  return false;
+}
+
 // Collects every old(...) node in an ensure clause, each one snapshotting once.
 function collectOld(n, out) {
   if (!n || typeof n !== 'object') return;
@@ -381,6 +393,7 @@ class Generator {
       const key = it.kind === 'method' ? `${it.owner}::${it.name}` : it.name;
       this.fnNames.set(key, it.kind === 'method' ? this.names.get('m_', `${it.owner}_${it.name}`) : this.names.get('f_', it.name));
     }
+    this.hasAtomic = program.items.some((it) => it.type === 'Fn' && hasAtomicBlock(it.body));
     for (const f of fns) lines.push(this.fn(f));
     const globalInits=program.items.filter(it=>it.type==='GlobalVar');
     if(globalInits.length){lines.push('function $initGlobals(){');for(const it of globalInits)lines.push(`${this.names.globals.get(it.name)}=R.clone(${this.expr(it.value)});${this.names.globalReady.get(it.name)}=true;`);lines.push('}');}
@@ -439,7 +452,7 @@ class Generator {
     const ensures = f.ensures ?? [];
     if (!requires.length && !ensures.length) {
       if(f.isAsync)return `function ${name}(${params.join(',')}) { return lazyInt64(async()=>{ R.enterCall(${this.where(f)});try{\n${body.join('\n')}\n}finally{R.leaveCall();}}); }`;
-      return this.functionText(name, params, body, this.where(f));
+      return this.functionText(name, params, body, this.where(f), { journal: this.hasAtomic });
     }
     // The body moves into its own function so a contract can look at the value that
     // came out of it, whichever `return` produced it.
@@ -464,26 +477,36 @@ class Generator {
       lines.push('  {', ...checks, '  }');
     }
     lines.push('  return $ret;', '}');
-    lines.push(this.functionText(`${name}$body`, params, body, this.where(f)));
+    lines.push(this.functionText(`${name}$body`, params, body, this.where(f), { journal: this.hasAtomic }));
     return lines.join('\n');
   }
 
   // A function body runs with the journal cleared, so a write inside a called function is
   // never undone by an atomic block in its caller. That is what the interpreter does.
-  functionText(name, params, body, where) {
-    const saved = this.tmp('j');
+  functionText(name, params, body, where, opts = {}) {
+    // The depth counter is touched in place rather than through a call on every frame: the
+    // same 10000 limit, the same trap and the same counter the closure wrapper uses, with
+    // two fewer calls per entry and exit. The try/finally stays, because it is what unwinds
+    // the counter on every exit path, including a return out of an expression-position block.
+    const head = [
+      `  if (++R.calls.depth > 10000) R.stackTrap(${where});`,
+      `  R.calls.last = ${where};`,
+    ];
+    const tail = ['    R.calls.depth--;'];
+    // An atomic block is the only thing that fills the journal, so a program with none pays
+    // nothing for the per-call journal save and restore.
+    const saved = opts.journal ? this.tmp('j') : null;
+    if (saved) { head.push(`  const ${saved} = R.jenter();`); tail.unshift(`    R.jexit(${saved});`); }
     return [
       `function ${name}(${params.join(', ')}) {`,
-      `  R.enterCall(${where});`,
-      `  const ${saved} = R.jenter();`,
+      ...head,
       '  try {',
       ...body.map((l) => `  ${l}`),
       '  } catch ($return) {',
       '    if ($return instanceof R.RuuReturn) return $return.value;',
       '    throw $return;',
       '  } finally {',
-      `    R.jexit(${saved});`,
-      '    R.leaveCall();',
+      ...tail,
       '  }',
       '}',
     ].join('\n');

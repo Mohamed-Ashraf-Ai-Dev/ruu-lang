@@ -22,21 +22,23 @@ Reproduce: `node bench/run.mjs` (see bench/README.md).
 
 ## Results (full size)
 
-Measured on the tree at `a046a2d` plus the `len` fix below, one host
-(node v22.23.5, linux/x64, 3 reps, min), C is gcc -O2.
+Measured on the tree at `a046a2d` plus the two changes below, one host
+(node v22.23.5, linux/x64, 5 reps, min), C is gcc -O2. Throughput on this host
+moves by up to 30% between sessions, so compare the ratio columns across
+sessions, not the millisecond columns.
 
 Startup floor on this host: bare `node -e` 17 ms, a built ruu-js "hello"
 65 ms, a C binary ~1 ms.
 
 | kernel | size | ruu-js | node | C (gcc -O2) | ruu-js / node | ruu-js / C |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| fib | n=32 recursive | 222 | 38.2 | 4.0 | 5.8x | 56x |
-| strings | 200,000 appends | 141 | 51.8 | 8.7 | 2.7x | 16x |
-| json_roundtrip | 20,000 objects (1.26 MB) | 348 | 46.6 | 19.3 | 7.5x | 18x |
-| sort_int | 300,000 int64 | 248 | 136 | 33.1 | 1.8x | 7.5x |
+| fib | n=32 recursive | 158 | 34.0 | 2.7 | 4.6x | 59x |
+| strings | 200,000 appends | 124 | 44.3 | 7.0 | 2.8x | 18x |
+| json_roundtrip | 20,000 objects (1.26 MB) | 308 | 43.6 | 13.3 | 7.1x | 23x |
+| sort_int | 300,000 int64 | 207 | 121 | 27.9 | 1.7x | 7.4x |
 
 Minus startup (ruu-js ~65 ms, node ~17 ms, C ~1 ms), the work-only ratios are
-fib 4.5x node / 44x C, strings 1.5x / 9x, json 8.0x / 16x, sort 1.7x / 7x.
+fib 3.4x node / 45x C, strings 1.5x / 10x, json 6.6x / 20x, sort 1.4x / 6.5x.
 
 Interpreter (quick sizes, wall including ~230 ms front end): fib(n=22) 286 ms,
 strings(n=20k) 331 ms, json(n=2k) 10,945 ms, sort(n=30k) 434 ms. Against the
@@ -138,8 +140,34 @@ lone surrogates still count as one character).
 Verified against `[...x].length` on empty, ASCII, Arabic, emoji, lone high and
 lone low surrogates, mixed runs, and a 100,010-character string (3.8 ms).
 
-### Measured: the worker thread costs ~30 ms of start-up and ~1.5x on
-### allocation-heavy work
+### Landed: per-call bookkeeping without two calls per frame
+
+The depth counter is now touched in place (`if (++R.calls.depth > 10000)
+R.stackTrap(w); R.calls.last = w;` on entry, `R.calls.depth--` in the finally)
+instead of through `enterCall`/`leaveCall`, and a program that contains no
+`AtomicBlock` at all no longer pays `jenter`/`jexit` per call: with no atomic
+block the journal is always null, so both are no-ops. `enterCall`/`leaveCall`
+remain, on the same counter, for the closure wrapper.
+
+| kernel | before | after |
+| --- | ---: | ---: |
+| fib n=32 | 162 ms | 155 ms (-4.3%) |
+| fib32 (uint32 return) | 138 ms | 131 ms (-5.1%) |
+| strings | 119 ms | 121 ms (noise) |
+| json_roundtrip | 315 ms | 313 ms (noise) |
+| sort_int | 222 ms | 221 ms (noise) |
+
+The ablation ceiling for this slice is 12-16% on fib, measured by deleting the
+whole bookkeeping block from the generated file. Most of the difference is the
+try/finally that unwinds the counter on every exit path, including a `return`
+out of an expression-position block; removing it is not on the table, so 4-6%
+realised is the honest number. A third piece, dropping the `catch ($return)`
+clause for functions with no return inside an expression-position block, was
+written and reverted: it silently stopped those returns from throwing
+RuuReturn, and `examples/csv_report.ruu` then printed nothing instead of its
+report. That piece stays out unless the proof can be made reliable.
+
+### Measured: the worker thread costs ~30 ms of start-up and ~1.5x on allocation-heavy work
 
 Every built js artifact runs its `main` in a `worker_threads` worker
 (`runEntry`, `resourceLimits: { stackSizeMb: 256 }`), because the 600-locals x

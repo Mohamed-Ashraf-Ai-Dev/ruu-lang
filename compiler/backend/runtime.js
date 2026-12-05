@@ -208,14 +208,18 @@ export class RuuTrap extends Error {
 
 export const trap = (kind, message, where) => { throw new RuuTrap(kind, message, where); };
 
-let callDepth = 0;
-let lastCall = null;
+// The call-depth counter and the last call site, kept in an object so generated code can
+// touch them with a plain property read and write instead of a call on every frame.
+// enterCall and leaveCall stay, and use the same counter, so a closure frame and a function
+// frame count against the same 10000.
+export const calls = { depth: 0, last: null };
 export function enterCall(where) {
-  if (callDepth >= 10000) trap('stack', 'call depth limit exceeded', where);
-  callDepth++;
-  lastCall = where;
+  if (calls.depth >= 10000) trap('stack', 'call depth limit exceeded', where);
+  calls.depth++;
+  calls.last = where;
 }
-export function leaveCall() { callDepth--; }
+export function leaveCall() { calls.depth--; }
+export function stackTrap(where) { trap('stack', 'call depth limit exceeded', where); }
 
 // ---- integers ----
 
@@ -753,7 +757,7 @@ export function runMain(fn) {
   } catch (e) {
     // A frame fat enough to exhaust the real stack before the 10000-call limit is the same
     // failure as hitting the limit: report the same trap, never a raw RangeError.
-    if (e instanceof RangeError && /call stack/i.test(e.message)) e = new RuuTrap('stack', 'call depth limit exceeded', lastCall);
+    if (e instanceof RangeError && /call stack/i.test(e.message)) e = new RuuTrap('stack', 'call depth limit exceeded', calls.last);
     if (e instanceof RuuExit) {
       setExit(e.code);
       return;
