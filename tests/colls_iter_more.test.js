@@ -11,12 +11,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { getBackend } from '../compiler/backend/index.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'ruu-colls-iter-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 const ruu = (...a) => spawnSync(process.execPath, ['bin/ruu.js', ...a], { encoding: 'utf8', timeout: 170000, maxBuffer: 1 << 28 });
-const nativeOk = getBackend('llvm').available().ok;
 const NOISE = /\(node:\d+\)[^\n]*\n|\(Use `node[^\n]*\n/g;
 const SRC = 'tests/stdruu/colls_iter2.ruu';
 
@@ -33,11 +31,10 @@ const runners = {
   wasm: () => spawnSync(process.execPath, ['--no-warnings', join(build('wasm'), 'program.mjs')], { encoding: 'utf8', maxBuffer: 1 << 28 }),
 };
 const BACKENDS = ['interp', 'js', 'llvm', 'wasm'];
-const skipFor = (b) => ((b === 'llvm' || b === 'wasm') && !nativeOk ? 'no zig' : false);
 const seen = new Map();
 
 for (const b of BACKENDS) {
-  test(`colls_iter2 on ${b}`, { skip: skipFor(b) }, () => {
+  test(`colls_iter2 on ${b}`, () => {
     const r = runners[b]();
     assert.equal(r.stderr.replace(NOISE, ''), '');
     assert.equal(r.status, 0, r.stdout);

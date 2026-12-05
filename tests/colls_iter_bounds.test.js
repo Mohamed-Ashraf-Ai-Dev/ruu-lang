@@ -24,18 +24,15 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { getBackend } from '../compiler/backend/index.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'ruu-ci-bounds-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 const ruu = (...a) => spawnSync(process.execPath, ['bin/ruu.js', ...a], { encoding: 'utf8', timeout: 170000, maxBuffer: 1 << 28 });
-const nativeOk = getBackend('llvm').available().ok;
 const NOISE = /\(node:\d+\)[^\n]*\n|\(Use `node[^\n]*\n/g;
 const HANG_TIMEOUT = 20000;
 
 const PROGRAMS = ['colls_iter_bounds', 'colls_iter_hang', 'colls_iter_props', 'colls_props'];
 const BACKENDS = ['interp', 'js', 'llvm', 'wasm'];
-const skipFor = (b) => ((b === 'llvm' || b === 'wasm') && !nativeOk ? 'no zig' : false);
 
 function build(name, backend) {
   const out = join(dir, `${name}-${backend}`);
@@ -57,7 +54,7 @@ function run(name, backend) {
 for (const name of PROGRAMS) {
   const seen = new Map();
   for (const b of BACKENDS) {
-    test(`${name} on ${b}`, { skip: skipFor(b) }, () => {
+    test(`${name} on ${b}`, () => {
       const r = run(name, b);
       assert.notEqual(r.signal, 'SIGTERM', `${name} on ${b} did not finish within ${HANG_TIMEOUT} ms`);
       assert.equal(r.stderr.replace(NOISE, ''), '');
