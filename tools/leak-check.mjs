@@ -10,9 +10,10 @@
 // at most (allocator rounding, page granularity); a shape that leaks adds its allocation size
 // every iteration, which at N = 100,000 is megabytes.
 //
-// Shapes marked "freed" are the ones docs/STABILITY.md says the llvm and wasm backends free; a
-// number above the threshold for one of those is a regression and this tool exits 1. Shapes
-// marked "leaks" are the documented gap: the tool reports their cost and does not fail.
+// Every shape here is one docs/STABILITY.md says the llvm and wasm backends free, so every shape is
+// enforced: a number above the threshold on the llvm backend is a regression and this tool exits 1.
+// The threshold is only meaningful at the default N; a much smaller --n measures a shorter loop and
+// the same page noise shows up as a few bytes per iteration.
 //
 // usage:
 //   node tools/leak-check.mjs                 # every backend, every shape
@@ -40,9 +41,9 @@ const SHAPES = [
   { shape: 'vecint', expect: 'freed', what: 'Vec<int32> local, 8 pushes, dropped' },
   { shape: 'vecgrow', expect: 'freed', what: 'Vec<int32> grown to 64, old buffers dropped' },
   { shape: 'string', expect: 'freed', what: 'concat string compared right away' },
-  { shape: 'vecstring', expect: 'leaks', what: 'Vec<string> with one push' },
-  { shape: 'structstring', expect: 'leaks', what: 'struct holding a string' },
-  { shape: 'closurevec', expect: 'leaks', what: 'closure capturing a Vec' },
+  { shape: 'vecstring', expect: 'freed', what: 'Vec<string> with one push' },
+  { shape: 'structstring', expect: 'freed', what: 'struct holding a string' },
+  { shape: 'closurevec', expect: 'freed', what: 'closure capturing a Vec' },
   { shape: 'movevec', expect: 'freed', what: 'move closure capturing a Vec (original and copy)' },
   { shape: 'vecvec', expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
   { shape: 'stringarg', expect: 'freed', what: 'a fresh concat string passed to a function' },
@@ -110,8 +111,11 @@ if (json) {
   console.log(JSON.stringify({ n, threshold, rows }, null, 2));
 } else {
   console.log(`leak check: peak RSS at n=${n} and n=${n * 2}, difference per iteration`);
-  console.log(`(a freed shape must stay under ${threshold} B/iteration; "leaks" rows are the documented gap)`);
-  console.log(`(native numbers are exact; node-hosted rows are node's peak RSS, an upper bound)\n`);
+  console.log(`bar: every shape must stay under ${threshold} B/iteration on the llvm backend (exact);`);
+  console.log(`     node-hosted rows are node's peak RSS, an upper bound, and never pass or fail`);
+  console.log(`shapes (${SHAPES.length}):`);
+  for (const s of SHAPES) console.log(`  ${s.shape.padEnd(14)} ${s.what}`);
+  console.log('');
   console.log('backend      shape          expect  peak(n)  peak(2n)  B/iteration  result');
   for (const r of rows) {
     if (r.error) {
@@ -125,7 +129,7 @@ if (json) {
     const bad = exact && r.expect === 'freed' && r.perIter > threshold;
     const result = !exact ? 'upper bound (node GC)'
       : bad ? 'LEAK (regression)'
-      : r.perIter > threshold ? 'leaks (documented)' : 'zero';
+      : r.perIter > threshold ? 'over the bar' : 'zero';
     console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(11)}  ${result}`);
   }
 }
