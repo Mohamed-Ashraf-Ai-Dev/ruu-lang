@@ -133,3 +133,19 @@ test('an implicit &mut borrow needs a mutable place, like an explicit one', () =
   const good = checkSource(src('var')).diagnostics.filter((d) => d.severity === 'error');
   assert.deepEqual(good, []);
 });
+
+test('an assignment where a condition belongs points at ==', () => {
+  const one = (src) => checkSource(src).diagnostics.filter((d) => d.severity === 'error')[0];
+  const ifErr = one('fn main() { var x = 1; if x = 2 { print("y"); } }');
+  assert.equal(ifErr.code, 'E0227');
+  assert.match(ifErr.message, /write '==' instead of '='/);
+  const whileErr = one('fn main() { var x = 1; while x = 2 { print("y"); } }');
+  assert.equal(whileErr.code, 'E0227');
+  assert.match(whileErr.message, /'=='/);
+});
+
+test('a string where a number belongs names the parse function', () => {
+  const one = (src) => checkSource(src).diagnostics.filter((d) => d.severity === 'error')[0];
+  assert.match(one('fn main() { let x: int32 = "s"; print(to_string(x)); }').message, /string::parse_int/);
+  assert.match(one('fn main() { let x: float64 = "s"; print(to_string(x)); }').message, /string::parse_float/);
+});

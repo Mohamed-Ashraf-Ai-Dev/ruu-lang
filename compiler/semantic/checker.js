@@ -1370,10 +1370,19 @@ class Checker {
   mismatchHint(expected, found) {
     const numeric = (t) => !!t && t.k === 'prim' && (ty.isInt(t) || ty.isFloat(t));
     if (numeric(expected) && numeric(found)) return `; convert explicitly with \`as ${expected.name}\``;
+    if (numeric(expected) && found?.k === 'prim' && found.name === 'string') {
+      return ty.isFloat(expected) ? '; parse the text with `string::parse_float(...)`' : '; parse the text with `string::parse_int(...)`';
+    }
     if (expected?.k !== 'ref' && found?.k === 'ref' && ty.show(found.inner) === ty.show(expected)) return '; dereference it with `*value`';
     return '';
   }
   expectBool(e) {
+    // `if x = 1` and `while x = 1` read as an assignment, whose value is (), and "expected
+    // bool, found ()" leaves the reader hunting for a type error that is not there.
+    if (e && e.type === 'Assign') {
+      this.expr(e.value, null);
+      return void this.err('E0227', `an assignment has no value; to compare, write '==' instead of '='`, e);
+    }
     const t = this.expr(e, prim('bool'));
     if (!this.fits(t, prim('bool'))) this.mismatch(prim('bool'), t, e);
   }

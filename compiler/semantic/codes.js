@@ -63,6 +63,7 @@ export const CODES = {
   E0224: "'Self' used outside an impl block",
   E0225: 'type or trait has no such method',
   E0226: 'associated function called as a method',
+  E0227: 'assignment where a value is expected, such as a condition',
   E0230: 'type does not implement a trait bound',
   E0231: 'cannot infer type arguments; annotate the type',
   E0232: 'wrong number of type arguments',
