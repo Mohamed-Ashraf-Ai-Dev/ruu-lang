@@ -110,10 +110,10 @@ test('kitscrolldraw: clipped to the viewport, offset applied, clip restored', { 
 });
 
 const engine = new URL('../engine/gpu/', import.meta.url).pathname;
-// The android-only modules (ttf, shape, the font data) live in engine/gpu/android; the
-// shared ones (gfx, comp, paths, tess, gpu, text_gpu) live in engine/gpu. The adapter test
-// needs both sets in one directory.
-const engineAndroid = new URL('../engine/gpu/android/', import.meta.url).pathname;
+// The android-only modules (ttf, shape, the font data) live in compiler/stdruu; the shared
+// ones (gfx, comp, paths, tess, gpu, text_gpu) live in engine/gpu. The adapter test needs both
+// sets in one directory. engine/gpu/android now holds only gpu_main.ruu and the font files.
+const engineAndroid = new URL('../compiler/stdruu/', import.meta.url).pathname;
 test('kittext_gpu adapter: font metrics, CPU text runs, atlas build', { skip: (!ZIG || !shimOk || !existsSync(engine + 'text_gpu.ruu')) && 'needs RUU_ZIG, RUU_SHIMENV and engine/gpu/text_gpu.ruu' }, () => {
   const d = mkdtempSync(join(tmpdir(), 'ruu-kitw-android-'));
   for (const f of readdirSync(engine)) if (f.endsWith('.ruu') && f !== 'gpu_main.ruu') copyFileSync(engine + f, join(d, f));

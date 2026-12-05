@@ -31,7 +31,10 @@ function shimLib(dir) {
 test('itemization puts each character in the font that has it', { skip: !zig ? 'set RUU_ZIG to the zig binary' : false }, () => {
   const d = mkdtempSync(join(tmpdir(), 'ruu-itemize-'));
   try {
-    for (const f of ['ttf.ruu', 'font_plex.ruu', 'font_data.ruu']) copyFileSync(join(repo, 'examples/kit-demo', f), join(d, f));
+    // ttf.ruu lives in compiler/stdruu now; the two font data modules are still example files.
+    for (const f of ['ttf.ruu', 'font_plex.ruu', 'font_data.ruu']) {
+      copyFileSync(join(repo, f === 'ttf.ruu' ? 'compiler/stdruu' : 'examples/kit-demo', f), join(d, f));
+    }
     copyFileSync(join(repo, 'engine/gpu/paths.ruu'), join(d, 'paths.ruu'));
     copyFileSync(join(repo, 'engine/gpu/gfx.llvm.ruu'), join(d, 'gfx.llvm.ruu'));
     copyFileSync(join(repo, 'compiler/stdruu/itemize.ruu'), join(d, 'itemize.ruu'));
@@ -88,7 +91,8 @@ test('the kit draws Arabic in the fallback face and Latin exactly as before', { 
   try {
     const fromDemo = ['ttf.ruu', 'font_plex.ruu', 'font_data.ruu', 'shape.ruu', 'arabic_data.ruu',
       'mark_data.ruu', 'kern_data.ruu', 'liga_data.ruu', 'gsub.ruu', 'joining_data.ruu'];
-    for (const f of fromDemo) copyFileSync(join(repo, 'examples/kit-demo', f), join(d, f));
+    // Everything but the two font data modules moved to compiler/stdruu with ttf.ruu.
+    for (const f of fromDemo) copyFileSync(join(repo, f === 'font_plex.ruu' || f === 'font_data.ruu' ? 'examples/kit-demo' : 'compiler/stdruu', f), join(d, f));
     for (const f of ['paths.ruu', 'gfx.llvm.ruu']) copyFileSync(join(repo, 'engine/gpu', f), join(d, f));
     for (const f of ['kit.ruu', 'kittext.ruu', 'kitfont.ruu', 'itemize.ruu']) copyFileSync(join(repo, 'compiler/stdruu', f), join(d, f));
     copyFileSync(join(repo, 'tests/itemize/chain_draw.ruu'), join(d, 'prog.ruu'));

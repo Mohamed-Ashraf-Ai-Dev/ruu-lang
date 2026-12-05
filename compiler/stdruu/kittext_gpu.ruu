@@ -7,7 +7,7 @@
 //   - GPU clip bracket for kitscroll viewports (gpu::set_clip).
 // kit.ruu itself never imports this: an app that wants real text imports it and passes the
 // Metrics it builds to kittext::layout. The app supplies shape/ttf/text_gpu/gpu/gfx (the engine
-// copies in engine/gpu/android/) next to its entry file, same as kitdraw's gfx and comp.
+// copies in compiler/stdruu/) next to its entry file, same as kitdraw's gfx and comp.
 //
 //   var fnt = ttf::parse(font_bytes);
 //   let m = kittext_gpu::build_metrics(&fnt, 16, &texts);   // texts: strings the UI will show

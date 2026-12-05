@@ -19,7 +19,7 @@ const REAL = '/tmp/realfont/NotoSansCJK-Regular.ttc';
 
 function build(dir) {
   for (const f of ['ttf.ruu', 'paths.ruu', 'gfx.llvm.ruu']) {
-    const from = f === 'ttf.ruu' ? join(repo, 'examples/kit-demo', f) : join(repo, 'engine/gpu', f);
+    const from = f === 'ttf.ruu' ? join(repo, 'compiler/stdruu', f) : join(repo, 'engine/gpu', f);
     copyFileSync(from, join(dir, f));
   }
   copyFileSync(join(repo, 'compiler/stdruu/sysfont.ruu'), join(dir, 'sysfont.ruu'));
