@@ -88,6 +88,13 @@ fn main() {
   print("listener=" + to_string(listenerCount) + " first=" + first + " last=" + last + " out_of_order=" + to_string(outOfOrder));
   print("dropped=" + to_string(dropped));
 
+  // No Activity is attached in this fixture, so a permission request must say so instead of
+  // waiting for a dialog that will never appear.
+  match androidapi::request_permissions(9, "android.permission.CAMERA") {
+    Ok(code) => { print("perm=ok:" + to_string(code)); }
+    Err(e) => { print("perm!" + core::error_code(e) + ":" + core::error_message(e)); }
+  }
+
   // A second drain after the first must be empty: nothing was left behind, and nothing is
   // delivered twice.
   let again = androidapi::poll_events();

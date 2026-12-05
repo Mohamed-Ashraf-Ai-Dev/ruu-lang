@@ -299,6 +299,26 @@ final class Bridge {
       });
       return "ok v";
     }
+    // K: ask for one permission on the UI thread. The answer arrives as an event with this id,
+    // through the same buffer as a listener callback, so Ruu never blocks on a dialog.
+    if (op.equals("K")) {
+      if (t.length != 3) throw new Bad("bad_op", "K needs an event id and one permission");
+      final Long eid = parseLong(t[1]);
+      if (eid == null) throw new Bad("bad_arg", "event id '" + t[1] + "'");
+      final String permission = t[2];
+      if (host == null) throw new Bad("internal", "no_permission_host");
+      final int code;
+      synchronized (permLock) {
+        code = nextPermCode++;
+        if (nextPermCode > 9999) nextPermCode = 9100;
+        pendingPerms.put(Integer.valueOf(code), Long.valueOf(eid.longValue()));
+      }
+      final Host h = host;
+      h.post(new Runnable() {
+        public void run() { h.ask(permission, code); }
+      });
+      return "ok i" + code;
+    }
     // q: everything that has happened since the last drain, as one escaped value.
     if (op.equals("q")) {
       if (t.length != 1) throw new Bad("bad_op", "q takes nothing");
@@ -346,8 +366,46 @@ final class Bridge {
   // there throws into the answer event where the program can see it.
   private static volatile Executor uiPoster = null;
 
-  static void attachUiThread(Executor poster) {
-    if (poster != null) uiPoster = poster;
+  // What the wrapper tells this class about the one thread that matters and the one dialog it can
+  // answer. MainActivity implements both; a host that implements neither still gets the fallback
+  // poster, and a permission request answers internal no_permission_host instead of pretending.
+  interface Host {
+    void post(Runnable r);
+    void ask(String permission, int code);
+  }
+
+  private static volatile Host host = null;
+
+  static void attachHost(Host h) {
+    if (h == null) return;
+    host = h;
+    uiPoster = new Executor() {
+      public void execute(Runnable r) { h.post(r); }
+    };
+  }
+
+  // Permission requests in flight: the request code Android gives back, to the event id the program
+  // chose. The typed flow uses 771 and 773 and never comes through here.
+  private static final Map<Integer, Long> pendingPerms = new HashMap<Integer, Long>();
+  private static final Object permLock = new Object();
+  private static int nextPermCode = 9100;
+
+  // Called from MainActivity.onRequestPermissionsResult. True when the code was one of ours, so the
+  // wrapper's own handling of 771 stays exactly as it was.
+  //
+  // state is the Activity's reading of the answer, because only it can see the platform's rules:
+  //   1  granted
+  //   0  denied this time (Android will still show the dialog again)
+  //  -1  denied and the dialog will not come back ("don't ask again", or a policy denial)
+  // Three states, three words, because a program that cannot tell "denied" from "blocked" asks
+  // again and gets nothing, forever, and the user sees an app that does nothing when tapped.
+  static boolean onPermissionResult(int code, int state) {
+    Long eid;
+    synchronized (permLock) { eid = pendingPerms.remove(Integer.valueOf(code)); }
+    if (eid == null) return false;
+    String word = state > 0 ? "granted" : state == 0 ? "denied" : "blocked";
+    post(eid.longValue() + " P s " + word);
+    return true;
   }
 
   private static Executor poster() {
