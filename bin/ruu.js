@@ -353,7 +353,7 @@ async function capabilityErrors(file, modules) {
     throw e;
   }
   return cap.checkCapabilities(modules, root, policy).map((v) =>
-    `${relative(process.cwd(), v.file) || v.file}:${v.line}:${v.col}: error[E-C001]: ${v.pkg} uses ${v.native} and needs the '${v.cap}' capability, which it was not granted${policy.path ? ` (${relative(process.cwd(), policy.path)})` : ' (--allow)'}`);
+    `${relative(process.cwd(), v.file) || v.file}:${v.line}:${v.col}: error[E-C001]: ${v.pkg} uses ${v.native} and needs the '${v.cap}' capability, which it was not granted${policy.path ? ` (${relative(process.cwd(), policy.path)})` : ' (--allow)'}; grant it by adding "${v.cap}" to "${v.pkg === '(root program)' ? 'root' : v.pkg}" in ruu.caps.json, or pass --allow=${v.cap}`);
 }
 
 try {

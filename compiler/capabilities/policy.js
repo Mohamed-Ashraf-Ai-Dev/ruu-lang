@@ -27,6 +27,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve, relative, sep } from 'node:path';
 import { CAPABILITY_OF, RESERVED_NAMESPACES, usedNatives } from '../audit/native-use.js';
+import { didYouMeanExport } from '../modules/loader.js';
 
 export const CAPABILITIES = [...new Set([...Object.values(CAPABILITY_OF), ...Object.values(RESERVED_NAMESPACES), 'ffi'])].sort();
 export const POLICY_FILE = 'ruu.caps.json';
@@ -37,7 +38,7 @@ function checkList(list, where) {
   if (!Array.isArray(list) || list.some((c) => typeof c !== 'string')) throw new PolicyError(`${where}: expected a list of capability names`);
   for (const c of list) {
     const ok = c === '*' || CAPABILITIES.includes(c) || (c.endsWith('.*') && CAPABILITIES.some((k) => k.startsWith(c.slice(0, -1))));
-    if (!ok) throw new PolicyError(`${where}: unknown capability '${c}' (known: ${CAPABILITIES.join(', ')}, area wildcards like fs.*, and *)`);
+    if (!ok) throw new PolicyError(`${where}: unknown capability '${c}'${didYouMeanExport(c, CAPABILITIES)} (known: ${CAPABILITIES.join(', ')}, area wildcards like fs.*, and *)`);
   }
   return list;
 }

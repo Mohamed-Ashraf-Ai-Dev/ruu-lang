@@ -36,7 +36,7 @@ const BUNDLED_DIR = fileURLToPath(new URL('../stdruu/', import.meta.url));
 const BUNDLED = new Map(readdirSync(BUNDLED_DIR).filter((f) => f.endsWith('.ruu')).sort().map((f) => [f.slice(0, -4), join(BUNDLED_DIR, f)]));
 
 // The export a reader probably meant, as a message suffix; '' when nothing is close.
-function didYouMeanExport(word, exports) {
+export function didYouMeanExport(word, exports) {
   let best = null, bestD = 99;
   for (const name of exports) {
     if (name === word || name.startsWith('__') || Math.abs(name.length - word.length) > 2) continue;
