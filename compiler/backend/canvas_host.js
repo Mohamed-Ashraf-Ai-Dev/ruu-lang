@@ -46,6 +46,15 @@ export function installCanvasHost(host, doc) {
       for (const ls of listeners.values()) for (const [tgt, name, fn] of ls) tgt.removeEventListener(name, fn);
       listeners.clear();
       evs.clear();
+      // The old program will never run again, so nothing else can release what its handles hold:
+      // a blob URL from c2d_image_from_bytes pins its Blob for the page's life, and a font face
+      // stays in document.fonts. c2d_release does this for a handle the program drops; this does
+      // it for every handle the install kept.
+      for (const o of host.$nodes) {
+        if (!o) continue;
+        if (o.$objUrl) { try { URL.revokeObjectURL(o.$objUrl); } catch { /* already revoked */ } o.$objUrl = null; }
+        if (typeof FontFace !== 'undefined' && o instanceof FontFace && doc.fonts && doc.fonts.delete) { try { doc.fonts.delete(o); } catch { /* not in the set */ } }
+      }
     },
     c2d_create: (w, h) => { const c = doc.createElement('canvas'); c.width = w; c.height = h; c.style.maxWidth = '100%'; return keep(c); },
     c2d_create_ex: (w, h, alpha, willRead) => {

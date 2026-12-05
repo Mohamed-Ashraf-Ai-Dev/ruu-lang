@@ -254,3 +254,27 @@ test('a font load finishing after c2d_stop stays quiet and out of the document s
     globalThis.FontFace = RealFontFace;
   }
 });
+
+test('c2d_stop (page Restart) revokes the blob URLs of the old install and a later release revokes nothing twice', () => {
+  let created = 0, revoked = 0;
+  const realCreate = URL.createObjectURL, realRevoke = URL.revokeObjectURL;
+  URL.createObjectURL = () => { created++; return 'blob:stop-' + created; };
+  URL.revokeObjectURL = () => { revoked++; };
+  const RealImage = globalThis.Image;
+  globalThis.Image = class { constructor() { this.$failed = false; } };
+  try {
+    const host = makeHost();
+    installCanvasHost(host, makeDoc());
+    const hs = [];
+    for (let i = 0; i < 5; i++) hs.push(host.c2d_image_from_bytes(new Uint8Array([1, 2, 3]), 'image/png'));
+    assert.equal(created, 5);
+    host.c2d_stop();
+    assert.equal(revoked, 5, 'every blob URL of the stopped install must be revoked');
+    host.c2d_release(hs[0]);
+    assert.equal(revoked, 5, 'a release after the stop must not revoke again');
+    assert.deepEqual(host.$errors, []);
+  } finally {
+    URL.createObjectURL = realCreate; URL.revokeObjectURL = realRevoke;
+    globalThis.Image = RealImage;
+  }
+});

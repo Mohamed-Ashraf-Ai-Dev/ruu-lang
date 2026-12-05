@@ -204,3 +204,19 @@ test('gl_dispose removes canvas hooks and document key listeners (page Restart)'
   assert.equal(docListeners.length, 2);
   assert.deepEqual(host.$errors, []);
 });
+
+test('gl_dispose releases each live WebGL context once, and a second dispose does nothing', () => {
+  const counts = { lost: 0 };
+  const mkCtx = () => ({ getExtension: (n) => (n === 'WEBGL_lose_context' ? { loseContext() { counts.lost++; } } : null), isContextLost: () => false });
+  const canvases = [makeCanvas(), makeCanvas()];
+  for (const c of canvases) c.getContext = (kind) => (kind === 'webgl2' ? mkCtx() : null);
+  const host = { $el: (h) => canvases[h - 1], err: () => {}, $errors: [] };
+  installGlHost(host, makeDoc());
+  assert.ok(host.gl_create(1, false) > 0);
+  assert.ok(host.gl_create(2, false) > 0);
+  host.gl_dispose();
+  assert.equal(counts.lost, 2, 'one release per live context');
+  host.gl_dispose();
+  assert.equal(counts.lost, 2, 'a second dispose must not release them again');
+  assert.deepEqual(host.$errors, []);
+});
