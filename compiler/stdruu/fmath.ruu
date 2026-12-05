@@ -72,21 +72,30 @@ pub fn min(a: float64, b: float64) -> float64 {
   if a != a { return b; }
   if b != b { return a; }
   if a < b { return a; }
-  return b;
+  if b < a { return b; }
+  if a == 0.0 && b == 0.0 { return fmath_zero_neg(); }
+  return a;
 }
+
+// -0.0 without spelling the literal, so the sign survives every backend.
+fn fmath_zero_neg() -> float64 { return -1.0 * 0.0; }
 
 // The larger of `a` and `b`. When one is NaN the other comes back; NaN only when both are.
 pub fn max(a: float64, b: float64) -> float64 {
   if a != a { return b; }
   if b != b { return a; }
   if a > b { return a; }
-  return b;
+  if b > a { return b; }
+  if a == 0.0 && b == 0.0 { return 0.0; }
+  return a;
 }
 
 // The point `t` of the way from `a` to `b`: t = 0.0 gives `a`, t = 1.0 gives `b`,
 // values outside [0, 1] extrapolate.
 pub fn lerp(a: float64, b: float64, t: float64) -> float64 {
-  return a + (b - a) * t;
+  let d = b - a;
+  if is_finite(d) { return a + d * t; }
+  return a * (1.0 - t) + b * t;
 }
 
 // The remainder of `x / y` with the sign of `x` (like C fmod). NaN when `y` is zero or NaN
@@ -325,8 +334,12 @@ fn rem_pio2(x: float64) -> (int64, float64) {
   return (n, y);
 }
 
-// The sine of `x` in radians. Exact for the signed zeros, NaN for NaN and for the infinities,
-// and accurate to about 1 ulp for every |x| below 9.2e18.
+// The sine of `x` in radians. Exact for the signed zeros, NaN for NaN and for the infinities.
+// Within a few ulp of the true value for |x| up to about 1e9; past that the reduction has fewer
+// bits to work with and the absolute error grows to about 1e-14 at 1e18. From 9.2e18 up there
+// are not enough bits left to reduce the angle at all, so it returns NaN instead of a wrong
+// number: test the result with fmath::is_nan, and keep angles small (fmath::wrap_angle) when the
+// answer matters.
 pub fn sin(x: float64) -> float64 {
   if x != x { return x; }
   if x == 0.0 { return x; }
@@ -340,7 +353,8 @@ pub fn sin(x: float64) -> float64 {
   return -k_cos(y);
 }
 
-// The cosine of `x` in radians. cos(0.0) is exactly 1.0, NaN for NaN and the infinities.
+// The cosine of `x` in radians. cos(0.0) is exactly 1.0, NaN for NaN and the infinities, and it
+// shares sin's accuracy and its NaN from 9.2e18 up.
 pub fn cos(x: float64) -> float64 {
   if x != x { return x; }
   if x > 9.2e18 || x < -9.2e18 { return 0.0 / 0.0; }
@@ -354,7 +368,8 @@ pub fn cos(x: float64) -> float64 {
 }
 
 // sin(x) / cos(x). Infinite where cos comes out exactly 0, so treat values at odd multiples of
-// pi/2 as unreliable, like any double-precision tan.
+// pi/2 as unreliable, like any double-precision tan. It shares sin's accuracy and its NaN from
+// 9.2e18 up.
 pub fn tan(x: float64) -> float64 {
   if x != x { return x; }
   if x > 9.2e18 || x < -9.2e18 { return 0.0 / 0.0; }
@@ -714,7 +729,8 @@ pub fn asinh(x: float64) -> float64 {
   if a > 1.0e150 {
     r = log(a) + 6.931471805599453e-01;
   } else {
-    r = log(a + sqrt_pos(a * a + 1.0));
+    let t = sqrt_pos(a * a + 1.0);
+    r = log1p(a + a * a / (t + 1.0));
   }
   if neg { return -r; }
   return r;
@@ -726,7 +742,8 @@ pub fn acosh(x: float64) -> float64 {
   if x - x != 0.0 { return x; }
   if x == 1.0 { return 0.0; }
   if x > 1.0e150 { return log(x) + 6.931471805599453e-01; }
-  return log(x + sqrt_pos((x - 1.0) * (x + 1.0)));
+  let t = x - 1.0;
+  return log1p(t + sqrt_pos(t * (x + 1.0)));
 }
 
 pub fn atanh(x: float64) -> float64 {
@@ -772,12 +789,15 @@ pub fn remap(x: float64, a0: float64, a1: float64, b0: float64, b1: float64) -> 
 
 // `x` brought into [lo, hi) by whole steps of the width, so wrap(-0.1, 0.0, 1.0) is 0.9.
 pub fn wrap(x: float64, lo: float64, hi: float64) -> float64 {
-  if x != x || lo != lo || hi != hi || lo >= hi { return 0.0 / 0.0; }
-  let w = hi - lo;
-  let k = floor((x - lo) / w);
+  if x != x || lo != lo || hi != hi || lo == hi { return 0.0 / 0.0; }
+  let a = if lo < hi { lo } else { hi };
+  let b = if lo < hi { hi } else { lo };
+  let w = b - a;
+  let k = floor((x - a) / w);
+  if k == 0.0 { return x; }
   var r = x - k * w;
-  if r >= hi { r = r - w; }
-  if r < lo { r = r + w; }
+  if r >= b { r = r - w; }
+  if r < a { r = r + w; }
   return r;
 }
 
