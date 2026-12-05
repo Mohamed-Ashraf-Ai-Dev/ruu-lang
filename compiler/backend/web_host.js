@@ -109,6 +109,26 @@ export function installWebHost(host, doc, win) {
   const sockets = []; const dbs = []; const timers = new Map(); let nextT = 1;
   const mqs = []; const observers = [];
   let audioCtx = null;
+  // Every AudioContext the page has made, this install's own (web_tone) and any the program builds
+  // through webaudio::create(), which reaches the constructor by itself and never passes through
+  // this install. A Restart closes all of them: an old run's context outlives the new run and its
+  // scheduled tones keep sounding over it.
+  const audioCtxs = win.$ruuAudioCtxs || (win.$ruuAudioCtxs = []);
+  const trackAudioCtx = (c) => { if (c) audioCtxs.push(c); return c; };
+  // webaudio::create() reads AudioContext off js::global(), which in a page is this same window,
+  // so wrapping the constructor here is what catches its contexts. Wrapped once per window: a
+  // second install finds the marker and reuses the wrapper, and both share one list.
+  for (const key of ['AudioContext', 'webkitAudioContext']) {
+    const Orig = win[key];
+    if (typeof Orig !== 'function' || Orig.$ruuAudioTracked) continue;
+    const Tracked = new Proxy(Orig, {
+      construct(target, args, newTarget) {
+        return trackAudioCtx(Reflect.construct(target, args, newTarget === Tracked ? target : newTarget));
+      },
+    });
+    Object.defineProperty(Tracked, '$ruuAudioTracked', { value: true });
+    win[key] = Tracked;
+  }
 
   const evTarget = (ev) => ev.target;
   Object.assign(host, {
@@ -419,7 +439,11 @@ export function installWebHost(host, doc, win) {
       mqs.length = 0;
       for (const ob of observers) { try { ob && ob.disconnect(); } catch { /* gone */ } }
       observers.length = 0;
-      if (audioCtx) { try { audioCtx.close(); } catch { /* gone */ } audioCtx = null; }
+      // Each context exactly once: one the program already closed (webaudio::close) says so in
+      // state, and the list is emptied here, so a second dispose closes nothing and cannot throw.
+      for (const c of audioCtxs) { try { if (c && c.state !== 'closed') c.close(); } catch { /* gone */ } }
+      audioCtxs.length = 0;
+      audioCtx = null;
     },
     web_blob_url: (mime, data) => { const bin = atob(data); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return win.URL.createObjectURL(new Blob([u], { type: mime })); },
     web_blob_revoke: (url) => { win.URL.revokeObjectURL(url); },
