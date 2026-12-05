@@ -41,3 +41,14 @@ It refuses to replace an alias that already exists in that file and leaves the f
 signs with the default keystore creates a `debug` key if the file does not exist yet, so a machine
 that has never been given the persistent key will sign with a fresh one and the result cannot
 update an install made with the persistent key.
+
+Point the default at the persistent copy with `RUU_KEYSTORE` (a full path to the keystore JSON):
+
+    export RUU_KEYSTORE=/path/that/survives/keystore.json
+    ruu keygen --alias=release          # writes to $RUU_KEYSTORE, not ~/.ruu
+    ruu build android app.ruu --package=dev.example.app --type=release-apk
+
+Every later build signs with that file with no extra flags, so a rebuild after a restart or on a
+new machine still updates the installed app. `--keystore` and `--out` still win over the variable
+when a single command needs a different file. `tests/keygen_keeps_keys.test.js` covers the variable
+as well as `--out`.

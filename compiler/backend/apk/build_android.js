@@ -202,6 +202,12 @@ export function androidBuildArgs(raw) {
 }
 
 export function keystoreDefaultPath() {
+  // RUU_KEYSTORE points the default keystore somewhere that survives the machine that made it
+  // (a synced folder, an external drive). A signing key that lives only in ~/.ruu dies with the
+  // home directory, and an app signed with the replacement key can never be updated over the old
+  // one. --keystore on the command line still wins over this.
+  const env = process.env.RUU_KEYSTORE;
+  if (env && env.trim() !== '') return env;
   return join(homedir(), '.ruu', 'keystore', 'debug.json');
 }
 

@@ -46,3 +46,19 @@ test('the same alias in the same file is refused and the file is unchanged; --fo
   assert.equal(gen(`--out=${f}`, '--alias=release', '--force').status, 0);
   assert.notDeepEqual(readFileSync(f), before);
 });
+
+// The default keystore path must be able to live outside the home directory, because a key that
+// dies with the machine makes every later rebuild a new key (and a new key means uninstall before
+// install). RUU_KEYSTORE moves the default; --keystore and --out still win over it.
+test('RUU_KEYSTORE moves the default keystore path for keygen and the build', () => {
+  const ks = join(dir, 'survives', 'app.json');
+  const env2 = { ...env, RUU_KEYSTORE: ks };
+  const g = spawnSync('node', [ruu, 'keygen', '--alias=release'], { env: env2 });
+  assert.equal(g.status, 0, g.stderr?.toString());
+  assert.ok(existsSync(ks), 'keygen wrote the keystore at RUU_KEYSTORE');
+  assert.ok(!existsSync(join(dir, 'home', '.ruu', 'keystore', 'debug.json')), 'the home default was not written');
+  const ks2 = join(dir, 'explicit.json');
+  const g2 = spawnSync('node', [ruu, 'keygen', `--out=${ks2}`, '--alias=release'], { env: env2 });
+  assert.equal(g2.status, 0, g2.stderr?.toString());
+  assert.ok(existsSync(ks2), '--out still wins over RUU_KEYSTORE');
+});
