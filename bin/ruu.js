@@ -118,6 +118,15 @@ for (const f of flags) {
     console.error(`ruu: ${name} takes no value`);
     process.exit(2);
   }
+  // A value flag written with a space (`--net-allow example.com`) parses as a bare switch plus a
+  // stray positional: the value is silently dropped and the program runs with no grant at all.
+  // Refuse the space form by name instead of ignoring it.
+  const VALUE_FLAGS = new Set(['--out', '--backend', '--target', '--mode', '--registry', '--rev', '--name', '--fs-root', '--link', '--jni-class', '--port', '--test-steps', '--test-timeout-ms',
+    '--net-allow', '--cap', '--allow', '--module-root', '--advisories', '--package', '--keystore', '--key-alias', '--keystore-pass-file', '--version-code', '--version-name', '--cn', '--alias', '--icon', '--permission', '--type']);
+  if (!f.includes('=') && VALUE_FLAGS.has(f)) {
+    console.error(`ruu: ${f} needs a value, as ${f}=<value>`);
+    process.exit(2);
+  }
   if (!f.includes('=') && !NO_VALUE_FLAGS.has(name) && !KNOWN_FLAGS.has(f)) {
     console.error(`ruu: ${name} needs a value, as ${name}=<value>`);
     process.exit(2);
