@@ -25,6 +25,17 @@ static int64_t env_dim(const char* n, int64_t d) { const char* v = getenv(n); if
 // before bringing the surface up sees 0 here exactly as it does on a phone. Off by default so
 // existing host programs keep their behaviour.
 static int s_up = 0;
+// ruu_gfx_surface_gen(): how many times the surface has changed, so an app can tell a re-created
+// window from a live one. ruu_gfx_ready() must not count: ready() brings the surface up itself,
+// so a poll of it always answers 1 and the "it was down" edge never happens - that is why the GPU
+// demo's repaint branch never ran and a recreated window came back showing the previous frame.
+// A present does not count either: counting every swap would make a repainting app repaint
+// forever, and the demo's loop expects one repaint per surface change.
+static int64_t s_gen = 0;
+int64_t ruu_gfx_surface_gen(void) { return s_gen; }
+// The wrapper hands a new Surface in from the UI thread and the render thread adopts it later; on
+// the host there is no window to adopt, so the shim records the one thing an app can observe.
+void ruu_gfx_set_surface(void* env, void* surf) { (void)env; (void)surf; s_gen++; }
 int64_t ruu_gfx_ready(void) { s_up = 1; return 1; }
 int64_t ruu_gfx_width(void) { if (!s_up && getenv("SHIM_LATE_SURFACE")) return 0; return env_dim("SHIM_W", 512); }
 int64_t ruu_gfx_height(void) { if (!s_up && getenv("SHIM_LATE_SURFACE")) return 0; return env_dim("SHIM_H", 512); }
