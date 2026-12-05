@@ -1640,10 +1640,12 @@ class Checker {
       case 'StructLit': return this.structLit(e, want);
       case 'TupleLit': {
         if (!e.elems.length) return UNIT;
-        const want2 = exp && exp.k === 'tuple' && exp.elems.length === e.elems.length ? exp.elems : [];
+        // `want`, not `exp`: an optional tuple takes its elements' types from the tuple inside
+        // the optional, the same way `let o: ?int64 = 1` takes the literal's type from the int.
+        const want2 = want && want.k === 'tuple' && want.elems.length === e.elems.length ? want.elems : [];
         return ty.tuple(e.elems.map((x, i) => { const t = this.expr(x, want2[i] ?? null); this.copyGuard(x); return t; }));
       }
-      case 'ArrayLit': return this.arrayLit(e, exp);
+      case 'ArrayLit': return this.arrayLit(e, want);
       case 'Block': return this.block(e, exp);
       case 'UnsafeBlock': {
         this.ctx.unsafe++;
