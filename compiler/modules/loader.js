@@ -217,10 +217,27 @@ class Loader {
       }
     }
     const forWhat = suffixes.length ? ` (this build: ${suffixes.join(', ')})` : '';
+    // Name the module the reader probably meant, out of the ones actually reachable here.
+    const near = didYouMeanExport(parts.join('.'), this.nearbyModuleNames(parts.length === 1));
     this.report('E0401',
-      `cannot find module '${parts.join('.')}': looked for ${tried.map((p) => relative(this.entryDir, p)).join(', ')}. A module is found in the entry file's directory or in a directory the project declares: list it under "modules" in ruu.json next to the entry file, or pass --module-root=<dir> on the command line. A file named <name>.<backend>.ruu is the implementation for that backend or surface${forWhat}; the recognised suffixes are ${VARIANT_SUFFIXES.join(', ')}.`,
+      `cannot find module '${parts.join('.')}'${near}: looked for ${tried.map((p) => relative(this.entryDir, p)).join(', ')}. A module is found in the entry file's directory or in a directory the project declares: list it under "modules" in ruu.json next to the entry file, or pass --module-root=<dir> on the command line. If it is a package that is not installed yet, add it with 'ruu add <name>' first. A file named <name>.<backend>.ruu is the implementation for that backend or surface${forWhat}; the recognised suffixes are ${VARIANT_SUFFIXES.join(', ')}.`,
       at, fromFile);
     return null;
+  }
+
+  // The module names a reader could have meant: the files next to the program and in every
+  // declared module root, the package prefixes those roots answer to, and (for a one-word
+  // import) the modules that ship with the compiler. Used to name a typo in E0401.
+  nearbyModuleNames(includeBundled) {
+    const names = new Set();
+    for (const dir of this.moduleDirs()) {
+      let entries = [];
+      try { entries = readdirSync(dir); } catch { continue; }
+      for (const f of entries) if (f.endsWith('.ruu')) names.add(stripVariant(f.slice(0, -4)));
+    }
+    for (const r of this.roots) if (r.prefix) names.add(r.prefix);
+    if (includeBundled) for (const n of BUNDLED.keys()) names.add(n);
+    return names;
   }
 
   load(file, spec) {

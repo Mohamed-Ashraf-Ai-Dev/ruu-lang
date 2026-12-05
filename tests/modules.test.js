@@ -501,3 +501,18 @@ test('the only implementation present is read, and the build says so', () => {
   assert.deepEqual(out, ['7']);
   p.done();
 });
+
+test('a module name that is a typo names the module that exists', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ruu-typo-'));
+  writeFileSync(join(dir, 'util.ruu'), 'fn helper() -> int32 { return 1; }\n');
+  writeFileSync(join(dir, 'main.ruu'), 'import utill;\nfn main() { }\n');
+  const r = loadFile(join(dir, 'main.ruu'));
+  const d = r.diagnostics.find((x) => x.code === 'E0401');
+  assert.ok(d, JSON.stringify(r.diagnostics));
+  assert.match(d.message, /did you mean 'util'\?/);
+  // a name nothing is close to gets no wrong pointer, and says how a package is installed
+  writeFileSync(join(dir, 'other.ruu'), 'import zzzzzzz;\nfn main() { }\n');
+  const far = loadFile(join(dir, 'other.ruu')).diagnostics.find((x) => x.code === 'E0401');
+  assert.doesNotMatch(far.message, /did you mean/);
+  assert.match(far.message, /ruu add <name>/);
+});
