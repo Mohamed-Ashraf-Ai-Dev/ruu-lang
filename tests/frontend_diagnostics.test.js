@@ -226,3 +226,16 @@ test('a declaration inside a function says where it belongs', () => {
   // an ordinary stray keyword keeps the plain message
   assert.match((() => { try { parse('fn main() { let a = seal; }'); } catch (e) { return e.message; } })(), /unexpected keyword 'seal'/);
 });
+
+test('a method name a string does not have points at the library function', () => {
+  const one = (call) => checkSource(`fn main() { let s = "x"; print(to_string(s.${call})); }`).diagnostics.filter((d) => d.severity === 'error')[0];
+  // the length of a string is a function, not a method, under any of the names people try
+  for (const call of ['len()', 'length()', 'lenght()']) {
+    assert.match(one(call).message, /use len\(s\) for bytes or string::char_len\(s\) for characters/, call);
+  }
+  // a near miss for a library function names the function
+  assert.match(one('char_lenght()').message, /string::char_len\(s, \.\.\.\)/);
+  assert.match(one('is_emptyy()').message, /string::is_empty\(s, \.\.\.\)/);
+  // a name that is nothing like a library function gets no wrong pointer
+  assert.doesNotMatch(one('zzzz()').message, /library function/);
+});

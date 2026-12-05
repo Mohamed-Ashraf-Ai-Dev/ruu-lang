@@ -10,6 +10,8 @@ const { UNIT, NEVER, ERR } = ty;
 const prim = ty.prim;
 const LITERALS = new Set(['IntLit', 'FloatLit', 'DecimalLit', 'NoneLit']);
 const COMPARE = new Set(['<', '>', '<=', '>=']);
+// Names a reader reaches for when they want the length of a string, none of which is a method.
+const LENGTHISH = new Set(['len', 'length', 'lenght', 'size', 'char_count', 'len_chars', 'count_chars']);
 const BITWISE = new Set(['&', '|', '^']);
 
 const isLiteralish = (e) =>
@@ -2434,8 +2436,20 @@ class Checker {
       let hint = '';
       if (base.name === 'string') {
         const lib = Object.keys(STD).filter((k) => k.startsWith('string::') && k.slice(8) === c.name);
-        if (c.name === 'len') hint = "; use len(s) or string::char_len(s)";
+        // The names people reach for when they want the length of a string.
+        if (LENGTHISH.has(c.name)) hint = '; use len(s) for bytes or string::char_len(s) for characters';
         else if (lib.length) hint = `; strings use the library function ${lib[0]}(s, ...)`;
+      }
+      if (!hint) {
+        // A near miss for a library function of this type (`s.char_lenght()`) points at the
+        // function: the method table has nothing to suggest and would stay silent.
+        const pref = `${base.name}::`;
+        const lib = Object.keys(STD).filter((k) => k.startsWith(pref)).map((k) => k.slice(pref.length));
+        const room = (n) => (Math.min(n.length, c.name.length) > 6 ? 3 : 2);
+        const best = lib
+          .filter((n) => Math.abs(n.length - c.name.length) <= room(n) && editDistance(n, c.name) <= room(n))
+          .sort((a, b) => editDistance(a, c.name) - editDistance(b, c.name) || a.localeCompare(b))[0];
+        if (best) hint = `; ${base.name === 'string' ? 'strings' : base.name} use the library function ${pref}${best}(${base.name === 'string' ? 's' : 'value'}, ...)`;
       }
       return this.err('E0225', `type '${base.name}' has no method '${c.name}'${hint}${this.didYouMeanMethod(base.name, c.name)}`, e);
     }
