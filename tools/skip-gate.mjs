@@ -77,20 +77,37 @@ for (const lane of lanes) {
     if (!m || m[2] === undefined) continue;
     total++;
     const reason = (m[2] ?? '').trim();
-    const entry = reason ? allow.get(reason) : undefined;
-    if (IN_CI && reason && namesAnEnvironmentVariable(reason) && !(entry && entry.ciExempt)) {
-      if (!envOffenders.has(reason)) envOffenders.set(reason, []);
-      envOffenders.get(reason).push(`${basename(lane)}: ${m[1].trim()}`);
+    // A test can be skipped for more than one missing thing at once, and a chain of `||` in a skip
+    // condition reports only the first it reaches - which hides the others, and a hidden reason is
+    // how a skip stops being true (the sqlite cross-target test reported "run build.sh first" on a
+    // runner that also had no Android SDK). So a reason may be several parts separated by "; ",
+    // each judged on its own: the skip is allowed only when every part is allowed, and every part
+    // that is not gets printed under its own heading.
+    const parts = reason ? reason.split('; ').map((s) => s.trim()).filter(Boolean) : [];
+    if (!parts.length) {
+      const key = '(skip with no reason given)';
+      if (!offenders.has(key)) offenders.set(key, []);
+      offenders.get(key).push(`${basename(lane)}: ${m[1].trim()}`);
       continue;
     }
-    if (entry) {
-      allowed++;
-      if (entry.ciExempt) exempted.add(reason);
-      continue;
+    let clean = true;
+    for (const part of parts) {
+      const entry = allow.get(part);
+      if (IN_CI && namesAnEnvironmentVariable(part) && !(entry && entry.ciExempt)) {
+        if (!envOffenders.has(part)) envOffenders.set(part, []);
+        envOffenders.get(part).push(`${basename(lane)}: ${m[1].trim()}`);
+        clean = false;
+        continue;
+      }
+      if (entry) {
+        if (entry.ciExempt) exempted.add(part);
+        continue;
+      }
+      if (!offenders.has(part)) offenders.set(part, []);
+      offenders.get(part).push(`${basename(lane)}: ${m[1].trim()}`);
+      clean = false;
     }
-    const key = reason || '(skip with no reason given)';
-    if (!offenders.has(key)) offenders.set(key, []);
-    offenders.get(key).push(`${basename(lane)}: ${m[1].trim()}`);
+    if (clean) allowed++;
   }
 }
 

@@ -255,6 +255,26 @@ jobs:
           ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
           ls -l */*.a
 
+      # sqlite's build.sh builds both archives, and the step above runs it with
+      # RUU_VENDOR_HOST_ONLY=1, which skips the device one. tests/sqlite.test.js then skipped its
+      # cross-target case with "run compiler/backend/vendor/sqlite/build.sh first" - a reason
+      # tests/skip-allowlist.txt does not carry, because that archive can be built on a runner -
+      # and the skip gate turned the whole test job red for it on 71aae56. Build the archive here
+      # instead of leaving the test to skip: it is one freestanding object against the
+      # hand-declared bionic ABI, and the conformance job already builds the same one.
+      - name: Build the sqlite device archive
+        run: |
+          set -euo pipefail
+          cd compiler/backend/vendor/sqlite
+          if [ -f libsqlite-android.a ]; then
+            echo "libsqlite-android.a restored from cache"
+          else
+            RUU_ZIG="$RUNNER_TEMP/zig/zig" sh build.sh
+          fi
+          ls -l *.a
+          test -f libsqlite-android.a
+
+
       # The font and widget suites link a host shim, fb/shim_env.c, that gives them a surface to
       # paint into and dumps it as PPM. Without RUU_SHIMENV they skipped, and the skip reason named
       # the variable: seven suites sat at "SKIP set RUU_ZIG and RUU_SHIMENV=..." while the run read

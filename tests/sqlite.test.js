@@ -94,7 +94,17 @@ test('sqlite: a relative sql::open lands under the working directory', { skip: !
   assert.ok(existsSync(dbfile), 'relative database path was created in the process working directory');
 });
 
-test('sqlite: android cross-compile links the vendored archive, bionic imports only', { skip: (!ZIG && 'needs RUU_ZIG') || (!existsSync(androidArchive) && 'run compiler/backend/vendor/sqlite/build.sh first') || (!process.env.ANDROID_HOME && 'no Android SDK here: set ANDROID_HOME to check this') }, () => {
+// Every missing thing is reported, not just the first one a chain of `||` reaches: the archive
+// check used to sit above the SDK check, so a runner with neither reported "run build.sh first",
+// which is the less true of the two, and the skip gate read a reason nobody had allowed. A reason
+// with several parts is judged part by part by tools/skip-gate.mjs.
+const androidSkipWhy = [
+  !ZIG && 'needs RUU_ZIG',
+  !existsSync(androidArchive) && 'run compiler/backend/vendor/sqlite/build.sh first',
+  !process.env.ANDROID_HOME && 'no Android SDK here: set ANDROID_HOME to check this',
+].filter(Boolean);
+
+test('sqlite: android cross-compile links the vendored archive, bionic imports only', { skip: androidSkipWhy.length ? androidSkipWhy.join('; ') : false }, () => {
   const out = mkdtempSync(join(tmpdir(), 'ruu-sqlxc-'));
   const r = spawnSync('node', [ruu, 'build', 'android', src, '--package=dev.ruu.sqlxc', '--name=SqlXC', '--type=debug-apk', `--out=${out}`], { env: { ...process.env, RUU_ZIG: ZIG }, encoding: 'utf8', timeout: 180000 });
   const log = r.stdout + r.stderr;
