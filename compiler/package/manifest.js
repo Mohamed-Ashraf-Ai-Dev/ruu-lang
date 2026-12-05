@@ -123,7 +123,10 @@ export function writeManifest(dir, manifest) {
   for (const name of Object.keys(manifest.dependencies).sort()) {
     dependencies[name] = specOut(manifest.dependencies[name]);
   }
-  const out = { name: manifest.name, version: manifest.version, entry: manifest.entry, dependencies };
+  const out = { name: manifest.name, version: manifest.version, entry: manifest.entry };
+  // `modules` is written only when set, so manifests without it stay byte-identical.
+  if (manifest.modules?.length) out.modules = manifest.modules;
+  out.dependencies = dependencies;
   writeFileSync(manifestPath(dir), `${JSON.stringify(out, null, 2)}\n`);
 }
 

@@ -143,3 +143,15 @@ test('changing a dependency source in ruu.json without the lock is an error', as
   write(app, 'ruu.json', man('app', '1.0.0', 'main.ruu', { util: { path: '../util2' } }));
   await assert.rejects(() => prepareEntry(join(app, 'main.ruu')), (e) => e.code === 'E-PKG-0007' && /changed the source/.test(e.message));
 });
+
+test('ruu add and remove keep the manifest "modules" list', async () => {
+  const root = fresh();
+  write(root, 'util/ruu.json', man('util', '1.0.0', 'u.ruu')); write(root, 'util/u.ruu', 'pub fn u() -> int32 { return 1; }\n');
+  write(root, 'app/ruu.json', JSON.stringify({ name: 'app', version: '1.0.0', entry: 'main.ruu', modules: ['../shared'], dependencies: {} }));
+  write(root, 'app/main.ruu', 'fn main() {}\n');
+  const app = join(root, 'app');
+  await addDependency(app, '../util');
+  assert.deepEqual(JSON.parse(readFileSync(join(app, 'ruu.json'), 'utf8')).modules, ['../shared']);
+  await removeDependency(app, 'util');
+  assert.deepEqual(JSON.parse(readFileSync(join(app, 'ruu.json'), 'utf8')).modules, ['../shared']);
+});
