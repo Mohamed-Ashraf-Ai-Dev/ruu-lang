@@ -174,7 +174,7 @@ function capList() {
 }
 
 function usage() {
-  console.error(`usage: ruu <check|run|test|build|add|remove|lock|verify|tree|cache|backends|fmt|audit|clean|lsp|site> <file.ruu> [flags]
+  console.error(`usage: ruu <check|run|test|build|add|remove|lock|verify|tree|cache|backends|fmt|audit|clean|lsp|site|keygen> <file.ruu> [flags]
   check   type check and ownership check; prints diagnostics
   run     check, lower to IR, optimize, then interpret
   test    run every fn test_*() in the program
@@ -191,6 +191,7 @@ function usage() {
   audit   run the security and ownership checks and report findings
   clean   remove build artifacts (build/)
   site    build or serve a static site from a Ruu project (site build <dir>, site serve <dir>)
+  keygen  write an Android signing key and print its cert sha256 (ruu keygen --out=<path> --alias=<name>)
 
 flags: --emit-ir  print the optimized IR,  --emit-ir=raw  print it before optimization,
        --backend=<id>  (build) which backend,  --out=<dir>  (build) where to write,  -o <dir> is the same,
