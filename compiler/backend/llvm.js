@@ -15574,14 +15574,17 @@ int64_t ruu_std_img_blit(int64_t hd, int64_t dx, int64_t dy, int64_t dw, int64_t
 // for 100 sprites, so the loop over rows belongs on this side. The clip-and-span arithmetic stays in
 // Ruu (comp::blit_img), which passes only the rectangle that is visible. Vec slots are 8 bytes wide,
 // so the words are read as int64 slots. 1 = drawn.
+// One 32-bit store per pixel instead of four byte stores. The row is RGBA in memory, which on every
+// target Ruu builds for is the big-endian order of the 0xRRGGBBAA word the canvas holds, so the byte
+// order is written by bswap and one aligned store rather than by four shifts and four stores. The
+// pixels are identical; ruu_img_put is the only place that packs a pixel, so the scaled path and the
+// unscaled path cannot drift apart.
+static inline void ruu_img_put(unsigned char* row, int64_t i, uint32_t p) {
+  p = __builtin_bswap32(p);
+  __builtin_memcpy(row + i * 4, &p, 4);
+}
 static int ruu_img_row_out(unsigned char* row, const int64_t* slots, int64_t base, int64_t from, int64_t n) {
-  for (int64_t i = 0; i < n; i++) {
-    uint32_t p = (uint32_t)slots[base + from + i];
-    row[i * 4 + 0] = (unsigned char)(p >> 24);
-    row[i * 4 + 1] = (unsigned char)(p >> 16);
-    row[i * 4 + 2] = (unsigned char)(p >> 8);
-    row[i * 4 + 3] = (unsigned char)(p & 255);
-  }
+  for (int64_t i = 0; i < n; i++) ruu_img_put(row, i, (uint32_t)slots[base + from + i]);
   return 1;
 }
 static int ruu_img_rect_ok(const char* v, int64_t cols, int64_t rows, int64_t c0, int64_t r0, int64_t need) {
@@ -15621,13 +15624,7 @@ int64_t ruu_std_img_blit_rect_scaled(const char* v, int64_t w, int64_t h, int64_
     while (done < cols) {
       int64_t m = cols - done;
       if (m > 4096) m = 4096;
-      for (int64_t i = 0; i < m; i++) {
-        uint32_t p = (uint32_t)slots[base + (((c0 + done + i) * w) / dw)];
-        row[i * 4 + 0] = (unsigned char)(p >> 24);
-        row[i * 4 + 1] = (unsigned char)(p >> 16);
-        row[i * 4 + 2] = (unsigned char)(p >> 8);
-        row[i * 4 + 3] = (unsigned char)(p & 255);
-      }
+      for (int64_t i = 0; i < m; i++) ruu_img_put(row, i, (uint32_t)slots[base + (((c0 + done + i) * w) / dw)]);
       ruu_gfx_fb_blend_row(x + done, y + r, m, row);
       done += m;
     }
