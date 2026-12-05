@@ -682,6 +682,51 @@ fn chain_rule_idx_cls(data: bytes, gdef: int64, b: &Buf, i: int64, rbase: int64,
 
 // ---- Lookup application ----
 
+// ---- lookup trace (off by default) ----
+// A position divergence against HarfBuzz is impossible to attribute without knowing which lookup
+// fired where, and guessing from delta signatures costs more than the trace does. Off, the only
+// cost is one boolean test per lookup per position. On, it records one line per lookup/position
+// decision and changes nothing about the layout: nothing here writes to the buffer.
+var TRACE_ON: bool = false;
+var TRACE: Vec<string> = Vec::new();
+var TRACE_CAP: int64 = 50000;
+var TRACE_HIT: bool = false;
+var TRACE_STAGE: int64 = 0;
+var TRACE_LOOKUP: int64 = 0;
+
+pub fn trace_enable() { TRACE_ON = true; }
+pub fn trace_disable() { TRACE_ON = false; }
+pub fn trace_clear() { TRACE = Vec::new(); }
+pub fn trace_truncated() -> bool { return TRACE_HIT; }
+pub fn trace_count() -> int64 { return TRACE.len() as int64; }
+pub fn trace_lines() -> Vec<string> {
+  var out: Vec<string> = Vec::new();
+  var i: uint64 = 0;
+  while i < TRACE.len() { out.push(TRACE[i]); i += 1; }
+  return out;
+}
+
+fn tag_name(t: int64) -> string {
+  if t == TAG_ARAB { return "arab"; }
+  if t == TAG_CCMP { return "ccmp"; }
+  if t == TAG_LOCL { return "locl"; }
+  if t == TAG_ISOL { return "isol"; }
+  if t == TAG_FINA { return "fina"; }
+  if t == TAG_MEDI { return "medi"; }
+  if t == TAG_INIT { return "init"; }
+  if t == TAG_RLIG { return "rlig"; }
+  if t == TAG_LIGA { return "liga"; }
+  if t == TAG_RTLM { return "rtlm"; }
+  if t == TAG_MARK { return "mark"; }
+  return "????";
+}
+
+fn trace_rec(res: string, li: int64, i: int64, gid: int64, ty: int64, st: int64) {
+  if TRACE.len() as int64 >= TRACE_CAP { TRACE_HIT = true; return; }
+  TRACE.push("stg=" + tag_name(TRACE_STAGE) + " lk=" + to_string(li) + " pos=" + to_string(i)
+    + " gid=" + to_string(gid) + " ty=" + to_string(ty) + " st=" + to_string(st) + " res=" + res);
+}
+
 pub fn apply_lookup_at(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, li: int64, i: int64, mask: int64, depth: int64) -> bool {
   return apply_lookup_at_lk(data, gdef, gsub, b, lookup(data, gsub, li), i, mask, depth);
 }
@@ -689,8 +734,14 @@ pub fn apply_lookup_at(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, li: i
 // The lookup header is the same for every position, so apply_lookup parses it once and calls
 // this with it; apply_lookup_at keeps the parse-then-apply form for recursive callers.
 fn apply_lookup_at_lk(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, lk: Lookup, i: int64, mask: int64, depth: int64) -> bool {
-  if ignored(data, gdef, b.g[i as uint64], lk.flag, lk.mark_set) { return false; }
-  if mask != 0 && b.m[i as uint64] % (2 * mask) < mask { return false; }
+  if ignored(data, gdef, b.g[i as uint64], lk.flag, lk.mark_set) {
+    if TRACE_ON { trace_rec("ignored", TRACE_LOOKUP, i, b.g[i as uint64], lk.ltype, 0); }
+    return false;
+  }
+  if mask != 0 && b.m[i as uint64] % (2 * mask) < mask {
+    if TRACE_ON { trace_rec("mask", TRACE_LOOKUP, i, b.g[i as uint64], lk.ltype, 0); }
+    return false;
+  }
   var s: int64 = 0;
   while s < lk.nsub {
     var st = subtable(data, lk, s);
@@ -700,13 +751,16 @@ fn apply_lookup_at_lk(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, lk: Lo
       t = u16(data, st + 2);
       st = st + u32(data, st + 4);
     }
-    if apply_sub(data, gdef, gsub, b, t, st, i, lk.flag, lk.mark_set, mask, depth) { return true; }
+    let hit = apply_sub(data, gdef, gsub, b, t, st, i, lk.flag, lk.mark_set, mask, depth);
+    if TRACE_ON { trace_rec(if hit { "hit" } else { "miss" }, TRACE_LOOKUP, i, b.g[i as uint64], t, st); }
+    if hit { return true; }
     s += 1;
   }
   return false;
 }
 
 pub fn apply_lookup(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, li: int64, mask: int64) {
+  TRACE_LOOKUP = li;
   let lk = lookup(data, gsub, li);
   var i: int64 = 0;
   while i < b.g.len() as int64 {
@@ -815,6 +869,7 @@ fn action_masks(cps: Vec<int64>) -> Vec<int64> {
 }
 
 pub fn stage(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, tags: &Vec<int64>, lang: int64, mask: int64) {
+  if TRACE_ON && tags.len() > 0 { TRACE_STAGE = tags[0]; }
   var lks: Vec<int64> = Vec::new();
   var t: uint64 = 0;
   while t < tags.len() {

@@ -1,0 +1,86 @@
+// posdump: per-glyph positions for the HarfBuzz parity check.
+// One line per corpus string, five columns per glyph: gid, x, y, advance, kern.
+//   x, y, advance, kern are integer fixed point, 1/256 px, at 64 px (PX below).
+//   font units = value * unitsPerEm / (PX * 256) = value * 1000 / 16384 for this font.
+//
+// advance is the glyph's own hmtx advance (0 for a GDEF class-3 mark, which does not move the
+// pen) and kern is the adjustment applied between this base glyph and the next base glyph in
+// array order. Both come from the font and the generated kern table, never from the layout
+// output, so the columns are exact for every glyph including the last one and do not depend on
+// the order the layout returns glyphs in.
+//
+// This replaces the earlier 4-column form, where advance was x minus the next base glyph's x.
+// That is only right while x decreases down the line. The layout returns glyphs in LOGICAL
+// order with absolute x, so an LTR run inside an RTL line ("2024" in "سنة 2024 ميلادية", and
+// "ab", and "fi ffi fl office") runs x upwards, and the difference came out negative there:
+// 13 of 1833 glyphs. The geometry was contiguous in every one of those cases; only the
+// differencing was wrong. adv + kern equals the pen delta between adjacent base glyphs of one
+// run, and differs only at a run boundary, which is what the verifier counts.
+//
+//
+// Direction comes from the caller, not from this dump. A real UI sends a right-anchored Arabic
+// paragraph to shape::layout_rtl and a pure-LTR string to shape::layout_ltr; this dump lays every
+// string through layout_rtl because it exists to test the RTL path. Comparing this dump against a
+// shaper that picked LTR for the pure-LTR strings manufactures two phantom divergences - corpus
+// index 41 "ab" and index 42 "fi ffi fl office" here. Check the direction before calling a diff a bug.
+// glyph ids only, one line per string:
+//   awk '{for(i=1;i<=NF;i+=5)printf "%s ",$i; print ""}'
+import ttf;
+import shape;
+import gsub;
+import kern_data;
+import font_data;
+import corpus_data;
+
+const PX: int64 = 64;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn amiri(f: &ttf::Font) -> bool { return f.num_glyphs == kern_data::num_glyphs() && f.upe == 1000; }
+
+fn main() {
+  let f = load(font_data::font_b64());
+  let gd = gsub::find_table(f.data, 1195656518);   // 'GDEF'
+  let c = corpus_data::corpus();
+  var i: uint64 = 0;
+  while i < c.len() {
+    let lay = shape::layout_rtl(&f, c[i], 0, 0, PX);
+    let width = shape::measure_rtl(&f, c[i], PX);
+    let ng = (lay.len() / 3) as int64;
+    var line = "";
+    var k: int64 = 0;
+    while k < ng {
+      let gid = lay[(k * 3) as uint64];
+      let x = lay[(k * 3 + 1) as uint64];
+      let y = lay[(k * 3 + 2) as uint64];
+      // a mark does not advance the pen
+      var adv: int64 = 0;
+      var kn: int64 = 0;
+      if gsub::gdef_class(f.data, gd, gid) != 3 {
+        adv = ttf::advance_fp(f, gid, PX);
+        // the kern the layout applies is between this base and the next base in array order
+        var j = k + 1;
+        var nb: int64 = 0 - 1;
+        while j < ng {
+          let g2 = lay[(j * 3) as uint64];
+          if gsub::gdef_class(f.data, gd, g2) != 3 { nb = g2; j = ng; }
+          j += 1;
+        }
+        if nb >= 0 && amiri(f) { kn = ttf::scale_fp(f, kern_data::adj(gid, nb), PX); }
+      }
+      if k > 0 { line = line + " "; }
+      line = line + to_string(gid) + " " + to_string(x) + " " + to_string(y) + " " + to_string(adv) + " " + to_string(kn);
+      k += 1;
+    }
+    print(line);
+    i += 1;
+  }
+}
