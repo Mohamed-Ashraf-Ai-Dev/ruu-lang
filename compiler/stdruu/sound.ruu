@@ -9,7 +9,7 @@
 //   import sound;
 //   let s = sound::load(dir + "/jump.wav")?;    // one Sound = one player; load a sound per simultaneous voice
 //   sound::set_volume(&s, 0.8)?; sound::set_looping(&s, true)?;
-//   sound::play(&s)?; ... sound::position_ms(&s) ... sound::stop(&s)?; sound::free(&s)?;
+//   sound::play(&s)?; sound::retrigger(&s)?; ... sound::position_ms(&s) ... sound::stop(&s)?; sound::free(&s)?;
 //   sound::play_once(dir + "/coin.ogg", 1.0)?;  // fire and forget, overlaps with everything
 //
 // The path is a real filesystem path the app can read (the wrapper's files dir is os::env("GFX_DIR");
@@ -21,6 +21,9 @@
 //    duration in ms (Sound.duration_ms).
 //  - play resumes a paused sound and replays a finished one from the start; stop pauses and
 //    rewinds to 0; pause keeps the position.
+//  - retrigger restarts from 0 in ONE wrapper call. stop + play is two, and each one waits on the
+//    wrapper's poll loop, so a rapid-fire effect (a shot, a coin) hears that as a gap. The player
+//    is already decoded, so the wrapper only seeks and starts.
 //  - set_volume takes 0.0..1.0, set_looping a bool, seek_ms a position from 0; bad values are
 //    refused with Err("sound::bad_arg", ...) before any wrapper call, so they cost nothing.
 //  - position_ms is the platform's playback head; a finished (non-looping) sound reports its
@@ -120,6 +123,17 @@ pub fn pause(s: &Sound) -> Result<bool> {
 // Stops and rewinds to 0; the next play starts from the beginning.
 pub fn stop(s: &Sound) -> Result<bool> {
   match cmd(s, "stop", 5000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => { return core::ok(true); }
+  }
+}
+
+// Restarts from the beginning, now, in one wrapper call: seek 0 and start on the player that is
+// already loaded. Use this instead of stop() followed by play() whenever the sound fires again
+// while it may still be playing - that pair is two wrapper round-trips, and the gap between them
+// is audible on anything that fires faster than the sound lasts.
+pub fn retrigger(s: &Sound) -> Result<bool> {
+  match cmd(s, "retrigger", 5000) {
     Err(e) => { return core::err(e.code, e.message); }
     Ok(t) => { return core::ok(true); }
   }

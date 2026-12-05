@@ -11,6 +11,7 @@ on a phone.
 | --- | --- |
 | `sound::load(path) -> Result<Sound>` | one player per Sound, decoded by the platform; carries `duration_ms` |
 | `sound::play / pause / stop` | resume, keep the position, pause and rewind to 0 |
+| `sound::retrigger()` | restart from 0 in one wrapper call: the seek and the start happen in the same request, so a sound that fires again while it is still playing does not pay two poll cycles for it |
 | `sound::seek_ms(ms)`, `sound::position_ms()` | the playback head, both ways |
 | `sound::is_playing()` | the platform's playing flag |
 | `sound::set_volume(0.0..1.0)`, `sound::set_looping(bool)` | per sound |
@@ -33,7 +34,7 @@ arranges: it falls out of having more than one player.
 | latency | unknown on a device. A call costs one channel round trip (3-6 ms on host after the poll fix) plus the MediaPlayer operation; `load` and `play_once` decode synchronously inside that call. |
 | a second sound starting while the first plays | same as overlap: separate players. Unproven on a device. |
 | a fire-and-forget trigger | **missing.** The Ruu side waits for the wrapper's reply, so a trigger stalls the calling frame for a round trip plus, for `play_once`, a full decode. |
-| rapid retrigger (10 shots a second) | **missing.** Every `play_once` allocates a MediaPlayer, spawns a thread and decodes the file. A pool of preloaded players per effect is the standard shape and is not here. |
+| rapid retrigger (10 shots a second) | **half there.** `sound::retrigger` restarts a loaded sound in one call, so the pool shape is now `load` once per voice and `retrigger` per hit: no allocation and no decode. What is still missing is a trigger that does not wait for the reply (below), and the pool itself: nothing in the API hands out a voice from a set yet, so a program keeps its own array of Sounds. |
 | pitch / rate, panning, fades, ducking music under effects | **missing.** MediaPlayer has `setPlaybackParams`; nothing exposes it. |
 | gapless looping (music) | **not guaranteed.** `setLooping` has an audible gap on many devices; gapless needs a different mechanism. |
 | audio focus (an incoming call, another app) | **missing.** No `AudioManager` focus request, so the app plays over whatever else is playing and does not duck or pause for a call. |
@@ -50,15 +51,20 @@ arranges: it falls out of having more than one player.
   MediaPlayer, channel reply, HUD. Volume 0.5 and looping were set on that player before it played.
 - **On the host**: the argument checks and the error mapping, against a stand-in responder. The
   wrapper does not run on the host at all, so nothing about MediaPlayer is host-measured.
-- **Compiled only**: everything else in the table above.
+- **On the host, against the stand-in**: `retrigger` restarts a sound that is 120 ms in back to
+  under 60 ms and leaves it playing (tests/android_sound.test.js), and the check fails when the
+  stand-in ignores the command, so it is not a green over nothing.
+- **Compiled only**: everything else in the table above, including `retrigger`'s real wrapper
+  branch: `seekTo(0)` + `start()` on a decoded MediaPlayer has never run on a phone.
 
 ## The two changes that would make it a game's audio
 
 1. **A trigger that does not block the frame.** `sound::trigger(path, volume)` writes the request
-   and returns without waiting for the reply (`channel::send`), and a pool of preloaded players per
-   effect (load once, then `seek 0` + `play`) so retriggering allocates nothing. This is the
-   difference between a shot that fires on the frame it happened and one that costs the frame a
-   round trip plus a decode.
+   and returns without waiting for the reply (`channel::send`). The pooled half of this is done:
+   `load` once per voice, then `sound::retrigger` per hit, which is one call and no allocation.
+   What is left is the wait: a call still costs a round trip on the frame that fires it. This is
+   the difference between a shot that fires on the frame it happened and one that costs that frame
+   a round trip.
 2. **SoundPool for short effects.** MediaPlayer's start latency is tens of milliseconds and it is
    the wrong API for a sub-second effect; SoundPool is built for exactly that. Keep MediaPlayer for
    music, where its latency does not matter and its streaming does.

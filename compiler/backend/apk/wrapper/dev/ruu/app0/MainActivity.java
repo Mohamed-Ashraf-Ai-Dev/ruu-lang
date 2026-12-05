@@ -325,6 +325,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     synchronized (sfxPlayers) { mp = sfxPlayers.get(h); }
     if (mp == null) return id + " error bad_handle " + h;
     if (cmd.equals("play")) { if (!mp.isPlaying()) mp.start(); return id + " ok done"; }
+    if (cmd.equals("retrigger")) {
+      // Restart from the top in ONE call. "stop" then "play" is two wrapper round-trips, and each
+      // one waits for the 150 ms poll loop, so a rapid-fire effect hears the gap as a stutter; the
+      // player is already decoded here, so a seek plus a start is the whole job.
+      mp.seekTo(0);
+      mp.start();
+      return id + " ok done";
+    }
     if (cmd.equals("pause")) { if (mp.isPlaying()) mp.pause(); return id + " ok done"; }
     if (cmd.equals("stop")) { if (mp.isPlaying()) mp.pause(); mp.seekTo(0); return id + " ok done"; }
     if (cmd.equals("seek")) { mp.seekTo(Integer.parseInt(a)); return id + " ok done"; }

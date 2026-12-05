@@ -66,6 +66,21 @@ fn main() {
         Ok(p) => { print("pos-after-seek " + to_string(p)); }
         Err(e) => { print("pos-after-seek ERR"); }
       }
+      // retrigger: one call, restart from the top of a sound that is already 120 ms in, and it is
+      // still playing afterwards. stop + play is the same result in two round-trips; this checks
+      // the single-call path the wrapper exposes.
+      report("replay-for-retrigger", sound::play(&s));
+      android::sleep_ms(120);
+      match sound::position_ms(&s) {
+        Ok(p) => { print("pos-before-retrigger " + to_string(p)); }
+        Err(e) => { print("pos-before-retrigger ERR " + e.code); }
+      }
+      report("retrigger", sound::retrigger(&s));
+      match sound::position_ms(&s) {
+        Ok(p) => { print("pos-after-retrigger " + to_string(p)); }
+        Err(e) => { print("pos-after-retrigger ERR " + e.code); }
+      }
+      print("playing-after-retrigger=" + to_string(sound::is_playing(&s)));
       report("vol", sound::set_volume(&s, 0.25));
       report("loop", sound::set_looping(&s, true));
       report("stop", sound::stop(&s));
