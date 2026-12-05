@@ -701,6 +701,10 @@ class Checker {
     const placeable = arg.type === 'Path' || arg.type === 'Field' || arg.type === 'Index' ||
       (arg.type === 'Unary' && arg.op === '*');
     if (!placeable) return false;
+    // An implicit `&mut` borrow needs exactly what an explicit one needs: a mutable place.
+    // Without this, `let p = P{...}; bump(p);` writes through the parameter and mutates a
+    // binding the program declared immutable.
+    if (want.mut) this.requireMutablePlace(arg, 'borrow as mutable');
     e.args[i] = { type: 'Borrow', mut: !!want.mut, operand: arg, ty: want, line: arg.line, col: arg.col, file: arg.file, implicit: true };
     return true;
   }
@@ -1358,7 +1362,16 @@ class Checker {
         `a ${found.name} cannot be a '${expected.name}' trait object by value: a primitive carries no type tag at run time, so dispatch has nothing to read. Take a reference instead (declare the parameter or binding as '&${expected.name}'), or wrap the value in a struct`,
         n);
     }
-    this.err('E0200', `expected ${ty.show(expected)}, found ${ty.show(found)}`, n);
+    this.err('E0200', `expected ${ty.show(expected)}, found ${ty.show(found)}${this.mismatchHint(expected, found)}`, n);
+  }
+
+  // The fix a mismatch usually needs. Ruu never converts or dereferences silently, so the
+  // message names the operation instead of leaving the reader to work it out.
+  mismatchHint(expected, found) {
+    const numeric = (t) => !!t && t.k === 'prim' && (ty.isInt(t) || ty.isFloat(t));
+    if (numeric(expected) && numeric(found)) return `; convert explicitly with \`as ${expected.name}\``;
+    if (expected?.k !== 'ref' && found?.k === 'ref' && ty.show(found.inner) === ty.show(expected)) return '; dereference it with `*value`';
+    return '';
   }
   expectBool(e) {
     const t = this.expr(e, prim('bool'));

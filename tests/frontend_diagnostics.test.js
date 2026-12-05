@@ -113,3 +113,23 @@ test('parseRecover always returns on truncated input', () => {
     for (const it of r.items) assert.equal(typeof it.type, 'string');
   }
 });
+
+test('a type mismatch names the conversion that fixes it', () => {
+  const first = (src) => checkSource(src).diagnostics.filter((d) => d.severity === 'error')[0];
+  const narrow = first('fn main() { let a: int32 = 1; let b: int64 = a; print(to_string(b)); }');
+  assert.equal(narrow.code, 'E0200');
+  assert.match(narrow.message, /convert explicitly with `as int64`/);
+  const deref = first('fn take(s: string) { print(s); }\nfn main() { let s = "x"; take(&s); }');
+  assert.equal(deref.code, 'E0200');
+  assert.match(deref.message, /dereference it with `\*value`/);
+  const plain = first('fn main() { let a: bool = 1; print(to_string(a)); }');
+  assert.doesNotMatch(plain.message, /convert explicitly|dereference/);
+});
+
+test('an implicit &mut borrow needs a mutable place, like an explicit one', () => {
+  const src = (decl) => `struct P { x: int32 }\nfn bump(p: &mut P) { p.x = p.x + 1; }\nfn main() { ${decl} p = P { x: 1 }; bump(p); print(to_string(p.x)); }`;
+  const bad = checkSource(src('let')).diagnostics.filter((d) => d.severity === 'error');
+  assert.ok(bad.some((d) => d.code === 'E0300' && /not mutable/.test(d.message)), JSON.stringify(bad));
+  const good = checkSource(src('var')).diagnostics.filter((d) => d.severity === 'error');
+  assert.deepEqual(good, []);
+});
