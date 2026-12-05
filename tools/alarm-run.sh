@@ -92,7 +92,7 @@ say "== fallback: notification off"
 run_mode "selftest denied" 'alarmdemo done mode=selftest' 90
 denied=$(adb logcat -d -s ruu:I 2>/dev/null | grep -F 'alarmdemo selftest mode=denied' | tail -1)
 case "$denied" in
-  *"posted=0 started=1"*) say "denied: $denied" ;;
+  *"posted=0"*"started=1"*) say "denied: $denied" ;;
   *) fail "with notifications denied the alarm did not fall through to starting the app: '$denied'" ;;
 esac
 say "== fallback: notification and activity off"
