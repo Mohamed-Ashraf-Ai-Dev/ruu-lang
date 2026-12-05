@@ -1,8 +1,15 @@
 name: android-emulator
 
-# Builds the two demo APKs from source and runs them in an Android emulator, then uploads
+# Builds the demo APKs from source and runs them in an Android emulator, then uploads
 # screenshots, install output and logcat. Everything this workflow produces is
 # emulator-confirmed, never device-confirmed: an emulator with SwiftShader is not a phone.
+#
+# Four APKs: the kit and gpu demos (the gated harness, with the three-button report screen), plus
+# examples/android-image and examples/android-sound, which are the two examples the release notes
+# make claims about. The image app's frame must show the checkerboard, three discs and the row of
+# eight small discs; the sound app is checked through logcat and dumpsys, because this emulator
+# runs with -noaudio, so nothing can be heard - a player in a started state proves start() was
+# reached and nothing more.
 #
 # The APK the toolchain produces is arm64-v8a only. On an x86_64 system image the install
 # either works through Google's ARM translation or fails with INSTALL_FAILED_NO_MATCHING_ABIS;
@@ -10,8 +17,8 @@ name: android-emulator
 # instead of guessed. If it fails, use android-emulator-arm64.yml, which runs a native arm64
 # image on a macOS runner.
 #
-# Artifacts: android-emulator-shots (kit.png, gpu.png, per-button captures, abilist.txt,
-# install.txt, taps.txt, logcat and steps files).
+# Artifacts: android-emulator-shots (kit.png, gpu.png, image.png, sound.png, per-button captures,
+# abilist.txt, install.txt, taps.txt, sound-media.txt, logcat and steps files).
 #
 # Speed: the zig and NDK downloads and the vendored C archives are cached, so a warm run
 # skips roughly four minutes of work. The AVD is NOT cached and never boots from a snapshot:
@@ -53,92 +60,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm
 
-      - name: Cache zig
-        id: zig-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/zig
-          key: zig-${{ env.ZIG_VERSION }}-linux-x86_64
-
-      - name: Install zig
-        if: steps.zig-cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          mkdir -p "$HOME/zig"
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
-          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$HOME/zig" --strip-components=1
-
-      - name: Put zig on the path
-        run: |
-          set -euo pipefail
-          "$HOME/zig/zig" version
-          echo "$HOME/zig" >> "$GITHUB_PATH"
-          echo "RUU_ZIG=$HOME/zig/zig" >> "$GITHUB_ENV"
-
-      - name: Cache the Android NDK
-        id: ndk-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/android-ndk-${{ env.NDK_VERSION }}
-          key: ndk-${{ env.NDK_VERSION }}-linux
-
-      - name: Install the Android NDK
-        if: steps.ndk-cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          curl -fsSL -o "$RUNNER_TEMP/ndk.zip" "$NDK_URL"
-          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$HOME"
-
-      - name: Point the toolchain at the NDK
-        run: echo "RUU_NDK=$HOME/android-ndk-${{ env.NDK_VERSION }}" >> "$GITHUB_ENV"
-
-      # text:: links vendored C libraries, and a cross target refuses to build without its
-      # archive ("text:: ... is not available for the aarch64-linux-android target"), so the
-      # archives are built here instead of being committed. Each build.sh expects to run with
-      # its own directory as the working directory.
-      # stb (img::) is left out on purpose: neither demo decodes an image, and stb's android
-      # build needs bionic headers that zig cc does not find on its own.
-      # The archives are keyed on the vendored sources, so an unchanged tree reuses them.
-      - name: Cache the vendored C archives
-        id: vendor-cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            compiler/backend/vendor/freetype/*.a
-            compiler/backend/vendor/harfbuzz/*.a
-            compiler/backend/vendor/sheenbidi/*.a
-            compiler/backend/vendor/text/*.a
-            compiler/backend/vendor/sqlite/*.a
-          key: vendor-${{ env.ZIG_VERSION }}-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh', 'compiler/backend/vendor/**/*.cpp') }}
-
-      - name: Build the vendored C libraries
-        if: steps.vendor-cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          cd compiler/backend/vendor
-          for d in freetype harfbuzz sheenbidi text; do
-            echo "== $d"
-            ( cd "$d" && sh build.sh )
-          done
-          ls -l */*.a
-
-
-      # The sqlite stage builds its own APK and runs it on the device, and that APK needs
-      # libsqlite-android.a: the Android archive is compiled freestanding against a hand-written
-      # bionic ABI shim, and a wrong struct stat there once made every fstat() report size zero.
-      # build.sh with no arguments builds both archives; RUU_VENDOR_HOST_ONLY must stay unset,
-      # because setting it is what skipped the Android archive and failed the stage.
-      - name: Build the Android SQLite archive
-        run: |
-          set -euo pipefail
-          cd compiler/backend/vendor/sqlite
-          if [ -f libsqlite-android.a ]; then
-            echo "libsqlite-android.a restored from cache"
-          else
-            sh build.sh
-          fi
-          ls -l *.a
-          test -f libsqlite-android.a
+      - uses: ./.github/actions/android-toolchain
 
       # One debug key for every run. A fresh key per run means a cached AVD holding an older
       # build rejects the new APK with INSTALL_FAILED_UPDATE_INCOMPATIBLE.
@@ -175,6 +97,12 @@ jobs:
           # One APK built the way a real app is built: no --report-gate.
           node bin/ruu.js build android engine/gpu/android/gpu_main.ruu \
             --package=dev.ruu.nogate --name="Ruu NoGate" --version-code=51 --out=out/nogate
+          # The two examples the release notes make claims about, built the way each one's own
+          # header documents: plain apps with no --report-gate, so they open into their program.
+          node bin/ruu.js build android examples/android-image/main.ruu \
+            --package=dev.ruu.img0 --name="RuuImage" --type=debug-apk --out=out
+          node bin/ruu.js build android examples/android-sound/main.ruu \
+            --package=dev.ruu.snd0 --name="RuuSound" --type=debug-apk --out=out
           ls -l out out/nogate
           sha256sum out/*.apk out/nogate/*.apk
 

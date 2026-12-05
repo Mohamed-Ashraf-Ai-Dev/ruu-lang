@@ -1,0 +1,110 @@
+name: android-toolchain
+description: >
+  zig, the Android NDK and the vendored C archives built for the aarch64-linux-android target,
+  with RUU_ZIG and RUU_NDK exported for later steps. Every workflow that builds an APK calls this,
+  so the toolchain has one source: the emulator workflow and the example-compile workflow used to
+  need the same eleven steps written twice, and a fix in one would have left the other stale.
+inputs:
+  zig-version:
+    description: zig release to install
+    default: "0.17.1"
+  zig-url:
+    description: zig tarball for linux-x86_64
+    default: "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz"
+  ndk-version:
+    description: Android NDK release to install
+    default: "r27c"
+  ndk-url:
+    description: Android NDK zip
+    default: "https://dl.google.com/android/repository/android-ndk-r27c-linux.zip"
+runs:
+  using: composite
+  steps:
+    - name: Cache zig
+      id: zig-cache
+      uses: actions/cache@v4
+      with:
+        path: ~/zig
+        key: zig-${{ inputs.zig-version }}-linux-x86_64
+
+    - name: Install zig
+      if: steps.zig-cache.outputs.cache-hit != 'true'
+      run: |
+        set -euo pipefail
+        mkdir -p "$HOME/zig"
+        curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "${{ inputs.zig-url }}"
+        tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$HOME/zig" --strip-components=1
+
+    - name: Put zig on the path
+      run: |
+        set -euo pipefail
+        "$HOME/zig/zig" version
+        echo "$HOME/zig" >> "$GITHUB_PATH"
+        echo "RUU_ZIG=$HOME/zig/zig" >> "$GITHUB_ENV"
+
+    - name: Cache the Android NDK
+      id: ndk-cache
+      uses: actions/cache@v4
+      with:
+        path: ~/android-ndk-${{ inputs.ndk-version }}
+        key: ndk-${{ inputs.ndk-version }}-linux
+
+    - name: Install the Android NDK
+      if: steps.ndk-cache.outputs.cache-hit != 'true'
+      run: |
+        set -euo pipefail
+        curl -fsSL -o "$RUNNER_TEMP/ndk.zip" "${{ inputs.ndk-url }}"
+        unzip -q "$RUNNER_TEMP/ndk.zip" -d "$HOME"
+
+    - name: Point the toolchain at the NDK
+      run: echo "RUU_NDK=$HOME/android-ndk-${{ inputs.ndk-version }}" >> "$GITHUB_ENV"
+
+    # text:: links vendored C libraries, and a cross target refuses to build without its
+    # archive ("text:: ... is not available for the aarch64-linux-android target"), so the
+    # archives are built here instead of being committed. Each build.sh expects to run with
+    # its own directory as the working directory.
+    # stb (img::) is not here: its Android archive is built on first use by the img:: build
+    # itself, into RUU_CACHE_DIR, because a global install is read-only and the package
+    # directory must stay untouched. It compiles freestanding against shim/ rather than against
+    # NDK headers, which zig cc does not find on its own.
+    # The archives are keyed on the vendored sources, so an unchanged tree reuses them.
+    - name: Cache the vendored C archives
+      id: vendor-cache
+      uses: actions/cache@v4
+      with:
+        path: |
+          compiler/backend/vendor/freetype/*.a
+          compiler/backend/vendor/harfbuzz/*.a
+          compiler/backend/vendor/sheenbidi/*.a
+          compiler/backend/vendor/text/*.a
+          compiler/backend/vendor/sqlite/*.a
+        key: vendor-${{ inputs.zig-version }}-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh', 'compiler/backend/vendor/**/*.cpp') }}
+
+    - name: Build the vendored C libraries
+      if: steps.vendor-cache.outputs.cache-hit != 'true'
+      run: |
+        set -euo pipefail
+        cd compiler/backend/vendor
+        for d in freetype harfbuzz sheenbidi text; do
+          echo "== $d"
+          ( cd "$d" && sh build.sh )
+        done
+        ls -l */*.a
+
+
+    # The sqlite stage builds its own APK and runs it on the device, and that APK needs
+    # libsqlite-android.a: the Android archive is compiled freestanding against a hand-written
+    # bionic ABI shim, and a wrong struct stat there once made every fstat() report size zero.
+    # build.sh with no arguments builds both archives; RUU_VENDOR_HOST_ONLY must stay unset,
+    # because setting it is what skipped the Android archive and failed the stage.
+    - name: Build the Android SQLite archive
+      run: |
+        set -euo pipefail
+        cd compiler/backend/vendor/sqlite
+        if [ -f libsqlite-android.a ]; then
+          echo "libsqlite-android.a restored from cache"
+        else
+          sh build.sh
+        fi
+        ls -l *.a
+        test -f libsqlite-android.a

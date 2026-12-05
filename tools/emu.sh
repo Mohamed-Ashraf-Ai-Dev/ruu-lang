@@ -1,5 +1,7 @@
 #!/bin/bash
-# Runs the two demo APKs in the emulator and captures screenshots.
+# Runs the demo APKs in the emulator and captures screenshots. The kit and gpu demos are the
+# gated harness; examples/android-image and examples/android-sound are plain apps from the release
+# claim, run here so "it works on Android" rests on a run rather than on a host test.
 #
 # Called from the emulator workflows as a single line (`bash tools/emu.sh`) because
 # reactivecircus/android-emulator-runner feeds each line of its `script:` input to a separate
@@ -312,6 +314,99 @@ run_app() {
 run_app dev.ruu.kitdemo kit 90
 run_app dev.ruu.gpu2 gpu 90
 
+# IMAGE AND SOUND, ON THE DEVICE. Both are plain apps: built without --report-gate they open
+# straight into their program, so there is no menu to check and no stage to start with an extra.
+#
+# What this adds over tests/android_image.test.js, which renders the same draw code on the host and
+# checks the transparent corner against the checkerboard pixel by pixel, is that the APK builds,
+# installs, runs and presents a frame on Android - and, for sound, that a player really reaches a
+# started state on the device. Everything here is emulator-confirmed, never device-confirmed: this
+# is x86_64 under ARM translation, and the emulator runs with -noaudio, so the sound stage proves
+# start() was reached and nothing about what came out of a speaker.
+
+image_stage() {
+  local apk
+  apk=$(ls out/*img0*.apk 2>/dev/null | head -1)
+  if [ -z "$apk" ]; then
+    echo "::error::no android-image APK in out/: the image stage did not run" | tee -a "$SHOTS/taps.txt"
+    FAILED=1
+    return 1
+  fi
+  install_strict "$apk" dev.ruu.img0
+  launch dev.ruu.img0
+  # The program prints its decode status and the canvas checksum, and print reaches logcat on a
+  # phone. A decode failure still draws a frame - a 1x1 placeholder over the checkerboard - so the
+  # picture alone cannot tell the discs from the placeholder. The status line can.
+  if wait_for_log dev.ruu.img0 "status: decoded 48x48" 180; then
+    adb logcat -d -s ruu:I 2>/dev/null | grep -E 'status:|checksum:' | tail -5 | tee -a "$SHOTS/taps.txt"
+  else
+    echo "::error::android-image never reported a decoded 48x48 sprite: the frame shows the placeholder, not the discs" | tee -a "$SHOTS/taps.txt"
+    dump_state dev.ruu.img0 image-fail
+    FAILED=1
+  fi
+  sleep 3
+  shoot dev.ruu.img0 image.png 0
+  adb shell am force-stop dev.ruu.img0 >/dev/null 2>&1 || true
+}
+
+sound_stage() {
+  local apk dumps
+  apk=$(ls out/*snd0*.apk 2>/dev/null | head -1)
+  if [ -z "$apk" ]; then
+    echo "::error::no android-sound APK in out/: the sound stage did not run" | tee -a "$SHOTS/taps.txt"
+    FAILED=1
+    return 1
+  fi
+  install_strict "$apk" dev.ruu.snd0
+  dumps="$SHOTS/sound-media.txt"
+  launch dev.ruu.snd0
+  # The loop is five seconds long and the app prints the instant it starts, so the media state is
+  # sampled as soon as that line appears. A later sample would catch a stopped player and prove
+  # nothing about start().
+  if wait_for_log dev.ruu.snd0 "sound: loop playing" 180; then
+    {
+      echo "== dumpsys media.player"
+      adb shell dumpsys media.player 2>&1 | head -120
+      echo "== dumpsys audio, player lines"
+      adb shell dumpsys audio 2>&1 | grep -i -E 'player|piid|state' | head -80
+      echo "== ruu log so far"
+      adb logcat -d -s ruu:I 2>&1 | tail -30
+    } > "$dumps" 2>&1 || true
+    echo "sound: media state captured in $dumps" | tee -a "$SHOTS/taps.txt"
+    if grep -Eqi 'state:? *(started|playing)' "$dumps"; then
+      echo "sound: a player is in a started state on the device" | tee -a "$SHOTS/taps.txt"
+      grep -Ei 'state:? *(started|playing)' "$dumps" | head -5 | tee -a "$SHOTS/taps.txt"
+    else
+      echo "::error::no player in a started state in dumpsys audio or media.player: either start() was not reached, or the dumpsys format on this image is not what this check reads. The captured text is in $dumps" | tee -a "$SHOTS/taps.txt"
+      FAILED=1
+    fi
+  else
+    echo "::error::android-sound never reported a playing loop: see the dump" | tee -a "$SHOTS/taps.txt"
+    dump_state dev.ruu.snd0 sound-fail
+    FAILED=1
+  fi
+  shoot dev.ruu.snd0 sound.png 0
+  # The rest of the demo's claim: two one-shots on top of the loop, then a stop and a free.
+  if wait_for_log dev.ruu.snd0 "sound: one-shot 2 playing" 90; then
+    echo "sound: both one-shots reported playing" | tee -a "$SHOTS/taps.txt"
+  else
+    echo "::error::android-sound never reported the second one-shot: see the dump" | tee -a "$SHOTS/taps.txt"
+    dump_state dev.ruu.snd0 sound-oneshot-fail
+    FAILED=1
+  fi
+  if wait_for_log dev.ruu.snd0 "sound: loop stopped and freed" 90; then
+    adb logcat -d -s ruu:I 2>/dev/null | grep -F 'sound:' | tail -10 | tee -a "$SHOTS/taps.txt"
+  else
+    echo "::error::android-sound never reported the loop stopped and freed" | tee -a "$SHOTS/taps.txt"
+    dump_state dev.ruu.snd0 sound-stop-fail
+    FAILED=1
+  fi
+  adb shell am force-stop dev.ruu.snd0 >/dev/null 2>&1 || true
+}
+
+image_stage
+sound_stage
+
 # SQLite round trip on the device. The Android archive is compiled freestanding against a
 # hand-written bionic ABI shim, and a wrong struct stat layout there once made every fstat()
 # report size zero, which sqlite answered as SQLITE_CORRUPT 11 on a real phone while the same
@@ -519,7 +614,7 @@ cp -f "$SHOTS/gpu-3-tapped.png" "$SHOTS/gpu.png" 2>/dev/null || true
 ls -l "$SHOTS"
 # A missing or tiny screenshot means the app never drew: say so loudly, but do not fail the
 # step, because the artifact is still worth having.
-for p in kit gpu; do
+for p in kit gpu image; do
   sz=$(stat -c %s "$SHOTS/$p.png" 2>/dev/null || echo 0)
   echo "$p.png: $sz bytes"
   if [ "$sz" -lt 10000 ]; then
