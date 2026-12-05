@@ -58,7 +58,14 @@ pub fn codepoints(s: string) -> Vec<int64> {
 pub fn is_mark(cp: int64) -> bool {
   if cp >= 1611 && cp <= 1618 { return true; }   // fatha..sukun (064B-0652)
   if cp == 1648 { return true; }                 // dagger alef (0670)
-  if cp >= 1750 && cp <= 1773 { return true; }   // Quranic annotation signs (06D6-06ED)
+  // The Quranic annotation marks, and only them: 06D6-06DC, 06DF-06E4, 06E7-06E8, 06EA-06ED.
+  // The old 06D6-06ED block also caught 06DD (end of ayah), 06DE (rub el hizb) and 06E9 (place
+  // of sajdah), which are not marks, and 06E5/06E6 (spacing small waw and yeh), which occupy
+  // space - zero-advancing them dropped their width from every native render.
+  if cp >= 1750 && cp <= 1756 { return true; }
+  if cp >= 1759 && cp <= 1764 { return true; }
+  if cp == 1767 || cp == 1768 { return true; }
+  if cp >= 1770 && cp <= 1773 { return true; }
   return false;
 }
 
