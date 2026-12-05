@@ -546,12 +546,13 @@ pub fn merge_sorted_ints(a: &Vec<int64>, b: &Vec<int64>) -> Vec<int64> {
 }
 
 // The p-th percentile of the items, p in [0, 1], by linear interpolation between the two
-// neighbouring values of a sorted copy. p outside [0, 1] is clamped. none for an empty Vec.
+// neighbouring values of a sorted copy. p outside [0, 1] is clamped; a NaN p gives NaN rather than
+// quietly answering the 0th percentile. none for an empty Vec.
 pub fn percentile_float(v: &Vec<float64>, p: float64) -> ?float64 {
   let n = v.len();
   if n == 0 { return none; }
   var q = p;
-  if q != q { q = 0.0; }
+  if q != q { return 0.0 / 0.0; }
   if q < 0.0 { q = 0.0; }
   if q > 1.0 { q = 1.0; }
   let s = sorted_floats(v);

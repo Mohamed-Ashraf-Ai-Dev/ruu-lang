@@ -99,5 +99,26 @@ fn main() {
   if !core::is_none(sd) { sd_ok = core::unwrap(sd) == 0.0; }
   failures = failures + check(sd_ok, "stddev of two equal 1e308 is 0");
 
+  // percentile: the ends are the sorted ends, a NaN p is NaN rather than the minimum, and a p
+  // outside [0, 1] clamps to the ends.
+  var pv: Vec<float64> = Vec::new();
+  pv.push(1.0); pv.push(2.0); pv.push(3.0); pv.push(4.0);
+  var pq_ok = true;
+  let pct0 = colls::percentile_float(&pv, 0.0);
+  let pct50 = colls::percentile_float(&pv, 0.5);
+  let pct100 = colls::percentile_float(&pv, 1.0);
+  if core::is_none(pct0) || core::is_none(pct50) || core::is_none(pct100) { pq_ok = false; }
+  else { pq_ok = core::unwrap(pct0) == 1.0 && core::unwrap(pct50) == 2.5 && core::unwrap(pct100) == 4.0; }
+  failures = failures + check(pq_ok, "percentile 0, 0.5 and 1 on 1..4");
+  var pn_ok = false;
+  let pctnan = colls::percentile_float(&pv, 0.0 / 0.0);
+  if !core::is_none(pctnan) { pn_ok = is_nan(core::unwrap(pctnan)); }
+  failures = failures + check(pn_ok, "percentile of a NaN p is NaN, not the minimum");
+  var pc_ok = false;
+  let pctlo = colls::percentile_float(&pv, -3.0);
+  let pcthi = colls::percentile_float(&pv, 7.0);
+  if !core::is_none(pctlo) && !core::is_none(pcthi) { pc_ok = core::unwrap(pctlo) == 1.0 && core::unwrap(pcthi) == 4.0; }
+  failures = failures + check(pc_ok, "a p outside [0, 1] clamps to the ends");
+
   if failures == 0 { print("ALL PASS"); }
 }
