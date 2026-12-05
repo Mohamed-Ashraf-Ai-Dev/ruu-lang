@@ -1,6 +1,9 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
-// net: a small HTTP client, plus interactive sockets on the llvm backend only. No server,
-// no TLS, no redirects.
+// net: a small HTTP client, plus native TLS, DNS and interactive sockets on the llvm backend.
+// This file is the interpreter and js half of it: one-shot http:// only, no server, no redirects.
+// The llvm backend lowers the same names to native calls (net::https_get over BearSSL, dns_resolve,
+// tcp_connect/send/recv/close, ws_connect/send/send_text/recv/recv_text/close), so a program built
+// for llvm does have https and sockets; a host still has to be named with --net-allow at build time.
 //
 //   net::http_get(url)        Result<string>
 //   net::http_post(url, body) Result<string>   body is sent as text/plain; charset=utf-8
@@ -15,8 +18,9 @@
 // is deny, and a denied call opens no socket. A host matches by its exact lower-case name; there
 // is no wildcard, and an allowed name is not widened to its subdomains.
 //
-// Only `http://` is spoken. `https://` is refused (net::unsupported_scheme) because there is no
-// TLS here; it is never downgraded to http. The request is HTTP/1.0 with `Connection: close`,
+// On this path only `http://` is spoken: `https://` is refused (net::unsupported_scheme) because
+// there is no TLS in the interpreter or the js backend, and a request is never downgraded to http.
+// The llvm backend answers https itself (see the header). The request is HTTP/1.0 with `Connection: close`,
 // and the body is whatever follows the header until the server closes, so no chunked decoding
 // is needed. Every outcome has a stable code:
 //

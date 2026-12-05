@@ -1000,6 +1000,7 @@ export default {
       throw e;
     }
     if (target) { requireVendor(ll, opts, target); return crossEmit(zig, ll, target, opts, prof); }
+    requireVendor(ll, opts, null);
     const dir = mkdtempSync(join(tmpdir(), 'ruu-llvm-'));
     try {
       writeFileSync(join(dir, 'program.ll'), ll);
@@ -1252,7 +1253,15 @@ function requireVendor(ll, opts, target) {
   // Match call sites only: the module emits a `declare` line for every std native it imports,
   // so a bare `@name(` substring also matches programs that never call the native.
   const usesNative = (prefix) => Object.entries(STD_NATIVES).some(([k, v]) => k.startsWith(prefix) && new RegExp(`\\bcall\\s[^\\n]*@${v.c}\\(`).test(ll));
-  const need = (feature, libs, how) => { throw new UnsupportedByBackend('llvm', null, `${feature} is not available for --target=${target.name}: no prebuilt ${libs} archive for this target exists yet (build it with ${how}). Build this program for a target that has them (host, android), or leave ${feature.split(' ')[0]} out.`); };
+  // Host builds need the same archives and the same clear error: the .a files are local build
+  // artifacts, not part of the checkout, so a fresh copy that never ran build.sh used to die in
+  // the linker with an undefined symbol from a toolchain the user did not choose.
+  const need = (feature, libs, how) => {
+    const msg = target
+      ? `${feature} is not available for --target=${target.name}: no prebuilt ${libs} archive for this target exists yet (build it with ${how}). Build this program for a target that has them (host, android), or leave ${feature.split(' ')[0]} out.`
+      : `${feature} is not available on this machine: no ${libs} archive has been built for it (build it with ${how}). The archive is a local build artifact, not part of the checkout.`;
+    throw new UnsupportedByBackend('llvm', null, msg);
+  };
   if (usesNative('img::') && !stbLink(target).length) need('img:: (image decoding)', 'stb_image', 'compiler/backend/vendor/stb/build.sh');
   if (usesNative('text::') && !textLink(target).length) need('text:: (shaping and glyph rendering)', 'FreeType/HarfBuzz/SheenBidi', 'the build.sh in vendor/{text,freetype,harfbuzz,sheenbidi}');
   if ((opts.netAllow ?? []).length && !bearsslLink(opts, target).length) need('net:: with TLS (--net-allow)', 'BearSSL', 'compiler/backend/vendor/bearssl/build.sh');
@@ -13651,6 +13660,15 @@ void ruu_rt_set_args(int argc, char** argv) {
 #if !defined(RUU_ANDROID) && !defined(__wasi__) && defined(SIGPIPE)
   signal(SIGPIPE, SIG_IGN); // Windows has no SIGPIPE
 #endif
+  // --net-allow is a BUILD flag: the allowed hosts are baked in as RUU_NET_ALLOW. Given to the
+  // binary it used to be silently ignored (os::args carried it and net:: still refused the host),
+  // which reads as "the flag did nothing". Refuse it loudly instead.
+  for (int i = 1; i < argc; i++) {
+    if (argv[i] && strncmp(argv[i], "--net-allow", 11) == 0) {
+      fprintf(stderr, "ruu: --net-allow is a build flag, not a run flag: pass it to ruu build (the allowed hosts are baked into this binary at build time)\n");
+      exit(2);
+    }
+  }
   ruu_argc_v = argc; ruu_argv_v = argv;
 }
 #ifndef RUU_CAPS
