@@ -285,7 +285,8 @@ pub fn record_stop() -> Result<int64> {
     Err(e) => { return core::err(e.code, e.message); }
     Ok(t) => {
       let p = string::split(t, " ");
-      if p.len() >= 3 && p[0] == "stopped" {
+      // The wrapper answers "stopped <bytes>": two fields, so this is a length of two, not three.
+      if p.len() >= 2 && p[0] == "stopped" {
         match string::parse_int(p[1]) { Ok(v) => { return core::ok(v); } Err(e) => { } }
       }
       return core::err("channel::protocol", "unexpected rec reply: " + t);
