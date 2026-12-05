@@ -1,0 +1,32 @@
+// math:: integer and decimal helpers that had no conformance program: comparisons, division
+// modes, decimal arithmetic and rounding.
+fn i(r: Result<int64>) -> string {
+  match r { Ok(v) => { return to_string(v); } Err(e) => { return "err " + e.code; } }
+}
+fn d(r: Result<decimal>) -> string {
+  match r { Ok(v) => { return math::decimal_format(v); } Err(e) => { return "err " + e.code; } }
+}
+fn main() {
+  print(i(math::abs_int(-9)));
+  print(to_string(math::abs_float(-2.5)));
+  print(math::decimal_format(math::decimal_abs_diff(2.5d, 4.0d)));
+  print(math::decimal_format(math::decimal_add(1.25d, 2.5d)));
+  print(math::decimal_format(math::decimal_sub(1.25d, 2.5d)));
+  print(math::decimal_format(math::decimal_mul(1.5d, 2.5d)));
+  print(to_string(math::decimal_scale(1.250d)));
+  match math::div_rem(17, 5) { Ok(p) => { print(to_string(p.0) + "," + to_string(p.1)); } Err(e) => { print(e.code); } }
+  match math::div_rem(-17, 5) { Ok(p) => { print(to_string(p.0) + "," + to_string(p.1)); } Err(e) => { print(e.code); } }
+  print(i(math::div_trunc(-17, 5)));
+  print(i(math::div_trunc(17, 5)));
+  print(to_string(math::is_even(4)) + " " + to_string(math::is_even(5)));
+  print(to_string(math::is_odd(4)) + " " + to_string(math::is_odd(5)));
+  print(math::decimal_format(math::max_decimal(2.5d, 2.50d)));
+  print(math::decimal_format(math::min_decimal(2.5d, 2.50d)));
+  print(to_string(math::max_float(2.5, -0.0)) + " " + to_string(math::min_float(2.5, -0.0)));
+  print(to_string(math::max_int(-3, 7)) + " " + to_string(math::min_int(-3, 7)));
+  print(to_string(math::pow_float(2.0, 10.0)));
+  print(d(math::round_dec(2.345d, 2, "half_even")));
+  print(d(math::round_dec(2.355d, 2, "half_even")));
+  print(d(math::trunc_dec(-2.75d)));
+  print(string::join(&math::rounding_modes(), ","));
+}

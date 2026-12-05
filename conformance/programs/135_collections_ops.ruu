@@ -1,0 +1,55 @@
+// collections:: Vec queries and transforms, Map, StrMap and StrSet.
+fn i(r: Result<int64>) -> string {
+  match r { Ok(v) => { return to_string(v); } Err(e) => { return "err " + e.code; } }
+}
+fn main() {
+  let v: Vec<int64> = Vec::from([3, 1, 2, 3]);
+  let s: Vec<string> = Vec::from(["b", "a", "b"]);
+  print(to_string(collections::len(&v)));
+  let empty: Vec<int64> = Vec::new();
+  print(to_string(collections::is_empty(&v)) + " " + to_string(collections::is_empty(&empty)));
+  print(i(collections::get(&v, 0)));
+  print(i(collections::get(&v, 9)));
+  print(string::join(&collections::sort_string(s), ","));
+  print(string::join(&collections::unique_string(Vec::from(["b", "a", "b", "c", "a"])), ","));
+  print(to_string(collections::contains_string(&Vec::from(["x", "y"]), "y")));
+  print(to_string(collections::contains_string(&Vec::from(["x", "y"]), "z")));
+  match collections::index_of_string(&Vec::from(["x", "y"]), "y") {
+    some(n) => { print(to_string(n)); }
+    none => { print("none"); }
+  }
+  match collections::index_of_string(&Vec::from(["x", "y"]), "z") {
+    some(n) => { print(to_string(n)); }
+    none => { print("none"); }
+  }
+  let j1: Vec<int64> = Vec::from([1, 2]);
+  let j2: Vec<int64> = Vec::from([3]);
+  let joined = collections::concat(j1, j2);
+  print(string::join(&collections::map(&joined, |n| { return to_string(n); }), "-"));
+  match collections::sum_int(&joined) { Ok(n) => { print(to_string(n)); } Err(e) => { print(e.code); } }
+  let ds = collections::map(&collections::sort_decimal(Vec::from([2.5d, 1.5d, 2.5d])), |x| { return math::decimal_format(x); });
+  print(string::join(&ds, ","));
+  let m = collections::map_set(collections::map_set(collections::map_new(), "b", 2), "a", 1);
+  print(to_string(collections::map_len(&m)));
+  print(to_string(collections::map_has(&m, "a")) + " " + to_string(collections::map_has(&m, "z")));
+  match collections::map_get(&m, "b") { some(x) => { print(to_string(x)); } none => { print("none"); } }
+  print(string::join(&collections::map_keys(&m), ","));
+  let m2 = collections::map_remove(m, "a");
+  print(to_string(collections::map_len(&m2)));
+  let sm = collections::smap_set(collections::smap_set(collections::smap_new(), "k", "v"), "j", "w");
+  print(to_string(collections::smap_len(&sm)));
+  print(to_string(collections::smap_has(&sm, "k")));
+  match collections::smap_get(&sm, "j") { some(x) => { print(x); } none => { print("none"); } }
+  print(string::join(&collections::smap_keys(&sm), ","));
+  let sm2 = collections::smap_remove(sm, "k");
+  print(to_string(collections::smap_len(&sm2)));
+  let sa = collections::set_add(collections::set_add(collections::set_new(), "a"), "b");
+  let sb = collections::set_add(collections::set_new(), "b");
+  print(to_string(collections::set_len(&sa)));
+  print(to_string(collections::set_has(&sa, "a")) + " " + to_string(collections::set_has(&sa, "z")));
+  print(to_string(collections::set_len(&collections::set_remove(core::clone(&sa), "a"))));
+  print(to_string(collections::set_len(&collections::set_union(core::clone(&sa), core::clone(&sb)))));
+  print(to_string(collections::set_len(&collections::set_intersect(core::clone(&sa), core::clone(&sb)))));
+  print(to_string(collections::set_len(&collections::set_difference(core::clone(&sa), core::clone(&sb)))));
+  print(to_string(collections::set_is_subset(&sb, &sa)) + " " + to_string(collections::set_is_subset(&sa, &sb)));
+}

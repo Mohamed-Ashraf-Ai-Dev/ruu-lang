@@ -75,6 +75,10 @@ field per program). `75_argon2id_vectors` uses vectors computed with the referen
   associated data, which the Ruu API (`crypto::argon2id`) cannot express.
 - `node conformance/fuzz/gen-int-ok.mjs DIR` / `gen-int-trap.mjs DIR`: generate random integer-op
   programs (with `.exp` oracles for the ok set); run them with `node conformance/run.js DIR/*.ruu`.
+- `node conformance/coverage.mjs [--uncovered] [--ns=math,string] [--json]`: the stdlib surface
+  (`std/signatures.js` plus the crypto table) against the programs here, the examples and the tests,
+  so a stdlib function no program calls is visible. `--strict` exits 1 when a function is called
+  nowhere in the repository. Counts are a lower bound: macros and imported bare names are not followed.
 
 ## known/
 

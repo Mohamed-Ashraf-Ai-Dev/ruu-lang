@@ -1,0 +1,59 @@
+// json:: builds, parses, inspects and re-serializes JsonValue.
+fn s(r: Result<string>) -> string {
+  match r { Ok(v) => { return v; } Err(e) => { return "err " + e.code; } }
+}
+fn n(r: Result<uint64>) -> string {
+  match r { Ok(v) => { return to_string(v); } Err(e) => { return "err " + e.code; } }
+}
+fn i(r: Result<int64>) -> string {
+  match r { Ok(v) => { return to_string(v); } Err(e) => { return "err " + e.code; } }
+}
+fn f(r: Result<float64>) -> string {
+  match r { Ok(v) => { return to_string(v); } Err(e) => { return "err " + e.code; } }
+}
+fn d(r: Result<decimal>) -> string {
+  match r { Ok(v) => { return to_string(v); } Err(e) => { return "err " + e.code; } }
+}
+fn bo(r: Result<bool>) -> string {
+  match r { Ok(v) => { return to_string(v); } Err(e) => { return "err " + e.code; } }
+}
+fn main() {
+  let doc = "\{\"a\":1,\"b\":[true,null,2.5,\"x\"],\"c\":\{\"d\":-3\}\}";
+  match json::parse(doc) {
+    Ok(v) => {
+      print(json::kind(v));
+      print(n(json::object_len(v)));
+      match json::object_keys(v) {
+        Ok(ks) => { print(string::join(&ks, ",")); }
+        Err(e) => { print(e.code); }
+      }
+      match json::get(v, "a") { some(x) => { print(json::kind(x)); } none => { print("none"); } }
+      match json::get(v, "zz") { some(x) => { print(json::kind(x)); } none => { print("none"); } }
+      match json::get(v, "b") {
+        some(arr) => {
+          print(json::kind(arr));
+          print(n(json::array_len(arr)));
+          match json::at(arr, 0) { some(x) => { print(bo(json::as_bool(x))); } none => { print("none"); } }
+          match json::at(arr, 1) { some(x) => { print(to_string(json::is_null(x))); } none => { print("none"); } }
+          match json::at(arr, 2) { some(x) => { print(f(json::as_float(x))); } none => { print("none"); } }
+          match json::at(arr, 3) { some(x) => { print(s(json::as_string(x))); } none => { print("none"); } }
+          match json::at(arr, 9) { some(x) => { print(json::kind(x)); } none => { print("none"); } }
+        }
+        none => { print("none"); }
+      }
+      print(s(json::stringify(v)));
+      print(s(json::stringify_pretty(v, 2)));
+      print(i(json::as_int(json::int(-7))));
+      print(d(json::as_decimal(json::decimal(12.345d))));
+      print(json::kind(json::null()));
+      print(bo(json::as_bool(json::bool(true))));
+      print(i(json::as_int(json::str("no"))));
+      print(s(json::as_string(json::int(1))));
+      print(json::kind(json::float(0.5)));
+      print(json::kind(json::arr(Vec::new())));
+    }
+    Err(e) => { print("parse failed " + e.code); }
+  }
+  match json::parse("[1,]") { Ok(v) => { print("accepted"); } Err(e) => { print("rejected " + e.code); } }
+  match json::parse("") { Ok(v) => { print("accepted"); } Err(e) => { print("rejected " + e.code); } }
+}

@@ -1,0 +1,14 @@
+// reflect:: variant_name on enum values, field_names on structs.
+struct Acct { open: bool, owner: string, id: int64 }
+enum Shape { Dot, Line(int64), Box(int64, int64) }
+fn name_of(s: Shape) -> string { return reflect::variant_name(s); }
+fn main() {
+  print(name_of(Shape::Dot));
+  print(name_of(Shape::Line(2)));
+  print(name_of(Shape::Box(1, 2)));
+  let r: Result<int64> = core::ok(1);
+  print(reflect::variant_name(r));
+  let e: Result<int64> = core::err("x", "y");
+  print(reflect::variant_name(e));
+  print(string::join(&reflect::field_names(Acct { open: true, owner: "o", id: 1 }), ","));
+}

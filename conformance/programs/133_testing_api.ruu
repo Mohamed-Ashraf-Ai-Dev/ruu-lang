@@ -1,0 +1,23 @@
+// testing:: assertion helpers, and the require trap at its call site.
+fn main() {
+  print(testing::describe(testing::eq_int(2, 2, "same")));
+  print(testing::describe(testing::eq_int(2, 3, "differs")));
+  print(testing::describe(testing::eq_string("a", "a", "text")));
+  print(testing::describe(testing::eq_string("a", "b", "text")));
+  print(testing::describe(testing::eq_bool(true, true, "flag")));
+  print(testing::describe(testing::eq_bool(true, false, "flag")));
+  print(testing::describe(testing::eq_bytes(binary::from_utf8("ab"), binary::from_utf8("ab"), "bytes")));
+  print(testing::describe(testing::eq_bytes(binary::from_utf8("ab"), binary::from_utf8("ac"), "bytes")));
+  print(testing::describe(testing::eq_decimal(2.5d, 2.5d, "dec")));
+  print(testing::describe(testing::eq_decimal(2.5d, 2.6d, "dec")));
+  print(testing::describe(testing::eq(3, 3, "generic")));
+  print(testing::describe(testing::eq(3, 4, "generic")));
+  print(testing::describe(testing::check(true, "holds")));
+  print(testing::describe(testing::check(false, "fails")));
+  print(testing::describe(testing::fail("boom")));
+  print(to_string(testing::passed(testing::eq_int(1, 1, "p"))) + " " + to_string(testing::passed(testing::eq_int(1, 2, "p"))));
+  print(testing::describe(testing::eq_int(5, 5, "ok")));
+  testing::require(testing::eq_int(2, 2, "pre"), "must hold");
+  print("require passed");
+  testing::require(testing::eq_int(2, 3, "pre"), "must hold");
+}

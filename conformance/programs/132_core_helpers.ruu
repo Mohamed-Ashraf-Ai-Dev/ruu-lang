@@ -1,0 +1,25 @@
+// core:: generic helpers: clone, equal, conversions, Result and Option construction/inspection.
+struct P { x: int64, y: string }
+fn main() {
+  let p = P { x: 3, y: "hi" };
+  let q = core::clone(&p);
+  print(to_string(core::equal(&p, &q)));
+  print(to_string(core::equal(&p, &P { x: 4, y: "hi" })));
+  print(to_string(core::equal("ab", "ab")));
+  match core::to_int(42) { Ok(v) => { print(to_string(v)); } Err(e) => { print(e.code); } }
+  match core::to_int("4x") { Ok(v) => { print(to_string(v)); } Err(e) => { print(e.code); } }
+  match core::to_float(2.5) { Ok(v) => { print(to_string(v)); } Err(e) => { print(e.code); } }
+  match core::to_bool(true) { Ok(v) => { print(to_string(v)); } Err(e) => { print(e.code); } }
+  let ok: Result<int64> = core::ok(9);
+  let bad: Result<int64> = core::err("core::bad", "went wrong");
+  print(to_string(core::is_ok(ok)) + " " + to_string(core::is_err(ok)));
+  print(to_string(core::is_ok(bad)) + " " + to_string(core::is_err(bad)));
+  print(to_string(core::unwrap_or(ok, 0)));
+  print(to_string(core::unwrap_or(bad, 0)));
+  print(core::error_code(bad) + "|" + core::error_message(bad));
+  let some: ?int64 = 5;
+  let none_v: ?int64 = none;
+  print(to_string(core::is_none(some)) + " " + to_string(core::is_none(none_v)));
+  print(to_string(core::or_else(some, 7)));
+  print(to_string(core::or_else(none_v, 7)));
+}
