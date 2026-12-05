@@ -106,7 +106,36 @@ fn main() {
     pass += 1;
   }
 
-  // 5. img::blit: one native call for a whole decoded image. Same work for one sprite, so this is
+  // 5. the scaled seam: comp::blit_img_scaled hands the native side one rectangle plus the
+  //    destination size, and the source walk is nearest-neighbour. Measured against the per-pixel
+  //    reference and against img::blit's own scaling, at a downscale, a 2x and a 4x.
+  let sp2 = sprite(96, 96);
+  let sizes = [32, 96, 200];
+  var si: uint64 = 0;
+  while si < 3 {
+    let d = sizes[si];
+    var w2: int64 = 0;
+    while w2 < 20 { comp::blit_img_scaled(&mut c, &sp2, 100, 100, d, d); w2 += 1; }
+    var t1 = time::now_millis();
+    var a: int64 = 0;
+    while a < N {
+      comp::blit_img_scaled(&mut c, &sp2, ((a * 37) % 800) as int32, ((a * 53) % 2200) as int32, d, d);
+      a += 1;
+    }
+    let ms_rect = time::now_millis() - t1;
+    t1 = time::now_millis();
+    var b2: int64 = 0;
+    while b2 < 200 {
+      comp::blit_img_scaled_ref(&mut c, &sp2, ((b2 * 37) % 800) as int32, ((b2 * 53) % 2200) as int32, d, d);
+      b2 += 1;
+    }
+    let ms_ref = time::now_millis() - t1;
+    print("scaled " + to_string(d) + " rect_us=" + to_string(ms_rect * 1000 / N)
+      + " ref_us=" + to_string(ms_ref * 1000 / 200));
+    si += 1;
+  }
+
+  // 6. img::blit: one native call for a whole decoded image. Same work for one sprite, so this is
   //    the number the rect seam is measured against.
   var hd: int64 = 0;
   match binary::base64_decode(draw::SPRITE_B64) { Ok(png) => { hd = img::decode(png); } Err(e) => { } }
@@ -122,6 +151,18 @@ fn main() {
       q += 1;
     }
     print("img_sprite=" + to_string(iw) + "x" + to_string(ih) + " img_blit_us=" + to_string((time::now_millis() - t0) * 1000 / N));
+    // the same decoded image through img::blit at the three scaled sizes above
+    var sz: uint64 = 0;
+    while sz < 3 {
+      let d = sizes[sz];
+      var z2: int64 = 0;
+      while z2 < 20 { img::blit(hd, 100, 100, d as int64, d as int64); z2 += 1; }
+      let t2 = time::now_millis();
+      var q2: int64 = 0;
+      while q2 < N { img::blit(hd, ((q2 * 37) % 800), ((q2 * 53) % 2200), d as int64, d as int64); q2 += 1; }
+      print("scaled " + to_string(d) + " img_blit_us=" + to_string((time::now_millis() - t2) * 1000 / N));
+      sz += 1;
+    }
     img::free(hd);
   }
 }
