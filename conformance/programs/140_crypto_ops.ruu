@@ -1,0 +1,82 @@
+// crypto:: the deterministic surface: digests, AEAD round trips and tag failures, HKDF,
+// Ed25519 sign/verify, proofs and secrets.
+fn hx(s: string) -> bytes {
+  return crypto::from_hex(s);
+}
+fn rv(s: secret) -> bytes {
+  var d = crypto::utf8("");
+  unsafe { d = crypto::reveal(s); }
+  return d;
+}
+fn sl(b: bytes, a: uint64, z: uint64) -> bytes {
+  match binary::slice(b, a, z) { Ok(v) => { return v; } Err(e) => { return b; } }
+}
+fn key() -> secret {
+  return crypto::secret_from_bytes(hx("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"));
+}
+fn main() {
+  print(crypto::to_hex(crypto::sha256(crypto::utf8("abc"))));
+  print(crypto::to_hex(crypto::sha512(crypto::utf8("abc"))));
+  print(crypto::to_hex(crypto::sha3_256(crypto::utf8("abc"))));
+  print(crypto::to_hex(crypto::blake2b(crypto::utf8("abc"))));
+  print(crypto::to_hex(crypto::hmac_sha256(crypto::secret_from_bytes(hx("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")), crypto::utf8("message"))));
+  let k = key();
+  print(to_string(crypto::secret_len(crypto::secret_copy(k))));
+  print(to_string(crypto::secret_eq(crypto::secret_copy(k), key())) + " " + to_string(crypto::secret_eq(crypto::secret_copy(k), crypto::secret_from_bytes(hx("00")))));
+  print(crypto::to_hex(rv(crypto::secret_copy(k))));
+  let nonce = hx("000102030405060708090a0b");
+  let aad = crypto::utf8("header");
+  let sealed = crypto::aead_seal(crypto::secret_copy(k), nonce, crypto::utf8("secret payload"), aad);
+  print(crypto::to_hex(sealed));
+  match crypto::aead_open(crypto::secret_copy(k), nonce, sealed, aad) {
+    some(pt) => { print("open " + crypto::to_hex(pt)); }
+    none => { print("open rejected"); }
+  }
+  match crypto::aead_open(crypto::secret_copy(k), nonce, sealed, crypto::utf8("other")) {
+    some(pt) => { print("open " + crypto::to_hex(pt)); }
+    none => { print("open rejected"); }
+  }
+  let bent = sl(sealed, 0, binary::len(sealed) - 1);
+  match crypto::aead_open(crypto::secret_copy(k), nonce, bent, aad) {
+    some(pt) => { print("open " + crypto::to_hex(pt)); }
+    none => { print("open rejected"); }
+  }
+  let g = crypto::aes_gcm_seal(crypto::secret_copy(k), nonce, crypto::utf8("gcm payload"), aad);
+  print(crypto::to_hex(g));
+  match crypto::aes_gcm_open(crypto::secret_copy(k), nonce, g, aad) {
+    some(pt) => { print("gcm " + crypto::to_hex(pt)); }
+    none => { print("gcm rejected"); }
+  }
+  match crypto::aes_gcm_open(crypto::secret_copy(k), hx("000102030405060708090a0c"), g, aad) {
+    some(pt) => { print("gcm " + crypto::to_hex(pt)); }
+    none => { print("gcm rejected"); }
+  }
+  let ikm = crypto::secret_from_bytes(hx("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"));
+  print(crypto::to_hex(rv(crypto::hkdf_sha256(crypto::secret_copy(ikm), hx("000102030405060708090a0b0c"), hx("f0f1f2f3f4f5f6f7f8f9"), 42))));
+  print(to_string(binary::len(rv(crypto::hkdf_sha256(crypto::secret_copy(ikm), hx(""), hx(""), 33)))));
+  let seed = crypto::secret_from_bytes(hx("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"));
+  let pk = crypto::ed25519_public(crypto::secret_copy(seed));
+  print(crypto::to_hex(pk));
+  let sig = crypto::ed25519_sign(crypto::secret_copy(seed), hx(""));
+  print(crypto::to_hex(sig));
+  print(to_string(crypto::ed25519_verify(pk, hx(""), sig)));
+  print(to_string(crypto::ed25519_verify(pk, hx("00"), sig)));
+  let fresh = crypto::ed25519_generate();
+  let fresh_pk = crypto::ed25519_public(crypto::secret_copy(fresh));
+  print(to_string(binary::len(fresh_pk)));
+  print(to_string(crypto::ed25519_verify(fresh_pk, crypto::utf8("m"), crypto::ed25519_sign(fresh, crypto::utf8("m")))));
+  let pr = crypto::prove(crypto::secret_copy(seed), "login", crypto::utf8("hello"));
+  let pb = crypto::proof_to_bytes(pr);
+  print(crypto::to_hex(pb));
+  match crypto::verify_proof(pk, "login", pr) {
+    some(v) => { print("verified " + crypto::to_hex(crypto::verified_payload(v))); }
+    none => { print("rejected"); }
+  }
+  match crypto::verify_proof(pk, "other", pr) {
+    some(v) => { print("verified " + crypto::to_hex(crypto::verified_payload(v))); }
+    none => { print("rejected"); }
+  }
+  print(to_string(crypto::proof_from_bytes(pb) == none));
+  print(to_string(crypto::proof_from_bytes(crypto::utf8("junk")) == none));
+  print(to_string(binary::len(crypto::random_bytes(16))));
+}
