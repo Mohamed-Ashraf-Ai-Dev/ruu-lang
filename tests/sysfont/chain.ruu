@@ -1,0 +1,60 @@
+// sysfont on the host: the Android paths do not exist here, so the chain is empty and nothing
+// fails; with a real collection path handed to it, the face opens and Han is drawable.
+import ttf;
+import sysfont;
+
+fn main() {
+  let cs = sysfont::candidates();
+  print("candidates=" + to_string(cs.len()));
+  let ch = sysfont::open_chain(8388608);
+  print("chain=" + to_string(ch.len()));
+  print("metrics_chain=" + to_string(sysfont::open_chain_metrics().len()));
+  // an explicit path: the device's real CJK collection, when the host has a copy of it
+  match fs::read_bytes("/tmp/realfont/NotoSansCJK-Regular.ttc") {
+    Ok(b) => {
+      print("file_bytes=" + to_string(binary::len(b)));
+      let c = sysfont::Candidate { path: "/tmp/realfont/NotoSansCJK-Regular.ttc", index: 0 };
+      match sysfont::open(&c, 8388608) {
+        Ok(o) => {
+          print("opened=" + to_string(o.font.ok));
+          print("bytes_read=" + to_string(o.bytes_read));
+          print("han=" + to_string(ttf::glyph_id(&o.font, 19968)));
+          print("arabic=" + to_string(ttf::glyph_id(&o.font, 1576)));
+          print("faces=" + to_string(ttf::ttc_faces(b)));
+        }
+        Err(e) => { print("open_failed=" + e.code); }
+      }
+      match sysfont::open_metrics(&c) {
+        Ok(o) => {
+          print("metrics_ok=" + to_string(o.metrics));
+          print("metrics_bytes=" + to_string(o.bytes_read));
+          print("metrics_drawable=" + to_string(o.font.ok));
+          print("metrics_han=" + to_string(ttf::glyph_id(&o.font, 19968)));
+          print("metrics_arabic=" + to_string(ttf::glyph_id(&o.font, 1576)));
+          print("metrics_adv=" + to_string(ttf::advance(&o.font, ttf::glyph_id(&o.font, 19968))));
+        }
+        Err(e) => { print("metrics_failed=" + e.code + " " + e.message); }
+      }
+      // the same face with its outlines: the CFF table read too, so a glyph can be drawn
+      match sysfont::open_outlines(&c) {
+        Ok(o) => {
+          print("outlines_ok=" + to_string(o.font.ok));
+          print("outlines_bytes=" + to_string(o.bytes_read));
+          let gid = ttf::glyph_id(&o.font, 19968);
+          let po = ttf::glyph_path(&o.font, gid, 24);
+          print("outline_pts=" + to_string(po.xs.len()));
+        }
+        Err(e) => { print("outlines_failed=" + e.code + " " + e.message); }
+      }
+      match sysfont::open_metrics(&c) {
+        Ok(o) => {
+          let gid2 = ttf::glyph_id(&o.font, 19968);
+          let pm = ttf::glyph_path(&o.font, gid2, 24);
+          print("metrics_pts=" + to_string(pm.xs.len()));
+        }
+        Err(e) => { print("metrics_pts_failed=" + e.code); }
+      }
+    }
+    Err(e) => { print("no_fixture"); }
+  }
+}
