@@ -92,10 +92,9 @@ jobs:
       - name: Build the vendored C libraries
         if: steps.vendor-cache.outputs.cache-hit != 'true'
         env:
-          # Host archives only: these jobs build and test for the host, and the device archives
-          # need a freestanding target that nothing here links. The emulator workflows build the
-          # ones their demos link; stb's android archive is built nowhere, and tests/skip-allowlist.txt
-          # carries that reason with the flag it stands for.
+          # Host archives only in this lane: it runs the fast suites, none of which link a device
+          # archive. The test lane builds the device archives its cross-target tests link, and the
+          # emulator workflows build the ones their demos link.
           RUU_VENDOR_HOST_ONLY: '1'
         run: |
           set -euo pipefail
@@ -247,10 +246,9 @@ jobs:
       - name: Build the vendored C libraries
         if: steps.vendor-cache.outputs.cache-hit != 'true'
         env:
-          # Host archives only: these jobs build and test for the host, and the device archives
-          # need a freestanding target that nothing here links. The emulator workflows build the
-          # ones their demos link; stb's android archive is built nowhere, and tests/skip-allowlist.txt
-          # carries that reason with the flag it stands for.
+          # Host archives only in this step. The device archives the cross-target tests link are
+          # built by the step below, from the same sources; the emulator workflows build the ones
+          # their demos link.
           RUU_VENDOR_HOST_ONLY: '1'
         run: |
           set -euo pipefail
@@ -282,6 +280,32 @@ jobs:
           fi
           ls -l *.a
           test -f libsqlite-android.a
+
+      # The device archives the cross-target tests link. They were the last exemption in
+      # tests/skip-allowlist.txt, and it was stale in three ways: stb's build.sh has had an android
+      # path that declares the bionic symbols by hand since the shim directory landed, so
+      # libstb-android.a builds - nothing had ever asked for it - and no emulator workflow withheld
+      # it either. Two cross-target tests skipped on that for as long as the file existed.
+      # Measured: about 45 seconds to build all eight archives, about 140 seconds of test time for
+      # the two tests, and the pair now runs instead of reporting a skip the gate had to excuse.
+      #
+      # Not cached, on purpose: if these are ever cached, key the cache on the target as well as the
+      # sources, the same way the host archives are keyed on the runner. A sources-only key hands a
+      # freestanding archive to a target it was not built for and the failure reads as a link bug.
+      - name: Build the device archives the cross-target tests link
+        run: |
+          set -euo pipefail
+          export RUU_ZIG="$RUNNER_TEMP/zig/zig"
+          cd compiler/backend/vendor
+          ( cd bearssl && sh build.sh "$RUU_ZIG" x86_64-windows-gnu libbearssl-x86_64-windows.a \
+              && sh build.sh "$RUU_ZIG" aarch64-linux-android libbearssl-android.a )
+          ( cd stb && sh build.sh "$RUU_ZIG" x86_64-windows-gnu libstb-x86_64-windows.a \
+              && sh build.sh "$RUU_ZIG" aarch64-linux-android libstb-android.a \
+              && sh build.sh "$RUU_ZIG" aarch64-linux-musl libstb-aarch64-linux.a \
+              && sh build.sh "$RUU_ZIG" arm-linux-musleabihf libstb-armv7-linux.a \
+              && sh build.sh "$RUU_ZIG" x86_64-macos libstb-x86_64-macos.a \
+              && sh build.sh "$RUU_ZIG" aarch64-macos libstb-aarch64-macos.a )
+          ls -l bearssl/*.a stb/*.a
 
 
       # The font and widget suites link a host shim, fb/shim_env.c, that gives them a surface to
