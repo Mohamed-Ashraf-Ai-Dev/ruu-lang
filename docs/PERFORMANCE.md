@@ -83,9 +83,12 @@ checksum 51 ms.
   qsort. A comparator-free path (e.g. numeric TypedArray sort when the
   element range allows) is the only remaining lever there.
 
-**Built-artifact startup** — a compiled ruu-js program spends ~68 ms over
-bare node before `main` runs (89.5 ms vs 21.4 ms), loading and instantiating
-the ~3,700-line `ruu-runtime.mjs`. This dominates short CLI runs.
+**Built-artifact startup** — a compiled ruu-js program spends ~40 ms over
+bare node before `main` runs (56 ms vs 13-15 ms for `node -e 0`, one host, one
+session): ~26 ms parsing and evaluating the ~3,700-line `ruu-runtime.mjs`
+plus the program, ~14 ms of runtime init and entry. An earlier session put
+the same gap at ~68 ms; host throughput moves between sessions, so treat
+that as the upper bound. This dominates short CLI runs.
 
 ## Concrete hooks for the core agent
 
@@ -110,8 +113,10 @@ to them here.
    with no `defer`/`atomic` and no need for a Ruu-level stack trace, this can
    be elided or made lazy (capture the call path only when a trap fires).
 4. **Lazy stdlib loading for built artifacts** (`compiler/backend/js.js` /
-   runtime emission). ~68 ms fixed startup per process; loading only the
-   namespaces a program imports would cut most of it for CLI tools.
+   runtime emission). ~40 ms fixed start-up per process, ~26 ms of it parsing
+   and evaluating the runtime; loading only the namespaces a program imports
+   would cut most of that for CLI tools. The worker that runs `main` is not
+   part of the problem (measured below: about 2 ms).
 5. **`std/json.js` parse, two cheap wins**: a `String(f) === raw` fast path in
    `keepRaw` before the exact decimal comparison, and a `Set` instead of
    `keys.includes(k)` for duplicate-key detection (currently O(keys^2) per
@@ -167,19 +172,43 @@ written and reverted: it silently stopped those returns from throwing
 RuuReturn, and `examples/csv_report.ruu` then printed nothing instead of its
 report. That piece stays out unless the proof can be made reliable.
 
-### Measured: the worker thread costs ~30 ms of start-up and ~1.5x on allocation-heavy work
+### Measured: the worker is nearly free, and re-exec is not the cheaper route
 
 Every built js artifact runs its `main` in a `worker_threads` worker
 (`runEntry`, `resourceLimits: { stackSizeMb: 256 }`), because the 600-locals x
 6000-deep test needs a stack far past the main thread's ~1 MB.
 
-- hello world: 65 ms wall, against 35 ms for the same artifact run on the main
-  thread and 17 ms for `node -e`. The gap is one worker spawn plus a second
-  parse of `ruu-runtime.mjs` (~14 ms each).
-- the strings loop alone, same code, same process family: 74 ms in a worker
-  vs 49 ms on the main thread. A compute-only loop (no allocation) measures
-  the same in both (66 ms), so the penalty is garbage collection in a worker
-  isolate, not the JIT.
+Hello-world artifact, minimum of 5 interleaved runs, one host:
+
+| shape | wall |
+| --- | ---: |
+| `node -e 0` (bare boot) | 13-15 ms |
+| artifact on the main thread, in-process | 54-58 ms |
+| artifact through the worker (shipped shape) | 53-58 ms |
+| artifact through a `spawnSync` re-exec of `process.execPath --stack-size=262144` | 108-111 ms |
+
+The worker costs about 2 ms over the main thread: V8 shares its compilation
+cache across isolates in one process, so the worker's second parse of
+`ruu-runtime.mjs` is nearly free. A re-exec costs +50 ms instead: two process
+boots and two cold parses, with no cache to share. `v8.setFlagsFromString
+('--stack-size=...')` does not resize the main thread's stack (a 50,000-deep
+recursion still throws `RangeError` after it), so an artifact cannot give
+itself a bigger stack without a second process or a worker.
+
+On the kernels the whole difference is start-up: strings 117 ms in the worker
+vs 166 ms through the re-exec (-42%), fib(32) 151 vs 202 ms (-34%), and each
+gap equals the hello-world start-up gap, so no compute difference between the
+two shapes is detectable.
+
+Start-up floor for hello world, ~56 ms: 13-15 ms node boot, 26 ms parse and eval
+of the runtime plus the program (measured by importing the artifact without
+running `main`), ~14 ms runtime init and entry.
+
+This corrects an earlier entry on this page, which put the worker at ~30 ms
+of start-up and ~1.5x on allocation-heavy work. That was measured on the
+pre-fix tree: the allocation cost was the `len()` array and the per-call
+bookkeeping, both fixed above, and the start-up part came from a main-thread
+shape that did not load the full runtime. The worker stays.
 
 Running on the main thread when the call graph is acyclic is **not sound**:
 `conformance/programs/119_cons_list_linear.ruu` and `122_cons_list_shapes.ruu`
@@ -187,8 +216,9 @@ build 50,000-deep cons lists, and the runtime's recursive walks over a value
 (`clone`, `show`, `deepEq`) exhaust a 1 MB stack even though the call graph has
 no cycle. With that gate in place those two programs trap `[stack]` where the
 interpreter prints results (2 MISMATCH of 104 cells); with the gate removed
-they pass. A sound version needs iterative walks over deep values first, or a
-re-exec with a larger `--stack-size` instead of a worker.
+they pass. A sound version needs iterative walks over deep values first; the
+re-exec alternative is measured above and costs 50 ms of start-up, so it is
+not the cheaper route either.
 
 ### Measured: the small-int call-site hook is neutral
 
@@ -197,9 +227,50 @@ Emitting Number arguments for callees that convert their parameters to Number
 from 188-190 ms to 185-190 ms: no gain. The floor for the same semantics in
 plain JavaScript is 87-94 ms for BigInt returns and 102 ms with the checked
 helpers, so the remaining fib time is BigInt boxing and per-call bookkeeping,
-not argument conversion. A Number representation for `int64`/`uint64` values
-(Number while the value is exactly representable, BigInt past 2^53) is the
-lever that would move fib; it is a representation change, not a patch.
+not argument conversion.
+
+### Measured (not shipped): what is left in json, and one trap
+
+Profile of `json_roundtrip` on the fixed tree (~330 ms of work): GC 89 ms,
+`clone` 36, `jsonWrite` 25, parse `value()` 19, `jsonNumToDec` 14, `object()`
+12, `array()` 7, `number()` 7, `jsonQuote` 5.
+
+The json parser and printer exist twice: `std/json.js` for the interpreter,
+and a hand-mirrored copy in `compiler/backend/runtime.js` that built artifacts
+carry. A change to one does not reach the other, so measure on the artifact
+the shipped copy lives in.
+
+Ablations on the built artifact, as measurements only (checksums not
+preserved, so none of these is shipped):
+
+- `clone()` made a no-op: 301 -> 262 ms (**-13%**). That is the ceiling for
+  any copy elision, and the clone is semantically required while the parsed
+  document is still live (`json::at` aliases it). Not attempted: it needs an
+  escape or immutability analysis, and getting it wrong means silent
+  aliasing.
+- `jsonQuote` fast path (return the slice when there is no escape, control
+  character or surrogate): **-2.7%**. Cheap and safe, kept for whenever json
+  is next in scope.
+- `jsonParse` `string()` fast path (find the closing quote, one regex test on
+  the slice, else the character loop): **-0.3%**, i.e. nothing.
+- Trap: a naive version of that fast path, gated on
+  `text.indexOf('\\', start)`, scans from the current token to the end of the
+  1.26 MB document once per string. The kernel went **3.4x slower (990 ms)**.
+  Any `indexOf` on the document must be bounded to the current token.
+
+The contained json wins are ~3% (`jsonQuote`). The 13% needs the escape
+analysis, or a different `Json` representation (immutable tagged nodes with
+structural sharing).
+
+### Proposal (not pursued at 0.7.0): a Number representation for `int64`/`uint64`
+
+`int64`/`uint64` values are BigInt everywhere: arithmetic goes through
+`addB`/`mulB`/`remB`, and a `fib(32)` return box is the remaining cost after
+the bookkeeping fix. A Number representation (Number while the value is
+exactly representable, BigInt past 2^53) is the lever that would move fib. It
+is not a patch: it changes value representation across the runtime and every
+stdlib signature, so it belongs in a later release. Written down here so the
+measurement is not lost.
 
 ## Honest limits of this page
 
