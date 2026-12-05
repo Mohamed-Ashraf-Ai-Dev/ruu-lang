@@ -12395,6 +12395,7 @@ void* eglCreateContext(void*, void*, void*, const ruu_egl_int*);
 void* eglCreateWindowSurface(void*, void*, void*, const ruu_egl_int*);
 ruu_egl_bool eglMakeCurrent(void*, void*, void*, void*);
 ruu_egl_bool eglSwapBuffers(void*, void*);
+ruu_egl_bool eglSwapInterval(void*, ruu_egl_int);
 ruu_egl_bool eglDestroySurface(void*, void*);
 ruu_egl_bool eglQuerySurface(void*, void*, ruu_egl_int, ruu_egl_int*);
 void* ANativeWindow_fromSurface(void*, void*);
@@ -12511,6 +12512,12 @@ static void ruu_gfx_sync(void) {
   if (g_gfx_win) { ANativeWindow_release(g_gfx_win); g_gfx_win = 0; }
   g_gfx_win = nw;
 }
+static int g_gfx_vsync = 1;
+// ruu_gfx_vsync(0) turns vsync pacing off (benchmarks: measures submit cost); 1 is the default.
+void ruu_gfx_vsync(int64_t on) {
+  g_gfx_vsync = on ? 1 : 0;
+  if (g_gfx_surf) eglSwapInterval(g_gfx_dpy, g_gfx_vsync);
+}
 static int g_gfx_want_msaa = 0;
 static int g_gfx_msaa = 0;
 void ruu_gfx_set_msaa(int64_t v) { g_gfx_want_msaa = v ? 1 : 0; }
@@ -12564,6 +12571,9 @@ static int ruu_gfx_egl_up(void) {
   ruu_step("gfx: eglMakeCurrent");
   if (eglMakeCurrent(g_gfx_dpy, g_gfx_surf, g_gfx_surf, g_gfx_ctx) != 1) { eglDestroySurface(g_gfx_dpy, g_gfx_surf); g_gfx_surf = 0; return 0; }
   ruu_step("gfx: up");
+  // Pace swaps to the display's refresh: one vsync per swap. Set on every (re)bring-up because
+  // the swap interval belongs to the EGL surface, which a recreate replaces.
+  eglSwapInterval(g_gfx_dpy, g_gfx_vsync ? 1 : 0);
   ruu_egl_int w = 0, h = 0;
   eglQuerySurface(g_gfx_dpy, g_gfx_surf, RUU_EGL_WIDTH, &w);
   eglQuerySurface(g_gfx_dpy, g_gfx_surf, RUU_EGL_HEIGHT, &h);

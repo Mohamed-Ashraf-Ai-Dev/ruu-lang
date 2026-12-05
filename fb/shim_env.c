@@ -518,3 +518,5 @@ int64_t ruu_gfx_fringe_draw(int64_t color) {
 // MSAA is a device EGL concept; the host shim has no multisampling.
 void ruu_gfx_set_msaa(int64_t v) { (void)v; }
 int64_t ruu_gfx_msaa(void) { return 0; }
+
+void ruu_gfx_vsync(int64_t on) { (void)on; }
