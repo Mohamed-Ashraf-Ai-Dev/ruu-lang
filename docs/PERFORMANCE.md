@@ -117,11 +117,10 @@ to them here.
    and evaluating the runtime; loading only the namespaces a program imports
    would cut most of that for CLI tools. The worker that runs `main` is not
    part of the problem (measured below: about 2 ms).
-5. **`std/json.js` parse, two cheap wins**: a `String(f) === raw` fast path in
-   `keepRaw` before the exact decimal comparison, and a `Set` instead of
-   `keys.includes(k)` for duplicate-key detection (currently O(keys^2) per
-   object — quadratic on wide objects, e.g. a 10k-key object is ~50M string
-   comparisons).
+5. **`std/json.js` parse**: the two cheap wins that were listed here (the
+   `String(f) === raw` fast path in `keepRaw`, and a `Set` instead of
+   `keys.includes(k)` for duplicate keys) are landed in the runtime copy; see
+   "the two copies of json are one implementation again" above.
 6. **Comparisons that don't need `deepEq`** (`compiler/backend/js.js`): the
    generated `some`/`none` matching on `json::get`/`json::at` results goes
    through `R.deepEq(null, x)`; a reference/`=== null` check suffices there
@@ -220,6 +219,32 @@ they pass. A sound version needs iterative walks over deep values first; the
 re-exec alternative is measured above and costs 50 ms of start-up, so it is
 not the cheaper route either.
 
+### Landed: the two copies of json are one implementation again
+
+The json implementation exists twice: `std/json.js` is what the interpreter
+registers, and `compiler/backend/runtime.js` carries a copy because a built js
+artifact cannot import the std module tree. The copy had drifted, in two ways
+a program could feel:
+
+- duplicate-key detection in `object()`: `std/json.js` used a `Set`, the
+  runtime copy used `keys.includes(k)`, which is O(keys^2) per object. On a
+  wide object that is quadratic, and the interpreter and the artifact were
+  parsing the same document at different costs.
+- `keepRaw` had no `String(f) === raw` fast path in the runtime copy, so every
+  float paid two regexes and two BigInt parses before the exact comparison.
+
+Both were fixed toward `std/json.js`, and the runtime copy's core is now the
+same text as `std/json.js` apart from the names it has to spell differently
+(`jsonParse` for `parse`, and so on). Measured on the json kernel, same host,
+interleaved, min of 5: **311 ms before, 299 ms after (-3.9%)**.
+
+`tests/json-mirror.test.js` guards it: it extracts both cores, maps the
+runtime names onto the std names, drops comment-only lines, and fails with
+both paths, the code line and both texts when they differ. It also compares
+the two `json::*` native lists. Verified by injecting the old `keys.includes`
+into the runtime copy: the test failed at code line 51 naming both files, and
+passed again once restored.
+
 ### Measured: the small-int call-site hook is neutral
 
 Emitting Number arguments for callees that convert their parameters to Number
@@ -236,9 +261,9 @@ Profile of `json_roundtrip` on the fixed tree (~330 ms of work): GC 89 ms,
 12, `array()` 7, `number()` 7, `jsonQuote` 5.
 
 The json parser and printer exist twice: `std/json.js` for the interpreter,
-and a hand-mirrored copy in `compiler/backend/runtime.js` that built artifacts
-carry. A change to one does not reach the other, so measure on the artifact
-the shipped copy lives in.
+and a copy in `compiler/backend/runtime.js` that built artifacts carry. A
+change to one does not reach the other, so measure on the artifact the shipped
+copy lives in, and `tests/json-mirror.test.js` now fails when the two diverge.
 
 Ablations on the built artifact, as measurements only (checksums not
 preserved, so none of these is shipped):

@@ -2513,6 +2513,8 @@ const J = {
   null: () => ({ $e: 'JsonValue', tag: 'Null', vals: [] }),
   bool: (b) => ({ $e: 'JsonValue', tag: 'Bool', vals: [b] }),
   int: (i) => ({ $e: 'JsonValue', tag: 'Int', vals: [i] }),
+  // A Float keeps the number's exact source text as a second, hidden value so a decimal
+  // survives a parse and a print. Matching `Float(x)` still sees only the float64.
   float: (f, raw) => ({ $e: 'JsonValue', tag: 'Float', vals: raw === undefined ? [f] : [f, raw] }),
   str: (s) => ({ $e: 'JsonValue', tag: 'Str', vals: [s] }),
   arr: (items) => ({ $e: 'JsonValue', tag: 'Arr', vals: [{ $s: 'JsonArray', f: { items: { $vec: items } } }] }),
@@ -2557,13 +2559,15 @@ function jsonParse(text) {
   function object(depth) {
     i++; // {
     const keys = [], vals = [];
+    const seen = new Set();
     ws();
     if (text[i] === '}') { i++; return J.obj(keys, vals); }
     for (;;) {
       ws();
       if (text[i] !== '"') fail('expected a string key');
       const k = string();
-      if (keys.includes(k)) fail(`duplicate key ${JSON.stringify(k)}`);
+      if (seen.has(k)) fail(`duplicate key ${JSON.stringify(k)}`);
+      seen.add(k);
       ws();
       if (text[i] !== ':') fail('expected ":"');
       i++;
@@ -2661,32 +2665,6 @@ function jsonParse(text) {
 
 const JSON_ESCAPES = { '"': '\\"', '\\': '\\\\', '\b': '\\b', '\f': '\\f', '\n': '\\n', '\r': '\\r', '\t': '\\t' };
 
-
-// A JSON number's text as an exact decimal: "79.93", "-0.50", "1.5e2" and "3E-2" all work.
-// A result with more than 38 fractional digits is an error, never a rounding.
-function jsonNumToDec(raw) {
-  const m = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(raw);
-  if (!m) throw new BadArg('json::bad_value', `"${raw}" is not a JSON number`);
-  const frac = m[3] || '';
-  let scale = frac.length - Number(m[4] || 0);
-  let digits = m[2] + frac;
-  if (scale < 0) { digits += '0'.repeat(-scale); scale = 0; }
-  if (scale > 38) throw new BadArg('json::bad_decimal', 'the number has more than 38 fractional digits');
-  if (digits.length > 200) throw new BadArg('json::bad_decimal', 'the number has too many digits');
-  const u = BigInt(digits);
-  return { d: true, u: m[1] === '-' ? -u : u, s: scale, m: false };
-}
-
-// The source text is kept only when the float64 alone would lose something: a trailing zero
-// ("79.50") or digits a double cannot hold. A plain "1.5e3" prints as before.
-function keepRaw(raw, f) {
-  try {
-    const a = jsonNumToDec(raw);
-    const b = jsonNumToDec(String(f));
-    return a.u !== b.u || a.s !== b.s;
-  } catch { return true; }
-}
-
 function jsonQuote(s) {
   let out = '"';
   for (const ch of s) {
@@ -2712,9 +2690,9 @@ function jsonWrite(v, pretty, indent, depth) {
       const f = v.vals[0];
       if (!Number.isFinite(f)) throw new BadArg('json::bad_float', 'a JSON float must be finite');
       if (typeof v.vals[1] === 'string') return v.vals[1];
-      // String(f) is already valid JSON for every finite double. The ".0" keeps an
-      // integral float a float on the way back, and is added only to a plain decimal
-      // form: "1e+21" must stay "1e+21", not "1e+21.0".
+      // String(f) is already valid JSON for every finite double. The ".0" only
+      // keeps an integral float a float on the way back, so it is added only to
+      // a plain decimal form: "1e+21" must stay "1e+21", not "1e+21.0".
       const text = String(f);
       return /[.eE]/.test(text) ? text : `${text}.0`;
     }
@@ -2738,12 +2716,41 @@ function jsonWrite(v, pretty, indent, depth) {
 
 const isJsonValue = (v) => !!v && typeof v === 'object' && v.$e === 'JsonValue';
 
+
+// A JSON number's text as an exact decimal: "79.93", "-0.50", "1.5e2" and "3E-2" all work.
+// A result with more than 38 fractional digits is an error, never a rounding.
+function jsonNumToDec(raw) {
+  const m = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(raw);
+  if (!m) throw new BadArg('json::bad_value', `"${raw}" is not a JSON number`);
+  const frac = m[3] || '';
+  let scale = frac.length - Number(m[4] || 0);
+  let digits = m[2] + frac;
+  if (scale < 0) { digits += '0'.repeat(-scale); scale = 0; }
+  if (scale > 38) throw new BadArg('json::bad_decimal', 'the number has more than 38 fractional digits');
+  if (digits.length > 200) throw new BadArg('json::bad_decimal', 'the number has too many digits');
+  const u = BigInt(digits);
+  return { d: true, u: m[1] === '-' ? -u : u, s: scale, m: false };
+}
+
+// The source text is kept only when the float64 alone would lose something: a trailing zero
+// ("79.50") or digits a double cannot hold. A plain "1.5e3" prints as before.
+function keepRaw(raw, f) {
+  // Fast path: when the double prints back to the exact source text, nothing
+  // would be lost, so the exact decimal comparison is skipped.
+  if (String(f) === raw) return false;
+  try {
+    const a = jsonNumToDec(raw);
+    const b = jsonNumToDec(String(f));
+    return a.u !== b.u || a.s !== b.s;
+  } catch { return true; }
+}
+
 function checkJsonValue(v) {
   if (!isJsonValue(v)) throw new BadArg('json::bad_value', 'expected a JsonValue');
   return v;
 }
 
-function jsonKind(v) {
+const jsonKind = (v) => {
   switch (checkJsonValue(v).tag) {
     case 'Null': return 'null';
     case 'Bool': return 'bool';
@@ -2754,13 +2761,13 @@ function jsonKind(v) {
     case 'Obj': return 'object';
     default: throw new BadArg('json::bad_value', `unknown JsonValue tag ${v.tag}`);
   }
-}
+};
 
-function expectJson(v, tag, what) {
+const expectJson = (v, tag, what) => {
   checkJsonValue(v);
   if (v.tag !== tag) throw new BadArg('json::wrong_type', `expected ${what}, found ${jsonKind(v)}`);
   return v.vals[0];
-}
+};
 
 const json = {
   'json::parse': safeNative((s) => {
