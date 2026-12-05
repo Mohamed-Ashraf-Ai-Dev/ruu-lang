@@ -28,7 +28,7 @@ anything is attached.
    were checked:
 
        node -p "require('./package.json').version"    # -> 0.9.0
-       node bin/ruu.js --version                      # -> ruu 0.9.0
+       node bin/ruu.js --version                      # -> ruu 0.9.0+<sha git reports for this tree>
        git tag v0.9.0                                 # the tag name
 
    `tests/version.test.js` fails if those disagree, and it also fails if the install docs print
@@ -66,12 +66,23 @@ move a tag that a release was already created for.
 `ruu --version` prints one number: the version in `package.json`. The tag is that number with a
 `v` in front, and the Release workflow refuses a tag that does not match `package.json`.
 
-There is no separate build id. There used to be one, `<version>-<short sha>`, naming the commit
-the full gate ran on; a commit cannot name itself, so the seal commit that wrote the id was
-never the commit the id pointed at, and it always named a tree one edit away from the one that
-shipped. The provenance lives on the tag instead: the tag annotation carries the sha and the URL
-of the full dispatch that ran on that exact sha, and no tag goes on a sha whose green came from a
-different tree.
+There is no build id in any file. There used to be one, `<version>-<short sha>` in
+`package.json`; a commit cannot name itself, so the commit that wrote it was never the commit it
+pointed at, and it had drifted into naming a sha that is not an object in this repository at all.
+Nothing in this tree holds a sha now.
+
+The sha comes from the checkout at run time instead: `ruu --version` prints `ruu <version>` and,
+when the package directory is the top of its own git checkout, `+<short sha>` after it, which is
+semver build metadata. A build from any head therefore names its own tree, and a bug report that
+says `ruu 0.9.0+1a2b3c4` can be reproduced. An installed package prints the bare version, because
+there is no checkout to name and it must not borrow the sha of the repository it is installed
+into. The provenance of a release lives on the tag: the tag annotation carries the sha and the
+URL of the full dispatch that ran on that exact sha, and no tag goes on a sha whose green came
+from a different tree.
+
+The rule that comes out of that: nothing in the tree may claim to name a tree without something
+that checks it. A version string and a tag are checked against each other by the Release
+workflow; a runtime sha is checked by being read from the tree that is running.
 
 ## What a user does
 

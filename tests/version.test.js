@@ -1,18 +1,71 @@
-// The version the CLI prints, the version in package.json and the tag name have to be the same
-// number. A release that prints `ruu 0.7.0` while the tag says v0.9.0 ships a wrong string in the
-// package and then sits there for a year. This is the check that does not depend on anyone
-// remembering to look.
+// The version, and the sha that says which tree printed it.
+//
+// `ruu --version` prints `<version>` and, when the package directory is the top of its own git
+// checkout, `+<short sha>`: semver build metadata. The sha is read from git at run time. There
+// used to be a committed build id in package.json and it had drifted into naming a commit that
+// does not exist in this repository, so the tests below check both directions of the rule rather
+// than the happy path: a checkout must not print bare, a tree that is not a checkout must not
+// print a suffix, and a package sitting inside someone else's repository must not borrow that
+// repository's sha.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { readFileSync, mkdtempSync, mkdirSync, cpSync, copyFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
-const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+const root = fileURLToPath(new URL('..', import.meta.url));
+const binPath = join(root, 'bin', 'ruu.js');
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const version = pkg.version;
+const haveGit = spawnSync('git', ['--version'], { stdio: 'ignore' }).status === 0;
+const gitSha = (cwd) => {
+  const r = spawnSync('git', ['-C', cwd, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' });
+  return r.status === 0 ? r.stdout.trim() : null;
+};
+const printed = (bin) => execFileSync(process.execPath, [bin, '--version'], { encoding: 'utf8' }).trim();
 
-test('ruu --version prints the version in package.json, and only it', () => {
-  const out = execFileSync(process.execPath, [new URL('../bin/ruu.js', import.meta.url).pathname, '--version'], { encoding: 'utf8' });
-  assert.equal(out.trim(), `ruu ${version}`);
+// The smallest copy of the package that can answer `--version`: the entry point, everything the
+// import graph reaches, and package.json. No .git, so no checkout to name.
+const NEEDED = ['bin', 'compiler', 'std', 'crypto', 'engine', 'fb'];
+function copyPackage(dir) {
+  mkdirSync(dir, { recursive: true });
+  for (const name of NEEDED) cpSync(join(root, name), join(dir, name), { recursive: true });
+  copyFileSync(join(root, 'package.json'), join(dir, 'package.json'));
+  return join(dir, 'bin', 'ruu.js');
+}
+
+test('in this checkout, --version prints the version and this tree\'s own sha', () => {
+  const sha = gitSha(root);
+  if (!sha) return; // not a checkout here; the next test covers what must happen then
+  // Exact equality, not a prefix match: a suffix that is well formed but wrong is the bug this
+  // replaced, so the only accepted output is the sha git reports for this very tree.
+  assert.equal(printed(binPath), `ruu ${version}+${sha}`);
+});
+
+test('a tree that is not a repository prints the bare version, with no suffix', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ruu-norepo-'));
+  try {
+    const bin = copyPackage(dir);
+    assert.equal(printed(bin), `ruu ${version}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a package inside someone else\'s repository prints the bare version, not that repo\'s sha', () => {
+  if (!haveGit) return;
+  const outer = mkdtempSync(join(tmpdir(), 'ruu-outerrepo-'));
+  try {
+    assert.equal(spawnSync('git', ['init', '-q', outer], { stdio: 'ignore' }).status, 0);
+    const bin = copyPackage(join(outer, 'node_modules', 'ruu-lang'));
+    // The enclosing repository has a HEAD only after a commit; either way its sha is not ours.
+    spawnSync('git', ['-C', outer, '-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'x'], { stdio: 'ignore' });
+    assert.equal(printed(bin), `ruu ${version}`, 'an installed package must not name the project it is installed into');
+  } finally {
+    rmSync(outer, { recursive: true, force: true });
+  }
 });
 
 test('the install docs print the version and the tarball name of this tree', () => {
@@ -21,10 +74,10 @@ test('the install docs print the version and the tarball name of this tree', () 
   const files = ['README.md', 'RUU-CURRENT.md', 'docs/QUICKSTART.md', 'docs/RELEASING.md', 'docs/RELEASE_NOTES_TREE.md', 'CONTRIBUTING.md'];
   const bad = [];
   for (const f of files) {
-    const text = readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+    const text = readFileSync(join(root, f), 'utf8');
     for (const line of text.split('\n')) {
-      const printed = /^\s*\$?\s*ruu (\d+\.\d+\.\d+)\s*$/.exec(line);
-      if (printed && printed[1] !== version) bad.push(`${f}: prints ruu ${printed[1]} -- ${line.trim()}`);
+      const show = /^\s*\$?\s*ruu (\d+\.\d+\.\d+)\s*$/.exec(line);
+      if (show && show[1] !== version) bad.push(`${f}: prints ruu ${show[1]} -- ${line.trim()}`);
       for (const m of line.matchAll(/ruu-lang-(\d+\.\d+\.\d+)/g)) {
         if (m[1] !== version) bad.push(`${f}: names a ruu-lang-${m[1]} tarball -- ${line.trim()}`);
       }

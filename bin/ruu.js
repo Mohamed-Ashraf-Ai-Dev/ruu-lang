@@ -3,7 +3,9 @@
 // Command line entry point. Every command listed in usage() really works; anything
 // else exits non-zero instead of pretending.
 
-import { readFileSync, writeSync, writeFileSync, mkdirSync, chmodSync, existsSync, statSync } from 'node:fs';
+import { readFileSync, writeSync, writeFileSync, mkdirSync, chmodSync, existsSync, statSync, realpathSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { join, dirname, resolve, basename, relative } from 'node:path';
 import { runTestsFile, loadFile, Trap, CheckFailed, MissingMain, setFsRoot, setNetAllow, setCaps, setProgramArgs, ProgramExit, pipeSink } from '../compiler/interpreter/interpreter.js';
 import { runIrFile, compileFileToIr } from '../compiler/ir/run.js';
@@ -143,11 +145,34 @@ const PKG = (() => {
     return {};
   }
 })();
-// The version is the only identity the CLI prints. There is no separate build id: it used to
-// name the commit the gate ran on, and the commit it shipped in could never be that commit,
-// so it was a sha that was always one tree out of date. The tag annotation carries the sha and
-// the run URL instead (docs/RELEASING.md).
 const RELEASE = PKG.version || 'unknown';
+
+// Build metadata: the checkout's own sha, read from git at run time and never from a file.
+//
+// There used to be a committed `buildId` in package.json, `<version>-<short sha>`. A commit
+// cannot name itself, so the commit that wrote it was never the commit it pointed at, and it had
+// drifted into naming `602b863`, which is not an object in this repository at all. A string in a
+// file claiming to identify a tree, with nothing anywhere that checks it.
+//
+// Here the sha comes from the tree that is running, so it cannot drift and nothing has to check
+// it. It is printed only when the package directory is the top of its own git checkout: an
+// installed package inside someone else's repository must not report that repository's sha as if
+// it were this one's. Every failure - no git, not a repository, git that hangs or errors - is the
+// bare version, silently, because `--version` answers its question even when git cannot. Only
+// the `--version` path calls this, so no build or run pays for a subprocess.
+function buildMetadata() {
+  try {
+    const root = realpathSync(fileURLToPath(new URL('..', import.meta.url)));
+    const git = (args) => execFileSync('git', ['-C', root, ...args], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000, windowsHide: true,
+    }).trim();
+    if (realpathSync(git(['rev-parse', '--show-toplevel'])) !== root) return '';
+    const sha = git(['rev-parse', '--short', 'HEAD']);
+    return /^[0-9a-f]{4,40}$/.test(sha) ? `+${sha}` : '';
+  } catch {
+    return '';
+  }
+}
 
 // `--name=value` flags. Everything else is a bare switch.
 function flagValue(name) {
@@ -275,7 +300,7 @@ function fail(file, e) {
 }
 
 if (flags.has('--version') || flags.has('-v')) {
-  console.log(`ruu ${RELEASE}`);
+  console.log(`ruu ${RELEASE}${buildMetadata()}`);
   process.exit(0);
 }
 
