@@ -45,8 +45,14 @@ target-specific). The emulator workflows build them first:
 ```sh
 cd compiler/backend/vendor
 for d in freetype harfbuzz sheenbidi text; do ( cd "$d" && sh build.sh ); done
-( cd stb && sh build.sh "$RUU_ZIG" aarch64-linux-android libstb-android.a )
 ```
+
+stb's `aarch64-linux-android` archive is built by nothing and cannot be built with the
+toolchain the workflows install: zig 0.17.1 ships no Android libc (its `lib/libc` has darwin,
+freebsd, glibc, mingw, musl, netbsd, openbsd, wasi, and no android), so `stb_image_impl.c` fails
+on `#include <stdlib.h>` for that target. The unit lanes build the host set only, and
+`android-emulator.yml` leaves stb out on purpose because neither demo decodes an image. An Android
+app that calls `img::` would need an NDK sysroot passed to `vendor/stb/build.sh` first.
 
 Each `build.sh` expects its own directory as the working directory and takes the compiler from
 `RUU_ZIG`.

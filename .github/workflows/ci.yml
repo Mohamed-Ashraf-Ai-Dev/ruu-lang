@@ -87,14 +87,15 @@ jobs:
             compiler/backend/vendor/text/*.a
             compiler/backend/vendor/sqlite/*.a
             compiler/backend/vendor/stb/*.a
-          key: vendor-${{ env.ZIG_VERSION }}-${{ runner.os }}-${{ runner.arch }}-host+device-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
+          key: vendor-host-${{ env.ZIG_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
 
       - name: Build the vendored C libraries
         if: steps.vendor-cache.outputs.cache-hit != 'true'
         env:
           # Host archives only: these jobs build and test for the host, and the device archives
           # need a freestanding target that nothing here links. The emulator workflows build the
-          # device ones.
+          # ones their demos link; stb's android archive is built nowhere, and tests/skip-allowlist.txt
+          # carries that reason with the flag it stands for.
           RUU_VENDOR_HOST_ONLY: '1'
         run: |
           set -euo pipefail
@@ -106,16 +107,6 @@ jobs:
             ( cd "$d" && sh build.sh )
           done
           ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
-          # The device archives too. The suite builds Windows and Android targets
-          # (tests/backend-llvm.test.js, "Windows and Android targets build ...") and skipped when
-          # these four were missing; an allowlist entry would make that permanent, and the Windows
-          # cross build is exercised nowhere else in CI. bearssl and stb take the triple as an
-          # argument and do not read RUU_VENDOR_HOST_ONLY, so they build here either way, and they
-          # go in the same cache entry as the host set - which is why the key says host+device.
-          ( cd bearssl && sh build.sh "$RUU_ZIG" x86_64-windows-gnu libbearssl-x86_64-windows.a )
-          ( cd bearssl && sh build.sh "$RUU_ZIG" aarch64-linux-android libbearssl-android.a )
-          ( cd stb && sh build.sh "$RUU_ZIG" x86_64-windows-gnu libstb-x86_64-windows.a )
-          ( cd stb && sh build.sh "$RUU_ZIG" aarch64-linux-android libstb-android.a )
           ls -l */*.a
 
       # The font and widget suites link a host shim, fb/shim_env.c, that gives them a surface to
@@ -228,14 +219,15 @@ jobs:
             compiler/backend/vendor/text/*.a
             compiler/backend/vendor/sqlite/*.a
             compiler/backend/vendor/stb/*.a
-          key: vendor-${{ env.ZIG_VERSION }}-${{ runner.os }}-${{ runner.arch }}-host+device-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
+          key: vendor-host-${{ env.ZIG_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
 
       - name: Build the vendored C libraries
         if: steps.vendor-cache.outputs.cache-hit != 'true'
         env:
           # Host archives only: these jobs build and test for the host, and the device archives
           # need a freestanding target that nothing here links. The emulator workflows build the
-          # device ones.
+          # ones their demos link; stb's android archive is built nowhere, and tests/skip-allowlist.txt
+          # carries that reason with the flag it stands for.
           RUU_VENDOR_HOST_ONLY: '1'
         run: |
           set -euo pipefail
@@ -247,16 +239,6 @@ jobs:
             ( cd "$d" && sh build.sh )
           done
           ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
-          # The device archives too. The suite builds Windows and Android targets
-          # (tests/backend-llvm.test.js, "Windows and Android targets build ...") and skipped when
-          # these four were missing; an allowlist entry would make that permanent, and the Windows
-          # cross build is exercised nowhere else in CI. bearssl and stb take the triple as an
-          # argument and do not read RUU_VENDOR_HOST_ONLY, so they build here either way, and they
-          # go in the same cache entry as the host set - which is why the key says host+device.
-          ( cd bearssl && sh build.sh "$RUU_ZIG" x86_64-windows-gnu libbearssl-x86_64-windows.a )
-          ( cd bearssl && sh build.sh "$RUU_ZIG" aarch64-linux-android libbearssl-android.a )
-          ( cd stb && sh build.sh "$RUU_ZIG" x86_64-windows-gnu libstb-x86_64-windows.a )
-          ( cd stb && sh build.sh "$RUU_ZIG" aarch64-linux-android libstb-android.a )
           ls -l */*.a
 
       # The font and widget suites link a host shim, fb/shim_env.c, that gives them a surface to
@@ -409,7 +391,7 @@ jobs:
             compiler/backend/vendor/text/*.a
             compiler/backend/vendor/sqlite/*.a
             compiler/backend/vendor/stb/*.a
-          key: vendor-${{ env.ZIG_VERSION }}-${{ runner.os }}-${{ runner.arch }}-host+device-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
+          key: vendor-host-${{ env.ZIG_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
 
       - name: Build the vendored C libraries
         if: steps.vendor-cache.outputs.cache-hit != 'true'
@@ -425,16 +407,6 @@ jobs:
             ( cd "$d" && sh build.sh )
           done
           ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
-          # The device archives too. The suite builds Windows and Android targets
-          # (tests/backend-llvm.test.js, "Windows and Android targets build ...") and skipped when
-          # these four were missing; an allowlist entry would make that permanent, and the Windows
-          # cross build is exercised nowhere else in CI. bearssl and stb take the triple as an
-          # argument and do not read RUU_VENDOR_HOST_ONLY, so they build here either way, and they
-          # go in the same cache entry as the host set - which is why the key says host+device.
-          ( cd bearssl && sh build.sh "$RUU_ZIG" x86_64-windows-gnu libbearssl-x86_64-windows.a )
-          ( cd bearssl && sh build.sh "$RUU_ZIG" aarch64-linux-android libbearssl-android.a )
-          ( cd stb && sh build.sh "$RUU_ZIG" x86_64-windows-gnu libstb-x86_64-windows.a )
-          ( cd stb && sh build.sh "$RUU_ZIG" aarch64-linux-android libstb-android.a )
           ls -l */*.a
 
       - name: Conformance
