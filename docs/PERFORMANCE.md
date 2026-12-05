@@ -22,18 +22,21 @@ Reproduce: `node bench/run.mjs` (see bench/README.md).
 
 ## Results (full size)
 
-Startup floor on this host: bare node 21.4 ms, a built ruu-js "hello" 89.5 ms,
-a C binary ~1 ms.
+Measured on the tree at `a046a2d` plus the `len` fix below, one host
+(node v22.23.5, linux/x64, 3 reps, min), C is gcc -O2.
+
+Startup floor on this host: bare `node -e` 17 ms, a built ruu-js "hello"
+65 ms, a C binary ~1 ms.
 
 | kernel | size | ruu-js | node | C (gcc -O2) | ruu-js / node | ruu-js / C |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| fib | n=32 recursive | 282 | 54.5 | 4.9 | 5.2x | 58x |
-| strings | 200,000 appends | 221 | 70.2 | 11.9 | 3.2x | 19x |
-| json_roundtrip | 20,000 objects (1.26 MB) | 746 | 71.1 | 29.5 | 10.5x | 25x |
-| sort_int | 300,000 int64 | 363 | 212 | 38.5 | 1.7x | 9.4x |
+| fib | n=32 recursive | 222 | 38.2 | 4.0 | 5.8x | 56x |
+| strings | 200,000 appends | 141 | 51.8 | 8.7 | 2.7x | 16x |
+| json_roundtrip | 20,000 objects (1.26 MB) | 348 | 46.6 | 19.3 | 7.5x | 18x |
+| sort_int | 300,000 int64 | 248 | 136 | 33.1 | 1.8x | 7.5x |
 
-Minus startup (ruu-js ~89 ms, node ~21 ms, C ~1 ms), the work-only ratios are:
-fib 5.8x node / 49x C, strings 2.7x / 12x, json 13.2x / 23x, sort 1.4x / 7.3x.
+Minus startup (ruu-js ~65 ms, node ~17 ms, C ~1 ms), the work-only ratios are
+fib 4.5x node / 44x C, strings 1.5x / 9x, json 8.0x / 16x, sort 1.7x / 7x.
 
 Interpreter (quick sizes, wall including ~230 ms front end): fib(n=22) 286 ms,
 strings(n=20k) 331 ms, json(n=2k) 10,945 ms, sort(n=30k) 434 ms. Against the
@@ -116,6 +119,59 @@ to them here.
    generated `some`/`none` matching on `json::get`/`json::at` results goes
    through `R.deepEq(null, x)`; a reference/`=== null` check suffices there
    (small, ~10% of the json walk).
+
+## Second pass, 5 Dec 2026 (tree a046a2d)
+
+### Landed: `len()` no longer builds an array
+
+`R.len` counted characters with `[...x].length`, which materialises an array of
+every code point: 1.58 MB of array for the strings kernel, on one call.
+It now answers `x.length` when the string holds no surrogate at all, and counts
+by hand otherwise (a high surrogate only pairs with a following low one, so
+lone surrogates still count as one character).
+
+| kernel | before | after |
+| --- | ---: | ---: |
+| strings (200k appends) | 177 ms | 141 ms (-20%) |
+| json_roundtrip | 353 ms | 348 ms |
+
+Verified against `[...x].length` on empty, ASCII, Arabic, emoji, lone high and
+lone low surrogates, mixed runs, and a 100,010-character string (3.8 ms).
+
+### Measured: the worker thread costs ~30 ms of start-up and ~1.5x on
+### allocation-heavy work
+
+Every built js artifact runs its `main` in a `worker_threads` worker
+(`runEntry`, `resourceLimits: { stackSizeMb: 256 }`), because the 600-locals x
+6000-deep test needs a stack far past the main thread's ~1 MB.
+
+- hello world: 65 ms wall, against 35 ms for the same artifact run on the main
+  thread and 17 ms for `node -e`. The gap is one worker spawn plus a second
+  parse of `ruu-runtime.mjs` (~14 ms each).
+- the strings loop alone, same code, same process family: 74 ms in a worker
+  vs 49 ms on the main thread. A compute-only loop (no allocation) measures
+  the same in both (66 ms), so the penalty is garbage collection in a worker
+  isolate, not the JIT.
+
+Running on the main thread when the call graph is acyclic is **not sound**:
+`conformance/programs/119_cons_list_linear.ruu` and `122_cons_list_shapes.ruu`
+build 50,000-deep cons lists, and the runtime's recursive walks over a value
+(`clone`, `show`, `deepEq`) exhaust a 1 MB stack even though the call graph has
+no cycle. With that gate in place those two programs trap `[stack]` where the
+interpreter prints results (2 MISMATCH of 104 cells); with the gate removed
+they pass. A sound version needs iterative walks over deep values first, or a
+re-exec with a larger `--stack-size` instead of a worker.
+
+### Measured: the small-int call-site hook is neutral
+
+Emitting Number arguments for callees that convert their parameters to Number
+(and extending that conversion to directly recursive functions) changed fib(32)
+from 188-190 ms to 185-190 ms: no gain. The floor for the same semantics in
+plain JavaScript is 87-94 ms for BigInt returns and 102 ms with the checked
+helpers, so the remaining fib time is BigInt boxing and per-call bookkeeping,
+not argument conversion. A Number representation for `int64`/`uint64` values
+(Number while the value is exactly representable, BigInt past 2^53) is the
+lever that would move fib; it is a representation change, not a patch.
 
 ## Honest limits of this page
 

@@ -588,9 +588,26 @@ export function print(v) {
 
 export const to_string = (v) => show(v);
 
+// A string's length in characters, not in UTF-16 units. Most strings have no surrogate at
+// all, and then the two counts agree and the answer is the built-in length; a string that
+// does carry a surrogate is counted by hand. Never builds the array that [...x] would.
+const SURROGATE = /[\uD800-\uDFFF]/;
+function codePointLength(x) {
+  let n = 0;
+  for (let i = 0; i < x.length; i++) {
+    const c = x.charCodeAt(i);
+    // A high surrogate followed by a low one is one character; a lone surrogate is one too.
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < x.length) {
+      const d = x.charCodeAt(i + 1);
+      if (d >= 0xdc00 && d <= 0xdfff) i++;
+    }
+    n++;
+  }
+  return n;
+}
 export function len(v) {
   const x = deref(v);
-  if (typeof x === 'string') return BigInt([...x].length);
+  if (typeof x === 'string') return BigInt(SURROGATE.test(x) ? codePointLength(x) : x.length);
   if (x && x.$vec) return BigInt(x.$vec.length);
   return BigInt(x.length);
 }
