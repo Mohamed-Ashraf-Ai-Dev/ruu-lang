@@ -71,6 +71,15 @@ else
   echo "apk  classes.dex $apkdex (no tree dex to compare)"
 fi
 
+# What the platform thinks of the components in that APK. A service whose manifest declares
+# android:permission can still be refused by JobScheduler if the parsed ServiceInfo carries no
+# permission, and those two are different bugs with different fixes: this line is what tells them
+# apart, so it goes into the evidence rather than being asked for again later.
+echo "== the installed package's components, as the platform parsed them"
+"$adb" shell dumpsys package "$pkg" 2>/dev/null | grep -A4 "RuuJobService" | head -20 || true
+"$adb" shell dumpsys package "$pkg" > "$out/dumpsys-package.txt" 2>/dev/null || true
+grep -A4 "RuuJobService" "$out/dumpsys-package.txt" 2>/dev/null | head -20 || true
+
 echo "== launching $pkg"
 if ! "$adb" shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; then
   act=$("$adb" shell cmd package resolve-activity --brief "$pkg" 2>/dev/null | tail -1 | tr -d '\r')
