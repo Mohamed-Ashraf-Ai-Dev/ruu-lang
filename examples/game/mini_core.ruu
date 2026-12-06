@@ -74,7 +74,14 @@ pub fn step(g: &mut Game, dt: float64, ax: float64, jump: bool) {
   let py = physics::y(&g.world, g.player);
   if jump && py > H - 26.0 { vyn = -220.0; }
   physics::set_velocity(&mut g.world, g.player, stick * 120.0, vyn);
-  physics::step(&mut g.world, dt);
+  // The world advances in whole fixed steps off an accumulator, so the frame clock cannot change
+  // the simulation. Stepping the world with the frame's own elapsed time made the canvas run and
+  // the headless run (a fixed 1/60 s per frame) part company at the first hard landing: same arc,
+  // but the step that landed ended 0.77 units inside the floor in one run and exactly on it in the
+  // other. A nanosecond of slack absorbs a clock that reports a hair under one step, which would
+  // otherwise run no step at all on that frame and make the game lag the reference by a frame at
+  // every direction change. Sixty nanoseconds of time cannot change a step of 16.7 ms.
+  physics::step_frame(&mut g.world, dt + 1e-9);
   // pickups: the player's box grown by 2 touches a coin
   let px = physics::x(&g.world, g.player);
   let py2 = physics::y(&g.world, g.player);
