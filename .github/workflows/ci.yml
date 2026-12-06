@@ -1539,28 +1539,14 @@ jobs:
             grep -E '^(GATE|font |corpus |reference )' "$out" || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          # The mutation table: every group removed in turn, shifts that must be seen, a shift that
-          # must not be, a HarfBuzz disagreement, a changed glyph id. A green result from a gate that
-          # cannot fail is worth nothing, so this runs every time the gate does.
-          if [ "$code" -ne 3 ]; then
-            python3 tools/arabic_font_gate.py --repo "$PWD" --prove \
-              --dump "$dump" > "$RUNNER_TEMP/arabic_prove.out" 2>&1
-            pcode=$?
-            cat "$RUNNER_TEMP/arabic_prove.out"
-            {
-              echo ""
-              echo "### Mutation table: exit $pcode $([ "$pcode" -eq 0 ] && echo '- every mutation seen where it belongs' || echo '- THE GATE DID NOT SEE A MUTATION IT MUST SEE')"
-              echo '```'
-              grep -E '^PROOF|^SELFTEST|yes$|NO$' "$RUNNER_TEMP/arabic_prove.out" | head -40 || true
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-            if [ "$pcode" -ne 0 ]; then
-              echo "::error::the gate's own mutation table did not come out green, so its verdict above proves nothing"
-              exit 1
-            fi
-          fi
+          # The build's verdict decides first, and it decides alone. --prove compares against a
+          # baseline built from the dump it is handed, so a dump with a wrong position makes the
+          # proof table disagree as well: running the proof first made a genuine position failure
+          # report "the gate's own mutation table did not come out green", which points the next
+          # reader at the gate while the build is what is wrong. A red job's message has to name the
+          # thing that is actually wrong.
           if [ "$code" -eq 1 ]; then
-            echo "::error::arabic positioning: $verdict"
+            echo "::error::arabic positioning: FAIL - the build gets positions wrong. The table above counts position offsets, not strings: one shifted glyph can fail more than one offset."
             exit 1
           fi
           if [ "$code" -eq 2 ]; then
@@ -1573,5 +1559,24 @@ jobs:
           fi
           if [ "$code" -ne 0 ]; then
             echo "::error::arabic gate exited $code, which is not one of its four codes"
+            exit 1
+          fi
+          # The mutation table: every group removed in turn, shifts that must be seen, a shift that
+          # must not be, a HarfBuzz disagreement, a changed glyph id. A green result from a gate that
+          # cannot fail is worth nothing, so it runs whenever the gate reports a pass - and only
+          # then, because on any other verdict the table above is already the answer.
+          python3 tools/arabic_font_gate.py --repo "$PWD" --prove \
+            --dump "$dump" > "$RUNNER_TEMP/arabic_prove.out" 2>&1
+          pcode=$?
+          cat "$RUNNER_TEMP/arabic_prove.out"
+          {
+            echo ""
+            echo "### Mutation table: exit $pcode $([ "$pcode" -eq 0 ] && echo '- every mutation seen where it belongs' || echo '- THE GATE DID NOT SEE A MUTATION IT MUST SEE')"
+            echo '```'
+            grep -E '^PROOF|^SELFTEST|yes$|NO$' "$RUNNER_TEMP/arabic_prove.out" | head -40 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$pcode" -ne 0 ]; then
+            echo "::error::the gate's own mutation table did not come out green, so its verdict above proves nothing"
             exit 1
           fi
