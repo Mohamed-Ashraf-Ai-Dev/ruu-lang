@@ -1056,6 +1056,23 @@ jobs:
           echo "pkg=$pkg" >> "$GITHUB_OUTPUT"
           echo "built $(basename "$apk") from $want, $(stat -c %s "$apk") bytes, as package $pkg"
           sha256sum "$apk"
+          # The manifest the phone installs is the one inside this APK, not the one the writer was
+          # asked for, and a device refusal like "does not require android.permission.BIND_JOB_SERVICE"
+          # can only be settled by reading that file. aapt2 prints attributes in the order they were
+          # written, so this also answers whether attribute order could be the cause - the two
+          # candidates for that refusal were a skipped entry and a reordered attribute list.
+          tree="$RUNNER_TEMP/manifest-xmltree.txt"
+          if command -v aapt2 >/dev/null 2>&1; then
+            aapt2 dump xmltree --file AndroidManifest.xml "$apk" > "$tree" 2>&1 || true
+          else
+            aapt dump xmltree "$apk" AndroidManifest.xml > "$tree" 2>&1 || true
+          fi
+          echo "== the service element the device refuses on, attributes in file order:"
+          grep -A8 -E "E: service" "$tree" | head -40 || true
+          echo "== the whole manifest, in case the element is not where this expects it:"
+          head -80 "$tree" || true
+          echo "== (the whole tree is at manifest-xmltree.txt and is copied into the device evidence below)"
+          if [ -d "$RUNNER_TEMP/device" ]; then cp "$tree" "$RUNNER_TEMP/device/manifest-xmltree.txt" 2>/dev/null || true; fi
 
       # Assert the accelerator works before booting, so a failure names its cause in one line
       # instead of arriving as a 600-second "Timeout waiting for emulator to boot".
