@@ -18,3 +18,6 @@ device tests: the lifecycle suite fails when it is handed another example's APK
 device tests: each script runs against the APK built from its own example
 device tests: print the installed manifest's service elements with their attribute order
 smoke: every bundled stdlib module is checked on every push
+tools: the stack is asserted by name, not by count
+llvm: the missing-archive refusal stops naming a target that has no archive
+bridge: the harness expects what the wrapper does, and a host that cannot answer throws
