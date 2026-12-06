@@ -106,6 +106,58 @@ fn main() {
 }
 `;
 
+// The pixel-hash variant: the same redraw(), but it returns a hash of the canvas it just drew, and
+// main prints the hash of the last frame. It is the evidence that a compiler change did not change
+// what is drawn. Same inputs, old compiler vs new compiler, must print the same number.
+const hashRedraw = redraw
+  .replace(/\) \{/, ') -> int64 {')
+  .replace(/\}\s*$/, `  var h: int64 = 7;
+  var py: int32 = 0;
+  while py < H {
+    var px: int32 = 0;
+    while px < W {
+      h = (h * 31 + gfx::px_get(&c, px, py) as int64) % 1000000007;
+      px += 1;
+    }
+    py += 1;
+  }
+  return h;
+}`);
+if (!hashRedraw.includes('-> int64 {') || !hashRedraw.includes('return h;')) throw new Error('hash variant did not apply; update mkharness.mjs');
+const hashBody = (n) => `${header.replaceAll('${N}', String(n)).replace('kitredraw_', 'kitredraw_hash_').replace('kitredraw_', 'kitredraw_hash_')}
+import kit;
+import kitdraw;
+import kittext;
+import kitfont;
+import gfx;
+import comp;
+
+${W}
+${H}
+
+${titles}
+
+${buildTree}
+
+${hashRedraw}
+
+fn main() {
+  let tk = kit::tokens();
+  var root = build_tree(0);
+  var fk = kitfont::build(&root, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+  kittext::layout(&mut root, W as int64, H as int64, &fk.m);
+  var i: int32 = 0;
+  var last: int64 = 0;
+  while i < ${n} {
+    last = redraw(&mut root, &fk);
+    i += 1;
+  }
+  print("done " + to_string(last));
+}
+`;
+writeFileSync(join(here, 'kitredraw_hash_3.ruu'), hashBody(3));
+console.log('wrote kitredraw_hash_3.ruu');
+
 mkdirSync(here, { recursive: true });
 for (const n of [15, 45, 150]) {
   const path = join(here, `kitredraw_${n}.ruu`);
