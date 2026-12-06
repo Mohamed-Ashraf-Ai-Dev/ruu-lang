@@ -50,6 +50,10 @@ function harness(dumpsys, body) {
     'say() { printf "%s\\n" "$*"; }',
     extract('top_activity'),
     extract('front_is_ours'),
+    // fail_no_answer prints the channel files, so the harness needs the reader it uses. Empty here:
+    // what is under test is which line a red becomes, not the file contents.
+    'get() { cat "${1:-}" 2>/dev/null; }',
+    extract('fail_no_answer'),
     extract('fail'),
     body,
   ].join('\n'));
@@ -72,9 +76,22 @@ test('a failure while our activity is in front is a FAIL and captures the activi
   assert.match(r.out, /FAILS=1 SKIPS=0/);
 });
 
-test('a failure while another activity is in front is a SKIP that names it, not a product bug', () => {
+test('a failure that says the app never answered is a FAIL, whatever window is in front', () => {
+  // The guard cannot explain a silent channel. Run 47635794368 had two sensor requests a program
+  // inside the app took out from under the harness; both read as "not in front" and were skipped,
+  // and the suite called itself green.
   const r = harness(PICKER, 'fail "camera: open (timeout)"; echo "FAILS=$FAILS SKIPS=$SKIPS"');
-  assert.match(r.out, /^SKIP {2}camera: open \(timeout\) \(not dev\.ruu\.bridgedevice in front: com\.android\.documentsui\/\.picker\.PickActivity\)/m);
+  assert.match(r.out, /^FAIL {2}camera: open \(timeout\)/m);
+  assert.match(r.out, /FAILS=1 SKIPS=0/);
+  // The channel files go next to it, because that is where the answer would have been.
+  assert.match(r.out, /chan_last: .*chan_req: .*chan_resp: /);
+  assert.doesNotMatch(r.out, /^SKIP {2}/m);
+});
+
+test('a failure that measured the foreign window is still a SKIP that names it, not a product bug', () => {
+  // What the guard is for: an assertion about the screen, taken while another app owned the screen.
+  const r = harness(PICKER, 'fail "the SAF dialog carries no Save node"; echo "FAILS=$FAILS SKIPS=$SKIPS"');
+  assert.match(r.out, /^SKIP {2}the SAF dialog carries no Save node \(not dev\.ruu\.bridgedevice in front: com\.android\.documentsui\/\.picker\.PickActivity\)/m);
   assert.match(r.out, /FAILS=0 SKIPS=1/);
 });
 
@@ -94,8 +111,11 @@ test('no function in the device script calls itself', () => {
     bodies.get(current).push(line);
   }
   assert.ok(bodies.size > 5, `the script defines its helpers as functions (found ${bodies.size})`);
+  // A comment is not a call: `# ... req runs inside $( ) ...` mentions the name without calling it,
+  // and reading that as recursion failed this test for a year of runs nobody could see the reason for.
+  const code = (line) => !/^\s*#/.test(line);
   const recursive = [...bodies].filter(([name, body]) =>
-    body.some((line) => new RegExp(`(^|[^\\w-])${name}(\\s|$)`).test(line)));
+    body.some((line) => code(line) && new RegExp(`(^|[^\\w-])${name}(\\s|$)`).test(line)));
   assert.deepEqual(recursive.map(([n]) => n), [], `these functions call themselves: ${recursive.map(([n]) => n).join(', ')}`);
 });
 

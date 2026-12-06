@@ -51,7 +51,7 @@ test('a device where everything works: every assertion passes, exit 0', () => {
   assert.match(r.out, /^PASS: no write-before-the-files-directory warning/m);
   assert.match(r.out, /^PASS: main\(\) ran once \(boot=1\)$/m);
   assert.match(r.out, /^PASS: rotation to landscape reported a new size/m);
-  assert.match(r.out, /^PASS: the program was not restarted by the rotation/m);
+  assert.match(r.out, /^PASS: the rotation did not restart the program \(boot=1 before and after\)$/m);
   assert.match(r.out, /^PASS: same process after the rotation/m);
   assert.match(r.out, /^PASS: rotating back reported portrait again/m);
   assert.match(r.out, /^PASS: the pointer path delivered events/m);
@@ -61,6 +61,9 @@ test('a device where everything works: every assertion passes, exit 0', () => {
   assert.match(r.out, /^PASS: the router's finish took the activity down/m);
   assert.match(r.out, /^UNPROVEN: a two-finger pinch\/rotate/m);
   assert.doesNotMatch(r.out, /^FAIL: /m);
+  // The control for the restart message: it must not appear on a clean run, or a script that printed
+  // it whatever happened would pass the restart test.
+  assert.doesNotMatch(r.out, /^FAIL: the rotation restarted the program/m);
   // The clean-up has to reach the device: no `sh -c` form, which real adb turns into `sh -c rm`.
   assert.ok(!existsSync(join(r.state, 'sh_c_used')), 'the script must not rely on sh -c for a clean-up');
   // Evidence lands in the directory the script named.
@@ -76,11 +79,16 @@ test('a device where everything works: every assertion passes, exit 0', () => {
 test('a rotation that restarts the program: the script fails and says why', () => {
   const r = run('restart');
   assert.equal(r.status, 1, r.out.slice(-3000));
-  assert.match(r.out, /^FAIL: the rotation restarted the program \(boot=2\)/m);
+  // The whole sentence, not "boot=2 somewhere": the message has to name the delta and say what the
+  // restart cost, because that sentence is what a reader of a red run acts on.
+  assert.match(
+    r.out,
+    /^FAIL: the rotation restarted the program \(boot=1 -> boot=2\): main\(\) ran again, which is what configChanges exists to prevent$/m,
+  );
   assert.match(r.out, /^FAIL: the process changed across the rotation/m);
   assert.match(r.out, /^FAIL: no resize event after rotating to landscape/m);
   // The summary counts the failures and keeps UNPROVEN distinct from them.
-  assert.match(r.out, /^== result: \d+ passed, [1-9]\d* failed, \d+ unproven \(not passes/m);
+  assert.match(r.out, /^== result: \d+ passed, [1-9]\d* failed, \d+ skipped, \d+ unproven \(not passes/m);
   // The unproven assertion is repeated under its own heading, so it cannot be counted as a pass.
   assert.match(r.out, /^== unproven: \d+ assertion\(s\) this run did not prove$/m);
   assert.match(r.out, /^    - a two-finger pinch\/rotate/m);
@@ -142,9 +150,21 @@ test('an example this script does not know: SKIP with the dispatch input, not a 
   assert.equal(r.status, 0, r.out.slice(-3000));
   assert.match(r.out, /^SKIP: dev\.ruu\.bridge does not declare the ruudemo:\/\/ link scheme/m);
   assert.match(r.out, /^SKIP: nothing asserted; run this job with device-test-example: examples\/android-lifecycle$/m);
-  assert.match(r.out, /^== result: 0 passed, 0 failed, 0 unproven/m);
+  assert.match(r.out, /^== result: 0 passed, 0 failed, 2 skipped, 0 unproven/m);
   assert.doesNotMatch(r.out, /^FAIL: /m);
   assert.doesNotMatch(r.out, /^PASS: /m);
+});
+
+test('our own package with an APK that is not ours: FAIL, because that is a wiring defect', () => {
+  // The control for the skip above. Same missing scheme, but the run was pointed at OUR package, so
+  // the job said this is examples/android-lifecycle and installed something else. A skip here would
+  // report success having tested nothing, which is how this suite once reported "0 passed, 0 failed"
+  // for four dispatches.
+  const r = run('wrongapp');
+  assert.equal(r.status, 1, r.out.slice(-3000));
+  assert.match(r.out, /^FAIL: dev\.ruu\.lifecycle does not declare the ruudemo:\/\/ link scheme/m);
+  assert.match(r.out, /^FAIL: nothing was asserted; run this job with device-test-example: examples\/android-lifecycle$/m);
+  assert.doesNotMatch(r.out, /^SKIP: /m);
 });
 
 test('a missing <queries> entry: the script fails on open_app', () => {
