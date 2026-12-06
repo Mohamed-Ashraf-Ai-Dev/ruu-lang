@@ -1,7 +1,10 @@
 name: android-emulator-arm64
-# The same run on a macOS runner, which is arm64: the emulator then runs an arm64-v8a system
-# image natively, so the arm64-only APK installs with no ARM translation. Slower and pricier
-# than the ubuntu job, but it is the honest match for the artifact we ship.
+# The arm64 slice: the arm64-v8a system image on an arm64 host, so the arm64-only APK installs
+# with no ARM translation. This used to ask for macos-14, which never acquired a runner for this
+# repository (two jobs ever, both cancelled with no runner name), so it never proved anything.
+# It now runs on GitHub's arm64 Linux runner. That runner has no /dev/kvm, so the emulator boots
+# unaccelerated (-accel off): same architecture, no instruction translation, but slow. The point
+# of this job is the record, so it prints the boot time whether it fits or not.
 # Everything here is emulator-confirmed, never device-confirmed.
 on:
   workflow_dispatch:
@@ -21,7 +24,7 @@ concurrency:
 
 jobs:
   emulator:
-    runs-on: macos-14
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -31,14 +34,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/zig
-          key: zig-0.17.1-macos-aarch64
+          key: zig-0.17.1-linux-aarch64
 
       - name: Install zig
         if: steps.zig-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p "$HOME/zig"
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" https://ziglang.org/download/0.17.1/zig-aarch64-macos-0.17.1.tar.xz
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" https://ziglang.org/download/0.17.1/zig-linux-aarch64-0.17.1.tar.xz
           tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$HOME/zig" --strip-components=1
 
       - name: Put zig on the path
@@ -53,13 +56,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/android-ndk-r27c
-          key: ndk-r27c-darwin
+          key: ndk-r27c-linux
 
       - name: Install the Android NDK
         if: steps.ndk-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          curl -fsSL -o "$RUNNER_TEMP/ndk.zip" https://dl.google.com/android/repository/android-ndk-r27c-darwin.zip
+          curl -fsSL -o "$RUNNER_TEMP/ndk.zip" https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
           unzip -q "$RUNNER_TEMP/ndk.zip" -d "$HOME"
 
       - name: Point the toolchain at the NDK
@@ -75,7 +78,7 @@ jobs:
             compiler/backend/vendor/sheenbidi/*.a
             compiler/backend/vendor/text/*.a
             compiler/backend/vendor/sqlite/*.a
-          key: vendor-macos-0.17.1-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
+          key: vendor-linux-0.17.1-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
 
       # text:: links vendored C libraries, and a cross target refuses to build without its
       # archive, so the archives are built here instead of being committed. stb (img::) is
@@ -141,7 +144,7 @@ jobs:
           # One APK built the way a real app is built: no --report-gate.
           node bin/ruu.js build android engine/gpu/android/gpu_main.ruu --package=dev.ruu.nogate --name="Ruu NoGate" --version-code=51 --out=out/nogate
           ls -l out out/nogate
-          shasum -a 256 out/*.apk out/nogate/*.apk
+          sha256sum out/*.apk out/nogate/*.apk
 
       - name: Assert the report gate is opt-in
         run: |
@@ -167,6 +170,14 @@ jobs:
       # Boot the AVD ourselves: the action runs its own `adb shell input keyevent 82` after
       # boot, before `script:`, and it dies with ServiceNotFoundException whenever the input
       # service lags the boot broadcast - an unretryable flake inside the action.
+      - name: Record what this runner is
+        run: |
+          set -uo pipefail
+          echo "uname: $(uname -m) $(uname -r)"
+          echo "nproc: $(nproc)"
+          echo "kvm: $(ls -l /dev/kvm 2>&1 || true)"
+          "$ANDROID_HOME/emulator/emulator" -version 2>&1 | head -5 || true
+
       - name: Create the AVD
         run: |
           set -euo pipefail
@@ -175,7 +186,8 @@ jobs:
 
       - name: Run both apps in the emulator and screenshot
         env:
-          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          # No /dev/kvm on this runner (checked below), so the CPU is emulated in software.
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -accel off
           EMU_SYSIMG: system-images;android-30;google_apis;arm64-v8a
         run: |
           bash .github/ci/emu-boot.sh
