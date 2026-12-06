@@ -1210,7 +1210,7 @@ const FRESH_BYTES_CALLS = new Set([
 ]);
 // The builtins that take a bytes value and only read it: the block they are handed stays the
 // caller's. A user function joins this set through bytesArgReadOnly below.
-const BYTES_READERS = new Set(['len', 'binary::len', 'binary::get', 'binary::compare', 'binary::equal_ct', 'print']);
+const BYTES_READERS = new Set(['len', 'binary::len', 'binary::get', 'binary::compare', 'binary::equal_ct', 'binary::to_utf8', 'print']);
 
 // Every occurrence of `name` anywhere under `nodes`, including a bare Path's segment list. The bytes
 // proofs below require that every one of them was recognised as an allowed read, so a shape they do
@@ -1327,7 +1327,66 @@ function bytesArgReadOnly(g, fnDecl, idx, depth = 0) {
 }
 // The binding never lets the block out: every use is a read (len, a compare, a builtin that only
 // reads, or an argument to a callee that only reads), and it is never assigned or returned.
-function onlyBytesReads(g, name, nodes) {
+// A bytes block this frame builds, at the expression level: a call to a producer whose result is a
+// fresh block, or a match whose every arm yields one - either a fresh producer itself, or the
+// payload bound out of a fresh `?bytes` producer by that arm's own pattern. This is what a local
+// that is assigned again needs before the value it replaces can be freed.
+const FRESH_BYTES_BUILTINS = new Set(['binary::zero', 'binary::u32_be', 'binary::concat', 'binary::repeat']);
+const FRESH_BYTES_OPT = new Set(['binary::slice']);
+function freshBytesExpr(g, e, depth = 0) {
+  if (!e || depth > 4) return false;
+  if (e.type === 'Block') return e.tail ? freshBytesExpr(g, e.tail, depth + 1) : false;
+  if (e.type === 'Call' && e.callee?.type === 'Path' && Array.isArray(e.callee.segments)) {
+    const key = e.callee.segments.join('::');
+    if (FRESH_BYTES_BUILTINS.has(key)) return true;
+    return !!freshBytesReturn(g, g.fnByName?.get(qkey(g, e.callee.segments)), 0, e.callee.segments);
+  }
+  if (e.type === 'Match') {
+    const arms = e.arms ?? [];
+    if (!arms.length) return false;
+    const scrut = e.value ?? e.scrutinee ?? e.expr;
+    const optFresh = !!(scrut && scrut.type === 'Call' && scrut.callee?.type === 'Path' &&
+      Array.isArray(scrut.callee.segments) && FRESH_BYTES_OPT.has(scrut.callee.segments.join('::')));
+    for (const a of arms) {
+      const v = a.body;
+      if (!v) return false;
+      const b = v.type === 'Block' ? v.tail : v;
+      if (!b) return false;
+      if (b.type === 'Path' && b.segments?.length === 1) {
+        const pat = a.pattern;
+        if (!optFresh || !pat || pat.type !== 'VariantPattern') return false;
+        if (pat.path[pat.path.length - 1] !== 'Ok') return false;
+        const el = (pat.elems ?? [])[0];
+        if (!el || el.type !== 'BindingPattern' || el.name !== b.segments[0]) return false;
+        continue;
+      }
+      if (!freshBytesExpr(g, b, depth + 1)) return false;
+    }
+    return true;
+  }
+  return false;
+}
+// Every assignment to the local hands it a block this frame built, and nothing else about the local
+// is a write: the replaced block is then this frame's to release, at the assignment itself.
+function assignsFreshBytesOnly(g, name, nodes) {
+  let ok = true;
+  const walk = (x) => {
+    if (!ok || !x || typeof x !== 'object') return;
+    if (Array.isArray(x)) { for (const y of x) walk(y); return; }
+    if (x.type === 'Assign') {
+      const t = x.target;
+      const plain = t && t.type === 'Path' && t.segments?.length === 1 && t.segments[0] === name;
+      if (plain && !freshBytesExpr(g, x.value)) { ok = false; return; }
+    }
+    for (const [k, v] of Object.entries(x)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(nodes);
+  return ok;
+}
+function onlyBytesReads(g, name, nodes, freshAssign = null) {
   let ok = true, allowed = 0;
   const isB = (n) => n && n.type === 'Path' && n.segments?.length === 1 && n.segments[0] === name;
   const argIsB = (a) => isB(a) || (a && a.type === 'Borrow' && !a.mut && isB(a.operand));
@@ -1336,7 +1395,11 @@ function onlyBytesReads(g, name, nodes) {
     if (Array.isArray(n)) { for (const x of n) walk(x); return; }
     if (n.type === 'Closure' || n.type === 'Fn') { if (mentionsName(name, n)) ok = false; return; }
     if (n.type === 'Return') { if (isB(n.value)) { ok = false; return; } walk(n.value); return; }
-    if (n.type === 'Assign' && (isB(n.target) || mentionsName(name, n.target))) { ok = false; return; }
+    if (n.type === 'Assign' && (isB(n.target) || mentionsName(name, n.target))) {
+      // A fresh assignment is one of the mentions the accounting must clear: the target path itself.
+      if (freshAssign && isB(n.target) && freshAssign(n.value)) { allowed++; walk(n.value); return; }
+      ok = false; return;
+    }
     if (n.type === 'Let' && n.name === name) { ok = false; return; }
     if (n.type === 'StructLit') { if (mentionsName(name, n)) ok = false; return; }
     if (n.type === 'Call' && Array.isArray(n.args)) {
@@ -5460,6 +5523,13 @@ class FnGen {
         if (!pv && freshBytesReturn(this.g, this.g.fnByName?.get(qkey(this.g, st.init.callee.segments)), 0, st.init.callee.segments)
           && !assignsName(st.name, tail ? [rest, tail] : rest)
           && onlyBytesReads(this.g, st.name, tail ? [rest, tail] : rest)) st.freeBytesAtEnd = true;
+        // ...or a bytes local whose init and every later assignment build a fresh block: each
+        // replaced block is released at the assignment, and the last one at the block's end.
+        const freshInit = st.init.type === 'Call' && st.init.callee?.type === 'Path' && Array.isArray(st.init.callee.segments)
+          && freshBytesExpr(this.g, st.init);
+        if (!st.freeBytesAtEnd && freshInit
+          && assignsFreshBytesOnly(this.g, st.name, scopeR)
+          && onlyBytesReads(this.g, st.name, scopeR, (v) => freshBytesExpr(this.g, v))) st.freeBytesAtEnd = true;
       }
       // A Vec<Vec<scalar>> local that owns every inner block: its own push, len and is_empty only,
       // and every pushed Vec a fresh local of this block that nothing else moves or keeps.
@@ -5865,7 +5935,7 @@ class FnGen {
         if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [] });
         if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
         else if (s.freeVecAtEnd && s.init && v.freshVecLet && !s.shield) { this.frees().push({ name: s.name, vec: true, borrowCleared: true }); this.markOwnedFree(s.name, 'vec'); }
-        else if (s.freeBytesAtEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name, bytes: true, borrowCleared: true });
+        else if (s.freeBytesAtEnd && s.init && v.lty === 'ptr' && !s.shield) { this.frees().push({ name: s.name, bytes: true, borrowCleared: true }); this.markOwnedFree(s.name, 'bytes'); }
         else if (s.freeVecDeepAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, deep: true });
         else if (s.freeVecElemsAtEnd && s.init && v.freshVecLet && !s.shield) { this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true }); this.markOwnedFree(s.name, 'elems'); }
         else if (s.freeVecDeepElemAtEnd && s.init && v.freshVecLet && !s.shield) { this.frees().push({ name: s.name, vec: true, dfree: s.freeVecDeepElemAtEnd, borrowCleared: true }); this.markOwnedFree(s.name, 'dfree:' + s.freeVecDeepElemAtEnd); }
@@ -6330,6 +6400,7 @@ class FnGen {
       const oldv = this.reg();
       this.ins(`  ${oldv} = load ptr, ptr ${p.addr}`);
       if (String(slot.ownedFree).startsWith('dfree:')) this.ins(`  ${this.freeCallText({ dfree: String(slot.ownedFree).slice(6) }, oldv)}`);
+      else if (slot.ownedFree === 'bytes') this.ins(`  call void @ruu_rt_bytes_free(ptr ${oldv})`);
       else this.ins(`  call void @${slot.ownedFree === 'elems' ? 'ruu_rt_vec_free_elems' : 'ruu_rt_vec_free'}(ptr ${oldv})`);
     }
     if (op !== '=') {

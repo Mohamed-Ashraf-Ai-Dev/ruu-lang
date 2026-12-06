@@ -1,0 +1,9 @@
+struct Box2 { pub b: bytes }
+fn zeroes() -> bytes { return binary::zero(2); }
+fn build() -> bytes {
+  var b = zeroes();
+  b = binary::zero(3);
+  return b;
+}
+fn step() -> int64 { let x = build(); return (binary::len(x) as int64); }
+fn main() { var i: int32 = 0; var s: int64 = 0; while i < 100 { s += step(); i += 1; } print(to_string(s)); }

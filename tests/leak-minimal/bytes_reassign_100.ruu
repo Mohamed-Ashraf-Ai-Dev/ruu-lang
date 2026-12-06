@@ -1,0 +1,8 @@
+fn zeroes() -> bytes { return binary::zero(2); }
+fn step() -> int64 {
+  var b = zeroes();
+  b = binary::zero(3);
+
+  return (binary::len(b) as int64);
+}
+fn main() { var i: int32 = 0; var s: int64 = 0; while i < 100 { s += step(); i += 1; } print(to_string(s)); }

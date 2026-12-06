@@ -132,3 +132,20 @@ for (const [name, out] of [['elem_lend_kept_neg', '100'], ['elem_lend_mut_neg', 
     assert.equal(live(name, 100).out, out, 'the program prints the right answer');
   });
 }
+
+// A bytes local whose init and every later assignment build a fresh block owns each one: the block
+// being replaced is freed at the assignment. Negatives: a local that is returned, and one stored
+// into a struct field, keep the deny.
+const bytesFree = (t) => (t.match(/call void @ruu_rt_bytes_free\(/g) ?? []).length;
+test('bytes_reassign_100: a bytes local reassigned only with fresh blocks is freed as it goes', { ...skip, timeout: 300000 }, () => {
+  assert.equal(bytesFree(irOf('bytes_reassign_100')), 2, 'one free at the assignment, one at the block end');
+  const a = live('bytes_reassign_100', 100);
+  assert.equal(a.out, '300', 'the program prints the right answer');
+  assert.equal(a.blocks, 1, `only the stdio block stays live, got ${a.blocks}`);
+});
+for (const name of ['bytes_reassign_ret_neg', 'bytes_reassign_field_neg']) {
+  test(`${name}: the deny stands, no bytes free, right answer`, { ...skip, timeout: 300000 }, () => {
+    assert.equal(bytesFree(irOf(name)), 0, 'no bytes free');
+    assert.equal(live(name, 100).out, '300', 'the program prints the right answer');
+  });
+}
