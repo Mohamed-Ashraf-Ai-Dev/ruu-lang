@@ -68,6 +68,10 @@ export function profile(mode = 'release', { lto = false, arch = 'x86_64' } = {})
     p.cflags.push('-flto');
     p.ldflags.push('-flto');
   }
-  if (p.strip) p.ldflags.push('-Wl,--strip-all');
+  // RUU_KEEP_SYMS=1 keeps the symbol table and exports it, so tools/leak/mtrack_site.c can name an
+  // allocation site. Off by default: release output is byte-for-byte what it was without it.
+  const keepSyms = !!process.env.RUU_KEEP_SYMS;
+  if (keepSyms) p.ldflags.push('-rdynamic');
+  if (p.strip && !keepSyms) p.ldflags.push('-Wl,--strip-all');
   return p;
 }
