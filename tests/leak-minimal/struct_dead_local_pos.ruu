@@ -1,0 +1,17 @@
+// A fresh struct bound and never read. Nothing can reach the block, so ownership is complete and it
+// is freed at the end of the scope with no use analysis. Before the two-question split this leaked
+// 64 B a call, which is the shape the kit page's `let t = kit::dark()` has.
+struct P { a: int64, b: int64, c: int64, d: int64, e: int64, f: int64, g: int64, h: int64 }
+fn mk(n: int64) -> P {
+  return P { a: n, b: n, c: n, d: n, e: n, f: n, g: n, h: n };
+}
+fn step(n: int64) -> int64 {
+  let t = mk(n);
+  return n;
+}
+fn main() {
+  var i: int64 = 0;
+  var s: int64 = 0;
+  while i < 100 { s += step(i); i += 1; }
+  print(to_string(s));
+}

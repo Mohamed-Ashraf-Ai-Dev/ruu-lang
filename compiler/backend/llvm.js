@@ -648,7 +648,16 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared) {
     }
   };
   walk(nodes);
-  return ok && mentions === allowed && mentions > 0;
+  // Zero mentions is the strongest evidence, not the weakest. This guard answers two different
+  // questions with one predicate, and they want opposite defaults: "does anything that reads this
+  // value keep a pointer to it?" needs every use proven, so no uses means nothing proven; but "is
+  // this value still reachable?" is settled by no uses at all, because a block nothing names cannot
+  // be reached by anybody and its ownership is trivially complete. Requiring one recognized read
+  // folded the second question into the first and kept a dead fresh struct alive - 64 B per redraw
+  // in the kit page, a `let t = kit::dark()` nothing ever read. tests/leak_struct_dead_local.test.js
+  // is the discriminator: it fails if a fresh struct bound and never read stops being freed, and it
+  // fails the other way if a struct whose only use stores it starts being freed.
+  return ok && mentions === allowed;
 }
 
 // True when every mention of `name` is a field read on it (`p.x`). A struct value is a heap block

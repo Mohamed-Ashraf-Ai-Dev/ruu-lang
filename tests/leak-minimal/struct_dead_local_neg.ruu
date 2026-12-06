@@ -1,0 +1,13 @@
+// NEGATIVE: the fresh struct is passed to a callee that stores it, so it is not dead even though the
+// caller never reads it. The free must decline.
+struct P { a: int64, b: int64, c: int64, d: int64, e: int64, f: int64, g: int64, h: int64 }
+fn mk(n: int64) -> P {
+  return P { a: n, b: n, c: n, d: n, e: n, f: n, g: n, h: n };
+}
+fn keep(p: P, out: &mut Vec<P>) { out.push(p); }
+fn main() {
+  var i: int64 = 0;
+  var v: Vec<P> = Vec::new();
+  while i < 100 { let t = mk(i); keep(t, &mut v); i += 1; }
+  print(to_string(v.len()));
+}
