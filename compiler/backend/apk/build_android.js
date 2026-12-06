@@ -448,8 +448,16 @@ export async function buildAndroid(opts) {
       // and stops the build, because an x86_64 library that silently does not exist is exactly the
       // failure this ABI is here to end.
       const missingArchive = e?.name === 'UnsupportedByBackend' && /archive/i.test(e.message);
-      if (missingArchive && abi !== ANDROID_ABIS[0].abi) {
-        log?.(`apk: no ${abi} native library (${e.message}); the APK carries ${soFiles.map((s) => s.abi).join(', ') || 'no ABI'} only`);
+      // A second way the same thing happens: the target links but the linker cannot resolve a symbol
+      // in this toolchain. Run 47607312554 hit exactly that on every android example -
+      // "cross-compiling for x86_64-linux-android failed: ld.lld: error: undefined symbol:
+      // __tls_get_addr" - and because only a missing archive was tolerated, thirteen example builds
+      // went red on a library that is an addition, not a requirement. The arm64 library is what
+      // every build before this ABI shipped, so a toolchain that cannot make the x86_64 one gets the
+      // arm64-only APK it got before, with the reason in the log.
+      const crossLinkFailed = /cross-compiling for [a-z0-9_]+-linux-android failed/.test(String(e?.message ?? ''));
+      if ((missingArchive || crossLinkFailed) && abi !== ANDROID_ABIS[0].abi) {
+        log?.(`apk: no ${abi} native library (${String(e.message).split('\n')[0]}); the APK carries ${soFiles.map((s) => s.abi).join(', ') || 'no ABI'} only`);
         continue;
       }
       throw e;
