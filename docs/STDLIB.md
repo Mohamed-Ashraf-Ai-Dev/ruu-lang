@@ -772,6 +772,33 @@ builds, and the wasm backend has no filesystem at all, so the test harness skips
 `tests/stdruu/files_tree.ruu` builds a nested tree, writes, rewrites, reads, copies, walks, sizes
 and removes it, and checks that the temp files are gone and that a failed write leaves nothing.
 
+## Bundled Ruu modules: `csv`
+
+RFC 4180 in pure Ruu (`import csv;`), the same on all four backends. The format looks trivial until
+the first field with a comma in it, then the doubled quote inside a quoted field, then a newline
+inside one, then the file that ends with a newline and the one that does not.
+
+`parse(text)` gives rows of fields (comma separated, CRLF or LF line endings), and
+`parse_with(text, sep)` takes any one-character separator, a tab or a semicolon. Quoted fields may
+hold the separator and newlines, `""` inside a quoted field is one quote, an unterminated quoted
+field runs to the end of the text (as every other reader does with a truncated file), and a file
+that ends with a newline has no empty last record. `format(&rows)` writes comma separated CRLF text,
+quoting a field only when it holds the separator, a quote, a CR or LF, or starts or ends with a
+space; `format_with(&rows, sep, eol)` picks both. `field(value, sep)` is the quoting rule on its
+own, and `header(&rows)` and `column(&rows, index)` are the two readers every program writes for
+itself (a row shorter than the column gives `""`).
+
+```ruu
+let rows = csv::parse("name,note\nsara,\"likes tea, mostly\"\n");
+csv::column(&rows, 1);      // ["likes tea, mostly"]
+csv::format(&rows);         // the same text back, with CRLF endings
+```
+
+Nothing traps and the parser works in code points, so an Arabic field is never split.
+`tests/stdruu/csv_records.ruu` covers the plain case, quoted separators and quotes, newlines inside
+quotes, CRLF, empty and trailing fields, ragged rows, tab and semicolon separators, Arabic fields,
+the quoting decisions, a format/parse round trip, and the header and column readers.
+
 ## Bundled Ruu modules: `bignum`
 
 `import bignum;` gives arbitrary-precision integers, written in Ruu on top of `Vec<uint32>`
@@ -843,6 +870,7 @@ this list is the map, so a module is findable from here.
 - `channel`: a typed call bridge between the app and the Android wrapper.
 - `collide`: 2D collision tests in plain Ruu: boxes, circles, segments, swept motion and a broad phase. (docs/GAME_COLLIDE.md)
 - `colls`: Small Vec helpers, written in Ruu.
+- `csv`: RFC 4180 parse and format in Ruu, quoting only where it is needed. (this file)
 - `files`: the tree operations on top of `fs::`: atomic writes, recursive walk, copy, read_lines, remove_tree. (this file)
 - `fmath`: Float helpers, written in Ruu.
 - `gamepad`: read game controllers through the browser's Gamepad API, on top of `js`. (docs/GAME_WEBHOST.md)

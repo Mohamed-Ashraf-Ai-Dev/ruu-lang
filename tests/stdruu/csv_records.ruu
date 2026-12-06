@@ -1,0 +1,98 @@
+// csv:: RFC 4180 in pure Ruu. The same source, the same answers on every backend.
+import csv;
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+
+  // The plain case, with and without the trailing newline: a file that ends with a newline has
+  // no empty last record.
+  let plain = csv::parse("a,b\n1,2\n");
+  failures = failures + check(plain.len() == 2, "two records");
+  failures = failures + check(plain[0].len() == 2, "two fields");
+  failures = failures + check(plain[0][0] == "a" && plain[1][1] == "2", "field text");
+  failures = failures + check(csv::parse("a,b\n1,2").len() == 2, "no trailing newline is the same two records");
+  failures = failures + check(csv::parse("").len() == 0, "empty text has no records");
+
+  // A quoted field may hold the separator, and a doubled quote is one quote.
+  let quoted = csv::parse("x,\"a,b\",y\n");
+  failures = failures + check(quoted[0].len() == 3, "quoted comma is one field");
+  failures = failures + check(quoted[0][1] == "a,b", "quoted field text");
+  let dq = csv::parse("\"he said \"\"hi\"\"\"\n");
+  failures = failures + check(dq[0][0] == "he said \"hi\"", "doubled quotes are one quote");
+
+  // A quoted field may hold a newline, and the record does not end until the quotes close.
+  let multi = csv::parse("a,\"line one\nline two\",c\n");
+  failures = failures + check(multi.len() == 1, "a newline inside quotes is not a new record");
+  failures = failures + check(multi[0].len() == 3, "three fields around the quoted newline");
+  failures = failures + check(multi[0][1] == "line one\nline two", "the quoted newline is kept");
+
+  // CRLF input, and empty fields in the middle and at the end.
+  let crlf = csv::parse("a,b\r\n1,2\r\n");
+  failures = failures + check(crlf.len() == 2, "crlf gives two records");
+  failures = failures + check(crlf[1][0] == "1", "crlf field text");
+  let empties = csv::parse(",,\n");
+  failures = failures + check(empties[0].len() == 3, "two commas are three fields");
+  failures = failures + check(empties[0][0] == "" && empties[0][2] == "", "empty fields are empty");
+  let trailing = csv::parse("a,b,\n");
+  failures = failures + check(trailing[0].len() == 3, "a trailing comma is a third empty field");
+
+  // Ragged rows are kept as they are: the parser does not invent fields.
+  let ragged = csv::parse("a\nb,c,d\n");
+  failures = failures + check(ragged[0].len() == 1 && ragged[1].len() == 3, "rows may differ in width");
+
+  // Any one-character separator, and none when the separator is not one character.
+  let tabs = csv::parse_with("a\tb\tc\n", "\t");
+  failures = failures + check(tabs[0].len() == 3, "tab separated");
+  failures = failures + check(tabs[0][1] == "b", "tab field text");
+  let semi = csv::parse_with("1;2\n", ";");
+  failures = failures + check(semi[0][1] == "2", "semicolon separated");
+  failures = failures + check(csv::parse_with("a,b\n", "").len() == 0, "an empty separator parses nothing");
+  failures = failures + check(csv::parse_with("a,b\n", "--").len() == 0, "a two-character separator parses nothing");
+
+  // Arabic fields, quoted and not: the parser works in code points, so nothing is split.
+  let arabic = csv::parse("الاسم,ملاحظة\nسارة,\"تحب الشاي، كثيرا\"\n");
+  failures = failures + check(arabic.len() == 2, "arabic two records");
+  failures = failures + check(arabic[0][0] == "الاسم", "arabic header");
+  failures = failures + check(arabic[1][0] == "سارة", "arabic value");
+  failures = failures + check(string::char_len(arabic[1][1]) == 16, "arabic quoted field is 16 code points");
+
+  // Writing: quote only where it is needed.
+  failures = failures + check(csv::field("plain", ",") == "plain", "a plain field is not quoted");
+  failures = failures + check(csv::field("a,b", ",") == "\"a,b\"", "a comma forces quotes");
+  failures = failures + check(csv::field("a\"b", ",") == "\"a\"\"b\"", "a quote is doubled inside quotes");
+  failures = failures + check(csv::field("a\nb", ",") == "\"a\nb\"", "a newline forces quotes");
+  failures = failures + check(csv::field(" a", ",") == "\" a\"", "a leading space forces quotes");
+
+  // format writes CRLF and quotes only where needed; the round trip returns the same rows.
+  var rows: Vec<Vec<string>> = Vec::new();
+  rows.push(Vec::from(["name", "note"]));
+  rows.push(Vec::from(["سارة", "likes tea, mostly"]));
+  rows.push(Vec::from(["bob", "said \"hi\""]));
+  let text = csv::format(&rows);
+  failures = failures + check(string::contains(text, "\r\n"), "format writes crlf");
+  failures = failures + check(string::contains(text, "\"likes tea, mostly\""), "format quotes a comma field");
+  failures = failures + check(string::contains(text, "\"said \"\"hi\"\"\""), "format doubles a quote");
+  let back = csv::parse(text);
+  failures = failures + check(back.len() == 3, "round trip keeps three records");
+  failures = failures + check(back[1][1] == "likes tea, mostly", "round trip keeps a quoted comma");
+  failures = failures + check(back[2][1] == "said \"hi\"", "round trip keeps a quote");
+  failures = failures + check(back[1][0] == "سارة", "round trip keeps arabic");
+  let lf = csv::format_with(&rows, ",", "\n");
+  failures = failures + check(!string::contains(lf, "\r"), "format_with takes the line ending");
+
+  // The two readers a program writes for itself.
+  let hdr = csv::header(&back);
+  failures = failures + check(hdr.len() == 2 && hdr[0] == "name", "header row");
+  let col = csv::column(&back, 0);
+  failures = failures + check(col.len() == 2, "column skips the header");
+  failures = failures + check(col[0] == "سارة", "column value");
+  let missing = csv::column(&back, 9);
+  failures = failures + check(missing.len() == 2 && missing[0] == "", "a column past the end is empty text");
+
+  if failures > 0 { print("FAILURES: " + to_string(failures)); return; }
+  print("ALL PASS");
+}

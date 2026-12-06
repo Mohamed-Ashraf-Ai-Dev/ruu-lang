@@ -1,0 +1,146 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// csv: RFC 4180 in pure Ruu, one algorithm on every backend.
+//
+// The format looks trivial until the first field with a comma in it. Then come the doubled quotes
+// inside a quoted field, then a newline inside a quoted field, then the file that ends with a
+// newline and the one that does not. This module handles those cases the way the RFC says:
+//
+//   csv::parse("name,note\nسارة,\"likes tea, mostly\"\n")
+//     -> [["name", "note"], ["سارة", "likes tea, mostly"]]
+//
+//   csv::format(&rows)      // comma separated, CRLF line endings, quoting only where needed
+//
+// Quoting on write is minimal but never wrong: a field is quoted when it contains the separator,
+// a quote, a carriage return or a newline, or when it starts or ends with a space (a reader that
+// trims would otherwise change the value). Nothing traps: an unterminated quoted field runs to
+// the end of the text, which is what every other reader does with a truncated file.
+
+const QUOTE: string = "\"";
+const CR: string = "\r";
+const LF: string = "\n";
+const CRLF: string = "\r\n";
+
+// The fields of one text, as rows of fields. Comma separated, CRLF or LF line endings, quoted
+// fields may hold separators and newlines, and "" inside a quoted field is one quote.
+pub fn parse(text: string) -> Vec<Vec<string>> {
+  return parse_with(text, ",");
+}
+
+// The same with any one-character separator (a tab, a semicolon). An empty separator parses
+// nothing, because a field per character is never what the caller meant.
+pub fn parse_with(text: string, sep: string) -> Vec<Vec<string>> {
+  var rows: Vec<Vec<string>> = Vec::new();
+  if string::char_len(sep) != 1 { return rows; }
+  let cs = string::chars(text);
+  var row: Vec<string> = Vec::new();
+  var field: string = "";
+  var in_quotes: bool = false;
+  var started: bool = false; // has anything at all been seen since the last record ended
+  var i: uint64 = 0;
+  while i < cs.len() {
+    let c = cs[i];
+    if in_quotes {
+      if c == QUOTE {
+        if i + 1 < cs.len() && cs[i + 1] == QUOTE {
+          field = field + QUOTE; // a doubled quote is one quote
+          i += 1;
+        } else {
+          in_quotes = false;
+        }
+      } else {
+        field = field + c;
+      }
+    } else if c == QUOTE {
+      in_quotes = true;
+      started = true;
+    } else if c == sep {
+      row.push(field);
+      field = "";
+      started = true;
+    } else if c == LF {
+      row.push(field);
+      rows.push(row);
+      row = Vec::new();
+      field = "";
+      started = false;
+    } else if c == CR {
+      // swallowed: the LF that follows ends the record, and a lone CR ends nothing
+    } else {
+      field = field + c;
+      started = true;
+    }
+    i += 1;
+  }
+  // A file that does not end with a newline still has a last record; one that does has none.
+  if started || string::char_len(field) > 0 || row.len() > 0 {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows;
+}
+
+// One field as it must appear in the text: quoted and escaped when it has to be, plain otherwise.
+pub fn field(value: string, sep: string) -> string {
+  var needs: bool = false;
+  if string::contains(value, sep) { needs = true; }
+  if string::contains(value, QUOTE) { needs = true; }
+  if string::contains(value, LF) { needs = true; }
+  if string::contains(value, CR) { needs = true; }
+  if string::starts_with(value, " ") || string::ends_with(value, " ") { needs = true; }
+  if !needs { return value; }
+  var out: string = QUOTE;
+  let cs = string::chars(value);
+  var i: uint64 = 0;
+  while i < cs.len() {
+    if cs[i] == QUOTE { out = out + QUOTE + QUOTE; } else { out = out + cs[i]; }
+    i += 1;
+  }
+  return out + QUOTE;
+}
+
+// Rows as text: comma separated, CRLF line endings, a CRLF after the last row (the RFC's form,
+// and the one that survives a tool that counts lines).
+pub fn format(rows: &Vec<Vec<string>>) -> string {
+  return format_with(rows, ",", CRLF);
+}
+
+// The same with any separator and line ending. An empty row is written as an empty line.
+pub fn format_with(rows: &Vec<Vec<string>>, sep: string, eol: string) -> string {
+  var out: string = "";
+  var r: uint64 = 0;
+  while r < rows.len() {
+    var c: uint64 = 0;
+    while c < rows[r].len() {
+      if c > 0 { out = out + sep; }
+      out = out + field(rows[r][c], sep);
+      c += 1;
+    }
+    out = out + eol;
+    r += 1;
+  }
+  return out;
+}
+
+// The header row of a parsed text, or an empty Vec when there is none.
+pub fn header(rows: &Vec<Vec<string>>) -> Vec<string> {
+  var out: Vec<string> = Vec::new();
+  if rows.len() == 0 { return out; }
+  var c: uint64 = 0;
+  while c < rows[0].len() {
+    out.push(rows[0][c]);
+    c += 1;
+  }
+  return out;
+}
+
+// One column of the data rows (the header is skipped), by position. A row shorter than the
+// column gives "" rather than an error, which is what a spreadsheet reader wants.
+pub fn column(rows: &Vec<Vec<string>>, index: uint64) -> Vec<string> {
+  var out: Vec<string> = Vec::new();
+  var r: uint64 = 1;
+  while r < rows.len() {
+    if index < rows[r].len() { out.push(rows[r][index]); } else { out.push(""); }
+    r += 1;
+  }
+  return out;
+}
