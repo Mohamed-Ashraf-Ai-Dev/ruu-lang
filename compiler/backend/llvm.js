@@ -1961,20 +1961,61 @@ function onlyResultReads(name, nodes) {
 // (`Result::Ok`/`Result::Err`), a native on the proven-fresh list, or a Ruu function whose every
 // return is one of those (depth-limited). This is what lets a match on a call result free the
 // temporary: the block was allocated for this expression alone.
-// Which argument positions of a std native are DEAD as soon as the call returns, and why. Two
-// different properties share this table and the reason column keeps them apart:
-//   'copies'    the native builds a new block from the argument and keeps no pointer to it, so the
-//               block the argument expression produced is unreferenced the moment it returns.
-//   'reads'     the native reads a length or a byte and keeps nothing at all.
-// A native that may RETAIN the pointer (binary::copy returns its argument, fs::write stores nothing
-// but a native that hands the pointer to a callback would) is absent on purpose: absent means no
-// fire, and that is the fail-closed direction.
-const NATIVE_ARG_DEAD = new Map([
-  ['binary::slice', { 0: 'copies' }],
-  ['binary::concat', { 0: 'copies', 1: 'copies' }],
-  ['binary::len', { 0: 'reads' }],
-  ['binary::compare', { 0: 'reads', 1: 'reads' }],
-  ['binary::equal_ct', { 0: 'reads', 1: 'reads' }],
+// Which argument positions of a std native are DEAD as soon as the call returns, and why. The set is
+// closed over the natives whose declared parameter can be a bytes block (std/signatures.js): those
+// are the only ones a fresh bytes temporary can reach, and tests/leak_native_args.test.js fails if a
+// native with a bytes parameter appears there without a decision recorded here or in
+// NATIVE_ARG_MAY_RETAIN. Each entry names the C function it describes, so a change to that C body has
+// an obvious thing to update. Two kinds share the table and the reason keeps them apart:
+//   'copies'  the native builds a new block from the argument and keeps no pointer to it, so the
+//             block the argument expression produced is unreferenced the moment it returns.
+//   'reads'   the native reads the bytes and keeps nothing at all.
+export const NATIVE_ARG_DEAD = new Map([
+  ['binary::len', { 0: { kind: 'reads', why: 'ruu_std_bin_len: returns crypto_len(b), keeps nothing' } }],
+  ['binary::get', { 0: { kind: 'reads', why: 'ruu_std_bin_get: reads one byte and builds a fresh block' } }],
+  ['binary::slice', { 0: { kind: 'copies', why: 'ruu_std_bin_slice: reads b and returns bin_from() of a fresh copy' } }],
+  ['binary::concat', {
+    0: { kind: 'copies', why: 'ruu_std_bin_concat: bin_new + memcpy of both arguments' },
+    1: { kind: 'copies', why: 'ruu_std_bin_concat: bin_new + memcpy of both arguments' },
+  }],
+  ['binary::repeat', { 0: { kind: 'copies', why: 'ruu_std_bin_repeat: bin_new + memcpy per repetition' } }],
+  ['binary::to_utf8', { 0: { kind: 'copies', why: 'ruu_std_bin_to_utf8: builds a new string from the bytes' } }],
+  ['binary::hex_encode', { 0: { kind: 'copies', why: 'ruu_std_crypto_to_hex: builds a new block of hex digits' } }],
+  ['binary::base64_encode', { 0: { kind: 'copies', why: 'ruu_std_bin_b64_encode: builds a new block of base64 digits' } }],
+  ['binary::xor', {
+    0: { kind: 'copies', why: 'ruu_std_bin_xor: bin_new + byte-wise xor of both arguments' },
+    1: { kind: 'copies', why: 'ruu_std_bin_xor: bin_new + byte-wise xor of both arguments' },
+  }],
+  ['binary::compare', {
+    0: { kind: 'reads', why: 'ruu_std_bin_compare: memcmp of the two buffers, keeps nothing' },
+    1: { kind: 'reads', why: 'ruu_std_bin_compare: memcmp of the two buffers, keeps nothing' },
+  }],
+  ['binary::equal_ct', {
+    0: { kind: 'reads', why: 'ruu_std_bin_equal_ct: constant-time compare, keeps nothing' },
+    1: { kind: 'reads', why: 'ruu_std_bin_equal_ct: constant-time compare, keeps nothing' },
+  }],
+  ['binary::u32_from_be', { 0: { kind: 'reads', why: 'ruu_std_bin_u32_from_be: reads exactly 4 bytes' } }],
+  ['binary::u64_from_be', { 0: { kind: 'reads', why: 'ruu_std_bin_u64_from_be: reads exactly 8 bytes' } }],
+  ['testing::eq_bytes', {
+    0: { kind: 'reads', why: 'ruu_std_testing_eq_bytes: ruu_std_bytes_eq, keeps nothing' },
+    1: { kind: 'reads', why: 'ruu_std_testing_eq_bytes: ruu_std_bytes_eq, keeps nothing' },
+  }],
+  ['net::tcp_send', { 1: { kind: 'reads', why: 'ruu_std_net_tcp_send: net_write_n from the buffer; the kernel takes its own copy' } }],
+  ['net::ws_send', { 1: { kind: 'reads', why: 'ruu_std_net_ws_send: net_ws_send_frame from the buffer' } }],
+  ['sql::bind_bytes', { 2: { kind: 'copies', why: 'ruu_std_sql_bind_bytes: sqlite3_bind_blob with SQLITE_TRANSIENT, which copies' } }],
+  ['img::decode', { 0: { kind: 'reads', why: 'ruu_std_img_decode: stbi_load_from_memory decodes into a new image' } }],
+  ['fs::write_bytes', { 1: { kind: 'reads', why: 'ruu_std_fs_write_bytes: fs_write_all from the buffer' } }],
+]);
+
+// Outside the fire set on purpose, and worth knowing: json::str stores the pointer it is handed as a
+// VALUE inside a new block (`return js_new(4, (intptr_t)s)` in ruu_std_json_str), so a bytes argument
+// there is retained even though the native also allocates. It takes a string, not a bytes block, so
+// the rule cannot reach it today - and it must not be added to NATIVE_ARG_DEAD if that ever changes.
+// A bytes argument that is NOT dead after the call, with the reason. Absent from both tables would
+// also mean no free, but these are the ones a reader would otherwise assume were safe.
+export const NATIVE_ARG_MAY_RETAIN = new Map([
+  ['binary::copy', { 0: 'ruu_std_bin_concat0 returns its argument unchanged: the result aliases it, so freeing the argument leaves the result pointing at a freed block' }],
+  ['text::font_load', { 0: 'ruu_std_text_font_load hands the buffer to rt_font_load (the font library); whether that keeps the pointer is not visible in this file, so no free' }],
 ]);
 
 // Natives whose result is a bytes block allocated for that call alone, so an argument-position
