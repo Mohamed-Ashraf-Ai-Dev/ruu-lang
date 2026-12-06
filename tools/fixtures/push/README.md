@@ -1,11 +1,16 @@
 # The push app, as bytes, for the emulator check
 
-`dev.ruu.push-debug-3.apk` is the third build of the push app, Dec 6 2026, sha256
-20254aa4e03684f64458960d9a8d95674f646988ba7823ff530bc5c05b031114. It supersedes debug-2, which
-crashed in onCreate on FirebaseInitProvider before drawing anything; this one drops that provider,
-puts the same initializeApp call behind a try/catch, and carries the vendored AARs' resources and a
-generated R.java per package, so the gms R$string class the crash named now exists (classes2.dex). sha256 is in `SHA256SUMS`; the
-`push-check` job refuses to install it if the file does not match.
+`dev.ruu.push-debug-4.apk` is the fourth build of the push app, Dec 6 2026, sha256
+9bfb3909f7accd9e7524676416405c070e0c8cdc2d7df3b50f2b9415c87513f5, 9,690,450 bytes, package
+dev.ruu.push, minSdk 24, targetSdk 35. sha256 is in `SHA256SUMS`; the `push-check` job refuses to
+install it if the file does not match.
+
+It supersedes debug-3, whose process died on the Firebase background thread with
+`NoClassDefFoundError: androidx.datastore.preferences.core.PreferencesKeys` at `IidStore.<clinit>`
+right after `getToken` was asked - a vendored dependency missing from the dex, not the API key.
+debug-4's dependency set is a resolved closure of 68 artifacts instead of a hand-built list, and the
+build walks the finished dex and refuses a build that names a class it does not contain (run against
+debug-3 it names 18 missing classes; debug-4 passes).
 
 It is here because the app is not in this repo yet: the capability lane builds it in its own
 workspace from `examples/push` plus unmerged wrapper work, so there is no source for CI to build.
