@@ -210,6 +210,22 @@ function vecOfVecScalar(ty) {
 }
 // A fresh empty Vec::new() and nothing else: Vec::from([...]) would put the literal's elements
 // into the outer Vec, and those it does not own.
+// A Vec<S> where S is a struct whose every field is a plain scalar: each element is one block
+// with no pointers in it, so freeing the element is free(block) and needs no walk below it.
+function vecOfScalarStructName(g, ty) {
+  if (!ty || ty.type !== 'NamedType' || ty.name !== 'Vec' || !Array.isArray(ty.args) || ty.args.length !== 1) return null;
+  const e = ty.args[0];
+  if (!e || e.type !== 'NamedType' || (e.args && e.args.length) || VEC_ELEM_SCALARS.has(e.name) || e.name === 'string' || e.name === 'Vec') return null;
+  let info;
+  try { info = g.structInfo(e.name); } catch { return null; }
+  if (!info || !info.fields || info.fields.length === 0) return null;
+  for (const f of info.fields) {
+    const t = f.ty;
+    const rendered = String(typeName(t) ?? t?.name ?? '');
+    if (!(t && t.k === 'prim' && !/^(string|bytes)$/.test(rendered))) return null;
+  }
+  return e.name;
+}
 function isFreshVecNewInit(init) {
   if (!init || init.type !== 'Call' || !init.callee || init.callee.type !== 'Path') return false;
   const seg = init.callee.segments ?? [];
@@ -220,7 +236,7 @@ function isFreshVecNewInit(init) {
 // fresh Vec::new() expression, or a local declared in the same block with a fresh Vec init that
 // nothing else moves. An index read or get() would hand out an inner block the program could
 // keep, and a for loop would walk it, so both stay out, as does anything that could leave the block.
-function onlyVecDeepSafe(name, nodes) {
+function onlyVecDeepSafe(name, nodes, elemStruct = null) {
   let mentions = 0, allowed = 0, ok = true;
   const pushed = [];
   const seen = new Set();
@@ -236,6 +252,13 @@ function onlyVecDeepSafe(name, nodes) {
       mentions++; allowed++;
       if (n.callee.name === 'push') {
         const a = (n.args ?? [])[0];
+        if (elemStruct) {
+          // Elements are structs of scalars. The only push that is provably a block nobody else
+          // holds is the literal itself; a pushed variable could be a borrow of someone's block.
+          // The literal's field expressions are walked so a mention of this Vec inside one still counts.
+          if (a && a.type === 'StructLit' && a.ty?.name === elemStruct) { walk(a); return; }
+          ok = false; return;
+        }
         if (a && a.type === 'Call' && isFreshVecNewInit(a)) return;
         if (a && a.type === 'Path' && a.segments && a.segments.length === 1) { pushed.push(a.segments[0]); return; }
         ok = false; return;
@@ -3595,6 +3618,7 @@ class Generator {
       'declare ptr @ruu_rt_vec_new()',
       'declare void @ruu_rt_vec_free(ptr)',
       'declare void @ruu_rt_vec_free_deep(ptr)',
+      'declare void @ruu_rt_vec_free_elems(ptr)',
       'declare ptr @ruu_rt_vec_snapshot(ptr)',
       'declare ptr @ruu_rt_arr_snapshot(ptr, i64)',
       'declare ptr @ruu_rt_vec_from(ptr, i64)',
@@ -4914,6 +4938,12 @@ class FnGen {
         }
         st.freeVecDeepAtEnd = owned;
       }
+      // A Vec<S> of scalar-only structs whose every push is a struct literal: each element is a
+      // fresh private block, so the elements are freed one by one before the buffer and header.
+      const elemName = vecOfScalarStructName(this.g, st.ty);
+      if (elemName && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
+        st.freeVecElemsAtEnd = onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemName).ok;
+      }
       // A closure that is only ever called cannot outlive the block, so its environment block and
       // the cells of the locals it captures can be freed at the block's end. The captures are
       // restricted to fresh Vecs bound earlier in the same block that the closure only reads
@@ -5070,7 +5100,7 @@ class FnGen {
         } else {
           const v0 = this.reg();
           this.ins(`  ${v0} = load ${slot.lty}, ptr ${slot.ptr}`);
-          this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${v0})`);
+          this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.elems ? 'ruu_rt_vec_free_elems' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${v0})`);
           this.ins(`  call void @ruu_rt_free(ptr ${slot.ptr})`);
         }
         continue;
@@ -5080,7 +5110,7 @@ class FnGen {
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
       if (f.nullable) { this.emitNullableFree(slot, r); continue; }
       if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields);
-      this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${r})`);
+      this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.elems ? 'ruu_rt_vec_free_elems' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${r})`);
     }
   }
 
@@ -5106,7 +5136,7 @@ class FnGen {
           // The cell is the local's storage: free the value it holds, then the cell.
           const val = this.reg();
           this.ins(`  ${val} = load ${slot.lty}, ptr ${slot.ptr}`);
-          this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${val})`);
+          this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.elems ? 'ruu_rt_vec_free_elems' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${val})`);
           this.ins(`  call void @ruu_rt_free(ptr ${slot.ptr})`);
         }
         continue;
@@ -5116,7 +5146,7 @@ class FnGen {
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
       if (f.nullable) { this.emitNullableFree(slot, r); continue; }
       if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields);
-      this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${r})`);
+      this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.elems ? 'ruu_rt_vec_free_elems' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${r})`);
     }
   }
 
@@ -5297,6 +5327,9 @@ class FnGen {
         // unreachable - 112 bytes an iteration that only leak_zero's vecvec case can see. The
         // order below is load-bearing: do not reorder it as a tidy-up.
         else if (s.freeVecDeepAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, deep: true });
+        // The element free also beats the shallow one, for the same reason as the deep one: a
+        // Vec<S> that qualifies for the header-only free would leave every element block behind.
+        else if (s.freeVecElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
         else if (s.freeVecAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, borrowCleared: true });
         if (s.ownedVecLet && s.init && v.freshVecLet && !s.shield) {
           const ent = this.scope.get(s.name);
@@ -9849,9 +9882,24 @@ void ruu_rt_vec_free(char* v) { if (!v) return; free(vec_data(v)); free(v); }
 // block allocated and names nowhere else (onlyVecDeepSafe in this file).
 void ruu_rt_vec_free_deep(char* v) {
   if (!v) return;
-  char** d = (char**)vec_data(v);
+  char* d = vec_data(v);
   int64_t n = vec_len_of(v);
-  for (int64_t i = 0; i < n; i++) { char* e = d[i]; if (e) { free(vec_data(e)); free(e); } }
+  // A slot is 8 bytes on every target but a pointer is 4 on wasm32, so the slot is read with
+  // memcpy at a stride of 8; indexing a char** would walk a 4-byte stride and free the wrong words.
+  for (int64_t i = 0; i < n; i++) { char* e; memcpy(&e, d + i * 8, sizeof e); if (e) { free(vec_data(e)); free(e); } }
+  free(d);
+  free(v);
+}
+
+// Frees a Vec whose every element is a block of scalars this Vec owns: each element block, then
+// the buffer and header. Only emitted for a Vec<S> of scalar-only structs that was filled by
+// struct literals alone (vecOfScalarStructName and onlyVecDeepSafe in this file).
+void ruu_rt_vec_free_elems(char* v) {
+  if (!v) return;
+  char* d = vec_data(v);
+  int64_t n = vec_len_of(v);
+  // Slots are 8 bytes, pointers are 4 on wasm32: read each slot with memcpy at a stride of 8.
+  for (int64_t i = 0; i < n; i++) { char* e; memcpy(&e, d + i * 8, sizeof e); if (e) free(e); }
   free(d);
   free(v);
 }
