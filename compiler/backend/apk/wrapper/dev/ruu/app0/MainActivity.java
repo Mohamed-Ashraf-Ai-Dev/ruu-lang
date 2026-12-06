@@ -475,9 +475,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // Every service name handleChan answers. The version reply carries this list: a run that expects
   // work_list and does not find it here is talking to a build that predates it.
   static final String SERVICES =
-      "version ping gps notify share pick clipget clipset permcheck permreq save save_document "
+      "version ping gps notify share share_file pick clipget clipset permcheck permreq save save_document "
     + "back_take finish ptouch alarm alarm_cancel alarm_list alarm_selftest wake vibrate sfx fsvc "
-    + "toast battery net open camcap camera sensor_watch sensor sensor_stop screen_keep_on "
+    + "toast battery net open camcap camera sensor_watch sensor sensor_stop screen_keep_on rec "
     + "work_enqueue work_periodic work_cancel work_list reflect "
     + "camera_open camera_seq camera_grab camera_still camera_close";
 

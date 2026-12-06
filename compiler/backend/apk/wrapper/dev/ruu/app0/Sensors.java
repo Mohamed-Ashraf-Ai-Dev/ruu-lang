@@ -21,11 +21,17 @@ import java.util.Map;
 // a program that has to parse floats out of a text protocol gets rounding for free, and m/s2 or
 // rad/s in thousandths is more precision than the sensors themselves have.
 //
-//   accel    m/s2 x 1000, x y z, gravity included
-//   gyro     rad/s x 1000, x y z
-//   compass  degrees x 1000, azimuth pitch roll
-//   light    lux, one value in x, y and z are 0
+//   accel     m/s2 x 1000, x y z, gravity included
+//   gyro      rad/s x 1000, x y z
+//   mag       microtesla x 1000, x y z, the raw field, not a heading
+//   compass   degrees x 1000, azimuth pitch roll
+//   light     lux, one value in x, y and z are 0
 //   proximity cm, one value in x, y and z are 0
+//
+// mag and compass are different answers to different questions. mag is the magnetometer as it
+// reads, so a program can compute its own heading, detect a magnet, or watch the field change as
+// the phone turns; it is also the reading that shifts near metal and speakers. compass is the
+// platform's fused azimuth, which is what a program that just wants north should use.
 //
 // The compass is TYPE_ORIENTATION, not a hand-rolled rotation-vector integration: it is the one the
 // platform already compensates with the magnetometer, and a second implementation here would
@@ -34,6 +40,9 @@ final class Sensors {
   private static final SensorManager sm(Context c) { return (SensorManager) c.getSystemService(Context.SENSOR_SERVICE); }
 
   private static final Map<String, Watch> watches = new HashMap<String, Watch>();
+
+  // The kinds a program may ask for. The refusal above quotes it, so a typo answers with the list.
+  static final String KINDS = "accel gyro mag compass light proximity";
 
   private static final class Watch {
     Sensor sensor;
@@ -49,15 +58,19 @@ final class Sensors {
   static String kindName(int type) {
     if (type == Sensor.TYPE_ACCELEROMETER) return "accel";
     if (type == Sensor.TYPE_GYROSCOPE) return "gyro";
+    if (type == Sensor.TYPE_MAGNETIC_FIELD) return "mag";
     if (type == Sensor.TYPE_ORIENTATION) return "compass";
     if (type == Sensor.TYPE_LIGHT) return "light";
     if (type == Sensor.TYPE_PROXIMITY) return "proximity";
     return "type" + type;
   }
 
-  private static int typeOf(String kind) {
+  // Package-visible so tests/bridge/SensorsHarness.java can check the mapping on a JVM: it reads
+  // constants only, so it needs no sensor and no phone.
+  static int typeOf(String kind) {
     if (kind.equals("accel")) return Sensor.TYPE_ACCELEROMETER;
     if (kind.equals("gyro")) return Sensor.TYPE_GYROSCOPE;
+    if (kind.equals("mag")) return Sensor.TYPE_MAGNETIC_FIELD;
     if (kind.equals("compass")) return Sensor.TYPE_ORIENTATION;
     if (kind.equals("light")) return Sensor.TYPE_LIGHT;
     if (kind.equals("proximity")) return Sensor.TYPE_PROXIMITY;
@@ -68,7 +81,7 @@ final class Sensors {
   // naming which, because "it did not work" is the answer that costs an hour on a device.
   static synchronized String watch(Context ctx, File dir, String kind, int hz) throws Exception {
     int type = typeOf(kind);
-    if (type < 0) throw new IllegalStateException("unknown_kind " + kind);
+    if (type < 0) throw new IllegalStateException("unknown_kind " + kind + " " + KINDS);
     SensorManager m = sm(ctx);
     if (m == null) throw new IllegalStateException("no_sensor_service");
     Sensor s = m.getDefaultSensor(type);

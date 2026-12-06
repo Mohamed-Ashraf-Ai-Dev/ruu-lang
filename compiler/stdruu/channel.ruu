@@ -118,8 +118,9 @@ pub fn pick(mime: string) -> Result<string> { return call("pick", mime, 10000); 
 
 // ---- sensors ----
 //
-// kind is "accel" (m/s2 x1000, gravity included), "gyro" (rad/s x1000), "compass" (degrees x1000,
-// azimuth pitch roll), "light" (lux) or "proximity" (cm). hz <= 0 means the platform's normal rate.
+// kind is "accel" (m/s2 x1000, gravity included), "gyro" (rad/s x1000), "mag" (microtesla x1000,
+// the magnetometer as it reads), "compass" (degrees x1000, the platform's fused azimuth pitch roll),
+// "light" (lux) or "proximity" (cm). hz <= 0 means the platform's normal rate.
 // Values are thousandths so a program never parses a float out of this text protocol. A watch keeps
 // the newest sample in memory and in files/sensor_<kind>.txt, so a program can read on demand or
 // notice that samples are arriving without asking.

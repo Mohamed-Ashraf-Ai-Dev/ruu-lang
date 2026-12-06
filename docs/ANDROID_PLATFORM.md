@@ -77,7 +77,7 @@ The `camera` service always answers. If the camera stack stops calling back, the
 `error camera_timeout at <stage>` where the stage is the step it had reached (`open_camera`,
 `session_configuring`, `grab`, ...), so a hang names the step instead of looking like a dead app.
 | `camera_close()` | releases the camera; the wrapper also does this when the activity is destroyed | - |
-| `sensor_watch(kind, hz) -> Result<string>` | starts one sensor (`accel`, `gyro`, `compass`, `light`, `proximity`); answers the sensor's own name | `channel::sensor no_accel` when the phone has none |
+| `sensor_watch(kind, hz) -> Result<string>` | starts one sensor (`accel`, `gyro`, `mag`, `compass`, `light`, `proximity`); answers the sensor's own name | `channel::sensor unknown_kind <kind> accel gyro mag compass light proximity`, or `no_<kind>` when the phone has none |
 | `sensor_read(kind) -> Result<string>` | `"<x> <y> <z>"`, thousandths; refused before the first sample | `channel::sensor no_sample_yet` |
 | `sensor_stop(kind) -> Result<string>` | stops one, answers `stopped <kind> <samples>` | - |
 | `screen_keep_on(on)` | the window flag, so the screen stays lit while the program is on screen | - |
@@ -204,12 +204,18 @@ POST_NOTIFICATIONS.
 
 ### Sensors: what a reading is, and what it is not
 
-`accel` is m/s2 x1000 with gravity included, `gyro` is rad/s x1000, `compass` is degrees x1000 as
-azimuth/pitch/roll, `light` is lux and `proximity` is cm. Thousandths because a program that has to
-parse a float out of a text protocol gets rounding for free, and m/s2 in thousandths is already more
-precision than the sensor has. The compass is `TYPE_ORIENTATION`, the one the platform already
-compensates with the magnetometer; a second implementation here would disagree with every other
-compass on the phone.
+`accel` is m/s2 x1000 with gravity included, `gyro` is rad/s x1000, `mag` is microtesla x1000,
+`compass` is degrees x1000 as azimuth/pitch/roll, `light` is lux and `proximity` is cm. Thousandths
+because a program that has to parse a float out of a text protocol gets rounding for free, and m/s2
+in thousandths is already more precision than the sensor has.
+
+`mag` and `compass` answer different questions and both are kept. `mag` is `TYPE_MAGNETIC_FIELD` as
+it reads, so a program can compute its own heading, notice a magnet, or watch the field change as
+the phone turns. `compass` is `TYPE_ORIENTATION`, the platform's fused azimuth, the one already
+compensated with the magnetometer; a second implementation here would disagree with every other
+compass on the phone. A wrong wiring between the two would look right on a device - both answer
+three numbers - so `tests/sensor_kinds.test.js` checks each kind against the platform constant it
+names, on a JVM, where the mapping can fail in a second.
 
 A watch keeps the newest sample in memory and rewrites `files/sensor_<kind>.txt` (`<seq> <x> <y> <z>
 <kind> <ts_ms>`) on every sample, so a program can read on demand or notice samples arriving without
@@ -218,6 +224,34 @@ first sample is an error, not zeros: zeros look like a phone lying perfectly sti
 
 `sensor_watch` asks for a rate and the platform may not honour it; the reply carries the sensor's own
 name so a program can see which one it really got. The listeners are unregistered on `onDestroy`.
+
+### The hardware surface: what is proven, and where
+
+Eleven capabilities, each reachable from Ruu through the channel, and each proved at two levels
+that answer different questions. The host level runs a real Ruu program against a stand-in wrapper
+that answers the exact strings the handlers write: it proves the call reaches the right service
+with the right payload, and that the reply is read correctly. It cannot prove the phone has the
+hardware or that the platform grants the call. The device level is
+`tools/device-tests-bridge.sh`, which drives the installed app through the same services and
+compares readings against the system's own numbers where it can.
+
+| capability | from Ruu | host | device check |
+| --- | --- | --- | --- |
+| accelerometer, gyroscope, magnetometer, light, proximity | `sensor_watch` / `sensor_read` / `sensor_stop` | `tests/android_surface.test.js`, `tests/sensor_kinds.test.js` | `sensor` |
+| camera | `camera_open` / `camera_seq` / `camera_grab` / `camera_still` / `camera_close` | `tests/android_surface.test.js` | `camera` |
+| location | `gps` | `tests/android_surface.test.js` | `location` |
+| microphone | `record_start` / `record_stop` | `tests/android_surface.test.js` | `mic` |
+| vibration | `vibrate` / `vibrate_pattern` / `vibrate_stop` | `tests/android_surface.test.js` | `vibrate` |
+| battery | `battery` | `tests/android_surface.test.js` | `battery`, compared with `dumpsys battery` |
+| clipboard | `clipboard_set` / `clipboard_get` | `tests/android_surface.test.js` | `clipboard` |
+| notifications | `notify` | `tests/android_surface.test.js` | `notify` |
+| files through the picker | `pick` / `save_document` | `tests/android_surface.test.js` | `pick`, `save_document` |
+| network state | `net` | `tests/android_surface.test.js` | `net`, compared with `dumpsys connectivity` |
+
+Nothing in this table is a claim about a particular phone. A device row means the check exists and
+runs on a booted device; whether it has passed on his phone is in the run's own evidence, one PASS
+or FAIL line per assertion, and the script's header says what an emulator cannot prove (synthetic
+sensors, a test-pattern camera, a fixed mock location).
 
 ### Scheduled work: what a schedule promises
 

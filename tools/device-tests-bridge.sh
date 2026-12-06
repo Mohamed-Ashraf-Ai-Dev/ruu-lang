@@ -245,6 +245,15 @@ if want_check version; then
         *camera*) pass "version: this build has the camera service" ;;
         *) fail "version: this build has no camera service ($v)" ;;
       esac
+      # The services the hardware checks below drive, named one at a time. rec was missing from this
+      # list for a while and from SERVICES too, and a wrapper without it answers "unknown_service"
+      # for the mic, which reads on a device as a broken microphone rather than a missing build.
+      for svc in sensor_watch sensor sensor_stop camera gps rec vibrate battery net clipset clipget notify pick; do
+        case " $v " in
+          *" $svc "*) pass "version: this build has $svc" ;;
+          *) fail "version: this build has no $svc ($v)" ;;
+        esac
+      done
     fi
     # The identity goes into the evidence, so a run can be checked against the build it claims, and
     # the APK's own hash is read off the device and compared with what the wrapper reports: a run
@@ -462,15 +471,34 @@ if want_check camera; then
 fi
 
 if want_check sensor; then
-  section "sensors: watch, read, stop"
+  section "sensors: watch, sample, read, stop, for every kind a program can ask for"
   start_app || fail "sensor: the app did not start"
-  for k in accel gyro compass; do
+  # All six kinds, not the three this check used to cover: accel, gyro, mag, compass, light and
+  # proximity are what channel::sensor_watch documents, and a kind nobody exercised is a kind that
+  # breaks in silence. mag is the magnetometer itself; compass is the platform's fused azimuth.
+  for k in accel gyro mag compass light proximity; do
     a=$(req sensor_watch "$k|10")
-    want "sensor: watch $k" "ok" "$a"
+    case "$a" in
+      "ok "*) pass "sensor: watch $k -> ${a#ok }" ;;
+      no_*) skip "sensor: this device has no $k (${a})" ; continue ;;
+      *) fail "sensor: watch $k ($a)"; continue ;;
+    esac
     sleep 1
     v=$(req sensor "read $k")
     case "$v" in
-      "ok "*) unproven "sensor: read $k answers three numbers ($v) - the emulator's sensors are synthetic, so this proves the path and not the readings" ;;
+      "ok "*)
+        # Three integer fields, and the file the watch writes has to have lines in it: a read that
+        # answers while the listener never fired would be the wrapper making up numbers.
+        set -- $v
+        case "$2$3$4" in
+          ''|*[!0-9-]*) fail "sensor: read $k is not three integers ($v)" ;;
+          *) pass "sensor: read $k answers three integers" ;;
+        esac
+        n=$(get "sensor_$k.txt" | grep -c . )
+        if [ "${n:-0}" -ge 1 ]; then pass "sensor: $k wrote $n sample line(s) to files/sensor_$k.txt"
+        else fail "sensor: $k answered a read but wrote no sample line"; fi
+        unproven "sensor: $k values ($v) - an emulator's sensors are synthetic, so this proves the path and not the readings"
+        ;;
       *) fail "sensor: read $k ($v)" ;;
     esac
     a=$(req sensor_stop "$k")
@@ -478,8 +506,78 @@ if want_check sensor; then
   done
   # A kind the phone does not have is an error that names it, not a silent zero.
   a=$(req sensor_watch "nosuchsensor|10")
-  want "sensor: an unknown kind is refused" "error" "$a"
+  case "$a" in
+    *unknown_kind*accel*) pass "sensor: an unknown kind is refused and the refusal lists the kinds ($a)" ;;
+    error*) fail "sensor: an unknown kind is refused but the refusal does not list the kinds ($a)" ;;
+    *) fail "sensor: an unknown kind was not refused ($a)" ;;
+  esac
   shot sensor
+fi
+
+if want_check battery; then
+  section "battery: the level, charging and plug, checked against the system's own number"
+  start_app || fail "battery: the app did not start"
+  a=$(req battery)
+  case "$a" in
+    "ok "*) pass "battery: answered ($a)" ;;
+    *) fail "battery: ($a)"; a="" ;;
+  esac
+  if [ -n "$a" ]; then
+    lvl=$(printf '%s' "$a" | sed -n 's/.*level=\(-*[0-9]*\).*/\1/p')
+    chg=$(printf '%s' "$a" | sed -n 's/.*charging=\([01]\).*/\1/p')
+    plg=$(printf '%s' "$a" | sed -n 's/.*plugged=\([a-z]*\).*/\1/p')
+    case "$lvl" in
+      ''|*[!0-9-]*) fail "battery: no level in the reply ($a)" ;;
+      *) if [ "$lvl" -ge 0 ] && [ "$lvl" -le 100 ]; then pass "battery: level $lvl is a percentage"
+         else fail "battery: level $lvl is not 0..100"; fi ;;
+    esac
+    case "$chg" in 0|1) pass "battery: charging=$chg" ;; *) fail "battery: no charging field ($a)" ;; esac
+    case "$plg" in ac|usb|wireless|none) pass "battery: plugged=$plg" ;; *) fail "battery: plugged=$plg is not a plug kind" ;; esac
+    # The system's own number, read from outside the app. Within one point, because the level can
+    # move between the two reads; a wider gap is the bridge reporting something else entirely.
+    sys=$("$ADB" shell dumpsys battery 2>/dev/null | tr -d '\r' | sed -n 's/^ *level: *\([0-9]*\).*/\1/p' | head -1)
+    case "$sys" in
+      ''|*[!0-9]*) skip "battery: this device's dumpsys battery reported no level to compare against" ;;
+      *) d=$((lvl - sys)); [ "$d" -lt 0 ] && d=$((-d))
+         if [ "$d" -le 1 ]; then pass "battery: the bridge's $lvl matches the system's $sys"
+         else fail "battery: the bridge says $lvl and the system says $sys"; fi ;;
+    esac
+  fi
+fi
+
+if want_check net; then
+  section "net: connected, what kind, metered, checked against the system's default network"
+  start_app || fail "net: the app did not start"
+  a=$(req net)
+  case "$a" in
+    "ok "*) pass "net: answered ($a)" ;;
+    *) fail "net: ($a)"; a="" ;;
+  esac
+  if [ -n "$a" ]; then
+    conn=$(printf '%s' "$a" | sed -n 's/.*connected=\([01]\).*/\1/p')
+    kind=$(printf '%s' "$a" | sed -n 's/.*kind=\([a-z0-9_-]*\).*/\1/p')
+    met=$(printf '%s' "$a" | sed -n 's/.*metered=\([01]\).*/\1/p')
+    case "$conn" in 0|1) pass "net: connected=$conn" ;; *) fail "net: no connected field ($a)" ;; esac
+    case "$met" in 0|1) pass "net: metered=$met" ;; *) fail "net: no metered field ($a)" ;; esac
+    case "$kind" in
+      '') fail "net: no kind field ($a)" ;;
+      none) if [ "$conn" = 0 ]; then pass "net: no network, and the kind agrees"
+            else fail "net: connected=1 while the kind says none"; fi ;;
+      *) if [ "$conn" = 1 ]; then pass "net: kind=$kind while connected"
+         else fail "net: kind=$kind while connected=0"; fi ;;
+    esac
+    # Independent: the system's default network. Only asserted when dumpsys answers in a shape this
+    # script recognises, because a parse that guesses is how a check starts failing for the wrong
+    # reason on a device nobody is holding.
+    sys=$("$ADB" shell dumpsys connectivity 2>/dev/null | tr -d '\r' | grep -m1 'Active default network' || true)
+    case "$sys" in
+      '') skip "net: this device's dumpsys connectivity did not report a default network to compare against" ;;
+      *none*) if [ "$conn" = 0 ]; then pass "net: the system reports no default network either"
+               else fail "net: the bridge says connected=1, the system says no default network"; fi ;;
+      *) if [ "$conn" = 1 ]; then pass "net: the system reports a default network too"
+         else fail "net: the bridge says connected=0, the system reports a default network"; fi ;;
+    esac
+  fi
 fi
 
 if want_check notify; then
