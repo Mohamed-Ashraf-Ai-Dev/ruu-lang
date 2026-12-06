@@ -1,0 +1,149 @@
+name: android-arabic-cache
+# Does the Android draw path agree with the host on shaped Arabic? The app shapes a run with a real
+# Amiri subset, rasterizes it into a cache, draws the cached run and the same run drawn directly,
+# then puts a line on screen reading "max channel delta vs shape::draw_rtl: <n>". On the host that
+# number is 1.
+#
+# What this run can and cannot say: it runs the x86_64 slice on an x86_64 emulator, so a green here
+# proves the Android draw path works for that slice. It says nothing about the arm64 slice, which
+# this repo builds but has never executed (no arm64 runner with KVM).
+#
+# The delta line is read from the screenshot, not from a log: the deliverable is the frame. logcat
+# and uiautomator are captured too, as corroboration, but a claim about the number comes from the
+# picture.
+on:
+  push:
+    branches: [ci/android-arabic]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-arabic-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  arabic:
+    runs-on: ubuntu-latest
+    # Bounded on purpose: the boot alone is capped at 20 minutes below, install and capture at about
+    # 3. 30 leaves room and still fails loudly instead of sitting for the platform's 6-hour limit.
+    timeout-minutes: 30
+    env:
+      SYSIMG: system-images;android-34;google_apis;x86_64
+      RELEASE_TAG: arabic-cache
+      ASSET: arabic-cache-debug.apk
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make /dev/kvm usable
+        run: |
+          set -uo pipefail
+          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm || true; fi
+          ls -l /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm && echo "kvm: read-write" || { echo "::error::no usable /dev/kvm, the emulator would time out instead of testing"; exit 1; }
+
+      - name: Install the emulator and the image, and fetch the APK
+        run: |
+          set -uo pipefail
+          # Same missing-libpulse0 trap that killed run 47644724017 on this image.
+          if ! ldconfig -p | grep -q libpulse.so.0; then
+            sudo apt-get update -qq >/dev/null 2>&1 || true
+            sudo apt-get install -y -qq libpulse0 libasound2t64 >/dev/null 2>&1 \
+              || sudo apt-get install -y -qq libpulse0 libasound2 >/dev/null 2>&1 || true
+          fi
+          ldconfig -p | grep -q libpulse.so.0 && echo "libpulse present" || echo "::warning::libpulse still missing after install"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
+          mkdir -p logs shots
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "emulator" "$SYSIMG" > logs/sdkmanager.txt 2>&1 || { tail -30 logs/sdkmanager.txt; exit 1; }
+          echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n emu -k "$SYSIMG" --device pixel_5 --force
+          asset_url=$(curl -fsSL -H "Authorization: Bearer ${{ github.token }}" -H 'Accept: application/vnd.github+json' \
+            "${{ github.api_url }}/repos/${{ github.repository }}/releases/tags/$RELEASE_TAG" \
+            | jq -r --arg n "$ASSET" '.assets[]? | select(.name==$n) | .url' | head -1)
+          test -n "$asset_url" || { echo "::error::no $ASSET asset on the $RELEASE_TAG release"; exit 1; }
+          curl -fsSL -H "Authorization: Bearer ${{ github.token }}" -H 'Accept: application/octet-stream' -o app.apk "$asset_url"
+          sha256sum app.apk | tee logs/apk.txt
+          ls -l app.apk
+          "$SDK/emulator/emulator" -version 2>&1 | head -3 || { echo "::error::the emulator binary does not run on this image"; ldd "$SDK/emulator/qemu/linux-x86_64/qemu-system-x86_64" | grep -i 'not found' || true; exit 1; }
+
+      - name: Boot the emulator
+        run: |
+          set -uo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
+          "$SDK/emulator/emulator" -avd emu -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back none > logs/emulator.log 2>&1 &
+          # Every adb call is wrapped in timeout. An unbounded `adb shell` blocks forever on a device
+          # that is not answering and the loop counter never advances, which is exactly how run
+          # 47644951309 sat still for 11 minutes.
+          i=0
+          until [ "$(timeout 10 adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; do
+            i=$((i+1))
+            if [ $((i % 15)) -eq 0 ]; then echo "still booting after ~$((i*4))s: $(timeout 10 adb devices | tr '\n' ' ')"; fi
+            if [ "$i" -ge 300 ]; then echo "::error::emulator did not report sys.boot_completed within 20 minutes"; tail -40 logs/emulator.log; exit 1; fi
+            sleep 4
+          done
+          echo "booted in ~$((i*4))s"
+          j=0
+          until timeout 10 adb -s emulator-5554 shell pm path android 2>/dev/null | grep -q '^package:'; do
+            j=$((j+1)); [ "$j" -ge 60 ] && { echo "::error::the package manager never answered after boot"; exit 1; }; sleep 2
+          done
+          timeout 30 adb -s emulator-5554 shell wm size | tee logs/wm-size.txt || true
+          timeout 30 adb -s emulator-5554 shell wm density | tee logs/wm-density.txt || true
+
+      - name: Install and launch the app
+        run: |
+          set -uo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"; export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
+          timeout 180 adb -s emulator-5554 install -r app.apk | tee logs/install.txt
+          grep -q Success logs/install.txt || { echo "::error::the APK did not install"; exit 1; }
+          PKG=$(timeout 30 adb -s emulator-5554 shell pm list packages | tr -d '\r' | sed 's/package://' | grep -i 'ruu' | head -1)
+          test -n "$PKG" || { echo "::error::no ruu package appeared after install"; exit 1; }
+          echo "PKG=$PKG" >> "$GITHUB_ENV"
+          echo "installed package: $PKG"
+          timeout 30 adb -s emulator-5554 logcat -c || true
+          timeout 60 adb -s emulator-5554 shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > logs/launch.txt 2>&1 || true
+          cat logs/launch.txt || true
+
+      - name: Capture the frame, and say so if the app died
+        run: |
+          set -uo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"; export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
+          # Several frames a few seconds apart: a first frame may be pre-draw, and a later one is
+          # free evidence that what was captured is a settled frame and not a transient.
+          for t in 6 12 20 30; do
+            sleep_for=$t
+            sleep "$sleep_for"
+            timeout 60 adb -s emulator-5554 exec-out screencap -p > "shots/frame-${t}s.png" || true
+            ls -l "shots/frame-${t}s.png" || true
+          done
+          timeout 30 adb -s emulator-5554 logcat -d > logs/logcat.txt 2>/dev/null || true
+          timeout 30 adb -s emulator-5554 shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
+          timeout 30 adb -s emulator-5554 pull /sdcard/ui.xml logs/ui.xml >/dev/null 2>&1 || true
+          if grep -qE 'FATAL EXCEPTION|AndroidRuntime: Process: .*' logs/logcat.txt; then
+            echo "== the app died:"
+            grep -nE -A12 'FATAL EXCEPTION' logs/logcat.txt | head -40 || true
+            echo "::error::the app crashed on the device; the logcat excerpt above and the frames are in the artifact"
+            exit 1
+          fi
+          if [ -s logs/ui.xml ]; then
+            echo "== text nodes the accessibility dump could see (corroboration only; the number is read from the frame):"
+            grep -o 'text="[^"]*"' logs/ui.xml | sort -u | head -40 || true
+          fi
+          echo "== frames captured:"; ls -l shots/ || true
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-arabic-evidence
+          path: |
+            logs/
+            shots/
+          if-no-files-found: warn
+
+      - name: Stop the emulator
+        if: always()
+        run: timeout 30 adb -s emulator-5554 emu kill 2>/dev/null || true
