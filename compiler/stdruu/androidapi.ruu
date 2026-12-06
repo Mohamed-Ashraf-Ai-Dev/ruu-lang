@@ -83,6 +83,13 @@
 //   until the process dies. A handle keeps its object alive: release an Activity or a Context
 //   handle when the program is done with it, or it leaks.
 //
+//   The cap is the contract and it does not grow: it is a fixed number in the wrapper, not a flag.
+//   A loop over a big collection holds a few handles and releases each one inside the loop (the
+//   cursor, the row, the value it read), copying what it needs into Ruu values as it goes. A loop
+//   that keeps every row needs a different design, not a bigger table. The error names the place it
+//   surfaced: too_many_handles n=128 cap=128, at the call that would have exceeded the cap.
+//   live_handles() before and after a loop is how a program shows it is not leaking.
+//
 // ERRORS
 //   Err(e) with core::error_code(e) = "androidapi::<code>", where <code> is one of:
 //   no_class, no_method, no_field, not_static, not_instance, not_public, final_field, bad_arg,

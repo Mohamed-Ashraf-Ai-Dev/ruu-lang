@@ -278,6 +278,18 @@ next object past it answers `too_many_handles`, so a missing `release()` shows u
 instead of silent growth. A handle keeps its object alive, so a held Activity handle holds the
 Activity.
 
+**The cap is the contract, not a setting.** 128 is a fixed number in the wrapper (`HANDLE_CAP` in
+Bridge.java): it is not a flag, it does not follow the heap, and it does not grow. A program that
+walks a big collection keeps a small fixed set of handles and releases each one inside the loop: the
+cursor, the row, the value it read, then `release` on the row before the next one. A loop that keeps
+every row it has seen needs a different design, not a bigger table: copy what it needs into Ruu
+values as it goes (a string, a number, a bool) and release the object. The failure is legible when it
+happens: `too_many_handles n=128 cap=128`, at the call that would have exceeded the cap, which is
+where the leak surfaced and not necessarily where it started. `live_handles()` before and after a
+loop is how a program shows it is not leaking. Raising the number is a wrapper change and a dex
+rebuild, so it is a decision and not a runtime option; a program that needs more than a page of live
+objects at once should be restructured before that number is touched.
+
 **When the wrapper does not answer.** A request waits 10 s and then returns
 `androidapi::no_wrapper` for every op in it. It never blocks forever and never returns a made-up
 value. An APK whose `classes.dex` predates this service answers `unknown_service`, which the module
