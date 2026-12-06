@@ -5,6 +5,7 @@
 // won. Two textures is where a single slot still looks like it works, so this holds the named-image
 // path (gpu::img_upload, one id per upload, gpu::tex_bind by id) to four: four uploads, four quads
 // in one batch, four readbacks, each showing its own colour and not another texture's.
+import { hostShim } from './_shim.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -15,8 +16,8 @@ import { spawnSync } from 'node:child_process';
 import { llvmInternals } from '../compiler/backend/llvm.js';
 
 const zig = llvmInternals.findZig();
-const shim = process.env.RUU_SHIMENV;
-const opts = { skip: (!zig && 'Zig unavailable') || (!shim && 'set RUU_SHIMENV=/path/libshimenv.a') };
+const shim = hostShim();
+const opts = { skip: (!zig && 'Zig unavailable') || (!shim && 'no zig to build fb/shim_env.c') };
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dir = mkdtempSync(join(tmpdir(), 'ruu-tex4-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));

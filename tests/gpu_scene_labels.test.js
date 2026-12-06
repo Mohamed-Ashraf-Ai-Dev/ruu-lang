@@ -4,6 +4,7 @@
 // label must fit its cell horizontally, sit on the label row, and stay clear of the element rect
 // above it. The program checks it on every run (and in RUU_SCENE_CHECK=1, which stops before any
 // GPU work), so this test needs no surface and no screenshot.
+import { hostShim } from './_shim.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
@@ -18,10 +19,10 @@ const have = (cmd, args) => {
   try { execFileSync(cmd, args, { stdio: 'ignore' }); return true; } catch { return false; }
 };
 const zig = process.env.RUU_ZIG ? have(process.env.RUU_ZIG, ['version']) : have('zig', ['version']);
-const shim = process.env.RUU_SHIMENV;
+const shim = hostShim();
 
 test('every label in the gpu scene demo fits its own cell and clears its element', {
-  skip: !zig || !shim || !existsSync(shim) ? 'set RUU_ZIG and RUU_SHIMENV=/path/libshimenv.a' : false,
+  skip: !zig || !shim || !existsSync(shim) ? 'no zig to build fb/shim_env.c' : false,
   timeout: 120000,
 }, () => {
   const out = mkdtempSync(join(tmpdir(), 'ruu-scene-'));

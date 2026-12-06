@@ -4,6 +4,7 @@
 // 1 and the "it was down" edge never happens. That is why the GPU demo's repaint branch never ran
 // and a recreated window came back showing the previous frame. The runtime now counts surface
 // changes; this pins the contract on the host shim (same semantics as the device runtime).
+import { hostShim } from './_shim.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
@@ -12,10 +13,10 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const zig = process.env.RUU_ZIG;
-const shim = process.env.RUU_SHIMENV;
+const shim = hostShim();
 const dir = mkdtempSync(join(tmpdir(), 'ruu-surfgen-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
-const skip = !zig || !shim || !existsSync(shim) ? 'set RUU_ZIG and RUU_SHIMENV=/path/libshimenv.a' : false;
+const skip = !zig || !shim || !existsSync(shim) ? 'no zig to build fb/shim_env.c' : false;
 
 test('the surface generation changes on every surface change and not on a ready() poll', { skip }, () => {
   const app = join(dir, 'gen.ruu');

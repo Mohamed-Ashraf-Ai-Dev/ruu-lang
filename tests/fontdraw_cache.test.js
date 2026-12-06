@@ -9,6 +9,7 @@
 // When the cache gets a bound and a policy (after the rule work lands in the compiler lane), the
 // second test is the place to state that policy: what the bound is, what happens at it, and how a
 // program can see that a bake had to evict.
+import { hostShim } from './_shim.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -19,8 +20,8 @@ import { llvmInternals } from '../compiler/backend/llvm.js';
 
 const zig = llvmInternals.findZig();
 // gfx:: programs need the host framebuffer shim, the same one the kit suites take from RUU_SHIMENV.
-const shim = process.env.RUU_SHIMENV;
-const opts = { skip: (!zig && 'Zig unavailable') || (!shim && 'set RUU_SHIMENV=/path/libshimenv.a') };
+const shim = hostShim();
+const opts = { skip: (!zig && 'Zig unavailable') || (!shim && 'no zig to build fb/shim_env.c') };
 const dir = mkdtempSync(join(tmpdir(), 'ruu-fdcache-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 

@@ -1,3 +1,4 @@
+import { hostShim } from './_shim.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
@@ -34,8 +35,8 @@ test('the Android build policy grants os::env/os::args and open fs', () => {
 });
 
 const zig = process.env.RUU_ZIG;
-const shim = process.env.RUU_SHIMENV; // host libshimenv.a (ruu_gfx_* on a host framebuffer)
-test('first frame is reached under the Android default policy (no os::denied trap)', { skip: !zig || !shim || !existsSync(shim) ? 'set RUU_ZIG and RUU_SHIMENV=/path/libshimenv.a' : false }, () => {
+const shim = hostShim();
+test('first frame is reached under the Android default policy (no os::denied trap)', { skip: !zig || !shim || !existsSync(shim) ? 'no zig to build fb/shim_env.c' : false }, () => {
   const app = join(dir, 'app.ruu');
   writeFileSync(app, `extern "C" fn ruu_gfx_ready() -> int64;
 extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
@@ -78,7 +79,7 @@ test('android build refuses --net-allow without the INTERNET permission', () => 
 // nothing at install time says why. The same class of bug is any undefined symbol whose
 // providing library is missing from DT_NEEDED, so this checks every undefined symbol against
 // the bionic library that provides it.
-test('every undefined symbol in libprogram.so has its bionic provider in DT_NEEDED', { skip: !zig || !shim || !existsSync(shim) ? 'set RUU_ZIG and RUU_SHIMENV=/path/libshimenv.a' : false }, () => {
+test('every undefined symbol in libprogram.so has its bionic provider in DT_NEEDED', { skip: !zig || !shim || !existsSync(shim) ? 'no zig to build fb/shim_env.c' : false }, () => {
   const app = join(dir, 'libs.ruu');
   writeFileSync(app, `extern "C" fn ruu_gfx_ready() -> int64;
 extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);

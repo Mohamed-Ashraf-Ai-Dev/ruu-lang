@@ -105,3 +105,20 @@ test('a third word on build android and an extra word on site build are refused'
     assert.ok(r.stderr.includes('extra'), `${args.join(' ')}: the message must name the word it drops`);
   }
 });
+
+// The shape that breaks in the real world: a built artifact on every backend, given a word with a
+// space, an empty string, a leading dash, a lone dash and non-ASCII. Plain words would not have
+// shown a split on whitespace, a dropped empty argument or an option-looking word eaten.
+test('a built artifact keeps a spaced word, an empty string, dashes and non-ASCII on js, wasm and llvm', { skip: !haveZig && 'no zig' }, () => {
+  const tricky = ['one', 'two words', '', '--flag', '-', '-o', 'é'];
+  const want = `len 7\narg 0 [one]\narg 1 [two words]\narg 2 []\narg 3 [--flag]\narg 4 [-]\narg 5 [-o]\narg 6 [é]\n`;
+  for (const backend of ['js', 'wasm', 'llvm']) {
+    const out = join(dir, `tricky-${backend}`);
+    const b = ruu('build', '--cap=args', `--backend=${backend}`, `--out=${out}`, file);
+    assert.equal(b.status, 0, `${backend}: ${b.stderr}`);
+    const r = backend === 'llvm'
+      ? spawnSync(join(out, 'program'), tricky, { encoding: 'utf8' })
+      : spawnSync(process.execPath, [join(out, 'program.mjs'), ...tricky], { encoding: 'utf8' });
+    assert.equal(r.stdout, want, backend);
+  }
+});

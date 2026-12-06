@@ -7,6 +7,7 @@
 // shadowed box whose shadow reaches down to that point. Above the shape's own antialiased
 // edge the two columns must be identical, and on the background the shadow must have done
 // something - otherwise this test would pass by drawing nothing.
+import { hostShim } from './_shim.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, existsSync } from 'node:fs';
@@ -14,10 +15,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-const ZIG = process.env.RUU_ZIG, SHIM = process.env.RUU_SHIMENV;
+const ZIG = process.env.RUU_ZIG, SHIM = hostShim();
 const ready = ZIG && SHIM && existsSync(SHIM);
 
-test('a shadow does not change the pixels of a shape drawn before it', { skip: !ready && 'set RUU_ZIG and RUU_SHIMENV' }, () => {
+test('a shadow does not change the pixels of a shape drawn before it', { skip: !ready && 'set RUU_ZIG' }, () => {
   const d = mkdtempSync(join(tmpdir(), 'ruu-shadow-'));
   const ruu = new URL('../bin/ruu.js', import.meta.url).pathname;
   const src = new URL('./kit/shadow_silhouette/main.ruu', import.meta.url).pathname;

@@ -1,3 +1,4 @@
+import { hostShim } from './_shim.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, existsSync } from 'node:fs';
@@ -14,12 +15,12 @@ import { spawnSync } from 'node:child_process';
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
 const zig = process.env.RUU_ZIG;
-const shim = process.env.RUU_SHIMENV;
+const shim = hostShim();
 const app = join(root, 'examples', 'kit-demo', 'texttest.ruu');
 const dir = mkdtempSync(join(tmpdir(), 'ruu-ink-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 
-test('every printable ASCII char, Latin ligature sequence, accented char and Arabic glyph paints ink', { skip: !zig || !shim || !existsSync(shim) ? 'set RUU_ZIG and RUU_SHIMENV=/path/libshimenv.a' : false }, () => {
+test('every printable ASCII char, Latin ligature sequence, accented char and Arabic glyph paints ink', { skip: !zig || !shim || !existsSync(shim) ? 'no zig to build fb/shim_env.c' : false }, () => {
   const out = join(dir, 'build');
   const b = spawnSync('node', [join(root, 'bin', 'ruu.js'), 'build', app, '--backend=llvm', `--link=${shim}`, '--cap=env', `--out=${out}`], { encoding: 'utf8', env: process.env, cwd: root });
   assert.equal(b.status, 0, b.stderr);
@@ -35,7 +36,7 @@ test('every printable ASCII char, Latin ligature sequence, accented char and Ara
 // widgettest.ruu lays out the gpu2 widget card, the kit demo's stretched button row and the
 // longest demo label, draws every text run on its own canvas, and asserts each run's ink lies
 // fully inside the rect of the widget that owns it.
-test('every widget label paints inside its own widget rect', { skip: !zig || !shim || !existsSync(shim) ? 'set RUU_ZIG and RUU_SHIMENV=/path/libshimenv.a' : false }, () => {
+test('every widget label paints inside its own widget rect', { skip: !zig || !shim || !existsSync(shim) ? 'no zig to build fb/shim_env.c' : false }, () => {
   const out = join(dir, 'widgetbuild');
   const b = spawnSync('node', [join(root, 'bin', 'ruu.js'), 'build', join(root, 'examples', 'kit-demo', 'widgettest.ruu'), '--backend=llvm', `--link=${shim}`, '--cap=env', `--out=${out}`], { encoding: 'utf8', env: process.env, cwd: root });
   assert.equal(b.status, 0, b.stderr);

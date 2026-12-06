@@ -1,3 +1,4 @@
+import { hostShim } from './_shim.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
@@ -96,14 +97,14 @@ test('the activity descriptor is found by the binary search Android performs', (
 });
 
 const zig = process.env.RUU_ZIG;
-const shim = process.env.RUU_SHIMENV;
+const shim = hostShim();
 const dir = mkdtempSync(join(tmpdir(), 'ruu-dex-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 
 // Three package names of different lengths (shorter, longer, and much longer than
 // the wrapper's dev.ruu.app0): each APK must carry the template dex unchanged and
 // name the wrapper activity by its full class name.
-test('classes.dex is identical for any package name and the activity resolves', { skip: !zig || !shim || !existsSync(shim) ? 'set RUU_ZIG and RUU_SHIMENV=/path/libshimenv.a' : false }, () => {
+test('classes.dex is identical for any package name and the activity resolves', { skip: !zig || !shim || !existsSync(shim) ? 'no zig to build fb/shim_env.c' : false }, () => {
   const app = join(dir, 'app.ruu');
   writeFileSync(app, `fn main() { print("hi"); }\n`);
   const pkgs = ['dev.ruu.a', 'dev.ruu.kitdemo', 'com.example.verylongpackagename.app'];

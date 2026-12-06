@@ -6,6 +6,7 @@
 //
 // The check is only worth anything if the two paths actually draw something, so the ink counts it
 // prints are asserted too: a comparison of two blank frames would pass and prove nothing.
+import { hostShim } from './_shim.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -16,8 +17,8 @@ import { spawnSync } from 'node:child_process';
 import { llvmInternals } from '../compiler/backend/llvm.js';
 
 const zig = llvmInternals.findZig();
-const shim = process.env.RUU_SHIMENV;
-const opts = { skip: (!zig && 'Zig unavailable') || (!shim && 'set RUU_SHIMENV=/path/libshimenv.a') };
+const shim = hostShim();
+const opts = { skip: (!zig && 'Zig unavailable') || (!shim && 'no zig to build fb/shim_env.c') };
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dir = mkdtempSync(join(tmpdir(), 'ruu-atlas-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));

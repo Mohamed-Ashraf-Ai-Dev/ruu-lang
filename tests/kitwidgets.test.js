@@ -1,6 +1,7 @@
 // Host tests for kitscroll, kitbutton, kittext (+ kitscrolldraw, kittext_gpu adapter).
 // Pure-logic fixtures need only RUU_ZIG; draw/adapter fixtures also need RUU_SHIMENV
 // (libshimenv.a built from fb/shim_env.c) and, for the adapter, engine/gpu/text_gpu.ruu.
+import { hostShim } from './_shim.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, existsSync, readdirSync, copyFileSync } from 'node:fs';
@@ -8,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-const ZIG = process.env.RUU_ZIG, SHIM = process.env.RUU_SHIMENV;
+const ZIG = process.env.RUU_ZIG, SHIM = hostShim();
 const ruu = new URL('../bin/ruu.js', import.meta.url).pathname;
 const fx = (n) => new URL('./kit/' + n, import.meta.url).pathname;
 const shimOk = !!SHIM && existsSync(SHIM);
@@ -93,7 +94,7 @@ test('kittext: default metrics bit-identical to kit, table metrics, runs', { ski
   assert.match(out, /mute_runs=0 restored=4 t1=hello/);
 });
 
-test('kitscrolldraw: clipped to the viewport, offset applied, clip restored', { skip: (!ZIG || !shimOk) && 'set RUU_ZIG and RUU_SHIMENV' }, () => {
+test('kitscrolldraw: clipped to the viewport, offset applied, clip restored', { skip: (!ZIG || !shimOk) && 'set RUU_ZIG' }, () => {
   const out = run(fx('widgets_draw/main.ruu'), { shim: true });
   assert.match(out, /top_in=4278190335\b/);   // red row inside the viewport
   for (const k of ['above', 'below', 'left', 's_above', 's_below', 'outer_cut']) {
@@ -114,7 +115,7 @@ const engine = new URL('../engine/gpu/', import.meta.url).pathname;
 // shared ones (gfx, comp, paths, tess, gpu, text_gpu) live in engine/gpu. The adapter test
 // needs both sets in one directory.
 const engineAndroid = new URL('../engine/gpu/android/', import.meta.url).pathname;
-test('kittext_gpu adapter: font metrics, CPU text runs, atlas build', { skip: (!ZIG || !shimOk || !existsSync(engine + 'text_gpu.ruu')) && 'needs RUU_ZIG, RUU_SHIMENV and engine/gpu/text_gpu.ruu' }, () => {
+test('kittext_gpu adapter: font metrics, CPU text runs, atlas build', { skip: (!ZIG || !shimOk || !existsSync(engine + 'text_gpu.ruu')) && 'needs RUU_ZIG and engine/gpu/text_gpu.ruu' }, () => {
   const d = mkdtempSync(join(tmpdir(), 'ruu-kitw-android-'));
   for (const f of readdirSync(engine)) if (f.endsWith('.ruu') && f !== 'gpu_main.ruu') copyFileSync(engine + f, join(d, f));
   for (const f of readdirSync(engineAndroid)) if (f.endsWith('.ruu') && f !== 'gpu_main.ruu') copyFileSync(engineAndroid + f, join(d, f));

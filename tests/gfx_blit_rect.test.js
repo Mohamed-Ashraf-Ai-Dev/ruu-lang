@@ -1,3 +1,4 @@
+import { hostShim } from './_shim.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
@@ -13,7 +14,7 @@ import { spawnSync } from 'node:child_process';
 // The host shim renders the same operation into a surface buffer and dumps it as PPM, so the
 // mapping can be checked pixel by pixel here.
 const zig = process.env.RUU_ZIG;
-const shim = process.env.RUU_SHIMENV;
+const shim = hostShim();
 const dir = mkdtempSync(join(tmpdir(), 'ruu-blitrect-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -29,7 +30,7 @@ function readPpm(path) {
   return { w, h, at };
 }
 
-test('ruu_gfx_blit_rect scales a canvas by whole pixels into the destination rect', { skip: !zig || !shim || !existsSync(shim) ? 'set RUU_ZIG and RUU_SHIMENV=/path/libshimenv.a' : false }, () => {
+test('ruu_gfx_blit_rect scales a canvas by whole pixels into the destination rect', { skip: !zig || !shim || !existsSync(shim) ? 'no zig to build fb/shim_env.c' : false }, () => {
   const app = join(dir, 'blit.ruu');
   // 2x2 canvas with four distinct colours, presented into the whole 4x4 surface.
   writeFileSync(app, `extern "C" fn ruu_gfx_fb_init(w: int64, h: int64) -> int64;
@@ -67,7 +68,7 @@ fn main() {
   for (const [x, y] of [[2, 2], [3, 2], [2, 3], [3, 3]]) assert.deepEqual(img.at(x, y), WHITE, `white block at ${x},${y}`);
 });
 
-test('ruu_gfx_blit_rect honours the destination offset, so a canvas can be centred', { skip: !zig || !shim || !existsSync(shim) ? 'set RUU_ZIG and RUU_SHIMENV=/path/libshimenv.a' : false }, () => {
+test('ruu_gfx_blit_rect honours the destination offset, so a canvas can be centred', { skip: !zig || !shim || !existsSync(shim) ? 'no zig to build fb/shim_env.c' : false }, () => {
   const app = join(dir, 'centre.ruu');
   writeFileSync(app, `extern "C" fn ruu_gfx_fb_init(w: int64, h: int64) -> int64;
 extern "C" fn ruu_gfx_fb_set(x: int64, y: int64, v: int64);

@@ -1,6 +1,7 @@
 // Host test of compiler/stdruu/kitdraw.ruu: draws a kit tree (card with rounded corners and
 // shadow, a scaled image, text) on the software canvas and checks sample pixels.
 // Needs RUU_ZIG and RUU_SHIMENV (host framebuffer shim, libshimenv.a built from fb/shim_env.c).
+import { hostShim } from './_shim.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, existsSync } from 'node:fs';
@@ -8,8 +9,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-const ZIG = process.env.RUU_ZIG, SHIM = process.env.RUU_SHIMENV;
-test('kitdraw card/shadow/image pixels', { skip: (!ZIG || !SHIM || !existsSync(SHIM)) && 'set RUU_ZIG and RUU_SHIMENV' }, () => {
+const ZIG = process.env.RUU_ZIG, SHIM = hostShim();
+test('kitdraw card/shadow/image pixels', { skip: (!ZIG || !SHIM || !existsSync(SHIM)) && 'set RUU_ZIG' }, () => {
   const d = mkdtempSync(join(tmpdir(), 'ruu-kitdraw-'));
   const ruu = new URL('../bin/ruu.js', import.meta.url).pathname;
   const src = new URL('./kitdraw/main.ruu', import.meta.url).pathname;
@@ -25,7 +26,7 @@ test('kitdraw card/shadow/image pixels', { skip: (!ZIG || !SHIM || !existsSync(S
   assert.ok(corner !== 862388223, 'rounded corner is not filled with the card colour');
 });
 
-test('kitdraw draws a leaf text inside its own padding', { skip: (!ZIG || !SHIM || !existsSync(SHIM)) && 'set RUU_ZIG and RUU_SHIMENV' }, () => {
+test('kitdraw draws a leaf text inside its own padding', { skip: (!ZIG || !SHIM || !existsSync(SHIM)) && 'set RUU_ZIG' }, () => {
   const d = mkdtempSync(join(tmpdir(), 'ruu-kitpad-'));
   const ruu = new URL('../bin/ruu.js', import.meta.url).pathname;
   const src = new URL('./kitdraw/pad.ruu', import.meta.url).pathname;

@@ -1,3 +1,4 @@
+import { hostShim } from './_shim.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
@@ -14,11 +15,11 @@ import { spawnSync } from 'node:child_process';
 // SHIM_LATE_SURFACE=1 makes the shim report 0 until the surface is up (ruu_gfx_ready, or the
 // lazy bring-up inside blit/swap), which is what a phone does. This test pins that contract.
 const zig = process.env.RUU_ZIG;
-const shim = process.env.RUU_SHIMENV;
+const shim = hostShim();
 const dir = mkdtempSync(join(tmpdir(), 'ruu-surface-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 
-test('the host shim reports no surface size until the surface is up (SHIM_LATE_SURFACE=1)', { skip: !zig || !shim || !existsSync(shim) ? 'set RUU_ZIG and RUU_SHIMENV=/path/libshimenv.a' : false }, () => {
+test('the host shim reports no surface size until the surface is up (SHIM_LATE_SURFACE=1)', { skip: !zig || !shim || !existsSync(shim) ? 'no zig to build fb/shim_env.c' : false }, () => {
   const app = join(dir, 'size.ruu');
   writeFileSync(app, `extern "C" fn ruu_gfx_ready() -> int64;
 extern "C" fn ruu_gfx_width() -> int64;
