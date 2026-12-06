@@ -630,8 +630,12 @@ function borrowClearedAt(g, callNode, i) {
 
 // onlyFieldReads, plus one more use that cannot carry the block out: the value passed by value to
 // a callee that owns and frees that parameter. Everything else vetoes exactly as before.
-function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared) {
+let FIELD_VETO = null; // why the last onlyFieldReadsOrDroppedArg call refused, for the RUU_DBG_FIELD line
+const FIELD_DBG = process.env.RUU_DBG_FIELD === '1' ? (...a) => console.error('[structfree]', ...a) : null;
+function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
   let mentions = 0, allowed = 0, ok = true;
+  let info = null;
+  if (tyName) { try { info = g.structInfo(tyName); } catch { info = null; } }
   const seen = new Set();
   const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
   const rootsAtName = (t) => {
@@ -661,7 +665,27 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared) {
       }
       if (took) { for (const a of n.args) if (!isP(a) && !consumed.includes(a)) walk(a); return; }
     }
-    if (n.type === 'Assign' && rootsAtName(n.target)) { ok = false; return; }
+    if (n.type === 'Assign' && rootsAtName(n.target)) {
+      // A write to a SCALAR field of the local keeps no pointer and cannot orphan a payload, so it
+      // is a field mention like a read of that field. A write to a field whose type owns memory
+      // replaces the value this block owns, which is a transfer the block cannot see, so it vetoes.
+      // The type comes from the struct's DECLARATION, never from the right-hand side: `c.cx0 = 0`
+      // and `c.cx0 = some_int_local` both allow, `c.px = vec` and `c.px = Vec::new()` both veto.
+      // An unresolved field type keeps the veto: a veto is a leak, and a leak is the safe direction.
+      let ft = n.target;
+      while (ft && ft.type === 'Paren') ft = ft.expr;
+      if (ft && ft.type === 'Field' && isP(ft.object)) {
+        const fty = info?.fields?.find((f) => f.name === ft.name)?.ty;
+        const rendered = String(typeName(fty) ?? fty?.name ?? '');
+        const scalar = !!fty && ((fty.k === 'prim' && !/^(string|bytes)$/.test(rendered)) || fty.k === 'enum');
+        if (scalar) { mentions++; allowed++; walk(n.value); return; }
+        FIELD_VETO = 'assign-to-field ' + ft.name + ' (' + rendered + ')';
+      } else {
+        FIELD_VETO = 'assign-to-local';
+      }
+      ok = false;
+      return;
+    }
     // A return hands the block out only when the returned value IS the struct. Returning a field
     // read copies the field out, which is what any other field read does - a parameter whose body
     // ends in `return s.a` owns nothing on the way out.
@@ -4990,7 +5014,7 @@ class FnGen {
       // restricted to fresh Vecs bound earlier in the same block that the closure only reads
       // through the Vec whitelist, so freeing the value cannot pull memory out from under anyone.
       // A struct local built by its literal owns a fresh block; free it when only its fields are read.
-      if (st.init.type === 'StructLit' && !movedFieldLocal(this.g, this.curFn, st.name) && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest)) {
+      if (st.init.type === 'StructLit' && !movedFieldLocal(this.g, this.curFn, st.name) && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, undefined, st.init.ty?.name)) {
         st.freeStructAtEnd = true;
         // The block alone is not the whole value: a field that holds a Vec owns a block and a
         // buffer of its own, and freeing only the struct leaked both on every pass.
@@ -5002,7 +5026,7 @@ class FnGen {
       // reach it. That is the case isScalarVecAliasRead already frees for a Vec of scalars, and it
       // is the same rule; onlyFieldReadsOrDroppedArg is the refusal, so a binding that is carried
       // out of the block keeps its block.
-      if (this.isAggAliasRead(st.init) && !movedFieldLocal(this.g, this.curFn, st.name) && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest)) {
+      if (this.isAggAliasRead(st.init) && !movedFieldLocal(this.g, this.curFn, st.name) && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, undefined, st.init.ty?.name)) {
         st.freeStructAtEnd = true;
         st.freeStructFields = ownedStructFieldFreesFromType(this.g, st.init.ty.name, st.name, tail ? [rest, tail] : rest);
       }
@@ -5022,7 +5046,13 @@ class FnGen {
         // only its fields are read, it is passed by value to a callee that drops that parameter,
         // or it is borrowed by a callee that provably keeps nothing.
         const bc2 = (cn, i) => borrowClearedAt(this.g, cn, i);
-        if (proof && !movedFieldLocal(this.g, this.curFn, st.name) && onlyFieldReadsOrDroppedArg(this.g, st.name, scope2, bc2)) {
+        FIELD_VETO = null;
+        const okReads = onlyFieldReadsOrDroppedArg(this.g, st.name, scope2, bc2, proof ? proof.tyName : undefined);
+        const movedF = movedFieldLocal(this.g, this.curFn, st.name);
+        const takeFree = !!proof && !movedF && okReads;
+        if (FIELD_DBG) FIELD_DBG(this.curFn?.name ?? '?', st.name, proof ? proof.tyName : '-', 'free=' + takeFree,
+          'veto=' + (takeFree ? 'none' : (!proof ? 'no-fresh-return' : (movedF ? 'field-moved' : (FIELD_VETO ?? 'field-reads')))));
+        if (takeFree) {
           st.freeStructAtEnd = true;
           // The proof's literal fields when every return was a literal; otherwise the struct
           // definition's, which the returned-local proof has already shown are all owned.
