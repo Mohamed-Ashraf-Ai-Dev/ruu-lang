@@ -32,7 +32,9 @@ test('arabic: js backend shapes and reorders the same', () => {
   assert.equal(r.stdout.trim(), 'ALL PASS', r.stdout);
 });
 
-test('arabic: llvm backend shapes and reorders the same', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+test('arabic: llvm backend shapes and reorders the same', () => {
+  // A skip here left the llvm backend unshaped while the run read green; the toolchain is required.
+  assert.ok(ZIG, 'the llvm backend needs RUU_ZIG, and a skip would leave this backend unshaped');
   const out = join(dir, 'llvm');
   const b = spawnSync(process.execPath, [ruu, 'build', src, '--backend=llvm', `--out=${out}`], { env: { ...process.env, RUU_ZIG: ZIG }, encoding: 'utf8', timeout: 180000 });
   assert.equal(b.status, 0, (b.stdout + b.stderr).slice(-800));

@@ -1447,8 +1447,18 @@ jobs:
     # build gets wrong, 3 is the gate refusing to judge at all because the font, the corpus text or
     # the reference body moved. A refusal is not a build failure and it is not a pass either - the
     # job goes red saying which, because a gate that cannot refuse certifies whatever it is handed.
+    #
+    # 2 is not a pass either. "Every judged group matches, some positions the gate cannot judge" is
+    # a green over a subset, and a green over a subset is how a divergence stops being a bug: the
+    # job goes red and says which positions it could not judge.
+    #
+    # This job also shapes the corpus. The Arabic suites skipped on a missing RUU_ZIG or
+    # RUU_SHIMENV, so they could sit in this job reading green while nothing shaped anything; they
+    # now fail on absence and the toolchain is built here. tests/arabic_ink.test.js joins them when
+    # its golden is re-recorded against this build - until then its red belongs to that re-record
+    # and not to this job.
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -1463,17 +1473,56 @@ jobs:
       - name: Install fontTools
         run: pip install --quiet 'fonttools==4.65.0'
 
+      - name: Install zig ${{ env.ZIG_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          # The suites below build with this zig, so it has to be the version the rest of the run
+          # uses: a second version here would shape with a different compiler than the test job.
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
+            exit 1
+          fi
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      # Same shim, same reason, same -mcpu=baseline as the test job: an archive built for the
+      # runner's own CPU dies with SIGILL on a host without that instruction set, and the fault
+      # reads as a compiler bug inside a blend span.
+      - name: Build the font shim the Arabic suites link
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/shim"
+          "$RUNNER_TEMP/zig/zig" cc -O2 -mcpu=baseline -c fb/shim_env.c -o "$RUNNER_TEMP/shim/shim_env.o"
+          ar rcs "$RUNNER_TEMP/shim/libshimenv.a" "$RUNNER_TEMP/shim/shim_env.o"
+          ls -l "$RUNNER_TEMP/shim/libshimenv.a"
+          echo "RUU_SHIMENV=$RUNNER_TEMP/shim/libshimenv.a" >> "$GITHUB_ENV"
+
+      - name: Shape the corpus and compare it with the HarfBuzz reference
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -euo pipefail
+          node --test tests/arabic.test.js tests/arabic_hb.test.js
+
       - name: Judge every Arabic position against the font, then prove the gate can fail
         run: |
-          set -uo pipefail
+          # bash -e (the runner's shell) exits at the first non-zero command, which killed this step
+          # before `code=$?` could read the gate's exit code: on 9075774d3 the gate printed PASS and
+          # the job went red with no annotation and no message. The checks below decide the outcome,
+          # so -e is off here on purpose and every command's status is read explicitly.
+          set +euo pipefail
           out="$RUNNER_TEMP/arabic_gate.out"
-          python3 tools/arabic_font_gate.py --run --repo "$PWD" > "$out" 2>&1
+          dump="$RUNNER_TEMP/arabic_gate_dump.out"
+          python3 tools/arabic_font_gate.py --run --dump "$dump" --repo "$PWD" > "$out" 2>&1
           code=$?
           cat "$out"
           case "$code" in
             0) verdict="PASS - every lookup group matches the font" ;;
             1) verdict="FAIL - the build gets positions wrong" ;;
-            2) verdict="PASS WITH UNVERIFIED POSITIONS - every judged group matches, some positions the gate cannot judge" ;;
+            2) verdict="UNVERIFIED - every judged group matches, some positions the gate cannot judge, which is not a pass" ;;
             3) verdict="REFUSED - the fixtures are inconsistent or there was no dump, so NOTHING WAS JUDGED" ;;
             *) verdict="UNKNOWN - the gate exited $code, which is not one of its four codes" ;;
           esac
@@ -1495,7 +1544,7 @@ jobs:
           # cannot fail is worth nothing, so this runs every time the gate does.
           if [ "$code" -ne 3 ]; then
             python3 tools/arabic_font_gate.py --repo "$PWD" --prove \
-              --dump "$RUNNER_TEMP/arabic_gate_dump.out" > "$RUNNER_TEMP/arabic_prove.out" 2>&1
+              --dump "$dump" > "$RUNNER_TEMP/arabic_prove.out" 2>&1
             pcode=$?
             cat "$RUNNER_TEMP/arabic_prove.out"
             {
@@ -1514,11 +1563,15 @@ jobs:
             echo "::error::arabic positioning: $verdict"
             exit 1
           fi
+          if [ "$code" -eq 2 ]; then
+            echo "::error::arabic positioning: $verdict - a position the gate cannot judge is not a pass. Complete the fixture set, or make the gate say why it cannot judge that position."
+            exit 1
+          fi
           if [ "$code" -eq 3 ]; then
             echo "::error::arabic gate REFUSED to judge: the font, the corpus text or the reference body moved. This is not a build failure and not a pass - regenerate the reference with tools/gen_arabic_hb_ref.py against the font in the tree."
             exit 1
           fi
-          if [ "$code" -ne 0 ] && [ "$code" -ne 2 ]; then
+          if [ "$code" -ne 0 ]; then
             echo "::error::arabic gate exited $code, which is not one of its four codes"
             exit 1
           fi

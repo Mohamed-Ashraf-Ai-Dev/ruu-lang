@@ -54,7 +54,9 @@ function shimLib() {
   return o;
 }
 
-test('Arabic draw path paints the golden ink', { skip: !zig ? 'set RUU_ZIG' : false }, () => {
+test('Arabic draw path paints the golden ink', () => {
+  // No skip: a golden that does not run is a golden nobody checks, and this one read green that way.
+  assert.ok(zig, 'the ink golden needs RUU_ZIG (or a zig on PATH); its absence fails, it does not skip');
   const shim = shimLib();
   const out = join(dir, 'build');
   const b = spawnSync('node', [join(root, 'bin', 'ruu.js'), 'build', app, '--backend=llvm', `--link=${shim}`, '--cap=env', `--out=${out}`], { encoding: 'utf8', env: process.env, cwd: root, timeout: 180000 });

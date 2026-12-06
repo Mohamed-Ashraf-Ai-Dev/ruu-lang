@@ -807,7 +807,11 @@ def main():
         if out.returncode != 0:
             print('the build failed (exit %d):\n%s' % (out.returncode, out.stderr[-2000:]))
             return 1
-        dump_path = '/tmp/arabic_gate_dump.out'
+        # --dump with --run names where the fresh dump is written. Without this the path was fixed
+        # at /tmp/arabic_gate_dump.out, so a caller that built with --run and then asked --prove for
+        # its own dump path handed the gate a file that was never written: CI did exactly that, and
+        # the proof step died on the missing file instead of showing a mutation table.
+        dump_path = dump_path or '/tmp/arabic_gate_dump.out'
         open(dump_path, 'w').write(out.stdout)
         print('build     %s %s -> %s' % (repo, prog, dump_path))
     if not dump_path:

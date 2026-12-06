@@ -23,7 +23,12 @@ import { spawnSync } from 'node:child_process';
 
 const ZIG = process.env.RUU_ZIG, SHIM = process.env.RUU_SHIMENV;
 const root = new URL('..', import.meta.url).pathname;
-const skip = (!ZIG || !SHIM || !existsSync(SHIM)) && 'needs RUU_ZIG and RUU_SHIMENV';
+// Not a skip. This suite once read green while nothing shaped anything, because a missing toolchain
+// turned it into a skip that the run still counted as fine. The toolchain is part of what the suite
+// claims, so its absence is a failure that names the variable it wanted.
+if (!ZIG || !SHIM || !existsSync(SHIM)) {
+  throw new Error(`arabic shaping needs RUU_ZIG and RUU_SHIMENV (libshimenv.a built from fb/shim_env.c); got RUU_ZIG=${ZIG || 'unset'} RUU_SHIMENV=${SHIM || 'unset'}`);
+}
 const TOL_PX = 0.5, PX = 64;
 
 const refTxt = readFileSync(join(root, 'tests/arabic_hb/hb_reference_64px.txt'), 'utf8').split('\n');
@@ -92,7 +97,7 @@ function posDiff(P, i) {
   return null;
 }
 
-test('arabic vs HarfBuzz: glyph ids, 360 strings, strict', { skip }, () => {
+test('arabic vs HarfBuzz: glyph ids, 360 strings, strict', () => {
   const { G } = ours();
   const bad = [];
   for (let i = 0; i < 360; i++) if (JSON.stringify(G.get(i)) !== JSON.stringify(refG.get(i))) bad.push(i);
@@ -100,7 +105,7 @@ test('arabic vs HarfBuzz: glyph ids, 360 strings, strict', { skip }, () => {
   assert.deepEqual(bad, [], `${bad.length} of 360 strings differ in glyph ids: ${bad.join(',')}`);
 });
 
-test('arabic vs HarfBuzz: positions, all 360 strings, strict', { skip }, (t) => {
+test('arabic vs HarfBuzz: positions, all 360 strings, strict', (t) => {
   const { P } = ours();
   const diff = [];
   for (let i = 0; i < 360; i++) if (posDiff(P, i)) diff.push(i);
