@@ -20,7 +20,7 @@ function run(mode, extraEnv = {}, opts = {}) {
   const bin = join(d, 'bin');
   mkdirSync(bin);
   // A copy named adb, so the script finds it on PATH like a real one.
-  writeFileSync(join(bin, 'adb'), readFileSync(stub));
+  writeFileSync(join(bin, 'adb'), opts.stubText ?? readFileSync(stub, 'utf8'));
   chmodSync(join(bin, 'adb'), 0o755);
   const state = join(d, 'state');
   mkdirSync(state);
@@ -145,14 +145,47 @@ test('a write before the files directory exists: named from crashlog.txt, not ig
 
 test('an example this script does not know: SKIP with the dispatch input, not a FAIL', () => {
   // The job installs one APK and hands the same package to both device scripts. A bridge-lane run
-  // must not go red because the lifecycle assertions are about another app.
-  const r = run('wrongapp', { RUU_DEVICE_PACKAGE: 'dev.ruu.bridge', FAKE_ADB_PKG: 'dev.ruu.bridge' });
+  // must not go red because the lifecycle assertions are about another app. The verdict turns on
+  // which example the JOB declared, not on the package alone: a job dispatched at
+  // examples/android-bridge is not a lifecycle job, so this script skips and says so.
+  const r = run('wrongapp', {
+    RUU_DEVICE_PACKAGE: 'dev.ruu.bridge',
+    FAKE_ADB_PKG: 'dev.ruu.bridge',
+    DEVICE_TEST_EXAMPLE: 'examples/android-bridge',
+  });
   assert.equal(r.status, 0, r.out.slice(-3000));
-  assert.match(r.out, /^SKIP: dev\.ruu\.bridge does not declare the ruudemo:\/\/ link scheme/m);
+  assert.match(r.out, /^SKIP: dev\.ruu\.bridge does not declare the ruudemo:\/\/ link scheme, so it is not examples\/android-lifecycle \(job declared 'examples\/android-bridge'; this script needs examples\/android-lifecycle\)$/m);
   assert.match(r.out, /^SKIP: nothing asserted; run this job with device-test-example: examples\/android-lifecycle$/m);
   assert.match(r.out, /^== result: 0 passed, 0 failed, 2 skipped, 0 unproven/m);
   assert.doesNotMatch(r.out, /^FAIL: /m);
   assert.doesNotMatch(r.out, /^PASS: /m);
+});
+
+test('a device that never answers the in-app lock: FAIL, and the report shows what it did send', () => {
+  // The other half of the lock fixture: with the answers in place, this is the proof that their
+  // absence is caught rather than absorbed. The quoted report is what a reader needs to tell a
+  // quiet device from a stub that never replied.
+  const r = run('nolock');
+  assert.equal(r.status, 1, r.out.slice(-3000));
+  assert.match(r.out, /^FAIL: the app never answered the in-app lock \(report: '/m);
+  assert.match(r.out, /^FAIL: no orientation event after the in-app lock/m);
+  assert.match(r.out, /^FAIL: the app never answered the unlock$/m);
+  // The physical rotation still passed: the failure is the lock, not the device going quiet.
+  assert.match(r.out, /^PASS: rotation to landscape reported a new size/m);
+});
+
+test('a fixture that does not implement a command says so instead of going quiet', () => {
+  // The negative control for the catch-all, with an answer known because a handler was removed: the
+  // lock handler is deleted, so the stub has to name the command it cannot answer and the script has
+  // to fail. A stub that swallowed it is what produced "the app never answered the in-app lock" and
+  // a product-sounding accusation that was the fixture's own silence.
+  const original = readFileSync(stub, 'utf8');
+  const crippled = original.replace('*rotate.txt*)', '*rotate-handler-removed*)');
+  assert.notEqual(crippled, original, 'the control must actually remove the handler');
+  const r = run('good', {}, { stubText: crippled });
+  assert.equal(r.status, 1, r.out.slice(-2000));
+  assert.match(readFileSync(join(r.shots, 'log.txt'), 'utf8'), /fake-adb: UNIMPLEMENTED: run-as dev\.ruu\.lifecycle sh -c/);
+  assert.match(r.out, /^FAIL: the app never answered the in-app lock/m);
 });
 
 test('our own package with an APK that is not ours: FAIL, because that is a wiring defect', () => {

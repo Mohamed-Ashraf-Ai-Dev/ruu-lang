@@ -135,16 +135,23 @@ PKG_DUMP=$("$ADB" shell dumpsys package "$PKG" 2>/dev/null | tr -d '\r')
 # every device script. A run pointed at OUR package whose APK does not declare our scheme is a wiring
 # defect in the job, and that one stays red - a skip there reads as "not applicable" and the lane
 # reports success having tested nothing.
-if [ "$PKG" != "$EXPECT_PKG" ] && ! printf '%s' "$PKG_DUMP" | grep -Eqi "Scheme: \"?$EXPECT_SCHEME\"?"; then
-  skip "$PKG does not declare the $EXPECT_SCHEME:// link scheme"
+# Which example the job was dispatched for decides the verdict, because the two cases are different
+# things. A job dispatched at another lane's example is not a lifecycle job: it must SKIP, and the
+# line names the example it got and the one this script needs so the log explains itself. A lifecycle
+# job whose APK is something else is a wiring defect and stays red, because the one thing that must
+# never be green is a run that asserted nothing.
+DECLARED="${DEVICE_TEST_EXAMPLE:-}"
+DECLARED="${DECLARED%/}"
+if [ -n "$DECLARED" ] && [ "$DECLARED" != "examples/android-lifecycle" ] && ! printf '%s' "$PKG_DUMP" | grep -Eqi "Scheme: \"?$EXPECT_SCHEME\"?"; then
+  skip "$PKG does not declare the $EXPECT_SCHEME:// link scheme, so it is not examples/android-lifecycle (job declared '$DECLARED'; this script needs examples/android-lifecycle)"
   skip "nothing asserted; run this job with device-test-example: examples/android-lifecycle"
   printf '%s' "$PKG_DUMP" > "$SHOTS/package-dump.txt"
-  say "== result: $PASSES passed, $FAILS failed, $SKIPS skipped, $UNPROVEN unproven (not passes; see == unproven)"
+  say "== result: 0 passed, 0 failed, 2 skipped, 0 unproven (not a lifecycle dispatch)"
   exit 0
 fi
 # dumpsys prints the value quoted (Scheme: "ruudemo"); accept both spellings.
 if ! printf '%s' "$PKG_DUMP" | grep -Eqi "Scheme: \"?$EXPECT_SCHEME\"?"; then
-  say "FAIL: $PKG does not declare the $EXPECT_SCHEME:// link scheme, so it is not examples/android-lifecycle"
+  say "FAIL: $PKG does not declare the $EXPECT_SCHEME:// link scheme, so it is not examples/android-lifecycle (job declared '${DECLARED:-nothing, so the hand-run default examples/android-lifecycle}')"
   say "FAIL: nothing was asserted; run this job with device-test-example: examples/android-lifecycle"
   printf '%s' "$PKG_DUMP" > "$SHOTS/package-dump.txt"
   # Not a skip. A skip reads as "not applicable" and the run reports success having tested nothing,
