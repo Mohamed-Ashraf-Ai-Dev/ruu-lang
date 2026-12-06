@@ -87,7 +87,25 @@ UNPROVEN=0
 ID=100
 IDF="${TMPDIR:-/tmp}/ruu-devtests-reqid.$$"
 printf '%s' "$ID" >"$IDF"
-trap 'rm -f "$IDF"' EXIT
+# req runs inside $( ) at every call site, so the ID it computes never reaches this shell: the ID here
+# stays 100 for the whole run. These two files are how a caller learns the id a request actually used
+# and whether that request was still in the single slot when the wrapper answered it.
+REQF="${TMPDIR:-/tmp}/ruu-devtests-reqlast.$$"
+HELDF="${TMPDIR:-/tmp}/ruu-devtests-reqheld.$$"
+: >"$REQF"
+: >"$HELDF"
+trap 'rm -f "$IDF" "$REQF" "$HELDF"' EXIT
+req_id() { cat "$REQF" 2>/dev/null; }
+req_held() { cat "$HELDF" 2>/dev/null; }
+# req_slot <label>: did the wrapper read OUR request, or did something else own the slot? Run
+# 47655376338 lost five requests this way: the app's program writes its own requests to chan_req.txt,
+# and when it wins, the answer the harness reads belongs to another caller and ours was never seen.
+req_slot() {
+  case "$(req_held)" in
+    yes) pass "$1: the wrapper read our request (chan_req.txt still held $(req_id) when the answer came)" ;;
+    *) fail "$1: the request slot was overwritten before the wrapper answered ($(req_held)), so the answer above is not ours" ;;
+  esac
+}
 
 mkdir -p "$OUT"
 say() { printf '%s\n' "$*"; }
@@ -202,6 +220,8 @@ req() { # req <service> <payload> [seconds] -> the answer without the id ("ok ..
   n=$((secs * 4))
   ID=$(( $(cat "$IDF" 2>/dev/null || echo 100) + 1 ))
   printf '%s' "$ID" >"$IDF"
+  printf '%s' "$ID" >"$REQF"
+  : >"$HELDF"
   put chan_req.txt "$ID $svc $payload"
   while [ "$i" -lt "$n" ]; do
     sleep 0.25
@@ -209,6 +229,11 @@ req() { # req <service> <payload> [seconds] -> the answer without the id ("ok ..
     case "$r" in
       "$ID "*)
         ans="${r#"$ID "}"
+        held=$(get chan_req.txt | head -c 64)
+        case "$held" in
+          "$ID "*) printf 'yes' >"$HELDF" ;;
+          *) printf 'no (%s)' "$held" >"$HELDF" ;;
+        esac
         # On stderr, not stdout: req runs inside $( ) at every call site, so a trace line written to
         # stdout becomes part of the answer and the caller then asserts against it. Run 47629699606
         # lost its whole suite that way - the version check read the trace text as the answer and
@@ -595,8 +620,9 @@ if want_check job_service; then
   section "job service: the installed package carries BIND_JOB_SERVICE"
   # The question that decides whether work_enqueue can ever succeed, asked of the package from
   # inside the app. A dumpsys on a starved emulator answered short twice; PackageManager does not.
-  start_app || fail "job_service: the app did not start"
+  start_app_idle || fail "job_service: the app did not start"
   a=$(req jobsvc)
+  req_slot "job_service"
   case "$a" in
     "ok "*"permission=android.permission.BIND_JOB_SERVICE"*) pass "job_service: the service carries BIND_JOB_SERVICE ($a)" ;;
     "ok "*"permission=none"*) fail "job_service: the service carries no permission, which is the IllegalArgumentException every work_enqueue gets ($a)" ;;
@@ -653,24 +679,26 @@ fi
 
 if want_check media; then
   section "media: the play/pause button reaches the system"
-  start_app || fail "media: the app did not start"
+  start_app_idle || fail "media: the app did not start"
   # 40 s, not the default 10. The dispatch is a call into the media session service and it has no
   # bound of its own: on this image there is no player holding a session, and the call sits in binder
   # for longer than the default bound - runs 47625734735 and 47627138595 both read "timeout" with the
   # dispatch still in flight. The assertion is unchanged (the dispatch has to come back saying it
   # happened); only the wait stops assuming the media service answers as fast as the wrapper does.
   want "media: playpause is dispatched" "ok dispatched playpause" "$(req media playpause 40)"
+  req_slot "media"
   a=$(req media nosuchkey)
   want "media: an unknown key is refused" "error bad_arg" "$a"
 fi
 
 if want_check perm_states; then
   section "permission states: the four words, and the one that must never be a denial"
-  start_app || fail "perm_states: the app did not start"
+  start_app_idle || fail "perm_states: the app did not start"
   # A permission the manifest declares. Whatever its state, it has to be one of the four words, and
   # it must never be not_declared: this app asks for the camera, so a not_declared here means the
   # declaration scan and the package disagree.
   a=$(req permstate camera)
+  req_slot "perm_states"
   case "$a" in
     "ok granted"|"ok denied"|"ok denied_permanently") pass "permstate: camera is $a" ;;
     "ok not_declared") fail "permstate: camera is not_declared, but this build declares it - the declaration scan and the package disagree" ;;
@@ -826,7 +854,7 @@ fi
 
 if want_check sensor; then
   section "sensors: watch, sample, read, stop, for every kind a program can ask for"
-  start_app || fail "sensor: the app did not start"
+  start_app_idle || fail "sensor: the app did not start"
   # All six kinds, not the three this check used to cover: accel, gyro, mag, compass, light and
   # proximity are what channel::sensor_watch documents, and a kind nobody exercised is a kind that
   # breaks in silence. mag is the magnetometer itself; compass is the platform's fused azimuth.
@@ -840,6 +868,8 @@ if want_check sensor; then
     esac
     sleep 1
     v=$(req sensor "read $k")
+    # Proximity is the read that timed out in 47655376338, so its slot is asserted by name.
+    [ "$k" = proximity ] && req_slot "sensor"
     case "$v" in
       "ok "*)
         # Three integer fields, and the file the watch writes has to have lines in it: a read that
