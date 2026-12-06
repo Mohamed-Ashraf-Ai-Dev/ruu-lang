@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A grid of boxes at rest must fall asleep, and two of these grids do not. This file states the
+// requirement for every grid rather than the current behaviour, so the two that fail print FAIL and
+// the run ends FAILS 2. tests/game_physics.test.js pins that count: when the defect is fixed the
+// count becomes 0 and the test goes red until the record is updated, which is deliberate.
+//
+// What was measured before this was written (js backend, 1.02 spacing so neighbours do not touch,
+// 300 steps of 1/60 s, floor at y=10):
+//   2x2   4 bodies,  2 tall: asleep 4,   awake 0
+//   4x4   16 bodies, 4 tall: asleep 16,  awake 0
+//   6x6   36 bodies, 6 tall: asleep 36,  awake 0
+//   10x6  60 bodies, 6 tall: asleep 60,  awake 0
+//   4x10  40 bodies, 10 tall: asleep 0,  awake 40
+//   10x10 100 bodies, 10 tall: asleep 0, awake 100
+// Spacing is not the cause: the 10x10 grid is awake at 1.00, 1.02 and 1.05 spacing alike. Body
+// count is not the cause: 60 bodies sleep and 40 do not. Every grid 6 tall sleeps and every grid 10
+// tall does not, which is why the height is in the check name.
+import physics;
+
+fn check(name: string, ok: bool, detail: string) -> int64 {
+  if ok {
+    print("PASS " + name + " " + detail);
+    return 0;
+  }
+  print("FAIL " + name + " " + detail);
+  return 1;
+}
+
+// Builds a cols x rows grid at 1.02 spacing (a 2% gap between neighbours, so no box starts in
+// contact with another) and returns (awake, asleep) after `steps` steps of 1/60 s.
+fn grid(cols: int64, rows: int64, steps: int64) -> (int64, int64) {
+  var w = physics::new(0.0, 10.0);
+  physics::add_static_box(&mut w, 0.0, 10.0, 60.0, 1.0);
+  var i: int64 = 0;
+  while i < cols * rows {
+    let col = i % cols;
+    let row = i / cols;
+    physics::add_box(&mut w, -4.5 + (col as float64) * 1.02, 9.0 - (row as float64), 1.0, 1.0, 1.0);
+    i += 1;
+  }
+  i = 0;
+  while i < steps {
+    physics::step(&mut w, 1.0 / 60.0);
+    i += 1;
+  }
+  return (physics::awake_bodies(&w), physics::sleeping_bodies(&w));
+}
+
+fn main() {
+  var fails: int64 = 0;
+  let steps: int64 = 300;
+  let a4 = grid(4, 4, steps);
+  fails += check("grid 4x4 (4 tall) is asleep within 300 steps", a4.0 == 0, "awake " + to_string(a4.0) + " asleep " + to_string(a4.1));
+  let a6 = grid(6, 6, steps);
+  fails += check("grid 6x6 (6 tall) is asleep within 300 steps", a6.0 == 0, "awake " + to_string(a6.0) + " asleep " + to_string(a6.1));
+  let b6 = grid(10, 6, steps);
+  fails += check("grid 10x6 (6 tall) is asleep within 300 steps", b6.0 == 0, "awake " + to_string(b6.0) + " asleep " + to_string(b6.1));
+  let c10 = grid(4, 10, steps);
+  fails += check("grid 4x10 (10 tall) is asleep within 300 steps", c10.0 == 0, "awake " + to_string(c10.0) + " asleep " + to_string(c10.1));
+  let d10 = grid(10, 10, steps);
+  fails += check("grid 10x10 (10 tall) is asleep within 300 steps", d10.0 == 0, "awake " + to_string(d10.0) + " asleep " + to_string(d10.1));
+  print("FAILS " + to_string(fails));
+}
