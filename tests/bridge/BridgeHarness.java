@@ -222,20 +222,48 @@ public final class BridgeHarness {
         return "granted";
       }
     });
+    // K: a permission the app already holds has no dialog to show, so the bridge answers it itself
+    // and never asks the host. The harness expected an ask here, which is what made main red: the
+    // wrapper is right and the expectation was stale.
     String k1 = Bridge.handle("K 11 android.permission.CAMERA");
-    if (k1.startsWith("ok i") && "android.permission.CAMERA".equals(asked[0])
-        && askedCode[0] == Integer.parseInt(k1.substring(4))) {
-      pass++; System.out.println("PASS  K asked the host  ->  " + k1 + " for " + asked[0]);
-    } else { fail++; System.out.println("FAIL  K did not reach the host: " + k1 + " asked=" + asked[0] + " code=" + askedCode[0]); }
-    Bridge.onPermissionResult(askedCode[0], 1);
+    if ("ok i0".equals(k1) && asked[0] == null) {
+      pass++; System.out.println("PASS  K for a granted permission needs no dialog  ->  " + k1);
+    } else { fail++; System.out.println("FAIL  K for a granted permission went to the host: " + k1 + " asked=" + asked[0]); }
+    // One the app does not hold is asked on the UI thread, under our own request id.
     String k2 = Bridge.handle("K 12 android.permission.RECORD_AUDIO");
-    Bridge.onPermissionResult(Integer.parseInt(k2.substring(4)), 0);
+    if (k2.startsWith("ok i") && "android.permission.RECORD_AUDIO".equals(asked[0])
+        && askedCode[0] == Integer.parseInt(k2.substring(4))) {
+      pass++; System.out.println("PASS  K asked the host  ->  " + k2 + " for " + asked[0]);
+    } else { fail++; System.out.println("FAIL  K did not reach the host: " + k2 + " asked=" + asked[0] + " code=" + askedCode[0]); }
+    Bridge.onPermissionResult(askedCode[0], 0);
     String k3 = Bridge.handle("K 13 android.permission.ACCESS_FINE_LOCATION");
     Bridge.onPermissionResult(Integer.parseInt(k3.substring(4)), -1);
     String perms = Bridge.handle("q");
     String wantPerms = "ok s11%20P%20s%20granted%0A12%20P%20s%20denied%0A13%20P%20s%20denied_permanently";
     if (perms.equals(wantPerms)) { pass++; System.out.println("PASS  permission answers  ->  " + perms); }
     else { fail++; System.out.println("FAIL  permission answers\n        want: " + wantPerms + "\n        got:  " + perms); }
+    // A host that cannot answer permState() throws, naming the permission it could not answer,
+    // instead of picking a word for it. A test double that cannot answer has to say so: an invented
+    // word looks exactly like a real answer, which is how "blocked" survived.
+    Bridge.attachHost(new Bridge.Host() {
+      public void post(Runnable r) { r.run(); }
+      public void ask(String permission, int code) { }
+    });
+    String k4 = Bridge.handle("K 14 android.permission.CAMERA");
+    try {
+      Bridge.onPermissionResult(Integer.parseInt(k4.substring(4)), 1);
+      fail++; System.out.println("FAIL  a host with no permState invented a word: " + Bridge.handle("q"));
+    } catch (IllegalStateException e) {
+      String m = String.valueOf(e.getMessage());
+      if (m.contains("android.permission.CAMERA")) {
+        pass++; System.out.println("PASS  no permState throws, naming the permission");
+      } else { fail++; System.out.println("FAIL  the throw does not name the permission: " + m); }
+    }
+    Bridge.attachHost(new Bridge.Host() {
+      public void post(Runnable r) { r.run(); }
+      public void ask(String permission, int code) { asked[0] = permission; askedCode[0] = code; }
+      public String permState(String permission) { return "granted"; }
+    });
     // A code that is not ours must fall through to the wrapper's own handling, not be swallowed.
     if (!Bridge.onPermissionResult(771, 1)) { pass++; System.out.println("PASS  771 is not the bridge's"); }
     else { fail++; System.out.println("FAIL  771 was swallowed by the bridge"); }
