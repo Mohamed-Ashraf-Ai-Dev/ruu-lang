@@ -99,6 +99,16 @@ test('a failure that measured the foreign window is still a SKIP that names it, 
 // extract a function and run it, so a header that recursed would only show up on a device, as a
 // script that died before printing a single line. It did: section() was written as
 // `section() { section "$*"; ... }`, which segfaults bash at the first header.
+test('a launch that timed out is a FAIL, not a skip for the window in front', () => {
+  // Run 47644312794: the app took longer than start_app's wait while the launcher's ANR window ate
+  // the emulator, and `finish` and `location` were skipped as "the app did not start" - one line
+  // before the same run showed the app in front. A timed-out launch is the app not answering.
+  const r = harness(PICKER, 'fail "finish: the app did not start"; echo "FAILS=$FAILS SKIPS=$SKIPS"');
+  assert.match(r.out, /^FAIL {2}finish: the app did not start/m);
+  assert.match(r.out, /FAILS=1 SKIPS=0/);
+  assert.doesNotMatch(r.out, /^SKIP {2}/m);
+});
+
 test('no function in the device script calls itself', () => {
   const lines = script.split('\n');
   const bodies = new Map();

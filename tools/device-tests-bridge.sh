@@ -60,6 +60,9 @@ EXPECT_PKG="dev.ruu.bridgedevice"
 SHOTS=0
 FAILS=0
 CHECKS=0
+# How many launches needed a second attempt. Counted, not swallowed: a retry that hides a
+# systematically slow launch turns a finding into a silence, so the number is in every summary.
+SLOW_LAUNCHES=0
 # A suite that stops early must not look like a partial pass. Run 47630288756 ended at 26 PASS with no
 # summary line at all, and a reader has no way to tell that from a run that finished - the numbers look
 # like a suite with nothing wrong in it. This trap prints what actually happened and exits non-zero.
@@ -102,8 +105,10 @@ fail_no_answer() { # fail_no_answer <what>
 
 fail() { # fail <what>
   # A red that says the app never answered is never a skip, whatever the screen was showing.
+  # "did not start" belongs here too: a launch that timed out is the app not answering, and the
+  # window in front cannot explain it. Run 47644312794 skipped `finish` and `location` for it.
   case "$1" in
-    *timeout*|*"answered nothing"*|*"no answer"*) fail_no_answer "$1"; return ;;
+    *timeout*|*"answered nothing"*|*"no answer"*|*"did not start"*) fail_no_answer "$1"; return ;;
   esac
   # A red line has to mean the product is wrong. If our activity is not the window in front, the
   # assertion measured something else - a system dialog, the document picker, Settings - and that is
@@ -315,11 +320,27 @@ start_app() { # start_app [extra...]: an idle app, not program mode
   # 47635794368 lost `sensor: watch proximity` and `sensor: an unknown kind` to that: chan_resp.txt
   # held a program-format answer (<epochms>.<n> ok closed) while both requests got nothing, and the
   # focus guard then reported them as "not in front" because the program's activity had gone.
-  "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode library "$@" >/dev/null 2>&1
-  local i=0
-  while [ "$i" -lt 40 ]; do
+  # Two attempts, not one, and the second one is reported. Run 47644312794 lost `finish` and
+  # `location` to a launch that took longer than the 10 s wait while the launcher's ANR window was
+  # eating the emulator: the very next line of that run showed the app in front, one second after the
+  # wait gave up. A slow launch is not a launch that failed, so it gets one more try - but the number
+  # of launches that needed it goes in the summary, because a launch that is slow every time is a
+  # finding about the device, not a flake to retry away.
+  local attempt=0 i
+  while [ "$attempt" -lt 2 ]; do
+    "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode library "$@" >/dev/null 2>&1
+    i=0
+    while [ "$i" -lt 40 ]; do
+      app_running && break
+      sleep 0.25; i=$((i+1))
+    done
     app_running && break
-    sleep 0.25; i=$((i+1))
+    attempt=$((attempt+1))
+    if [ "$attempt" -lt 2 ]; then
+      SLOW_LAUNCHES=$((SLOW_LAUNCHES+1))
+      say "   note: launch attempt 1 expired at 10 s with no process for $PKG; force-stopping and starting it once more"
+      "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
+    fi
   done
   app_running || return 1
   # The process being alive is not the app being on screen: a dialog or another activity left over
@@ -1306,6 +1327,7 @@ done
 say ""
 SUMMARY_PRINTED=1
 say "$CHECKS assertions, $FAILS failed, $SKIPS skipped, $UNPROVEN unproven, $SHOTS screenshots"
+say "launches that needed a second attempt: $SLOW_LAUNCHES"
 say "evidence: $OUT"
 [ "$FAILS" -eq 0 ] || exit 1
 exit 0
