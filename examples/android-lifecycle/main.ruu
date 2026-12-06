@@ -20,7 +20,7 @@ extern "C" fn ruu_gfx_height() -> int64;
 extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
 extern "C" fn ruu_gfx_rect(x: int64, y: int64, w: int64, h: int64, r: int64, g: int64, b: int64);
 extern "C" fn ruu_gfx_swap() -> int64;
-extern "C" fn ruu_gfx_sleep(ms: int64) -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
 
 fn atoi(s: string) -> int64 {
   match string::parse_int(s) {
