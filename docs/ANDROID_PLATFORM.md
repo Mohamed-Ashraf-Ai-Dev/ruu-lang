@@ -150,6 +150,19 @@ the 100 ms was measured on the host with the stand-in responder above, and the r
 phone after the change is unconfirmed until someone runs it there. Do not read the fix as a
 verified frame rate.
 
+Cost of one call, measured. The client writes `chan_req.txt`, then polls `chan_resp.txt` every
+3 ms, looking once before its first sleep, and gives up when the caller's wait runs out (a wedged
+wrapper returns instead of hanging). With a stand-in responder that answers in 2 ms, one `ping`
+costs 3-6 ms; before this change the poll slept 100 ms before its first look, so every call on
+every service cost 100 ms whether the wrapper had already answered or not
+(`tests/channel_poll.test.js` holds both numbers, and the stand-in responder lives in
+`tests/fixtures/chan_responder.mjs`). The floor is gone, but a call is still a file round trip:
+do not call one per frame - ask a few times a second and keep the last answer.
+The cost this removed was found in a game bench that asked for the sound position once per frame;
+the 100 ms was measured on the host with the stand-in responder above, and the raw frame delta on a
+phone after the change is unconfirmed until someone runs it there. Do not read the fix as a
+verified frame rate.
+
 Permissions follow usage. `build_android.js` scans the program's own sources for these names and
 declares only what they need, so an app that never sets an alarm ships without an alarm permission:
 

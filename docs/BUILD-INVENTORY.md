@@ -76,7 +76,7 @@ software and its timings price the shim:
 
 ## How this was verified
 
-```sh
+```
 git log --oneline origin/main..gpu-game                     # 19 commits, none in main
 git merge-base --is-ancestor <sha> f710065                  # each row of the table above
 git worktree add /tmp/mtest origin/main && git -C /tmp/mtest merge --no-ff --no-commit gpu-game
