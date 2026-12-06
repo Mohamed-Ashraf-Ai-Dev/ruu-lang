@@ -21,6 +21,21 @@ if ! git rev-parse --verify -q "$base^{commit}" >/dev/null; then
   exit 2
 fi
 actual=$(git log --format='%s' "$base"..HEAD)
+total=$(printf '%s\n' "$actual" | grep -c . || true)
+# A guard with nothing to check is worse than no guard: it prints "all expected commits present"
+# and produces confidence instead of evidence. This check was written with an unsupported tail -r,
+# which left the list at three comment lines, and it passed every time. So the list has to name
+# every commit in the range it is checking, and an empty one refuses to run.
+want_count=$(grep -vcE '^[[:space:]]*(#|$)' "$expected" || true)
+if [ "${want_count:-0}" -eq 0 ]; then
+  echo "assert-stack: $expected has no entries - a guard with nothing to check proves nothing" >&2
+  exit 2
+fi
+if [ "$want_count" -lt "$total" ]; then
+  echo "assert-stack: $expected lists $want_count commit(s) but $base..HEAD holds $total; the list must name every one or it is not checking them" >&2
+  printf '%s\n' "$actual" | sed 's/^/  /' >&2
+  exit 1
+fi
 missing=0
 while IFS= read -r want || [ -n "$want" ]; do
   [ -z "$want" ] && continue
@@ -30,7 +45,6 @@ while IFS= read -r want || [ -n "$want" ]; do
     missing=$((missing + 1))
   fi
 done < "$expected"
-total=$(printf '%s\n' "$actual" | grep -c . || true)
 if [ "$missing" -ne 0 ]; then
   echo "assert-stack: $missing expected commit(s) are not in $base..HEAD; the range holds $total:"
   printf '%s\n' "$actual" | sed 's/^/  /'

@@ -1,6 +1,7 @@
 # The commits the next push to main must carry, by subject, in the order they were assembled.
 # tools/assert-stack.sh reads this file and fails, naming any that is absent. Replace it at each
 # landing: it describes one push, not the repository.
+tools: assert-stack refuses an empty or short expectation
 unicode and option_return close batch 3: both fixtures in the four-backend suite
 docs: batch 3 closed in the gaps list
 binio: little-endian words, LEB128 varint with zigzag and crc32, in pure Ruu
@@ -32,3 +33,5 @@ string: insert and remove, plus a cross-backend output identity test
 ci: the bridge harness gets a job with a JDK and an ECJ jar, and the test lane stops skipping it
 crash: an internal error writes a report file and the terminal names its path
 tests: drop a patch leftover that a commit picked up by accident
+tools: the expected stack is the 31 commits this push carries
+tests: two more patch leftovers, swept in by the same add that took smoke.txt.orig
