@@ -1194,6 +1194,155 @@ function freshVecReturn(g, fnDecl, depth = 0) {
   return ty;
 }
 
+// ---- bytes ----------------------------------------------------------------------------------
+// A bytes value is one heap block: an 8-byte length, then the data. The runtime builds one with a
+// single alloc, so a bytes value that came out of one of the calls below is a block this frame
+// owns. Nothing in the language frees a bytes value, so without this rule every
+// `let b = binary::from_utf8(s)` leaks that block on every pass.
+const FRESH_BYTES_CALLS = new Set([
+  'binary::from_utf8', 'binary::to_utf8', 'binary::slice', 'binary::concat', 'binary::zero',
+  'binary::copy', 'binary::repeat', 'binary::u8', 'binary::u32_be', 'binary::u64_be',
+  'binary::u32_from_be', 'binary::u64_from_be', 'binary::hex_encode', 'binary::hex_decode',
+  'binary::base64_encode', 'binary::base64_decode', 'binary::xor',
+]);
+// The builtins that take a bytes value and only read it: the block they are handed stays the
+// caller's. A user function joins this set through bytesArgReadOnly below.
+const BYTES_READERS = new Set(['binary::len', 'binary::get', 'binary::compare', 'binary::equal_ct', 'print']);
+// The callee hands back a bytes block it built: one of the runtime calls above, or a body whose
+// every return is such a call or a local bound once to one. Returns 'bytes' or null.
+function freshBytesReturn(g, fnDecl, depth = 0, segs = null) {
+  if (segs) {
+    const k = segs.join('::');
+    if (FRESH_BYTES_CALLS.has(k)) return 'bytes';
+  }
+  if (!fnDecl || depth > 6) return null;
+  if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return null;
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return null;
+  if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return null;
+  const rets = [];
+  const seen = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return;
+    if (n.type === 'Return') { rets.push(n.value ?? null); return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  if (!rets.length) return null;
+  for (const r of rets) {
+    if (r && r.type === 'Call' && r.callee?.type === 'Path' && Array.isArray(r.callee.segments)) {
+      if (!freshBytesReturn(g, g.fnByName?.get(qkey(g, r.callee.segments)), depth + 1, r.callee.segments)) return null;
+      continue;
+    }
+    if (r && r.type === 'Path' && r.segments?.length === 1) {
+      // A local bound once to a fresh bytes call, never assigned, never let out of this body.
+      let binds = 0, init = null;
+      const scan = (n) => {
+        if (!n || typeof n !== 'object') return;
+        if (Array.isArray(n)) { for (const x of n) scan(x); return; }
+        if (n.type === 'Let' && n.name === r.segments[0]) { binds++; init = n.init; }
+        for (const [k, v] of Object.entries(n)) {
+          if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+          if (v && typeof v === 'object') scan(v);
+        }
+      };
+      scan(fnDecl.body);
+      if (binds !== 1 || !init || init.type !== 'Call' || init.callee?.type !== 'Path') return null;
+      if (assignsName(r.segments[0], [fnDecl.body])) return null;
+      if (!freshBytesReturn(g, g.fnByName?.get(qkey(g, init.callee.segments)), depth + 1, init.callee.segments)) return null;
+      continue;
+    }
+    return null;
+  }
+  return 'bytes';
+}
+// A parameter of `fnDecl` at `idx` holds a bytes block the callee only reads: never stored into a
+// field or a Vec, never returned, never assigned, never captured, and passed on only to a builtin
+// reader or to another parameter of the same kind.
+function bytesArgReadOnly(g, fnDecl, idx, depth = 0) {
+  if (!fnDecl || depth > 3) return false;
+  if (fnDecl.extern || fnDecl.isAsync) return false;
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return false;
+  const prm = (fnDecl.params ?? [])[idx];
+  if (!prm || typeof prm.name !== 'string') return false;
+  const nm = prm.name;
+  let ok = true;
+  const isP = (n) => n && n.type === 'Path' && n.segments?.length === 1 && n.segments[0] === nm;
+  const argIsP = (a) => isP(a) || (a && a.type === 'Borrow' && isP(a.operand));
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') { if (mentionsName(nm, n)) ok = false; return; }
+    if (n.type === 'Let' && n.name === nm) { ok = false; return; }
+    if (n.type === 'Assign' && (isP(n.target) || n.value && mentionsName(nm, n.value))) { ok = false; return; }
+    if (n.type === 'Return' && mentionsName(nm, n)) { ok = false; return; }
+    if (n.type === 'Call' && Array.isArray(n.args)) {
+      const key = n.callee?.type === 'Path' && Array.isArray(n.callee.segments) ? n.callee.segments.join('::') : null;
+      for (let i = 0; i < n.args.length; i++) {
+        const a = n.args[i];
+        if (!argIsP(a)) continue;
+        if (key && BYTES_READERS.has(key)) continue;
+        const sub = key ? g.fnByName?.get(qkey(g, n.callee.segments)) : null;
+        if (sub && bytesArgReadOnly(g, sub, i, depth + 1)) continue;
+        ok = false; return;
+      }
+      for (const a of n.args) if (!argIsP(a)) walk(a);
+      return;
+    }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (typeof v === 'string') { if (v === nm) { ok = false; return; } }
+      else walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  return ok;
+}
+// The binding never lets the block out: every use is a read (len, a compare, a builtin that only
+// reads, or an argument to a callee that only reads), and it is never assigned or returned.
+function onlyBytesReads(g, name, nodes) {
+  let ok = true;
+  const isB = (n) => n && n.type === 'Path' && n.segments?.length === 1 && n.segments[0] === name;
+  const argIsB = (a) => isB(a) || (a && a.type === 'Borrow' && !a.mut && isB(a.operand));
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') { if (mentionsName(name, n)) ok = false; return; }
+    if (n.type === 'Return' && mentionsName(name, n)) { ok = false; return; }
+    if (n.type === 'Assign' && (isB(n.target) || mentionsName(name, n.target))) { ok = false; return; }
+    if (n.type === 'Let' && n.name === name) { ok = false; return; }
+    if (n.type === 'StructLit') { if (mentionsName(name, n)) ok = false; return; }
+    if (n.type === 'Call' && Array.isArray(n.args)) {
+      const key = n.callee?.type === 'Path' && Array.isArray(n.callee.segments) ? n.callee.segments.join('::') : null;
+      for (let i = 0; i < n.args.length; i++) {
+        const a = n.args[i];
+        if (!argIsB(a)) continue;
+        if (key && BYTES_READERS.has(key)) continue;
+        const sub = key ? g.fnByName?.get(qkey(g, n.callee.segments)) : null;
+        if (sub && bytesArgReadOnly(g, sub, i, 0)) continue;
+        ok = false; return;
+      }
+      if (n.callee?.type === 'Field' && isB(n.callee.object)) { ok = false; return; } // b.push / b.len on the value
+      for (const a of n.args) if (!argIsB(a)) walk(a);
+      return;
+    }
+    if (n.type === 'Binary' && CMP_OPS.has(n.op)) { walk(n.left); walk(n.right); return; }
+    if (n.type === 'Index' && isB(n.object)) { ok = false; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (typeof v === 'string') { if (v === name) { ok = false; return; } }
+      else walk(v);
+    }
+  };
+  walk(nodes);
+  return ok;
+}
+
 // ---- Vec of flat structs -------------------------------------------------------------------
 // `Vec<S>` where S is a struct whose fields are all scalar. Each element is its own heap block
 // (push stores a pointer), so freeing the Vec means freeing every element block. That is sound
@@ -3759,6 +3908,7 @@ class Generator {
       'declare ptr @ruu_rt_bool_to_string(i32)',
       'declare ptr @ruu_rt_concat(ptr, ptr)',
       'declare void @ruu_rt_free(ptr)',
+      'declare void @ruu_rt_bytes_free(ptr)',
       'declare ptr @ruu_rt_append_local(ptr, ptr, ptr)',
       'declare void @ruu_rt_share_local(ptr)',
       'declare i32 @ruu_rt_streq(ptr, ptr)',
@@ -5083,6 +5233,11 @@ class FnGen {
         // resolved type at this point (st.ty is null), which is why the gate is the proof alone.
         if (pv && pv.startsWith('elems:')) st.freeVecElemsAtEnd = !assignsName(st.name, tail ? [rest, tail] : rest) && onlyStructVecSafe(this.g, st.name, tail ? [rest, tail] : rest, false, null);
         else if (pv) st.freeVecAtEnd = onlyVecSafe(st.name, tail ? [rest, tail] : rest, false, this.g);
+        // A let bound to a call that builds a bytes block: the block is this frame's, so it is freed
+        // at the end of the block unless the binding lets it out.
+        if (!pv && freshBytesReturn(this.g, this.g.fnByName?.get(qkey(this.g, st.init.callee.segments)), 0, st.init.callee.segments)
+          && !assignsName(st.name, tail ? [rest, tail] : rest)
+          && onlyBytesReads(this.g, st.name, tail ? [rest, tail] : rest)) st.freeBytesAtEnd = true;
       }
       // A Vec<Vec<scalar>> local that owns every inner block: its own push, len and is_empty only,
       // and every pushed Vec a fresh local of this block that nothing else moves or keeps.
@@ -5245,7 +5400,7 @@ class FnGen {
         } else {
           const v0 = this.reg();
           this.ins(`  ${v0} = load ${slot.lty}, ptr ${slot.ptr}`);
-          this.ins(`  call void @${f.elems ? 'ruu_rt_vec_free_elems' : f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${v0})`);
+          this.ins(`  call void @${f.elems ? 'ruu_rt_vec_free_elems' : f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : f.bytes ? 'ruu_rt_bytes_free' : 'ruu_rt_free'}(ptr ${v0})`);
           this.ins(`  call void @ruu_rt_free(ptr ${slot.ptr})`);
         }
         continue;
@@ -5255,7 +5410,7 @@ class FnGen {
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
       if (f.nullable) { this.emitNullableFree(slot, r); continue; }
       if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields);
-      this.ins(`  call void @${f.elems ? 'ruu_rt_vec_free_elems' : f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${r})`);
+      this.ins(`  call void @${f.elems ? 'ruu_rt_vec_free_elems' : f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : f.bytes ? 'ruu_rt_bytes_free' : 'ruu_rt_free'}(ptr ${r})`);
     }
   }
 
@@ -5281,7 +5436,7 @@ class FnGen {
           // The cell is the local's storage: free the value it holds, then the cell.
           const val = this.reg();
           this.ins(`  ${val} = load ${slot.lty}, ptr ${slot.ptr}`);
-          this.ins(`  call void @${f.elems ? 'ruu_rt_vec_free_elems' : f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${val})`);
+          this.ins(`  call void @${f.elems ? 'ruu_rt_vec_free_elems' : f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : f.bytes ? 'ruu_rt_bytes_free' : 'ruu_rt_free'}(ptr ${val})`);
           this.ins(`  call void @ruu_rt_free(ptr ${slot.ptr})`);
         }
         continue;
@@ -5291,7 +5446,7 @@ class FnGen {
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
       if (f.nullable) { this.emitNullableFree(slot, r); continue; }
       if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields);
-      this.ins(`  call void @${f.elems ? 'ruu_rt_vec_free_elems' : f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${r})`);
+      this.ins(`  call void @${f.elems ? 'ruu_rt_vec_free_elems' : f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : f.bytes ? 'ruu_rt_bytes_free' : 'ruu_rt_free'}(ptr ${r})`);
     }
   }
 
@@ -5472,6 +5627,7 @@ class FnGen {
         if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [] });
         if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
         else if (s.freeVecAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, borrowCleared: true });
+        else if (s.freeBytesAtEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name, bytes: true, borrowCleared: true });
         else if (s.freeVecDeepAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, deep: true });
         else if (s.freeVecElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
         if (s.ownedVecLet && s.init && v.freshVecLet && !s.shield) {
@@ -9922,6 +10078,9 @@ static char* dup_range(const char* s, size_t n) {
 // Frees a string the generator knows is a private, unaliased temporary (a fresh concat or
 // int/bool to_string result that was just consumed by a concat, which copies).
 void ruu_rt_free(void* p) { free(p); }
+// A bytes value is one block: an 8-byte length, then the data. One free for the kind, used by the
+// lowering's bytes rule; nothing else frees a bytes value.
+void ruu_rt_bytes_free(void* p) { free(p); }
 char* ruu_rt_concat(const char* a, const char* b) {
   size_t na = strlen(a), nb = strlen(b);
   char* out = (char*)malloc(na + nb + 1);
