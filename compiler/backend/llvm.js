@@ -1188,7 +1188,7 @@ function freshVecReturn(g, fnDecl, depth = 0) {
     if (r && r.type === 'Path' && r.segments?.length === 1) {
       t = freshVecLocal(g, fnDecl, r.segments[0]) ?? freshStructVecLocal(g, fnDecl, r.segments[0]) ?? freshDeepStructVecLocal(g, fnDecl, r.segments[0]);
     } else if (r && r.type === 'Call' && r.callee?.type === 'Path' && Array.isArray(r.callee.segments)) {
-      t = freshVecReturn(g, g.fnByName?.get(r.callee.segments.join('::')), depth + 1);
+      t = freshVecReturn(g, g.fnByName?.get(qkey(g, r.callee.segments)), depth + 1);
     }
     if (!t) return null;
     if (ty === null) ty = t;
@@ -1420,8 +1420,11 @@ function flatStructVecName(g, ty) {
   if (!info || !info.fields || !info.fields.length) return null;
   for (const f of info.fields) {
     const rendered = String(typeName(f.ty) ?? f.ty?.name ?? '');
+    // A string/bytes field is shared by every copy of the struct (the backend never deep-copies a
+    // byte block), so the element block owns nothing of it and freeing only the block is sound.
+    const shared = /^(string|bytes)$/.test(rendered);
     const scalar = !!f.ty && ((f.ty.k === 'prim' && !/^(string|bytes)$/.test(rendered)) || f.ty.k === 'enum');
-    if (!scalar) return null;
+    if (!scalar && !shared) return null;
   }
   return e.name;
 }
@@ -1558,7 +1561,10 @@ function freshStructVecLocal(g, fnDecl, name) {
   if (!elem || !isFreshVecNewInit(decl.init)) return null;
   const rest = stmts.slice(idx + 1).concat(fnDecl.body.tail ? [fnDecl.body.tail] : []);
   if (assignsName(name, rest)) return null;
-  if (!onlyStructVecSafe(g, name, rest, true, elem)) return null;
+  // Any pushed value is fine: push allocates the element block and copies the value into it, so the
+  // block is fresh whatever the argument was, and a struct of scalars and shared byte blocks owns
+  // nothing else. What the proof must keep out is a copy of the element outliving the Vec.
+  if (!onlyStructVecSafe(g, name, rest, true, elem, true)) return null;
   return 'elems:' + String(typeName(decl.ty) ?? decl.ty?.name ?? '');
 }
 // The builder side of the deep-element rule: `let out: Vec<S> = Vec::new()` bound once, only
@@ -5403,7 +5409,10 @@ class FnGen {
       // A let bound to a call whose callee hands back a Vec it built: the caller owns that buffer,
       // so it is freed at the block's end under the same reads-only rule as a fresh local.
       if (st.init?.type === 'Call' && st.init.callee?.type === 'Path' && Array.isArray(st.init.callee.segments)) {
-        const pv = freshVecReturn(this.g, this.g.fnByName?.get(st.init.callee.segments.join('::')));
+        // qkey, not the bare segments: a stdruu module function is keyed with its module
+        // (kitfont::chain_of), so an unqualified lookup missed every call site inside the module
+        // and the fresh-Vec proof never ran on it at all.
+        const pv = freshVecReturn(this.g, this.g.fnByName?.get(qkey(this.g, st.init.callee.segments)));
         // The callee's return type is the proof's, not the let's: a let bound to a call has no
         // resolved type at this point (st.ty is null), which is why the gate is the proof alone.
         const scopeR = tail ? [rest, tail] : rest;
