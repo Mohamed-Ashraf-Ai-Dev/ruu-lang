@@ -64,6 +64,26 @@ One line per call:
 | `vibrate(ms)` / `vibrate_pattern(p, repeat)` / `vibrate_stop()` | vibration | `channel::vibrate no_vibrator` |
 | `fsvc_start(title, body)` / `fsvc_stop()` / `fsvc_state()` | foreground service, so work keeps running off-screen; `"running"` or `"stopped"` | `channel::fsvc <reason>` |
 | `toast(text)` | short on-screen message | `channel::toast empty_text` |
+| `save_document(path, name, mime)` | `ACTION_CREATE_DOCUMENT`: the user picks where the file goes and the bytes are copied there; arrives via `poll()` as `saved <uri>`, `saved canceled` or `saved failed <reason>` | `channel::bad_payload` |
+| `back_take(on)` | whether a back press is delivered to the program instead of closing the app; the count is in `files/back.txt` | - |
+| `finish()` | closes the app, for a router whose own stack is empty | - |
+
+`ptouch` is a second touch service beside `touch`, so no program that already reads the touch lines
+changes: `down|up|move|cancel <pointer id> <x> <y>`, one line per pointer, in the same surface
+pixels. A second finger is an `ACTION_POINTER_DOWN` with its own id, and the id is the one its moves
+and its up carry.
+
+**Files the wrapper keeps for the program.** Two things a program needs to notice cannot ride the
+event stream, because `chan_evt.txt` has a single cursor and `touch::poll()` drains it: a second
+reader would eat the other's lines. So they are files, like `screen.txt` and `perm_state.txt`:
+
+| file | contents |
+| --- | --- |
+| `files/back.txt` | a decimal count of back presses the program took: `0` when the app starts, `1` after the first, and so on. Written only while `files/back_handled.txt` exists and is non-empty; otherwise back closes the app as it always did. |
+| `files/link.txt` | `<seq> <uri>`, one line: seq `1` for the uri that started the app, and one more for each new one. `onNewIntent` needs `launchMode="singleTop"`, which is the manifest's business. |
+
+A deep link is written in `onCreate` before the program starts, so a program that reads
+`files/link.txt` on its first loop sees the uri that launched it.
 | `battery() -> Result<Battery>` | `level` (percent, -1 unknown), `charging`, `plugged` | `channel::battery no_battery` |
 | `net() -> Result<Net>` | `connected`, `kind` (`wifi`/`cell`/`ethernet`/`none`), `metered` | `channel::net no_net_service` |
 | `open_url(url)` / `open_app(pkg)` | opens a link or another app | `channel::open no_handler` |
