@@ -1,5 +1,6 @@
 // Host test of compiler/stdruu/android.ruu against a stand-in for the wrapper's file bridges.
 // Verifies the Ruu side of the protocol only; the real Java wrapper must be run on a device.
+import { readyOnStdout } from './_rununtil.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -27,7 +28,7 @@ test('android platform module over the file bridge', { skip: !ZIG && 'needs RUU_
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const fw = spawn('node', [new URL('./android_platform/fake_wrapper.js', import.meta.url).pathname, d]);
   try {
-    await new Promise((r) => setTimeout(r, 400));
+    await readyOnStdout(fw);
     const out = await new Promise((res) => {
       const p = spawn(join(d, 'p', 'program'), [], { env: { ...process.env, GFX_DIR: d, TEST_PORT: String(srv.address().port) } });
       let o = ''; p.stdout.on('data', (x) => { o += x; }); p.on('close', () => res(o));

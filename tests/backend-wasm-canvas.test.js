@@ -1,6 +1,7 @@
 // The html page of a program with export fn, in a real headless Chrome: the framebuffer reaches
 // the canvas, and a pointer press at a spot calls pointer_down there. Skipped when there is no
 // Chrome (set CHROME_BIN to point at one), no zig, or no global WebSocket (node 22+).
+import { waitFor } from './_rununtil.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
@@ -63,7 +64,7 @@ test('canvas page: pixels reach the canvas and a pointer press calls pointer_dow
     const ev = async (expr) => (await send('Runtime.evaluate', { expression: expr, returnByValue: true })).result.result.value;
     await send('Page.enable');
     await send('Page.navigate', { url: `file://${page}` });
-    await sleep(1500);
+    await waitFor(async () => (await ev("document.getElementById('out').textContent")) === 'ready\n', { what: 'the page to print ready' });
     const pix = (x, y) => ev(`Array.from((document.getElementById('screen').$fb || document.getElementById('screen')).getContext('2d').getImageData(${x},${y},1,1).data).join(',')`);
     assert.equal(await ev("document.getElementById('screen').hidden"), false);
     assert.equal(await ev("(document.getElementById('screen').$fb || document.getElementById('screen')).width"), 160);
@@ -76,9 +77,9 @@ test('canvas page: pixels reach the canvas and a pointer press calls pointer_dow
     const cx = r.x + (r.width * 130) / 160, cy = r.y + (r.height * 30) / 120;
     await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx, y: cy });
     await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: cx, y: cy, button: 'left', clickCount: 1 });
-    await sleep(300);
+    await waitFor(async () => (await ev("document.getElementById('out').textContent")).includes('down 130,30'), { what: 'pointer_down to print' });
     await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx, y: cy, button: 'left', clickCount: 1 });
-    await sleep(300);
+    await waitFor(async () => (await ev("document.getElementById('out').textContent")).includes('up 130,30'), { what: 'pointer_up to print' });
     assert.equal(await pix(130, 30), '255,160,160,255');
     assert.equal(await pix(80, 60), '32,32,32,255');
     assert.equal(await ev("document.getElementById('out').textContent"), 'ready\ndown 130,30\nup 130,30\n');
@@ -115,7 +116,7 @@ test('gfx app page: taps on its buttons change the count and the canvas equals t
     const ev = async (expr) => (await send('Runtime.evaluate', { expression: expr, returnByValue: true })).result.result.value;
     await send('Page.enable');
     await send('Page.navigate', { url: `file://${page}` });
-    await sleep(2000);
+    await waitFor(async () => (await ev("(document.getElementById('screen').$fb || document.getElementById('screen')).width")) === 240, { what: 'the 240 wide framebuffer' });
     const grab = `(() => { const c = (document.getElementById('screen').$fb || document.getElementById('screen')); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; const o = []; for (let i = 0; i < d.length; i += 4) o.push(d[i], d[i + 1], d[i + 2]); return o.join(' '); })()`;
     assert.equal(await ev("(document.getElementById('screen').$fb || document.getElementById('screen')).width"), 240);
     assert.equal(await ev("(document.getElementById('screen').$fb || document.getElementById('screen')).height"), 280);

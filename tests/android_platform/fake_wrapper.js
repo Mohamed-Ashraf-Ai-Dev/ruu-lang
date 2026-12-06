@@ -9,7 +9,9 @@ let lastH = '', lastS = '', lastK = '', n = 0;
 const rd = (f) => { try { return fs.readFileSync(path.join(dir, f), 'utf8').trim(); } catch { return ''; } };
 const rdRaw = (f) => { try { let s = fs.readFileSync(path.join(dir, f), 'utf8'); if (s.endsWith('\n')) s = s.slice(0, -1); return s; } catch { return ''; } };
 const wr = (f, s) => { fs.writeFileSync(path.join(dir, f + '.tmp'), s); fs.renameSync(path.join(dir, f + '.tmp'), path.join(dir, f)); };
+let said = false;
 setInterval(() => {
+  if (!said) { said = true; console.log('ready'); }
   n += 3; wr('accel.txt', `${n} 120 9780 310 host_fake_accel`);
   const h = rdRaw('http_req.txt');
   if (h && h !== lastH) {
