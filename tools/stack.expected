@@ -21,3 +21,14 @@ smoke: every bundled stdlib module is checked on every push
 tools: the stack is asserted by name, not by count
 llvm: the missing-archive refusal stops naming a target that has no archive
 bridge: the harness expects what the wrapper does, and a host that cannot answer throws
+tools: the expected stack carries the three commits this push adds last
+android: the clipboard read, the recording path and the second finger, each with the host test that would have caught it
+elements: an element read is a copy on every backend, and the move refusal was wrong here
+nfc and casefold: tables regenerated from UCD 17.0.0, additions only
+grapheme tables: UCD 17.0.0, with the Extended_Pictographic narrowing pinned
+changelog: say which case the grapheme narrowing does and does not affect
+string: split_whitespace and trim_matches, wired on all four backends
+string: insert and remove, plus a cross-backend output identity test
+ci: the bridge harness gets a job with a JDK and an ECJ jar, and the test lane stops skipping it
+crash: an internal error writes a report file and the terminal names its path
+tests: drop a patch leftover that a commit picked up by accident
