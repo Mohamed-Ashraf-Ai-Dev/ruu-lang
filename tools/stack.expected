@@ -1,7 +1,7 @@
 # The commits the next push to main must carry, by subject, in the order they were assembled.
 # tools/assert-stack.sh reads this file and fails, naming any that is absent. Replace it at each
 # landing: it describes one push, not the repository.
-ownership: a field store is tracked by place, so a borrow stored in a field is checked
+tools: the expected stack carries the ptouch diagnostics
 unicode and option_return close batch 3: both fixtures in the four-backend suite
 docs: batch 3 closed in the gaps list
 binio: little-endian words, LEB128 varint with zigzag and crc32, in pure Ruu
@@ -48,3 +48,5 @@ apk: the package name rule is Android's, in one place, with the table as a test
 examples: rename the ten twelve-character packages
 tools: the expected stack carries the four lifecycle commits without their doc edits
 docs: the renamed packages in the commands the docs quote
+ownership: a field store is tracked by place, so a borrow stored in a field is checked
+android: the ptouch check was measuring the report screen, and every touch now says which layer it reached
