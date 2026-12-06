@@ -258,7 +258,44 @@ for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh; do
     continue
   fi
   ran=$((ran + 1))
-  echo "== running $s"
+  # Each script drives its own example, and this loop used to hand both of them the one package the
+  # job installed. The lifecycle suite was therefore given dev.ruu.bdev and answered "0 passed,
+  # 0 failed, 0 unproven (skipped: dev.ruu.bdev is not dev.ruu.lifecycle)" - a run reporting a suite
+  # it never ran. Build the APK for this script's own example, install it, and give the script that
+  # package; a build that fails is this script's failure, not a reason to run it against something
+  # else and call the result a pass.
+  script_example=""
+  case "$(basename "$s")" in
+    device-tests-bridge.sh) script_example="examples/bridge-device" ;;
+    device-tests-lifecycle.sh) script_example="examples/android-lifecycle" ;;
+  esac
+  script_pkg="$pkg"
+  script_apk="$apk"
+  if [ -n "$script_example" ]; then
+    script_pkg=$(node -e "process.stdout.write(String(require('./$script_example/ruu.json').package||''))" 2>/dev/null)
+    if [ -z "$script_pkg" ]; then
+      echo "::error::$s: $script_example/ruu.json does not name a package, so this script cannot be pointed at its own example"
+      failed=$((failed + 1))
+      continue
+    fi
+    if [ "$script_pkg" != "$pkg" ]; then
+      apkdir="$out/$(basename "$s" .sh)-apk"
+      echo "== building $script_example for $script_pkg"
+      if ! node bin/ruu.js build android "$script_example/main.ruu" --type=debug-apk --out="$apkdir" > "$out/$(basename "$s" .sh)-build.log" 2>&1; then
+        echo "::error::$s: $script_example did not build (log in $(basename "$s" .sh)-build.log)"
+        failed=$((failed + 1))
+        continue
+      fi
+      script_apk=$(ls "$apkdir"/*.apk 2>/dev/null | head -1)
+      if [ -z "$script_apk" ] || ! "$adb" install -r "$script_apk" > "$out/$(basename "$s" .sh)-install.log" 2>&1; then
+        echo "::error::$s: $script_example built no installable APK (log in $(basename "$s" .sh)-install.log)"
+        failed=$((failed + 1))
+        continue
+      fi
+      echo "== installed $script_pkg from $script_example"
+    fi
+  fi
+  echo "== running $s (package $script_pkg)"
   # The scripts' own contract is PACKAGE / OUT / ADB (tools/device-tests-bridge.sh documents it);
   # RUU_DEVICE_* is passed too so a script written against the job's naming also works. OUT points
   # into the evidence directory, so whatever a script writes lands in the artifact.
@@ -275,8 +312,8 @@ for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh; do
   # Every line carries the wall clock. The step lines had no time in them at all, so run
   # 47598421268's log could not be lined up against the logcat it was being read with; the device
   # and this runner share a clock, so the two now interleave.
-  PACKAGE="$pkg" OUT="$out" ADB="$adb" ONLY="$only" \
-    RUU_DEVICE_PACKAGE="$pkg" RUU_DEVICE_APK="$apk" RUU_DEVICE_OUT="$out" \
+  PACKAGE="$script_pkg" OUT="$out" ADB="$adb" ONLY="$only" \
+    RUU_DEVICE_PACKAGE="$script_pkg" RUU_DEVICE_APK="$script_apk" RUU_DEVICE_OUT="$out" \
     timeout 600 bash "$s" 2>&1 \
     | while IFS= read -r line || [ -n "$line" ]; do printf '%(%H:%M:%S)T %s\n' -1 "$line"; done \
     > "$out/$(basename "$s" .sh).log"
