@@ -7985,8 +7985,27 @@ FnGen.prototype.call = function (e) {
       throw new UnsupportedByBackend('llvm', e, `no function is compiled for '${t.fn}' (a Vec constructor or a std call this backend does not handle)`);
     }
     if (sig.cabi) return this.cCall(sig, e);
+    const lentTemps = [];
     const args = sig.params.map((p, i) => {
       let v = this.expr(e.args[i]);
+      // A fresh Vec built at the call and lent straight to the callee (`f(&g())`): the callee
+      // provably keeps nothing of it, so the block and its buffer are freed as soon as the call
+      // returns. Without this the temporary has no binding to hang a scope-end free on.
+      {
+        const a0 = e.args[i];
+        const op = a0 && a0.type === 'Borrow' && !a0.mut ? a0.operand : null;
+        if (op && op.type === 'Call' && op.callee?.type === 'Path' && Array.isArray(op.callee.segments)
+          && v && v.lty === 'ptr' && borrowClearedAt(this.g, e, i)) {
+          // The type comes from the callee's proof, not from the argument: a borrow carries no
+          // resolved type at this point. A Vec of scalars is one block and one buffer, which is
+          // exactly what ruu_rt_vec_free releases.
+          const pv = freshVecReturn(this.g, this.g.fnByName?.get(qkey(this.g, op.callee.segments)));
+          let oty = null;
+          try { oty = op.ty ? this.g.resolveSyntax(op.ty, this.subst) : null; } catch { oty = null; }
+          const el = oty && isVecTy(oty) ? this.g.vecElemOf(oty) : null;
+          if (pv && !String(pv).startsWith('elems:') && el && VEC_ELEM_SCALARS.has(typeName(el))) lentTemps.push(v.text);
+        }
+      }
       // Passing a plain value where the parameter is ?T wraps it as some; a concrete
       // value where the parameter is a trait object becomes a fat block.
       v = this.coerceForTarget(v, p.ty, e.args[i]);
@@ -8012,13 +8031,25 @@ FnGen.prototype.call = function (e) {
     }).join(', ');
     if (sig.ret.lty === 'void') {
       this.ins(`  call void @${sig.name}(${args})`);
+      this.emitLentTempFrees(lentTemps);
       return new V('void', 'void', null, null);
     }
     const r = this.reg();
     this.ins(`  ${r} = call ${sig.ret.lty} @${sig.name}(${args})`);
+    this.emitLentTempFrees(lentTemps);
     return new V(sig.ret.lty, r, typeName(sig.ret.ty), sig.ret.ty);
   }
   throw new UnsupportedByBackend('llvm', e, 'this call target is not in the llvm backend yet');
+};
+
+// A borrow of a temporary is passed as the address of a slot that holds the block, so the block
+// is one load away from the slot the call was handed.
+FnGen.prototype.emitLentTempFrees = function (slots) {
+  for (const t of slots) {
+    const blk = this.reg();
+    this.ins(`  ${blk} = load ptr, ptr ${t}`);
+    this.ins(`  call void @ruu_rt_vec_free(ptr ${blk})`);
+  }
 };
 
 // The test a literal or range pattern applies (patMatch handles every other pattern kind,
