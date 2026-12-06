@@ -1,0 +1,46 @@
+# A struct field built by the callee is not freed
+
+Five fixtures, one per field kind plus a scalar-only control. Each is the same shape: a callee
+returns a struct literal, `main` loops N times binding the result and reading one scalar field. The
+second count is the same file with 2000 changed to 4000, so a per-iteration figure is a difference
+between two iteration counts and not a run-to-run comparison.
+
+Measured on f97b6ed, host, llvm backend, release, with the live-block counter
+(`tools/leak/mtrack_live.c`: `cc -shared -fPIC -O2 -o mtrack_live.so mtrack_live.c -ldl`, then
+`LD_PRELOAD=./mtrack_live.so ./program`). `LIVE total=` is blocks and requested bytes alive at exit.
+
+| fixture | what the field is | 2000 | 4000 | per iteration |
+| --- | --- | --- | --- | --- |
+| scalars.ruu | control, two int32 fields | 1 block / 4,096 B | 1 block / 4,096 B | 0.00 / 0.00 |
+| str_lit.ruu | string, literal `"abc"` at the return site | 4,001 / 100,096 | 8,001 / 196,096 | 2.00 blocks / 48.00 B |
+| str_path.ruu | string, path to a fresh concat | 4,001 / 100,096 | 8,001 / 196,096 | 2.00 blocks / 48.00 B |
+| nest.ruu | nested struct, path to a callee local | 12,001 / 164,096 | 24,001 / 324,096 | 6.00 blocks / 80.00 B |
+| vec_path.ruu | `Vec<uint32>`, path to a callee local | 4,001 / 1,076,096 | 8,001 / 2,148,096 | 2.00 blocks / 536.00 B |
+
+Per-site split at 2000 iterations (`tools/leak/mtrack_site.c`, `MTRK_LO=1 MTRK_HI=100000000`):
+
+- str_lit: two sites of 24 B, one block each per iteration.
+- nest: six sites, 24, 16, 8, 8, 8 B from the program plus one 24 B site with no backtrace.
+- vec_path: the buffer (512 B for 64 uint32) and the 24 B Vec header.
+- The canvas probe (`/downloads/canvas_field_write-ee21c0aa.ruu`, 360x640 pixels) is the same defect
+  at scale: 2.00 blocks / 2,097,176 B per frame - the 2,097,152 B pixel buffer and its 24 B header.
+
+## Where it gives up
+
+All in `ownedStructFieldFrees` (llvm.js:812), the builder that turns a proven-fresh struct into the
+list of fields to free:
+
+- :819 `if (!src) return;` - a field with no value in the literal is skipped.
+- :839 `if (!isFreshVecNewInit(src)) return;` - a Vec field is freed only when the literal's own value
+  is a `Vec::new()` expression. A path is dropped silently, even though `freshFieldValue` (:1251) has
+  already answered the same question for that same value, under the callee's ctx, and answered yes.
+- :855 `if (src.type !== 'StructLit' || !src.ty || src.ty.k !== 'named') return;` - the same for a
+  nested struct field.
+- A string field matches no branch at all, so it is never freed, literal or path. That is a missing
+  branch, not a freshness question: str_lit.ruu leaks with a literal at the return site.
+
+`ownedStructFieldFreesFromType` (:872) has the same give-ups for the case where the proof has no
+literal to read the fields from.
+
+The cost is one block per site per call. It is not a page-sized leak except for the Vec case, where
+the buffer is the size of the canvas.
