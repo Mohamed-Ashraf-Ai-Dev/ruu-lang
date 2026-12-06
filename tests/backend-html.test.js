@@ -37,69 +37,144 @@ function build(name, src) {
 
 const chromeBin = ['google-chrome', 'chromium', 'chromium-browser'].find((b) => spawnSync('which', [b]).status === 0);
 
+// The endpoint chrome actually bound. Chrome prints "DevTools listening on ws://host:port/..."
+// once its socket is up, and that line is the documented contract: a probe that reads it cannot
+// race the bind, and it never has to guess a port. The /json poll below stays only as a fallback
+// for the case where the line never appears.
+function parseDevtoolsUrl(wsUrl) {
+  const u = new URL(wsUrl);
+  return { wsUrl, scheme: u.protocol.replace(':', ''), host: u.hostname, port: Number(u.port) || (u.protocol === 'wss:' ? 443 : 80) };
+}
+
+function parseDevtoolsLine(errText) {
+  const m = /DevTools listening on (wss?:\/\/[^\s]+)/.exec(errText || '');
+  return m ? parseDevtoolsUrl(m[1]) : null;
+}
+
+// One CDP session over a websocket. send() resolves with the reply that carries its id; every
+// other message goes to the listeners, which is how the page console is captured.
+function connectCdp(url) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url);
+    const pending = new Map();
+    const listeners = [];
+    let id = 0;
+    ws.addEventListener('error', () => reject(new Error(`websocket to ${url} failed`)));
+    ws.addEventListener('open', () => {
+      ws.addEventListener('message', (m) => {
+        const d = JSON.parse(m.data);
+        if (d.id && pending.has(d.id)) { pending.get(d.id)(d); pending.delete(d.id); return; }
+        for (const l of listeners) l(d);
+      });
+      resolve({
+        send: (method, params = {}) => new Promise((r) => { const i = ++id; pending.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); }),
+        on: (fn) => listeners.push(fn),
+        close: () => { try { ws.close(); } catch { /* already closed */ } },
+      });
+    });
+  });
+}
+
+// Resolve the page target to drive, by two paths, and the failure says which one failed:
+//  - the endpoint chrome reported on stderr: find or create a page over the browser-level CDP
+//    socket, so /json is not needed at all and a dead /json endpoint cannot fail the run;
+//  - the /json poll on the port we asked for, with backoff, only when that line never appears.
+async function resolvePageEndpoint({ getErr, getListen, isDead, pollJson, connectBrowser, budgetMs, sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  const dead = () => !!(isDead && isDead());
+  const readLine = () => {
+    const reported = getListen && getListen();
+    return reported ? parseDevtoolsUrl(reported) : parseDevtoolsLine(getErr());
+  };
+  // Phase 1: wait for the line chrome prints when its socket is bound. It normally lands in about
+  // a second; the wait is bounded so a chrome that never prints it still falls through to /json.
+  const started = Date.now();
+  const lineWaitMs = Math.min(budgetMs, 15000);
+  let line = readLine();
+  let delay = 100;
+  while (!line && !dead() && Date.now() - started < lineWaitMs) {
+    await sleepFn(delay);
+    delay = Math.min(delay * 1.5, 1000);
+    line = readLine();
+  }
+  if (line) {
+    let browser;
+    try { browser = await connectBrowser(line.wsUrl); } catch (e) {
+      throw new Error(`chrome reported its DevTools endpoint at ${line.wsUrl} but the websocket to it failed: ${e && e.message}`);
+    }
+    const infos = ((await browser.send('Target.getTargets')).result || {}).targetInfos || [];
+    const page = infos.find((t) => t.type === 'page');
+    const created = page ? null : ((await browser.send('Target.createTarget', { url: 'about:blank' })).result || {}).targetId;
+    const targetId = page ? page.targetId : created;
+    if (!targetId) throw new Error(`chrome reported its DevTools endpoint at ${line.wsUrl} but no page target could be found or created over it`);
+    return { pageWsUrl: `${line.scheme}://${line.host}:${line.port}/devtools/page/${targetId}`, via: 'line', browser };
+  }
+  if (dead()) throw new Error('chrome exited before it reported a DevTools endpoint, so the /json fallback was never tried');
+  // Phase 2: the fallback, for a chrome that never prints the line. It gets whatever budget is
+  // left, and at least one attempt, so a failure here always names a poll that really ran.
+  let lastFetchErr = '';
+  let lastTargets = '';
+  const deadline = Math.max(started + budgetMs, Date.now() + 1000);
+  delay = 100;
+  do {
+    if (dead()) throw new Error('chrome exited before it reported a DevTools endpoint, and the /json fallback got no answer');
+    try {
+      const targets = await pollJson();
+      lastTargets = targets.map((t) => t.type).join(',');
+      const page = targets.find((t) => t.type === 'page');
+      if (page) return { pageWsUrl: page.webSocketDebuggerUrl, via: 'json' };
+    } catch (e) { lastFetchErr = String((e && e.cause && e.cause.code) || (e && e.message) || e); }
+    await sleepFn(delay);
+    delay = Math.min(delay * 1.5, 1000);
+  } while (Date.now() < deadline);
+  throw new Error(`no "DevTools listening on" line from chrome within ${lineWaitMs}ms, and the /json fallback never returned a page target (last fetch error: ${lastFetchErr || 'none'}, last /json target types: [${lastTargets}])`);
+}
+
 async function drive(file, stdin, args) {
   const port = 9800 + Math.floor(Math.random() * 400);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  // One launch attempt: poll the DevTools endpoint with bounded backoff (on a loaded CI box
-  // headless Chrome can take many seconds to open its debugging port). The result says exactly
-  // how it ended - a page target, chrome exiting early, or a timeout - so the caller can retry
-  // once and the failure message can name which of the two happened. The battery flake this
-  // pins: Chrome logged "DevTools listening on ws://..." yet the 45s probe reported the
-  // endpoint missing; the probe now also records the last fetch error and what /json returned.
   const launch = () => {
     const chrome = spawn(chromeBin, ['--headless=new', '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(dir, 'chr-'))}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
     chrome.err = '';
-    chrome.stderr.on('data', (d) => { chrome.err = (chrome.err + d).slice(-4000); });
+    chrome.raw = '';
+    chrome.listenUrl = '';
+    chrome.stderr.on('data', (d) => {
+      const chunk = String(d);
+      chrome.err = (chrome.err + chunk).slice(-4000);
+      // Search the whole stderr, not the chunk: chrome's line can arrive split across two reads,
+      // and matching a chunk at a time would miss it and silently fall back to the guessed port.
+      // The 4000-character tail above is for diagnostics only, so dbus noise cannot hide the line.
+      chrome.raw = (chrome.raw + chunk).slice(-200000);
+      if (!chrome.listenUrl) {
+        const m = /DevTools listening on (wss?:\/\/\S+)/.exec(chrome.raw);
+        if (m) chrome.listenUrl = m[1];
+      }
+    });
     return chrome;
   };
-  const waitForPage = async (chrome, budgetMs) => {
-    let delay = 100;
-    let lastFetchErr = '';
-    let lastTargets = '';
-    const deadline = Date.now() + budgetMs;
-    while (Date.now() < deadline) {
-      if (chrome.exitCode !== null || chrome.signalCode !== null) return { exited: true };
-      try {
-        const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
-        lastTargets = targets.map((t) => t.type).join(',');
-        const page = targets.find((t) => t.type === 'page');
-        if (page) return { page };
-      } catch (e) { lastFetchErr = String(e && e.cause && e.cause.code || e && e.message || e); }
-      await sleep(delay);
-      delay = Math.min(delay * 1.5, 1000);
-    }
-    return { timeout: true, lastFetchErr, lastTargets };
-  };
   let chrome;
-  let page;
-  let firstResult;
+  let browserSession = null;
+  let cdp = null;
   try {
-    for (let attempt = 1; attempt <= 2 && !page; attempt++) {
-      chrome = launch();
-      const res = await waitForPage(chrome, 90000);
-      if (res.page) { page = res.page; break; }
-      firstResult = res;
-      if (res.exited) break; // a chrome that cannot stay up is not helped by a relaunch here
-      try { chrome.kill('SIGKILL'); } catch { /* already gone */ }
-    }
-    if (!page) {
-      const how = firstResult && firstResult.exited
-        ? `chrome exited before its DevTools endpoint came up (code ${chrome.exitCode}, signal ${chrome.signalCode})`
-        : `chrome stayed up but no page target appeared within 90s x2 attempts (last fetch error: ${firstResult && firstResult.lastFetchErr || 'none'}, last /json target types: [${firstResult && firstResult.lastTargets || ''}])`;
-      throw new Error(`headless chrome (${chromeBin}) DevTools probe failed on port ${port}: ${how}: ${chrome.err.trim()}`);
-    }
-    const ws = new WebSocket(page.webSocketDebuggerUrl);
-    await new Promise((r) => ws.addEventListener('open', r));
-    let id = 0;
-    const pending = new Map();
+    chrome = launch();
+    const found = await resolvePageEndpoint({
+      getErr: () => chrome.err,
+      getListen: () => chrome.listenUrl,
+      isDead: () => chrome.exitCode !== null || chrome.signalCode !== null,
+      pollJson: async () => (await fetch(`http://127.0.0.1:${port}/json`)).json(),
+      connectBrowser: connectCdp,
+      budgetMs: 60000,
+      sleepFn: sleep,
+    });
+    if (process.env.RUU_PROBE_DEBUG) console.error(`html probe: via=${found.via} page=${found.pageWsUrl}`);
+    browserSession = found.browser || null;
+    const page = found.pageWsUrl;
+    cdp = await connectCdp(page);
     const consoleLogBuf = [];
-    ws.addEventListener('message', (m) => {
-      const d = JSON.parse(m.data);
-      if (pending.has(d.id)) { pending.get(d.id)(d); pending.delete(d.id); }
-      else if (d.method === 'Runtime.consoleAPICalled') consoleLogBuf.push(d.params.args.map((a) => a.value ?? a.description ?? '').join(' '));
+    const send = cdp.send;
+    cdp.on((d) => {
+      if (d.method === 'Runtime.consoleAPICalled') consoleLogBuf.push(d.params.args.map((a) => a.value ?? a.description ?? '').join(' '));
       else if (d.method === 'Runtime.exceptionThrown') consoleLogBuf.push('EXCEPTION: ' + (d.params.exceptionDetails.exception?.description || d.params.exceptionDetails.text));
     });
-    const send = (method, params = {}) => new Promise((r) => { const i = ++id; pending.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
     await send('Runtime.enable');
     const consoleLog = consoleLogBuf;
     const t0 = Date.now();
@@ -131,18 +206,93 @@ async function drive(file, stdin, args) {
     const res = JSON.parse(await ev("JSON.stringify({out:document.getElementById('out').textContent,status:document.getElementById('status').textContent})"));
     // An empty capture means the page produced nothing: never let it read as a passing diff.
     if (res.out === '' && res.status === '') diagnostics('page produced an empty capture');
-        ws.close();
+        cdp.close();
     return res;
   } finally {
     // Tear the browser down on every path, including the timeout throws above, so a
     // leaked chrome cannot accumulate across tests. once('exit') never fires for a
     // process that already exited, so cap the wait.
+    if (cdp) cdp.close();
+    if (browserSession) browserSession.close();
+    if (!chrome) return;
     const gone = new Promise((r) => chrome.once('exit', r));
     if (chrome.exitCode === null && chrome.signalCode === null) try { chrome.kill('SIGKILL'); } catch { /* already gone */ }
     await Promise.race([gone, sleep(5000)]);
     await sleep(200);
   }
 }
+
+// The two failures seen in CI (runs 47694059026 and 47698672549) had the same signature: chrome
+// printed "DevTools listening on ws://127.0.0.1:10080/..." and the probe, polling a port it had
+// guessed with a bare /json fetch, never saw a page target for 90s twice. These two cases pin the
+// difference: the reported endpoint has to be enough on its own, and when there is no line the
+// failure has to name the fallback that was tried instead.
+test('the probe drives the page from the endpoint chrome reports, even when /json is unreachable', async () => {
+  let polled = 0;
+  let connectedTo = '';
+  const fakeBrowser = async (url) => {
+    connectedTo = url;
+    return {
+      send: async (method) => method === 'Target.getTargets'
+        ? { result: { targetInfos: [{ type: 'page', targetId: 'PAGE1' }] } }
+        : { result: { targetId: 'CREATED' } },
+      close() {},
+    };
+  };
+  const found = await resolvePageEndpoint({
+    getErr: () => '[dbus noise]\nDevTools listening on ws://127.0.0.1:10080/devtools/browser/c98de46d-3063-490c-8e35-936c5f2cf8d5\n[more dbus noise]\n',
+    pollJson: async () => { polled++; throw new Error('fetch failed'); },
+    connectBrowser: fakeBrowser,
+    budgetMs: 500,
+    sleepFn: async () => {},
+  });
+  assert.equal(found.via, 'line');
+  assert.equal(connectedTo, 'ws://127.0.0.1:10080/devtools/browser/c98de46d-3063-490c-8e35-936c5f2cf8d5');
+  assert.equal(found.pageWsUrl, 'ws://127.0.0.1:10080/devtools/page/PAGE1');
+  assert.equal(polled, 0, 'the reported endpoint is used, so the guessed /json poll is not needed at all');
+});
+
+test('the probe creates a page target when the reported endpoint has none', async () => {
+  const found = await resolvePageEndpoint({
+    getErr: () => 'DevTools listening on ws://127.0.0.1:10081/devtools/browser/abc\n',
+    pollJson: async () => { throw new Error('must not be used'); },
+    connectBrowser: async () => ({
+      send: async (method) => method === 'Target.getTargets' ? { result: { targetInfos: [] } } : { result: { targetId: 'CREATED' } },
+      close() {},
+    }),
+    budgetMs: 500,
+    sleepFn: async () => {},
+  });
+  assert.equal(found.pageWsUrl, 'ws://127.0.0.1:10081/devtools/page/CREATED');
+});
+
+test('the probe names the /json fallback when chrome never reports its endpoint', async () => {
+  let polled = 0;
+  await assert.rejects(
+    resolvePageEndpoint({
+      getErr: () => '[dbus noise only, no listening line]\n',
+      pollJson: async () => { polled++; throw new Error('fetch failed'); },
+      connectBrowser: async () => { throw new Error('the browser socket must not be used without a reported endpoint'); },
+      budgetMs: 300,
+      sleepFn: async () => {},
+    }),
+    (e) => /no "DevTools listening on" line/.test(e.message) && /\/json fallback never returned a page target/.test(e.message),
+    'the failure has to say which path was tried',
+  );
+  assert.ok(polled > 0, 'the fallback was actually polled before giving up');
+});
+
+test('the /json fallback still finds the page when chrome never reports its endpoint', async () => {
+  const found = await resolvePageEndpoint({
+    getErr: () => '',
+    pollJson: async () => [{ type: 'page', webSocketDebuggerUrl: 'ws://127.0.0.1:9999/devtools/page/X' }],
+    connectBrowser: async () => { throw new Error('must not be used'); },
+    budgetMs: 500,
+    sleepFn: async () => {},
+  });
+  assert.equal(found.via, 'json');
+  assert.equal(found.pageWsUrl, 'ws://127.0.0.1:9999/devtools/page/X');
+});
 
 test('the html build is one self-contained page', () => {
   const html = readFileSync(build('page', SRC), 'utf8');
