@@ -14,7 +14,10 @@ const isBytes = (t) => !!t && t.k === 'prim' && t.name === 'bytes';
 
 test('every native that can take a bytes block has a recorded argument decision', () => {
   const natives = Object.entries(STD_TYPES).filter(([, sig]) => (sig.params ?? []).some(isBytes));
-  assert.ok(natives.length > 0, 'the signature table loaded');
+  // The count is pinned, not just checked for being non-zero: if the predicate stops matching or the
+  // signature table changes shape, the enumeration shrinks and a `> 0` floor would let this test pass
+  // on one entry. 21 is the set the tables were closed against.
+  assert.equal(natives.length, 21, `the bytes-parameter set is ${natives.length} (${natives.map(([n]) => n).join(', ')}); it was 21 when the table was closed`);
   const missing = [];
   for (const [name, sig] of natives) {
     const dead = NATIVE_ARG_DEAD.get(name);
