@@ -1,0 +1,203 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// unicode: text as a person sees it, in pure Ruu, so every backend agrees by construction.
+//
+// A string in Ruu is indexed by code point (string::char_len, string::slice), and a code point
+// is not a character: "é" written as e + U+0301 is two code points, an emoji with a skin tone is
+// two, a flag is two regional indicators, and a family emoji is seven. Arabic is where this bites
+// first: a letter plus its harakat is one character to the reader and several to a naive index,
+// and slicing it in the middle produces a string that renders as a dotted circle or a broken
+// joining form.
+//
+// This module answers in extended grapheme clusters, the unit UAX #29 defines and the one a
+// person calls a character:
+//
+//   unicode::graphemes("سَلَام")   // 4 clusters: سَ لَ ا م
+//   unicode::grapheme_len("👨‍👩‍👧")   // 1
+//   unicode::reverse_graphemes(t)  // reverses characters, not code points
+//
+// The break tables are generated from the Unicode 16.0.0 UCD (compiler/stdruu/unicode_data.ruu);
+// the rules here are GB1-GB13 of UAX #29, written once in Ruu and run by the interpreter, the js
+// backend, native and wasm. Nothing traps: a string that is not valid UTF-8 cannot be built, and
+// every index out of range is a none.
+
+import unicode_data;
+
+// The Grapheme_Cluster_Break classes, as the generated table numbers them.
+const OTHER: int64 = 0;
+const CR: int64 = 1;
+const LF: int64 = 2;
+const CONTROL: int64 = 3;
+const EXTEND: int64 = 4;
+const ZWJ: int64 = 5;
+const REGIONAL_INDICATOR: int64 = 6;
+const PREPEND: int64 = 7;
+const SPACING_MARK: int64 = 8;
+const L: int64 = 9;
+const V: int64 = 10;
+const T: int64 = 11;
+const LV: int64 = 12;
+const LVT: int64 = 13;
+
+fn byte_at(b: bytes, i: int64) -> int64 {
+  match binary::get(b, i as uint64) {
+    Ok(x) => { return x as int64; }
+    Err(e) => { return 0; }
+  }
+}
+
+// The code points of a string, in order. Ruu strings are valid UTF-8 by construction, so no
+// sequence here can be malformed and there is no error path to report.
+pub fn code_points(s: string) -> Vec<int64> {
+  let b = binary::from_utf8(s);
+  var out: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  let n = binary::len(b) as int64;
+  while i < n {
+    let b0 = byte_at(b, i);
+    if b0 < 128 {
+      out.push(b0); i += 1;
+    } else if b0 < 224 {
+      out.push((b0 - 192) * 64 + byte_at(b, i + 1) - 128); i += 2;
+    } else if b0 < 240 {
+      out.push((b0 - 224) * 4096 + (byte_at(b, i + 1) - 128) * 64 + byte_at(b, i + 2) - 128); i += 3;
+    } else {
+      out.push((b0 - 240) * 262144 + (byte_at(b, i + 1) - 128) * 4096 + (byte_at(b, i + 2) - 128) * 64 + byte_at(b, i + 3) - 128); i += 4;
+    }
+  }
+  return out;
+}
+
+// True for a code point that attaches to the character before it: a combining mark (Arabic
+// harakat, Latin accents), a spacing mark, or a zero-width joiner. A string made only of these
+// renders as a dotted circle, which is why they must not be split off on their own.
+pub fn is_combining(cp: int64) -> bool {
+  let c = unicode_data::gcb_class(cp);
+  return c == EXTEND || c == SPACING_MARK;
+}
+
+// The code-point indices where each extended grapheme cluster starts, plus the end of the
+// string. The last element is always the number of code points, so cluster k runs from
+// bounds[k] to bounds[k + 1].
+pub fn boundaries(s: string) -> Vec<uint64> {
+  let cps = code_points(s);
+  let n = cps.len();
+  var out: Vec<uint64> = Vec::new();
+  if n == 0 { return out; }
+  out.push(0 as uint64);
+  var i: uint64 = 1;
+  // State for the rules that look further back than one code point:
+  //   ri_run      how many regional indicators are in the run ending at i-1 (GB12/GB13)
+  //   pict_run    the run ending at i-1 is Extended_Pictographic Extend*  (GB11)
+  //   pict_zwj    the run ending at i-1 is Extended_Pictographic Extend* ZWJ  (GB11)
+  var ri_run: uint64 = if unicode_data::gcb_class(cps[0 as uint64]) == REGIONAL_INDICATOR { 1 } else { 0 };
+  var pict_run: bool = unicode_data::is_extended_pictographic(cps[0 as uint64]);
+  var pict_zwj: bool = false;
+  while i < n {
+    let a = cps[i - 1];
+    let b = cps[i];
+    let ca = unicode_data::gcb_class(a);
+    let cb = unicode_data::gcb_class(b);
+    var brk: bool = true;
+    if ca == CR && cb == LF {
+      brk = false;                                   // GB3
+    } else if ca == CR || ca == LF || ca == CONTROL {
+      brk = true;                                    // GB4
+    } else if cb == CR || cb == LF || cb == CONTROL {
+      brk = true;                                    // GB5
+    } else if ca == L && (cb == L || cb == V || cb == LV || cb == LVT) {
+      brk = false;                                   // GB6
+    } else if (ca == LV || ca == V) && (cb == V || cb == T) {
+      brk = false;                                   // GB7
+    } else if (ca == LVT || ca == T) && cb == T {
+      brk = false;                                   // GB8
+    } else if cb == EXTEND || cb == ZWJ {
+      brk = false;                                   // GB9
+    } else if cb == SPACING_MARK {
+      brk = false;                                   // GB9a
+    } else if ca == PREPEND {
+      brk = false;                                   // GB9b
+    } else if pict_zwj && unicode_data::is_extended_pictographic(b) {
+      brk = false;                                   // GB11
+    } else if ca == REGIONAL_INDICATOR && cb == REGIONAL_INDICATOR && ri_run % 2 == 1 {
+      brk = false;                                   // GB12, GB13
+    }
+    if brk { out.push(i); }
+    // Advance the look-back state to the run ending at i.
+    if cb == REGIONAL_INDICATOR { ri_run += 1; } else { ri_run = 0; }
+    if unicode_data::is_extended_pictographic(b) {
+      pict_run = true; pict_zwj = false;
+    } else if cb == EXTEND && pict_run {
+      pict_zwj = false;
+    } else if cb == ZWJ && pict_run {
+      pict_zwj = true;
+    } else {
+      pict_run = false; pict_zwj = false;
+    }
+    i += 1;
+  }
+  out.push(n);
+  return out;
+}
+
+// The extended grapheme clusters of a string, in order. An empty string has none.
+pub fn graphemes(s: string) -> Vec<string> {
+  let b = boundaries(s);
+  var out: Vec<string> = Vec::new();
+  var k: uint64 = 0;
+  while k + 1 < b.len() {
+    let piece = match string::slice(s, b[k], b[k + 1]) {
+      Ok(x) => { x }
+      Err(e) => { "" }
+    };
+    out.push(piece);
+    k += 1;
+  }
+  return out;
+}
+
+// How many characters a reader sees. This is the number a text field's width limit wants, and
+// the one that disagrees with string::char_len exactly where it matters: on Arabic with harakat,
+// on emoji, on flags, on Indic conjuncts.
+pub fn grapheme_len(s: string) -> uint64 {
+  let b = boundaries(s);
+  if b.len() == 0 { return 0; }
+  return b.len() - 1;
+}
+
+// The k-th character, or none when k is past the end.
+pub fn grapheme_at(s: string, k: uint64) -> ?string {
+  let b = boundaries(s);
+  if b.len() == 0 || k + 1 >= b.len() { return none; }
+  return match string::slice(s, b[k], b[k + 1]) {
+    Ok(x) => { x }
+    Err(e) => { none }
+  };
+}
+
+// The characters [start, end), by character index. None when the range is backwards or past the
+// end, the same rule string::slice follows for code points.
+pub fn slice_graphemes(s: string, start: uint64, end: uint64) -> ?string {
+  let b = boundaries(s);
+  if b.len() == 0 {
+    if start == 0 && end == 0 { return ""; }
+    return none;
+  }
+  if start > end || end >= b.len() { return none; }
+  return match string::slice(s, b[start], b[end]) {
+    Ok(x) => { x }
+    Err(e) => { none }
+  };
+}
+
+// The string with its characters in the opposite order. Reversing code points instead would put
+// every Arabic haraka in front of its letter and leave it on a dotted circle.
+pub fn reverse_graphemes(s: string) -> string {
+  let g = graphemes(s);
+  var out: string = "";
+  var k: uint64 = g.len();
+  while k > 0 {
+    k -= 1;
+    out = out + g[k];
+  }
+  return out;
+}
