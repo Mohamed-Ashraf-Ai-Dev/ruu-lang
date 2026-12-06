@@ -1372,6 +1372,50 @@ jobs:
             done
           done
 
+      # The bench above proves llvm and wasm build and run. It does not prove they agree with js,
+      # and native agreement is the thing that ships: an Android build is llvm, and a float that
+      # rounds differently there is a game that behaves one way on the phone and another in the
+      # browser. Same program, same arguments, three backends, and the output must be the same
+      # bytes. Two sizes because a divergence can appear only once the pile is deep enough to make
+      # contacts stack. It lives in this job rather than its own so that a backend which fails to
+      # build cannot be silently reported as agreeing: there is no path here that skips a backend.
+      - name: The same program prints the same bytes on js, llvm and wasm
+        env:
+          DET_BODIES: 50 200
+          DET_STEPS: 60
+        run: |
+          set -euo pipefail
+          export RUU_ZIG="$RUNNER_TEMP/zig/zig"
+          prog=tests/game/physics_bench.ruu
+          for backend in js llvm wasm; do
+            out="$RUNNER_TEMP/det-$backend"
+            node bin/ruu.js build --backend="$backend" --cap=args --out="$out" "$prog" >/dev/null
+          done
+          rc=0
+          for n in $DET_BODIES; do
+            for backend in js llvm wasm; do
+              out="$RUNNER_TEMP/det-$backend"
+              if [ "$backend" = llvm ]; then
+                "$out/program" "$n" "$DET_STEPS" > "$RUNNER_TEMP/det-$backend-$n.txt"
+              else
+                node "$out/program.mjs" "$n" "$DET_STEPS" > "$RUNNER_TEMP/det-$backend-$n.txt"
+              fi
+              echo "$backend $n bodies: $(cat "$RUNNER_TEMP/det-$backend-$n.txt")"
+            done
+            for backend in llvm wasm; do
+              if ! cmp -s "$RUNNER_TEMP/det-js-$n.txt" "$RUNNER_TEMP/det-$backend-$n.txt"; then
+                echo "::error::$backend and js disagree on $n bodies at $DET_STEPS steps"
+                diff -u "$RUNNER_TEMP/det-js-$n.txt" "$RUNNER_TEMP/det-$backend-$n.txt" || true
+                rc=1
+              fi
+            done
+          done
+          if [ "$rc" -ne 0 ]; then
+            echo "native and js physics output differs; the checksum line is the whole trajectory" >&2
+            exit 1
+          fi
+          echo "js, llvm and wasm print the same bytes at $DET_BODIES bodies, $DET_STEPS steps"
+
   docs-suite:
     name: docs examples and reference
     # None of these three was in tests/smoke.txt, which is how docs_examples sat red on main with
