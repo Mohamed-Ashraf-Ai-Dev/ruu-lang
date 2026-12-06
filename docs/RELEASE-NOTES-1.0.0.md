@@ -61,6 +61,19 @@ method that the freeing rule does not cover still leaks, and so do the web page'
 allocations (`docs/STABILITY.md`, "Native and wasm free every allocation shape the leak check
 measures").
 
+### Memory: a struct literal returned from a function keeps its fields
+
+When a function returns a struct literal whose field value is built inside that function rather than
+written at the return site, that field is never freed. The string case is the worst of the three,
+because the branch that would free it does not exist at all, so even a literal string in a returned
+struct literal keeps its block.
+
+Measured per call on four fixtures, with a scalar-only control that is flat: a string field costs
+2.00 blocks and 48.00 B per iteration, a nested struct field 6.00 blocks and 80.00 B, and a `Vec`
+field 2.00 blocks and 2,097,176.00 B, because its buffer is 2 MiB.
+
+This is not fixed in this release. The fix is a compiler change and it comes after it.
+
 ### Touch: the first event of a gesture can be lost silently
 
 If a gesture begins while the program is not polling for pointer events, the first event of that
