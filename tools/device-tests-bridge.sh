@@ -198,8 +198,20 @@ start_app() { # start_app [extra...]: an idle app, not program mode
   # Program mode runs the example, which calls the same channel through the same chan_req.txt. Two
   # writers on one request file is a race these checks would lose, so the service checks drive an
   # app that is open and idle, and the one check that needs the program starts it itself.
+  #
+  # This used to launch with no extras, which is not the idle app this comment describes: the
+  # wrapper's autoMode() answers "program" when no stage was asked for on a build without the report
+  # gate, so the app autoran the example and the race above was live. Run 47623711598 lost it at the
+  # first check - the version request was overwritten by the program's own call before the wrapper
+  # read it, so the answer never existed and the check reported a timeout - and the run stopped
+  # there, having proved nothing about anything. "library" is the wrapper's own stage for loading
+  # the library and running nothing, which is the idle app the service checks want.
   "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
-  "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" "$@" >/dev/null 2>&1
+  if [ "$#" -eq 0 ]; then
+    "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode library >/dev/null 2>&1
+  else
+    "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" "$@" >/dev/null 2>&1
+  fi
   local i=0
   while [ "$i" -lt 40 ]; do
     app_running && break
