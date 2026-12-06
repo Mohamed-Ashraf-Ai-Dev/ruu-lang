@@ -24,14 +24,14 @@ say() { echo "[push] $*"; }
 # ---------------------------------------------------------------------------------------------
 # 1. Which image is this, exactly.
 # ---------------------------------------------------------------------------------------------
+# getprop is a device command, not a host one: run through adb. The first run of this job printed
+# seven empty values because it called getprop on the runner, which says nothing about the image.
 {
-  echo "ro.build.flavor=$(getprop ro.build.flavor)"
-  echo "ro.product.name=$(getprop ro.product.name)"
-  echo "ro.product.device=$(getprop ro.product.device)"
-  echo "ro.build.version.release=$(getprop ro.build.version.release)"
-  echo "ro.build.version.sdk=$(getprop ro.build.version.sdk)"
-  echo "ro.build.fingerprint=$(getprop ro.build.fingerprint)"
-  echo "ro.product.cpu.abilist=$(getprop ro.product.cpu.abilist)"
+  for k in ro.build.flavor ro.product.name ro.product.device ro.build.version.release \
+           ro.build.version.sdk ro.build.fingerprint ro.product.cpu.abilist \
+           ro.build.tags ro.build.type; do
+    echo "$k=$("$adb" shell getprop "$k" 2>/dev/null | tr -d '\r')"
+  done
 } >"$out/image.txt" 2>&1
 say "image:"
 sed 's/^/       /' "$out/image.txt"
@@ -114,9 +114,21 @@ sleep 20
 # What is actually resumed. "The app is up" is a claim about the window stack, not about a process
 # existing: a crash to the launcher leaves the process gone and the launcher resumed.
 "$adb" shell dumpsys activity activities 2>/dev/null | tr -d '\r' >"$out/activities.txt" || true
-resumed=$(sed -n 's/.*topResumedActivity.*\(com\.[A-Za-z0-9_.]*\)\/.*/\1/p' "$out/activities.txt" | head -1)
+"$adb" shell dumpsys window 2>/dev/null | tr -d '\r' | grep -E 'mCurrentFocus|mFocusedApp' >"$out/focus.txt" || true
+# The field names differ by API level and by whether the activity is an app's or the launcher's, so
+# read the component off whichever line names the resumed or focused activity instead of matching one
+# exact spelling. The raw lines go into the log too: a parse that finds nothing has to be checkable.
+resumed=""
+for key in topResumedActivity mResumedActivity ResumedActivity mFocusedApp; do
+  line=$(grep -m1 "$key" "$out/activities.txt" 2>/dev/null || true)
+  [ -n "$line" ] || continue
+  comp=$(printf '%s' "$line" | grep -oE '[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+' | head -1)
+  say "$key: ${line#"${line%%[![:space:]]*}"}"
+  [ -n "$comp" ] && { resumed=${comp%%/*}; break; }
+done
 if [ -z "$resumed" ]; then
-  resumed=$(sed -n 's/.*mResumedActivity.*\(com\.[A-Za-z0-9_.]*\)\/.*/\1/p' "$out/activities.txt" | head -1)
+  comp=$(grep -m1 -oE '[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+' "$out/focus.txt" 2>/dev/null || true)
+  [ -n "$comp" ] && resumed=${comp%%/*}
 fi
 say "resumed activity belongs to: ${resumed:-nothing}"
 
