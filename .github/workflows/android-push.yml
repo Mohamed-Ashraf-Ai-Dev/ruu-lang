@@ -1,0 +1,143 @@
+name: android-push
+# End to end FCM proof on an emulator, in ONE run: the app gets a token, the token is printed for
+# the Firebase lane to send to, and this run then waits for the notification to appear in the
+# emulator's shade. Two runs cannot do it: a fresh emulator produces a fresh token.
+#
+# The credential is not here. No service-account key, no Actions secret: the token is printed as
+# TOKEN=<value>, a person hands it to the lane signed into the project, and the lane sends.
+#
+# google_apis_playstore, not google_apis: FCM needs Play Services on the device. This job needs the
+# real internet, so the emulator boots normally (no -dns-server 127.0.0.1).
+on:
+  push:
+    branches: [ci/android-push]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-push-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SYSIMG: system-images;android-34;google_apis_playstore;x86_64
+      RELEASE_TAG: push-demo
+      ASSET: push-demo-debug.apk
+      NOTIFY_TEXT: ruu push test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make /dev/kvm usable
+        run: |
+          set -uo pipefail
+          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm || true; fi
+          ls -l /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm && echo "kvm: read-write" || { echo "::error::no usable /dev/kvm, the emulator would time out instead of testing"; exit 1; }
+
+      - name: Install the emulator and the Play Services image, and fetch the APK
+        run: |
+          set -uo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
+          mkdir -p logs shots
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "emulator" "$SYSIMG" > logs/sdkmanager.txt 2>&1 || { tail -30 logs/sdkmanager.txt; exit 1; }
+          echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n emu -k "$SYSIMG" --device pixel_5 --force
+          asset_url=$(curl -fsSL -H "Authorization: Bearer ${{ github.token }}" -H 'Accept: application/vnd.github+json' \
+            "${{ github.api_url }}/repos/${{ github.repository }}/releases/tags/$RELEASE_TAG" \
+            | jq -r --arg n "$ASSET" '.assets[]? | select(.name==$n) | .url' | head -1)
+          test -n "$asset_url" || { echo "::error::no $ASSET asset on the $RELEASE_TAG release"; exit 1; }
+          curl -fsSL -H "Authorization: Bearer ${{ github.token }}" -H 'Accept: application/octet-stream' -o app.apk "$asset_url"
+          sha256sum app.apk | tee logs/apk.txt
+          "$SDK/emulator/emulator" -version 2>&1 | head -2
+
+      - name: Boot the emulator
+        run: |
+          set -uo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
+          "$SDK/emulator/emulator" -avd emu -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back none > logs/emulator.log 2>&1 &
+          i=0
+          until [ "$(adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; do
+            i=$((i+1)); [ "$i" -ge 300 ] && { echo "::error::emulator never booted"; tail -40 logs/emulator.log; exit 1; }; sleep 2
+          done
+          echo "booted in ~$((i*2))s"
+          until adb -s emulator-5554 shell pm path android 2>/dev/null | grep -q '^package:'; do sleep 1; done
+          adb -s emulator-5554 shell pm list packages | grep -i 'push\|ruu' | tee logs/packages.txt || true
+
+      - name: Install and launch the app
+        run: |
+          set -uo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"; export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
+          adb -s emulator-5554 install -r app.apk | tee logs/install.txt
+          grep -q Success logs/install.txt || { echo "::error::the APK did not install"; exit 1; }
+          PKG=$(adb -s emulator-5554 shell pm list packages | tr -d '\r' | sed 's/package://' | grep -i 'ruu' | head -1)
+          test -n "$PKG" || PKG=dev.ruu.push
+          echo "PKG=$PKG" >> "$GITHUB_ENV"
+          adb -s emulator-5554 logcat -c
+          adb -s emulator-5554 shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > logs/launch.txt 2>&1 || true
+          sleep 8
+          adb -s emulator-5554 exec-out screencap -p > shots/launch.png || true
+
+      - name: Read the FCM token
+        run: |
+          set -uo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"; export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
+          TOKEN=""
+          for _ in $(seq 1 60); do
+            TOKEN=$(adb -s emulator-5554 logcat -d 2>/dev/null | tr -d '\r' | grep -o 'TOKEN=[^ ]*' | tail -1 | cut -d= -f2-)
+            [ -n "$TOKEN" ] && break
+            sleep 2
+          done
+          adb -s emulator-5554 logcat -d > logs/logcat-token.txt 2>/dev/null || true
+          if [ -z "$TOKEN" ]; then
+            echo "== NO TOKEN: no TOKEN= line from the app within 120s"
+            grep -iE 'firebase|fcm|play services|GooglePlayServices|FirebaseApp|token' logs/logcat-token.txt | tail -30 || true
+            echo "::error::no FCM token appeared: Firebase or Play Services is missing on this image, or the app never reached its token line. The logcat lines above are the evidence."
+            exit 1
+          fi
+          echo "TOKEN=$TOKEN" | tee logs/token.txt
+          echo "### FCM token" >> "$GITHUB_STEP_SUMMARY"
+          echo "TOKEN=$TOKEN" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Wait for the notification in the shade
+        run: |
+          set -uo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"; export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
+          echo "waiting up to 20 minutes for a notification carrying: $NOTIFY_TEXT"
+          for i in $(seq 1 120); do
+            adb -s emulator-5554 shell dumpsys notification --noredact > logs/shade.txt 2>/dev/null || true
+            if grep -qi -- "$NOTIFY_TEXT" logs/shade.txt; then
+              echo "PASS: the notification is in the shade with the expected text"
+              grep -i -- "$NOTIFY_TEXT" logs/shade.txt | head -5
+              adb -s emulator-5554 exec-out screencap -p > shots/notification.png || true
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "== FAIL: 20 minutes passed and no notification carrying '$NOTIFY_TEXT' appeared"
+          echo "== what the shade did hold (first 40 lines):"
+          head -40 logs/shade.txt || true
+          adb -s emulator-5554 exec-out screencap -p > shots/no-notification.png || true
+          echo "::error::no notification in the shade after 20 minutes; the shade dump and the screenshot are in the artifact"
+          exit 1
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-push-evidence
+          path: |
+            logs/
+            shots/
+          if-no-files-found: warn
+
+      - name: Stop the emulator
+        if: always()
+        run: adb -s emulator-5554 emu kill 2>/dev/null || true
