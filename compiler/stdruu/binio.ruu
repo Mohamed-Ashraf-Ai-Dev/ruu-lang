@@ -12,14 +12,9 @@ fn byte_at(b: bytes, i: int64) -> int64 {
 
 pub fn len(b: bytes) -> int64 { return binary::len(b) as int64; }
 
-// One byte, as the last byte of the big-endian uint32 encoding of v % 256.
-fn one(v: int64) -> bytes {
-  match binary::slice(binary::u32_be((v % 256) as uint32), 3, 4) {
-    Ok(x) => { return x; }
-    Err(e) => { return binary::zero(0); }
-  }
-  return binary::zero(0);
-}
+// One byte, straight from the native constructor. It refuses a value that does not fit in a byte
+// rather than truncating it, so every caller masks first (they all pass v % 256).
+fn one(v: int64) -> bytes { return binary::u8((v % 256) as uint8); }
 
 // ---- reading ----
 

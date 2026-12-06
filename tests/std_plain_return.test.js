@@ -7,9 +7,10 @@ import { spawnSync } from 'node:child_process';
 
 // A std function whose signature returns a plain type (not a Result, `any` or unit) cannot hand
 // an Err Result back in that slot. The std layer still returns the Err; the interpreter and the
-// js runtime turn it into a located trap at the call site. Both keep a literal VALUE_ONLY list,
-// so these tests check that the list is exactly the plain-returning functions in
-// std/signatures.js, and that each function found to leak an Err traps the same on both.
+// js runtime turn it into a located trap at the call site. The set of those functions is derived
+// once from std/signatures.js in compiler/backend/value_only.js, so these tests check that it is
+// derived and not written by hand, and that each function found to leak an Err traps the same on
+// both backends.
 const read = (f) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
 
 function plainReturning() {
@@ -20,17 +21,33 @@ function plainReturning() {
   }
   return names.sort();
 }
-function listedIn(file) {
-  const m = /const VALUE_ONLY = new Set\(\[([^\]]*)\]\);/.exec(read(file));
-  assert.ok(m, `${file} has a VALUE_ONLY list`);
-  return [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]).sort();
-}
 
-test('the interpreter VALUE_ONLY list is exactly the plain-returning std functions', () => {
-  assert.deepEqual(listedIn('compiler/interpreter/interpreter.js'), plainReturning());
+// The set is derived once, in compiler/backend/value_only.js, and both the interpreter and the js
+// runtime import it. There is no second copy to drift; these tests pin that, and pin that the
+// emitted runtime carries the literal rather than an import the artifact cannot resolve.
+test('VALUE_ONLY is derived from std/signatures.js and nowhere written by hand', () => {
+  const shared = read('compiler/backend/value_only.js');
+  assert.match(shared, /import \{ SIGNATURES \} from '\.\.\/\.\.\/std\/signatures\.js';/);
+  assert.match(shared, /Object\.entries\(SIGNATURES\)/);
+  for (const f of ['compiler/interpreter/interpreter.js', 'compiler/backend/runtime.js']) {
+    const src = read(f);
+    assert.match(src, /import \{ VALUE_ONLY \} from '(\.\.\/backend\/|\.\/)value_only\.js';/, `${f} imports the shared set`);
+    assert.doesNotMatch(src, /const VALUE_ONLY = new Set\(\[/, `${f} keeps no list of its own`);
+  }
 });
-test('the js runtime VALUE_ONLY list is exactly the plain-returning std functions', () => {
-  assert.deepEqual(listedIn('compiler/backend/runtime.js'), plainReturning());
+
+test('the emitted js runtime carries the set as a literal, not as an import', () => {
+  const src = read('compiler/backend/runtime.js');
+  assert.match(src, /import \{ VALUE_ONLY \} from '\.\/value_only\.js';/);
+  const f = join(dir, 'value-only.ruu');
+  writeFileSync(f, 'fn main() {\n  print("x");\n}\n');
+  const out = join(dir, 'value-only-js');
+  const b = spawnSync(process.execPath, [join(process.cwd(), 'bin', 'ruu.js'), 'build', f, '--backend=js', `--out=${out}`], { encoding: 'utf8' });
+  assert.equal(b.status, 0, b.stderr);
+  const emitted = readFileSync(join(out, 'ruu-runtime.mjs'), 'utf8');
+  assert.doesNotMatch(emitted, /value_only\.js/, 'the artifact must not import a compiler file');
+  assert.match(emitted, /const VALUE_ONLY = new Set\(\["/, 'the set is inlined as a literal');
+  for (const n of plainReturning()) assert.ok(emitted.includes(JSON.stringify(n)), `${n} is in the emitted set`);
 });
 
 const dir = mkdtempSync(join(tmpdir(), 'ruu-plain-'));

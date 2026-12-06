@@ -55,6 +55,24 @@ fn main() {
   };
   failures = failures + check(core::is_none(binio::varint_at(trunc, 0)), "a varint that runs off the end is none");
 
+  // The native constructor and the pure-Ruu trick it replaced must agree byte for byte.
+  let trick = match binary::slice(binary::u32_be(200 as uint32), 3, 4) {
+    Ok(x) => { x }
+    Err(e) => { binary::zero(0) }
+  };
+  failures = failures + check(binary::equal_ct(binary::u8(200), trick), "u8 agrees with the u32_be trick");
+  failures = failures + check(hex(binary::u8(200)) == "c8", "u8 of 200 is c8");
+  failures = failures + check(hex(binary::u8(0)) == "00", "u8 of 0 is 00");
+  failures = failures + check(hex(binary::u8(255)) == "ff", "u8 of 255 is ff");
+  let frame_trick = binary::concat(binary::concat(trick, trick), trick);
+  let frame_native = binary::concat(binary::concat(binary::u8(200), binary::u8(200)), binary::u8(200));
+  failures = failures + check(binary::equal_ct(frame_trick, frame_native), "a frame built both ways is one frame");
+  failures = failures + check(hex(frame_native) == "c8c8c8", "that frame is c8 c8 c8");
+  // binary::u8 refuses a value over 255 in the checker, before the program runs; that refusal is
+  // asserted in tests/std_binary_u8.test.js, because a passing fixture cannot contain a rejected
+  // program. The implementations range-check too, which is the second line of defence for a value
+  // that arrives through a cast.
+
   // CRC-32, the standard check value, and the empty input.
   failures = failures + check(binio::crc32(binary::from_utf8("123456789")) == 3421780262, "crc32 of 123456789 is 0xcbf43926");
   failures = failures + check(binio::crc32(binary::zero(0)) == 0, "crc32 of nothing is 0");

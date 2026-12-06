@@ -1728,6 +1728,7 @@ const STD_NATIVES = {
   'binary::xor': { c: 'ruu_std_bin_xor', args: ['ptr', 'ptr'], ret: 'ptr' },
   'binary::compare': { c: 'ruu_std_bin_compare', args: ['ptr', 'ptr'], ret: 'i64' },
   'binary::equal_ct': { c: 'ruu_std_bin_equal_ct', args: ['ptr', 'ptr'], ret: 'bool' },
+  'binary::u8': { c: 'ruu_std_bin_u8', args: ['i64'], ret: 'ptr' },
   'binary::u32_be': { c: 'ruu_std_bin_u32_be', args: ['i64'], ret: 'ptr' },
   'binary::u32_from_be': { c: 'ruu_std_bin_u32_from_be', args: ['ptr'], ret: 'ptr' },
   'binary::u64_be': { c: 'ruu_std_bin_u64_be', args: ['i64'], ret: 'ptr' },
@@ -12591,6 +12592,11 @@ int32_t ruu_std_bin_equal_ct(const char* a, const char* b) {
   unsigned char d = 0;
   for (int64_t i = 0; i < x; i++) d |= ((const unsigned char*)a)[8 + i] ^ ((const unsigned char*)b)[8 + i];
   return d == 0;
+}
+char* ruu_std_bin_u8(int64_t v) {
+  unsigned char d[1];
+  d[0] = (unsigned char)((uint64_t)v & 0xff);
+  return bin_from(d, 1);
 }
 char* ruu_std_bin_u32_be(int64_t v) {
   unsigned char d[4];

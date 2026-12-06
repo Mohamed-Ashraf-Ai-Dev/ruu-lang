@@ -160,6 +160,11 @@ export function register(reg) {
   // Constant-time comparison of two byte strings: see docs/CRYPTO.md for what
   // that does and does not promise in JavaScript.
   reg.define('binary::equal_ct', 2, safe((a, b) => ctEqual(bytesOf(a, 'a'), bytesOf(b, 'b'))));
+  reg.define('binary::u8', 1, safe((v) => {
+    const x = int64(v);
+    if (x < 0n || x > 255n) throw new BadArg('std::range', 'value does not fit in uint8');
+    return new Uint8Array([Number(x)]);
+  }));
   reg.define('binary::u32_be', 1, safe((v) => {
     const x = int64(v);
     if (x < 0n || x > 0xffffffffn) throw new BadArg('std::range', 'value does not fit in uint32');

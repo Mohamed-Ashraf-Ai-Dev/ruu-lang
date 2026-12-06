@@ -136,7 +136,7 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
-function. 360 functions in total across 21 modules (binary 20, collections 51, core 15, ffi 5, float 21, fs 19,
+function. 361 functions in total across 21 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 19,
 img 8, io 7, json 23, math 41, net 14, os 5, path 9, process 2, rand 6, reflect 2, sql 24, string 41, testing 11,
 text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
@@ -515,7 +515,7 @@ exponent form stays `1e+21` rather than becoming the invalid `1e+21.0`. Nesting 
 
 ### binary
 
-`len`, `get`, `slice`, `concat`, `repeat`, `zero`, `copy`, `from_utf8`, `to_utf8`,
+`len`, `u8`, `get`, `slice`, `concat`, `repeat`, `zero`, `copy`, `from_utf8`, `to_utf8`,
 `hex_encode`, `hex_decode`, `base64_encode`, `base64_decode`, `xor`, `compare`, `equal_ct`,
 `u32_be`, `u32_from_be`, `u64_be`, `u64_from_be`.
 
@@ -527,7 +527,9 @@ character U+FEFF, while `fs::read_text` and the `net::` bodies drop it. `base64_
 text: padding is required where the length calls for it and the unused padding bits must be
 zero. `equal_ct` compares in constant time (see the caveat in docs/CRYPTO.md). `u32_be` and
 `u64_be` take the whole unsigned range of their width and the `_from_be` counterparts return
-it.
+it. `u8` is the one-byte constructor: it takes a `uint8`, so a value over 255 is refused by the
+checker before the program runs (`E0210`, naming the range) rather than truncated, and the
+implementations range-check as well for a value that arrives through a cast.
 
 ### testing
 

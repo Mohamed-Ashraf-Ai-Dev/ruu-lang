@@ -36,9 +36,7 @@ Counts come from `reg.define(` in `std/*.js` and `pub fn` in `compiler/stdruu/*.
   stated in STDLIB.md rather than hidden.
 - **binary (20) plus `binio`.** Little endian, LEB128 varint with zigzag and crc32 now live in the
   pure-Ruu `binio` module, so a file format or a frame can be read and written. Still missing: no
-  deflate/gzip (so no HTTP body decoding), no base32, no bit-level read/write cursor, and no
-  native single-byte constructor, so `binio` builds a byte as the last byte of `binary::u32_be`
-  (a native `binary::u8` would remove the four-byte temporary).
+  deflate/gzip (so no HTTP body decoding), no base32, no bit-level read/write cursor.
 - **io (7).** `print`, `print_line`, `eprint`, `eprint_line`, `read_line`, `read_all`, `flush`.
   No binary read/write from a file descriptor, no buffered reader for a large file.
 - **string (41).** No Unicode normalization (NFC/NFD), so text from two sources can differ byte for

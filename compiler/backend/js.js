@@ -19,12 +19,23 @@
 
 import { htmlPage } from './html.js';
 import { readFileSync } from 'node:fs';
+import { VALUE_ONLY } from './value_only.js';
 import { dirname, resolve, relative } from 'node:path';
 import { UnsupportedByBackend } from './errors.js';
 import { takesValue } from '../ir/takes.js';
 
 const CONCURRENCY = readFileSync(new URL('../interpreter/concurrency.js',import.meta.url),'utf8');
-const RUNTIME = readFileSync(new URL('./runtime.js', import.meta.url), 'utf8');
+const RUNTIME_SRC = readFileSync(new URL('./runtime.js', import.meta.url), 'utf8');
+// The runtime is copied verbatim into every build (as ruu-runtime.mjs, and inlined into the one
+// page the html target writes), so it cannot import std/signatures.js there. Its plain-returning
+// set is derived from that table here, at build time, and injected over the import line: the set
+// has one source, and the emitted artifact carries a literal instead of an import. If this ever
+// stops matching, the build fails loudly with a missing ./value_only.js rather than running with
+// an empty set.
+const RUNTIME = RUNTIME_SRC.replace(
+  "import { VALUE_ONLY } from './value_only.js';",
+  `const VALUE_ONLY = new Set(${JSON.stringify([...VALUE_ONLY])});`,
+);
 
 // The directory of the file the program came from, for the fs:: sandbox.
 export function sourceDir(program) {
