@@ -4,6 +4,22 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased (build 52)
 
+- **A reference cannot outlive the value it borrows.** `var out = &a; { let b = Vec::from([2, 3]);
+  out = &b; } print(to_string(out.len()));` was accepted, and `out` names a dead value from the
+  moment the block ends: E0703 said that for `return`, and nothing said it for a block. E0707
+  reports the first read, write or call argument of a reference whose borrowed value died with its
+  block, and accepts the three shapes that are fine - reading it inside the block, declaring the
+  value outside it, rebinding the reference before the first read. A reference stored through a
+  reference (`fn stash(h: &mut Holder, r: &Vec<int32>) { h.r = r; }`) is refused for the same
+  reason: it hands the borrow to whoever owns the memory the parameter points at. A live reference
+  passed to a function is still allowed on purpose, and docs/REFERENCE.md says what that leaves open.
+  What this does not change: no backend frees the value today, because a borrowed local is excluded
+  from the llvm scope-end free, so such a program reads and leaks rather than crashing. The check is
+  what makes the rule true instead of an accident of one analysis.
+  `examples/kit-demo` and `examples/kit-demo-ar` had the other side of the previous entry:
+  `let foot0 = chrome.children[2]` copied a struct with a Vec field out of a Vec to read two
+  fields of it, which E0704 refuses, and now borrows the element.
+
 - **An element cannot be moved out of the container that owns it.** `let w = v[0]` on a
   `Vec<Vec<int32>>` was accepted and left two names for one buffer: the interpreter handed back a
   shallow copy and the code generator loaded the element's header, so the two names owned one buffer
