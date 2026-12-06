@@ -2507,7 +2507,17 @@ function crossEmit(zig, ll, target, opts, prof) {
     // an undefined __emutls_get_address and dlopen refuses the whole .so on the device, so the app
     // shows nothing. Clang defaults to emulated TLS for an Android triple without an API level >= 29,
     // and which default applies depends on the zig/clang version, so native TLS is requested outright.
-    const tlsFlags = target.kind === 'android' ? [process.env.RUU_TEST_FORCE_EMUTLS ? '-femulated-tls' : '-fno-emulated-tls'] : [];
+    //
+    // x86_64 is the other way round, and for a reason bionic's own source states: bionic exports
+    // __tls_get_addr only from API 29, and it refuses initial-exec access to a TLS symbol defined in
+    // a dlopen'd library ("using IE access model", linker_relocate.cpp). arm64 gets TLSDESC
+    // relocations, which bionic resolves for a dlopen'd module; x86_64 has no TLSDESC in bionic, so
+    // neither native model works there. Emulated TLS is the only one that needs no loader support,
+    // and the runtime defines __emutls_get_address for exactly this target (see the RUU_ANDROID
+    // block in ruu_rt.c), so the symbol is defined rather than undefined and every API level works.
+    const tlsFlags = target.kind === 'android'
+      ? (target.abi === 'x86_64' || process.env.RUU_TEST_FORCE_EMUTLS ? ['-femulated-tls'] : ['-fno-emulated-tls'])
+      : [];
     run(['cc', ...cflags, ...tlsFlags, ...macSafe(prof.irFlags), '-c', 'program.ll', '-o', 'program.o']);
     run(['cc', ...cflags, ...tlsFlags, ...defs, prof.optFlag, '-c', 'ruu_rt.c', '-o', 'ruu_rt.o']);
     let outName, files;
@@ -8314,6 +8324,80 @@ int pthread_cond_destroy(pthread_cond_t*);
 int pthread_cond_wait(pthread_cond_t*, pthread_mutex_t*);
 int pthread_cond_broadcast(pthread_cond_t*);
 int pthread_cond_signal(pthread_cond_t*);
+// Thread-local storage for the x86_64 Android build is emulated (see __emutls_get_address below),
+// so the runtime needs the pthread key API to hold each thread's blocks.
+typedef int pthread_key_t;
+typedef int pthread_once_t;
+#define PTHREAD_ONCE_INIT 0
+int pthread_key_create(pthread_key_t*, void (*)(void*));
+int pthread_setspecific(pthread_key_t, const void*);
+void* pthread_getspecific(pthread_key_t);
+int pthread_once(pthread_once_t*, void (*)(void));
+int posix_memalign(void**, size_t, size_t);
+#if defined(__x86_64__)
+// ---- Emulated TLS, x86_64 Android only ----
+// The x86_64 Android loader offers this library no dynamic-TLS path it can use. bionic exports
+// __tls_get_addr only from API 29 (libc.map.txt: LIBC_Q, "__tls_get_addr; # arm riscv64 x86_64"),
+// so a library built against API 24's contract cannot reference it; and bionic refuses initial-exec
+// access to a symbol defined in a dlopen'd library outright - linker_relocate.cpp,
+// R_GENERIC_TLS_TPREL: "TLS symbol ... in dlopened ... using IE access model", a load-time failure.
+// arm64 gets TLSDESC relocations, which bionic does resolve for a dlopen'd module; x86_64 has no
+// equivalent. Emulated TLS needs no loader support at all: clang lowers every __thread access to a
+// call to __emutls_get_address, which is ordinary C, so the library loads and runs on every Android
+// API level. The cost is one call per access, which is what arm64 pays for its TLS descriptor too.
+//
+// The ABI is clang's, not ours: each __thread variable gets a 32-byte control ({size, align,
+// index, template}) and clang calls __emutls_get_address(&control). Index 0 means "not registered";
+// each thread keeps its blocks in a growable array under one pthread key, and a block is allocated
+// from the template the first time that thread touches the variable.
+typedef struct { size_t size; size_t align; uintptr_t index; void* templ; } ruu_emutls_control;
+typedef struct { size_t n; void** slot; } ruu_emutls_array;
+static pthread_mutex_t ruu_emutls_lock = { { 0 } };
+static pthread_key_t ruu_emutls_key;
+static pthread_once_t ruu_emutls_once = PTHREAD_ONCE_INIT;
+static size_t ruu_emutls_next;
+static void ruu_emutls_destroy(void* p) {
+  ruu_emutls_array* a = (ruu_emutls_array*)p;
+  if (!a) return;
+  for (size_t i = 0; i < a->n; i++) free(a->slot[i]);
+  free(a->slot);
+  free(a);
+}
+static void ruu_emutls_init(void) { pthread_key_create(&ruu_emutls_key, ruu_emutls_destroy); }
+void* __emutls_get_address(ruu_emutls_control* c) {
+  pthread_once(&ruu_emutls_once, ruu_emutls_init);
+  if (!c->index) {
+    pthread_mutex_lock(&ruu_emutls_lock);
+    if (!c->index) c->index = ++ruu_emutls_next;
+    pthread_mutex_unlock(&ruu_emutls_lock);
+  }
+  const size_t idx = (size_t)c->index;
+  ruu_emutls_array* a = (ruu_emutls_array*)pthread_getspecific(ruu_emutls_key);
+  if (!a || a->n < idx) {
+    const size_t have = a ? a->n : 0;
+    const size_t want = idx * 2;
+    void** slot = (void**)realloc(a ? a->slot : 0, want * sizeof(void*));
+    if (!slot) return 0;
+    for (size_t i = have; i < want; i++) slot[i] = 0;
+    if (a) { a->slot = slot; a->n = want; }
+    else {
+      a = (ruu_emutls_array*)malloc(sizeof(ruu_emutls_array));
+      if (!a) return 0;
+      a->n = want; a->slot = slot;
+      pthread_setspecific(ruu_emutls_key, a);
+    }
+  }
+  if (!a->slot[idx - 1]) {
+    const size_t sz = c->size ? c->size : 1;
+    void* p;
+    if (c->align > 16) { if (posix_memalign(&p, c->align, sz) != 0) return 0; }
+    else { p = malloc(sz); if (!p) return 0; }
+    if (c->templ) memcpy(p, c->templ, c->size); else memset(p, 0, c->size);
+    a->slot[idx - 1] = p;
+  }
+  return a->slot[idx - 1];
+}
+#endif
 // setjmp for the worker trampolines: oversized buffer, same trick as ruu_jb below, and
 // bionic's setjmp is _setjmp under the hood.
 typedef long ruu_jmpbuf_t[64]; // 512 bytes, safely over bionic aarch64's jmp_buf (long[32] = 256)

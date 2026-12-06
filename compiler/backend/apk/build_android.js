@@ -466,7 +466,11 @@ export async function buildAndroid(opts) {
     if (!soFile) throw new Error(`llvm backend did not produce a .so for ${target}`);
     // Emulated TLS leaves an undefined __emutls_get_address in the .so; Android's linker then refuses
     // to load the whole library and the app opens to nothing. Refuse to package such a library.
-    if (Buffer.from(soFile.contents).includes('__emutls_get_address')) {
+    // x86_64 is emulated on purpose and defines the function in the runtime (see the RUU_ANDROID
+    // block in llvm.js), so the name being present there is the library's own code, not a hole; the
+    // symbol table is what says which, and tests/android_abi.test.js checks that it is defined and
+    // that no TLS symbol is left undefined.
+    if (abi !== 'x86_64' && Buffer.from(soFile.contents).includes('__emutls_get_address')) {
       throw new Error(`the Android library for ${abi} references __emutls_get_address (emulated thread-local storage). Android cannot resolve it, so the app would fail to load on the device. The build must use native TLS for this target (-fno-emulated-tls).`);
     }
     soFiles.push({ abi, contents: soFile.contents });

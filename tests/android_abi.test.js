@@ -52,6 +52,23 @@ test('one debug APK carries a real native library for arm64-v8a and for x86_64',
     // libdl.so: every Android .so this toolchain builds must name libc.so and libdl.so.
     const dyn = so.toString('latin1');
     assert.ok(dyn.includes('libc.so') && dyn.includes('libdl.so'), `${entry} names libc.so and libdl.so in DT_NEEDED`);
+
+    // No TLS symbol may be left for the loader to resolve, on either ABI, and this is the check the
+    // x86_64 ABI shipped without: ld.lld could not resolve __tls_get_addr for x86_64-linux-android,
+    // which is exactly what a library built at NDK API 24 must not reference (bionic exports it only
+    // from API 29, libc.map.txt LIBC_Q), and an NDK-less build left it undefined instead of failing.
+    // arm64 lowers __thread to TLSDESC relocations, which bionic resolves for a dlopen'd module;
+    // x86_64 has no TLSDESC in bionic and no initial-exec either (linker_relocate.cpp refuses IE
+    // access to a symbol defined in a dlopen'd library), so its __thread is emulated and
+    // __emutls_get_address is defined in the runtime instead.
+    const soPath = join(dir, `libprogram-${abi}.so`);
+    writeFileSync(soPath, so);
+    const rs = spawnSync('readelf', ['--dyn-syms', '-W', soPath], { encoding: 'utf8' });
+    if (rs.status === 0) {
+      const und = rs.stdout.split('\n').map((l) => l.trim().split(/\s+/)).filter((c) => c[6] === 'UND' && c[7]).map((c) => c[7].replace(/@.*/, ''));
+      assert.ok(und.length > 20, `${entry}: found the import table`);
+      assert.deepEqual(und.filter((n) => /tls/i.test(n)), [], `${entry} leaves TLS symbols undefined: the loader would refuse the library`);
+    }
   }
 
   // android:extractNativeLibs=true. Its attribute id is 0x010104ea; the installer reads it to decide
