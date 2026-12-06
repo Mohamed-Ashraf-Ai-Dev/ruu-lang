@@ -216,13 +216,15 @@ jobs:
         run: node tools/skip-gate.mjs "$RUNNER_TEMP/stddiff.tap"
 
   test:
-    name: test (node ${{ matrix.node }})
+    name: test (node ${{ matrix.node }}, shard ${{ matrix.shard }} of ${{ strategy.job-total }})
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
-    # This job now carries only the wasm and rest lanes. On v50 the rest lane alone took 52
-    # minutes, so 100 minutes leaves room for the wasm lane and a slow suite without letting the
-    # cap decide whether the run passes.
-    timeout-minutes: 100
+    # Each shard measured 7.5 minutes of test work on the two runs this split was built from
+    # (47647009370 and 47633234665) plus about 3.5 minutes of setup, so 40 minutes is five times
+    # the measured cost: it catches a shard that hangs without letting the cap decide whether a
+    # run passes. The single job this replaces needed 100 because it carried the whole 39-minute
+    # rest lane at once.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -230,6 +232,10 @@ jobs:
         # node 20 does not; node 20 is end-of-life, and six tests that cannot run there are
         # worse than an honest single-version matrix. The local battery runs node 22 too.
         node: [22]
+        # The shard count is this list. `strategy.job-total` is what the runner and the gate both
+        # read, so adding a shard is one line here and nothing else changes: a count written in a
+        # second place is how the next person runs half the battery and reads it as full coverage.
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v4
 
@@ -399,78 +405,39 @@ jobs:
           ls -l "$RUNNER_TEMP/shim/libshimenv.a"
           echo "RUU_SHIMENV=$RUNNER_TEMP/shim/libshimenv.a" >> "$GITHUB_ENV"
 
-      # The wasm suites spawn zig cc and a node worker per case, so a few of them at once can
-      # starve a 4-core runner: children then die with no output and a null status, which reads
-      # as a wrong answer instead of a load problem. They run in their own serial lane; the rest
-      # of the battery keeps the default concurrency.
+      # The battery is split by measured cost, not by file count. tools/test-shard.mjs reads
+      # tests/shard-weights.json, gives every test file to exactly one shard, and runs this shard's
+      # share. The wasm suites keep their serial lane inside the shard that owns them, because two
+      # of them at once starve a 4-core runner: children then die with no output and a null status,
+      # which reads as a wrong answer instead of a load problem.
       #
-      # Every lane records its own outcome and the gate below turns the run red if any of them
-      # failed. One red lane must never cost us the rest of the picture: before this, the first
-      # failing test step stopped the job, so a single wasm test meant no full battery and no
-      # conformance run at all. A continue-on-error step alone is not enough - it reports failed
-      # but leaves the job green - so the gate is what fails the run.
-      - name: Test (wasm suites, serial lane)
-        id: wasm
-        continue-on-error: true
+      # The one 693-second test, `every conformance program the wasm backend accepts matches ruu
+      # run`, is 55% of the 21-minute wasm lane and is a single test, so no file split can cut it.
+      # It already takes RUU_SWEEP_SHARD=k/n: every shard runs its own slice of the sweep, and the
+      # shard that owns the file runs the file whole with its slice set, so the file's other tests
+      # run exactly once and the union of the slices is the whole sweep.
+      #
+      # Each shard writes shard-<k>.json with its own pass/fail counts and uploads it. The gate job
+      # after this one reads every report back and fails when a shard is missing, when the union of
+      # the files is not the whole battery, or when a sweep slice was covered by nobody: a shard
+      # that did not run is a failure, not a smaller gate.
+      - name: Run this shard of the battery
+        id: shard
         env:
           # Exported here as well as on the PATH: 52 top-level test files read process.env.RUU_ZIG
           # directly and tests/_fourway.js gates twelve more on it, so a PATH-only zig made those
-          # tests skip their llvm and wasm cases while the job stayed green. The parity tests for
-          # the Vec and enum fixes were among them, which is the one lane those fixes were for.
+          # tests skip their llvm and wasm cases while the job stayed green.
           RUU_ZIG: ${{ runner.temp }}/zig/zig
-        run: |
-          set -o pipefail
-          npm run test:wasm:tap 2>&1 | tee "$RUNNER_TEMP/wasm.tap"
+        run: node tools/test-shard.mjs --run --shard=${{ matrix.shard }} --shards=${{ strategy.job-total }}
 
-      - name: Test (everything else)
-        id: rest
-        continue-on-error: true
-        env:
-          RUU_ZIG: ${{ runner.temp }}/zig/zig
-        run: |
-          set -o pipefail
-          npm run test:rest:tap 2>&1 | tee "$RUNNER_TEMP/rest.tap"
-
-      # A skip is not a pass. Every lane's TAP is read by tools/skip-gate.mjs, which fails the job
-      # for any skip whose reason tests/skip-allowlist.txt does not carry. Without this, forgetting
-      # a toolchain turns a whole lane into a no-op that still reports green.
+      # A skip is not a pass. Every TAP this shard wrote is read by tools/skip-gate.mjs, which fails
+      # the job for any skip whose reason tests/skip-allowlist.txt does not carry. Without this,
+      # forgetting a toolchain turns a lane into a no-op that still reports green. A shard whose run
+      # step died before writing its TAPs has none to hand over, and the glob stays literal: that is
+      # a failure here too, not an empty pass.
       - name: Skip gate
-        id: skips
-        continue-on-error: true
         if: always()
-        run: node tools/skip-gate.mjs "$RUNNER_TEMP/wasm.tap" "$RUNNER_TEMP/rest.tap"
-
-      # The one place the job's status comes from: red when any lane failed, green only when all
-      # of them passed, and the summary table says which lane was which.
-      - name: Lane gate
-        if: always()
-        run: |
-          set -uo pipefail
-          wasm='${{ steps.wasm.outcome }}'
-          rest='${{ steps.rest.outcome }}'
-          skips='${{ steps.skips.outcome }}'
-          {
-            echo "| lane | outcome |"
-            echo "| --- | --- |"
-            echo "| wasm (serial) | $wasm |"
-            echo "| everything else | $rest |"
-            echo "| skip gate | $skips |"
-          } >> "$GITHUB_STEP_SUMMARY"
-          echo "wasm=$wasm rest=$rest skips=$skips"
-          bad=0
-          for lane in "wasm:$wasm" "rest:$rest" "skips:$skips"; do
-            name="${lane%%:*}"
-            outcome="${lane#*:}"
-            case "$outcome" in
-              success) ;;
-              skipped)
-                if [ "$name" = "skips" ]; then
-                  echo "::error::the skip gate did not run, so no lane's skips were audited"; bad=1
-                fi ;;
-              *) echo "::error::the $name lane did not pass (outcome: $outcome)"; bad=1 ;;
-            esac
-          done
-          exit $bad
+        run: node tools/skip-gate.mjs "$RUNNER_TEMP"/shard-${{ matrix.shard }}-*.tap
 
       # The release's leak floor, run here so a candidate gets its number before anything is tagged.
       # tools/leak-check.mjs measures the ten shapes docs/STABILITY.md promises are freed, by peak
@@ -485,7 +452,65 @@ jobs:
       # This is not the page's per-redraw leak. That is a different instrument and a different
       # question, and no number here answers it.
       - name: Leak shapes (native, exact, n pinned)
+        if: matrix.shard == 0
         run: node tools/leak-check.mjs --backend=llvm --n=1000000
+
+      # Uploaded even when the shard failed: the gate's job is to see the counts of a red shard,
+      # and a report that only exists on success would make a failed shard look like a missing one.
+      - name: Upload this shard's report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-${{ matrix.shard }}-of-${{ strategy.job-total }}
+          path: ${{ runner.temp }}/shard-${{ matrix.shard }}.json
+          if-no-files-found: error
+
+
+  # The gate over the shards, and the reason it is a job of its own rather than a `needs:` on the
+  # matrix. `needs` sees a leg that failed; it cannot see a leg that never ran. A matrix entry
+  # removed from this file, or a shard job skipped by an `if:`, writes no report and fails nothing,
+  # so the run would be green with a shard-shaped hole in it - the same hollow green this workflow
+  # already has on push, where the whole battery is skipped by the `if:` on the job above. This job
+  # reads every shard's report, checks that the union of the files is the whole battery and that
+  # every sweep slice was covered, and then asks this run's own job list whether each shard job
+  # exists and concluded success. Any of those missing is a failure.
+  test-gate:
+    name: test gate (every shard ran)
+    needs: [test]
+    if: always() && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # Reading this run's job list is how a missing leg is caught.
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # continue-on-error because "no artifact at all" has to be this gate's verdict, not the
+      # uploader's error: with no reports the next step fails with "no shard report at all".
+      - name: Download every shard's report
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: shard-*-of-*
+          path: ${{ runner.temp }}/shards
+
+      - name: Every shard ran, and the union is the whole battery
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHARDS_RESULT: ${{ needs.test.result }}
+        run: |
+          set -euo pipefail
+          if [ "$SHARDS_RESULT" != success ]; then
+            echo "::error::the shard matrix did not pass (needs.test.result: $SHARDS_RESULT)"
+            exit 1
+          fi
+          node tools/test-shard.mjs --verify "$RUNNER_TEMP/shards" --run-id "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
 
   # The conformance suite is its own job on purpose. It runs 231 programs through three backends
   # and takes roughly 10 s per program, so about 39 minutes on its own. While it shared the test
