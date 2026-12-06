@@ -49,7 +49,7 @@ for (frame = 1; frame <= FRAMES; frame++) {
   // STALL_AT=n, STALL_MS=m: from frame n on, the clock jumps m ms ahead (a tab that was in the background)
   const stall = process.env.STALL_AT && frame >= +process.env.STALL_AT ? +(process.env.STALL_MS || 0) : 0;
   f(frame * (1000 / 60) + stall);
-  if (frame % 30 === 0 && lastRect) log.push(`frame ${frame} rect ${lastRect[0].toFixed(3)} ${lastRect[1].toFixed(3)} ${lastText}`);
+  if ((process.env.EVERY === '1' || frame % 30 === 0) && lastRect) log.push(`frame ${frame} rect ${lastRect[0].toFixed(3)} ${lastRect[1].toFixed(3)} ${lastText}`);
 }
 log.push(`frames ${frame - 1} draws ${draws} pending ${cb ? 'yes' : 'no'} canvases ${ui.children.length}`);
 process.stdout.write(log.join('\n') + '\n');

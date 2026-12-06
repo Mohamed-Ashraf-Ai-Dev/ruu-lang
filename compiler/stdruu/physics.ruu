@@ -1552,24 +1552,52 @@ fn apply_pair_impulse(w: &mut World, pi: uint64, k: int64, ix: float64, iy: floa
 
 // The hot path: the pair is read and written in place, so no manifold copy per iteration.
 
+// The contact velocity solve. Everything for one pair is done in locals - two body reads per pair
+// per iteration instead of four function calls and eight reads - and written back once.
 fn solve_contacts_velocity(w: &mut World) {
   var i: uint64 = 0;
   while i < w.pairs.len() {
+    let a = w.pairs[i].a;
+    let b = w.pairs[i].b;
     let nx = w.pairs[i].nx;
     let ny = w.pairs[i].ny;
     let tx = -ny;
     let ty = nx;
     let n = w.pairs[i].n;
+    let muv = w.pairs[i].mu;
+    let axp = w.bodies[a as uint64].x;
+    let ayp = w.bodies[a as uint64].y;
+    let bxp = w.bodies[b as uint64].x;
+    let byp = w.bodies[b as uint64].y;
+    let aim = w.bodies[a as uint64].inv_mass;
+    let aii = w.bodies[a as uint64].inv_inertia;
+    let bim = w.bodies[b as uint64].inv_mass;
+    let bii = w.bodies[b as uint64].inv_inertia;
+    let amov = aim > 0.0 && !w.bodies[a as uint64].sleeping;
+    let bmov = bim > 0.0 && !w.bodies[b as uint64].sleeping;
+    var avx = w.bodies[a as uint64].vx;
+    var avy = w.bodies[a as uint64].vy;
+    var aw = w.bodies[a as uint64].w;
+    var bvx = w.bodies[b as uint64].vx;
+    var bvy = w.bodies[b as uint64].vy;
+    var bw = w.bodies[b as uint64].w;
+
+    let rax0 = w.pairs[i].ax[0] - axp;
+    let ray0 = w.pairs[i].ay[0] - ayp;
+    let rbx0 = w.pairs[i].bx[0] - bxp;
+    let rby0 = w.pairs[i].by[0] - byp;
     if n == 2 {
       // Two points solved together: the 2x2 LCP that makes stacks converge.
-      let vn1 = contact_vel_pair(w, i, 0, nx, ny);
-      let vn2 = contact_vel_pair(w, i, 1, nx, ny);
-      var b1 = vn1 - w.pairs[i].bias[0];
-      var b2 = vn2 - w.pairs[i].bias[1];
+      let rax1 = w.pairs[i].ax[1] - axp;
+      let ray1 = w.pairs[i].ay[1] - ayp;
+      let rbx1 = w.pairs[i].bx[1] - bxp;
+      let rby1 = w.pairs[i].by[1] - byp;
+      let vn1 = (bvx - bw * rby0 - (avx - aw * ray0)) * nx + (bvy + bw * rbx0 - (avy + aw * rax0)) * ny;
+      let vn2 = (bvx - bw * rby1 - (avx - aw * ray1)) * nx + (bvy + bw * rbx1 - (avy + aw * rax1)) * ny;
       let a1 = w.pairs[i].pn[0];
       let a2 = w.pairs[i].pn[1];
-      b1 = b1 - (w.pairs[i].k11 * a1 + w.pairs[i].k12 * a2);
-      b2 = b2 - (w.pairs[i].k12 * a1 + w.pairs[i].k22 * a2);
+      let b1 = vn1 - w.pairs[i].bias[0] - (w.pairs[i].k11 * a1 + w.pairs[i].k12 * a2);
+      let b2 = vn2 - w.pairs[i].bias[1] - (w.pairs[i].k12 * a1 + w.pairs[i].k22 * a2);
       var x1 = -(w.pairs[i].m11 * b1 + w.pairs[i].m12 * b2);
       var x2 = -(w.pairs[i].m12 * b1 + w.pairs[i].m22 * b2);
       if x1 < 0.0 || x2 < 0.0 {
@@ -1590,34 +1618,72 @@ fn solve_contacts_velocity(w: &mut World) {
       let d2 = x2 - a2;
       w.pairs[i].pn[0] = x1;
       w.pairs[i].pn[1] = x2;
-      if d1 != 0.0 { apply_pair_impulse(w, i, 0, d1 * nx, d1 * ny, 1.0); }
-      if d2 != 0.0 { apply_pair_impulse(w, i, 1, d2 * nx, d2 * ny, 1.0); }
+      if d1 != 0.0 {
+        let jx = d1 * nx;
+        let jy = d1 * ny;
+        if amov { avx = avx - jx * aim; avy = avy - jy * aim; aw = aw - (rax0 * jy - ray0 * jx) * aii; }
+        if bmov { bvx = bvx + jx * bim; bvy = bvy + jy * bim; bw = bw + (rbx0 * jy - rby0 * jx) * bii; }
+      }
+      if d2 != 0.0 {
+        let jx = d2 * nx;
+        let jy = d2 * ny;
+        if amov { avx = avx - jx * aim; avy = avy - jy * aim; aw = aw - (rax1 * jy - ray1 * jx) * aii; }
+        if bmov { bvx = bvx + jx * bim; bvy = bvy + jy * bim; bw = bw + (rbx1 * jy - rby1 * jx) * bii; }
+      }
     } else {
       var k: int64 = 0;
       while k < n {
-        let vn = contact_vel_pair(w, i, k, nx, ny);
+        let rax = w.pairs[i].ax[k as uint64] - axp;
+        let ray = w.pairs[i].ay[k as uint64] - ayp;
+        let rbx = w.pairs[i].bx[k as uint64] - bxp;
+        let rby = w.pairs[i].by[k as uint64] - byp;
+        let vn = (bvx - bw * rby - (avx - aw * ray)) * nx + (bvy + bw * rbx - (avy + aw * rax)) * ny;
         let dPn = w.pairs[i].kn[k as uint64] * (w.pairs[i].bias[k as uint64] - vn);
         var pn = w.pairs[i].pn[k as uint64] + dPn;
         if pn < 0.0 { pn = 0.0; }
         let applied = pn - w.pairs[i].pn[k as uint64];
         w.pairs[i].pn[k as uint64] = pn;
-        if applied != 0.0 { apply_pair_impulse(w, i, k, applied * nx, applied * ny, 1.0); }
+        if applied != 0.0 {
+          let jx = applied * nx;
+          let jy = applied * ny;
+          if amov { avx = avx - jx * aim; avy = avy - jy * aim; aw = aw - (rax * jy - ray * jx) * aii; }
+          if bmov { bvx = bvx + jx * bim; bvy = bvy + jy * bim; bw = bw + (rbx * jy - rby * jx) * bii; }
+        }
         k += 1;
       }
     }
     // friction, per point, using the normal impulse the block just settled on
     var q: int64 = 0;
     while q < n {
-      let vt = contact_vel_pair(w, i, q, tx, ty);
+      let rax = w.pairs[i].ax[q as uint64] - axp;
+      let ray = w.pairs[i].ay[q as uint64] - ayp;
+      let rbx = w.pairs[i].bx[q as uint64] - bxp;
+      let rby = w.pairs[i].by[q as uint64] - byp;
+      let vt = (bvx - bw * rby - (avx - aw * ray)) * tx + (bvy + bw * rbx - (avy + aw * rax)) * ty;
       let dPt = w.pairs[i].kt[q as uint64] * (-vt);
-      let maxPt = w.pairs[i].mu * w.pairs[i].pn[q as uint64];
+      let maxPt = muv * w.pairs[i].pn[q as uint64];
       var pt = w.pairs[i].pt[q as uint64] + dPt;
       if pt > maxPt { pt = maxPt; }
       if pt < -maxPt { pt = -maxPt; }
-      let applied_t = pt - w.pairs[i].pt[q as uint64];
+      let applied = pt - w.pairs[i].pt[q as uint64];
       w.pairs[i].pt[q as uint64] = pt;
-      if applied_t != 0.0 { apply_pair_impulse(w, i, q, applied_t * tx, applied_t * ty, 1.0); }
+      if applied != 0.0 {
+        let jx = applied * tx;
+        let jy = applied * ty;
+        if amov { avx = avx - jx * aim; avy = avy - jy * aim; aw = aw - (rax * jy - ray * jx) * aii; }
+        if bmov { bvx = bvx + jx * bim; bvy = bvy + jy * bim; bw = bw + (rbx * jy - rby * jx) * bii; }
+      }
       q += 1;
+    }
+    if amov {
+      w.bodies[a as uint64].vx = clampv(avx);
+      w.bodies[a as uint64].vy = clampv(avy);
+      w.bodies[a as uint64].w = clampv(aw);
+    }
+    if bmov {
+      w.bodies[b as uint64].vx = clampv(bvx);
+      w.bodies[b as uint64].vy = clampv(bvy);
+      w.bodies[b as uint64].w = clampv(bw);
     }
     i += 1;
   }
