@@ -583,7 +583,10 @@ export function show(v) {
 
 // The emitted program installs its own output sink here; the default matches the
 // interpreter's, which writes one line per call.
-export const io = { out: (s) => (globalThis.ruuHost ? globalThis.ruuHost.out(s + '\n') : console.log(s)) };
+// A worker thread's console.log queues its line on that thread's own stream, and a program that
+// joins a worker synchronously and exits loses it. print writes the fd the way the interpreter
+// and the native runtime do, so a worker's line reaches stdout like any other.
+export const io = { out: (s) => (globalThis.ruuHost ? globalThis.ruuHost.out(s + '\n') : writeOut(s + '\n')) };
 
 export function print(v) {
   io.out(show(v));
@@ -794,7 +797,7 @@ const nc = nodeMods ? nodeMods[0] : unavailable('crypto', 'this crypto primitive
 const hostCp = IS_NODE ? await import('node:child_process') : null;
 const hostFs = nodeMods ? nodeMods[1] : unavailable('fs', 'there is no filesystem in the browser build');
 const hostPath = nodeMods ? nodeMods[2] : unavailable('fs', 'there is no filesystem in the browser build');
-const { readFileSync, writeFileSync, appendFileSync, existsSync, statSync, readdirSync, mkdirSync, rmSync, rmdirSync, renameSync, realpathSync, lstatSync, openSync, readSync, closeSync } = hostFs;
+const { readFileSync, writeFileSync, appendFileSync, existsSync, statSync, readdirSync, mkdirSync, rmSync, rmdirSync, renameSync, realpathSync, lstatSync, openSync, readSync, closeSync, writeSync } = hostFs;
 const { resolve, join, basename, dirname, sep, isAbsolute } = hostPath;
 
 const utf8Encoder = new TextEncoder();
@@ -2855,7 +2858,38 @@ export function jsonCall(name, args, where) {
 // std/io.js and std/filesystem.js, against the host's own streams and filesystem. There is
 // no registry here, so there is no filesystem root: paths are relative to the working
 // directory, exactly as `ruu run` behaves with no root set.
-const writeOut = (s) => { if (globalThis.ruuHost) globalThis.ruuHost.out(s); else process.stdout.write(s); };
+// Output goes to fd 1 synchronously, the way the native runtime and the interpreter write it.
+// process.stdout.write queues the bytes on a stream, and a worker thread has no stream of its
+// own: a program that joins a worker synchronously and exits loses whatever that worker
+// printed, because the queued write never reaches the fd. A pipe that is full reports EAGAIN
+// instead of blocking, so the write spins on it the way the wasm forwarder does, and a closed
+// reader is the termination a native program gets from SIGPIPE: exit 141.
+// A browser page has no SharedArrayBuffer, so the spin buffer is made only when a write actually
+// needs to wait, and a page that never fills a pipe never touches it.
+let spinBuf = null;
+const spinWait = () => { if (typeof SharedArrayBuffer === 'undefined') return; spinBuf ??= new Int32Array(new SharedArrayBuffer(4)); Atomics.wait(spinBuf, 0, 0, 1); };
+const writeOut = (s) => {
+  if (globalThis.ruuHost) return globalThis.ruuHost.out(s);
+  // A browser page has no fd and no process: the html build's host takes the output above, and a
+  // page without one still prints through the console.
+  if (typeof process === 'undefined' || !process.stdout) return console.log(String(s).replace(/\n$/, ''));
+  if (!writeSync) return process.stdout.write(s);
+  try {
+    const bytes = Buffer.from(s, 'utf8');
+    let off = 0, spins = 0;
+    while (off < bytes.length) {
+      try { off += writeSync(1, bytes, off, bytes.length - off); }
+      catch (e) {
+        if (e && (e.code === 'EAGAIN' || e.code === 'EINTR')) { if (++spins > 200000) throw e; spinWait(); continue; }
+        throw e;
+      }
+      spins = 0;
+    }
+  } catch (e) {
+    if (e && (e.code === 'EPIPE' || e.code === 'ECONNRESET' || e.code === 'ERR_STREAM_DESTROYED')) process.exit(141);
+    throw e;
+  }
+};
 const writeErr = (s) => { if (globalThis.ruuHost) globalThis.ruuHost.err(s); else process.stderr.write(s); };
 
 // Stdin is read once and then handed out: a line at a time, or all that is left.
