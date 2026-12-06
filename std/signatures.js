@@ -8,6 +8,12 @@
 //   import { STD_TYPES } from '../../std/signatures.js';
 //   const STD = { ...CRYPTO_STD, ...STD_TYPES };
 //
+// A few functions carry an optional `roles` array next to `params`: what each
+// argument IS, not just its type. The std differential generator uses it to pick
+// arguments that make sense (a path for fs:: functions rather than an arbitrary
+// string), so those functions can be swept instead of excluded. The compiler reads
+// only `params` and `ret`; `roles` is test metadata.
+//
 // 'any' means "the checker accepts any argument here and knows nothing about the
 // result" (it maps to ty.ERR, which the checker treats as already-reported and
 // therefore compatible with everything). It is used only where the function is
@@ -321,25 +327,25 @@ export const SIGNATURES = {
   'text::bm_free': { params: ['int64'], ret: 'int64' },
 
   // ---- filesystem ----
-  'fs::read_text': { params: ['string'], ret: 'Result<string>' },
-  'fs::read_bytes': { params: ['string'], ret: 'Result<bytes>' },
+  'fs::read_text': { params: ['string'], ret: 'Result<string>', roles: ['path'] },
+  'fs::read_bytes': { params: ['string'], ret: 'Result<bytes>', roles: ['path'] },
   'fs::read_range': { params: ['string', 'int64', 'int64'], ret: 'Result<bytes>' },
-  'fs::write_text': { params: ['string', 'string'], ret: 'Result<()>' },
-  'fs::write_bytes': { params: ['string', 'bytes'], ret: 'Result<()>' },
-  'fs::append_text': { params: ['string', 'string'], ret: 'Result<()>' },
-  'fs::exists': { params: ['string'], ret: 'bool' },
-  'fs::is_file': { params: ['string'], ret: 'bool' },
-  'fs::is_dir': { params: ['string'], ret: 'bool' },
-  'fs::size': { params: ['string'], ret: 'Result<uint64>' },
-  'fs::list_dir': { params: ['string'], ret: 'Result<Vec<string>>' },
-  'fs::create_dir': { params: ['string'], ret: 'Result<()>' },
-  'fs::create_dir_all': { params: ['string'], ret: 'Result<()>' },
-  'fs::remove_file': { params: ['string'], ret: 'Result<()>' },
-  'fs::remove_dir': { params: ['string'], ret: 'Result<()>' },
-  'fs::rename': { params: ['string', 'string'], ret: 'Result<()>' },
-  'fs::join': { params: ['string', 'string'], ret: 'string' },
-  'fs::basename': { params: ['string'], ret: 'string' },
-  'fs::dirname': { params: ['string'], ret: 'string' },
+  'fs::write_text': { params: ['string', 'string'], ret: 'Result<()>', roles: ['path', 'text'] },
+  'fs::write_bytes': { params: ['string', 'bytes'], ret: 'Result<()>', roles: ['path', 'bytes'] },
+  'fs::append_text': { params: ['string', 'string'], ret: 'Result<()>', roles: ['path', 'text'] },
+  'fs::exists': { params: ['string'], ret: 'bool', roles: ['path'] },
+  'fs::is_file': { params: ['string'], ret: 'bool', roles: ['path'] },
+  'fs::is_dir': { params: ['string'], ret: 'bool', roles: ['path'] },
+  'fs::size': { params: ['string'], ret: 'Result<uint64>', roles: ['path'] },
+  'fs::list_dir': { params: ['string'], ret: 'Result<Vec<string>>', roles: ['path'] },
+  'fs::create_dir': { params: ['string'], ret: 'Result<()>', roles: ['path'] },
+  'fs::create_dir_all': { params: ['string'], ret: 'Result<()>', roles: ['path'] },
+  'fs::remove_file': { params: ['string'], ret: 'Result<()>', roles: ['path'] },
+  'fs::remove_dir': { params: ['string'], ret: 'Result<()>', roles: ['path'] },
+  'fs::rename': { params: ['string', 'string'], ret: 'Result<()>', roles: ['path', 'path'] },
+  'fs::join': { params: ['string', 'string'], ret: 'string', roles: ['path', 'path'] },
+  'fs::basename': { params: ['string'], ret: 'string', roles: ['path'] },
+  'fs::dirname': { params: ['string'], ret: 'string', roles: ['path'] },
 
   // ---- wasm: framebuffer and persistent state for native rendering ----
   'wasm::fb_init': { params: ['int32', 'int32'], ret: '()' },

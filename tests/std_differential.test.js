@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -12,8 +12,9 @@ import { SIGNATURES } from '../std/signatures.js';
 // them is called with 3-4 argument variants (edge cases included) by a generated Ruu
 // program, once on the interpreter and once on the js backend. stdout, exit status and the
 // trap position must be identical. Functions with opaque or generic parameter types (Map,
-// StrSet, JsonValue, bytes, any) and the fs, io, crypto, testing and clock functions are
-// covered by tests/std_audit.test.js instead, with hand-written programs.
+// StrSet, JsonValue, bytes, any) and the fs, io, crypto, testing and clock functions are left to
+// the hand-written programs named next to SKIP below; tests/std_audit.test.js does not cover
+// them, whatever this comment said before.
 
 const LITS = {
   int64: ['7', '-3', '0', '9223372036854775807'], uint32: ['3', '0', '40'], uint64: ['2', '0', '100'],
@@ -24,7 +25,31 @@ const LITS = {
   '&Vec<string>': ['&s1', '&s0'], 'Vec<string>': ['Vec::from(["b", "a", "b"])'],
   'Vec<decimal>': ['Vec::from([2.5d, 1.5d])'],
 };
-const SKIP = /^(fs::|io::|time::now|crypto::|testing::|wasm::)/;
+// Arguments for the parameters whose role the signature declares (std/signatures.js, `roles`).
+// A path is a relative name the harness creates in the scratch directory each run gets, so the
+// fs:: functions are swept instead of excluded: a.txt exists and holds "hello\n", sub is a
+// directory, missing.txt is not there.
+const ROLE_LITS = {
+  path: ['"a.txt"', '"missing.txt"', '"sub"'],
+  text: ['"x"', '""'],
+  bytes: ['binary::from_utf8("ab")'],
+};
+// What the sweep leaves out, and what covers each one instead, so an exclusion is never a hole
+// with a comment next to it:
+//   fs::, io::  are swept, not excluded: each run gets its own scratch directory holding a.txt
+//       ("hello\n") and a sub directory, the program runs with that as its cwd, and stdin carries
+//       two lines for io::read_line and io::read_all. tests/iofs_natives.test.js still covers the
+//       parts a generated call cannot reach (symlinks, permissions, a file that disappears).
+//   time::now                                    tests/stdlib_io_data.test.js.
+//   testing::                                    tests/testing_eq.test.js.
+//   crypto::                                     tests/crypto.test.js, crypto_vectors.test.js and
+//       sha256_native_vectors.test.js.
+//   os::sleep                                    tests/stdruu/os_io.ruu, with real durations. The
+//       generator hands every int64 parameter the edge value 9223372036854775807, and a program
+//       that sleeps for 292 million years is not a differential test.
+//   wasm::                                       the rendering surface, driven by
+//       tests/backend-wasm.test.js.
+const SKIP = /^(time::now|os::sleep|crypto::|testing::|wasm::)/;
 // ffi:: needs an `unsafe` block (the checker's E0310 gate, docs/C_ABI.md), so the generated
 // program wraps those calls instead of skipping them: the differential still covers them.
 const UNSAFE = /^ffi::(open|sym|close|call_i64|call_f64)$/;
@@ -35,34 +60,77 @@ const gate = (n, call) => (UNSAFE.test(n) ? `unsafe { ${call} }` : call);
 // one (docs/STDLIB.md, "float"), so that fixture compares them with scaled digits instead of
 // byte for byte here.
 const NONDETERMINISTIC = /^rand::/;
+// RUU_STD_DIFF_FILTER='^(fs::|io::)' runs a subset, for checking one module's coverage without
+// paying for the whole sweep. Unset, everything that the signatures and literals reach is swept.
+const FILTER = process.env.RUU_STD_DIFF_FILTER ? new RegExp(process.env.RUU_STD_DIFF_FILTER) : null;
 // Nothing in the std surface is answered by the host libm any more: the transcendentals are
 // plain Ruu source in fmath, and every float:: function has an exact answer. So every native
 // below is compared between the interpreter and the js build with no skip.
-const names = Object.keys(SIGNATURES).filter((n) => !SKIP.test(n) && SIGNATURES[n].params.map(String).every((p) => LITS[p]));
+// What the signatures and the literals can reach, before any filter: the coverage floor below
+// measures this set, not the slice a filter run happens to select.
+const paramsOf = (n) => SIGNATURES[n].params.map(String);
+// A parameter gets its literals from its role when the signature declares one, and from its type
+// otherwise; a parameter with neither has no generated case, and the coverage floor below counts
+// only the names every parameter of which has one.
+const litFor = (n, p, i) => (SIGNATURES[n].roles && ROLE_LITS[SIGNATURES[n].roles[i]]) || LITS[p];
+const reachable = Object.keys(SIGNATURES).filter((n) => !SKIP.test(n) && paramsOf(n).every((p, i) => litFor(n, p, i)));
+const names = reachable.filter((n) => !FILTER || FILTER.test(n));
 
+// The sweep is one compile per function, which is more than a single CI window on a slow machine.
+// RUU_STD_DIFF_SLICE=i/n takes every nth name starting at i, so the same coverage can be split
+// across windows; unset, the sweep covers all of them.
+const SLICE = process.env.RUU_STD_DIFF_SLICE;
+const swept = (() => {
+  if (!SLICE) return names;
+  const [i, n] = SLICE.split('/').map(Number);
+  assert.ok(Number.isInteger(i) && Number.isInteger(n) && n > 0 && i >= 0 && i < n, 'RUU_STD_DIFF_SLICE is i/n');
+  return names.filter((_, k) => k % n === i);
+})();
+
+// One scratch directory per side, identical contents, so a program that writes a file sees the
+// same filesystem on the interpreter and on the js build and the comparison stays honest.
+const scratch = (tag) => {
+  const d = mkdtempSync(join(dir, `s-${tag}-`));
+  writeFileSync(join(d, 'a.txt'), 'hello\n');
+  mkdirSync(join(d, 'sub'));
+  return d;
+};
+const ROOT = process.cwd(); // the runs below change cwd, so bin/ruu.js is resolved once, absolutely
 const dir = mkdtempSync(join(tmpdir(), 'std-diff-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 
 test('the generator covers a meaningful share of the std surface', () => {
-  assert.ok(names.length >= 100, `only ${names.length} functions are generated`);
+  assert.ok(reachable.length >= 100, `only ${reachable.length} functions are generated`);
 });
 
 test('interpreter and js agree on every generated std call', () => {
   const bad = [];
-  for (const n of names) {
+  for (const n of swept) {
     if (NONDETERMINISTIC.test(n)) continue;
-    const ps = SIGNATURES[n].params.map(String);
-    const calls = [...new Set([0, 1, 2, 3].map((k) => gate(n, `${n}(${ps.map((p) => LITS[p][k % LITS[p].length]).join(', ')})`)))];
+    const ps = paramsOf(n);
+    const argFor = (p, i, k) => { const l = litFor(n, p, i); return l[k % l.length]; };
+    const calls = [...new Set([0, 1, 2, 3].map((k) => gate(n, `${n}(${ps.map((p, i) => argFor(p, i, k)).join(', ')})`)))];
     const src = `fn main() {\n  let v1: Vec<int64> = Vec::from([5, 2, 9, 2]);\n  let v0: Vec<int64> = Vec::new();\n  let s1: Vec<string> = Vec::from(["b", "a", "c"]);\n  let s0: Vec<string> = Vec::new();\n${calls.map((c) => `  print(to_string(${c}));`).join('\n')}\n}\n`;
-    const f = join(dir, 'p.ruu');
+    // The program lives inside its own scratch directory, because that is what makes the two
+    // sides comparable: `ruu run` gives fs:: the program's directory as its root and a built
+    // artifact gets the working directory, so putting the program in the directory each side runs
+    // in makes both resolve the same relative paths to the same files.
+    const aDir = scratch('interp');
+    const bDir = scratch('js');
+    const f = join(aDir, 'p.ruu');
     writeFileSync(f, src);
-    const a = spawnSync(process.execPath, ['bin/ruu.js', 'run', f], { encoding: 'utf8' });
+    writeFileSync(join(bDir, 'p.ruu'), src);
+    // The 60s cap is load-bearing: it is what turns a blocking native into a failed case instead
+    // of a wedged run, which is how os::sleep with an edge-value delay showed up. Do not raise it
+    // to make a slow case pass; a case that needs longer than this does not belong in the sweep.
+    const stdin = 'line1\nline2\n';
+    const a = spawnSync(process.execPath, [join(ROOT, 'bin/ruu.js'), 'run', f], { encoding: 'utf8', timeout: 60000, cwd: aDir, input: stdin });
     if (a.status !== 0 && /error\[E/.test(a.stderr)) { bad.push(`${n}: generated program does not check: ${a.stderr.split('\n')[0]}`); continue; }
     const { optimized } = compileFileToIr(f);
     const art = getBackend('js').emit(optimized);
     const od = mkdtempSync(join(dir, 'o-'));
     for (const x of art.files) writeFileSync(join(od, x.path), x.contents);
-    const b = spawnSync(process.execPath, [join(od, art.entry)], { encoding: 'utf8' });
+    const b = spawnSync(process.execPath, [join(od, art.entry)], { encoding: 'utf8', timeout: 60000, cwd: bDir, input: stdin });
     const trap = (s) => (s.match(/:(\d+):(\d+): runtime error (.*)$/m) ?? []).slice(1).join(':');
     if (a.stdout !== b.stdout || a.status !== b.status || trap(a.stderr) !== trap(b.stderr)) bad.push(n);
   }
@@ -72,56 +140,18 @@ test('interpreter and js agree on every generated std call', () => {
 // llvm and wasm share one lowering (wasm.js calls the llvm Generator). zig is not needed to
 // ask that lowering whether it takes a program, so this runs everywhere. A std native the
 // backend has no exact implementation of must be refused with a located error naming that
-// native, never lowered to something else. The lowering takes the names below; when one more
-// is added, it must leave this list on purpose (move it to the accepted set below).
-const ACCEPTED_BY_LLVM = new Set([
-  // float, path and rand are lowered by the same runtime the interpreter and js use.
-  'float::pi', 'float::e', 'float::epsilon', 'float::max_value', 'float::min_positive', 'float::infinity',
-  'float::nan', 'float::is_nan', 'float::is_finite', 'float::is_infinite', 'float::sign', 'float::abs',
-  'float::floor', 'float::ceil', 'float::trunc', 'float::round', 'float::round_half_even', 'float::fract',
-  'float::sqrt', 'float::lerp', 'float::clamp',
-  'path::separator', 'path::is_absolute', 'path::normalize', 'path::file_name', 'path::extension', 'path::stem',
-  'path::parent', 'path::with_extension', 'path::components',
-  'rand::seed', 'rand::int_in', 'rand::pick', 'rand::float01', 'rand::bool', 'rand::shuffle_int',
-  'math::abs_int', 'math::sign_int', 'math::min_int', 'math::max_int', 'math::min_float', 'math::max_float',
-  'math::clamp_int', 'math::pow_int', 'math::is_even', 'math::is_odd', 'math::gcd', 'math::lcm',
-  'math::div_floor', 'math::div_ceil', 'math::div_trunc', 'math::div_euclid', 'math::rem_trunc',
-  'math::rem_euclid', 'math::div_rem',
-  'math::abs_float', 'math::sqrt_float', 'string::repeat',
-  'math::sign_decimal', 'math::decimal_scale', 'math::decimal_is_zero', 'math::decimal_is_negative',
-  'collections::len', 'collections::is_empty', 'collections::contains_int', 'collections::contains_string',
-  'collections::count_int', 'collections::sum_int', 'collections::sort_int', 'collections::unique_int',
-  'string::contains', 'string::starts_with', 'string::ends_with', 'string::is_empty', 'string::char_len',
-  'string::byte_len', 'string::count', 'string::trim', 'string::trim_start', 'string::trim_end',
-  'string::reverse', 'string::find', 'string::rfind', 'string::chars', 'string::split', 'string::lines', 'string::slice', 'string::parse_int', 'string::parse_float', 'string::compare', 'collections::reverse', 'collections::concat', 'collections::get', 'collections::index_of_int', 'collections::index_of_string', 'collections::min_int', 'collections::max_int', 'collections::sort_string', 'collections::unique_string', 'string::to_upper', 'string::to_lower', 'math::abs_decimal', 'math::min_decimal', 'math::max_decimal', 'math::decimal_compare', 'math::decimal_add', 'math::decimal_sub', 'math::decimal_abs_diff', 'math::decimal_format', 'math::round_dec', 'math::decimal_rescale', 'math::trunc_dec', 'math::decimal_div', 'math::decimal_parse',
-  'string::join', 'collections::map_new', 'collections::map_len', 'collections::map_set', 'collections::map_get', 'collections::map_has', 'collections::map_remove', 'collections::map_keys', 'collections::map_values', 'collections::map_pairs', 'collections::map_merge', 'collections::set_new', 'collections::set_len', 'collections::set_add', 'collections::set_has', 'collections::set_remove', 'collections::set_items', 'collections::set_union', 'collections::set_intersect', 'collections::set_difference', 'collections::set_is_subset',
-  'fs::read_text', 'fs::read_bytes', 'fs::write_text', 'fs::write_bytes', 'fs::append_text', 'fs::exists', 'fs::is_file', 'fs::is_dir', 'fs::size', 'fs::list_dir', 'fs::create_dir', 'fs::create_dir_all', 'fs::remove_file', 'fs::remove_dir', 'fs::rename', 'fs::join', 'fs::basename', 'fs::dirname',
-  'string::replace', 'string::replace_all', 'string::pad_left', 'string::pad_right', 'io::print', 'io::print_line', 'io::eprint', 'io::eprint_line', 'io::read_line', 'io::read_all', 'time::now_millis', 'time::now_unix', 'time::format_iso', 'time::parse_iso', 'time::format_date', 'time::format_time', 'time::format_month_name', 'time::weekday', 'time::diff_millis', 'time::add_millis', 'time::days_between', 'time::is_leap_year', 'time::days_in_month',
-  'collections::smap_new', 'collections::smap_len', 'collections::smap_set', 'collections::smap_get', 'collections::smap_has', 'collections::smap_remove', 'collections::smap_keys', 'collections::smap_values', 'collections::smap_pairs', 'collections::smap_merge',
-  'os::args', 'os::env', 'os::exit', 'process::run', 'process::spawn', 'ffi::open', 'ffi::sym', 'ffi::close', 'ffi::call_i64', 'ffi::call_f64', 'string::is_ascii', 'string::is_valid_identifier', 'string::is_numeric_text', 'string::has_control_chars', 'string::max_len_ok', 'string::is_alphabetic', 'string::is_digit', 'string::is_alphanumeric', 'string::is_whitespace', 'string::is_uppercase', 'string::is_lowercase', 'string::is_punctuation', 'string::format_int',
-  'math::decimal_mul', 'math::rounding_modes', 'collections::sort_decimal',
-  'net::https_get',
-  'img::width', 'img::height', 'img::px', 'img::blit', 'img::blit_rect', 'img::blit_rect_scaled', 'img::free',
-  'text::font_free', 'text::font_glyphs', 'text::font_ascent', 'text::font_descent', 'text::font_height',
-  'text::shape', 'text::run_free', 'text::run_len', 'text::run_width', 'text::run_rtl', 'text::run_gid',
-  'text::run_xadv', 'text::run_xoff', 'text::run_yoff', 'text::run_cluster', 'text::glyph_render',
-  'text::bm_w', 'text::bm_h', 'text::bm_left', 'text::bm_top', 'text::bm_px', 'text::bm_free',
-  'crypto::hkdf_sha256', 'crypto::ed25519_generate', 'crypto::ed25519_public', 'crypto::ed25519_sign', 'crypto::ed25519_verify',
-  'json::parse', 'json::null', 'json::bool', 'json::int', 'json::float', 'json::decimal', 'json::as_decimal', 'json::str', 'json::arr', 'json::obj', 'json::stringify', 'json::stringify_pretty', 'json::kind', 'json::is_null', 'json::as_int', 'json::as_float', 'json::as_string', 'json::as_bool', 'json::array_len', 'json::object_len', 'json::object_keys', 'json::get', 'json::at',
-  'binary::len', 'binary::get', 'binary::slice', 'binary::concat', 'binary::repeat', 'binary::zero', 'binary::copy', 'binary::from_utf8', 'binary::to_utf8', 'binary::hex_encode', 'binary::hex_decode', 'binary::base64_encode', 'binary::base64_decode', 'binary::xor', 'binary::compare', 'binary::equal_ct', 'binary::u32_be', 'binary::u32_from_be', 'binary::u64_be', 'binary::u64_from_be',
-  'sql::open', 'sql::close', 'sql::exec', 'sql::prepare', 'sql::bind_text', 'sql::bind_int', 'sql::bind_float', 'sql::bind_null', 'sql::step', 'sql::reset', 'sql::clear_bindings', 'sql::column_count', 'sql::column_name', 'sql::column_type', 'sql::column_int', 'sql::column_float', 'sql::column_text', 'sql::column_bytes', 'sql::finalize', 'sql::errmsg', 'sql::changes', 'sql::last_insert_id', 'sql::libversion',
-  'collections::slice', 'net::http_get', 'net::http_post',
-  'net::dns_resolve', 'net::tcp_connect', 'net::tcp_send', 'net::tcp_recv', 'net::tcp_close',
-  'net::ws_connect', 'net::ws_send_text', 'net::ws_send', 'net::ws_recv', 'net::ws_recv_text', 'net::ws_close', 'crypto::from_hex', 'crypto::secure_id', 'crypto::secure_id_parse', 'crypto::prove', 'crypto::verify_proof', 'crypto::verified_payload', 'crypto::proof_to_bytes', 'crypto::proof_from_bytes', 'crypto::to_hex', 'crypto::utf8', 'crypto::secret_from_bytes', 'crypto::secret_copy', 'crypto::reveal', 'crypto::secret_len', 'crypto::secret_eq', 'crypto::sha256', 'crypto::sha512', 'crypto::hmac_sha256', 'crypto::sha3_256', 'crypto::blake2b', 'crypto::argon2id', 'crypto::aead_seal', 'crypto::aead_open', 'crypto::aes_gcm_seal', 'crypto::aes_gcm_open', 'math::pow_float', 'crypto::random_bytes', 'crypto::random_secret',
-]);
+// native, never lowered to something else. A name that does lower must name a C function that is
+// actually in the C every native target compiles, so an entry without a body is caught too.
+
 
 test('llvm and wasm refuse each std native they do not implement, located and by name', async () => {
   const { llvmInternals } = await import('../compiler/backend/llvm.js');
+  const { STD_NATIVES, RUU_RT_C } = llvmInternals;
   const wrong = [];
   for (const n of names) {
-    const ps = SIGNATURES[n].params.map(String);
+    const ps = paramsOf(n);
     // A Map or StrSet has no text form on llvm, so the two constructors are probed through their length.
-    const call = gate(n, `${n}(${ps.map((p) => LITS[p][0]).join(', ')})`);
+    const call = gate(n, `${n}(${ps.map((p, i) => litFor(n, p, i)[0]).join(', ')})`);
     const shown = n === 'collections::map_new' ? `collections::map_len(${call})` : n === 'collections::set_new' ? `collections::set_len(${call})` : n === 'collections::smap_new' ? `collections::smap_len(${call})` : call;
     // A call that answers unit has nothing to print, so it stands as its own statement.
     const printIt = SIGNATURES[n].ret === '()' ? `${call};\n  print("called");` : `print(to_string(${shown}));`;
@@ -135,8 +165,16 @@ test('llvm and wasm refuse each std native they do not implement, located and by
     // the enum (located, not named), and in a typed Result it is lowered on purpose, with the
     // never payload slot zeroed (tests/fixtures/std_llvm/never_result.ruu runs it under zig).
     if (n === 'core::err' && (!msg || /at \d+:\d+/.test(msg))) continue;
-    if (ACCEPTED_BY_LLVM.has(n)) { if (msg) wrong.push(`${n}: expected to be accepted: ${msg}`); continue; }
-    if (!msg) wrong.push(`${n}: lowered without an implementation`);
+    if (!msg) {
+      // It lowers, so the C function it names has to be in the C that llvm, wasm and android all
+      // compile. Checking the body instead of a hand-kept list of accepted names is what caught
+      // fs::read_range and io::flush: both had a native entry and a C body, and neither was in the
+      // list, so the sweep called them unimplemented.
+      const c = STD_NATIVES[n] && STD_NATIVES[n].c;
+      if (!c) wrong.push(`${n}: lowered without a native`);
+      else if (!new RegExp(`\\b${c}\\s*\\(`).test(RUU_RT_C)) wrong.push(`${n}: native ${c} has no C definition`);
+      continue;
+    }
     else if (!msg.includes(`'${n}'`) || !/at \d+:\d+/.test(msg)) wrong.push(`${n}: refusal is not located and named: ${msg.slice(0, 100)}`);
   }
   assert.deepEqual(wrong, []);

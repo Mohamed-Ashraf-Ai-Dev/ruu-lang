@@ -18961,5 +18961,6 @@ __attribute__((export_name("ruu_cb1"))) void ruu_cb1(void* env, const char* s) {
 `;
 
 llvmInternals.RUU_RT_C = RUU_RT_C;
+llvmInternals.STD_NATIVES = STD_NATIVES;
 llvmInternals.fsDefines = fsDefines;
 llvmInternals.capDefines = capDefines;
