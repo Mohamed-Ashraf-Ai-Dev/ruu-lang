@@ -16,5 +16,23 @@ frame on the screen, with its coin texture, its rings and its sfx pool working?
 - one ABI, x86_64, which is why it installs on the emulator at all. This is a one-ABI build made
   before the two-ABI rule, not a product of it, and it should not be quoted as one.
 
-It should be deleted the moment the game's source is in the tree and the workflow can build it: an
-artifact with no source in the tree is evidence about a program this repository cannot rebuild.
+## shapeprobe-release.apk
+
+The native shaper probe: a program that names text::, loads a font compiled into itself and shapes
+Arabic with it. It is here because until the x86_64 text stack existed, no program that names
+text:: could be built for this emulator, so text:: shaping had never run on an Android device.
+
+- sha256 6ffe116a0b66d671e5ef247d7d16febe0d51d7ee80755a7366fdaa6e057d043f, 5,779,290 B
+- package dev.ruu.shapeprobe, release type
+- both ABIs: lib/arm64-v8a/libprogram.so and lib/x86_64/libprogram.so (ELF e_machine 3e00)
+- the font is inside the binary, so a difference in its six numbers cannot be a missing file
+
+Its six lines must equal the host's, and tools/emu.sh compares them line for line:
+font_load true / glyphs 4168 / run_len 4 / rtl 1 / clusters 6 4 2 0 / width 109.5 px
+
+## Why these are here rather than built
+
+Both artifacts come from lanes whose source is not in this checkout yet. An artifact with no
+source in the tree is evidence about a program this repository cannot rebuild, which is exactly why
+each is pinned by digest and why each should be deleted the moment its source lands and the
+workflow can build it instead.

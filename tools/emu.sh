@@ -485,9 +485,70 @@ game_stage() {
   adb shell am force-stop dev.ruu.game >/dev/null 2>&1 || true
 }
 
+# THE NATIVE SHAPER, ON THE DEVICE. Until the x86_64 text stack existed there was no way to build a
+# program that names text:: for this image, so text:: shaping had never run on an Android device at
+# all. The probe compiles its font into the binary, so nothing here can be a missing file: the six
+# lines it prints are either the host's own numbers or a real difference in the shaper, and the
+# comparison is a diff rather than a judgement.
+shapeprobe_stage() {
+  local apk="tests/fixtures/shapeprobe-release.apk"
+  local want="6ffe116a0b66d671e5ef247d7d16febe0d51d7ee80755a7366fdaa6e057d043f"
+  if [ ! -f "$apk" ]; then
+    echo "::warning::no shaper probe APK at $apk: text:: shaping on a device is UNPROVEN" | tee -a "$SHOTS/taps.txt"
+    return 0
+  fi
+  local got_sha
+  got_sha=$(sha256sum "$apk" 2>/dev/null | awk '{print $1}')
+  if [ "$got_sha" != "$want" ]; then
+    echo "::error::the shaper probe fixture is not the artifact this stage was written for (want $want, got $got_sha)" | tee -a "$SHOTS/taps.txt"
+    FAILED=1
+    return 1
+  fi
+  local expected
+  expected="font_load true
+glyphs 4168
+run_len 4
+rtl 1
+clusters 6 4 2 0
+width 109.5 px"
+  adb uninstall dev.ruu.shapeprobe >/dev/null 2>&1 || true
+  if ! adb install -r "$apk" >"$SHOTS/shapeprobe.txt" 2>&1; then
+    echo "::error::the shaper probe did not install on this image; see $SHOTS/shapeprobe.txt" | tee -a "$SHOTS/taps.txt"
+    dump_state dev.ruu.shapeprobe shapeprobe-fail
+    FAILED=1
+    return 1
+  fi
+  launch dev.ruu.shapeprobe
+  local i seen
+  i=0
+  seen=""
+  while [ "$i" -lt 90 ]; do
+    seen=$(adb logcat -d -s ruu:I 2>/dev/null | sed -n 's/.*ruu *: //p' | grep -E '^(font_load|glyphs|run_len|rtl|clusters|width) ' | head -6)
+    if printf '%s\n' "$seen" | grep -q '^clusters '; then break; fi
+    sleep 2
+    i=$((i + 2))
+  done
+  {
+    echo "== shapeprobe, six lines from the device"
+    printf '%s\n' "$seen"
+  } | tee -a "$SHOTS/shapeprobe.txt"
+  if [ "$seen" != "$expected" ]; then
+    echo "::error::the shaper probe answered differently on the device than on the host" | tee -a "$SHOTS/taps.txt"
+    printf 'want:\n%s\ngot:\n%s\n' "$expected" "$seen" > "$SHOTS/shapeprobe-diff.txt"
+    cat "$SHOTS/shapeprobe-diff.txt" | tee -a "$SHOTS/taps.txt"
+    adb logcat -d -s ruu:I 2>/dev/null | tail -60 >> "$SHOTS/shapeprobe.txt"
+    dump_state dev.ruu.shapeprobe shapeprobe-fail
+    FAILED=1
+  else
+    echo "the shaper probe matched the host on every line" | tee -a "$SHOTS/taps.txt"
+  fi
+  adb shell am force-stop dev.ruu.shapeprobe >/dev/null 2>&1 || true
+}
+
 image_stage
 sound_stage
 game_stage
+shapeprobe_stage
 
 # SQLite round trip on the device. The Android archive is compiled freestanding against a
 # hand-written bionic ABI shim, and a wrong struct stat layout there once made every fstat()
