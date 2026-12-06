@@ -1357,7 +1357,13 @@ jobs:
           set -uo pipefail
           # DEVICE GATE BEGIN - tests/device_gate.test.js runs this block, so the mapping it proves
           # is the mapping that ships.
-          vf="${OUT:-}/verdict.txt"
+          # The evidence directory is the emulator step's OUT, which is runner.temp/device; this step
+          # is a different step, so it does not inherit that env. Run 47703100706 is why the default
+          # has to be here: the script wrote "RED 1 device script(s) failed" to
+          # $RUNNER_TEMP/device/verdict.txt and this block looked in "/verdict.txt", found nothing and
+          # reported no verdict at all.
+          out="${OUT:-${RUNNER_TEMP:-/tmp}/device}"
+          vf="$out/verdict.txt"
           if [ ! -s "$vf" ]; then vf="${RUNNER_TEMP:-/tmp}/device-verdict.txt"; fi
           if [ ! -s "$vf" ]; then
             echo "::error::no verdict was written: the device script died before it decided, so this run measured nothing"

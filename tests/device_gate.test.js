@@ -34,16 +34,17 @@ function gateScript() {
   return body;
 }
 
-function runGate(verdict) {
+function runGate(verdict, { noOut = false } = {}) {
   const d = mkdtempSync(join(tmpdir(), 'ruu-gate-'));
+  // The emulator step's OUT is runner.temp/device, and the gate step does not inherit that env:
+  // noOut reproduces exactly that, which is the case run 47703100706 failed on.
   const out = join(d, 'device');
   mkdirSync(out);
   if (verdict !== null) writeFileSync(join(out, 'verdict.txt'), verdict + '\n');
   const summary = join(d, 'summary.md');
-  const r = spawnSync('bash', ['-c', gateScript()], {
-    env: { ...process.env, OUT: out, RUNNER_TEMP: d, GITHUB_STEP_SUMMARY: summary },
-    encoding: 'utf8',
-  });
+  const env = { ...process.env, RUNNER_TEMP: d, GITHUB_STEP_SUMMARY: summary };
+  if (noOut) delete env.OUT; else env.OUT = out;
+  const r = spawnSync('bash', ['-c', gateScript()], { env, encoding: 'utf8' });
   const text = existsSync(summary) ? readFileSync(summary, 'utf8') : '';
   rmSync(d, { recursive: true, force: true });
   return { code: r.status, out: (r.stdout || '') + (r.stderr || ''), summary: text };
@@ -82,6 +83,15 @@ test('an unknown state fails the gate rather than passing it', () => {
   const r = runGate('OK-ish something new');
   assert.equal(r.code, 1);
   assert.match(r.summary, /Unknown verdict state/);
+});
+
+test('the gate finds the verdict with no OUT in its env, as the gate step really runs', () => {
+  // Run 47703100706: the script wrote "RED 1 device script(s) failed" to runner.temp/device/verdict.txt
+  // and this step, which does not inherit the emulator step's OUT, reported "no verdict was written".
+  const r = runGate('RED 1 device script(s) failed', { noOut: true });
+  assert.equal(r.code, 1);
+  assert.match(r.summary, /Device gate: RED/);
+  assert.doesNotMatch(r.summary, /NO VERDICT/);
 });
 
 test('no verdict at all fails the gate: the script died before it decided', () => {
@@ -133,4 +143,53 @@ test('an evidence directory that cannot be created exits 2 as a PRECONDITION wit
   rmSync(d, { recursive: true, force: true });
   assert.equal(r.code, 2);
   assert.match(String(r.verdict), /^PRECONDITION cannot create the evidence directory/);
+});
+
+// The other end of the script: the paths that only run once every device check has been made. These
+// take finish() out of tools/ci-device-run.sh itself, the way tests/device_front_guard.test.js takes
+// the front guard out of the bridge script, so the text under test is the text that ships.
+function finishSource() {
+  const script = readFileSync(join(root, 'tools/ci-device-run.sh'), 'utf8');
+  const parts = [];
+  for (const name of ['write_verdict', 'finish']) {
+    const start = script.indexOf(`\n${name}() {`);
+    assert.ok(start >= 0, `${name}() must exist in tools/ci-device-run.sh`);
+    const end = script.indexOf('\n}\n', start);
+    assert.ok(end > start, `${name}() must be a complete function`);
+    parts.push(script.slice(start + 1, end + 3));
+  }
+  return parts.join('\n');
+}
+
+function runFinish(state) {
+  const d = mkdtempSync(join(tmpdir(), 'ruu-finish-'));
+  const out = join(d, 'device');
+  mkdirSync(out);
+  const body = `out=${JSON.stringify(out)}\nverdict_fallback=${JSON.stringify(join(d, 'device-verdict.txt'))}\n`
+    + `invalid=${JSON.stringify(state.invalid || '')}\nfailed=${state.failed}\nran=${state.ran}\n`
+    + `${finishSource()}\nfinish\n`;
+  const r = spawnSync('bash', ['-c', body], { encoding: 'utf8' });
+  const vf = join(out, 'verdict.txt');
+  const verdict = existsSync(vf) ? readFileSync(vf, 'utf8') : null;
+  rmSync(d, { recursive: true, force: true });
+  return { code: r.status, out: (r.stdout || '') + (r.stderr || ''), verdict };
+}
+
+test('a failed stage writes RED to the file and exits 1', () => {
+  const r = runFinish({ failed: 1, ran: 2 });
+  assert.equal(r.code, 1);
+  assert.match(String(r.verdict), /^RED 1 device script\(s\) failed/);
+  assert.match(r.out, /VERDICT: RED/);
+});
+
+test('an invalid run writes INVALID to the file and exits 3, even with a failed stage', () => {
+  const r = runFinish({ failed: 1, ran: 2, invalid: 'a not-responding dialog is on screen' });
+  assert.equal(r.code, 3);
+  assert.match(String(r.verdict), /^INVALID a not-responding dialog is on screen/);
+});
+
+test('a clean run writes GREEN and exits 0', () => {
+  const r = runFinish({ failed: 0, ran: 2 });
+  assert.equal(r.code, 0);
+  assert.match(String(r.verdict), /^GREEN 2 device script\(s\) ran/);
 });
