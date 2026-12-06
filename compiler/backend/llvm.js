@@ -9312,16 +9312,45 @@ __attribute__((export_name("ruu_gc"))) int32_t ruu_gc(const uint32_t* roots, int
 #endif
 #define free ruu_xfree
 #else
+// The native heap. libc's malloc gives no way to ask a block's size at free time, so a live-bytes
+// counter cannot exist without a header: every block here carries its requested size in the 16
+// bytes in front of the pointer, and ruu_xfree reads it back. 16 keeps the returned pointer on a
+// 16 byte boundary, which is what malloc gives and what the collector assumes on wasm.
+// mem::live_bytes means the same thing on both backends: bytes the program holds right now.
+#define RUU_NHDR 16
+static size_t ruu_n_live = 0;  // allocated minus freed
+static size_t ruu_n_taken = 0; // bytes ever asked for, reused or not
 static void* ruu_xmalloc(size_t n) {
-  void* p = malloc(n ? n : 1);
+  size_t sz = n ? n : 1;
+  unsigned char* p = (unsigned char*)malloc(sz + RUU_NHDR);
   if (!p) ruu_rt_trap("<runtime>", 0, 0, "std", "out of memory");
-  return p;
+  *(size_t*)p = sz;
+  ruu_n_taken += sz;
+  ruu_n_live += sz;
+  return p + RUU_NHDR;
+}
+static void ruu_xfree(void* q) {
+  if (!q) return;
+  unsigned char* p = (unsigned char*)q - RUU_NHDR;
+  size_t sz = *(size_t*)p;
+  ruu_n_live -= sz;
+  free(p);
 }
 static void* ruu_xrealloc(void* q, size_t n) {
-  void* p = realloc(q, n ? n : 1);
+  if (!q) return ruu_xmalloc(n);
+  size_t sz = n ? n : 1;
+  unsigned char* old_p = (unsigned char*)q - RUU_NHDR;
+  size_t old = *(size_t*)old_p;
+  unsigned char* p = (unsigned char*)realloc(old_p, sz + RUU_NHDR);
   if (!p) ruu_rt_trap("<runtime>", 0, 0, "std", "out of memory");
-  return p;
+  *(size_t*)p = sz;
+  ruu_n_live += sz;
+  ruu_n_live -= old;
+  return p + RUU_NHDR;
 }
+long long ruu_rt_heap_live(void) { return (long long)ruu_n_live; }
+long ruu_rt_heap_taken(void) { return (long)ruu_n_taken; }
+#define free ruu_xfree
 #endif
 #define malloc ruu_xmalloc
 #define realloc ruu_xrealloc
