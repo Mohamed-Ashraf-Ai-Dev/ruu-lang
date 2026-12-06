@@ -142,9 +142,17 @@ echo "== the installed package's components, as the platform parsed them"
 # grep on the device, not on the host: the whole `dumpsys package` redirected into a file came back
 # cut short after the Activity Resolver Table (4 KB in run 47598421268), so the Package [...] section
 # where the services live never arrived and the question this exists to answer went unanswered.
-"$adb" shell "dumpsys package $pkg | grep -n -A6 -i 'RuuJobService\|JobService'" > "$out/dumpsys-jobservice.txt" 2>&1 || true
+# -E, not a bare `\|`: the grep here runs on the device, and toybox grep is POSIX basic, where `\|` is
+# not alternation. Run 47600951226 wrote a 0-byte dumpsys-jobservice.txt because of exactly that, and a
+# capture that silently matches nothing is the same failure as a capture that silently truncates.
+"$adb" shell "dumpsys package $pkg | grep -E -n -B2 -A6 'RuuJobService|JobService'" > "$out/dumpsys-jobservice.txt" 2>&1 || true
+if [ ! -s "$out/dumpsys-jobservice.txt" ]; then
+  echo "::warning::the device-side grep for the job service matched nothing: either this platform's package dump carries no service section, or the dump was cut short. The whole dump is saved beside it so the next reader can tell which."
+  "$adb" shell dumpsys package "$pkg" > "$out/dumpsys-package-full.txt" 2>&1 || true
+  echo "(the whole dump is $out/dumpsys-package-full.txt, $(wc -c < "$out/dumpsys-package-full.txt") bytes)"
+fi
 cat "$out/dumpsys-jobservice.txt" 2>/dev/null | head -20 || true
-"$adb" shell "dumpsys package $pkg | grep -n -A2 'permission='" >> "$out/dumpsys-jobservice.txt" 2>&1 || true
+"$adb" shell "dumpsys package $pkg | grep -E -n -A2 'permission='" >> "$out/dumpsys-jobservice.txt" 2>&1 || true
 
 echo "== launching $pkg"
 if ! "$adb" shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; then
