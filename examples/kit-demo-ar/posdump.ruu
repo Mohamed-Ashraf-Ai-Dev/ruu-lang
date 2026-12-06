@@ -4,10 +4,10 @@
 //   font units = value * unitsPerEm / (PX * 256) = value * 1000 / 16384 for this font.
 //
 // advance is the glyph's own hmtx advance (0 for a GDEF class-3 mark, which does not move the
-// pen) and kern is the adjustment applied between this base glyph and the next base glyph in
-// array order. Both come from the font and the generated kern table, never from the layout
-// output, so the columns are exact for every glyph including the last one and do not depend on
-// the order the layout returns glyphs in.
+// pen) and kern is what GPOS adds to that advance for this glyph (0 for a mark, and 0 for a font
+// with no GPOS). Both come from the font's own tables through ttf::gpos_apply, never from the
+// layout output, so the columns are exact for every glyph including the last one and do not
+// depend on the order the layout returns glyphs in.
 //
 // This replaces the earlier 4-column form, where advance was x minus the next base glyph's x.
 // That is only right while x decreases down the line. The layout returns glyphs in LOGICAL
@@ -28,7 +28,6 @@
 import ttf;
 import shape;
 import gsub;
-import kern_data;
 import font_data;
 import corpus_data;
 
@@ -44,7 +43,7 @@ fn load(chunks: Vec<string>) -> ttf::Font {
   }
 }
 
-fn amiri(f: &ttf::Font) -> bool { return f.num_glyphs == kern_data::num_glyphs() && f.upe == 1000; }
+fn amiri(f: &ttf::Font) -> bool { return f.num_glyphs == 4168 && f.upe == 1000; }
 
 fn main() {
   let f = load(font_data::font_b64());
@@ -55,6 +54,12 @@ fn main() {
     let lay = shape::layout_rtl(&f, c[i], 0, 0, PX);
     let width = shape::measure_rtl(&f, c[i], PX);
     let ng = (lay.len() / 3) as int64;
+    // the whole line in one GPOS pass, the way the shaper does it, so pair and chained-context
+    // adjustments land on the same glyphs here as they do in shape::layout_rtl
+    var gids: Vec<int64> = Vec::new();
+    var q: int64 = 0;
+    while q < ng { gids.push(lay[(q * 3) as uint64]); q += 1; }
+    let pa = ttf::gpos_apply(&f, &gids);
     var line = "";
     var k: int64 = 0;
     while k < ng {
@@ -66,15 +71,8 @@ fn main() {
       var kn: int64 = 0;
       if gsub::gdef_class(f.data, gd, gid) != 3 {
         adv = ttf::advance_fp(f, gid, PX);
-        // the kern the layout applies is between this base and the next base in array order
-        var j = k + 1;
-        var nb: int64 = 0 - 1;
-        while j < ng {
-          let g2 = lay[(j * 3) as uint64];
-          if gsub::gdef_class(f.data, gd, g2) != 3 { nb = g2; j = ng; }
-          j += 1;
-        }
-        if nb >= 0 && amiri(f) { kn = ttf::scale_fp(f, kern_data::adj(gid, nb), PX); }
+        // what GPOS added to this glyph's advance: pair, cursive and chained-context adjustments
+        if amiri(f) && pa.ok { kn = ttf::scale_fp(f, pa.xadv[k as uint64], PX); }
       }
       if k > 0 { line = line + " "; }
       line = line + to_string(gid) + " " + to_string(x) + " " + to_string(y) + " " + to_string(adv) + " " + to_string(kn);

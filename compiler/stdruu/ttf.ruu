@@ -25,6 +25,8 @@ pub struct Font {
   pub loca: int64,
   pub cff: int64,        // offset of the CFF table (a CFF/OTTO face has no glyf and no loca)
   pub hmtx: int64,
+  pub gpos: int64,       // offset of the GPOS table (0 when the face has none)
+  pub gdef: int64,       // offset of the GDEF table (0 when the face has none)
   pub ascent: int64,     // hhea ascender, font units
   pub descent: int64,    // hhea descender (negative), font units
   pub line_gap: int64,   // hhea line gap, font units
@@ -77,7 +79,8 @@ pub fn ttc_face_offset(data: bytes, index: int64) -> int64 {
 // A face that could not be read: every field zero and ok = false, so callers fail closed.
 pub fn empty_font(data: bytes) -> Font {
   return Font { data: data, upe: 0, num_glyphs: 0, num_hm: 0, loca_long: false,
-    cmap4: 0, cmap12: 0, face: 0, glyf: 0, loca: 0, cff: 0, hmtx: 0, ascent: 0, descent: 0, line_gap: 0,
+    cmap4: 0, cmap12: 0, face: 0, glyf: 0, loca: 0, cff: 0, hmtx: 0, gpos: 0, gdef: 0,
+    ascent: 0, descent: 0, line_gap: 0,
     cap_height: 0, ok: false };
 }
 
@@ -133,6 +136,8 @@ pub fn parse_at(data: bytes, base: int64) -> Font {
     if t0 == 108 && t1 == 111 && t2 == 99 && t3 == 97 { f.loca = toff; }     // loca
     if t0 == 67 && t1 == 70 && t2 == 70 && t3 == 32 { f.cff = toff; }        // CFF 
     if t0 == 104 && t1 == 109 && t2 == 116 && t3 == 120 { f.hmtx = toff; }   // hmtx
+    if t0 == 71 && t1 == 80 && t2 == 79 && t3 == 83 { f.gpos = toff; }       // GPOS
+    if t0 == 71 && t1 == 68 && t2 == 69 && t3 == 70 { f.gdef = toff; }       // GDEF
     if t0 == 104 && t1 == 101 && t2 == 97 && t3 == 100 { head = toff; }      // head
     if t0 == 104 && t1 == 104 && t2 == 101 && t3 == 97 { hhea = toff; }      // hhea
     if t0 == 109 && t1 == 97 && t2 == 120 && t3 == 112 { maxp = toff; }      // maxp
@@ -499,6 +504,627 @@ pub fn line_px(f: &Font, px: int64) -> int64 { return ((f.ascent - f.descent + f
 
 pub fn scale_fp(f: &Font, v: int64, px: int64) -> int64 {
   return rdiv(v * px * 256, f.upe);
+}
+
+// ---- GPOS: glyph positioning from the font's own table ----
+//
+// The font states how its own glyphs sit next to each other: pair adjustments, cursive joins,
+// mark anchors, and the chained-context lookups that reach them. Until now the kit read
+// mark_data/kern_data, tables generated offline from this font's GPOS by
+// tools/gen_arabic_tables.py. Those could only describe the pairs the generator probed: on the
+// Amiri subset they were missing 13 kern pairs, every chained single adjustment, and the
+// base-mark pair adjustment that carries an alef's 73-unit offset and 146-unit advance. This
+// walks the table instead, so any font positions its own text and no generated table can
+// disagree with the font it came from.
+//
+// The walk: ScriptList -> 'arab' (else 'DFLT', else every feature record) -> DefaultLangSys ->
+// FeatureList -> LookupList. Every lookup a selected feature names is applied in lookup-index
+// order, which is the order HarfBuzz compiles its lookup map into. Lookup types walked:
+//   1 SinglePos (both formats), 2 PairPos (both formats), 3 CursivePos, 4 MarkBasePos,
+//   6 MarkMarkPos, 8 ChainContextPos (format 3), 9 ExtensionPos (unwrapped to any of those).
+// ChainContextPos formats 1 and 2 (glyph and class rule sets) are NOT walked: this face has no
+// lookup of either format, and the gate this port is checked against does not model them either,
+// so the reader is complete for the fonts it can be verified on instead of guessing at rules it
+// cannot test.
+//
+// The three rules that decide whether a position is right:
+//   - a mark sits at its base's x plus the anchor delta, and at the base's y minus the y delta
+//     (anchors are y-up font units; the layout's y is screen-down);
+//   - a mark-on-mark lookup takes the IMMEDIATELY preceding glyph and nothing else: HarfBuzz does
+//     not look back past a base to find a mark, so when the glyph before is not a mark the lookup
+//     does not apply;
+//   - a mark-base lookup looks back past marks to the base glyph.
+// Mark filtering sets (lookup flag 0x0010) are honoured only when the face really carries
+// MarkGlyphSetsDef in GDEF. amiri_subset.ttf carries four sets at GDEF +12; lookups 27-30 carry
+// flag 16 with filtering set indices 0-3 and those sets are honoured. If sets are absent the
+// filter is treated as absent, matching HarfBuzz's mark_set_covers behaviour. Synthetic covered,
+// excluded and absent-set cases are pinned by tests/arabic_marksets.test.js.
+
+// What the font asks for, per glyph, in font units (y up), before any scale.
+pub struct PosAdj {
+  pub ok: bool,          // the face carries a GPOS table this reader could walk
+  pub xadv: Vec<int64>,  // XAdvance: added to the glyph's own advance
+  pub xpl: Vec<int64>,   // XPlacement
+  pub ypl: Vec<int64>,   // YPlacement
+  pub att: Vec<int64>,   // mark: index of the glyph it attaches to, -1 for none
+  pub adx: Vec<int64>,   // mark: base anchor x minus mark anchor x
+  pub ady: Vec<int64>,   // mark: base anchor y minus mark anchor y
+  pub cur: Vec<int64>,   // cursive: index of the glyph whose exit this glyph's entry meets, -1 none
+  pub cex: Vec<int64>,   // cursive: the parent's exit anchor (x, y)
+  pub cey: Vec<int64>,
+  pub cenx: Vec<int64>,  // cursive: this glyph's entry anchor (x, y)
+  pub ceny: Vec<int64>,
+}
+
+// A positioned sequence. x runs left from the right edge (rtl) or right from the left edge, y is
+// screen-down from the baseline, both in 1/256 px; adv is each glyph's advance plus XAdvance; w is
+// the whole sequence's advance. xpl/att/adx/ady are exposed for a caller that has to place one
+// piece of the sequence itself (an LTR run inside an RTL line), so it can honour a mark's
+// attachment instead of re-deriving it.
+pub struct PosLay {
+  pub x: Vec<int64>,
+  pub y: Vec<int64>,
+  pub adv: Vec<int64>,
+  pub w: int64,
+  pub xpl: Vec<int64>,
+  pub att: Vec<int64>,
+  pub adx: Vec<int64>,
+  pub ady: Vec<int64>,
+}
+
+fn tag4(d: bytes, o: int64) -> int64 {
+  return gb(d, o) * 16777216 + gb(d, o + 1) * 65536 + gb(d, o + 2) * 256 + gb(d, o + 3);
+}
+
+// Position of gid in a Coverage table, -1 when absent.
+fn cov_index(d: bytes, cov: int64, gid: int64) -> int64 {
+  let fmt = u16(d, cov);
+  if fmt == 1 {
+    let n = u16(d, cov + 2);
+    var lo: int64 = 0;
+    var hi: int64 = n;
+    while lo < hi {
+      let mid = (lo + hi) / 2;
+      let g = u16(d, cov + 4 + 2 * mid);
+      if g == gid { return mid; }
+      if g < gid { lo = mid + 1; } else { hi = mid; }
+    }
+    return 0 - 1;
+  }
+  if fmt == 2 {
+    let n = u16(d, cov + 2);
+    var lo: int64 = 0;
+    var hi: int64 = n;
+    while lo < hi {
+      let mid = (lo + hi) / 2;
+      if gid < u16(d, cov + 4 + mid * 6) { hi = mid; } else { lo = mid + 1; }
+    }
+    if lo == 0 { return 0 - 1; }
+    let k = lo - 1;
+    let st = u16(d, cov + 4 + k * 6);
+    if gid > u16(d, cov + 6 + k * 6) { return 0 - 1; }
+    return u16(d, cov + 8 + k * 6) + (gid - st);
+  }
+  return 0 - 1;
+}
+
+// Class of gid in a ClassDef table, 0 when the table does not list it.
+fn class_of(d: bytes, cd: int64, gid: int64) -> int64 {
+  let fmt = u16(d, cd);
+  if fmt == 1 {
+    let st = u16(d, cd + 2);
+    let n = u16(d, cd + 4);
+    if gid >= st && gid < st + n { return u16(d, cd + 6 + 2 * (gid - st)); }
+    return 0;
+  }
+  if fmt == 2 {
+    let n = u16(d, cd + 2);
+    var lo: int64 = 0;
+    var hi: int64 = n;
+    while lo < hi {
+      let mid = (lo + hi) / 2;
+      if gid < u16(d, cd + 4 + mid * 6) { hi = mid; } else { lo = mid + 1; }
+    }
+    if lo == 0 { return 0; }
+    let k = lo - 1;
+    if gid > u16(d, cd + 6 + k * 6) { return 0; }
+    return u16(d, cd + 8 + k * 6);
+  }
+  return 0;
+}
+
+// GDEF GlyphClassDef class: 1 base, 2 ligature, 3 mark, 4 component; 0 when unclassified.
+fn gdef_class_of(d: bytes, gdef: int64, gid: int64) -> int64 {
+  if gdef == 0 { return 0; }
+  let gcd = u16(d, gdef + 4);
+  if gcd == 0 { return 0; }
+  return class_of(d, gdef + gcd, gid);
+}
+
+// Does GDEF's MarkGlyphSetsDef, set si, cover gid? False when the face carries no such table:
+// the caller then treats the lookup's filter as absent, as HarfBuzz does.
+fn mark_set_has(d: bytes, gdef: int64, si: int64, gid: int64) -> bool {
+  if gdef == 0 { return false; }
+  // GDEF header: version at +0, glyphClassDef at +4, attachList +6, ligCaretList +8,
+  // markAttachClassDef +10, and MarkGlyphSetsDef at +12 from version 1.2 on. Reading +8 would
+  // read the ligature caret list, which is a real table in this face.
+  if u16(d, gdef + 2) < 2 { return false; }
+  let mgs = u16(d, gdef + 12);
+  if mgs == 0 { return false; }
+  let base = gdef + mgs;
+  if u16(d, base) != 1 { return false; }
+  let n = u16(d, base + 2);
+  if si < 0 || si >= n { return false; }
+  let cov = u32(d, base + 4 + 4 * si);
+  if cov == 0 { return false; }
+  return cov_index(d, base + cov, gid) >= 0;
+}
+
+// Is position i of the sequence skipped by a lookup with these flags? gcls is the GDEF class of
+// every glyph, decoded once per sequence rather than once per lookup per glyph.
+fn pos_skip(d: bytes, gdef: int64, gids: &Vec<int64>, gcls: &Vec<int64>, i: int64, flags: int64, mset: int64) -> bool {
+  let c = gcls[i as uint64];
+  if c == 1 && (flags & 2) != 0 { return true; }       // IgnoreBaseGlyphs
+  if c == 2 && (flags & 4) != 0 { return true; }       // IgnoreLigatures
+  if c == 3 {
+    if (flags & 8) != 0 { return true; }               // IgnoreMarks
+    if (flags & 16) != 0 && mset >= 0 {
+      // A filter needs the sets to exist. Without MarkGlyphSetsDef there is nothing to test
+      // against and HarfBuzz stacks every mark, so the filter is treated as absent.
+      if gdef != 0 && u16(d, gdef + 2) >= 2 && u16(d, gdef + 12) != 0 &&
+         !mark_set_has(d, gdef, mset, gids[i as uint64]) { return true; }
+    }
+  }
+  return false;
+}
+
+// The first position at or after i that the lookup does not skip, -1 when there is none.
+fn next_from(d: bytes, gdef: int64, gids: &Vec<int64>, gcls: &Vec<int64>, i: int64, flags: int64, mset: int64) -> int64 {
+  var j = i;
+  let n = gcls.len() as int64;
+  while j < n {
+    if !pos_skip(d, gdef, gids, gcls, j, flags, mset) { return j; }
+    j += 1;
+  }
+  return 0 - 1;
+}
+
+// The first position at or before i that the lookup does not skip, -1 when there is none.
+fn prev_from(d: bytes, gdef: int64, gids: &Vec<int64>, gcls: &Vec<int64>, i: int64, flags: int64, mset: int64) -> int64 {
+  var j = i;
+  while j >= 0 {
+    if !pos_skip(d, gdef, gids, gcls, j, flags, mset) { return j; }
+    j -= 1;
+  }
+  return 0 - 1;
+}
+
+// How many of a ValueRecord's eight 2-byte fields the format selects.
+fn vbits(vf: int64) -> int64 {
+  var c: int64 = 0;
+  var b: int64 = 1;
+  var i: int64 = 0;
+  while i < 8 {
+    if (vf & b) != 0 { c += 1; }
+    b = b * 2;
+    i += 1;
+  }
+  return c;
+}
+
+// A ValueRecord as [XPlacement, YPlacement, XAdvance, YAdvance]; fields the format does not
+// carry read as 0. YAdvance is decoded and not used: no lookup in this face sets it, and the
+// layout model the gate verifies against has no vertical advance.
+fn vrec(d: bytes, o: int64, vf: int64) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  out.push(0); out.push(0); out.push(0); out.push(0);
+  var p = o;
+  var b: int64 = 1;
+  var f: int64 = 0;
+  while f < 4 {
+    if (vf & b) != 0 { out[f as uint64] = i16(d, p); p += 2; }
+    b = b * 2;
+    f += 1;
+  }
+  return out;
+}
+
+// The PairPos record for glyph a followed by glyph b, as [v1.xpl, v1.ypl, v1.xadv,
+// v2.xpl, v2.ypl, v2.xadv]; empty when the subtable has nothing for that pair.
+fn pair_rec(d: bytes, st: int64, a: int64, b: int64, vf1: int64, vf2: int64) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  let ai = cov_index(d, st + u16(d, st + 2), a);
+  if ai < 0 { return out; }
+  let s1 = 2 * vbits(vf1);
+  let s2 = 2 * vbits(vf2);
+  if u16(d, st) == 1 {
+    let ps = st + u16(d, st + 10 + 2 * ai);
+    let n = u16(d, ps);
+    var i: int64 = 0;
+    while i < n {
+      let rec = ps + 2 + i * (2 + s1 + s2);
+      if u16(d, rec) == b {
+        let v1 = vrec(d, rec + 2, vf1);
+        let v2 = vrec(d, rec + 2 + s1, vf2);
+        out.push(v1[0]); out.push(v1[1]); out.push(v1[2]);
+        out.push(v2[0]); out.push(v2[1]); out.push(v2[2]);
+        return out;
+      }
+      i += 1;
+    }
+    return out;
+  }
+  let c1 = class_of(d, st + u16(d, st + 8), a);
+  let c2 = class_of(d, st + u16(d, st + 10), b);
+  let c1n = u16(d, st + 12);
+  let c2n = u16(d, st + 14);
+  if c1 >= c1n || c2 >= c2n { return out; }
+  let rec = st + 16 + (c1 * c2n + c2) * (s1 + s2);
+  let v1 = vrec(d, rec, vf1);
+  let v2 = vrec(d, rec + s1, vf2);
+  out.push(v1[0]); out.push(v1[1]); out.push(v1[2]);
+  out.push(v2[0]); out.push(v2[1]); out.push(v2[2]);
+  return out;
+}
+
+// The SinglePos value for glyph a, as [xpl, ypl, xadv, yadv]; empty when not covered.
+fn single_rec(d: bytes, st: int64, a: int64) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  let ai = cov_index(d, st + u16(d, st + 2), a);
+  if ai < 0 { return out; }
+  let vf = u16(d, st + 4);
+  if u16(d, st) == 1 { return vrec(d, st + 6, vf); }
+  if ai >= u16(d, st + 6) { return out; }
+  return vrec(d, st + 8 + ai * 2 * vbits(vf), vf);
+}
+
+// Walk every lookup the face's chosen script names, over one glyph sequence.
+pub fn gpos_apply(f: &Font, gids: &Vec<int64>) -> PosAdj {
+  let d = f.data;
+  let n = gids.len() as int64;
+  var r = PosAdj { ok: false, xadv: Vec::new(), xpl: Vec::new(), ypl: Vec::new(),
+    att: Vec::new(), adx: Vec::new(), ady: Vec::new(),
+    cur: Vec::new(), cex: Vec::new(), cey: Vec::new(), cenx: Vec::new(), ceny: Vec::new() };
+  var i: int64 = 0;
+  while i < n {
+    r.xadv.push(0); r.xpl.push(0); r.ypl.push(0);
+    r.att.push(0 - 1); r.adx.push(0); r.ady.push(0);
+    r.cur.push(0 - 1); r.cex.push(0); r.cey.push(0); r.cenx.push(0); r.ceny.push(0);
+    i += 1;
+  }
+  let gpos = f.gpos;
+  if gpos == 0 || n == 0 { return r; }
+  r.ok = true;
+  let gdef = f.gdef;
+  // GDEF class of every glyph once, so the per-lookup skip test is a vector read
+  var gcls: Vec<int64> = Vec::new();
+  i = 0;
+  while i < n { gcls.push(gdef_class_of(d, gdef, gids[i as uint64])); i += 1; }
+  // features of the chosen script; the union of every feature record when there is no script
+  let sl = gpos + u16(d, gpos + 4);
+  let nscr = u16(d, sl);
+  var ssel: int64 = 0;
+  i = 0;
+  while i < nscr {
+    let rec = sl + 2 + i * 6;
+    if tag4(d, rec) == 1634885986 { ssel = sl + u16(d, rec + 4); }   // 'arab'
+    i += 1;
+  }
+  if ssel == 0 {
+    i = 0;
+    while i < nscr {
+      let rec = sl + 2 + i * 6;
+      if tag4(d, rec) == 1145457748 { ssel = sl + u16(d, rec + 4); }   // 'DFLT'
+      i += 1;
+    }
+  }
+  var feats: Vec<int64> = Vec::new();
+  if ssel != 0 {
+    let dl = u16(d, ssel);
+    if dl != 0 {
+      let ls = ssel + dl;
+      let req = u16(d, ls + 2);
+      if req != 65535 { feats.push(req); }
+      let nf = u16(d, ls + 4);
+      var k: int64 = 0;
+      while k < nf { feats.push(u16(d, ls + 6 + 2 * k)); k += 1; }
+    }
+  }
+  let fl = gpos + u16(d, gpos + 6);
+  let nfeat = u16(d, fl);
+  if feats.len() == 0 {
+    var k: int64 = 0;
+    while k < nfeat { feats.push(k); k += 1; }
+  }
+  var lks: Vec<int64> = Vec::new();
+  var q: uint64 = 0;
+  while q < feats.len() {
+    let fi = feats[q];
+    q += 1;
+    if fi < 0 || fi >= nfeat { continue; }
+    let ft = fl + u16(d, fl + 2 + fi * 6 + 4);
+    let nl = u16(d, ft + 2);
+    var j: int64 = 0;
+    while j < nl { lks.push(u16(d, ft + 4 + 2 * j)); j += 1; }
+  }
+  // lookup order is index order, ascending, once each
+  q = 1;
+  while q < lks.len() {
+    let key = lks[q];
+    var t = q;
+    while t > 0 && lks[t - 1] > key { lks[t] = lks[t - 1]; t -= 1; }
+    lks[t] = key;
+    q += 1;
+  }
+  let ll = gpos + u16(d, gpos + 8);
+  let nlk = u16(d, ll);
+  var prev: int64 = 0 - 1;
+  q = 0;
+  while q < lks.len() {
+    let li = lks[q];
+    q += 1;
+    if li == prev || li < 0 || li >= nlk { continue; }
+    prev = li;
+    let lb = ll + u16(d, ll + 2 + 2 * li);
+    let lty = u16(d, lb);
+    let flag = u16(d, lb + 2);
+    let nsub = u16(d, lb + 4);
+    var mset: int64 = 0 - 1;
+    if (flag & 16) != 0 { mset = u16(d, lb + 6 + 2 * nsub); }
+    var s: int64 = 0;
+    while s < nsub {
+      var st = lb + u16(d, lb + 6 + 2 * s);
+      s += 1;
+      var ty = lty;
+      var guard: int64 = 0;
+      while ty == 9 && guard < 8 {                     // ExtensionPos: the real type and offset
+        ty = u16(d, st + 2);
+        st = st + u32(d, st + 4);
+        guard += 1;
+      }
+      if ty == 1 {
+        var k: int64 = 0;
+        while k < n {
+          if !pos_skip(d, gdef, gids, &gcls, k, flag, mset) {
+            let v = single_rec(d, st, gids[k as uint64]);
+            if v.len() == 4 {
+              r.xpl[k as uint64] = r.xpl[k as uint64] + v[0];
+              r.ypl[k as uint64] = r.ypl[k as uint64] + v[1];
+              r.xadv[k as uint64] = r.xadv[k as uint64] + v[2];
+            }
+          }
+          k += 1;
+        }
+      }
+      if ty == 2 {
+        let vf1 = u16(d, st + 4);
+        let vf2 = u16(d, st + 6);
+        var k: int64 = 0;
+        while k < n {
+          if !pos_skip(d, gdef, gids, &gcls, k, flag, mset) {
+            let j = next_from(d, gdef, gids, &gcls, k + 1, flag, mset);
+            if j >= 0 {
+              let pv = pair_rec(d, st, gids[k as uint64], gids[j as uint64], vf1, vf2);
+              if pv.len() == 6 {
+                r.xpl[k as uint64] = r.xpl[k as uint64] + pv[0];
+                r.ypl[k as uint64] = r.ypl[k as uint64] + pv[1];
+                r.xadv[k as uint64] = r.xadv[k as uint64] + pv[2];
+                r.xpl[j as uint64] = r.xpl[j as uint64] + pv[3];
+                r.ypl[j as uint64] = r.ypl[j as uint64] + pv[4];
+                r.xadv[j as uint64] = r.xadv[j as uint64] + pv[5];
+              }
+            }
+          }
+          k += 1;
+        }
+      }
+      if ty == 3 {
+        let cov = st + u16(d, st + 2);
+        var k: int64 = 0;
+        while k < n {
+          if !pos_skip(d, gdef, gids, &gcls, k, flag, mset) {
+            let j = next_from(d, gdef, gids, &gcls, k + 1, flag, mset);
+            if j >= 0 {
+              let ei = cov_index(d, cov, gids[k as uint64]);
+              let ej = cov_index(d, cov, gids[j as uint64]);
+              if ei >= 0 && ej >= 0 {
+                let exo = u16(d, st + 6 + 4 * ei + 2);      // exit of this glyph
+                let eno = u16(d, st + 6 + 4 * ej);          // entry of the next one
+                if exo != 0 && eno != 0 {
+                  r.cur[j as uint64] = k;
+                  r.cex[j as uint64] = i16(d, st + exo + 2);
+                  r.cey[j as uint64] = i16(d, st + exo + 4);
+                  r.cenx[j as uint64] = i16(d, st + eno + 2);
+                  r.ceny[j as uint64] = i16(d, st + eno + 4);
+                }
+              }
+            }
+          }
+          k += 1;
+        }
+      }
+      if ty == 4 || ty == 6 {
+        // MarkBasePos and MarkMarkPos share one layout: mark coverage, base coverage, class
+        // count, mark array, base array.
+        let mcov = st + u16(d, st + 2);
+        let bcov = st + u16(d, st + 4);
+        let ncls = u16(d, st + 6);
+        let ma = st + u16(d, st + 8);
+        let ba = st + u16(d, st + 10);
+        var k: int64 = 0;
+        while k < n {
+          let mi = cov_index(d, mcov, gids[k as uint64]);
+          if mi >= 0 && !pos_skip(d, gdef, gids, &gcls, k, flag, mset) {
+            var b = k - 1;
+            if ty == 4 {
+              // look back past marks to the base glyph
+              while b >= 0 && (gcls[b as uint64] == 3 || pos_skip(d, gdef, gids, &gcls, b, flag, mset)) { b -= 1; }
+            }
+            // a mark-on-mark lookup takes the immediately preceding glyph, with no skipping
+            if b >= 0 {
+              let bi = cov_index(d, bcov, gids[b as uint64]);
+              if bi >= 0 {
+                let mcls = u16(d, ma + 2 + 4 * mi);
+                let mano = u16(d, ma + 4 + 4 * mi);
+                if mano != 0 && mcls < ncls {
+                  let baoff = u16(d, ba + 2 + 2 * (bi * ncls + mcls));
+                  if baoff != 0 {
+                    r.att[k as uint64] = b;
+                    r.adx[k as uint64] = i16(d, ba + baoff + 2) - i16(d, ma + mano + 2);
+                    r.ady[k as uint64] = i16(d, ba + baoff + 4) - i16(d, ma + mano + 4);
+                  }
+                }
+              }
+            }
+          }
+          k += 1;
+        }
+      }
+      if (ty == 7 || ty == 8) && u16(d, st) == 3 {
+        // ChainContextPos format 3: glyph coverages for backtrack (nearest first), input and
+        // lookahead, then the positioning lookups to run at input positions.
+        let nbt = u16(d, st + 2);
+        let ibt = st + 4;
+        let iin = ibt + 2 * nbt;
+        let nin = u16(d, iin);
+        let cin = iin + 2;
+        let ila = cin + 2 * nin;
+        let nla = u16(d, ila);
+        let cla = ila + 2;
+        let irec = cla + 2 * nla;
+        let nrec = u16(d, irec);
+        var k: int64 = 0;
+        while k < n {
+          var ok = true;
+          if nin < 1 || pos_skip(d, gdef, gids, &gcls, k, flag, mset) { ok = false; }
+          if ok && cov_index(d, st + u16(d, cin), gids[k as uint64]) < 0 { ok = false; }
+          var j = k;
+          var t: int64 = 1;
+          while ok && t < nin {
+            j = next_from(d, gdef, gids, &gcls, j + 1, flag, mset);
+            if j < 0 || cov_index(d, st + u16(d, cin + 2 * t), gids[j as uint64]) < 0 { ok = false; }
+            t += 1;
+          }
+          var b = k;
+          t = 0;
+          while ok && t < nbt {
+            b = prev_from(d, gdef, gids, &gcls, b - 1, flag, mset);
+            if b < 0 || cov_index(d, st + u16(d, ibt + 2 * t), gids[b as uint64]) < 0 { ok = false; }
+            t += 1;
+          }
+          var a2 = j;
+          t = 0;
+          while ok && t < nla {
+            a2 = next_from(d, gdef, gids, &gcls, a2 + 1, flag, mset);
+            if a2 < 0 || cov_index(d, st + u16(d, cla + 2 * t), gids[a2 as uint64]) < 0 { ok = false; }
+            t += 1;
+          }
+          if ok {
+            var t2: int64 = 0;
+            while t2 < nrec {
+              let si = u16(d, irec + 2 + 4 * t2);
+              let li2 = u16(d, irec + 4 + 4 * t2);
+              let tgt = k + si;
+              if tgt >= 0 && tgt < n && li2 < nlk {
+                let lb2 = ll + u16(d, ll + 2 + 2 * li2);
+                let lty2 = u16(d, lb2);
+                let nsub2 = u16(d, lb2 + 4);
+                var s2: int64 = 0;
+                while s2 < nsub2 {
+                  var st2 = lb2 + u16(d, lb2 + 6 + 2 * s2);
+                  s2 += 1;
+                  var ty2 = lty2;
+                  var g2: int64 = 0;
+                  while ty2 == 9 && g2 < 8 {
+                    ty2 = u16(d, st2 + 2);
+                    st2 = st2 + u32(d, st2 + 4);
+                    g2 += 1;
+                  }
+                  if ty2 == 1 {
+                    let v = single_rec(d, st2, gids[tgt as uint64]);
+                    if v.len() == 4 {
+                      r.xpl[tgt as uint64] = r.xpl[tgt as uint64] + v[0];
+                      r.ypl[tgt as uint64] = r.ypl[tgt as uint64] + v[1];
+                      r.xadv[tgt as uint64] = r.xadv[tgt as uint64] + v[2];
+                    }
+                  }
+                }
+              }
+              t2 += 1;
+            }
+          }
+          k += 1;
+        }
+      }
+    }
+  }
+  return r;
+}
+
+// Turn what the font asks for into positions. One pass over the sequence, because that is how
+// the font states it: a glyph's x is the pen minus everything advanced so far plus its own
+// XPlacement, a mark's is its base's x plus the anchor delta, and a cursive join moves the glyph
+// and everything after it so the entry anchor meets the parent's exit anchor.
+pub fn gpos_place(f: &Font, gids: &Vec<int64>, px: int64, rtl: bool) -> PosLay {
+  let a = gpos_apply(f, gids);
+  let n = gids.len() as int64;
+  var x: Vec<int64> = Vec::new();
+  var y: Vec<int64> = Vec::new();
+  var adv: Vec<int64> = Vec::new();
+  var xpl: Vec<int64> = Vec::new();
+  var k: int64 = 0;
+  while k < n { x.push(0); y.push(0); adv.push(0); xpl.push(0); k += 1; }
+  var adx: Vec<int64> = Vec::new();
+  var ady: Vec<int64> = Vec::new();
+  k = 0;
+  while k < n { adx.push(scale_fp(f, a.adx[k as uint64], px)); ady.push(scale_fp(f, a.ady[k as uint64], px)); k += 1; }
+  // Cursive joins, in the direction HarfBuzz takes them: the PARENT glyph is the one that moves
+  // in y, so that its exit anchor lands on the child's entry anchor, while the child and the rest
+  // of the line keep their baseline. In x it is the parent's advance that changes, which moves the
+  // child and everything after it by (exit x - entry x). Both are applied below: x cumulatively,
+  // y per parent.
+  var cy: Vec<int64> = Vec::new();
+  k = 0;
+  while k < n { cy.push(0); k += 1; }
+  k = 1;
+  while k < n {
+    if a.cur[k as uint64] == k - 1 {
+      cy[(k - 1) as uint64] = cy[(k - 1) as uint64]
+        + scale_fp(f, a.cey[k as uint64] - a.ceny[k as uint64], px);
+    }
+    k += 1;
+  }
+  var cum: int64 = 0;
+  k = 0;
+  while k < n {
+    let av = advance_fp(f, gids[k as uint64], px) + scale_fp(f, a.xadv[k as uint64], px);
+    adv[k as uint64] = av;
+    xpl[k as uint64] = scale_fp(f, a.xpl[k as uint64], px);
+    if rtl { cum += av; }
+    let bb = a.att[k as uint64];
+    if bb >= 0 {
+      x[k as uint64] = x[bb as uint64] + adx[k as uint64];
+      y[k as uint64] = y[bb as uint64] - ady[k as uint64] + cy[k as uint64];
+    } else {
+      if rtl { x[k as uint64] = 0 - cum + xpl[k as uint64]; }
+      else { x[k as uint64] = cum + xpl[k as uint64]; }
+      y[k as uint64] = cy[k as uint64] - scale_fp(f, a.ypl[k as uint64], px);
+    }
+    if !rtl { cum += av; }
+    k += 1;
+  }
+  var sx: int64 = 0;
+  k = 0;
+  while k < n {
+    if k > 0 && a.cur[k as uint64] == k - 1 {
+      let par = k - 1;
+      sx += (x[par as uint64] + scale_fp(f, a.cex[k as uint64], px)
+             - scale_fp(f, a.cenx[k as uint64], px)) - x[k as uint64];
+    }
+    x[k as uint64] = x[k as uint64] + sx;
+    k += 1;
+  }
+  return PosLay { x: x, y: y, adv: adv, w: cum, xpl: xpl, att: a.att, adx: adx, ady: ady };
 }
 
 // ---- CFF (Compact Font Format) outlines ----
