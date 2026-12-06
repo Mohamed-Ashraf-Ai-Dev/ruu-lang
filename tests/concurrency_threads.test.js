@@ -112,7 +112,7 @@ test('worker overflow trap parity is exact apart from source filename',()=>{
 test('interpreter worker inherits filesystem root and command arguments',()=>{
  const file=join(dir,'context.ruu');writeFileSync(join(dir,'sentinel.txt'),'ok');
  writeFileSync(file,'fn work(n:int64)->int64{assert(fs::exists("sentinel.txt"));let args=os::args();assert(len(args)==2);return n;}fn main(){let h=concurrent::spawn_int64(work,7);print(to_string(concurrent::join_int64(h)));}');
- const r=spawnSync(process.execPath,['bin/ruu.js','run','--cap=args',file,'--','one','two'],{encoding:'utf8',timeout:15000});assert.equal(r.status,0,r.stderr);assert.equal(r.stdout,'7\n');
+ const r=spawnSync(process.execPath,[join(process.cwd(),'bin/ruu.js'),'run','--cap=args',file,'--','one','two'],{encoding:'utf8',timeout:15000,cwd:dir});assert.equal(r.status,0,r.stderr);assert.equal(r.stdout,'7\n');
 });
 
 test('async main cannot be called as an int64 future',()=>{
