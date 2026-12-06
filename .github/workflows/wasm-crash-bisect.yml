@@ -72,7 +72,14 @@ jobs:
         # every wasm case. The lane installs zig on PATH, and so must this.
         run: |
           set -euo pipefail
-          "$HOME/zig/zig" version
+          # This step runs on a cache hit too, so the version is checked here: a bad tarball or a
+          # stale cache entry has to fail before anything builds with it.
+          v="$("$HOME/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "zig at $HOME/zig is $v, but ZIG_VERSION is $ZIG_VERSION" >&2
+            exit 1
+          fi
+          echo "zig $v"
           echo "RUU_ZIG=$HOME/zig/zig" >> "$GITHUB_ENV"
           echo "$HOME/zig" >> "$GITHUB_PATH"
 
@@ -152,7 +159,12 @@ jobs:
       - name: Put zig on the path
         run: |
           set -euo pipefail
-          "$HOME/zig/zig" version
+          v="$("$HOME/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "zig at $HOME/zig is $v, but ZIG_VERSION is $ZIG_VERSION" >&2
+            exit 1
+          fi
+          echo "zig $v"
           echo "RUU_ZIG=$HOME/zig/zig" >> "$GITHUB_ENV"
           echo "$HOME/zig" >> "$GITHUB_PATH"
 
