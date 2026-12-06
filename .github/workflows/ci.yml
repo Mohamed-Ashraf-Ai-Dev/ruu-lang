@@ -172,7 +172,6 @@ jobs:
   # it as full coverage.
   std-differential:
     name: std differential ${{ matrix.slice }} of ${{ strategy.job-total }}
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -209,7 +208,6 @@ jobs:
 
   test:
     name: test (node ${{ matrix.node }})
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     # This job now carries only the wasm and rest lanes. On v50 the rest lane alone took 52
     # minutes, so 100 minutes leaves room for the wasm lane and a slow suite without letting the
@@ -544,7 +542,6 @@ jobs:
 
   conformance:
     name: conformance (node 22)
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -662,7 +659,6 @@ jobs:
   # and blocking, because a suite nobody runs is not a suite.
   site:
     name: site (node 22)
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -710,7 +706,6 @@ jobs:
   # time goes in the summary so the cost of keeping it is visible.
   native:
     name: conformance (native lane)
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -783,7 +778,6 @@ jobs:
   # disabled the first time it flakes. It fails the run on any new finding rather than reporting.
   fuzz:
     name: fuzz (grammar + differential)
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -1105,7 +1099,6 @@ jobs:
     # own. A device verdict that any single example can veto is not a device verdict.
     # The release branch and a manual dispatch, as agreed: a device run pays for an emulator boot,
     # so it does not gate every push or pull request.
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -1317,7 +1310,6 @@ jobs:
   # runs only when the commit message carries [bench], because it is a measurement, not a gate.
   physics-bench:
     name: physics bench
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || contains(github.event.head_commit.message || '', '[bench]')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1580,3 +1572,44 @@ jobs:
             echo "::error::the gate's own mutation table did not come out green, so its verdict above proves nothing"
             exit 1
           fi
+
+  gate:
+    name: gate (every job in the set concluded)
+    # A run that is green because a job was skipped is not a gate. This is the job that notices: it
+    # needs the whole set above and fails if any of them did not conclude success, so a run can no
+    # longer be green with its tests absent. The if-conditions that used to skip conformance, test,
+    # site, native, fuzz, the std differential slices, physics bench and device tests on a push are
+    # gone: every trigger now runs every job, and this job is what makes that true rather than
+    # hoped for.
+    if: always()
+    needs:
+      - smoke
+      - std-differential
+      - test
+      - bridge
+      - conformance
+      - site
+      - native
+      - fuzz
+      - package
+      - android-tests
+      - android-examples
+      - game-bench-apk
+      - device-tests
+      - physics-bench
+      - docs-suite
+      - arabic-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job above must have concluded success
+        run: |
+          set -uo pipefail
+          echo '${{ toJSON(needs) }}' > needs.json
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' needs.json
+          bad=$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"' needs.json)
+          if [ -n "$bad" ]; then
+            echo "::error::not a gate: these jobs did not conclude success: $(echo "$bad" | tr '\n' ' ')"
+            exit 1
+          fi
+          echo "all $(jq 'length' needs.json) jobs concluded success"
