@@ -1458,8 +1458,12 @@ and the second is refused (`fn stash(h: &mut Holder, r: &Vec<int32>) { h.r = r; 
 Refusing every reference argument would reject ordinary code such as `f(&v)`, which is most
 programs, for no gain the two rules above do not already give. What is left open: a reference
 laundered through a call that returns one of its parameters (`let r = id(&b);`) has no origin this
-pass can follow, and a reference stored in a field of a struct *local* is not tracked, because only
-bindings whose type is a reference are. Those are the pass's stated limits, not silent holes: a
+pass can follow, a reference stored in a field of a struct *local* is not tracked, because only
+bindings whose type is a reference are, and a closure that captures a block local and is called
+after the block is accepted - `var f: fn() -> uint64 = || a.len(); { let b = ...; f = || b.len(); }
+print(to_string(f()));` prints the dead value and exits 0. `tools/fuzz_ownership.mjs` generates that
+shape and the others on this page, runs every one the checker accepts, and records what it does;
+`tests/fuzz_ownership.test.js` fails if the list changes. Those are the pass's stated limits, not silent holes: a
 program that does either can still hold a reference to a dead value, and nothing in the compiled
 output frees the value today, so it reads and leaks instead of crashing.
 
