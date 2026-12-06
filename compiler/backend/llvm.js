@@ -5292,8 +5292,10 @@ class FnGen {
         }
         if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [] });
         if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
-        // The deep free is the stronger one and must win: a Vec<Vec<...>> that frees only its own
-        // block leaves every inner block behind, which is the leak this branch exists to prevent.
+        // The deep free is the stronger one and must win. A Vec<Vec<...>> qualifies for both, so
+        // if the shallow branch is written first it takes the free and every inner block becomes
+        // unreachable - 112 bytes an iteration that only leak_zero's vecvec case can see. The
+        // order below is load-bearing: do not reorder it as a tidy-up.
         else if (s.freeVecDeepAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, deep: true });
         else if (s.freeVecAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, borrowCleared: true });
         if (s.ownedVecLet && s.init && v.freshVecLet && !s.shield) {
