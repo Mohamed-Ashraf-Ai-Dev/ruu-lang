@@ -99,3 +99,21 @@ Two residuals, stated so nobody reads the table as "done":
   heap string from a static one at this level. Freeing a string field on freshness alone would call
   `ruu_rt_free` on `@.str` for `str_lit` and on the caller's buffer for `share`: a crash and a
   double free, both worse than the leak.
+
+## The append buffer, and a fix that was withdrawn
+
+A shape this record does not own but should not lose: a loop that appends to a string costs
+**1.00 block / 32.00 B per iteration** on this tree, measured with the same counter
+(200,000 iterations: 200,001 blocks / 6,404,096 B; 400,000: 400,001 / 12,804,096 B).
+
+A fix for it was written, measured and withdrawn. It made the block flat - 1 block / 4,096 B at both
+counts - by freeing the buffer the appends built at the end of the block, and the same commit made
+`tests/bignum.test.js` fail 2 of 6 on the llvm backend with `munmap_chunk(): invalid pointer`: an
+invalid pointer handed to free, from a program that appends and reads its string back. The block
+count was the only thing that was measured, and it was the one thing that looked right.
+
+So the leak is 32 B per iteration and it stays there until the shape has a functional test: a
+program that appends, hands the buffer somewhere, and reads it back, so a free of live memory shows
+up as a wrong answer or a crash rather than as a clean zero. Do not re-propose the flat block without
+that test, and do not read the 32 B as an unfixed oversight - it is a fix that was tried and taken
+out, and the commit history says so.
