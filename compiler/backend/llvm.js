@@ -2135,7 +2135,7 @@ ${dump.join('\n')}
 // (time_t in os::sleep, which no header declares there). So every host build compiles the same
 // runtime in the Android configuration, with no system headers and no output: a name the
 // freestanding branch does not declare is a host-side failure, where it costs one small compile.
-function auditFreestanding(zig, rt, dir) {
+function auditFreestandingRun(zig, rt, dir) {
   const src = join(dir, 'ruu_rt.freestanding.c');
   writeFileSync(src, rt);
   // Two configurations, because they see different declarations: a plain Android app, and
@@ -2153,6 +2153,49 @@ function auditFreestanding(zig, rt, dir) {
         '\nThat is the translation unit the phone compiles, with no system headers: a type or function the RUU_ANDROID block does not declare does not exist there. Declare it in that block, or stop using it, rather than relying on a header the host happens to include.');
     }
   }
+}
+// The audit compiles the runtime twice for Android on every build - 4.5 s of a 4.8 s warm build,
+// which after the runtime object cache is almost all of what is left. It is a pure function of its
+// inputs, so its verdict is kept under the same key function the runtime object uses.
+//
+// In the key: the emitted runtime source, the contents of every -I root the audit reads, the zig
+// version, the target triple, both define sets, and this file's own audit code (the runner's
+// source text), so editing the audit invalidates it. Not in the key: the working directory, the
+// object paths it writes, and the clock.
+//
+// Only a pass is recorded. A failure is never cached: it re-runs on the next build and throws
+// again, because a cached failure would turn a fixed runtime into a build that keeps refusing.
+const AUDIT_CACHE_CAP = 4;
+function auditCacheEvict(dir) {
+  let names;
+  try { names = readdirSync(dir).filter((x) => x.endsWith('.json')); } catch { return; }
+  if (names.length <= AUDIT_CACHE_CAP) return;
+  let over = names.length - AUDIT_CACHE_CAP;
+  const aged = names.map((x) => { const p = join(dir, x); let t = 0; try { t = statSync(p).mtimeMs; } catch { t = 0; } return { p, t }; }).sort((a, b) => a.t - b.t);
+  for (const v of aged) { if (over <= 0) break; try { rmSync(v.p, { force: true }); } catch {} over--; }
+}
+function auditFreestanding(zig, rt, dir) {
+  let ver = 'unknown';
+  try { ver = execFileSync(zig, ['version'], { encoding: 'utf8' }).trim(); } catch {}
+  const srcDigest = createHash('sha256').update(Buffer.from(rt, 'utf8')).digest('hex');
+  const base = join(homedir(), '.cache', 'ruu', 'rt');
+  mkdirSync(base, { recursive: true });
+  const hdr = headerDigest(includeRoots(ANDROID_RUNTIME_INCLUDES), join(base, 'headers.json'));
+  const code = createHash('sha256').update(String(auditFreestandingRun)).digest('hex');
+  const key = rtCacheKeyOf(ver, ['audit', 'aarch64-linux-android', '-DRUU_ANDROID', '-DRUU_ANDROID -DRUU_GFX', ...ANDROID_RUNTIME_INCLUDES, code], srcDigest, hdr.digest);
+  const cacheDir = join(base, 'audit');
+  const verdict = join(cacheDir, `${key}.json`);
+  if (existsSync(verdict)) {
+    let v = null;
+    try { v = JSON.parse(readFileSync(verdict, 'utf8')); } catch {}
+    // A hit has to be the same answer, not the same key: the recorded verdict is checked against
+    // the source, header and zig inputs it was produced from.
+    if (v && v.ok === true && v.zig === ver && v.src === srcDigest.slice(0, 16) && v.headers === hdr.digest.slice(0, 16)) return;
+  }
+  auditFreestandingRun(zig, rt, dir);
+  mkdirSync(cacheDir, { recursive: true });
+  atomicWrite(verdict, JSON.stringify({ ok: true, zig: ver, src: srcDigest.slice(0, 16), headers: hdr.digest.slice(0, 16), files: hdr.count, at: new Date().toISOString() }) + '\n');
+  auditCacheEvict(cacheDir);
 }
 
     if (target) { requireVendor(ll, opts, target); return crossEmit(zig, ll, target, opts, prof); }
@@ -2393,6 +2436,11 @@ function rtCacheExplain(base, argv, ver, srcDigest, hdr, key) {
 }
 // argv is the compiler command line with the cache paths as the placeholders <rt>/ruu_rt.c and
 // <rt>/ruu_rt.o; src is the runtime source for this build; roots are its -I directories.
+// One key function, two caches: the runtime object and the Android audit both key on the zig
+// version, the argv that describes the compile, the emitted source digest and the header digest.
+function rtCacheKeyOf(ver, argv, srcDigest, hdrDigest) {
+  return createHash('sha256').update(`${ver}\0${argv.join('\0')}\0${srcDigest}\0${hdrDigest}`).digest('hex').slice(0, 16);
+}
 function rtCacheDir(zig, argv, src, roots) {
   let ver = 'unknown';
   try { ver = execFileSync(zig, ['version'], { encoding: 'utf8' }).trim(); } catch {}
@@ -2400,7 +2448,7 @@ function rtCacheDir(zig, argv, src, roots) {
   const base = join(homedir(), '.cache', 'ruu', 'rt');
   mkdirSync(base, { recursive: true });
   const hdr = headerDigest(roots, join(base, 'headers.json'));
-  const key = createHash('sha256').update(`${ver}\0${argv.join('\0')}\0${srcDigest}\0${hdr.digest}`).digest('hex').slice(0, 16);
+  const key = rtCacheKeyOf(ver, argv, srcDigest, hdr.digest);
   const dir = join(base, key);
   const fresh = !existsSync(dir);
   mkdirSync(dir, { recursive: true });
