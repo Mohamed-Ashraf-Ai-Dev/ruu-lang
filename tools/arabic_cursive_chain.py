@@ -35,6 +35,7 @@ the fixture is missing or its font is not the one the table was recorded against
 """
 import hashlib
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -214,6 +215,131 @@ def check(gate_module=None, quiet=False):
     return ok, chains, worst, rows
 
 
+REFERENCE = os.path.join(ROOT, 'tests', 'arabic_hb', 'hb_reference_64px.txt')
+
+
+def _header(path):
+    """upem and px from the reference's own header, so the conversion is the file's, not a guess."""
+    upem, px = 1000, 64
+    for line in open(path, encoding='utf8'):
+        if not line.startswith('#'):
+            break
+        m = re.search(r'upem\s+(\d+)', line)
+        if m:
+            upem = int(m.group(1))
+        m = re.search(r'(\d+)\s*px', line)
+        if m:
+            px = int(m.group(1))
+    return upem, px
+
+
+def load_reference(path=REFERENCE):
+    """{string: (gids, [(x, y)])} in font units, from the committed HarfBuzz table."""
+    out, gids = {}, {}
+    for line in open(path, encoding='utf8'):
+        if line.startswith('G '):
+            q = line.split()
+            gids[int(q[1])] = [int(t) for t in q[2:] if t]
+        elif line.startswith('P '):
+            q = line.split()
+            pairs = []
+            for t in q[2:]:
+                if t:
+                    _g, x, y = t.split(':')
+                    pairs.append((int(x), int(y)))
+            out[int(q[1])] = (gids.get(int(q[1]), []), pairs)
+    return out
+
+
+def load_positions(path):
+    """The build's dump in the same shape as load_reference: {string: (gids, [(x, y)])}."""
+    out, gids = {}, {}
+    for line in open(path, encoding='utf8'):
+        if line.startswith('G '):
+            q = line.split()
+            gids[int(q[1])] = [int(t) for t in q[2:] if t]
+        elif line.startswith('P '):
+            q = line.split()
+            n = [int(t) for t in q[2:] if t]
+            out[int(q[1])] = (gids.get(int(q[1]), []),
+                              [(n[i + 1], n[i + 2]) for i in range(0, len(n) - 2, 3)])
+    return out
+
+
+def divergences(dump_path, limit_px=0.5, quiet=False, as_json=False):
+    """Every position where the build's dump and the committed HarfBuzz table disagree.
+
+    The one thing this exists for: a divergence list that can be regenerated instead of
+    remembered. It is the same comparison the gate makes, but it prints every differing position
+    with both values rather than a count, so a list quoted in a report can be re-derived later
+    from the code that produced it.
+
+    Output shape, one row per position that differs, then a summary line above them:
+        string  position  gid  ref_x  ref_y  got_x  got_y  dx_px  dy_px  verdict
+    Positions are font units converted from the dump's 1/256 px with the upem and px the
+    reference's own header declares; dx_px and dy_px are the same difference in px at that size.
+    A position differs when |dx| or |dy| is over limit_px (0.5 px, the repo's rule for a position).
+    A glyph sequence that does not match the reference is its own row, verdict 'gids differ',
+    because a dump that shaped other glyphs is not a position comparison at all.
+    """
+    upem, px = _header(REFERENCE)
+    k = px * 256.0 / upem                     # dump units -> font units
+    tol = limit_px * upem / px                # limit in font units
+    ref = load_reference()
+    got = load_positions(dump_path)
+    rows, judged, bad_x, bad_y, bad_gid = [], 0, 0, 0, 0
+    worst_x = worst_y = 0.0
+    for si in sorted(ref):
+        rgids, rpos = ref[si]
+        ggids, gpos = got.get(si, ([], []))
+        if ggids != rgids:
+            bad_gid += 1
+            rows.append((si, -1, -1, 0, 0, 0, 0, 0.0, 0.0, 'gids differ'))
+            continue
+        for i, (rx, ry) in enumerate(rpos):
+            if i >= len(gpos):
+                break
+            judged += 1
+            gx, gy = gpos[i][0] / k, gpos[i][1] / k
+            dx, dy = gx - rx, gy - ry
+            worst_x, worst_y = max(worst_x, abs(dx)), max(worst_y, abs(dy))
+            if abs(dx) <= tol and abs(dy) <= tol:
+                continue
+            if abs(dx) > tol:
+                bad_x += 1
+            if abs(dy) > tol:
+                bad_y += 1
+            rows.append((si, i, rgids[i], rx, ry, gx, gy, dx * px / upem, dy * px / upem, 'differs'))
+    if as_json:
+        import json as _json
+        print(_json.dumps({'reference': REFERENCE, 'dump': dump_path, 'upem': upem, 'px': px,
+                           'judged': judged, 'differ': len(rows) - bad_gid,
+                           'differ_x': bad_x, 'differ_y': bad_y, 'gids_differ': bad_gid,
+                           'worst_dx_px': worst_x * px / upem,
+                           'worst_dy_px': worst_y * px / upem,
+                           'rows': [{'string': r[0], 'position': r[1], 'gid': r[2],
+                                     'ref_x': r[3], 'ref_y': r[4], 'got_x': r[5], 'got_y': r[6],
+                                     'dx_px': r[7], 'dy_px': r[8], 'verdict': r[9]} for r in rows]},
+                          indent=1))
+        return rows
+    if not quiet:
+        print('reference  %s  (upem %d, %d px)' % (REFERENCE, upem, px))
+        print('dump       %s' % dump_path)
+        print('positions judged %d, differ %d (x %d, y %d), gid rows %d, '
+              'worst dx %.2f px, worst dy %.2f px'
+              % (judged, len(rows) - bad_gid, bad_x, bad_y, bad_gid,
+                 worst_x * px / upem, worst_y * px / upem))
+        print('')
+        if rows:
+            print('%-6s %-4s %-6s %-9s %-9s %-9s %-9s %-8s %-8s %s'
+                  % ('string', 'pos', 'gid', 'ref x', 'ref y', 'build x', 'build y',
+                     'dx px', 'dy px', 'verdict'))
+            for r in rows:
+                print('%-6d %-4d %-6d %-9.1f %-9.1f %-9.1f %-9.1f %-8.2f %-8.2f %s'
+                      % (r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9]))
+    return rows
+
+
 def parse_dump(path):
     """G/P lines from a build dump: index -> [(gid, x, y)], x and y in 1/256 px at 64 px."""
     out, gids = {}, {}
@@ -289,6 +415,12 @@ def main():
     if '--regenerate' in sys.argv:
         regenerate()
         return 0
+    if '--divergences' in sys.argv:
+        dump = sys.argv[sys.argv.index('--divergences') + 1]
+        rows = divergences(dump, as_json='--json' in sys.argv)
+        if '--json' in sys.argv:
+            return 0
+        return 0 if not rows else 1
     if '--build' in sys.argv:
         dump = sys.argv[sys.argv.index('--build') + 1]
         ok, chains, worst, parts = check_build(dump)
