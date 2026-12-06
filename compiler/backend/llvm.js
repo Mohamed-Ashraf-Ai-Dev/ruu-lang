@@ -26,7 +26,7 @@ import { writeFileSync, readFileSync, mkdtempSync, rmSync, existsSync, readdirSy
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir, homedir } from 'node:os';
-import { join, resolve as resolvePath, relative, dirname } from 'node:path';
+import { join, resolve as resolvePath, relative, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { UnsupportedByBackend } from './errors.js';
 import { UNICODE_CASE_C } from './unicode_case.js';
@@ -2347,18 +2347,47 @@ function fsRootDef(opts) {
 // they differ, which is what lets zig's own cache hit: zig keys a compile on the source file's
 // stat, mtime included, so rewriting an unchanged file would turn every build back into a cold one.
 const RT_CACHE_CAP = 8;
+// A directory that exists says only that someone claimed the key. The value that says the work is
+// done is ruu_rt.o, which arrives by rename from ruu_rt.<pid>.o, so readiness is that file and
+// never the directory. Two workers on the rest lane build the same key at once - three test
+// processes, one flag set - and the one that did not create the directory has to wait for the
+// object rather than hand the linker a path that may not exist yet. The wait is bounded so a worker
+// that dies mid-compile cannot hang the suite, and on timeout the waiter builds into a private
+// directory of its own instead of sharing a directory nobody is going to finish.
+const RT_WAIT_MS = 120000;
+const RT_POLL_MS = 25;
+// Eviction may only take a directory that holds a finished object and has not been touched for this
+// long. A compile renames its object into the directory immediately before linking it, which
+// refreshes the directory's mtime, so an in-use directory is never a candidate.
+const RT_EVICT_GRACE_MS = 10 * 60 * 1000;
 function atomicWrite(path, data) {
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, data);
   renameSync(tmp, path);
 }
+function sleepMs(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
 function rtCacheEvict(base, keep) {
   let names;
   try { names = readdirSync(base); } catch { return; }
   if (names.length <= RT_CACHE_CAP) return;
+  const now = Date.now();
+  const candidates = [];
+  for (const x of names) {
+    if (x === keep) continue;
+    const p = join(base, x);
+    // No object means a worker is still compiling into it, or one died there. Deleting it is how a
+    // link gets handed a path that has stopped existing, which is the failure this rule exists for.
+    if (!existsSync(join(p, 'ruu_rt.o'))) continue;
+    let t = 0;
+    try { t = statSync(p).mtimeMs; } catch { continue; }
+    if (now - t < RT_EVICT_GRACE_MS) continue;
+    candidates.push({ p, t });
+  }
   let over = names.length - RT_CACHE_CAP;
-  const aged = names.filter((x) => x !== keep).map((x) => { const p = join(base, x); let t = 0; try { t = statSync(p).mtimeMs; } catch { t = 0; } return { p, t }; }).sort((a, b) => a.t - b.t);
-  for (const v of aged) { if (over <= 0) break; try { rmSync(v.p, { recursive: true, force: true }); } catch {} over--; }
+  candidates.sort((a, b) => a.t - b.t);
+  for (const v of candidates) { if (over <= 0) break; try { rmSync(v.p, { recursive: true, force: true }); } catch {} over--; }
 }
 // The roots are the constants the include flag arrays are built from, not a second list and not a
 // scan of a flag array for its include marker: a list to maintain is a list that goes stale, and a
@@ -2453,21 +2482,54 @@ function rtCacheDir(zig, argv, src, roots) {
   const hdr = headerDigest(roots, join(base, 'headers.json'));
   const key = rtCacheKeyOf(ver, argv, srcDigest, hdr.digest);
   const dir = join(base, key);
-  const fresh = !existsSync(dir);
-  mkdirSync(dir, { recursive: true });
-  const manifest = join(dir, 'manifest.txt');
   const man = `# one directory per (argv, zig version, runtime source, runtime headers); the name is a hash of all four\nzig ${ver}\nargv ${argv.join(' ')}\nsource ${srcDigest.slice(0, 16)} ${src.length} bytes\nheaders ${hdr.count} ${hdr.digest.slice(0, 16)}\n`;
-  const curMan = existsSync(manifest) ? readFileSync(manifest, 'utf8') : null;
-  if (curMan !== man) atomicWrite(manifest, man);
-  const cPath = join(dir, 'ruu_rt.c');
-  const cur = existsSync(cPath) ? readFileSync(cPath) : null;
-  if (!cur || !cur.equals(src)) {
-    atomicWrite(cPath, src);
-    process.stderr.write(`ruu: compiling the runtime for this build (${cur ? 'the emitted runtime source changed' : 'first build with these flags'}, cache ${key})\n`);
-    if (fresh) rtCacheExplain(base, argv, ver, srcDigest, hdr, key);
+  // The claim is the mkdir itself. Check-then-create lets two workers both decide they own the key,
+  // and the second one then rewrites the source the first is compiling; mkdir succeeds for exactly
+  // one of them and EEXIST is the answer for everyone else.
+  let mine = false;
+  try { mkdirSync(dir); mine = true; } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  const seed = (d) => {
+    const manifest = join(d, 'manifest.txt');
+    const curMan = existsSync(manifest) ? readFileSync(manifest, 'utf8') : null;
+    if (curMan !== man) atomicWrite(manifest, man);
+    const cPath = join(d, 'ruu_rt.c');
+    const cur = existsSync(cPath) ? readFileSync(cPath) : null;
+    if (!cur || !cur.equals(src)) {
+      atomicWrite(cPath, src);
+      process.stderr.write(`ruu: compiling the runtime for this build (${cur ? 'the emitted runtime source changed' : 'first build with these flags'}, cache ${basename(d)})\n`);
+      return true;
+    }
+    return false;
+  };
+  const objPath = join(dir, 'ruu_rt.o');
+  let used = dir;
+  if (mine) {
+    const wrote = seed(dir);
+    if (wrote) rtCacheExplain(base, argv, ver, srcDigest, hdr, key);
+  } else if (existsSync(objPath)) {
+    // Another worker finished this key: the object is the done marker and it is there to use.
+    seed(dir);
+  } else {
+    // Another worker claimed it and has not finished. Wait for the rename, bounded, and build
+    // privately if it never comes: a dead first worker must not be able to hang the suite, and it
+    // must not be able to make this one link an object that will never appear.
+    const deadline = Date.now() + RT_WAIT_MS;
+    let done = false;
+    while (Date.now() < deadline) {
+      if (existsSync(objPath)) { done = true; break; }
+      sleepMs(RT_POLL_MS);
+    }
+    if (done) {
+      seed(dir);
+    } else {
+      used = join(base, `${key}.priv.${process.pid}`);
+      mkdirSync(used, { recursive: true });
+      seed(used);
+      process.stderr.write(`ruu: the runtime cache entry ${key} was claimed but never finished, so this build compiled its own copy in ${basename(used)}\n`);
+    }
   }
-  rtCacheEvict(base, key);
-  return dir;
+  rtCacheEvict(base, basename(used));
+  return used;
 }
 // A failed link of a program that calls C: an undefined symbol is reported against the
 // extern declaration that named it, not as raw linker output.
