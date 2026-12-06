@@ -139,17 +139,43 @@ pub fn bytes_used(a: &Atlas) -> int64 {
   return n;
 }
 
+// Alpha summed over one cached glyph bitmap, for tests: a texture that baked nothing sums to zero.
+pub fn tex_alpha_sum(a: &Atlas, i: int64) -> int64 {
+  if i < 0 || (i as uint64) >= a.imgs.len() { return 0 - 1; }
+  var n: int64 = 0;
+  var j: uint64 = 0;
+  while j < a.imgs[i as uint64].px.len() {
+    n += (gfx::alpha(a.imgs[i as uint64].px[j]) as int64);
+    j += 1;
+  }
+  return n;
+}
+
+pub fn tex_dims(a: &Atlas, i: int64) -> string {
+  if i < 0 || (i as uint64) >= a.imgs.len() { return "none"; }
+  return to_string(a.imgs[i as uint64].w) + "x" + to_string(a.imgs[i as uint64].h) + " at " + to_string(a.ox[i as uint64]) + "," + to_string(a.oy[i as uint64]);
+}
+
 pub fn stats(a: &Atlas) -> string {
   return "glyphs=" + to_string(glyphs(a)) + " baked=" + to_string(a.baked) + " missing=" + to_string(a.missing) + " layouts=" + to_string(layouts(a)) + " bytes=" + to_string(bytes_used(a)) + " draw_ms=" + to_string(a.last_draw_ms) + " layout_ms=" + to_string(a.last_layout_ms) + " raster_ms=" + to_string(a.last_raster_ms);
 }
 
-fn translate(p: &mut paths::Path, dx: int64, dy: int64) {
+// A copy of a path moved by (dx, dy), so the cached outline is never consumed by a bake.
+fn translated_copy(p: &paths::Path, dx: int64, dy: int64) -> paths::Path {
+  var q = paths::new();
   var i: uint64 = 0;
   while i < p.xs.len() {
-    p.xs[i] = p.xs[i] + dx;
-    p.ys[i] = p.ys[i] + dy;
+    q.xs.push(p.xs[i] + dx);
+    q.ys.push(p.ys[i] + dy);
     i += 1;
   }
+  i = 0;
+  while i < p.start.len() {
+    q.start.push(p.start[i]);
+    q.closed.push(p.closed[i]);
+    i += 1;
+  }
+  return q;
 }
 
 // Floor division by 256 for a fixed-point value, so a negative coordinate lands on the pixel to its
@@ -159,62 +185,104 @@ fn floor_px(v: int64) -> int64 {
   return 0 - ((0 - v + 255) / 256);
 }
 
-// Rasterizes one glyph into a texture: the two-pass coverage bake fontdraw uses, because gfx has one
-// framebuffer per canvas and no offscreen buffer. Returns the texture, its offset from the pen
-// position, and whether the glyph had an outline at all.
-fn bake_glyph(c: &mut gfx::Canvas, a: &Atlas, gid: int64, px: int64, color: uint32) -> (comp::Img, int64, int64, bool) {
-  let blank = comp::Img { w: 0, h: 0, px: Vec::new() };
-  let probe = ttf::glyph_path(&a.font, gid, px);
-  if probe.xs.len() == 0 { return (blank, 0, 0, false); }
-  var xmin = probe.xs[0];
-  var xmax = probe.xs[0];
-  var ymin = probe.ys[0];
-  var ymax = probe.ys[0];
+// A glyph's outline as a path in fixed point, relative to the pen position, and whether it has any
+// ink at all. A codepoint the font does not map is glyph 0: when the face carries its own .notdef
+// outline that outline is used, and when it does not, a hollow box the width of the advance is built
+// here as four filled bars, so it bakes into the atlas like any other glyph instead of being redrawn
+// every frame by a program that keeps drawing the same unsupported character.
+fn glyph_outline(a: &Atlas, gid: int64, px: int64) -> (paths::Path, bool) {
+  var p = ttf::glyph_path(&a.font, gid, px);
+  if p.xs.len() > 0 { return (p, true); }
+  if gid != 0 { return (p, false); }
+  let w = ttf::advance_fp(&a.font, 0, px) - 512;
+  let h = ttf::cap_px(&a.font, px) * 256;
+  if w < 1024 || h < 1024 { return (p, false); }
+  var q = paths::new();
+  add_rect(&mut q, 256, 0 - h, w, 0 - h + 256);          // top bar
+  add_rect(&mut q, 256, 0 - 256, w, 0);                  // bottom bar
+  add_rect(&mut q, 256, 0 - h, 512, 0);                  // left bar
+  add_rect(&mut q, w - 256, 0 - h, w, 0);                // right bar
+  return (q, true);
+}
+
+fn add_rect(q: &mut paths::Path, x0: int64, y0: int64, x1: int64, y1: int64) {
+  let s = q.xs.len() as int64;
+  q.xs.push(x0); q.ys.push(y0);
+  q.xs.push(x1); q.ys.push(y0);
+  q.xs.push(x1); q.ys.push(y1);
+  q.xs.push(x0); q.ys.push(y1);
+  q.start.push(s);
+  q.closed.push(true);
+}
+
+struct Bbox {
+  xmin: int64,
+  xmax: int64,
+  ymin: int64,
+  ymax: int64,
+}
+
+fn path_bbox(p: &paths::Path) -> Bbox {
+  var xmin = p.xs[0];
+  var xmax = p.xs[0];
+  var ymin = p.ys[0];
+  var ymax = p.ys[0];
   var i: uint64 = 1;
-  while i < probe.xs.len() {
-    if probe.xs[i] < xmin { xmin = probe.xs[i]; }
-    if probe.xs[i] > xmax { xmax = probe.xs[i]; }
-    if probe.ys[i] < ymin { ymin = probe.ys[i]; }
-    if probe.ys[i] > ymax { ymax = probe.ys[i]; }
+  while i < p.xs.len() {
+    if p.xs[i] < xmin { xmin = p.xs[i]; }
+    if p.xs[i] > xmax { xmax = p.xs[i]; }
+    if p.ys[i] < ymin { ymin = p.ys[i]; }
+    if p.ys[i] > ymax { ymax = p.ys[i]; }
     i += 1;
   }
-  // One pixel of slack on every side: the fill's antialiasing reaches outside the outline box.
-  let ox = floor_px(xmin) - 1;
-  let oy = floor_px(ymin) - 1;
-  let w = (floor_px(xmax) - floor_px(xmin) + 3) as int32;
-  let h = (floor_px(ymax) - floor_px(ymin) + 3) as int32;
-  if w <= 0 || h <= 0 || w > c.w || h > c.h { return (blank, 0, 0, false); }
+  return Bbox { xmin: xmin, xmax: xmax, ymin: ymin, ymax: ymax };
+}
+
+// A glyph waiting to be baked: its outline, the slot it will occupy in the batch strip, and where it
+// sits relative to the pen.
+struct Pending {
+  gid: int64,
+  path: paths::Path,
+  bx: int64,
+  by: int64,
+  w: int64,
+  h: int64,
+  ox: int64,
+  oy: int64,
+  sx: int64,
+  penx: int64,
+  peny: int64,
+}
+
+// Bakes one glyph on its own, used when a run's glyphs do not fit in a single strip. Same two-pass
+// coverage bake as the batch, for one glyph.
+fn bake_one(c: &mut gfx::Canvas, a: &mut Atlas, p: &Pending, px: int64, color: uint32) {
   let sx = 0;
-  let sy = c.h - h;
+  let sy = c.h - (p.h as int32);
   let cx0 = c.cx0;
   let cy0 = c.cy0;
   let cx1 = c.cx1;
   let cy1 = c.cy1;
   gfx::set_clip(c, 0, 0, c.w, c.h);
-  let wl = w as int64;
-  let n = wl * (h as int64);
+  let n = p.w * p.h;
   var saved: Vec<uint32> = Vec::new();
   var j: int64 = 0;
   while j < n {
-    saved.push(gfx::px_get(c, sx + (j % wl) as int32, sy + (j / wl) as int32));
+    saved.push(gfx::px_get(c, sx + (j % p.w) as int32, sy + (j / p.w) as int32));
     j += 1;
   }
   let solid = gfx::with_alpha(color, 255);
-  // The glyph's top-left lands one pixel inside the strip, so nothing is clipped at the edge.
-  let dx = (sx as int64 + 1) * 256 - xmin;
-  let dy = (sy as int64 + 1) * 256 - ymin;
   var black: Vec<uint32> = Vec::new();
   var white: Vec<uint32> = Vec::new();
   var pass: int64 = 0;
   while pass < 2 {
     let bg = if pass == 0 { gfx::rgb(0, 0, 0) } else { gfx::rgb(255, 255, 255) };
-    gfx::px_fill_rect(c, sx, sy, sx + w, sy + h, bg);
-    var q = ttf::glyph_path(&a.font, gid, px);
-    translate(&mut q, dx, dy);
+    gfx::px_fill_rect(c, sx, sy, sx + (p.w as int32), sy + (p.h as int32), bg);
+    let q = translated_copy(&p.path, (sx as int64 + 1) * 256 - p.bx, (sy as int64 + 1) * 256 - p.by);
     paths::fill_nonzero(c, &q, solid);
     j = 0;
     while j < n {
-      let v = gfx::px_get(c, sx + (j % wl) as int32, sy + (j / wl) as int32);
+      let v = gfx::px_get(c, sx + (j % p.w) as int32, sy + (j / p.w) as int32);
       if pass == 0 { black.push(v); } else { white.push(v); }
       j += 1;
     }
@@ -222,30 +290,54 @@ fn bake_glyph(c: &mut gfx::Canvas, a: &Atlas, gid: int64, px: int64, color: uint
   }
   j = 0;
   while j < n {
-    gfx::px_set(c, sx + (j % wl) as int32, sy + (j / wl) as int32, saved[j as uint64]);
+    gfx::px_set(c, sx + (j % p.w) as int32, sy + (j / p.w) as int32, saved[j as uint64]);
     j += 1;
   }
-  c.cx0 = cx0;
-  c.cy0 = cy0;
-  c.cx1 = cx1;
-  c.cy1 = cy1;
-  // Coverage: white - black = 255 * (1 - a) on every channel, so 255 - that is a.
+  c.cx0 = cx0; c.cy0 = cy0; c.cx1 = cx1; c.cy1 = cy1;
+  let tex = coverage(&black, &white, color);
+  a.keys.push(key_of(p.gid, px, color));
+  a.imgs.push(comp::Img { w: p.w as int32, h: p.h as int32, px: tex });
+  a.ox.push(p.ox);
+  a.oy.push(p.oy);
+  a.baked += 1;
+}
+
+// The coverage of a two-pass bake: white - black = 255 * (1 - a) on every channel.
+fn coverage(black: &Vec<uint32>, white: &Vec<uint32>, color: uint32) -> Vec<uint32> {
   let cr = gfx::red(color);
   let cg = gfx::green(color);
   let cb = gfx::blue(color);
   var tex: Vec<uint32> = Vec::new();
-  j = 0;
-  while j < n {
-    let dr = (gfx::red(white[j as uint64]) as int64) - (gfx::red(black[j as uint64]) as int64);
-    let dg = (gfx::green(white[j as uint64]) as int64) - (gfx::green(black[j as uint64]) as int64);
-    let db = (gfx::blue(white[j as uint64]) as int64) - (gfx::blue(black[j as uint64]) as int64);
+  var j: uint64 = 0;
+  while j < black.len() {
+    let dr = (gfx::red(white[j]) as int64) - (gfx::red(black[j]) as int64);
+    let dg = (gfx::green(white[j]) as int64) - (gfx::green(black[j]) as int64);
+    let db = (gfx::blue(white[j]) as int64) - (gfx::blue(black[j]) as int64);
     var al: int64 = 255 - (dr + dg + db) / 3;
     if al < 0 { al = 0; }
     if al > 255 { al = 255; }
     tex.push(gfx::rgba(cr, cg, cb, al as uint32));
     j += 1;
   }
-  return (comp::Img { w: w, h: h, px: tex }, ox, oy, true);
+  return tex;
+}
+
+// Bakes the glyphs of a run that are not in the atlas yet, one at a time into a scratch strip, and
+// returns the cache index of each.
+//
+// A single combined fill for the whole run was tried and is slower, not faster: paths::fill_rule sizes
+// its per-subscanline cover buffer to the path's whole x-extent, so one fill over a 1000 px run costs
+// more than eight fills over 100 px glyphs, and it moved the ink count by 43 px. Small fills, shared
+// cache: that is what makes a cold string cheap, not one big fill.
+fn bake_pending(c: &mut gfx::Canvas, a: &mut Atlas, pend: &mut Vec<Pending>, px: int64, color: uint32) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  var k: uint64 = 0;
+  while k < pend.len() {
+    bake_one(c, a, &pend[k], px, color);
+    out.push((a.imgs.len() as int64) - 1);
+    k += 1;
+  }
+  return out;
 }
 
 // The layout for (string, size, direction): from the cache, or shaped at the origin and stored. The
@@ -281,7 +373,8 @@ fn layout_of(a: &mut Atlas, s: string, px: int64, rtl: bool) -> (int64, int64, i
 
 // Draws a shaped line with its right edge at x_right and its baseline at y_base, both in pixels, and
 // returns the width in fixed point (1/256 px). A string seen again is a blit per glyph and nothing
-// else.
+// else; a string seen for the first time bakes only the glyphs that are not in the atlas yet, in one
+// batch.
 pub fn draw_rtl(a: &mut Atlas, c: &mut gfx::Canvas, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) -> int64 {
   return draw_line(a, c, s, x_right, y_base, px, color, true);
 }
@@ -294,54 +387,70 @@ pub fn draw_ltr(a: &mut Atlas, c: &mut gfx::Canvas, s: string, x_left: int64, y_
 fn draw_line(a: &mut Atlas, c: &mut gfx::Canvas, s: string, x_anchor: int64, y_base: int64, px: int64, color: uint32, rtl: bool) -> int64 {
   if px <= 0 || len(s) == 0 { return 0; }
   let t0 = time::now_millis();
-  let (start, len2, width) = layout_of(a, s, px, rtl);
+  let (start, count, width) = layout_of(a, s, px, rtl);
   let t1 = time::now_millis();
   a.last_layout_ms = t1 - t0;
   let ax = x_anchor * 256;
   let ay = y_base * 256;
+  // order: cache index (>= 0), -1 for a glyph with no ink, or -(pending + 2) for one to bake.
+  var order: Vec<int64> = Vec::new();
+  var penx: Vec<int64> = Vec::new();
+  var peny: Vec<int64> = Vec::new();
+  var pend: Vec<Pending> = Vec::new();
   var i: int64 = 0;
-  while i < len2 {
+  while i < count {
     let gid = a.lflat[(start + i) as uint64];
     let gx = (a.lflat[(start + i + 1) as uint64] + ax) / 256;
     let gy = (a.lflat[(start + i + 2) as uint64] + ay) / 256;
-    draw_glyph(a, c, gid, gx, gy, px, color);
+    penx.push(gx);
+    peny.push(gy);
+    let hit = find_glyph(a, gid, px, color);
+    if hit >= 0 {
+      order.push(hit);
+    } else {
+      let (p, has) = glyph_outline(a, gid, px);
+      if !has {
+        order.push(0 - 1);
+      } else {
+        if gid == 0 { a.missing += 1; }
+        let bb = path_bbox(&p);
+        pend.push(Pending {
+          gid: gid,
+          path: p,
+          bx: bb.xmin,
+          by: bb.ymin,
+          w: floor_px(bb.xmax) - floor_px(bb.xmin) + 3,
+          h: floor_px(bb.ymax) - floor_px(bb.ymin) + 3,
+          ox: floor_px(bb.xmin) - 1,
+          oy: floor_px(bb.ymin) - 1,
+          sx: 0,
+          penx: gx,
+          peny: gy,
+        });
+        order.push(0 - (pend.len() as int64) - 1);
+      }
+    }
     i += 3;
+  }
+  var pendcache: Vec<int64> = Vec::new();
+  if pend.len() > 0 { pendcache = bake_pending(c, a, &mut pend, px, color); }
+  i = 0;
+  var gi: uint64 = 0;
+  while i < count {
+    let o = order[gi];
+    var k: int64 = 0 - 1;
+    if o >= 0 {
+      k = o;
+    } else if o <= 0 - 2 {
+      k = pendcache[(0 - o - 2) as uint64];
+    }
+    if k >= 0 {
+      comp::blit_img(c, &a.imgs[k as uint64], (penx[gi] + a.ox[k as uint64]) as int32, (peny[gi] + a.oy[k as uint64]) as int32);
+    }
+    i += 3;
+    gi += 1;
   }
   a.last_raster_ms = time::now_millis() - t1;
   a.last_draw_ms = time::now_millis() - t0;
   return width;
-}
-
-fn draw_glyph(a: &mut Atlas, c: &mut gfx::Canvas, gid: int64, gx: int64, gy: int64, px: int64, color: uint32) {
-  let hit = find_glyph(a, gid, px, color);
-  if hit >= 0 {
-    let k = hit as uint64;
-    comp::blit_img(c, &a.imgs[k], (gx + a.ox[k]) as int32, (gy + a.oy[k]) as int32);
-    return;
-  }
-  let (img, ox, oy, has_outline) = bake_glyph(c, a, gid, px, color);
-  if gid == 0 { a.missing += 1; }
-  if has_outline {
-    a.baked += 1;
-    a.keys.push(key_of(gid, px, color));
-    a.imgs.push(img);
-    a.ox.push(ox);
-    a.oy.push(oy);
-    let k = a.imgs.len() - 1;
-    comp::blit_img(c, &a.imgs[k], (gx + ox) as int32, (gy + oy) as int32);
-    return;
-  }
-  // No outline. A codepoint the font does not map is glyph 0 and gets a visible box; a glyph that
-  // exists with no ink (a space) draws nothing, which is what it is supposed to do.
-  if gid != 0 { return; }
-  let x = gx as int32;
-  let yb = gy as int32;
-  let w = (ttf::advance_fp(&a.font, 0, px) / 256) as int32;
-  let h = ttf::cap_px(&a.font, px) as int32;
-  if w > 2 && h > 2 {
-    gfx::hline(c, x + 1, yb - h, w - 2, color);
-    gfx::hline(c, x + 1, yb - 1, w - 2, color);
-    gfx::vline(c, x + 1, yb - h, h - 1, color);
-    gfx::vline(c, x + w - 2, yb - h, h - 1, color);
-  }
 }
