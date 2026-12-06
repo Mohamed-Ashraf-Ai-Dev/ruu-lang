@@ -6,7 +6,8 @@ Seven workflows live in `.github/workflows/`.
 | --- | --- | --- |
 | `ci.yml` | ubuntu | on a push: the smoke suite (`tests/smoke.txt`, every suite that finishes in about 20 seconds or less) and the packed tarball installing and running from a throwaway prefix. On `workflow_dispatch` or the nightly schedule: the full suite on node 20 and 22, plus the conformance suite |
 | `release.yml` | ubuntu | tag `v*`: the same checks, then the tarball and its sha256 attached to the release. Nothing goes to the npm registry (`package.json` is private) |
-| `android-emulator.yml`, `android-emulator-arm64.yml` | ubuntu (x86_64 image), macOS (arm64 image) | the two demo APKs build from source and run in an emulator, with screenshots and logcat uploaded as the `android-emulator-shots` artifact |
+| `android-emulator.yml` | ubuntu (x86_64 image) | the two demo APKs build from source and run in an emulator, with screenshots and logcat uploaded as the `android-emulator-shots` artifact |
+| `android-emulator-arm64.yml` | none today (see below) | nothing, in its current form: the arm64-v8a APK is built and linked by the Android jobs of `ci.yml`, but no hosted runner executes it |
 | `wrapper-dex.yml` | ubuntu | rebuilds `compiler/backend/apk/wrapper/classes.dex` with `tools/build-wrapper.sh` on the battery's runner image and runs the two wrapper-dex tests against the tree |
 | `physlab-apk.yml` | ubuntu | builds the `examples/physlab` APK on demand and on a push that touches it |
 | `wasm-crash-bisect.yml` | ubuntu | not a gate: a two-minute instrument that builds a short list of minimal programs to wasm and reports which one dies |
@@ -59,8 +60,18 @@ device check as the separate, stronger claim.
 
 The APK the Android backend produces is `arm64-v8a` only. On an x86_64 system image the
 install either works through ARM translation or fails with `INSTALL_FAILED_NO_MATCHING_ABIS`;
-`shots/abilist.txt` and `shots/install.txt` say which happened. The arm64 workflow runs a
-native arm64 image on a macOS runner and does not depend on that translation.
+`shots/abilist.txt` and `shots/install.txt` say which happened.
+
+**Device tests run on an x86_64 emulator in CI; the arm64-v8a slice is built and linked by CI but
+not executed there, so an arm64 device run is not covered by CI.** `android-emulator-arm64.yml`
+asked for a macOS runner, and this repository has never been assigned one: the two jobs that ever
+requested a `macos` label were cancelled seconds after queuing with no runner name (runs
+47639687042 and 47642618898). GitHub's `ubuntu-24.04-arm` runner is available here but has neither
+`/dev/kvm` nor an Android SDK (probe run 47643291222, trial 47644570863), so an arm64 image there
+would boot unaccelerated or not at all. The workflow stays in the tree, weekly, as the place the
+proof would run if a runner existed; it is not part of the gate. What CI does cover for that slice
+is the build: every example compiles for android and the game bench APK is produced from the same
+head, on the same run.
 
 ## Vendored C libraries
 

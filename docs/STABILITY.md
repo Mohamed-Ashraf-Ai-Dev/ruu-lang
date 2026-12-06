@@ -54,7 +54,9 @@ as usable with a fallback, not as load-bearing.
   `sql::`, `text::`) is refused for a cross target until that target's archive is built from the
   vendored sources (docs/ANDROID_PLATFORM.md, docs/CI.md). The Windows and macOS artifacts have
   never been run (macOS runtime verification needs a Mac). Android artifacts run in an API 30
-  emulator (aarch64, CI) and, per the project owner, on a realme RMX5070 on API 36 for networking,
+  x86_64 emulator in CI, which installs the arm64-v8a APK through ARM translation; the arm64-v8a
+  slice itself is built and linked by CI but not executed there (docs/CI.md), and, per the project
+  owner, Android behaviour was checked on a realme RMX5070 on API 36 for networking,
   text input, the menu and
   SQLite; other Android behaviour, and emutls and insets on his toolchain, are host-verified only.
   Host `x86_64-linux` is the only native target exercised in this tree's own tests.
