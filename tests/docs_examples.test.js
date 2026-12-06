@@ -17,40 +17,106 @@ test.after(() => rmSync(dir, { recursive: true, force: true }));
 // beside it, so the roots it would get from a project are passed here instead.
 const MODULE_ROOTS = ['compiler/stdruu', 'engine/gpu'].map((d) => `--module-root=${join(process.cwd(), d)}`);
 
-function blocks(md) {
+// Every fence says what it is, because a fence with no language cannot be told apart from a
+// fragment, a signature sketch or a file tree, and a doc that shows code which does not compile is
+// worse than no doc: someone will copy it. The labels that mean something here:
+//
+//   ruu            a program the compiler must accept; with fn main it is also run, and a text
+//                  fence directly after it is the output the page claims
+//   ruu check      a complete program that compiles but is not run here (it needs a device, or it
+//                  never returns)
+//   ruu-fail       a program the page shows BECAUSE the language refuses it, at compile time or at
+//                  run time: it must fail, and the text fence under it is the diagnostic it prints
+//   ruu fragment   an excerpt shown for shape, not a program on its own
+//
+// Anything else (text, sh, json, console, ebnf) is prose or output and is not compiled.
+const FENCE = /^```([^\n`]*)\n([\s\S]*?)^```[ \t]*$/gm;
+
+function fences(md) {
   const out = [];
-  // A fence marked `ruu fragment` is an excerpt shown for shape, not a program on its own.
-  // A fence marked `ruu check` is a complete program that is compiled but not run here: it needs a
-  // device (a canvas blit and swap, say) or it never returns. It still has to compile.
-  const re = /```ruu( fragment| check)?\n([\s\S]*?)```(?:\s*\n```text\n([\s\S]*?)```)?/g;
-  for (const m of md.matchAll(re)) if (m[1] !== ' fragment') out.push({ src: m[2], expected: m[3] ?? null, checkOnly: m[1] === ' check' });
+  let m;
+  while ((m = FENCE.exec(md))) out.push({ lang: m[1].trim(), src: m[2] });
   return out;
 }
 
 const cases = [];
+const unlabelled = [];
 for (const doc of docs) {
-  const text = readFileSync(join(process.cwd(), doc), 'utf8');
-  for (const [i, b] of blocks(text).entries()) cases.push({ doc, i, ...b });
+  const all = fences(readFileSync(join(process.cwd(), doc), 'utf8'));
+  all.forEach((f, i) => {
+    if (!f.lang) { unlabelled.push(`${doc} fence ${i + 1}`); return; }
+    const m = /^ruu(?: (check|fragment)|-fail)?$/.exec(f.lang);
+    if (!m || m[1] === 'fragment') return;
+    const next = all[i + 1];
+    const under = next?.lang === 'text' ? next.src : null;
+    if (m[1] === 'check') cases.push({ doc, i, src: f.src, mode: 'check', claim: null });
+    else if (f.lang === 'ruu-fail') cases.push({ doc, i, src: f.src, mode: 'refuse', claim: under?.trim() ?? null });
+    else cases.push({ doc, i, src: f.src, mode: 'run', claim: under });
+  });
 }
+
+test('every fence in every page says what it is', () => {
+  assert.deepEqual(unlabelled, [], `fences with no language, which the test cannot check: ${unlabelled.join(', ')}`);
+});
+
+test('no fence line sits inside a fence body', () => {
+  const nested = [];
+  for (const doc of docs) {
+    fences(readFileSync(join(process.cwd(), doc), 'utf8')).forEach((f, i) => {
+      if (/^```/m.test(f.src)) nested.push(`${doc} fence ${i + 1}`);
+    });
+  }
+  assert.deepEqual(nested, [], `a fence that swallowed the fence under it: ${nested.join(', ')}`);
+});
+
+test('no program hides under a label that is not a program', () => {
+  const hidden = [];
+  for (const doc of docs) {
+    const all = fences(readFileSync(join(process.cwd(), doc), 'utf8'));
+    all.forEach((f, i) => {
+      // A `console` fence is a session transcript and may show a program's text; the labels that
+      // claim to be prose or output may not.
+      if (!['text', 'json', 'ebnf'].includes(f.lang)) return;
+      if (/fn\s+main\s*\(/.test(f.src)) hidden.push(`${doc} fence ${i + 1} (${f.lang})`);
+    });
+  }
+  assert.deepEqual(hidden, [], `a Ruu program labelled as something else: ${hidden.join(', ')}`);
+});
 
 test('the documentation has programs in it', () => {
   assert.ok(cases.length > 0, 'no ruu blocks found in any doc');
 });
 
-for (const { doc, i, src, expected, checkOnly } of cases) {
+// The diagnostic a page claims for a refused program, and the one it really prints. The pages
+// leave the file path off, because it depends on where the file lives, so the path comes off here
+// too; everything after it has to match exactly.
+const claimedDiag = (s) => String(s ?? '').trim();
+const realDiag = (s) => String(s ?? '').replace(/^\S*\.ruu:/, '').trim();
+
+for (const { doc, i, src, mode, claim } of cases) {
   const label = `${doc} block ${i + 1}`;
-  test(`${label} is a program the compiler accepts`, () => {
+  const hasMain = /fn\s+main\s*\(/.test(src);
+  const title = mode === 'refuse'
+    ? `${label} is refused, and prints the diagnostic the page shows`
+    : `${label} is a program the compiler accepts`;
+  test(title, () => {
     const file = join(dir, `${doc.replace(/[\\/.]/g, '_')}_${i}.ruu`);
     writeFileSync(file, src);
-    const full = !checkOnly && /fn\s+main\s*\(/.test(src);
-    const r = spawnSync(process.execPath, [join(process.cwd(), 'bin', 'ruu.js'), ...(full ? ['run', '--cap=args,env'] : ['check']), ...MODULE_ROOTS, file], { encoding: 'utf8' });
-    // A page is allowed to show a program the language refuses on purpose, but then it must
-    // say so in the block itself; anything else is a broken example.
-    const saysSo = /not supported|refused|error|does not compile/i.test(src);
-    if (!saysSo) assert.equal(r.status, 0, `${label} must compile: ${r.stderr}`);
-    if (r.status !== 0) return;
-    if (full && expected !== null) {
-      assert.equal(r.stdout.replace(/\n$/, ''), expected.replace(/\n$/, ''), `${label} prints what the page shows`);
+    // A program with a main is run, so a refusal that only happens at run time is caught too.
+    const argv = mode === 'check' || !hasMain ? ['check'] : ['run', '--cap=args,env'];
+    const r = spawnSync(process.execPath, [join(process.cwd(), 'bin', 'ruu.js'), ...argv, ...MODULE_ROOTS, file], { encoding: 'utf8' });
+    if (mode === 'refuse') {
+      assert.notEqual(r.status, 0, `${label} is marked ruu-fail but the program succeeds`);
+      if (claim !== null) {
+        assert.equal(realDiag(r.stderr), claimedDiag(claim), `${label} prints the diagnostic the page shows`);
+      } else {
+        assert.match(realDiag(r.stderr), /error\[E\d+\]|runtime error \[/, `${label} must say what is wrong: ${r.stderr}`);
+      }
+      return;
+    }
+    assert.equal(r.status, 0, `${label} must compile: ${r.stderr}`);
+    if (mode === 'run' && hasMain && claim !== null) {
+      assert.equal(r.stdout.replace(/\n$/, ''), claim.replace(/\n$/, ''), `${label} prints what the page shows`);
     }
   });
 }
