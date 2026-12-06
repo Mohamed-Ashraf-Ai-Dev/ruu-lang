@@ -15,7 +15,7 @@ static struct { unsigned long h; unsigned long bt[14]; unsigned long long cnt, b
 static int nsites;
 static unsigned long lo = 33, hi = 1024, base;
 static void *(*rmalloc)(size_t); static void *(*rcalloc)(size_t,size_t); static void *(*rrealloc)(void*,size_t); static void (*rfree)(void*);
-static int ready;
+static int ready; static int inbt_warm;
 
 static int phdr_cb(struct dl_phdr_info *i, size_t s, void *d) { (void)s; (void)d; if (i->dlpi_name && i->dlpi_name[0]=='\0') { base = (unsigned long)i->dlpi_addr; return 1; } return 0; }
 static void init(void) {
@@ -26,6 +26,7 @@ static void init(void) {
   if (a) lo = strtoul(a, NULL, 10);
   if (b) hi = strtoul(b, NULL, 10);
   ready = 1;
+  inbt_warm = 1; { void *w[4]; backtrace(w, 4); } inbt_warm = 0;
 }
 static unsigned site_of(unsigned long *bt, int k) {
   unsigned long h = 1469598103934665603UL;
@@ -38,9 +39,9 @@ static unsigned site_of(unsigned long *bt, int k) {
 }
 static __thread int inbt;
 static void put(void *p, unsigned sz) {
-  if (inbt) return; 
+  if (inbt || inbt_warm) return; 
   if (!p || sz < lo || sz > hi) return;
-  inbt = 1; void *bt[14]; int k = 0; { void **fp = (void**)__builtin_frame_address(0); bt[k++] = (void*)put; while (k < 14 && fp && ((unsigned long)fp & 7) == 0) { void **nx = (void**)fp[0]; void *ra = fp[1]; if (!ra) break; bt[k++] = ra; if (nx <= fp || (unsigned long)nx - (unsigned long)fp > (1ul<<26)) break; fp = nx; } } inbt = 0;
+  inbt = 1; void *bt[14]; int k = backtrace(bt, 14); inbt = 0;
   unsigned s = site_of((unsigned long*)bt, k);
   unsigned h = ((unsigned long)p >> 4) & (CAP - 1);
   for (unsigned i = 0; i < 4096; i++) {
