@@ -225,6 +225,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     @Override public void onAccuracyChanged(Sensor s, int a) { }
   };
 
+  // Runs a handler's body on its own thread. Used only where the work touches no view: the clipboard,
+  // the vibrator and the notification manager are all safe off the UI thread, and on this emulator a
+  // post to the UI thread waits behind a frame that costs about five seconds, so an answer that did not
+  // need the UI thread still arrived after the caller's bound. Run 47632425998: clipboard round-trip
+  // "error empty", notify "timeout", vibrate "timeout" - none of them view work.
+  private void onWorker(String name, Runnable body) {
+    Thread t = new Thread(body, name);
+    t.setDaemon(true);
+    t.start();
+  }
+
   private void atomicWrite(String name, String s) {
     // An answer is what the watchdog waits for, so the marker clears here. That makes the watchdog
     // fire only for a request that genuinely never answered, not for one that was merely slow.
@@ -1259,7 +1270,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       return;
     }
     if (svc.equals("notify")) {
-      runOnUiThread(() -> {
+      onWorker("ruu-notify", () -> {
         String out;
         try {
           String title = rest, body = "";
@@ -1303,7 +1314,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       return;
     }
     if (svc.equals("clipset")) {
-      runOnUiThread(() -> {
+      onWorker("ruu-clip", () -> {
         String out;
         try {
           ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
@@ -1315,7 +1326,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       return;
     }
     if (svc.equals("clipget")) {
-      runOnUiThread(() -> {
+      onWorker("ruu-clip", () -> {
         String out;
         try {
           ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
@@ -1362,7 +1373,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     if (svc.equals("vibrate")) {
       // "<ms>" or a comma pattern "100,200,100", optional leading "!" for a repeating pattern.
       // A device with no vibrator answers error no_vibrator instead of pretending it buzzed.
-      runOnUiThread(() -> {
+      onWorker("ruu-vibrate", () -> {
         String out;
         try {
           Vibrator v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
@@ -2066,18 +2077,25 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     if (svc.equals("work_enqueue")) {
       String[] f = rest.split("\\|", 2);
       if (f.length < 1 || f[0].trim().length() == 0) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
-      long delay = f.length > 1 ? parseLongOr(f[1].trim(), 0) : 0;
-      atomicWrite("chan_resp.txt", id + " " + Work.enqueue(this, f[0].trim(), delay));
+      final long delay = f.length > 1 ? parseLongOr(f[1].trim(), 0) : 0;
+      final String tag = f[0].trim();
+      // On a worker thread: enqueue is a call into the JobScheduler service, and on this emulator that
+      // call can take longer than the caller's bound. Run on the channel loop it did worse than time
+      // out - it held the loop, so every request behind it went unanswered too.
+      onWorker("ruu-work", () -> atomicWrite("chan_resp.txt", id + " " + Work.enqueue(MainActivity.this, tag, delay)));
       return;
     }
     if (svc.equals("work_periodic")) {
       String[] f = rest.split("\\|", 2);
       if (f.length < 2) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
-      atomicWrite("chan_resp.txt", id + " " + Work.periodic(this, f[0].trim(), parseLongOr(f[1].trim(), 0)));
+      final String tag = f[0].trim();
+      final long every = parseLongOr(f[1].trim(), 0);
+      onWorker("ruu-work", () -> atomicWrite("chan_resp.txt", id + " " + Work.periodic(MainActivity.this, tag, every)));
       return;
     }
     if (svc.equals("work_cancel")) {
-      atomicWrite("chan_resp.txt", id + " " + Work.cancel(this, rest.trim()));
+      final String tag = rest.trim();
+      onWorker("ruu-work", () -> atomicWrite("chan_resp.txt", id + " " + Work.cancel(MainActivity.this, tag)));
       return;
     }
     if (svc.equals("work_list")) {
