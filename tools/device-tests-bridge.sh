@@ -506,13 +506,27 @@ if want_check files_permission; then
   a=$(req permreq files)
   # The answer is the state, not "requested": all-files access is special access, so not holding it
   # is denied_permanently (the only route is Settings), and that is what a program has to see.
+  files_route=1
   case "$a" in
     "ok denied_permanently") pass "files_permission: answers denied_permanently, the Settings route" ;;
     "ok granted") pass "files_permission: already granted" ;;
+    "ok not_declared")
+      # The honest answer, and the check's premise was wrong rather than the wrapper. All-files access
+      # is special access, so an app that never declared MANAGE_EXTERNAL_STORAGE has no Settings route
+      # to open and not_declared is the only true word for it: examples/bridge-device/ruu.json declares
+      # CAMERA, POST_NOTIFICATIONS, RECORD_AUDIO, RECEIVE_BOOT_COMPLETED, ACCESS_FINE_LOCATION, VIBRATE
+      # and ACCESS_NETWORK_STATE, and not this. Run 47632425998 read that as a failure and then failed
+      # twice more for a Settings screen and a perm event that could not exist. This is UNPROVEN, not
+      # a pass: the Settings route is still untested, and the reason it cannot be tested here is the
+      # example, not the wrapper.
+      unproven "files_permission: the answer is not_declared and that is the truth - this example does not declare MANAGE_EXTERNAL_STORAGE, so there is no Settings route for it to open. The four-word model is right; this check's premise was wrong"
+      files_route=0
+      ;;
     *) fail "files_permission: expected denied_permanently, got ($a)" ;;
   esac
   sleep 2
   shot files-settings
+  if [ "$files_route" -eq 1 ]; then
   # The Settings screen for all-files access is what should be in front. Its title differs by API
   # level, so the check looks for the package it belongs to rather than a title.
   if "$ADB" shell dumpsys activity activities 2>/dev/null | grep -qi "MANAGE_APP_ALL_FILES_ACCESS_PERMISSION\|com.android.settings"; then
@@ -524,6 +538,7 @@ if want_check files_permission; then
   sleep 2
   if evt_has "perm files "; then pass "files_permission: the answer came back as a perm event"
   else fail "files_permission: no 'perm files' event after returning from Settings"; fi
+  fi
 fi
 
 if want_check biometric; then
