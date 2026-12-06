@@ -13,7 +13,7 @@
 static struct { void *p; unsigned int site; unsigned int sz; } tab[CAP];
 static struct { unsigned long h; unsigned long bt[14]; unsigned long long cnt, byt; } sites[NSITE];
 static int nsites;
-static unsigned long lo = 33, hi = 1024, base;
+static unsigned long lo = 1, hi = 100000000, base;  /* full range by default: a window that hides blocks must be asked for */
 static void *(*rmalloc)(size_t); static void *(*rcalloc)(size_t,size_t); static void *(*rrealloc)(void*,size_t); static void (*rfree)(void*);
 static int ready; static int inbt_warm;
 
@@ -40,7 +40,16 @@ static unsigned site_of(unsigned long *bt, int k) {
 static __thread int inbt;
 static void put(void *p, unsigned sz) {
   if (inbt || inbt_warm) return; 
-  if (!p || sz < lo || sz > hi) return;
+  if (!p) return;
+  if (sz < lo || sz > hi) {
+    /* outside the window: remember the block (site = EXCL) so that, at exit, any still live is reported */
+    unsigned h0 = ((unsigned long)p >> 4) & (CAP - 1);
+    for (unsigned i = 0; i < 4096; i++) {
+      unsigned j = (h0 + i) & (CAP - 1);
+      if (tab[j].p == p || !tab[j].p) { tab[j].p = p; tab[j].site = 0xFFFFFFFFu; tab[j].sz = sz; return; }
+    }
+    return;
+  }
   inbt = 1; void *bt[14]; int k = backtrace(bt, 14); inbt = 0;
   unsigned s = site_of((unsigned long*)bt, k);
   unsigned h = ((unsigned long)p >> 4) & (CAP - 1);
@@ -65,7 +74,12 @@ void *realloc(void *q, size_t n) { if (!ready) init(); del(q); void *p = rreallo
 void free(void *p) { if (!ready) init(); del(p); rfree(p); }
 #include <dlfcn.h>
 __attribute__((destructor)) static void report(void) {
-  for (unsigned i = 0; i < CAP; i++) if (tab[i].p) { sites[tab[i].site].cnt++; sites[tab[i].site].byt += tab[i].sz; }
+  unsigned long long xc = 0, xb = 0;
+  for (unsigned i = 0; i < CAP; i++) if (tab[i].p) {
+    if (tab[i].site == 0xFFFFFFFFu) { xc++; xb += tab[i].sz; continue; }
+    sites[tab[i].site].cnt++; sites[tab[i].site].byt += tab[i].sz;
+  }
+  if (xc) fprintf(stderr, "WARNING: MTRK_LO=%lu MTRK_HI=%lu excluded %llu live blocks (%llu bytes) from the SITE lines below; they are NOT in any site total. Use MTRK_LO=1 MTRK_HI=100000000 for the whole heap.\n", lo, hi, xc, xb);
   for (int i = 0; i < nsites; i++) if (sites[i].cnt) {
     fprintf(stderr, "SITE cnt=%llu bytes=%llu bt=", sites[i].cnt, sites[i].byt);
     for (int j = 2; j < 12; j++) { unsigned long a = sites[i].bt[j]; if (!a) break; Dl_info d; if (dladdr((void*)a, &d) && d.dli_sname) fprintf(stderr, "%s+%lx<", d.dli_sname, a - (unsigned long)d.dli_saddr); else if (dladdr((void*)a,&d)) fprintf(stderr, "[%s]%lx<", d.dli_fname?d.dli_fname:"?", a-(unsigned long)d.dli_fbase); else fprintf(stderr, "?<"); }
