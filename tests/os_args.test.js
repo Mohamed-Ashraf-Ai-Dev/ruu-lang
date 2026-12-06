@@ -66,3 +66,26 @@ test('a bare word that is not the file is refused, not dropped', () => {
   assert.notEqual(r.status, 0, 'the words must not be dropped in silence');
   assert.match(r.stderr, /after a bare --/);
 });
+
+// The same shape in the commands that take a fixed number of positional words: `ruu build a.ruu
+// b.ruu` built a.ruu and said nothing at all about b.ruu, which is a whole program's worth of
+// silence. One helper answers for all of them (noExtra in bin/ruu.js).
+test('a second file given to build or check is refused, not ignored', () => {
+  const other = join(dir, 'other.ruu');
+  writeFileSync(other, 'fn main() { print("other") }\n');
+  const cases = [
+    ['build', file, other, `--out=${join(dir, 'out')}`],
+    ['check', file, other],
+  ];
+  for (const args of cases) {
+    const r = ruu(...args);
+    assert.notEqual(r.status, 0, `${args[0]} must not ignore the second file`);
+    assert.match(r.stderr, /would be dropped/);
+    assert.ok(r.stderr.includes(other), `${args[0]}: the message must name the word it drops`);
+  }
+});
+
+test('one file given to build still builds', () => {
+  const r = ruu('build', file, `--out=${join(dir, 'out2')}`);
+  assert.equal(r.status, 0, r.stderr);
+});

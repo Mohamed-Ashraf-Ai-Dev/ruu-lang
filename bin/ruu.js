@@ -118,6 +118,17 @@ if (stray) {
   process.exit(2);
 }
 
+// A positional word that the command does not use used to be dropped in silence: `ruu run p.ruu
+// 24 60` ran p.ruu's defaults, `ruu build a.ruu b.ruu` built a.ruu and said nothing about b.ruu.
+// That is the failure a parameterised program cannot show you, so every command that takes a
+// fixed number of positional words calls this with that number (counting the command itself).
+const noExtra = (used, hint) => {
+  const extra = rest.slice(used);
+  if (!extra.length) return;
+  console.error(`ruu: ${extra.map((a) => `'${a}'`).join(' ')} would be dropped: ${hint}`);
+  process.exit(2);
+};
+
 // A misspelled flag is just as silent: `--alllow=fs.read` grants nothing and tells no one.
 // One table, one parser. The usage text, the three checks below and tests/cli_flags.test.js all read
 // this list, so a flag cannot be documented in one place and refused in another. That drift is what
@@ -362,10 +373,8 @@ if (programArgs.length && !(file && (cmd === 'run' || cmd === 'test'))) {
 // `ruu run p.ruu 24 60` ran p.ruu's defaults and looked parameterised, and a measurement repeated
 // with different numbers came back identical. Nothing else in this CLI is allowed to be silent
 // about a word it does not use, so this is an error that names the `--` that works.
-if ((cmd === 'run' || cmd === 'test') && rest.length > 2) {
-  const extra = rest.slice(2);
-  console.error(`ruu: ${extra.map((a) => `'${a}'`).join(' ')} would be dropped: arguments for the program go after a bare --, as in \`ruu ${cmd} ${file} -- ${extra.join(' ')}.\``);
-  process.exit(2);
+if (cmd === 'run' || cmd === 'test') {
+  noExtra(2, `arguments for the program go after a bare --, as in \`ruu ${cmd} ${file} -- <arg> ...\``);
 }
 if (file && (cmd === 'run' || cmd === 'test')) setProgramArgs(programArgs);
 
@@ -497,6 +506,7 @@ try {
 
   if (cmd === 'check' || cmd === 'run' || cmd === 'test') {
     if (!file) usage();
+    if (cmd === 'check') noExtra(2, '`ruu check <file.ruu>` reads one program');
     const ctx = await projectFor(file);
     const r = loadFile(file, { ...ctx, warnings: argv.includes('--warn') });
     for (const note of r.notes ?? []) console.error(`ruu: ${note}`);
@@ -576,6 +586,7 @@ try {
     // `ruu site build <dir> [--out=<dir>]`: a Ruu project directory in, a static site out
     // (compiler/site/build.js).
     const [, sub, dirArg] = rest;
+    noExtra(3, '`ruu site build <project-dir>` takes one directory');
     if ((sub !== 'build' && sub !== 'serve') || !dirArg) { console.error('usage: ruu site build <project-dir> [--out=<dir>]\n       ruu site serve <project-dir> [--port=N]'); process.exit(2); }
     if (sub === 'serve') {
       const { serveSite } = await import('../compiler/site/serve.js');
@@ -613,6 +624,7 @@ try {
 
   if (cmd === 'build' && file === 'android') {
     const appFile = rest[2];
+    noExtra(3, '`ruu build android <app.ruu|project.zip>` builds one app');
     if (!appFile) { console.error('usage: ruu build android <app.ruu|project.zip> --package=<pkg> [--name=<label>] [--icon=<icon.png>] [--permission=<p> ...] [--type=debug-apk|release-apk|release-aab] [--keystore=<path>] [--key-alias=<a>] [--keystore-pass-file=<path>] [--no-fullscreen] [--report-gate] [--full-bleed] [--version-code=N] [--version-name=S] [--net-allow=host,...] [--links=scheme://host,...] [--queries=pkg,...] [--allow-backup|--no-allow-backup] [--large-heap] [--soft-input=<mode>] [--link=<lib>] [--out=<dir>]'); process.exit(2); }
     if (appFile.endsWith('.zip')) {
       const { buildProjectZip } = await import('../compiler/backend/apk/project.js');
@@ -680,6 +692,7 @@ try {
   }
 
   if (cmd === 'build') {
+    noExtra(2, '`ruu build <file.ruu>` builds one program; a second one is not built by accident');
     if (!file) usage();
     const id = flagValue('--backend') ?? 'js';
     if (!listBackends().some((b) => b.id === id)) {
