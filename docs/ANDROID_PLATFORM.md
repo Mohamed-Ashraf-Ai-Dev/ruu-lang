@@ -167,6 +167,12 @@ From then on an ordinary Ruu file read works on it, with no uri, no resolver and
 - The answer is an event, so the pick never blocks the program: `pick <path> <bytes>` on success,
   `pick canceled` when the user backs out, or `pick failed <reason>` when the copy could not be made.
 
+The five camera calls also answer to their own service names, one per item, which is the shape a
+program written against this table takes: `camera_open "w|h"`, `camera_seq`, `camera_grab <dest>`,
+`camera_still <dest>`, `camera_close`. They are aliases into the single `camera` service, not a
+second implementation, so the two shapes cannot drift apart. The Ruu functions above use the same
+service.
+
 ### The live camera, and what it costs
 
 `camera_open` is not `camcap`. `camcap` asks whatever camera app the device has to take one photo and

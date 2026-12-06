@@ -425,7 +425,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       "version ping gps notify share pick clipget clipset permcheck permreq save save_document "
     + "back_take finish ptouch alarm alarm_cancel alarm_list alarm_selftest wake vibrate sfx fsvc "
     + "toast battery net open camcap camera sensor_watch sensor sensor_stop screen_keep_on "
-    + "work_enqueue work_periodic work_cancel work_list reflect";
+    + "work_enqueue work_periodic work_cancel work_list reflect "
+    + "camera_open camera_seq camera_grab camera_still camera_close";
 
   // A handler threw. Say which one and why, and answer the request that was in flight so a program
   // waiting on it gets an error instead of a timeout with no reason.
@@ -446,7 +447,20 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     lastChanReq = req;
     final String[] p = req.split(" ", 3);
     if (p.length < 2) return;
-    final String id = p[0], svc = p[1], rest = p.length > 2 ? p[2] : "";
+    String svcRaw = p[1];
+    String restRaw = p.length > 2 ? p[2] : "";
+    // camera_open / camera_seq / camera_grab / camera_still / camera_close are aliases: one call per
+    // item is the shape a program written against the docs takes, and the device script drives that
+    // shape. They route into the one `camera` service with the first token it already parses, so
+    // there is a single implementation and no second way for the two to drift apart.
+    if (svcRaw.length() > 7 && svcRaw.startsWith("camera_")) {
+      String op = svcRaw.substring(7);
+      if (op.equals("open") || op.equals("seq") || op.equals("grab") || op.equals("still") || op.equals("close")) {
+        restRaw = (op + " " + restRaw.trim()).trim();
+        svcRaw = "camera";
+      }
+    }
+    final String id = p[0], svc = svcRaw, rest = restRaw;
     if (svc.equals("ping")) { atomicWrite("chan_resp.txt", id + " ok " + rest); return; }
     if (svc.equals("gps")) {
       new Thread(() -> {
