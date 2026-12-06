@@ -102,5 +102,7 @@ cycle links instead of hanging.
   replace them.
 - `ruu fmt` decides indentation and nothing else. It never re-spaces an expression, so it
   cannot change what a program means, which matters because the lexer throws comments away.
-- `fs::` is confined to the program's own directory unless the caller widens it, so a program
+- `fs::` is confined to the working directory - the same root `ruu run`, `ruu test` and a built
+  artifact use - unless the caller widens it (`--fs-root=<dir>`, `--fs-root=program` for the
+  program's own directory, or `--fs-open`), so a program
   you downloaded cannot read or write outside the place you ran it from.

@@ -49,6 +49,15 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   read as background noise, so `tests/stdlib_modules.test.js` now imports every module in
   `compiler/stdruu` in one program on every run: a module that stops compiling turns the suite red
   whether or not anything uses it.
+- **Relative paths resolve against the directory you run from, in `ruu run` and in a built
+  artifact alike.** `ruu run` and `ruu test` used to give `fs::` the program's own directory as its
+  filesystem root, while a built artifact used the working directory. A program that read
+  `"data.txt"` in development therefore read a different file - or none - once it was built, which
+  is the kind of difference a user meets once, after everything worked, at the worst moment. The
+  default is now the working directory on both sides, matching every language a user already knows.
+  `--fs-root=program` restores the old behaviour for a program that wants its own directory, and
+  `tests/fs_root_parity.test.js` runs the same program both ways and requires the same file.
+
 - **Grapheme clusters follow the Unicode version, and Unicode 17.0 narrowed
   Extended_Pictographic.** `unicode::grapheme_len` and `unicode::graphemes` are generated from
   UCD 17.0.0. The property narrowed from 3,537 to 2,848 code points: symbols that live in the emoji

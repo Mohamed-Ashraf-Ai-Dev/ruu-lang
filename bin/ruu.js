@@ -232,7 +232,8 @@ flags: --emit-ir  print the optimized IR,  --emit-ir=raw  print it before optimi
        --check  (fmt) report instead of writing,  --quiet  (clean) print nothing
        --deps-only  (audit) only the dependency audit,  --advisories=<file>  (audit) local advisory list (also ruu-advisories.json in the project)
        --allow=<cap,cap>  (check, run, test, build) the only std capabilities any package may use; ruu.caps.json grants per package
-       --fs-root=<dir>  let fs:: reach this directory (default: the program's own directory for run and test, the working directory for a built artifact)
+       --fs-root=<dir>  let fs:: reach this directory (default: the working directory, for run, test and a built artifact alike)
+       --fs-root=program  the program's own directory, the old default for run and test
        --fs-open  let fs:: reach the whole filesystem
        --module-root=<dir>  (check, run, test, build) a directory imports also resolve in, for a program built straight from a file with no ruu.json (repeatable; ruu.json "modules" does the same for a project)
        --cap=<env[,args]>  let os::env / os::args work (default: none, they trap with os::denied)
@@ -317,13 +318,18 @@ if (cmd !== 'build' && cmd !== 'backends' && cmd !== 'site' && cmd !== 'keygen')
   }
 }
 
-// fs:: is confined to the directory of the program being run unless told otherwise, so a
-// program you downloaded cannot read or write outside the place you ran it from.
+// fs:: is confined to one directory unless told otherwise, so a program you downloaded cannot
+// read or write outside the place you ran it from. That directory is the working directory, which
+// is what a built artifact uses and what every language the user already knows uses, so a relative
+// path means the same thing in `ruu run` and in the binary it becomes. `--fs-root=program` asks
+// for the old behaviour (the program's own directory), and `--fs-open` lifts the confinement.
 if (file && (cmd === 'run' || cmd === 'test')) {
   setNetAllow(netAllowList());
   setCaps(capList());
+  const rootFlag = flagValue('--fs-root');
   if (flags.has('--fs-open')) setFsRoot(null);
-  else setFsRoot(resolve(process.env.RUU_FS_ROOT || flagValue('--fs-root') || dirname(resolve(file))));
+  else if (rootFlag === 'program') setFsRoot(dirname(resolve(file)));
+  else setFsRoot(resolve(process.env.RUU_FS_ROOT || rootFlag || process.cwd()));
 }
 
 if (programArgs.length && !(file && (cmd === 'run' || cmd === 'test'))) {
