@@ -432,19 +432,11 @@ What a Ruu app can do now, verified where it says so:
 - **Network**: `net::` is HTTP only and only to hosts you allow at build time. There is no TLS
   client for arbitrary hosts in the `js` backend, and Android network use is device-confirmed on
   the same phone (http and https, `docs/ANDROID_PLATFORM.md`).
-- **Android services**: `channel::` has 65 public functions, all over the wrapper's one
-  `channel::call` path: `call` itself, the original eight (`gps`, `notify`, `share`,
-  `clipboard_get`, `clipboard_set`, `perm_granted`, `perm_request`, `pick`), plus `ping`, `toast`,
-  `battery`, `net`, `open_url`, `open_app`, `camera_capture`, `save_file`, `share_file`,
-  `record_start`, `record_stop`, `alarm_set`, `alarm_cancel`, `alarm_list`, `alarm_selftest`,
-  `wake_acquire`, `wake_release`, `wake_state`, `vibrate`, `vibrate_pattern`, `vibrate_stop`,
-  `fsvc_start`, `fsvc_stop`, `fsvc_state`, `poll`, `sensor_watch`, `sensor_read`, `sensor_stop`,
-  `screen_keep_on`, `camera_open`, `camera_seq`, `camera_grab`, `camera_still`, `camera_close`,
-  `save_document`, `back_take`, `finish`, `work_enqueue`, `work_periodic`, `work_cancel`,
-  `work_list`, `perm_state`, `biometric_word`, `biometric_state`, `biometric_request`, `torch`,
-  `torch_state`, `immersive`, `immersive_state`, `media`, `job_service` and `claim`; the other four
-  (`id_from`, `next_id`, `evt_raw`, `own`) are helpers in the same file. Signatures are in
-  `compiler/stdruu/channel.ruu` and the per-call notes in `docs/ANDROID_PLATFORM.md`.
+- **Android services**: `channel::` is the public functions declared in
+  `compiler/stdruu/channel.ruu`, all over the wrapper's one `channel::call` path. That file is the
+  list and it is the only count worth quoting, because it is the one that moves with the code; the
+  per-call notes, including which calls answer on a device and which are host-verified only, are in
+  `docs/ANDROID_PLATFORM.md`.
 - **Concurrency**: real workers, not an inline queue. `concurrent::spawn_int64` and
   `join_int64` with move-only handles, bounded int64/string/bytes channels with blocking send and
   receive, `AtomicInt64` and `AtomicBool`, `MutexInt64`, lazy int64 futures and structured int64

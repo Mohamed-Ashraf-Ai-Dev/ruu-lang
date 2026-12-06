@@ -1,6 +1,6 @@
 # Ruu 1.0.0 release notes
 
-DRAFT, not published. This file states what this release is and what it does not do. The bar it is
+This file states what this release is and what it does not do. The bar it is
 written against is that the release has to be ready: not broken, and not missing something a reader
 would assume. A note that hides a limit fails that bar worse than the limit does, so the limits come
 first and each one says how it was measured.
@@ -81,20 +81,6 @@ cost and the count of sites are the two numbers that exist.
 
 This is not fixed in this release. The fix is a compiler change and it comes after it.
 
-### Touch: the first event of a gesture can be lost silently
-
-If a gesture begins while the program is not polling for pointer events, the first event of that
-gesture - the down - is lost. With no down, every later batch is moves, so `touch::count()` stays
-0 for the whole gesture however long it lasts. A program that polls every frame is not affected.
-
-This is a defect in the channel's claim and read path, not in the check that found it. The evidence
-is run 47644312794: with a 1500 ms swipe the program's own report held 26 pointer-event lines, every
-one `count=0`, while the wrapper's log held 1 down, 55 moves and 1 up, and those 26 lines account
-for all but one of the 57 events. The missing one is the down.
-
-The device suite keeps the assertion as it is, so a run shows the state either way, and its pass
-line quotes every frame the gesture produced rather than the last one.
-
 ### The device proof is functional, not visual
 
 On a device, a capability is proven by a channel answer, a `dumpsys` line, or bytes in a file the
@@ -167,9 +153,13 @@ These are real and are listed rather than implied; `docs/STABILITY.md` carries t
 | Level | What it covers |
 |---|---|
 | Host, x86_64 Linux | the whole test suite, the conformance suite, `npm pack` and install, the leak instruments, headless Chrome for the site and ui tests |
-| API 30 x86_64 emulator, CI | install, launch, the 65 `channel` calls that answer, the lifecycle (cold link, rotation, in-app lock, back, exit), and the ANR and frame gates that make those answers meaningful |
+| API 30 x86_64 emulator, CI | install, launch, the `channel` calls the emulator run exercises, the gesture path (a finger-down reaching the program's own poll), the lifecycle (cold link, rotation, in-app lock, back, exit), and the ANR and frame gates that make those answers meaningful |
 | realme RMX5070, Android 16 (API 36) | reported by the project owner, not run by CI: networking over http and https, the text-input widget, the three-button menu, SQLite |
 | Nothing | any macOS or Windows runtime behaviour, any WebKit browser, any real GPU, any physical rotation, a two-finger gesture (the emulator cannot inject two pointers) |
+
+One stage on the emulator is labelled unproven rather than passed: `gps`. Neither the runtime's nor
+the bridge's `gps` got a location fix on that run, so nothing here claims a device `gps` answer, and
+the row above counts the calls that answered, not the calls that exist.
 
 ## Re-running the gates
 
