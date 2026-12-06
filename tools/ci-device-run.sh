@@ -153,6 +153,12 @@ if [ ! -s "$out/dumpsys-jobservice.txt" ]; then
 fi
 cat "$out/dumpsys-jobservice.txt" 2>/dev/null | head -20 || true
 "$adb" shell "dumpsys package $pkg | grep -E -n -A2 'permission='" >> "$out/dumpsys-jobservice.txt" 2>&1 || true
+# The package dump itself is not a usable source here: on two separate wedged runs it came back 4263
+# bytes both times, stopping after the Activity Resolver Table, so the service section never arrives
+# and no grep over it can find the service. Ask the service manager directly instead - its output is
+# per-service and small enough to survive a slow device.
+"$adb" shell "dumpsys activity services $pkg | grep -E -n -B3 -A10 'RuuJobService'" >> "$out/dumpsys-jobservice.txt" 2>&1 || true
+"$adb" shell "dumpsys activity services $pkg | wc -c" >> "$out/dumpsys-jobservice.txt" 2>&1 || true
 
 echo "== launching $pkg"
 if ! "$adb" shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; then
