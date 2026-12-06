@@ -61,7 +61,7 @@ export function register(reg) {
     if (!root) return isAbsolute(raw) ? resolve(raw) : resolve(process.cwd(), raw);
     const abs = resolve(root, raw);
     if ((abs !== root && !abs.startsWith(root + sep)) || !realInsideRoot(abs, root)) {
-      throw new BadArg('fs::outside_root', `path escapes the filesystem root: ${raw}`);
+      throw new BadArg('fs::outside_root', `path escapes the filesystem root: ${raw} (the root is fixed when the program starts; pass --fs-root=<dir> or --fs-open to widen it)`);
     }
     return abs;
   };
