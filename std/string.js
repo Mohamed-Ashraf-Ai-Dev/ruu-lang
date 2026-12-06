@@ -18,6 +18,7 @@ const checkStr = (v, what = 'value') => {
   if (typeof v !== 'string') throw new BadArg('std::bad_arg', `${what} must be a string`);
   return v;
 };
+const isWs = (ch) => /\p{White_Space}/u.test(ch) || ch === '\uFEFF';
 const MAX_TEXT = 1 << 20; // 1 Mi code points: a guard against accidental OOM
 
 function sliceText(s, start, end) {
@@ -43,6 +44,27 @@ export function register(reg) {
     return items.join(sep);
   }));
   reg.define('string::trim', 1, safe((s) => checkStr(s).trim()));
+  // The same characters string::trim removes: Unicode White_Space plus U+FEFF, which is what the
+  // native backends' std_is_ws accepts. Both sides use one predicate so the four backends agree.
+  reg.define('string::split_whitespace', 1, safe((s) => {
+    const cs = chars(checkStr(s, 'text'));
+    const out = [];
+    let cur = '';
+    for (const ch of cs) {
+      if (isWs(ch)) { if (cur !== '') { out.push(cur); cur = ''; } } else cur += ch;
+    }
+    if (cur !== '') out.push(cur);
+    return { $vec: out };
+  }));
+  reg.define('string::trim_matches', 2, safe((s, set) => {
+    const cs = chars(checkStr(s, 'text'));
+    const drop = new Set(chars(checkStr(set, 'characters')));
+    let a = 0;
+    let b = cs.length;
+    while (a < b && drop.has(cs[a])) a += 1;
+    while (b > a && drop.has(cs[b - 1])) b -= 1;
+    return cs.slice(a, b).join('');
+  }));
   reg.define('string::trim_start', 1, safe((s) => checkStr(s).trimStart()));
   reg.define('string::trim_end', 1, safe((s) => checkStr(s).trimEnd()));
   reg.define('string::replace', 3, safe((s, from, to) => {

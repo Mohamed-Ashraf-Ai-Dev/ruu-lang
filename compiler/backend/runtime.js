@@ -1322,6 +1322,8 @@ const safeNative = (fn) => (...args) => {
 };
 
 const charsOf = (s) => Array.from(s);
+// The characters string::trim removes, so the js backend and the native std_is_ws agree.
+const isWsChar = (ch) => /\p{White_Space}/u.test(ch) || ch === '\uFEFF';
 const checkStr = (v, what = 'value') => {
   if (typeof v !== 'string') throw new BadArg('std::bad_arg', `${what} must be a string`);
   return v;
@@ -1361,6 +1363,25 @@ const str = {
     return items.join(sep);
   }),
   'string::trim': safeNative((s) => checkStr(s).trim()),
+  'string::split_whitespace': safeNative((s) => {
+    const cs = charsOf(checkStr(s));
+    const out = [];
+    let cur = '';
+    for (const ch of cs) {
+      if (isWsChar(ch)) { if (cur !== '') { out.push(cur); cur = ''; } } else cur += ch;
+    }
+    if (cur !== '') out.push(cur);
+    return { $vec: out };
+  }),
+  'string::trim_matches': safeNative((s, set) => {
+    const cs = charsOf(checkStr(s));
+    const drop = new Set(charsOf(checkStr(set)));
+    let a = 0;
+    let b = cs.length;
+    while (a < b && drop.has(cs[a])) a += 1;
+    while (b > a && drop.has(cs[b - 1])) b -= 1;
+    return cs.slice(a, b).join('');
+  }),
   'string::trim_start': safeNative((s) => checkStr(s).trimStart()),
   'string::trim_end': safeNative((s) => checkStr(s).trimEnd()),
   'string::replace': safeNative((s, from, to) => {

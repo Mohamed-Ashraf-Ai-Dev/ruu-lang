@@ -136,8 +136,8 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
-function. 361 functions in total across 21 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 19,
-img 8, io 7, json 23, math 41, net 14, os 5, path 9, process 2, rand 6, reflect 2, sql 24, string 41, testing 11,
+function. 363 functions in total across 21 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 19,
+img 8, io 7, json 23, math 41, net 14, os 5, path 9, process 2, rand 6, reflect 2, sql 24, string 43, testing 11,
 text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
 ### core
@@ -226,17 +226,24 @@ its magnitude, and report `std::overflow` only when the result itself has no `in
 
 Indices count code points, ranges are half-open `[start, end)`, and an out-of-range index is
 an `Err`, never a silent clamp. `char_len` counts code points; `byte_len` counts UTF-8 bytes.
-Case mapping uses the host's locale-independent Unicode mapping, so `ß` becomes `SS` and the
-length can change. Grapheme clusters (an emoji with a skin tone, a letter plus a combining
+Case mapping is the Unicode default mapping (table-driven on every backend, verified identical on
+all four by `tests/stdruu/case_sweep.ruu`), so `ß` becomes `SS` and the length can change. Grapheme clusters (an emoji with a skin tone, a letter plus a combining
 mark) still count as several code points.
 
-`split`, `join`, `trim`, `trim_start`, `trim_end`, `replace`, `replace_all`, `find`, `rfind`,
+`split`, `split_whitespace`, `join`, `trim`, `trim_matches`, `trim_start`, `trim_end`, `replace`,
+`replace_all`, `find`, `rfind`,
 `contains`, `starts_with`, `ends_with`, `count`, `to_upper`, `to_lower`, `repeat`, `slice`,
 `char_len`, `byte_len`, `chars`, `reverse`, `is_empty`, `pad_left`, `pad_right`, `parse_int`,
 `parse_float`, `format_int`, `compare`, `lines`, `is_alphabetic`, `is_digit`, `is_alphanumeric`,
 `is_whitespace`, `is_uppercase`, `is_lowercase`, `is_punctuation`. The last seven are Unicode
 property tests (`/^[\\p{Alphabetic}]+$/u` and so on): true when the string is not empty and every
 code point has the property.
+
+`split_whitespace` splits on runs of the same characters `trim` removes (Unicode `White_Space`
+plus U+FEFF) and produces no empty pieces, so leading or trailing whitespace adds nothing and
+`split_whitespace("   ")` is `[]`. `trim_matches(text, characters)` removes the code points listed
+in `characters` from both ends only, and trims nothing when that set is empty:
+`trim_matches("xaxbx", "x")` is `"axb"`.
 
 Edge cases, the same on every backend: `lines` splits on `\n` and `\r\n` (the `\r` of a CRLF is
 not part of the line; a lone `\r` stays), and a final line break does not add an empty line, so

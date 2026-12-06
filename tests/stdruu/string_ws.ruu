@@ -1,0 +1,48 @@
+// string::split_whitespace and string::trim_matches, the same on all four backends: both accept
+// exactly the characters string::trim accepts (Unicode White_Space plus U+FEFF).
+fn join(parts: Vec<string>, sep: string) -> string {
+  var out = "";
+  var i: int64 = 0;
+  let n = parts.len() as int64;
+  while i < n { if i > 0 { out = out + sep; } out = out + parts[i as uint64]; i += 1; }
+  return out;
+}
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+
+  // split_whitespace: runs of whitespace separate, and leading or trailing runs make no empty part.
+  failures = failures + check(join(string::split_whitespace("  a  b\tc\n"), "|") == "a|b|c", "ascii runs");
+  failures = failures + check(string::split_whitespace("   ").len() == 0, "only whitespace is no parts");
+  failures = failures + check(string::split_whitespace("").len() == 0, "empty text is no parts");
+  failures = failures + check(string::split_whitespace("one").len() == 1, "one part");
+  // A non-breaking space and an ideographic space are whitespace too.
+  failures = failures + check(join(string::split_whitespace("a\u{a0}b\u{3000}c"), "|") == "a|b|c", "unicode spaces");
+  // A zero-width no-break space (U+FEFF) is what string::trim removes, so it splits here too.
+  failures = failures + check(join(string::split_whitespace("a\u{feff}b"), "|") == "a|b", "u+feff splits");
+  // A combining mark is not whitespace: the word stays whole.
+  failures = failures + check(join(string::split_whitespace("e\u{301} x"), "|") == "e\u{301}|x", "combining mark is not a break");
+
+  // trim_matches: removes the given characters from both ends, and only from the ends.
+  failures = failures + check(string::trim_matches("xxabcxx", "x") == "abc", "trims both ends");
+  failures = failures + check(string::trim_matches("xxabc", "x") == "abc", "trims the front");
+  failures = failures + check(string::trim_matches("abcxx", "x") == "abc", "trims the back");
+  failures = failures + check(string::trim_matches("xaxbx", "x") == "axb", "keeps the middle");
+  failures = failures + check(string::trim_matches("xyabcxy", "xy") == "abc", "a set of characters");
+  failures = failures + check(string::trim_matches("abc", "") == "abc", "an empty set trims nothing");
+  failures = failures + check(string::trim_matches("xxx", "x") == "", "everything trimmed");
+  failures = failures + check(string::trim_matches("", "x") == "", "empty text");
+  // Code points, not bytes: a two-byte character in the set is trimmed whole.
+  failures = failures + check(string::trim_matches("\u{e9}a\u{e9}", "\u{e9}") == "a", "a two-byte character");
+  failures = failures + check(string::trim_matches("\u{1f600}a\u{1f600}", "\u{1f600}") == "a", "a four-byte character");
+  // It is not whitespace trimming: a space in the text is untouched when it is not in the set.
+  failures = failures + check(string::trim_matches("  a  ", " ") == "a", "space in the set");
+  failures = failures + check(string::trim_matches("  a  ", "x") == "  a  ", "space not in the set");
+
+  if failures > 0 { print("FAILURES: " + to_string(failures)); return; }
+  print("ALL PASS");
+}

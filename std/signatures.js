@@ -186,6 +186,8 @@ export const SIGNATURES = {
   'string::split': { params: ['string', 'string'], ret: 'Vec<string>' },
   'string::join': { params: ['&Vec<string>', 'string'], ret: 'string' },
   'string::trim': { params: ['string'], ret: 'string' },
+  'string::trim_matches': { params: ['string', 'string'], ret: 'string' },
+  'string::split_whitespace': { params: ['string'], ret: 'Vec<string>' },
   'string::trim_start': { params: ['string'], ret: 'string' },
   'string::trim_end': { params: ['string'], ret: 'string' },
   'string::replace': { params: ['string', 'string', 'string'], ret: 'string' },

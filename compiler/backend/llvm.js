@@ -1919,6 +1919,8 @@ const STD_NATIVES = {
   'string::byte_len': { c: 'ruu_std_str_byte_len', args: ['ptr'], ret: 'i64' },
   'string::count': { c: 'ruu_std_str_count', args: ['ptr', 'ptr'], ret: 'i64' },
   'string::trim': { c: 'ruu_std_str_trim', args: ['ptr'], ret: 'ptr' },
+  'string::trim_matches': { c: 'ruu_std_str_trim_matches', args: ['ptr', 'ptr'], ret: 'ptr' },
+  'string::split_whitespace': { c: 'ruu_std_str_split_whitespace', args: ['ptr'], ret: 'ptr' },
   'string::trim_start': { c: 'ruu_std_str_trim_start', args: ['ptr'], ret: 'ptr' },
   'string::trim_end': { c: 'ruu_std_str_trim_end', args: ['ptr'], ret: 'ptr' },
 
@@ -12191,6 +12193,51 @@ static char* std_case(const char* s, int upper) {
 }
 char* ruu_std_str_to_upper(const char* s) { return std_case(s, 1); }
 char* ruu_std_str_to_lower(const char* s) { return std_case(s, 0); }
+// string::split_whitespace and string::trim_matches. Both use std_is_ws, the same predicate
+// string::trim uses, so the native backends and the js backend accept exactly the same characters.
+char* ruu_std_str_split_whitespace(const char* s) {
+  char* v = ruu_rt_vec_new();
+  const unsigned char* p = (const unsigned char*)s;
+  while (*p) {
+    int l; uint32_t c = std_decode(p, &l);
+    if (!std_is_ws(c)) break;
+    p += l;
+  }
+  while (*p) {
+    const unsigned char* start = p;
+    while (*p) { int l; uint32_t c = std_decode(p, &l); if (std_is_ws(c)) break; p += l; }
+    std_vec_push_range(v, (const char*)start, (size_t)(p - start));
+    while (*p) { int l; uint32_t c = std_decode(p, &l); if (!std_is_ws(c)) break; p += l; }
+  }
+  return v;
+}
+char* ruu_std_str_trim_matches(const char* s, const char* set) {
+  // The set is short (a handful of characters), so a linear scan beats building a hash.
+  size_t n = 0;
+  for (const unsigned char* p = (const unsigned char*)set; *p;) { int l; std_decode(p, &l); p += l; n++; }
+  uint32_t* t = (uint32_t*)ruu_rt_alloc((int64_t)(n + 1) * 4);
+  size_t k = 0;
+  for (const unsigned char* p = (const unsigned char*)set; *p;) { int l; t[k++] = std_decode(p, &l); p += l; }
+  const unsigned char* b = (const unsigned char*)s;
+  const unsigned char* e = b + strlen(s);
+  while (b < e) {
+    int l; uint32_t c = std_decode(b, &l);
+    size_t i = 0; int hit = 0;
+    while (i < k) { if (t[i] == c) { hit = 1; break; } i++; }
+    if (!hit) break;
+    b += l;
+  }
+  while (e > b) {
+    const unsigned char* q = e - 1;
+    while (q > b && (*q & 0xC0) == 0x80) q--;
+    int l; uint32_t c = std_decode(q, &l);
+    size_t i = 0; int hit = 0;
+    while (i < k) { if (t[i] == c) { hit = 1; break; } i++; }
+    if (!hit) break;
+    e = q;
+  }
+  return dup_range((const char*)b, (size_t)(e - b));
+}
 // The is_* tests: a non-empty string whose every code point is in the class, as the
 // interpreter's /^[\p{...}]+$/u tests are.
 static int32_t std_all_in(const char* s, const uint32_t* r, int n, const uint32_t* r2, int n2) {

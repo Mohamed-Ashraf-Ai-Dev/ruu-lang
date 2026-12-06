@@ -66,7 +66,7 @@ two generators to agree.
   deflate/gzip (so no HTTP body decoding), no base32, no bit-level read/write cursor.
 - **io (7).** `print`, `print_line`, `eprint`, `eprint_line`, `read_line`, `read_all`, `flush`.
   No binary read/write from a file descriptor, no buffered reader for a large file.
-- **string (41).** No `split_whitespace`, no `trim_matches`, no character insert/remove.
+- **string (43).** No character insert or remove (`string::insert`, `string::remove`).
   Grapheme clusters live in `unicode`, normalization in `nfc`, case-insensitive compare and search
   in `casefold` (see above). Out of scope for now, with the reason: full case folding
   (CaseFolding.txt status F, where one letter becomes two) and the Turkic mappings (status T) are
