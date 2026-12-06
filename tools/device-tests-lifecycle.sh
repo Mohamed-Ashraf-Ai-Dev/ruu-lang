@@ -337,11 +337,33 @@ fi
 # is moves, so touch::count() stays 0 however long the gesture is. That is a defect in the channel's
 # claim/read path, not in this check, and it is being fixed there. The assertion stays as it is so a
 # run shows it either way.
+# The pass line quotes every frame this gesture produced, not the last one. It used to quote `tail -1`,
+# and run 47655376338 passed while printing "pointer-events=2 count=0" as its evidence of a pass - an
+# instrument reading the wrong number, in the one check about that number being read. A frame with
+# count=0 is not automatically a miss: a tap can be over before the program drains it. A 400 ms swipe
+# cannot, so this gesture must produce at least one frame with the finger down, and the line says how
+# many of its frames did.
+before=$(app_report | grep -c '^pointer-events=' || true)
 "$ADB" shell input swipe 200 800 600 800 400 >>"$LOG" 2>&1
-if wait_for '^pointer-events='; then
-  pass "the pointer path delivered events to the program ($(app_report | grep '^pointer-events=' | tail -1))"
-else
+i=0
+while [ "$i" -lt $((WAIT_S * 4)) ]; do
+  after=$(app_report | grep -c '^pointer-events=' || true)
+  [ "${after:-0}" -gt "${before:-0}" ] && break
+  sleep 0.25
+  i=$((i + 1))
+done
+new=$(app_report | grep '^pointer-events=' | tail -n +$(( ${before:-0} + 1 )))
+frames=$(printf '%s\n' "$new" | grep -c '^pointer-events=' || true)
+ones=$(printf '%s\n' "$new" | grep -c 'count=1$' || true)
+if [ "${frames:-0}" -eq 0 ]; then
   fail "no pointer events reached the program after a swipe"
+elif [ "${ones:-0}" -gt 0 ]; then
+  pass "the swipe reached the program with a finger down ($ones of $frames frames read count=1)"
+  if [ "${ones:-0}" -lt "${frames:-0}" ]; then
+    say "touch: $(( frames - ones )) of this gesture's $frames frames read count=0 - the finger was up by the time the program drained them; the swipe's own frames are the ones with it down, and $ones of them did"
+  fi
+else
+  fail "the swipe reached the program but no frame saw a finger down ($frames frames, all count=0: $(printf '%s' "$new" | tr '\n' ' '))"
 fi
 if app_report | grep -qx 'ptrs=1'; then pass "the gesture helpers see one finger (ptrs=1)"; else fail "touch::count() never reported 1"; fi
 # Why the count was zero decides where to look, and the two causes read nothing alike: every event
