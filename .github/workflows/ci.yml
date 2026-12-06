@@ -9,7 +9,10 @@ on:
       device-test-example:
         description: example directory whose APK the device tests install
         required: false
-        default: examples/androidapi
+        # The bridge demo is what the device scripts drive. This default was examples/androidapi,
+        # which silently shadowed the `|| 'examples/bridge-device'` fallback below it: a dispatch that
+        # named no example tested examples/androidapi, so the fallback never ran.
+        default: examples/bridge-device
   # The full suite, once a night, so a slow or flaky test cannot hide behind a green push.
   schedule:
     - cron: '0 3 * * *'
