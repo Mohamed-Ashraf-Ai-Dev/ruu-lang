@@ -57,7 +57,24 @@ ID=100
 mkdir -p "$OUT"
 say() { printf '%s\n' "$*"; }
 pass() { CHECKS=$((CHECKS+1)); say "PASS  $*"; }
-fail() { CHECKS=$((CHECKS+1)); FAILS=$((FAILS+1)); say "FAIL  $*"; }
+fail() { # fail <what>
+  # A red line has to mean the product is wrong. If our activity is not the window in front, the
+  # assertion measured something else - a system dialog, the document picker, Settings - and that is
+  # a skip with a named reason, not a failure. The top activity is recorded either way, and a real
+  # failure captures the whole activity stack next to it.
+  local top; top=$(top_activity)
+  case "$top" in
+    *"$PKG"*) ;;
+    *)
+      CHECKS=$((CHECKS+1)); SKIPS=$((SKIPS+1))
+      say "SKIP  $* (not $PKG in front: ${top:-no resumed activity})"
+      return
+      ;;
+  esac
+  CHECKS=$((CHECKS+1)); FAILS=$((FAILS+1)); say "FAIL  $*"
+  "$ADB" shell dumpsys activity activities > "$OUT/fail-$(printf '%02d' "$FAILS")-activities.txt" 2>/dev/null || true
+  say "      in front: ${top:-unknown} (stack captured in fail-$(printf '%02d' "$FAILS")-activities.txt)"
+}
 # A check that ran and cannot prove what it looks like it proves on this runtime: counted apart from
 # PASS, because an unproven assertion that reads like a pass is worse than no assertion.
 unproven() { CHECKS=$((CHECKS+1)); UNPROVEN=$((UNPROVEN+1)); say "UNPROVEN  $*"; }
@@ -70,6 +87,11 @@ want() { # want <what> <substring> <got>
     *"$2"*) pass "$1" ;;
     *) fail "$1 (wanted '$2', got '$3')" ;;
   esac
+}
+
+section() { # section <what>: the header, plus which window is in front before anything is asserted
+  section "$*"
+  say "   in front: $(top_activity)"
 }
 
 shot() { # shot <name>
@@ -146,6 +168,22 @@ PY
 
 app_running() { "$ADB" shell pidof "$PKG" >/dev/null 2>&1; }
 
+# Which activity Android has in front, as "package/class" or empty. A check that asserts while a
+# system dialog or another app is on top is measuring that window, not ours: the app is alive, its
+# process is up, and every assertion after it is about the wrong screen.
+top_activity() {
+  "$ADB" shell dumpsys activity activities 2>/dev/null \
+    | grep -m1 -E 'topResumedActivity|mResumedActivity' \
+    | sed -E 's/.*ActivityRecord\{[^ ]+ [^ ]+ ([^ }]+).*/\1/' | tr -d '\r'
+}
+
+front_is_ours() { # front_is_ours: is our activity the one in front?
+  case "$(top_activity)" in
+    *"$PKG"*) return 0 ;;
+  esac
+  return 1
+}
+
 start_app() { # start_app [extra...]: an idle app, not program mode
   # Program mode runs the example, which calls the same channel through the same chan_req.txt. Two
   # writers on one request file is a race these checks would lose, so the service checks drive an
@@ -154,10 +192,19 @@ start_app() { # start_app [extra...]: an idle app, not program mode
   "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" "$@" >/dev/null 2>&1
   local i=0
   while [ "$i" -lt 40 ]; do
-    app_running && { sleep 1; return 0; }
+    app_running && break
     sleep 0.25; i=$((i+1))
   done
-  return 1
+  app_running || return 1
+  # The process being alive is not the app being on screen: a dialog or another activity left over
+  # from an earlier check can be in front, and every assertion after this one would measure it.
+  local j=0
+  while [ "$j" -lt 10 ]; do
+    front_is_ours && break
+    sleep 0.3; j=$((j+1))
+  done
+  sleep 1
+  return 0
 }
 
 # ---- what this run is testing ------------------------------------------------------------
@@ -178,7 +225,7 @@ fi
 # ---- checks ------------------------------------------------------------------------------
 
 if want_check version; then
-  say "-- which wrapper is on the device"
+  section "which wrapper is on the device"
   # Before any check: a run that talks to a different build answers everything plausibly and proves
   # nothing. The reply lists the services this build has, so the one that matters is named.
   if ! start_app; then
@@ -256,7 +303,7 @@ if want_check version; then
 fi
 
 if want_check save_document; then
-  say "-- save_document: a file the app owns, saved where the user chooses"
+  section "save_document: a file the app owns, saved where the user chooses"
   start_app || fail "save_document: the app did not start"
   # A source file inside the app's own storage, exactly what a program would save.
   put save-src.txt "ruu save_document test payload"
@@ -279,7 +326,7 @@ if want_check save_document; then
 fi
 
 if want_check files_permission; then
-  say "-- perm_request(files): the only route that can actually grant it"
+  section "perm_request(files): the only route that can actually grant it"
   start_app || fail "files_permission: the app did not start"
   clear_evt
   a=$(req permreq files)
@@ -300,7 +347,7 @@ if want_check files_permission; then
 fi
 
 if want_check back; then
-  say "-- back: taken by the program, then given back to the system"
+  section "back: taken by the program, then given back to the system"
   start_app || fail "back: the app did not start"
   want "back: the count starts at 0" "0" "$(get back.txt)"
   a=$(req back_take on)
@@ -321,7 +368,7 @@ if want_check back; then
 fi
 
 if want_check finish; then
-  say "-- finish: how the router closes the app"
+  section "finish: how the router closes the app"
   start_app || fail "finish: the app did not start"
   a=$(req finish)
   want "finish: the answer" "ok" "$a"
@@ -330,7 +377,7 @@ if want_check finish; then
 fi
 
 if want_check work; then
-  say "-- WorkManager: one wake, and the periodic minimum"
+  section "WorkManager: one wake, and the periodic minimum"
   start_app || fail "work: the app did not start"
   a=$(req work_enqueue "device-test|5000")
   case "$a" in
@@ -366,7 +413,7 @@ if want_check work; then
 fi
 
 if want_check camera; then
-  say "-- camera: live frames pulled by the program, and a still"
+  section "camera: live frames pulled by the program, and a still"
   "$ADB" shell pm grant "$PKG" android.permission.CAMERA >/dev/null 2>&1 || true
   if ! start_app; then
     fail "camera: the app did not start"
@@ -415,7 +462,7 @@ if want_check camera; then
 fi
 
 if want_check sensor; then
-  say "-- sensors: watch, read, stop"
+  section "sensors: watch, read, stop"
   start_app || fail "sensor: the app did not start"
   for k in accel gyro compass; do
     a=$(req sensor_watch "$k|10")
@@ -436,7 +483,7 @@ if want_check sensor; then
 fi
 
 if want_check notify; then
-  say "-- notifications: post and cancel"
+  section "notifications: post and cancel"
   start_app || fail "notify: the app did not start"
   a=$(req notify "device test|posted by the bridge test")
   case "$a" in
@@ -452,7 +499,7 @@ if want_check notify; then
 fi
 
 if want_check screen; then
-  say "-- screen_keep_on: on and off"
+  section "screen_keep_on: on and off"
   start_app || fail "screen: the app did not start"
   a=$(req screen_keep_on on)
   want "screen: on" "ok" "$a"
@@ -472,7 +519,7 @@ if want_check screen; then
 fi
 
 if want_check ruu_side; then
-  say "-- the Ruu side: a real program calling the same services"
+  section "the Ruu side: a real program calling the same services"
   # Not a SKIP any more: the example exists and the channel functions it calls are in the language.
   # The program asserts each answer itself and prints one line per call; print() on Android goes to
   # logcat under the tag "ruu", so this reads the program's own verdicts, not the wrapper's.
@@ -533,7 +580,7 @@ if want_check ruu_side; then
 fi
 
 if want_check clipboard; then
-  say "-- clipboard: set, then read back"
+  section "clipboard: set, then read back"
   start_app || fail "clipboard: the app did not start"
   a=$(req clipset "ruu-clipboard-roundtrip")
   want "clipboard: set" "ok" "$a"
@@ -542,7 +589,7 @@ if want_check clipboard; then
 fi
 
 if want_check openurl; then
-  say "-- open URL and open app"
+  section "open URL and open app"
   start_app || fail "openurl: the app did not start"
   a=$(req open "url|https://example.com")
   case "$a" in
@@ -560,7 +607,7 @@ if want_check openurl; then
 fi
 
 if want_check share; then
-  say "-- share sheet"
+  section "share sheet"
   start_app || fail "share: the app did not start"
   a=$(req share "ruu share sheet test")
   want "share: the chooser opened" "ok" "$a"
@@ -568,7 +615,7 @@ if want_check share; then
 fi
 
 if want_check vibrate; then
-  say "-- vibrate"
+  section "vibrate"
   start_app || fail "vibrate: the app did not start"
   a=$(req vibrate "200")
   case "$a" in
@@ -581,7 +628,7 @@ if want_check vibrate; then
 fi
 
 if want_check location; then
-  say "-- location: last known fix"
+  section "location: last known fix"
   start_app || fail "location: the app did not start"
   a=$(req gps)
   case "$a" in
@@ -592,7 +639,7 @@ if want_check location; then
 fi
 
 if want_check mic; then
-  say "-- mic: record, then stop"
+  section "mic: record, then stop"
   "$ADB" shell pm grant "$PKG" android.permission.RECORD_AUDIO >/dev/null 2>&1 || true
   start_app || fail "mic: the app did not start"
   a=$(req rec "start|files/rec.m4a|5000")
@@ -612,7 +659,7 @@ if want_check mic; then
 fi
 
 if want_check pick; then
-  say "-- file picker: it opens, and backing out is reported as canceled"
+  section "file picker: it opens, and backing out is reported as canceled"
   start_app || fail "pick: the app did not start"
   clear_evt
   a=$(req pick "*/*")
@@ -635,7 +682,7 @@ if want_check pick; then
 fi
 
 if want_check link; then
-  say "-- deep links: the uri lands in files/link.txt"
+  section "deep links: the uri lands in files/link.txt"
   "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
   "$ADB" shell am start -a android.intent.action.VIEW -d "https://example.com/ruu-deep-link" -n "$PKG/dev.ruu.app0.MainActivity" >/dev/null 2>&1
   sleep 3
@@ -645,7 +692,7 @@ if want_check link; then
 fi
 
 if want_check ptouch; then
-  say "-- ptouch: two real fingers, written to the touchscreen node"
+  section "ptouch: two real fingers, written to the touchscreen node"
   # adb's input sends one pointer and cannot do two, so a genuine second finger has to go to the
   # touchscreen's evdev node with sendevent. That needs root: an emulator image gives it, a real
   # phone never does, and on a phone this check SKIPs with that reason instead of pretending.

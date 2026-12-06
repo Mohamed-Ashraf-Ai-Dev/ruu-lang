@@ -1,0 +1,79 @@
+// tools/device-tests-bridge.sh decides whether a red line is a product failure or a check that was
+// measuring the wrong window. A run reported the app "did not start" for every check after the
+// document picker had been opened: the app was alive, the picker was in front, and the script read
+// that as a broken app. These tests take the script's own functions - not a copy of them - and drive
+// them with the two dumpsys shapes Android actually prints, so the guard cannot rot silently.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, chmodSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const script = readFileSync(join(root, 'tools/device-tests-bridge.sh'), 'utf8');
+const dir = mkdtempSync(join(tmpdir(), 'ruu-frontguard-'));
+test.after(() => rmSync(dir, { recursive: true, force: true }));
+
+// The function as the script defines it, so a change to the parsing is a change to this test.
+function extract(name) {
+  const start = script.indexOf(`\n${name}() {`);
+  assert.ok(start >= 0, `${name}() must exist in tools/device-tests-bridge.sh`);
+  const end = script.indexOf('\n}\n', start);
+  assert.ok(end > start, `${name}() must be a complete function`);
+  return script.slice(start + 1, end + 3);
+}
+
+const OURS = `ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)
+  * Task{1234 #1 type=standard A=10123:dev.ruu.bdev}
+    mResumedActivity: ActivityRecord{abc123 u0 dev.ruu.bdev/dev.ruu.app0.MainActivity t1}
+`;
+const PICKER = `  topResumedActivity=ActivityRecord{def456 u0 com.android.documentsui/.picker.PickActivity t2}
+`;
+
+function harness(dumpsys, body) {
+  const d = mkdtempSync(join(dir, 'h-'));
+  const out = join(d, 'out');
+  mkdirSync(out);
+  const stub = join(d, 'adb');
+  writeFileSync(stub, `#!/bin/bash\ncase "$*" in *"dumpsys activity activities"*) cat ${JSON.stringify(join(d, 'ds.txt'))} ;; esac\nexit 0\n`);
+  chmodSync(stub, 0o755);
+  writeFileSync(join(d, 'ds.txt'), dumpsys);
+  const file = join(d, 't.sh');
+  writeFileSync(file, [
+    'set -uo pipefail',
+    `ADB=${stub}`,
+    'PKG=dev.ruu.bdev',
+    `OUT=${out}`,
+    'CHECKS=0; FAILS=0; SKIPS=0; UNPROVEN=0',
+    'say() { printf "%s\\n" "$*"; }',
+    extract('top_activity'),
+    extract('front_is_ours'),
+    extract('fail'),
+    body,
+  ].join('\n'));
+  const r = spawnSync('bash', [file], { encoding: 'utf8' });
+  return { out: String(r.stdout) + String(r.stderr), status: r.status, dir: d };
+}
+
+test('top_activity reads both shapes Android prints, and front_is_ours answers for each', () => {
+  const a = harness(OURS, 'top_activity; front_is_ours && echo OURS || echo NOT');
+  assert.match(a.out, /dev\.ruu\.bdev\/dev\.ruu\.app0\.MainActivity/);
+  assert.match(a.out, /OURS/);
+  const b = harness(PICKER, 'top_activity; front_is_ours && echo OURS || echo NOT');
+  assert.match(b.out, /com\.android\.documentsui\/\.picker\.PickActivity/);
+  assert.match(b.out, /NOT/);
+});
+
+test('a failure while our activity is in front is a FAIL and captures the activity stack', () => {
+  const r = harness(OURS, 'fail "back: the count starts at 0 (wanted 0, got 1)"; echo "FAILS=$FAILS SKIPS=$SKIPS"');
+  assert.match(r.out, /^FAIL {2}back: the count starts at 0/m);
+  assert.match(r.out, /FAILS=1 SKIPS=0/);
+});
+
+test('a failure while another activity is in front is a SKIP that names it, not a product bug', () => {
+  const r = harness(PICKER, 'fail "camera: open (timeout)"; echo "FAILS=$FAILS SKIPS=$SKIPS"');
+  assert.match(r.out, /^SKIP {2}camera: open \(timeout\) \(not dev\.ruu\.bdev in front: com\.android\.documentsui\/\.picker\.PickActivity\)/m);
+  assert.match(r.out, /FAILS=0 SKIPS=1/);
+});
