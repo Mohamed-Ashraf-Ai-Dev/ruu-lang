@@ -589,3 +589,145 @@ one without touching the tree.
 for the strings the wrapper needs, and when a Java compiler and d8 are present it rebuilds and
 compares the bytes, failing with "the wrapper source and the shipped dex disagree" when they do
 not match. Run it after every Java edit.
+
+## Lifecycle: rotation, multi-touch, queries, the router and deep links
+
+Five things an app used to lose on Android, and what the build now emits for each. The generated
+manifest is checked byte for byte on the host (`tests/android_manifest_lifecycle.test.js` reads it
+back through the AXML resource map, because an attribute with the wrong resource id is ignored in
+silence), and all five are exercised on a device by `tools/device-tests-lifecycle.sh` against
+`examples/android-lifecycle`. Each claim below says which level proved it.
+
+### Rotation does not restart the program
+
+The activity carries `android:configChanges="screenSize|orientation|screenLayout|smallestScreenSize|keyboardHidden"`
+(0xDA0). Android delivers the rotation to the running activity instead of destroying it, so `main()`
+runs once for the life of the process and the program keeps its state.
+
+`screen::poll() -> ?Size` reports the new size once, on the edge: it returns `some(Size)` when
+`files/screen.txt` changed since the last call and `none` otherwise. It needs no Java change,
+because `publishScreen()` already republishes that file and the native layer bumps the surface
+generation. A program that draws on a size change polls it in its frame loop:
+
+    var s = screen::poll();
+    match s { some(size) => redraw(size.w, size.h), none => {} }
+
+Host: `tests/screen_resize.test.js`. Device: the script rotates to landscape and back and fails if
+`boot` moved, if the pid changed, or if no resize event arrived.
+
+The emulator cannot prove a physical rotation: `settings put system user_rotation` changes the
+configuration and the activity lifecycle exactly as a phone does, but no sensor moved.
+
+### The `screenOrientation` id was wrong
+
+`android:screenOrientation` was written with resource id 0x01010227, which is `privateImeOptions`.
+PackageParser matches attributes by id, not by name, so the value was ignored and seven portrait
+examples (android-arabic-cache, android-arabic, android-image-bench, android-image, android-project,
+physlab, todo-app) got a rotation-capable activity instead of a portrait one. The id is 0x0101001e.
+Every other id in the generator was checked against platform-35's `android.jar` the same way.
+
+### Multi-touch keeps the single-pointer API
+
+`touch::` is unchanged: `poll() -> Vec<Event>`, `is_down()`, `down_x()`, `down_y()`, `is_tap()`
+and `swipe_dir()` still describe one pointer, so an existing app compiles and behaves as it did.
+`ptouch` (in the same module) adds the rest:
+
+| call | gives |
+| --- | --- |
+| `ptouch::count() -> int64` | pointers down in the last event |
+| `ptouch::ids() -> Vec<int64>` | their ids, in the order the wrapper sent them |
+| `ptouch::centroid() -> Point` | x, y of the mean position |
+| `ptouch::spread() -> int64` | mean distance from the centroid |
+| `ptouch::pinch() -> float64` | ratio against the previous event: >1 spreading, <1 closing |
+| `ptouch::rotation_deg() -> float64` | change in the angle of the pointer set, degrees |
+| `ptouch::pointers() -> Vec<Pointer>` | the whole set, each with id, x, y, down |
+
+Host: `tests/android_touch_multi.test.js` (three pointers, a pinch, a rotation) and
+`tests/lifecycle/touch_multi.ruu` runs the same maths in the interpreter. On a device the script
+proves the single-pointer path (`ptrs=1` after a swipe) and that the plumbing does not crash.
+
+**A two-finger gesture stays UNPROVEN on an emulator**, and the script says so in its own summary
+rather than counting it as a pass: `adb shell input` injects one pointer, so MotionEvent never
+carries two. The wrapper lane has a `sendevent` injector that writes the touchscreen device
+directly and may prove it; until a run does, this is a labelled gap, not a tested feature.
+
+### `<queries>`: only the packages a project declares
+
+Android 11+ filters package visibility. Without a `<queries>` element
+`PackageManager.getLaunchIntentForPackage` returns null for an installed, callable app, and
+`channel::open_app` answers `channel::open no_handler` for no reason the program can see.
+
+A project declares the packages it may look up, in `ruu.json` or on the command line:
+
+    { "queries": ["com.android.settings"] }
+    ruu build android main.ruu --queries=com.android.settings
+
+The honest limit: **a package name built at run time cannot be seen**, because it is not in the
+manifest when the platform builds the visibility list. `open_app` returns the named error
+`channel::open no_handler` for it instead of pretending the lookup worked, and the only fix is to
+declare the package. The device script checks the declared case: it writes `files/go_open.txt`,
+the example calls `open_app("com.android.settings")`, and a missing `<queries>` entry fails the run
+with `open=channel::open no_handler`.
+
+### The router, and the back button
+
+`compiler/stdruu/router.ruu` is a screen stack over one activity:
+
+| call | does |
+| --- | --- |
+| `router::push(name)` / `push_arg(name, arg)` | add a screen |
+| `router::pop()` / `back()` | drop the top screen |
+| `router::replace(name)` / `replace_arg(name, arg)` | swap the top screen |
+| `router::reset(name)` | the stack becomes one screen |
+| `router::depth()`, `top()`, `arg()`, `is(name)`, `names()` | what is on the stack |
+| `router::handle_back() -> bool` | one back press, true when the program consumed it |
+| `router::poll_back() -> bool` | whether a new back press arrived since the last call |
+| `router::own_back()` | mark the presses already handled, without handling them |
+| `router::exit()` | ask the wrapper to finish the activity |
+| `router::initial_link() -> string`, `poll_link() -> string` | the deep link, or `""`, see below |
+
+The back press reaches Ruu as a counter, not as an event line: the wrapper appends to
+`files/back.txt` (a monotonically increasing count) and Ruu remembers how many it has consumed in
+`files/back_handled.txt`. Two readers of one event file would steal each other's events, which is
+why the touch path's `chan_evt.txt` cursor is left alone.
+
+`router::exit()` calls the wrapper's `finish` service, so the app closes itself from Ruu instead of
+leaving a back press that lands on an empty stack and does nothing. Host: `tests/router_stack.test.js`
+and `tests/lifecycle/router_stack.ruu`. Device: the script presses back (pop, `boot` unchanged),
+presses back on an empty stack (`exit=1`), and checks the process is gone.
+
+### Deep links
+
+A project declares the links it answers:
+
+    { "links": ["ruudemo://open"] }
+    ruu build android main.ruu --links=ruudemo://open
+
+The build writes an intent filter with `VIEW`, `DEFAULT` and `BROWSABLE` and one `<data>` per link
+(`scheme`, and `host` and `pathPrefix` when the link has them). A link that arrives:
+
+* at a cold start is written to `files/link.txt` as `"1 <uri>"` by the activity's `onCreate`, and
+  `router::initial_link()` returns it;
+* while the program is running reaches `onNewIntent` and is appended to the same file with the next
+  sequence number, and `router::poll_link()` returns it. That is why the activity is
+  `launchMode="singleTop"`: without it the platform would build a second activity instance, the
+  running program would never hear about the link, and `configChanges` would not save it either.
+  Those two features meet exactly here, and the device script checks it (warm link, `boot` still 1,
+  pid unchanged).
+
+**`http` and `https` links are refused**, and the build says so by name: a browser only hands those
+to an app whose domain publishes an `assetlinks.json` naming the app's signing certificate, and an
+APK built on a phone cannot set that up, so the filter would look right and never fire.
+
+### The JobScheduler service
+
+Every generated manifest declares
+
+    <service android:name="dev.ruu.app0.RuuJobService"
+             android:exported="false"
+             android:permission="android.permission.BIND_JOB_SERVICE"/>
+
+unconditionally, whether or not a program schedules work: the class is in every app's dex, and a
+declaration that is always present cannot disagree with the dex. `exported="false"` with the
+BIND_JOB_SERVICE permission means only the platform can bind it, so a background job survives the
+app being closed without opening the service to anything else on the device.
