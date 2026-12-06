@@ -63,6 +63,11 @@ final class CameraBridge {
   private static volatile File stillFile;
   private static volatile long stillBytes;
 
+  // Where the camera work has got to. A camera HAL can hang without ever calling back, and a call
+  // that never answers is worse than one that fails: the watchdog in MainActivity reads this and
+  // answers with the stage it reached, so a timeout names the step instead of the whole feature.
+  static volatile String stage = "idle";
+
   private CameraBridge() { }
 
   static synchronized boolean isOpen() { return device != null; }
@@ -71,7 +76,9 @@ final class CameraBridge {
   // program can turn the frame the right way up itself.
   static synchronized String open(Context ctx, File dir, int wantW, int wantH) throws Exception {
     close();
+    stage = "service";
     CameraManager cm = (CameraManager) ctx.getSystemService(Context.CAMERA_SERVICE);
+    stage = "id_list";
     String[] ids = cm.getCameraIdList();
     if (ids.length == 0) throw new IllegalStateException("no_camera");
     String pick = null;
@@ -80,6 +87,7 @@ final class CameraBridge {
       if (facing != null && facing == CameraCharacteristics.LENS_FACING_BACK) { pick = c; break; }
     }
     if (pick == null) pick = ids[0];
+    stage = "characteristics";
     CameraCharacteristics ch = cm.getCameraCharacteristics(pick);
     Integer rot = ch.get(CameraCharacteristics.SENSOR_ORIENTATION);
     rotation = rot == null ? 0 : rot.intValue();
@@ -91,6 +99,7 @@ final class CameraBridge {
 
     android.hardware.camera2.params.StreamConfigurationMap map =
         ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+    stage = "sizes";
     Size yuv = nearest(map.getOutputSizes(ImageFormat.YUV_420_888), wantW, wantH);
     Size jpg = nearest(map.getOutputSizes(ImageFormat.JPEG), wantW, wantH);
     if (yuv == null) throw new IllegalStateException("no_yuv_size");
@@ -98,6 +107,7 @@ final class CameraBridge {
     height = yuv.getHeight();
     if (jpg == null) { jpegW = width; jpegH = height; } else { jpegW = jpg.getWidth(); jpegH = jpg.getHeight(); }
 
+    stage = "readers";
     thread = new HandlerThread("ruu-cam");
     thread.start();
     handler = new Handler(thread.getLooper());
@@ -153,8 +163,9 @@ final class CameraBridge {
     final CountDownLatch opened = new CountDownLatch(1);
     final String[] openError = new String[1];
     cameraId = pick;
+    stage = "open_camera";
     cm.openCamera(pick, new CameraDevice.StateCallback() {
-      @Override public void onOpened(CameraDevice d) { device = d; opened.countDown(); }
+      @Override public void onOpened(CameraDevice d) { stage = "opened"; device = d; opened.countDown(); }
       @Override public void onDisconnected(CameraDevice d) { openError[0] = "camera_disconnected"; try { d.close(); } catch (Throwable ignored) { } opened.countDown(); }
       @Override public void onError(CameraDevice d, int code) { openError[0] = "camera_error_" + code; try { d.close(); } catch (Throwable ignored) { } opened.countDown(); }
     }, handler);
@@ -166,8 +177,9 @@ final class CameraBridge {
     List<android.view.Surface> targets = new ArrayList<android.view.Surface>();
     targets.add(yuvReader.getSurface());
     targets.add(jpegReader.getSurface());
+    stage = "session_configuring";
     device.createCaptureSession(targets, new CameraCaptureSession.StateCallback() {
-      @Override public void onConfigured(CameraCaptureSession s) { session = s; ready.countDown(); }
+      @Override public void onConfigured(CameraCaptureSession s) { stage = "session_configured"; session = s; ready.countDown(); }
       @Override public void onConfigureFailed(CameraCaptureSession s) { sessionError[0] = "session_failed"; ready.countDown(); }
     }, handler);
     if (!ready.await(OPEN_TIMEOUT_MS, TimeUnit.MILLISECONDS)) { close(); throw new IllegalStateException("session_timeout"); }
@@ -175,6 +187,7 @@ final class CameraBridge {
 
     CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
     b.addTarget(yuvReader.getSurface());
+    stage = "repeating";
     session.setRepeatingRequest(b.build(), null, handler);
     return width + " " + height + " " + rotation;
   }
@@ -190,6 +203,7 @@ final class CameraBridge {
   // Copying on every call is deliberate - the array the camera fills is replaced, not mutated, so a
   // reader is never looking at a frame that is being overwritten underneath it.
   static synchronized String grab(File dir, String name) throws Exception {
+    stage = "grab";
     byte[] px = rgba;
     if (px == null) throw new IllegalStateException("no_frame_yet");
     int w = frameW, h = frameH;
@@ -207,6 +221,7 @@ final class CameraBridge {
   // "<bytes> <name>": one JPEG from the still template, at the largest JPEG size the device has for
   // the requested area. Waits for the callback, so the reply means the bytes are on disk.
   static synchronized String still(File dir, String name) throws Exception {
+    stage = "still";
     if (device == null || session == null) throw new IllegalStateException("not_open");
     String nm = name == null || name.length() == 0 ? "cam_still.jpg" : name;
     File f = new File(dir, nm);
@@ -225,6 +240,7 @@ final class CameraBridge {
   }
 
   static synchronized String close() {
+    stage = "close";
     try { if (session != null) session.close(); } catch (Throwable ignored) { }
     session = null;
     try { if (device != null) device.close(); } catch (Throwable ignored) { }

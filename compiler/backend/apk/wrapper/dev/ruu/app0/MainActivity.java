@@ -734,6 +734,19 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       // when it wants it. Every one of these blocks on the camera thread, so it runs off the poll
       // thread and off the UI thread, and the reply is written when the work is done.
       final String camArg = rest.trim();
+      final String camId = id;
+      final boolean[] camAnswered = new boolean[1];
+      // The camera HAL can hang without ever calling back, and a call that never answers looks
+      // exactly like a broken wrapper. The whole operation is bounded, and the answer names the
+      // stage it reached, so a timeout says "open_camera" or "session_configuring" instead of
+      // leaving the next person to guess which of six steps stopped.
+      handler.postDelayed(() -> {
+        if (!camAnswered[0]) {
+          String st = CameraBridge.stage;
+          appendLog("camera watchdog: no answer after 25 s, stage=" + st);
+          atomicWrite("chan_resp.txt", camId + " error camera_timeout at " + st);
+        }
+      }, 25000);
       new Thread(() -> {
         String out;
         try {
@@ -760,6 +773,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             out = id + " error bad_op";
           }
         } catch (Throwable t) { out = id + " error " + reason(t); }
+        camAnswered[0] = true;
         atomicWrite("chan_resp.txt", out);
       }, "ruu-camera").start();
       return;

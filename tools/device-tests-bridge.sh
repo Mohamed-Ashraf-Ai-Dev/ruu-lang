@@ -93,11 +93,15 @@ get() { # get <remote file>
   "$ADB" shell run-as "$PKG" cat "files/$1" 2>/dev/null | tr -d '\r'
 }
 
-req() { # req <service> <payload>  -> the answer without the id ("ok ..." / "error ..." / timeout)
-  local svc="$1" payload="${2:-}" i=0 r
+req() { # req <service> <payload> [seconds] -> the answer without the id ("ok ..." / "error ..." / timeout)
+  # The wait has to be longer than the wrapper's own bound for that service, or the check measures
+  # the harness instead of the app: a slow camera open that the app was still working on reads as
+  # "timeout" and looks like a broken feature. 10 s default; camera open asks for more.
+  local svc="$1" payload="${2:-}" secs="${3:-10}" i=0 n r
+  n=$((secs * 4))
   ID=$((ID+1))
   put chan_req.txt "$ID $svc $payload"
-  while [ "$i" -lt 40 ]; do
+  while [ "$i" -lt "$n" ]; do
     sleep 0.25
     r=$(get chan_resp.txt)
     case "$r" in
@@ -367,7 +371,7 @@ if want_check camera; then
   if ! start_app; then
     fail "camera: the app did not start"
   else
-    a=$(req camera_open "320|240")
+    a=$(req camera_open "320|240" 30)  # open + session config are bounded at 6 s each inside the app
     case "$a" in
       "ok "*) pass "camera: open ($a)" ;;
       *) fail "camera: open ($a)"; a="" ;;

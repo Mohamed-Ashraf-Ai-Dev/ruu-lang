@@ -153,7 +153,9 @@ pub fn screen_keep_on(on: bool) -> Result<string> {
 
 // "<w> <h> <rot>": size actually opened, and the sensor rotation in degrees to turn the frame by.
 pub fn camera_open(w: int64, h: int64) -> Result<string> {
-  return call("camera", "open " + to_string(w) + " " + to_string(h), 20000);
+  // 30 s: the app bounds its own open at 6 s for the device and 6 s for the session, and answers
+  // "error camera_timeout at <stage>" if it gets stuck, so this wait only has to outlast that.
+  return call("camera", "open " + to_string(w) + " " + to_string(h), 30000);
 }
 
 // "<seq> <frames> <age_ms>": seq moves only when a new frame landed, so a loop can poll this and
@@ -192,7 +194,10 @@ pub fn back_take(on: bool) -> Result<bool> {
   match call("back_take", p, 10000) {
     Err(e) => { return core::err(e.code, e.message); }
     Ok(t) => {
-      if string::contains(t, "ok") { return core::ok(true); }
+      // Exactly "ok on" or "ok off", not "contains ok": the reply is a contract with every program
+      // already written against it, and a build that answers a bare "on" must fail here rather
+      // than look like a success.
+      if t == "ok on" || t == "ok off" { return core::ok(true); }
       return core::err("channel::protocol", "unexpected back_take reply: " + t);
     }
   }

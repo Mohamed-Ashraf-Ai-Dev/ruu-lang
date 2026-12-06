@@ -65,13 +65,17 @@ One line per call:
 | `fsvc_start(title, body)` / `fsvc_stop()` / `fsvc_state()` | foreground service, so work keeps running off-screen; `"running"` or `"stopped"` | `channel::fsvc <reason>` |
 | `toast(text)` | short on-screen message | `channel::toast empty_text` |
 | `save_document(path, name, mime)` | `ACTION_CREATE_DOCUMENT`: the user picks where the file goes and the bytes are copied there; arrives via `poll()` as `saved <uri>`, `saved canceled` or `saved failed <reason>` | `channel::bad_payload` |
-| `back_take(on)` | whether a back press is delivered to the program instead of closing the app; the count is in `files/back.txt` | - |
+| `back_take(on)` | whether a back press is delivered to the program instead of closing the app; answers `"ok on"` or `"ok off"`, and the count is in `files/back.txt` | - |
 | `finish()` | closes the app, for a router whose own stack is empty | - |
 | `work_enqueue(name, delay_ms)` / `work_periodic(name, minutes)` / `work_cancel(name)` / `work_list()` | scheduled work on JobScheduler; see below for what a schedule does and does not promise | `channel::work <reason>` |
 | `camera_open(w, h) -> Result<string>` | opens the back camera and starts it repeating into the wrapper; `"<w> <h> <rot>"` is the size it really opened with and the sensor rotation | `channel::camera camera_denied` |
 | `camera_seq() -> Result<string>` | `"<seq> <frames> <age_ms>"`; seq moves when a new frame landed, age is -1 before the first | - |
 | `camera_grab(dest)` | the newest frame as RGBA8888 in the app's own directory: `"<w> <h> <rot> <seq> <bytes> <name>"` | `channel::camera no_frame_yet` |
 | `camera_still(dest)` | one JPEG: `"<bytes> <name>"`, answered only once the bytes are on disk | `channel::camera still_timeout` |
+
+The `camera` service always answers. If the camera stack stops calling back, the wrapper answers
+`error camera_timeout at <stage>` where the stage is the step it had reached (`open_camera`,
+`session_configuring`, `grab`, ...), so a hang names the step instead of looking like a dead app.
 | `camera_close()` | releases the camera; the wrapper also does this when the activity is destroyed | - |
 | `sensor_watch(kind, hz) -> Result<string>` | starts one sensor (`accel`, `gyro`, `compass`, `light`, `proximity`); answers the sensor's own name | `channel::sensor no_accel` when the phone has none |
 | `sensor_read(kind) -> Result<string>` | `"<x> <y> <z>"`, thousandths; refused before the first sample | `channel::sensor no_sample_yet` |
