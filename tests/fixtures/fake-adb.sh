@@ -123,7 +123,7 @@ case "${1:-}" in
         # fasttouch: the whole gesture lands inside one frame, so the program drains down and up in
         # the same batch and reads count=0 with no pointer down. The script must FAIL that - it is
         # the shape run 47639841599 produced - rather than call it a device that cannot do touch.
-        if [ "$MODE" = "fasttouch" ]; then append "pointer-events=3 count=0"; else
+        if [ "$MODE" = "fasttouch" ]; then append "pointer-events=1 count=0"; append "pointer-events=1 count=0"; else
           append "pointer-events=3 count=1"; append "ptrs=1"
         fi ;;
       keyevent)
@@ -142,7 +142,14 @@ case "${1:-}" in
           files/go_open.txt) cat "$S/go_open" 2>/dev/null ;;
           files/link.txt) cat "$S/link" 2>/dev/null ;;
           files/crashlog.txt) [ "$MODE" = "crashlog" ] && echo "atomicWrite link.txt: no files directory yet" ;;
-          files/chan_evt.txt) printf '1 touch down 200 800\n2 ptouch down 0 200 800\n3 touch up 600 800 0 0\n4 ptouch up 0 600 800\n' ;;
+          files/chan_evt.txt)
+            # fasttouch: the wrapper wrote the whole gesture (three pointer events) and the program
+            # drained only two of them, which is the shape a lost event has on a device.
+            if [ "$MODE" = "fasttouch" ]; then
+              printf '1 ptouch down 0 200 672\n3 ptouch move 0 210 672\n5 ptouch up 0 220 672\n'
+            else
+              printf '1 touch down 200 800\n2 ptouch down 0 200 800\n3 touch up 600 800 0 0\n4 ptouch up 0 600 800\n'
+            fi ;;
           *) : ;;
         esac ;;
       rm)
