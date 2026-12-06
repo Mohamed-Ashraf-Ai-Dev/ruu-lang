@@ -1297,6 +1297,10 @@ test('img:: links the per-target stb archive; text:: without a per-target archiv
   // The text stack has no per-target archives yet: a text:: program gets a clear error naming the
   // feature, never a wrong-architecture link failure, and a program that does not use text:: links none.
   const { optimized: textIr } = compileFileToIr(tempProgram('fn main() { let b = crypto::random_bytes(8); print(to_string(text::font_load(b))); }'));
+  // The regex names the --target the user typed. It used to be checked against the zig triple, and
+  // four of the five targets passed only because their triple starts with their name
+  // (aarch64-linux-musl contains aarch64-linux); arm-linux-musleabihf does not contain armv7-linux,
+  // so armv7 was the one that failed. A match that holds by a shared prefix is a match nobody chose.
   for (const target of ['x86_64-windows', 'aarch64-linux', 'armv7-linux', 'x86_64-macos', 'aarch64-macos']) {
     assert.throws(() => llvm.emit(textIr, { target }), new RegExp(`text:: .*not available for --target=${target}`), `${target}: clear text:: error`);
   }
