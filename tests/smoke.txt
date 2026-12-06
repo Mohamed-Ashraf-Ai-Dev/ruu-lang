@@ -3,6 +3,7 @@ backend-html
 backend-js
 backend-js-argon2
 backend-js-propagation
+docs_transcripts
 epipe_exit
 fuzz_ownership
 img_native_trap
