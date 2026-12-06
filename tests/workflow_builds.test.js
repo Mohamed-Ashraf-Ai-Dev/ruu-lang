@@ -34,6 +34,34 @@ function workflowBuilds() {
   return out;
 }
 
+// Split a workflow line the way the shell does for the words this file needs: whitespace separates
+// words, and a double or single quoted run is one word with its quotes removed. `--name="Ruu Kit"`
+// is one argument, `--name=Ruu Kit` after a naive split on spaces is two, and the CLI refuses the
+// second as a word it would drop.
+function shellWords(line) {
+  const words = [];
+  let cur = '';
+  let started = false;
+  let quote = null;
+  for (const ch of line) {
+    if (quote) {
+      if (ch === quote) quote = null;
+      else cur += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      started = true;
+    } else if (/\s/.test(ch)) {
+      if (started) { words.push(cur); cur = ''; started = false; }
+    } else {
+      cur += ch;
+      started = true;
+    }
+  }
+  assert.equal(quote, null, `unterminated quote in workflow line: ${line}`);
+  if (started) words.push(cur);
+  return words;
+}
+
 const zig = process.env.RUU_ZIG;
 const cmds = workflowBuilds();
 
@@ -55,14 +83,14 @@ for (const cmd of cmds) {
       // --out goes to a temp dir so the checkout stays clean; everything else is the workflow's
       // own text, including --package, --name, --version-code and --cap.
       // The workflow line carries its own --out; replace it so the checkout stays clean.
-      const args = cmd.split(' ').slice(1).filter((a) => !a.startsWith('--out=')).concat([`--out=${out}`]);
+      const args = shellWords(cmd).slice(1).filter((a) => !a.startsWith('--out=')).concat([`--out=${out}`]);
       const r = spawnSync('node', args, {
         cwd: root,
         encoding: 'utf8',
         env: { ...process.env, PATH: `${zig}:${process.env.PATH ?? ''}` },
       });
       const log = `stdout:\n${r.stdout ?? ''}\nstderr:\n${r.stderr ?? ''}`;
-      assert.equal(r.status, 0, `build failed for ${entry}\n${log}`);
+      assert.equal(r.status, 0, `build failed for ${entry}\nargv: ${JSON.stringify(args)}\n${log}`);
       const apks = existsSync(out) ? readdirSync(out).filter((f) => f.endsWith('.apk')) : [];
       assert.equal(apks.length, 1, `expected one APK for ${entry}, got ${apks.join(', ') || 'none'}\n${log}`);
     } finally {
