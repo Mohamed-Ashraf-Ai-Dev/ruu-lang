@@ -65,7 +65,7 @@ error (`E-PKG-0005`).
 
 ## `ruu add <source>`
 
-```console
+```console illustrative
 $ ruu add ../util
 added util@1.0.0 -> deps/util
 wrote ruu.json and ruu.lock (1 package in the graph)
@@ -115,7 +115,7 @@ Every module is linked into a single flat namespace, so `util::add` can exist on
 versions of `util` therefore cannot both be loaded, and resolution does not pretend
 otherwise: a disagreement stops the command and names every requirement that took part.
 
-```console
+```console illustrative
 $ ruu add ../acme
 error[E-PKG-0004]: two versions of 'util' are required: 1.0.0 and 2.0.0
   this package -> util@1.0.0 (path ../util)

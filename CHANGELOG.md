@@ -4,6 +4,22 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased (build 52)
 
+- **A console transcript is a session the build runs.** The shell sessions on
+  `docs/REFERENCE.md` and `docs/PACKAGES.md` (`$ ruu run hello.ruu` and the text under it) were the
+  last place a page could show a command nothing executed. `tests/docs_transcripts.test.js` now
+  runs every one of them in a scratch directory with this tree's `ruu` on the PATH, in page order,
+  and fails unless the output is what the page shows. A `$ cat FILE` line creates the file the
+  session shows, so the steps after it are real and a later `$ cat` of the same file checks what
+  changed it; `$ echo $?` checks the exit status the page claims; `...` marks an elision. Ten of
+  the fourteen run; the four that cannot are labelled `console illustrative` and the label is the
+  promise, because `ruu backends` and the llvm build print what the machine has installed, and the
+  two `ruu add` examples start from packages the block does not create. Three blocks were wrong:
+  the shadowed-binding diagnostic showed a `/path/to/` placeholder and dropped the line and caret
+  the compiler prints, the package walkthrough started from a manifest and an entry file the page
+  never showed, and it then used `main.ruu` for a program that imports `util` while an earlier
+  block on the same page showed `main.ruu` holding something else, so that example's program is
+  `app.ruu` now.
+
 - **Every code block in every page is compiled, or says why it is not.** `tests/docs_examples.test.js`
   compiled only the fences that happened to be labelled `ruu`, so a fence with no language, or one
   labelled `ruu-fail`, was never run: 30 refused programs on these pages had no test at all, and a

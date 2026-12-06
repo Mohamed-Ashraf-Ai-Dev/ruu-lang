@@ -2924,7 +2924,10 @@ fn main() {
 }
 
 $ ruu check shadow.ruu
-/path/to/shadow.ruu:3:3: error[E0102]: 'x' is already declared in this scope
+shadow.ruu:3:3: error[E0102]: 'x' is already declared in this scope
+   |
+ 3 |   let x = 2;
+   |   ^
 $ echo $?
 1
 ```
@@ -2967,7 +2970,7 @@ hello, Ruu
 `ruu backends` reports what can run here. On a machine without zig the native and wasm backends
 are listed and marked unavailable, with the reason:
 
-```console
+```console illustrative
 $ ruu backends
 interpreted  works              ready
              target: the IR, executed in this process
@@ -2985,7 +2988,7 @@ wasm         works              unavailable: zig cc not found (set RUU_ZIG, put 
 
 `ruu build --backend=llvm` on that machine refuses before compiling anything, with exit 1:
 
-```console
+```console illustrative
 $ ruu build hello.ruu --backend=llvm --out=build2
 ruu build: backend 'llvm' is not available here: zig cc not found (set RUU_ZIG, put zig on the PATH, or see docs/BACKENDS.md for the download)
 ```
@@ -3096,6 +3099,17 @@ $ cat ../util/ruu.json
   "dependencies": {}
 }
 
+$ cat ../util/lib.ruu
+pub fn double(x: int64) -> int64 { return x * 2; }
+
+$ cat ruu.json
+{
+  "name": "app",
+  "version": "0.1.0",
+  "entry": "app.ruu",
+  "dependencies": {}
+}
+
 $ ruu add ../util
 added util@1.0.0 -> deps/util
 wrote ruu.json and ruu.lock (1 package in the graph)
@@ -3104,7 +3118,7 @@ $ cat ruu.json
 {
   "name": "app",
   "version": "0.1.0",
-  "entry": "main.ruu",
+  "entry": "app.ruu",
   "dependencies": {
     "util": {
       "path": "../util"
@@ -3112,14 +3126,14 @@ $ cat ruu.json
   }
 }
 
-$ cat main.ruu
+$ cat app.ruu
 import util;
 
 fn main() {
   print(to_string(util::double(21)));
 }
 
-$ ruu run main.ruu
+$ ruu run app.ruu
 42
 ```
 
