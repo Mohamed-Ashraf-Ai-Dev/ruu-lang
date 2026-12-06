@@ -18,6 +18,9 @@ const ruu = (...a) => spawnSync(process.execPath, ['bin/ruu.js', ...a], { encodi
 const nativeOk = getBackend('llvm').available().ok;
 
 const PROGRAMS = ['colls_ext', 'iter_ext', 'fmath_ext', 'fmath_pure', 'heap_queue', 'calendar_dates'];
+// Programs that need a filesystem. The wasm backend has none, so it skips these rather than
+// failing them: the interpreter, js and native builds all run them.
+const HOST_PROGRAMS = ['files_tree'];
 
 function build(name, backend) {
   const out = join(dir, `${name}-${backend}`);
@@ -32,9 +35,11 @@ const runners = {
   wasm: (name) => spawnSync(process.execPath, [join(build(name, 'wasm'), 'program.mjs')], { encoding: 'utf8' }),
 };
 
-for (const name of PROGRAMS) {
+for (const name of [...PROGRAMS, ...HOST_PROGRAMS]) {
   for (const [b, run] of Object.entries(runners)) {
-    const skip = (b === 'llvm' || b === 'wasm') && !nativeOk ? 'no zig' : false;
+    const hostOnly = HOST_PROGRAMS.includes(name);
+    const skip = hostOnly && b === 'wasm' ? 'no filesystem on wasm'
+      : (b === 'llvm' || b === 'wasm') && !nativeOk ? 'no zig' : false;
     test(`stdruu ${name} on ${b}`, { skip }, () => {
       const r = run(name);
       assert.equal(r.stderr.replace(/\(node:\d+\)[^\n]*\n|\(Use `node[^\n]*\n/g, ''), '');

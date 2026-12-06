@@ -1,0 +1,72 @@
+// files:: the tree operations a program actually performs, on top of fs::. Runs where there is a
+// filesystem (interpreter, js, native); the wasm backend has none, so the harness skips it there.
+import files;
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+
+  // fs::size answers a Result, so the fixture reads it through one place.
+  let size_of = |path: string| -> string {
+    return match fs::size(path) { Ok(v) => { to_string(v) } Err(e) => { "err" } };
+  };
+
+  let root = "ruu_files_fixture";
+  // Start from nothing, so a previous failed run cannot make this one pass.
+  files::remove_tree(root);
+  failures = failures + check(!fs::exists(root), "starts clean");
+
+  // A nested directory is created in one call, and creating it again is a success.
+  failures = failures + check(files::ensure_dir(root + "/a/b"), "ensure_dir creates the parents");
+  failures = failures + check(fs::is_dir(root + "/a/b"), "the nested directory exists");
+  failures = failures + check(files::ensure_dir(root + "/a/b"), "ensure_dir again is true");
+
+  // write_atomic leaves the whole text or the old text, never a partial file.
+  failures = failures + check(files::write_atomic(root + "/one.txt", "alpha\nbeta\ngamma\n"), "write_atomic");
+  let lines = files::read_lines(root + "/one.txt");
+  failures = failures + check(lines.len() == 3, "three lines");
+  failures = failures + check(lines[0] == "alpha" && lines[2] == "gamma", "line text");
+  failures = failures + check(size_of(root + "/one.txt") == "17", "17 bytes");
+  // Rewriting replaces the content instead of appending to it.
+  failures = failures + check(files::write_atomic(root + "/one.txt", "only\n"), "write_atomic replaces");
+  failures = failures + check(files::read_lines(root + "/one.txt").len() == 1, "one line after the rewrite");
+  failures = failures + check(!fs::exists(root + "/one.txt.ruu-tmp"), "no temp file is left behind");
+  // A path whose directory does not exist fails with false, it does not trap.
+  failures = failures + check(!files::write_atomic(root + "/nope/deep.txt", "x"), "a missing directory is false");
+
+  // Walking the tree: files only, sorted, at any depth.
+  failures = failures + check(files::write_atomic(root + "/a/b/two.txt", "second\n"), "write a nested file");
+  failures = failures + check(files::write_atomic(root + "/a/three.txt", "third\n"), "write a middle file");
+  let tree = files::walk(root);
+  failures = failures + check(tree.len() == 3, "walk finds three files");
+  failures = failures + check(string::ends_with(tree[0], "two.txt"), "walk is sorted: a/b/two.txt first");
+  failures = failures + check(string::ends_with(tree[2], "one.txt"), "walk is sorted: one.txt last");
+  let everything = files::walk_all(root);
+  failures = failures + check(everything.len() == 5, "walk_all adds the two directories to the three files");
+
+  // Sizes add up over the tree.
+  failures = failures + check(to_string(files::tree_size(root)) == "18", "tree_size sums the files");
+
+  // Copy is byte for byte, through a temp file, and a missing source is false.
+  failures = failures + check(files::copy(root + "/a/three.txt", root + "/a/b/three.txt"), "copy");
+  failures = failures + check(size_of(root + "/a/b/three.txt") == "6", "the copy has the same size");
+  failures = failures + check(files::read_lines(root + "/a/b/three.txt")[0] == "third", "the copy has the same text");
+  failures = failures + check(!files::copy(root + "/missing.txt", root + "/a/copy.txt"), "a missing source is false");
+  failures = failures + check(!fs::exists(root + "/a/copy.txt"), "the failed copy left nothing");
+
+  // Queries on a path that is not there are empty, not an error.
+  failures = failures + check(files::walk(root + "/nothing-here").len() == 0, "walk of a missing directory is empty");
+  failures = failures + check(files::read_lines(root + "/nothing-here.txt").len() == 0, "read_lines of a missing file is empty");
+  failures = failures + check(files::tree_size(root + "/nothing-here") == 0 as uint64, "tree_size of a missing directory is 0");
+
+  // Removing the tree removes everything under it.
+  failures = failures + check(files::remove_tree(root), "remove_tree");
+  failures = failures + check(!fs::exists(root), "nothing is left");
+  failures = failures + check(files::remove_tree(root), "removing what is not there is true");
+
+  if failures > 0 { print("FAILURES: " + to_string(failures)); return; }
+  print("ALL PASS");
+}

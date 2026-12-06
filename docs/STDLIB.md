@@ -750,6 +750,28 @@ calendar::format(&calendar::add_months(&d, 2));   // "2027-02-06"
 and the day before it, a round trip over 200000 day numbers in both directions, ISO week edge cases
 (2021-01-01 is 2020-W53, 2026-12-31 is 2026-W53), month clamping, and a walk over every day of 2024.
 
+## Bundled Ruu modules: `files`
+
+The tree operations a program actually performs, written once in Ruu on top of `fs::`
+(`import files;`). `fs::` gives one call per system call, and every program then rewrites the same
+three things by hand, usually getting one of them subtly wrong.
+
+- `write_atomic(path, text)` writes a sibling temp file and renames it over the target, so the file
+  is either its old content or its new content, never half of either. `copy(from, to)` does the
+  same for bytes, so an interrupted copy never leaves a truncated destination.
+- `walk(root)` lists every file under a directory, sorted, at any depth. `walk_all(root)` includes
+  the directories, `tree_size(root)` sums the bytes.
+- `read_lines(path)` gives the lines without their endings, `ensure_dir(path)` is true when the
+  directory exists afterwards (so calling it on one that is already there is a success), and
+  `remove_tree(root)` removes a directory and everything under it.
+
+A failure is `false`, never a trap, and a query on a path that is not there gives an empty Vec or
+0. The filesystem is a host capability: these run on the interpreter, the js backend and native
+builds, and the wasm backend has no filesystem at all, so the test harness skips them there.
+
+`tests/stdruu/files_tree.ruu` builds a nested tree, writes, rewrites, reads, copies, walks, sizes
+and removes it, and checks that the temp files are gone and that a failed write leaves nothing.
+
 ## Bundled Ruu modules: `bignum`
 
 `import bignum;` gives arbitrary-precision integers, written in Ruu on top of `Vec<uint32>`
@@ -821,6 +843,7 @@ this list is the map, so a module is findable from here.
 - `channel`: a typed call bridge between the app and the Android wrapper.
 - `collide`: 2D collision tests in plain Ruu: boxes, circles, segments, swept motion and a broad phase. (docs/GAME_COLLIDE.md)
 - `colls`: Small Vec helpers, written in Ruu.
+- `files`: the tree operations on top of `fs::`: atomic writes, recursive walk, copy, read_lines, remove_tree. (this file)
 - `fmath`: Float helpers, written in Ruu.
 - `gamepad`: read game controllers through the browser's Gamepad API, on top of `js`. (docs/GAME_WEBHOST.md)
 - `gl`: WebGL from Ruu. The raw layer is the gl_* functions (one per WebGL call, handles are int32, 0 is "none"); on ... (docs/GL.md)

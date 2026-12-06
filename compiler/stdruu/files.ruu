@@ -1,0 +1,170 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// files: the operations a program actually performs on a directory tree, written once in Ruu on
+// top of fs::.
+//
+// fs:: gives one call per system call. A program then writes the same three things over and over:
+// a write that cannot leave a half-written file behind, a walk over a tree, and a copy. Getting
+// any of them subtly wrong is normal, which is why they belong here:
+//
+//   files::write_atomic("config.json", text)   // temp file, then rename: either the old file or
+//                                              // the new one, never half of either
+//   files::walk("src")                         // every file under a directory, sorted
+//   files::copy("a.bin", "b.bin")              // bytes, not text
+//
+// Every function that can fail says so with a bool (false = it did not happen) rather than
+// trapping, and the query functions give an empty Vec instead of an error. The filesystem is a
+// host capability: these run on the interpreter, the js backend and native builds, and the wasm
+// backend refuses them because it has no filesystem at all.
+
+import colls;
+
+// The text of a file as lines, without line endings. An unreadable file is no lines.
+pub fn read_lines(path: string) -> Vec<string> {
+  let text = match fs::read_text(path) {
+    Ok(t) => { t }
+    Err(e) => { return Vec::new(); }
+  };
+  return string::lines(text);
+}
+
+// Write text so that the file is either its old content or the new content, never a partial
+// write: the text goes to a sibling temp file first and is then renamed over the target, which
+// the operating system does atomically.
+pub fn write_atomic(path: string, text: string) -> bool {
+  let tmp = path + ".ruu-tmp";
+  match fs::write_text(tmp, text) {
+    Ok(u) => {}
+    Err(e) => { return false; }
+  }
+  match fs::rename(tmp, path) {
+    Ok(u) => { return true; }
+    Err(e) => {
+      match fs::remove_file(tmp) {
+        Ok(u) => {}
+        Err(e2) => {}
+      }
+      return false;
+    }
+  }
+}
+
+// Every file under root, deepest last, sorted so two runs agree. A missing directory is no files.
+pub fn walk(root: string) -> Vec<string> {
+  var found: Vec<string> = Vec::new();
+  var pending: Vec<string> = Vec::new();
+  pending.push(root);
+  while pending.len() > 0 {
+    let dir = pending[pending.len() - 1];
+    pending.pop();
+    let entries = match fs::list_dir(dir) {
+      Ok(v) => { v }
+      Err(e) => { let empty: Vec<string> = Vec::new(); empty }
+    };
+    var i: uint64 = 0;
+    while i < entries.len() {
+      if fs::is_dir(fs::join(dir, entries[i])) {
+        pending.push(fs::join(dir, entries[i]));
+      } else if fs::is_file(fs::join(dir, entries[i])) {
+        found.push(fs::join(dir, entries[i]));
+      }
+      i += 1;
+    }
+  }
+  return colls::sorted_strings(&found);
+}
+
+// Every entry under root, directories included, sorted.
+pub fn walk_all(root: string) -> Vec<string> {
+  var found: Vec<string> = Vec::new();
+  var pending: Vec<string> = Vec::new();
+  pending.push(root);
+  while pending.len() > 0 {
+    let dir = pending[pending.len() - 1];
+    pending.pop();
+    let entries = match fs::list_dir(dir) {
+      Ok(v) => { v }
+      Err(e) => { let empty: Vec<string> = Vec::new(); empty }
+    };
+    var i: uint64 = 0;
+    while i < entries.len() {
+      found.push(fs::join(dir, entries[i]));
+      if fs::is_dir(fs::join(dir, entries[i])) { pending.push(fs::join(dir, entries[i])); }
+      i += 1;
+    }
+  }
+  return colls::sorted_strings(&found);
+}
+
+// Copy a file byte for byte. The copy is written through write_atomic's temp-then-rename, so an
+// interrupted copy never leaves a truncated destination.
+pub fn copy(from: string, to: string) -> bool {
+  let bytes = match fs::read_bytes(from) {
+    Ok(b) => { b }
+    Err(e) => { return false; }
+  };
+  let tmp = to + ".ruu-tmp";
+  match fs::write_bytes(tmp, bytes) {
+    Ok(u) => {}
+    Err(e) => { return false; }
+  }
+  match fs::rename(tmp, to) {
+    Ok(u) => { return true; }
+    Err(e) => {
+      match fs::remove_file(tmp) {
+        Ok(u) => {}
+        Err(e2) => {}
+      }
+      return false;
+    }
+  }
+}
+
+// Make a directory and every parent it needs. True when the directory exists afterwards, so
+// calling it on a directory that is already there is a success, not an error.
+pub fn ensure_dir(path: string) -> bool {
+  if fs::is_dir(path) { return true; }
+  match fs::create_dir_all(path) {
+    Ok(u) => { return true; }
+    Err(e) => { return fs::is_dir(path); }
+  }
+}
+
+// The total size of every file under root, in bytes.
+pub fn tree_size(root: string) -> uint64 {
+  let all = walk(root);
+  var total: uint64 = 0;
+  var i: uint64 = 0;
+  while i < all.len() {
+    let n = match fs::size(all[i]) {
+      Ok(v) => { v }
+      Err(e) => { 0 as uint64 }
+    };
+    total += n;
+    i += 1;
+  }
+  return total;
+}
+
+// Remove a directory and everything under it. True when nothing is left at that path.
+pub fn remove_tree(root: string) -> bool {
+  if !fs::exists(root) { return true; }
+  let all = walk_all(root);
+  // walk_all is sorted, so the children of a directory come after it in name order only by luck;
+  // removing files first and then the directories deepest-first is what actually works.
+  var i: uint64 = 0;
+  while i < all.len() {
+    if fs::is_file(all[i]) {
+      match fs::remove_file(all[i]) { Ok(u) => {} Err(e) => {} }
+    }
+    i += 1;
+  }
+  var j = all.len();
+  while j > 0 {
+    j -= 1;
+    if fs::is_dir(all[j]) {
+      match fs::remove_dir(all[j]) { Ok(u) => {} Err(e) => {} }
+    }
+  }
+  match fs::remove_dir(root) { Ok(u) => {} Err(e) => {} }
+  return !fs::exists(root);
+}
