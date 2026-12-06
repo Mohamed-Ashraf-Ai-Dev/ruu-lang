@@ -17,7 +17,7 @@ test.after(() => rmSync(dir, { recursive: true, force: true }));
 const ruu = (...a) => spawnSync(process.execPath, ['bin/ruu.js', ...a], { encoding: 'utf8', timeout: 110000 });
 const nativeOk = getBackend('llvm').available().ok;
 
-const PROGRAMS = ['colls_ext', 'iter_ext', 'fmath_ext', 'fmath_pure', 'heap_queue'];
+const PROGRAMS = ['colls_ext', 'iter_ext', 'fmath_ext', 'fmath_pure', 'heap_queue', 'calendar_dates'];
 
 function build(name, backend) {
   const out = join(dir, `${name}-${backend}`);

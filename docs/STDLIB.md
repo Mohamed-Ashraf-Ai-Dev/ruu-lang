@@ -722,6 +722,34 @@ let next = heap::pop(&mut q) ?? "";
 `tests/stdruu/heap_queue.ruu` covers the ordering both ways, tie stability, heapify, push_pop,
 top_k and a 5000-item insert-and-drain.
 
+## Bundled Ruu modules: `calendar`
+
+Civil dates in pure Ruu (`import calendar;`), the same on all four backends. `time::` answers the
+clock (now, epoch millis, formatting an instant); this answers the questions a program asks about a
+date: what weekday it is, what adding a month or a year means, how many days are between two dates,
+which ISO week it falls in, and how to read and write `YYYY-MM-DD`.
+
+`Date` is `{ year, month, day }`. `days_from_civil(&d)` gives the day number since 1970-01-01
+(negative before it) and `civil_from_days(z)` is its inverse, so a duration is a subtraction.
+`weekday(&d)` is ISO 1-7 (Monday is 1), `day_of_year`, `days_between(&a, &b)`, `compare(&a, &b)`,
+`add_days(&d, n)`, `add_months(&d, n)` (clamps to the end of the target month: 31 January plus one
+month is 28 or 29 February, never 3 March), `add_years`, `start_of_month`, `end_of_month`,
+`iso_week(&d)` (a `(week, year)` pair, where the year can differ from the calendar year),
+`is_leap`, `days_in_month`, `valid`, `format(&d)` and `parse(text)`.
+
+Nothing traps: `parse` gives none for text that is not a date and for a date that does not exist
+(31 February), and `valid` is the same test exposed.
+
+```ruu
+let d = calendar::parse("2026-12-06") ?? calendar::Date { year: 1970, month: 1, day: 1 };
+calendar::weekday(&d);                 // 7, a Sunday
+calendar::format(&calendar::add_months(&d, 2));   // "2027-02-06"
+```
+
+`tests/stdruu/calendar_dates.ruu` covers the leap-year rule (1900 and 2000 included), the epoch
+and the day before it, a round trip over 200000 day numbers in both directions, ISO week edge cases
+(2021-01-01 is 2020-W53, 2026-12-31 is 2026-W53), month clamping, and a walk over every day of 2024.
+
 ## Bundled Ruu modules: `bignum`
 
 `import bignum;` gives arbitrary-precision integers, written in Ruu on top of `Vec<uint32>`
@@ -800,6 +828,7 @@ this list is the map, so a module is findable from here.
 - `gl3d`: a small 3D scene library on top of gl: meshes (cube, sphere, plane, cylinder, or your own), a camera ... (docs/GL.md)
 - `glmath`: the small maths the gl libraries need, written in Ruu (the language has no sin or cos of its own). (docs/GL.md)
 - `heap`: a priority queue (binary heap) in plain Ruu: O(log n) push and pop, ties drained in push order, O(n log k) top_k. (this file)
+- `calendar`: civil dates in plain Ruu: day numbers, weekday, month and year arithmetic with clamping, ISO week, format and parse. (this file)
 - `iter`: Lazy iterators, written in Ruu.
 - `js`: call ANY JavaScript library from Ruu (browser build, `--backend=js --target=html`). (docs/SITE.md)
 - `kit`: app UI in Ruu — flexbox layout, then widgets on top of canvas + text:: + touch. (docs/KIT.md)

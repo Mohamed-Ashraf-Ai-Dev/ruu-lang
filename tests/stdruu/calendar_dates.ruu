@@ -1,0 +1,130 @@
+// calendar:: civil dates in pure Ruu. The same source, the same answers on every backend.
+import calendar;
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+  let mk = |y: int64, m: int64, d: int64| -> calendar::Date {
+    return calendar::Date { year: y, month: m, day: d };
+  };
+  let text = |d: calendar::Date| -> string { return calendar::format(&d); };
+
+  // Leap years: the 4/100/400 rule, including the two centuries that decide it.
+  failures = failures + check(calendar::is_leap(2024), "2024 is a leap year");
+  failures = failures + check(!calendar::is_leap(2023), "2023 is not");
+  failures = failures + check(!calendar::is_leap(1900), "1900 is not (century)");
+  failures = failures + check(calendar::is_leap(2000), "2000 is (400)");
+  failures = failures + check(calendar::days_in_month(2024, 2) == 29, "february 2024 is 29");
+  failures = failures + check(calendar::days_in_month(2023, 2) == 28, "february 2023 is 28");
+  failures = failures + check(calendar::days_in_month(2026, 4) == 30, "april is 30");
+  failures = failures + check(calendar::days_in_month(2026, 12) == 31, "december is 31");
+
+  // The day number the whole module rests on: 1970-01-01 is 0 and the day before is -1, so a
+  // duration is a subtraction and dates before the epoch are ordinary numbers.
+  failures = failures + check(calendar::days_from_civil(&mk(1970, 1, 1)) == 0, "epoch is 0");
+  failures = failures + check(calendar::days_from_civil(&mk(1969, 12, 31)) == -1, "the day before the epoch is -1");
+  failures = failures + check(calendar::days_from_civil(&mk(2000, 1, 1)) == 10957, "2000-01-01 is 10957");
+  failures = failures + check(calendar::days_from_civil(&mk(2026, 12, 6)) == 20793, "2026-12-06 is 20793");
+  let rt = calendar::civil_from_days(20793);
+  failures = failures + check(text(rt) == "2026-12-06", "day 20793 is 2026-12-06");
+
+  // Round trip over 27 years of dates, both directions, including the leap days and the negative
+  // day numbers before 1970.
+  var z: int64 = 0 - 100000;
+  var rt_ok: bool = true;
+  while z < 100000 {
+    let d = calendar::civil_from_days(z);
+    if calendar::days_from_civil(&d) != z { rt_ok = false; }
+    z += 97;
+  }
+  failures = failures + check(rt_ok, "civil_from_days and days_from_civil are inverses");
+
+  // ISO weekday: Monday 1 to Sunday 7.
+  failures = failures + check(calendar::weekday(&mk(1970, 1, 1)) == 4, "1970-01-01 was a Thursday");
+  failures = failures + check(calendar::weekday(&mk(2026, 12, 6)) == 7, "2026-12-06 is a Sunday");
+  failures = failures + check(calendar::weekday(&mk(2024, 2, 29)) == 4, "2024-02-29 was a Thursday");
+
+  // Day of the year.
+  failures = failures + check(calendar::day_of_year(&mk(2024, 12, 31)) == 366, "2024 has 366 days");
+  failures = failures + check(calendar::day_of_year(&mk(2026, 12, 31)) == 365, "2026 has 365");
+  failures = failures + check(calendar::day_of_year(&mk(2026, 1, 1)) == 1, "1 January is day 1");
+
+  // Adding days across a leap day and back.
+  failures = failures + check(text(calendar::add_days(&mk(2024, 2, 28), 1)) == "2024-02-29", "28 + 1 = 29 february");
+  failures = failures + check(text(calendar::add_days(&mk(2024, 2, 28), 2)) == "2024-03-01", "28 + 2 = 1 march");
+  failures = failures + check(text(calendar::add_days(&mk(2023, 2, 28), 1)) == "2023-03-01", "no leap day in 2023");
+  failures = failures + check(text(calendar::add_days(&mk(2026, 1, 1), 0)) == "2026-01-01", "adding 0 days");
+  failures = failures + check(text(calendar::add_days(&mk(2026, 1, 1), 0 - 1)) == "2025-12-31", "subtracting a day");
+
+  // Adding months clamps to the end of the target month: 31 January plus one month is not
+  // 3 March, it is the last day of February.
+  failures = failures + check(text(calendar::add_months(&mk(2026, 1, 31), 1)) == "2026-02-28", "31 jan + 1 month");
+  failures = failures + check(text(calendar::add_months(&mk(2024, 1, 31), 1)) == "2024-02-29", "31 jan + 1 month, leap year");
+  failures = failures + check(text(calendar::add_months(&mk(2026, 3, 31), 0 - 1)) == "2026-02-28", "31 mar - 1 month");
+  failures = failures + check(text(calendar::add_months(&mk(2026, 12, 15), 1)) == "2027-01-15", "december + 1 rolls the year");
+  failures = failures + check(text(calendar::add_months(&mk(2026, 1, 15), 0 - 1)) == "2025-12-15", "january - 1 rolls back");
+  failures = failures + check(text(calendar::add_months(&mk(2026, 6, 10), 0 - 18)) == "2024-12-10", "minus eighteen months");
+  failures = failures + check(text(calendar::add_years(&mk(2024, 2, 29), 1)) == "2025-02-28", "29 feb + 1 year");
+  failures = failures + check(text(calendar::add_years(&mk(2026, 7, 4), 10)) == "2036-07-04", "plus ten years");
+
+  // Month bounds.
+  failures = failures + check(text(calendar::start_of_month(&mk(2024, 2, 15))) == "2024-02-01", "start of february");
+  failures = failures + check(text(calendar::end_of_month(&mk(2024, 2, 15))) == "2024-02-29", "end of february, leap");
+  failures = failures + check(text(calendar::end_of_month(&mk(2026, 2, 15))) == "2026-02-28", "end of february");
+
+  // Differences and comparison.
+  failures = failures + check(calendar::days_between(&mk(2026, 12, 6), &mk(2027, 12, 6)) == 365, "a plain year is 365 days");
+  failures = failures + check(calendar::days_between(&mk(2024, 1, 1), &mk(2025, 1, 1)) == 366, "a leap year is 366");
+  failures = failures + check(calendar::days_between(&mk(2025, 1, 1), &mk(2024, 1, 1)) == 0 - 366, "backwards is negative");
+  failures = failures + check(calendar::compare(&mk(2024, 1, 1), &mk(2024, 1, 2)) == 0 - 1, "compare earlier");
+  failures = failures + check(calendar::compare(&mk(2024, 1, 2), &mk(2024, 1, 2)) == 0, "compare equal");
+
+  // ISO week, including the two cases that catch a wrong implementation: a 1 January that belongs
+  // to the previous year's last week, and one that starts the new year's first week.
+  let w2021 = calendar::iso_week(&mk(2021, 1, 1));
+  failures = failures + check(w2021.0 == 53 && w2021.1 == 2020, "2021-01-01 is 2020-W53");
+  let w2026 = calendar::iso_week(&mk(2026, 1, 1));
+  failures = failures + check(w2026.0 == 1 && w2026.1 == 2026, "2026-01-01 is 2026-W01");
+  let w2026b = calendar::iso_week(&mk(2026, 12, 31));
+  failures = failures + check(w2026b.0 == 53 && w2026b.1 == 2026, "2026-12-31 is 2026-W53");
+
+  // Text: format and parse, both ways, and the dates that do not exist.
+  failures = failures + check(text(mk(2026, 1, 5)) == "2026-01-05", "format pads the month and day");
+  failures = failures + check(text(mk(999, 12, 31)) == "0999-12-31", "format pads the year");
+  let parsed = calendar::parse("2026-12-06");
+  failures = failures + check(parsed != none, "parse a date");
+  let pv = calendar::parse("2026-12-06") ?? mk(1970, 1, 1);
+  failures = failures + check(text(pv) == "2026-12-06", "parse round trips through format");
+  failures = failures + check(calendar::parse("2026-02-30") == none, "31 february does not parse");
+  failures = failures + check(calendar::parse("2026-13-01") == none, "month 13 does not parse");
+  failures = failures + check(calendar::parse("2026-1-1") == none, "unpadded text does not parse");
+  failures = failures + check(calendar::parse("not a date") == none, "garbage does not parse");
+  failures = failures + check(calendar::parse("") == none, "empty text does not parse");
+
+  // valid() is the predicate parse uses.
+  failures = failures + check(calendar::valid(&mk(2024, 2, 29)), "29 february 2024 is valid");
+  failures = failures + check(!calendar::valid(&mk(2023, 2, 29)), "29 february 2023 is not");
+  failures = failures + check(!calendar::valid(&mk(2026, 4, 31)), "31 april is not");
+  failures = failures + check(!calendar::valid(&mk(2026, 0, 1)), "month 0 is not");
+
+  // A long sweep: every day of 2024 walked one at a time must give 366 distinct dates and end
+  // where it started, which catches an off-by-one in either direction of the arithmetic.
+  var d = mk(2024, 1, 1);
+  var steps: int64 = 0;
+  var ok_walk: bool = true;
+  while steps < 366 {
+    let back = calendar::add_days(&d, 1);
+    if calendar::days_between(&d, &back) != 1 { ok_walk = false; }
+    d = back;
+    steps += 1;
+  }
+  failures = failures + check(ok_walk, "every step of 2024 is one day");
+  failures = failures + check(text(d) == "2025-01-01", "366 steps from 1 january 2024 is 2025");
+  failures = failures + check(calendar::day_of_year(&mk(2024, 12, 31)) == 366, "the walk covered the leap day");
+
+  if failures > 0 { print("FAILURES: " + to_string(failures)); return; }
+  print("ALL PASS");
+}

@@ -1,0 +1,203 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// calendar: civil dates in pure Ruu, one algorithm on every backend.
+//
+// time:: answers the clock (now, epoch millis, formatting an instant). This module answers the
+// calendar questions a program actually asks about a date: what day of the week it is, what
+// adding a month or a year to it means, how many days are between two dates, which ISO week it
+// falls in, and how to read and write YYYY-MM-DD without a host library in the middle.
+//
+// The arithmetic is Howard Hinnant's days_from_civil / civil_from_days: a day number since
+// 1970-01-01 that every backend computes identically, so a date is a number and a duration is a
+// subtraction. Month arithmetic clamps to the end of the target month, because adding a month to
+// 31 January has to give 28 or 29 February, not 3 March.
+//
+//   let d = calendar::parse("2026-12-06") ?? calendar::Date { year: 1970, month: 1, day: 1 };
+//   calendar::weekday(d)                 // 7 (Sunday; Monday is 1, the ISO numbering)
+//   calendar::add_months(d, 2)           // 2027-02-06
+//
+// Nothing traps: parse gives none for text that is not a date, and a date that does not exist
+// (31 February) is refused by parse and by valid.
+
+pub struct Date {
+  pub year: int64,
+  pub month: int64,
+  pub day: int64,
+}
+
+pub fn is_leap(year: int64) -> bool {
+  if year % 4 != 0 { return false; }
+  if year % 100 != 0 { return true; }
+  return year % 400 == 0;
+}
+
+pub fn days_in_month(year: int64, month: int64) -> int64 {
+  if month == 2 {
+    if is_leap(year) { return 29; }
+    return 28;
+  }
+  if month == 4 || month == 6 || month == 9 || month == 11 { return 30; }
+  return 31;
+}
+
+// A date that exists: month 1-12, day 1-days_in_month.
+pub fn valid(d: &Date) -> bool {
+  if d.month < 1 || d.month > 12 { return false; }
+  if d.day < 1 { return false; }
+  return d.day <= days_in_month(d.year, d.month);
+}
+
+// Division that rounds toward negative infinity, which is what the day-number arithmetic needs
+// for dates before 1970. Ruu's / truncates toward zero.
+fn fdiv(a: int64, b: int64) -> int64 {
+  var q = a / b;
+  if a % b != 0 && ((a < 0) != (b < 0)) { q -= 1; }
+  return q;
+}
+
+// Days since 1970-01-01, negative before it. 1970-01-01 is 0, 1969-12-31 is -1.
+pub fn days_from_civil(d: &Date) -> int64 {
+  let y = if d.month <= 2 { d.year - 1 } else { d.year };
+  let era = fdiv(y, 400);
+  let yoe = y - era * 400;
+  let mp = if d.month > 2 { d.month - 3 } else { d.month + 9 };
+  let doy = (153 * mp + 2) / 5 + d.day - 1;
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + doe - 719468;
+}
+
+// The inverse: the civil date a day number names.
+pub fn civil_from_days(z: int64) -> Date {
+  let zz = z + 719468;
+  let era = fdiv(zz, 146097);
+  let doe = zz - era * 146097;
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  let y = yoe + era * 400;
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  let mp = (5 * doy + 2) / 153;
+  let day = doy - (153 * mp + 2) / 5 + 1;
+  let month = if mp < 10 { mp + 3 } else { mp - 9 };
+  let year = if month <= 2 { y + 1 } else { y };
+  return Date { year: year, month: month, day: day };
+}
+
+// ISO weekday: Monday is 1 and Sunday is 7. 1970-01-01 was a Thursday.
+pub fn weekday(d: &Date) -> int64 {
+  let z = days_from_civil(d);
+  var w = (z + 3) % 7; // 0 = Monday
+  if w < 0 { w += 7; }
+  return w + 1;
+}
+
+// Day of the year, 1 January being 1.
+pub fn day_of_year(d: &Date) -> int64 {
+  var total: int64 = 0;
+  var m: int64 = 1;
+  while m < d.month {
+    total += days_in_month(d.year, m);
+    m += 1;
+  }
+  return total + d.day;
+}
+
+// The number of days from a to b: positive when b is later.
+pub fn days_between(a: &Date, b: &Date) -> int64 {
+  return days_from_civil(b) - days_from_civil(a);
+}
+
+// -1, 0 or 1, the way a sort comparator wants it.
+pub fn compare(a: &Date, b: &Date) -> int64 {
+  let x = days_from_civil(a);
+  let y = days_from_civil(b);
+  if x < y { return -1; }
+  if x > y { return 1; }
+  return 0;
+}
+
+pub fn add_days(d: &Date, n: int64) -> Date {
+  return civil_from_days(days_from_civil(d) + n);
+}
+
+// Adding months keeps the day of the month where it can, and clamps to the last day of the
+// target month where it cannot: 31 January plus one month is 28 or 29 February.
+pub fn add_months(d: &Date, n: int64) -> Date {
+  let total = d.year * 12 + (d.month - 1) + n;
+  let year = fdiv(total, 12);
+  let month = total - year * 12 + 1;
+  var day = d.day;
+  let last = days_in_month(year, month);
+  if day > last { day = last; }
+  return Date { year: year, month: month, day: day };
+}
+
+// 29 February plus a year is 28 February; every other day keeps its month and day.
+pub fn add_years(d: &Date, n: int64) -> Date {
+  return add_months(d, n * 12);
+}
+
+// The first and last day of the month the date falls in.
+pub fn start_of_month(d: &Date) -> Date {
+  return Date { year: d.year, month: d.month, day: 1 };
+}
+
+pub fn end_of_month(d: &Date) -> Date {
+  return Date { year: d.year, month: d.month, day: days_in_month(d.year, d.month) };
+}
+
+// The ISO-8601 week: the week number 1-53 and the ISO week-based year, which can be the year
+// before or after the calendar year for the days around 1 January.
+pub fn iso_week(d: &Date) -> (int64, int64) {
+  let wd = weekday(d);
+  let thursday = add_days(d, 4 - wd);
+  let year = thursday.year;
+  // The Thursday of the first ISO week is the Thursday of the week that holds 4 January.
+  let jan4 = Date { year: year, month: 1, day: 4 };
+  let week1_thursday = add_days(&jan4, 4 - weekday(&jan4));
+  let w = days_between(&week1_thursday, &thursday) / 7 + 1;
+  if w < 1 { return (1, year - 1); }
+  return (w, year);
+}
+
+// YYYY-MM-DD, zero padded. A year below 0 or above 9999 is written with its sign, so the text
+// round-trips through parse.
+pub fn format(d: &Date) -> string {
+  let y = if d.year < 0 { 0 - d.year } else { d.year };
+  let ys = to_string(y);
+  var padded = ys;
+  while string::char_len(padded) < 4 {
+    padded = "0" + padded;
+  }
+  if d.year < 0 { padded = "-" + padded; }
+  return padded + "-" + string::pad_left(to_string(d.month), 2, "0") + "-" + string::pad_left(to_string(d.day), 2, "0");
+}
+
+// The text of [a, b) code points, or the fallback when the range is out of bounds. parse checks
+// the length first, so the fallback never fires there; it keeps this module total either way.
+fn slice_or(s: string, a: uint64, b: uint64, fallback: string) -> string {
+  return match string::slice(s, a, b) { Ok(x) => { x } Err(e) => { fallback } };
+}
+
+// Reads YYYY-MM-DD (a leading - for a year before 0). none for anything else, including a date
+// that does not exist.
+pub fn parse(text: string) -> ?Date {
+  let n = string::char_len(text);
+  if n < 8 { return none; }
+  var neg: bool = false;
+  var start: uint64 = 0;
+  if string::starts_with(text, "-") { neg = true; start = 1; }
+  let rest = n - start;
+  if rest < 8 { return none; }
+  let year_part = slice_or(text, start, start + 4, "");
+  let dash1 = slice_or(text, start + 4, start + 5, "");
+  let month_part = slice_or(text, start + 5, start + 7, "");
+  let dash2 = slice_or(text, start + 7, start + 8, "");
+  let day_part = slice_or(text, start + 8, n, "");
+  if dash1 != "-" || dash2 != "-" { return none; }
+  if string::char_len(day_part) != 2 { return none; }
+  let y = match string::parse_int(year_part) { Ok(v) => v, Err(e) => { return none; } };
+  let m = match string::parse_int(month_part) { Ok(v) => v, Err(e) => { return none; } };
+  let dd = match string::parse_int(day_part) { Ok(v) => v, Err(e) => { return none; } };
+  let year = if neg { 0 - y } else { y };
+  let out = Date { year: year, month: m, day: dd };
+  if !valid(&out) { return none; }
+  return out;
+}
