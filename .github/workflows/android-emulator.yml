@@ -198,7 +198,18 @@ jobs:
           export ANDROID_AVD_HOME="$HOME/.android/avd"
           mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$AVDMANAGER" create avd -n test -k "$IMAGE" --device pixel_5 --path "$ANDROID_AVD_HOME/test.avd" --force
-          "$AVDMANAGER" list avd
+          # `avdmanager list avd` prints whatever it finds and exits 0 either way, so it was never a
+          # check. Ask the emulator itself, which is what boots the thing: run 47645804063 spent
+          # twenty minutes polling a device that could not exist because its AVD had not been created.
+          EMULATOR="$ANDROID_HOME/emulator/emulator"
+          [ -x "$EMULATOR" ] || EMULATOR="$(command -v emulator || true)"
+          if ! "$EMULATOR" -list-avds 2>/dev/null | grep -qx test; then
+            echo "::error::avdmanager did not create the AVD test, so the emulator has nothing to boot"
+            "$AVDMANAGER" list avd || true
+            ls -la "$ANDROID_AVD_HOME" || true
+            exit 1
+          fi
+          echo "avd present: $("$EMULATOR" -list-avds 2>/dev/null | tr '\n' ' ')"
 
       # Boot the AVD ourselves: the action runs its own `adb shell input keyevent 82`
       # after boot, before `script:`, and it dies with ServiceNotFoundException whenever the
