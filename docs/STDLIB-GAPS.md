@@ -5,7 +5,7 @@ module, updated as gaps close. The rule for this file: every line is either **cl
 commit that closed it, or **open** with what a program cannot do today. A module that is fine gets
 one line saying so, so the absence of a gap is as visible as the gap.
 
-Last inventory: 360 functions across 21 `std/` modules, plus the bundled Ruu modules below.
+Last inventory: 368 functions across 21 `std/` modules, plus the bundled Ruu modules below.
 Counts come from `reg.define(` in `std/*.js` and `pub fn` in `compiler/stdruu/*.ruu`.
 
 ## Closed since this work started
@@ -59,14 +59,17 @@ two generators to agree.
 
 ### Thin, in the order I would take them
 
-- **net (14).** No timeouts, no TLS story. `net::http_get`/`https_get`/`http_post` exist but a
-  program cannot bound how long they take, and there is no statement of what https actually does.
-  This is its own piece of work: timeouts that cancel, and a TLS answer that is stated rather than
-  assumed, or an explicit "cannot do it" instead of a socket that talks plaintext.
+- **net (17).** The http calls bound their wait (`net::http_get_ms`, `http_post_ms`, `https_get_ms`,
+  default 10 s, `std::timeout` on expiry) and `https` runs TLS with a checked chain and host name;
+  both are stated in STDLIB.md under "network". Still open: https is native `llvm` only (the
+  interpreter, `js` and `wasm` refuse it with `net::unsupported_scheme`), no redirect following, no
+  server, and the socket and WebSocket calls (`tcp_connect`, `tcp_recv`, `ws_recv`) have no wait of
+  their own: the only calls that take a wait are the three `_ms` ones (`std/network.js`: `tcp_recv` is
+  (fd, max), `ws_recv` is (fd), neither has a wait parameter).
 - **os (5).** `args`, `env`, `exit`, `sleep`, `platform`. Still no `os::cwd`, no `os::home_dir`,
   no `os::cpu_count`, no monotonic clock. A wasm build has no blocking sleep: that limitation is
   stated in STDLIB.md rather than hidden.
-- **binary (20) plus `binio`.** Little endian, LEB128 varint with zigzag and crc32 now live in the
+- **binary (21) plus `binio`.** Little endian, LEB128 varint with zigzag and crc32 now live in the
   pure-Ruu `binio` module, so a file format or a frame can be read and written. Still missing: no
   deflate/gzip (so no HTTP body decoding), no base32, no bit-level read/write cursor.
 - **io (7).** `print`, `print_line`, `eprint`, `eprint_line`, `read_line`, `read_all`, `flush`.
@@ -94,7 +97,7 @@ two generators to agree.
 ### Fine as they are
 
 - **math (41)** integers, decimals, money, the exact division and remainder family. No gap found.
-- **collections (51)**, plus `colls` (57), `iter` (35) and `heap` in Ruu. The map/set natives are
+- **collections (51)**, plus `colls` (57), `iter` (34) and `heap` in Ruu. The map/set natives are
   O(1) and tested; the Ruu side has the algorithms a program writes by hand.
 - **sqlite (24)**, **fs (19)** with `files` on top, **path (9)**, **testing (11)**, **core (15)**.
 - **text (23)** is not a string-helper module: it is the font and shaping surface (`font_load`,
