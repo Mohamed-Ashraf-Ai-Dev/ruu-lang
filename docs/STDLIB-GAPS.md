@@ -34,9 +34,11 @@ Counts come from `reg.define(` in `std/*.js` and `pub fn` in `compiler/stdruu/*.
 - **os (5).** `args`, `env`, `exit`, `sleep`, `platform`. Still no `os::cwd`, no `os::home_dir`,
   no `os::cpu_count`, no monotonic clock. A wasm build has no blocking sleep: that limitation is
   stated in STDLIB.md rather than hidden.
-- **binary (20).** Big endian only: `u32_be`/`u64_be` exist and `u32_le`/`u64_le` do not, which
-  makes little-endian file formats and network protocols hand-rolled. No varint, no checksum
-  (crc32), no deflate/gzip (so no HTTP body decoding), no base32, no bit-level read/write cursor.
+- **binary (20) plus `binio`.** Little endian, LEB128 varint with zigzag and crc32 now live in the
+  pure-Ruu `binio` module, so a file format or a frame can be read and written. Still missing: no
+  deflate/gzip (so no HTTP body decoding), no base32, no bit-level read/write cursor, and no
+  native single-byte constructor, so `binio` builds a byte as the last byte of `binary::u32_be`
+  (a native `binary::u8` would remove the four-byte temporary).
 - **io (7).** `print`, `print_line`, `eprint`, `eprint_line`, `read_line`, `read_all`, `flush`.
   No binary read/write from a file descriptor, no buffered reader for a large file.
 - **string (41).** No Unicode normalization (NFC/NFD), so text from two sources can differ byte for

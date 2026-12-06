@@ -1,0 +1,65 @@
+// binio:: the bytes themselves. Every expectation here is written out literally, so a backend
+// that reads the right value from the wrong offset still fails.
+import binio;
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+  let hex = |b: bytes| -> string { return binary::hex_encode(b); };
+
+  // Little endian: the low byte goes first, and the literal says so.
+  failures = failures + check(hex(binio::u16_le(258)) == "0201", "u16_le of 0x0102 is 02 01");
+  failures = failures + check(hex(binio::u32_le(16909060)) == "04030201", "u32_le of 0x01020304 is 04 03 02 01");
+  failures = failures + check(hex(binio::u64_le(72623859790382856)) == "0807060504030201", "u64_le of 0x0102030405060708");
+  failures = failures + check(hex(binio::u16_le(0)) == "0000", "u16_le of zero");
+  failures = failures + check(hex(binio::u32_le(4294967295)) == "ffffffff", "u32_le of the top of the range");
+
+  // LEB128, the canonical examples.
+  failures = failures + check(hex(binio::varint(0)) == "00", "varint 0");
+  failures = failures + check(hex(binio::varint(127)) == "7f", "varint 127 is one byte");
+  failures = failures + check(hex(binio::varint(128)) == "8001", "varint 128 is two bytes");
+  failures = failures + check(hex(binio::varint(300)) == "ac02", "varint 300");
+  failures = failures + check(hex(binio::varint(624485)) == "e58e26", "varint 624485");
+
+  // Zigzag, so a small negative costs one byte too.
+  failures = failures + check(hex(binio::svarint(0)) == "00", "svarint 0");
+  failures = failures + check(hex(binio::svarint(-1)) == "01", "svarint -1");
+  failures = failures + check(hex(binio::svarint(1)) == "02", "svarint 1");
+  failures = failures + check(hex(binio::svarint(-2)) == "03", "svarint -2");
+  failures = failures + check(hex(binio::svarint(-300)) == "d704", "svarint -300");
+  failures = failures + check(binio::unzigzag(0) == 0, "unzigzag 0");
+  failures = failures + check(binio::unzigzag(1) == -1, "unzigzag 1");
+  failures = failures + check(binio::unzigzag(2) == 1, "unzigzag 2");
+  failures = failures + check(binio::unzigzag(3) == -2, "unzigzag 3");
+
+  // Reading back, including at an offset into a longer buffer.
+  failures = failures + check((binio::u16_le_at(binio::u16_le(43981), 0) ?? 0) == 43981, "u16_le round trip");
+  failures = failures + check((binio::u32_le_at(binio::u32_le(305419896), 0) ?? 0) == 305419896, "u32_le round trip");
+  failures = failures + check((binio::u64_le_at(binio::u64_le(72623859790382856), 0) ?? 0) == 72623859790382856, "u64_le round trip");
+  failures = failures + check((binio::varint_at(binio::varint(624485), 0) ?? 0) == 624485, "varint round trip");
+  let frame = binary::concat(binio::u16_le(258), binio::u32_le(50595078));
+  failures = failures + check(hex(frame) == "020106050403", "a frame is the pieces in order");
+  failures = failures + check((binio::u32_le_at(frame, 2) ?? 0) == 50595078, "u32_le at offset 2");
+  failures = failures + check((binio::varint_at(binio::varint(624485), 0) ?? 0) == 624485, "varint at 0");
+
+  // A short buffer is none, never a zero or a panic.
+  failures = failures + check(core::is_none(binio::u32_le_at(binio::u16_le(258), 0)), "u32_le on two bytes is none");
+  failures = failures + check(core::is_none(binio::u16_le_at(binio::u16_le(258), 1)), "u16_le past the end is none");
+  failures = failures + check(core::is_none(binio::varint_at(binary::zero(0), 0)), "varint of an empty buffer is none");
+  let trunc = match binary::hex_decode("80") {
+    Ok(x) => { x }
+    Err(e) => { binary::zero(0) }
+  };
+  failures = failures + check(core::is_none(binio::varint_at(trunc, 0)), "a varint that runs off the end is none");
+
+  // CRC-32, the standard check value, and the empty input.
+  failures = failures + check(binio::crc32(binary::from_utf8("123456789")) == 3421780262, "crc32 of 123456789 is 0xcbf43926");
+  failures = failures + check(binio::crc32(binary::zero(0)) == 0, "crc32 of nothing is 0");
+  failures = failures + check(hex(binio::crc32_le(3421780262)) == "2639f4cb", "the crc little endian");
+
+  if failures > 0 { print("FAILURES: " + to_string(failures)); return; }
+  print("ALL PASS");
+}

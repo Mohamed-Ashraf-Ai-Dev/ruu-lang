@@ -880,6 +880,40 @@ fn main() {
 before a vowel, a lam-alef ligature), combining marks, an emoji with a variation selector, a ZWJ
 family sequence, regional-indicator flags, CRLF as one cluster, and reversing a mixed string.
 
+## Bundled Ruu modules: `binio`
+
+Binary integers in pure Ruu (`import binio;`), the same bytes on every backend. `binary::` reads
+and writes big-endian words; a file format, a network frame and most of the world are little
+endian, and neither side had a varint or a checksum.
+
+Reading: `u16_le_at`, `u32_le_at`, `u64_le_at` and `varint_at` take the buffer and a byte offset
+and give none when the buffer is too short, never a zero and never a panic. `u64_le_at` returns the
+whole unsigned range, so the top bit does not turn into a negative number. Writing: `u16_le`,
+`u32_le`, `u64_le`, `varint` (unsigned LEB128), `svarint` (zigzag then LEB128, so -1 is one byte)
+and `crc32_le`. `unzigzag` turns a decoded zigzag value back into the signed one, and `crc32` is
+the zlib polynomial computed bit by bit, so there is no table to get wrong.
+
+```ruu
+import binio;
+
+fn main() {
+  print(binary::hex_encode(binio::u32_le(16909060)));
+  print(binary::hex_encode(binio::varint(300)));
+  print(to_string(binio::crc32(binary::from_utf8("123456789"))));
+}
+```
+
+```text
+04030201
+ac02
+3421780262
+```
+
+`tests/stdruu/binary_bytes.ruu` pins the bytes literally instead of round-tripping them: 0x0102
+little endian is `0201`, 300 as LEB128 is `ac02`, 624485 is `e58e26`, -300 zigzagged is `d704`, and
+crc32 of "123456789" is 0xCBF43926. A backend that reads the right value from the wrong offset
+fails this fixture; a round trip on its own would not catch it.
+
 ## Bundled Ruu modules: `bignum`
 
 `import bignum;` gives arbitrary-precision integers, written in Ruu on top of `Vec<uint32>`
@@ -984,6 +1018,7 @@ this list is the map, so a module is findable from here.
 - `web`: the browser, from Ruu. (docs/WEB.md)
 - `webaudio`: simple sound from Ruu through the browser's Web Audio API, on top of `js`. (docs/GAME_WEBHOST.md)
 - `unicode`: grapheme clusters in plain Ruu, generated from the Unicode 16.0 break tables. (this file)
+- `binio`: binary integers in plain Ruu: little-endian words, LEB128 varint with zigzag, and crc32. (this file)
 
 ## How the modules are wired
 

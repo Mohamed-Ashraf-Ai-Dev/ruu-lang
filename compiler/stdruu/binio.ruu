@@ -1,0 +1,127 @@
+// binio:: binary integers in pure Ruu: little endian and LEB128, the same bytes on every
+// backend. Reading is index arithmetic over binary::get; writing is binary::concat over
+// one-byte pieces built from the uint32 constructor, the same way arabic.ruu builds a byte.
+
+fn byte_at(b: bytes, i: int64) -> int64 {
+  match binary::get(b, i as uint64) {
+    Ok(x) => { return x as int64; }
+    Err(e) => { return 0; }
+  }
+  return 0;
+}
+
+pub fn len(b: bytes) -> int64 { return binary::len(b) as int64; }
+
+// One byte, as the last byte of the big-endian uint32 encoding of v % 256.
+fn one(v: int64) -> bytes {
+  match binary::slice(binary::u32_be((v % 256) as uint32), 3, 4) {
+    Ok(x) => { return x; }
+    Err(e) => { return binary::zero(0); }
+  }
+  return binary::zero(0);
+}
+
+// ---- reading ----
+
+pub fn u16_le_at(b: bytes, o: int64) -> ?int64 {
+  if o < 0 || o + 2 > len(b) { return none; }
+  return byte_at(b, o) + byte_at(b, o + 1) * 256;
+}
+
+pub fn u32_le_at(b: bytes, o: int64) -> ?int64 {
+  if o < 0 || o + 4 > len(b) { return none; }
+  return byte_at(b, o) + byte_at(b, o + 1) * 256 + byte_at(b, o + 2) * 65536 + byte_at(b, o + 3) * 16777216;
+}
+
+// The full unsigned range of eight bytes, so the top bit does not become a negative number.
+pub fn u64_le_at(b: bytes, o: int64) -> ?uint64 {
+  if o < 0 || o + 8 > len(b) { return none; }
+  var v: uint64 = 0;
+  var i: int64 = 7;
+  while i >= 0 {
+    v = v * 256 + (byte_at(b, o + i) as uint64);
+    i -= 1;
+  }
+  return v;
+}
+
+// Unsigned LEB128: seven bits per byte, the high bit says another byte follows. A value that
+// runs off the end of the buffer is none, never a short read.
+pub fn varint_at(b: bytes, o: int64) -> ?uint64 {
+  if o < 0 || o >= len(b) { return none; }
+  var v: uint64 = 0;
+  var shift: uint64 = 1;
+  var i: int64 = o;
+  while i < len(b) {
+    let x = byte_at(b, i);
+    v = v + (x % 128) as uint64 * shift;
+    if x < 128 { return v; }
+    shift = shift * 128;
+    i += 1;
+  }
+  return none;
+}
+
+// Zigzag: 0, -1, 1, -2 become 0, 1, 2, 3, so a small negative stays one byte.
+pub fn unzigzag(z: uint64) -> int64 {
+  if z % 2 == 0 { return (z / 2) as int64; }
+  return -((z / 2) as int64) - 1;
+}
+
+// ---- writing ----
+
+pub fn u16_le(v: int64) -> bytes { return binary::concat(one(v), one(v / 256)); }
+
+pub fn u32_le(v: int64) -> bytes {
+  return binary::concat(binary::concat(one(v), one(v / 256)),
+                        binary::concat(one(v / 65536), one(v / 16777216)));
+}
+
+pub fn u64_le(v: uint64) -> bytes {
+  var out = binary::zero(0);
+  var x = v;
+  var i: int64 = 0;
+  while i < 8 {
+    out = binary::concat(out, one((x % 256) as int64));
+    x = x / 256;
+    i += 1;
+  }
+  return out;
+}
+
+pub fn varint(v: uint64) -> bytes {
+  var out = binary::zero(0);
+  var x = v;
+  while x >= 128 {
+    out = binary::concat(out, one(((x % 128) + 128) as int64));
+    x = x / 128;
+  }
+  return binary::concat(out, one(x as int64));
+}
+
+// The signed form: zigzag first, so -1 is one byte and the sign never costs a full word.
+pub fn svarint(v: int64) -> bytes {
+  if v < 0 { return varint(((-v) as uint64) * 2 - 1); }
+  return varint((v as uint64) * 2);
+}
+
+// CRC-32 (the zlib polynomial 0xEDB88320), bit by bit, so there is no table to get wrong and
+// the same bits come out on every backend.
+pub fn crc32(b: bytes) -> uint32 {
+  var crc: uint64 = 4294967295;
+  var i: int64 = 0;
+  let n = len(b);
+  while i < n {
+    crc = crc ^ (byte_at(b, i) as uint64);
+    var k: int64 = 0;
+    while k < 8 {
+      if crc % 2 == 1 { crc = (crc / 2) ^ 3988292384; } else { crc = crc / 2; }
+      k += 1;
+    }
+    i += 1;
+  }
+  return (crc ^ 4294967295) as uint32;
+}
+
+// The four bytes of a crc, little endian, ready to append to a frame.
+pub fn crc32_le(c: uint32) -> bytes { return u32_le(c as int64); }
