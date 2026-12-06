@@ -137,15 +137,16 @@ function vecFreesIn(text, fn) {
   return (body.match(/call void @ruu_rt_vec_free/g) ?? []).length;
 }
 
-test('each escape shape is pinned: returned leaks, a by-value parameter and a two-return body free', skipLlvm, () => {
+test('each escape shape is pinned: a returned Vec transfers to the caller, a by-value parameter and a two-return body free', skipLlvm, () => {
   const text = ir(ESCAPES, 'llvm');
-  // make() returns its Vec, so it escapes and is left to leak.
+  // make() returns its Vec, so the buffer leaves with the return: the caller owns it and make()
+  // frees nothing (freeing it here as well would be a double free).
   assert.equal(vecFreesIn(text, 'make'), 0);
   // take() owns its by-value parameter, so the parameter is dropped at function end.
   assert.equal(vecFreesIn(text, 'take'), 1);
   // early() keeps its Vec to itself and has two return paths, so each one frees it.
   assert.equal(vecFreesIn(text, 'early'), 2);
-  // main() frees exactly three: `s` (a Vec<string> at the end of its block - the rule covers string
+  // main() frees exactly four: `s` (a Vec<string> at the end of its block - the rule covers string
   // elements, which are borrowed pointers, so the buffer and the block go and no element does) and
   // `c`, whose only use after the capture is `f()`, an only-called closure: the env block, the
   // capture cell and the captured Vec are all dead when the block ends, so all three are freed.
@@ -153,7 +154,11 @@ test('each escape shape is pinned: returned leaks, a by-value parameter and a tw
   // closure's environment frees that copy too: one more Vec free, a different pointer. Before v51
   // the copy leaked, about 94 B per call natively and 134 B on wasm (shape movevec in leak_zero).
   // `p` is passed by value to take(), which frees it there; main must not free it again.
-  assert.equal(vecFreesIn(text, 'main'), 3);
+  // `r` is bound to `make()`, whose return hands back a Vec it built (freshVecReturn in
+  // backend/llvm.js): the caller owns that buffer, so main frees it at the end of its block
+  // instead of leaking it. The callee frees nothing, so each of these is one free of one
+  // pointer, and leak_zero reports 0 bytes for this program on both backends.
+  assert.equal(vecFreesIn(text, 'main'), 4);
 });
 
 test('the escape program prints the same thing on the interpreter, wasm and llvm', () => {

@@ -39,18 +39,21 @@ test('interpreter reference', () => {
 
 for (const be of ['llvm', 'wasm']) {
   const a = getBackend(be).available();
-  test(`${be}: same output, and exactly the 10 expected drops`, a.ok ? {} : { skip: a.reason }, () => {
+  test(`${be}: same output, and exactly the 11 expected drops`, a.ok ? {} : { skip: a.reason }, () => {
     const out = join(tmp('ruu-drop-o-'), 'out');
     const r = ruu('build', file, `--backend=${be}`, `--out=${out}`);
     assert.equal(r.status, 0, r.stderr);
     // early(): 2 returns, fnbody(): 1, loops(): continue + break + fall-through, copyelem(): 1, take(v): its by-value parameter (S1b),
-    // main(): 2, both from `let f = move || c.len()`. A move closure captures a deep copy, so there
-    // are two Vecs: the original `c`, which stays main's and is dropped at the end of main (it
-    // leaked before v51), and the closure's copy, freed with the closure's environment. Each is
-    // freed once, and they are different pointers (a double free would abort under MALLOC_CHECK_).
+    // main(): 3 - two from `let f = move || c.len()` and one from `let r = make()`. A move closure
+    // captures a deep copy, so there are two Vecs: the original `c`, which stays main's and is
+    // dropped at the end of main (it leaked before v51), and the closure's copy, freed with the
+    // closure's environment. Each is freed once, and they are different pointers (a double free
+    // would abort under MALLOC_CHECK_). The third is `r`: make() builds a Vec and returns it, so
+    // the buffer is the caller's (freshVecReturn in backend/llvm.js) and main drops it; make()
+    // frees nothing, so the pair is one free of one pointer, not a double free.
     const ll = readFileSync(join(out, 'program.ll'), 'utf8');
-    assert.deepEqual(freesByFn(ll), { early: 2, fnbody: 1, loops: 3, copyelem: 1, take: 1, main: 2 });
-    assert.equal(frees(ll), 10);
+    assert.deepEqual(freesByFn(ll), { early: 2, fnbody: 1, loops: 3, copyelem: 1, take: 1, main: 3 });
+    assert.equal(frees(ll), 11);
     const run = be === 'llvm' ? spawnSync(join(out, 'program'), { encoding: 'utf8' }) : spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8' });
     assert.equal(run.stdout, want.stdout);
   });
