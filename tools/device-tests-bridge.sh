@@ -9,6 +9,9 @@
 #   OUT          where the evidence goes (default ./device-evidence)
 #   ADB          adb to use (default: adb)
 #   ONLY         space-separated check names to run, e.g. ONLY="notify screen" (default: all)
+# Anything diagnostic goes to stderr, never stdout: req runs inside $( ), so a diagnostic line written
+# to stdout becomes part of the answer the caller asserts against. That is what stopped run 47629699606.
+#
 #   RUU_DEVICE_TRACE  set to 1 to print every channel request and its answer (the id, the service,
 #                the payload and what came back), which is what settles a mismatched answer from a
 #                log instead of a re-run
@@ -100,8 +103,19 @@ unproven() { CHECKS=$((CHECKS+1)); UNPROVEN=$((UNPROVEN+1)); say "UNPROVEN  $*";
 skip() { CHECKS=$((CHECKS+1)); SKIPS=$((SKIPS+1)); say "SKIP  $*"; }
 
 want() { # want <what> <substring> <got>
+  # Three failures that read differently on purpose, because they send you to different places. "The
+  # app answered nothing" is a wrapper or a launch; "the app answered the wrong thing" is the wrapper's
+  # logic; "the answer carried more than one line" is the harness capturing something that was not an
+  # answer. Run 47629699606 collapsed the last case into the first and printed "no version answer" for
+  # an answer that was there, which cost a whole suite.
   case "$3" in
+    # A diagnostic line in front of the answer is neither an answer nor a wrong answer: the wrapper
+    # never writes leading whitespace, so if there is some, something else wrote into the capture.
+    " "*|$'\t'*) fail "$1: the answer starts with whitespace, so something was written in front of it (got '$(printf '%s' "$3" | head -c 160)')" ;;
     *"$2"*) pass "$1" ;;
+    "") fail "$1: the app answered nothing at all (no chan_resp line - this is not a wrong answer)" ;;
+    timeout) fail "$1: the app never answered inside the bound (timeout)" ;;
+    *$'\n'*) fail "$1: the answer carried more than one line, so it is not one answer (wanted '$2', got '$(printf '%s' "$3" | tr '\n' '|')')" ;;
     *) fail "$1 (wanted '$2', got '$3')" ;;
   esac
 }
@@ -297,7 +311,9 @@ if want_check version; then
     v=$(req version)
     case "$v" in
       "ok "*) pass "version: the wrapper answered ($v)" ;;
-      *) fail "version: no version answer ($v)"; v="" ;;
+      # Say what came back, visibly and with a line count, so "no answer" and "an answer with
+      # something in front of it" cannot be confused again.
+      *) fail "version: no version answer (got $(printf '%s' "$v" | wc -l | tr -d ' ') line(s), first 160 chars: [$(printf '%s' "$v" | head -c 160)])"; v="" ;;
     esac
     if [ -n "$v" ]; then
       case "$v" in
