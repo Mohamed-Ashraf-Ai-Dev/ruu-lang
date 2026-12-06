@@ -74,7 +74,9 @@ chmodSync(join(shimDir, 'ruu'), 0o755);
 // native toolchain prints (\`ruu backends\`, and the llvm build that refuses), and that claim is
 // only checkable if the run is the same everywhere. A checkout that carries a zig at zig/zig
 // defeats this, because the tool finds that one without the PATH; the two blocks then fail with
-// "ready" where the page says "unavailable", which is the honest outcome rather than a skip.
+// "ready" where the page says "unavailable", which is the honest outcome rather than a skip. So does
+// a checkout that merely sits next to a toolchain: findZig also probes <checkout>/../zig/zig, so a
+// worktree under /tmp with a zig at /tmp/zig reads "ready" here and CI, which has neither, does not.
 const noZigPath = process.env.PATH.split(':').filter((d) => d && !existsSync(join(d, 'zig'))).join(':');
 const ENV = { ...process.env, PATH: `${shimDir}:${noZigPath}` };
 delete ENV.RUU_ZIG;
