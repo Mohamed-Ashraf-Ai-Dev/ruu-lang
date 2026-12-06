@@ -192,6 +192,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/zig"
           curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
           tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          # The other nine copies of this step compare the version; this one did not. Verify the
+          # artifact you got, not the one you asked for.
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
+            exit 1
+          fi
+          echo "zig $v"
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
       - name: Test (one slice of std_differential)
