@@ -90,7 +90,7 @@ want() { # want <what> <substring> <got>
 }
 
 section() { # section <what>: the header, plus which window is in front before anything is asserted
-  section "$*"
+  say "-- $*"
   say "   in front: $(top_activity)"
 }
 

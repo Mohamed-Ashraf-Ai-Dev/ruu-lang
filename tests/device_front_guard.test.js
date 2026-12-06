@@ -77,3 +77,38 @@ test('a failure while another activity is in front is a SKIP that names it, not 
   assert.match(r.out, /^SKIP {2}camera: open \(timeout\) \(not dev\.ruu\.bdev in front: com\.android\.documentsui\/\.picker\.PickActivity\)/m);
   assert.match(r.out, /FAILS=0 SKIPS=1/);
 });
+
+// A function that calls itself by its own name is the one bug the checks above cannot see: they
+// extract a function and run it, so a header that recursed would only show up on a device, as a
+// script that died before printing a single line. It did: section() was written as
+// `section() { section "$*"; ... }`, which segfaults bash at the first header.
+test('no function in the device script calls itself', () => {
+  const lines = script.split('\n');
+  const bodies = new Map();
+  let current = null;
+  for (const line of lines) {
+    const opens = line.match(/^([a-z_]+)\(\)\s*\{/);
+    if (opens) { current = opens[1]; bodies.set(current, []); continue; }
+    if (current === null) continue;
+    if (line === '}') { current = null; continue; }
+    bodies.get(current).push(line);
+  }
+  assert.ok(bodies.size > 5, `the script defines its helpers as functions (found ${bodies.size})`);
+  const recursive = [...bodies].filter(([name, body]) =>
+    body.some((line) => new RegExp(`(^|[^\\w-])${name}(\\s|$)`).test(line)));
+  assert.deepEqual(recursive.map(([n]) => n), [], `these functions call themselves: ${recursive.map(([n]) => n).join(', ')}`);
+});
+
+test('section prints its header and the window in front, and reaches the line after it', () => {
+  const body = [
+    extract('top_activity'),
+    extract('section'),
+    'section "which wrapper is on the device"',
+    'echo REACHED',
+  ].join('\n');
+  const r = harness(OURS, body);
+  assert.match(r.out, /^-- which wrapper is on the device$/m);
+  assert.match(r.out, /^ {3}in front: dev\.ruu\.bdev\/dev\.ruu\.app0\.MainActivity$/m);
+  assert.match(r.out, /REACHED/);
+  assert.equal(r.status, 0, r.out);
+});
