@@ -123,8 +123,19 @@ as usable with a fallback, not as load-bearing.
   outer's; and a `Vec` handed to a closure whose body only reads it through the same whitelist -
   the closure takes ownership of that parameter and frees it on every exit, and a call site passes
   a block it owns or a private copy, so the block is freed once and never under a caller that
-  still holds it. What is left, and still assumed to leak: a `Vec` passed to a callback or a method the freeing
-  rule does not cover, and the web page's own allocations on wasm.
+  still holds it. A struct that holds a `Vec` is freed with its `Vec` (header and buffer) when the
+  caller owns the struct outright: a struct literal, or a call result whose callee returns only
+  literals whose `Vec` fields are `Vec::new()` or a local bound once to `Vec::new()` and used by no
+  other field; and the caller only reads its fields, passes it by value to a callee that drops it,
+  or lends it (`&`, `&mut`) to callees that provably keep nothing, recursion included (checked 10
+  calls deep). `gfx::new_canvas` is such a struct. Measured on the kitweb redraw page this took the
+  per-redraw leak from 5,167,847 B to 55,815 B; see tools/leak/programs. What is left, and still
+  assumed to leak: a struct holding a `Vec` that came in as a parameter (the callee owns it and the
+  caller does not free it), a `Vec` of structs (each element is its own block and none is freed:
+  `itemize::itemize_from` leaks 236 blocks per redraw), the temporary `Vec`s inside
+  `ttf::gpos_place`/`gpos_apply` and `kittext::codepoints` (about 700 blocks and 1.4 KB per redraw),
+  a `Vec` passed to a callback or a method the freeing rule does not cover, and the web page's own
+  allocations on wasm. So the kitweb redraw is NOT leak-free: about 938 blocks per redraw remain.
   Re-measured on this tree (2026-12-05) with `node tools/leak-check.mjs --n=1000000
   --backend=llvm`: every shape the tool covers now costs about nothing per iteration on native -
   a `Vec<int>` local 0.11 B, a grown `Vec<int>` 0.07 B, a concat string 0.06 B, a `Vec<string>`

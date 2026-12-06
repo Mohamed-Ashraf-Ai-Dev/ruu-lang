@@ -29,17 +29,20 @@ What it cannot see, and what it therefore cannot answer:
 ## mtrack_site.c - live blocks per allocation site
 
     cc -shared -fPIC -O2 -o mtrack_site.so mtrack_site.c -ldl
-    setarch $(uname -m) -R env LD_PRELOAD=$PWD/mtrack_site.so MTRK_LO=1 MTRK_HI=100000000 ./program
+    RUU_KEEP_SYMS=1 ruu build ...; setarch $(uname -m) -R env LD_PRELOAD=$PWD/mtrack_site.so ./program
 
 Same interposition, plus a backtrace per allocation, hashed into a site table. At exit it prints one
 `SITE cnt=<blocks> bytes=<bytes> bt=<backtrace>` line per site that still holds live blocks.
 
 Two things to know before believing a total from it:
-- The size window defaults to 33..1024 bytes, so with defaults it silently ignores large buffers.
-  On the kitweb page the default window reported 61 blocks per redraw for a leak the live tracker
-  measures at 175, and its own site sum agreed with itself. Always pass MTRK_LO=1 MTRK_HI=100000000.
-- Symbols must be in the binary (the compiler keeps them with RUU_KEEP_SYMS=1) and ASLR must be off
-  (setarch -R), or the same allocation site hashes differently between two runs.
+- The size window defaults to the full range, 1..100000000 bytes. MTRK_LO / MTRK_HI narrow it, and a
+  narrowed window prints `WARNING: ... excluded N live blocks` naming what the SITE lines leave out
+  (an older default of 33..1024 silently ignored large buffers: on the kitweb page it reported 61
+  blocks per redraw for a leak the live tracker measured at 175, and its own site sum agreed with
+  itself). Check that the SITE sums equal the mtrack_live totals before believing either.
+- Symbols must be in the binary: build with RUU_KEEP_SYMS=1 (keeps the symbol table and links
+  -rdynamic; release output is unchanged without it). ASLR must be off (setarch -R), or the same
+  allocation site hashes differently between two runs. The backtrace comes from backtrace(3).
 
 The tables are fixed: 2^21 live blocks, 20000 sites, 14 frames per backtrace. Beyond those the
 counts undercount without saying so.
