@@ -15,6 +15,8 @@
 #   dirty      a device where the app already ran once before the script (the CI job launches it):
 #              runs.txt says 1, so a script whose clean-up works still reads boot=1 and one whose
 #              clean-up silently fails reads boot=2 and must FAIL rather than blame the rotation
+#   fasttouch  a device where the whole swipe arrives inside one frame: the program drains the down
+#              and the up together, reads count=0 and never prints ptrs=1, so the script must FAIL
 #
 # FAKE_ADB_PKG overrides the package the stub reports (default dev.ruu.lifecycle).
 set -uo pipefail
@@ -117,7 +119,13 @@ case "${1:-}" in
     fi ;;
   input)
     case "${2:-}" in
-      swipe) append "pointer-events=3 count=1"; append "ptrs=1" ;;
+      swipe)
+        # fasttouch: the whole gesture lands inside one frame, so the program drains down and up in
+        # the same batch and reads count=0 with no pointer down. The script must FAIL that - it is
+        # the shape run 47639841599 produced - rather than call it a device that cannot do touch.
+        if [ "$MODE" = "fasttouch" ]; then append "pointer-events=3 count=0"; else
+          append "pointer-events=3 count=1"; append "ptrs=1"
+        fi ;;
       keyevent)
         d=$(depth)
         if [ "$d" -gt 1 ]; then echo $((d - 1)) > "$S/depth"; append "back top=home depth=$((d - 1)) boot=$(runs)"; else
