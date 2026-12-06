@@ -1,0 +1,22 @@
+struct C { w: int32, px: Vec<uint32> }
+struct H { px: Vec<uint32> }
+fn make() -> C {
+  var v: Vec<uint32> = Vec::new();
+  var j: int32 = 0;
+  while j < 1000 { v.push(7); j += 1; }
+  return C { w: 5, px: v };
+}
+fn stash(c: &C, h: &mut H) { h.px = c.px; }
+fn step(h: &mut H) -> int64 {
+  let c = make();
+  stash(&c, h);
+  return c.w as int64;
+}
+fn main() {
+  var h = H { px: Vec::new() };
+  var i: int32 = 0; var s: int64 = 0;
+  while i < 100 { s += step(&mut h); i += 1; }
+  var t: int64 = 0; var k: int32 = 0;
+  while k < 1000 { t += h.px[k as uint64] as int64; k += 1; }
+  print(to_string(s) + " " + to_string(t) + " " + to_string(h.px.len() as int64));
+}

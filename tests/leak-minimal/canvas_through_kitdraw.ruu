@@ -1,0 +1,20 @@
+import kit;
+import kitdraw;
+import kittext;
+import kitfont;
+import gfx;
+import comp;
+fn step(fk: &kitfont::FontKit) -> int64 {
+  var c = gfx::new_canvas(100, 100);
+  let imgs: Vec<comp::Img> = Vec::new(); var root = kit::box_col(4, kit::pad(4)); kitdraw::draw(&mut root, &mut c, &imgs);
+  return c.w as int64;
+}
+fn main() {
+  var root = kit::box_col(4, kit::pad(4));
+  let titles: Vec<string> = Vec::new();
+  let fk = kitfont::build(&root, &titles, 26, 18, 32, 24);
+  var i: int32 = 0; var s: int64 = 0;
+  while i < 100 { s += step(&fk); i += 1; }
+  print(to_string(s));
+}
+// 1796551141
