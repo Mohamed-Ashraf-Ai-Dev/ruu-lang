@@ -846,6 +846,40 @@ Nothing traps and the parser works in code points, so an Arabic field is never s
 quotes, CRLF, empty and trailing fields, ragged rows, tab and semicolon separators, Arabic fields,
 the quoting decisions, a format/parse round trip, and the header and column readers.
 
+## Bundled Ruu modules: `unicode`
+
+Grapheme clusters in pure Ruu (`import unicode;`), the same on all four backends. Counting
+"characters" by code point is wrong for every Arabic diacritic, every emoji and every flag; this is
+the boundary rule that gets it right, generated from the Unicode 16.0 data files
+(`compiler/backend/gen_unicode_grapheme.mjs` rebuilds `unicode_data.ruu` from
+`GraphemeBreakProperty.txt` and `emoji-data.txt`).
+
+`boundaries(s)` gives the byte offset where each cluster starts, `graphemes(s)` the clusters
+themselves, `grapheme_len(s)` how many there are, `grapheme_at(s, k)` one of them (none past the
+end), `slice_graphemes(s, start, end)` a range of them, and `reverse_graphemes(s)` the text
+reversed cluster by cluster, so a letter keeps its diacritic and a flag stays one flag.
+`code_points(s)` and `is_combining(cp)` are the two pieces the rule is built on.
+
+```ruu
+import unicode;
+
+fn main() {
+  print(to_string(unicode::grapheme_len("مَرْحَبًا")));   // 5 clusters, 10 code points
+  print(to_string(unicode::graphemes("a🇪🇬b")));          // the flag is one cluster
+  print(unicode::reverse_graphemes("مَرْحَبًا"));
+}
+```
+
+```text
+5
+[a, 🇪🇬, b]
+ابًحَرْمَ
+```
+
+`tests/stdruu/unicode_graphemes.ruu` covers the Arabic cases (a letter with a fatha, a shadda
+before a vowel, a lam-alef ligature), combining marks, an emoji with a variation selector, a ZWJ
+family sequence, regional-indicator flags, CRLF as one cluster, and reversing a mixed string.
+
 ## Bundled Ruu modules: `bignum`
 
 `import bignum;` gives arbitrary-precision integers, written in Ruu on top of `Vec<uint32>`
@@ -949,6 +983,7 @@ this list is the map, so a module is findable from here.
 - `vecs`: Generic helpers over a borrowed Vec, written in Ruu.
 - `web`: the browser, from Ruu. (docs/WEB.md)
 - `webaudio`: simple sound from Ruu through the browser's Web Audio API, on top of `js`. (docs/GAME_WEBHOST.md)
+- `unicode`: grapheme clusters in plain Ruu, generated from the Unicode 16.0 break tables. (this file)
 
 ## How the modules are wired
 

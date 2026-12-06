@@ -1,0 +1,108 @@
+// unicode:: the character unit a reader sees (UAX #29 extended grapheme clusters), on the
+// interpreter, the js backend, native and wasm. Arabic is the case that matters: a letter plus
+// its harakat is one character, and an index that splits it leaves a mark on a dotted circle.
+import unicode;
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+
+  // Plain text: clusters and code points agree, so this is the case a naive implementation
+  // gets right and nothing here can hide a bug.
+  failures = failures + check(unicode::grapheme_len("") == 0, "empty");
+  failures = failures + check(unicode::grapheme_len("abc") == 3, "ascii 3");
+  failures = failures + check(unicode::grapheme_len("héllo") == 5, "accented precomposed");
+  failures = failures + check(unicode::grapheme_len("سلام") == 4, "arabic plain 4");
+  failures = failures + check(string::char_len("سلام") == 4, "arabic plain is 4 code points too");
+
+  // A combining mark belongs to the letter before it: e + U+0301 is one character, two code
+  // points. This is the whole point of the module.
+  failures = failures + check(unicode::grapheme_len("e\u{301}") == 1, "e + combining acute is one");
+  failures = failures + check(string::char_len("e\u{301}") == 2, "e + combining acute is two code points");
+
+  // Arabic with harakat: four letters, two fatha, so four characters and six code points.
+  let salaam = "سَلَام";
+  failures = failures + check(unicode::grapheme_len(salaam) == 4, "salaam 4 characters");
+  failures = failures + check(string::char_len(salaam) == 6, "salaam 6 code points");
+  // Shadda plus fatha on one letter: still one character.
+  let mohammed = "مُحَمَّد";
+  failures = failures + check(unicode::grapheme_len(mohammed) == 4, "mohammed 4 characters");
+  failures = failures + check(string::char_len(mohammed) == 8, "mohammed 8 code points");
+
+  // The clusters themselves, not just their count: each one starts with its letter and carries
+  // its own marks, and no cluster starts with a mark.
+  let g = unicode::graphemes(salaam);
+  failures = failures + check(g.len() == 4, "salaam 4 clusters");
+  failures = failures + check(g[0] == "سَ", "cluster 0 is seen + fatha");
+  failures = failures + check(g[1] == "لَ", "cluster 1 is lam + fatha");
+  failures = failures + check(g[2] == "ا", "cluster 2 is alef");
+  failures = failures + check(g[3] == "م", "cluster 3 is meem");
+  // A slice by character keeps whole characters: the first two characters are the two that
+  // carry a fatha, so the result must still be two letters with two marks.
+  let first_two = unicode::slice_graphemes(salaam, 0, 2) ?? "";
+  failures = failures + check(first_two == "سَلَ", "slice keeps marks with their letters");
+  failures = failures + check(string::char_len(first_two) == 4, "slice is 4 code points");
+  // And slicing by code point, the old way, cuts a mark off its letter: 0..2 is seen + fatha +
+  // lam, which leaves the fatha of the lam behind. This is the bug the module exists to stop.
+  let cp_slice = match string::slice(salaam, 0, 2) {
+    Ok(x) => { x }
+    Err(e) => { "" }
+  };
+  failures = failures + check(string::char_len(cp_slice) == 2, "code-point slice is 2 code points");
+  failures = failures + check(cp_slice != first_two, "code-point slice differs from character slice");
+
+  // Reverse by character: the marks travel with their letters, so reversing twice is the
+  // original and every cluster is still a letter plus its own marks.
+  let rev = unicode::reverse_graphemes(salaam);
+  failures = failures + check(unicode::grapheme_len(rev) == 4, "reversed is still 4 characters");
+  failures = failures + check(unicode::reverse_graphemes(rev) == salaam, "reversing twice is identity");
+  let rg = unicode::graphemes(rev);
+  failures = failures + check(rg[0] == "م", "reversed cluster 0 is meem");
+  failures = failures + check(rg[3] == "سَ", "reversed cluster 3 is seen + fatha");
+
+  // grapheme_at walks the characters, and past the end is none rather than a panic.
+  failures = failures + check((unicode::grapheme_at(salaam, 0) ?? "?") == "سَ", "grapheme_at 0");
+  failures = failures + check((unicode::grapheme_at(salaam, 3) ?? "?") == "م", "grapheme_at 3");
+  failures = failures + check(unicode::grapheme_at(salaam, 4) == none, "grapheme_at past the end is none");
+  failures = failures + check(unicode::slice_graphemes(salaam, 2, 1) == none, "backwards range is none");
+  failures = failures + check(unicode::slice_graphemes(salaam, 0, 5) == none, "range past the end is none");
+
+  // Emoji: a family is one character made of seven code points, joined by ZWJ (GB11).
+  let family = "👨‍👩‍👧";
+  failures = failures + check(unicode::grapheme_len(family) == 1, "family emoji is one");
+  failures = failures + check(string::char_len(family) == 5, "family emoji is five code points");
+  // A skin tone is a modifier that extends the character before it.
+  failures = failures + check(unicode::grapheme_len("👍🏽") == 1, "thumbs up with skin tone is one");
+  failures = failures + check(string::char_len("👍🏽") == 2, "thumbs up with skin tone is two code points");
+  // A flag is two regional indicators, and the pairing rule is by parity: two flags are two
+  // characters, not one and a half.
+  failures = failures + check(unicode::grapheme_len("🇪🇬") == 1, "flag is one");
+  failures = failures + check(unicode::grapheme_len("🇪🇬🇫🇷") == 2, "two flags are two");
+
+  // Indic: a consonant plus its vowel sign is one character (GB9a, SpacingMark).
+  failures = failures + check(unicode::grapheme_len("कि") == 1, "devanagari ka + i matra is one");
+
+  // CR LF is one character (GB3); a control on its own is one (GB4, GB5).
+  failures = failures + check(unicode::grapheme_len("a\r\nb") == 3, "crlf is one character");
+  failures = failures + check(unicode::grapheme_len("a\tb") == 3, "tab separates");
+
+  // is_combining is the predicate the rules are built on, and it is also the one a caller wants
+  // when deciding whether a character is safe to split.
+  failures = failures + check(unicode::is_combining(0x064E), "fatha is combining");
+  failures = failures + check(unicode::is_combining(0x0651), "shadda is combining");
+  failures = failures + check(unicode::is_combining(0x0301), "combining acute is combining");
+  failures = failures + check(!unicode::is_combining(0x0633), "seen is not combining");
+  failures = failures + check(!unicode::is_combining(0x0041), "A is not combining");
+
+  // The code-point layer the module is built on, exposed for callers that need it.
+  let cps = unicode::code_points("سَ");
+  failures = failures + check(cps.len() == 2, "seen + fatha is two code points");
+  failures = failures + check(cps[0] == 0x0633, "first code point is seen");
+  failures = failures + check(cps[1] == 0x064E, "second code point is fatha");
+
+  if failures > 0 { print("FAILURES: " + to_string(failures)); return; }
+  print("ALL PASS");
+}

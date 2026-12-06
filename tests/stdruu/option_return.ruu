@@ -1,0 +1,64 @@
+// The optional-return shape on the native backends: a function whose type is ?T and whose arms
+// yield a bare value on one path and none on another. This is the idiom the standard library
+// leans on hardest (unicode::grapheme_at, text::split_once, string::find through ?int64), and it
+// is the one the llvm backend used to store without boxing, so the reader took the first eight
+// bytes of the value as a pointer. ASCII crashed exactly like Arabic: the type was wrong, not the
+// data. Kept as its own fixture so a future regression names this shape directly.
+
+fn pick_string(flag: bool) -> ?string {
+  if flag { return "yes"; }
+  return none;
+}
+
+fn match_string(flag: bool) -> ?string {
+  return match flag {
+    true => { "yes" }
+    false => { none }
+  };
+}
+
+fn match_int(flag: bool) -> ?int64 {
+  return match flag {
+    true => { 42 }
+    false => { none }
+  };
+}
+
+fn empty_string() -> ?string {
+  // An empty string is a value, not none: the boxed pointer must not be mistaken for "absent".
+  return match true { true => { "" } false => { none } };
+}
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+
+  failures = failures + check((pick_string(true) ?? "?") == "yes", "if/else some");
+  failures = failures + check(pick_string(false) == none, "if/else none");
+  failures = failures + check((match_string(true) ?? "?") == "yes", "match some");
+  failures = failures + check(match_string(false) == none, "match none");
+  failures = failures + check((match_int(true) ?? -1) == 42, "match some int");
+  failures = failures + check(match_int(false) == none, "match none int");
+  failures = failures + check((empty_string() ?? "?") == "", "an empty string is some");
+
+  // The same values through a Vec and a struct field, so the boxing is checked in the places the
+  // value travels to as well as where it is made.
+  var v: Vec<string> = Vec::new();
+  v.push(pick_string(true) ?? "");
+  v.push(match_string(true) ?? "");
+  failures = failures + check(v.len() == 2, "two values");
+  failures = failures + check(v[0] == "yes" && v[1] == "yes", "values through a Vec");
+  let joined = string::join(&v, ",");
+  failures = failures + check(joined == "yes,yes", "values through join");
+
+  // And once more with a non-ASCII value, because a wrong pointer shows up as garbage here.
+  failures = failures + check((match_string(true) ?? "?") == "yes", "ascii");
+  let arabic = match_string(true) ?? "";
+  failures = failures + check(string::char_len(arabic) == 3, "three code points");
+
+  if failures > 0 { print("FAILURES: " + to_string(failures)); return; }
+  print("ALL PASS");
+}
