@@ -42,12 +42,17 @@ function stringPool(strings) {
 const A_THEME = 0x01010000;
 const A_LABEL = 0x01010001;
 const A_ICON = 0x01010002;
+import { withStorageSplit } from './permissions.js';
+
 const A_NAME = 0x01010003;
 const A_DEBUGGABLE = 0x0101000f; // android:debuggable
 const A_EXPORTED = 0x01010010;
 const A_LAUNCH_MODE = 0x0101001d; // android:launchMode
 const A_SCREEN_ORIENTATION = 0x0101001e; // android:screenOrientation (was 0x01010227: privateImeOptions)
-const A_PERMISSION = 0x01010006; // android:permission
+const A_PERMISSION = 0x01010006;
+// android:maxSdkVersion (0x01010271): the highest API level at which a <uses-permission> still means
+// anything. Without it the storage permissions ask for grants the platform stopped handing out.
+const A_MAX_SDK_VERSION = 0x01010271; // android:permission
 const A_CONFIG_CHANGES = 0x0101001f; // android:configChanges
 const A_SCHEME = 0x01010027; // android:scheme, on <data>
 const A_HOST = 0x01010028; // android:host, on <data>
@@ -107,6 +112,9 @@ function endEl(nameIdx, nsIdx) {
 // manifest spec: { pkg, versionCode, versionName, label, iconResId (0 if none), permissions: [names], activity }
 export function writeManifest(spec) {
   const ANDROID = 'http://schemas.android.com/apk/res/android';
+  // Both writers read this list through normalizePermissions(), so the APK and the AAB declare the
+  // same permissions with the same ceilings (permissions.js explains why the ceiling matters).
+  const perms = withStorageSplit(spec.permissions);
   const services = withJobService(spec.services);
   const strings = [
     'manifest', 'uses-sdk', 'uses-permission', 'application', 'activity', 'intent-filter', 'action', 'category',
@@ -121,7 +129,7 @@ export function writeManifest(spec) {
     ...services.map((v) => v.name),
     ...services.flatMap((v) => v.actions || []),
     ...services.flatMap((v) => v.permission ? [v.permission] : []),
-    ...spec.permissions,
+    ...perms.map((p) => p.name),
     ...(spec.queries || []),
     ...(spec.links || []).flatMap((l) => [l.scheme, l.host, l.pathPrefix].filter(Boolean)),
     ANDROID,
@@ -130,9 +138,9 @@ export function writeManifest(spec) {
   const i = (s) => sp.idx.get(s);
   // New ids are appended so the string indices of the names already here do not move: the bytes of
   // a manifest that declares none of the new attributes stay the same.
-  const resMapIds = [A_THEME, A_NAME, A_LABEL, A_ICON, A_VERSION_CODE, A_VERSION_NAME, A_MIN_SDK, A_TARGET_SDK, A_EXPORTED, A_SCREEN_ORIENTATION, A_EXTRACT_NATIVE_LIBS, A_DEBUGGABLE, A_FOREGROUND_SERVICE_TYPE, A_CONFIG_CHANGES, A_LAUNCH_MODE, A_SCHEME, A_HOST, A_PATH_PREFIX, A_PERMISSION];
+  const resMapIds = [A_THEME, A_NAME, A_LABEL, A_ICON, A_VERSION_CODE, A_VERSION_NAME, A_MIN_SDK, A_TARGET_SDK, A_EXPORTED, A_SCREEN_ORIENTATION, A_EXTRACT_NATIVE_LIBS, A_DEBUGGABLE, A_FOREGROUND_SERVICE_TYPE, A_CONFIG_CHANGES, A_LAUNCH_MODE, A_SCHEME, A_HOST, A_PATH_PREFIX, A_PERMISSION, A_MAX_SDK_VERSION];
   // attribute name indices must be the first resMapIds.length strings; rebuild pool with that guarantee
-  const nameStrs = ['theme', 'name', 'label', 'icon', 'versionCode', 'versionName', 'minSdkVersion', 'targetSdkVersion', 'exported', 'screenOrientation', 'extractNativeLibs', 'debuggable', 'foregroundServiceType', 'configChanges', 'launchMode', 'scheme', 'host', 'pathPrefix', 'permission'];
+  const nameStrs = ['theme', 'name', 'label', 'icon', 'versionCode', 'versionName', 'minSdkVersion', 'targetSdkVersion', 'exported', 'screenOrientation', 'extractNativeLibs', 'debuggable', 'foregroundServiceType', 'configChanges', 'launchMode', 'scheme', 'host', 'pathPrefix', 'permission', 'maxSdkVersion'];
   const all = [...nameStrs, ...strings.filter((s) => !nameStrs.includes(s))];
   const sp2 = stringPool(all);
   const j = (s) => sp2.idx.get(s);
@@ -150,8 +158,11 @@ export function writeManifest(spec) {
     A('targetSdkVersion', 0xffffffff, T_INT_DEC, spec.targetSdk ?? 35),
   ]));
   chunks.push(endEl(j('uses-sdk')));
-  for (const p of spec.permissions) {
-    chunks.push(startEl(j('uses-permission'), [A('name', j(p), T_STRING, j(p))]));
+  for (const p of perms) {
+    const pattrs = [A('name', j(p.name), T_STRING, j(p.name))];
+    // Ascending resource id: name (0x01010003) before maxSdkVersion (0x01010271), as aapt2 writes them.
+    if (p.maxSdkVersion !== undefined) pattrs.push(A('maxSdkVersion', 0xffffffff, T_INT_DEC, p.maxSdkVersion));
+    chunks.push(startEl(j('uses-permission'), pattrs));
     chunks.push(endEl(j('uses-permission')));
   }
   // <queries>: the packages this app may look up. Without it Android 11+ filters package visibility,

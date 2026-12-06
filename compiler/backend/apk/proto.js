@@ -13,6 +13,8 @@ const vf = (f, n) => Buffer.concat([key(f, 0), v(n)]);                    // var
 const lf = (f, buf) => Buffer.concat([key(f, 2), v(buf.length), buf]);    // length-delimited field
 const sf = (f, s) => lf(f, Buffer.from(s, 'utf8'));                       // string field
 
+import { withStorageSplit } from './permissions.js';
+
 const ANDROID_NS = 'http://schemas.android.com/apk/res/android';
 
 // Item builders (Item = oneof: ref=1, str=2, file=5, prim=7)
@@ -50,6 +52,7 @@ const A_NAME = 0x01010003, A_LABEL = 0x01010001, A_ICON = 0x01010002;
 const A_VERSION_CODE = 0x0101021b, A_VERSION_NAME = 0x0101021c;
 const A_MIN_SDK = 0x0101020c, A_TARGET_SDK = 0x01010270;
 const A_EXPORTED = 0x01010010, A_THEME = 0x01010000, A_FOREGROUND_SERVICE_TYPE = 0x01010599;
+const A_MAX_SDK_VERSION = 0x01010271; // android:maxSdkVersion, the ceiling on a <uses-permission>
 const A_SCREEN_ORIENTATION = 0x0101001e;
 const A_CONFIG_CHANGES = 0x0101001f, A_LAUNCH_MODE = 0x0101001d;
 const A_PERMISSION = 0x01010006;
@@ -65,8 +68,15 @@ export function writeManifestPb(spec) {
     attr(ANDROID_NS, 'minSdkVersion', String(spec.minSdk ?? 24), A_MIN_SDK, itemPrimInt(spec.minSdk ?? 24)),
     attr(ANDROID_NS, 'targetSdkVersion', String(spec.targetSdk ?? 35), A_TARGET_SDK, itemPrimInt(spec.targetSdk ?? 35)),
   ]);
-  const perms = spec.permissions.map((p) =>
-    elem('uses-permission', [attr(ANDROID_NS, 'name', p, A_NAME, itemStr(p))]));
+  // Same normalization as the APK writer (permissions.js), so an AAB and its APK declare the same
+  // app: same permission names, same android:maxSdkVersion ceilings.
+  const perms = withStorageSplit(spec.permissions).map((p) => {
+    const pattrs = [attr(ANDROID_NS, 'name', p.name, A_NAME, itemStr(p.name))];
+    if (p.maxSdkVersion !== undefined) {
+      pattrs.push(attr(ANDROID_NS, 'maxSdkVersion', String(p.maxSdkVersion), A_MAX_SDK_VERSION, itemPrimInt(p.maxSdkVersion)));
+    }
+    return elem('uses-permission', pattrs);
+  });
   const appAttrs = [];
   if (spec.themeResId) appAttrs.push(attr(ANDROID_NS, 'theme', '@android:style/Theme.DeviceDefault.NoActionBar', A_THEME, itemRef(spec.themeResId)));
   appAttrs.push(

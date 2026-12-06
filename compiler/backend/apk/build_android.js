@@ -57,7 +57,10 @@ export const CHANNEL_NEEDS = {
     permissions: ['android.permission.POST_NOTIFICATIONS'],
   },
   gps: {
-    permissions: ['android.permission.ACCESS_FINE_LOCATION'],
+    // Both, always. Android 12+ asks the user for precise or approximate location, and an app that
+    // declares only FINE gets no approximate option. COARSE is also what a location foreground
+    // service needs.
+    permissions: ['android.permission.ACCESS_FINE_LOCATION', 'android.permission.ACCESS_COARSE_LOCATION'],
   },
   work_enqueue: {
     // A scheduled job is persisted across a reboot, and setPersisted(true) without this permission
