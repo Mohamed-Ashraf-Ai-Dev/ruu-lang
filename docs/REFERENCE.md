@@ -1430,12 +1430,38 @@ The checker runs after type checking and before anything executes. Its codes are
 | E0703 | returning a reference to a local, or to a field of one |
 | E0704 | moving out of a borrowed place |
 | E0705 | assigning to a place while it is borrowed |
+| E0706 | reading a value that may not have been assigned yet |
+| E0707 | a reference that outlives the value it borrows |
 
 A borrow ends at the last use of the reference, so a temporary borrow lasts one statement. A
 move inside a branch is visible after the branch, unless that branch ends in `return` (the
 code after it is never reached from there, so `if done { return state; }` leaves `state` usable
 below), and a move inside a loop body does not escape
 the loop. `print` and `to_string` read their argument and never consume it.
+
+A reference cannot outlive the value it borrows. E0703 says that for `return`; E0707 says it for the
+other way out, a block. In
+
+```ruu
+var a: Vec<int32> = Vec::from([1]);
+var out = &a;
+{ let b = Vec::from([2, 3]); out = &b; }
+print(to_string(out.len()));
+```
+
+`out` names a dead value from the moment the block ends, so the read is `error[E0707]`. Reading it
+inside the block, declaring `b` outside it, or rebinding `out` before the first read are all fine.
+
+What E0707 does not refuse, and what that costs. A live reference passed to a function is allowed:
+nothing a callee can do extends a borrow's life except return it or store it through a reference,
+and the second is refused (`fn stash(h: &mut Holder, r: &Vec<int32>) { h.r = r; }` is E0707).
+Refusing every reference argument would reject ordinary code such as `f(&v)`, which is most
+programs, for no gain the two rules above do not already give. What is left open: a reference
+laundered through a call that returns one of its parameters (`let r = id(&b);`) has no origin this
+pass can follow, and a reference stored in a field of a struct *local* is not tracked, because only
+bindings whose type is a reference are. Those are the pass's stated limits, not silent holes: a
+program that does either can still hold a reference to a dead value, and nothing in the compiled
+output frees the value today, so it reads and leaks instead of crashing.
 
 ```ruu
 struct Doc { title: string }
