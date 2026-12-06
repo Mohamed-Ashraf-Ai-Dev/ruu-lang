@@ -925,7 +925,28 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
     // The dynamic bridge. Bridge.handle never throws and never returns an empty answer: it is
     // either "ok <value>" or "error <code> <detail>", and a batch answer is one line per op.
-if (svc.equals("finish")) {
+if (svc.equals("work_enqueue")) {
+      String[] f = rest.split("\\|", 2);
+      if (f.length < 1 || f[0].trim().length() == 0) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+      long delay = f.length > 1 ? parseLongOr(f[1].trim(), 0) : 0;
+      atomicWrite("chan_resp.txt", id + " " + Work.enqueue(this, f[0].trim(), delay));
+      return;
+    }
+    if (svc.equals("work_periodic")) {
+      String[] f = rest.split("\\|", 2);
+      if (f.length < 2) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+      atomicWrite("chan_resp.txt", id + " " + Work.periodic(this, f[0].trim(), parseLongOr(f[1].trim(), 0)));
+      return;
+    }
+    if (svc.equals("work_cancel")) {
+      atomicWrite("chan_resp.txt", id + " " + Work.cancel(this, rest.trim()));
+      return;
+    }
+    if (svc.equals("work_list")) {
+      atomicWrite("chan_resp.txt", id + " ok " + Work.list(this));
+      return;
+    }
+    if (svc.equals("finish")) {
       // How the router closes the app when its own stack is empty.
       runOnUiThread(this::finish);
       atomicWrite("chan_resp.txt", id + " ok");
@@ -1050,6 +1071,10 @@ if (svc.equals("finish")) {
 
   // The error a caller sees: the exception's simple name, plus the message when it has one, so a
   // failure names itself instead of saying "Exception".
+  private long parseLongOr(String s, long dflt) {
+    try { return Long.parseLong(s.trim()); } catch (Throwable t) { return dflt; }
+  }
+
   private String reason(Throwable t) {
     String m = t.getMessage();
     String n = t.getClass().getSimpleName();
@@ -1257,6 +1282,8 @@ if (svc.equals("finish")) {
     // A deep link that started the app: the uri goes into files/link.txt before the program runs, so
     // a program reads it with an ordinary file read and does not have to exist when the intent lands.
     atomicWrite("back.txt", "0");
+    // A scheduled job asks this to tell "the program is already running" from "nothing is running".
+    Work.appLive = true;
     try {
       Uri launch = getIntent() == null ? null : getIntent().getData();
       if (launch != null) { linkSeq = 1; atomicWrite("link.txt", "1 " + launch); }
@@ -1803,6 +1830,8 @@ if (svc.equals("finish")) {
   @Override public void onWindowFocusChanged(boolean has) { super.onWindowFocusChanged(has); step("window focus " + has); }
 
   @Override protected void onDestroy() {
+    // A scheduled job asks this to tell "the program is already running" from "nothing is running".
+    Work.appLive = false;
     // A wake lock that outlives the activity keeps the CPU up with nothing to do.
     try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Throwable ignored) { }
     super.onDestroy();
