@@ -232,7 +232,11 @@ jobs:
       # input service lags the boot broadcast - an unretryable flake inside the action.
       - name: Run both apps in the emulator and screenshot
         env:
-          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          # -camera-back emulated, not none: the alarm demo launches the camera app for a capture
+          # result, and with no camera device the app starts and then says "No back-facing camera
+          # found" and never returns, so the stage timed out on every run (47688386823, 47691653163)
+          # and would have stayed red forever. A stage that can never pass is noise, not a finding.
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated
         run: |
           bash .github/ci/emu-boot.sh
           bash tools/emu.sh
