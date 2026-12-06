@@ -228,6 +228,15 @@ signature, dex, arm64 `.so`; AAB: protobuf `AndroidManifest.xml`, `BundleConfig.
 layout, v1 JAR signature). The AAB has not been through Google's bundletool, and neither has
 been run on a phone.
 
+The debug key. A build with no `--keystore` signs with `~/.ruu/keystore/debug.json`, creating it
+on the first build, and prints that path on every build. That file is the app's identity on the
+phone: Android refuses to install a build signed with a different key over an installed app
+("app not installed"), so if the file is lost (a wiped Termux, a new phone) the only way out is to
+uninstall the app, losing its data. Back it up by copying the file somewhere that survives, for
+example `cp ~/.ruu/keystore/debug.json /sdcard/`, and put it back at the same path on the new
+machine before building. `RUU_KEYSTORE` points the default somewhere else; see
+docs/DEVICE-BUILDS.md.
+
 A static C library is called with an `extern "C"` declaration and `--link`:
 
     extern "C" fn mylib_add(a: int32, b: int32) -> int32;

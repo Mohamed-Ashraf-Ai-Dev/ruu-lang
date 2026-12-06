@@ -692,6 +692,9 @@ export async function buildAndroid(opts) {
       const k = keygen({ out: ksPath, alias: 'debug', cn: 'Ruu Debug' });
       log(`ruu keygen: generated debug key (${k.certSha256.slice(0, 16)}...) -> ${ksPath}`);
     }
+    // Said on every build that signs with the default key, not only the first: the key is the
+    // app's identity on the phone, and nothing else tells the user the file exists.
+    log(`ruu: signing with ${ksPath}. Keep a copy: without this file, builds can't update an installed app (see docs/DEVICE-BUILDS.md).`);
   }
   const { keyObj, cert } = loadKey({ keystorePath: ksPath, alias, passFile });
   const signed = signApkV2(zip, cdStart, cdEnd, keyObj, cert);
