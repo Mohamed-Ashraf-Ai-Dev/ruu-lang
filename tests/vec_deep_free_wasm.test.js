@@ -36,12 +36,31 @@ ${pushes}
 }
 fn main() { print("acc " + to_string(churn(200000))); }`;
 
-const WASM_RUN = `import { readFileSync } from 'node:fs';
+const WASM_RUN = `import { readFileSync, writeSync } from 'node:fs';
+// Known environment fact: node's stock WASI fd_write segfaults (exit 139) once memory has grown
+// past its starting pages. Measured on a leaking program at 120,000 to 250,000 x 8 pushes, and
+// not at 2,000,000. It is node's bug in a path Ruu does not ship - the generated program.mjs
+// overrides fd_write itself and survived the whole sweep - so this runner does the same, and a
+// red here means the module grew, not that node crashed on us.
 const { WASI } = await import('node:wasi');
 const wasi = new WASI({ version: 'preview1', args: ['program'], env: {}, preopens: {}, returnOnExit: true });
-const { instance } = await WebAssembly.instantiate(readFileSync(process.argv[2] + '/program.wasm'), { wasi_snapshot_preview1: wasi.wasiImport });
+let memory;
+const imports = { ...wasi.wasiImport };
+imports.fd_write = (fd, iovs, count, written) => {
+  const view = new DataView(memory.buffer);
+  let total = 0;
+  for (let i = 0; i < count; i++) {
+    const ptr = view.getUint32(iovs + i * 8, true), len = view.getUint32(iovs + i * 8 + 4, true);
+    writeSync(fd, new Uint8Array(memory.buffer, ptr, len));
+    total += len;
+  }
+  new DataView(memory.buffer).setUint32(written, total, true);
+  return 0;
+};
+const { instance } = await WebAssembly.instantiate(readFileSync(process.argv[2] + '/program.wasm'), { wasi_snapshot_preview1: imports });
+memory = instance.exports.memory;
 const code = wasi.start(instance);
-console.log('pages=' + instance.exports.memory.buffer.byteLength / 65536 + ' exit=' + code);`;
+console.log('pages=' + memory.buffer.byteLength / 65536 + ' exit=' + code);`;
 
 test('wasm: a Vec<Vec<int64>> with 8 inner Vecs frees all of them', (t) => {
   const a = getBackend('llvm').available();
