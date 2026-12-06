@@ -46,6 +46,45 @@ fn grid(cols: int64, rows: int64, steps: int64) -> (int64, int64) {
   return (physics::awake_bodies(&w), physics::sleeping_bodies(&w));
 }
 
+
+// Two identical 4x10 stacks, stepped through the adaptive iteration path, must stay bit for bit
+// identical: the extra iterations are chosen from the island's own state, so nothing in them may
+// depend on wall-clock, on iteration history, or on any reduction whose order could vary. The
+// 4x10 is the case that needs more than the base 10 iterations, so this exercises the path rather
+// than skipping past it, and cap_hit_islands is asserted above zero to prove it did.
+fn tall_world() -> physics::World {
+  var w = physics::new(0.0, 10.0);
+  physics::add_static_box(&mut w, 0.0, 10.0, 60.0, 1.0);
+  var i: int64 = 0;
+  while i < 40 {
+    let col = i % 4;
+    let row = i / 4;
+    physics::add_box(&mut w, -4.5 + (col as float64) * 1.02, 9.0 - (row as float64), 1.0, 1.0, 1.0);
+    i += 1;
+  }
+  return w;
+}
+
+fn same_worlds(steps: int64) -> (bool, int64) {
+  var a = tall_world();
+  var b = tall_world();
+  var i: int64 = 0;
+  while i < steps {
+    physics::step(&mut a, 1.0 / 60.0);
+    physics::step(&mut b, 1.0 / 60.0);
+    i += 1;
+  }
+  var same = true;
+  i = 1;
+  while i <= 40 {
+    if physics::x(&a, i) != physics::x(&b, i) { same = false; }
+    if physics::y(&a, i) != physics::y(&b, i) { same = false; }
+    if physics::angular_velocity(&a, i) != physics::angular_velocity(&b, i) { same = false; }
+    i += 1;
+  }
+  return (same, physics::cap_hit_islands(&a));
+}
+
 fn main() {
   var fails: int64 = 0;
   let steps: int64 = 300;
@@ -59,5 +98,8 @@ fn main() {
   fails += check("grid 4x10 (10 tall) is asleep within 300 steps", c10.0 == 0, "awake " + to_string(c10.0) + " asleep " + to_string(c10.1));
   let d10 = grid(10, 10, steps);
   fails += check("grid 10x10 (10 tall) is asleep within 300 steps", d10.0 == 0, "awake " + to_string(d10.0) + " asleep " + to_string(d10.1));
+  let d = same_worlds(200);
+  fails += check("two identical tall stacks stay bit for bit identical through the adaptive path",
+    d.0 && d.1 > 0, "identical " + to_string(d.0) + " cap_hit_islands " + to_string(d.1));
   print("FAILS " + to_string(fails));
 }
