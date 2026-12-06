@@ -277,8 +277,8 @@ fn run_ui() {
   // Self-diagnosis for the one screenshot after a build: p1 = the footer leaf carries the pad
   // its text is drawn inside, b1 = the theme button carries the pad its label is drawn inside.
   // Both are layout facts, so the numbers and the picture cannot disagree.
-  let foot0 = chrome.children[2];
-  let btn0 = chrome.children[0].children[1];
+  let foot0 = &chrome.children[2];
+  let btn0 = &chrome.children[0].children[1];
   var padok: int64 = 0;
   if foot0.pad.l >= 12 { padok = 1; }
   // the button is a leaf that carries its own text, so its pad is what insets the label
