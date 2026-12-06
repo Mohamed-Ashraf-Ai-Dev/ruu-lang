@@ -106,7 +106,9 @@ function drainQueue() {
   }
 }
 
+let said = false;
 setInterval(() => {
+  if (!said) { said = true; console.log('ready'); }
   drainQueue();
   const req = rd('chan_req.txt');
   if (!req || req === lastReq) return;
