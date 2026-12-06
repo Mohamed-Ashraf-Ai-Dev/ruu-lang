@@ -616,6 +616,7 @@ shapeprobe_stage
 tombstone_check() { # tombstone_check <what certainly aborted> <package>
   local what=$1 pkg=$2 short uid image flavor crash tied list drop
   local crash_seen=0 file_seen=0 drop_seen=0 denied=0
+  local sig code addr abort_msg evidence
   # /data/tombstones needs root; an emulator without Play services grants it. A playstore image
   # refuses, and then the image is what to name rather than recording "refused" as though the
   # tombstone did not exist. Root is not the only route: the crash buffer needs none.
@@ -625,8 +626,10 @@ tombstone_check() { # tombstone_check <what certainly aborted> <package>
   uid=$(adb shell id -u 2>/dev/null | tr -d '\r')
   image=$(adb shell getprop ro.build.flavor 2>/dev/null | tr -d '\r')
   flavor=$(adb shell getprop ro.product.name 2>/dev/null | tr -d '\r')
-  # Linux truncates a task name to 15 characters, so the package is matched by that prefix as well as
-  # in full: the fatal line prints the truncated name in parentheses.
+  # Linux truncates a task name to 15 characters, and the fatal line prints the truncated name in
+  # parentheses, so the package is matched by that prefix as well as in full: matching the full
+  # package alone would find nothing forever and report it as "no crash", which is the same shape as
+  # the filestat matcher that could never match a logcat-prefixed line.
   short=$(printf '%s' "$pkg" | cut -c1-15)
   crash=$(adb logcat -d -b crash -v brief 2>/dev/null | tr -d '\r')
   tied=$(printf '%s\n' "$crash" | grep -F 'Fatal signal' | grep -F "$short" | tail -3)
@@ -648,18 +651,31 @@ tombstone_check() { # tombstone_check <what certainly aborted> <package>
   case "$list" in *tombstone_0*) file_seen=1 ;; esac
   case "$list" in *[Pp]ermission\ denied*) denied=1 ;; esac
   [ -n "$drop" ] && drop_seen=1
+  # The one piece of platform evidence a missing tombstone leaves. The libc fatal line carries the
+  # signal and the code; the same block carries the fault address for a memory fault and the abort
+  # message for an abort. Printed with the verdict, because the alternative is a reader who has to
+  # open a log to find out what happened - and a file nobody opens is the same as a file we never
+  # wrote.
+  sig=$(printf '%s\n' "$tied" | grep -o 'Fatal signal [0-9]* ([A-Z0-9_]*)' | head -1)
+  code=$(printf '%s\n' "$tied" | grep -o 'code -\?[0-9]* ([A-Z0-9_]*)' | head -1)
+  addr=$(printf '%s\n' "$crash" | grep -o 'fault addr 0x[0-9a-f]*' | head -1)
+  abort_msg=$(printf '%s\n' "$crash" | grep -m1 'Abort message' | sed 's/.*Abort message: *//' | cut -c1-160)
+  evidence=${sig:-Fatal signal, unparsed}
+  if [ -n "$code" ]; then evidence="$evidence, $code"; fi
+  if [ -n "$addr" ]; then evidence="$evidence, $addr"; fi
+  if [ -n "$abort_msg" ]; then evidence="$evidence, abort message $abort_msg"; fi
   if [ "$crash_seen" = 1 ]; then
     if [ "$file_seen" = 1 ]; then
       echo "tombstone check: $what aborted, the crash buffer carries the kernel's fatal signal for $pkg, and /data/tombstones holds a tombstone (uid ${uid:-unknown} on '${image:-unknown}')" | tee -a "$SHOTS/taps.txt"
     elif [ "$drop_seen" = 1 ]; then
       echo "tombstone check: $what aborted, the crash buffer carries the kernel's fatal signal for $pkg, and there is no tombstone file (uid ${uid:-unknown} on '${image:-unknown}') - the record is in dropbox SYSTEM_TOMBSTONE instead, which is where this image puts it" | tee -a "$SHOTS/taps.txt"
     else
-      echo "::warning::tombstone check: $what aborted and the crash buffer carries the kernel's fatal signal for $pkg, so the handler did restore the default disposition and re-raise; no tombstone file and no dropbox record exist (uid ${uid:-unknown} on '${image:-unknown}'), which is a fact about tombstone writing on this image and not a failure of the re-raise" | tee -a "$SHOTS/taps.txt"
+      echo "::warning::tombstone check: $what aborted and the crash buffer carries the kernel's fatal signal for $pkg ($evidence), so the handler did restore the default disposition and re-raise; no tombstone file and no dropbox record exist (uid ${uid:-unknown} on '${image:-unknown}'), so the platform kept no tombstone of this crash and the line above is the only record of it - a fact about tombstone writing on this image, not a failure of the re-raise" | tee -a "$SHOTS/taps.txt"
     fi
     return 0
   fi
   if [ "$file_seen" = 1 ] || [ "$drop_seen" = 1 ]; then
-    echo "::warning::tombstone check: $what aborted and a tombstone exists (file: $file_seen, dropbox: $drop_seen) but no crash-buffer line names $short, so the tombstone is a crash on this image that cannot be tied to this abort - the crash buffer is not reporting it" | tee -a "$SHOTS/taps.txt"
+    echo "::warning::tombstone check: INCONCLUSIVE for this abort - $what aborted and a tombstone exists (file: $file_seen, dropbox: $drop_seen) but no crash-buffer line names $short, so this run proves nothing about the re-raise" | tee -a "$SHOTS/taps.txt"
     return 0
   fi
   if [ "$denied" = 1 ]; then
