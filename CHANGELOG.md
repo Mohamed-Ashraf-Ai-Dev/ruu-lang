@@ -48,6 +48,11 @@ the two Unreleased sections below, plus the Android platform surface and the ref
   answers inside the wait, a connect that never sends a first byte, a gap longer than the wait
   mid-body, a refused port (`net::connect`, never a timeout), and the two bad waits. The same file
   checks the net codes the docs list against the strings the three implementations raise.
+  Two codes moved with this, both because one condition should have one code: `net::tcp_connect`
+  answers `std::bad_arg` for a port outside 1..65535 (it answered `net::bad_arg`), and the browser
+  build answers `net::unsupported_backend` for a net call it cannot serve (it answered
+  `net::unsupported`). A caller that catches `std::bad_arg`, or `net::unsupported_backend`, now
+  gets both without having to know which namespace a particular function picked.
 
 - **The three opt-in `<application>` attributes reach both outputs, and a soft-input mode is the
   int Android reads.** `--allow-backup`/`--no-allow-backup`, `--large-heap` and `--soft-input` (and

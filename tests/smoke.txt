@@ -12,6 +12,7 @@ js-stack-trap
 native_perf2
 nested_exhaustiveness
 net_tcp
+net_timeout
 network
 no_network_imports
 nul_literal_native

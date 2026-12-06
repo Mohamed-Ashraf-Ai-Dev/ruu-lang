@@ -17112,7 +17112,7 @@ char* ruu_std_net_dns_resolve(const char* hostin) {
   return std_ok_ptr(dup_range(out, strlen(out)));
 }
 char* ruu_std_net_tcp_connect(const char* hostin, int64_t port) {
-  if (port < 1 || port > 65535) return std_err("net::bad_arg", "the port must be 1..65535");
+  if (port < 1 || port > 65535) return std_err("std::bad_arg", "the port must be 1..65535");
   char host[256];
   int chk = net_check_host(hostin, host, sizeof host);
   if (chk == -2) return std_err("net::denied", g_net_msg);

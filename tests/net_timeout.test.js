@@ -110,13 +110,11 @@ test('the documented net codes are the ones the code raises, and net::timeout is
   // not a code, so the signatures say which strings are names and the rest are codes.
   const { SIGNATURES } = await import('../std/signatures.js');
   const raised = new Set([...sources.matchAll(/['"]((?:net|std)::[a-z_]+)['"]/g)].map((m) => m[1]));
-  // Two codes are raised today that the docs do not list, and both look like a slip next to the
-  // documented ones: llvm's tcp_connect answers net::bad_arg for a bad port where every other bad
-  // argument is std::bad_arg, and the browser build answers net::unsupported where the documented
-  // code for "this backend has none" is net::unsupported_backend. Changing either alters the
-  // output of a program that already hits it, so they are listed here and reported rather than
-  // changed in this batch.
-  const PENDING = new Set(['net::bad_arg', 'net::unsupported']);
-  const undocumented = [...raised].filter((c) => c.startsWith('net::') && !(c in SIGNATURES) && !codes.includes(c) && !PENDING.has(c));
+  const undocumented = [...raised].filter((c) => c.startsWith('net::') && !(c in SIGNATURES) && !codes.includes(c));
   assert.deepEqual(undocumented, []);
+  // One condition, one code: a bad argument is std::bad_arg wherever it happens, and "this backend
+  // has none" is net::unsupported_backend. Both used to have a private spelling, which is how a
+  // caller ends up catching the wrong namespace.
+  assert.ok(!sources.includes('net::bad_arg'), 'a bad argument is std::bad_arg, not net::bad_arg');
+  assert.ok(!sources.includes("'net::unsupported'") && !sources.includes('"net::unsupported"'), 'an unavailable backend is net::unsupported_backend');
 });

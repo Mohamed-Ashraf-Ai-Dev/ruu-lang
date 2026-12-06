@@ -12,6 +12,7 @@ Counts come from `reg.define(` in `std/*.js` and `pub fn` in `compiler/stdruu/*.
 
 | What | Where | Commit |
 |---|---|---|
+| `net::tcp_connect` answers `std::bad_arg` for a bad port and the browser build answers `net::unsupported_backend`: one condition, one code, and a test that reads the documented net codes against the strings the implementations raise, both directions | `compiler/backend/llvm.js`, `compiler/backend/runtime.js`, `tests/net_timeout.test.js` | 53e0f5f |
 | `net::` waits: `net::http_get_ms`, `net::http_post_ms` and `net::https_get_ms` on all four surfaces, the wait on the socket, `net::timeout` replaced by `std::timeout` with the wait in the message | `std/network.js`, `compiler/backend/runtime.js`, `compiler/backend/llvm.js`, `tests/net_timeout.test.js` | c58671c |
 | The std differential's hand-kept list of accepted llvm natives replaced by a check that a lowering name has a C body in `RUU_RT_C`; it had drifted, reporting `fs::read_range` and `io::flush` as unimplemented. The coverage floor now measures the unfiltered reachable set | `tests/std_differential.test.js` | 6fe9e0b |
 | `float::` reduced to the 21 exact functions; the 17 transcendentals moved to pure Ruu `fmath`, bit-identical on all four backends | `std/float.js`, `compiler/stdruu/fmath.ruu` | 8886549 |

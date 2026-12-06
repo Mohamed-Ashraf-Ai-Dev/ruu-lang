@@ -3164,7 +3164,7 @@ const netParseReply = (buf) => {
   try { return new TextDecoder('utf-8', { fatal: true }).decode(body); } catch { throw new BadArg('net::not_utf8', 'the body is not valid UTF-8 text without NUL bytes'); }
 };
 const netCallRaw = (method, url, body, ms) => {
-  if (!IS_NODE) throw new BadArg('net::unsupported', 'net is not available in the browser build');
+  if (!IS_NODE) throw new BadArg('net::unsupported_backend', 'net is not available in the browser build');
   const wait = netCheckTimeout(ms === undefined ? NET_TIMEOUT_MS : ms);
   const u = netParseUrl(url);
   if (!netAllow.includes(u.host)) throw new BadArg('net::denied', `host not allowed: ${u.host} (allow it with --net-allow=${u.host})`);
