@@ -227,3 +227,20 @@ test('a borrow stored in a tuple keeps the borrowed place alive', () => {
   // the borrow ends at the tuple's last use, so a later write is fine
   ok(R + main('var x = 1; let p = (&x, 2); print(to_string(*p.0)); x = 4; print(to_string(x));'));
 });
+
+test('a borrow ends with the block that declared it', () => {
+  // A binding the block never uses again has no last use, and its borrow used to look live to the
+  // end of the enclosing block: `{ let r = &x; } x = 2;` was refused. Nothing outside the block can
+  // name r, so nothing outside can read through the borrow.
+  ok(main('var x = 1; { let r = &x; } x = 2; print(to_string(x));'));
+  ok(main('var x = 1; { let r = &mut x; *r = 3; } x = 2; print(to_string(x));'));
+  // A borrow that leaves through the block's own value is handed to whatever binds that value.
+  assert.deepEqual(codes(main('var x = 1; let y = { let r = &x; r }; x = 2; print(to_string(*y));')), ['E0705']);
+  ok(main('var x = 1; let y = { let r = &x; r }; print(to_string(*y));'));
+});
+
+test('a borrow that leaves a loop body through break ends with the body', () => {
+  ok(main('var x = 1; var i = 0; while i < 3 { let r = &x; i = i + 1; if i > 1 { break; } } x = 2; print(to_string(x));'));
+  // a borrow owned by an outer binding still reaches the loop exit
+  assert.deepEqual(codes(main('var x = 1; var i = 0; let r = &x; while i < 3 { i = i + 1; if i > 1 { break; } } x = 2; print(to_string(*r));')), ['E0705']);
+});

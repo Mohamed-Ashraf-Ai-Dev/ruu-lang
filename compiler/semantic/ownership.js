@@ -34,6 +34,8 @@ const isRefNode = (p) => !!p.ref || p.ty?.type === 'RefType' || p.ty?.k === 'ref
 const unopt = t => t?.k === 'opt' ? unopt(t.inner) : t;
 const carriesRef = t => unopt(t)?.k === 'ref';
 const carriesTuple = t => unopt(t)?.k === 'ref' ? carriesTuple(unopt(t).inner) : ['tuple', 'array', 'named'].includes(unopt(t)?.k);
+// Every origin a value carries, including the ones inside its tuple parts.
+const deepOrigins = (parts) => (parts ?? []).flatMap((p) => [...p.origins, ...deepOrigins(p.parts)]);
 
 export function checkOwnership(program, env, opts = {}) {
   const o = new Ownership(env, opts.file ?? null);
@@ -267,6 +269,20 @@ class Ownership {
       this.endStatement(i);
     });
     if (b.tail) { this.expr(b.tail, true); this.refValues.set(b, this.origins(b.tail)); this.tupleValues.set(b, this.tupleParts(b.tail)); this.targetValues.set(b, this.targets(b.tail)); }
+    // A borrow owned by a binding this block declared dies with the block: nothing outside can
+    // name that binding, so nothing outside can read through the borrow. Keeping it was a false
+    // positive - `{ let r = &x; } x = 2;` refused the write - because a binding the block never
+    // uses again has no last use, and its borrow then looked live to the end of the enclosing block.
+    // The exception is a borrow the block's own value carries out (`let y = { let r = &x; r };`): it
+    // is handed to whatever binds that value, which owns it from there. The comparison is by
+    // binding, not by name, so a shadowing declaration ends its own borrow and leaves the outer
+    // binding's alone.
+    const escaping = b.tail ? [...this.origins(b.tail), ...deepOrigins(this.tupleParts(b.tail))] : [];
+    this.state.borrows = this.state.borrows.filter((x) => {
+      if (x.owner === null || savedLocals.get(x.owner) === x.ownerBinding) return true;
+      if (escaping.some((o) => Ownership.overlaps(x.place, o.place))) { x.owner = null; x.ownerBinding = undefined; return true; }
+      return false;
+    });
     this.lastUse = savedLast;
     this.locals = savedLocals;
   }
@@ -349,13 +365,22 @@ class Ownership {
   // iteration left behind, so moving an outer variable in the body is caught as
   // already-moved on the next iteration.
   loopBody(fn) {
+    // The bindings that exist at the loop's entry: a borrow owned by one of these can outlive the
+    // body (the loop may run again and the binding is still nameable), and one owned by a binding
+    // the body declared cannot.
+    const entry = new Map(this.locals);
     this.inLoop(() => {
       const breaks = this.loopBreaks[this.loopBreaks.length - 1];
       this.withChild(fn);
       this.withChild(fn);
       for (const snap of breaks) {
         for (const [k, v] of snap.moved) if (!this.state.moved.has(k)) this.state.moved.set(k, v);
-        for (const b of snap.borrows) if (!this.state.borrows.includes(b)) this.state.borrows.push(b);
+        for (const b of snap.borrows) {
+          // `while c { let r = &x; if d { break; } }` does not leave x borrowed after the loop:
+          // the borrow left the body through break, but the binding that owns it did not.
+          if (b.owner !== null && entry.get(b.owner) !== b.ownerBinding) continue;
+          if (!this.state.borrows.includes(b)) this.state.borrows.push(b);
+        }
       }
     });
   }
@@ -363,10 +388,7 @@ class Ownership {
   stmt(s) {
     switch (s.type) {
       case 'Let': {
-        if (s.init) {
-          this.expr(s.init, true);
-          if (s.init.type === 'Borrow') this.markBorrowOwner(s.init, s.name);
-        }
+        if (s.init) this.expr(s.init, true);
         const t = s.init?.ty ?? null;
         if (s.pattern) {
           for (const [i, pat] of (s.pattern.elems ?? []).entries()) {
@@ -383,6 +405,10 @@ class Ownership {
         }
         const binding = { ty: t, isRef: t?.k === 'ref', isParam: false };
         this.locals.set(s.name, binding);
+        // `let r = &x` keeps x borrowed until r's last use. Marked after the binding exists, so the
+        // borrow records the binding itself: a shadowing declaration is then a different owner, and
+        // the end of the block can tell which borrows die with it.
+        if (s.init?.type === 'Borrow') this.markBorrowOwner(s.init, s.name);
         if (binding.isRef) this.state.targets.set(binding, this.targets(s.init));
         if (carriesRef(t)) this.state.refs.set(binding, this.origins(s.init));
         if (carriesTuple(t)) this.state.tuples.set(binding, this.tupleParts(s.init));
@@ -443,7 +469,7 @@ class Ownership {
   // A `let r = &x;` keeps x borrowed until r is last used.
   markBorrowOwner(e, name) {
     const b = this.state.borrows[this.state.borrows.length - 1];
-    if (b && b.owner === null) b.owner = name;
+    if (b && b.owner === null) { b.owner = name; b.ownerBinding = this.locals.get(name); }
   }
 
   // The origins a reference argument lends to a call's result: a reference local carries
@@ -468,7 +494,10 @@ class Ownership {
   ownBorrows(name, origins) {
     const places = [...origins].map((o) => o.place);
     for (const b of this.state.borrows) {
-      if (b.owner === null && places.some((p) => Ownership.overlaps(b.place, p))) b.owner = name;
+      if (b.owner === null && places.some((p) => Ownership.overlaps(b.place, p))) {
+        b.owner = name;
+        b.ownerBinding = this.locals.get(name);
+      }
     }
   }
 
