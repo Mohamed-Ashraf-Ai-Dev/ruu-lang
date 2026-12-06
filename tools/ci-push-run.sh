@@ -94,6 +94,32 @@ else
   say "       NO Google account is signed in on this image"
 fi
 
+# The clock and the network, asked of the device rather than of the runner. A skewed clock makes the
+# installation request a 401 that surfaces inside the app as AUTHENTICATION_FAILED, and a device with no
+# working DNS looks exactly like an app that cannot register. Both are cheap to rule out and impossible
+# to see from the app's own files.
+say "clock and network, from the device:"
+{
+  echo "--- adb shell date"
+  "$adb" shell date 2>&1 | tr -d '\r'
+  echo "--- settings get global auto_time"
+  "$adb" shell settings get global auto_time 2>&1 | tr -d '\r'
+  echo "--- settings get global auto_time_zone"
+  "$adb" shell settings get global auto_time_zone 2>&1 | tr -d '\r'
+  echo "--- ping -c 2 8.8.8.8"
+  "$adb" shell ping -c 2 -W 3 8.8.8.8 2>&1 | tr -d '\r'
+  echo "--- ping -c 2 firebaseinstallations.googleapis.com (this is the DNS test)"
+  "$adb" shell ping -c 2 -W 3 firebaseinstallations.googleapis.com 2>&1 | tr -d '\r'
+  echo "--- getprop net.dns1"
+  "$adb" shell getprop net.dns1 2>&1 | tr -d '\r'
+} >"$out/clock-network.txt" 2>&1
+sed 's/^/       /' "$out/clock-network.txt" | head -40
+if grep -qE '2 (packets )?received|2 received' "$out/clock-network.txt"; then
+  say "       the device reached the network"
+else
+  say "       THE DEVICE DID NOT REACH THE NETWORK on this run - a token failure here says nothing about the project"
+fi
+
 if [ ! -f "$apk" ]; then
   echo "::error::PUSH_APK is set to $apk, which does not exist"
   exit 2
