@@ -101,8 +101,11 @@ const KNOWN_FLAGS = new Set(['-v', '-h', '--help', '--wasm', '--report-gate', '-
   '--registry', '--rev', '--name', '--port',
   '--package', '--icon', '--permission', '--type', '--keystore', '--key-alias', '--keystore-pass-file', '--version-code', '--version-name', '--cn', '--alias', '--force',
   '--include-dependencies', '--test-steps', '--test-timeout-ms', '--warn', '--links', '--queries',
+  // Documented in the android build's usage line and rejected here until the AAB audit: a flag the
+  // usage line offers and the parser refuses is a feature nobody can reach from the command line.
+  '--no-fullscreen', '--soft-input', '--allow-backup', '--no-allow-backup', '--large-heap',
 ]);
-const NO_VALUE_FLAGS = new Set(['-v', '-h', '--help', '--wasm', '--version', '--lto', '--check', '--quiet', '--deps-only', '--fs-open', '--include-dependencies', '--android-gfx', '--no-fullscreen', '--report-gate', '--full-bleed', '--force', '--warn']);
+const NO_VALUE_FLAGS = new Set(['-v', '-h', '--help', '--wasm', '--version', '--lto', '--check', '--quiet', '--deps-only', '--fs-open', '--include-dependencies', '--android-gfx', '--no-fullscreen', '--report-gate', '--full-bleed', '--force', '--warn', '--allow-backup', '--no-allow-backup', '--large-heap']);
 for (const f of flags) {
   const name = f.includes('=') ? f.slice(0, f.indexOf('=')) : f;
   if (!KNOWN_FLAGS.has(name) && !KNOWN_FLAGS.has(f)) {
@@ -122,7 +125,7 @@ for (const f of flags) {
   // stray positional: the value is silently dropped and the program runs with no grant at all.
   // Refuse the space form by name instead of ignoring it.
   const VALUE_FLAGS = new Set(['--out', '--backend', '--target', '--mode', '--registry', '--rev', '--name', '--fs-root', '--link', '--jni-class', '--port', '--test-steps', '--test-timeout-ms',
-    '--net-allow', '--cap', '--allow', '--module-root', '--advisories', '--package', '--keystore', '--key-alias', '--keystore-pass-file', '--version-code', '--version-name', '--cn', '--alias', '--icon', '--permission', '--type', '--links', '--queries', '--soft-input', '--allow-backup', '--no-allow-backup', '--large-heap']);
+    '--net-allow', '--cap', '--allow', '--module-root', '--advisories', '--package', '--keystore', '--key-alias', '--keystore-pass-file', '--version-code', '--version-name', '--cn', '--alias', '--icon', '--permission', '--type', '--links', '--queries', '--soft-input']);
   if (!f.includes('=') && VALUE_FLAGS.has(f)) {
     console.error(`ruu: ${f} needs a value, as ${f}=<value>`);
     process.exit(2);

@@ -95,6 +95,23 @@ test('a misspelled flag is an error, not a silent no-op', () => {
   assert.equal(afterDash.status, 0, afterDash.stderr);
 });
 
+test('every switch the android build documents is accepted by the parser', () => {
+  // The usage line offers these and the parser refused four of them as unknown options, so a
+  // documented switch was unreachable from the command line: only a ruu.json beside the program
+  // could set it. The app path is missing on purpose, so the run stops after parsing and the test
+  // stays fast without a native toolchain.
+  const missing = join(dir, 'no-such-app.ruu');
+  for (const flag of ['--no-fullscreen', '--report-gate', '--full-bleed', '--allow-backup', '--no-allow-backup', '--large-heap', '--soft-input=adjustResize']) {
+    const r = run('build', 'android', missing, '--package=dev.ruu.guard', '--type=debug-apk', flag, '--out=' + join(dir, 'guard-out'));
+    assert.doesNotMatch(r.stderr, /unknown option/, `${flag} is documented but was rejected`);
+    assert.doesNotMatch(r.stderr, /needs a value/, `${flag} was treated as needing a value`);
+  }
+  // a value written on a switch is refused rather than swallowed as if it meant something
+  const valued = run('build', 'android', missing, '--package=dev.ruu.guard', '--type=debug-apk', '--large-heap=true');
+  assert.equal(valued.status, 2);
+  assert.match(valued.stderr, /--large-heap takes no value/);
+});
+
 test('--help still prints the usage text', () => {
   const r = spawnSync(process.execPath, ['bin/ruu.js', '--help'], { encoding: 'utf8' });
   assert.match(r.stderr + r.stdout, /usage: ruu/);

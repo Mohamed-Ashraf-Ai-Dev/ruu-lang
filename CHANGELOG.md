@@ -16,6 +16,15 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   (`adjustResize` is 0x10), an unknown name is refused with the list of real ones, and a test builds
   the APK and the bundle from one project and reads the attribute back out of each.
 
+- **The android build's own switches reach the build.** `--no-fullscreen`, `--allow-backup`,
+  `--no-allow-backup`, `--large-heap` and `--soft-input` were in the usage line and in the code that
+  reads them, but the argument parser rejected every one as `unknown option` because they were never
+  added to its list of known flags: from the command line the switches did not exist, and only a
+  `ruu.json` beside the program could set them. `--no-fullscreen` was in the list of flags that take
+  no value and still refused, and the other three were listed as value-taking, so even a parser that
+  knew them would have demanded `--large-heap=<something>`. All five parse now, a value on a switch
+  is refused by name, and a test runs the real command line with each documented switch.
+
 - **A console transcript is a session the build runs.** The shell sessions on
   `docs/REFERENCE.md` and `docs/PACKAGES.md` (`$ ruu run hello.ruu` and the text under it) were the
   last place a page could show a command nothing executed. `tests/docs_transcripts.test.js` now
