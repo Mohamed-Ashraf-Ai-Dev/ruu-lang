@@ -132,11 +132,14 @@ fi
 PKG_DUMP=$("$ADB" shell dumpsys package "$PKG" 2>/dev/null | tr -d '\r')
 # dumpsys prints the value quoted (Scheme: "ruudemo"); accept both spellings.
 if ! printf '%s' "$PKG_DUMP" | grep -Eqi "Scheme: \"?$EXPECT_SCHEME\"?"; then
-  say "SKIP: $PKG does not declare the $EXPECT_SCHEME:// link scheme, so it is not examples/android-lifecycle"
-  say "SKIP: nothing asserted; run this job with device-test-example: examples/android-lifecycle"
+  say "FAIL: $PKG does not declare the $EXPECT_SCHEME:// link scheme, so it is not examples/android-lifecycle"
+  say "FAIL: nothing was asserted; run this job with device-test-example: examples/android-lifecycle"
   printf '%s' "$PKG_DUMP" > "$SHOTS/package-dump.txt"
-  say "== result: 0 passed, 0 failed, 0 unproven (skipped: $PKG is not $EXPECT_PKG)"
-  exit 0
+  # Not a skip. A skip reads as "not applicable" and the run reports success having tested nothing,
+  # which is how this suite reported "0 passed, 0 failed" for four dispatches while never running.
+  # The wrong APK is a wiring defect in the job, and the job has to see it as red.
+  say "== result: 0 passed, 1 failed, 0 unproven (failed: $PKG is not $EXPECT_PKG)"
+  exit 1
 fi
 pass "the package $PKG is installed"
 
