@@ -26,19 +26,16 @@ const DEJAVU = '/tmp/realfont/DejaVuSans.ttf';
 
 function build(dir) {
   for (const f of ['ttf.ruu', 'paths.ruu', 'gfx.llvm.ruu']) {
-    const from = f === 'ttf.ruu' ? join(repo, 'examples/kit-demo', f) : join(repo, 'engine/gpu', f);
+    const from = f === 'ttf.ruu' ? join(repo, 'compiler/stdruu', f) : join(repo, 'engine/gpu', f);
     copyFileSync(from, join(dir, f));
   }
   copyFileSync(join(repo, 'compiler/stdruu/sysfont.ruu'), join(dir, 'sysfont.ruu'));
   copyFileSync(join(repo, 'compiler/stdruu/itemize.ruu'), join(dir, 'itemize.ruu'));
   copyFileSync(join(repo, 'tests/fallback_cases/chain_cases.ruu'), join(dir, 'prog.ruu'));
   writeFileSync(join(dir, 'ruu.json'), JSON.stringify({ name: 'sysfont_fixture', version: '0.1.0', entry: 'prog.ruu' }));
-  const o = join(dir, 'libshimenv.a'), c = join(dir, 'shim_env.o');
-  const cc = spawnSync(zig, ['cc', '-O2', '-c', join(repo, 'fb', 'shim_env.c'), '-o', c], { encoding: 'utf8' });
-  assert.equal(cc.status, 0, cc.stderr);
-  const ar = spawnSync('ar', ['rcs', o, c], { encoding: 'utf8' });
-  assert.equal(ar.status, 0, ar.stderr);
-  const b = spawnSync(process.execPath, [join(repo, 'bin/ruu.js'), 'build', 'prog.ruu', '--backend=llvm', `--link=${o}`, '--fs-open', '-o', join(dir, 'p')], { encoding: 'utf8', cwd: dir, timeout: 180000 });
+  // No shim: ttf, sysfont and itemize reach no canvas since ttf's outlines moved to ttfpath, so this
+  // program declares no extern "C" function and the compiler refuses a --link it has no use for.
+  const b = spawnSync(process.execPath, [join(repo, 'bin/ruu.js'), 'build', 'prog.ruu', '--backend=llvm', '--fs-open', '-o', join(dir, 'p')], { encoding: 'utf8', cwd: dir, timeout: 180000 });
   assert.equal(b.status, 0, b.stderr);
   const r = spawnSync(join(dir, 'p', 'program'), [], { encoding: 'utf8', cwd: dir, timeout: 60000 });
   assert.equal(r.status, 0, r.stderr);

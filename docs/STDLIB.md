@@ -727,6 +727,8 @@ triples in 1/256 px), `measure_rtl`, `measure_ltr`, `wrap_ltr`, `wrap_rtl`, `sha
 
 `shapedraw` (imports `shape`, `gfx`, `paths`; llvm targets only): `draw_rtl`, `draw_ltr`,
 `draw_paragraph_ltr`, `draw_paragraph_rtl`. These were `shape::draw_*`; the ink is byte-identical.
+`ttf` helpers `gb`, `i16`, `i32`, `rdiv`, `isqrt64`, `subr_bias`, `idx_count`, `idx_start`, `idx_len` and `cff_private` are `pub` only so `ttfpath` can call them. They are the module's internal surface, exposed for `ttfpath`, not API: do not call them from a program, and expect their signatures to change without notice.
+
 `ttfpath` (imports `ttf` and `paths`): `glyph_path`, `cff_glyph_path`, `cff_glyph_ok`, the outline of a glyph as
 a `paths::Path`. They were `ttf::` functions; `ttf` itself now reaches no canvas.
 A program that still calls `shape::draw_ltr` or `ttf::glyph_path` fails to compile with a located unknown-function error.
