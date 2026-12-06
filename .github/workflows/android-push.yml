@@ -171,9 +171,14 @@ jobs:
           # poll - where grep matches nothing because the app has not printed the line yet - would
           # fail the step under -e and pipefail. Run 47652056706 died here eleven seconds after the
           # launch, before the first sleep, with no output at all.
-          for _ in $(seq 1 60); do
+          # One line per pass, with the elapsed seconds. Run 47652056706 died eleven seconds in and
+          # printed nothing, which in the log looks the same as a loop that ran clean and fast; the
+          # only way to tell a silent death from a working loop was to read the YAML.
+          token_start=$SECONDS
+          for pass in $(seq 1 60); do
             TOKEN=$(timeout 30 adb -s emulator-5554 logcat -d 2>/dev/null | tr -d '\r' | grep -o 'TOKEN=[^ ]*' | tail -1 | cut -d= -f2- || true)
-            [ -n "$TOKEN" ] && break
+            if [ -n "$TOKEN" ]; then echo "TOKEN= line appeared at $((SECONDS - token_start))s, pass $pass"; break; fi
+            echo "poll $pass/60 at $((SECONDS - token_start))s: no TOKEN= line yet"
             sleep 2
           done
           timeout 30 adb -s emulator-5554 logcat -d > logs/logcat-token.txt 2>/dev/null || true
