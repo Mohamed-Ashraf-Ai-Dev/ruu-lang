@@ -1358,8 +1358,8 @@ function resultReturnsFresh(g, fnDecl, depth = 0) {
   return ok && seen > 0;
 }
 
-function onlyPlainReads(name, nodes) {
-  let mentions = 0, allowed = 0, ok = true;
+function onlyPlainReads(name, nodes, selfAppend = false) {
+  let mentions = 0, allowed = 0, ok = true, appends = 0;
   const seen = new Set();
   const isS = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
   const walk = (n) => {
@@ -1367,6 +1367,18 @@ function onlyPlainReads(name, nodes) {
     seen.add(n);
     if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
     if (FREE_DENY.has(n.type)) { ok = false; return; }
+    // `s = s + x` and `s += x` write the local through the append state cell and keep no pointer, so
+    // with selfAppend they count as two reads of the name (the target and the left operand) instead of
+    // as a store that escapes it. Any other assignment to the name still vetoes, and so does an append
+    // whose left operand is not the name itself.
+    if (selfAppend && n.type === 'Assign' && isS(n.target)) {
+      const appending = n.op === '+=' || (n.op === '=' && n.value && n.value.type === 'Binary' && n.value.op === '+' && isS(n.value.left));
+      if (!appending) { ok = false; return; }
+      appends++;
+      mentions += 2; allowed += 2;
+      walk(n.op === '=' ? n.value.right : n.value);
+      return;
+    }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 &&
         (n.callee.segments[0] === 'print' || n.callee.segments[0] === 'len') && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
     else if (n.type === 'Binary' && (CMP_OPS.has(n.op) || n.op === '+')) { if (isS(n.left)) allowed++; if (isS(n.right)) allowed++; }
@@ -1381,7 +1393,7 @@ function onlyPlainReads(name, nodes) {
   };
   walk(nodes);
   // every Path read of the name was counted as one string mention (its segments entry)
-  return ok && mentions === allowed;
+  return ok && mentions === allowed && (!selfAppend || appends > 0);
 }
 
 // A value handed around during emission: the LLVM type, the text of the SSA name or
@@ -5076,6 +5088,10 @@ class FnGen {
       if (st.type !== 'Let' || st.pattern || !st.init || st.shield || typeof st.name !== 'string') continue;
       const rest = stmts.slice(i + 1);
       st.freeAtEnd = !vecOnly && onlyPlainReads(st.name, tail ? [rest, tail] : rest);
+      // The append family: a string local built by `s = s + x` owns the buffer the appends grew, so the
+      // block that appended may free it at its end under the same reads-only rule, with the appends
+      // themselves allowed and nothing else loosened.
+      if (!vecOnly && onlyPlainReads(st.name, tail ? [rest, tail] : rest, true)) st.freeAppendAtEnd = true;
       st.ownedVecLet = ((vecOfScalar(st.ty) && isFreshVecInit(st.init)) || this.isScalarVecAliasRead(st.init)) && !assignsName(st.name, tail ? [rest, tail] : rest);
       // The header is one allocation with no elements in it, so whether it may be freed has
       // nothing to do with the element type: a fresh Vec::new() that is only used through the
@@ -5283,6 +5299,10 @@ class FnGen {
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
       if (f.nullable) { this.emitNullableFree(slot, r); continue; }
       if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields);
+      // The slot is not nulled here: after this free it holds a dangling pointer until the next store.
+      // What makes that safe today is block scoping (the checker refuses any mention of the name after
+      // its block) plus the Let storing the slot before any read when the block is re-entered. Any
+      // change that lets a slot be read before its next store has to null it here.
       this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.elems ? 'ruu_rt_vec_free_elems' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${r})`);
     }
   }
@@ -5319,6 +5339,10 @@ class FnGen {
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
       if (f.nullable) { this.emitNullableFree(slot, r); continue; }
       if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields);
+      // The slot is not nulled here: after this free it holds a dangling pointer until the next store.
+      // What makes that safe today is block scoping (the checker refuses any mention of the name after
+      // its block) plus the Let storing the slot before any read when the block is re-entered. Any
+      // change that lets a slot be read before its next store has to null it here.
       this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.elems ? 'ruu_rt_vec_free_elems' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${r})`);
     }
   }
@@ -5494,7 +5518,11 @@ class FnGen {
           this.frees().push({ name: s.name, closure: true, moveCaps: mv });
         }
         if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [] });
-        if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
+        // The buffer the appends built is owned by this local's slot, not by the state cell: every read
+        // of the local emits ruu_rt_share_local, which nulls the cell. So the plain end-of-block free of
+        // the slot's value is the one that releases it, and there is no free through the cell.
+        if (s.freeAppendAtEnd && s.init && !s.shield) this.frees().push({ name: s.name });
+        else if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
         // The deep free is the stronger one and must win. A Vec<Vec<...>> qualifies for both, so
         // if the shallow branch is written first it takes the free and every inner block becomes
         // unreachable - 112 bytes an iteration that only leak_zero's vecvec case can see. The
