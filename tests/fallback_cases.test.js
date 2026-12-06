@@ -26,7 +26,9 @@ const DEJAVU = '/tmp/realfont/DejaVuSans.ttf';
 
 function build(dir) {
   for (const f of ['ttf.ruu', 'paths.ruu', 'gfx.llvm.ruu']) {
-    const from = f === 'ttf.ruu' ? join(repo, 'examples/kit-demo', f) : join(repo, 'engine/gpu', f);
+    // ttf.ruu moved to compiler/stdruu (test "ttf.ruu has exactly one copy, in compiler/stdruu" pins
+    // that). Copying from its old home made this test fail with ENOENT on every head since the move.
+    const from = f === 'ttf.ruu' ? join(repo, 'compiler/stdruu', f) : join(repo, 'engine/gpu', f);
     copyFileSync(from, join(dir, f));
   }
   copyFileSync(join(repo, 'compiler/stdruu/sysfont.ruu'), join(dir, 'sysfont.ruu'));
