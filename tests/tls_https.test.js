@@ -152,3 +152,73 @@ test('https: a dNSName certificate is refused for an address', { skip }, async (
     server.close();
   }
 });
+
+// The interpreter and the js backend now speak https too, through Node's TLS client with
+// verification on: Node's bundled roots plus the PEM files in RUU_TLS_CA_DIR, which is the same
+// variable the native backend reads, so the same fixtures decide all three. The three refusals
+// above are the point of the feature, so two of them are repeated here rather than assumed.
+function srcFor(port, host = 'localhost') {
+  const src = join(dir, `node_https_${port}_${host.replace(/\./g, '-')}.ruu`);
+  writeFileSync(src, [
+    'fn main() {',
+    `  match net::https_get("https://${host}:${port}/hello") {`,
+    '    Ok(body) => { print("OK " + body); }',
+    '    Err(e) => { print("ERR " + e.code); }',
+    '  }',
+    '}',
+    '',
+  ].join('\n'));
+  return src;
+}
+function runNode(args, caEnv) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, { env: { ...process.env, RUU_TLS_CA_DIR: caEnv } });
+    let out = '', err = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('program timed out')); }, 60000);
+    child.on('close', (code) => { clearTimeout(timer); resolve({ status: code, stdout: out, stderr: err }); });
+  });
+}
+const interpreterRun = (src, caEnv) => runNode([ruu, 'run', '--net-allow=localhost,127.0.0.1', src], caEnv);
+
+test('interpreter: a trusted certificate returns the body, and an untrusted one is net::tls', async () => {
+  const server = await startTls('server');
+  try {
+    const src = srcFor(server.address().port);
+    const a = await interpreterRun(src, caDir);
+    assert.equal(a.status, 0, a.stderr);
+    assert.equal(a.stdout.trim(), 'OK hello');
+    const b = await interpreterRun(src, emptyCaDir);
+    assert.equal(b.status, 0, b.stderr);
+    assert.equal(b.stdout.trim(), 'ERR net::tls');
+  } finally {
+    server.close();
+  }
+});
+
+test('interpreter: a certificate issued for another name is refused', async () => {
+  const server = await startTls('wrongname');
+  try {
+    const r = await interpreterRun(srcFor(server.address().port), caDir);
+    assert.equal(r.stdout.trim(), 'ERR net::tls');
+  } finally {
+    server.close();
+  }
+});
+
+test('js: a trusted certificate returns the body, and an untrusted one is net::tls', async () => {
+  const server = await startTls('server');
+  try {
+    const src = srcFor(server.address().port);
+    const out = join(dir, 'jshttps');
+    const b = spawnSync(process.execPath, [ruu, 'build', '--backend=js', '--net-allow=localhost,127.0.0.1', `--out=${out}`, src], { encoding: 'utf8' });
+    assert.equal(b.status, 0, (b.stdout + b.stderr).slice(-800));
+    const a = await runNode([join(out, 'program.mjs')], caDir);
+    assert.equal(a.stdout.trim(), 'OK hello');
+    const c = await runNode([join(out, 'program.mjs')], emptyCaDir);
+    assert.equal(c.stdout.trim(), 'ERR net::tls');
+  } finally {
+    server.close();
+  }
+});

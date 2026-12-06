@@ -439,8 +439,9 @@ The interpreter and `js` (on Node) run the socket work in a short-lived child pr
 Node, so the call blocks like any other. The native `llvm` backend on Linux and macOS uses POSIX
 sockets and gives the same bytes, codes and messages. The Windows and Android `llvm` targets have
 sockets too (see Android below). `wasm` and the browser build have none and refuse by name. On the
-interpreter and `js`, `https` is refused. On the native `llvm` targets (host, Windows, Android)
-`https` is encrypted and authenticated as described above.
+interpreter and `js` through Node's TLS client. On the native `llvm` targets (host, Windows,
+Android) `https` is encrypted and authenticated by BearSSL as described above; on the interpreter
+and `js` by Node, with the same anchors rule and the same `net::tls` on a refusal.
 
 Android: `net::` with TLS is refused at build time today. An APK needs `--net-allow=<host>` plus
 `--permission=android.permission.INTERNET` (the build refuses the first without the second), but a

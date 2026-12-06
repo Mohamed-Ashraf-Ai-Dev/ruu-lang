@@ -3117,35 +3117,49 @@ const netCheckTimeout = (ms) => {
 };
 const netHelper = (ms) => `
 const net = require('node:net');
-const [host, port] = process.argv.slice(1);
+const tls = require('node:tls');
+const fs = require('node:fs');
+const [host, port, scheme] = process.argv.slice(1);
 const chunks = [];
 let size = 0;
 const done = (code) => { process.stdout.write(Buffer.concat(chunks), () => process.exit(code)); };
-const req = require('node:fs').readFileSync(0);
-const s = net.connect({ host, port: Number(port) });
+const req = fs.readFileSync(0);
+const https = scheme === 'https';
+const opts = { host, port: Number(port) };
+if (https) {
+  opts.servername = host;
+  const caDir = process.env.RUU_TLS_CA_DIR;
+  if (caDir) {
+    let ca = [];
+    try { ca = fs.readdirSync(caDir).filter((f) => /\\.pem$/i.test(f)).map((f) => fs.readFileSync(caDir + '/' + f)); } catch { ca = []; }
+    if (ca.length) opts.ca = ca;
+  }
+  opts.rejectUnauthorized = true;
+}
+const s = https ? tls.connect(opts) : net.connect(opts);
 s.setTimeout(${ms});
 setTimeout(() => { s.destroy(); process.exit(3); }, ${ms});
-s.on('connect', () => s.write(req));
+const go = () => s.write(req);
+if (https) { s.on('secureConnect', go); s.on('error', () => process.exit(5)); }
+else { s.on('connect', go); s.on('error', () => process.exit(2)); }
 s.on('data', (d) => { size += d.length; if (size > ${NET_MAX_REPLY}) { s.destroy(); process.exit(4); } chunks.push(d); });
 s.on('end', () => done(0));
 s.on('timeout', () => { s.destroy(); process.exit(3); });
-s.on('error', () => process.exit(2));
 `;
 const netParseUrl = (url) => {
   if (typeof url !== 'string') throw new BadArg('std::bad_arg', 'url must be a string');
   const m = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/?#]*)([^#]*)/.exec(url);
   if (!m) throw new BadArg('net::bad_url', 'the url must look like http://host[:port]/path');
   const scheme = m[1].toLowerCase();
-  if (scheme === 'https') throw new BadArg('net::unsupported_scheme', 'https is not supported: there is no TLS here, and a request is never downgraded to http');
-  if (scheme !== 'http') throw new BadArg('net::unsupported_scheme', `the scheme '${scheme}' is not supported, only http`);
+  if (scheme !== 'http' && scheme !== 'https') throw new BadArg('net::unsupported_scheme', `the scheme '${scheme}' is not supported, only http and https`);
   const hp = /^([A-Za-z0-9.-]+)(?::([0-9]{1,5}))?$/.exec(m[2]);
   if (!hp) throw new BadArg('net::bad_url', 'the host must be a name or an IPv4 address with an optional port');
-  const port = hp[2] === undefined ? 80 : Number(hp[2]);
+  const port = hp[2] === undefined ? (scheme === 'https' ? 443 : 80) : Number(hp[2]);
   if (port < 1 || port > 65535) throw new BadArg('net::bad_url', 'the port must be 1..65535');
   let path = m[3] === '' ? '/' : m[3];
   if (path[0] === '?') path = '/' + path;
   if (/[\u0000-\u0020\u007f-\uffff]/.test(path)) throw new BadArg('net::bad_url', 'the path contains a space, control or non-ASCII character');
-  return { host: hp[1].toLowerCase(), port, path };
+  return { host: hp[1].toLowerCase(), port, path, scheme };
 };
 const netParseReply = (buf) => {
   const at = buf.indexOf('\r\n\r\n');
@@ -3168,17 +3182,18 @@ const netCallRaw = (method, url, body, ms) => {
   const wait = netCheckTimeout(ms === undefined ? NET_TIMEOUT_MS : ms);
   const u = netParseUrl(url);
   if (!netAllow.includes(u.host)) throw new BadArg('net::denied', `host not allowed: ${u.host} (allow it with --net-allow=${u.host})`);
-  const hostHeader = u.port === 80 ? u.host : `${u.host}:${u.port}`;
+  const hostHeader = u.port === (u.scheme === 'https' ? 443 : 80) ? u.host : `${u.host}:${u.port}`;
   let head = `${method} ${u.path} HTTP/1.0\r\nHost: ${hostHeader}\r\nUser-Agent: ruu\r\nConnection: close\r\n`;
   const b = body === null ? Buffer.alloc(0) : Buffer.from(body, 'utf8');
   if (body !== null) head += `Content-Type: text/plain; charset=utf-8\r\nContent-Length: ${b.length}\r\n`;
-  const r = hostCp.spawnSync(process.execPath, ['-e', netHelper(wait), u.host, String(u.port)], {
+  const r = hostCp.spawnSync(process.execPath, ['-e', netHelper(wait), u.host, String(u.port), u.scheme], {
     // The child holds the wait on the socket; this outer cap only catches a child that never gets
     // that far, so it sits above the wait rather than at it.
     input: Buffer.concat([Buffer.from(head + '\r\n', 'latin1'), b]), maxBuffer: NET_MAX_REPLY + 4096, timeout: wait + 5000,
   });
   if (r.error || r.status === 2 || r.status === null) throw new BadArg('net::connect', `could not connect to ${u.host}:${u.port}`);
   if (r.status === 3) throw new BadArg('std::timeout', `no complete response within ${wait} ms`);
+  if (r.status === 5) throw new BadArg('net::tls', `the TLS handshake with ${u.host}:${u.port} failed, or its certificate was rejected`);
   if (r.status === 4) throw new BadArg('net::too_large', 'the reply is over 16 MiB');
   if (r.status !== 0) throw new BadArg('net::connect', `could not connect to ${u.host}:${u.port}`);
   return netParseReply(r.stdout);
@@ -3186,8 +3201,8 @@ const netCallRaw = (method, url, body, ms) => {
 const netNatives = {
   'net::http_get': safeNative((url) => okRes(netCallRaw('GET', url, null, NET_TIMEOUT_MS))),
   'net::http_get_ms': safeNative((url, ms) => okRes(netCallRaw('GET', url, null, netCheckTimeout(ms)))),
-  'net::https_get': safeNative((url) => { throw new BadArg('net::unsupported_scheme', 'net::https_get needs the llvm backend (TLS is native BearSSL there)'); }),
-  'net::https_get_ms': safeNative((url, ms) => { netCheckTimeout(ms); throw new BadArg('net::unsupported_scheme', 'net::https_get_ms needs the llvm backend (TLS is native BearSSL there)'); }),
+  'net::https_get': safeNative((url) => okRes(netCallRaw('GET', url, null, NET_TIMEOUT_MS))),
+  'net::https_get_ms': safeNative((url, ms) => okRes(netCallRaw('GET', url, null, netCheckTimeout(ms)))),
   'net::http_post': safeNative((url, body) => {
     if (typeof body !== 'string') throw new BadArg('std::bad_arg', 'body must be a string');
     return okRes(netCallRaw('POST', url, body, NET_TIMEOUT_MS));

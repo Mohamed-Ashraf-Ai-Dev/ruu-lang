@@ -26,9 +26,11 @@
 // is deny, and a denied call opens no socket. A host matches by its exact lower-case name; there
 // is no wildcard, and an allowed name is not widened to its subdomains.
 //
-// On this path only `http://` is spoken: `https://` is refused (net::unsupported_scheme) because
-// there is no TLS in the interpreter or the js backend, and a request is never downgraded to http.
-// The llvm backend answers https itself (see the header). The request is HTTP/1.0 with `Connection: close`,
+// This path speaks `http://` and, on the interpreter and the js backend, `https://` through Node's
+// own TLS client with verification on: Node's bundled roots, plus the PEM files in RUU_TLS_CA_DIR
+// when it is set (the same variable the native backend reads). A request is never downgraded from
+// https to http, and a handshake that fails or a certificate that is rejected is net::tls. The
+// wasm and browser builds have no sockets and refuse by name. The request is HTTP/1.0 with `Connection: close`,
 // and the body is whatever follows the header until the server closes, so no chunked decoding
 // is needed. Every outcome has a stable code:
 //
@@ -63,23 +65,39 @@ export function checkTimeout(ms) {
   return v;
 }
 
-// Run in the child: connect, send the request bytes from stdin, write everything received.
+// Run in the child: connect (TLS for https), send the request bytes from stdin, write everything
+// received. Verification is on: Node's bundled roots, plus the PEM files in RUU_TLS_CA_DIR when it
+// is set, which is the same variable the native backend reads, so one fixture CA serves both.
 export const netHelper = (ms) => `
 const net = require('node:net');
-const [host, port] = process.argv.slice(1);
+const tls = require('node:tls');
+const fs = require('node:fs');
+const [host, port, scheme] = process.argv.slice(1);
 const chunks = [];
 let size = 0;
 const done = (code) => { process.stdout.write(Buffer.concat(chunks), () => process.exit(code)); };
-const fin = (code) => { process.exitCode = code; };
-const req = require('node:fs').readFileSync(0);
-const s = net.connect({ host, port: Number(port) });
+const req = fs.readFileSync(0);
+const https = scheme === 'https';
+const opts = { host, port: Number(port) };
+if (https) {
+  opts.servername = host;
+  const caDir = process.env.RUU_TLS_CA_DIR;
+  if (caDir) {
+    let ca = [];
+    try { ca = fs.readdirSync(caDir).filter((f) => /\\.pem$/i.test(f)).map((f) => fs.readFileSync(caDir + '/' + f)); } catch { ca = []; }
+    if (ca.length) opts.ca = ca;
+  }
+  opts.rejectUnauthorized = true;
+}
+const s = https ? tls.connect(opts) : net.connect(opts);
 s.setTimeout(${ms});
 setTimeout(() => { s.destroy(); process.exit(3); }, ${ms});
-s.on('connect', () => s.write(req));
+const go = () => s.write(req);
+if (https) { s.on('secureConnect', go); s.on('error', () => process.exit(5)); }
+else { s.on('connect', go); s.on('error', () => process.exit(2)); }
 s.on('data', (d) => { size += d.length; if (size > ${NET_MAX_REPLY}) { s.destroy(); process.exit(4); } chunks.push(d); });
 s.on('end', () => done(0));
 s.on('timeout', () => { s.destroy(); process.exit(3); });
-s.on('error', () => process.exit(2));
 `;
 
 export function parseUrl(url) {
@@ -87,20 +105,20 @@ export function parseUrl(url) {
   const m = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/?#]*)([^#]*)/.exec(url);
   if (!m) throw new BadArg('net::bad_url', 'the url must look like http://host[:port]/path');
   const scheme = m[1].toLowerCase();
-  if (scheme === 'https') throw new BadArg('net::unsupported_scheme', 'https is not supported: there is no TLS here, and a request is never downgraded to http');
-  if (scheme !== 'http') throw new BadArg('net::unsupported_scheme', `the scheme '${scheme}' is not supported, only http`);
+  if (scheme !== 'http' && scheme !== 'https') throw new BadArg('net::unsupported_scheme', `the scheme '${scheme}' is not supported, only http and https`);
   const hp = /^([A-Za-z0-9.-]+)(?::([0-9]{1,5}))?$/.exec(m[2]);
   if (!hp) throw new BadArg('net::bad_url', 'the host must be a name or an IPv4 address with an optional port');
-  const port = hp[2] === undefined ? 80 : Number(hp[2]);
+  const port = hp[2] === undefined ? (scheme === 'https' ? 443 : 80) : Number(hp[2]);
   if (port < 1 || port > 65535) throw new BadArg('net::bad_url', 'the port must be 1..65535');
   let path = m[3] === '' ? '/' : m[3];
   if (path[0] === '?') path = '/' + path;
   if (/[\u0000-\u0020\u007f-\uffff]/.test(path)) throw new BadArg('net::bad_url', 'the path contains a space, control or non-ASCII character');
-  return { host: hp[1].toLowerCase(), port, path };
+  return { host: hp[1].toLowerCase(), port, path, scheme };
 }
 
 export function buildRequest(method, u, body) {
-  const hostHeader = u.port === 80 ? u.host : `${u.host}:${u.port}`;
+  const defaultPort = u.scheme === 'https' ? 443 : 80;
+  const hostHeader = u.port === defaultPort ? u.host : `${u.host}:${u.port}`;
   let head = `${method} ${u.path} HTTP/1.0\r\nHost: ${hostHeader}\r\nUser-Agent: ruu\r\nConnection: close\r\n`;
   const b = body === null ? Buffer.alloc(0) : Buffer.from(body, 'utf8');
   if (body !== null) head += `Content-Type: text/plain; charset=utf-8\r\nContent-Length: ${b.length}\r\n`;
@@ -133,7 +151,7 @@ export function httpCall(method, url, body, allow, ms) {
   const wait = checkTimeout(ms === undefined ? NET_TIMEOUT_MS : ms);
   const u = parseUrl(url);
   if (!allow.includes(u.host)) throw new BadArg('net::denied', `host not allowed: ${u.host} (allow it with --net-allow=${u.host})`);
-  const r = spawnSync(process.execPath, ['-e', netHelper(wait), u.host, String(u.port)], {
+  const r = spawnSync(process.execPath, ['-e', netHelper(wait), u.host, String(u.port), u.scheme], {
     input: buildRequest(method, u, body),
     maxBuffer: NET_MAX_REPLY + 4096,
     // The child enforces the wait on the socket. This is the outer guard for a child that never
@@ -142,6 +160,7 @@ export function httpCall(method, url, body, allow, ms) {
   });
   if (r.error || r.status === 2 || r.status === null) throw new BadArg('net::connect', `could not connect to ${u.host}:${u.port}`);
   if (r.status === 3) throw new BadArg('std::timeout', `no complete response within ${wait} ms`);
+  if (r.status === 5) throw new BadArg('net::tls', `the TLS handshake with ${u.host}:${u.port} failed, or its certificate was rejected`);
   if (r.status === 4) throw new BadArg('net::too_large', 'the reply is over 16 MiB');
   if (r.status !== 0) throw new BadArg('net::connect', `could not connect to ${u.host}:${u.port}`);
   return parseReply(r.stdout);
@@ -150,8 +169,8 @@ export function httpCall(method, url, body, allow, ms) {
 export function register(reg) {
   reg.define('net::http_get', 1, safe((url) => ok(httpCall('GET', url, null, reg.netAllow, NET_TIMEOUT_MS))));
   reg.define('net::http_get_ms', 2, safe((url, ms) => ok(httpCall('GET', url, null, reg.netAllow, checkTimeout(ms)))));
-  reg.define('net::https_get', 1, safe((url) => { throw new BadArg('net::unsupported_scheme', 'net::https_get needs the llvm backend (TLS is native BearSSL there)'); }));
-  reg.define('net::https_get_ms', 2, safe((url, ms) => { checkTimeout(ms); throw new BadArg('net::unsupported_scheme', 'net::https_get_ms needs the llvm backend (TLS is native BearSSL there)'); }));
+  reg.define('net::https_get', 1, safe((url) => ok(httpCall('GET', url, null, reg.netAllow, NET_TIMEOUT_MS))));
+  reg.define('net::https_get_ms', 2, safe((url, ms) => ok(httpCall('GET', url, null, reg.netAllow, checkTimeout(ms)))));
   reg.define('net::http_post', 2, safe((url, body) => {
     if (typeof body !== 'string') throw new BadArg('std::bad_arg', 'body must be a string');
     return ok(httpCall('POST', url, body, reg.netAllow, NET_TIMEOUT_MS));

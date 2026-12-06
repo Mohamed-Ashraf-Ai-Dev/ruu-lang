@@ -64,9 +64,11 @@ const EXPECT = [
   `ok POST:ping:127.0.0.1:${PORT}:1.0:ruu:text/plain; charset=utf-8:4`,
   'err net::status: HTTP 404',
   'err net::not_utf8: the body is not valid UTF-8 text without NUL bytes',
-  'err net::unsupported_scheme: https is not supported: there is no TLS here, and a request is never downgraded to http',
+  // A plain HTTP server on the port, so the handshake fails: the interpreter and the js backend
+  // now speak https through Node's TLS client, and this is what a wrong server looks like.
+  `err net::tls: the TLS handshake with 127.0.0.1:${PORT} failed, or its certificate was rejected`,
   'err net::denied: host not allowed: example.com (allow it with --net-allow=example.com)',
-  "err net::unsupported_scheme: the scheme 'ftp' is not supported, only http",
+  "err net::unsupported_scheme: the scheme 'ftp' is not supported, only http and https",
   'err net::bad_url: the url must look like http://host[:port]/path',
   'err net::connect: could not connect to 127.0.0.1:1',
   'err net::bad_url: the path contains a space, control or non-ASCII character',
@@ -121,16 +123,16 @@ test('the native llvm backend gives the interpreter\'s output, except https spea
   const b = ruu(['build', '--backend=llvm', '--net-allow=127.0.0.1', `--out=${out}`, file]);
   assert.equal(b.status, 0, b.stderr);
   const r = spawnSync(join(out, 'program'), { encoding: 'utf8' });
-  // The interpreter has no TLS and refuses https outright (net::unsupported_scheme); the native
-  // runtime does BearSSL TLS, so the plain-HTTP test server fails the handshake: net::tls. And
-  // the native scheme-refusal names https as supported. Every other line is identical.
+  // All three surfaces now speak https, so the plain-HTTP test server fails the handshake on all of
+  // them with net::tls rather than a refusal by name. The code is compared and the message is not:
+  // the native runtime reports the BearSSL engine's own number ("TLS error 3") while the
+  // interpreter and js report one sentence, and that divergence is reported rather than papered
+  // over by loosening every line.
   const want = EXPECT.split('\n');
   const got = r.stdout.split('\n');
-  const i = want.findIndex((l) => l.startsWith('err net::unsupported_scheme: https'));
+  const i = want.findIndex((l) => l.startsWith('err net::tls:'));
   assert.match(got[i], /^err net::tls: /);
-  const j = want.findIndex((l) => l.startsWith("err net::unsupported_scheme: the scheme 'ftp'"));
-  assert.equal(got[j], "err net::unsupported_scheme: the scheme 'ftp' is not supported, only http and https");
-  assert.deepEqual(got.filter((_, k) => k !== i && k !== j), want.filter((_, k) => k !== i && k !== j));
+  assert.deepEqual(got.filter((_, k) => k !== i), want.filter((_, k) => k !== i));
 });
 
 test('the wasm backend refuses net:: by name', { skip: !haveZig && 'RUU_ZIG is not set' }, () => {
@@ -141,9 +143,9 @@ test('the wasm backend refuses net:: by name', { skip: !haveZig && 'RUU_ZIG is n
 });
 
 test('url parsing, request bytes and reply parsing', () => {
-  assert.deepEqual(parseUrl('HTTP://Example.COM:8080/a?b=1#frag'), { host: 'example.com', port: 8080, path: '/a?b=1' });
-  assert.deepEqual(parseUrl('http://h?x=1'), { host: 'h', port: 80, path: '/?x=1' });
-  assert.throws(() => parseUrl('https://h/'), (e) => e instanceof BadArg && e.code === 'net::unsupported_scheme');
+  assert.deepEqual(parseUrl('HTTP://Example.COM:8080/a?b=1#frag'), { host: 'example.com', port: 8080, path: '/a?b=1', scheme: 'http' });
+  assert.deepEqual(parseUrl('http://h?x=1'), { host: 'h', port: 80, path: '/?x=1', scheme: 'http' });
+  assert.deepEqual(parseUrl('https://h/'), { host: 'h', port: 443, path: '/', scheme: 'https' });
   assert.throws(() => parseUrl('http://[::1]/'), (e) => e instanceof BadArg && e.code === 'net::bad_url');
   const req = buildRequest('POST', { host: 'h', port: 81, path: '/p' }, 'é').toString('latin1');
   assert.equal(req, 'POST /p HTTP/1.0\r\nHost: h:81\r\nUser-Agent: ruu\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\n\r\n\u00c3\u00a9');

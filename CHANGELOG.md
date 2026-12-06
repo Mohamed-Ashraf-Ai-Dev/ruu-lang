@@ -34,6 +34,17 @@ the two Unreleased sections below, plus the Android platform surface and the ref
 
 ## Unreleased (build 52)
 
+- **The interpreter and the `js` backend speak `https`, with verification on.** `net::https_get` and
+  `net::https_get_ms` used to answer `net::unsupported_scheme` on those two surfaces while the
+  native `llvm` targets answered them over BearSSL, so a program that worked when built did not run
+  under `ruu run`. Both now use Node's TLS client, with the chain validated and the certificate
+  checked against the url's host: Node's bundled roots, plus the PEM files in `RUU_TLS_CA_DIR` when
+  it is set, which is the same variable the native backend reads, so one fixture CA covers every
+  backend. A failed handshake or a rejected certificate is `net::tls`, the same code as native, and
+  a request is still never downgraded from https to http. The same certificates decide the
+  interpreter, the `js` backend and native llvm in `tests/tls_https.test.js`: trusted, untrusted,
+  wrong name, and a plain HTTP server on a TLS port.
+
 - **A `net::` call takes its own wait, and a wait that runs out is `std::timeout`.** `net::http_get_ms(url,
   ms)`, `net::http_post_ms(url, body, ms)` and `net::https_get_ms(url, ms)` wait a whole number of
   milliseconds from 1 to 600000; the plain three keep the 10 second default, which is documented as
