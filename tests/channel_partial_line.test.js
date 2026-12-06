@@ -41,6 +41,15 @@ test('a line caught half written is delivered once, when it completes', () => {
   assert.match(out, /^after=\[\]$/m);
 });
 
+test('a read between the digits of a sequence number delivers the event once, as 57', () => {
+  // The nastiest case of the same defect: the file holds "5" while the claim runs, and the line turns
+  // out to be 57. If "5" sets the cursor the real event is dropped, because 57 is not greater than 5.
+  const out = run('chan_partial_digits.ruu');
+  assert.match(out, /^digits=\[\]$/m, 'a lone digit is not an event');
+  assert.match(out, /^whole=\[57 ptouch down 0 200 672\]$/m, 'the event arrives whole, with its own number');
+  assert.match(out, /^again=\[\]$/m, 'and exactly once');
+});
+
 test('a half-written line at the very first read does not hide the finished line', () => {
   const out = run('chan_partial_first.ruu');
   assert.match(out, /^partial=\[\]$/m);

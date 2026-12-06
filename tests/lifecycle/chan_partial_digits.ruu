@@ -1,0 +1,16 @@
+import channel;
+
+// A read that lands between the digits of a sequence number: the file holds "5" when the claim runs,
+// and the line turns out to be 57. "5" is not an event - it has no fields and no terminator - and if it
+// sets the cursor, either the real event is dropped (57 is not greater than 5) or a truncated one is
+// delivered. Neither is acceptable: the event must arrive once, as 57.
+fn main() {
+  let d = os::env("GFX_DIR") ?? "";
+  let p = d + "/chan_evt.txt";
+
+  fs::write_text(p, "5");
+  print("digits=[" + channel::claim(Vec::from(["ptouch"])) + "]");
+  fs::write_text(p, "57 ptouch down 0 200 672\n");
+  print("whole=[" + channel::claim(Vec::from(["ptouch"])) + "]");
+  print("again=[" + channel::claim(Vec::from(["ptouch"])) + "]");
+}
