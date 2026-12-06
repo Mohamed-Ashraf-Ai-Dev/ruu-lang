@@ -72,12 +72,21 @@ jobs:
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
           "$SDK/emulator/emulator" -avd emu -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back none > logs/emulator.log 2>&1 &
+          # Every adb call is wrapped in timeout: `adb shell` blocks forever when the device is not
+          # answering, and run 47644951309 sat in this loop for 11 minutes because the loop's own
+          # command never returned, so the counter never advanced and the cap never fired.
           i=0
-          until [ "$(adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; do
-            i=$((i+1)); [ "$i" -ge 300 ] && { echo "::error::emulator never booted"; tail -40 logs/emulator.log; exit 1; }; sleep 2
+          until [ "$(timeout 10 adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; do
+            i=$((i+1))
+            if [ $((i % 15)) -eq 0 ]; then echo "still booting after ~$((i*4))s: $(timeout 10 adb devices | tr '\n' ' ')"; fi
+            if [ "$i" -ge 300 ]; then echo "::error::emulator did not report sys.boot_completed within 20 minutes"; tail -40 logs/emulator.log; exit 1; fi
+            sleep 4
           done
-          echo "booted in ~$((i*2))s"
-          until adb -s emulator-5554 shell pm path android 2>/dev/null | grep -q '^package:'; do sleep 1; done
+          echo "booted in ~$((i*4))s"
+          j=0
+          until timeout 10 adb -s emulator-5554 shell pm path android 2>/dev/null | grep -q '^package:'; do
+            j=$((j+1)); [ "$j" -ge 60 ] && { echo "::error::the package manager never answered after boot"; exit 1; }; sleep 2
+          done
           adb -s emulator-5554 shell pm list packages | grep -i 'push\|ruu' | tee logs/packages.txt || true
 
       - name: Install and launch the app
