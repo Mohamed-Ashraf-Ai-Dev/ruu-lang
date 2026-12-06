@@ -86,3 +86,33 @@ test('control: a program that still leaks is seen as leaking by the same measure
   const a = live('struct_wraps_param_vec', 100), b = live('struct_wraps_param_vec', 400);
   assert.ok(b.bytes > a.bytes + 1000000 && b.blocks > a.blocks, `live ${a.blocks}/${a.bytes} -> ${b.blocks}/${b.bytes}`);
 });
+
+// Vec<S> where S holds a Vec: every push stores a deep clone, so the element block owns its
+// contents and the Vec can be released in full (elements included) through S's own deep free.
+// The assertion is on the emitted IR, not on a leak figure: these probe programs leak elsewhere by
+// design, so the question is only whether the rule fired at all.
+function irOf(name) {
+  const src = readFileSync(join(root, 'tests', 'leak-minimal', `${name}.ruu`), 'utf8');
+  const f = join(dir, `${name}_ir.ruu`);
+  writeFileSync(f, src);
+  const out = join(dir, `o_${name}_ir`);
+  const b = spawnSync(process.execPath, [join(root, 'bin', 'ruu.js'), 'build', f, '-o', out, '--backend=llvm', `--module-root=${mod}`], { encoding: 'utf8' });
+  assert.equal(b.status, 0, b.stderr);
+  return readFileSync(join(out, 'program.ll'), 'utf8');
+}
+const deepFreeCalls = (t) => (t.match(/call void @ruu_rt_vec_free_deep_fn\(/g) ?? []).length;
+
+for (const [name, out] of [['deep_vec_100', '3800'], ['deep_vec_str_100', '3800']]) {
+  test(`${name}: the deep free is emitted and the program prints the right answer`, { ...skip, timeout: 300000 }, () => {
+    assert.equal(deepFreeCalls(irOf(name)), 1, 'one deep free call site');
+    const a = live(name, 100);
+    assert.equal(a.out, out, 'the program prints the right answer under MALLOC_PERTURB_');
+  });
+}
+
+// The other direction: an element is copied out with `ch[0]`, so the Vec's elements are not the only
+// names for those contents and the deep free must not be emitted at all.
+test('deep_vec_copyout_neg: an element copied out of the Vec keeps the deep free from being emitted', { ...skip, timeout: 300000 }, () => {
+  assert.equal(deepFreeCalls(irOf('deep_vec_copyout_neg')), 0, 'no deep free call site');
+  assert.equal(live('deep_vec_copyout_neg', 100).out, '1300', 'the program prints the right answer');
+});

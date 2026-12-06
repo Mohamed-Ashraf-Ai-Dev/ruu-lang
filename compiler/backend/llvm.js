@@ -1186,7 +1186,7 @@ function freshVecReturn(g, fnDecl, depth = 0) {
   for (const r of rets) {
     let t = null;
     if (r && r.type === 'Path' && r.segments?.length === 1) {
-      t = freshVecLocal(g, fnDecl, r.segments[0]) ?? freshStructVecLocal(g, fnDecl, r.segments[0]);
+      t = freshVecLocal(g, fnDecl, r.segments[0]) ?? freshStructVecLocal(g, fnDecl, r.segments[0]) ?? freshDeepStructVecLocal(g, fnDecl, r.segments[0]);
     } else if (r && r.type === 'Call' && r.callee?.type === 'Path' && Array.isArray(r.callee.segments)) {
       t = freshVecReturn(g, g.fnByName?.get(r.callee.segments.join('::')), depth + 1);
     }
@@ -1388,7 +1388,9 @@ function assignsFreshVecOnly(g, name, nodes, elems) {
         let fresh = isFreshVecInit(rhs);
         if (!fresh && rhs && rhs.type === 'Call' && rhs.callee?.type === 'Path' && Array.isArray(rhs.callee.segments)) {
           const pv = freshVecReturn(g, g.fnByName?.get(qkey(g, rhs.callee.segments)));
-          fresh = !!pv && (elems ? String(pv).startsWith('elems:') : !String(pv).startsWith('elems:'));
+          fresh = !!pv && (elems === 'dfree' ? String(pv).startsWith('dfree:')
+            : elems ? String(pv).startsWith('elems:')
+            : !String(pv).startsWith('elems:') && !String(pv).startsWith('dfree:'));
         }
         if (!fresh) ok = false;
       }
@@ -1423,9 +1425,75 @@ function flatStructVecName(g, ty) {
   }
   return e.name;
 }
+// `Vec<S>` where S has aggregate fields. Every push stores a DEEP clone of the value pushed
+// (dclone at the push), so the element block owns everything it points at and nothing outside can
+// name it: the Vec can be released in full, elements included, by calling S's own deep free on each
+// one. What the proof still has to rule out is on the read side - a bare `v[i]` copy, a field store
+// into an element, `for x in v`, a capture - because a copy of an element block would outlive the
+// free, and a store into one would drop the pointer it owned. Returns the element name or null.
+function deepStructVecName(g, ty) {
+  const el = vecElemTypeOf(g, ty);
+  if (!el || !el.name) return null;
+  let info;
+  try { info = g.structInfo(el.name); } catch { return null; }
+  if (!info || !info.fields || !info.fields.length) return null;
+  let agg = 0;
+  for (const f of info.fields) {
+    const k = deepFieldFreeKind(g, f.ty);
+    if (k === null) return null;
+    if (k !== 'none') agg++;
+  }
+  return agg ? el.name : null;
+}
+// The element type of a Vec written either as a syntax node or as a resolved type.
+function vecElemTypeOf(g, ty) {
+  if (!ty) return null;
+  if (ty.type === 'NamedType') {
+    if (ty.name !== 'Vec' || !Array.isArray(ty.args) || ty.args.length !== 1) return null;
+    return ty.args[0];
+  }
+  try { if (isVecTy(ty)) return g.vecElemOf(ty) ?? null; } catch { return null; }
+  return null;
+}
+// True when the struct named `name` has only scalar fields (the flat-element rule's element).
+function flatStructByName(g, name) {
+  let info;
+  try { info = g.structInfo(name); } catch { return false; }
+  if (!info || !info.fields || !info.fields.length) return false;
+  for (const f of info.fields) {
+    const rendered = String(typeName(f.ty) ?? f.ty?.name ?? '');
+    const scalar = !!f.ty && ((f.ty.k === 'prim' && !/^(string|bytes)$/.test(rendered)) || f.ty.k === 'enum');
+    if (!scalar) return false;
+  }
+  return true;
+}
+// How a struct field's slot is released: 'none' for a scalar, 'bytes' for a string/bytes block,
+// 'vec' for a Vec of scalars, 'elems' for a Vec of flat structs, 'dfree:<S>' for a nested struct
+// this same rule covers. null when the field is not something this proof can release yet.
+function deepFieldFreeKind(g, ty) {
+  if (!ty) return null;
+  const el = vecElemTypeOf(g, ty);
+  if (el) {
+    const rendered = String(typeName(el) ?? el.name ?? '');
+    if (el.name && !(el.args && el.args.length) && flatStructByName(g, el.name)) return 'elems';
+    if (el.name && !(el.args && el.args.length) && deepStructVecName(g, { type: 'NamedType', name: 'Vec', args: [el] })) return 'dfree:' + el.name;
+    if (/^(string|bytes)$/.test(rendered)) return null;
+    return 'vec';
+  }
+  if (ty.name && !(ty.args && ty.args.length) && ty.k !== 'prim' && ty.k !== 'enum') {
+    if (deepStructVecName(g, { type: 'NamedType', name: 'Vec', args: [ty] })) return 'dfree:' + ty.name;
+  }
+  const rendered = String(typeName(ty) ?? ty.name ?? '');
+  // A string or bytes field is never deep-copied by the backend: every copy of the struct shares
+  // the one byte block, so an element block does not own it and releasing it here would free the
+  // source's bytes out from under it.
+  if (/^(string|bytes)$/.test(rendered)) return 'none';
+  if (ty.k === 'prim' || ty.k === 'enum' || ty.k === 'unit' || ty.k === 'bool') return 'none';
+  return null;
+}
 // Walk `nodes` for every mention of `name`; true when all are one of the allowed reads. Builder
 // mode (elemName set) also allows `name.push(<literal of that struct>)` and `return name`.
-function onlyStructVecSafe(g, name, nodes, allowReturn, elemName) {
+function onlyStructVecSafe(g, name, nodes, allowReturn, elemName, anyPush) {
   let mentions = 0, allowed = 0, ok = true;
   const seen = new Set();
   const isV = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
@@ -1443,11 +1511,12 @@ function onlyStructVecSafe(g, name, nodes, allowReturn, elemName) {
     if (n.type === 'Call' && n.callee && n.callee.type === 'Field' && isV(n.callee.object) && !n.callee.computed) {
       const m = n.callee.name;
       if ((m === 'len' || m === 'is_empty') && (n.args ?? []).length === 0) { mentions++; allowed++; return; }
-      if (m === 'push' && elemName && (n.args ?? []).length === 1) {
+      if (m === 'push' && (elemName || anyPush) && (n.args ?? []).length === 1) {
         const a = n.args[0];
-        if (a && a.type === 'StructLit' && a.ty && a.ty.k === 'named' && a.ty.name === elemName) {
+        if (anyPush || (a && a.type === 'StructLit' && a.ty && a.ty.k === 'named' && a.ty.name === elemName)) {
           mentions++; allowed++;
-          for (const f of a.fields ?? []) walk(f.value);
+          if (a && a.type === 'StructLit') { for (const f of a.fields ?? []) walk(f.value); }
+          else walk(a);
           return;
         }
       }
@@ -1491,6 +1560,22 @@ function freshStructVecLocal(g, fnDecl, name) {
   if (assignsName(name, rest)) return null;
   if (!onlyStructVecSafe(g, name, rest, true, elem)) return null;
   return 'elems:' + String(typeName(decl.ty) ?? decl.ty?.name ?? '');
+}
+// The builder side of the deep-element rule: `let out: Vec<S> = Vec::new()` bound once, only
+// pushed (each push deep-clones, so the argument may be anything), never reassigned, read only as
+// v[i].field / len / is_empty, lent only to callees that read the same way, returned. Returns
+// 'dfree:<S>' or null.
+function freshDeepStructVecLocal(g, fnDecl, name) {
+  const stmts = fnDecl.body.stmts ?? [];
+  const idx = stmts.findIndex((x) => x.type === 'Let' && !x.pattern && x.name === name && x.init);
+  if (idx < 0) return null;
+  const decl = stmts[idx];
+  const elem = deepStructVecName(g, decl.ty);
+  if (!elem || !isFreshVecNewInit(decl.init)) return null;
+  const rest = stmts.slice(idx + 1).concat(fnDecl.body.tail ? [fnDecl.body.tail] : []);
+  if (assignsName(name, rest)) return null;
+  if (!onlyStructVecSafe(g, name, rest, true, null, true)) return null;
+  return 'dfree:' + elem;
 }
 // Does parameter `i` of the call's callee only read the Vec it is lent as v[i].field, len and
 // is_empty, passing it on only to callees that do the same? A cycle assumes itself, like the
@@ -4003,6 +4088,7 @@ class Generator {
       'declare void @ruu_rt_vec_free(ptr)',
       'declare void @ruu_rt_vec_free_deep(ptr)',
       'declare void @ruu_rt_vec_free_elems(ptr)',
+      'declare void @ruu_rt_vec_free_deep_fn(ptr, ptr)',
       'declare ptr @ruu_rt_vec_snapshot(ptr)',
       'declare ptr @ruu_rt_arr_snapshot(ptr, i64)',
       'declare ptr @ruu_rt_vec_from(ptr, i64)',
@@ -4387,6 +4473,35 @@ class Generator {
   // deep: core::clone copies Vecs too (a plain by-value copy moves them). Used only there.
   cloneName(ty, deep = false) {
     return this.helper(`${deep ? 'dclone' : 'clone'}_${typeKey(ty)}`, (fname) => this.makeClone(fname, ty, deep));
+  }
+
+  // Deep free of one struct block: every aggregate field released by its own kind, then the block.
+  // Emitted once per struct type and called only from a free the proofs cleared (the elements of a
+  // Vec<S> that owns them, or a nested field of a struct that is itself being deep-freed).
+  dfreeName(name) {
+    return this.helper(`dfree_${name}`, (fname) => this.makeDeepFree(fname, name));
+  }
+
+  makeDeepFree(fname, name) {
+    const info = this.structInfo(name);
+    const f = new LLFn(this);
+    info.fields.forEach((field, i) => {
+      const t = field.ty;
+      const k = deepFieldFreeKind(this, t);
+      if (!k || k === 'none') return;
+      const addr = f.reg();
+      f.ins(`  ${addr} = getelementptr i8, ptr %p, i64 ${i * 8}`);
+      const val = f.reg();
+      f.ins(`  ${val} = load ptr, ptr ${addr}`);
+      if (k === 'bytes') f.ins(`  call void @ruu_rt_bytes_free(ptr ${val})`);
+      else if (k === 'vec') f.ins(`  call void @ruu_rt_vec_free(ptr ${val})`);
+      else if (k === 'elems') f.ins(`  call void @ruu_rt_vec_free_elems(ptr ${val})`);
+      else if (k.startsWith('dfree:')) f.ins(`  call void @ruu_rt_vec_free_deep_fn(ptr ${val}, ptr @${this.g.dfreeName(k.slice(6))})`);
+    });
+    f.ins('  call void @ruu_rt_free(ptr %p)');
+    f.ins('  ret void');
+    this.helpers.push(f.done(`define void @${fname}(ptr %p)`));
+    return fname;
   }
 
   invName(structName) {
@@ -5296,7 +5411,11 @@ class FnGen {
         // The callee's return type is the proof's, not the let's: a let bound to a call has no
         // resolved type at this point (st.ty is null), which is why the gate is the proof alone.
         const scopeR = tail ? [rest, tail] : rest;
-        if (pv && pv.startsWith('elems:')) st.freeVecElemsAtEnd = (assignsFreshVecOnly(this.g, st.name, scopeR, true) || !assignsName(st.name, scopeR)) && onlyStructVecSafe(this.g, st.name, scopeR, false, null);
+        if (pv && pv.startsWith('dfree:')) {
+          st.freeVecDeepElemAtEnd = pv.slice(6);
+          st.freeVecDeepElemAtEnd = ((assignsFreshVecOnly(this.g, st.name, scopeR, 'dfree') || !assignsName(st.name, scopeR)) && onlyStructVecSafe(this.g, st.name, scopeR, false, null, true)) ? pv.slice(6) : null;
+        }
+        else if (pv && pv.startsWith('elems:')) st.freeVecElemsAtEnd = (assignsFreshVecOnly(this.g, st.name, scopeR, true) || !assignsName(st.name, scopeR)) && onlyStructVecSafe(this.g, st.name, scopeR, false, null);
         else if (pv) st.freeVecAtEnd = (assignsFreshVecOnly(this.g, st.name, scopeR, false) || !assignsName(st.name, scopeR)) && onlyVecSafe(st.name, scopeR, false, this.g);
         // A let bound to a call that builds a bytes block: the block is this frame's, so it is freed
         // at the end of the block unless the binding lets it out.
@@ -5448,6 +5567,14 @@ class FnGen {
   // The drop stack is also flushed, without popping, on an early exit: every free that a path
   // out of the function (return) or out of a loop body (break, continue, down to the loop's
   // mark) would otherwise skip.
+  // The one place a free record becomes a call: which runtime free a block needs depends on what it
+  // owns. 'dfree' is a Vec of structs whose every element is a deep clone this Vec owns, so each
+  // element goes through that struct's own deep free.
+  freeCallText(f, ptrText) {
+    if (f.dfree) return `call void @ruu_rt_vec_free_deep_fn(ptr ${ptrText}, ptr @${this.g.dfreeName(f.dfree)})`;
+    return `call void @${f.elems ? 'ruu_rt_vec_free_elems' : f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : f.bytes ? 'ruu_rt_bytes_free' : 'ruu_rt_free'}(ptr ${ptrText})`;
+  }
+
   emitExitFrees(downTo) {
     const st = this.frees();
     for (let i = st.length - 1; i >= downTo; i--) {
@@ -5465,7 +5592,7 @@ class FnGen {
         } else {
           const v0 = this.reg();
           this.ins(`  ${v0} = load ${slot.lty}, ptr ${slot.ptr}`);
-          this.ins(`  call void @${f.elems ? 'ruu_rt_vec_free_elems' : f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : f.bytes ? 'ruu_rt_bytes_free' : 'ruu_rt_free'}(ptr ${v0})`);
+          this.ins(`  ${this.freeCallText(f, v0)}`);
           this.ins(`  call void @ruu_rt_free(ptr ${slot.ptr})`);
         }
         continue;
@@ -5475,7 +5602,7 @@ class FnGen {
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
       if (f.nullable) { this.emitNullableFree(slot, r); continue; }
       if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields);
-      this.ins(`  call void @${f.elems ? 'ruu_rt_vec_free_elems' : f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : f.bytes ? 'ruu_rt_bytes_free' : 'ruu_rt_free'}(ptr ${r})`);
+      this.ins(`  ${this.freeCallText(f, r)}`);
     }
   }
 
@@ -5501,7 +5628,7 @@ class FnGen {
           // The cell is the local's storage: free the value it holds, then the cell.
           const val = this.reg();
           this.ins(`  ${val} = load ${slot.lty}, ptr ${slot.ptr}`);
-          this.ins(`  call void @${f.elems ? 'ruu_rt_vec_free_elems' : f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : f.bytes ? 'ruu_rt_bytes_free' : 'ruu_rt_free'}(ptr ${val})`);
+          this.ins(`  ${this.freeCallText(f, val)}`);
           this.ins(`  call void @ruu_rt_free(ptr ${slot.ptr})`);
         }
         continue;
@@ -5511,7 +5638,7 @@ class FnGen {
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
       if (f.nullable) { this.emitNullableFree(slot, r); continue; }
       if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields);
-      this.ins(`  call void @${f.elems ? 'ruu_rt_vec_free_elems' : f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : f.bytes ? 'ruu_rt_bytes_free' : 'ruu_rt_free'}(ptr ${r})`);
+      this.ins(`  ${this.freeCallText(f, r)}`);
     }
   }
 
@@ -5703,6 +5830,7 @@ class FnGen {
         else if (s.freeBytesAtEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name, bytes: true, borrowCleared: true });
         else if (s.freeVecDeepAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, deep: true });
         else if (s.freeVecElemsAtEnd && s.init && v.freshVecLet && !s.shield) { this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true }); this.markOwnedFree(s.name, 'elems'); }
+        else if (s.freeVecDeepElemAtEnd && s.init && v.freshVecLet && !s.shield) { this.frees().push({ name: s.name, vec: true, dfree: s.freeVecDeepElemAtEnd, borrowCleared: true }); this.markOwnedFree(s.name, 'dfree:' + s.freeVecDeepElemAtEnd); }
         if (s.ownedVecLet && s.init && v.freshVecLet && !s.shield) {
           const ent = this.scope.get(s.name);
           if (ent) { ent.ownedVec = true; ent.loopDepth = this.loops.length; }
@@ -6163,7 +6291,8 @@ class FnGen {
     if (localTarget && op === '=' && slot && slot.ownedFree && p.lty === 'ptr') {
       const oldv = this.reg();
       this.ins(`  ${oldv} = load ptr, ptr ${p.addr}`);
-      this.ins(`  call void @${slot.ownedFree === 'elems' ? 'ruu_rt_vec_free_elems' : 'ruu_rt_vec_free'}(ptr ${oldv})`);
+      if (String(slot.ownedFree).startsWith('dfree:')) this.ins(`  ${this.freeCallText({ dfree: String(slot.ownedFree).slice(6) }, oldv)}`);
+      else this.ins(`  call void @${slot.ownedFree === 'elems' ? 'ruu_rt_vec_free_elems' : 'ruu_rt_vec_free'}(ptr ${oldv})`);
     }
     if (op !== '=') {
       const cur = this.reg();
@@ -10315,6 +10444,19 @@ void ruu_rt_vec_free_elems(char* v) {
   char** d = (char**)vec_data(v);
   int64_t n = vec_len_of(v);
   for (int64_t i = 0; i < n; i++) { if (d[i]) free(d[i]); }
+  free(d);
+  free(v);
+}
+
+// Frees a Vec<S> whose every element is a deep clone this Vec owns outright: each element through
+// the struct's own generated deep free, then the element buffer and the Vec block. Emitted only for
+// a Vec proved by deepStructVecName (every field of S releasable, reads limited to v[i].field, len,
+// is_empty, lends to callees that read the same way).
+void ruu_rt_vec_free_deep_fn(char* v, void (*dfree)(char*)) {
+  if (!v) return;
+  char** d = (char**)vec_data(v);
+  int64_t n = vec_len_of(v);
+  for (int64_t i = 0; i < n; i++) { if (d[i]) dfree(d[i]); }
   free(d);
   free(v);
 }

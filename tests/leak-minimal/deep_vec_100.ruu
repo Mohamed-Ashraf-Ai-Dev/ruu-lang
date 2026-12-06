@@ -1,0 +1,30 @@
+struct Font { pub size: int64, pub adv: Vec<int64>, pub name: string }
+struct Kit { pub f: Font, pub ok_rtl: bool, pub fr: Font }
+fn chain_of(k: &Kit) -> Vec<Font> {
+  var ch: Vec<Font> = Vec::new();
+  ch.push(k.f);
+  if k.ok_rtl { ch.push(k.fr); }
+  return ch;
+}
+fn width(v: &Vec<Font>) -> int64 {
+  var s: int64 = 0;
+  var i: uint64 = 0;
+  while i < v.len() { s += v[i].size; i += 1; }
+  return s;
+}
+fn mk() -> Kit {
+  var adv: Vec<int64> = Vec::new();
+  adv.push(7); adv.push(9);
+  return Kit { f: Font { size: 12, adv: adv, name: "a" }, ok_rtl: true, fr: Font { size: 14, adv: Vec::new(), name: "b" } };
+}
+fn step() -> int64 {
+  let k = mk();
+  var ch = chain_of(&k);
+  var s = width(&ch);
+  return s + k.f.size;
+}
+fn main() {
+  var i: int32 = 0; var s: int64 = 0;
+  while i < 100 { s += step(); i += 1; }
+  print(to_string(s));
+}
