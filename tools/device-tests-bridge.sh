@@ -85,7 +85,20 @@ UNPROVEN=0
 ID=100
 IDF="${TMPDIR:-/tmp}/ruu-devtests-reqid.$$"
 printf '%s' "$ID" >"$IDF"
-trap 'rm -f "$IDF"' EXIT
+# req runs inside $( ) at every call site, so its ID assignment never reaches this shell: the ID in
+# this shell stays 100 for the whole run. Anything that needs the id a request actually used reads it
+# from these two files, which req writes. Run 47655376338 planted id 100 - the initial value - and
+# then reported "the restart re-ran an answered request (chan_resp.txt: 100 ok replay-me)", which was
+# the check talking to itself: 100 had never been answered, so the restart was right to run it.
+REQF="${TMPDIR:-/tmp}/ruu-devtests-reqlast.$$"
+HELDF="${TMPDIR:-/tmp}/ruu-devtests-reqheld.$$"
+: >"$REQF"; : >"$HELDF"
+trap 'rm -f "$IDF" "$REQF" "$HELDF"' EXIT
+# req_id: the id of the most recent request. req_held: "yes" when chan_req.txt still held that id at
+# the moment the answer arrived, which is the proof that the wrapper read OUR request and not the
+# program's - the two-writer loss that made five checks time out in 47655376338.
+req_id() { cat "$REQF" 2>/dev/null; }
+req_held() { cat "$HELDF" 2>/dev/null; }
 
 mkdir -p "$OUT"
 say() { printf '%s\n' "$*"; }
@@ -183,6 +196,8 @@ req() { # req <service> <payload> [seconds] -> the answer without the id ("ok ..
   n=$((secs * 4))
   ID=$(( $(cat "$IDF" 2>/dev/null || echo 100) + 1 ))
   printf '%s' "$ID" >"$IDF"
+  printf '%s' "$ID" >"$REQF"
+  : >"$HELDF"
   put chan_req.txt "$ID $svc $payload"
   while [ "$i" -lt "$n" ]; do
     sleep 0.25
@@ -190,7 +205,15 @@ req() { # req <service> <payload> [seconds] -> the answer without the id ("ok ..
     case "$r" in
       "$ID "*)
         ans="${r#"$ID "}"
-        # On stderr, not stdout: req runs inside $( ) at every call site, so a trace line written to
+        # Did our request survive in the single request slot until the wrapper answered it? A program
+        # running in the app writes its own requests to the same file, and when it wins, the answer we
+        # just read is not ours and the wrapper never saw the request at all.
+        held=$(get chan_req.txt | head -c 64)
+        case "$held" in
+          "$ID "*) printf 'yes' >"$HELDF" ;;
+          *) printf 'no (%s)' "$held" >"$HELDF" ;;
+        esac
+        # On stderr, not stdout: this helper runs inside $( ) at every call site, so a trace line written to
         # stdout becomes part of the answer and the caller then asserts against it. Run 47629699606
         # lost its whole suite that way - the version check read the trace text as the answer and
         # reported "no version answer" for an answer that was right there.
@@ -1289,7 +1312,13 @@ if want_check chan_replay; then
   start_app || fail "chan_replay: the app did not start"
   a=$(req ping replay-me)
   want "chan_replay: the first request is answered" "ok replay-me" "$a"
-  answered="$ID"
+  # The id that was actually answered, not the one this shell thinks it used: req runs in a subshell.
+  answered=$(req_id)
+  if [ -z "$answered" ]; then fail "chan_replay: the request id was not recorded, so there is nothing to plant"; fi
+  case "$(req_held)" in
+    yes) pass "chan_replay: the wrapper read our request (chan_req.txt still held $answered when the answer came)" ;;
+    *) fail "chan_replay: the request slot was overwritten before the wrapper answered ($(req_held)), so this check would plant an id that was never answered" ;;
+  esac
   put chan_req.txt "$answered ping replay-me"
   put chan_resp.txt ""
   "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
