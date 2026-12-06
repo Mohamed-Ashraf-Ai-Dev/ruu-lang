@@ -89,3 +89,19 @@ test('one file given to build still builds', () => {
   const r = ruu('build', file, `--out=${join(dir, 'out2')}`);
   assert.equal(r.status, 0, r.stderr);
 });
+
+// The sweep found the same silence in two more places, and neither had a test: a third word on
+// `build android` and an extra word on `site build`. Both are refused before any work is done, so
+// the test needs no project on disk.
+test('a third word on build android and an extra word on site build are refused', () => {
+  const cases = [
+    ['build', 'android', file, 'extra'],
+    ['site', 'build', dir, 'extra'],
+  ];
+  for (const args of cases) {
+    const r = ruu(...args);
+    assert.notEqual(r.status, 0, `${args.join(' ')} must not ignore the last word`);
+    assert.match(r.stderr, /would be dropped/, args.join(' '));
+    assert.ok(r.stderr.includes('extra'), `${args.join(' ')}: the message must name the word it drops`);
+  }
+});
