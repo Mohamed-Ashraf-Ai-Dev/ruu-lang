@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      device-test-example:
+        description: example directory whose APK the device tests install
+        required: false
+        default: examples/android-project
   # The full suite, once a night, so a slow or flaky test cannot hide behind a green push.
   schedule:
     - cron: '0 3 * * *'
@@ -862,4 +867,178 @@ jobs:
           path: |
             ${{ runner.temp }}/apks
             ${{ runner.temp }}/examples.txt
+          if-no-files-found: warn
+
+  # The device lane. Nothing in our sandboxes can boot an Android emulator - no adb, no AVD, no
+  # /dev/kvm - so a GitHub runner is the only machine that can install a debug APK and run it
+  # against real Android userspace. The scripts belong to the Android lanes and live at fixed
+  # paths; this job runs whichever of them exists and says in its log which it skipped, because a
+  # device job that silently ran nothing is worse than no device job.
+  device-tests:
+    name: device tests (emulator)
+    needs: android-examples
+    # The release branch and a manual dispatch, as agreed: a device run pays for an emulator boot,
+    # so it does not gate every push or pull request.
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # The android-examples job builds one APK per example. The bridge and lifecycle scripts test
+      # the wrapper app, so the default is the general example, overridable per dispatch.
+      DEVICE_TEST_EXAMPLE: ${{ inputs.device-test-example || 'examples/android-project' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # An emulator without KVM boots in software, and this job would then die on the clock
+      # instead of on a test. Fail here, in two seconds, with the reason.
+      - name: This runner can accelerate an emulator
+        run: |
+          set -euo pipefail
+          if [ ! -e /dev/kvm ]; then
+            echo "::error::no /dev/kvm on this runner: the emulator would run without the KVM accelerator and this job would time out instead of testing anything"
+            exit 1
+          fi
+          ls -l /dev/kvm
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-examples-apks
+          path: ${{ runner.temp }}/apks
+
+      # The artifact is the apks directory plus examples.txt, which maps an example to the APK it
+      # produced. Read that mapping instead of guessing a directory number, and take the package
+      # name from the file name the builder wrote (dev.ruu.<app>-debug.apk) unless aapt is there to
+      # read it out of the manifest.
+      - name: Pick the APK and its package name
+        id: apk
+        run: |
+          set -euo pipefail
+          # The input takes an example name (bridge-surface) or a path (examples/bridge-surface):
+          # the lanes each add their own test app as an example, and examples.txt keys on the path
+          # the build loop used.
+          want="${DEVICE_TEST_EXAMPLE%/}"
+          case "$want" in
+            examples/*) ;;
+            *) if [ -d "examples/$want" ]; then want="examples/$want"; fi ;;
+          esac
+          list="$RUNNER_TEMP/apks/examples.txt"
+          apk=""
+          if [ -f "$list" ]; then
+            apkname=$(sed -n "s|^PASS $want -> \([^ ]*\) .*|\1|p" "$list" | head -1)
+            if [ -n "$apkname" ]; then apk=$(find "$RUNNER_TEMP/apks" -name "$apkname" | head -1); fi
+          fi
+          if [ -z "$apk" ]; then
+            apk=$(find "$RUNNER_TEMP/apks" -name '*.apk' | head -1)
+            echo "::warning::$want produced no APK in this run; falling back to $apk"
+          fi
+          if [ -z "$apk" ]; then
+            echo "::error::the android-examples artifact carries no APK"
+            exit 1
+          fi
+          pkg=$(basename "$apk")
+          pkg=${pkg%-debug.apk}
+          if command -v aapt >/dev/null 2>&1; then
+            frommanifest=$(aapt dump badging "$apk" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
+            if [ -n "$frommanifest" ]; then pkg="$frommanifest"; fi
+          fi
+          echo "apk=$apk" >> "$GITHUB_OUTPUT"
+          echo "pkg=$pkg" >> "$GITHUB_OUTPUT"
+          echo "installing $(basename "$apk") as package $pkg"
+
+      - name: Boot the emulator, install, launch, run the device scripts
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d  # v2.38.0
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect
+          script: |
+            set -u
+            out="$RUNNER_TEMP/device"
+            mkdir -p "$out/screenshots" "$out/files"
+            apk="${{ steps.apk.outputs.apk }}"
+            pkg="${{ steps.apk.outputs.pkg }}"
+            adb wait-for-device
+            adb root >/dev/null 2>&1 || true
+            adb wait-for-device
+
+            echo "== installing $apk"
+            if ! adb install -r "$apk"; then
+              echo "::error::adb install failed for $apk"
+              adb logcat -d > "$out/logcat.txt" 2>/dev/null || true
+              exit 1
+            fi
+
+            echo "== launching $pkg"
+            if ! adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; then
+              act=$(adb shell cmd package resolve-activity --brief "$pkg" 2>/dev/null | tail -1 | tr -d '\r')
+              if [ -n "$act" ]; then adb shell am start -n "$act" >/dev/null 2>&1 || true; fi
+            fi
+            sleep 5
+            if [ -z "$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')" ]; then
+              echo "::error::$pkg is not running five seconds after launch: it either crashed or never started"
+              adb logcat -d | tail -200
+              adb logcat -d > "$out/logcat.txt" 2>/dev/null || true
+              adb exec-out screencap -p > "$out/screenshots/launch-failed.png" 2>/dev/null || true
+              exit 1
+            fi
+            adb exec-out screencap -p > "$out/screenshots/after-launch.png" 2>/dev/null || true
+
+            ran=0
+            failed=0
+            for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh; do
+              if [ ! -f "$s" ]; then
+                echo "SKIP $s (not in this tree)"
+                echo "skipped $s: not in this tree" >> "$out/scripts.txt"
+                continue
+              fi
+              ran=$((ran + 1))
+              echo "== running $s"
+              RUU_DEVICE_PACKAGE="$pkg" RUU_DEVICE_APK="$apk" RUU_DEVICE_OUT="$out" \
+                timeout 600 bash "$s" > "$out/$(basename "$s" .sh).log" 2>&1
+              rc=$?
+              cat "$out/$(basename "$s" .sh).log"
+              if [ "$rc" -eq 124 ]; then
+                echo "::error::$s was still running after 600 seconds and was killed"
+                echo "== last 60 lines of $s"
+                tail -60 "$out/$(basename "$s" .sh).log"
+                failed=$((failed + 1))
+              elif [ "$rc" -ne 0 ]; then
+                echo "::error::$s exited $rc; its last 60 lines follow, the whole log is in the artifact"
+                echo "== last 60 lines of $s"
+                tail -60 "$out/$(basename "$s" .sh).log"
+                failed=$((failed + 1))
+              else
+                echo "PASS $s" >> "$out/scripts.txt"
+              fi
+            done
+            if [ "$ran" -eq 0 ]; then
+              echo "::warning::no device script exists in this tree yet (tools/device-tests-bridge.sh, tools/device-tests-lifecycle.sh): this run booted an emulator and asserted only that the app installs and stays running"
+            fi
+
+            echo "== collecting evidence"
+            adb logcat -d > "$out/logcat.txt" 2>/dev/null || echo "no logcat" > "$out/logcat.txt"
+            adb exec-out screencap -p > "$out/screenshots/final.png" 2>/dev/null || true
+            adb pull "/data/data/$pkg/files" "$out/files/" 2>/dev/null || \
+              adb exec-out run-as "$pkg" tar -cf - files > "$out/files.tar" 2>/dev/null || \
+              echo "could not read /data/data/$pkg/files" > "$out/files/README.txt"
+            adb shell dumpsys activity activities > "$out/activities.txt" 2>/dev/null || true
+            adb shell pm list packages 2>/dev/null | grep -F "$pkg" > "$out/installed.txt" || true
+            ls -la "$out" "$out/screenshots" "$out/files" || true
+
+            if [ "$failed" -ne 0 ]; then
+              echo "::error::$failed device script(s) failed; the evidence is in the device-tests-evidence artifact"
+              exit 1
+            fi
+
+      # Evidence on every outcome, including a failure. A green device run with no logcat and no
+      # screenshots cannot be checked by anyone, and a red one without them cannot be diagnosed.
+      - name: Upload the device evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: device-tests-evidence
+          path: ${{ runner.temp }}/device
           if-no-files-found: warn
