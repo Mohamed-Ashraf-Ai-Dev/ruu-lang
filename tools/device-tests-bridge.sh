@@ -36,7 +36,7 @@ set -uo pipefail
 # The device job exports RUU_DEVICE_PACKAGE, RUU_DEVICE_APK and RUU_DEVICE_OUT; PACKAGE, APK and OUT
 # stay as the hand-run spellings. Everything this script writes goes under OUT, so a run's screenshots
 # and logs land in the uploaded artifact instead of next to it.
-PKG="${RUU_DEVICE_PACKAGE:-${PACKAGE:-dev.ruu.bdev}}"
+PKG="${RUU_DEVICE_PACKAGE:-${PACKAGE:-dev.ruu.bridgedevice}}"
 APK="${RUU_DEVICE_APK:-${APK:-}}"
 OUT="${RUU_DEVICE_OUT:-${OUT:-$PWD/device-evidence}}"
 ADB="${ADB:-adb}"
