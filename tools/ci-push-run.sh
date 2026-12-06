@@ -189,6 +189,18 @@ else:
     print('verdict: the app drew its own screen')
 PY
 
+# The app's own record. This is the cheapest and most specific fact in the run: the file holds Play
+# services' availability number, whether initializeApp returned or threw, and what getToken answered
+# or threw, with the exception class and message. A screen can be stale; this cannot.
+{
+  echo "--- files/push_status.txt:"
+  "$adb" shell run-as "$pkg" cat files/push_status.txt 2>&1 | tr -d '\r' | sed 's/^/    /' | head -40
+  echo "--- files/push_error.txt:"
+  "$adb" shell run-as "$pkg" cat files/push_error.txt 2>&1 | tr -d '\r' | sed 's/^/    /' | head -40
+  echo "--- every file the app wrote:"
+  "$adb" shell run-as "$pkg" ls -la files 2>&1 | tr -d '\r' | sed 's/^/    /' | head -40
+} | tee "$out/app-record.txt" | sed 's/^/       /'
+
 # What is written on the screen, in words. Two ways, because the two ways fail differently: the
 # view hierarchy gives the exact text of a TextView with no OCR error, and OCR reads text the app
 # drew onto a canvas, which the hierarchy cannot see at all. A screenshot someone has to interpret
@@ -248,6 +260,10 @@ PYSTATE
 # answer to whether it ever completed is in this log.
 "$adb" logcat -d 2>/dev/null | tr -d '\r' >"$out/logcat.txt" || true
 {
+  echo "--- the library's own tags:"
+  grep -E 'FirebaseApp|FirebaseMessaging|Firebase-Installations|FirebaseMessagingService|FirebaseInstanceId|FA-|Installations' "$out/logcat.txt" | head -80
+  echo "--- every E-level line:"
+  grep -E ' E ' "$out/logcat.txt" | head -60
   echo "--- lines mentioning a token, firebase, fcm or the package:"
   grep -iE 'firebase|fcm|token|google_services|google-services|GmsClient' "$out/logcat.txt" | head -60
   echo "--- the app's own tag, if it has one:"
@@ -257,6 +273,18 @@ PYSTATE
 } >"$out/app-said.txt" 2>&1
 say "what the app said:"
 sed 's/^/       /' "$out/app-said.txt" | head -60
+
+# The Play services version the app is actually talking to, and whether the app's own service is
+# bound. A service that never binds says the app's messaging component was not started at all,
+# which is a different fault from a request that reached Play services and was refused.
+{
+  echo "--- dumpsys package com.google.android.gms (version):"
+  "$adb" shell dumpsys package com.google.android.gms 2>/dev/null | tr -d '\r' | grep -E 'versionName|versionCode' | head -4
+  echo "--- dumpsys activity services $pkg:"
+  "$adb" shell dumpsys activity services "$pkg" 2>/dev/null | tr -d '\r' | head -60
+  echo "--- accounts on the image:"
+  "$adb" shell dumpsys account 2>/dev/null | tr -d '\r' | grep -iE 'Account \{|name=|type=' | head -10
+} | tee "$out/gms-and-service.txt" | sed 's/^/       /'
 
 # The permission state the app is working from.
 "$adb" shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -E 'POST_NOTIFICATIONS|RECORD_AUDIO|granted=' | head -10 >"$out/perms.txt" || true

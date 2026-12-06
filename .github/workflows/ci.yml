@@ -21,6 +21,29 @@ on:
         # which silently shadowed the `|| 'examples/bridge-device'` fallback below it: a dispatch that
         # named no example tested examples/androidapi, so the fallback never ran.
         default: examples/bridge-device
+      push-check:
+        description: >-
+          Also boot an emulator and ask it the push app's open questions: does this image carry
+          Google Play services, and what does the app say about its token. An APK can be given by
+          URL or by another run's artifact; with none, only the image question is answered.
+        type: boolean
+        default: false
+      push-apk-url:
+        description: URL of the push APK to install (empty answers only the image question)
+        required: false
+        default: ''
+      push-apk-run-id:
+        description: Run id to take the push APK artifact from, instead of a URL
+        required: false
+        default: ''
+      push-apk-artifact:
+        description: Artifact name inside push-apk-run-id that holds the APK
+        required: false
+        default: ''
+      push-package:
+        description: Package name of the push app
+        required: false
+        default: dev.ruu.push
   # The full suite, once a night, so a slow or flaky test cannot hide behind a green push.
   schedule:
     - cron: '0 3 * * *'
@@ -1308,6 +1331,115 @@ jobs:
         with:
           name: device-tests-evidence
           path: ${{ runner.temp }}/device
+          if-no-files-found: warn
+
+  # The push app's open question, answered by the emulator instead of by a person installing a
+  # build. Two things in order: does this image carry Google Play services at all (an image without
+  # com.google.android.gms can never mint an FCM token, and "google_apis" is a label, not a
+  # statement about what is installed), and then, with an APK, does it install, stay on screen, and
+  # what does it say about its token. Nothing here sends a push.
+  push-check:
+    name: push app on the emulator
+    # Manual only: a device run pays for an emulator boot, so it does not gate every push.
+    if: github.event_name == 'workflow_dispatch' && inputs.push-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # The KVM node is crw-rw---- root:kvm; a job whose user is not in the kvm group cannot open it,
+      # and the emulator then launches with -accel off, which emulator 37 refuses outright.
+      - name: Enable KVM group perms
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: This runner can accelerate an emulator
+        run: |
+          set -euo pipefail
+          if [ ! -e /dev/kvm ] || [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+            echo "::error::this runner cannot open /dev/kvm read-write, so the emulator would run without the accelerator and this job would time out instead of testing anything"
+            exit 1
+          fi
+          echo "kvm is present and writable"
+
+      # OCR is the fallback for text the app drew onto a canvas: uiautomator cannot see that, and a
+      # Ruu program draws with a canvas. Installed before the emulator step so the script inside it
+      # can use it.
+      - name: Install tesseract
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq tesseract-ocr >/dev/null
+          tesseract --version | head -1
+
+      - name: Get the APK
+        id: apk
+        run: |
+          set -euo pipefail
+          out=""
+          if [ -n "${{ inputs.push-apk-url }}" ]; then
+            curl -fsSL -o "$RUNNER_TEMP/app.apk" "${{ inputs.push-apk-url }}"
+            out="$RUNNER_TEMP/app.apk"
+          elif [ -n "${{ inputs.push-apk-run-id }}" ] && [ -n "${{ inputs.push-apk-artifact }}" ]; then
+            GH_TOKEN="${{ github.token }}" gh run download "${{ inputs.push-apk-run-id }}" \
+              -n "${{ inputs.push-apk-artifact }}" -D "$RUNNER_TEMP/apk" --repo "${{ github.repository }}"
+            out=$(find "$RUNNER_TEMP/apk" -name '*.apk' | head -1)
+          elif [ -d tools/fixtures/push ]; then
+            # A fixture in the tree, for the case where the app is built by hand outside CI and the
+            # only honest thing to verify is the exact file a person was given. The sha256 of that
+            # file is checked below against the one recorded with it, so the run says which bytes it
+            # installed instead of trusting a filename.
+            out=$(find tools/fixtures/push -name '*.apk' | head -1)
+          fi
+          if [ -n "$out" ] && [ -f "$out" ]; then
+            echo "apk=$out" >> "$GITHUB_OUTPUT"
+            echo "== $(basename "$out"), $(stat -c %s "$out") bytes"
+            got=$(sha256sum "$out" | cut -d" " -f1)
+            echo "sha256 $got"
+            if [ -f tools/fixtures/push/SHA256SUMS ]; then
+              want=$(awk -v f="$(basename "$out")" '$2 == f {print $1}' tools/fixtures/push/SHA256SUMS)
+              if [ -n "$want" ] && [ "$want" != "$got" ]; then
+                echo "::error::the fixture's sha256 is $got, but SHA256SUMS records $want - this is not the file that was handed out"
+                exit 1
+              fi
+              echo "== the fixture matches the sha256 recorded with it: $got"
+            fi
+          else
+            echo "apk=" >> "$GITHUB_OUTPUT"
+            echo "== no APK given: this run answers the image and Play services question only"
+          fi
+
+      - name: Boot the emulator, install, launch, read the screen
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d  # v2.38.0
+        with:
+          # The same image the device lane uses, so a fact learned here is a fact about that lane.
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          disable-linux-hw-accel: false
+          # -feature -Vulkan for the reason the device lane gives: this runner's Vulkan path falls
+          # back to the host's llvmpipe and turns every frame into a 4950 ms one.
+          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -feature -Vulkan
+          # android-emulator-runner runs each line of `script:` as its own `sh -c`, so the body is
+          # one command that runs in a single shell.
+          script: bash tools/ci-push-run.sh
+        env:
+          OUT: ${{ runner.temp }}/push
+          PUSH_APK: ${{ steps.apk.outputs.apk }}
+          PUSH_PKG: ${{ inputs.push-package }}
+
+      - name: Upload the evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: push-check-evidence
+          path: ${{ runner.temp }}/push
           if-no-files-found: warn
 
   # The physics bench is the only place a native number can exist: a developer machine may have no
