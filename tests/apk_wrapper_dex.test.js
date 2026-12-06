@@ -34,6 +34,15 @@ test('the shipped dex carries the strings the wrapper needs to autorun and to la
   const need = [
     'ruu_mode', 'autorun', 'autorun.txt', 'intent action=',
     '1. Load the library only', '2. Create the surface only', '3. Run the program',
+    // The names above are the oldest half of the wrapper, and a list made only of them cannot
+    // see a dex built from Java that came later: on 6 Dec the committed dex was built before the
+    // sound work merged and was missing that whole queue while every name above was present, so
+    // the test passed on a dex that no longer matched its sources. These three are the sound
+    // queue's own names, none of which existed before it.
+    'startSfxQueue', 'drainSfxQueue', 'ruu-sfxq',
+    // The newest half, on the same principle: this one is the service name the language calls for
+    // a fingerprint prompt, and a dex without it cannot answer a biometric request at all.
+    'biometric',
   ];
   for (const s of need) assert.ok(found.has(s), `the dex must contain "${s}": rebuild with tools/build-wrapper.sh`);
   // The source must still implement them, or the strings above are left over from old code.
