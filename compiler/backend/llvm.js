@@ -4880,7 +4880,11 @@ class FnGen {
       const rest = stmts.slice(i + 1);
       st.freeAtEnd = !vecOnly && onlyPlainReads(st.name, tail ? [rest, tail] : rest);
       st.ownedVecLet = ((vecOfScalar(st.ty) && isFreshVecInit(st.init)) || this.isScalarVecAliasRead(st.init)) && !assignsName(st.name, tail ? [rest, tail] : rest);
-      if ((vecOfScalar(st.ty) && isFreshVecInit(st.init)) || this.isScalarVecAliasRead(st.init)) st.freeVecAtEnd = onlyVecSafe(st.name, tail ? [rest, tail] : rest, false, this.g);
+      // The header is one allocation with no elements in it, so whether it may be freed has
+      // nothing to do with the element type: a fresh Vec::new() that is only used through the
+      // whitelist owns its block whatever it would have held. What the element type decides is
+      // whether the elements' own memory must be walked as well (freeVecDeepAtEnd below).
+      if (isFreshVecInit(st.init) || this.isScalarVecAliasRead(st.init)) st.freeVecAtEnd = onlyVecSafe(st.name, tail ? [rest, tail] : rest, false, this.g);
       // A let bound to a call whose callee hands back a Vec it built: the caller owns that buffer,
       // so it is freed at the block's end under the same reads-only rule as a fresh local.
       if (st.init?.type === 'Call' && st.init.callee?.type === 'Path' && Array.isArray(st.init.callee.segments)) {
@@ -5288,8 +5292,10 @@ class FnGen {
         }
         if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [] });
         if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
-        else if (s.freeVecAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, borrowCleared: true });
+        // The deep free is the stronger one and must win: a Vec<Vec<...>> that frees only its own
+        // block leaves every inner block behind, which is the leak this branch exists to prevent.
         else if (s.freeVecDeepAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, deep: true });
+        else if (s.freeVecAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, borrowCleared: true });
         if (s.ownedVecLet && s.init && v.freshVecLet && !s.shield) {
           const ent = this.scope.get(s.name);
           if (ent) { ent.ownedVec = true; ent.loopDepth = this.loops.length; }
