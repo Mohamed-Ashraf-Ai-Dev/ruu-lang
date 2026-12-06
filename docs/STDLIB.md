@@ -935,7 +935,12 @@ fn main() {
 The tables are generated, never hand-maintained: `compiler/backend/gen_nfc_tables.mjs` reads
 `UnicodeData.txt` and `CompositionExclusions.txt` from the UCD and writes `compiler/stdruu/nfc_data.ruu`
 (the combining classes, the full recursive decomposition of every code point that has one, and the
-primary composition pairs that the exclusions leave in). The Hangul syllables are algorithmic
+primary composition pairs that the exclusions leave in). They are data, not code: each
+256-code-point block is one string literal of digits (a digit `d` is the code point U+0100+d, so
+two UTF-8 bytes each), which the backend emits as a constant in `.rodata`, and the lookup decodes
+only the block it needs. The first shape was an if-chain per code point, and it cost 5.8 s of llvm
+build time on every program importing `nfc`; as data that is 3.8 s, and the js build drops from
+3.8 s to 2.4 s. The Hangul syllables are algorithmic
 (UAX #15 section 3.12), so they are code, not table. The composition exclusions matter: U+0958
 decomposes to KA + NUKTA and that pair must not compose back, which is why the generator subtracts
 them rather than deriving pairs from every decomposition.

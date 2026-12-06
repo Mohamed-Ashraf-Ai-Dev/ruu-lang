@@ -85,17 +85,25 @@ pub fn nfd(s: string) -> string {
   }
   // Canonical ordering: inside a run of nonzero combining classes, a lower class sorts first.
   // A bubble pass is enough, because a run in real text is two or three marks.
+  // The classes are read once into a parallel vector and swapped along with the code points: a
+  // table lookup per comparison would decode a block for every pass of every position.
   let len = d.len() as int64;
+  var cl: Vec<int64> = Vec::new();
+  var q: int64 = 0;
+  while q < len { cl.push(nfc_data::ccc(d[q as uint64])); q += 1; }
   var pass: int64 = 0;
   while pass < len {
     var j: int64 = 1;
     while j < len {
-      let ca = nfc_data::ccc(d[(j - 1) as uint64]);
-      let cb = nfc_data::ccc(d[j as uint64]);
+      let ca = cl[(j - 1) as uint64];
+      let cb = cl[j as uint64];
       if cb != 0 && ca > cb {
         let t = d[(j - 1) as uint64];
         d[(j - 1) as uint64] = d[j as uint64];
         d[j as uint64] = t;
+        let tc = cl[(j - 1) as uint64];
+        cl[(j - 1) as uint64] = cl[j as uint64];
+        cl[j as uint64] = tc;
       }
       j += 1;
     }
