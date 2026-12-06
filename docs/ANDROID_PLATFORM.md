@@ -647,6 +647,10 @@ and `swipe_dir()` still describe one pointer, so an existing app compiles and be
 | `ptouch::count() -> int64` | pointers down in the last event |
 | `ptouch::ids() -> Vec<int64>` | their ids, in the order the wrapper sent them |
 | `ptouch::centroid() -> Point` | x, y of the mean position |
+
+While a run is being diagnosed, the wrapper also keeps a tally of the `ptouch` lines it wrote in
+`files/ptouch.txt` (`down N move N up N cancel N last <kind> <id>`), so an event that never reached
+the program can be told apart from one the program never read.
 | `ptouch::spread() -> int64` | mean distance from the centroid |
 | `ptouch::pinch() -> float64` | ratio against the previous event: >1 spreading, <1 closing |
 | `ptouch::rotation_deg() -> float64` | change in the angle of the pointer set, degrees |

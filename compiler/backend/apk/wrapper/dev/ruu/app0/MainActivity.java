@@ -1235,11 +1235,24 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     } catch (Throwable t) { }
   }
 
+  // What the wrapper itself wrote, per kind. A device run reported one pointer event and a count of
+  // zero, which can only be an up or a cancel with no down before it; this file says whether the
+  // wrapper ever sent a down, so "the app never got the gesture" and "the program never read it" stop
+  // looking the same. Counted after the event line is appended, so the tally can never claim an
+  // event the event file does not have.
+  private int ptDown = 0, ptMove = 0, ptUp = 0, ptCancel = 0;
+
   // One line per pointer: "<down|up|move|cancel> <id> <x> <y>". Coordinates are the same surface
   // pixels the touch lines carry, so a program can mix the two without a second coordinate system.
   private void ptouch(String what, MotionEvent ev, int index) {
     try {
       evt("ptouch", what + " " + ev.getPointerId(index) + " " + (int) ev.getX(index) + " " + (int) ev.getY(index));
+      if (what.equals("down")) ptDown++;
+      else if (what.equals("move")) ptMove++;
+      else if (what.equals("up")) ptUp++;
+      else ptCancel++;
+      atomicWrite("ptouch.txt", "down " + ptDown + " move " + ptMove + " up " + ptUp + " cancel " + ptCancel
+          + " last " + what + " " + ev.getPointerId(index));
     } catch (Throwable t) { }
   }
 
