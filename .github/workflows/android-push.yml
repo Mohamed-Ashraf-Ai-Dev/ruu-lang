@@ -101,7 +101,7 @@ jobs:
           echo "ADB_VENDOR_KEYS=$ADB_VENDOR_KEYS" >> "$GITHUB_ENV"
           # -feature -Vulkan is what makes this image boot: ci.yml's device-tests job carries it and
           # its own comment records that the emulator was unusable without it.
-          "$SDK/emulator/emulator" -avd emu -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot \\
+          "$SDK/emulator/emulator" -avd emu -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot \
             -gpu swiftshader_indirect -feature -Vulkan -camera-back none > logs/emulator.log 2>&1 &
           emu_pid=$!
           # Bounded on wall clock, not on iterations. Run 47645804063's loop counted 300 iterations of
@@ -118,12 +118,12 @@ jobs:
               tail -40 logs/emulator.log || true
               exit 1
             fi
-            if [ "$(timeout 10 adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\\r')" = "1" ]; then
+            if [ "$(timeout 10 adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
               break
             fi
             elapsed=$((SECONDS - boot_start))
             if [ $((elapsed % 30)) -lt 5 ]; then
-              state=$(timeout 10 adb devices | tr '\\n' ' ')
+              state=$(timeout 10 adb devices | tr '\n' ' ')
               echo "booting: ${elapsed}s elapsed; $state"
               case "$state" in
                 *unauthorized*)
