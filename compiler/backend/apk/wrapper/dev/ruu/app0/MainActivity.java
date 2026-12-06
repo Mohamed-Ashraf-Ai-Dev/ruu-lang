@@ -169,6 +169,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // while one is recording answers error busy instead of silently replacing the file.
   private MediaRecorder recorder;
   private String recPath = "";
+  // The request the channel loop is working on and when it started, so a watchdog can answer for a
+  // handler that never does. Silence is the one answer a program cannot act on: run 47630288756 had
+  // chan_resp.txt frozen on an old answer while eleven requests timed out behind it.
+  private volatile String chanInFlightId;
+  private volatile long chanInFlightAt;
   // A photo the camera app is writing for us: the media store uri it writes into, and where the
   // copy lands in the app's own directory.
   private Uri captureUri;
@@ -221,6 +226,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   };
 
   private void atomicWrite(String name, String s) {
+    // An answer is what the watchdog waits for, so the marker clears here. That makes the watchdog
+    // fire only for a request that genuinely never answered, not for one that was merely slow.
+    if ("chan_resp.txt".equals(name)) { chanInFlightId = null; }
     // new File(null, name) is a path relative to the process's working directory, which on Android is
     // "/" and not writable, so a write before the files directory exists fails. Swallowing that cost
     // a night: a cold-start link never reached the program and back.txt never appeared at launch,
@@ -1224,6 +1232,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       }
     }
     final String id = p[0], svc = svcRaw, rest = restRaw;
+    // A request that has already been answered is not run again. This used to be invisible: the
+    // wrapper re-reads chan_req.txt at init, so a restart re-executed whatever the file held last.
+    // Run 47630288756 came back mid-run, re-ran the program's old `rec` request, and its channel
+    // stopped answering - eleven requests timed out with chan_resp.txt frozen on that old answer.
+    // chan_last.txt survives the process, so the id is remembered across a restart, and the file the
+    // harness clears at each lane start makes the same guarantee from the other side.
+    if (id.length() > 0 && id.equals(readFile("chan_last.txt").trim())) return;
+    if (id.length() > 0) atomicWrite("chan_last.txt", id);
+    chanInFlightId = id;
+    chanInFlightAt = System.currentTimeMillis();
     if (svc.equals("ping")) { atomicWrite("chan_resp.txt", id + " ok " + rest); return; }
     if (svc.equals("gps")) {
       new Thread(() -> {
@@ -1752,7 +1770,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       // app asks for it with perm_request("mic").
       String[] f = rest.split("\\|", 3);
       String cmd = f[0].trim();
-      runOnUiThread(() -> {
+      // Its own thread, not the UI thread: prepare() and start() talk to the audio HAL and on a
+      // starved emulator that call can take seconds or never return. On the UI thread that stalled
+      // every posted handler behind it; here the worst case is this one request, and the watchdog
+      // answers for it if it never comes back.
+      new Thread(() -> {
         String out;
         try {
           if (cmd.equals("stop")) {
@@ -1815,7 +1837,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
           }
         } catch (Throwable t) { out = id + " error " + reason(t); }
         atomicWrite("chan_resp.txt", out);
-      });
+      }, "ruu-rec").start();
       return;
     }
     if (svc.equals("toast")) {
@@ -2739,6 +2761,24 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }, "ruu-chan");
     chanThread.setDaemon(true);
     chanThread.start();
+    // A request that cannot answer must say so instead of going quiet. Every handler is caught on its
+    // own, but a handler that blocks forever - the recorder's prepare on a starved emulator is the one
+    // that did it - leaves the caller waiting for an answer that will never come, and the caller has no
+    // way to tell that from a wrapper that died. This answers for it after 25 s, names itself in the
+    // crash log, and lets the program carry on. It is not a retry and it does not hide the fault: the
+    // answer is an error, which is what the program would have got from a handler that threw.
+    Thread chanWatch = new Thread(() -> {
+      while (true) {
+        try { Thread.sleep(2000); } catch (Throwable e) { return; }
+        String inflight = chanInFlightId;
+        if (inflight != null && System.currentTimeMillis() - chanInFlightAt > 25000) {
+          step("chan watchdog: no answer for " + inflight + " in 25 s");
+          atomicWrite("chan_resp.txt", inflight + " error handler_timeout");
+        }
+      }
+    }, "ruu-chan-watch");
+    chanWatch.setDaemon(true);
+    chanWatch.start();
     handler.postDelayed(new Runnable() {
       public void run() {
         // Each handler is caught on its own. A service that throws used to take the whole loop with

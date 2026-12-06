@@ -61,6 +61,19 @@ EXPECT_PKG="dev.ruu.bridgedevice"
 SHOTS=0
 FAILS=0
 CHECKS=0
+# A suite that stops early must not look like a partial pass. Run 47630288756 ended at 26 PASS with no
+# summary line at all, and a reader has no way to tell that from a run that finished - the numbers look
+# like a suite with nothing wrong in it. This trap prints what actually happened and exits non-zero.
+SUMMARY_PRINTED=0
+on_exit() {
+  rc=$?
+  if [ "$SUMMARY_PRINTED" -ne 1 ]; then
+    say ""
+    say "STOPPED EARLY: the suite never reached its own summary (exit $rc after $CHECKS assertions, $FAILS failed, $SKIPS skipped, $UNPROVEN unproven). This run did NOT finish - read it as a failure, not as a partial pass."
+  fi
+  exit "$rc"
+}
+trap on_exit EXIT
 SKIPS=0
 UNPROVEN=0
 # The request id, kept in a file rather than in a variable: every caller runs req in a command
@@ -1216,6 +1229,7 @@ done
 "$ADB" shell dumpsys activity activities > "$OUT/activities.txt" 2>/dev/null || true
 
 say ""
+SUMMARY_PRINTED=1
 say "$CHECKS assertions, $FAILS failed, $SKIPS skipped, $UNPROVEN unproven, $SHOTS screenshots"
 say "evidence: $OUT"
 [ "$FAILS" -eq 0 ] || exit 1
