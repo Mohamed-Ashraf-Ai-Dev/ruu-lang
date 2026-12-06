@@ -209,20 +209,27 @@ echo "== the installed package's components, as the platform parsed them"
 # -E, not a bare `\|`: the grep here runs on the device, and toybox grep is POSIX basic, where `\|` is
 # not alternation. Run 47600951226 wrote a 0-byte dumpsys-jobservice.txt because of exactly that, and a
 # capture that silently matches nothing is the same failure as a capture that silently truncates.
-"$adb" shell "dumpsys package $pkg | grep -E -n -B2 -A6 'RuuJobService|JobService'" > "$out/dumpsys-jobservice.txt" 2>&1 || true
+# Run 47621934182 then wrote a 3-byte file containing `66`: both greps matched nothing and the only
+# line that landed was a bare byte count, which reads like a dump to anyone who does not open it.
+# Every section below is labelled and printed even when it is empty, so an empty answer says what it
+# is instead of looking like evidence.
+{
+  echo "== what the platform parsed for $pkg: service entries"
+  "$adb" shell "dumpsys package $pkg | grep -E -n -B2 -A6 'RuuJobService|JobService'" 2>&1 || true
+  echo "== the same dump, every permission= line"
+  "$adb" shell "dumpsys package $pkg | grep -E -n -A2 'permission='" 2>&1 || true
+  echo "== dumpsys activity services $pkg, every line (a filtered version of this once matched nothing)"
+  "$adb" shell dumpsys activity services "$pkg" 2>&1 || true
+  echo "== dumpsys jobscheduler, the blocks that mention $pkg"
+  "$adb" shell "dumpsys jobscheduler | grep -E -n -B3 -A12 '$pkg'" 2>&1 || true
+  echo "== dumpsys jobscheduler totals"
+  "$adb" shell "dumpsys jobscheduler | grep -E 'Registered|Total|JOB #'" 2>&1 | head -20 || true
+  echo "== end of dumps"
+} > "$out/dumpsys-jobservice.txt" 2>&1 || true
 if [ ! -s "$out/dumpsys-jobservice.txt" ]; then
-  echo "::warning::the device-side grep for the job service matched nothing: either this platform's package dump carries no service section, or the dump was cut short. The whole dump is saved beside it so the next reader can tell which."
-  "$adb" shell dumpsys package "$pkg" > "$out/dumpsys-package-full.txt" 2>&1 || true
-  echo "(the whole dump is $out/dumpsys-package-full.txt, $(wc -c < "$out/dumpsys-package-full.txt") bytes)"
+  echo "::warning::the whole component dump came back empty, so nothing here says whether the job service carries its permission"
 fi
-cat "$out/dumpsys-jobservice.txt" 2>/dev/null | head -20 || true
-"$adb" shell "dumpsys package $pkg | grep -E -n -A2 'permission='" >> "$out/dumpsys-jobservice.txt" 2>&1 || true
-# The package dump itself is not a usable source here: on two separate wedged runs it came back 4263
-# bytes both times, stopping after the Activity Resolver Table, so the service section never arrives
-# and no grep over it can find the service. Ask the service manager directly instead - its output is
-# per-service and small enough to survive a slow device.
-"$adb" shell "dumpsys activity services $pkg | grep -E -n -B3 -A10 'RuuJobService'" >> "$out/dumpsys-jobservice.txt" 2>&1 || true
-"$adb" shell "dumpsys activity services $pkg | wc -c" >> "$out/dumpsys-jobservice.txt" 2>&1 || true
+cat "$out/dumpsys-jobservice.txt" 2>/dev/null | head -40 || true
 
 echo "== launching $pkg"
 if ! "$adb" shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; then
