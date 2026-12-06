@@ -1,0 +1,252 @@
+name: android-notify
+# A notification posted from inside a Ruu app, with no server in the path: no Firebase, no Google
+# account, no Play Services. The app asks for POST_NOTIFICATIONS, posts through channel::notify, and
+# writes what happened to files/report.txt; this job then opens the shade and takes a picture of it.
+#
+# What a green here means, and what it does not: the notification is real, posted by the app on this
+# emulator, on the x86_64 slice, on an image with no Play Services. It says nothing about delivery
+# while the app is closed, nothing about the arm64 slice, and nothing about server push - FCM is the
+# other lane and it is blocked on the emulator's GMS, not on this.
+on:
+  push:
+    branches: [ci/android-notify]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-notify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    # Boot is capped at 900 s below, install and capture take about 2 minutes. 30 fails loudly
+    # instead of sitting for the platform's 6-hour limit.
+    timeout-minutes: 30
+    env:
+      # google_apis, not the Play Store image: a local notification needs no Play Services at all,
+      # and this is the image that boots in 31 s and needs no adb authorization dance.
+      SYSIMG: system-images;android-34;google_apis;x86_64
+      PKG: dev.ruu.notifylocal
+      NOTIFY_TITLE: Ruu
+      NOTIFY_BODY: Sent from inside the app, no server
+      APP: examples/notify-local
+      ZIG_VERSION: 0.17.1
+      ZIG_URL: https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make /dev/kvm usable
+        run: |
+          set -uo pipefail
+          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm || true; fi
+          ls -l /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm && echo "kvm: read-write" || { echo "::error::no usable /dev/kvm, the emulator would time out instead of testing"; exit 1; }
+
+      - name: Install zig ${{ env.ZIG_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          # The artifact that arrived is the one that gets used, so it is the one checked: an archive
+          # built by another zig links wrongly later instead of failing here.
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
+            exit 1
+          fi
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      - uses: ./.github/actions/android-toolchain
+
+      - name: Build the APK this job installs
+        id: apk
+        run: |
+          set -euo pipefail
+          mkdir -p logs shots
+          entry=$(node -e 'const c=require(process.argv[1]); if(!c.entry){process.exit(3)} console.log(c.entry)' "$PWD/$APP/ruu.json") || {
+            echo "::error::$APP/ruu.json has no \"entry\", so there is no program to build"; exit 1; }
+          out="$RUNNER_TEMP/notify-apk"
+          if ! node bin/ruu.js build android "$APP/$entry" --type=debug-apk --out="$out" > logs/build.txt 2>&1; then
+            sed -n '1,60p' logs/build.txt
+            echo "::error::$APP does not compile for android, so this run has nothing to install"; exit 1
+          fi
+          apk=$(find "$out" -name '*.apk' | head -1)
+          test -n "$apk" || { echo "::error::the build reported success but wrote no APK"; exit 1; }
+          cp "$apk" app.apk
+          echo "apk=$PWD/app.apk" >> "$GITHUB_OUTPUT"
+          sha256sum app.apk | tee logs/apk.txt
+          # The manifest inside the APK is the one the phone installs, and POST_NOTIFICATIONS has to be
+          # in it: a permission the manifest does not declare answers not_declared, and the post is
+          # then a no-op that looks exactly like a wrapper bug.
+          if command -v aapt >/dev/null 2>&1; then
+            aapt dump badging app.apk | tee logs/badging.txt | head -5
+            grep -q 'android.permission.POST_NOTIFICATIONS' logs/badging.txt || {
+              echo "::error::the built APK does not declare POST_NOTIFICATIONS, so no notification can be posted on API 33+"; exit 1; }
+          else
+            echo "::warning::no aapt on this runner; the permission is not verified from the built APK"
+          fi
+
+      - name: Install the emulator and the image, and create the AVD
+        run: |
+          set -uo pipefail
+          # Run 47644724017 died here: the emulator binary could not load libpulse.so.0
+          # ("error while loading shared libraries: libpulse.so.0", exit 127), which is a missing
+          # package on this image, not a missing emulator. Installed before anything uses it.
+          if ! ldconfig -p | grep -q libpulse.so.0; then
+            sudo apt-get update -qq >/dev/null 2>&1 || true
+            sudo apt-get install -y -qq libpulse0 libasound2t64 >/dev/null 2>&1 \
+              || sudo apt-get install -y -qq libpulse0 libasound2 >/dev/null 2>&1 || true
+          fi
+          ldconfig -p | grep -q libpulse.so.0 && echo "libpulse present" || echo "::warning::libpulse still missing after install"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
+          mkdir -p logs shots
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "emulator" "$SYSIMG" > logs/sdkmanager.txt 2>&1 || { tail -30 logs/sdkmanager.txt; exit 1; }
+          # The AVD has to exist where the emulator looks for it, and something has to check that it
+          # does. Run 47645804063 died at 12:10:08Z with "Unknown AVD name [emu] ... there is no file
+          # emu.ini in $HOME/.android/avd" after polling for a device for the full 20 minutes:
+          # avdmanager printed "Auto-selecting single ABI x86_64" and no "AVD created", and nothing in
+          # this step tested for the AVD, so the step reported success.
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n emu -k "$SYSIMG" --device pixel_5 --force > logs/avdmanager.txt 2>&1 || true
+          cat logs/avdmanager.txt || true
+          if ! "$SDK/emulator/emulator" -list-avds 2>/dev/null | grep -qx emu; then
+            echo "::error::avdmanager did not create the AVD, so the emulator has nothing to boot; its output is above and in logs/avdmanager.txt"
+            ls -la "$ANDROID_AVD_HOME" || true
+            exit 1
+          fi
+          echo "avd present: $("$SDK/emulator/emulator" -list-avds 2>/dev/null | tr '\n' ' ')"
+          "$SDK/emulator/emulator" -version 2>&1 | head -3 || { echo "::error::the emulator binary does not run on this image"; ldd "$SDK/emulator/qemu/linux-x86_64/qemu-system-x86_64" | grep -i 'not found' || true; exit 1; }
+
+      - name: Boot the emulator
+        run: |
+          set -uo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
+          # The Play Store image authorizes adb against the host key. Run 47648160341 sat at "device
+          # unauthorized" for the full 900 s and the emulator's own log said, six times over,
+          # "This adb server's $ADB_VENDOR_KEYS is not set". The arabic job uses the google_apis
+          # image with this same script and booted in 31 s of wall clock, so the image is the
+          # difference: google_apis auto-authorizes, google_apis_playstore does not. Make the key
+          # exist before the emulator starts and tell adb to use it.
+          timeout 30 adb start-server >/dev/null 2>&1 || true
+          if [ ! -f "$HOME/.android/adbkey" ]; then
+            timeout 30 adb keygen "$HOME/.android/adbkey" >/dev/null 2>&1 || true
+          fi
+          ls -l "$HOME/.android/adbkey" "$HOME/.android/adbkey.pub" 2>/dev/null || echo "::warning::no adb key on disk; the device may come up unauthorized"
+          export ADB_VENDOR_KEYS="$HOME/.android/adbkey"
+          echo "ADB_VENDOR_KEYS=$ADB_VENDOR_KEYS" >> "$GITHUB_ENV"
+          # -feature -Vulkan is what makes this image boot: ci.yml's device-tests job carries it and
+          # its own comment records that the emulator was unusable without it.
+          "$SDK/emulator/emulator" -avd emu -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -feature -Vulkan -camera-back none > logs/emulator.log 2>&1 &
+          emu_pid=$!
+          # Bounded on wall clock, not on iterations. Run 47645804063's loop counted 300 iterations of
+          # `timeout 10 adb` plus a 4 second sleep and called that "20 minutes": a bound expressed in
+          # the wrong unit is not a bound. It also watches the emulator's pid, because in that run the
+          # emulator had already exited with "Unknown AVD name [emu]" and the loop went on polling for
+          # a device that was never going to exist.
+          BOOT_LIMIT=900
+          boot_start=$SECONDS
+          auth_retried=0
+          while :; do
+            if ! kill -0 "$emu_pid" 2>/dev/null; then
+              echo "::error::the emulator process exited before a device came up; its log follows"
+              tail -40 logs/emulator.log || true
+              exit 1
+            fi
+            if [ "$(timeout 10 adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+              break
+            fi
+            elapsed=$((SECONDS - boot_start))
+            if [ $((elapsed % 30)) -lt 5 ]; then
+              state=$(timeout 10 adb devices | tr '\n' ' ')
+              echo "booting: ${elapsed}s elapsed; $state"
+              case "$state" in
+                *unauthorized*)
+                  if [ "$auth_retried" -eq 0 ] && [ "$elapsed" -ge 60 ]; then
+                    echo "device unauthorized at ${elapsed}s: restarting the adb server once so it presents the key at $ADB_VENDOR_KEYS"
+                    timeout 20 adb kill-server >/dev/null 2>&1 || true
+                    timeout 30 adb start-server >/dev/null 2>&1 || true
+                    auth_retried=1
+                  fi ;;
+              esac
+            fi
+            if [ "$elapsed" -ge "$BOOT_LIMIT" ]; then
+              echo "::error::no sys.boot_completed within ${BOOT_LIMIT}s of wall clock; the emulator log follows"
+              tail -60 logs/emulator.log || true
+              exit 1
+            fi
+            sleep 5
+          done
+          echo "booted after ${SECONDS}s of wall clock"
+          j=0
+          until timeout 10 adb -s emulator-5554 shell pm path android 2>/dev/null | grep -q '^package:'; do
+            j=$((j+1)); [ "$j" -ge 60 ] && { echo "::error::the package manager never answered after boot"; exit 1; }; sleep 2
+          done
+
+      - name: Install, grant the permission, launch
+        run: |
+          set -uo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"; export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
+          timeout 300 adb -s emulator-5554 install -r app.apk | tee logs/install.txt
+          grep -q Success logs/install.txt || { echo "::error::the APK did not install"; exit 1; }
+          # The app asks for POST_NOTIFICATIONS itself with perm_request("notify"), and that is the
+          # path a person's phone takes. Here the grant is made first so the run does not sit on a
+          # dialog nobody can tap: the wrapper answers "granted" for a permission already held, so
+          # the app's own request still runs and still reports what it got.
+          timeout 60 adb -s emulator-5554 shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS \
+            && echo "POST_NOTIFICATIONS granted ahead of the launch" | tee -a logs/install.txt \
+            || echo "::warning::pm grant refused; the app will ask and may answer denied"
+          timeout 60 adb -s emulator-5554 logcat -c || true
+          timeout 60 adb -s emulator-5554 shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > logs/launch.txt 2>&1 || true
+          sleep 10
+          timeout 60 adb -s emulator-5554 exec-out screencap -p > shots/app.png || true
+
+      - name: The notification is in the shade
+        run: |
+          set -uo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"; export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
+          # What the app itself says it did, first. A notification that never posted and a shade that
+          # was never opened are different failures, and only this file tells them apart.
+          timeout 60 adb -s emulator-5554 shell run-as "$PKG" cat files/report.txt > logs/report.txt 2>/dev/null || true
+          cat logs/report.txt || true
+          grep -q '^notify=.*ok posted' logs/report.txt || {
+            echo "::error::the app did not report a posted notification; files/report.txt is above and in the artifact"; exit 1; }
+          timeout 30 adb -s emulator-5554 shell cmd statusbar expand-notifications || true
+          sleep 4
+          timeout 60 adb -s emulator-5554 exec-out screencap -p > shots/shade.png || true
+          timeout 60 adb -s emulator-5554 shell dumpsys notification --noredact > logs/shade.txt 2>/dev/null || true
+          timeout 60 adb -s emulator-5554 shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
+          timeout 60 adb -s emulator-5554 shell cat /sdcard/ui.xml > logs/ui.xml 2>/dev/null || true
+          timeout 60 adb -s emulator-5554 logcat -d > logs/logcat.txt 2>/dev/null || true
+          echo "== the system's own record of the post:"
+          grep -E "pkg=$PKG|$PKG" logs/shade.txt | head -10 || true
+          fail=0
+          grep -q "pkg=$PKG" logs/shade.txt || { echo "::error::no notification from $PKG in the system's notification list"; fail=1; }
+          grep -q "$NOTIFY_TITLE" logs/shade.txt || { echo "::error::the title '$NOTIFY_TITLE' is not in the posted notification"; fail=1; }
+          grep -q "$NOTIFY_BODY" logs/shade.txt || { echo "::error::the body '$NOTIFY_BODY' is not in the posted notification"; fail=1; }
+          grep -q "$NOTIFY_BODY" logs/ui.xml || echo "::warning::uiautomator does not show the body text; the shade dump and the screenshot are the evidence"
+          exit $fail
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-notify-evidence
+          path: |
+            logs/
+            shots/
+          if-no-files-found: warn
+
+      - name: Stop the emulator
+        if: always()
+        run: adb -s emulator-5554 emu kill 2>/dev/null || true

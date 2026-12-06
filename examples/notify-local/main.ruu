@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// notify-local: a notification posted from inside the app. No server, no Firebase, no Google
+// account, no Play Services: channel::notify() writes a request and the wrapper's Notifier turns
+// it into a real notification on the "ruu" channel.
+//
+// Three parts have to be in place, and each one missing makes the post a silent no-op rather than
+// an error, so each one is asked about here and its answer is drawn and printed:
+//   1. the capability - channel::notify -> MainActivity's "notify" service -> Notifier.post
+//      (compiler/stdruu/channel.ruu:113, MainActivity.java:1237, Notifier.java:88);
+//   2. the runtime permission - POST_NOTIFICATIONS from API 33, asked with perm_request("notify");
+//   3. the channel - created by Notifier.ensureChannel at IMPORTANCE_DEFAULT on API 26+
+//      (Notifier.java:31-44).
+// A frame that shows nothing therefore says which part was missing.
+//
+// Build: node bin/ruu.js build android examples/notify-local/main.ruu --type=debug-apk --out=build
+import gfx;
+import channel;
+import android;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+
+fn show(c: &mut gfx::Canvas, lines: &Vec<string>) {
+  gfx::clear(c, gfx::rgb(24, 28, 40));
+  gfx::draw_text(c, "ruu notify-local", 40, 80, 4, gfx::rgb(235, 240, 250));
+  var y: int64 = 180;
+  var i: uint64 = 0;
+  while i < lines.len() {
+    gfx::draw_text(c, lines[i], 40, y as int32, 3, gfx::rgb(180, 220, 180));
+    y += 60;
+    i += 1;
+  }
+  unsafe {
+    ruu_gfx_blit(0, 0);
+    ruu_gfx_swap();
+  }
+}
+
+fn main() {
+  let title = "Ruu";
+  let body = "Sent from inside the app, no server";
+  let dir = os::env("GFX_DIR") ?? ".";
+  var c = gfx::new_canvas(1080, 2400);
+  var lines: Vec<string> = Vec::new();
+
+  // 1. the capability: is the wrapper's channel there at all?
+  match channel::ping("notify-local") {
+    Ok(p) => { lines.push("channel: " + p); print("notify-local: channel " + p); }
+    Err(e) => { lines.push("channel: " + e.code); print("notify-local: channel " + e.code + " " + e.message); }
+  }
+
+  // 2. the runtime permission. Asking is not a formality: on API 33+ a post without it is dropped
+  // with no exception and no line naming the cause, so the answer is on the frame before the post.
+  var perm = "unknown";
+  match channel::perm_request("notify") {
+    Ok(w) => { perm = w; }
+    Err(e) => { perm = e.code; }
+  }
+  lines.push("POST_NOTIFICATIONS: " + perm);
+  print("notify-local: POST_NOTIFICATIONS " + perm);
+
+  // 3. the post. The wrapper answers "<id> ok posted" or "<id> error notify_denied", so the frame
+  // says which happened instead of claiming a notification nobody can see.
+  var post = "skipped: permission " + perm;
+  if perm == "granted" {
+    match channel::notify(title, body) {
+      Ok(a) => { post = a; }
+      Err(e) => { post = e.code + " " + e.message; }
+    }
+  }
+  lines.push("notify: " + post);
+  print("notify-local: notify " + post);
+
+  show(&mut c, &lines);
+  match fs::append_text(dir + "/report.txt", "perm=" + perm + "\nnotify=" + post + "\ntitle=" + title + "\nbody=" + body + "\n") {
+    Ok(_) => { print("notify-local: report written"); }
+    Err(e) => { print("notify-local: report failed " + e.code); }
+  }
+
+  // stay alive so the frame is on screen while the shade is pulled down
+  while true { android::sleep_ms(1000); }
+}
