@@ -136,18 +136,24 @@ as usable with a fallback, not as load-bearing.
   `is_empty` and lent only to callees that read it the same way. Every push of a struct stores a
   deep clone, so each element block owns what it points at and nothing outside can name it; the
   free runs each element through that struct's own generated deep free. `kitfont::chain_of` is such
-  a Vec, and so are the other `Vec`-of-struct builders the redraw page goes through. What is still
+  a Vec in the shapes its own test covers, but this rule does not free the page that ships: the
+  emitted IR for the real kitredraw builds at 15, 45, 100 and 150 frames contains 0 call sites of
+  the deep free and 0 generated dfree functions (2026-12-06), so nothing on that path calls it.
+  What is still
   assumed to leak: a struct holding a `Vec` that came in as a parameter (the callee owns it and the
   caller does not free it), a `string` or `bytes` field inside a struct (the backend never
   deep-copies a byte block, so every copy of the struct shares it and no copy may free it), a `Vec`
   of structs with such a field or with a field this rule cannot release, a `Vec` passed to a
   callback or a method the freeing rule does not cover, and the web page's own allocations on wasm.
-  Re-measured on this tree (2026-12-06, head 31f5662, release, no `--link`): the kitweb redraw page
-  holds 10 live blocks and 1,228,496 B at 15 frames and the same 10 blocks and 1,228,496 B at 45
-  frames, so the per-redraw leak on native is zero. Those 10 blocks are one-time (the font file load
-  and stdio buffers), and the page's pixel hash is unchanged at 724949730, including under
-  MALLOC_PERTURB_=165. History for the same page, same method: 953 blocks / 5,167,847 B per redraw
-  before this work (head 5d5f552), 213 blocks / 11,236 B at head 8d1bce0.
+  Re-measured on this tree (2026-12-06, head 2e0ab22, release, no `--link`): the kitweb redraw page
+  holds 5,751 blocks and 1,529,449 B at 15 frames and 12,141 blocks and 1,866,529 B at 45 frames.
+  That is 213 blocks and 11,236 B per redraw, identical to head 8d1bce0, so the leak on this page is
+  not closed. An earlier revision of this file said the page held 10 live blocks at both frame
+  counts and was therefore zero per redraw: that was an instrument error, read from the tracker's
+  per-size-class tail line instead of its LIVE total line, and it is withdrawn. History for the same
+  page, same method: 953 blocks / 5,167,847 B per redraw before this work (head 5d5f552), and
+  213 blocks / 11,236 B at head 8d1bce0 and again on 2e0ab22. The page's pixel hash at head 31f5662
+  was 724949730, unchanged under MALLOC_PERTURB_=165.
   Re-measured on this tree (2026-12-05) with `node tools/leak-check.mjs --n=1000000
   --backend=llvm`: every shape the tool covers now costs about nothing per iteration on native -
   a `Vec<int>` local 0.11 B, a grown `Vec<int>` 0.07 B, a concat string 0.06 B, a `Vec<string>`
