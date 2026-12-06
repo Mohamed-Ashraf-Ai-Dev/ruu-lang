@@ -109,10 +109,18 @@ test('worker overflow trap parity is exact apart from source filename',()=>{
  const a=run(src,'interp'),b=run(src,'js');assert.equal(a.status,b.status);assert.equal(a.stderr.replace('interp.ruu','source.ruu'),b.stderr.replace('js.ruu','source.ruu'));
 });
 
+// What this pins is inheritance: the worker thread must see the same fs:: root and the same
+// os::args() the main thread was given. The root is named explicitly here on purpose. Since
+// 6b02fd1 the default for run and test is the working directory, not the program's directory, so
+// a program in a temp dir run from the repo root has no sentinel.txt in its root and this case
+// would be measuring the default rather than the inheritance. Both halves are asserted: with
+// --fs-root=program the worker sees the file and the arguments, and without it the same program
+// fails in the main thread as well, which is what shows the failure was never about the worker.
 test('interpreter worker inherits filesystem root and command arguments',()=>{
  const file=join(dir,'context.ruu');writeFileSync(join(dir,'sentinel.txt'),'ok');
- writeFileSync(file,'fn work(n:int64)->int64{assert(fs::exists("sentinel.txt"));let args=os::args();assert(len(args)==2);return n;}fn main(){let h=concurrent::spawn_int64(work,7);print(to_string(concurrent::join_int64(h)));}');
- const r=spawnSync(process.execPath,['bin/ruu.js','run','--cap=args',file,'--','one','two'],{encoding:'utf8',timeout:15000});assert.equal(r.status,0,r.stderr);assert.equal(r.stdout,'7\n');
+ writeFileSync(file,'fn work(n:int64)->int64{assert(fs::exists("sentinel.txt"));let args=os::args();assert(len(args)==2);return n;}fn main(){assert(fs::exists("sentinel.txt"));let h=concurrent::spawn_int64(work,7);print(to_string(concurrent::join_int64(h)));}');
+ const r=spawnSync(process.execPath,['bin/ruu.js','run','--cap=args','--fs-root=program',file,'--','one','two'],{encoding:'utf8',timeout:15000});assert.equal(r.status,0,r.stderr);assert.equal(r.stdout,'7\n');
+ const d=spawnSync(process.execPath,['bin/ruu.js','run','--cap=args',file,'--','one','two'],{encoding:'utf8',timeout:15000});assert.equal(d.status,1,'the default root is the working directory, so this program cannot see its own sentinel');assert.match(d.stderr,/runtime error \[contract\] assert failed/);
 });
 
 test('async main cannot be called as an int64 future',()=>{
