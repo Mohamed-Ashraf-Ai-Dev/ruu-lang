@@ -37,15 +37,16 @@ version is in the generated file's own header. As of this batch:
 | case tables (`compiler/backend/unicode_case.js`) | `gen_unicode_case_ucd.mjs` | 17.0.0 |
 | `nfc` (`compiler/stdruu/nfc_data.ruu`) | `gen_nfc_tables.mjs` | 17.0.0 |
 | `casefold` (`compiler/stdruu/casefold_data.ruu`) | `gen_casefold_tables.mjs` | 17.0.0 |
-| `unicode` grapheme tables (`compiler/stdruu/unicode_data.ruu`) | `gen_unicode_grapheme.mjs` | 16.0.0 |
+| `unicode` grapheme tables (`compiler/stdruu/unicode_data.ruu`) | `gen_unicode_grapheme.mjs` | 17.0.0 |
 
 Stage two is done for nfc and casefold: both moved from 16.0.0 to 17.0.0, and the diff before
 generating showed additions only (ccc +34 code points, fold +28, 0 changed, 0 removed in both), so
-nothing a program could already produce changed. The grapheme tables are still on 16.0.0 on purpose:
-17.0 narrows Extended_Pictographic from 3,537 to 2,848 code points, so 689 characters that were one
-cluster in 16.0 (chess symbols, playing cards, mahjong tiles and a long tail of symbols) split into
-two under 17.0 rules. That is a change to how existing text is measured and it gets its own batch,
-with a before-and-after fixture and a CHANGELOG line. `gen_unicode_case.mjs` is kept as an independent cross-check: it reads
+nothing a program could already produce changed. Stage two is complete: the grapheme tables
+moved to 17.0.0 too, as its own batch. 17.0 narrows Extended_Pictographic from 3,537 to 2,848 code
+points, so 689 characters that were one cluster in 16.0 (chess symbols, plain playing cards, mahjong
+tiles and a tail of symbols) are two under 17.0 rules; RGI emoji keep the property and their
+sequences still join. `tests/stdruu/grapheme_versions.ruu` pins both sides and CHANGELOG.md names
+the change. Every generated table in the tree is now on UCD 17.0.0. `gen_unicode_case.mjs` is kept as an independent cross-check: it reads
 the same case tables out of the JavaScript engine, and `tests/std_unicode_case.test.js` requires the
 two generators to agree.
 

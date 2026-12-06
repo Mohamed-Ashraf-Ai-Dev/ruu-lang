@@ -49,6 +49,15 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   read as background noise, so `tests/stdlib_modules.test.js` now imports every module in
   `compiler/stdruu` in one program on every run: a module that stops compiling turns the suite red
   whether or not anything uses it.
+- **Grapheme clusters follow the Unicode version, and Unicode 17.0 narrowed
+  Extended_Pictographic.** `unicode::grapheme_len` and `unicode::graphemes` are generated from
+  UCD 17.0.0. The property narrowed from 3,537 to 2,848 code points: symbols that live in the emoji
+  blocks without being emoji - chess pieces, plain playing cards, mahjong tiles, dominoes and a
+  tail of symbols - are no longer pictographic, so an emoji ZWJ sequence built on one of them
+  counts as two clusters where it counted as one before (U+1F468 U+200D U+1F0A1 is 2 now, was 1).
+  Real RGI emoji keep the property, including U+1F004 and U+1F0CF in the same blocks, and a
+  variation selector still joins its base. `tests/stdruu/grapheme_versions.ruu` pins both sides.
+  All generated tables now come from UCD 17.0.0 through committed generators.
 
 - **A console transcript is a session the build runs.** The shell sessions on
   `docs/REFERENCE.md` and `docs/PACKAGES.md` (`$ ruu run hello.ruu` and the text under it) were the

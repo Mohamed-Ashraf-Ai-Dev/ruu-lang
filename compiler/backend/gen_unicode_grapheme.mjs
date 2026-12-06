@@ -4,8 +4,8 @@
 //
 // The data comes from the Unicode Character Database, not from a JavaScript engine: the
 // properties are UCD files and a JS engine does not expose them.
-//   curl -O https://www.unicode.org/Public/16.0.0/ucd/auxiliary/GraphemeBreakProperty.txt
-//   curl -O https://www.unicode.org/Public/16.0.0/ucd/emoji/emoji-data.txt
+//   curl -O https://www.unicode.org/Public/17.0.0/ucd/auxiliary/GraphemeBreakProperty.txt
+//   curl -O https://www.unicode.org/Public/17.0.0/ucd/emoji/emoji-data.txt
 //   node compiler/backend/gen_unicode_grapheme.mjs GraphemeBreakProperty.txt emoji-data.txt \
 //     > compiler/stdruu/unicode_data.ruu
 // The output is checked in; tests/stdruu/unicode_graphemes.ruu pins the behaviour it gives.

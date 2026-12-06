@@ -296,7 +296,8 @@ fn gcb_b26(cp: int64) -> int64 {
   if cp >= 0x1a6d && cp <= 0x1a72 { return 8; }
   if cp >= 0x1a73 && cp <= 0x1a7c { return 4; }
   if cp >= 0x1a7f && cp <= 0x1a7f { return 4; }
-  if cp >= 0x1ab0 && cp <= 0x1ace { return 4; }
+  if cp >= 0x1ab0 && cp <= 0x1add { return 4; }
+  if cp >= 0x1ae0 && cp <= 0x1aeb { return 4; }
   return 0;
 }
 fn gcb_b27(cp: int64) -> int64 {
@@ -1448,7 +1449,7 @@ fn gcb_b269(cp: int64) -> int64 {
 }
 fn gcb_b270(cp: int64) -> int64 {
   if cp >= 0x10eab && cp <= 0x10eac { return 4; }
-  if cp >= 0x10efc && cp <= 0x10eff { return 4; }
+  if cp >= 0x10efa && cp <= 0x10eff { return 4; }
   return 0;
 }
 fn gcb_b271(cp: int64) -> int64 {
@@ -1618,7 +1619,6 @@ fn gcb_b282(cp: int64) -> int64 {
   if cp >= 0x11a01 && cp <= 0x11a0a { return 4; }
   if cp >= 0x11a33 && cp <= 0x11a38 { return 4; }
   if cp >= 0x11a39 && cp <= 0x11a39 { return 8; }
-  if cp >= 0x11a3a && cp <= 0x11a3a { return 7; }
   if cp >= 0x11a3b && cp <= 0x11a3e { return 4; }
   if cp >= 0x11a47 && cp <= 0x11a47 { return 4; }
   if cp >= 0x11a51 && cp <= 0x11a56 { return 4; }
@@ -1628,6 +1628,15 @@ fn gcb_b282(cp: int64) -> int64 {
   if cp >= 0x11a8a && cp <= 0x11a96 { return 4; }
   if cp >= 0x11a97 && cp <= 0x11a97 { return 8; }
   if cp >= 0x11a98 && cp <= 0x11a99 { return 4; }
+  return 0;
+}
+fn gcb_b283(cp: int64) -> int64 {
+  if cp >= 0x11b60 && cp <= 0x11b60 { return 4; }
+  if cp >= 0x11b61 && cp <= 0x11b61 { return 8; }
+  if cp >= 0x11b62 && cp <= 0x11b64 { return 4; }
+  if cp >= 0x11b65 && cp <= 0x11b65 { return 8; }
+  if cp >= 0x11b66 && cp <= 0x11b66 { return 4; }
+  if cp >= 0x11b67 && cp <= 0x11b67 { return 8; }
   return 0;
 }
 fn gcb_b284(cp: int64) -> int64 {
@@ -1765,6 +1774,13 @@ fn gcb_b484(cp: int64) -> int64 {
 }
 fn gcb_b485(cp: int64) -> int64 {
   if cp >= 0x1e5ee && cp <= 0x1e5ef { return 4; }
+  return 0;
+}
+fn gcb_b486(cp: int64) -> int64 {
+  if cp >= 0x1e6e3 && cp <= 0x1e6e3 { return 4; }
+  if cp >= 0x1e6e6 && cp <= 0x1e6e6 { return 4; }
+  if cp >= 0x1e6ee && cp <= 0x1e6ef { return 4; }
+  if cp >= 0x1e6f5 && cp <= 0x1e6f5 { return 4; }
   return 0;
 }
 fn gcb_b488(cp: int64) -> int64 {
@@ -1950,6 +1966,7 @@ fn gcb_at(cp: int64) -> int64 {
   if cp < 0x11900 { return gcb_b280(cp); }
   if cp < 0x11a00 { return gcb_b281(cp); }
   if cp < 0x11b00 { return gcb_b282(cp); }
+  if cp < 0x11c00 { return gcb_b283(cp); }
   if cp < 0x11d00 { return gcb_b284(cp); }
   if cp < 0x11e00 { return gcb_b285(cp); }
   if cp < 0x11f00 { return gcb_b286(cp); }
@@ -1970,6 +1987,7 @@ fn gcb_at(cp: int64) -> int64 {
   if cp < 0x1e300 { return gcb_b482(cp); }
   if cp < 0x1e500 { return gcb_b484(cp); }
   if cp < 0x1e600 { return gcb_b485(cp); }
+  if cp < 0x1e700 { return gcb_b486(cp); }
   if cp < 0x1e900 { return gcb_b488(cp); }
   if cp < 0x1ea00 { return gcb_b489(cp); }
   if cp < 0x1f200 { return gcb_b497(cp); }
@@ -2018,7 +2036,6 @@ fn pict_b33(cp: int64) -> int64 {
 fn pict_b35(cp: int64) -> int64 {
   if cp >= 0x231a && cp <= 0x231b { return 1; }
   if cp >= 0x2328 && cp <= 0x2328 { return 1; }
-  if cp >= 0x2388 && cp <= 0x2388 { return 1; }
   if cp >= 0x23cf && cp <= 0x23cf { return 1; }
   if cp >= 0x23e9 && cp <= 0x23f3 { return 1; }
   if cp >= 0x23f8 && cp <= 0x23fa { return 1; }
@@ -2036,15 +2053,52 @@ fn pict_b37(cp: int64) -> int64 {
   return 0;
 }
 fn pict_b38(cp: int64) -> int64 {
-  if cp >= 0x2600 && cp <= 0x2605 { return 1; }
-  if cp >= 0x2607 && cp <= 0x2612 { return 1; }
-  if cp >= 0x2614 && cp <= 0x2685 { return 1; }
-  if cp >= 0x2690 && cp <= 0x26ff { return 1; }
+  if cp >= 0x2600 && cp <= 0x2604 { return 1; }
+  if cp >= 0x260e && cp <= 0x260e { return 1; }
+  if cp >= 0x2611 && cp <= 0x2611 { return 1; }
+  if cp >= 0x2614 && cp <= 0x2615 { return 1; }
+  if cp >= 0x2618 && cp <= 0x2618 { return 1; }
+  if cp >= 0x261d && cp <= 0x261d { return 1; }
+  if cp >= 0x2620 && cp <= 0x2620 { return 1; }
+  if cp >= 0x2622 && cp <= 0x2623 { return 1; }
+  if cp >= 0x2626 && cp <= 0x2626 { return 1; }
+  if cp >= 0x262a && cp <= 0x262a { return 1; }
+  if cp >= 0x262e && cp <= 0x262f { return 1; }
+  if cp >= 0x2638 && cp <= 0x263a { return 1; }
+  if cp >= 0x2640 && cp <= 0x2640 { return 1; }
+  if cp >= 0x2642 && cp <= 0x2642 { return 1; }
+  if cp >= 0x2648 && cp <= 0x2653 { return 1; }
+  if cp >= 0x265f && cp <= 0x2660 { return 1; }
+  if cp >= 0x2663 && cp <= 0x2663 { return 1; }
+  if cp >= 0x2665 && cp <= 0x2666 { return 1; }
+  if cp >= 0x2668 && cp <= 0x2668 { return 1; }
+  if cp >= 0x267b && cp <= 0x267b { return 1; }
+  if cp >= 0x267e && cp <= 0x267f { return 1; }
+  if cp >= 0x2692 && cp <= 0x2697 { return 1; }
+  if cp >= 0x2699 && cp <= 0x2699 { return 1; }
+  if cp >= 0x269b && cp <= 0x269c { return 1; }
+  if cp >= 0x26a0 && cp <= 0x26a1 { return 1; }
+  if cp >= 0x26a7 && cp <= 0x26a7 { return 1; }
+  if cp >= 0x26aa && cp <= 0x26ab { return 1; }
+  if cp >= 0x26b0 && cp <= 0x26b1 { return 1; }
+  if cp >= 0x26bd && cp <= 0x26be { return 1; }
+  if cp >= 0x26c4 && cp <= 0x26c5 { return 1; }
+  if cp >= 0x26c8 && cp <= 0x26c8 { return 1; }
+  if cp >= 0x26ce && cp <= 0x26cf { return 1; }
+  if cp >= 0x26d1 && cp <= 0x26d1 { return 1; }
+  if cp >= 0x26d3 && cp <= 0x26d4 { return 1; }
+  if cp >= 0x26e9 && cp <= 0x26ea { return 1; }
+  if cp >= 0x26f0 && cp <= 0x26f5 { return 1; }
+  if cp >= 0x26f7 && cp <= 0x26fa { return 1; }
+  if cp >= 0x26fd && cp <= 0x26fd { return 1; }
   return 0;
 }
 fn pict_b39(cp: int64) -> int64 {
-  if cp >= 0x2700 && cp <= 0x2705 { return 1; }
-  if cp >= 0x2708 && cp <= 0x2712 { return 1; }
+  if cp >= 0x2702 && cp <= 0x2702 { return 1; }
+  if cp >= 0x2705 && cp <= 0x2705 { return 1; }
+  if cp >= 0x2708 && cp <= 0x270d { return 1; }
+  if cp >= 0x270f && cp <= 0x270f { return 1; }
+  if cp >= 0x2712 && cp <= 0x2712 { return 1; }
   if cp >= 0x2714 && cp <= 0x2714 { return 1; }
   if cp >= 0x2716 && cp <= 0x2716 { return 1; }
   if cp >= 0x271d && cp <= 0x271d { return 1; }
@@ -2057,7 +2111,7 @@ fn pict_b39(cp: int64) -> int64 {
   if cp >= 0x274e && cp <= 0x274e { return 1; }
   if cp >= 0x2753 && cp <= 0x2755 { return 1; }
   if cp >= 0x2757 && cp <= 0x2757 { return 1; }
-  if cp >= 0x2763 && cp <= 0x2767 { return 1; }
+  if cp >= 0x2763 && cp <= 0x2764 { return 1; }
   if cp >= 0x2795 && cp <= 0x2797 { return 1; }
   if cp >= 0x27a1 && cp <= 0x27a1 { return 1; }
   if cp >= 0x27b0 && cp <= 0x27b0 { return 1; }
@@ -2086,17 +2140,21 @@ fn pict_b50(cp: int64) -> int64 {
   return 0;
 }
 fn pict_b496(cp: int64) -> int64 {
-  if cp >= 0x1f000 && cp <= 0x1f0ff { return 1; }
+  if cp >= 0x1f004 && cp <= 0x1f004 { return 1; }
+  if cp >= 0x1f02c && cp <= 0x1f02f { return 1; }
+  if cp >= 0x1f094 && cp <= 0x1f09f { return 1; }
+  if cp >= 0x1f0af && cp <= 0x1f0b0 { return 1; }
+  if cp >= 0x1f0c0 && cp <= 0x1f0c0 { return 1; }
+  if cp >= 0x1f0cf && cp <= 0x1f0d0 { return 1; }
+  if cp >= 0x1f0f6 && cp <= 0x1f0ff { return 1; }
   return 0;
 }
 fn pict_b497(cp: int64) -> int64 {
-  if cp >= 0x1f10d && cp <= 0x1f10f { return 1; }
-  if cp >= 0x1f12f && cp <= 0x1f12f { return 1; }
-  if cp >= 0x1f16c && cp <= 0x1f171 { return 1; }
+  if cp >= 0x1f170 && cp <= 0x1f171 { return 1; }
   if cp >= 0x1f17e && cp <= 0x1f17f { return 1; }
   if cp >= 0x1f18e && cp <= 0x1f18e { return 1; }
   if cp >= 0x1f191 && cp <= 0x1f19a { return 1; }
-  if cp >= 0x1f1ad && cp <= 0x1f1e5 { return 1; }
+  if cp >= 0x1f1ae && cp <= 0x1f1e5 { return 1; }
   return 0;
 }
 fn pict_b498(cp: int64) -> int64 {
@@ -2105,30 +2163,62 @@ fn pict_b498(cp: int64) -> int64 {
   if cp >= 0x1f22f && cp <= 0x1f22f { return 1; }
   if cp >= 0x1f232 && cp <= 0x1f23a { return 1; }
   if cp >= 0x1f23c && cp <= 0x1f23f { return 1; }
-  if cp >= 0x1f249 && cp <= 0x1f2ff { return 1; }
+  if cp >= 0x1f249 && cp <= 0x1f25f { return 1; }
+  if cp >= 0x1f266 && cp <= 0x1f2ff { return 1; }
   return 0;
 }
 fn pict_b499(cp: int64) -> int64 {
-  if cp >= 0x1f300 && cp <= 0x1f3fa { return 1; }
+  if cp >= 0x1f300 && cp <= 0x1f321 { return 1; }
+  if cp >= 0x1f324 && cp <= 0x1f393 { return 1; }
+  if cp >= 0x1f396 && cp <= 0x1f397 { return 1; }
+  if cp >= 0x1f399 && cp <= 0x1f39b { return 1; }
+  if cp >= 0x1f39e && cp <= 0x1f3f0 { return 1; }
+  if cp >= 0x1f3f3 && cp <= 0x1f3f5 { return 1; }
+  if cp >= 0x1f3f7 && cp <= 0x1f3fa { return 1; }
   return 0;
 }
 fn pict_b500(cp: int64) -> int64 {
-  if cp >= 0x1f400 && cp <= 0x1f4ff { return 1; }
+  if cp >= 0x1f400 && cp <= 0x1f4fd { return 1; }
+  if cp >= 0x1f4ff && cp <= 0x1f4ff { return 1; }
   return 0;
 }
 fn pict_b501(cp: int64) -> int64 {
   if cp >= 0x1f500 && cp <= 0x1f53d { return 1; }
-  if cp >= 0x1f546 && cp <= 0x1f5ff { return 1; }
+  if cp >= 0x1f549 && cp <= 0x1f54e { return 1; }
+  if cp >= 0x1f550 && cp <= 0x1f567 { return 1; }
+  if cp >= 0x1f56f && cp <= 0x1f570 { return 1; }
+  if cp >= 0x1f573 && cp <= 0x1f57a { return 1; }
+  if cp >= 0x1f587 && cp <= 0x1f587 { return 1; }
+  if cp >= 0x1f58a && cp <= 0x1f58d { return 1; }
+  if cp >= 0x1f590 && cp <= 0x1f590 { return 1; }
+  if cp >= 0x1f595 && cp <= 0x1f596 { return 1; }
+  if cp >= 0x1f5a4 && cp <= 0x1f5a5 { return 1; }
+  if cp >= 0x1f5a8 && cp <= 0x1f5a8 { return 1; }
+  if cp >= 0x1f5b1 && cp <= 0x1f5b2 { return 1; }
+  if cp >= 0x1f5bc && cp <= 0x1f5bc { return 1; }
+  if cp >= 0x1f5c2 && cp <= 0x1f5c4 { return 1; }
+  if cp >= 0x1f5d1 && cp <= 0x1f5d3 { return 1; }
+  if cp >= 0x1f5dc && cp <= 0x1f5de { return 1; }
+  if cp >= 0x1f5e1 && cp <= 0x1f5e1 { return 1; }
+  if cp >= 0x1f5e3 && cp <= 0x1f5e3 { return 1; }
+  if cp >= 0x1f5e8 && cp <= 0x1f5e8 { return 1; }
+  if cp >= 0x1f5ef && cp <= 0x1f5ef { return 1; }
+  if cp >= 0x1f5f3 && cp <= 0x1f5f3 { return 1; }
+  if cp >= 0x1f5fa && cp <= 0x1f5ff { return 1; }
   return 0;
 }
 fn pict_b502(cp: int64) -> int64 {
   if cp >= 0x1f600 && cp <= 0x1f64f { return 1; }
-  if cp >= 0x1f680 && cp <= 0x1f6ff { return 1; }
+  if cp >= 0x1f680 && cp <= 0x1f6c5 { return 1; }
+  if cp >= 0x1f6cb && cp <= 0x1f6d2 { return 1; }
+  if cp >= 0x1f6d5 && cp <= 0x1f6e5 { return 1; }
+  if cp >= 0x1f6e9 && cp <= 0x1f6e9 { return 1; }
+  if cp >= 0x1f6eb && cp <= 0x1f6f0 { return 1; }
+  if cp >= 0x1f6f3 && cp <= 0x1f6ff { return 1; }
   return 0;
 }
 fn pict_b503(cp: int64) -> int64 {
-  if cp >= 0x1f774 && cp <= 0x1f77f { return 1; }
-  if cp >= 0x1f7d5 && cp <= 0x1f7ff { return 1; }
+  if cp >= 0x1f7da && cp <= 0x1f7ff { return 1; }
   return 0;
 }
 fn pict_b504(cp: int64) -> int64 {
@@ -2136,7 +2226,10 @@ fn pict_b504(cp: int64) -> int64 {
   if cp >= 0x1f848 && cp <= 0x1f84f { return 1; }
   if cp >= 0x1f85a && cp <= 0x1f85f { return 1; }
   if cp >= 0x1f888 && cp <= 0x1f88f { return 1; }
-  if cp >= 0x1f8ae && cp <= 0x1f8ff { return 1; }
+  if cp >= 0x1f8ae && cp <= 0x1f8af { return 1; }
+  if cp >= 0x1f8bc && cp <= 0x1f8bf { return 1; }
+  if cp >= 0x1f8c2 && cp <= 0x1f8cf { return 1; }
+  if cp >= 0x1f8d9 && cp <= 0x1f8ff { return 1; }
   return 0;
 }
 fn pict_b505(cp: int64) -> int64 {
@@ -2146,7 +2239,8 @@ fn pict_b505(cp: int64) -> int64 {
   return 0;
 }
 fn pict_b506(cp: int64) -> int64 {
-  if cp >= 0x1fa00 && cp <= 0x1faff { return 1; }
+  if cp >= 0x1fa58 && cp <= 0x1fa5f { return 1; }
+  if cp >= 0x1fa6e && cp <= 0x1faff { return 1; }
   return 0;
 }
 fn pict_b508(cp: int64) -> int64 {

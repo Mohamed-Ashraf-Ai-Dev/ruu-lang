@@ -1,0 +1,42 @@
+// Grapheme clusters follow the current Unicode version, not a frozen one. Unicode 17.0 narrowed
+// Extended_Pictographic from 3,537 to 2,848 code points: the symbols that sit in the emoji blocks
+// without being emoji (chess pieces, plain playing cards, mahjong tiles) stopped being pictographic,
+// so an emoji ZWJ sequence built on one of them no longer joins. Real RGI emoji keep the property,
+// which this fixture also pins.
+//
+// The "before" numbers below are what the same lines gave under the Unicode 16.0 tables:
+// every one of them was 1.
+import unicode;
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+
+  // Narrowed families: a man, ZWJ, then a character that is no longer Extended_Pictographic.
+  // Under 16.0 each of these was one cluster; under 17.0 it is two.
+  failures = failures + check(unicode::grapheme_len("\u{1f468}\u{200d}\u{2654}") == 2, "chess king is not pictographic");
+  failures = failures + check(unicode::grapheme_len("\u{1f468}\u{200d}\u{1f0a1}") == 2, "playing card is not pictographic");
+  failures = failures + check(unicode::grapheme_len("\u{1f468}\u{200d}\u{1f000}") == 2, "mahjong tile is not pictographic");
+
+  // RGI emoji in the same blocks keep the property, so their sequences still join. These were 1
+  // under 16.0 and are still 1.
+  failures = failures + check(unicode::grapheme_len("\u{1f468}\u{200d}\u{1f004}") == 1, "red dragon still joins");
+  failures = failures + check(unicode::grapheme_len("\u{1f468}\u{200d}\u{1f0cf}") == 1, "joker still joins");
+  failures = failures + check(unicode::grapheme_len("\u{1f468}\u{200d}\u{265f}") == 1, "chess pawn is RGI and still joins");
+  failures = failures + check(unicode::grapheme_len("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}") == 1, "family sequence is one cluster");
+
+  // A variation selector still joins its base, whatever the base is: GB9 does not consult the
+  // pictographic property, which is why the narrowing is only visible through ZWJ.
+  failures = failures + check(unicode::grapheme_len("\u{2654}\u{fe0f}") == 1, "chess king plus variation selector");
+  failures = failures + check(unicode::grapheme_len("\u{1f0a1}\u{fe0f}") == 1, "playing card plus variation selector");
+
+  // Arabic and a combining mark, as a control that the move did not disturb the ordinary cases.
+  failures = failures + check(unicode::grapheme_len("\u{645}\u{64e}") == 1, "arabic letter with a fatha");
+  failures = failures + check(unicode::grapheme_len("a\u{301}b") == 2, "a with acute then b");
+
+  if failures > 0 { print("FAILURES: " + to_string(failures)); return; }
+  print("ALL PASS");
+}

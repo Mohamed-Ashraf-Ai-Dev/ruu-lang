@@ -850,7 +850,12 @@ the quoting decisions, a format/parse round trip, and the header and column read
 
 ## Bundled Ruu modules: `unicode`
 
-Grapheme clusters in pure Ruu (`import unicode;`), the same on all four backends. Counting
+Grapheme clusters in pure Ruu (`import unicode;`), the same on all four backends. The break tables
+come from UCD 17.0.0 and follow the current Unicode version rather than a frozen one: 17.0 narrowed
+Extended_Pictographic from 3,537 to 2,848 code points, so an emoji ZWJ sequence built on a symbol
+that is not itself an emoji (a chess piece, a plain playing card, a mahjong tile) is two clusters
+where it used to be one. RGI emoji sequences are unaffected; `tests/stdruu/grapheme_versions.ruu`
+pins both sides. Counting
 "characters" by code point is wrong for every Arabic diacritic, every emoji and every flag; this is
 the boundary rule that gets it right, generated from the Unicode 16.0 data files
 (`compiler/backend/gen_unicode_grapheme.mjs` rebuilds `unicode_data.ruu` from
@@ -1093,7 +1098,7 @@ this list is the map, so a module is findable from here.
 - `vecs`: Generic helpers over a borrowed Vec, written in Ruu.
 - `web`: the browser, from Ruu. (docs/WEB.md)
 - `webaudio`: simple sound from Ruu through the browser's Web Audio API, on top of `js`. (docs/GAME_WEBHOST.md)
-- `unicode`: grapheme clusters in plain Ruu, generated from the Unicode 16.0 break tables. (this file)
+- `unicode`: grapheme clusters in plain Ruu, generated from the Unicode 17.0 break tables. (this file)
 - `binio`: binary integers in plain Ruu: little-endian words, LEB128 varint with zigzag, and crc32. (this file)
 - `nfc`: Unicode normalization in plain Ruu: NFD, NFC and is_nfc, generated from the Unicode 17.0 tables. (this file)
 - `casefold`: case-insensitive compare and search in plain Ruu, on simple case folding from CaseFolding.txt, Unicode 17.0. (this file)
