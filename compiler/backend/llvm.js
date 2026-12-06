@@ -9073,7 +9073,9 @@ static size_t ruu_taken = 0; // bytes ever carved from the heap (blocks reused f
 static size_t ruu_live = 0; // bytes the program holds right now: allocated minus freed. Peak RSS cannot
                             // answer "does this leak", because a freed block stays in the free list and
                             // the allocator's slack stays in the process; this counter can.
-long ruu_rt_heap_live(void) { return (long)ruu_live; }
+// long long, not long: on wasm32 a long is 32 bits while the IR declares this i64, and the
+// mismatch shows up as an unreachable trap at the call, not as a link error.
+long long ruu_rt_heap_live(void) { return (long long)ruu_live; }
 #if defined(RUU_WASM_GC)
 // Header word at +12: LIVE for a block in use, FREE on a free list. The collector walks the heap by
 // these headers and traps on any other value, so a stray write into a header is loud, not silent.
