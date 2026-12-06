@@ -590,8 +590,11 @@ try {
           links: listFlags('--links'), queries: listFlags('--queries'),
           compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed'), log: (m) => console.log(m),
         });
-        console.log(`apk built: ${r.outPath}`);
-        console.log(`sha256 ${r.sha256}`);
+        // writeSync, not console.log: process.exit() does not wait for a piped stdout to flush, so
+        // the two lines that name the artifact - the whole point of a build - were the first to be
+        // lost when the command ran with its output captured. A build that writes an APK and does
+        // not say where is an answer nobody can use.
+        writeSync(1, `apk built: ${r.outPath}\nsha256 ${r.sha256}\n`);
         process.exit(0);
       } catch (e) { console.error(`ruu build android: ${e.message}`); process.exit(1); }
     }
@@ -627,8 +630,8 @@ try {
         services: bm?.services, receivers: bm?.receivers,
         compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed') || !!bm?.fullBleed, log: (m) => console.log(m),
       }));
-      console.log(`apk built: ${r.outPath}`);
-      console.log(`sha256 ${r.sha256}`);
+      // See the note above: a synchronous write before exit, or the lines are lost to the pipe.
+      writeSync(1, `apk built: ${r.outPath}\nsha256 ${r.sha256}\n`);
       process.exit(0);
     } catch (e) { console.error(`ruu build android: ${e.message}`); process.exit(1); }
   }
