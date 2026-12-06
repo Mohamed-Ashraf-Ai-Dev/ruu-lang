@@ -1,0 +1,137 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// glyphatlas on screen: one word from cached glyph bitmaps, the same word again after a second
+// string has been drawn, a string the atlas has never seen, and a character the font does not have
+// so the missing-glyph box is visible too.
+//
+// Arithmetic: time::now_millis() is whole milliseconds, so a per-draw figure comes from dividing a
+// run of draws: per = (after - before) * 100 / draws is hundredths of a millisecond. A single draw
+// that bakes glyphs is reported in whole milliseconds, which is the resolution the clock has.
+//
+// Every row is checked by counting ink: a draw that misses the canvas or draws nothing would report a
+// fast time and no pixels, so the ink count is what makes the timings a result.
+import gfx;
+import ttf;
+import glyphatlas;
+import font_data;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64) -> int64;
+
+pub const WORD: string = "محمد أشرف";
+pub const MIXED: string = "مرحبا Ruu 42";
+pub const UNKNOWN: string = "محمد 漢";
+
+fn font_bytes() -> bytes {
+  var s = "";
+  let chunks = font_data::font_b64();
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return d; }
+    Err(e) => { return binary::zero(0); }
+  }
+}
+
+// Hundredths of a millisecond as "1.23".
+fn hundredths(h: int64) -> string {
+  let whole = h / 100;
+  let frac = h % 100;
+  var f = to_string(frac);
+  if frac < 10 { f = "0" + f; }
+  return to_string(whole) + "." + f;
+}
+
+fn ink(c: &gfx::Canvas, bgc: uint32, x0: int32, y0: int32, x1: int32, y1: int32) -> int64 {
+  var n: int64 = 0;
+  var y: int32 = y0;
+  while y < y1 {
+    var x: int32 = x0;
+    while x < x1 {
+      if gfx::px_get(c, x, y) != bgc { n += 1; }
+      x += 1;
+    }
+    y += 1;
+  }
+  return n;
+}
+
+fn main() {
+  var c = gfx::new_canvas(1080, 2400);
+  let inkc = gfx::rgb(242, 238, 228);
+  let dim = gfx::rgb(150, 160, 180);
+  let bgc = gfx::rgb(14, 16, 24);
+  var a = glyphatlas::empty();
+  match glyphatlas::from_bytes(font_bytes()) {
+    Ok(x) => { a = x; }
+    Err(e) => { print("font: " + e.message); return; }
+  }
+  gfx::clear(&mut c, bgc);
+  // The first draw of the word: eight glyphs are new, so this is shaping plus eight bakes.
+  let t0 = time::now_millis();
+  glyphatlas::draw_rtl(&mut a, &mut c, WORD, 1040, 420, 160, inkc);
+  let first_ms = time::now_millis() - t0;
+  let first_layout_ms = a.last_layout_ms;
+  let first_raster_ms = a.last_raster_ms;
+  let baked_after_first = a.baked;
+  // Twenty more draws of the same word: one blit per glyph.
+  let t1 = time::now_millis();
+  var n: int64 = 0;
+  while n < 20 {
+    glyphatlas::draw_rtl(&mut a, &mut c, WORD, 1040, 420, 160, inkc);
+    n += 1;
+  }
+  let word_hundredths = (time::now_millis() - t1) * 100 / 20;
+  // A second string in the same atlas: it bakes the glyphs it needs that are not there yet.
+  let t2 = time::now_millis();
+  glyphatlas::draw_rtl(&mut a, &mut c, MIXED, 1040, 620, 96, inkc);
+  let second_ms = time::now_millis() - t2;
+  // The first word again, after a second string has been through the atlas: does it repeat?
+  let t3 = time::now_millis();
+  var q: int64 = 0;
+  while q < 20 {
+    glyphatlas::draw_rtl(&mut a, &mut c, WORD, 1040, 420, 160, inkc);
+    q += 1;
+  }
+  let word_again_hundredths = (time::now_millis() - t3) * 100 / 20;
+  // A string never seen before, in a fresh atlas: every glyph it needs is new.
+  var fresh = glyphatlas::empty();
+  match glyphatlas::from_bytes(font_bytes()) {
+    Ok(x) => { fresh = x; }
+    Err(e) => { print("font: " + e.message); return; }
+  }
+  let t4 = time::now_millis();
+  glyphatlas::draw_rtl(&mut fresh, &mut c, UNKNOWN, 1040, 940, 96, gfx::rgb(255, 170, 120));
+  let unseen_ms = time::now_millis() - t4;
+  // The screen.
+  gfx::clear(&mut c, bgc);
+  gfx::fill_rect(&mut c, 0, 0, 1080, 6, gfx::rgb(120, 190, 255));
+  glyphatlas::draw_rtl(&mut a, &mut c, WORD, 1040, 420, 160, inkc);
+  glyphatlas::draw_rtl(&mut a, &mut c, MIXED, 1040, 620, 96, gfx::rgb(200, 205, 220));
+  glyphatlas::draw_ltr(&mut a, &mut c, "Ruu glyph atlas", 80, 760, 96, inkc);
+  glyphatlas::draw_rtl(&mut fresh, &mut c, UNKNOWN, 1040, 940, 96, gfx::rgb(255, 170, 120));
+  let ink_word = ink(&c, bgc, 300, 250, 1060, 460);
+  let ink_mixed = ink(&c, bgc, 300, 530, 1060, 660);
+  let ink_unknown = ink(&c, bgc, 300, 850, 1060, 980);
+  let s1 = "first draw " + to_string(first_ms) + " ms = layout " + to_string(first_layout_ms) + " + bake " + to_string(first_raster_ms) + " (" + to_string(baked_after_first) + " glyphs)";
+  let s2 = "same word again " + hundredths(word_hundredths) + " ms/draw";
+  let s3 = "word again after 2nd string " + hundredths(word_again_hundredths) + " ms/draw";
+  let s4 = "2nd string " + to_string(second_ms) + " ms to bake, " + to_string(glyphatlas::glyphs(&a)) + " glyphs held";
+  let s5 = "unseen string " + to_string(unseen_ms) + " ms (fresh atlas, missing " + to_string(fresh.missing) + ")";
+  let s6 = "held: glyphs " + to_string(glyphatlas::glyphs(&a)) + " layouts " + to_string(glyphatlas::layouts(&a)) + " bytes " + to_string(glyphatlas::bytes_used(&a));
+  gfx::draw_text(&mut c, s1, 80, 1030, 2, dim);
+  gfx::draw_text(&mut c, s2, 80, 1080, 2, dim);
+  gfx::draw_text(&mut c, s3, 80, 1130, 2, dim);
+  gfx::draw_text(&mut c, s4, 80, 1180, 2, dim);
+  gfx::draw_text(&mut c, s5, 80, 1230, 2, dim);
+  gfx::draw_text(&mut c, s6, 80, 1280, 2, dim);
+  gfx::draw_text(&mut c, "ink px: word " + to_string(ink_word) + " mixed " + to_string(ink_mixed) + " missing-box " + to_string(ink_unknown), 80, 1330, 2, dim);
+  print(glyphatlas::stats(&a));
+  print(s1 + " | " + s2 + " | " + s3 + " | " + s4 + " | " + s5 + " | " + s6);
+  print("ink word=" + to_string(ink_word) + " mixed=" + to_string(ink_mixed) + " unknown=" + to_string(ink_unknown));
+  unsafe {
+    ruu_gfx_blit(0, 0);
+    ruu_gfx_swap();
+    while true { ruu_gfx_sleep(500); }
+  }
+}

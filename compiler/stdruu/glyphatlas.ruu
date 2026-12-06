@@ -1,0 +1,347 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// glyphatlas: shaped text drawn from a cached layout and per-glyph bitmaps, so any string draws at
+// blit cost once its glyphs are baked and its layout is shaped once.
+//
+// fontdraw caches whole strings as textures. That is right for one label that repeats and useless for
+// text that does not: a score, a name, a chat line all pay the full bake the first time and every time
+// the string changes. This caches the two halves separately:
+//   layout - shaping, bidi runs and advances for (string, size, direction), computed once
+//   glyph  - the bitmap of one glyph at (glyph, size, color), baked once and shared by every string
+//            that uses it
+// A string seen for the first time pays only for the glyphs it uses that are not baked yet; a string
+// seen again pays for nothing but the blits. That is what makes arbitrary text drawable rather than
+// only text that was baked ahead of time.
+//
+// UNITS: everything a caller passes is pixels. shape::layout_rtl works in fixed point (1/256 px), and
+// the conversion happens once, in here, which is the mistake this module exists to not repeat. The
+// layout is shaped at the origin and stored as offsets, so one cached layout serves every position.
+//
+// A codepoint the font has no glyph for draws a hollow box where it would be, never nothing: an
+// invisible missing glyph is the same "nothing landed" failure as a draw that misses the canvas. A
+// glyph that exists but has no outline (a space, a mark with no ink) draws nothing and is not counted
+// as missing, because that is correct behaviour, not a defect.
+//
+// Quantization: a cached bitmap is placed on whole pixels, so a pen position that falls between
+// pixels lands on the nearest one instead of being antialiased there. Text drawn at fractional
+// positions is up to half a pixel off compared with shape::draw_rtl; text at whole positions matches.
+//
+// Cost reporting is part of the API (stats) because a cache that cannot say what it holds cannot be
+// argued about: glyphs baked, layouts held, bytes, and the last draw split into layout and raster.
+import gfx;
+import comp;
+import ttf;
+import shape;
+import paths;
+
+pub struct Atlas {
+  pub font: ttf::Font,
+  // glyph bitmaps, keyed by (glyph, size, color)
+  keys: Vec<int64>,
+  imgs: Vec<comp::Img>,
+  ox: Vec<int64>,          // texture top-left relative to the pen position, in pixels
+  oy: Vec<int64>,
+  // shaped layouts, keyed by (string, size, direction), flat triples with a start and a length each
+  ltext: Vec<string>,
+  lkey: Vec<int64>,        // px * 2 + (rtl ? 1 : 0)
+  lstart: Vec<int64>,
+  llen: Vec<int64>,
+  lwidth: Vec<int64>,      // the run's advance width in fp, measured once when it was shaped
+  lflat: Vec<int64>,
+  pub baked: int64,
+  pub missing: int64,
+  pub last_draw_ms: int64,
+  pub last_layout_ms: int64,
+  pub last_raster_ms: int64,
+}
+
+fn dirkey(px: int64, rtl: bool) -> int64 {
+  if rtl { return px * 2 + 1; }
+  return px * 2;
+}
+
+fn key_of(gid: int64, px: int64, color: uint32) -> int64 {
+  return gid * 16777216 + px * 4096 + (color as int64 % 4096);
+}
+
+fn find_glyph(a: &Atlas, gid: int64, px: int64, color: uint32) -> int64 {
+  let k = key_of(gid, px, color);
+  var i: uint64 = 0;
+  while i < a.keys.len() {
+    if a.keys[i] == k { return i as int64; }
+    i += 1;
+  }
+  return 0 - 1;
+}
+
+fn find_layout(a: &Atlas, s: string, px: int64, rtl: bool) -> int64 {
+  let k = dirkey(px, rtl);
+  var i: uint64 = 0;
+  while i < a.ltext.len() {
+    if a.lkey[i] == k && a.ltext[i] == s { return i as int64; }
+    i += 1;
+  }
+  return 0 - 1;
+}
+
+pub fn empty() -> Atlas {
+  return Atlas {
+    font: ttf::parse(binary::zero(0)),
+    keys: Vec::new(),
+    imgs: Vec::new(),
+    ox: Vec::new(),
+    oy: Vec::new(),
+    ltext: Vec::new(),
+    lkey: Vec::new(),
+    lstart: Vec::new(),
+    llen: Vec::new(),
+    lwidth: Vec::new(),
+    lflat: Vec::new(),
+    baked: 0,
+    missing: 0,
+    last_draw_ms: 0,
+    last_layout_ms: 0,
+    last_raster_ms: 0,
+  };
+}
+
+// Reads a TrueType face from a path. On Android the app's own directory is readable; put the font
+// there (or in files/) and pass that path.
+pub fn load(path: string) -> Result<Atlas> {
+  match fs::read_bytes(path) {
+    Ok(b) => { return from_bytes(b); }
+    Err(e) => { return core::err("glyphatlas::io", "cannot read " + path); }
+  }
+}
+
+// The same, from bytes a program already holds (a font carried as a module, or downloaded).
+pub fn from_bytes(data: bytes) -> Result<Atlas> {
+  let f = ttf::parse(data);
+  if !f.ok { return core::err("glyphatlas::parse", "no usable face in these bytes"); }
+  var a = empty();
+  a.font = f;
+  return core::ok(a);
+}
+
+// Glyph bitmaps held.
+pub fn glyphs(a: &Atlas) -> int64 { return a.imgs.len() as int64; }
+
+// Layouts held.
+pub fn layouts(a: &Atlas) -> int64 { return a.ltext.len() as int64; }
+
+// Bytes the glyph bitmaps take, which is the memory this costs a game.
+pub fn bytes_used(a: &Atlas) -> int64 {
+  var n: int64 = 0;
+  var i: uint64 = 0;
+  while i < a.imgs.len() {
+    n += (a.imgs[i].w as int64) * (a.imgs[i].h as int64) * 4;
+    i += 1;
+  }
+  return n;
+}
+
+pub fn stats(a: &Atlas) -> string {
+  return "glyphs=" + to_string(glyphs(a)) + " baked=" + to_string(a.baked) + " missing=" + to_string(a.missing) + " layouts=" + to_string(layouts(a)) + " bytes=" + to_string(bytes_used(a)) + " draw_ms=" + to_string(a.last_draw_ms) + " layout_ms=" + to_string(a.last_layout_ms) + " raster_ms=" + to_string(a.last_raster_ms);
+}
+
+fn translate(p: &mut paths::Path, dx: int64, dy: int64) {
+  var i: uint64 = 0;
+  while i < p.xs.len() {
+    p.xs[i] = p.xs[i] + dx;
+    p.ys[i] = p.ys[i] + dy;
+    i += 1;
+  }
+}
+
+// Floor division by 256 for a fixed-point value, so a negative coordinate lands on the pixel to its
+// left the way a positive one lands on the pixel to its right.
+fn floor_px(v: int64) -> int64 {
+  if v >= 0 { return v / 256; }
+  return 0 - ((0 - v + 255) / 256);
+}
+
+// Rasterizes one glyph into a texture: the two-pass coverage bake fontdraw uses, because gfx has one
+// framebuffer per canvas and no offscreen buffer. Returns the texture, its offset from the pen
+// position, and whether the glyph had an outline at all.
+fn bake_glyph(c: &mut gfx::Canvas, a: &Atlas, gid: int64, px: int64, color: uint32) -> (comp::Img, int64, int64, bool) {
+  let blank = comp::Img { w: 0, h: 0, px: Vec::new() };
+  let probe = ttf::glyph_path(&a.font, gid, px);
+  if probe.xs.len() == 0 { return (blank, 0, 0, false); }
+  var xmin = probe.xs[0];
+  var xmax = probe.xs[0];
+  var ymin = probe.ys[0];
+  var ymax = probe.ys[0];
+  var i: uint64 = 1;
+  while i < probe.xs.len() {
+    if probe.xs[i] < xmin { xmin = probe.xs[i]; }
+    if probe.xs[i] > xmax { xmax = probe.xs[i]; }
+    if probe.ys[i] < ymin { ymin = probe.ys[i]; }
+    if probe.ys[i] > ymax { ymax = probe.ys[i]; }
+    i += 1;
+  }
+  // One pixel of slack on every side: the fill's antialiasing reaches outside the outline box.
+  let ox = floor_px(xmin) - 1;
+  let oy = floor_px(ymin) - 1;
+  let w = (floor_px(xmax) - floor_px(xmin) + 3) as int32;
+  let h = (floor_px(ymax) - floor_px(ymin) + 3) as int32;
+  if w <= 0 || h <= 0 || w > c.w || h > c.h { return (blank, 0, 0, false); }
+  let sx = 0;
+  let sy = c.h - h;
+  let cx0 = c.cx0;
+  let cy0 = c.cy0;
+  let cx1 = c.cx1;
+  let cy1 = c.cy1;
+  gfx::set_clip(c, 0, 0, c.w, c.h);
+  let wl = w as int64;
+  let n = wl * (h as int64);
+  var saved: Vec<uint32> = Vec::new();
+  var j: int64 = 0;
+  while j < n {
+    saved.push(gfx::px_get(c, sx + (j % wl) as int32, sy + (j / wl) as int32));
+    j += 1;
+  }
+  let solid = gfx::with_alpha(color, 255);
+  // The glyph's top-left lands one pixel inside the strip, so nothing is clipped at the edge.
+  let dx = (sx as int64 + 1) * 256 - xmin;
+  let dy = (sy as int64 + 1) * 256 - ymin;
+  var black: Vec<uint32> = Vec::new();
+  var white: Vec<uint32> = Vec::new();
+  var pass: int64 = 0;
+  while pass < 2 {
+    let bg = if pass == 0 { gfx::rgb(0, 0, 0) } else { gfx::rgb(255, 255, 255) };
+    gfx::px_fill_rect(c, sx, sy, sx + w, sy + h, bg);
+    var q = ttf::glyph_path(&a.font, gid, px);
+    translate(&mut q, dx, dy);
+    paths::fill_nonzero(c, &q, solid);
+    j = 0;
+    while j < n {
+      let v = gfx::px_get(c, sx + (j % wl) as int32, sy + (j / wl) as int32);
+      if pass == 0 { black.push(v); } else { white.push(v); }
+      j += 1;
+    }
+    pass += 1;
+  }
+  j = 0;
+  while j < n {
+    gfx::px_set(c, sx + (j % wl) as int32, sy + (j / wl) as int32, saved[j as uint64]);
+    j += 1;
+  }
+  c.cx0 = cx0;
+  c.cy0 = cy0;
+  c.cx1 = cx1;
+  c.cy1 = cy1;
+  // Coverage: white - black = 255 * (1 - a) on every channel, so 255 - that is a.
+  let cr = gfx::red(color);
+  let cg = gfx::green(color);
+  let cb = gfx::blue(color);
+  var tex: Vec<uint32> = Vec::new();
+  j = 0;
+  while j < n {
+    let dr = (gfx::red(white[j as uint64]) as int64) - (gfx::red(black[j as uint64]) as int64);
+    let dg = (gfx::green(white[j as uint64]) as int64) - (gfx::green(black[j as uint64]) as int64);
+    let db = (gfx::blue(white[j as uint64]) as int64) - (gfx::blue(black[j as uint64]) as int64);
+    var al: int64 = 255 - (dr + dg + db) / 3;
+    if al < 0 { al = 0; }
+    if al > 255 { al = 255; }
+    tex.push(gfx::rgba(cr, cg, cb, al as uint32));
+    j += 1;
+  }
+  return (comp::Img { w: w, h: h, px: tex }, ox, oy, true);
+}
+
+// The layout for (string, size, direction): from the cache, or shaped at the origin and stored. The
+// triples are offsets from the anchor, so one layout draws at any position.
+fn layout_of(a: &mut Atlas, s: string, px: int64, rtl: bool) -> (int64, int64, int64) {
+  let hit = find_layout(a, s, px, rtl);
+  if hit >= 0 {
+    let k = hit as uint64;
+    return (a.lstart[k], a.llen[k], a.lwidth[k]);
+  }
+  var triples: Vec<int64> = Vec::new();
+  var width: int64 = 0;
+  if rtl {
+    triples = shape::layout_rtl(&a.font, s, 0, 0, px);
+    width = shape::measure_rtl(&a.font, s, px);
+  } else {
+    triples = shape::layout_ltr(&a.font, s, 0, 0, px);
+    width = shape::measure_ltr(&a.font, s, px);
+  }
+  let start = a.lflat.len() as int64;
+  var i: uint64 = 0;
+  while i < triples.len() {
+    a.lflat.push(triples[i]);
+    i += 1;
+  }
+  a.ltext.push(s);
+  a.lkey.push(dirkey(px, rtl));
+  a.lstart.push(start);
+  a.llen.push(triples.len() as int64);
+  a.lwidth.push(width);
+  return (start, triples.len() as int64, width);
+}
+
+// Draws a shaped line with its right edge at x_right and its baseline at y_base, both in pixels, and
+// returns the width in fixed point (1/256 px). A string seen again is a blit per glyph and nothing
+// else.
+pub fn draw_rtl(a: &mut Atlas, c: &mut gfx::Canvas, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) -> int64 {
+  return draw_line(a, c, s, x_right, y_base, px, color, true);
+}
+
+// Draws a shaped line with its left edge at x_left and its baseline at y_base, both in pixels.
+pub fn draw_ltr(a: &mut Atlas, c: &mut gfx::Canvas, s: string, x_left: int64, y_base: int64, px: int64, color: uint32) -> int64 {
+  return draw_line(a, c, s, x_left, y_base, px, color, false);
+}
+
+fn draw_line(a: &mut Atlas, c: &mut gfx::Canvas, s: string, x_anchor: int64, y_base: int64, px: int64, color: uint32, rtl: bool) -> int64 {
+  if px <= 0 || len(s) == 0 { return 0; }
+  let t0 = time::now_millis();
+  let (start, len2, width) = layout_of(a, s, px, rtl);
+  let t1 = time::now_millis();
+  a.last_layout_ms = t1 - t0;
+  let ax = x_anchor * 256;
+  let ay = y_base * 256;
+  var i: int64 = 0;
+  while i < len2 {
+    let gid = a.lflat[(start + i) as uint64];
+    let gx = (a.lflat[(start + i + 1) as uint64] + ax) / 256;
+    let gy = (a.lflat[(start + i + 2) as uint64] + ay) / 256;
+    draw_glyph(a, c, gid, gx, gy, px, color);
+    i += 3;
+  }
+  a.last_raster_ms = time::now_millis() - t1;
+  a.last_draw_ms = time::now_millis() - t0;
+  return width;
+}
+
+fn draw_glyph(a: &mut Atlas, c: &mut gfx::Canvas, gid: int64, gx: int64, gy: int64, px: int64, color: uint32) {
+  let hit = find_glyph(a, gid, px, color);
+  if hit >= 0 {
+    let k = hit as uint64;
+    comp::blit_img(c, &a.imgs[k], (gx + a.ox[k]) as int32, (gy + a.oy[k]) as int32);
+    return;
+  }
+  let (img, ox, oy, has_outline) = bake_glyph(c, a, gid, px, color);
+  if gid == 0 { a.missing += 1; }
+  if has_outline {
+    a.baked += 1;
+    a.keys.push(key_of(gid, px, color));
+    a.imgs.push(img);
+    a.ox.push(ox);
+    a.oy.push(oy);
+    let k = a.imgs.len() - 1;
+    comp::blit_img(c, &a.imgs[k], (gx + ox) as int32, (gy + oy) as int32);
+    return;
+  }
+  // No outline. A codepoint the font does not map is glyph 0 and gets a visible box; a glyph that
+  // exists with no ink (a space) draws nothing, which is what it is supposed to do.
+  if gid != 0 { return; }
+  let x = gx as int32;
+  let yb = gy as int32;
+  let w = (ttf::advance_fp(&a.font, 0, px) / 256) as int32;
+  let h = ttf::cap_px(&a.font, px) as int32;
+  if w > 2 && h > 2 {
+    gfx::hline(c, x + 1, yb - h, w - 2, color);
+    gfx::hline(c, x + 1, yb - 1, w - 2, color);
+    gfx::vline(c, x + 1, yb - h, h - 1, color);
+    gfx::vline(c, x + w - 2, yb - h, h - 1, color);
+  }
+}
