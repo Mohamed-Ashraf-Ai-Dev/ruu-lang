@@ -132,13 +132,25 @@ fi
 PKG_DUMP=$("$ADB" shell dumpsys package "$PKG" 2>/dev/null | tr -d '\r')
 # dumpsys prints the value quoted (Scheme: "ruudemo"); accept both spellings.
 if ! printf '%s' "$PKG_DUMP" | grep -Eqi "Scheme: \"?$EXPECT_SCHEME\"?"; then
-  say "FAIL: $PKG does not declare the $EXPECT_SCHEME:// link scheme, so it is not examples/android-lifecycle"
-  say "FAIL: nothing was asserted; run this job with device-test-example: examples/android-lifecycle"
   printf '%s' "$PKG_DUMP" > "$SHOTS/package-dump.txt"
-  # Not a skip. A skip reads as "not applicable" and the run reports success having tested nothing,
-  # which is how this suite reported "0 passed, 0 failed" for four dispatches while never running.
-  # The wrong APK is a wiring defect in the job, and the job has to see it as red.
-  say "== result: 0 passed, 1 failed, 0 unproven (failed: $PKG is not $EXPECT_PKG)"
+  # Which example the job was dispatched for decides the verdict, and the two cases are different
+  # things:
+  #   - the job declared another lane's example, so this script is not the one that job needed: SKIP,
+  #     because a bridge-lane run must not go red for the lifecycle assertions it never asked for;
+  #   - the job declared examples/android-lifecycle and something else is installed: FAIL, because a
+  #     lifecycle job whose APK is not the lifecycle example is a wiring defect, and the one thing
+  #     that must never be green is a run that asserted nothing.
+  DECLARED="${DEVICE_TEST_EXAMPLE:-}"
+  DECLARED="${DECLARED%/}"
+  if [ -n "$DECLARED" ] && [ "$DECLARED" != "examples/android-lifecycle" ]; then
+    skip "$PKG does not declare the $EXPECT_SCHEME:// link scheme, so it is not examples/android-lifecycle (job declared '$DECLARED'; this script needs examples/android-lifecycle)"
+    skip "nothing asserted; run this job with device-test-example: examples/android-lifecycle"
+    say "== result: 0 passed, 0 failed, 2 skipped, 0 unproven (not a lifecycle dispatch)"
+    exit 0
+  fi
+  say "FAIL: $PKG does not declare the $EXPECT_SCHEME:// link scheme, so it is not examples/android-lifecycle (job declared '${DECLARED:-nothing, so the hand-run default examples/android-lifecycle}')"
+  say "FAIL: nothing was asserted; run this job with device-test-example: examples/android-lifecycle"
+  say "== result: 0 passed, 1 failed, 0 skipped, 0 unproven (failed: $PKG is not $EXPECT_PKG)"
   exit 1
 fi
 pass "the package $PKG is installed"

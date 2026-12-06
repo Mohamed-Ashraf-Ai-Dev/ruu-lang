@@ -20,7 +20,7 @@ function run(mode, extraEnv = {}, opts = {}) {
   const bin = join(d, 'bin');
   mkdirSync(bin);
   // A copy named adb, so the script finds it on PATH like a real one.
-  writeFileSync(join(bin, 'adb'), readFileSync(stub));
+  writeFileSync(join(bin, 'adb'), opts.stubText ?? readFileSync(stub, 'utf8'));
   chmodSync(join(bin, 'adb'), 0o755);
   const state = join(d, 'state');
   mkdirSync(state);
@@ -51,9 +51,16 @@ test('a device where everything works: every assertion passes, exit 0', () => {
   assert.match(r.out, /^PASS: no write-before-the-files-directory warning/m);
   assert.match(r.out, /^PASS: main\(\) ran once \(boot=1\)$/m);
   assert.match(r.out, /^PASS: rotation to landscape reported a new size/m);
-  assert.match(r.out, /^PASS: the program was not restarted by the rotation/m);
+  assert.match(r.out, /^PASS: the rotation did not restart the program \(boot=1 before and after\)$/m);
   assert.match(r.out, /^PASS: same process after the rotation/m);
   assert.match(r.out, /^PASS: rotating back reported portrait again/m);
+  // The in-app lock: the app asks for landscape itself through the reflection bridge. These are the
+  // lines the stub had no answer for, so three assertions about a real capability were failing
+  // against a device that was never asked.
+  assert.match(r.out, /^PASS: screen::lock\(landscape\) reached the activity and read back \(lock=landscape locked=landscape\)$/m);
+  assert.match(r.out, /^PASS: the in-app rotation reached the program as an event, in the same run \(orient=landscape boot=1\)$/m);
+  assert.match(r.out, /^PASS: the in-app rotation did not restart the program \(boot=1\)$/m);
+  assert.match(r.out, /^PASS: screen::unlock\(\) released the lock \(lock=auto\)$/m);
   assert.match(r.out, /^PASS: the pointer path delivered events/m);
   assert.match(r.out, /^PASS: back popped one screen and the app stayed up/m);
   assert.match(r.out, /^PASS: open_app found the declared package/m);
@@ -76,11 +83,13 @@ test('a device where everything works: every assertion passes, exit 0', () => {
 test('a rotation that restarts the program: the script fails and says why', () => {
   const r = run('restart');
   assert.equal(r.status, 1, r.out.slice(-3000));
-  assert.match(r.out, /^FAIL: the rotation restarted the program \(boot=2\)/m);
+  // The message names the transition, not just the value: "boot=1 -> boot=2" is what says main()
+  // ran again rather than that a stale counter was read.
+  assert.match(r.out, /^FAIL: the rotation restarted the program \(boot=1 -> boot=2\): main\(\) ran again, which is what configChanges exists to prevent$/m);
   assert.match(r.out, /^FAIL: the process changed across the rotation/m);
   assert.match(r.out, /^FAIL: no resize event after rotating to landscape/m);
   // The summary counts the failures and keeps UNPROVEN distinct from them.
-  assert.match(r.out, /^== result: \d+ passed, [1-9]\d* failed, \d+ unproven \(not passes/m);
+  assert.match(r.out, /^== result: \d+ passed, [1-9]\d* failed, \d+ skipped, \d+ unproven \(not passes/m);
   // The unproven assertion is repeated under its own heading, so it cannot be counted as a pass.
   assert.match(r.out, /^== unproven: \d+ assertion\(s\) this run did not prove$/m);
   assert.match(r.out, /^    - a two-finger pinch\/rotate/m);
@@ -123,6 +132,19 @@ test('a clean-up that does nothing: boot=2 is caught, not blamed on the rotation
   assert.match(r.out, /^FAIL: boot is not 1/m);
 });
 
+test('a device that never answers the in-app lock: FAIL, and the report shows what it did send', () => {
+  // The other half of the lock fixture: with the answers in place, this is the proof that their
+  // absence is caught rather than absorbed. The quoted report is what a reader needs to tell a
+  // quiet device from a stub that never replied.
+  const r = run('nolock');
+  assert.equal(r.status, 1, r.out.slice(-3000));
+  assert.match(r.out, /^FAIL: the app never answered the in-app lock \(report: '/m);
+  assert.match(r.out, /^FAIL: no orientation event after the in-app lock/m);
+  assert.match(r.out, /^FAIL: the app never answered the unlock$/m);
+  // The physical rotation still passed: the failure is the lock, not the device going quiet.
+  assert.match(r.out, /^PASS: rotation to landscape reported a new size/m);
+});
+
 test('a link.txt with the wrong uri: FAIL, because a wrong link is as broken as none', () => {
   const r = run('badlink');
   assert.equal(r.status, 1, r.out.slice(-3000));
@@ -135,16 +157,49 @@ test('a write before the files directory exists: named from crashlog.txt, not ig
   assert.match(r.out, /^FAIL: the wrapper wrote before its files directory existed: atomicWrite link\.txt: no files directory yet$/m);
 });
 
-test('an example this script does not know: SKIP with the dispatch input, not a FAIL', () => {
+test('a job dispatched at another example: SKIP, naming the example it got and the one it needs', () => {
   // The job installs one APK and hands the same package to both device scripts. A bridge-lane run
-  // must not go red because the lifecycle assertions are about another app.
-  const r = run('wrongapp', { RUU_DEVICE_PACKAGE: 'dev.ruu.bridge', FAKE_ADB_PKG: 'dev.ruu.bridge' });
+  // was dispatched at examples/android-bridge, so the lifecycle script is not the script that job
+  // needed: it must not go red for assertions nobody asked for.
+  const r = run('wrongapp', {
+    RUU_DEVICE_PACKAGE: 'dev.ruu.bridge',
+    FAKE_ADB_PKG: 'dev.ruu.bridge',
+    DEVICE_TEST_EXAMPLE: 'examples/android-bridge',
+  });
   assert.equal(r.status, 0, r.out.slice(-3000));
-  assert.match(r.out, /^SKIP: dev\.ruu\.bridge does not declare the ruudemo:\/\/ link scheme/m);
+  assert.match(r.out, /^SKIP: dev\.ruu\.bridge does not declare the ruudemo:\/\/ link scheme, so it is not examples\/android-lifecycle \(job declared 'examples\/android-bridge'; this script needs examples\/android-lifecycle\)$/m);
   assert.match(r.out, /^SKIP: nothing asserted; run this job with device-test-example: examples\/android-lifecycle$/m);
-  assert.match(r.out, /^== result: 0 passed, 0 failed, 0 unproven/m);
+  assert.match(r.out, /^== result: 0 passed, 0 failed, 2 skipped, 0 unproven \(not a lifecycle dispatch\)$/m);
   assert.doesNotMatch(r.out, /^FAIL: /m);
   assert.doesNotMatch(r.out, /^PASS: /m);
+});
+
+test('a lifecycle job whose APK is something else: FAIL, because that run asserted nothing', () => {
+  // The other side of the same branch. The job declared examples/android-lifecycle and installed
+  // dev.ruu.bridge: that is a wiring defect, and a green here would be a run that proved nothing.
+  const r = run('wrongapp', {
+    RUU_DEVICE_PACKAGE: 'dev.ruu.bridge',
+    FAKE_ADB_PKG: 'dev.ruu.bridge',
+    DEVICE_TEST_EXAMPLE: 'examples/android-lifecycle',
+  });
+  assert.equal(r.status, 1, r.out.slice(-3000));
+  assert.match(r.out, /^FAIL: dev\.ruu\.bridge does not declare the ruudemo:\/\/ link scheme, so it is not examples\/android-lifecycle \(job declared 'examples\/android-lifecycle'\)$/m);
+  assert.match(r.out, /^FAIL: nothing was asserted; run this job with device-test-example: examples\/android-lifecycle$/m);
+  assert.match(r.out, /^== result: 0 passed, 1 failed, 0 skipped, 0 unproven \(failed: dev\.ruu\.bridge is not dev\.ruu\.lifecycle\)$/m);
+});
+
+test('a fixture that does not implement a command says so instead of going quiet', () => {
+  // The negative control for the catch-all, with an answer known because a handler was removed:
+  // the lock handler is deleted, so the stub has to name the command it cannot answer and the
+  // script has to fail. A stub that swallowed it is what produced "the app never answered the
+  // in-app lock" and a product-sounding accusation that was the fixture's own silence.
+  const original = readFileSync(stub, 'utf8');
+  const crippled = original.replace('*rotate.txt*)', '*rotate-handler-removed*)');
+  assert.notEqual(crippled, original, 'the control must actually remove the handler');
+  const r = run('good', {}, { stubText: crippled });
+  assert.equal(r.status, 1, r.out.slice(-2000));
+  assert.match(readFileSync(join(r.shots, 'log.txt'), 'utf8'), /fake-adb: UNIMPLEMENTED: run-as dev\.ruu\.lifecycle sh -c/);
+  assert.match(r.out, /^FAIL: the app never answered the in-app lock/m);
 });
 
 test('a missing <queries> entry: the script fails on open_app', () => {
