@@ -41,9 +41,17 @@ for (const f of readdirSync(root).filter((x) => x.endsWith('.ruu'))) {
       assert.equal(b.status, 0, b.stderr);
       const run = backend === 'js' ? [process.execPath, join(out, 'program.mjs')] : backend === 'llvm' ? [join(out, 'program')] : [process.execPath, join(out, 'program.mjs')];
       const c = spawnSync(run[0], run.slice(1), { encoding: 'utf8', input, ...(isFs ? {cwd:work} : {}) });
+      // A built binary's filesystem root is baked in at build time, and its outside-root trap says
+      // where that root came from; the interpreter's root is the program's own directory, chosen at
+      // run time, so it has nothing to bake and says less. That one parenthetical is swapped here,
+      // the way the capability hint below is, and the proof under it keeps both sides honest: the
+      // built side must still say it and the interpreter must still not.
+      const BUILT_ROOT_NOTE = " (this binary's root, baked in at build time; rebuild with --fs-root=<dir> or --fs-open)";
+      const rootAllowance = isFs && backend !== 'js';
+      const denorm = (t) => (rootAllowance ? t.split(BUILT_ROOT_NOTE).join('') : t);
       const plain = (t) => t.split('\n').filter((l) => !/Warning|trace-warnings|runtime error|^\s+(at |\^)|^\s*$/.test(l)).join('\n');
-      assert.equal(plain(c.stderr), plain(a.stderr));
-      assert.equal(mask(c.stdout), a.stdout);
+      assert.equal(denorm(plain(c.stderr)), denorm(plain(a.stderr)));
+      assert.equal(denorm(mask(c.stdout)), denorm(a.stdout));
       assert.equal(c.status, a.status);
       // The js backend gives the crypto trap no line and column: known gap, see the fixture.
       // A built binary cannot be handed a capability at run time the way `ruu run --cap=` can, so
@@ -60,6 +68,14 @@ for (const f of readdirSync(root).filter((x) => x.endsWith('.ruu'))) {
       // Prove the allowance is in use rather than incidental: if the built trap ever stops saying
       // it was built without the capability, this goes red so the allowance gets removed with it.
       if (capAllowance) assert.ok(trap(c.stderr).includes(BUILT_CAP_HINT), `the built trap no longer carries the built-binary hint, remove the allowance: ${trap(c.stderr)}`);
+      // Same discipline for the fs root note: it is allowed exactly once, on the one outside-root
+      // case, and only on a built backend. If either side changes silently - the built trap stops
+      // saying where its root came from, or the interpreter starts claiming a baked root it does not
+      // have - this goes red and the allowance gets fixed or removed with the change.
+      if (rootAllowance) {
+        assert.equal(c.stdout.split(BUILT_ROOT_NOTE).length - 1, 1, `the built fs trap should name its baked root once, on the fixture's one outside-root case: ${c.stdout}`);
+        assert.ok(!a.stdout.includes(BUILT_ROOT_NOTE), `the interpreter now names a baked root it does not have: ${a.stdout}`);
+      }
     });
   }
 }
