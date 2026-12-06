@@ -52,6 +52,22 @@ test('physics_stack.ruu: the measured stacking thresholds hold (js)', { timeout:
   assert.equal((got.out.match(/^PASS /gm) || []).length, 10, got.out);
 });
 
+// physics_sleep.ruu states the requirement that every grid of boxes at rest sleeps within 300 steps,
+// and two grids do not: 4x10 and 10x10 (10 bodies tall) end with 40 and 100 bodies awake, while every
+// grid 6 tall is fully asleep. The mechanism is measured in the file's header: residual velocity grows
+// up a stack (0.00198 at the bottom row to 0.18732 at the top of a 10-tall stack, against a 0.05
+// units/s sleep threshold) and sleeping is island-wide, so the worst body in the island decides for
+// all of it. This test pins the CURRENT count so the defect cannot be lost in a message; when it is
+// fixed the count becomes 0 and this test goes red until the record is updated, which is the point.
+test('physics_sleep.ruu: grids at rest sleep, except the two 10-tall ones (defect recorded)', { timeout: 240000 }, () => {
+  const got = built(P('physics_sleep.ruu'), 'js', dir);
+  assert.ok(!got.buildFailed, got.err);
+  assert.equal(got.status, 0, got.err);
+  assert.equal((got.out.match(/^PASS /gm) || []).length, 3, got.out);
+  assert.equal((got.out.match(/^FAIL /gm) || []).length, 2, got.out);
+  assert.match(got.out, /^FAILS 2$/m, got.out);
+});
+
 // The fuzz run keeps its invariant form: every body finite, inside the walls, and under the speed
 // cap after 300 steps of a 43-body pile.
 test('physics_fuzz: finite, contained, capped (interpreter)', () => {
