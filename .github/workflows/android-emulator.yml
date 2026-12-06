@@ -165,21 +165,61 @@ jobs:
       - name: Assert every APK carries arm64-v8a and x86_64 native libraries
         run: |
           set -euo pipefail
-          for apk in out/*.apk out/nogate/*.apk; do
+          # The expected value for each ABI, derived rather than remembered. e_machine is a 16-bit
+          # little-endian field at offset 18 of the ELF header, and `od -An -tx1` prints bytes in
+          # file order, so a value prints low byte first:
+          #   EM_AARCH64 = 183 = 0x00B7  ->  bytes b7 00  ->  b700
+          #   EM_X86_64  =  62 = 0x003E  ->  bytes 3e 00  ->  3e00
+          # Both were checked through this exact pipeline against real zig objects: an aarch64
+          # object reads b700 and an x86_64 object reads 3e00. This step used to expect c701 for
+          # arm64-v8a, which is neither of those and is not an ELF machine at all, so it could not
+          # pass on an arm64 library: run 47706915879 died on it with "machine b700, not the ELF
+          # machine for arm64-v8a" before the emulator was ever created.
+          want_arm64=b700   # EM_AARCH64, 183, 0x00B7
+          want_x86_64=3e00  # EM_X86_64, 62, 0x003E
+          # `|| true` on both of these on purpose: this step runs with `set -o pipefail`, and
+          # unzip exits 11 when the member is missing, which would abort the script before the
+          # message below could say which APK and which ABI. A gate that fails silently is the
+          # same defect as one that cannot fail.
+          header_of() { # <apk> <abi> -> the first 20 bytes as od prints them, empty if absent
+            unzip -p "$1" "lib/$2/libprogram.so" 2>/dev/null | od -An -tx1 -N20 | tr -d ' \n' || true
+          }
+          machine_of() { # <apk> <abi> -> the two e_machine bytes, empty if absent
+            header_of "$1" "$2" | cut -c37-40
+          }
+          apks=$(ls out/*.apk out/nogate/*.apk 2>/dev/null || true)
+          if [ -z "$apks" ]; then
+            echo "::error::no APK matched out/*.apk or out/nogate/*.apk, so this step checked nothing; the build step did not leave an artifact behind" >&2
+            exit 1
+          fi
+          for apk in $apks; do
             for abi in arm64-v8a x86_64; do
-              so=$(unzip -p "$apk" "lib/$abi/libprogram.so" 2>/dev/null | od -An -tx1 -N20 | tr -d ' \n')
+              so=$(header_of "$apk" "$abi")
               if [ -z "$so" ]; then
                 echo "::error::$apk has no lib/$abi/libprogram.so: an x86_64 image without ARM translation cannot install it" >&2
                 exit 1
               fi
               machine=$(printf '%s' "$so" | cut -c37-40)
-              case "$abi:$machine" in
-                arm64-v8a:c701) ;;
-                x86_64:3e00) ;;
-                *) echo "::error::$apk lib/$abi/libprogram.so is machine $machine, not the ELF machine for $abi" >&2; exit 1 ;;
+              case "$abi" in
+                arm64-v8a) want=$want_arm64 ;;
+                x86_64) want=$want_x86_64 ;;
+                *) echo "::error::no expected e_machine is declared for abi $abi, so this step cannot check it; add one with its derivation" >&2; exit 1 ;;
               esac
+              if [ "$machine" != "$want" ]; then
+                echo "::error::$apk lib/$abi/libprogram.so is machine $machine, expected $want (e_machine for $abi); first 20 bytes: $so" >&2
+                exit 1
+              fi
               echo "$apk: lib/$abi/libprogram.so is machine $machine (ok)"
             done
+            # Control, and the reason the two expectations above are named constants rather than
+            # literals in a case label: a real x86_64 library must not be accepted as arm64-v8a. A
+            # step whose expected value is wrong for an ABI fails that ABI here instead of passing
+            # because nobody ever reached it.
+            x86_machine=$(machine_of "$apk" x86_64)
+            if [ "$x86_machine" = "$want_arm64" ]; then
+              echo "::error::control failed: $apk lib/x86_64/libprogram.so reads $x86_machine, which this step accepts as arm64-v8a" >&2
+              exit 1
+            fi
           done
 
       # Create the AVD fresh on every run; no cache, no snapshot. See the Speed note above.
