@@ -22,7 +22,7 @@ import { readFileSync } from 'node:fs';
 import { VALUE_ONLY } from './value_only.js';
 import { dirname, resolve, relative } from 'node:path';
 import { UnsupportedByBackend } from './errors.js';
-import { takesValue } from '../ir/takes.js';
+import { takesValue, movesValue } from '../ir/takes.js';
 
 const CONCURRENCY = readFileSync(new URL('../interpreter/concurrency.js',import.meta.url),'utf8');
 const RUNTIME_SRC = readFileSync(new URL('./runtime.js', import.meta.url), 'utf8');
@@ -64,6 +64,21 @@ const BUILTIN_NAMES = { print: 'print', to_string: 'to_string', len: 'len', div_
 
 // Vec methods the runtime provides, under the same names the checker installs.
 const VEC_METHODS = new Set(['vec_new', 'vec_from', 'vec_len', 'vec_is_empty', 'vec_get', 'vec_push', 'vec_pop', 'vec_set', 'vec_insert', 'vec_remove', 'vec_clear']);
+
+// A read out of a place that stays alive after the read: an element, a field, or the referent of a
+// reference. `??` passes such a read through, and a Vec `get` is the same read with a bounds check.
+// A value taken from one of these is copied at the consumer (see take), because the place keeps it.
+function aliasesLivePlace(n) {
+  if (!n) return false;
+  switch (n.type) {
+    case 'Index': case 'Field': return true;
+    case 'Unary': return n.op === '*';
+    case 'Paren': return aliasesLivePlace(n.expr);
+    case 'Binary': return n.op === '??' && aliasesLivePlace(n.left);
+    case 'Call': return n.target?.name === 'get' || (n.callee?.type === 'Field' && n.callee.name === 'get');
+    default: return false;
+  }
+}
 
 // Crypto primitives use Node where it matches, and the exact BigInt reference for Argon2id.
 const CRYPTO = new Set([
@@ -1243,9 +1258,17 @@ class Generator {
   // A read that the IR marked `$owned` is the last use of its local, so the consumer may
   // take the value instead of copying it (compiler/ir/takes.js). Everything else keeps the
   // copy the language promises: an aggregate copy type is copied where the interpreter
-  // copies it, including a by-value argument.
+  // copies it, including a by-value argument. A move type is copied there too when the read is
+  // out of a place that stays alive - `let w = v[0]`, `let w = v.get(0) ?? d`, `let w = s.field`
+  // - because the place keeps the value: without the copy the binding and the container name one
+  // object, and a write through the binding reached the container (js printed 99 where the
+  // interpreter and llvm printed 1). The clone belongs here and not at the index emission, where
+  // `&v[0]` reads through the same expression and a copy would swallow every write through the
+  // reference.
   take(node, text) {
-    if (!node || !takesValue(node.ty, this.env)) return text;
+    if (!node || !node.ty) return text;
+    const copy = takesValue(node.ty, this.env) || (movesValue(node.ty, this.env) && aliasesLivePlace(node));
+    if (!copy) return text;
     return node.$owned ? text : `R.clone(${text})`;
   }
 

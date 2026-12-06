@@ -104,7 +104,10 @@ add('closure-captures-a-borrowed-local', 'refuse', (e) => `fn main() {
   { let b: ${e.decl} = ${e.init}; f = || b.len(); }
   print(to_string(f()));
 }`);
-add('element-moved-out-of-a-vec', (k) => (k === 'copy' ? 'accept' : 'refuse'), (e) => `fn main() {
+// An element read out of a Vec is a copy for every element kind: the container keeps its own and
+// the binding gets its own buffer, so nothing here is a move and nothing is refused. `&v[i]` is the
+// borrowing spelling and `remove(i)` the moving one, and both are accepted too.
+add('element-copied-out-of-a-vec', 'accept', (e) => `fn main() {
   var v: Vec<${e.name}> = Vec::new();
   v.push(${e.one});
   let w = v[0];

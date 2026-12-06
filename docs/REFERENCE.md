@@ -1637,6 +1637,14 @@ The checker does not track a `Vec` method that needs `&mut self` against an outs
 borrow the way it does for a struct field: the trunk accepts `let r = &v; v.push(4);` followed
 by `r.len()`. Treat that as a gap in the checker, not as a rule to rely on.
 
+An element read out of a `Vec` is a copy, never a move: `let w = v[0]` and `let w = v.get(0)` both
+give `w` its own value, because the container keeps its element. For a Copy element that is free;
+for one that owns a buffer the copy is deep, so a loop over a `Vec<Row>` copies each row, and
+`&v[i]` is how to read an element without paying for that copy (`remove(i)` is how to take one
+out). The interpreter, the js backend and the llvm backend all copy it, and
+`tests/vec_element_copy.test.js` runs the same program on all three so a backend that hands out
+the container's own element goes red instead of printing a different number.
+
 ## 11. Contracts: require, ensure, old and invariants
 
 A function may carry `require expr` and `ensure expr` clauses between its signature and its

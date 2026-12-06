@@ -8184,11 +8184,20 @@ FnGen.prototype.vecMethod = function (e, t, elem) {
     this.startBlock(someB);
     const val = this.reg();
     this.ins(`  ${val} = load ${elemLty}, ptr ${slot}`);
-    let someVal = val;
+    // `get` hands the element out by value: the container keeps its own, so an element that owns
+    // storage is copied here, as the interpreter copies it at the binding. Without this the caller
+    // and the Vec name one block and writing through the result reached the container's element
+    // (`v.get(0)` then `f.xs.set(0, 99)` printed 99 for both, where the interpreter printed 1).
+    // `pop` is not copied: it took the element out of the Vec.
+    let valText = val;
+    if (name === 'get' && elem && (isAggType(elem) || isVecTy(elem))) {
+      valText = this.maybeClone(placeRead(new V(elemLty, val, typeName(elem), elem))).text;
+    }
+    let someVal = valText;
     if (!(elem && elem.k === 'opt')) {
       someVal = this.reg();
       this.ins(`  ${someVal} = call ptr @ruu_rt_alloc(i64 8)`);
-      this.ins(`  store ${elemLty} ${val}, ptr ${someVal}`);
+      this.ins(`  store ${elemLty} ${valText}, ptr ${someVal}`);
     }
     this.br(joinB);
     this.startBlock(noneB);
