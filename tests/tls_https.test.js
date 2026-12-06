@@ -60,7 +60,7 @@ function build(port, host = 'localhost') {
   const src = join(dir, `https_${port}_${host.replace(/\./g, '-')}.ruu`);
   writeFileSync(src, [
     'fn main() {',
-    `  match net::https_get("https://${host}:${port}/hello") {`,
+    `  match net::https_get_ms("https://${host}:${port}/hello", 2000) {`,
     '    Ok(body) => { print("OK " + body); }',
     '    Err(e) => { print("ERR " + e.code + ": " + e.message); }',
     '  }',

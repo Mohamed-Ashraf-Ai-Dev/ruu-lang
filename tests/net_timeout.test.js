@@ -50,6 +50,7 @@ fn show(r: Result<string>) {
 }
 fn main() {
   show(net::http_get_ms("http://127.0.0.1:${PORT}/fast", 1000));
+  show(net::http_post_ms("http://127.0.0.1:${PORT}/fast", "ping", 1000));
   show(net::http_get_ms("http://127.0.0.1:${PORT}/silent", 200));
   show(net::http_get_ms("http://127.0.0.1:${PORT}/gap", 300));
   show(net::http_get_ms("http://127.0.0.1:${REFUSED}/", 500));
@@ -58,6 +59,7 @@ fn main() {
 }
 `;
 const EXPECT = [
+  'ok fast',
   'ok fast',
   'err std::timeout: no complete response within 200 ms',
   'err std::timeout: no complete response within 300 ms',

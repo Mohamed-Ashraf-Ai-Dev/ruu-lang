@@ -4,6 +4,7 @@ import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { SIGNATURES } from '../std/signatures.js';
 
 // A std function whose signature returns a plain type (not a Result, `any` or unit) cannot hand
 // an Err Result back in that slot. The std layer still returns the Err; the interpreter and the
@@ -13,13 +14,15 @@ import { spawnSync } from 'node:child_process';
 // both backends.
 const read = (f) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
 
+// Derived from the parsed signatures, not by regexing the source text. The regex this used to
+// carry required `params: [...]` and a `ret:` on one line, so the six fs:: entries that also name
+// their parameters' roles were silently left out of the expectation - the check passed while
+// testing 256 of the 262 plain-returning functions.
 function plainReturning() {
-  const names = [];
-  for (const m of read('std/signatures.js').matchAll(/^  '([a-z0-9]+::[a-z_0-9]+)': \{ params: \[[^\]]*\], ret: '([^']*)' \}/gm)) {
-    if (m[2].startsWith('Result<') || m[2] === 'any' || m[2] === '()') continue;
-    names.push(m[1]);
-  }
-  return names.sort();
+  return Object.entries(SIGNATURES)
+    .filter(([, sig]) => !sig.ret.startsWith('Result<') && sig.ret !== 'any' && sig.ret !== '()')
+    .map(([name]) => name)
+    .sort();
 }
 
 // The set is derived once, in compiler/backend/value_only.js, and both the interpreter and the js
@@ -47,7 +50,15 @@ test('the emitted js runtime carries the set as a literal, not as an import', ()
   const emitted = readFileSync(join(out, 'ruu-runtime.mjs'), 'utf8');
   assert.doesNotMatch(emitted, /value_only\.js/, 'the artifact must not import a compiler file');
   assert.match(emitted, /const VALUE_ONLY = new Set\(\["/, 'the set is inlined as a literal');
-  for (const n of plainReturning()) assert.ok(emitted.includes(JSON.stringify(n)), `${n} is in the emitted set`);
+  // Both directions: every plain-returning name is in the emitted set, and the emitted set holds
+  // nothing else. An extra name would make a Result-returning function trap where it should return
+  // an Err, which is the same defect as a missing one, seen from the other side.
+  const literal = /const VALUE_ONLY = new Set\(\[([^\]]*)\]\)/.exec(emitted);
+  assert.ok(literal, 'the emitted set is a literal this test can read');
+  const emittedNames = [...literal[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  const want = plainReturning();
+  for (const n of want) assert.ok(emittedNames.includes(n), `${n} is in the emitted set`);
+  assert.deepEqual(emittedNames.slice().sort(), want.slice().sort());
 });
 
 const dir = mkdtempSync(join(tmpdir(), 'ruu-plain-'));
