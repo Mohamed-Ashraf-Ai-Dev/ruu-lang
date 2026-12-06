@@ -3,6 +3,8 @@ name: probe-arm64-runner
 # runner expose /dev/kvm? If yes, the arm64 emulator job can move off macos-14 (which has never
 # acquired a runner here) and run the arm64-v8a image natively on Linux.
 on:
+  push:
+    branches: [probe/arm64-runner]
   workflow_dispatch:
 
 permissions:
