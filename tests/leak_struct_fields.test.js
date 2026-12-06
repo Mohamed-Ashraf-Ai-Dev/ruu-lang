@@ -21,7 +21,14 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const fixtures = join(root, 'tests/leak-struct-fields');
 const have = (cmd) => { try { execFileSync(cmd, ['--version'], { stdio: 'ignore' }); return true; } catch { return false; } };
 const zigOk = (() => { try { execFileSync(process.env.RUU_ZIG || 'zig', ['version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
-const skip = !zigOk || !have('cc') ? 'needs zig and a C compiler for the allocation counter' : false;
+// This file is the only regression guard for the struct-field free, so a missing toolchain is a
+// failure here and not a skip: a skipped test exits 0, and a green suite with the guard absent is
+// exactly the failure this file exists to prevent. The message names what the tool is for, so a red
+// run is not mistaken for a flaky environment.
+function requireToolchain() {
+  assert.ok(zigOk, 'zig is missing: this test is the only regression guard for the struct-field free and must not be skipped silently');
+  assert.ok(have('cc'), 'a C compiler is missing (the allocation counter is built from tools/leak/mtrack_live.c): this test is the only regression guard for the struct-field free and must not be skipped silently');
+}
 
 const dirs = [];
 const tempDir = () => { const d = mkdtempSync(join(tmpdir(), 'ruu-leak-struct-')); dirs.push(d); return d; };
@@ -55,7 +62,8 @@ function perIteration(name, so) {
   return { blocks: (b.blocks - a.blocks) / 2000, bytes: (b.bytes - a.bytes) / 2000 };
 }
 
-test('a struct field built by the callee costs what the record says per iteration', { skip, timeout: 600000 }, () => {
+test('a struct field built by the callee costs what the record says per iteration', { timeout: 600000 }, () => {
+  requireToolchain();
   const so = shim();
   const expected = {
     scalars: { blocks: 0, bytes: 0 },   // control: two int32 fields
@@ -74,7 +82,8 @@ test('a struct field built by the callee costs what the record says per iteratio
 
 // The numbers above would also be satisfied by a compiler that freed nothing and never allocated:
 // what proves the fix is the path the field took, printed from inside the decision.
-test('the free path is taken for a literal field and a Vec path, and refused for the two that have no rule', { skip, timeout: 600000 }, () => {
+test('the free path is taken for a literal field and a Vec path, and refused for the two that have no rule', { timeout: 600000 }, () => {
+  requireToolchain();
   const decisions = (name) => {
     const d = tempDir();
     const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', join(fixtures, `${name}.ruu`), '--backend=llvm', '--emit-ir', `--out=${join(d, 'out')}`],
@@ -94,7 +103,8 @@ test('the free path is taken for a literal field and a Vec path, and refused for
 
 // And the caller must not be cloning the block it just proved fresh: the clone is what made the
 // leak two blocks instead of one.
-test('a proven-fresh call result is taken, not cloned', { skip, timeout: 600000 }, () => {
+test('a proven-fresh call result is taken, not cloned', { timeout: 600000 }, () => {
+  requireToolchain();
   const main = (name) => {
     const d = tempDir();
     const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', join(fixtures, `${name}.ruu`), '--backend=llvm', '--emit-ir', `--out=${join(d, 'out')}`], { encoding: 'utf8' });
