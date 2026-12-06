@@ -43,7 +43,15 @@ for (const f of readdirSync(root).filter((x) => x.endsWith('.ruu'))) {
       const c = spawnSync(run[0], run.slice(1), { encoding: 'utf8', input, ...(isFs ? {cwd:work} : {}) });
       const plain = (t) => t.split('\n').filter((l) => !/Warning|trace-warnings|runtime error|^\s+(at |\^)|^\s*$/.test(l)).join('\n');
       assert.equal(plain(c.stderr), plain(a.stderr));
-      assert.equal(mask(c.stdout), a.stdout);
+      // A built binary has its filesystem root baked in at build time, and its escape error says so
+      // and says how to change it; the interpreter's root is the directory it was started in, so
+      // that sentence would be wrong there. That one parenthesis is the only allowance, only for the
+      // fixture that prints the message and only on the two built backends: the native name and the
+      // path are still compared byte for byte.
+      const BUILT_ROOT_HINT = " (this binary's root, baked in at build time; rebuild with --fs-root=<dir> or --fs-open)";
+      const rootAllowance = f === 'fs_natives.ruu' && backend !== 'js';
+      const builtOut = rootAllowance ? mask(c.stdout).split(BUILT_ROOT_HINT).join('') : mask(c.stdout);
+      assert.equal(builtOut, a.stdout);
       assert.equal(c.status, a.status);
       // The js backend gives the crypto trap no line and column: known gap, see the fixture.
       // A built binary cannot be handed a capability at run time the way `ruu run --cap=` can, so
@@ -59,6 +67,9 @@ for (const f of readdirSync(root).filter((x) => x.endsWith('.ruu'))) {
       else assert.match(c.stderr, /runtime error \[crypto\] /);
       // Prove the allowance is in use rather than incidental: if the built trap ever stops saying
       // it was built without the capability, this goes red so the allowance gets removed with it.
+      // The allowance is in use, not incidental: if the built message stops carrying the hint, this
+      // goes red so the allowance is removed with it.
+      if (rootAllowance) assert.ok(c.stdout.includes(BUILT_ROOT_HINT), 'the built binary no longer carries the root hint, remove the allowance');
       if (capAllowance) assert.ok(trap(c.stderr).includes(BUILT_CAP_HINT), `the built trap no longer carries the built-binary hint, remove the allowance: ${trap(c.stderr)}`);
     });
   }
