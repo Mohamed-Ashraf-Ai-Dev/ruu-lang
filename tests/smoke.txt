@@ -55,6 +55,7 @@ std_error_helpers
 emutls
 std_plain_return
 vec_element_copy
+internal_error_report
 runtime_includes
 std_case_shape
 stdlib_modules

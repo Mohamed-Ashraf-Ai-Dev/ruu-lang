@@ -49,7 +49,16 @@ if (isMainThread) {
   worker.on('error', error => {
     if (error && error.code === 'ERR_WORKER_OUT_OF_MEMORY') {
       console.error(`ruu: the program ran out of memory (limit ${heapMb} MB). Set RUU_HEAP_MB to raise it.`);
-    } else console.error(describeInternalError(error));
+    } else {
+      // A crash that reached the worker's own handler has already written its report from inside the
+      // worker; one that killed the worker before it could gets written here, with the stack the
+      // worker thread handed over. Both name a file, and RUU_DEBUG adds the stack to the terminal.
+      // The file is the first argument that is neither a flag nor the subcommand itself.
+      const verbs = new Set(['check', 'run', 'test', 'build', 'add', 'remove', 'lock', 'verify', 'tree', 'cache', 'backends', 'fmt', 'audit', 'clean', 'lsp', 'site', 'keygen']);
+      const file = process.argv.slice(2).find((a) => !a.startsWith('-') && !verbs.has(a)) ?? null;
+      const lines = describeInternalError(error, file, !!process.env.RUU_DEBUG, { thread: 'worker' });
+      for (const line of lines) console.error(line);
+    }
     process.exitCode = 1;
   });
   const code = await new Promise(resolve => worker.on('exit', resolve));
