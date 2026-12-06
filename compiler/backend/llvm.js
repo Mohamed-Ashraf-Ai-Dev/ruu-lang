@@ -21,6 +21,7 @@
 // Shapes outside the subset (a Vec or array of int128, trait objects by value, Result of
 // a user enum and the rest of the list in docs/BACKENDS.md) are refused with a located error.
 
+import { OWNED_STRING_RETURNS } from '../../tools/leak/owned_returns.mjs';
 import { profile, ModeError } from './modes.js';
 import { writeFileSync, readFileSync, mkdtempSync, rmSync, existsSync, readdirSync, mkdirSync, renameSync, unlinkSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -177,7 +178,18 @@ function collectCaptured(node, out) {
 // else, and any other mention of the name (shadowing, assignment, borrow, call argument,
 // struct or Vec store), leaves the string to leak as before.
 const FREE_DENY = new Set(['Return', 'Break', 'Continue', 'Try', 'Closure', 'AtomicBlock', 'UnsafeBlock', 'Old', 'Pre']);
-const VEC_DENY = new Set(['Try', 'Closure', 'AtomicBlock', 'UnsafeBlock', 'Old', 'Pre']); // Return, Break and Continue are fine: each frees the drop stack on its way out
+const VEC_DENY = new Set(['Try', 'Closure', 'AtomicBlock', 'UnsafeBlock', 'Old', 'Pre']);
+
+// The owned-return rule, string half. A native whose body BUILDS the block hands it to the caller,
+// so the caller may release it once the expression that used it is done. Only 'fresh' with a body
+// read behind it enables a free: 'arg', 'static', 'borrowed' and 'unknown' all refuse, and every
+// refusal is the safe direction (a leak) because freeing a block somebody else owns corrupts memory
+// instead. The table and the reasons live in tools/leak/owned_returns.mjs; the test
+// tests/owned_returns_rule.test.js checks that this gate and that table agree.
+const ownedStringReturn = (fn) => {
+  const e = OWNED_STRING_RETURNS.get(fn);
+  return !!e && e.kind === 'fresh' && e.verified === 'body-read';
+}; // Return, Break and Continue are fine: each frees the drop stack on its way out
 const CMP_OPS = new Set(['==', '!=', '<', '>', '<=', '>=']);
 
 // Scope-end free of a `let v: Vec<scalar> = Vec::new()` (see FnGen.markFreeLets). Same idea as
@@ -1365,7 +1377,9 @@ function onlyPlainReads(name, nodes) {
 // constant, the Ruu type name where a runtime call needs it (checked arithmetic), and
 // the resolved IR type object when the value is an aggregate or decimal.
 // A V marked fresh holds a string this expression just allocated and nothing else points to
-// (a concat result, an int or bool to_string). Only a consumer that copies it (concat) may free it.
+// (a concat result, an int or bool to_string, a native the owned-return table calls fresh). Only a
+// consumer that copies it (concat, print, len, a comparison) may free it, and a consumer that keeps
+// the pointer must not - so a fresh value handed to a call is dropped unmarked and leaks.
 const fresh = (v) => { v.fresh = true; return v; };
 class V {
   constructor(lty, text, ruuTy, ty) {
@@ -7646,7 +7660,11 @@ FnGen.prototype.call = function (e) {
       return new V('i1', b, 'bool', e.ty);
     }
     this.ins(`  ${r} = call ${n.ret} @${n.c}(${argv})`);
-    return new V(n.ret, r, typeName(e.ty), e.ty);
+    const rv = new V(n.ret, r, typeName(e.ty), e.ty);
+    // A string the native built belongs to this expression: the consumers that keep no pointer
+    // (concatenation, comparison, print, len, a let whose only uses are plain reads) release it.
+    // A native the table does not call fresh is handed on unmarked, which leaks rather than frees.
+    return n.ret === 'ptr' && typeName(e.ty) === 'string' && ownedStringReturn(t.fn) ? fresh(rv) : rv;
   }
   if (t.native) throw new UnsupportedByBackend('llvm', e, `native '${t.native}' is not in the llvm backend yet`);
   if (t.fn) {
