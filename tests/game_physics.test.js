@@ -13,6 +13,10 @@ const dir = tmp();
 test.after(() => clean(dir));
 const P = (n) => join(ROOT, 'tests', 'game', n);
 const PROGS = ['physics_world.ruu', 'physics_joints.ruu', 'physics_timestep.ruu'];
+// The limit for the long js fixtures below, passed both to the test and to the child that runs it:
+// _fourway.js kills a child at 180 s unless told otherwise, so a test that only declared 240 s
+// would still be killed at 180 s.
+const LONG = 240000;
 const skipNative = (backend) => backend !== 'js' && !HAVE_ZIG && 'RUU_ZIG is not set';
 
 for (const prog of PROGS) {
@@ -49,8 +53,8 @@ for (const prog of PROGS) {
 // exact and which are bounds. It runs on the js backend only: the interpreter does not finish 900
 // steps of up to 24 bodies inside the test budget, and these are behaviour thresholds, not a
 // determinism claim - determinism is PROGS above.
-test('physics_stack.ruu: the measured stacking thresholds hold (js)', { timeout: 240000 }, () => {
-  const got = built(P('physics_stack.ruu'), 'js', dir);
+test('physics_stack.ruu: the measured stacking thresholds hold (js)', { timeout: LONG }, () => {
+  const got = built(P('physics_stack.ruu'), 'js', dir, LONG);
   assert.ok(!got.buildFailed, got.err);
   assert.equal(got.status, 0, got.err);
   assert.match(got.out, /^FAILS 0$/m, got.out);
@@ -63,12 +67,23 @@ test('physics_stack.ruu: the measured stacking thresholds hold (js)', { timeout:
 // above the 0.05 units/s threshold, and sleeping is island-wide, so the worst body decided for all.
 // The adaptive per-island velocity iterations in physics.ruu close that: every grid now sleeps and
 // the count is 0.
-test('physics_sleep.ruu: grids at rest sleep, except the two 10-tall ones (defect recorded)', { timeout: 240000 }, () => {
-  const got = built(P('physics_sleep.ruu'), 'js', dir);
+test('physics_sleep.ruu: grids at rest sleep, and two identical tall stacks stay bit for bit identical (js)', { timeout: LONG }, () => {
+  const got = built(P('physics_sleep.ruu'), 'js', dir, LONG);
   assert.ok(!got.buildFailed, got.err);
   assert.equal(got.status, 0, got.err);
-  assert.equal((got.out.match(/^PASS /gm) || []).length, 6, got.out);
+  assert.equal((got.out.match(/^PASS /gm) || []).length, 5, got.out);
   assert.equal((got.out.match(/^FAIL /gm) || []).length, 0, got.out);
+  assert.match(got.out, /^FAILS 0$/m, got.out);
+});
+
+// The 10x10 grid is its own file and its own test. Together with the five checks above the run was
+// 152 s and then 182.6 s on CI and was killed by the 180 s child limit; the 10x10 grid alone is
+// 50.8 s on js (169 ms/step), the five others about 71 s.
+test('physics_sleep_10x10.ruu: the 100-body 10-tall grid sleeps within 300 steps (js)', { timeout: LONG }, () => {
+  const got = built(P('physics_sleep_10x10.ruu'), 'js', dir, LONG);
+  assert.ok(!got.buildFailed, got.err);
+  assert.equal(got.status, 0, got.err);
+  assert.equal((got.out.match(/^PASS /gm) || []).length, 1, got.out);
   assert.match(got.out, /^FAILS 0$/m, got.out);
 });
 
@@ -81,8 +96,8 @@ test('physics_sleep.ruu: grids at rest sleep, except the two 10-tall ones (defec
 // threshold, so the angular residual is what keeps the island awake and the cap is being hit), so
 // this test pins 2 PASS / 2 FAIL / FAILS 2. When the engine becomes order-insensitive the count
 // becomes 0 and this test goes red until the record is updated.
-test('physics_order.ruu: the same stack sleeps whatever order it was built in (defect recorded)', { timeout: 240000 }, () => {
-  const got = built(P('physics_order.ruu'), 'js', dir);
+test('physics_order.ruu: the same stack sleeps whatever order it was built in (defect recorded)', { timeout: LONG }, () => {
+  const got = built(P('physics_order.ruu'), 'js', dir, LONG);
   assert.ok(!got.buildFailed, got.err);
   assert.equal(got.status, 0, got.err);
   assert.equal((got.out.match(/^PASS /gm) || []).length, 2, got.out);
@@ -96,13 +111,13 @@ test('physics_order.ruu: the same stack sleeps whatever order it was built in (d
 // spinning bar at 40 u/s (2.855 on both) and against a 1.0 thick wall (2.405 on both). Five PASS
 // lines and FAILS 0 mean the defect is where the fixture says it is; a fix turns the first and
 // fourth lines red, which is the expiry note in the file. js and wasm must agree byte for byte.
-test('physics_spin_tunnel.ruu: a spinning thin bar tunnels a thin wall, and js and wasm agree (defect recorded)', { skip: skipNative('wasm') }, () => {
-  const js = built(P('physics_spin_tunnel.ruu'), 'js', dir);
+test('physics_spin_tunnel.ruu: a spinning thin bar tunnels a thin wall, and js and wasm agree (defect recorded)', { skip: skipNative('wasm'), timeout: LONG }, () => {
+  const js = built(P('physics_spin_tunnel.ruu'), 'js', dir, LONG);
   assert.ok(!js.buildFailed, js.err);
   assert.equal(js.status, 0, js.err);
   assert.match(js.out, /^FAILS 0$/m, js.out);
   assert.equal((js.out.match(/^PASS /gm) || []).length, 5, js.out);
-  const wasm = built(P('physics_spin_tunnel.ruu'), 'wasm', dir);
+  const wasm = built(P('physics_spin_tunnel.ruu'), 'wasm', dir, LONG);
   assert.ok(!wasm.buildFailed, wasm.err);
   assert.equal(wasm.status, 0, wasm.err);
   assert.equal(wasm.out, js.out, 'js and wasm disagree on the spinning-bar scene');

@@ -15,6 +15,8 @@
 // Spacing is not the cause: the 10x10 grid is awake at 1.00, 1.02 and 1.05 spacing alike. Body
 // count is not the cause: 60 bodies sleep and 40 do not. Every grid 6 tall sleeps and every grid 10
 // tall does not, which is why the height is in the check name.
+// The 10x10 grid (100 bodies, 10 tall, 50.8 s of the 121 s whole on js) lives in
+// physics_sleep_10x10.ruu so that neither file sits near the 180 s a child process is allowed.
 import physics;
 
 fn check(name: string, ok: bool, detail: string) -> int64 {
@@ -96,8 +98,6 @@ fn main() {
   fails += check("grid 10x6 (6 tall) is asleep within 300 steps", b6.0 == 0, "awake " + to_string(b6.0) + " asleep " + to_string(b6.1));
   let c10 = grid(4, 10, steps);
   fails += check("grid 4x10 (10 tall) is asleep within 300 steps", c10.0 == 0, "awake " + to_string(c10.0) + " asleep " + to_string(c10.1));
-  let d10 = grid(10, 10, steps);
-  fails += check("grid 10x10 (10 tall) is asleep within 300 steps", d10.0 == 0, "awake " + to_string(d10.0) + " asleep " + to_string(d10.1));
   let d = same_worlds(200);
   fails += check("two identical tall stacks stay bit for bit identical through the adaptive path",
     d.0 && d.1 > 0, "identical " + to_string(d.0) + " cap_hit_islands " + to_string(d.1));
