@@ -211,6 +211,10 @@ dump_state() {
     echo "== crash buffer alone (no tail of main mixed in)"
     adb logcat -d -b crash -v threadtime 2>&1 | tail -120
     echo "== tombstones"
+    adb root >/dev/null 2>&1 || true
+    adb wait-for-device >/dev/null 2>&1 || true
+    sleep 1
+    echo "adbd uid: $(adb shell id -u 2>/dev/null | tr -d '\r') on $(adb shell getprop ro.build.flavor 2>/dev/null | tr -d '\r') / $(adb shell getprop ro.product.name 2>/dev/null | tr -d '\r')"
     adb shell "ls -l /data/tombstones" 2>&1 | tr -d '\r' | tail -6
     newest=$(adb shell "ls -t /data/tombstones 2>/dev/null | head -1" 2>/dev/null | tr -d '\r')
     if [ -n "$newest" ]; then
@@ -588,6 +592,41 @@ shapeprobe_stage
 # FAIL lines cannot say which call did it. This opens the database, closes it and stops: if it
 # aborts, the open path is the bug and the fix is in one place; if it passes, the abort is further in
 # and the roundtrip program is the one to read. One run answers it instead of one theory.
+# An abort that certainly happened must leave a tombstone this harness can see. The sqlite open
+# probe aborts deterministically, so it is the positive control for the whole crash path: if this
+# finds nothing after a known abort, either the re-raise is not producing a tombstone or the read is
+# refused, and the dump is blind either way. A permission error and an absent file are different
+# findings and are reported as different findings.
+tombstone_check() { # tombstone_check <what certainly aborted>
+  local what=$1 uid list image
+  # On an emulator without Play services adb root works, and /data/tombstones needs it. A playstore
+  # image refuses, and then the image is what to name rather than recording "refused" as though the
+  # tombstone did not exist.
+  adb root >/dev/null 2>&1 || true
+  adb wait-for-device >/dev/null 2>&1 || true
+  sleep 1
+  uid=$(adb shell id -u 2>/dev/null | tr -d '\r')
+  image=$(adb shell getprop ro.build.flavor 2>/dev/null | tr -d '\r')
+  list=$(adb shell "ls -l /data/tombstones" 2>&1 | tr -d '\r')
+  {
+    echo "== tombstone check for: $what"
+    echo "adbd uid: ${uid:-unknown} image: ${image:-unknown} ($(adb shell getprop ro.product.name 2>/dev/null | tr -d '\r'))"
+    printf '%s\n' "$list"
+  } | tee -a "$SHOTS/tombstones.txt"
+  case "$list" in
+    *[Pp]ermission\ denied*)
+      echo "::error::tombstone check: $what aborted and /data/tombstones is unreadable as uid ${uid:-unknown} on image '${image:-unknown}', so the abort cannot be seen - a permission finding, not an absent tombstone" | tee -a "$SHOTS/taps.txt"
+      return 1 ;;
+  esac
+  case "$list" in
+    *tombstone_0*)
+      echo "tombstone check: $what aborted and left a tombstone this harness can read as uid ${uid:-unknown} on '${image:-unknown}'" | tee -a "$SHOTS/taps.txt"
+      return 0 ;;
+  esac
+  echo "::error::tombstone check: $what aborted and /data/tombstones holds none, so the re-raise is not producing a tombstone this harness can see" | tee -a "$SHOTS/taps.txt"
+  return 1
+}
+
 sqlite_open_stage() {
   local apk seen
   apk=$(ls out/*sqliteopen*.apk 2>/dev/null | head -1)
@@ -612,6 +651,9 @@ sqlite_open_stage() {
   else
     echo "::error::INCONCLUSIVE sqlite open probe: it printed no verdict in 45 s, so the abort is at or before sqlite::open and the demo's own lines can never appear" | tee -a "$SHOTS/taps.txt"
     dump_state dev.ruu.sqliteopen sqlite-open-fail
+    # This abort is the positive control for the crash path: it happened, certainly, so a tombstone
+    # for it must be visible. If it is not, the dump is blind and the next mystery crash stays one.
+    tombstone_check "the sqlite open probe's SIGABRT" || FAILED=1
   fi
   adb shell am force-stop dev.ruu.sqliteopen >/dev/null 2>&1 || true
 }
