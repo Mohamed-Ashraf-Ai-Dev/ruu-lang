@@ -104,6 +104,17 @@ fail() { # fail <what>
       return
       ;;
   esac
+  # Same rule as the resumed activity, one layer down: if a window that is not ours holds input
+  # focus, an assertion that needed a key, a tap or an activity start measured that window.
+  local fw; fw=$(focused_window)
+  case "$fw" in
+    ""|*"$PKG"*) ;;
+    *)
+      CHECKS=$((CHECKS+1)); SKIPS=$((SKIPS+1))
+      say "SKIP  $* (input focus was not $PKG, it was: $fw)"
+      return
+      ;;
+  esac
   CHECKS=$((CHECKS+1)); FAILS=$((FAILS+1)); say "FAIL  $*"
   "$ADB" shell dumpsys activity activities > "$OUT/fail-$(printf '%02d' "$FAILS")-activities.txt" 2>/dev/null || true
   say "      in front: ${top:-unknown} (stack captured in fail-$(printf '%02d' "$FAILS")-activities.txt)"
@@ -136,6 +147,11 @@ want() { # want <what> <substring> <got>
 section() { # section <what>: the header, plus which window is in front before anything is asserted
   say "-- $*"
   say "   in front: $(top_activity)"
+  local fw; fw=$(focused_window)
+  case "$fw" in
+    ""|*"$PKG"*) ;;
+    *) say "   input focus is elsewhere: $fw" ;;
+  esac
 }
 
 shot() { # shot <name>
@@ -226,6 +242,16 @@ app_running() { "$ADB" shell pidof "$PKG" >/dev/null 2>&1; }
 # Which activity Android has in front, as "package/class" or empty. A check that asserts while a
 # system dialog or another app is on top is measuring that window, not ours: the app is alive, its
 # process is up, and every assertion after it is about the wrong screen.
+focused_window() { # the window that actually has input focus, or empty
+  # The resumed activity and the focused window are not the same thing. Run 47632425998 measured a
+  # device where `Application Not Responding: com.google.android.apps.nexuslauncher` held input focus
+  # for the whole lane while our activity was still topResumed: every back press went to that dialog,
+  # Settings never opened, and the harness read all of it as the app misbehaving. The stack says what
+  # is resumed; this says where the keys and taps actually go.
+  "$ADB" shell dumpsys window 2>/dev/null | grep -m1 'mCurrentFocus' \
+    | sed -E 's/.*mCurrentFocus=//' | tr -d '\r'
+}
+
 top_activity() {
   "$ADB" shell dumpsys activity activities 2>/dev/null \
     | grep -m1 -E 'topResumedActivity|mResumedActivity' \
