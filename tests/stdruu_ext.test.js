@@ -1,6 +1,7 @@
 // The pure-Ruu stdlib modules colls, iter and fmath (compiler/stdruu/): the extended
 // algorithms and iterators must give byte-identical answers on the interpreter, the js
-// backend, the llvm backend and the wasm backend. fmath_pure pins the exact bits of the
+// backend, the llvm backend and the wasm backend. heap_queue is the priority queue in
+// pure Ruu (O(log n) push and pop, stable ties, O(n log k) top_k). fmath_pure pins the exact bits of the
 // transcendentals, which are the one place where a host libm would have made the four
 // backends disagree. llvm and wasm are skipped when zig is not installed.
 import test from 'node:test';
@@ -16,7 +17,7 @@ test.after(() => rmSync(dir, { recursive: true, force: true }));
 const ruu = (...a) => spawnSync(process.execPath, ['bin/ruu.js', ...a], { encoding: 'utf8', timeout: 110000 });
 const nativeOk = getBackend('llvm').available().ok;
 
-const PROGRAMS = ['colls_ext', 'iter_ext', 'fmath_ext', 'fmath_pure'];
+const PROGRAMS = ['colls_ext', 'iter_ext', 'fmath_ext', 'fmath_pure', 'heap_queue'];
 
 function build(name, backend) {
   const out = join(dir, `${name}-${backend}`);

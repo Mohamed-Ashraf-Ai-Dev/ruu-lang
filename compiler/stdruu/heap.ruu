@@ -1,0 +1,204 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// heap: a priority queue in pure Ruu, so one algorithm runs on every backend.
+//
+// A Vec kept sorted costs O(n) per insert and O(n) per removal; a program that keeps a queue of
+// pending work pays that on every step and stops scaling at a few thousand items. This is the
+// binary heap instead: O(log n) push, O(log n) pop, O(1) peek, and O(n) to build from a list.
+//
+//   var h = heap::new_min::<string>();
+//   heap::push(&mut h, 5, "write the report");
+//   heap::push(&mut h, 1, "answer the client");
+//   heap::pop(&mut h)            // "answer the client"
+//
+// The priority is an int64 and equal priorities drain in the order they were pushed (a sequence
+// number breaks the tie), so a queue of work is predictable. `new_max()` is the same structure
+// the other way round: one code path serves both orders. Nothing traps: popping an empty heap is
+// none.
+
+pub struct Heap<T> {
+  pub keys: Vec<int64>,
+  pub vals: Vec<T>,
+  pub seq: Vec<uint64>,
+  pub next: uint64,
+  pub max: bool,
+}
+
+// An empty queue that pops the smallest priority first.
+pub fn new_min<T>() -> Heap<T> {
+  return Heap { keys: Vec::new(), vals: Vec::new(), seq: Vec::new(), next: 0, max: false };
+}
+
+// An empty queue that pops the largest priority first.
+pub fn new_max<T>() -> Heap<T> {
+  return Heap { keys: Vec::new(), vals: Vec::new(), seq: Vec::new(), next: 0, max: true };
+}
+
+pub fn len<T>(h: &Heap<T>) -> uint64 { return h.keys.len(); }
+pub fn is_empty<T>(h: &Heap<T>) -> bool { return h.keys.len() == 0; }
+
+// The priority pop would take next, or none on an empty queue.
+pub fn peek_priority<T>(h: &Heap<T>) -> ?int64 {
+  if h.keys.len() == 0 { return none; }
+  return h.keys[0];
+}
+
+// True when a belongs above b, given the queue's order. Equal priorities go to the older entry,
+// which is what makes a queue of work drain in the order it was queued.
+fn above(h_max: bool, ka: int64, sa: uint64, kb: int64, sb: uint64) -> bool {
+  if ka == kb { return sa < sb; }
+  if h_max { return ka > kb; }
+  return ka < kb;
+}
+
+fn swap_at<T>(h: &mut Heap<T>, i: uint64, j: uint64) {
+  let k = h.keys[i];
+  h.keys[i] = h.keys[j];
+  h.keys[j] = k;
+  let v = h.vals[i];
+  h.vals[i] = h.vals[j];
+  h.vals[j] = v;
+  let s = h.seq[i];
+  h.seq[i] = h.seq[j];
+  h.seq[j] = s;
+}
+
+// Walk a new element up until its parent belongs above it.
+fn sift_up<T>(h: &mut Heap<T>, mut i: uint64) {
+  var moving: bool = i > 0;
+  while moving {
+    let parent = (i - 1) / 2;
+    if above(h.max, h.keys[i], h.seq[i], h.keys[parent], h.seq[parent]) {
+      swap_at::<T>(h, i, parent);
+      i = parent;
+      moving = i > 0;
+    } else {
+      moving = false;
+    }
+  }
+}
+
+// Walk the root down until both children belong below it.
+fn sift_down<T>(h: &mut Heap<T>, mut i: uint64) {
+  let n = h.keys.len();
+  var moving: bool = true;
+  while moving {
+    let l = i * 2 + 1;
+    let r = l + 1;
+    var best = i;
+    if l < n && above(h.max, h.keys[l], h.seq[l], h.keys[best], h.seq[best]) { best = l; }
+    if r < n && above(h.max, h.keys[r], h.seq[r], h.keys[best], h.seq[best]) { best = r; }
+    if best == i {
+      moving = false;
+    } else {
+      swap_at::<T>(h, i, best);
+      i = best;
+    }
+  }
+}
+
+// Take the top value. The caller has already checked the queue is not empty.
+fn take_top<T>(h: &mut Heap<T>) -> T {
+  let n = h.keys.len();
+  let top = h.vals[0];
+  let last_k = h.keys[n - 1];
+  let last_v = h.vals[n - 1];
+  let last_s = h.seq[n - 1];
+  h.keys.pop();
+  h.vals.pop();
+  h.seq.pop();
+  if n > 1 {
+    h.keys[0] = last_k;
+    h.vals[0] = last_v;
+    h.seq[0] = last_s;
+    sift_down::<T>(h, 0);
+  }
+  return top;
+}
+
+// Add a value with a priority. Equal priorities drain in the order they were pushed.
+pub fn push<T>(h: &mut Heap<T>, pri: int64, val: T) {
+  h.keys.push(pri);
+  h.vals.push(val);
+  h.seq.push(h.next);
+  h.next += 1;
+  sift_up::<T>(h, h.keys.len() - 1);
+}
+
+// Take the top value, or none when the queue is empty.
+pub fn pop<T>(h: &mut Heap<T>) -> ?T {
+  if h.keys.len() == 0 { return none; }
+  return take_top::<T>(h);
+}
+
+// Push then pop in one sift: O(log n) where a push and a pop would be 2 log n. Returns the value
+// that does not belong in the queue, which is the new one when it belongs above the root.
+pub fn push_pop<T>(h: &mut Heap<T>, pri: int64, val: T) -> ?T {
+  if h.keys.len() == 0 { return val; }
+  if above(h.max, pri, h.next, h.keys[0], h.seq[0]) { return val; }
+  let out = h.vals[0];
+  h.keys[0] = pri;
+  h.vals[0] = val;
+  h.seq[0] = h.next;
+  h.next += 1;
+  sift_down::<T>(h, 0);
+  return out;
+}
+
+// Build a queue from a list in O(n) instead of n pushes: the same sift-down pass, from the last
+// parent back to the root. Ties keep the order of the input.
+pub fn heapify<T>(keys: Vec<int64>, vals: Vec<T>, max: bool) -> Heap<T> {
+  var h: Heap<T> = Heap { keys: keys, vals: vals, seq: Vec::new(), next: 0, max: max };
+  let n = h.keys.len();
+  var i: uint64 = 0;
+  while i < n {
+    h.seq.push(i);
+    h.next = i + 1;
+    i += 1;
+  }
+  if n < 2 { return h; }
+  var j = n / 2;
+  while j > 0 {
+    j -= 1;
+    sift_down::<T>(h, j);
+  }
+  return h;
+}
+
+// Every value in the order the queue would give them, and the queue is left empty.
+pub fn drain<T>(h: &mut Heap<T>) -> Vec<T> {
+  var out: Vec<T> = Vec::new();
+  let n = h.keys.len();
+  var k: uint64 = 0;
+  while k < n {
+    out.push(take_top::<T>(h));
+    k += 1;
+  }
+  return out;
+}
+
+// The k largest ints of a list, largest first, in O(n log k) time and O(k) space. This is the
+// reason to keep a heap: sorting the whole list first costs O(n log n) whatever k is.
+pub fn top_k(v: &Vec<int64>, k: uint64) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  if k == 0 || v.len() == 0 { return out; }
+  let want = if k < v.len() { k } else { v.len() };
+  var h = new_min::<int64>();
+  var i: uint64 = 0;
+  while i < v.len() {
+    let x = v[i];
+    if h.keys.len() < want {
+      push::<int64>(&mut h, x, x);
+    } else if x > h.keys[0] {
+      push_pop::<int64>(&mut h, x, x);
+    }
+    i += 1;
+  }
+  // A min-heap drains the k largest in ascending order; reverse it to answer largest first.
+  let asc = drain::<int64>(&mut h);
+  var j = asc.len();
+  while j > 0 {
+    j -= 1;
+    out.push(asc[j]);
+  }
+  return out;
+}

@@ -697,6 +697,31 @@ answers, so a change of one unit in the last place fails on all four backends.
 `colls` (take `&Vec<T>`): `min_string`, `max_string`, `mean_float`. All give `none` for an empty
 Vec. `examples/lib/fmath_colls.ruu` uses every function.
 
+## Bundled Ruu modules: `heap`
+
+A priority queue in pure Ruu (`import heap;`), identical on all four backends. A Vec kept sorted
+costs O(n) per insert and per removal; a binary heap costs O(log n) for both, O(1) to peek and O(n)
+to build from a list. That is the difference between a scheduler that holds a few thousand pending
+items and one that does not.
+
+`Heap<T>` is generic over the payload. `new_min()` pops the smallest priority first and `new_max()`
+the largest; `push(&mut h, pri, value)`, `pop(&mut h)` (a `?T`, none when empty), `peek_priority`,
+`len`, `is_empty`, `push_pop` (push and pop in one sift), `heapify(keys, vals, max)` (O(n) build),
+`drain(&mut h)` (every value in queue order, leaving the queue empty), and `top_k(&Vec<int64>, k)`
+(the k largest, largest first, in O(n log k) rather than a full sort). The priority is an int64,
+and equal priorities drain in the order they were pushed: a sequence number breaks the tie, so a
+queue of work comes out in the order it went in.
+
+```ruu
+var q = heap::new_min::<string>();
+heap::push(&mut q, 5, "write the report");
+heap::push(&mut q, 1, "answer the client");
+let next = heap::pop(&mut q) ?? "";
+```
+
+`tests/stdruu/heap_queue.ruu` covers the ordering both ways, tie stability, heapify, push_pop,
+top_k and a 5000-item insert-and-drain.
+
 ## Bundled Ruu modules: `bignum`
 
 `import bignum;` gives arbitrary-precision integers, written in Ruu on top of `Vec<uint32>`
@@ -774,6 +799,7 @@ this list is the map, so a module is findable from here.
 - `gl2d`: a 2D sprite library on top of gl. (docs/GL.md)
 - `gl3d`: a small 3D scene library on top of gl: meshes (cube, sphere, plane, cylinder, or your own), a camera ... (docs/GL.md)
 - `glmath`: the small maths the gl libraries need, written in Ruu (the language has no sin or cos of its own). (docs/GL.md)
+- `heap`: a priority queue (binary heap) in plain Ruu: O(log n) push and pop, ties drained in push order, O(n log k) top_k. (this file)
 - `iter`: Lazy iterators, written in Ruu.
 - `js`: call ANY JavaScript library from Ruu (browser build, `--backend=js --target=html`). (docs/SITE.md)
 - `kit`: app UI in Ruu — flexbox layout, then widgets on top of canvas + text:: + touch. (docs/KIT.md)

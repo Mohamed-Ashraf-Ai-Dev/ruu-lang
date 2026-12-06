@@ -1,0 +1,102 @@
+// heap:: a priority queue in pure Ruu. Same source, same answers on every backend.
+import heap;
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+
+  // Min-heap: the smallest priority comes out first, whatever order it went in.
+  var h = heap::new_min::<string>();
+  failures = failures + check(heap::is_empty(&h), "empty at the start");
+  failures = failures + check(heap::pop(&mut h) == none, "pop on empty is none");
+  failures = failures + check(heap::peek_priority(&h) == none, "peek on empty is none");
+  heap::push(&mut h, 5, "five");
+  heap::push(&mut h, 1, "one");
+  heap::push(&mut h, 9, "nine");
+  heap::push(&mut h, 3, "three");
+  failures = failures + check(heap::len(&h) == 4, "four pushed");
+  failures = failures + check((heap::peek_priority(&h) ?? -1) == 1, "peek is the smallest");
+  failures = failures + check(heap::len(&h) == 4, "peek does not remove");
+  failures = failures + check((heap::pop(&mut h) ?? "?") == "one", "pop 1");
+  failures = failures + check((heap::pop(&mut h) ?? "?") == "three", "pop 3");
+  failures = failures + check((heap::pop(&mut h) ?? "?") == "five", "pop 5");
+  failures = failures + check((heap::pop(&mut h) ?? "?") == "nine", "pop 9");
+  failures = failures + check(heap::pop(&mut h) == none, "drained");
+
+  // Ties drain in the order they were pushed, so a queue of work is predictable.
+  var t = heap::new_min::<string>();
+  heap::push(&mut t, 7, "first");
+  heap::push(&mut t, 7, "second");
+  heap::push(&mut t, 7, "third");
+  failures = failures + check((heap::pop(&mut t) ?? "?") == "first", "tie keeps order 1");
+  failures = failures + check((heap::pop(&mut t) ?? "?") == "second", "tie keeps order 2");
+  failures = failures + check((heap::pop(&mut t) ?? "?") == "third", "tie keeps order 3");
+
+  // Max-heap: the same code the other way round.
+  var m = heap::new_max::<string>();
+  heap::push(&mut m, 2, "two");
+  heap::push(&mut m, 8, "eight");
+  heap::push(&mut m, 5, "five");
+  failures = failures + check((heap::pop(&mut m) ?? "?") == "eight", "max pop 8");
+  failures = failures + check((heap::pop(&mut m) ?? "?") == "five", "max pop 5");
+  failures = failures + check((heap::pop(&mut m) ?? "?") == "two", "max pop 2");
+
+  // heapify builds in O(n) and gives the same order as pushing one at a time.
+  let keys: Vec<int64> = Vec::from([9, 4, 7, 1, 8, 2, 6, 3, 5]);
+  let vals: Vec<int64> = Vec::from([90, 40, 70, 10, 80, 20, 60, 30, 50]);
+  var hf = heap::heapify::<int64>(keys, vals, false);
+  let order = heap::drain(&mut hf);
+  failures = failures + check(order.len() == 9, "heapify keeps all nine");
+  failures = failures + check(order[0] == 10 && order[1] == 20 && order[8] == 90, "heapify drains sorted");
+  var check_sorted: bool = true;
+  var i: uint64 = 1;
+  while i < order.len() {
+    if order[i - 1] > order[i] { check_sorted = false; }
+    i += 1;
+  }
+  failures = failures + check(check_sorted, "heapify drain is monotone");
+
+  // push_pop keeps a bounded queue bounded, and hands back whatever does not belong.
+  var p = heap::new_min::<int64>();
+  heap::push(&mut p, 5, 5);
+  heap::push(&mut p, 6, 6);
+  failures = failures + check((heap::push_pop(&mut p, 7, 7) ?? -1) == 5, "push_pop drops the smallest");
+  failures = failures + check((heap::push_pop(&mut p, 4, 4) ?? -1) == 4, "push_pop drops a new extreme");
+  failures = failures + check(heap::len(&p) == 2, "push_pop keeps the length");
+
+  // top_k is O(n log k) where sorting the list would be O(n log n).
+  let nums: Vec<int64> = Vec::from([5, 1, 9, 3, 7, 9, 2]);
+  let top3 = heap::top_k(&nums, 3);
+  failures = failures + check(top3.len() == 3, "top 3 has three");
+  failures = failures + check(top3[0] == 9 && top3[1] == 9 && top3[2] == 7, "top 3 values");
+  failures = failures + check(heap::top_k(&nums, 0).len() == 0, "top 0 is empty");
+  failures = failures + check(heap::top_k(&nums, 99).len() == 7, "top past the end is everything");
+  failures = failures + check(heap::top_k(&nums, 99)[0] == 9, "top past the end starts at the max");
+
+  // Scale: 5000 items pushed in descending order, so every push sifts the whole height, then
+  // drained. A sorted-Vec queue would do 5000 * 5000 element moves here; this does 5000 * log2.
+  var big = heap::new_min::<int64>();
+  var k: int64 = 5000;
+  while k > 0 {
+    heap::push(&mut big, k, k);
+    k -= 1;
+  }
+  failures = failures + check(heap::len(&big) == 5000, "5000 pushed");
+  var ok_order: bool = true;
+  var expect: int64 = 1;
+  var remaining: uint64 = heap::len(&big);
+  while remaining > 0 {
+    let got = heap::pop(&mut big) ?? -1;
+    if got != expect { ok_order = false; }
+    expect += 1;
+    remaining -= 1;
+  }
+  failures = failures + check(ok_order, "5000 drain in order");
+  failures = failures + check(expect == 5001, "5000 drained");
+
+  if failures > 0 { print("FAILURES: " + to_string(failures)); return; }
+  print("ALL PASS");
+}
