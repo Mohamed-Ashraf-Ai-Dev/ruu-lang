@@ -11,6 +11,15 @@ const { findZig } = llvmInternals;
 // backends lower. Each is run on the interpreter, built for llvm and for wasm, and the
 // stdout, exit status and trap position must match the interpreter byte for byte.
 // Skipped, not passed, when zig is missing.
+//
+// Parity is byte for byte except for one class of difference, written down here because it has now
+// come up twice (BUILT_CAP_HINT below and BUILT_ROOT_HINT): a built binary may end a message with a
+// parenthetical hint that is only true of something fixed at build time (the capabilities it was
+// built with, the filesystem root it was built with), and the interpreter must not say it, because
+// there the same sentence is false. Parity compares the message without that parenthetical, one
+// named string per fixture and per backend, and a check fails if the built binary stops carrying
+// it so the allowance goes with its cause. A third difference of this kind gets its own named
+// string next to these two; it never widens either of them.
 const zig = (() => { try { return findZig(); } catch { return null; } })();
 const root = new URL('./fixtures/std_llvm/', import.meta.url).pathname;
 const dir = mkdtempSync(join(tmpdir(), 'std-llvm-'));
