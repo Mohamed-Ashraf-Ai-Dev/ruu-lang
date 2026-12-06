@@ -947,7 +947,11 @@ jobs:
   # device job that silently ran nothing is worse than no device job.
   device-tests:
     name: device tests (emulator)
-    needs: android-examples
+    # No needs: on android-examples. Twice the device verdict was skipped because one example in that
+    # matrix failed - run 47608874714 was the second - and each time the frame gate fix, the lifecycle
+    # assertion and the orientation lock went unproven for a reason that had nothing to do with them.
+    # This job builds the one APK it installs, from this head, and the examples matrix reports on its
+    # own. A device verdict that any single example can veto is not a device verdict.
     # The release branch and a manual dispatch, as agreed: a device run pays for an emulator boot,
     # so it does not gate every push or pull request.
     if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
@@ -990,51 +994,6 @@ jobs:
           fi
           echo "kvm is present and writable"
 
-      - uses: actions/download-artifact@v4
-        with:
-          name: android-examples-apks
-          path: ${{ runner.temp }}/apks
-
-      # The artifact is the apks directory plus examples.txt, which maps an example to the APK it
-      # produced. Read that mapping instead of guessing a directory number, and take the package
-      # name from the file name the builder wrote (dev.ruu.<app>-debug.apk) unless aapt is there to
-      # read it out of the manifest.
-      - name: Pick the APK and its package name
-        id: apk
-        run: |
-          set -euo pipefail
-          # The input takes an example name (bridge-surface) or a path (examples/bridge-surface):
-          # the lanes each add their own test app as an example, and examples.txt keys on the path
-          # the build loop used.
-          want="${DEVICE_TEST_EXAMPLE%/}"
-          case "$want" in
-            examples/*) ;;
-            *) if [ -d "examples/$want" ]; then want="examples/$want"; fi ;;
-          esac
-          list="$RUNNER_TEMP/apks/examples.txt"
-          apk=""
-          if [ -f "$list" ]; then
-            apkname=$(sed -n "s|^PASS $want -> \([^ ]*\) .*|\1|p" "$list" | head -1)
-            if [ -n "$apkname" ]; then apk=$(find "$RUNNER_TEMP/apks" -name "$apkname" | head -1); fi
-          fi
-          if [ -z "$apk" ]; then
-            apk=$(find "$RUNNER_TEMP/apks" -name '*.apk' | head -1)
-            echo "::warning::$want produced no APK in this run; falling back to $apk"
-          fi
-          if [ -z "$apk" ]; then
-            echo "::error::the android-examples artifact carries no APK"
-            exit 1
-          fi
-          pkg=$(basename "$apk")
-          pkg=${pkg%-debug.apk}
-          if command -v aapt >/dev/null 2>&1; then
-            frommanifest=$(aapt dump badging "$apk" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
-            if [ -n "$frommanifest" ]; then pkg="$frommanifest"; fi
-          fi
-          echo "apk=$apk" >> "$GITHUB_OUTPUT"
-          echo "pkg=$pkg" >> "$GITHUB_OUTPUT"
-          echo "installing $(basename "$apk") as package $pkg"
-
       # The device script builds one example on the runner and runs it, so the Ruu side of the
       # bridge is exercised by a real program and not only by the Java. That build needs the
       # compiler backend, which needs zig: without it the assertion fails with "backend 'llvm' is
@@ -1051,6 +1010,52 @@ jobs:
             exit 1
           fi
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      - uses: ./.github/actions/android-toolchain
+
+      # Build the one APK this job installs, from this head. It used to come from the android-examples
+      # artifact, which made the device verdict depend on all 15 examples compiling; this job needs
+      # exactly one of them and can build it itself.
+      - name: Build the APK this job installs
+        id: apk
+        run: |
+          set -euo pipefail
+          want="${DEVICE_TEST_EXAMPLE%/}"
+          case "$want" in
+            examples/*) ;;
+            *) if [ -d "examples/$want" ]; then want="examples/$want"; fi ;;
+          esac
+          if [ ! -f "$want/ruu.json" ]; then
+            echo "::error::$want has no ruu.json, so there is no project for the device run to install"
+            exit 1
+          fi
+          entry=$(node -e 'const c=require(process.argv[1]); if(!c.entry){process.exit(3)} console.log(c.entry)' "$PWD/$want/ruu.json") || {
+            echo "::error::$want/ruu.json has no \"entry\", so there is no program to build"
+            exit 1
+          }
+          out="$RUNNER_TEMP/device-apk"
+          log="$RUNNER_TEMP/device-apk.log"
+          echo "== $want ($entry)"
+          if ! node bin/ruu.js build android "$want/$entry" --type=debug-apk --out="$out" > "$log" 2>&1; then
+            sed -n '1,60p' "$log"
+            echo "::error::$want does not compile for android, so this device run has nothing to install"
+            exit 1
+          fi
+          apk=$(find "$out" -name '*.apk' | head -1)
+          if [ -z "$apk" ]; then
+            echo "::error::the build reported success but wrote no APK"
+            exit 1
+          fi
+          pkg=$(basename "$apk")
+          pkg=${pkg%-debug.apk}
+          if command -v aapt >/dev/null 2>&1; then
+            frommanifest=$(aapt dump badging "$apk" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
+            if [ -n "$frommanifest" ]; then pkg="$frommanifest"; fi
+          fi
+          echo "apk=$apk" >> "$GITHUB_OUTPUT"
+          echo "pkg=$pkg" >> "$GITHUB_OUTPUT"
+          echo "built $(basename "$apk") from $want, $(stat -c %s "$apk") bytes, as package $pkg"
+          sha256sum "$apk"
 
       # Assert the accelerator works before booting, so a failure names its cause in one line
       # instead of arriving as a 600-second "Timeout waiting for emulator to boot".
@@ -1198,3 +1203,23 @@ jobs:
               echo "  $line"
             done
           done
+
+  docs-suite:
+    name: docs examples and reference
+    # None of these three was in tests/smoke.txt, which is how docs_examples sat red on main with
+    # nobody watching. docs_transcripts is cheap and lives in smoke; the other two take 36s and 47s,
+    # which is too much for the fast lane, so they get their own job on every push and pull request.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Every documented program compiles, and every refusal prints what the page says
+        run: node tests/docs_examples.test.js
+
+      - name: The reference page's examples compile and run
+        run: node tests/reference.test.js
