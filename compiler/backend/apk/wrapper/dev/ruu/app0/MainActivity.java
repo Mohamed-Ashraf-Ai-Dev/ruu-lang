@@ -428,6 +428,36 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     + "work_enqueue work_periodic work_cancel work_list reflect "
     + "camera_open camera_seq camera_grab camera_still camera_close";
 
+  // The sha256 of the APK this process is running from, computed once from the installed file. It is
+  // the one identity a device run cannot get wrong: the script reads the same number off the
+  // installed base.apk, so "which bytes were tested" is answered in the artifact instead of being
+  // reconstructed afterwards from a commit id and a log line.
+  private static volatile String apkSha;
+  private String apkSha256() {
+    String s = apkSha;
+    if (s != null) return s;
+    try {
+      String path = getApplicationInfo().sourceDir;
+      java.io.FileInputStream in = new java.io.FileInputStream(path);
+      java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+      byte[] buf = new byte[8192];
+      int n;
+      try {
+        while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+      } finally { in.close(); }
+      byte[] d = md.digest();
+      StringBuilder sb = new StringBuilder(64);
+      for (int i = 0; i < d.length; i++) {
+        int v = d[i] & 0xff;
+        if (v < 16) sb.append('0');
+        sb.append(Integer.toHexString(v));
+      }
+      s = sb.toString();
+      apkSha = s;
+      return s;
+    } catch (Throwable t) { return "unknown"; }
+  }
+
   // A handler threw. Say which one and why, and answer the request that was in flight so a program
   // waiting on it gets an error instead of a timeout with no reason.
   private void handlerCrash(String what, Throwable t) {
@@ -1040,7 +1070,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       // Which wrapper is on this device, and which services it has. A device run that talks to a
       // different build answers every question plausibly and proves nothing: this is the first
       // thing the device script asks, so a wrong build fails once, at the top, by name.
-      atomicWrite("chan_resp.txt", id + " ok api=" + android.os.Build.VERSION.SDK_INT + " " + SERVICES);
+      atomicWrite("chan_resp.txt", id + " ok api=" + android.os.Build.VERSION.SDK_INT
+          + " apk=" + apkSha256() + " " + SERVICES);
       return;
     }
     if (svc.equals("work_enqueue")) {

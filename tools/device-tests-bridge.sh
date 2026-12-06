@@ -195,8 +195,29 @@ if want_check version; then
         *) fail "version: this build has no camera service ($v)" ;;
       esac
     fi
-    # The identity goes into the evidence, so a run can be checked against the build it claims.
+    # The identity goes into the evidence, so a run can be checked against the build it claims, and
+    # the APK's own hash is read off the device and compared with what the wrapper reports: a run
+    # that cannot say which bytes it tested is a run whose failures cannot be argued about.
+    apkpath=$("$ADB" shell pm path "$PKG" 2>/dev/null | sed 's/^package://' | tr -d '\r' | head -1)
+    inst=""
+    if [ -n "$apkpath" ]; then
+      inst=$("$ADB" shell sha256sum "$apkpath" 2>/dev/null | awk '{print $1}' | tr -d '\r')
+      [ -n "$inst" ] || inst=$("$ADB" exec-out cat "$apkpath" 2>/dev/null | sha256sum | awk '{print $1}')
+    fi
+    say "installed apk: ${apkpath:-not found} sha256 ${inst:-unreadable}"
+    {
+      printf 'package=%s\n' "$PKG"
+      printf 'path=%s\n' "${apkpath:-not found}"
+      printf 'installed_sha256=%s\n' "${inst:-unreadable}"
+      printf 'wrapper_version=%s\n' "$v"
+    } >"$OUT/installed-apk.txt"
     printf '%s\n' "$v" >"$OUT/wrapper-version.txt"
+    if [ -n "$inst" ]; then
+      case "$v" in
+        *"apk=$inst"*) pass "version: the wrapper reports the APK that is actually installed" ;;
+        *) fail "version: the wrapper reports a different APK than the installed one (installed $inst, wrapper says $v)" ;;
+      esac
+    fi
     # And stop here if it is the wrong build. Fourteen plausible-looking failures from a wrapper that
     # predates the code are worse than one line that says so: every later check would be measuring a
     # different program and reporting it as this one's behaviour.
