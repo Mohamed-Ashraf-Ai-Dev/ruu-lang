@@ -80,7 +80,12 @@ test('an android APK with img:: builds, and the shared draw code respects alpha'
   // the name from before the archives went per-ABI: it watched a filename the build had stopped
   // producing, so it failed against a build that was doing exactly the right thing, and said the
   // archive "was not built" when it had been built twice.
-  const stbKeys = readdirSync(join(cache, 'vendor')).filter((k) => k.startsWith('stb-'));
+  const vendor = join(cache, 'vendor');
+  // A raw readdirSync here threw ENOENT and named a temp path, which reads as a broken test. What
+  // it means is that the build produced no per-target stb archive at all, so nothing was linked
+  // from the cache: the archives are missing in this environment.
+  assert.ok(existsSync(vendor), `no stb archive cache at ${vendor}: the build produced no per-target libstb-*.a for android-arm64/android-x86_64, so the archives are missing in this environment`);
+  const stbKeys = readdirSync(vendor).filter((k) => k.startsWith('stb-'));
   assert.equal(stbKeys.length, 1, `expected one stb cache key, got ${stbKeys.join(', ') || 'none'}`);
   for (const abi of ['android-arm64', 'android-x86_64']) {
     const a = join(cache, 'vendor', stbKeys[0], `libstb-${abi}.a`);
@@ -130,7 +135,9 @@ test('the archive the android link reads is the one the build wrote into the cac
     const build = (out) => spawnSync('node', [ruu, 'build', 'android', join(root, 'examples/android-image/main.ruu'), '--package=dev.ruu.image', '--name=RuuImage', '--type=debug-apk', `--out=${out}`], { env, encoding: 'utf8' });
     const first = build(join(d, 'one'));
     assert.equal(first.status, 0, first.stdout + first.stderr);
-    const key = readdirSync(join(cache, 'vendor')).find((k) => k.startsWith('stb-'));
+    const vendor = join(cache, 'vendor');
+    assert.ok(existsSync(vendor), `no stb archive cache at ${vendor}: the build produced no per-target libstb-*.a for android-arm64/android-x86_64, so the archives are missing in this environment`);
+    const key = readdirSync(vendor).find((k) => k.startsWith('stb-'));
     assert.ok(key, 'the build wrote no stb cache key');
     const arm = join(cache, 'vendor', key, 'libstb-android-arm64.a');
     assert.ok(existsSync(arm), 'no arm64 archive in the cache');

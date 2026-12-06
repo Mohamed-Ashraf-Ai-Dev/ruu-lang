@@ -164,6 +164,24 @@ case "${1:-}" in
           *go_open*)
             echo 1 > "$S/go_open"
             if [ "$MODE" = "noqueries" ]; then append "open=channel::open no_handler"; else append "open=ok"; fi ;;
+          *rotate.txt*)
+            # The in-app lock. examples/android-lifecycle reads files/rotate.txt on its frame loop,
+            # calls screen::lock(ask) and logs "lock=<ask> locked=<bool>"; the display then follows,
+            # so the program sees a configuration change and logs "orient=<o> <w>x<h> boot=<n>".
+            # Without this the stub answered nothing, and the script's in-app lock assertions failed
+            # on a device where everything else worked - a stand-in that could not model the feature
+            # the script was asking about.
+            word=""
+            for w in $body; do case "$w" in landscape|portrait|auto) word="$w" ;; esac; done
+            if [ -n "$word" ]; then
+              if [ "$word" = "auto" ]; then
+                append "lock=auto locked=auto"
+                append "orient=portrait 360x640 boot=$(runs)"
+              else
+                append "lock=$word locked=$word"
+                append "orient=$word 640x360 boot=$(runs)"
+              fi
+            fi ;;
         esac ;;
       ls) echo "total 4"; echo "-rw-r--r-- 1 u0_a1 u0_a1 120 report.txt" ;;
       *) : ;;
