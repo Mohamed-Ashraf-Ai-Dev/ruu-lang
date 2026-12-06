@@ -41,8 +41,13 @@ import { llvmInternals } from '../compiler/backend/llvm.js';
 // and FriBidi - a different implementation from ours) and compares per-line ink geometry. The golden
 // moves only when that script reports every line within its 2 px limit, and its output goes in the
 // commit message with the reason the ink count changed.
-const GOLDEN_FNV64 = 7392721921390829059n;
-const GOLDEN_INK = 8296;
+// Golden values moved 2026-12-06: the runtime reads positioning from the font's own GPOS and GDEF
+// (1632e22b) instead of the generated mark tables this hash was recorded against, so six ink pixels
+// moved. Re-based by the procedure above, not by judgement: tools/arabic_ink_reference.py --ours
+// on the build of this tree reports every one of the nine lines within the 2 px limit, worst
+// centroid delta 1.15 px (line 2), and the per-line ink counts agree with the reference layout.
+const GOLDEN_FNV64 = 16141617445185125928n;
+const GOLDEN_INK = 8290;
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
