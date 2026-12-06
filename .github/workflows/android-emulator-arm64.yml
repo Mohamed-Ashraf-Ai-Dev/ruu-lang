@@ -29,6 +29,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The Linux runner does not export ANDROID_HOME the way the macOS image did, and a step
+      # under `set -u` dies on it before the emulator is ever reached. Resolve it once, here.
+      - name: Resolve the Android SDK path
+        run: |
+          set -uo pipefail
+          if [ -n "${ANDROID_HOME:-}" ]; then
+            echo "ANDROID_HOME is already $ANDROID_HOME"
+          elif [ -n "${ANDROID_SDK_ROOT:-}" ]; then
+            echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          else
+            echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
+          fi
+          echo "resolved: ${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+
       - name: Cache zig
         id: zig-cache
         uses: actions/cache@v4
