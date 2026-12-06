@@ -133,6 +133,35 @@ for (const [name, out] of [['elem_lend_kept_neg', '100'], ['elem_lend_mut_neg', 
   });
 }
 
+// A Vec<string> or Vec<bytes> local bound to a call that builds it: the buffer and the Vec block are
+// this frame's, the elements are pointers owned elsewhere, so it is freed shallowly (ruu_rt_vec_free
+// frees the buffer and the block and never the elements) at the end of its lexical scope. The scope
+// is the conservative version on purpose: a last-use analysis that is wrong is a use-after-free, and a
+// binding that dies at the end of its block is provable by reading the block.
+test('vecshared_100: a Vec<string> built by a callee is freed at the end of its scope', { ...skip, timeout: 300000 }, () => {
+  const a = live('vecshared_100', 100), b = live('vecshared_100', 400);
+  assert.equal(a.out, '100', 'the program prints the right answer');
+  assert.equal(b.blocks, a.blocks, `live blocks grew ${a.blocks} -> ${b.blocks} over 300 more iterations`);
+  assert.equal(b.bytes, a.bytes, `live bytes grew ${a.bytes} -> ${b.bytes} over 300 more iterations`);
+});
+test('vecshared_early_100: an early return still frees exactly once', { ...skip, timeout: 300000 }, () => {
+  const a = live('vecshared_early_100', 100);
+  assert.equal(a.out, '100', 'the program prints the right answer under MALLOC_PERTURB_');
+  assert.ok(a.blocks <= 2, `nothing left behind, got ${a.blocks} live blocks`);
+});
+test('vecshared_reassign_neg: a reassigned Vec frees each value once and keeps the right one', { ...skip, timeout: 300000 }, () => {
+  const a = live('vecshared_reassign_neg', 100);
+  assert.equal(a.out, '100', 'the program prints the right answer under MALLOC_PERTURB_');
+  assert.ok(a.blocks <= 2, `no double free and no leftover, got ${a.blocks} live blocks`);
+});
+for (const [name, why] of [['vecshared_return_neg', 'the Vec leaves the callee through a match arm, so nothing is freed there'], ['vecshared_elemvec_neg', 'a Vec of Vecs is the deep rule shape, not this one']]) {
+  test(`${name}: the shallow rule does not fire (${why})`, { ...skip, timeout: 300000 }, () => {
+    const a = live(name, 100);
+    assert.equal(a.out, '100', 'the program prints the right answer under MALLOC_PERTURB_');
+    assert.ok(a.blocks >= 101, `the buffer is still held, got ${a.blocks} live blocks`);
+  });
+}
+
 // A fresh bytes temporary handed to a std native that copies it or only reads it (NATIVE_ARG_DEAD)
 // is dead the moment the call returns, so the block the argument expression produced is freed right
 // after the call. The negatives are the shapes where that would be wrong: an argument bound to a

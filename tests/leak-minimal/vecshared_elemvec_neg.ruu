@@ -1,0 +1,9 @@
+fn build() -> Vec<Vec<int64>> {
+  var outer: Vec<Vec<int64>> = Vec::new();
+  var inner: Vec<int64> = Vec::new();
+  inner.push(1);
+  outer.push(inner);
+  return outer;
+}
+fn step() -> int64 { let o = build(); return o[0][0]; }
+fn main() { var i: int32 = 0; var s: int64 = 0; while i < 100 { s += step(); i += 1; } print(to_string(s)); }

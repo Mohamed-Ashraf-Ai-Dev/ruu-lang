@@ -1856,7 +1856,9 @@ function freshVecLocal(g, fnDecl, name) {
   if (!vecOfScalar(decl.ty) || !isFreshVecInit(decl.init)) return null;
   const rest = stmts.slice(idx + 1).concat(fnDecl.body.tail ? [fnDecl.body.tail] : []);
   if (assignsName(name, rest)) return null;
-  if (!onlyVecSafe(name, rest, true)) return null;
+  // g is passed so the borrow branch can run: without it a `&mut out` lent to a callee was never
+  // checked against pushOnlyParam and every builder that fills its Vec through a helper was refused.
+  if (!onlyVecSafe(name, rest, true, g)) return null;
   return String(typeName(decl.ty) ?? decl.ty?.name ?? '');
 }
 

@@ -1,0 +1,5 @@
+fn push_only(x: string, out: &mut Vec<string>) { out.push(x); }
+fn build(x: string) -> Vec<string> { var out: Vec<string> = Vec::new(); push_only(x, &mut out); return out; }
+fn use(v: &Vec<string>) -> int64 { return v.len() as int64; }
+fn step() -> int64 { var v = build("a"); v = build("bb"); return use(&v); }
+fn main() { var i: int32 = 0; var s: int64 = 0; while i < 100 { s += step(); i += 1; } print(to_string(s)); }
