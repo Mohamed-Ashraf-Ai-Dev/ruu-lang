@@ -196,13 +196,24 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   };
 
   private void atomicWrite(String name, String s) {
+    // new File(null, name) is a path relative to the process's working directory, which on Android is
+    // "/" and not writable, so a write before the files directory exists fails. Swallowing that cost
+    // a night: a cold-start link never reached the program and back.txt never appeared at launch,
+    // and both looked like the program not running. A helper that quietly does nothing when misused
+    // hides every later bug of this shape, so this one says so.
+    if (dir == null) {
+      appendLog("atomicWrite " + name + ": no files directory yet (dir is null) - the write was dropped");
+      return;
+    }
     try {
       File tmp = new File(dir, name + ".tmp");
       FileWriter w = new FileWriter(tmp);
       w.write(s);
       w.close();
-      tmp.renameTo(new File(dir, name));
-    } catch (Throwable ignored) { }
+      if (!tmp.renameTo(new File(dir, name))) appendLog("atomicWrite " + name + ": rename failed");
+    } catch (Throwable t) {
+      appendLog("atomicWrite " + name + ": " + t.getClass().getSimpleName() + ": " + t.getMessage());
+    }
   }
 
   private void handleHttp() {
@@ -1452,15 +1463,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
   @Override public void onCreate(Bundle b) {
     super.onCreate(b);
-    // A deep link that started the app: the uri goes into files/link.txt before the program runs, so
-    // a program reads it with an ordinary file read and does not have to exist when the intent lands.
-    atomicWrite("back.txt", "0");
     // A scheduled job asks this to tell "the program is already running" from "nothing is running".
     Work.appLive = true;
-    try {
-      Uri launch = getIntent() == null ? null : getIntent().getData();
-      if (launch != null) { linkSeq = 1; atomicWrite("link.txt", "1 " + launch); }
-    } catch (Throwable t) { }
     // A screen first, built from the simplest widgets only, and every later step inside a catch:
     // a launch must never be a black flash back to the launcher with no reason left on it.
     traceView = new TextView(this);
@@ -1499,6 +1503,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     launchAt = android.os.SystemClock.elapsedRealtime();
     pkgName = getPackageName();
     dir = getFilesDir();
+    // Both of these have to be in files/ before anything reads them and before the program's first
+    // frame: the launch link so a cold start can read it with an ordinary file read, and back.txt so
+    // the run starts at zero presses. They used to be written in onCreate, where dir was still null,
+    // so the write went to a relative path and was dropped: a cold-start link never reached the
+    // program, and back.txt only appeared later, once onBackPressed had run.
+    atomicWrite("back.txt", "0");
+    try {
+      Uri launch = getIntent() == null ? null : getIntent().getData();
+      if (launch != null) { linkSeq = 1; atomicWrite("link.txt", "1 " + launch); }
+    } catch (Throwable t) { appendLog("launch link: " + t.getClass().getSimpleName() + ": " + t.getMessage()); }
     // The uncaught handler goes in before anything else: whatever throws below has to reach the
     // next launch's screen, and an early death otherwise leaves no trace at all.
     final Thread.UncaughtExceptionHandler prevHandler = Thread.getDefaultUncaughtExceptionHandler();
