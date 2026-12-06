@@ -1,14 +1,19 @@
 #!/bin/sh
 # SQLite 3.54.1 amalgamation (sqlite.org, public domain) -> libsqlite-<target>.a
 #
-#   build.sh                      builds libsqlite-host.a (this machine) and
-#                                 libsqlite-android.a (aarch64-linux-android)
+#   build.sh                      builds libsqlite-host.a (this machine), libsqlite-android.a
+#                                 (aarch64-linux-android) and libsqlite-android-x86_64.a
+#                                 (x86_64-linux-android, the emulator's ABI)
 #   build.sh <name> <zig-triple>  builds libsqlite-<name>.a for one more target
 #
 # Needs zig ($RUU_ZIG or on PATH). The compiler links libsqlite-host.a for a host
-# build and libsqlite-android.a for --target=aarch64-linux-android; any other target
+# build, libsqlite-android.a for --target=aarch64-linux-android and
+# libsqlite-android-x86_64.a for --target=x86_64-linux-android; any other target
 # needs its own libsqlite-<name>.a built here, and the llvm backend says so when it
 # is missing.
+#
+# `android` is the arm64 archive: that is the name every archive built before the
+# x86_64 ABI existed carries, and the compiler still looks for it on arm64.
 #
 # The android object is built freestanding against shim/, which declares the bionic
 # ABI by hand (zig ships no bionic headers); the device's libc.so resolves every
@@ -36,6 +41,7 @@ if [ $# -eq 0 ]; then
   # RUU_VENDOR_HOST_ONLY=1 builds only the host archive (CI needs no device archive).
   if [ "${RUU_VENDOR_HOST_ONLY:-0}" != 1 ]; then
     one libsqlite-android.a -target aarch64-linux-android -ffreestanding -isystem "$DIR/shim"
+    one libsqlite-android-x86_64.a -target x86_64-linux-android -ffreestanding -isystem "$DIR/shim"
   fi
 else
   one "libsqlite-$1.a" -target "$2"

@@ -11,11 +11,17 @@ name: android-emulator
 # runs with -noaudio, so nothing can be heard - a player in a started state proves start() was
 # reached and nothing more.
 #
-# The APK the toolchain produces is arm64-v8a only. On an x86_64 system image the install
-# either works through Google's ARM translation or fails with INSTALL_FAILED_NO_MATCHING_ABIS;
-# the run prints ro.product.cpu.abilist and the install output, so the answer is recorded
-# instead of guessed. If it fails, use android-emulator-arm64.yml, which runs a native arm64
-# image on a macOS runner.
+# The APK the toolchain produces carries two native libraries, lib/arm64-v8a/libprogram.so and
+# lib/x86_64/libprogram.so, so the same APK installs and runs natively on an x86_64 system image
+# and on an arm64 device. Before the x86_64 ABI existed, an x86_64 image ran this APK only through
+# Google's ARM translation layer (google_apis ships one) and a google_atd image, which has no
+# translation layer, refused it outright with INSTALL_FAILED_NO_MATCHING_ABIS, res=-113.
+# The run prints ro.product.cpu.abilist, the install output and the installed app's primaryCpuAbi,
+# so which of the two happened is recorded instead of guessed.
+#
+# Dispatch with system_image=google_atd to prove the x86_64 library on the lighter image: that image
+# has no launcher to ANR and cannot run arm64 code at all, so an APK that installs and draws there
+# is running the x86_64 library natively. android-emulator-arm64.yml remains the arm64 check.
 #
 # Artifacts: android-emulator-shots (kit.png, gpu.png, image.png, sound.png, per-button captures,
 # abilist.txt, install.txt, taps.txt, sound-media.txt, logcat and steps files).
@@ -28,6 +34,20 @@ name: android-emulator
 
 on:
   workflow_dispatch:
+    inputs:
+      system_image:
+        description: >-
+          System image to run on. google_atd is the point of the x86_64 ABI: a lighter image with
+          no launcher to ANR and no ARM translation layer, so it installs the APK only when the
+          x86_64 library is there, and runs it natively.
+        type: choice
+        options:
+          - google_apis
+          - google_atd
+        default: google_apis
+      api_level:
+        description: Android API level of the system image (google_atd exists for 30, 31 and 33).
+        default: "30"
   # Nightly, alongside the rest of the battery: a 27/27 from a manual dispatch is a number from
   # a day nobody recorded. This is the ubuntu x86_64 run, which records the ABIs and whether the
   # arm64-only APK installs through translation.
@@ -138,6 +158,30 @@ jobs:
           echo "plain build: no assets/ruu_gate and no ruu_gate in the manifest, so it opens straight into its own UI"
           unzip -l "$nogate" | tail -6
 
+      # Read the ABIs out of the artifact that ships, not out of the builder. An installer picks
+      # lib/<abi>/libprogram.so by name, so a missing directory is INSTALL_FAILED_NO_MATCHING_ABIS
+      # on an image that cannot run the other ABI, and a library for the wrong machine would be
+      # worse. e_machine is two little-endian bytes at offset 18: 183 is AArch64, 62 is x86-64.
+      - name: Assert every APK carries arm64-v8a and x86_64 native libraries
+        run: |
+          set -euo pipefail
+          for apk in out/*.apk out/nogate/*.apk; do
+            for abi in arm64-v8a x86_64; do
+              so=$(unzip -p "$apk" "lib/$abi/libprogram.so" 2>/dev/null | od -An -tx1 -N20 | tr -d ' \n')
+              if [ -z "$so" ]; then
+                echo "::error::$apk has no lib/$abi/libprogram.so: an x86_64 image without ARM translation cannot install it" >&2
+                exit 1
+              fi
+              machine=$(printf '%s' "$so" | cut -c37-40)
+              case "$abi:$machine" in
+                arm64-v8a:c701) ;;
+                x86_64:3e00) ;;
+                *) echo "::error::$apk lib/$abi/libprogram.so is machine $machine, not the ELF machine for $abi" >&2; exit 1 ;;
+              esac
+              echo "$apk: lib/$abi/libprogram.so is machine $machine (ok)"
+            done
+          done
+
       # Create the AVD fresh on every run; no cache, no snapshot. See the Speed note above.
       - name: Create the AVD
         run: |
@@ -145,13 +189,15 @@ jobs:
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           [ -x "$SDKMANAGER" ] || SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)"
           AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
+          IMAGE="system-images;android-${{ inputs.api_level || '30' }};${{ inputs.system_image || 'google_apis' }};x86_64"
+          echo "system image: $IMAGE"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" "platform-tools" "emulator" "system-images;android-30;google_apis;x86_64" >/tmp/sdkmanager.log 2>&1
+          "$SDKMANAGER" "platform-tools" "emulator" "$IMAGE" >/tmp/sdkmanager.log 2>&1
           # ANDROID_AVD_HOME matters: without it avdmanager can place the AVD under the SDK
           # directory and emu-boot.sh, which looks in ~/.android/avd, finds nothing.
           export ANDROID_AVD_HOME="$HOME/.android/avd"
           mkdir -p "$ANDROID_AVD_HOME"
-          echo no | "$AVDMANAGER" create avd -n test -k "system-images;android-30;google_apis;x86_64" --device pixel_5 --path "$ANDROID_AVD_HOME/test.avd" --force
+          echo no | "$AVDMANAGER" create avd -n test -k "$IMAGE" --device pixel_5 --path "$ANDROID_AVD_HOME/test.avd" --force
           "$AVDMANAGER" list avd
 
       # Boot the AVD ourselves: the action runs its own `adb shell input keyevent 82`
@@ -164,6 +210,37 @@ jobs:
           bash .github/ci/emu-boot.sh
           bash tools/emu.sh
 
+      # What the x86_64 library is for, checked where it matters: the installed app's
+      # primaryCpuAbi. On an image with ARM translation an arm64-only APK installs and reports
+      # arm64-v8a here while every instruction is translated; on google_atd it does not install at
+      # all. x86_64 here means the emulator is running this APK's own code.
+      # Not fatal when adb is unreachable: this step is evidence, and the emulator step above has
+      # already decided whether the run passed.
+      - name: Record the installed app's primaryCpuAbi
+        if: always()
+        run: |
+          set -uo pipefail
+          if ! adb get-state >/dev/null 2>&1; then
+            echo "emulator not reachable: primaryCpuAbi not recorded" | tee -a /tmp/abi.txt
+            exit 0
+          fi
+          abilist=$(adb shell getprop ro.product.cpu.abilist | tr -d '\r')
+          echo "abilist: $abilist" | tee /tmp/abi.txt
+          apk=$(ls out/nogate/*.apk 2>/dev/null | head -1)
+          if [ -n "$apk" ] && adb install -r "$apk" >/tmp/abi-install.txt 2>&1; then
+            abi=$(adb shell dumpsys package dev.ruu.nogate | tr -d '\r' | awk -F= '/primaryCpuAbi=/{print $2; exit}')
+            echo "primaryCpuAbi: $abi" | tee -a /tmp/abi.txt
+            case "$abilist:$abi" in
+              *x86_64*:x86_64) echo "the APK installed natively on x86_64" | tee -a /tmp/abi.txt ;;
+              *) echo "::warning::primaryCpuAbi is '$abi' on an image whose abilist is '$abilist'" | tee -a /tmp/abi.txt ;;
+            esac
+            adb uninstall dev.ruu.nogate >/dev/null 2>&1 || true
+          else
+            echo "::error::the APK did not install on this image; see /tmp/abi-install.txt" | tee -a /tmp/abi.txt
+            sed -n 1,40p /tmp/abi-install.txt
+            exit 1
+          fi
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -171,4 +248,5 @@ jobs:
           path: |
             shots
             /tmp/emulator.log
+            /tmp/abi.txt
           if-no-files-found: warn

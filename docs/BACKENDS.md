@@ -300,6 +300,7 @@ this one. The IR carries no triple, so the same program.ll is retargeted by `zig
 | `--target` | zig triple | artifact |
 |---|---|---|
 | `aarch64-linux-android` (`android`) | aarch64-linux-android | `libprogram.so`, a shared object with a JNI entry point |
+| `x86_64-linux-android` (`android-x86_64`) | x86_64-linux-android | the same, for an x86_64 emulator image |
 | `x86_64-windows` | x86_64-windows-gnu | `program.exe` (PE32+) |
 | `aarch64-linux` | aarch64-linux-musl | static `program` (Raspberry Pi class) |
 | `armv7-linux` | arm-linux-musleabihf | static 32-bit `program` |
@@ -326,6 +327,17 @@ What changes in the runtime for a non-host target:
   Entry: `static native int run()` on the class given by `--jni-class` (default
   `dev.ruu.Program`), plus the plain C symbol `ruu_run`. Load with
   `System.loadLibrary("program")`. Segments are aligned to 16 KB for Android 15+.
+- Two Android ABIs, `aarch64-linux-android` and `x86_64-linux-android`, and one APK carries
+  both: `lib/arm64-v8a/libprogram.so` and `lib/x86_64/libprogram.so`. That is what lets the
+  same APK install on a phone and on an x86_64 emulator image; before the x86_64 library
+  existed an x86_64 image ran the APK only through Google's ARM translation layer, and a
+  `google_atd` image (no translation layer, no launcher to ANR) refused it with
+  `INSTALL_FAILED_NO_MATCHING_ABIS`. There is no flag for it: both libraries always ship,
+  arm64 first, and `ruu build android` takes exactly the arguments it took before. The
+  vendored C archives are per ABI - `lib<name>-android.a` is arm64 and
+  `lib<name>-android-x86_64.a` is the emulator's, built by the same `build.sh` in
+  `compiler/backend/vendor/` - and a checkout that has only the arm64 ones still builds the
+  arm64-only APK it built before, saying so on the command line.
 - `--backend=wasm` only builds wasm32-wasi and refuses any other `--target`.
 
 What is verified, and what is not: every artifact is checked by its own headers in the

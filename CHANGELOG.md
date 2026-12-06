@@ -63,6 +63,22 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   block's own value carries out is handed to whatever binds that value, so
   `let y = { let r = &x; r }; x = 2;` is still refused, and a borrow owned by an outer binding still
   reaches the loop exit. `tests/ownership.test.js` pins both directions.
+- **One APK now carries `lib/arm64-v8a/libprogram.so` and `lib/x86_64/libprogram.so`, so the same
+  APK installs and runs natively on an x86_64 emulator image as well as on an arm64 phone.** An
+  arm64-only APK on an x86_64 image ran only through Google's ARM translation layer (and cost a
+  translation on every call), and a `google_atd` image, which is far lighter and has no launcher to
+  ANR, refused it outright: `INSTALL_FAILED_NO_MATCHING_ABIS`, failed to extract native libraries,
+  res=-113. The x86_64 library is a real ELF64 x86-64 shared object with the same JNI entry
+  points, the same DT_NEEDED set (libc/libm/liblog/libdl, plus libandroid/libEGL/libGLESv2 for
+  drawing) and the same `--jni-class` symbols. arm64 is unchanged: the same program built by the
+  previous tree produces a byte-identical `lib/arm64-v8a/libprogram.so`, which
+  `tests/android_abi.test.js` and a direct comparison of the two builds confirm. Nothing changed
+  in `ruu.json` or in the CLI's flags; the build prints one new line naming the ABIs it packaged.
+  The vendored C archives are per ABI (`lib<name>-android.a` is arm64, `lib<name>-android-x86_64.a`
+  is the emulator's) and every `build.sh` now builds both; a checkout that has only the arm64 ones
+  still produces the arm64-only APK, with a line saying why. The emulator workflow gained a
+  `system_image` input: dispatch it with `google_atd` to prove the x86_64 library on the image that
+  cannot run arm64 code at all.
 
 - **A project zip's size limits now count the bytes that come out, not the bytes a header
   claims.** `ruu build android <project>.zip` checked each entry's declared uncompressed size and

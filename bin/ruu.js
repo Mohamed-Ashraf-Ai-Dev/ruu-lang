@@ -215,7 +215,7 @@ function usage() {
 flags: --emit-ir  print the optimized IR,  --emit-ir=raw  print it before optimization,
        --backend=<id>  (build) which backend,  --out=<dir>  (build) where to write,  -o <dir> is the same,
        --mode=<m>  (build, llvm) debug, release (default), audit or hardened (wasm: debug keeps the debug info and function names, any other mode strips them);  --lto  (build, llvm) link-time optimization,
-       --target=<t>  (build, llvm/wasm) host (default), aarch64-linux-android, x86_64-windows, aarch64-linux, armv7-linux, x86_64-linux;  --jni-class=<a.b.C>  (android) JNI class,
+       --target=<t>  (build, llvm/wasm) host (default), aarch64-linux-android, x86_64-linux-android, x86_64-windows, aarch64-linux, armv7-linux, x86_64-linux;  --jni-class=<a.b.C>  (android) JNI class,
        --check  (fmt) report instead of writing,  --quiet  (clean) print nothing
        --deps-only  (audit) only the dependency audit,  --advisories=<file>  (audit) local advisory list (also ruu-advisories.json in the project)
        --allow=<cap,cap>  (check, run, test, build) the only std capabilities any package may use; ruu.caps.json grants per package

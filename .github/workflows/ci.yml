@@ -306,9 +306,11 @@ jobs:
           export RUU_ZIG="$RUNNER_TEMP/zig/zig"
           cd compiler/backend/vendor
           ( cd bearssl && sh build.sh "$RUU_ZIG" x86_64-windows-gnu libbearssl-x86_64-windows.a \
-              && sh build.sh "$RUU_ZIG" aarch64-linux-android libbearssl-android.a )
+              && sh build.sh "$RUU_ZIG" aarch64-linux-android libbearssl-android.a \
+              && sh build.sh "$RUU_ZIG" x86_64-linux-android libbearssl-android-x86_64.a )
           ( cd stb && sh build.sh "$RUU_ZIG" x86_64-windows-gnu libstb-x86_64-windows.a \
               && sh build.sh "$RUU_ZIG" aarch64-linux-android libstb-android.a \
+              && sh build.sh "$RUU_ZIG" x86_64-linux-android libstb-android-x86_64.a \
               && sh build.sh "$RUU_ZIG" aarch64-linux-musl libstb-aarch64-linux.a \
               && sh build.sh "$RUU_ZIG" arm-linux-musleabihf libstb-armv7-linux.a \
               && sh build.sh "$RUU_ZIG" x86_64-macos libstb-x86_64-macos.a \

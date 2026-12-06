@@ -365,6 +365,15 @@ export function manifestSpec(raw) {
     targetSdk: raw.targetSdk ?? (Number(process.env.RUU_TARGET_SDK) || undefined),
   };
 }
+// The ABIs one APK carries, in this order. arm64-v8a first, because that is the library every
+// build before x86_64 shipped and its bytes must not change; x86_64 is what makes the emulator
+// run the code natively instead of through Google's ARM translation (and what lets a lighter
+// google_atd image, which has no translation layer, install the APK at all: it answers an
+// arm64-only APK with INSTALL_FAILED_NO_MATCHING_ABIS).
+export const ANDROID_ABIS = [
+  { abi: 'arm64-v8a', target: 'aarch64-linux-android' },
+  { abi: 'x86_64', target: 'x86_64-linux-android' },
+];
 
 // opts: { appFile, pkg, label, iconPath, permissions[], versionCode, versionName,
 //         type: 'debug-apk'|'release-apk'|'release-aab', keystorePath, keyAlias, passFile,
@@ -393,19 +402,40 @@ export async function buildAndroid(opts) {
   if (capErrs.length) throw new Error(capErrs.join('\n'));
   const { optimized } = compileFileToIr(appFile, buildCtx);
   if (!optimized.env.fns.has('main')) throw new Error('app has no main()');
-  const artifact = backend.emit(optimized, {
-    link, target: 'aarch64-linux-android', jniClass: `${WRAPPER_PKG}.Program`,
-    ...androidEmitPolicy(capList(), netAllow),
-    // Android: the OS app sandbox is the boundary, so os::env/os::args and absolute app-data paths work by default
-    mode: 'release', lto: false, title: pkg,
-  });
-  const soFile = artifact.files.find((f) => f.path.endsWith('.so'));
-  if (!soFile) throw new Error('llvm backend did not produce a .so');
-  // Emulated TLS leaves an undefined __emutls_get_address in the .so; Android's linker then refuses
-  // to load the whole library and the app opens to nothing. Refuse to package such a library.
-  if (Buffer.from(soFile.contents).includes('__emutls_get_address')) {
-    throw new Error('the Android library references __emutls_get_address (emulated thread-local storage). Android cannot resolve it, so the app would fail to load on the device. The build must use native TLS for this target (-fno-emulated-tls).');
+  const soFiles = [];
+  for (const { abi, target } of ANDROID_ABIS) {
+    let artifact;
+    try {
+      artifact = backend.emit(optimized, {
+        link, target, jniClass: `${WRAPPER_PKG}.Program`,
+        ...androidEmitPolicy(capList(), netAllow),
+        // Android: the OS app sandbox is the boundary, so os::env/os::args and absolute app-data paths work by default
+        mode: 'release', lto: false, title: pkg,
+      });
+    } catch (e) {
+      // A checkout that has the arm64 vendored archives but not the x86_64 ones keeps building the
+      // arm64-only APK it built before this ABI existed: the failure names a missing archive for
+      // this target, and refusing the whole build would be a regression for a working setup. Any
+      // other failure - a compiler error, a missing toolchain, a rejected construct - is a real one
+      // and stops the build, because an x86_64 library that silently does not exist is exactly the
+      // failure this ABI is here to end.
+      const missingArchive = e?.name === 'UnsupportedByBackend' && /archive/i.test(e.message);
+      if (missingArchive && abi !== ANDROID_ABIS[0].abi) {
+        log?.(`apk: no ${abi} native library (${e.message}); the APK carries ${soFiles.map((s) => s.abi).join(', ') || 'no ABI'} only`);
+        continue;
+      }
+      throw e;
+    }
+    const soFile = artifact.files.find((f) => f.path.endsWith('.so'));
+    if (!soFile) throw new Error(`llvm backend did not produce a .so for ${target}`);
+    // Emulated TLS leaves an undefined __emutls_get_address in the .so; Android's linker then refuses
+    // to load the whole library and the app opens to nothing. Refuse to package such a library.
+    if (Buffer.from(soFile.contents).includes('__emutls_get_address')) {
+      throw new Error(`the Android library for ${abi} references __emutls_get_address (emulated thread-local storage). Android cannot resolve it, so the app would fail to load on the device. The build must use native TLS for this target (-fno-emulated-tls).`);
+    }
+    soFiles.push({ abi, contents: soFile.contents });
   }
+  log?.(`apk: native libraries for ${soFiles.map((s) => s.abi).join(', ')}`);
 
   const dex = wrapperDex(log);
 
@@ -428,9 +458,7 @@ export async function buildAndroid(opts) {
   // run-as is the only way to read an app's own files off a CI emulator.
   const manifest = writeManifest({ ...spec, debuggable: type === 'debug-apk' });
 
-  // The bundle takes the same spec, so orientation, minSdk, targetSdk, the theme and the components
-  // reach its manifest exactly as they reach the APK's.
-  if (type === 'release-aab') return buildAab({ spec, iconPath, fullBleed, gate, dex, so: soFile.contents, keystorePath, keyAlias, passFile, outDir, log });
+  if (type === 'release-aab') return buildAab({ spec, iconPath, fullBleed, gate, dex, sos: soFiles, keystorePath, keyAlias, passFile, outDir, log });
 
   const entries = [{ name: 'AndroidManifest.xml', data: manifest, align: 4 }];
   entries.push({ name: 'classes.dex', data: dex, align: 4 });
@@ -446,7 +474,7 @@ export async function buildAndroid(opts) {
     entries.push({ name: 'resources.arsc', data: arsc, align: 4 });
     entries.push({ name: 'res/mipmap-xxxhdpi/ic_launcher.png', data: iconData });
   }
-  entries.push({ name: 'lib/arm64-v8a/libprogram.so', data: soFile.contents, align: 16384 });
+  for (const s of soFiles) entries.push({ name: `lib/${s.abi}/libprogram.so`, data: s.contents, align: 16384 });
 
   const { zip, cdStart, cdEnd } = writeZip(entries);
 
@@ -466,16 +494,11 @@ export async function buildAndroid(opts) {
   const outPath = join(outDir, `${pkg}-${type === 'debug-apk' ? 'debug' : 'release'}.apk`);
   writeFileSync(outPath, signed);
   const sha = createHash('sha256').update(signed).digest('hex');
-  return { outPath, sha256: sha, pkg, type, keystore: ksPath, alias };
+  return { outPath, sha256: sha, pkg, type, keystore: ksPath, alias, abis: soFiles.map((s) => s.abi) };
 }
 
 // release-aab: base module with proto manifest + resources.pb, JAR (v1) signed. Bundletool turns it into split/universal APKs.
-//
-// `spec` is the object buildAndroid also hands to the APK's manifest writer (see manifestSpec), so
-// the bundle declares the same orientation, SDK range, theme, permissions and components as the APK
-// built from the same project. Every option that changes the package is read from it or arrives as
-// its own field here; none of them is re-derived from the environment or defaulted a second time.
-function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, so, keystorePath, keyAlias, passFile, outDir, log }) {
+function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, sos, keystorePath, keyAlias, passFile, outDir, log }) {
   const manifestPb = writeManifestPb(spec);
   const payload = [
     { name: 'BundleConfig.pb', data: bundleConfigPb() },
@@ -490,7 +513,7 @@ function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, so, ke
     payload.push({ name: 'base/resources.pb', data: writeResourcesPb(spec.pkg, [{ name: 'ic_launcher', type: 'mipmap', path: 'res/mipmap-xxxhdpi/ic_launcher.png', density: 640 }], 'ruu') });
     payload.push({ name: 'base/res/mipmap-xxxhdpi/ic_launcher.png', data: readFileSync(iconPath) });
   }
-  payload.push({ name: 'base/lib/arm64-v8a/libprogram.so', data: so });
+  for (const s of sos) payload.push({ name: `base/lib/${s.abi}/libprogram.so`, data: s.contents });
   const ksPath = keystorePath ?? keystoreDefaultPath();
   const alias = keyAlias ?? 'release';
   if (!existsSync(ksPath)) throw new Error(`release-aab needs a signing key: no keystore at ${ksPath}. Run \`ruu keygen --out=${ksPath} --alias=${alias} --cn="Your Name"\` or pass --keystore/--key-alias/--keystore-pass-file`);
@@ -506,5 +529,5 @@ function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, so, ke
   mkdirSync(outDir, { recursive: true });
   const outPath = join(outDir, `${spec.pkg}-release.aab`);
   writeFileSync(outPath, zip);
-  return { outPath, sha256: createHash('sha256').update(zip).digest('hex'), pkg: spec.pkg, type: 'release-aab', keystore: ksPath, alias };
+  return { outPath, sha256: createHash('sha256').update(zip).digest('hex'), pkg: spec.pkg, type: 'release-aab', keystore: ksPath, alias, abis: sos.map((s) => s.abi) };
 }

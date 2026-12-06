@@ -1978,7 +1978,7 @@ export default {
     for (const l of opts.link) if (!existsSync(l)) throw new UnsupportedByBackend('llvm', null, `--link library not found: ${l}`);
     if (opts.link.length && !gen.cExterns.length) throw new UnsupportedByBackend('llvm', null, '--link was given but the program declares no extern "C" function to use it');
     let prof;
-    try { prof = profile(opts.mode, { lto: !!opts.lto, arch: target ? ({ 'aarch64-linux': 'aarch64', 'aarch64-linux-android': 'aarch64', 'aarch64-macos': 'aarch64', 'armv7-linux': 'arm' }[target.name] ?? 'x86_64') : 'x86_64' }); } catch (e) {
+    try { prof = profile(opts.mode, { lto: !!opts.lto, arch: target ? ({ 'aarch64-linux': 'aarch64', 'aarch64-linux-android': 'aarch64', 'aarch64-macos': 'aarch64', 'armv7-linux': 'arm', 'x86_64-linux-android': 'x86_64' }[target.name] ?? 'x86_64') : 'x86_64' }); } catch (e) {
       if (e instanceof ModeError) throw new UnsupportedByBackend('llvm', null, e.message);
       throw e;
     }
@@ -2141,8 +2141,13 @@ ${dump.join('\n')}
 // `zig cc -target <triple>`. The IR carries no triple or data layout of its own, so it is
 // retargeted by the flag; the runtime is recompiled per target, and on Android it is
 // compiled against hand-written libc declarations because zig ships no bionic headers.
+// Two Android ABIs: arm64 (every device that matters) and x86_64 (the emulator image, which
+// refuses an arm64-only APK outright with INSTALL_FAILED_NO_MATCHING_ABIS, and runs an arm64 one
+// only through Google's translation layer when the image ships one). The `abi` field is what the
+// vendored archives and the APK's lib/<abi>/ directory are keyed on; it is not part of the triple.
 const TARGETS = {
-  'aarch64-linux-android': { triple: 'aarch64-linux-android', kind: 'android', desc: 'an Android arm64 shared object (.so) with a JNI entry point' },
+  'aarch64-linux-android': { triple: 'aarch64-linux-android', kind: 'android', abi: 'arm64-v8a', desc: 'an Android arm64 shared object (.so) with a JNI entry point' },
+  'x86_64-linux-android': { triple: 'x86_64-linux-android', kind: 'android', abi: 'x86_64', desc: 'an Android x86_64 shared object (.so) with a JNI entry point' },
   'x86_64-windows': { triple: 'x86_64-windows-gnu', kind: 'exe', ext: '.exe', windows: true, desc: 'a Windows x86-64 executable (PE32+)' },
   'aarch64-linux': { triple: 'aarch64-linux-musl', kind: 'exe', desc: 'a static aarch64 Linux executable (Raspberry Pi class)' },
   'armv7-linux': { triple: 'arm-linux-musleabihf', kind: 'exe', desc: 'a static 32-bit ARM Linux executable', int32: true },
@@ -2152,6 +2157,7 @@ const TARGETS = {
 };
 const TARGET_ALIASES = {
   android: 'aarch64-linux-android', 'android-arm64': 'aarch64-linux-android', 'aarch64-android': 'aarch64-linux-android',
+  'android-x86_64': 'x86_64-linux-android', 'x86_64-android': 'x86_64-linux-android',
   windows: 'x86_64-windows', 'x86_64-windows-gnu': 'x86_64-windows',
   'aarch64-linux-musl': 'aarch64-linux', 'aarch64-linux-gnu': 'aarch64-linux', raspberrypi: 'aarch64-linux', rpi: 'aarch64-linux',
   'arm-linux': 'armv7-linux', 'arm-linux-musleabihf': 'armv7-linux',
@@ -2220,7 +2226,13 @@ function capDefines(opts) {
 // is never returned (it fails the link with "unknown file type"/"incompatible with ...").
 function vendorSuffix(target) {
   if (!target) return ['host'];
-  if (target.kind === 'android') return ['android'];
+  // Android archives are per ABI. One `android` archive cannot serve both: an arm64 object linked
+  // into an x86_64 library is a wrong-architecture archive, and the link either refuses it or, in
+  // the worst case, produces a library that is wrong in ways only the device shows. The bare
+  // `android` suffix is the arm64 one - every archive built before x86_64 existed carries it - so
+  // arm64 keeps finding its archives with no rebuild, and a checkout that never built the x86_64
+  // ones simply has none.
+  if (target.kind === 'android') return target.abi === 'x86_64' ? ['android-x86_64'] : ['android-arm64', 'android'];
   if (target.name === 'x86_64-linux') return ['x86_64-linux', 'host'];
   return [target.name];
 }
@@ -2338,7 +2350,9 @@ function stbCachedArchive(target) {
   const key = h.digest('hex').slice(0, 12);
   const name = `libstb-${suf}.a`;
   const zig = findZig();
-  const triple = !target ? 'native' : target.kind === 'android' ? 'aarch64-linux-android' : target.name === 'x86_64-linux' ? 'x86_64-linux-musl' : target.triple;
+  // target.triple, not a per-kind constant: an Android archive is per ABI, so the triple that
+  // builds it has to be the target's own (aarch64-linux-android, x86_64-linux-android).
+  const triple = !target ? 'native' : target.name === 'x86_64-linux' ? 'x86_64-linux-musl' : target.triple;
   const places = stbCacheDirs().map((d) => join(d, 'vendor', 'stb-' + key));
   for (const dir of places) { const f = join(dir, name); if (existsSync(f)) { stbBuildTried.set(suf, f); return f; } }
   if (!zig) return null;
@@ -2382,10 +2396,11 @@ function sqliteLink(target, ll) {
   // Call sites only: every native build declares all sql natives, so a bare name match
   // would link the archive into programs that never touch sql::.
   if (!/call\b[^\n]*@ruu_std_sql_/.test(ll)) return [];
-  const name = !target ? 'host' : target.kind === 'android' ? 'android' : target.name;
+  // Per ABI on Android, like every other vendored archive: `android` is the arm64 one.
+  const name = !target ? 'host' : target.kind === 'android' ? (target.abi === 'x86_64' ? 'android-x86_64' : 'android') : target.name;
   const a = fileURLToPath(new URL(`./libsqlite-${name}.a`, SQLITE_DIR));
   if (!existsSync(a)) {
-    const how = target && target.kind !== 'android' ? ` ${name} ${target.triple}` : '';
+    const how = target ? ` ${name} ${target.triple}` : '';
     throw new UnsupportedByBackend('llvm', null, `this program uses sql:: but the vendored SQLite archive is not built for the ${name} target: run compiler/backend/vendor/sqlite/build.sh${how} first`);
   }
   return [a];
@@ -2469,7 +2484,7 @@ function crossEmit(zig, ll, target, opts, prof) {
       writeFileSync(join(dir, 'exports.map'), `{ global: ${exported} local: *; };\n`);
       target.jni = { cls, sym };
     } else if (opts.androidGfx) {
-      throw new UnsupportedByBackend('llvm', null, '--android-gfx only applies to --target=aarch64-linux-android');
+      throw new UnsupportedByBackend('llvm', null, '--android-gfx only applies to an Android target (--target=aarch64-linux-android or x86_64-linux-android)');
     }
     writeFileSync(join(dir, 'ruu_rt.c'), rt);
     // 32-bit targets have no __int128, and the runtime's checked arithmetic and decimals
@@ -2509,7 +2524,10 @@ function crossEmit(zig, ll, target, opts, prof) {
       // back to empty stubs named like the system libraries: those give the DT_NEEDED
       // entries but cannot catch a missing symbol.
       const ndkLibs = opts.androidGfx ? ['c', 'm', 'log', 'dl', 'android', 'EGL', 'GLESv2'] : ['c', 'm', 'log', 'dl'];
-      const ndkDir = process.env.RUU_NDK ? join(process.env.RUU_NDK, 'toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android', process.env.RUU_NDK_API || '24') : null;
+      // The sysroot directory is the target triple's: .../usr/lib/aarch64-linux-android/24 and
+      // .../usr/lib/x86_64-linux-android/24 are different export tables, and reading the wrong one
+      // would check an x86_64 library against arm64's bionic.
+      const ndkDir = process.env.RUU_NDK ? join(process.env.RUU_NDK, `toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/${target.triple}`, process.env.RUU_NDK_API || '24') : null;
       let androidLibs;
       if (ndkDir && existsSync(join(ndkDir, 'libc.so'))) {
         androidLibs = ndkLibs.map((l) => join(ndkDir, `lib${l}.so`));
