@@ -51,6 +51,12 @@ jobs:
       - name: Conformance
         run: node conformance/run.js
 
+      # The same floor on the tag's own tree, so the release number is produced by CI on the exact
+      # candidate instead of a one-off run on someone's box. ci.yml carries the note on why n is
+      # pinned at 1,000,000, and on what this does and does not measure.
+      - name: Leak shapes (native, exact, n pinned)
+        run: node tools/leak-check.mjs --backend=llvm --n=1000000
+
       - name: Pack
         run: |
           set -euo pipefail

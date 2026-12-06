@@ -403,6 +403,21 @@ jobs:
           done
           exit $bad
 
+      # The release's leak floor, run here so a candidate gets its number before anything is tagged.
+      # tools/leak-check.mjs measures the ten shapes docs/STABILITY.md promises are freed, by peak
+      # RSS at n and at 2n, and it is the only leak figure a tag may cite that anyone can repeat:
+      # it is in the tree, and this job runs it on the candidate.
+      #
+      # n is pinned at 1,000,000 on purpose. At n=20,000 the same tool reports vecvec at 8.4 B per
+      # iteration and exits 1 on page noise alone; at 100,000 it reads 0.3 and at 1,000,000 it reads
+      # 0.0. A shorter loop turns the bar into a coin flip, and the next person to lower n for speed
+      # would make the gate green by measuring less.
+      #
+      # This is not the page's per-redraw leak. That is a different instrument and a different
+      # question, and no number here answers it.
+      - name: Leak shapes (native, exact, n pinned)
+        run: node tools/leak-check.mjs --backend=llvm --n=1000000
+
   # The conformance suite is its own job on purpose. It runs 231 programs through three backends
   # and takes roughly 10 s per program, so about 39 minutes on its own. While it shared the test
   # job with the wasm and rest lanes, a slow rest lane (52 minutes on v50) pushed the job into its
