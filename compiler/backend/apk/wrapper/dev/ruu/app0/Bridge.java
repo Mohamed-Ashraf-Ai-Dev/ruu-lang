@@ -186,6 +186,11 @@ final class Bridge {
     // C: the wrapper's own Context as a handle. A program needs one to reach a system service by
     // name (getSystemService) when there is no typed method for that service. No Activity attached
     // is an error here rather than a null that fails at the call site with no clue why.
+    //
+    // The object behind it is the Activity itself, not a Context wrapper, so a method that only
+    // exists on an Activity resolves on it: screen::lock calls Activity.setRequestedOrientation
+    // through this handle and needs no extra op. tests/bridge/BridgeHarness.java asserts exactly
+    // that, because "the Context happens to be an Activity" is a fact worth a test, not a comment.
     if (op.equals("C")) {
       if (t.length != 1) throw new Bad("bad_op", "C takes nothing");
       Object ctx = (host == null) ? null : host.context();
@@ -317,11 +322,20 @@ final class Bridge {
       if (eid == null) throw new Bad("bad_arg", "event id '" + t[1] + "'");
       final String permission = t[2];
       if (host == null) throw new Bad("internal", "no_permission_host");
+      // Nothing to ask: a permission the manifest does not declare has no dialog and no grant, and
+      // one the app already holds has nothing to request. Answering here is what keeps a request
+      // from resolving to a word the query would never report.
+      final String now = host.permState(permission);
+      if ("not_declared".equals(now) || "granted".equals(now)) {
+        post(eid.longValue() + " P s " + now);
+        return "ok i0";
+      }
       final int code;
       synchronized (permLock) {
         code = nextPermCode++;
         if (nextPermCode > 9999) nextPermCode = 9100;
         pendingPerms.put(Integer.valueOf(code), Long.valueOf(eid.longValue()));
+        pendingPermNames.put(Integer.valueOf(code), permission);
       }
       final Host h = host;
       h.post(new Runnable() {
@@ -385,6 +399,12 @@ final class Bridge {
     // The Activity, as a Context a program can call getSystemService on. A host with no Activity
     // (the JVM harness) leaves it null and "C" answers internal no_context_host.
     default Object context() { return null; }
+    // The permission's state in the four words the channel uses: granted, denied,
+    // denied_permanently or not_declared. The bridge cannot work this out on its own - it needs the
+    // manifest's requested list and the record of what has been asked - so the wrapper answers it
+    // and the bridge never invents a word. Null on a host that cannot, and then the three-value
+    // reading below is all there is.
+    default String permState(String permission) { return null; }
   }
 
   private static volatile Host host = null;
@@ -400,6 +420,7 @@ final class Bridge {
   // Permission requests in flight: the request code Android gives back, to the event id the program
   // chose. The typed flow uses 771 and 773 and never comes through here.
   private static final Map<Integer, Long> pendingPerms = new HashMap<Integer, Long>();
+  private static final Map<Integer, String> pendingPermNames = new HashMap<Integer, String>();
   private static final Object permLock = new Object();
   private static int nextPermCode = 9100;
 
@@ -410,13 +431,23 @@ final class Bridge {
   //   1  granted
   //   0  denied this time (Android will still show the dialog again)
   //  -1  denied and the dialog will not come back ("don't ask again", or a policy denial)
-  // Three states, three words, because a program that cannot tell "denied" from "blocked" asks
-  // again and gets nothing, forever, and the user sees an app that does nothing when tapped.
+  //
+  // The word a program receives is the wrapper's four-word state whenever the host can answer it,
+  // so this path and the channel's perm_state say the same thing about the same permission. The
+  // three-value reading is the fallback for a host with no state to give (the JVM harness), not a
+  // second vocabulary: a wrapper that can answer not_declared and denied_permanently never says
+  // "blocked".
   static boolean onPermissionResult(int code, int state) {
     Long eid;
-    synchronized (permLock) { eid = pendingPerms.remove(Integer.valueOf(code)); }
+    String name;
+    synchronized (permLock) {
+      eid = pendingPerms.remove(Integer.valueOf(code));
+      name = pendingPermNames.remove(Integer.valueOf(code));
+    }
     if (eid == null) return false;
-    String word = state > 0 ? "granted" : state == 0 ? "denied" : "blocked";
+    Host h = host;
+    String word = (h == null || name == null) ? null : h.permState(name);
+    if (word == null) word = state > 0 ? "granted" : state == 0 ? "denied" : "blocked";
     post(eid.longValue() + " P s " + word);
     return true;
   }

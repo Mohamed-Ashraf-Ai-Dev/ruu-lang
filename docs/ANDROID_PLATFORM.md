@@ -55,7 +55,8 @@ One line per call:
 | `share(text)` | system share sheet with text | `channel::no_wrapper` |
 | `pick(mime)` | system file picker; the picked file is copied into the app's own storage and arrives via `poll()` as `pick <path> <bytes>` | `channel::no_wrapper` |
 | `clipboard_set(text)` / `clipboard_get()` | system clipboard | `channel::clipget empty` |
-| `perm_granted(name)` / `perm_request(name)` | runtime permission state and request; names `camera`, `mic`, `notify`, `location`, `files`, `alarm` | `channel::permcheck` |
+| `perm_state(name)` / `perm_request(name)` | the permission's state, and the request that can show a dialog; both answer `granted`, `denied`, `denied_permanently` or `not_declared`. Names are short (`camera`, `mic`, `notify`, `location`, `location_coarse`, `files`, `alarm`, `photos`, `audio`, `video`, `contacts`, `bluetooth`) or any full `android.permission.*` | `channel::permstate` |
+| `perm_granted(name)` | the old yes/no question, still answered: `true` only for `granted` | `channel::permcheck` |
 | `alarm_set(at_ms, id, title, body) -> Result<string>` | schedules an alarm; `Ok("exact")` or `Ok("inexact")` says what the platform will do | `channel::bad_arg`, `channel::alarm <reason>` |
 | `alarm_cancel(id) -> Result<bool>` | cancels one; `false` when the id was unknown | `channel::bad_arg` |
 | `alarm_list() -> Result<Vec<Alarm>>` | what is stored right now, each with `id`, `at_ms`, `future` | - |
@@ -253,6 +254,51 @@ runs on a booted device; whether it has passed on his phone is in the run's own 
 or FAIL line per assertion, and the script's header says what an emulator cannot prove (synthetic
 sensors, a test-pattern camera, a fixed mock location).
 
+### Permissions: four states, and why not three
+
+`perm_state(name)` answers without ever prompting. `perm_request(name)` is the only call that can
+put a dialog in front of the user, and it answers with the state the request resolved to. Both
+answer through one decision (`Perms.state`), so a request can never resolve to a word the query
+would not report.
+
+| word | what it means | what a program should do |
+| --- | --- | --- |
+| `granted` | the app holds it | use the feature |
+| `denied` | not held, and Android will show the dialog again | ask, then explain if it is refused |
+| `denied_permanently` | not held, and no dialog will come back: the only route is Settings | say why it is needed and offer Settings; never ask again |
+| `not_declared` | the app's manifest does not ask for it at all | this is a build or authoring bug, not a user decision |
+
+The two that are not ordinary denials are the point. An app that treats `denied_permanently` as
+`denied` retries a dialog Android will never show, which on a phone looks like an app that is
+broken. An app that treats `not_declared` as `denied` blames the user for a manifest that never
+asked, and sends everyone looking at the user instead of the build.
+
+**The order matters.** The installed package's requested permissions are read once, from
+`PackageManager.getPackageInfo(pkg, GET_PERMISSIONS).requestedPermissions`, and anything absent from
+that list answers `not_declared` before the platform is asked about a grant. A permission that is
+not declared has no grant state at all: asking the platform about it returns "not granted", which
+would be reported as a denial. Nothing we wrote is trusted over what the package carries, so a
+declaration the build meant to make and did not is visible rather than papered over.
+
+**Which permissions have no dialog.** All-files access (`files`) and exact alarms (`alarm`) are
+special access, granted only from Settings. `perm_request` on either answers `denied_permanently`
+while not held, opens the Settings screen, and sends a `perm <name> <word>` event when the user
+comes back with the new state. The runtime permissions answer the request only once the user has
+answered the dialog, because a request that returned before the user replied would be reporting a
+state nobody had decided yet.
+
+**Remembering what was asked.** `shouldShowRequestPermissionRationale` answers `false` both for a
+permission nobody has asked for and for one the user has turned off, and the platform does not say
+which. The wrapper keeps the names it has already put in front of the user in `files/perm_asked.txt`
+and passes that in, which is what makes `denied` and `denied_permanently` distinguishable at all.
+
+Host: `tests/perm_states.test.js` drives the decision directly on a JVM, all thirty-two input
+combinations, and fails if `denied_permanently` is mapped to `denied`; it also runs a real Ruu
+program against the wrapper's reply strings and checks that a word outside the four is refused
+rather than passed on. Device: the `perm_states` check in `tools/device-tests-bridge.sh` asks about a
+permission the build declares and one it does not, and fails if the undeclared one is reported as a
+denial or if the query marks anything as asked.
+
 ### Scheduled work: what a schedule promises
 
 `work_periodic(name, minutes)` and `work_enqueue(name, delay_ms)` schedule through JobScheduler. The
@@ -322,7 +368,10 @@ not.
 - Arguments are matched to parameters by score: exact type wins, a widening conversion is worse,
   `null` fits any reference type. A tie answers `ambiguous` with the candidates, and `arg_as(type,
   value)` settles it. Guessing a winner is how a bridge calls the wrong overload.
-- `context()` is the wrapper's Activity as a Context, and `get_system_service(name)` is
+- `context()` is the wrapper's Activity as a Context - the object behind the handle is the Activity
+  itself, so an Activity-only method resolves on it: `screen::lock` calls
+  `Activity.setRequestedOrientation` through this handle and needs no extra op. The bridge harness
+  asserts that rather than leaving it as a comment. `get_system_service(name)` is
   `getSystemService` on it, with the name Android itself uses (`"notification"`, `"connectivity"`,
   `"bluetooth"`, `"vibrator"`, `"clipboard"`, `"sensor"`, `"telephony"`). Both hand back handles;
   both are released like any other. An APK whose wrapper has no Activity answers
@@ -424,8 +473,9 @@ safe, synchronous escape for the cases that genuinely must block.
 **What it will not do.** No callbacks *into* Ruu code: there is no way to run Ruu on a Java thread,
 only to be told what happened. No lifecycle: `onPause`, `onResume` and the rest stay the wrapper's
 business. Permissions are the exception, because the wrapper can show Android's own dialog:
-`request_permissions(id, name)` asks for one and answers as an event with `granted`, `denied` or
-`blocked`, as above. No hidden APIs: from Android 9 the platform refuses reflection on non-SDK interfaces, so a hidden
+`request_permissions(id, name)` asks for one and answers as an event whose word is one of the same
+four states the channel answers with - `granted`, `denied`, `denied_permanently` or `not_declared` -
+so the two routes cannot disagree about what a permission's state is called. No hidden APIs: from Android 9 the platform refuses reflection on non-SDK interfaces, so a hidden
 method answers `no_method` even though it exists. The bridge never calls `setAccessible` and reads
 only public members, which is why the blocklist arrives as an error and not as a crash. **Threads:**
 the direct path runs on the Ruu thread, so a call that insists on the UI thread (a `View`, a dialog,

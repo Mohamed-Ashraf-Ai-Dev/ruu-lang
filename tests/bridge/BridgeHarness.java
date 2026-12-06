@@ -52,7 +52,16 @@ public final class BridgeHarness {
     }
   }
 
+  // An Activity in the one way that matters here: a method no Context has.
+  public static final class FakeActivity {
+    public int requested = -1;
+    public void setRequestedOrientation(int which) { requested = which; }
+  }
+
   public static void main(String[] a) throws Exception {
+    // C with no host: the honest answer, not a null that fails later at the call site.
+    t("C", "error internal no_context_host");
+
     // static fields and methods, and overload resolution by score
     t("G java.lang.Boolean TRUE", "ok z1");
     t("G java.lang.Integer MAX_VALUE", "ok i2147483647");
@@ -232,6 +241,25 @@ public final class BridgeHarness {
     System.out.println("note  " + Bridge.handle("h"));
 
     System.out.println();
+    // The fact screen::lock depends on: the handle C hands back is the Activity itself, so a method
+    // that exists only on an Activity resolves on it. The stand-in below has setRequestedOrientation
+    // and nothing else, which is what makes this a test of resolution rather than of the platform.
+    // Everything the earlier cases retained, released: the handle table is capped at 128 and this
+    // case runs last.
+    for (int i = 1; i < 200; i++) Bridge.handle("r h" + i);
+    Bridge.attachHost(new Bridge.Host() {
+      private final FakeActivity act = new FakeActivity();
+      public void post(Runnable r) { r.run(); }
+      public void ask(String permission, int code) { }
+      public Object context() { return act; }
+    });
+    String act = id("C");
+    t("m " + act + " setRequestedOrientation i6", "ok v");
+    t("m " + act + " setRequestedOrientation i1", "ok v");
+    t("m " + act + " setRequestedOrientation s6", "error no_method setRequestedOrientation/1");
+    t("m " + act + " getSystemService snone", "error no_method getSystemService/1");
+    t("r " + act, "ok v");
+
     System.out.println("pass=" + pass + " fail=" + fail);
     if (fail > 0) System.exit(1);
   }

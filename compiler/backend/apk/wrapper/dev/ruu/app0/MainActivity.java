@@ -177,6 +177,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // Settings screen is open so the answer can be reported when the user comes back.
   private String docPath = "";
   private boolean pendingFilesPerm = false;
+  private boolean pendingAlarmPerm = false;
+  // A permission request whose dialog is up: the channel id to answer and the name to answer about.
+  // One at a time, because Android shows one dialog at a time and a second request would overwrite
+  // the first one's id and leave that program waiting for an answer that was already given.
+  private String pendingPermId = null;
+  private String pendingPermName = null;
   // How many back presses the program has taken, and which deep link this is: both are files, not
   // events, because chan_evt.txt has one cursor and two readers would eat each other's lines.
   private int backCount = 0;
@@ -475,7 +481,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // Every service name handleChan answers. The version reply carries this list: a run that expects
   // work_list and does not find it here is talking to a build that predates it.
   static final String SERVICES =
-      "version ping gps notify share share_file pick clipget clipset permcheck permreq save save_document "
+      "version ping gps notify share share_file pick clipget clipset permcheck permstate permreq save save_document "
     + "back_take finish ptouch alarm alarm_cancel alarm_list alarm_selftest wake vibrate sfx fsvc "
     + "toast battery net open camcap camera sensor_watch sensor sensor_stop screen_keep_on rec "
     + "work_enqueue work_periodic work_cancel work_list reflect "
@@ -1094,13 +1100,29 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       return;
     }
     if (svc.equals("sfx")) { handleSfx(id, rest); return; }
+    if (svc.equals("permstate")) {
+      // The state of one permission, without asking anything. Same decision as permreq, so the two
+      // can never disagree: granted, denied, denied_permanently or not_declared.
+      atomicWrite("chan_resp.txt", id + " ok " + permStateOf(rest.trim()));
+      return;
+    }
     if (svc.equals("permreq")) {
-      if (rest.equals("all_files")) { atomicWrite("chan_resp.txt", id + " error use_settings"); return; }
-      if (rest.equals("files")) {
-        // MANAGE_EXTERNAL_STORAGE is special access, not a runtime permission: requestPermissions
-        // ignores it, so the old path showed no dialog and never answered. The only screen that can
-        // grant it is Settings, and the answer is read when the user comes back (onResume), which
-        // is where the perm event is sent from.
+      // The one service that can put a dialog in front of the user. It answers with the same four
+      // words permstate answers with, through the same decision, so a request cannot resolve to a
+      // state the query would never report.
+      String name = rest.trim();
+      String full = permName(name);
+      String now = permStateOf(name);
+      if (now.equals(Perms.NOT_DECLARED) || now.equals(Perms.GRANTED)) {
+        // Nothing to ask. A missing declaration is answered as such rather than shown as a dialog
+        // that never appears and a denial the user never gave.
+        atomicWrite("chan_resp.txt", id + " ok " + now);
+        return;
+      }
+      if (full.equals("android.permission.MANAGE_EXTERNAL_STORAGE")) {
+        // Special access, not a runtime permission: requestPermissions ignores it, so the old path
+        // showed no dialog and never answered. The only screen that can grant it is Settings, and
+        // the answer is read when the user comes back (onResume), which is where the event is sent.
         runOnUiThread(() -> {
           try {
             startActivity(new Intent("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION",
@@ -1110,12 +1132,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
           }
         });
         pendingFilesPerm = true;
-        atomicWrite("chan_resp.txt", id + " ok requested");
+        atomicWrite("chan_resp.txt", id + " ok " + now);
         return;
       }
-      if (rest.equals("alarm")) {
-        // SCHEDULE_EXACT_ALARM cannot be requested with requestPermissions: it is special access,
-        // granted only from Settings. The answer comes back through perm_state.txt like the others.
+      if (full.equals("android.permission.SCHEDULE_EXACT_ALARM")) {
+        // Same shape: special access, granted only from Settings, answered by the event when the
+        // user comes back rather than by a dialog.
         runOnUiThread(() -> {
           try {
             Intent i = new Intent("android.settings.REQUEST_SCHEDULE_EXACT_ALARM", Uri.parse("package:" + getPackageName()));
@@ -1124,11 +1146,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             try { startActivity(new Intent("android.settings.REQUEST_SCHEDULE_EXACT_ALARM")); } catch (Throwable t2) { }
           }
         });
-        atomicWrite("chan_resp.txt", id + " ok requested");
+        pendingAlarmPerm = true;
+        atomicWrite("chan_resp.txt", id + " ok " + now);
         return;
       }
-      runOnUiThread(() -> requestPermissions(new String[]{ permName(rest) }, 771));
-      atomicWrite("chan_resp.txt", id + " ok requested");
+      // A runtime permission, which is where a dialog is asked for. The reply is written when the
+      // user answers, because that answer is what the request means; until then the program waits,
+      // exactly as it waits for a camera to open.
+      if (pendingPermId != null) { atomicWrite("chan_resp.txt", id + " error busy"); return; }
+      permMarkAsked(full);
+      pendingPermId = id;
+      pendingPermName = name;
+      runOnUiThread(() -> requestPermissions(new String[]{ full }, 771));
       return;
     }
     // The dynamic bridge. Bridge.handle never throws and never returns an empty answer: it is
@@ -1392,10 +1421,19 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
   private String permName(String name) {
     if (name.equals("camera")) return "android.permission.CAMERA";
-    if (name.equals("files")) return "android.permission.MANAGE_EXTERNAL_STORAGE";
+    if (name.equals("files") || name.equals("all_files")) return "android.permission.MANAGE_EXTERNAL_STORAGE";
     if (name.equals("location")) return "android.permission.ACCESS_FINE_LOCATION";
+    if (name.equals("location_coarse")) return "android.permission.ACCESS_COARSE_LOCATION";
     if (name.equals("notify")) return "android.permission.POST_NOTIFICATIONS";
     if (name.equals("mic")) return "android.permission.RECORD_AUDIO";
+    if (name.equals("alarm")) return "android.permission.SCHEDULE_EXACT_ALARM";
+    if (name.equals("photos")) return "android.permission.READ_MEDIA_IMAGES";
+    if (name.equals("audio")) return "android.permission.READ_MEDIA_AUDIO";
+    if (name.equals("video")) return "android.permission.READ_MEDIA_VIDEO";
+    if (name.equals("contacts")) return "android.permission.READ_CONTACTS";
+    if (name.equals("bluetooth")) return "android.permission.BLUETOOTH_CONNECT";
+    // A full android.permission.* name is the platform's own, and passes through unchanged: a
+    // program is never limited to the short names above.
     return name;
   }
 
@@ -1403,8 +1441,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     if (full.equals("android.permission.CAMERA")) return "camera";
     if (full.equals("android.permission.MANAGE_EXTERNAL_STORAGE")) return "files";
     if (full.equals("android.permission.ACCESS_FINE_LOCATION")) return "location";
+    if (full.equals("android.permission.ACCESS_COARSE_LOCATION")) return "location_coarse";
     if (full.equals("android.permission.POST_NOTIFICATIONS")) return "notify";
     if (full.equals("android.permission.RECORD_AUDIO")) return "mic";
+    if (full.equals("android.permission.SCHEDULE_EXACT_ALARM")) return "alarm";
+    if (full.equals("android.permission.READ_MEDIA_IMAGES")) return "photos";
+    if (full.equals("android.permission.READ_MEDIA_AUDIO")) return "audio";
+    if (full.equals("android.permission.READ_MEDIA_VIDEO")) return "video";
+    if (full.equals("android.permission.READ_CONTACTS")) return "contacts";
+    if (full.equals("android.permission.BLUETOOTH_CONNECT")) return "bluetooth";
     return full;
   }
 
@@ -1417,6 +1462,72 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       if (name.equals("alarm")) return Alarms.exactAllowed(this) ? 1 : 0;
       return checkSelfPermission(permName(name)) == PackageManager.PERMISSION_GRANTED ? 1 : 0;
     } catch (Throwable t) { return 0; }
+  }
+
+  // Whether the app's manifest asks for a permission at all. PackageManager is the authority here:
+  // a permission that is not in requestedPermissions can never be granted, and a request for it
+  // shows no dialog, so answering "denied" would blame the user for a build that never asked.
+  // Read once, at the first permission question, and never again: this is what the installed
+  // package actually carries, and a build asset listing what the build meant to declare is a second
+  // copy of that fact which can drift. Nothing we wrote is trusted over what the package says.
+  private String[] declaredPerms = null;
+
+  private boolean permDeclared(String full) {
+    if (declaredPerms == null) {
+      try {
+        declaredPerms = getPackageManager().getPackageInfo(getPackageName(), PackageManager.GET_PERMISSIONS).requestedPermissions;
+      } catch (Throwable t) { declaredPerms = new String[0]; }
+      if (declaredPerms == null) declaredPerms = new String[0];
+    }
+    for (int i = 0; i < declaredPerms.length; i++) if (full.equals(declaredPerms[i])) return true;
+    return false;
+  }
+
+  // The permissions this process has already put in front of the user. shouldShowRequestPermission
+  // Rationale answers false both for "never asked" and for "don't ask again" and does not say
+  // which, so the difference is remembered here, in a file so it survives a restart.
+  private final java.util.Set<String> permAsked = new java.util.HashSet<String>();
+  private boolean permAskedLoaded = false;
+
+  private boolean permAsked(String full) {
+    if (!permAskedLoaded) {
+      permAskedLoaded = true;
+      try {
+        String t = readFile("perm_asked.txt");
+        String[] lines = t.split("\n");
+        for (int i = 0; i < lines.length; i++) {
+          String one = lines[i].trim();
+          if (one.length() > 0) permAsked.add(one);
+        }
+      } catch (Throwable ignored) { }
+    }
+    return permAsked.contains(full);
+  }
+
+  private void permMarkAsked(String full) {
+    if (permAsked(full)) return;
+    permAsked.add(full);
+    StringBuilder sb = new StringBuilder();
+    for (String p : permAsked) sb.append(p).append("\n");
+    writeFile("perm_asked.txt", sb.toString());
+  }
+
+  // The four-word state of one permission, without asking anything. permstate and permreq both
+  // answer through here, which is what makes them unable to disagree.
+  private String permStateOf(String name) {
+    try {
+      String full = permName(name);
+      boolean special = full.equals("android.permission.MANAGE_EXTERNAL_STORAGE")
+          || full.equals("android.permission.SCHEDULE_EXACT_ALARM");
+      boolean declared = permDeclared(full);
+      boolean granted;
+      if (full.equals("android.permission.MANAGE_EXTERNAL_STORAGE")) granted = Environment.isExternalStorageManager();
+      else if (full.equals("android.permission.SCHEDULE_EXACT_ALARM")) granted = Alarms.exactAllowed(this);
+      else granted = checkSelfPermission(full) == PackageManager.PERMISSION_GRANTED;
+      boolean rationale = false;
+      try { rationale = shouldShowRequestPermissionRationale(full); } catch (Throwable ignored) { }
+      return Perms.state(declared, granted, special, rationale, permAsked(full));
+    } catch (Throwable t) { return Perms.NOT_DECLARED; }
   }
 
   private void refreshPermState() {
@@ -1436,7 +1547,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     if (Bridge.onPermissionResult(code, state)) return;
     if (code == 771) {
       for (int i = 0; i < perms.length; i++) {
-        evt("perm", permShort(perms[i]) + " " + (i < grants.length && grants[i] == PackageManager.PERMISSION_GRANTED ? "1" : "0"));
+        // The word, not a digit: a program that cannot tell "denied" from "denied_permanently"
+        // asks again forever, and the dialog never comes back.
+        evt("perm", permShort(perms[i]) + " " + permStateOf(perms[i]));
+      }
+      if (pendingPermId != null) {
+        atomicWrite("chan_resp.txt", pendingPermId + " ok " + permStateOf(pendingPermName));
+        pendingPermId = null;
+        pendingPermName = null;
       }
     }
   }
@@ -1461,7 +1579,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       // Back from the all-files Settings screen: the same event the runtime permissions send, so a
       // program does not have to care which kind of grant it asked for.
       pendingFilesPerm = false;
-      evt("perm", "files " + permGranted("files"));
+      evt("perm", "files " + permStateOf("files"));
+    }
+    if (pendingAlarmPerm) {
+      pendingAlarmPerm = false;
+      evt("perm", "alarm " + permStateOf("alarm"));
     }
     try {
       sm = (SensorManager) getSystemService(SENSOR_SERVICE);
@@ -1515,6 +1637,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       public void post(Runnable r) { runOnUiThread(r); }
       public void ask(String permission, int code) { requestPermissions(new String[]{ permission }, code); }
       public Object context() { return MainActivity.this; }
+      public String permState(String permission) { return permStateOf(permission); }
     });
     try {
       init(b);

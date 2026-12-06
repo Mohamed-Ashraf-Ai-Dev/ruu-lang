@@ -110,8 +110,51 @@ pub fn perm_granted(name: string) -> Result<bool> {
   }
 }
 
-// Shows the system permission dialog; the user's answer arrives via poll as "perm <name> 1|0".
-pub fn perm_request(name: string) -> Result<string> { return call("permreq", name, 10000); }
+// The four words a permission answer can be, and the only place that decides so. A wrapper that
+// answers anything else is refused here rather than handed on as a value a program branches on.
+fn perm_word(t: string) -> Result<string> {
+  if t == "granted" || t == "denied" || t == "denied_permanently" || t == "not_declared" {
+    return core::ok(t);
+  }
+  return core::err("channel::protocol", "unexpected permission answer: " + t);
+}
+
+// The state of one permission without asking anything: "granted", "denied",
+// "denied_permanently" or "not_declared". Never shows a dialog, so it is safe in a frame loop.
+//
+//   granted             the app holds it
+//   denied              not held, and the system will show the dialog again
+//   denied_permanently  not held, and no dialog will come back: the only route is Settings
+//   not_declared        the app's manifest does not ask for it at all - our bug or the author's,
+//                       never reported as a denial, because that blames the user
+//
+// A permission that is not declared has no grant state at all, which is why not_declared is
+// answered before the platform is asked about a grant.
+pub fn perm_state(name: string) -> Result<string> {
+  match call("permstate", name, 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => { return perm_word(t); }
+  }
+}
+
+// Asks for one permission and answers with the state the request resolved to, in the same four
+// words. This is the only call in this module that can put a dialog in front of the user, and it
+// waits for the answer: a request that returned before the user replied would be reporting a state
+// nobody had decided yet.
+//
+// A permission the manifest does not declare answers not_declared immediately, and one the app
+// already holds answers granted, so neither shows anything. Special access (all files, exact
+// alarms) has no dialog: it answers denied_permanently, opens the Settings screen, and the change
+// arrives as a "perm <name> <word>" event when the user comes back.
+//
+// Names are the short ones the wrapper knows (camera, mic, location, location_coarse, notify,
+// files, alarm, photos, audio, video, contacts, bluetooth) or any full android.permission.* name.
+pub fn perm_request(name: string) -> Result<string> {
+  match call("permreq", name, 120000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => { return perm_word(t); }
+  }
+}
 
 // Opens the system file picker (mime filter, "" for any); the picked uri arrives via poll as "pick <uri>".
 pub fn pick(mime: string) -> Result<string> { return call("pick", mime, 10000); }

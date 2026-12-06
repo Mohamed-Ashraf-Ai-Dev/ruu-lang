@@ -339,7 +339,13 @@ if want_check files_permission; then
   start_app || fail "files_permission: the app did not start"
   clear_evt
   a=$(req permreq files)
-  want "files_permission: launch" "ok requested" "$a"
+  # The answer is the state, not "requested": all-files access is special access, so not holding it
+  # is denied_permanently (the only route is Settings), and that is what a program has to see.
+  case "$a" in
+    "ok denied_permanently") pass "files_permission: answers denied_permanently, the Settings route" ;;
+    "ok granted") pass "files_permission: already granted" ;;
+    *) fail "files_permission: expected denied_permanently, got ($a)" ;;
+  esac
   sleep 2
   shot files-settings
   # The Settings screen for all-files access is what should be in front. Its title differs by API
@@ -353,6 +359,39 @@ if want_check files_permission; then
   sleep 2
   if evt_has "perm files "; then pass "files_permission: the answer came back as a perm event"
   else fail "files_permission: no 'perm files' event after returning from Settings"; fi
+fi
+
+if want_check perm_states; then
+  section "permission states: the four words, and the one that must never be a denial"
+  start_app || fail "perm_states: the app did not start"
+  # A permission the manifest declares. Whatever its state, it has to be one of the four words, and
+  # it must never be not_declared: this app asks for the camera, so a not_declared here means the
+  # declaration scan and the package disagree.
+  a=$(req permstate camera)
+  case "$a" in
+    "ok granted"|"ok denied"|"ok denied_permanently") pass "permstate: camera is $a" ;;
+    "ok not_declared") fail "permstate: camera is not_declared, but this build declares it - the declaration scan and the package disagree" ;;
+    *) fail "permstate: camera ($a)" ;;
+  esac
+  # A permission nobody declares. This is the case the whole four-word model exists for: reported
+  # as denied, it sends someone looking at the user for a permission the app never asked for.
+  a=$(req permstate android.permission.READ_CONTACTS)
+  want "permstate: an undeclared permission is not_declared, not a denial" "ok not_declared" "$a"
+  # And asking for it must not show anything or resolve to a state the query would not report.
+  a=$(req permreq android.permission.READ_CONTACTS)
+  want "permreq: asking for an undeclared permission answers not_declared" "ok not_declared" "$a"
+  # permstate must never prompt. The app's own record of what it has asked is the evidence: an
+  # undeclared permission must not have been added to it by the query.
+  a=$(get perm_asked.txt)
+  case "$a" in
+    *READ_CONTACTS*) fail "permstate: the query marked READ_CONTACTS as asked, so it prompted" ;;
+    *) pass "permstate: the query did not mark anything as asked" ;;
+  esac
+  # The state file the wrapper keeps for the program carries the same answer, digit for digit.
+  case "$(get perm_state.txt)" in
+    camera=*) pass "perm_state.txt: still written for the program ($(get perm_state.txt))" ;;
+    *) fail "perm_state.txt: missing" ;;
+  esac
 fi
 
 if want_check back; then
