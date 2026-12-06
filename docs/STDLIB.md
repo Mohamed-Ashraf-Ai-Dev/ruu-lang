@@ -136,8 +136,8 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
-function. 365 functions in total across 21 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 19,
-img 8, io 7, json 23, math 41, net 14, os 5, path 9, process 2, rand 6, reflect 2, sql 24, string 45, testing 11,
+function. 368 functions in total across 21 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 19,
+img 8, io 7, json 23, math 41, net 17, os 5, path 9, process 2, rand 6, reflect 2, sql 24, string 45, testing 11,
 text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
 ### core
@@ -400,7 +400,14 @@ operations with no filesystem access, so they are total.
 ### network
 
 `net::http_get(url: string) -> Result<string>` and `net::http_post(url: string, body: string) ->
-Result<string>` are a small HTTP client. There is no server, no redirect following and no
+Result<string>` are a small HTTP client. `net::http_get_ms(url, ms)`, `net::http_post_ms(url, body,
+ms)` and `net::https_get_ms(url, ms)` are the same calls with their own wait, a whole number of
+milliseconds from 1 to 600000; the plain three wait 10 seconds, which is the documented default and
+the value they pass on. The wait is set on the socket for that request (`SO_RCVTIMEO` and
+`SO_SNDTIMEO`, with a non-blocking connect under a poll on the same deadline), so it covers the
+connect, the send and the reply together, and a server that trickles bytes cannot hold a call open
+past it. A call that runs out of its wait fails with `std::timeout`, and the message says how long
+it waited, in milliseconds. There is no server, no redirect following and no
 header access. A program can reach no host unless the run names it: `--net-allow=host[,host]` on
 `ruu run`, `ruu test` and `ruu build` (the list is baked into a built program, like `--fs-root`).
 The default is deny: a call to any other host returns `Err` with code `net::denied` and opens no
@@ -421,8 +428,9 @@ is HTTP/1.0 with `Connection: close`, a `Host` header, `User-Agent: ruu`, and fo
 the header until the server closes. A fragment in the url is dropped, a path may hold only visible
 ASCII, and the host is a name or an IPv4 address (no IPv6 literal). A 2xx reply gives the body as
 `Ok(string)`; a body that is not valid UTF-8, or holds a NUL byte, is `net::not_utf8`. Each limit
-is 10 seconds without a byte, and 16 MiB of reply. Error codes: `net::bad_url`,
-`net::unsupported_scheme`, `net::denied`, `net::connect`, `net::timeout`, `net::protocol`,
+is the wait above (10 seconds by default) for the whole call, and 16 MiB of reply. Error codes:
+`net::bad_url`, `net::unsupported_scheme`, `net::denied`, `net::connect`, `std::timeout` (with the
+wait in the message), `net::protocol`,
 `net::status` (any non-2xx, message `HTTP <code>`, the body is not returned), `net::not_utf8`,
 `net::too_large` and, for https, `net::tls` (no trust anchors, a rejected certificate, a name
 mismatch, or a peer that is not speaking TLS).
@@ -474,7 +482,7 @@ The same `--net-allow` rule covers them: the host must be named or the call is `
 opens no socket. Sockets are plain text, never encrypted. New codes: `net::dns` (no answer or no
 IPv4 address), `net::io` (a send or recv that failed mid-stream), `net::closed` (the peer closed
 a WebSocket), `net::protocol` (a bad WebSocket handshake or frame). Every call has a 10 second
-deadline (`net::timeout`). Handles are closed automatically at process exit, like the `sql::`
+deadline (`std::timeout`). Handles are closed automatically at process exit, like the `sql::`
 ones. The interpreter and the `js` backend have no interactive sockets: there these functions
 return `Err` with code `net::unsupported_backend`, and `wasm` refuses the build by name.
 

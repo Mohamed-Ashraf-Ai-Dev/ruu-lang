@@ -1773,6 +1773,9 @@ const STD_NATIVES = {
   'net::http_get': { c: 'ruu_std_net_http_get', args: ['ptr'], ret: 'ptr' },
   'net::https_get': { c: 'ruu_std_net_https_get', args: ['ptr'], ret: 'ptr' },
   'net::http_post': { c: 'ruu_std_net_http_post', args: ['ptr', 'ptr'], ret: 'ptr' },
+  'net::http_get_ms': { c: 'ruu_std_net_http_get_ms', args: ['ptr', 'i64'], ret: 'ptr' },
+  'net::https_get_ms': { c: 'ruu_std_net_https_get_ms', args: ['ptr', 'i64'], ret: 'ptr' },
+  'net::http_post_ms': { c: 'ruu_std_net_http_post_ms', args: ['ptr', 'ptr', 'i64'], ret: 'ptr' },
   'net::dns_resolve': { c: 'ruu_std_net_dns_resolve', args: ['ptr'], ret: 'ptr' },
   'net::tcp_connect': { c: 'ruu_std_net_tcp_connect', args: ['ptr', 'i64'], ret: 'ptr' },
   'net::tcp_send': { c: 'ruu_std_net_tcp_send', args: ['i64', 'ptr'], ret: 'ptr' },
@@ -2498,7 +2501,7 @@ function usesTls(ll) {
   // so an https:// URL reaches the same client: the native one speaks TLS there (the interpreter
   // refuses it), which is why a program calling them needs the archive even if its own literals
   // are all http. dns_resolve and the tcp_* calls cannot reach TLS and pull nothing.
-  const tls = ['ruu_std_net_http_get', 'ruu_std_net_http_post', 'ruu_std_net_https_get', 'ruu_std_net_ws_connect'];
+  const tls = ['ruu_std_net_http_get', 'ruu_std_net_http_post', 'ruu_std_net_https_get', 'ruu_std_net_ws_connect', 'ruu_std_net_http_get_ms', 'ruu_std_net_http_post_ms', 'ruu_std_net_https_get_ms'];
   return tls.some((c) => new RegExp(`\\bcall\\s[^\\n]*@${c}\\(`).test(ll));
 }
 function bearsslLink(opts, target, ll) {
@@ -8581,6 +8584,12 @@ typedef int socklen_t;
 #define SOCK_STREAM 1
 #define SOL_SOCKET 1
 #define SO_ERROR 4
+// asm-generic numbering, which is what bionic uses for the 64-bit targets: SO_RCVTIMEO_OLD and
+// SO_SNDTIMEO_OLD. struct timeval is declared here because this block has no system headers.
+#define SO_RCVTIMEO 20
+#define SO_SNDTIMEO 21
+struct timeval { long tv_sec; long tv_usec; };
+_Static_assert(sizeof(struct timeval) == 16, "bionic aarch64 struct timeval layout");
 #define POLLIN 0x001
 #define POLLOUT 0x004
 #define MSG_NOSIGNAL 0x4000 // Linux UAPI: send() to a closed peer never raises SIGPIPE
@@ -8593,6 +8602,7 @@ void freeaddrinfo(struct addrinfo*);
 int socket(int, int, int);
 int connect(int, const void*, socklen_t);
 int getsockopt(int, int, int, void*, socklen_t*);
+int setsockopt(int, int, int, const void*, socklen_t);
 ssize_t send(int, const void*, size_t, int);
 ssize_t recv(int, void*, size_t, int);
 struct pollfd { int fd; short events; short revents; };
@@ -16305,6 +16315,24 @@ static int net_wait(net_fd_t fd, short ev, long long deadline) {
     return r;
   }
 }
+// The wait on the socket itself, per request: SO_RCVTIMEO bounds a single blocking recv and
+// SO_SNDTIMEO a single blocking send. net_wait's deadline bounds the call between polls, and this
+// bounds the one blocking call that a poll cannot interrupt, which is the case a phone app hangs on
+// when the connect succeeds and the first byte never arrives.
+static void net_set_wait(net_fd_t fd, long long ms) {
+  if (ms < 1) ms = 1;
+#if defined(_WIN32)
+  DWORD tv = (DWORD)(ms > 0x7fffffffLL ? 0x7fffffff : ms);
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof tv);
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char*)&tv, sizeof tv);
+#else
+  struct timeval tv;
+  tv.tv_sec = (long)(ms / 1000);
+  tv.tv_usec = (long)((ms % 1000) * 1000);
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+#endif
+}
 #ifdef RUU_NET_TLS
 // ---- TLS for net:: https (vendored BearSSL; full chain + hostname validation) ----
 #include "bearssl.h"
@@ -16609,7 +16637,7 @@ static const br_x509_class ruu_x509_vtable = {
   ruu_x509_get_pkey
 };
 #endif
-static char* net_call(const char* method, const char* url, const char* body) {
+static char* net_call(const char* method, const char* url, const char* body, long long timeout_ms) {
   const char* p = url;
   char scheme[32]; size_t sl = 0;
   if (!((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z'))) return std_err("net::bad_url", "the url must look like http://host[:port]/path");
@@ -16680,7 +16708,7 @@ static char* net_call(const char* method, const char* url, const char* body) {
   hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM;
   struct addrinfo* res = NULL;
   net_fd_t fd = NET_BAD_FD; int timedout = 0;
-  long long deadline = net_now_ms() + NET_TIMEOUT_MS;
+  long long deadline = net_now_ms() + timeout_ms;
   if (!net_sys_init()) { free(req); free(pbuf); return net_err("net::connect", "could not initialize sockets for %s:%d", host, port); }
   if (getaddrinfo(host, pstr, &hints, &res) == 0) {
     for (struct addrinfo* a = res; a && fd == NET_BAD_FD; a = a->ai_next) {
@@ -16702,12 +16730,13 @@ static char* net_call(const char* method, const char* url, const char* body) {
   }
   if (fd == NET_BAD_FD) {
     free(req);
-    if (timedout) return std_err("net::timeout", "no complete response within 10 seconds");
+    if (timedout) { snprintf(g_net_msg, sizeof g_net_msg, "no complete response within %lld ms", timeout_ms); return std_err("std::timeout", g_net_msg); }
 #if defined(_WIN32)
     { char cb[300]; snprintf(cb, sizeof cb, "could not connect to %s:%d (WSAGetLastError %d)", host, port, WSAGetLastError()); return std_err("net::connect", cb); }
 #endif
     return net_err("net::connect", "could not connect to %s:%d", host, port);
   }
+  net_set_wait(fd, deadline - net_now_ms());
   int failed = 0;
   size_t sent = 0;
 #ifdef RUU_NET_TLS
@@ -16753,7 +16782,7 @@ static char* net_call(const char* method, const char* url, const char* body) {
   int toobig = 0;
   while (!failed) {
     int w = net_wait(fd, POLLIN, deadline);
-    if (w == 0) { net_sock_close(fd); free(buf); return std_err("net::timeout", "no complete response within 10 seconds"); }
+    if (w == 0) { net_sock_close(fd); free(buf); snprintf(g_net_msg, sizeof g_net_msg, "no complete response within %lld ms", timeout_ms); return std_err("std::timeout", g_net_msg); }
     if (w < 0) { failed = 1; break; }
     if (n + 65536 > bcap) { bcap *= 2; buf = (unsigned char*)realloc(buf, bcap); }
 #ifdef RUU_NET_TLS
@@ -16818,9 +16847,16 @@ static char* net_call(const char* method, const char* url, const char* body) {
   free(buf);
   return std_ok_ptr(t);
 }
-char* ruu_std_net_http_get(const char* url) { return net_call("GET", url, NULL); }
-char* ruu_std_net_https_get(const char* url) { return net_call("GET", url, NULL); }
-char* ruu_std_net_http_post(const char* url, const char* body) { return net_call("POST", url, body); }
+// A wait is a whole number of milliseconds in 1..600000, checked before any socket is opened, so a
+// bad wait is std::bad_arg and never a silent fall back to the 10 second default.
+#define RUU_NET_WAIT_OK(ms) ((ms) >= 1 && (ms) <= 600000)
+static char* net_bad_wait(void) { return std_err("std::bad_arg", "the timeout must be a whole number of milliseconds from 1 to 600000"); }
+char* ruu_std_net_http_get(const char* url) { return net_call("GET", url, NULL, NET_TIMEOUT_MS); }
+char* ruu_std_net_https_get(const char* url) { return net_call("GET", url, NULL, NET_TIMEOUT_MS); }
+char* ruu_std_net_http_post(const char* url, const char* body) { return net_call("POST", url, body, NET_TIMEOUT_MS); }
+char* ruu_std_net_http_get_ms(const char* url, int64_t ms) { if (!RUU_NET_WAIT_OK(ms)) return net_bad_wait(); return net_call("GET", url, NULL, (long long)ms); }
+char* ruu_std_net_https_get_ms(const char* url, int64_t ms) { if (!RUU_NET_WAIT_OK(ms)) return net_bad_wait(); return net_call("GET", url, NULL, (long long)ms); }
+char* ruu_std_net_http_post_ms(const char* url, const char* body, int64_t ms) { if (!RUU_NET_WAIT_OK(ms)) return net_bad_wait(); return net_call("POST", url, body, (long long)ms); }
 
 // ---- net::tcp_*, net::ws_*, net::dns_resolve: interactive sockets (native targets only) ----
 // Default deny, same as http: a host must be named with --net-allow. Sockets are tracked and
@@ -17091,7 +17127,7 @@ char* ruu_std_net_tcp_send(int64_t fdv, const char* b) {
   int64_t n = crypto_len((char*)b);
   long long deadline = net_now_ms() + NET_TIMEOUT_MS;
   int w = net_write_n((net_fd_t)fdv, d, (size_t)(n < 0 ? 0 : n), deadline);
-  if (w == 0) return std_err("net::timeout", "send timed out");
+  if (w == 0) return std_err("std::timeout", "send timed out");
   if (w != 1) return std_err("net::io", "send failed (the peer may have closed the connection)");
   return std_ok_i64(n);
 }
@@ -17101,7 +17137,7 @@ char* ruu_std_net_tcp_recv(int64_t fdv, int64_t max) {
   long long deadline = net_now_ms() + NET_TIMEOUT_MS;
   net_fd_t fd = (net_fd_t)fdv;
   int w = net_wait(fd, POLLIN, deadline);
-  if (w == 0) return std_err("net::timeout", "no data within 10 seconds");
+  if (w == 0) return std_err("std::timeout", "no data within 10 seconds");
   if (w < 0) return std_err("net::io", "poll failed");
   char* out = (char*)malloc(8 + (size_t)max);
   ssize_t k;
@@ -17285,7 +17321,7 @@ char* ruu_std_net_ws_connect(const char* url) {
     if (n >= sizeof buf) { ws_tls_drop(fd); net_sock_close(fd); return std_err("net::protocol", "the handshake reply is over 16 KiB"); }
     int k = ws_read_some(fd, buf + n, sizeof buf - n, deadline);
     if (k == -2) continue;
-    if (k == 0) { ws_tls_drop(fd); net_sock_close(fd); return std_err(use_tls ? "net::tls" : "net::timeout", "no handshake reply within 10 seconds"); }
+    if (k == 0) { ws_tls_drop(fd); net_sock_close(fd); return std_err(use_tls ? "net::tls" : "std::timeout", "no handshake reply within 10 seconds"); }
     if (k < 0) { ws_tls_drop(fd); net_sock_close(fd); return std_err(use_tls ? "net::tls" : "net::io", use_tls ? "the TLS handshake failed: the certificate, the name or the protocol was not accepted" : "the handshake read failed"); }
     n += (size_t)k;
     for (size_t i = 0; i + 3 < n; i++) if (buf[i] == 13 && buf[i + 1] == 10 && buf[i + 2] == 13 && buf[i + 3] == 10) { at = i; found = 1; break; }
@@ -17331,7 +17367,7 @@ char* ruu_std_net_ws_recv(int64_t fdv) {
   unsigned char* buf = NULL; int64_t len = 0;
   int r = net_ws_recv_msg((net_fd_t)fdv, &buf, &len);
   if (r == 0) return std_err("net::closed", "the peer closed the connection");
-  if (r == -2) return std_err("net::timeout", "no message within 10 seconds");
+  if (r == -2) return std_err("std::timeout", "no message within 10 seconds");
   if (r == -3) return std_err("net::too_large", "the message is over 16 MiB");
   if (r != 1) return std_err("net::io", g_net_msg);
   char* out = (char*)malloc(8 + (size_t)len);
@@ -17344,7 +17380,7 @@ char* ruu_std_net_ws_recv_text(int64_t fdv) {
   unsigned char* buf = NULL; int64_t len = 0;
   int r = net_ws_recv_msg((net_fd_t)fdv, &buf, &len);
   if (r == 0) return std_err("net::closed", "the peer closed the connection");
-  if (r == -2) return std_err("net::timeout", "no message within 10 seconds");
+  if (r == -2) return std_err("std::timeout", "no message within 10 seconds");
   if (r == -3) return std_err("net::too_large", "the message is over 16 MiB");
   if (r != 1) return std_err("net::io", g_net_msg);
   if ((len > 0 && memchr(buf, 0, (size_t)len)) || !net_valid_utf8(buf, (size_t)len)) { free(buf); return std_err("net::not_utf8", "the message is not valid UTF-8 text without NUL bytes"); }

@@ -3102,9 +3102,20 @@ const fsNatives = {
 // socket work runs in a short-lived child node process, so the call stays synchronous.
 let netAllow = [];
 export function setNetAllow(hosts) { netAllow = Array.isArray(hosts) ? hosts.map((h) => String(h).toLowerCase()) : []; }
-const NET_TIMEOUT_MS = 10000;
+const NET_TIMEOUT_MS = 10000; // the documented default for the plain three (std/network.js)
+const NET_TIMEOUT_MAX_MS = 600000;
 const NET_MAX_REPLY = 16 * 1024 * 1024;
-const NET_HELPER = `
+// Same rule as std/network.js: a wait is a whole number of milliseconds in 1..600000, and anything
+// else is a bad argument rather than a silent fall back to the default.
+const netCheckTimeout = (ms) => {
+  // Ruu's int64 arrives here as a BigInt; anything else has to be a whole number already.
+  const v = typeof ms === 'bigint' ? Number(ms) : ms;
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > NET_TIMEOUT_MAX_MS) {
+    throw new BadArg('std::bad_arg', `the timeout must be a whole number of milliseconds from 1 to ${NET_TIMEOUT_MAX_MS}`);
+  }
+  return v;
+};
+const netHelper = (ms) => `
 const net = require('node:net');
 const [host, port] = process.argv.slice(1);
 const chunks = [];
@@ -3112,8 +3123,8 @@ let size = 0;
 const done = (code) => { process.stdout.write(Buffer.concat(chunks), () => process.exit(code)); };
 const req = require('node:fs').readFileSync(0);
 const s = net.connect({ host, port: Number(port) });
-s.setTimeout(${NET_TIMEOUT_MS});
-setTimeout(() => { s.destroy(); process.exit(3); }, ${NET_TIMEOUT_MS});
+s.setTimeout(${ms});
+setTimeout(() => { s.destroy(); process.exit(3); }, ${ms});
 s.on('connect', () => s.write(req));
 s.on('data', (d) => { size += d.length; if (size > ${NET_MAX_REPLY}) { s.destroy(); process.exit(4); } chunks.push(d); });
 s.on('end', () => done(0));
@@ -3152,29 +3163,38 @@ const netParseReply = (buf) => {
   if (body.includes(0)) throw new BadArg('net::not_utf8', 'the body is not valid UTF-8 text without NUL bytes');
   try { return new TextDecoder('utf-8', { fatal: true }).decode(body); } catch { throw new BadArg('net::not_utf8', 'the body is not valid UTF-8 text without NUL bytes'); }
 };
-const netCallRaw = (method, url, body) => {
+const netCallRaw = (method, url, body, ms) => {
   if (!IS_NODE) throw new BadArg('net::unsupported', 'net is not available in the browser build');
+  const wait = netCheckTimeout(ms === undefined ? NET_TIMEOUT_MS : ms);
   const u = netParseUrl(url);
   if (!netAllow.includes(u.host)) throw new BadArg('net::denied', `host not allowed: ${u.host} (allow it with --net-allow=${u.host})`);
   const hostHeader = u.port === 80 ? u.host : `${u.host}:${u.port}`;
   let head = `${method} ${u.path} HTTP/1.0\r\nHost: ${hostHeader}\r\nUser-Agent: ruu\r\nConnection: close\r\n`;
   const b = body === null ? Buffer.alloc(0) : Buffer.from(body, 'utf8');
   if (body !== null) head += `Content-Type: text/plain; charset=utf-8\r\nContent-Length: ${b.length}\r\n`;
-  const r = hostCp.spawnSync(process.execPath, ['-e', NET_HELPER, u.host, String(u.port)], {
-    input: Buffer.concat([Buffer.from(head + '\r\n', 'latin1'), b]), maxBuffer: NET_MAX_REPLY + 4096, timeout: NET_TIMEOUT_MS + 5000,
+  const r = hostCp.spawnSync(process.execPath, ['-e', netHelper(wait), u.host, String(u.port)], {
+    // The child holds the wait on the socket; this outer cap only catches a child that never gets
+    // that far, so it sits above the wait rather than at it.
+    input: Buffer.concat([Buffer.from(head + '\r\n', 'latin1'), b]), maxBuffer: NET_MAX_REPLY + 4096, timeout: wait + 5000,
   });
   if (r.error || r.status === 2 || r.status === null) throw new BadArg('net::connect', `could not connect to ${u.host}:${u.port}`);
-  if (r.status === 3) throw new BadArg('net::timeout', 'no complete response within 10 seconds');
+  if (r.status === 3) throw new BadArg('std::timeout', `no complete response within ${wait} ms`);
   if (r.status === 4) throw new BadArg('net::too_large', 'the reply is over 16 MiB');
   if (r.status !== 0) throw new BadArg('net::connect', `could not connect to ${u.host}:${u.port}`);
   return netParseReply(r.stdout);
 };
 const netNatives = {
-  'net::http_get': safeNative((url) => okRes(netCallRaw('GET', url, null))),
+  'net::http_get': safeNative((url) => okRes(netCallRaw('GET', url, null, NET_TIMEOUT_MS))),
+  'net::http_get_ms': safeNative((url, ms) => okRes(netCallRaw('GET', url, null, netCheckTimeout(ms)))),
   'net::https_get': safeNative((url) => { throw new BadArg('net::unsupported_scheme', 'net::https_get needs the llvm backend (TLS is native BearSSL there)'); }),
+  'net::https_get_ms': safeNative((url, ms) => { netCheckTimeout(ms); throw new BadArg('net::unsupported_scheme', 'net::https_get_ms needs the llvm backend (TLS is native BearSSL there)'); }),
   'net::http_post': safeNative((url, body) => {
     if (typeof body !== 'string') throw new BadArg('std::bad_arg', 'body must be a string');
-    return okRes(netCallRaw('POST', url, body));
+    return okRes(netCallRaw('POST', url, body, NET_TIMEOUT_MS));
+  }),
+  'net::http_post_ms': safeNative((url, body, ms) => {
+    if (typeof body !== 'string') throw new BadArg('std::bad_arg', 'body must be a string');
+    return okRes(netCallRaw('POST', url, body, netCheckTimeout(ms)));
   }),
   // Interactive sockets and DNS are native-only (llvm, including android): the js backend
   // has only the one-shot http above.

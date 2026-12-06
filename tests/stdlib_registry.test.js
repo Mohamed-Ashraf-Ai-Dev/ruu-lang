@@ -36,8 +36,9 @@ test('MODULES lists every module file and each one registers functions', () => {
   // is the 321st), and the doc's per-module tally says fs 19 and img 8. Then float:: (38),
   // path:: (9) and rand:: (6) took it to 374. The 17 float:: transcendentals then moved to the
   // plain-Ruu module fmath, so float:: is 21 and the total is 365; the doc's tally says
-  // float 21, path 9, rand 6.
-  assert.equal(names.length, 365, `expected the 365 documented functions, got ${names.length}`);
+  // float 21, path 9, rand 6. net::http_get_ms, net::http_post_ms and net::https_get_ms took it to
+  // 368; the doc's tally says net 17.
+  assert.equal(names.length, 368, `expected the 368 documented functions, got ${names.length}`);
   for (const prefix of ['core::', 'collections::', 'math::', 'string::', 'io::', 'fs::', 'time::', 'json::', 'binary::', 'testing::', 'img::', 'text::', 'sql::', 'process::', 'ffi::', 'float::', 'path::', 'rand::']) {
     assert.ok(names.some((n) => n.startsWith(prefix)), `no functions registered for ${prefix}`);
   }

@@ -34,6 +34,21 @@ the two Unreleased sections below, plus the Android platform surface and the ref
 
 ## Unreleased (build 52)
 
+- **A `net::` call takes its own wait, and a wait that runs out is `std::timeout`.** `net::http_get_ms(url,
+  ms)`, `net::http_post_ms(url, body, ms)` and `net::https_get_ms(url, ms)` wait a whole number of
+  milliseconds from 1 to 600000; the plain three keep the 10 second default, which is documented as
+  the default they pass on. The wait is set on the socket for that request (`SO_RCVTIMEO` and
+  `SO_SNDTIMEO`, with the connect non-blocking under a poll on the same deadline), so it covers the
+  connect, the send and the reply together: a server that accepts and never answers, and one that
+  sends a header and then stalls mid-body, run out at the same deadline. `net::timeout` is gone: the
+  code is `std::timeout` on every backend, and the message says how long the call waited (`no
+  complete response within 200 ms`), which is what makes a program that quietly used the default
+  fail its test. A wait outside 1..600000 is `std::bad_arg` and opens no socket. Six cases in
+  `tests/net_timeout.test.js` run on the interpreter, the js backend and native llvm: a server that
+  answers inside the wait, a connect that never sends a first byte, a gap longer than the wait
+  mid-body, a refused port (`net::connect`, never a timeout), and the two bad waits. The same file
+  checks the net codes the docs list against the strings the three implementations raise.
+
 - **The three opt-in `<application>` attributes reach both outputs, and a soft-input mode is the
   int Android reads.** `--allow-backup`/`--no-allow-backup`, `--large-heap` and `--soft-input` (and
   the same keys in `ruu.json`) were accepted from the day they were added, documented as opt-in, and

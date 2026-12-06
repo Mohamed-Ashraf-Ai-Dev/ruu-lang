@@ -5,8 +5,16 @@
 // tcp_connect/send/recv/close, ws_connect/send/send_text/recv/recv_text/close), so a program built
 // for llvm does have https and sockets; a host still has to be named with --net-allow at build time.
 //
-//   net::http_get(url)        Result<string>
-//   net::http_post(url, body) Result<string>   body is sent as text/plain; charset=utf-8
+//   net::http_get(url)             Result<string>
+//   net::http_post(url, body)      Result<string>   body is sent as text/plain; charset=utf-8
+//   net::http_get_ms(url, ms)      Result<string>   the same, waiting ms milliseconds at most
+//   net::http_post_ms(url, body, ms) Result<string>
+//   net::https_get_ms(url, ms)     Result<string>   llvm only; refused here (no TLS)
+//
+// The plain three wait 10 seconds, which is the documented default. The _ms three take their own
+// wait, a whole number of milliseconds from 1 to 600000, and the wait covers the whole call: the
+// connect, the send and the reply. A call that runs out of it fails with std::timeout, and the
+// message says how long it waited.
 //
 // The llvm backend (Linux, macOS; Android links but is not device-tested) also has
 // net::dns_resolve, net::tcp_connect/send/recv/close and net::ws_connect/send/send_text/recv/
@@ -28,7 +36,7 @@
 //   net::unsupported_scheme   https (or any scheme but http)
 //   net::denied               the host is not in --net-allow
 //   net::connect              no connection, or the connection failed
-//   net::timeout              no complete response within 10 seconds
+//   std::timeout              the call ran out of its wait; the message names the wait in ms
 //   net::protocol             the reply is not an HTTP response
 //   net::status               the status is not 2xx; the message is "HTTP <code>"
 //   net::not_utf8             a 2xx body that is not valid UTF-8 text without NUL
@@ -40,11 +48,23 @@
 import { spawnSync } from 'node:child_process';
 import { BadArg, safe, ok } from './values.js';
 
-export const NET_TIMEOUT_MS = 10000;
+export const NET_TIMEOUT_MS = 10000; // the documented default for the plain three
+export const NET_TIMEOUT_MAX_MS = 600000;
 export const NET_MAX_REPLY = 16 * 1024 * 1024;
 
+// A wait is a whole number of milliseconds in 1..600000. Anything else is a bad argument, never a
+// silent fall back to the default: a program that asked for a second and got ten would look fine.
+export function checkTimeout(ms) {
+  // Ruu's int64 arrives here as a BigInt; anything else has to be a whole number already.
+  const v = typeof ms === 'bigint' ? Number(ms) : ms;
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > NET_TIMEOUT_MAX_MS) {
+    throw new BadArg('std::bad_arg', `the timeout must be a whole number of milliseconds from 1 to ${NET_TIMEOUT_MAX_MS}`);
+  }
+  return v;
+}
+
 // Run in the child: connect, send the request bytes from stdin, write everything received.
-export const NET_HELPER = `
+export const netHelper = (ms) => `
 const net = require('node:net');
 const [host, port] = process.argv.slice(1);
 const chunks = [];
@@ -53,8 +73,8 @@ const done = (code) => { process.stdout.write(Buffer.concat(chunks), () => proce
 const fin = (code) => { process.exitCode = code; };
 const req = require('node:fs').readFileSync(0);
 const s = net.connect({ host, port: Number(port) });
-s.setTimeout(${NET_TIMEOUT_MS});
-setTimeout(() => { s.destroy(); process.exit(3); }, ${NET_TIMEOUT_MS});
+s.setTimeout(${ms});
+setTimeout(() => { s.destroy(); process.exit(3); }, ${ms});
 s.on('connect', () => s.write(req));
 s.on('data', (d) => { size += d.length; if (size > ${NET_MAX_REPLY}) { s.destroy(); process.exit(4); } chunks.push(d); });
 s.on('end', () => done(0));
@@ -109,27 +129,36 @@ export function parseReply(buf) {
 }
 
 // allow: an array of lower-case host names. Throws BadArg for every failure.
-export function httpCall(method, url, body, allow) {
+export function httpCall(method, url, body, allow, ms) {
+  const wait = checkTimeout(ms === undefined ? NET_TIMEOUT_MS : ms);
   const u = parseUrl(url);
   if (!allow.includes(u.host)) throw new BadArg('net::denied', `host not allowed: ${u.host} (allow it with --net-allow=${u.host})`);
-  const r = spawnSync(process.execPath, ['-e', NET_HELPER, u.host, String(u.port)], {
+  const r = spawnSync(process.execPath, ['-e', netHelper(wait), u.host, String(u.port)], {
     input: buildRequest(method, u, body),
     maxBuffer: NET_MAX_REPLY + 4096,
-    timeout: NET_TIMEOUT_MS + 5000,
+    // The child enforces the wait on the socket. This is the outer guard for a child that never
+    // gets that far, so it sits above the wait rather than at it.
+    timeout: wait + 5000,
   });
   if (r.error || r.status === 2 || r.status === null) throw new BadArg('net::connect', `could not connect to ${u.host}:${u.port}`);
-  if (r.status === 3) throw new BadArg('net::timeout', 'no complete response within 10 seconds');
+  if (r.status === 3) throw new BadArg('std::timeout', `no complete response within ${wait} ms`);
   if (r.status === 4) throw new BadArg('net::too_large', 'the reply is over 16 MiB');
   if (r.status !== 0) throw new BadArg('net::connect', `could not connect to ${u.host}:${u.port}`);
   return parseReply(r.stdout);
 }
 
 export function register(reg) {
-  reg.define('net::http_get', 1, safe((url) => ok(httpCall('GET', url, null, reg.netAllow))));
+  reg.define('net::http_get', 1, safe((url) => ok(httpCall('GET', url, null, reg.netAllow, NET_TIMEOUT_MS))));
+  reg.define('net::http_get_ms', 2, safe((url, ms) => ok(httpCall('GET', url, null, reg.netAllow, checkTimeout(ms)))));
   reg.define('net::https_get', 1, safe((url) => { throw new BadArg('net::unsupported_scheme', 'net::https_get needs the llvm backend (TLS is native BearSSL there)'); }));
+  reg.define('net::https_get_ms', 2, safe((url, ms) => { checkTimeout(ms); throw new BadArg('net::unsupported_scheme', 'net::https_get_ms needs the llvm backend (TLS is native BearSSL there)'); }));
   reg.define('net::http_post', 2, safe((url, body) => {
     if (typeof body !== 'string') throw new BadArg('std::bad_arg', 'body must be a string');
-    return ok(httpCall('POST', url, body, reg.netAllow));
+    return ok(httpCall('POST', url, body, reg.netAllow, NET_TIMEOUT_MS));
+  }));
+  reg.define('net::http_post_ms', 3, safe((url, body, ms) => {
+    if (typeof body !== 'string') throw new BadArg('std::bad_arg', 'body must be a string');
+    return ok(httpCall('POST', url, body, reg.netAllow, checkTimeout(ms)));
   }));
   // Interactive sockets and DNS are native-only (llvm, including android): the interpreter
   // and the js backend have only the one-shot http above.

@@ -125,7 +125,7 @@ fn main() {
         Ok(fd2) => {
           match net::tcp_recv(fd2, 8) {
             Ok(b2) => { failures = failures + check(binary::len(b2) == 0, "tcp closed reads empty"); }
-            Err(e2) => { failures = failures + check(e2.code == "net::timeout" || e2.code == "net::io", "tcp drop err"); }
+            Err(e2) => { failures = failures + check(e2.code == "std::timeout" || e2.code == "net::io", "tcp drop err"); }
           }
           net::tcp_close(fd2);
         }

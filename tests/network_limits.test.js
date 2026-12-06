@@ -7,7 +7,8 @@ import { spawn, spawnSync } from 'node:child_process';
 
 // The two limits net:: has, on every backend that has sockets: a reply over 16 MiB is
 // net::too_large (a 3 MiB reply is fine), and a server that accepts and never answers is
-// net::timeout after 10 seconds, and so is one that trickles bytes forever (the 10 seconds is a total deadline).
+// std::timeout after the 10 second default, and so is one that trickles bytes forever (the 10
+// seconds is a total deadline, and the message names the wait).
 const dir = mkdtempSync(join(tmpdir(), 'ruu-netlim-'));
 const PORT = 19300 + (process.pid % 500);
 const SILENT = PORT + 1000;
@@ -43,7 +44,7 @@ fn main() {
   show(net::http_get("http://127.0.0.1:${TRICKLE}/"));
 }
 `;
-const EXPECT = 'ok 3145728\nerr net::too_large: the reply is over 16 MiB\nerr net::timeout: no complete response within 10 seconds\nerr net::timeout: no complete response within 10 seconds\n';
+const EXPECT = 'ok 3145728\nerr net::too_large: the reply is over 16 MiB\nerr std::timeout: no complete response within 10000 ms\nerr std::timeout: no complete response within 10000 ms\n';
 const file = join(dir, 'p.ruu');
 const ruu = (args) => spawnSync(process.execPath, ['bin/ruu.js', ...args], { encoding: 'utf8', env: { ...process.env, RUU_ZIG: process.env.RUU_ZIG ?? '' }, maxBuffer: 1 << 26 });
 
