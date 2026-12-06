@@ -139,6 +139,56 @@ pub fn bytes_used(a: &Atlas) -> int64 {
   return n;
 }
 
+// How many glyphs the face has, which is what a prebake has to cover.
+pub fn font_glyphs(a: &Atlas) -> int64 { return a.font.num_glyphs; }
+
+// Bakes every glyph the face can produce at one size and one color into the atlas, so the first paint
+// of any text finds everything already there. Returns how many glyphs were baked.
+//
+// The point is to pay the whole baking cost once, at a moment the program chooses, instead of meeting
+// it in the middle of the first paragraph a player ever sees. The cost is linear in the glyphs the
+// face has, which for a full Arabic subset is a few hundred, and it is the caller's decision whether
+// that is startup or a background job: measure it with this function and decide.
+pub fn prebake(a: &mut Atlas, c: &mut gfx::Canvas, px: int64, color: uint32) -> int64 {
+  return prebake_range(a, c, px, color, 0, a.font.num_glyphs);
+}
+
+// The same for a glyph id range, which is what a program with a known script actually wants: the
+// Arabic block and its presentation forms, not every Latin glyph in the subset. Measure with this and
+// pick the range from the measurement.
+pub fn prebake_range(a: &mut Atlas, c: &mut gfx::Canvas, px: int64, color: uint32, from_gid: int64, to_gid: int64) -> int64 {
+  var n: int64 = 0;
+  var gid: int64 = from_gid;
+  var hi: int64 = to_gid;
+  if hi > a.font.num_glyphs { hi = a.font.num_glyphs; }
+  while gid < hi {
+    if find_glyph(a, gid, px, color) < 0 {
+      let (p, has) = glyph_outline(a, gid, px);
+      if has {
+        let bb = path_bbox(&p);
+        var one: Vec<Pending> = Vec::new();
+        one.push(Pending {
+          gid: gid,
+          path: p,
+          bx: bb.xmin,
+          by: bb.ymin,
+          w: floor_px(bb.xmax) - floor_px(bb.xmin) + 3,
+          h: floor_px(bb.ymax) - floor_px(bb.ymin) + 3,
+          ox: floor_px(bb.xmin) - 1,
+          oy: floor_px(bb.ymin) - 1,
+          sx: 0,
+          penx: 0,
+          peny: 0,
+        });
+        bake_pending(c, a, &mut one, px, color);
+        n += 1;
+      }
+    }
+    gid += 1;
+  }
+  return n;
+}
+
 // Alpha summed over one cached glyph bitmap, for tests: a texture that baked nothing sums to zero.
 pub fn tex_alpha_sum(a: &Atlas, i: int64) -> int64 {
   if i < 0 || (i as uint64) >= a.imgs.len() { return 0 - 1; }

@@ -112,6 +112,27 @@ fn main() {
     r += 1;
   }
   let unseen_again_hundredths = (time::now_millis() - t5) * 100 / 20;
+  // Prebake: every glyph the face has, at two sizes, paid before the first paint instead of during it.
+  var pb = glyphatlas::empty();
+  match glyphatlas::from_bytes(font_bytes()) {
+    Ok(x) => { pb = x; }
+    Err(e) => { print("font: " + e.message); return; }
+  }
+  // A bounded range, because the face has thousands of glyphs and a program only needs its script's:
+  // measured per glyph here, and the full-face cost is that number times the face size.
+  let p0 = time::now_millis();
+  let baked160 = glyphatlas::prebake_range(&mut pb, &mut c, 160, inkc, 1, 241);
+  let pb160_ms = time::now_millis() - p0;
+  print("prebake 160 px: " + to_string(baked160) + " glyphs in " + to_string(pb160_ms) + " ms (" + to_string(pb160_ms * 100 / baked160) + " hundredths per glyph), " + to_string(glyphatlas::bytes_used(&pb)) + " bytes; face has " + to_string(glyphatlas::font_glyphs(&pb)));
+  let p1 = time::now_millis();
+  let baked96 = glyphatlas::prebake_range(&mut pb, &mut c, 96, inkc, 1, 241);
+  let pb96_ms = time::now_millis() - p1;
+  // Worst case afterwards: a word of ligatures at 160 px, never drawn before, in the prebaked atlas.
+  print("prebake 96 px: " + to_string(baked96) + " glyphs in " + to_string(pb96_ms) + " ms (" + to_string(pb96_ms * 100 / baked96) + " hundredths per glyph), " + to_string(glyphatlas::bytes_used(&pb)) + " bytes");
+  let q0 = time::now_millis();
+  glyphatlas::draw_rtl(&mut pb, &mut c, "لا إله إلا الله", 1040, 1420, 160, inkc);
+  let cold_after_ms = time::now_millis() - q0;
+  print("prebake: glyphs in face=" + to_string(glyphatlas::font_glyphs(&pb)) + " at 160 px=" + to_string(baked160) + " in " + to_string(pb160_ms) + " ms; at 96 px=" + to_string(baked96) + " in " + to_string(pb96_ms) + " ms; word of ligatures after prebake=" + to_string(cold_after_ms) + " ms");
   // The screen.
   gfx::clear(&mut c, bgc);
   gfx::fill_rect(&mut c, 0, 0, 1080, 6, gfx::rgb(120, 190, 255));
@@ -134,6 +155,8 @@ fn main() {
   gfx::draw_text(&mut c, s4, 80, 1180, 2, dim);
   gfx::draw_text(&mut c, s5, 80, 1230, 2, dim);
   gfx::draw_text(&mut c, s6, 80, 1280, 2, dim);
+  gfx::draw_text(&mut c, "prebake " + to_string(baked160) + " glyphs at 160 px in " + to_string(pb160_ms) + " ms, +" + to_string(baked96) + " at 96 px in " + to_string(pb96_ms) + " ms", 80, 1380, 2, dim);
+  gfx::draw_text(&mut c, "ligature word after prebake " + to_string(cold_after_ms) + " ms, " + to_string(glyphatlas::bytes_used(&pb)) + " bytes held", 80, 1430, 2, dim);
   gfx::draw_text(&mut c, "ink px: word " + to_string(ink_word) + " mixed " + to_string(ink_mixed) + " missing-box " + to_string(ink_unknown), 80, 1330, 2, dim);
   print(glyphatlas::stats(&a));
   print(s1 + " | " + s2 + " | " + s3 + " | " + s4 + " | " + s5 + " | " + s6);
