@@ -1,0 +1,68 @@
+// os::args: the arguments after the program name (docs/REFERENCE.md section 15), delivered on every
+// path a user takes - `ruu run file.ruu -- a b` on the interpreter, and a built artifact run with
+// arguments on js, llvm and wasm.
+//
+// The case this file was written for is the one that produced a wrong number: `ruu run file.ruu a b`
+// with no `--` dropped both words without a word, so a parameterised program ran its defaults,
+// printed a confident answer, and the same measurement repeated six times came back identical.
+// A dropped parameter is the one mistake a program cannot show you, so it is an error now.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { getBackend } from '../compiler/backend/index.js';
+
+const dir = mkdtempSync(join(tmpdir(), 'ruu-args-'));
+test.after(() => rmSync(dir, { recursive: true, force: true }));
+const ruu = (...a) => spawnSync(process.execPath, ['bin/ruu.js', ...a], { encoding: 'utf8' });
+const haveZig = getBackend('llvm').available().ok;
+
+// The contract is the arguments after the program name, not C's argv: two arguments are len 2 and
+// args[0] is the first one. REFERENCE.md says so, and every backend agrees.
+const PROGRAM = `
+fn main() {
+  let a = os::args();
+  print("len " + to_string(a.len()));
+  var i: uint64 = 0;
+  while i < a.len() {
+    print("arg " + to_string(i) + " [" + a[i] + "]");
+    i += 1;
+  }
+}
+`;
+const file = join(dir, 'args.ruu');
+writeFileSync(file, PROGRAM);
+const EXPECT = 'len 2\narg 0 [one]\narg 1 [two]\n';
+
+test('the run path delivers the arguments after a bare --', () => {
+  const r = ruu('run', '--cap=args', file, '--', 'one', 'two');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, EXPECT);
+});
+
+test('a built artifact takes its arguments when it is run', { skip: !haveZig && 'no zig' }, () => {
+  for (const backend of ['js', 'llvm', 'wasm']) {
+    const out = join(dir, backend);
+    const b = ruu('build', '--cap=args', `--backend=${backend}`, `--out=${out}`, file);
+    assert.equal(b.status, 0, `${backend}: ${b.stderr}`);
+    const r = backend === 'llvm'
+      ? spawnSync(join(out, 'program'), ['one', 'two'], { encoding: 'utf8' })
+      : spawnSync(process.execPath, [join(out, 'program.mjs'), 'one', 'two'], { encoding: 'utf8' });
+    assert.equal(r.stdout, EXPECT, backend);
+  }
+});
+
+test('without the capability the call is os::denied on every path', () => {
+  const r = ruu('run', file, '--', 'one');
+  assert.notEqual(r.status, 0, 'a trap is not a success');
+  assert.match(r.stdout + r.stderr, /os::denied/);
+});
+
+// The defect itself: the words were neither arguments nor an error, they were nothing.
+test('a bare word that is not the file is refused, not dropped', () => {
+  const r = ruu('run', '--cap=args', file, 'one', 'two');
+  assert.notEqual(r.status, 0, 'the words must not be dropped in silence');
+  assert.match(r.stderr, /after a bare --/);
+});

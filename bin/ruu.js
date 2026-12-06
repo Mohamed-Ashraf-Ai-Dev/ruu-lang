@@ -358,6 +358,15 @@ if (programArgs.length && !(file && (cmd === 'run' || cmd === 'test'))) {
   console.error(`ruu: arguments after -- go to the program, so they only make sense with \`ruu run <file.ruu> -- ...\`${cmd === 'build' ? '; a built program takes its arguments when you run it' : ''}`);
   process.exit(2);
 }
+// A bare word that is neither the command nor the file used to be dropped without a word:
+// `ruu run p.ruu 24 60` ran p.ruu's defaults and looked parameterised, and a measurement repeated
+// with different numbers came back identical. Nothing else in this CLI is allowed to be silent
+// about a word it does not use, so this is an error that names the `--` that works.
+if ((cmd === 'run' || cmd === 'test') && rest.length > 2) {
+  const extra = rest.slice(2);
+  console.error(`ruu: ${extra.map((a) => `'${a}'`).join(' ')} would be dropped: arguments for the program go after a bare --, as in \`ruu ${cmd} ${file} -- ${extra.join(' ')}.\``);
+  process.exit(2);
+}
 if (file && (cmd === 'run' || cmd === 'test')) setProgramArgs(programArgs);
 
 // Imports resolve through deps/ when the entry file sits inside a package with a ruu.json.
