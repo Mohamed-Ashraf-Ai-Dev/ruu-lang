@@ -1070,7 +1070,7 @@ local notification the program posts itself, with no server-side delivery. An ap
 to be built by gradle with the Firebase plugin; that is not this build, and no function here pretends
 otherwise.
 
-**Home-screen widgets are there for an APK, and not yet for a bundle.** A widget is four pieces:
+**Home-screen widgets are there for an APK, and not yet for a bundle. They are built but not yet verified on a device.** A widget is four pieces:
 `res/xml` holding the `AppWidgetProviderInfo`, `res/layout` holding the `RemoteViews` tree the launcher
 inflates, an `id` entry for the view the program updates, and a `<receiver>` for `APPWIDGET_UPDATE`
 whose `android:resource` meta-data points at the first. The resource table used to hold exactly one
