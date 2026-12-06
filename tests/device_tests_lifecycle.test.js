@@ -167,6 +167,17 @@ test('our own package with an APK that is not ours: FAIL, because that is a wiri
   assert.doesNotMatch(r.out, /^SKIP: /m);
 });
 
+test('a swipe that arrives inside one frame: FAIL, not a device that cannot do touch', () => {
+  // Run 47639841599: a clean down and eight moves in the wrapper's event log, and six frames in the
+  // report with count=0. The whole gesture landed in one batch, so the program never saw a frame with
+  // the finger down. The script has to say so rather than pass or skip it, and the fixed 1500 ms
+  // gesture is what stops it happening on a device.
+  const r = run('fasttouch');
+  assert.equal(r.status, 1, r.out.slice(-3000));
+  assert.match(r.out, /^PASS: the pointer path delivered events to the program \(pointer-events=3 count=0\)$/m);
+  assert.match(r.out, /^FAIL: touch::count\(\) never reported 1$/m);
+});
+
 test('a missing <queries> entry: the script fails on open_app', () => {
   const r = run('noqueries');
   assert.equal(r.status, 1, r.out.slice(-3000));

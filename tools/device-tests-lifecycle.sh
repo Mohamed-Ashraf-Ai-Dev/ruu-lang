@@ -329,7 +329,14 @@ else
 fi
 
 # ---- 3. touch: single pointer proven, two fingers cannot be injected here ----
-"$ADB" shell input swipe 200 800 600 800 400 >>"$LOG" 2>&1
+# 1500 ms, not 400. The program polls the channel once per frame and reads touch::count() after the
+# batch it just drained, so a gesture short enough to arrive inside one frame reads as count=0: the
+# down and the up were in the same batch, the pointer list is empty again by the time the program
+# looks. That is not the app failing - it is this check assuming the program sees a frame while the
+# finger is down. Run 47639841599 hit it: the wrapper's own event log had a clean down and eight
+# moves, the report had six frames with count=0 and no ptrs line. The assertion is unchanged; the
+# gesture is long enough now that a finger-down frame cannot be missed.
+"$ADB" shell input swipe 200 800 600 800 1500 >>"$LOG" 2>&1
 if wait_for '^pointer-events='; then
   pass "the pointer path delivered events to the program ($(app_report | grep '^pointer-events=' | tail -1))"
 else
