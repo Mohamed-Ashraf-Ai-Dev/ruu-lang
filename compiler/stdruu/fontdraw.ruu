@@ -92,6 +92,21 @@ pub fn cached(t: &Text) -> int64 {
   return t.keys.len() as int64;
 }
 
+// How many runs this module has rasterized: one per bake into the cache, and one per draw that was
+// too big to cache. A wall-clock ratio cannot prove that the fallback re-rasterizes on every call -
+// it can only suggest it, and on a loaded machine it suggests the opposite - so the property is
+// counted instead. tests/fontdraw_cache.test.js asserts on this beside cached(), and it fails if the
+// fallback starts caching: that would leave cached() at 1 and this counter at 1 for six draws.
+var rasters: int64 = 0;
+
+pub fn rasterized() -> int64 {
+  return rasters;
+}
+
+pub fn reset_rasterized() {
+  rasters = 0;
+}
+
 pub fn clear_cache(t: &mut Text) {
   while t.keys.len() > 0 {
     t.keys.pop();
@@ -123,6 +138,7 @@ fn cache_run(t: &mut Text, c: &mut gfx::Canvas, s: string, px: int64, color: uin
   let base = ttf::ascent_px(&t.font, px);
   let h = base + ttf::descent_px(&t.font, px) + 2;
   if w <= 2 || h <= 4 || w > (c.w as int64) || h > (c.h as int64) { return 0 - 1; }
+  rasters += 1;
   let (tex, ok) = bake(c, t, s, w, h, base, px, color);
   if !ok { return 0 - 1; }
   t.keys.push(s);
@@ -141,7 +157,9 @@ pub fn draw(t: &mut Text, c: &mut gfx::Canvas, s: string, x_right: int64, y_base
   let slot = cache_run(t, c, s, px, color);
   if slot < 0 {
     // Too big to cache without a scratch strip that fits: draw it straight, and say nothing about it
-    // being cached, because it is not.
+    // being cached, because it is not. This is a rasterization like any other, so it is counted:
+    // a fallback that stopped re-rasterizing would show up as a count that stopped growing.
+    rasters += 1;
     shapedraw::draw_rtl(c, &t.font, s, x_right * 256, y_base * 256, px, color);
     return shape::measure_rtl(&t.font, s, px);
   }

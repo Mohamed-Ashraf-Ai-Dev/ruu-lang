@@ -49,16 +49,11 @@ fn main() {
   }
   let ink = gfx::rgb(240, 235, 225);
   let wide = "abcdefghijklmnopqrstuvwxyz0123456789";
-  let t0 = time::now_millis();
-  fontdraw::draw(&mut t, &mut c, wide, 200, 120, 48, ink);
-  let one = time::now_millis() - t0;
-  let t1 = time::now_millis();
+  fontdraw::reset_rasterized();
   var k: int64 = 0;
-  while k < 5 { fontdraw::draw(&mut t, &mut c, wide, 200, 120, 48, ink); k += 1; }
-  let five = time::now_millis() - t1;
+  while k < 6 { fontdraw::draw(&mut t, &mut c, wide, 200, 120, 48, ink); k += 1; }
   print("wide_cached=" + to_string(fontdraw::cached(&t)));
-  print("one_ms=" + to_string(one));
-  print("five_ms=" + to_string(five));
+  print("wide_rasters=" + to_string(fontdraw::rasterized()));
 
   // A narrow, cacheable run, then eight distinct strings: nothing evicts.
   var c2 = gfx::new_canvas(600, 400);
@@ -68,6 +63,7 @@ fn main() {
     Err(e) => { print("font_err " + e.message); return; }
     Ok(x) => { t2 = x; }
   }
+  fontdraw::reset_rasterized();
   var i: int64 = 0;
   while i < 8 {
     fontdraw::draw(&mut t2, &mut c2, "label" + to_string(i), 560, 200, 24, ink);
@@ -80,6 +76,14 @@ fn main() {
   // And at a second colour, a third.
   fontdraw::draw(&mut t2, &mut c2, "label0", 560, 350, 24, gfx::rgb(255, 90, 90));
   print("after_new_colour=" + to_string(fontdraw::cached(&t2)));
+  // Ten draws, ten misses, ten rasterizations. Then the same run again: a cache hit, which must not
+  // rasterize. That pair is what makes the wide count mean something - the counter can tell a hit
+  // from a rasterization, so six rasterizations for six draws of an uncacheable run is the property
+  // itself and not a number that happens to match.
+  print("misses_rasters=" + to_string(fontdraw::rasterized()));
+  fontdraw::draw(&mut t2, &mut c2, "label0", 560, 300, 32, ink);
+  print("hit_cached=" + to_string(fontdraw::cached(&t2)));
+  print("hit_rasters=" + to_string(fontdraw::rasterized()));
 }
 `;
 
@@ -104,13 +108,20 @@ function runProbe() {
 const out = runProbe();
 
 test('a run too wide for the canvas is never cached, so it re-rasterizes every call', opts, () => {
-  const cached = Number(out.wide_cached);
-  assert.equal(cached, 0, 'a run that cannot fit a scratch strip must not enter the cache');
-  const one = Number(out.one_ms);
-  const five = Number(out.five_ms);
-  // Five more draws cost about five rasterizations, not five blits. The bound is loose because
-  // this is a wall-clock ratio, but a cached path would be one blit each and land near 1x.
-  assert.ok(five > one * 2.5, `five draws took ${five} ms against ${one} ms for one: this looks cached, and the fallback is not`);
+  // Counted, not timed. A wall-clock ratio was the old evidence here and it flaked on a loaded
+  // runner: six draws of the wide run measured 12 ms for the first and 24 ms for five more, which
+  // read as "cached" when the first draw was simply paying a cold-start cost (run 47706913758).
+  assert.equal(Number(out.wide_cached), 0, 'a run that cannot fit a scratch strip must not enter the cache');
+  assert.equal(Number(out.wide_rasters), 6,
+    `six draws of an uncacheable run must rasterize six times; the counter says ${out.wide_rasters}, so the fallback is not re-rasterizing every call`);
+});
+
+test('the counter tells a cache hit from a rasterization, so the count above means what it says', opts, () => {
+  // Ten distinct runs, ten rasterizations, then the same run again: still ten. Without this pair,
+  // a counter that incremented on every draw would satisfy the test above for the wrong reason.
+  assert.equal(Number(out.misses_rasters), 10, `ten cache misses must rasterize ten times, got ${out.misses_rasters}`);
+  assert.equal(Number(out.hit_cached), 10, `a repeated run must not add a cache entry, got ${out.hit_cached}`);
+  assert.equal(Number(out.hit_rasters), 10, `a cache hit must not rasterize, got ${out.hit_rasters}`);
 });
 
 test('the cache is unbounded: distinct strings, sizes and colours each keep an entry', opts, () => {
