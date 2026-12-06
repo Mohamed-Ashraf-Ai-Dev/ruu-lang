@@ -15,3 +15,5 @@
 no Android SDK here: set ANDROID_HOME to check this  # capability: ANDROID_HOME; local runs only, deliberately not ci-exempt: the hosted ubuntu image ships the SDK at /usr/local/lib/android/sdk with ANDROID_HOME, d8 and android.jar, so this reason in CI means the image changed
 no Java compiler, android.jar or d8 here  # capability: ANDROID_HOME plus a JDK, neither is on a hosted runner
 no chrome on this machine  # capability: a Chrome binary; the browser suites run where one is installed
+no filesystem on wasm  # capability: wasm32-wasi has no filesystem in this runtime, so stdruu files_tree has nothing to run on it
+on demand: set RUU_STD_SLOW=1  # ci-exempt: case_sweep_full is minutes of interpreter time on every backend and runs on demand (RUU_STD_SLOW=1 node --test tests/stdruu_ext.test.js), not on every push; four tests, printed on every run that uses the exemption
