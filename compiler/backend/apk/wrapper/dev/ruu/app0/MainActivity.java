@@ -623,6 +623,42 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       });
       return;
     }
+    if (svc.equals("camera")) {
+      // "open [w h] | seq | grab [dest] | still [dest] | close". A live camera, not the one-shot
+      // camcap below: the camera repeats into an ImageReader and the program pulls the newest frame
+      // when it wants it. Every one of these blocks on the camera thread, so it runs off the poll
+      // thread and off the UI thread, and the reply is written when the work is done.
+      final String camArg = rest.trim();
+      new Thread(() -> {
+        String out;
+        try {
+          String[] f = camArg.length() == 0 ? new String[]{"seq"} : camArg.split("[|\\s]+");
+          String op = f[0];
+          String dest = f.length > 1 ? camDest(f[1]) : "";
+          if (op.equals("open")) {
+            if (checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+              out = id + " error camera_denied";
+            } else {
+              int w = f.length > 1 ? (int) parseLongOr(f[1].trim(), 640) : 640;
+              int h = f.length > 2 ? (int) parseLongOr(f[2].trim(), 480) : 480;
+              out = id + " ok " + CameraBridge.open(this, dir, w, h);
+            }
+          } else if (op.equals("seq")) {
+            out = id + " ok " + CameraBridge.seq();
+          } else if (op.equals("grab")) {
+            out = id + " ok " + CameraBridge.grab(dir, dest);
+          } else if (op.equals("still")) {
+            out = id + " ok " + CameraBridge.still(dir, dest);
+          } else if (op.equals("close")) {
+            out = id + " ok " + CameraBridge.close();
+          } else {
+            out = id + " error bad_op";
+          }
+        } catch (Throwable t) { out = id + " error " + reason(t); }
+        atomicWrite("chan_resp.txt", out);
+      }, "ruu-camera").start();
+      return;
+    }
     if (svc.equals("save_document")) {
       // "create|<app path>|<name>|<mime>": ACTION_CREATE_DOCUMENT, so the user chooses where the
       // file goes, then the bytes are copied from the app's own file into the uri they chose with
@@ -925,7 +961,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
     // The dynamic bridge. Bridge.handle never throws and never returns an empty answer: it is
     // either "ok <value>" or "error <code> <detail>", and a batch answer is one line per op.
-if (svc.equals("work_enqueue")) {
+    if (svc.equals("work_enqueue")) {
       String[] f = rest.split("\\|", 2);
       if (f.length < 1 || f[0].trim().length() == 0) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
       long delay = f.length > 1 ? parseLongOr(f[1].trim(), 0) : 0;
@@ -1073,6 +1109,16 @@ if (svc.equals("work_enqueue")) {
   // failure names itself instead of saying "Exception".
   private long parseLongOr(String s, long dflt) {
     try { return Long.parseLong(s.trim()); } catch (Throwable t) { return dflt; }
+  }
+
+  // A camera destination is a name inside the app's own directory. "files/x" is what a program
+  // sees from the Ruu side; anything with a separator or a ".." is refused rather than resolved,
+  // so a typo cannot write outside the app.
+  private String camDest(String raw) {
+    String n = raw.trim();
+    if (n.startsWith("files/")) n = n.substring(6);
+    if (n.length() == 0 || n.indexOf('/') >= 0 || n.indexOf('\\') >= 0 || n.indexOf("..") >= 0) return "";
+    return n;
   }
 
   private String reason(Throwable t) {
@@ -1832,6 +1878,9 @@ if (svc.equals("work_enqueue")) {
   @Override protected void onDestroy() {
     // A scheduled job asks this to tell "the program is already running" from "nothing is running".
     Work.appLive = false;
+    // The camera holds the device while a program has it open: a live camera behind a destroyed
+    // activity is a camera the next app cannot get, and on some devices a battery drain.
+    try { CameraBridge.close(); } catch (Throwable ignored) { }
     // A wake lock that outlives the activity keeps the CPU up with nothing to do.
     try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Throwable ignored) { }
     super.onDestroy();

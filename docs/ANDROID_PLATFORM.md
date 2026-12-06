@@ -67,6 +67,12 @@ One line per call:
 | `save_document(path, name, mime)` | `ACTION_CREATE_DOCUMENT`: the user picks where the file goes and the bytes are copied there; arrives via `poll()` as `saved <uri>`, `saved canceled` or `saved failed <reason>` | `channel::bad_payload` |
 | `back_take(on)` | whether a back press is delivered to the program instead of closing the app; the count is in `files/back.txt` | - |
 | `finish()` | closes the app, for a router whose own stack is empty | - |
+| `work_enqueue(name, delay_ms)` / `work_periodic(name, minutes)` / `work_cancel(name)` / `work_list()` | scheduled work on JobScheduler; see below for what a schedule does and does not promise | `channel::work <reason>` |
+| `camera_open(w, h) -> Result<string>` | opens the back camera and starts it repeating into the wrapper; `"<w> <h> <rot>"` is the size it really opened with and the sensor rotation | `channel::camera camera_denied` |
+| `camera_seq() -> Result<string>` | `"<seq> <frames> <age_ms>"`; seq moves when a new frame landed, age is -1 before the first | - |
+| `camera_grab(dest)` | the newest frame as RGBA8888 in the app's own directory: `"<w> <h> <rot> <seq> <bytes> <name>"` | `channel::camera no_frame_yet` |
+| `camera_still(dest)` | one JPEG: `"<bytes> <name>"`, answered only once the bytes are on disk | `channel::camera still_timeout` |
+| `camera_close()` | releases the camera; the wrapper also does this when the activity is destroyed | - |
 
 `ptouch` is a second touch service beside `touch`, so no program that already reads the touch lines
 changes: `down|up|move|cancel <pointer id> <x> <y>`, one line per pointer, in the same surface
@@ -156,6 +162,52 @@ From then on an ordinary Ruu file read works on it, with no uri, no resolver and
   should delete what it is done with.
 - The answer is an event, so the pick never blocks the program: `pick <path> <bytes>` on success,
   `pick canceled` when the user backs out, or `pick failed <reason>` when the copy could not be made.
+
+### The live camera, and what it costs
+
+`camera_open` is not `camcap`. `camcap` asks whatever camera app the device has to take one photo and
+hands back a file; it needs no CAMERA permission because that other app holds it. `camera_open`
+opens the device itself, so the manifest needs `android.permission.CAMERA` and the app needs the
+runtime grant (`perm_request("camera")`, or the user grants it in Settings). A build that calls
+`channel::camera_open` gets the permission in its manifest automatically, the same way `notify` gets
+POST_NOTIFICATIONS.
+
+- There is no preview surface. The wrapper renders with gfx, so the camera repeats into an
+  `ImageReader` and each frame is converted to RGBA and kept as the newest frame. A program that
+  wants to see the camera draws the frame itself.
+- The frame is YUV_420_888 converted with the plane strides the device reports, not with an assumed
+  row of `width` bytes: pixel stride is not always 1, and indexing as if it were is the usual reason
+  a picture is sheared on one phone and correct on another.
+- One frame is held, not a queue. `camera_grab` copies it, so a slow reader gets the newest frame and
+  never a backlog; `camera_seq` is what a loop polls to know a frame is new before spending a copy.
+- The requested size is clamped to what the device advertises for YUV, nearest first and never above
+  1280x960, because a 4K frame as RGBA is 33 MB and this keeps one. The reply says which size was
+  actually opened, and a program should use that number rather than the one it asked for.
+- `rotation` is the sensor orientation in degrees. The wrapper does not turn the frame: a program
+  that draws it turns it, because only the program knows how its canvas is laid out.
+- The camera is released on `camera_close` and on `onDestroy`. A camera left open behind a destroyed
+  activity is a camera the next app cannot get.
+
+### Scheduled work: what a schedule promises
+
+`work_periodic(name, minutes)` and `work_enqueue(name, delay_ms)` schedule through JobScheduler. The
+time is **not before**, never **at**: Doze and app standby defer both kinds, and a deferred job runs
+when the platform decides. A period under 15 minutes is refused with an error, not rounded up. One
+execution gets about ten minutes and then the system stops it, so a job that needs longer has to
+finish its piece and schedule the next one.
+
+Two cases, and the app tells them apart with one static boolean that `onCreate` and `onDestroy` set:
+
+- **The app is open.** The job writes a line into `files/work.txt` (`<seq> <name> <when_ms>`, and
+  `done rc=N` or `skipped still-running`) for the running program to read on its own loop. It is a
+  file because `chan_evt.txt` has one cursor and `touch::poll()` drains it.
+- **Nothing is running.** The job loads the program and runs it headless, so `Program.run()` executes
+  with no activity and no surface. A program that assumes a canvas is there will find out here.
+
+The generated manifest needs
+`<service android:name="dev.ruu.app0.RuuJobService" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE"/>`.
+Without that entry the platform refuses the schedule and every `work_*` call answers with an error
+naming it, which is what the device script skips on rather than failing.
 
 ## androidapi: the dynamic bridge
 

@@ -240,28 +240,51 @@ if want_check work; then
 fi
 
 if want_check camera; then
-  say "-- camera: preview frames pulled by the program, and a still"
-  if [ "${CAMERA_BUILT:-0}" != "1" ]; then
-    skip "camera: not built yet (item 6). Set CAMERA_BUILT=1 once camera_open exists in the wrapper"
+  say "-- camera: live frames pulled by the program, and a still"
+  "$ADB" shell pm grant "$PKG" android.permission.CAMERA >/dev/null 2>&1 || true
+  if ! start_app; then
+    fail "camera: the app did not start"
   else
-  start_app || fail "camera: the app did not start"
-  clear_evt
-  a=$(req camera_open "320|240")
-  want "camera: open" "ok" "$a"
-  sleep 3
-  s1=$(req camera_seq)
-  want "camera: frames are arriving" "ok " "$s1"
-  case "$s1" in "ok 0") fail "camera: opened but no frame arrived in 3 s" ;; esac
-  a=$(req camera_grab "files/frame.rgba")
-  want "camera: grab writes the frame" "ok " "$a"
-  sz=$("$ADB" shell run-as "$PKG" cat files/frame.rgba 2>/dev/null | wc -c)
-  if [ "$sz" -eq 307200 ]; then pass "camera: the frame is w*h*4 bytes (307200 for 320x240 RGBA)"
-  else fail "camera: the frame is $sz bytes, expected 307200"; fi
-  a=$(req camera_still "files/still.jpg")
-  want "camera: still" "ok " "$a"
-  a=$(req camera_close)
-  want "camera: close" "ok" "$a"
-  shot camera
+    a=$(req camera_open "320|240")
+    case "$a" in
+      "ok "*) pass "camera: open ($a)" ;;
+      *) fail "camera: open ($a)"; a="" ;;
+    esac
+    if [ -n "$a" ]; then
+      sleep 3
+      s1=$(req camera_seq)
+      case "$s1" in
+        "ok 0 "*) fail "camera: opened but no frame arrived in 3 s ($s1)" ;;
+        "ok "*) pass "camera: frames are arriving ($s1)" ;;
+        *) fail "camera: seq ($s1)" ;;
+      esac
+      g=$(req camera_grab "files/frame.rgba")
+      case "$g" in
+        "ok "*)
+          # "<w> <h> <rot> <seq> <bytes> <name>": the expected byte count comes from the reply, not
+          # from a constant, because the camera may open at a size other than the one asked for.
+          gw=$(printf '%s' "$g" | awk '{print $2}')
+          gh=$(printf '%s' "$g" | awk '{print $3}')
+          want_bytes=$((gw*gh*4))
+          sz=$("$ADB" shell run-as "$PKG" cat files/frame.rgba 2>/dev/null | wc -c | tr -d ' ')
+          if [ "$sz" = "$want_bytes" ]; then pass "camera: the frame is ${gw}x${gh} RGBA ($sz bytes)"
+          else fail "camera: the frame is $sz bytes, expected $want_bytes for ${gw}x${gh} RGBA"; fi
+          ;;
+        *) fail "camera: grab ($g)" ;;
+      esac
+      st=$(req camera_still "files/still.jpg")
+      case "$st" in
+        "ok "*)
+          jsz=$("$ADB" shell run-as "$PKG" cat files/still.jpg 2>/dev/null | wc -c | tr -d ' ')
+          if [ "$jsz" -gt 1000 ]; then pass "camera: still ($jsz bytes)"
+          else fail "camera: the still is $jsz bytes, too small to be a JPEG"; fi
+          ;;
+        *) fail "camera: still ($st)" ;;
+      esac
+      a=$(req camera_close)
+      want "camera: close" "ok" "$a"
+    fi
+    shot camera
   fi
 fi
 
@@ -316,24 +339,44 @@ fi
 
 if want_check ruu_side; then
   say "-- the Ruu side: a real program calling the same services"
-  if [ ! -f examples/bridge-device/main.ruu ]; then
-    skip "ruu_side: examples/bridge-device/main.ruu does not exist yet - the Ruu-side API for these items is the router lane's, so there is nothing to run"
-  elif ! command -v node >/dev/null 2>&1; then
+  # Not a SKIP any more: the example exists and the channel functions it calls are in the language.
+  # The program asserts each answer itself and prints one line per call; print() on Android goes to
+  # logcat under the tag "ruu", so this reads the program's own verdicts, not the wrapper's.
+  if ! command -v node >/dev/null 2>&1; then
     skip "ruu_side: no node here to build the example"
+  elif ! node bin/ruu.js build android examples/bridge-device/main.ruu --out="$OUT/ruu-side" >"$OUT/ruu-side-build.txt" 2>&1; then
+    fail "ruu_side: the example did not build (see $OUT/ruu-side-build.txt)"
   else
-    if node bin/ruu.js build android examples/bridge-device/main.ruu --out="$OUT/ruu-side" >"$OUT/ruu-side-build.txt" 2>&1; then
-      apk=$(ls "$OUT"/ruu-side/*.apk 2>/dev/null | head -1)
-      if [ -z "$apk" ]; then skip "ruu_side: the example built no APK (see $OUT/ruu-side-build.txt)"
-      else
-        "$ADB" install -r "$apk" >/dev/null 2>&1 || fail "ruu_side: could not install the example APK"
-        "$ADB" shell am start -n dev.ruu.bdev/dev.ruu.app0.MainActivity --es ruu_mode program >/dev/null 2>&1
-        sleep 8
-        shot ruu-side
-        got=$("$ADB" shell run-as dev.ruu.bdev cat files/log.txt 2>/dev/null | tr -d '\r')
-        want "ruu_side: the program reached the wrapper" "ruu-side ok" "$got"
-      fi
+    apk=$(ls "$OUT"/ruu-side/*.apk 2>/dev/null | head -1)
+    if [ -z "$apk" ]; then
+      fail "ruu_side: the example built no APK (see $OUT/ruu-side-build.txt)"
     else
-      fail "ruu_side: the example did not build (see $OUT/ruu-side-build.txt)"
+      "$ADB" uninstall dev.ruu.bdev >/dev/null 2>&1
+      if ! "$ADB" install -r "$apk" >"$OUT/ruu-side-install.txt" 2>&1; then
+        fail "ruu_side: could not install the example APK (see $OUT/ruu-side-install.txt)"
+      else
+        "$ADB" shell pm grant dev.ruu.bdev android.permission.CAMERA >/dev/null 2>&1 || true
+        "$ADB" logcat -c >/dev/null 2>&1
+        "$ADB" shell am start -n dev.ruu.bdev/dev.ruu.app0.MainActivity --es ruu_mode program >/dev/null 2>&1
+        sleep 14
+        shot ruu-side
+        "$ADB" logcat -d >"$OUT/ruu-side-logcat.txt" 2>/dev/null || true
+        got=$(grep -a "ruu-side ok" "$OUT/ruu-side-logcat.txt" | head -1)
+        if [ -z "$got" ]; then
+          fail "ruu_side: the program never reached its last line (logcat in $OUT/ruu-side-logcat.txt)"
+        else
+          pass "ruu_side: the program ran to the end through the wrapper"
+        fi
+        # Every call the program made reports its own verdict; a FAIL line names the one that broke.
+        for name in "work_periodic 15" "work_periodic 5 refused" "work_enqueue" "work_list" "work_cancel" "back_take on" "back_take off" "camera_open" "camera_seq" "camera_grab" "camera_still" "camera_close"; do
+          line=$(grep -a -F "ok $name" "$OUT/ruu-side-logcat.txt" | head -1)
+          if [ -n "$line" ]; then pass "ruu_side: $name"; else
+            bad=$(grep -a -F "FAIL $name" "$OUT/ruu-side-logcat.txt" | head -1)
+            if [ -n "$bad" ]; then fail "ruu_side: $name ($bad)"; else fail "ruu_side: $name (no line at all)"; fi
+          fi
+        done
+        "$ADB" shell run-as dev.ruu.bdev ls files >"$OUT/ruu-side-files.txt" 2>/dev/null || true
+      fi
     fi
   fi
 fi

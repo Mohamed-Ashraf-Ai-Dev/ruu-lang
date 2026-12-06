@@ -51,6 +51,11 @@ export const CHANNEL_NEEDS = {
   gps: {
     permissions: ['android.permission.ACCESS_FINE_LOCATION'],
   },
+  camera_open: {
+    // The live camera (Camera2) opens the device itself, so the app needs CAMERA. camcap does not:
+    // there the camera app the user already trusts holds the permission, not this one.
+    permissions: ['android.permission.CAMERA'],
+  },
   alarm_set: {
     permissions: [
       'android.permission.SCHEDULE_EXACT_ALARM',   // exact delivery from API 31 (special access, may be refused)

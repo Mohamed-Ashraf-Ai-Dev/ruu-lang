@@ -116,6 +116,122 @@ pub fn perm_request(name: string) -> Result<string> { return call("permreq", nam
 // Opens the system file picker (mime filter, "" for any); the picked uri arrives via poll as "pick <uri>".
 pub fn pick(mime: string) -> Result<string> { return call("pick", mime, 10000); }
 
+// ---- the live camera ----
+//
+// Not camcap: that one hands the job to whatever camera app the device has and comes back with one
+// photo. This one keeps the camera open and repeats into the wrapper, so a program can pull the
+// newest frame on its own loop. Frames land in the app's own directory, which is the only place a
+// program can read from, and the reply says which size the camera really opened with: the request
+// is clamped to what the device advertises, so a program never assumes its own numbers.
+
+// "<w> <h> <rot>": size actually opened, and the sensor rotation in degrees to turn the frame by.
+pub fn camera_open(w: int64, h: int64) -> Result<string> {
+  return call("camera", "open " + to_string(w) + " " + to_string(h), 20000);
+}
+
+// "<seq> <frames> <age_ms>": seq moves only when a new frame landed, so a loop can poll this and
+// grab only when it changed. age_ms is -1 before the first frame.
+pub fn camera_seq() -> Result<string> { return call("camera", "seq", 10000); }
+
+// The newest frame as RGBA8888: "<w> <h> <rot> <seq> <bytes> <name>". The destination is a name in
+// the app's own directory; "" means cam_rgba.bin.
+pub fn camera_grab(dest: string) -> Result<string> { return call("camera", "grab " + dest, 20000); }
+
+// One JPEG: "<bytes> <name>". Blocks until the bytes are on disk, so an ok means a file, not a
+// request. "" means cam_still.jpg.
+pub fn camera_still(dest: string) -> Result<string> { return call("camera", "still " + dest, 20000); }
+
+// Releases the camera. Idempotent, and the wrapper also does it when the activity is destroyed.
+pub fn camera_close() -> Result<string> { return call("camera", "close", 10000); }
+
+// ---- a chosen destination, back presses, scheduled work ----
+
+// Saves a copy of a file the app already has wherever the user chooses (ACTION_CREATE_DOCUMENT).
+// The answer arrives via poll as "saved <uri>", "saved canceled" or "saved failed <reason>": this
+// call only proves the dialog was launched, not that a file landed.
+pub fn save_document(path: string, name: string, mime: string) -> Result<string> {
+  if string::contains(path, "|") || string::contains(name, "|") || string::contains(mime, "|") {
+    return core::err("channel::bad_arg", "path, name and mime must not contain '|'");
+  }
+  return call("save_document", path + "|" + name + "|" + mime, 10000);
+}
+
+// Whether a back press is delivered to the program instead of closing the app. The count is in
+// files/back.txt ("0" at launch, then one more per press) and the program reads it on its own loop:
+// it is a file, not an event, because chan_evt.txt has one cursor and touch::poll() drains it.
+pub fn back_take(on: bool) -> Result<bool> {
+  var p = "off";
+  if on { p = "on"; }
+  match call("back_take", p, 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if string::contains(t, "ok") { return core::ok(true); }
+      return core::err("channel::protocol", "unexpected back_take reply: " + t);
+    }
+  }
+}
+
+// Closes the app, for a router whose own stack is empty. Nothing comes back: the process is gone
+// by the time an answer would have been read.
+pub fn finish() -> Result<bool> {
+  match call("finish", "", 2000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(_) => { return core::ok(true); }
+  }
+}
+
+// Scheduled work, on JobScheduler. A job runs in the app's own process: while the app is open it
+// writes a line into files/work.txt ("<seq> <name> <when_ms>") for the running program to pick up;
+// with the app closed it loads the program and runs it headless. A time here is "not before", never
+// "at": Doze and app standby defer both kinds, one run gets about ten minutes, and a period under
+// 15 minutes is refused rather than rounded.
+pub fn work_enqueue(name: string, delay_ms: int64) -> Result<bool> {
+  if string::char_len(name) == 0 || string::contains(name, "|") {
+    return core::err("channel::bad_arg", "the job name must be non-empty and must not contain '|'");
+  }
+  match call("work_enqueue", name + "|" + to_string(delay_ms), 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if t == "ok" { return core::ok(true); }
+      return core::err("channel::work", t);
+    }
+  }
+}
+
+pub fn work_periodic(name: string, minutes: int64) -> Result<bool> {
+  if string::char_len(name) == 0 || string::contains(name, "|") {
+    return core::err("channel::bad_arg", "the job name must be non-empty and must not contain '|'");
+  }
+  if minutes < 15 {
+    return core::err("channel::work", "period_too_short 15: the platform will not run a job more often than every 15 minutes");
+  }
+  match call("work_periodic", name + "|" + to_string(minutes), 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if t == "ok" { return core::ok(true); }
+      return core::err("channel::work", t);
+    }
+  }
+}
+
+pub fn work_cancel(name: string) -> Result<bool> {
+  match call("work_cancel", name, 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if t == "ok" { return core::ok(true); }
+      return core::err("channel::work", t);
+    }
+  }
+}
+
+// Every job the system still holds for this app: "<id> <name>" pairs, or "none".
+pub fn work_list() -> Result<string> {
+  match call("work_list", "", 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => { return core::ok(t); }
+  }
+}
+
 // ---- foreground service, toast, battery, network, opening things ----
 
 // Starts a foreground service: the work keeps running while the user is in another app, and the

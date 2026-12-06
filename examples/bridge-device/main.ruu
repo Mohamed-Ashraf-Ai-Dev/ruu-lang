@@ -1,0 +1,101 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// bridge-device: the Ruu side of the wrapper services the device test drives from Java.
+//
+// The Java test proves the wrapper answers. This proves a program can ask: it calls the channel
+// functions a program would call, prints one line per answer, and ends with "ruu-side ok" so the
+// device script can tell a program that ran from a program that never started.
+//
+//   build:  ruu build android examples/bridge-device --package=dev.ruu.bdev --out=build
+import android;
+import channel;
+
+fn ok(name: string, good: bool, detail: string) -> string {
+  if good { return "ok " + name + " " + detail; }
+  return "FAIL " + name + " " + detail;
+}
+
+fn main() {
+  var lines: Vec<string> = Vec::new();
+  lines.push("bridge-device: the Ruu side");
+
+  // Scheduled work. 15 minutes is the platform minimum and 5 is refused before it reaches Java.
+  match channel::work_periodic("devtest-periodic", 15) {
+    Ok(_) => { lines.push(ok("work_periodic 15", true, "")); }
+    Err(e) => { lines.push(ok("work_periodic 15", false, core::error_message(e))); }
+  }
+  match channel::work_periodic("devtest-too-soon", 5) {
+    Ok(_) => { lines.push(ok("work_periodic 5 refused", false, "it was accepted")); }
+    Err(e) => { lines.push(ok("work_periodic 5 refused", true, core::error_code(e))); }
+  }
+  match channel::work_enqueue("devtest-once", 60000) {
+    Ok(_) => { lines.push(ok("work_enqueue", true, "")); }
+    Err(e) => { lines.push(ok("work_enqueue", false, core::error_message(e))); }
+  }
+  match channel::work_list() {
+    Ok(t) => { lines.push(ok("work_list", string::contains(t, "devtest"), t)); }
+    Err(e) => { lines.push(ok("work_list", false, core::error_message(e))); }
+  }
+  match channel::work_cancel("devtest-once") {
+    Ok(_) => { lines.push(ok("work_cancel", true, "")); }
+    Err(e) => { lines.push(ok("work_cancel", false, core::error_message(e))); }
+  }
+  match channel::work_cancel("devtest-periodic") {
+    Ok(_) => { lines.push(ok("work_cancel periodic", true, "")); }
+    Err(e) => { lines.push(ok("work_cancel periodic", false, core::error_message(e))); }
+  }
+
+  // Back: taken, then given back. No press is simulated here, only the switch.
+  match channel::back_take(true) {
+    Ok(_) => { lines.push(ok("back_take on", true, "")); }
+    Err(e) => { lines.push(ok("back_take on", false, core::error_message(e))); }
+  }
+  match channel::back_take(false) {
+    Ok(_) => { lines.push(ok("back_take off", true, "")); }
+    Err(e) => { lines.push(ok("back_take off", false, core::error_message(e))); }
+  }
+
+  // The live camera: open, wait for a frame, pull it, take a still, close. The size comes back from
+  // the reply rather than being assumed, because the device may not advertise the one we asked for.
+  match channel::camera_open(320, 240) {
+    Ok(t) => {
+      lines.push(ok("camera_open", true, t));
+      var waited: int64 = 0;
+      var seqline = "";
+      while waited < 6000 {
+        match channel::camera_seq() {
+          Ok(s2) => { seqline = s2; if !string::contains(s2, " 0 ") { break; } }
+          Err(e) => { seqline = core::error_message(e); break; }
+        }
+        android::sleep_ms(200);
+        waited += 200;
+      }
+      lines.push(ok("camera_seq", string::contains(seqline, " ") && !string::contains(seqline, " 0 "), seqline));
+      match channel::camera_grab("frame.rgba") {
+        Ok(g) => { lines.push(ok("camera_grab", true, g)); }
+        Err(e) => { lines.push(ok("camera_grab", false, core::error_message(e))); }
+      }
+      match channel::camera_still("still.jpg") {
+        Ok(st) => { lines.push(ok("camera_still", true, st)); }
+        Err(e) => { lines.push(ok("camera_still", false, core::error_message(e))); }
+      }
+      match channel::camera_close() {
+        Ok(_) => { lines.push(ok("camera_close", true, "")); }
+        Err(e) => { lines.push(ok("camera_close", false, core::error_message(e))); }
+      }
+    }
+    Err(e) => {
+      // No permission, no camera, or the device is busy: one line that says which, not a crash.
+      lines.push(ok("camera_open", false, core::error_message(e)));
+    }
+  }
+
+  // save_document launches the system dialog, so the example does not call it: a dialog nobody taps
+  // would leave the program waiting. The device script drives that one directly.
+
+  var i: uint64 = 0;
+  while i < lines.len() {
+    print(lines[i]);
+    i += 1;
+  }
+  print("ruu-side ok");
+}
