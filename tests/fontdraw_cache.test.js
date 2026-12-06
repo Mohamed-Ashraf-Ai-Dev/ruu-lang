@@ -1,7 +1,7 @@
 // The two fontdraw cache hazards, pinned by a test so they cannot drift silently.
 //
 // 1. A run too big for the canvas is not cached at all: fontdraw::draw falls back to
-//    shape::draw_rtl every call, so a label wider than the surface re-rasterizes on every frame.
+//    shapedraw::draw_rtl every call, so a label wider than the surface re-rasterizes on every frame.
 //    Nothing in the API says so, and a HUD would never attribute 30 ms per frame to the text.
 // 2. The cache has no bound and no eviction: every distinct (string, size, colour) pushes one
 //    rasterized image and keeps it. A score, timer or countdown bakes and stores one per frame.

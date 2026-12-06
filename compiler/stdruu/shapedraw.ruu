@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// shapedraw: draw shaped text onto a gfx canvas. The layout is shape.ruu's (pure Ruu, builds on
+// every backend); this module adds the CPU glyph fill, which needs gfx and paths and so only builds
+// where those do (the llvm targets). draw_rtl, draw_ltr, draw_paragraph_ltr and draw_paragraph_rtl
+// lived in shape.ruu before the split; the code and the ink are unchanged.
+import ttf;
+import paths;
+import gfx;
+import shape;
+
+// Translate a fixed-point path by (dx, dy) in place.
+fn translate(p: &mut paths::Path, dx: int64, dy: int64) {
+  var i: uint64 = 0;
+  while i < p.xs.len() {
+    p.xs[i] = p.xs[i] + dx;
+    p.ys[i] = p.ys[i] + dy;
+    i += 1;
+  }
+}
+
+fn draw_gid_at(c: &mut gfx::Canvas, f: &ttf::Font, gid: int64, x_fp: int64, y_base_fp: int64, px: int64, color: uint32) {
+  var p = ttf::glyph_path(f, gid, px);
+  translate(&mut p, x_fp, y_base_fp);
+  if gid == 0 && p.xs.len() == 0 {
+    // Synthesized .notdef: the subset's glyph 0 can be empty, and an unmapped codepoint must
+    // draw a visible placeholder, never nothing. A hollow box the width of the advance.
+    let x = (x_fp / 256) as int32;
+    let yb = (y_base_fp / 256) as int32;
+    let w = (ttf::advance_fp(f, 0, px) / 256) as int32;
+    let h = ttf::cap_px(f, px) as int32;
+    if w > 2 && h > 2 {
+      gfx::hline(c, x + 1, yb - h, w - 2, color);
+      gfx::hline(c, x + 1, yb - 1, w - 2, color);
+      gfx::vline(c, x + 1, yb - h, h - 1, color);
+      gfx::vline(c, x + w - 2, yb - h, h - 1, color);
+    }
+    return;
+  }
+  paths::fill_nonzero(c, &p, color);
+}
+
+// Draw a right-anchored RTL line: layout_rtl + the CPU glyph draw.
+pub fn draw_rtl(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) {
+  let lay = shape::layout_rtl(f, s, x_right, y_base, px);
+  var i: uint64 = 0;
+  while i < lay.len() {
+    draw_gid_at(c, f, lay[i], lay[i + 1], lay[i + 2], px, color);
+    i += 3;
+  }
+}
+
+// Draw a left-anchored LTR line: layout_ltr + the CPU glyph draw.
+pub fn draw_ltr(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_left: int64, y_base: int64, px: int64, color: uint32) {
+  let lay = shape::layout_ltr(f, s, x_left, y_base, px);
+  var i: uint64 = 0;
+  while i < lay.len() {
+    draw_gid_at(c, f, lay[i], lay[i + 1], lay[i + 2], px, color);
+    i += 3;
+  }
+}
+
+// Draw a word-wrapped LTR paragraph, left-anchored; y_base is the first baseline.
+pub fn draw_paragraph_ltr(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_left: int64, y_base: int64, max_w: int64, px: int64, line_h: int64, color: uint32) {
+  let lines = shape::wrap_ltr(f, s, px, max_w);
+  var i: int64 = 0;
+  while i < lines.len() as int64 {
+    draw_ltr(c, f, lines[i as uint64], x_left, y_base + i * line_h, px, color);
+    i += 1;
+  }
+}
+
+// Draw a word-wrapped RTL paragraph, right-anchored; y_base is the first baseline.
+pub fn draw_paragraph_rtl(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: int64, y_base: int64, max_w: int64, px: int64, line_h: int64, color: uint32) {
+  let lines = shape::wrap_rtl(f, s, px, max_w);
+  var i: int64 = 0;
+  while i < lines.len() as int64 {
+    draw_rtl(c, f, lines[i as uint64], x_right, y_base + i * line_h, px, color);
+    i += 1;
+  }
+}

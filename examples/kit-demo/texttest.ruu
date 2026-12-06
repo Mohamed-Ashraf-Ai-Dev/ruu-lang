@@ -5,7 +5,7 @@
 // silently. Run: ruu run examples/kit-demo/texttest.ruu (host), prints INK-OK or INK-FAIL.
 
 import kit;
-import kittext;
+import shapedraw;
 import kitfont;
 import ttf;
 import shape;
@@ -44,7 +44,7 @@ fn main() {
   var i: uint64 = 0;
   while i < cs.len() {
     gfx::clear(&mut c, white);
-    shape::draw_ltr(&mut c, &fk.f, cs[i], 10 * 256, base, px, black);
+    shapedraw::draw_ltr(&mut c, &fk.f, cs[i], 10 * 256, base, px, black);
     let cp = 32 + (i as int64);
     let w = (ttf::advance_fp(&fk.f, ttf::glyph_id(&fk.f, cp), px) + 255) / 256 + 4;
     if cs[i] != " " {
@@ -59,7 +59,7 @@ fn main() {
   i = 0;
   while i < ligs.len() {
     gfx::clear(&mut c, white);
-    shape::draw_ltr(&mut c, &fk.f, ligs[i], 10 * 256, base, px, black);
+    shapedraw::draw_ltr(&mut c, &fk.f, ligs[i], 10 * 256, base, px, black);
     let w = (shape::measure_ltr(&fk.f, ligs[i], px) + 255) / 256 + 4;
     if ink_in(&c, 10, 30, 10 + w, 100) == 0 { print("INK-FAIL lig " + ligs[i]); fails += 1; }
     i += 1;
@@ -70,11 +70,11 @@ fn main() {
   if wfi <= wnd { print("INK-FAIL lig width finds<=nds"); fails += 1; }
   // accented Latin (outside the subset): must draw .notdef ink, not nothing
   gfx::clear(&mut c, white);
-  shape::draw_ltr(&mut c, &fk.f, "ÀéîõÇ", 10 * 256, base, px, black);
+  shapedraw::draw_ltr(&mut c, &fk.f, "ÀéîõÇ", 10 * 256, base, px, black);
   if ink_in(&c, 10, 30, 200, 100) == 0 { print("INK-FAIL accented notdef"); fails += 1; }
   // Arabic via the RTL font
   gfx::clear(&mut c, white);
-  shape::draw_rtl(&mut c, &fk.fr, "العربية", 300 * 256, base, px, black);
+  shapedraw::draw_rtl(&mut c, &fk.fr, "العربية", 300 * 256, base, px, black);
   if ink_in(&c, 10, 30, 310, 100) == 0 { print("INK-FAIL arabic"); fails += 1; }
   if fails == 0 { print("INK-OK"); } else { print("INK-FAILS=" + to_string(fails)); }
 }

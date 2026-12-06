@@ -5,6 +5,7 @@
 import gfx;
 import kit;
 import kittext;
+import shapedraw;
 import kitfont;
 import ttf;
 import font_plex;
@@ -79,12 +80,12 @@ fn hand_rtl(f: ttf::Font, fr: ttf::Font, first: string, second: string) -> strin
   let base: int64 = 40 * 256;
   var at: int64 = xr;
   if len(first) > 0 {
-    shape::draw_rtl(&mut c, &fr, first, at, base, 24, 16777215);
+    shapedraw::draw_rtl(&mut c, &fr, first, at, base, 24, 16777215);
     at = at - shape::measure_rtl(&fr, first, 24);
   }
   if len(second) > 0 {
     let w2: int64 = shape::measure_ltr(&f, second, 24);
-    shape::draw_ltr(&mut c, &f, second, at - w2, base, 24, 16777215);
+    shapedraw::draw_ltr(&mut c, &f, second, at - w2, base, 24, 16777215);
   }
   return fb_hash(&c);
 }

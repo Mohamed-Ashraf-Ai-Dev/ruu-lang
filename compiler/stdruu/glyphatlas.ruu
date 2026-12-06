@@ -23,7 +23,7 @@
 //
 // Quantization: a cached bitmap is placed on whole pixels, so a pen position that falls between
 // pixels lands on the nearest one instead of being antialiased there. Text drawn at fractional
-// positions is up to half a pixel off compared with shape::draw_rtl; text at whole positions matches.
+// positions is up to half a pixel off compared with shapedraw::draw_rtl; text at whole positions matches.
 //
 // Cost reporting is part of the API (stats) because a cache that cannot say what it holds cannot be
 // argued about: glyphs baked, layouts held, bytes, and the last draw split into layout and raster.

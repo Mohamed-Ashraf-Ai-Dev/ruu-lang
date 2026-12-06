@@ -30,6 +30,7 @@ import gfx;
 import comp;
 import ttf;
 import shape;
+import shapedraw;
 import sprite;
 import gpu;
 
@@ -133,7 +134,7 @@ fn cache_run(t: &mut Text, c: &mut gfx::Canvas, s: string, px: int64, color: uin
   return (t.imgs.len() - 1) as int64;
 }
 
-// Draws a right-anchored RTL line with its baseline at y, exactly like shape::draw_rtl, and returns
+// Draws a right-anchored RTL line with its baseline at y, exactly like shapedraw::draw_rtl, and returns
 // the width in fp. The first call for a (string, size, color) rasterizes; later calls blit.
 pub fn draw(t: &mut Text, c: &mut gfx::Canvas, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) -> int64 {
   if px <= 0 || len(s) == 0 { return 0; }
@@ -141,7 +142,7 @@ pub fn draw(t: &mut Text, c: &mut gfx::Canvas, s: string, x_right: int64, y_base
   if slot < 0 {
     // Too big to cache without a scratch strip that fits: draw it straight, and say nothing about it
     // being cached, because it is not.
-    shape::draw_rtl(c, &t.font, s, x_right * 256, y_base * 256, px, color);
+    shapedraw::draw_rtl(c, &t.font, s, x_right * 256, y_base * 256, px, color);
     return shape::measure_rtl(&t.font, s, px);
   }
   let i = slot as uint64;
@@ -256,7 +257,7 @@ pub fn draw_atlas(t: &mut Text, a: &mut Atlas, b: &mut sprite::Batch, c: &mut gf
   if px <= 0 || len(s) == 0 { return 0; }
   let slot = cache_run(t, c, s, px, color);
   if slot < 0 {
-    shape::draw_rtl(c, &t.font, s, x_right * 256, y_base * 256, px, color);
+    shapedraw::draw_rtl(c, &t.font, s, x_right * 256, y_base * 256, px, color);
     return shape::measure_rtl(&t.font, s, px);
   }
   let i = slot as uint64;
@@ -303,7 +304,7 @@ fn bake(c: &mut gfx::Canvas, t: &Text, s: string, w: int64, h: int64, base: int6
   let solid = gfx::with_alpha(color, 255);
   // Pass one: over black.
   gfx::px_fill_rect(c, sx, sy, sx + w as int32, sy + h as int32, gfx::rgb(0, 0, 0));
-  shape::draw_rtl(c, &t.font, s, (sx as int64 + w - 1) * 256, (sy as int64 + base) * 256, px, solid);
+  shapedraw::draw_rtl(c, &t.font, s, (sx as int64 + w - 1) * 256, (sy as int64 + base) * 256, px, solid);
   var black: Vec<uint32> = Vec::new();
   j = 0;
   while j < w * h {
@@ -312,7 +313,7 @@ fn bake(c: &mut gfx::Canvas, t: &Text, s: string, w: int64, h: int64, base: int6
   }
   // Pass two: over white.
   gfx::px_fill_rect(c, sx, sy, sx + w as int32, sy + h as int32, gfx::rgb(255, 255, 255));
-  shape::draw_rtl(c, &t.font, s, (sx as int64 + w - 1) * 256, (sy as int64 + base) * 256, px, solid);
+  shapedraw::draw_rtl(c, &t.font, s, (sx as int64 + w - 1) * 256, (sy as int64 + base) * 256, px, solid);
   var white: Vec<uint32> = Vec::new();
   j = 0;
   while j < w * h {

@@ -7,7 +7,7 @@
 // any shaping, joining, mirroring, hiding or mark-placement regression changes the hash.
 // Run: ruu build examples/kit-demo-ar/inktest.ruu --backend=llvm --link=<shim> && ./program
 import ttf;
-import shape;
+import shapedraw;
 import gfx;
 import font_data;
 
@@ -41,7 +41,7 @@ fn main() {
   var i: uint64 = 0;
   while i < lines.len() {
     let base = (70 + (i as int64) * 66) * 256;
-    shape::draw_rtl(&mut c, &f, lines[i], 970 * 256, base, px, black);
+    shapedraw::draw_rtl(&mut c, &f, lines[i], 970 * 256, base, px, black);
     i += 1;
   }
   // dump P2 PGM to stdout; the test hashes the pixels.

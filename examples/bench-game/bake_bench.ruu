@@ -4,6 +4,7 @@ import gfx;
 import comp;
 import ttf;
 import shape;
+import shapedraw;
 import fontdraw;
 import font_data;
 
@@ -48,7 +49,7 @@ fn main() {
   gfx::px_fill_rect(&mut c, 0, sy, w as int32, sy + h as int32, gfx::rgb(0, 0, 0));
   let ms_fill1 = time::now_millis() - t0;
   t0 = time::now_millis();
-  shape::draw_rtl(&mut c, &t.font, WORD, (w - 1) * 256, (sy as int64 + base) * 256, px, solid);
+  shapedraw::draw_rtl(&mut c, &t.font, WORD, (w - 1) * 256, (sy as int64 + base) * 256, px, solid);
   let ms_pass1 = time::now_millis() - t0;
 
   // 3. read the black pass back
@@ -63,7 +64,7 @@ fn main() {
   gfx::px_fill_rect(&mut c, 0, sy, w as int32, sy + h as int32, gfx::rgb(255, 255, 255));
   let ms_fill2 = time::now_millis() - t0;
   t0 = time::now_millis();
-  shape::draw_rtl(&mut c, &t.font, WORD, (w - 1) * 256, (sy as int64 + base) * 256, px, solid);
+  shapedraw::draw_rtl(&mut c, &t.font, WORD, (w - 1) * 256, (sy as int64 + base) * 256, px, solid);
   let ms_pass2 = time::now_millis() - t0;
 
   // 5. read the white pass back

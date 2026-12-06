@@ -1,13 +1,13 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // fontdraw on screen: the same shaped word drawn once to bake it, then 20 times from the cache, and
-// the cached draw checked against shape::draw_rtl pixel by pixel over the word's own area.
+// the cached draw checked against shapedraw::draw_rtl pixel by pixel over the word's own area.
 //
 // Arithmetic: time::now_millis() is whole milliseconds. per = (after - before) * 100 / 20 is
 // hundredths of a millisecond per cached draw, printed as hundredths / 100 with two decimals.
 import gfx;
 import comp;
 import ttf;
-import shape;
+import shapedraw;
 import fontdraw;
 import font_data;
 
@@ -72,7 +72,7 @@ fn main() {
   let per = (time::now_millis() - t0) * 100 / 20;
   // The cached draw against the shaped draw straight onto the same cleared canvas.
   gfx::clear(&mut c, gfx::rgb(16, 18, 26));
-  shape::draw_rtl(&mut c, &t.font, WORD, 1040, 400, PX, ink);
+  shapedraw::draw_rtl(&mut c, &t.font, WORD, 1040, 400, PX, ink);
   let direct = grab(&c, 500, 250, 1080, 520);
   gfx::clear(&mut c, gfx::rgb(16, 18, 26));
   fontdraw::draw(&mut t, &mut c, WORD, 1040, 400, PX, ink);
@@ -104,7 +104,7 @@ fn main() {
   fontdraw::draw(&mut t, &mut c, WORD, 1040, 700, 160, ink);
   gfx::draw_text(&mut c, to_string(per) + " hundredths of ms per cached draw at 96 px", 30, 800, 2, dim);
   gfx::draw_text(&mut c, "bake " + to_string(bake_ms) + " ms, then " + to_string(fontdraw::cached(&t)) + " runs cached", 30, 860, 2, dim);
-  gfx::draw_text(&mut c, "max channel delta vs shape::draw_rtl: " + to_string(maxd), 30, 920, 2, dim);
+  gfx::draw_text(&mut c, "max channel delta vs shapedraw::draw_rtl: " + to_string(maxd), 30, 920, 2, dim);
   unsafe {
     ruu_gfx_blit(0, 0);
     ruu_gfx_swap();

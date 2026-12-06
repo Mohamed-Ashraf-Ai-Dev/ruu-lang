@@ -19,6 +19,7 @@ import kitscroll;
 import kitscrolldraw;
 import kitbutton;
 import kittext;
+import bidi;
 import kitfont;
 import touch;
 import channel;
@@ -190,7 +191,7 @@ fn selftest() {
   print("cjk_itemize=" + kitfont::itemize_fonts(&fk, "中文 漢字"));
   print("content_h=" + to_string(sc.content_h) + " max_off=" + to_string(kitscroll::max_offset(&sc)));
   print("toggle=" + to_string(chrome.children[0].children[1].rect.x) + "," + to_string(chrome.children[0].children[1].rect.y));
-  print("rtl_x=" + to_string(content.children[15].children[0].rect.x) + " ar_rtl=" + to_string(kittext::is_rtl("العربية")));
+  print("rtl_x=" + to_string(content.children[15].children[0].rect.x) + " ar_rtl=" + to_string(bidi::is_rtl("العربية")));
 
   // drag the list up by 80px: down, two moves, up (slow => no fling)
   let vp = kitscroll::viewport(&sc);

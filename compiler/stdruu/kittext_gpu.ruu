@@ -2,7 +2,7 @@
 // kittext_gpu: Android-side adapter that plugs the real text stack into kit.
 //   - metrics: kittext::Metrics filled from the font through shape::measure_ltr / measure_rtl
 //     (kerning, ligatures and Arabic shaping included in every number);
-//   - drawing: kittext::Run lists drawn either by the CPU shaper (shape::draw_ltr/draw_rtl,
+//   - drawing: kittext::Run lists drawn either by the CPU shaper (shapedraw::draw_ltr/draw_rtl,
 //     software canvas) or as tinted atlas quads (text_gpu);
 //   - GPU clip bracket for kitscroll viewports (gpu::set_clip).
 // kit.ruu itself never imports this: an app that wants real text imports it and passes the
@@ -26,6 +26,8 @@
 
 import kit;
 import kittext;
+import bidi;
+import shapedraw;
 import ttf;
 import shape;
 import gfx;
@@ -48,7 +50,7 @@ pub fn build_metrics(f: &ttf::Font, px: int64, texts: &Vec<string>) -> kittext::
   var k: uint64 = 0;
   while k < texts.len() {
     var w: int64 = 0;
-    if kittext::is_rtl(texts[k]) { w = shape::measure_rtl(f, texts[k], px); }
+    if bidi::is_rtl(texts[k]) { w = shape::measure_rtl(f, texts[k], px); }
     else { w = shape::measure_ltr(f, texts[k], px); }
     kittext::set_text_width(&mut m, texts[k], ceil_fp(w));
     k += 1;
@@ -73,9 +75,9 @@ pub fn draw_runs_cpu(c: &mut gfx::Canvas, f: &ttf::Font, runs: &Vec<kittext::Run
   while i < runs.len() {
     let base = (runs[i].y + (runs[i].h - px) / 2 + px * 4 / 5) * 256;
     if runs[i].rtl {
-      shape::draw_rtl(c, f, runs[i].text, (runs[i].x + runs[i].w) * 256, base, px, pack(runs[i].fg));
+      shapedraw::draw_rtl(c, f, runs[i].text, (runs[i].x + runs[i].w) * 256, base, px, pack(runs[i].fg));
     } else {
-      shape::draw_ltr(c, f, runs[i].text, runs[i].x * 256, base, px, pack(runs[i].fg));
+      shapedraw::draw_ltr(c, f, runs[i].text, runs[i].x * 256, base, px, pack(runs[i].fg));
     }
     i += 1;
   }

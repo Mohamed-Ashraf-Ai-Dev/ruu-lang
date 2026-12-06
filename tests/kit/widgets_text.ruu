@@ -1,5 +1,6 @@
 import kit;
 import kittext;
+import bidi;
 
 fn dump(r: &kit::Rect) -> string {
   return to_string(r.x) + "," + to_string(r.y) + "," + to_string(r.w) + "x" + to_string(r.h);
@@ -57,7 +58,7 @@ fn main() {
   walk(&c, &mut sc);
   print("layout_c=" + sc);
   // 4. rtl detection and run collection
-  print("rtl=" + to_string(kittext::is_rtl("العربية")) + " ltr=" + to_string(kittext::is_rtl("hello")) + " mixed=" + to_string(kittext::is_rtl("ab مرحبا")));
+  print("rtl=" + to_string(bidi::is_rtl("العربية")) + " ltr=" + to_string(bidi::is_rtl("hello")) + " mixed=" + to_string(bidi::is_rtl("ab مرحبا")));
   let runs = kittext::collect_runs(&c);
   print("runs=" + to_string(runs.len()) + " first=" + runs[0].text + " w=" + to_string(runs[0].w));
   // 5. mute / unmute round trip

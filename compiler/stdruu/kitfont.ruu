@@ -5,7 +5,7 @@
 // subset (font_plex; OFL 1.1, docs/fonts/OFL-ibm-plex.txt) for LTR text and the embedded
 // Amiri subset (font_data) for RTL text, builds kittext::Metrics from the fonts' true
 // advances (shape::measure_ltr/rtl, so kerning and shaping are in the numbers) and draws
-// each text run with analytic AA (shape::draw_ltr/rtl) onto the same gfx canvas the boxes
+// each text run with analytic AA (shapedraw::draw_ltr/rtl) onto the same gfx canvas the boxes
 // were drawn into. Text edges are deterministically smoothed by that AA, not bit-identical
 // to a GPU framebuffer. kitdraw's bitmap font stays as the fallback: when build() reports
 // ok=false the caller draws text leaves unmuted through kitdraw.
@@ -21,6 +21,8 @@
 import kit;
 import sysfont;
 import kittext;
+import bidi;
+import shapedraw;
 import ttf;
 import shape;
 import gfx;
@@ -213,7 +215,7 @@ pub fn draw_rtl_chain(k: &FontKit, c: &mut gfx::Canvas, t: string, x_right_fp: i
   if rs.len() <= 1 {
     var fi: uint64 = 0;
     if rs.len() == 1 { fi = rs[0].font as uint64; }
-    shape::draw_rtl(c, &ch[fi], t, x_right_fp, base, px, color);
+    shapedraw::draw_rtl(c, &ch[fi], t, x_right_fp, base, px, color);
     return;
   }
   var xr = x_right_fp;
@@ -221,7 +223,7 @@ pub fn draw_rtl_chain(k: &FontKit, c: &mut gfx::Canvas, t: string, x_right_fp: i
   while i < rs.len() {
     let sub = run_text(&cps, rs[i].start, rs[i].start + rs[i].len);
     let fi = rs[i].font as uint64;
-    shape::draw_rtl(c, &ch[fi], sub, xr, base, px, color);
+    shapedraw::draw_rtl(c, &ch[fi], sub, xr, base, px, color);
     xr = xr - shape::measure_rtl(&ch[fi], sub, px);
     i += 1;
   }
@@ -244,7 +246,7 @@ pub fn draw_ltr_chain(k: &FontKit, c: &mut gfx::Canvas, t: string, x_fp: int64, 
   if rs.len() <= 1 {
     var fi: uint64 = 0;
     if rs.len() == 1 { fi = rs[0].font as uint64; }
-    shape::draw_ltr(c, &ch[fi], t, x_fp, base, px, color);
+    shapedraw::draw_ltr(c, &ch[fi], t, x_fp, base, px, color);
     return;
   }
   var at = x_fp;
@@ -252,7 +254,7 @@ pub fn draw_ltr_chain(k: &FontKit, c: &mut gfx::Canvas, t: string, x_fp: int64, 
   while i < rs.len() {
     let sub = run_text(&cps, rs[i].start, rs[i].start + rs[i].len);
     let fi = rs[i].font as uint64;
-    shape::draw_ltr(c, &ch[fi], sub, at, base, px, color);
+    shapedraw::draw_ltr(c, &ch[fi], sub, at, base, px, color);
     at = at + ceil_fp(shape::measure_ltr(&ch[fi], sub, px)) * 256;
     i += 1;
   }
@@ -290,7 +292,7 @@ fn fill(k: &mut FontKit, root: &kit::Box, lh_title: int64) {
     if is_title(k, texts[i]) { px = k.ty_title; lh = lh_title; }
     if lh <= 0 { lh = ttf::ascent_px(&k.f, px) + ttf::descent_px(&k.f, px); }
     var w: int64 = 0;
-    if kittext::is_rtl(texts[i]) && k.ok_rtl { w = shape::measure_rtl(&k.fr, texts[i], px); }
+    if bidi::is_rtl(texts[i]) && k.ok_rtl { w = shape::measure_rtl(&k.fr, texts[i], px); }
     else { w = shape::measure_ltr(&k.f, texts[i], px); }
     kittext::set_text_metrics(&mut k.m, texts[i], ceil_fp(w), lh);
     i += 1;

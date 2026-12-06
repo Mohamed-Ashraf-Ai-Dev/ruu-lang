@@ -26,6 +26,7 @@ import gpu;
 import comp;
 import ttf;
 import shape;
+import shapedraw;
 import font_data;
 import text_gpu;
 import kit;
@@ -379,7 +380,7 @@ fn draw_label(c: &mut gfx::Canvas, f: &ttf::Font, cell: kit::Rect, s: string, co
   // draw_ltr takes fixed-point (1/256 px) coordinates, like the rest of the shaper: passing
   // plain pixels drew every label at the top-left corner, where the last one drawn covered
   // the rest. The big text has always multiplied by 256 here; the labels did not.
-  shape::draw_ltr(c, f, s, r.x * 256, base * 256, px, col);
+  shapedraw::draw_ltr(c, f, s, r.x * 256, base * 256, px, col);
 }
 
 // The grid's labels, in one table: the drawing loop and the check loop both read it, so an
@@ -838,8 +839,8 @@ fn main() {
   gfx::clear_clip(&mut c);
   // the outline-text element: LTR on the left of its cell, RTL on the right, both from the atlas
   // in the GPU pass
-  shape::draw_ltr(&mut c, &fnt, "Ruu GPU", tx1, ty1, tpx, tcol);
-  shape::draw_rtl(&mut c, &fnt, "العربية", tx2, ty2, tpx, tcol);
+  shapedraw::draw_ltr(&mut c, &fnt, "Ruu GPU", tx1, ty1, tpx, tcol);
+  shapedraw::draw_rtl(&mut c, &fnt, "العربية", tx2, ty2, tpx, tcol);
   // every element is named, in the cell it belongs to
   draw_all_labels(&mut c, &fnt, &sgrid, tcol, lpx);
   // ---- kit widget scene (the post-gpu4 UI path): flexbox layout, a themed card with a

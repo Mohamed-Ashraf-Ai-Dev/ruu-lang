@@ -712,6 +712,23 @@ nothing traps. When a real font is loaded the native `text::` shaper (HarfBuzz) 
 one to use: kerning, mark positioning and glyph ids come from the font. Drawing the shaped
 glyphs needs a font engine, which stays native-only (see `GFX.md`).
 
+## Bundled Ruu modules: `bidi`, `shape`, `shapedraw`
+
+Three modules carry the text layout that `text::` does natively, written in Ruu so the shaping
+and the numbers are the same wherever they run. They answer data, not handles (`text::` answers
+handles and needs the llvm backend).
+
+`bidi` (no imports): `is_rtl(t)`, `para_dir(cps)`, `bidi_levels(cps)`, `mirror_rtl(cps, levels)`,
+`display_order(cps)`, `mirror_of(cp)`, `bidi_hidden(cp)`. These were `kittext::` functions.
+
+`shape` (imports `ttf` and `bidi`): `layout_rtl`, `layout_ltr` (a `Vec<int64>` of gid, x, y
+triples in 1/256 px), `measure_rtl`, `measure_ltr`, `wrap_ltr`, `wrap_rtl`, `shape_arabic`,
+`codepoints`. It no longer draws.
+
+`shapedraw` (imports `shape`, `gfx`, `paths`; llvm targets only): `draw_rtl`, `draw_ltr`,
+`draw_paragraph_ltr`, `draw_paragraph_rtl`. These were `shape::draw_*`; the ink is byte-identical.
+A program that still calls `shape::draw_ltr` fails to compile with a located unknown-function error.
+
 ## Bundled Ruu modules: `text`, `vecs`
 
 Two more libraries ship with the compiler, written in Ruu on top of the natives above, so they

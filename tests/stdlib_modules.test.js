@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-const SURFACE = new Set(['fontdraw', 'gsub', 'itemize', 'kitdraw', 'kitfont', 'kitscrolldraw', 'kittext_gpu', 'shape', 'sprite', 'sysfont', 'ttf']);
+const SURFACE = new Set(['fontdraw', 'gsub', 'itemize', 'kitdraw', 'kitfont', 'kitscrolldraw', 'kittext_gpu', 'shapedraw', 'sprite', 'sysfont', 'ttf']);
 const dir = mkdtempSync(join(tmpdir(), 'ruu-modules-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 

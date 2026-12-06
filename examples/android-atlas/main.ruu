@@ -11,7 +11,7 @@
 // fast time and no pixels, so the ink count is what makes the timings a result.
 import gfx;
 import ttf;
-import shape;
+import shapedraw;
 import glyphatlas;
 import font_data;
 
@@ -173,12 +173,12 @@ fn main() {
   let ink_word = ink(&c, bgc, 300, 250, 1060, 460);
   let ink_mixed = ink(&c, bgc, 300, 530, 1060, 660);
   let ink_unknown = ink(&c, bgc, 300, 850, 1060, 980);
-  // What a program pays before its first frame if it draws plain while the atlas is baked: shape::draw_rtl,
+  // What a program pays before its first frame if it draws plain while the atlas is baked: shapedraw::draw_rtl,
   // no cache, every frame.
   let pl0 = time::now_millis();
   var pn: int64 = 0;
   while pn < 20 {
-    shape::draw_rtl(&mut c, &a.font, WORD, 1040 * 256, 1800 * 256, 160, inkc);
+    shapedraw::draw_rtl(&mut c, &a.font, WORD, 1040 * 256, 1800 * 256, 160, inkc);
     pn += 1;
   }
   let plain_hundredths = (time::now_millis() - pl0) * 100 / 20;

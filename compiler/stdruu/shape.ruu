@@ -18,12 +18,10 @@
 // shaping (zero advance, no ink; joining already happened inside GSUB). Arabic runs
 // shape through the GSUB port (gsub.ruu); Latin runs keep the ligature walk.
 import ttf;
-import paths;
-import gfx;
 import arabic_data;
 import liga_data;
 import gsub;
-import kittext;
+import bidi;
 
 fn byte_at(b: bytes, i: int64) -> int64 {
   match binary::get(b, i as uint64) {
@@ -225,37 +223,6 @@ fn mirror_of(cp: int64) -> int64 {
   return cp;
 }
 
-// Translate a fixed-point path by (dx, dy) in place.
-fn translate(p: &mut paths::Path, dx: int64, dy: int64) {
-  var i: uint64 = 0;
-  while i < p.xs.len() {
-    p.xs[i] = p.xs[i] + dx;
-    p.ys[i] = p.ys[i] + dy;
-    i += 1;
-  }
-}
-
-fn draw_gid_at(c: &mut gfx::Canvas, f: &ttf::Font, gid: int64, x_fp: int64, y_base_fp: int64, px: int64, color: uint32) {
-  var p = ttf::glyph_path(f, gid, px);
-  translate(&mut p, x_fp, y_base_fp);
-  if gid == 0 && p.xs.len() == 0 {
-    // Synthesized .notdef: the subset's glyph 0 can be empty, and an unmapped codepoint must
-    // draw a visible placeholder, never nothing. A hollow box the width of the advance.
-    let x = (x_fp / 256) as int32;
-    let yb = (y_base_fp / 256) as int32;
-    let w = (ttf::advance_fp(f, 0, px) / 256) as int32;
-    let h = ttf::cap_px(f, px) as int32;
-    if w > 2 && h > 2 {
-      gfx::hline(c, x + 1, yb - h, w - 2, color);
-      gfx::hline(c, x + 1, yb - 1, w - 2, color);
-      gfx::vline(c, x + 1, yb - h, h - 1, color);
-      gfx::vline(c, x + w - 2, yb - h, h - 1, color);
-    }
-    return;
-  }
-  paths::fill_nonzero(c, &p, color);
-}
-
 // Marks that sit below their base (for the centered fallback).
 fn mark_below(cp: int64) -> bool {
   if cp == 1613 { return true; }   // tanween kasr
@@ -280,13 +247,13 @@ fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int6
   var out: Vec<int64> = Vec::new();   // triples: gid, x_fp, y_fp
   let cps = codepoints(s);
   let n = cps.len() as int64;
-  let lv = kittext::bidi_levels(&cps);
-  let mc = kittext::mirror_rtl(&cps, &lv);
+  let lv = bidi::bidi_levels(&cps);
+  let mc = bidi::mirror_rtl(&cps, &lv);
   // default ignorables in this line hide after shaping: zero advance, no ink
   var hidg: Vec<int64> = Vec::new();
   var i: int64 = 0;
   while i < n {
-    if kittext::bidi_hidden(mc[i as uint64]) { hidg.push(ttf::glyph_id(f, mc[i as uint64])); }
+    if bidi::bidi_hidden(mc[i as uint64]) { hidg.push(ttf::glyph_id(f, mc[i as uint64])); }
     i += 1;
   }
   let gs = gsub::find_table(f.data, 1196643650);   // 'GSUB'
@@ -334,7 +301,7 @@ fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int6
       var k = a;
       while k < b {
         let cp = mc[k as uint64];
-        if kittext::bidi_hidden(cp) { k += 1; }
+        if bidi::bidi_hidden(cp) { k += 1; }
         else {
           var g: int64 = 0 - 1;
           var used: int64 = 1;
@@ -451,17 +418,6 @@ pub fn layout_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: i
   return lay_rtl(f, s, x_right, y_base, px).g;
 }
 
-// Draw a right-anchored RTL line: layout_rtl + the CPU glyph draw.
-pub fn draw_rtl(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) {
-  let lay = layout_rtl(f, s, x_right, y_base, px);
-  var i: uint64 = 0;
-  while i < lay.len() {
-    draw_gid_at(c, f, lay[i], lay[i + 1], lay[i + 2], px, color);
-    i += 3;
-  }
-}
-
-
 // The glyphs of an LTR line: Latin ligatures resolved through the font's own cmap, then the
 // Amiri subset's ligature table (keyed by codepoint pairs, so it carries its own glyph ids), one
 // glyph per codepoint otherwise.
@@ -497,16 +453,6 @@ pub fn layout_ltr(f: &ttf::Font, s: string, x_left: int64, y_base: int64, px: in
     i += 1;
   }
   return out;
-}
-
-// Draw a left-anchored LTR line: layout_ltr + the CPU glyph draw.
-pub fn draw_ltr(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_left: int64, y_base: int64, px: int64, color: uint32) {
-  let lay = layout_ltr(f, s, x_left, y_base, px);
-  var i: uint64 = 0;
-  while i < lay.len() {
-    draw_gid_at(c, f, lay[i], lay[i + 1], lay[i + 2], px, color);
-    i += 3;
-  }
 }
 
 // Width (fp) of an RTL line: the same layout the draw uses, so the number and the ink agree.
@@ -561,24 +507,4 @@ pub fn wrap_rtl(f: &ttf::Font, s: string, px: int64, max_w: int64) -> Vec<string
   }
   if len(cur) > 0 { lines.push(cur); }
   return lines;
-}
-
-// Draw a word-wrapped LTR paragraph, left-anchored; y_base is the first baseline.
-pub fn draw_paragraph_ltr(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_left: int64, y_base: int64, max_w: int64, px: int64, line_h: int64, color: uint32) {
-  let lines = wrap_ltr(f, s, px, max_w);
-  var i: int64 = 0;
-  while i < lines.len() as int64 {
-    draw_ltr(c, f, lines[i as uint64], x_left, y_base + i * line_h, px, color);
-    i += 1;
-  }
-}
-
-// Draw a word-wrapped RTL paragraph, right-anchored; y_base is the first baseline.
-pub fn draw_paragraph_rtl(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: int64, y_base: int64, max_w: int64, px: int64, line_h: int64, color: uint32) {
-  let lines = wrap_rtl(f, s, px, max_w);
-  var i: int64 = 0;
-  while i < lines.len() as int64 {
-    draw_rtl(c, f, lines[i as uint64], x_right, y_base + i * line_h, px, color);
-    i += 1;
-  }
 }

@@ -7,9 +7,9 @@
 import ttf;
 import gsub;
 import shape;
+import bidi;
 import font_data;
 import corpus_data;
-import kittext;
 
 fn load(chunks: Vec<string>) -> ttf::Font {
   var s = "";
@@ -31,14 +31,14 @@ fn main() {
   var i: uint64 = 0;
   while i < c.len() {
     let cps = shape::codepoints(c[i]);
-    let lv = kittext::bidi_levels(&cps);
-    let mc = kittext::mirror_rtl(&cps, &lv);
+    let lv = bidi::bidi_levels(&cps);
+    let mc = bidi::mirror_rtl(&cps, &lv);
     // hide default ignorables: collect their cmap gids before mc moves into the shaper
     // (GSUB reindexes the buffer, so hiding must match by glyph id, not by position)
     var hidg: Vec<int64> = Vec::new();
     var hj: uint64 = 0;
     while hj < mc.len() {
-      if kittext::bidi_hidden(mc[hj]) { hidg.push(ttf::glyph_id(&f, mc[hj])); }
+      if bidi::bidi_hidden(mc[hj]) { hidg.push(ttf::glyph_id(&f, mc[hj])); }
       hj += 1;
     }
     var gl = gsub::shape_arabic(f.data, g, gd, &f, mc, lang);

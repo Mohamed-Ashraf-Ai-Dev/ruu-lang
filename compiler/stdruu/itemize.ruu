@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
-// itemize: which font draws which character. Bidi decides the order (kittext::bidi_levels,
-// kittext::display_order); this decides the font, one character at a time, over the display
+// itemize: which font draws which character. Bidi decides the order (bidi::bidi_levels,
+// bidi::display_order); this decides the font, one character at a time, over the display
 // string a renderer walks. It never reorders anything: give it the display-order codepoints and
 // the runs it returns are contiguous in that string.
 //
