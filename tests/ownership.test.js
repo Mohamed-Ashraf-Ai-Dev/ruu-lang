@@ -262,3 +262,13 @@ test('an element leaves its container only through the container', () => {
   ok(main(VV + 'let w = v.remove(0); print(to_string(w.len()));'));
 });
 
+test('a write into a value that was moved away is the error, not the later read', () => {
+  const B = 'struct Bag { items: Vec<int32>, n: int32 } ';
+  const M = 'var b = Bag { items: Vec::new(), n: 1 }; let w = b; ';
+  assert.deepEqual(codes(B + main(M + 'b.n = 2; print(to_string(w.n));')), ['E0700']);
+  assert.deepEqual(codes(B + main(M + 'b.n += 1; print(to_string(w.n));')), ['E0700']);
+  // a moved field can be put back, and a moved value can be assigned whole: that is how a value
+  // that was moved out comes back
+  ok(B + main('var b = Bag { items: Vec::new(), n: 1 }; let w = b.items; b.items = Vec::new(); print(to_string(b.items.len()));'));
+  ok(B + main(M + 'b = Bag { items: Vec::new(), n: 2 }; print(to_string(b.n));'));
+});

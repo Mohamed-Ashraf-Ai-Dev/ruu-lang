@@ -792,6 +792,12 @@ class Ownership {
           if (binding) this.ownBorrows(e.target.segments[0], this.storedOrigins(binding));
         }
         if (p && !p.path.startsWith('*')) {
+          // Assigning into a value that was moved away is a write into nothing. The read was caught
+          // and the write was not, which is the kind of hole that becomes visible after a refactor.
+          // Assigning to the moved place itself is still fine: that is how a moved value comes back.
+          if (this.ancestorMoved(p.path)) {
+            return this.report('E0700', `cannot assign to '${p.path}': the value it belongs to was moved`, e.target);
+          }
           if (e.op !== '=') this.readPlace(p.path, e.target, p.ty);
           this.writePlace(p.path, e.target);
         } else {
