@@ -889,7 +889,7 @@ Nothing traps and the parser works in code points, so an Arabic field is never s
 quotes, CRLF, empty and trailing fields, ragged rows, tab and semicolon separators, Arabic fields,
 the quoting decisions, a format/parse round trip, and the header and column readers.
 
-## Bundled Ruu modules: `http`
+## Bundled Ruu modules: `httpmsg`, `http`
 
 An HTTP/1.x reply you can read (`import http;`), with the parser in pure Ruu, so the same bytes give
 the same `Response` on every backend that can build it. `net::http_get` answers the body of a 2xx
@@ -937,13 +937,20 @@ text/plain
 no such page
 ```
 
-The transport is one native, `net::_fetch_raw`, internal to the module: it hands back the reply bytes
-and judges nothing (no status check, no chunked refusal, no UTF-8 check), which is what lets the
-reading live here once instead of once per backend. `net::` needs sockets, and the wasm backend
-refuses a `net::` call at build time, so a program that imports this module does not build for wasm.
-`tests/stdruu/http_parse.ruu` covers the parser with canned replies and no socket;
-`tests/network.test.js` covers the socket path against a local server on the interpreter, the js
-backend and llvm.
+The parser is `httpmsg` (`compiler/stdruu/httpmsg.ruu`), and it has no `net::` call in it, so a wasm
+build imports it, and so does anything that already has the bytes: a fixture, a file, a fetch in the
+browser. `http` is httpmsg plus the transport, one native, `net::_fetch_raw`, internal to the module:
+it hands back the reply bytes and judges nothing (no status check, no chunked refusal, no UTF-8
+check), which is what lets the reading live in httpmsg once instead of once per backend. A program
+that fetches and reads needs one import, `http`; it needs `httpmsg` as well only to name the type in
+its own signatures (`httpmsg::Response`), which is why the two are separate rather than mirrored. A
+malformed reply is `httpmsg::protocol` and a body that is not text is `httpmsg::not_utf8`, whichever
+module the program came in through. `net::` needs sockets and the wasm backend refuses a `net::` call
+at build time, so `import http` does not build for wasm and `import httpmsg` does.
+`tests/stdruu/http_parse.ruu` covers the parser with canned replies and no socket, on all four
+backends; `tests/network.test.js` covers the socket path against a local server on the interpreter,
+the js backend and llvm, and holds both wasm facts: httpmsg builds and parses a reply, http is
+refused by name.
 
 ## Bundled Ruu modules: `unicode`
 
@@ -1171,7 +1178,8 @@ this list is the map, so a module is findable from here.
 - `gl2d`: a 2D sprite library on top of gl. (docs/GL.md)
 - `gl3d`: a small 3D scene library on top of gl: meshes (cube, sphere, plane, cylinder, or your own), a camera ... (docs/GL.md)
 - `glmath`: the small maths the gl libraries need, written in Ruu (the language has no sin or cos of its own). (docs/GL.md)
-- `http`: an HTTP/1.x reply you can read: status, reason, headers in wire order, the body as bytes, chunked decoded, one parser on every backend. (this file)
+- `http`: an HTTP/1.x reply you can read over a socket: `httpmsg` plus the transport, one import. (this file)
+- `httpmsg`: the same reply read from bytes: status, reason, headers in wire order, the body as bytes, chunked decoded, no socket in it, so wasm builds it. (this file)
 - `heap`: a priority queue (binary heap) in plain Ruu: O(log n) push and pop, ties drained in push order, O(n log k) top_k. (this file)
 - `calendar`: civil dates in plain Ruu: day numbers, weekday, month and year arithmetic with clamping, ISO week, format and parse. (this file)
 - `iter`: Lazy iterators, written in Ruu.

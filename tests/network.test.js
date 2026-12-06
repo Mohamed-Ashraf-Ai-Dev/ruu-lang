@@ -176,8 +176,9 @@ fn main() {
 // is Ruu, so every backend that has sockets prints the same lines.
 const HTTP_MODULE = `
 import http;
+import httpmsg;
 
-fn body_of(r: &http::Response) -> string {
+fn body_of(r: &httpmsg::Response) -> string {
   match http::body_text(r) {
     Ok(s) => { return s; }
     Err(e) => { return "[" + e.code + "]"; }
@@ -185,7 +186,7 @@ fn body_of(r: &http::Response) -> string {
   return "";
 }
 
-fn show(r: Result<http::Response>) {
+fn show(r: Result<httpmsg::Response>) {
   match r {
     Ok(res) => { print("status " + to_string(res.status) + " " + res.reason + " body " + body_of(&res)); }
     Err(e) => { print("err " + e.code + ": " + e.message); }
@@ -204,7 +205,7 @@ const HTTP_EXPECT = [
   'status 200 OK body hello world',
   `status 200 OK body POST:ping:127.0.0.1:${PORT}:1.0:ruu:text/plain; charset=utf-8:4`,
   'status 404 Not Found body no',
-  'status 200 OK body [http::not_utf8]',
+  'status 200 OK body [httpmsg::not_utf8]',
   'err net::denied: host not allowed: example.com (allow it with --net-allow=example.com)',
 ].join('\n') + '\n';
 
@@ -229,4 +230,39 @@ test('the native http module gives the interpreter\'s lines', { skip: !haveZig &
   assert.equal(b.status, 0, b.stderr);
   const r = spawnSync(join(out, 'program'), { encoding: 'utf8' });
   assert.equal(r.stdout, HTTP_EXPECT);
+});
+
+// The split, proved rather than asserted: the parser alone builds and runs on wasm, and the module
+// that carries the transport is still refused there by name. Both in one test, so neither can
+// regress without the other being noticed.
+test('wasm builds the pure parser and refuses the module that carries the transport', { skip: !haveZig && 'RUU_ZIG is not set' }, () => {
+  const p = join(dir, 'wasm-parse.ruu');
+  writeFileSync(p, `
+import httpmsg;
+fn main() {
+  match httpmsg::parse(binary::from_utf8("HTTP/1.1 204 No Content\\r\\nX-Test: yes\\r\\n\\r\\n")) {
+    Ok(r) => { print(to_string(r.status) + " " + r.reason + " " + (httpmsg::header(&r, "x-test") ?? "none")) }
+    Err(e) => { print(e.code) }
+  }
+}
+`);
+  const out = join(dir, 'wa-parse');
+  const b = ruu(['build', '--backend=wasm', `--out=${out}`, p]);
+  assert.equal(b.status, 0, b.stderr);
+  const r = spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8' });
+  assert.equal(r.stdout.trim(), '204 No Content yes');
+
+  const f = join(dir, 'wasm-http.ruu');
+  writeFileSync(f, `
+import http;
+fn main() {
+  match http::parse(binary::from_utf8("HTTP/1.1 204 No Content\\r\\n\\r\\n")) {
+    Ok(r) => { print(to_string(r.status)) }
+    Err(e) => { print(e.code) }
+  }
+}
+`);
+  const bad = ruu(['build', '--backend=wasm', `--out=${join(dir, 'wa-http')}`, f]);
+  assert.notEqual(bad.status, 0, 'import http must not build for wasm');
+  assert.match(bad.stderr, /'net::_fetch_raw' is not in this build target/);
 });

@@ -1,317 +1,55 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
-// http: an HTTP/1.x reply you can read, one parser on every backend.
+// http: an HTTP/1.x reply you can read, over a socket.
 //
-// net::http_get answers the body of a 2xx reply and nothing else: the status, the headers and a
-// non-2xx body are gone by the time a program sees them. That is the wrong shape for a client that
-// has to read a Location, a Retry-After, a content type or the body of a 404, so this module keeps
-// the whole reply:
+// This is httpmsg (compiler/stdruu/httpmsg.ruu) plus the transport: the same Response, parse,
+// header, headers and body_text, and get/post/get_ms/post_ms that fetch the bytes first. A program
+// that already has the bytes - a fixture, a file, a fetch in the browser - imports httpmsg instead,
+// which has no net:: call in it and so builds for wasm as well.
 //
 //   match http::get("https://example.com/") {
-//     Ok(r) => {
-//       print(r.status);
-//       print(http::body_text(&r) ?? "");
-//     }
+//     Ok(r) => { print(to_string(r.status) + " " + r.reason) }
 //     Err(e) => { print(e.code) }
 //   }
 //
-// The parser is Ruu, not C and not JavaScript: `http::parse` takes the bytes of a reply and reads
-// them, so the same bytes give the same Response on the interpreter, the js backend, llvm and
-// wasm. Only the transport is a native (net::_fetch_raw, internal to this module), and it judges
-// nothing: no status check, no chunked refusal, no UTF-8 check. Those live here, once.
+// The transport is one native, net::_fetch_raw, internal to this module: it returns the reply bytes
+// and judges nothing (no status check, no chunked refusal, no UTF-8 check), which is what lets the
+// reading live in httpmsg once for every backend. The transport's own codes - net::bad_url,
+// net::denied, net::connect, net::tls, net::too_large, std::timeout - pass through unchanged; a
+// malformed reply is httpmsg::protocol and a body that is not text is httpmsg::not_utf8, whichever
+// module the program came in through.
 //
-// What it reads: the status line (HTTP/1.x, a three-digit status, the reason as written), every
-// header as "Name: value" in wire order with the value trimmed, and the body with a chunked
-// transfer-encoding decoded. Transfer-Encoding is the only framing it acts on: the transport reads
-// to connection close, so the bytes after the blank line are the body and a Content-Length is not
-// used to trim them.
-//
-// Codes: http::protocol for a reply that is not HTTP/1.x, a status that is not three digits, a
-// header line with no colon, a chunk size that is not hexadecimal, or a body that ends inside a
-// chunk. http::not_utf8 is body_text on a body that is not UTF-8. net::bad_url, net::denied,
-// net::connect, net::tls, net::too_large, std::timeout and net::unsupported_backend come from the
-// transport and pass through unchanged, so a program sees the codes net::http_get would give it.
+// net:: needs sockets, and the wasm backend refuses a net:: call at build time, so a program that
+// imports http does not build for wasm. Import httpmsg there.
 
-const CRLF: string = "\r\n";
+import httpmsg;
+
 // The wait the plain get and post use, the same 10 seconds net::http_get documents.
 const DEFAULT_MS: int64 = 10000;
 
-pub struct Response {
-  pub version: string,
-  pub status: int64,
-  pub reason: string,
-  // "Name: value", wire order, the value trimmed of surrounding spaces and tabs.
-  pub headers: Vec<string>,
-  pub body: bytes,
-}
+// The parser, reachable from here too: a program that fetches and reads should need one import.
+pub fn parse(raw: bytes) -> Result<httpmsg::Response> { return httpmsg::parse(raw); }
 
-// ---- bytes, one byte at a time ----
+pub fn header(r: &httpmsg::Response, name: string) -> ?string { return httpmsg::header(r, name); }
 
-fn blen(b: bytes) -> int64 { return binary::len(b) as int64; }
+pub fn headers(r: &httpmsg::Response, name: string) -> Vec<string> { return httpmsg::headers(r, name); }
 
-fn byte_at(b: bytes, i: int64) -> int64 {
-  match binary::get(b, i as uint64) {
-    Ok(x) => { return x as int64; }
-    Err(e) => { return -1; }
-  }
-}
-
-fn slice_from(b: bytes, start: int64, end: int64) -> bytes {
-  match binary::slice(b, start as uint64, end as uint64) {
-    Ok(x) => { return x; }
-    Err(e) => { return binary::zero(0); }
-  }
-}
-
-// ---- characters ----
-
-fn digit(c: string) -> int64 {
-  let ds = string::chars("0123456789");
-  var i: uint64 = 0;
-  while i < ds.len() {
-    if ds[i] == c { return i as int64; }
-    i += 1;
-  }
-  return -1;
-}
-
-// The part of a header line before the colon, as written.
-fn header_name(line: string) -> string {
-  let cs = string::chars(line);
-  var out: string = "";
-  var i: uint64 = 0;
-  while i < cs.len() {
-    if cs[i] == ":" { return out; }
-    out = out + cs[i];
-    i += 1;
-  }
-  return out;
-}
-
-// The part after the colon, trimmed.
-fn header_value(line: string) -> string {
-  let cs = string::chars(line);
-  var i: uint64 = 0;
-  while i < cs.len() {
-    if cs[i] == ":" { break; }
-    i += 1;
-  }
-  if i < cs.len() { i += 1; }
-  var out: string = "";
-  while i < cs.len() {
-    out = out + cs[i];
-    i += 1;
-  }
-  return string::trim(out);
-}
-
-// ---- chunked framing ----
-
-// A chunked body is size, CRLF, data, CRLF, repeating, ended by a zero-size chunk. The size is
-// hexadecimal and may carry a ";extension" that is ignored, and the zero chunk may be followed by
-// trailer headers that this reader drops.
-//
-// The pieces are collected and joined once, because a bytes value cannot be appended to in place;
-// the join is a copy per piece, so a body split into very many small chunks costs more than the
-// same body in one. That is the shape of the value, not a choice here.
-fn dechunk(b: bytes) -> Result<bytes> {
-  let n = blen(b);
-  var pieces: Vec<bytes> = Vec::new();
-  var i: int64 = 0;
-  var ended: bool = false;
-  while i < n {
-    // the size line, up to CRLF
-    var j: int64 = i;
-    while j < n && byte_at(b, j) != 13 { j += 1; }
-    if j >= n { return core::err("http::protocol", "a chunk size line has no line break"); }
-    var size: int64 = 0;
-    var digits: int64 = 0;
-    var k: int64 = i;
-    while k < j {
-      let c = byte_at(b, k);
-      if c == 59 { break; } // ';' starts an extension, which is not part of the size
-      var d: int64 = -1;
-      if c >= 48 && c <= 57 { d = c - 48; }
-      else if c >= 97 && c <= 102 { d = c - 87; }
-      else if c >= 65 && c <= 70 { d = c - 55; }
-      if d < 0 { return core::err("http::protocol", "a chunk size is not hexadecimal"); }
-      size = size * 16 + d;
-      digits += 1;
-      k += 1;
-    }
-    if digits == 0 { return core::err("http::protocol", "a chunk size line has no size"); }
-    i = j + 2;
-    if size == 0 { ended = true; break; }
-    if i + size > n { return core::err("http::protocol", "the chunked body ends inside a chunk"); }
-    pieces.push(slice_from(b, i, i + size));
-    i = i + size;
-    if i + 1 < n && byte_at(b, i) == 13 && byte_at(b, i + 1) == 10 { i += 2; }
-    else { return core::err("http::protocol", "a chunk is not followed by a line break"); }
-  }
-  // A chunked body ends at the zero chunk. One that stops without it was cut short, and the
-  // pieces collected so far are not the body the server meant to send.
-  if !ended { return core::err("http::protocol", "the chunked body has no last chunk"); }
-  var out: bytes = binary::zero(0);
-  var p: uint64 = 0;
-  while p < pieces.len() {
-    out = binary::concat(out, pieces[p]);
-    p += 1;
-  }
-  return core::ok(out);
-}
-
-// ---- reading a reply ----
-
-// The reply as the server sent it: the status line, the headers and the body. Nothing here needs a
-// socket, so a canned reply parses the same way on every backend and in every test.
-pub fn parse(raw: bytes) -> Result<Response> {
-  let n = blen(raw);
-  var hend: int64 = -1;
-  var i: int64 = 0;
-  while i + 3 < n {
-    if byte_at(raw, i) == 13 && byte_at(raw, i + 1) == 10 && byte_at(raw, i + 2) == 13 && byte_at(raw, i + 3) == 10 {
-      hend = i;
-      break;
-    }
-    i += 1;
-  }
-  if hend < 0 { return core::err("http::protocol", "the reply has no blank line between the headers and the body"); }
-  var head: bytes = binary::zero(0);
-  match binary::slice(raw, 0, hend as uint64) {
-    Ok(x) => { head = x; }
-    Err(e) => { return core::err("http::protocol", "the reply is too short to hold a status line"); }
-  }
-  var text: string = "";
-  match binary::to_utf8(head) {
-    Ok(s) => { text = s; }
-    Err(e) => { return core::err("http::protocol", "the headers are not valid UTF-8"); }
-  }
-  let lines = string::split(text, CRLF);
-  if lines.len() == 0 { return core::err("http::protocol", "the reply has no status line"); }
-
-  // the status line: version, three digits, the reason as written
-  let cs = string::chars(lines[0]);
-  var at: uint64 = 0;
-  var version: string = "";
-  while at < cs.len() && cs[at] != " " {
-    version = version + cs[at];
-    at += 1;
-  }
-  if at >= cs.len() { return core::err("http::protocol", "the status line has no status code"); }
-  at += 1;
-  var code_text: string = "";
-  while at < cs.len() && cs[at] != " " {
-    code_text = code_text + cs[at];
-    at += 1;
-  }
-  if at < cs.len() { at += 1; }
-  var reason: string = "";
-  while at < cs.len() {
-    reason = reason + cs[at];
-    at += 1;
-  }
-  let vc = string::chars(version);
-  if vc.len() != 8 || !string::starts_with(version, "HTTP/") || vc[6] != "." {
-    return core::err("http::protocol", "the reply is not an HTTP/1.x response");
-  }
-  if !string::is_digit(vc[5]) || !string::is_digit(vc[7]) {
-    return core::err("http::protocol", "the reply is not an HTTP/1.x response");
-  }
-  let cc = string::chars(code_text);
-  if cc.len() != 3 { return core::err("http::protocol", "the status line has no three-digit status code"); }
-  var status: int64 = 0;
-  var k: uint64 = 0;
-  while k < 3 {
-    let d = digit(cc[k]);
-    if d < 0 { return core::err("http::protocol", "the status line has no three-digit status code"); }
-    status = status * 10 + d;
-    k += 1;
-  }
-
-  // the headers, wire order
-  var headers: Vec<string> = Vec::new();
-  var li: uint64 = 1;
-  while li < lines.len() {
-    let line = lines[li];
-    if !string::is_empty(line) {
-      if header_name(line) == line { return core::err("http::protocol", "a header line has no colon"); }
-      headers.push(header_name(line) + ": " + header_value(line));
-    }
-    li += 1;
-  }
-
-  // the body, with chunked framing decoded when the reply says so
-  var body: bytes = slice_from(raw, hend + 4, n);
-  var chunked: bool = false;
-  var hi: uint64 = 0;
-  while hi < headers.len() {
-    let line = headers[hi];
-    if string::to_lower(header_name(line)) == "transfer-encoding" {
-      if string::contains(string::to_lower(header_value(line)), "chunked") { chunked = true; }
-    }
-    hi += 1;
-  }
-  if chunked {
-    match dechunk(body) {
-      Ok(x) => { body = x; }
-      Err(e) => { return core::err(e.code, e.message); }
-    }
-  }
-
-  return core::ok(Response { version: version, status: status, reason: reason, headers: headers, body: body });
-}
-
-// The first value of a header, matched by name without regard to case. none when the reply has no
-// such header, which is a different answer from a header that is there and empty.
-pub fn header(r: &Response, name: string) -> ?string {
-  let want = string::to_lower(name);
-  var i: uint64 = 0;
-  while i < r.headers.len() {
-    let line = r.headers[i];
-    if string::to_lower(header_name(line)) == want { return header_value(line); }
-    i += 1;
-  }
-  return none;
-}
-
-// Every value of a header, in wire order: Set-Cookie repeats, and a caller that wants them all
-// cannot use header() for it.
-pub fn headers(r: &Response, name: string) -> Vec<string> {
-  let want = string::to_lower(name);
-  var out: Vec<string> = Vec::new();
-  var i: uint64 = 0;
-  while i < r.headers.len() {
-    let line = r.headers[i];
-    if string::to_lower(header_name(line)) == want { out.push(header_value(line)); }
-    i += 1;
-  }
-  return out;
-}
-
-// The body as text. Err(http::not_utf8) when it is not valid UTF-8: a body that is an image, a
-// zip or a protobuf is not text, and returning a mangled string for it would hide that.
-pub fn body_text(r: &Response) -> Result<string> {
-  match binary::to_utf8(r.body) {
-    Ok(s) => { return core::ok(s); }
-    Err(e) => { return core::err("http::not_utf8", "the body is not valid UTF-8"); }
-  }
-  return core::err("http::not_utf8", "the body is not valid UTF-8");
-}
+pub fn body_text(r: &httpmsg::Response) -> Result<string> { return httpmsg::body_text(r); }
 
 // ---- the requests ----
 
-fn fetch(method: string, url: string, body: string, ms: int64) -> Result<Response> {
+fn fetch(method: string, url: string, body: string, ms: int64) -> Result<httpmsg::Response> {
   var raw: bytes = binary::zero(0);
   match net::_fetch_raw(method, url, body, ms) {
     Ok(b) => { raw = b; }
     Err(e) => { return core::err(e.code, e.message); }
   }
-  return parse(raw);
+  return httpmsg::parse(raw);
 }
 
-pub fn get(url: string) -> Result<Response> { return fetch("GET", url, "", DEFAULT_MS); }
+pub fn get(url: string) -> Result<httpmsg::Response> { return fetch("GET", url, "", DEFAULT_MS); }
 
-pub fn get_ms(url: string, ms: int64) -> Result<Response> { return fetch("GET", url, "", ms); }
+pub fn get_ms(url: string, ms: int64) -> Result<httpmsg::Response> { return fetch("GET", url, "", ms); }
 
-pub fn post(url: string, body: string) -> Result<Response> { return fetch("POST", url, body, DEFAULT_MS); }
+pub fn post(url: string, body: string) -> Result<httpmsg::Response> { return fetch("POST", url, body, DEFAULT_MS); }
 
-pub fn post_ms(url: string, body: string, ms: int64) -> Result<Response> { return fetch("POST", url, body, ms); }
+pub fn post_ms(url: string, body: string, ms: int64) -> Result<httpmsg::Response> { return fetch("POST", url, body, ms); }
