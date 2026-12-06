@@ -50,6 +50,7 @@ LOG="$SHOTS/log.txt"
 
 PASSES=0
 FAILS=0
+SKIPS=0
 UNPROVEN=0
 UNPROVEN_LIST="$SHOTS/unproven.txt"
 : > "$UNPROVEN_LIST"
@@ -58,6 +59,9 @@ say() { echo "$*" | tee -a "$LOG"; }
 pass() { PASSES=$((PASSES + 1)); say "PASS: $*"; }
 fail() { FAILS=$((FAILS + 1)); say "FAIL: $*"; }
 unproven() { UNPROVEN=$((UNPROVEN + 1)); printf '%s\n' "$*" >> "$UNPROVEN_LIST"; say "UNPROVEN: $*"; }
+# Not the product's fault and not the product proven: the thing this check needs never happened. A
+# check that cannot run has to say so rather than report a failure about the app.
+skip() { SKIPS=$((SKIPS + 1)); say "SKIP: $*"; }
 
 shot() {
   local name="$1"
@@ -68,6 +72,23 @@ shot() {
 app_report() { "$ADB" shell run-as "$PKG" cat files/report.txt 2>/dev/null | tr -d '\r'; }
 app_file() { "$ADB" shell run-as "$PKG" cat "files/$1" 2>/dev/null | tr -d '\r'; }
 app_pid() { "$ADB" shell pidof "$PKG" 2>/dev/null | tr -d '\r'; }
+
+# Which way round the display actually is, from the platform's own configuration rather than from the
+# app. A rotation that never happened is not a resize the app failed to report, and the two read
+# identically from the app's report alone: run 47599769263 reported "no resize event after rotating to
+# landscape" while every screenshot it took was still 1080x2400 and the platform's config said
+# ROTATION_0, because `settings put system user_rotation 1` had silently done nothing on that emulator.
+display_rotation() {
+  "$ADB" shell dumpsys activity activities 2>/dev/null | tr -d '\r' \
+    | grep -o 'mDisplayRotation=[A-Z_0-9]*' | grep -v '=$' | head -1 | sed 's/.*=//'
+}
+
+# Two reads that agree, and both non-empty, are a positive observation that the display did not
+# rotate. An unreadable value proves nothing, so it does not skip anything: the resize checks then run
+# exactly as they always did, and a missing resize is still a failure.
+rotation_stuck() { # rotation_stuck <before> <after>
+  [ -n "$1" ] && [ -n "$2" ] && [ "$2" = "$1" ]
+}
 
 # wait_for <regex> <what> : true when the app's report.txt matches, within WAIT_S.
 wait_for() {
@@ -175,15 +196,22 @@ wait_rotate() {
   done
   return 1
 }
+ROT_START=$(display_rotation)
 "$ADB" shell settings put system user_rotation 1 >>"$LOG" 2>&1
 wait_rotate || true
 BOOT_NOW=$(app_report | grep '^boot=' | tail -1)
+ROT_NOW=$(display_rotation)
+say "display rotation: ${ROT_START:-unknown} before, ${ROT_NOW:-unknown} after user_rotation 1"
 if [ "$BOOT_NOW" = "boot=1" ]; then
   pass "the program was not restarted by the rotation (boot=1)"
 else
   fail "the rotation restarted the program ($BOOT_NOW): main() ran again, which is what configChanges exists to prevent"
 fi
-if app_report | grep -q '^resize='; then
+if rotation_stuck "$ROT_START" "$ROT_NOW"; then
+  # The display never rotated, so the app was never asked to resize. That is the emulator, not the
+  # app, and saying FAIL here is what turned one silent settings write into two product failures.
+  skip "rotation to landscape: the display stayed at $ROT_NOW after 'settings put system user_rotation 1', so nothing asked the app to resize"
+elif app_report | grep -q '^resize='; then
   RESIZE=$(app_report | grep '^resize=' | tail -1)
   W=${RESIZE#resize=}; W=${W%%x*}; H=${RESIZE#*x}; H=${H%% *}
   if [ "$W" -gt "$H" ]; then pass "rotation to landscape reported a new size ($RESIZE)"; else fail "resize reported but not landscape: $RESIZE"; fi
@@ -214,7 +242,10 @@ portrait_back() {
   done
   return 1
 }
-if portrait_back; then
+if rotation_stuck "$ROT_START" "$ROT_NOW"; then
+  # It never left portrait, so there is nothing to come back from. Same reason as above.
+  skip "rotation back to portrait: the display never left $ROT_START, so there is no rotation back to check"
+elif portrait_back; then
   RESIZE2=$(app_report | grep '^resize=' | tail -1)
   if echo "$RESIZE2" | grep -q "boot=$BOOT_N"; then
     pass "rotating back reported portrait again ($RESIZE2)"
@@ -319,7 +350,7 @@ say "report.txt:"; sed 's/^/    /' "$SHOTS/report.txt" 2>/dev/null | tee -a "$LO
 say "queries in the installed manifest:"
 grep -i -A3 "queries" "$SHOTS/package-dump.txt" | head -8 | sed 's/^/    /' | tee -a "$LOG" || true
 
-say "== result: $PASSES passed, $FAILS failed, $UNPROVEN unproven (not passes; see == unproven)"
+say "== result: $PASSES passed, $FAILS failed, $SKIPS skipped, $UNPROVEN unproven (not passes; see == unproven)"
 if [ "$UNPROVEN" -gt 0 ]; then
   say "== unproven: $UNPROVEN assertion(s) this run did not prove"
   sed 's/^/    - /' "$UNPROVEN_LIST" | tee -a "$LOG"
