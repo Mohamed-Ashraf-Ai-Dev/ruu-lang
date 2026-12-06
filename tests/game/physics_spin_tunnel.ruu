@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A thin spinning bar against a thin static wall, gravity off. This fixture RECORDS A DEFECT: the
+// bar passes through a 0.1 thick wall when it is spinning, at a speed at which the same bar without
+// spin is stopped dead. It is not a claim that tunnelling is impossible; it is the measurement that
+// says where it happens today, so a fix has a number to move and the next person has a scene.
+//
+// The scene: a 3.0 x 0.2 bar at the origin, a static wall 0.1 thick and 8 tall at x = 3.0 (both are
+// full widths, so the wall spans x in [2.95, 3.05]), 90 steps of 1/60 s. The bar starts horizontal
+// and spins at 40 rad/s, so by the time it reaches the wall it is edge-on: its extent along x is
+// about 0.2, not 1.5.
+//
+// Measured on js and on wasm on the batch tree (cbfa181), identical to the last digit in every line
+// below (tests/game_physics.test.js asserts the two backends agree byte for byte on this scene):
+//   spin 40 rad/s, vx 60, wall 0.1  -> final_x 45.44962634247254, past the wall at 3.0
+//   spin 40 rad/s, vx 60, wall 1.0  -> final_x 2.404999999996088, stopped
+//   no spin,       vx 60, wall 0.1  -> final_x 1.4050602098359843, stopped
+//   spin -40 rad/s, vx 60, wall 0.1 -> final_x 45.44962634247254, past the wall at 3.0
+//   spin 40 rad/s, vx 40, wall 0.1  -> final_x 2.8550000000000004, stopped
+//
+// What the per-step trace shows (js, same scene): the broadphase finds the pair at step 1 and one
+// speculative point exists at steps 1, 2 and 3, so pair finding and the speculative contact both
+// fire before the crossing. The crossing is step 3, which lands at x 3.286718595598975 with the
+// substep count back down to 1. The count dropping is a symptom, not the cause, measured: a
+// scratch build forcing a minimum substep count (js) still tunnels at 2 (final_x 45.4590) and
+// stops at 4 (2.8550) and 8 (2.8502), so what decides it is travel per substep against the wall,
+// the ordinary discrete-collision limit, and not the count that happens to be chosen at the
+// crossing step.
+//
+// The angular widening in the broadphase is NOT what decides this, measured: with the whole motion
+// term removed from collect_pairs (no linear and no angular widening at all, js), the same scene
+// still tunnels - final_x 90.23502070763887 instead of 45.44962634247254 - and the bar without
+// spin is still stopped at 1.4525718781576331. So the term moves the number and does not change
+// the outcome, in either direction. That is why this file asserts the outcome and not the term.
+//
+// EXPIRY: a fix turns the first and fourth lines red. Re-pin them with the new numbers rather than
+// widening anything, and delete this paragraph only when the defect is gone.
+import physics;
+
+fn check(name: string, ok: bool, detail: string) -> int64 {
+  if ok {
+    print("PASS " + name + " " + detail);
+    return 0;
+  }
+  print("FAIL " + name + " " + detail);
+  return 1;
+}
+
+// Returns (final x, final angle, largest substep count used).
+fn run(vx: float64, av: float64, th: float64, steps: int64) -> (float64, float64, int64) {
+  var w = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut w, 3.0, 0.0, th, 8.0);
+  let b = physics::add_box_rot(&mut w, 0.0, 0.0, 3.0, 0.2, 0.0, 1.0);
+  physics::set_velocity(&mut w, b, vx, 0.0);
+  physics::set_angular_velocity(&mut w, b, av);
+  var submax: int64 = 0;
+  var i: int64 = 0;
+  while i < steps {
+    physics::step(&mut w, 1.0 / 60.0);
+    if physics::substeps(&w) > submax { submax = physics::substeps(&w); }
+    i += 1;
+  }
+  return (physics::x(&w, b), physics::angle(&w, b), submax);
+}
+
+fn main() {
+  var fails: int64 = 0;
+  let a = run(60.0, 40.0, 0.1, 90);
+  fails += check("spinning bar tunnels a 0.1 wall at 60 u/s (DEFECT)", a.0 > 3.0, "final_x " + to_string(a.0) + " submax " + to_string(a.2));
+  let b = run(60.0, 0.0, 0.1, 90);
+  fails += check("the same bar without spin is stopped", b.0 < 3.0, "final_x " + to_string(b.0) + " submax " + to_string(b.2));
+  let c = run(60.0, 40.0, 1.0, 90);
+  fails += check("the same bar against a 1.0 wall is stopped", c.0 < 3.0, "final_x " + to_string(c.0) + " submax " + to_string(c.2));
+  let d = run(60.0, -40.0, 0.1, 90);
+  fails += check("the spin is symmetric: -40 rad/s tunnels too (DEFECT)", d.0 > 3.0, "final_x " + to_string(d.0) + " submax " + to_string(d.2));
+  let e = run(40.0, 40.0, 0.1, 90);
+  fails += check("at 40 u/s the spinning bar is stopped", e.0 < 3.0, "final_x " + to_string(e.0) + " submax " + to_string(e.2));
+  print("FAILS " + to_string(fails));
+}

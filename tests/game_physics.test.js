@@ -90,6 +90,24 @@ test('physics_order.ruu: the same stack sleeps whatever order it was built in (d
   assert.match(got.out, /^FAILS 2$/m, got.out);
 });
 
+// physics_spin_tunnel.ruu records a tunnelling defect with its controls in the same scene: a
+// 3.0 x 0.2 bar at 60 u/s spinning at 40 rad/s crosses a 0.1 thick static wall (final_x 45.45 on
+// js and 45.45 on wasm), and the same bar without spin is stopped (1.405 on both), as is the
+// spinning bar at 40 u/s (2.855 on both) and against a 1.0 thick wall (2.405 on both). Five PASS
+// lines and FAILS 0 mean the defect is where the fixture says it is; a fix turns the first and
+// fourth lines red, which is the expiry note in the file. js and wasm must agree byte for byte.
+test('physics_spin_tunnel.ruu: a spinning thin bar tunnels a thin wall, and js and wasm agree (defect recorded)', { skip: skipNative('wasm') }, () => {
+  const js = built(P('physics_spin_tunnel.ruu'), 'js', dir);
+  assert.ok(!js.buildFailed, js.err);
+  assert.equal(js.status, 0, js.err);
+  assert.match(js.out, /^FAILS 0$/m, js.out);
+  assert.equal((js.out.match(/^PASS /gm) || []).length, 5, js.out);
+  const wasm = built(P('physics_spin_tunnel.ruu'), 'wasm', dir);
+  assert.ok(!wasm.buildFailed, wasm.err);
+  assert.equal(wasm.status, 0, wasm.err);
+  assert.equal(wasm.out, js.out, 'js and wasm disagree on the spinning-bar scene');
+});
+
 // The fuzz run keeps its invariant form: every body finite, inside the walls, and under the speed
 // cap after 300 steps of a 43-body pile.
 test('physics_fuzz: finite, contained, capped (interpreter)', () => {
