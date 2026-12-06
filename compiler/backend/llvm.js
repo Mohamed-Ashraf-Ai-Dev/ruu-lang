@@ -2410,7 +2410,7 @@ function requireVendor(ll, opts, target) {
   };
   if (usesNative('img::') && !stbLink(target).length) need('img:: (image decoding)', 'stb_image', 'compiler/backend/vendor/stb/build.sh');
   if (usesNative('text::') && !textLink(target).length) need('text:: (shaping and glyph rendering)', 'FreeType/HarfBuzz/SheenBidi', 'the build.sh in vendor/{text,freetype,harfbuzz,sheenbidi}');
-  if ((opts.netAllow ?? []).length && !bearsslLink(opts, target).length) need('net:: with TLS (--net-allow)', 'BearSSL', 'compiler/backend/vendor/bearssl/build.sh');
+  if ((opts.netAllow ?? []).length && !bearsslLink(opts, target, ll).length) need('net:: with TLS (--net-allow)', 'BearSSL', 'compiler/backend/vendor/bearssl/build.sh');
   // gfx:: has no vendored archive: its framebuffer lives in fb/shim_env.c, which the kit suites
   // link with --link. The runtime defines those symbols for android only, so on every other target
   // a program that touches a canvas used to die in the linker with "undefined symbol:
