@@ -79,6 +79,6 @@ test('the APK command the guide gives is the one the build accepts', { timeout: 
     assert.match(built.stderr + built.stdout, /error|Error|missing|not found/i, 'a failed build must say why');
     return;
   }
-  assert.match(built.stdout, /apk built: .*dev\.ruu\.todo-debug\.apk/, 'the build must name the APK it wrote');
+  assert.match(built.stdout, /apk built: .*dev\.ruu\.todoapp-debug\.apk/, 'the build must name the APK it wrote');
   assert.ok(existsSync(join(out, 'dev.ruu.todoapp-debug.apk')), 'the APK must be on disk where the guide says');
 });
