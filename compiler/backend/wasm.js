@@ -36,11 +36,16 @@ if (isMainThread) {
  // The parent's own streams can lose their reader too: the worker's output arrives here and is
  // written on to the process's stdout. A closed stdout ends the run as SIGPIPE would, 141 and
  // silent; a closed stderr is ignored, because stderr is not the output the reader asked for.
- const parentPipe=(fd)=>(error)=>{if(error?.code==='EPIPE'){if(fd===1)process.exit(141);return;}throw error;};
+ // A closed reader is not always reported as EPIPE: Node surfaces ECONNRESET when the other end
+ // goes away mid-write, and ERR_STREAM_DESTROYED when the stream was destroyed under it. All three
+ // mean the same thing here - the reader is gone - and treating only EPIPE as that turned a closed
+ // pipe into a harness crash with an exit code of 70.
+ const pipeGone=e=>e?.code==='EPIPE'||e?.code==='ECONNRESET'||e?.code==='ERR_STREAM_DESTROYED';
+ const parentPipe=(fd)=>(error)=>{if(pipeGone(error)){if(fd===1)process.exit(141);return;}throw error;};
  process.stdout.on('error',parentPipe(1));process.stderr.on('error',parentPipe(2));
  const nap=new Int32Array(new SharedArrayBuffer(4));
  const dead={1:false,2:false};
- const forward=(fd,data)=>{if(dead[fd])return;let at=0,stall=0;while(at<data.length){try{const n=writeSync(fd,data,at,data.length-at);if(!n){if(++stall>2000)throw new Error('forwarding output made no progress on fd '+fd+' at '+at+' of '+data.length+' bytes');Atomics.wait(nap,0,0,1);continue;}stall=0;at+=n;}catch(error){if(error?.code==='EPIPE'){if(fd===2){dead[2]=true;return;}process.exit(141);}if(error?.code==='EINTR'){if(++stall>2000)throw new Error('forwarding output kept hitting EINTR on fd '+fd);continue;}throw error;}}};
+ const forward=(fd,data)=>{if(dead[fd])return;let at=0,stall=0;while(at<data.length){try{const n=writeSync(fd,data,at,data.length-at);if(!n){if(++stall>2000)throw new Error('forwarding output made no progress on fd '+fd+' at '+at+' of '+data.length+' bytes');Atomics.wait(nap,0,0,1);continue;}stall=0;at+=n;}catch(error){if(pipeGone(error)){if(fd===2){dead[2]=true;return;}process.exit(141);}if(error?.code==='EINTR'){if(++stall>2000)throw new Error('forwarding output kept hitting EINTR on fd '+fd);continue;}throw error;}}};
  const worker = new Worker(new URL(import.meta.url), { argv: process.argv.slice(2), resourceLimits: { stackSizeMb: 64 }, stdout: true, stderr: true });
  const drained=stream=>new Promise(resolve=>stream.on('end',resolve));
  const stdoutDone=drained(worker.stdout),stderrDone=drained(worker.stderr);
@@ -67,6 +72,7 @@ const bytes = readFileSync(new URL('./program.wasm', import.meta.url));
 let memory;
 const imports={...wasi.wasiImport};
 const sleep=new Int32Array(new SharedArrayBuffer(4));
+const pipeGone=e=>e?.code==='EPIPE'||e?.code==='ECONNRESET'||e?.code==='ERR_STREAM_DESTROYED';
 const originalWrite=imports.fd_write;
 imports.fd_write=(fd,iovs,count,written)=>{
  if(fd!==1 && fd!==2)return originalWrite(fd,iovs,count,written);
@@ -85,7 +91,7 @@ imports.fd_write=(fd,iovs,count,written)=>{
     // A reader that closed the pipe ends the program the way SIGPIPE ends a native one: 128+13,
     // silently. stderr is not the program's output, so a closed stderr is ignored and the run
     // continues, which keeps a program whose stderr reader left from stopping.
-    if(error?.code==='EPIPE'){if(fd===2){total+=len-offset;offset=len;continue;}process.exit(141);}
+    if(pipeGone(error)){if(fd===2){total+=len-offset;offset=len;continue;}process.exit(141);}
     view.setUint32(written,total,true);
     // Returning an error code here would drop the line: the C library gives up on the first
     // failed write, so the program would exit 0 with empty or truncated output and nothing on
@@ -162,6 +168,7 @@ const wasi = new WASI({ version: 'preview1', args: [], env: { RUU_CWD: process.c
 const bytes = readFileSync(new URL('./program.wasm', import.meta.url));
 let memory = null;
 const sleeper = new Int32Array(new SharedArrayBuffer(4));
+const pipeGone = (e) => e?.code === 'EPIPE' || e?.code === 'ECONNRESET' || e?.code === 'ERR_STREAM_DESTROYED';
 // A pipe can be full: writeSync then throws EAGAIN or writes only part, and the C library gives up
 // on the first short or failed write, which truncated piped output. Keep going until all is out.
 const fdWrite = (fd, iovs, iovsLen, nwritten) => {
@@ -182,7 +189,7 @@ const fdWrite = (fd, iovs, iovsLen, nwritten) => {
     if (e.code === 'EAGAIN' || e.code === 'EINTR') { if (++spins > 2000) throw new Error('fd_write kept returning ' + e.code + ' on fd ' + fd + ' at ' + off + ' of ' + len + ' bytes'); Atomics.wait(sleeper, 0, 0, 1); continue; }
     // A reader that closed the pipe ends the program the way SIGPIPE ends a native one: 141,
     // silently. A closed stderr is ignored: stderr is not the output the reader asked for.
-    if (e.code === 'EPIPE') { if (fd === 2) { total += len - off; off = len; continue; } process.exit(141); }
+    if (pipeGone(e)) { if (fd === 2) { total += len - off; off = len; continue; } process.exit(141); }
     // A dropped write is a silent wrong answer, not an exit code: throw so it is visible.
     view.setUint32(nwritten, total, true);
     throw new Error('writing to fd ' + fd + ' failed after ' + total + ' bytes: ' + (e.code || e.message || e));
@@ -254,6 +261,7 @@ host.exports = () => instance.exports; // for hosts that measure or poke the mod
 const ruu = ruuWasmImports(manifest, host, () => instance.exports);
 // Both stdio directions are the harness's own: node:wasi's view of the wasm memory goes stale
 // when the program grows the heap inside a call, which crashes or hangs the host.
+const pipeGone = (e) => e?.code === 'EPIPE' || e?.code === 'ECONNRESET' || e?.code === 'ERR_STREAM_DESTROYED';
 const stdio = (memory) => ({
  fd_read: (fd, iovs, iovsLen, nread) => {
   if (fd !== 0) return wasi.wasiImport.fd_read(fd, iovs, iovsLen, nread);
@@ -283,7 +291,7 @@ const stdio = (memory) => ({
     catch (e) {
      // A closed stdout ends the program as SIGPIPE ends a native one: 141, silently. A closed
      // stderr is ignored, so the program keeps running.
-     if (e.code === 'EPIPE') { if (fd === 2) { total += len - off; off = len; continue; } process.exit(141); }
+     if (pipeGone(e)) { if (fd === 2) { total += len - off; off = len; continue; } process.exit(141); }
      throw e;
     }
     if (!n) throw new Error('fd_write made no progress on fd ' + fd + ' at ' + off + ' of ' + len + ' bytes');
