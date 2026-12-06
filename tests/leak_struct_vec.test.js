@@ -149,3 +149,21 @@ for (const name of ['bytes_reassign_ret_neg', 'bytes_reassign_field_neg']) {
     assert.equal(live(name, 100).out, '300', 'the program prints the right answer');
   });
 }
+
+// A struct returned by a call and read for one scalar field: the block was built by the callee from
+// its own fresh locals, the scalar is in a register, and no local names the block, so the block and
+// its Vec fields are released at the read. Negatives: reading a Vec field (it escapes), and a callee
+// whose field comes from a parameter (freshStructReturn refuses it).
+const vecFreeCalls = (t) => (t.match(/call void @ruu_rt_vec_free\(ptr/g) ?? []).length;
+test('struct_temp_field_100: a temp struct read for one scalar field is freed with its Vec fields', { ...skip, timeout: 300000 }, () => {
+  assert.equal(vecFreeCalls(irOf('struct_temp_field_100')), 1, 'one Vec field freed');
+  const a = live('struct_temp_field_100', 100);
+  assert.equal(a.out, '700', 'the program prints the right answer');
+  assert.equal(a.blocks, 1, `only the stdio block stays live, got ${a.blocks}`);
+});
+for (const [name, out] of [['struct_temp_vecfield_neg', '200'], ['struct_temp_param_neg', '700']]) {
+  test(`${name}: the deny stands, no free, right answer`, { ...skip, timeout: 300000 }, () => {
+    assert.equal(vecFreeCalls(irOf(name)), 0, 'no Vec free');
+    assert.equal(live(name, 100).out, out, 'the program prints the right answer');
+  });
+}

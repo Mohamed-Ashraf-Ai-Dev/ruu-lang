@@ -1,0 +1,8 @@
+struct Lay { pub v: Vec<int64>, pub w: int64 }
+fn mk() -> Lay {
+  var v: Vec<int64> = Vec::new();
+  v.push(1); v.push(2);
+  return Lay { v: v, w: 7 };
+}
+fn step() -> int64 { return (mk().v.len() as int64); }
+fn main() { var i: int32 = 0; var s: int64 = 0; while i < 100 { s += step(); i += 1; } print(to_string(s)); }

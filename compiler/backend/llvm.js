@@ -809,6 +809,24 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared)
 // The same field frees when there is no literal to read them from: the freshness proof has
 // already shown every aggregate field is owned (fresh at construction, never replaced), so the
 // fields come from the struct definition itself.
+// The Vec<scalar> fields of a struct type, as free records. Used for a struct returned by a call
+// and read for one scalar field: nothing in the frame names the block, so every Vec field it owns is
+// released with it. Only Vec<scalar> is listed - a nested struct or a Vec<Vec<...>> needs a deeper
+// proof than this one, and a string/bytes field is shared by every copy.
+function structVecFieldsFromType(g, tyName) {
+  let info;
+  try { info = g.structInfo(tyName); } catch { return []; }
+  const out = [];
+  info.fields.forEach((field, index) => {
+    const t = field.ty;
+    const rendered = String(typeName(t) ?? t?.name ?? '');
+    const vm = /^Vec<(.+)>$/.exec(rendered);
+    if (!vm) return;
+    if (!VEC_ELEM_SCALARS.has(vm[1].trim())) return;
+    out.push({ index, kind: 'vec' });
+  });
+  return out;
+}
 function ownedStructFieldFreesFromType(g, tyName, name, nodes, borrowCleared) {
   let info;
   try { info = g.structInfo(tyName); } catch { return []; }
@@ -6914,6 +6932,22 @@ FnGen.prototype.exprInner = function (e) {
       const addr = slotAddr(this, obj.text, index, fieldTy);
       const r = this.reg();
       this.ins(`  ${r} = load ${lty}, ptr ${addr}`);
+      // A struct returned by a call and read for one scalar field: the block was built by the
+      // callee from its own fresh locals (freshStructReturn), the scalar is now in a register, and
+      // no local names the block - so the block and the Vec fields it owns are released here.
+      // A borrow of the field never reaches this path (borrowAddr goes through place()).
+      if (e.object.type === 'Call' && e.object.callee?.type === 'Path' && Array.isArray(e.object.callee.segments)
+        && obj.lty === 'ptr' && objectTy && objectTy.k === 'named' && objectTy.kind === 'struct'
+        && fieldTy && ((fieldTy.k === 'prim' && !/^(string|bytes)$/.test(String(typeName(fieldTy) ?? ''))) || fieldTy.k === 'enum')) {
+        const proof = freshStructReturn(this.g, this.g.fnByName?.get(qkey(this.g, e.object.callee.segments)));
+        if (proof && proof.tyName) {
+          const fields = structVecFieldsFromType(this.g, proof.tyName);
+          if (fields.length) {
+            this.emitStructFieldFrees(obj.text, fields);
+            this.ins(`  call void @ruu_rt_free(ptr ${obj.text})`);
+          }
+        }
+      }
       return placeRead(new V(lty, r, typeName(fieldTy), fieldTy));
     }
     case 'Index': {
