@@ -57,6 +57,7 @@ std_plain_return
 vec_element_copy
 internal_error_report
 method_receiver_reference
+field_store_reference
 runtime_includes
 std_case_shape
 stdlib_modules

@@ -1461,6 +1461,14 @@ fn main() {
 `out` names a dead value from the moment the block ends, so the read is `error[E0707]`. Reading it
 inside the block, declaring `b` outside it, or rebinding `out` before the first read are all fine.
 
+The same rule reaches a reference stored in a field of a struct, and it is checked per place. With
+`struct Holder { r: &Vec<int32>, q: &Vec<int32> }`, storing a dying borrow into `h.r` refuses a read
+of `h.r` and leaves a read of a live `h.q` alone; copying the whole value out (`let g = h;`) is
+refused too, because the copy carries the dead reference somewhere nothing can see it. The record
+names the place rather than the variable on purpose: a rule keyed by the variable would refuse a
+read through a field that is perfectly alive, and a false rejection costs a user more than a missed
+one, because there is no way around it and no way to tell it is wrong.
+
 What E0707 does not refuse, and what that costs. A live reference passed to a function is allowed:
 nothing a callee can do extends a borrow's life except return it or store it through a reference,
 and the second is refused (`fn stash(h: &mut Holder, r: &Vec<int32>) { h.r = r; }` is E0707).

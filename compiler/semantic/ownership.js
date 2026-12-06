@@ -140,7 +140,7 @@ class Ownership {
       if (p.name === 'self') continue;
       this.locals.set(p.name, { ty: p.ty ?? p.tyResolved, isRef: isRefNode(p), isParam: true });
     }
-    this.state = { moved: new Map(), borrows: [], refs: new Map(), tuples: new Map(), targets:new Map(), dangling: new Map() };
+    this.state = { moved: new Map(), borrows: [], refs: new Map(), tuples: new Map(), targets:new Map(), dangling: new Map(), placeRefs: new Map(), danglingPlaces: new Map() };
     this.refValues = new WeakMap();
     // A block expression whose value is a reference to a value the block declared: `{ let b = ...; &b }`.
     this.danglingValues = new WeakMap();
@@ -221,7 +221,22 @@ class Ownership {
   // The place a dangling reference borrows, for this place or a field of it.
   danglingAncestor(place) {
     const binding = this.danglingBinding(place);
-    return binding ? this.state.dangling.get(binding) : null;
+    if (binding) return this.state.dangling.get(binding);
+    return this.deadPlace(place);
+  }
+
+  // A reference stored in a field and left pointing at a value that died. The record names the
+  // place, so a read of that place (or something inside it) is refused and a read of a sibling
+  // field is not; reading the whole value is refused too, because copying it copies the dead
+  // reference out where nothing can see it any more.
+  deadPlace(place) {
+    for (const [dead, where] of this.state.danglingPlaces) {
+      if (place === dead || place.startsWith(`${dead}.`)) return { ...where, via: dead };
+    }
+    for (const [dead, where] of this.state.danglingPlaces) {
+      if (dead.startsWith(`${place}.`)) return { ...where, via: dead };
+    }
+    return null;
   }
 
   ancestorMoved(place) {
@@ -232,9 +247,12 @@ class Ownership {
   readPlace(place, n, ty) {
     const dead = this.danglingAncestor(place);
     if (dead) {
+      const owner = dead.place.split('.')[0];
       return this.report('E0707', dead.capture
-        ? `'${place}' captures '${dead.place}', which died at the end of its block: a closure cannot outlive what it captures. Call it inside the block, or declare '${dead.place.split('.')[0]}' outside it`
-        : `'${place}' borrows '${dead.place}', which died at the end of its block: a reference cannot outlive the value it borrows. Read it inside the block, or declare '${dead.place.split('.')[0]}' outside it`, n);
+        ? `'${place}' captures '${dead.place}', which died at the end of its block: a closure cannot outlive what it captures. Call it inside the block, or declare '${owner}' outside it`
+        : dead.via && dead.via !== place
+        ? `'${place}' holds '${dead.via}', which borrows '${dead.place}', and that died at the end of its block: copying this value copies the dead reference out. Read '${dead.via}' inside the block, or declare '${owner}' outside it`
+        : `'${place}' borrows '${dead.place}', which died at the end of its block: a reference cannot outlive the value it borrows. Read it inside the block, or declare '${owner}' outside it`, n);
     }
     if (this.state.moved.has(place) || this.partiallyMoved(place) || this.ancestorMoved(place)) {
       return this.report('E0700', `'${place}' was moved and cannot be used here`, n);
@@ -374,6 +392,15 @@ class Ownership {
       const dead = deadHere(origins);
       if (dead) this.state.dangling.set(refBinding, { place: dead, capture: false });
     }
+    // A reference stored in a field is recorded per place, so the rule reaches `s.r = &x` and
+    // `let s = S { r: &x }` without refusing a read through a sibling field that holds a live one.
+    for (const [place, origins] of this.state.placeRefs) {
+      if (!origins || origins.size === 0) continue;
+      const root = this.locals.get(place.split('.')[0]);
+      if (root && declaredHere.has(root)) continue;
+      const dead = deadHere(origins);
+      if (dead) this.state.danglingPlaces.set(place, { place: dead, capture: false });
+    }
     // A closure that captured a value this block declared and was handed to a binding outside it
     // carries that borrow out with it: calling it after the block reads a dead value.
     for (const [holder, names] of this.closureBorrows) {
@@ -415,7 +442,7 @@ class Ownership {
 
   withChild(fn) {
     const saved = this.state;
-    this.state = { moved: new Map(saved.moved), borrows: [...saved.borrows], refs: new Map(saved.refs), tuples: new Map(saved.tuples), targets:new Map(saved.targets), dangling: new Map(saved.dangling) };
+    this.state = { moved: new Map(saved.moved), borrows: [...saved.borrows], refs: new Map(saved.refs), tuples: new Map(saved.tuples), targets:new Map(saved.targets), dangling: new Map(saved.dangling), placeRefs: new Map(saved.placeRefs), danglingPlaces: new Map(saved.danglingPlaces) };
     try { return fn(this.state); } finally {
       const mine = this.state;
       this.state = saved;
@@ -435,6 +462,13 @@ class Ownership {
     }
     // A reference left pointing into a block that ended on any path is dangling after the join.
     for (const [binding, place] of mine.dangling) if (!saved.dangling.has(binding)) saved.dangling.set(binding, place);
+    // The same for a reference stored in a field. The join unions the places: a store on one path
+    // and a different store on the other leaves the field possibly pointing at either, and one
+    // side alone is enough to make a read after the branch unsafe.
+    for (const [place, origins] of mine.placeRefs) {
+      saved.placeRefs.set(place, new Set([...(saved.placeRefs.get(place) ?? []), ...origins]));
+    }
+    for (const [place, dead] of mine.danglingPlaces) if (!saved.danglingPlaces.has(place)) saved.danglingPlaces.set(place, dead);
     // Anything moved or borrowed on one path stays moved or borrowed after the join.
     // A path that ends in `return` never reaches the join, so what it moved or borrowed
     // does not follow into the code after the branch.
@@ -452,7 +486,7 @@ class Ownership {
     const states = [];
     const results = [];
     for (const fn of fns) {
-      this.state = { moved: new Map(base.moved), borrows: [...base.borrows], refs: new Map(base.refs), tuples: new Map(base.tuples), targets: new Map(base.targets), dangling: new Map(base.dangling) };
+      this.state = { moved: new Map(base.moved), borrows: [...base.borrows], refs: new Map(base.refs), tuples: new Map(base.tuples), targets: new Map(base.targets), dangling: new Map(base.dangling), placeRefs: new Map(base.placeRefs), danglingPlaces: new Map(base.danglingPlaces) };
       results.push(fn(this.state));
       states.push(this.state);
     }
@@ -525,6 +559,7 @@ class Ownership {
         const borrowedHere = carriesRef(t) ? this.callBorrowsBlockLocal(s.init) : null;
         if (borrowedHere) this.state.refs.set(binding, new Set([...(this.state.refs.get(binding) ?? []), { place: borrowedHere, node: s.init }]));
         if (carriesTuple(t)) this.state.tuples.set(binding, this.tupleParts(s.init));
+        if (this.holdsRef(t)) this.recordPlaceRefs(s.name, s.init, t);
         this.ownBorrows(s.name, this.storedOrigins(binding));
         this.state.moved.delete(s.name);
         break;
@@ -599,6 +634,49 @@ class Ownership {
   storedOrigins(binding) {
     const all = (parts) => (parts ?? []).flatMap((part) => [...part.origins, ...all(part.parts)]);
     return [...(this.state.refs.get(binding) ?? []), ...all(this.state.tuples.get(binding))];
+  }
+
+  // Whether a stored value can hold a reference anywhere inside it. `carriesRef` answers for a
+  // reference itself; a struct or tuple of references carries one without being one.
+  structFields(ty) {
+    const t = unopt(ty);
+    if (!t || (t.k !== 'named' && t.k !== 'struct')) return null;
+    return this.env.structs.get(t.name)?.fields ?? null;
+  }
+
+  holdsRef(ty, depth = 0) {
+    const t = unopt(ty);
+    if (!t || depth > 8) return false;
+    if (t.k === 'ref') return true;
+    const fields = this.structFields(t);
+    if (fields) return [...fields.values()].some((f) => this.holdsRef(f, depth + 1));
+    if (t.k === 'tuple') return (t.elems ?? []).some((e) => this.holdsRef(e, depth + 1));
+    if (t.k === 'array') return this.holdsRef(t.elem, depth + 1);
+    if (t.k === 'opt') return this.holdsRef(t.inner, depth + 1);
+    return false;
+  }
+
+  // Record where each reference inside a stored value points, per place, so the block-exit sweep
+  // can tell which ones will outlive the value they borrow. `s.r = &x` records `s.r`; a whole-value
+  // store records one entry per field that holds a reference. A top-level reference binding is
+  // already recorded in state.refs by name, so it is not recorded here twice.
+  recordPlaceRefs(root, value, ty) {
+    const t = unopt(ty);
+    if (!t) return;
+    if (t.k === 'ref') {
+      if (!root.includes('.')) return;
+      this.state.placeRefs.set(root, this.origins(value));
+      return;
+    }
+    const fields = this.structFields(t);
+    if (!fields) return;
+    const lit = value && value.type === 'StructLit' ? value : null;
+    for (const [name, ft] of fields) {
+      if (!this.holdsRef(ft)) continue;
+      const fv = lit?.fields.find((f) => f.name === name)?.value ?? null;
+      if (this.structFields(ft)) this.recordPlaceRefs(`${root}.${name}`, fv, ft);
+      else this.state.placeRefs.set(`${root}.${name}`, fv ? this.origins(fv) : this.origins(value));
+    }
   }
 
   // A binding that stores a borrow keeps the borrowed place alive until the binding's
@@ -906,6 +984,7 @@ class Ownership {
           const borrowedHere = carriesRef(binding?.ty) ? this.callBorrowsBlockLocal(e.value) : null;
           if (borrowedHere) this.state.refs.set(binding, new Set([...(this.state.refs.get(binding) ?? []), { place: borrowedHere, node: e.value }]));
           if (carriesTuple(binding?.ty)) this.state.tuples.set(binding, this.tupleParts(e.value));
+          if (this.holdsRef(binding?.ty)) this.recordPlaceRefs(e.target.segments[0], e.value, binding.ty);
           if (binding) this.ownBorrows(e.target.segments[0], this.storedOrigins(binding));
         }
         if (p && !p.path.startsWith('*')) {
@@ -925,6 +1004,11 @@ class Ownership {
             return this.report('E0700', `cannot assign to '${p.path}': the value it belongs to was moved`, e.target);
           }
           if (e.op !== '=') this.readPlace(p.path, e.target, p.ty);
+          if (e.op === '=' && this.holdsRef(p.ty)) {
+            // Rebinding the field is how it comes back: `s.r = &g` after a dead `s.r` is fine.
+            this.state.danglingPlaces.delete(p.path);
+            this.recordPlaceRefs(p.path, e.value, p.ty);
+          }
           this.writePlace(p.path, e.target);
         } else {
           this.expr(e.target, false);
