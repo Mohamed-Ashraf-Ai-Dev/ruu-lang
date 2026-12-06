@@ -76,11 +76,15 @@ test('a device where everything works: every assertion passes, exit 0', () => {
 test('a rotation that restarts the program: the script fails and says why', () => {
   const r = run('restart');
   assert.equal(r.status, 1, r.out.slice(-3000));
-  assert.match(r.out, /^FAIL: the rotation restarted the program \(boot=2\)/m);
+  // The script names both boot values now ("boot=1 -> boot=2") and says what it means, so the
+  // assertion follows the message rather than the message being held back to match the assertion.
+  assert.match(r.out, /^FAIL: the rotation restarted the program \(boot=1 -> boot=2\): main\(\) ran again/m);
   assert.match(r.out, /^FAIL: the process changed across the rotation/m);
   assert.match(r.out, /^FAIL: no resize event after rotating to landscape/m);
   // The summary counts the failures and keeps UNPROVEN distinct from them.
-  assert.match(r.out, /^== result: \d+ passed, [1-9]\d* failed, \d+ unproven \(not passes/m);
+  // Four counts, not three: the summary gained a skipped column, so the regex has to say so or it
+  // matches a line the script no longer prints.
+  assert.match(r.out, /^== result: \d+ passed, [1-9]\d* failed, \d+ skipped, \d+ unproven \(not passes; see == unproven\)$/m);
   // The unproven assertion is repeated under its own heading, so it cannot be counted as a pass.
   assert.match(r.out, /^== unproven: \d+ assertion\(s\) this run did not prove$/m);
   assert.match(r.out, /^    - a two-finger pinch\/rotate/m);
@@ -135,16 +139,25 @@ test('a write before the files directory exists: named from crashlog.txt, not ig
   assert.match(r.out, /^FAIL: the wrapper wrote before its files directory existed: atomicWrite link\.txt: no files directory yet$/m);
 });
 
-test('an example this script does not know: SKIP with the dispatch input, not a FAIL', () => {
-  // The job installs one APK and hands the same package to both device scripts. A bridge-lane run
-  // must not go red because the lifecycle assertions are about another app.
+test('an example this script does not know: FAIL naming the dispatch input, not a SKIP', () => {
+  // This used to expect a SKIP, and the SKIP was legitimate for what it was written for: the job
+  // installs one APK and hands the same package to both device scripts, so a bridge-lane run must
+  // not go red because the lifecycle assertions are about another app.
+  //
+  // What it cost is what made it wrong. A job that installed the wrong app, or named the wrong
+  // example, ended with "0 passed, 0 failed" and an exit code of 0: a green that asserted nothing,
+  // which is the same failure shape as a test that waits for a line no build prints. The script
+  // now refuses to be that green - it fails, says the package does not declare the link scheme,
+  // and names the dispatch input that would have made it right. The expectation moves with it; the
+  // SKIP is not restored.
   const r = run('wrongapp', { RUU_DEVICE_PACKAGE: 'dev.ruu.bridge', FAKE_ADB_PKG: 'dev.ruu.bridge' });
-  assert.equal(r.status, 0, r.out.slice(-3000));
-  assert.match(r.out, /^SKIP: dev\.ruu\.bridge does not declare the ruudemo:\/\/ link scheme/m);
-  assert.match(r.out, /^SKIP: nothing asserted; run this job with device-test-example: examples\/android-lifecycle$/m);
-  assert.match(r.out, /^== result: 0 passed, 0 failed, 0 unproven/m);
-  assert.doesNotMatch(r.out, /^FAIL: /m);
+  assert.equal(r.status, 1, r.out.slice(-3000));
+  assert.match(r.out, /^FAIL: dev\.ruu\.bridge does not declare the ruudemo:\/\/ link scheme, so it is not examples\/android-lifecycle$/m);
+  assert.match(r.out, /^FAIL: nothing was asserted; run this job with device-test-example: examples\/android-lifecycle$/m);
+  assert.match(r.out, /^== result: 0 passed, 1 failed, 0 unproven \(failed: dev\.ruu\.bridge is not dev\.ruu\.lifecycle\)$/m);
+  // Nothing was counted as proved, and nothing was silently skipped into a pass.
   assert.doesNotMatch(r.out, /^PASS: /m);
+  assert.doesNotMatch(r.out, /^SKIP: /m);
 });
 
 test('a missing <queries> entry: the script fails on open_app', () => {
