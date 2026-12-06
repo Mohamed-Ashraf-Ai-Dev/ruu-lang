@@ -12,6 +12,6 @@
 #
 # The reasons below are the ones a GitHub-hosted runner genuinely cannot satisfy.
 
-no Android SDK here: set ANDROID_HOME to check this  # capability: ANDROID_HOME, the SDK is not installed on a hosted runner; ci-exempt: the emulator workflows install an SDK and run the device targets, the unit lanes have none
+no Android SDK here: set ANDROID_HOME to check this  # capability: ANDROID_HOME; local runs only, deliberately not ci-exempt: the hosted ubuntu image ships the SDK at /usr/local/lib/android/sdk with ANDROID_HOME, d8 and android.jar, so this reason in CI means the image changed
 no Java compiler, android.jar or d8 here  # capability: ANDROID_HOME plus a JDK, neither is on a hosted runner
 no chrome on this machine  # capability: a Chrome binary; the browser suites run where one is installed

@@ -473,10 +473,27 @@ jobs:
           echo "RUU_ECJ=$RUNNER_TEMP/ecj.jar" >> "$GITHUB_ENV"
           javac -version
 
-      - name: Run the bridge harness
+      # The dex the APK builder copies into every APK, checked against a fresh build from the
+      # Java in the tree. It ran only in the `test` job, which is schedule and dispatch only, so
+      # on a push a Java change with no rebuild of classes.dex shipped nothing and no lane said
+      # so - the failure the test was written for. This job runs on every push, has a JDK, and
+      # the runner image ships the Android SDK (ANDROID_HOME=/usr/local/lib/android/sdk, with d8
+      # and android.jar), so it costs one javac and one d8 here.
+      - name: Report the Android toolchain the dex test reads
+        run: |
+          set -euo pipefail
+          echo "ANDROID_HOME=${ANDROID_HOME:-unset}"
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -n "$sdk" ]; then
+            echo "android.jar=$(find "$sdk" -maxdepth 3 -name android.jar 2>/dev/null | sort -V | tail -1)"
+            echo "d8=$(find "$sdk" -maxdepth 3 -name d8 -type f 2>/dev/null | sort -V | tail -1)"
+          fi
+
+      - name: Run the bridge harness and the wrapper dex check
         run: |
           set -o pipefail
-          node --test --test-reporter=tap tests/bridge_jvm.test.js 2>&1 | tee "$RUNNER_TEMP/bridge.tap"
+          node --test --test-reporter=tap tests/bridge_jvm.test.js tests/apk_wrapper_dex.test.js \
+            2>&1 | tee "$RUNNER_TEMP/bridge.tap"
 
       - name: Skip gate
         if: always()
