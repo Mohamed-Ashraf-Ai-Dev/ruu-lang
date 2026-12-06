@@ -330,7 +330,13 @@ function onlyVecSafe(name, nodes, allowReturn = false, g = null) {
         }
       });
       if (borrowsName) {
-        if (retaining) { ok = false; return; }
+        // A mut lend is allowed only when the callee provably does nothing but grow the Vec: that is
+        // pushOnlyParam, transitive and fail-closed, and it keeps every element block ours.
+        let mutOk = true;
+        (n.args ?? []).forEach((a, i) => {
+          if (a && a.type === 'Borrow' && a.mut && isV(a.operand) && !pushOnlyParam(g, qkey(g, n.callee.segments), i, 0, new Set())) mutOk = false;
+        });
+        if (retaining || !mutOk) { ok = false; return; }
         mentions++; allowed++;
         for (const a of n.args ?? []) if (!(a && a.type === 'Borrow' && isV(a.operand))) walk(a);
         return;
@@ -1610,8 +1616,12 @@ function onlyStructVecSafe(g, name, nodes, allowReturn, elemName, anyPush) {
         n.callee.segments[0] === 'len' && (n.args ?? []).length === 1 && isV(n.args[0])) { mentions++; allowed++; return; }
     if (g && n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.callee.segments)) {
       let lends = false, bad = false;
+      const cn2 = qkey(g, n.callee.segments);
       (n.args ?? []).forEach((a, i) => {
         if (a && a.type === 'Borrow' && !a.mut && isV(a.operand)) { lends = true; if (!elemReadBorrowAt(g, n, i)) bad = true; }
+        // `&mut v` lent to a callee that provably only pushes into it: the Vec is still ours and
+        // still empty-created by us, so the block stays ours to free once, deeply.
+        else if (a && a.type === 'Borrow' && a.mut && isV(a.operand)) { lends = true; if (!pushOnlyParam(g, cn2, i)) bad = true; }
       });
       if (lends) {
         if (bad) { ok = false; return; }
@@ -1692,6 +1702,73 @@ function elemReadBorrowAt(g, callNode, i) {
   const ck = key + ':' + i;
   if (!g._elemReadCache.has(ck)) g._elemReadCache.set(ck, elemReadParam(g, key, i, 0, new Set()));
   return g._elemReadCache.get(ck);
+}
+// A `&mut Vec<T>` parameter that a callee only grows: pushes into it, reads its length, walks its
+// elements, and hands it on only to callees of the same kind. Nothing it does can keep an element
+// block or move the Vec out, so a caller that made the Vec with Vec::new() and returned it still
+// owns every element and may release them. The walk is transitive with a depth limit and fails
+// closed: a mention the walk does not recognise, a call it cannot see into, or a cycle longer than
+// the limit keeps the deny.
+function pushOnlyParam(g, fnName, paramIdx, depth = 0, seen = new Set()) {
+  return withCtx(g, fnName, () => {
+    if (depth > 10) return false;
+    const fnDecl = g.fnByName?.get(fnName);
+    if (!fnDecl || fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method' || !fnDecl.body) return false;
+    if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return false;
+    const sig = g.fnTypes?.get(fnName);
+    const pty = sig?.params?.[paramIdx]?.ty;
+    if (!pty || pty.k !== 'ref' || !pty.mut || !pty.inner || !/^Vec</.test(String(pty.inner.name ?? ''))) return false;
+    const pm = fnDecl.params[paramIdx];
+    if (!pm || !pm.name) return false;
+    const key = fnName + ':' + paramIdx;
+    if (seen.has(key)) return true;
+    seen.add(key);
+    const name = pm.name;
+    let mentions = 0, allowed = 0, ok = true;
+    const seen2 = new Set();
+    const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+    const walk = (n) => {
+      if (!ok || !n || typeof n !== 'object' || seen2.has(n)) return;
+      seen2.add(n);
+      if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+      if (n.type === 'Closure' || n.type === 'Fn') { if (mentionsName(name, n)) ok = false; return; }
+      // Writing through the parameter replaces an element block or the Vec itself: neither is a push.
+      if (n.type === 'Assign' && (isP(n.target) || mentionsName(name, n.target))) { ok = false; return; }
+      if (n.type === 'Return' && mentionsName(name, n)) { ok = false; return; }
+      if (n.type === 'StructLit' && mentionsName(name, n)) { ok = false; return; }
+      // p[i].field: a read of one element
+      if (n.type === 'Field' && !n.computed && n.object && n.object.type === 'Index' && isP(n.object.object)) { mentions++; allowed++; walk(n.object.index); return; }
+      if (n.type === 'Call' && n.callee && n.callee.type === 'Field' && isP(n.callee.object) && !n.callee.computed) {
+        const m = n.callee.name;
+        if (m === 'push' && (n.args ?? []).length === 1) { mentions++; allowed++; walk(n.args[0]); return; }
+        if ((m === 'len' || m === 'is_empty') && (n.args ?? []).length === 0) { mentions++; allowed++; return; }
+        ok = false; return;
+      }
+      if (n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.callee.segments)) {
+        let passes = false, bad = false;
+        const cn = qkey(g, n.callee.segments);
+        (n.args ?? []).forEach((a, i) => {
+          const bare = a && a.type === 'Borrow' ? a.operand : a;
+          if (isP(bare)) { passes = true; if (!pushOnlyParam(g, cn, i, depth + 1, seen)) bad = true; }
+        });
+        if (passes) {
+          if (bad) { ok = false; return; }
+          mentions++; allowed++;
+          for (const a of n.args ?? []) { const bare = a && a.type === 'Borrow' ? a.operand : a; if (!isP(bare)) walk(a); }
+          return;
+        }
+      }
+      if (n.type === 'Field') { walk(n.object); if (n.computed) walk(n.index); return; }
+      for (const [k, v] of Object.entries(n)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+        if (typeof v === 'string') { if (v === name) mentions++; }
+        else walk(v);
+      }
+    };
+    walk(fnDecl.body);
+    seen.delete(key);
+    return ok && mentions === allowed;
+  });
 }
 function elemReadParam(g, fnName, paramIdx, depth, seen) {
   return withCtx(g, fnName, () => {
