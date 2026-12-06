@@ -145,6 +145,23 @@ test('a refusal from the wrapper is an error, never a value', opts, () => {
   assert.equal(lines[14], 'clipget err channel::clipget empty');
 });
 
+// The other direction, from the language: every service channel.ruu calls has to be in SERVICES, or
+// a program reaches something the build does not admit to having - which is exactly how rec and
+// share_file were invisible. A channel function naming a service the wrapper never lists is either
+// a typo (it would answer unknown_service on a device) or a service that is not advertised.
+test('every service the language calls is advertised by the wrapper', () => {
+  const channel = readFileSync(join(process.cwd(), 'compiler/stdruu/channel.ruu'), 'utf8');
+  const java = readFileSync(join(process.cwd(), 'compiler/backend/apk/wrapper/dev/ruu/app0/MainActivity.java'), 'utf8');
+  const m = java.match(/static final String SERVICES =([\s\S]*?);/);
+  assert.ok(m, 'SERVICES was not found in MainActivity.java');
+  const listed = new Set((m[1].match(/"[^"]*"/g) || []).join(' ').replace(/"/g, '').split(/\s+/).filter(Boolean));
+
+  const called = new Set([...channel.matchAll(/call\("([^"]+)"/g)].map((x) => x[1]));
+  assert.ok(called.size >= 20, `only ${called.size} services were found: the scan has stopped matching channel.ruu`);
+  const missing = [...called].filter((svc) => !listed.has(svc)).sort();
+  assert.deepEqual(missing, [], `called by the language but not advertised in SERVICES: ${missing.join(', ')}`);
+});
+
 // SERVICES is what `version` reports, so it is how a device run learns which wrapper it is talking
 // to. A service with a handler that is not in the list is invisible there: the script cannot ask
 // whether this build has the mic, and a build that lost it answers every question plausibly. This
