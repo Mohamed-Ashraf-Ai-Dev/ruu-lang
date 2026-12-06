@@ -167,8 +167,12 @@ jobs:
           set -uo pipefail
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"; export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
           TOKEN=""
+          # `|| true` is load-bearing: the runner invokes this script as `bash -e`, so the first
+          # poll - where grep matches nothing because the app has not printed the line yet - would
+          # fail the step under -e and pipefail. Run 47652056706 died here eleven seconds after the
+          # launch, before the first sleep, with no output at all.
           for _ in $(seq 1 60); do
-            TOKEN=$(timeout 30 adb -s emulator-5554 logcat -d 2>/dev/null | tr -d '\r' | grep -o 'TOKEN=[^ ]*' | tail -1 | cut -d= -f2-)
+            TOKEN=$(timeout 30 adb -s emulator-5554 logcat -d 2>/dev/null | tr -d '\r' | grep -o 'TOKEN=[^ ]*' | tail -1 | cut -d= -f2- || true)
             [ -n "$TOKEN" ] && break
             sleep 2
           done
