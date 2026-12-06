@@ -82,9 +82,48 @@ node OUT/program.mjs 100 60 20 10 4
 ms/step. The cost is dominated by the runtime's struct copies in this backend, not by the physics
 math, so these numbers say more about the js backend than about the solver.
 
+### The 36-body cliff on js
+
+A resting grid costs more than its body count suggests, and the reason is the adaptive velocity
+iterations, not the backend. Measured on the js backend, `tests/game/physics_sleep.ruu`, 300 steps
+per scene, wall clock from the start of the run to that scene's line:
+
+| scene | bodies | time |
+| --- | --- | --- |
+| 4x4 grid | 16 | 4.7 s |
+| 6x6 grid | 36 | over 100 s |
+
+The same js backend on `physics_bench` is linear in bodies (3.07 s at 16 bodies, 6.96 s at 36, 11.05
+s at 60 for 300 steps), so this is not the backend's per-operation cost. It is the adaptive top-up:
+a 36-body island settles with a residual just above the quiet threshold and takes the full forty
+extra velocity iterations on most steps.
+
+The forty iterations buy about 8%: measured on the 6x6 grid at step 16, the base ten iterations
+leave the island at 0.0553 units/s and four further blocks of ten end at 0.0511. The residual is
+already at its steady state when the base count finishes, so more iterations inside the step cannot
+lower it - which is also why three stopping rules were measured and none of them helps:
+
+- an entry criterion using the sleep path's accumulated quiet time changes nothing (the island's
+  quiet streak is zero until it is about to sleep anyway);
+- a stagnation rule that breaks when a ten-iteration block fails to cut the worst residual by a
+  tenth fires, but leaves 4x10 and 10x10 awake (40 and 100 bodies awake, none asleep), so it breaks
+  the tall grids it exists to serve;
+- a fraction on the position correction changes nothing, and cannot: the position pass writes
+  positions and never velocity, so it cannot feed motion into the next step.
+
+So the cliff is documented rather than fixed. **Anything above a 4x4 grid belongs in the native
+tier**: on js, use a 4x4 grid or smaller for behaviour tests, and measure cost on llvm or wasm. The
+adaptive pass stays: with it compiled out, 4x10 and 10x10 never sleep at all (40 and 100 bodies
+awake) and the two-identical-stacks determinism check fails.
+
 ## Solver settings
 
-`set_iterations(&mut w, velocity, position)`, default 10 and 4. Measured on an asymmetric stack of
+`set_iterations(&mut w, velocity, position)`, default 10 and 4.
+
+`BETA` is defined as 0.2 at the top of the module and the position solve does not use it: the
+correction is the full penetration, capped at `MAX_CORRECTION` (0.2 world units) and run `pos_iters`
+times per step. Applying the fraction (0.8 of a full correction per step) was measured and does not
+change the 36-body cliff, so it is a positional-stability question and not a speed one. Measured on an asymmetric stack of
 1x1 boxes (each one offset 0.02 and rotated 0.01 rad so the contacts are not perfectly symmetric),
 900 steps, js backend:
 
