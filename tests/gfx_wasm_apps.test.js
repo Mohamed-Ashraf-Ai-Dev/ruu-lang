@@ -134,6 +134,11 @@ for (const name of Object.keys(APPS)) {
       const html = join(dir, 'program.html');
       writeFileSync(html, wasm.emit(compileFileToIr(`examples/gfx/${name}_wasm.ruu`).optimized, { target: 'html' }).files[0].contents);
       await withPage(`file://${html}`, async (page) => {
+        // Measured 2026-12-06 on 3011e04 and left as it is: the page is ready 1 to 4 ms after load idle and 64 ms
+        // with 8 busy loops on one core (this wait is 500 ms); the canvas matches the interpreter 32 to
+        // 47 ms after the last event idle (298 to 496 ms at 8 loops, polling cost included) against the
+        // 120 ms wait before each check, and this test, unchanged, passed twice at 8 loops. No red was
+        // measured, so the waits are not changed. 24 loops gave no result in 45 s: untested there.
         await sleep(500);
         assert.equal(await page.ev("document.getElementById('screen').hidden"), false);
         // The canvas backing store follows the screen area; the framebuffer is canvas.$fb.

@@ -133,6 +133,10 @@ test('input: synthetic pointer and key events reach the Ruu loop', { skip: !chro
   let text = '';
   await withPage(`file://${join(out, 'program.html')}`, async (page) => {
     for (let i = 0; i < 150 && !(await page.ev("!!document.querySelector('canvas')")); i++) await sleep(100);
+    // Measured 2026-12-06 on 3011e04 and left as it is: the test takes 4 s idle and 15 to 16 s with 6 busy
+    // loops on one core, and passed 3 of 3 there; with 16 loops it gave no result in 25 s (untested). The
+    // canvas and the output are already polled with a 15 s cap. This 300 ms settle before the events are
+    // sent is the one fixed wait; the time the app takes to attach its listeners was not measured.
     await sleep(300);
     await page.ev(`(() => { const c = document.querySelector('canvas'); const r = c.getBoundingClientRect();
       const ev = (t, o) => c.dispatchEvent(new PointerEvent(t, Object.assign({ bubbles: true, clientX: r.left + 160, clientY: r.top + 120, buttons: 1 }, o)));
