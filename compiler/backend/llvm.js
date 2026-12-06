@@ -1538,6 +1538,22 @@ function onlyStructVecSafe(g, name, nodes, allowReturn, elemName, anyPush) {
         for (const a of n.args ?? []) if (!(a && a.type === 'Borrow' && isV(a.operand))) walk(a);
         return;
       }
+      // `&v[i]`: one element lent to a callee. Same question one level down - the element block is
+      // the Vec's, and the callee must provably keep nothing of it (nonRetainingBorrowParam).
+      let elemLends = false, elemBad = false;
+      (n.args ?? []).forEach((a, i) => {
+        const ix = a && a.type === 'Borrow' && !a.mut && a.operand && a.operand.type === 'Index' && isV(a.operand.object);
+        if (ix) { elemLends = true; if (!nonRetainingBorrowParam(g, qkey(g, n.callee.segments), i, 0, new Set())) elemBad = true; }
+      });
+      if (elemLends) {
+        if (elemBad) { ok = false; return; }
+        mentions++; allowed++;
+        for (const a of n.args ?? []) {
+          const ix = a && a.type === 'Borrow' && !a.mut && a.operand && a.operand.type === 'Index' && isV(a.operand.object);
+          if (ix) walk(a.operand.index); else if (!(a && a.type === 'Borrow' && isV(a.operand))) walk(a);
+        }
+        return;
+      }
     }
     if (allowReturn && n.type === 'Return' && isV(n.value)) { mentions++; allowed++; return; }
     if (n.type === 'Field') { walk(n.object); if (n.computed) walk(n.index); return; }
@@ -1638,6 +1654,23 @@ function elemReadParam(g, fnName, paramIdx, depth, seen) {
           if (bad) { ok = false; return; }
           mentions++; allowed++;
           for (const a of n.args ?? []) { const bare = a && a.type === 'Borrow' ? a.operand : a; if (!isP(bare)) walk(a); }
+          return;
+        }
+        // `&p[i]`: lending one element. The element block belongs to the Vec, so the free stays
+        // sound as long as this callee provably keeps nothing of it - the same non-retaining
+        // borrow proof the compiler already applies to a borrowed parameter, no weaker one.
+        let elemPass = false, elemBad = false;
+        (n.args ?? []).forEach((a, i) => {
+          const ix = a && a.type === 'Borrow' && !a.mut && a.operand && a.operand.type === 'Index' && isP(a.operand.object);
+          if (ix) { elemPass = true; if (!nonRetainingBorrowParam(g, cn, i, 0, new Set())) elemBad = true; }
+        });
+        if (elemPass) {
+          if (elemBad) { ok = false; return; }
+          mentions++; allowed++;
+          for (const a of n.args ?? []) {
+            const ix = a && a.type === 'Borrow' && !a.mut && a.operand && a.operand.type === 'Index' && isP(a.operand.object);
+            if (ix) walk(a.operand.index); else if (!(a && a.type === 'Borrow' && isP(a.operand))) walk(a);
+          }
           return;
         }
       }

@@ -1,0 +1,18 @@
+struct F { pub size: int64,  }
+fn chain_of() -> Vec<F> {
+  var ch: Vec<F> = Vec::new();
+  ch.push(F { size: 1 });
+  ch.push(F { size: 2 });
+  return ch;
+}
+fn steal(f: &F) -> &F { return f; }
+fn step() -> int64 {
+  var ch = chain_of();
+  let p = steal(&ch[0]);
+  return p.size;
+}
+fn main() {
+  var i: int32 = 0; var s: int64 = 0;
+  while i < 100 { s += step(); i += 1; }
+  print(to_string(s));
+}

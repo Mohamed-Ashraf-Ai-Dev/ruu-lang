@@ -116,3 +116,19 @@ test('deep_vec_copyout_neg: an element copied out of the Vec keeps the deep free
   assert.equal(deepFreeCalls(irOf('deep_vec_copyout_neg')), 0, 'no deep free call site');
   assert.equal(live('deep_vec_copyout_neg', 100).out, '1300', 'the program prints the right answer');
 });
+
+// An element lend `&v[i]` to a callee that provably keeps nothing of it: the element block belongs
+// to the Vec, so the Vec can still be freed in full. Two negatives: a callee that hands the borrow
+// back, and a mut lend.
+test('elem_lend_100: an element lent to a callee that keeps nothing lets the Vec be freed', { ...skip, timeout: 300000 }, () => {
+  assert.equal((irOf('elem_lend_100').match(/call void @ruu_rt_vec_free_elems\(/g) ?? []).length, 1, 'one element free');
+  const a = live('elem_lend_100', 100);
+  assert.equal(a.out, '100', 'the program prints the right answer');
+  assert.equal(a.blocks, 1, `only the stdio block stays live, got ${a.blocks}`);
+});
+for (const [name, out] of [['elem_lend_kept_neg', '100'], ['elem_lend_mut_neg', '200']]) {
+  test(`${name}: the deny stands, no element free, right answer`, { ...skip, timeout: 300000 }, () => {
+    assert.equal((irOf(name).match(/call void @ruu_rt_vec_free_elems\(/g) ?? []).length, 0, 'no element free');
+    assert.equal(live(name, 100).out, out, 'the program prints the right answer');
+  });
+}
