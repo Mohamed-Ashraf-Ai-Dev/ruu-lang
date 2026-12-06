@@ -66,7 +66,12 @@ fn main() {
     var pl = "";
     var k: uint64 = 0;
     while k < lay.len() {
-      pl = pl + " {lay[k]} {lay[k + 1]} {lay[k + 2]}";
+      // NEGATIVE CONTROL, throwaway branch only: one string's first x offset is moved by 1 px
+      // (256 in 1/256 px) so the gate has a position it must reject. Nothing else changes, so a
+      // green here means the gate cannot fail on a wrong position.
+      var x: int64 = lay[k + 1];
+      if i == 7 && k == 0 { x = x + 256; }
+      pl = pl + " {lay[k]} {x} {lay[k + 2]}";
       k += 3;
     }
     print("P " + to_string(i) + pl);
