@@ -112,7 +112,13 @@ test('worker overflow trap parity is exact apart from source filename',()=>{
 test('interpreter worker inherits filesystem root and command arguments',()=>{
  const file=join(dir,'context.ruu');writeFileSync(join(dir,'sentinel.txt'),'ok');
  writeFileSync(file,'fn work(n:int64)->int64{assert(fs::exists("sentinel.txt"));let args=os::args();assert(len(args)==2);return n;}fn main(){let h=concurrent::spawn_int64(work,7);print(to_string(concurrent::join_int64(h)));}');
- const r=spawnSync(process.execPath,['bin/ruu.js','run','--cap=args',file,'--','one','two'],{encoding:'utf8',timeout:15000});assert.equal(r.status,0,r.stderr);assert.equal(r.stdout,'7\n');
+ // `ruu run` confines fs:: to the working directory (bin/ruu.js, commit 6b02fd1f), so the worker's
+ // root is the directory the process was started in. The sentinel sits in that directory.
+ const bin=join(process.cwd(),'bin','ruu.js');
+ const r=spawnSync(process.execPath,[bin,'run','--cap=args',file,'--','one','two'],{encoding:'utf8',timeout:15000,cwd:dir});assert.equal(r.status,0,r.stderr);assert.equal(r.stdout,'7\n');
+ // Control: from a directory that does not hold the sentinel the same worker must fail, or the
+ // test above would pass whether or not the worker inherited the root.
+ const c=spawnSync(process.execPath,[bin,'run','--cap=args',file,'--','one','two'],{encoding:'utf8',timeout:15000,cwd:process.cwd()});assert.notEqual(c.status,0,'the control run found sentinel.txt outside its root');
 });
 
 test('async main cannot be called as an int64 future',()=>{
