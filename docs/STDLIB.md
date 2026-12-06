@@ -533,7 +533,8 @@ refused rather than truncated.
 ### json
 
 `parse`, `stringify`, `stringify_pretty`, `kind`, `null`, `bool`, `int`, `float`, `str`,
-`arr`, `obj`, `as_int`, `as_float`, `as_string`, `as_bool`, `array_len`, `object_len`,
+`arr`, `obj`, `as_int`, `as_float`, `as_decimal` (the number as an exact `decimal`: see REFERENCE.md,
+JSON numbers), `as_string`, `as_bool`, `array_len`, `object_len`,
 `object_keys`, `get`, `at`, `is_null`.
 
 The tree is `enum JsonValue { Null, Bool(bool), Int(int64), Float(float64), Str(string),
@@ -922,15 +923,15 @@ content type.
 order, the value trimmed) and `body` as bytes. `header(&r, name)` is the first value of a header,
 matched without regard to case, `?string` so an absent header is `none` and a present empty one is
 `""`; `headers(&r, name)` is every value in wire order, for the headers that repeat; `body_text(&r)`
-is the body as text, `Err("http::not_utf8")` when it is not UTF-8, because a body that is an image or
+is the body as text, `Err("httpmsg::not_utf8")` when it is not UTF-8, because a body that is an image or
 a zip is not text and a mangled string would hide that. `get(url)`, `get_ms(url, ms)`,
 `post(url, body)` and `post_ms(url, body, ms)` are the same reply over a socket, the wait in whole
 milliseconds (the plain two wait 10 seconds).
 
 Chunked transfer-encoding is decoded, so `body` is the body and not its framing: the size line may
 carry an extension, the zero chunk may carry trailers, and a body that stops without the zero chunk
-is `Err("http::protocol")` rather than the pieces that arrived. A reply that is not HTTP/1.x, a
-status that is not three digits and a header line with no colon are `http::protocol` too. The
+is `Err("httpmsg::protocol")` rather than the pieces that arrived. A reply that is not HTTP/1.x, a
+status that is not three digits and a header line with no colon are `httpmsg::protocol` too. The
 transport's own codes (`net::bad_url`, `net::denied`, `net::connect`, `net::tls`, `net::too_large`,
 `std::timeout`) pass through unchanged, so a program sees what `net::http_get` would give it.
 
