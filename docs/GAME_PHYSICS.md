@@ -166,6 +166,25 @@ stays 10/4, and a game that builds towers taller than about ten boxes should cal
 `set_iterations(&mut w, 16, 8)`. That is a stated limit, not a fix: the real answer for very tall
 stacks is a block solver over the whole stack, which is not in this module.
 
+## What is here, and what is not
+
+Seven things a game needs from a 2D physics library, and where this one stands on each.
+
+| capability | status | evidence |
+| --- | --- | --- |
+| shapes | exists | circles and convex polygons up to 8 vertices; `add_circle`, `add_box`, `add_box_rot`, `add_polygon`, `add_polygon_rot`, each with a static and a kinematic form |
+| broadphase | exists | sweep and prune over swept AABBs; `sort_proxies` is a bottom-up merge sort, so it is O(n log n) whatever order the bodies arrive in, and `pair_count` / `broadphase_pairs` report the work |
+| narrowphase | exists | `man_circle_circle`, `man_poly_circle`, `man_poly_poly`; two contact points per manifold, one speculative point when the shapes are separated, a stable contact id per point for warm starting |
+| solver | exists, with a measured cost limit | sequential impulse with warm starting, restitution, friction, a position pass, per-island adaptive velocity iterations, and island sleeping. The 36-body cliff above is the cost limit |
+| joints | exists | distance, revolute, prismatic and weld, with limits and motors, solved in both the velocity and position passes |
+| CCD | partial - speculative contacts, no time of impact | fast bodies are caught by swept AABBs and speculative contacts, plus up to 8 substeps. Measured: a 0.05-radius circle against a 0.1-thick static wall stops dead at every speed tested to 100,000 units/s (1,667 units per step, 33,333 of its own radii). With the swept AABB disabled the same probe tunnels at the lowest speed tested, 100 units/s, so the mechanism is what is doing the work. There is no time-of-impact solver, no rotation-aware sweep, and `set_bullet` stores a flag nothing reads |
+| determinism | exists | pairs in ascending id order, contact points in a fixed order, trigonometry through `fmath` rather than the host libm, and every behaviour file compared byte for byte against the interpreter on js, llvm and wasm |
+
+The honest summary: a platformer or a top-down game with ordinary speeds is fully covered, including
+joints and sleeping. What is missing is true continuous collision - the swept contacts cover the
+common case and are measured to absurd speeds, but a game that needs exact time of impact, or a
+sweep that accounts for rotation, does not have it here.
+
 ## Tests
 
 - `tests/game/physics_world.ruu` - integration, resting, restitution, friction, momentum,
