@@ -414,11 +414,28 @@ jobs:
           set -o pipefail
           npm run test:wasm:tap 2>&1 | tee "$RUNNER_TEMP/wasm.tap"
 
+      # The direct bridge test needs a javac and a libjvm.so. Neither is on a hosted runner, so its two
+      # tests skipped with "set RUU_JVM_LIB" and the skip gate failed the lane - correctly: a capability
+      # that can be installed is not a limitation. One apt package gives both, in about 40 s.
+      - name: Install a JVM for the direct bridge test
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends default-jdk-headless
+          javac -version
+          libjvm="$(dirname "$(readlink -f "$(command -v javac)")")/../lib/server/libjvm.so"
+          test -f "$libjvm"
+          echo "RUU_JVM_LIB=$libjvm" >> "$GITHUB_ENV"
+
       - name: Test (everything else)
         id: rest
         continue-on-error: true
         env:
           RUU_ZIG: ${{ runner.temp }}/zig/zig
+          # The stdruu case sweep skips itself with "on demand: set RUU_STD_SLOW=1" unless this is
+          # exported. It is the sweep that compares every standard-library case across the four
+          # backends, so a lane that skips it is a lane not testing the thing it exists to test.
+          RUU_STD_SLOW: '1'
         run: |
           set -o pipefail
           npm run test:rest:tap 2>&1 | tee "$RUNNER_TEMP/rest.tap"

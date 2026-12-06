@@ -15,3 +15,4 @@
 no Android SDK here: set ANDROID_HOME to check this  # capability: ANDROID_HOME; local runs only, deliberately not ci-exempt: the hosted ubuntu image ships the SDK at /usr/local/lib/android/sdk with ANDROID_HOME, d8 and android.jar, so this reason in CI means the image changed
 no Java compiler, android.jar or d8 here  # capability: ANDROID_HOME plus a JDK, neither is on a hosted runner
 no chrome on this machine  # capability: a Chrome binary; the browser suites run where one is installed
+no filesystem on wasm  # capability: a filesystem in the wasm target; wasm32-wasi here has no filesystem host by design, so no runner can satisfy it
