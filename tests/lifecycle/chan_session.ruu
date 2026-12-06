@@ -1,0 +1,18 @@
+import touch;
+import channel;
+
+// A program that starts while events are already in the file. Everything written during this
+// session's activity start is this program's input, including what landed before its first read: a
+// gesture that began while the app was starting is still the app's gesture.
+//
+// The pointer state is also the proof that the double delivery is harmless. touch::poll() primes its
+// state from the whole history on the first call and then drains the same lines as events; the down
+// arrives twice, and the count must still be 1 because pfeed finds the pointer by id instead of
+// pushing a second one.
+fn main() {
+  let evs = touch::poll();
+  print("events=" + to_string(evs.len() as int64));
+  print("pointers=" + to_string(touch::pointers().len() as int64));
+  print("count=" + to_string(touch::count()));
+  print("second=[" + channel::claim(Vec::from(["ptouch"])) + "]");
+}

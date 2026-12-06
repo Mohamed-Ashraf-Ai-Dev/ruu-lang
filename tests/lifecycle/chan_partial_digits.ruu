@@ -8,9 +8,9 @@ fn main() {
   let d = os::env("GFX_DIR") ?? "";
   let p = d + "/chan_evt.txt";
 
-  fs::write_text(p, "5");
+  fs::write_text(p, "0 session-start 1700000000 4242\n5");
   print("digits=[" + channel::claim(Vec::from(["ptouch"])) + "]");
-  fs::write_text(p, "57 ptouch down 0 200 672\n");
+  fs::write_text(p, "0 session-start 1700000000 4242\n57 ptouch down 0 200 672\n");
   print("whole=[" + channel::claim(Vec::from(["ptouch"])) + "]");
   print("again=[" + channel::claim(Vec::from(["ptouch"])) + "]");
 }

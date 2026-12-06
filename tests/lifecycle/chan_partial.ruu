@@ -9,17 +9,16 @@ fn main() {
   let d = os::env("GFX_DIR") ?? "";
   let p = d + "/chan_evt.txt";
 
-  // A previous activity's line, then this session's, so the cursor starts on this session the way it
-  // does in a running program (the wrapper numbers from 1 again on every activity start).
-  fs::write_text(p, "9 old x\n1 ptouch down 0 200 672\n");
+  // This session's marker, which the wrapper writes at every activity start, and then events.
+  fs::write_text(p, "0 session-start 1700000000 4242\n1 ptouch down 0 200 672\n");
   print("first=[" + channel::claim(Vec::from(["ptouch"])) + "]");
 
   // The next line, half written. Nothing may be delivered, and the cursor may not move past it.
-  fs::write_text(p, "9 old x\n1 ptouch down 0 200 672\n2 ptouch mo");
+  fs::write_text(p, "0 session-start 1700000000 4242\n1 ptouch down 0 200 672\n2 ptouch mo");
   print("partial=[" + channel::claim(Vec::from(["ptouch"])) + "]");
 
   // The same line, complete. It arrives once, whole.
-  fs::write_text(p, "9 old x\n1 ptouch down 0 200 672\n2 ptouch move 0 210 672\n");
+  fs::write_text(p, "0 session-start 1700000000 4242\n1 ptouch down 0 200 672\n2 ptouch move 0 210 672\n");
   print("complete=[" + channel::claim(Vec::from(["ptouch"])) + "]");
   print("again=[" + channel::claim(Vec::from(["ptouch"])) + "]");
 
@@ -28,7 +27,7 @@ fn main() {
   print("empty=[" + channel::claim(Vec::from(["ptouch"])) + "]");
 
   // Two events written while nobody was claiming: each once, in the order the wrapper wrote them.
-  fs::write_text(p, "3 ptouch move 0 220 672\n4 ptouch up 0 230 672\n");
+  fs::write_text(p, "0 session-start 1700000000 4242\n3 ptouch move 0 220 672\n4 ptouch up 0 230 672\n");
   print("two=[" + channel::claim(Vec::from(["ptouch"])) + "]");
   print("after=[" + channel::claim(Vec::from(["ptouch"])) + "]");
 }

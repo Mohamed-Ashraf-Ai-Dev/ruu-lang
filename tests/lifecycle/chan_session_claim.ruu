@@ -1,0 +1,7 @@
+import channel;
+
+// The channel's own boundary: every event written during this session, in order, once each.
+fn main() {
+  print("first=[" + channel::claim(Vec::from(["share"])) + "]");
+  print("second=[" + channel::claim(Vec::from(["share"])) + "]");
+}

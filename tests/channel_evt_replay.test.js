@@ -40,11 +40,16 @@ function run(backend, initial, mode) {
   return r.stdout.trim();
 }
 
+// A previous session's log, and then the marker the wrapper writes at the next activity start. The
+// marker is what makes those four lines a previous session instead of this one's first events: the
+// reader delivers from the last marker it finds, and there is nothing after this one yet.
 const STALE = [
+  '0 session-start 1000 11',
   '38 touch down 10 10',
   '39 touch up 11 11',
   '40 share text/plain hello',
   '41 pick image/png',
+  '0 session-start 2000 12',
   '',
 ].join('\n');
 

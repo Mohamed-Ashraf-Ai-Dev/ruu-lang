@@ -2587,7 +2587,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     // previous session's log and was thrown away. The pointer list stayed empty and touch::count()
     // answered 0 for a whole gesture: run 47621934182's lifecycle lane, eight lines of
     // "pointer-events=3 count=0" and one "touch::count() never reported 1".
-    if (!new java.io.File(dir, "chan_evt.txt").exists()) atomicWrite("chan_evt.txt", "");
+    // Truncation and the session marker are one write, on purpose: atomicWrite replaces the whole
+    // file, so a reader can never see the truncation without the marker or the marker without the
+    // truncation. The marker is a versioned line with a token, not a bare 0 - a number alone is an
+    // event waiting to happen, and the reader recognises this line by the token.
+    atomicWrite("chan_evt.txt", "0 session-start " + (System.currentTimeMillis() / 1000L)
+        + " " + android.os.Process.myPid() + "\n");
     try {
       Uri launch = getIntent() == null ? null : getIntent().getData();
       if (launch != null) { linkSeq = 1; atomicWrite("link.txt", "1 " + launch); }

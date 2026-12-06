@@ -882,6 +882,38 @@ fn evt_complete(t: string) -> Vec<string> {
   return out;
 }
 
+// The wrapper writes one marker line at each activity start: "0 session-start <epoch> <pid>". It is
+// the reader's business only and is never delivered to the program. It is recognised by its token,
+// not by its number, so an event numbered 0 can never be mistaken for a session boundary.
+fn evt_is_marker(ln: string) -> bool {
+  let sp = string::split(ln, " ");
+  if sp.len() >= 3 {
+    if sp[0] == "0" { return sp[1] == "session-start"; }
+  }
+  return false;
+}
+
+// The index of the last session marker in the complete lines, or -1 when the file has none.
+fn evt_marker_at(lines: Vec<string>) -> int64 {
+  var at: int64 = -1;
+  var i: uint64 = 0;
+  while i < lines.len() {
+    if evt_is_marker(lines[i]) { at = i as int64; }
+    i += 1;
+  }
+  return at;
+}
+
+// One line, once, into the wrapper's own log, when a file with content carries no marker. Not to
+// stdout: a library that prints into a program's output corrupts it.
+var evt_unmarked_reported: bool = false;
+
+fn evt_report_unmarked(dir: string) {
+  if evt_unmarked_reported { return; }
+  evt_unmarked_reported = true;
+  fs::append_text(dir + "/crashlog.txt", "channel: chan_evt.txt has no session-start marker, so its lines belong to no known session and none of them was delivered\n");
+}
+
 fn session_start(t: string) -> int64 {
   let lines = evt_complete(t);
   var start: int64 = -1;
@@ -1004,27 +1036,40 @@ fn evt_fill() -> bool {
       match fs::read_text(dir + "/chan_evt.txt") {
         Err(e) => { evt_no_file = true; return false; }
         Ok(t) => {
-          let st = session_start(t);
-          if !evt_ready {
-            evt_ready = true;
-            evt_start = st;
-            // A file that did not exist when this program first looked was written by this
-            // session, so its first line is news and not history.
-            if st >= 0 || evt_no_file { last_seq = -1; } else { last_seq = evt_max(t); }
-          } else if st != evt_start {
-            // a new activity start: the wrapper began numbering again
-            evt_start = st;
-            last_seq = -1;
-          }
-          var from: int64 = 0;
-          if st >= 0 { from = st; }
           // Complete lines only: a half-written tail stays unconsumed until it finishes, so the
           // cursor cannot step over an event that has not been written yet.
           let lines = evt_complete(t);
+          let nlines: int64 = lines.len() as int64;
+          let mk = evt_marker_at(core::clone(&lines));
+          if !evt_ready {
+            evt_ready = true;
+            evt_start = mk;
+            if mk >= 0 {
+              // Everything after this session's marker is ours, including what was written before
+              // the program's first read: a gesture that began while the app was starting is still
+              // the app's gesture, and a program that never sees the down has no pointer at all.
+              // Run 47644312794 drained 55 of 57 pointer events; the two that never arrived were the
+              // down and the first move, both written before the first read.
+              last_seq = -1;
+            } else {
+              // No marker and content: the lines belong to no known session, so none of them is
+              // delivered. Delivering them is the replay this whole design exists to prevent, and
+              // the wrapper ships in the same APK as the program, so there is no version skew that
+              // "deliver everything" could be protecting.
+              if nlines > 0 { evt_report_unmarked(dir); }
+              last_seq = evt_max(t);
+            }
+          } else if mk != evt_start {
+            // a new activity start: the wrapper wrote a new marker and began numbering again
+            evt_start = mk;
+            last_seq = -1;
+          }
+          var from: int64 = 0;
+          if mk >= 0 { from = mk + 1; }
           var i: uint64 = from as uint64;
           while i < lines.len() {
             let ln = lines[i];
-            if len(ln) > 0 {
+            if len(ln) > 0 && !evt_is_marker(ln) {
               let sp = string::split(ln, " ");
               if sp.len() >= 2 {
                 match string::parse_int(sp[0]) {

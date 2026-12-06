@@ -19,7 +19,7 @@ test('touch and the channel each get their own events out of one stream', () => 
   // A previous activity's log (numbered 5), then this session's events numbered from 1 again, which
   // is what the wrapper does on every activity start.
   writeFileSync(join(d, 'chan_evt.txt'),
-    '5 old x\n1 touch down 10 20 0 0\n2 share text hello\n3 ptouch down 1 30 40\n4 pick content://a\n');
+    '0 session-start 1000 11\n1 touch down 10 20 0 0\n2 share text hello\n3 ptouch down 1 30 40\n4 pick content://a\n');
   const r = spawnSync(process.execPath,
     [join(root, 'bin/ruu.js'), 'run', join(root, 'tests/lifecycle/chan_claim.ruu'), '--fs-open', '--cap=env'],
     { encoding: 'utf8', env: { ...process.env, GFX_DIR: d }, timeout: 120000 });
