@@ -1,0 +1,139 @@
+// http:: an HTTP/1.x reply, read in Ruu. Every case here is a canned reply: no socket is opened,
+// so the same program runs on all four backends and the parser is the only thing under test.
+import http;
+
+fn reply(text: string) -> bytes { return binary::from_utf8(text); }
+
+// The body as text, with the failure spelled out so a wrong code reads as itself in the FAIL line.
+fn text_of(r: &http::Response) -> string {
+  match http::body_text(r) {
+    Ok(s) => { return s; }
+    Err(e) => { return "BAD:" + e.code; }
+  }
+  return "BAD";
+}
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+
+  // A plain 200: version, status, reason, headers in wire order, the body as text.
+  match http::parse(reply("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nhello")) {
+    Ok(r) => {
+      failures = failures + check(r.version == "HTTP/1.1", "version");
+      failures = failures + check(r.status == 200, "status 200");
+      failures = failures + check(r.reason == "OK", "reason");
+      failures = failures + check(r.headers.len() == 2, "two headers");
+      failures = failures + check(r.headers[0] == "Content-Type: text/plain", "header in wire order");
+      failures = failures + check(r.headers[1] == "Content-Length: 5", "second header");
+      failures = failures + check(text_of(&r) == "hello", "body text");
+      failures = failures + check(binary::len(r.body) == 5, "body bytes are exactly the body");
+      failures = failures + check((http::header(&r, "content-type") ?? "BAD") == "text/plain", "header by name, any case");
+      failures = failures + check((http::header(&r, "CONTENT-LENGTH") ?? "BAD") == "5", "second header by name");
+      failures = failures + check((http::header(&r, "x-absent") ?? "MISSING") == "MISSING", "an absent header is none");
+      failures = failures + check(http::headers(&r, "content-type").len() == 1, "headers() finds the one");
+    }
+    Err(e) => { failures = failures + check(false, "a 200 must parse: " + e.code); }
+  }
+
+  // A status that is not 2xx is a reply, not a failure: that is the whole point of the module.
+  match http::parse(reply("HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\n\r\nno such page")) {
+    Ok(r) => {
+      failures = failures + check(r.status == 404, "404 is a reply");
+      failures = failures + check(r.reason == "Not Found", "404 reason");
+      failures = failures + check(text_of(&r) == "no such page", "404 body");
+    }
+    Err(e) => { failures = failures + check(false, "a 404 must parse: " + e.code); }
+  }
+
+  // The reason is everything after the status code, spaces included; a status with no reason has
+  // an empty one rather than the rest of the line.
+  match http::parse(reply("HTTP/1.1 301 Moved Permanently\r\nLocation: /new\r\n\r\n")) {
+    Ok(r) => {
+      failures = failures + check(r.reason == "Moved Permanently", "reason keeps its spaces");
+      failures = failures + check((http::header(&r, "location") ?? "BAD") == "/new", "location header");
+      failures = failures + check(binary::len(r.body) == 0, "an empty body is empty");
+    }
+    Err(e) => { failures = failures + check(false, "301 must parse: " + e.code); }
+  }
+  match http::parse(reply("HTTP/1.0 204\r\n\r\n")) {
+    Ok(r) => {
+      failures = failures + check(r.status == 204, "status with no reason");
+      failures = failures + check(r.reason == "", "no reason is an empty string");
+      failures = failures + check(r.version == "HTTP/1.0", "HTTP/1.0 is read the same");
+      failures = failures + check(r.headers.len() == 0, "no headers");
+    }
+    Err(e) => { failures = failures + check(false, "204 must parse: " + e.code); }
+  }
+
+  // Chunked framing is decoded, so the body is the body and not its framing.
+  match http::parse(reply("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n")) {
+    Ok(r) => {
+      failures = failures + check(text_of(&r) == "Wikipedia", "chunked body is decoded");
+      failures = failures + check(binary::len(r.body) == 9, "chunked body length");
+    }
+    Err(e) => { failures = failures + check(false, "chunked must parse: " + e.code); }
+  }
+  // A chunk extension is not part of the size, the header name is matched without regard to case,
+  // and the zero chunk may carry trailers.
+  match http::parse(reply("HTTP/1.1 200 OK\r\ntransfer-encoding: Chunked\r\n\r\n1;name=value\r\na\r\n0\r\nX-Trailer: t\r\n\r\n")) {
+    Ok(r) => {
+      failures = failures + check(text_of(&r) == "a", "chunk extension and trailers");
+    }
+    Err(e) => { failures = failures + check(false, "chunk extension must parse: " + e.code); }
+  }
+
+  // Header values are trimmed; a repeated header keeps every value in wire order.
+  match http::parse(reply("HTTP/1.1 200 OK\r\nX-Pad:   spaced  \r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\n\r\n")) {
+    Ok(r) => {
+      failures = failures + check((http::header(&r, "x-pad") ?? "BAD") == "spaced", "header value trimmed");
+      let all = http::headers(&r, "set-cookie");
+      failures = failures + check(all.len() == 2, "two set-cookie values");
+      failures = failures + check(all[0] == "a=1" && all[1] == "b=2", "set-cookie in wire order");
+    }
+    Err(e) => { failures = failures + check(false, "repeated headers must parse: " + e.code); }
+  }
+
+  // A body that is not text is bytes, and body_text says so instead of mangling it.
+  let binary_reply = binary::concat(reply("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n"),
+                                    binary::concat(binary::u8(137), binary::u8(255)));
+  match http::parse(binary_reply) {
+    Ok(r) => {
+      failures = failures + check(binary::len(r.body) == 2, "a binary body keeps its bytes");
+      failures = failures + check(binary::hex_encode(r.body) == "89ff", "the body bytes are the bytes");
+      match http::body_text(&r) {
+        Ok(s) => { failures = failures + check(false, "binary body read as text"); }
+        Err(e) => { failures = failures + check(e.code == "http::not_utf8", "binary body is http::not_utf8"); }
+      }
+    }
+    Err(e) => { failures = failures + check(false, "a binary body must parse: " + e.code); }
+  }
+
+  // A reply that is not HTTP/1.x, a status that is not three digits, a header with no colon, a
+  // body that ends inside a chunk, and a chunk size that is not hexadecimal are all refused with
+  // http::protocol rather than guessed at.
+  let bad = |text: string, what: string| -> int64 {
+    match http::parse(reply(text)) {
+      Ok(r) => { print("FAIL " + what); return 1; }
+      Err(e) => {
+        if e.code != "http::protocol" { print("FAIL " + what + ": " + e.code); return 1; }
+        return 0;
+      }
+    }
+  };
+  failures = failures + bad("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n", "no blank line");
+  failures = failures + bad("SMTP/1.1 200 OK\r\n\r\n", "not http");
+  failures = failures + bad("HTTP/1.1 20 OK\r\n\r\n", "two-digit status");
+  failures = failures + bad("HTTP/1.1 2x0 OK\r\n\r\n", "non-numeric status");
+  failures = failures + bad("HTTP/1.1\r\n\r\n", "no status at all");
+  failures = failures + bad("HTTP/1.1 200 OK\r\nNoColonHere\r\n\r\n", "header with no colon");
+  failures = failures + bad("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nab", "chunked body ends inside a chunk");
+  failures = failures + bad("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\na\r\n0\r\n\r\n", "chunk size not hex");
+  failures = failures + bad("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", "chunked with no chunks at all");
+
+  if failures > 0 { print("FAILURES: " + to_string(failures)); return; }
+  print("ALL PASS");
+}

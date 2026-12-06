@@ -254,6 +254,10 @@ export const SIGNATURES = {
   'net::http_post': { params: ['string', 'string'], ret: 'Result<string>' },
   'net::http_get_ms': { params: ['string', 'int64'], ret: 'Result<string>' },
   'net::http_post_ms': { params: ['string', 'string', 'int64'], ret: 'Result<string>' },
+  // Internal to compiler/stdruu/http.ruu: the raw reply as bytes, with no judgement about the
+  // status, the framing or the encoding. Not part of the public surface, so the registry count
+  // and the docs leave it out; tests/stdlib_registry.test.js holds the internal set to this name.
+  'net::_fetch_raw': { params: ['string', 'string', 'string', 'int64'], ret: 'Result<bytes>' },
   'net::https_get_ms': { params: ['string', 'int64'], ret: 'Result<string>' },
   'net::dns_resolve': { params: ['string'], ret: 'Result<string>' },
   'net::tcp_connect': { params: ['string', 'int64'], ret: 'Result<int64>' },

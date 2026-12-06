@@ -3187,7 +3187,11 @@ const netParseReply = (buf) => {
   if (body.includes(0)) throw new BadArg('net::not_utf8', 'the body is not valid UTF-8 text without NUL bytes');
   try { return new TextDecoder('utf-8', { fatal: true }).decode(body); } catch { throw new BadArg('net::not_utf8', 'the body is not valid UTF-8 text without NUL bytes'); }
 };
-const netCallRaw = (method, url, body, ms) => {
+// The transport, and nothing more: the reply bytes exactly as they arrived, status line and
+// headers included, with no judgement about the status, the framing or the encoding. netCallRaw
+// below adds the checks the string api promises; net::_fetch_raw hands the same bytes to
+// compiler/stdruu/http.ruu, so the reply is read in one place instead of once per backend.
+const netFetchRaw = (method, url, body, ms) => {
   if (!IS_NODE) throw new BadArg('net::unsupported_backend', 'net is not available in the browser build');
   const wait = netCheckTimeout(ms === undefined ? NET_TIMEOUT_MS : ms);
   const u = netParseUrl(url);
@@ -3207,8 +3211,9 @@ const netCallRaw = (method, url, body, ms) => {
   if (r.status === 6) throw new BadArg('net::tls', `the TLS handshake with ${u.host}:${u.port} failed`);
   if (r.status === 4) throw new BadArg('net::too_large', 'the reply is over 16 MiB');
   if (r.status !== 0) throw new BadArg('net::connect', `could not connect to ${u.host}:${u.port}`);
-  return netParseReply(r.stdout);
+  return r.stdout;
 };
+const netCallRaw = (method, url, body, ms) => netParseReply(netFetchRaw(method, url, body, ms));
 const netNatives = {
   'net::http_get': safeNative((url) => okRes(netCallRaw('GET', url, null, NET_TIMEOUT_MS))),
   'net::http_get_ms': safeNative((url, ms) => okRes(netCallRaw('GET', url, null, netCheckTimeout(ms)))),
@@ -3221,6 +3226,13 @@ const netNatives = {
   'net::http_post_ms': safeNative((url, body, ms) => {
     if (typeof body !== 'string') throw new BadArg('std::bad_arg', 'body must be a string');
     return okRes(netCallRaw('POST', url, body, netCheckTimeout(ms)));
+  }),
+  // Internal to compiler/stdruu/http.ruu, not part of the public surface: the raw reply, read by
+  // the module instead of here.
+  'net::_fetch_raw': safeNative((method, url, body, ms) => {
+    if (typeof method !== 'string' || typeof body !== 'string') throw new BadArg('std::bad_arg', 'the method and the body must be strings');
+    if (method !== 'GET' && method !== 'POST') throw new BadArg('std::bad_arg', 'the method must be GET or POST');
+    return okRes(new Uint8Array(netFetchRaw(method, url, method === 'GET' ? null : body, netCheckTimeout(ms))));
   }),
   // Interactive sockets and DNS are native-only (llvm, including android): the js backend
   // has only the one-shot http above.

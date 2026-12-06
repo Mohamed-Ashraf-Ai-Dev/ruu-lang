@@ -29,7 +29,13 @@ test('MODULES lists every module file and each one registers functions', () => {
   const stdModules = MODULES.filter((m) => m !== './wasm.js');
   assert.equal(stdModules.length, 21);
   for (const spec of MODULES) assert.match(spec, /^\.\/[a-z]+\.js$/);
-  const names = reg.names().filter((n) => !n.startsWith('wasm::'));
+  const names = reg.names().filter((n) => !n.startsWith('wasm::') && !n.includes('::_'));
+  // The names the library keeps for itself: a leading underscore is the marker, so an internal
+  // function is registered (the checker needs its signature) but is out of the public count and
+  // out of the doc's tally. Held to exactly this list, so one cannot appear unnoticed: a new
+  // internal name has to be written here, next to its reason.
+  //   net::_fetch_raw   the transport behind compiler/stdruu/http.ruu: the raw reply as bytes.
+  assert.deepEqual(reg.names().filter((n) => n.includes('::_')), ['net::_fetch_raw'], 'the internal names');
   // The exact count docs/STDLIB.md states. A range would let a module quietly
   // lose half its functions and still pass. The doc and this line move together:
   // fs::read_range was the 318th, img::blit the 319th, img::blit_row the 320th (img::blit_row_scaled
@@ -37,7 +43,8 @@ test('MODULES lists every module file and each one registers functions', () => {
   // path:: (9) and rand:: (6) took it to 374. The 17 float:: transcendentals then moved to the
   // plain-Ruu module fmath, so float:: is 21 and the total is 365; the doc's tally says
   // float 21, path 9, rand 6. net::http_get_ms, net::http_post_ms and net::https_get_ms took it to
-  // 368; the doc's tally says net 17.
+  // 368; the doc's tally says net 17. http:: is a plain-Ruu module (compiler/stdruu/http.ruu), so
+  // it adds no native; its one native, net::_fetch_raw, is internal and counted apart above.
   assert.equal(names.length, 368, `expected the 368 documented functions, got ${names.length}`);
   for (const prefix of ['core::', 'collections::', 'math::', 'string::', 'io::', 'fs::', 'time::', 'json::', 'binary::', 'testing::', 'img::', 'text::', 'sql::', 'process::', 'ffi::', 'float::', 'path::', 'rand::']) {
     assert.ok(names.some((n) => n.startsWith(prefix)), `no functions registered for ${prefix}`);

@@ -157,7 +157,11 @@ export function parseReply(buf) {
 }
 
 // allow: an array of lower-case host names. Throws BadArg for every failure.
-export function httpCall(method, url, body, allow, ms) {
+// The transport, and nothing more: the reply bytes exactly as they arrived, status line and
+// headers included, with no judgement about the status, the framing or the encoding. httpCall
+// below adds the checks the string api promises; net::_fetch_raw hands the same bytes to
+// compiler/stdruu/http.ruu, so the reply is read in one place instead of once per backend.
+export function httpFetchRaw(method, url, body, allow, ms) {
   const wait = checkTimeout(ms === undefined ? NET_TIMEOUT_MS : ms);
   const u = parseUrl(url);
   if (!allow.includes(u.host)) throw new BadArg('net::denied', `host not allowed: ${u.host} (allow it with --net-allow=${u.host})`);
@@ -174,7 +178,11 @@ export function httpCall(method, url, body, allow, ms) {
   if (r.status === 6) throw new BadArg('net::tls', `the TLS handshake with ${u.host}:${u.port} failed`);
   if (r.status === 4) throw new BadArg('net::too_large', 'the reply is over 16 MiB');
   if (r.status !== 0) throw new BadArg('net::connect', `could not connect to ${u.host}:${u.port}`);
-  return parseReply(r.stdout);
+  return r.stdout;
+}
+
+export function httpCall(method, url, body, allow, ms) {
+  return parseReply(httpFetchRaw(method, url, body, allow, ms));
 }
 
 export function register(reg) {
@@ -189,6 +197,14 @@ export function register(reg) {
   reg.define('net::http_post_ms', 3, safe((url, body, ms) => {
     if (typeof body !== 'string') throw new BadArg('std::bad_arg', 'body must be a string');
     return ok(httpCall('POST', url, body, reg.netAllow, checkTimeout(ms)));
+  }));
+  // Internal to compiler/stdruu/http.ruu, not part of the public surface: the raw reply, read by
+  // the module instead of here.
+  reg.define('net::_fetch_raw', 4, safe((method, url, body, ms) => {
+    if (typeof method !== 'string' || typeof body !== 'string') throw new BadArg('std::bad_arg', 'the method and the body must be strings');
+    if (method !== 'GET' && method !== 'POST') throw new BadArg('std::bad_arg', 'the method must be GET or POST');
+    const raw = httpFetchRaw(method, url, method === 'GET' ? null : body, reg.netAllow, checkTimeout(ms));
+    return ok(new Uint8Array(raw));
   }));
   // Interactive sockets and DNS are native-only (llvm, including android): the interpreter
   // and the js backend have only the one-shot http above.

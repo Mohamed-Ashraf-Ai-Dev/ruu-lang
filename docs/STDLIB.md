@@ -889,6 +889,62 @@ Nothing traps and the parser works in code points, so an Arabic field is never s
 quotes, CRLF, empty and trailing fields, ragged rows, tab and semicolon separators, Arabic fields,
 the quoting decisions, a format/parse round trip, and the header and column readers.
 
+## Bundled Ruu modules: `http`
+
+An HTTP/1.x reply you can read (`import http;`), with the parser in pure Ruu, so the same bytes give
+the same `Response` on every backend that can build it. `net::http_get` answers the body of a 2xx
+reply and nothing else: the status, the headers and the body of a 404 are gone by the time a program
+sees them, which is the wrong shape for a client that has to read a `Location`, a `Retry-After` or a
+content type.
+
+`parse(bytes)` gives a `Response`: `version`, `status`, `reason`, `headers` (`"Name: value"` in wire
+order, the value trimmed) and `body` as bytes. `header(&r, name)` is the first value of a header,
+matched without regard to case, `?string` so an absent header is `none` and a present empty one is
+`""`; `headers(&r, name)` is every value in wire order, for the headers that repeat; `body_text(&r)`
+is the body as text, `Err("http::not_utf8")` when it is not UTF-8, because a body that is an image or
+a zip is not text and a mangled string would hide that. `get(url)`, `get_ms(url, ms)`,
+`post(url, body)` and `post_ms(url, body, ms)` are the same reply over a socket, the wait in whole
+milliseconds (the plain two wait 10 seconds).
+
+Chunked transfer-encoding is decoded, so `body` is the body and not its framing: the size line may
+carry an extension, the zero chunk may carry trailers, and a body that stops without the zero chunk
+is `Err("http::protocol")` rather than the pieces that arrived. A reply that is not HTTP/1.x, a
+status that is not three digits and a header line with no colon are `http::protocol` too. The
+transport's own codes (`net::bad_url`, `net::denied`, `net::connect`, `net::tls`, `net::too_large`,
+`std::timeout`) pass through unchanged, so a program sees what `net::http_get` would give it.
+
+```ruu
+import http;
+
+fn main() {
+  match http::parse(binary::from_utf8("HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\n\r\nno such page")) {
+    Ok(r) => {
+      print(to_string(r.status) + " " + r.reason);
+      print(http::header(&r, "content-type") ?? "none");
+      match http::body_text(&r) {
+        Ok(t) => { print(t) }
+        Err(e) => { print(e.code) }
+      }
+    }
+    Err(e) => { print(e.code) }
+  }
+}
+```
+
+```text
+404 Not Found
+text/plain
+no such page
+```
+
+The transport is one native, `net::_fetch_raw`, internal to the module: it hands back the reply bytes
+and judges nothing (no status check, no chunked refusal, no UTF-8 check), which is what lets the
+reading live here once instead of once per backend. `net::` needs sockets, and the wasm backend
+refuses a `net::` call at build time, so a program that imports this module does not build for wasm.
+`tests/stdruu/http_parse.ruu` covers the parser with canned replies and no socket;
+`tests/network.test.js` covers the socket path against a local server on the interpreter, the js
+backend and llvm.
+
 ## Bundled Ruu modules: `unicode`
 
 Grapheme clusters in pure Ruu (`import unicode;`), the same on all four backends. The break tables
@@ -1115,6 +1171,7 @@ this list is the map, so a module is findable from here.
 - `gl2d`: a 2D sprite library on top of gl. (docs/GL.md)
 - `gl3d`: a small 3D scene library on top of gl: meshes (cube, sphere, plane, cylinder, or your own), a camera ... (docs/GL.md)
 - `glmath`: the small maths the gl libraries need, written in Ruu (the language has no sin or cos of its own). (docs/GL.md)
+- `http`: an HTTP/1.x reply you can read: status, reason, headers in wire order, the body as bytes, chunked decoded, one parser on every backend. (this file)
 - `heap`: a priority queue (binary heap) in plain Ruu: O(log n) push and pop, ties drained in push order, O(n log k) top_k. (this file)
 - `calendar`: civil dates in plain Ruu: day numbers, weekday, month and year arithmetic with clamping, ISO week, format and parse. (this file)
 - `iter`: Lazy iterators, written in Ruu.

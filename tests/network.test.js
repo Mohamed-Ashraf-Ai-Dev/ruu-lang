@@ -170,3 +170,63 @@ fn main() {
   assert.equal(bl.status, 0, bl.stderr);
   assert.equal(spawnSync(join(dir, 'cl/program'), { encoding: 'utf8' }).stdout, want, 'llvm');
 });
+
+// http:: (compiler/stdruu/http.ruu) keeps the whole reply, so a 404 is a reply rather than an
+// error and a body that is not text stays bytes. The transport is the one net:: uses; the parser
+// is Ruu, so every backend that has sockets prints the same lines.
+const HTTP_MODULE = `
+import http;
+
+fn body_of(r: &http::Response) -> string {
+  match http::body_text(r) {
+    Ok(s) => { return s; }
+    Err(e) => { return "[" + e.code + "]"; }
+  }
+  return "";
+}
+
+fn show(r: Result<http::Response>) {
+  match r {
+    Ok(res) => { print("status " + to_string(res.status) + " " + res.reason + " body " + body_of(&res)); }
+    Err(e) => { print("err " + e.code + ": " + e.message); }
+  }
+}
+
+fn main() {
+  show(http::get("http://127.0.0.1:${PORT}/hello"));
+  show(http::post("http://127.0.0.1:${PORT}/echo", "ping"));
+  show(http::get("http://127.0.0.1:${PORT}/missing"));
+  show(http::get("http://127.0.0.1:${PORT}/bin"));
+  show(http::get("http://example.com/"));
+}
+`;
+const HTTP_EXPECT = [
+  'status 200 OK body hello world',
+  `status 200 OK body POST:ping:127.0.0.1:${PORT}:1.0:ruu:text/plain; charset=utf-8:4`,
+  'status 404 Not Found body no',
+  'status 200 OK body [http::not_utf8]',
+  'err net::denied: host not allowed: example.com (allow it with --net-allow=example.com)',
+].join('\n') + '\n';
+
+test('the http module keeps the status, the reason and a body that is not text', () => {
+  const f = join(dir, 'http-module.ruu');
+  writeFileSync(f, HTTP_MODULE);
+  const r = ruu(['run', '--net-allow=127.0.0.1', f]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, HTTP_EXPECT);
+  const out = join(dir, 'http-js');
+  const b = ruu(['build', '--backend=js', '--net-allow=127.0.0.1', `--out=${out}`, f]);
+  assert.equal(b.status, 0, b.stderr);
+  const j = spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8' });
+  assert.equal(j.stdout, HTTP_EXPECT);
+});
+
+test('the native http module gives the interpreter\'s lines', { skip: !haveZig && 'RUU_ZIG is not set' }, () => {
+  const f = join(dir, 'http-module-native.ruu');
+  writeFileSync(f, HTTP_MODULE);
+  const out = join(dir, 'http-llvm');
+  const b = ruu(['build', '--backend=llvm', '--net-allow=127.0.0.1', `--out=${out}`, f]);
+  assert.equal(b.status, 0, b.stderr);
+  const r = spawnSync(join(out, 'program'), { encoding: 'utf8' });
+  assert.equal(r.stdout, HTTP_EXPECT);
+});

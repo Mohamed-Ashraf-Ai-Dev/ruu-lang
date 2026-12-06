@@ -49,7 +49,10 @@ const ROLE_LITS = {
 //       that sleeps for 292 million years is not a differential test.
 //   wasm::                                       the rendering surface, driven by
 //       tests/backend-wasm.test.js.
-const SKIP = /^(time::now|os::sleep|crypto::|testing::|wasm::)/;
+//   net::_                                       internal names (net::_fetch_raw is the transport
+//       behind compiler/stdruu/http.ruu), covered by tests/stdruu/http_parse.ruu and the http
+//       cases in tests/network.test.js. A generated call would open a socket.
+const SKIP = /^(time::now|os::sleep|crypto::|testing::|wasm::|net::_)/;
 // ffi:: needs an `unsafe` block (the checker's E0310 gate, docs/C_ABI.md), so the generated
 // program wraps those calls instead of skipping them: the differential still covers them.
 const UNSAFE = /^ffi::(open|sym|close|call_i64|call_f64)$/;

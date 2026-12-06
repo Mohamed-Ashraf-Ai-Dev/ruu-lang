@@ -1776,6 +1776,8 @@ const STD_NATIVES = {
   'net::http_get_ms': { c: 'ruu_std_net_http_get_ms', args: ['ptr', 'i64'], ret: 'ptr' },
   'net::https_get_ms': { c: 'ruu_std_net_https_get_ms', args: ['ptr', 'i64'], ret: 'ptr' },
   'net::http_post_ms': { c: 'ruu_std_net_http_post_ms', args: ['ptr', 'ptr', 'i64'], ret: 'ptr' },
+  // Internal to compiler/stdruu/http.ruu, not part of the public surface: the raw reply as bytes.
+  'net::_fetch_raw': { c: 'ruu_std_net_fetch_raw', args: ['ptr', 'ptr', 'ptr', 'i64'], ret: 'ptr' },
   'net::dns_resolve': { c: 'ruu_std_net_dns_resolve', args: ['ptr'], ret: 'ptr' },
   'net::tcp_connect': { c: 'ruu_std_net_tcp_connect', args: ['ptr', 'i64'], ret: 'ptr' },
   'net::tcp_send': { c: 'ruu_std_net_tcp_send', args: ['i64', 'ptr'], ret: 'ptr' },
@@ -2549,7 +2551,7 @@ function usesTls(ll) {
   // so an https:// URL reaches the same client: the native one speaks TLS there (the interpreter
   // refuses it), which is why a program calling them needs the archive even if its own literals
   // are all http. dns_resolve and the tcp_* calls cannot reach TLS and pull nothing.
-  const tls = ['ruu_std_net_http_get', 'ruu_std_net_http_post', 'ruu_std_net_https_get', 'ruu_std_net_ws_connect', 'ruu_std_net_http_get_ms', 'ruu_std_net_http_post_ms', 'ruu_std_net_https_get_ms'];
+  const tls = ['ruu_std_net_http_get', 'ruu_std_net_http_post', 'ruu_std_net_https_get', 'ruu_std_net_ws_connect', 'ruu_std_net_http_get_ms', 'ruu_std_net_http_post_ms', 'ruu_std_net_https_get_ms', 'ruu_std_net_fetch_raw'];
   return tls.some((c) => new RegExp(`\\bcall\\s[^\\n]*@${c}\\(`).test(ll));
 }
 function bearsslLink(opts, target, ll) {
@@ -16693,7 +16695,12 @@ static const br_x509_class ruu_x509_vtable = {
   ruu_x509_get_pkey
 };
 #endif
-static char* net_call(const char* method, const char* url, const char* body, long long timeout_ms) {
+// The transport, and nothing more: the reply bytes exactly as they arrived, status line and
+// headers included, with no judgement about the status, the framing or the encoding. NULL on
+// success with *out/*outn set, an error Result otherwise. net_call below adds the checks the
+// string api promises; net::_fetch_raw hands the same bytes to compiler/stdruu/http.ruu, so the
+// reply is read in one place instead of once per backend.
+static char* net_fetch_raw(const char* method, const char* url, const char* body, long long timeout_ms, unsigned char** out, size_t* outn) {
   const char* p = url;
   char scheme[32]; size_t sl = 0;
   if (!((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z'))) return std_err("net::bad_url", "the url must look like http://host[:port]/path");
@@ -16882,6 +16889,19 @@ static char* net_call(const char* method, const char* url, const char* body, lon
 #endif
   if (toobig) { free(buf); return std_err("net::too_large", "the reply is over 16 MiB"); }
   if (failed) { free(buf); return net_err("net::connect", "could not connect to %s:%d", host, port); }
+  *out = buf;
+  *outn = n;
+  return NULL;
+}
+
+// The string api the public net:: functions promise: the body of a 2xx reply as text, and a
+// stable error code for everything else. The bytes come from net_fetch_raw above; every
+// judgement about them is here.
+static char* net_call(const char* method, const char* url, const char* body, long long timeout_ms) {
+  unsigned char* buf = NULL;
+  size_t n = 0;
+  char* early = net_fetch_raw(method, url, body, timeout_ms, &buf, &n);
+  if (early) return early;
   size_t at = 0; int found = 0;
   for (size_t i = 0; i + 3 < n; i++) if (buf[i] == 13 && buf[i + 1] == 10 && buf[i + 2] == 13 && buf[i + 3] == 10) { at = i; found = 1; break; }
   if (!found) { free(buf); return std_err("net::protocol", "the reply is not an HTTP response"); }
@@ -16925,6 +16945,24 @@ char* ruu_std_net_http_post(const char* url, const char* body) { return net_call
 char* ruu_std_net_http_get_ms(const char* url, int64_t ms) { if (!RUU_NET_WAIT_OK(ms)) return net_bad_wait(); return net_call("GET", url, NULL, (long long)ms); }
 char* ruu_std_net_https_get_ms(const char* url, int64_t ms) { if (!RUU_NET_WAIT_OK(ms)) return net_bad_wait(); return net_call("GET", url, NULL, (long long)ms); }
 char* ruu_std_net_http_post_ms(const char* url, const char* body, int64_t ms) { if (!RUU_NET_WAIT_OK(ms)) return net_bad_wait(); return net_call("POST", url, body, (long long)ms); }
+// The raw reply for the http module: bytes, status line and headers included, exactly as they
+// arrived. The method is one of GET and POST, and a GET has no body whatever the caller passed.
+char* ruu_std_net_fetch_raw(const char* method, const char* url, const char* body, int64_t ms) {
+  if (!RUU_NET_WAIT_OK(ms)) return net_bad_wait();
+  if (strcmp(method, "GET") == 0) body = NULL;
+  else if (strcmp(method, "POST") != 0) return std_err("std::bad_arg", "the method must be GET or POST");
+  unsigned char* buf = NULL;
+  size_t n = 0;
+  char* e = net_fetch_raw(method, url, body, (long long)ms, &buf, &n);
+  if (e) return e;
+  char* out = (char*)malloc(8 + n);
+  if (!out) { free(buf); return std_err("std::bad_alloc", "out of memory holding the reply"); }
+  int64_t len = (int64_t)n;
+  memcpy(out, &len, 8);
+  memcpy(out + 8, buf, n);
+  free(buf);
+  return std_ok_ptr(out);
+}
 
 // ---- net::tcp_*, net::ws_*, net::dns_resolve: interactive sockets (native targets only) ----
 // Default deny, same as http: a host must be named with --net-allow. Sockets are tracked and
