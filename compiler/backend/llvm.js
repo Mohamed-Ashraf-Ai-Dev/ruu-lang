@@ -2138,7 +2138,7 @@ function auditFreestanding(zig, rt, dir) {
     // libc for an Android target it has none of, while a plain -c compile with -ffreestanding
     // needs none and is the same translation unit.
     try {
-      execFileSync(zig, ['cc', '-target', 'aarch64-linux-android', '-Wno-override-module', '-ffreestanding', ...defs, '-c', src, '-o', join(dir, 'ruu_rt.freestanding' + n++ + '.o')], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
+      execFileSync(zig, ['cc', '-target', 'aarch64-linux-android', '-Wno-override-module', '-ffreestanding', ...RUNTIME_INCLUDES, ...defs, '-c', src, '-o', join(dir, 'ruu_rt.freestanding' + n++ + '.o')], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (e) {
       const err = String(e.stderr ?? e.message).split('\n').filter((l) => l.trim()).slice(0, 12).join('\n');
       throw new Error('the runtime C does not compile in the Android (freestanding) configuration ' + defs.join(' ') + ':\n' + err +
@@ -2462,6 +2462,12 @@ function vendorDefines(target) {
 // like the RUU_ANDROID block in the runtime below.
 const SQLITE_DIR = new URL('./vendor/sqlite/', import.meta.url);
 const SQLITE_INC = fileURLToPath(SQLITE_DIR);
+
+// The include path the emitted runtime is compiled with. One list, read by the real build and by the
+// freestanding audit, because the audit exists to compile the translation unit the phone compiles: if
+// the two lists could drift apart the audit would keep passing while the build rejected the same file,
+// which is worse than no audit at all.
+const RUNTIME_INCLUDES = ['-I', BEARSSL_INC, '-I', SQLITE_INC, '-I', BEARSSL_SHIM];
 function sqliteLink(target, ll) {
   // Call sites only: every native build declares all sql natives, so a bare name match
   // would link the archive into programs that never touch sql::.
@@ -2531,7 +2537,7 @@ function crossEmit(zig, ll, target, opts, prof) {
     // -ffreestanding keeps zig from looking for a libc sysroot that Android targets lack.
     // macOS (Mach-O) has no stack-clash or CET support; clang marks both flags unused there.
     const macSafe = (fl) => (target.macos ? fl.filter((x) => x !== '-fstack-clash-protection' && !x.startsWith('-fcf-protection')) : fl);
-    const cflags = ['-target', target.triple, '-Wno-override-module', '-fPIC', '-I', BEARSSL_INC, '-I', SQLITE_INC, ...(target.kind === 'exe' && !target.windows ? macSafe(prof.cflags) : []), ...(target.kind === 'android' ? ['-ffreestanding', '-I', BEARSSL_SHIM] : [])];
+    const cflags = ['-target', target.triple, '-Wno-override-module', '-fPIC', ...RUNTIME_INCLUDES, ...(target.kind === 'exe' && !target.windows ? macSafe(prof.cflags) : []), ...(target.kind === 'android' ? ['-ffreestanding'] : [])];
     writeFileSync(join(dir, 'program.ll'), ll);
     let rt = fsDefines(opts) + netDefines(opts, ll) + capDefines(opts) + vendorDefines(target) + RUU_RT_C;
     if (target.kind === 'android') {
