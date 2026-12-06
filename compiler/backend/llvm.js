@@ -4922,6 +4922,15 @@ class FnGen {
         const scope = tail ? [rest, tail] : rest;
         st.freeStructFields = ownedStructFieldFrees(this.g, st.init.ty?.name, st.init.fields, st.name, scope);
       }
+      // A `let p = v[i]` out of a collection, or any other struct read from a place that stays
+      // alive: maybeClone deep-copies it, so the binding owns a private block and nobody else can
+      // reach it. That is the case isScalarVecAliasRead already frees for a Vec of scalars, and it
+      // is the same rule; onlyFieldReadsOrDroppedArg is the refusal, so a binding that is carried
+      // out of the block keeps its block.
+      if (this.isAggAliasRead(st.init) && !movedFieldLocal(this.g, this.curFn, st.name) && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest)) {
+        st.freeStructAtEnd = true;
+        st.freeStructFields = ownedStructFieldFreesFromType(this.g, st.init.ty.name, st.name, tail ? [rest, tail] : rest);
+      }
       // The narrow Result rule: a local bound directly to Result::Ok(...) or Result::Err(...) owns
       // the 16-byte block the constructor allocated, and frees it at the end of the block when
       // nothing can carry it out. No fields: the block is the whole value.
@@ -4977,6 +4986,16 @@ class FnGen {
     if (!isVecTy(t)) return false;
     const el = this.g.vecElemOf(t);
     return !!el && VEC_ELEM_SCALARS.has(typeName(el));
+  }
+
+  // `let p = v[i]` / `s.field` / `*r` of a struct: maybeClone deep-copies the element because the
+  // place it was read from stays alive, so the let binds a private block of its own. Same rule as
+  // isScalarVecAliasRead above, for the same reason - private means freeable at the end of the
+  // block - and the same refusal when the binding is carried out.
+  isAggAliasRead(init) {
+    if (!init || (!['Index', 'Field'].includes(init.type) && !(init.type === 'Unary' && init.op === '*'))) return false;
+    const t = init.ty;
+    return !!t && t.k === 'named' && t.kind === 'struct' && !isVecTy(t);
   }
 
   // The cells (and, for a Vec capture, the copied Vec) a `move` closure's environment owns.
