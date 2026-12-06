@@ -35,6 +35,10 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   without a value, `--flag=x` on a switch). Adding a flag to a usage line without teaching the
   parser about it turns that test red.
 
+  **Behaviour change:** an empty value is now a usage error for every flag that takes one
+  (`--out=`, `--package=`, `--permission=`), not only for the seven names a second hardcoded list
+  happened to cover. `--allow=` keeps its meaning: it is the deny-all grant, not an empty value.
+
 - **A console transcript is a session the build runs.** The shell sessions on
   `docs/REFERENCE.md` and `docs/PACKAGES.md` (`$ ruu run hello.ruu` and the text under it) were the
   last place a page could show a command nothing executed. `tests/docs_transcripts.test.js` now

@@ -289,6 +289,75 @@ test('an attribute nobody asked for is in neither output, and --no-allow-backup 
   assert.equal(attrOf(offApp, 'allowBackup').bool, false, 'false is written, not left to the platform default of true');
 });
 
+// Every documented build option, in one project, in two outputs. The parity assertion above is
+// necessary and not sufficient: it also holds if both writers drop an option together, which is
+// exactly what happened to allowBackup, largeHeap and windowSoftInputMode. So each option's effect
+// is asserted in each output on its own, by name, and then the two manifests are held against each
+// other for everything else.
+test('one project with every documented option carries all of them in both outputs', async () => {
+  const p = project();
+  const passFile = join(p.dir, 'pass.txt');
+  writeFileSync(passFile, 'hunter2\n');
+  const ks = join(p.dir, 'enc.json');
+  keygen({ out: ks, alias: 'release', cn: 'Ruu Test', passFile });
+  const lib = join(p.dir, 'libaudit.a');
+  writeFileSync(lib, 'a stand-in for a static archive --link would add\n');
+  const opts = {
+    pkg: 'dev.ruu.everything', label: 'Everything', iconPath: p.icon,
+    permissions: ['android.permission.INTERNET', 'android.permission.CAMERA'],
+    versionCode: 42, versionName: '1.2.3', fullscreen: false, orientation: 'landscape',
+    minSdk: 26, targetSdk: 34, keystorePath: ks, keyAlias: 'release', passFile,
+    netAllow: ['api.example.com'], gate: true, fullBleed: true, link: [lib],
+    links: ['myapp://open/detail'], queries: ['com.whatsapp'],
+    allowBackup: true, largeHeap: true, windowSoftInputMode: 'adjustResize',
+  };
+  const aab = await build(p, { ...opts, type: 'release-aab' });
+  const apk = await build(p, { ...opts, type: 'release-apk' });
+  const files = aabFiles(aab);
+  const fromBundle = protoPairs(files.get('base/manifest/AndroidManifest.xml'));
+  const fromApk = axmlPairs(apk.outPath);
+
+  // Each option, in each output, by the name Android reads.
+  const expected = [
+    'manifest|package=str:dev.ruu.everything',
+    'manifest|versionCode=int:42',
+    'manifest|versionName=str:1.2.3',
+    'application|label=str:Everything',
+    'application|allowBackup=bool:true',
+    'application|largeHeap=bool:true',
+    'application|windowSoftInputMode=int:16',
+    // fullscreen:false is the non-fullscreen theme (0x01030129), the other branch of the pair.
+    'application|theme=ref:16974121',
+    'uses-sdk|minSdkVersion=int:26',
+    'uses-sdk|targetSdkVersion=int:34',
+    'activity|screenOrientation=int:0',
+    'uses-permission|name=str:android.permission.INTERNET',
+    'uses-permission|name=str:android.permission.CAMERA',
+    'data|scheme=str:myapp', 'data|host=str:open', 'data|pathPrefix=str:/detail',
+    'package|name=str:com.whatsapp',
+  ];
+  for (const want of expected) {
+    assert.ok(fromApk.includes(want), `the APK manifest is missing ${want}`);
+    assert.ok(fromBundle.includes(want), `the bundle manifest is missing ${want}`);
+  }
+  // The markers and the icon are files, not attributes, so they are checked as files in both.
+  for (const entry of ['base/assets/ruu_gate', 'base/assets/ruu_fullbleed', 'base/res/mipmap-xxxhdpi/ic_launcher.png']) {
+    assert.ok(files.has(entry), `the bundle has ${entry}`);
+  }
+  const apkBytes = readFileSync(apk.outPath).toString('latin1');
+  for (const entry of ['assets/ruu_gate', 'assets/ruu_fullbleed', 'res/mipmap-xxxhdpi/ic_launcher.png']) {
+    assert.ok(apkBytes.includes(entry), `the APK has ${entry}`);
+  }
+  // The signing options: a release build under an encrypted key, in both outputs.
+  assert.ok(files.has('META-INF/RUU.RSA'), 'the bundle is signed with the key the project named');
+  // An APK from this toolchain carries only the v2 scheme, so the signature is the signing block
+  // rather than a META-INF entry: its magic is what proves the encrypted key was opened and used.
+  assert.ok(apkBytes.includes('APK Sig Block 42'), 'the APK is signed with it too');
+  // And then everything else, attribute for attribute.
+  assert.deepEqual(fromBundle.sort(), fromApk.sort(),
+    'with every option set at once, the bundle and the APK still describe the same app');
+});
+
 test('a soft-input mode Android does not define is refused, not encoded', async () => {
   const p = project();
   assert.throws(
