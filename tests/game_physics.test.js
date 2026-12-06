@@ -36,20 +36,27 @@ for (const prog of PROGS) {
   }
 }
 
-// physics_stack.ruu asserts the stacking thresholds measured on this build: six and ten boxes hold
-// at both 10/4 and 16/8, sixteen topples at 10/4 (top box ends 1.57 rad over, 12.84 slid) and holds
-// at 16/8 (0.003 slid), and twenty and twenty-four are thrown out of the world at BOTH counts (85 to
-// 206 units away). That last line is a defect asserted as a defect, so a fix turns this red and the
-// new numbers have to be recorded rather than a tolerance widened. The file's header says which
-// parts are exact and which are bounds. It runs on the js backend only: the interpreter does not
-// finish 900 steps of up to 24 bodies inside the test budget, and these are behaviour thresholds,
-// not a determinism claim - determinism is PROGS above.
-test('physics_stack.ruu: the measured stacking thresholds hold (js)', { timeout: 240000 }, () => {
+// physics_stack.ruu asserts three things about each stack: it stands and sleeps (no body further
+// from the origin than 10 + height, and the top box asleep), its top-box drift is inside a recorded
+// budget (0.05 for 6, 10 and 16; 0.40 for 20 and 24), and it slept inside a window that is tight
+// above (+25%) and loose below (-50%). Thirty lines, no FAILS.
+//
+// The window is the part that catches a real regression: a solver change that lifts the top-of-stack
+// residual past the 0.05 sleep threshold means the stack never sleeps at all, slept_at comes back
+// -1, and the drift assertion would pass vacuously on a stack that has stopped working. The window
+// fails instead. A stack that sleeps sooner with a quiet top is an improvement and the loose lower
+// bound lets it through.
+//
+// The file records measured numbers rather than tolerances, so a change that improves the solver
+// turns this red on purpose: re-pin it with the new numbers, never widen a bound. It runs on the js
+// backend only - the interpreter does not finish this scene inside the test budget - and it takes
+// about 83 s.
+test('physics_stack.ruu: every stack stands, sleeps and drifts inside its budget (js)', { timeout: 240000 }, () => {
   const got = built(P('physics_stack.ruu'), 'js', dir);
   assert.ok(!got.buildFailed, got.err);
   assert.equal(got.status, 0, got.err);
   assert.match(got.out, /^FAILS 0$/m, got.out);
-  assert.equal((got.out.match(/^PASS /gm) || []).length, 10, got.out);
+  assert.equal((got.out.match(/^PASS /gm) || []).length, 30, got.out);
 });
 
 // physics_sleep.ruu states the requirement that every grid of boxes at rest sleeps within 300 steps.

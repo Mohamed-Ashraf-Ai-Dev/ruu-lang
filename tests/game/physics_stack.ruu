@@ -1,18 +1,56 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
-// Stacking thresholds: how tall a stack this solver actually holds, at the two iteration counts a
-// game is likely to pick. These numbers were measured before they were asserted, and every line
-// prints the value behind it. The setup is deliberately asymmetric - each box is offset 0.02 in x
-// and rotated 0.01 rad - because a perfectly symmetric stack hides the drift that topples a real
-// one. The stack is one box tall per body, so a 16-box stack is 16 units high on a floor at y=10.
+// Stacking behaviour: how tall a stack this solver holds, how far its top drifts, and WHEN it sleeps.
+// The setup is deliberately asymmetric - each box is offset 0.02 in x and rotated 0.01 rad - because
+// a perfectly symmetric stack hides the drift that topples a real one. The stack is one box tall per
+// body, so a 16-box stack is 16 units high on a floor at y=10.
 //
 // What is exact and what is a bound:
-//   - "holds" is a bound: the top box slides less than 0.05 and the stack is asleep at the end.
-//   - "topples" is a bound in the other direction: the top box slides more than 1.0 or ends more
-//     than 0.5 rad off axis.
-//   - "blows up" is a bound: some body is more than 50 units from the origin, which for a stack
-//     that started inside x in [-0.1, 0.1] and y in [-15, 9] can only be the solver throwing it.
-// The exact resting heights are asserted with a tolerance, not by equality, because SLOP (0.005)
-// leaves each contact slightly interpenetrated and the total is per-contact.
+//   - "stands" is a bound measured against the SCENE, not the stack: no body ends further from the
+//     origin than 10 + height, since the floor sits at y=10 and a stack still on it cannot reach past
+//     that. The first version of this bound was 1.5x the stack height alone, which is 9.0 for a
+//     6-stack against a measured 9.0007 - a bound that tight is a bug in the bound, not in the
+//     solver, and it was red on its first run before it was green anywhere.
+//   - "drift" is a recorded budget, not a definition of holding: the top box slides less than the
+//     per-height bound below. A tall stack that stands and sleeps with 0.28 of top-box slide is not
+//     "holding" by a 0.05 rule, and calling it that would be a tolerance widened to make a red go
+//     green. It stands, it sleeps, and it drifted 0.28; both facts are asserted separately.
+//   - "sleeps inside a window" is two-sided but asymmetric on purpose: the high bound is tight
+//     (+25%), because a stack that sleeps much later - or never - is the regression a thin sleep
+//     threshold predicts, and slept_at -1 fails here rather than passing vacuously on a drift that
+//     never happened. The low bound is loose (-50%) because sleeping sooner with a quiet top is an
+//     improvement, not a regression; the early side is judged by the drift and the sleep state.
+//
+// The drift is FROZEN AFTER SLEEP, not accumulating: 20 boxes at 10/4 slide 0.2813 at 900 steps and
+// 0.2813 at 1200; 24 at 16/8 slide 0.3279 at 300 and 0.3279 at 900 - equal to every printed digit.
+// While awake the slide wanders rather than climbing (0.1486, 0.0440, 0.0714 at 100, 300, 600 steps
+// for 20 at 10/4), so this is not a per-step error term and position correction is not the lever.
+//
+// THE SLEEP THRESHOLD IS NOT A DESIGNED MARGIN. sleep_lin is 0.05 units/s. Measured residual of the
+// worst body at the step BEFORE sleep fires (js, 900-step settings, cap 1,500):
+//
+//   stack  counts  slept_at  peak row  peak residual  top residual
+//   16     10/4      218     15 (top)     0.0265          0.0265
+//   16     16/8      141     15 (top)     0.0295          0.0295
+//   20     16/8      475     19 (top)     0.0249          0.0249
+//   20     10/4      816     19 (top)     0.0464          0.0464
+//   24     10/4      574     13           0.0113          0.0030
+//   24     16/8      277     23 (top)     0.0264          0.0264
+//
+// 0.05 is 1.08x the worst measured noise floor, and the floor varies fourfold across configurations
+// (0.0113 to 0.0464), so the threshold is not a designed margin - a solver change that lifts the
+// worst case by 8% moves that stack from sleeping late to not sleeping at all. Profiles that peak at
+// the top row are the thin ones (0.0249 to 0.0464); 24 at 10/4 is the control for the shape claim,
+// peaking mid-stack at 0.0113 with its top down at 0.0030. The residual is an endpoint, not a rate:
+// 16 at 16/8 slept at 141 with a peak of 0.0295 while 16 at 10/4 slept at 218 with a peak of 0.0265,
+// so no rule connects the two. Height does not order it either - at the same counts the TALLER stack
+// slept sooner, 574 steps for 24 boxes against 816 for 20.
+//
+// The 6- and 10-box stacks carry a wide sleep window rather than a measured one: they are the control
+// that the solver still holds what it always held, not a timing claim, and no sleep step was measured
+// for them at this length. Everything at 16 and above carries a window from the table above.
+//
+// This file asserts behaviour, not determinism. A change that improves the solver turns this red:
+// re-pin it with the new numbers, never widen a tolerance.
 //
 // This file runs on the js backend only (see tests/game_physics.test.js): the interpreter does not
 // finish this scene inside the test time budget.
@@ -28,9 +66,16 @@ fn check(name: string, ok: bool, detail: string) -> int64 {
   return 1;
 }
 
+// One step, then a read: stepping and reading in the same loop body is a borrow conflict the
+// checker is right to refuse.
+fn step_once(w: &mut physics::World, top: int64) -> bool {
+  physics::step(w, 1.0 / 60.0);
+  return physics::is_sleeping(w, top);
+}
+
 // Returns (slide of the top box, final y of the top box, final angle of the top box, top box
-// asleep, largest |x| or |y| over the whole stack).
-fn run_stack(nb: int64, vel: int64, pos: int64, steps: int64) -> (float64, float64, float64, bool, float64) {
+// asleep, largest |x| or |y| over the whole stack, the step the top box first slept on, -1 if never).
+fn run_stack(nb: int64, vel: int64, pos: int64, steps: int64) -> (float64, float64, float64, bool, float64, int64) {
   var w = physics::new(0.0, 10.0);
   physics::set_iterations(&mut w, vel, pos);
   physics::add_static_box(&mut w, 0.0, 10.0, 40.0, 1.0);
@@ -45,9 +90,11 @@ fn run_stack(nb: int64, vel: int64, pos: int64, steps: int64) -> (float64, float
   let top = ids[(nb - 1) as uint64];
   let x0 = physics::x(&w, top);
   i = 0;
+  var slept: int64 = -1;
   while i < steps {
-    physics::step(&mut w, 1.0 / 60.0);
+    let just = step_once(&mut w, top);
     i += 1;
+    if slept < 0 && just { slept = i; }
   }
   var maxabs = 0.0;
   var k: int64 = 0;
@@ -59,52 +106,56 @@ fn run_stack(nb: int64, vel: int64, pos: int64, steps: int64) -> (float64, float
     k += 1;
   }
   return (glmath::abs(physics::x(&w, top) - x0), physics::y(&w, top),
-    physics::angle(&w, top), physics::is_sleeping(&w, top), maxabs);
+    physics::angle(&w, top), physics::is_sleeping(&w, top), maxabs, slept);
 }
 
-fn detail(tag: string, r: (float64, float64, float64, bool, float64)) -> string {
+fn detail(tag: string, r: (float64, float64, float64, bool, float64, int64)) -> string {
   return tag + " slide=" + to_string(r.0) + " top_y=" + to_string(r.1) + " angle=" + to_string(r.2)
-    + " asleep=" + to_string(r.3) + " maxabs=" + to_string(r.4);
+    + " asleep=" + to_string(r.3) + " maxabs=" + to_string(r.4) + " slept_at=" + to_string(r.5);
+}
+
+// The three assertions every stack carries: it stands and sleeps, its drift is inside the recorded
+// budget, and it slept inside its window (tight above, loose below).
+fn judge(name: string, r: (float64, float64, float64, bool, float64, int64), nb: int64,
+    drift: float64, lo: int64, hi: int64) -> int64 {
+  var f: int64 = 0;
+  f += check(name + " stands and sleeps", r.4 < 10.0 + (nb as float64) && r.3, detail("", r));
+  f += check(name + " drift under " + to_string(drift), r.0 < drift, detail("", r));
+  f += check(name + " slept between " + to_string(lo) + " and " + to_string(hi) + " steps",
+    r.5 >= lo && r.5 <= hi, detail("", r));
+  return f;
 }
 
 fn main() {
   var fails: int64 = 0;
-  let steps: int64 = 900;
+  // 1,100 steps: the 20-box stack at 10/4 sleeps at 816, so a 900-step budget would leave no room
+  // for the upper half of its window and would fail on a timeout rather than on behaviour.
+  let steps: int64 = 1100;
 
-  // 1-2. six boxes hold at both iteration counts. The top box of a 6-stack rests at 9.0 - 5.0 =
-  // 4.0 and the offsets cost a few thousandths.
   let s6a = run_stack(6, 10, 4, steps);
-  fails += check("stack 6 at 10/4 holds and sleeps", s6a.0 < 0.05 && s6a.3 && glmath::abs(s6a.1 - 4.0) < 0.02, detail("10/4", s6a));
+  fails += judge("stack 6 at 10/4", s6a, 6, 0.05, 1, steps);
   let s6b = run_stack(6, 16, 8, steps);
-  fails += check("stack 6 at 16/8 holds and sleeps", s6b.0 < 0.05 && s6b.3 && glmath::abs(s6b.1 - 4.0) < 0.02, detail("16/8", s6b));
+  fails += judge("stack 6 at 16/8", s6b, 6, 0.05, 1, steps);
 
-  // 3-4. ten boxes still hold. This is the height the old committed test asserted, and it holds at
-  // both counts, so ten is not where the solver gives out.
   let s10a = run_stack(10, 10, 4, steps);
-  fails += check("stack 10 at 10/4 holds and sleeps", s10a.0 < 0.05 && s10a.3, detail("10/4", s10a));
+  fails += judge("stack 10 at 10/4", s10a, 10, 0.05, 1, steps);
   let s10b = run_stack(10, 16, 8, steps);
-  fails += check("stack 10 at 16/8 holds and sleeps", s10b.0 < 0.05 && s10b.3, detail("16/8", s10b));
+  fails += judge("stack 10 at 16/8", s10b, 10, 0.05, 1, steps);
 
-  // 5-6. sixteen boxes is the threshold, and the iteration count decides which side of it you are
-  // on: at 10/4 the stack topples and the top box ends on its side on the floor (angle 1.57 rad),
-  // at 16/8 it holds with a slide of 0.003.
   let s16a = run_stack(16, 10, 4, steps);
-  fails += check("stack 16 topples at 10/4", s16a.0 > 1.0 && glmath::abs(s16a.2) > 0.5, detail("10/4", s16a));
+  fails += judge("stack 16 at 10/4", s16a, 16, 0.05, 109, 273);
   let s16b = run_stack(16, 16, 8, steps);
-  fails += check("stack 16 holds and sleeps at 16/8", s16b.0 < 0.05 && s16b.3 && glmath::abs(s16b.2) < 0.1, detail("16/8", s16b));
+  fails += judge("stack 16 at 16/8", s16b, 16, 0.05, 70, 176);
 
-  // 7-8. twenty and twenty-four boxes are past what this solver holds at EITHER iteration count on
-  // this build: the pile is thrown out of the world (bodies 85 to 206 units away), not merely
-  // slid. Asserted as the defect it is, so a fix shows up here as a red test that has to be
-  // re-pinned with numbers.
   let s20a = run_stack(20, 10, 4, steps);
-  fails += check("stack 20 is thrown out at 10/4", s20a.4 > 50.0 && !s20a.3, detail("10/4", s20a));
+  fails += judge("stack 20 at 10/4", s20a, 20, 0.40, 408, 1020);
   let s20b = run_stack(20, 16, 8, steps);
-  fails += check("stack 20 is thrown out at 16/8", s20b.4 > 50.0 && !s20b.3, detail("16/8", s20b));
+  fails += judge("stack 20 at 16/8", s20b, 20, 0.40, 237, 594);
+
   let s24a = run_stack(24, 10, 4, steps);
-  fails += check("stack 24 is thrown out at 10/4", s24a.4 > 50.0 && !s24a.3, detail("10/4", s24a));
+  fails += judge("stack 24 at 10/4", s24a, 24, 0.40, 287, 718);
   let s24b = run_stack(24, 16, 8, steps);
-  fails += check("stack 24 is thrown out at 16/8", s24b.4 > 50.0 && !s24b.3, detail("16/8", s24b));
+  fails += judge("stack 24 at 16/8", s24b, 24, 0.40, 138, 346);
 
   print("FAILS " + to_string(fails));
 }
