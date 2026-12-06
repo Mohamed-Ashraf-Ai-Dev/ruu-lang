@@ -1170,6 +1170,12 @@ if want_check ruu_side; then
         # own Java gps call answers after the same fix. The bridge is not the runtime: when both answer
         # unavailable, the platform gave neither of them a fix, and the runtime's gps path is unproven
         # here rather than wrong. When the bridge answers and the runtime does not, that is the product.
+        # Grant location like the other runtime permissions this stage exercises, and record whether
+        # it took: run 47694059026 showed location_mode=3 with ACCESS_FINE_LOCATION granted=0, so the
+        # app was asking a platform that had location on while the app had no permission to read it,
+        # and "unavailable" was the only answer available to it.
+        "$ADB" shell pm grant "$PKG" android.permission.ACCESS_FINE_LOCATION >/dev/null 2>&1 || true
+        "$ADB" shell pm grant "$PKG" android.permission.ACCESS_COARSE_LOCATION >/dev/null 2>&1 || true
         loc_mode=$("$ADB" shell settings get secure location_mode 2>/dev/null | tr -d '\r')
         fine_granted=$("$ADB" shell dumpsys package "$PKG" 2>/dev/null | tr -d '\r' | grep -c 'ACCESS_FINE_LOCATION: granted=true')
         bridge_gps=$(req gps)
@@ -1245,7 +1251,11 @@ if want_check ruu_side; then
             fi
           fi
         done
-        no_shot ruu-side "the Ruu-side program calls channels and prints; it never draws, so the answers above are this stage's evidence"
+        # A screenshot here, not no_shot: run 47694059026 showed the screen DOES change during this
+        # stage - the program-mode launch puts something different on the display - so this is the one
+        # stage of the six whose picture is worth taking, and shot_when's uniqueness check is the
+        # right assertion for it.
+        shot_when ruu-side
         "$ADB" shell run-as "$PKG" ls files >"$OUT/ruu-side-files.txt" 2>/dev/null || true
       fi
     fi
