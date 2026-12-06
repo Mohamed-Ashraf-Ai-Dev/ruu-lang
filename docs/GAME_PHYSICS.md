@@ -120,35 +120,64 @@ second step keeps exactly the same 4,028,112, so it is per step and not a one-of
 | interval (the two points it spans) | bytes at 200 bodies | share of the step |
 | --- | --- | --- |
 | top of step to collect_pairs returning | 910,320 | 23% |
-| collect_pairs returning to rebuild_pairs returning | 2,791,056 | 69% |
+| collect_pairs returning to rebuild_pairs returning | 2,916,368 | 70% |
 | rebuild_pairs returning to the end of the solve | 191,664 | 5% |
 | end of the solve to the bottom of the step | 135,072 | 3% |
 | bottom of step 1 to top of step 2 | 218,048 | between steps |
 
 The pair rebuild is the bulk of it, and it is not the pair list: this scene keeps 0 pairs after the
-rebuild. The interval costs exactly 3,920 bytes per broadphase candidate pair at every size
-measured - 342 candidates 1,340,656 bytes, 712 candidates 2,791,056, 1,482 candidates 5,809,456, all
-3,920.0 a candidate - so it is a fixed per-call cost on the narrowphase path, not a structure that
-grows with the scene.
+rebuild. The interval costs 4,096 bytes per broadphase candidate pair - 712 candidates, 2,916,368
+bytes read, 4,096.0 a candidate - so it is a fixed per-call cost on the narrowphase path, not a
+structure that grows with the scene.
 
-Inside one call to `collide_pair`, read after each statement (wasm, first candidate, both bodies
-boxes). Seven blocks, all of them struct copies, none of them sixteen bytes:
+Ten blocks per candidate, summed as a net over all 712 calls in one step (wasm, 200 bodies, 20
+cols, step 1). The parts add to the interval with nothing left over:
 
-| statement | bytes held after it | block |
-| --- | --- | --- |
-| `let ba = w.bodies[a]` | +240 | Body |
-| `let bb = w.bodies[b]` | +224 | Body |
-| `let sa = w.shapes[..]` | +320 | Shape |
-| `let sb = w.shapes[..]` | +320 | Shape |
-| `let pa = poly_world(&ba, &sa)` | +928 | Poly, three times over: the local, the return copy, the binding |
-| `let pb = poly_world(&bb, &sb)` | +928 | Poly, three times over |
-| `let m = man_poly_poly(pa, pb)` | +528 | Man |
-| the call | +3,488 | |
+| block | bytes a candidate |
+| --- | --- |
+| `let ba = w.bodies[a]` | 224 (Body) |
+| `let bb = w.bodies[b]` | 224 (Body) |
+| `let sa = w.shapes[..]` | 320 (Shape) |
+| `let sb = w.shapes[..]` | 320 (Shape) |
+| `let pa = poly_world(&ba, &sa)` | 928 (Poly: the local, the return copy, the binding) |
+| `let pb = poly_world(&bb, &sb)` | 928 (Poly, same three) |
+| `let m = man_poly_poly(pa, pb)` | 528 (Man) |
+| `w.bodies[a]` again, in rebuild_pairs' keep test | 224 (Body) |
+| `w.bodies[b]` again, same place | 224 (Body) |
+| the returned Man, copied into `let man` at the call site | 176 (Man) |
+| **sum** | **4,096** |
 
-So the rebuild interval is not a collection and not a Vec header: it is seven struct bindings a
-call, and two of them are a `Poly` copied three times to travel through `poly_world`. Every one of
-those is a clone a scope-end free would reclaim, which is what the compiler lane's per-binding fix
-does.
+712 x 4,096 + 16 = 2,916,368, which is the interval read to the byte.
+
+An earlier version of this table read one candidate statement by statement and totalled 3,488, 608
+short, and quoted the interval as 2,791,056. Both were wrong in the same way: a single-candidate
+read counts what is allocated at that instant, and it missed rebuild_pairs' own two body bindings
+(448 a candidate) and the copy of the returned Man (176). The copy is not transient - the net
+interval keeps it. Trust the net sum over every call in the step, not a statement-by-statement walk.
+
+Which rule frees which block, measured rather than assumed. The per-binding rule (a `let` bound to
+an Index, a Field or a deref of a struct) covers six of the ten - the four collide_pair bindings and
+rebuild_pairs' two - 1,536 a candidate. With that rule applied the rebuild interval is 2,916,368
+before and after (wasm, 200 bodies, 20 cols), because every one of those bindings is borrowed into
+`poly_world(&ba, &sa)` and the borrow veto refuses all six. Four other intervals do shrink, and a
+step keeps 480,784 less: the rule works, it just cannot reach this path.
+
+So this interval needs two more rules, and neither of them is the per-binding rule:
+
+1. A borrow proof that asks the right question. "The return value depends on the argument" is not
+   "the callee retains the argument's pointer". A callee that reads an argument and returns a fresh
+   aggregate computed from it keeps nothing, and a by-value aggregate return is a copy by
+   construction, so it cannot be a pointer into the argument. The obligation to prove: no
+   pointer-typed return, and no store of the parameter's address into a global, transitively. It
+   must still veto a callee that stores the parameter's address in a global and one that returns a
+   pointer or a borrow; if it cannot veto those, it is a hole and not a fix. Measured ceiling: the
+   four collide_pair bindings are 1,088 a candidate, 774,656 of the interval.
+2. Freeing the copy of a by-value aggregate call result, `let man = collide_pair(...)`. The two Poly
+   groups and the Man are all produced by calls; how much of each group this reclaims is not
+   measured, so no number is claimed here.
+
+Neither rule is a regression story: the per-binding fix was never going to close this interval, and
+a later reader should not go looking for the one that broke.
 | collide_pair | 4 | Body 2, Shape 2 | pair per step |
 | update_sleep | 4 | Joint 1, Body 3 | body per step |
 | step | 4 | Body 2, Shape 2 | step |
