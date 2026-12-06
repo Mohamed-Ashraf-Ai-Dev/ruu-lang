@@ -13,7 +13,7 @@ import font_data;
 
 extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_swap() -> int64;
-extern "C" fn ruu_gfx_sleep(ms: int64) -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
 
 pub const WORD: string = "محمد أشرف";
 const PX: int64 = 96;
