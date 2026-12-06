@@ -129,7 +129,25 @@ jobs:
           node bin/ruu.js build android examples/android-sound/main.ruu \
             --package=dev.ruu.snd0 --name="RuuSound" --type=debug-apk --out=out
           ls -l out out/nogate
-          sha256sum out/*.apk out/nogate/*.apk
+          sha256sum out/*.apk out/nogate/*.apk | tee out/SHA256SUMS
+
+      # The APK builder copies compiler/backend/apk/wrapper/classes.dex into every APK byte for byte,
+      # so an APK built from a tree whose dex is stale ships the old wrapper and every number taken
+      # on it describes Java that is not in the tree. The startup measurement is taken on the APKs
+      # this run uploads, so the dex inside them is checked against the tree's here.
+      - name: Assert every APK carries the wrapper dex from this head
+        run: |
+          set -euo pipefail
+          want=$(sha256sum compiler/backend/apk/wrapper/classes.dex | cut -d' ' -f1)
+          echo "tree classes.dex: $want"
+          for apk in out/*.apk out/nogate/*.apk; do
+            got=$(unzip -p "$apk" classes.dex | sha256sum | cut -d' ' -f1)
+            if [ "$got" != "$want" ]; then
+              echo "::error::$apk carries classes.dex $got, not the tree's $want" >&2
+              exit 1
+            fi
+            echo "$apk: classes.dex is the tree's"
+          done
 
       # The gate is opt-in, and that promise is checked here, where the APKs are actually made:
       # the gated demos must carry assets/ruu_gate, and a plain build must carry neither the asset
@@ -249,4 +267,6 @@ jobs:
             shots
             /tmp/emulator.log
             /tmp/abi.txt
+            out/*.apk
+            out/SHA256SUMS
           if-no-files-found: warn
