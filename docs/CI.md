@@ -52,7 +52,10 @@ toolchain the workflows install: zig 0.17.1 ships no Android libc (its `lib/libc
 freebsd, glibc, mingw, musl, netbsd, openbsd, wasi, and no android), so `stb_image_impl.c` fails
 on `#include <stdlib.h>` for that target. The unit lanes build the host set only, and
 `android-emulator.yml` leaves stb out on purpose because neither demo decodes an image. An Android
-app that calls `img::` would need an NDK sysroot passed to `vendor/stb/build.sh` first.
+app that calls `img::` would need an NDK sysroot passed to `vendor/stb/build.sh` first, and until
+someone does that and records it, treat `img::` as unavailable on an Android target rather than
+merely unverified: there is no archive in the tree, and the compiler's on-demand build runs
+`vendor/stb/build.sh` with the zig it finds, which fails for that target on the missing libc.
 
 Each `build.sh` expects its own directory as the working directory and takes the compiler from
 `RUU_ZIG`.

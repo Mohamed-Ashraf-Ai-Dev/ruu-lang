@@ -427,6 +427,7 @@ What a Ruu app can do now, verified where it says so:
   something else on the desktop backends.
 - **Storage**: `fs::` inside the allowed root; on Android that is the app's own files directory.
   `sqlite` is available as a module; treat it as host-verified only until you run it on a device.
+  The SQLite archive is not committed; build it with `compiler/backend/vendor/sqlite/build.sh`.
 - **Network**: `net::` is HTTP only and only to hosts you allow at build time. There is no TLS
   client for arbitrary hosts in the `js` backend, and Android network use is not verified here.
 - **Android services**: `channel::` has 34 public functions, all over the wrapper's one

@@ -1,7 +1,7 @@
 # The commits the next push to main must carry, by subject, in the order they were assembled.
 # tools/assert-stack.sh reads this file and fails, naming any that is absent. Replace it at each
 # landing: it describes one push, not the repository.
-tests: the method-receiver matrix holds both spellings, so the loosening cannot land quietly
+docs: the net:: refusal, the archive caveat and the TLS link, stated as the code renders them
 unicode and option_return close batch 3: both fixtures in the four-backend suite
 docs: batch 3 closed in the gaps list
 binio: little-endian words, LEB128 varint with zigzag and crc32, in pure Ruu
@@ -36,3 +36,4 @@ tests: drop a patch leftover that a commit picked up by accident
 tools: the expected stack is the 31 commits this push carries
 tests: two more patch leftovers, swept in by the same add that took smoke.txt.orig
 tools: assert-stack refuses an empty or short expectation
+tests: the method-receiver matrix holds both spellings, so the loosening cannot land quietly

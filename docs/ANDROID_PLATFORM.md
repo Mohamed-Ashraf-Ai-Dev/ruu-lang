@@ -6,7 +6,7 @@ the app directory ($GFX_DIR) every 150 ms and answers with response files. No ne
 
 | call | bridge files | notes |
 | --- | --- | --- |
-| `http_get(url) -> Result<string>` | http_req.txt, http_resp.txt | HttpsURLConnection; TLS and certificates by Android; 2xx gives the full body; needs `--permission=android.permission.INTERNET`; cleartext http is refused by Android policy (use `net::` with `--net-allow`) |
+| `http_get(url) -> Result<string>` | http_req.txt, http_resp.txt | HttpsURLConnection; TLS and certificates by Android; 2xx gives the full body; needs `--permission=android.permission.INTERNET`; cleartext http is refused by Android policy (use `net::` with `--net-allow`, which on an Android target first needs a BearSSL archive for that target - see below) |
 | `http_post(url, content_type, body) -> Result<string>` | http_req.txt, http_resp.txt | POST with a verbatim UTF-8 body (spaces are stripped from the content type); same reply rules as http_get |
 | `play_tone(hz, ms) -> Result<bool>` | snd_req.txt, snd_resp.txt | AudioTrack, 22.05 kHz mono; Ok means the playback head reached the end |
 | `accel() -> Result<Accel>` | accel.txt | x, y, z in 1/1000 m/s2 and an event count, about 10 updates per second from onResume |
@@ -18,14 +18,30 @@ Also in this change: `ruu build android --net-allow=host[,host]` and `--link=<li
 A build that enables `net::` with `--net-allow` and does not also pass
 `--permission=android.permission.INTERNET` is refused by name: without that permission every
 socket call fails on the phone with EACCES, after a build that otherwise looked fine. The same
-rule applies to a project file, through its `permissions` list. `net::` on Android is compiled
-and linked here and host-verified. On a device, the project owner confirmed http and https each
-returning a 577-byte reply on a realme RMX5070, Android 16 (API 36); wss and the `tcp_*`/`ws_*`
-sockets have no device result yet.
+rule applies to a project file, through its `permissions` list.
+
+`net::` with TLS is refused for Android targets today. `compiler/backend/vendor/bearssl/` holds
+the sources and `build.sh`, not an archive, and a cross target never builds one on demand (only a
+host build does, into `~/.cache/ruu/vendor`). A program that passes `--net-allow` and calls
+`http_get`, `http_post`, `https_get` or `ws_connect` stops at build time with `error[E-BACKEND]`
+and this message:
+`net:: with TLS (--net-allow) is not available for --target=aarch64-linux-android: no prebuilt
+BearSSL archive for this target exists yet (build it with
+compiler/backend/vendor/bearssl/build.sh). The archives are local build artifacts, not part of the
+checkout, so a fresh copy has none for any target. Or leave net:: out.` It names no other target,
+because none has the archive. Run `compiler/backend/vendor/bearssl/build.sh` to produce
+`libbearssl-android.a` before an Android app can ship `net::` TLS. The link and the host run were
+verified on a machine that had built the archive, not on a fresh checkout. On a device, the project
+owner confirmed http and https each returning a 577-byte reply on a realme RMX5070, Android 16 (API
+36); that record does not say whether the request went through `net::` or `android::http_get`, so
+it is not evidence that `net::` works in an Android build. wss and the `tcp_*`/`ws_*` sockets have
+no device result yet.
 
 Device-confirmed so far (same phone, same API level, reported by the project owner, not run by the
-build tools): networking as above, the text-input widget, the three-button menu and SQLite. The
-emulator (API 30) and the host cover the rest; each claim in these docs says which level it has.
+build tools): networking as above, the text-input widget, the three-button menu and SQLite.
+The SQLite archive is not committed; build it with `compiler/backend/vendor/sqlite/build.sh`.
+The emulator (API 30) and the host cover the rest; each claim in these docs says which level it
+has.
 
 A `ruu.json` that sits beside the entry file is read by `ruu build android main.ruu` exactly as a
 zip project's is (package, name, icon, permissions, version, orientation, SDK levels, signing); a

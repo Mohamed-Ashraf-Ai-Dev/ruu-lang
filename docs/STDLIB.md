@@ -413,9 +413,10 @@ the certificate must match the url's host. Anchors come from the directory named
 `RUU_TLS_CA_DIR` environment variable (PEM files), else, on Android, `/system/etc/security/cacerts`,
 else `/etc/ssl/certs`. With no anchors at all the call fails with `net::tls`. The default port is
 443 for `https` and 80 for `http`, and a request is never downgraded from https to http. TLS is
-compiled in on the native `llvm` targets only (it is linked whenever `--net-allow` is used); on the
-interpreter, `js` and `wasm`, `https://` is refused with `net::unsupported_scheme`. The request is HTTP/1.0 with
-`Connection: close`, a `Host` header, `User-Agent: ruu`, and for a post a
+compiled in on the native `llvm` host target only (it is linked by the program's TLS calls, not
+by `--net-allow` alone), and on a cross target only once that target's BearSSL archive is built; on
+the interpreter, `js` and `wasm`, `https://` is refused with `net::unsupported_scheme`. The request
+is HTTP/1.0 with `Connection: close`, a `Host` header, `User-Agent: ruu`, and for a post a
 `Content-Type: text/plain; charset=utf-8` and `Content-Length`. The reply body is whatever follows
 the header until the server closes. A fragment in the url is dropped, a path may hold only visible
 ASCII, and the host is a name or an IPv4 address (no IPv6 literal). A 2xx reply gives the body as
@@ -433,15 +434,22 @@ sockets too (see Android below). `wasm` and the browser build have none and refu
 interpreter and `js`, `https` is refused. On the native `llvm` targets (host, Windows, Android)
 `https` is encrypted and authenticated as described above.
 
-Android: `net::` works in an APK built with `--net-allow=<host>` plus
-`--permission=android.permission.INTERNET` (the build refuses the first without the second), and
-it is the way to reach a cleartext `http://` host, which `android::http_get` cannot (Android policy
-refuses cleartext through the platform client). Verification level, stated plainly: host-verified
-(the Android-target build links and the socket code runs on the host), and device-confirmed by the
-project owner on a realme RMX5070 running Android 16 (API 36), where an http and an https request
-each returned a 577-byte reply. The record of that device run does not say which module made the
-request, so treat `net::` on a device as confirmed for http and https only to the extent that run
-covers, and report any other device result with its API level. Not emulator-verified in this tree.
+Android: `net::` with TLS is refused at build time today. An APK needs `--net-allow=<host>` plus
+`--permission=android.permission.INTERNET` (the build refuses the first without the second), but a
+program that also calls `http_get`, `http_post`, `https_get` or `ws_connect` stops with
+`error[E-BACKEND]` and `net:: with TLS (--net-allow) is not available for
+--target=aarch64-linux-android: no prebuilt BearSSL archive for this target exists yet (build it
+with compiler/backend/vendor/bearssl/build.sh). ...`, which names no other target because none has
+the archive; `docs/ANDROID_PLATFORM.md` has the message in full. The BearSSL archive is built from
+the vendored sources by `compiler/backend/vendor/bearssl/build.sh` and is not committed; only a
+host build builds it on demand, into `~/.cache/ruu/vendor`. Run that script to get
+`libbearssl-android.a`. `net::` is also the way to reach a cleartext `http://` host, which
+`android::http_get` cannot (Android policy refuses cleartext through the platform client).
+Verification level: the link and the host run were verified on a machine that had built the
+archive. Device-confirmed by the project owner on a realme RMX5070 running Android 16 (API 36),
+where an http and an https request each returned a 577-byte reply; the record of that run does not
+say which module made the request, so it is not evidence that `net::` works in an Android build.
+Not emulator-verified in this tree.
 
 The native `llvm` backend also has interactive sockets, on Linux, macOS and Android (the Android
 build links; interactive sockets, `tcp_*` and `ws_*`, have no device result yet):
@@ -455,7 +463,8 @@ build links; interactive sockets, `tcp_*` and `ws_*`, have no device result yet)
   `wss://` url. `wss` runs the same handshake and framing through the TLS client described above,
   with the same anchors and the same `--net-allow` host check, default port 443; a failed
   handshake is `net::tls` and is never downgraded to `ws`. TLS here is compiled in on the native
-  `llvm` targets only. `net::ws_send_text(fd,
+  `llvm` host target only, and on a cross target only once its BearSSL archive is built.
+  `net::ws_send_text(fd,
   string)` and `net::ws_send(fd, bytes)` send one frame, `net::ws_recv(fd) -> Result<bytes>` and
   `net::ws_recv_text(fd) -> Result<string>` read the next data frame. Ping frames are answered
   internally; a peer close frame ends reads with `net::closed`. `net::ws_close(fd) -> int64`
@@ -588,9 +597,12 @@ release. Native on the llvm backend only: the interpreter and the js backend tra
 `errmsg`, `column_count`, `column_name`, `column_type`, `column_int`, `column_float`,
 `column_text`, `column_bytes`, `libversion`.
 
-The low-level SQLite engine (the vendored amalgamation, linked by the llvm backend on the
-host and on Android). These are the plumbing of the `sqlite` module below; programs should
-`import sqlite;` rather than call `sql::` directly. On the interpreter and the js backend
+The low-level SQLite engine (the vendored amalgamation, linked by the llvm backend on the host
+and on Android once `compiler/backend/vendor/sqlite/build.sh` has produced the archive for that
+target; the archive is not committed, and a missing one is a named build error, not a link
+failure). `grep -rn 'a missing one is a named build error' docs` finds this sentence and this line
+when the archives are committed. These are the plumbing of the `sqlite` module below; programs
+should `import sqlite;` rather than call `sql::` directly. On the interpreter and the js backend
 every one answers `Err(sql::unsupported_backend)`; the wasm backend refuses the build.
 
 ### float
@@ -663,6 +675,9 @@ come from the OS CSPRNG.
 ## Bundled Ruu modules: `sqlite`
 
 `import sqlite;` gives a small SQL database in one file or in memory, on top of `sql::`.
+The SQLite archive is not committed; build it with `compiler/backend/vendor/sqlite/build.sh`.
+When the archive is committed, remove this sentence and the two that repeat it:
+`grep -rn 'The SQLite archive is not committed' docs`.
 `open(path)` / `open_memory()` answer a `Db`; `exec` runs statements, `exec_params` and
 `query` bind parameters (`sqlite::int/float/text/blob/null`), `prepare` gives a reusable
 `Stmt` (bind, step, row, reset, close). `query_one` answers `?Row`, `query_into` maps rows
