@@ -62,7 +62,7 @@ next to the tarball's.
 
 Download the tarball from the releases page and install it:
 
-    npm i -g ./ruu-lang-0.7.0.tgz
+    npm i -g ./ruu-lang-1.0.0.tgz
     ruu --version
 
 Or clone the repository and install from the checkout:
@@ -74,10 +74,9 @@ Both are in the README's Install section, which is the copy that has to stay tru
 
 ## Version numbers
 
-`0.x` until the language stops changing in ways that break programs. Within `0.x`, a minor
-bump may break source compatibility; that is the point of the leading zero. Every bump gets a
-`CHANGELOG.md` section saying what changed for someone with existing code, not only what was
-added.
+`1.0.0` is the current release; `0.7.0` was the first public one. A major bump is what may break
+source compatibility, a minor bump adds without breaking. Every bump gets a `CHANGELOG.md` section
+saying what changed for someone with existing code, not only what was added.
 
 ## The repository URL
 

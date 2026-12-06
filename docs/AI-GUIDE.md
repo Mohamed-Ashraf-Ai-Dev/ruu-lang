@@ -10,15 +10,15 @@ Nothing here is aspirational: where something is not verified, it says so.
 
 A small statically typed language: ownership and borrow checking at compile time, no garbage
 collector, no null, `?T` and `Result<T>` for absence and failure. The compiler is JavaScript and
-runs on Node 20+ with no install step and no network. It has its own IR and optimizer and three
-real backends:
+runs on Node 20+ with no install step and no network. It has its own IR and optimizer and four
+backends:
 
 | backend | produces | needs |
 |---|---|---|
 | `js` (default) | `program.mjs` + `ruu-runtime.mjs`, runs on Node 20+ | nothing |
 | `llvm` | a native binary through zig | a zig toolchain |
 | `wasm` | a `.wasm` module + a Node harness | a zig toolchain |
-| `android` | a signed debug APK, built with the SDK's build-tools | the Android SDK |
+| `android` | a signed debug APK or a release AAB, assembled in the tree | node and zig |
 
 `node bin/ruu.js backends` prints what this machine can do.
 
@@ -426,17 +426,25 @@ What a Ruu app can do now, verified where it says so:
   is **no cross-platform text-field widget** yet, so a form needs that file read on Android and
   something else on the desktop backends.
 - **Storage**: `fs::` inside the allowed root; on Android that is the app's own files directory.
-  `sqlite` is available as a module; treat it as host-verified only until you run it on a device.
+  `sqlite` is available as a module, and it is device-confirmed on a realme RMX5070, Android 16
+  (API 36) - see `docs/ANDROID_PLATFORM.md`.
   The SQLite archive is not committed; build it with `compiler/backend/vendor/sqlite/build.sh`.
 - **Network**: `net::` is HTTP only and only to hosts you allow at build time. There is no TLS
-  client for arbitrary hosts in the `js` backend, and Android network use is not verified here.
-- **Android services**: `channel::` has 34 public functions, all over the wrapper's one
+  client for arbitrary hosts in the `js` backend, and Android network use is device-confirmed on
+  the same phone (http and https, `docs/ANDROID_PLATFORM.md`).
+- **Android services**: `channel::` has 65 public functions, all over the wrapper's one
   `channel::call` path: `call` itself, the original eight (`gps`, `notify`, `share`,
   `clipboard_get`, `clipboard_set`, `perm_granted`, `perm_request`, `pick`), plus `ping`, `toast`,
   `battery`, `net`, `open_url`, `open_app`, `camera_capture`, `save_file`, `share_file`,
   `record_start`, `record_stop`, `alarm_set`, `alarm_cancel`, `alarm_list`, `alarm_selftest`,
   `wake_acquire`, `wake_release`, `wake_state`, `vibrate`, `vibrate_pattern`, `vibrate_stop`,
-  `fsvc_start`, `fsvc_stop`, `fsvc_state` and `poll`. Signatures are in `docs/STDLIB.md`.
+  `fsvc_start`, `fsvc_stop`, `fsvc_state`, `poll`, `sensor_watch`, `sensor_read`, `sensor_stop`,
+  `screen_keep_on`, `camera_open`, `camera_seq`, `camera_grab`, `camera_still`, `camera_close`,
+  `save_document`, `back_take`, `finish`, `work_enqueue`, `work_periodic`, `work_cancel`,
+  `work_list`, `perm_state`, `biometric_word`, `biometric_state`, `biometric_request`, `torch`,
+  `torch_state`, `immersive`, `immersive_state`, `media`, `job_service` and `claim`; the other four
+  (`id_from`, `next_id`, `evt_raw`, `own`) are helpers in the same file. Signatures are in
+  `compiler/stdruu/channel.ruu` and the per-call notes in `docs/ANDROID_PLATFORM.md`.
 - **Concurrency**: real workers, not an inline queue. `concurrent::spawn_int64` and
   `join_int64` with move-only handles, bounded int64/string/bytes channels with blocking send and
   receive, `AtomicInt64` and `AtomicBool`, `MutexInt64`, lazy int64 futures and structured int64
@@ -456,8 +464,8 @@ What a Ruu app can do now, verified where it says so:
 - **Fonts and RTL**: the kit draws text from shipped subset fonts with real metrics, kerning and
   ligatures, and Arabic shaping comes from a joining table for the shipped Amiri subset. Complex
   scripts outside those subsets, and system font fallback, are not supported.
-- **Not there yet**: background services, widgets on the home screen, push notifications, Play
-  Store bundles beyond the AAB path in `docs/DISTRIBUTION.md`, JNI beyond the wrapper, general
+- **Not there yet**: widgets on the home screen, push notifications, Play Store bundles beyond
+  the AAB that `ruu build android --type=release-aab` produces, JNI beyond the wrapper, general
   (non-int64) concurrency payloads and a scheduler behind `await`, and a general text-input widget.
   `process::` can start child processes; concurrency inside a program is in the bullet above.
 
@@ -472,12 +480,11 @@ verified to do, and where:
   encode/decode round trip and the removal count.
 - `node bin/ruu.js test examples/todo-app/main.ruu` - host-verified: four logic tests.
 - `node bin/ruu.js build android examples/todo-app/main.ruu --package=dev.ruu.todoapp --name="Ruu Todo"
-  --version-code=1 --out=out` - host-verified to produce `out/dev.ruu.todoapp-debug.apk`. It has not
-  been installed here: the APK is built, not run. Install it in an emulator before you claim more.
+  --version-code=1 --out=out` - host-verified to produce `out/dev.ruu.todoapp-debug.apk` on a machine
+  with zig and the Android SDK and build-tools installed, which a fresh clone does not have. It has
+  not been installed here: the APK is built, not run. Install it in an emulator before you claim
+  more.
 
 `tests/ai_guide.test.js` runs every command in this section, so the guide cannot drift away from
 the tree. Read the app after `examples/kit-demo/kitdemo.ruu`: the demo shows every widget, the
 todo app shows how the pieces fit in an app you would ship.
-
-Read it after `examples/kit-demo/kitdemo.ruu`: the demo shows every widget, the todo app shows how
-the pieces fit in an app you would actually ship.

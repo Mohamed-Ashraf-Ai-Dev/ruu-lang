@@ -6,7 +6,7 @@ transpiler: the files under `compiler/`, `std/`, `crypto/` and `bin/` are the so
 
 ## Get set up
 
-    git clone <repository>
+    git clone https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang
     cd ruu-lang
     node --version        # 20 or newer
     npm test
@@ -25,7 +25,7 @@ fail where they assert a build (docs/STABILITY.md); with one, the whole suite pa
 
 ## Where things live
 
-    bin/ruu.js                 the CLI: argument parsing and the eleven commands
+    bin/ruu.js                 the CLI: argument parsing and the seventeen commands
     compiler/lexer/            tokens and the lexer
     compiler/parser/           the parser and AST
     compiler/semantic/         the type checker, ownership pass, std signatures
@@ -74,7 +74,7 @@ everything else goes through the CLI.
 `npm pack` must keep working, and the tarball must be installable on its own:
 
     npm pack
-    npm i -g --prefix /tmp/prefix ./ruu-lang-0.7.0.tgz
+    npm i -g --prefix /tmp/prefix ./ruu-lang-1.0.0.tgz
     cd /tmp && PATH=/tmp/prefix/bin:$PATH ruu run fib.ruu
 
 `crypto/` is in `files` because `std/` imports it. Removing it from `files` produces a

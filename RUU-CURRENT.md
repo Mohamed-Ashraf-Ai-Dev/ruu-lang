@@ -1,8 +1,9 @@
 # Ruu - current state of this tree
 
-Version `0.7.0`, build id `0.7.0-602b863` (`ruu --version` prints both). This page says what
-this tree is, how to run it, and what has actually been verified. Where something is a record
-of another agent's run rather than a check made here, it says so.
+Version `1.0.0`. `ruu --version` prints the version and the build id; that command is the only
+place a build id is stated. This page says what this tree is, how to run it, and what has
+actually been verified. Where something is a record of another agent's run rather than a check
+made here, it says so.
 
 ## What is in the tarball
 
@@ -14,16 +15,17 @@ of another agent's run rather than a check made here, it says so.
   `gl2d`, `gl3d`, `glmath`, `ui`, `kit*`, `web`, `scene`, `collide`, `physics`, `particles`,
   `tween`, `iter`, `vecs`, `text`, `arabic`, `sound`, `webaudio`, `gamepad`, `reactive`,
   `channel`, `touch`, `android`, `sqlite`.
-- `engine/` (`gpu`, `text`), `fb/` - the native framebuffer/text/GPU work and its state notes.
-- `examples/`, `conformance/`, `tests/` - 18 top-level example programs, 213 conformance
-  programs, 317 test files.
+- `engine/` (`gpu`), `fb/` - the native GPU work and the host framebuffer shim
+  (`fb/shim_env.c`) the gfx and surface tests build against.
+- `examples/`, `conformance/`, `tests/` - 18 top-level example programs, 224 conformance
+  programs, 384 test files (372 at the top level, 12 under `tests/site/`).
 
-The vendored C/C++ sources are **not** in this tarball. They ship as three separate
-archives and are unpacked into `compiler/backend/vendor/`: harfbuzz, sqlite, and
-bearssl/freetype/sheenbidi/stb/text. Each vendor directory has a `build.sh` that rebuilds its
-`lib*-host.a` and `lib*-android.a` with zig cc. Without them the tree still builds and runs
-everything that does not call `text::`, `sql::`, `img::` or `net::https_*`; those natives fail
-at build time with a named error that says to run `build.sh`.
+The vendored C/C++ sources **are** in this tree and in the package `npm pack` builds from it,
+under `compiler/backend/vendor/`: `bearssl`, `freetype`, `harfbuzz`, `sheenbidi`, `sqlite`, `stb`
+and `text`. What is not there are the built `lib*-host.a` and `lib*-android.a` archives; each
+vendor directory's `build.sh` builds them with zig cc. Without the archives the tree still builds and runs everything that does not call
+`text::`, `sql::`, `img::` or `net::https_*`; those natives fail at build time with a named error
+that says to run `build.sh`.
 
 ## Run the language
 
@@ -40,12 +42,14 @@ node bin/ruu.js backends                   # what each backend produces and whet
 ```
 
 `llvm` and `wasm` drive the clang inside a zig distribution, found through `$RUU_ZIG`, the
-`PATH`, or `/tmp/tc/zig-x86_64-linux-0.17.1/zig`. Everything else needs only node.
+`PATH`, or a `zig/` directory next to the checkout (or next to an install's `lib/`). Everything
+else needs only node.
 
 Gates:
 
 ```sh
-npm test                    # tests/*.test.js; native and wasm parts skip without zig
+npm test                    # tests/*.test.js; without zig the llvm and wasm lanes fail
+                            # (RUU_ALLOW_NO_ZIG=1 turns them into skips)
 node conformance/run.js     # every program through every backend, rewrites conformance/MATRIX.md
 ```
 
@@ -73,6 +77,32 @@ APK and the release AAB were produced and structurally checked (APK: v2 signatur
 `.so`; AAB: protobuf `AndroidManifest.xml`, `BundleConfig.pb`, `base/` layout, v1 JAR
 signature). The AAB has not been through Google's bundletool or uploaded to Play - the
 protobuf encoder is ours, so treat the AAB as build-verified only.
+
+## What this tree does on Android that it did not before
+
+All of it is `import channel;` or `import androidapi;` in a program built with
+`ruu build android`; `docs/ANDROID_PLATFORM.md` is the reference for each call and its level of
+proof.
+
+- **The wrapper's platform services** (`compiler/stdruu/channel.ruu`, 65 public functions over one
+  `channel::call` path): alarms with cancel, list and a self-test of the fire path; a timed wake
+  lock; vibration; a foreground service; toast; battery and network state; open link and open app;
+  save and share; the system file picker; a live camera (`camera_open`, `camera_seq`, `camera_grab`,
+  `camera_still`); five sensors (`accel`, `gyro`, `compass`, `light`, `proximity`); scheduled work
+  on JobScheduler; back-press handling; deep links; and `finish()`. The manifest gets only the
+  permissions the program's own sources name.
+- **The reflection bridge** (`compiler/stdruu/androidapi.ruu`): any public Android class, method or
+  field by name, batched up to 64 ops per exchange, in-process through JNI with the file channel as
+  the fallback, a handle table capped at 128, callbacks through a 4096-event ring buffer, and
+  permissions answered as events. `examples/notify_bridge` posts a notification through it with no
+  Java in the wrapper that knows what a notification is.
+
+Levels of proof, from `docs/ANDROID_PLATFORM.md`: device-confirmed on a realme RMX5070, Android 16
+(API 36) - networking, the text-input widget, the three-button menu, SQLite, and the kit-demo and
+GPU builds opening and drawing. Host-verified only: the reflection bridge (a desktop JVM and a
+host build; no step of it has run on ART), the camera, the sensors, the picker, scheduled work and
+the rest of the `channel` calls, whose device script has not run on an Android runtime yet. The
+emulator (API 30) covers what the two demo APKs exercise.
 
 ## Where the C-to-Ruu bindings live
 
@@ -112,13 +142,16 @@ Checked in this environment (no zig, no vendor archives, node 22.23.5):
 - Every example (18) gives the same stdout, exit status and trap position on the interpreter
   and the js backend, `examples/hash_tool.ruu` included (its HMAC key is a published test key,
   so it is deterministic). That comparison was re-run here, 18 of 18 identical. The js column
-  for all 231 programs comes from `conformance/MATRIX.md` in this tree.
-- All 231 programs (18 examples and 213 conformance programs) pass through the llvm/wasm code
-  generator without a refusal. That is a lowering check only; it does not assemble or run
-  anything.
+  for the 231 programs in `conformance/MATRIX.md` comes from that file.
+- All 231 programs in `conformance/MATRIX.md` (18 examples and the 213 conformance programs the
+  tree held when it was generated) pass through the llvm/wasm code generator without a refusal.
+  That is a lowering check only; it does not assemble or run anything. The tree holds 242 programs
+  (18 examples and 224 conformance programs), so the 11 conformance programs added since that run
+  are not in the matrix.
 
 Recorded from a run with zig, not re-verified here (this environment has no zig):
-`conformance/MATRIX.md` in this tree - 231 programs, 693 cells, 693 PASS, 0 NONDETERMINISTIC,
+`conformance/MATRIX.md` in this tree - 231 programs (18 examples and 213 conformance programs at
+that run), 693 cells, 693 PASS, 0 NONDETERMINISTIC,
 0 MISMATCH, 0 REFUSED, 0 SKIP. `tests/backend-llvm.test.js` 78/78,
 `tests/backend-wasm.test.js` 51/51, whole suite 2488 tests with one machine-limit failure
 (`stack_exhaustion` test 16). The leak measurements in docs/STABILITY.md are from
@@ -126,9 +159,12 @@ Recorded from a run with zig, not re-verified here (this environment has no zig)
 two shapes that used to leak (a `Vec` of `Vec`, a `Vec` passed to a closure) are fixed on a later
 tree, measured by core; not re-measured here.
 
-Device-verified: the canvas/tap-drag demo on a real phone, from an earlier build generation.
-Nothing in this tree has been run on a phone.
+Device-verified, as recorded in `docs/ANDROID_PLATFORM.md` and not re-run here: networking
+(http and https), the text-input widget, the three-button menu, SQLite, and the kit-demo and GPU
+builds opening and drawing, all on a realme RMX5070, Android 16 (API 36), reported by the project
+owner on 2026-12-03. The canvas/tap-drag demo was device-verified on an earlier build generation.
 
-Not verified: the current tree on a device; the AAB through bundletool; SQLite on a device;
-text rendering to a canvas on device; the Windows, Android and macOS artifacts of `--target`;
-any browser other than headless Chrome; anything on a physical GPU.
+Not verified: this tree on a device; the AAB through bundletool; text rendering to a canvas on
+device; the camera, the sensors, the picker, scheduled work and the reflection bridge on a
+device; the Windows, Android and macOS artifacts of `--target`; any browser other than headless
+Chrome; anything on a physical GPU.

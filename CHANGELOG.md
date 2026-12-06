@@ -2,6 +2,36 @@
 
 All notable changes to Ruu are recorded here. Releases carry a version number (`0.7.0` is the first public one); each build also has a build id, printed by `ruu --version`.
 
+## 1.0.0
+
+First release numbered `1.0.0` (`0.7.0` was the first public one). It ships the work recorded under
+the two Unreleased sections below, plus the Android platform surface and the reflection bridge.
+
+- **Android platform services** (`compiler/stdruu/channel.ruu`, 65 public functions over one
+  `channel::call` path): alarms with cancel, list and a self-test of the fire path; a timed wake
+  lock; vibration; a foreground service; toast; battery and network state; open link and open app;
+  save and share; the system file picker, whose picked file is copied into the app's own storage
+  and arrives as an event; a live camera (`camera_open`, `camera_seq`, `camera_grab`,
+  `camera_still`); five sensors (`accel`, `gyro`, `compass`, `light`, `proximity`); scheduled work
+  on JobScheduler; back-press handling; deep links; and `finish()`. The manifest gets only the
+  permissions the program's own sources name. Device-confirmed on a realme RMX5070, Android 16
+  (API 36): networking (http and https), the text-input widget, the three-button menu and SQLite.
+  Host-verified only: the camera, the sensors, the picker, scheduled work and the rest of the
+  `channel` calls. `docs/ANDROID_PLATFORM.md` states the level for each call.
+- **The reflection bridge** (`compiler/stdruu/androidapi.ruu`): any public Android class, method or
+  field by name, batched up to 64 ops per exchange, in-process through JNI with the file channel as
+  the fallback, a handle table capped at 128, callbacks through a 4096-event ring buffer, and
+  permissions answered as events. Host-verified only - a desktop JVM and a host build; no step of
+  it has run on ART. `examples/notify_bridge` posts a notification through it with no Java in the
+  wrapper that knows what a notification is.
+- **Fixes**: Android apps no longer die on `__emutls_get_address`; a normal app opens straight into
+  the program and the report gate appears only in a `--report-gate` build; the wrapper applies the
+  edge-to-edge insets and `--full-bleed` opts out; relative paths resolve in the app's files
+  directory; a returning app no longer freezes on a stale frame (device result pending); the
+  wrapper dex is rebuilt from the Java in `wrapper/dev/` and a test fails when the two drift apart;
+  `Vec<Vec>` and a `Vec` passed to a closure are freed; two externs for one C symbol with different
+  signatures are refused instead of compiling a wrong-ABI call.
+
 ## Unreleased (build 52)
 
 - **The three opt-in `<application>` attributes reach both outputs, and a soft-input mode is the
@@ -229,8 +259,9 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   builds, `ruu build android` and binding a C library with `extern "C"` plus `--link` (the
   checker requires the call inside `unsafe`, E0310, and `ruu run` refuses it with a located
   `[extern]` trap that names the llvm backend). Numbers and coverage statements corrected to
-  this tree: 317 test files, 213 conformance programs, 231 programs in the conformance matrix
-  (693 cells, all PASS), and all 231 lowered by the llvm/wasm code generator. The
+  this tree: 384 test files, 224 conformance programs, and the 231 programs in the conformance
+  matrix (693 cells, all PASS; the tree now holds 242 programs, so 11 conformance programs are not
+  in that recorded run), and all 231 in the matrix lowered by the llvm/wasm code generator. The
   `string::to_upper` refusal example in REFERENCE.md was stale (it is lowered now); the
   `llvm`/`wasm` leak sentence in BACKENDS.md and the leak headline in STABILITY.md now match
   the measurements; the `<repository>` placeholders in README and RELEASING.md carry the real

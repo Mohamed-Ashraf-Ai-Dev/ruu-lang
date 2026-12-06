@@ -1,9 +1,10 @@
 # Stability
 
 This page says what this build is good for, what it is not, and what it does not have. It is
-written to be useful before it is flattering: this is version 0.7.0 (build id in `ruu --version`), and nothing here is a promise about a later version.
+written to be useful before it is flattering: this is version 1.0.0 (the build id is printed by
+`ruu --version`), and nothing here is a promise about a later version.
 
-Ruu is `0.x`. Within `0.x` a minor bump may break source compatibility on purpose
+Before 1.0.0 a minor bump could break source compatibility on purpose
 (docs/RELEASING.md). "Stable" below means: it is tested, several parts of the compiler and
 the standard library depend on it, and a change to it would be a deliberate, documented
 change, not an accident of the next trunk.
@@ -202,16 +203,18 @@ Three gates matter, and they are the three the release workflow runs:
 is why a run without zig is not a release check. The browser tests need Chrome and are skipped
 when no `google-chrome`, `chromium` or `chromium-browser` is installed.
 
-On this tree `tests/` holds 317 `*.test.js` files (305 at the top level, 12 under `tests/*/`)
-and `conformance/programs/` holds 213 `.ruu` programs; with the 18 programs in `examples/`,
-`node conformance/run.js` has 231 programs to compare, and the `conformance/MATRIX.md` in this
-tree is that run. The js column was re-checked here without zig as well: the 18 examples give
-the same stdout, exit status and trap position on the interpreter and on a js build. The llvm
-and wasm columns come from the recorded run with zig; their code generator was also run over
-all 231 programs here and refuses none of them.
+On this tree `tests/` holds 340 `*.test.js` files (328 at the top level, 12 under `tests/site/`)
+and `conformance/programs/` holds 224 `.ruu` programs; with the 18 programs in `examples/`,
+`node conformance/run.js` has 242 programs to compare. The `conformance/MATRIX.md` in this tree
+is an earlier recorded run over 231 of them (18 examples and 213 conformance programs), so the 11
+conformance programs added since then are not in it; regenerate it to cover all 242. The js column
+was re-checked here without zig as well: the 18 examples give the same stdout, exit status and
+trap position on the interpreter and on a js build. The llvm and wasm columns come from the
+recorded run with zig; their code generator was also run over all 231 programs in that run and
+refuses none of them.
 
-Measured counts, from the release agent's own full run of this tree (build id printed by
-`ruu --version`, `0.7.0-602b863`; see docs/RELEASING.md). Every `tests/**/*.test.js` file, including
+Measured counts, from the release agent's own full run of this tree (the build id is printed by
+`ruu --version`; see docs/RELEASING.md). Every `tests/**/*.test.js` file, including
 `tests/site/*.test.js`, was run on its own with no name filter, zig on the `PATH`, and no skipped
 test: 2488 tests, 2487 passed. The one that did not pass is `stack_exhaustion` test 16 ("huge
 frames x depth 9900"), which needs more memory than the 2 GB, 1-CPU test machine has. It is a

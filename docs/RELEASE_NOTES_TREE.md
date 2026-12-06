@@ -62,7 +62,7 @@ node --test tests/std_differential.test.js
 node --test tests/crypto.test.js tests/crypto_vectors.test.js tests/stdcrypto.test.js \
             tests/js_crypto.test.js tests/crypto_llvm_refusal.test.js
 
-# conformance: 143 programs x 3 backends. Run in shards and merge the shard
+# conformance: 242 programs x 3 backends. Run in shards and merge the shard
 # results.json files with the runner's own summary code so MATRIX.md and
 # results.json stay authoritative.
 node conformance/run.js $(cat /tmp/g38-00)      # writes conformance/results.json for the shard
@@ -88,18 +88,18 @@ every conformance program the backend accepts; that is why they are slow.
 ## Packing
 
 ```sh
-npm pack                                    # -> ruu-lang-0.7.0.tgz
+npm pack                                    # -> ruu-lang-1.0.0.tgz
 find . -name '*.rej' -o -name '*.orig'      # must print nothing before packing
 ```
 
 The published tarball must contain `compiler/`, `std/`, `crypto/`, `bin/`, `docs/`,
 `examples/` and `package.json`, and must not contain `tests/`, `conformance/`, `.github/` or
-`tools/fuzz`. Check with `tar tzf ruu-lang-0.7.0.tgz | grep -E '^(tests|conformance|\.github|tools/fuzz)/'`.
+`tools/fuzz`. Check with `tar tzf ruu-lang-1.0.0.tgz | grep -E '^(tests|conformance|\.github|tools/fuzz)/'`.
 
 Clean-prefix install check:
 
 ```sh
-d=$(mktemp -d) && cd "$d" && npm init -y >/dev/null && npm i /path/to/ruu-lang-0.7.0.tgz
+d=$(mktemp -d) && cd "$d" && npm init -y >/dev/null && npm i /path/to/ruu-lang-1.0.0.tgz
 npx ruu --version
 npx ruu run /path/to/examples/fib.ruu
 ```

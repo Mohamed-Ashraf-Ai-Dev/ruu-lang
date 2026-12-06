@@ -1,12 +1,15 @@
 # Continuous integration
 
-Three workflows live in `.github/workflows/`.
+Seven workflows live in `.github/workflows/`.
 
 | workflow | runner | what it proves |
 | --- | --- | --- |
 | `ci.yml` | ubuntu | on a push: the smoke suite (`tests/smoke.txt`, every suite that finishes in about 20 seconds or less) and the packed tarball installing and running from a throwaway prefix. On `workflow_dispatch` or the nightly schedule: the full suite on node 20 and 22, plus the conformance suite |
 | `release.yml` | ubuntu | tag `v*`: the same checks, then the tarball and its sha256 attached to the release. Nothing goes to the npm registry (`package.json` is private) |
 | `android-emulator.yml`, `android-emulator-arm64.yml` | ubuntu (x86_64 image), macOS (arm64 image) | the two demo APKs build from source and run in an emulator, with screenshots and logcat uploaded as the `android-emulator-shots` artifact |
+| `wrapper-dex.yml` | ubuntu | rebuilds `compiler/backend/apk/wrapper/classes.dex` with `tools/build-wrapper.sh` on the battery's runner image and runs the two wrapper-dex tests against the tree |
+| `physlab-apk.yml` | ubuntu | builds the `examples/physlab` APK on demand and on a push that touches it |
+| `wasm-crash-bisect.yml` | ubuntu | not a gate: a two-minute instrument that builds a short list of minimal programs to wasm and reports which one dies |
 
 `ci.yml` and `release.yml` install zig 0.17.1, because the llvm backend drives the clang inside
 a zig distribution.
@@ -15,8 +18,8 @@ a zig distribution.
 
 The full suite is the honest gate, but it is slow enough that a push spends its whole life in
 it, and a run nobody waits for is a run nobody reads. `tests/smoke.txt` lists every suite that
-finishes in about twenty seconds or less on the reference machine - 49 of them, 324 tests, under
-two minutes on one core - and covers the parser, ownership, types, optionals, pattern matching,
+finishes in about twenty seconds or less on the reference machine - 62 of them - and covers the
+parser, ownership, types, optionals, pattern matching,
 the standard library's error helpers, the JS and HTML backends and the interpreter's fat-frame
 cases, which is where a compiler change usually shows up first. Everything else runs on
 `workflow_dispatch` and once a night.

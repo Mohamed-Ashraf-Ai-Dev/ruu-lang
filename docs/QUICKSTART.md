@@ -10,10 +10,10 @@ on Linux x86_64, node 22.23.5 and zig 0.17.1. Paths in the output are the ones f
 
 ## 1. Install
 
-    $ npm i -g ./ruu-lang-0.7.0.tgz
+    $ npm i -g ./ruu-lang-1.0.0.tgz
     added 1 package in 1s
     $ ruu --version
-    ruu 0.7.0 (build 0.7.0-602b863)
+    ruu 1.0.0 (build 1.0.0-<short sha>)
 
 If `ruu` is not on your `PATH`, `npm config get prefix` prints the prefix and `<prefix>/bin`
 is the directory to add. The validation run installed with `--prefix /tmp/qsprefix` so it did

@@ -15,26 +15,26 @@ to produce the output printed under it.
 
 Ruu is distributed from this repository's GitHub releases, not from the npm registry. The
 standalone tarball needs nothing installed: no Node.js, no npm. It carries its own Node.js
-runtime. Download `ruu-lang-0.7.0-<platform>.tar.gz`, unpack it anywhere and call its
+runtime. Download `ruu-lang-1.0.0-<platform>.tar.gz`, unpack it anywhere and call its
 `bin/ruu` (or put that `bin/` on your PATH); `SHA256SUMS.txt` on the release covers every
 artifact. See docs/DISTRIBUTION.md for the layout and the zig setup that
 `--backend=llvm` and `--backend=wasm` need.
 
-    $ tar -xzf ruu-lang-0.7.0-linux-x64.tar.gz
-    $ ruu-lang-0.7.0-linux-x64/bin/ruu --version
-    ruu 0.7.0 (build 0.7.0-602b863)
+    $ tar -xzf ruu-lang-1.0.0-linux-x64.tar.gz
+    $ ruu-lang-1.0.0-linux-x64/bin/ruu --version
+    ruu 1.0.0 (build 1.0.0-<short sha>)
 
 On a machine that already has Node.js 20 or newer, the package tarball works too:
-`npm i -g ./ruu-lang-0.7.0.tgz`. Either way `ruu` is the only executable, and it works
+`npm i -g ./ruu-lang-1.0.0.tgz`. Either way `ruu` is the only executable, and it works
 from any directory once installed: the standard library, the examples and the docs are
 found relative to the installed package, not to your working directory. The package is
 marked `private`, so `npm publish` refuses to run on it.
 
 From a release tarball, downloaded from the releases page:
 
-    $ npm i -g ./ruu-lang-0.7.0.tgz
+    $ npm i -g ./ruu-lang-1.0.0.tgz
     $ ruu --version
-    ruu 0.7.0 (build 0.7.0-602b863)
+    ruu 1.0.0 (build 1.0.0-<short sha>)
 
 From a checkout of this repository:
 
@@ -45,14 +45,14 @@ To build that tarball yourself and check it the way the release workflow does be
 attaches one:
 
     $ npm pack
-    ruu-lang-0.7.0.tgz
-    $ npm i -g --prefix /tmp/prefix ./ruu-lang-0.7.0.tgz
+    ruu-lang-1.0.0.tgz
+    $ npm i -g --prefix /tmp/prefix ./ruu-lang-1.0.0.tgz
     $ export PATH=/tmp/prefix/bin:$PATH
     $ cd /tmp && ruu --version
-    ruu 0.7.0 (build 0.7.0-602b863)
+    ruu 1.0.0 (build 1.0.0-<short sha>)
 
 What ships in the package is `bin/`, `compiler/`, `std/`, `crypto/`, `examples/`, `docs/`,
-`README.md`, `CONTRIBUTING.md`, `LICENSE` and `CHANGELOG.md`. `crypto/` is in there because `std/` imports it;
+`engine/`, `README.md`, `CONTRIBUTING.md`, `LICENSE` and `CHANGELOG.md`. `crypto/` is in there because `std/` imports it;
 the examples are in there so `ruu run` has something to run on day one:
 
     $ ls /tmp/prefix/lib/node_modules/ruu-lang/examples
@@ -126,7 +126,7 @@ runtime file; it does not need the compiler to run.
 | Closures, `?` and `?.`, `atomic`, `shield` | working, tested |
 | IR, optimizer (constant folding, constant propagation, dead code elimination, branch folding) | working, tested |
 | Backends: `interpreted` (every construct), `js` (a wide subset, standalone JavaScript), `llvm` (a narrower subset, native executables through `zig cc`, with `--target` for android, windows, aarch64 and armv7) and `wasm` (the same subset, a wasm32-wasi module) | working, tested |
-| CLI: `check`, `run`, `test`, `build`, `add`, `backends`, `fmt`, `audit`, `clean`, `lsp`, `site`, `--version` | working |
+| CLI: `check`, `run`, `test`, `build`, `add`, `remove`, `lock`, `verify`, `tree`, `cache`, `backends`, `fmt`, `audit`, `clean`, `lsp`, `site`, `keygen`, `--version` | working |
 | Standard library `std/` | callable from Ruu source, tested from Ruu source and from JavaScript |
 | Modules and imports (`import lib.util;` resolves `lib/util.ruu` or `lib/util/mod.ruu`) | working, tested |
 | Packages: `ruu.json`, `ruu add` for path, git and registry sources, vendored `deps/`, `ruu.lock` with integrity hashes | working, tested; exact versions only, no ranges (docs/PACKAGES.md) |
@@ -243,8 +243,8 @@ The call has to sit in an `unsafe` block: the checker refuses it anywhere else (
 and `--link`. docs/C_ABI.md has the argument and return rules, including how a `string`
 crosses the boundary. The standard library's own C dependencies - BearSSL for `net::https_*`,
 SQLite for `sql::`, FreeType with HarfBuzz and SheenBidi for `text::`, stb for `img::` - are
-vendored under `compiler/backend/vendor/` (separate archives), each with the `build.sh` that
-rebuilds its archive through zig cc.
+vendored under `compiler/backend/vendor/` as sources; each directory's `build.sh` builds its
+archive through zig cc, and the archives themselves are not in the tree.
 
 ## Examples and tests
 
@@ -290,7 +290,7 @@ other guard.
 
 `llvm` and `wasm` share one lowering, and it is much wider than "a narrow subset" was when
 this page first said so. On this tree both lower every program in `examples/` (18) and in
-`conformance/programs/` (213): integers up to 128 bits with checked arithmetic, `float32` and
+`conformance/programs/` (224): integers up to 128 bits with checked arithmetic, `float32` and
 `float64` with the interpreter's semantics, `bool`, `string`, structs by value with their
 invariants, enums with payloads, `match` on every pattern shape, tuples, fixed arrays, `Vec`,
 references, optional types, `?` on a `Result` and a `Result` whose payload is a user enum,

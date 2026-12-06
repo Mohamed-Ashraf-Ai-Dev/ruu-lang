@@ -2095,7 +2095,7 @@ fn main() {
 ## 15. The standard library
 
 The standard library is wired into the compiler: nothing has to be imported, and `string::trim`
-or `math::abs_int` is a name like any other. It is 264 functions in fourteen modules, plus two
+or `math::abs_int` is a name like any other. It is 383 functions in twenty-two modules, plus two
 natives that are part of the language rather than a module: `Vec<T>` (section 2) and
 `crypto::` (section 14). The signatures live in `std/signatures.js` and the implementations in
 `std/`, and `tests/stdlib_registry.test.js` fails when the two disagree.
@@ -3083,8 +3083,9 @@ up to 128 bits, floats, `Vec` through its native methods, references, optional t
 and `?` on an optional, methods and `impl` blocks including `&mut self` methods and `?.` method
 calls, closures, `?` on a `Result`, trait objects by value and by reference, contracts and the
 std natives that file lists; the exact list of what is still refused is there too. On this tree
-the backend's code generator lowers every program in `examples/` (18) and
-`conformance/programs/` (206) with no refusal, which was checked without zig. It is also the one
+the backend's code generator lowers every program the conformance matrix records - the 18 in
+`examples/` and 213 of the 224 in `conformance/programs/` - with no refusal, which was checked
+without zig. It is also the one
 backend that needs a toolchain: with zig installed, `conformance/programs/28_methods_mut_self.ruu`
 (methods, `&mut self`, chained calls) builds and prints exactly what `ruu run` prints on both
 `llvm` and `wasm`, and so does a `?.` method-call probe with a `none` receiver; without zig,

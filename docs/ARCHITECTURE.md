@@ -59,7 +59,7 @@ cycle links instead of hanging.
     compiler/semantic/     checker, ownership pass, prelude, stdlib signature table
     compiler/types/        the shared type representation
     compiler/ir/           lowering, optimizer, printer, the compile-and-run entry point
-    compiler/backend/      the backend registry, the interpreted, js and llvm backends
+    compiler/backend/      the backend registry, the interpreted, js, llvm and wasm backends
     compiler/format/       `ruu fmt`
     compiler/audit/        `ruu audit`
     compiler/tools/        `ruu clean` and the internal-error renderer

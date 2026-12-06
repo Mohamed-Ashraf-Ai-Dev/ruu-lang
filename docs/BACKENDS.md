@@ -404,10 +404,12 @@ where libc's malloc takes a 32-bit size.
 native binaries, and asserts stdout, stderr (trap message and position) and exit status
 equal `ruu run`'s on the same file — including the programs whose only correct outcome
 is a trap. `node conformance/run.js` compares all three backends the same way across every
-program in `examples/` (18) and `conformance/programs/` (213).
+program in `examples/` (18) and `conformance/programs/` (224).
 
-What is verified without a zig toolchain: the code generator in this file lowers all 231 of
-those programs (run on this tree, no refusal). What is verified only with zig: that the
+What is verified without a zig toolchain: the code generator in this file lowers all 231 programs
+of the recorded matrix (run on this tree, no refusal). The tree holds 242 programs (18 examples and
+224 conformance programs), so the 11 added since that run have not been through this check. What is
+verified only with zig: that the
 artifacts assemble, link and behave — `conformance/MATRIX.md` in this tree is that run: 231
 programs, 693 cells, 693 PASS, 0 refused, 0 mismatch.
 
