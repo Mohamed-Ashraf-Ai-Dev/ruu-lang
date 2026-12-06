@@ -1,0 +1,286 @@
+#!/bin/bash
+# What the push job does once the emulator is up: say which image this is and whether it carries
+# Google Play services, then - if an APK was given - install it, launch it, and report what is on
+# screen and what the app said about its FCM token.
+#
+# This lives in a file, and the workflow calls it as one command, for the reason ci-device-run.sh
+# does: android-emulator-runner runs each line of its `script:` input as its own `sh -c`, so a
+# variable set on one line is gone on the next.
+#
+# Contract: OUT is the evidence directory; ADB is the adb to use (default "adb"); PUSH_APK is an
+# APK to install, and PUSH_PKG its package (default dev.ruu.push). With no APK this script still
+# answers the image and Play services question, which is the one that decides whether this image
+# can ever produce an FCM token.
+set -uo pipefail
+
+out="${OUT:-$PWD/push-evidence}"
+adb="${ADB:-adb}"
+apk="${PUSH_APK:-}"
+pkg="${PUSH_PKG:-dev.ruu.push}"
+mkdir -p "$out"
+
+say() { echo "[push] $*"; }
+
+# ---------------------------------------------------------------------------------------------
+# 1. Which image is this, exactly.
+# ---------------------------------------------------------------------------------------------
+{
+  echo "ro.build.flavor=$(getprop ro.build.flavor)"
+  echo "ro.product.name=$(getprop ro.product.name)"
+  echo "ro.product.device=$(getprop ro.product.device)"
+  echo "ro.build.version.release=$(getprop ro.build.version.release)"
+  echo "ro.build.version.sdk=$(getprop ro.build.version.sdk)"
+  echo "ro.build.fingerprint=$(getprop ro.build.fingerprint)"
+  echo "ro.product.cpu.abilist=$(getprop ro.product.cpu.abilist)"
+} >"$out/image.txt" 2>&1
+say "image:"
+sed 's/^/       /' "$out/image.txt"
+
+# ---------------------------------------------------------------------------------------------
+# 2. Does this image have Google Play services, and the Play Store?
+#
+# A system image is named for what it carries, but the name is a label and this is the fact: an
+# image without com.google.android.gms can never mint an FCM token, whatever the app does, and one
+# without com.android.vending cannot be signed into a Google account from the UI. Both are read
+# here rather than assumed from `target: google_apis`.
+# ---------------------------------------------------------------------------------------------
+say "play services and store:"
+"$adb" shell pm list packages 2>/dev/null | tr -d '\r' | sort >"$out/packages.txt"
+{
+  for p in com.google.android.gms com.android.vending com.google.android.gsf com.google.android.gms.location; do
+    path=$("$adb" shell pm path "$p" 2>/dev/null | tr -d '\r' | head -1)
+    if [ -n "$path" ]; then
+      ver=$("$adb" shell dumpsys package "$p" 2>/dev/null | tr -d '\r' | sed -n 's/.*versionName=\([^ ]*\).*/\1/p' | head -1)
+      code=$("$adb" shell dumpsys package "$p" 2>/dev/null | tr -d '\r' | sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | head -1)
+      echo "present $p versionName=${ver:-unknown} versionCode=${code:-unknown}"
+    else
+      echo "absent  $p"
+    fi
+  done
+  echo "--- every gms package on the image:"
+  grep -E '^package:com\.google\.android\.gms' "$out/packages.txt" | sed 's/^package://' | sort | head -40
+  echo "--- every package matching firebase or fcm:"
+  grep -iE 'firebase|fcm' "$out/packages.txt" | sed 's/^package://' | sort | head -20
+} | tee "$out/play-services.txt" | sed 's/^/       /'
+
+# The number a token depends on. com.google.android.gms is the Play services APK itself; if it is
+# absent, the answer to "can this image mint a token" is no, and no amount of app code changes it.
+if grep -q '^present com.google.android.gms ' "$out/play-services.txt"; then
+  say "verdict: this image carries Google Play services"
+else
+  say "verdict: this image has NO Google Play services, so no FCM token can ever appear here"
+fi
+
+if [ -z "$apk" ]; then
+  say "no APK was given, so only the image question is answered by this run"
+  exit 0
+fi
+
+if [ ! -f "$apk" ]; then
+  echo "::error::PUSH_APK is set to $apk, which does not exist"
+  exit 2
+fi
+
+# ---------------------------------------------------------------------------------------------
+# 3. Install, launch, and look.
+# ---------------------------------------------------------------------------------------------
+say "installing $(basename "$apk") ($(stat -c %s "$apk") bytes)"
+if ! "$adb" install -r "$apk" >"$out/install.txt" 2>&1; then
+  say "install failed:"
+  sed 's/^/       /' "$out/install.txt"
+  echo "::error::the APK did not install on this image, so nothing about the app was tested"
+  exit 1
+fi
+sed 's/^/       /' "$out/install.txt"
+
+# The permission the app asks for at startup. Granted here as well as asked for, because a dialog
+# nobody taps in a headless run would otherwise leave the app waiting on a question.
+"$adb" shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || \
+  say "POST_NOTIFICATIONS could not be granted up front; the app will ask, and nothing will tap it"
+
+# The home screen before the launch, so the after-launch screenshot can be compared to it. A black
+# screen and a crash to the launcher both look like "something is on screen" in a file listing;
+# only a comparison says the app put its own pixels there.
+"$adb" exec-out screencap >"$out/home.raw" 2>/dev/null || true
+
+"$adb" logcat -c >/dev/null 2>&1 || true
+say "launching $pkg"
+if ! "$adb" shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >"$out/launch.txt" 2>&1; then
+  say "monkey reported a failure launching it:"
+  sed 's/^/       /' "$out/launch.txt"
+fi
+sleep 20
+
+# What is actually resumed. "The app is up" is a claim about the window stack, not about a process
+# existing: a crash to the launcher leaves the process gone and the launcher resumed.
+"$adb" shell dumpsys activity activities 2>/dev/null | tr -d '\r' >"$out/activities.txt" || true
+resumed=$(sed -n 's/.*topResumedActivity.*\(com\.[A-Za-z0-9_.]*\)\/.*/\1/p' "$out/activities.txt" | head -1)
+if [ -z "$resumed" ]; then
+  resumed=$(sed -n 's/.*mResumedActivity.*\(com\.[A-Za-z0-9_.]*\)\/.*/\1/p' "$out/activities.txt" | head -1)
+fi
+say "resumed activity belongs to: ${resumed:-nothing}"
+
+"$adb" exec-out screencap -p >"$out/after-launch.png" 2>/dev/null || true
+"$adb" exec-out screencap >"$out/after-launch.raw" 2>/dev/null || true
+
+# Is the screen blank, and is it different from the home screen? Both numbers, so a human reading
+# the log can judge the same thing the verdict does.
+python3 - "$out" <<'PY' | tee "$out/screen.txt" | sed 's/^/       /'
+import struct, sys, os
+out = sys.argv[1]
+def read_raw(p):
+    try:
+        d = open(p, 'rb').read()
+    except OSError:
+        return None
+    if len(d) < 16:
+        return None
+    w, h, fmt = struct.unpack('<III', d[:12])
+    body = d[12:]
+    if len(body) < w * h * 4:
+        w, h, fmt = struct.unpack('<IIII', d[:16])
+        body = d[16:]
+    if w <= 0 or h <= 0 or len(body) < w * h * 4:
+        return None
+    return w, h, body
+app = read_raw(os.path.join(out, 'after-launch.raw'))
+home = read_raw(os.path.join(out, 'home.raw'))
+if app is None:
+    print('screen: the raw capture could not be read, so blankness is unknown')
+    sys.exit(0)
+w, h, body = app
+n = w * h
+px = body[:n * 4]
+# Count distinct colours on a grid sample: a drawn screen has many, a blank one has one or two.
+step = max(1, n // 20000)
+cols = set()
+nonblack = 0
+sampled = 0
+for i in range(0, n, step):
+    o = i * 4
+    r, g, b = px[o], px[o + 1], px[o + 2]
+    cols.add((r, g, b))
+    if r + g + b > 24:
+        nonblack += 1
+    sampled += 1
+print('screen: %dx%d, %d distinct colours on %d sampled pixels, %.1f%% not black'
+      % (w, h, len(cols), sampled, 100.0 * nonblack / max(1, sampled)))
+diff = None
+if home is not None and home[0] == w and home[1] == h:
+    hpx = home[2][:n * 4]
+    d = 0
+    s = 0
+    for i in range(0, n, step):
+        o = i * 4
+        if abs(px[o] - hpx[o]) + abs(px[o + 1] - hpx[o + 1]) + abs(px[o + 2] - hpx[o + 2]) > 24:
+            d += 1
+        s += 1
+    diff = 100.0 * d / max(1, s)
+    print('screen: %.1f%% of sampled pixels differ from the home screen before launch' % diff)
+else:
+    print('screen: no comparable home capture, so the difference is unknown')
+blank = len(cols) <= 2 or (100.0 * nonblack / max(1, sampled)) < 1.0
+same_as_home = diff is not None and diff < 1.0
+if blank:
+    print('verdict: the screen is blank')
+elif same_as_home:
+    print('verdict: the screen still shows the home screen, so the app is not on it')
+else:
+    print('verdict: the app drew its own screen')
+PY
+
+# What is written on the screen, in words. Two ways, because the two ways fail differently: the
+# view hierarchy gives the exact text of a TextView with no OCR error, and OCR reads text the app
+# drew onto a canvas, which the hierarchy cannot see at all. A screenshot someone has to interpret
+# by eye is worth less than a line in this log that says which state the app is in.
+"$adb" shell uiautomator dump /sdcard/push-ui.xml >/dev/null 2>&1 || true
+"$adb" exec-out cat /sdcard/push-ui.xml >"$out/ui.xml" 2>/dev/null || true
+python3 - "$out/ui.xml" >"$out/ui-text.txt" 2>/dev/null <<'PYTXT' || true
+import re, sys
+try:
+    d = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+except OSError:
+    sys.exit(0)
+seen = []
+for m in re.finditer(r'text="([^"]*)"', d):
+    t = m.group(1).strip()
+    if t and t not in seen:
+        seen.append(t)
+print(chr(10).join(seen))
+PYTXT
+if command -v tesseract >/dev/null 2>&1 && [ -s "$out/after-launch.png" ]; then
+  tesseract "$out/after-launch.png" "$out/ocr" >/dev/null 2>&1 || true
+  [ -f "$out/ocr.txt" ] && cp "$out/ocr.txt" "$out/screen-text.txt" || true
+fi
+{
+  echo "--- text in the view hierarchy:"
+  sed 's/^/    /' "$out/ui-text.txt" 2>/dev/null | head -40
+  echo "--- text read off the screenshot (OCR):"
+  sed 's/^/    /' "$out/screen-text.txt" 2>/dev/null | grep -v '^[[:space:]]*$' | head -40
+} | tee "$out/screen-words.txt" | sed 's/^/       /'
+
+# Which of the three states the app is in. The token is a long opaque string, "No token yet" is the
+# app saying getToken never completed, and a crash record is the app reporting the previous run.
+python3 - "$out" <<'PYSTATE' | tee "$out/screen-state.txt" | sed 's/^/       /'
+import os, re, sys
+out = sys.argv[1]
+def read(name):
+    try:
+        return open(os.path.join(out, name), encoding='utf-8', errors='replace').read()
+    except OSError:
+        return ''
+words = read('ui-text.txt') + chr(10) + read('screen-text.txt')
+low = words.lower()
+state = 'none of the three'
+if re.search(r'no token yet', low):
+    state = 'no token yet'
+if re.search(r'\b(fatal|exception|crash|anr)\b', low):
+    state = 'crash record'
+for m in re.finditer(r'[A-Za-z0-9_:\-]{60,}', words):
+    if not m.group(0).lower().startswith('http'):
+        state = 'token shown'
+        break
+print('state: ' + state)
+PYSTATE
+
+# What the app itself said. The token question is answered by the app's own lines, not by a probe
+# of our own: "No token yet, Firebase has not answered" is a statement about getToken, and the
+# answer to whether it ever completed is in this log.
+"$adb" logcat -d 2>/dev/null | tr -d '\r' >"$out/logcat.txt" || true
+{
+  echo "--- lines mentioning a token, firebase, fcm or the package:"
+  grep -iE 'firebase|fcm|token|google_services|google-services|GmsClient' "$out/logcat.txt" | head -60
+  echo "--- the app's own tag, if it has one:"
+  grep -iE "$pkg|ruu" "$out/logcat.txt" | grep -vE 'ActivityManager|PackageManager' | head -40
+  echo "--- crashes:"
+  grep -iE 'FATAL|AndroidRuntime|ANR in' "$out/logcat.txt" | head -20
+} >"$out/app-said.txt" 2>&1
+say "what the app said:"
+sed 's/^/       /' "$out/app-said.txt" | head -60
+
+# The permission state the app is working from.
+"$adb" shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -E 'POST_NOTIFICATIONS|RECORD_AUDIO|granted=' | head -10 >"$out/perms.txt" || true
+say "permissions:"
+sed 's/^/       /' "$out/perms.txt"
+
+# ---------------------------------------------------------------------------------------------
+# 4. The assertion. Two things, and both have to hold: the activity is up, and the screen is the
+# app's own rather than blank or the launcher's. These are the two ways this app failed on his
+# phone today - a crash to the launcher, and a black screen - so they are what this checks.
+# ---------------------------------------------------------------------------------------------
+status=0
+if [ "$resumed" != "$pkg" ]; then
+  say "FAIL: the resumed activity belongs to '${resumed:-nothing}', not $pkg - the app is not on screen"
+  status=1
+else
+  say "ok: $pkg is the resumed activity"
+fi
+if grep -q '^verdict: the app drew its own screen' "$out/screen.txt"; then
+  say "ok: the screen is the app's own"
+else
+  say "FAIL: $(grep -h '^verdict:' "$out/screen.txt" | head -1)"
+  status=1
+fi
+
+ls -la "$out" || true
+exit "$status"

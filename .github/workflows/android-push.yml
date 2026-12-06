@@ -1,0 +1,130 @@
+name: android push check
+
+# Two questions, in this order, because the second depends on the first:
+#
+#   1. Does this emulator image carry Google Play services at all? An image without
+#      com.google.android.gms can never mint an FCM token, whatever the app does, and "google_apis"
+#      is a label on a system image, not a statement about what is installed on it. This job reads
+#      the installed packages off the running emulator instead of trusting the label.
+#   2. With an APK given: does it install, launch, stay on screen, and what does it say about its
+#      token? The assertion is the activity is up and the screen is the app's own - the two ways
+#      this app failed on a real phone, a crash to the launcher and a black screen - and the app's
+#      state is read back as words rather than left as a screenshot someone has to interpret.
+#
+# No APK means question 1 only, which is deliberate: it is the cheapest fact here and it decides
+# whether a playstore image is needed before anyone spends a run on the app itself.
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: URL of the APK to install (empty answers only the image and Play services question)
+        required: false
+        default: ''
+      apk_run_id:
+        description: Run id to download the APK artifact from, instead of apk_url
+        required: false
+        default: ''
+      apk_artifact:
+        description: Artifact name inside apk_run_id that holds the APK
+        required: false
+        default: ''
+      package:
+        description: Package name of the app
+        required: false
+        default: dev.ruu.push
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: push-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  push-check:
+    name: push app on the emulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # The KVM node is crw-rw---- root:kvm; a job whose user is not in the kvm group cannot open
+      # it, and the emulator then launches with -accel off, which emulator 37 refuses outright.
+      - name: Enable KVM group perms
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: This runner can accelerate an emulator
+        run: |
+          set -euo pipefail
+          if [ ! -e /dev/kvm ] || [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+            echo "::error::this runner cannot open /dev/kvm read-write, so the emulator would run without the accelerator and this job would time out instead of testing anything"
+            exit 1
+          fi
+          echo "kvm is present and writable"
+
+      # OCR is the fallback for text the app drew onto a canvas: uiautomator cannot see that, and a
+      # Ruu program draws with a canvas. Installed before the emulator step so the script inside it
+      # can use it.
+      - name: Install tesseract
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq tesseract-ocr >/dev/null
+          tesseract --version | head -1
+
+      - name: Get the APK
+        id: apk
+        run: |
+          set -euo pipefail
+          out=""
+          if [ -n "${{ inputs.apk_url }}" ]; then
+            curl -fsSL -o "$RUNNER_TEMP/app.apk" "${{ inputs.apk_url }}"
+            out="$RUNNER_TEMP/app.apk"
+          elif [ -n "${{ inputs.apk_run_id }}" ] && [ -n "${{ inputs.apk_artifact }}" ]; then
+            GH_TOKEN="${{ github.token }}" gh run download "${{ inputs.apk_run_id }}" \
+              -n "${{ inputs.apk_artifact }}" -D "$RUNNER_TEMP/apk" --repo "${{ github.repository }}"
+            out=$(find "$RUNNER_TEMP/apk" -name '*.apk' | head -1)
+          fi
+          if [ -n "$out" ] && [ -f "$out" ]; then
+            echo "apk=$out" >> "$GITHUB_OUTPUT"
+            echo "== $(basename "$out"), $(stat -c %s "$out") bytes"
+            sha256sum "$out"
+          else
+            echo "apk=" >> "$GITHUB_OUTPUT"
+            echo "== no APK given: this run answers the image and Play services question only"
+          fi
+
+      - name: Boot the emulator, install, launch, read the screen
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d  # v2.38.0
+        with:
+          # The same image the device lane uses, so a fact learned here is a fact about that lane.
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          disable-linux-hw-accel: false
+          # -feature -Vulkan for the reason the device lane gives: this runner's Vulkan path falls
+          # back to the host's llvmpipe and turns every frame into a 4950 ms one.
+          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -feature -Vulkan
+          # android-emulator-runner runs each line of `script:` as its own `sh -c`, so the body is
+          # one command that runs in a single shell.
+          script: bash tools/ci-push-run.sh
+        env:
+          OUT: ${{ runner.temp }}/push
+          PUSH_APK: ${{ steps.apk.outputs.apk }}
+          PUSH_PKG: ${{ inputs.package }}
+
+      - name: Upload the evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: push-check-evidence
+          path: ${{ runner.temp }}/push
+          if-no-files-found: warn
