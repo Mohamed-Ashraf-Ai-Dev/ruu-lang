@@ -387,6 +387,9 @@ export const SIGNATURES = {
   'os::exit': { params: ['uint8'], ret: '()' },
   'os::sleep': { params: ['int64'], ret: '()' },
   'os::platform': { params: [], ret: 'string' },
+  // Bytes the program holds right now: allocated minus freed. -1 where the host owns the bytes
+  // (the interpreter and the js backend run on a garbage collector, so there is nothing to count).
+  'mem::live_bytes': { params: [], ret: 'int64' },
   'time::now_millis': { params: [], ret: 'int64' },
   'time::now_unix': { params: [], ret: 'int64' },
   'time::format_iso': { params: ['int64'], ret: 'string' },

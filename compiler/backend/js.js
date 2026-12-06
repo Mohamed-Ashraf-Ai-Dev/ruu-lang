@@ -1452,6 +1452,7 @@ class Generator {
       if (String(t.fn).startsWith('binary::')) return `R.binCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('json::')) return `R.jsonCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('io::')) return `R.ioCall(${JSON.stringify(t.fn)}, [${args}])`;
+      if (String(t.fn).startsWith('mem::')) return `R.memCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('os::')) return `R.osCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('fs::')) return `R.fsCall(${JSON.stringify(t.fn)}, [${args}])`;
       if (String(t.fn).startsWith('process::')) return `R.processCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;

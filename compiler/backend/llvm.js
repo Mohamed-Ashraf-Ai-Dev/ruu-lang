@@ -1904,6 +1904,7 @@ const STD_NATIVES = {
   'io::read_line': { c: 'ruu_std_io_read_line', args: [], ret: 'ptr', loc: true },
   'io::read_all': { c: 'ruu_std_io_read_all', args: [], ret: 'ptr', loc: true },
   'time::now_millis': { c: 'ruu_std_time_now_millis', args: [], ret: 'i64' },
+  'mem::live_bytes': { c: 'ruu_rt_heap_live', args: [], ret: 'i64' },
   'time::now_unix': { c: 'ruu_std_time_now_unix', args: [], ret: 'i64' },
   'time::format_iso': { c: 'ruu_std_time_format_iso', args: ['i64'], ret: 'ptr', loc: true },
   'time::parse_iso': { c: 'ruu_std_time_parse_iso', args: ['ptr'], ret: 'ptr' },
@@ -3504,6 +3505,7 @@ class Generator {
   decls() {
     return [
       'declare ptr @ruu_rt_alloc(i64)',
+      'declare i64 @ruu_rt_heap_live()',
       'declare void @ruu_rt_set_args(i32, ptr)',
       'declare i32 @ruu_rt_main_on_big_stack(ptr, i32, ptr)',
       'declare i64 @ruu_rt_c_strlen(ptr)',

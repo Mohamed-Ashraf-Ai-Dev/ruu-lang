@@ -40,6 +40,7 @@ import * as json from './json.js';
 import * as binary from './binary.js';
 import * as testing from './testing.js';
 import * as os from './os.js';
+import * as mem from './mem.js';
 import * as processMod from './process.js';
 import * as ffi from './ffi.js';
 import * as network from './network.js';
@@ -66,6 +67,7 @@ export const MODULES = Object.freeze([
   './binary.js',
   './testing.js',
   './os.js',
+  './mem.js',
   './process.js',
   './ffi.js',
   './network.js',
@@ -79,7 +81,15 @@ export const MODULES = Object.freeze([
   './wasm.js',
 ]);
 
-const LOADED = [core, collections, math, string, io, filesystem, time, json, binary, testing, os, processMod, ffi, network, image, text, sqlite, reflect, wasm, float, path, rand];
+// MODULES and LOADED are the same set written twice: MODULES is the file list the compiler reads,
+// LOADED is the namespaces createRegistry calls register() on. A module added to one and not the
+// other registers nothing, and its functions then look like enum variants to the interpreter -
+// which is a crash in the variant branch, nowhere near the missing import. The count guard below
+// turns that into a loud failure at load.
+const LOADED = [core, collections, math, string, io, filesystem, time, json, binary, testing, os, mem, processMod, ffi, network, image, text, sqlite, reflect, wasm, float, path, rand];
+if (LOADED.length !== MODULES.length) {
+  throw new Error(`std/registry.js: MODULES lists ${MODULES.length} modules but LOADED carries ${LOADED.length}; add the missing namespace to LOADED (or the path to MODULES)`);
+}
 
 function stdinReader() {
   // Only used when the registry is not given a reader: read the process's stdin

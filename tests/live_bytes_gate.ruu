@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The leak gate, in the language: read live bytes, do work that frees everything it allocates,
+// read again, and the two must be equal. On a backend whose host owns the bytes the reading is -1
+// (unknown) and there is nothing to compare - tests/live_bytes.test.js skips those with the reason
+// stated rather than passing on -1 == -1.
+fn work() -> int64 {
+  var held: Vec<string> = Vec::new();
+  var i: int64 = 0;
+  while i < 1000 {
+    held.push("x" + to_string(i));
+    i += 1;
+  }
+  return held.len() as int64;
+}
+
+fn main() {
+  let start = mem::live_bytes();
+  let n = work();
+  let end = mem::live_bytes();
+  print("held " + to_string(n) + " start " + to_string(start) + " end " + to_string(end));
+}

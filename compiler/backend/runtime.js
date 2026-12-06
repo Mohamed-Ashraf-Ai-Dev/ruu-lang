@@ -3311,6 +3311,19 @@ const osNatives = {
   'os::platform': safeNative(() => platformName()),
 };
 
+// mem:: what the program itself is holding. The js backend runs on the host's garbage collector:
+// there is no allocated-minus-freed to report, and 0 would read as "used nothing", so it says -1
+// (unknown) and the docs say why.
+const memNatives = {
+  'mem::live_bytes': safeNative(() => -1n),
+};
+
+export function memCall(name, args, where) {
+  const fn = memNatives[name];
+  if (!fn) throw new Error(`no implementation for ${name}`);
+  return fn(...args.map(deref), where);
+}
+
 export function osCall(name, args, where) {
   const fn = osNatives[name];
   if (!fn) throw new Error(`no implementation for ${name}`);
