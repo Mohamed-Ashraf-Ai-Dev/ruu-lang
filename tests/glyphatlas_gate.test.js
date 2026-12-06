@@ -1,3 +1,4 @@
+import { runUntil } from './_rununtil.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, existsSync } from 'node:fs';
@@ -53,7 +54,7 @@ function shimLib() {
 // program that is meant to stay up says nothing about whether the draw worked. The window is
 // long enough for the example's own prebake measurements (about 2 s of baking at two sizes) to
 // finish before it reaches the loop.
-function buildAndRun(app, name, loops = false) {
+async function buildAndRun(app, name, loops = false, t = null) {
   const out = join(dir, name);
   const b = spawnSync('node', [join(root, 'bin', 'ruu.js'), 'build', app, '--backend=llvm', `--link=${shimLib()}`, '--cap=env', `--out=${out}`], { encoding: 'utf8', env: process.env, cwd: root, timeout: 240000 });
   assert.equal(b.status, 0, b.stderr);
@@ -63,14 +64,25 @@ function buildAndRun(app, name, loops = false) {
   const hasStdbuf = spawnSync('stdbuf', ['--version'], { encoding: 'utf8' }).status === 0;
   const cmd = hasStdbuf ? 'stdbuf' : join(out, 'program');
   const args = hasStdbuf ? ['-o0', join(out, 'program')] : [];
-  const r = spawnSync(cmd, args, { encoding: 'utf8', env: { ...process.env, FB_DUMP: '' }, timeout: loops ? 25000 : 120000, maxBuffer: 32 * 1024 * 1024 });
-  if (!loops) assert.equal(r.status, 0, r.stderr);
+  const env = { ...process.env, FB_DUMP: '' };
+  let r;
+  if (loops) {
+    // The app loop never exits, so wait for the line the test reads, not for a fixed time. The
+    // prebake takes about 2 s alone and 48 s on one core with 24 busy loops; the old fixed 25 s
+    // window turned that into a failure. The cap fails only a program that has really stalled.
+    r = await runUntil(cmd, args, { env, done: (o) => /^ink word=\d+ mixed=\d+ unknown=\d+\n/m.test(o), capMs: 300000 });
+    if (t) t.diagnostic(`${name}: ink line after ${(r.elapsedMs / 1000).toFixed(1)} s (${r.reason})`);
+    assert.notEqual(r.reason, 'cap', `${name} printed no ink line in 300 s:\n${r.stdout.slice(0, 800)}\n${r.stderr.slice(0, 400)}`);
+  } else {
+    r = spawnSync(cmd, args, { encoding: 'utf8', env, timeout: 120000, maxBuffer: 32 * 1024 * 1024 });
+    assert.equal(r.status, 0, r.stderr);
+  }
   assert.ok(r.stdout.includes('\n') || r.stdout.length > 0, `no output from ${name}: ${r.stderr}`);
   return r.stdout;
 }
 
-test('the atlas draws the word with the golden ink', { skip: !zig ? 'set RUU_ZIG' : false }, () => {
-  const out = buildAndRun(atlas, 'atlas', true);
+test('the atlas draws the word with the golden ink', { skip: !zig ? 'set RUU_ZIG' : false }, async (t) => {
+  const out = await buildAndRun(atlas, 'atlas', true, t);
   const line = out.split('\n').find((l) => l.startsWith('ink word='));
   assert.ok(line, `no ink line in the example output:\n${out.slice(0, 800)}`);
   const m = line.match(/^ink word=(\d+) mixed=(\d+) unknown=(\d+)$/);
@@ -80,8 +92,8 @@ test('the atlas draws the word with the golden ink', { skip: !zig ? 'set RUU_ZIG
   assert.ok(Number(m[3]) > 0, 'the deliberate missing-glyph box drew nothing');
 });
 
-test('the fill gate differs in no pixel across six shapes', { skip: !zig ? 'set RUU_ZIG' : false }, () => {
-  const out = buildAndRun(probe, 'probe');
+test('the fill gate differs in no pixel across six shapes', { skip: !zig ? 'set RUU_ZIG' : false }, async (t) => {
+  const out = await buildAndRun(probe, 'probe', false, t);
   const gates = out.split('\n').filter((l) => l.startsWith('gate '));
   const perShape = gates.filter((l) => l.includes(': differing pixels '));
   assert.equal(perShape.length, 6, `expected six gate lines, got:\n${gates.join('\n')}`);
