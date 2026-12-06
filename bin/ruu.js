@@ -73,7 +73,10 @@ if (isMainThread) {
     process.exitCode = 1;
   });
   const code = await new Promise(resolve => worker.on('exit', resolve));
-  process.exit(code);
+  // The worker's exit code is not the whole answer: the error handler above records a failure in
+  // process.exitCode, and process.exit(code) would throw that away and skip the drain. exitAfterDrain
+  // exits with process.exitCode ?? code, so a recorded failure wins over a 0 read from the worker.
+  await exitAfterDrain(code);
 }
 
 const argv = process.argv.slice(2);
