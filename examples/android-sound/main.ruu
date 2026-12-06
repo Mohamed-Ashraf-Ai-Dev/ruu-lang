@@ -56,7 +56,7 @@ fn main() {
           // error code on the frame rather than the word "looping".
           match sound::play(&s) {
             Err(e) => { print("sound: play failed " + e.code + " " + e.message); show(&mut c, "play failed", e.code); }
-            Ok(_) => { print("sound: loop playing, dur=" + to_string(s.duration_ms) + " ms"); show(&mut c, "looping 440 Hz for 5 s", "dur=" + to_string(s.duration_ms) + " ms"); }
+            Ok(_) => { print("sound: loop playing, dur=" + to_string(s.duration_ms) + " ms"); show(&mut c, "440 Hz clip, looped for 5 s", "clip dur=" + to_string(s.duration_ms) + " ms"); }
           }
           android::sleep_ms(5000);
           show(&mut c, "two one-shots on top", "they overlap the loop");
