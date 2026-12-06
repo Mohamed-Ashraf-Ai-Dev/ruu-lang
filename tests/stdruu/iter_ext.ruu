@@ -94,7 +94,7 @@ fn main() {
 
   // chunks
   let ch = iter::chunks(iter::range(0, 10), 3).collect();
-  failures = failures + check(ch.len() == 4 && core::equal(ch[0], Vec::from([0, 1, 2])) && core::equal(ch[3], Vec::from([9])), "chunks");
+  failures = failures + check(ch.len() == 4 && core::equal(&ch[0], Vec::from([0, 1, 2])) && core::equal(&ch[3], Vec::from([9])), "chunks");
   failures = failures + check(iter::chunks(iter::range(0, 5), 0).count() == 0, "chunks size 0");
   failures = failures + check(iter::chunks(iter::range(0, 4), 2).count() == 2, "chunks exact");
 

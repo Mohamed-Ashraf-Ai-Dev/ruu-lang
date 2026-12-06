@@ -90,7 +90,7 @@ fn main() {
   // windows
   let v4: Vec<int64> = Vec::from([1, 2, 3, 4]);
   let w3 = colls::windows(&v4, 3);
-  failures = failures + check(w3.len() == 2 && core::equal(w3[0], Vec::from([1, 2, 3])) && core::equal(w3[1], Vec::from([2, 3, 4])), "windows");
+  failures = failures + check(w3.len() == 2 && core::equal(&w3[0], Vec::from([1, 2, 3])) && core::equal(&w3[1], Vec::from([2, 3, 4])), "windows");
   failures = failures + check(colls::windows(&v4, 0).len() == 0, "windows size 0");
   failures = failures + check(colls::windows(&v4, 5).len() == 0, "windows too big");
   failures = failures + check(colls::windows(&v4, 4).len() == 1, "windows exact fit");

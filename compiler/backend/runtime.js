@@ -3872,12 +3872,6 @@ const plainValue = (r, name, where) => {
   }
   return r;
 };
-const cpow = (x, y) => {
-  if (y === 0) return 1;
-  if (x === 1) return 1;
-  if (x === -1 && !Number.isFinite(y)) return 1;
-  return Math.pow(x, y);
-};
 const roundHalfAway = (x) => (!Number.isFinite(x) ? x : x < 0 ? -Math.round(-x) : Math.round(x));
 const roundHalfEven = (x) => {
   if (!Number.isFinite(x)) return x;
@@ -3912,23 +3906,6 @@ const floatTable = {
   'float::round_half_even': safeNative((x) => roundHalfEven(fnum(x))),
   'float::fract': safeNative((x) => { const v = fnum(x); return v - Math.trunc(v); }),
   'float::sqrt': safeNative((x) => Math.sqrt(fnum(x))),
-  'float::cbrt': safeNative((x) => Math.cbrt(fnum(x))),
-  'float::hypot': safeNative((a, b) => Math.hypot(fnum(a), fnum(b))),
-  'float::pow': safeNative((a, b) => cpow(fnum(a), fnum(b))),
-  'float::sin': safeNative((x) => Math.sin(fnum(x))),
-  'float::cos': safeNative((x) => Math.cos(fnum(x))),
-  'float::tan': safeNative((x) => Math.tan(fnum(x))),
-  'float::asin': safeNative((x) => Math.asin(fnum(x))),
-  'float::acos': safeNative((x) => Math.acos(fnum(x))),
-  'float::atan': safeNative((x) => Math.atan(fnum(x))),
-  'float::atan2': safeNative((y, x) => Math.atan2(fnum(y), fnum(x))),
-  'float::deg_to_rad': safeNative((d) => fnum(d) * (Math.PI / 180)),
-  'float::rad_to_deg': safeNative((r) => fnum(r) * (180 / Math.PI)),
-  'float::exp': safeNative((x) => Math.exp(fnum(x))),
-  'float::exp2': safeNative((x) => cpow(2, fnum(x))),
-  'float::ln': safeNative((x) => Math.log(fnum(x))),
-  'float::log2': safeNative((x) => Math.log2(fnum(x))),
-  'float::log10': safeNative((x) => Math.log10(fnum(x))),
   'float::lerp': safeNative((a, b, t) => {
     const x = fnum(a, 'a'), y = fnum(b, 'b'), u = fnum(t, 't');
     return x + (y - x) * u;

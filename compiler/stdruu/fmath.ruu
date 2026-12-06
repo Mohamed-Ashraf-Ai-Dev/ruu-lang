@@ -613,7 +613,13 @@ pub fn pow(x: float64, y: float64) -> float64 {
     if yneg { return if odd { -0.0 } else { 0.0 }; }
     return if odd { -1.0 / 0.0 } else { 1.0 / 0.0 };
   }
-  if y - y != 0.0 { return 0.0 / 0.0; }
+  if y - y != 0.0 {
+    // |y| is infinite: only the magnitude of x decides, and |x| == 1 gives 1 even at x == -1.
+    let ax0 = if x < 0.0 { -x } else { x };
+    if ax0 == 1.0 { return 1.0; }
+    if yneg { return if ax0 > 1.0 { 0.0 } else { 1.0 / 0.0 }; }
+    return if ax0 > 1.0 { 1.0 / 0.0 } else { 0.0 };
+  }
   let neg = x < 0.0;
   if neg && !is_whole(y) { return 0.0 / 0.0; }
   let ax = if neg { -x } else { x };
@@ -837,4 +843,60 @@ pub fn log_base(x: float64, b: float64) -> float64 {
 pub fn fma(a: float64, b: float64, c: float64) -> float64 {
   if a != a || b != b || c != c { return 0.0 / 0.0; }
   return a * b + c;
+}
+
+// ---- the rest of the float64 surface, so a program that imports fmath needs nothing else ----
+// PI, TAU, E, LN2, LN10 and SQRT2 are constants at the top of this file. These fill the gaps
+// between them and the functions above; float:: answers the same values from the hardware.
+
+// The gap between 1.0 and the next float64 above it.
+pub fn epsilon() -> float64 { return 2.220446049250313e-16; }
+
+// The largest finite float64.
+pub fn max_value() -> float64 { return 1.7976931348623157e308; }
+
+// The smallest positive float64, a subnormal.
+pub fn min_positive() -> float64 { return 5e-324; }
+
+// Positive infinity.
+pub fn infinity() -> float64 { return 1.0 / 0.0; }
+
+// Not a number.
+pub fn nan() -> float64 { return 0.0 / 0.0; }
+
+// True for the two infinities only: not for NaN and not for a finite value.
+pub fn is_infinite(x: float64) -> bool {
+  if x != x { return false; }
+  return x - x != 0.0;
+}
+
+// The nearest whole number with a tie going to the even neighbour: 2.5 is 2.0, 3.5 is 4.0,
+// -2.5 is -2.0, -3.5 is -4.0. NaN and the infinities come back unchanged.
+pub fn round_half_even(x: float64) -> float64 {
+  if !is_finite(x) { return x; }
+  let f = floor(x);
+  let d = x - f;
+  if d > 0.5 { return f + 1.0; }
+  if d < 0.5 { return f; }
+  if is_whole(f * 0.5) { return f; }
+  return f + 1.0;
+}
+
+// 2 raised to the power `x`, exact for a whole `x` in range (exp2(10.0) is exactly 1024.0).
+// Overflow gives the infinity, underflow 0.0, NaN NaN.
+pub fn exp2(x: float64) -> float64 {
+  if x != x { return x; }
+  if x > 1024.0 { return 1.0 / 0.0; }
+  if x < -1075.0 { return 0.0; }
+  let n = round(x);
+  let f = x - n;
+  return scalbn(exp(f * 6.931471805599453e-01), n as int64);
+}
+
+// The square root, NaN for a negative argument like IEEE. float::sqrt is the same value from
+// the hardware instruction, so the two agree exactly; this one keeps fmath self-contained.
+pub fn sqrt(x: float64) -> float64 {
+  if x != x { return x; }
+  if x < 0.0 { return 0.0 / 0.0; }
+  return sqrt_pos(x);
 }

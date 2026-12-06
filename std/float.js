@@ -1,38 +1,24 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
-// float: the IEEE-754 float64 surface.
+// float: the exact side of IEEE-754 float64.
 //
-// `math::` is the exact side of the number library: integers, decimals, and the few float
-// helpers that check their input (abs_float, pow_float and sqrt_float stop the program on a
-// non-finite argument). This module is the other side: every function here is total and
-// follows IEEE-754, so a NaN in gives a NaN out, ln(0) is -Infinity, and asin(2) is NaN.
-// Nothing traps; ask math::is_nan_float or float::is_finite when the input can be outside
-// the domain.
+// Everything here is an IEEE-754 operation that a machine instruction computes exactly:
+// floor, ceil, trunc, round-to-nearest, abs, sign, sqrt, the classification predicates, the
+// constants, lerp and clamp. Two engines cannot disagree about them, so the value a program
+// prints is the same on the interpreter, the js backend, native and wasm.
 //
-// The results are the host libm's, which is what the native and wasm backends call. pow is
-// the one place where C99 and the JavaScript engine disagree (pow(1, NaN) is 1 in C99 and
-// NaN in Math.pow), so that case is written out here and in the native runtime, which keeps
-// the backends equal. sin, cos, tan, exp, log and pow may differ from another host's libm in
-// the last bit; that is the host's accuracy, not a difference between backends.
+// The transcendental functions are deliberately NOT here. sin, cos, tan, asin, acos, atan,
+// atan2, exp, exp2, log, log2, log10, pow, cbrt, hypot, deg_to_rad and rad_to_deg live in the
+// plain-Ruu module `fmath` (`import fmath;`), where one implementation runs on every backend.
+// Asking each backend's own libm would make exp(1.0) differ in the last bit between them,
+// which is not something this language does.
+//
+// Nothing here traps; a NaN in gives a NaN out.
 
 import { BadArg, safe } from './values.js';
 
 const num = (v, what = 'value') => {
   if (typeof v !== 'number') throw new BadArg('std::bad_arg', `${what} must be a float64`);
   return v;
-};
-
-// C99 pow, so the native and JavaScript answers are the same value.
-function cpow(x, y) {
-  if (y === 0) return 1; // pow(x, +-0) is 1 for every x, NaN included
-  if (x === 1) return 1; // pow(1, y) is 1 for every y, NaN included
-  if (x === -1 && !Number.isFinite(y)) return 1; // pow(-1, +-Infinity) is 1
-  return Math.pow(x, y);
-}
-
-// round half away from zero, which is C's round and not JavaScript's Math.round.
-const roundHalfAway = (x) => {
-  if (!Number.isFinite(x)) return x;
-  return x < 0 ? -Math.round(-x) : Math.round(x);
 };
 
 const sign = (x) => {
@@ -58,12 +44,16 @@ export function register(reg) {
   reg.define('float::is_infinite', 1, safe((x) => !Number.isNaN(num(x)) && !Number.isFinite(num(x))));
   reg.define('float::sign', 1, safe((x) => sign(num(x))));
 
-  // ---- rounding ----
+  // ---- exact operations ----
   reg.define('float::abs', 1, safe((x) => Math.abs(num(x))));
   reg.define('float::floor', 1, safe((x) => Math.floor(num(x))));
   reg.define('float::ceil', 1, safe((x) => Math.ceil(num(x))));
   reg.define('float::trunc', 1, safe((x) => Math.trunc(num(x))));
-  reg.define('float::round', 1, safe((x) => roundHalfAway(num(x))));
+  reg.define('float::round', 1, safe((x) => {
+    const v = num(x);
+    if (!Number.isFinite(v)) return v;
+    return v < 0 ? -Math.round(-v) : Math.round(v); // halves away from zero
+  }));
   // The same answer as C's rint in the default rounding mode: a tie goes to the even neighbour.
   reg.define('float::round_half_even', 1, safe((x) => {
     const v = num(x);
@@ -78,30 +68,7 @@ export function register(reg) {
     const v = num(x);
     return v - Math.trunc(v);
   }));
-
-  // ---- powers and roots ----
   reg.define('float::sqrt', 1, safe((x) => Math.sqrt(num(x))));
-  reg.define('float::cbrt', 1, safe((x) => Math.cbrt(num(x))));
-  reg.define('float::hypot', 2, safe((a, b) => Math.hypot(num(a), num(b))));
-  reg.define('float::pow', 2, safe((a, b) => cpow(num(a), num(b))));
-
-  // ---- trigonometry ----
-  reg.define('float::sin', 1, safe((x) => Math.sin(num(x))));
-  reg.define('float::cos', 1, safe((x) => Math.cos(num(x))));
-  reg.define('float::tan', 1, safe((x) => Math.tan(num(x))));
-  reg.define('float::asin', 1, safe((x) => Math.asin(num(x))));
-  reg.define('float::acos', 1, safe((x) => Math.acos(num(x))));
-  reg.define('float::atan', 1, safe((x) => Math.atan(num(x))));
-  reg.define('float::atan2', 2, safe((y, x) => Math.atan2(num(y), num(x))));
-  reg.define('float::deg_to_rad', 1, safe((d) => num(d) * (Math.PI / 180)));
-  reg.define('float::rad_to_deg', 1, safe((r) => num(r) * (180 / Math.PI)));
-
-  // ---- exponentials ----
-  reg.define('float::exp', 1, safe((x) => Math.exp(num(x))));
-  reg.define('float::exp2', 1, safe((x) => cpow(2, num(x))));
-  reg.define('float::ln', 1, safe((x) => Math.log(num(x))));
-  reg.define('float::log2', 1, safe((x) => Math.log2(num(x))));
-  reg.define('float::log10', 1, safe((x) => Math.log10(num(x))));
 
   // ---- interpolation ----
   reg.define('float::lerp', 3, safe((a, b, t) => {

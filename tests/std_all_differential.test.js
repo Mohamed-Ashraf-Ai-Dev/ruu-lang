@@ -92,7 +92,6 @@ export const CASES = [
   ['float::round half away', '', 'to_string(float::round(-2.5))'],
   ['float::round_half_even ties', '', 'to_string(float::round_half_even(2.5)) + " " + to_string(float::round_half_even(-3.5))'],
   ['float::fract of an infinity', '', 'to_string(float::fract(1.0 / 0.0))'],
-  ['float::pow of one and nan', '', 'to_string(float::pow(1.0, 0.0 / 0.0))'],
   ['float::clamp reversed bounds', '', 'to_string(float::clamp(2.0, 3.0, 1.0))'],
   ['float::sign of nan', '', 'to_string(float::sign(0.0 / 0.0))'],
   ['path::normalize climbs past the root', '', 'path::normalize("/../../a/./b/..")'],

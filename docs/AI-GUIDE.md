@@ -244,7 +244,7 @@ Conventions that surprise people:
 | `fs` | `read_text`, `write_text`, `append_text`, `exists`, `list_dir`, `size`, `create_dir_all` (needs `--fs-root=<dir>`) |
 | `string` | `byte_len`, `to_upper`, `to_lower`, `trim`, `split`, `join`, `pad_left`, `replace`, `find` (returns `?uint64`), `slice` (returns `Result<string>`), `starts_with`, `contains` |
 | `colls` / `Vec<T>` | `push`, `pop`, `get`, `set`, `len`, `sort`, maps and sets |
-| `math` / `float` / `fmath` | `math`: exact integer and decimal maths, `pow`, rounding, `min`/`max`; `float`: the IEEE-754 surface (`sin`, `exp`, `ln`, `hypot`, `round_half_even`, ...), total, NaN in and NaN out; `fmath`: the same idea as plain Ruu source |
+| `math` / `float` / `fmath` | `math`: exact integer and decimal maths, `pow`, rounding, `min`/`max`; `float`: the exact side of IEEE-754 (`floor`, `round_half_even`, `sqrt`, `clamp`, the constants, the classification predicates), total, NaN in and NaN out; `fmath`: the transcendentals as plain Ruu source (`sin`, `exp`, `log`, `pow`, `hypot`, `atan2`, ...), bit-identical on every backend, which is why they are not in `float` |
 | `path` | lexical paths: `normalize`, `file_name`, `extension`, `stem`, `parent`, `with_extension`, `components` |
 | `rand` | a seedable generator: `seed`, `int_in`, `pick`, `float01`, `bool`, `shuffle_int` (not for secrets; use `crypto`) |
 | `time` | `now_ms`, sleep, formatting |

@@ -1938,23 +1938,6 @@ const STD_NATIVES = {
   'float::round_half_even': { c: 'ruu_std_float_round_half_even', args: ['double'], ret: 'double' },
   'float::fract': { c: 'ruu_std_float_fract', args: ['double'], ret: 'double' },
   'float::sqrt': { c: 'ruu_std_float_sqrt', args: ['double'], ret: 'double' },
-  'float::cbrt': { c: 'ruu_std_float_cbrt', args: ['double'], ret: 'double' },
-  'float::hypot': { c: 'ruu_std_float_hypot', args: ['double', 'double'], ret: 'double' },
-  'float::pow': { c: 'ruu_std_float_pow', args: ['double', 'double'], ret: 'double' },
-  'float::sin': { c: 'ruu_std_float_sin', args: ['double'], ret: 'double' },
-  'float::cos': { c: 'ruu_std_float_cos', args: ['double'], ret: 'double' },
-  'float::tan': { c: 'ruu_std_float_tan', args: ['double'], ret: 'double' },
-  'float::asin': { c: 'ruu_std_float_asin', args: ['double'], ret: 'double' },
-  'float::acos': { c: 'ruu_std_float_acos', args: ['double'], ret: 'double' },
-  'float::atan': { c: 'ruu_std_float_atan', args: ['double'], ret: 'double' },
-  'float::atan2': { c: 'ruu_std_float_atan2', args: ['double', 'double'], ret: 'double' },
-  'float::deg_to_rad': { c: 'ruu_std_float_deg_to_rad', args: ['double'], ret: 'double' },
-  'float::rad_to_deg': { c: 'ruu_std_float_rad_to_deg', args: ['double'], ret: 'double' },
-  'float::exp': { c: 'ruu_std_float_exp', args: ['double'], ret: 'double' },
-  'float::exp2': { c: 'ruu_std_float_exp2', args: ['double'], ret: 'double' },
-  'float::ln': { c: 'ruu_std_float_ln', args: ['double'], ret: 'double' },
-  'float::log2': { c: 'ruu_std_float_log2', args: ['double'], ret: 'double' },
-  'float::log10': { c: 'ruu_std_float_log10', args: ['double'], ret: 'double' },
   'float::lerp': { c: 'ruu_std_float_lerp', args: ['double', 'double', 'double'], ret: 'double' },
   'float::clamp': { c: 'ruu_std_float_clamp', args: ['double', 'double', 'double'], ret: 'double' },
   'path::separator': { c: 'ruu_std_path_separator', args: [], ret: 'ptr' },
@@ -18357,23 +18340,6 @@ double ruu_std_float_round(double x) { return round(x); }
 double ruu_std_float_round_half_even(double x) { return rint(x); }
 double ruu_std_float_fract(double x) { return x - trunc(x); }
 double ruu_std_float_sqrt(double x) { return sqrt(x); }
-double ruu_std_float_cbrt(double x) { return cbrt(x); }
-double ruu_std_float_hypot(double a, double b) { return hypot(a, b); }
-double ruu_std_float_pow(double a, double b) { return pow(a, b); }
-double ruu_std_float_sin(double x) { return sin(x); }
-double ruu_std_float_cos(double x) { return cos(x); }
-double ruu_std_float_tan(double x) { return tan(x); }
-double ruu_std_float_asin(double x) { return asin(x); }
-double ruu_std_float_acos(double x) { return acos(x); }
-double ruu_std_float_atan(double x) { return atan(x); }
-double ruu_std_float_atan2(double y, double x) { return atan2(y, x); }
-double ruu_std_float_deg_to_rad(double d) { return d * (3.14159265358979323846 / 180.0); }
-double ruu_std_float_rad_to_deg(double r) { return r * (180.0 / 3.14159265358979323846); }
-double ruu_std_float_exp(double x) { return exp(x); }
-double ruu_std_float_exp2(double x) { return pow(2.0, x); }
-double ruu_std_float_ln(double x) { return log(x); }
-double ruu_std_float_log2(double x) { return log2(x); }
-double ruu_std_float_log10(double x) { return log10(x); }
 double ruu_std_float_lerp(double a, double b, double t) { return a + (b - a) * t; }
 double ruu_std_float_clamp(double x, double lo, double hi) { if (lo > hi) return RUU_NAN; return x < lo ? lo : x > hi ? hi : x; }
 
