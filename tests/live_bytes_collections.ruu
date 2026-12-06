@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Where the bytes go: a function that fills a Vec of 1,000 strings and returns, and a function that
+// makes 1,000 temporary strings with no collection at all. Read live bytes before, between and
+// after. The temporaries must leave nothing behind; the collection's elements must go when the
+// collection dies. One of those holds today and one does not, and the difference is what says the
+// reading is a leak rather than a live scope: both functions have returned before their read.
+//
+// Wasm answers these numbers; the interpreter and the js backend answer -1 (the host owns the
+// bytes), which is why the node test skips them with the reason stated instead of passing on -1.
+import glmath;
+
+fn check(name: string, ok: bool, detail: string) -> int64 {
+  if ok {
+    print("PASS " + name + " " + detail);
+    return 0;
+  }
+  print("FAIL " + name + " " + detail);
+  return 1;
+}
+
+fn vec_work() -> int64 {
+  var held: Vec<string> = Vec::new();
+  var i: int64 = 0;
+  while i < 1000 {
+    held.push("x" + to_string(i));
+    i += 1;
+  }
+  return held.len() as int64;
+}
+
+fn temp_work() -> int64 {
+  var n: int64 = 0;
+  var i: int64 = 0;
+  while i < 1000 {
+    let s = "x" + to_string(i);
+    n += len(s) as int64;
+    i += 1;
+  }
+  return n;
+}
+
+fn main() {
+  var fails: int64 = 0;
+  let a = mem::live_bytes();
+  let n1 = vec_work();
+  let b = mem::live_bytes();
+  let n2 = temp_work();
+  let c = mem::live_bytes();
+  let d = mem::live_bytes();
+  print("vec " + to_string(n1) + " temp " + to_string(n2) + " reads " + to_string(a) + " " +
+        to_string(b) + " " + to_string(c) + " " + to_string(d));
+
+  // A temporary string made and dropped inside a loop leaves nothing behind: the second function
+  // grew the reading by zero.
+  fails += check("temporary strings leave nothing behind", c == b,
+    "before " + to_string(b) + " after " + to_string(c) + " (1,000 temporaries)");
+
+  // A Vec that has gone out of scope must take its 1,000 strings with it. It does not: the reading
+  // rises by 16 bytes a string and stays there across two further reads. Recorded, not pinned:
+  // the number that should be here is 0, and this line goes green the day the collection frees its
+  // elements.
+  fails += check("a dropped collection frees its elements", b == a,
+    "baseline " + to_string(a) + " after a Vec of 1,000 strings went out of scope " + to_string(b) +
+    " (" + to_string(b - a) + " bytes held, 16 a string)");
+
+  print("FAILS " + to_string(fails));
+}
