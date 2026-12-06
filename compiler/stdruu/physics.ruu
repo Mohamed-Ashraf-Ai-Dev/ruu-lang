@@ -124,6 +124,9 @@ pub struct World {
   pub gx: float64, pub gy: float64,
   pub vel_iters: int64, pub pos_iters: int64,
   pub fixed_dt: float64, pub accum: float64, pub max_steps: int64, pub capped: int64,
+  // The substep count this world used on its last step. It is kept across steps so the count is
+  // sticky: see `step` for why a count that re-decides from scratch can flip on one ulp.
+  pub sub: int64,
   pub sleep_enabled: bool,
   pub sleep_lin: float64, pub sleep_ang: float64, pub sleep_after: float64,
   pub steps: int64,
@@ -327,7 +330,7 @@ pub fn new(gx: float64, gy: float64) -> World {
   return World {
     bodies: Vec::new(), shapes: Vec::new(), pairs: Vec::new(), joints: Vec::new(),
     gx: g1, gy: g2, vel_iters: 10, pos_iters: 4,
-    fixed_dt: 1.0 / 60.0, accum: 0.0, max_steps: 8, capped: 0,
+    fixed_dt: 1.0 / 60.0, accum: 0.0, max_steps: 8, capped: 0, sub: 1,
     sleep_enabled: true, sleep_lin: 0.05, sleep_ang: 0.05, sleep_after: 0.5,
     steps: 0, bp_pairs: 0, n_contacts: 0, n_spec: 0,
     begin_events: 0, end_events: 0, awake_count: 0, sleep_count: 0,
@@ -1912,27 +1915,39 @@ fn update_sleep(w: &mut World, dt: float64) {
 
 // ---- stepping ----
 
-fn step_once(w: &mut World, dt: float64) {
-  integrate_forces(w, dt);
-  let keys = collect_pairs(w, dt);
-  rebuild_pairs(w, keys, dt);
-  prepare_contacts(w, dt);
-  prepare_joints(w, dt);
+// One substep of length `h` inside a full step of length `full`. Forces and gravity are integrated
+// ONCE per step, on the first substep, and never inside the loop.
+//
+// That is the fix for a real defect: with gravity integrated per substep, semi-implicit Euler over
+// two substeps lifts a free-falling body by g*dt^2/4 less than one substep does, so the arc of a
+// falling body depended on the substep count. The count is chosen from a body's speed, so a
+// one-ulp difference in that speed - which is what two runs with slightly different frame clocks
+// have - could put one run on two substeps and the other on one, and the body then fell along a
+// different arc (measured: the canvas and headless runs of mini_game disagreed by exactly 1/36 =
+// g*dt^2/4 from frame 55, healing at contact). Hoisting gravity makes the substep count invisible
+// in free flight, which is the property that makes it safe to choose the count at all: substeps
+// exist to stop a fast body tunnelling, not to change how it falls.
+fn step_once(w: &mut World, full: float64, h: float64, first: bool) {
+  if first { integrate_forces(w, full); }
+  let keys = collect_pairs(w, h);
+  rebuild_pairs(w, keys, h);
+  prepare_contacts(w, h);
+  prepare_joints(w, h);
   warm_start(w);
   var it: int64 = 0;
   while it < w.vel_iters {
-    solve_joints_velocity(w, dt);
+    solve_joints_velocity(w, h);
     solve_contacts_velocity(w);
     it += 1;
   }
-  integrate_positions(w, dt);
+  integrate_positions(w, h);
   var jt: int64 = 0;
   while jt < w.pos_iters {
     solve_joints_position(w);
     solve_contacts_position(w);
     jt += 1;
   }
-  update_sleep(w, dt);
+  update_sleep(w, h);
   w.steps += 1;
 }
 
@@ -1972,12 +1987,28 @@ pub fn step(w: &mut World, dt: float64) -> bool {
     }
     i += 1;
   }
-  var sub: int64 = 1;
-  if ratio > 3.0 {
+  // Hysteresis, so the count cannot flip on one ulp of speed. A world keeps the count it used last
+  // step unless the ratio clears a band edge by a margin: it goes up to 2 above 1.05 extents per
+  // step and back to 1 below 0.95, and up to 4 above 3.15 and back to 2 below 2.85. Inside a band
+  // the count does not move at all, so two runs whose speeds differ in the last place stay on the
+  // same count. The band costs at most 5% of the speed at which substeps start, and the substeps
+  // only exist for tunnelling, which the swept contact already covers down to 0.1 thick walls.
+  // Hysteresis, so the count cannot flip on one ulp of speed. A world keeps the count it used last
+  // step unless the ratio clears a band edge by a margin: it goes up to 2 above 1.05 extents per
+  // step and back to 1 below 0.95, and up to 4 above 3.15 and back to 2 below 2.85. Inside a band
+  // the count does not move at all, so two runs whose speeds differ in the last place stay on the
+  // same count. The band costs at most 5% of the speed at which substeps start, and the substeps
+  // only exist for tunnelling, which the swept contact already covers down to 0.1 thick walls.
+  var sub = w.sub;
+  if sub < 1 { sub = 1; }
+  if ratio > 3.15 {
     sub = 4;
-  } else if ratio > 1.0 {
-    sub = 2;
+  } else if ratio > 1.05 {
+    if ratio < 2.85 { sub = 2; } else if sub < 2 { sub = 2; }
+  } else if ratio < 0.95 {
+    sub = 1;
   }
+  w.sub = sub;
   // Bodies past seven extents per reference step were left out of the count above; count them, so
   // a game can see that a body is relying on the swept contact rather than on substeps.
   i = 0;
@@ -1996,7 +2027,7 @@ pub fn step(w: &mut World, dt: float64) -> bool {
   let h = dt / (sub as float64);
   var k: int64 = 0;
   while k < sub {
-    step_once(w, h);
+    step_once(w, dt, h, k == 0);
     k += 1;
   }
   return true;
@@ -2031,6 +2062,10 @@ pub fn steps(w: &World) -> int64 { return w.steps; }
 // A non-zero count means some body moved more than seven of its own extents in one reference step
 // and may have tunnelled; the world does not hide that.
 pub fn capped_steps(w: &World) -> int64 { return w.capped; }
+
+// The substep count the world used on its last step (1, 2 or 4). A game does not need it; it is
+// exposed so the tests can assert that a one-ulp difference in speed does not move the count.
+pub fn substeps(w: &World) -> int64 { return w.sub; }
 pub fn pair_count(w: &World) -> int64 { return w.pairs.len() as int64; }
 pub fn broadphase_pairs(w: &World) -> int64 { return w.bp_pairs; }
 pub fn contact_points(w: &World) -> int64 { return w.n_contacts; }
