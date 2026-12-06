@@ -222,5 +222,42 @@ fn main() {
   physics::step(&mut w8, dt);
   fails += check("a body under the cap is not counted", physics::capped_steps(&w8) == 0, "capped " + to_string(physics::capped_steps(&w8)));
 
+  // 11. CCD for a body over the substep cap. A bullet is the case that matters: it is the body most
+  //     likely to move more than seven of its own extents in one reference step, and tunnelling
+  //     through the thing it was fired at is the failure this library must not have.
+  //     These are written against what the engine should do, not what it does: a body over the cap
+  //     gets a swept test for itself, and the world's substep count does not move because of it.
+  let wall = 0.1;
+  var wc = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut wc, 0.0, 5.0, 40.0, wall);   // a 0.1 thick wall at y = 5
+  let bb1 = physics::add_circle(&mut wc, 0.0, 1.0, 0.05, 1.0);
+  physics::set_velocity(&mut wc, bb1, 0.0, 600.0);         // 10 px per step, 200 of its own extents
+  var i1: int64 = 0;
+  while i1 < 30 { physics::step(&mut wc, dt); i1 += 1; }
+  fails += check("a bullet over the cap does not tunnel through a thin wall", physics::y(&wc, bb1) < 5.0, "y " + to_string(physics::y(&wc, bb1)) + " capped " + to_string(physics::capped_steps(&wc)));
+
+  // starting already overlapping: the swept test must still put the bullet on the near side
+  var wd = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut wd, 0.0, 5.0, 40.0, wall);
+  let bb2 = physics::add_circle(&mut wd, 0.0, 4.99, 0.05, 1.0);
+  physics::set_velocity(&mut wd, bb2, 0.0, 600.0);
+  i1 = 0;
+  while i1 < 10 { physics::step(&mut wd, dt); i1 += 1; }
+  fails += check("a bullet starting inside the wall ends on the near side", physics::y(&wd, bb2) < 5.0, "y " + to_string(physics::y(&wd, bb2)));
+
+  // a bullet in the world must not change anyone else's numbers: the substep count is the world's,
+  // and a body over the cap is handled on its own, not by slowing the whole world down
+  var wf = physics::new(0.0, 10.0);
+  var wg = physics::new(0.0, 10.0);
+  physics::add_static_box(&mut wf, 0.0, 10.0, 40.0, 1.0);
+  physics::add_static_box(&mut wg, 0.0, 10.0, 40.0, 1.0);
+  let sf = physics::add_box(&mut wf, 0.0, 4.0, 1.0, 1.0, 1.0);
+  let sg = physics::add_box(&mut wg, 0.0, 4.0, 1.0, 1.0, 1.0);
+  let bf = physics::add_circle(&mut wf, 30.0, 2.0, 0.05, 1.0);
+  physics::set_velocity(&mut wf, bf, 600.0, 0.0);          // a bullet, far from the falling box
+  i1 = 0;
+  while i1 < 120 { physics::step(&mut wf, dt); physics::step(&mut wg, dt); i1 += 1; }
+  fails += check("a bullet elsewhere does not change a falling box", physics::y(&wf, sf) == physics::y(&wg, sg), "with bullet " + to_string(physics::y(&wf, sf)) + " without " + to_string(physics::y(&wg, sg)));
+
   print("FAILS " + to_string(fails));
 }
