@@ -724,10 +724,21 @@ class Ownership {
         if (move && !this.isCopy(e.ty)) return this.movePlace(p.path, e);
         return this.readPlace(p.path, e, e.ty);
       }
-      case 'Index':
+      case 'Index': {
         this.expr(e.object, false);
         this.expr(e.index, false);
-        return;
+        const p = this.placeOf(e);
+        if (!p) return;
+        // An element is owned by its container. `let w = v[0]` cannot move it out and leave a hole,
+        // and for a value that owns a buffer a copy is two owners of one buffer - the code generator
+        // loads the element's header and both names then free it. Borrowing is free and is what a
+        // reader almost always meant; remove(i) is how to take an element out for real.
+        if (move && !this.isCopy(e.ty)) {
+          const box = this.placeOf(e.object)?.path ?? 'the container';
+          return this.report('E0704', `cannot move an element out of '${box}', which still owns it: borrow it (&${box}[i]), or take it out with ${box}.remove(i) for a Vec`, e);
+        }
+        return this.readPlace(p.path, e, e.ty);
+      }
       case 'Borrow': {
         const p = this.placeOf(e.operand);
         if (p) this.borrowPlace(p.path, e.mut, e);

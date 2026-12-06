@@ -244,3 +244,21 @@ test('a borrow that leaves a loop body through break ends with the body', () => 
   // a borrow owned by an outer binding still reaches the loop exit
   assert.deepEqual(codes(main('var x = 1; var i = 0; let r = &x; while i < 3 { i = i + 1; if i > 1 { break; } } x = 2; print(to_string(*r));')), ['E0705']);
 });
+
+test('an element leaves its container only through the container', () => {
+  const VV = 'var v: Vec<Vec<int32>> = Vec::new(); v.push(Vec::new()); ';
+  // `let w = v[0]` cannot move the element out and leave a hole, and a copy of a value that owns a
+  // buffer is two owners of one buffer: the interpreter hands back a shallow copy and the code
+  // generator loads the element's header, so both names free it.
+  const src = main(VV + 'let w = v[0]; print(to_string(w.len()));');
+  assert.deepEqual(codes(src), ['E0704']);
+  assert.match(diags(src)[0].message, /borrow it \(&v\[i\]\)/);
+  assert.deepEqual(codes(main('var a: [Vec<int32>; 2] = [Vec::new(), Vec::new()]; let w = a[0];')), ['E0704']);
+  // a Copy element is a plain read
+  ok(main('var n: Vec<int32> = Vec::new(); n.push(1); let w = n[0]; print(to_string(w));'));
+  // reading, borrowing and writing in place are untouched
+  ok(main(VV + 'v[0].push(7); print(to_string(v[0].len())); let r = &v[0]; print(to_string(r.len())); v[0] = Vec::new();'));
+  // taking an element out is what remove is for
+  ok(main(VV + 'let w = v.remove(0); print(to_string(w.len()));'));
+});
+
