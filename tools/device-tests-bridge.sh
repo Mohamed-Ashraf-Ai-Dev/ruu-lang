@@ -361,6 +361,59 @@ if want_check files_permission; then
   else fail "files_permission: no 'perm files' event after returning from Settings"; fi
 fi
 
+if want_check job_service; then
+  section "job service: the installed package carries BIND_JOB_SERVICE"
+  # The question that decides whether work_enqueue can ever succeed, asked of the package from
+  # inside the app. A dumpsys on a starved emulator answered short twice; PackageManager does not.
+  start_app || fail "job_service: the app did not start"
+  a=$(req jobsvc)
+  case "$a" in
+    "ok "*"permission=android.permission.BIND_JOB_SERVICE"*) pass "job_service: the service carries BIND_JOB_SERVICE ($a)" ;;
+    "ok "*"permission=none"*) fail "job_service: the service carries no permission, which is the IllegalArgumentException every work_enqueue gets ($a)" ;;
+    "ok "*) fail "job_service: the service carries the wrong permission ($a)" ;;
+    *) fail "job_service: no ServiceInfo for RuuJobService ($a)" ;;
+  esac
+fi
+
+if want_check torch; then
+  section "torch: the flash as a torch, and what it says when there is none"
+  start_app || fail "torch: the app did not start"
+  a=$(req torch on)
+  case "$a" in
+    "ok on")
+      pass "torch: on"
+      want "torch: off" "ok off" "$(req torch off)"
+      if "$ADB" shell dumpsys media.camera 2>/dev/null | grep -qi 'torch'; then
+        pass "torch: the camera service reports a torch state"
+      else
+        skip "torch: this device's dumpsys media.camera does not report the torch, so on/off is all that was proven"
+      fi ;;
+    *no_flash*) skip "torch: this device has no flash to switch" ;;
+    *perm_denied*) skip "torch: CAMERA is not granted, so the flash cannot be switched (the refusal is the right answer)" ;;
+    *) fail "torch: on ($a)" ;;
+  esac
+fi
+
+if want_check immersive; then
+  section "immersive: the bars hidden, then back"
+  start_app || fail "immersive: the app did not start"
+  want "immersive: on" "ok on" "$(req immersive on)"
+  sleep 1
+  shot immersive
+  want "immersive: state reads back on" "ok on" "$(req immersive state)"
+  want "immersive: off" "ok off" "$(req immersive off)"
+  sleep 1
+  shot immersive-off
+fi
+
+if want_check media; then
+  section "media: the play/pause button reaches the system"
+  start_app || fail "media: the app did not start"
+  want "media: playpause is dispatched" "ok dispatched playpause" "$(req media playpause)"
+  a=$(req media nosuchkey)
+  want "media: an unknown key is refused" "error bad_arg" "$a"
+fi
+
 if want_check perm_states; then
   section "permission states: the four words, and the one that must never be a denial"
   start_app || fail "perm_states: the app did not start"

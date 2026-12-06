@@ -82,6 +82,10 @@ The `camera` service always answers. If the camera stack stops calling back, the
 | `sensor_read(kind) -> Result<string>` | `"<x> <y> <z>"`, thousandths; refused before the first sample | `channel::sensor no_sample_yet` |
 | `sensor_stop(kind) -> Result<string>` | stops one, answers `stopped <kind> <samples>` | - |
 | `screen_keep_on(on)` | the window flag, so the screen stays lit while the program is on screen | - |
+| `torch(on)` / `torch_state()` | the camera flash as a torch, without a camera session; `state` is what the wrapper last set, not a platform reading | `channel::torch no_flash`, `perm_denied` |
+| `immersive(on)` / `immersive_state()` | hides the status and navigation bars and puts them back; no permission, and the bars return with the activity | - |
+| `media(key)` | the media buttons dispatched to whichever player the user has: `play`, `pause`, `playpause`, `next`, `prev`, `stop` | `channel::media bad_arg` |
+| `job_service()` | what the installed package says about the wrapper's job service: `permission=... exported=... process=...` | `channel::jobsvc no_service` |
 
 `ptouch` is a second touch service beside `touch`, so no program that already reads the touch lines
 changes: `down|up|move|cancel <pointer id> <x> <y>`, one line per pointer, in the same surface

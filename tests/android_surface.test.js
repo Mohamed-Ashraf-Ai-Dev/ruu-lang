@@ -44,6 +44,10 @@ fn main() {
   match channel::clipboard_get() { Ok(v) => { print("clipget " + v); } Err(e) => { print("clipget err " + e.code + " " + e.message); } }
   match channel::notify("surface", "posted by the host test") { Ok(v) => { print("notify " + v); } Err(e) => { print("notify err " + e.code + " " + e.message); } }
   match channel::pick("image/*") { Ok(v) => { print("pick " + v); } Err(e) => { print("pick err " + e.code + " " + e.message); } }
+  match channel::torch(true) { Ok(b) => { print("torch on"); } Err(e) => { print("torch err " + e.code + " " + e.message); } }
+  match channel::immersive(true) { Ok(b) => { print("immersive on"); } Err(e) => { print("immersive err " + e.code + " " + e.message); } }
+  match channel::media("playpause") { Ok(v) => { print("media " + v); } Err(e) => { print("media err " + e.code + " " + e.message); } }
+  match channel::job_service() { Ok(v) => { print("jobsvc " + v); } Err(e) => { print("jobsvc err " + e.code + " " + e.message); } }
 }
 `;
 
@@ -68,6 +72,10 @@ const REPLIES = {
   'clipget': 'ok hello surface',
   'notify surface|posted by the host test': 'ok 4711',
   'pick image/*': 'ok launched',
+  'torch on': 'ok on',
+  'immersive on': 'ok on',
+  'media playpause': 'ok dispatched playpause',
+  'jobsvc': 'ok permission=android.permission.BIND_JOB_SERVICE exported=1 process=dev.ruu.bdev',
 };
 
 function runWithReplies(name, replies, program = PROGRAM) {
@@ -107,6 +115,10 @@ test('every hardware capability is reachable from Ruu and reads the wrapper\'s r
     'clipget hello surface',
     'notify 4711',
     'pick launched',
+    'torch on',
+    'immersive on',
+    'media dispatched playpause',
+    'jobsvc permission=android.permission.BIND_JOB_SERVICE exported=1 process=dev.ruu.bdev',
   ]);
 });
 
@@ -178,7 +190,7 @@ test('every service with a handler is advertised in SERVICES', () => {
 
   // And the eleven this lane owns are named, so a rename shows up as a failure here.
   for (const svc of ['sensor_watch', 'sensor', 'sensor_stop', 'camera', 'gps', 'rec', 'vibrate',
-    'battery', 'net', 'clipset', 'clipget', 'notify', 'pick']) {
+    'battery', 'net', 'clipset', 'clipget', 'notify', 'pick', 'torch', 'immersive', 'media', 'jobsvc']) {
     assert.ok(listed.has(svc), `${svc} is used by the language but is not in SERVICES, so a program cannot reach it`);
   }
 });

@@ -176,6 +176,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // The app-side file a pending ACTION_CREATE_DOCUMENT is copying from, and whether the all-files
   // Settings screen is open so the answer can be reported when the user comes back.
   private String docPath = "";
+  private volatile boolean torchOn = false;
+  private volatile boolean immersiveOn = false;
   private boolean pendingFilesPerm = false;
   private boolean pendingAlarmPerm = false;
   // A permission request whose dialog is up: the channel id to answer and the name to answer about.
@@ -484,6 +486,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       "version ping gps notify share share_file pick clipget clipset permcheck permstate permreq save save_document "
     + "back_take finish ptouch alarm alarm_cancel alarm_list alarm_selftest wake vibrate sfx fsvc "
     + "toast battery net open camcap camera sensor_watch sensor sensor_stop screen_keep_on rec "
+    + "torch immersive media jobsvc "
     + "work_enqueue work_periodic work_cancel work_list reflect "
     + "camera_open camera_seq camera_grab camera_still camera_close";
 
@@ -760,6 +763,111 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         } catch (Throwable ignored) { }
       });
       atomicWrite("chan_resp.txt", id + " ok " + (on ? "on" : "off"));
+      return;
+    }
+    if (svc.equals("torch")) {
+      // "on" | "off" | "state". The camera's flash as a torch, without opening a camera session:
+      // setTorchMode is the platform's own switch for exactly this, and a phone with no flash
+      // answers no_flash instead of pretending to have turned something on.
+      String cmd = rest.trim();
+      try {
+        android.hardware.camera2.CameraManager cm = (android.hardware.camera2.CameraManager) getSystemService(CAMERA_SERVICE);
+        if (cm == null) { atomicWrite("chan_resp.txt", id + " error no_camera_service"); return; }
+        String flash = null;
+        String[] ids = cm.getCameraIdList();
+        for (int i = 0; i < ids.length && flash == null; i++) {
+          Boolean has = cm.getCameraCharacteristics(ids[i]).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE);
+          if (has != null && has.booleanValue()) flash = ids[i];
+        }
+        if (flash == null) { atomicWrite("chan_resp.txt", id + " error no_flash"); return; }
+        if (cmd.equals("state")) {
+          atomicWrite("chan_resp.txt", id + " ok " + (torchOn ? "on" : "off"));
+          return;
+        }
+        final boolean on = cmd.equals("on");
+        final String camId = flash;
+        if (on && checkSelfPermission("android.permission.CAMERA") != PackageManager.PERMISSION_GRANTED) {
+          atomicWrite("chan_resp.txt", id + " error perm_denied");
+          return;
+        }
+        runOnUiThread(() -> {
+          String out;
+          try {
+            cm.setTorchMode(camId, on);
+            torchOn = on;
+            out = id + " ok " + (on ? "on" : "off");
+          } catch (Throwable t) { out = id + " error " + reason(t); }
+          atomicWrite("chan_resp.txt", out);
+        });
+      } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      return;
+    }
+    if (svc.equals("immersive")) {
+      // "on" | "off" | "state": hide the status and navigation bars, and put them back. The bars
+      // belong to the window, so they come back on their own when the activity goes away; this is
+      // not a system-wide setting and it does not need a permission.
+      String cmd = rest.trim();
+      if (cmd.equals("state")) { atomicWrite("chan_resp.txt", id + " ok " + (immersiveOn ? "on" : "off")); return; }
+      final boolean on = cmd.equals("on");
+      runOnUiThread(() -> {
+        try {
+          android.view.Window w = getWindow();
+          if (android.os.Build.VERSION.SDK_INT >= 30) {
+            android.view.WindowInsetsController c = w.getInsetsController();
+            if (c != null) {
+              if (on) {
+                c.hide(android.view.WindowInsets.Type.systemBars());
+                c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+              } else {
+                c.show(android.view.WindowInsets.Type.systemBars());
+              }
+            }
+          } else {
+            int flags = on
+                ? (android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
+                   | android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE)
+                : android.view.View.SYSTEM_UI_FLAG_VISIBLE;
+            w.getDecorView().setSystemUiVisibility(flags);
+          }
+          immersiveOn = on;
+          atomicWrite("chan_resp.txt", id + " ok " + (on ? "on" : "off"));
+        } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      });
+      return;
+    }
+    if (svc.equals("media")) {
+      // "play" | "pause" | "playpause" | "next" | "prev" | "stop": the media buttons, dispatched to
+      // whichever player the user has, so a game or a reader can control music without being one.
+      String cmd = rest.trim();
+      int key;
+      if (cmd.equals("play")) key = android.view.KeyEvent.KEYCODE_MEDIA_PLAY;
+      else if (cmd.equals("pause")) key = android.view.KeyEvent.KEYCODE_MEDIA_PAUSE;
+      else if (cmd.equals("playpause")) key = android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
+      else if (cmd.equals("next")) key = android.view.KeyEvent.KEYCODE_MEDIA_NEXT;
+      else if (cmd.equals("prev")) key = android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS;
+      else if (cmd.equals("stop")) key = android.view.KeyEvent.KEYCODE_MEDIA_STOP;
+      else { atomicWrite("chan_resp.txt", id + " error bad_arg media " + cmd); return; }
+      try {
+        android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+        if (am == null) { atomicWrite("chan_resp.txt", id + " error no_audio_service"); return; }
+        am.dispatchMediaKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, key));
+        am.dispatchMediaKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, key));
+        atomicWrite("chan_resp.txt", id + " ok dispatched " + cmd);
+      } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      return;
+    }
+    if (svc.equals("jobsvc")) {
+      // What the installed package says about the job service, read from PackageManager rather than
+      // from a dumpsys that a starved emulator answers short. The question this answers is the one
+      // that decides whether work_enqueue can ever succeed: does the service carry
+      // android.permission.BIND_JOB_SERVICE, and is it exported the way the platform needs.
+      try {
+        android.content.pm.ServiceInfo si = getPackageManager().getServiceInfo(
+            new android.content.ComponentName(this, RuuJobService.class), 0);
+        String perm = si.permission == null ? "none" : si.permission;
+        atomicWrite("chan_resp.txt", id + " ok permission=" + perm + " exported=" + (si.exported ? "1" : "0")
+            + " process=" + (si.processName == null ? "" : si.processName));
+      } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error no_service " + reason(t)); }
       return;
     }
     if (svc.equals("sensor_watch")) {

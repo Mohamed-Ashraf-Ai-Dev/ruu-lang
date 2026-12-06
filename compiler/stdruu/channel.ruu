@@ -179,6 +179,87 @@ pub fn sensor_read(kind: string) -> Result<string> { return call("sensor", "read
 
 pub fn sensor_stop(kind: string) -> Result<string> { return call("sensor_stop", kind, 10000); }
 
+// The camera's flash as a torch, without opening a camera session: on and off, and the state the
+// wrapper last set. A phone with no flash answers Err("channel::torch", "no_flash"), and a build
+// without the CAMERA grant answers perm_denied rather than quietly doing nothing.
+pub fn torch(on: bool) -> Result<bool> {
+  var p = "off";
+  if on { p = "on"; }
+  match call("torch", p, 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if t == "on" || t == "off" { return core::ok(t == "on"); }
+      return core::err("channel::protocol", "unexpected torch reply: " + t);
+    }
+  }
+}
+
+// What the wrapper last set, without touching the flash. This is the wrapper's own record, not a
+// platform reading: a torch switched off by something else is not visible here.
+pub fn torch_state() -> Result<bool> {
+  match call("torch", "state", 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if t == "on" || t == "off" { return core::ok(t == "on"); }
+      return core::err("channel::protocol", "unexpected torch reply: " + t);
+    }
+  }
+}
+
+// Hides the status and navigation bars, and puts them back. The bars belong to the window, so they
+// return on their own when the activity goes away; no permission is involved. On API 30 and later
+// this is the window insets controller, below that the system UI flags.
+pub fn immersive(on: bool) -> Result<bool> {
+  var p = "off";
+  if on { p = "on"; }
+  match call("immersive", p, 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if t == "on" || t == "off" { return core::ok(t == "on"); }
+      return core::err("channel::protocol", "unexpected immersive reply: " + t);
+    }
+  }
+}
+
+pub fn immersive_state() -> Result<bool> {
+  match call("immersive", "state", 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if t == "on" || t == "off" { return core::ok(t == "on"); }
+      return core::err("channel::protocol", "unexpected immersive reply: " + t);
+    }
+  }
+}
+
+// The media buttons, sent to whichever player the user has: "play", "pause", "playpause", "next",
+// "prev" or "stop". A game or a reader can control music without being a media app.
+pub fn media(key: string) -> Result<string> {
+  if key != "play" && key != "pause" && key != "playpause" && key != "next" && key != "prev" && key != "stop" {
+    return core::err("channel::bad_arg", "the media key must be play, pause, playpause, next, prev or stop");
+  }
+  match call("media", key, 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if string::starts_with(t, "dispatched ") { return core::ok(t); }
+      return core::err("channel::protocol", "unexpected media reply: " + t);
+    }
+  }
+}
+
+// What the installed package says about the wrapper's job service: its permission, whether it is
+// exported, and its process. Ok("permission=android.permission.BIND_JOB_SERVICE exported=1 ...")
+// when the manifest is right; Err("channel::jobsvc", "no_service ...") when the service is not in
+// the package at all. This is the question that decides whether work_enqueue can ever succeed.
+pub fn job_service() -> Result<string> {
+  match call("jobsvc", "", 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if string::starts_with(t, "permission=") { return core::ok(t); }
+      return core::err("channel::protocol", "unexpected jobsvc reply: " + t);
+    }
+  }
+}
+
 // Keeps the screen on while the program is showing something worth watching, and lets it go again.
 // The flag belongs to the window, so it goes away with the activity whether or not anyone says off.
 pub fn screen_keep_on(on: bool) -> Result<string> {
