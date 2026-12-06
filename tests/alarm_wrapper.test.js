@@ -67,6 +67,26 @@ test('the APK manifest declares services with their foreground type, and every p
   assert.deepEqual(perms, spec.permissions);
 });
 
+test('a service carries the permission the platform checks before it binds it', () => {
+  // JobScheduler refuses to schedule a job whose service does not require BIND_JOB_SERVICE, and it
+  // reads that from android:permission in the parsed manifest. The encoder never wrote the
+  // attribute, so a service whose spec carried the permission shipped without it and the job was
+  // refused at schedule time with the process dying on the spot.
+  const withPerm = {
+    ...spec,
+    services: [{ name: 'dev.ruu.app0.RuuJobService', exported: false, permission: 'android.permission.BIND_JOB_SERVICE' }],
+  };
+  const els = walk(writeManifest(withPerm));
+  const svc = els.find((e) => e.name === 'service');
+  assert.ok(svc, 'the service must reach the manifest');
+  assert.equal(svc.attrs.permission && svc.attrs.permission.raw, 'android.permission.BIND_JOB_SERVICE',
+    'the service must declare the permission its spec asked for');
+  // The AAB has to carry it too: a bundle that drops it ships a service nobody can schedule.
+  const pb = writeManifestPb({ ...withPerm, minSdk: 24, targetSdk: 35 });
+  assert.ok(pb.includes(Buffer.from('android.permission.BIND_JOB_SERVICE', 'utf8')),
+    'the AAB manifest must carry the service permission');
+});
+
 test('the AAB manifest declares the same receivers and services', () => {
   const pb = writeManifestPb({ ...spec, minSdk: 24, targetSdk: 35 });
   for (const s of ['dev.ruu.app0.AlarmReceiver', 'dev.ruu.app0.BootReceiver', 'dev.ruu.app0.WorkService',

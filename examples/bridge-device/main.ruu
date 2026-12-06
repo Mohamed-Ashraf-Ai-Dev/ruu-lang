@@ -123,6 +123,43 @@ fn main() {
     Err(e) => { lines.push(ok("screen_keep_on off", false, core::error_message(e))); }
   }
 
+  // The rest of the surface, called so the manifest the build produces carries their permissions:
+  // the scan that adds uses-permission entries reads this program, so a service this program never
+  // names is a permission the APK never declares, and the device script's direct call to it is
+  // refused before it reaches any code. Each one reports its own verdict.
+  match channel::notify("bridge-device", "posted by the Ruu-side program") {
+    Ok(t5) => { lines.push(ok("notify", true, t5)); }
+    Err(e) => { lines.push(ok("notify", false, core::error_message(e))); }
+  }
+  match channel::clipboard_set("ruu-side-clip") {
+    Ok(_) => {
+      match channel::clipboard_get() {
+        Ok(v2) => { lines.push(ok("clipboard", string::contains(v2, "ruu-side-clip"), v2)); }
+        Err(e) => { lines.push(ok("clipboard", false, core::error_message(e))); }
+      }
+    }
+    Err(e) => { lines.push(ok("clipboard_set", false, core::error_message(e))); }
+  }
+  match channel::vibrate(120) {
+    Ok(ms) => { lines.push(ok("vibrate", true, to_string(ms))); }
+    Err(e) => { lines.push(ok("vibrate", false, core::error_message(e))); }
+  }
+  match channel::gps() {
+    Ok(fix) => { lines.push(ok("gps", true, fix)); }
+    Err(e) => { lines.push(ok("gps", false, core::error_message(e))); }
+  }
+  // A recording long enough to have bytes, short enough not to hold the run up.
+  match channel::record_start("rec.m4a", 3000) {
+    Ok(_) => {
+      android::sleep_ms(600);
+      match channel::record_stop() {
+        Ok(bytes) => { lines.push(ok("record", bytes > 1000, to_string(bytes) + " bytes")); }
+        Err(e) => { lines.push(ok("record", false, core::error_message(e))); }
+      }
+    }
+    Err(e) => { lines.push(ok("record_start", false, core::error_message(e))); }
+  }
+
   // save_document launches the system dialog, so the example does not call it: a dialog nobody taps
   // would leave the program waiting. The device script drives that one directly.
 

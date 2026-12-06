@@ -311,6 +311,19 @@ if want_check work; then
   want "work: a period under 15 minutes is refused, not rounded" "error" "$a"
   a=$(req work_list)
   want "work: both jobs are listed" "device-test" "$a"
+  # A schedule that answers ok and never runs is the failure this check exists for: wait for the
+  # job to fire (5 s after the enqueue) and read the line the wrapper writes when it does.
+  w=0
+  while [ "$w" -lt 40 ]; do
+    sleep 2
+    w=$((w+2))
+    ran=$(get work.txt)
+    case "$ran" in *device-test*) break ;; esac
+  done
+  case "$ran" in
+    *device-test*) pass "work: the job actually fired and wrote work.txt ($ran)" ;;
+    *) fail "work: the job never fired in ${w}s, work.txt says '${ran:-nothing}'" ;;
+  esac
   a=$(req work_cancel "device-test")
   want "work: cancel" "ok" "$a"
   shot work
@@ -453,17 +466,26 @@ if want_check ruu_side; then
         "$ADB" shell pm grant "$PKG" android.permission.CAMERA >/dev/null 2>&1 || true
         "$ADB" logcat -c >/dev/null 2>&1
         "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode program >/dev/null 2>&1
-        sleep 14
+        # Wait for the program's own last line rather than guessing how long the program takes: a
+        # fixed sleep is a race with the device, and a lost race looks exactly like a broken wrapper.
+        waited=0
+        got=""
+        while [ "$waited" -lt 60 ]; do
+          sleep 2
+          waited=$((waited+2))
+          "$ADB" logcat -d >"$OUT/ruu-side-logcat.txt" 2>/dev/null || true
+          got=$(grep -a "ruu-side ok" "$OUT/ruu-side-logcat.txt" | head -1)
+          [ -n "$got" ] && break
+        done
         shot ruu-side
-        "$ADB" logcat -d >"$OUT/ruu-side-logcat.txt" 2>/dev/null || true
-        got=$(grep -a "ruu-side ok" "$OUT/ruu-side-logcat.txt" | head -1)
         if [ -z "$got" ]; then
-          fail "ruu_side: the program never reached its last line (logcat in $OUT/ruu-side-logcat.txt)"
+          tail3=$(grep -a " ruu " "$OUT/ruu-side-logcat.txt" 2>/dev/null | tail -3 | tr '\n' ' ')
+          fail "ruu_side: the program never reached its last line in ${waited}s (logcat in $OUT/ruu-side-logcat.txt; last lines: ${tail3:-none})"
         else
           pass "ruu_side: the program ran to the end through the wrapper"
         fi
         # Every call the program made reports its own verdict; a FAIL line names the one that broke.
-        for name in "work_periodic 15" "work_periodic 5 refused" "work_enqueue" "work_list" "work_cancel" "back_take on" "back_take off" "sensor_watch" "sensor_read" "sensor_stop" "screen_keep_on on" "screen_keep_on off" "camera_open" "camera_seq" "camera_grab" "camera_still" "camera_close"; do
+        for name in "work_periodic 15" "work_periodic 5 refused" "work_enqueue" "work_list" "work_cancel" "back_take on" "back_take off" "sensor_watch" "sensor_read" "sensor_stop" "screen_keep_on on" "screen_keep_on off" "notify" "clipboard" "vibrate" "gps" "record" "camera_open" "camera_seq" "camera_grab" "camera_still" "camera_close"; do
           line=$(grep -a -F "ok $name" "$OUT/ruu-side-logcat.txt" | head -1)
           if [ -n "$line" ]; then pass "ruu_side: $name"; else
             bad=$(grep -a -F "FAIL $name" "$OUT/ruu-side-logcat.txt" | head -1)

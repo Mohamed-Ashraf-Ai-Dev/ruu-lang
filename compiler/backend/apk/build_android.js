@@ -34,6 +34,14 @@ const RECEIVER_BOOT = { name: `${WRAPPER_PKG}.BootReceiver`, exported: true, act
 // The foreground service. dataSync (1) is the type that matches "the app is finishing work it
 // started"; API 34+ requires a type to be declared and a matching permission to be held.
 const SERVICE_WORK = { name: `${WRAPPER_PKG}.WorkService`, exported: false, foregroundServiceType: 1 };
+// The job service the scheduler binds. android:permission is not optional here: JobSchedulerService
+// refuses to schedule a job whose service does not require BIND_JOB_SERVICE, and it reads that
+// attribute out of the parsed manifest, not out of this file.
+const SERVICE_JOB = {
+  name: `${WRAPPER_PKG}.RuuJobService`,
+  exported: false,
+  permission: 'android.permission.BIND_JOB_SERVICE',
+};
 
 // What each channel function needs from the platform. A permission is added to an app's manifest
 // only when the program can actually reach the call that needs it: an alarm permission on a
@@ -55,9 +63,11 @@ export const CHANNEL_NEEDS = {
     // A scheduled job is persisted across a reboot, and setPersisted(true) without this permission
     // throws when the job is scheduled.
     permissions: ['android.permission.RECEIVE_BOOT_COMPLETED'],
+    services: [SERVICE_JOB],
   },
   work_periodic: {
     permissions: ['android.permission.RECEIVE_BOOT_COMPLETED'],
+    services: [SERVICE_JOB],
   },
   camera_open: {
     // The live camera (Camera2) opens the device itself, so the app needs CAMERA. camcap does not:

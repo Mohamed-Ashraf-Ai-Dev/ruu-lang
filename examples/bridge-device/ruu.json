@@ -10,6 +10,13 @@
   "minSdk": 24,
   "targetSdk": 35,
   "sign": "debug",
-  "permissions": ["android.permission.CAMERA"],
+  "permissions": [
+    "android.permission.CAMERA",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.VIBRATE"
+  ],
   "modules": ["../../engine/gpu"]
 }
