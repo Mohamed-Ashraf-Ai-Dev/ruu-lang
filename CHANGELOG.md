@@ -4,6 +4,16 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased (build 52)
 
+- **A closure's capture lives as long as the closure, not as long as the statement.** `var f: fn() ->
+  uint64 = || a.len(); { let b = Vec::new(); f = || b.len(); } print(to_string(f()));` was accepted
+  and printed the dead value (2 for a Copy capture, 0 for one that owns a buffer). A capture is now
+  recorded where the closure is stored, and the block that declared the captured binding marks the
+  holder at its exit, so the first call after the block is `error[E0707]`: `'f' captures 'b', which
+  died at the end of its block`. Calling it inside the block, or capturing only what outlives it,
+  is unaffected. Found by `tools/fuzz_ownership.mjs`, which asked whether the checker accepts a
+  program the model says it must refuse and what that program then does; it went from three holes
+  to none, and the 368-file sweep did not move.
+
 - **A reference cannot outlive the value it borrows.** `var out = &a; { let b = Vec::from([2, 3]);
   out = &b; } print(to_string(out.len()));` was accepted, and `out` names a dead value from the
   moment the block ends: E0703 said that for `return`, and nothing said it for a block. E0707
