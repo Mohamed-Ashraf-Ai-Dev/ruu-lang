@@ -640,10 +640,14 @@ tombstone_check() { # tombstone_check <what certainly aborted> <package>
   # because launch() clears the buffers and the first ruu-tagged line in them is this process.
   mainbuf=$(adb logcat -d -b main -v brief 2>/dev/null | tr -d '\r')
   app_pid=$(printf '%s\n' "$mainbuf" | sed -n 's/^[A-Z]\/ruu *( *\([0-9][0-9]*\)).*/\1/p' | head -1)
-  main_fatal=$(printf '%s\n' "$mainbuf" | grep -E '^F/libc *\(' | tail -6)
+  # libc's re-raise line is not a "Fatal signal" line and names no package, so witness 1 cannot see
+  # it however plainly it is there: it lives in the crash buffer on this image, and the pid is the
+  # only thing tying it to this process. Both buffers are read, because which one keeps it is the
+  # platform's choice and not something to assume.
+  libc_lines=$(printf '%s\n%s\n' "$crash" "$mainbuf" | grep -E '^F/libc *\(' | tail -8)
   tied_main=""
   if [ -n "$app_pid" ]; then
-    tied_main=$(printf '%s\n' "$main_fatal" | grep -E "^F/libc *\( *$app_pid\)" | tail -3)
+    tied_main=$(printf '%s\n' "$libc_lines" | grep -E "^F/libc *\( *$app_pid\)" | tail -3)
   fi
   list=$(adb shell "ls -l /data/tombstones" 2>&1 | tr -d '\r')
   drop=$(adb shell "dumpsys dropbox --print SYSTEM_TOMBSTONE 2>&1 | grep -F '$short' | tail -5" 2>/dev/null | tr -d '\r')
@@ -658,7 +662,7 @@ tombstone_check() { # tombstone_check <what certainly aborted> <package>
     printf '%s\n' "$list"
     echo "-- witness 3, dumpsys dropbox --print SYSTEM_TOMBSTONE lines naming $short:"
     printf '%s\n' "${drop:-  (none)}"
-    echo "-- witness 4, main log buffer F/libc lines for the app's pid ${app_pid:-unknown}:"
+    echo "-- witness 4, libc re-raise lines (crash and main buffers) for the app's pid ${app_pid:-unknown}:"
     printf '%s\n' "${tied_main:-  (none)}"
   } | tee -a "$SHOTS/tombstones.txt"
   [ -n "$tied" ] && crash_seen=1
@@ -696,16 +700,16 @@ tombstone_check() { # tombstone_check <what certainly aborted> <package>
     return 0
   fi
   if [ "$main_seen" = 1 ]; then
-    echo "::warning::tombstone check: $what aborted and the main log buffer carries libc's own re-raise line for pid $app_pid, the pid this package ran as ($evidence_main), so the handler did restore the default disposition and re-raise; the crash buffer names no fatal signal for $pkg, and no tombstone file and no dropbox record exist (uid ${uid:-unknown} on '${image:-unknown}'), so the platform kept no tombstone of this crash and the main-buffer line above is the only record of it - a fact about tombstone writing on this image, not a failure of the re-raise" | tee -a "$SHOTS/taps.txt"
+    echo "::warning::tombstone check: $what aborted and libc's own re-raise line is in the crash or main buffer for pid $app_pid, the pid this package ran as ($evidence_main), so the handler did restore the default disposition and re-raise; the crash buffer names no fatal signal for $pkg, and no tombstone file and no dropbox record exist (uid ${uid:-unknown} on '${image:-unknown}'), so the platform kept no tombstone of this crash and the main-buffer line above is the only record of it - a fact about tombstone writing on this image, not a failure of the re-raise" | tee -a "$SHOTS/taps.txt"
     return 0
   fi
   if [ "$denied" = 1 ]; then
     echo "::error::tombstone check: $what aborted and nothing shows it - no crash-buffer fatal signal for $pkg, /data/tombstones refused as uid ${uid:-unknown} on image '${image:-unknown}', and no dropbox record - a permission finding, not an absent tombstone" | tee -a "$SHOTS/taps.txt"
   else
     if [ -n "$app_pid" ]; then
-      echo "::error::tombstone check: $what aborted and nothing shows it - no crash-buffer fatal signal for $pkg, no main-buffer libc re-raise line for pid $app_pid (the pid this package ran as), no tombstone file, no dropbox record (uid ${uid:-unknown} on '${image:-unknown}'), so the re-raise is not visible to this harness at all" | tee -a "$SHOTS/taps.txt"
+      echo "::error::tombstone check: $what aborted and nothing shows it - no crash-buffer fatal signal for $pkg, no libc re-raise line in either buffer for pid $app_pid (the pid this package ran as), no tombstone file, no dropbox record (uid ${uid:-unknown} on '${image:-unknown}'), so the re-raise is not visible to this harness at all" | tee -a "$SHOTS/taps.txt"
     else
-      echo "::error::tombstone check: $what aborted and nothing shows it - no crash-buffer fatal signal for $pkg, no tombstone file, no dropbox record, and the main buffer could not be tied to this process at all (no ruu-tagged line in it, so its pid is unknown) (uid ${uid:-unknown} on '${image:-unknown}')" | tee -a "$SHOTS/taps.txt"
+      echo "::error::tombstone check: $what aborted and nothing shows it - no crash-buffer fatal signal for $pkg, no tombstone file, no dropbox record, and the libc re-raise could not be tied to this process at all (no ruu-tagged line, so its pid is unknown) (uid ${uid:-unknown} on '${image:-unknown}')" | tee -a "$SHOTS/taps.txt"
     fi
   fi
   return 1
