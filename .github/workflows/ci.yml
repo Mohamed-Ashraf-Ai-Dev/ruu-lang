@@ -874,6 +874,60 @@ jobs:
             ${{ runner.temp }}/examples.txt
           if-no-files-found: warn
 
+  # The APK the user tests with. examples/game has no ruu.json - it is a set of .ruu files that
+  # import the engine modules - so the example loop never built it, and the only APK we held came
+  # from whatever sha the device lane last used. An APK built from a stale sha contains none of the
+  # work and looks like it contains all of it, which is worse than sending nothing: so this job
+  # builds it from the head that was pushed, prints that head and the APK's sha256 in the run, and
+  # names the artifact after the sha.
+  game-bench-apk:
+    name: game bench debug APK from this head
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: ./.github/actions/android-toolchain
+
+      - name: Build the game bench APK
+        run: |
+          set -euo pipefail
+          echo "head ${GITHUB_SHA}"
+          echo "ref  ${GITHUB_REF}"
+          out="$RUNNER_TEMP/game"
+          mkdir -p "$out"
+          node bin/ruu.js build android examples/game/mini_game.ruu \
+            --package=dev.ruu.game --name="Ruu Game" --type=debug-apk --out="$out"
+          apk=$(ls "$out"/*.apk | head -1)
+          if [ -z "$apk" ]; then
+            echo "::error::the build reported success but wrote no APK into $out"
+            exit 1
+          fi
+          echo "apk    $(basename "$apk")"
+          echo "bytes  $(stat -c %s "$apk")"
+          echo "sha256 $(sha256sum "$apk" | cut -d" " -f1)"
+          echo "head   ${GITHUB_SHA}"
+          echo
+          echo "== native libraries in the APK"
+          unzip -l "$apk" | grep -E 'lib/.*\.so' || echo "no .so in the APK"
+          echo
+          echo "== the wrapper dex, so a stale one cannot pass as this head's"
+          unzip -p "$apk" classes.dex | sha256sum
+          sha256sum compiler/backend/apk/wrapper/classes.dex 2>/dev/null || true
+          # The artifact name carries the sha, so an APK from another head cannot be handed over
+          # as this one's by mistake.
+          echo "RUU_APK_SHA=${GITHUB_SHA}" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ruu-game-bench-debug-apk-${{ github.sha }}
+          path: ${{ runner.temp }}/game/*.apk
+          if-no-files-found: error
+
   # The device lane. Nothing in our sandboxes can boot an Android emulator - no adb, no AVD, no
   # /dev/kvm - so a GitHub runner is the only machine that can install a debug APK and run it
   # against real Android userspace. The scripts belong to the Android lanes and live at fixed
