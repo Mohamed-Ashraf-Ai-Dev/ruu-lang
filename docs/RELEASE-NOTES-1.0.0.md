@@ -1,0 +1,143 @@
+# Ruu 1.0.0 release notes
+
+DRAFT, not published. This file states what this release is and what it does not do. The bar it is
+written against is that the release has to be ready: not broken, and not missing something a reader
+would assume. A note that hides a limit fails that bar worse than the limit does, so the limits come
+first and each one says how it was measured.
+
+`docs/STABILITY.md` is the long version of the same idea, split into stable, experimental and
+missing. These notes are the short version, with the numbers that moved today.
+
+## What is in it
+
+The language, the checker, the ownership and borrow rules, four backends (`interpreted`, `js`,
+`llvm`, `wasm`) that agree byte for byte on the conformance suite, the standard library, packages
+with `ruu.lock`, the capability allow-list, sites and the `ui`/`web` libraries, and the language
+server. On Android: 65 platform calls over one `channel::call` path, and the reflection bridge that
+reaches any public Android class, method or field by name.
+
+## Limits, and how each was measured
+
+### Memory: the kitweb page still leaks per redraw
+
+Measured on the real kitweb page, not on a synthetic loop: **63.00 B and 22.00 blocks per redraw**,
+split three ways - **36 B on a function return, 24 B an empty `Vec` header, 3 B a string buffer
+replaced by `append`**.
+
+The Arabic page is quoted separately and must not be merged into that figure: **1,087.00 B and
+32.00 blocks per redraw when the page is hoisted, 2,098,319.00 B and 35.00 blocks as drawn**. The
+2 MiB there is an ownership-proof defect, not a canvas bug, so adding it to the Latin page's 63 B
+would produce a number that describes nothing.
+
+How it is measured: `tools/leak` (two `LD_PRELOAD` shims, `mtrack_live.so` for live blocks and
+bytes and `mtrack_site.so` for the allocation site). A per-redraw figure is
+`(live at N frames - live at M frames) / (N - M)` on the same binary and the same build mode; debug
+and release are not comparable. A flat per-redraw figure is not a zero claim: a program can show
+0 blocks per redraw while still holding every block it ever allocated, which is why this section
+quotes the live totals as well.
+
+What is fixed and what is not: the ten allocation shapes the leak check covers are freed on both
+native and wasm, at 0 B per iteration. The page is not zero. A `Vec` passed to a callback or a
+method that the freeing rule does not cover still leaks, and so do the web page's own wasm
+allocations (`docs/STABILITY.md`, "Native and wasm free every allocation shape the leak check
+measures").
+
+### Touch: the first event of a gesture can be lost silently
+
+If a gesture begins while the program is not polling for pointer events, the first event of that
+gesture - the down - is lost. With no down, every later batch is moves, so `touch::count()` stays
+0 for the whole gesture however long it lasts. A program that polls every frame is not affected.
+
+This is a defect in the channel's claim and read path, not in the check that found it. The evidence
+is run 47644312794: with a 1500 ms swipe the program's own report held 26 pointer-event lines, every
+one `count=0`, while the wrapper's log held 1 down, 55 moves and 1 up, and those 26 lines account
+for all but one of the 57 events. The missing one is the down.
+
+The device suite keeps the assertion as it is, so a run shows the state either way, and its pass
+line quotes every frame the gesture produced rather than the last one.
+
+### The device proof is functional, not visual
+
+On a device, a capability is proven by a channel answer, a `dumpsys` line, or bytes in a file the
+program wrote. The only assertion made about a screenshot is that it differs from the previous one
+and that the stage recorded its own verdict before the picture was taken. A frame counter says
+frames were presented; it does not say the right thing was in them, and a screenshot identical to
+the one before it is evidence of nothing.
+
+The harness refuses to measure rather than guess: if an ANR dialog is on screen, or the emulator is
+not producing frames, the job exits with code 3 and reports an invalid run. Exit 3 is not a pass and
+not a product failure; exit 1 is a failure.
+
+### Physics: a fast spinning body tunnels a thin wall
+
+A 3.0 x 0.2 bar spinning at 40 rad/s at 60 u/s passes through a 0.1 thick static wall. The same bar
+without spin is stopped dead at 1.405, and with spin at 40 u/s it is stopped at 2.855; a 1.0 thick
+wall stops it at 2.405. `tests/game/physics_spin_tunnel.ruu` records this as a defect with its
+controls and a per-step trace, and the js and wasm backends agree on every line to the last digit.
+It is the ordinary discrete-collision limit - travel per substep against the wall thickness - and
+not the substep count, which the fixture also measures: forcing a minimum substep count still
+tunnels at 2 and stops at 4.
+
+### The device evidence is x86_64 emulator only
+
+Every device claim in this release comes from an API 30 x86_64 emulator in CI, except where
+`docs/ANDROID_PLATFORM.md` says the project owner confirmed a call on a realme RMX5070 on Android 16
+(API 36). GL correctness transfers from the emulator's software renderer; GL timing does not, and
+nothing here is a performance claim about a phone.
+
+### Arabic: two deliberate divergences from the reference
+
+Against a HarfBuzz reference run over a real fallback chain, three cases agree on faces, glyph ids
+and advances, and two do not, on purpose:
+
+- `digit-between`: the reference picks faces `[1,0,0]`, this implementation picks `[1,1,0]`. A digit
+  is a neutral, so it inherits the run's face instead of jumping to the CJK face that also has it. A
+  number inside Arabic text should keep the Arabic font's digits.
+- `mark-before-han`: same faces, different glyph order. The reference lists HarfBuzz's visual
+  left-to-right output (mark first, zero advance); this implementation itemizes in logical order
+  before bidi reordering. The per-glyph advances agree.
+
+`tests/fallback_cases.test.js` holds both, with the reasons in the file.
+
+### Other known defects
+
+These are real and are listed rather than implied; `docs/STABILITY.md` carries the detail.
+
+- An `invariant` is checked only when the value is used. A binding the optimizer drops takes its
+  construction check with it, and `ruu check` accepts both forms.
+- No memory cap on a growing `Vec`: a program that appends without end uses memory until the
+  operating system stops it.
+- A `--net-allow` name is checked; the address it resolves to is not, so an allowed name that
+  resolves to a private address goes there.
+- `net::http_get` and `net::http_post` are the network surface; `http::`, `tcp::`, `udp::` and
+  `dns::` are reserved, and the browser page has no sockets.
+- No debugger, no package registry, no editor extension beyond the language server, no incremental
+  compilation.
+- macOS and Windows artifacts have never been run here; the Android targets run on an emulator and,
+  for the calls listed in `docs/ANDROID_PLATFORM.md`, on one real phone.
+- No external security review. The capability system is a static allow-list, not a sandbox, and the
+  cryptography makes no constant-time claim.
+- Known gaps in the wasm ui runtime: linear memory grows about 45 KB per caught trap, a chart leaves
+  one idle `ResizeObserver` per visit, GL context ids are never reused, and a round of three lab page
+  navigations costs about 26 KB of wasm heap.
+- Prerendered dynamic routes carry no data: a listed path writes a page with the route title and a
+  loading placeholder, not the real content.
+
+## What is proven where
+
+| Level | What it covers |
+|---|---|
+| Host, x86_64 Linux | the whole test suite, the conformance suite, `npm pack` and install, the leak instruments, headless Chrome for the site and ui tests |
+| API 30 x86_64 emulator, CI | install, launch, the 65 `channel` calls that answer, the lifecycle (cold link, rotation, in-app lock, back, exit), and the ANR and frame gates that make those answers meaningful |
+| realme RMX5070, Android 16 (API 36) | reported by the project owner, not run by CI: networking over http and https, the text-input widget, the three-button menu, SQLite |
+| Nothing | any macOS or Windows runtime behaviour, any WebKit browser, any real GPU, any physical rotation, a two-finger gesture (the emulator cannot inject two pointers) |
+
+## Re-running the gates
+
+    npm test                  # the suite: tests/*.test.js
+    node conformance/run.js   # every conformance program through every backend
+    npm pack                  # install the tarball into a throwaway prefix and smoke test it
+    tools/ci-device-run.sh    # the device job, once an emulator is up (what the workflow calls)
+
+The leak figures above come from `tools/leak`; `tools/leak/README.md` says what each shim can and
+cannot see, including the two settings without which a site total is wrong.
