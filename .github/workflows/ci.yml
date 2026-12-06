@@ -462,7 +462,12 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: shard-${{ matrix.shard }}-of-${{ strategy.job-total }}
-          path: ${{ runner.temp }}/shard-${{ matrix.shard }}.json
+          # The JSON carries the counts and the file list; the TAP files carry the diagnostic for
+          # every failure. A red shard that uploaded only the JSON named its failing tests and hid
+          # why they failed, which made the red unreadable from CI.
+          path: |
+            ${{ runner.temp }}/shard-${{ matrix.shard }}.json
+            ${{ runner.temp }}/shard-${{ matrix.shard }}-*.tap
           if-no-files-found: error
 
 
