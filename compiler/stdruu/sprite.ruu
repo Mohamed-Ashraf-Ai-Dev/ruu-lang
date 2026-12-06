@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// sprite: batched sprite drawing on the gpu module.
+//
+// Sprites are quads with a texture (an id from gpu::img_upload) and a per-batch
+// tint colour. Quads pushed back to back with the same texture AND tint go out
+// in one draw call; a change of either flushes the batch. Order your sprites by
+// texture, then tint, and a frame of hundreds of sprites costs a handful of
+// draw calls. tex 0 draws solid quads in the tint colour.
+//
+//   var b = sprite::begin();
+//   sprite::push(&mut b, tex_id, gfx::rgba(255, 255, 255, 255), x0, y0, x1, y1, x2, y2, x3, y3, 0, 0, 256, 256);
+//   ...more quads...
+//   sprite::end(&mut b);   // final flush; b.draws counts the draw calls
+//
+// Corner and uv values are fixed point: x/y in 1/256 px (fp()), u/v in 1/256 of
+// the texture (256 = the texture's far edge). The helpers below take floats and
+// texel coordinates and do the conversion.
+import gpu;
+
+pub struct Batch {
+  pub tex: int64, pub tint: uint32,
+  pub quads: int64,       // quads in the batch not yet drawn
+  pub quads_total: int64, // quads pushed since begin(), across all flushes
+  pub draws: int64,       // draw calls issued since begin()
+  pub failed: int64,
+}
+
+pub fn begin() -> Batch {
+  gpu::tris_clear();
+  return Batch { tex: -1, tint: 0, quads: 0, quads_total: 0, draws: 0, failed: 0 };
+}
+
+pub fn flush(b: &mut Batch) {
+  if b.quads == 0 { return; }
+  gpu::tex_bind(b.tex);
+  if gpu::tris_draw(b.tint) != 1 { b.failed += 1; }
+  gpu::tris_clear();
+  b.draws += 1;
+  b.quads = 0;
+}
+
+pub fn end(b: &mut Batch) { flush(b); }
+
+// Raw push: corners and uvs already fixed point.
+pub fn push(b: &mut Batch, tex: int64, tint: uint32,
+            x0: int64, y0: int64, x1: int64, y1: int64, x2: int64, y2: int64, x3: int64, y3: int64,
+            u0: int64, v0: int64, u1: int64, v1: int64) {
+  if b.quads > 0 && (tex != b.tex || tint != b.tint) { flush(b); }
+  b.tex = tex;
+  b.tint = tint;
+  gpu::tris_add_uv(x0, y0, u0, v0, x1, y1, u1, v0, x2, y2, u1, v1);
+  gpu::tris_add_uv(x0, y0, u0, v0, x2, y2, u1, v1, x3, y3, u0, v1);
+  b.quads += 1;
+  b.quads_total += 1;
+}
+
+fn fp(v: float64) -> int64 { return (v * 256.0) as int64; }
+
+// Rotated quad: centre (cx, cy), half extents (hw, hh), (sn, cs) = sin/cos of the
+// rotation. uvs in texels of a tw x th texture.
+pub fn quad(b: &mut Batch, tex: int64, tint: uint32,
+            cx: float64, cy: float64, hw: float64, hh: float64, sn: float64, cs: float64,
+            tu0: int64, tv0: int64, tu1: int64, tv1: int64, tw: int64, th: int64) {
+  let x0 = fp(cx + (0.0 - hw) * cs - (0.0 - hh) * sn);
+  let y0 = fp(cy + (0.0 - hw) * sn + (0.0 - hh) * cs);
+  let x1 = fp(cx + hw * cs - (0.0 - hh) * sn);
+  let y1 = fp(cy + hw * sn + (0.0 - hh) * cs);
+  let x2 = fp(cx + hw * cs - hh * sn);
+  let y2 = fp(cy + hw * sn + hh * cs);
+  let x3 = fp(cx + (0.0 - hw) * cs - hh * sn);
+  let y3 = fp(cy + (0.0 - hw) * sn + hh * cs);
+  push(b, tex, tint, x0, y0, x1, y1, x2, y2, x3, y3,
+       tu0 * 256 / tw, tv0 * 256 / th, tu1 * 256 / tw, tv1 * 256 / th);
+}
+
+// Axis-aligned quad: top-left (x, y), size w x h, whole texture.
+pub fn rect(b: &mut Batch, tex: int64, tint: uint32, x: float64, y: float64, w: float64, h: float64) {
+  push(b, tex, tint, fp(x), fp(y), fp(x + w), fp(y), fp(x + w), fp(y + h), fp(x), fp(y + h),
+       0, 0, 256, 256);
+}

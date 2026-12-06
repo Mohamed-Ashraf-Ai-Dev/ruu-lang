@@ -14,6 +14,15 @@
 // cache. The texture is then the requested color with that coverage as its alpha, which blends
 // correctly over whatever the game draws next.
 //
+// There are two ways to draw a cached run, and they share the cache and the bake:
+//
+//   draw(...)        into a canvas, one CPU blit per run - the reference, and what a target with
+//                    no GPU (or no atlas) uses.
+//   draw_atlas(...)  out of an Atlas texture, one quad per run pushed into a sprite batch, so the
+//                    text of a frame is one draw call and no CPU pixels. The atlas holds the very
+//                    image bake() produced, which is why the two paths can be compared pixel for
+//                    pixel (examples/android-arabic/atlas_check.ruu does exactly that).
+//
 // What this does not fix: a string built fresh every frame (a score, a timer) still costs an
 // allocation per frame in the compiler's string path, and that is the language's, not the font's.
 // Cache what repeats.
@@ -21,6 +30,8 @@ import gfx;
 import comp;
 import ttf;
 import shape;
+import sprite;
+import gpu;
 
 pub struct Text {
   pub font: ttf::Font,
@@ -100,40 +111,173 @@ fn find(t: &Text, s: string, px: int64, color: uint32) -> int64 {
   return 0 - 1;
 }
 
-// Draws a right-anchored RTL line with its baseline at y, exactly like shape::draw_rtl, and returns
-// the width in fp. The first call for a (string, size, color) rasterizes; later calls blit.
-pub fn draw(t: &mut Text, c: &mut gfx::Canvas, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) -> int64 {
-  if px <= 0 || len(s) == 0 { return 0; }
+// Shapes and rasterizes a run into the cache if it is not there yet, and returns its slot, or -1
+// when the run is too big to cache (the caller then draws it straight, uncached, and pays for it
+// every frame). The canvas is used for the scratch strip of the bake and for nothing else.
+fn cache_run(t: &mut Text, c: &mut gfx::Canvas, s: string, px: int64, color: uint32) -> int64 {
   let hit = find(t, s, px, color);
-  if hit >= 0 {
-    let i = hit as uint64;
-    comp::blit_img(c, &t.imgs[i], (x_right - t.widths[i] / 256) as int32, (y_base - t.bases[i]) as int32);
-    return t.widths[i];
-  }
+  if hit >= 0 { return hit; }
   let w_fp = shape::measure_rtl(&t.font, s, px);
   let w = (w_fp + 255) / 256 + 2;
   let base = ttf::ascent_px(&t.font, px);
   let h = base + ttf::descent_px(&t.font, px) + 2;
-  if w <= 2 || h <= 4 || w > (c.w as int64) || h > (c.h as int64) {
-    // Too big to cache without a scratch strip that fits: draw it straight, and say nothing about it
-    // being cached, because it is not.
-    shape::draw_rtl(c, &t.font, s, x_right, y_base, px, color);
-    return w_fp;
-  }
+  if w <= 2 || h <= 4 || w > (c.w as int64) || h > (c.h as int64) { return 0 - 1; }
   let (tex, ok) = bake(c, t, s, w, h, base, px, color);
-  if !ok {
-    shape::draw_rtl(c, &t.font, s, x_right, y_base, px, color);
-    return w_fp;
-  }
+  if !ok { return 0 - 1; }
   t.keys.push(s);
   t.sizes.push(px);
   t.colors.push(color);
   t.imgs.push(comp::Img { w: w as int32, h: h as int32, px: tex });
   t.widths.push(w_fp);
   t.bases.push(base);
-  let at = t.imgs.len() - 1;
-  comp::blit_img(c, &t.imgs[at], (x_right - w_fp / 256) as int32, (y_base - base) as int32);
-  return w_fp;
+  return (t.imgs.len() - 1) as int64;
+}
+
+// Draws a right-anchored RTL line with its baseline at y, exactly like shape::draw_rtl, and returns
+// the width in fp. The first call for a (string, size, color) rasterizes; later calls blit.
+pub fn draw(t: &mut Text, c: &mut gfx::Canvas, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) -> int64 {
+  if px <= 0 || len(s) == 0 { return 0; }
+  let slot = cache_run(t, c, s, px, color);
+  if slot < 0 {
+    // Too big to cache without a scratch strip that fits: draw it straight, and say nothing about it
+    // being cached, because it is not.
+    shape::draw_rtl(c, &t.font, s, x_right * 256, y_base * 256, px, color);
+    return shape::measure_rtl(&t.font, s, px);
+  }
+  let i = slot as uint64;
+  comp::blit_img(c, &t.imgs[i], (x_right - t.widths[i] / 256) as int32, (y_base - t.bases[i]) as int32);
+  return t.widths[i];
+}
+
+// ---- GPU text: an atlas of rasterized runs ----
+//
+// One texture holds every cached run, and a run is drawn by pushing one quad into a sprite batch.
+// A frame of text is then one draw call with no CPU pixels touched, and text batches with itself.
+//
+// Packing: shelf rows, cells aligned to even coordinates and even sizes. The uv handed to the GPU
+// is in 1/256 of the texture, so for a 512-wide atlas one uv unit is half a texel: an even origin
+// and an even width make every uv exact, and the transparent padding that buys costs nothing.
+//
+// Upload: the whole atlas goes up when a run is packed, not every frame. That is w*h native set
+// calls for one frame per new run - the warmup of a HUD, not its steady state.
+pub struct Atlas {
+  pub w: int64,
+  pub h: int64,
+  pub tex: int64,      // the named texture this atlas owns (gpu::img_commit)
+  pub packed: int64,   // runs packed since the atlas was made
+  pub uploads: int64,  // full uploads (each one is w*h native set calls)
+  pub rejected: int64, // runs that did not fit and were drawn the canvas way instead
+  px: Vec<uint32>,
+  cx: int64,           // next free x on the current shelf
+  cy: int64,           // top of the current shelf
+  row_h: int64,        // tallest cell on the current shelf
+  cell_x: Vec<int64>,  // per cache slot, -1 when the run is not in the atlas
+  cell_y: Vec<int64>,
+  prev: int64,         // the texture before the last upload, freed one upload later
+  dirty: bool,
+}
+
+pub fn atlas_new(w: int64, h: int64) -> Atlas {
+  assert(w > 0 && h > 0);
+  var px: Vec<uint32> = Vec::new();
+  var i: int64 = 0;
+  while i < w * h { px.push(0); i += 1; }
+  return Atlas { w: w, h: h, tex: 0, packed: 0, uploads: 0, rejected: 0, px: px,
+                 cx: 0, cy: 0, row_h: 0, cell_x: Vec::new(), cell_y: Vec::new(), prev: 0, dirty: false };
+}
+
+// Forgets every packed run. Call it together with clear_cache on the Text: the cells are indexed by
+// cache slot, so a cleared cache and a cleared atlas have to happen together.
+pub fn atlas_clear(a: &mut Atlas) {
+  var i: int64 = 0;
+  while i < a.w * a.h { a.px[i as uint64] = 0; i += 1; }
+  a.cx = 0; a.cy = 0; a.row_h = 0; a.packed = 0; a.dirty = false;
+  while a.cell_x.len() > 0 { a.cell_x.pop(); a.cell_y.pop(); }
+}
+
+fn atlas_even(v: int64) -> int64 { if (v % 2) == 1 { return v + 1; } return v; }
+
+// Packs cache slot i into the atlas if it is not there yet. 1 when it is in the atlas, 0 when it
+// does not fit (the caller draws it the canvas way and counts a rejection).
+fn atlas_pack(a: &mut Atlas, t: &Text, i: uint64) -> int64 {
+  while a.cell_x.len() < t.keys.len() { a.cell_x.push(0 - 1); a.cell_y.push(0 - 1); }
+  if a.cell_x[i] >= 0 { return 1; }
+  let iw = t.imgs[i].w as int64;
+  let ih = t.imgs[i].h as int64;
+  let cw = atlas_even(iw);
+  let ch = atlas_even(ih);
+  if cw > a.w || ch > a.h { a.rejected += 1; return 0; }
+  if a.cx + cw > a.w { a.cx = 0; a.cy += a.row_h; a.row_h = 0; }
+  if a.cy + ch > a.h { a.rejected += 1; return 0; }
+  var y: int64 = 0;
+  while y < ih {
+    var x: int64 = 0;
+    while x < iw {
+      a.px[((a.cy + y) * a.w + (a.cx + x)) as uint64] = t.imgs[i].px[(y * iw + x) as uint64];
+      x += 1;
+    }
+    y += 1;
+  }
+  a.cell_x[i] = a.cx;
+  a.cell_y[i] = a.cy;
+  a.cx += cw;
+  if ch > a.row_h { a.row_h = ch; }
+  a.packed += 1;
+  a.dirty = true;
+  return 1;
+}
+
+// Uploads the atlas if a run was packed since the last upload; otherwise returns the id it already
+// has. 0 means the upload failed and nothing from this atlas can be drawn.
+//
+// The texture is a named image (gpu::img_commit), so this atlas owns its id and can live next to a
+// glyph atlas, a tileset or a sprite sheet in the same frame. The id it replaces is freed one
+// upload later, never immediately: a quad pushed earlier in the same frame may still name it.
+pub fn atlas_upload(a: &mut Atlas) -> int64 {
+  if !a.dirty && a.tex > 0 { return a.tex; }
+  var copy: Vec<uint32> = Vec::new();
+  var i: int64 = 0;
+  while i < a.w * a.h { copy.push(a.px[i as uint64]); i += 1; }
+  let id = gpu::img_upload(&comp::Img { w: a.w as int32, h: a.h as int32, px: copy });
+  if id <= 0 { return 0; }
+  if a.prev > 0 { gpu::img_free(a.prev); }
+  a.prev = a.tex;
+  a.tex = id;
+  a.uploads += 1;
+  a.dirty = false;
+  return a.tex;
+}
+
+// Draws a right-anchored RTL line through the sprite batch, from the atlas, and returns the width in
+// fp like draw. The first call for a (string, size, color) shapes, rasterizes and packs it; later
+// calls push one quad. The canvas is used only for the bake's scratch strip.
+pub fn draw_atlas(t: &mut Text, a: &mut Atlas, b: &mut sprite::Batch, c: &mut gfx::Canvas,
+                  s: string, x_right: int64, y_base: int64, px: int64, color: uint32) -> int64 {
+  if px <= 0 || len(s) == 0 { return 0; }
+  let slot = cache_run(t, c, s, px, color);
+  if slot < 0 {
+    shape::draw_rtl(c, &t.font, s, x_right * 256, y_base * 256, px, color);
+    return shape::measure_rtl(&t.font, s, px);
+  }
+  let i = slot as uint64;
+  if atlas_pack(a, t, i) != 1 {
+    comp::blit_img(c, &t.imgs[i], (x_right - t.widths[i] / 256) as int32, (y_base - t.bases[i]) as int32);
+    return t.widths[i];
+  }
+  if atlas_upload(a) <= 0 { return t.widths[i]; }
+  let cw = atlas_even(t.imgs[i].w as int64);
+  let ch = atlas_even(t.imgs[i].h as int64);
+  let x0 = (x_right - t.widths[i] / 256) as int64;
+  let y0 = (y_base - t.bases[i]) as int64;
+  let u0 = a.cell_x[i] * 256 / a.w;
+  let v0 = a.cell_y[i] * 256 / a.h;
+  let u1 = (a.cell_x[i] + cw) * 256 / a.w;
+  let v1 = (a.cell_y[i] + ch) * 256 / a.h;
+  sprite::push(b, a.tex, gfx::rgba(255, 255, 255, 255),
+               x0 * 256, y0 * 256, (x0 + cw) * 256, y0 * 256,
+               (x0 + cw) * 256, (y0 + ch) * 256, x0 * 256, (y0 + ch) * 256,
+               u0, v0, u1, v1);
+  return t.widths[i];
 }
 
 // Rasterizes one run into an RGBA texture by drawing it over black and over white in a scratch strip
@@ -159,7 +303,7 @@ fn bake(c: &mut gfx::Canvas, t: &Text, s: string, w: int64, h: int64, base: int6
   let solid = gfx::with_alpha(color, 255);
   // Pass one: over black.
   gfx::px_fill_rect(c, sx, sy, sx + w as int32, sy + h as int32, gfx::rgb(0, 0, 0));
-  shape::draw_rtl(c, &t.font, s, sx as int64 + w - 1, sy as int64 + base, px, solid);
+  shape::draw_rtl(c, &t.font, s, (sx as int64 + w - 1) * 256, (sy as int64 + base) * 256, px, solid);
   var black: Vec<uint32> = Vec::new();
   j = 0;
   while j < w * h {
@@ -168,7 +312,7 @@ fn bake(c: &mut gfx::Canvas, t: &Text, s: string, w: int64, h: int64, base: int6
   }
   // Pass two: over white.
   gfx::px_fill_rect(c, sx, sy, sx + w as int32, sy + h as int32, gfx::rgb(255, 255, 255));
-  shape::draw_rtl(c, &t.font, s, sx as int64 + w - 1, sy as int64 + base, px, solid);
+  shape::draw_rtl(c, &t.font, s, (sx as int64 + w - 1) * 256, (sy as int64 + base) * 256, px, solid);
   var white: Vec<uint32> = Vec::new();
   j = 0;
   while j < w * h {

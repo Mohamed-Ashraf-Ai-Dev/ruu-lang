@@ -1,0 +1,115 @@
+// Where the fontdraw bake's time goes, measured on the host, step by step, mirroring
+// compiler/stdruu/fontdraw.ruu's bake() without changing it.
+import gfx;
+import comp;
+import ttf;
+import shape;
+import fontdraw;
+import font_data;
+
+fn font_bytes() -> bytes {
+  var s = "";
+  let chunks = font_data::font_b64();
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) { Ok(d) => { return d; } Err(e) => { return binary::zero(0); } }
+}
+
+const WORD: string = "محمد أشرف";
+
+fn main() {
+  var c = gfx::new_canvas(1080, 2400);
+  gfx::clear(&mut c, gfx::rgb(18, 20, 30));
+  var t = fontdraw::empty();
+  match fontdraw::from_bytes(font_bytes()) {
+    Err(e) => { print("font err " + e.message); return; }
+    Ok(x) => { t = x; }
+  }
+  let px: int64 = 64;
+  let color = gfx::rgb(240, 235, 225);
+  let w_fp = shape::measure_rtl(&t.font, WORD, px);
+  let w = (w_fp + 255) / 256 + 2;
+  let base = ttf::ascent_px(&t.font, px);
+  let h = base + ttf::descent_px(&t.font, px) + 2;
+  let n = w * h;
+  print("word w=" + to_string(w) + " h=" + to_string(h) + " pixels=" + to_string(n) + " base=" + to_string(base));
+  let sy = c.h - h as int32;
+  let solid = gfx::with_alpha(color, 255);
+
+  // 1. save the strip
+  var t0 = time::now_millis();
+  var saved: Vec<uint32> = Vec::new();
+  var j: int64 = 0;
+  while j < n { saved.push(gfx::px_get(&c, (j % w) as int32, sy + (j / w) as int32)); j += 1; }
+  let ms_save = time::now_millis() - t0;
+
+  // 2. pass one: fill black, then rasterize the run
+  t0 = time::now_millis();
+  gfx::px_fill_rect(&mut c, 0, sy, w as int32, sy + h as int32, gfx::rgb(0, 0, 0));
+  let ms_fill1 = time::now_millis() - t0;
+  t0 = time::now_millis();
+  shape::draw_rtl(&mut c, &t.font, WORD, (w - 1) * 256, (sy as int64 + base) * 256, px, solid);
+  let ms_pass1 = time::now_millis() - t0;
+
+  // 3. read the black pass back
+  t0 = time::now_millis();
+  var black: Vec<uint32> = Vec::new();
+  j = 0;
+  while j < n { black.push(gfx::px_get(&c, (j % w) as int32, sy + (j / w) as int32)); j += 1; }
+  let ms_readblack = time::now_millis() - t0;
+
+  // 4. pass two: fill white, rasterize again
+  t0 = time::now_millis();
+  gfx::px_fill_rect(&mut c, 0, sy, w as int32, sy + h as int32, gfx::rgb(255, 255, 255));
+  let ms_fill2 = time::now_millis() - t0;
+  t0 = time::now_millis();
+  shape::draw_rtl(&mut c, &t.font, WORD, (w - 1) * 256, (sy as int64 + base) * 256, px, solid);
+  let ms_pass2 = time::now_millis() - t0;
+
+  // 5. read the white pass back
+  t0 = time::now_millis();
+  var white: Vec<uint32> = Vec::new();
+  j = 0;
+  while j < n { white.push(gfx::px_get(&c, (j % w) as int32, sy + (j / w) as int32)); j += 1; }
+  let ms_readwhite = time::now_millis() - t0;
+
+  // 6. put the strip back
+  t0 = time::now_millis();
+  j = 0;
+  while j < n { gfx::px_set(&mut c, (j % w) as int32, sy + (j / w) as int32, saved[j as uint64]); j += 1; }
+  let ms_restore = time::now_millis() - t0;
+
+  // 7. coverage
+  t0 = time::now_millis();
+  var tex: Vec<uint32> = Vec::new();
+  j = 0;
+  while j < n {
+    let dr = (gfx::red(white[j as uint64]) as int64) - (gfx::red(black[j as uint64]) as int64);
+    let dg = (gfx::green(white[j as uint64]) as int64) - (gfx::green(black[j as uint64]) as int64);
+    let db = (gfx::blue(white[j as uint64]) as int64) - (gfx::blue(black[j as uint64]) as int64);
+    let d = (dr + dg + db) / 3;
+    var a: int64 = 255 - d;
+    if a < 0 { a = 0; }
+    if a > 255 { a = 255; }
+    tex.push(gfx::rgba(240, 235, 225, a as uint32));
+    j += 1;
+  }
+  let ms_cov = time::now_millis() - t0;
+
+  let steps = ms_save + ms_fill1 + ms_pass1 + ms_readblack + ms_fill2 + ms_pass2 + ms_readwhite + ms_restore + ms_cov;
+  print("save=" + to_string(ms_save) + " fill1=" + to_string(ms_fill1) + " pass1=" + to_string(ms_pass1)
+    + " readblack=" + to_string(ms_readblack) + " fill2=" + to_string(ms_fill2) + " pass2=" + to_string(ms_pass2)
+    + " readwhite=" + to_string(ms_readwhite) + " restore=" + to_string(ms_restore) + " coverage=" + to_string(ms_cov)
+    + " total=" + to_string(steps));
+
+  // the real thing: one bake through fontdraw, then the cache hit that every later frame pays
+  t0 = time::now_millis();
+  let w1 = fontdraw::draw(&mut t, &mut c, WORD, 1000, 400, px, color);
+  let ms_draw1 = time::now_millis() - t0;
+  t0 = time::now_millis();
+  var k: int64 = 0;
+  while k < 20 { fontdraw::draw(&mut t, &mut c, WORD, 1000, 400, px, color); k += 1; }
+  let ms_hits = time::now_millis() - t0;
+  print("fontdraw first=" + to_string(ms_draw1) + "ms cached=" + to_string(fontdraw::cached(&t))
+    + " twenty_hits=" + to_string(ms_hits) + "ms per_hit_us=" + to_string(ms_hits * 50));
+}

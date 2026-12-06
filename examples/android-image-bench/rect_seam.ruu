@@ -1,0 +1,168 @@
+// Host measurement of the rect seam: comp::blit_img is one native call per sprite (img::blit_rect),
+// with the clip and span arithmetic in Ruu and the rows walked in C through fbrow/blend_row.h - the
+// single row blend in the tree. Measured against comp::blit_img_ref (the per-pixel Ruu loop, the
+// oracle) and img::blit (one native call for a whole decoded image, the same work for one sprite),
+// at two sprite sizes, plus a run where every sprite straddles a clip edge.
+//
+// The timer is whole milliseconds, so every case runs thousands of sprites.
+import gfx;
+import comp;
+import draw;
+
+fn sprite(w: int32, h: int32) -> comp::Img {
+  var v: Vec<uint32> = Vec::new();
+  var y: int32 = 0;
+  while y < h {
+    var x: int32 = 0;
+    while x < w {
+      // keep every channel non-negative before the cast: a 128 px sprite would go below zero
+      let r: uint32 = (((20 + x * 5) % 256 + 256) % 256) as uint32;
+      let g: uint32 = (((200 - y * 3) % 256 + 256) % 256) as uint32;
+      let b: uint32 = (((x * 7 + y * 11) % 256 + 256) % 256) as uint32;
+      var a: uint32 = 255;
+      if y % 7 == 0 { a = 0; } else if y % 7 == 1 { a = 64; } else if y % 7 == 2 { a = 180; }
+      v.push((r << 24) | (g << 16) | (b << 8) | a);
+      x += 1;
+    }
+    y += 1;
+  }
+  return comp::Img { w: w, h: h, px: v };
+}
+
+fn main() {
+  var c = gfx::new_canvas(1080, 2400);
+  let N: int64 = 2000;
+
+  var size: int32 = 48;
+  var pass: int64 = 0;
+  while pass < 2 {
+    let sp = sprite(size, size);
+    // warm up
+    var w: int64 = 0;
+    while w < 20 { comp::blit_img(&mut c, &sp, 100, 100); w += 1; }
+
+    // 1. the rect seam: one native call per sprite
+    var t0 = time::now_millis();
+    var i: int64 = 0;
+    while i < N {
+      comp::blit_img(&mut c, &sp, ((i * 37) % (1000 - size as int64)) as int32, ((i * 53) % (2300 - size as int64)) as int32);
+      i += 1;
+    }
+    let ms_rect = time::now_millis() - t0;
+
+    // 2. the per-pixel reference, the oracle (200 is enough: it is two orders slower)
+    t0 = time::now_millis();
+    var j: int64 = 0;
+    while j < 200 {
+      comp::blit_img_ref(&mut c, &sp, ((j * 37) % (1000 - size as int64)) as int32, ((j * 53) % (2300 - size as int64)) as int32);
+      j += 1;
+    }
+    let ms_ref = time::now_millis() - t0;
+
+    // 3. every sprite straddles the clip's right and bottom edges: half the sprite is visible, so
+    //    the span the native side receives is partial - the arithmetic a rect call gets wrong
+    gfx::set_clip(&mut c, 200, 300, 400, 500);
+    t0 = time::now_millis();
+    var k: int64 = 0;
+    while k < N {
+      comp::blit_img(&mut c, &sp, (500 + (k % 9) * 4) as int32, (700 + (k % 7) * 4) as int32);
+      k += 1;
+    }
+    let ms_clip = time::now_millis() - t0;
+
+    // 3b. the same blit driven one row at a time, which is the per-row call boundary the rect
+    //     seam replaced: h native calls per sprite instead of one
+    t0 = time::now_millis();
+    var rl: int64 = 0;
+    while rl < 200 {
+      var row: int32 = 0;
+      let rx = ((rl * 37) % (1000 - size as int64)) as int32;
+      let ry = ((rl * 53) % (2300 - size as int64)) as int32;
+      while row < size {
+        img::blit_rect(&sp.px, sp.w as int64, 0, row as int64, sp.w as int64, 1, rx as int64, (ry + row) as int64);
+        row += 1;
+      }
+      rl += 1;
+    }
+    let ms_rowloop = time::now_millis() - t0;
+
+    // 4. fully outside the clip: Ruu must hand the native side nothing at all
+    t0 = time::now_millis();
+    var m: int64 = 0;
+    while m < N {
+      comp::blit_img(&mut c, &sp, 900, 2000);
+      m += 1;
+    }
+    let ms_out = time::now_millis() - t0;
+    gfx::clear_clip(&mut c);
+
+    print("size=" + to_string(size) + " rect_us=" + to_string(ms_rect * 1000 / N)
+      + " ref_us=" + to_string(ms_ref * 1000 / 200)
+      + " clip_half_us=" + to_string(ms_clip * 1000 / N)
+      + " outside_us=" + to_string(ms_out * 1000 / N)
+      + " rowloop_us=" + to_string(ms_rowloop * 1000 / 200));
+
+    size = 128;
+    pass += 1;
+  }
+
+  // 5. the scaled seam: comp::blit_img_scaled hands the native side one rectangle plus the
+  //    destination size, and the source walk is nearest-neighbour. Measured against the per-pixel
+  //    reference and against img::blit's own scaling, at a downscale, a 2x and a 4x.
+  let sp2 = sprite(96, 96);
+  let sizes = [32, 96, 200];
+  var si: uint64 = 0;
+  while si < 3 {
+    let d = sizes[si];
+    var w2: int64 = 0;
+    while w2 < 20 { comp::blit_img_scaled(&mut c, &sp2, 100, 100, d, d); w2 += 1; }
+    var t1 = time::now_millis();
+    var a: int64 = 0;
+    while a < N {
+      comp::blit_img_scaled(&mut c, &sp2, ((a * 37) % 800) as int32, ((a * 53) % 2200) as int32, d, d);
+      a += 1;
+    }
+    let ms_rect = time::now_millis() - t1;
+    t1 = time::now_millis();
+    var b2: int64 = 0;
+    while b2 < 200 {
+      comp::blit_img_scaled_ref(&mut c, &sp2, ((b2 * 37) % 800) as int32, ((b2 * 53) % 2200) as int32, d, d);
+      b2 += 1;
+    }
+    let ms_ref = time::now_millis() - t1;
+    print("scaled " + to_string(d) + " rect_us=" + to_string(ms_rect * 1000 / N)
+      + " ref_us=" + to_string(ms_ref * 1000 / 200));
+    si += 1;
+  }
+
+  // 6. img::blit: one native call for a whole decoded image. Same work for one sprite, so this is
+  //    the number the rect seam is measured against.
+  var hd: int64 = 0;
+  match binary::base64_decode(draw::SPRITE_B64) { Ok(png) => { hd = img::decode(png); } Err(e) => { } }
+  if hd > 0 {
+    let iw = img::width(hd);
+    let ih = img::height(hd);
+    var z: int64 = 0;
+    while z < 20 { img::blit(hd, 100, 100, iw, ih); z += 1; }
+    let t0 = time::now_millis();
+    var q: int64 = 0;
+    while q < N {
+      img::blit(hd, ((q * 37) % 900), ((q * 53) % 2200), iw, ih);
+      q += 1;
+    }
+    print("img_sprite=" + to_string(iw) + "x" + to_string(ih) + " img_blit_us=" + to_string((time::now_millis() - t0) * 1000 / N));
+    // the same decoded image through img::blit at the three scaled sizes above
+    var sz: uint64 = 0;
+    while sz < 3 {
+      let d = sizes[sz];
+      var z2: int64 = 0;
+      while z2 < 20 { img::blit(hd, 100, 100, d as int64, d as int64); z2 += 1; }
+      let t2 = time::now_millis();
+      var q2: int64 = 0;
+      while q2 < N { img::blit(hd, ((q2 * 37) % 800), ((q2 * 53) % 2200), d as int64, d as int64); q2 += 1; }
+      print("scaled " + to_string(d) + " img_blit_us=" + to_string((time::now_millis() - t2) * 1000 / N));
+      sz += 1;
+    }
+    img::free(hd);
+  }
+}

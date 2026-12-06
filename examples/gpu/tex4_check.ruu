@@ -1,0 +1,85 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// tex4_check: four textures live at once, drawn from in one frame.
+//
+// A game has a tileset, a sprite sheet, a font atlas and a UI sheet before it has anything
+// interesting, and all four have to be drawable in the same frame. Two is where a single-slot
+// uploader still looks like it works, so this check uses four: four images uploaded through
+// gpu::img_upload, four quads pushed into one sprite batch, each from its own texture, and every
+// quad's pixels read back and checked against the colour that texture was filled with.
+//
+// It also checks the failure the single slot used to cause: after all four are uploaded, texture 1
+// must still draw its own colour, not the last one uploaded.
+import gfx;
+import comp;
+import sprite;
+import gpu;
+
+extern "C" fn ruu_gfx_fb_init(w: int64, h: int64) -> int64;
+extern "C" fn ruu_gfx_fb_fill(v: int64);
+extern "C" fn ruu_gfx_fb_get(x: int64, y: int64) -> int64;
+
+const W: int64 = 400;
+const H: int64 = 120;
+
+// A solid image of one colour, 32x32.
+fn solid(c: uint32) -> comp::Img {
+  var px: Vec<uint32> = Vec::new();
+  var i: int64 = 0;
+  while i < 32 * 32 { px.push(c); i += 1; }
+  return comp::Img { w: 32, h: 32, px: px };
+}
+
+fn main() {
+  if unsafe { ruu_gfx_fb_init(W, H) } != 1 { print("FAIL fb_init"); return; }
+  let cols = Vec::from([
+    gfx::rgba(230, 60, 60, 255),
+    gfx::rgba(60, 200, 90, 255),
+    gfx::rgba(70, 120, 240, 255),
+    gfx::rgba(240, 200, 60, 255),
+  ]);
+  // four textures, uploaded back to back - the order that used to lose the earlier ones
+  var tex: Vec<int64> = Vec::new();
+  var k: uint64 = 0;
+  while k < 4 {
+    let img = solid(cols[k]);
+    tex.push(gpu::img_upload(&img));
+    k += 1;
+  }
+  var ids_ok: bool = true;
+  k = 0;
+  while k < 4 {
+    if tex[k] <= 0 { ids_ok = false; }
+    if k > 0 && tex[k] == tex[k - 1] { ids_ok = false; } // a shared slot would hand back one id
+    k += 1;
+  }
+  print("ids=" + to_string(tex[0]) + "," + to_string(tex[1]) + "," + to_string(tex[2]) + "," + to_string(tex[3])
+    + " distinct=" + (if ids_ok { "1" } else { "0" }));
+
+  // one frame, four quads, each from its own texture, in one batch
+  let bg = gfx::rgba(10, 10, 10, 255) as int64;
+  unsafe { ruu_gfx_fb_fill(bg); }
+  var b = sprite::begin();
+  k = 0;
+  while k < 4 {
+    let x = 20.0 + (k as float64) * 90.0;
+    sprite::rect(&mut b, tex[k], gfx::rgba(255, 255, 255, 255), x, 40.0, 32.0, 32.0);
+    k += 1;
+  }
+  sprite::end(&mut b);
+  print("draw_calls=" + to_string(b.draws) + " quads=" + to_string(b.quads_total));
+
+  // read each quad's centre back: it must be that texture's colour and not another's
+  var wrong: int64 = 0;
+  k = 0;
+  while k < 4 {
+    let cx = (20 + (k as int64) * 90 + 16) as int64;
+    let cy: int64 = 40 + 16;
+    let got = unsafe { ruu_gfx_fb_get(cx, cy) };
+    let want = cols[k] as int64;
+    if got != want { wrong += 1; }
+    print("tex" + to_string(k + 1) + " at " + to_string(cx) + "," + to_string(cy)
+      + " got=" + to_string(got) + " want=" + to_string(want) + (if got == want { " OK" } else { " WRONG" }));
+    k += 1;
+  }
+  if wrong == 0 && ids_ok { print("tex4_check PASS"); } else { print("tex4_check FAIL wrong=" + to_string(wrong) + " ids_ok=" + to_string(if ids_ok { 1 } else { 0 })); }
+}

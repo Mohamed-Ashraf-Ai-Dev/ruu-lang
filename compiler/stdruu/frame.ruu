@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// frame: the frame loop for Android GPU apps (ruu_gfx_* seam).
+//
+//   var f = frame::start();                 // waits for the surface
+//   while true {
+//     frame::begin(&mut f);                 // dt, surface recreate
+//     // f.dt is seconds since the last frame, clamped to f.max_dt; f.w/f.h are the surface size
+//     // f.resized is true on the first frame after the surface was replaced or resized:
+//     // re-clear and redraw everything that was cached in screen space.
+//     ...draw with gpu::...
+//     frame::end(&mut f);                   // swap; blocks until the next vsync
+//   }
+//
+// Pacing: eglSwapBuffers blocks on vsync (the glue sets swap interval 1 at every surface
+// bring-up), so the loop has no sleep. dt comes from time::now_millis (wall clock, whole ms);
+// a long frame (GC pause, app in background, debugger) is clamped to max_dt so a simulation
+// advances by at most max_dt per frame instead of jumping. f.lost_ms counts what was clamped away.
+// Surface recreate: the wrapper hands in a new Surface on rotation, keyboard or resume; the glue
+// swaps the EGL surface at the next gfx call and the GL context (textures included) survives.
+// begin() notices the generation change, re-reads the size and sets f.resized.
+extern "C" fn ruu_gfx_ready() -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_surface_gen() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+pub struct Frame {
+  pub w: int64, pub h: int64, pub gen: int64,
+  pub last_ms: int64, pub dt: float64, pub dt_ms: int64, pub max_dt_ms: int64,
+  pub n: int64, pub resized: bool, pub lost_ms: int64, pub resizes: int64, pub swap_fail: int64,
+}
+
+// Block until the surface exists (the wrapper creates it after the program starts).
+pub fn start() -> Frame {
+  var up: int64 = 0;
+  while up == 0 {
+    up = unsafe { ruu_gfx_ready() };
+    if up == 0 { unsafe { ruu_gfx_sleep(20); } }
+  }
+  return Frame {
+    w: unsafe { ruu_gfx_width() }, h: unsafe { ruu_gfx_height() }, gen: unsafe { ruu_gfx_surface_gen() },
+    last_ms: time::now_millis(), dt: 0.0, dt_ms: 0, max_dt_ms: 50,
+    n: 0, resized: true, lost_ms: 0, resizes: 0, swap_fail: 0 };
+}
+
+pub fn begin(f: &mut Frame) {
+  let now = time::now_millis();
+  var d = now - f.last_ms;
+  if d < 0 { d = 0; }
+  f.last_ms = now;
+  if d > f.max_dt_ms { f.lost_ms += d - f.max_dt_ms; d = f.max_dt_ms; }
+  f.dt_ms = d;
+  f.dt = (d as float64) / 1000.0;
+  f.resized = false;
+  let g = unsafe { ruu_gfx_surface_gen() };
+  if g != f.gen {
+    // the surface was replaced: bring EGL up on the new window and read its size
+    var up: int64 = 0;
+    while up == 0 {
+      up = unsafe { ruu_gfx_ready() };
+      if up == 0 { unsafe { ruu_gfx_sleep(20); } }
+    }
+    f.gen = unsafe { ruu_gfx_surface_gen() };
+    f.w = unsafe { ruu_gfx_width() };
+    f.h = unsafe { ruu_gfx_height() };
+    f.resized = true;
+    f.resizes += 1;
+    // time spent waiting for the new surface is not simulation time
+    f.last_ms = time::now_millis();
+    f.dt_ms = 0;
+    f.dt = 0.0;
+  }
+}
+
+pub fn end(f: &mut Frame) {
+  if unsafe { ruu_gfx_swap() } != 1 {
+    f.swap_fail += 1;
+    // no surface (app in background): do not spin
+    unsafe { ruu_gfx_sleep(50); }
+  }
+  f.n += 1;
+}

@@ -1,0 +1,166 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// atlas_check: the GPU text path against the canvas path, pixel for pixel.
+//
+// fontdraw has two ways to draw a cached run: draw() blits it into a canvas (the reference), and
+// draw_atlas() pushes one quad from an atlas texture. They share the cache and the bake, so the
+// only difference is how the pixels get to the framebuffer - and that difference is measurable.
+//
+// The check draws the same run both ways into a framebuffer, reads both back, and compares channel
+// by channel. Two cases, because they take different paths through the cache:
+//   hit   - draw() first (bakes), then draw_atlas() (packs from the cache and pushes a quad);
+//   miss  - draw_atlas() first on a new string (shapes, bakes and packs in one call), then draw().
+//
+// Anything the atlas cannot do is counted, not hidden: a run that does not fit the atlas, or a
+// failed upload, is drawn the canvas way and shows up in the counts this program prints.
+import gfx;
+import comp;
+import fontdraw;
+import sprite;
+import gpu;
+import font_data;
+
+extern "C" fn ruu_gfx_fb_init(w: int64, h: int64) -> int64;
+extern "C" fn ruu_gfx_fb_fill(v: int64);
+extern "C" fn ruu_gfx_fb_get(x: int64, y: int64) -> int64;
+
+const W: int64 = 640;
+const H: int64 = 220;
+
+fn font_bytes() -> bytes {
+  var s = "";
+  let chunks = font_data::font_b64();
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) { Ok(d) => { return d; } Err(e) => { return binary::zero(0); } }
+}
+
+fn bg() -> int64 { return gfx::rgba(18, 20, 30, 255) as int64; }
+
+fn grab() -> Vec<int64> {
+  var v: Vec<int64> = Vec::new();
+  var y: int64 = 0;
+  while y < H {
+    var x: int64 = 0;
+    while x < W { v.push(unsafe { ruu_gfx_fb_get(x, y) }); x += 1; }
+    y += 1;
+  }
+  return v;
+}
+
+// Compares two framebuffer grabs: prints the count of differing pixels and the largest channel
+// difference. Returns the largest channel difference.
+fn cmp(tag: string, a: &Vec<int64>, b: &Vec<int64>) -> int64 {
+  var bad: int64 = 0;
+  var worst: int64 = 0;
+  var ink_a: int64 = 0;
+  var ink_b: int64 = 0;
+  var i: uint64 = 0;
+  while i < a.len() {
+    if a[i] != b[i] { bad += 1; }
+    var sh: int64 = 0;
+    while sh < 32 {
+      let ca = (a[i] >> sh) & 255;
+      let cb = (b[i] >> sh) & 255;
+      let d = if ca > cb { ca - cb } else { cb - ca };
+      if d > worst { worst = d; }
+      sh += 8;
+    }
+    if a[i] != bg() { ink_a += 1; }
+    if b[i] != bg() { ink_b += 1; }
+    i += 1;
+  }
+  print(tag + " differing=" + to_string(bad) + " max_channel_diff=" + to_string(worst)
+    + " ink_canvas=" + to_string(ink_a) + " ink_atlas=" + to_string(ink_b));
+  return worst;
+}
+
+fn main() {
+  if unsafe { ruu_gfx_fb_init(W, H) } != 1 { print("FAIL fb_init"); return; }
+  var cv = gfx::new_canvas(W as int32, H as int32);
+  var t = fontdraw::empty();
+  match fontdraw::from_bytes(font_bytes()) {
+    Ok(x) => { t = x; }
+    Err(e) => { print("FAIL font: " + e.message); return; }
+  }
+  var at = fontdraw::atlas_new(512, 512);
+  let col = gfx::rgba(240, 235, 225, 255);
+  let x_right: int64 = 620;
+  let y_base: int64 = 120;
+  let px: int64 = 48;
+  var worst: int64 = 0;
+
+  // ---- case hit: the cache is warm when the atlas draws
+  let w1 = "محمد أشرف";
+  unsafe { ruu_gfx_fb_fill(bg()); }
+  fontdraw::draw(&mut t, &mut cv, w1, x_right, y_base, px, col);
+  let a1 = grab();
+  unsafe { ruu_gfx_fb_fill(bg()); }
+  var b = sprite::begin();
+  fontdraw::draw_atlas(&mut t, &mut at, &mut b, &mut cv, w1, x_right, y_base, px, col);
+  sprite::end(&mut b);
+  let b1 = grab();
+  let d1 = cmp("hit", &a1, &b1);
+  if d1 > worst { worst = d1; }
+
+  // ---- case miss: the atlas call is the one that shapes and bakes
+  let w2 = "أهلا بالعالم";
+  unsafe { ruu_gfx_fb_fill(bg()); }
+  var b2 = sprite::begin();
+  fontdraw::draw_atlas(&mut t, &mut at, &mut b2, &mut cv, w2, x_right, y_base, px, col);
+  sprite::end(&mut b2);
+  let a2 = grab();
+  unsafe { ruu_gfx_fb_fill(bg()); }
+  fontdraw::draw(&mut t, &mut cv, w2, x_right, y_base, px, col);
+  let c2 = grab();
+  let d2 = cmp("miss", &a2, &c2);
+  if d2 > worst { worst = d2; }
+
+  // ---- the numbers the atlas exists for
+  print("atlas packed=" + to_string(at.packed) + " uploads=" + to_string(at.uploads)
+    + " rejected=" + to_string(at.rejected) + " tex=" + to_string(at.tex)
+    + " cached=" + to_string(fontdraw::cached(&t)));
+
+  // ---- a run wider than the atlas: it must be drawn, counted as rejected, and still match
+  var small = fontdraw::atlas_new(64, 64);
+  let w3 = "محمد";
+  unsafe { ruu_gfx_fb_fill(bg()); }
+  fontdraw::draw(&mut t, &mut cv, w3, x_right, y_base, px, col);
+  let a3 = grab();
+  unsafe { ruu_gfx_fb_fill(bg()); }
+  var b3 = sprite::begin();
+  fontdraw::draw_atlas(&mut t, &mut small, &mut b3, &mut cv, w3, x_right, y_base, px, col);
+  sprite::end(&mut b3);
+  let c3 = grab();
+  let d3 = cmp("reject", &a3, &c3);
+  if d3 > worst { worst = d3; }
+  print("small_atlas rejected=" + to_string(small.rejected) + " packed=" + to_string(small.packed));
+
+  // ---- what the atlas is for: the same run, drawn many times, both ways.
+  // The canvas path blits the run into the framebuffer on every draw: that is pixels, in Ruu's
+  // caller thread. The atlas path pushes one quad per draw and the pixels are the GPU's, so the
+  // cost that stays on the CPU is the push. These two numbers are the CPU halves, which is the
+  // honest comparison to make here: on the host the "GPU" is the shim's software triangle
+  // rasterizer, so timing its pixels would price the shim, not a phone.
+  let reps: int64 = 500;
+  unsafe { ruu_gfx_fb_fill(bg()); }
+  let t0 = time::now_millis();
+  var r: int64 = 0;
+  while r < reps { fontdraw::draw(&mut t, &mut cv, w1, x_right, y_base, px, col); r += 1; }
+  let canvas_ms = time::now_millis() - t0;
+  let t1 = time::now_millis();
+  var rb = sprite::begin();
+  r = 0;
+  while r < reps { fontdraw::draw_atlas(&mut t, &mut at, &mut rb, &mut cv, w1, x_right, y_base, px, col); r += 1; }
+  let push_ms = time::now_millis() - t1;
+  let pushed = rb.quads_total;
+  gpu::tris_clear(); // drop the batch: this measures the push, not the rasterizer
+  // and the draw calls a frame of text actually costs: one, for the whole batch
+  var rb2 = sprite::begin();
+  fontdraw::draw_atlas(&mut t, &mut at, &mut rb2, &mut cv, w1, x_right, y_base, px, col);
+  sprite::end(&mut rb2);
+  print("draw_x" + to_string(reps) + " canvas_blit_us=" + to_string(canvas_ms * 1000 / reps)
+    + " atlas_push_us=" + to_string(push_ms * 1000 / reps) + " pushed=" + to_string(pushed)
+    + " draw_calls=" + to_string(rb2.draws));
+
+  if worst == 0 { print("atlas_check PASS"); } else { print("atlas_check FAIL max_channel_diff=" + to_string(worst)); }
+}

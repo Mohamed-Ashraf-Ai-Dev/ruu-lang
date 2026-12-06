@@ -350,6 +350,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     synchronized (sfxPlayers) { mp = sfxPlayers.get(h); }
     if (mp == null) return id + " error bad_handle " + h;
     if (cmd.equals("play")) { if (!mp.isPlaying()) mp.start(); return id + " ok done"; }
+    if (cmd.equals("retrigger")) {
+      // Restart from the top in ONE call. "stop" then "play" is two wrapper round-trips, and each
+      // one waits for the 150 ms poll loop, so a rapid-fire effect hears the gap as a stutter; the
+      // player is already decoded here, so a seek plus a start is the whole job.
+      mp.seekTo(0);
+      mp.start();
+      return id + " ok done";
+    }
     if (cmd.equals("pause")) { if (mp.isPlaying()) mp.pause(); return id + " ok done"; }
     if (cmd.equals("stop")) { if (mp.isPlaying()) mp.pause(); mp.seekTo(0); return id + " ok done"; }
     if (cmd.equals("seek")) { mp.seekTo(Integer.parseInt(a)); return id + " ok done"; }
@@ -418,6 +426,41 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       try { if (t != null) t.release(); } catch (Throwable ignored) { }
       atomicWrite("snd_resp.txt", out);
     }, "ruu-snd").start();
+  }
+
+  // ---- the sfx trigger queue ----
+  //
+  // A call() goes through chan_req.txt, which holds ONE request at a time and is looked at once per
+  // poll tick: two triggers inside a tick would collapse into one, and every trigger would wait up
+  // to a tick to be seen. A game firing ten shots a second needs neither. So a trigger writes its
+  // own file, sfx_q_<seq>.txt, and this thread drains them every few milliseconds. Files are run in
+  // name order and deleted after they run; nothing is ever truncated while the app writes it, which
+  // is why it is one file per trigger instead of one file with lines in it.
+  //
+  // Only commands on voices that are already loaded go through here (retrigger, play, pause, stop,
+  // volume, looping): a decode on this thread would hold up every trigger behind it.
+  private void startSfxQueue() {
+    new Thread(() -> {
+      for (;;) {
+        try { drainSfxQueue(); } catch (Throwable ignored) { }
+        try { Thread.sleep(4); } catch (Throwable ignored) { }
+      }
+    }, "ruu-sfxq").start();
+  }
+
+  private void drainSfxQueue() {
+    java.io.File dir = getFilesDir();
+    java.io.File[] fs = dir.listFiles((d, n) -> n.startsWith("sfx_q_") && n.endsWith(".txt"));
+    if (fs == null || fs.length == 0) return;
+    java.util.Arrays.sort(fs, (a, b) -> a.getName().compareTo(b.getName()));
+    for (java.io.File f : fs) {
+      String line = readFile(f.getName()).trim();
+      // Delete first: a file that fails to run must not be retried forever.
+      //noinspection ResultOfMethodCallIgnored
+      f.delete();
+      if (line.length() == 0) continue;
+      try { sfxRun("q", line); } catch (Throwable ignored) { }
+    }
   }
 
   private long lastEventTime() { return android.os.SystemClock.uptimeMillis(); }
@@ -1669,6 +1712,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       }
       return true;
     });
+    startSfxQueue();
     handler.postDelayed(new Runnable() {
       public void run() {
         // Each handler is caught on its own. A service that throws used to take the whole loop with

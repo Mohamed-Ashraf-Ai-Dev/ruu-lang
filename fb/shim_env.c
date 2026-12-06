@@ -40,10 +40,16 @@ int64_t ruu_gfx_ready(void) { s_up = 1; return 1; }
 int64_t ruu_gfx_width(void) { if (!s_up && getenv("SHIM_LATE_SURFACE")) return 0; return env_dim("SHIM_W", 512); }
 int64_t ruu_gfx_height(void) { if (!s_up && getenv("SHIM_LATE_SURFACE")) return 0; return env_dim("SHIM_H", 512); }
 void ruu_gfx_clear(int64_t r, int64_t g, int64_t b) {
-  // The shim's framebuffer IS the canvas, so a clear has nothing to do for the 1:1 path. For the
-  // scaled path (ruu_gfx_blit_rect) it paints the surface around the canvas, exactly as the
-  // device's GL clear does, so a host run at SHIM_W/SHIM_H shows the picture a phone shows.
-  if (!s_surf) return;
+  // The shim's framebuffer IS the canvas. For the scaled path (ruu_gfx_blit_rect) a clear paints
+  // the surface around the canvas, exactly as the device's GL clear does, so a host run at
+  // SHIM_W/SHIM_H shows the picture a phone shows. Without a scaled surface the fb is the picture
+  // the device's glClear would produce, so fill it: returning early here left every frame drawn
+  // over the last one, which on a HUD made live numbers pile up into solid blocks.
+  if (!s_surf) {
+    if (!fb) return;
+    for (int64_t i = 0; i < fw * fh; i++) { fb[i * 4] = (unsigned char)r; fb[i * 4 + 1] = (unsigned char)g; fb[i * 4 + 2] = (unsigned char)b; fb[i * 4 + 3] = 255; }
+    return;
+  }
   for (int64_t i = 0; i < s_sw * s_sh; i++) { s_surf[i * 4] = (unsigned char)r; s_surf[i * 4 + 1] = (unsigned char)g; s_surf[i * 4 + 2] = (unsigned char)b; s_surf[i * 4 + 3] = 255; }
 }
 void ruu_gfx_resolve_present(void); // defined in the appended Stage 4 part
@@ -210,9 +216,27 @@ void ruu_gfx_tex_set(int64_t x, int64_t y, int64_t v) {
   p[0] = (unsigned char)((v >> 24) & 255); p[1] = (unsigned char)((v >> 16) & 255);
   p[2] = (unsigned char)((v >> 8) & 255); p[3] = (unsigned char)(v & 255);
 }
-int64_t ruu_gfx_tex_upload(void) { if (!s_tx || s_tx_w <= 0) return 0; s_style = 3; return 1; }
+static int64_t s_bind = 0;
+void ruu_gfx_tex_bind(int64_t id) { s_bind = id; s_style = id > 0 ? 3 : 0; }
+// tex_upload snapshots the staging buffer: on the device the atlas is its own GL
+// texture (g_style_tex) and later img staging cannot clobber it. Mirror that here.
+static unsigned char* s_atlas = 0; static int64_t s_atlas_w = 0, s_atlas_h = 0;
+int64_t ruu_gfx_tex_upload(void) {
+  s_bind = 0;
+  if (!s_tx || s_tx_w <= 0) return 0;
+  free(s_atlas);
+  s_atlas = (unsigned char*)malloc((size_t)s_tx_w * (size_t)s_tx_h * 4);
+  if (!s_atlas) { s_atlas_w = 0; s_atlas_h = 0; return 0; }
+  memcpy(s_atlas, s_tx, (size_t)s_tx_w * (size_t)s_tx_h * 4);
+  s_atlas_w = s_tx_w; s_atlas_h = s_tx_h;
+  s_style = 3;
+  return 1;
+}
 void ruu_gfx_style_tint(void) { s_style = 4; }
 
+typedef struct { unsigned char* px; int64_t w, h; } SImg;
+static SImg s_imgs[64];
+static int s_imgs_n = 0;
 static void s_blend_px(int64_t x, int64_t y, float r, float g, float b, float a) {
   if (!fb || x < 0 || y < 0 || x >= fw || y >= fh) return;
   if (x < s_cx0 || y < s_cy0 || x >= s_cx1 || y >= s_cy1) return;
@@ -230,17 +254,20 @@ static void s_blend_px(int64_t x, int64_t y, float r, float g, float b, float a)
 static void s_shade(float px, float py, float u, float v, const float col[4], float out[4]) {
   if (s_style == 0) { out[0] = col[0]; out[1] = col[1]; out[2] = col[2]; out[3] = col[3]; return; }
   if (s_style == 3 || s_style == 4) {
-    if (!s_tx) { out[0] = col[0]; out[1] = col[1]; out[2] = col[2]; out[3] = col[3]; return; }
-    int64_t iu = (int64_t)(u * (float)s_tx_w);
-    int64_t iv = (int64_t)(v * (float)s_tx_h);
-    if (iu < 0) iu = 0; if (iu >= s_tx_w) iu = s_tx_w - 1;
-    if (iv < 0) iv = 0; if (iv >= s_tx_h) iv = s_tx_h - 1;
-    unsigned char* q = s_tx + (iv * s_tx_w + iu) * 4;
+    unsigned char* tpx = s_atlas; int64_t tw = s_atlas_w, th = s_atlas_h;
+    if (s_bind > 0 && s_bind <= s_imgs_n && s_imgs[s_bind - 1].px) { tpx = s_imgs[s_bind - 1].px; tw = s_imgs[s_bind - 1].w; th = s_imgs[s_bind - 1].h; }
+    if (!tpx) { out[0] = col[0]; out[1] = col[1]; out[2] = col[2]; out[3] = col[3]; return; }
+    int64_t iu = (int64_t)(u * (float)tw);
+    int64_t iv = (int64_t)(v * (float)th);
+    if (iu < 0) iu = 0; if (iu >= tw) iu = tw - 1;
+    if (iv < 0) iv = 0; if (iv >= th) iv = th - 1;
+    unsigned char* q = tpx + (iv * tw + iu) * 4;
     if (s_style == 4) { // glyph tint: rgb from the draw color, a = col.a * coverage
       out[0] = col[0]; out[1] = col[1]; out[2] = col[2];
       out[3] = (float)q[3] / 255.0f * col[3];
     } else {
-      out[0] = (float)q[0] / 255.0f; out[1] = (float)q[1] / 255.0f; out[2] = (float)q[2] / 255.0f;
+      // texel * draw colour: white leaves the texel unchanged, anything else tints it
+      out[0] = (float)q[0] / 255.0f * col[0]; out[1] = (float)q[1] / 255.0f * col[1]; out[2] = (float)q[2] / 255.0f * col[2];
       out[3] = (float)q[3] / 255.0f * col[3];
     }
     return;
@@ -303,9 +330,6 @@ int64_t ruu_gfx_tris_draw(int64_t color) {
 // ---- Named image slots (mirror of the device image textures): commit copies
 // the staging buffer into a slot; draw reproduces comp::blit_img_scaled's
 // corner-aligned bilinear mapping exactly (same fixed-point math).
-typedef struct { unsigned char* px; int64_t w, h; } SImg;
-static SImg s_imgs[64];
-static int s_imgs_n = 0;
 int64_t ruu_gfx_img_begin(int64_t w, int64_t h) { return ruu_gfx_tex_init(w, h); }
 void ruu_gfx_img_set(int64_t x, int64_t y, int64_t v) { ruu_gfx_tex_set(x, y, v); }
 int64_t ruu_gfx_img_commit(void) {
@@ -518,3 +542,5 @@ int64_t ruu_gfx_fringe_draw(int64_t color) {
 // MSAA is a device EGL concept; the host shim has no multisampling.
 void ruu_gfx_set_msaa(int64_t v) { (void)v; }
 int64_t ruu_gfx_msaa(void) { return 0; }
+
+void ruu_gfx_vsync(int64_t on) { (void)on; }

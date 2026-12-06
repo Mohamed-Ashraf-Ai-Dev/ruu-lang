@@ -13759,6 +13759,7 @@ void* eglCreateContext(void*, void*, void*, const ruu_egl_int*);
 void* eglCreateWindowSurface(void*, void*, void*, const ruu_egl_int*);
 ruu_egl_bool eglMakeCurrent(void*, void*, void*, void*);
 ruu_egl_bool eglSwapBuffers(void*, void*);
+ruu_egl_bool eglSwapInterval(void*, ruu_egl_int);
 ruu_egl_bool eglDestroySurface(void*, void*);
 ruu_egl_bool eglQuerySurface(void*, void*, ruu_egl_int, ruu_egl_int*);
 void* ANativeWindow_fromSurface(void*, void*);
@@ -13875,6 +13876,12 @@ static void ruu_gfx_sync(void) {
   if (g_gfx_win) { ANativeWindow_release(g_gfx_win); g_gfx_win = 0; }
   g_gfx_win = nw;
 }
+static int g_gfx_vsync = 1;
+// ruu_gfx_vsync(0) turns vsync pacing off (benchmarks: measures submit cost); 1 is the default.
+void ruu_gfx_vsync(int64_t on) {
+  g_gfx_vsync = on ? 1 : 0;
+  if (g_gfx_surf) eglSwapInterval(g_gfx_dpy, g_gfx_vsync);
+}
 static int g_gfx_want_msaa = 0;
 static int g_gfx_msaa = 0;
 void ruu_gfx_set_msaa(int64_t v) { g_gfx_want_msaa = v ? 1 : 0; }
@@ -13928,6 +13935,9 @@ static int ruu_gfx_egl_up(void) {
   ruu_step("gfx: eglMakeCurrent");
   if (eglMakeCurrent(g_gfx_dpy, g_gfx_surf, g_gfx_surf, g_gfx_ctx) != 1) { eglDestroySurface(g_gfx_dpy, g_gfx_surf); g_gfx_surf = 0; return 0; }
   ruu_step("gfx: up");
+  // Pace swaps to the display's refresh: one vsync per swap. Set on every (re)bring-up because
+  // the swap interval belongs to the EGL surface, which a recreate replaces.
+  eglSwapInterval(g_gfx_dpy, g_gfx_vsync ? 1 : 0);
   ruu_egl_int w = 0, h = 0;
   eglQuerySurface(g_gfx_dpy, g_gfx_surf, RUU_EGL_WIDTH, &w);
   eglQuerySurface(g_gfx_dpy, g_gfx_surf, RUU_EGL_HEIGHT, &h);
@@ -14385,6 +14395,9 @@ static int g_style = 0;
 static float g_gp[4];             // pixel space: linear x0,y0,x1,y1; radial cx,cy,r,unused
 static float g_gc0[4], g_gc1[4];
 static unsigned int g_style_tex = 0;
+// A named image texture (ruu_gfx_img_commit id) chosen with ruu_gfx_tex_bind: tris_draw samples it
+// instead of the atlas staged by tex_upload. 0 = none. tex_upload clears it.
+static unsigned int g_tex_ovr = 0;
 
 static void unpack_rgba(int64_t v, float* out) {
   out[0] = (float)((v >> 24) & 255) / 255.0f;
@@ -14424,7 +14437,7 @@ static int batch_prog_up(void) {
     "varying vec2 vnv; varying vec2 vuv; uniform int mode; uniform vec4 col; uniform vec4 gp; uniform vec4 gc0; uniform vec4 gc1; uniform sampler2D tex; uniform float aspect;"
     "void main(){"
     "  if (mode == 0) { gl_FragColor = col; }"
-    "  else if (mode == 3) { gl_FragColor = texture2D(tex, vuv) * vec4(1.0, 1.0, 1.0, col.a); }"
+    "  else if (mode == 3) { gl_FragColor = texture2D(tex, vuv) * col; }"
     "  else if (mode == 4) { vec4 t4 = texture2D(tex, vuv); gl_FragColor = vec4(col.r, col.g, col.b, col.a * t4.a); }"
     "  else {"
     "    float t;"
@@ -14464,7 +14477,7 @@ int64_t ruu_gfx_tris_draw(int64_t color) {
   float col[4]; unpack_rgba(color, col);
   glUseProgram(g_batch_prog);
   glUniform2f(g_batch_loc_res, (float)g_gfx_w, (float)g_gfx_h);
-  glUniform1i(g_batch_loc_mode, (g_style == 3 || g_style == 4) ? (g_style_tex ? g_style : 0) : g_style);
+  glUniform1i(g_batch_loc_mode, (g_style == 3 || g_style == 4) ? ((g_tex_ovr || g_style_tex) ? g_style : 0) : g_style);
   glUniform4f(g_batch_loc_col, col[0], col[1], col[2], col[3]);
   // gradient geometry, normalized to [0,1] (aspect-corrected for radial)
   float aw = g_gfx_w > 0 ? (float)g_gfx_w : 1.0f, ah = g_gfx_h > 0 ? (float)g_gfx_h : 1.0f;
@@ -14472,8 +14485,8 @@ int64_t ruu_gfx_tris_draw(int64_t color) {
   glUniform4f(g_batch_loc_c0, g_gc0[0], g_gc0[1], g_gc0[2], g_gc0[3]);
   glUniform4f(g_batch_loc_c1, g_gc1[0], g_gc1[1], g_gc1[2], g_gc1[3]);
   glUniform1f(g_batch_loc_aspect, aw / ah);
-  if ((g_style == 3 || g_style == 4) && g_style_tex) {
-    glBindTexture(RUU_GL_TEXTURE_2D, g_style_tex);
+  if ((g_style == 3 || g_style == 4) && (g_tex_ovr || g_style_tex)) {
+    glBindTexture(RUU_GL_TEXTURE_2D, g_tex_ovr ? g_tex_ovr : g_style_tex);
     glUniform1i(g_batch_loc_tex, 0);
   }
   glEnable(RUU_GL_BLEND);
@@ -14512,7 +14525,14 @@ void ruu_gfx_tex_set(int64_t x, int64_t y, int64_t v) {
   p[0] = (unsigned char)((v >> 24) & 255); p[1] = (unsigned char)((v >> 16) & 255);
   p[2] = (unsigned char)((v >> 8) & 255); p[3] = (unsigned char)(v & 255);
 }
+// Draw the next tris_draw batches from a named image texture (an id from ruu_gfx_img_commit),
+// with the draw colour as a tint (texel * colour, white = unchanged). 0 drops the binding.
+void ruu_gfx_tex_bind(int64_t id) {
+  g_tex_ovr = (unsigned int)id;
+  g_style = id > 0 ? 3 : 0;
+}
 int64_t ruu_gfx_tex_upload(void) {
+  g_tex_ovr = 0;
   if (!g_tx || g_tx_w <= 0) return 0;
   if (!g_style_tex) glGenTextures(1, &g_style_tex);
   if (!g_style_tex) return 0;

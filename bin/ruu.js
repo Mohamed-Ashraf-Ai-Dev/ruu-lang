@@ -99,10 +99,10 @@ const KNOWN_FLAGS = new Set(['-v', '-h', '--help', '--wasm', '--report-gate', '-
   '--check', '--quiet', '--deps-only', '--advisories',
   '--allow', '--fs-root', '--fs-open', '--cap', '--net-allow', '--module-root',
   '--registry', '--rev', '--name', '--port',
-  '--package', '--icon', '--permission', '--type', '--keystore', '--key-alias', '--keystore-pass-file', '--version-code', '--version-name', '--cn', '--alias',
+  '--package', '--icon', '--permission', '--type', '--keystore', '--key-alias', '--keystore-pass-file', '--version-code', '--version-name', '--cn', '--alias', '--force',
   '--include-dependencies', '--test-steps', '--test-timeout-ms', '--warn', '--links', '--queries',
 ]);
-const NO_VALUE_FLAGS = new Set(['-v', '-h', '--help', '--wasm', '--version', '--lto', '--check', '--quiet', '--deps-only', '--fs-open', '--include-dependencies', '--android-gfx', '--no-fullscreen', '--report-gate', '--full-bleed', '--warn']);
+const NO_VALUE_FLAGS = new Set(['-v', '-h', '--help', '--wasm', '--version', '--lto', '--check', '--quiet', '--deps-only', '--fs-open', '--include-dependencies', '--android-gfx', '--no-fullscreen', '--report-gate', '--full-bleed', '--force', '--warn']);
 for (const f of flags) {
   const name = f.includes('=') ? f.slice(0, f.indexOf('=')) : f;
   if (!KNOWN_FLAGS.has(name) && !KNOWN_FLAGS.has(f)) {
@@ -548,7 +548,13 @@ try {
   if (cmd === 'keygen') {
     const { keygen, keystoreDefaultPath } = await import('../compiler/backend/apk/build_android.js');
     const out = flagValue('--out') ?? keystoreDefaultPath();
-    const r = keygen({ out, alias: flagValue('--alias') ?? 'debug', cn: flagValue('--cn') ?? 'Ruu Debug', passFile: flagValue('--keystore-pass-file') });
+    let r;
+    try {
+      r = keygen({ out, alias: flagValue('--alias') ?? 'debug', cn: flagValue('--cn') ?? 'Ruu Debug', passFile: flagValue('--keystore-pass-file'), force: argv.includes('--force') });
+    } catch (e) {
+      console.error(`ruu keygen: ${e.message}`);
+      process.exit(1);
+    }
     console.log(`key written: ${r.out} (alias ${r.alias}, cert sha256 ${r.certSha256})`);
     process.exit(0);
   }

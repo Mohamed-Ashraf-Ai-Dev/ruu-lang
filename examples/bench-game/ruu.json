@@ -1,0 +1,17 @@
+{
+  "name": "RuuGame",
+  "version": "0.1.0",
+  "package": "dev.ruu.game",
+  "versionCode": 4,
+  "versionName": "0.4.0",
+  "entry": "main.ruu",
+  "minSdk": 24,
+  "sign": "release",
+  "fullscreen": true,
+  "orientation": "portrait",
+  "modules": [
+    "../../engine/gpu",
+    "../../compiler/stdruu",
+    "../android-arabic"
+  ]
+}

@@ -23,6 +23,10 @@ extern "C" fn ruu_gfx_grad_radial(cx: int64, cy: int64, r: int64, c0: int64, c1:
 extern "C" fn ruu_gfx_tex_init(w: int64, h: int64) -> int64;
 extern "C" fn ruu_gfx_tex_set(x: int64, y: int64, v: int64);
 extern "C" fn ruu_gfx_tex_upload() -> int64;
+// Draw the next tris_draw batches from a named image texture (an id from
+// ruu_gfx_img_commit / gpu::img_upload), with the draw colour as a per-batch
+// tint (texel * colour; white = unchanged). 0 drops the binding (solid fill).
+extern "C" fn ruu_gfx_tex_bind(id: int64);
 extern "C" fn ruu_gfx_style_tint();
 extern "C" fn ruu_gfx_img_begin(w: int64, h: int64) -> int64;
 extern "C" fn ruu_gfx_img_set(x: int64, y: int64, v: int64);
@@ -112,6 +116,7 @@ pub fn grad_radial(cx: float64, cy: float64, r: float64, c0: uint32, c1: uint32)
 pub fn tex_init(w: int64, h: int64) -> int64 { return unsafe { ruu_gfx_tex_init(w, h) }; }
 pub fn tex_set(x: int64, y: int64, v: int64) { unsafe { ruu_gfx_tex_set(x, y, v); } }
 pub fn tex_upload() -> int64 { return unsafe { ruu_gfx_tex_upload() }; }
+pub fn tex_bind(id: int64) { unsafe { ruu_gfx_tex_bind(id); } }
 // Style 4: tinted texture (glyph atlas) - rgb from the draw color, alpha =
 // color.a * texel coverage. Stays active until solid()/grad_*/tex_upload().
 pub fn tint() { unsafe { ruu_gfx_style_tint(); } }
@@ -144,6 +149,11 @@ pub fn img_upload(img: &comp::Img) -> int64 {
 // Draws an uploaded image axis-aligned and alpha-blended at (dx, dy), scaled to
 // dw x dh with the exact corner-aligned bilinear mapping of comp::blit_img_scaled
 // (dw/dh == image size is an exact 1:1 blit). Returns 1 on success.
+// Releases a named texture. The id must not be drawn from afterwards.
+pub fn img_free(id: int64) {
+  if id > 0 { unsafe { ruu_gfx_img_free(id); } }
+}
+
 pub fn draw_img(id: int64, img: &comp::Img, dx: int64, dy: int64, dw: int64, dh: int64) -> int64 {
   if id <= 0 || dw <= 0 || dh <= 0 { return 0; }
   return unsafe { ruu_gfx_img_draw(id, img.w as int64, img.h as int64, dx, dy, dw, dh) };
