@@ -511,9 +511,14 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
   const pm = fnDecl.params[paramIdx];
   if (!pm || !pm.name) return false;
   const key = fnName + ':' + paramIdx;
-  // Field mode (onlyField set) asks a narrower question, so a call cycle can assume itself: a
-  // recursion adds no new write to the field beyond what this same walk already checks.
-  if (seen.has(key)) return onlyField !== null;
+  // A call cycle assumes itself. The question is whether ANY path out of the callee stores or
+  // returns the pointer, and a recursion is not a path out: it asks the same question again with
+  // the same argument, so the answer cannot depend on it. Every other use in every body of the
+  // cycle is still walked, so a store, a return or a hand-off deeper in the cycle still vetoes.
+  // Field mode had this from the start; the plain mode refused, and that refusal is what kept
+  // kitdraw::draw - which forwards `imgs` to a recursive draw_into - from clearing its borrow,
+  // one 24-byte Vec block per redraw on the kitweb page.
+  if (seen.has(key)) return true;
   seen.add(key);
   const isMut = !!pty.mut;
   const name = pm.name;
@@ -565,7 +570,13 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
           // a borrow of another field cannot touch the proven one
         } else if (onlyField !== null && a && a.type === 'Borrow' && a.operand && a.operand.type === 'Field' && isP(a.operand.object)) {
           if (!cn || !nonRetainingFieldBorrow(g, cn, i)) { ok = false; return; }
-        } else if (a && a.type === 'Borrow' && mentionsName(name, a)) { ok = false; return; }
+        } else if (a && a.type === 'Borrow' && mentionsName(name, a)) {
+          // A borrow of a PART of the value - `&v[i]`, `&p.f` - hands out a pointer into the buffer
+          // or into the block, which is as dangerous as the whole borrow and is cleared the same
+          // way: only when the callee provably keeps nothing at that parameter. The walk is keyed
+          // on the callee's parameter, so the element's own type is what the next step asks about.
+          if (!rootsAtP(a.operand) || !cn || !nonRetainingBorrowParam(g, cn, i, depth + 1, seen, onlyField)) { ok = false; return; }
+        }
         else walk(a);
       }
       return;
