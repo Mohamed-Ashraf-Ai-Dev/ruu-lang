@@ -256,7 +256,14 @@ jobs:
       # input service lags the boot broadcast - an unretryable flake inside the action.
       - name: Run both apps in the emulator and screenshot
         env:
-          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          # -camera-back emulated, not none. tools/alarm-run.sh's camera stage launches the
+          # camera app and waits for a capture result, and with no camera device the app starts and
+          # then says "No back-facing camera found" and never answers, so the stage expires on its
+          # own timeout: run 47715860067 printed "alarmdemo camera_event=timeout" 22.8 s in, as did
+          # 47709136352 and 47708670767. The one run that had a camera - 47699304170, whose
+          # EMU_OPTS said emulated - printed "alarmdemo camera launched=true" and
+          # "alarmdemo camera_event=1 cam canceled" and the stage passed. One variable, four runs.
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated
         run: |
           bash .github/ci/emu-boot.sh
           bash tools/emu.sh
