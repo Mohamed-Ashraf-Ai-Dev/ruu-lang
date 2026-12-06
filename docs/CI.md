@@ -58,9 +58,12 @@ its GPU behaviour and its timing differ, and a screenshot from it says nothing a
 device. Treat a green emulator run as "the APK installs, starts and draws something", and a
 device check as the separate, stronger claim.
 
-The APK the Android backend produces is `arm64-v8a` only. On an x86_64 system image the
-install either works through ARM translation or fails with `INSTALL_FAILED_NO_MATCHING_ABIS`;
-`shots/abilist.txt` and `shots/install.txt` say which happened.
+The Android backend puts two ABIs in one APK: `arm64-v8a` first, then `x86_64`
+(`compiler/backend/apk/build_android.js`, `ANDROID_ABIS`). An x86_64 emulator therefore installs
+that same APK and runs its `x86_64` slice; the `arm64-v8a` slice in it is built and linked but
+never executed in CI. The device job in run 47642560335 is the evidence for the install and the
+launch: the emulator logs "Auto-selecting single ABI x86_64", the APK installs, and the app answers
+on that image. Which slice runs is decided by the image, not by the APK.
 
 **Device tests run on an x86_64 emulator in CI; the arm64-v8a slice is built and linked by CI but
 not executed there, so an arm64 device run is not covered by CI.** `android-emulator-arm64.yml`
@@ -70,8 +73,8 @@ requested a `macos` label were cancelled seconds after queuing with no runner na
 `/dev/kvm` nor an Android SDK (probe run 47643291222, trial 47644570863), so an arm64 image there
 would boot unaccelerated or not at all. The workflow stays in the tree, weekly, as the place the
 proof would run if a runner existed; it is not part of the gate. What CI does cover for that slice
-is the build: every example compiles for android and the game bench APK is produced from the same
-head, on the same run.
+is the build, and only the build: in run 47642560335, on head 10648b6e, "every example compiles for
+android" and "game bench debug APK from this head" both concluded success.
 
 ## Vendored C libraries
 
