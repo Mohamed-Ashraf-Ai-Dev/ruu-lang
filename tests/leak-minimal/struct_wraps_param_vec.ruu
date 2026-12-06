@@ -1,0 +1,16 @@
+struct C { w: int32, px: Vec<uint32> }
+fn wrap(v: Vec<uint32>) -> C { return C { w: 5, px: v }; }
+fn step(keep: &Vec<uint32>) -> int64 {
+  var v: Vec<uint32> = Vec::new();
+  var j: int32 = 0;
+  while j < 1000 { v.push(7); j += 1; }
+  let c = wrap(v);
+  return c.px.len() as int64 + keep.len() as int64;
+}
+fn main() {
+  var keep: Vec<uint32> = Vec::new();
+  keep.push(1); keep.push(2);
+  var i: int32 = 0; var s: int64 = 0;
+  while i < 100 { s += step(&keep); i += 1; }
+  print(to_string(s) + " " + to_string(keep.len() as int64) + " " + to_string(keep[1] as int64));
+}
