@@ -15,6 +15,15 @@ fn main() {
     print("third=[" + channel::poll() + "]");
     fs::append_text(dir + "/chan_evt.txt", "3 gps 1 2\n");
     print("fourth=[" + channel::poll() + "]");
+  } else if mode == "born" {
+    // The device case: the app's files directory holds no chan_evt.txt at all, because this is the
+    // first launch since the install, so the program's first poll finds nothing and the wrapper
+    // creates the file with its first event. Everything in the file is this session's.
+    print("first=[" + channel::poll() + "]");
+    fs::append_text(dir + "/chan_evt.txt", "1 ptouch down 0 200 672\n2 touch down 200 672\n3 ptouch move 0 218 672\n");
+    print("second=[" + channel::poll() + "]");
+    fs::append_text(dir + "/chan_evt.txt", "4 touch move 218 672\n");
+    print("third=[" + channel::poll() + "]");
   } else {
     print("first=[" + channel::poll() + "]");
     print("second=[" + channel::poll() + "]");

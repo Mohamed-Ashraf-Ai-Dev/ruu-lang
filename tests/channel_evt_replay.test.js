@@ -24,7 +24,7 @@ const flags = ['--fs-open', '--cap=env'];
 
 function run(backend, initial, mode) {
   const d = mkdtempSync(join(tmpdir(), 'ruu-evt-'));
-  writeFileSync(join(d, 'chan_evt.txt'), initial);
+  if (initial !== null) writeFileSync(join(d, 'chan_evt.txt'), initial);
   const env = { ...process.env, GFX_DIR: d, MODE: mode };
   let r;
   if (backend === 'interpreted') {
@@ -72,4 +72,22 @@ test('the interpreter agrees with llvm on both cases', () => {
   assert.equal(run('interpreted', STALE, 'stale'), STALE_EXPECTED);
   assert.equal(run('interpreted', STALE + '1 share text/plain hello\n', 'fresh'),
     'first=[1 share text/plain hello]\nsecond=[]');
+});
+
+// The device bug this pins: run 47703100706 wrote the swipe's own first events into a chan_evt.txt
+// that did not exist when the program started polling, and the first poll that found the file took
+// its highest sequence number as the baseline, so the finger-down pair at 1 and 2 was thrown away and
+// the program saw fifteen moves and an up with no finger: "7 frames, all count=0".
+const BORN_EXPECTED = [
+  'first=[]',
+  'second=[1 ptouch down 0 200 672\n2 touch down 200 672\n3 ptouch move 0 218 672]',
+  'third=[4 touch move 218 672]',
+].join('\n');
+
+test('a log that did not exist at the first poll is this session\'s, and its first events arrive', () => {
+  assert.equal(run('llvm', null, 'born'), BORN_EXPECTED);
+});
+
+test('the interpreter delivers the first events of a log it watched being created', () => {
+  assert.equal(run('interpreted', null, 'born'), BORN_EXPECTED);
 });

@@ -837,6 +837,10 @@ pub fn vibrate_stop() -> Result<bool> {
 var last_seq: int64 = -1;
 var evt_ready: bool = false;
 var evt_start: int64 = -1;
+// A poll found no chan_evt.txt at all. The file is created by the wrapper's first event, so when the
+// first read that succeeds comes after this, every line in the file was written by this process and
+// none of it can be a previous session's log.
+var evt_absent: bool = false;
 
 // Where this session's events begin in the file: one past the last place the sequence restarts, or
 // -1 when the file has no restart in it and is therefore one session's log end to end.
@@ -849,6 +853,15 @@ var evt_start: int64 = -1;
 // drawing and never saw another touch. So a file with no restart in it is treated as somebody
 // else's log and only sets the baseline; a file with a restart is read from that point on, which is
 // also what keeps a share or pick event that landed before the first poll from being discarded.
+//
+// A file that did not exist when the program started polling is not somebody else's log, though: the
+// wrapper creates it with the first event it writes, so a poll that found no file and a poll that
+// found one prove the file was born under this process. Treating that file as a previous session's -
+// what the baseline did - threw away exactly the events the app needed most: device run 47703100706
+// swiped on a first launch, the program's first successful read landed three lines into the gesture,
+// and the finger-down pair at 1 and 2 became the baseline. The program then saw fifteen moves and an
+// up with no finger down, and reported "7 frames, all count=0" for a swipe the wrapper had written
+// in full. See evt_absent.
 fn session_start(t: string) -> int64 {
   let lines = string::split(t, "\n");
   var start: int64 = -1;
@@ -969,13 +982,21 @@ fn evt_fill() -> bool {
     Err(e) => { return false; }
     Ok(dir) => {
       match fs::read_text(dir + "/chan_evt.txt") {
-        Err(e) => { return false; }
+        Err(e) => {
+          // Only "there is no file" counts as absent: a read that failed some other way proves
+          // nothing about when the file was written, and treating it as absent would replay a
+          // previous session's log.
+          if e.code == "fs::not_found" { evt_absent = true; }
+          return false;
+        }
         Ok(t) => {
           let st = session_start(t);
           if !evt_ready {
             evt_ready = true;
             evt_start = st;
-            if st >= 0 { last_seq = -1; } else { last_seq = evt_max(t); }
+            if st >= 0 { last_seq = -1; }
+            else if evt_absent { last_seq = -1; }
+            else { last_seq = evt_max(t); }
           } else if st != evt_start {
             // a new activity start: the wrapper began numbering again
             evt_start = st;
