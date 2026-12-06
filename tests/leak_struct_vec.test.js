@@ -1,0 +1,81 @@
+// A struct that holds a Vec, returned from a call or handed to a callee, must be freed with its Vec
+// when the caller provably owns it, and must NOT be freed when anything else could still hold the
+// Vec. Both directions are measured on the native backend with tools/leak/mtrack_live.c: each
+// program in tests/leak-minimal runs at 100 and 400 iterations, and the live blocks and bytes at
+// exit are compared. A freed shape is equal at both sizes. The negative programs must print the
+// right answer under MALLOC_PERTURB_ (a freed block is overwritten, so a use after free shows up).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { spawnSync, execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const zig = (() => { try { execFileSync(process.env.RUU_ZIG || 'zig', ['version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
+const cc = (() => { try { execFileSync('cc', ['--version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
+const skip = !zig || !cc || process.platform !== 'linux' ? { skip: 'needs zig, cc and linux (LD_PRELOAD)' } : {};
+const dir = mkdtempSync(join(tmpdir(), 'ruu-leak-sv-'));
+test.after(() => rmSync(dir, { recursive: true, force: true }));
+const mod = join(root, 'examples', 'demo', 'kitweb');
+let tracker = null;
+function trackerSo() {
+  if (!tracker) {
+    tracker = join(dir, 'mtrack_live.so');
+    execFileSync('cc', ['-shared', '-fPIC', '-O2', '-o', tracker, join(root, 'tools', 'leak', 'mtrack_live.c'), '-ldl']);
+  }
+  return tracker;
+}
+// Build tests/leak-minimal/<name>.ruu with its loop count set to n, run it under the tracker.
+function live(name, n) {
+  const src = readFileSync(join(root, 'tests', 'leak-minimal', `${name}.ruu`), 'utf8');
+  assert.ok(/i < 100 /.test(src), `${name} has the loop bound the test rewrites`);
+  const f = join(dir, `${name}_${n}.ruu`);
+  writeFileSync(f, src.replace('i < 100 ', `i < ${n} `));
+  const out = join(dir, `o_${name}_${n}`);
+  const b = spawnSync(process.execPath, [join(root, 'bin', 'ruu.js'), 'build', f, '-o', out, '--backend=llvm', `--module-root=${mod}`], { encoding: 'utf8' });
+  assert.equal(b.status, 0, b.stderr);
+  const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8', cwd: out, env: { ...process.env, LD_PRELOAD: trackerSo(), MALLOC_PERTURB_: '165', GFX_DIR: '.' } });
+  assert.equal(r.status, 0, `${name} ran: ${r.stderr}`);
+  const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
+  assert.ok(m, 'tracker printed a total');
+  return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout.trim() };
+}
+
+for (const name of ['returned_struct_vec', 'new_canvas_loop']) {
+  test(`${name}: live blocks and bytes do not grow with the iteration count`, { ...skip, timeout: 300000 }, () => {
+    const a = live(name, 100), b = live(name, 400);
+    assert.equal(b.blocks, a.blocks, `${name} holds ${b.blocks - a.blocks} more blocks after 300 more iterations`);
+    assert.equal(b.bytes, a.bytes, `${name} holds ${b.bytes - a.bytes} more bytes after 300 more iterations`);
+  });
+}
+
+test('a canvas borrowed into kitdraw::draw is freed (the borrow proof reads through the recursion)', { ...skip, timeout: 300000 }, () => {
+  const a = live('canvas_through_kitdraw', 100), b = live('canvas_through_kitdraw', 400);
+  // The program's own kit Box leaks a little per pass; a 100x100 canvas is 40,000+ B, so anything
+  // under 2,000 B per iteration means the canvas itself was freed.
+  assert.ok((b.bytes - a.bytes) / 300 < 2000, `${(b.bytes - a.bytes) / 300} B per iteration`);
+});
+
+// The other direction. The Vec reaches the struct, or escapes it, by a path the caller does not own.
+const NEG = [
+  ['struct_wraps_param_vec', '100200 2 2', 'the Vec came in as a parameter, so the callee owns it'],
+  ['borrow_stashes_field_NEG1', '500 7000 1000', 'a borrowed callee copies the field into another struct that outlives the call'],
+  ['borrow_pushes_field_NEG2', '500 700000 100', 'a borrowed callee pushes the field into a Vec that outlives the call'],
+];
+for (const [name, expected, why] of NEG) {
+  test(`${name}: not freed, right answer under MALLOC_PERTURB_ (${why})`, { ...skip, timeout: 300000 }, () => {
+    const a = live(name, 100);
+    assert.equal(a.out, expected, 'the program prints the right answer');
+    assert.ok(a.blocks >= 1, 'live count is not negative or empty');
+  });
+}
+
+// Control: the measurement itself catches a leak. struct_wraps_param_vec leaks by design (the
+// callee-owned parameter is not freed), so its live bytes must GROW between 100 and 400 iterations;
+// if this fails the equality tests above would pass on a tracker that measures nothing.
+test('control: a program that still leaks is seen as leaking by the same measurement', { ...skip, timeout: 300000 }, () => {
+  const a = live('struct_wraps_param_vec', 100), b = live('struct_wraps_param_vec', 400);
+  assert.ok(b.bytes > a.bytes + 1000000 && b.blocks > a.blocks, `live ${a.blocks}/${a.bytes} -> ${b.blocks}/${b.bytes}`);
+});
