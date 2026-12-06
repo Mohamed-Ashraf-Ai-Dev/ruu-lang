@@ -5,7 +5,7 @@
 // the opaque centre shows the sprite colour. A host render is not a device run.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync, readdirSync, writeFileSync, statSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync, readdirSync, writeFileSync, statSync, copyFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,26 @@ import { spawnSync } from 'node:child_process';
 const ZIG = process.env.RUU_ZIG;
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ruu = join(root, 'bin', 'ruu.js');
+
+// The vendored stb archives in the checkout are a local build artifact, not part of the tree: CI
+// builds them into compiler/backend/vendor/stb before any suite runs. stbLink() prefers that
+// directory over the per-user cache - the documented order - so a test that wants to watch the
+// cache has to move them aside and put them back, and a test that runs where they exist has to
+// expect them to answer. Watching the cache without doing this is watching a directory the build
+// never writes, and forbidding the archives outright forbids what the job itself just built.
+const STB_DIR = join(root, 'compiler/backend/vendor/stb');
+const stbPackageArchives = () => readdirSync(STB_DIR).filter((f) => /^libstb-.*\.a$/.test(f));
+function withoutPackageArchives(fn) {
+  const stash = mkdtempSync(join(tmpdir(), 'ruu-stbaside-'));
+  const moved = stbPackageArchives();
+  try {
+    for (const f of moved) { copyFileSync(join(STB_DIR, f), join(stash, f)); unlinkSync(join(STB_DIR, f)); }
+    return fn(moved);
+  } finally {
+    for (const f of moved) { copyFileSync(join(stash, f), join(STB_DIR, f)); }
+    rmSync(stash, { recursive: true, force: true });
+  }
+}
 
 test('the row blend behind img::blit has one source, shared by the runtime and the host seam', () => {
   const shim = readFileSync(join(root, 'fb/shim_env.c'), 'utf8');
@@ -62,32 +82,52 @@ test('the on-demand host stb archive is built for the baseline CPU, not the buil
 
 test('an android APK with img:: builds, and the shared draw code respects alpha', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
   const d = mkdtempSync(join(tmpdir(), 'ruu-img-'));
-  // The archive is built into a per-user cache, never the package directory (a global install is
-  // read-only). HOME is isolated too: stbCacheDirs() falls back to ~/.cache/ruu and then to a
-  // per-uid /tmp cache, so an archive left by an earlier build on this machine would be found
-  // there and the build would link it without ever writing the cache this test watches.
+  // stbLink() has two directions and this test now covers both, because the old version assumed
+  // the second one only and failed in CI, where the job builds the archives into the checkout
+  // before any suite runs.
   const cache = join(d, 'cache');
   const env = { ...process.env, RUU_CACHE_DIR: cache, TMPDIR: d, HOME: join(d, 'home'), XDG_CACHE_HOME: join(d, 'home', '.cache') };
   mkdirSync(join(d, 'home'), { recursive: true });
-  const b = spawnSync('node', [ruu, 'build', 'android', join(root, 'examples/android-image/main.ruu'), '--package=dev.ruu.image', '--name=RuuImage', '--type=debug-apk', `--out=${d}`], { env, encoding: 'utf8' });
-  assert.equal(b.status, 0, b.stdout + b.stderr);
-  // The APK is named from the package the command line passes, dev.ruu.image: the img0 truncation
-  // this used to expect came from an older package-name rule and made this line fail against a
-  // build that had produced the APK correctly.
-  assert.match(b.stdout, /apk built: .*dev\.ruu\.image-debug\.apk/);
-  // Per ABI, and the cache key is a hash of the build script and the sources, so it is read from
-  // the directory rather than written down here. The old assertion looked for libstb-android.a,
-  // the name from before the archives went per-ABI: it watched a filename the build had stopped
-  // producing, so it failed against a build that was doing exactly the right thing, and said the
-  // archive "was not built" when it had been built twice.
-  const stbKeys = readdirSync(join(cache, 'vendor')).filter((k) => k.startsWith('stb-'));
-  assert.equal(stbKeys.length, 1, `expected one stb cache key, got ${stbKeys.join(', ') || 'none'}`);
-  for (const abi of ['android-arm64', 'android-x86_64']) {
-    const a = join(cache, 'vendor', stbKeys[0], `libstb-${abi}.a`);
-    assert.ok(existsSync(a), `libstb-${abi}.a was built into the cache`);
-    assert.ok(statSync(a).size > 4096, `libstb-${abi}.a is too small to be the archive`);
+  const buildApk = (out) => spawnSync('node', [ruu, 'build', 'android', join(root, 'examples/android-image/main.ruu'), '--package=dev.ruu.image', '--name=RuuImage', '--type=debug-apk', `--out=${out}`], { env, encoding: 'utf8' });
+
+  // Direction 1, where the checkout carries the archives (CI, and any tree that ran build.sh): the
+  // package archive answers first and the build writes nothing, anywhere. The listing is compared
+  // before and after so this can only fire when a file appears during the build, and it names the
+  // file when one does.
+  const pkgBefore = readdirSync(STB_DIR).sort();
+  if (stbPackageArchives().length) {
+    const b = buildApk(join(d, 'pkg'));
+    assert.equal(b.status, 0, b.stdout + b.stderr);
+    // The APK is named from the package the command line passes, dev.ruu.image: the img0 truncation
+    // this used to expect came from an older package-name rule and made this line fail against a
+    // build that had produced the APK correctly.
+    assert.match(b.stdout, /apk built: .*dev\.ruu\.image-debug\.apk/);
+    const vend = join(cache, 'vendor');
+    assert.deepEqual(existsSync(vend) ? readdirSync(vend).filter((k) => k.startsWith('stb-')) : [], [],
+      'a package archive answered first, so the build must not have written the cache');
+    const appeared1 = readdirSync(STB_DIR).filter((f) => !pkgBefore.includes(f));
+    assert.deepEqual(appeared1, [], `the build wrote into the package directory: ${appeared1.join(', ')}`);
   }
-  assert.deepEqual(readdirSync(join(root, 'compiler/backend/vendor/stb')).filter((f) => /^libstb-.*\.a$/.test(f)), [], 'the package directory stayed untouched');
+
+  // Direction 2, always: with no package archive the build produces both ABIs into the cache, and
+  // still writes nothing into the package directory. Per ABI, and the cache key is a hash of the
+  // build script and the sources, so it is read from the directory rather than written down here.
+  withoutPackageArchives(() => {
+    const before = readdirSync(STB_DIR).sort();
+    const b = buildApk(join(d, 'cached'));
+    assert.equal(b.status, 0, b.stdout + b.stderr);
+    assert.match(b.stdout, /apk built: .*dev\.ruu\.image-debug\.apk/);
+    const vend = join(cache, 'vendor');
+    const stbKeys = existsSync(vend) ? readdirSync(vend).filter((k) => k.startsWith('stb-')) : [];
+    assert.equal(stbKeys.length, 1, `expected one stb cache key, got ${stbKeys.join(', ') || 'none'}`);
+    for (const abi of ['android-arm64', 'android-x86_64']) {
+      const a = join(vend, stbKeys[0], `libstb-${abi}.a`);
+      assert.ok(existsSync(a), `libstb-${abi}.a was built into the cache`);
+      assert.ok(statSync(a).size > 4096, `libstb-${abi}.a is too small to be the archive`);
+    }
+    const appeared2 = readdirSync(STB_DIR).filter((f) => !before.includes(f));
+    assert.deepEqual(appeared2, [], `the build wrote into the package directory: ${appeared2.join(', ')}`);
+  });
 
   const shim = join(d, 'shim_env.o');
   const cc = spawnSync(ZIG, ['cc', '-O2', '-c', join(root, 'fb/shim_env.c'), '-o', shim], { encoding: 'utf8' });
@@ -122,6 +162,10 @@ test('the archive the android link reads is the one the build wrote into the cac
   // against the build itself: a poisoned file at that path fails the build and is named in the
   // failure, and deleting it makes the next build write it again, so nothing outside the cache is
   // supplying it.
+  // A package archive answers before the cache - stbLink's documented order - so a test about what
+  // the cache supplies is only meaningful with the package archives out of the way, and the
+  // poisoned-cache half below can only fail on this side of the order.
+  withoutPackageArchives(() => {
   const d = mkdtempSync(join(tmpdir(), 'ruu-stbprov-'));
   try {
     const cache = join(d, 'cache');
@@ -148,4 +192,5 @@ test('the archive the android link reads is the one the build wrote into the cac
   } finally {
     rmSync(d, { recursive: true, force: true });
   }
+  });
 });
