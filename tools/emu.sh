@@ -410,8 +410,69 @@ sound_stage() {
   adb shell am force-stop dev.ruu.snd0 >/dev/null 2>&1 || true
 }
 
+# THE GAME, ON THE DEVICE. The artifact comes from the GPU lane and is not built from this tree, so
+# it lives in tests/fixtures pinned by sha256: an APK that changed under us would make every number
+# below describe a different program. The fixture is meant to disappear when that source lands in
+# the tree, and until then it is the only app here whose code is not in this checkout.
+#
+# It collects evidence rather than asserting strings it has never seen: the screenshot, the swap
+# counter and every sfx line the app printed. The one assertion is that a frame reached the screen,
+# because a black rectangle is the failure this stage exists to catch.
+game_stage() {
+  local apk="tests/fixtures/ruugame-0.5.0-x86_64-release.apk"
+  local want="6cea7901f5a197a6077319b34016d28504b9f230ec653878f1eded4b933811ff"
+  if [ ! -f "$apk" ]; then
+    echo "::warning::no game APK at $apk: the game render stage did not run, so the emulator rendering this game is UNPROVEN" | tee -a "$SHOTS/taps.txt"
+    return 0
+  fi
+  local got
+  got=$(sha256sum "$apk" 2>/dev/null | awk '{print $1}')
+  if [ "$got" != "$want" ]; then
+    echo "::error::the game fixture is not the artifact this stage was written for (want $want, got $got): refusing to install it" | tee -a "$SHOTS/taps.txt"
+    FAILED=1
+    return 1
+  fi
+  {
+    echo "== game: $apk"
+    echo "sha256 $got"
+  } | tee "$SHOTS/game.txt"
+  adb uninstall dev.ruu.game >/dev/null 2>&1 || true
+  if ! adb install -r "$apk" >>"$SHOTS/game.txt" 2>&1; then
+    echo "::error::the game APK did not install on this image; see $SHOTS/game.txt" | tee -a "$SHOTS/taps.txt"
+    dump_state dev.ruu.game game-fail
+    FAILED=1
+    return 1
+  fi
+  launch dev.ruu.game
+  if wait_for_log dev.ruu.game "gfx swap #1|mark frame 1" 180; then
+    echo "the game reported a presented frame" | tee -a "$SHOTS/game.txt"
+  else
+    echo "::warning::the game never reported a swap within 180s; the screenshot below is what was on screen" | tee -a "$SHOTS/game.txt"
+  fi
+  shoot dev.ruu.game game-1 0
+  sleep 15
+  shoot dev.ruu.game game-2-late 0
+  {
+    echo "== game logcat (ruu)"
+    adb logcat -d -s ruu:I 2>&1 | tail -150
+    echo "== game sfx and swap lines"
+    adb logcat -d -s ruu:I 2>&1 | grep -iE "sfx|catch|miss|loop|freed|swap|texture|score|lives" | tail -40
+  } > "$SHOTS/game-log.txt" 2>&1 || true
+  cp -f "$SHOTS/game-1.png" "$SHOTS/game.png" 2>/dev/null || true
+  local sz
+  sz=$(stat -c %s "$SHOTS/game.png" 2>/dev/null || echo 0)
+  echo "game.png: $sz bytes" | tee -a "$SHOTS/game.txt"
+  if [ "$sz" -lt 10000 ]; then
+    echo "::error::game.png is empty or missing ($sz bytes): the game did not draw" | tee -a "$SHOTS/taps.txt"
+    dump_state dev.ruu.game game-fail
+    FAILED=1
+  fi
+  adb shell am force-stop dev.ruu.game >/dev/null 2>&1 || true
+}
+
 image_stage
 sound_stage
+game_stage
 
 # SQLite round trip on the device. The Android archive is compiled freestanding against a
 # hand-written bionic ABI shim, and a wrong struct stat layout there once made every fstat()
