@@ -15,9 +15,12 @@
 import android;
 import channel;
 
+// The separator is explicit because a name can be a prefix of another: "work_cancel" and
+// "work_cancel periodic" are two different calls, and a reader matching on the name alone took the
+// second one's line as the first one's answer and reported a timeout as a pass.
 fn ok(name: string, good: bool, detail: string) -> string {
-  if good { return "ok " + name + " " + detail; }
-  return "FAIL " + name + " " + detail;
+  if good { return "ok " + name + " | " + detail; }
+  return "FAIL " + name + " | " + detail;
 }
 
 // One report line, out now. On Android print is a logcat write per call, so nothing is buffered;

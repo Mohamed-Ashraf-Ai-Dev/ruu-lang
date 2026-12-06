@@ -766,6 +766,13 @@ if want_check ruu_side; then
       else
         "$ADB" shell pm grant "$PKG" android.permission.CAMERA >/dev/null 2>&1 || true
         "$ADB" logcat -c >/dev/null 2>&1
+        # Stream the one tag into a file from before the app starts, rather than dumping the shared
+        # buffer every two seconds. A dump loses whatever the ring buffer has already wrapped, and
+        # the system spams this buffer hard enough that the first five steps of this program were
+        # gone by the time the program ended: the read then reported "no line at all" for calls that
+        # had answered. A stream to a file cannot lose a line it already took.
+        "$ADB" logcat -s ruu:* >"$OUT/ruu-side-logcat.txt" 2>/dev/null &
+        logcat_pid=$!
         "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode program >/dev/null 2>&1
         # Wait for the program's own last line rather than guessing how long the program takes: a
         # fixed sleep is a race with the device, and a lost race looks exactly like a broken wrapper.
@@ -774,10 +781,11 @@ if want_check ruu_side; then
         while [ "$waited" -lt 60 ]; do
           sleep 2
           waited=$((waited+2))
-          "$ADB" logcat -d >"$OUT/ruu-side-logcat.txt" 2>/dev/null || true
           got=$(grep -a "ruu-side ok" "$OUT/ruu-side-logcat.txt" | head -1)
           [ -n "$got" ] && break
         done
+        kill "$logcat_pid" >/dev/null 2>&1 || true
+        wait "$logcat_pid" 2>/dev/null || true
         shot ruu-side
         if [ -z "$got" ]; then
           tail3=$(grep -a " ruu " "$OUT/ruu-side-logcat.txt" 2>/dev/null | tail -3 | tr '\n' ' ')
@@ -787,9 +795,11 @@ if want_check ruu_side; then
         fi
         # Every call the program made reports its own verdict; a FAIL line names the one that broke.
         for name in "work_periodic 15" "work_periodic 5 refused" "work_enqueue" "work_list" "work_cancel" "back_take on" "back_take off" "sensor_watch" "sensor_read" "sensor_stop" "screen_keep_on on" "screen_keep_on off" "notify" "clipboard" "vibrate" "gps" "record" "camera_open" "camera_seq" "camera_grab" "camera_still" "camera_close"; do
-          line=$(grep -a -F "ok $name" "$OUT/ruu-side-logcat.txt" | head -1)
+          # The " | " is the name boundary: matching "ok work_cancel" alone also matches
+          # "ok work_cancel periodic", which reported a real timeout as a pass.
+          line=$(grep -a -F "ok $name |" "$OUT/ruu-side-logcat.txt" | head -1)
           if [ -n "$line" ]; then pass "ruu_side: $name"; else
-            bad=$(grep -a -F "FAIL $name" "$OUT/ruu-side-logcat.txt" | head -1)
+            bad=$(grep -a -F "FAIL $name |" "$OUT/ruu-side-logcat.txt" | head -1)
             if [ -n "$bad" ]; then fail "ruu_side: $name ($bad)"; else fail "ruu_side: $name (no line at all)"; fi
           fi
         done
