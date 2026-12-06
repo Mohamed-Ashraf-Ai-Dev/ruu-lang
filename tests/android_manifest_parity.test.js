@@ -102,6 +102,20 @@ test('the location family is declared as a pair', () => {
   assert.ok(need.permissions.includes('android.permission.ACCESS_COARSE_LOCATION'));
 });
 
+test('both manifests declare exactly what was asked for plus what a channel needs, and nothing else', () => {
+  // not_declared is a state the program can report, so the declaration set has to be exactly the
+  // intended one: an accidental extra declaration turns a truthful not_declared into a denial the
+  // user is blamed for, and a missing one turns a real denial into our bug.
+  const need = wrapperNeeds(new Set(Object.keys(CHANNEL_NEEDS)));
+  const asked = ['android.permission.CAMERA'];
+  const spec = { ...SPEC, permissions: [...asked, ...need.permissions], services: need.services, receivers: need.receivers };
+  const expected = [...new Set([...asked, ...need.permissions])].sort();
+  const apk = apkPermissions(writeManifest(spec)).map((p) => p.name);
+  const aab = aabPermissions(readAabManifest(writeManifestPb(spec))).map((p) => p.name);
+  assert.deepEqual(apk, expected, 'the APK declares the asked-for permissions and the channel needs');
+  assert.deepEqual(aab, expected, 'and so does the AAB');
+});
+
 test('every permission a channel needs reaches both manifests', () => {
   const need = wrapperNeeds(new Set(Object.keys(CHANNEL_NEEDS)));
   const spec = { ...SPEC, permissions: need.permissions, services: need.services, receivers: need.receivers };
