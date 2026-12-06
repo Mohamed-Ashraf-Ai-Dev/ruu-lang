@@ -2710,8 +2710,12 @@ function ensureBearsslArchive(target) {
 // Vendored stb_image (img:: decode): always linked; gc-sections drops it when unused.
 const STB_DIR = new URL('./vendor/stb/', import.meta.url);
 const FB_BLEND_ROW_SRC = readFileSync(new URL('./fbrow/blend_row.h', import.meta.url), 'utf8');
+// RUU_STB_CACHE_ONLY=1 skips the package directory and reads the cache only. A checkout that ran
+// build.sh (CI does, for the device archives) always finds its archive there first, so the cache
+// path never runs on it; a test of the cache sets this to make that path the one under test.
 function stbLink(target) {
-  const a = vendorArchive(STB_DIR, 'libstb', target) ?? stbCachedArchive(target);
+  const packaged = process.env.RUU_STB_CACHE_ONLY === '1' ? null : vendorArchive(STB_DIR, 'libstb', target);
+  const a = packaged ?? stbCachedArchive(target);
   return a ? [a] : [];
 }
 // stb_image is one C file that compiles in about a second and its archives are not committed, so a
