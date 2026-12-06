@@ -1615,3 +1615,29 @@ jobs:
             echo "::error::the cursive chain fixture exercised no chain, so it proves nothing about the RightToLeft half of the flag"
             exit 1
           }
+
+      # The step above judges the gate's MODEL of the font. This one judges the SHAPER: the build
+      # shapes the same four glyphs itself and its positions and advances are compared with the
+      # same committed HarfBuzz table. Blocking, not advisory - a model that agrees with HarfBuzz
+      # while the shaper misplaces the chain is exactly the state this step exists to end.
+      - name: "Cursive chain fixture: the build must place a chain where HarfBuzz does"
+        run: |
+          set -euo pipefail
+          raw="$RUNNER_TEMP/chain_build.out"
+          dump="$RUNNER_TEMP/chain_build_dump.txt"
+          out="$RUNNER_TEMP/chain_build_check.out"
+          node bin/ruu.js run examples/kit-demo-ar/chainpos.ruu > "$raw" 2>&1
+          grep -E '^(G|P) ' "$raw" > "$dump"
+          set +e
+          python3 tools/arabic_cursive_chain.py --build "$dump" > "$out" 2>&1
+          code=$?
+          set -e
+          cat "$out"
+          {
+            echo ""
+            echo "### Cursive chain: the build against HarfBuzz"
+            echo '```'
+            cat "$out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"

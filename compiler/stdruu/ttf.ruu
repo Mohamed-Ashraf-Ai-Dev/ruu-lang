@@ -1020,11 +1020,37 @@ pub fn gpos_place(f: &Font, gids: &Vec<int64>, px: int64, rtl: bool) -> PosLay {
     }
     k -= 1;
   }
+  // What a join does to the advance, in HarfBuzz's order (CursivePosFormat1.hh,
+  // apply_cursive_attachment, the RightToLeft branch): the child - the earlier glyph, with the
+  // flag set - gives up as much advance as its exit anchor sits past its own origin and carries
+  // the same amount as a negative x offset; the parent's advance becomes its own entry anchor's
+  // x. The link then meets on its own, which is what a chain needs: with the font's own advances
+  // every link missed by the entry anchor's x and the line came out too wide.
+  // HarfBuzz's LTR branch is a different pair of formulas; LTR keeps the correction pass below.
+  var cxo: Vec<int64> = Vec::new();
+  k = 0;
+  while k < n {
+    cxo.push(0);
+    adv[k as uint64] = advance_fp(f, gids[k as uint64], px) + scale_fp(f, a.xadv[k as uint64], px);
+    k += 1;
+  }
+  if rtl {
+    k = 1;
+    while k < n {
+      if a.cur[k as uint64] == k - 1 {
+        let i = k - 1;
+        let d = scale_fp(f, a.cex[k as uint64], px) + cxo[i as uint64];
+        adv[i as uint64] = adv[i as uint64] - d;
+        cxo[i as uint64] = cxo[i as uint64] - d;
+        adv[k as uint64] = scale_fp(f, a.cenx[k as uint64], px) + cxo[k as uint64];
+      }
+      k += 1;
+    }
+  }
   var cum: int64 = 0;
   k = 0;
   while k < n {
-    let av = advance_fp(f, gids[k as uint64], px) + scale_fp(f, a.xadv[k as uint64], px);
-    adv[k as uint64] = av;
+    let av = adv[k as uint64];
     xpl[k as uint64] = scale_fp(f, a.xpl[k as uint64], px);
     if rtl { cum += av; }
     let bb = a.att[k as uint64];
@@ -1032,23 +1058,25 @@ pub fn gpos_place(f: &Font, gids: &Vec<int64>, px: int64, rtl: bool) -> PosLay {
       x[k as uint64] = x[bb as uint64] + adx[k as uint64];
       y[k as uint64] = y[bb as uint64] - ady[k as uint64] + cy[k as uint64];
     } else {
-      if rtl { x[k as uint64] = 0 - cum + xpl[k as uint64]; }
+      if rtl { x[k as uint64] = 0 - cum + xpl[k as uint64] + cxo[k as uint64]; }
       else { x[k as uint64] = cum + xpl[k as uint64]; }
       y[k as uint64] = cy[k as uint64] - scale_fp(f, a.ypl[k as uint64], px);
     }
     if !rtl { cum += av; }
     k += 1;
   }
-  var sx: int64 = 0;
-  k = 0;
-  while k < n {
-    if k > 0 && a.cur[k as uint64] == k - 1 {
-      let par = k - 1;
-      sx += (x[par as uint64] + scale_fp(f, a.cex[k as uint64], px)
-             - scale_fp(f, a.cenx[k as uint64], px)) - x[k as uint64];
+  if !rtl {
+    var sx: int64 = 0;
+    k = 0;
+    while k < n {
+      if k > 0 && a.cur[k as uint64] == k - 1 {
+        let par = k - 1;
+        sx += (x[par as uint64] + scale_fp(f, a.cex[k as uint64], px)
+               - scale_fp(f, a.cenx[k as uint64], px)) - x[k as uint64];
+      }
+      x[k as uint64] = x[k as uint64] + sx;
+      k += 1;
     }
-    x[k as uint64] = x[k as uint64] + sx;
-    k += 1;
   }
   return PosLay { x: x, y: y, adv: adv, w: cum, xpl: xpl, att: a.att, adx: adx, ady: ady };
 }
