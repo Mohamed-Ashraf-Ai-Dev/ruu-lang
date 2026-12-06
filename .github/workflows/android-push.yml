@@ -57,7 +57,22 @@ jobs:
           mkdir -p logs shots
           yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           "$SDK/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "emulator" "$SYSIMG" > logs/sdkmanager.txt 2>&1 || { tail -30 logs/sdkmanager.txt; exit 1; }
-          echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n emu -k "$SYSIMG" --device pixel_5 --force
+          # The AVD has to exist where the emulator looks for it, and something has to check that it
+          # does. Run 47645804063 died at 12:10:08Z with "Unknown AVD name [emu] ... there is no file
+          # emu.ini in $HOME/.android/avd" after polling for a device for the full 20 minutes:
+          # avdmanager printed "Auto-selecting single ABI x86_64" and no "AVD created", and nothing in
+          # this step tested for the AVD, so the step reported success.
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n emu -k "$SYSIMG" --device pixel_5 --force > logs/avdmanager.txt 2>&1 || true
+          cat logs/avdmanager.txt || true
+          if ! "$SDK/emulator/emulator" -list-avds 2>/dev/null | grep -qx emu; then
+            echo "::error::avdmanager did not create the AVD, so the emulator has nothing to boot; its output is above and in logs/avdmanager.txt"
+            ls -la "$ANDROID_AVD_HOME" || true
+            exit 1
+          fi
+          echo "avd present: $("$SDK/emulator/emulator" -list-avds 2>/dev/null | tr '\n' ' ')"
           asset_url=$(curl -fsSL -H "Authorization: Bearer ${{ github.token }}" -H 'Accept: application/vnd.github+json' \
             "${{ github.api_url }}/repos/${{ github.repository }}/releases/tags/$RELEASE_TAG" \
             | jq -r --arg n "$ASSET" '.assets[]? | select(.name==$n) | .url' | head -1)
@@ -71,37 +86,57 @@ jobs:
           set -uo pipefail
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
-          "$SDK/emulator/emulator" -avd emu -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back none > logs/emulator.log 2>&1 &
-          # Every adb call is wrapped in timeout: `adb shell` blocks forever when the device is not
-          # answering, and run 47644951309 sat in this loop for 11 minutes because the loop's own
-          # command never returned, so the counter never advanced and the cap never fired.
-          i=0
-          until [ "$(timeout 10 adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; do
-            i=$((i+1))
-            if [ $((i % 15)) -eq 0 ]; then echo "still booting after ~$((i*4))s: $(timeout 10 adb devices | tr '\n' ' ')"; fi
-            if [ "$i" -ge 300 ]; then echo "::error::emulator did not report sys.boot_completed within 20 minutes"; tail -40 logs/emulator.log; exit 1; fi
-            sleep 4
+          # -feature -Vulkan is what makes this image boot: ci.yml's device-tests job carries it and
+          # its own comment records that the emulator was unusable without it.
+          "$SDK/emulator/emulator" -avd emu -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -feature -Vulkan -camera-back none > logs/emulator.log 2>&1 &
+          emu_pid=$!
+          # Bounded on wall clock, not on iterations. Run 47645804063's loop counted 300 iterations of
+          # `timeout 10 adb` plus a 4 second sleep and called that "20 minutes": a bound expressed in
+          # the wrong unit is not a bound. It also watches the emulator's pid, because in that run the
+          # emulator had already exited with "Unknown AVD name [emu]" and the loop went on polling for
+          # a device that was never going to exist.
+          BOOT_LIMIT=900
+          boot_start=$SECONDS
+          while :; do
+            if ! kill -0 "$emu_pid" 2>/dev/null; then
+              echo "::error::the emulator process exited before a device came up; its log follows"
+              tail -40 logs/emulator.log || true
+              exit 1
+            fi
+            if [ "$(timeout 10 adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+              break
+            fi
+            elapsed=$((SECONDS - boot_start))
+            if [ $((elapsed % 30)) -lt 5 ]; then
+              echo "booting: ${elapsed}s elapsed; $(timeout 10 adb devices | tr '\n' ' ')"
+            fi
+            if [ "$elapsed" -ge "$BOOT_LIMIT" ]; then
+              echo "::error::no sys.boot_completed within ${BOOT_LIMIT}s of wall clock; the emulator log follows"
+              tail -60 logs/emulator.log || true
+              exit 1
+            fi
+            sleep 5
           done
-          echo "booted in ~$((i*4))s"
+          echo "booted after ${SECONDS}s of wall clock"
           j=0
           until timeout 10 adb -s emulator-5554 shell pm path android 2>/dev/null | grep -q '^package:'; do
             j=$((j+1)); [ "$j" -ge 60 ] && { echo "::error::the package manager never answered after boot"; exit 1; }; sleep 2
           done
-          adb -s emulator-5554 shell pm list packages | grep -i 'push\|ruu' | tee logs/packages.txt || true
 
       - name: Install and launch the app
         run: |
           set -uo pipefail
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"; export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
-          adb -s emulator-5554 install -r app.apk | tee logs/install.txt
+          timeout 300 adb -s emulator-5554 install -r app.apk | tee logs/install.txt
           grep -q Success logs/install.txt || { echo "::error::the APK did not install"; exit 1; }
-          PKG=$(adb -s emulator-5554 shell pm list packages | tr -d '\r' | sed 's/package://' | grep -i 'ruu' | head -1)
+          PKG=$(timeout 30 adb -s emulator-5554 shell pm list packages | tr -d '\r' | sed 's/package://' | grep -i 'ruu' | head -1)
           test -n "$PKG" || PKG=dev.ruu.push
           echo "PKG=$PKG" >> "$GITHUB_ENV"
-          adb -s emulator-5554 logcat -c
-          adb -s emulator-5554 shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > logs/launch.txt 2>&1 || true
+          timeout 30 adb -s emulator-5554 logcat -c
+          timeout 60 adb -s emulator-5554 shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > logs/launch.txt 2>&1 || true
           sleep 8
-          adb -s emulator-5554 exec-out screencap -p > shots/launch.png || true
+          timeout 60 adb -s emulator-5554 exec-out screencap -p > shots/launch.png || true
 
       - name: Read the FCM token
         run: |
@@ -109,11 +144,11 @@ jobs:
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"; export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
           TOKEN=""
           for _ in $(seq 1 60); do
-            TOKEN=$(adb -s emulator-5554 logcat -d 2>/dev/null | tr -d '\r' | grep -o 'TOKEN=[^ ]*' | tail -1 | cut -d= -f2-)
+            TOKEN=$(timeout 30 adb -s emulator-5554 logcat -d 2>/dev/null | tr -d '\r' | grep -o 'TOKEN=[^ ]*' | tail -1 | cut -d= -f2-)
             [ -n "$TOKEN" ] && break
             sleep 2
           done
-          adb -s emulator-5554 logcat -d > logs/logcat-token.txt 2>/dev/null || true
+          timeout 30 adb -s emulator-5554 logcat -d > logs/logcat-token.txt 2>/dev/null || true
           if [ -z "$TOKEN" ]; then
             echo "== NO TOKEN: no TOKEN= line from the app within 120s"
             grep -iE 'firebase|fcm|play services|GooglePlayServices|FirebaseApp|token' logs/logcat-token.txt | tail -30 || true
@@ -130,11 +165,11 @@ jobs:
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"; export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
           echo "waiting up to 20 minutes for a notification carrying: $NOTIFY_TEXT"
           for i in $(seq 1 120); do
-            adb -s emulator-5554 shell dumpsys notification --noredact > logs/shade.txt 2>/dev/null || true
+            timeout 30 adb -s emulator-5554 shell dumpsys notification --noredact > logs/shade.txt 2>/dev/null || true
             if grep -qi -- "$NOTIFY_TEXT" logs/shade.txt; then
               echo "PASS: the notification is in the shade with the expected text"
               grep -i -- "$NOTIFY_TEXT" logs/shade.txt | head -5
-              adb -s emulator-5554 exec-out screencap -p > shots/notification.png || true
+              timeout 60 adb -s emulator-5554 exec-out screencap -p > shots/notification.png || true
               exit 0
             fi
             sleep 10
@@ -142,7 +177,7 @@ jobs:
           echo "== FAIL: 20 minutes passed and no notification carrying '$NOTIFY_TEXT' appeared"
           echo "== what the shade did hold (first 40 lines):"
           head -40 logs/shade.txt || true
-          adb -s emulator-5554 exec-out screencap -p > shots/no-notification.png || true
+          timeout 60 adb -s emulator-5554 exec-out screencap -p > shots/no-notification.png || true
           echo "::error::no notification in the shade after 20 minutes; the shade dump and the screenshot are in the artifact"
           exit 1
 
