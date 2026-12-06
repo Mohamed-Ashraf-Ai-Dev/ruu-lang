@@ -92,46 +92,47 @@ if (stray) {
 }
 
 // A misspelled flag is just as silent: `--alllow=fs.read` grants nothing and tells no one.
-// Every flag must be one of these names (with `=<value>` where the usage line shows one).
-const KNOWN_FLAGS = new Set(['-v', '-h', '--help', '--wasm', '--report-gate', '--full-bleed',
-  '--version', '--emit-ir', '--emit-ir=raw',
-  '--backend', '--out', '--mode', '--lto', '--target', '--jni-class', '--android-gfx', '--link',
-  '--check', '--quiet', '--deps-only', '--advisories',
-  '--allow', '--fs-root', '--fs-open', '--cap', '--net-allow', '--module-root',
-  '--registry', '--rev', '--name', '--port',
-  '--package', '--icon', '--permission', '--type', '--keystore', '--key-alias', '--keystore-pass-file', '--version-code', '--version-name', '--cn', '--alias', '--force',
-  '--include-dependencies', '--test-steps', '--test-timeout-ms', '--warn', '--links', '--queries',
-  // Documented in the android build's usage line and rejected here until the AAB audit: a flag the
-  // usage line offers and the parser refuses is a feature nobody can reach from the command line.
-  '--no-fullscreen', '--soft-input', '--allow-backup', '--no-allow-backup', '--large-heap',
-]);
-const NO_VALUE_FLAGS = new Set(['-v', '-h', '--help', '--wasm', '--version', '--lto', '--check', '--quiet', '--deps-only', '--fs-open', '--include-dependencies', '--android-gfx', '--no-fullscreen', '--report-gate', '--full-bleed', '--force', '--warn', '--allow-backup', '--no-allow-backup', '--large-heap']);
+// One table, one parser. The usage text, the three checks below and tests/cli_flags.test.js all read
+// this list, so a flag cannot be documented in one place and refused in another. That drift is what
+// hid --allow-backup, --large-heap and --soft-input from the command line for three releases: the
+// usage line offered them and the parser answered "unknown option".
+const FLAGS = {
+  // a switch: no value, and `--name=<anything>` is refused
+  switch: ['-v', '-h', '--help', '--wasm', '--version', '--emit-ir', '--lto', '--check', '--quiet',
+    '--deps-only', '--fs-open', '--include-dependencies', '--android-gfx', '--no-fullscreen',
+    '--report-gate', '--full-bleed', '--force', '--warn', '--allow-backup', '--no-allow-backup', '--large-heap'],
+  // a value flag: written `--name=<value>`, and a bare `--name` is refused by name
+  value: ['--backend', '--out', '--mode', '--target', '--jni-class', '--link', '--advisories', '--allow',
+    '--fs-root', '--cap', '--net-allow', '--module-root', '--registry', '--rev', '--name', '--port',
+    '--package', '--icon', '--permission', '--type', '--keystore', '--key-alias', '--keystore-pass-file',
+    '--version-code', '--version-name', '--cn', '--alias', '--test-steps', '--test-timeout-ms',
+    '--links', '--queries', '--soft-input'],
+  // exact spellings that carry their value in the flag itself
+  literal: ['--emit-ir=raw'],
+};
+const SWITCH_FLAGS = new Set(FLAGS.switch);
+const VALUE_FLAGS = new Set(FLAGS.value);
+const KNOWN_FLAGS = new Set([...FLAGS.switch, ...FLAGS.value, ...FLAGS.literal]);
 for (const f of flags) {
-  const name = f.includes('=') ? f.slice(0, f.indexOf('=')) : f;
+  if (FLAGS.literal.includes(f)) continue;
+  const eq = f.indexOf('=');
+  const name = eq < 0 ? f : f.slice(0, eq);
   if (!KNOWN_FLAGS.has(name) && !KNOWN_FLAGS.has(f)) {
     console.error(`ruu: unknown option ${name}`);
     console.error('       flags are written --name=<value>; see `ruu` for the list');
     process.exit(2);
   }
-  if (f.endsWith('=') && ['--out', '--backend', '--target', '--mode', '--registry', '--rev', '--name', '--fs-root', '--link', '--jni-class', '--port', '--test-steps', '--test-timeout-ms'].includes(name)) {
-    console.error(`ruu: ${name} needs a value, as ${name}=<value>`);
-    process.exit(2);
-  }
-  if (f.includes('=') && NO_VALUE_FLAGS.has(name)) {
-    console.error(`ruu: ${name} takes no value`);
-    process.exit(2);
-  }
   // A value flag written with a space (`--net-allow example.com`) parses as a bare switch plus a
-  // stray positional: the value is silently dropped and the program runs with no grant at all.
-  // Refuse the space form by name instead of ignoring it.
-  const VALUE_FLAGS = new Set(['--out', '--backend', '--target', '--mode', '--registry', '--rev', '--name', '--fs-root', '--link', '--jni-class', '--port', '--test-steps', '--test-timeout-ms',
-    '--net-allow', '--cap', '--allow', '--module-root', '--advisories', '--package', '--keystore', '--key-alias', '--keystore-pass-file', '--version-code', '--version-name', '--cn', '--alias', '--icon', '--permission', '--type', '--links', '--queries', '--soft-input']);
-  if (!f.includes('=') && VALUE_FLAGS.has(f)) {
-    console.error(`ruu: ${f} needs a value, as ${f}=<value>`);
+  // stray positional: the value is silently dropped and the program runs with no grant at all, so
+  // the space form and the empty form are refused by name instead of ignored.
+  // `--allow=` with nothing after it is not an empty value: it is the deny-all grant, and the
+  // capability tests run on it. Every other value flag needs something after the `=`.
+  if (VALUE_FLAGS.has(name) && (eq < 0 || (eq === f.length - 1 && name !== '--allow'))) {
+    console.error(`ruu: ${name} needs a value, as ${name}=<value>`);
     process.exit(2);
   }
-  if (!f.includes('=') && !NO_VALUE_FLAGS.has(name) && !KNOWN_FLAGS.has(f)) {
-    console.error(`ruu: ${name} needs a value, as ${name}=<value>`);
+  if (SWITCH_FLAGS.has(name) && eq >= 0) {
+    console.error(`ruu: ${name} takes no value`);
     process.exit(2);
   }
 }

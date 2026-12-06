@@ -25,6 +25,16 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   knew them would have demanded `--large-heap=<something>`. All five parse now, a value on a switch
   is refused by name, and a test runs the real command line with each documented switch.
 
+- **A flag the usage text offers is a flag the parser accepts, and a test now says so.** The five
+  android switches fixed above were one instance of a class: three hand-maintained lists
+  (`KNOWN_FLAGS`, `NO_VALUE_FLAGS` and a value list built inside the loop) decided what the command
+  line accepted, and nothing compared them with what the help printed. They are now one table,
+  `FLAGS`, with switches, value flags and literal spellings; `tests/cli_flags.test.js` runs the real
+  CLI, reads every usage block it prints, extracts every advertised flag and asserts both directions
+  for each one: the documented form is accepted, and the wrong form is refused by name (`--flag`
+  without a value, `--flag=x` on a switch). Adding a flag to a usage line without teaching the
+  parser about it turns that test red.
+
 - **A console transcript is a session the build runs.** The shell sessions on
   `docs/REFERENCE.md` and `docs/PACKAGES.md` (`$ ruu run hello.ruu` and the text under it) were the
   last place a page could show a command nothing executed. `tests/docs_transcripts.test.js` now
