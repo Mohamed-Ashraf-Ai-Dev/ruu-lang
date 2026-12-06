@@ -1019,17 +1019,15 @@ jobs:
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d  # v2.38.0
         with:
           api-level: 34
-          # google_atd, not google_apis. Run 47598421268 lost a night to an image problem: the Pixel
-          # Launcher ANR'd on a wedged emulator, its dialog took the focus, and twenty product
-          # assertions were read against a frozen screen. An ATD image has no launcher to ANR, no
-          # SystemUI, no Google apps and no animations, which is what it exists for: it removes the
-          # things that stall on a runner without a GPU. Google publishes it for API 34 x86_64, so
-          # the target API does not move (system-images;android-34;google_atd;x86_64).
-          #
-          # What it costs, so the next verdict is read correctly: the image has no Settings app, so
-          # the one check that drives Settings (files_permission) cannot run here; ci-device-run.sh
-          # leaves it out and says so in the log rather than reporting it as a product failure.
-          target: google_atd
+          # google_apis, not google_atd. The ATD image was tried in run 47600469541 and it cannot run
+          # what we build: it boots (19.9s, home is com.android.fakesystemapp/EmptyHomeActivity, so no
+          # launcher to ANR) and then refuses the APK with
+          #   INSTALL_FAILED_NO_MATCHING_ABIS: Failed to extract native libraries, res=-113
+          # because the APK carries lib/arm64-v8a/libprogram.so and nothing else, google_atd is x86_64
+          # with no arm64 translation, and google_apis is the image whose abilist is x86_64,arm64-v8a
+          # and which installs it. Swapping the image needs an x86_64 .so in the APK first, which is a
+          # build change, not a workflow one.
+          target: google_apis
           arch: x86_64
           profile: pixel_6
           disable-animations: true
