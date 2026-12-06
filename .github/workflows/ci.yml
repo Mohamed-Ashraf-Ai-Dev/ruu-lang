@@ -886,7 +886,7 @@ jobs:
       # The android-examples job builds one APK per example. The bridge script drives the wrapper
       # through the channel, so the default is the bridge demo (dev.ruu.apib), overridable per
       # dispatch with an example name or an examples/ path.
-      DEVICE_TEST_EXAMPLE: ${{ inputs.device-test-example || 'examples/androidapi' }}
+      DEVICE_TEST_EXAMPLE: ${{ inputs.device-test-example || 'examples/bridge-device' }}
     steps:
       - uses: actions/checkout@v4
 
