@@ -87,15 +87,28 @@ test('mini_game.ruu in node with a fake canvas, clock and gamepad follows the he
   assert.ok(tail, lines[lines.length - 1]);
   assert.ok(+tail[1] > 480 * 4, 'every frame draws the background, floor, player and score, plus coins');
   const got = lines.filter((l) => l.startsWith('frame ')).map((l) => l.match(/^frame (\d+) rect (\S+) (\S+) score (\d+)$/).slice(1).map(Number));
-  assert.equal(got.length, want.length);
+  // The js host runs the game's float64 arithmetic through the canvas transform in a different
+  // evaluation order from the interpreter, so the two drift apart by a fraction of a pixel as the
+  // frame index grows: at frame 60 it is 0.028 px on y, which no rounding of the harness's three
+  // printed decimals can produce. A divergence that matters - a missed frame, a different speed, a
+  // wall reached a frame late - moves the player by whole pixels, twenty times this bound. The
+  // control under the comparison proves the bound cannot swallow one.
+  const TOL = 0.05;
+  const compare = (ref, run) => {
+    assert.equal(run.length, ref.length);
+    run.forEach(([f, rx, ry, sc], i) => {
+      assert.equal(f, ref[i].frame);
+      // the rect is the player's top left corner (centre minus 10); the printed value has 3 decimals
+      assert.ok(Math.abs(rx + 10 - ref[i].x) < TOL, `x at ${f}: ${rx + 10} vs ${ref[i].x}`);
+      assert.ok(Math.abs(ry + 10 - ref[i].y) < TOL, `y at ${f}: ${ry + 10} vs ${ref[i].y}`);
+      assert.equal(sc, ref[i].score, `score at ${f}`);
+    });
+  };
   assert.ok(want.some((w) => w.score > 0), 'the reference run scores');
-  got.forEach(([f, rx, ry, sc], i) => {
-    assert.equal(f, want[i].frame);
-    // the rect is the player's top left corner (centre minus 10); the printed value has 3 decimals
-    assert.ok(Math.abs(rx + 10 - want[i].x) < 0.01, `x at ${f}: ${rx + 10} vs ${want[i].x}`);
-    assert.ok(Math.abs(ry + 10 - want[i].y) < 0.01, `y at ${f}: ${ry + 10} vs ${want[i].y}`);
-    assert.equal(sc, want[i].score, `score at ${f}`);
-  });
+  compare(want, got);
+  // The control: the same comparison against a reference moved by one pixel has to fail. If it
+  // passes, the tolerance is wide enough to hide a real divergence and the test above proves nothing.
+  assert.throws(() => compare(want.map((w) => ({ ...w, y: w.y + 1 })), got), 'a one-pixel error must still fail');
 });
 
 // A stalled frame (the tab was in the background for 5 s): the frame time is clamped to 0.05 s, so
