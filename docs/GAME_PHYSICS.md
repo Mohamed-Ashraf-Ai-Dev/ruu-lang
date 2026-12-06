@@ -130,6 +130,25 @@ rebuild. The interval costs exactly 3,920 bytes per broadphase candidate pair at
 measured - 342 candidates 1,340,656 bytes, 712 candidates 2,791,056, 1,482 candidates 5,809,456, all
 3,920.0 a candidate - so it is a fixed per-call cost on the narrowphase path, not a structure that
 grows with the scene.
+
+Inside one call to `collide_pair`, read after each statement (wasm, first candidate, both bodies
+boxes). Seven blocks, all of them struct copies, none of them sixteen bytes:
+
+| statement | bytes held after it | block |
+| --- | --- | --- |
+| `let ba = w.bodies[a]` | +240 | Body |
+| `let bb = w.bodies[b]` | +224 | Body |
+| `let sa = w.shapes[..]` | +320 | Shape |
+| `let sb = w.shapes[..]` | +320 | Shape |
+| `let pa = poly_world(&ba, &sa)` | +928 | Poly, three times over: the local, the return copy, the binding |
+| `let pb = poly_world(&bb, &sb)` | +928 | Poly, three times over |
+| `let m = man_poly_poly(pa, pb)` | +528 | Man |
+| the call | +3,488 | |
+
+So the rebuild interval is not a collection and not a Vec header: it is seven struct bindings a
+call, and two of them are a `Poly` copied three times to travel through `poly_world`. Every one of
+those is a clone a scope-end free would reclaim, which is what the compiler lane's per-binding fix
+does.
 | collide_pair | 4 | Body 2, Shape 2 | pair per step |
 | update_sleep | 4 | Joint 1, Body 3 | body per step |
 | step | 4 | Body 2, Shape 2 | step |
