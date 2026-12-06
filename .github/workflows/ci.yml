@@ -976,8 +976,17 @@ jobs:
             done
           fi
           if [ -z "$emu" ]; then
-            echo "::warning::no emulator binary on this runner yet (the action installs one); skipping the accelerator check, the KVM gate and the udev rule above are what this run has"
-            exit 0
+            # The runner image has no emulator until something installs it, and the emulator action
+            # installs it after this step. Install it here instead of skipping the check: a skipped
+            # check is not a passed one, and this step exists to fail before a boot, not after it.
+            yes | "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager" --install emulator --channel=0 >/dev/null 2>&1 || true
+            for c in "${ANDROID_HOME:-}/emulator/emulator" "${ANDROID_SDK_ROOT:-}/emulator/emulator" /usr/local/lib/android/sdk/emulator/emulator; do
+              if [ -x "$c" ]; then emu="$c"; break; fi
+            done
+          fi
+          if [ -z "$emu" ]; then
+            echo "::error::no emulator binary could be installed on this runner, so the accelerator cannot be checked"
+            exit 1
           fi
           out=$("$emu" -accel-check 2>&1) || true
           echo "$out"
@@ -1000,94 +1009,16 @@ jobs:
           # into a 600-second timeout.
           disable-linux-hw-accel: false
           emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect
-          script: |
-            set -u
-            out="$RUNNER_TEMP/device"
-            mkdir -p "$out/screenshots" "$out/files"
-            apk="${{ steps.apk.outputs.apk }}"
-            pkg="${{ steps.apk.outputs.pkg }}"
-            adb wait-for-device
-            adb root >/dev/null 2>&1 || true
-            adb wait-for-device
-
-            echo "== installing $apk"
-            if ! adb install -r "$apk"; then
-              echo "::error::adb install failed for $apk"
-              adb logcat -d > "$out/logcat.txt" 2>/dev/null || true
-              exit 1
-            fi
-
-            echo "== launching $pkg"
-            if ! adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; then
-              act=$(adb shell cmd package resolve-activity --brief "$pkg" 2>/dev/null | tail -1 | tr -d '\r')
-              if [ -n "$act" ]; then adb shell am start -n "$act" >/dev/null 2>&1 || true; fi
-            fi
-            sleep 5
-            if [ -z "$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')" ]; then
-              echo "::error::$pkg is not running five seconds after launch: it either crashed or never started"
-              adb logcat -d | tail -200
-              adb logcat -d > "$out/logcat.txt" 2>/dev/null || true
-              adb exec-out screencap -p > "$out/screenshots/launch-failed.png" 2>/dev/null || true
-              exit 1
-            fi
-            adb exec-out screencap -p > "$out/screenshots/after-launch.png" 2>/dev/null || true
-
-            ran=0
-            failed=0
-            for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh; do
-              if [ ! -f "$s" ]; then
-                echo "SKIP $s (not in this tree)"
-                echo "skipped $s: not in this tree" >> "$out/scripts.txt"
-                continue
-              fi
-              ran=$((ran + 1))
-              echo "== running $s"
-              # The scripts' own contract is PACKAGE / OUT / ADB (tools/device-tests-bridge.sh
-              # documents it); RUU_DEVICE_* is passed too so a script written against the job's
-              # naming also works. OUT points into the evidence directory, so whatever a script
-              # writes lands in the artifact.
-              PACKAGE="$pkg" OUT="$out" ADB=adb \
-                RUU_DEVICE_PACKAGE="$pkg" RUU_DEVICE_APK="$apk" RUU_DEVICE_OUT="$out" \
-                timeout 600 bash "$s" > "$out/$(basename "$s" .sh).log" 2>&1
-              rc=$?
-              cat "$out/$(basename "$s" .sh).log"
-              # A script that ignored OUT and wrote ./device-evidence still gets its evidence into
-              # the artifact.
-              if [ -d "device-evidence" ]; then
-                cp -a "device-evidence/." "$out/" 2>/dev/null || true
-              fi
-              if [ "$rc" -eq 124 ]; then
-                echo "::error::$s was still running after 600 seconds and was killed"
-                echo "== last 60 lines of $s"
-                tail -60 "$out/$(basename "$s" .sh).log"
-                failed=$((failed + 1))
-              elif [ "$rc" -ne 0 ]; then
-                echo "::error::$s exited $rc; its last 60 lines follow, the whole log is in the artifact"
-                echo "== last 60 lines of $s"
-                tail -60 "$out/$(basename "$s" .sh).log"
-                failed=$((failed + 1))
-              else
-                echo "PASS $s" >> "$out/scripts.txt"
-              fi
-            done
-            if [ "$ran" -eq 0 ]; then
-              echo "::warning::no device script exists in this tree yet (tools/device-tests-bridge.sh, tools/device-tests-lifecycle.sh): this run booted an emulator and asserted only that the app installs and stays running"
-            fi
-
-            echo "== collecting evidence"
-            adb logcat -d > "$out/logcat.txt" 2>/dev/null || echo "no logcat" > "$out/logcat.txt"
-            adb exec-out screencap -p > "$out/screenshots/final.png" 2>/dev/null || true
-            adb pull "/data/data/$pkg/files" "$out/files/" 2>/dev/null || \
-              adb exec-out run-as "$pkg" tar -cf - files > "$out/files.tar" 2>/dev/null || \
-              echo "could not read /data/data/$pkg/files" > "$out/files/README.txt"
-            adb shell dumpsys activity activities > "$out/activities.txt" 2>/dev/null || true
-            adb shell pm list packages 2>/dev/null | grep -F "$pkg" > "$out/installed.txt" || true
-            ls -la "$out" "$out/screenshots" "$out/files" || true
-
-            if [ "$failed" -ne 0 ]; then
-              echo "::error::$failed device script(s) failed; the evidence is in the device-tests-evidence artifact"
-              exit 1
-            fi
+          # android-emulator-runner runs each line of `script:` as its own `sh -c`, so shell
+          # variables do not survive from one line to the next: the first run of this job died at
+          # `mkdir -p "$out/screenshots"` with "Permission denied" because $out was empty by then
+          # and mkdir was asked for /screenshots. The body lives in tools/ci-device-run.sh and is
+          # called as one command, so it runs in a single shell.
+          script: bash tools/ci-device-run.sh
+        env:
+          DEVICE_APK: ${{ steps.apk.outputs.apk }}
+          DEVICE_PKG: ${{ steps.apk.outputs.pkg }}
+          OUT: ${{ runner.temp }}/device
 
       # Evidence on every outcome, including a failure. A green device run with no logcat and no
       # screenshots cannot be checked by anyone, and a red one without them cannot be diagnosed.
