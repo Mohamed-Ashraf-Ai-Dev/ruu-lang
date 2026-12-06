@@ -2120,6 +2120,33 @@ ${dump.join('\n')}
 `;
 }
 
+// The runtime C is one translation unit with two worlds: a hand-declared freestanding branch for
+// Android, which has no <time.h>, no <stdio.h> and no bionic header of any kind, and an #else that
+// includes the real ones. A name only a host header provides compiles on the host and fails on the
+// phone, and until this check existed the Android build was the only thing that ever saw that class
+// (time_t in os::sleep, which no header declares there). So every host build compiles the same
+// runtime in the Android configuration, with no system headers and no output: a name the
+// freestanding branch does not declare is a host-side failure, where it costs one small compile.
+function auditFreestanding(zig, rt, dir) {
+  const src = join(dir, 'ruu_rt.freestanding.c');
+  writeFileSync(src, rt);
+  // Two configurations, because they see different declarations: a plain Android app, and
+  // --android-gfx, whose GLES2 block declares its own entry points on top of the bionic ones.
+  let n = 0;
+  for (const defs of [['-DRUU_ANDROID'], ['-DRUU_ANDROID', '-DRUU_GFX']]) {
+    // A throwaway object, not -fsyntax-only: zig's syntax-only mode still insists on providing a
+    // libc for an Android target it has none of, while a plain -c compile with -ffreestanding
+    // needs none and is the same translation unit.
+    try {
+      execFileSync(zig, ['cc', '-target', 'aarch64-linux-android', '-Wno-override-module', '-ffreestanding', ...defs, '-c', src, '-o', join(dir, 'ruu_rt.freestanding' + n++ + '.o')], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) {
+      const err = String(e.stderr ?? e.message).split('\n').filter((l) => l.trim()).slice(0, 12).join('\n');
+      throw new Error('the runtime C does not compile in the Android (freestanding) configuration ' + defs.join(' ') + ':\n' + err +
+        '\nThat is the translation unit the phone compiles, with no system headers: a type or function the RUU_ANDROID block does not declare does not exist there. Declare it in that block, or stop using it, rather than relying on a header the host happens to include.');
+    }
+  }
+}
+
     if (target) { requireVendor(ll, opts, target); return crossEmit(zig, ll, target, opts, prof); }
     requireVendor(ll, opts, null);
     const dir = mkdtempSync(join(tmpdir(), 'ruu-llvm-'));
@@ -2127,7 +2154,9 @@ ${dump.join('\n')}
       const instrSites = !!process.env.RUU_SITE_INSTR;
       writeFileSync(join(dir, 'program.ll'), instrSites ? instrumentSites(ll) : ll);
       if (instrSites) writeFileSync(join(dir, 'ruu_sites.c'), SITES_RT_C);
-      writeFileSync(join(dir, 'ruu_rt.c'), fsDefines(opts) + netDefines(opts, ll) + capDefines(opts) + vendorDefines(null) + RUU_RT_C);
+      const rtC = fsDefines(opts) + netDefines(opts, ll) + capDefines(opts) + vendorDefines(null) + RUU_RT_C;
+      writeFileSync(join(dir, 'ruu_rt.c'), rtC);
+      auditFreestanding(zig, rtC, dir);
       const run = (args) => {
         try { execFileSync(zig, args, { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) {
           const le = linkError(e, opts, null);
@@ -5531,12 +5560,17 @@ class FnGen {
     this.startBlock(thenB);
     let tv;
     this.scoped(() => { tv = this.branchValue(e.then); });
+    // Same conversion as a match arm: an if whose type is optional and whose branch yields a bare
+    // value has to box it here, in this branch, or the join carries a string where a box is
+    // expected and every reader of the result faults on the string's first eight bytes.
+    if (!this.terminated && e.ty && e.ty.k === 'opt' && tv && !(tv.ty && tv.ty.k === 'opt')) tv = this.coerceForTarget(tv, e.ty, e.then);
     const fromT = this.curLabel;
     const tFell = !this.terminated;
     if (tFell) this.br(endB);
     this.startBlock(elseB);
     let ev;
     this.scoped(() => { ev = this.branchValue(e.otherwise); });
+    if (!this.terminated && e.ty && e.ty.k === 'opt' && ev && !(ev.ty && ev.ty.k === 'opt')) ev = this.coerceForTarget(ev, e.ty, e.otherwise);
     const fromE = this.curLabel;
     const eFell = !this.terminated;
     if (eFell) this.br(endB);
@@ -5657,7 +5691,7 @@ class FnGen {
           this.terminated = true;
           this.startBlock(bodyB);
         }
-        this.armBody(arm, slot, resultLty, asValue);
+        this.armBody(arm, slot, resultLty, asValue, m.ty);
         this.scope = saved;
         if (!this.terminated) this.br(endB);
         if (!guarded) break;
@@ -5681,7 +5715,7 @@ class FnGen {
         this.br(bodyB);
       }
       this.startBlock(bodyB);
-      this.armBody(arm, slot, resultLty, asValue);
+      this.armBody(arm, slot, resultLty, asValue, m.ty);
       this.scope = saved;
       if (!this.terminated) this.br(endB);
       this.startBlock(nextB);
@@ -5720,9 +5754,17 @@ class FnGen {
     return new V(resultLty, r, resultRuuTy, m.ty);
   }
 
-  armBody(arm, slot, resultLty, asValue) {
+  armBody(arm, slot, resultLty, asValue, matchTy = null) {
     if (!asValue) { this.branch(arm.body); return; }
-    const v = this.branchValue(arm.body);
+    let v = this.branchValue(arm.body);
+    // The match's result type is the slot's type, so an arm whose value is not already in that
+    // representation has to be converted on the way in, exactly as a return or an argument is:
+    // `match ... { Ok(x) => { x } Err(e) => { none } }` returned as ?string stores a bare string
+    // pointer into an optional slot otherwise, and every reader of the result then treats the
+    // string as a box (?? loads its first eight bytes as the payload pointer and faults).
+    if (slot && v.lty !== 'void' && matchTy && matchTy.k === 'opt' && !(v.ty && v.ty.k === 'opt')) {
+      v = this.coerceForTarget(v, matchTy, arm.body);
+    }
     if (slot && v.lty !== 'void') this.ins(`  store ${resultLty} ${v.text}, ptr ${slot}`);
   }
 }
@@ -8193,14 +8235,23 @@ int strncmp(const char*, const char*, size_t);
 int memcmp(const void*, const void*, size_t);
 void* memset(void*, int, size_t);
 char* strstr(const char*, const char*);
+char* strchr(const char*, int);
 char* strcpy(char*, const char*);
 int snprintf(char*, size_t, const char*, ...);
+int fflush(void*);
+extern void* stdout;
+extern void* stderr;
 double strtod(const char*, char**);
 int atoi(const char*);
 char* getenv(const char*);
 int __android_log_write(int, const char*, const char*);
 struct timespec { long tv_sec; long tv_nsec; };
 int clock_gettime(int, struct timespec*);
+// One time type for the whole Android translation unit, declared once here: nanosleep takes the
+// same struct clock_gettime fills, so os::sleep and the gfx frame sleep reach one declaration.
+// There is no <time.h> on this branch and time_t does not exist, so a second struct timespec -
+// or a second name for the same two longs - would be two types for one ABI.
+int nanosleep(const struct timespec*, struct timespec*);
 #define CLOCK_REALTIME 0
 int _setjmp(void*);
 void longjmp(void*, int) __attribute__((noreturn));
@@ -8208,6 +8259,11 @@ void longjmp(void*, int) __attribute__((noreturn));
 #define trunc __builtin_trunc
 #define fabs __builtin_fabs
 #define isfinite __builtin_isfinite
+#define isinf __builtin_isinf
+#define ceil __builtin_ceil
+#define round __builtin_round
+#define rint __builtin_rint
+#define sqrt __builtin_sqrt
 #define HUGE_VAL (__builtin_huge_val())
 // fs::, net::, concurrent:: and the crypto entropy source: the same bionic functions the
 // blocks below use on glibc hosts, declared by hand like the ones above. The struct
@@ -13875,7 +13931,7 @@ char* ruu_std_crypto_blake2b(const char* b) {
 #if defined(RUU_ANDROID) && defined(RUU_GFX)
 // ---- Android GLES2 spike (built with --android-gfx): hand-declared EGL/GLES2/libandroid
 // entry points, like the bionic block above. All opaque pointers and ints; no structs cross
-// except nanosleep's timespec (two longs on every Android ABI).
+// except struct timespec, which the bionic block above already declares.
 typedef unsigned int ruu_egl_bool; typedef int ruu_egl_int;
 void* eglGetDisplay(void*);
 ruu_egl_bool eglInitialize(void*, ruu_egl_int*, ruu_egl_int*);
@@ -13924,8 +13980,6 @@ void glPixelStorei(unsigned int, int);
 void glUniform1i(int, int);
 void glUniform4f(int, float, float, float, float);
 unsigned int glGetError(void);
-struct ruu_gfx_ts { long sec; long nsec; };
-int nanosleep(const struct ruu_gfx_ts*, struct ruu_gfx_ts*);
 #define RUU_EGL_RED 0x3024
 #define RUU_EGL_GREEN 0x3023
 #define RUU_EGL_BLUE 0x3022
@@ -14450,7 +14504,7 @@ void ruu_gfx_sleep(int64_t ms) {
     else g_gfx_shown_gen = g_gfx_gen;
   }
   if (ms <= 0) return;
-  struct ruu_gfx_ts ts; ts.sec = ms / 1000; ts.nsec = (ms % 1000) * 1000000L;
+  struct timespec ts; ts.tv_sec = ms / 1000; ts.tv_nsec = (ms % 1000) * 1000000L;
   nanosleep(&ts, 0);
 }
 // ---- Stage 4: batched triangles, gradient/texture shaders, FBO blur ----
@@ -15242,7 +15296,7 @@ void ruu_std_os_sleep(int64_t millis) {
   (void)millis;
 #else
   struct timespec ts;
-  ts.tv_sec = (time_t)(millis / 1000);
+  ts.tv_sec = (long)(millis / 1000);
   ts.tv_nsec = (long)((millis % 1000) * 1000000L);
   nanosleep(&ts, NULL);
 #endif
