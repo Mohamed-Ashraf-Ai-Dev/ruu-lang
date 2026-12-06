@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeManifest, JOB_SERVICE, withJobService } from '../compiler/backend/apk/axml.js';
 import { writeManifestPb } from '../compiler/backend/apk/proto.js';
-import { manifestSpec, manifestPermissions, networkUses } from '../compiler/backend/apk/build_android.js';
+import { manifestSpec, manifestPermissions, networkUses, mergeComponents } from '../compiler/backend/apk/build_android.js';
 import { manifestViolations } from '../compiler/backend/apk/manifest-attrs.js';
 import { walk, resMap } from './helpers/axml-read.mjs';
 import { readAabManifest, flatten } from './helpers/aab-manifest.mjs';
@@ -155,4 +155,50 @@ test('the bridge-device project declares what the device lane drives', async () 
   const cfg = JSON.parse(readFileSync(new URL('../examples/bridge-device/ruu.json', import.meta.url), 'utf8'));
   assert.ok(cfg.permissions.includes('android.permission.ACCESS_NETWORK_STATE'),
     'ConnectivityManager.getActiveNetworkInfo() throws SecurityException without it, which is how the net check failed on the device');
+});
+
+// The one class of component no source scan can infer: what the project declares for itself in
+// ruu.json. The shadowing bug lived exactly here, so these go through the project file's own parser
+// and then the same gate and writer as everything else.
+test('a component the project declares itself is written, and held to the same rules', async () => {
+  const { parseBesideManifest } = await import('../compiler/backend/apk/project.js');
+  const cfg = (extra) => parseBesideManifest(JSON.stringify({ name: 't', package: 'dev.ruu.t', entry: 'main.ruu', ...extra }), 't');
+
+  const proj = cfg({
+    services: [{ name: 'dev.ruu.t.SyncService', exported: false, foregroundServiceType: 1 }],
+    receivers: [{ name: 'dev.ruu.t.Rx', exported: true, actions: ['android.intent.action.BOOT_COMPLETED'] }],
+    permissions: FGS_PERMS,
+  });
+  const spec = manifestSpec({
+    pkg: proj.pkg, permissions: proj.permissions, network: false,
+    services: mergeComponents([JOB_SERVICE], proj.services, 'service'),
+    receivers: mergeComponents([], proj.receivers, 'receiver'),
+  });
+  assert.deepEqual(manifestViolations(spec), [], 'a complete declaration passes the gate');
+
+  const buf = writeManifest(spec);
+  const ids = resMap(buf);
+  const rx = els(buf, 'receiver').find((e) => e.attrs.name?.raw === 'dev.ruu.t.Rx');
+  assert.ok(rx, 'the project receiver is in the manifest');
+  assert.equal(rx.attrs.exported.data, 0xffffffff, 'exported=true');
+  assert.equal(ids[rx.attrs.exported.nameIdx], 0x01010010, 'android:exported');
+  const svc = els(buf, 'service').find((e) => e.attrs.name?.raw === 'dev.ruu.t.SyncService');
+  assert.ok(svc, 'the project service is in the manifest');
+  assert.equal(svc.attrs.foregroundServiceType.data, 1, 'dataSync');
+  assert.equal(ids[svc.attrs.foregroundServiceType.nameIdx], 0x01010599, 'android:foregroundServiceType');
+
+  // The same declarations with the required attributes left out are refused, not shipped.
+  const missing = cfg({ receivers: [{ name: 'dev.ruu.t.Rx', actions: ['android.intent.action.BOOT_COMPLETED'] }] });
+  const bad = manifestSpec({ pkg: missing.pkg, receivers: mergeComponents([], missing.receivers, 'receiver') });
+  assert.ok(manifestViolations(bad).some((m) => /exported/.test(m)), 'a filtered receiver without android:exported');
+
+  const fgs = cfg({ services: [{ name: 'dev.ruu.t.SyncService', exported: false, foregroundServiceType: 1 }] });
+  const noPerms = manifestSpec({ pkg: fgs.pkg, services: mergeComponents([], fgs.services, 'service') });
+  assert.ok(manifestViolations(noPerms).some((m) => /FOREGROUND_SERVICE/.test(m)), 'an FGS without its permissions');
+});
+
+test('a project cannot redeclare a component the wrapper owns', () => {
+  assert.throws(() => mergeComponents([JOB_SERVICE], [{ name: JOB_SERVICE.name, exported: false }], 'service'),
+    /the wrapper also declares/);
+  assert.equal(mergeComponents([JOB_SERVICE], [{ name: 'dev.ruu.t.Rx' }], 'service').length, 2, 'a different name is fine');
 });

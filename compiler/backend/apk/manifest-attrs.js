@@ -144,7 +144,9 @@ export function manifestViolations(spec) {
   for (const s of spec.services || []) {
     const who = `<service ${s.name || '(no name)'}>`;
     if (!s.name) { bad.push('a <service> has no android:name, so no component can ever bind it'); continue; }
-    if (s.exported === undefined) bad.push(`${who} has no android:exported (required from API 31)`);
+    // android:exported is required from API 31 only where the element carries an intent-filter; a
+    // service without one defaults to false, which is what the writer emits.
+    if ((s.actions || []).length && s.exported === undefined) bad.push(`${who} has an intent-filter but no android:exported (required from API 31)`);
     // JobSchedulerService refuses to schedule a job whose service does not require BIND_JOB_SERVICE,
     // and it reads that attribute out of the parsed manifest.
     if (/JobService$/.test(s.name) && s.permission !== 'android.permission.BIND_JOB_SERVICE') {

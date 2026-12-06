@@ -165,6 +165,24 @@ export function manifestPermissions(userPerms, channelPerms, network, log) {
   return out;
 }
 
+// A project may declare components of its own (ruu.json "services"/"receivers"). The wrapper's are
+// generated from what the program calls; these are the ones no source scan can see, so the project
+// file is the only place they can come from. A name the wrapper already declares is refused rather
+// than merged: that is exactly how a hand-written JobService without android:permission used to
+// shadow the wrapper's and ship unable to schedule.
+export function mergeComponents(wrapperOnes, projectOnes, kind) {
+  const out = [...wrapperOnes];
+  const names = new Set(out.map((v) => v.name));
+  for (const c of projectOnes || []) {
+    if (names.has(c.name)) {
+      throw new Error(`ruu.json declares a ${kind} "${c.name}", which the wrapper also declares for this program: a component has one declaration, and a second one that disagrees with the first is a component the platform will refuse. Rename it, or drop it and let the wrapper's stand.`);
+    }
+    names.add(c.name);
+    out.push(c);
+  }
+  return out;
+}
+
 // The manifest additions for a set of used channel functions: permissions, receivers, services,
 // each deduplicated and in a stable order.
 export function wrapperNeeds(used) {
@@ -233,6 +251,8 @@ export function androidBuildArgs(raw) {
     label: raw.label,
     iconPath: raw.iconPath,
     permissions: raw.permissions ?? [],
+    services: raw.services ?? [],
+    receivers: raw.receivers ?? [],
     versionCode: raw.versionCode ?? 1,
     versionName: raw.versionName ?? '1.0',
     type: raw.type ?? 'debug-apk',
@@ -445,6 +465,7 @@ export async function buildAndroid(opts) {
     type = 'debug-apk', fullscreen = true, orientation = null, minSdk, targetSdk, keystorePath, keyAlias, passFile, outDir,
     compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow = [], link = [], gate = false, fullBleed = false, log,
     links = [], queries = [], allowBackup, largeHeap, windowSoftInputMode,
+    services: projectServices = [], receivers: projectReceivers = [],
   } = opts;
   if (type !== 'debug-apk' && type !== 'release-apk' && type !== 'release-aab') throw new Error(`unknown --type '${type}' (known: debug-apk, release-apk, release-aab)`);
   // classes.dex is used verbatim (see axml.js): the wrapper keeps its own package, so
@@ -536,7 +557,9 @@ export async function buildAndroid(opts) {
   if (openQueries.length) log?.(`manifest: <queries> ${openQueries.join(', ')}`);
   const spec = manifestSpec({
     pkg, versionCode, versionName, label: label ?? pkg, iconPath, fullscreen, orientation, minSdk, targetSdk,
-    permissions: allPerms, receivers: needs.receivers, services: needs.services, network,
+    permissions: allPerms, network,
+    receivers: mergeComponents(needs.receivers, projectReceivers, 'receiver'),
+    services: mergeComponents(needs.services, projectServices, 'service'),
     // The three opt-in attributes: accepted by the CLI and by ruu.json since they were added, and
     // dropped here until the AAB audit, so neither output carried them and nothing said so.
     allowBackup, largeHeap, windowSoftInputMode,

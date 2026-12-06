@@ -87,7 +87,42 @@ export function readZip(buf, limits = {}) {
   return files;
 }
 
-const KNOWN_KEYS = new Set(['name', 'package', 'version', 'versionCode', 'versionName', 'entry', 'icon', 'permissions', 'fullscreen', 'fullBleed', 'orientation', 'caps', 'minSdk', 'targetSdk', 'sign', 'keystore', 'keyAlias', 'keystorePassFile', 'type', 'links', 'queries', 'allowBackup', 'largeHeap', 'windowSoftInputMode']);
+const KNOWN_KEYS = new Set(['name', 'package', 'version', 'versionCode', 'versionName', 'entry', 'icon', 'permissions', 'fullscreen', 'fullBleed', 'orientation', 'caps', 'minSdk', 'targetSdk', 'sign', 'keystore', 'keyAlias', 'keystorePassFile', 'type', 'links', 'queries', 'allowBackup', 'largeHeap', 'windowSoftInputMode', 'services', 'receivers']);
+
+// The components a project may declare for itself. The wrapper's own (the job service, the alarm and
+// boot receivers, the foreground service) are generated from what the program calls; these are the
+// ones no source scan can infer - a second receiver the app wants, a service of its own. Every field
+// is checked here because the manifest writer takes them verbatim, and an attribute Android requires
+// but the project forgot (android:exported on a filtered receiver, BIND_JOB_SERVICE on a job service)
+// is a refusal on a device: manifestViolations() then has the last word at build time.
+const COMPONENT_FIELDS = new Set(['name', 'exported', 'permission', 'foregroundServiceType', 'actions']);
+const CLASS_RE = /^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)+$/;
+function parseComponents(list, field) {
+  if (list === undefined) return [];
+  if (!Array.isArray(list)) fail(`manifest.bad_${field}`, `"${field}" must be a list of component objects`);
+  return list.map((c, i) => {
+    const where = `"${field}"[${i}]`;
+    if (typeof c !== 'object' || c === null || Array.isArray(c)) fail(`manifest.bad_${field}`, `${where} must be an object with at least a "name"`);
+    for (const k of Object.keys(c)) {
+      if (!COMPONENT_FIELDS.has(k)) fail(`manifest.bad_${field}`, `${where} has an unknown field "${k}" (known: ${[...COMPONENT_FIELDS].join(', ')})`);
+    }
+    if (typeof c.name !== 'string' || !CLASS_RE.test(c.name)) {
+      fail(`manifest.bad_${field}`, `${where}.name must be a fully-qualified class name like "com.example.MyService", not "${String(c.name)}"`);
+    }
+    if (c.exported !== undefined && typeof c.exported !== 'boolean') fail(`manifest.bad_${field}`, `${where}.exported must be true or false`);
+    if (c.permission !== undefined && (typeof c.permission !== 'string' || !c.permission.startsWith('android.permission.'))) {
+      fail(`manifest.bad_${field}`, `${where}.permission must be an android.permission.* name`);
+    }
+    if (c.foregroundServiceType !== undefined && (!Number.isInteger(c.foregroundServiceType) || c.foregroundServiceType < 1)) {
+      fail(`manifest.bad_${field}`, `${where}.foregroundServiceType must be a positive integer (dataSync 1, mediaPlayback 2, ...)`);
+    }
+    if (c.actions !== undefined) {
+      if (field === 'services') fail(`manifest.bad_${field}`, `${where}.actions is not supported: the writer emits an intent-filter on a receiver only`);
+      if (!Array.isArray(c.actions) || c.actions.some((a) => typeof a !== 'string' || !a)) fail(`manifest.bad_${field}`, `${where}.actions must be a list of non-empty action names`);
+    }
+    return { name: c.name, exported: c.exported, permission: c.permission, foregroundServiceType: c.foregroundServiceType, actions: c.actions };
+  });
+}
 const PKG_RE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
 
 
@@ -125,6 +160,10 @@ export function parseManifest(text, zipName) {
     allowBackup: m.allowBackup,
     largeHeap: m.largeHeap,
     windowSoftInputMode: m.windowSoftInputMode,
+    // Components the project declares itself (see COMPONENT_FIELDS): the wrapper's own come from the
+    // channel scan, these come from the project file.
+    services: parseComponents(m.services, 'services'),
+    receivers: parseComponents(m.receivers, 'receivers'),
   };
   if (typeof out.label !== 'string' || !out.label) fail('manifest.bad_name', '"name" must be a non-empty string');
   if (typeof out.pkg !== 'string' || !PKG_RE.test(out.pkg)) fail('manifest.bad_package', `"package" '${out.pkg}' is not a valid Java package name (like dev.example.app)`);
@@ -220,6 +259,7 @@ export async function buildProjectZip(opts) {
     netAllow: opts.netAllow ?? [], link: opts.link ?? [], gate: !!opts.gate, fullBleed: !!(opts.fullBleed || m.fullBleed),
     links: (opts.links && opts.links.length ? opts.links : m.links), queries: (opts.queries && opts.queries.length ? opts.queries : m.queries),
     allowBackup: m.allowBackup, largeHeap: m.largeHeap, windowSoftInputMode: m.windowSoftInputMode,
+    services: m.services, receivers: m.receivers,
     capList: () => m.caps, log,
   }));
   } catch (e) { wrapBuildError(e); }

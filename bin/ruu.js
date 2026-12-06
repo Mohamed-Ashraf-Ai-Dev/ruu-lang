@@ -623,6 +623,8 @@ try {
         allowBackup: argv.includes('--allow-backup') ? true : (argv.includes('--no-allow-backup') ? false : bm?.allowBackup),
         largeHeap: argv.includes('--large-heap') ? true : bm?.largeHeap,
         windowSoftInputMode: flagValue('--soft-input') ?? bm?.windowSoftInputMode,
+        // Components the project declares for itself; the wrapper's come from the channel scan.
+        services: bm?.services, receivers: bm?.receivers,
         compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed') || !!bm?.fullBleed, log: (m) => console.log(m),
       }));
       console.log(`apk built: ${r.outPath}`);
