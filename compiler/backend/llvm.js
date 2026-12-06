@@ -1207,7 +1207,25 @@ const FRESH_BYTES_CALLS = new Set([
 ]);
 // The builtins that take a bytes value and only read it: the block they are handed stays the
 // caller's. A user function joins this set through bytesArgReadOnly below.
-const BYTES_READERS = new Set(['binary::len', 'binary::get', 'binary::compare', 'binary::equal_ct', 'print']);
+const BYTES_READERS = new Set(['len', 'binary::len', 'binary::get', 'binary::compare', 'binary::equal_ct', 'print']);
+
+// Every occurrence of `name` anywhere under `nodes`, including a bare Path's segment list. The bytes
+// proofs below require that every one of them was recognised as an allowed read, so a shape they do
+// not name (a copy into another local, a field called the same, anything new) keeps the leak instead
+// of freeing a block somebody else may still hold.
+function mentionsTotal(name, nodes) {
+  let c = 0;
+  const walk = (n) => {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) c++; } else walk(x); } return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (typeof v === 'string') { if (v === name) c++; } else walk(v);
+    }
+  };
+  walk(nodes);
+  return c;
+}
 // The callee hands back a bytes block it built: one of the runtime calls above, or a body whose
 // every return is such a call or a local bound once to one. Returns 'bytes' or null.
 function freshBytesReturn(g, fnDecl, depth = 0, segs = null) {
@@ -1271,7 +1289,7 @@ function bytesArgReadOnly(g, fnDecl, idx, depth = 0) {
   const prm = (fnDecl.params ?? [])[idx];
   if (!prm || typeof prm.name !== 'string') return false;
   const nm = prm.name;
-  let ok = true;
+  let ok = true, allowed = 0;
   const isP = (n) => n && n.type === 'Path' && n.segments?.length === 1 && n.segments[0] === nm;
   const argIsP = (a) => isP(a) || (a && a.type === 'Borrow' && isP(a.operand));
   const walk = (n) => {
@@ -1286,6 +1304,7 @@ function bytesArgReadOnly(g, fnDecl, idx, depth = 0) {
       for (let i = 0; i < n.args.length; i++) {
         const a = n.args[i];
         if (!argIsP(a)) continue;
+        allowed++;
         if (key && BYTES_READERS.has(key)) continue;
         const sub = key ? g.fnByName?.get(qkey(g, n.callee.segments)) : null;
         if (sub && bytesArgReadOnly(g, sub, i, depth + 1)) continue;
@@ -1301,19 +1320,19 @@ function bytesArgReadOnly(g, fnDecl, idx, depth = 0) {
     }
   };
   walk(fnDecl.body);
-  return ok;
+  return ok && mentionsTotal(nm, fnDecl.body) === allowed;
 }
 // The binding never lets the block out: every use is a read (len, a compare, a builtin that only
 // reads, or an argument to a callee that only reads), and it is never assigned or returned.
 function onlyBytesReads(g, name, nodes) {
-  let ok = true;
+  let ok = true, allowed = 0;
   const isB = (n) => n && n.type === 'Path' && n.segments?.length === 1 && n.segments[0] === name;
   const argIsB = (a) => isB(a) || (a && a.type === 'Borrow' && !a.mut && isB(a.operand));
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object') return;
     if (Array.isArray(n)) { for (const x of n) walk(x); return; }
     if (n.type === 'Closure' || n.type === 'Fn') { if (mentionsName(name, n)) ok = false; return; }
-    if (n.type === 'Return' && mentionsName(name, n)) { ok = false; return; }
+    if (n.type === 'Return') { if (isB(n.value)) { ok = false; return; } walk(n.value); return; }
     if (n.type === 'Assign' && (isB(n.target) || mentionsName(name, n.target))) { ok = false; return; }
     if (n.type === 'Let' && n.name === name) { ok = false; return; }
     if (n.type === 'StructLit') { if (mentionsName(name, n)) ok = false; return; }
@@ -1322,16 +1341,19 @@ function onlyBytesReads(g, name, nodes) {
       for (let i = 0; i < n.args.length; i++) {
         const a = n.args[i];
         if (!argIsB(a)) continue;
-        if (key && BYTES_READERS.has(key)) continue;
+        if (key && BYTES_READERS.has(key)) { allowed++; continue; }
         const sub = key ? g.fnByName?.get(qkey(g, n.callee.segments)) : null;
-        if (sub && bytesArgReadOnly(g, sub, i, 0)) continue;
+        if (sub && bytesArgReadOnly(g, sub, i, 0)) { allowed++; continue; }
         ok = false; return;
       }
       if (n.callee?.type === 'Field' && isB(n.callee.object)) { ok = false; return; } // b.push / b.len on the value
       for (const a of n.args) if (!argIsB(a)) walk(a);
       return;
     }
-    if (n.type === 'Binary' && CMP_OPS.has(n.op)) { walk(n.left); walk(n.right); return; }
+    if (n.type === 'Binary' && CMP_OPS.has(n.op)) {
+      for (const side of [n.left, n.right]) { if (isB(side)) allowed++; else walk(side); }
+      return;
+    }
     if (n.type === 'Index' && isB(n.object)) { ok = false; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
@@ -1340,7 +1362,7 @@ function onlyBytesReads(g, name, nodes) {
     }
   };
   walk(nodes);
-  return ok;
+  return ok && mentionsTotal(name, nodes) === allowed;
 }
 
 // ---- Vec of flat structs -------------------------------------------------------------------

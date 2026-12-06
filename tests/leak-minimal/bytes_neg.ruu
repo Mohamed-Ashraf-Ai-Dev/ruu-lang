@@ -1,0 +1,21 @@
+struct Holder { pub b: bytes }
+fn keeper(b: bytes) -> int64 {
+  var v: Vec<bytes> = Vec::new();
+  v.push(b);
+  return v.len() as int64;
+}
+fn lvl2(b: bytes) -> int64 { return keeper(b); }
+fn passthru(b: bytes) -> bytes { return b; }
+fn neg_ret(s: string) -> bytes { let b = binary::from_utf8(s); return b; }
+fn neg_field(s: string) -> int64 { let b = binary::from_utf8(s); let h = Holder { b: b }; return binary::len(h.b) as int64; }
+fn neg_push(s: string) -> int64 { let b = binary::from_utf8(s); var v: Vec<bytes> = Vec::new(); v.push(b); return v.len() as int64; }
+fn neg_keep(s: string) -> int64 { let b = binary::from_utf8(s); return keeper(b); }
+fn neg_alias(s: string) -> int64 { let b = binary::from_utf8(s); let c = b; return binary::len(c) as int64; }
+fn neg_deep(s: string) -> int64 { let b = binary::from_utf8(s); return lvl2(b); }
+fn neg_passthru(s: string) -> int64 { let b = binary::from_utf8(s); let c = passthru(b); return binary::len(c) as int64; }
+fn pos_ok(s: string) -> int64 { let b = binary::from_utf8(s); return binary::len(b) as int64; }
+fn main() {
+  var i: int32 = 0; var s: int64 = 0;
+  while i < 20 { s += neg_field("x") + neg_push("y") + neg_keep("z") + neg_alias("w") + neg_deep("v") + neg_passthru("u") + pos_ok("t") + (binary::len(neg_ret("r")) as int64); i += 1; }
+  print(to_string(s));
+}
