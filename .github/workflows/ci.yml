@@ -9,7 +9,7 @@ on:
       device-test-example:
         description: example directory whose APK the device tests install
         required: false
-        default: examples/android-project
+        default: examples/androidapi
   # The full suite, once a night, so a slow or flaky test cannot hide behind a green push.
   schedule:
     - cron: '0 3 * * *'
@@ -883,9 +883,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      # The android-examples job builds one APK per example. The bridge and lifecycle scripts test
-      # the wrapper app, so the default is the general example, overridable per dispatch.
-      DEVICE_TEST_EXAMPLE: ${{ inputs.device-test-example || 'examples/android-project' }}
+      # The android-examples job builds one APK per example. The bridge script drives the wrapper
+      # through the channel, so the default is the bridge demo (dev.ruu.apib), overridable per
+      # dispatch with an example name or an examples/ path.
+      DEVICE_TEST_EXAMPLE: ${{ inputs.device-test-example || 'examples/androidapi' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -894,11 +895,17 @@ jobs:
       - name: This runner can accelerate an emulator
         run: |
           set -euo pipefail
-          if [ ! -e /dev/kvm ]; then
-            echo "::error::no /dev/kvm on this runner: the emulator would run without the KVM accelerator and this job would time out instead of testing anything"
+          ls -l /dev/kvm || true
+          # Existing is not enough: the emulator needs to open it read-write, and a runner where the
+          # job's user cannot is the same as a runner with no KVM at all - the action would then
+          # launch with -accel off, which emulator 37 refuses outright. The first device run died
+          # exactly there: "Software CPU emulation (-accel off) is not supported", after 600 seconds
+          # of waiting for a device that was never going to appear.
+          if [ ! -e /dev/kvm ] || [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+            echo "::error::this runner cannot open /dev/kvm read-write, so the emulator would run without the KVM accelerator and this job would time out instead of testing anything"
             exit 1
           fi
-          ls -l /dev/kvm
+          echo "kvm is present and writable"
 
       - uses: actions/download-artifact@v4
         with:
@@ -953,6 +960,11 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: true
+          # The action's auto-detection decided this runner had no hardware acceleration and passed
+          # -accel off, which the emulator in build-tools 37 refuses. The runner has /dev/kvm, so
+          # ask for the accelerator explicitly rather than letting the heuristic turn a device run
+          # into a 600-second timeout.
+          disable-linux-hw-accel: false
           emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect
           script: |
             set -u
@@ -996,10 +1008,20 @@ jobs:
               fi
               ran=$((ran + 1))
               echo "== running $s"
-              RUU_DEVICE_PACKAGE="$pkg" RUU_DEVICE_APK="$apk" RUU_DEVICE_OUT="$out" \
+              # The scripts' own contract is PACKAGE / OUT / ADB (tools/device-tests-bridge.sh
+              # documents it); RUU_DEVICE_* is passed too so a script written against the job's
+              # naming also works. OUT points into the evidence directory, so whatever a script
+              # writes lands in the artifact.
+              PACKAGE="$pkg" OUT="$out" ADB=adb \
+                RUU_DEVICE_PACKAGE="$pkg" RUU_DEVICE_APK="$apk" RUU_DEVICE_OUT="$out" \
                 timeout 600 bash "$s" > "$out/$(basename "$s" .sh).log" 2>&1
               rc=$?
               cat "$out/$(basename "$s" .sh).log"
+              # A script that ignored OUT and wrote ./device-evidence still gets its evidence into
+              # the artifact.
+              if [ -d "device-evidence" ]; then
+                cp -a "device-evidence/." "$out/" 2>/dev/null || true
+              fi
               if [ "$rc" -eq 124 ]; then
                 echo "::error::$s was still running after 600 seconds and was killed"
                 echo "== last 60 lines of $s"
