@@ -56,6 +56,9 @@ const A_PERMISSION = 0x01010006;
 const A_MAX_SDK_VERSION = 0x01010271; // android:permission
 const A_CONFIG_CHANGES = 0x0101001f; // android:configChanges
 const A_MIME_TYPE = 0x01010026; // android:mimeType, on <data> and in <queries>
+// android:resource (0x01010025): on <meta-data>, and the only way a widget receiver points at its
+// AppWidgetProviderInfo. An attribute with no id here is one the platform reads as absent.
+const A_RESOURCE = 0x01010025;
 const A_SCHEME = 0x01010027; // android:scheme, on <data>
 const A_HOST = 0x01010028; // android:host, on <data>
 const A_PATH_PREFIX = 0x0101002b; // android:pathPrefix, on <data>
@@ -128,13 +131,14 @@ export function writeManifest(spec) {
     'package', 'versionCode', 'versionName', 'name', 'label', 'icon', 'minSdkVersion', 'targetSdkVersion', 'exported', 'screenOrientation',
     'receiver', 'service', 'foregroundServiceType', 'uses-feature', 'required', 'intent', 'mimeType',
     'enableOnBackInvokedCallback', 'supportsRtl', 'allowBackup', 'largeHeap', 'requestLegacyExternalStorage',
-    'queries', 'data', 'configChanges', 'launchMode', 'scheme', 'host', 'pathPrefix',
+    'queries', 'data', 'configChanges', 'launchMode', 'scheme', 'host', 'pathPrefix', 'meta-data',
     spec.pkg, spec.versionName, spec.label, spec.activity,
     'android.intent.action.MAIN', 'android.intent.category.LAUNCHER',
     'android.intent.action.VIEW', 'android.intent.category.DEFAULT', 'android.intent.category.BROWSABLE',
     'android.intent.action.SEND', 'text/plain',
     ...(spec.receivers || []).map((r) => r.name),
     ...(spec.receivers || []).flatMap((r) => r.actions || []),
+    ...(spec.receivers || []).flatMap((r) => (r.metaData || []).map((m) => m.name)),
     ...services.map((v) => v.name),
     ...services.flatMap((v) => v.actions || []),
     ...services.flatMap((v) => v.permission ? [v.permission] : []),
@@ -162,9 +166,9 @@ export function writeManifest(spec) {
     // by its resource id, so the <queries> entries for share, camcap and pick matched nothing. The
     // AAB writer had the id; the parity test compared values and never ids, which is how a whole
     // attribute could be present in one output and dead in the other.
-    A_MIME_TYPE];
+    A_MIME_TYPE, A_RESOURCE];
   const nameStrs = ['theme', 'name', 'label', 'icon', 'versionCode', 'versionName', 'minSdkVersion', 'targetSdkVersion', 'exported', 'screenOrientation', 'extractNativeLibs', 'debuggable', 'foregroundServiceType', 'configChanges', 'launchMode', 'scheme', 'host', 'pathPrefix', 'permission', 'maxSdkVersion', 'required',
-    'enableOnBackInvokedCallback', 'supportsRtl', 'allowBackup', 'largeHeap', 'requestLegacyExternalStorage', 'windowSoftInputMode', 'mimeType'];
+    'enableOnBackInvokedCallback', 'supportsRtl', 'allowBackup', 'largeHeap', 'requestLegacyExternalStorage', 'windowSoftInputMode', 'mimeType', 'resource'];
   const all = [...nameStrs, ...strings.filter((s) => !nameStrs.includes(s))];
   const sp2 = stringPool(all);
   const j = (s) => sp2.idx.get(s);
@@ -335,6 +339,15 @@ export function writeManifest(spec) {
         chunks.push(endEl(j('action')));
       }
       chunks.push(endEl(j('intent-filter')));
+    }
+    // <meta-data android:name android:resource>: how a widget receiver points at the compiled
+    // AppWidgetProviderInfo. Without the resource attribute the launcher has a receiver it cannot
+    // describe, so the widget never appears in the picker and nothing says why.
+    for (const m of (r.metaData || [])) {
+      const mattrs = [A('name', j(m.name), T_STRING, j(m.name))];
+      if (m.resourceId !== undefined) mattrs.push(A('resource', 0xffffffff, T_REF, m.resourceId));
+      chunks.push(el(j('meta-data'), mattrs));
+      chunks.push(endEl(j('meta-data')));
     }
     chunks.push(endEl(j('receiver')));
   }

@@ -12,6 +12,8 @@ import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, scryptS
 import { writeZip } from './zip.js';
 import { signApkV2, makeSelfSignedCert, generateRsaKey } from './sign.js';
 import { writeManifest, writeArsc, CONFIG_CHANGES_ROTATION } from './axml.js';
+import { writeResourceTable } from './resources.js';
+import { widgetEntries, widgetFiles, widgetReceiver, WIDGET_INFO, WIDGET_LAYOUT, WIDGET_TEXT_ID } from './widget.js';
 import { softInputMode, manifestViolations, hasPermission, packageProblem, CHANNEL_INTENTS } from './manifest-attrs.js';
 import { resolve } from 'node:path';
 import { blank } from '../../audit/native-use.js';
@@ -140,6 +142,12 @@ export const CHANNEL_NEEDS = {
     // singleTop for the same reason a share does - the shortcut must reach the running program.
     singleTop: true,
   },
+  // A widget needs no permission and no component this table can name: its receiver carries a
+  // meta-data resource whose id the build assigns while it writes the resource table, so buildAndroid
+  // adds that receiver itself (widget.js) and both manifest writers get it through mergeComponents
+  // like every other component. These rows exist so the source scan recognises the functions.
+  widget_set: {},
+  widget_state: {},
   // toast, battery and open need nothing: a Toast, the sticky battery broadcast and an ACTION_VIEW
   // intent are all reachable without a permission.
 };
@@ -588,6 +596,24 @@ export async function buildAndroid(opts) {
   // manifest declares. An app that never sets an alarm ships without an alarm permission.
   const used = channelUses(programModules);
   const needs = wrapperNeeds(used);
+  // A widget is the one capability whose declarations depend on resource ids the build itself assigns:
+  // the receiver's meta-data points at the AppWidgetProviderInfo, and the layout's view id has to be
+  // the one the program updates. So the resource table is written first, here, and the ids it returns
+  // are what the manifest and the wrapper's asset file carry. The table, the receiver and the asset
+  // file are computed once and handed to the writers, so an output cannot carry half of it.
+  const widgetOn = used.has('widget_set') || used.has('widget_state');
+  const resEntries = [];
+  if (iconPath) resEntries.push({ type: 'mipmap', name: 'ic_launcher', path: 'res/mipmap-xxxhdpi/ic_launcher.png' });
+  if (widgetOn) resEntries.push(...widgetEntries());
+  const resTable = resEntries.length ? writeResourceTable(pkg, resEntries) : null;
+  const widgetIds = widgetOn ? {
+    info: resTable.ids.get(`xml/${WIDGET_INFO}`),
+    layout: resTable.ids.get(`layout/${WIDGET_LAYOUT}`),
+    text: resTable.ids.get(`id/${WIDGET_TEXT_ID}`),
+  } : null;
+  if (widgetOn && type === 'release-aab') {
+    throw new Error('a home-screen widget needs resources.pb entries of type xml, layout and id, and the bundle writer does not carry them yet: build an APK for now (--type=debug-apk or release-apk). The docs say the same, so this is a stated gap and not a silent one.');
+  }
   const network = networkUses(programModules);
   const allPerms = manifestPermissions(permissions, needs.permissions, network, log);
   if (needs.permissions.length) log?.(`manifest: ${needs.permissions.join(', ')} (from the channel calls this program can reach)`);
@@ -609,7 +635,7 @@ export async function buildAndroid(opts) {
   const spec = manifestSpec({
     pkg, versionCode, versionName, label: label ?? pkg, iconPath, fullscreen, orientation, minSdk, targetSdk,
     permissions: allPerms, network,
-    receivers: mergeComponents(needs.receivers, projectReceivers, 'receiver'),
+    receivers: mergeComponents([...(needs.receivers || []), ...(widgetOn ? [widgetReceiver(widgetIds.info)] : [])], projectReceivers, 'receiver'),
     services: mergeComponents(needs.services, projectServices, 'service'),
     // The three opt-in attributes: accepted by the CLI and by ruu.json since they were added, and
     // dropped here until the AAB audit, so neither output carried them and nothing said so.
@@ -646,11 +672,15 @@ export async function buildAndroid(opts) {
   // --full-bleed: the surface covers the whole window, under the system bars; the wrapper then applies no insets.
   if (fullBleed) entries.push({ name: BUILD_ASSETS.fullBleed.name, data: Buffer.from(BUILD_ASSETS.fullBleed.text) });
   if (gate) entries.push({ name: BUILD_ASSETS.gate.name, data: Buffer.from(BUILD_ASSETS.gate.text) });
-  if (iconPath) {
-    const iconData = readFileSync(iconPath);
-    const arsc = writeArsc(pkg, [{ name: 'ic_launcher', path: 'res/mipmap-xxxhdpi/ic_launcher.png' }]);
-    entries.push({ name: 'resources.arsc', data: arsc, align: 4 });
-    entries.push({ name: 'res/mipmap-xxxhdpi/ic_launcher.png', data: iconData });
+  if (resTable) {
+    entries.push({ name: 'resources.arsc', data: resTable.table, align: 4 });
+    if (iconPath) entries.push({ name: 'res/mipmap-xxxhdpi/ic_launcher.png', data: readFileSync(iconPath) });
+    if (widgetOn) {
+      for (const f of widgetFiles(widgetIds)) entries.push({ name: f.path, data: f.data });
+      // The wrapper has no R class, so the ids it references at run time travel in an asset file: the
+      // launcher inflates the layout by id, and RemoteViews addresses the TextView by id.
+      entries.push({ name: 'assets/ruu_widget_ids', data: Buffer.from(`layout ${widgetIds.layout}\ntext ${widgetIds.text}\n`) });
+    }
   }
   for (const s of soFiles) entries.push({ name: `lib/${s.abi}/libprogram.so`, data: s.contents, align: 16384 });
 

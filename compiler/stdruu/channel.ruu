@@ -1679,3 +1679,37 @@ pub fn shortcut_seq() -> int64 {
     Err(e) => { return 0; }
   }
 }
+
+// ---- home-screen widget ----
+// A widget is drawn by the launcher from a layout the build compiled, in the launcher's process. A
+// program cannot run code there, so what it controls is the text the widget shows: widget_set stores
+// it and asks the launcher to redraw now, widget_state says how many copies are on the home screen.
+// A phone with no widget placed answers 0 and is not an error: the text is written anyway, waiting.
+pub fn widget_set(text: string) -> Result<int64> {
+  if string::contains(text, "\n") {
+    return core::err("channel::bad_arg", "the widget text must be one line: a newline cannot cross the channel");
+  }
+  match call("widget", "set " + text, 15000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      let f = string::split(t, " ");
+      if f.len() >= 2 && f[0] == "ok" {
+        match string::parse_int(f[1]) { Ok(v) => { return core::ok(v); } Err(e) => { } }
+      }
+      return core::err("channel::protocol", "unexpected widget reply: " + t);
+    }
+  }
+}
+
+pub fn widget_state() -> Result<int64> {
+  match call("widget", "state", 15000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      let f = string::split(t, " ");
+      if f.len() >= 2 && f[0] == "ok" {
+        match string::parse_int(f[1]) { Ok(v) => { return core::ok(v); } Err(e) => { } }
+      }
+      return core::err("channel::protocol", "unexpected widget reply: " + t);
+    }
+  }
+}

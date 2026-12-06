@@ -507,7 +507,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     + "torch immersive media jobsvc biometric "
     + "work_enqueue work_periodic work_cancel work_list reflect "
     + "camera_open camera_seq camera_grab camera_still camera_close "
-    + "loc video tts contacts sms biokey shortcut";
+    + "loc video tts contacts sms biokey shortcut widget";
 
   // The sha256 of the APK this process is running from, computed once from the installed file. It is
   // the one identity a device run cannot get wrong: the script reads the same number off the
@@ -1096,6 +1096,35 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       evt("shortcut", shortcutSeq + " " + sid);
       step("shortcut " + sid + " seq=" + shortcutSeq);
     } catch (Throwable t) { appendLog("shortcut: " + describe(t)); }
+  }
+
+  // A home-screen widget. The launcher draws it from a layout this build compiled (widget.js), in the
+  // launcher's own process, so a program cannot run code there: it writes the text it wants shown and
+  // this method stores it and asks the provider to push it. With no widget placed, "ok 0" is the
+  // answer and nothing is an error: text written before the widget exists is text waiting for one.
+  private void svcWidget(String id, String rest) {
+    String body = rest.trim();
+    if (body.equals("state")) {
+      atomicWrite("chan_resp.txt", id + " ok " + boundWidgets());
+      return;
+    }
+    if (body.equals("set") || body.startsWith("set ")) {
+      String text = body.length() > 3 ? body.substring(3).trim() : "";
+      writeFile(RuuWidgetProvider.TEXT_FILE, text);
+      atomicWrite("chan_resp.txt", id + " ok " + RuuWidgetProvider.updateAll(this));
+      return;
+    }
+    atomicWrite("chan_resp.txt", id + " error bad_op widget");
+  }
+
+  // How many copies of the widget the launcher has bound. Zero is the normal answer on a phone where
+  // nobody placed one, and a launcher that is not there throws rather than answering.
+  private int boundWidgets() {
+    try {
+      android.appwidget.AppWidgetManager m = android.appwidget.AppWidgetManager.getInstance(this);
+      int[] ids = m.getAppWidgetIds(new android.content.ComponentName(this, RuuWidgetProvider.class));
+      return ids == null ? 0 : ids.length;
+    } catch (Throwable t) { return 0; }
   }
 
   private void svcShortcut(final String id, String rest) {
@@ -1985,6 +2014,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     if (svc.equals("sms")) { svcSms(id, rest); return; }
     if (svc.equals("biokey")) { svcBiokey(id, rest); return; }
     if (svc.equals("shortcut")) { svcShortcut(id, rest); return; }
+    if (svc.equals("widget")) { svcWidget(id, rest); return; }
     if (svc.equals("version")) {
       // Which wrapper is on this device, and which services it has. A device run that talks to a
       // different build answers every question plausibly and proves nothing: this is the first

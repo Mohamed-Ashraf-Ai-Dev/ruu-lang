@@ -1024,7 +1024,7 @@ simply not in the platform list. The list is `compiler/backend/apk/platform-perm
 constants in platform-35's `android.jar`, and a test keeps it identical to
 `tests/fixtures/android-permissions-35.txt`.
 
-## The capabilities added in December: eight in, two out
+## The capabilities added in December: nine in, one out
 
 Eight of the ten capabilities this section used to leave out are now reachable from Ruu. Each one is
 four things: a function in `compiler/stdruu/channel.ruu`, a branch of `handleChan` in the wrapper, a
@@ -1042,6 +1042,7 @@ app does not advertise that it accepts a share.
 | SMS | `sms_send(number, text)`, `sms_inbox(limit)` | `svcSms`: `SmsManager` with the part count, and `content://sms/inbox` | `SEND_SMS` and `READ_SMS`, plus `android.hardware.telephony` as a `required="false"` feature | `tests/capabilities_host.test.js` |
 | biometric-gated keys | `biokey_create`, `biokey_state`, `biokey_seal`, `biokey_open` | `svcBiokey`: a `KeyGenParameterSpec` with `setUserAuthenticationRequired(true)`, and the cipher handed to `BiometricPrompt` as a `CryptoObject`, so the key is usable only inside an authenticated session | nothing | `tests/capabilities_host.test.js` |
 | app shortcuts | `shortcut_set`, `shortcut_list`, `shortcut_remove`, `shortcut_clear`, `shortcut_taken`, `shortcut_seq` | `svcShortcut` over `ShortcutManager`; a shortcut's action comes back as an inbound intent | `launchMode="singleTop"`, for the same reason a share needs it | `tests/capabilities_host.test.js` |
+| home-screen widget | `widget_set`, `widget_state` | `svcWidget` stores the text; `RuuWidgetProvider` (an `AppWidgetProvider`) pushes it into the inflated `RemoteViews` | the receiver `dev.ruu.app0.RuuWidgetProvider` for `APPWIDGET_UPDATE` with `android:resource` meta-data, plus `res/xml`, `res/layout` and an `id` entry | `tests/widget_resources.test.js` (APK: `res/` entries, `resources.arsc` types, manifest meta-data) |
 
 Every permission in that table comes from `CHANNEL_NEEDS` in `compiler/backend/apk/build_android.js`,
 keyed by the Ruu function name, and is reached only when the program's own sources name the function
@@ -1069,14 +1070,35 @@ local notification the program posts itself, with no server-side delivery. An ap
 to be built by gradle with the Firebase plugin; that is not this build, and no function here pretends
 otherwise.
 
-**Home-screen widgets are not there.** A widget needs three things this writer cannot produce: an
-`AppWidgetProviderInfo` in `res/xml/`, a `RemoteViews` layout in `res/layout/`, and a `<receiver>`
-for `APPWIDGET_UPDATE` pointing at both through `android:resource` and `android:initialLayout`. There
-is no writer for compiled layout or XML resources (`writeArsc` is handed one entry, the launcher
-icon), and a receiver that names a resource the table does not hold is a widget the launcher refuses
-to inflate. So there is no `channel::widget_*` to call and get an error from: the absence is here,
-where a program author looks. App shortcuts are in the table above precisely because a dynamic
-shortcut is an intent the app hands the launcher and needs no resources at all.
+**Home-screen widgets are there for an APK, and not yet for a bundle.** A widget is four pieces:
+`res/xml` holding the `AppWidgetProviderInfo`, `res/layout` holding the `RemoteViews` tree the launcher
+inflates, an `id` entry for the view the program updates, and a `<receiver>` for `APPWIDGET_UPDATE`
+whose `android:resource` meta-data points at the first. The resource table used to hold exactly one
+entry (the launcher icon), so none of that could be expressed; it now carries several types, and
+`compiler/backend/apk/resources.js` writes them.
+
+What a program gets:
+
+    channel::widget_set(text) -> Result<int64>   store the text and ask the launcher to redraw now;
+                                                 the reply is how many copies are on the home screen
+    channel::widget_state()   -> Result<int64>   how many copies the launcher has bound, 0 if none
+
+The widget shows text, because that is what a `RemoteViews` widget can do: the launcher inflates the
+layout in its own process, so no Ruu code runs there. A program writes the text it wants shown and the
+wrapper pushes it; with no widget placed, `widget_set` answers `ok 0` and stores the text anyway,
+which is not an error, and a launcher that refuses an update is one widget that does not change
+rather than an exception in the program. The update period is 30 minutes, which is the platform's
+floor: anything smaller is silently rounded up, so the writer refuses to write a number that lies.
+`widget_set` refuses text with a newline in it, because the channel is line-based and a truncated
+sentence in a widget is worse than a refused call.
+
+Two limits are stated rather than implied:
+
+- **A bundle does not carry a widget yet.** `--type=release-aab` with a program that calls
+  `widget_set` fails with an error that says so. The bundle's `resources.pb` needs entries of type
+  xml, layout and id, and the proto writer does not emit them yet. An APK carries the whole widget.
+- **Nothing here proves a launcher shows it.** That needs a phone: `tools/widget-device.sh` prints
+  the steps (install, place, update, screenshot) and the docs' device section says what to send back.
 
 ### What proves it
 
