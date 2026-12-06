@@ -1,0 +1,19 @@
+struct Item { cp: int64, font: int64, missing: bool }
+struct H { item: Item }
+fn mk(n: int64, base: int64) -> Vec<Item> {
+  var out: Vec<Item> = Vec::new();
+  var i: int64 = 0;
+  while i < n { out.push(Item { cp: base + i, font: 1, missing: false }); i += 1; }
+  return out;
+}
+fn sumf(it: &Vec<Item>) -> int64 {
+  var s: int64 = 0; var k: uint64 = 0;
+  while k < it.len() { s += it[k].font; k += 1; }
+  return s;
+}
+fn step() -> int64 { let it = mk(20, 0); return sumf(&it) + it.len() as int64; }
+fn main() {
+  var i: int32 = 0; var s: int64 = 0;
+  while i < 100 { s += step(); i += 1; }
+  print(to_string(s));
+}
