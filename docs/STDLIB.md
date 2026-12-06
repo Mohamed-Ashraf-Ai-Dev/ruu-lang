@@ -916,6 +916,37 @@ little endian is `0201`, 300 as LEB128 is `ac02`, 624485 is `e58e26`, -300 zigza
 crc32 of "123456789" is 0xCBF43926. A backend that reads the right value from the wrong offset
 fails this fixture; a round trip on its own would not catch it.
 
+## Bundled Ruu modules: `nfc`
+
+Unicode normalization in pure Ruu (`import nfc;`), the same bytes on all four backends.
+`nfc::nfd` gives the canonical decomposition, `nfc::nfc` the canonical composition, and
+`nfc::is_nfc` answers whether a text is already composed.
+
+```text
+import nfc;
+
+fn main() {
+  print(nfc::nfc("e" + "\u{0301}"));      // the e-acute as one code point
+  print(to_string(nfc::is_nfc("e" + "\u{0301}")));   // false
+  print(nfc::nfd("\u{ac00}"));            // hangul ga as two jamo
+}
+```
+
+The tables are generated, never hand-maintained: `compiler/backend/gen_nfc_tables.mjs` reads
+`UnicodeData.txt` and `CompositionExclusions.txt` from the UCD and writes `compiler/stdruu/nfc_data.ruu`
+(the combining classes, the full recursive decomposition of every code point that has one, and the
+primary composition pairs that the exclusions leave in). The Hangul syllables are algorithmic
+(UAX #15 section 3.12), so they are code, not table. The composition exclusions matter: U+0958
+decomposes to KA + NUKTA and that pair must not compose back, which is why the generator subtracts
+them rather than deriving pairs from every decomposition.
+
+`tests/stdruu/nfc_forms.ruu` covers the cases that are easy to skip: a sequence that composes
+(`e` + U+0301), one that does not (`q` + U+0301, no precomposed form exists), a Hangul jamo
+sequence both ways, a singleton decomposition (U+2126 to U+03A9, and U+212B to U+00C5 and then
+all the way down to A + ring), a composition blocked by an intervening mark, both spellings of
+that mark order normalizing to the same bytes, and an excluded pair staying decomposed. Removing
+the canonical-ordering pass turns two of those red.
+
 ## Bundled Ruu modules: `bignum`
 
 `import bignum;` gives arbitrary-precision integers, written in Ruu on top of `Vec<uint32>`
@@ -1021,6 +1052,7 @@ this list is the map, so a module is findable from here.
 - `webaudio`: simple sound from Ruu through the browser's Web Audio API, on top of `js`. (docs/GAME_WEBHOST.md)
 - `unicode`: grapheme clusters in plain Ruu, generated from the Unicode 16.0 break tables. (this file)
 - `binio`: binary integers in plain Ruu: little-endian words, LEB128 varint with zigzag, and crc32. (this file)
+- `nfc`: Unicode normalization in plain Ruu: NFD, NFC and is_nfc, generated from the Unicode 16.0 tables. (this file)
 
 ## How the modules are wired
 

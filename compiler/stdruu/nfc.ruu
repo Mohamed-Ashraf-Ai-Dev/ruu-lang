@@ -1,0 +1,138 @@
+// nfc:: Unicode normalization in pure Ruu (UAX #15): the canonical decomposition, the canonical
+// ordering, the canonical composition, and the Hangul syllables, which are algorithmic rather than
+// tabled. The tables come from compiler/backend/gen_nfc_tables.mjs, which reads the UCD files.
+import unicode;
+import nfc_data;
+
+// ---- code point to UTF-8 text ----
+
+fn encode_cp(cp: int64) -> string {
+  var b = binary::zero(0);
+  if cp < 128 {
+    b = binary::u8(cp as uint8);
+  } else if cp < 2048 {
+    b = binary::concat(binary::u8((192 + cp / 64) as uint8), binary::u8((128 + cp % 64) as uint8));
+  } else if cp < 65536 {
+    b = binary::concat(binary::concat(binary::u8((224 + cp / 4096) as uint8),
+                                     binary::u8((128 + (cp / 64) % 64) as uint8)),
+                       binary::u8((128 + cp % 64) as uint8));
+  } else {
+    b = binary::concat(binary::concat(binary::u8((240 + cp / 262144) as uint8),
+                                     binary::u8((128 + (cp / 4096) % 64) as uint8)),
+                       binary::concat(binary::u8((128 + (cp / 64) % 64) as uint8),
+                                      binary::u8((128 + cp % 64) as uint8)));
+  }
+  match binary::to_utf8(b) {
+    Ok(s) => { return s; }
+    Err(e) => { return ""; }
+  }
+  return "";
+}
+
+fn encode(cps: Vec<int64>) -> string {
+  var out = "";
+  var i: int64 = 0;
+  let n = cps.len() as int64;
+  while i < n {
+    out = out + encode_cp(cps[i as uint64]);
+    i += 1;
+  }
+  return out;
+}
+
+// ---- Hangul (algorithmic: the syllables are not in the decomposition table) ----
+
+fn hangul_decompose(cp: int64, out: &mut Vec<int64>) -> bool {
+  if cp < 44032 || cp >= 55204 { return false; }
+  let s = cp - 44032;
+  out.push(4352 + s / 588);
+  out.push(4449 + (s % 588) / 28);
+  if s % 28 != 0 { out.push(4519 + s % 28); }
+  return true;
+}
+
+// -1 means "no composition", so the caller never has to match an optional.
+fn hangul_compose(a: int64, b: int64) -> int64 {
+  if a >= 4352 && a < 4371 && b >= 4449 && b < 4470 {
+    return 44032 + ((a - 4352) * 21 + (b - 4449)) * 28;
+  }
+  if a >= 44032 && a < 55204 && (a - 44032) % 28 == 0 && b > 4519 && b < 4547 {
+    return a + (b - 4519);
+  }
+  return -1;
+}
+
+// ---- decomposition and canonical ordering ----
+
+pub fn nfd(s: string) -> string {
+  let cps = unicode::code_points(s);
+  var d: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  let n = cps.len() as int64;
+  while i < n {
+    let cp = cps[i as uint64];
+    if !hangul_decompose(cp, &mut d) {
+      let t = nfc_data::decompose(cp);
+      if t.len() == 0 {
+        d.push(cp);
+      } else {
+        var k: int64 = 0;
+        let m = t.len() as int64;
+        while k < m { d.push(t[k as uint64]); k += 1; }
+      }
+    }
+    i += 1;
+  }
+  // Canonical ordering: inside a run of nonzero combining classes, a lower class sorts first.
+  // A bubble pass is enough, because a run in real text is two or three marks.
+  let len = d.len() as int64;
+  var pass: int64 = 0;
+  while pass < len {
+    var j: int64 = 1;
+    while j < len {
+      let ca = nfc_data::ccc(d[(j - 1) as uint64]);
+      let cb = nfc_data::ccc(d[j as uint64]);
+      if cb != 0 && ca > cb {
+        let t = d[(j - 1) as uint64];
+        d[(j - 1) as uint64] = d[j as uint64];
+        d[j as uint64] = t;
+      }
+      j += 1;
+    }
+    pass += 1;
+  }
+  return encode(d);
+}
+
+// ---- composition ----
+
+pub fn nfc(s: string) -> string {
+  let cps = unicode::code_points(nfd(s));
+  var out: Vec<int64> = Vec::new();
+  let n = cps.len() as int64;
+  var starter: int64 = -1;   // index of the last starter in out, -1 when there is none
+  var last_ccc: int64 = 0;   // class of the last character appended after that starter
+  var i: int64 = 0;
+  while i < n {
+    let cp = cps[i as uint64];
+    let cls = nfc_data::ccc(cp);
+    var composed = false;
+    if starter >= 0 && (last_ccc == 0 || last_ccc < cls) {
+      var c = hangul_compose(out[starter as uint64], cp);
+      if c < 0 { c = nfc_data::compose_pair(out[starter as uint64], cp) ?? -1; }
+      if c >= 0 {
+        out[starter as uint64] = c;
+        composed = true;
+      }
+    }
+    if !composed {
+      if cls == 0 { starter = out.len() as int64; }
+      last_ccc = cls;
+      out.push(cp);
+    }
+    i += 1;
+  }
+  return encode(out);
+}
+
+pub fn is_nfc(s: string) -> bool { return nfc(s) == s; }

@@ -23,6 +23,8 @@ Counts come from `reg.define(` in `std/*.js` and `pub fn` in `compiler/stdruu/*.
 | The optional-return shape pinned by a fixture: a function returning `?T` from a match crashed llvm and trapped on wasm until 385a911 | `tests/stdruu/option_return.ruu` | 66a78c5 |
 | `os::sleep`, `os::platform` and `io::flush` on all four backends (a wasm sleep returns at once, stated in STDLIB.md); both `VALUE_ONLY` lists resynced, 35 plain-returning functions had been missing from them | `std/os.js`, `std/io.js`, `compiler/backend/runtime.js` | 23fb015 |
 
+| Unicode normalization: `nfc::nfd`, `nfc::nfc`, `nfc::is_nfc` in pure Ruu, tables generated from the UCD (ccc, recursive decompositions, composition pairs minus the exclusions), Hangul algorithmic; the four easy-to-skip cases pinned | `compiler/stdruu/nfc.ruu`, `compiler/backend/gen_nfc_tables.mjs`, `tests/stdruu/nfc_forms.ruu` | d34e239 |
+
 ## Open
 
 ### Thin, in the order I would take them
@@ -39,9 +41,9 @@ Counts come from `reg.define(` in `std/*.js` and `pub fn` in `compiler/stdruu/*.
   deflate/gzip (so no HTTP body decoding), no base32, no bit-level read/write cursor.
 - **io (7).** `print`, `print_line`, `eprint`, `eprint_line`, `read_line`, `read_all`, `flush`.
   No binary read/write from a file descriptor, no buffered reader for a large file.
-- **string (41).** No Unicode normalization (NFC/NFD), so text from two sources can differ byte for
-  byte and look identical. No case-insensitive compare or search. No `split_whitespace`,
-  no `trim_matches`, no character insert/remove. Grapheme clusters live in `unicode` (see above).
+- **string (41).** No case-insensitive compare or search. No `split_whitespace`,
+  no `trim_matches`, no character insert/remove. Grapheme clusters live in `unicode` and
+  normalization in `nfc` (see above), so text from two sources can be compared on the same bytes.
 - **json (23).** `parse`, `stringify`, `stringify_pretty`, `get`, `at`, the typed accessors and the
   constructors are all there. Missing: mutation (`set`/`remove`/`merge`), a path that writes, and
   anything for a file too large to hold as a tree.

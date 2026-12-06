@@ -1,0 +1,56 @@
+// nfc:: the four cases that make normalization look right when it is not: a sequence that
+// composes, one that does not, a Hangul jamo sequence, and a singleton decomposition.
+import nfc;
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+
+  // A combining sequence that composes: e + U+0301 is the precomposed e-acute.
+  failures = failures + check(nfc::nfc("e\u{0301}") == "\u{e9}", "e + acute composes");
+  failures = failures + check(nfc::nfd("\u{e9}") == "e\u{0301}", "e-acute decomposes");
+  failures = failures + check(nfc::is_nfc("\u{e9}"), "e-acute is nfc");
+  failures = failures + check(!nfc::is_nfc("e\u{0301}"), "e + acute is not nfc");
+
+  // A sequence that does not compose: there is no precomposed q with an acute, so it stays two.
+  failures = failures + check(nfc::nfc("q\u{0301}") == "q\u{0301}", "q + acute stays decomposed");
+  failures = failures + check(nfc::nfd("q\u{0301}") == "q\u{0301}", "q + acute is already decomposed");
+
+  // A singleton decomposition: U+2126 OHM SIGN decomposes to U+03A9, one code point, and U+03A9
+  // has no decomposition of its own, so the recursion stops after one step.
+  failures = failures + check(nfc::nfd("\u{2126}") == "\u{3a9}", "ohm sign decomposes to omega");
+  // U+212B ANGSTROM SIGN decomposes to U+00C5, which itself decomposes to A + ring: the recursion
+  // has to go all the way down, so the result is two code points, not one.
+  failures = failures + check(nfc::nfd("\u{212b}") == "A\u{030a}", "angstrom sign decomposes all the way");
+  failures = failures + check(nfc::nfc("\u{212b}") == "\u{c5}", "angstrom sign composes to A-ring");
+  failures = failures + check(!nfc::is_nfc("\u{212b}"), "angstrom sign is not nfc");
+
+  // Hangul: syllables are algorithmic, not tabled. U+AC00 is U+1100 U+1161.
+  failures = failures + check(nfc::nfd("\u{ac00}") == "\u{1100}\u{1161}", "hangul ga decomposes");
+  failures = failures + check(nfc::nfc("\u{1100}\u{1161}") == "\u{ac00}", "hangul jamo compose");
+  failures = failures + check(nfc::nfd("\u{ac01}") == "\u{1100}\u{1161}\u{11a8}", "hangul gag decomposes with the final");
+
+  // Ordering: a mark with a lower class sorts before one with a higher class.
+  failures = failures + check(nfc::nfd("a\u{0301}\u{0323}") == "a\u{0323}\u{0301}", "marks are ordered by class");
+
+  // A composition blocked by an intervening mark: a with ogonek (class 202) composes with the base,
+  // then the acute (class 230) cannot compose with that starter, so the text stays three code points.
+  failures = failures + check(nfc::nfc("A\u{0328}\u{0301}") == "\u{104}\u{301}", "blocked composition keeps the mark");
+  // The same text written in the other order: canonical ordering moves the 202 mark before the 230
+  // mark first, so both spellings normalize to the same bytes.
+  failures = failures + check(nfc::nfc("A\u{0301}\u{0328}") == "\u{104}\u{301}", "ordering runs before composition");
+  // A composition exclusion: U+0958 decomposes to KA + NUKTA, and that pair must not compose back.
+  failures = failures + check(nfc::nfd("\u{958}") == "\u{915}\u{93c}", "excluded letter decomposes");
+  failures = failures + check(nfc::nfc("\u{915}\u{93c}") == "\u{915}\u{93c}", "excluded pair does not recompose");
+  failures = failures + check(nfc::nfc("\u{958}") == "\u{915}\u{93c}", "excluded letter normalizes to the pair");
+
+  // Arabic: a letter with a fatha has no precomposed form, so both forms are the same text.
+  failures = failures + check(nfc::nfc("\u{0645}\u{064e}") == "\u{0645}\u{064e}", "arabic stays as it is");
+  failures = failures + check(nfc::nfc("") == "", "empty text");
+
+  if failures > 0 { print("FAILURES: " + to_string(failures)); return; }
+  print("ALL PASS");
+}
