@@ -34,7 +34,13 @@ const dir = mkdtempSync(join(tmpdir(), 'ruu-ci-bounds-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 const ruu = (...a) => spawnSync(process.execPath, ['bin/ruu.js', ...a], { encoding: 'utf8', timeout: 170000, maxBuffer: 1 << 28 });
 const NOISE = /\(node:\d+\)[^\n]*\n|\(Use `node[^\n]*\n/g;
-const HANG_TIMEOUT = 20000;
+// Measured 2026-12-06 on 3011e04, idle: `ruu run tests/stdruu/colls_iter_hang.ruu` takes 10.9 to 11.1 s
+// (the program itself; `ruu check` of it is 0.55 s), against the old 20 s cap: 1.8x headroom, so a
+// runner twice as slow reported a hang that was only slow. 60 s keeps a real hang a failure. A
+// hang test's timeout is also its detection latency, so only this file was raised; the same
+// constant in bounds_extra, colls_numeric and iter_adapters has more headroom (their files run in
+// 8.7, 6.3 and 11.0 s whole) and was left at 20 s.
+const HANG_TIMEOUT = 60000;
 
 const PROGRAMS = ['colls_iter_bounds', 'colls_iter_hang', 'colls_iter_props', 'colls_props', 'iter_props'];
 const BACKENDS = ['interp', 'js', 'llvm', 'wasm'];
