@@ -287,6 +287,13 @@ start_app() { # start_app [extra...]: an idle app, not program mode
   # separately. This just stops a stale file from deciding what a lane tests.
   put chan_req.txt ""
   put chan_resp.txt ""
+  # Clear the apps a previous lane left in front. The picker, Settings and Chrome's first-run wizard
+  # each own a task that stays above ours, so the next lane's launch does not put our activity in
+  # front and every assertion in it measures that window instead: run 47634655714 opened with
+  # com.android.documentsui.picker.PickActivity in front and its first four checks skipped for it.
+  for foreign in com.android.documentsui com.android.settings com.android.chrome com.android.intentresolver; do
+    "$ADB" shell am force-stop "$foreign" >/dev/null 2>&1
+  done
   "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" "$@" >/dev/null 2>&1
   local i=0
   while [ "$i" -lt 40 ]; do
