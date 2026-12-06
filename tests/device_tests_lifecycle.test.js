@@ -54,7 +54,7 @@ test('a device where everything works: every assertion passes, exit 0', () => {
   assert.match(r.out, /^PASS: the rotation did not restart the program \(boot=1 before and after\)$/m);
   assert.match(r.out, /^PASS: same process after the rotation/m);
   assert.match(r.out, /^PASS: rotating back reported portrait again/m);
-  assert.match(r.out, /^PASS: the pointer path delivered events/m);
+  assert.match(r.out, /^PASS: the swipe reached the program with a finger down \(\d+ of \d+ frames read count=1\)$/m);
   assert.match(r.out, /^PASS: back popped one screen and the app stayed up/m);
   assert.match(r.out, /^PASS: open_app found the declared package/m);
   assert.match(r.out, /^PASS: a warm link reached the running program without a restart/m);
@@ -174,7 +174,10 @@ test('a swipe that arrives inside one frame: FAIL, not a device that cannot do t
   // gesture is what stops it happening on a device.
   const r = run('fasttouch');
   assert.equal(r.status, 1, r.out.slice(-3000));
-  assert.match(r.out, /^PASS: the pointer path delivered events to the program \(pointer-events=1 count=0\)$/m);
+  // The swipe's own assertion now fails on this shape instead of passing on "events arrived": a frame
+  // with the finger up is not a frame that proves the finger was down, and one line carries both the
+  // count and the verdict.
+  assert.match(r.out, /^FAIL: the swipe reached the program but no frame saw a finger down \(2 frames, all count=0: /m);
   assert.match(r.out, /^FAIL: touch::count\(\) never reported 1$/m);
   // And it says which kind of failure it is: events that never reached the program, not a frame the
   // program happened to miss.
