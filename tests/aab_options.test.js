@@ -251,3 +251,51 @@ test('a project file can ask for full bleed, and both outputs honour it', async 
   assert.ok(!aabFiles(plain).has('base/assets/ruu_fullbleed'), 'and a project that does not ask for it does not get it');
   await assert.rejects(() => buildZip({ fullBleed: 'yes' }, 'release-aab'), /manifest\.bad_full_bleed/);
 });
+
+// The three opt-in <application> attributes: android:allowBackup, android:largeHeap and
+// android:windowSoftInputMode. Each was accepted by the command line and by ruu.json from the day it
+// was added, documented as opt-in, and dropped in buildAndroid before the spec was assembled, so
+// neither output carried it and neither output said anything. A project asking for a large heap got
+// the same app as one that did not.
+test('the opt-in application attributes reach both outputs', async () => {
+  const p = project();
+  const opts = { allowBackup: true, largeHeap: true, windowSoftInputMode: 'adjustResize' };
+  const aab = await build(p, { ...opts, type: 'release-aab' });
+  const apk = await build(p, { ...opts, type: 'release-apk' });
+  const fromBundle = flatten(readProtoManifest(aabFiles(aab).get('base/manifest/AndroidManifest.xml')))
+    .find((e) => e.name === 'application');
+  const fromApk = manifestOf(apk.outPath, readFileSync).find((e) => e.name === 'application');
+  for (const [name, want] of [['allowBackup', true], ['largeHeap', true]]) {
+    assert.equal(attrOf(fromBundle, name).bool, want, `the bundle carries ${name}`);
+    assert.notEqual(fromApk.attrs[name]?.data, 0, `the APK carries ${name}`);
+  }
+  // The name a project writes, encoded as the int Android reads: adjustResize is 0x10.
+  assert.equal(attrOf(fromBundle, 'windowSoftInputMode').int, 0x10, 'the bundle carries the soft-input mode as Android reads it');
+  assert.equal(fromApk.attrs.windowSoftInputMode.data, 0x10, 'the APK carries the same int');
+  assert.equal(attrOf(fromBundle, 'windowSoftInputMode').resId, 0x0101022b);
+});
+
+test('an attribute nobody asked for is in neither output, and --no-allow-backup says so out loud', async () => {
+  const p = project();
+  const plain = await build(p, { type: 'release-aab' });
+  const plainEls = flatten(readProtoManifest(aabFiles(plain).get('base/manifest/AndroidManifest.xml')));
+  const plainApp = plainEls.find((e) => e.name === 'application');
+  assert.equal(attrOf(plainApp, 'allowBackup'), undefined, 'the platform default stands when nothing is asked');
+  assert.equal(attrOf(plainApp, 'largeHeap'), undefined);
+  assert.equal(attrOf(plainApp, 'windowSoftInputMode'), undefined);
+  const off = await build(p, { allowBackup: false, type: 'release-aab' });
+  const offApp = flatten(readProtoManifest(aabFiles(off).get('base/manifest/AndroidManifest.xml')))
+    .find((e) => e.name === 'application');
+  assert.equal(attrOf(offApp, 'allowBackup').bool, false, 'false is written, not left to the platform default of true');
+});
+
+test('a soft-input mode Android does not define is refused, not encoded', async () => {
+  const p = project();
+  assert.throws(
+    () => androidBuildArgs({ appFile: p.appFile, pkg: 'dev.ruu.aabopts', keystorePath: p.ks, ...stubBuild(p), windowSoftInputMode: 'adjustResise' }),
+    /--soft-input 'adjustResise' is not a mode Android defines: use stateUnspecified, .*adjustResize/,
+    'a misspelt mode names the ones that exist instead of writing an int that means something else',
+  );
+  assert.equal(androidBuildArgs({ appFile: p.appFile, pkg: 'dev.ruu.aabopts', keystorePath: p.ks, ...stubBuild(p), windowSoftInputMode: 0x20 }).windowSoftInputMode, 0x20,
+    'a number is taken as the flags Android reads');
+});

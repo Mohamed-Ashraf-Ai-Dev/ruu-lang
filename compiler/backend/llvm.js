@@ -2138,7 +2138,7 @@ function auditFreestanding(zig, rt, dir) {
     // libc for an Android target it has none of, while a plain -c compile with -ffreestanding
     // needs none and is the same translation unit.
     try {
-      execFileSync(zig, ['cc', '-target', 'aarch64-linux-android', '-Wno-override-module', '-ffreestanding', ...RUNTIME_INCLUDES, ...defs, '-c', src, '-o', join(dir, 'ruu_rt.freestanding' + n++ + '.o')], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
+      execFileSync(zig, ['cc', '-target', 'aarch64-linux-android', '-Wno-override-module', '-ffreestanding', ...ANDROID_RUNTIME_INCLUDES, ...RUNTIME_FATAL_WARNINGS, ...defs, '-c', src, '-o', join(dir, 'ruu_rt.freestanding' + n++ + '.o')], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (e) {
       const err = String(e.stderr ?? e.message).split('\n').filter((l) => l.trim()).slice(0, 12).join('\n');
       throw new Error('the runtime C does not compile in the Android (freestanding) configuration ' + defs.join(' ') + ':\n' + err +
@@ -2177,7 +2177,7 @@ function auditFreestanding(zig, rt, dir) {
       const sqlLibs = sqliteLink(null, ll);
       // The C glue compiles only when the archive links: ruu_rt.o is one object, so its
       // sqlite3_* references would be undefined in a program that never calls sql::.
-      run(['cc', prof.optFlag, ...prof.cflags, '-I', BEARSSL_INC, '-I', SQLITE_INC, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), '-c', 'ruu_rt.c', '-o', 'ruu_rt.o']);
+      run(['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), '-c', 'ruu_rt.c', '-o', 'ruu_rt.o']);
       if (instrSites) run(['cc', prof.optFlag, ...prof.cflags, '-c', 'ruu_sites.c', '-o', 'ruu_sites.o']);
       const textLibs = textLink(null);
       run([textLibs.length ? 'c++' : 'cc', ...prof.pie, ...prof.ldflags, 'program.o', 'ruu_rt.o', ...(instrSites ? ['ruu_sites.o', '-Wl,--wrap=free', '-Wl,--wrap=realloc'] : []), ...opts.link, ...bearsslLink(opts, null, ll), ...stbLink(null), ...textLibs, ...sqlLibs, '-o', 'program']);
@@ -2463,11 +2463,17 @@ function vendorDefines(target) {
 const SQLITE_DIR = new URL('./vendor/sqlite/', import.meta.url);
 const SQLITE_INC = fileURLToPath(SQLITE_DIR);
 
-// The include path the emitted runtime is compiled with. One list, read by the real build and by the
-// freestanding audit, because the audit exists to compile the translation unit the phone compiles: if
-// the two lists could drift apart the audit would keep passing while the build rejected the same file,
-// which is worse than no audit at all.
-const RUNTIME_INCLUDES = ['-I', BEARSSL_INC, '-I', SQLITE_INC, '-I', BEARSSL_SHIM];
+// The include path the emitted runtime is compiled with. One list, read by every compile of that
+// translation unit: the host build, the cross build, and the freestanding audit. The audit exists to
+// compile the C the phone compiles, so if its include path could drift from the build's it would keep
+// passing while the build rejected the same file, which is worse than no audit at all. The shim is
+// Android-only, so it is an addition to this list rather than a second list beside it.
+const RUNTIME_INCLUDES = ['-I', BEARSSL_INC, '-I', SQLITE_INC];
+const ANDROID_RUNTIME_INCLUDES = [...RUNTIME_INCLUDES, '-I', BEARSSL_SHIM];
+// The audit compiles the runtime the phone compiles, so a warning in it is an emitter defect: a
+// char*/const char* mismatch that is only a warning here is the same mismatch that reads the wrong
+// bytes on the phone. Fatal in the audit, one list, so the set has one home like the includes.
+const RUNTIME_FATAL_WARNINGS = ['-Werror=incompatible-pointer-types-discards-qualifiers', '-Werror=incompatible-pointer-types', '-Werror=int-conversion'];
 function sqliteLink(target, ll) {
   // Call sites only: every native build declares all sql natives, so a bare name match
   // would link the archive into programs that never touch sql::.
@@ -2537,7 +2543,8 @@ function crossEmit(zig, ll, target, opts, prof) {
     // -ffreestanding keeps zig from looking for a libc sysroot that Android targets lack.
     // macOS (Mach-O) has no stack-clash or CET support; clang marks both flags unused there.
     const macSafe = (fl) => (target.macos ? fl.filter((x) => x !== '-fstack-clash-protection' && !x.startsWith('-fcf-protection')) : fl);
-    const cflags = ['-target', target.triple, '-Wno-override-module', '-fPIC', ...RUNTIME_INCLUDES, ...(target.kind === 'exe' && !target.windows ? macSafe(prof.cflags) : []), ...(target.kind === 'android' ? ['-ffreestanding'] : [])];
+    const rtInc = target.kind === 'android' ? ANDROID_RUNTIME_INCLUDES : RUNTIME_INCLUDES;
+    const cflags = ['-target', target.triple, '-Wno-override-module', '-fPIC', ...rtInc, ...(target.kind === 'exe' && !target.windows ? macSafe(prof.cflags) : []), ...(target.kind === 'android' ? ['-ffreestanding'] : [])];
     writeFileSync(join(dir, 'program.ll'), ll);
     let rt = fsDefines(opts) + netDefines(opts, ll) + capDefines(opts) + vendorDefines(target) + RUU_RT_C;
     if (target.kind === 'android') {
@@ -12332,7 +12339,7 @@ static char* crypto_block(int64_t n) {
 }
 static int64_t crypto_len(const char* b) { int64_t n; memcpy(&n, b, 8); return n; }
 void ruu_rt_wipe_secret(char* b) { if (!b) return; int64_t n = crypto_len(b); volatile unsigned char* d = (volatile unsigned char*)b + 8; for (int64_t i = 0; i < n; i++) d[i] = (unsigned char)0; }
-static unsigned char* crypto_data(char* b) { return (unsigned char*)b + 8; }
+static unsigned char* crypto_data(const char* b) { return (unsigned char*)b + 8; }
 // JavaScript's \s: ASCII whitespace plus these code points. from_hex removes them first.
 static int crypto_is_js_space(uint32_t c) {
   return c == 9 || c == 10 || c == 11 || c == 12 || c == 13 || c == 32 || c == 0xa0 || c == 0x1680 ||

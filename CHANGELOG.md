@@ -4,6 +4,18 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased (build 52)
 
+- **The three opt-in `<application>` attributes reach both outputs, and a soft-input mode is the
+  int Android reads.** `--allow-backup`/`--no-allow-backup`, `--large-heap` and `--soft-input` (and
+  the same keys in `ruu.json`) were accepted from the day they were added, documented as opt-in, and
+  dropped in `buildAndroid` before the manifest spec was assembled: neither the APK nor the bundle
+  carried them and neither output said so, so a project asking for a large heap got the same app as
+  one that did not. `--soft-input=adjustResize` had a second defect: a name was written straight
+  into `android:windowSoftInputMode`, which is an int of `LayoutParams` flags, so a misspelling
+  encoded a different mode instead of failing. The three now reach the one spec both writers read
+  (the APK's binary manifest and the bundle's protobuf one), a name is mapped to its flag value
+  (`adjustResize` is 0x10), an unknown name is refused with the list of real ones, and a test builds
+  the APK and the bundle from one project and reads the attribute back out of each.
+
 - **A console transcript is a session the build runs.** The shell sessions on
   `docs/REFERENCE.md` and `docs/PACKAGES.md` (`$ ruu run hello.ruu` and the text under it) were the
   last place a page could show a command nothing executed. `tests/docs_transcripts.test.js` now

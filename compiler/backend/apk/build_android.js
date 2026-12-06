@@ -12,6 +12,7 @@ import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, scryptS
 import { writeZip } from './zip.js';
 import { signApkV2, makeSelfSignedCert, generateRsaKey } from './sign.js';
 import { writeManifest, writeArsc, CONFIG_CHANGES_ROTATION } from './axml.js';
+import { softInputMode } from './manifest-attrs.js';
 import { resolve } from 'node:path';
 import { blank } from '../../audit/native-use.js';
 import { writeManifestPb, writeResourcesPb, bundleConfigPb } from './proto.js';
@@ -223,7 +224,7 @@ export function androidBuildArgs(raw) {
     // ships without them unless the project asks, so the platform default stands (manifest-attrs.js).
     allowBackup: raw.allowBackup,
     largeHeap: raw.largeHeap,
-    windowSoftInputMode: raw.windowSoftInputMode,
+    windowSoftInputMode: softInputMode(raw.windowSoftInputMode),
     outDir: raw.outDir ?? 'build',
     compileFileToIr: raw.compileFileToIr,
     getBackend: raw.getBackend,
@@ -411,7 +412,7 @@ export async function buildAndroid(opts) {
     appFile, pkg, label, iconPath, permissions, versionCode = 1, versionName = '1.0',
     type = 'debug-apk', fullscreen = true, orientation = null, minSdk, targetSdk, keystorePath, keyAlias, passFile, outDir,
     compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow = [], link = [], gate = false, fullBleed = false, log,
-    links = [], queries = [],
+    links = [], queries = [], allowBackup, largeHeap, windowSoftInputMode,
   } = opts;
   if (type !== 'debug-apk' && type !== 'release-apk' && type !== 'release-aab') throw new Error(`unknown --type '${type}' (known: debug-apk, release-apk, release-aab)`);
   // classes.dex is used verbatim (see axml.js): the wrapper keeps its own package, so
@@ -503,6 +504,9 @@ export async function buildAndroid(opts) {
   const spec = manifestSpec({
     pkg, versionCode, versionName, label: label ?? pkg, iconPath, fullscreen, orientation, minSdk, targetSdk,
     permissions: allPerms, receivers: needs.receivers, services: needs.services,
+    // The three opt-in attributes: accepted by the CLI and by ruu.json since they were added, and
+    // dropped here until the AAB audit, so neither output carried them and nothing said so.
+    allowBackup, largeHeap, windowSoftInputMode,
     links: deepLinks, queries: openQueries,
     // The channels this program can reach decide which implicit intents the <queries> element has to
     // cover: package visibility filters implicit resolution too (manifest-attrs.js).

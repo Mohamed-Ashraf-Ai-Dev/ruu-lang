@@ -53,6 +53,24 @@ export function applicationAttributes(spec) {
   return out.sort((a, b) => a.id - b.id);
 }
 
+// android:windowSoftInputMode is an int of WindowManager.LayoutParams flags, but a project writes
+// the name it reads in the Android docs. A name encoded as an int is not a smaller version of the
+// right answer, it is a different mode, so an unknown name is refused here instead of written.
+export const SOFT_INPUT_MODES = {
+  stateUnspecified: 0x00, stateUnchanged: 0x01, stateHidden: 0x02, stateAlwaysHidden: 0x03,
+  stateVisible: 0x04, stateAlwaysVisible: 0x05,
+  adjustUnspecified: 0x00, adjustResize: 0x10, adjustPan: 0x20, adjustNothing: 0x30,
+};
+export function softInputMode(value) {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (typeof value === 'number') return value;
+  const n = SOFT_INPUT_MODES[String(value).trim()];
+  if (n === undefined) {
+    throw new Error(`--soft-input '${value}' is not a mode Android defines: use ${Object.keys(SOFT_INPUT_MODES).join(', ')}, or the number Android uses for one`);
+  }
+  return n;
+}
+
 const nameOf = (p) => (typeof p === 'string' ? p : p && p.name);
 export function hasPermission(list, name) {
   return (list || []).some((p) => nameOf(p) === name);
