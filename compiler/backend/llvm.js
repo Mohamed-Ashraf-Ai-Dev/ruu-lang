@@ -2207,7 +2207,7 @@ function auditFreestanding(zig, rt, dir) {
       const instrSites = !!process.env.RUU_SITE_INSTR;
       writeFileSync(join(dir, 'program.ll'), (instrSites ? instrumentSites(ll) : ll) + fsRootGlobals(opts));
       if (instrSites) writeFileSync(join(dir, 'ruu_sites.c'), SITES_RT_C);
-      const rtC = fsDefines(opts) + netDefines(opts, ll) + capDefines(opts) + vendorDefines(null) + RUU_RT_C;
+      const rtC = fsDefines(opts) + netDefines(opts, ll) + capDefines(opts) + vendorDefines(null, ll) + RUU_RT_C;
       const rtSrc = Buffer.from(rtC, 'utf8');
       auditFreestanding(zig, rtC, dir);
       const run = (args) => {
@@ -2236,7 +2236,7 @@ function auditFreestanding(zig, rt, dir) {
       run(['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), '-c', join(rtDir, 'ruu_rt.c'), '-o', rtTmp]);
       renameSync(rtTmp, rtObj);
       if (instrSites) run(['cc', prof.optFlag, ...prof.cflags, '-c', 'ruu_sites.c', '-o', 'ruu_sites.o']);
-      const textLibs = textLink(null);
+      const textLibs = textLink(null, ll);
       run([textLibs.length ? 'c++' : 'cc', ...prof.pie, ...prof.ldflags, 'program.o', rtObj, ...(instrSites ? ['ruu_sites.o', '-Wl,--wrap=free', '-Wl,--wrap=realloc'] : []), ...opts.link, ...bearsslLink(opts, null, ll), ...stbLink(null), ...textLibs, ...sqlLibs, '-o', 'program']);
       return {
         backend: this.id,
@@ -2248,6 +2248,7 @@ function auditFreestanding(zig, rt, dir) {
         entry: 'program',
         native: true,
         note: 'program is a native executable for this machine; program.ll is the LLVM IR it was built from' + linkNote(opts),
+        warnings: [textStackNote(null)].filter(Boolean),
       };
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -2666,21 +2667,58 @@ function stbCachedArchive(target) {
   return null;
 }
 // Vendored text stack (text:: shape/render): FreeType + HarfBuzz + SheenBidi behind the small
-// ruu_text_glue ABI. Always linked like stb; unreferenced archives contribute nothing. The glue
-// is C but HarfBuzz is C++, so final links that include these archives run under the c++ driver.
+// ruu_text_glue ABI. The glue is C but HarfBuzz is C++, so final links that include these archives
+// run under the c++ driver.
+//
+// Linked when the program names text::, not when the archives happen to be on this machine. The
+// old rule was "always linked like stb; unreferenced archives contribute nothing", and the second
+// half of that was false: vendorDefines turns the glue on whenever the archives are found, and the
+// glue's references then pull the whole stack through the linker. So the same commit built on two
+// machines gave a 3,563,748 B APK and a 5,267,745 B one, differing by 1.7 MB of font code per ABI
+// and by nothing a user could see, decided by whether vendor/harfbuzz had been built there.
 const TEXT_DIR = new URL('./vendor/text/', import.meta.url);
 const FT_DIR = new URL('./vendor/freetype/', import.meta.url);
 const HB_DIR = new URL('./vendor/harfbuzz/', import.meta.url);
 const SB_DIR = new URL('./vendor/sheenbidi/', import.meta.url);
-function textLink(target) {
-  const libs = [vendorArchive(TEXT_DIR, 'libtextglue', target), vendorArchive(HB_DIR, 'libharfbuzz', target), vendorArchive(FT_DIR, 'libfreetype', target), vendorArchive(SB_DIR, 'libsheenbidi', target)];
-  return libs.every((l) => l) ? libs : [];
+const TEXT_ARCHIVES = [['textglue', TEXT_DIR], ['harfbuzz', HB_DIR], ['freetype', FT_DIR], ['sheenbidi', SB_DIR]];
+// Which of the four archives exist for this target. Presence links nothing by itself: it is what
+// makes a link possible, and what the refusal and the warning name when it is not.
+function textArchives(target, probe = vendorArchive) {
+  const found = TEXT_ARCHIVES.map(([name, dir]) => [name, probe(dir, `lib${name}`, target)]);
+  const missing = found.filter(([, p]) => !p).map(([name]) => name);
+  return { libs: missing.length ? [] : found.map(([, p]) => p), missing };
+}
+// A module names text:: when any of its C entry points appears anywhere but its own `declare` line:
+// a call, an address taken, a value put in a table. Wider than a call match on purpose, because the
+// two mistakes are not equal: linking the stack for a program that does not use it costs 1.7 MB,
+// and not linking it for a program that does is a program that builds and then cannot shape a
+// glyph. ll is the whole program, modules included, so anything that can reach text:: is in the
+// text. No ll at all is not proof of absence, so that links.
+function usesTextNative(ll) {
+  if (!ll) return true;
+  const body = String(ll).split('\n').filter((l) => !/^declare\b/.test(l)).join('\n');
+  return Object.entries(STD_NATIVES).some(([k, v]) => k.startsWith('text::') && body.includes(`@${v.c}`));
+}
+function textLink(target, ll, probe = vendorArchive) {
+  const { libs } = textArchives(target, probe);
+  return libs.length && usesTextNative(ll) ? libs : [];
+}
+// What the build should say about the text stack, or null when there is nothing worth saying. A
+// tree with none of the four archives is a fresh checkout, and a program that needs text there gets
+// the refusal naming the build script, so that state is not warned about: the warning is for the
+// half-built tree, where some of the four are there and the next person cannot tell from the build
+// whether text was meant to work.
+function textStackNote(target, probe = vendorArchive) {
+  const { missing } = textArchives(target, probe);
+  const where = target ? target.triple : 'this machine';
+  if (!missing.length || missing.length === TEXT_ARCHIVES.length) return null;
+  return `the text stack is not linked for ${where}: no ${missing.map((m) => `lib${m}.a`).join(', ')} was found, and the other ${TEXT_ARCHIVES.length - missing.length} are built. text:: shaping and glyph rendering will not work; build the missing ones with the build.sh in compiler/backend/vendor/{text,freetype,harfbuzz,sheenbidi}`;
 }
 // Defines that compile the img::/text:: runtime glue in ruu_rt.c, on only when the matching
 // vendored archives are linked for this target (requireVendor has already refused a program
 // that needs a feature whose archive the target lacks).
-function vendorDefines(target) {
-  return (stbLink(target).length ? '#define RUU_VENDOR_STB 1\n' : '') + (textLink(target).length ? '#define RUU_VENDOR_TEXT 1\n' : '');
+function vendorDefines(target, ll, probe = vendorArchive) {
+  return (stbLink(target).length ? '#define RUU_VENDOR_STB 1\n' : '') + (textLink(target, ll, probe).length ? '#define RUU_VENDOR_TEXT 1\n' : '');
 }
 // Vendored SQLite (sql:: database): one amalgamation, one archive per target in
 // compiler/backend/vendor/sqlite (build.sh). Linked only when the program names sql::, and a
@@ -2755,7 +2793,13 @@ function requireVendor(ll, opts, target) {
   // that says which script builds the archive. Every need() below was affected, BearSSL included.
   const need = (feature, libs, how) => { throw new UnsupportedByBackend('llvm', null, vendorRefusal(feature, libs, how, target)); };
   if (usesNative('img::') && !stbLink(target).length) need('img:: (image decoding)', 'stb_image', 'compiler/backend/vendor/stb/build.sh');
-  if (usesNative('text::') && !textLink(target).length) need('text:: (shaping and glyph rendering)', 'FreeType/HarfBuzz/SheenBidi', 'the build.sh in vendor/{text,freetype,harfbuzz,sheenbidi}');
+  if (usesNative('text::') && !textArchives(target).libs.length) {
+    // Name the ones that are actually missing: on a tree where only the arm64 HarfBuzz archive is
+    // built, "build FreeType/HarfBuzz/SheenBidi" sends the reader to rebuild three archives that
+    // are already there.
+    const missing = textArchives(target).missing.map((m) => `lib${m}.a`).join(', ');
+    need('text:: (shaping and glyph rendering)', `FreeType/HarfBuzz/SheenBidi (missing: ${missing})`, 'the build.sh in vendor/{text,freetype,harfbuzz,sheenbidi}');
+  }
   // Only when the runtime will actually reference BearSSL: RUU_NET_TLS follows the program's calls
   // (netDefines), so a program that never reaches TLS links no archive and must not be refused for
   // wanting one. --net-allow alone is not the test; usesTls(ll) is, and it is the same test the C
@@ -2793,7 +2837,7 @@ function crossEmit(zig, ll, target, opts, prof) {
     const rtInc = target.kind === 'android' ? ANDROID_RUNTIME_INCLUDES : RUNTIME_INCLUDES;
     const cflags = ['-target', target.triple, '-Wno-override-module', '-fPIC', ...rtInc, ...(target.kind === 'exe' && !target.windows ? macSafe(prof.cflags) : []), ...(target.kind === 'android' ? ['-ffreestanding'] : [])];
     writeFileSync(join(dir, 'program.ll'), ll + fsRootGlobals(opts));
-    let rt = fsDefines(opts) + netDefines(opts, ll) + capDefines(opts) + vendorDefines(target) + RUU_RT_C;
+    let rt = fsDefines(opts) + netDefines(opts, ll) + capDefines(opts) + vendorDefines(target, ll) + RUU_RT_C;
     if (target.kind === 'android') {
       const cls = opts.jniClass ?? 'dev.ruu.Program';
       if (!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(cls)) throw new UnsupportedByBackend('llvm', null, `--jni-class '${cls}' is not a Java class name`);
@@ -2886,8 +2930,11 @@ function crossEmit(zig, ll, target, opts, prof) {
       }
       outName = 'libprogram.so';
       const strictLink = !!(ndkDir && existsSync(join(ndkDir, 'libc.so')));
+      // The text stack follows the program, not the directory (see textLink): a program that never
+      // names text:: does not carry FreeType and HarfBuzz.
+      const textLibs = textLink(target, ll);
       try {
-        run([textLink(target).length ? 'c++' : 'cc', '-target', target.triple, '-ffreestanding', '-shared', '-nostdlib', '-rtlib=compiler-rt', '-fPIC', 'program.o', rtObjX, ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLink(target), ...sqlLibs, '-Wl,--no-as-needed', ...androidLibs, // by path: `-lc` would make zig look for a libc it lacks
+        run([textLibs.length ? 'c++' : 'cc', '-target', target.triple, '-ffreestanding', '-shared', '-nostdlib', '-rtlib=compiler-rt', '-fPIC', 'program.o', rtObjX, ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLibs, ...sqlLibs, '-Wl,--no-as-needed', ...androidLibs, // by path: `-lc` would make zig look for a libc it lacks
           // with real NDK stubs every reference must resolve at link time; --no-undefined makes
           // an unexported bionic symbol a build error instead of a dlopen failure on the phone
           ...(strictLink ? ['-Wl,--no-undefined'] : []),
@@ -2897,7 +2944,7 @@ function crossEmit(zig, ll, target, opts, prof) {
       }
     } else {
       outName = `program${target.ext ?? ''}`;
-      const textLibsX = textLink(target);
+      const textLibsX = textLink(target, ll);
       run([textLibsX.length ? 'c++' : 'cc', '-target', target.triple, ...(target.windows ? [...(prof.strip ? ['-Wl,--strip-all'] : []), ...(prof.lto ? ['-flto'] : []), '-lws2_32', '-lbcrypt'] : [...prof.pie, ...prof.ldflags]), 'program.o', rtObjX, ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLibsX, ...sqlLibs, '-o', outName]);
     }
     files = [
@@ -2907,7 +2954,7 @@ function crossEmit(zig, ll, target, opts, prof) {
     const note = target.kind === 'android'
       ? `${outName} is ${target.desc} for ${target.triple}; System.loadLibrary("program") then call ${target.jni.cls}.run() (JNI symbol ${target.jni.sym}); print goes to logcat tag "ruu"; run() returns 0, or 1 after a trap`
       : `${outName} is ${target.desc} for ${target.triple}; it was built here and cannot be run on this machine`;
-    return { backend: 'llvm', files, entry: outName, native: false, crossTarget: target.triple, note: note + linkNote(opts), runHint: false };
+    return { backend: 'llvm', files, entry: outName, native: false, crossTarget: target.triple, note: note + linkNote(opts), runHint: false, warnings: [textStackNote(target)].filter(Boolean) };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -19107,4 +19154,9 @@ llvmInternals.RUU_RT_C = RUU_RT_C;
 llvmInternals.STD_NATIVES = STD_NATIVES;
 llvmInternals.requireVendor = requireVendor;
 llvmInternals.fsDefines = fsDefines;
+llvmInternals.textArchives = textArchives;
+llvmInternals.usesTextNative = usesTextNative;
+llvmInternals.textLink = textLink;
+llvmInternals.textStackNote = textStackNote;
+llvmInternals.vendorDefines = vendorDefines;
 llvmInternals.capDefines = capDefines;

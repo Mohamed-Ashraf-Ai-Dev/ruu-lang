@@ -751,6 +751,7 @@ try {
       if (f.mode) chmodSync(path, f.mode); // a native binary needs its executable bit
       console.log(`wrote ${path}`);
     }
+    for (const w of artifact.warnings ?? []) console.error(`ruu: warning: ${w}`);
     if (artifact.note) console.log(artifact.note);
     if (artifact.entry && artifact.runHint !== false) console.log(`run it with: ${artifact.native ? '' : 'node '}${join(outDir, artifact.entry)}`);
     await exitAfterDrain(0);
