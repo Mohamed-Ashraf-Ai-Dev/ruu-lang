@@ -119,6 +119,29 @@ fn main() {
     Err(e) => { print("once2 ERR " + e.code); }
   }
 
+  // the pool: voices decoded once, then a trigger per hit that does not wait for the wrapper.
+  // Five triggers fired back to back inside one wrapper tick - the case a single request slot
+  // cannot carry, because the second request would overwrite the first.
+  match sound::pool_new(wav, 3, 0.7) {
+    Err(e) => { print("pool ERR " + e.code + " " + e.message); }
+    Ok(pl) => {
+      var p = pl;
+      print("pool-voices " + to_string(p.voices.len()));
+      let t0 = time::now_millis();
+      var n: int64 = 0;
+      while n < 5 {
+        match sound::pool_trigger(&mut p) { Ok(_) => { } Err(e) => { print("pool-trigger ERR " + e.code); } }
+        n += 1;
+      }
+      print("pool-5-triggers-ms " + to_string(time::now_millis() - t0));
+      print("pool-triggered " + to_string(p.triggered));
+      android::sleep_ms(300);
+      print("pool-playing " + to_string(sound::is_playing(&p.voices[0])) + "-" + to_string(sound::is_playing(&p.voices[1])) + "-" + to_string(sound::is_playing(&p.voices[2])));
+      report("pool-free", sound::pool_free(&mut p));
+      print("pool-voices-after-free " + to_string(p.voices.len()));
+    }
+  }
+
   // two loaded sounds are independent simultaneous voices
   match sound::load(wav) {
     Err(e) => { print("voice-a ERR"); }

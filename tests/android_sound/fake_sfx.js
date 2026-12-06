@@ -90,7 +90,24 @@ function sfx(id, rest) {
   }
 }
 
+// The wrapper's sfx queue thread: one file per trigger, run in name order, deleted after it runs.
+// Every queued command is also appended to sfx_q_log.txt, so a test can count what actually arrived
+// instead of inferring it from the audio.
+function drainQueue() {
+  let names;
+  try { names = fs.readdirSync(dir).filter((n) => n.startsWith('sfx_q_') && n.endsWith('.txt')).sort(); } catch { return; }
+  for (const n of names) {
+    let line = '';
+    try { line = fs.readFileSync(path.join(dir, n), 'utf8').trim(); } catch { }
+    try { fs.unlinkSync(path.join(dir, n)); } catch { }
+    if (!line) continue;
+    fs.appendFileSync(path.join(dir, 'sfx_q_log.txt'), line + '\n');
+    sfx('q', line);
+  }
+}
+
 setInterval(() => {
+  drainQueue();
   const req = rd('chan_req.txt');
   if (!req || req === lastReq) return;
   lastReq = req;

@@ -4,7 +4,7 @@
 // must be run on a device; ogg/mp3 decode is platform-side only and not covered here.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -105,5 +105,20 @@ test('sound module over the channel bridge', { skip: !ZIG && 'needs RUU_ZIG' }, 
     assert.match(out, /once2 ok dur=2000/);
     assert.match(out, /both-playing=true-true/);
     assert.match(out, /handles-differ=true/);
+
+    // the pool: three voices decoded once, five triggers queued without waiting
+    assert.match(out, /pool-voices 3/);
+    assert.match(out, /pool-triggered 5/);
+    const tm = out.match(/pool-5-triggers-ms (\d+)/);
+    assert.ok(tm, `no pool-5-triggers-ms line in:\n${out}`);
+    assert.ok(Number(tm[1]) < 100, `five queued triggers took ${tm[1]} ms; the whole point is that they do not wait`);
+    // every trigger reached the wrapper: one file each, none overwritten. The log is the wrapper
+    // stand-in's own record of what it ran, not the app's opinion.
+    const log = readFileSync(join(d, 'sfx_q_log.txt'), 'utf8').trim().split('\n');
+    assert.equal(log.length, 5, `the wrapper ran ${log.length} queued triggers, expected 5:\n${log.join('\n')}`);
+    assert.ok(log.every((l) => /^retrigger \d+$/.test(l)), `queued lines were not retrigger commands:\n${log.join('\n')}`);
+    assert.match(out, /pool-playing true-true-true/);
+    assert.match(out, /pool-free ok/);
+    assert.match(out, /pool-voices-after-free 0/);
   } finally { fw.kill(); }
 });

@@ -11,6 +11,8 @@
 //   sound::set_volume(&s, 0.8)?; sound::set_looping(&s, true)?;
 //   sound::play(&s)?; sound::retrigger(&s)?; ... sound::position_ms(&s) ... sound::stop(&s)?; sound::free(&s)?;
 //   sound::play_once(dir + "/coin.ogg", 1.0)?;  // fire and forget, overlaps with everything
+//   var pool = sound::pool_new(dir + "/shot.wav", 4, 0.8)?;  // four voices, decoded once
+//   sound::pool_trigger(&mut pool)?;                          // one hit: no wait, no allocation
 //
 // The path is a real filesystem path the app can read (the wrapper's files dir is os::env("GFX_DIR");
 // write bytes there with fs::write_bytes when a sound is embedded in the program).
@@ -21,6 +23,13 @@
 //    duration in ms (Sound.duration_ms).
 //  - play resumes a paused sound and replays a finished one from the start; stop pauses and
 //    rewinds to 0; pause keeps the position.
+//  - trigger is retrigger without the wait: the request goes into a queue file the wrapper drains
+//    on its own thread every few milliseconds, so the frame that fires a sound does not pay for it.
+//    Nothing comes back from a trigger, which is why it cannot report a bad handle; the pool below
+//    is built on it.
+//  - a Pool decodes N voices of one file once and hands out the next one per trigger, round robin,
+//    so a rapid-fire effect allocates nothing, decodes nothing and waits for nothing. Voice N+1
+//    overlapping voice N is the point: that is what a machine gun needs.
 //  - retrigger restarts from 0 in ONE wrapper call. stop + play is two, and each one waits on the
 //    wrapper's poll loop, so a rapid-fire effect (a shot, a coin) hears that as a gap. The player
 //    is already decoded, so the wrapper only seeks and starts.
@@ -190,6 +199,104 @@ pub fn free(s: &Sound) -> Result<bool> {
     Err(e) => { return core::err(e.code, e.message); }
     Ok(t) => { return core::ok(true); }
   }
+}
+
+// ---- the non-blocking path ----
+//
+// A call() writes chan_req.txt and waits for chan_resp.txt, and the wrapper looks at that file once
+// per poll tick: a trigger that went through it would cost the frame a round trip and, worse, two
+// triggers inside one tick would land in the same slot and one of them would never be seen. So a
+// trigger does not use that slot. It writes its own small file, sfx_q_<seq>.txt, into the app's
+// directory and returns; the wrapper's queue thread lists those files, runs them in order and
+// deletes them. One file per trigger is the whole trick: nothing to overwrite, nothing to truncate
+// while the app is writing, and the order is the file name's.
+
+var q_seq: int64 = 0;
+
+fn pad6(n: int64) -> string {
+  var s = to_string(n);
+  while string::char_len(s) < 6 { s = "0" + s; }
+  return s;
+}
+
+// Queues one sfx command for the wrapper's queue thread. No reply is waited for and none comes.
+fn queue(line: string) -> Result<bool> {
+  let d = os::env("GFX_DIR") ?? "";
+  if string::char_len(d) == 0 { return core::err("sound::no_wrapper", "GFX_DIR is not set: not running inside the Android wrapper"); }
+  q_seq += 1;
+  match fs::write_text(d + "/sfx_q_" + pad6(q_seq) + ".txt", line) {
+    Ok(_) => { return core::ok(true); }
+    Err(e) => { return core::err("sound::io", "cannot write the trigger queue file"); }
+  }
+}
+
+// Restarts the sound from the beginning without waiting for the wrapper. This is the trigger a game
+// fires from its frame: it returns in the time it takes to write a small file. It cannot report a
+// bad handle, because nothing comes back; a freed Sound triggered here is dropped by the wrapper.
+pub fn trigger(s: &Sound) -> Result<bool> {
+  return queue("retrigger " + to_string(s.handle));
+}
+
+// A pool of decoded voices for one sound file. Load once, trigger per hit: no allocation, no
+// decode, no round trip on the frame. Voice selection is round robin, so N voices give N sounds
+// overlapping before one is cut off.
+pub struct Pool {
+  pub voices: Vec<Sound>,
+  pub volume: float64,
+  pub next: int64,
+  pub triggered: int64,
+}
+
+// Loads voices copies of one file, each decoded now. Refused above 32 voices, because a pool that
+// big is a leak with a nice name.
+pub fn pool_new(path: string, voices: int64, volume: float64) -> Result<Pool> {
+  if len(path) == 0 { return core::err("sound::bad_arg", "path is empty"); }
+  if voices < 1 { return core::err("sound::bad_arg", "a pool needs at least one voice"); }
+  if voices > 32 { return core::err("sound::bad_arg", "a pool holds at most 32 voices"); }
+  if !fin(volume) || volume < 0.0 || volume > 1.0 { return core::err("sound::bad_arg", "volume must be between 0.0 and 1.0"); }
+  var v: Vec<Sound> = Vec::new();
+  var i: int64 = 0;
+  while i < voices {
+    match load(path) {
+      Err(e) => {
+        // A half-built pool would leak the players it already made.
+        var k: int64 = 0;
+        while k < (v.len() as int64) { free(&v[k as uint64]); k += 1; }
+        return core::err(e.code, e.message);
+      }
+      Ok(s) => {
+        set_volume(&s, volume);
+        v.push(s);
+      }
+    }
+    i += 1;
+  }
+  return core::ok(Pool { voices: v, volume: volume, next: 0, triggered: 0 });
+}
+
+// Fires the next voice. Returns at once: the request is queued, not answered.
+pub fn pool_trigger(p: &mut Pool) -> Result<bool> {
+  if p.voices.len() == 0 { return core::err("sound::bad_handle", "the pool has no voices"); }
+  let i = (p.next % (p.voices.len() as int64)) as uint64;
+  p.next = p.next + 1;
+  match trigger(&p.voices[i]) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(_) => {
+      p.triggered = p.triggered + 1;
+      return core::ok(true);
+    }
+  }
+}
+
+// Releases every voice in the pool.
+pub fn pool_free(p: &mut Pool) -> Result<bool> {
+  var i: int64 = 0;
+  while i < (p.voices.len() as int64) {
+    free(&p.voices[i as uint64]);
+    i += 1;
+  }
+  p.voices = Vec::new();
+  return core::ok(true);
 }
 
 // Plays a file once, in parallel with everything else, and lets the wrapper release the player

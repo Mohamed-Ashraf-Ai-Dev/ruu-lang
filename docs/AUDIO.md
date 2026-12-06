@@ -17,6 +17,8 @@ on a phone.
 | `sound::set_volume(0.0..1.0)`, `sound::set_looping(bool)` | per sound |
 | `sound::free()` | releases the player |
 | `sound::play_once(path, volume)` | a transient player per call, released when the sound ends |
+| `sound::trigger()` | retrigger with no wait: the request goes to a per-trigger queue file the wrapper drains on its own thread |
+| `sound::pool_new(path, voices, volume)`, `sound::pool_trigger()`, `sound::pool_free()` | N decoded voices of one file, handed out round robin; a trigger allocates nothing, decodes nothing and waits for nothing |
 
 Wrapper side (`MainActivity.java`, `handleSfx`): one `MediaPlayer` per handle, a `HashMap` of them,
 each request answered on its own thread, `play_once` builds a player, plays, and releases on
@@ -33,8 +35,8 @@ arranges: it falls out of having more than one player.
 | stop | `pause` + `seekTo(0)`, exercised on the device run (the bench toggles play/stop every 4 s). |
 | latency | unknown on a device. A call costs one channel round trip (3-6 ms on host after the poll fix) plus the MediaPlayer operation; `load` and `play_once` decode synchronously inside that call. |
 | a second sound starting while the first plays | same as overlap: separate players. Unproven on a device. |
-| a fire-and-forget trigger | **missing.** The Ruu side waits for the wrapper's reply, so a trigger stalls the calling frame for a round trip plus, for `play_once`, a full decode. |
-| rapid retrigger (10 shots a second) | **half there.** `sound::retrigger` restarts a loaded sound in one call, so the pool shape is now `load` once per voice and `retrigger` per hit: no allocation and no decode. What is still missing is a trigger that does not wait for the reply (below), and the pool itself: nothing in the API hands out a voice from a set yet, so a program keeps its own array of Sounds. |
+| a fire-and-forget trigger | **there for loaded voices.** `sound::trigger` writes one small file per trigger and returns; the wrapper's queue thread drains them every 4 ms. `play_once` still waits, because its decode happens inside the call, so the fire-and-forget shape covers the pooled path, which is the one that fires often. |
+| rapid retrigger (10 shots a second) | **yes, on the API side.** `sound::pool_new` decodes N voices of one file, `sound::pool_trigger` fires the next one without waiting. The single request slot could not have carried this: two triggers inside one 150 ms wrapper tick overwrite each other, so the trigger path writes one file per trigger instead, and a host test fires five in a row and checks the wrapper ran all five. Not measured on a device: the numbers below are the host stand-in's. |
 | pitch / rate, panning, fades, ducking music under effects | **missing.** MediaPlayer has `setPlaybackParams`; nothing exposes it. |
 | gapless looping (music) | **not guaranteed.** `setLooping` has an audible gap on many devices; gapless needs a different mechanism. |
 | audio focus (an incoming call, another app) | **missing.** No `AudioManager` focus request, so the app plays over whatever else is playing and does not duck or pause for a call. |
@@ -53,18 +55,18 @@ arranges: it falls out of having more than one player.
   wrapper does not run on the host at all, so nothing about MediaPlayer is host-measured.
 - **On the host, against the stand-in**: `retrigger` restarts a sound that is 120 ms in back to
   under 60 ms and leaves it playing (tests/android_sound.test.js), and the check fails when the
-  stand-in ignores the command, so it is not a green over nothing.
+  stand-in ignores the command, so it is not a green over nothing. The pool: three voices, five
+  triggers fired back to back, all five reaching the wrapper - and the test fails when the trigger
+  path is made to reuse one file name, which is exactly the single-slot shape it replaces (one of
+  five arrived).
 - **Compiled only**: everything else in the table above, including `retrigger`'s real wrapper
   branch: `seekTo(0)` + `start()` on a decoded MediaPlayer has never run on a phone.
 
 ## The two changes that would make it a game's audio
 
-1. **A trigger that does not block the frame.** `sound::trigger(path, volume)` writes the request
-   and returns without waiting for the reply (`channel::send`). The pooled half of this is done:
-   `load` once per voice, then `sound::retrigger` per hit, which is one call and no allocation.
-   What is left is the wait: a call still costs a round trip on the frame that fires it. This is
-   the difference between a shot that fires on the frame it happened and one that costs that frame
-   a round trip.
+1. **A trigger that does not block the frame.** Done for loaded voices: `sound::trigger` and
+   `sound::pool_trigger` write a queue file and return. Still open: the same shape for
+   `play_once`, which decodes inside the call and therefore still costs the frame it fires on.
 2. **SoundPool for short effects.** MediaPlayer's start latency is tens of milliseconds and it is
    the wrong API for a sub-second effect; SoundPool is built for exactly that. Keep MediaPlayer for
    music, where its latency does not matter and its streaming does.
