@@ -76,6 +76,24 @@ if [ -z "$apk" ]; then
   exit 0
 fi
 
+# Whether this image has a Google account at all. Firebase Installations registration is keyed on the
+# app's API key, not on an account, but a refusal is a refusal: if the image carries no account the
+# run should say so in the same breath as the token failure, so nobody spends a round blaming the
+# project for something the image cannot do either way. Read only - nothing here signs anything in.
+say "accounts on this image:"
+{
+  echo "--- pm list users"
+  "$adb" shell pm list users 2>&1 | tr -d '\r'
+  echo "--- dumpsys account (first 40 lines)"
+  "$adb" shell dumpsys account 2>&1 | tr -d '\r' | head -40
+} >"$out/accounts.txt" 2>&1
+if grep -qiE 'Account \{[^}]*com\.google' "$out/accounts.txt"; then
+  say "       a Google account is present"
+  grep -iE 'Account \{[^}]*com\.google' "$out/accounts.txt" | head -5 | sed 's/^/       /'
+else
+  say "       NO Google account is signed in on this image"
+fi
+
 if [ ! -f "$apk" ]; then
   echo "::error::PUSH_APK is set to $apk, which does not exist"
   exit 2
@@ -92,6 +110,12 @@ if ! "$adb" install -r "$apk" >"$out/install.txt" 2>&1; then
   exit 1
 fi
 sed 's/^/       /' "$out/install.txt"
+
+# Start from nothing. Firebase Installations caches a failed registration on disk, so a project that
+# has since been fixed can still look broken on a device that remembers the refusal. Clearing the
+# app's data before the launch is what makes this run a test of the project as it is now.
+"$adb" shell pm clear "$pkg" >"$out/clear.txt" 2>&1 || say "pm clear $pkg did not report success; the run may be reading a cached registration"
+sed 's/^/       /' "$out/clear.txt"
 
 # The permission the app asks for at startup. Granted here as well as asked for, because a dialog
 # nobody taps in a headless run would otherwise leave the app waiting on a question.
