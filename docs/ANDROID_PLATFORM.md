@@ -269,6 +269,30 @@ first sample is an error, not zeros: zeros look like a phone lying perfectly sti
 `sensor_watch` asks for a rate and the platform may not honour it; the reply carries the sensor's own
 name so a program can see which one it really got. The listeners are unregistered on `onDestroy`.
 
+### The device lane draws at 0.2 fps, and the rule that follows
+
+The CI emulator renders this app on the host's Mesa llvmpipe, and every run says so in its own log:
+`VER: Using Vulkan device: llvmpipe (LLVM 21.1.8, 256 bits)`. A frame takes about 4950 ms there. It
+is not a flag: run 47627138595 was dispatched with `-gpu guest` to escape that fallback and measured
+the same 4950 ms, while losing the app in two lanes and answering package queries so short that the
+harness concluded a `google_apis` image has no Settings app. `-feature -Vulkan` changes nothing
+either. The rasteriser is a known cost of the lane, not a lever.
+
+Two rules follow, and they apply to the wrapper and to the harness alike:
+
+- **No reply may wait on a frame.** A channel answer that carries no view data is written before
+  anything is posted to the UI thread, because a reply posted behind a 5 s frame arrives after any
+  caller's bound. `immersive` and `screen_keep_on` both answer first and let the bars change when
+  they change.
+- **No bound may assume a frame arrives.** An assertion that only passes because a frame came back
+  quickly is measuring the host, not the code. Where a check depends on something the UI thread has
+  to land, it polls to a bound (20 s for the immersive state) instead of sleeping a fixed second.
+
+The same reasoning governs absences. A device too starved to answer `pm list packages` is not a
+device without Settings: the setup retries that query, and if it never answers it says `unknown`
+rather than letting the script read silence as absence. Silence from the device is never evidence
+about the app.
+
 ### The hardware surface: what is proven, and where
 
 Eleven capabilities, each reachable from Ruu through the channel, and each proved at two levels

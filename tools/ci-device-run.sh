@@ -244,10 +244,27 @@ frame_gate
 # failure, so the log names what is missing before the scripts run.
 echo "== what this image has"
 has_settings=0
+# One package query, retried, and never read as an answer when it is empty. Run 47627138595's device
+# was starved enough that `pm list packages` returned nothing at all, and this loop then reported
+# com.android.settings, com.android.documentsui AND com.android.systemui as absent - a google_apis
+# image that plainly has all three. Absence of an answer is not absence of the app; the same mistake
+# as a skip that reads as a pass.
+pkgs=$("$adb" shell pm list packages 2>/dev/null | tr -d '\r')
+i=0
+while [ -z "$pkgs" ] && [ "$i" -lt 5 ]; do
+  i=$((i+1)); sleep 3
+  pkgs=$("$adb" shell pm list packages 2>/dev/null | tr -d '\r')
+done
+if [ -z "$pkgs" ]; then
+  echo "UNKNOWN: the device never answered 'pm list packages', so no package can be called present or absent here"
+  has_settings=-1
+fi
 for p in com.android.settings com.android.documentsui com.android.systemui; do
-  if "$adb" shell pm list packages 2>/dev/null | tr -d '\r' | grep -qx "package:$p"; then
+  if printf '%s\n' "$pkgs" | grep -qx "package:$p"; then
     echo "present $p"
     if [ "$p" = "com.android.settings" ]; then has_settings=1; fi
+  elif [ "$has_settings" -eq -1 ]; then
+    echo "unknown $p (the package query never answered)"
   else
     echo "absent  $p"
   fi
@@ -322,7 +339,7 @@ for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh; do
   # Every line carries the wall clock. The step lines had no time in them at all, so run
   # 47598421268's log could not be lined up against the logcat it was being read with; the device
   # and this runner share a clock, so the two now interleave.
-  PACKAGE="$script_pkg" OUT="$out" ADB="$adb" ONLY="$only" \
+  PACKAGE="$script_pkg" OUT="$out" ADB="$adb" ONLY="$only" RUU_DEVICE_TRACE=1 \
     RUU_DEVICE_PACKAGE="$script_pkg" RUU_DEVICE_APK="$script_apk" RUU_DEVICE_OUT="$out" \
     timeout 600 bash "$s" 2>&1 \
     | while IFS= read -r line || [ -n "$line" ]; do printf '%(%H:%M:%S)T %s\n' -1 "$line"; done \

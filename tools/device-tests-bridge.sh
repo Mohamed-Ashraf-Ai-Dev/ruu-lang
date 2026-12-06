@@ -9,6 +9,14 @@
 #   OUT          where the evidence goes (default ./device-evidence)
 #   ADB          adb to use (default: adb)
 #   ONLY         space-separated check names to run, e.g. ONLY="notify screen" (default: all)
+#   RUU_DEVICE_TRACE  set to 1 to print every channel request and its answer (the id, the service,
+#                the payload and what came back), which is what settles a mismatched answer from a
+#                log instead of a re-run
+#
+# This lane's emulator draws a frame every ~5 s on the host's llvmpipe (docs/ANDROID_PLATFORM.md,
+# "The device lane draws at 0.2 fps"). Two rules come from that and both are load-bearing here: no
+# assertion may pass only because a frame came quickly, and a reply that carries no view data must
+# not wait for the UI thread. A fixed sleep followed by one read measures the rasteriser.
 #
 # One PASS or FAIL line per assertion, and the exit status is non-zero if anything failed. Every
 # check takes a screenshot. At the end logcat, the screenshots and the app's own files/ directory
@@ -137,10 +145,14 @@ req() { # req <service> <payload> [seconds] -> the answer without the id ("ok ..
     sleep 0.25
     r=$(get chan_resp.txt)
     case "$r" in
-      "$ID "*) printf '%s' "${r#"$ID "}"; return 0 ;;
+      "$ID "*)
+        ans="${r#"$ID "}"
+        [ -n "${RUU_DEVICE_TRACE:-}" ] && say "   chan $ID $svc $payload -> $ans"
+        printf '%s' "$ans"; return 0 ;;
     esac
     i=$((i+1))
   done
+  [ -n "${RUU_DEVICE_TRACE:-}" ] && say "   chan $ID $svc $payload -> timeout (chan_resp.txt was: $(get chan_resp.txt | tail -c 80))"
   printf 'timeout'
 }
 
@@ -502,7 +514,17 @@ if want_check immersive; then
   want "immersive: on" "ok on" "$(req immersive on)"
   sleep 1
   shot immersive
-  want "immersive: state reads back on" "ok on" "$(req immersive state)"
+  # The bar change lands on the UI thread, and this rasteriser draws a frame every ~5 s (see the
+  # frame-time rule in docs/ANDROID_PLATFORM.md), so a single read one second later measures the
+  # rasteriser and not the wrapper. Poll for up to 20 s: the assertion is the same one, and only the
+  # wait stops assuming a frame arrives quickly.
+  a=""; i=0
+  while [ "$i" -lt 10 ]; do
+    a=$(req immersive state)
+    [ "$a" = "ok on" ] && break
+    i=$((i+1)); sleep 2
+  done
+  want "immersive: state reads back on" "ok on" "$a"
   want "immersive: off" "ok off" "$(req immersive off)"
   sleep 1
   shot immersive-off
