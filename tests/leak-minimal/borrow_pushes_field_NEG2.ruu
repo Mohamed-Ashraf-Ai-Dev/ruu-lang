@@ -1,0 +1,21 @@
+struct C { w: int32, px: Vec<uint32> }
+fn make() -> C {
+  var v: Vec<uint32> = Vec::new();
+  var j: int32 = 0;
+  while j < 1000 { v.push(7); j += 1; }
+  return C { w: 5, px: v };
+}
+fn stash(c: &mut C, out: &mut Vec<Vec<uint32>>) { out.push(c.px); }
+fn step(out: &mut Vec<Vec<uint32>>) -> int64 {
+  var c = make();
+  stash(&mut c, out);
+  return c.w as int64;
+}
+fn main() {
+  var out: Vec<Vec<uint32>> = Vec::new();
+  var i: int32 = 0; var s: int64 = 0;
+  while i < 100 { s += step(&mut out); i += 1; }
+  var t: int64 = 0; var k: uint64 = 0;
+  while k < out.len() { var m: uint64 = 0; while m < out[k].len() { t += out[k][m] as int64; m += 1; } k += 1; }
+  print(to_string(s) + " " + to_string(t) + " " + to_string(out.len() as int64));
+}
