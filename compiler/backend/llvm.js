@@ -15621,6 +15621,10 @@ void ruu_rt_set_args(int argc, char** argv) {
 #endif
     }
   }
+  // Same rule as the js backend: a leading -- separates ruu's flags from the program's
+  // arguments and is not an argument, so ./program -- one two and ./program one two agree
+  // with ruu run p.ruu -- one two.
+  if (argc > 1 && argv[1] && strcmp(argv[1], "--") == 0) { argc--; argv++; }
   ruu_argc_v = argc; ruu_argv_v = argv;
 }
 #ifndef RUU_CAPS
