@@ -16,6 +16,12 @@ out="${OUT:-$PWD/device-evidence}"
 adb="${ADB:-adb}"
 apk="${DEVICE_APK:-}"
 pkg="${DEVICE_PKG:-}"
+# A frame time past this is not a slow emulator, it is a stopped one. Run 47598421268 reported
+# 59980 ms, 36778 ms, 23221 ms and 6778 ms on an emulator that had wedged; a healthy one on
+# swiftshader draws a static screen in tens of milliseconds, and even a busy boot stays under a
+# few hundred. One second per frame is the point where no assertion on that screen can mean
+# anything, so that is the line.
+max_frame_ms="${MAX_FRAME_MS:-1000}"
 
 if [ -z "$apk" ] || [ -z "$pkg" ]; then
   echo "::error::DEVICE_APK and DEVICE_PKG must both be set"
@@ -31,9 +37,66 @@ mkdir -p "$out/screenshots" "$out/files" || {
   exit 2
 }
 
+# ---- is this emulator capable of producing evidence at all? -------------------------------
+# Run 47598421268 reported twenty product failures and the app had done nothing wrong: the emulator
+# was wedged (EGL frame times of 59980 ms, 36778, 23221 and 6778 ms), the Pixel Launcher had ANR'd on
+# top of it, and the document picker was left open behind that dialog. Every assertion after the
+# first was read against a frozen screen. A run that cannot produce evidence has to say so in one
+# line and stop, instead of spending ten minutes producing evidence that means nothing.
+frame_time_ms() { # frame_time_ms: the worst frame percentile the platform reports for $pkg, in ms
+  "$adb" shell dumpsys gfxinfo "$pkg" 2>/dev/null | tr -d '\r' | awk '
+    /percentile:/ { for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+ms$/) { v = $i; sub(/ms$/, "", v); if (v + 0 > max) max = v + 0 } }
+    END { if (max == "") print "unmeasurable"; else print max }'
+}
+
+front_window() { # front_window: the window the platform says has the focus
+  "$adb" shell dumpsys window 2>/dev/null | tr -d '\r' | sed -n 's/^ *mCurrentFocus=//p' | head -1
+}
+
+front_gate() { # front_gate: a modal that is not our app is already the whole story
+  local fw; fw=$(front_window)
+  echo "focused window: ${fw:-none}"
+  case "$fw" in
+    *"Application Not Responding"*|*"isn't responding"*)
+      invalid_run "an ANR dialog has the focus, so every check below would measure it ($fw)" ;;
+  esac
+}
+
+frame_gate() { # frame_gate: is the emulator drawing at a rate that makes a screen worth reading?
+  local ft; ft=$(frame_time_ms)
+  echo "frame time: $ft ms (the threshold is $max_frame_ms ms)"
+  case "$ft" in
+    unmeasurable)
+      echo "::warning::the platform reported no frame time for $pkg, so the frame gate cannot rule out a wedged emulator; the ANR check and the per-check front guard in the device scripts are what is left" ;;
+    *)
+      if [ "$ft" -gt "$max_frame_ms" ]; then
+        invalid_run "emulator frame time $ft ms (threshold $max_frame_ms ms)"
+      fi ;;
+  esac
+}
+
+invalid_run() { # invalid_run <what>: nothing here can be read as a product verdict
+  echo "INVALID RUN: $*"
+  echo "::error::INVALID RUN: $*"
+  {
+    echo "INVALID RUN: $*"
+    echo "focused window: $(front_window)"
+    echo "frame time: $(frame_time_ms) ms (the threshold is $max_frame_ms ms)"
+  } > "$out/invalid-run.txt"
+  "$adb" shell dumpsys activity activities > "$out/invalid-run-activities.txt" 2>/dev/null || true
+  "$adb" logcat -d > "$out/logcat.txt" 2>/dev/null || true
+  "$adb" exec-out screencap -p > "$out/screenshots/invalid-run.png" 2>/dev/null || true
+  exit 3
+}
+
 "$adb" wait-for-device
 "$adb" root >/dev/null 2>&1 || true
 "$adb" wait-for-device
+
+# Before the install, and before anything is asserted: a modal that is not our app is already the
+# whole story, and it costs one dumpsys to find out.
+echo "== focused window before anything runs"
+front_gate
 
 echo "== installing $apk"
 if ! "$adb" install -r "$apk"; then
@@ -98,6 +161,27 @@ if [ -z "$("$adb" shell pidof "$pkg" 2>/dev/null | tr -d '\r')" ]; then
 fi
 "$adb" exec-out screencap -p > "$out/screenshots/after-launch.png" 2>/dev/null || true
 
+# The app has drawn, so there is finally a frame time to read. A frame time cannot be measured
+# before something renders, which is why this sits here and not above the install: this is the
+# earliest moment the number exists, and it is still before a single assertion runs.
+echo "== is this emulator producing frames at all"
+front_gate
+frame_gate
+
+# What this image actually carries. The device lane runs an ATD image, which has no launcher, no
+# SystemUI and no Settings app by design; a check that drives one of those would read as a product
+# failure, so the log names what is missing before the scripts run.
+echo "== what this image has"
+has_settings=0
+for p in com.android.settings com.android.documentsui com.android.systemui; do
+  if "$adb" shell pm list packages 2>/dev/null | tr -d '\r' | grep -qx "package:$p"; then
+    echo "present $p"
+    if [ "$p" = "com.android.settings" ]; then has_settings=1; fi
+  else
+    echo "absent  $p"
+  fi
+done
+
 # What the app has written so far, before any device script touches it. A missing file here is not a
 # timing problem in a script: it is a file the wrapper never wrote, and the two look identical from
 # an empty assertion.
@@ -117,10 +201,25 @@ for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh; do
   # The scripts' own contract is PACKAGE / OUT / ADB (tools/device-tests-bridge.sh documents it);
   # RUU_DEVICE_* is passed too so a script written against the job's naming also works. OUT points
   # into the evidence directory, so whatever a script writes lands in the artifact.
-  PACKAGE="$pkg" OUT="$out" ADB="$adb" \
+  # files_permission is the one check that drives the Settings app, and this image does not have
+  # one: the intent resolves to nothing, our activity stays in front, and the front guard would
+  # report it as a product failure. Leave the check out and say so, rather than turning a missing
+  # app into a red line about the wrapper.
+  only=""
+  if [ "$has_settings" -eq 0 ] && grep -q 'want_check files_permission' "$s"; then
+    only=$(grep -o 'want_check [a-z_]*' "$s" | awk '{print $2}' | sort -u | grep -v '^files_permission$' | tr '\n' ' ')
+    echo "SKIP files_permission (this image has no com.android.settings, so the Settings app it drives does not exist)"
+    echo "skipped files_permission: this image has no Settings app" >> "$out/scripts.txt"
+  fi
+  # Every line carries the wall clock. The step lines had no time in them at all, so run
+  # 47598421268's log could not be lined up against the logcat it was being read with; the device
+  # and this runner share a clock, so the two now interleave.
+  PACKAGE="$pkg" OUT="$out" ADB="$adb" ONLY="$only" \
     RUU_DEVICE_PACKAGE="$pkg" RUU_DEVICE_APK="$apk" RUU_DEVICE_OUT="$out" \
-    timeout 600 bash "$s" > "$out/$(basename "$s" .sh).log" 2>&1
-  rc=$?
+    timeout 600 bash "$s" 2>&1 \
+    | while IFS= read -r line || [ -n "$line" ]; do printf '%(%H:%M:%S)T %s\n' -1 "$line"; done \
+    > "$out/$(basename "$s" .sh).log"
+  rc=${PIPESTATUS[0]}
   cat "$out/$(basename "$s" .sh).log"
   # A script that ignored OUT and wrote ./device-evidence still gets its evidence into the artifact.
   if [ -d "device-evidence" ]; then
