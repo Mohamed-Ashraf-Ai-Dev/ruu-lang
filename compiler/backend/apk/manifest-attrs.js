@@ -173,3 +173,32 @@ export function manifestViolations(spec) {
   }
   return bad;
 }
+
+// The package name rule Android actually has, in one place, because three copies of it drifted:
+// the writer, the project file and the command line each decided for themselves, and one of them
+// demanded exactly 12 characters, which no Android package name has to be. A reverse-domain name
+// like dev.ruu.atlas is 13 characters and was refused by our own validator.
+//
+// Android's rule: at least two dot-separated segments, each starting with a letter and continuing
+// with letters, digits or underscores. Upper case is allowed by the platform (Java convention
+// discourages it, and so does this doc); underscores are allowed and discouraged the same way.
+// The length limit is Android's own 255; the resources.arsc name field is tighter than that
+// (char16[128]), and writeArsc() is what deals with it, not the validator.
+export const PACKAGE_MAX = 255;
+
+// Returns null when the name is fine, or a phrase that completes "<pkg> <phrase>" and says which
+// segment is wrong and why.
+export function packageProblem(pkg) {
+  if (typeof pkg !== 'string' || pkg.length === 0) return 'must be a non-empty string';
+  if (pkg.length > PACKAGE_MAX) return `is ${pkg.length} characters; Android's limit is ${PACKAGE_MAX}`;
+  const segs = pkg.split('.');
+  if (segs.length < 2) return `has one segment; Android needs at least two, like com.example`;
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    if (s.length === 0) return `has an empty segment ${i + 1}: two dots in a row, a leading dot or a trailing dot`;
+    if (!/[A-Za-z]/.test(s[0])) return `segment ${i + 1} ('${s}') starts with '${s[0]}'; every segment must start with a letter`;
+    const bad = [...s].find((ch) => !/[A-Za-z0-9_]/.test(ch));
+    if (bad !== undefined) return `segment ${i + 1} ('${s}') contains '${bad}'; a segment may hold only letters, digits and underscore`;
+  }
+  return null;
+}

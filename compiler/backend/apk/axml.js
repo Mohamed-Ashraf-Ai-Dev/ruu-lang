@@ -375,7 +375,11 @@ export function writeArsc(pkgName, entries) {
     u32(typeStringsOff), u32(1), u32(keyStringsOff), u32(entries.length),
     u32(0),
   ]);
-  pkg.write(pkgName, 12, 'utf16le'); // name follows the 8-byte chunk header + 4-byte package id
+  // The package name in a resources.arsc header is char16[128]: 127 characters and a NUL. The name
+  // itself may be up to 255 (manifest-attrs.js packageProblem), and Android resolves these resources
+  // by id rather than by this string, so a longer name is truncated here rather than refused or
+  // written past the end of the field.
+  pkg.write(pkgName.length > 127 ? pkgName.slice(0, 127) : pkgName, 12, 'utf16le'); // name follows the 8-byte chunk header + 4-byte package id
   const pkgFull = Buffer.concat([pkg.subarray(0, pkgHeaderSize), pkgBody]);
   // fix: chunkHeader inside pkg already sized to header+body
   const table = Buffer.concat([

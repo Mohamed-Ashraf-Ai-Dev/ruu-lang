@@ -72,15 +72,9 @@ test('manifest: a minimal valid manifest gets defaults', () => {
 test('manifest: validation errors say what is wrong', () => {
   assert.throws(() => parseManifest('{', 'x'), /not valid JSON/);
   assert.throws(() => parseManifest('{"bogus":1}', 'x'), /unknown field "bogus"/);
-  // The limit is the format's: the resources.arsc package name field is char16[128], NUL-terminated,
-  // so 127 characters fit. It used to demand exactly 12, which no Android package name has to be and
-  // which three separate example authors in one night got wrong by writing a natural name.
-  assert.equal(parseManifest('{"package":"com.example.ruuapplication"}', 'x').pkg, 'com.example.ruuapplication');
-  const long127 = 'com.' + 'a'.repeat(123);
-  const long128 = 'com.' + 'a'.repeat(124);
-  assert.equal(parseManifest(JSON.stringify({ package: long127 }), 'x').pkg.length, 127);
-  assert.throws(() => parseManifest(JSON.stringify({ package: long128 }), 'x'), /at most 127/);
-  assert.throws(() => parseManifest('{"package":"BAD.bad.bad0"}', 'x'), /not a valid Java package name/);
+  // The package rule is Android's, and the table lives in the test that pins it: see
+  // 'manifest: the package rule is Android's, not ours' below.
+  assert.throws(() => parseManifest('{"package":"dev..ruu"}', 'x'), /empty segment/);
   assert.throws(() => parseManifest('{"entry":"main.txt"}', 'x'), /must be a .ruu file/);
   assert.throws(() => parseManifest('{"permissions":["CAMERA"]}', 'x'), /android.permission.\*/);
   assert.throws(() => parseManifest('{"orientation":"sideways"}', 'x'), /"portrait" or "landscape"/);
@@ -189,4 +183,29 @@ test('zip route and direct route build identical options by construction', async
   assert.equal(viaZip.type, 'debug-apk');
   assert.equal(viaZip.fullscreen, true);
   assert.equal(viaZip.versionName, '1.0');
+});
+
+// The package name rule, as Android actually has it. This test is the table: every accepted case and
+// every refused case, so a rule that drifts (it demanded exactly 12 characters once, which refused
+// dev.ruu.atlas at 13) fails here instead of on an example author's build.
+test('manifest: the package rule is Android\'s, not ours', () => {
+  const ok = [
+    'dev.ruu.atlas',            // 13 characters: the name the 12-character rule refused
+    'com.example.myapp',
+    'a.b',
+    'com.example.app2',
+    'com.example.my_app',       // underscore: allowed by the platform, discouraged by convention
+    'com.' + 'x'.repeat(195),   // 199 characters, under Android's 255
+  ];
+  for (const pkg of ok) assert.equal(parseManifest(JSON.stringify({ package: pkg }), 'x').pkg, pkg, `${pkg} is accepted`);
+
+  const refused = [
+    ['dev..ruu', /empty segment 2/],
+    ['dev.1ruu', /segment 2 \('1ruu'\) starts with '1'/],
+    ['.dev.ruu', /empty segment 1/],
+    ['dev.ruu.', /empty segment 3/],
+    ['my-app.app', /segment 1 \('my-app'\) contains '-'/],
+    ['com.' + 'x'.repeat(253), /Android's limit is 255/],  // 257 characters
+  ];
+  for (const [pkg, why] of refused) assert.throws(() => parseManifest(JSON.stringify({ package: pkg }), 'x'), why, `${pkg} is refused`);
 });

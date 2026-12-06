@@ -12,7 +12,7 @@ import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, scryptS
 import { writeZip } from './zip.js';
 import { signApkV2, makeSelfSignedCert, generateRsaKey } from './sign.js';
 import { writeManifest, writeArsc, CONFIG_CHANGES_ROTATION } from './axml.js';
-import { softInputMode, manifestViolations, hasPermission } from './manifest-attrs.js';
+import { softInputMode, manifestViolations, hasPermission, packageProblem } from './manifest-attrs.js';
 import { resolve } from 'node:path';
 import { blank } from '../../audit/native-use.js';
 import { writeManifestPb, writeResourcesPb, bundleConfigPb } from './proto.js';
@@ -473,7 +473,10 @@ export async function buildAndroid(opts) {
 
   // The rule, not just the verdict: Android wants a reverse-domain name and the app name is
   // what a reader types first.
-  if (!/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/.test(pkg)) throw new Error(`--package '${pkg}' is not a valid Java package name: use lowercase letters, digits and underscores in at least two dot-separated segments, each starting with a letter, as in com.example.app`);
+  // The same rule the project file uses (manifest-attrs.js packageProblem), so a flag and a ruu.json
+  // cannot disagree about what a package name is.
+  const pkgProblem = packageProblem(pkg);
+  if (pkgProblem) throw new Error(`--package '${pkg}' ${pkgProblem}`);
 
   const backend = getBackend('llvm');
   const avail = backend.available();

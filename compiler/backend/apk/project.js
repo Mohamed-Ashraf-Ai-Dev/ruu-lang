@@ -8,6 +8,7 @@ import { basename, join } from 'path';
 import { mkdtempSync, writeFileSync, mkdirSync, statSync } from 'fs';
 import { tmpdir } from 'os';
 import { buildAndroid, androidBuildArgs, parseLinks, parseQueries } from './build_android.js';
+import { packageProblem, PACKAGE_MAX } from './manifest-attrs.js';
 
 // Errors thrown by this module carry a stable key the front end can localize:
 //   Error.message === `RUUZIP <key>: <plain english>`
@@ -123,7 +124,7 @@ function parseComponents(list, field) {
     return { name: c.name, exported: c.exported, permission: c.permission, foregroundServiceType: c.foregroundServiceType, actions: c.actions };
   });
 }
-const PKG_RE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
+
 
 
 export function parseManifest(text, zipName) {
@@ -166,13 +167,10 @@ export function parseManifest(text, zipName) {
     receivers: parseComponents(m.receivers, 'receivers'),
   };
   if (typeof out.label !== 'string' || !out.label) fail('manifest.bad_name', '"name" must be a non-empty string');
-  if (typeof out.pkg !== 'string' || !PKG_RE.test(out.pkg)) fail('manifest.bad_package', `"package" '${out.pkg}' is not a valid Java package name (like dev.example.app)`);
-  // The format's own limit, not a number of our choosing: the resources.arsc package header carries
-  // the name in a 256-byte char16 field (ResTable_package.name[128]), NUL-terminated, so 127
-  // characters is the most it can hold. Android itself allows reverse-DNS names far longer than the
-  // 12 this used to demand, and every name it rejected was a reasonable one (dev.ruu.arcache,
-  // dev.ruu.ar, dev.ruu.bridg). Refuse only what the format cannot carry, and say what it can.
-  if (out.pkg.length > 127) fail('manifest.bad_package_length', `"package" '${out.pkg}' is ${out.pkg.length} characters; the resources.arsc package name field holds at most 127 (char16[128], NUL-terminated). Use a reverse-DNS name like com.example.app, up to 127 characters.`);
+  // One rule, shared with the command-line build (manifest-attrs.js packageProblem): dot-separated
+  // segments, each starting with a letter, at least two of them, at most Android's 255 characters.
+  const pkgProblem = packageProblem(out.pkg);
+  if (pkgProblem) fail(out.pkg.length > PACKAGE_MAX ? 'manifest.bad_package_length' : 'manifest.bad_package', `"package" '${out.pkg}' ${pkgProblem}`);
   if (!Number.isInteger(out.versionCode) || out.versionCode < 1) fail('manifest.bad_version_code', '"versionCode" must be a positive integer');
   if (typeof out.versionName !== 'string') fail('manifest.bad_version', '"version" must be a string (like "1.0")');
   if (typeof out.entry !== 'string' || !out.entry.endsWith('.ruu')) fail('manifest.bad_entry', '"entry" must be a .ruu file path inside the zip');
