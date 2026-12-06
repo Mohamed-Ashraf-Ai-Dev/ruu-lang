@@ -204,6 +204,19 @@ dump_state() {
     adb logcat -d --pid="$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')" -v brief 2>&1 | tail -100
     echo "== crash and main log"
     adb logcat -d -b crash,main -v brief 2>&1 | tail -200
+    # The crash buffer on its own, because the line above mixes it with main and a 200-line tail
+    # after ninety seconds of main-buffer noise keeps only the noise: run 47666263483's dump had no
+    # Fatal signal block for the app even though the app died to SIGABRT, and the handler already
+    # restores SIG_DFL and re-raises, so the block exists somewhere the tail was not looking.
+    echo "== crash buffer alone (no tail of main mixed in)"
+    adb logcat -d -b crash -v threadtime 2>&1 | tail -120
+    echo "== tombstones"
+    adb shell "ls -l /data/tombstones" 2>&1 | tr -d '\r' | tail -6
+    newest=$(adb shell "ls -t /data/tombstones 2>/dev/null | head -1" 2>/dev/null | tr -d '\r')
+    if [ -n "$newest" ]; then
+      echo "== newest tombstone: $newest"
+      adb shell "cat /data/tombstones/$newest" 2>&1 | head -80
+    fi
     echo "== the app's own files"
     # Every file, not the two this used to name. A native crash leaves crash.txt and crashlog.txt
     # in the app's directory, and this dump listed both and printed neither, so a dump of a crashed
