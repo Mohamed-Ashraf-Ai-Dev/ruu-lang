@@ -33,6 +33,7 @@
 import { readdirSync, readFileSync, writeFileSync, mkdirSync, existsSync, openSync, closeSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, dirname, basename } from 'node:path';
+import { failuresWithDetail } from './tap-detail.mjs';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -153,7 +154,8 @@ function tapCounts(path) {
     return m ? Number(m[1]) : null;
   };
   const counts = { tests: num('tests'), pass: num('pass'), fail: num('fail'), skipped: num('skipped') };
-  const failures = [...text.matchAll(/^not ok \d+ - (.*)$/gm)].map((m) => m[1]);
+  // The diagnostic travels with the name: a red that says only a name cannot be acted on.
+  const failures = failuresWithDetail(text);
   return { counts, failures, complete: counts.tests !== null && counts.fail !== null };
 }
 
@@ -253,8 +255,21 @@ function run(k, shards, w) {
     ];
     writeFileSync(summary, lines.join('\n'), { flag: 'a' });
   }
+  const undiagnosed = [];
   for (const l of lanes) {
-    for (const f of l.failures) console.error(`FAILED ${l.lane}: ${f}`);
+    for (const f of l.failures) {
+      console.error(`FAILED ${l.lane}: ${f.name}`);
+      if (f.detail) console.error(`    ${f.detail}`);
+      else undiagnosed.push(`${l.lane}: ${f.name}`);
+    }
+  }
+  if (undiagnosed.length) {
+    // A FAILED line with no diagnostic is the failure mode this tool exists to remove: the shard
+    // names a test and hides the reason, so the red cannot be read from CI. Refuse it rather than
+    // let it print as if it were a report.
+    console.error(`test-shard: ${undiagnosed.length} failing test(s) came with no diagnostic in the TAP:`);
+    for (const u of undiagnosed) console.error(`  ${u}`);
+    process.exit(1);
   }
   const broken = lanes.filter((l) => l.incomplete);
   for (const l of broken) console.error(`test-shard: the ${l.lane} lane wrote no TAP summary, so it did not finish`);

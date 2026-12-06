@@ -17,6 +17,7 @@ import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { failuresWithDetail } from '../tools/tap-detail.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const WORKFLOW = join(ROOT, '.github', 'workflows', 'ci.yml');
@@ -105,4 +106,40 @@ test("a shard's report is uploaded in a way that fails when there is no report",
   assert.match(step, /if:\s*always\(\)/, 'the report must upload on a red shard too, or a failure looks like a missing shard');
   assert.match(step, /shard-\$\{\{\s*matrix\.shard\s*\}\}\.json/, 'the upload no longer points at the per-shard report');
   assert.match(step, /if-no-files-found:\s*error/, 'a shard that wrote no report must fail the job, not warn');
+});
+
+test('a failing TAP test keeps its diagnostic, and a bare name is not a report', () => {
+  // The shape node's tap reporter writes: the name on `not ok`, the reason in the block below it.
+  const tap = [
+    'TAP version 13',
+    'not ok 1 - reactive store page interactions on js',
+    '  ---',
+    "  failureType: 'testCodeFailure'",
+    "  error: 'The expression evaluated to a falsy value: assert.ok(page)'",
+    "  code: 'ERR_ASSERTION'",
+    "  location: '/w/tests/reactive_web.test.js:16:60'",
+    '  ...',
+    'ok 2 - something that passed',
+    '1..2',
+    '# tests 2',
+    '# pass 1',
+    '# fail 1',
+  ].join('\n');
+  const f = failuresWithDetail(tap);
+  assert.equal(f.length, 1);
+  assert.equal(f[0].name, 'reactive store page interactions on js');
+  assert.match(f[0].detail, /assert\.ok\(page\)/);
+  assert.match(f[0].detail, /reactive_web\.test\.js:16:60/);
+
+  // A `not ok` with nothing under it yields an empty detail, which is what the shard runner
+  // refuses: it fails the job rather than printing a red with no reason.
+  const bare = failuresWithDetail('not ok 1 - a name and nothing else\n1..1\n');
+  assert.equal(bare.length, 1);
+  assert.equal(bare[0].detail, '');
+});
+
+test("the shard's TAP files are uploaded with its report", () => {
+  const start = lines.findIndex((l) => /name:\s*Upload this shard's report/.test(l));
+  const step = lines.slice(start, start + 16).join('\n');
+  assert.match(step, /shard-\$\{\{\s*matrix\.shard\s*\}\}-\*\.tap/, 'the TAP files must upload with the report, or a red shard hides its diagnostic');
 });
