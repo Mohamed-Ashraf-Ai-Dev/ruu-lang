@@ -462,7 +462,7 @@ function nonRetainingBorrowParam(g, fnName, paramIdx, depth, seen, onlyField = n
   return withCtx(g, fnName, () => nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField));
 }
 function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = null) {
-  if (depth > 4) return false;
+  if (depth > 10) return false;
   const fnDecl = g.fnByName?.get(fnName);
   if (!fnDecl || fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method' || !fnDecl.body) return false;
   if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return false;
@@ -478,7 +478,11 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
   const key = fnName + ':' + paramIdx;
   // Field mode (onlyField set) asks a narrower question, so a call cycle can assume itself: a
   // recursion adds no new write to the field beyond what this same walk already checks.
-  if (seen.has(key)) return onlyField !== null;
+  // A call cycle assumes itself: the walk below checks every store, return and hand-off in the
+  // body, so a recursion adds nothing the same walk does not already see. The result is never
+  // cached from inside a cycle (only the outermost call caches), so an assumed `true` cannot
+  // outlive a failed outer proof.
+  if (seen.has(key)) return true;
   seen.add(key);
   const isMut = !!pty.mut;
   const name = pm.name;
