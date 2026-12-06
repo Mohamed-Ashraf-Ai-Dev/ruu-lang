@@ -1,0 +1,24 @@
+struct A { att: Vec<int64>, w: int64 }
+struct P { x: Vec<int64>, att: Vec<int64>, w: int64 }
+fn app() -> A {
+  var att: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < 50 { att.push(i); i += 1; }
+  return A { att: att, w: 1 };
+}
+fn place() -> P {
+  let a = app();
+  var x: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < 50 { x.push(i); i += 1; }
+  return P { x: x, att: a.att, w: a.w };
+}
+fn step() -> int64 {
+  let p = place();
+  return p.att.len() as int64 + p.x.len() as int64;
+}
+fn main() {
+  var i: int32 = 0; var s: int64 = 0;
+  while i < 100 { s += step(); i += 1; }
+  print(to_string(s));
+}

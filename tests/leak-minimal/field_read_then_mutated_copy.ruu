@@ -1,0 +1,10 @@
+struct A { att: Vec<int64>, w: int64 }
+struct P { att: Vec<int64>, w: int64 }
+fn mkp(a: &A) -> P { var p = P { att: a.att, w: 1 }; p.att.push(9); return p; }
+fn step(keep: &A) -> int64 { let p = mkp(keep); return p.att.len() as int64; }
+fn main() {
+  var keep = A { att: Vec::from([1, 2, 3]), w: 5 };
+  var i: int32 = 0; var s: int64 = 0;
+  while i < 100 { s += step(&keep); i += 1; }
+  print(to_string(s) + " " + to_string(keep.att.len() as int64) + " " + to_string(keep.att[2 as uint64]));
+}

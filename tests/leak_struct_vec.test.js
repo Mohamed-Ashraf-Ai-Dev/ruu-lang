@@ -43,7 +43,7 @@ function live(name, n) {
   return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout.trim() };
 }
 
-for (const name of ['returned_struct_vec', 'new_canvas_loop', 'iter_struct_vec_flat', 'iter_struct_vec_lent_read']) {
+for (const name of ['returned_struct_vec', 'new_canvas_loop', 'iter_struct_vec_flat', 'iter_struct_vec_lent_read', 'field_read_into_literal_clones']) {
   test(`${name}: live blocks and bytes do not grow with the iteration count`, { ...skip, timeout: 300000 }, () => {
     const a = live(name, 100), b = live(name, 400);
     assert.equal(b.blocks, a.blocks, `${name} holds ${b.blocks - a.blocks} more blocks after 300 more iterations`);
@@ -67,6 +67,8 @@ const NEG = [
   ['NEG3_elem_copied_out', '500 199 1 0', 'an element is stored into a struct that outlives the Vec'],
   ['NEG4_elem_pushed_elsewhere', '500 0 0 14950', 'an element is pushed into another Vec that outlives it'],
   ['NEG5_lent_to_storing_callee', '500 199 1 0', 'the Vec is lent to a callee that stores an element'],
+  ['field_read_from_borrowed_source_kept', '800 3 3 5', 'a Vec read from a borrowed struct into a literal is a copy; the source must stay intact'],
+  ['field_read_then_mutated_copy', '400 3 3', 'the copy is mutated; the source Vec must not change'],
   ['NEG6_builder_aliases_elem', '100 199 7 0', 'the builder keeps the element it pushed in a struct it was lent'],
 ];
 for (const [name, expected, why] of NEG) {

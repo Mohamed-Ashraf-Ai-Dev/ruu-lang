@@ -713,7 +713,10 @@ function onlyFieldInnerReads(name, field, nodes, methods = VEC_METHODS, borrowCl
       // parent is a Field naming a Vec method; `s.v.len()` arrives the same way.
       const pIsMethod = (p && (p.type === 'MethodCall' || p.type === 'Call') && p.object === n && methods.has(p.name))
         || (p && p.type === 'Field' && methods.has(p.name));
-      if (pIsIndex || pIsMethod) allowed++; else ok = false;
+      // `T { f: s.v }`: a Vec field read placed straight into a struct literal is deep-cloned by the
+      // lowering (see freshFieldValue), so the new struct holds a copy and s.v is not shared.
+      const pIsLitValue = !!p && !p.type && p.value === n && typeof p.name === 'string';
+      if (pIsIndex || pIsMethod || pIsLitValue) allowed++; else ok = false;
       return;
     }
     if (n.type === 'Closure') { ok = false; return; }
@@ -1405,7 +1408,20 @@ function freshFieldValue(g, v, depth) {
       scan(fd.body);
       return binds === 1 && fresh;
     }
-    default: return false; // Field, Index, Borrow, MethodCall, ...
+    case 'Field': {
+      // A Vec<scalar> read out of another struct's field, used as a struct-literal field value. The
+      // lowering copies it: placeRead marks the value aliased, FnGen.expr never applies $owned to an
+      // aliased read, and maybeClone then deep-clones it (checked in the IR for a local source, a
+      // parameter source and a nested field, in a let and in a literal). So the new struct owns a
+      // private Vec whichever struct it was read from. Only Vec<scalar> is accepted here.
+      const rendered = String(typeName(v.ty) ?? v.ty?.name ?? '');
+      const vm = /^Vec<(.+)>$/.exec(rendered);
+      if (!vm || !VEC_ELEM_SCALARS.has(vm[1].trim())) return false;
+      let root = v.object;
+      while (root && root.type === 'Field') root = root.object;
+      return !!root && root.type === 'Path' && root.segments?.length === 1;
+    }
+    default: return false; // Index, Borrow, MethodCall, ...
   }
 }
 
