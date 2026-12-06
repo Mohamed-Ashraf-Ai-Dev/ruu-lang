@@ -1,7 +1,7 @@
 # The commits the next push to main must carry, by subject, in the order they were assembled.
 # tools/assert-stack.sh reads this file and fails, naming any that is absent. Replace it at each
 # landing: it describes one push, not the repository.
-cli: the build names the APK it wrote even when its output is a pipe
+docs: the two STDLIB fences that were Ruu programs labelled text
 unicode and option_return close batch 3: both fixtures in the four-backend suite
 docs: batch 3 closed in the gaps list
 binio: little-endian words, LEB128 varint with zigzag and crc32, in pure Ruu
@@ -54,3 +54,4 @@ tools: the expected stack carries the ptouch diagnostics
 docs/ANDROID_PLATFORM: the manifest facts this lane established
 ci: run the wrapper dex check on every push, where a JDK and the SDK are
 examples: finish the package rename in the guide, the inventory and the device script
+cli: the build names the APK it wrote even when its output is a pipe

@@ -954,7 +954,7 @@ Unicode normalization in pure Ruu (`import nfc;`), the same bytes on all four ba
 `nfc::nfd` gives the canonical decomposition, `nfc::nfc` the canonical composition, and
 `nfc::is_nfc` answers whether a text is already composed.
 
-```text
+```ruu
 import nfc;
 
 fn main() {
@@ -989,7 +989,7 @@ the canonical-ordering pass turns two of those red.
 Case-insensitive comparison and search in pure Ruu (`import casefold;`), on simple case folding,
 the same answer on all four backends.
 
-```text
+```ruu
 import casefold;
 
 fn main() {
