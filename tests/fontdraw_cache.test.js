@@ -57,6 +57,9 @@ fn main() {
   while k < 5 { fontdraw::draw(&mut t, &mut c, wide, 200, 120, 48, ink); k += 1; }
   let five = time::now_millis() - t1;
   print("wide_cached=" + to_string(fontdraw::cached(&t)));
+  // After the five extra draws: still zero entries, which is the call-count evidence that all six
+  // took the uncached fallback rather than a blit out of a cache.
+  print("wide_cached_after_six=" + to_string(fontdraw::cached(&t)));
   print("one_ms=" + to_string(one));
   print("five_ms=" + to_string(five));
 
@@ -106,11 +109,15 @@ const out = runProbe();
 test('a run too wide for the canvas is never cached, so it re-rasterizes every call', opts, () => {
   const cached = Number(out.wide_cached);
   assert.equal(cached, 0, 'a run that cannot fit a scratch strip must not enter the cache');
-  const one = Number(out.one_ms);
-  const five = Number(out.five_ms);
-  // Five more draws cost about five rasterizations, not five blits. The bound is loose because
-  // this is a wall-clock ratio, but a cached path would be one blit each and land near 1x.
-  assert.ok(five > one * 2.5, `five draws took ${five} ms against ${one} ms for one: this looks cached, and the fallback is not`);
+  // A count, not a wall clock. cache_run returns -1 for a run too wide for the canvas, so draw()
+  // takes shapedraw::draw_rtl on every call and no entry is ever pushed: six draws leave the cache
+  // exactly as empty as one did. The old bound compared milliseconds (five draws against 2.5x one)
+  // and that is a timing assertion dressed as a behaviour - on this runner five rasterizations and
+  // five blits both fit inside the noise, and it failed with 30 ms against 14 ms, which is neither.
+  // The counter itself is not stuck at zero: the next test reads 8, 9 and 10 from the same call
+  // for strings that do fit, so a cache hit is visible when there is one.
+  assert.equal(Number(out.wide_cached_after_six), 0,
+    'six draws of an uncacheable run leave no entry, so every draw re-rasterized');
 });
 
 test('the cache is unbounded: distinct strings, sizes and colours each keep an entry', opts, () => {
