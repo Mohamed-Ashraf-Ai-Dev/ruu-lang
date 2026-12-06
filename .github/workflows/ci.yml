@@ -223,6 +223,12 @@ jobs:
     # minutes, so 100 minutes leaves room for the wasm lane and a slow suite without letting the
     # cap decide whether the run passes.
     timeout-minutes: 100
+    env:
+      # tests/stdruu_ext.test.js case_sweep_full skipped itself as "on demand: set RUU_STD_SLOW=1" on
+      # the claim that it costs minutes of interpreter time. Measured on four backends it takes 25 s
+      # in total (interp, llvm and wasm together, 3.8 s for js), so the claim was out of date and the
+      # cases run on every dispatch instead of being exempted from the skip gate.
+      RUU_STD_SLOW: '1'
     strategy:
       fail-fast: false
       matrix:
