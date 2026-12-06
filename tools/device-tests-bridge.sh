@@ -573,6 +573,10 @@ if want_check save_document; then
     *) fail "save_document: launch (wanted 'ok launched', got '$a')" ;;
   esac
   sleep 2
+  # Plain shot(), not shot_when(), and the ordering is real: this picture is the input to the next
+  # assertion. The node lookup for Save runs on the dialog in this image, so the dialog has to be
+  # photographed while it is open and before anything is asserted about it. The compare against the
+  # previous file still applies, so a dialog that never appeared still shows up as a duplicate.
   shot save-dialog
   # The dialog is DocumentsUI: type a name and press Save. If the button cannot be found the check
   # says what the dump contained instead of guessing a coordinate.
@@ -593,6 +597,10 @@ if want_check save_document; then
     fi
     "$ADB" shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
   fi
+  # Plain shot() for the same reason: this is the frame the save left behind, taken after the dialog
+  # is dismissed, and it is the only record of what the app showed once the flow ended. Nothing
+  # asserts on it, so there is no line for a gate to wait for. The compare against the previous file
+  # still applies.
   shot save-done
 fi
 
@@ -619,6 +627,9 @@ if want_check files_permission; then
     *) fail "files_permission: expected denied_permanently, got ($a)" ;;
   esac
   sleep 2
+  # Plain shot() for the same reason as the dialog: the Settings screen is what the check below
+  # asserts on, so it has to be photographed while it is in front. The compare against the previous
+  # file still applies.
   shot files-settings
   if [ "$files_route" -eq 1 ]; then
   # The Settings screen for all-files access is what should be in front. Its title differs by API
