@@ -18135,11 +18135,23 @@ static void ruu_handles_cleanup(void) {
 #include <sys/stat.h>
 #include <dirent.h>
 #endif
+// The buffer every stat call in this runtime writes through. It is declared here, above the
+// per-target branch, because both branches below use it: a definition inside the POSIX arm alone
+// left the Windows arm using an identifier it never defined, and every cross build for
+// x86_64-windows-gnu died on "use of undeclared identifier 'FS_STAT_MAX'" (tests/backend-llvm.test.js
+// "--target x86_64-windows builds a PE32+ executable"). A target that declared its own size above -
+// the Android ABIs do, see the struct stat block earlier in this file - keeps it.
+#ifndef FS_STAT_MAX
+// Host builds compile against the platform's own headers, so the declared size is the truth
+// there; this only has to cover it.
+#define FS_STAT_MAX 160
+#endif
 #if defined(_WIN32)
 // mingw-w64's plain stat is 32-bit off_t; the explicit 64-bit calls keep sizes exact.
 // The narrow CRT path APIs interpret bytes in the ANSI codepage, not UTF-8, so every
 // filesystem call goes through the wide wrappers below (defined just after win_widen).
 #define fs_stat_t struct _stat64
+_Static_assert(sizeof(fs_stat_t) <= FS_STAT_MAX, "the stat buffer must cover the Windows layout");
 #define fs_fstat_raw _fstat64
 static int fs_stat_raw(const char* p, fs_stat_t* st);
 static int fs_mkdir1(const char* p);
@@ -18152,11 +18164,6 @@ static char* fs_getcwd(char* buf, size_t cap);
 #define fs_stat_t struct stat
 #define fs_stat_raw stat
 #define fs_fstat_raw fstat
-#ifndef FS_STAT_MAX
-// Host builds compile against the platform's own headers, so the declared size is the truth
-// there; this only has to cover it.
-#define FS_STAT_MAX 160
-#endif
 #define fs_mkdir1(p) mkdir((p), 0777)
 #define fs_open_flags(p, f) open((p), (f), 0666)
 #define fs_unlink1 unlink
