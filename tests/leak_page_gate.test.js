@@ -2,6 +2,10 @@
 // drawing must be released before the next frame. This test builds the page at two frame counts,
 // takes the difference, and requires zero bytes and zero blocks per redraw.
 //
+// TODAY'S EXPECTED STATE IS RED, AT 63.00 B / 22.00 BLOCKS PER REDRAW. A gate that is red on the day
+// it is written, with the known-failing number in its own header, is the strongest kind: it cannot
+// have been tuned to pass, and its first run is its own negative control.
+//
 // It fails today. That is the point of it - 63.00 B / 22.00 blk per redraw is the known-failing
 // value, and it is written into the message so nobody has to remember it. When the three mechanisms
 // below are fixed the gate goes green on its own, and a regression turns it red without anyone
@@ -60,6 +64,13 @@ test('the kit page holds nothing after a redraw: 0 B and 0 blocks per frame', { 
   const frames = 45 - 15;
   const perBytes = (b.bytes - a.bytes) / frames;
   const perBlocks = (b.blocks - a.blocks) / frames;
+  // The live totals every run, not only the difference: a differential alone cannot tell a fixed
+  // leak from a masked one, and the day somebody makes the page allocate less per frame the
+  // difference would fall for the wrong reason. A page that changes its rate while nothing is
+  // supposed to be touching it is a finding in itself.
+  console.log(`15f  LIVE total=${a.blocks} bytes=${a.bytes}`);
+  console.log(`45f  LIVE total=${b.blocks} bytes=${b.bytes}`);
+  console.log(`per redraw: ${perBytes.toFixed(2)} B, ${perBlocks.toFixed(2)} blocks  (expected 0.00 B, 0.00 blocks)`);
   assert.equal(perBytes, 0, `the page holds ${perBytes.toFixed(2)} B per redraw (${perBlocks.toFixed(2)} blocks). `
     + 'Known remaining: 36 B char_string argument temporaries (needs the owned-return rule), '
     + '24 B the empty Vec<comp::Img> header (the Vec drop gate asks one question where there are two), '
