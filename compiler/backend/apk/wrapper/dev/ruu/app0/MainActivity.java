@@ -177,6 +177,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // Settings screen is open so the answer can be reported when the user comes back.
   private String docPath = "";
   private boolean pendingFilesPerm = false;
+  // How many back presses the program has taken, and which deep link this is: both are files, not
+  // events, because chan_evt.txt has one cursor and two readers would eat each other's lines.
+  private int backCount = 0;
+  private int linkSeq = 0;
   private Sensor accel;
   private long accelCount = 0, accelLastWrite = 0;
   private final SensorEventListener accelListener = new SensorEventListener() {
@@ -1015,7 +1019,13 @@ if (svc.equals("finish")) {
     // always has, so a program that never asks for back sees no change at all.
     String h = null;
     try { h = readFile("back_handled.txt"); } catch (Throwable t) { }
-    if (h != null && h.trim().length() > 0) { evt("back", "pressed"); return; }
+    if (h != null && h.trim().length() > 0) {
+      // The program reads the count from files/back.txt on its own loop. No event line: chan_evt.txt
+      // has one cursor and touch::poll() drains it, so a second reader would race it.
+      backCount += 1;
+      atomicWrite("back.txt", "" + backCount);
+      return;
+    }
     super.onBackPressed();
   }
 
@@ -1024,9 +1034,9 @@ if (svc.equals("finish")) {
     setIntent(it);
     try {
       Uri u = it == null ? null : it.getData();
-      // The file covers a cold start and the event covers an app that is already running, so a
-      // program can do one or the other and neither case is silently missed.
-      if (u != null) { atomicWrite("link.txt", u.toString()); evt("link", u.toString()); }
+      // One line, "<seq> <uri>", seq starting at 1 for the cold start and going up: the program sees
+      // a new link by the seq changing, and no event line races touch::poll() for the cursor.
+      if (u != null) { linkSeq += 1; atomicWrite("link.txt", linkSeq + " " + u); }
     } catch (Throwable t) { }
   }
 
@@ -1246,9 +1256,10 @@ if (svc.equals("finish")) {
     super.onCreate(b);
     // A deep link that started the app: the uri goes into files/link.txt before the program runs, so
     // a program reads it with an ordinary file read and does not have to exist when the intent lands.
+    atomicWrite("back.txt", "0");
     try {
       Uri launch = getIntent() == null ? null : getIntent().getData();
-      if (launch != null) atomicWrite("link.txt", launch.toString());
+      if (launch != null) { linkSeq = 1; atomicWrite("link.txt", "1 " + launch); }
     } catch (Throwable t) { }
     // A screen first, built from the simplest widgets only, and every later step inside a catch:
     // a launch must never be a black flash back to the launcher with no reason left on it.
