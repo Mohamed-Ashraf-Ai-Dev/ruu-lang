@@ -179,6 +179,27 @@ test('bench: live bytes is -1 on js and a matching native reading on llvm and wa
   assert.ok(gap < 0.05, `llvm and wasm hold the same object graph but report ${llvm} and ${wasm}, ${(100 * gap).toFixed(2)}% apart: above the 5% allocator granularity accounts for`);
 });
 
+// physics_spin_tunnel.ruu records a tunnelling defect with the control built into the scene: a
+// 3.0 x 0.2 bar at 60 u/s spinning at 40 rad/s crosses a 0.1 thick static wall (final_x 45.45 on
+// js and 45.45 on wasm), and the same bar at the same speed without spin is stopped dead
+// (final_x 1.405 on both), as is the spinning bar at 40 u/s (2.855 on both) and the spinning bar
+// against a 1.0 thick wall (2.405 on both). Five PASS lines and FAILS 0 means the defect is where
+// the fixture says it is; a fix moves the first and fourth lines and turns them red, which is the
+// expiry note in the file. The two backends are asserted to agree byte for byte, so a divergence
+// shows up here rather than as a number nobody reads. The fixture also records that removing the
+// broadphase's motion term does not change the outcome, so the term is not the thing to look at.
+test('physics_spin_tunnel.ruu: a spinning thin bar tunnels a thin wall, and js and wasm agree (defect recorded)', { skip: skipNative('wasm'), timeout: 240000 }, () => {
+  const js = built(P('physics_spin_tunnel.ruu'), 'js', dir);
+  assert.ok(!js.buildFailed, js.err);
+  assert.equal(js.status, 0, js.err);
+  assert.match(js.out, /^FAILS 0$/m, js.out);
+  assert.equal((js.out.match(/^PASS /gm) || []).length, 5, js.out);
+  const wasm = built(P('physics_spin_tunnel.ruu'), 'wasm', dir);
+  assert.ok(!wasm.buildFailed, wasm.err);
+  assert.equal(wasm.status, 0, wasm.err);
+  assert.equal(wasm.out, js.out, 'js and wasm disagree on the spinning-bar scene');
+});
+
 test('bench: cost per step on the js backend', () => {
   for (const n of [50, 100]) {
     const r = bench('js', n, 60);
