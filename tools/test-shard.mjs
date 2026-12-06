@@ -48,6 +48,12 @@ const UNMEASURED_SECONDS = 5;
 
 const args = process.argv.slice(2);
 const flag = (name, dflt = null) => {
+  // Both spellings, because the usage line at the top of this file documents `--shard k` and the
+  // workflow passes `--shard=k`. A parser that understood only one of them died on its own command
+  // line, in argument parsing, before a single test ran - and a hand-typed `--plan --shard 3
+  // --shards 8` is what verified it, so the mismatch was invisible from here.
+  const eq = args.find((a) => a.startsWith(`--${name}=`));
+  if (eq !== undefined) return eq.slice(name.length + 3);
   const i = args.indexOf(`--${name}`);
   if (i < 0) return dflt;
   const v = args[i + 1];
