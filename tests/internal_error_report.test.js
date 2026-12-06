@@ -5,7 +5,7 @@
 // the file being processed, with RUU_DEBUG unset.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -86,4 +86,38 @@ test('the command line reports the same file through a spawned process', () => {
   const path = r.stderr.match(/are in (\S+)$/m)?.[1];
   assert.ok(path, r.stderr);
   assert.match(readFileSync(path, 'utf8'), /message: spawned failure/);
+});
+
+// The same routing decides the opposite case: a tool refusing to act on this target, and a flag
+// given a value it cannot take, are answers about the request, not crashes in the compiler. Both
+// used to reach describeInternalError and print "this is a bug in ruu, not in your program" - the
+// class `ruu keygen` twice on one keystore belonged to. Neither may leave a crash report, and the
+// exit code has to say which kind of answer it was.
+const bin = new URL('../bin/ruu.js', import.meta.url).pathname;
+
+test('a refusal about the target is one line and leaves no crash report', () => {
+  const before = new Set(readdirSync(dir));
+  const r = spawnSync(process.execPath, [bin, 'clean'], {
+    cwd: '/', encoding: 'utf8', env: { ...process.env, RUU_CRASH_DIR: dir, RUU_DEBUG: '' },
+  });
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /^ruu: refusing to clean \/: run it inside a project$/m);
+  assert.doesNotMatch(r.stderr, /bug in ruu/);
+  assert.doesNotMatch(r.stderr, /internal error/);
+  assert.deepEqual(readdirSync(dir).filter((f) => !before.has(f)), [], 'a refusal is not a crash');
+});
+
+test('a flag given a value it cannot take is a usage error, not a crash', () => {
+  const work = mkdtempSync(join(tmpdir(), 'ruu-flag-'));
+  const file = join(work, 'x.ruu');
+  writeFileSync(file, 'fn main() { print("x"); }\n');
+  const before = new Set(readdirSync(dir));
+  const r = spawnSync(process.execPath, [bin, 'test', '--test-steps=0', file], {
+    encoding: 'utf8', env: { ...process.env, RUU_CRASH_DIR: dir, RUU_DEBUG: '' },
+  });
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /error: --test-steps needs a positive integer/);
+  assert.doesNotMatch(r.stderr, /bug in ruu/);
+  assert.deepEqual(readdirSync(dir).filter((f) => !before.has(f)), [], 'a usage error is not a crash');
+  rmSync(work, { recursive: true, force: true });
 });

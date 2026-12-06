@@ -15,7 +15,12 @@ export const ARTIFACTS = ['build', '.ruu-cache'];
 export function clean(root = process.cwd()) {
   const base = resolve(root);
   if (base === '/' || base === resolve(process.env.HOME ?? '/')) {
-    throw new Error(`refusing to clean ${base}: run it inside a project`);
+    // A refusal, not a compiler bug: this is the user pointing clean at a directory that is not a
+    // project. It carries E-REFUSED so the CLI prints it as one line instead of routing it through
+    // the internal-error path, which used to announce a correct refusal as "a bug in ruu".
+    const e = new Error(`refusing to clean ${base}: run it inside a project`);
+    e.code = 'E-REFUSED';
+    throw e;
   }
   const removed = [];
   for (const name of ARTIFACTS) {

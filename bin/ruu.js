@@ -299,6 +299,10 @@ function fail(file, e) {
   } else if (e instanceof BackendError) {
     const where = e.line ? `${e.line}:${e.col}: ` : '';
     console.error(`${file}:${where}error[E-BACKEND]: ${e.message}`);
+  } else if (e?.code === 'E-REFUSED') {
+    // A tool refusing to act on this target is a normal answer about the target, not a crash in
+    // the compiler. One line, the same exit code a diagnostic gets, and no crash report.
+    console.error(`ruu: ${e.message}`);
   } else if (e && ['ENOENT', 'EISDIR', 'EACCES'].includes(e.code)) {
     // The same branch catches a failed read and a failed write, so name the actual problem
     // instead of calling every one of them a read.
@@ -503,7 +507,9 @@ try {
       const positive = (flag, fallback) => {
         const raw = flagValue(flag);
         const value = raw === null ? fallback : Number(raw);
-        if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`${flag} needs a positive integer`);
+        // A flag given a value it cannot take is a usage error: say which flag and stop, the way
+        // every other flag check here does, instead of throwing into the internal-error path.
+        if (!Number.isSafeInteger(value) || value <= 0) { console.error(`error: ${flag} needs a positive integer`); process.exit(2); }
         return value;
       };
       let testSteps, testTimeoutMs;
