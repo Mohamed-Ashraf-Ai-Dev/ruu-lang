@@ -70,7 +70,7 @@ jobs:
           entry=$(node -e 'const c=require(process.argv[1]); if(!c.entry){process.exit(3)} console.log(c.entry)' "$PWD/$APP/ruu.json") || {
             echo "::error::$APP/ruu.json has no \"entry\", so there is no program to build"; exit 1; }
           out="$RUNNER_TEMP/notify-apk"
-          if ! node bin/ruu.js build android "$APP/$entry" --type=debug-apk --out="$out" > logs/build.txt 2>&1; then
+          if ! node bin/ruu.js build android "$APP/$entry" --type=debug-apk --name="Ruu Notify" --out="$out" > logs/build.txt 2>&1; then
             sed -n '1,60p' logs/build.txt
             echo "::error::$APP does not compile for android, so this run has nothing to install"; exit 1
           fi
@@ -219,8 +219,14 @@ jobs:
           # was never opened are different failures, and only this file tells them apart.
           timeout 60 adb -s emulator-5554 shell run-as "$PKG" cat files/report.txt > logs/report.txt 2>/dev/null || true
           cat logs/report.txt || true
-          grep -q '^notify=.*ok posted' logs/report.txt || {
+          # The wrapper's own word for a post handed to the system is "posted"; the other answer is
+          # "denied". Run 47653268054 failed here on my pattern, not on the app: the report read
+          # "notify=posted" and the assertion wanted "ok posted".
+          grep -qx 'notify=posted' logs/report.txt || {
             echo "::error::the app did not report a posted notification; files/report.txt is above and in the artifact"; exit 1; }
+          if grep -q '^notify=denied' logs/report.txt; then
+            echo "::error::the app reports the post was denied: the permission or the channel is the cause, not the shade"; exit 1
+          fi
           timeout 30 adb -s emulator-5554 shell cmd statusbar expand-notifications || true
           sleep 4
           timeout 60 adb -s emulator-5554 exec-out screencap -p > shots/shade.png || true
@@ -245,6 +251,7 @@ jobs:
           path: |
             logs/
             shots/
+            app.apk
           if-no-files-found: warn
 
       - name: Stop the emulator
