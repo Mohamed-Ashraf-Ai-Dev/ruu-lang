@@ -30,7 +30,8 @@ function probe(n) {
   const inst = new WebAssembly.Instance(mod, wasi.getImportObject());
   wasi.start(inst);
   assert.equal(typeof inst.exports.ruu_rt_heap_live, 'function', 'the wasm module must export ruu_rt_heap_live');
-  return { live: inst.exports.ruu_rt_heap_live(), taken: inst.exports.ruu_rt_heap_taken() };
+  // The export is i64, which comes back as a BigInt; the assertions below are in plain numbers.
+  return { live: Number(inst.exports.ruu_rt_heap_live()), taken: Number(inst.exports.ruu_rt_heap_taken()) };
 }
 
 test('live bytes track what the program holds, 16 bytes a string', { skip: !HAVE_ZIG && 'RUU_ZIG is not set' }, () => {
@@ -54,4 +55,53 @@ test('live bytes track what the program holds, 16 bytes a string', { skip: !HAVE
   // Live is a fraction of carved, which is why the carved number cannot stand in for it: at 4,000
   // strings the program had taken about three times what it holds.
   assert.ok(k4.taken > k4.live * 2, `taken ${k4.taken} should exceed live ${k4.live} by more than 2x`);
+});
+
+// The gate and the collection probe in the language. tests/live_bytes_gate.ruu reads live bytes,
+// does work that frees everything it allocates, and reads again; tests/live_bytes_collections.ruu
+// does that twice, once through a Vec of 1,000 strings and once through 1,000 temporaries.
+//
+// Both carry recorded defects today. The wasm numbers are asserted as they are, with the reason
+// written beside them, so the day a defect is fixed this file goes red and someone reads the
+// comment instead of a test quietly passing on a number nobody meant to keep. A backend whose host
+// owns the bytes answers -1 and is skipped with that reason: a pass on -1 == -1 would be a lie
+// about a leak nobody measured.
+function runProbe(name) {
+  const out = join(dir, `probe-${name.replace(/\W/g, '')}`);
+  const b = spawnSync(process.execPath, [RUU, 'build', '--backend=wasm', `--out=${out}`, join(ROOT, 'tests', name)], { encoding: 'utf8', cwd: ROOT });
+  assert.equal(b.status, 0, b.stderr);
+  const r = spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout;
+}
+
+test('live_bytes_gate.ruu: the reading returns to where it started', { skip: !HAVE_ZIG && 'RUU_ZIG is not set' }, (t) => {
+  const out = runProbe('live_bytes_gate.ruu');
+  const m = out.match(/held (\d+) start (-?\d+) end (-?\d+)/);
+  assert.ok(m, out);
+  const held = Number(m[1]), start = Number(m[2]), end = Number(m[3]);
+  console.log(`gate on wasm: held ${held} start ${start} end ${end}`);
+  if (start < 0 || end < 0) {
+    t.skip('this backend has no allocator to count, so the leak is unmeasured here');
+    return;
+  }
+  assert.equal(start, 0, `baseline should be 0, was ${start}`);
+  // 1,000 strings built inside a function that has returned before this read, so the two readings
+  // should be equal. They are not, and 16,000 is 16 a string - the collection's elements, which
+  // tests/live_bytes_collections.ruu separates from the temporaries.
+  assert.equal(end - start, 16000, `recorded defect: 1,000 strings held after their Vec went out of scope; expected 0, recorded ${end - start}`);
+});
+
+test('live_bytes_collections.ruu: temporaries are freed, a dropped Vec\'s elements are not', { skip: !HAVE_ZIG && 'RUU_ZIG is not set' }, (t) => {
+  const out = runProbe('live_bytes_collections.ruu');
+  const m = out.match(/reads (-?\d+) (-?\d+) (-?\d+) (-?\d+)/);
+  assert.ok(m, out);
+  if (Number(m[1]) < 0) {
+    t.skip('this backend has no allocator to count, so the leak is unmeasured here');
+    return;
+  }
+  console.log(`collections on wasm: reads ${m.slice(1).join(' ')}`);
+  assert.match(out, /^PASS temporary strings leave nothing behind/m, out);
+  assert.match(out, /^FAIL a dropped collection frees its elements baseline 0 .* 16000/m, out);
+  assert.match(out, /^FAILS 1$/m, out);
 });
