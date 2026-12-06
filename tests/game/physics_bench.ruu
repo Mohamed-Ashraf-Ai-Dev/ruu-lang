@@ -49,5 +49,10 @@ fn main() {
     sum = sum + physics::x(&w, i + 1) + physics::y(&w, i + 1);
     i += 1;
   }
-  print("iters " + to_string(vel) + "/" + to_string(pos) + " bodies " + to_string(n) + " steps " + to_string(steps) + " pairs " + to_string(physics::pair_count(&w)) + " contacts " + to_string(physics::contact_points(&w)) + " avg_contacts " + to_string(acc / (steps as float64)) + " checksum " + to_string(sum));
+  // live is the runtime's count of bytes the program holds right now, read after the last step and
+  // before any of this line's own allocations: running the same scene for 1, 2, 4, 10 and 60 steps
+  // and differencing the readings gives the bytes one step retains. A backend whose host owns the
+  // bytes answers -1 (unknown) rather than 0.
+  let live = mem::live_bytes();
+  print("iters " + to_string(vel) + "/" + to_string(pos) + " bodies " + to_string(n) + " steps " + to_string(steps) + " pairs " + to_string(physics::pair_count(&w)) + " contacts " + to_string(physics::contact_points(&w)) + " avg_contacts " + to_string(acc / (steps as float64)) + " live " + to_string(live) + " checksum " + to_string(sum));
 }

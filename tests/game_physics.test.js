@@ -121,6 +121,31 @@ function bench(backend, n, steps) {
   return { out: r.stdout, err: r.stderr, status: r.status, ms };
 }
 
+// What one step retains, measured rather than argued. The bench reports the runtime's live-bytes
+// counter after its last step, so running the same scene for 1, 2 and 10 steps and differencing the
+// readings gives the bytes one step keeps. While the pile is still falling those steps retain
+// exactly 4,246,160 bytes each on wasm (200 bodies, 20 cols) - flat, which is the point: a per-step
+// cost that is constant is a leak of a fixed amount per step, and one that grows would mean each
+// step is building on the last. Once contacts exist the number rises (30 to 40 steps averages
+// 4,379,354, 40 to 50 averages 6,312,042), because a contact-bearing step does more work and retains
+// more; that is a different regime and the assertion below stays in the falling one.
+test('bench: a falling step retains a flat number of bytes (wasm)', () => {
+  const read = (steps) => {
+    const r = bench('wasm', 200, steps);
+    assert.ok(!r.buildFailed, r.err);
+    assert.equal(r.status, 0, r.err);
+    const m = /live (-?\d+)/.exec(r.out);
+    assert.ok(m, r.out);
+    return Number(m[1]);
+  };
+  const a = read(1), b = read(2), c = read(10);
+  if (a < 0) { console.log('this backend has no allocator to count, so per-step retention is unmeasured'); return; }
+  const first = b - a, rest = (c - b) / 8;
+  console.log(`wasm per step: step 2 costs ${first}, steps 3-10 average ${Math.round(rest)} (live 1 ${a}, 2 ${b}, 10 ${c})`);
+  assert.ok(first > 0, `a step should retain bytes, step 2 retained ${first}`);
+  assert.ok(Math.abs(rest - first) < 0.01 * first, `steps 3-10 retain ${Math.round(rest)} a step against ${first} for step 2: a falling step should cost the same every step, within 1%`);
+});
+
 test('bench: cost per step on the js backend', () => {
   for (const n of [50, 100]) {
     const r = bench('js', n, 60);
