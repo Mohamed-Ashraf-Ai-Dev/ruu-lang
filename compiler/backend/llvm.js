@@ -8588,9 +8588,33 @@ ruu_sighandler signal(int, ruu_sighandler);
 int raise(int);
 typedef struct { const char* dli_fname; void* dli_fbase; const char* dli_sname; void* dli_saddr; } ruu_dl_info;
 int dladdr(const void*, ruu_dl_info*);
+// struct stat is per ABI, and a wrong declaration here does not crash: every field past the
+// wrong one still reads, so a program gets confident wrong answers. That is what happened when
+// the aarch64 layout was declared for every Android ABI - on x86_64, st_mode landed on st_nlink,
+// so fs::is_file and fs::is_dir answered false for every path on the device while st_size, which
+// happens to sit at 48 in both layouts, stayed right.
+//
+// Each layout below is bionic's libc/include/sys/stat.h __STAT64_BODY for that ABI, and the
+// static asserts pin the size and the offsets of the fields the runtime reads, so a wrong or
+// newly added ABI fails the build instead of reaching a device. The runtime builds arm64-v8a and
+// x86_64 only (compiler/backend/apk/build_android.js ANDROID_ABIS); the 32-bit ABIs answer #error
+// rather than inheriting a 64-bit layout, because bionic's single 32-bit body lays out differently
+// on arm EABI (8-byte long long alignment) than on i386 (4-byte), so it is two layouts, not one.
+#if defined(__x86_64__)
 struct stat {
-  // bionic's aarch64 __STAT64_BODY (libc/include/sys/stat.h), verified field for field:
-  // 128 bytes, st_size at 48. The glibc layout (__st_ino first, no __pad1) does NOT apply.
+  // __STAT64_BODY, __x86_64__: 144 bytes, st_nlink at 16, st_mode at 24, st_size at 48.
+  unsigned long long st_dev; unsigned long st_ino; unsigned long st_nlink;
+  unsigned int st_mode; unsigned int st_uid; unsigned int st_gid; unsigned int __pad0;
+  unsigned long long st_rdev; long long st_size; long st_blksize; long st_blocks;
+  struct timespec st_atim; struct timespec st_mtim; struct timespec st_ctim;
+  long __unused[3];
+};
+_Static_assert(sizeof(struct stat) == 144, "bionic x86_64 struct stat size");
+_Static_assert(__builtin_offsetof(struct stat, st_nlink) == 16, "bionic x86_64 st_nlink offset");
+_Static_assert(__builtin_offsetof(struct stat, st_mode) == 24, "bionic x86_64 st_mode offset");
+#elif defined(__aarch64__)
+struct stat {
+  // __STAT64_BODY, __aarch64__: 128 bytes, st_mode at 16, st_nlink at 20, st_size at 48.
   unsigned long long st_dev; unsigned long long st_ino; unsigned int st_mode;
   unsigned int st_nlink; unsigned int st_uid; unsigned int st_gid;
   unsigned long long st_rdev; unsigned long __pad1; long long st_size;
@@ -8599,9 +8623,19 @@ struct stat {
   unsigned int __unused4; unsigned int __unused5;
 };
 _Static_assert(sizeof(struct stat) == 128, "bionic aarch64 struct stat size");
+_Static_assert(__builtin_offsetof(struct stat, st_mode) == 16, "bionic aarch64 st_mode offset");
+_Static_assert(__builtin_offsetof(struct stat, st_nlink) == 20, "bionic aarch64 st_nlink offset");
+#else
+#error "no bionic struct stat layout for this ABI: read it from bionic's libc/include/sys/stat.h and add it here with its static asserts"
+#endif
 _Static_assert(__builtin_offsetof(struct stat, st_size) == 48, "bionic st_size offset");
 _Static_assert(__builtin_offsetof(struct stat, st_blksize) == 56, "bionic st_blksize offset");
 _Static_assert(__builtin_offsetof(struct stat, st_blocks) == 64, "bionic st_blocks offset");
+// The largest layout declared above, and the size of every stat buffer the runtime hands to
+// stat() or fstat() (see fs_stat below). A declaration that is too small for the platform then
+// gives a wrong answer rather than overwriting memory we do not own.
+#define FS_STAT_MAX 144
+_Static_assert(sizeof(struct stat) <= FS_STAT_MAX, "the stat buffer must cover the declared layout");
 #define S_IFMT 0170000
 #define S_IFDIR 0040000
 #define S_IFREG 0100000
@@ -17912,8 +17946,8 @@ static void ruu_handles_cleanup(void) {
 // The narrow CRT path APIs interpret bytes in the ANSI codepage, not UTF-8, so every
 // filesystem call goes through the wide wrappers below (defined just after win_widen).
 #define fs_stat_t struct _stat64
-#define fs_fstat _fstat64
-static int fs_stat(const char* p, fs_stat_t* st);
+#define fs_fstat_raw _fstat64
+static int fs_stat_raw(const char* p, fs_stat_t* st);
 static int fs_mkdir1(const char* p);
 static int fs_open_flags(const char* p, int oflag);
 static int fs_unlink1(const char* p);
@@ -17922,8 +17956,13 @@ static int fs_rename1(const char* a, const char* b);
 static char* fs_getcwd(char* buf, size_t cap);
 #else
 #define fs_stat_t struct stat
-#define fs_stat stat
-#define fs_fstat fstat
+#define fs_stat_raw stat
+#define fs_fstat_raw fstat
+#ifndef FS_STAT_MAX
+// Host builds compile against the platform's own headers, so the declared size is the truth
+// there; this only has to cover it.
+#define FS_STAT_MAX 160
+#endif
 #define fs_mkdir1(p) mkdir((p), 0777)
 #define fs_open_flags(p, f) open((p), (f), 0666)
 #define fs_unlink1 unlink
@@ -17931,6 +17970,23 @@ static char* fs_getcwd(char* buf, size_t cap);
 #define fs_rename1 rename
 #define fs_getcwd(b, c) getcwd((b), (c))
 #endif
+// stat() and fstat() write the platform's struct stat into whatever buffer they are handed. Every
+// call in this runtime goes through a buffer at FS_STAT_MAX bytes, the largest layout declared on
+// any ABI, so a declaration that is too small for the platform writes into slack this runtime owns:
+// the answer may be wrong, the memory stays intact, and a wrong answer on a device is far cheaper
+// to find than a corrupted stack.
+static int fs_stat(const char* p, fs_stat_t* st) {
+  union { fs_stat_t st; unsigned char raw[FS_STAT_MAX]; } b;
+  int r = fs_stat_raw(p, &b.st);
+  if (r == 0) memcpy(st, &b.st, sizeof(fs_stat_t));
+  return r;
+}
+static int fs_fstat(int fd, fs_stat_t* st) {
+  union { fs_stat_t st; unsigned char raw[FS_STAT_MAX]; } b;
+  int r = fs_fstat_raw(fd, &b.st);
+  if (r == 0) memcpy(st, &b.st, sizeof(fs_stat_t));
+  return r;
+}
 #ifndef O_BINARY
 #define O_BINARY 0 // POSIX has no text translation; Windows opens must not mangle CRLF
 #endif
@@ -17969,7 +18025,7 @@ static wchar_t* win_widen(const char* s) {
   if (!w || MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n) <= 0) { free(w); return NULL; }
   return w;
 }
-static int fs_stat(const char* p, fs_stat_t* st) { wchar_t* w = win_widen(p); if (!w) { errno = ENOENT; return -1; } int r = _wstat64(w, st); free(w); return r; }
+static int fs_stat_raw(const char* p, fs_stat_t* st) { wchar_t* w = win_widen(p); if (!w) { errno = ENOENT; return -1; } int r = _wstat64(w, st); free(w); return r; }
 static int fs_mkdir1(const char* p) { wchar_t* w = win_widen(p); if (!w) { errno = ENOENT; return -1; } int r = _wmkdir(w); free(w); return r; }
 static int fs_open_flags(const char* p, int oflag) { wchar_t* w = win_widen(p); if (!w) { errno = ENOENT; return -1; } int r = _wopen(w, oflag, 0666); free(w); return r; }
 static int fs_unlink1(const char* p) { wchar_t* w = win_widen(p); if (!w) { errno = ENOENT; return -1; } int r = _wunlink(w); free(w); return r; }
