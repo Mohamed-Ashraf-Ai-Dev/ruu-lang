@@ -162,9 +162,26 @@ jobs:
           # android.clients.google.com over 443 and mtalk.google.com over 5228, and the image's GMS must
           # be new enough for the SDK in the APK: on android-34 playstore it is 23.18.047, and Play
           # Store itself was already complaining it wants 26.20.31.
+          # Run 47653042540 found the emulator with no route at all - "connect: Network is unreachable"
+          # for 8.8.8.8, "unknown host" for both Google hosts - which is what FCM registration was
+          # failing on all along, not the GMS version. A route can arrive after sys.boot_completed, so
+          # wait for one instead of sampling once, and turn on the radios it might be waiting for.
+          timeout 60 adb -s emulator-5554 shell svc wifi enable >/dev/null 2>&1 || true
+          timeout 60 adb -s emulator-5554 shell svc data enable >/dev/null 2>&1 || true
+          net_start=$SECONDS
+          net_ok=0
+          while [ $((SECONDS - net_start)) -lt 120 ]; do
+            if timeout 20 adb -s emulator-5554 shell ping -c 1 -W 3 8.8.8.8 2>&1 | grep -q '1 received'; then net_ok=1; break; fi
+            echo "waiting for a route: $((SECONDS - net_start))s"
+            sleep 5
+          done
+          echo "route after $((SECONDS - net_start))s: net_ok=$net_ok"
           {
             echo "== device dns"
             timeout 30 adb -s emulator-5554 shell getprop | grep -E 'net\.dns|net\.eth0|ro\.build\.version' || true
+            echo "== interfaces and routes"
+            timeout 30 adb -s emulator-5554 shell ip addr 2>&1 | head -20 || true
+            timeout 30 adb -s emulator-5554 shell ip route 2>&1 | head -10 || true
             echo "== raw ip connectivity"
             timeout 60 adb -s emulator-5554 shell ping -c 2 -W 3 8.8.8.8 2>&1 | tail -3 || true
             echo "== name resolution and reachability: android.clients.google.com (Firebase Installations, FCM registration)"
@@ -180,8 +197,12 @@ jobs:
             echo "== packages that must exist for FCM"
             timeout 60 adb -s emulator-5554 shell pm list packages 2>/dev/null | grep -E 'com\.google\.android\.gms|com\.android\.vending' || true
           } | tee logs/preflight.txt
+          if [ "$net_ok" != "1" ]; then
+            echo "::error::the emulator has no route after 120 s (ping 8.8.8.8 unreachable). That is the network, not the app: FCM registration cannot succeed and nothing below this point would say anything about it. The interface state above is the evidence."
+            exit 1
+          fi
           if grep -qiE 'unknown host|No address associated' logs/preflight.txt; then
-            echo "::error::the emulator cannot resolve a Google host, so FCM registration cannot succeed on this run. The preflight lines above name what failed; nothing below this point would have told us anything about the app."
+            echo "::error::the emulator has a route but cannot resolve a Google host, so FCM registration cannot succeed on this run. The preflight lines above name what failed."
             exit 1
           fi
 
