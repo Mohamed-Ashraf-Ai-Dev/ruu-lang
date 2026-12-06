@@ -5444,7 +5444,11 @@ class FnGen {
           const freshStructCall = s.init.type === 'Call' && s.init.callee?.type === 'Path'
             && s.init.callee.segments?.length === 1
             && !!freshStructReturn(this.g, this.g.fnByName?.get(s.init.callee.segments[0]));
-          v = freshStructCall ? v0 : this.maybeClone(v0);
+          // The same is true of a struct literal: it has just allocated the block this binding owns,
+          // so copying it orphans that block. A literal is never a place, so nothing else can see it.
+          const freshStructLit = s.init.type === 'StructLit' && !!s.init.ty && s.init.ty.k === 'named'
+            && v0.lty === 'ptr' && !!v0.ty && isAggType(v0.ty);
+          v = (freshStructCall || freshStructLit) ? v0 : this.maybeClone(v0);
           // A plain value stored into an optional binding wraps as some, like a return.
           const declTy = s.ty ? this.g.resolveSyntax(s.ty, this.subst) : null;
           if (declTy) v = this.coerceForTarget(v, declTy, s.init);
