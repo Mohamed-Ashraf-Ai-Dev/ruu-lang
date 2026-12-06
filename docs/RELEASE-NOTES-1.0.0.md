@@ -12,13 +12,32 @@ missing. These notes are the short version, with the numbers that moved today.
 
 The language, the checker, the ownership and borrow rules, four backends (`interpreted`, `js`,
 `llvm`, `wasm`) that agree byte for byte on the conformance suite, the standard library, packages
-with `ruu.lock`, the capability allow-list, sites and the `ui`/`web` libraries, and the language
-server. On Android: 65 platform calls over one `channel::call` path, and the reflection bridge that
-reaches any public Android class, method or field by name.
+with `ruu.lock` (`ruu add`, `lock`, `verify`, `tree`, `cache`), the capability allow-list, sites and
+the `ui`/`web` libraries, and the language server (`ruu lsp`, `compiler/lsp/server.js`).
+
+On Android: the platform surface in `compiler/stdruu/channel.ruu`, which is 98 public functions at
+this head (counted with `grep -c '^pub fn ' compiler/stdruu/channel.ruu`) over one `channel::call`
+path; and the reflection bridge in `compiler/stdruu/androidapi.ruu`, which reaches a public Android
+class, method or field by name, batched, in-process through JNI with the file channel as the
+fallback, with a handle table capped at 128 and callbacks through a 4096-event ring buffer.
+
+**The reflection bridge is host-verified only.** It has a desktop-JVM suite
+(`tests/bridge_jvm.test.js`) and a host-build suite (`tests/bridge_host.test.js`), and no step of it
+has run on ART. Nothing in this release is a claim that a reflected call works on a phone: the
+permission dialog has only run against a fake host, non-SDK reflection has never been exercised on a
+real ART, and the handle cap and the event buffer's drop path have never been approached under a
+real app's churn. `docs/ANDROID_PLATFORM.md` lists exactly what is unproven.
 
 ## Limits, and how each was measured
 
 ### Memory: the kitweb page still leaks per redraw
+
+**Source status: the six page figures in this section are pending their source.** They were measured
+by the leak lane on this tree and reported, but no file in this repository reproduces them yet. A
+measurement document with the instrument, the commands, the branch and sha, and the two settings
+`tools/leak/README.md` says a site total is wrong without is being written and will be committed
+next to `tools/leak`; this section will point at it, and until then these figures are a claim
+rather than a citation.
 
 Measured on the real kitweb page, not on a synthetic loop: **63.00 B and 22.00 blocks per redraw**,
 split three ways - **36 B on a function return, 24 B an empty `Vec` header, 3 B a string buffer
