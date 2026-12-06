@@ -55,3 +55,4 @@ std_error_helpers
 emutls
 std_plain_return
 runtime_includes
+std_case_shape

@@ -1,0 +1,41 @@
+// A few hundred code points across the same blocks as tests/stdruu/case_sweep.ruu, cheap enough
+// to run on every push: the shape of the guard (count, lower hash, upper hash pinned) stays
+// covered even when the bigger sweeps are not run.
+import unicode;
+
+fn mix(h: int64, v: int64) -> int64 { return (h * 131 + v) % 1000000007; }
+
+fn hash_of(s: string, h0: int64) -> int64 {
+  let v = unicode::code_points(s);
+  var h = h0;
+  var i: int64 = 0;
+  let n = v.len() as int64;
+  while i < n { h = mix(h, v[i as uint64]); i += 1; }
+  return h;
+}
+
+fn main() {
+  var hl: int64 = 7;
+  var hu: int64 = 7;
+  var count: int64 = 0;
+  var cp: int64 = 1;
+  while cp < 12288 {
+    let s = unicode::from_code_point(cp);
+    hl = hash_of(string::to_lower(s), hl);
+    hu = hash_of(string::to_upper(s), hu);
+    count += 1;
+    cp += 61;
+  }
+  cp = 126976;
+  while cp <= 131071 {
+    let s = unicode::from_code_point(cp);
+    hl = hash_of(string::to_lower(s), hl);
+    hu = hash_of(string::to_upper(s), hu);
+    count += 1;
+    cp += 61;
+  }
+  if count != 270 { print("FAIL count " + to_string(count)); return; }
+  if hl != 457101568 { print("FAIL lower hash " + to_string(hl)); return; }
+  if hu != 405514274 { print("FAIL upper hash " + to_string(hu)); return; }
+  print("ALL PASS");
+}
