@@ -87,6 +87,10 @@ const IMPLIED_FEATURES = [
   ['android.permission.RECORD_AUDIO', ['android.hardware.microphone']],
   ['android.permission.ACCESS_FINE_LOCATION', ['android.hardware.location', 'android.hardware.location.gps']],
   ['android.permission.ACCESS_COARSE_LOCATION', ['android.hardware.location']],
+  // An app that can send or read SMS is not an app that needs a SIM to run: a tablet with no
+  // telephony is a device where the rest of the app still works. Saying so keeps it in the listing.
+  ['android.permission.SEND_SMS', ['android.hardware.telephony']],
+  ['android.permission.READ_SMS', ['android.hardware.telephony']],
 ];
 
 export function usesFeatures(permissions) {
@@ -108,6 +112,22 @@ const CHANNEL_INTENTS = {
   pick: [{ action: 'android.intent.action.GET_CONTENT' }],
   share: [{ action: 'android.intent.action.SEND', mimeType: 'text/plain' }],
   open: [{ action: 'android.intent.action.VIEW', scheme: 'http' }, { action: 'android.intent.action.VIEW', scheme: 'https' }],
+};
+
+// The intent-filter an app that receives a share declares, in one place because both manifest
+// writers must emit exactly the same one: an app whose APK takes a share and whose bundle does not
+// is one project behaving differently depending on which --type was asked for.
+//
+// ACTION_SEND with category DEFAULT and a text/plain data element. DEFAULT is what lets the system
+// start the activity for an implicit intent; the mime type is what makes the filter match a share
+// at all. text/plain is the share a Ruu program can read as text (channel::share_text); a shared
+// file arrives as a content:// uri (channel::share_uri) and reading its bytes needs the resolver,
+// so */* is not claimed - an app that claims */* appears in every share sheet on the device and can
+// read none of the binary ones.
+export const SHARE_FILTER = {
+  actions: ['android.intent.action.SEND'],
+  categories: ['android.intent.category.DEFAULT'],
+  data: [{ mimeType: 'text/plain' }],
 };
 
 export function queryIntents(usedChannels) {

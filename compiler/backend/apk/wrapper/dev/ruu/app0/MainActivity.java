@@ -506,7 +506,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     + "toast battery net open camcap camera sensor_watch sensor sensor_stop screen_keep_on rec "
     + "torch immersive media jobsvc biometric "
     + "work_enqueue work_periodic work_cancel work_list reflect "
-    + "camera_open camera_seq camera_grab camera_still camera_close";
+    + "camera_open camera_seq camera_grab camera_still camera_close "
+    + "loc video tts contacts sms biokey shortcut";
 
   // The sha256 of the APK this process is running from, computed once from the installed file. It is
   // the one identity a device run cannot get wrong: the script reads the same number off the
@@ -549,6 +550,623 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         atomicWrite("chan_resp.txt", p[0] + " error handler_crash " + what + " " + reason(t));
       }
     } catch (Throwable ignored) { }
+  }
+
+  // ---- the platform capabilities added on 6 December: an inbound share, continuous location,
+  // video playback, text to speech, contacts, SMS, biometric-gated keys and dynamic app shortcuts.
+  // Each one is a service here, a typed function in compiler/stdruu/channel.ruu, and an entry in
+  // compiler/backend/apk/build_android.js CHANNEL_NEEDS wherever it needs a permission, a component
+  // or a query. Push notifications (FCM) and home-screen widgets are absent on purpose:
+  // docs/ANDROID_PLATFORM.md names the reason and the evidence for each.
+
+  // 1. An inbound share or PROCESS_TEXT selection. The intent is written to files/share_in.txt
+  // before the program's first frame and again on every onNewIntent, so the program reads a file
+  // and never has to know which of the two delivery paths it got.
+  private int shareSeq = 0;
+
+  private void takeInbound(Intent it) {
+    if (it == null) return;
+    final String act = it.getAction();
+    if (!Inbound.isInbound(act)) return;
+    try {
+      String mime = it.getType();
+      String uri = null;
+      Uri d = it.getData();
+      if (d != null) uri = d.toString();
+      else if (it.getClipData() != null && it.getClipData().getItemCount() > 0) {
+        Uri u = it.getClipData().getItemAt(0).getUri();
+        if (u != null) uri = u.toString();
+      }
+      CharSequence subj = it.getCharSequenceExtra(Intent.EXTRA_SUBJECT);
+      CharSequence text = it.getCharSequenceExtra(Intent.EXTRA_TEXT);
+      String body = text == null ? "" : text.toString();
+      if (body.length() == 0 && it.getClipData() != null && it.getClipData().getItemCount() > 0) {
+        CharSequence t2 = it.getClipData().getItemAt(0).getText();
+        if (t2 != null) body = t2.toString();
+      }
+      shareSeq += 1;
+      atomicWrite("share_in.txt", Inbound.file(shareSeq, act, mime, uri, subj == null ? "" : subj.toString(), body));
+      evt("share_in", "" + shareSeq);
+      step("inbound " + act + " seq=" + shareSeq + " chars=" + body.length());
+    } catch (Throwable t) { appendLog("inbound: " + describe(t)); }
+  }
+
+  // 2. Continuous location. A watch registers the platform's own listeners and rewrites
+  // files/loc.txt on every delivered fix; nothing polls the platform in a loop.
+  private android.location.LocationListener locListener;
+  private long locCount = 0;
+
+  private void locWrite(android.location.Location loc) {
+    if (loc == null) return;
+    locCount += 1;
+    atomicWrite("loc.txt", LocFix.line(locCount, loc.getLatitude(), loc.getLongitude(), loc.getAccuracy(),
+        System.currentTimeMillis() - loc.getTime(), loc.getProvider()));
+  }
+
+  private void locStopUpdates() {
+    if (locListener == null) return;
+    try {
+      android.location.LocationManager lm = (android.location.LocationManager) getSystemService(LOCATION_SERVICE);
+      if (lm != null) lm.removeUpdates(locListener);
+    } catch (Throwable ignored) { }
+  }
+
+  private void svcLoc(final String id, String rest) {
+    String cmd = rest.trim();
+    if (cmd.startsWith("watch")) {
+      String[] f = cmd.split(" ");
+      long minMs = 1000L, minDist = 0L;
+      if (f.length > 1) { try { minMs = Long.parseLong(f[1].trim()); } catch (Throwable t) { minMs = -1L; } }
+      if (f.length > 2) { try { minDist = Long.parseLong(f[2].trim()); } catch (Throwable t) { minDist = -1L; } }
+      // A negative number is a typo, not a request. 0 would ask the platform for every fix it has,
+      // which drains a battery in minutes; the floor is one second.
+      if (minMs < 0 || minDist < 0) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+      if (minMs < 1000L) minMs = 1000L;
+      final long mms = minMs, mdist = minDist;
+      runOnUiThread(() -> {
+        try {
+          boolean fine = checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+          boolean coarse = checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+          if (!fine && !coarse) { atomicWrite("chan_resp.txt", id + " error perm_denied"); return; }
+          android.location.LocationManager lm = (android.location.LocationManager) getSystemService(LOCATION_SERVICE);
+          if (lm == null) { atomicWrite("chan_resp.txt", id + " error no_location_service"); return; }
+          if (locListener == null) {
+            locListener = new android.location.LocationListener() {
+              @Override public void onLocationChanged(android.location.Location loc) { locWrite(loc); }
+              @Override public void onStatusChanged(String p, int st, Bundle ex) { }
+              @Override public void onProviderEnabled(String p) { }
+              @Override public void onProviderDisabled(String p) { }
+            };
+          }
+          String got = "";
+          try { lm.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, mms, (float) mdist, locListener); got = "gps"; } catch (Throwable t) { }
+          try {
+            lm.requestLocationUpdates(android.location.LocationManager.NETWORK_PROVIDER, mms, (float) mdist, locListener);
+            got = got.length() == 0 ? "network" : got + ",network";
+          } catch (Throwable t) { }
+          if (got.length() == 0) { atomicWrite("chan_resp.txt", id + " error no_provider"); return; }
+          atomicWrite("chan_resp.txt", id + " ok watching " + got);
+        } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      });
+      return;
+    }
+    if (cmd.equals("stop")) {
+      locStopUpdates();
+      atomicWrite("chan_resp.txt", id + " ok stopped " + locCount);
+      return;
+    }
+    if (cmd.equals("read")) {
+      String t = readFile("loc.txt");
+      if (!LocFix.isFix(t)) { atomicWrite("chan_resp.txt", id + " error no_fix"); return; }
+      atomicWrite("chan_resp.txt", id + " ok " + t.trim());
+      return;
+    }
+    atomicWrite("chan_resp.txt", id + " error bad_payload");
+  }
+
+  // 3. Video playback. A VideoView is added above the Ruu surface and removed when it stops: the
+  // surface belongs to the program's own renderer, so a video cannot borrow it without stopping the
+  // app's drawing. While a video plays, it covers the program's canvas - that is the price of a
+  // separate player, and docs/ANDROID_PLATFORM.md says so.
+  private android.widget.VideoView videoView;
+
+  private void removeVideo() {
+    final android.widget.VideoView v = videoView;
+    videoView = null;
+    if (v == null) return;
+    try { v.stopPlayback(); } catch (Throwable ignored) { }
+    try { if (root != null) root.removeView(v); } catch (Throwable ignored) { }
+  }
+
+  // A path a program wrote: "files/x" is the app's own directory, an absolute path is used as
+  // given, and anything else is relative to the app's files directory.
+  private File appFile(String raw) {
+    String n = raw == null ? "" : raw.trim();
+    if (n.startsWith("files/")) n = n.substring(6);
+    if (n.length() == 0) return new File(dir, "");
+    if (n.startsWith("/")) return new File(n);
+    return new File(dir, n);
+  }
+
+  private void svcVideo(final String id, String rest) {
+    final String[] f = rest.split("\\|", 3);
+    final String op = f[0].trim();
+    if (op.equals("play")) {
+      final String src = f.length > 1 ? f[1] : "";
+      final String why = VideoSource.problem(src);
+      final boolean loop = f.length > 2 && "1".equals(f[2].trim());
+      if (why != null) { atomicWrite("chan_resp.txt", id + " error " + why); return; }
+      runOnUiThread(() -> {
+        try {
+          removeVideo();
+          final android.widget.VideoView v = new android.widget.VideoView(MainActivity.this);
+          v.setLayoutParams(new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+          v.setBackgroundColor(Color.BLACK);
+          final boolean[] answered = new boolean[] { false };
+          v.setOnPreparedListener(mp -> {
+            try {
+              mp.setLooping(loop);
+              if (!answered[0]) {
+                answered[0] = true;
+                atomicWrite("chan_resp.txt", id + " ok playing " + mp.getVideoWidth() + " " + mp.getVideoHeight());
+              }
+              v.start();
+            } catch (Throwable t) {
+              if (!answered[0]) { answered[0] = true; atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+            }
+          });
+          v.setOnErrorListener((mp, what, extra) -> {
+            if (!answered[0]) {
+              answered[0] = true;
+              atomicWrite("chan_resp.txt", id + " error decode " + what + " " + extra);
+              removeVideo();
+            }
+            evt("video", "failed " + what + " " + extra);
+            return true;
+          });
+          v.setOnCompletionListener(mp -> evt("video", "ended"));
+          if (root == null) throw new IllegalStateException("no_root");
+          root.addView(v);
+          videoView = v;
+          String kind = VideoSource.kind(src);
+          if (VideoSource.CONTENT.equals(kind) || VideoSource.URL.equals(kind)) v.setVideoURI(Uri.parse(src.trim()));
+          else v.setVideoPath(appFile(VideoSource.path(src)).getAbsolutePath());
+        } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      });
+      return;
+    }
+    if (op.equals("stop")) {
+      runOnUiThread(() -> {
+        removeVideo();
+        atomicWrite("chan_resp.txt", id + " ok stopped");
+      });
+      return;
+    }
+    if (op.equals("pause") || op.equals("resume")) {
+      final boolean resume = op.equals("resume");
+      runOnUiThread(() -> {
+        final android.widget.VideoView v = videoView;
+        try {
+          if (v == null) { atomicWrite("chan_resp.txt", id + " error not_playing"); return; }
+          if (resume) v.start(); else v.pause();
+          atomicWrite("chan_resp.txt", id + " ok " + (resume ? "playing" : "paused"));
+        } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      });
+      return;
+    }
+    if (op.equals("state")) {
+      runOnUiThread(() -> {
+        final android.widget.VideoView v = videoView;
+        try {
+          if (v == null) { atomicWrite("chan_resp.txt", id + " ok stopped 0 0"); return; }
+          String st = v.isPlaying() ? "playing" : "paused";
+          atomicWrite("chan_resp.txt", id + " ok " + st + " " + v.getCurrentPosition() + " " + v.getDuration());
+        } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      });
+      return;
+    }
+    atomicWrite("chan_resp.txt", id + " error bad_payload");
+  }
+
+  // 4. Text to speech. The engine is created on the first call and never on a frame: it may take a
+  // second to initialise, and a frame loop that waited for it would freeze the app.
+  private android.speech.tts.TextToSpeech tts;
+  private volatile boolean ttsReady = false;
+  private volatile boolean ttsFailed = false;
+  private int ttsUtterance = 0;
+  private final Object ttsLock = new Object();
+
+  private void ensureTts() {
+    synchronized (ttsLock) {
+      if (tts != null) return;
+      try {
+        tts = new android.speech.tts.TextToSpeech(this, status -> {
+          synchronized (ttsLock) {
+            ttsReady = status == android.speech.tts.TextToSpeech.SUCCESS;
+            ttsFailed = !ttsReady;
+            ttsLock.notifyAll();
+          }
+        });
+      } catch (Throwable t) {
+        ttsFailed = true;
+        appendLog("tts: " + describe(t));
+      }
+    }
+  }
+
+  // Blocks the calling thread - never the UI thread - until the engine says ready, fails, or the
+  // wait runs out. The answer is one of Speech's three words, so "still initialising" is never
+  // reported as "spoken".
+  private String ttsWait(int ms) {
+    long t0 = System.currentTimeMillis();
+    synchronized (ttsLock) {
+      while (!ttsReady && !ttsFailed && System.currentTimeMillis() - t0 < ms) {
+        try { ttsLock.wait(100L); } catch (InterruptedException e) { break; }
+      }
+    }
+    return Speech.stateWord(ttsReady, ttsFailed);
+  }
+
+  private void svcTts(final String id, String rest) {
+    String cmd = rest.trim();
+    if (cmd.equals("state")) {
+      ensureTts();
+      atomicWrite("chan_resp.txt", id + " ok " + ttsWait(2000));
+      return;
+    }
+    if (cmd.equals("stop")) {
+      try { if (tts != null) tts.stop(); } catch (Throwable ignored) { }
+      atomicWrite("chan_resp.txt", id + " ok stopped");
+      return;
+    }
+    if (cmd.equals("speak") || cmd.startsWith("speak ")) {
+      final String text = cmd.length() > 5 ? rest.trim().substring(5) : "";
+      final String why = Speech.problem(text);
+      if (why != null) { atomicWrite("chan_resp.txt", id + " error " + why); return; }
+      new Thread(() -> {
+        ensureTts();
+        String st = ttsWait(4000);
+        if (!Speech.READY.equals(st)) { atomicWrite("chan_resp.txt", id + " error " + st); return; }
+        try {
+          ttsUtterance += 1;
+          int r = tts.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "ruu-" + ttsUtterance);
+          atomicWrite("chan_resp.txt", id + (r == android.speech.tts.TextToSpeech.SUCCESS
+              ? " ok spoken " + ttsUtterance : " error speak_failed"));
+        } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      }, "ruu-tts").start();
+      return;
+    }
+    atomicWrite("chan_resp.txt", id + " error bad_payload");
+  }
+
+  // 5. Contacts. A query runs off the UI thread - a contacts provider over 5,000 rows is not a
+  // frame's work - and the rows land in files/contacts.txt, because a list does not belong in a
+  // one-line reply.
+  private void svcContacts(final String id, String rest) {
+    String body = rest.trim();
+    if (!body.startsWith("find")) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+    String args = body.length() > 4 ? body.substring(4).trim() : "";
+    String q = args, lim = "100";
+    int bar = args.indexOf('|');
+    if (bar >= 0) { q = args.substring(0, bar).trim(); lim = args.substring(bar + 1).trim(); }
+    final String query = q;
+    int limit = 100;
+    try { limit = Integer.parseInt(lim); } catch (Throwable t) { limit = 100; }
+    if (limit < 1) limit = 1;
+    if (limit > ContactList.MAX_ROWS) limit = ContactList.MAX_ROWS;
+    final int n = limit;
+    new Thread(() -> {
+      try {
+        if (checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+          atomicWrite("chan_resp.txt", id + " error perm_denied");
+          return;
+        }
+        String[] proj = new String[] {
+          android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+          android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER,
+        };
+        String sel = null;
+        String[] selArgs = null;
+        if (query.length() > 0) {
+          sel = android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " LIKE ? OR "
+              + android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER + " LIKE ?";
+          selArgs = new String[] { "%" + query + "%", "%" + query + "%" };
+        }
+        android.database.Cursor c = getContentResolver().query(
+            android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI, proj, sel, selArgs,
+            android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC LIMIT " + n);
+        java.util.List<String[]> rows = new java.util.ArrayList<String[]>();
+        try {
+          while (c != null && c.moveToNext()) rows.add(new String[] { c.getString(0), c.getString(1) });
+        } finally { if (c != null) c.close(); }
+        atomicWrite("contacts.txt", ContactList.file(rows));
+        atomicWrite("chan_resp.txt", id + " ok found " + rows.size());
+      } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+    }, "ruu-contacts").start();
+  }
+
+  // 6. SMS: sending one (SEND_SMS) and reading the inbox (READ_SMS). "sent" means the platform
+  // accepted the message and handed it to the radio; delivery to the other phone is a carrier
+  // question this wrapper does not answer, and the doc says so.
+  private void svcSms(final String id, String rest) {
+    String body = rest.trim();
+    if (body.equals("send") || body.startsWith("send ")) {
+      String args = body.length() > 4 ? body.substring(4).trim() : "";
+      int bar = args.indexOf('|');
+      final String number = bar >= 0 ? args.substring(0, bar).trim() : args.trim();
+      final String text = bar >= 0 ? args.substring(bar + 1) : "";
+      String why = SmsText.numberProblem(number);
+      if (why != null) { atomicWrite("chan_resp.txt", id + " error " + why); return; }
+      if (text.length() == 0) { atomicWrite("chan_resp.txt", id + " error empty_text"); return; }
+      if (SmsText.parts(text) > SmsText.MAX_PARTS) { atomicWrite("chan_resp.txt", id + " error too_long " + SmsText.MAX_PARTS); return; }
+      new Thread(() -> {
+        try {
+          if (checkSelfPermission(android.Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
+            atomicWrite("chan_resp.txt", id + " error perm_denied");
+            return;
+          }
+          android.telephony.SmsManager sm = android.telephony.SmsManager.getDefault();
+          if (sm == null) { atomicWrite("chan_resp.txt", id + " error no_sms_service"); return; }
+          java.util.ArrayList<String> parts = sm.divideMessage(text);
+          if (parts.size() > SmsText.MAX_PARTS) { atomicWrite("chan_resp.txt", id + " error too_long " + SmsText.MAX_PARTS); return; }
+          if (parts.size() == 1) sm.sendTextMessage(number, null, text, null, null);
+          else sm.sendMultipartTextMessage(number, null, parts, null, null);
+          Alarms.log(this, "sms sent to " + number + " parts=" + parts.size());
+          atomicWrite("chan_resp.txt", id + " ok sent " + parts.size());
+        } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      }, "ruu-sms").start();
+      return;
+    }
+    if (body.equals("inbox") || body.startsWith("inbox ")) {
+      String args = body.length() > 5 ? body.substring(5).trim() : "";
+      int limit = 100;
+      try { limit = Integer.parseInt(args); } catch (Throwable t) { limit = 100; }
+      if (limit < 1) limit = 1;
+      if (limit > SmsText.MAX_ROWS) limit = SmsText.MAX_ROWS;
+      final int n = limit;
+      new Thread(() -> {
+        try {
+          if (checkSelfPermission(android.Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) {
+            atomicWrite("chan_resp.txt", id + " error perm_denied");
+            return;
+          }
+          android.database.Cursor c = getContentResolver().query(Uri.parse("content://sms/inbox"),
+              new String[] { "address", "date", "body" }, null, null, "date DESC LIMIT " + n);
+          java.util.List<String[]> rows = new java.util.ArrayList<String[]>();
+          try {
+            while (c != null && c.moveToNext()) rows.add(new String[] { c.getString(0), c.getString(1), c.getString(2) });
+          } finally { if (c != null) c.close(); }
+          atomicWrite("sms_inbox.txt", SmsText.file(rows));
+          atomicWrite("chan_resp.txt", id + " ok found " + rows.size());
+        } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      }, "ruu-sms").start();
+      return;
+    }
+    atomicWrite("chan_resp.txt", id + " error bad_payload");
+  }
+
+  // 8. Biometric-gated keys. A key in the Android keystore created with
+  // setUserAuthenticationRequired(true) cannot be used without a fresh biometric, and the prompt
+  // that authorises it is BiometricPrompt with a CryptoObject - the cipher itself, not a word the
+  // wrapper made up. Seal reads a file and writes iv||ciphertext; open reverses it. Both answer
+  // "asked" and the outcome arrives as a "biokey <id> <word>" event, like every other prompt.
+  private void svcBiokey(final String id, String rest) {
+    final String[] f = rest.split("\\|", 5);
+    final String op = f[0].trim();
+    if (op.equals("create") || op.equals("state")) {
+      final String alias = f.length > 1 ? f[1].trim() : "";
+      String why = BioKeyFile.aliasProblem(alias);
+      if (why != null) { atomicWrite("chan_resp.txt", id + " error " + why); return; }
+      new Thread(() -> {
+        try {
+          java.security.KeyStore ks = java.security.KeyStore.getInstance("AndroidKeyStore");
+          ks.load(null);
+          if (op.equals("state")) {
+            atomicWrite("chan_resp.txt", id + " ok " + (ks.containsAlias(alias) ? "key" : "nokey"));
+            return;
+          }
+          if (ks.containsAlias(alias)) { atomicWrite("chan_resp.txt", id + " ok exists " + alias); return; }
+          javax.crypto.KeyGenerator kg = javax.crypto.KeyGenerator.getInstance(
+              android.security.keystore.KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+          kg.init(new android.security.keystore.KeyGenParameterSpec.Builder(alias,
+              android.security.keystore.KeyProperties.PURPOSE_ENCRYPT | android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
+              .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+              .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+              .setKeySize(256)
+              .setUserAuthenticationRequired(true)
+              .setInvalidatedByBiometricEnrollment(true)
+              .build());
+          kg.generateKey();
+          Alarms.log(this, "biokey created " + alias);
+          atomicWrite("chan_resp.txt", id + " ok created " + alias);
+        } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      }, "ruu-biokey").start();
+      return;
+    }
+    if (op.equals("seal") || op.equals("open")) {
+      final String eid = f.length > 1 ? f[1].trim() : "0";
+      final String alias = f.length > 2 ? f[2].trim() : "";
+      final String src = f.length > 3 ? f[3] : "";
+      final String dst = f.length > 4 ? f[4] : "";
+      String why = BioKeyFile.aliasProblem(alias);
+      if (why != null) { atomicWrite("chan_resp.txt", id + " error " + why); return; }
+      if (src.trim().length() == 0 || dst.trim().length() == 0) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+      if (android.os.Build.VERSION.SDK_INT < 28) {
+        atomicWrite("chan_resp.txt", id + " ok " + Biometrics.UNAVAILABLE);
+        evt("biokey", eid + " " + Biometrics.UNAVAILABLE);
+        return;
+      }
+      new Thread(() -> {
+        byte[] data;
+        try {
+          data = readAll(appFile(src));
+          if (data == null) { atomicWrite("chan_resp.txt", id + " error no_file " + src); return; }
+          if (data.length > BioKeyFile.MAX_BYTES) { atomicWrite("chan_resp.txt", id + " error too_big " + BioKeyFile.MAX_BYTES); return; }
+        } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); return; }
+        final byte[] payload = data;
+        runOnUiThread(() -> {
+          try {
+            java.security.KeyStore ks = java.security.KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            if (!ks.containsAlias(alias)) { atomicWrite("chan_resp.txt", id + " error no_key " + alias); evt("biokey", eid + " " + Biometrics.UNAVAILABLE); return; }
+            java.security.Key k = ks.getKey(alias, null);
+            if (!(k instanceof javax.crypto.SecretKey)) { atomicWrite("chan_resp.txt", id + " error not_secret_key"); return; }
+            javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+            final boolean sealing = op.equals("seal");
+            if (sealing) {
+              c.init(javax.crypto.Cipher.ENCRYPT_MODE, k);
+            } else {
+              if (!BioKeyFile.valid(payload)) { atomicWrite("chan_resp.txt", id + " error bad_blob"); return; }
+              byte[] iv = BioKeyFile.iv(payload);
+              c.init(javax.crypto.Cipher.DECRYPT_MODE, k, new javax.crypto.spec.GCMParameterSpec(128, iv));
+            }
+            final byte[] plain = sealing ? payload : BioKeyFile.ciphertext(payload);
+            final javax.crypto.Cipher cipher = c;
+            android.hardware.biometrics.BiometricPrompt prompt = new android.hardware.biometrics.BiometricPrompt.Builder(MainActivity.this)
+                .setTitle(sealing ? "Unlock to seal" : "Unlock to open")
+                .setNegativeButton("Cancel", getMainExecutor(), (d, w) -> evt("biokey", eid + " " + Biometrics.CANCELLED))
+                .build();
+            prompt.authenticate(new android.os.CancellationSignal(), getMainExecutor(),
+                new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                  @Override public void onAuthenticationSucceeded(android.hardware.biometrics.BiometricPrompt.AuthenticationResult r) {
+                    try {
+                      javax.crypto.Cipher used = r.getCryptoObject() == null ? cipher : r.getCryptoObject().getCipher();
+                      if (used == null) used = cipher;
+                      byte[] out = used.doFinal(plain);
+                      byte[] blob = sealing ? BioKeyFile.pack(used.getIV(), out) : out;
+                      java.io.FileOutputStream os = new java.io.FileOutputStream(appFile(dst));
+                      try { os.write(blob); } finally { os.close(); }
+                      Alarms.log(MainActivity.this, "biokey " + op + " " + alias + " bytes=" + blob.length);
+                      evt("biokey", eid + " " + (sealing ? "sealed " + blob.length : "opened " + blob.length));
+                    } catch (Throwable t) { evt("biokey", eid + " " + Biometrics.ERROR); appendLog("biokey: " + describe(t)); }
+                  }
+                  @Override public void onAuthenticationFailed() { evt("biokey", eid + " " + Biometrics.FAILED); }
+                  @Override public void onAuthenticationError(int code, CharSequence msg) {
+                    evt("biokey", eid + " " + Biometrics.fromError(code));
+                  }
+                });
+            atomicWrite("chan_resp.txt", id + " ok asked " + eid);
+          } catch (Throwable t) {
+            atomicWrite("chan_resp.txt", id + " error " + reason(t));
+            evt("biokey", eid + " " + Biometrics.ERROR);
+          }
+        });
+      }, "ruu-biokey").start();
+      return;
+    }
+    atomicWrite("chan_resp.txt", id + " error bad_payload");
+  }
+
+  private byte[] readAll(File f) throws java.io.IOException {
+    if (!f.isFile()) return null;
+    long n = f.length();
+    if (n > BioKeyFile.MAX_BYTES) return new byte[(int) BioKeyFile.MAX_BYTES + 1];
+    byte[] out = new byte[(int) n];
+    java.io.FileInputStream in = new java.io.FileInputStream(f);
+    try {
+      int off = 0;
+      while (off < out.length) {
+        int got = in.read(out, off, out.length - off);
+        if (got < 0) break;
+        off += got;
+      }
+      if (off < out.length) {
+        byte[] smaller = new byte[off];
+        System.arraycopy(out, 0, smaller, 0, off);
+        return smaller;
+      }
+      return out;
+    } finally { in.close(); }
+  }
+
+  // 10. Dynamic app shortcuts. A shortcut is an id, a label and an intent, so this capability needs
+  // no resource file - which is exactly why it exists in this build and a home-screen widget, which
+  // needs a layout resource, does not.
+  private int shortcutSeq = 0;
+
+  private void takeShortcut(Intent it) {
+    if (it == null) return;
+    try {
+      String sid = it.getStringExtra("ruu_shortcut");
+      if (sid == null || sid.length() == 0) return;
+      String act = it.getStringExtra("ruu_shortcut_action");
+      if (act == null) act = "";
+      shortcutSeq += 1;
+      atomicWrite("shortcut.txt", shortcutSeq + " " + sid + " " + (act.length() == 0 ? "-" : act) + "\n");
+      evt("shortcut", shortcutSeq + " " + sid);
+      step("shortcut " + sid + " seq=" + shortcutSeq);
+    } catch (Throwable t) { appendLog("shortcut: " + describe(t)); }
+  }
+
+  private void svcShortcut(final String id, String rest) {
+    String body = rest.trim();
+    if (android.os.Build.VERSION.SDK_INT < 25) { atomicWrite("chan_resp.txt", id + " error unsupported_api 25"); return; }
+    final android.content.pm.ShortcutManager sm =
+        (android.content.pm.ShortcutManager) getSystemService(SHORTCUT_SERVICE);
+    if (sm == null) { atomicWrite("chan_resp.txt", id + " error no_shortcut_service"); return; }
+    if (body.equals("set") || body.startsWith("set ")) {
+      String[] f = body.length() > 3 ? body.substring(3).trim().split("\\|", 3) : new String[0];
+      final String sid = f.length > 0 ? f[0].trim() : "";
+      final String label = f.length > 1 ? f[1].trim() : "";
+      final String action = f.length > 2 ? f[2].trim() : "open";
+      String why = ShortcutSpec.idProblem(sid);
+      if (why == null) why = ShortcutSpec.labelProblem(label);
+      if (why == null) why = ShortcutSpec.actionProblem(action);
+      if (why != null) { atomicWrite("chan_resp.txt", id + " error " + why); return; }
+      runOnUiThread(() -> {
+        try {
+          int have = sm.getDynamicShortcuts().size();
+          boolean already = false;
+          for (android.content.pm.ShortcutInfo one : sm.getDynamicShortcuts()) if (sid.equals(one.getId())) already = true;
+          if (!already && have >= ShortcutSpec.MAX_SHORTCUTS) {
+            atomicWrite("chan_resp.txt", id + " error too_many " + ShortcutSpec.MAX_SHORTCUTS);
+            return;
+          }
+          Intent i = new Intent(MainActivity.this, MainActivity.class);
+          i.setAction("dev.ruu.app0.SHORTCUT." + sid);
+          i.putExtra("ruu_shortcut", sid);
+          i.putExtra("ruu_shortcut_action", action);
+          android.content.pm.ShortcutInfo si = new android.content.pm.ShortcutInfo.Builder(MainActivity.this, sid)
+              .setShortLabel(label)
+              .setLongLabel(label)
+              .setIntent(i)
+              .build();
+          sm.pushDynamicShortcut(si);
+          atomicWrite("chan_resp.txt", id + " ok set " + sm.getDynamicShortcuts().size());
+        } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      });
+      return;
+    }
+    if (body.equals("list")) {
+      runOnUiThread(() -> {
+        try {
+          java.util.List<String> ids = new java.util.ArrayList<String>();
+          for (android.content.pm.ShortcutInfo one : sm.getDynamicShortcuts()) ids.add(one.getId());
+          atomicWrite("chan_resp.txt", id + " ok " + ShortcutSpec.listText(ids));
+        } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      });
+      return;
+    }
+    if (body.equals("clear")) {
+      runOnUiThread(() -> {
+        try { sm.removeAllDynamicShortcuts(); atomicWrite("chan_resp.txt", id + " ok cleared"); }
+        catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      });
+      return;
+    }
+    if (body.equals("remove") || body.startsWith("remove ")) {
+      final String sid = body.length() > 6 ? body.substring(6).trim() : "";
+      String why = ShortcutSpec.idProblem(sid);
+      if (why != null) { atomicWrite("chan_resp.txt", id + " error " + why); return; }
+      runOnUiThread(() -> {
+        try {
+          sm.removeDynamicShortcuts(java.util.Collections.singletonList(sid));
+          atomicWrite("chan_resp.txt", id + " ok removed " + sm.getDynamicShortcuts().size());
+        } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      });
+      return;
+    }
+    atomicWrite("chan_resp.txt", id + " error bad_payload");
   }
 
   private void handleChan() {
@@ -1358,6 +1976,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
     // The dynamic bridge. Bridge.handle never throws and never returns an empty answer: it is
     // either "ok <value>" or "error <code> <detail>", and a batch answer is one line per op.
+    // The capabilities added on 6 December. Each has its own method above; none of them touches the
+    // services that were here before, so a program that only uses those sees exactly the same replies.
+    if (svc.equals("loc")) { svcLoc(id, rest); return; }
+    if (svc.equals("video")) { svcVideo(id, rest); return; }
+    if (svc.equals("tts")) { svcTts(id, rest); return; }
+    if (svc.equals("contacts")) { svcContacts(id, rest); return; }
+    if (svc.equals("sms")) { svcSms(id, rest); return; }
+    if (svc.equals("biokey")) { svcBiokey(id, rest); return; }
+    if (svc.equals("shortcut")) { svcShortcut(id, rest); return; }
     if (svc.equals("version")) {
       // Which wrapper is on this device, and which services it has. A device run that talks to a
       // different build answers every question plausibly and proves nothing: this is the first
@@ -1500,6 +2127,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       // a new link by the seq changing, and no event line races touch::poll() for the cursor.
       if (u != null) { linkSeq += 1; atomicWrite("link.txt", linkSeq + " " + u); }
     } catch (Throwable t) { }
+    takeInbound(it);
+    takeShortcut(it);
   }
 
   // What the wrapper itself wrote, per kind. A device run reported one pointer event and a count of
@@ -1810,6 +2439,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       sfxOnce.clear();
     }
     try { if (sm != null) sm.unregisterListener(accelListener); } catch (Throwable ignored) { }
+    // A location watch stops with the foreground: a GPS listener behind another app is a battery
+    // drain the user never asked for, and a program that wants fixes while it is away has work_periodic.
+    locStopUpdates();
   }
 
   @Override public void onCreate(Bundle b) {
@@ -1865,6 +2497,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       Uri launch = getIntent() == null ? null : getIntent().getData();
       if (launch != null) { linkSeq = 1; atomicWrite("link.txt", "1 " + launch); }
     } catch (Throwable t) { appendLog("launch link: " + t.getClass().getSimpleName() + ": " + t.getMessage()); }
+    // A share that started the app, and a shortcut that started the app: both are files, read here
+    // so the program's first loop already sees them, for the same reason link.txt is written here.
+    takeInbound(getIntent());
+    takeShortcut(getIntent());
     // The uncaught handler goes in before anything else: whatever throws below has to reach the
     // next launch's screen, and an early death otherwise leaves no trace at all.
     final Thread.UncaughtExceptionHandler prevHandler = Thread.getDefaultUncaughtExceptionHandler();
@@ -2397,6 +3033,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     try { Sensors.stopAll(this); } catch (Throwable ignored) { }
     // A wake lock that outlives the activity keeps the CPU up with nothing to do.
     try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Throwable ignored) { }
+    // A video player on top of a destroyed activity is a surface nobody owns; a TTS engine left open
+    // holds the audio focus of the app that comes next.
+    try { removeVideo(); } catch (Throwable ignored) { }
+    try { if (tts != null) { tts.stop(); tts.shutdown(); tts = null; } } catch (Throwable ignored) { }
     super.onDestroy();
     beatStop = true;
     step("onDestroy");

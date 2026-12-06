@@ -1067,3 +1067,615 @@ pub fn claim(services: Vec<string>) -> string {
   evt_pending = keep;
   return evt_join(taken);
 }
+
+// ============================================================================
+// The platform capabilities added on 6 December: an inbound share, continuous
+// location, video playback, text to speech, contacts, SMS, biometric-gated keys
+// and app shortcuts.
+//
+// Every one of them is a service on the same channel as the calls above, with
+// its Java side in the wrapper (MainActivity plus a helper class per decision
+// that can be tested without a phone) and its manifest side in
+// compiler/backend/apk/build_android.js CHANNEL_NEEDS. Two of the ten classes
+// the audit named are deliberately absent - push notifications (FCM) and
+// home-screen widgets - and docs/ANDROID_PLATFORM.md gives the reason and the
+// evidence for each instead of an API that would imply they work.
+// ============================================================================
+
+// One file the wrapper keeps for the program, as text. "" when there is no wrapper or no file:
+// every reader below treats an empty file as "nothing arrived", which is what it is.
+fn read_app(name: string) -> string {
+  match dir_inner() {
+    Err(e) => { return ""; }
+    Ok(dir) => {
+      match fs::read_text(dir + "/" + name) {
+        Err(e) => { return ""; }
+        Ok(t) => { return t; }
+      }
+    }
+  }
+}
+
+// The escapes the wrapper writes (Inbound.esc): %25 %20 %0A %0D %09 %7C. All six are ASCII, so a
+// table of the six is the whole decoder - and a field the wrapper did not escape passes through
+// unchanged, because a "%" that is not followed by two hex digits is left as it is.
+const HEX_DIGITS: string = "0123456789abcdef";
+
+fn hex_digit(c: string) -> int64 {
+  match string::find(HEX_DIGITS, string::to_lower(c)) {
+    none => { return -1; }
+    some(i) => { return i as int64; }
+  }
+}
+
+fn unesc_code(v: int64) -> string {
+  if v == 10 { return "\n"; }
+  if v == 13 { return "\r"; }
+  if v == 9 { return "\t"; }
+  if v == 37 { return "%"; }
+  if v == 32 { return " "; }
+  if v == 124 { return "|"; }
+  return "";
+}
+
+// One code point of a string as a string, and two of them: string::slice answers a Result, and an
+// index past the end is not an error here - the caller checks the length first, so "" is right.
+fn at(s: string, i: uint64) -> string {
+  match string::slice(s, i, i + 1) {
+    Ok(v) => { return v; }
+    Err(e) => { return ""; }
+  }
+}
+
+// One field of a wrapper line, back to the text it was. Public because a program that reads
+// contacts.txt or sms_inbox.txt itself needs the same decoder.
+pub fn unesc(s: string) -> string {
+  var out = "";
+  var i: uint64 = 0;
+  let n = string::char_len(s);
+  while i < n {
+    let c = at(s, i);
+    if c == "%" && i + 2 < n {
+      let a = hex_digit(at(s, i + 1));
+      let b = hex_digit(at(s, i + 2));
+      if a >= 0 && b >= 0 {
+        let ch = unesc_code(a * 16 + b);
+        if string::char_len(ch) == 1 {
+          out = out + ch;
+          i += 3;
+        } else {
+          out = out + c;
+          i += 1;
+        }
+      } else {
+        out = out + c;
+        i += 1;
+      }
+    } else {
+      out = out + c;
+      i += 1;
+    }
+  }
+  return out;
+}
+
+// ---- 1. receiving a share or an intent from another app ----
+//
+// Another app sent this one text (ACTION_SEND), a selection (SEND_MULTIPLE) or a PROCESS_TEXT
+// selection. The wrapper writes files/share_in.txt before the program's first frame and again on
+// every onNewIntent, so this is a file read and not a call - a share that arrives while the app is
+// running must not have to be polled for through a service that is asleep:
+//
+//   <seq> <word> <mime> <uri> <subject>
+//   <text, verbatim>
+//
+// seq starts at 1 for the share that started the app and goes up. A program remembers the seq it
+// last handled; the number changing is a new share. No permission is involved, but the manifest has
+// to declare the ACTION_SEND filter, which is why share_seq is in CHANNEL_NEEDS: an app that never
+// reads a share must not advertise that it takes one.
+
+fn share_fields() -> Vec<string> {
+  let t = read_app("share_in.txt");
+  if string::char_len(t) == 0 {
+    var empty: Vec<string> = Vec::new();
+    return empty;
+  }
+  let lines = string::split(t, "\n");
+  return string::split(lines[0], " ");
+}
+
+// How many shares this app has been sent in its life (0 when none), counting the one that launched it.
+pub fn share_seq() -> int64 {
+  let f = share_fields();
+  if f.len() < 5 { return 0; }
+  match string::parse_int(f[0]) {
+    Ok(v) => { return v; }
+    Err(e) => { return 0; }
+  }
+}
+
+// "send", "send_multiple" or "process" - which of the three shapes arrived.
+pub fn share_word() -> string {
+  let f = share_fields();
+  if f.len() < 5 { return ""; }
+  return f[1];
+}
+
+// The mime type the sending app declared ("" when it declared none).
+pub fn share_mime() -> string {
+  let f = share_fields();
+  if f.len() < 5 { return ""; }
+  if f[2] == "-" { return ""; }
+  return unesc(f[2]);
+}
+
+// A content:// uri the sending app attached ("" when none). Reading it needs the resolver, so the
+// wrapper copies nothing: a program that needs the bytes asks for them through pick() or saves them
+// from the app that sent them.
+pub fn share_uri() -> string {
+  let f = share_fields();
+  if f.len() < 5 { return ""; }
+  if f[3] == "-" { return ""; }
+  return unesc(f[3]);
+}
+
+pub fn share_subject() -> string {
+  let f = share_fields();
+  if f.len() < 5 { return ""; }
+  return unesc(f[4]);
+}
+
+// The shared text itself, verbatim: newlines kept, nothing trimmed.
+pub fn share_text() -> string {
+  return rest_of(read_app("share_in.txt"));
+}
+
+// ---- 2. continuous location ----
+//
+// gps() above is one last-known fix. This is the stream: the wrapper registers the platform's own
+// listeners and rewrites files/loc.txt on every delivered update, so a program reads a file on its
+// own loop instead of asking the platform through a service call per frame.
+//
+// Permission story: ACCESS_FINE_LOCATION and ACCESS_COARSE_LOCATION, both declared by the build
+// when a program reaches loc_watch, and both a runtime grant - ask with perm_request("location").
+// A watch stops when the app leaves the foreground: a GPS listener behind another app is a battery
+// drain nobody asked for.
+
+pub struct Fix { pub count: int64, pub lat: float64, pub lon: float64, pub accuracy_m: int64, pub age_ms: int64, pub provider: string }
+
+// Starts the watch. Ok("watching gps,network") names the providers that accepted it; Err carries
+// channel::loc with perm_denied, no_location_service or no_provider.
+pub fn loc_watch(min_ms: int64, min_dist_m: int64) -> Result<string> {
+  if min_ms < 0 || min_dist_m < 0 {
+    return core::err("channel::bad_arg", "min_ms and min_dist_m must not be negative");
+  }
+  match call("loc", "watch " + to_string(min_ms) + " " + to_string(min_dist_m), 15000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if string::starts_with(t, "watching ") { return core::ok(t); }
+      return core::err("channel::protocol", "unexpected loc reply: " + t);
+    }
+  }
+}
+
+// The newest fix. Err("channel::loc", "no_fix") before the first one arrives - never a zero fix,
+// because 0,0 is a real place in the Gulf of Guinea and a program would believe it.
+pub fn loc_read() -> Result<Fix> {
+  match call("loc", "read", 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      let f = string::split(t, " ");
+      if f.len() < 6 { return core::err("channel::protocol", "unexpected loc reply: " + t); }
+      var count: int64 = 0;
+      var lat: float64 = 0.0;
+      var lon: float64 = 0.0;
+      var acc: int64 = 0;
+      var age: int64 = 0;
+      match string::parse_int(f[0]) { Ok(v) => { count = v; } Err(e) => { } }
+      match string::parse_int(f[1]) { Ok(v) => { lat = (v as float64) / 1000000.0; } Err(e) => { } }
+      match string::parse_int(f[2]) { Ok(v) => { lon = (v as float64) / 1000000.0; } Err(e) => { } }
+      match string::parse_int(f[3]) { Ok(v) => { acc = v; } Err(e) => { } }
+      match string::parse_int(f[4]) { Ok(v) => { age = v; } Err(e) => { } }
+      var prov = f[5];
+      if prov == "-" { prov = ""; }
+      return core::ok(Fix { count: count, lat: lat, lon: lon, accuracy_m: acc, age_ms: age, provider: prov });
+    }
+  }
+}
+
+// Stops the watch and answers how many fixes it delivered.
+pub fn loc_stop() -> Result<int64> {
+  match call("loc", "stop", 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      let f = string::split(t, " ");
+      if f.len() >= 2 && f[0] == "stopped" {
+        match string::parse_int(f[1]) { Ok(v) => { return core::ok(v); } Err(e) => { } }
+      }
+      return core::err("channel::protocol", "unexpected loc reply: " + t);
+    }
+  }
+}
+
+// ---- 3. video playback ----
+//
+// A VideoView is put above the Ruu surface and removed when it stops. It covers the program's own
+// canvas while it plays - the surface belongs to the program's renderer, and a video cannot borrow
+// it without stopping the app's drawing. Ok("playing <w> <h>") answers only once the first frame is
+// prepared, so "playing" is a fact and not a request.
+//
+// src is a path in the app's own directory ("clip.mp4" or "files/clip.mp4"), an absolute path, a
+// content:// uri, or an http(s) url. A network url needs android.permission.INTERNET in the
+// manifest; the build adds it only for net:: and android::http calls, so pass --permission yourself.
+
+pub struct Video { pub state: string, pub pos_ms: int64, pub dur_ms: int64 }
+
+pub fn video_play(src: string, looping: bool) -> Result<string> {
+  if string::char_len(src) == 0 { return core::err("channel::bad_arg", "the video source must not be empty"); }
+  if string::contains(src, "|") { return core::err("channel::bad_arg", "the video source must not contain '|'"); }
+  var l = "0";
+  if looping { l = "1"; }
+  match call("video", "play|" + src + "|" + l, 20000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if string::starts_with(t, "playing ") { return core::ok(t); }
+      return core::err("channel::protocol", "unexpected video reply: " + t);
+    }
+  }
+}
+
+pub fn video_pause() -> Result<bool> {
+  match call("video", "pause", 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if t == "paused" { return core::ok(true); }
+      return core::err("channel::protocol", "unexpected video reply: " + t);
+    }
+  }
+}
+
+pub fn video_resume() -> Result<bool> {
+  match call("video", "resume", 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if t == "playing" { return core::ok(true); }
+      return core::err("channel::protocol", "unexpected video reply: " + t);
+    }
+  }
+}
+
+pub fn video_stop() -> Result<bool> {
+  match call("video", "stop", 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if t == "stopped" { return core::ok(true); }
+      return core::err("channel::protocol", "unexpected video reply: " + t);
+    }
+  }
+}
+
+// Where the player is. Ok(Video { state: "playing"|"paused"|"stopped", pos_ms, dur_ms }).
+pub fn video_state() -> Result<Video> {
+  match call("video", "state", 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      let f = string::split(t, " ");
+      if f.len() < 3 { return core::err("channel::protocol", "unexpected video reply: " + t); }
+      var pos: int64 = 0;
+      var dur: int64 = 0;
+      match string::parse_int(f[1]) { Ok(v) => { pos = v; } Err(e) => { } }
+      match string::parse_int(f[2]) { Ok(v) => { dur = v; } Err(e) => { } }
+      return core::ok(Video { state: f[0], pos_ms: pos, dur_ms: dur });
+    }
+  }
+}
+
+// ---- 4. text to speech ----
+//
+// The engine is created on the first call and never on a frame: it can take a second to
+// initialise. speak() blocks until the engine says ready (or fails, or 4 s pass) and answers
+// Ok(<utterance id>) only when the engine really accepted the text; Err("channel::tts",
+// "unavailable") means this phone has no usable engine, and Err("channel::tts", "initializing")
+// means it was still starting and the text was not spoken. Neither is ever reported as spoken.
+pub fn speak(text: string) -> Result<int64> {
+  if string::char_len(string::trim(text)) == 0 {
+    return core::err("channel::bad_arg", "the text must not be empty");
+  }
+  match call("tts", "speak " + text, 15000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      let f = string::split(t, " ");
+      if f.len() >= 2 && f[0] == "spoken" {
+        match string::parse_int(f[1]) { Ok(v) => { return core::ok(v); } Err(e) => { } }
+      }
+      return core::err("channel::protocol", "unexpected tts reply: " + t);
+    }
+  }
+}
+
+// "initializing", "ready" or "unavailable" - without speaking anything.
+pub fn speak_state() -> Result<string> {
+  match call("tts", "state", 15000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if t == "ready" || t == "initializing" || t == "unavailable" { return core::ok(t); }
+      return core::err("channel::protocol", "unexpected tts reply: " + t);
+    }
+  }
+}
+
+pub fn speak_stop() -> Result<bool> {
+  match call("tts", "stop", 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if t == "stopped" { return core::ok(true); }
+      return core::err("channel::protocol", "unexpected tts reply: " + t);
+    }
+  }
+}
+
+// ---- 5. contacts ----
+//
+// READ_CONTACTS is a runtime grant: ask with perm_request("contacts"). The rows land in
+// files/contacts.txt ("<count>" then "<name>|<number>" per line) and the reply is "found <n>"; a
+// list does not belong in a one-line reply. limit is clamped to 500.
+pub struct Contact { pub name: string, pub number: string }
+
+pub fn contacts_find(query: string, limit: int64) -> Result<Vec<Contact>> {
+  if string::contains(query, "|") { return core::err("channel::bad_arg", "the query must not contain '|'"); }
+  if limit < 1 { return core::err("channel::bad_arg", "limit must be at least 1"); }
+  match call("contacts", "find " + query + "|" + to_string(limit), 30000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if !string::starts_with(t, "found ") {
+        return core::err("channel::protocol", "unexpected contacts reply: " + t);
+      }
+      let lines = string::split(read_app("contacts.txt"), "\n");
+      var out: Vec<Contact> = Vec::new();
+      var i: uint64 = 1;
+      while i < lines.len() {
+        let ln = lines[i];
+        if string::char_len(ln) > 0 {
+          let f = string::split(ln, "|");
+          if f.len() >= 2 {
+            out.push(Contact { name: unesc(f[0]), number: unesc(f[1]) });
+          }
+        }
+        i += 1;
+      }
+      return core::ok(out);
+    }
+  }
+}
+
+// ---- 6. SMS ----
+//
+// Sending needs SEND_SMS, reading the inbox needs READ_SMS; both are runtime grants
+// (perm_request("sms") is not a short name the wrapper knows, so ask with the full
+// "android.permission.SEND_SMS"). Ok(<parts>) means the platform accepted the message and handed it
+// to the radio: delivery to the other phone is a carrier question this wrapper does not answer.
+pub fn sms_send(number: string, text: string) -> Result<int64> {
+  if string::char_len(string::trim(number)) == 0 { return core::err("channel::bad_arg", "the number must not be empty"); }
+  if string::contains(number, "|") { return core::err("channel::bad_arg", "the number must not contain '|'"); }
+  if string::char_len(text) == 0 { return core::err("channel::bad_arg", "the text must not be empty"); }
+  match call("sms", "send " + number + "|" + text, 30000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      let f = string::split(t, " ");
+      if f.len() >= 2 && f[0] == "sent" {
+        match string::parse_int(f[1]) { Ok(v) => { return core::ok(v); } Err(e) => { } }
+      }
+      return core::err("channel::protocol", "unexpected sms reply: " + t);
+    }
+  }
+}
+
+pub struct Sms { pub address: string, pub date_ms: int64, pub body: string }
+
+// The newest messages in the inbox, newest first, in files/sms_inbox.txt. limit is clamped to 500.
+pub fn sms_inbox(limit: int64) -> Result<Vec<Sms>> {
+  if limit < 1 { return core::err("channel::bad_arg", "limit must be at least 1"); }
+  match call("sms", "inbox " + to_string(limit), 30000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if !string::starts_with(t, "found ") {
+        return core::err("channel::protocol", "unexpected sms reply: " + t);
+      }
+      let lines = string::split(read_app("sms_inbox.txt"), "\n");
+      var out: Vec<Sms> = Vec::new();
+      var i: uint64 = 1;
+      while i < lines.len() {
+        let ln = lines[i];
+        if string::char_len(ln) > 0 {
+          let f = string::split(ln, "|");
+          if f.len() >= 3 {
+            var when: int64 = 0;
+            match string::parse_int(f[1]) { Ok(v) => { when = v; } Err(e) => { } }
+            out.push(Sms { address: unesc(f[0]), date_ms: when, body: unesc(f[2]) });
+          }
+        }
+        i += 1;
+      }
+      return core::ok(out);
+    }
+  }
+}
+
+// ---- 8. biometric-gated keys ----
+//
+// A key in the Android keystore created with setUserAuthenticationRequired(true) cannot be used
+// without a fresh biometric, and the prompt that authorises it is a BiometricPrompt with a
+// CryptoObject - the cipher itself, not a word the wrapper made up. That is the difference between
+// this and biometric_request above: a prompt that returns "succeeded" is an app deciding to trust
+// the user, while a CryptoObject prompt means the platform refuses to decrypt unless the user's
+// biometric authorised that cipher. The key material never leaves the keystore.
+//
+// Both operations are asynchronous, like every other prompt here: Ok("asked <id>") means the
+// prompt is up, and the outcome arrives as a "biokey <id> <word>" event. The words are "sealed
+// <bytes>", "opened <bytes>", or one of Biometrics' seven (failed, cancelled, locked_out, timed_out,
+// unavailable, error, succeeded).
+//
+// A key is invalidated by a new biometric enrolment (setInvalidatedByBiometricEnrollment), which is
+// the point: a fingerprint added later must not open what the old set sealed. The wrapper reports
+// the keystore's own error in that case, so an app shows "this key is gone" rather than "wrong
+// fingerprint".
+
+// Creates a 256-bit AES-GCM key that requires the user's biometric for every use. Ok("created
+// <alias>"), Ok("exists <alias>") when it is already there.
+pub fn biokey_create(alias: string) -> Result<string> {
+  if string::char_len(alias) == 0 { return core::err("channel::bad_arg", "the alias must not be empty"); }
+  if string::contains(alias, "|") { return core::err("channel::bad_arg", "the alias must not contain '|'"); }
+  match call("biokey", "create|" + alias, 20000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if string::starts_with(t, "created ") || string::starts_with(t, "exists ") { return core::ok(t); }
+      return core::err("channel::protocol", "unexpected biokey reply: " + t);
+    }
+  }
+}
+
+// "key" or "nokey", without prompting anything.
+pub fn biokey_state(alias: string) -> Result<string> {
+  if string::char_len(alias) == 0 { return core::err("channel::bad_arg", "the alias must not be empty"); }
+  match call("biokey", "state|" + alias, 20000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if t == "key" || t == "nokey" { return core::ok(t); }
+      return core::err("channel::protocol", "unexpected biokey reply: " + t);
+    }
+  }
+}
+
+fn biokey_paths(op: string, id: int64, alias: string, src: string, dst: string) -> Result<string> {
+  if string::char_len(alias) == 0 { return core::err("channel::bad_arg", "the alias must not be empty"); }
+  if string::char_len(src) == 0 || string::char_len(dst) == 0 {
+    return core::err("channel::bad_arg", "the source and destination must not be empty");
+  }
+  if string::contains(alias, "|") || string::contains(src, "|") || string::contains(dst, "|") {
+    return core::err("channel::bad_arg", "the alias and the two paths must not contain '|'");
+  }
+  match call("biokey", op + "|" + to_string(id) + "|" + alias + "|" + src + "|" + dst, 60000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if string::starts_with(t, "asked ") { return core::ok(t); }
+      // "unavailable" is the wrapper saying the platform has no biometric prompt at all; it is an
+      // answer, not a protocol error, and the same word arrives as an event.
+      if t == "unavailable" { return core::ok(t); }
+      return core::err("channel::protocol", "unexpected biokey reply: " + t);
+    }
+  }
+}
+
+// Encrypts src into dst under the key, after a biometric. The file holds iv||ciphertext with a
+// version byte (see BioKeyFile), so open() needs nothing but the file.
+pub fn biokey_seal(id: int64, alias: string, src: string, dst: string) -> Result<string> {
+  return biokey_paths("seal", id, alias, src, dst);
+}
+
+// Decrypts src into dst under the key, after a biometric.
+pub fn biokey_open(id: int64, alias: string, src: string, dst: string) -> Result<string> {
+  return biokey_paths("open", id, alias, src, dst);
+}
+
+// ---- 10. app shortcuts ----
+//
+// Dynamic shortcuts: an id, a label and an action. They need no resource file, which is exactly why
+// this capability exists in this build and a home-screen widget, which needs a layout resource,
+// does not (docs/ANDROID_PLATFORM.md). Up to five, because that is what the platform shows.
+//
+// A shortcut that is used starts the activity with an extra, and the wrapper writes
+// files/shortcut.txt ("<seq> <id> <action>") before the program's first frame - the same file
+// pattern as link.txt, for the same reason.
+pub fn shortcut_set(id: string, label: string, action: string) -> Result<int64> {
+  if string::char_len(id) == 0 { return core::err("channel::bad_arg", "the shortcut id must not be empty"); }
+  if string::char_len(string::trim(label)) == 0 { return core::err("channel::bad_arg", "the label must not be empty"); }
+  if string::contains(id, "|") || string::contains(label, "|") || string::contains(action, "|") {
+    return core::err("channel::bad_arg", "the id, label and action must not contain '|'");
+  }
+  var a = action;
+  if string::char_len(a) == 0 { a = "open"; }
+  match call("shortcut", "set " + id + "|" + label + "|" + a, 15000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      let f = string::split(t, " ");
+      if f.len() >= 2 && f[0] == "set" {
+        match string::parse_int(f[1]) { Ok(v) => { return core::ok(v); } Err(e) => { } }
+      }
+      return core::err("channel::protocol", "unexpected shortcut reply: " + t);
+    }
+  }
+}
+
+pub fn shortcut_list() -> Result<Vec<string>> {
+  match call("shortcut", "list", 15000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      var out: Vec<string> = Vec::new();
+      let f = string::split(t, " ");
+      if f.len() >= 1 && string::starts_with(f[0], "n=") {
+        if f.len() >= 2 {
+          let ids = string::split(f[1], ";");
+          var i: uint64 = 0;
+          while i < ids.len() {
+            if string::char_len(ids[i]) > 0 { out.push(ids[i]); }
+            i += 1;
+          }
+        }
+        return core::ok(out);
+      }
+      return core::err("channel::protocol", "unexpected shortcut reply: " + t);
+    }
+  }
+}
+
+// Removes one shortcut; Ok(<how many are left>).
+pub fn shortcut_remove(id: string) -> Result<int64> {
+  if string::char_len(id) == 0 { return core::err("channel::bad_arg", "the shortcut id must not be empty"); }
+  match call("shortcut", "remove " + id, 15000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      let f = string::split(t, " ");
+      if f.len() >= 2 && f[0] == "removed" {
+        match string::parse_int(f[1]) { Ok(v) => { return core::ok(v); } Err(e) => { } }
+      }
+      return core::err("channel::protocol", "unexpected shortcut reply: " + t);
+    }
+  }
+}
+
+pub fn shortcut_clear() -> Result<bool> {
+  match call("shortcut", "clear", 15000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if t == "cleared" { return core::ok(true); }
+      return core::err("channel::protocol", "unexpected shortcut reply: " + t);
+    }
+  }
+}
+
+// The shortcut that launched this run, as "<id> <action>", or "" when the app was opened normally.
+// A program calls this once at startup; a later shortcut while the app is running shows up as the
+// seq in files/shortcut.txt moving.
+pub fn shortcut_taken() -> string {
+  let t = read_app("shortcut.txt");
+  let lines = string::split(t, "\n");
+  if lines.len() == 0 { return ""; }
+  let f = string::split(lines[0], " ");
+  if f.len() < 3 { return ""; }
+  var action = f[2];
+  if action == "-" { action = ""; }
+  return f[1] + " " + action;
+}
+
+// How many shortcuts have been used in this app's life (0 when none).
+pub fn shortcut_seq() -> int64 {
+  let t = read_app("shortcut.txt");
+  let lines = string::split(t, "\n");
+  if lines.len() == 0 { return 0; }
+  let f = string::split(lines[0], " ");
+  if f.len() < 3 { return 0; }
+  match string::parse_int(f[0]) {
+    Ok(v) => { return v; }
+    Err(e) => { return 0; }
+  }
+}

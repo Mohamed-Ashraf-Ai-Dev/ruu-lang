@@ -43,7 +43,7 @@ const A_THEME = 0x01010000;
 const A_LABEL = 0x01010001;
 const A_ICON = 0x01010002;
 import { withStorageSplit } from './permissions.js';
-import { applicationAttributes, usesFeatures, queryIntents } from './manifest-attrs.js';
+import { applicationAttributes, usesFeatures, queryIntents, SHARE_FILTER } from './manifest-attrs.js';
 
 const A_NAME = 0x01010003;
 const A_DEBUGGABLE = 0x0101000f; // android:debuggable
@@ -55,6 +55,7 @@ const A_PERMISSION = 0x01010006;
 // anything. Without it the storage permissions ask for grants the platform stopped handing out.
 const A_MAX_SDK_VERSION = 0x01010271; // android:permission
 const A_CONFIG_CHANGES = 0x0101001f; // android:configChanges
+const A_MIME_TYPE = 0x01010026; // android:mimeType, on <data> and in <queries>
 const A_SCHEME = 0x01010027; // android:scheme, on <data>
 const A_HOST = 0x01010028; // android:host, on <data>
 const A_PATH_PREFIX = 0x0101002b; // android:pathPrefix, on <data>
@@ -131,6 +132,7 @@ export function writeManifest(spec) {
     spec.pkg, spec.versionName, spec.label, spec.activity,
     'android.intent.action.MAIN', 'android.intent.category.LAUNCHER',
     'android.intent.action.VIEW', 'android.intent.category.DEFAULT', 'android.intent.category.BROWSABLE',
+    'android.intent.action.SEND', 'text/plain',
     ...(spec.receivers || []).map((r) => r.name),
     ...(spec.receivers || []).flatMap((r) => r.actions || []),
     ...services.map((v) => v.name),
@@ -154,9 +156,15 @@ export function writeManifest(spec) {
   const resMapIds = [A_THEME, A_NAME, A_LABEL, A_ICON, A_VERSION_CODE, A_VERSION_NAME, A_MIN_SDK, A_TARGET_SDK, A_EXPORTED, A_SCREEN_ORIENTATION, A_EXTRACT_NATIVE_LIBS, A_DEBUGGABLE, A_FOREGROUND_SERVICE_TYPE, A_CONFIG_CHANGES, A_LAUNCH_MODE, A_SCHEME, A_HOST, A_PATH_PREFIX, A_PERMISSION, A_MAX_SDK_VERSION, 0x0101028e,
     // The <application> attributes the audit added, then uses-feature's own; each id checked against
     // platform-35's android.jar (manifest-attrs.js ATTR).
-    0x0101066c, 0x010103af, 0x01010280, 0x0101035a, 0x01010603, 0x0101022b];
+    0x0101066c, 0x010103af, 0x01010280, 0x0101035a, 0x01010603, 0x0101022b,
+    // mimeType was in the string list and not in this one, so every <data android:mimeType> this
+    // writer emitted carried a name and no resource id - and PackageParser identifies an attribute
+    // by its resource id, so the <queries> entries for share, camcap and pick matched nothing. The
+    // AAB writer had the id; the parity test compared values and never ids, which is how a whole
+    // attribute could be present in one output and dead in the other.
+    A_MIME_TYPE];
   const nameStrs = ['theme', 'name', 'label', 'icon', 'versionCode', 'versionName', 'minSdkVersion', 'targetSdkVersion', 'exported', 'screenOrientation', 'extractNativeLibs', 'debuggable', 'foregroundServiceType', 'configChanges', 'launchMode', 'scheme', 'host', 'pathPrefix', 'permission', 'maxSdkVersion', 'required',
-    'enableOnBackInvokedCallback', 'supportsRtl', 'allowBackup', 'largeHeap', 'requestLegacyExternalStorage', 'windowSoftInputMode'];
+    'enableOnBackInvokedCallback', 'supportsRtl', 'allowBackup', 'largeHeap', 'requestLegacyExternalStorage', 'windowSoftInputMode', 'mimeType'];
   const all = [...nameStrs, ...strings.filter((s) => !nameStrs.includes(s))];
   const sp2 = stringPool(all);
   const j = (s) => sp2.idx.get(s);
@@ -270,6 +278,29 @@ export function writeManifest(spec) {
   chunks.push(el(j('category'), [A('name', j('android.intent.category.LAUNCHER'), T_STRING, j('android.intent.category.LAUNCHER'))]));
   chunks.push(endEl(j('category')));
   chunks.push(endEl(j('intent-filter')));
+  // The share filter: an app that reads a share declares ACTION_SEND with DEFAULT and a text/plain
+  // data element. Without the filter the app is not in any share sheet at all; without DEFAULT the
+  // system will not start it for an implicit intent; without the mime type the filter matches
+  // nothing. One description, both writers (manifest-attrs.js SHARE_FILTER).
+  if (spec.receiveShare) {
+    chunks.push(el(j('intent-filter'), []));
+    for (const a of SHARE_FILTER.actions) {
+      chunks.push(el(j('action'), [A('name', j(a), T_STRING, j(a))]));
+      chunks.push(endEl(j('action')));
+    }
+    for (const c of SHARE_FILTER.categories) {
+      chunks.push(el(j('category'), [A('name', j(c), T_STRING, j(c))]));
+      chunks.push(endEl(j('category')));
+    }
+    for (const d of SHARE_FILTER.data) {
+      const dattrs = [];
+      if (d.scheme) dattrs.push(A('scheme', j(d.scheme), T_STRING, j(d.scheme)));
+      if (d.mimeType) dattrs.push(A('mimeType', j(d.mimeType), T_STRING, j(d.mimeType)));
+      chunks.push(el(j('data'), dattrs));
+      chunks.push(endEl(j('data')));
+    }
+    chunks.push(endEl(j('intent-filter')));
+  }
   // Deep links: one VIEW filter per declared scheme. DEFAULT is what lets the system start the
   // activity for an implicit intent; BROWSABLE is what lets a link tapped in a browser reach it.
   for (const l of (spec.links || [])) {

@@ -14,7 +14,7 @@ const lf = (f, buf) => Buffer.concat([key(f, 2), v(buf.length), buf]);    // len
 const sf = (f, s) => lf(f, Buffer.from(s, 'utf8'));                       // string field
 
 import { withStorageSplit } from './permissions.js';
-import { applicationAttributes, usesFeatures, queryIntents } from './manifest-attrs.js';
+import { applicationAttributes, usesFeatures, queryIntents, SHARE_FILTER } from './manifest-attrs.js';
 
 const ANDROID_NS = 'http://schemas.android.com/apk/res/android';
 
@@ -57,7 +57,7 @@ const A_MAX_SDK_VERSION = 0x01010271; // android:maxSdkVersion, the ceiling on a
 const A_SCREEN_ORIENTATION = 0x0101001e;
 const A_CONFIG_CHANGES = 0x0101001f, A_LAUNCH_MODE = 0x0101001d;
 const A_PERMISSION = 0x01010006;
-const A_SCHEME = 0x01010027, A_HOST = 0x01010028, A_PATH_PREFIX = 0x0101002b;
+const A_SCHEME = 0x01010027, A_HOST = 0x01010028, A_PATH_PREFIX = 0x0101002b, A_MIME_TYPE = 0x01010026;
 // Same rotation set as axml.js: the activity handles these itself instead of being recreated.
 const CONFIG_CHANGES_ROTATION = 0x0080 | 0x0020 | 0x0100 | 0x0400 | 0x0800;
 // The wrapper's JobScheduler service, declared in every app; see axml.js JOB_SERVICE.
@@ -114,6 +114,18 @@ export function writeManifestPb(spec) {
   }
   activityAttrs.push(attr(ANDROID_NS, 'configChanges', String(spec.configChanges ?? CONFIG_CHANGES_ROTATION), A_CONFIG_CHANGES, itemPrimInt(spec.configChanges ?? CONFIG_CHANGES_ROTATION)));
   const filters = [intentFilter];
+  // The share filter, from the same description the APK writer reads: an app whose bundle does not
+  // take a share while its APK does is one project behaving differently by --type.
+  if (spec.receiveShare) {
+    filters.push(elem('intent-filter', [], [
+      ...SHARE_FILTER.actions.map((a) => elem('action', [attr(ANDROID_NS, 'name', a, A_NAME, itemStr(a))])),
+      ...SHARE_FILTER.categories.map((c) => elem('category', [attr(ANDROID_NS, 'name', c, A_NAME, itemStr(c))])),
+      ...SHARE_FILTER.data.map((d) => elem('data', [
+        ...(d.scheme ? [attr(ANDROID_NS, 'scheme', d.scheme, A_SCHEME, itemStr(d.scheme))] : []),
+        ...(d.mimeType ? [attr(ANDROID_NS, 'mimeType', d.mimeType, A_MIME_TYPE, itemStr(d.mimeType))] : []),
+      ])),
+    ]));
+  }
   for (const l of (spec.links || [])) {
     const dattrs = [attr(ANDROID_NS, 'scheme', l.scheme, A_SCHEME, itemStr(l.scheme))];
     if (l.host) dattrs.push(attr(ANDROID_NS, 'host', l.host, A_HOST, itemStr(l.host)));
@@ -164,7 +176,7 @@ export function writeManifestPb(spec) {
           ...(qi.scheme || qi.mimeType
             ? [elem('data', [
                 ...(qi.scheme ? [attr(ANDROID_NS, 'scheme', qi.scheme, A_SCHEME, itemStr(qi.scheme))] : []),
-                ...(qi.mimeType ? [attr(ANDROID_NS, 'mimeType', qi.mimeType, 0x01010026, itemStr(qi.mimeType))] : []),
+                ...(qi.mimeType ? [attr(ANDROID_NS, 'mimeType', qi.mimeType, A_MIME_TYPE, itemStr(qi.mimeType))] : []),
               ])]
             : []),
         ])),

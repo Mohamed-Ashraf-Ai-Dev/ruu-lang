@@ -68,9 +68,14 @@ test('an android APK with img:: builds, and the shared draw code respects alpha'
   rmSync(join(root, 'compiler/backend/vendor/stb/libstb-android.a'), { force: true });
   const b = spawnSync('node', [ruu, 'build', 'android', join(root, 'examples/android-image/main.ruu'), '--package=dev.ruu.image', '--name=RuuImage', '--type=debug-apk', `--out=${d}`], { env, encoding: 'utf8' });
   assert.equal(b.status, 0, b.stdout + b.stderr);
-  assert.match(b.stdout, /apk built: .*dev\.ruu\.img0-debug\.apk/);
-  assert.ok(readdirSync(join(cache, 'vendor')).some((k) => existsSync(join(cache, 'vendor', k, 'libstb-android.a'))), 'libstb-android.a was built into the cache');
+  assert.match(b.stdout, /apk built: .*dev\.ruu\.image-debug\.apk/);
+  // One archive per ABI since the cross-compile started building them separately, all under the cache.
+  const cacheDirs = readdirSync(join(cache, 'vendor')).map((k) => join(cache, 'vendor', k));
+  for (const abi of ['arm64', 'x86_64']) {
+    assert.ok(cacheDirs.some((dir) => existsSync(join(dir, `libstb-android-${abi}.a`))), `libstb-android-${abi}.a was built into the cache`);
+  }
   assert.ok(!existsSync(join(root, 'compiler/backend/vendor/stb/libstb-android.a')), 'the package directory stayed untouched');
+  assert.deepEqual(readdirSync(join(root, 'compiler/backend/vendor/stb')).filter((f) => f.startsWith('libstb-android')), [], 'no per-ABI archive landed in the package directory either');
 
   const shim = join(d, 'shim_env.o');
   const cc = spawnSync(ZIG, ['cc', '-O2', '-c', join(root, 'fb/shim_env.c'), '-o', shim], { encoding: 'utf8' });

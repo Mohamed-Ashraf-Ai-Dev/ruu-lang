@@ -110,6 +110,36 @@ export const CHANNEL_NEEDS = {
   record_start: {
     permissions: ['android.permission.RECORD_AUDIO'],
   },
+  // The capabilities added on 6 December. Each entry is keyed by the Ruu function a program calls,
+  // so a program that never calls one never declares what it needs: a calculator does not ask for
+  // the contact list, and an app that only draws does not advertise that it accepts a share.
+  loc_watch: {
+    // A continuous watch reads the same two permissions gps does. FINE is the precise fix the
+    // listener delivers; COARSE is what Android 12+ offers when the user picks "approximate", and
+    // an app that declares only FINE gets no approximate option at all.
+    permissions: ['android.permission.ACCESS_FINE_LOCATION', 'android.permission.ACCESS_COARSE_LOCATION'],
+  },
+  contacts_find: {
+    permissions: ['android.permission.READ_CONTACTS'],
+  },
+  sms_send: {
+    permissions: ['android.permission.SEND_SMS'],
+  },
+  sms_inbox: {
+    permissions: ['android.permission.READ_SMS'],
+  },
+  share_seq: {
+    // No permission: the filter is the declaration. A share arrives through an intent-filter on the
+    // activity, and the activity also needs launchMode singleTop so a share that arrives while the
+    // app is open reaches onNewIntent instead of starting a second copy of the program.
+    shareIn: true,
+    singleTop: true,
+  },
+  shortcut_set: {
+    // No permission either: a dynamic shortcut is an intent the app hands the launcher. It needs
+    // singleTop for the same reason a share does - the shortcut must reach the running program.
+    singleTop: true,
+  },
   // toast, battery and open need nothing: a Toast, the sticky battery broadcast and an ACTION_VIEW
   // intent are all reachable without a permission.
 };
@@ -189,17 +219,26 @@ export function wrapperNeeds(used) {
   const permissions = new Set();
   const receivers = new Map();
   const services = new Map();
+  let shareIn = false;
+  let singleTop = false;
   for (const fn of [...used].sort()) {
     const need = CHANNEL_NEEDS[fn];
     if (!need) continue;
     for (const p of need.permissions ?? []) permissions.add(p);
     for (const r of need.receivers ?? []) receivers.set(r.name, r);
     for (const v of need.services ?? []) services.set(v.name, v);
+    // Two things a program needs from the manifest that are not permissions: an intent-filter that
+    // lets another app send it something, and the launch mode that keeps that something on the
+    // activity that is already running. Both are per-capability, so both come from this one table.
+    if (need.shareIn) shareIn = true;
+    if (need.singleTop) singleTop = true;
   }
   return {
     permissions: [...permissions].sort(),
     receivers: [...receivers.values()],
     services: [...services.values()],
+    shareIn,
+    singleTop,
   };
 }
 
@@ -423,9 +462,13 @@ export function manifestSpec(raw) {
     // Rotation must not restart the program: the activity handles the configuration changes itself
     // (see CONFIG_CHANGES_ROTATION in axml.js) and the wrapper hands the new surface size to Ruu.
     configChanges: CONFIG_CHANGES_ROTATION,
-    // singleTop keeps a deep link on the activity that is already running (onNewIntent) instead of
-    // starting a second instance of the app.
-    launchMode: (raw.links ?? []).length ? 1 : undefined,
+    // singleTop keeps a deep link, a share or a shortcut on the activity that is already running
+    // (onNewIntent) instead of starting a second instance of the app - a second instance is a
+    // second run of main() with its own state, and the share that caused it would land on a
+    // program that had just started instead of the one the user was looking at.
+    launchMode: (raw.links ?? []).length || raw.singleTop ? 1 : undefined,
+    // An app that reads a share declares the ACTION_SEND filter; see manifest-attrs.js SHARE_FILTER.
+    receiveShare: !!raw.receiveShare,
     links: raw.links ?? [],
     queries: raw.queries ?? [],
     receivers: raw.receivers ?? [],
@@ -567,6 +610,10 @@ export async function buildAndroid(opts) {
     // dropped here until the AAB audit, so neither output carried them and nothing said so.
     allowBackup, largeHeap, windowSoftInputMode,
     links: deepLinks, queries: openQueries,
+    // The two manifest facts that are not permissions: the share filter, and the launch mode that
+    // keeps a share or a shortcut on the running activity (wrapperNeeds, above).
+    receiveShare: needs.shareIn,
+    singleTop: needs.singleTop,
     // The channels this program can reach decide which implicit intents the <queries> element has to
     // cover: package visibility filters implicit resolution too (manifest-attrs.js).
     channels: [...used],
