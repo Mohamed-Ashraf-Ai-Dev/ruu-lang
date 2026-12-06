@@ -16805,9 +16805,21 @@ static char* net_call(const char* method, const char* url, const char* body, lon
   if (use_tls && failed) {
     int te = br_ssl_engine_last_error(&sc.eng);
     free(iobuf); free(buf);
-    if (te >= BR_ERR_X509_NOT_TRUSTED && te <= BR_ERR_X509_WEAK_PUBLIC_KEY) { snprintf(g_net_msg, sizeof g_net_msg, "certificate rejected (X.509 error %d)", te); return std_err("net::tls", g_net_msg); }
-    if (te == BR_ERR_X509_BAD_SERVER_NAME) return std_err("net::tls", "the certificate is not for this host");
-    snprintf(g_net_msg, sizeof g_net_msg, "TLS error %d talking to %s:%d", te, host, port);
+    // Two sentences, the same ones the interpreter and the js backend say, so a program reads the
+    // same failure whichever backend ran it. BearSSL does separate the two: an X.509 range error or
+    // a name mismatch is the certificate, anything else is the handshake itself. The engine's number
+    // is not in the message - it is a vendor's internal code, exposed nowhere else, that the other
+    // backends cannot produce, and no program can act on it.
+    // The validator's own code decides, not the engine's: when the chain or the name is refused the
+    // engine reports whatever the failure looked like from outside (often a plain IO error, because
+    // the client aborts the handshake), while xc.mc.err carries the X.509 code that says why. Zero
+    // means the validator never rejected anything, so the failure was the handshake itself.
+    (void)te;
+    if (xc.mc.err != 0) {
+      snprintf(g_net_msg, sizeof g_net_msg, "the certificate for %s:%d was rejected", host, port);
+      return std_err("net::tls", g_net_msg);
+    }
+    snprintf(g_net_msg, sizeof g_net_msg, "the TLS handshake with %s:%d failed", host, port);
     return std_err("net::tls", g_net_msg);
   }
   free(iobuf);

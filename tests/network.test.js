@@ -66,7 +66,7 @@ const EXPECT = [
   'err net::not_utf8: the body is not valid UTF-8 text without NUL bytes',
   // A plain HTTP server on the port, so the handshake fails: the interpreter and the js backend
   // now speak https through Node's TLS client, and this is what a wrong server looks like.
-  `err net::tls: the TLS handshake with 127.0.0.1:${PORT} failed, or its certificate was rejected`,
+  `err net::tls: the TLS handshake with 127.0.0.1:${PORT} failed`,
   'err net::denied: host not allowed: example.com (allow it with --net-allow=example.com)',
   "err net::unsupported_scheme: the scheme 'ftp' is not supported, only http and https",
   'err net::bad_url: the url must look like http://host[:port]/path',
@@ -123,16 +123,9 @@ test('the native llvm backend gives the interpreter\'s output, except https spea
   const b = ruu(['build', '--backend=llvm', '--net-allow=127.0.0.1', `--out=${out}`, file]);
   assert.equal(b.status, 0, b.stderr);
   const r = spawnSync(join(out, 'program'), { encoding: 'utf8' });
-  // All three surfaces now speak https, so the plain-HTTP test server fails the handshake on all of
-  // them with net::tls rather than a refusal by name. The code is compared and the message is not:
-  // the native runtime reports the BearSSL engine's own number ("TLS error 3") while the
-  // interpreter and js report one sentence, and that divergence is reported rather than papered
-  // over by loosening every line.
-  const want = EXPECT.split('\n');
-  const got = r.stdout.split('\n');
-  const i = want.findIndex((l) => l.startsWith('err net::tls:'));
-  assert.match(got[i], /^err net::tls: /);
-  assert.deepEqual(got.filter((_, k) => k !== i), want.filter((_, k) => k !== i));
+  // All three surfaces speak https, fail a plain-HTTP server's handshake the same way, and say the
+  // same sentence about it, so every line is identical: no per-backend exception on this one.
+  assert.equal(r.stdout, EXPECT);
 });
 
 test('the wasm backend refuses net:: by name', { skip: !haveZig && 'RUU_ZIG is not set' }, () => {

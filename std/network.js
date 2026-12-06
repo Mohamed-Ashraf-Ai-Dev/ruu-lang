@@ -93,7 +93,17 @@ const s = https ? tls.connect(opts) : net.connect(opts);
 s.setTimeout(${ms});
 setTimeout(() => { s.destroy(); process.exit(3); }, ${ms});
 const go = () => s.write(req);
-if (https) { s.on('secureConnect', go); s.on('error', () => process.exit(5)); }
+// A certificate problem and a failed handshake are told apart here, because the native backend
+// can tell them apart and one failure should read the same on every backend.
+const certErr = (e) => {
+  const c = (e && e.code) || '';
+  return c === 'ERR_TLS_CERT_ALTNAME_INVALID' || c === 'HOSTNAME_MISMATCH'
+    || c === 'DEPTH_ZERO_SELF_SIGNED_CERT' || c === 'SELF_SIGNED_CERT_IN_CHAIN'
+    || c === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' || c === 'UNABLE_TO_GET_ISSUER_CERT'
+    || c === 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY' || c.startsWith('CERT_')
+    || c.startsWith('ERR_TLS_CERT');
+};
+if (https) { s.on('secureConnect', go); s.on('error', (e) => process.exit(certErr(e) ? 5 : 6)); }
 else { s.on('connect', go); s.on('error', () => process.exit(2)); }
 s.on('data', (d) => { size += d.length; if (size > ${NET_MAX_REPLY}) { s.destroy(); process.exit(4); } chunks.push(d); });
 s.on('end', () => done(0));
@@ -160,7 +170,8 @@ export function httpCall(method, url, body, allow, ms) {
   });
   if (r.error || r.status === 2 || r.status === null) throw new BadArg('net::connect', `could not connect to ${u.host}:${u.port}`);
   if (r.status === 3) throw new BadArg('std::timeout', `no complete response within ${wait} ms`);
-  if (r.status === 5) throw new BadArg('net::tls', `the TLS handshake with ${u.host}:${u.port} failed, or its certificate was rejected`);
+  if (r.status === 5) throw new BadArg('net::tls', `the certificate for ${u.host}:${u.port} was rejected`);
+  if (r.status === 6) throw new BadArg('net::tls', `the TLS handshake with ${u.host}:${u.port} failed`);
   if (r.status === 4) throw new BadArg('net::too_large', 'the reply is over 16 MiB');
   if (r.status !== 0) throw new BadArg('net::connect', `could not connect to ${u.host}:${u.port}`);
   return parseReply(r.stdout);

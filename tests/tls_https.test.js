@@ -33,6 +33,12 @@ const emptyCaDir = join(dir, 'no-ca');
 mkdirSync(emptyCaDir);
 
 const skip = !ZIG && 'needs RUU_ZIG';
+// Two sentences, identical on the interpreter, the js backend and native llvm. The engine's own
+// number used to be in the native message ("TLS error 3"), which no program can act on and the
+// other backends cannot produce, so it is gone and the distinction it carried is kept: a rejected
+// certificate and a failed handshake are different failures and now say so in the same words.
+const rejected = (host, port) => `ERR net::tls: the certificate for ${host}:${port} was rejected`;
+const handshake = (host, port) => `ERR net::tls: the TLS handshake with ${host}:${port} failed`;
 
 // A TLS server that answers one request with a fixed body, on an ephemeral port.
 function startTls(certName) {
@@ -56,7 +62,7 @@ function build(port, host = 'localhost') {
     'fn main() {',
     `  match net::https_get("https://${host}:${port}/hello") {`,
     '    Ok(body) => { print("OK " + body); }',
-    '    Err(e) => { print("ERR " + e.code); }',
+    '    Err(e) => { print("ERR " + e.code + ": " + e.message); }',
     '  }',
     '}',
     '',
@@ -103,7 +109,7 @@ test('https: the same server is refused when the issuer is not trusted', { skip 
   const server = await startTls('server');
   try {
     const program = build(server.address().port);
-    assert.equal(await runOk(program, emptyCaDir), 'ERR net::tls');
+    assert.equal(await runOk(program, emptyCaDir), rejected('localhost', server.address().port));
   } finally {
     server.close();
   }
@@ -113,7 +119,7 @@ test('https: a certificate issued for another name is refused', { skip }, async 
   const server = await startTls('wrongname');
   try {
     const program = build(server.address().port);
-    assert.equal(await runOk(program, caDir), 'ERR net::tls');
+    assert.equal(await runOk(program, caDir), rejected('localhost', server.address().port));
   } finally {
     server.close();
   }
@@ -124,7 +130,7 @@ test('https: a plain HTTP server on the port fails the handshake', { skip }, asy
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   try {
     const program = build(server.address().port);
-    assert.equal(await runOk(program, caDir), 'ERR net::tls');
+    assert.equal(await runOk(program, caDir), handshake('localhost', server.address().port));
   } finally {
     server.close();
   }
@@ -147,7 +153,7 @@ test('https: a dNSName certificate is refused for an address', { skip }, async (
   const server = await startTls('server');
   try {
     const program = build(server.address().port, '127.0.0.1');
-    assert.equal(await runOk(program, caDir), 'ERR net::tls');
+    assert.equal(await runOk(program, caDir), rejected('127.0.0.1', server.address().port));
   } finally {
     server.close();
   }
@@ -163,7 +169,7 @@ function srcFor(port, host = 'localhost') {
     'fn main() {',
     `  match net::https_get("https://${host}:${port}/hello") {`,
     '    Ok(body) => { print("OK " + body); }',
-    '    Err(e) => { print("ERR " + e.code); }',
+    '    Err(e) => { print("ERR " + e.code + ": " + e.message); }',
     '  }',
     '}',
     '',
@@ -191,7 +197,7 @@ test('interpreter: a trusted certificate returns the body, and an untrusted one 
     assert.equal(a.stdout.trim(), 'OK hello');
     const b = await interpreterRun(src, emptyCaDir);
     assert.equal(b.status, 0, b.stderr);
-    assert.equal(b.stdout.trim(), 'ERR net::tls');
+    assert.equal(b.stdout.trim(), rejected('localhost', server.address().port));
   } finally {
     server.close();
   }
@@ -201,7 +207,7 @@ test('interpreter: a certificate issued for another name is refused', async () =
   const server = await startTls('wrongname');
   try {
     const r = await interpreterRun(srcFor(server.address().port), caDir);
-    assert.equal(r.stdout.trim(), 'ERR net::tls');
+    assert.equal(r.stdout.trim(), rejected('localhost', server.address().port));
   } finally {
     server.close();
   }
@@ -217,7 +223,7 @@ test('js: a trusted certificate returns the body, and an untrusted one is net::t
     const a = await runNode([join(out, 'program.mjs')], caDir);
     assert.equal(a.stdout.trim(), 'OK hello');
     const c = await runNode([join(out, 'program.mjs')], emptyCaDir);
-    assert.equal(c.stdout.trim(), 'ERR net::tls');
+    assert.equal(c.stdout.trim(), rejected('localhost', server.address().port));
   } finally {
     server.close();
   }

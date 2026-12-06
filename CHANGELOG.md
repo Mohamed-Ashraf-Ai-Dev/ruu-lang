@@ -43,7 +43,11 @@ the two Unreleased sections below, plus the Android platform surface and the ref
   backend. A failed handshake or a rejected certificate is `net::tls`, the same code as native, and
   a request is still never downgraded from https to http. The same certificates decide the
   interpreter, the `js` backend and native llvm in `tests/tls_https.test.js`: trusted, untrusted,
-  wrong name, and a plain HTTP server on a TLS port.
+  wrong name, and a plain HTTP server on a TLS port. A failure says the same sentence on every
+  backend: `the TLS handshake with host:port failed` when the handshake itself failed, and `the
+  certificate for host:port was rejected` when the chain or the name was refused. The native
+  runtime used to put BearSSL's engine number in the first one (`TLS error 3 talking to ...`), which
+  no program can act on, is exposed nowhere else, and the other two backends cannot produce.
 
 - **A `net::` call takes its own wait, and a wait that runs out is `std::timeout`.** `net::http_get_ms(url,
   ms)`, `net::http_post_ms(url, body, ms)` and `net::https_get_ms(url, ms)` wait a whole number of
