@@ -1,0 +1,9 @@
+fn keep(b: bytes) -> bytes { return b; }
+fn one(cp: int64) -> int64 {
+  return binary::len(keep(binary::u32_be(cp as uint32))) as int64;
+}
+fn main() {
+  var i: int32 = 0; var s: int64 = 0;
+  while i < 100 { s += one(65); i += 1; }
+  print(to_string(s));
+}

@@ -1,0 +1,9 @@
+fn one(cp: int64) -> int64 {
+  let t = binary::u32_be(cp as uint32);
+  return binary::len(t) as int64;
+}
+fn main() {
+  var i: int32 = 0; var s: int64 = 0;
+  while i < 100 { s += one(65); i += 1; }
+  print(to_string(s));
+}

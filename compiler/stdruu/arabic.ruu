@@ -45,6 +45,12 @@ pub fn codepoints(s: string) -> Vec<int64> {
 }
 
 // Code point -> one-character string (UTF-8 encode, built out of binary::u32_be slices).
+// What this costs per call, measured on the leak harness (tests/leak-minimal/deadarg_100.ruu is this
+// body looped): the u32_be temporary nested inside binary::slice is freed by the argument rule
+// (NATIVE_ARG_DEAD in the backend), 13 B per call. What is left is the 2 B string binary::to_utf8
+// allocates, which is string ownership and not the ?T wrapper: the wrapper from binary::slice is
+// already freed right after the match. The kitweb page calls this 18 times per redraw, so 36 B per
+// redraw stays open here until there is a rule for a returned string.
 pub fn char_string(cp: int64) -> string {
   var b = binary::zero(0);
   if cp < 128 {

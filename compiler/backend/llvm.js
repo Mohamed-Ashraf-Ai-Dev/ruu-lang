@@ -1961,6 +1961,35 @@ function onlyResultReads(name, nodes) {
 // (`Result::Ok`/`Result::Err`), a native on the proven-fresh list, or a Ruu function whose every
 // return is one of those (depth-limited). This is what lets a match on a call result free the
 // temporary: the block was allocated for this expression alone.
+// Which argument positions of a std native are DEAD as soon as the call returns, and why. Two
+// different properties share this table and the reason column keeps them apart:
+//   'copies'    the native builds a new block from the argument and keeps no pointer to it, so the
+//               block the argument expression produced is unreferenced the moment it returns.
+//   'reads'     the native reads a length or a byte and keeps nothing at all.
+// A native that may RETAIN the pointer (binary::copy returns its argument, fs::write stores nothing
+// but a native that hands the pointer to a callback would) is absent on purpose: absent means no
+// fire, and that is the fail-closed direction.
+const NATIVE_ARG_DEAD = new Map([
+  ['binary::slice', { 0: 'copies' }],
+  ['binary::concat', { 0: 'copies', 1: 'copies' }],
+  ['binary::len', { 0: 'reads' }],
+  ['binary::compare', { 0: 'reads', 1: 'reads' }],
+  ['binary::equal_ct', { 0: 'reads', 1: 'reads' }],
+]);
+
+// Natives whose result is a bytes block allocated for that call alone, so an argument-position
+// temporary can be freed by whoever consumed it. binary::copy is NOT here: it returns its argument,
+// so freeing the argument would leave the result pointing at a freed block.
+const FRESH_BYTES_NATIVES = new Set([
+  'ruu_std_bin_zero', 'ruu_std_bin_u8', 'ruu_std_bin_u32_be', 'ruu_std_bin_u64_be',
+]);
+
+function isFreshBytesCall(g, n) {
+  if (!n || n.type !== 'Call' || !n.callee || n.callee.type !== 'Path' || !Array.isArray(n.callee.segments)) return false;
+  const nat = STD_NATIVES[n.callee.segments.join('::')];
+  return !!nat && nat.ret === 'ptr' && FRESH_BYTES_NATIVES.has(nat.c);
+}
+
 function isResultTyName(t) { return /^Result</.test(String(typeName(t) ?? t?.name ?? '')); }
 
 function isFreshResultCall(g, n, depth = 0) {
@@ -5740,6 +5769,24 @@ class FnGen {
   // The one place a nullable temporary is released: free if the slot still holds a block, then null
   // it. Both the join path and the exit-frees path call this, so neither can drift from the other,
   // and a temporary freed on one path cannot be freed again on the other.
+  // A fresh bytes temporary handed to a native that copies it or only reads it is dead the moment
+  // the call returns: the block was allocated for that argument expression alone and the native
+  // keeps no pointer to it (NATIVE_ARG_DEAD says which positions, and why). The free is emitted on
+  // the normal return path only; a native that traps on a bad argument ends the process there, so
+  // that path leaks by construction and cannot be observed as a leak.
+  emitDeadArgFrees(fnName, e, argVs) {
+    const dead = NATIVE_ARG_DEAD.get(fnName);
+    if (!dead) return;
+    for (const key of Object.keys(dead)) {
+      const i = Number(key);
+      const a = e.args[i];
+      const v = argVs[i];
+      if (!a || !v || v.lty !== 'ptr' || !v.text) continue;
+      if (!isFreshBytesCall(this.g, a)) continue;
+      this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
+    }
+  }
+
   emitNullableFree(slot, r) {
     const isn = this.reg();
     this.ins(`  ${isn} = icmp eq ptr ${r}, null`);
@@ -8336,11 +8383,13 @@ FnGen.prototype.call = function (e) {
     if (this.g.wasm && t.fn.startsWith('text::')) throw new UnsupportedByBackend('llvm', e, `'${t.fn}' is not in this build target: text:: shapes and rasterizes with vendored FreeType, HarfBuzz and SheenBidi (the native llvm targets have it; wasm cannot call C libraries)`);
     if (this.g.noRandom && (t.fn.startsWith('crypto::random_') || t.fn === 'crypto::ed25519_generate')) throw new UnsupportedByBackend('llvm', e, `'${t.fn}' is not in this build target: no entropy source is wired up there`);
     if (e.args.length !== n.args.length) throw new UnsupportedByBackend('llvm', e, `'${t.fn}' called with ${e.args.length} argument(s)`);
+    const argVs = [];
     const argv = e.args.map((a, i) => {
       // A shared borrow of a Vec is the Vec's own pointer; these natives only read it.
       // (Borrow in general is lowered elsewhere; this unwraps it only for a std native.)
       const shared = a.type === 'Borrow' && !a.mut && (isVecTy(a.operand?.ty) || isStdBlockTy(a.operand?.ty));
       let v = this.expr(shared ? a.operand : a);
+      argVs[i] = v;
       // A reference held in a local or a parameter is the address of the slot that holds the Vec, Map,
       // StrMap or StrSet pointer; the native wants the pointer itself, so load it.
       if (n.args[i] === 'ptr') {
@@ -8364,16 +8413,19 @@ FnGen.prototype.call = function (e) {
     }).join(', ') + (n.loc ? `${e.args.length ? ', ' : ''}ptr ${this.loc(e.callee).replace(', i32 ', ', i32 ')}` : '');
     if (n.ret === 'void') {
       this.ins(`  call void @${n.c}(${argv})`);
+      this.emitDeadArgFrees(t.fn, e, argVs);
       return new V('void', 'void', 'unit', e.ty);
     }
     const r = this.reg();
     if (n.ret === 'bool') {
       this.ins(`  ${r} = call i32 @${n.c}(${argv})`);
+      this.emitDeadArgFrees(t.fn, e, argVs);
       const b = this.reg();
       this.ins(`  ${b} = icmp ne i32 ${r}, 0`);
       return new V('i1', b, 'bool', e.ty);
     }
     this.ins(`  ${r} = call ${n.ret} @${n.c}(${argv})`);
+    this.emitDeadArgFrees(t.fn, e, argVs);
     return new V(n.ret, r, typeName(e.ty), e.ty);
   }
   if (t.native) throw new UnsupportedByBackend('llvm', e, `native '${t.native}' is not in the llvm backend yet`);

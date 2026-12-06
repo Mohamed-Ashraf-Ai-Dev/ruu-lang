@@ -133,6 +133,32 @@ for (const [name, out] of [['elem_lend_kept_neg', '100'], ['elem_lend_mut_neg', 
   });
 }
 
+// A fresh bytes temporary handed to a std native that copies it or only reads it (NATIVE_ARG_DEAD)
+// is dead the moment the call returns, so the block the argument expression produced is freed right
+// after the call. The negatives are the shapes where that would be wrong: an argument bound to a
+// local first, an argument whose result ALIASES it (binary::copy returns its argument), and an
+// argument handed to a Ruu function rather than a native, where retention cannot be read off a table.
+// The two alias shapes must keep printing the right answer under MALLOC_PERTURB_: a free there would
+// leave the result pointing at an overwritten block and the length would come back wrong.
+test('deadarg_100: a fresh bytes argument to a copying native is freed after the call', { ...skip, timeout: 300000 }, () => {
+  const a = live('deadarg_100', 100), b = live('deadarg_100', 400);
+  assert.equal(a.out, '100', 'the program prints the right answer');
+  assert.equal(b.blocks, a.blocks, `live blocks grew ${a.blocks} -> ${b.blocks} over 300 more iterations`);
+  assert.equal(b.bytes, a.bytes, `live bytes grew ${a.bytes} -> ${b.bytes} over 300 more iterations`);
+});
+test('deadarg_local_neg: binding the temporary to a local first is a different shape', { ...skip, timeout: 300000 }, () => {
+  const a = live('deadarg_local_neg', 100), b = live('deadarg_local_neg', 400);
+  assert.equal(a.out, '400', 'the program prints the right answer');
+  assert.equal(b.blocks, a.blocks, 'the local rule owns this shape, not the argument rule');
+});
+for (const [name, why] of [['deadarg_alias_neg', 'the native returns the pointer it was given, so the result aliases the argument'], ['deadarg_ruu_callee_neg', 'the callee is a Ruu function that returns its argument, not a native']]) {
+  test(`${name}: no free fires (${why})`, { ...skip, timeout: 300000 }, () => {
+    const a = live(name, 100);
+    assert.equal(a.out, '400', 'the program prints the right answer under MALLOC_PERTURB_');
+    assert.ok(a.blocks >= 101, `the argument block is still held, got ${a.blocks} live blocks`);
+  });
+}
+
 // A Vec created empty by the caller and lent `&mut` to a callee that provably only pushes into it is
 // still the caller's, so the block is freed once, elements included, after the return. The callee
 // side is proved by walking its body and every callee it hands the parameter to, transitively, and
