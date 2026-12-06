@@ -39,7 +39,8 @@ if (isMainThread) {
  const parentPipe=(fd)=>(error)=>{if(error?.code==='EPIPE'){if(fd===1)process.exit(141);return;}throw error;};
  process.stdout.on('error',parentPipe(1));process.stderr.on('error',parentPipe(2));
  const nap=new Int32Array(new SharedArrayBuffer(4));
- const forward=(fd,data)=>{let at=0,stall=0;while(at<data.length){try{const n=writeSync(fd,data,at,data.length-at);if(!n){if(++stall>2000)throw new Error('forwarding output made no progress on fd '+fd+' at '+at+' of '+data.length+' bytes');Atomics.wait(nap,0,0,1);continue;}stall=0;at+=n;}catch(error){if(error?.code==='EPIPE')process.exit(141);if(error?.code==='EINTR'){if(++stall>2000)throw new Error('forwarding output kept hitting EINTR on fd '+fd);continue;}throw error;}}};
+ const dead={1:false,2:false};
+ const forward=(fd,data)=>{if(dead[fd])return;let at=0,stall=0;while(at<data.length){try{const n=writeSync(fd,data,at,data.length-at);if(!n){if(++stall>2000)throw new Error('forwarding output made no progress on fd '+fd+' at '+at+' of '+data.length+' bytes');Atomics.wait(nap,0,0,1);continue;}stall=0;at+=n;}catch(error){if(error?.code==='EPIPE'){if(fd===2){dead[2]=true;return;}process.exit(141);}if(error?.code==='EINTR'){if(++stall>2000)throw new Error('forwarding output kept hitting EINTR on fd '+fd);continue;}throw error;}}};
  const worker = new Worker(new URL(import.meta.url), { argv: process.argv.slice(2), resourceLimits: { stackSizeMb: 64 }, stdout: true, stderr: true });
  const drained=stream=>new Promise(resolve=>stream.on('end',resolve));
  const stdoutDone=drained(worker.stdout),stderrDone=drained(worker.stderr);
