@@ -1,0 +1,206 @@
+// One project, two outputs: the APK and the AAB must describe the same app.
+//
+// The defect this file exists for: buildAab was handed the build options and dropped them. Its
+// manifest writer was called with its own inline spec that named neither orientation, minSdk nor
+// targetSdk, and it never wrote the full-bleed or report-gate markers. A ruu.json asking for
+// landscape and minSdk 21 therefore built one app as an APK and a different app as a bundle, with
+// nothing in either output saying so. The manifests now come from one spec (manifestSpec), and these
+// tests read both outputs back and compare them attribute by attribute.
+//
+// What this does NOT prove: a bundle bundletool accepts, and an app that runs on a device. The .so
+// needs zig, and installing the result needs an Android device or emulator; neither is on this
+// machine. So the llvm backend's emit is stubbed with a fixed library and everything after it - the
+// manifest, the assets, the zip, the JAR signature - is the real code.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildAndroid, androidBuildArgs, keygen } from '../compiler/backend/apk/build_android.js';
+import { readZip } from '../compiler/backend/apk/project.js';
+import { manifestOf } from './helpers/axml-read.mjs';
+import { readProtoManifest, flatten, attrOf } from './helpers/proto-read.mjs';
+
+const FAKE_SO = Buffer.from('a stand-in for the arm64 library the llvm backend emits\n');
+const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+
+// The llvm backend is the only step that needs a toolchain. Replacing it keeps every other step -
+// the manifest writers, the asset markers, the zip, the signature - the real code under test.
+const stubBuild = (p) => ({
+  compileFileToIr: () => ({ optimized: { env: { fns: new Map([['main', {}]]) } } }),
+  getBackend: () => ({
+    available: () => ({ ok: true }),
+    emit: () => ({ files: [{ path: 'libprogram.so', contents: FAKE_SO }] }),
+  }),
+  projectFor: async () => ({}),
+  capabilityErrors: async () => [],
+  // The program module is the real file on disk, so the channel scan that decides which manifest
+  // components an app needs runs for real.
+  loadFile: () => ({ modules: new Map([['main', { file: p.appFile }]]) }),
+  capList: () => [],
+});
+
+function project() {
+  const dir = mkdtempSync(join(tmpdir(), 'ruu-aab-'));
+  const ks = join(dir, 'keystore.json');
+  keygen({ out: ks, alias: 'debug', cn: 'Ruu Test' });
+  keygen({ out: ks, alias: 'release', cn: 'Ruu Test' });
+  const icon = join(dir, 'icon.png');
+  writeFileSync(icon, PNG);
+  // A program that can reach an alarm call, so the manifest components the wrapper needs are
+  // exercised on both paths rather than only the launcher activity.
+  const appFile = join(dir, 'main.ruu');
+  writeFileSync(appFile, 'fn main() { channel::alarm_set("a", 1); }\n');
+  return { dir, ks, icon, appFile };
+}
+
+async function build(p, opts) {
+  return buildAndroid(androidBuildArgs({
+    appFile: p.appFile, pkg: 'dev.ruu.aabopts', label: 'AabOpts', iconPath: p.icon,
+    outDir: join(p.dir, 'out'), keystorePath: p.ks, ...stubBuild(p), ...opts,
+  }));
+}
+
+const aabFiles = (r) => readZip(readFileSync(r.outPath));
+
+// One comparable string per attribute, so the two encodings can be held against each other: a
+// number in a binary AXML attribute and a compiled protobuf item are the same fact about the app.
+function axmlPairs(apkPath) {
+  const T = { 0x03: 'str', 0x01: 'ref', 0x10: 'int', 0x12: 'bool' };
+  const out = [];
+  for (const el of manifestOf(apkPath, readFileSync)) {
+    for (const [name, a] of Object.entries(el.attrs)) {
+      const kind = T[a.type] ?? `type${a.type}`;
+      const v = kind === 'str' ? a.raw : kind === 'bool' ? (a.data !== 0) : a.data;
+      out.push(`${el.name}|${name}=${kind}:${v}`);
+    }
+  }
+  return out;
+}
+
+function protoPairs(pbBuf) {
+  const out = [];
+  for (const el of flatten(readProtoManifest(pbBuf))) {
+    for (const a of el.attrs) {
+      const [kind, v] = 'int' in a ? ['int', a.int]
+        : 'bool' in a ? ['bool', a.bool]
+        : 'ref' in a ? ['ref', a.ref]
+        : ['str', a.str ?? a.value];
+      out.push(`${el.name}|${a.name}=${kind}:${v}`);
+    }
+  }
+  return out;
+}
+
+// The two application flags only the APK may carry: debuggable is what `adb shell run-as` needs on a
+// CI emulator and is never set in a bundle, and extractNativeLibs is bundletool's decision in a
+// bundle, not the manifest's.
+const APK_ONLY = new Set(['application|debuggable=bool:true', 'application|extractNativeLibs=bool:true']);
+
+test('the bundle carries the SDK range, the orientation and the theme the project asked for', async () => {
+  const p = project();
+  const r = await build(p, { type: 'release-aab', orientation: 'landscape', minSdk: 21, targetSdk: 33, fullBleed: true });
+  const files = aabFiles(r);
+  const els = flatten(readProtoManifest(files.get('base/manifest/AndroidManifest.xml')));
+  const sdk = els.find((e) => e.name === 'uses-sdk');
+  assert.equal(attrOf(sdk, 'minSdkVersion').int, 21, 'minSdkVersion is the one the project asked for, not the default 24');
+  assert.equal(attrOf(sdk, 'targetSdkVersion').int, 33, 'targetSdkVersion is the one the project asked for, not the default 35');
+  assert.equal(attrOf(sdk, 'minSdkVersion').resId, 0x0101020c);
+  assert.equal(attrOf(sdk, 'targetSdkVersion').resId, 0x01010270);
+  const act = els.find((e) => e.name === 'activity');
+  const o = attrOf(act, 'screenOrientation');
+  assert.ok(o, 'the activity declares an orientation');
+  assert.equal(o.int, 0, 'landscape is 0');
+  assert.equal(o.resId, 0x0101001e, 'screenOrientation is read by this id, not privateImeOptions');
+});
+
+test('the same project produces the same manifest as an APK and as a bundle', async () => {
+  const p = project();
+  const opts = {
+    orientation: 'portrait', minSdk: 21, targetSdk: 33, fullscreen: false, versionCode: 7, versionName: '0.9.1',
+    permissions: ['android.permission.INTERNET'],
+    links: ['myapp://open/detail'], queries: ['com.whatsapp'],
+  };
+  const aab = await build(p, { ...opts, type: 'release-aab' });
+  const apk = await build(p, { ...opts, type: 'debug-apk' });
+  const fromBundle = protoPairs(aabFiles(aab).get('base/manifest/AndroidManifest.xml'));
+  const fromApk = axmlPairs(apk.outPath).filter((s) => !APK_ONLY.has(s));
+  // Sorted multisets, not sequences: the question is whether the two manifests say the same things,
+  // not whether the encoders happened to write the attributes in the same order.
+  assert.deepEqual(fromBundle.sort(), fromApk.sort(),
+    'every attribute of the bundle manifest is in the APK manifest with the same value');
+  // The components the alarm call needs, in both: a receiver declared in one output only is an alarm
+  // that fires from the APK and not from the bundle.
+  for (const s of ['receiver|name=str:dev.ruu.app0.AlarmReceiver', 'receiver|name=str:dev.ruu.app0.BootReceiver',
+    'service|name=str:dev.ruu.app0.RuuJobService', 'uses-permission|name=str:android.permission.SCHEDULE_EXACT_ALARM']) {
+    assert.ok(fromBundle.includes(s), `the bundle manifest has ${s}`);
+    assert.ok(fromApk.includes(s), `the APK manifest has ${s}`);
+  }
+});
+
+test('a project that asks for nothing gets the documented defaults in both outputs', async () => {
+  const p = project();
+  const aab = await build(p, { type: 'release-aab' });
+  const apk = await build(p, { type: 'debug-apk' });
+  const els = flatten(readProtoManifest(aabFiles(aab).get('base/manifest/AndroidManifest.xml')));
+  const sdk = els.find((e) => e.name === 'uses-sdk');
+  assert.equal(attrOf(sdk, 'minSdkVersion').int, 24);
+  assert.equal(attrOf(sdk, 'targetSdkVersion').int, 35);
+  assert.equal(attrOf(els.find((e) => e.name === 'activity'), 'screenOrientation'), undefined, 'no orientation means no attribute');
+  const axmlAct = manifestOf(apk.outPath, readFileSync).find((e) => e.name === 'activity');
+  assert.equal(axmlAct.attrs.screenOrientation, undefined);
+  const axmlSdk = manifestOf(apk.outPath, readFileSync).find((e) => e.name === 'uses-sdk');
+  assert.equal(axmlSdk.attrs.minSdkVersion.data, 24);
+  assert.equal(axmlSdk.attrs.targetSdkVersion.data, 35);
+});
+
+test('RUU_TARGET_SDK moves the target SDK in both outputs, and an explicit value wins over it', async () => {
+  const p = project();
+  const before = process.env.RUU_TARGET_SDK;
+  process.env.RUU_TARGET_SDK = '34';
+  try {
+    const aab = await build(p, { type: 'release-aab' });
+    const apk = await build(p, { type: 'debug-apk' });
+    const pbSdk = flatten(readProtoManifest(aabFiles(aab).get('base/manifest/AndroidManifest.xml'))).find((e) => e.name === 'uses-sdk');
+    const axmlSdk = manifestOf(apk.outPath, readFileSync).find((e) => e.name === 'uses-sdk');
+    assert.equal(attrOf(pbSdk, 'targetSdkVersion').int, 34);
+    assert.equal(axmlSdk.attrs.targetSdkVersion.data, 34);
+    const chosen = await build(p, { type: 'release-aab', targetSdk: 33 });
+    const chosenSdk = flatten(readProtoManifest(aabFiles(chosen).get('base/manifest/AndroidManifest.xml'))).find((e) => e.name === 'uses-sdk');
+    assert.equal(attrOf(chosenSdk, 'targetSdkVersion').int, 33, 'a targetSdk from the project beats the environment');
+  } finally {
+    if (before === undefined) delete process.env.RUU_TARGET_SDK; else process.env.RUU_TARGET_SDK = before;
+  }
+});
+
+test('the build-time markers ship in both outputs, under the name the wrapper reads', async () => {
+  const p = project();
+  const opts = { fullBleed: true, gate: true };
+  const aab = await build(p, { ...opts, type: 'release-aab' });
+  const apk = await build(p, { ...opts, type: 'debug-apk' });
+  const bundle = aabFiles(aab);
+  assert.ok(bundle.has('base/assets/ruu_fullbleed'), 'the bundle carries the full-bleed marker');
+  assert.ok(bundle.has('base/assets/ruu_gate'), 'the bundle carries the report-gate marker');
+  const apkBytes = readFileSync(apk.outPath).toString('latin1');
+  assert.ok(apkBytes.includes('assets/ruu_fullbleed'));
+  assert.ok(apkBytes.includes('assets/ruu_gate'));
+  // Absent when not asked for, in both: a marker that is always there says nothing.
+  const plain = await build(p, { type: 'release-aab' });
+  const plainFiles = aabFiles(plain);
+  assert.ok(!plainFiles.has('base/assets/ruu_fullbleed'));
+  assert.ok(!plainFiles.has('base/assets/ruu_gate'));
+});
+
+test('the bundle is a signed JAR with the base module bundletool needs', async () => {
+  const p = project();
+  const r = await build(p, { type: 'release-aab' });
+  const files = aabFiles(r);
+  for (const name of ['META-INF/MANIFEST.MF', 'META-INF/RUU.SF', 'META-INF/RUU.RSA',
+    'BundleConfig.pb', 'base/manifest/AndroidManifest.xml', 'base/dex/classes.dex',
+    'base/lib/arm64-v8a/libprogram.so', 'base/resources.pb', 'base/res/mipmap-xxxhdpi/ic_launcher.png']) {
+    assert.ok(files.has(name), `the bundle has ${name}`);
+  }
+  assert.equal(r.outPath, join(p.dir, 'out', 'dev.ruu.aabopts-release.aab'));
+  assert.match(r.sha256, /^[0-9a-f]{64}$/);
+  assert.ok(existsSync(r.outPath));
+});

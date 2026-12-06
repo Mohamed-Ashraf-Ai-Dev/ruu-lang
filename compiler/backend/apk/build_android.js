@@ -318,6 +318,54 @@ export function parseQueries(list) {
   return out;
 }
 
+// Assets that only a build flag puts in the package. Both output paths write them from this one
+// table, because the wrapper finds them by name in assets/: a flag that reached the APK and not the
+// AAB is the same project behaving differently depending on which --type was asked for.
+export const BUILD_ASSETS = {
+  fullBleed: { name: 'assets/ruu_fullbleed', text: 'full bleed requested at build time\n' },
+  gate: { name: 'assets/ruu_gate', text: 'report gate requested at build time\n' },
+};
+
+// The manifest a build declares, as one object both writers read: the APK's binary AXML writer
+// (axml.js writeManifest) and the AAB's protobuf one (proto.js writeManifestPb).
+//
+// This used to be assembled twice, once inline in buildAndroid and once inline in buildAab, and the
+// two drifted: orientation, minSdk and targetSdk were written into the APK's manifest and dropped by
+// the AAB's, so a ruu.json asking for landscape or for minSdk 21 built one app as an APK and a
+// different app as a bundle, with nothing in the output saying so. One spec, two writers: a field
+// cannot reach one output only, and a test can compare the two outputs field by field.
+//
+// The one field the writers treat differently on purpose is `debuggable`, which is not in here: a
+// debug APK must stay debuggable for `adb shell run-as`, and a bundle must never be debuggable, so
+// buildAndroid adds it to the APK spec alone.
+export function manifestSpec(raw) {
+  return {
+    pkg: raw.pkg,
+    versionCode: raw.versionCode ?? 1,
+    versionName: raw.versionName ?? '1.0',
+    label: raw.label ?? raw.pkg,
+    iconResId: raw.iconPath ? 0x7f010000 : 0,
+    themeResId: raw.fullscreen ? 0x0103012a : 0x01030129,
+    permissions: raw.permissions ?? [],
+    activity: `${WRAPPER_PKG}.MainActivity`,
+    // Rotation must not restart the program: the activity handles the configuration changes itself
+    // (see CONFIG_CHANGES_ROTATION in axml.js) and the wrapper hands the new surface size to Ruu.
+    configChanges: CONFIG_CHANGES_ROTATION,
+    // singleTop keeps a deep link on the activity that is already running (onNewIntent) instead of
+    // starting a second instance of the app.
+    launchMode: (raw.links ?? []).length ? 1 : undefined,
+    links: raw.links ?? [],
+    queries: raw.queries ?? [],
+    receivers: raw.receivers ?? [],
+    services: raw.services ?? [],
+    orientation: raw.orientation ?? null,
+    minSdk: raw.minSdk,
+    // RUU_TARGET_SDK is the only way to move the target SDK, so it is read in one place: both
+    // writers default to 35, and a value from the command line or ruu.json wins over the env.
+    targetSdk: raw.targetSdk ?? (Number(process.env.RUU_TARGET_SDK) || undefined),
+  };
+}
+
 // opts: { appFile, pkg, label, iconPath, permissions[], versionCode, versionName,
 //         type: 'debug-apk'|'release-apk'|'release-aab', keystorePath, keyAlias, passFile,
 //         outDir, compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, log }
@@ -370,27 +418,19 @@ export async function buildAndroid(opts) {
   const openQueries = parseQueries(queries);
   if (deepLinks.length) log?.(`manifest: deep links ${deepLinks.map((l) => `${l.scheme}://${l.host ?? '*'}`).join(', ')} (launchMode singleTop)`);
   if (openQueries.length) log?.(`manifest: <queries> ${openQueries.join(', ')}`);
-  const manifest = writeManifest({
-    pkg, versionCode, versionName, label: label ?? pkg,
-    iconResId: iconPath ? 0x7f010000 : 0, themeResId: fullscreen ? 0x0103012a : 0x01030129,
-    permissions: allPerms, activity: `${WRAPPER_PKG}.MainActivity`, orientation,
-    // Rotation must not restart the program: the activity handles the configuration changes itself
-    // (see CONFIG_CHANGES_ROTATION in axml.js) and the wrapper hands the new surface size to Ruu.
-    configChanges: CONFIG_CHANGES_ROTATION,
-    // singleTop keeps a deep link on the activity that is already running (onNewIntent) instead of
-    // starting a second instance of the app.
-    launchMode: deepLinks.length ? 1 : undefined,
-    links: deepLinks,
-    queries: openQueries,
-    // A release APK must not be debuggable: a debugger can attach to it and `adb shell run-as`
-    // can read its private data, and Play refuses it. A debug APK must stay debuggable, because
-    // run-as is the only way to read an app's own files off a CI emulator.
-    debuggable: type === 'debug-apk',
-    receivers: needs.receivers, services: needs.services,
-    minSdk, targetSdk: targetSdk ?? (Number(process.env.RUU_TARGET_SDK) || undefined),
+  const spec = manifestSpec({
+    pkg, versionCode, versionName, label: label ?? pkg, iconPath, fullscreen, orientation, minSdk, targetSdk,
+    permissions: allPerms, receivers: needs.receivers, services: needs.services,
+    links: deepLinks, queries: openQueries,
   });
+  // A release APK must not be debuggable: a debugger can attach to it and `adb shell run-as`
+  // can read its private data, and Play refuses it. A debug APK must stay debuggable, because
+  // run-as is the only way to read an app's own files off a CI emulator.
+  const manifest = writeManifest({ ...spec, debuggable: type === 'debug-apk' });
 
-  if (type === 'release-aab') return buildAab({ fullscreen, orientation, minSdk, targetSdk, pkg, label: label ?? pkg, iconPath, permissions: allPerms, receivers: needs.receivers, services: needs.services, versionCode, versionName, dex, so: soFile.contents, keystorePath, keyAlias, passFile, outDir, log, links: deepLinks, queries: openQueries });
+  // The bundle takes the same spec, so orientation, minSdk, targetSdk, the theme and the components
+  // reach its manifest exactly as they reach the APK's.
+  if (type === 'release-aab') return buildAab({ spec, iconPath, fullBleed, gate, dex, so: soFile.contents, keystorePath, keyAlias, passFile, outDir, log });
 
   const entries = [{ name: 'AndroidManifest.xml', data: manifest, align: 4 }];
   entries.push({ name: 'classes.dex', data: dex, align: 4 });
@@ -398,8 +438,8 @@ export async function buildAndroid(opts) {
   // A normal build opens straight into the program; only an explicit --report-gate build carries
   // this marker, which the wrapper looks for in its assets.
   // --full-bleed: the surface covers the whole window, under the system bars; the wrapper then applies no insets.
-  if (fullBleed) entries.push({ name: 'assets/ruu_fullbleed', data: Buffer.from('full bleed requested at build time\n') });
-  if (gate) entries.push({ name: 'assets/ruu_gate', data: Buffer.from('report gate requested at build time\n') });
+  if (fullBleed) entries.push({ name: BUILD_ASSETS.fullBleed.name, data: Buffer.from(BUILD_ASSETS.fullBleed.text) });
+  if (gate) entries.push({ name: BUILD_ASSETS.gate.name, data: Buffer.from(BUILD_ASSETS.gate.text) });
   if (iconPath) {
     const iconData = readFileSync(iconPath);
     const arsc = writeArsc(pkg, [{ name: 'ic_launcher', path: 'res/mipmap-xxxhdpi/ic_launcher.png' }]);
@@ -430,22 +470,24 @@ export async function buildAndroid(opts) {
 }
 
 // release-aab: base module with proto manifest + resources.pb, JAR (v1) signed. Bundletool turns it into split/universal APKs.
-function buildAab({ fullscreen, pkg, label, iconPath, permissions, receivers, services, versionCode, versionName, dex, so, keystorePath, keyAlias, passFile, outDir, log, links = [], queries = [] }) {
-  const manifestPb = writeManifestPb({
-    pkg, versionCode, versionName, label, iconResId: iconPath ? 0x7f010000 : 0, themeResId: fullscreen ? 0x0103012a : 0x01030129,
-    permissions, activity: `${WRAPPER_PKG}.MainActivity`, receivers, services,
-    configChanges: CONFIG_CHANGES_ROTATION,
-    launchMode: links.length ? 1 : undefined,
-    links, queries,
-    targetSdk: Number(process.env.RUU_TARGET_SDK) || undefined,
-  });
+//
+// `spec` is the object buildAndroid also hands to the APK's manifest writer (see manifestSpec), so
+// the bundle declares the same orientation, SDK range, theme, permissions and components as the APK
+// built from the same project. Every option that changes the package is read from it or arrives as
+// its own field here; none of them is re-derived from the environment or defaulted a second time.
+function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, so, keystorePath, keyAlias, passFile, outDir, log }) {
+  const manifestPb = writeManifestPb(spec);
   const payload = [
     { name: 'BundleConfig.pb', data: bundleConfigPb() },
     { name: 'base/manifest/AndroidManifest.xml', data: manifestPb },
     { name: 'base/dex/classes.dex', data: dex },
   ];
+  // assets/ in the base module is assets/ in every APK bundletool builds from it, so the two
+  // build-time markers the wrapper reads by name ship here too.
+  if (fullBleed) payload.push({ name: `base/${BUILD_ASSETS.fullBleed.name}`, data: Buffer.from(BUILD_ASSETS.fullBleed.text) });
+  if (gate) payload.push({ name: `base/${BUILD_ASSETS.gate.name}`, data: Buffer.from(BUILD_ASSETS.gate.text) });
   if (iconPath) {
-    payload.push({ name: 'base/resources.pb', data: writeResourcesPb(pkg, [{ name: 'ic_launcher', type: 'mipmap', path: 'res/mipmap-xxxhdpi/ic_launcher.png', density: 640 }], 'ruu') });
+    payload.push({ name: 'base/resources.pb', data: writeResourcesPb(spec.pkg, [{ name: 'ic_launcher', type: 'mipmap', path: 'res/mipmap-xxxhdpi/ic_launcher.png', density: 640 }], 'ruu') });
     payload.push({ name: 'base/res/mipmap-xxxhdpi/ic_launcher.png', data: readFileSync(iconPath) });
   }
   payload.push({ name: 'base/lib/arm64-v8a/libprogram.so', data: so });
@@ -462,7 +504,7 @@ function buildAab({ fullscreen, pkg, label, iconPath, permissions, receivers, se
   ];
   const { zip } = writeZip(all);
   mkdirSync(outDir, { recursive: true });
-  const outPath = join(outDir, `${pkg}-release.aab`);
+  const outPath = join(outDir, `${spec.pkg}-release.aab`);
   writeFileSync(outPath, zip);
-  return { outPath, sha256: createHash('sha256').update(zip).digest('hex'), pkg, type: 'release-aab', keystore: ksPath, alias };
+  return { outPath, sha256: createHash('sha256').update(zip).digest('hex'), pkg: spec.pkg, type: 'release-aab', keystore: ksPath, alias };
 }
