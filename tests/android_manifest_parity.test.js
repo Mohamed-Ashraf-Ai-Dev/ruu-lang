@@ -11,7 +11,7 @@ import { writeManifest } from '../compiler/backend/apk/axml.js';
 import { writeManifestPb } from '../compiler/backend/apk/proto.js';
 import { CHANNEL_NEEDS, wrapperNeeds } from '../compiler/backend/apk/build_android.js';
 import { normalizePermissions, withStorageSplit, MAX_SDK, READ_MEDIA } from '../compiler/backend/apk/permissions.js';
-import { walk } from './helpers/axml-read.mjs';
+import { walk, resMap } from './helpers/axml-read.mjs';
 import { readAabManifest, flatten, aabPermissions } from './helpers/aab-manifest.mjs';
 
 const SPEC = {
@@ -56,12 +56,25 @@ test('the APK and the AAB declare the same permissions, ceilings included', () =
   assert.equal(apk.find((p) => p.name === 'android.permission.CAMERA').maxSdkVersion, undefined);
 });
 
-test('the APK and the AAB carry the same elements', () => {
-  const apkNames = walk(writeManifest(SPEC)).map((e) => e.name).sort();
-  const aabNames = flatten(readAabManifest(writeManifestPb(SPEC))).map((e) => e.name).sort();
-  assert.deepEqual(aabNames, apkNames);
-  for (const el of ['queries', 'service', 'activity', 'intent-filter', 'data']) {
-    assert.ok(apkNames.includes(el), `the APK has <${el}>`);
+// Element name plus its attribute names, in document order. Values are compared where both formats
+// encode the same thing (permissions above); this catches the other half, an attribute one writer
+// emits and the other does not - the shape of the drift that lost extractNativeLibs from the AAB.
+// Each attribute as name=id, because the id is what the platform matches an attribute by: two writers
+// that agree on names and disagree on ids ship a bundle that behaves differently from the APK.
+function shapeApk(buf) {
+  const ids = resMap(buf);
+  return walk(buf).map((e) => `${e.name}(${Object.entries(e.attrs).map(([k, v]) => `${k}=0x${(ids[v.nameIdx] ?? 0).toString(16)}`).sort().join(',')})`);
+}
+function shapeAab(root) {
+  return flatten(root).map((e) => `${e.name}(${e.attrs.map((a) => `${a.name}=0x${(a.resId ?? 0).toString(16)}`).sort().join(',')})`);
+}
+
+test('the APK and the AAB carry the same elements and the same attributes on each', () => {
+  // Structural, not a list: any attribute either writer emits and the other does not fails here,
+  // including one added later by someone editing a single writer.
+  assert.deepEqual(shapeAab(readAabManifest(writeManifestPb(SPEC))), shapeApk(writeManifest(SPEC)));
+  for (const el of ['queries', 'service', 'activity', 'intent-filter', 'data', 'uses-feature']) {
+    assert.ok(shapeApk(writeManifest(SPEC)).some((e) => e.startsWith(`${el}(`)), `the APK has <${el}>`);
   }
 });
 

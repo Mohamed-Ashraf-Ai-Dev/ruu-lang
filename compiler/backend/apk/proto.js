@@ -14,6 +14,7 @@ const lf = (f, buf) => Buffer.concat([key(f, 2), v(buf.length), buf]);    // len
 const sf = (f, s) => lf(f, Buffer.from(s, 'utf8'));                       // string field
 
 import { withStorageSplit } from './permissions.js';
+import { applicationAttributes, usesFeatures, queryIntents } from './manifest-attrs.js';
 
 const ANDROID_NS = 'http://schemas.android.com/apk/res/android';
 
@@ -77,11 +78,27 @@ export function writeManifestPb(spec) {
     }
     return elem('uses-permission', pattrs);
   });
-  const appAttrs = [];
-  if (spec.themeResId) appAttrs.push(attr(ANDROID_NS, 'theme', '@android:style/Theme.DeviceDefault.NoActionBar', A_THEME, itemRef(spec.themeResId)));
-  appAttrs.push(
-    attr(ANDROID_NS, 'label', spec.label, A_LABEL, itemStr(spec.label)));
-  if (spec.iconResId) appAttrs.push(attr(ANDROID_NS, 'icon', '@mipmap/ic_launcher', A_ICON, itemRef(spec.iconResId)));
+  // <uses-feature required="false"> and the queries intents, from the table both writers read.
+  const features = (spec.features ?? usesFeatures(spec.permissions)).map((f) =>
+    elem('uses-feature', [
+      attr(ANDROID_NS, 'name', f, A_NAME, itemStr(f)),
+      attr(ANDROID_NS, 'required', 'false', 0x0101028e, itemPrimBool(false)),
+    ]));
+  const qIntents = spec.queryIntents ?? queryIntents(spec.channels);
+  // Every <application> attribute from the same table, sorted by resource id, so the AAB and the APK
+  // carry the same declarations (manifest-attrs.js explains each one).
+  const appEntries = [];
+  if (spec.themeResId) appEntries.push({ id: A_THEME, buf: attr(ANDROID_NS, 'theme', '@android:style/Theme.DeviceDefault.NoActionBar', A_THEME, itemRef(spec.themeResId)) });
+  appEntries.push({ id: A_LABEL, buf: attr(ANDROID_NS, 'label', spec.label, A_LABEL, itemStr(spec.label)) });
+  if (spec.iconResId) appEntries.push({ id: A_ICON, buf: attr(ANDROID_NS, 'icon', '@mipmap/ic_launcher', A_ICON, itemRef(spec.iconResId)) });
+  for (const a of applicationAttributes(spec)) {
+    appEntries.push({
+      id: a.id,
+      buf: attr(ANDROID_NS, a.name, a.kind === 'bool' ? (a.value ? 'true' : 'false') : String(a.value), a.id,
+        a.kind === 'bool' ? itemPrimBool(a.value) : itemPrimInt(a.value)),
+    });
+  }
+  const appAttrs = appEntries.sort((x, y) => x.id - y.id).map((e) => e.buf);
   const action = elem('action', [attr(ANDROID_NS, 'name', 'android.intent.action.MAIN', A_NAME, itemStr('android.intent.action.MAIN'))]);
   const category = elem('category', [attr(ANDROID_NS, 'name', 'android.intent.category.LAUNCHER', A_NAME, itemStr('android.intent.category.LAUNCHER'))]);
   const intentFilter = elem('intent-filter', [], [action, category]);
@@ -135,14 +152,25 @@ export function writeManifestPb(spec) {
   }
   const application = elem('application', appAttrs, components);
   // <queries> before <application>: the packages this app may look up on Android 11+.
-  const queries = (spec.queries || []).length
-    ? [elem('queries', [], spec.queries.map((q) => elem('package', [attr(ANDROID_NS, 'name', q, A_NAME, itemStr(q))])))]
+  const queries = ((spec.queries || []).length || qIntents.length)
+    ? [elem('queries', [], [
+        ...(spec.queries || []).map((q) => elem('package', [attr(ANDROID_NS, 'name', q, A_NAME, itemStr(q))])),
+        ...qIntents.map((qi) => elem('intent', [], [
+          elem('action', [attr(ANDROID_NS, 'name', qi.action, A_NAME, itemStr(qi.action))]),
+          ...(qi.scheme || qi.mimeType
+            ? [elem('data', [
+                ...(qi.scheme ? [attr(ANDROID_NS, 'scheme', qi.scheme, A_SCHEME, itemStr(qi.scheme))] : []),
+                ...(qi.mimeType ? [attr(ANDROID_NS, 'mimeType', qi.mimeType, 0x01010026, itemStr(qi.mimeType))] : []),
+              ])]
+            : []),
+        ])),
+      ])]
     : [];
   const manifest = elem('manifest', [
     attr(null, 'package', spec.pkg, 0, itemStr(spec.pkg)),
     attr(ANDROID_NS, 'versionCode', String(spec.versionCode), A_VERSION_CODE, itemPrimInt(spec.versionCode)),
     attr(ANDROID_NS, 'versionName', spec.versionName, A_VERSION_NAME, itemStr(spec.versionName)),
-  ], [usesSdk, ...perms, ...queries, application], [['android', ANDROID_NS]]);
+  ], [usesSdk, ...perms, ...queries, ...features, application], [['android', ANDROID_NS]]);
   return lf(1, manifest); // XmlNode{element}
 }
 

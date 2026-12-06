@@ -1,0 +1,107 @@
+// The attributes and elements both manifest writers must agree on, in one place.
+//
+// The permission audit found the pattern: a declaration that is absent is invisible until a device
+// refuses it. The same audit found the writers drifting - the AAB did not emit extractNativeLibs,
+// so an installed bundle could fail to unpack its own .so files. So the shared decisions live here,
+// and axml.js (APK) and proto.js (AAB) each only encode what this file returns. A parity test walks
+// both manifests and fails on any element or attribute that only one of them carries.
+//
+// Resource ids are android.R.attr values, checked against platform-35's android.jar.
+
+export const ATTR = {
+  ENABLE_ON_BACK_INVOKED: 0x0101066c, // android:enableOnBackInvokedCallback
+  SUPPORTS_RTL: 0x010103af,           // android:supportsRtl
+  ALLOW_BACKUP: 0x01010280,           // android:allowBackup
+  LARGE_HEAP: 0x0101035a,             // android:largeHeap
+  REQUEST_LEGACY_STORAGE: 0x01010603, // android:requestLegacyExternalStorage
+  EXTRACT_NATIVE_LIBS: 0x010104ea,    // android:extractNativeLibs
+  DEBUGGABLE: 0x0101000f,             // android:debuggable
+  WINDOW_SOFT_INPUT: 0x0101022b,      // android:windowSoftInputMode
+  REQUIRED: 0x0101028e,               // android:required, on <uses-feature>
+};
+
+// <application> attributes, sorted by resource id, as {name, id, kind, value} where kind is one of
+// 'bool', 'int'. label, icon and theme stay in the writers: one encodes them as a string reference
+// and the other as a resource id, and that is a format difference, not a value difference.
+export function applicationAttributes(spec) {
+  const out = [];
+  const add = (name, id, kind, value) => out.push({ name, id, kind, value });
+
+  // Predictive back. From Android 16 (API 36) a bundle that targets 36 gets predictive back by
+  // default, and then onBackPressed is not called and KEYCODE_BACK is not dispatched at all. The
+  // wrapper implements back as onBackPressed, so without this attribute a project that raises
+  // targetSdk to 36 loses the back button with nothing failing anywhere.
+  add('enableOnBackInvokedCallback', ATTR.ENABLE_ON_BACK_INVOKED, 'bool', false);
+  // RTL by default, not as an option: an Arabic app that lays out left to right is wrong out of the
+  // box, and a default that has to be switched on is a default nobody switches on.
+  add('supportsRtl', ATTR.SUPPORTS_RTL, 'bool', true);
+  // Unpack lib/<abi>/*.so on install. Without it a library can end up never extracted and
+  // System.loadLibrary fails at run time with nothing at install time to show for it.
+  add('extractNativeLibs', ATTR.EXTRACT_NATIVE_LIBS, 'bool', true);
+  add('debuggable', ATTR.DEBUGGABLE, 'bool', spec.debuggable !== false);
+  // The app's own state following the user to a new phone is the app author's call: the platform
+  // default stays unless the project says otherwise, either way.
+  if (spec.allowBackup !== undefined) add('allowBackup', ATTR.ALLOW_BACKUP, 'bool', !!spec.allowBackup);
+  if (spec.largeHeap) add('largeHeap', ATTR.LARGE_HEAP, 'bool', true);
+  // WRITE_EXTERNAL_STORAGE is not grantable on API 29 without the legacy flag. The permission itself
+  // carries maxSdkVersion 28, so 29 is the one level where the declaration needs this to work.
+  if (hasPermission(spec.permissions, 'android.permission.WRITE_EXTERNAL_STORAGE')) {
+    add('requestLegacyExternalStorage', ATTR.REQUEST_LEGACY_STORAGE, 'bool', true);
+  }
+  if (spec.windowSoftInputMode !== undefined) add('windowSoftInputMode', ATTR.WINDOW_SOFT_INPUT, 'int', spec.windowSoftInputMode);
+
+  return out.sort((a, b) => a.id - b.id);
+}
+
+const nameOf = (p) => (typeof p === 'string' ? p : p && p.name);
+export function hasPermission(list, name) {
+  return (list || []).some((p) => nameOf(p) === name);
+}
+
+// <uses-feature android:required="false"> for the hardware a declared permission implies.
+//
+// Play filters a listing by the hardware features an app requires, and it infers requirements from
+// permissions: an app that declares CAMERA is shown only on devices with a camera. A Ruu app that
+// uses the camera when there is one, and runs without it otherwise, has to say so, or it disappears
+// from most listings. Everything here is required="false" for that reason.
+const IMPLIED_FEATURES = [
+  ['android.permission.CAMERA', ['android.hardware.camera']],
+  ['android.permission.RECORD_AUDIO', ['android.hardware.microphone']],
+  ['android.permission.ACCESS_FINE_LOCATION', ['android.hardware.location', 'android.hardware.location.gps']],
+  ['android.permission.ACCESS_COARSE_LOCATION', ['android.hardware.location']],
+];
+
+export function usesFeatures(permissions) {
+  const out = new Set();
+  for (const [perm, features] of IMPLIED_FEATURES) {
+    if (hasPermission(permissions, perm)) for (const f of features) out.add(f);
+  }
+  return [...out].sort();
+}
+
+// <queries><intent> for the implicit intents the wrapper fires.
+//
+// Package visibility on API 30+ filters implicit resolution as well as getLaunchIntentForPackage, so
+// a <package> list alone is not enough: ACTION_IMAGE_CAPTURE for camcap, GET_CONTENT for pick, SEND
+// for share and VIEW for open all resolve through the same visibility rules, and can throw
+// ActivityNotFoundException on a device that has the app.
+const CHANNEL_INTENTS = {
+  camcap: [{ action: 'android.media.action.IMAGE_CAPTURE' }],
+  pick: [{ action: 'android.intent.action.GET_CONTENT' }],
+  share: [{ action: 'android.intent.action.SEND', mimeType: 'text/plain' }],
+  open: [{ action: 'android.intent.action.VIEW', scheme: 'http' }, { action: 'android.intent.action.VIEW', scheme: 'https' }],
+};
+
+export function queryIntents(usedChannels) {
+  const out = [];
+  const seen = new Set();
+  for (const ch of usedChannels || []) {
+    for (const q of CHANNEL_INTENTS[ch] || []) {
+      const k = `${q.action}|${q.scheme || ''}|${q.mimeType || ''}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(q);
+    }
+  }
+  return out;
+}

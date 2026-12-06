@@ -48,13 +48,33 @@ export function walk(buf) {
         const raw = buf.readInt32LE(a + 8);
         const dtype = buf[a + 15];
         const data = buf.readUInt32LE(a + 16);
-        attrs[aname] = { raw: raw >= 0 ? pool[raw] : null, type: dtype, data };
+        attrs[aname] = { raw: raw >= 0 ? pool[raw] : null, type: dtype, data, nameIdx: buf.readUInt32LE(a + 4) };
       }
       elements.push({ name, attrs });
     }
     off += size;
   }
   return elements;
+}
+
+// The resource map: the resource id of the attribute whose name is the string at the same index.
+// PackageParser identifies a manifest attribute by this id, so an attribute with no id here is one
+// the platform ignores however correct its name looks.
+export function resMap(buf) {
+  let off = 8;
+  while (off + 8 <= buf.length) {
+    const type = buf.readUInt16LE(off), hsize = buf.readUInt16LE(off + 2), size = buf.readUInt32LE(off + 4);
+    if (size <= 0) break;
+    if (type === 0x0180) {
+      // The ids start at the end of the chunk header (headerSize 8) and fill the rest of the chunk.
+      const n = (size - hsize) / 4;
+      const ids = [];
+      for (let i = 0; i < n; i++) ids.push(buf.readUInt32LE(off + hsize + i * 4));
+      return ids;
+    }
+    off += size;
+  }
+  return [];
 }
 
 // One STORED entry out of an APK, by name. Returns null when it is not there.

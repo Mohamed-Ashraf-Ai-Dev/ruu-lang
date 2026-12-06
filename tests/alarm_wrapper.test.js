@@ -146,7 +146,11 @@ test('the usage scan reads the program, not the module that implements the chann
 
 test('the build passes the derived needs to both manifest encoders', () => {
   const src = readFileSync(fileURLToPath(new URL('../compiler/backend/apk/build_android.js', import.meta.url)), 'utf8');
-  assert.match(src, /const needs = wrapperNeeds\(channelUses\(programModules\)\)/);
+  // The channels the program can reach are read once and used twice: for the components the manifest
+  // needs, and for the implicit intents <queries> has to cover.
+  assert.match(src, /const used = channelUses\(programModules\);/);
+  assert.match(src, /const needs = wrapperNeeds\(used\);/);
+  assert.match(src, /channels: \[\.\.\.used\]/);
   assert.match(src, /receivers: needs\.receivers, services: needs\.services/);
   assert.match(src, /receivers, services,\n/);
 });

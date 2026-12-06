@@ -43,6 +43,7 @@ const A_THEME = 0x01010000;
 const A_LABEL = 0x01010001;
 const A_ICON = 0x01010002;
 import { withStorageSplit } from './permissions.js';
+import { applicationAttributes, usesFeatures, queryIntents } from './manifest-attrs.js';
 
 const A_NAME = 0x01010003;
 const A_DEBUGGABLE = 0x0101000f; // android:debuggable
@@ -119,7 +120,8 @@ export function writeManifest(spec) {
   const strings = [
     'manifest', 'uses-sdk', 'uses-permission', 'application', 'activity', 'intent-filter', 'action', 'category',
     'package', 'versionCode', 'versionName', 'name', 'label', 'icon', 'minSdkVersion', 'targetSdkVersion', 'exported', 'screenOrientation',
-    'receiver', 'service', 'foregroundServiceType',
+    'receiver', 'service', 'foregroundServiceType', 'uses-feature', 'required', 'intent', 'mimeType',
+    'enableOnBackInvokedCallback', 'supportsRtl', 'allowBackup', 'largeHeap', 'requestLegacyExternalStorage',
     'queries', 'data', 'configChanges', 'launchMode', 'scheme', 'host', 'pathPrefix',
     spec.pkg, spec.versionName, spec.label, spec.activity,
     'android.intent.action.MAIN', 'android.intent.category.LAUNCHER',
@@ -131,6 +133,8 @@ export function writeManifest(spec) {
     ...services.flatMap((v) => v.permission ? [v.permission] : []),
     ...perms.map((p) => p.name),
     ...(spec.queries || []),
+    ...(spec.features ?? usesFeatures(spec.permissions)),
+    ...(spec.queryIntents ?? queryIntents(spec.channels)).flatMap((q) => [q.action, q.scheme, q.mimeType].filter(Boolean)),
     ...(spec.links || []).flatMap((l) => [l.scheme, l.host, l.pathPrefix].filter(Boolean)),
     ANDROID,
   ];
@@ -138,9 +142,16 @@ export function writeManifest(spec) {
   const i = (s) => sp.idx.get(s);
   // New ids are appended so the string indices of the names already here do not move: the bytes of
   // a manifest that declares none of the new attributes stay the same.
-  const resMapIds = [A_THEME, A_NAME, A_LABEL, A_ICON, A_VERSION_CODE, A_VERSION_NAME, A_MIN_SDK, A_TARGET_SDK, A_EXPORTED, A_SCREEN_ORIENTATION, A_EXTRACT_NATIVE_LIBS, A_DEBUGGABLE, A_FOREGROUND_SERVICE_TYPE, A_CONFIG_CHANGES, A_LAUNCH_MODE, A_SCHEME, A_HOST, A_PATH_PREFIX, A_PERMISSION, A_MAX_SDK_VERSION];
-  // attribute name indices must be the first resMapIds.length strings; rebuild pool with that guarantee
-  const nameStrs = ['theme', 'name', 'label', 'icon', 'versionCode', 'versionName', 'minSdkVersion', 'targetSdkVersion', 'exported', 'screenOrientation', 'extractNativeLibs', 'debuggable', 'foregroundServiceType', 'configChanges', 'launchMode', 'scheme', 'host', 'pathPrefix', 'permission', 'maxSdkVersion'];
+  // The resource map, and the attribute names it covers, in the same order: attribute name index k is
+  // the string at nameStrs[k] and carries the resource id resMapIds[k]. PackageParser identifies a
+  // manifest attribute by that resource id and ignores one with no id, so a name that is emitted but
+  // missing here is a declaration that reads correctly and does nothing.
+  const resMapIds = [A_THEME, A_NAME, A_LABEL, A_ICON, A_VERSION_CODE, A_VERSION_NAME, A_MIN_SDK, A_TARGET_SDK, A_EXPORTED, A_SCREEN_ORIENTATION, A_EXTRACT_NATIVE_LIBS, A_DEBUGGABLE, A_FOREGROUND_SERVICE_TYPE, A_CONFIG_CHANGES, A_LAUNCH_MODE, A_SCHEME, A_HOST, A_PATH_PREFIX, A_PERMISSION, A_MAX_SDK_VERSION, 0x0101028e,
+    // The <application> attributes the audit added, then uses-feature's own; each id checked against
+    // platform-35's android.jar (manifest-attrs.js ATTR).
+    0x0101066c, 0x010103af, 0x01010280, 0x0101035a, 0x01010603, 0x0101022b];
+  const nameStrs = ['theme', 'name', 'label', 'icon', 'versionCode', 'versionName', 'minSdkVersion', 'targetSdkVersion', 'exported', 'screenOrientation', 'extractNativeLibs', 'debuggable', 'foregroundServiceType', 'configChanges', 'launchMode', 'scheme', 'host', 'pathPrefix', 'permission', 'maxSdkVersion', 'required',
+    'enableOnBackInvokedCallback', 'supportsRtl', 'allowBackup', 'largeHeap', 'requestLegacyExternalStorage', 'windowSoftInputMode'];
   const all = [...nameStrs, ...strings.filter((s) => !nameStrs.includes(s))];
   const sp2 = stringPool(all);
   const j = (s) => sp2.idx.get(s);
@@ -170,25 +181,55 @@ export function writeManifest(spec) {
   // app that is installed and callable, and the program sees "no_handler" for no reason it can see.
   // Only what the app declares: a package name built at run time cannot be listed here, and the
   // honest limit is that open_app fails for it (docs/ANDROID_PLATFORM.md says so).
-  if (spec.queries && spec.queries.length) {
+  const qIntents = spec.queryIntents ?? queryIntents(spec.channels);
+  if ((spec.queries && spec.queries.length) || qIntents.length) {
     chunks.push(startEl(j('queries'), []));
-    for (const q of spec.queries) {
+    for (const q of (spec.queries || [])) {
       chunks.push(startEl(j('package'), [A('name', j(q), T_STRING, j(q))]));
       chunks.push(endEl(j('package')));
     }
+    // Implicit intents the wrapper fires resolve through the same visibility rules, so they are
+    // declared here too (manifest-attrs.js says which ones and why).
+    for (const qi of qIntents) {
+      chunks.push(startEl(j('intent'), []));
+      chunks.push(startEl(j('action'), [A('name', j(qi.action), T_STRING, j(qi.action))]));
+      chunks.push(endEl(j('action')));
+      if (qi.scheme || qi.mimeType) {
+        const dattrs = [];
+        if (qi.scheme) dattrs.push(A('scheme', j(qi.scheme), T_STRING, j(qi.scheme)));
+        if (qi.mimeType) dattrs.push(A('mimeType', j(qi.mimeType), T_STRING, j(qi.mimeType)));
+        chunks.push(startEl(j('data'), dattrs));
+        chunks.push(endEl(j('data')));
+      }
+      chunks.push(endEl(j('intent')));
+    }
     chunks.push(endEl(j('queries')));
   }
-  const appAttrs = [];
-  if (spec.themeResId) appAttrs.push(A('theme', 0xffffffff, T_REF, spec.themeResId)); // sorted by attr id: theme (0x01010000) first
-  appAttrs.push(A('label', j(spec.label), T_STRING, j(spec.label)));
-  if (spec.iconResId) appAttrs.push(A('icon', 0xffffffff, T_REF, spec.iconResId));
+  // <uses-feature required="false">: what a declared permission implies the app needs, said out loud
+  // so Play does not filter the listing down to devices that have the hardware.
+  for (const f of (spec.features ?? usesFeatures(spec.permissions))) {
+    chunks.push(startEl(j('uses-feature'), [
+      A('name', j(f), T_STRING, j(f)),
+      A('required', 0xffffffff, T_INT_BOOL, 0),
+    ]));
+    chunks.push(endEl(j('uses-feature')));
+  }
+  // Every <application> attribute, from the one table both writers read (manifest-attrs.js), in
+  // ascending resource-id order the way aapt2 writes them.
+  const appEntries = [];
+  if (spec.themeResId) appEntries.push({ id: A_THEME, buf: A('theme', 0xffffffff, T_REF, spec.themeResId) });
+  appEntries.push({ id: A_LABEL, buf: A('label', j(spec.label), T_STRING, j(spec.label)) });
+  if (spec.iconResId) appEntries.push({ id: A_ICON, buf: A('icon', 0xffffffff, T_REF, spec.iconResId) });
+  for (const a of applicationAttributes(spec)) {
+    appEntries.push({ id: a.id, buf: A(a.name, 0xffffffff, a.kind === 'bool' ? T_INT_BOOL : T_INT_DEC, a.kind === 'bool' ? (a.value ? 0xffffffff : 0) : a.value) });
+  }
+  const appAttrs = appEntries.sort((x, y) => x.id - y.id).map((e) => e.buf);
   // extractNativeLibs=true: the installer must unpack lib/<abi>/*.so into the app's
   // lib directory. Without it an uncompressed library can end up never extracted,
   // and System.loadLibrary then fails at run time with no clue at install time.
   // debuggable=true so `adb shell run-as <pkg>` works: it is the only way to read the app's own
   // files (steps.txt, crash.txt, resp.txt) off a CI emulator. These are demo/test APKs.
-  if (spec.debuggable !== false) appAttrs.push(A('debuggable', 0xffffffff, T_INT_BOOL, 0xffffffff));
-  appAttrs.push(A('extractNativeLibs', 0xffffffff, T_INT_BOOL, 0xffffffff));
+
   chunks.push(startEl(j('application'), appAttrs));
   // Activity attributes in ascending attr-id order, the way aapt2 writes them.
   const actAttrs = [

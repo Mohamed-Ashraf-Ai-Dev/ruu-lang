@@ -745,3 +745,48 @@ unconditionally, whether or not a program schedules work: the class is in every 
 declaration that is always present cannot disagree with the dex. `exported="false"` with the
 BIND_JOB_SERVICE permission means only the platform can bind it, so a background job survives the
 app being closed without opening the service to anything else on the device.
+
+## The manifest decisions both writers make
+
+The APK (`compiler/backend/apk/axml.js`) and the AAB (`compiler/backend/apk/proto.js`) are two
+encoders over one table, `compiler/backend/apk/manifest-attrs.js`. Neither writer decides what an app
+declares; each only encodes what that file returns. The parity test compares the two manifests by
+element, by attribute name **and by the resource id each attribute carries**, because PackageParser
+identifies a manifest attribute by that id: an attribute written with a name and no id reads
+correctly in a dump and is ignored on the device.
+
+| declaration | value | why |
+| --- | --- | --- |
+| `android:enableOnBackInvokedCallback` | `false` | From Android 16 (API 36) predictive back is the default and `onBackPressed` is not called at all. The wrapper implements back as `onBackPressed`, so without this a project that raises `targetSdk` to 36 loses the back button with nothing failing anywhere. |
+| `android:supportsRtl` | `true` | Always on, not an option. An Arabic app that lays out left to right is wrong out of the box, and a default that has to be switched on is one nobody switches on. |
+| `android:extractNativeLibs` | `true` | The installer unpacks `lib/<abi>/*.so`. Without it a library can end up never extracted and `System.loadLibrary` fails at run time with nothing at install time to show for it. |
+| `android:debuggable` | `true` for `--type=debug-apk`, `false` otherwise | `adb shell run-as` is how a CI run reads the app's own files; a release build must not carry it. The same resolved value now goes to both writers, so a release bundle is not debuggable while the APK is not. |
+| `android:requestLegacyExternalStorage` | `true` only when `WRITE_EXTERNAL_STORAGE` is declared | That permission carries `maxSdkVersion="28"`, so 29 is the one level where the flag means anything. |
+| `android:allowBackup` | not written unless asked | Whether an app's state follows the user to a new phone is the app author's call. `--allow-backup` / `--no-allow-backup`, or `"allowBackup": true\|false` in `ruu.json`, states it either way; without it the platform default stands. |
+| `android:largeHeap` | not written unless asked | `--large-heap`, or `"largeHeap": true`. |
+| `android:windowSoftInputMode` | not written unless asked | `--soft-input=<mode>` takes the platform's numeric value (`0x10` is `adjustResize`), or `"windowSoftInputMode": 16` in `ruu.json`. |
+
+`<uses-feature android:required="false">` is declared for hardware a permission implies: camera,
+microphone and location. Play filters a listing by the hardware an app requires and infers it from
+permissions, so an app that uses the camera when there is one disappears from most listings unless it
+says the hardware is optional.
+
+`<queries>` carries the packages a project declares **and** one `<intent>` per implicit intent the
+program's channels can fire: `IMAGE_CAPTURE` for `camcap`, `GET_CONTENT` for `pick`, `SEND` with
+`text/plain` for `share`, `VIEW` with `http` and `https` for `open`. Package visibility filters
+implicit resolution too, so a `<package>` list alone still lets `startActivityForResult` throw
+`ActivityNotFoundException` on a device that has the app.
+
+### A permission the platform does not define
+
+`--permission=android.permission.CAMERA_` builds, installs and runs, and the app quietly lacks camera
+access forever: an unknown name is never granted and never listed in settings. The build now warns and
+names it:
+
+    warning: android.permission.CAMERA_ is not a permission the Android platform defines
+             (checked API 35); it will never be granted. Check the spelling, or drop it.
+
+It is a warning, not an error: a third-party permission (`com.example.permission.X`) is real and
+simply not in the platform list. The list is `compiler/backend/apk/platform-permissions.js`, the 316
+constants in platform-35's `android.jar`, and a test keeps it identical to
+`tests/fixtures/android-permissions-35.txt`.

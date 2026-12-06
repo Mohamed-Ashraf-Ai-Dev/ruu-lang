@@ -122,7 +122,7 @@ for (const f of flags) {
   // stray positional: the value is silently dropped and the program runs with no grant at all.
   // Refuse the space form by name instead of ignoring it.
   const VALUE_FLAGS = new Set(['--out', '--backend', '--target', '--mode', '--registry', '--rev', '--name', '--fs-root', '--link', '--jni-class', '--port', '--test-steps', '--test-timeout-ms',
-    '--net-allow', '--cap', '--allow', '--module-root', '--advisories', '--package', '--keystore', '--key-alias', '--keystore-pass-file', '--version-code', '--version-name', '--cn', '--alias', '--icon', '--permission', '--type', '--links', '--queries']);
+    '--net-allow', '--cap', '--allow', '--module-root', '--advisories', '--package', '--keystore', '--key-alias', '--keystore-pass-file', '--version-code', '--version-name', '--cn', '--alias', '--icon', '--permission', '--type', '--links', '--queries', '--soft-input', '--allow-backup', '--no-allow-backup', '--large-heap']);
   if (!f.includes('=') && VALUE_FLAGS.has(f)) {
     console.error(`ruu: ${f} needs a value, as ${f}=<value>`);
     process.exit(2);
@@ -561,7 +561,7 @@ try {
 
   if (cmd === 'build' && file === 'android') {
     const appFile = rest[2];
-    if (!appFile) { console.error('usage: ruu build android <app.ruu|project.zip> --package=<pkg> [--name=<label>] [--icon=<icon.png>] [--permission=<p> ...] [--type=debug-apk|release-apk|release-aab] [--keystore=<path>] [--key-alias=<a>] [--keystore-pass-file=<path>] [--no-fullscreen] [--report-gate] [--full-bleed] [--version-code=N] [--version-name=S] [--net-allow=host,...] [--links=scheme://host,...] [--queries=pkg,...] [--link=<lib>] [--out=<dir>]'); process.exit(2); }
+    if (!appFile) { console.error('usage: ruu build android <app.ruu|project.zip> --package=<pkg> [--name=<label>] [--icon=<icon.png>] [--permission=<p> ...] [--type=debug-apk|release-apk|release-aab] [--keystore=<path>] [--key-alias=<a>] [--keystore-pass-file=<path>] [--no-fullscreen] [--report-gate] [--full-bleed] [--version-code=N] [--version-name=S] [--net-allow=host,...] [--links=scheme://host,...] [--queries=pkg,...] [--allow-backup|--no-allow-backup] [--large-heap] [--soft-input=<mode>] [--link=<lib>] [--out=<dir>]'); process.exit(2); }
     if (appFile.endsWith('.zip')) {
       const { buildProjectZip } = await import('../compiler/backend/apk/project.js');
       try {
@@ -599,6 +599,11 @@ try {
         type: flagValue('--type') ?? bm?.type ?? undefined, fullscreen: argv.includes('--no-fullscreen') ? false : (bm?.fullscreen ?? true), keystorePath: flagValue('--keystore') ?? (bm?.keystore ? join(bdir, bm.keystore) : undefined), keyAlias: flagValue('--key-alias') ?? bm?.keyAlias ?? undefined,
         passFile: flagValue('--keystore-pass-file') ?? (bm?.keystorePassFile ? join(bdir, bm.keystorePassFile) : undefined), outDir: flagValue('--out') ?? undefined,
         links: [...(bm?.links ?? []), ...listFlags('--links')], queries: [...(bm?.queries ?? []), ...listFlags('--queries')],
+        // android:allowBackup and android:largeHeap are opt-in and android:windowSoftInputMode is a
+        // value, so each flag only sets what it names; the manifest keeps the platform default otherwise.
+        allowBackup: argv.includes('--allow-backup') ? true : (argv.includes('--no-allow-backup') ? false : bm?.allowBackup),
+        largeHeap: argv.includes('--large-heap') ? true : bm?.largeHeap,
+        windowSoftInputMode: flagValue('--soft-input') ?? bm?.windowSoftInputMode,
         compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed') || !!bm?.fullBleed, log: (m) => console.log(m),
       }));
       console.log(`apk built: ${r.outPath}`);

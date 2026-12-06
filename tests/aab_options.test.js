@@ -93,11 +93,6 @@ function protoPairs(pbBuf) {
   return out;
 }
 
-// The two application flags only the APK may carry: debuggable is what `adb shell run-as` needs on a
-// CI emulator and is never set in a bundle, and extractNativeLibs is bundletool's decision in a
-// bundle, not the manifest's.
-const APK_ONLY = new Set(['application|debuggable=bool:true', 'application|extractNativeLibs=bool:true']);
-
 test('the bundle carries the SDK range, the orientation and the theme the project asked for', async () => {
   const p = project();
   const r = await build(p, { type: 'release-aab', orientation: 'landscape', minSdk: 21, targetSdk: 33, fullBleed: true });
@@ -122,10 +117,13 @@ test('the same project produces the same manifest as an APK and as a bundle', as
     permissions: ['android.permission.INTERNET'],
     links: ['myapp://open/detail'], queries: ['com.whatsapp'],
   };
+  // Same type on both sides, so nothing is excused: a release APK and a release bundle of one project
+  // have to describe the same app attribute for attribute. (debuggable differs by type by design, and
+  // comparing a debug APK with a release bundle would have to wave it through.)
   const aab = await build(p, { ...opts, type: 'release-aab' });
-  const apk = await build(p, { ...opts, type: 'debug-apk' });
+  const apk = await build(p, { ...opts, type: 'release-apk' });
   const fromBundle = protoPairs(aabFiles(aab).get('base/manifest/AndroidManifest.xml'));
-  const fromApk = axmlPairs(apk.outPath).filter((s) => !APK_ONLY.has(s));
+  const fromApk = axmlPairs(apk.outPath);
   // Sorted multisets, not sequences: the question is whether the two manifests say the same things,
   // not whether the encoders happened to write the attributes in the same order.
   assert.deepEqual(fromBundle.sort(), fromApk.sort(),
@@ -137,6 +135,26 @@ test('the same project produces the same manifest as an APK and as a bundle', as
     assert.ok(fromBundle.includes(s), `the bundle manifest has ${s}`);
     assert.ok(fromApk.includes(s), `the APK manifest has ${s}`);
   }
+});
+
+test('a permission the platform does not define is named in a warning, and the build still succeeds', async () => {
+  // A misspelt permission is never granted, never listed in settings, and fails neither the build nor
+  // the install: the app quietly lacks the access someone asked for. Naming it is the only signal.
+  const p = project();
+  const lines = [];
+  const r = await buildAndroid(androidBuildArgs({
+    appFile: p.appFile, pkg: 'dev.ruu.aabopts', label: 'AabOpts', iconPath: p.icon,
+    outDir: join(p.dir, 'out'), keystorePath: p.ks, ...stubBuild(p),
+    permissions: ['android.permission.CAMERA', 'android.permission.CAMERA_'],
+    log: (m) => lines.push(m),
+  }));
+  assert.ok(r.outPath, 'the build still produces an APK');
+  const warn = lines.find((l) => l.includes('android.permission.CAMERA_'));
+  assert.ok(warn, 'the warning names the unknown permission');
+  assert.match(warn, /^warning: android\.permission\.CAMERA_ is not a permission/);
+  assert.equal(lines.filter((l) => l.includes('is not a permission')).length, 1, 'and names it once');
+  // A real permission next to it is not reported.
+  assert.ok(!lines.some((l) => l.includes('warning: android.permission.CAMERA ')), 'a known permission is not warned about');
 });
 
 test('a project that asks for nothing gets the documented defaults in both outputs', async () => {

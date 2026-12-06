@@ -16,6 +16,7 @@ import { resolve } from 'node:path';
 import { blank } from '../../audit/native-use.js';
 import { writeManifestPb, writeResourcesPb, bundleConfigPb } from './proto.js';
 import { jarSign } from './jar_sign.js';
+import { KNOWN_PERMISSIONS } from './platform-permissions.js';
 
 // The wrapper's own Java package. It never changes: the activity is declared in the
 // manifest by this full class name and the .so exports Java_dev_ruu_app0_Program_run,
@@ -218,6 +219,11 @@ export function androidBuildArgs(raw) {
     link: raw.link ?? [],
     links: raw.links ?? [],
     queries: raw.queries ?? [],
+    // android:allowBackup, android:largeHeap and android:windowSoftInputMode are opt-in: a Ruu app
+    // ships without them unless the project asks, so the platform default stands (manifest-attrs.js).
+    allowBackup: raw.allowBackup,
+    largeHeap: raw.largeHeap,
+    windowSoftInputMode: raw.windowSoftInputMode,
     outDir: raw.outDir ?? 'build',
     compileFileToIr: raw.compileFileToIr,
     getBackend: raw.getBackend,
@@ -374,6 +380,12 @@ export function manifestSpec(raw) {
     queries: raw.queries ?? [],
     receivers: raw.receivers ?? [],
     services: raw.services ?? [],
+    // Which channels the program can reach; manifest-attrs.js turns that into <queries><intent> and
+    // <uses-feature> entries.
+    channels: raw.channels ?? [],
+    allowBackup: raw.allowBackup,
+    largeHeap: raw.largeHeap,
+    windowSoftInputMode: raw.windowSoftInputMode,
     orientation: raw.orientation ?? null,
     minSdk: raw.minSdk,
     // RUU_TARGET_SDK is the only way to move the target SDK, so it is read in one place: both
@@ -457,9 +469,21 @@ export async function buildAndroid(opts) {
 
   // Permissions and components follow usage: what the program can actually call decides what the
   // manifest declares. An app that never sets an alarm ships without an alarm permission.
-  const needs = wrapperNeeds(channelUses(programModules));
+  const used = channelUses(programModules);
+  const needs = wrapperNeeds(used);
   const allPerms = [...new Set([...permissions, ...needs.permissions])];
   if (needs.permissions.length) log?.(`manifest: ${needs.permissions.join(', ')} (from the channel calls this program can reach)`);
+  // A name the platform does not define is not a permission: it is never granted, never listed in
+  // settings, and it fails neither the build nor the install, so the app just quietly lacks the
+  // access someone thought they asked for. Warn and name it. Not an error: a third-party permission
+  // (com.example.permission.X) is real and simply unknown to this list.
+  const unknownPerms = allPerms.filter((p) => {
+    const name = typeof p === 'string' ? p : p?.name;
+    return name && name.startsWith('android.permission.') && !KNOWN_PERMISSIONS.has(name);
+  }).map((p) => (typeof p === 'string' ? p : p.name));
+  for (const name of unknownPerms) {
+    log?.(`warning: ${name} is not a permission the Android platform defines (checked API ${targetSdk ?? 35}); it will never be granted. Check the spelling, or drop it.`);
+  }
   const deepLinks = parseLinks(links);
   const openQueries = parseQueries(queries);
   if (deepLinks.length) log?.(`manifest: deep links ${deepLinks.map((l) => `${l.scheme}://${l.host ?? '*'}`).join(', ')} (launchMode singleTop)`);
@@ -468,13 +492,19 @@ export async function buildAndroid(opts) {
     pkg, versionCode, versionName, label: label ?? pkg, iconPath, fullscreen, orientation, minSdk, targetSdk,
     permissions: allPerms, receivers: needs.receivers, services: needs.services,
     links: deepLinks, queries: openQueries,
+    // The channels this program can reach decide which implicit intents the <queries> element has to
+    // cover: package visibility filters implicit resolution too (manifest-attrs.js).
+    channels: [...used],
   });
   // A release APK must not be debuggable: a debugger can attach to it and `adb shell run-as`
   // can read its private data, and Play refuses it. A debug APK must stay debuggable, because
   // run-as is the only way to read an app's own files off a CI emulator.
-  const manifest = writeManifest({ ...spec, debuggable: type === 'debug-apk' });
+  // The same resolved spec goes to both writers: buildAab used to get the unresolved one, so a
+  // release bundle carried debuggable=true while the APK of the same project did not.
+  const resolved = { ...spec, debuggable: type === 'debug-apk' };
+  const manifest = writeManifest(resolved);
 
-  if (type === 'release-aab') return buildAab({ spec, iconPath, fullBleed, gate, dex, sos: soFiles, keystorePath, keyAlias, passFile, outDir, log });
+  if (type === 'release-aab') return buildAab({ spec: resolved, iconPath, fullBleed, gate, dex, sos: soFiles, keystorePath, keyAlias, passFile, outDir, log });
 
   const entries = [{ name: 'AndroidManifest.xml', data: manifest, align: 4 }];
   entries.push({ name: 'classes.dex', data: dex, align: 4 });

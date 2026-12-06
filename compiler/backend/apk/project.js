@@ -87,7 +87,7 @@ export function readZip(buf, limits = {}) {
   return files;
 }
 
-const KNOWN_KEYS = new Set(['name', 'package', 'version', 'versionCode', 'versionName', 'entry', 'icon', 'permissions', 'fullscreen', 'fullBleed', 'orientation', 'caps', 'minSdk', 'targetSdk', 'sign', 'keystore', 'keyAlias', 'keystorePassFile', 'type', 'links', 'queries']);
+const KNOWN_KEYS = new Set(['name', 'package', 'version', 'versionCode', 'versionName', 'entry', 'icon', 'permissions', 'fullscreen', 'fullBleed', 'orientation', 'caps', 'minSdk', 'targetSdk', 'sign', 'keystore', 'keyAlias', 'keystorePassFile', 'type', 'links', 'queries', 'allowBackup', 'largeHeap', 'windowSoftInputMode']);
 const PKG_RE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
 
 
@@ -120,6 +120,11 @@ export function parseManifest(text, zipName) {
     type: m.type ?? null,
     links: m.links ?? [],
     queries: m.queries ?? [],
+    // Left undefined unless the project says: the manifest then carries the platform default rather
+    // than a value Ruu picked (manifest-attrs.js).
+    allowBackup: m.allowBackup,
+    largeHeap: m.largeHeap,
+    windowSoftInputMode: m.windowSoftInputMode,
   };
   if (typeof out.label !== 'string' || !out.label) fail('manifest.bad_name', '"name" must be a non-empty string');
   if (typeof out.pkg !== 'string' || !PKG_RE.test(out.pkg)) fail('manifest.bad_package', `"package" '${out.pkg}' is not a valid Java package name (like dev.example.app)`);
@@ -214,6 +219,7 @@ export async function buildProjectZip(opts) {
     capabilityErrors: opts.capabilityErrors, loadFile: opts.loadFile,
     netAllow: opts.netAllow ?? [], link: opts.link ?? [], gate: !!opts.gate, fullBleed: !!(opts.fullBleed || m.fullBleed),
     links: (opts.links && opts.links.length ? opts.links : m.links), queries: (opts.queries && opts.queries.length ? opts.queries : m.queries),
+    allowBackup: m.allowBackup, largeHeap: m.largeHeap, windowSoftInputMode: m.windowSoftInputMode,
     capList: () => m.caps, log,
   }));
   } catch (e) { wrapBuildError(e); }
