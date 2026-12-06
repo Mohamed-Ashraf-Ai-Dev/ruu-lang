@@ -48,6 +48,9 @@ import * as text from './text.js';
 import * as sqlite from './sqlite.js';
 import * as reflect from './reflect.js';
 import * as wasm from './wasm.js';
+import * as float from './float.js';
+import * as path from './path.js';
+import * as rand from './rand.js';
 import { readFileSync } from 'node:fs';
 import { err } from './values.js';
 
@@ -70,10 +73,13 @@ export const MODULES = Object.freeze([
   './text.js',
   './sqlite.js',
   './reflect.js',
+  './float.js',
+  './path.js',
+  './rand.js',
   './wasm.js',
 ]);
 
-const LOADED = [core, collections, math, string, io, filesystem, time, json, binary, testing, os, processMod, ffi, network, image, text, sqlite, reflect, wasm];
+const LOADED = [core, collections, math, string, io, filesystem, time, json, binary, testing, os, processMod, ffi, network, image, text, sqlite, reflect, wasm, float, path, rand];
 
 function stdinReader() {
   // Only used when the registry is not given a reader: read the process's stdin

@@ -3853,3 +3853,266 @@ export async function runEntry(fn, url, isAsync=false, initialize=null) {
 }
 
 export function globalRead(value,name,where,ready){if(!ready)trap('init',`module var '${name}' read before initialization`,where);return value;}
+
+// ---- float::, path:: and rand:: ----
+//
+// The three modules added after 0.7.0. float:: is the IEEE-754 surface: total, NaN
+// propagating, and the same values the native runtime gets from its libm. path:: is lexical
+// and speaks the forward-slash form on every platform. rand:: is xoshiro256** seeded through
+// splitmix64, the same generator and the same sequence as std/rand.js and the native runtime.
+
+const fnum = (v, what = 'value') => {
+  if (typeof v !== 'number') throw new BadArg('std::bad_arg', `${what} must be a float64`);
+  return v;
+};
+const plainValue = (r, name, where) => {
+  if (r && r.$e === 'Result' && r.tag === 'Err') {
+    const f = r.vals[0].f;
+    trap('std', `${name}: ${f.message} (${f.code})`, where);
+  }
+  return r;
+};
+const cpow = (x, y) => {
+  if (y === 0) return 1;
+  if (x === 1) return 1;
+  if (x === -1 && !Number.isFinite(y)) return 1;
+  return Math.pow(x, y);
+};
+const roundHalfAway = (x) => (!Number.isFinite(x) ? x : x < 0 ? -Math.round(-x) : Math.round(x));
+const roundHalfEven = (x) => {
+  if (!Number.isFinite(x)) return x;
+  const f = Math.floor(x);
+  const d = x - f;
+  if (d > 0.5) return f + 1;
+  if (d < 0.5) return f;
+  return f % 2 === 0 ? f : f + 1;
+};
+
+const floatTable = {
+  'float::pi': safeNative(() => Math.PI),
+  'float::e': safeNative(() => Math.E),
+  'float::epsilon': safeNative(() => Number.EPSILON),
+  'float::max_value': safeNative(() => Number.MAX_VALUE),
+  'float::min_positive': safeNative(() => Number.MIN_VALUE),
+  'float::infinity': safeNative(() => Infinity),
+  'float::nan': safeNative(() => NaN),
+  'float::is_nan': safeNative((x) => Number.isNaN(fnum(x))),
+  'float::is_finite': safeNative((x) => Number.isFinite(fnum(x))),
+  'float::is_infinite': safeNative((x) => { const v = fnum(x); return !Number.isNaN(v) && !Number.isFinite(v); }),
+  'float::sign': safeNative((x) => {
+    const v = fnum(x);
+    if (Number.isNaN(v)) return v;
+    return v > 0 ? 1 : v < 0 ? -1 : v;
+  }),
+  'float::abs': safeNative((x) => Math.abs(fnum(x))),
+  'float::floor': safeNative((x) => Math.floor(fnum(x))),
+  'float::ceil': safeNative((x) => Math.ceil(fnum(x))),
+  'float::trunc': safeNative((x) => Math.trunc(fnum(x))),
+  'float::round': safeNative((x) => roundHalfAway(fnum(x))),
+  'float::round_half_even': safeNative((x) => roundHalfEven(fnum(x))),
+  'float::fract': safeNative((x) => { const v = fnum(x); return v - Math.trunc(v); }),
+  'float::sqrt': safeNative((x) => Math.sqrt(fnum(x))),
+  'float::cbrt': safeNative((x) => Math.cbrt(fnum(x))),
+  'float::hypot': safeNative((a, b) => Math.hypot(fnum(a), fnum(b))),
+  'float::pow': safeNative((a, b) => cpow(fnum(a), fnum(b))),
+  'float::sin': safeNative((x) => Math.sin(fnum(x))),
+  'float::cos': safeNative((x) => Math.cos(fnum(x))),
+  'float::tan': safeNative((x) => Math.tan(fnum(x))),
+  'float::asin': safeNative((x) => Math.asin(fnum(x))),
+  'float::acos': safeNative((x) => Math.acos(fnum(x))),
+  'float::atan': safeNative((x) => Math.atan(fnum(x))),
+  'float::atan2': safeNative((y, x) => Math.atan2(fnum(y), fnum(x))),
+  'float::deg_to_rad': safeNative((d) => fnum(d) * (Math.PI / 180)),
+  'float::rad_to_deg': safeNative((r) => fnum(r) * (180 / Math.PI)),
+  'float::exp': safeNative((x) => Math.exp(fnum(x))),
+  'float::exp2': safeNative((x) => cpow(2, fnum(x))),
+  'float::ln': safeNative((x) => Math.log(fnum(x))),
+  'float::log2': safeNative((x) => Math.log2(fnum(x))),
+  'float::log10': safeNative((x) => Math.log10(fnum(x))),
+  'float::lerp': safeNative((a, b, t) => {
+    const x = fnum(a, 'a'), y = fnum(b, 'b'), u = fnum(t, 't');
+    return x + (y - x) * u;
+  }),
+  'float::clamp': safeNative((x, lo, hi) => {
+    const v = fnum(x), l = fnum(lo, 'low'), h = fnum(hi, 'high');
+    if (l > h) return NaN;
+    return v < l ? l : v > h ? h : v;
+  }),
+};
+export function floatCall(name, args, where) {
+  const fn = floatTable[name];
+  if (!fn) throw new Error(`no implementation for ${name}`);
+  return plainValue(fn(...args.map(deref)), name, where);
+}
+
+const fileNameSpan = (p) => {
+  let e = p.length;
+  while (e > 0 && p[e - 1] === '/') e--;
+  let s = e;
+  while (s > 0 && p[s - 1] !== '/') s--;
+  return [s, e];
+};
+const extSpan = (p) => {
+  const [s, e] = fileNameSpan(p);
+  let dot = e;
+  for (let i = e; i > s; i--) if (p[i - 1] === '.') { dot = i - 1; break; }
+  if (dot === e || dot === s || dot + 1 === e) return [0, 0];
+  return [dot + 1, e];
+};
+const pathNormalize = (p) => {
+  const abs = p.startsWith('/');
+  const out = [];
+  for (const part of p.split('/')) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') {
+      if (out.length > 0 && out[out.length - 1] !== '..') { out.pop(); continue; }
+      if (abs) continue;
+      out.push('..');
+      continue;
+    }
+    out.push(part);
+  }
+  const body = out.join('/');
+  if (abs) return '/' + body;
+  return body === '' ? '.' : body;
+};
+const pathParent = (p) => {
+  let e = p.length;
+  while (e > 0 && p[e - 1] === '/') e--;
+  if (e === 0) return p.length > 0 ? '/' : '.';
+  let s = e;
+  while (s > 0 && p[s - 1] !== '/') s--;
+  if (s === 0) return '.';
+  let t = s;
+  while (t > 0 && p[t - 1] === '/') t--;
+  return t === 0 ? '/' : p.slice(0, t);
+};
+
+const pathTable = {
+  'path::separator': safeNative(() => (typeof process !== 'undefined' && process.platform === 'win32' ? '\\' : '/')),
+  'path::is_absolute': safeNative((p) => checkStr(p).startsWith('/')),
+  'path::normalize': safeNative((p) => pathNormalize(checkStr(p))),
+  'path::file_name': safeNative((p) => {
+    const [s, e] = fileNameSpan(checkStr(p));
+    return p.slice(s, e);
+  }),
+  'path::extension': safeNative((p) => {
+    const [s, e] = extSpan(checkStr(p));
+    return s === e ? '' : p.slice(s, e);
+  }),
+  'path::stem': safeNative((p) => {
+    checkStr(p);
+    const [s, e] = fileNameSpan(p);
+    const [xs] = extSpan(p);
+    return p.slice(s, xs > 0 ? xs - 1 : e);
+  }),
+  'path::parent': safeNative((p) => pathParent(checkStr(p))),
+  'path::with_extension': safeNative((p, ext) => {
+    checkStr(p);
+    let x = checkStr(ext, 'extension');
+    if (x.startsWith('.')) x = x.slice(1);
+    const [, e] = fileNameSpan(p);
+    const [xs] = extSpan(p);
+    const stemEnd = xs > 0 ? xs - 1 : e;
+    const head = p.slice(0, stemEnd);
+    return x === '' ? head : head + '.' + x;
+  }),
+  'path::components': safeNative((p) => {
+    const n = pathNormalize(checkStr(p));
+    if (n === '.') return { $vec: [] };
+    if (n === '/') return { $vec: ['/'] };
+    const abs = n.startsWith('/');
+    const parts = n.split('/').filter((x) => x !== '');
+    return { $vec: abs ? ['/', ...parts] : parts };
+  }),
+};
+export function pathCall(name, args, where) {
+  const fn = pathTable[name];
+  if (!fn) throw new Error(`no implementation for ${name}`);
+  return plainValue(fn(...args.map(deref)), name, where);
+}
+
+const R64 = (1n << 64n) - 1n;
+const R2_64 = 1n << 64n;
+const rotl64 = (x, k) => ((x << k) | (x >> (64n - k))) & R64;
+const randState = [0n, 0n, 0n, 0n];
+let randSeeded = false;
+function randSeedState(seed) {
+  let x = BigInt.asUintN(64, seed);
+  for (let i = 0; i < 4; i++) {
+    x = (x + 0x9E3779B97F4A7C15n) & R64;
+    let z = x;
+    z = ((z ^ (z >> 30n)) * 0xBF58476D1CE4E5B9n) & R64;
+    z = ((z ^ (z >> 27n)) * 0x94D049BB133111EBn) & R64;
+    randState[i] = z ^ (z >> 31n);
+  }
+  randSeeded = true;
+}
+function randOsSeed() {
+  const b = new Uint8Array(8);
+  if (typeof globalThis !== 'undefined' && globalThis.crypto && typeof globalThis.crypto.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(b);
+  } else {
+    for (let i = 0; i < 8; i++) b[i] = Math.floor(Math.random() * 256);
+  }
+  let v = 0n;
+  for (let i = 7; i >= 0; i--) v = (v << 8n) | BigInt(b[i]);
+  return v;
+}
+function randNext() {
+  if (!randSeeded) randSeedState(randOsSeed());
+  const result = (rotl64((randState[1] * 5n) & R64, 7n) * 9n) & R64;
+  const t = (randState[1] << 17n) & R64;
+  randState[2] ^= randState[0];
+  randState[3] ^= randState[1];
+  randState[1] ^= randState[2];
+  randState[0] ^= randState[3];
+  randState[2] ^= t;
+  randState[3] = rotl64(randState[3], 45n);
+  return result;
+}
+function randUniform(range) {
+  if (range === R2_64) return randNext();
+  const limit = R2_64 - (R2_64 % range);
+  for (;;) {
+    const x = randNext();
+    if (x < limit) return x % range;
+  }
+}
+const intArg = (v, what = 'value') => {
+  if (typeof v !== 'bigint') throw new BadArg('std::bad_arg', `${what} must be an int64`);
+  return v;
+};
+
+const randTable = {
+  'rand::seed': safeNative((s) => { randSeedState(intArg(s, 'seed')); }),
+  'rand::int_in': safeNative((lo, hi) => {
+    const a = intArg(lo, 'low'), b = intArg(hi, 'high');
+    if (a > b) return errRes('std::bad_arg', `int_in needs low <= high, got ${a} > ${b}`);
+    return okRes(a + randUniform(b - a + 1n));
+  }),
+  'rand::pick': safeNative((n) => {
+    const k = intArg(n, 'count');
+    if (k <= 0n) return errRes('std::bad_arg', `pick needs a count above zero, got ${k}`);
+    return okRes(randUniform(k));
+  }),
+  'rand::float01': safeNative(() => Number(randNext() >> 11n) / 9007199254740992),
+  'rand::bool': safeNative(() => (randNext() & 1n) === 1n),
+  'rand::shuffle_int': safeNative((v) => {
+    const items = v && v.$vec ? v.$vec : null;
+    if (!items) throw new BadArg('std::bad_arg', 'shuffle_int needs a Vec<int64>');
+    const out = items.slice();
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Number(randUniform(BigInt(i + 1)));
+      const t = out[i]; out[i] = out[j]; out[j] = t;
+    }
+    return { $vec: out };
+  }),
+};
+const RAND_RESULT = new Set(['rand::int_in', 'rand::pick']);
+export function randCall(name, args, where) {
+  const fn = randTable[name];
+  if (!fn) throw new Error(`no implementation for ${name}`);
+  const r = fn(...args.map(deref));
+  return RAND_RESULT.has(name) ? r : plainValue(r, name, where);
+}

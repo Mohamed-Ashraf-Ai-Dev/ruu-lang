@@ -29,6 +29,13 @@ const SKIP = /^(fs::|io::|time::now|crypto::|testing::|wasm::)/;
 // program wraps those calls instead of skipping them: the differential still covers them.
 const UNSAFE = /^ffi::(open|sym|close|call_i64|call_f64)$/;
 const gate = (n, call) => (UNSAFE.test(n) ? `unsafe { ${call} }` : call);
+// rand:: draws from one global stream, so an unseeded call has no fixed answer to compare:
+// tests/fixtures/std_llvm/rand_seeded.ruu covers it with a seed. The float functions that call
+// the host libm can differ in the last bit between the JavaScript engine's libm and the native
+// one (docs/STDLIB.md, "float"), so that fixture compares them with scaled digits instead of
+// byte for byte here.
+const NONDETERMINISTIC = /^rand::/;
+const HOST_LIBM = /^float::(sin|cos|tan|asin|acos|atan|atan2|exp|exp2|ln|log2|log10|pow|cbrt|hypot)$/;
 const names = Object.keys(SIGNATURES).filter((n) => !SKIP.test(n) && SIGNATURES[n].params.map(String).every((p) => LITS[p]));
 
 const dir = mkdtempSync(join(tmpdir(), 'std-diff-'));
@@ -41,6 +48,7 @@ test('the generator covers a meaningful share of the std surface', () => {
 test('interpreter and js agree on every generated std call', () => {
   const bad = [];
   for (const n of names) {
+    if (NONDETERMINISTIC.test(n) || HOST_LIBM.test(n)) continue;
     const ps = SIGNATURES[n].params.map(String);
     const calls = [...new Set([0, 1, 2, 3].map((k) => gate(n, `${n}(${ps.map((p) => LITS[p][k % LITS[p].length]).join(', ')})`)))];
     const src = `fn main() {\n  let v1: Vec<int64> = Vec::from([5, 2, 9, 2]);\n  let v0: Vec<int64> = Vec::new();\n  let s1: Vec<string> = Vec::from(["b", "a", "c"]);\n  let s0: Vec<string> = Vec::new();\n${calls.map((c) => `  print(to_string(${c}));`).join('\n')}\n}\n`;
@@ -65,6 +73,16 @@ test('interpreter and js agree on every generated std call', () => {
 // native, never lowered to something else. The lowering takes the names below; when one more
 // is added, it must leave this list on purpose (move it to the accepted set below).
 const ACCEPTED_BY_LLVM = new Set([
+  // float, path and rand are lowered by the same runtime the interpreter and js use.
+  'float::pi', 'float::e', 'float::epsilon', 'float::max_value', 'float::min_positive', 'float::infinity',
+  'float::nan', 'float::is_nan', 'float::is_finite', 'float::is_infinite', 'float::sign', 'float::abs',
+  'float::floor', 'float::ceil', 'float::trunc', 'float::round', 'float::round_half_even', 'float::fract',
+  'float::sqrt', 'float::cbrt', 'float::hypot', 'float::pow', 'float::sin', 'float::cos', 'float::tan',
+  'float::asin', 'float::acos', 'float::atan', 'float::atan2', 'float::deg_to_rad', 'float::rad_to_deg',
+  'float::exp', 'float::exp2', 'float::ln', 'float::log2', 'float::log10', 'float::lerp', 'float::clamp',
+  'path::separator', 'path::is_absolute', 'path::normalize', 'path::file_name', 'path::extension', 'path::stem',
+  'path::parent', 'path::with_extension', 'path::components',
+  'rand::seed', 'rand::int_in', 'rand::pick', 'rand::float01', 'rand::bool', 'rand::shuffle_int',
   'math::abs_int', 'math::sign_int', 'math::min_int', 'math::max_int', 'math::min_float', 'math::max_float',
   'math::clamp_int', 'math::pow_int', 'math::is_even', 'math::is_odd', 'math::gcd', 'math::lcm',
   'math::div_floor', 'math::div_ceil', 'math::div_trunc', 'math::div_euclid', 'math::rem_trunc',
@@ -105,7 +123,9 @@ test('llvm and wasm refuse each std native they do not implement, located and by
     // A Map or StrSet has no text form on llvm, so the two constructors are probed through their length.
     const call = gate(n, `${n}(${ps.map((p) => LITS[p][0]).join(', ')})`);
     const shown = n === 'collections::map_new' ? `collections::map_len(${call})` : n === 'collections::set_new' ? `collections::set_len(${call})` : n === 'collections::smap_new' ? `collections::smap_len(${call})` : call;
-    const src = `fn main() {\n  let v1: Vec<int64> = Vec::from([5, 2]);\n  let s1: Vec<string> = Vec::from(["b"]);\n  print(to_string(${shown}));\n}\n`;
+    // A call that answers unit has nothing to print, so it stands as its own statement.
+    const printIt = SIGNATURES[n].ret === '()' ? `${call};\n  print("called");` : `print(to_string(${shown}));`;
+    const src = `fn main() {\n  let v1: Vec<int64> = Vec::from([5, 2]);\n  let s1: Vec<string> = Vec::from(["b"]);\n  ${printIt}\n}\n`;
     const f = join(dir, 'q.ruu');
     writeFileSync(f, src);
     const { optimized } = compileFileToIr(f);

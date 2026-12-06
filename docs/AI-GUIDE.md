@@ -244,7 +244,9 @@ Conventions that surprise people:
 | `fs` | `read_text`, `write_text`, `append_text`, `exists`, `list_dir`, `size`, `create_dir_all` (needs `--fs-root=<dir>`) |
 | `string` | `byte_len`, `to_upper`, `to_lower`, `trim`, `split`, `join`, `pad_left`, `replace`, `find` (returns `?uint64`), `slice` (returns `Result<string>`), `starts_with`, `contains` |
 | `colls` / `Vec<T>` | `push`, `pop`, `get`, `set`, `len`, `sort`, maps and sets |
-| `math` / `fmath` | integer and float maths, `pow`, rounding, `min`/`max` |
+| `math` / `float` / `fmath` | `math`: exact integer and decimal maths, `pow`, rounding, `min`/`max`; `float`: the IEEE-754 surface (`sin`, `exp`, `ln`, `hypot`, `round_half_even`, ...), total, NaN in and NaN out; `fmath`: the same idea as plain Ruu source |
+| `path` | lexical paths: `normalize`, `file_name`, `extension`, `stem`, `parent`, `with_extension`, `components` |
+| `rand` | a seedable generator: `seed`, `int_in`, `pick`, `float01`, `bool`, `shuffle_int` (not for secrets; use `crypto`) |
 | `time` | `now_ms`, sleep, formatting |
 | `json` | parse and build JSON values |
 | `crypto` | sha256/512, sha3, blake2b, hmac, aead, argon2id, `random_secret`, hex |

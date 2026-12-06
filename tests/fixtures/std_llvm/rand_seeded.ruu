@@ -1,0 +1,21 @@
+// rand::, the same seeded sequence on every backend (xoshiro256** seeded through splitmix64).
+fn main() {
+  rand::seed(42);
+  let a: int64 = core::unwrap_or(rand::int_in(0, 99), -1);
+  let b: int64 = core::unwrap_or(rand::int_in(0, 99), -1);
+  let c: int64 = core::unwrap_or(rand::int_in(0, 99), -1);
+  print(to_string(a) + " " + to_string(b) + " " + to_string(c));
+  print(to_string(rand::bool()) + to_string(rand::bool()) + to_string(rand::bool()));
+  print(to_string(rand::float01()));
+  print(to_string(core::unwrap_or(rand::pick(10), -1)));
+  print(to_string(rand::shuffle_int(Vec::from([1, 2, 3, 4, 5, 6, 7, 8]))));
+  rand::seed(42);
+  print(to_string(core::unwrap_or(rand::int_in(0, 99), -1)));
+  rand::seed(7);
+  print(to_string(core::unwrap_or(rand::int_in(-5, 5), 99)) + " " + to_string(core::unwrap_or(rand::int_in(-5, 5), 99)));
+  print(to_string(core::unwrap_or(rand::int_in(-9223372036854775807 - 1, 9223372036854775807), 0) != 0));
+  match rand::int_in(5, 1) { Ok(_) => { print("no error"); } Err(e) => { print(e.code); } }
+  match rand::pick(0) { Ok(_) => { print("no error"); } Err(e) => { print(e.code); } }
+  let u: float64 = rand::float01();
+  print(to_string(u >= 0.0) + to_string(u < 1.0));
+}

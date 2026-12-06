@@ -1287,6 +1287,18 @@ class Generator {
         const args = `[${e.args.map((a) => this.expr(a)).join(', ')}]`;
         return `R.mathCall(${JSON.stringify(t.native)}, ${args}, ${this.where(e.callee)})`;
       }
+      if (t.native.startsWith('float::')) {
+        const args = `[${e.args.map((a) => this.expr(a)).join(', ')}]`;
+        return `R.floatCall(${JSON.stringify(t.native)}, ${args}, ${this.where(e.callee)})`;
+      }
+      if (t.native.startsWith('path::')) {
+        const args = `[${e.args.map((a) => this.expr(a)).join(', ')}]`;
+        return `R.pathCall(${JSON.stringify(t.native)}, ${args}, ${this.where(e.callee)})`;
+      }
+      if (t.native.startsWith('rand::')) {
+        const args = `[${e.args.map((a) => this.expr(a)).join(', ')}]`;
+        return `R.randCall(${JSON.stringify(t.native)}, ${args}, ${this.where(e.callee)})`;
+      }
       if (t.native.startsWith('binary::')) {
         const args = `[${e.args.map((a) => this.expr(a)).join(', ')}]`;
         return `R.binCall(${JSON.stringify(t.native)}, ${args}, ${this.where(e.callee)})`;
@@ -1414,6 +1426,9 @@ class Generator {
       if (String(t.fn).startsWith('img::') || String(t.fn).startsWith('text::') || String(t.fn).startsWith('sql::') || String(t.fn).startsWith('ffi::')) return `R.nativeCall(${JSON.stringify(t.fn)}, ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('testing::')) return `R.testingCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('string::')) return `R.strCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
+      if (String(t.fn).startsWith('float::')) return `R.floatCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
+      if (String(t.fn).startsWith('path::')) return `R.pathCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
+      if (String(t.fn).startsWith('rand::')) return `R.randCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('collections::')) return `R.collCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
       // Not a compiled function, so the callee is a value: a parameter, a local, a field.
       const c = e.callee;

@@ -1,0 +1,19 @@
+// path::, lexical paths in the forward-slash form.
+fn main() {
+  let ps: Vec<string> = Vec::from(["", "/", "//", "a/", ".", "..", "/../..", "a/./b/../c", "a.b.c", ".bashrc", "a.", "a/b/", "/a//b/", "x/y.tar.gz"]);
+  for p in &ps {
+    print("[" + p + "] norm=" + path::normalize(p) + " name=" + path::file_name(p) + " ext=" + path::extension(p) + " stem=" + path::stem(p) + " parent=" + path::parent(p) + " abs=" + to_string(path::is_absolute(p)));
+  }
+  print(path::with_extension("a/b", "txt"));
+  print(path::with_extension("a/b.tar.gz", ".txt"));
+  print(path::with_extension("a/b.txt", ""));
+  print(path::with_extension(".bashrc", "txt"));
+  print(path::with_extension("/a/b", ""));
+  print(to_string(path::components("")));
+  print(to_string(path::components(".")));
+  print(to_string(path::components("a/../..")));
+  print(to_string(path::components("/")));
+  print(to_string(path::components("/a/b/./c")));
+  print(to_string(path::components("a//b")));
+  print(to_string(path::separator() == "/"));
+}

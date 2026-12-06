@@ -6,8 +6,8 @@ Both parts are wired into the compiler and callable from Ruu source:
 
 1. **`crypto::*` and `Vec<T>`** are natives, implemented in `std/crypto.js` and `std/vec.js`
    and reached from the interpreter through its native table.
-2. **Eighteen modules in `std/`** (core, collections, math, string, io, os, process, ffi, filesystem, network,
-   reflect, time, json, binary, testing, wasm) are JavaScript modules registered through one interface. The checker
+2. **Twenty-one modules in `std/`** (core, collections, math, float, string, io, os, process, ffi, filesystem,
+   network, reflect, time, json, binary, testing, path, rand, wasm) are JavaScript modules registered through one interface. The checker
    takes their signatures from `std/signatures.js`, the interpreter takes their
    implementations from `std/registry.js`, and the types they name (`Result`, `StdError`,
    `JsonValue`, `Map`, `StrMap`, `StrSet`) come from `std/prelude.js`. Nothing has to be imported:
@@ -136,8 +136,9 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
-function. 321 functions in total across 18 modules (binary 20, collections 51, core 15, ffi 5, fs 19, img 8, io 6,
-json 23, math 41, net 14, os 3, process 2, reflect 2, sql 24, string 41, testing 11, text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
+function. 374 functions in total across 21 modules (binary 20, collections 51, core 15, ffi 5, float 38, fs 19,
+img 8, io 6, json 23, math 41, net 14, os 3, path 9, process 2, rand 6, reflect 2, sql 24, string 41, testing 11,
+text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
 ### core
 
@@ -561,6 +562,66 @@ host and on Android). These are the plumbing of the `sqlite` module below; progr
 `import sqlite;` rather than call `sql::` directly. On the interpreter and the js backend
 every one answers `Err(sql::unsupported_backend)`; the wasm backend refuses the build.
 
+### float
+
+`float::` is the IEEE-754 float64 surface, and every function in it is total: nothing traps and a
+NaN propagates. `math::` stays the exact side (integers, decimals, and the float helpers that stop
+the program on a non-finite argument); reach for `float::` when the value can be anything.
+
+Constants: `pi`, `e`, `epsilon`, `max_value`, `min_positive`, `infinity`, `nan`.
+Classification: `is_nan`, `is_finite`, `is_infinite`, `sign` (NaN in, NaN out; `-0.0` keeps its
+sign). Rounding: `abs`, `floor`, `ceil`, `trunc`, `round` (halves away from zero, C's `round`),
+`round_half_even` (C's `rint` in the default rounding mode), `fract` (`x - trunc(x)`). Roots and
+powers: `sqrt`, `cbrt`, `hypot`, `pow` (C99 `pow`: `pow(1, NaN)` is 1 and `pow(-1, +-infinity)` is
+1, which is not what JavaScript's `Math.pow` answers). Trigonometry: `sin`, `cos`, `tan`, `asin`,
+`acos`, `atan`, `atan2(y, x)`, `deg_to_rad`, `rad_to_deg`. Exponentials: `exp`, `exp2`, `ln`,
+`log2`, `log10`. Interpolation: `lerp(a, b, t)` and `clamp(x, lo, hi)`, which answers NaN when the
+bounds are reversed.
+
+A value out of the domain is the IEEE answer, not an error: `sqrt(-1.0)` and `asin(2.0)` are NaN,
+`ln(0.0)` is -Infinity, `exp(1000.0)` is Infinity. Ask `float::is_nan` or `float::is_finite`
+before printing one.
+
+The results are the host libm's. `sin`, `cos`, `tan`, `exp`, `ln`, `log2`, `log10`, `asin`, `acos`,
+`atan`, `atan2` and `pow` can differ from another libm in the last bit, so the js backend (which
+uses the JavaScript engine's) and the native backends can print one unit in the last place apart.
+Everything else here, and every value with an exact answer, is identical on all four backends.
+
+### path
+
+`path::` is lexical: it never touches the filesystem, so a path that does not exist is still a
+path. Every function speaks the forward-slash form on every platform (`fs::` accepts it on Windows
+too), `..` is resolved by text alone, and an empty path normalizes to `.`.
+
+`normalize`, `is_absolute` (starts with `/`), `file_name`, `extension` (without the dot; empty for
+`a.`, for `.bashrc` and for a name with no dot), `stem` (`b.tar` for `b.tar.gz`), `parent` (POSIX
+`dirname`: `.` for `a`, `/` for `/a` and for `/`), `with_extension(p, ext)` (a leading dot in `ext`
+is allowed, an empty `ext` removes the extension), `components` (a `Vec<string>`, with `/` as the
+first element of an absolute path), and `separator` (the host's main separator: `/` everywhere
+except Windows, where it is `\`).
+
+There are no drive letters here: on Windows `C:/a` is a relative path whose first component is
+`C:`. `fs::join`, `fs::basename` and `fs::dirname` are the older trio over the same idea; they
+answer for real paths and are kept for the programs that already use them.
+
+### rand
+
+`rand::` is a seedable pseudo-random generator: xoshiro256** (Blackman and Vigna, 2018), 64-bit
+output, period 2^256 - 1, seeded through splitmix64 from the OS entropy source on first use. There
+is one global stream per program.
+
+`seed(int64)` makes the sequence repeatable, and the same seed gives the same numbers on all four
+backends. `int_in(lo, hi)` is uniform and inclusive (`Result<int64>`), `pick(n)` is uniform in
+`0..n-1`, `float01()` is uniform in `[0, 1)` with 53 bits, `bool()` is one bit, and
+`shuffle_int(Vec<int64>)` is a Fisher-Yates shuffle that returns a new Vec.
+
+Uniform means unbiased: `int_in` and `pick` reject the short tail of the 64-bit range instead of
+taking a remainder, so no value in the range is more likely than another.
+
+Stated quality: **not cryptographic**. An observer who sees a few outputs can predict the rest.
+For keys, tokens, nonces and salts use `crypto::random_bytes` or `crypto::random_secret`, which
+come from the OS CSPRNG.
+
 ## Bundled Ruu modules: `sqlite`
 
 `import sqlite;` gives a small SQL database in one file or in memory, on top of `sql::`.
@@ -608,6 +669,9 @@ None of their functions traps.
 `is_finite`, `clamp(x, lo, hi)`. NaN and the infinities pass through unchanged (`fract` of an
 infinity is NaN); a whole-number float (|x| >= 4e15) is returned as is; the sign of zero is kept.
 `clamp` gives NaN when `lo` or `hi` is NaN or `lo > hi`.
+
+`float::` above covers the same ground from the host library with no import; `fmath` stays for the
+projects that already import it, and for a program that wants the float helpers as plain Ruu source.
 
 `colls` (take `&Vec<T>`): `min_string`, `max_string`, `mean_float`. All give `none` for an empty
 Vec. `examples/lib/fmath_colls.ruu` uses every function.

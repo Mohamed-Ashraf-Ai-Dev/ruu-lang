@@ -27,15 +27,16 @@ const errCode = (r) => {
 test('MODULES lists every module file and each one registers functions', () => {
   // wasm.js is the native-rendering surface (docs/WASM.md), counted apart from the std modules.
   const stdModules = MODULES.filter((m) => m !== './wasm.js');
-  assert.equal(stdModules.length, 18);
+  assert.equal(stdModules.length, 21);
   for (const spec of MODULES) assert.match(spec, /^\.\/[a-z]+\.js$/);
   const names = reg.names().filter((n) => !n.startsWith('wasm::'));
   // The exact count docs/STDLIB.md states. A range would let a module quietly
   // lose half its functions and still pass. The doc and this line move together:
   // fs::read_range was the 318th, img::blit the 319th, img::blit_row the 320th (img::blit_row_scaled
-  // is the 321st), and the doc's per-module tally says fs 19 and img 8.
-  assert.equal(names.length, 321, `expected the 321 documented functions, got ${names.length}`);
-  for (const prefix of ['core::', 'collections::', 'math::', 'string::', 'io::', 'fs::', 'time::', 'json::', 'binary::', 'testing::', 'img::', 'text::', 'sql::', 'process::', 'ffi::']) {
+  // is the 321st), and the doc's per-module tally says fs 19 and img 8. Then float:: (38),
+  // path:: (9) and rand:: (6) took it to 374; the doc's tally says float 38, path 9, rand 6.
+  assert.equal(names.length, 374, `expected the 374 documented functions, got ${names.length}`);
+  for (const prefix of ['core::', 'collections::', 'math::', 'string::', 'io::', 'fs::', 'time::', 'json::', 'binary::', 'testing::', 'img::', 'text::', 'sql::', 'process::', 'ffi::', 'float::', 'path::', 'rand::']) {
     assert.ok(names.some((n) => n.startsWith(prefix)), `no functions registered for ${prefix}`);
   }
   assert.equal(new Set(names).size, names.length, 'names must be unique');

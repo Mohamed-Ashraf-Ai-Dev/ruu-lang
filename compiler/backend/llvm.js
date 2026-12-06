@@ -1917,6 +1917,61 @@ const STD_NATIVES = {
   'string::trim': { c: 'ruu_std_str_trim', args: ['ptr'], ret: 'ptr' },
   'string::trim_start': { c: 'ruu_std_str_trim_start', args: ['ptr'], ret: 'ptr' },
   'string::trim_end': { c: 'ruu_std_str_trim_end', args: ['ptr'], ret: 'ptr' },
+
+  // ---- float, path and rand (added after 0.7.0) ----
+  'float::pi': { c: 'ruu_std_float_pi', args: [], ret: 'double' },
+  'float::e': { c: 'ruu_std_float_e', args: [], ret: 'double' },
+  'float::epsilon': { c: 'ruu_std_float_epsilon', args: [], ret: 'double' },
+  'float::max_value': { c: 'ruu_std_float_max_value', args: [], ret: 'double' },
+  'float::min_positive': { c: 'ruu_std_float_min_positive', args: [], ret: 'double' },
+  'float::infinity': { c: 'ruu_std_float_infinity', args: [], ret: 'double' },
+  'float::nan': { c: 'ruu_std_float_nan', args: [], ret: 'double' },
+  'float::is_nan': { c: 'ruu_std_float_is_nan', args: ['double'], ret: 'bool' },
+  'float::is_finite': { c: 'ruu_std_float_is_finite', args: ['double'], ret: 'bool' },
+  'float::is_infinite': { c: 'ruu_std_float_is_infinite', args: ['double'], ret: 'bool' },
+  'float::sign': { c: 'ruu_std_float_sign', args: ['double'], ret: 'double' },
+  'float::abs': { c: 'ruu_std_float_abs', args: ['double'], ret: 'double' },
+  'float::floor': { c: 'ruu_std_float_floor', args: ['double'], ret: 'double' },
+  'float::ceil': { c: 'ruu_std_float_ceil', args: ['double'], ret: 'double' },
+  'float::trunc': { c: 'ruu_std_float_trunc', args: ['double'], ret: 'double' },
+  'float::round': { c: 'ruu_std_float_round', args: ['double'], ret: 'double' },
+  'float::round_half_even': { c: 'ruu_std_float_round_half_even', args: ['double'], ret: 'double' },
+  'float::fract': { c: 'ruu_std_float_fract', args: ['double'], ret: 'double' },
+  'float::sqrt': { c: 'ruu_std_float_sqrt', args: ['double'], ret: 'double' },
+  'float::cbrt': { c: 'ruu_std_float_cbrt', args: ['double'], ret: 'double' },
+  'float::hypot': { c: 'ruu_std_float_hypot', args: ['double', 'double'], ret: 'double' },
+  'float::pow': { c: 'ruu_std_float_pow', args: ['double', 'double'], ret: 'double' },
+  'float::sin': { c: 'ruu_std_float_sin', args: ['double'], ret: 'double' },
+  'float::cos': { c: 'ruu_std_float_cos', args: ['double'], ret: 'double' },
+  'float::tan': { c: 'ruu_std_float_tan', args: ['double'], ret: 'double' },
+  'float::asin': { c: 'ruu_std_float_asin', args: ['double'], ret: 'double' },
+  'float::acos': { c: 'ruu_std_float_acos', args: ['double'], ret: 'double' },
+  'float::atan': { c: 'ruu_std_float_atan', args: ['double'], ret: 'double' },
+  'float::atan2': { c: 'ruu_std_float_atan2', args: ['double', 'double'], ret: 'double' },
+  'float::deg_to_rad': { c: 'ruu_std_float_deg_to_rad', args: ['double'], ret: 'double' },
+  'float::rad_to_deg': { c: 'ruu_std_float_rad_to_deg', args: ['double'], ret: 'double' },
+  'float::exp': { c: 'ruu_std_float_exp', args: ['double'], ret: 'double' },
+  'float::exp2': { c: 'ruu_std_float_exp2', args: ['double'], ret: 'double' },
+  'float::ln': { c: 'ruu_std_float_ln', args: ['double'], ret: 'double' },
+  'float::log2': { c: 'ruu_std_float_log2', args: ['double'], ret: 'double' },
+  'float::log10': { c: 'ruu_std_float_log10', args: ['double'], ret: 'double' },
+  'float::lerp': { c: 'ruu_std_float_lerp', args: ['double', 'double', 'double'], ret: 'double' },
+  'float::clamp': { c: 'ruu_std_float_clamp', args: ['double', 'double', 'double'], ret: 'double' },
+  'path::separator': { c: 'ruu_std_path_separator', args: [], ret: 'ptr' },
+  'path::is_absolute': { c: 'ruu_std_path_is_absolute', args: ['ptr'], ret: 'bool' },
+  'path::normalize': { c: 'ruu_std_path_normalize', args: ['ptr'], ret: 'ptr' },
+  'path::file_name': { c: 'ruu_std_path_file_name', args: ['ptr'], ret: 'ptr' },
+  'path::extension': { c: 'ruu_std_path_extension', args: ['ptr'], ret: 'ptr' },
+  'path::stem': { c: 'ruu_std_path_stem', args: ['ptr'], ret: 'ptr' },
+  'path::parent': { c: 'ruu_std_path_parent', args: ['ptr'], ret: 'ptr' },
+  'path::with_extension': { c: 'ruu_std_path_with_extension', args: ['ptr', 'ptr'], ret: 'ptr' },
+  'path::components': { c: 'ruu_std_path_components', args: ['ptr'], ret: 'ptr' },
+  'rand::seed': { c: 'ruu_std_rand_seed', args: ['i64'], ret: 'void' },
+  'rand::int_in': { c: 'ruu_std_rand_int_in', args: ['i64', 'i64'], ret: 'ptr' },
+  'rand::pick': { c: 'ruu_std_rand_pick', args: ['i64'], ret: 'ptr' },
+  'rand::float01': { c: 'ruu_std_rand_float01', args: [], ret: 'double' },
+  'rand::bool': { c: 'ruu_std_rand_bool', args: [], ret: 'bool' },
+  'rand::shuffle_int': { c: 'ruu_std_rand_shuffle_int', args: ['ptr'], ret: 'ptr' },
 };
 const stdNativeDecl = (n) => `declare ${n.ret === 'bool' ? 'i32' : n.ret} @${n.c}(${[...n.args.map((a) => (a === 'bool' ? 'i32' : a)), ...(n.loc ? ['ptr', 'i32', 'i32'] : [])].join(', ')})`;
 
@@ -18273,6 +18328,262 @@ char* ruu_std_fs_dirname(const char* p) {
   if (end == -1) return has_root ? dup_range("/", 1) : dup_range(".", 1);
   if (has_root && end == 1) return dup_range("//", 2);
   return dup_range(p, (size_t)end);
+}
+
+// ---- std::float: the IEEE-754 float64 surface. Total: nothing traps, NaN propagates. ----
+#ifndef RUU_NAN
+#define RUU_NAN (0.0 / 0.0)
+#endif
+#ifndef RUU_INF
+#define RUU_INF (1.0 / 0.0)
+#endif
+double ruu_std_float_pi(void) { return 3.14159265358979323846; }
+double ruu_std_float_e(void) { return 2.71828182845904523536; }
+double ruu_std_float_epsilon(void) { return 2.22044604925031308085e-16; }
+double ruu_std_float_max_value(void) { return 1.79769313486231570815e308; }
+double ruu_std_float_min_positive(void) { return 4.94065645841246544177e-324; }
+double ruu_std_float_infinity(void) { return RUU_INF; }
+double ruu_std_float_nan(void) { return RUU_NAN; }
+int32_t ruu_std_float_is_nan(double x) { return x != x; }
+int32_t ruu_std_float_is_finite(double x) { return isfinite(x) ? 1 : 0; }
+int32_t ruu_std_float_is_infinite(double x) { return isinf(x) ? 1 : 0; }
+// NaN in, NaN out; +-0 keeps its sign; everything else is +-1.
+double ruu_std_float_sign(double x) { if (x != x) return x; return x > 0 ? 1.0 : x < 0 ? -1.0 : x; }
+double ruu_std_float_abs(double x) { return fabs(x); }
+double ruu_std_float_floor(double x) { return floor(x); }
+double ruu_std_float_ceil(double x) { return ceil(x); }
+double ruu_std_float_trunc(double x) { return trunc(x); }
+double ruu_std_float_round(double x) { return round(x); }
+double ruu_std_float_round_half_even(double x) { return rint(x); }
+double ruu_std_float_fract(double x) { return x - trunc(x); }
+double ruu_std_float_sqrt(double x) { return sqrt(x); }
+double ruu_std_float_cbrt(double x) { return cbrt(x); }
+double ruu_std_float_hypot(double a, double b) { return hypot(a, b); }
+double ruu_std_float_pow(double a, double b) { return pow(a, b); }
+double ruu_std_float_sin(double x) { return sin(x); }
+double ruu_std_float_cos(double x) { return cos(x); }
+double ruu_std_float_tan(double x) { return tan(x); }
+double ruu_std_float_asin(double x) { return asin(x); }
+double ruu_std_float_acos(double x) { return acos(x); }
+double ruu_std_float_atan(double x) { return atan(x); }
+double ruu_std_float_atan2(double y, double x) { return atan2(y, x); }
+double ruu_std_float_deg_to_rad(double d) { return d * (3.14159265358979323846 / 180.0); }
+double ruu_std_float_rad_to_deg(double r) { return r * (180.0 / 3.14159265358979323846); }
+double ruu_std_float_exp(double x) { return exp(x); }
+double ruu_std_float_exp2(double x) { return pow(2.0, x); }
+double ruu_std_float_ln(double x) { return log(x); }
+double ruu_std_float_log2(double x) { return log2(x); }
+double ruu_std_float_log10(double x) { return log10(x); }
+double ruu_std_float_lerp(double a, double b, double t) { return a + (b - a) * t; }
+double ruu_std_float_clamp(double x, double lo, double hi) { if (lo > hi) return RUU_NAN; return x < lo ? lo : x > hi ? hi : x; }
+
+// ---- std::path: lexical paths in the forward-slash form, the same rules as std/path.js ----
+static void path_file_span(const char* p, size_t n, size_t* out_s, size_t* out_e) {
+  size_t e = n;
+  while (e > 0 && p[e - 1] == '/') e--;
+  size_t s = e;
+  while (s > 0 && p[s - 1] != '/') s--;
+  *out_s = s; *out_e = e;
+}
+static void path_ext_span(const char* p, size_t n, size_t* out_s, size_t* out_e) {
+  size_t s, e;
+  path_file_span(p, n, &s, &e);
+  size_t dot = e;
+  for (size_t i = e; i > s; i--) if (p[i - 1] == '.') { dot = i - 1; break; }
+  if (dot == e || dot == s || dot + 1 == e) { *out_s = 0; *out_e = 0; return; }
+  *out_s = dot + 1; *out_e = e;
+}
+char* ruu_std_path_separator(void) {
+#if defined(_WIN32)
+  return dup_range("\\", 1);
+#else
+  return dup_range("/", 1);
+#endif
+}
+int32_t ruu_std_path_is_absolute(const char* p) { return p[0] == '/'; }
+char* ruu_std_path_normalize(const char* p) {
+  size_t n = strlen(p);
+  int abs = n > 0 && p[0] == '/';
+  char* buf = (char*)malloc(n + 1);
+  memcpy(buf, p, n + 1);
+  typedef struct { const char* s; size_t n; } path_seg;
+  path_seg* stack = (path_seg*)malloc(sizeof(path_seg) * (n / 2 + 2));
+  int top = 0;
+  size_t i = 0;
+  while (i < n) {
+    while (i < n && buf[i] == '/') i++;
+    if (i >= n) break;
+    size_t s = i;
+    while (i < n && buf[i] != '/') i++;
+    path_seg g; g.s = buf + s; g.n = i - s;
+    if (g.n == 1 && g.s[0] == '.') continue;
+    if (g.n == 2 && g.s[0] == '.' && g.s[1] == '.') {
+      if (top > 0 && !(stack[top - 1].n == 2 && stack[top - 1].s[0] == '.' && stack[top - 1].s[1] == '.')) { top--; continue; }
+      if (abs) continue;
+      stack[top++] = g;
+      continue;
+    }
+    stack[top++] = g;
+  }
+  char* out = (char*)malloc(n + 3);
+  size_t at = 0;
+  if (abs) out[at++] = '/';
+  for (int k = 0; k < top; k++) {
+    if (k) out[at++] = '/';
+    memcpy(out + at, stack[k].s, stack[k].n);
+    at += stack[k].n;
+  }
+  if (at == 0) out[at++] = '.';
+  out[at] = 0;
+  char* res = dup_range(out, at);
+  free(out); free(stack); free(buf);
+  return res;
+}
+char* ruu_std_path_file_name(const char* p) {
+  size_t s, e;
+  path_file_span(p, strlen(p), &s, &e);
+  return dup_range(p + s, e - s);
+}
+char* ruu_std_path_extension(const char* p) {
+  size_t s, e;
+  path_ext_span(p, strlen(p), &s, &e);
+  return dup_range(p + s, e - s);
+}
+char* ruu_std_path_stem(const char* p) {
+  size_t n = strlen(p), s, e, xs, xe;
+  path_file_span(p, n, &s, &e);
+  path_ext_span(p, n, &xs, &xe);
+  size_t end = xe > xs ? xs - 1 : e;
+  return dup_range(p + s, end - s);
+}
+char* ruu_std_path_parent(const char* p) {
+  size_t n = strlen(p);
+  size_t e = n;
+  while (e > 0 && p[e - 1] == '/') e--;
+  if (e == 0) return n > 0 ? dup_range("/", 1) : dup_range(".", 1);
+  size_t s = e;
+  while (s > 0 && p[s - 1] != '/') s--;
+  if (s == 0) return dup_range(".", 1);
+  size_t t = s;
+  while (t > 0 && p[t - 1] == '/') t--;
+  if (t == 0) return dup_range("/", 1);
+  return dup_range(p, t);
+}
+char* ruu_std_path_with_extension(const char* p, const char* ext) {
+  const char* x = ext;
+  if (x[0] == '.') x++;
+  size_t n = strlen(p), s, e, xs, xe;
+  path_file_span(p, n, &s, &e);
+  path_ext_span(p, n, &xs, &xe);
+  size_t stem_end = xe > xs ? xs - 1 : e;
+  size_t xl = strlen(x);
+  char* out = (char*)malloc(stem_end + xl + 2);
+  memcpy(out, p, stem_end);
+  size_t at = stem_end;
+  if (xl) { out[at++] = '.'; memcpy(out + at, x, xl); at += xl; }
+  out[at] = 0;
+  char* res = dup_range(out, at);
+  free(out);
+  return res;
+}
+char* ruu_std_path_components(const char* p) {
+  char* norm = ruu_std_path_normalize(p);
+  char* v = ruu_rt_vec_new();
+  if (strcmp(norm, ".") == 0) { free(norm); return v; }
+  int abs = norm[0] == '/';
+  if (abs) std_vec_push_range(v, "/", 1);
+  const char* q = norm + (abs ? 1 : 0);
+  while (*q) {
+    const char* at = strchr(q, '/');
+    size_t len = at ? (size_t)(at - q) : strlen(q);
+    if (len) std_vec_push_range(v, q, len);
+    if (!at) break;
+    q = at + 1;
+  }
+  free(norm);
+  return v;
+}
+
+// ---- std::rand: xoshiro256** (Blackman and Vigna 2018), seeded through splitmix64.
+// The same generator and the same sequence as std/rand.js, so a seeded run repeats on
+// every backend. Not cryptographic: crypto::random_bytes is the OS CSPRNG. ----
+static uint64_t rand_state[4];
+static int rand_ready = 0;
+static uint64_t rand_rotl(uint64_t x, int k) { return (x << k) | (x >> (64 - k)); }
+static uint64_t rand_splitmix(uint64_t* x) {
+  uint64_t z = (*x += 0x9E3779B97F4A7C15ULL);
+  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+  z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+  return z ^ (z >> 31);
+}
+static void rand_seed_state(uint64_t seed) {
+  uint64_t x = seed;
+  for (int i = 0; i < 4; i++) rand_state[i] = rand_splitmix(&x);
+  rand_ready = 1;
+}
+static uint64_t rand_next(void) {
+  if (!rand_ready) {
+    unsigned char b[8];
+    crypto_entropy(b, 8);
+    uint64_t s = 0;
+    for (int i = 7; i >= 0; i--) s = (s << 8) | (uint64_t)b[i];
+    rand_seed_state(s);
+  }
+  uint64_t result = rand_rotl(rand_state[1] * 5, 7) * 9;
+  uint64_t t = rand_state[1] << 17;
+  rand_state[2] ^= rand_state[0];
+  rand_state[3] ^= rand_state[1];
+  rand_state[1] ^= rand_state[2];
+  rand_state[0] ^= rand_state[3];
+  rand_state[2] ^= t;
+  rand_state[3] = rand_rotl(rand_state[3], 45);
+  return result;
+}
+// Uniform in [0, range) with rejection instead of a remainder, so there is no modulo bias.
+// range == 0 stands for 2^64, the whole 64-bit space.
+static uint64_t rand_uniform(uint64_t range) {
+  if (range == 0) return rand_next();
+  uint64_t limit = (uint64_t)(0ULL - range) % range;
+  for (;;) {
+    uint64_t x = rand_next();
+    if (x >= limit) return x % range;
+  }
+}
+void ruu_std_rand_seed(int64_t s) { rand_seed_state((uint64_t)s); }
+char* ruu_std_rand_int_in(int64_t lo, int64_t hi) {
+  if (lo > hi) {
+    char msg[96];
+    snprintf(msg, sizeof msg, "int_in needs low <= high, got %lld > %lld", (long long)lo, (long long)hi);
+    return std_err("std::bad_arg", msg);
+  }
+  uint64_t range = (uint64_t)hi - (uint64_t)lo + 1ULL;
+  return std_ok_i64((int64_t)((uint64_t)lo + rand_uniform(range)));
+}
+char* ruu_std_rand_pick(int64_t n) {
+  if (n <= 0) {
+    char msg[64];
+    snprintf(msg, sizeof msg, "pick needs a count above zero, got %lld", (long long)n);
+    return std_err("std::bad_arg", msg);
+  }
+  return std_ok_i64((int64_t)rand_uniform((uint64_t)n));
+}
+double ruu_std_rand_float01(void) { return (double)(rand_next() >> 11) / 9007199254740992.0; }
+int32_t ruu_std_rand_bool(void) { return (int32_t)(rand_next() & 1); }
+char* ruu_std_rand_shuffle_int(const char* v) {
+  int64_t n = vec_len_of(v);
+  int64_t* a = (int64_t*)malloc(sizeof(int64_t) * (size_t)(n > 0 ? n : 1));
+  for (int64_t i = 0; i < n; i++) a[i] = vec_i64_at(v, i);
+  for (int64_t i = n - 1; i > 0; i--) {
+    int64_t j = (int64_t)rand_uniform((uint64_t)(i + 1));
+    int64_t t = a[i]; a[i] = a[j]; a[j] = t;
+  }
+  char* out = ruu_rt_vec_new();
+  for (int64_t i = 0; i < n; i++) {
+    char* slot = ruu_rt_vec_push_slot(out);
+    memcpy(slot, &a[i], 8);
+  }
+  free(a);
+  return out;
 }
 
 #if defined(RUU_WASM_HOST)

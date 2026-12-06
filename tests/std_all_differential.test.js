@@ -89,6 +89,20 @@ export const CASES = [
   ['math::min_float', '', 'to_string(math::min_float(1.0, 0.0 / 0.0))'],
   ['math::max_float', '', 'to_string(math::max_float(1.0, 0.0 / 0.0))'],
   ['math::rounding_modes', '', 'to_string(math::rounding_modes().len())'],
+  ['float::round half away', '', 'to_string(float::round(-2.5))'],
+  ['float::round_half_even ties', '', 'to_string(float::round_half_even(2.5)) + " " + to_string(float::round_half_even(-3.5))'],
+  ['float::fract of an infinity', '', 'to_string(float::fract(1.0 / 0.0))'],
+  ['float::pow of one and nan', '', 'to_string(float::pow(1.0, 0.0 / 0.0))'],
+  ['float::clamp reversed bounds', '', 'to_string(float::clamp(2.0, 3.0, 1.0))'],
+  ['float::sign of nan', '', 'to_string(float::sign(0.0 / 0.0))'],
+  ['path::normalize climbs past the root', '', 'path::normalize("/../../a/./b/..")'],
+  ['path::stem of a hidden name', '', 'path::stem(".bashrc")'],
+  ['path::with_extension to nothing', '', 'path::with_extension("a/b.txt", "")'],
+  ['path::components of a root', '', 'to_string(path::components("/"))'],
+  ['path::parent of a bare name', '', 'path::parent("a")'],
+  ['rand::int_in reversed', '', 'core::error_code(rand::int_in(5, 1))'],
+  ['rand::pick zero', '', 'core::error_code(rand::pick(0))'],
+  ['rand::seeded shuffle', 'rand::seed(42);', 'to_string(rand::shuffle_int(Vec::from([1, 2, 3, 4, 5])))'],
 ];
 
 const dir = mkdtempSync(join(tmpdir(), 'ruu-stddiff-'));
