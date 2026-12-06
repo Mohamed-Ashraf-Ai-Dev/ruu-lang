@@ -129,13 +129,25 @@ as usable with a fallback, not as load-bearing.
   other field; and the caller only reads its fields, passes it by value to a callee that drops it,
   or lends it (`&`, `&mut`) to callees that provably keep nothing, recursion included (checked 10
   calls deep). `gfx::new_canvas` is such a struct. Measured on the kitweb redraw page this took the
-  per-redraw leak from 5,167,847 B to 55,815 B; see tools/leak/programs. What is left, and still
+  per-redraw leak from 5,167,847 B to 55,815 B; see tools/leak/programs. (That pair is history: it
+  is the 2026-12-05 measurement, taken before the work described in the rest of this paragraph.)
+  A `Vec` of structs is now freed in full, elements included, when every field of the struct is
+  something this compiler can release and the Vec is read only as `v[i].field`, `len` and
+  `is_empty` and lent only to callees that read it the same way. Every push of a struct stores a
+  deep clone, so each element block owns what it points at and nothing outside can name it; the
+  free runs each element through that struct's own generated deep free. `kitfont::chain_of` is such
+  a Vec, and so are the other `Vec`-of-struct builders the redraw page goes through. What is still
   assumed to leak: a struct holding a `Vec` that came in as a parameter (the callee owns it and the
-  caller does not free it), a `Vec` of structs (each element is its own block and none is freed:
-  `itemize::itemize_from` leaks 236 blocks per redraw), the temporary `Vec`s inside
-  `ttf::gpos_place`/`gpos_apply` and `kittext::codepoints` (about 700 blocks and 1.4 KB per redraw),
-  a `Vec` passed to a callback or a method the freeing rule does not cover, and the web page's own
-  allocations on wasm. So the kitweb redraw is NOT leak-free: about 938 blocks per redraw remain.
+  caller does not free it), a `string` or `bytes` field inside a struct (the backend never
+  deep-copies a byte block, so every copy of the struct shares it and no copy may free it), a `Vec`
+  of structs with such a field or with a field this rule cannot release, a `Vec` passed to a
+  callback or a method the freeing rule does not cover, and the web page's own allocations on wasm.
+  Re-measured on this tree (2026-12-06, head 31f5662, release, no `--link`): the kitweb redraw page
+  holds 10 live blocks and 1,228,496 B at 15 frames and the same 10 blocks and 1,228,496 B at 45
+  frames, so the per-redraw leak on native is zero. Those 10 blocks are one-time (the font file load
+  and stdio buffers), and the page's pixel hash is unchanged at 724949730, including under
+  MALLOC_PERTURB_=165. History for the same page, same method: 953 blocks / 5,167,847 B per redraw
+  before this work (head 5d5f552), 213 blocks / 11,236 B at head 8d1bce0.
   Re-measured on this tree (2026-12-05) with `node tools/leak-check.mjs --n=1000000
   --backend=llvm`: every shape the tool covers now costs about nothing per iteration on native -
   a `Vec<int>` local 0.11 B, a grown `Vec<int>` 0.07 B, a concat string 0.06 B, a `Vec<string>`
