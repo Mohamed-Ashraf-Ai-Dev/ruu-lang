@@ -1,0 +1,23 @@
+name: probe-arm64-runner
+# Diagnostic only, on its own branch: does this repository get an arm64 Linux runner, and does that
+# runner expose /dev/kvm? If yes, the arm64 emulator job can move off macos-14 (which has never
+# acquired a runner here) and run the arm64-v8a image natively on Linux.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - name: What this runner is
+        run: |
+          set -uo pipefail
+          echo "uname: $(uname -m) $(uname -r)"
+          echo "nproc: $(nproc)"
+          echo "memory:"; free -m | head -3
+          echo "kvm: $(ls -l /dev/kvm 2>&1 || true)"
+          echo "kvm access: $(test -r /dev/kvm && test -w /dev/kvm && echo read-write || echo not-usable)"
