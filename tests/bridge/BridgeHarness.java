@@ -214,6 +214,13 @@ public final class BridgeHarness {
     Bridge.attachHost(new Bridge.Host() {
       public void post(Runnable r) { r.run(); }
       public void ask(String permission, int code) { asked[0] = permission; askedCode[0] = code; }
+      // A host that can answer: the four words the wrapper and the channel share. The old harness
+      // left this out and read the fallback word instead, which is how a fifth word survived.
+      public String permState(String permission) {
+        if (permission.endsWith("ACCESS_FINE_LOCATION")) return "denied_permanently";
+        if (permission.endsWith("RECORD_AUDIO")) return "denied";
+        return "granted";
+      }
     });
     String k1 = Bridge.handle("K 11 android.permission.CAMERA");
     if (k1.startsWith("ok i") && "android.permission.CAMERA".equals(asked[0])
@@ -226,7 +233,7 @@ public final class BridgeHarness {
     String k3 = Bridge.handle("K 13 android.permission.ACCESS_FINE_LOCATION");
     Bridge.onPermissionResult(Integer.parseInt(k3.substring(4)), -1);
     String perms = Bridge.handle("q");
-    String wantPerms = "ok s11%20P%20s%20granted%0A12%20P%20s%20denied%0A13%20P%20s%20blocked";
+    String wantPerms = "ok s11%20P%20s%20granted%0A12%20P%20s%20denied%0A13%20P%20s%20denied_permanently";
     if (perms.equals(wantPerms)) { pass++; System.out.println("PASS  permission answers  ->  " + perms); }
     else { fail++; System.out.println("FAIL  permission answers\n        want: " + wantPerms + "\n        got:  " + perms); }
     // A code that is not ours must fall through to the wrapper's own handling, not be swallowed.

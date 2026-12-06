@@ -447,7 +447,15 @@ final class Bridge {
     if (eid == null) return false;
     Host h = host;
     String word = (h == null || name == null) ? null : h.permState(name);
-    if (word == null) word = state > 0 ? "granted" : state == 0 ? "denied" : "blocked";
+    if (word == null) {
+      // A host that cannot give a state used to get a word picked for it here - "blocked" - which is
+      // a fifth word no program should ever see and a guess about a permission nobody asked the
+      // platform about. A test double that cannot answer says so, with the name in the message,
+      // instead of choosing a word: an invented answer looks exactly like a real one.
+      throw new IllegalStateException("permission state unavailable for "
+          + (name == null ? "(a permission the bridge was never asked for)" : name)
+          + ": the host did not answer permState()");
+    }
     post(eid.longValue() + " P s " + word);
     return true;
   }
