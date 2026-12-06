@@ -515,9 +515,17 @@ value whose type is known at the call (not an optional or a reference).
 
 ### time
 
-`now_millis`, `now_unix`, `format_iso`, `parse_iso`, `format_date`, `format_time`,
-`format_month_name`, `weekday`, `diff_millis`, `add_millis`, `days_between`, `is_leap_year`,
-`days_in_month`.
+`now_millis`, `now_unix`, `now_monotonic_millis`, `format_iso`, `parse_iso`, `format_date`,
+`format_time`, `format_month_name`, `weekday`, `diff_millis`, `add_millis`, `days_between`,
+`is_leap_year`, `days_in_month`.
+
+`now_monotonic_millis` is a `uint64` clock for measuring durations: it never goes backwards,
+and the epoch is unspecified, so only the difference between two readings means anything.
+It reads the host's monotonic source (`performance.now()`, `CLOCK_MONOTONIC`, or the Windows
+performance counter); where a host has no monotonic source the wall clock is clamped against
+the last value returned, so a clock correction cannot make it go back either. On wasm the
+clock is currently frozen - `now_millis` returns the same value across a sleep too - so a
+duration measured there is zero until the wasm clock source is fixed.
 
 Instants are `int64` milliseconds since the Unix epoch. Everything is UTC and fixed-width;
 there is no local-time zone handling, because a time zone needs a database that changes

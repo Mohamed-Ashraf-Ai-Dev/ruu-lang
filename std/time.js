@@ -101,8 +101,20 @@ function daysInMonth(y, m) {
   return [31, isLeap(y) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1];
 }
 
+// A clock that never goes backwards. performance.now() is monotonic by definition and is what
+// this uses when the host has it; where it is missing the wall clock is clamped against the last
+// value returned, so a clock correction cannot make time::now_monotonic_millis go back either.
+// The epoch is unspecified: only differences between two readings mean anything.
+let monoLast = 0n;
+function monoNow() {
+  const raw = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+  const ms = BigInt(Math.floor(raw));
+  if (ms > monoLast) monoLast = ms;
+  return monoLast;
+}
 export function register(reg) {
   reg.define('time::now_millis', 0, safe(() => reg.now()));
+  reg.define('time::now_monotonic_millis', 0, safe(() => monoNow()));
   reg.define('time::now_unix', 0, safe(() => reg.now() / 1000n));
   reg.define('time::format_iso', 1, safe((v) => formatIso(millis(v))));
   reg.define('time::parse_iso', 1, safe((s) => ok(parseIso(s))));

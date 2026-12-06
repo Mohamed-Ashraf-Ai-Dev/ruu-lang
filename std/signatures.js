@@ -388,6 +388,7 @@ export const SIGNATURES = {
   'os::sleep': { params: ['int64'], ret: '()' },
   'os::platform': { params: [], ret: 'string' },
   'time::now_millis': { params: [], ret: 'int64' },
+  'time::now_monotonic_millis': { params: [], ret: 'uint64' },
   'time::now_unix': { params: [], ret: 'int64' },
   'time::format_iso': { params: ['int64'], ret: 'string' },
   'time::parse_iso': { params: ['string'], ret: 'Result<int64>' },
