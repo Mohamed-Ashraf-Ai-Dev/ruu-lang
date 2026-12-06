@@ -116,7 +116,11 @@ function bench(backend, n, steps) {
   const b = spawnSync(process.execPath, [RUU, 'build', `--backend=${backend}`, '--cap=args', `--out=${out}`, P('physics_bench.ruu')], { encoding: 'utf8', cwd: ROOT });
   if (b.status !== 0) return { buildFailed: true, err: b.stderr };
   const t0 = process.hrtime.bigint();
-  const r = spawnSync(process.execPath, [join(out, 'program.mjs'), String(n), String(steps)], { encoding: 'utf8', cwd: ROOT });
+  // llvm's artifact is a native executable, js and wasm ship program.mjs; asking node to load the
+  // native path is a module-not-found, not a bench failure.
+  const r = backend === 'llvm'
+    ? spawnSync(join(out, 'program'), [String(n), String(steps)], { encoding: 'utf8', cwd: ROOT })
+    : spawnSync(process.execPath, [join(out, 'program.mjs'), String(n), String(steps)], { encoding: 'utf8', cwd: ROOT });
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
   return { out: r.stdout, err: r.stderr, status: r.status, ms };
 }
@@ -144,6 +148,35 @@ test('bench: a falling step retains a flat number of bytes (wasm)', () => {
   console.log(`wasm per step: step 2 costs ${first}, steps 3-10 average ${Math.round(rest)} (live 1 ${a}, 2 ${b}, 10 ${c})`);
   assert.ok(first > 0, `a step should retain bytes, step 2 retained ${first}`);
   assert.ok(Math.abs(rest - first) < 0.01 * first, `steps 3-10 retain ${Math.round(rest)} a step against ${first} for step 2: a falling step should cost the same every step, within 1%`);
+});
+
+// live is a per-backend reading, not a trajectory. js has no allocator to count and answers -1, so
+// carrying it inside a claim that says "the same bytes" made the CI determinism step red for the
+// wrong reason: on repair-fast-body every trajectory field matched across all three backends and
+// the step still failed, because live cannot match by design. That comparison now strips live and
+// this test pins the reading itself: js exactly -1, both natives positive, and the two natives
+// within 5% of each other on the same scene, because they hold the same object graph and the
+// residual gap is allocator granularity - wasm rounds to 16-byte classes, llvm carries a 16-byte
+// header in front of each block. Measured 200 bodies, 60 steps: llvm 297,504,462 and wasm
+// 303,263,136, a gap of 1.94%; at 50 bodies 63,524,476 and 64,502,912, 1.54%. The 5% bound is 2.5x
+// the larger measured gap. Red-able, and shown red: with ruu_n_live no longer moved in ruu_xmalloc
+// and ruu_xfree the llvm build reports live 0, which fails the positive check below.
+test('bench: live bytes is -1 on js and a matching native reading on llvm and wasm', { skip: skipNative('llvm'), timeout: 240000 }, () => {
+  const live = (backend) => {
+    const r = bench(backend, 200, 60);
+    assert.ok(!r.buildFailed, r.err);
+    assert.equal(r.status, 0, r.err);
+    const m = /live (-?\d+)/.exec(r.out);
+    assert.ok(m, r.out);
+    return Number(m[1]);
+  };
+  const js = live('js'), llvm = live('llvm'), wasm = live('wasm');
+  const gap = Math.abs(wasm - llvm) / llvm;
+  console.log(`live bytes, 200 bodies 60 steps: js ${js}, llvm ${llvm}, wasm ${wasm}, gap ${(100 * gap).toFixed(2)}%`);
+  assert.equal(js, -1, `js has no allocator to count and must report -1, not ${js}`);
+  assert.ok(llvm > 0, `llvm reports ${llvm} live bytes: the native allocator's size header is not counting`);
+  assert.ok(wasm > 0, `wasm reports ${wasm} live bytes: the wasm allocator's counter is not counting`);
+  assert.ok(gap < 0.05, `llvm and wasm hold the same object graph but report ${llvm} and ${wasm}, ${(100 * gap).toFixed(2)}% apart: above the 5% allocator granularity accounts for`);
 });
 
 test('bench: cost per step on the js backend', () => {

@@ -1379,6 +1379,23 @@ jobs:
       # bytes. Two sizes because a divergence can appear only once the pile is deep enough to make
       # contacts stack. It lives in this job rather than its own so that a backend which fails to
       # build cannot be silently reported as agreeing: there is no path here that skips a backend.
+      #
+      # live is excluded from the byte comparison and asserted on its own. It is a per-backend
+      # reading by construction - js has no allocator to count and answers -1 - so carrying it
+      # inside a claim that says "the same bytes" made this step red for the wrong reason: on
+      # repair-fast-body every trajectory field (iters, bodies, steps, pairs, contacts,
+      # avg_contacts, checksum) was identical across all three backends and the step still failed,
+      # because live cannot match by design. The trajectory is what this comparison is for, and the
+      # trajectory is what it now sees.
+      #
+      # The separate assertion keeps live honest: js exactly -1, both natives positive, and the two
+      # natives within 5% of each other on the same scene, because they hold the same object graph
+      # and the residual gap is allocator granularity - wasm rounds to 16-byte classes, llvm carries
+      # a 16-byte header in front of each block. Measured here at 60 steps: llvm 63,524,476 at 50
+      # bodies and 297,504,462 at 200, wasm 64,502,912 and 303,263,136, gaps of 1.54% and 1.94%.
+      # The 5% bound is 2.5x the larger measured gap. It is red-able: take the accounting out of the
+      # native allocator and llvm reports 0, which fails the positive check; take the allocator out
+      # entirely and the llvm build fails to link ruu_rt_heap_live.
       - name: The same program prints the same bytes on js, llvm and wasm
         env:
           DET_BODIES: 50 200
@@ -1391,6 +1408,7 @@ jobs:
             out="$RUNNER_TEMP/det-$backend"
             node bin/ruu.js build --backend="$backend" --cap=args --out="$out" "$prog" >/dev/null
           done
+          live_of() { sed -nE 's/.* live (-?[0-9]+).*/\1/p' "$RUNNER_TEMP/det-$1-$2.txt"; }
           rc=0
           for n in $DET_BODIES; do
             for backend in js llvm wasm; do
@@ -1401,20 +1419,47 @@ jobs:
                 node "$out/program.mjs" "$n" "$DET_STEPS" > "$RUNNER_TEMP/det-$backend-$n.txt"
               fi
               echo "$backend $n bodies: $(cat "$RUNNER_TEMP/det-$backend-$n.txt")"
+              # live is the one field meant to differ per backend; the rest of the line is the run.
+              sed -E 's/ live -?[0-9]+//' "$RUNNER_TEMP/det-$backend-$n.txt" > "$RUNNER_TEMP/det-$backend-$n.cmp"
             done
             for backend in llvm wasm; do
-              if ! cmp -s "$RUNNER_TEMP/det-js-$n.txt" "$RUNNER_TEMP/det-$backend-$n.txt"; then
-                echo "::error::$backend and js disagree on $n bodies at $DET_STEPS steps"
-                diff -u "$RUNNER_TEMP/det-js-$n.txt" "$RUNNER_TEMP/det-$backend-$n.txt" || true
+              if ! cmp -s "$RUNNER_TEMP/det-js-$n.cmp" "$RUNNER_TEMP/det-$backend-$n.cmp"; then
+                echo "::error::$backend and js disagree on $n bodies at $DET_STEPS steps, outside the live field"
+                diff -u "$RUNNER_TEMP/det-js-$n.cmp" "$RUNNER_TEMP/det-$backend-$n.cmp" || true
                 rc=1
               fi
             done
+
+            # live, on its own. js counts nothing because the host owns the bytes, so -1 is its
+            # answer and any other number there means the js runtime started inventing one.
+            js_live="$(live_of js "$n")"
+            llvm_live="$(live_of llvm "$n")"
+            wasm_live="$(live_of wasm "$n")"
+            if [ "$js_live" != "-1" ]; then
+              echo "::error::js reports live '$js_live' at $n bodies, and js has no allocator to count: it must be exactly -1"
+              rc=1
+            fi
+            for backend in llvm wasm; do
+              v="$(live_of "$backend" "$n")"
+              if [ -z "$v" ] || ! [ "$v" -gt 0 ] 2>/dev/null; then
+                echo "::error::$backend reports live '$v' at $n bodies: a native backend that counts nothing cannot answer whether a step leaks"
+                rc=1
+              fi
+            done
+            if [ -n "$llvm_live" ] && [ -n "$wasm_live" ] && [ "$llvm_live" -gt 0 ] 2>/dev/null && [ "$wasm_live" -gt 0 ] 2>/dev/null; then
+              gap="$(awk -v a="$llvm_live" -v b="$wasm_live" 'BEGIN { d = (a > b ? a - b : b - a); printf "%.2f", 100 * d / a }')"
+              echo "live bytes at $n bodies: js $js_live, llvm $llvm_live, wasm $wasm_live, gap ${gap}%"
+              if ! awk -v g="$gap" 'BEGIN { exit !(g < 5.0) }'; then
+                echo "::error::llvm and wasm hold the same object graph but report $llvm_live and $wasm_live, ${gap}% apart: above the 5% allocator granularity accounts for"
+                rc=1
+              fi
+            fi
           done
           if [ "$rc" -ne 0 ]; then
-            echo "native and js physics output differs; the checksum line is the whole trajectory" >&2
+            echo "native and js physics output differs outside live, or live itself is wrong; the checksum line is the whole trajectory" >&2
             exit 1
           fi
-          echo "js, llvm and wasm print the same bytes at $DET_BODIES bodies, $DET_STEPS steps"
+          echo "js, llvm and wasm print the same bytes at $DET_BODIES bodies, $DET_STEPS steps, and live is -1 on js with the two natives within 5%"
 
   docs-suite:
     name: docs examples and reference
