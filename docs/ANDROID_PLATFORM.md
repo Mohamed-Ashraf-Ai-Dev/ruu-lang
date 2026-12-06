@@ -362,6 +362,19 @@ The generated manifest needs
 Without that entry the platform refuses the schedule and every `work_*` call answers with an error
 naming it, which is what the device script skips on rather than failing.
 
+Having the entry in the file is not enough. Run 47612820049, on a device, installed and ran and the
+platform still answered `Scheduled service ComponentInfo{dev.ruu.bdev/dev.ruu.app0.RuuJobService}
+does not require android.permission.BIND_JOB_SERVICE permission`. The attribute is now written on
+every job service, each element's attributes are written in ascending resource-id order (the order
+aapt uses), and `manifestViolations()` states what each element requires, so a build refuses to
+package a manifest that leaves one out (`tests/android_manifest_required.test.js`).
+
+Attribute order is not claimed as the cause of that failure. AOSP's `ResXMLParser::indexOfAttribute`
+matches a name against the element's attributes in a linear scan, so a reader that needs them sorted
+is not something this tree can point at. Sorting them is cheap and matches aapt, but the run that
+would separate order from a missing attribute has not been done: `aapt2 dump xmltree` on the artifact
+APK is what settles it.
+
 ## androidapi: the dynamic bridge
 
 `import androidapi;` (compiler/stdruu/androidapi.ruu) reaches Android APIs that have no typed
@@ -606,6 +619,14 @@ Android version and runtime it used.
 manifest names the activity as `dev.ruu.app0.MainActivity`, and `libprogram.so` exports
 `Java_dev_ruu_app0_Program_run`. `--package` sets the app's install identity, label and data
 directory and nothing else, so any valid Java package name works and no dex byte depends on it.
+A package name is what Android accepts: two or more dot-separated segments, each starting with a
+letter and continuing with letters, digits or underscores, up to 255 characters. Upper case and
+underscores are allowed by the platform and discouraged by convention; this build accepts them
+rather than refusing something a phone would install. The rule lives in one place
+(`compiler/backend/apk/manifest-attrs.js` `packageProblem`) and both the flag and `ruu.json` are
+held to it, with a message that names the segment at fault. One copy of that rule once demanded
+exactly twelve characters, which refused every ordinary reverse-domain name (`dev.ruu.atlas` is
+thirteen) until it was fixed.
 (An earlier build rewrote the wrapper's string table to move its classes into the app's package
 and appended the rewritten `string_data` items after `map_list`, which the dex format forbids;
 apps whose package name was not the same length as the placeholder died on the phone with a
@@ -951,6 +972,19 @@ correctly in a dump and is ignored on the device.
 | `android:allowBackup` | not written unless asked | Whether an app's state follows the user to a new phone is the app author's call. `--allow-backup` / `--no-allow-backup`, or `"allowBackup": true\|false` in `ruu.json`, states it either way; without it the platform default stands. |
 | `android:largeHeap` | not written unless asked | `--large-heap`, or `"largeHeap": true`. |
 | `android:windowSoftInputMode` | not written unless asked | `--soft-input=<mode>` takes the platform's numeric value (`0x10` is `adjustResize`), or `"windowSoftInputMode": 16` in `ruu.json`. |
+
+The build adds `android.permission.INTERNET` by itself when the program reaches the network by
+name (`net::...`, `android::http_get`/`http_post`), so `--permission=android.permission.INTERNET`
+is only needed when the network is enabled without a call the scan can see.
+
+A project can also declare components of its own, which no source scan can infer: `"services"` and
+`"receivers"` in `ruu.json`, each a list of objects with `name` (a fully-qualified class name),
+`exported`, `permission`, and for a service `foregroundServiceType`; a receiver may carry `actions`,
+which become its intent-filter. They are written by the same two encoders and held to the same gate:
+a filtered receiver without `exported`, or a foreground service without its permissions, fails the
+build. A name the wrapper already declares (the job service, the alarm and boot receivers, the
+foreground service) is refused rather than merged, so a project cannot shadow the entry the wrapper
+needs.
 
 `<uses-feature android:required="false">` is declared for hardware a permission implies: camera,
 microphone and location. Play filters a listing by the hardware an app requires and infers it from
