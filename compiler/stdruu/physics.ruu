@@ -1854,6 +1854,8 @@ fn pair_island(w: &World, i: uint64) -> int64 {
   return uf_find(&w.isl, b);
 }
 
+// Fields are read directly here for the same reason as island_residual: a `let pr = w.pairs[p]`
+// or `let b = w.bodies[i]` binding copies the struct, once per pair, once per step.
 fn build_islands(w: &World) -> Vec<int64> {
   var parent: Vec<int64> = Vec::new();
   var i: int64 = 0;
@@ -1861,11 +1863,8 @@ fn build_islands(w: &World) -> Vec<int64> {
   while i < nb { parent.push(i); i += 1; }
   var p: uint64 = 0;
   while p < w.pairs.len() {
-    let pr = w.pairs[p];
-    if pr.touching {
-      let ba = w.bodies[pr.a as uint64];
-      let bb = w.bodies[pr.b as uint64];
-      if ba.inv_mass > 0.0 && bb.inv_mass > 0.0 { uf_union(&mut parent, pr.a, pr.b); }
+    if w.pairs[p].touching && w.bodies[w.pairs[p].a as uint64].inv_mass > 0.0 && w.bodies[w.pairs[p].b as uint64].inv_mass > 0.0 {
+      uf_union(&mut parent, w.pairs[p].a, w.pairs[p].b);
     }
     p += 1;
   }
@@ -1882,16 +1881,24 @@ fn build_islands(w: &World) -> Vec<int64> {
 // is exact and order-independent in floating point - max(a, b) gives the same bits whichever way
 // the bodies are visited - so this decision has no reduction order that could differ between
 // backends. No sqrt, no sum, no division.
+//
+// Every field is read straight out of the body instead of through a `let b = w.bodies[i]` binding.
+// In Ruu a struct-typed binding is a heap copy: the wasm build turns it into a call to
+// ruuh_dclone_struct...Body, one 232-byte allocation per body visited. This scan runs once per
+// island per step, so with one island per body - which is what the first step of a falling pile is,
+// before anything touches - the copy is islands x bodies x 232 bytes per scan. Measured on wasm,
+// 200 bodies, 4 steps: 228 MB carved with the binding, 22 MB with the fields read directly, and the
+// link's --max-memory is 2 GB, so a 60-step run of the same pile ran out of memory. Reading the
+// fields keeps this scan and the island list allocation-free.
 fn island_residual(w: &World, root: int64) -> (float64, float64) {
   var ml = 0.0;
   var ma = 0.0;
   var i: int64 = 0;
   let nb = w.bodies.len() as int64;
   while i < nb {
-    let b = w.bodies[i as uint64];
-    if b.alive && b.inv_mass > 0.0 && !b.sleeping && uf_find(&w.isl, i) == root {
-      let lin = b.vx * b.vx + b.vy * b.vy;
-      let ang = b.w * b.w;
+    if w.bodies[i as uint64].alive && w.bodies[i as uint64].inv_mass > 0.0 && !w.bodies[i as uint64].sleeping && uf_find(&w.isl, i) == root {
+      let lin = w.bodies[i as uint64].vx * w.bodies[i as uint64].vx + w.bodies[i as uint64].vy * w.bodies[i as uint64].vy;
+      let ang = w.bodies[i as uint64].w * w.bodies[i as uint64].w;
       if lin > ml { ml = lin; }
       if ang > ma { ma = ang; }
     }
@@ -1910,11 +1917,8 @@ fn update_sleep(w: &mut World, dt: float64) {
   }
   var p: uint64 = 0;
   while p < w.pairs.len() {
-    let pr = w.pairs[p];
-    if pr.touching {
-      let ba = w.bodies[pr.a as uint64];
-      let bb = w.bodies[pr.b as uint64];
-      if ba.inv_mass > 0.0 && bb.inv_mass > 0.0 { uf_union(&mut parent, pr.a, pr.b); }
+    if w.pairs[p].touching && w.bodies[w.pairs[p].a as uint64].inv_mass > 0.0 && w.bodies[w.pairs[p].b as uint64].inv_mass > 0.0 {
+      uf_union(&mut parent, w.pairs[p].a, w.pairs[p].b);
     }
     p += 1;
   }
@@ -2025,8 +2029,7 @@ fn step_once(w: &mut World, full: float64, h: float64, first: bool) {
     var bi: int64 = 0;
     let nb2 = w.bodies.len() as int64;
     while bi < nb2 {
-      let b = w.bodies[bi as uint64];
-      if b.alive && b.inv_mass > 0.0 && !b.sleeping {
+      if w.bodies[bi as uint64].alive && w.bodies[bi as uint64].inv_mass > 0.0 && !w.bodies[bi as uint64].sleeping {
         let r = uf_find(&w.isl, bi);
         var seen = false;
         var si: uint64 = 0;
