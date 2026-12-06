@@ -18,6 +18,10 @@ test('SHA256 default and forced portable paths agree at block boundaries', {skip
  const c=join(dir,'dispatch.c'),bin=join(dir,'dispatch');
  const lengths=[0,1,31,55,56,63,64,65,119,120,127,128,129,1024,4097,1000000];
  const driver=`
+ // The runtime declares ruu_fs_root_default as an extern: the build bakes the filesystem root
+ // into the program object, so anything that links the runtime supplies it. This driver has no
+ // fs:: root of its own, which is the same thing as baking none.
+ const char* const ruu_fs_root_default = 0;
  int main(void){
   const int lengths[]={${lengths.join(',')}};
   for(unsigned n=0;n<sizeof(lengths)/sizeof(lengths[0]);n++){

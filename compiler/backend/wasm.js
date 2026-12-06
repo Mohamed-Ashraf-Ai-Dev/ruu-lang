@@ -21,7 +21,7 @@ import { sourceDir as sourceDirOf } from './js.js';
 import { wasmHtml } from './wasm_html.js';
 import { ruuWasmImports } from './wasm_host.js';
 
-const { Generator, RUU_RT_C, findZig, fsDefines, capDefines } = llvmInternals;
+const { Generator, RUU_RT_C, findZig, fsDefines, fsRootDef, capDefines } = llvmInternals;
 
 // The harness is copied verbatim into the build output, so it must not import anything
 // beyond node builtins. It reads program.wasm from its own directory.
@@ -358,7 +358,7 @@ export default {
       const stackMb = Number(process.env.RUU_WASM_STACK_MB ?? 16) || 16;
       const initialMb = Number(process.env.RUU_WASM_INITIAL_MB ?? 32) || 32;
       const gcDefs = (gcOn ? '#define RUU_WASM_GC 1\n#define RUU_WASM_INITIAL_MEM ' + (initialMb * 1048576) + 'u\n' : '') + (gcOn && process.env.RUU_WASM_GC_TEST === '1' ? '#define RUU_WASM_GC_TEST 1\n' : '');
-      writeFileSync(join(dir, 'ruu_rt.c'), (gen.externList.length ? '#define RUU_WASM_HOST 1\n' : '') + gcDefs + fsDefines(opts) + capDefines(opts) + RUU_RT_C);
+      writeFileSync(join(dir, 'ruu_rt.c'), (gen.externList.length ? '#define RUU_WASM_HOST 1\n' : '') + gcDefs + fsDefines(opts) + fsRootDef(opts) + capDefines(opts) + RUU_RT_C);
       // A compiler that dies (a signal, usually the out-of-memory kill on a function with very many
       // locals) or fails must reach the user as a build refusal that names the step, the signal and
       // a memory hint, not as an internal error.

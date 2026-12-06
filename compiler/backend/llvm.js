@@ -22,7 +22,7 @@
 // a user enum and the rest of the list in docs/BACKENDS.md) are refused with a located error.
 
 import { profile, ModeError } from './modes.js';
-import { writeFileSync, readFileSync, mkdtempSync, rmSync, existsSync, readdirSync, mkdirSync, renameSync, unlinkSync } from 'node:fs';
+import { writeFileSync, readFileSync, mkdtempSync, rmSync, existsSync, readdirSync, mkdirSync, renameSync, unlinkSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir, homedir } from 'node:os';
@@ -2157,10 +2157,10 @@ function auditFreestanding(zig, rt, dir) {
     const dir = mkdtempSync(join(tmpdir(), 'ruu-llvm-'));
     try {
       const instrSites = !!process.env.RUU_SITE_INSTR;
-      writeFileSync(join(dir, 'program.ll'), instrSites ? instrumentSites(ll) : ll);
+      writeFileSync(join(dir, 'program.ll'), (instrSites ? instrumentSites(ll) : ll) + fsRootGlobals(opts));
       if (instrSites) writeFileSync(join(dir, 'ruu_sites.c'), SITES_RT_C);
       const rtC = fsDefines(opts) + netDefines(opts, ll) + capDefines(opts) + vendorDefines(null) + RUU_RT_C;
-      writeFileSync(join(dir, 'ruu_rt.c'), rtC);
+      const rtSrc = Buffer.from(rtC, 'utf8');
       auditFreestanding(zig, rtC, dir);
       const run = (args) => {
         try { execFileSync(zig, args, { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) {
@@ -2182,10 +2182,14 @@ function auditFreestanding(zig, rt, dir) {
       const sqlLibs = sqliteLink(null, ll);
       // The C glue compiles only when the archive links: ruu_rt.o is one object, so its
       // sqlite3_* references would be undefined in a program that never calls sql::.
-      run(['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), '-c', 'ruu_rt.c', '-o', 'ruu_rt.o']);
+      const rtDir = rtCacheDir(zig, ['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), '-c', '<rt>/ruu_rt.c', '-o', '<rt>/ruu_rt.o'], rtSrc, includeRoots(RUNTIME_INCLUDES));
+      const rtObj = join(rtDir, 'ruu_rt.o');
+      const rtTmp = join(rtDir, `ruu_rt.${process.pid}.o`);
+      run(['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), '-c', join(rtDir, 'ruu_rt.c'), '-o', rtTmp]);
+      renameSync(rtTmp, rtObj);
       if (instrSites) run(['cc', prof.optFlag, ...prof.cflags, '-c', 'ruu_sites.c', '-o', 'ruu_sites.o']);
       const textLibs = textLink(null);
-      run([textLibs.length ? 'c++' : 'cc', ...prof.pie, ...prof.ldflags, 'program.o', 'ruu_rt.o', ...(instrSites ? ['ruu_sites.o', '-Wl,--wrap=free', '-Wl,--wrap=realloc'] : []), ...opts.link, ...bearsslLink(opts, null, ll), ...stbLink(null), ...textLibs, ...sqlLibs, '-o', 'program']);
+      run([textLibs.length ? 'c++' : 'cc', ...prof.pie, ...prof.ldflags, 'program.o', rtObj, ...(instrSites ? ['ruu_sites.o', '-Wl,--wrap=free', '-Wl,--wrap=realloc'] : []), ...opts.link, ...bearsslLink(opts, null, ll), ...stbLink(null), ...textLibs, ...sqlLibs, '-o', 'program']);
       return {
         backend: this.id,
         files: [
@@ -2257,10 +2261,160 @@ const jniName = (cls, method) => `Java_${cls.replace(/_/g, '_1').replace(/\./g, 
 // default, --fs-root=<dir> to move it, --fs-open for none (the interpreter's three modes).
 function fsDefines(opts) {
   if (opts.fsOpen) return '#define RUU_FS_OPEN 1\n';
-  if (!opts.fsRoot) return '';
-  const root = resolvePath(opts.fsRoot);
-  const lit = [...Buffer.from(root, 'utf8')].map((b) => (b >= 0x20 && b < 0x7f && b !== 0x22 && b !== 0x5c && b !== 0x3f ? String.fromCharCode(b) : '\\' + b.toString(8).padStart(3, '0'))).join('');
-  return `#define RUU_FS_ROOT "${lit}"\n`;
+  return '';
+}
+// The filesystem root is baked into the program object, not into the runtime source, so one
+// cached runtime object serves every program (see rtCacheDir). A link that pulls in ruu_rt.o
+// must define ruu_fs_root_default or fail at link time; --fs-open never references it.
+function fsRootGlobals(opts) {
+  if (opts.fsOpen) return '';
+  if (!opts.fsRoot) return '@ruu_fs_root_default = constant ptr null\n';
+  const bytes = [...Buffer.from(resolvePath(opts.fsRoot), 'utf8')];
+  const esc = bytes.map((b) => (b >= 0x20 && b <= 0x7e && b !== 0x22 && b !== 0x5c ? String.fromCharCode(b) : '\\' + b.toString(16).toUpperCase().padStart(2, '0'))).join('');
+  return `@ruu_fs_root_lit = private unnamed_addr constant [${bytes.length + 1} x i8] c"${esc}\\00"\n@ruu_fs_root_default = constant ptr @ruu_fs_root_lit\n`;
+}
+// The same value for a backend that writes its runtime source per program (wasm), where there is
+// no cached object to protect. 0, not NULL: this line lands at the top of the emitted source,
+// before any header is included.
+function fsRootDef(opts) {
+  if (opts.fsOpen) return '';
+  if (!opts.fsRoot) return 'const char* const ruu_fs_root_default = 0;\n';
+  const lit = [...Buffer.from(resolvePath(opts.fsRoot), 'utf8')].map((b) => (b >= 0x20 && b < 0x7f && b !== 0x22 && b !== 0x5c && b !== 0x3f ? String.fromCharCode(b) : '\\' + b.toString(8).padStart(3, '0'))).join('');
+  return `const char* const ruu_fs_root_default = "${lit}";\n`;
+}
+// Compiling the runtime is 94% of an llvm build (2.7 s of 2.9 s measured) and it is the same
+// 541 KB of C for every program, so the object is kept per (target, flags, runtime source,
+// runtime headers) in the user's cache directory, outside the repo.
+//
+// The directory name is a hash of four things. The full compiler argv, verbatim, because the opt
+// level lives in it and an -O0 object handed to an -O1 build is a wrong binary, not a slow one -
+// this half must never be "simplified" to a mode label. The zig version. A digest of the emitted
+// runtime source, because the source varies by more than the argv does: --fs-open and the net,
+// cap and vendor defines change the C without changing a single argument. And a digest of the
+// headers the compile actually reads, because those are in neither the argv nor the source, so
+// editing a vendored header would otherwise reuse a stale object and report success.
+//
+// The source bytes are still compared against the file already there and it is only rewritten when
+// they differ, which is what lets zig's own cache hit: zig keys a compile on the source file's
+// stat, mtime included, so rewriting an unchanged file would turn every build back into a cold one.
+const RT_CACHE_CAP = 8;
+function atomicWrite(path, data) {
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, data);
+  renameSync(tmp, path);
+}
+function rtCacheEvict(base, keep) {
+  let names;
+  try { names = readdirSync(base); } catch { return; }
+  if (names.length <= RT_CACHE_CAP) return;
+  let over = names.length - RT_CACHE_CAP;
+  const aged = names.filter((x) => x !== keep).map((x) => { const p = join(base, x); let t = 0; try { t = statSync(p).mtimeMs; } catch { t = 0; } return { p, t }; }).sort((a, b) => a.t - b.t);
+  for (const v of aged) { if (over <= 0) break; try { rmSync(v.p, { recursive: true, force: true }); } catch {} over--; }
+}
+// The roots come out of the -I flags the compile already carries, never from a second list: a list
+// to maintain is a list that goes stale, and the first time it did the cache would serve a stale
+// object with no symptom.
+function includeRoots(flags) {
+  const out = [];
+  for (let i = 0; i < flags.length; i++) if (flags[i] === '-I' && flags[i + 1]) out.push(flags[i + 1]);
+  return out;
+}
+// Content hashes keyed by relative path, in sorted order: a fresh checkout hashes the same and an
+// mtime means nothing to the key. The result is memoised per process against the listing plus
+// sizes and mtimes, which are an invalidation hint for this digest and never the cache key.
+const HEADER_MEMO = new Map();
+function headerDigest(roots, memoPath) {
+  const files = [];
+  for (const root of roots) {
+    const walk = (rel) => {
+      let ents;
+      try { ents = readdirSync(join(root, rel), { withFileTypes: true }); } catch { return; }
+      ents.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      for (const e of ents) {
+        const r = rel ? `${rel}/${e.name}` : e.name;
+        if (e.isDirectory()) { walk(r); continue; }
+        if (!e.isFile()) continue;
+        let st;
+        try { st = statSync(join(root, r)); } catch { continue; }
+        files.push({ root, r, size: st.size, mtime: st.mtimeMs });
+      }
+    };
+    walk('');
+  }
+  const stamp = createHash('sha256').update(files.map((f) => `${f.root.length}:${f.r}\0${f.size}\0${f.mtime}`).join('\n')).digest('hex');
+  const rootsKey = roots.join('|');
+  const memo = HEADER_MEMO.get(rootsKey);
+  if (memo && memo.stamp === stamp) return memo;
+  // Hashing the headers costs ~9 ms, the listing and stat that validate them ~0.6 ms, so the
+  // digest is kept across runs against the directory's own state. The stamp is a hint for this
+  // digest and never the cache key: a header whose bytes change always changes the digest, and a
+  // header edited without changing its size or its nanosecond mtime is not something a build can
+  // see either.
+  let disk = null;
+  try { disk = JSON.parse(readFileSync(memoPath, 'utf8'))[rootsKey]; } catch {}
+  if (disk && disk.stamp === stamp && typeof disk.digest === 'string' && typeof disk.count === 'number') {
+    HEADER_MEMO.set(rootsKey, disk);
+    return disk;
+  }
+  const h = createHash('sha256');
+  for (const f of files) {
+    let buf;
+    try { buf = readFileSync(join(f.root, f.r)); } catch { continue; }
+    h.update(f.r); h.update('\0'); h.update(createHash('sha256').update(buf).digest());
+  }
+  const res = { stamp, digest: h.digest('hex'), count: files.length };
+  HEADER_MEMO.set(rootsKey, res);
+  let all = {};
+  try { all = JSON.parse(readFileSync(memoPath, 'utf8')); } catch {}
+  all[rootsKey] = res;
+  try { atomicWrite(memoPath, JSON.stringify(all)); } catch {}
+  return res;
+}
+// A cache miss that says which part of the key changed. A hit when it should not have is the
+// disaster; the only way to tell the two apart afterwards is a line naming the part.
+function rtCacheExplain(base, argv, ver, srcDigest, hdr, key) {
+  let names;
+  try { names = readdirSync(base); } catch { return; }
+  for (const x of names) {
+    if (x === key) continue;
+    let man;
+    try { man = readFileSync(join(base, x, 'manifest.txt'), 'utf8'); } catch { continue; }
+    if (!man.includes(`\nargv ${argv.join(' ')}\n`) || !man.includes(`\nzig ${ver}\n`)) continue;
+    const src = /\nsource ([0-9a-f]+) /.exec(man);
+    const hdrM = /\nheaders (\d+) ([0-9a-f]+)/.exec(man);
+    const why = [];
+    if (!src || src[1] !== srcDigest.slice(0, 16)) why.push('the emitted runtime source');
+    if (!hdrM || hdrM[2] !== hdr.digest.slice(0, 16)) why.push(`the runtime headers (${hdr.count} files)`);
+    if (why.length) process.stderr.write(`ruu: runtime cache miss for the same flags because ${why.join(' and ')} changed (cache ${key}, was ${x})\n`);
+    return;
+  }
+}
+// argv is the compiler command line with the cache paths as the placeholders <rt>/ruu_rt.c and
+// <rt>/ruu_rt.o; src is the runtime source for this build; roots are its -I directories.
+function rtCacheDir(zig, argv, src, roots) {
+  let ver = 'unknown';
+  try { ver = execFileSync(zig, ['version'], { encoding: 'utf8' }).trim(); } catch {}
+  const srcDigest = createHash('sha256').update(src).digest('hex');
+  const base = join(homedir(), '.cache', 'ruu', 'rt');
+  mkdirSync(base, { recursive: true });
+  const hdr = headerDigest(roots, join(base, 'headers.json'));
+  const key = createHash('sha256').update(`${ver}\0${argv.join('\0')}\0${srcDigest}\0${hdr.digest}`).digest('hex').slice(0, 16);
+  const dir = join(base, key);
+  const fresh = !existsSync(dir);
+  mkdirSync(dir, { recursive: true });
+  const manifest = join(dir, 'manifest.txt');
+  const man = `# one directory per (argv, zig version, runtime source, runtime headers); the name is a hash of all four\nzig ${ver}\nargv ${argv.join(' ')}\nsource ${srcDigest.slice(0, 16)} ${src.length} bytes\nheaders ${hdr.count} ${hdr.digest.slice(0, 16)}\n`;
+  const curMan = existsSync(manifest) ? readFileSync(manifest, 'utf8') : null;
+  if (curMan !== man) atomicWrite(manifest, man);
+  const cPath = join(dir, 'ruu_rt.c');
+  const cur = existsSync(cPath) ? readFileSync(cPath) : null;
+  if (!cur || !cur.equals(src)) {
+    atomicWrite(cPath, src);
+    process.stderr.write(`ruu: compiling the runtime for this build (${cur ? 'the emitted runtime source changed' : 'first build with these flags'}, cache ${key})\n`);
+    if (fresh) rtCacheExplain(base, argv, ver, srcDigest, hdr, key);
+  }
+  rtCacheEvict(base, key);
+  return dir;
 }
 // A failed link of a program that calls C: an undefined symbol is reported against the
 // extern declaration that named it, not as raw linker output.
@@ -2576,7 +2730,7 @@ function crossEmit(zig, ll, target, opts, prof) {
     const macSafe = (fl) => (target.macos ? fl.filter((x) => x !== '-fstack-clash-protection' && !x.startsWith('-fcf-protection')) : fl);
     const rtInc = target.kind === 'android' ? ANDROID_RUNTIME_INCLUDES : RUNTIME_INCLUDES;
     const cflags = ['-target', target.triple, '-Wno-override-module', '-fPIC', ...rtInc, ...(target.kind === 'exe' && !target.windows ? macSafe(prof.cflags) : []), ...(target.kind === 'android' ? ['-ffreestanding'] : [])];
-    writeFileSync(join(dir, 'program.ll'), ll);
+    writeFileSync(join(dir, 'program.ll'), ll + fsRootGlobals(opts));
     let rt = fsDefines(opts) + netDefines(opts, ll) + capDefines(opts) + vendorDefines(target) + RUU_RT_C;
     if (target.kind === 'android') {
       const cls = opts.jniClass ?? 'dev.ruu.Program';
@@ -2600,7 +2754,7 @@ function crossEmit(zig, ll, target, opts, prof) {
     } else if (opts.androidGfx) {
       throw new UnsupportedByBackend('llvm', null, '--android-gfx only applies to an Android target (--target=aarch64-linux-android or x86_64-linux-android)');
     }
-    writeFileSync(join(dir, 'ruu_rt.c'), rt);
+    const rtSrcX = Buffer.from(rt, 'utf8');
     // 32-bit targets have no __int128, and the runtime's checked arithmetic and decimals
     // use it. clang's _BitInt(128) is the same 128-bit integer on every target (C23), so
     // the runtime is compiled with __int128 spelled as that.
@@ -2633,7 +2787,11 @@ function crossEmit(zig, ll, target, opts, prof) {
       ? (target.abi === 'x86_64' || process.env.RUU_TEST_FORCE_EMUTLS ? ['-femulated-tls'] : ['-fno-emulated-tls'])
       : [];
     run(['cc', ...cflags, ...tlsFlags, ...macSafe(prof.irFlags), '-c', 'program.ll', '-o', 'program.o']);
-    run(['cc', ...cflags, ...tlsFlags, ...defs, prof.optFlag, '-c', 'ruu_rt.c', '-o', 'ruu_rt.o']);
+    const rtDirX = rtCacheDir(zig, ['cc', ...cflags, ...tlsFlags, ...defs, prof.optFlag, '-c', '<rt>/ruu_rt.c', '-o', '<rt>/ruu_rt.o'], rtSrcX, includeRoots(rtInc));
+    const rtObjX = join(rtDirX, 'ruu_rt.o');
+    const rtTmpX = join(rtDirX, `ruu_rt.${process.pid}.o`);
+    run(['cc', ...cflags, ...tlsFlags, ...defs, prof.optFlag, '-c', join(rtDirX, 'ruu_rt.c'), '-o', rtTmpX]);
+    renameSync(rtTmpX, rtObjX);
     let outName, files;
     if (target.kind === 'android') {
       // Empty stubs named like the system libraries give the library DT_NEEDED entries
@@ -2667,7 +2825,7 @@ function crossEmit(zig, ll, target, opts, prof) {
       outName = 'libprogram.so';
       const strictLink = !!(ndkDir && existsSync(join(ndkDir, 'libc.so')));
       try {
-        run([textLink(target).length ? 'c++' : 'cc', '-target', target.triple, '-ffreestanding', '-shared', '-nostdlib', '-rtlib=compiler-rt', '-fPIC', 'program.o', 'ruu_rt.o', ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLink(target), ...sqlLibs, '-Wl,--no-as-needed', ...androidLibs, // by path: `-lc` would make zig look for a libc it lacks
+        run([textLink(target).length ? 'c++' : 'cc', '-target', target.triple, '-ffreestanding', '-shared', '-nostdlib', '-rtlib=compiler-rt', '-fPIC', 'program.o', rtObjX, ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLink(target), ...sqlLibs, '-Wl,--no-as-needed', ...androidLibs, // by path: `-lc` would make zig look for a libc it lacks
           // with real NDK stubs every reference must resolve at link time; --no-undefined makes
           // an unexported bionic symbol a build error instead of a dlopen failure on the phone
           ...(strictLink ? ['-Wl,--no-undefined'] : []),
@@ -2678,7 +2836,7 @@ function crossEmit(zig, ll, target, opts, prof) {
     } else {
       outName = `program${target.ext ?? ''}`;
       const textLibsX = textLink(target);
-      run([textLibsX.length ? 'c++' : 'cc', '-target', target.triple, ...(target.windows ? [...(prof.strip ? ['-Wl,--strip-all'] : []), ...(prof.lto ? ['-flto'] : []), '-lws2_32', '-lbcrypt'] : [...prof.pie, ...prof.ldflags]), 'program.o', 'ruu_rt.o', ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLibsX, ...sqlLibs, '-o', outName]);
+      run([textLibsX.length ? 'c++' : 'cc', '-target', target.triple, ...(target.windows ? [...(prof.strip ? ['-Wl,--strip-all'] : []), ...(prof.lto ? ['-flto'] : []), '-lws2_32', '-lbcrypt'] : [...prof.pie, ...prof.ldflags]), 'program.o', rtObjX, ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLibsX, ...sqlLibs, '-o', outName]);
     }
     files = [
       { path: 'program.ll', contents: ll },
@@ -8257,7 +8415,7 @@ FnGen.prototype.vecMethod = function (e, t, elem) {
 
 // Exported for the wasm backend, which reuses the same lowering with a different
 // zig cc target and wraps the result in a node:wasi harness.
-export const llvmInternals = { Generator, RUU_RT_C: null /* set below */, findZig, resolveTarget };
+export const llvmInternals = { Generator, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef };
 
 const RUU_RT_C = String.raw`// Runtime for programs compiled by the ruu llvm backend.
 // Mirrors compiler/backend/runtime.js and the interpreter for the subset the backend
@@ -17679,8 +17837,12 @@ static char* fs_getcwd(char* buf, size_t cap);
 #ifndef O_BINARY
 #define O_BINARY 0 // POSIX has no text translation; Windows opens must not mangle CRLF
 #endif
-#ifndef RUU_FS_ROOT
-#define RUU_FS_ROOT NULL
+#ifndef RUU_FS_OPEN
+// The build bakes the filesystem root into the program object, not into this runtime, so one
+// compiled runtime serves every program. A build that links this object must define the symbol;
+// a link that forgets it fails here rather than running with a NULL root and confining every
+// path to the working directory.
+extern const char* const ruu_fs_root_default;
 #endif
 static RUU_TLS const char* g_fs_ecode;
 static RUU_TLS char g_fs_emsg[1200];
@@ -17803,7 +17965,11 @@ static int fs_real_inside(const char* abs, const char* root) {
 static char* fs_abs(const char* raw, char** err) {
   if (raw[0] == 0) { *err = std_err("fs::bad_path", "path is empty"); return NULL; }
   char cwd[4096];
-  const char* root = RUU_FS_ROOT;
+#ifdef RUU_FS_OPEN
+  const char* root = NULL;
+#else
+  const char* root = ruu_fs_root_default;
+#endif
 #ifndef RUU_FS_OPEN
   const char* override = getenv("RUU_FS_ROOT");
   if (override && override[0]) root = override;
