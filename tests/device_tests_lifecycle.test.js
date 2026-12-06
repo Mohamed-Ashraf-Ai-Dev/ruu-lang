@@ -56,14 +56,18 @@ test('a device where everything works: every assertion passes, exit 0', () => {
   assert.match(r.out, /^PASS: back popped one screen and the app stayed up/m);
   assert.match(r.out, /^PASS: open_app found the declared package/m);
   assert.match(r.out, /^PASS: a warm link reached the running program without a restart/m);
-  assert.match(r.out, /^PASS: the app closed itself through the finish service$/m);
+  assert.match(r.out, /^PASS: the router's finish took the activity down/m);
   assert.match(r.out, /^UNPROVEN: a two-finger pinch\/rotate/m);
   assert.doesNotMatch(r.out, /^FAIL: /m);
+  // The clean-up has to reach the device: no `sh -c` form, which real adb turns into `sh -c rm`.
+  assert.ok(!existsSync(join(r.state, 'sh_c_used')), 'the script must not rely on sh -c for a clean-up');
   // Evidence lands in the directory the script named.
   assert.ok(existsSync(join(r.shots, 'log.txt')));
   assert.ok(existsSync(join(r.shots, 'report.txt')));
   assert.ok(existsSync(join(r.shots, '01-cold-link.png')));
   assert.ok(existsSync(join(r.shots, 'logcat.txt')));
+  // The wrapper's raw event lines: a count of 0 is only diagnosable with them in the artifact.
+  assert.match(readFileSync(join(r.shots, 'chan_evt.txt'), 'utf8'), /ptouch down 0 200 800/);
   assert.match(readFileSync(join(r.shots, 'report.txt'), 'utf8'), /^initlink=ruudemo:\/\/open\/cold$/m);
 });
 
@@ -98,6 +102,23 @@ test('the CI job\'s environment: RUU_DEVICE_PACKAGE, RUU_DEVICE_APK and RUU_DEVI
   assert.ok(existsSync(join(out, 'lifecycle', '01-cold-link.png')));
   assert.ok(existsSync(join(out, 'lifecycle', 'report.txt')));
   assert.match(r.out, /^PASS: rotation to landscape reported a new size/m);
+});
+
+test('a device that already ran the program: the clean-up works and the run still starts at boot=1', () => {
+  // The CI job launches the app five seconds before the script runs, so runs.txt already says 1. A
+  // clean-up that silently does nothing leaves it there, the script reads boot=2 on its first start,
+  // and every later assertion inherits it - which is what the first device run showed.
+  const r = run('dirty');
+  assert.equal(r.status, 0, r.out.slice(-3000));
+  assert.match(r.out, /^PASS: main\(\) ran once \(boot=1\)$/m);
+  assert.ok(!existsSync(join(r.state, 'sh_c_used')));
+});
+
+test('a clean-up that does nothing: boot=2 is caught, not blamed on the rotation', () => {
+  // The same device, with the app's files left behind: the script must fail at the first boot check.
+  const r = run('dirtyfail');
+  assert.equal(r.status, 1, r.out.slice(-3000));
+  assert.match(r.out, /^FAIL: boot is not 1/m);
 });
 
 test('an example this script does not know: SKIP with the dispatch input, not a FAIL', () => {

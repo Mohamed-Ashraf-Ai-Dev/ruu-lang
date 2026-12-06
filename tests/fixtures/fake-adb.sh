@@ -9,6 +9,10 @@
 #   noqueries  a device where open_app answers no_handler - the script must FAIL
 #   wrongapp   a device where the installed package is another lane's example: it does not declare
 #              the ruudemo scheme, so the script must SKIP with a reason and exit 0
+#   dirtyfail  the same device where the clean-up deletes nothing, so boot=2 must be caught
+#   dirty      a device where the app already ran once before the script (the CI job launches it):
+#              runs.txt says 1, so a script whose clean-up works still reads boot=1 and one whose
+#              clean-up silently fails reads boot=2 and must FAIL rather than blame the rotation
 #
 # FAKE_ADB_PKG overrides the package the stub reports (default dev.ruu.lifecycle).
 set -uo pipefail
@@ -21,6 +25,13 @@ PKG="${FAKE_ADB_PKG:-dev.ruu.lifecycle}"
 
 append() { printf '%s\n' "$*" >> "$R"; }
 depth() { cat "$S/depth" 2>/dev/null || echo 0; }
+runs() { cat "$S/runs" 2>/dev/null || echo 0; }
+# A device that already ran the program once before the script touched it.
+# The device already ran the program once: set that up once per stub state directory, not on every
+# call, or the run counter would be recreated right after the script deleted it.
+case "$MODE" in
+  dirty|dirtyfail) if [ ! -f "$S/init" ]; then echo 1 > "$S/runs"; : > "$S/init"; fi ;;
+esac
 is_running() { [ "$(cat "$S/running" 2>/dev/null || echo 0)" = "1" ]; }
 
 cmd="${1:-}"
@@ -68,13 +79,16 @@ case "${1:-}" in
       esac
     done
     if is_running; then
-      if [ -n "$uri" ]; then append "link=$uri boot=1"; append "top=detail depth=$(( $(depth) + 1 ))"; echo $(( $(depth) + 1 )) > "$S/depth"; fi
+      if [ -n "$uri" ]; then append "link=$uri boot=$(runs)"; append "top=detail depth=$(( $(depth) + 1 ))"; echo $(( $(depth) + 1 )) > "$S/depth"; fi
     else
+      # The program's own run counter lives in files/runs.txt: it survives a force-stop, which is why
+      # the script has to delete it and why a clean-up that does nothing shows up as boot=2 here.
+      r=$(( $(runs) + 1 )); echo "$r" > "$S/runs"
       echo 1 > "$S/running"; echo 4242 > "$S/pid"; echo 2 > "$S/depth"
       if [ -n "$uri" ]; then
-        append "initlink=$uri"; append "boot=1"; append "top=detail depth=2"
+        append "initlink=$uri"; append "boot=$r"; append "top=detail depth=2"
       else
-        append "boot=1"; append "top=detail depth=2"
+        append "boot=$r"; append "top=detail depth=2"
       fi
       append "size=360x640"
     fi ;;
@@ -89,12 +103,12 @@ case "${1:-}" in
           # new instance publishes a fresh size instead of a resize event.
           append "boot=2"; append "top=detail depth=2"; append "size=640x360"; echo 5555 > "$S/pid"; echo 2 > "$S/depth"
         else
-          append "resize=640x360 boot=1"
+          append "resize=640x360 boot=$(runs)"
         fi
       else
         if [ -f "$S/orient" ]; then
           rm -f "$S/orient"
-          if [ "$MODE" = "restart" ]; then append "boot=3"; append "size=360x640"; echo 5556 > "$S/pid"; else append "resize=360x640 boot=1"; fi
+          if [ "$MODE" = "restart" ]; then append "boot=3"; append "size=360x640"; echo 5556 > "$S/pid"; else append "resize=360x640 boot=$(runs)"; fi
         fi
       fi
     fi ;;
@@ -103,7 +117,7 @@ case "${1:-}" in
       swipe) append "pointer-events=3 count=1"; append "ptrs=1" ;;
       keyevent)
         d=$(depth)
-        if [ "$d" -gt 1 ]; then echo $((d - 1)) > "$S/depth"; append "back top=home depth=$((d - 1)) boot=1"; else
+        if [ "$d" -gt 1 ]; then echo $((d - 1)) > "$S/depth"; append "back top=home depth=$((d - 1)) boot=$(runs)"; else
           append "exit=1"; echo 0 > "$S/running"; rm -f "$S/pid"; fi ;;
     esac ;;
   pidof) is_running && cat "$S/pid" ;;
@@ -115,15 +129,33 @@ case "${1:-}" in
         case "${2:-}" in
           files/report.txt) cat "$R" ;;
           files/go_open.txt) cat "$S/go_open" 2>/dev/null ;;
+          files/chan_evt.txt) printf '1 touch down 200 800\n2 ptouch down 0 200 800\n3 touch up 600 800 0 0\n4 ptouch up 0 600 800\n' ;;
           *) : ;;
         esac ;;
+      rm)
+        # `run-as pkg rm -f files/...`: the arguments arrive as the device would receive them.
+        [ "$MODE" = "dirtyfail" ] && exit 0
+        shift
+        for f in "$@"; do
+          case "$f" in
+            files/report.txt) : > "$R" ;;
+            files/runs.txt) rm -f "$S/runs" ;;
+            files/go_open.txt) rm -f "$S/go_open" ;;
+            *) : ;;
+          esac
+        done ;;
       sh)
-        # sh -c '<command>': adb passes this as one string, so the stub splits it into words and
-        # joins them back, quotes and all.
+        # Real adb, faithfully: `adb shell run-as pkg sh -c 'rm -f x'` has its quotes stripped by the
+        # LOCAL shell before adb runs, so the device sees `sh -c rm -f x` - the command is "rm" and
+        # the rest are $0 and $1, so it deletes nothing. A stub that re-joined those words would
+        # report success for a clean-up that never happened, which is exactly what it did once.
+        if [ "${2:-}" = "-c" ] && [ "${3:-}" = "rm" ]; then
+          echo "$*" >> "$S/sh_c_used"
+          exit 0
+        fi
         shift 2 2>/dev/null || true
         body="$*"
         case "$body" in
-          *"rm -f"*) : > "$R"; echo 0 > "$S/running"; echo 0 > "$S/depth"; rm -f "$S/pid" "$S/go_open" ;;
           *go_open*)
             echo 1 > "$S/go_open"
             if [ "$MODE" = "noqueries" ]; then append "open=channel::open no_handler"; else append "open=ok"; fi ;;

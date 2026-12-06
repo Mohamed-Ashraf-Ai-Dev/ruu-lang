@@ -121,7 +121,11 @@ pass "the package $PKG is installed"
 
 # ---- clean slate: the app's own files decide what it sees ----
 "$ADB" shell am force-stop "$PKG" >>"$LOG" 2>&1
-"$ADB" shell run-as "$PKG" sh -c 'rm -f files/report.txt files/runs.txt files/link.txt files/back.txt files/back_handled.txt files/go_open.txt' >>"$LOG" 2>&1
+# No `sh -c` here: the local shell strips its quotes before adb sends anything, so the device would
+# receive `run-as pkg sh -c rm -f ...`, which is `sh -c rm` and deletes nothing. One device run showed
+# exactly that: the app's report and run counter survived the CI job's own launch, and the script read
+# boot=2 on its first start and blamed the rotation. Quote for the remote shell or pass no shell.
+"$ADB" shell "run-as $PKG rm -f files/report.txt files/runs.txt files/link.txt files/back.txt files/back_handled.txt files/go_open.txt" >>"$LOG" 2>&1
 "$ADB" shell settings put system accelerometer_rotation 0 >>"$LOG" 2>&1
 "$ADB" shell settings put system user_rotation 0 >>"$LOG" 2>&1
 sleep 1
@@ -172,11 +176,33 @@ fi
 if [ "$(app_pid)" = "$PID1" ] && [ -n "$PID1" ]; then pass "same process after the rotation (pid $PID1)"; else fail "the process changed across the rotation ($PID1 -> $(app_pid))"; fi
 shot "02-landscape"
 
+# The boot value this run actually has, so the checks below compare against the run rather than a
+# literal that a stale counter would make wrong. A clean run is boot=1 and the first assertion says so.
+BOOT_N=${BOOT_NOW#boot=}
 "$ADB" shell settings put system user_rotation 0 >>"$LOG" 2>&1
-if wait_for '^resize=.*x.*boot=1$'; then
+# Wait for the LAST resize line to be portrait. Matching `resize=.*boot=1` was wrong twice over: it
+# required boot=1 (so a run whose counter was stale failed a resize that had arrived) and it matched
+# the landscape line too, since `.*` spans the size.
+portrait_back() {
+  local i=0 last w h
+  while [ "$i" -lt $((WAIT_S * 4)) ]; do
+    last=$(app_report | grep '^resize=' | tail -1)
+    if [ -n "$last" ]; then
+      w=${last#resize=}; w=${w%%x*}; h=${last#*x}; h=${h%% *}
+      if [ "$w" -lt "$h" ]; then return 0; fi
+    fi
+    sleep 0.25
+    i=$((i + 1))
+  done
+  return 1
+}
+if portrait_back; then
   RESIZE2=$(app_report | grep '^resize=' | tail -1)
-  W=${RESIZE2#resize=}; W=${W%%x*}; H=${RESIZE2#*x}; H=${H%% *}
-  if [ "$H" -gt "$W" ]; then pass "rotating back reported portrait again ($RESIZE2)"; else fail "second resize is not portrait: $RESIZE2"; fi
+  if echo "$RESIZE2" | grep -q "boot=$BOOT_N"; then
+    pass "rotating back reported portrait again ($RESIZE2)"
+  else
+    fail "the portrait resize came with a new boot value: $RESIZE2"
+  fi
 else
   fail "no resize event after rotating back to portrait (report: '$(app_report | tr '\n' ' ')')"
 fi
@@ -199,7 +225,7 @@ STACK_BEFORE=$(app_report | grep '^top=' | tail -1)
 if wait_for '^back '; then
   BACK=$(app_report | grep '^back ' | tail -1)
   if echo "$BACK" | grep -q 'top=home'; then pass "back popped one screen and the app stayed up ($BACK)"; else fail "back did not land on home: $BACK"; fi
-  if echo "$BACK" | grep -q 'boot=1'; then pass "back did not restart the program"; else fail "back restarted the program: $BACK"; fi
+  if echo "$BACK" | grep -q "boot=$BOOT_N"; then pass "back did not restart the program"; else fail "back restarted the program: $BACK"; fi
 else
   fail "no back press reached the router (report: '$(app_report | tr '\n' ' ')')"
 fi
@@ -217,13 +243,13 @@ fi
 start_plain
 sleep 2
 if [ "$(app_pid)" = "$PID1" ] && [ -n "$PID1" ]; then pass "the app came back in the same process (pid $PID1)"; else fail "the process changed when the app came back to the front"; fi
-if app_report | grep -qx 'boot=1'; then pass "coming back to the front did not re-run main()"; else fail "the app re-ran main() when brought to the front"; fi
+if app_report | grep -qx "boot=$BOOT_N"; then pass "coming back to the front did not re-run main()"; else fail "the app re-ran main() when brought to the front"; fi
 
 # ---- 6. deep link while the app is running ----
 start_view "ruudemo://open/warm"
 if wait_for '^link=ruudemo://open/warm'; then
   LINK=$(app_report | grep '^link=' | tail -1)
-  if echo "$LINK" | grep -q 'boot=1'; then pass "a warm link reached the running program without a restart ($LINK)"; else fail "a warm link restarted the program: $LINK"; fi
+  if echo "$LINK" | grep -q "boot=$BOOT_N"; then pass "a warm link reached the running program without a restart ($LINK)"; else fail "a warm link restarted the program: $LINK"; fi
   if [ "$(app_pid)" = "$PID1" ] && [ -n "$PID1" ]; then pass "same process after the warm link (pid $PID1)"; else fail "the warm link created a new process"; fi
 else
   fail "a warm link never reached the program (report: '$(app_report | tr '\n' ' ')')"
@@ -244,18 +270,29 @@ else
   fail "the stack never emptied under back presses"
 fi
 shot "07-exit"
-GONE=0
-i=0
-while [ "$i" -lt 20 ]; do
-  if [ -z "$(app_pid)" ]; then GONE=1; break; fi
-  sleep 0.25
-  i=$((i + 1))
-done
-if [ "$GONE" = "1" ]; then pass "the app closed itself through the finish service"; else fail "the app is still running (pid $(app_pid)) after the router asked to finish"; fi
+# What finish() does is remove the activity, not the process: Android keeps a finished app's process
+# around as an empty process, so a live pid proves nothing either way. The activity record is the check.
+activity_gone() {
+  local i=0
+  while [ "$i" -lt $((WAIT_S * 4)) ]; do
+    if ! "$ADB" shell dumpsys activity activities 2>/dev/null | tr -d '\r' | grep -q "dev.ruu.app0.MainActivity"; then return 0; fi
+    sleep 0.25
+    i=$((i + 1))
+  done
+  return 1
+}
+if activity_gone; then
+  pass "the router's finish took the activity down (the process may linger as an empty one, pid $(app_pid))"
+else
+  fail "the activity is still in the activity record after the router asked to finish"
+fi
 
 # ---- evidence ----
 say "== evidence"
 app_report > "$SHOTS/report.txt" 2>/dev/null
+# The wrapper's own event lines, exactly as it wrote them. Without this file a pointer count of 0 is
+# ambiguous: the wrapper may never have written a down, or the program may have dropped it.
+app_file chan_evt.txt > "$SHOTS/chan_evt.txt" 2>/dev/null
 "$ADB" shell run-as "$PKG" ls -la files > "$SHOTS/files-listing.txt" 2>&1
 "$ADB" logcat -d > "$SHOTS/logcat.txt" 2>&1
 "$ADB" shell dumpsys package "$PKG" > "$SHOTS/package-dump.txt" 2>&1
