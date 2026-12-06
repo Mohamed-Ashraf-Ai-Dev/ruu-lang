@@ -6,8 +6,10 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeManifest } from '../compiler/backend/apk/axml.js';
 import { writeManifestPb } from '../compiler/backend/apk/proto.js';
-import { channelUses, wrapperNeeds } from '../compiler/backend/apk/build_android.js';
-import { walk } from './helpers/axml-read.mjs';
+import { channelUses, wrapperNeeds, buildAndroid, androidBuildArgs, keygen } from '../compiler/backend/apk/build_android.js';
+import { readZip } from '../compiler/backend/apk/project.js';
+import { readProtoManifest, flatten } from './helpers/proto-read.mjs';
+import { walk, manifestOf } from './helpers/axml-read.mjs';
 
 // Regression tests for the wrapper's manifest components. Three device failures motivate them:
 //  - a receiver declared with no class in the dex never fires, and nothing at install time says so;
@@ -144,13 +146,76 @@ test('the usage scan reads the program, not the module that implements the chann
     'a name inside a comment or a string is not a call');
 });
 
-test('the build passes the derived needs to both manifest encoders', () => {
-  const src = readFileSync(fileURLToPath(new URL('../compiler/backend/apk/build_android.js', import.meta.url)), 'utf8');
-  // The channels the program can reach are read once and used twice: for the components the manifest
-  // needs, and for the implicit intents <queries> has to cover.
-  assert.match(src, /const used = channelUses\(programModules\);/);
-  assert.match(src, /const needs = wrapperNeeds\(used\);/);
-  assert.match(src, /channels: \[\.\.\.used\]/);
-  assert.match(src, /receivers: needs\.receivers, services: needs\.services/);
-  assert.match(src, /receivers, services,\n/);
+// The build derives what the manifest needs from the channels the program can reach, and hands the
+// same needs to both encoders. This used to be asserted by grepping build_android.js for the shape
+// of the call (`receivers: needs.receivers, services: needs.services`), which went red when the
+// assembly moved to mergeComponents() without anything about the artifacts changing - a test
+// measuring the source instead of the outputs. It builds both artifacts now and reads the needs out
+// of each one: the same channels, the same receivers, services, permissions and <queries> intents,
+// in the APK and in the bundle.
+test('the derived needs reach both outputs, not just both encoders', async () => {
+  const d = mkdtempSync(join(tmpdir(), 'ruu-needs-'));
+  const ks = join(d, 'ks.json');
+  keygen({ out: ks, alias: 'debug', cn: 'Ruu Test' });
+  keygen({ out: ks, alias: 'release', cn: 'Ruu Test' });
+  const app = join(d, 'main.ruu');
+  writeFileSync(app, [
+    'import channel;',
+    'fn main() {',
+    '  let _a = channel::alarm_set(1, "a", "t", "b");',
+    '  let _w = channel::work_enqueue("w", 1000);',
+    '  let _f = channel::fsvc_start("t", "b");',
+    '  let _n = channel::notify("t", "b");',
+    '  let _p = channel::pick("image/*");',
+    '  let _s = channel::share("x");',
+    '  let _o = channel::open_url("https://example.com");',
+    '  let _c = channel::camera_capture("c.jpg");',
+    '}',
+    '',
+  ].join('\n'));
+  const stub = {
+    compileFileToIr: () => ({ optimized: { env: { fns: new Map([['main', {}]]) } } }),
+    getBackend: () => ({ available: () => ({ ok: true }), emit: () => ({ files: [{ path: 'libprogram.so', contents: Buffer.from('so') }] }) }),
+    projectFor: async () => ({}),
+    capabilityErrors: async () => [],
+    loadFile: () => ({ modules: new Map([['main', { file: app }]]) }),
+    capList: () => [],
+  };
+  const build = (type) => buildAndroid(androidBuildArgs({
+    appFile: app, pkg: 'dev.ruu.needs', outDir: join(d, 'out-' + type), keystorePath: ks, ...stub, type,
+  }));
+  const apk = await build('release-apk');
+  const aab = await build('release-aab');
+
+  const fromApk = manifestOf(apk.outPath, readFileSync);
+  const fromBundle = flatten(readProtoManifest(readZip(readFileSync(aab.outPath)).get('base/manifest/AndroidManifest.xml')));
+  const apkNames = fromApk.map((e) => e.attrs.name?.raw).filter(Boolean);
+  const bundleNames = fromBundle.map((e) => (e.attrs.find((a) => a.name === 'name') || {}).str).filter(Boolean);
+  const apkPerms = fromApk.filter((e) => e.name === 'uses-permission').map((e) => e.attrs.name.raw);
+  const bundlePerms = fromBundle.filter((e) => e.name === 'uses-permission').map((e) => (e.attrs.find((a) => a.name === 'name') || {}).str);
+
+  // The components the alarm, the scheduled work and the notification need, in each output.
+  for (const want of ['dev.ruu.app0.AlarmReceiver', 'dev.ruu.app0.BootReceiver', 'dev.ruu.app0.WorkService', 'dev.ruu.app0.RuuJobService']) {
+    assert.ok(apkNames.includes(want), `the APK declares ${want}`);
+    assert.ok(bundleNames.includes(want), `the bundle declares ${want}`);
+  }
+  // The permissions those channels imply, in each output.
+  for (const want of ['android.permission.POST_NOTIFICATIONS', 'android.permission.SCHEDULE_EXACT_ALARM',
+    'android.permission.RECEIVE_BOOT_COMPLETED', 'android.permission.USE_FULL_SCREEN_INTENT',
+    'android.permission.FOREGROUND_SERVICE', 'android.permission.FOREGROUND_SERVICE_DATA_SYNC']) {
+    assert.ok(apkPerms.includes(want), `the APK declares ${want}`);
+    assert.ok(bundlePerms.includes(want), `the bundle declares ${want}`);
+  }
+  // The <queries> intents the same channels need, in each output: package visibility on API 30+
+  // filters implicit resolution, so an action missing here is an ActivityNotFoundException.
+  const apkActions = fromApk.filter((e) => e.name === 'action').map((e) => e.attrs.name.raw);
+  const bundleActions = fromBundle.filter((e) => e.name === 'action').map((e) => (e.attrs.find((a) => a.name === 'name') || {}).str);
+  for (const want of ['android.media.action.IMAGE_CAPTURE', 'android.intent.action.GET_CONTENT',
+    'android.intent.action.SEND', 'android.intent.action.VIEW']) {
+    assert.ok(apkActions.includes(want), `the APK covers ${want} in <queries>`);
+    assert.ok(bundleActions.includes(want), `the bundle covers ${want} in <queries>`);
+  }
+  // And nothing is derived for one output that the other does not get.
+  assert.deepEqual([...bundleNames].sort(), [...apkNames].sort(), 'the same components in both');
+  assert.deepEqual([...bundlePerms].sort(), [...apkPerms].sort(), 'the same permissions in both');
 });

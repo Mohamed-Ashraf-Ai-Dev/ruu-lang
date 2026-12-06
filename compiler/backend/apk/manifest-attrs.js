@@ -103,11 +103,17 @@ export function usesFeatures(permissions) {
 // a <package> list alone is not enough: ACTION_IMAGE_CAPTURE for camcap, GET_CONTENT for pick, SEND
 // for share and VIEW for open all resolve through the same visibility rules, and can throw
 // ActivityNotFoundException on a device that has the app.
-const CHANNEL_INTENTS = {
-  camcap: [{ action: 'android.media.action.IMAGE_CAPTURE' }],
+// Keyed by the Ruu function, not by the wrapper's service name: the source scan (channelUses) looks
+// for `channel::<name>` in the program, and `camera_capture` calls the `camcap` service while
+// `open_url` calls `open`. Keyed by service name, three of these four never matched anything a
+// program can write, so no <queries> element was ever emitted for them.
+export const CHANNEL_INTENTS = {
+  camera_capture: [{ action: 'android.media.action.IMAGE_CAPTURE' }],
   pick: [{ action: 'android.intent.action.GET_CONTENT' }],
+  save_document: [{ action: 'android.intent.action.CREATE_DOCUMENT' }],
   share: [{ action: 'android.intent.action.SEND', mimeType: 'text/plain' }],
-  open: [{ action: 'android.intent.action.VIEW', scheme: 'http' }, { action: 'android.intent.action.VIEW', scheme: 'https' }],
+  share_file: [{ action: 'android.intent.action.SEND' }],
+  open_url: [{ action: 'android.intent.action.VIEW', scheme: 'http' }, { action: 'android.intent.action.VIEW', scheme: 'https' }],
 };
 
 export function queryIntents(usedChannels) {

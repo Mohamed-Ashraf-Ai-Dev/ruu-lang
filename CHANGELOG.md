@@ -104,6 +104,20 @@ the two Unreleased sections below, plus the Android platform surface and the ref
   (`--out=`, `--package=`, `--permission=`), not only for the seven names a second hardcoded list
   happened to cover. `--allow=` keeps its meaning: it is the deny-all grant, not an empty value.
 
+- **The `<queries>` element covers the implicit intents the program fires.** Two mistakes kept it
+  empty for four channels. The source scan that decides which channels a program reaches only looked
+  at the ones that need a permission or a component, so `pick`, `share`, `camera_capture` and
+  `open_url` — which ask for nothing in the manifest except the intent that lets them resolve — were
+  never in the list; and the intent table was keyed by the wrapper's service names (`camcap`, `open`)
+  rather than the Ruu functions a program writes (`camera_capture`, `open_url`), so even a listed
+  channel matched nothing. On API 30+ package visibility filters implicit resolution, so the wrapper
+  fired an intent the platform had filtered out and the program saw `no_handler` for an app that was
+  installed and callable. Both writers read the same table and both now emit
+  `<queries><intent>` for IMAGE_CAPTURE, GET_CONTENT, CREATE_DOCUMENT, SEND and VIEW (http and
+  https). The test that was supposed to catch this grepped `build_android.js` for the shape of a call
+  instead of reading the artifacts, so it went red on a refactor while the outputs were wrong; it
+  builds the APK and the bundle now and reads the actions out of each.
+
 - **SQLite compiles again, and every bundled module is type-checked on every run.** `query_one` in
   `compiler/stdruu/sqlite.ruu` copied a `Row` out of a `Vec` (`let first: ?Row = rows[0];`), which the
   ownership checker refuses, so the module itself did not type-check: every program with

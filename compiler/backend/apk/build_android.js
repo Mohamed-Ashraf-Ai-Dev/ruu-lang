@@ -12,7 +12,7 @@ import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, scryptS
 import { writeZip } from './zip.js';
 import { signApkV2, makeSelfSignedCert, generateRsaKey } from './sign.js';
 import { writeManifest, writeArsc, CONFIG_CHANGES_ROTATION } from './axml.js';
-import { softInputMode, manifestViolations, hasPermission, packageProblem } from './manifest-attrs.js';
+import { softInputMode, manifestViolations, hasPermission, packageProblem, CHANNEL_INTENTS } from './manifest-attrs.js';
 import { resolve } from 'node:path';
 import { blank } from '../../audit/native-use.js';
 import { writeManifestPb, writeResourcesPb, bundleConfigPb } from './proto.js';
@@ -120,7 +120,12 @@ export const CHANNEL_NEEDS = {
 const STDRUU = fileURLToPath(new URL('../../stdruu/', import.meta.url));
 export function channelUses(modules) {
   const used = new Set();
-  const names = Object.keys(CHANNEL_NEEDS);
+  // Every channel that has a derived need of any kind, not only the ones that need a permission or a
+  // component. pick, share, open and camcap ask for nothing in the manifest except the <queries>
+  // intent that lets them resolve on API 30+, so scanning only CHANNEL_NEEDS left them out of `used`
+  // and their <queries><intent> was never written: the wrapper fired an implicit intent the platform
+  // had filtered out, and the program saw "no_handler" for an app that was installed and callable.
+  const names = [...new Set([...Object.keys(CHANNEL_NEEDS), ...Object.keys(CHANNEL_INTENTS)])];
   for (const m of modules.values()) {
     if (!m.file) continue;
     const abs = resolve(m.file);

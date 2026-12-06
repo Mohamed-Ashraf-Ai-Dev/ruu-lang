@@ -132,7 +132,8 @@ test('hardware implied by a permission is declared optional, in both manifests',
 test('the channels a program reaches put the implicit intents it fires in <queries>', () => {
   // Package visibility filters implicit resolution too: a camera app the user has can still throw
   // ActivityNotFoundException for IMAGE_CAPTURE if the intent is not covered here.
-  const spec = { ...BASE, channels: ['camcap', 'pick', 'share', 'open'] };
+  // The spec carries the Ruu functions the source scan found, not the wrapper's service names.
+  const spec = { ...BASE, channels: ['camera_capture', 'pick', 'share', 'open_url'] };
   const { apk, aab } = both(spec);
   assert.ok(apk.some((e) => e.name === 'queries'), 'the APK has <queries>');
   assert.ok(aab.some((e) => e.name === 'queries'), 'the AAB has <queries>');
@@ -155,7 +156,7 @@ test('the channels a program reaches put the implicit intents it fires in <queri
 test('every attribute carries the resource id the platform matches it by', () => {
   // A name is not enough: the APK resolves attributes through its resource map, and an attribute
   // whose name index has no id there is silently ignored - the exact failure the audit is about.
-  const spec = { ...BASE, permissions: ['android.permission.WRITE_EXTERNAL_STORAGE', 'android.permission.CAMERA'], allowBackup: true, largeHeap: true, windowSoftInputMode: 0x10, channels: ['camcap'] };
+  const spec = { ...BASE, permissions: ['android.permission.WRITE_EXTERNAL_STORAGE', 'android.permission.CAMERA'], allowBackup: true, largeHeap: true, windowSoftInputMode: 0x10, channels: ['camera_capture'] };
   const buf = writeManifest(spec);
   const app = apkAttrIds(buf, 'application');
   assert.equal(app.enableOnBackInvokedCallback, 0x0101066c);
