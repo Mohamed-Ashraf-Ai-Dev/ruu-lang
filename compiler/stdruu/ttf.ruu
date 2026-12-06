@@ -1002,16 +1002,23 @@ pub fn gpos_place(f: &Font, gids: &Vec<int64>, px: int64, rtl: bool) -> PosLay {
   // of the line keep their baseline. In x it is the parent's advance that changes, which moves the
   // child and everything after it by (exit x - entry x). Both are applied below: x cumulatively,
   // y per parent.
+  // A chain accumulates. HarfBuzz gives each child the offset that puts its exit anchor on its
+  // parent's entry anchor, and propagates those offsets from the end of the chain outwards, so a
+  // glyph two links from the last one carries both links' offsets. Walking forward instead sets
+  // every child against a parent that has not moved yet: on a chain that loses one offset per
+  // link, and the whole chain comes out at the height of its last link. The corpus cannot see
+  // this - it has 12 single pairs and no glyph that is both child and parent - so the chain
+  // fixture (tests/arabic_hb/cursive_chain.ttf) is what holds it down.
   var cy: Vec<int64> = Vec::new();
   k = 0;
   while k < n { cy.push(0); k += 1; }
-  k = 1;
-  while k < n {
+  k = n - 1;
+  while k >= 1 {
     if a.cur[k as uint64] == k - 1 {
-      cy[(k - 1) as uint64] = cy[(k - 1) as uint64]
+      cy[(k - 1) as uint64] = cy[k as uint64]
         + scale_fp(f, a.cey[k as uint64] - a.ceny[k as uint64], px);
     }
-    k += 1;
+    k -= 1;
   }
   var cum: int64 = 0;
   k = 0;
