@@ -957,6 +957,75 @@ alarm_stage
 # not reachable" and the check has never once run. A step that destroys the resource the next step
 # needs is ordered so the check cannot happen; recording it here, while the device is alive, is the
 # fix, and the workflow step now reads this file instead of asking adb.
+# STARTUP, MEASURED ON THIS RUN'S OWN APK.
+#
+# `am start -W` reports the activity manager's own timing, which is the number a user feels - process
+# start to the first frame the system waits for - rather than a stopwatch around adb, which would
+# measure the harness. Cold is a fresh process after a force-stop; warm is a launch with the process
+# still alive behind the home screen. Both are reported, because a single "startup time" that does not
+# say which one it is cannot be compared to anything.
+#
+# THE NUMBER IS PRINTED NEXT TO THE APK'S SHA256. A start time without the artifact it belongs to is
+# compared to the wrong build within a week.
+#
+# Everything here is emulator-confirmed and says so in the artifact: an x86_64 image under KVM with
+# SwiftShader is not a phone, and these numbers must never be quoted as device numbers.
+startup_stage() {
+  local apk pkg sha i t cold warm cmin wmin
+  apk=$(ls out/nogate/*.apk 2>/dev/null | head -1)
+  pkg=dev.ruu.nogate
+  if [ -z "$apk" ]; then
+    echo "::error::no out/nogate APK to measure startup on" | tee -a "$SHOTS/startup.txt"
+    FAILED=1
+    return 1
+  fi
+  sha=$(shasum -a 256 "$apk" | cut -d' ' -f1)
+  {
+    echo "== startup: $apk"
+    echo "apk sha256: $sha"
+    echo "image: $(adb shell getprop ro.build.flavor 2>/dev/null | tr -d '\r') api $(adb shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r') $(adb shell getprop ro.product.cpu.abilist 2>/dev/null | tr -d '\r')"
+    echo "method: adb shell am start -W, TotalTime in ms, three runs each, minimum reported"
+  } | tee -a "$SHOTS/startup.txt"
+  if ! adb install -r -t "$apk" >>"$SHOTS/startup.txt" 2>&1; then
+    echo "::error::the startup APK did not install; see $SHOTS/startup.txt" | tee -a "$SHOTS/taps.txt"
+    FAILED=1
+    return 1
+  fi
+  # One throwaway launch first: the first start after an install reads the APK and the native library
+  # from a cold page cache, and reporting that as the cold start would be reporting the install.
+  adb shell am force-stop "$pkg" >/dev/null 2>&1
+  adb shell am start -W -n "$pkg/dev.ruu.app0.MainActivity" >/dev/null 2>&1
+  sleep 2
+  cold=""
+  for i in 1 2 3; do
+    adb shell am force-stop "$pkg" >/dev/null 2>&1
+    sleep 1
+    t=$(adb shell am start -W -n "$pkg/dev.ruu.app0.MainActivity" 2>&1 | tr -d '\r' | sed -n 's/^TotalTime: *//p' | head -1)
+    echo "cold run $i: ${t:-no TotalTime} ms" | tee -a "$SHOTS/startup.txt"
+    [ -n "$t" ] && cold="$cold $t"
+  done
+  # Warm: leave the process alive, go home, come back to it.
+  adb shell am start -W -n "$pkg/dev.ruu.app0.MainActivity" >/dev/null 2>&1
+  sleep 2
+  warm=""
+  for i in 1 2 3; do
+    adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1
+    sleep 2
+    t=$(adb shell am start -W -n "$pkg/dev.ruu.app0.MainActivity" 2>&1 | tr -d '\r' | sed -n 's/^TotalTime: *//p' | head -1)
+    echo "warm run $i: ${t:-no TotalTime} ms" | tee -a "$SHOTS/startup.txt"
+    [ -n "$t" ] && warm="$warm $t"
+  done
+  cmin=$(printf '%s\n' $cold | sort -n | head -1)
+  wmin=$(printf '%s\n' $warm | sort -n | head -1)
+  if [ -n "$cmin" ] && [ -n "$wmin" ]; then
+    echo "startup on this emulator: cold min ${cmin} ms, warm min ${wmin} ms, apk sha256 $sha" | tee -a "$SHOTS/startup.txt"
+  else
+    echo "::error::startup: am start -W never reported TotalTime, so there is no number to report for apk $sha" | tee -a "$SHOTS/startup.txt"
+    FAILED=1
+  fi
+  adb shell am force-stop "$pkg" >/dev/null 2>&1
+}
+
 abi_stage() {
   local apk abilist abi
   abilist=$(adb shell getprop ro.product.cpu.abilist 2>/dev/null | tr -d '\r')
@@ -981,6 +1050,8 @@ abi_stage() {
   adb uninstall dev.ruu.nogate >/dev/null 2>&1 || true
 }
 
+# Startup first, then the ABI check, which installs its own copy of the same APK and uninstalls it.
+startup_stage
 abi_stage
 
 cp -f "$SHOTS/kit-3-tapped.png" "$SHOTS/kit.png" 2>/dev/null || true
