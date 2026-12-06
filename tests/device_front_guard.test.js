@@ -124,8 +124,12 @@ test('no function in the device script calls itself', () => {
   // A comment is not a call: `# ... req runs inside $( ) ...` mentions the name without calling it,
   // and reading that as recursion failed this test for a year of runs nobody could see the reason for.
   const code = (line) => !/^\s*#/.test(line);
+  // A name inside a message is not a call: shot() reports "shot $1: byte-identical to ..." and a
+  // matcher that reads that quoted text as a call fails on a function that is correct. Strip the
+  // quoted segments first, so what is left is the code and a name in a string is not a call.
+  const unquoted = (line) => line.replace(/"[^"]*"/g, '""').replace(/'[^']*'/g, "''");
   const recursive = [...bodies].filter(([name, body]) =>
-    body.some((line) => code(line) && new RegExp(`(^|[^\\w-])${name}(\\s|$)`).test(line)));
+    body.some((line) => code(line) && new RegExp(`(^|[^\\w-])${name}(\\s|$)`).test(unquoted(line))));
   assert.deepEqual(recursive.map(([n]) => n), [], `these functions call themselves: ${recursive.map(([n]) => n).join(', ')}`);
 });
 
