@@ -809,7 +809,7 @@ function onlyFieldInnerReads(name, field, nodes, methods = VEC_METHODS, borrowCl
 // and a nested struct literal (kind 'struct', recursed). A field whose value is a parameter, a
 // global, a read out of another struct or any other call is not owned and is left alone, and so
 // is a field mentioned anywhere the whitelist above does not allow.
-function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared) {
+function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared, proofBacked = false) {
   let info;
   try { info = g.structInfo(tyName); } catch { return []; }
   const byName = new Map((litFields ?? []).map((f) => [f.name, f.value]));
@@ -836,7 +836,11 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared)
     if (vm) {
       const inner = vm[1].trim();
       const innerIsVec = /^Vec</.test(inner);
-      if (!isFreshVecNewInit(src)) return;
+      // A Vec::new() written in the literal needs no further proof. Any other value is taken only
+      // when the callee proof already cleared it for this field: freshStructReturn0 ran
+      // freshFieldValue over every non-scalar field of the returned literal, which is the same
+      // question, asked once, in the callee's context.
+      if (!isFreshVecNewInit(src) && !proofBacked) return;
       // Only the two shapes the runtime knows how to free: a Vec of scalars (block and buffer) and
       // a Vec of Vecs of scalars (deep, every inner block first). A Vec of structs, of closures or
       // of strings keeps the leak it has today.
@@ -852,8 +856,14 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared)
     // A nested struct literal the block also owns, recursed.
     if (t && t.k === 'named' && t.kind === 'struct') {
       if (!onlyFieldInnerReads(name, field.name, nodes, VEC_METHODS, borrowCleared)) return;
-      if (src.type !== 'StructLit' || !src.ty || src.ty.k !== 'named') return;
-      out.push({ index, kind: 'struct', sub: ownedStructFieldFrees(g, src.ty.name, src.fields, name, nodes, borrowCleared) });
+      if (src.type === 'StructLit' && src.ty && src.ty.k === 'named') {
+        out.push({ index, kind: 'struct', sub: ownedStructFieldFrees(g, src.ty.name, src.fields, name, nodes, borrowCleared, proofBacked) });
+        return;
+      }
+      // A path to a local the callee built and the proof cleared: the literal is not here to read,
+      // so the fields come from the struct definition, the same list FromType builds.
+      if (!proofBacked) return;
+      out.push({ index, kind: 'struct', sub: ownedStructFieldFreesFromType(g, t.name, name, nodes, borrowCleared) });
     }
   });
   return out;
@@ -1263,6 +1273,10 @@ function freshFieldValue(g, v, depth) {
   if (!v) return false;
   if (isFreshVecNewInit(v)) return true; // Vec::new() in the literal: a fresh block and buffer
   switch (v.type) {
+    // A string literal is a pointer into the program's own data, not a block: nothing to free, and
+    // nothing that can be freed twice. Treating it as a freshness question was the whole of the
+    // str_lit case - the node kind is StringLit, and a switch that only knows 'Literal' says no.
+    case 'StringLit': return true;
     case 'Literal': return true; // numbers, bools, chars, string literals (each its own block)
     case 'StructLit': {
       if (!v.ty || v.ty.k !== 'named') return false;
@@ -1282,6 +1296,22 @@ function freshFieldValue(g, v, depth) {
       if (!fd || !fd.body) return false;
       if ((fd.params ?? []).some((pm) => pm.name === v.segments[0])) return false;
       const rendered = String(typeName(v.ty) ?? v.ty?.name ?? '');
+      // A local this body binds once to a struct literal it builds: the block is fresh, so the
+      // caller can take it and free it, and every aggregate field of that literal has to clear the
+      // same test. A local the body itself frees at the block's end is refused: the field would
+      // then be freed twice.
+      const decl = (fd.body.stmts ?? []).find((x) => x.type === 'Let' && !x.pattern && x.name === v.segments[0] && x.init);
+      if (decl && decl.init.type === 'StructLit' && decl.init.ty?.k === 'named') {
+        if (decl.freeStructAtEnd || decl.freeAtEnd || decl.freeVecAtEnd || decl.freeVecDeepAtEnd) return false;
+        for (const f of decl.init.fields ?? []) {
+          const ft = f.value?.ty;
+          const r2 = String(typeName(ft) ?? ft?.name ?? '');
+          const sc = !!ft && ((ft.k === 'prim' && !/^(string|bytes)$/.test(r2)) || ft.k === 'enum');
+          if (sc) continue;
+          if (!freshFieldValue(g, f.value, depth + 1)) return false;
+        }
+        return true;
+      }
       const vm = /^Vec<(.+)>$/.exec(rendered);
       if (!vm || !VEC_ELEM_SCALARS.has(vm[1].trim())) return false;
       let binds = 0, fresh = false;
@@ -5057,7 +5087,7 @@ class FnGen {
           // The proof's literal fields when every return was a literal; otherwise the struct
           // definition's, which the returned-local proof has already shown are all owned.
           st.freeStructFields = proof.litFields
-            ? ownedStructFieldFrees(this.g, proof.tyName, proof.litFields, st.name, scope2, bc2)
+            ? ownedStructFieldFrees(this.g, proof.tyName, proof.litFields, st.name, scope2, bc2, true)
             : ownedStructFieldFreesFromType(this.g, proof.tyName, st.name, scope2, bc2);
           // Every borrow of this local was just proven non-retaining, so the exit-free emitters'
           // borrowedLocals skip no longer applies to it.
