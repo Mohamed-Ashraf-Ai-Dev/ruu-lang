@@ -1,0 +1,24 @@
+struct Run { pub w: int64 }
+fn collect(w: int64, out: &mut Vec<Run>) {
+  out.push(Run { w: w });
+}
+fn collect_runs(w: int64) -> Vec<Run> {
+  var out: Vec<Run> = Vec::new();
+  collect(w, &mut out);
+  return out;
+}
+fn total(v: &Vec<Run>) -> int64 {
+  var s: int64 = 0;
+  var i: uint64 = 0;
+  while i < v.len() { s += v[i].w; i += 1; }
+  return s;
+}
+fn step() -> int64 {
+  var runs = collect_runs(7);
+  return total(&runs);
+}
+fn main() {
+  var i: int32 = 0; var s: int64 = 0;
+  while i < 100 { s += step(); i += 1; }
+  print(to_string(s));
+}

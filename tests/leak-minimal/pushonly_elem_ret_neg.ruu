@@ -1,0 +1,18 @@
+struct Run { pub text: string, pub w: int64 }
+struct Node { pub text: string, pub w: int64 }
+fn collect(b: &Node, out: &mut Vec<Run>) -> string {
+  out.push(Run { text: b.text, w: b.w });
+  return out[0].text;
+}
+fn mk() -> Node { return Node { text: "hello", w: 7 }; }
+fn step() -> int64 {
+  let n = mk();
+  var out: Vec<Run> = Vec::new();
+  let t = collect(&n, &mut out);
+  return out.len() as int64 + len(t) as int64;
+}
+fn main() {
+  var i: int32 = 0; var s: int64 = 0;
+  while i < 100 { s += step(); i += 1; }
+  print(to_string(s));
+}

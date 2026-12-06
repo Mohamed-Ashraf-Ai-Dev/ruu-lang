@@ -133,6 +133,27 @@ for (const [name, out] of [['elem_lend_kept_neg', '100'], ['elem_lend_mut_neg', 
   });
 }
 
+// A Vec created empty by the caller and lent `&mut` to a callee that provably only pushes into it is
+// still the caller's, so the block is freed once, elements included, after the return. The callee
+// side is proved by walking its body and every callee it hands the parameter to, transitively, and
+// failing closed on anything that is not a push/len/is_empty read. Five negatives, one per way the
+// parameter could escape: the caller reassigns the Vec, the callee returns it, the callee hands an
+// element to a Vec that outlives the call, the callee clears it, and the callee returns an element by
+// value (the last is the one that would leave a caller reading a freed element).
+test('pushonly_100: a Vec lent &mut to a push-only callee is freed in full', { ...skip, timeout: 300000 }, () => {
+  assert.equal((irOf('pushonly_100').match(/call void @ruu_rt_vec_free_elems\(/g) ?? []).length, 1, 'one element free');
+  const a = live('pushonly_100', 100), b = live('pushonly_100', 400);
+  assert.equal(a.out, '700', 'the program prints the right answer');
+  assert.equal(b.blocks, a.blocks, `live blocks grew ${a.blocks} -> ${b.blocks} over 300 more iterations`);
+  assert.equal(b.bytes, a.bytes, `live bytes grew ${a.bytes} -> ${b.bytes} over 300 more iterations`);
+});
+for (const [name, out] of [['pushonly_assign_neg', '700'], ['pushonly_ret_neg', '700'], ['pushonly_sink_neg', '600'], ['pushonly_clear_neg', '700'], ['pushonly_elem_ret_neg', '600']]) {
+  test(`${name}: the deny stands, no element free, right answer`, { ...skip, timeout: 300000 }, () => {
+    assert.equal((irOf(name).match(/call void @ruu_rt_vec_free_elems\(/g) ?? []).length, 0, 'no element free');
+    assert.equal(live(name, 100).out, out, 'the program prints the right answer');
+  });
+}
+
 // A bytes local whose init and every later assignment build a fresh block owns each one: the block
 // being replaced is freed at the assignment. Negatives: a local that is returned, and one stored
 // into a struct field, keep the deny.
