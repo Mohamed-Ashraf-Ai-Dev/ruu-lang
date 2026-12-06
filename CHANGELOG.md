@@ -10,10 +10,11 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   runs every one of them in a scratch directory with this tree's `ruu` on the PATH, in page order,
   and fails unless the output is what the page shows. A `$ cat FILE` line creates the file the
   session shows, so the steps after it are real and a later `$ cat` of the same file checks what
-  changed it; `$ echo $?` checks the exit status the page claims; `...` marks an elision. Ten of
-  the fourteen run; the four that cannot are labelled `console illustrative` and the label is the
-  promise, because `ruu backends` and the llvm build print what the machine has installed, and the
-  two `ruu add` examples start from packages the block does not create. Three blocks were wrong:
+  changed it; `$ echo $?` checks the exit status the page claims; `...` marks an elision. All
+  fourteen run. A transcript runs with no zig on the PATH and `RUU_ZIG` unset, so the two blocks
+  that state what a machine without a native toolchain prints say the same thing on every machine,
+  and the two `ruu add` examples now show the packages they start from. `console illustrative`
+  remains for a transcript that cannot be run at all; no block on these pages needs it. Three blocks were wrong:
   the shadowed-binding diagnostic showed a `/path/to/` placeholder and dropped the line and caret
   the compiler prints, the package walkthrough started from a manifest and an entry file the page
   never showed, and it then used `main.ruu` for a program that imports `util` while an earlier

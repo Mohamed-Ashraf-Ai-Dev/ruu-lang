@@ -2970,7 +2970,7 @@ hello, Ruu
 `ruu backends` reports what can run here. On a machine without zig the native and wasm backends
 are listed and marked unavailable, with the reason:
 
-```console illustrative
+```console
 $ ruu backends
 interpreted  works              ready
              target: the IR, executed in this process
@@ -2988,7 +2988,7 @@ wasm         works              unavailable: zig cc not found (set RUU_ZIG, put 
 
 `ruu build --backend=llvm` on that machine refuses before compiling anything, with exit 1:
 
-```console illustrative
+```console
 $ ruu build hello.ruu --backend=llvm --out=build2
 ruu build: backend 'llvm' is not available here: zig cc not found (set RUU_ZIG, put zig on the PATH, or see docs/BACKENDS.md for the download)
 ```

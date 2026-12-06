@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, writeFileSync, mkdirSync, mkdtempSync, chmodSync, rmSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync, mkdirSync, mkdtempSync, chmodSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -70,7 +70,14 @@ const shimDir = join(work, 'bin');
 mkdirSync(shimDir, { recursive: true });
 writeFileSync(join(shimDir, 'ruu'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(process.cwd(), 'bin', 'ruu.js'))} "$@"\n`);
 chmodSync(join(shimDir, 'ruu'), 0o755);
-const ENV = { ...process.env, PATH: `${shimDir}:${process.env.PATH}` };
+// No zig on the PATH and no RUU_ZIG, on every machine: two blocks on REFERENCE.md state what a machine without a
+// native toolchain prints (\`ruu backends\`, and the llvm build that refuses), and that claim is
+// only checkable if the run is the same everywhere. A checkout that carries a zig at zig/zig
+// defeats this, because the tool finds that one without the PATH; the two blocks then fail with
+// "ready" where the page says "unavailable", which is the honest outcome rather than a skip.
+const noZigPath = process.env.PATH.split(':').filter((d) => d && !existsSync(join(d, 'zig'))).join(':');
+const ENV = { ...process.env, PATH: `${shimDir}:${noZigPath}` };
+delete ENV.RUU_ZIG;
 
 // The path a command prints depends on where the session lives, so it comes off before the
 // comparison; the page shows the name the command was given.
