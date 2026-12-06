@@ -53,9 +53,14 @@ as usable with a fallback, not as load-bearing.
   crypto entropy included, except that a program needing a vendored archive (TLS in `net::`,
   `sql::`, `text::`) is refused for a cross target until that target's archive is built from the
   vendored sources (docs/ANDROID_PLATFORM.md, docs/CI.md). The Windows and macOS artifacts have
-  never been run (macOS runtime verification needs a Mac). Android artifacts run in an API 30
-  emulator (aarch64, CI) and, per the project owner, on a realme RMX5070 on API 36 for networking,
-  text input, the menu and
+  never been run (macOS runtime verification needs a Mac). Android artifacts run in two API 30
+  emulators in CI, and they are different ABIs: android-emulator.yml runs
+  sdk_gphone_x86_64-userdebug (abilist x86_64,x86,arm64-v8a,armeabi-v7a,armeabi, primaryCpuAbi
+  x86_64) and is the lane that runs the demos, the sqlite probes and the startup numbers, and
+  android-emulator-arm64.yml runs system-images;android-30;google_apis;arm64-v8a. A defect can
+  belong to one ABI alone - the sqlite shim's struct stat did, until it declared both layouts - so
+  a claim about Android says which lane ran it. Per the project owner they also run on a realme
+  RMX5070 on API 36 for networking, text input, the menu and
   SQLite; other Android behaviour, and emutls and insets on his toolchain, are host-verified only.
   Host `x86_64-linux` is the only native target exercised in this tree's own tests.
 - **`ruu site serve`.** A development server: it rebuilds on change and reloads the page. It
