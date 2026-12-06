@@ -25,7 +25,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      SYSIMG: system-images;android-34;google_apis_playstore;x86_64
+      # android-35, one bounded attempt. On android-34's playstore image the GMS is 23.18.047 while
+      # Play Store itself says it wants 26.20.31, and every app on the image failed Firebase token
+      # retrieval with AUTHENTICATION_FAILED. If 35 reports the same, FCM waits: the run's job is to
+      # name the GMS version on both images, not to keep trying images.
+      SYSIMG: system-images;android-35;google_apis_playstore;x86_64
       RELEASE_TAG: push-demo
       ASSET: push-demo-debug.apk
       NOTIFY_TEXT: ruu push test
@@ -148,6 +152,39 @@ jobs:
             j=$((j+1)); [ "$j" -ge 60 ] && { echo "::error::the package manager never answered after boot"; exit 1; }; sleep 2
           done
 
+      - name: Network and Play Services preflight
+        run: |
+          set -uo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"; export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
+          # Run 47652262649 ended with "getToken: failed java.io.IOException: FCM Registration failed!" and
+          # four candidate reasons - no network, no DNS, GMS too old, app misconfigured - and nothing in
+          # the run to choose between them. These lines are the chooser. FCM registration needs
+          # android.clients.google.com over 443 and mtalk.google.com over 5228, and the image's GMS must
+          # be new enough for the SDK in the APK: on android-34 playstore it is 23.18.047, and Play
+          # Store itself was already complaining it wants 26.20.31.
+          {
+            echo "== device dns"
+            timeout 30 adb -s emulator-5554 shell getprop | grep -E 'net\.dns|net\.eth0|ro\.build\.version' || true
+            echo "== raw ip connectivity"
+            timeout 60 adb -s emulator-5554 shell ping -c 2 -W 3 8.8.8.8 2>&1 | tail -3 || true
+            echo "== name resolution and reachability: android.clients.google.com (Firebase Installations, FCM registration)"
+            timeout 90 adb -s emulator-5554 shell ping -c 2 -W 3 android.clients.google.com 2>&1 | tail -3 || true
+            echo "== name resolution and reachability: mtalk.google.com (the FCM message channel)"
+            timeout 90 adb -s emulator-5554 shell ping -c 2 -W 3 mtalk.google.com 2>&1 | tail -3 || true
+            echo "== gms on the image"
+            timeout 60 adb -s emulator-5554 shell dumpsys package com.google.android.gms 2>/dev/null | grep -m3 -E 'versionName|versionCode' || true
+            echo "== play store's opinion of gms (it may not have complained yet this early)"
+            timeout 30 adb -s emulator-5554 logcat -d 2>/dev/null | grep -m3 'GooglePlayServicesUtil' || echo "(no GooglePlayServicesUtil line yet)"
+            echo "== play store version"
+            timeout 30 adb -s emulator-5554 shell dumpsys package com.android.vending 2>/dev/null | grep -m2 -E 'versionName|versionCode' || true
+            echo "== packages that must exist for FCM"
+            timeout 60 adb -s emulator-5554 shell pm list packages 2>/dev/null | grep -E 'com\.google\.android\.gms|com\.android\.vending' || true
+          } | tee logs/preflight.txt
+          if grep -qiE 'unknown host|No address associated' logs/preflight.txt; then
+            echo "::error::the emulator cannot resolve a Google host, so FCM registration cannot succeed on this run. The preflight lines above name what failed; nothing below this point would have told us anything about the app."
+            exit 1
+          fi
+
       - name: Install and launch the app
         run: |
           set -uo pipefail
@@ -166,26 +203,41 @@ jobs:
         run: |
           set -uo pipefail
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"; export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
+          # No build of this app prints TOKEN= on success: its dex carries push_token and push_token.txt
+          # and logs only the failure path. Run 47652262649 waited 120 s for a line no build emits while
+          # the app had already said, 46 s after launch, "push: no token after 30000 ms ... getToken:
+          # failed java.io.IOException: FCM Registration failed!" - the answer, unread, in the buffer.
+          # So this step reads three places and names which one answered: the log, the file the app
+          # writes, and the app's own diagnostic. Bounded on wall clock, not on passes, and one line per
+          # pass so a silent death and a working loop cannot look the same.
           TOKEN=""
-          # `|| true` is load-bearing: the runner invokes this script as `bash -e`, so the first
-          # poll - where grep matches nothing because the app has not printed the line yet - would
-          # fail the step under -e and pipefail. Run 47652056706 died here eleven seconds after the
-          # launch, before the first sleep, with no output at all.
-          # One line per pass, with the elapsed seconds. Run 47652056706 died eleven seconds in and
-          # printed nothing, which in the log looks the same as a loop that ran clean and fast; the
-          # only way to tell a silent death from a working loop was to read the YAML.
+          WHY=""
           token_start=$SECONDS
-          for pass in $(seq 1 60); do
-            TOKEN=$(timeout 30 adb -s emulator-5554 logcat -d 2>/dev/null | tr -d '\r' | grep -o 'TOKEN=[^ ]*' | tail -1 | cut -d= -f2- || true)
-            if [ -n "$TOKEN" ]; then echo "TOKEN= line appeared at $((SECONDS - token_start))s, pass $pass"; break; fi
-            echo "poll $pass/60 at $((SECONDS - token_start))s: no TOKEN= line yet"
-            sleep 2
+          TOKEN_LIMIT=180
+          while [ $((SECONDS - token_start)) -lt "$TOKEN_LIMIT" ]; do
+            LOG=$(timeout 30 adb -s emulator-5554 logcat -d 2>/dev/null | tr -d '\r' || true)
+            TOKEN=$(printf '%s\n' "$LOG" | grep -o 'TOKEN=[^ ]*' | tail -1 | cut -d= -f2- || true)
+            if [ -n "$TOKEN" ]; then echo "TOKEN= line in the log at $((SECONDS - token_start))s"; break; fi
+            FILE_TOKEN=$(timeout 30 adb -s emulator-5554 shell run-as "$PKG" cat files/push_token.txt 2>/dev/null | tr -d '\r' | tail -1 || true)
+            if [ -n "$FILE_TOKEN" ]; then TOKEN="$FILE_TOKEN"; echo "token read from files/push_token.txt at $((SECONDS - token_start))s"; break; fi
+            WHY=$(printf '%s\n' "$LOG" | grep -E 'push: no token after|getToken: failed|getToken: exception' | tail -1 || true)
+            if [ -n "$WHY" ]; then echo "the app gave its answer at $((SECONDS - token_start))s"; break; fi
+            echo "poll at $((SECONDS - token_start))s: no token in the log, no token file, no diagnostic yet"
+            sleep 5
           done
-          timeout 30 adb -s emulator-5554 logcat -d > logs/logcat-token.txt 2>/dev/null || true
+          timeout 60 adb -s emulator-5554 logcat -d > logs/logcat-token.txt 2>/dev/null || true
           if [ -z "$TOKEN" ]; then
-            echo "== NO TOKEN: no TOKEN= line from the app within 120s"
-            grep -iE 'firebase|fcm|play services|GooglePlayServices|FirebaseApp|token' logs/logcat-token.txt | tail -30 || true
-            echo "::error::no FCM token appeared: Firebase or Play Services is missing on this image, or the app never reached its token line. The logcat lines above are the evidence."
+            echo "== NO TOKEN after $((SECONDS - token_start))s"
+            if [ -n "$WHY" ]; then
+              echo "== the app's own diagnostic:"
+              echo "$WHY"
+            else
+              echo "== the app printed no diagnostic either; its own lines, last 20:"
+              grep -E ' (ruu|dev\.ruu\.push) ' logs/logcat-token.txt | tail -20 || true
+            fi
+            echo "== Firebase and Play Services, last 30:"
+            grep -iE 'firebase|fcm|play services|GooglePlayServices|GooglePlayServicesUtil|FirebaseApp|AUTHENTICATION_FAILED' logs/logcat-token.txt | tail -30 || true
+            echo "::error::no FCM token. The app's own diagnostic above names the reason (Play Services status, initializeApp, getToken); the preflight step's network and GMS lines decide whether the image or the app is at fault."
             exit 1
           fi
           echo "TOKEN=$TOKEN" | tee logs/token.txt
