@@ -52,10 +52,15 @@ public final class BridgeHarness {
     }
   }
 
-  // An Activity in the one way that matters here: a method no Context has.
+  // An Activity in the one way that matters here: a method no Context has. The getter is here for
+  // the same reason as the setter - screen::locked() reads it back, and a getter that only a device
+  // can exercise is a getter that is wrong on a device and nowhere else. It starts at -1, which is
+  // ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED: 0 would be landscape, so an unlocked app would
+  // report itself locked to landscape and nothing here would notice.
   public static final class FakeActivity {
     public int requested = -1;
     public void setRequestedOrientation(int which) { requested = which; }
+    public int getRequestedOrientation() { return requested; }
   }
 
   public static void main(String[] a) throws Exception {
@@ -289,9 +294,17 @@ public final class BridgeHarness {
       public Object context() { return act; }
     });
     String act = id("C");
+    // Before anything is asked for: the platform's own default, which screen::locked() turns into
+    // "unspecified". A getter that answered 0 here would read as "landscape" on a phone.
+    t("m " + act + " getRequestedOrientation", "ok i-1");
     t("m " + act + " setRequestedOrientation i6", "ok v");
+    // The round trip screen::lock followed by screen::locked is: what was asked for is what comes
+    // back, so locked() reports the request rather than a stale default.
+    t("m " + act + " getRequestedOrientation", "ok i6");
     t("m " + act + " setRequestedOrientation i1", "ok v");
+    t("m " + act + " getRequestedOrientation", "ok i1");
     t("m " + act + " setRequestedOrientation s6", "error no_method setRequestedOrientation/1");
+    t("m " + act + " getRequestedOrientation i1", "error no_method getRequestedOrientation/1");
     t("m " + act + " getSystemService snone", "error no_method getSystemService/1");
     t("r " + act, "ok v");
 
