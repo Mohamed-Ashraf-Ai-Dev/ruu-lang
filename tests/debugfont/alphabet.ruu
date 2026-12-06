@@ -1,0 +1,37 @@
+// Renders the built-in 5x7 debug font's whole charset at scale 1 and prints, for each character
+// in charset order, the 35-bit pattern read back from the canvas - bit (row * 5 + column) set
+// where a pixel was painted - plus its ink count.
+//
+// This program only reports what the drawing path paints. The audited table lives in
+// tests/debugfont_glyphs.test.js, so a hand edit to a bitmap, or a character moving position in
+// the charset, fails there instead of being read off a screenshot as a wrong number.
+import gfx;
+
+fn main() {
+  let set = gfx::charset();
+  let n = string::char_len(set) as int64;
+  var c = gfx::new_canvas(6 * 96 + 4, 9);
+  let bg = gfx::rgb(10, 12, 18);
+  gfx::clear(&mut c, bg);
+  gfx::draw_text(&mut c, set, 1, 1, 1, gfx::rgb(255, 255, 255));
+  var k: int64 = 0;
+  while k < n {
+    let x0 = (1 + 6 * k) as int32;
+    var bits: uint64 = 0;
+    var ink: int64 = 0;
+    var r: int32 = 0;
+    while r < 7 {
+      var col: int32 = 0;
+      while col < 5 {
+        if gfx::px_get(&c, x0 + col, 1 + r) != bg {
+          bits = bits | ((1 as uint64) << ((r * 5 + col) as uint64));
+          ink += 1;
+        }
+        col += 1;
+      }
+      r += 1;
+    }
+    print("glyph " + to_string(k) + " " + to_string(bits) + " ink " + to_string(ink));
+    k += 1;
+  }
+}
