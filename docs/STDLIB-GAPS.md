@@ -23,7 +23,7 @@ Counts come from `reg.define(` in `std/*.js` and `pub fn` in `compiler/stdruu/*.
 | The optional-return shape pinned by a fixture: a function returning `?T` from a match crashed llvm and trapped on wasm until 385a911 | `tests/stdruu/option_return.ruu` | 66a78c5 |
 | `os::sleep`, `os::platform` and `io::flush` on all four backends (a wasm sleep returns at once, stated in STDLIB.md); both `VALUE_ONLY` lists resynced, 35 plain-returning functions had been missing from them | `std/os.js`, `std/io.js`, `compiler/backend/runtime.js` | 23fb015 |
 
-| Unicode normalization: `nfc::nfd`, `nfc::nfc`, `nfc::is_nfc` in pure Ruu, tables generated from the UCD (ccc, recursive decompositions, composition pairs minus the exclusions), Hangul algorithmic; the four easy-to-skip cases pinned | `compiler/stdruu/nfc.ruu`, `compiler/backend/gen_nfc_tables.mjs`, `tests/stdruu/nfc_forms.ruu` | d34e239 |
+| Unicode normalization: `nfc::nfd`, `nfc::nfc`, `nfc::is_nfc` in pure Ruu, tables generated from the UCD (ccc, recursive decompositions, composition pairs minus the exclusions), Hangul algorithmic; the four easy-to-skip cases pinned | `compiler/stdruu/nfc.ruu`, `compiler/backend/gen_nfc_tables.mjs`, `tests/stdruu/nfc_forms.ruu` | 3e69fcf |
 
 ## Open
 
