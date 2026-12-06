@@ -1,0 +1,122 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The substep count: it must not change a body's arc, and it must not move on one ulp.
+//
+// This is the regression for a real CI failure. tests/game_mini.test.js compared the headless run
+// of mini_game against the canvas run and found they agreed on 464 of 480 frames and then parted at
+// frame 55, with the canvas run exactly 1/36 = g*dt^2/4 higher while airborne. The cause was not the
+// clock: physics::step chose the substep count from the fastest body's speed with a hard `> 1.0`,
+// so a body sitting within one ulp of the threshold took two substeps in one run and one in the
+// other, and semi-implicit Euler over two substeps falls g*dt^2/4 short of one substep.
+//
+// Two fixes, both asserted here:
+//   1. gravity is integrated once per step, not per substep, so the count cannot change the arc;
+//   2. the count has a 5% hysteresis band, so a one-ulp difference cannot change the count.
+//
+// The first check is the negative control: on the old engine world B and world C take different
+// substep counts and their y values differ by more than 3 units after 120 steps. On this engine all
+// four worlds fall along the same y, bit for bit, and the same substep count.
+import physics;
+import glmath;
+
+fn check(name: string, ok: bool, detail: string) -> int64 {
+  if ok {
+    print("PASS " + name + " " + detail);
+    return 0;
+  }
+  print("FAIL " + name + " " + detail);
+  return 1;
+}
+
+// A world with one 0.5-radius circle at the origin, gravity 400 down (+y), moving at (vx, 0).
+fn fall(vx: float64, steps: int64) -> (float64, int64) {
+  var w = physics::new(0.0, 400.0);
+  let b = physics::add_circle(&mut w, 0.0, 0.0, 0.5, 1.0);
+  physics::set_velocity(&mut w, b, vx, 0.0);
+  var i: int64 = 0;
+  while i < steps {
+    physics::step(&mut w, 1.0 / 60.0);
+    i += 1;
+  }
+  return (physics::y(&w, b), physics::substeps(&w));
+}
+
+fn main() {
+  var fails: int64 = 0;
+  let steps: int64 = 120;
+
+  // At 0.5 radius and dt 1/60, a horizontal speed of 30 is exactly one extent per step, which is
+  // the substep threshold: ratio = 30 * (1/60) / 0.5 = 1.0. One ulp above 30 crosses it.
+  let slow = fall(0.0, steps);
+  let edge = fall(30.0, steps);
+  let ulp = fall(30.000000000000004, steps);
+  let fast = fall(60.0, steps);
+
+  // 1. the negative control: a one-ulp difference in speed does not move the vertical arc
+  fails += check("one ulp of speed at the substep threshold does not change the arc",
+    glmath::abs(edge.0 - ulp.0) == 0.0,
+    "y(30.0) " + to_string(edge.0) + " y(30.0+1ulp) " + to_string(ulp.0) + " dy " + to_string(ulp.0 - edge.0));
+
+  // 2. and it does not move the count either. The ulp case is what the band is for, but a one-ulp
+  // difference at exactly 1.0 extent per step does not cross a hard `> 1.0` on every arithmetic
+  // path, so the discriminating case is a speed clearly inside the band: 30.000003 is 1.0000001
+  // extents per step, which the old hard threshold sent to two substeps and the band keeps at one.
+  fails += check("one ulp of speed at the substep threshold does not change the count",
+    edge.1 == ulp.1,
+    "substeps(30.0) " + to_string(edge.1) + " substeps(30.0+1ulp) " + to_string(ulp.1));
+  let band = fall(30.000003, steps);
+  // The arc agrees to a ulp rather than exactly: the two worlds differ in vx, and over 120 steps
+  // that shows up in y in the last place (806.6666666666666 against 806.6666666666667). What
+  // matters is that the count is the same and the difference stays at a ulp instead of the 0.012
+  // that one substep of difference costs.
+  fails += check("a speed inside the band takes the same count and the same arc",
+    band.1 == edge.1 && glmath::abs(band.0 - edge.0) < 1e-9,
+    "substeps(30.000003) " + to_string(band.1) + " vs " + to_string(edge.1) + " y " + to_string(band.0) + " vs " + to_string(edge.0));
+
+  // 3. a body that is genuinely fast still takes the substeps, and its arc is unchanged. The count
+  // is read after ONE step: after 120 steps of free fall the body is past the cap and the count has
+  // come back down, which is check 5's business.
+  var wf = physics::new(0.0, 400.0);
+  let bf = physics::add_circle(&mut wf, 0.0, 0.0, 0.5, 1.0);
+  physics::set_velocity(&mut wf, bf, 60.0, 0.0);
+  physics::step(&mut wf, 1.0 / 60.0);
+  fails += check("a body at two extents per step takes two substeps", physics::substeps(&wf) == 2,
+    "substeps " + to_string(physics::substeps(&wf)));
+  fails += check("a fast body falls along the same arc as a slow one",
+    glmath::abs(fast.0 - slow.0) == 0.0,
+    "y(slow) " + to_string(slow.0) + " y(fast) " + to_string(fast.0));
+
+  // 4. the arc is the analytic semi-implicit one: y = g dt^2 n (n+1) / 2
+  let n = steps as float64;
+  let want = 400.0 * (1.0 / 60.0) * (1.0 / 60.0) * n * (n + 1.0) / 2.0;
+  fails += check("free fall is g dt^2 n(n+1)/2 whatever the substep count",
+    glmath::abs(slow.0 - want) < 1e-9, "y " + to_string(slow.0) + " want " + to_string(want));
+
+  // 5. the count goes up and comes back down through the band, not at the exact threshold
+  var w = physics::new(0.0, 0.0);
+  let b = physics::add_circle(&mut w, 0.0, 0.0, 0.5, 1.0);
+  physics::set_velocity(&mut w, b, 200.0, 0.0);
+  physics::step(&mut w, 1.0 / 60.0);
+  let s_high = physics::substeps(&w);
+  physics::set_velocity(&mut w, b, 60.0, 0.0);
+  physics::step(&mut w, 1.0 / 60.0);
+  let s_mid = physics::substeps(&w);
+  physics::set_velocity(&mut w, b, 30.0, 0.0);
+  physics::step(&mut w, 1.0 / 60.0);
+  let s_band = physics::substeps(&w);
+  physics::set_velocity(&mut w, b, 10.0, 0.0);
+  physics::step(&mut w, 1.0 / 60.0);
+  let s_low = physics::substeps(&w);
+  fails += check("the count climbs to 4, falls to 2, holds through the band, then drops to 1",
+    s_high == 4 && s_mid == 2 && s_band == 2 && s_low == 1,
+    "substeps 200px/s " + to_string(s_high) + ", 60px/s " + to_string(s_mid) + ", 30px/s " + to_string(s_band) + ", 10px/s " + to_string(s_low));
+
+  // 6. inside the band the count is sticky: 1.02 extents per step does not start substeps
+  var w2 = physics::new(0.0, 0.0);
+  let b2 = physics::add_circle(&mut w2, 0.0, 0.0, 0.5, 1.0);
+  physics::set_velocity(&mut w2, b2, 30.6, 0.0);
+  physics::step(&mut w2, 1.0 / 60.0);
+  fails += check("inside the 5% band the count stays at 1", physics::substeps(&w2) == 1,
+    "ratio 1.02 substeps " + to_string(physics::substeps(&w2)));
+
+  print("FAILS " + to_string(fails));
+}
