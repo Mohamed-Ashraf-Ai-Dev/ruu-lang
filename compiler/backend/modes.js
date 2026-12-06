@@ -68,6 +68,9 @@ export function profile(mode = 'release', { lto = false, arch = 'x86_64' } = {})
     p.cflags.push('-flto');
     p.ldflags.push('-flto');
   }
-  if (p.strip) p.ldflags.push('-Wl,--strip-all');
+  // RUU_KEEP_SYMS leaves the symbol table in a release build. It changes nothing about the code
+  // or the allocations - the same source gives the same program - and it lets a leak tracker name
+  // the site it is reporting instead of printing a bare address.
+  if (p.strip && !process.env.RUU_KEEP_SYMS) p.ldflags.push('-Wl,--strip-all');
   return p;
 }
