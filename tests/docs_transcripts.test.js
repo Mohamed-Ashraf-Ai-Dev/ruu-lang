@@ -22,8 +22,9 @@ import { spawnSync } from 'node:child_process';
 //                        earlier block on the same page showed differently. A page may do that to
 //                        set up a second scenario, but it has to say so, because a block that
 //                        quietly shows one file with two contents is the bug this page was fixed
-//                        for. Without the label the difference is reported (see below), and a
-//                        block carrying the label has to actually restate something.
+//                        for. Without the label the difference fails the run (see below), and a
+//                        block carrying the label has to actually restate something, so the label
+//                        cannot be used as a blanket exemption.
 //
 // Two conventions inside an executed transcript, both of which are what the lines mean to a
 // reader who types them:
@@ -209,11 +210,13 @@ function differences() {
   return out;
 }
 
-test('no page shows one file with two contents unless a block says it restages', (t) => {
-  for (const d of differences()) {
-    if (d.silent) continue;
-    t.diagnostic(`${d.doc}: ${d.path} is shown with different contents in blocks ${d.blocks.join(' and ')}; mark the block that restates it console restages, or fix the page`);
-  }
+test('no page shows one file with two contents unless a block says it restages', () => {
+  const unexplained = differences().filter((d) => !d.silent);
+  assert.deepEqual(
+    unexplained.map((d) => `${d.doc}: ${d.path} is shown with different contents in blocks ${d.blocks.join(' and ')}`),
+    [],
+    'a block that shows a file differently from an earlier block on the same page has to carry the console restages label, and that label has to restate something real',
+  );
 });
 
 test('a block marked console restages restates something', () => {

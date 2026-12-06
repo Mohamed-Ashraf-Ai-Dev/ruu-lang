@@ -21,7 +21,8 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   `app.ruu` now. A page that shows one file with two contents is exactly that bug, so a block that
   restates a file says so with the `console restages` label (the package conflict does, and the
   test fails if a block claims the label without restating anything); a difference with no such
-  label is printed as a diagnostic on every run, naming the page, the file and the two blocks.
+  label fails the run, naming the page, the file and the two blocks, because the label is the only
+  way to show one file twice and it has to be true.
 
 - **Every code block in every page is compiled, or says why it is not.** `tests/docs_examples.test.js`
   compiled only the fences that happened to be labelled `ruu`, so a fence with no language, or one
