@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The probe for the live-bytes instrument: hold N strings in a Vec and print the count. Run it and
+// read `ruu_rt_heap_live()` out of the wasm module after it exits (tests/live_bytes.test.js does
+// exactly that) to see how many bytes the program is holding, as opposed to how many it ever
+// carved or how much the process grew.
+//
+//   ruu build tests/live_bytes.ruu --backend=wasm --cap=args --out=<dir>
+
+fn arg_or(args: &Vec<string>, i: int64, fallback: int64) -> int64 {
+  if i >= (args.len() as int64) { return fallback; }
+  match string::parse_int(args[i as uint64]) {
+    Ok(v) => { return v; }
+    Err(e) => { return fallback; }
+  }
+}
+
+fn main() {
+  let args = os::args();
+  let n = arg_or(&args, 0, 0);
+  var held: Vec<string> = Vec::new();
+  var i: int64 = 0;
+  while i < n {
+    held.push("x" + to_string(i));
+    i += 1;
+  }
+  print("held " + to_string(held.len()));
+}

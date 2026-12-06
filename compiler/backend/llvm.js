@@ -9068,6 +9068,10 @@ static int ruu_nreg = 0;
 static void* ruu_free_list[RUU_NCLASSES];
 static size_t ruu_grow_step = 67108864;
 static size_t ruu_taken = 0; // bytes ever carved from the heap (blocks reused from a free list do not count)
+static size_t ruu_live = 0; // bytes the program holds right now: allocated minus freed. Peak RSS cannot
+                            // answer "does this leak", because a freed block stays in the free list and
+                            // the allocator's slack stays in the process; this counter can.
+long ruu_rt_heap_live(void) { return (long)ruu_live; }
 #if defined(RUU_WASM_GC)
 // Header word at +12: LIVE for a block in use, FREE on a free list. The collector walks the heap by
 // these headers and traps on any other value, so a stray write into a header is loud, not silent.
@@ -9131,13 +9135,14 @@ static void* ruu_xmalloc(size_t n) {
   int k = ruu_class_of(n ? n : 1, &cap);
   void* b = ruu_free_list[k];
   // A reused block is zeroed, as fresh memory is: programs must not see a previous owner's bytes.
-  if (b) { ruu_free_list[k] = *(void**)b; memset(b, 0, cap); RUU_SETST((unsigned char*)b - RUU_HDR, RUU_ST_LIVE); RUU_NOTE_ALLOC(cap); return b; }
+  if (b) { ruu_free_list[k] = *(void**)b; memset(b, 0, cap); RUU_SETST((unsigned char*)b - RUU_HDR, RUU_ST_LIVE); RUU_NOTE_ALLOC(cap); ruu_live += cap; return b; }
   unsigned char* h = (unsigned char*)ruu_wasm_take(cap + RUU_HDR);
   if (!h) ruu_rt_trap("<runtime>", 0, 0, "std", "out of memory");
   *(size_t*)h = cap;
   *(int*)(h + 8) = k;
   RUU_SETST(h, RUU_ST_LIVE);
   RUU_NOTE_ALLOC(cap);
+  ruu_live += cap;
   return h + RUU_HDR;
 }
 static void ruu_xfree(void* p) {
@@ -9145,6 +9150,7 @@ static void ruu_xfree(void* p) {
   if (!ruu_owns(p)) { free(p); return; }
   unsigned char* h = (unsigned char*)p - RUU_HDR;
   int k = *(int*)(h + 8);
+  ruu_live -= *(size_t*)h;
   *(void**)p = ruu_free_list[k];
   ruu_free_list[k] = p;
   RUU_SETST(h, RUU_ST_FREE);

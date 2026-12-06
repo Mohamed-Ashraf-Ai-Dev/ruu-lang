@@ -394,7 +394,7 @@ export default {
       const reactor = gen.exportList.length > 0 || gen.externList.length > 0;
       // -s drops the DWARF sections and the name section: they were 92% of a game-sized wasm (1.57 MB of
       // 1.71 MB) and 98% of hello world. `--mode=debug` keeps them. Code and data are the same either way.
-      cc(['program.o', 'ruu_rt.o', `-Wl,-z,stack-size=${stackMb * 1048576}`, `-Wl,--initial-memory=${initialMb * 1048576}`, '-Wl,--max-memory=2147483648', ...(reactor ? ['-mexec-model=reactor', '-Wl,--export=__stack_pointer', '-Wl,--export=ruu_rt_depth_get', '-Wl,--export=ruu_rt_depth_set', '-Wl,--export=ruu_rt_heap_taken'] : []), ...(opts.mode === 'debug' ? [] : ['-s']), '-o', 'program.wasm']);
+      cc(['program.o', 'ruu_rt.o', `-Wl,-z,stack-size=${stackMb * 1048576}`, `-Wl,--initial-memory=${initialMb * 1048576}`, '-Wl,--max-memory=2147483648', '-Wl,--export=ruu_rt_heap_taken', '-Wl,--export=ruu_rt_heap_live', ...(reactor ? ['-mexec-model=reactor', '-Wl,--export=__stack_pointer', '-Wl,--export=ruu_rt_depth_get', '-Wl,--export=ruu_rt_depth_set'] : []), ...(opts.mode === 'debug' ? [] : ['-s']), '-o', 'program.wasm']);
       if (opts.target === 'html') {
         return {
           backend: this.id,
