@@ -89,6 +89,40 @@ fn main() {
     }
   }
 
+  // Sensors: watch accel at 10 Hz, wait for a sample, read it, stop. The same three calls cover
+  // gyro, compass, light and proximity; accel is the one every phone has.
+  match channel::sensor_watch("accel", 10) {
+    Ok(name) => {
+      lines.push(ok("sensor_watch", true, name));
+      var sw: int64 = 0;
+      var sample = "";
+      while sw < 3000 {
+        match channel::sensor_read("accel") {
+          Ok(v) => { sample = v; break; }
+          Err(e) => { }
+        }
+        android::sleep_ms(100);
+        sw += 100;
+      }
+      lines.push(ok("sensor_read", string::char_len(sample) > 0, sample));
+      match channel::sensor_stop("accel") {
+        Ok(t2) => { lines.push(ok("sensor_stop", true, t2)); }
+        Err(e) => { lines.push(ok("sensor_stop", false, core::error_message(e))); }
+      }
+    }
+    Err(e) => { lines.push(ok("sensor_watch", false, core::error_message(e))); }
+  }
+
+  // Screen flag on and off. Nothing to see in a headless run except that both answer.
+  match channel::screen_keep_on(true) {
+    Ok(t3) => { lines.push(ok("screen_keep_on on", true, t3)); }
+    Err(e) => { lines.push(ok("screen_keep_on on", false, core::error_message(e))); }
+  }
+  match channel::screen_keep_on(false) {
+    Ok(t4) => { lines.push(ok("screen_keep_on off", true, t4)); }
+    Err(e) => { lines.push(ok("screen_keep_on off", false, core::error_message(e))); }
+  }
+
   // save_document launches the system dialog, so the example does not call it: a dialog nobody taps
   // would leave the program waiting. The device script drives that one directly.
 

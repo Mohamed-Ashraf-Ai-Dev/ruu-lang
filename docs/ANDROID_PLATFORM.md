@@ -73,6 +73,10 @@ One line per call:
 | `camera_grab(dest)` | the newest frame as RGBA8888 in the app's own directory: `"<w> <h> <rot> <seq> <bytes> <name>"` | `channel::camera no_frame_yet` |
 | `camera_still(dest)` | one JPEG: `"<bytes> <name>"`, answered only once the bytes are on disk | `channel::camera still_timeout` |
 | `camera_close()` | releases the camera; the wrapper also does this when the activity is destroyed | - |
+| `sensor_watch(kind, hz) -> Result<string>` | starts one sensor (`accel`, `gyro`, `compass`, `light`, `proximity`); answers the sensor's own name | `channel::sensor no_accel` when the phone has none |
+| `sensor_read(kind) -> Result<string>` | `"<x> <y> <z>"`, thousandths; refused before the first sample | `channel::sensor no_sample_yet` |
+| `sensor_stop(kind) -> Result<string>` | stops one, answers `stopped <kind> <samples>` | - |
+| `screen_keep_on(on)` | the window flag, so the screen stays lit while the program is on screen | - |
 
 `ptouch` is a second touch service beside `touch`, so no program that already reads the touch lines
 changes: `down|up|move|cancel <pointer id> <x> <y>`, one line per pointer, in the same surface
@@ -187,6 +191,23 @@ POST_NOTIFICATIONS.
   that draws it turns it, because only the program knows how its canvas is laid out.
 - The camera is released on `camera_close` and on `onDestroy`. A camera left open behind a destroyed
   activity is a camera the next app cannot get.
+
+### Sensors: what a reading is, and what it is not
+
+`accel` is m/s2 x1000 with gravity included, `gyro` is rad/s x1000, `compass` is degrees x1000 as
+azimuth/pitch/roll, `light` is lux and `proximity` is cm. Thousandths because a program that has to
+parse a float out of a text protocol gets rounding for free, and m/s2 in thousandths is already more
+precision than the sensor has. The compass is `TYPE_ORIENTATION`, the one the platform already
+compensates with the magnetometer; a second implementation here would disagree with every other
+compass on the phone.
+
+A watch keeps the newest sample in memory and rewrites `files/sensor_<kind>.txt` (`<seq> <x> <y> <z>
+<kind> <ts_ms>`) on every sample, so a program can read on demand or notice samples arriving without
+asking. One watch per kind; a second watch on the same kind replaces the first. A read before the
+first sample is an error, not zeros: zeros look like a phone lying perfectly still.
+
+`sensor_watch` asks for a rate and the platform may not honour it; the reply carries the sensor's own
+name so a program can see which one it really got. The listeners are unregistered on `onDestroy`.
 
 ### Scheduled work: what a schedule promises
 

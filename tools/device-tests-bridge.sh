@@ -33,21 +33,34 @@
 #     will reproduce.
 set -uo pipefail
 
-PKG="${PACKAGE:-dev.ruu.apib}"
-OUT="${OUT:-$PWD/device-evidence}"
+# The device job exports RUU_DEVICE_PACKAGE, RUU_DEVICE_APK and RUU_DEVICE_OUT; PACKAGE, APK and OUT
+# stay as the hand-run spellings. Everything this script writes goes under OUT, so a run's screenshots
+# and logs land in the uploaded artifact instead of next to it.
+PKG="${RUU_DEVICE_PACKAGE:-${PACKAGE:-dev.ruu.apib}}"
+APK="${RUU_DEVICE_APK:-${APK:-}}"
+OUT="${RUU_DEVICE_OUT:-${OUT:-$PWD/device-evidence}}"
 ADB="${ADB:-adb}"
 ONLY="${ONLY:-}"
+
+# The one package this script knows how to drive. The job installs one APK and runs every lane's
+# script against it, so a run dispatched for another lane has to say so once and stop, rather than
+# fail a hundred assertions about an app it was never written for.
+EXPECT_PKG="dev.ruu.apib"
 
 SHOTS=0
 FAILS=0
 CHECKS=0
 SKIPS=0
+UNPROVEN=0
 ID=100
 
 mkdir -p "$OUT"
 say() { printf '%s\n' "$*"; }
 pass() { CHECKS=$((CHECKS+1)); say "PASS  $*"; }
 fail() { CHECKS=$((CHECKS+1)); FAILS=$((FAILS+1)); say "FAIL  $*"; }
+# A check that ran and cannot prove what it looks like it proves on this runtime: counted apart from
+# PASS, because an unproven assertion that reads like a pass is worse than no assertion.
+unproven() { CHECKS=$((CHECKS+1)); UNPROVEN=$((UNPROVEN+1)); say "UNPROVEN  $*"; }
 # Not built yet, or blocked on something outside this file. A skip names the reason, because a red
 # run caused by work we have not done yet hides a real regression behind it.
 skip() { CHECKS=$((CHECKS+1)); SKIPS=$((SKIPS+1)); say "SKIP  $*"; }
@@ -139,6 +152,21 @@ start_app() { # start_app [extra...]
   done
   return 1
 }
+
+# ---- what this run is testing ------------------------------------------------------------
+
+say "package under test: $PKG"
+say "this script drives:  $EXPECT_PKG (the bridge demo)"
+say "evidence goes to:    $OUT"
+[ -n "$APK" ] && say "apk from the job:    $APK"
+if [ "$PKG" != "$EXPECT_PKG" ]; then
+  # One line, then stop: the job dispatched this script against another lane's app.
+  skip "package: the dispatch set RUU_DEVICE_PACKAGE=$PKG, and this script only drives $EXPECT_PKG - run this lane's script against its own app"
+  say ""
+  say "$CHECKS assertions, $FAILS failed, $SKIPS skipped, $UNPROVEN unproven, 0 screenshots"
+  say "nothing was driven: the package does not match"
+  exit 0
+fi
 
 # ---- checks ------------------------------------------------------------------------------
 
@@ -255,7 +283,7 @@ if want_check camera; then
       s1=$(req camera_seq)
       case "$s1" in
         "ok 0 "*) fail "camera: opened but no frame arrived in 3 s ($s1)" ;;
-        "ok "*) pass "camera: frames are arriving ($s1)" ;;
+        "ok "*) unproven "camera: frames are arriving ($s1) - the emulator's camera is a test pattern, so this proves the path and not the hardware" ;;
         *) fail "camera: seq ($s1)" ;;
       esac
       g=$(req camera_grab "files/frame.rgba")
@@ -290,21 +318,23 @@ fi
 
 if want_check sensor; then
   say "-- sensors: watch, read, stop"
-  if [ "${SENSORS_BUILT:-0}" != "1" ]; then
-    skip "sensors: not built yet (item 8). Set SENSORS_BUILT=1 once sensor_watch exists in the wrapper"
-  else
   start_app || fail "sensor: the app did not start"
   for k in accel gyro compass; do
     a=$(req sensor_watch "$k|10")
     want "sensor: watch $k" "ok" "$a"
     sleep 1
     v=$(req sensor "read $k")
-    want "sensor: read $k is three numbers" "ok " "$v"
+    case "$v" in
+      "ok "*) unproven "sensor: read $k answers three numbers ($v) - the emulator's sensors are synthetic, so this proves the path and not the readings" ;;
+      *) fail "sensor: read $k ($v)" ;;
+    esac
     a=$(req sensor_stop "$k")
     want "sensor: stop $k" "ok" "$a"
   done
+  # A kind the phone does not have is an error that names it, not a silent zero.
+  a=$(req sensor_watch "nosuchsensor|10")
+  want "sensor: an unknown kind is refused" "error" "$a"
   shot sensor
-  fi
 fi
 
 if want_check notify; then
@@ -325,16 +355,22 @@ fi
 
 if want_check screen; then
   say "-- screen_keep_on: on and off"
-  if [ "${SCREEN_BUILT:-0}" != "1" ]; then
-    skip "screen_keep_on: not built yet (item 14). Set SCREEN_BUILT=1 once it exists in the wrapper"
-  else
   start_app || fail "screen: the app did not start"
   a=$(req screen_keep_on on)
   want "screen: on" "ok" "$a"
   shot screen-on
   a=$(req screen_keep_on off)
   want "screen: off" "ok" "$a"
+  # The flag is on the window, so it has to be readable back: dumpsys reports it while it is set.
+  a=$(req screen_keep_on on)
+  sleep 1
+  if "$ADB" shell dumpsys window 2>/dev/null | grep -q "KEEP_SCREEN_ON"; then
+    pass "screen: the window really carries KEEP_SCREEN_ON"
+  else
+    skip "screen: this device's dumpsys window does not report the flag, so on/off is all that was proven"
   fi
+  a=$(req screen_keep_on off)
+  want "screen: off again" "ok" "$a"
 fi
 
 if want_check ruu_side; then
@@ -368,7 +404,7 @@ if want_check ruu_side; then
           pass "ruu_side: the program ran to the end through the wrapper"
         fi
         # Every call the program made reports its own verdict; a FAIL line names the one that broke.
-        for name in "work_periodic 15" "work_periodic 5 refused" "work_enqueue" "work_list" "work_cancel" "back_take on" "back_take off" "camera_open" "camera_seq" "camera_grab" "camera_still" "camera_close"; do
+        for name in "work_periodic 15" "work_periodic 5 refused" "work_enqueue" "work_list" "work_cancel" "back_take on" "back_take off" "sensor_watch" "sensor_read" "sensor_stop" "screen_keep_on on" "screen_keep_on off" "camera_open" "camera_seq" "camera_grab" "camera_still" "camera_close"; do
           line=$(grep -a -F "ok $name" "$OUT/ruu-side-logcat.txt" | head -1)
           if [ -n "$line" ]; then pass "ruu_side: $name"; else
             bad=$(grep -a -F "FAIL $name" "$OUT/ruu-side-logcat.txt" | head -1)
@@ -391,7 +427,7 @@ done
 "$ADB" shell dumpsys activity activities > "$OUT/activities.txt" 2>/dev/null || true
 
 say ""
-say "$CHECKS assertions, $FAILS failed, $SKIPS skipped, $SHOTS screenshots"
+say "$CHECKS assertions, $FAILS failed, $SKIPS skipped, $UNPROVEN unproven, $SHOTS screenshots"
 say "evidence: $OUT"
 [ "$FAILS" -eq 0 ] || exit 1
 exit 0

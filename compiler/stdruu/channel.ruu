@@ -116,6 +116,33 @@ pub fn perm_request(name: string) -> Result<string> { return call("permreq", nam
 // Opens the system file picker (mime filter, "" for any); the picked uri arrives via poll as "pick <uri>".
 pub fn pick(mime: string) -> Result<string> { return call("pick", mime, 10000); }
 
+// ---- sensors ----
+//
+// kind is "accel" (m/s2 x1000, gravity included), "gyro" (rad/s x1000), "compass" (degrees x1000,
+// azimuth pitch roll), "light" (lux) or "proximity" (cm). hz <= 0 means the platform's normal rate.
+// Values are thousandths so a program never parses a float out of this text protocol. A watch keeps
+// the newest sample in memory and in files/sensor_<kind>.txt, so a program can read on demand or
+// notice that samples are arriving without asking.
+
+// Answers the sensor's own name, so a program can see which one it really got.
+pub fn sensor_watch(kind: string, hz: int64) -> Result<string> {
+  return call("sensor_watch", kind + "|" + to_string(hz), 10000);
+}
+
+// "<x> <y> <z>". Refused before the first sample rather than answered with zeros: zeros look like a
+// phone lying perfectly still.
+pub fn sensor_read(kind: string) -> Result<string> { return call("sensor", "read " + kind, 10000); }
+
+pub fn sensor_stop(kind: string) -> Result<string> { return call("sensor_stop", kind, 10000); }
+
+// Keeps the screen on while the program is showing something worth watching, and lets it go again.
+// The flag belongs to the window, so it goes away with the activity whether or not anyone says off.
+pub fn screen_keep_on(on: bool) -> Result<string> {
+  var p = "off";
+  if on { p = "on"; }
+  return call("screen_keep_on", p, 10000);
+}
+
 // ---- the live camera ----
 //
 // Not camcap: that one hands the job to whatever camera app the device has and comes back with one

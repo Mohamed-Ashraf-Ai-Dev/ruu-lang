@@ -24,6 +24,7 @@ import android.view.VelocityTracker;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -621,6 +622,45 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
           atomicWrite("chan_resp.txt", id + " ok launched");
         } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
       });
+      return;
+    }
+    if (svc.equals("screen_keep_on")) {
+      // "on" | "off": the window flag, not a wake lock. A wake lock with the screen off keeps the
+      // CPU up for nobody; this keeps the screen lit only while the program is on screen, and it
+      // disappears with the activity.
+      final boolean on = rest.trim().equals("on");
+      runOnUiThread(() -> {
+        try {
+          if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+          else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } catch (Throwable ignored) { }
+      });
+      atomicWrite("chan_resp.txt", id + " ok " + (on ? "on" : "off"));
+      return;
+    }
+    if (svc.equals("sensor_watch")) {
+      // "<kind>|<hz>": starts one sensor and keeps the newest sample in memory and in
+      // files/sensor_<kind>.txt. Answers with the sensor's own name, so a program that asked for
+      // "accel" can see it got the LSM6DSO and not a step counter.
+      String[] f = rest.split("\\|", 2);
+      String kind = f[0].trim();
+      int hz = f.length > 1 ? (int) parseLongOr(f[1].trim(), 0) : 0;
+      try {
+        atomicWrite("chan_resp.txt", id + " ok " + Sensors.watch(this, dir, kind, hz));
+      } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      return;
+    }
+    if (svc.equals("sensor")) {
+      // "read <kind>" -> "ok <x> <y> <z>"
+      String a2 = rest.trim();
+      String kind = a2.startsWith("read ") ? a2.substring(5).trim() : a2;
+      try {
+        atomicWrite("chan_resp.txt", id + " ok " + Sensors.read(kind));
+      } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      return;
+    }
+    if (svc.equals("sensor_stop")) {
+      atomicWrite("chan_resp.txt", id + " ok " + Sensors.stop(this, rest.trim()));
       return;
     }
     if (svc.equals("camera")) {
@@ -1881,6 +1921,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     // The camera holds the device while a program has it open: a live camera behind a destroyed
     // activity is a camera the next app cannot get, and on some devices a battery drain.
     try { CameraBridge.close(); } catch (Throwable ignored) { }
+    // A sensor listener outliving the activity keeps the sensor powered for nobody.
+    try { Sensors.stopAll(this); } catch (Throwable ignored) { }
     // A wake lock that outlives the activity keeps the CPU up with nothing to do.
     try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Throwable ignored) { }
     super.onDestroy();
