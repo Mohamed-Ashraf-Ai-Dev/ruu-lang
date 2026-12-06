@@ -1435,3 +1435,90 @@ jobs:
 
       - name: The reference page's examples compile and run
         run: node tests/reference.test.js
+
+  arabic-gate:
+    name: arabic positioning against the font
+    # The gate reads the font's own GPOS and judges every position the build produced, so the build
+    # has to run: --run compiles and runs examples/kit-demo-ar/arabicpos.ruu here, which takes about
+    # 75 s. --prove then mutates the dump it just built, so the mutation table is checked against
+    # this build rather than a stored baseline that could quietly go stale.
+    #
+    # Its exit codes are four, and the difference between the last two matters: 1 is a position the
+    # build gets wrong, 3 is the gate refusing to judge at all because the font, the corpus text or
+    # the reference body moved. A refusal is not a build failure and it is not a pass either - the
+    # job goes red saying which, because a gate that cannot refuse certifies whatever it is handed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install fontTools
+        run: pip install --quiet 'fonttools==4.65.0'
+
+      - name: Judge every Arabic position against the font, then prove the gate can fail
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/arabic_gate.out"
+          python3 tools/arabic_font_gate.py --run --repo "$PWD" > "$out" 2>&1
+          code=$?
+          cat "$out"
+          case "$code" in
+            0) verdict="PASS - every lookup group matches the font" ;;
+            1) verdict="FAIL - the build gets positions wrong" ;;
+            2) verdict="PASS WITH UNVERIFIED POSITIONS - every judged group matches, some positions the gate cannot judge" ;;
+            3) verdict="REFUSED - the fixtures are inconsistent or there was no dump, so NOTHING WAS JUDGED" ;;
+            *) verdict="UNKNOWN - the gate exited $code, which is not one of its four codes" ;;
+          esac
+          {
+            echo "### Arabic positioning: exit $code - $verdict"
+            echo ""
+            grep -E '^(positions judged|glyph sequences differing)' "$out" || true
+            echo ""
+            echo '| group | positions | match | fail | verdict |'
+            echo '| --- | --- | --- | --- | --- |'
+            grep -E '^(PairPos|ChainContextPos|CursivePos|MarkBasePos|MarkMarkPos|MarkLigPos|no adjustment) ' "$out" || true
+            echo ""
+            echo '```'
+            grep -E '^(GATE|font |corpus |reference )' "$out" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          # The mutation table: every group removed in turn, shifts that must be seen, a shift that
+          # must not be, a HarfBuzz disagreement, a changed glyph id. A green result from a gate that
+          # cannot fail is worth nothing, so this runs every time the gate does.
+          if [ "$code" -ne 3 ]; then
+            python3 tools/arabic_font_gate.py --repo "$PWD" --prove \
+              --dump "$RUNNER_TEMP/arabic_gate_dump.out" > "$RUNNER_TEMP/arabic_prove.out" 2>&1
+            pcode=$?
+            cat "$RUNNER_TEMP/arabic_prove.out"
+            {
+              echo ""
+              echo "### Mutation table: exit $pcode $([ "$pcode" -eq 0 ] && echo '- every mutation seen where it belongs' || echo '- THE GATE DID NOT SEE A MUTATION IT MUST SEE')"
+              echo '```'
+              grep -E '^PROOF|^SELFTEST|yes$|NO$' "$RUNNER_TEMP/arabic_prove.out" | head -40 || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            if [ "$pcode" -ne 0 ]; then
+              echo "::error::the gate's own mutation table did not come out green, so its verdict above proves nothing"
+              exit 1
+            fi
+          fi
+          if [ "$code" -eq 1 ]; then
+            echo "::error::arabic positioning: $verdict"
+            exit 1
+          fi
+          if [ "$code" -eq 3 ]; then
+            echo "::error::arabic gate REFUSED to judge: the font, the corpus text or the reference body moved. This is not a build failure and not a pass - regenerate the reference with tools/gen_arabic_hb_ref.py against the font in the tree."
+            exit 1
+          fi
+          if [ "$code" -ne 0 ] && [ "$code" -ne 2 ]; then
+            echo "::error::arabic gate exited $code, which is not one of its four codes"
+            exit 1
+          fi
