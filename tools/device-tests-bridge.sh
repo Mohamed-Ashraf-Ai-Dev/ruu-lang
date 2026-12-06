@@ -239,6 +239,16 @@ start_app() { # start_app [extra...]: an idle app, not program mode
   # there, having proved nothing about anything. "library" is the wrapper's own stage for loading
   # the library and running nothing, which is the idle app the service checks want.
   "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
+  # Clear the two channel files before the launch. The wrapper re-reads chan_req.txt at init and runs
+  # whatever it finds, so a request left there by an earlier lane - or by the program - is executed
+  # again by the fresh instance. Run 47630288756 lost the whole suite to exactly that: the app came
+  # back, re-ran a stale `rec` request left by the program, wedged its channel thread on the recording
+  # and never answered another request, and the trace showed chan_resp.txt frozen on that old answer
+  # while requests 103 to 116 timed out behind it. Clearing here is not a workaround for a harness
+  # problem: the wrapper's re-execution on init is a defect in its own right and is being fixed
+  # separately. This just stops a stale file from deciding what a lane tests.
+  put chan_req.txt ""
+  put chan_resp.txt ""
   "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" "$@" >/dev/null 2>&1
   local i=0
   while [ "$i" -lt 40 ]; do
