@@ -117,6 +117,14 @@ fn fill_span(c: &mut gfx::Canvas, x0: int32, y: int32, x1: int32, color: uint32)
   else { gfx::blend_span(c, x0, y, x1 - x0, color); }
 }
 
+// Which scanline gather fill_rule uses. On by default; off runs the full scan, so a caller can diff
+// the two on the same shape and prove the active edge table changed no pixel.
+var AET_ON: bool = true;
+
+pub fn set_fill_aet(on: bool) { AET_ON = on; }
+
+pub fn fill_aet_enabled() -> bool { return AET_ON; }
+
 pub fn fill(c: &mut gfx::Canvas, p: &Path, color: uint32) {
   fill_rule(c, p, color, true);
 }
@@ -192,20 +200,101 @@ fn fill_rule(c: &mut gfx::Canvas, p: &Path, color: uint32, even_odd: bool) {
   }
   let nseg = sya.len() as int64;
 
+  // Active edge table. The scan below needs the segments that cross the current subscanline, and
+  // testing every segment of the path on every subscanline is what made one glyph fill cost
+  // milliseconds: 308 points over 136 px at 4x supersampling is about 167000 tests for a fill that
+  // covers 7344 pixels. Segments are bucketed by the pixel row their lower end sits in, inserted
+  // into the active list as the scan reaches that row, and dropped once their upper end is above it,
+  // so the per-subscanline work tracks the edges crossing that line (a handful) instead of the
+  // path's point count. The crossing test itself is unchanged, and it still runs on every active
+  // segment, so the set of crossings - and therefore every pixel - is the same as the full scan's.
+  var row_start: Vec<int64> = Vec::new();
+  var ord: Vec<int64> = Vec::new();
+  var active: Vec<int64> = Vec::new();
+  var nrows: int64 = py1 - py0 + 1;
+  if nrows < 1 { nrows = 1; }
+  if AET_ON {
+    var r: int64 = 0;
+    while r <= nrows { row_start.push(0); r += 1; }
+    var si: int64 = 0;
+    while si < nseg {
+      let lo = imin64(sya[si as uint64], syb[si as uint64]);
+      var row = lo / FP - py0;
+      if row < 0 { row = 0; }
+      if row > nrows - 1 { row = nrows - 1; }
+      row_start[(row + 1) as uint64] = row_start[(row + 1) as uint64] + 1;
+      si += 1;
+    }
+    r = 1;
+    while r <= nrows { row_start[r as uint64] = row_start[r as uint64] + row_start[(r - 1) as uint64]; r += 1; }
+    var at: Vec<int64> = Vec::new();
+    r = 0;
+    while r < nrows { at.push(row_start[r as uint64]); r += 1; }
+    r = 0;
+    while r < nseg { ord.push(0); r += 1; }
+    si = 0;
+    while si < nseg {
+      let lo = imin64(sya[si as uint64], syb[si as uint64]);
+      var row = lo / FP - py0;
+      if row < 0 { row = 0; }
+      if row > nrows - 1 { row = nrows - 1; }
+      let slot = at[row as uint64];
+      ord[slot as uint64] = si;
+      at[row as uint64] = slot + 1;
+      si += 1;
+    }
+  }
+  var ins_row: int64 = 0;
+
   var sy: int64 = py0 * SUB;
   while sy <= py1 * SUB + (SUB - 1) {
     // y at subscanline center, in fixed units
     let yf = sy * SFP + SFP / 2;
     // gather crossings
-    var sj: int64 = 0;
-    while sj < nseg {
-      let ya = sya[sj as uint64]; let yb = syb[sj as uint64];
-      if (ya <= yf && yf < yb) || (yb <= yf && yf < ya) {
-        let xint = sxa[sj as uint64] + (yf - ya) * (sxb[sj as uint64] - sxa[sj as uint64]) / (yb - ya);
-        xs.push(xint);
-        if even_odd { ds.push(1); } else { ds.push(sdir[sj as uint64]); }
+    if AET_ON {
+      // Insert every segment whose lower end is in a row the scan has reached.
+      let cur_row = (sy / SUB) - py0;
+      while ins_row <= cur_row && ins_row < nrows {
+        var k2 = row_start[ins_row as uint64];
+        let e2 = row_start[(ins_row + 1) as uint64];
+        while k2 < e2 { active.push(ord[k2 as uint64]); k2 += 1; }
+        ins_row += 1;
       }
-      sj += 1;
+      // Drop the ones whose upper end is not above this subscanline any more.
+      var keep: uint64 = 0;
+      var ai: uint64 = 0;
+      while ai < active.len() {
+        let idx = active[ai];
+        if imax64(sya[idx as uint64], syb[idx as uint64]) > yf {
+          active[keep] = idx;
+          keep += 1;
+        }
+        ai += 1;
+      }
+      while active.len() > keep { active.pop(); }
+      ai = 0;
+      while ai < active.len() {
+        let sj = active[ai];
+        let ya = sya[sj as uint64]; let yb = syb[sj as uint64];
+        if (ya <= yf && yf < yb) || (yb <= yf && yf < ya) {
+          let xint = sxa[sj as uint64] + (yf - ya) * (sxb[sj as uint64] - sxa[sj as uint64]) / (yb - ya);
+          xs.push(xint);
+          if even_odd { ds.push(1); } else { ds.push(sdir[sj as uint64]); }
+        }
+        ai += 1;
+      }
+    } else {
+      // The full scan, kept as the oracle the active edge table is diffed against.
+      var sj: int64 = 0;
+      while sj < nseg {
+        let ya = sya[sj as uint64]; let yb = syb[sj as uint64];
+        if (ya <= yf && yf < yb) || (yb <= yf && yf < ya) {
+          let xint = sxa[sj as uint64] + (yf - ya) * (sxb[sj as uint64] - sxa[sj as uint64]) / (yb - ya);
+          xs.push(xint);
+          if even_odd { ds.push(1); } else { ds.push(sdir[sj as uint64]); }
+        }
+        sj += 1;
+      }
     }
     // sort crossings (insertion sort: few dozen per line)
     var m: uint64 = 1;

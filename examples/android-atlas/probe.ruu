@@ -1,5 +1,14 @@
-// Where the cost of baking one glyph goes: outline decode, the antialiased fill, and a solid fill of
-// the same area as the floor. Same font, same size, same canvas as the atlas bakes into.
+// Two measurements in one program: what a glyph fill costs, and whether the active edge table in
+// paths::fill_rule changed any pixel.
+//
+// The rectangle control is what makes the first part readable: same bounding box, same cover buffer,
+// same subscanline count, four segments instead of the glyph's, so the difference between the two
+// fills is the cost of walking the geometry and nothing else.
+//
+// The second part draws every shape twice on one canvas, once with the full scan (AET off) and once
+// with the active edge table (AET on), and counts differing pixels. Zero for every shape is the gate:
+// an edge table is a reordering of the same work, so any difference is a tie, a horizontal edge or a
+// subscanline boundary being handled differently. The shapes are chosen to hit exactly those cases.
 import gfx;
 import ttf;
 import paths;
@@ -38,6 +47,66 @@ fn rect_path(w: int64, h: int64, dx: int64, dy: int64) -> paths::Path {
   return q;
 }
 
+fn add_rect(q: &mut paths::Path, x0: int64, y0: int64, x1: int64, y1: int64) {
+  let s = q.xs.len() as int64;
+  q.xs.push(x0); q.ys.push(y0);
+  q.xs.push(x1); q.ys.push(y0);
+  q.xs.push(x1); q.ys.push(y1);
+  q.xs.push(x0); q.ys.push(y1);
+  q.start.push(s);
+  q.closed.push(true);
+}
+
+fn copy_path(p: &paths::Path) -> paths::Path {
+  var q = paths::new();
+  var i: uint64 = 0;
+  while i < p.xs.len() {
+    q.xs.push(p.xs[i]);
+    q.ys.push(p.ys[i]);
+    i += 1;
+  }
+  i = 0;
+  while i < p.start.len() {
+    q.start.push(p.start[i]);
+    q.closed.push(p.closed[i]);
+    i += 1;
+  }
+  return q;
+}
+
+// Differing pixels between two regions of the same canvas.
+fn diff(c: &gfx::Canvas, ax: int32, ay: int32, bx: int32, by: int32, w: int32, h: int32) -> int64 {
+  var n: int64 = 0;
+  var y: int32 = 0;
+  while y < h {
+    var x: int32 = 0;
+    while x < w {
+      if gfx::px_get(c, ax + x, ay + y) != gfx::px_get(c, bx + x, by + y) { n += 1; }
+      x += 1;
+    }
+    y += 1;
+  }
+  return n;
+}
+
+// Draw one shape twice, full scan then active edge table, and report the differing pixels.
+fn gate(c: &mut gfx::Canvas, p: &paths::Path, w: int32, h: int32, name: string) -> int64 {
+  let col = gfx::rgb(240, 235, 225);
+  let bg = gfx::rgb(10, 12, 18);
+  gfx::clear(c, bg);
+  var a = copy_path(p);
+  shift(&mut a, 100 * 256, 300 * 256);
+  paths::set_fill_aet(false);
+  paths::fill_nonzero(c, &a, col);
+  var b = copy_path(p);
+  shift(&mut b, 100 * 256 + 300 * 256, 300 * 256);
+  paths::set_fill_aet(true);
+  paths::fill_nonzero(c, &b, col);
+  let d = diff(c, 100, 300, 400, 300, w, h);
+  print("gate " + name + ": differing pixels " + to_string(d));
+  return d;
+}
+
 fn main() {
   var c = gfx::new_canvas(1080, 2400);
   let f = ttf::parse(font_bytes());
@@ -45,13 +114,12 @@ fn main() {
   let gid = ttf::glyph_id(&f, 1605);   // ARABIC LETTER MEEM
   let col = gfx::rgb(242, 238, 228);
   let N: int64 = 20;
-  // decode
+  // --- cost ---
   let t0 = time::now_millis();
   var n: int64 = 0;
   var pts: int64 = 0;
   while n < N { let p = ttf::glyph_path(&f, gid, px); pts = p.xs.len() as int64; n += 1; }
   let decode_h = (time::now_millis() - t0) * 100 / N;
-  // one decoded path, measured for its bounds
   var p = ttf::glyph_path(&f, gid, px);
   var x0 = p.xs[0]; var x1 = p.xs[0]; var y0 = p.ys[0]; var y1 = p.ys[0];
   var i: uint64 = 1;
@@ -65,22 +133,64 @@ fn main() {
   let w = (x1 - x0) / 256 + 2;
   let h = (y1 - y0) / 256 + 2;
   let area = w * h;
-  // the glyph fill, in place
   let t1 = time::now_millis();
   n = 0;
   while n < N { var q = ttf::glyph_path(&f, gid, px); shift(&mut q, 100 * 256 - x0, 400 * 256 - y0); paths::fill_nonzero(&mut c, &q, col); n += 1; }
   let glyphfill_h = (time::now_millis() - t1) * 100 / N;
-  // a rectangle of the same bounding box: same cover-buffer size and same row count, four segments
   let rp = rect_path(w * 256, h * 256, 300 * 256, 400 * 256);
   let t2 = time::now_millis();
   n = 0;
   while n < N { paths::fill_nonzero(&mut c, &rp, col); n += 1; }
   let rectfill_h = (time::now_millis() - t2) * 100 / N;
-  // solid fill of the same area, no antialiasing at all: the memory floor
   let t3 = time::now_millis();
   n = 0;
   while n < N { gfx::px_fill_rect(&mut c, 600, 400, 600 + (w as int32), 400 + (h as int32), col); n += 1; }
   let solid_h = (time::now_millis() - t3) * 100 / N;
   print("gid=" + to_string(gid) + " pts=" + to_string(pts) + " bbox=" + to_string(w) + "x" + to_string(h) + " area=" + to_string(area) + " segments=" + to_string(p.start.len()) + " | decode " + to_string(decode_h) + " hundredths | glyph fill " + to_string(glyphfill_h) + " | same-box rect fill " + to_string(rectfill_h) + " | solid fill " + to_string(solid_h));
+
+  // --- the gate: identical pixels, or the change does not go in ---
+  var total: int64 = 0;
+  // 1. the glyph
+  total += gate(&mut c, &p, (w + 2) as int32, (h + 2) as int32, "meem");
+  // 2. a rectangle whose top and bottom edges land exactly on subscanline boundaries
+  var r1 = paths::new();
+  add_rect(&mut r1, 0, 0, 120 * 256, 100 * 256);
+  total += gate(&mut c, &r1, 124, 104, "horizontal-edges-on-subscanlines");
+  // 3. a triangle with its apex exactly on a subscanline boundary
+  var tri = paths::new();
+  tri.xs.push(60 * 256); tri.ys.push(0);
+  tri.xs.push(120 * 256); tri.ys.push(100 * 256 + 128);
+  tri.xs.push(0); tri.ys.push(100 * 256 + 128);
+  tri.start.push(0);
+  tri.closed.push(true);
+  total += gate(&mut c, &tri, 124, 104, "apex-on-subscanline-boundary");
+  // 4. a self-intersecting outline (bowtie), where the winding rule decides
+  var bow = paths::new();
+  bow.xs.push(0); bow.ys.push(0);
+  bow.xs.push(120 * 256); bow.ys.push(100 * 256);
+  bow.xs.push(120 * 256); bow.ys.push(0);
+  bow.xs.push(0); bow.ys.push(100 * 256);
+  bow.start.push(0);
+  bow.closed.push(true);
+  total += gate(&mut c, &bow, 124, 104, "self-intersecting");
+  // 5. coincident edges: the same rectangle twice in one path
+  var dup = paths::new();
+  add_rect(&mut dup, 0, 0, 120 * 256, 100 * 256);
+  add_rect(&mut dup, 0, 0, 120 * 256, 100 * 256);
+  total += gate(&mut c, &dup, 124, 104, "coincident-edges");
+  // 6. many edges crossing one scanline: a zigzag polygon
+  var star = paths::new();
+  var k: int64 = 0;
+  while k < 10 {
+    var xr: int64 = 60;
+    if k % 2 == 0 { xr = 110; } else { xr = 10; }
+    star.xs.push(xr * 256);
+    star.ys.push((k * 10) * 256);
+    k += 1;
+  }
+  star.start.push(0);
+  star.closed.push(true);
+  total += gate(&mut c, &star, 240, 104, "many-edges-one-scanline");
+  print("gate total differing pixels: " + to_string(total) + " (AET on is " + to_string(paths::fill_aet_enabled()) + ")");
   unsafe { ruu_gfx_sleep(1); }
 }
