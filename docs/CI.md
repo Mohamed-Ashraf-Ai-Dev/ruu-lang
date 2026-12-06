@@ -51,7 +51,10 @@ that waits on a process also checks that the process is still alive.
 `tools/ci-audit.sh` finds candidates for the first rule: it flags a step that downloads, extracts,
 installs, creates an AVD or backgrounds a process when nothing later in that step looks at the
 result. It is a crude pattern match whose hits must be read by hand, and it is in the tree so the
-sweep does not have to be repeated from scratch next time.
+sweep does not have to be repeated from scratch next time. A clean run from it is not evidence that
+a step verifies what it creates: it does not read shell, it counts a check written in a comment, and
+it cannot see a verification that lives in a later step. The evidence is the step failing when the
+thing is absent.
 
 ## What "emulator-confirmed" means
 
