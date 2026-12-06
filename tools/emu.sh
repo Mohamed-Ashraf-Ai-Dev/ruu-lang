@@ -221,6 +221,11 @@ dump_state() {
       echo "== newest tombstone: $newest"
       adb shell "cat /data/tombstones/$newest" 2>&1 | head -80
     fi
+    # The same record's second home, readable without root on most images: when the file path is
+    # unavailable this is where a tombstone goes, and the dump and the assertion read the same place
+    # so the two cannot disagree about whether one exists.
+    echo "== dumpsys dropbox --print SYSTEM_TOMBSTONE (newest records last)"
+    adb shell "dumpsys dropbox --print SYSTEM_TOMBSTONE" 2>&1 | tr -d '\r' | tail -60
     echo "== the app's own files"
     # Every file, not the two this used to name. A native crash leaves crash.txt and crashlog.txt
     # in the app's directory, and this dump listed both and printed neither, so a dump of a crashed
@@ -592,38 +597,76 @@ shapeprobe_stage
 # FAIL lines cannot say which call did it. This opens the database, closes it and stops: if it
 # aborts, the open path is the bug and the fix is in one place; if it passes, the abort is further in
 # and the roundtrip program is the one to read. One run answers it instead of one theory.
-# An abort that certainly happened must leave a tombstone this harness can see. The sqlite open
-# probe aborts deterministically, so it is the positive control for the whole crash path: if this
-# finds nothing after a known abort, either the re-raise is not producing a tombstone or the read is
-# refused, and the dump is blind either way. A permission error and an absent file are different
-# findings and are reported as different findings.
-tombstone_check() { # tombstone_check <what certainly aborted>
-  local what=$1 uid list image
-  # On an emulator without Play services adb root works, and /data/tombstones needs it. A playstore
-  # image refuses, and then the image is what to name rather than recording "refused" as though the
-  # tombstone did not exist.
+# An abort that certainly happened must leave evidence this harness can see. The sqlite open probe
+# aborts deterministically, so it is the positive control for the whole crash path.
+#
+# THREE WITNESSES, KEPT APART, because they prove different things and go missing for different
+# reasons:
+#   1. "Fatal signal 6" for the process IN THE CRASH BUFFER. This is the kernel's own report, needs no
+#      root, no tombstone file and no debuggerd write, and is the cheap proof that the handler
+#      restored the default disposition and re-raised.
+#   2. A TOMBSTONE FILE in /data/tombstones. This proves debuggerd additionally ran and wrote to the
+#      file path.
+#   3. A SYSTEM_TOMBSTONE RECORD in dropbox. This is where the same record lands when the file path
+#      is unavailable, and it is readable without root on most images.
+# Only all three absent says the re-raise did not happen. Witness 1 with no tombstone file says
+# something about tombstone WRITING on the image, which is not the handler's fault, and the sentence
+# says exactly that instead of blaming the handler. Folding the three into one verdict is how a
+# fact about the image gets read as a product defect.
+tombstone_check() { # tombstone_check <what certainly aborted> <package>
+  local what=$1 pkg=$2 short uid image flavor crash tied list drop
+  local crash_seen=0 file_seen=0 drop_seen=0 denied=0
+  # /data/tombstones needs root; an emulator without Play services grants it. A playstore image
+  # refuses, and then the image is what to name rather than recording "refused" as though the
+  # tombstone did not exist. Root is not the only route: the crash buffer needs none.
   adb root >/dev/null 2>&1 || true
   adb wait-for-device >/dev/null 2>&1 || true
   sleep 1
   uid=$(adb shell id -u 2>/dev/null | tr -d '\r')
   image=$(adb shell getprop ro.build.flavor 2>/dev/null | tr -d '\r')
+  flavor=$(adb shell getprop ro.product.name 2>/dev/null | tr -d '\r')
+  # Linux truncates a task name to 15 characters, so the package is matched by that prefix as well as
+  # in full: the fatal line prints the truncated name in parentheses.
+  short=$(printf '%s' "$pkg" | cut -c1-15)
+  crash=$(adb logcat -d -b crash -v brief 2>/dev/null | tr -d '\r')
+  tied=$(printf '%s\n' "$crash" | grep -F 'Fatal signal' | grep -F "$short" | tail -3)
   list=$(adb shell "ls -l /data/tombstones" 2>&1 | tr -d '\r')
+  drop=$(adb shell "dumpsys dropbox --print SYSTEM_TOMBSTONE 2>&1 | grep -F '$short' | tail -5" 2>/dev/null | tr -d '\r')
   {
-    echo "== tombstone check for: $what"
-    echo "adbd uid: ${uid:-unknown} image: ${image:-unknown} ($(adb shell getprop ro.product.name 2>/dev/null | tr -d '\r'))"
+    echo "== tombstone check for: $what ($pkg)"
+    echo "adbd uid: ${uid:-unknown} image: ${image:-unknown} ($flavor)"
+    echo "-- witness 1, crash buffer fatal signal lines naming $short:"
+    printf '%s\n' "${tied:-  (none)}"
+    echo "-- crash buffer, every fatal signal line (to show whether it is there but untied):"
+    printf '%s\n' "$(printf '%s\n' "$crash" | grep -F 'Fatal signal' | tail -6)"
+    echo "-- witness 2, /data/tombstones:"
     printf '%s\n' "$list"
+    echo "-- witness 3, dumpsys dropbox --print SYSTEM_TOMBSTONE lines naming $short:"
+    printf '%s\n' "${drop:-  (none)}"
   } | tee -a "$SHOTS/tombstones.txt"
-  case "$list" in
-    *[Pp]ermission\ denied*)
-      echo "::error::tombstone check: $what aborted and /data/tombstones is unreadable as uid ${uid:-unknown} on image '${image:-unknown}', so the abort cannot be seen - a permission finding, not an absent tombstone" | tee -a "$SHOTS/taps.txt"
-      return 1 ;;
-  esac
-  case "$list" in
-    *tombstone_0*)
-      echo "tombstone check: $what aborted and left a tombstone this harness can read as uid ${uid:-unknown} on '${image:-unknown}'" | tee -a "$SHOTS/taps.txt"
-      return 0 ;;
-  esac
-  echo "::error::tombstone check: $what aborted and /data/tombstones holds none, so the re-raise is not producing a tombstone this harness can see" | tee -a "$SHOTS/taps.txt"
+  [ -n "$tied" ] && crash_seen=1
+  case "$list" in *tombstone_0*) file_seen=1 ;; esac
+  case "$list" in *[Pp]ermission\ denied*) denied=1 ;; esac
+  [ -n "$drop" ] && drop_seen=1
+  if [ "$crash_seen" = 1 ]; then
+    if [ "$file_seen" = 1 ]; then
+      echo "tombstone check: $what aborted, the crash buffer carries the kernel's fatal signal for $pkg, and /data/tombstones holds a tombstone (uid ${uid:-unknown} on '${image:-unknown}')" | tee -a "$SHOTS/taps.txt"
+    elif [ "$drop_seen" = 1 ]; then
+      echo "tombstone check: $what aborted, the crash buffer carries the kernel's fatal signal for $pkg, and there is no tombstone file (uid ${uid:-unknown} on '${image:-unknown}') - the record is in dropbox SYSTEM_TOMBSTONE instead, which is where this image puts it" | tee -a "$SHOTS/taps.txt"
+    else
+      echo "::warning::tombstone check: $what aborted and the crash buffer carries the kernel's fatal signal for $pkg, so the handler did restore the default disposition and re-raise; no tombstone file and no dropbox record exist (uid ${uid:-unknown} on '${image:-unknown}'), which is a fact about tombstone writing on this image and not a failure of the re-raise" | tee -a "$SHOTS/taps.txt"
+    fi
+    return 0
+  fi
+  if [ "$file_seen" = 1 ] || [ "$drop_seen" = 1 ]; then
+    echo "::warning::tombstone check: $what aborted and a tombstone exists (file: $file_seen, dropbox: $drop_seen) but no crash-buffer line names $short, so the tombstone is a crash on this image that cannot be tied to this abort - the crash buffer is not reporting it" | tee -a "$SHOTS/taps.txt"
+    return 0
+  fi
+  if [ "$denied" = 1 ]; then
+    echo "::error::tombstone check: $what aborted and nothing shows it - no crash-buffer fatal signal for $pkg, /data/tombstones refused as uid ${uid:-unknown} on image '${image:-unknown}', and no dropbox record - a permission finding, not an absent tombstone" | tee -a "$SHOTS/taps.txt"
+  else
+    echo "::error::tombstone check: $what aborted and nothing shows it - no crash-buffer fatal signal for $pkg, no tombstone file, no dropbox record (uid ${uid:-unknown} on '${image:-unknown}'), so the re-raise is not visible to this harness at all" | tee -a "$SHOTS/taps.txt"
+  fi
   return 1
 }
 
@@ -653,7 +696,7 @@ sqlite_open_stage() {
     dump_state dev.ruu.sqliteopen sqlite-open-fail
     # This abort is the positive control for the crash path: it happened, certainly, so a tombstone
     # for it must be visible. If it is not, the dump is blind and the next mystery crash stays one.
-    tombstone_check "the sqlite open probe's SIGABRT" || FAILED=1
+    tombstone_check "the sqlite open probe's SIGABRT" dev.ruu.sqliteopen || FAILED=1
   fi
   adb shell am force-stop dev.ruu.sqliteopen >/dev/null 2>&1 || true
 }
