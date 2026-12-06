@@ -1,0 +1,65 @@
+name: startup-apks
+
+# Builds the two demo APKs a startup measurement is taken on, from this head, and uploads them with
+# their digests. The PERF lane has no Android target, so it measures APKs built here; the set has to
+# be built from a head whose classes.dex matches its Java, or the number describes a wrapper that
+# does not do the work the shipped one does.
+#
+# Two apps, not three. The PERF lane's third APK (dev.ruu.hello) has no source in this tree - its
+# libprogram.so names "hello.ruu" with no path and there is no such example - so it is not rebuilt
+# here. The "draws nothing" end of the scale is not worth a floor until there is a floor.
+#
+# The build is the same two commands the android-emulator workflow uses, with the same flags, so the
+# bytes are the same program as the APKs those runs install. No emulator here: this job produces
+# artifacts, it does not measure them.
+on:
+  workflow_dispatch:
+
+jobs:
+  apks:
+    name: build the startup APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+
+      - name: Install zig (the llvm/Android backend needs it)
+        run: |
+          set -euo pipefail
+          curl -sL -o zig.tar.xz https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+          tar xf zig.tar.xz
+          echo "RUU_ZIG=$PWD/zig-x86_64-linux-0.17.1/zig" >> "$GITHUB_ENV"
+          "$PWD/zig-x86_64-linux-0.17.1/zig" version
+
+      - name: Build the two APKs
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          node bin/ruu.js build android examples/kit-demo/kitdemo.ruu \
+            --package=dev.ruu.kitdemo --name="Ruu Kit" --version-code=51 --cap=env --report-gate --out=out
+          node bin/ruu.js build android examples/android-image/main.ruu \
+            --package=dev.ruu.image --name="RuuImage" --type=debug-apk --out=out
+          ls -l out
+          sha256sum out/*.apk | tee out/SHA256SUMS
+          for apk in out/*.apk; do
+            echo "$apk:"
+            unzip -l "$apk" | grep -E "classes.dex|libprogram.so" || true
+          done
+
+      - name: Assert both APKs carry the dex from this head
+        run: |
+          set -euo pipefail
+          want=$(sha256sum compiler/backend/apk/wrapper/classes.dex | cut -d' ' -f1)
+          for apk in out/*.apk; do
+            got=$(unzip -p "$apk" classes.dex | sha256sum | cut -d' ' -f1)
+            if [ "$got" != "$want" ]; then
+              echo "::error::$apk carries classes.dex $got, not the tree's $want: this APK would measure a different wrapper" >&2
+              exit 1
+            fi
+            echo "$apk: classes.dex is the tree's ($want)"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with: { name: startup-apks, path: 'out/*' }
