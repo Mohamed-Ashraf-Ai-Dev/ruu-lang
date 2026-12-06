@@ -14,7 +14,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { bearsslArchiveTargets, vendorRefusal } from '../compiler/backend/llvm.js';
+import { bearsslArchiveTargets, vendorRefusal, llvmInternals } from '../compiler/backend/llvm.js';
 
 // The archives a user actually has: the ones committed to the repository, which is none - they are
 // local build artifacts (git ls-files '*.a' is empty). Read from git rather than from the working
@@ -67,4 +67,20 @@ test('with no archive on this machine the refusal names no target at all', () =>
     const named = TARGETS.filter((n) => new RegExp(`\\b${n}\\b`).test(rest));
     assert.deepEqual(named.filter((n) => n !== 'android'), [], msg);
   }
+});
+
+// The check has to throw, not return. It used to compute this sentence and drop it, so a program
+// that needed BearSSL without the archive present went on to the linker and died with
+// "undefined symbol: br_ssl_client_init_full" - a toolchain error that names neither the archive
+// nor the script that builds it. A target no archive can exist for is the deterministic way to
+// reach that branch on any machine.
+test('a program that needs a vendored archive is refused by name, not by the linker', () => {
+  const ll = 'call ptr @ruu_std_net_http_get(ptr %u)';
+  const opts = { netAllow: ['example.com'], link: [] };
+  assert.throws(
+    () => llvmInternals.requireVendor(ll, opts, { name: 'no-such-target', triple: 'no-such-target', kind: 'linux' }),
+    (e) => /E-BACKEND|not available for --target=no-such-target/.test(String(e.message)) && /BearSSL/.test(String(e.message)),
+  );
+  // And a program that needs nothing is not refused.
+  assert.doesNotThrow(() => llvmInternals.requireVendor('call i32 @puts(ptr %s)', opts, null));
 });

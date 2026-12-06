@@ -2747,10 +2747,18 @@ function requireVendor(ll, opts, target) {
   // Host builds need the same archives and the same clear error: the .a files are local build
   // artifacts, not part of the checkout, so a fresh copy that never ran build.sh used to die in
   // the linker with an undefined symbol from a toolchain the user did not choose.
-  const need = (feature, libs, how) => vendorRefusal(feature, libs, how, target);
+  // It has to throw. It used to return the sentence and drop it, so the check ran, computed the
+  // right message, and let the build continue into the linker: a fresh checkout without the
+  // archive got "ld.lld: error: undefined symbol: br_ssl_client_init_full" instead of the sentence
+  // that says which script builds the archive. Every need() below was affected, BearSSL included.
+  const need = (feature, libs, how) => { throw new UnsupportedByBackend('llvm', null, vendorRefusal(feature, libs, how, target)); };
   if (usesNative('img::') && !stbLink(target).length) need('img:: (image decoding)', 'stb_image', 'compiler/backend/vendor/stb/build.sh');
   if (usesNative('text::') && !textLink(target).length) need('text:: (shaping and glyph rendering)', 'FreeType/HarfBuzz/SheenBidi', 'the build.sh in vendor/{text,freetype,harfbuzz,sheenbidi}');
-  if ((opts.netAllow ?? []).length && !bearsslLink(opts, target, ll).length) need('net:: with TLS (--net-allow)', 'BearSSL', 'compiler/backend/vendor/bearssl/build.sh');
+  // Only when the runtime will actually reference BearSSL: RUU_NET_TLS follows the program's calls
+  // (netDefines), so a program that never reaches TLS links no archive and must not be refused for
+  // wanting one. --net-allow alone is not the test; usesTls(ll) is, and it is the same test the C
+  // is compiled under.
+  if ((opts.netAllow ?? []).length && usesTls(ll) && !bearsslLink(opts, target, ll).length) need('net:: with TLS (--net-allow)', 'BearSSL', 'compiler/backend/vendor/bearssl/build.sh');
   // gfx:: has no vendored archive: its framebuffer lives in fb/shim_env.c, which the kit suites
   // link with --link. The runtime defines those symbols for android only, so on every other target
   // a program that touches a canvas used to die in the linker with "undefined symbol:
@@ -19059,5 +19067,6 @@ __attribute__((export_name("ruu_cb1"))) void ruu_cb1(void* env, const char* s) {
 
 llvmInternals.RUU_RT_C = RUU_RT_C;
 llvmInternals.STD_NATIVES = STD_NATIVES;
+llvmInternals.requireVendor = requireVendor;
 llvmInternals.fsDefines = fsDefines;
 llvmInternals.capDefines = capDefines;
