@@ -46,6 +46,13 @@ fi
 "$adb" shell settings put system screen_off_timeout 600000 >/dev/null 2>&1 || true
 "$adb" shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
 "$adb" shell wm dismiss-keyguard >/dev/null 2>&1 || true
+# Error and ANR dialogs are suppressed for the run. Run 47632425998 had
+# `Application Not Responding: com.google.android.apps.nexuslauncher` holding input focus for the whole
+# lane: our activity was still topResumed, so the harness saw nothing wrong, and every key press and
+# activity start went to that dialog. A dialog from another app is not a fact about the wrapper, and a
+# device this slow raises them on its own; suppressing them keeps the lane measuring the app.
+"$adb" shell settings put global hide_error_dialogs 1 >/dev/null 2>&1 || true
+"$adb" shell settings put secure anr_show_background 0 >/dev/null 2>&1 || true
 
 mkdir -p "$out/screenshots" "$out/files" || {
   echo "::error::cannot create the evidence directory $out"
