@@ -147,12 +147,18 @@ req() { # req <service> <payload> [seconds] -> the answer without the id ("ok ..
     case "$r" in
       "$ID "*)
         ans="${r#"$ID "}"
-        [ -n "${RUU_DEVICE_TRACE:-}" ] && say "   chan $ID $svc $payload -> $ans"
+        # On stderr, not stdout: req runs inside $( ) at every call site, so a trace line written to
+        # stdout becomes part of the answer and the caller then asserts against it. Run 47629699606
+        # lost its whole suite that way - the version check read the trace text as the answer and
+        # reported "no version answer" for an answer that was right there.
+        if [ -n "${RUU_DEVICE_TRACE:-}" ]; then say "   chan $ID $svc $payload -> $ans" >&2; fi
         printf '%s' "$ans"; return 0 ;;
     esac
     i=$((i+1))
   done
-  [ -n "${RUU_DEVICE_TRACE:-}" ] && say "   chan $ID $svc $payload -> timeout (chan_resp.txt was: $(get chan_resp.txt | tail -c 80))"
+  if [ -n "${RUU_DEVICE_TRACE:-}" ]; then
+    say "   chan $ID $svc $payload -> timeout (chan_resp.txt was: $(get chan_resp.txt | tail -c 80))" >&2
+  fi
   printf 'timeout'
 }
 
