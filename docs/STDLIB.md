@@ -1095,8 +1095,8 @@ this list is the map, so a module is findable from here.
 - `webaudio`: simple sound from Ruu through the browser's Web Audio API, on top of `js`. (docs/GAME_WEBHOST.md)
 - `unicode`: grapheme clusters in plain Ruu, generated from the Unicode 16.0 break tables. (this file)
 - `binio`: binary integers in plain Ruu: little-endian words, LEB128 varint with zigzag, and crc32. (this file)
-- `nfc`: Unicode normalization in plain Ruu: NFD, NFC and is_nfc, generated from the Unicode 16.0 tables. (this file)
-- `casefold`: case-insensitive compare and search in plain Ruu, on simple case folding from CaseFolding.txt. (this file)
+- `nfc`: Unicode normalization in plain Ruu: NFD, NFC and is_nfc, generated from the Unicode 17.0 tables. (this file)
+- `casefold`: case-insensitive compare and search in plain Ruu, on simple case folding from CaseFolding.txt, Unicode 17.0. (this file)
 
 ## How the modules are wired
 
