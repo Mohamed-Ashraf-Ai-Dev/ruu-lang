@@ -7,7 +7,7 @@
 //   2. a live object through a handle                      Build.SUPPORTED_ABIS, a String[]
 //   3. a callback that actually fires                      a Runnable proxy posted to the main looper
 //   4. a UI call posted and answered asynchronously        post_ui(), answered on the UI thread
-//   5. a permission asked, answered and reported           granted / denied / blocked
+//   5. a permission asked, answered and reported           granted / denied / denied_permanently
 //
 // The transport line says which road the calls took: "direct" is the in-process JNI path, and
 // "file" is the 150 ms request file (which is also what a wrapper without the bridge would use).
@@ -166,7 +166,8 @@ fn main() {
 
   // A permission, asked and answered. The three outcomes are all reachable in one run: grant it and
   // the answer is "granted"; deny it and the answer is "denied", then the second ask lets the user
-  // choose "don't ask again", which answers "blocked" and means asking again is pointless.
+  // choose "don't ask again", which answers "denied_permanently" and means asking again is
+  // pointless.
   lines.push("permission: asking for the camera...");
   draw(&lines);
 
@@ -186,7 +187,7 @@ fn main() {
     lines.push("permission: no answer in 2 minutes");
   } else if state == "denied" {
     lines.push("permission: denied (Android will ask again)");
-    lines.push("permission: asking once more, for the blocked case");
+    lines.push("permission: asking once more, for the denied_permanently case");
     match androidapi::request_permissions(3, "android.permission.CAMERA") {
       Ok(code) => { }
       Err(e) => { lines.push("permission: second ask failed " + core::error_code(e)); }
