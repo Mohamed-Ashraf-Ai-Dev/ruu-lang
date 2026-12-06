@@ -900,8 +900,11 @@ jobs:
           echo "ref  ${GITHUB_REF}"
           out="$RUNNER_TEMP/game"
           mkdir -p "$out"
-          node bin/ruu.js build android examples/game/mini_game.ruu \
-            --package=dev.ruu.game --name="Ruu Game" --type=debug-apk --out="$out"
+          # examples/bench-game is the project the phone build is made from: a ruu.json beside its
+          # entry, so the version the phone sees (versionCode 4 / 0.4.0) comes from the tree and not
+          # from a flag typed on a command line. examples/game is a folder of demos with no project
+          # file, which is why the example loop never built this.
+          node bin/ruu.js build android examples/bench-game/main.ruu --type=debug-apk --out="$out"
           apk=$(ls "$out"/*.apk | head -1)
           if [ -z "$apk" ]; then
             echo "::error::the build reported success but wrote no APK into $out"
@@ -911,6 +914,7 @@ jobs:
           echo "bytes  $(stat -c %s "$apk")"
           echo "sha256 $(sha256sum "$apk" | cut -d" " -f1)"
           echo "head   ${GITHUB_SHA}"
+          echo "project $(node -e 'const c=require("./examples/bench-game/ruu.json"); console.log(`${c.package} versionCode ${c.versionCode} versionName ${c.versionName} entry ${c.entry}`)')"
           echo
           echo "== native libraries in the APK"
           unzip -l "$apk" | grep -E 'lib/.*\.so' || echo "no .so in the APK"
