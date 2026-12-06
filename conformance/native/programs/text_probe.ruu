@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// text_probe: the native shaper on a real font, one source for two runners.
+//
+// The host runner (conformance/native/run-native.mjs) copies examples/kit-demo/amiri_subset.ttf
+// into the working directory as font.ttf and runs the artifact there. The device runner pushes the
+// same file to /data/local/tmp/font.ttf and runs it on the emulator. The font path is the first
+// argument when there is one, so what differs between the two runs is the platform, not the code.
+//
+// Output is one "key value" pair per line: a runner compares fields instead of parsing prose, and
+// a missing line is as visible as a wrong number.
+fn font_path() -> string {
+  // The host runner puts the font in the working directory; the device runner pushes it to
+  // /data/local/tmp, because an Android process's working directory is "/". No arguments, so the
+  // program needs no capability beyond reading a file, and both runners use the same source.
+  if fs::exists("font.ttf") { return "font.ttf"; }
+  return "/data/local/tmp/font.ttf";
+}
+
+fn main() {
+  let p = font_path();
+  match fs::read_bytes(p) {
+    Ok(b) => {
+      print("font_path {p}");
+      print("font_bytes {binary::len(b)}");
+      let f = text::font_load(b);
+      print("font_load {f > 0}");
+      if f > 0 {
+        print("font_glyphs {text::font_glyphs(f)}");
+        let r = text::shape(f, 64, "سلام");
+        print("shape {r > 0}");
+        if r > 0 {
+          let n = text::run_len(r);
+          print("run_len {n}");
+          print("run_rtl {text::run_rtl(r)}");
+          print("run_width {text::run_width(r)}");
+          var i: int64 = 0;
+          var gids = "";
+          var clus = "";
+          var advs = "";
+          while i < n {
+            gids = gids + " " + to_string(text::run_gid(r, i));
+            clus = clus + " " + to_string(text::run_cluster(r, i));
+            advs = advs + " " + to_string(text::run_xadv(r, i));
+            i += 1;
+          }
+          print("gids{gids}");
+          print("clusters{clus}");
+          print("xadv{advs}");
+          text::run_free(r);
+        }
+        text::font_free(f);
+        print("freed");
+      }
+    }
+    Err(e) => { print("read err {e.code}"); }
+  }
+}
