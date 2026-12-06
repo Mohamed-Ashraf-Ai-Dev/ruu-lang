@@ -70,7 +70,8 @@ struct literal keeps its block.
 
 Measured per call on four fixtures, with a scalar-only control that is flat: a string field costs
 2.00 blocks and 48.00 B per iteration, a nested struct field 6.00 blocks and 80.00 B, and a `Vec`
-field 2.00 blocks and 2,097,176.00 B, because its buffer is 2 MiB.
+field costs 2.00 blocks and the field's whole buffer plus 24 bytes - 2,097,176.00 B for the 360x640
+canvas, because its buffer is 2 MiB.
 
 This is not fixed in this release. The fix is a compiler change and it comes after it.
 
