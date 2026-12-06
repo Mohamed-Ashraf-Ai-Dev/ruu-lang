@@ -176,6 +176,24 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // The app-side file a pending ACTION_CREATE_DOCUMENT is copying from, and whether the all-files
   // Settings screen is open so the answer can be reported when the user comes back.
   private String docPath = "";
+  // What the phone can do about biometrics, without prompting. "succeeded" here means a prompt can
+  // be shown at all; anything else is why it cannot.
+  private String biometricStateWord() {
+    try {
+      if (android.os.Build.VERSION.SDK_INT >= 29) {
+        android.hardware.biometrics.BiometricManager bm =
+            (android.hardware.biometrics.BiometricManager) getSystemService(BIOMETRIC_SERVICE);
+        if (bm == null) return Biometrics.UNAVAILABLE;
+        return Biometrics.fromCanAuthenticate(
+            bm.canAuthenticate(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK));
+      }
+      // API 28 has the prompt but not BiometricManager: the keyguard's own answer is the closest
+      // thing to "a biometric could be used here".
+      android.app.KeyguardManager km = (android.app.KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+      return (km != null && km.isDeviceSecure()) ? Biometrics.SUCCEEDED : Biometrics.UNAVAILABLE;
+    } catch (Throwable t) { return Biometrics.UNAVAILABLE; }
+  }
+
   private volatile boolean torchOn = false;
   private volatile boolean immersiveOn = false;
   private boolean pendingFilesPerm = false;
@@ -486,7 +504,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       "version ping gps notify share share_file pick clipget clipset permcheck permstate permreq save save_document "
     + "back_take finish ptouch alarm alarm_cancel alarm_list alarm_selftest wake vibrate sfx fsvc "
     + "toast battery net open camcap camera sensor_watch sensor sensor_stop screen_keep_on rec "
-    + "torch immersive media jobsvc "
+    + "torch immersive media jobsvc biometric "
     + "work_enqueue work_periodic work_cancel work_list reflect "
     + "camera_open camera_seq camera_grab camera_still camera_close";
 
@@ -763,6 +781,63 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         } catch (Throwable ignored) { }
       });
       atomicWrite("chan_resp.txt", id + " ok " + (on ? "on" : "off"));
+      return;
+    }
+    if (svc.equals("biometric")) {
+      // "state" | "request|<id>|<title>|<subtitle>". The prompt is a callback, not a call: the
+      // request returns as soon as the prompt is up, and the answer arrives as a "bio <id> <word>"
+      // event. Blocking the program on a fingerprint would stop its frame loop for as long as the
+      // user takes to decide, and the words are the closed set Biometrics decides.
+      String[] f = rest.split("\\|", 4);
+      String cmd = f[0].trim();
+      if (cmd.equals("state")) {
+        atomicWrite("chan_resp.txt", id + " ok " + biometricStateWord());
+        return;
+      }
+      if (cmd.equals("request")) {
+        final String eid = f.length > 1 ? f[1].trim() : "0";
+        final String title = f.length > 2 && f[2].length() > 0 ? f[2] : "Unlock";
+        final String subtitle = f.length > 3 ? f[3] : "";
+        final String state = biometricStateWord();
+        if (!state.equals(Biometrics.SUCCEEDED)) {
+          // Nothing to show. Answered as the state it is, and the event is sent too so a program
+          // waiting for one is not left waiting on a prompt that never appeared.
+          atomicWrite("chan_resp.txt", id + " ok " + state);
+          evt("bio", eid + " " + state);
+          return;
+        }
+        runOnUiThread(() -> {
+          try {
+            if (android.os.Build.VERSION.SDK_INT < 28) {
+              atomicWrite("chan_resp.txt", id + " ok " + Biometrics.UNAVAILABLE);
+              evt("bio", eid + " " + Biometrics.UNAVAILABLE);
+              return;
+            }
+            android.hardware.biometrics.BiometricPrompt.Builder b =
+                new android.hardware.biometrics.BiometricPrompt.Builder(this);
+            b.setTitle(title);
+            if (subtitle.length() > 0) b.setSubtitle(subtitle);
+            b.setNegativeButton("Cancel", getMainExecutor(), (d, w) -> evt("bio", eid + " " + Biometrics.CANCELLED));
+            android.hardware.biometrics.BiometricPrompt prompt = b.build();
+            prompt.authenticate(new android.os.CancellationSignal(), getMainExecutor(),
+                new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                  @Override public void onAuthenticationSucceeded(android.hardware.biometrics.BiometricPrompt.AuthenticationResult r) {
+                    evt("bio", eid + " " + Biometrics.SUCCEEDED);
+                  }
+                  @Override public void onAuthenticationFailed() {
+                    // A real touch that did not match. The prompt is still up, so this is not an end.
+                    evt("bio", eid + " " + Biometrics.FAILED);
+                  }
+                  @Override public void onAuthenticationError(int code, CharSequence msg) {
+                    evt("bio", eid + " " + Biometrics.fromError(code));
+                  }
+                });
+            atomicWrite("chan_resp.txt", id + " ok asked");
+          } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+        });
+        return;
+      }
+      atomicWrite("chan_resp.txt", id + " error bad_arg biometric " + cmd);
       return;
     }
     if (svc.equals("torch")) {

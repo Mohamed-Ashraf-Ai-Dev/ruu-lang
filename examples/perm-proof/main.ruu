@@ -1,0 +1,203 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// perm-proof: the one APK for the single phone moment.
+//
+// Three things in one program, because there is one moment on the phone and no second run to
+// spare:
+//
+//   1. a static Android method reached through reflection only (no typed wrapper method for it),
+//   2. a callback: a Java Runnable posted to the UI thread, whose run() comes back as an event,
+//   3. the four permission states, with a permission this app really declares.
+//
+// It draws every line on the screen as it goes, so the phone shows its own result without adb,
+// and prints the same lines to logcat, tag "ruu", so the run can be read afterwards either way.
+//
+// The permission steps need taps, and the taps decide what the run proves:
+//   contacts is not in this app's manifest, so its state is not_declared with no tap at all.
+//   camera is declared: tap Allow, and it must answer granted.
+//   mic is declared: tap Deny twice, and it must answer denied then denied_permanently.
+//   the third mic ask must answer at once, with no dialog: that is the state doing its job.
+//
+//   build:  ruu build android examples/perm-proof --out=build
+import gfx;
+import channel;
+import androidapi;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+fn draw(lines: &Vec<string>) {
+  var c = gfx::new_canvas(1080, 2400);
+  gfx::clear(c, gfx::rgb(16, 20, 30));
+  var y: int64 = 70;
+  var i: uint64 = 0;
+  while i < lines.len() {
+    gfx::draw_text(c, lines[i], 28, y as int32, 2, gfx::rgb(235, 240, 250));
+    y += 56;
+    i += 1;
+  }
+  unsafe {
+    ruu_gfx_blit(0, 0);
+    ruu_gfx_swap();
+  }
+}
+
+fn handle_of(r: Result<androidapi::Ref>) -> int64 {
+  match r {
+    Ok(v) => { match androidapi::as_handle(v) { Ok(h) => { return h; } Err(e) => { return -1; } } }
+    Err(e) => { return -1; }
+  }
+}
+
+fn int_of(r: Result<androidapi::Ref>) -> int64 {
+  match r {
+    Ok(v) => { match androidapi::as_int(v) { Ok(n) => { return n; } Err(e) => { return -1; } } }
+    Err(e) => { return -1; }
+  }
+}
+
+fn state_of(name: string) -> string {
+  match channel::perm_state(name) {
+    Ok(w) => { return w; }
+    Err(e) => { return "err " + core::error_code(e) + " " + core::error_message(e); }
+  }
+}
+
+fn req_of(name: string) -> string {
+  match channel::perm_request(name) {
+    Ok(w) => { return w; }
+    Err(e) => { return "err " + core::error_code(e) + " " + core::error_message(e); }
+  }
+}
+
+fn main() {
+  var lines: Vec<string> = Vec::new();
+  lines.push("perm-proof");
+  lines.push("transport: " + androidapi::transport());
+  lines.push("1. reflection: a static method");
+  draw(&lines);
+
+  // ---- 1. a static field and a static method, reached through reflection ----
+  let sdk = int_of(androidapi::static_field("android.os.Build$VERSION", "SDK_INT"));
+  lines.push("SDK_INT: " + to_string(sdk));
+
+  match androidapi::static_call("android.text.TextUtils", "isEmpty", Vec::from([androidapi::arg_string("")])) {
+    Ok(v) => { lines.push("TextUtils.isEmpty(empty): " + androidapi::to_text(v)); }
+    Err(e) => { lines.push("isEmpty(empty): " + core::error_code(e) + " " + core::error_message(e)); }
+  }
+  match androidapi::static_call("android.text.TextUtils", "isEmpty", Vec::from([androidapi::arg_string("ruu")])) {
+    Ok(v) => { lines.push("TextUtils.isEmpty(ruu): " + androidapi::to_text(v)); }
+    Err(e) => { lines.push("isEmpty(ruu): " + core::error_code(e) + " " + core::error_message(e)); }
+  }
+  draw(&lines);
+
+  // ---- 2. a callback: post a Runnable, and wait for its run() to arrive as an event ----
+  lines.push("2. reflection: a callback");
+  var looper: int64 = -1;
+  match androidapi::static_call("android.os.Looper", "getMainLooper", Vec::new()) {
+    Ok(v) => { match androidapi::as_handle(v) { Ok(h) => { looper = h; } Err(e) => { lines.push("getMainLooper: no handle"); } } }
+    Err(e) => { lines.push("getMainLooper: " + core::error_code(e) + " " + core::error_message(e)); }
+  }
+
+  var handler: int64 = -1;
+  if looper >= 0 {
+    handler = handle_of(androidapi::create_instance("android.os.Handler", Vec::from([androidapi::arg_handle(looper)])));
+    if handler >= 0 { lines.push("Handler: handle " + to_string(handler)); }
+    else { lines.push("Handler: no handle"); }
+  }
+
+  var fired = false;
+  if handler >= 0 {
+    match androidapi::proxy("java.lang.Runnable", 7) {
+      Ok(pr) => {
+        match androidapi::call_method(handler, "post", Vec::from([androidapi::arg_handle(pr)])) {
+          Ok(_) => { lines.push("post(Runnable): accepted, waiting for run()"); }
+          Err(e) => { lines.push("post: " + core::error_code(e) + " " + core::error_message(e)); }
+        }
+        draw(&lines);
+        let t0 = time::now_millis();
+        while !fired && time::now_millis() - t0 < 5000 {
+          match androidapi::next_event(500) {
+            Ok(e) => {
+              if e.id == 7 {
+                fired = true;
+                lines.push("callback: " + e.kind + " " + e.text);
+              }
+            }
+            Err(e) => { }
+          }
+        }
+        if !fired { lines.push("callback: no event in 5 s (" + androidapi::events_error() + ")"); }
+      }
+      Err(e) => { lines.push("Runnable proxy: " + core::error_code(e) + " " + core::error_message(e)); }
+    }
+  }
+  draw(&lines);
+
+  // ---- 3. the four permission states ----
+  lines.push("3. permissions: four states");
+  // not_declared needs no tap: contacts is not in this app's manifest, and the answer comes from
+  // the package the phone installed, not from a file this build wrote.
+  let c1 = state_of("contacts");
+  lines.push("contacts undeclared: " + c1);
+  print("contacts undeclared: " + c1);
+
+  let cam0 = state_of("camera");
+  lines.push("camera before ask: " + cam0);
+  print("camera before ask: " + cam0);
+
+  let mic0 = state_of("mic");
+  lines.push("mic before ask: " + mic0);
+  print("mic before ask: " + mic0);
+
+  lines.push("now: tap Allow for camera");
+  draw(&lines);
+  let cam1 = req_of("camera");
+  lines.push("camera after ask: " + cam1);
+  print("camera after ask: " + cam1);
+  draw(&lines);
+
+  lines.push("now: tap Deny for mic");
+  draw(&lines);
+  let mic1 = req_of("mic");
+  lines.push("mic after deny 1: " + mic1);
+  print("mic after deny 1: " + mic1);
+  draw(&lines);
+
+  // What the second denial means depends on the phone, and the phone should say so rather than
+  // leave it to a report nobody reads while holding it.
+  if sdk >= 30 {
+    lines.push("2nd deny = permanent here (Android 11+)");
+  } else {
+    lines.push("2nd deny stays denied here (Android 9/10)");
+  }
+  lines.push("now: tap Deny for mic again");
+  draw(&lines);
+  let mic2 = req_of("mic");
+  lines.push("mic after deny 2: " + mic2);
+  print("mic after deny 2: " + mic2);
+  let mic2s = state_of("mic");
+  lines.push("mic state: " + mic2s);
+  print("mic state: " + mic2s);
+  draw(&lines);
+
+  // The third ask is the point of the fourth word: it must answer at once, with no dialog, because
+  // there is no dialog left to show.
+  lines.push("mic 3rd ask: no dialog expected");
+  draw(&lines);
+  let mic3 = req_of("mic");
+  lines.push("mic 3rd ask: " + mic3);
+  print("mic 3rd ask: " + mic3);
+
+  lines.push("round trips: " + to_string(androidapi::exchanges()));
+  draw(&lines);
+
+  var i: uint64 = 0;
+  while i < lines.len() { print(lines[i]); i += 1; }
+  print("perm-proof done");
+
+  unsafe {
+    // Keep the process alive so the last frame stays on the screen to be read and photographed.
+    while true { ruu_gfx_sleep(500); }
+  }
+}

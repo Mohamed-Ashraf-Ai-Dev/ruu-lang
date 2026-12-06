@@ -86,6 +86,7 @@ The `camera` service always answers. If the camera stack stops calling back, the
 | `immersive(on)` / `immersive_state()` | hides the status and navigation bars and puts them back; no permission, and the bars return with the activity | - |
 | `media(key)` | the media buttons dispatched to whichever player the user has: `play`, `pause`, `playpause`, `next`, `prev`, `stop` | `channel::media bad_arg` |
 | `job_service()` | what the installed package says about the wrapper's job service: `permission=... exported=... process=...` | `channel::jobsvc no_service` |
+| `biometric_state()` / `biometric_request(id, title, subtitle)` | what the phone can do without prompting, and a prompt that returns `asked` at once with the answer arriving as a `bio <id> <word>` event. Words: `succeeded`, `failed`, `cancelled`, `locked_out`, `timed_out`, `unavailable`, `error` | `channel::biometric bad_arg` |
 
 `ptouch` is a second touch service beside `touch`, so no program that already reads the touch lines
 changes: `down|up|move|cancel <pointer id> <x> <y>`, one line per pointer, in the same surface
@@ -290,6 +291,18 @@ while not held, opens the Settings screen, and sends a `perm <name> <word>` even
 comes back with the new state. The runtime permissions answer the request only once the user has
 answered the dialog, because a request that returned before the user replied would be reporting a
 state nobody had decided yet.
+
+**Biometrics is a callback, so it is a request and an event.** A fingerprint prompt goes up, the
+user touches the sensor, and the answer comes back later; there is no call that can return it. So
+`biometric_request` returns `asked` as soon as the prompt is up and the answer arrives as
+`bio <id> <word>`, read with `poll()` or `evt_raw()` - the same shape as a permission request, and
+for the same reason: a program that blocked on a fingerprint would stop its own frame loop for as
+long as the user takes to decide. `biometric_state()` answers without prompting, and `unavailable`
+is never reported as `failed`: a phone with no reader has not rejected anyone. Host:
+`tests/biometric.test.js` drives the decision for every error code the platform documents and fails
+if an unavailable case is mapped to `failed`. Device: the `biometric` check reports what the device
+can do, and says plainly that adb cannot press a sensor, so a shown prompt proves the request and
+not the answer.
 
 **Remembering what was asked.** `shouldShowRequestPermissionRationale` answers `false` both for a
 permission nobody has asked for and for one the user has turned off, and the platform does not say

@@ -1,0 +1,20 @@
+{
+  "name": "ruu_perm_proof",
+  "package": "dev.ruu.pproof",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "entry": "main.ruu",
+  "icon": "icon.png",
+  "fullscreen": true,
+  "orientation": "portrait",
+  "minSdk": 24,
+  "targetSdk": 35,
+  "sign": "debug",
+  "permissions": [
+    "android.permission.CAMERA",
+    "android.permission.RECORD_AUDIO"
+  ],
+  "modules": [
+    "../../engine/gpu"
+  ]
+}

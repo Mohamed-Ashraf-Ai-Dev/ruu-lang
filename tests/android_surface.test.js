@@ -48,6 +48,8 @@ fn main() {
   match channel::immersive(true) { Ok(b) => { print("immersive on"); } Err(e) => { print("immersive err " + e.code + " " + e.message); } }
   match channel::media("playpause") { Ok(v) => { print("media " + v); } Err(e) => { print("media err " + e.code + " " + e.message); } }
   match channel::job_service() { Ok(v) => { print("jobsvc " + v); } Err(e) => { print("jobsvc err " + e.code + " " + e.message); } }
+  match channel::biometric_state() { Ok(v) => { print("bio state " + v); } Err(e) => { print("bio err " + e.code + " " + e.message); } }
+  match channel::biometric_request(7, "Unlock", "the test") { Ok(v) => { print("bio request " + v); } Err(e) => { print("bio err " + e.code + " " + e.message); } }
 }
 `;
 
@@ -76,6 +78,8 @@ const REPLIES = {
   'immersive on': 'ok on',
   'media playpause': 'ok dispatched playpause',
   'jobsvc': 'ok permission=android.permission.BIND_JOB_SERVICE exported=1 process=dev.ruu.bdev',
+  'biometric state': 'ok unavailable',
+  'biometric request|7|Unlock|the test': 'ok unavailable',
 };
 
 function runWithReplies(name, replies, program = PROGRAM) {
@@ -119,6 +123,8 @@ test('every hardware capability is reachable from Ruu and reads the wrapper\'s r
     'immersive on',
     'media dispatched playpause',
     'jobsvc permission=android.permission.BIND_JOB_SERVICE exported=1 process=dev.ruu.bdev',
+    'bio state unavailable',
+    'bio request unavailable',
   ]);
 });
 
@@ -190,7 +196,7 @@ test('every service with a handler is advertised in SERVICES', () => {
 
   // And the eleven this lane owns are named, so a rename shows up as a failure here.
   for (const svc of ['sensor_watch', 'sensor', 'sensor_stop', 'camera', 'gps', 'rec', 'vibrate',
-    'battery', 'net', 'clipset', 'clipget', 'notify', 'pick', 'torch', 'immersive', 'media', 'jobsvc']) {
+    'battery', 'net', 'clipset', 'clipget', 'notify', 'pick', 'torch', 'immersive', 'media', 'jobsvc', 'biometric']) {
     assert.ok(listed.has(svc), `${svc} is used by the language but is not in SERVICES, so a program cannot reach it`);
   }
 });

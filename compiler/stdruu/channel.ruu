@@ -179,6 +179,60 @@ pub fn sensor_read(kind: string) -> Result<string> { return call("sensor", "read
 
 pub fn sensor_stop(kind: string) -> Result<string> { return call("sensor_stop", kind, 10000); }
 
+// ---- biometrics ----
+//
+// A fingerprint or face prompt is a callback, not a call: it goes up, the user touches the sensor,
+// and an answer comes back later. So biometric_request returns as soon as the prompt is up and the
+// answer arrives as a "bio <id> <word>" event, the same shape as a permission request. A program
+// that blocked on a fingerprint would freeze its own frame loop for as long as the user takes.
+//
+// Seven words, and the split is the point:
+//   "succeeded"    the biometric matched
+//   "failed"       a real touch that did not match; the prompt is still up and the user may retry
+//   "cancelled"    the user dismissed it, or the system cancelled the prompt
+//   "locked_out"   too many attempts: the sensor will not answer for a while
+//   "timed_out"    the prompt expired without an answer
+//   "unavailable"  no usable biometric: no reader, nothing enrolled, hardware busy
+//   "error"        a platform error that is none of the above
+//
+// "unavailable" is never reported as a failed authentication: a phone with no reader has not
+// rejected anyone, and saying it did is worse than saying nothing.
+
+// The word an event or a state answer carries, checked against the closed set, so a wrapper that
+// invents a word is refused here instead of being handed to a program that branches on it.
+pub fn biometric_word(t: string) -> Result<string> {
+  if t == "succeeded" || t == "failed" || t == "cancelled" || t == "locked_out" || t == "timed_out"
+    || t == "unavailable" || t == "error" {
+    return core::ok(t);
+  }
+  return core::err("channel::protocol", "unexpected biometric answer: " + t);
+}
+
+// What this phone can do, without prompting. Ok("succeeded") means a prompt can be shown at all;
+// anything else is the reason it cannot, and no dialog appears.
+pub fn biometric_state() -> Result<string> {
+  match call("biometric", "state", 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => { return biometric_word(t); }
+  }
+}
+
+// Asks for the prompt: Ok("asked") once it is up, or Ok(<word>) when it could not be shown at all
+// (unavailable, and the same event is sent). The answer to a prompt that did appear arrives as a
+// "bio <id> <word>" event, read with poll() or evt_raw(); id is whatever the program chose.
+pub fn biometric_request(id: int64, title: string, subtitle: string) -> Result<string> {
+  if string::contains(title, "|") || string::contains(subtitle, "|") {
+    return core::err("channel::bad_arg", "the title and subtitle must not contain '|'");
+  }
+  match call("biometric", "request|" + to_string(id) + "|" + title + "|" + subtitle, 15000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if t == "asked" { return core::ok(t); }
+      return biometric_word(t);
+    }
+  }
+}
+
 // The camera's flash as a torch, without opening a camera session: on and off, and the state the
 // wrapper last set. A phone with no flash answers Err("channel::torch", "no_flash"), and a build
 // without the CAMERA grant answers perm_denied rather than quietly doing nothing.

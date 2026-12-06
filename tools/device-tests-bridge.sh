@@ -361,6 +361,26 @@ if want_check files_permission; then
   else fail "files_permission: no 'perm files' event after returning from Settings"; fi
 fi
 
+if want_check biometric; then
+  section "biometric: what this phone can do, and a prompt that answers by event"
+  start_app || fail "biometric: the app did not start"
+  a=$(req biometric state)
+  case "$a" in
+    "ok succeeded") pass "biometric: a prompt can be shown on this device" ;;
+    "ok unavailable") skip "biometric: no usable biometric on this device (no reader, or nothing enrolled) - the answer is unavailable, not a failed authentication" ;;
+    *) fail "biometric: state ($a)" ;;
+  esac
+  clear_evt
+  a=$(req biometric "request|7|Unlock|device test")
+  case "$a" in
+    "ok asked") unproven "biometric: the prompt was shown and its answer arrives by event - adb cannot press a fingerprint sensor, so this proves the request and not the answer" ;;
+    "ok unavailable") pass "biometric: no prompt shown, answered unavailable without blocking" ;;
+    *) fail "biometric: request ($a)" ;;
+  esac
+  if evt_has "bio 7 "; then pass "biometric: an answer event was sent for request 7"
+  else fail "biometric: no bio 7 event, so a program waiting on it would wait forever"; fi
+fi
+
 if want_check job_service; then
   section "job service: the installed package carries BIND_JOB_SERVICE"
   # The question that decides whether work_enqueue can ever succeed, asked of the package from
