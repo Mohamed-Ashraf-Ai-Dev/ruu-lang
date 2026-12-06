@@ -4,6 +4,29 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased (build 52)
 
+- **`--type=release-aab` builds the same app as the APK from the same project.** `buildAab` was
+  handed `orientation`, `minSdk` and `targetSdk` and read none of them: it wrote its own manifest
+  spec that named no orientation and no SDK range, so a `ruu.json` asking for landscape or for
+  `minSdk: 21` built one app as an APK and a different app as a bundle, with nothing in either
+  output saying so and `minSdk` falling back to 24. `--full-bleed` and `--report-gate` were dropped
+  the same way: the APK carried the `assets/` markers the wrapper reads by name and the bundle did
+  not, so a full-bleed project lost its full bleed depending on which button was pressed. The
+  manifest is now one object, `manifestSpec`, that both writers read, the markers come from one
+  table, `BUILD_ASSETS`, and `tests/aab_options.test.js` builds both outputs from one project and
+  compares them attribute by attribute (the only permitted difference is `debuggable` and
+  `extractNativeLibs`, which belong to the APK alone). What that test does not prove: that
+  bundletool accepts the bundle and that the app runs - the `.so` needs zig and installing it needs
+  a device, so the llvm emit is stubbed and everything after it is the real code.
+
+- **A borrow ends with the block that declared it.** Two false positives, both from a borrow whose
+  binding the block never uses again: with no last use the borrow looked live to the end of the
+  enclosing block, so `{ let r = &x; } x = 2;` was refused with E0705 for a borrow nothing outside
+  the block can name, and `while c { let r = &x; if d { break; } }` left `x` borrowed after the
+  loop because the borrow reached the loop exit through `break`. Both are gone. A borrow the
+  block's own value carries out is handed to whatever binds that value, so
+  `let y = { let r = &x; r }; x = 2;` is still refused, and a borrow owned by an outer binding still
+  reaches the loop exit. `tests/ownership.test.js` pins both directions.
+
 - **A project zip's size limits now count the bytes that come out, not the bytes a header
   claims.** `ruu build android <project>.zip` checked each entry's declared uncompressed size and
   then inflated with no ceiling at all, so a zip could declare 10 bytes for an entry whose deflate
