@@ -41,7 +41,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$HOME/zig"
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" https://ziglang.org/download/0.17.1/zig-linux-aarch64-0.17.1.tar.xz
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" https://ziglang.org/download/0.17.1/zig-aarch64-linux-0.17.1.tar.xz
           tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$HOME/zig" --strip-components=1
 
       - name: Put zig on the path
