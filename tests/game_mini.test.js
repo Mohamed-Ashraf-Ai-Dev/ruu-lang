@@ -44,12 +44,22 @@ test('mini game headless: hand-checked facts (interpreter)', () => {
   // the player stops at the right wall at x = 310 and at 70 after the walk back left (frame 300)
   assert.ok(rows.some((w) => Math.abs(w.x - 310.005) < 1e-6));
   assert.match(r.out, /\nscene: hit (\d+) player node \1 consistent true\n/);
-  // Pinned from the interpreter run, not derived by hand, and it moved from 12 to 6 when the player
-  // lost its friction: the hand-checked fact at frame 30 (0.5 s at 96 px/s = 208 px) is what the game
-  // intends, and a player at that speed reaches the right wall sooner and spends the rest of the run
-  // there, so it walks under fewer of the coins that spawn across the floor. The invariants above
-  // (coin cap, monotone score, pulse range, scene consistency) still hold, and the run still scores.
-  assert.match(r.out, /\nfinal score 6 frames 480\n$/);
+  // The final score is deliberately NOT pinned to a number. It was pinned from an interpreter run,
+  // never derived by hand, and it has moved with every physics change that touches contacts:
+  //   12 -> 6   when the player lost its friction,
+  //   7         at 95e4039b (the 2D rigid-body engine),
+  //   6 -> 8    at d6057ecb (adaptive velocity iterations per island).
+  // A number that is re-pinned whenever it moves records the last thing the engine did, it does not
+  // check the game. What must hold for any working run is asserted instead: something is collected,
+  // the score never goes down (the loop above), and it cannot exceed the number of coins the game
+  // ever spawns: one at each frame with frame % 20 == 1 while fewer than 12 exist (mini_core.ruu),
+  // which is at most 24 over 480 frames. The js, llvm and wasm builds are checked below to print
+  // exactly what the interpreter prints, final line included.
+  const finalLine = r.out.match(/\nfinal score (\d+) frames (\d+)\n$/);
+  assert.ok(finalLine, 'the run must end with a "final score N frames M" line');
+  assert.equal(+finalLine[2], 480);
+  assert.equal(+finalLine[1], rows[rows.length - 1].score, 'the final line agrees with the last frame row');
+  assert.ok(+finalLine[1] <= 24, `score ${finalLine[1]} is more than the game ever spawns (24)`);
   assert.ok(rows[rows.length - 1].score > 0, 'something was collected');
 });
 
