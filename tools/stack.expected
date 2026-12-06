@@ -1,0 +1,20 @@
+# The commits the next push to main must carry, by subject, in the order they were assembled.
+# tools/assert-stack.sh reads this file and fails, naming any that is absent. Replace it at each
+# landing: it describes one push, not the repository.
+unicode and option_return close batch 3: both fixtures in the four-backend suite
+docs: batch 3 closed in the gaps list
+binio: little-endian words, LEB128 varint with zigzag and crc32, in pure Ruu
+binary::u8 as a native constructor, and VALUE_ONLY derived once instead of kept by hand
+nfc: Unicode normalization in pure Ruu (NFD/NFC/is_nfc) with generated tables
+gaps: record the nfc commit
+nfc: the tables are data in .rodata, not a function per code point
+casefold: case-insensitive compare and search on simple case folding
+gaps: record the casefold commit
+case sweep: a fast guard on every push, the full range on demand
+case tables: generated from the UCD, not from the JavaScript engine
+sqlite: the module type-checks again, and every stdlib module is checked on every run
+examples: a device probe that exercises every Android surface and prints what came back
+device tests: the lifecycle suite fails when it is handed another example's APK
+device tests: each script runs against the APK built from its own example
+device tests: print the installed manifest's service elements with their attribute order
+smoke: every bundled stdlib module is checked on every push
