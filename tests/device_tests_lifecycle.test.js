@@ -176,6 +176,10 @@ test('a swipe that arrives inside one frame: FAIL, not a device that cannot do t
   assert.equal(r.status, 1, r.out.slice(-3000));
   assert.match(r.out, /^PASS: the pointer path delivered events to the program \(pointer-events=3 count=0\)$/m);
   assert.match(r.out, /^FAIL: touch::count\(\) never reported 1$/m);
+  // And it says which kind of failure it is: events that never reached the program, not a frame the
+  // program happened to miss.
+  assert.match(r.out, /^touch: the wrapper wrote \d+ pointer events and the program drained \d+ of them$/m);
+  assert.match(r.out, /^touch: \d+ pointer event\(s\) never reached the program - a lost event, not a missed frame$/m);
 });
 
 test('a missing <queries> entry: the script fails on open_app', () => {

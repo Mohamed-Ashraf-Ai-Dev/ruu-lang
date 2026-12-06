@@ -344,6 +344,16 @@ else
   fail "no pointer events reached the program after a swipe"
 fi
 if app_report | grep -qx 'ptrs=1'; then pass "the gesture helpers see one finger (ptrs=1)"; else fail "touch::count() never reported 1"; fi
+# Why the count was zero decides where to look, and the two causes read nothing alike: every event
+# accounted for means the program drained the gesture but never saw a frame with the finger down;
+# events missing means they never reached the program at all. Run 47644312794 was the second kind -
+# 55 of 57 - so the line says which, every run.
+wrote=$(app_file chan_evt.txt 2>/dev/null | grep -c ' ptouch ' || true)
+seen=$(app_report | sed -n 's/^pointer-events=\([0-9]*\) count=.*/\1/p' | awk '{s+=$1} END {print s+0}')
+say "touch: the wrapper wrote ${wrote:-0} pointer events and the program drained ${seen:-0} of them"
+if [ "${seen:-0}" -lt "${wrote:-0}" ]; then
+  say "touch: $(( ${wrote:-0} - ${seen:-0} )) pointer event(s) never reached the program - a lost event, not a missed frame"
+fi
 shot "04-swipe"
 unproven "a two-finger pinch/rotate: adb shell input injects one pointer only, so MotionEvent never carries two. Needs a real device (or a rooted emulator writing /dev/input). The pinch/rotate maths is host-tested (tests/android_touch_multi.test.js)."
 
