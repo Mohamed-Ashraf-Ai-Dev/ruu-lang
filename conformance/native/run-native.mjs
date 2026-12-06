@@ -165,6 +165,45 @@ const NAMESPACES = [
     },
   },
   {
+    // The native shaper on a real font, which text_metrics does not touch: it loads and measures,
+    // it never shapes. The same source is the device probe, so a difference between the two runs
+    // is the platform and not the code.
+    name: 'text_probe',
+    program: 'programs/text_probe.ruu',
+    archives: ['freetype', 'harfbuzz', 'sheenbidi', 'text'].map((n) => join(VENDOR, n, `lib${n === 'text' ? 'textglue' : n}-host.a`)),
+    prepare(dir) {
+      copyFileSync(join(ROOT, 'examples', 'kit-demo', 'amiri_subset.ttf'), join(dir, 'font.ttf'));
+    },
+    // "سلام" is four code points, so a run that shaped it answers run_len 4 with rtl 1. The
+    // clusters are byte offsets into the UTF-8 string and come back in visual order, which for a
+    // right-to-left run is strictly descending: 6, 4, 2, 0. A shaper that returned logical order,
+    // or that returned the unreordered input, fails here; so does one that answered a single glyph
+    // for the whole word, which is what a font without the ligature path does.
+    check(dir, got) {
+      const t = ttfTables(join(dir, 'font.ttf'));
+      const bad = [];
+      const field = (k) => {
+        const line = got.find((l) => l.startsWith(k + ' '));
+        return line ? line.slice(k.length + 1) : '(missing)';
+      };
+      for (const [k, v] of [['font_load', 'true'], ['shape', 'true'], ['run_len', '4'], ['run_rtl', '1']]) {
+        const val = field(k);
+        if (val !== v) bad.push(`  ${k}: want ${v} got ${val}`);
+      }
+      const ng = Number(field('font_glyphs'));
+      if (ng !== t.numGlyphs) bad.push(`  font_glyphs (maxp numGlyphs): want ${t.numGlyphs} got ${field('font_glyphs')}`);
+      const list = (k) => (field(k) === '(missing)' ? [] : field(k).trim().split(/\s+/).map(Number));
+      const cl = list('clusters');
+      if (cl.length !== 4 || !cl.every((v, i) => i === 0 || v < cl[i - 1])) bad.push(`  clusters: want four strictly descending byte offsets got ${cl.join(',') || '(none)'}`);
+      const gids = list('gids');
+      if (gids.length !== 4 || gids.some((x) => !(x > 0))) bad.push(`  gids: want four non-zero glyph ids got ${gids.join(',') || '(none)'}`);
+      const adv = list('xadv');
+      if (adv.length !== 4 || adv.some((x) => !(x > 0))) bad.push(`  xadv: want four positive advances got ${adv.join(',') || '(none)'}`);
+      if (!got.includes('freed')) bad.push('  font_free: the run never printed freed');
+      return bad;
+    },
+  },
+  {
     name: 'sql',
     program: 'programs/sql_bind.ruu',
     archives: [join(VENDOR, 'sqlite', 'libsqlite-host.a')],
