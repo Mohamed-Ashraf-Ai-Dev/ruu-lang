@@ -123,6 +123,21 @@ pub struct World {
   pub joints: Vec<Joint>,
   pub gx: float64, pub gy: float64,
   pub vel_iters: int64, pub pos_iters: int64,
+  // Adaptive velocity iterations: after the base count, each island whose worst residual is still
+  // above the quiet threshold gets 10 more iterations at a time, up to `vel_cap`. `isl` is the
+  // union-find over the island, `isl_root` restricts the contact solve to one island (-1 = all),
+  // and `cap_hits` counts islands that reached the cap without going quiet.
+  pub vel_cap: int64, pub cap_hits: int64, pub isl_root: int64, pub isl: Vec<int64>,
+  // The tolerance the adaptive loop iterates to, in its own units: `adapt_lin` is a speed in units
+  // per second and `adapt_ang` a spin in radians per second, tested as two separate maxima so no
+  // conversion between them is implied and neither can hide the other. Both default to the values
+  // the sleep test uses, and that is deliberate rather than lazy: an island that stops iterating
+  // while it is still moving faster than the sleep threshold can never reach sleep at all, which was
+  // measured - with these loosened to 0.5 and 0.1 the iteration count collapsed (134 cap hits down
+  // to 4) and every tall grid stopped sleeping (physics_sleep went from 5 PASS to 2 FAIL). The
+  // loop's target is therefore "quiet enough that this body could sleep", and the cap, not the
+  // tolerance, is what bounds the cost.
+  pub adapt_lin: float64, pub adapt_ang: float64,
   pub fixed_dt: float64, pub accum: float64, pub max_steps: int64, pub capped: int64,
   // The substep count this world used on its last step. It is kept across steps so the count is
   // sticky: see `step` for why a count that re-decides from scratch can flip on one ulp.
@@ -329,7 +344,7 @@ pub fn new(gx: float64, gy: float64) -> World {
   g2 = clampv(g2);
   return World {
     bodies: Vec::new(), shapes: Vec::new(), pairs: Vec::new(), joints: Vec::new(),
-    gx: g1, gy: g2, vel_iters: 10, pos_iters: 4,
+    gx: g1, gy: g2, vel_iters: 10, pos_iters: 4, vel_cap: 50, cap_hits: 0, isl_root: -1, isl: Vec::new(), adapt_lin: 0.05, adapt_ang: 0.05,
     fixed_dt: 1.0 / 60.0, accum: 0.0, max_steps: 8, capped: 0, sub: 1,
     sleep_enabled: true, sleep_lin: 0.05, sleep_ang: 0.05, sleep_after: 0.5,
     steps: 0, bp_pairs: 0, n_contacts: 0, n_spec: 0,
@@ -1561,6 +1576,7 @@ fn apply_pair_impulse(w: &mut World, pi: uint64, k: int64, ix: float64, iy: floa
 fn solve_contacts_velocity(w: &mut World) {
   var i: uint64 = 0;
   while i < w.pairs.len() {
+    if w.isl_root >= 0 && pair_island(w, i) != w.isl_root { i += 1; continue; }
     let a = w.pairs[i].a;
     let b = w.pairs[i].b;
     let nx = w.pairs[i].nx;
@@ -1696,6 +1712,7 @@ fn solve_contacts_velocity(w: &mut World) {
 fn solve_contacts_position(w: &mut World) {
   var i: uint64 = 0;
   while i < w.pairs.len() {
+    if w.isl_root >= 0 && pair_island(w, i) != w.isl_root { i += 1; continue; }
     let a = w.pairs[i].a;
     let b = w.pairs[i].b;
     let nx = w.pairs[i].nx;
@@ -1826,6 +1843,63 @@ fn uf_union(parent: &mut Vec<int64>, a: int64, b: int64) {
   if ra < rb { parent[rb as uint64] = ra; } else { parent[ra as uint64] = rb; }
 }
 
+
+// The union-find over the contact graph, the same grouping the sleep pass uses.
+// The island a pair belongs to: the root of whichever side is dynamic. A contact between a box and
+// the floor belongs to the box's island, which is why the static side cannot be used here.
+fn pair_island(w: &World, i: uint64) -> int64 {
+  let a = w.pairs[i].a;
+  let b = w.pairs[i].b;
+  if w.bodies[a as uint64].inv_mass > 0.0 { return uf_find(&w.isl, a); }
+  return uf_find(&w.isl, b);
+}
+
+fn build_islands(w: &World) -> Vec<int64> {
+  var parent: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  let nb = w.bodies.len() as int64;
+  while i < nb { parent.push(i); i += 1; }
+  var p: uint64 = 0;
+  while p < w.pairs.len() {
+    let pr = w.pairs[p];
+    if pr.touching {
+      let ba = w.bodies[pr.a as uint64];
+      let bb = w.bodies[pr.b as uint64];
+      if ba.inv_mass > 0.0 && bb.inv_mass > 0.0 { uf_union(&mut parent, pr.a, pr.b); }
+    }
+    p += 1;
+  }
+  var j: uint64 = 0;
+  while j < w.joints.len() {
+    let jt = w.joints[j];
+    if jt.alive { uf_union(&mut parent, jt.a, jt.b); }
+    j += 1;
+  }
+  return parent;
+}
+
+// The worst squared speed and squared spin in one island, over awake non-static bodies. A maximum
+// is exact and order-independent in floating point - max(a, b) gives the same bits whichever way
+// the bodies are visited - so this decision has no reduction order that could differ between
+// backends. No sqrt, no sum, no division.
+fn island_residual(w: &World, root: int64) -> (float64, float64) {
+  var ml = 0.0;
+  var ma = 0.0;
+  var i: int64 = 0;
+  let nb = w.bodies.len() as int64;
+  while i < nb {
+    let b = w.bodies[i as uint64];
+    if b.alive && b.inv_mass > 0.0 && !b.sleeping && uf_find(&w.isl, i) == root {
+      let lin = b.vx * b.vx + b.vy * b.vy;
+      let ang = b.w * b.w;
+      if lin > ml { ml = lin; }
+      if ang > ma { ma = ang; }
+    }
+    i += 1;
+  }
+  return (ml, ma);
+}
+
 fn update_sleep(w: &mut World, dt: float64) {
   let nb = w.bodies.len() as int64;
   var parent: Vec<int64> = Vec::new();
@@ -1939,6 +2013,49 @@ fn step_once(w: &mut World, full: float64, h: float64, first: bool) {
     solve_joints_velocity(w, h);
     solve_contacts_velocity(w);
     it += 1;
+  }
+  // Adaptive top-up: an island that is still moving faster than the quiet threshold gets more
+  // iterations, 10 at a time, up to the cap, and only that island's pairs are solved. A scene whose
+  // islands are already quiet pays one residual scan and nothing else, so a single box and a small
+  // pile do not get slower. An island that reaches the cap without going quiet is counted, because
+  // that is the case where the cap rather than the solver is doing the work.
+  if w.vel_cap > w.vel_iters {
+    w.isl = build_islands(w);
+    var roots: Vec<int64> = Vec::new();
+    var bi: int64 = 0;
+    let nb2 = w.bodies.len() as int64;
+    while bi < nb2 {
+      let b = w.bodies[bi as uint64];
+      if b.alive && b.inv_mass > 0.0 && !b.sleeping {
+        let r = uf_find(&w.isl, bi);
+        var seen = false;
+        var si: uint64 = 0;
+        while si < roots.len() { if roots[si] == r { seen = true; } si += 1; }
+        if !seen { roots.push(r); }
+      }
+      bi += 1;
+    }
+    let lin_tol = w.adapt_lin * w.adapt_lin;
+    let ang_tol = w.adapt_ang * w.adapt_ang;
+    var ri: uint64 = 0;
+    while ri < roots.len() {
+      w.isl_root = roots[ri];
+      var used: int64 = 0;
+      var res = island_residual(w, roots[ri]);
+      while (res.0 > lin_tol || res.1 > ang_tol) && w.vel_iters + used < w.vel_cap {
+        var k2: int64 = 0;
+        while k2 < 10 {
+          solve_joints_velocity(w, h);
+          solve_contacts_velocity(w);
+          k2 += 1;
+        }
+        used += 10;
+        res = island_residual(w, roots[ri]);
+      }
+      if res.0 > lin_tol || res.1 > ang_tol { w.cap_hits += 1; }
+      ri += 1;
+    }
+    w.isl_root = -1;
   }
   integrate_positions(w, h);
   var jt: int64 = 0;
@@ -2062,6 +2179,9 @@ pub fn steps(w: &World) -> int64 { return w.steps; }
 // A non-zero count means some body moved more than seven of its own extents in one reference step
 // and may have tunnelled; the world does not hide that.
 pub fn capped_steps(w: &World) -> int64 { return w.capped; }
+
+// Islands that reached the adaptive iteration cap without going quiet on the last step.
+pub fn cap_hit_islands(w: &World) -> int64 { return w.cap_hits; }
 
 // The substep count the world used on its last step (1, 2 or 4). A game does not need it; it is
 // exposed so the tests can assert that a one-ulp difference in speed does not move the count.

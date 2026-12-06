@@ -52,36 +52,37 @@ test('physics_stack.ruu: the measured stacking thresholds hold (js)', { timeout:
   assert.equal((got.out.match(/^PASS /gm) || []).length, 10, got.out);
 });
 
-// physics_sleep.ruu states the requirement that every grid of boxes at rest sleeps within 300 steps,
-// and two grids do not: 4x10 and 10x10 (10 bodies tall) end with 40 and 100 bodies awake, while every
-// grid 6 tall is fully asleep. The mechanism is measured in the file's header: residual velocity grows
-// up a stack (0.00198 at the bottom row to 0.18732 at the top of a 10-tall stack, against a 0.05
-// units/s sleep threshold) and sleeping is island-wide, so the worst body in the island decides for
-// all of it. This test pins the CURRENT count so the defect cannot be lost in a message; when it is
-// fixed the count becomes 0 and this test goes red until the record is updated, which is the point.
+// physics_sleep.ruu states the requirement that every grid of boxes at rest sleeps within 300 steps.
+// It used to print 3 PASS and 2 FAIL: 4x10 and 10x10 (10 bodies tall) never slept because the
+// residual velocity that grows up a stack (0.00198 at the bottom row to 0.18732 at the top) stayed
+// above the 0.05 units/s threshold, and sleeping is island-wide, so the worst body decided for all.
+// The adaptive per-island velocity iterations in physics.ruu close that: every grid now sleeps and
+// the count is 0.
 test('physics_sleep.ruu: grids at rest sleep, except the two 10-tall ones (defect recorded)', { timeout: 240000 }, () => {
   const got = built(P('physics_sleep.ruu'), 'js', dir);
   assert.ok(!got.buildFailed, got.err);
   assert.equal(got.status, 0, got.err);
-  assert.equal((got.out.match(/^PASS /gm) || []).length, 3, got.out);
-  assert.equal((got.out.match(/^FAIL /gm) || []).length, 2, got.out);
-  assert.match(got.out, /^FAILS 2$/m, got.out);
+  assert.equal((got.out.match(/^PASS /gm) || []).length, 6, got.out);
+  assert.equal((got.out.match(/^FAIL /gm) || []).length, 0, got.out);
+  assert.match(got.out, /^FAILS 0$/m, got.out);
 });
 
 // physics_order.ruu is the permutation fixture: the same 4x10 stack built four ways (bottom-up ids,
 // top-down ids, a fixed LCG shuffle with seed 12345, and that shuffle reversed) must reach sleep at
 // the DEFAULT 10/4. A player does not choose the order they drop boxes in, so an engine whose resting
 // behaviour depends on construction order is wrong whichever order happens to be the good one.
-// Today only top-down sleeps: bottom-up, shuffle and reversed shuffle all end with 40 bodies awake,
-// so this test pins 1 PASS / 3 FAIL / FAILS 3. When the engine becomes order-insensitive the count
+// With adaptive per-island iterations bottom-up and top-down both sleep and the shuffle and the
+// reversed shuffle still end with 40 bodies awake (linear speed 0.0365 and 0.0071, below the 0.05
+// threshold, so the angular residual is what keeps the island awake and the cap is being hit), so
+// this test pins 2 PASS / 2 FAIL / FAILS 2. When the engine becomes order-insensitive the count
 // becomes 0 and this test goes red until the record is updated.
 test('physics_order.ruu: the same stack sleeps whatever order it was built in (defect recorded)', { timeout: 240000 }, () => {
   const got = built(P('physics_order.ruu'), 'js', dir);
   assert.ok(!got.buildFailed, got.err);
   assert.equal(got.status, 0, got.err);
-  assert.equal((got.out.match(/^PASS /gm) || []).length, 1, got.out);
-  assert.equal((got.out.match(/^FAIL /gm) || []).length, 3, got.out);
-  assert.match(got.out, /^FAILS 3$/m, got.out);
+  assert.equal((got.out.match(/^PASS /gm) || []).length, 2, got.out);
+  assert.equal((got.out.match(/^FAIL /gm) || []).length, 2, got.out);
+  assert.match(got.out, /^FAILS 2$/m, got.out);
 });
 
 // The fuzz run keeps its invariant form: every body finite, inside the walls, and under the speed
