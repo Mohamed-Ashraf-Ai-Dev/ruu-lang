@@ -33,6 +33,14 @@ import { llvmInternals } from '../compiler/backend/llvm.js';
 // re-base: the pre-trim and post-trim tables produce byte-identical per-line ink (the trim
 // drops only pairs no drawn glyph sequence can query), and the PIL+libraqm mark check passes
 // on the current render (worst per-mark centroid deltas 0.9/0.9/0.8/0.6 px, limit 2px).
+// This test is the ONLY guard in the Arabic lane that can see a change smaller than the position
+// gate's 0.5 px tolerance at 64 px. Ink is painted from the exact 26.6 fixed-point positions, so a
+// sub-tolerance move changes this hash while every position row stays green. Do not re-record
+// GOLDEN_INK/GOLDEN_FNV64 to make it pass. Re-basing is a procedure with an output, not a judgement
+// call: tools/arabic_ink_reference.py lays the same nine strings out through PIL + libraqm (HarfBuzz
+// and FriBidi - a different implementation from ours) and compares per-line ink geometry. The golden
+// moves only when that script reports every line within its 2 px limit, and its output goes in the
+// commit message with the reason the ink count changed.
 const GOLDEN_FNV64 = 7392721921390829059n;
 const GOLDEN_INK = 8296;
 
