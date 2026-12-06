@@ -37,6 +37,16 @@ if [ ! -f "$apk" ]; then
   exit 2
 fi
 
+# The device has to stay awake and unlocked for the whole run. Run 47625734735 lost the ruu-side
+# program mid-run because the emulator's screen timed out and the keyguard came up about 13 s into
+# the program - the app went onPause/onStop, the frame stream stopped, and the program never printed
+# past step 14. A device test that measures "the app is in front" while letting the device lock
+# itself is measuring the screen timeout.
+"$adb" shell svc power stayon true >/dev/null 2>&1 || true
+"$adb" shell settings put system screen_off_timeout 600000 >/dev/null 2>&1 || true
+"$adb" shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
+"$adb" shell wm dismiss-keyguard >/dev/null 2>&1 || true
+
 mkdir -p "$out/screenshots" "$out/files" || {
   echo "::error::cannot create the evidence directory $out"
   exit 2

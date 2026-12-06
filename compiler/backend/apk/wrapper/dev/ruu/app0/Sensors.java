@@ -107,7 +107,13 @@ final class Sensors {
     };
     int periodUs = hz > 0 ? 1000000 / hz : SensorManager.SENSOR_DELAY_NORMAL;
     if (periodUs < 1000) periodUs = 1000; // 1 kHz is the ceiling the platform documents
-    if (!m.registerListener(w.listener, s, periodUs)) throw new IllegalStateException("register_failed " + kind);
+    // On the main looper, not the calling thread: the channel loop serves this call from its own
+    // daemon thread, which has no Looper, and registering there either throws or wedges the thread
+    // that every other channel call shares - run 47625734735, "sensor: watch accel (timeout)" and
+    // the screen_keep_on timeout behind it.
+    if (!m.registerListener(w.listener, s, periodUs,
+        new android.os.Handler(android.os.Looper.getMainLooper())))
+      throw new IllegalStateException("register_failed " + kind);
     watches.put(kind, w);
     return s.getName();
   }

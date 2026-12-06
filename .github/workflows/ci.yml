@@ -1302,15 +1302,15 @@ jobs:
           disable-linux-hw-accel: false
           # -camera-back virtualscene gives the AVD a camera service. Without one camera_open answers
           # "error unknown_service", which reads like a wrapper bug and is an AVD with no camera.
-          # -gpu swiftshader_indirect has been here since the lane was written, and the emulator still
-          # reports `VER: Using Vulkan device: llvmpipe (LLVM 21.1.8, 256 bits)` on every run: the flag
-          # selects SwiftShader for GL and the Vulkan path falls back to the host's Mesa llvmpipe, which
-          # is the slowest software path there is. Runs 47601569448 and 47602114815 both measured 4950 ms
-          # frames with the app in front and drawn, and a device that slow answers `dumpsys package` with
-          # 4263 bytes because the dump never finishes. So Vulkan is turned off: this app draws through
-          # EGL, nothing here needs a Vulkan device, and the next run's job log says whether the llvmpipe
-          # line is gone and the frame time with it.
-          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -feature -Vulkan -camera-back virtualscene
+          # -gpu guest, not -gpu swiftshader_indirect: with swiftshader_indirect this runner never found
+          # SwiftShader and fell back to the host's Mesa llvmpipe for Vulkan, which is why every run -
+          # including 47625734735, with -feature -Vulkan already set - still reported
+          # `VER: Using Vulkan device: llvmpipe` and frames around 4950 ms. -feature -Vulkan alone does
+          # not stop that, because swiftshader_indirect is itself the Vulkan path. -gpu guest is the
+          # software GLES path with no Vulkan at all; this app draws through EGL and nothing here needs
+          # a Vulkan device. The next run's job log says whether the llvmpipe line is gone and the
+          # frame time with it.
+          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu guest -feature -Vulkan -camera-back virtualscene
           # android-emulator-runner runs each line of `script:` as its own `sh -c`, so shell
           # variables do not survive from one line to the next: the first run of this job died at
           # `mkdir -p "$out/screenshots"` with "Permission denied" because $out was empty by then
@@ -1425,7 +1425,7 @@ jobs:
           disable-linux-hw-accel: false
           # -feature -Vulkan for the reason the device lane gives: this runner's Vulkan path falls
           # back to the host's llvmpipe and turns every frame into a 4950 ms one.
-          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -feature -Vulkan
+          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu guest -feature -Vulkan
           # android-emulator-runner runs each line of `script:` as its own `sh -c`, so the body is
           # one command that runs in a single shell.
           script: bash tools/ci-push-run.sh

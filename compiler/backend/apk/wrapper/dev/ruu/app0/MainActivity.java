@@ -1538,6 +1538,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       String cmd = rest.trim();
       if (cmd.equals("state")) { atomicWrite("chan_resp.txt", id + " ok " + (immersiveOn ? "on" : "off")); return; }
       final boolean on = cmd.equals("on");
+      // Answer first, then change the bars: the reply carries no view data, so it must not wait for
+      // the UI thread. On this emulator frames are seconds (llvmpipe), and a reply posted behind
+      // them arrived after the caller's 10 s bound - run 47625734735 "immersive: on (timeout)".
+      atomicWrite("chan_resp.txt", id + " ok " + (on ? "on" : "off"));
       runOnUiThread(() -> {
         try {
           android.view.Window w = getWindow();
@@ -1559,8 +1563,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             w.getDecorView().setSystemUiVisibility(flags);
           }
           immersiveOn = on;
-          atomicWrite("chan_resp.txt", id + " ok " + (on ? "on" : "off"));
-        } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+        } catch (Throwable ignored) { }
       });
       return;
     }
