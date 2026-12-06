@@ -63,6 +63,24 @@ the same file protocol as `android` above (`chan_req.txt` / `chan_resp.txt`, asy
 `chan_evt.txt` read by `poll()`), and every call fails with a named error rather than doing nothing.
 One line per call:
 
+**The request file is a mailbox, and an id is an identity.** `chan_req.txt` is read by the process
+that is running. The wrapper remembers the ids it has already taken up in `chan_answered.txt`, so a
+request that comes back - after a restart, or because an earlier run left it in the app's files
+directory - is not run a second time. The id is recorded before the request runs, so a crash in the
+middle of one loses that request rather than repeating it: a channel that repeats a `notify` or a
+`rec` is worse than one that drops it.
+
+The set holds the last 64 answered ids, oldest evicted first. 64 is a guess, not a measurement: it
+is several times the largest burst any run has produced (the device harness answers one request per
+lane start, a program one per call), and it is a number a caller would have to exceed on purpose.
+The cost of the bound is that an id that comes back after 64 newer answers have been given is
+treated as new, so a caller that needs a guarantee beyond that should not rely on this file.
+
+Ids are identities, not an order. Two callers use two schemes - the device harness counts from 101
+again on every run of its script, and a program stamps `<epochms>.<seq>` - so a caller may reuse a
+number across its own restarts without its request being mistaken for an old one, and a request is
+never skipped for being "older" than some other id.
+
 | call | what it does | errors |
 | --- | --- | --- |
 | `ping(payload)` | round trip through the wrapper | `channel::no_wrapper` |

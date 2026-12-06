@@ -1243,14 +1243,22 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       }
     }
     final String id = p[0], svc = svcRaw, rest = restRaw;
-    // A request that has already been answered is not run again. This used to be invisible: the
+    // A request that has already been taken up is not run again. This used to be invisible: the
     // wrapper re-reads chan_req.txt at init, so a restart re-executed whatever the file held last.
     // Run 47630288756 came back mid-run, re-ran the program's old `rec` request, and its channel
     // stopped answering - eleven requests timed out with chan_resp.txt frozen on that old answer.
-    // chan_last.txt survives the process, so the id is remembered across a restart, and the file the
-    // harness clears at each lane start makes the same guarantee from the other side.
-    if (id.length() > 0 && id.equals(readFile("chan_last.txt").trim())) return;
-    if (id.length() > 0) atomicWrite("chan_last.txt", id);
+    //
+    // The id is an identity, not a position, and one file holding only the most recent id was not
+    // enough: run 47649896363 planted request 167 and the answer that came back was "100 ok
+    // replay-me" - a request left in the app's files directory by an earlier run, executed again
+    // because 100 was not equal to the single id the file remembered. ChanAnswered keeps the last 64
+    // ids and answers the only question that survives two id schemes: is this id in the set. The id
+    // is recorded before the request runs, so a crash mid-request loses that request rather than
+    // repeating it, which is the direction a channel must fail in.
+    if (ChanAnswered.seen(dir, id)) return;
+    if (!ChanAnswered.remember(dir, id)) {
+      appendLog("chan_answered.txt: could not record id " + id + " - this request may run again after a restart");
+    }
     chanInFlightId = id;
     chanInFlightAt = System.currentTimeMillis();
     if (svc.equals("ping")) { atomicWrite("chan_resp.txt", id + " ok " + rest); return; }
