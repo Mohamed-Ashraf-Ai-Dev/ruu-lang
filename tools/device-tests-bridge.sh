@@ -197,6 +197,27 @@ if want_check version; then
     fi
     # The identity goes into the evidence, so a run can be checked against the build it claims.
     printf '%s\n' "$v" >"$OUT/wrapper-version.txt"
+    # And stop here if it is the wrong build. Fourteen plausible-looking failures from a wrapper that
+    # predates the code are worse than one line that says so: every later check would be measuring a
+    # different program and reporting it as this one's behaviour.
+    case "$v" in
+      *work_list*) ;;
+      *)
+        say ""
+        say "$CHECKS assertions, $FAILS failed, $SKIPS skipped, $UNPROVEN unproven, 0 screenshots"
+        say "stopping: the wrapper on the device is not the build these checks were written for"
+        exit 1
+        ;;
+    esac
+    case "$v" in
+      *camera*) ;;
+      *)
+        say ""
+        say "$CHECKS assertions, $FAILS failed, $SKIPS skipped, $UNPROVEN unproven, 0 screenshots"
+        say "stopping: the wrapper on the device has no camera service, so the camera checks would fail for a reason already known"
+        exit 1
+        ;;
+    esac
   fi
 fi
 
