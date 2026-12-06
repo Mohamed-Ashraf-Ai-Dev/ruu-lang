@@ -442,6 +442,46 @@ jobs:
   # timeout and the matrix line was never written: the run showed 56 of 231 programs and no
   # 693-cell line at all, which reads like coverage while proving nothing. A separate job has its
   # own clock, so the matrix always gets to finish and write its line.
+  bridge:
+    name: bridge harness (jvm)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # The bridge's JVM harness is the only test of the wrapper's permission, handle and channel
+    # paths that needs no phone. It was in no named list and skipped on every runner for want of a
+    # compiler and a jar, so the rule it enforces - a host that cannot answer a permission state
+    # throws instead of inventing a word - went red on main and no lane said so. It has its own job
+    # because it needs a JDK and an ECJ jar, and it gates on its own: a skip in this job is a
+    # failure, not a pass.
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Fetch the ECJ jar the harness compiles with
+        run: |
+          set -euo pipefail
+          curl -sSL -o "$RUNNER_TEMP/ecj.jar" \
+            https://repo1.maven.org/maven2/org/eclipse/jdt/ecj/3.33.0/ecj-3.33.0.jar
+          test -s "$RUNNER_TEMP/ecj.jar"
+          echo "RUU_ECJ=$RUNNER_TEMP/ecj.jar" >> "$GITHUB_ENV"
+          javac -version
+
+      - name: Run the bridge harness
+        run: |
+          set -o pipefail
+          node --test --test-reporter=tap tests/bridge_jvm.test.js 2>&1 | tee "$RUNNER_TEMP/bridge.tap"
+
+      - name: Skip gate
+        if: always()
+        run: node tools/skip-gate.mjs "$RUNNER_TEMP/bridge.tap"
+
   conformance:
     name: conformance (node 22)
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
