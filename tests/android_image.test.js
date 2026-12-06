@@ -5,7 +5,7 @@
 // the opaque centre shows the sprite colour. A host render is not a device run.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, existsSync, rmSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync, readdirSync, writeFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -62,15 +62,32 @@ test('the on-demand host stb archive is built for the baseline CPU, not the buil
 
 test('an android APK with img:: builds, and the shared draw code respects alpha', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
   const d = mkdtempSync(join(tmpdir(), 'ruu-img-'));
-  // The archive is built into a per-user cache, never the package directory (a global install is read-only).
+  // The archive is built into a per-user cache, never the package directory (a global install is
+  // read-only). HOME is isolated too: stbCacheDirs() falls back to ~/.cache/ruu and then to a
+  // per-uid /tmp cache, so an archive left by an earlier build on this machine would be found
+  // there and the build would link it without ever writing the cache this test watches.
   const cache = join(d, 'cache');
-  const env = { ...process.env, RUU_CACHE_DIR: cache, TMPDIR: d };
-  rmSync(join(root, 'compiler/backend/vendor/stb/libstb-android.a'), { force: true });
+  const env = { ...process.env, RUU_CACHE_DIR: cache, TMPDIR: d, HOME: join(d, 'home'), XDG_CACHE_HOME: join(d, 'home', '.cache') };
+  mkdirSync(join(d, 'home'), { recursive: true });
   const b = spawnSync('node', [ruu, 'build', 'android', join(root, 'examples/android-image/main.ruu'), '--package=dev.ruu.image', '--name=RuuImage', '--type=debug-apk', `--out=${d}`], { env, encoding: 'utf8' });
   assert.equal(b.status, 0, b.stdout + b.stderr);
-  assert.match(b.stdout, /apk built: .*dev\.ruu\.img0-debug\.apk/);
-  assert.ok(readdirSync(join(cache, 'vendor')).some((k) => existsSync(join(cache, 'vendor', k, 'libstb-android.a'))), 'libstb-android.a was built into the cache');
-  assert.ok(!existsSync(join(root, 'compiler/backend/vendor/stb/libstb-android.a')), 'the package directory stayed untouched');
+  // The APK is named from the package the command line passes, dev.ruu.image: the img0 truncation
+  // this used to expect came from an older package-name rule and made this line fail against a
+  // build that had produced the APK correctly.
+  assert.match(b.stdout, /apk built: .*dev\.ruu\.image-debug\.apk/);
+  // Per ABI, and the cache key is a hash of the build script and the sources, so it is read from
+  // the directory rather than written down here. The old assertion looked for libstb-android.a,
+  // the name from before the archives went per-ABI: it watched a filename the build had stopped
+  // producing, so it failed against a build that was doing exactly the right thing, and said the
+  // archive "was not built" when it had been built twice.
+  const stbKeys = readdirSync(join(cache, 'vendor')).filter((k) => k.startsWith('stb-'));
+  assert.equal(stbKeys.length, 1, `expected one stb cache key, got ${stbKeys.join(', ') || 'none'}`);
+  for (const abi of ['android-arm64', 'android-x86_64']) {
+    const a = join(cache, 'vendor', stbKeys[0], `libstb-${abi}.a`);
+    assert.ok(existsSync(a), `libstb-${abi}.a was built into the cache`);
+    assert.ok(statSync(a).size > 4096, `libstb-${abi}.a is too small to be the archive`);
+  }
+  assert.deepEqual(readdirSync(join(root, 'compiler/backend/vendor/stb')).filter((f) => /^libstb-.*\.a$/.test(f)), [], 'the package directory stayed untouched');
 
   const shim = join(d, 'shim_env.o');
   const cc = spawnSync(ZIG, ['cc', '-O2', '-c', join(root, 'fb/shim_env.c'), '-o', shim], { encoding: 'utf8' });
@@ -95,4 +112,40 @@ test('an android APK with img:: builds, and the shared draw code respects alpha'
   assert.deepEqual(at(61, 361), [90, 90, 90], 'transparent corner shows the checkerboard');
   const c = at(60 + 24, 360 + 24);
   assert.ok(c[0] > 200 && c[1] < 200 && c[2] < 200, `opaque centre is the sprite colour, got ${c}`);
+});
+
+test('the archive the android link reads is the one the build wrote into the cache', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+  // Where the linker's libstb-android-*.a comes from was assumed, not traced: it is produced by
+  // this build, on first use, into the cache directory (stbCacheDirs: RUU_CACHE_DIR, then
+  // XDG_CACHE_HOME, then ~/.cache/ruu, then a per-uid /tmp cache), and it is the path the android
+  // link line carries (llvm.js: the -shared link for libprogram.so). Both halves are asserted here
+  // against the build itself: a poisoned file at that path fails the build and is named in the
+  // failure, and deleting it makes the next build write it again, so nothing outside the cache is
+  // supplying it.
+  const d = mkdtempSync(join(tmpdir(), 'ruu-stbprov-'));
+  try {
+    const cache = join(d, 'cache');
+    const env = { ...process.env, RUU_CACHE_DIR: cache, TMPDIR: d, HOME: join(d, 'home'), XDG_CACHE_HOME: join(d, 'home', '.cache') };
+    mkdirSync(join(d, 'home'), { recursive: true });
+    const build = (out) => spawnSync('node', [ruu, 'build', 'android', join(root, 'examples/android-image/main.ruu'), '--package=dev.ruu.image', '--name=RuuImage', '--type=debug-apk', `--out=${out}`], { env, encoding: 'utf8' });
+    const first = build(join(d, 'one'));
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    const key = readdirSync(join(cache, 'vendor')).find((k) => k.startsWith('stb-'));
+    assert.ok(key, 'the build wrote no stb cache key');
+    const arm = join(cache, 'vendor', key, 'libstb-android-arm64.a');
+    assert.ok(existsSync(arm), 'no arm64 archive in the cache');
+
+    writeFileSync(arm, 'not an archive');
+    const bad = build(join(d, 'two'));
+    const said = bad.stdout + bad.stderr;
+    assert.notEqual(bad.status, 0, 'a build whose link reads a poisoned archive must fail');
+    assert.ok(said.includes(arm), `the failure must name the archive it read, got:\n${said.slice(-600)}`);
+
+    rmSync(arm);
+    const again = build(join(d, 'three'));
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.ok(existsSync(arm) && statSync(arm).size > 4096, 'the archive was rebuilt into the cache');
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
 });
