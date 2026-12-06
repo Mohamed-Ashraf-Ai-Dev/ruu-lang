@@ -200,15 +200,24 @@ if want_check version; then
     # that cannot say which bytes it tested is a run whose failures cannot be argued about.
     apkpath=$("$ADB" shell pm path "$PKG" 2>/dev/null | sed 's/^package://' | tr -d '\r' | head -1)
     inst=""
+    how="none"
     if [ -n "$apkpath" ]; then
       inst=$("$ADB" shell sha256sum "$apkpath" 2>/dev/null | awk '{print $1}' | tr -d '\r')
-      [ -n "$inst" ] || inst=$("$ADB" exec-out cat "$apkpath" 2>/dev/null | sha256sum | awk '{print $1}')
+      how="sha256sum-on-device"
+      if [ -z "$inst" ]; then
+        # The image has no sha256sum: read the bytes out and hash them here instead. Which path ran
+        # is recorded, because an untested fallback that silently produces nothing looks exactly
+        # like a run that had nothing to prove.
+        inst=$("$ADB" exec-out cat "$apkpath" 2>/dev/null | sha256sum | awk '{print $1}')
+        how="exec-out-cat-on-host"
+      fi
     fi
-    say "installed apk: ${apkpath:-not found} sha256 ${inst:-unreadable}"
+    say "installed apk: ${apkpath:-not found} sha256 ${inst:-unreadable} (via $how)"
     {
       printf 'package=%s\n' "$PKG"
       printf 'path=%s\n' "${apkpath:-not found}"
       printf 'installed_sha256=%s\n' "${inst:-unreadable}"
+      printf 'hash_path=%s\n' "$how"
       printf 'wrapper_version=%s\n' "$v"
     } >"$OUT/installed-apk.txt"
     printf '%s\n' "$v" >"$OUT/wrapper-version.txt"
