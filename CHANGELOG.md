@@ -55,8 +55,11 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   blocks without being emoji - chess pieces, plain playing cards, mahjong tiles, dominoes and a
   tail of symbols - are no longer pictographic, so an emoji ZWJ sequence built on one of them
   counts as two clusters where it counted as one before (U+1F468 U+200D U+1F0A1 is 2 now, was 1).
-  Real RGI emoji keep the property, including U+1F004 and U+1F0CF in the same blocks, and a
-  variation selector still joins its base. `tests/stdruu/grapheme_versions.ruu` pins both sides.
+  Real RGI emoji keep the property, including U+1F004 and U+1F0CF in the same blocks. Whether your
+  text is affected depends on one thing: the narrowing is only visible through ZWJ. A symbol plus a
+  variation selector still joins into one cluster (GB9 does not consult Extended_Pictographic), so a
+  chess king and a variation selector together are unchanged; a ZWJ sequence built on that same
+  symbol is where the count moves from one to two. `tests/stdruu/grapheme_versions.ruu` pins both sides.
   All generated tables now come from UCD 17.0.0 through committed generators.
 
 - **A console transcript is a session the build runs.** The shell sessions on
