@@ -52,7 +52,7 @@ fn main() {
 
 Division on `money`, refused by the checker:
 
-```ruu
+```ruu-fail
 fn bad_divide(a: money, b: money) -> money {
   return a / b;
 }
@@ -65,6 +65,9 @@ fn main() {
 
 ```text
 2:12: error[E0211]: '/' on money needs an explicit rounding rule; use div_round(a, b, scale, mode)
+   |
+ 2 |   return a / b;
+   |            ^
 ```
 
 `result` is a name only inside `ensure`, so this contract runs:
@@ -88,7 +91,7 @@ fn main() {
 
 and the same name outside an `ensure` clause is not:
 
-```ruu
+```ruu-fail
 fn bonus(base: int32) -> int32 {
   return result;
 }
@@ -101,6 +104,9 @@ fn main() {
 
 ```text
 2:10: error[E0100]: unknown name 'result'
+   |
+ 2 |   return result;
+   |          ^
 ```
 
 ## Ownership and borrowing (E07xx)

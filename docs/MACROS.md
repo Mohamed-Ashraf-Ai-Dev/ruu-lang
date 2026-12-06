@@ -3,9 +3,17 @@
 A macro is a compile-time rewrite. It runs on the token stream before the parser, so every backend
 (interpreter, js, llvm, wasm) sees ordinary code and needs no support of its own.
 
-```
+```ruu
 macro unless(cond, body) { if !cond { body } }
-unless!(x > 3, { print("small"); });
+
+fn main() {
+  let x = 1;
+  unless!(x > 3, { print("small"); });
+}
+```
+
+```text
+small
 ```
 
 ## Defining
@@ -52,7 +60,7 @@ A name the body binds itself (`let`, `var`, `for`, a closure parameter, or a tup
 on every use (`t` becomes `t__m7`), so it cannot capture or be captured by a name in an argument.
 `swap!(t, u)` works although the macro's own temporary is called `t`:
 
-```
+```ruu
 macro swap(a, b) { let t = a; a = b; b = t; }
 ```
 

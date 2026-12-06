@@ -4,7 +4,7 @@ Created by Mohamed Ashraf. https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang
 
 This file describes only what `compiler/parser/parser.js` accepts today.
 
-```
+```ebnf
 program    = item*
 item       = ['pub'] ( module | import | fn | struct | enum | trait | impl | alias | const )
 module     = 'module' path ';'            import = 'import' path ['as' ident] ';'
@@ -80,7 +80,7 @@ Parsed and refused: async features outside the int64 gate (see CONCURRENCY.md), 
   arguments.
 - `??` supplies a fallback for a `none`.
 
-```
+```ruu
 struct Point { x: int32, y: int32 }
 
 fn half(x: int32) -> ?int32 {

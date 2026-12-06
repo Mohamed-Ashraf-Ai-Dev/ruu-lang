@@ -102,7 +102,7 @@ silently swap places: the local one wins.
 A package may only import what it declares. If `acme` imports `util` without listing it, the
 build stops with a located diagnostic:
 
-```
+```text
 deps/acme/acme.ruu:1:1: error[E0405]: package 'acme' imports 'util' but does not list it in its own ruu.json dependencies
 ```
 

@@ -27,7 +27,7 @@ One tarball per platform: `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm6
 built-in `tar`, and keeping one archive format keeps the release (and its checksums)
 uniform.
 
-```
+```text
 ruu-lang-<version>-<platform>/
   bin/ruu          POSIX launcher (sh)
   bin/ruu.cmd      Windows launcher

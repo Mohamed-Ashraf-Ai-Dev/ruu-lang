@@ -4,6 +4,18 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased (build 52)
 
+- **Every code block in every page is compiled, or says why it is not.** `tests/docs_examples.test.js`
+  compiled only the fences that happened to be labelled `ruu`, so a fence with no language, or one
+  labelled `ruu-fail`, was never run: 30 refused programs on these pages had no test at all, and a
+  block whose text merely contained the word "error" was allowed to fail. Every fence in `docs/`
+  and `README.md` now says what it is (`ruu`, `ruu check`, `ruu-fail`, `ruu fragment`, `text`,
+  `sh`, `ebnf`, `console`), every program is compiled, and a `ruu-fail` block has to fail with the
+  diagnostic printed under it. Sixteen fences carried no language; three examples were wrong as
+  shown: the `unless!` macro on `docs/MACROS.md` was used at the top level, where an expansion to
+  `if` is not a declaration (E0400), the `Result<T>` sketch on `docs/REFERENCE.md` was paired with
+  an unrelated output block, and the `money` and `result` blocks on `docs/TYPES.md` were shown as
+  refused while labelled as if they compiled. The file went from 96 cases to 129.
+
 - **A closure's capture lives as long as the closure, not as long as the statement.** `var f: fn() ->
   uint64 = || a.len(); { let b = Vec::new(); f = || b.len(); } print(to_string(f()));` was accepted
   and printed the dead value (2 for a Copy capture, 0 for one that owns a buffer). A capture is now

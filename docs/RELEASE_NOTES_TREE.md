@@ -47,7 +47,7 @@ loses work. For every file a delta changes:
 
 ## Gates
 
-```
+```sh
 export PATH=/tmp/zig:$PATH          # zig 0.17.1, needed by the llvm and wasm backends
 
 # fast suite (65 files, no native toolchain)
@@ -79,7 +79,7 @@ Sandbox helpers the gates above use, kept outside the tree so they never ship:
 `/tmp/sweep.mjs` and `/tmp/wsweep.mjs` (the two backend sweeps, run manually when the
 suite would pass a 120s tool cap).
 
-```
+```text
 ```
 
 `tests/backend-llvm.test.js` and `tests/backend-wasm.test.js` each contain a sweep that runs
@@ -87,7 +87,7 @@ every conformance program the backend accepts; that is why they are slow.
 
 ## Packing
 
-```
+```sh
 npm pack                                    # -> ruu-lang-0.7.0.tgz
 find . -name '*.rej' -o -name '*.orig'      # must print nothing before packing
 ```
@@ -98,7 +98,7 @@ The published tarball must contain `compiler/`, `std/`, `crypto/`, `bin/`, `docs
 
 Clean-prefix install check:
 
-```
+```sh
 d=$(mktemp -d) && cd "$d" && npm init -y >/dev/null && npm i /path/to/ruu-lang-0.7.0.tgz
 npx ruu --version
 npx ruu run /path/to/examples/fib.ruu

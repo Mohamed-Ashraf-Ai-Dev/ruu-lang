@@ -354,7 +354,7 @@ Flags you will need: `--out=<dir>` (`-o`), `--backend=`, `--target=`, `--mode=de
 
 A project is a directory:
 
-```
+```text
 my-app/
   ruu.json        name, package, version, versionCode, entry, icon, permissions, minSdk,
                   targetSdk, fullscreen, fullBleed, orientation, sign, modules

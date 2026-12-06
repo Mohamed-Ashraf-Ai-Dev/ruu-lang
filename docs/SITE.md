@@ -1,6 +1,6 @@
 # Sites in Ruu: `ruu site build` and the `ui` library
 
-```
+```text
 ruu site build <project-dir> [--out=<dir>]      (default out: <project-dir>/dist)
 ```
 
@@ -13,7 +13,7 @@ it works on Linux and Termux too) except `node_modules`, `dist`, `out` and dot-d
 
 Project layout (see `examples/site/shop`):
 
-```
+```text
 site.json        optional: title, lang, description, entry, css [..], base, head, paths [..]
 src/main.ruu     the program (entry; other .ruu files are imported from it)
 assets/**        copied to <out>/assets/**   (list stylesheets in site.json "css")

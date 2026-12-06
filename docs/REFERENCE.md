@@ -555,7 +555,7 @@ side
 `Result<T>` is the standard way to report a failure as a value. It comes from the prelude, so
 it needs no import:
 
-```
+```ruu check
 enum Result<T> { Ok(T), Err(StdError) }
 struct StdError { code: string, message: string }
 ```
@@ -1442,11 +1442,20 @@ the loop. `print` and `to_string` read their argument and never consume it.
 A reference cannot outlive the value it borrows. E0703 says that for `return`; E0707 says it for the
 other way out, a block. In
 
-```ruu
-var a: Vec<int32> = Vec::from([1]);
-var out = &a;
-{ let b = Vec::from([2, 3]); out = &b; }
-print(to_string(out.len()));
+```ruu-fail
+fn main() {
+  var a: Vec<int32> = Vec::from([1]);
+  var out: &Vec<int32> = &a;
+  { let b: Vec<int32> = Vec::from([2, 3]); out = &b; }
+  print(to_string(out.len()));
+}
+```
+
+```text
+5:19: error[E0707]: 'out' borrows 'b', which died at the end of its block: a reference cannot outlive the value it borrows. Read it inside the block, or declare 'b' outside it
+   |
+ 5 |   print(to_string(out.len()));
+   |                   ^
 ```
 
 `out` names a dead value from the moment the block ends, so the read is `error[E0707]`. Reading it
@@ -1459,11 +1468,20 @@ Refusing every reference argument would reject ordinary code such as `f(&v)`, wh
 programs, for no gain the two rules above do not already give. A capture is a borrow that lives as long as the closure does, not as long as the statement that
 made the closure. Handing a closure out of the block that declared what it captured is E0707:
 
-```ruu
-var a: Vec<Vec<int32>> = Vec::new();
-var f: fn() -> uint64 = || a.len();
-{ let b: Vec<Vec<int32>> = Vec::new(); f = || b.len(); }
-print(to_string(f()));   // error[E0707]: 'f' captures 'b', which died at the end of its block
+```ruu-fail
+fn main() {
+  var a: Vec<Vec<int32>> = Vec::new();
+  var f: fn() -> uint64 = || a.len();
+  { let b: Vec<Vec<int32>> = Vec::new(); f = || b.len(); }
+  print(to_string(f()));
+}
+```
+
+```text
+5:19: error[E0707]: 'f' captures 'b', which died at the end of its block: a closure cannot outlive what it captures. Call it inside the block, or declare 'b' outside it
+   |
+ 5 |   print(to_string(f()));
+   |                   ^
 ```
 
 Calling it inside the block, or capturing only what outlives the block, is fine.

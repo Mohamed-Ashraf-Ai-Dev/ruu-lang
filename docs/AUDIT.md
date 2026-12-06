@@ -15,7 +15,7 @@ checks but not this pass, so a warning here (E-A103, E-A105, E-A110, E-A120) doe
 `ruu check`, and a program `ruu check` rejects never reaches the audit: its own diagnostics are
 printed either way, and the audit adds the security findings on top.
 
-```
+```text
 program.ruu:3:8: warning[E-A110]: untrusted text from a file read (fs::read_text) reaches print
 2 finding(s), 1 error(s)
 ```
