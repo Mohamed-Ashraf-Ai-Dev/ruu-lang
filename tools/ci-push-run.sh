@@ -120,6 +120,34 @@ else
   say "       THE DEVICE DID NOT REACH THE NETWORK on this run - a token failure here says nothing about the project"
 fi
 
+# Whether the device has egress at all, asked in the ways a shell can be wrong about. ICMP from the
+# shell user can be blocked and `getprop net.dns1` is empty on every modern Android because DNS moved
+# into netd per-network, so a failed ping proves little on its own. These ask the connectivity service
+# for its own view, then try a real HTTP GET through the device's own stack if it has a tool for it.
+say "connectivity, asked of the device:"
+{
+  echo "--- dumpsys connectivity: default network and validation"
+  "$adb" shell dumpsys connectivity 2>&1 | tr -d '\r' | grep -iE 'NetworkAgentInfo|VALIDATED|default network' | head -20
+  echo "--- settings get global airplane_mode_on"
+  "$adb" shell settings get global airplane_mode_on 2>&1 | tr -d '\r'
+  echo "--- cmd connectivity airplane-mode"
+  "$adb" shell cmd connectivity airplane-mode 2>&1 | tr -d '\r'
+  echo "--- wifi state"
+  "$adb" shell dumpsys wifi 2>&1 | tr -d '\r' | grep -iE '^Wi-Fi is|current SSID|mNetworkInfo' | head -5
+  echo "--- which curl wget toybox"
+  "$adb" shell 'which curl wget toybox' 2>&1 | tr -d '\r'
+  echo "--- a real HTTP GET through the device's own stack (toybox wget, else curl)"
+  "$adb" shell 'if command -v wget >/dev/null 2>&1; then wget -O - -T 10 https://firebaseinstallations.googleapis.com/ 2>&1 | head -5; elif command -v curl >/dev/null 2>&1; then curl -s -m 10 -o /dev/null -w "curl http %{http_code}\n" https://firebaseinstallations.googleapis.com/ 2>&1 | head -5; else echo "no wget and no curl on this image, so no in-device HTTP probe is possible"; fi' 2>&1 | tr -d '\r'
+} >"$out/connectivity.txt" 2>&1
+sed 's/^/       /' "$out/connectivity.txt" | head -40
+if grep -qiE 'VALIDATED' "$out/connectivity.txt"; then
+  say "       the connectivity service reports a validated network"
+elif grep -qE 'curl http [2-4][0-9][0-9]|HTTP/' "$out/connectivity.txt"; then
+  say "       the device answered a real HTTP request, so it has egress even if the shell probes failed"
+else
+  say "       nothing in these probes shows the device reaching the internet"
+fi
+
 if [ ! -f "$apk" ]; then
   echo "::error::PUSH_APK is set to $apk, which does not exist"
   exit 2
