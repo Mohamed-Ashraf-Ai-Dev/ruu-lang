@@ -7,6 +7,16 @@
 // tests/live_bytes.ruu holds N strings and prints the count. This test builds it for wasm, runs it,
 // and reads the counter out of the module after the program exits, so the numbers here are the
 // program's own retained bytes and nothing else.
+//
+// EXPIRY NOTE. The gate and the collection probe assert a known defect: a dropped Vec does not free
+// its elements, so the reading does not return to where it started. This file is expected to go RED
+// the day that defect is fixed, and that red is a milestone rather than a regression - flipping the
+// assertion to "returns to where it started" IS the completion of the fix, not a repair of the test.
+//
+// The llvm leg is UNVERIFIED until it runs in this file. Read by hand on llvm with the native
+// size-header allocator: gate start 0 end 4,890, collections 0 4,890 4,890 4,890 (4.89 a string,
+// exact sizes; wasm reads 16,000 because it hands out 16-byte size classes). Those are what a wired
+// run should produce, not a result this file has earned.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
@@ -59,6 +69,13 @@ test('live bytes grow with what the program holds', { skip: !HAVE_ZIG && 'RUU_ZI
     assert.ok(step >= 2 && step <= 64, `${n} strings hold ${step.toFixed(3)} bytes a string, expected between 2 (the shortest string here) and 64 (one size class above it)`);
     assert.ok(Math.abs(step - perString) < 0.01 * perString + 0.01, `${n} strings hold ${step.toFixed(3)} a string against ${perString.toFixed(3)} at 4,000: the count should be proportional, not stepwise`);
   }
+  // The ratio, stated as a ratio: doubling the elements doubles the bytes, within 2%. Growth alone
+  // is satisfied by a wrong size class or a corrupt header as well as by a leak; the ratio is what
+  // says the number counts what the program holds.
+  const d1 = k1.live - base.live, d2 = k2.live - base.live, d4 = k4.live - base.live;
+  assert.ok(Math.abs(d2 - 2 * d1) <= 0.02 * 2 * d1, `1,000 strings hold ${d1} and 2,000 hold ${d2}: doubling the elements should double the bytes within 2%`);
+  assert.ok(Math.abs(d4 - 4 * d1) <= 0.02 * 4 * d1, `1,000 strings hold ${d1} and 4,000 hold ${d4}: quadrupling the elements should quadruple the bytes within 2%`);
+  console.log(`ratio: 1,000 ${d1}, 2,000 ${d2} (2x within 2%), 4,000 ${d4} (4x within 2%)`);
 
   // Live is a fraction of carved, which is why the carved number cannot stand in for it: at 4,000
   // strings the program had taken about three times what it holds.
