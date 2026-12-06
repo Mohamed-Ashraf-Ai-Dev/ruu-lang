@@ -205,7 +205,10 @@ dump_state() {
     echo "== crash and main log"
     adb logcat -d -b crash,main -v brief 2>&1 | tail -200
     echo "== the app's own files"
-    adb shell "run-as $pkg sh -c 'ls -l files; echo \"-- steps.txt\"; cat files/steps.txt; echo \"-- autorun.txt\"; cat files/autorun.txt'" 2>&1
+    # Every file, not the two this used to name. A native crash leaves crash.txt and crashlog.txt
+    # in the app's directory, and this dump listed both and printed neither, so a dump of a crashed
+    # app said only that main had been entered. The per-shot file dump below already cats them all.
+    adb shell "run-as $pkg sh -c 'ls -l files; for f in files/*; do echo \"== \$f\"; cat \"\$f\"; echo; done'" 2>&1
   } > "$SHOTS/$tag-dump.txt" 2>&1 || true
   echo "diagnostics: $SHOTS/$tag-dump.txt" | tee -a "$SHOTS/taps.txt"
 }
@@ -326,9 +329,12 @@ run_app dev.ruu.gpu2 gpu 90
 
 image_stage() {
   local apk
-  apk=$(ls out/*img0*.apk 2>/dev/null | head -1)
+  # The workflow builds dev.ruu.image-debug.apk from examples/android-image. This globbed
+  # out/*img0*.apk, the package that example used to have, so it matched nothing, the stage
+  # reported that it never ran, and the run failed on an empty image.png.
+  apk=$(ls out/*.image-debug.apk 2>/dev/null | head -1)
   if [ -z "$apk" ]; then
-    echo "::error::no android-image APK in out/: the image stage did not run" | tee -a "$SHOTS/taps.txt"
+    echo "::error::no android-image APK in out/ (looked for out/*.image-debug.apk): the image stage did not run" | tee -a "$SHOTS/taps.txt"
     FAILED=1
     return 1
   fi
