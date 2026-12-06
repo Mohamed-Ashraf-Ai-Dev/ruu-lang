@@ -110,6 +110,26 @@ ll, by function, with the struct types:
 | solve_prismatic_velocity | 7 | Joint 1, Body 6 | joint per iteration |
 | solve_joint_position | 7 | Joint 1, Body 6 | joint per position pass |
 | sort_proxies | 6 | Proxy 6 | comparison per step |
+
+### Which phase holds it
+
+Seven reads across two steps, wasm, 200 bodies, 20 cols. The step keeps 4,028,112 bytes and the
+second step keeps exactly the same 4,028,112, so it is per step and not a one-off; the driver keeps
+218,048 between steps, 5% of a step.
+
+| interval (the two points it spans) | bytes at 200 bodies | share of the step |
+| --- | --- | --- |
+| top of step to collect_pairs returning | 910,320 | 23% |
+| collect_pairs returning to rebuild_pairs returning | 2,791,056 | 69% |
+| rebuild_pairs returning to the end of the solve | 191,664 | 5% |
+| end of the solve to the bottom of the step | 135,072 | 3% |
+| bottom of step 1 to top of step 2 | 218,048 | between steps |
+
+The pair rebuild is the bulk of it, and it is not the pair list: this scene keeps 0 pairs after the
+rebuild. The interval costs exactly 3,920 bytes per broadphase candidate pair at every size
+measured - 342 candidates 1,340,656 bytes, 712 candidates 2,791,056, 1,482 candidates 5,809,456, all
+3,920.0 a candidate - so it is a fixed per-call cost on the narrowphase path, not a structure that
+grows with the scene.
 | collide_pair | 4 | Body 2, Shape 2 | pair per step |
 | update_sleep | 4 | Joint 1, Body 3 | body per step |
 | step | 4 | Body 2, Shape 2 | step |
