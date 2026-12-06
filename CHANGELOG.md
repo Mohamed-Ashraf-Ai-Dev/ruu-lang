@@ -39,6 +39,17 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   (`--out=`, `--package=`, `--permission=`), not only for the seven names a second hardcoded list
   happened to cover. `--allow=` keeps its meaning: it is the deny-all grant, not an empty value.
 
+- **SQLite compiles again, and every bundled module is type-checked on every run.** `query_one` in
+  `compiler/stdruu/sqlite.ruu` copied a `Row` out of a `Vec` (`let first: ?Row = rows[0];`), which the
+  ownership checker refuses, so the module itself did not type-check: every program with
+  `import sqlite;` failed to build, on every target, and the failure was reported inside the stdlib
+  file rather than at the program's own line. It takes the row out with `remove(0)` now, and
+  `tests/sqlite/main.ruu` borrows the rows it reads instead of moving them out. The reason nobody
+  noticed is that no example imports sqlite and the one test that does had been red long enough to
+  read as background noise, so `tests/stdlib_modules.test.js` now imports every module in
+  `compiler/stdruu` in one program on every run: a module that stops compiling turns the suite red
+  whether or not anything uses it.
+
 - **A console transcript is a session the build runs.** The shell sessions on
   `docs/REFERENCE.md` and `docs/PACKAGES.md` (`$ ruu run hello.ruu` and the text under it) were the
   last place a page could show a command nothing executed. `tests/docs_transcripts.test.js` now

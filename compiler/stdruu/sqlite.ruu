@@ -165,9 +165,11 @@ impl Db {
 
   // The first row of a query, or none when it answered no rows.
   pub fn query_one(self, sql: string, params: Vec<Value>) -> Result<?Row> {
-    let rows = self.query(sql, params)?;
+    var rows = self.query(sql, params)?;
     if rows.len() == 0 { return core::ok(none); }
-    let first: ?Row = rows[0];
+    // Take the row out of the Vec: a Row owns its column data, so copying it out of the index
+    // would leave the Vec owning what the caller now holds.
+    let first: ?Row = rows.remove(0);
     return core::ok(first);
   }
 

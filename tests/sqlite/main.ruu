@@ -50,13 +50,13 @@ fn main() {
   match db.query("select id, name, weight, pic from cats order by id", Vec::new()) {
     Ok(rows) => {
       failures = failures + check(rows.len() == 2, "two rows");
-      let r0 = rows[0];
+      let r0 = &rows[0];
       failures = failures + check(r0.len() == 4, "row width");
       failures = failures + check(r0.int("id") == 1, "r0.id");
       failures = failures + check(r0.text("name") == "mishmish", "r0.name");
       failures = failures + check(r0.float("weight") > 4.1, "r0.weight");
       failures = failures + check(!r0.is_null("pic"), "r0.pic not null");
-      let r1 = rows[1];
+      let r1 = &rows[1];
       failures = failures + check(r1.text("name") == "lulu", "r1.name");
       failures = failures + check(r1.is_null("pic"), "r1.pic null");
       failures = failures + check(core::is_none(r1.get("nope")), "missing column none");
