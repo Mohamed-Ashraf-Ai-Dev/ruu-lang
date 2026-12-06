@@ -1,0 +1,54 @@
+// os::sleep, os::platform and io::flush: the process-level calls a program needs before it can
+// wait for something, branch on the host it was built for, or finish writing. Same source, same
+// answers on every backend.
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+
+  // The platform name is the library's own spelling, not the host's ("macos", not "darwin";
+  // "windows", not "win32"), so a program branches on one name everywhere.
+  let p = os::platform();
+  let known = p == "linux" || p == "macos" || p == "windows" || p == "android"
+    || p == "wasm" || p == "browser";
+  failures = failures + check(known, "platform is a name the library defines");
+  failures = failures + check(p == os::platform(), "platform does not change within a run");
+
+  // sleep(120) blocks for at least 100ms, allowing for the clock's granularity.
+  let t0 = time::now_millis();
+  os::sleep(120);
+  let elapsed = time::now_millis() - t0;
+  if p == "wasm" {
+    // A wasm build has no blocking sleep: the clock belongs to the host, so the call returns at
+    // once. That is the one documented difference, and the test states it instead of hiding it.
+    failures = failures + check(elapsed < 100, "wasm sleep returns at once");
+  } else {
+    failures = failures + check(elapsed >= 100, "sleep(120) blocked for at least 100ms");
+    failures = failures + check(elapsed < 5000, "sleep(120) did not oversleep");
+  }
+
+  // A zero or negative count returns at once rather than trapping, so a computed delay is safe.
+  let z0 = time::now_millis();
+  os::sleep(0);
+  os::sleep(-5);
+  failures = failures + check(time::now_millis() - z0 < 100, "sleep(0) and sleep(-5) return at once");
+
+  // Two sleeps in a row add up: the call is not a one-shot.
+  let a0 = time::now_millis();
+  os::sleep(30);
+  os::sleep(30);
+  let two = time::now_millis() - a0;
+  if p == "wasm" { failures = failures + check(two < 100, "wasm sleeps return at once"); }
+  else { failures = failures + check(two >= 50, "two 30ms sleeps took at least 50ms"); }
+
+  // flush pushes buffered output out and never traps. The interpreter and the js backend write
+  // through as they go, so there is nothing to push there; the native build flushes stdout and
+  // stderr, which is what makes the line below reach a pipe before the program exits.
+  io::flush();
+
+  if failures > 0 { print("FAILURES: " + to_string(failures)); return; }
+  print("ALL PASS");
+  io::flush();
+}

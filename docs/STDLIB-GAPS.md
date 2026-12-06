@@ -5,7 +5,7 @@ module, updated as gaps close. The rule for this file: every line is either **cl
 commit that closed it, or **open** with what a program cannot do today. A module that is fine gets
 one line saying so, so the absence of a gap is as visible as the gap.
 
-Last inventory: 357 functions across 21 `std/` modules, plus the bundled Ruu modules below.
+Last inventory: 360 functions across 21 `std/` modules, plus the bundled Ruu modules below.
 Counts come from `reg.define(` in `std/*.js` and `pub fn` in `compiler/stdruu/*.ruu`.
 
 ## Closed since this work started
@@ -38,14 +38,14 @@ Counts come from `reg.define(` in `std/*.js` and `pub fn` in `compiler/stdruu/*.
   program cannot bound how long they take, and there is no statement of what https actually does.
   This is its own piece of work: timeouts that cancel, and a TLS answer that is stated rather than
   assumed, or an explicit "cannot do it" instead of a socket that talks plaintext.
-- **os (3).** `args`, `env`, `exit`. No `os::sleep` (every program needs one), no `os::platform`,
-  no `os::cwd`, no `os::home_dir`, no `os::cpu_count`, no monotonic clock.
+- **os (5).** `args`, `env`, `exit`, `sleep`, `platform`. Still no `os::cwd`, no `os::home_dir`,
+  no `os::cpu_count`, no monotonic clock. A wasm build has no blocking sleep: that limitation is
+  stated in STDLIB.md rather than hidden.
 - **binary (20).** Big endian only: `u32_be`/`u64_be` exist and `u32_le`/`u64_le` do not, which
   makes little-endian file formats and network protocols hand-rolled. No varint, no checksum
   (crc32), no deflate/gzip (so no HTTP body decoding), no base32, no bit-level read/write cursor.
-- **io (6).** `print`, `print_line`, `eprint`, `eprint_line`, `read_line`, `read_all`. No `flush`
-  (a program that writes and then waits cannot know the text is out), no binary read/write from a
-  file descriptor, no buffered reader for a large file.
+- **io (7).** `print`, `print_line`, `eprint`, `eprint_line`, `read_line`, `read_all`, `flush`.
+  No binary read/write from a file descriptor, no buffered reader for a large file.
 - **string (41).** No Unicode normalization (NFC/NFD), so text from two sources can differ byte for
   byte and look identical. No case-insensitive compare or search. No `split_whitespace`,
   no `trim_matches`, no character insert/remove. Grapheme clusters live in `unicode` (see above).

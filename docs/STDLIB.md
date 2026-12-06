@@ -136,8 +136,8 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
-function. 357 functions in total across 21 modules (binary 20, collections 51, core 15, ffi 5, float 21, fs 19,
-img 8, io 6, json 23, math 41, net 14, os 3, path 9, process 2, rand 6, reflect 2, sql 24, string 41, testing 11,
+function. 360 functions in total across 21 modules (binary 20, collections 51, core 15, ffi 5, float 21, fs 19,
+img 8, io 7, json 23, math 41, net 14, os 5, path 9, process 2, rand 6, reflect 2, sql 24, string 41, testing 11,
 text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
 ### core
@@ -264,17 +264,34 @@ a bad pattern or fill stops the program with a located `[std]` error carrying `s
 
 ### io
 
-`print`, `print_line`, `eprint`, `eprint_line`, `read_line`, `read_all`. The registry owns the
-streams (`createRegistry({ out, err, readStdin })`), which is how the tests run them without
-touching the process. `read_line` returns `Err('io::eof')` at end of input; `read_all` returns
-`Ok("")`.
+`print`, `print_line`, `eprint`, `eprint_line`, `read_line`, `read_all`, `flush`. The registry
+owns the streams (`createRegistry({ out, err, readStdin })`), which is how the tests run them
+without touching the process. `read_line` returns `Err('io::eof')` at end of input; `read_all`
+returns `Ok("")`.
+
+`flush` pushes whatever is buffered out to the operating system and never traps. The interpreter
+and the js backend hand every write to the host as it happens, so there is nothing buffered there
+and it returns at once; the native build flushes stdout and stderr, which is what makes a line
+written before a wait reach a pipe before the program exits. It exists so that a program written
+against a buffered stream keeps working when it is ported.
 
 ### os
 
-`args`, `env`, `exit`. The registry owns the values (`createRegistry({ args, env })`; the
-defaults are the command line after the program and `process.env`). `exit` throws `ProgramExit`
-from `std/os.js`, which is deliberately not caught by the std layer, so the code reaches whoever
-started the program. See REFERENCE.md section 15.
+`args`, `env`, `exit`, `sleep`, `platform`. The registry owns the values
+(`createRegistry({ args, env })`; the defaults are the command line after the program and
+`process.env`). `exit` throws `ProgramExit` from `std/os.js`, which is deliberately not caught by
+the std layer, so the code reaches whoever started the program. See REFERENCE.md section 15.
+
+`sleep(millis)` blocks for that long. A zero or negative count returns at once instead of
+trapping, so a computed delay is safe. The interpreter and the js backend use the host's
+synchronous wait (`Atomics.wait`, spinning on the clock where the host refuses it), the native
+builds call `nanosleep`, and a wasm build returns at once: the clock there belongs to the host
+and a module cannot block it. That last one is a stated difference, not an accident, so a wasm
+program that must wait has to be driven by its host.
+
+`platform()` gives one name for the host the program runs on: `linux`, `macos`, `windows`,
+`android`, `wasm` or `browser`. It is the library's own spelling (`macos`, not `darwin`;
+`windows`, not `win32`), so a program branches on one name on every backend.
 
 ### process
 

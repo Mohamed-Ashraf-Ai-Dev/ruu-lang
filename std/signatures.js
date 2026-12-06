@@ -232,6 +232,7 @@ export const SIGNATURES = {
   'io::eprint_line': { params: ['string'], ret: '()' },
   'io::read_line': { params: [], ret: 'Result<string>' },
   'io::read_all': { params: [], ret: 'Result<string>' },
+  'io::flush': { params: [], ret: '()' },
 
   // ---- reflect ----
   'reflect::variant_name': { params: ['any'], ret: 'string' },
@@ -367,6 +368,8 @@ export const SIGNATURES = {
   'ffi::call_f64': { params: ['int64', '&Vec<float64>'], ret: 'Result<float64>' },
   'os::env': { params: ['string'], ret: '?string' },
   'os::exit': { params: ['uint8'], ret: '()' },
+  'os::sleep': { params: ['int64'], ret: '()' },
+  'os::platform': { params: [], ret: 'string' },
   'time::now_millis': { params: [], ret: 'int64' },
   'time::now_unix': { params: [], ret: 'int64' },
   'time::format_iso': { params: ['int64'], ret: 'string' },

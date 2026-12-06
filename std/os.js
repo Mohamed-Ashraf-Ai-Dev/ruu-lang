@@ -17,6 +17,31 @@ export class ProgramExit extends Error {
   }
 }
 
+// Sleep without a busy loop where the host has one. Atomics.wait on a throwaway buffer is the
+// only synchronous sleep JavaScript offers; on the browser's main thread it throws, so the
+// fallback spins on the clock and still returns when the time is up.
+function sleepMillis(ms) {
+  const shared = typeof SharedArrayBuffer === 'function' ? new SharedArrayBuffer(4) : null;
+  if (shared && typeof Atomics === 'object' && typeof Atomics.wait === 'function') {
+    try {
+      Atomics.wait(new Int32Array(shared), 0, 0, ms);
+      return;
+    } catch (e) { /* the main thread of a browser: fall through to the clock */ }
+  }
+  const until = Date.now() + ms;
+  while (Date.now() < until) { /* spin */ }
+}
+
+// The platform name, in the one spelling the whole library uses.
+function platformName() {
+  const p = globalThis.process;
+  if (!p || typeof p.platform !== 'string') return 'browser';
+  if (p.platform === 'darwin') return 'macos';
+  if (p.platform === 'win32') return 'windows';
+  if (p.platform === 'android') return 'android';
+  return p.platform; // linux, freebsd, ...
+}
+
 export function register(reg) {
   // The arguments after the program name, each one a string. Program text only: `ruu run
   // prog.ruu -- a b` gives ["a", "b"].
@@ -32,6 +57,19 @@ export function register(reg) {
     const v = reg.env(name);
     return v === undefined || v === null ? null : String(v);
   }));
+  // Blocks for this many milliseconds. A negative or zero count returns at once, so a computed
+  // delay can never trap. This is the one call every program needs sooner or later, and there
+  // was no way to write it without a native.
+  reg.define('os::sleep', 1, safe((millis) => {
+    const ms = Number(int64(millis, 'std::bad_arg', 'millis'));
+    if (ms <= 0) return undefined;
+    sleepMillis(ms);
+    return undefined;
+  }));
+  // The platform the program is running on: "linux", "macos", "windows", "android", "browser" or
+  // "wasm". A program branches on this instead of on three different host checks.
+  reg.define('os::platform', 0, safe(() => platformName()));
+
   // Ends the program with this exit code (0 to 255) after the output written so far is out.
   // Not wrapped in safe(): the exit has to get past it.
   reg.define('os::exit', 1, (code) => {

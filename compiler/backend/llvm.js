@@ -1881,6 +1881,8 @@ const STD_NATIVES = {
   'os::args': { c: 'ruu_std_os_args', args: [], ret: 'ptr', loc: true },
   'os::env': { c: 'ruu_std_os_env', args: ['ptr'], ret: 'ptr', loc: true },
   'os::exit': { c: 'ruu_std_os_exit', args: ['i64'], ret: 'void' },
+  'os::sleep': { c: 'ruu_std_os_sleep', args: ['i64'], ret: 'void' },
+  'os::platform': { c: 'ruu_std_os_platform', args: [], ret: 'ptr' },
   'process::run': { c: 'ruu_std_process_run', args: ['ptr'], ret: 'ptr', loc: true },
   'process::spawn': { c: 'ruu_std_process_spawn', args: ['ptr'], ret: 'ptr', loc: true },
   'ffi::open': { c: 'ruu_std_ffi_open', args: ['ptr'], ret: 'ptr' },
@@ -1890,6 +1892,7 @@ const STD_NATIVES = {
   'ffi::call_f64': { c: 'ruu_std_ffi_call_f64', args: ['i64', 'ptr'], ret: 'ptr' },
   'io::print': { c: 'ruu_std_io_print', args: ['ptr'], ret: 'void' },
   'io::print_line': { c: 'ruu_std_io_print_line', args: ['ptr'], ret: 'void' },
+  'io::flush': { c: 'ruu_std_io_flush', args: [], ret: 'void' },
   'io::eprint': { c: 'ruu_std_io_eprint', args: ['ptr'], ret: 'void' },
   'io::eprint_line': { c: 'ruu_std_io_eprint_line', args: ['ptr'], ret: 'void' },
   'io::read_line': { c: 'ruu_std_io_read_line', args: [], ret: 'ptr', loc: true },
@@ -15230,6 +15233,36 @@ char* ruu_std_os_env(const char* name, const char* file, int32_t line, int32_t c
   const char* v = getenv(name);
   if (!v) return NULL;
   return std_opt_i64((int64_t)(uintptr_t)dup_range(v, strlen(v)));
+}
+void ruu_std_os_sleep(int64_t millis) {
+  if (millis <= 0) return;
+#if defined(__wasm__) || defined(__EMSCRIPTEN__)
+  // A wasm build has no blocking sleep: the clock belongs to the host, so this returns at once
+  // rather than spinning inside the module.
+  (void)millis;
+#else
+  struct timespec ts;
+  ts.tv_sec = (time_t)(millis / 1000);
+  ts.tv_nsec = (long)((millis % 1000) * 1000000L);
+  nanosleep(&ts, NULL);
+#endif
+}
+char* ruu_std_os_platform(void) {
+#if defined(__ANDROID__)
+  return dup_range("android", 7);
+#elif defined(__EMSCRIPTEN__) || defined(__wasm__)
+  return dup_range("wasm", 4);
+#elif defined(_WIN32)
+  return dup_range("windows", 7);
+#elif defined(__APPLE__)
+  return dup_range("macos", 5);
+#else
+  return dup_range("linux", 5);
+#endif
+}
+void ruu_std_io_flush(void) {
+  fflush(stdout);
+  fflush(stderr);
 }
 void ruu_std_os_exit(int64_t code) {
 #ifdef RUU_THREADS

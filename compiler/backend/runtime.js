@@ -2246,9 +2246,15 @@ const VALUE_ONLY = new Set([
   'collections::smap_remove', 'collections::smap_set', 'collections::smap_values', 'collections::sort_decimal',
   'collections::sort_int', 'collections::sort_string', 'collections::unique_int', 'collections::unique_string',
   'core::equal', 'core::error_code', 'core::error_message', 'core::is_err',
-  'core::is_none', 'core::is_ok', 'core::type_name', 'fs::basename',
-  'fs::dirname', 'fs::exists', 'fs::is_dir', 'fs::is_file',
-  'fs::join', 'img::blit', 'img::blit_rect', 'img::blit_rect_scaled', 'img::decode', 'img::free', 'img::height',
+  'core::is_none', 'core::is_ok', 'core::type_name', 'float::abs',
+  'float::ceil', 'float::clamp', 'float::e', 'float::epsilon',
+  'float::floor', 'float::fract', 'float::infinity', 'float::is_finite',
+  'float::is_infinite', 'float::is_nan', 'float::lerp', 'float::max_value',
+  'float::min_positive', 'float::nan', 'float::pi', 'float::round',
+  'float::round_half_even', 'float::sign', 'float::sqrt', 'float::trunc',
+  'fs::basename', 'fs::dirname', 'fs::exists', 'fs::is_dir',
+  'fs::is_file', 'fs::join', 'img::blit', 'img::blit_rect',
+  'img::blit_rect_scaled', 'img::decode', 'img::free', 'img::height',
   'img::px', 'img::width', 'json::arr', 'json::at',
   'json::bool', 'json::decimal', 'json::float', 'json::get',
   'json::int', 'json::is_null', 'json::kind', 'json::null',
@@ -2259,35 +2265,36 @@ const VALUE_ONLY = new Set([
   'math::max_float', 'math::max_int', 'math::min_decimal', 'math::min_float',
   'math::min_int', 'math::pow_float', 'math::rounding_modes', 'math::sign_decimal',
   'math::sign_int', 'math::sqrt_float', 'net::tcp_close', 'net::ws_close',
-  'os::args', 'os::env',
-  'reflect::field_names', 'reflect::variant_name', 'sql::bind_bytes', 'sql::bind_float',
-  'sql::bind_int', 'sql::bind_null', 'sql::bind_text',
-  'sql::clear_bindings', 'sql::close', 'sql::column_bytes', 'sql::column_count',
-  'sql::column_float', 'sql::column_int', 'sql::column_name', 'sql::column_text',
-  'sql::column_type', 'sql::errmsg', 'sql::finalize', 'sql::libversion',
-  'sql::reset', 'sql::step', 'string::byte_len',
-  'string::char_len',
-  'string::chars', 'string::compare', 'string::contains', 'string::count',
-  'string::ends_with', 'string::find', 'string::format_int', 'string::has_control_chars',
-  'string::is_alphabetic', 'string::is_alphanumeric', 'string::is_ascii', 'string::is_digit',
-  'string::is_empty', 'string::is_lowercase', 'string::is_numeric_text', 'string::is_punctuation',
-  'string::is_uppercase', 'string::is_valid_identifier', 'string::is_whitespace', 'string::join',
-  'string::lines', 'string::max_len_ok', 'string::pad_left', 'string::pad_right',
-  'string::repeat', 'string::replace', 'string::replace_all', 'string::reverse',
-  'string::rfind', 'string::split', 'string::starts_with', 'string::to_lower',
-  'string::to_upper', 'string::trim', 'string::trim_end', 'string::trim_start',
-  'testing::describe', 'testing::passed', 'text::bm_free', 'text::bm_h',
-  'text::bm_left', 'text::bm_px', 'text::bm_top', 'text::bm_w',
-  'text::font_ascent', 'text::font_descent', 'text::font_free', 'text::font_glyphs',
-  'text::font_height', 'text::font_load', 'text::glyph_render', 'text::run_cluster',
-  'text::run_free', 'text::run_gid', 'text::run_len', 'text::run_rtl',
-  'text::run_width', 'text::run_xadv', 'text::run_xoff', 'text::run_yoff',
-  'text::shape', 'time::days_between', 'time::diff_millis', 'time::format_date',
-  'time::format_iso', 'time::format_month_name', 'time::format_time', 'time::is_leap_year',
-  'time::now_millis', 'time::now_unix', 'time::weekday', 'wasm::arr_get',
-  'wasm::arr_len', 'wasm::arr_new', 'wasm::fb_get', 'wasm::fb_hash',
-  'wasm::fb_height', 'wasm::fb_ptr', 'wasm::fb_width', 'wasm::state_f',
-  'wasm::state_i',
+  'os::args', 'os::env', 'os::platform', 'path::components',
+  'path::extension', 'path::file_name', 'path::is_absolute', 'path::normalize',
+  'path::parent', 'path::separator', 'path::stem', 'path::with_extension',
+  'rand::bool', 'rand::float01', 'rand::shuffle_int', 'reflect::field_names',
+  'reflect::variant_name', 'sql::bind_bytes', 'sql::bind_float', 'sql::bind_int',
+  'sql::bind_null', 'sql::bind_text', 'sql::clear_bindings', 'sql::close',
+  'sql::column_bytes', 'sql::column_count', 'sql::column_float', 'sql::column_int',
+  'sql::column_name', 'sql::column_text', 'sql::column_type', 'sql::errmsg',
+  'sql::finalize', 'sql::libversion', 'sql::reset', 'sql::step',
+  'string::byte_len', 'string::char_len', 'string::chars', 'string::compare',
+  'string::contains', 'string::count', 'string::ends_with', 'string::find',
+  'string::format_int', 'string::has_control_chars', 'string::is_alphabetic', 'string::is_alphanumeric',
+  'string::is_ascii', 'string::is_digit', 'string::is_empty', 'string::is_lowercase',
+  'string::is_numeric_text', 'string::is_punctuation', 'string::is_uppercase', 'string::is_valid_identifier',
+  'string::is_whitespace', 'string::join', 'string::lines', 'string::max_len_ok',
+  'string::pad_left', 'string::pad_right', 'string::repeat', 'string::replace',
+  'string::replace_all', 'string::reverse', 'string::rfind', 'string::split',
+  'string::starts_with', 'string::to_lower', 'string::to_upper', 'string::trim',
+  'string::trim_end', 'string::trim_start', 'testing::describe', 'testing::passed',
+  'text::bm_free', 'text::bm_h', 'text::bm_left', 'text::bm_px',
+  'text::bm_top', 'text::bm_w', 'text::font_ascent', 'text::font_descent',
+  'text::font_free', 'text::font_glyphs', 'text::font_height', 'text::font_load',
+  'text::glyph_render', 'text::run_cluster', 'text::run_free', 'text::run_gid',
+  'text::run_len', 'text::run_rtl', 'text::run_width', 'text::run_xadv',
+  'text::run_xoff', 'text::run_yoff', 'text::shape', 'time::days_between',
+  'time::diff_millis', 'time::format_date', 'time::format_iso', 'time::format_month_name',
+  'time::format_time', 'time::is_leap_year', 'time::now_millis', 'time::now_unix',
+  'time::weekday', 'wasm::arr_get', 'wasm::arr_len', 'wasm::arr_new',
+  'wasm::fb_get', 'wasm::fb_hash', 'wasm::fb_height', 'wasm::fb_ptr',
+  'wasm::fb_width', 'wasm::state_f', 'wasm::state_i',
 ]);
 function valueOnly(name, r, where) {
   if (VALUE_ONLY.has(name) && r && r.$e === 'Result' && r.tag === 'Err') {
@@ -2994,6 +3001,7 @@ const probe = (p, fn) => {
 
 const ioNatives = {
   'io::print': safeNative((s) => { writeOut(ioText(s, 'value')); }),
+  'io::flush': safeNative(() => undefined),
   'io::print_line': safeNative((s) => { writeOut(ioText(s, 'value') + '\n'); }),
   'io::eprint': safeNative((s) => { writeErr(ioText(s, 'value')); }),
   'io::eprint_line': safeNative((s) => { writeErr(ioText(s, 'value') + '\n'); }),
@@ -3231,6 +3239,30 @@ export function ioCall(name, args) {
 // argument list is the process's own, so `node program.mjs a b` gives ["a", "b"].
 let caps = [];
 export function setCaps(c) { caps = Array.isArray(c) ? c.slice() : []; }
+// Sleep without a busy loop where the host has one. Atomics.wait is the only synchronous sleep
+// JavaScript offers; a browser's main thread refuses it, so the fallback spins on the clock.
+function sleepMillis(ms) {
+  const shared = typeof SharedArrayBuffer === 'function' ? new SharedArrayBuffer(4) : null;
+  if (shared && typeof Atomics === 'object' && typeof Atomics.wait === 'function') {
+    try {
+      Atomics.wait(new Int32Array(shared), 0, 0, ms);
+      return;
+    } catch (e) { /* browser main thread: fall through */ }
+  }
+  const until = Date.now() + ms;
+  while (Date.now() < until) { /* spin */ }
+}
+
+// The platform name in the one spelling the library uses.
+function platformName() {
+  const p = globalThis.process;
+  if (!p || typeof p.platform !== 'string') return 'browser';
+  if (p.platform === 'darwin') return 'macos';
+  if (p.platform === 'win32') return 'windows';
+  if (p.platform === 'android') return 'android';
+  return p.platform;
+}
+
 const osNatives = {
   'os::args': safeNative(() => {
     if (!caps.includes('args')) throw new BadArg('os::denied', 'os::args needs the capability: run with --cap=args');
@@ -3243,6 +3275,13 @@ const osNatives = {
     return v === undefined ? null : String(v);
   }),
   'os::exit': (code) => { throw new RuuExit(Number(code)); },
+  'os::sleep': safeNative((millis) => {
+    const ms = Number(millis);
+    if (ms <= 0) return undefined;
+    sleepMillis(ms);
+    return undefined;
+  }),
+  'os::platform': safeNative(() => platformName()),
 };
 
 export function osCall(name, args, where) {

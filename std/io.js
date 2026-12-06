@@ -40,4 +40,9 @@ export function register(reg) {
     if (typeof rest !== 'string') throw new BadArg('std::internal', 'the input reader returned a non-string');
     return ok(rest);
   }));
+  // Pushes whatever is buffered out to the operating system. The interpreter and the js backend
+  // hand every write to the host as it happens (a file or a terminal synchronously, a pipe
+  // queued), so there is nothing buffered to push and this returns at once; it exists so that a
+  // program written against a buffered stream keeps working when it is ported.
+  reg.define('io::flush', 0, safe(() => undefined));
 }
