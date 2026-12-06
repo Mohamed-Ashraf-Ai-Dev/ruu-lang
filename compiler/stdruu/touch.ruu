@@ -10,9 +10,16 @@
 // The legacy req.txt "tap"/"drag" lines keep working for older programs; new code should use
 // this module, which also classifies taps and swipes for you.
 //
+// Multi-touch. Every pointer, not only the first one, arrives under the service "ptouch":
+// "down <id> <x> <y>", "move <id> <x> <y>", "up <id> <x> <y>", "cancel <id> <x> <y>", where id
+// is Android's pointer id. poll() keeps returning the single-pointer events exactly as it always
+// did, so an existing program behaves the same; call touch::pointers() after poll() to read this
+// frame's per-pointer events, and pinch()/rotation_deg()/centroid() for the two-finger gestures.
+//
 // On any other target the poll returns an empty list and the helpers return zero/false.
 
 import channel;
+import fmath;
 
 pub struct Event {
   pub kind: string,   // "down", "move", "up", "long", "cancel"
@@ -22,11 +29,32 @@ pub struct Event {
   pub vy: int64,
 }
 
+// One pointer's event. id is Android's pointer id: it stays the same for a finger from its down
+// to its up, so a second finger is a different id, not a new "down" for the first.
+pub struct Pointer {
+  pub id: int64,
+  pub kind: string,   // "down", "move", "up", "cancel"
+  pub x: int64,
+  pub y: int64,
+}
+
+pub struct Point { pub x: int64, pub y: int64 }
+
 var evs: Vec<Event> = Vec::new();
+var ptrs: Vec<Pointer> = Vec::new();
 var pressed: bool = false;
 var press_x: int64 = 0;
 var press_y: int64 = 0;
 var max_d2: int64 = 0;   // farthest distance squared from the down point during this press
+
+// Pointers currently on the screen, in the order they went down, and the two-finger gesture's
+// starting distance and angle.
+var pids: Vec<int64> = Vec::new();
+var pxs: Vec<int64> = Vec::new();
+var pys: Vec<int64> = Vec::new();
+var g_started: bool = false;
+var g_d0: float64 = 0.0;
+var g_a0: float64 = 0.0;
 
 fn atoi(s: string) -> int64 {
   match string::parse_int(s) {
@@ -49,11 +77,55 @@ fn feed(kind: string, x: int64, y: int64, vx: int64, vy: int64) {
   }
 }
 
-// Drains the wrapper's new touch events. Returns the events since the last call.
+fn idx_of(id: int64) -> int64 {
+  var i: uint64 = 0;
+  while i < pids.len() {
+    if pids[i] == id { return i as int64; }
+    i += 1;
+  }
+  return -1;
+}
+
+fn two_dx() -> float64 { return (pxs[1] - pxs[0]) as float64; }
+fn two_dy() -> float64 { return (pys[1] - pys[0]) as float64; }
+
+fn pfeed(kind: string, id: int64, x: int64, y: int64) {
+  if kind == "down" {
+    let i = idx_of(id);
+    if i < 0 {
+      pids.push(id); pxs.push(x); pys.push(y);
+    } else {
+      pxs[i as uint64] = x; pys[i as uint64] = y;
+    }
+    // The gesture's reference is the two fingers that are down when the second one lands. A third
+    // finger joining does not reset it, so pinch and rotate keep meaning the same two fingers.
+    if pids.len() == 2 && !g_started {
+      let dx = two_dx(); let dy = two_dy();
+      g_d0 = math::sqrt_float(dx * dx + dy * dy);
+      g_a0 = fmath::atan2(dy, dx);
+      g_started = true;
+    }
+  } else if kind == "move" {
+    let i = idx_of(id);
+    if i >= 0 { pxs[i as uint64] = x; pys[i as uint64] = y; }
+  } else if kind == "up" || kind == "cancel" {
+    let i = idx_of(id);
+    if i >= 0 {
+      pids.remove(i as uint64);
+      pxs.remove(i as uint64);
+      pys.remove(i as uint64);
+    }
+    if pids.len() < 2 { g_started = false; g_d0 = 0.0; g_a0 = 0.0; }
+  }
+}
+
+// Drains the wrapper's new touch events. Returns the single-pointer events since the last call;
+// the per-pointer events of the same frame are available from pointers().
 pub fn poll() -> Vec<Event> {
   let lines = string::split(channel::poll(), "\n");
   var out: Vec<Event> = Vec::new();
   evs = Vec::new();
+  ptrs = Vec::new();
   var i: uint64 = 0;
   while i < lines.len() {
     let ln = lines[i];
@@ -68,6 +140,15 @@ pub fn poll() -> Vec<Event> {
         if p.len() >= 7 { vx = atoi(p[5]); vy = atoi(p[6]); }
         feed(kind, x, y, vx, vy);
         out.push(Event { kind: kind, x: x, y: y, vx: vx, vy: vy });
+      }
+      // "<seq> ptouch <kind> <id> <x> <y>"
+      else if p.len() >= 6 && p[1] == "ptouch" {
+        let kind = p[2];
+        let id = atoi(p[3]);
+        let x = atoi(p[4]);
+        let y = atoi(p[5]);
+        pfeed(kind, id, x, y);
+        ptrs.push(Pointer { id: id, kind: kind, x: x, y: y });
       }
     }
     i += 1;
@@ -103,4 +184,56 @@ pub fn swipe_dir(e: Event, min_v: int64) -> string {
   }
   if e.vy < 0 { return "up"; }
   return "down";
+}
+
+// ---- multi-pointer ----
+
+// Every pointer event in the frame the last poll() drained, one entry per pointer per event, so a
+// second finger shows up as its own id instead of moving the first one.
+pub fn pointers() -> Vec<Pointer> { return core::clone(&ptrs); }
+
+// How many fingers are on the screen now.
+pub fn count() -> int64 { return pids.len() as int64; }
+
+// The pointer ids on the screen now, in the order they went down.
+pub fn ids() -> Vec<int64> { return core::clone(&pids); }
+
+// The middle of the fingers on the screen (0,0 when none are down).
+pub fn centroid() -> Point {
+  if pids.len() == 0 { return Point { x: 0, y: 0 }; }
+  var sx: int64 = 0;
+  var sy: int64 = 0;
+  var i: uint64 = 0;
+  while i < pids.len() { sx = sx + pxs[i]; sy = sy + pys[i]; i += 1; }
+  let n = pids.len() as int64;
+  return Point { x: sx / n, y: sy / n };
+}
+
+// The distance in px between the first two fingers (0 with fewer than two).
+pub fn spread() -> int64 {
+  if pids.len() < 2 { return 0; }
+  let dx = two_dx(); let dy = two_dy();
+  return math::sqrt_float(dx * dx + dy * dy) as int64;
+}
+
+// Pinch: the distance between the first two fingers divided by the distance when the second one
+// went down. 1.0 while the fingers are where they started, above 1.0 spreading, below 1.0
+// pinching, and exactly 1.0 with fewer than two fingers down.
+pub fn pinch() -> float64 {
+  if pids.len() < 2 || !g_started || g_d0 <= 0.0 { return 1.0; }
+  let dx = two_dx(); let dy = two_dy();
+  let d = math::sqrt_float(dx * dx + dy * dy);
+  return d / g_d0;
+}
+
+// Rotate: the angle of the line between the first two fingers, in degrees, turned since the second
+// finger went down. Positive is clockwise on the screen (y grows downward). 0.0 with fewer than
+// two fingers down.
+pub fn rotation_deg() -> float64 {
+  if pids.len() < 2 || !g_started { return 0.0; }
+  let a = fmath::atan2(two_dy(), two_dx());
+  var d = (a - g_a0) * 57.29577951308232;
+  while d > 180.0 { d = d - 360.0; }
+  while d < -180.0 { d = d + 360.0; }
+  return d;
 }

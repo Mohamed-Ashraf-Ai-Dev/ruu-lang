@@ -11,7 +11,7 @@ import { homedir } from 'node:os';
 import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, scryptSync, createCipheriv, createDecipheriv } from 'node:crypto';
 import { writeZip } from './zip.js';
 import { signApkV2, makeSelfSignedCert, generateRsaKey } from './sign.js';
-import { writeManifest, writeArsc } from './axml.js';
+import { writeManifest, writeArsc, CONFIG_CHANGES_ROTATION } from './axml.js';
 import { resolve } from 'node:path';
 import { blank } from '../../audit/native-use.js';
 import { writeManifestPb, writeResourcesPb, bundleConfigPb } from './proto.js';
@@ -195,6 +195,8 @@ export function androidBuildArgs(raw) {
     gate: !!raw.gate,
     fullBleed: !!raw.fullBleed,
     link: raw.link ?? [],
+    links: raw.links ?? [],
+    queries: raw.queries ?? [],
     outDir: raw.outDir ?? 'build',
     compileFileToIr: raw.compileFileToIr,
     getBackend: raw.getBackend,
@@ -262,6 +264,42 @@ export function loadKey({ keystorePath, alias = 'debug', passFile = null }) {
   return { keyObj: createPrivateKey({ key: pkcs8, format: 'der', type: 'pkcs8' }), cert, cn: rec.cn ?? 'Ruu Debug' };
 }
 
+// A deep link, declared as "scheme://host/path" or "scheme:" (host and path optional).
+//   myapp://open           scheme myapp, host open
+//   myapp://open/detail    scheme myapp, host open, pathPrefix /detail
+//   myapp:                 scheme myapp, any host
+// http and https are refused by name: Android gives those to a browser unless the app verifies
+// domain ownership with assetlinks.json, which this build cannot do, and claiming one would take
+// links away from the browser on the device.
+export function parseLink(spec) {
+  const s = String(spec).trim();
+  const m = /^([A-Za-z][A-Za-z0-9+.-]*):(?:\/\/([^/\s]+))?(\/[^\s]*)?$/.exec(s);
+  if (!m) throw new Error(`--links '${s}' is not a link: write it as scheme://host or scheme: (for example myapp://open)`);
+  const scheme = m[1].toLowerCase();
+  if (scheme === 'http' || scheme === 'https') {
+    throw new Error(`--links '${s}': a Ruu app cannot claim http or https. Android grants those only to an app that proves it owns the domain (assetlinks.json), which this build does not do, and claiming one would take links away from the browser. Use a scheme of your own, like myapp://open`);
+  }
+  if (scheme.length < 2) throw new Error(`--links '${s}': the scheme '${scheme}' is too short; Android wants at least two characters (myapp, not a)`);
+  const host = m[2];
+  if (host !== undefined && !/^[A-Za-z0-9.*-]+$/.test(host)) throw new Error(`--links '${s}': the host '${host}' is not a host name (letters, digits, dots and dashes)`);
+  const pathPrefix = m[3];
+  return { scheme, host, pathPrefix };
+}
+export function parseLinks(list) { return (list ?? []).flatMap((x) => String(x).split(',')).filter((x) => x.trim()).map(parseLink); }
+
+// A package name in <queries>. Only declared names can be there: a name built at run time cannot be
+// listed in a manifest, and open_app of an undeclared package answers no_handler on Android 11+.
+export function parseQueries(list) {
+  const out = [];
+  for (const raw of (list ?? []).flatMap((x) => String(x).split(','))) {
+    const q = raw.trim();
+    if (!q) continue;
+    if (!/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/.test(q)) throw new Error(`--queries '${q}' is not a package name (like com.whatsapp)`);
+    if (!out.includes(q)) out.push(q);
+  }
+  return out;
+}
+
 // opts: { appFile, pkg, label, iconPath, permissions[], versionCode, versionName,
 //         type: 'debug-apk'|'release-apk'|'release-aab', keystorePath, keyAlias, passFile,
 //         outDir, compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, log }
@@ -270,6 +308,7 @@ export async function buildAndroid(opts) {
     appFile, pkg, label, iconPath, permissions, versionCode = 1, versionName = '1.0',
     type = 'debug-apk', fullscreen = true, orientation = null, minSdk, targetSdk, keystorePath, keyAlias, passFile, outDir,
     compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow = [], link = [], gate = false, fullBleed = false, log,
+    links = [], queries = [],
   } = opts;
   if (type !== 'debug-apk' && type !== 'release-apk' && type !== 'release-aab') throw new Error(`unknown --type '${type}' (known: debug-apk, release-apk, release-aab)`);
   // classes.dex is used verbatim (see axml.js): the wrapper keeps its own package, so
@@ -309,10 +348,22 @@ export async function buildAndroid(opts) {
   const needs = wrapperNeeds(channelUses(programModules));
   const allPerms = [...new Set([...permissions, ...needs.permissions])];
   if (needs.permissions.length) log?.(`manifest: ${needs.permissions.join(', ')} (from the channel calls this program can reach)`);
+  const deepLinks = parseLinks(links);
+  const openQueries = parseQueries(queries);
+  if (deepLinks.length) log?.(`manifest: deep links ${deepLinks.map((l) => `${l.scheme}://${l.host ?? '*'}`).join(', ')} (launchMode singleTop)`);
+  if (openQueries.length) log?.(`manifest: <queries> ${openQueries.join(', ')}`);
   const manifest = writeManifest({
     pkg, versionCode, versionName, label: label ?? pkg,
     iconResId: iconPath ? 0x7f010000 : 0, themeResId: fullscreen ? 0x0103012a : 0x01030129,
     permissions: allPerms, activity: `${WRAPPER_PKG}.MainActivity`, orientation,
+    // Rotation must not restart the program: the activity handles the configuration changes itself
+    // (see CONFIG_CHANGES_ROTATION in axml.js) and the wrapper hands the new surface size to Ruu.
+    configChanges: CONFIG_CHANGES_ROTATION,
+    // singleTop keeps a deep link on the activity that is already running (onNewIntent) instead of
+    // starting a second instance of the app.
+    launchMode: deepLinks.length ? 1 : undefined,
+    links: deepLinks,
+    queries: openQueries,
     // A release APK must not be debuggable: a debugger can attach to it and `adb shell run-as`
     // can read its private data, and Play refuses it. A debug APK must stay debuggable, because
     // run-as is the only way to read an app's own files off a CI emulator.
@@ -321,7 +372,7 @@ export async function buildAndroid(opts) {
     minSdk, targetSdk: targetSdk ?? (Number(process.env.RUU_TARGET_SDK) || undefined),
   });
 
-  if (type === 'release-aab') return buildAab({ fullscreen, orientation, minSdk, targetSdk, pkg, label: label ?? pkg, iconPath, permissions: allPerms, receivers: needs.receivers, services: needs.services, versionCode, versionName, dex, so: soFile.contents, keystorePath, keyAlias, passFile, outDir, log });
+  if (type === 'release-aab') return buildAab({ fullscreen, orientation, minSdk, targetSdk, pkg, label: label ?? pkg, iconPath, permissions: allPerms, receivers: needs.receivers, services: needs.services, versionCode, versionName, dex, so: soFile.contents, keystorePath, keyAlias, passFile, outDir, log, links: deepLinks, queries: openQueries });
 
   const entries = [{ name: 'AndroidManifest.xml', data: manifest, align: 4 }];
   entries.push({ name: 'classes.dex', data: dex, align: 4 });
@@ -361,10 +412,13 @@ export async function buildAndroid(opts) {
 }
 
 // release-aab: base module with proto manifest + resources.pb, JAR (v1) signed. Bundletool turns it into split/universal APKs.
-function buildAab({ fullscreen, pkg, label, iconPath, permissions, receivers, services, versionCode, versionName, dex, so, keystorePath, keyAlias, passFile, outDir, log }) {
+function buildAab({ fullscreen, pkg, label, iconPath, permissions, receivers, services, versionCode, versionName, dex, so, keystorePath, keyAlias, passFile, outDir, log, links = [], queries = [] }) {
   const manifestPb = writeManifestPb({
     pkg, versionCode, versionName, label, iconResId: iconPath ? 0x7f010000 : 0, themeResId: fullscreen ? 0x0103012a : 0x01030129,
     permissions, activity: `${WRAPPER_PKG}.MainActivity`, receivers, services,
+    configChanges: CONFIG_CHANGES_ROTATION,
+    launchMode: links.length ? 1 : undefined,
+    links, queries,
     targetSdk: Number(process.env.RUU_TARGET_SDK) || undefined,
   });
   const payload = [

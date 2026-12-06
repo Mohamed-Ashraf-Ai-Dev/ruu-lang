@@ -1,0 +1,53 @@
+import router;
+
+// The screen stack, the back-button file protocol, and deep links, driven from a host with no
+// wrapper: the files the wrapper writes are written here instead (files/back.txt,
+// files/link.txt), so the Ruu side of the protocol is what is under test.
+fn main() {
+  let dir = os::env("GFX_DIR") ?? ".";
+
+  // Deep link at startup: seq 1 is the uri the app was opened with.
+  print("init-link=" + router::initial_link());
+  print("init-link-again=" + router::poll_link());
+
+  print("empty-top=[" + router::top() + "] depth=" + to_string(router::depth()));
+  print("empty-pop=" + to_string(router::pop()));
+
+  router::reset("home");
+  var marker = "missing";
+  match fs::read_text(dir + "/back_handled.txt") { Ok(t) => { marker = t; } Err(e) => { } }
+  print("own-back=" + marker);
+  router::push_arg("detail", "7");
+  print("top=" + router::top() + " arg=" + router::arg() + " depth=" + to_string(router::depth()));
+  router::push("settings");
+  print("names=" + to_string(router::names()) + " is=" + to_string(router::is("settings")));
+  router::replace_arg("edit", "9");
+  print("replace: top=" + router::top() + " arg=" + router::arg() + " depth=" + to_string(router::depth()) + " names=" + to_string(router::names()));
+
+  // No press yet.
+  print("press0=" + to_string(router::poll_back()));
+  // One press: handle_back pops and says keep running.
+  match fs::write_text(dir + "/back.txt", "1") { Ok(_) => { } Err(e) => { print("write " + e.code); } }
+  print("press1=" + to_string(router::poll_back()));
+  print("press1-again=" + to_string(router::poll_back()));
+  let keep1 = router::handle_back();
+  print("handle1=" + to_string(keep1) + " top=" + router::top() + " depth=" + to_string(router::depth()));
+  // Two more presses: the stack unwinds to nothing, one screen per press.
+  match fs::write_text(dir + "/back.txt", "2") { Ok(_) => { } Err(e) => { } }
+  let keep2 = router::handle_back();
+  print("handle2=" + to_string(keep2) + " depth=" + to_string(router::depth()));
+  match fs::write_text(dir + "/back.txt", "3") { Ok(_) => { } Err(e) => { } }
+  let keep3 = router::handle_back();
+  print("handle3=" + to_string(keep3) + " depth=" + to_string(router::depth()) + " top=[" + router::top() + "]");
+  // A press on an empty stack: the router asks the wrapper to finish the activity and tells the
+  // program to stop.
+  match fs::write_text(dir + "/back.txt", "4") { Ok(_) => { } Err(e) => { } }
+  print("handle4=" + to_string(router::handle_back()) + " depth=" + to_string(router::depth()));
+  match fs::write_text(dir + "/back.txt", "5") { Ok(_) => { } Err(e) => { } }
+  print("handle5=" + to_string(router::handle_back()));
+
+  // A link that arrives while the app is running: once.
+  match fs::write_text(dir + "/link.txt", "2 ruudemo://open/detail?id=5") { Ok(_) => { } Err(e) => { } }
+  print("link2=[" + router::poll_link() + "]");
+  print("link2-again=[" + router::poll_link() + "]");
+}

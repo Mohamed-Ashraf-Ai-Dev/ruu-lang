@@ -34,19 +34,53 @@ function stringPool(strings) {
   return { buf: Buffer.concat([header, ...offsets.map(u32), ...dataParts, Buffer.alloc(pad)]), idx };
 }
 
+// android attr resource ids. Every one here is checked against android-35's android.jar: read the
+// int constants out of android.R$attr in the platform jar, not out of memory. A wrong id does not
+// fail the build - the platform simply ignores an attribute it does not know - so a mistake here is
+// silent until someone runs the app. android:screenOrientation was 0x01010227, which is
+// android:privateImeOptions, so "orientation" in ruu.json never locked anything; it is 0x0101001e.
 const A_THEME = 0x01010000;
-const A_NAME = 0x01010003;
 const A_LABEL = 0x01010001;
 const A_ICON = 0x01010002;
+const A_NAME = 0x01010003;
+const A_DEBUGGABLE = 0x0101000f; // android:debuggable
+const A_EXPORTED = 0x01010010;
+const A_LAUNCH_MODE = 0x0101001d; // android:launchMode
+const A_SCREEN_ORIENTATION = 0x0101001e; // android:screenOrientation (was 0x01010227: privateImeOptions)
+const A_PERMISSION = 0x01010006; // android:permission
+const A_CONFIG_CHANGES = 0x0101001f; // android:configChanges
+const A_SCHEME = 0x01010027; // android:scheme, on <data>
+const A_HOST = 0x01010028; // android:host, on <data>
+const A_PATH_PREFIX = 0x0101002b; // android:pathPrefix, on <data>
 const A_VERSION_CODE = 0x0101021b;
 const A_VERSION_NAME = 0x0101021c;
 const A_MIN_SDK = 0x0101020c;
 const A_TARGET_SDK = 0x01010270;
-const A_EXPORTED = 0x01010010;
-const A_SCREEN_ORIENTATION = 0x01010227;
 const A_EXTRACT_NATIVE_LIBS = 0x010104ea; // android:extractNativeLibs
-const A_DEBUGGABLE = 0x0101000f; // android:debuggable
 const A_FOREGROUND_SERVICE_TYPE = 0x01010599; // android:foregroundServiceType (aapt2 dump of android-35)
+
+// android:configChanges flags, from ActivityInfo's CONFIG_* constants: the activity handles these
+// changes itself instead of being destroyed and recreated. A recreation re-runs main() and throws
+// away everything the program was holding, so a rotation would restart the app; declaring the set
+// keeps the process and the program alive and lets the wrapper hand the new surface size to Ruu.
+// orientation 0x0080 | keyboardHidden 0x0020 | screenLayout 0x0100 | screenSize 0x0400 |
+// smallestScreenSize 0x0800.
+export const CONFIG_CHANGES_ROTATION = 0x0080 | 0x0020 | 0x0100 | 0x0400 | 0x0800;
+// android:launchMode values: 0 standard, 1 singleTop, 2 singleTask, 3 singleInstance.
+const LAUNCH_MODE_SINGLE_TOP = 1;
+
+// The wrapper's JobScheduler service, declared in every app's manifest. JobScheduler refuses to run
+// a job whose service is not declared, and the refusal is a log line nobody sees, so the entry is
+// unconditional: a declared service that nothing uses costs nothing, and a missing one is a day
+// lost on a phone with no error to read. android:permission BIND_JOB_SERVICE is held by the system
+// alone, so no other app can bind to it. The class lives in the wrapper's own package (never the
+// app's): the manifest names it fully qualified, so --package does not touch it.
+export const JOB_SERVICE = { name: 'dev.ruu.app0.RuuJobService', exported: false, permission: 'android.permission.BIND_JOB_SERVICE' };
+export function withJobService(services) {
+  const out = [...(services || [])];
+  if (!out.some((v) => v.name === JOB_SERVICE.name)) out.push(JOB_SERVICE);
+  return out;
+}
 
 const T_STRING = 0x03;
 const T_INT_DEC = 0x10;
@@ -73,24 +107,32 @@ function endEl(nameIdx, nsIdx) {
 // manifest spec: { pkg, versionCode, versionName, label, iconResId (0 if none), permissions: [names], activity }
 export function writeManifest(spec) {
   const ANDROID = 'http://schemas.android.com/apk/res/android';
+  const services = withJobService(spec.services);
   const strings = [
     'manifest', 'uses-sdk', 'uses-permission', 'application', 'activity', 'intent-filter', 'action', 'category',
     'package', 'versionCode', 'versionName', 'name', 'label', 'icon', 'minSdkVersion', 'targetSdkVersion', 'exported', 'screenOrientation',
     'receiver', 'service', 'foregroundServiceType',
+    'queries', 'data', 'configChanges', 'launchMode', 'scheme', 'host', 'pathPrefix',
     spec.pkg, spec.versionName, spec.label, spec.activity,
     'android.intent.action.MAIN', 'android.intent.category.LAUNCHER',
+    'android.intent.action.VIEW', 'android.intent.category.DEFAULT', 'android.intent.category.BROWSABLE',
     ...(spec.receivers || []).map((r) => r.name),
     ...(spec.receivers || []).flatMap((r) => r.actions || []),
-    ...(spec.services || []).map((v) => v.name),
-    ...(spec.services || []).flatMap((v) => v.actions || []),
+    ...services.map((v) => v.name),
+    ...services.flatMap((v) => v.actions || []),
+    ...services.flatMap((v) => v.permission ? [v.permission] : []),
     ...spec.permissions,
+    ...(spec.queries || []),
+    ...(spec.links || []).flatMap((l) => [l.scheme, l.host, l.pathPrefix].filter(Boolean)),
     ANDROID,
   ];
   const sp = stringPool(strings);
   const i = (s) => sp.idx.get(s);
-  const resMapIds = [A_THEME, A_NAME, A_LABEL, A_ICON, A_VERSION_CODE, A_VERSION_NAME, A_MIN_SDK, A_TARGET_SDK, A_EXPORTED, A_SCREEN_ORIENTATION, A_EXTRACT_NATIVE_LIBS, A_DEBUGGABLE, A_FOREGROUND_SERVICE_TYPE];
+  // New ids are appended so the string indices of the names already here do not move: the bytes of
+  // a manifest that declares none of the new attributes stay the same.
+  const resMapIds = [A_THEME, A_NAME, A_LABEL, A_ICON, A_VERSION_CODE, A_VERSION_NAME, A_MIN_SDK, A_TARGET_SDK, A_EXPORTED, A_SCREEN_ORIENTATION, A_EXTRACT_NATIVE_LIBS, A_DEBUGGABLE, A_FOREGROUND_SERVICE_TYPE, A_CONFIG_CHANGES, A_LAUNCH_MODE, A_SCHEME, A_HOST, A_PATH_PREFIX, A_PERMISSION];
   // attribute name indices must be the first resMapIds.length strings; rebuild pool with that guarantee
-  const nameStrs = ['theme', 'name', 'label', 'icon', 'versionCode', 'versionName', 'minSdkVersion', 'targetSdkVersion', 'exported', 'screenOrientation', 'extractNativeLibs', 'debuggable', 'foregroundServiceType'];
+  const nameStrs = ['theme', 'name', 'label', 'icon', 'versionCode', 'versionName', 'minSdkVersion', 'targetSdkVersion', 'exported', 'screenOrientation', 'extractNativeLibs', 'debuggable', 'foregroundServiceType', 'configChanges', 'launchMode', 'scheme', 'host', 'pathPrefix', 'permission'];
   const all = [...nameStrs, ...strings.filter((s) => !nameStrs.includes(s))];
   const sp2 = stringPool(all);
   const j = (s) => sp2.idx.get(s);
@@ -112,6 +154,19 @@ export function writeManifest(spec) {
     chunks.push(startEl(j('uses-permission'), [A('name', j(p), T_STRING, j(p))]));
     chunks.push(endEl(j('uses-permission')));
   }
+  // <queries>: the packages this app may look up. Without it Android 11+ filters package visibility,
+  // so PackageManager.getLaunchIntentForPackage (channel::open_app) returns null for a third-party
+  // app that is installed and callable, and the program sees "no_handler" for no reason it can see.
+  // Only what the app declares: a package name built at run time cannot be listed here, and the
+  // honest limit is that open_app fails for it (docs/ANDROID_PLATFORM.md says so).
+  if (spec.queries && spec.queries.length) {
+    chunks.push(startEl(j('queries'), []));
+    for (const q of spec.queries) {
+      chunks.push(startEl(j('package'), [A('name', j(q), T_STRING, j(q))]));
+      chunks.push(endEl(j('package')));
+    }
+    chunks.push(endEl(j('queries')));
+  }
   const appAttrs = [];
   if (spec.themeResId) appAttrs.push(A('theme', 0xffffffff, T_REF, spec.themeResId)); // sorted by attr id: theme (0x01010000) first
   appAttrs.push(A('label', j(spec.label), T_STRING, j(spec.label)));
@@ -124,16 +179,26 @@ export function writeManifest(spec) {
   if (spec.debuggable !== false) appAttrs.push(A('debuggable', 0xffffffff, T_INT_BOOL, 0xffffffff));
   appAttrs.push(A('extractNativeLibs', 0xffffffff, T_INT_BOOL, 0xffffffff));
   chunks.push(startEl(j('application'), appAttrs));
+  // Activity attributes in ascending attr-id order, the way aapt2 writes them.
   const actAttrs = [
     A('name', j(spec.activity), T_STRING, j(spec.activity)),
     A('exported', 0xffffffff, T_INT_BOOL, 0xffffffff),
   ];
+  // singleTop: a deep link that arrives while the app is running is delivered to onNewIntent on the
+  // activity that is already there instead of starting a second instance of the app (a second
+  // instance is a second process run of main(), with its own screen stack and its own state).
+  if (spec.launchMode !== undefined) actAttrs.push(A('launchMode', 0xffffffff, T_INT_DEC, spec.launchMode));
   if (spec.orientation) {
     const ORIENT = { landscape: 0, portrait: 1 };
     const ov = ORIENT[spec.orientation];
     if (ov === undefined) throw new Error(`writeManifest: unsupported orientation '${spec.orientation}'`);
     actAttrs.push(A('screenOrientation', 0xffffffff, T_INT_DEC, ov));
   }
+  // configChanges: the activity handles these changes itself, so Android does not destroy and
+  // recreate it - which would re-run main() and lose the program's state - and the wrapper instead
+  // gets surfaceChanged with the new size, which it publishes to Ruu as files/screen.txt.
+  const cc = spec.configChanges ?? CONFIG_CHANGES_ROTATION;
+  actAttrs.push(A('configChanges', 0xffffffff, T_INT_DEC, cc));
   chunks.push(startEl(j('activity'), actAttrs));
   chunks.push(startEl(j('intent-filter'), []));
   chunks.push(startEl(j('action'), [A('name', j('android.intent.action.MAIN'), T_STRING, j('android.intent.action.MAIN'))]));
@@ -141,6 +206,23 @@ export function writeManifest(spec) {
   chunks.push(startEl(j('category'), [A('name', j('android.intent.category.LAUNCHER'), T_STRING, j('android.intent.category.LAUNCHER'))]));
   chunks.push(endEl(j('category')));
   chunks.push(endEl(j('intent-filter')));
+  // Deep links: one VIEW filter per declared scheme. DEFAULT is what lets the system start the
+  // activity for an implicit intent; BROWSABLE is what lets a link tapped in a browser reach it.
+  for (const l of (spec.links || [])) {
+    chunks.push(startEl(j('intent-filter'), []));
+    chunks.push(startEl(j('action'), [A('name', j('android.intent.action.VIEW'), T_STRING, j('android.intent.action.VIEW'))]));
+    chunks.push(endEl(j('action')));
+    for (const cat of ['android.intent.category.DEFAULT', 'android.intent.category.BROWSABLE']) {
+      chunks.push(startEl(j('category'), [A('name', j(cat), T_STRING, j(cat))]));
+      chunks.push(endEl(j('category')));
+    }
+    const dattrs = [A('scheme', j(l.scheme), T_STRING, j(l.scheme))];
+    if (l.host) dattrs.push(A('host', j(l.host), T_STRING, j(l.host)));
+    if (l.pathPrefix) dattrs.push(A('pathPrefix', j(l.pathPrefix), T_STRING, j(l.pathPrefix)));
+    chunks.push(startEl(j('data'), dattrs));
+    chunks.push(endEl(j('data')));
+    chunks.push(endEl(j('intent-filter')));
+  }
   chunks.push(endEl(j('activity')));
   // Receivers and services come after the activity and before </application>. Both are declared
   // from the build spec rather than hard-coded, so a service the wrapper does not implement is
@@ -161,11 +243,13 @@ export function writeManifest(spec) {
     }
     chunks.push(endEl(j('receiver')));
   }
-  for (const v of (spec.services || [])) {
+  for (const v of services) {
     const attrs = [
       A('name', j(v.name), T_STRING, j(v.name)),
       A('exported', 0xffffffff, T_INT_BOOL, v.exported ? 0xffffffff : 0),
     ];
+    // A permission the system holds and no other app does: the service cannot be bound from outside.
+    if (v.permission) attrs.push(A('permission', j(v.permission), T_STRING, j(v.permission)));
     // foregroundServiceType is a flags int: dataSync=1, mediaPlayback=2, mediaProjection=4,
     // phoneCall=8, location=16, connectedDevice=32, mediaCapture=128, microphone=256, camera=64.
     if (v.foregroundServiceType) attrs.push(A('foregroundServiceType', 0xffffffff, T_INT_DEC, v.foregroundServiceType));

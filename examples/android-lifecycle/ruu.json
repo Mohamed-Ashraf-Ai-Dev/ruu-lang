@@ -1,0 +1,16 @@
+{
+  "name": "ruu_lifecycle",
+  "package": "dev.ruu.lifecycle",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "entry": "main.ruu",
+  "permissions": [],
+  "fullscreen": true,
+  "minSdk": 24,
+  "targetSdk": 35,
+  "sign": "debug",
+  "links": ["ruudemo://open"],
+  "queries": ["com.android.settings"],
+  "modules": ["../../engine/gpu"],
+  "dependencies": {}
+}

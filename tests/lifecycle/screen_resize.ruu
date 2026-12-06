@@ -1,0 +1,28 @@
+import screen;
+
+// The surface-size event: a rotation is a new width and height in files/screen.txt, and poll()
+// reports it once, so a program that laid out at startup can lay out again.
+fn show(tag: string, s: ?screen::Size) {
+  match s {
+    some(v) => { print(tag + "=" + to_string(v.w) + "x" + to_string(v.h)); }
+    none => { print(tag + "=none"); }
+  }
+}
+
+fn main() {
+  let dir = os::env("GFX_DIR") ?? ".";
+  let a = screen::area();
+  print("area=" + to_string(a.w) + "x" + to_string(a.h));
+  // The first poll records the size the program started with; it is not a resize.
+  show("poll0", screen::poll());
+  show("poll0b", screen::poll());
+
+  // Rotate: portrait 360x640 -> landscape 640x360.
+  match fs::write_text(dir + "/screen.txt", "0 0 640 360 0 0 0 0 0\n") { Ok(_) => { } Err(e) => { print("write " + e.code); } }
+  show("poll1", screen::poll());
+  show("poll1b", screen::poll());
+
+  // Back to portrait.
+  match fs::write_text(dir + "/screen.txt", "0 0 360 640 0 0 0 0 0\n") { Ok(_) => { } Err(e) => { } }
+  show("poll2", screen::poll());
+}

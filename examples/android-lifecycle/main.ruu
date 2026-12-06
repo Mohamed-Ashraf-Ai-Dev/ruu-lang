@@ -1,0 +1,148 @@
+// android-lifecycle: the device test app for rotation without a restart, multi-touch, the <queries>
+// element, the Ruu router with the back button, and deep links.
+//
+// It is deliberately plain: it draws with the gfx surface (no kit), writes what it sees to
+// files/report.txt, and never hides a failure. tools/device-tests-lifecycle.sh drives it from adb
+// and asserts on that file, on screenshots and on the process still being the same process.
+//
+// Build: node bin/ruu.js build android examples/android-lifecycle/main.ruu --out=build
+// (ruu.json beside it carries package dev.ruu.lifecycle, links ruudemo://open, queries
+// com.android.settings, and no orientation, so the device can rotate it.)
+import gfx;
+import touch;
+import screen;
+import router;
+import channel;
+
+extern "C" fn ruu_gfx_ready() -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
+extern "C" fn ruu_gfx_rect(x: int64, y: int64, w: int64, h: int64, r: int64, g: int64, b: int64);
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64) -> int64;
+
+fn atoi(s: string) -> int64 {
+  match string::parse_int(s) {
+    Ok(n) => { return n; }
+    Err(e) => { return 0; }
+  }
+}
+
+fn log_line(dir: string, line: string) {
+  match fs::append_text(dir + "/report.txt", line + "\n") {
+    Ok(_) => { }
+    Err(e) => { }
+  }
+}
+
+fn read_file(dir: string, name: string) -> string {
+  match fs::read_text(dir + "/" + name) {
+    Ok(t) => { return string::trim(t); }
+    Err(e) => { return ""; }
+  }
+}
+
+fn main() {
+  let dir = os::env("GFX_DIR") ?? ".";
+  // How many times this program has started. A rotation that recreated the activity would run main()
+  // again and make this 2, so the number is the proof that the program was not restarted.
+  var runs: int64 = atoi(read_file(dir, "runs.txt"));
+  runs += 1;
+  match fs::write_text(dir + "/runs.txt", to_string(runs)) { Ok(_) => { } Err(e) => { } }
+  log_line(dir, "boot=" + to_string(runs));
+
+  // A deep link that started the app, and the screen stack it opens on.
+  let l0 = router::initial_link();
+  router::reset("home");
+  if string::char_len(l0) > 0 {
+    router::push_arg("detail", l0);
+    log_line(dir, "initlink=" + l0);
+  } else {
+    router::push("detail");
+  }
+  log_line(dir, "top=" + router::top() + " depth=" + to_string(router::depth()));
+
+  // Wait for the surface: the size is only known once EGL is up.
+  var up: int64 = 0;
+  var tries: int64 = 0;
+  while up == 0 && tries < 300 {
+    up = unsafe { ruu_gfx_ready() };
+    if up == 0 { unsafe { ruu_gfx_sleep(10); } }
+    tries += 1;
+  }
+  var sw: int64 = unsafe { ruu_gfx_width() };
+  var sh: int64 = unsafe { ruu_gfx_height() };
+  log_line(dir, "size=" + to_string(sw) + "x" + to_string(sh));
+
+  var frames: int64 = 0;
+  var max_ptrs: int64 = 0;
+  var opened: bool = false;
+  while true {
+    // The size event: a rotation is a new width and height, and the program keeps its state.
+    match screen::poll() {
+      some(s) => {
+        sw = s.w; sh = s.h;
+        log_line(dir, "resize=" + to_string(sw) + "x" + to_string(sh) + " boot=" + to_string(runs));
+      }
+      none => { }
+    }
+
+    // Pointer events, and the multi-pointer count the gesture helpers see.
+    let evs = touch::poll();
+    let ps = touch::pointers();
+    let n = touch::count();
+    if n > max_ptrs {
+      max_ptrs = n;
+      log_line(dir, "ptrs=" + to_string(n));
+    }
+    if ps.len() > 0 {
+      log_line(dir, "pointer-events=" + to_string(ps.len() as int64) + " count=" + to_string(n));
+    }
+
+    // A link that arrived while the app is running: same process, same stack, one new screen.
+    let l = router::poll_link();
+    if string::char_len(l) > 0 {
+      router::push_arg("detail", l);
+      log_line(dir, "link=" + l + " boot=" + to_string(runs));
+    }
+
+    // The back button: pops one screen, and closes the app only when the stack is empty.
+    if router::poll_back() {
+      if router::pop() {
+        log_line(dir, "back top=" + router::top() + " depth=" + to_string(router::depth()) + " boot=" + to_string(runs));
+      } else {
+        log_line(dir, "exit=" + to_string(runs));
+        unsafe { ruu_gfx_clear(60, 0, 0); ruu_gfx_swap(); }
+        return;
+      }
+    }
+
+    // The <queries> check runs only when the test asks for it, so it cannot take the app off the
+    // screen while the other assertions are still to come.
+    if !opened && string::char_len(read_file(dir, "go_open.txt")) > 0 {
+      opened = true;
+      match channel::open_app("com.android.settings") {
+        Ok(b) => { log_line(dir, "open=ok"); }
+        Err(e) => { log_line(dir, "open=" + e.code + " " + e.message); }
+      }
+    }
+
+    // Draw: the background says which way up the screen is, and the bar grows with the frame count,
+    // so a screenshot taken after a rotation shows both a new size and a live program.
+    let portrait = sh >= sw;
+    var r: int64 = 20; var g: int64 = 30; var b: int64 = 60;
+    if !portrait { r = 20; g = 70; b = 40; }
+    unsafe {
+      ruu_gfx_clear(r, g, b);
+      let bw = sw / 2;
+      let bh = sh / 8;
+      let x = (frames * 7) % (sw - bw);
+      ruu_gfx_rect(x, sh - bh - 20, bw, bh, 240, 200, 40);
+      ruu_gfx_rect(10, 10, sw - 20, 6, 200, 200, 200);
+      ruu_gfx_swap();
+      ruu_gfx_sleep(50);
+    }
+    frames += 1;
+  }
+}

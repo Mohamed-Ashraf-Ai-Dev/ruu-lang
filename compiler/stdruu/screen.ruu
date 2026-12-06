@@ -18,6 +18,11 @@ import channel;
 
 pub struct Area { pub x: int64, pub y: int64, pub w: int64, pub h: int64 }
 pub struct Insets { pub l: int64, pub t: int64, pub r: int64, pub b: int64 }
+pub struct Size { pub w: int64, pub h: int64 }
+
+// The size the last poll() reported, so a change is an edge rather than a level.
+var last_w: int64 = -1;
+var last_h: int64 = -1;
 
 fn atoi(s: string) -> int64 {
   match string::parse_int(s) {
@@ -68,4 +73,31 @@ pub fn insets() -> Insets {
 pub fn full_bleed() -> bool {
   let f = fields();
   return f.len() >= 9 && f[8] == 1;
+}
+
+// The surface's size changed since the last call: the new width and height, or none.
+//
+// Call it once per frame. The wrapper republishes files/screen.txt whenever the surface is laid out
+// again - a rotation, the keyboard opening, a multi-window resize - and the activity is declared
+// with android:configChanges, so Android does not restart the program for any of them. A program
+// that lays out from area() once at startup therefore keeps drawing at the old size until it asks;
+// this is how it asks:
+//
+//   while true {
+//     match screen::poll() {
+//       Some(s) => { relayout(s.w, s.h); }
+//       None => { }
+//     }
+//     ...
+//   }
+//
+// The first call only records the size the program started with, so the frame that follows startup
+// is not reported as a resize.
+pub fn poll() -> ?Size {
+  let a = area();
+  if a.w <= 0 || a.h <= 0 { return none; }
+  if last_w < 0 { last_w = a.w; last_h = a.h; return none; }
+  if a.w == last_w && a.h == last_h { return none; }
+  last_w = a.w; last_h = a.h;
+  return Size { w: a.w, h: a.h };
 }

@@ -100,7 +100,7 @@ const KNOWN_FLAGS = new Set(['-v', '-h', '--help', '--wasm', '--report-gate', '-
   '--allow', '--fs-root', '--fs-open', '--cap', '--net-allow', '--module-root',
   '--registry', '--rev', '--name', '--port',
   '--package', '--icon', '--permission', '--type', '--keystore', '--key-alias', '--keystore-pass-file', '--version-code', '--version-name', '--cn', '--alias',
-  '--include-dependencies', '--test-steps', '--test-timeout-ms', '--warn',
+  '--include-dependencies', '--test-steps', '--test-timeout-ms', '--warn', '--links', '--queries',
 ]);
 const NO_VALUE_FLAGS = new Set(['-v', '-h', '--help', '--wasm', '--version', '--lto', '--check', '--quiet', '--deps-only', '--fs-open', '--include-dependencies', '--android-gfx', '--no-fullscreen', '--report-gate', '--full-bleed', '--warn']);
 for (const f of flags) {
@@ -122,7 +122,7 @@ for (const f of flags) {
   // stray positional: the value is silently dropped and the program runs with no grant at all.
   // Refuse the space form by name instead of ignoring it.
   const VALUE_FLAGS = new Set(['--out', '--backend', '--target', '--mode', '--registry', '--rev', '--name', '--fs-root', '--link', '--jni-class', '--port', '--test-steps', '--test-timeout-ms',
-    '--net-allow', '--cap', '--allow', '--module-root', '--advisories', '--package', '--keystore', '--key-alias', '--keystore-pass-file', '--version-code', '--version-name', '--cn', '--alias', '--icon', '--permission', '--type']);
+    '--net-allow', '--cap', '--allow', '--module-root', '--advisories', '--package', '--keystore', '--key-alias', '--keystore-pass-file', '--version-code', '--version-name', '--cn', '--alias', '--icon', '--permission', '--type', '--links', '--queries']);
   if (!f.includes('=') && VALUE_FLAGS.has(f)) {
     console.error(`ruu: ${f} needs a value, as ${f}=<value>`);
     process.exit(2);
@@ -159,6 +159,16 @@ function netAllowList() {
   const own = end < 0 ? argv : argv.slice(0, end);
   const out = [];
   for (const a of own) if (a.startsWith('--net-allow=')) for (const h of a.slice(12).split(',')) if (h.trim()) out.push(h.trim().toLowerCase());
+  return out;
+}
+
+// --links=scheme://host[,scheme://host] and --queries=pkg[,pkg]: repeatable lists for the Android
+// manifest (deep links and the packages the app may look up). Only flags before a bare `--` count.
+function listFlags(name) {
+  const end = argv.indexOf('--');
+  const own = end < 0 ? argv : argv.slice(0, end);
+  const out = [];
+  for (const a of own) if (a.startsWith(name + '=')) for (const v of a.slice(name.length + 1).split(',')) if (v.trim()) out.push(v.trim());
   return out;
 }
 
@@ -545,13 +555,14 @@ try {
 
   if (cmd === 'build' && file === 'android') {
     const appFile = rest[2];
-    if (!appFile) { console.error('usage: ruu build android <app.ruu|project.zip> --package=<pkg> [--name=<label>] [--icon=<icon.png>] [--permission=<p> ...] [--type=debug-apk|release-apk|release-aab] [--keystore=<path>] [--key-alias=<a>] [--keystore-pass-file=<path>] [--no-fullscreen] [--report-gate] [--full-bleed] [--version-code=N] [--version-name=S] [--net-allow=host,...] [--link=<lib>] [--out=<dir>]'); process.exit(2); }
+    if (!appFile) { console.error('usage: ruu build android <app.ruu|project.zip> --package=<pkg> [--name=<label>] [--icon=<icon.png>] [--permission=<p> ...] [--type=debug-apk|release-apk|release-aab] [--keystore=<path>] [--key-alias=<a>] [--keystore-pass-file=<path>] [--no-fullscreen] [--report-gate] [--full-bleed] [--version-code=N] [--version-name=S] [--net-allow=host,...] [--links=scheme://host,...] [--queries=pkg,...] [--link=<lib>] [--out=<dir>]'); process.exit(2); }
     if (appFile.endsWith('.zip')) {
       const { buildProjectZip } = await import('../compiler/backend/apk/project.js');
       try {
         const r = await buildProjectZip({
           zipPath: appFile, type: flagValue('--type'), outDir: flagValue('--out') ?? 'build',
           keystorePath: flagValue('--keystore'), keyAlias: flagValue('--key-alias'), passFile: flagValue('--keystore-pass-file'),
+          links: listFlags('--links'), queries: listFlags('--queries'),
           compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed'), log: (m) => console.log(m),
         });
         console.log(`apk built: ${r.outPath}`);
@@ -581,6 +592,7 @@ try {
         orientation: bm?.orientation, minSdk: bm?.minSdk, targetSdk: bm?.targetSdk,
         type: flagValue('--type') ?? bm?.type ?? undefined, fullscreen: argv.includes('--no-fullscreen') ? false : (bm?.fullscreen ?? true), keystorePath: flagValue('--keystore') ?? (bm?.keystore ? join(bdir, bm.keystore) : undefined), keyAlias: flagValue('--key-alias') ?? bm?.keyAlias ?? undefined,
         passFile: flagValue('--keystore-pass-file') ?? (bm?.keystorePassFile ? join(bdir, bm.keystorePassFile) : undefined), outDir: flagValue('--out') ?? undefined,
+        links: [...(bm?.links ?? []), ...listFlags('--links')], queries: [...(bm?.queries ?? []), ...listFlags('--queries')],
         compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed'), log: (m) => console.log(m),
       }));
       console.log(`apk built: ${r.outPath}`);

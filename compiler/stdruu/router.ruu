@@ -1,0 +1,210 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// router: a screen stack for a single-activity Ruu app.
+//
+//   import router;
+//
+// The app stays one activity; the screens are drawn by Ruu, and the stack decides which one is on
+// screen - the way Flutter and React Native do it. A program draws router::top() and pushes,
+// pops or replaces as the user moves:
+//
+//   router::reset("home");
+//   while true {
+//     let evs = touch::poll();
+//     // ... draw router::top() ...
+//     if router::handle_back() == false { return; }   // a back press on an empty stack: leave
+//   }
+//
+// Back button. The wrapper only hands back presses to Ruu when the program says it owns them, so
+// the first push (or an explicit own_back()) writes files/back_handled.txt. From then on a press
+// increments files/back.txt and the wrapper does not finish the activity; poll_back() sees the
+// new count. A press on an empty stack calls the wrapper's "finish" service, which closes the app
+// the way the system back button always did.
+//
+// Deep links. The wrapper writes files/link.txt as "<seq> <uri>" - seq 1 for the uri the app was
+// started with, higher for each link that arrived while it was running. initial_link() is the uri
+// the app was opened with; poll_link() returns each new one once.
+//
+// On any other target (the host, the interpreter) every call is harmless: no files means no back
+// presses and no links, and the stack still works in memory.
+
+import channel;
+
+pub struct Screen { pub name: string, pub arg: string }
+
+var stack: Vec<Screen> = Vec::new();
+var back_owned: bool = false;
+var back_seen: int64 = 0;
+var link_seen: int64 = 0;
+
+fn atoi(s: string) -> int64 {
+  match string::parse_int(s) {
+    Ok(n) => { return n; }
+    Err(e) => { return 0; }
+  }
+}
+
+fn dir() -> string { return os::env("GFX_DIR") ?? ""; }
+
+fn read_text(path: string) -> string {
+  match fs::read_text(path) {
+    Ok(t) => { return t; }
+    Err(e) => { return ""; }
+  }
+}
+
+// "<seq> <uri>", or just the uri when the wrapper wrote it without a sequence number.
+fn link_seq(t: string) -> int64 {
+  let p = string::split(string::trim(t), " ");
+  if p.len() >= 2 {
+    match string::parse_int(p[0]) {
+      Ok(n) => { return n; }
+      Err(e) => { return 1; }
+    }
+  }
+  return 1;
+}
+
+fn link_uri(t: string) -> string {
+  let s = string::trim(t);
+  let p = string::split(s, " ");
+  if p.len() >= 2 {
+    var out = "";
+    var i: uint64 = 1;
+    while i < p.len() {
+      if i > 1 { out = out + " "; }
+      out = out + p[i];
+      i += 1;
+    }
+    return out;
+  }
+  return s;
+}
+
+// Tells the wrapper that this program handles the back button itself. Called by push() and
+// reset(); call it directly for a single-screen app that still wants the press.
+pub fn own_back() {
+  if back_owned { return; }
+  let d = dir();
+  if string::char_len(d) == 0 { return; }
+  match fs::write_text(d + "/back_handled.txt", "1") {
+    Ok(_) => { back_owned = true; }
+    Err(e) => { }
+  }
+}
+
+pub fn push(name: string) { push_arg(name, ""); }
+
+pub fn push_arg(name: string, arg: string) {
+  own_back();
+  stack.push(Screen { name: name, arg: arg });
+}
+
+// Pops the top screen. False when the stack was already empty, which is the caller's cue that a
+// back press has nothing left to pop.
+pub fn pop() -> bool {
+  if stack.len() == 0 { return false; }
+  stack.pop();
+  return true;
+}
+
+// What a back press does: pop one screen. Same as pop(), named for the caller that is handling a
+// press rather than undoing a navigation of its own.
+pub fn back() -> bool { return pop(); }
+
+pub fn replace(name: string) { replace_arg(name, ""); }
+
+// Swaps the top screen for another one: the stack keeps its depth, so back still goes to whatever
+// was under it.
+pub fn replace_arg(name: string, arg: string) {
+  own_back();
+  if stack.len() == 0 { stack.push(Screen { name: name, arg: arg }); return; }
+  stack.pop();
+  stack.push(Screen { name: name, arg: arg });
+}
+
+// Clears the stack and starts again from one screen (a sign-out, a new document).
+pub fn reset(name: string) {
+  own_back();
+  stack.clear();
+  stack.push(Screen { name: name, arg: "" });
+}
+
+pub fn depth() -> int64 { return stack.len() as int64; }
+
+// The screen on top, or "" when the stack is empty.
+pub fn top() -> string {
+  if stack.len() == 0 { return ""; }
+  let i = stack.len() - 1;
+  return stack[i].name;
+}
+
+// The argument the top screen was pushed with, or "".
+pub fn arg() -> string {
+  if stack.len() == 0 { return ""; }
+  let i = stack.len() - 1;
+  return stack[i].arg;
+}
+
+pub fn is(name: string) -> bool { return top() == name; }
+
+// Every screen name on the stack, bottom first, for a breadcrumb or a test.
+pub fn names() -> Vec<string> {
+  var out: Vec<string> = Vec::new();
+  var i: uint64 = 0;
+  while i < stack.len() { out.push(stack[i].name); i += 1; }
+  return out;
+}
+
+// True once for each system back press since the last call.
+pub fn poll_back() -> bool {
+  let d = dir();
+  if string::char_len(d) == 0 { return false; }
+  let n = atoi(string::trim(read_text(d + "/back.txt")));
+  if n > back_seen { back_seen = n; return true; }
+  return false;
+}
+
+// One call per frame: consumes a back press and pops the stack. Returns false when the app should
+// close now - the press found an empty stack, so the router has asked the wrapper to finish the
+// activity and the program should return from main(). Returns true in every other case.
+pub fn handle_back() -> bool {
+  if !poll_back() { return true; }
+  if pop() { return true; }
+  exit();
+  return false;
+}
+
+// Closes the app: the wrapper's "finish" service finishes the activity. Nothing else stops a Ruu
+// program's loop, so a program that wants to close itself calls this and returns from main().
+pub fn exit() {
+  match channel::call("finish", "", 5000) {
+    Ok(s) => { }
+    Err(e) => { }
+  }
+}
+
+// The uri the app was opened with (a deep link), or "" when it was opened from the launcher.
+// Also marks that link as seen, so poll_link() does not return it a second time.
+pub fn initial_link() -> string {
+  let d = dir();
+  if string::char_len(d) == 0 { return ""; }
+  let t = read_text(d + "/link.txt");
+  if string::char_len(string::trim(t)) == 0 { return ""; }
+  let n = link_seq(t);
+  if n > link_seen { link_seen = n; }
+  return link_uri(t);
+}
+
+// A link that arrived while the app was already running, once per link; "" when there is none.
+pub fn poll_link() -> string {
+  let d = dir();
+  if string::char_len(d) == 0 { return ""; }
+  let t = read_text(d + "/link.txt");
+  if string::char_len(string::trim(t)) == 0 { return ""; }
+  let n = link_seq(t);
+  if n > link_seen {
+    link_seen = n;
+    return link_uri(t);
+  }
+  return "";
+}

@@ -1,0 +1,44 @@
+import touch;
+
+// The multi-pointer path, with the single-pointer API alongside it. The wrapper appends its events
+// while the app runs, so this stand-in appends them after the first poll (which only sets the
+// baseline: a file with no session restart in it is the previous session's log, see channel::poll).
+fn main() {
+  let warm = touch::poll();
+  print("warm=" + to_string(warm.len() as int64));
+  let dir = os::env("GFX_DIR") ?? ".";
+
+  // Two fingers: the second lands 200px right of the first, then slides out to 300px.
+  fs::append_text(dir + "/chan_evt.txt", "1 ptouch down 0 100 200\n2 ptouch down 1 300 200\n3 ptouch move 1 400 200\n");
+  let evs = touch::poll();
+  print("legacy=" + to_string(evs.len() as int64));
+  let ps = touch::pointers();
+  print("ptrs=" + to_string(ps.len() as int64));
+  var i: uint64 = 0;
+  while i < ps.len() {
+    print("p " + to_string(ps[i].id) + " " + ps[i].kind + " " + to_string(ps[i].x) + "," + to_string(ps[i].y));
+    i += 1;
+  }
+  print("count=" + to_string(touch::count()));
+  print("ids=" + to_string(touch::ids()));
+  print("spread=" + to_string(touch::spread()));
+  print("pinch=" + to_string(touch::pinch()));
+  print("rot=" + to_string(touch::rotation_deg()));
+  let c = touch::centroid();
+  print("centroid=" + to_string(c.x) + "," + to_string(c.y));
+
+  // One finger lifts: the gesture is over, and the remaining finger is still tracked.
+  fs::append_text(dir + "/chan_evt.txt", "4 ptouch up 1 400 200\n");
+  let e2 = touch::poll();
+  print("after-up-events=" + to_string(e2.len() as int64) + " count=" + to_string(touch::count()) + " pinch=" + to_string(touch::pinch()));
+  fs::append_text(dir + "/chan_evt.txt", "5 ptouch up 0 100 200\n");
+  let e3 = touch::poll();
+  print("after-both-up count=" + to_string(touch::count()));
+
+  // The single-pointer API is unchanged and does not see the pointer events as duplicates.
+  fs::append_text(dir + "/chan_evt.txt", "6 touch down 50 60\n7 touch move 55 65\n8 touch up 55 65 0 0\n");
+  let e4 = touch::poll();
+  print("single=" + to_string(e4.len() as int64) + " " + e4[0].kind + " " + e4[1].kind + " " + e4[2].kind);
+  print("single-tap=" + to_string(touch::is_tap(e4[2], 100)));
+  print("single-ptrs=" + to_string(touch::pointers().len() as int64));
+}

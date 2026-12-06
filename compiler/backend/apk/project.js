@@ -7,7 +7,7 @@ import { inflateRawSync } from 'zlib';
 import { basename, join } from 'path';
 import { mkdtempSync, writeFileSync, mkdirSync, statSync } from 'fs';
 import { tmpdir } from 'os';
-import { buildAndroid, androidBuildArgs } from './build_android.js';
+import { buildAndroid, androidBuildArgs, parseLinks, parseQueries } from './build_android.js';
 
 // Errors thrown by this module carry a stable key the front end can localize:
 //   Error.message === `RUUZIP <key>: <plain english>`
@@ -64,7 +64,7 @@ export function readZip(buf, limits = {}) {
   return files;
 }
 
-const KNOWN_KEYS = new Set(['name', 'package', 'version', 'versionCode', 'versionName', 'entry', 'icon', 'permissions', 'fullscreen', 'orientation', 'caps', 'minSdk', 'targetSdk', 'sign', 'keystore', 'keyAlias', 'keystorePassFile', 'type']);
+const KNOWN_KEYS = new Set(['name', 'package', 'version', 'versionCode', 'versionName', 'entry', 'icon', 'permissions', 'fullscreen', 'orientation', 'caps', 'minSdk', 'targetSdk', 'sign', 'keystore', 'keyAlias', 'keystorePassFile', 'type', 'links', 'queries']);
 const PKG_RE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
 
 
@@ -91,6 +91,8 @@ export function parseManifest(text, zipName) {
     keyAlias: m.keyAlias ?? null,
     keystorePassFile: m.keystorePassFile ?? null,
     type: m.type ?? null,
+    links: m.links ?? [],
+    queries: m.queries ?? [],
   };
   if (typeof out.label !== 'string' || !out.label) fail('manifest.bad_name', '"name" must be a non-empty string');
   if (typeof out.pkg !== 'string' || !PKG_RE.test(out.pkg)) fail('manifest.bad_package', `"package" '${out.pkg}' is not a valid Java package name (like dev.example.app)`);
@@ -112,6 +114,13 @@ export function parseManifest(text, zipName) {
   if (out.targetSdk !== undefined && (!Number.isInteger(out.targetSdk) || out.targetSdk < 1)) fail('manifest.bad_target_sdk', '"targetSdk" must be a positive integer');
   if (out.sign !== null && !['debug', 'release'].includes(out.sign)) fail('manifest.bad_sign', '"sign" must be "debug" or "release"');
   if (out.type !== null && !['debug-apk', 'release-apk', 'release-aab'].includes(out.type)) fail('manifest.bad_type', '"type" must be debug-apk, release-apk or release-aab');
+  // Deep links: the schemes this app can be opened with, and the packages it may look up on
+  // Android 11+. Both are validated by the same functions the command-line flags use, so a project
+  // file and a flag cannot disagree about what a valid link or package name is.
+  if (!Array.isArray(out.links) || out.links.some((l) => typeof l !== 'string')) fail('manifest.bad_links', '"links" must be a list of link strings (like "myapp://open")');
+  try { parseLinks(out.links); } catch (e) { fail('manifest.bad_links', e.message.replace(/^--links /, '"links" ')); }
+  if (!Array.isArray(out.queries) || out.queries.some((q) => typeof q !== 'string')) fail('manifest.bad_queries', '"queries" must be a list of package names (like "com.whatsapp")');
+  try { parseQueries(out.queries); } catch (e) { fail('manifest.bad_queries', e.message.replace(/^--queries /, '"queries" ')); }
   return out;
 }
 
@@ -176,6 +185,7 @@ export async function buildProjectZip(opts) {
     compileFileToIr: opts.compileFileToIr, getBackend: opts.getBackend, projectFor: opts.projectFor,
     capabilityErrors: opts.capabilityErrors, loadFile: opts.loadFile,
     netAllow: opts.netAllow ?? [], link: opts.link ?? [], gate: !!opts.gate, fullBleed: !!opts.fullBleed,
+    links: (opts.links && opts.links.length ? opts.links : m.links), queries: (opts.queries && opts.queries.length ? opts.queries : m.queries),
     capList: () => m.caps, log,
   }));
   } catch (e) { wrapBuildError(e); }

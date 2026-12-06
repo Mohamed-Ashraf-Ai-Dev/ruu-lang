@@ -44,12 +44,20 @@ function elem(name, attrs, children, nsDecls) {
   return Buffer.concat(parts);
 }
 
-// android attr resource ids (framework public.xml, stable)
+// android attr resource ids (framework public.xml, stable). Checked against android-35's
+// android.jar: android:screenOrientation is 0x0101001e (0x01010227 is privateImeOptions).
 const A_NAME = 0x01010003, A_LABEL = 0x01010001, A_ICON = 0x01010002;
 const A_VERSION_CODE = 0x0101021b, A_VERSION_NAME = 0x0101021c;
 const A_MIN_SDK = 0x0101020c, A_TARGET_SDK = 0x01010270;
 const A_EXPORTED = 0x01010010, A_THEME = 0x01010000, A_FOREGROUND_SERVICE_TYPE = 0x01010599;
-const A_SCREEN_ORIENTATION = 0x01010227;
+const A_SCREEN_ORIENTATION = 0x0101001e;
+const A_CONFIG_CHANGES = 0x0101001f, A_LAUNCH_MODE = 0x0101001d;
+const A_PERMISSION = 0x01010006;
+const A_SCHEME = 0x01010027, A_HOST = 0x01010028, A_PATH_PREFIX = 0x0101002b;
+// Same rotation set as axml.js: the activity handles these itself instead of being recreated.
+const CONFIG_CHANGES_ROTATION = 0x0080 | 0x0020 | 0x0100 | 0x0400 | 0x0800;
+// The wrapper's JobScheduler service, declared in every app; see axml.js JOB_SERVICE.
+const JOB_SERVICE = { name: 'dev.ruu.app0.RuuJobService', exported: false, permission: 'android.permission.BIND_JOB_SERVICE' };
 
 // Proto AndroidManifest.xml (XmlNode). Same spec shape as axml.js writeManifest.
 export function writeManifestPb(spec) {
@@ -71,8 +79,26 @@ export function writeManifestPb(spec) {
     attr(ANDROID_NS, 'name', spec.activity, A_NAME, itemStr(spec.activity)),
     attr(ANDROID_NS, 'exported', 'true', A_EXPORTED, itemPrimBool(true)),
   ];
-  if (spec.orientation) activityAttrs.push(attr(ANDROID_NS, 'screenOrientation', spec.orientation, A_SCREEN_ORIENTATION, itemStr(spec.orientation)));
-  const activity = elem('activity', activityAttrs, [intentFilter]);
+  if (spec.launchMode !== undefined) activityAttrs.push(attr(ANDROID_NS, 'launchMode', String(spec.launchMode), A_LAUNCH_MODE, itemPrimInt(spec.launchMode)));
+  if (spec.orientation) {
+    const ov = { landscape: 0, portrait: 1 }[spec.orientation];
+    if (ov === undefined) throw new Error(`writeManifestPb: unsupported orientation '${spec.orientation}'`);
+    activityAttrs.push(attr(ANDROID_NS, 'screenOrientation', String(ov), A_SCREEN_ORIENTATION, itemPrimInt(ov)));
+  }
+  activityAttrs.push(attr(ANDROID_NS, 'configChanges', String(spec.configChanges ?? CONFIG_CHANGES_ROTATION), A_CONFIG_CHANGES, itemPrimInt(spec.configChanges ?? CONFIG_CHANGES_ROTATION)));
+  const filters = [intentFilter];
+  for (const l of (spec.links || [])) {
+    const dattrs = [attr(ANDROID_NS, 'scheme', l.scheme, A_SCHEME, itemStr(l.scheme))];
+    if (l.host) dattrs.push(attr(ANDROID_NS, 'host', l.host, A_HOST, itemStr(l.host)));
+    if (l.pathPrefix) dattrs.push(attr(ANDROID_NS, 'pathPrefix', l.pathPrefix, A_PATH_PREFIX, itemStr(l.pathPrefix)));
+    filters.push(elem('intent-filter', [], [
+      elem('action', [attr(ANDROID_NS, 'name', 'android.intent.action.VIEW', A_NAME, itemStr('android.intent.action.VIEW'))]),
+      elem('category', [attr(ANDROID_NS, 'name', 'android.intent.category.DEFAULT', A_NAME, itemStr('android.intent.category.DEFAULT'))]),
+      elem('category', [attr(ANDROID_NS, 'name', 'android.intent.category.BROWSABLE', A_NAME, itemStr('android.intent.category.BROWSABLE'))]),
+      elem('data', dattrs),
+    ]));
+  }
+  const activity = elem('activity', activityAttrs, filters);
   // Receivers and services, declared from the build spec exactly as axml.js does for the APK, so
   // the AAB and the APK advertise the same components.
   const components = [activity];
@@ -86,20 +112,27 @@ export function writeManifestPb(spec) {
       elem('action', [attr(ANDROID_NS, 'name', a, A_NAME, itemStr(a))])))];
     components.push(elem('receiver', rattrs, kids));
   }
-  for (const v of (spec.services || [])) {
+  const services = [...(spec.services || [])];
+  if (!services.some((v) => v.name === JOB_SERVICE.name)) services.push(JOB_SERVICE);
+  for (const v of services) {
     const sattrs = [
       attr(ANDROID_NS, 'name', v.name, A_NAME, itemStr(v.name)),
       attr(ANDROID_NS, 'exported', v.exported ? 'true' : 'false', A_EXPORTED, itemPrimBool(!!v.exported)),
     ];
+    if (v.permission) sattrs.push(attr(ANDROID_NS, 'permission', v.permission, A_PERMISSION, itemStr(v.permission)));
     if (v.foregroundServiceType) sattrs.push(attr(ANDROID_NS, 'foregroundServiceType', String(v.foregroundServiceType), A_FOREGROUND_SERVICE_TYPE, itemPrimInt(v.foregroundServiceType)));
     components.push(elem('service', sattrs));
   }
   const application = elem('application', appAttrs, components);
+  // <queries> before <application>: the packages this app may look up on Android 11+.
+  const queries = (spec.queries || []).length
+    ? [elem('queries', [], spec.queries.map((q) => elem('package', [attr(ANDROID_NS, 'name', q, A_NAME, itemStr(q))])))]
+    : [];
   const manifest = elem('manifest', [
     attr(null, 'package', spec.pkg, 0, itemStr(spec.pkg)),
     attr(ANDROID_NS, 'versionCode', String(spec.versionCode), A_VERSION_CODE, itemPrimInt(spec.versionCode)),
     attr(ANDROID_NS, 'versionName', spec.versionName, A_VERSION_NAME, itemStr(spec.versionName)),
-  ], [usesSdk, ...perms, application], [['android', ANDROID_NS]]);
+  ], [usesSdk, ...perms, ...queries, application], [['android', ANDROID_NS]]);
   return lf(1, manifest); // XmlNode{element}
 }
 
