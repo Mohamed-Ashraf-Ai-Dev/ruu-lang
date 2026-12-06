@@ -964,6 +964,23 @@ jobs:
           echo "pkg=$pkg" >> "$GITHUB_OUTPUT"
           echo "installing $(basename "$apk") as package $pkg"
 
+      # The device script builds one example on the runner and runs it, so the Ruu side of the
+      # bridge is exercised by a real program and not only by the Java. That build needs the
+      # compiler backend, which needs zig: without it the assertion fails with "backend 'llvm' is
+      # not available here: zig cc not found", which says nothing about the product.
+      - name: Install zig ${{ env.ZIG_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
+            exit 1
+          fi
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
       # Assert the accelerator works before booting, so a failure names its cause in one line
       # instead of arriving as a 600-second "Timeout waiting for emulator to boot".
       - name: The emulator can accelerate
@@ -1008,7 +1025,9 @@ jobs:
           # ask for the accelerator explicitly rather than letting the heuristic turn a device run
           # into a 600-second timeout.
           disable-linux-hw-accel: false
-          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect
+          # -camera-back virtualscene gives the AVD a camera service. Without one camera_open answers
+          # "error unknown_service", which reads like a wrapper bug and is an AVD with no camera.
+          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back virtualscene
           # android-emulator-runner runs each line of `script:` as its own `sh -c`, so shell
           # variables do not survive from one line to the next: the first run of this job died at
           # `mkdir -p "$out/screenshots"` with "Permission denied" because $out was empty by then
@@ -1019,6 +1038,7 @@ jobs:
           DEVICE_APK: ${{ steps.apk.outputs.apk }}
           DEVICE_PKG: ${{ steps.apk.outputs.pkg }}
           OUT: ${{ runner.temp }}/device
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
 
       # Evidence on every outcome, including a failure. A green device run with no logcat and no
       # screenshots cannot be checked by anyone, and a red one without them cannot be diagnosed.

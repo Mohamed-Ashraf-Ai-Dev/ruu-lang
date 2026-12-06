@@ -42,6 +42,35 @@ if ! "$adb" install -r "$apk"; then
   exit 1
 fi
 
+# The emulator grants nothing by default, and a wrapper that answers "notify_denied" is telling the
+# truth about the platform, not failing a test. Grant what the bridge script exercises and print each
+# result: a grant that silently did nothing would look exactly like a product bug three lines later.
+echo "== granting the runtime permissions the bridge script exercises"
+for perm in android.permission.POST_NOTIFICATIONS android.permission.RECORD_AUDIO android.permission.CAMERA; do
+  if "$adb" shell pm grant "$pkg" "$perm" 2>&1; then
+    echo "granted $perm"
+  else
+    echo "::warning::pm grant $perm was refused (a permission the APK does not declare cannot be granted)"
+  fi
+done
+"$adb" shell dumpsys package "$pkg" 2>/dev/null | grep -E "granted=true" | sed 's/^ */  /' | head -20 || true
+
+# The APK arrives from the android-examples job, so the dex inside it is whatever that job built. If
+# it is not the tree's wrapper dex, every wrapper assertion here is testing an older Java than the
+# one in the repository, and the log should say so before the failures are read as product bugs.
+echo "== wrapper dex: the APK's, against the tree's"
+apkdex=$(unzip -p "$apk" classes.dex 2>/dev/null | sha256sum | cut -d' ' -f1)
+if [ -f compiler/backend/apk/wrapper/classes.dex ]; then
+  treedex=$(sha256sum compiler/backend/apk/wrapper/classes.dex | cut -d' ' -f1)
+  echo "apk  classes.dex $apkdex"
+  echo "tree classes.dex $treedex"
+  if [ "$apkdex" != "$treedex" ]; then
+    echo "::warning::the APK's classes.dex is not the tree's wrapper dex: wrapper assertions here test the APK's Java, not this tree's"
+  fi
+else
+  echo "apk  classes.dex $apkdex (no tree dex to compare)"
+fi
+
 echo "== launching $pkg"
 if ! "$adb" shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; then
   act=$("$adb" shell cmd package resolve-activity --brief "$pkg" 2>/dev/null | tail -1 | tr -d '\r')
@@ -56,6 +85,12 @@ if [ -z "$("$adb" shell pidof "$pkg" 2>/dev/null | tr -d '\r')" ]; then
   exit 1
 fi
 "$adb" exec-out screencap -p > "$out/screenshots/after-launch.png" 2>/dev/null || true
+
+# What the app has written so far, before any device script touches it. A missing file here is not a
+# timing problem in a script: it is a file the wrapper never wrote, and the two look identical from
+# an empty assertion.
+echo "== the app's files/ right after launch"
+"$adb" shell run-as "$pkg" ls -la files 2>&1 | head -30 || true
 
 ran=0
 failed=0
@@ -96,6 +131,9 @@ done
 if [ "$ran" -eq 0 ]; then
   echo "::warning::no device script exists in this tree yet (tools/device-tests-bridge.sh, tools/device-tests-lifecycle.sh): this run booted an emulator and asserted only that the app installs and stays running"
 fi
+
+echo "== the app's files/ after the scripts"
+"$adb" shell run-as "$pkg" ls -la files 2>&1 | head -30 || true
 
 echo "== collecting evidence"
 "$adb" logcat -d > "$out/logcat.txt" 2>/dev/null || echo "no logcat" > "$out/logcat.txt"
