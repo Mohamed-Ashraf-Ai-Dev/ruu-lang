@@ -4,6 +4,27 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased (build 52)
 
+- **An element cannot be moved out of the container that owns it.** `let w = v[0]` on a
+  `Vec<Vec<int32>>` was accepted and left two names for one buffer: the interpreter handed back a
+  shallow copy and the code generator loaded the element's header, so the two names owned one buffer
+  that the model gives to exactly one owner. E0704 refuses the move now and says what to write instead: borrow it
+  (`&v[i]`), or take it out with `v.remove(i)`. A `Copy` element is still a plain read, and reading,
+  borrowing or assigning an element in place is unchanged.
+
+- **A write into a value that was moved away is the error, not the later read.** After `let w = b;`
+  the checker refused `print(to_string(b.n))` and accepted `b.n = 2;`, a write into the copy the move
+  had already given away: it was reported only if `w.n` was read afterwards, and never if it was not.
+  E0700 points at the write now, and at `b.n += 1` with it. Putting a moved field back
+  (`b.items = Vec::new()`) and assigning the moved value whole still bring it back, which is how a
+  value that was moved out comes back.
+
+- **`fullBleed` is a `ruu.json` key.** `--full-bleed` was the only way to ask for a full-bleed
+  surface, so a project built from its own config - a zip project, or the `ruu.json` beside the entry
+  - lost it silently and got it back only when the right flag was typed. `fullBleed: true` is a known
+  key now, checked like `fullscreen` (a non-boolean is `manifest.bad_full_bleed`, not a silent
+  false), and it reaches both outputs: the APK's `assets/ruu_fullbleed` and the bundle's
+  `base/assets/ruu_fullbleed`. The flag still wins when both are given.
+
 - **`--type=release-aab` builds the same app as the APK from the same project.** `buildAab` was
   handed `orientation`, `minSdk` and `targetSdk` and read none of them: it wrote its own manifest
   spec that named no orientation and no SDK range, so a `ruu.json` asking for landscape or for
