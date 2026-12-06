@@ -1,0 +1,50 @@
+// The pure shaper over the arabic_hb corpus, with no canvas in its graph: prints one P line per
+// string, `P <idx> <gid x y ...>` (x, y in 1/256 px at 64 px), from shape::layout_rtl, or
+// shape::layout_ltr for the two LTR strings (41, 42), exactly as examples/kit-demo-ar/arabicpos.ruu
+// does. As written: all 360 strings. With the one `slice` switch in main flipped to true (the test writes that
+// copy for the interpreter; no capability or argument is needed): the deterministic slice,
+// every string whose index is a multiple of 12 (0, 12, ... 348: 30 strings) plus 38 to 42 (the digit
+// runs and the two LTR strings): 35 strings, the same ones every run, named here and in the test.
+import ttf;
+import shape;
+import font_data;
+import corpus_data;
+
+fn load() -> ttf::Font {
+  var s = "";
+  let chunks = font_data::font_b64();
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn picked(i: uint64, slice: bool) -> bool {
+  if !slice { return true; }
+  if i % 12 == 0 { return true; }
+  return i >= 38 && i <= 42;
+}
+
+fn main() {
+  let slice = false;
+  let f = load();
+  let c = corpus_data::corpus();
+  var i: uint64 = 0;
+  while i < c.len() {
+    if picked(i, slice) {
+      var lay: Vec<int64> = Vec::new();
+      if i == 41 || i == 42 { lay = shape::layout_ltr(&f, c[i], 0, 0, 64); }
+      else { lay = shape::layout_rtl(&f, c[i], 0, 0, 64); }
+      var pl = "";
+      var k: uint64 = 0;
+      while k < lay.len() {
+        pl = pl + " {lay[k]} {lay[k + 1]} {lay[k + 2]}";
+        k += 3;
+      }
+      print("P " + to_string(i) + pl);
+    }
+    i += 1;
+  }
+}
