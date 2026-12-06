@@ -3293,7 +3293,11 @@ function platformName() {
 const osNatives = {
   'os::args': safeNative(() => {
     if (!caps.includes('args')) throw new BadArg('os::denied', 'os::args needs the capability: run with --cap=args');
-    return { $vec: globalThis.ruuHost ? (globalThis.ruuHost.args ?? []).slice() : process.argv.slice(2) };
+    // The `--` that separates ruu's own flags from the program's arguments is not one of the
+    // program's arguments: `ruu run p.ruu -- one two` and `./p one two` must agree, and so must
+    // `./p -- one two`, which is the same command line a person types for the first form.
+    const raw = globalThis.ruuHost ? (globalThis.ruuHost.args ?? []).slice() : process.argv.slice(2);
+    return { $vec: raw[0] === '--' ? raw.slice(1) : raw };
   }),
   'os::env': safeNative((name) => {
     if (!caps.includes('env')) throw new BadArg('os::denied', 'os::env needs the capability: run with --cap=env');
