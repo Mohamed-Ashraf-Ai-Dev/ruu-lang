@@ -890,12 +890,66 @@ pub fn evt_raw() -> string {
   }
 }
 
-pub fn poll() -> string {
+// Lines read from chan_evt.txt that no consumer has claimed yet, in the order the wrapper wrote them.
+// A line leaves this list exactly once: a consumer claims the services it owns, or poll() takes
+// everything nobody owns. That is what makes one consumer unable to eat another's events - the
+// defect this replaced was touch::poll() calling poll() and dropping every line it did not want.
+var evt_pending: Vec<string> = Vec::new();
+// Services some module in the program owns. A line whose service is owned never leaves through
+// poll(), so a program polling touch cannot swallow a share, and a program polling the channel
+// cannot swallow a touch.
+var evt_owned: Vec<string> = Vec::new();
+// A program that never polls would otherwise grow this list for the life of the process.
+const EVT_PENDING_MAX: uint64 = 4096;
+
+// Declare the services this module delivers, so poll() leaves them alone.
+pub fn own(services: Vec<string>) {
+  var i: uint64 = 0;
+  while i < services.len() {
+    var seen: bool = false;
+    var k: uint64 = 0;
+    while k < evt_owned.len() {
+      if evt_owned[k] == services[i] { seen = true; }
+      k += 1;
+    }
+    if !seen { evt_owned.push(services[i]); }
+    i += 1;
+  }
+}
+
+fn evt_service(line: string) -> string {
+  let sp = string::split(line, " ");
+  if sp.len() >= 2 { return sp[1]; }
+  return "";
+}
+
+fn evt_owned_service(service: string) -> bool {
+  var k: uint64 = 0;
+  while k < evt_owned.len() {
+    if evt_owned[k] == service { return true; }
+    k += 1;
+  }
+  return false;
+}
+
+fn evt_join(lines: Vec<string>) -> string {
+  var out = "";
+  var i: uint64 = 0;
+  while i < lines.len() {
+    if len(out) > 0 { out = out + "\n"; }
+    out = out + lines[i];
+    i += 1;
+  }
+  return out;
+}
+
+// Reads whatever is new in chan_evt.txt into evt_pending. False when there is no wrapper.
+fn evt_fill() -> bool {
   match dir_inner() {
-    Err(e) => { return ""; }
+    Err(e) => { return false; }
     Ok(dir) => {
       match fs::read_text(dir + "/chan_evt.txt") {
-        Err(e) => { return ""; }
+        Err(e) => { return false; }
         Ok(t) => {
           let st = session_start(t);
           if !evt_ready {
@@ -910,25 +964,86 @@ pub fn poll() -> string {
           var from: int64 = 0;
           if st >= 0 { from = st; }
           let lines = string::split(t, "\n");
-          var out = "";
           var i: uint64 = from as uint64;
           while i < lines.len() {
             let ln = lines[i];
             if len(ln) > 0 {
               let sp = string::split(ln, " ");
               if sp.len() >= 2 {
-                let s = string::parse_int(sp[0]);
-                match s {
-                  Ok(n) => { if n > last_seq { last_seq = n; if len(out) > 0 { out = out + "\n"; } out = out + ln; } }
+                match string::parse_int(sp[0]) {
+                  Ok(n) => {
+                    if n > last_seq {
+                      last_seq = n;
+                      evt_pending.push(ln);
+                    }
+                  }
                   Err(e) => { }
                 }
               }
             }
             i += 1;
           }
-          return out;
+          // Oldest first: a program that stopped polling gets a bounded backlog, not a leak.
+          while evt_pending.len() > EVT_PENDING_MAX {
+            var rest: Vec<string> = Vec::new();
+            var k: uint64 = 1;
+            while k < evt_pending.len() { rest.push(evt_pending[k]); k += 1; }
+            evt_pending = rest;
+          }
+          return true;
         }
       }
     }
   }
+}
+
+fn evt_take_unowned() -> string {
+  evt_fill();
+  var keep: Vec<string> = Vec::new();
+  var taken: Vec<string> = Vec::new();
+  var i: uint64 = 0;
+  while i < evt_pending.len() {
+    let ln = evt_pending[i];
+    if evt_owned_service(evt_service(ln)) { keep.push(ln); } else { taken.push(ln); }
+    i += 1;
+  }
+  evt_pending = keep;
+  return evt_join(taken);
+}
+
+// New host events since the last poll, one "<seq> <service> <payload>" per line, or "".
+//
+// Events a module owns (touch owns "touch" and "ptouch", see own()) are never returned here: they are
+// that module's to deliver. Everything else - share, pick, perm, notify and the rest - is.
+pub fn poll() -> string {
+  return evt_take_unowned();
+}
+
+// The lines for these services, and only those, leaving every other line for its own consumer.
+//
+//   let mine = channel::claim(Vec::from(["share"]));
+//
+// This is how a module reads the event stream without being able to eat another module's events. It
+// is the reason touch::poll() no longer calls poll(): that call returned the whole stream, and touch
+// dropped every line it did not recognise, so a program polling touch each frame silently lost its
+// perm, share and pick events.
+pub fn claim(services: Vec<string>) -> string {
+  evt_fill();
+  var keep: Vec<string> = Vec::new();
+  var taken: Vec<string> = Vec::new();
+  var i: uint64 = 0;
+  while i < evt_pending.len() {
+    let ln = evt_pending[i];
+    let svc = evt_service(ln);
+    var mine: bool = false;
+    var k: uint64 = 0;
+    while k < services.len() {
+      if services[k] == svc { mine = true; }
+      k += 1;
+    }
+    if mine { taken.push(ln); } else { keep.push(ln); }
+    i += 1;
+  }
+  evt_pending = keep;
+  return evt_join(taken);
 }

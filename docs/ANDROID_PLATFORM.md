@@ -56,7 +56,7 @@ One line per call:
 | `pick(mime)` | system file picker; the picked file is copied into the app's own storage and arrives via `poll()` as `pick <path> <bytes>` | `channel::no_wrapper` |
 | `clipboard_set(text)` / `clipboard_get()` | system clipboard | `channel::clipget empty` |
 | `perm_state(name)` / `perm_request(name)` | the permission's state, and the request that can show a dialog; both answer `granted`, `denied`, `denied_permanently` or `not_declared`. Names are short (`camera`, `mic`, `notify`, `location`, `location_coarse`, `files`, `alarm`, `photos`, `audio`, `video`, `contacts`, `bluetooth`) or any full `android.permission.*` | `channel::permstate` |
-| `perm_granted(name)` | the old yes/no question, still answered: `true` only for `granted` | `channel::permcheck` |
+| `perm_granted(name)` | the old yes/no question, still answered: `true` only for `granted`. A bool cannot say which of the three failures it was - `not_declared` and both denials all answer `false` - so anything that has to explain itself to the user asks `perm_state` | `channel::permcheck` |
 | `alarm_set(at_ms, id, title, body) -> Result<string>` | schedules an alarm; `Ok("exact")` or `Ok("inexact")` says what the platform will do | `channel::bad_arg`, `channel::alarm <reason>` |
 | `alarm_cancel(id) -> Result<bool>` | cancels one; `false` when the id was unknown | `channel::bad_arg` |
 | `alarm_list() -> Result<Vec<Alarm>>` | what is stored right now, each with `id`, `at_ms`, `future` | - |
@@ -93,9 +93,18 @@ changes: `down|up|move|cancel <pointer id> <x> <y>`, one line per pointer, in th
 pixels. A second finger is an `ACTION_POINTER_DOWN` with its own id, and the id is the one its moves
 and its up carry.
 
+**One event stream, and no consumer can eat another's events.** `chan_evt.txt` has one cursor, so it
+used to have one owner in practice: `touch::poll()` called `channel::poll()`, took the whole stream
+and dropped every line it did not recognise, which meant a program polling touch each frame silently
+lost its `share`, `pick` and `perm` events. Now a module declares the services it delivers
+(`channel::own`, which `touch` does on its first poll for `touch` and `ptouch`), `channel::poll()`
+returns everything nobody owns, and `channel::claim(["share"])` takes one service's lines and leaves
+the rest. A line leaves the queue exactly once, to the consumer that owns it, and a program that stops
+polling gets a bounded backlog rather than a leak.
+
 **Files the wrapper keeps for the program.** Two things a program needs to notice cannot ride the
-event stream, because `chan_evt.txt` has a single cursor and `touch::poll()` drains it: a second
-reader would eat the other's lines. So they are files, like `screen.txt` and `perm_state.txt`:
+event stream at all, because a line is delivered once and these have to be readable at any moment: a
+second reader would eat the other's lines. So they are files, like `screen.txt` and `perm_state.txt`:
 
 | file | contents |
 | --- | --- |

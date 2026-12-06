@@ -1,0 +1,15 @@
+import channel;
+import touch;
+
+// Two consumers, one event stream. touch::poll() owns the touch services and channel::poll() owns
+// everything else, so neither can eat the other's events - the defect this replaced was touch
+// reading the whole stream and dropping what it did not recognise.
+fn main() {
+  let t1 = touch::poll();
+  print("touch1=" + to_string(t1.len() as int64));
+  print("ptrs1=" + to_string(touch::pointers().len() as int64));
+  print("poll1=[" + channel::poll() + "]");
+  let t2 = touch::poll();
+  print("touch2=" + to_string(t2.len() as int64));
+  print("poll2=[" + channel::poll() + "]");
+}

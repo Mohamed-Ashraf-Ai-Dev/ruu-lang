@@ -128,6 +128,9 @@ var primed: bool = false;
 // event, a count of zero). Replay the tail of the history through the same feed so the pointer
 // state is right from the first frame. Nothing is emitted: this is history, not news.
 fn prime_from_history() {
+  // The services this module delivers, declared once so channel::poll() leaves them alone: a program
+  // that polls both must not have one consumer eat the other's events.
+  channel::own(Vec::from(["touch", "ptouch"]));
   let t = channel::evt_raw();
   let lines = string::split(t, "\n");
   var from: uint64 = 0;
@@ -156,7 +159,7 @@ pub fn poll() -> Vec<Event> {
     primed = true;
     prime_from_history();
   }
-  let lines = string::split(channel::poll(), "\n");
+  let lines = string::split(channel::claim(Vec::from(["touch", "ptouch"])), "\n");
   var out: Vec<Event> = Vec::new();
   evs = Vec::new();
   ptrs = Vec::new();
