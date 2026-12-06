@@ -12,6 +12,12 @@ import sqlite;
 
 fn main() -> Result<()> {
   let path = "ruu-roundtrip.db";
+  // The path before the call that can abort, for the same reason the open probe prints it: a
+  // CANTOPEN abort message with no path beside it fits every theory at once.
+  let gfxd = os::env("GFX_DIR") ?? "";
+  var abs = path;
+  if string::char_len(gfxd) > 0 { abs = gfxd + "/" + path; }
+  print("sqlite roundtrip: about to open " + path + " (absolute " + abs + ")");
   // Start clean so the byte count is about this run.
   match fs::remove_file(path) { Ok(u) => { } Err(e) => { } }
   let n: int64 = 42;

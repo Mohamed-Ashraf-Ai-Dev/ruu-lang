@@ -675,7 +675,7 @@ tombstone_check() { # tombstone_check <what certainly aborted> <package>
     return 0
   fi
   if [ "$file_seen" = 1 ] || [ "$drop_seen" = 1 ]; then
-    echo "::warning::tombstone check: INCONCLUSIVE for this abort - $what aborted and a tombstone exists (file: $file_seen, dropbox: $drop_seen) but no crash-buffer line names $short, so this run proves nothing about the re-raise" | tee -a "$SHOTS/taps.txt"
+    echo "::warning::tombstone check: INCONCLUSIVE for this abort - $what aborted and a tombstone exists (file: $file_seen, dropbox: $drop_seen) but no crash-buffer line names $pkg, so this run proves nothing about the re-raise" | tee -a "$SHOTS/taps.txt"
     return 0
   fi
   if [ "$denied" = 1 ]; then
@@ -691,8 +691,11 @@ sqlite_open_stage() {
   apk=$(ls out/*sqliteopen*.apk 2>/dev/null | head -1)
   if [ -z "$apk" ] && command -v node >/dev/null 2>&1; then
     echo "== build the sqlite open probe" | tee -a "$SHOTS/taps.txt"
+    # --cap=env because the probe reads GFX_DIR to print the absolute path it is about to open, and
+    # os::env traps with os::denied when the capability is not granted: without it the diagnostic
+    # itself would abort the program and look like the crash it was added to explain.
     node bin/ruu.js build android tests/sqlite/open.ruu --package=dev.ruu.sqliteopen \
-      --name="Ruu SQLite Open" --version-code=1 --out=out >>"$SHOTS/sqlite-open-build.txt" 2>&1 || true
+      --name="Ruu SQLite Open" --version-code=1 --cap=env --out=out >>"$SHOTS/sqlite-open-build.txt" 2>&1 || true
     apk=$(ls out/*sqliteopen*.apk 2>/dev/null | head -1)
   fi
   if [ -z "$apk" ]; then
@@ -700,6 +703,12 @@ sqlite_open_stage() {
     return 0
   fi
   install_strict "$apk" dev.ruu.sqliteopen || return 0
+  # The absolute files directory from the harness side too, so the path the program prints has a
+  # witness outside the program: if the probe aborts before its own line, this line still says
+  # where it was running.
+  echo "== files dir before the probe" | tee -a "$SHOTS/sqlite-open.txt"
+  adb shell "run-as dev.ruu.sqliteopen pwd" 2>&1 | tr -d '\r' | tee -a "$SHOTS/sqlite-open.txt"
+  adb shell "run-as dev.ruu.sqliteopen ls -l files" 2>&1 | tr -d '\r' | tee -a "$SHOTS/sqlite-open.txt"
   launch dev.ruu.sqliteopen program
   if wait_for_log dev.ruu.sqliteopen "sqlite open probe (PASS|FAIL)" 45; then
     seen=$(adb logcat -d -s ruu:I 2>/dev/null | grep -F 'sqlite open probe' | tail -5)
@@ -719,11 +728,15 @@ sqlite_open_stage() {
 
 sqlite_stage() {
   local apk
-  apk=$(ls out/*sqlite*.apk 2>/dev/null | head -1)
+  # Not *sqlite*.apk: the open probe's APK matches that too, and installing the probe here would
+  # report the roundtrip demo's verdict from a program that never does a roundtrip.
+  apk=$(ls out/*sqlite*.apk 2>/dev/null | grep -v sqliteopen | head -1)
   if [ -z "$apk" ] && command -v node >/dev/null 2>&1; then
     echo "== build the sqlite demo" | tee -a "$SHOTS/taps.txt"
+    # --cap=env: the demo prints the path it is about to open by reading GFX_DIR, and os::env traps
+    # with os::denied without the grant.
     node bin/ruu.js build android tests/sqlite/roundtrip.ruu --package=dev.ruu.sqlite \
-      --name="Ruu SQLite" --version-code=1 --out=out >>"$SHOTS/sqlite-build.txt" 2>&1 || true
+      --name="Ruu SQLite" --version-code=1 --cap=env --out=out >>"$SHOTS/sqlite-build.txt" 2>&1 || true
     apk=$(ls out/*sqlite*.apk 2>/dev/null | head -1)
   fi
   if [ -z "$apk" ]; then
@@ -735,6 +748,8 @@ sqlite_stage() {
   # The db file's state before the run, so "empty" is this run's doing and not last run's: an empty
   # file that was already there says nothing about where the abort happened.
   echo "== db state before" | tee -a "$SHOTS/sqlite.txt"
+  adb shell "run-as dev.ruu.sqlite pwd" 2>&1 | tr -d '\r' | tee -a "$SHOTS/sqlite.txt"
+  adb shell "run-as dev.ruu.sqlite ls -l files" 2>&1 | tr -d '\r' | tee -a "$SHOTS/sqlite.txt"
   adb shell "run-as dev.ruu.sqlite ls -l files/ruu-roundtrip.db" 2>&1 | tr -d '\r' | tee -a "$SHOTS/sqlite.txt"
   launch dev.ruu.sqlite program
   if wait_for_log dev.ruu.sqlite "sqlite roundtrip(-abs)? PASS" 90; then

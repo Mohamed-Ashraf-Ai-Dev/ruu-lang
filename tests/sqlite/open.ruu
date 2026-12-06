@@ -8,14 +8,41 @@
 // the fix is in one place; if it prints PASS, the open works and the roundtrip program says where
 // the abort is further in.
 //
+// A CANTOPEN abort message is a path or permission answer, so the path and the state of the
+// directory it lands in are printed BEFORE the call that can abort. An abort message with no path
+// beside it is the state this lane spent a night in: the log said "could not open database" and
+// could not say which database, so every theory fit it.
+//
 // Prints: sqlite open probe PASS | sqlite open probe FAIL <what>
 import sqlite;
 
 fn main() -> Result<()> {
   // A line before anything that can abort, so the log says whether the program reached main at all.
   print("sqlite open probe: main entered");
-  match sqlite::open("ruu-open-probe.db") {
-    Err(e) => { print("sqlite open probe FAIL open: {e.code}: {e.message}"); return core::err("sqlite", "open"); }
+  let rel = "ruu-open-probe.db";
+  // The same resolution the roundtrip demo gets: GFX_DIR is the app's files directory, set natively
+  // at startup, and a relative path is resolved against the process working directory.
+  let gfxd = os::env("GFX_DIR") ?? "";
+  var abs = rel;
+  var gfxd_show = gfxd;
+  if string::char_len(gfxd) > 0 {
+    abs = gfxd + "/" + rel;
+  } else {
+    gfxd_show = "(unset)";
+  }
+  print("sqlite open probe: GFX_DIR=" + gfxd_show);
+  print("sqlite open probe: about to open " + rel + " (absolute " + abs + ")");
+  print("sqlite open probe: files dir exists=" + to_string(fs::exists(gfxd)) + " is_dir=" + to_string(fs::is_dir(gfxd)) + " db exists before=" + to_string(fs::exists(rel)));
+  // Writability, proven rather than assumed: if this write succeeds the directory is not the
+  // answer, and a CANTOPEN after it points at path resolution inside sqlite's VFS instead.
+  match fs::write_text(abs + ".writetest", "probe") {
+    Ok(u) => { print("sqlite open probe: the files dir is writable (wrote " + abs + ".writetest)"); }
+    Err(e) => { print("sqlite open probe: the files dir is NOT writable: " + e.code + ": " + e.message); }
+  }
+  match fs::remove_file(abs + ".writetest") { Ok(u) => { } Err(e) => { } }
+  match fs::remove_file(rel) { Ok(u) => { } Err(e) => { } }
+  match sqlite::open(rel) {
+    Err(e) => { print("sqlite open probe FAIL open " + rel + ": {e.code}: {e.message}"); return core::err("sqlite", "open"); }
     Ok(db) => { db.close(); }
   }
   print("sqlite open probe PASS");
