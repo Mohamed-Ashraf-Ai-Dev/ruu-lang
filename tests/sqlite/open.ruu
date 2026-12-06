@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The smallest thing that can discriminate where the sqlite demo aborts.
+//
+// On runs 47662457428 and 47666263483 dev.ruu.sqlite died with signal 6 after "render thread:
+// calling run" and printed nothing of its own, and its db file was empty. An empty file could be
+// this run's doing or a leftover, and "the abort is in open" was a story, not an observation. This
+// program opens the database, closes it and stops: if it aborts, the abort is in the open path and
+// the fix is in one place; if it prints PASS, the open works and the roundtrip program says where
+// the abort is further in.
+//
+// Prints: sqlite open probe PASS | sqlite open probe FAIL <what>
+import sqlite;
+
+fn main() -> Result<()> {
+  // A line before anything that can abort, so the log says whether the program reached main at all.
+  print("sqlite open probe: main entered");
+  match sqlite::open("ruu-open-probe.db") {
+    Err(e) => { print("sqlite open probe FAIL open: {e.code}: {e.message}"); return core::err("sqlite", "open"); }
+    Ok(db) => { db.close(); }
+  }
+  print("sqlite open probe PASS");
+  return core::ok(());
+}

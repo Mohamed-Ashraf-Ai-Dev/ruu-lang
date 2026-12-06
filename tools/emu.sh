@@ -473,12 +473,28 @@ game_stage() {
     echo "::error::the game fired no catch or no miss sfx (catches=$nc misses=$nm): the pool or its triggers did not run" | tee -a "$SHOTS/taps.txt"
     FAILED=1
   fi
-  cp -f "$SHOTS/game-1.png" "$SHOTS/game.png" 2>/dev/null || true
-  local sz
-  sz=$(stat -c %s "$SHOTS/game.png" 2>/dev/null || echo 0)
-  echo "game.png: $sz bytes" | tee -a "$SHOTS/game.txt"
-  if [ "$sz" -lt 10000 ]; then
-    echo "::error::game.png is empty or missing ($sz bytes): the game did not draw" | tee -a "$SHOTS/taps.txt"
+  # The capture, retried, and then judged as a capture and not as the product. Run 47666263483 wrote
+  # a 0-byte game.png while the same logcat held "gfx swap #400: 1080x2123 px4x4 nonblack=64" and the
+  # game's own catches and misses, and this stage reported that as "the game did not draw": a claim
+  # about the product derived from a failure to look. A two-state harness has to report "could not
+  # observe" as "failed", so the third verdict says what actually happened.
+  local sz=0 i=0 tries=0 swaps
+  while [ "$i" -lt 5 ]; do
+    tries=$((tries+1))
+    adb exec-out screencap -p > "$SHOTS/game.png" 2>/dev/null || true
+    sz=$(stat -c %s "$SHOTS/game.png" 2>/dev/null || echo 0)
+    [ "${sz:-0}" -ge 10000 ] && break
+    sleep 2; i=$((i+1))
+  done
+  swaps=$(grep -c "gfx swap" "$SHOTS/game-log.txt" 2>/dev/null || true)
+  swaps=${swaps:-0}
+  echo "game.png: $sz bytes after $tries attempts, $swaps presented frames in the log" | tee -a "$SHOTS/game.txt"
+  if [ "${sz:-0}" -lt 10000 ]; then
+    if [ "$swaps" -ge 1 ]; then
+      echo "::error::INCONCLUSIVE game capture: the log shows $swaps presented frames ($(grep -m1 'gfx swap' "$SHOTS/game-log.txt" 2>/dev/null | tr -d '\r')) and every screencap came back empty ($sz bytes). The picture is missing; the drawing is not. Nothing here says the game failed to draw." | tee -a "$SHOTS/taps.txt"
+    else
+      echo "::error::INCONCLUSIVE game capture: no frame was presented and no screenshot came back ($sz bytes after $tries attempts), so the game's drawing is unobserved rather than failed" | tee -a "$SHOTS/taps.txt"
+    fi
     dump_state dev.ruu.game game-fail
     FAILED=1
   fi
@@ -555,6 +571,38 @@ shapeprobe_stage
 # report size zero, which sqlite answered as SQLITE_CORRUPT 11 on a real phone while the same
 # program passed on the host. Only a real fstat() against bionic proves the archive, so this
 # stage runs the round trip on the device and fails the run unless it prints the PASS line.
+# WHERE THE SQLITE DEMO DIES. The roundtrip program aborts before it prints anything, so its own
+# FAIL lines cannot say which call did it. This opens the database, closes it and stops: if it
+# aborts, the open path is the bug and the fix is in one place; if it passes, the abort is further in
+# and the roundtrip program is the one to read. One run answers it instead of one theory.
+sqlite_open_stage() {
+  local apk seen
+  apk=$(ls out/*sqliteopen*.apk 2>/dev/null | head -1)
+  if [ -z "$apk" ] && command -v node >/dev/null 2>&1; then
+    echo "== build the sqlite open probe" | tee -a "$SHOTS/taps.txt"
+    node bin/ruu.js build android tests/sqlite/open.ruu --package=dev.ruu.sqliteopen \
+      --name="Ruu SQLite Open" --version-code=1 --out=out >>"$SHOTS/sqlite-open-build.txt" 2>&1 || true
+    apk=$(ls out/*sqliteopen*.apk 2>/dev/null | head -1)
+  fi
+  if [ -z "$apk" ]; then
+    echo "::warning::no sqlite open probe APK and it could not be built, so where the demo aborts stays unknown" | tee -a "$SHOTS/taps.txt"
+    return 0
+  fi
+  install_strict "$apk" dev.ruu.sqliteopen || return 0
+  launch dev.ruu.sqliteopen program
+  if wait_for_log dev.ruu.sqliteopen "sqlite open probe (PASS|FAIL)" 45; then
+    seen=$(adb logcat -d -s ruu:I 2>/dev/null | grep -F 'sqlite open probe' | tail -5)
+    case "$seen" in
+      *"sqlite open probe PASS"*) echo "sqlite open probe: open and close work on the device, so the demo's abort is after the open" | tee -a "$SHOTS/taps.txt" ;;
+      *) echo "::error::sqlite open probe reported a failure: $(printf '%s' "$seen" | tr '\n' ' ')" | tee -a "$SHOTS/taps.txt" ;;
+    esac
+  else
+    echo "::error::INCONCLUSIVE sqlite open probe: it printed no verdict in 45 s, so the abort is at or before sqlite::open and the demo's own lines can never appear" | tee -a "$SHOTS/taps.txt"
+    dump_state dev.ruu.sqliteopen sqlite-open-fail
+  fi
+  adb shell am force-stop dev.ruu.sqliteopen >/dev/null 2>&1 || true
+}
+
 sqlite_stage() {
   local apk
   apk=$(ls out/*sqlite*.apk 2>/dev/null | head -1)
@@ -570,6 +618,10 @@ sqlite_stage() {
     return 1
   fi
   install_strict "$apk" dev.ruu.sqlite
+  # The db file's state before the run, so "empty" is this run's doing and not last run's: an empty
+  # file that was already there says nothing about where the abort happened.
+  echo "== db state before" | tee -a "$SHOTS/sqlite.txt"
+  adb shell "run-as dev.ruu.sqlite ls -l files/ruu-roundtrip.db" 2>&1 | tr -d '\r' | tee -a "$SHOTS/sqlite.txt"
   launch dev.ruu.sqlite program
   if wait_for_log dev.ruu.sqlite "sqlite roundtrip(-abs)? PASS" 90; then
     echo "sqlite: write-then-read-back PASS on the device" | tee -a "$SHOTS/taps.txt"
@@ -578,6 +630,8 @@ sqlite_stage() {
     adb logcat -d -s ruu:I 2>/dev/null | grep -F 'sqlite roundtrip' | tail -20 | tee -a "$SHOTS/taps.txt"
   else
     echo "::error::sqlite round trip did not report PASS on the device" | tee -a "$SHOTS/taps.txt"
+    echo "== db state after" | tee -a "$SHOTS/sqlite.txt"
+    adb shell "run-as dev.ruu.sqlite ls -l files/ruu-roundtrip.db" 2>&1 | tr -d '\r' | tee -a "$SHOTS/sqlite.txt"
     dump_state dev.ruu.sqlite sqlite-fail
     FAILED=1
     return 1
@@ -585,6 +639,7 @@ sqlite_stage() {
   adb shell am force-stop dev.ruu.sqlite >/dev/null 2>&1 || true
 }
 
+sqlite_open_stage
 sqlite_stage
 
 # SYSTEM FONT ACCESS, ON THE DEVICE. The CJK fallback plan reads /system/fonts instead of bundling

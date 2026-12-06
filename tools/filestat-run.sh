@@ -95,16 +95,65 @@ done
   adb shell "run-as $PKG sh -c \"stat -c 'mode=%f nlink=%h size=%s' files/filestat-probe.txt\"" 2>&1 | tr -d '\r'
 } | tee -a "$SHOTS/filestat-stat.txt"
 
-if printf '%s\n' "$seen" | grep -qx 'filestat PASS'; then
+# Two of those are asserts, not records. toybox reads the kernel's own struct stat, so 81a4 for the
+# font and 41ed for the directory are the platform saying "a regular file" and "a directory". If the
+# runtime disagrees with that, the runtime is wrong and this run fails. The app's own file stays a
+# record: its mode depends on the umask the app runs under.
+toy_bad=0
+toy_file=$(adb shell "stat -c '%f' /system/fonts/Roboto-Regular.ttf" 2>/dev/null | tr -d '\r')
+toy_dir=$(adb shell "stat -c '%f' /system/fonts" 2>/dev/null | tr -d '\r')
+case "$toy_file" in
+  81a4) echo "platform: /system/fonts/Roboto-Regular.ttf is 81a4, a regular file with 0644" | tee -a "$SHOTS/taps.txt" ;;
+  *) echo "::error::platform stat says Roboto-Regular.ttf is '${toy_file:-unknown}', not 81a4, so this image does not hold the premise the is_file check rests on" | tee -a "$SHOTS/taps.txt"; toy_bad=1 ;;
+esac
+case "$toy_dir" in
+  41ed) echo "platform: /system/fonts is 41ed, a directory with 0755" | tee -a "$SHOTS/taps.txt" ;;
+  *) echo "::error::platform stat says /system/fonts is '${toy_dir:-unknown}', not 41ed, so this image does not hold the premise the is_dir check rests on" | tee -a "$SHOTS/taps.txt"; toy_bad=1 ;;
+esac
+if [ "$toy_bad" != 0 ]; then
+  adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+  exit 1
+fi
+
+# One matcher for every branch, and a self-test that runs before it is trusted. Run 47666263483 had the
+# PASS branch on `grep -qx 'filestat PASS'` - which requires the whole line to equal that string -
+# while the lines carry a logcat prefix and timestamp, so it could never match on any run, and the
+# FAIL branch used a substring and worked. Two paths that must agree disagreed, and the one that
+# could never match printed "fs::is_file on Android is UNPROVEN", a claim about the product made by a
+# defect in the checker. A matcher nobody has seen accept is exactly as dangerous as a gate nobody
+# has seen refuse.
+match_line() { # match_line <lines> <text> -> 0 when any line contains the text
+  printf '%s\n' "$1" | grep -qF -- "$2"
+}
+matcher_selftest() {
+  local bad=0
+  local prefixed='12-06 15:30:13.791  8799  8835 I ruu     : filestat PASS'
+  match_line "$prefixed" 'filestat PASS' || { echo "::error::matcher self-test: a prefixed PASS line was not found" >&2; bad=1; }
+  match_line 'filestat PASS' 'filestat PASS' || { echo "::error::matcher self-test: a bare PASS line was not found" >&2; bad=1; }
+  if match_line 'filestat FAIL is_file is false for a file this program just created' 'filestat PASS'; then
+    echo "::error::matcher self-test: a FAIL line matched PASS" >&2; bad=1
+  fi
+  if match_line 'no filestat line here at all' 'filestat PASS'; then
+    echo "::error::matcher self-test: unrelated text matched PASS" >&2; bad=1
+  fi
+  if [ "$bad" != 0 ]; then
+    echo "::error::the filestat matcher cannot be trusted, so nothing below it can be" | tee -a "$SHOTS/taps.txt"
+    exit 1
+  fi
+  echo "matcher self-test: prefixed, bare, FAIL and unrelated lines all answer correctly" | tee -a "$SHOTS/taps.txt"
+}
+matcher_selftest
+
+if match_line "$seen" 'filestat PASS'; then
   echo "filestat: is_file, is_dir, exists and size answer correctly on this runtime" | tee -a "$SHOTS/taps.txt"
   adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
   exit 0
 fi
 
-if printf '%s\n' "$seen" | grep -q 'filestat FAIL'; then
+if match_line "$seen" 'filestat FAIL'; then
   echo "::error::filestat reported FAIL: the runtime's file system answers are wrong on this Android" | tee -a "$SHOTS/taps.txt"
 else
-  echo "::error::filestat never reported: fs::is_file on Android is UNPROVEN" | tee -a "$SHOTS/taps.txt"
+  echo "::error::filestat never reported: no PASS and no FAIL line reached this script, so is_file on Android is UNPROVEN" | tee -a "$SHOTS/taps.txt"
 fi
 {
   echo "== filestat failure state"
