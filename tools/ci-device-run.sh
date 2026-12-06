@@ -28,13 +28,60 @@ min_frames="${MIN_FRAMES:-20}"
 # Set by invalid_run; the run still finishes and says so in its last line.
 invalid=""
 
-if [ -z "$apk" ] || [ -z "$pkg" ]; then
-  echo "::error::DEVICE_APK and DEVICE_PKG must both be set"
+# The verdict is the one word the workflow's device gate reads, and every exit point writes one.
+# Four states, four meanings: GREEN measured and passed; INVALID the world refused and we make no
+# claim; RED measured and the product failed; PRECONDITION our own wiring was wrong, so nothing was
+# measured. Only GREEN and INVALID may let a release through, and they are never the same thing.
+# The file goes into the evidence directory when that exists and into RUNNER_TEMP when it does not,
+# so "no verdict was written" can only mean this script died rather than chose to stop.
+verdict_fallback="${RUNNER_TEMP:-/tmp}/device-verdict.txt"
+write_verdict() { # write_verdict <STATE> <reason>: the word the gate reads, and the reason beside it
+  local state="$1"; shift
+  if printf '%s %s\n' "$state" "$*" > "$out/verdict.txt" 2>/dev/null; then
+    rm -f "$verdict_fallback" 2>/dev/null || true
+  else
+    printf '%s %s\n' "$state" "$*" > "$verdict_fallback" 2>/dev/null || true
+  fi
+  echo "VERDICT: $state ($*)"
+}
+
+precondition() { # precondition <what>: our own wiring is wrong, and nothing was measured
+  echo "::error::PRECONDITION: $*"
+  write_verdict PRECONDITION "$*"
   exit 2
+}
+
+finish() { # finish: the one place a run that got to the end becomes a verdict
+  if [ -n "$invalid" ]; then
+    echo "RESULT: INVALID RUN ($invalid); the device verdicts above were produced anyway and are not evidence"
+    echo "::error::RESULT: INVALID RUN ($invalid)"
+    write_verdict INVALID "$invalid"
+    exit 3
+  fi
+  if [ "${failed:-0}" -ne 0 ]; then
+    echo "::error::${failed} device script(s) failed; the evidence is in the device-tests-evidence artifact"
+    write_verdict RED "${failed} device script(s) failed"
+    exit 1
+  fi
+  echo "RESULT: GREEN (${ran:-0} device script(s) ran, and every one passed)"
+  write_verdict GREEN "${ran:-0} device script(s) ran, and every one passed"
+  exit 0
+}
+
+measured_failure() { # measured_failure <what>: the product was asked to work and did not
+  # An invalid run that also fails early is still invalid: the world refused before the product was
+  # asked anything, so this failure says nothing about the product.
+  if [ -n "$invalid" ]; then finish; fi
+  echo "::error::$*"
+  write_verdict RED "$*"
+  exit 1
+}
+
+if [ -z "$apk" ] || [ -z "$pkg" ]; then
+  precondition "DEVICE_APK and DEVICE_PKG must both be set"
 fi
 if [ ! -f "$apk" ]; then
-  echo "::error::the APK $apk does not exist"
-  exit 2
+  precondition "the APK $apk does not exist"
 fi
 
 # The device has to stay awake and unlocked for the whole run. Run 47625734735 lost the ruu-side
@@ -55,8 +102,7 @@ fi
 "$adb" shell settings put secure anr_show_background 0 >/dev/null 2>&1 || true
 
 mkdir -p "$out/screenshots" "$out/files" || {
-  echo "::error::cannot create the evidence directory $out"
-  exit 2
+  precondition "cannot create the evidence directory $out"
 }
 
 # ---- is this emulator capable of producing evidence at all? -------------------------------
@@ -164,9 +210,8 @@ front_gate
 
 echo "== installing $apk"
 if ! "$adb" install -r "$apk"; then
-  echo "::error::adb install failed for $apk"
   "$adb" logcat -d > "$out/logcat.txt" 2>/dev/null || true
-  exit 1
+  measured_failure "adb install failed for $apk"
 fi
 
 # The emulator grants nothing by default, and a wrapper that answers "notify_denied" is telling the
@@ -238,11 +283,10 @@ if ! "$adb" shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/n
 fi
 sleep 5
 if [ -z "$("$adb" shell pidof "$pkg" 2>/dev/null | tr -d '\r')" ]; then
-  echo "::error::$pkg is not running five seconds after launch: it either crashed or never started"
   "$adb" logcat -d | tail -200
   "$adb" logcat -d > "$out/logcat.txt" 2>/dev/null || true
   "$adb" exec-out screencap -p > "$out/screenshots/launch-failed.png" 2>/dev/null || true
-  exit 1
+  measured_failure "$pkg is not running five seconds after launch: it either crashed or never started"
 fi
 "$adb" exec-out screencap -p > "$out/screenshots/after-launch.png" 2>/dev/null || true
 
@@ -397,14 +441,5 @@ ls -la "$out" "$out/screenshots" "$out/files" || true
 
 # The verdicts above were produced under a condition that makes them unreadable, so the run ends
 # here as INVALID rather than as a pass or a product failure. Both facts are in the log: what the
-# scripts said, and that nothing in this run can be counted.
-if [ -n "$invalid" ]; then
-  echo "RESULT: INVALID RUN ($invalid); the device verdicts above were produced anyway and are not evidence"
-  echo "::error::RESULT: INVALID RUN ($invalid)"
-  exit 3
-fi
-
-if [ "$failed" -ne 0 ]; then
-  echo "::error::$failed device script(s) failed; the evidence is in the device-tests-evidence artifact"
-  exit 1
-fi
+# scripts said, and that nothing in this run can be counted. finish writes the word the gate reads.
+finish

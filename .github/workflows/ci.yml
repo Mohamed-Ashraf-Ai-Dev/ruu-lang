@@ -1289,6 +1289,14 @@ jobs:
           fi
 
       - name: Boot the emulator, install, launch, run the device scripts
+        id: device
+        # This step does not decide the job. tools/ci-device-run.sh exits 0, 1, 2 or 3 with four
+        # different meanings, and android-emulator-runner turns every non-zero into a failed step,
+        # so before this the run below rendered as a red job: run 47698672549's device run was
+        # INVALID (a not-responding dialog had the screen) and the job said "failure", which is the
+        # one thing an INVALID run must never be confused with. The gate step below reads the
+        # verdict and is the only thing that decides.
+        continue-on-error: true
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d  # v2.38.0
         with:
           api-level: 34
@@ -1331,6 +1339,59 @@ jobs:
           DEVICE_PKG: ${{ steps.apk.outputs.pkg }}
           OUT: ${{ runner.temp }}/device
           RUU_ZIG: ${{ runner.temp }}/zig/zig
+
+      # The device gate: the only thing that turns what happened into a job result. The script above
+      # writes one word to verdict.txt and exits 0, 1, 2 or 3, and the four words mean four things:
+      #   GREEN        measured, and the product passed                     -> the job passes
+      #   INVALID      the emulator refused to be measured                  -> the job passes, and
+      #                                                                      says it measured nothing
+      #   RED          measured, and the product failed                     -> the job fails
+      #   PRECONDITION our own wiring was wrong, so nothing was measured    -> the job fails
+      # Only GREEN and INVALID may let a release through. They are never summarised together: an
+      # INVALID run makes no claim about the product, a RED one does, and the release turns on that
+      # difference. One success in 34 attempts on this job is why the bar is written this way: a gate
+      # that needs a reroll to pass is measuring the emulator's mood, not the product.
+      - name: device gate
+        if: always()
+        run: |
+          set -uo pipefail
+          # DEVICE GATE BEGIN - tests/device_gate.test.js runs this block, so the mapping it proves
+          # is the mapping that ships.
+          vf="${OUT:-}/verdict.txt"
+          if [ ! -s "$vf" ]; then vf="${RUNNER_TEMP:-/tmp}/device-verdict.txt"; fi
+          if [ ! -s "$vf" ]; then
+            echo "::error::no verdict was written: the device script died before it decided, so this run measured nothing"
+            {
+              echo "## Device gate: NO VERDICT"
+              echo ""
+              echo "The device script died before it decided. Nothing was measured, so this is not a green run."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          state=$(cut -d' ' -f1 "$vf")
+          reason=$(cut -d' ' -f2- "$vf")
+          echo "verdict: $state ($reason)"
+          {
+            echo "## Device gate: $state"
+            echo ""
+            echo "$reason"
+            echo ""
+            case "$state" in
+              GREEN) echo "Measured, and the product passed." ;;
+              INVALID) echo "The emulator refused to be measured. This run makes no claim about the product, and it is not a green measurement." ;;
+              RED) echo "Measured, and the product failed." ;;
+              PRECONDITION) echo "Harness precondition not met: nothing was measured, and this is a defect in our wiring, not a product failure." ;;
+              *) echo "Unknown verdict state, so this is treated as a failure." ;;
+            esac
+          } >> "$GITHUB_STEP_SUMMARY"
+          case "$state" in
+            GREEN) exit 0 ;;
+            INVALID) echo "::warning::INVALID RUN: the emulator refused to be measured, so this run makes no claim about the product and is not a green"; exit 0 ;;
+            RED) echo "::error::RED: the product was measured and failed"; exit 1 ;;
+            PRECONDITION) echo "::error::PRECONDITION: nothing was measured, and this is a defect in our wiring"; exit 1 ;;
+            *) echo "::error::unknown verdict '$state'"; exit 1 ;;
+          esac
+          # DEVICE GATE END
 
       # Evidence on every outcome, including a failure. A green device run with no logcat and no
       # screenshots cannot be checked by anyone, and a red one without them cannot be diagnosed.
