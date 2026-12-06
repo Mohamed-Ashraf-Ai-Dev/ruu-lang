@@ -869,6 +869,57 @@ jobs:
   # discovered from examples/*/ruu.json, so a new example is covered the moment it lands and a
   # deleted one cannot leave a stale entry behind. Every example is attempted even after one
   # fails, and the job fails at the end with the whole table, so one break cannot hide the others.
+  # The android surface - manifest writers, APK and AAB builders, the package rule, the lifecycle
+  # and surface suites - runs on every push here, because the only job that carried it is `test`,
+  # which is gated on workflow_dispatch and schedule. That left a regression introduced at 08:00
+  # to be found by the 03:00 nightly, and a nightly nobody is watching is the same as no run for
+  # the person who pushed. This job is deliberately small: 133 tests, no device, no emulator.
+  #
+  # It fails on a skip. The gate reads the same tests/skip-allowlist.txt as every other lane, and
+  # the 28 zig-dependent tests are not on that list on purpose: if RUU_ZIG or RUU_SHIMENV goes
+  # missing, this job turns red instead of reporting a green run that exercised nothing.
+  android-tests:
+    name: android surface (push)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # zig on PATH, RUU_ZIG and RUU_NDK exported, and the vendored archives built for both
+      # Android ABIs - the same action the example-compile job uses, so there is one toolchain.
+      - uses: ./.github/actions/android-toolchain
+
+      # The three suites that say "set RUU_ZIG and RUU_SHIMENV" link this host shim, and the
+      # action does not build it. -mcpu=baseline for the same reason the other lanes do it: an
+      # archive built for this machine's CPU dies with SIGILL on one without it.
+      - name: Build the font shim these suites link
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/shim"
+          "$HOME/zig/zig" cc -O2 -mcpu=baseline -c fb/shim_env.c -o "$RUNNER_TEMP/shim/shim_env.o"
+          ar rcs "$RUNNER_TEMP/shim/libshimenv.a" "$RUNNER_TEMP/shim/shim_env.o"
+          ls -l "$RUNNER_TEMP/shim/libshimenv.a"
+          echo "RUU_SHIMENV=$RUNNER_TEMP/shim/libshimenv.a" >> "$GITHUB_ENV"
+
+      # apk_wrapper_dex also runs in the bridge job, which needs the JDK for the harness anyway.
+      # Two lanes running one cheap test is deliberate: it is the check that the dex every APK
+      # copies was built from the Java in the tree, and it is the one that fails silently.
+      - name: Android surface tests
+        run: |
+          set -o pipefail
+          node --test --test-reporter=tap \
+            tests/android_*.test.js tests/apk_*.test.js tests/aab_*.test.js \
+            2>&1 | tee "$RUNNER_TEMP/android.tap"
+
+      # Not continue-on-error: a skip here is a failure, not a note.
+      - name: Skip gate
+        if: always()
+        run: node tools/skip-gate.mjs "$RUNNER_TEMP/android.tap"
+
   android-examples:
     name: every example compiles for android
     runs-on: ubuntu-latest

@@ -199,16 +199,21 @@ wait_rotate() {
   done
   return 1
 }
+# The boot value immediately before the rotation, not the literal boot=1. A run that already
+# restarted during the cold link is red on the assertion above, and comparing against a literal here
+# made this line blame the rotation for that restart: the 04:29 device log said "the rotation
+# restarted the program (boot=2)" while boot had gone 1 -> 2 at the VIEW intent, before any rotation.
+BOOT_BEFORE=$(app_report | grep '^boot=' | tail -1)
 ROT_START=$(display_rotation)
 "$ADB" shell settings put system user_rotation 1 >>"$LOG" 2>&1
 wait_rotate || true
 BOOT_NOW=$(app_report | grep '^boot=' | tail -1)
 ROT_NOW=$(display_rotation)
 say "display rotation: ${ROT_START:-unknown} before, ${ROT_NOW:-unknown} after user_rotation 1"
-if [ "$BOOT_NOW" = "boot=1" ]; then
-  pass "the program was not restarted by the rotation (boot=1)"
+if [ "$BOOT_NOW" = "$BOOT_BEFORE" ]; then
+  pass "the rotation did not restart the program ($BOOT_NOW before and after)"
 else
-  fail "the rotation restarted the program ($BOOT_NOW): main() ran again, which is what configChanges exists to prevent"
+  fail "the rotation restarted the program ($BOOT_BEFORE -> $BOOT_NOW): main() ran again, which is what configChanges exists to prevent"
 fi
 if rotation_stuck "$ROT_START" "$ROT_NOW"; then
   # The display never rotated, so the app was never asked to resize. That is the emulator, not the
