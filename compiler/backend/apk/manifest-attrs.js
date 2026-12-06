@@ -123,3 +123,51 @@ export function queryIntents(usedChannels) {
   }
   return out;
 }
+
+// What Android requires of each element, checked against the resolved spec before either writer runs.
+//
+// The rule this exists for: an attribute that is missing is not a build error, an install error or a
+// warning - it is a refusal on a device, hours later, in a log nobody reads. BIND_JOB_SERVICE was
+// missing from the JobService in a manifest that "had" it (written out of resource-id order, see
+// axml.js), and the app could not schedule a job at all. So the requirements are written down here,
+// once, and the build refuses to package a manifest that breaks them.
+//
+// Only requirements the platform actually enforces are listed. android:label, android:icon and the
+// like are optional, and a spec that omits them is correct.
+export function manifestViolations(spec) {
+  const bad = [];
+  const perms = (spec.permissions || []).map(nameOf).filter(Boolean);
+  const has = (p) => perms.includes(p);
+  if (!spec.pkg) bad.push('<manifest> has no package');
+  if (!spec.activity) bad.push('<application> declares no activity');
+
+  for (const s of spec.services || []) {
+    const who = `<service ${s.name || '(no name)'}>`;
+    if (!s.name) { bad.push('a <service> has no android:name, so no component can ever bind it'); continue; }
+    if (s.exported === undefined) bad.push(`${who} has no android:exported (required from API 31)`);
+    // JobSchedulerService refuses to schedule a job whose service does not require BIND_JOB_SERVICE,
+    // and it reads that attribute out of the parsed manifest.
+    if (/JobService$/.test(s.name) && s.permission !== 'android.permission.BIND_JOB_SERVICE') {
+      bad.push(`${who} does not declare android:permission="android.permission.BIND_JOB_SERVICE", so every work_enqueue/work_periodic is refused with "does not require ... permission"`);
+    }
+    const type = s.foregroundServiceType | 0;
+    if (type) {
+      if (!has('android.permission.FOREGROUND_SERVICE')) bad.push(`${who} declares foregroundServiceType but the app does not hold android.permission.FOREGROUND_SERVICE`);
+      // dataSync is the type the wrapper's WorkService uses; from API 34 each type has its own
+      // permission and startForeground throws SecurityException without it.
+      if ((type & 1) && !has('android.permission.FOREGROUND_SERVICE_DATA_SYNC')) bad.push(`${who} is a dataSync foreground service but the app does not hold android.permission.FOREGROUND_SERVICE_DATA_SYNC`);
+    }
+  }
+
+  for (const r of spec.receivers || []) {
+    const who = `<receiver ${r.name || '(no name)'}>`;
+    if (!r.name) { bad.push('a <receiver> has no android:name, so it can never be delivered a broadcast'); continue; }
+    if ((r.actions || []).length && r.exported === undefined) bad.push(`${who} has an intent-filter but no android:exported (required from API 31)`);
+  }
+
+  // A program that reaches the network without INTERNET gets a SecurityException on the first call.
+  if (spec.network && !has('android.permission.INTERNET')) {
+    bad.push('the program calls net:: or android::http but the manifest has no android.permission.INTERNET');
+  }
+  return bad;
+}

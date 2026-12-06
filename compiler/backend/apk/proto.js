@@ -139,7 +139,11 @@ export function writeManifestPb(spec) {
       elem('action', [attr(ANDROID_NS, 'name', a, A_NAME, itemStr(a))])))];
     components.push(elem('receiver', rattrs, kids));
   }
-  const services = [...(spec.services || [])];
+  // Same rule as axml.js withJobService: an entry the spec already carries for the job service is
+  // completed, never left to shadow the wrapper's.
+  const services = (spec.services || []).map((v) => (v && v.name === JOB_SERVICE.name
+    ? { ...v, exported: v.exported ?? JOB_SERVICE.exported, permission: JOB_SERVICE.permission }
+    : v));
   if (!services.some((v) => v.name === JOB_SERVICE.name)) services.push(JOB_SERVICE);
   for (const v of services) {
     const sattrs = [

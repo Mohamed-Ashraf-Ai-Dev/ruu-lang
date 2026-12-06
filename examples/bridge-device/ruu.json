@@ -16,7 +16,8 @@
     "android.permission.RECORD_AUDIO",
     "android.permission.RECEIVE_BOOT_COMPLETED",
     "android.permission.ACCESS_FINE_LOCATION",
-    "android.permission.VIBRATE"
+    "android.permission.VIBRATE",
+    "android.permission.ACCESS_NETWORK_STATE"
   ],
   "modules": ["../../engine/gpu"]
 }

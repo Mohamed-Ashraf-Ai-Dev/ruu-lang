@@ -12,7 +12,7 @@ import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, scryptS
 import { writeZip } from './zip.js';
 import { signApkV2, makeSelfSignedCert, generateRsaKey } from './sign.js';
 import { writeManifest, writeArsc, CONFIG_CHANGES_ROTATION } from './axml.js';
-import { softInputMode } from './manifest-attrs.js';
+import { softInputMode, manifestViolations, hasPermission } from './manifest-attrs.js';
 import { resolve } from 'node:path';
 import { blank } from '../../audit/native-use.js';
 import { writeManifestPb, writeResourcesPb, bundleConfigPb } from './proto.js';
@@ -134,6 +134,35 @@ export function channelUses(modules) {
     }
   }
   return used;
+}
+
+// The network entry points a program can reach by name: Ruu's own net:: (http, sockets, dns) and
+// the wrapper's android::http_get/http_post. Both end in a socket on the phone, and a socket without
+// INTERNET is a SecurityException at run time, so the permission follows this scan the same way a
+// channel's permissions follow channelUses.
+const NET_RE = /\bnet::[a-z_]+|\bandroid::http_(?:get|post)\b/;
+export function networkUses(modules) {
+  for (const m of modules.values()) {
+    if (!m.file) continue;
+    const abs = resolve(m.file);
+    if (abs.startsWith(STDRUU)) continue;
+    let src;
+    try { src = readFileSync(abs, 'utf8'); } catch { continue; }
+    if (NET_RE.test(blank(src))) return true;
+  }
+  return false;
+}
+
+// The manifest's permission list: what the project asked for, plus what the program's own calls
+// need. INTERNET is added here rather than left to the author, because the failure it prevents is a
+// run-time SecurityException with nothing at build time to show for it.
+export function manifestPermissions(userPerms, channelPerms, network, log) {
+  const out = [...new Set([...(userPerms || []), ...(channelPerms || [])])];
+  if (network && !hasPermission(out, 'android.permission.INTERNET')) {
+    out.push('android.permission.INTERNET');
+    log?.('manifest: android.permission.INTERNET (this program calls net:: or android::http)');
+  }
+  return out;
 }
 
 // The manifest additions for a set of used channel functions: permissions, receivers, services,
@@ -384,6 +413,9 @@ export function manifestSpec(raw) {
     // Which channels the program can reach; manifest-attrs.js turns that into <queries><intent> and
     // <uses-feature> entries.
     channels: raw.channels ?? [],
+    // Whether the program reaches the network by name (net::, android::http); manifestViolations
+    // uses it to insist on INTERNET.
+    network: !!raw.network,
     allowBackup: raw.allowBackup,
     largeHeap: raw.largeHeap,
     windowSoftInputMode: raw.windowSoftInputMode,
@@ -484,7 +516,8 @@ export async function buildAndroid(opts) {
   // manifest declares. An app that never sets an alarm ships without an alarm permission.
   const used = channelUses(programModules);
   const needs = wrapperNeeds(used);
-  const allPerms = [...new Set([...permissions, ...needs.permissions])];
+  const network = networkUses(programModules);
+  const allPerms = manifestPermissions(permissions, needs.permissions, network, log);
   if (needs.permissions.length) log?.(`manifest: ${needs.permissions.join(', ')} (from the channel calls this program can reach)`);
   // A name the platform does not define is not a permission: it is never granted, never listed in
   // settings, and it fails neither the build nor the install, so the app just quietly lacks the
@@ -503,7 +536,7 @@ export async function buildAndroid(opts) {
   if (openQueries.length) log?.(`manifest: <queries> ${openQueries.join(', ')}`);
   const spec = manifestSpec({
     pkg, versionCode, versionName, label: label ?? pkg, iconPath, fullscreen, orientation, minSdk, targetSdk,
-    permissions: allPerms, receivers: needs.receivers, services: needs.services,
+    permissions: allPerms, receivers: needs.receivers, services: needs.services, network,
     // The three opt-in attributes: accepted by the CLI and by ruu.json since they were added, and
     // dropped here until the AAB audit, so neither output carried them and nothing said so.
     allowBackup, largeHeap, windowSoftInputMode,
@@ -518,6 +551,11 @@ export async function buildAndroid(opts) {
   // The same resolved spec goes to both writers: buildAab used to get the unresolved one, so a
   // release bundle carried debuggable=true while the APK of the same project did not.
   const resolved = { ...spec, debuggable: type === 'debug-apk' };
+  // Refuse to package a manifest the platform will refuse to honour. Every entry here is a failure
+  // that would otherwise surface on a phone: a job that never schedules, a socket that throws, a
+  // foreground service that cannot start.
+  const bad = manifestViolations(resolved);
+  if (bad.length) throw new Error(`the generated manifest would not work on a device:\n  ${bad.join('\n  ')}`);
   const manifest = writeManifest(resolved);
 
   if (type === 'release-aab') return buildAab({ spec: resolved, iconPath, fullBleed, gate, dex, sos: soFiles, keystorePath, keyAlias, passFile, outDir, log });

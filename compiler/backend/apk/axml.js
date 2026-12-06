@@ -83,7 +83,12 @@ const LAUNCH_MODE_SINGLE_TOP = 1;
 // app's): the manifest names it fully qualified, so --package does not touch it.
 export const JOB_SERVICE = { name: 'dev.ruu.app0.RuuJobService', exported: false, permission: 'android.permission.BIND_JOB_SERVICE' };
 export function withJobService(services) {
-  const out = [...(services || [])];
+  // An entry for the same service that the spec already carries is not a reason to skip the
+  // wrapper's: skipping it is how a hand-written entry without the permission used to win, and a
+  // JobService without BIND_JOB_SERVICE is a job that can never be scheduled.
+  const out = (services || []).map((v) => (v && v.name === JOB_SERVICE.name
+    ? { ...v, exported: v.exported ?? JOB_SERVICE.exported, permission: JOB_SERVICE.permission }
+    : v));
   if (!out.some((v) => v.name === JOB_SERVICE.name)) out.push(JOB_SERVICE);
   return out;
 }
@@ -158,13 +163,20 @@ export function writeManifest(spec) {
 
   const A = (n, raw, type, data) => attr(j(ANDROID), j(n), raw, type, data);
   const chunks = [];
+  // aapt writes attributes in ascending resource-id order, and Android's AXML reader binary-searches
+  // that order: an attribute written out of order is present in the file and invisible to
+  // PackageParser. This is not cosmetic - the JobService's android:permission (0x01010006) used to
+  // be written after android:exported (0x01010010), and a device then reported the service as
+  // requiring no permission at all while the manifest plainly contained it.
+  const resIdOf = (a) => { const k = a.readUInt32LE(4); return k < resMapIds.length ? resMapIds[k] : 0xffffffff; };
+  const el = (nameIdx, attrs, nsIdx) => startEl(nameIdx, [...attrs].sort((x, y) => resIdOf(x) - resIdOf(y)), nsIdx);
   chunks.push(Buffer.concat([chunkHeader(0x0100, 16, 24), u32(0xffffffff), u32(0xffffffff), u32(j(ANDROID)), u32(j(ANDROID))])); // start ns
-  chunks.push(startEl(j('manifest'), [
+  chunks.push(el(j('manifest'), [
     attr(0xffffffff, j('package'), j(spec.pkg), T_STRING, j(spec.pkg)),
     A('versionCode', 0xffffffff, T_INT_DEC, spec.versionCode),
     A('versionName', j(spec.versionName), T_STRING, j(spec.versionName)),
   ]));
-  chunks.push(startEl(j('uses-sdk'), [
+  chunks.push(el(j('uses-sdk'), [
     A('minSdkVersion', 0xffffffff, T_INT_DEC, spec.minSdk ?? 24),
     A('targetSdkVersion', 0xffffffff, T_INT_DEC, spec.targetSdk ?? 35),
   ]));
@@ -173,7 +185,7 @@ export function writeManifest(spec) {
     const pattrs = [A('name', j(p.name), T_STRING, j(p.name))];
     // Ascending resource id: name (0x01010003) before maxSdkVersion (0x01010271), as aapt2 writes them.
     if (p.maxSdkVersion !== undefined) pattrs.push(A('maxSdkVersion', 0xffffffff, T_INT_DEC, p.maxSdkVersion));
-    chunks.push(startEl(j('uses-permission'), pattrs));
+    chunks.push(el(j('uses-permission'), pattrs));
     chunks.push(endEl(j('uses-permission')));
   }
   // <queries>: the packages this app may look up. Without it Android 11+ filters package visibility,
@@ -183,22 +195,22 @@ export function writeManifest(spec) {
   // honest limit is that open_app fails for it (docs/ANDROID_PLATFORM.md says so).
   const qIntents = spec.queryIntents ?? queryIntents(spec.channels);
   if ((spec.queries && spec.queries.length) || qIntents.length) {
-    chunks.push(startEl(j('queries'), []));
+    chunks.push(el(j('queries'), []));
     for (const q of (spec.queries || [])) {
-      chunks.push(startEl(j('package'), [A('name', j(q), T_STRING, j(q))]));
+      chunks.push(el(j('package'), [A('name', j(q), T_STRING, j(q))]));
       chunks.push(endEl(j('package')));
     }
     // Implicit intents the wrapper fires resolve through the same visibility rules, so they are
     // declared here too (manifest-attrs.js says which ones and why).
     for (const qi of qIntents) {
-      chunks.push(startEl(j('intent'), []));
-      chunks.push(startEl(j('action'), [A('name', j(qi.action), T_STRING, j(qi.action))]));
+      chunks.push(el(j('intent'), []));
+      chunks.push(el(j('action'), [A('name', j(qi.action), T_STRING, j(qi.action))]));
       chunks.push(endEl(j('action')));
       if (qi.scheme || qi.mimeType) {
         const dattrs = [];
         if (qi.scheme) dattrs.push(A('scheme', j(qi.scheme), T_STRING, j(qi.scheme)));
         if (qi.mimeType) dattrs.push(A('mimeType', j(qi.mimeType), T_STRING, j(qi.mimeType)));
-        chunks.push(startEl(j('data'), dattrs));
+        chunks.push(el(j('data'), dattrs));
         chunks.push(endEl(j('data')));
       }
       chunks.push(endEl(j('intent')));
@@ -208,7 +220,7 @@ export function writeManifest(spec) {
   // <uses-feature required="false">: what a declared permission implies the app needs, said out loud
   // so Play does not filter the listing down to devices that have the hardware.
   for (const f of (spec.features ?? usesFeatures(spec.permissions))) {
-    chunks.push(startEl(j('uses-feature'), [
+    chunks.push(el(j('uses-feature'), [
       A('name', j(f), T_STRING, j(f)),
       A('required', 0xffffffff, T_INT_BOOL, 0),
     ]));
@@ -230,7 +242,7 @@ export function writeManifest(spec) {
   // debuggable=true so `adb shell run-as <pkg>` works: it is the only way to read the app's own
   // files (steps.txt, crash.txt, resp.txt) off a CI emulator. These are demo/test APKs.
 
-  chunks.push(startEl(j('application'), appAttrs));
+  chunks.push(el(j('application'), appAttrs));
   // Activity attributes in ascending attr-id order, the way aapt2 writes them.
   const actAttrs = [
     A('name', j(spec.activity), T_STRING, j(spec.activity)),
@@ -251,27 +263,27 @@ export function writeManifest(spec) {
   // gets surfaceChanged with the new size, which it publishes to Ruu as files/screen.txt.
   const cc = spec.configChanges ?? CONFIG_CHANGES_ROTATION;
   actAttrs.push(A('configChanges', 0xffffffff, T_INT_DEC, cc));
-  chunks.push(startEl(j('activity'), actAttrs));
-  chunks.push(startEl(j('intent-filter'), []));
-  chunks.push(startEl(j('action'), [A('name', j('android.intent.action.MAIN'), T_STRING, j('android.intent.action.MAIN'))]));
+  chunks.push(el(j('activity'), actAttrs));
+  chunks.push(el(j('intent-filter'), []));
+  chunks.push(el(j('action'), [A('name', j('android.intent.action.MAIN'), T_STRING, j('android.intent.action.MAIN'))]));
   chunks.push(endEl(j('action')));
-  chunks.push(startEl(j('category'), [A('name', j('android.intent.category.LAUNCHER'), T_STRING, j('android.intent.category.LAUNCHER'))]));
+  chunks.push(el(j('category'), [A('name', j('android.intent.category.LAUNCHER'), T_STRING, j('android.intent.category.LAUNCHER'))]));
   chunks.push(endEl(j('category')));
   chunks.push(endEl(j('intent-filter')));
   // Deep links: one VIEW filter per declared scheme. DEFAULT is what lets the system start the
   // activity for an implicit intent; BROWSABLE is what lets a link tapped in a browser reach it.
   for (const l of (spec.links || [])) {
-    chunks.push(startEl(j('intent-filter'), []));
-    chunks.push(startEl(j('action'), [A('name', j('android.intent.action.VIEW'), T_STRING, j('android.intent.action.VIEW'))]));
+    chunks.push(el(j('intent-filter'), []));
+    chunks.push(el(j('action'), [A('name', j('android.intent.action.VIEW'), T_STRING, j('android.intent.action.VIEW'))]));
     chunks.push(endEl(j('action')));
     for (const cat of ['android.intent.category.DEFAULT', 'android.intent.category.BROWSABLE']) {
-      chunks.push(startEl(j('category'), [A('name', j(cat), T_STRING, j(cat))]));
+      chunks.push(el(j('category'), [A('name', j(cat), T_STRING, j(cat))]));
       chunks.push(endEl(j('category')));
     }
     const dattrs = [A('scheme', j(l.scheme), T_STRING, j(l.scheme))];
     if (l.host) dattrs.push(A('host', j(l.host), T_STRING, j(l.host)));
     if (l.pathPrefix) dattrs.push(A('pathPrefix', j(l.pathPrefix), T_STRING, j(l.pathPrefix)));
-    chunks.push(startEl(j('data'), dattrs));
+    chunks.push(el(j('data'), dattrs));
     chunks.push(endEl(j('data')));
     chunks.push(endEl(j('intent-filter')));
   }
@@ -280,15 +292,15 @@ export function writeManifest(spec) {
   // from the build spec rather than hard-coded, so a service the wrapper does not implement is
   // never advertised: the wrapper's own set is passed by build_android.js.
   for (const r of (spec.receivers || [])) {
-    chunks.push(startEl(j('receiver'), [
+    chunks.push(el(j('receiver'), [
       A('name', j(r.name), T_STRING, j(r.name)),
       A('exported', 0xffffffff, T_INT_BOOL, r.exported ? 0xffffffff : 0),
     ]));
     const acts = r.actions || [];
     if (acts.length > 0) {
-      chunks.push(startEl(j('intent-filter'), []));
+      chunks.push(el(j('intent-filter'), []));
       for (const a of acts) {
-        chunks.push(startEl(j('action'), [A('name', j(a), T_STRING, j(a))]));
+        chunks.push(el(j('action'), [A('name', j(a), T_STRING, j(a))]));
         chunks.push(endEl(j('action')));
       }
       chunks.push(endEl(j('intent-filter')));
@@ -305,7 +317,7 @@ export function writeManifest(spec) {
     // foregroundServiceType is a flags int: dataSync=1, mediaPlayback=2, mediaProjection=4,
     // phoneCall=8, location=16, connectedDevice=32, mediaCapture=128, microphone=256, camera=64.
     if (v.foregroundServiceType) attrs.push(A('foregroundServiceType', 0xffffffff, T_INT_DEC, v.foregroundServiceType));
-    chunks.push(startEl(j('service'), attrs));
+    chunks.push(el(j('service'), attrs));
     chunks.push(endEl(j('service')));
   }
   chunks.push(endEl(j('application')));
