@@ -27,6 +27,32 @@ cases, which is where a compiler change usually shows up first. Everything else 
 All three workflows cancel a superseded run (`concurrency` with `cancel-in-progress`) and every
 job has a `timeout-minutes`, so a hung job cannot hold a queue slot for an hour.
 
+## Two rules a check has to obey
+
+Both of these came out of run
+[47645804063](https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang/actions/runs/47645804063) - the Ruu
+push job - and both are cheap to state and expensive to learn:
+
+**A check must fail when the thing it checks is absent.** That run's AVD step ran `avdmanager
+create avd`, printed no "AVD created" line and no error, and reported success, because nothing in
+it looked at the result. The emulator then exited with `Unknown AVD name [emu]` and the boot loop
+spent twenty minutes polling for a device that could never appear. Every step that creates,
+downloads or extracts something now ends by using it: the emulator is asked `-list-avds` for its
+AVD, an installed toolchain is asked its version, a downloaded archive is hashed or unpacked and
+listed. `avdmanager list avd` is not a check: it prints what it finds and exits 0 either way.
+
+**A bound must be in the unit it claims.** The same job's boot loop counted 300 iterations and
+called that "20 minutes". Each iteration was a `timeout 10 adb` call plus a four second sleep, so
+the real bound was up to seventy minutes, and the job's own 45-minute timeout would have killed it
+before the `if: always()` evidence upload ran. Bounds are written in seconds of wall clock
+(`$SECONDS`), the job timeout sits above the loop bound so the upload always runs, and any loop
+that waits on a process also checks that the process is still alive.
+
+`tools/ci-audit.sh` finds candidates for the first rule: it flags a step that downloads, extracts,
+installs, creates an AVD or backgrounds a process when nothing later in that step looks at the
+result. It is a crude pattern match whose hits must be read by hand, and it is in the tree so the
+sweep does not have to be repeated from scratch next time.
+
 ## What "emulator-confirmed" means
 
 The emulator workflows are the only automated check that an APK starts and draws. They are
