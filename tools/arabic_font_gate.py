@@ -494,6 +494,7 @@ def check(font, ref_p, our_p, want=None):
     per_lookup = {}
     stats, fails, unverified = {}, {}, {}
     seq_bad, ybad, disputed, checked = [], [], [], 0
+    cursive_skipped = []   # (string, child, parent): a cursive pair the anchor test cannot see
     for i in sorted(ref_p):
         if i not in our_p: continue
         ref_gids = [t[0] for t in ref_p[i]]
@@ -510,7 +511,13 @@ def check(font, ref_p, our_p, want=None):
             checked += 1
             if k in a['cursive']:
                 par, ex, en = a['cursive'][k]
-                if par != k - 1: continue
+                if par != k - 1:
+                    # The anchor test joins a glyph to the one before it, so a pair whose parent is
+                    # not the previous glyph is not judged here. Dropping it silently made a corpus
+                    # with none of them indistinguishable from a model that lost them: it is
+                    # counted, printed even when zero, and it turns the verdict into "not judged".
+                    cursive_skipped.append((i, k, par))
+                    continue
                 def meet(pos, conv):
                     return (conv(pos[par][1]) + ex[0], -conv(pos[par][2]) + ex[1],
                             conv(pos[k][1]) + en[0], -conv(pos[k][2]) + en[1])
@@ -584,7 +591,8 @@ def check(font, ref_p, our_p, want=None):
                 fails.setdefault(g, []).append(
                     (i, k, 'y: font %+.1f u, build %+.1f u' % (a['y'][k], our_y)))
     return dict(stats=stats, fails=fails, unverified=unverified, seq_bad=seq_bad,
-                ybad=ybad, disputed=disputed, checked=checked, u=u, per_lookup=per_lookup)
+                ybad=ybad, disputed=disputed, checked=checked, u=u, per_lookup=per_lookup,
+                cursive_skipped=cursive_skipped)
 
 
 def synth_dump(font, our_p, skip=()):
@@ -826,6 +834,9 @@ def main():
     print('glyph sequences differing from the reference: %d%s'
           % (len(res['seq_bad']), (' ' + str(res['seq_bad'][:8]) + '...') if res['seq_bad'] else ''))
     print('positions judged: %d' % res['checked'])
+    print('cursive pairs skipped, parent not previous: %d' % len(res['cursive_skipped']))
+    for r in res['cursive_skipped'][:20]:
+        print('   string %-4d glyph %-3d parent %-3d not judged' % r)
     print('')
     stats, fails, unverified = res['stats'], res['fails'], res['unverified']
     print('%-15s %9s %9s %9s  %s' % ('group', 'positions', 'match', 'fail', 'verdict'))
@@ -893,6 +904,12 @@ def main():
         print('GATE: PASS - every lookup group matches the font' +
               (' (%d positions unverified, build agrees with HB there)' % unv if unv else ''))
         code = 0 if unv == 0 else 2
+        if res['cursive_skipped'] and code == 0:
+            # Exit 2 is the gate's own word for "these positions are not judged". An unbounded
+            # exclusion has to be a red job, not a green one: a pass over a subset is not a pass.
+            print('GATE: %d cursive pairs were not judged, so this is a pass over a subset'
+                  % len(res['cursive_skipped']))
+            code = 2
     else:
         print('GATE: FAIL - %d position failures, %d sequence differences, %d y offsets, '
               '%d disputed positions'
