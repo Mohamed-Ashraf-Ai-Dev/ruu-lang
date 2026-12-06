@@ -371,9 +371,14 @@ Errors are mapped to stable codes: `fs::not_found`, `fs::exists`, `fs::not_a_dir
 every path is resolved inside that root and `..` cannot climb out (`fs::outside_root`);
 without a root, paths behave like any other program's.
 
-Under the CLI, `ruu run` and `ruu test` set that root to the directory of the program being
-run. A built artifact is relocatable and confines `fs::` to the working directory it is started
-in, unless `--fs-root=<dir>` bakes another root in at build time (`RUU_FS_ROOT` overrides it at
+Under the CLI, `ruu run` and `ruu test` set that root to the working directory you invoke them
+from, not the directory the program lives in: `ruu run ~/Downloads/thing/main.ruu` from your home
+gives `fs::` your home directory. That is deliberate - it is what a built artifact does, and it
+makes a program behave the same from source and from a shipped binary - but it means the way to
+bound a program you did not write is to invoke it from a small directory. `fs::` is one
+capability, not a sandbox: `os::`, `net::` and the rest are gated separately. A built artifact is
+relocatable and confines `fs::` to the working directory it is started in, unless
+`--fs-root=<dir>` bakes another root in at build time (`RUU_FS_ROOT` overrides it at
 runtime). All three modes accept `--fs-root=<dir>`, which
 replaces the root, and `--fs-open`, which lifts the confinement so relative paths resolve
 against the working directory. A path that leaves the root is `fs::outside_root`, and
