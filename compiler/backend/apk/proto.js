@@ -58,6 +58,8 @@ const A_SCREEN_ORIENTATION = 0x0101001e;
 const A_CONFIG_CHANGES = 0x0101001f, A_LAUNCH_MODE = 0x0101001d;
 const A_PERMISSION = 0x01010006;
 const A_SCHEME = 0x01010027, A_HOST = 0x01010028, A_PATH_PREFIX = 0x0101002b, A_MIME_TYPE = 0x01010026;
+// android:resource, on <meta-data>: how a widget receiver points at its AppWidgetProviderInfo.
+const A_RESOURCE = 0x01010025;
 // Same rotation set as axml.js: the activity handles these itself instead of being recreated.
 const CONFIG_CHANGES_ROTATION = 0x0080 | 0x0020 | 0x0100 | 0x0400 | 0x0800;
 // The wrapper's JobScheduler service, declared in every app; see axml.js JOB_SERVICE.
@@ -149,6 +151,15 @@ export function writeManifestPb(spec) {
     const acts = r.actions || [];
     const kids = acts.length === 0 ? [] : [elem('intent-filter', [], acts.map((a) =>
       elem('action', [attr(ANDROID_NS, 'name', a, A_NAME, itemStr(a))])))];
+    // <meta-data android:name android:resource>, exactly as axml.js writes it for the APK. A widget
+    // receiver without it is a receiver the launcher cannot describe, so the widget never appears -
+    // and the bundle used to drop it while the APK carried it, which bundletool's own output showed
+    // as a manifest with the receiver and no provider pointer.
+    for (const m of (r.metaData || [])) {
+      const mattrs = [attr(ANDROID_NS, 'name', m.name, A_NAME, itemStr(m.name))];
+      if (m.resourceId !== undefined) mattrs.push(attr(ANDROID_NS, 'resource', String(m.resourceId), A_RESOURCE, itemPrimInt(m.resourceId)));
+      kids.push(elem('meta-data', mattrs));
+    }
     components.push(elem('receiver', rattrs, kids));
   }
   // Same rule as axml.js withJobService: an entry the spec already carries for the job service is
@@ -190,7 +201,8 @@ export function writeManifestPb(spec) {
   return lf(1, manifest); // XmlNode{element}
 }
 
-// Proto resources.pb (ResourceTable). entries: [{ name, path, type:'mipmap', density }]
+// Proto resources.pb (ResourceTable). entries: [{ name, path, type, density, fileType }] for a file,
+// or [{ name, type, idEntry: true }] for an id. fileType: 1 = PNG, 2 = compiled XML.
 // ids: package 0x7f, type id 1, entry id = index.
 export function writeResourcesPb(pkgName, entries, toolName) {
   const types = new Map(); // type name -> { id, entries: [] }
@@ -202,8 +214,14 @@ export function writeResourcesPb(pkgName, entries, toolName) {
   for (const [tname, t] of types) {
     const entryMsgs = t.entries.map((e, i) => {
       const config = e.density ? vf(18, e.density) : Buffer.alloc(0);       // Configuration.density
-      const fileRef = Buffer.concat([sf(1, e.path), vf(2, 1)]);             // FileReference{path, type=PNG}
-      const value = lf(4, lf(5, fileRef));                                  // Value{item{file}}
+      // Item is a oneof: file = 5, id = 6. A file resource carries the path and its FileReference type
+      // (PNG = 1, BINARY_XML = 2 - a layout or an AppWidgetProviderInfo is compiled XML, and saying PNG
+      // for one makes bundletool treat it as a bitmap). An id resource carries an empty Id message:
+      // nothing reads its value, what matters is that @id/name resolves to a number.
+      let item;
+      if (e.idEntry) item = lf(6, Buffer.alloc(0));
+      else item = lf(5, Buffer.concat([sf(1, e.path), vf(2, e.fileType ?? 1)]));
+      const value = lf(4, item);                                            // Value{item}
       const configValue = Buffer.concat([lf(1, config), lf(2, value)]);     // ConfigValue
       return Buffer.concat([lf(1, vf(1, i)), sf(2, e.name), lf(6, configValue)]); // Entry{id, name, config_value}
     });

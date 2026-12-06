@@ -186,3 +186,32 @@ test('the widget receiver reaches the APK manifest with its info resource, by id
   assert.equal(md.attrs.resource.type, T_REF, 'and it is a reference, not a string');
   assert.equal(md.attrs.resource.data, infoId, 'pointing at the AppWidgetProviderInfo the table holds');
 });
+
+// The bundle half. An APK's manifest and resources are one writer; the bundle's are another, and the
+// two drifted once already (the bundle's receivers dropped their meta-data while the APK's carried
+// it, which bundletool's own output showed as a receiver with no provider pointer). So the bundle
+// gets its own assertions rather than inheriting the APK's.
+import { writeManifestPb, writeResourcesPb } from '../compiler/backend/apk/proto.js';
+
+test('the bundle manifest carries the widget meta-data, and resources.pb carries the three entries', () => {
+  const entries = [{ type: 'mipmap', name: 'ic_launcher', path: 'res/mipmap-xxxhdpi/ic_launcher.png' }, ...widgetEntries()];
+  const { ids } = writeResourceTable('dev.ruu.wid', entries);
+  const infoId = ids.get(`xml/${WIDGET_INFO}`);
+  const pb = writeManifestPb({
+    pkg: 'dev.ruu.wid', versionCode: 1, versionName: '1.0', label: 'Wid', iconResId: 0,
+    activity: 'dev.ruu.app0.MainActivity', permissions: [],
+    receivers: [widgetReceiver(infoId)], services: [],
+  });
+  // Protobuf strings are length-prefixed UTF-8, so the names are findable in the bytes.
+  assert.ok(pb.includes(Buffer.from(WIDGET_META)), 'the meta-data name is in the bundle manifest');
+  assert.ok(pb.includes(Buffer.from(WIDGET_PROVIDER)), 'and so is the provider class');
+
+  const resPb = writeResourcesPb('dev.ruu.wid', [
+    { name: 'ic_launcher', type: 'mipmap', path: 'res/mipmap-xxxhdpi/ic_launcher.png', density: 640, fileType: 1 },
+    ...widgetEntries().map((e) => (e.path ? { name: e.name, type: e.type, path: e.path, fileType: 2 } : { name: e.name, type: e.type, idEntry: true })),
+  ], 'ruu');
+  assert.ok(resPb.includes(Buffer.from(`res/xml/${WIDGET_INFO}.xml`)), 'the provider info is a file resource in the bundle');
+  assert.ok(resPb.includes(Buffer.from(`res/layout/${WIDGET_LAYOUT}.xml`)), 'and so is the layout');
+  assert.ok(resPb.includes(Buffer.from(WIDGET_TEXT_ID)), 'the id entry is in the bundle table');
+  assert.ok(resPb.includes(Buffer.from('xml')) && resPb.includes(Buffer.from('layout')), 'the types are named as the table names them');
+});
