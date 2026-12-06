@@ -184,6 +184,9 @@ want() { # want <what> <substring> <got>
 section() { # section <what>: the header, plus which window is in front before anything is asserted
   say "-- $*"
   say "   in front: $(top_activity)"
+  # The verdict count when this stage starts, so a screenshot can require that the stage has already
+  # said something about itself before the picture is allowed to count as evidence for it.
+  SECTION_CHECKS=$CHECKS
   local fw; fw=$(focused_window)
   case "$fw" in
     ""|*"$PKG"*) ;;
@@ -206,6 +209,30 @@ shot() { # shot <name>
   if [ -s "$file" ] && [ -n "$prev" ] && [ -s "$prev" ] && cmp -s "$file" "$prev"; then
     fail "shot $1: byte-identical to $(basename "$prev"), so it shows nothing about this stage - the stage's own evidence had not appeared when it was taken"
   fi
+}
+
+# A stage's screenshot is only evidence of that stage once the stage has said something about itself
+# and the screen has actually moved. Both halves, in that order: the line proves the stage happened,
+# the picture proves what it looked like. shot() keeps its own compare against the previous file as
+# the backstop, because comparing only catches staleness when the screen differs from the last one.
+shot_when() { # shot_when <name>
+  local name=$1 i=0 prev probe
+  if [ "${CHECKS:-0}" -le "${SECTION_CHECKS:-0}" ]; then
+    fail "shot $name: this stage has not recorded a verdict yet, so a screenshot now would be the previous stage's screen"
+    return 0
+  fi
+  prev=$(ls "$OUT"/*.png 2>/dev/null | tail -1)
+  probe="$OUT/.probe.png"
+  while [ "$i" -lt 20 ]; do
+    "$ADB" exec-out screencap -p > "$probe" 2>/dev/null || true
+    if [ -s "$probe" ] && { [ -z "$prev" ] || ! cmp -s "$probe" "$prev"; }; then break; fi
+    sleep 0.5; i=$((i+1))
+  done
+  rm -f "$probe"
+  if [ "$i" -ge 20 ]; then
+    fail "shot $name: the screen never changed after this stage's verdict, so the picture is the previous stage's and not this one's"
+  fi
+  shot "$name"
 }
 
 want_check() { # want_check <name>: run this check at all?
@@ -672,7 +699,7 @@ if want_check immersive; then
   start_app || fail "immersive: the app did not start"
   want "immersive: on" "ok on" "$(req immersive on)"
   sleep 1
-  shot immersive
+  shot_when immersive
   # The bar change lands on the UI thread, and this rasteriser draws a frame every ~5 s (see the
   # frame time the job log prints), so a single read one second later measures the
   # rasteriser and not the wrapper. Poll for up to 20 s: the assertion is the same one, and only the
@@ -686,7 +713,7 @@ if want_check immersive; then
   want "immersive: state reads back on" "ok on" "$a"
   want "immersive: off" "ok off" "$(req immersive off)"
   sleep 1
-  shot immersive-off
+  shot_when immersive-off
 fi
 
 if want_check media; then
@@ -753,7 +780,7 @@ if want_check back; then
   "$ADB" shell input keyevent KEYCODE_BACK >/dev/null 2>&1
   sleep 1
   want "back: the second press increments" "2" "$(get back.txt)"
-  shot back-counted
+  shot_when back-counted
   a=$(req back_take off)
   want "back: giving it back" "ok off" "$a"
   "$ADB" shell input keyevent KEYCODE_BACK >/dev/null 2>&1
@@ -810,7 +837,7 @@ if want_check work; then
   esac
   a=$(req work_cancel "device-test")
   want "work: cancel" "ok" "$a"
-  shot work
+  shot_when work
       ;;
   esac
 fi
@@ -860,7 +887,7 @@ if want_check camera; then
       a=$(req camera_close)
       want "camera: close" "ok" "$a"
     fi
-    shot camera
+    shot_when camera
   fi
 fi
 
@@ -909,7 +936,7 @@ if want_check sensor; then
     error*) fail "sensor: an unknown kind is refused but the refusal does not list the kinds ($a)" ;;
     *) fail "sensor: an unknown kind was not refused ($a)" ;;
   esac
-  shot sensor
+  shot_when sensor
 fi
 
 if want_check battery; then
@@ -994,7 +1021,7 @@ if want_check notify; then
     *) fail "notify: post failed ($a)"; NID="" ;;
   esac
   sleep 1
-  shot notify
+  shot_when notify
   if [ -n "$NID" ]; then
     a=$(req notify "cancel|$NID")
     want "notify: cancel" "ok" "$a"
@@ -1006,7 +1033,7 @@ if want_check screen; then
   start_app || fail "screen: the app did not start"
   a=$(req screen_keep_on on)
   want "screen: on" "ok" "$a"
-  shot screen-on
+  shot_when screen-on
   a=$(req screen_keep_on off)
   want "screen: off" "ok" "$a"
   # The flag is on the window, so it has to be readable back: dumpsys reports it while it is set.
@@ -1108,7 +1135,7 @@ if want_check ruu_side; then
         done
         kill "$logcat_pid" >/dev/null 2>&1 || true
         wait "$logcat_pid" 2>/dev/null || true
-        shot ruu-side
+        shot_when ruu-side
         if [ -z "$got" ]; then
           tail3=$(grep -a " ruu " "$OUT/ruu-side-logcat.txt" 2>/dev/null | tail -3 | tr '\n' ' ')
           fail "ruu_side: the program never reached its last line in ${waited}s (logcat in $OUT/ruu-side-logcat.txt; last lines: ${tail3:-none})"
@@ -1275,7 +1302,7 @@ if want_check pick; then
     *documentsui*|*DocumentsUI*) pass "pick: DocumentsUI is in front" ;;
     *) skip "pick: the picker's activity is not the AOSP one on this device, so the screenshot is the evidence ($fg)" ;;
   esac
-  shot pick
+  shot_when pick
   "$ADB" shell input keyevent KEYCODE_BACK >/dev/null 2>&1
   sleep 2
   ev=$(get chan_evt.txt)
@@ -1293,7 +1320,7 @@ if want_check link; then
   sleep 3
   l=$(get link.txt)
   want "link: the uri is in link.txt" "https://example.com/ruu-deep-link" "$l"
-  shot link
+  shot_when link
 fi
 
 if want_check ptouch; then
@@ -1391,14 +1418,15 @@ if want_check ptouch; then
           # Not the app's fault and not the wrapper's: the capture itself saw nothing, so neither
           # ptouch assertion has a stream to judge. Named as the capture's failure so the next run
           # fixes getevent rather than the product.
-          unproven "ptouch: getevent on $node saw nothing even for a plain tap, so the event stream the two pointer checks read does not exist on this image (pid $(cat "$OUT/ptouch-getevent.pid" 2>/dev/null), 0 bytes recorded)"
+          unproven "ptouch: getevent on $node saw nothing even for a plain tap, so the event stream the two pointer checks read does not exist on this image (pid $(cat "$OUT/ptouch-getevent.pid" 2>/dev/null), 0 bytes recorded). This is a capture to fix, not a limit of the technique: the goal is a real two-pointer test and the route is sendevent, which already writes its lines (see taps.txt), so the open question is which node is live and whether -t is what the capture needs"
         elif [ "${kernel:-0}" -eq 0 ]; then
           # Nothing reached the kernel, so nothing could reach the window: the gesture was never
           # injected. This image advertises twelve virtio_input_multi_touch nodes, and the one
           # chosen is not the live touchscreen - getevent on it saw zero lines while the injection
-          # ran, and the window saw zero events. That is a limit of driving multi-touch through
-          # evdev on this emulator, not the wrapper; the same maths is host-tested in
-          # tests/android_touch_multi.test.js, and a real handset never gives adb root to try it.
+          # ran, and the window saw zero events. That is the node choice to fix, not a limit of the
+          # technique: the injection side writes its sendevent lines (taps.txt records how many), so
+          # the two-pointer test is wired up and misdirected rather than impossible. The pinch/rotate
+          # maths is host-tested in tests/android_touch_multi.test.js.
           unproven "ptouch: the injection did not land - the injection reached no touchscreen this kernel reports on (0 lines on $node), so a two-finger gesture cannot be driven on this emulator; the pinch/rotate maths is host-tested (tests/android_touch_multi.test.js)"
         else
           ev=$(get chan_evt.txt)
@@ -1411,7 +1439,7 @@ if want_check ptouch; then
             *) fail "ptouch: a pointer never lifted ($ev)" ;;
           esac
         fi
-        shot ptouch
+        shot_when ptouch
       fi
     fi
   fi
