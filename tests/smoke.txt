@@ -62,3 +62,4 @@ field_store_reference
 runtime_includes
 std_case_shape
 stdlib_modules
+crash_handlers

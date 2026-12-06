@@ -10,7 +10,7 @@ import { runIrFile, compileFileToIr } from '../compiler/ir/run.js';
 import { printIr } from '../compiler/ir/print.js';
 import { LexError } from '../compiler/lexer/lexer.js';
 import { ParseError } from '../compiler/parser/parser.js';
-import { describeInternalError } from '../compiler/tools/internal-error.js';
+import { describeInternalError, installCrashHandlers, writeCrashReport, exitAfterDrain } from '../compiler/tools/internal-error.js';
 import { getBackend, listBackends, BackendError } from '../compiler/backend/index.js';
 import { SURFACE_BY_TARGET } from '../compiler/modules/loader.js';
 import { PackageError, renderPackageError } from '../compiler/package/errors.js';
@@ -35,7 +35,16 @@ if (isMainThread && process.argv[2] === 'lsp') {
   runServer();
   await new Promise(() => {});
 }
+// The file being processed, for a crash report. The subcommand is not a file, and neither is a
+// flag, so the first argument that is neither is the one the user was compiling.
+const VERBS = new Set(['check', 'run', 'test', 'build', 'add', 'remove', 'lock', 'verify', 'tree', 'cache', 'backends', 'fmt', 'audit', 'clean', 'lsp', 'site', 'keygen']);
+function fileArg() {
+  return process.argv.slice(2).find((a) => !a.startsWith('-') && !VERBS.has(a)) ?? null;
+}
 if (isMainThread) {
+  // A throw or an unawaited rejection in this thread has nothing above it: without this, a failure
+  // before the worker exists leaves a bare Node stack and no report.
+  installCrashHandlers(fileArg, 'main');
   // Node's default old-space cap (about 1 GiB) is far below what a legal program needs: the
   // interpreter keeps every live local of every call in memory, and the language allows 10000
   // nested calls. Allow 80% of physical memory (at least the default, at most 16 GiB);
@@ -48,15 +57,17 @@ if (isMainThread) {
   worker.stderr.on('data', data => forward(2, data));
   worker.on('error', error => {
     if (error && error.code === 'ERR_WORKER_OUT_OF_MEMORY') {
-      console.error(`ruu: the program ran out of memory (limit ${heapMb} MB). Set RUU_HEAP_MB to raise it.`);
+      // Running out of memory is not a compiler bug, so this does not print the internal-error
+      // sentence; it still leaves a report, because the stack and the arguments are what says which
+      // allocation was refused.
+      const report = writeCrashReport(error, fileArg(), { thread: 'worker', note: 'the worker ran out of memory' });
+      console.error(`ruu: the program ran out of memory (limit ${heapMb} MB). Set RUU_HEAP_MB to raise it.${report ? ` The stack and the arguments are in ${report}` : ''}`);
     } else {
       // A crash that reached the worker's own handler has already written its report from inside the
       // worker; one that killed the worker before it could gets written here, with the stack the
       // worker thread handed over. Both name a file, and RUU_DEBUG adds the stack to the terminal.
       // The file is the first argument that is neither a flag nor the subcommand itself.
-      const verbs = new Set(['check', 'run', 'test', 'build', 'add', 'remove', 'lock', 'verify', 'tree', 'cache', 'backends', 'fmt', 'audit', 'clean', 'lsp', 'site', 'keygen']);
-      const file = process.argv.slice(2).find((a) => !a.startsWith('-') && !verbs.has(a)) ?? null;
-      const lines = describeInternalError(error, file, !!process.env.RUU_DEBUG, { thread: 'worker' });
+      const lines = describeInternalError(error, fileArg(), !!process.env.RUU_DEBUG, { thread: 'worker' });
       for (const line of lines) console.error(line);
     }
     process.exitCode = 1;
@@ -90,6 +101,10 @@ for (let i = 0; i < argv.length; i++) {
 const flags = new Set(argv.filter((a) => a.startsWith('--') || a === '-v' || a === '-h'));
 const rest = argv.filter((a) => !a.startsWith('--') && a !== '-v' && a !== '-h');
 const [cmd, file] = rest;
+// A throw from a callback, and a rejection nothing awaited, do not reach the try/catch around the
+// command below; they end the process instead. Installed once the file is known, so the report can
+// name it. The exit code matters more than the report: a build that failed this way must not exit 0.
+installCrashHandlers(() => file ?? null, 'worker');
 
 // Anything still starting with a dash is an option this CLI does not have. Saying so is the
 // difference between a typo and a silent wrong answer.
@@ -297,7 +312,7 @@ function fail(file, e) {
 
 if (flags.has('--version') || flags.has('-v')) {
   console.log(`ruu ${RELEASE} (build ${VERSION})`);
-  process.exit(0);
+  await exitAfterDrain(0);
 }
 
 if (!cmd) usage();
@@ -409,7 +424,7 @@ try {
     });
     console.log(`added ${added.name}@${added.version} -> ${join('deps', added.name)}`);
     console.log(`wrote ruu.json and ruu.lock (${added.packages} package${added.packages === 1 ? '' : 's'} in the graph)`);
-    process.exit(0);
+    await exitAfterDrain(0);
   }
 
   const needRoot = (what) => {
@@ -422,14 +437,14 @@ try {
     if (!file) usage();
     const r = await removeDependency(needRoot(cmd), file);
     console.log(`removed ${r.name} (${r.packages} package${r.packages === 1 ? '' : 's'} in the graph)`);
-    process.exit(0);
+    await exitAfterDrain(0);
   }
 
   if (cmd === 'lock') {
     const r = await relock(needRoot(cmd));
     for (const c of r.changes) console.log(c);
     console.log(`wrote ruu.lock (${r.packages} package${r.packages === 1 ? '' : 's'}${r.changes.length ? `, ${r.changes.length} change${r.changes.length === 1 ? '' : 's'}` : ', no changes'})`);
-    process.exit(0);
+    await exitAfterDrain(0);
   }
 
   if (cmd === 'verify') {
@@ -437,18 +452,18 @@ try {
     for (const p of r.problems) console.error(p);
     if (r.problems.length) { console.error(`ruu verify: ${r.problems.length} problem${r.problems.length === 1 ? '' : 's'}`); process.exit(1); }
     console.log(`ok: deps/ matches ruu.json and ruu.lock (${r.packages} package${r.packages === 1 ? '' : 's'})`);
-    process.exit(0);
+    await exitAfterDrain(0);
   }
 
   if (cmd === 'tree') {
     console.log(renderTree(needRoot(cmd)));
-    process.exit(0);
+    await exitAfterDrain(0);
   }
 
   if (cmd === 'cache') {
     if (file === 'list') {
       for (const e of cacheList()) console.log(`${e.key}  ${e.name ?? '?'}@${e.version ?? '?'}  ${e.bytes} bytes`);
-      process.exit(0);
+      await exitAfterDrain(0);
     }
     if (file === 'verify') {
       const r = cacheVerify();
@@ -458,7 +473,7 @@ try {
     if (file === 'clean') {
       const r = cacheClean();
       console.log(`removed ${r.removed} cache entr${r.removed === 1 ? 'y' : 'ies'} (${r.bytes} bytes)`);
-      process.exit(0);
+      await exitAfterDrain(0);
     }
     console.error('usage: ruu cache <list|verify|clean>');
     process.exit(2);
@@ -513,7 +528,7 @@ try {
     if (flags.has('--emit-ir') || flags.has('--emit-ir=raw')) {
       const { unit, optimized } = compileFileToIr(file, { raw: flags.has('--emit-ir=raw'), ...ctx });
       console.log(printIr(flags.has('--emit-ir=raw') ? unit.program : optimized.program));
-      if (flags.has('--emit-ir=raw')) process.exit(0);
+      if (flags.has('--emit-ir=raw')) await exitAfterDrain(0);
     }
     // The IR pipeline is what runs: lower, optimize, then interpret the result.
     //
@@ -536,7 +551,7 @@ try {
       console.error(`error: ${f.code}: ${f.message}`);
       process.exit(1);
     }
-    process.exit(0);
+    await exitAfterDrain(0);
   }
 
   if (cmd === 'site') {
@@ -557,7 +572,7 @@ try {
       const r = await buildSite(dirArg, { out: flagValue('--out'), wasm: process.argv.includes('--wasm'), projectCtx: await projectFor(existsSync(entryGuess) ? entryGuess : join(dirArg, 'main.ruu')), log: (m) => console.log(m) });
       for (const w of r.warnings) console.error(`warning: ${w}`);
       console.log(`site built: ${r.routes.length} route(s) [${r.routes.map((x) => x.route).join(' ')}] + 404.html, ${r.assets} asset file(s) -> ${r.outDir}`);
-      process.exit(0);
+      await exitAfterDrain(0);
     } catch (e) {
       if (e instanceof SiteError) { console.error(`ruu site: ${e.message}`); process.exit(1); }
       throw e;
@@ -575,7 +590,7 @@ try {
       process.exit(1);
     }
     console.log(`key written: ${r.out} (alias ${r.alias}, cert sha256 ${r.certSha256})`);
-    process.exit(0);
+    await exitAfterDrain(0);
   }
 
   if (cmd === 'build' && file === 'android') {
@@ -595,7 +610,7 @@ try {
         // lost when the command ran with its output captured. A build that writes an APK and does
         // not say where is an answer nobody can use.
         writeSync(1, `apk built: ${r.outPath}\nsha256 ${r.sha256}\n`);
-        process.exit(0);
+        await exitAfterDrain(0);
       } catch (e) { console.error(`ruu build android: ${e.message}`); process.exit(1); }
     }
     const { buildAndroid } = await import('../compiler/backend/apk/build_android.js');
@@ -632,7 +647,7 @@ try {
       }));
       // See the note above: a synchronous write before exit, or the lines are lost to the pipe.
       writeSync(1, `apk built: ${r.outPath}\nsha256 ${r.sha256}\n`);
-      process.exit(0);
+      await exitAfterDrain(0);
     } catch (e) { console.error(`ruu build android: ${e.message}`); process.exit(1); }
   }
 
@@ -643,7 +658,7 @@ try {
       console.log(`${' '.repeat(12)} target: ${b.target}`);
       console.log(`${' '.repeat(12)} ${b.summary}`);
     }
-    process.exit(0);
+    await exitAfterDrain(0);
   }
 
   if (cmd === 'build') {
@@ -707,7 +722,7 @@ try {
     }
     if (artifact.note) console.log(artifact.note);
     if (artifact.entry && artifact.runHint !== false) console.log(`run it with: ${artifact.native ? '' : 'node '}${join(outDir, artifact.entry)}`);
-    process.exit(0);
+    await exitAfterDrain(0);
   }
 
   if (cmd === 'fmt') {
@@ -778,7 +793,7 @@ try {
     const { clean } = await import('../compiler/tools/clean.js');
     const removed = clean(process.cwd());
     if (!flags.has('--quiet')) console.log(removed.length ? `removed ${removed.join(', ')}` : 'nothing to clean');
-    process.exit(0);
+    await exitAfterDrain(0);
   }
 
   usage();
