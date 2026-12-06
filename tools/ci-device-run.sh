@@ -76,9 +76,12 @@ fi
 # permission, and those two are different bugs with different fixes: this line is what tells them
 # apart, so it goes into the evidence rather than being asked for again later.
 echo "== the installed package's components, as the platform parsed them"
-"$adb" shell dumpsys package "$pkg" 2>/dev/null | grep -A4 "RuuJobService" | head -20 || true
-"$adb" shell dumpsys package "$pkg" > "$out/dumpsys-package.txt" 2>/dev/null || true
-grep -A4 "RuuJobService" "$out/dumpsys-package.txt" 2>/dev/null | head -20 || true
+# grep on the device, not on the host: the whole `dumpsys package` redirected into a file came back
+# cut short after the Activity Resolver Table (4 KB in run 47598421268), so the Package [...] section
+# where the services live never arrived and the question this exists to answer went unanswered.
+"$adb" shell "dumpsys package $pkg | grep -n -A6 -i 'RuuJobService\|JobService'" > "$out/dumpsys-jobservice.txt" 2>&1 || true
+cat "$out/dumpsys-jobservice.txt" 2>/dev/null | head -20 || true
+"$adb" shell "dumpsys package $pkg | grep -n -A2 'permission='" >> "$out/dumpsys-jobservice.txt" 2>&1 || true
 
 echo "== launching $pkg"
 if ! "$adb" shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; then
