@@ -615,8 +615,8 @@ shapeprobe_stage
 # fact about the image gets read as a product defect.
 tombstone_check() { # tombstone_check <what certainly aborted> <package>
   local what=$1 pkg=$2 short uid image flavor crash tied list drop
-  local crash_seen=0 file_seen=0 drop_seen=0 denied=0
-  local sig code addr abort_msg evidence
+  local crash_seen=0 file_seen=0 drop_seen=0 denied=0 main_seen=0
+  local sig code addr abort_msg evidence mainbuf app_pid main_fatal tied_main evidence_main
   # /data/tombstones needs root; an emulator without Play services grants it. A playstore image
   # refuses, and then the image is what to name rather than recording "refused" as though the
   # tombstone did not exist. Root is not the only route: the crash buffer needs none.
@@ -633,6 +633,18 @@ tombstone_check() { # tombstone_check <what certainly aborted> <package>
   short=$(printf '%s' "$pkg" | cut -c1-15)
   crash=$(adb logcat -d -b crash -v brief 2>/dev/null | tr -d '\r')
   tied=$(printf '%s\n' "$crash" | grep -F 'Fatal signal' | grep -F "$short" | tail -3)
+  # The main buffer too, because on this image the crash buffer can be empty while libc's own
+  # re-raise line sits in main: a check that read the crash buffer alone said the abort was "not
+  # visible to this harness at all" while the same run's main buffer carried the line. That line
+  # names no package, only a pid, so it is tied by pid - and the pid comes from the app's own tag,
+  # because launch() clears the buffers and the first ruu-tagged line in them is this process.
+  mainbuf=$(adb logcat -d -b main -v brief 2>/dev/null | tr -d '\r')
+  app_pid=$(printf '%s\n' "$mainbuf" | sed -n 's/^[A-Z]\/ruu *( *\([0-9][0-9]*\)).*/\1/p' | head -1)
+  main_fatal=$(printf '%s\n' "$mainbuf" | grep -E '^F/libc *\(' | tail -6)
+  tied_main=""
+  if [ -n "$app_pid" ]; then
+    tied_main=$(printf '%s\n' "$main_fatal" | grep -E "^F/libc *\( *$app_pid\)" | tail -3)
+  fi
   list=$(adb shell "ls -l /data/tombstones" 2>&1 | tr -d '\r')
   drop=$(adb shell "dumpsys dropbox --print SYSTEM_TOMBSTONE 2>&1 | grep -F '$short' | tail -5" 2>/dev/null | tr -d '\r')
   {
@@ -646,11 +658,14 @@ tombstone_check() { # tombstone_check <what certainly aborted> <package>
     printf '%s\n' "$list"
     echo "-- witness 3, dumpsys dropbox --print SYSTEM_TOMBSTONE lines naming $short:"
     printf '%s\n' "${drop:-  (none)}"
+    echo "-- witness 4, main log buffer F/libc lines for the app's pid ${app_pid:-unknown}:"
+    printf '%s\n' "${tied_main:-  (none)}"
   } | tee -a "$SHOTS/tombstones.txt"
   [ -n "$tied" ] && crash_seen=1
   case "$list" in *tombstone_0*) file_seen=1 ;; esac
   case "$list" in *[Pp]ermission\ denied*) denied=1 ;; esac
   [ -n "$drop" ] && drop_seen=1
+  [ -n "$tied_main" ] && main_seen=1
   # The one piece of platform evidence a missing tombstone leaves. The libc fatal line carries the
   # signal and the code; the same block carries the fault address for a memory fault and the abort
   # message for an abort. Printed with the verdict, because the alternative is a reader who has to
@@ -660,6 +675,8 @@ tombstone_check() { # tombstone_check <what certainly aborted> <package>
   code=$(printf '%s\n' "$tied" | grep -o 'code -\?[0-9]* ([A-Z0-9_]*)' | head -1)
   addr=$(printf '%s\n' "$crash" | grep -o 'fault addr 0x[0-9a-f]*' | head -1)
   abort_msg=$(printf '%s\n' "$crash" | grep -m1 'Abort message' | sed 's/.*Abort message: *//' | cut -c1-160)
+  evidence_main=$(printf '%s\n' "$tied_main" | grep -o 'signal [0-9][0-9]*' | head -1)
+  evidence_main=${evidence_main:-libc re-raise, unparsed}
   evidence=${sig:-Fatal signal, unparsed}
   if [ -n "$code" ]; then evidence="$evidence, $code"; fi
   if [ -n "$addr" ]; then evidence="$evidence, $addr"; fi
@@ -678,10 +695,18 @@ tombstone_check() { # tombstone_check <what certainly aborted> <package>
     echo "::warning::tombstone check: INCONCLUSIVE for this abort - $what aborted and a tombstone exists (file: $file_seen, dropbox: $drop_seen) but no crash-buffer line names $pkg, so this run proves nothing about the re-raise" | tee -a "$SHOTS/taps.txt"
     return 0
   fi
+  if [ "$main_seen" = 1 ]; then
+    echo "::warning::tombstone check: $what aborted and the main log buffer carries libc's own re-raise line for pid $app_pid, the pid this package ran as ($evidence_main), so the handler did restore the default disposition and re-raise; the crash buffer names no fatal signal for $pkg, and no tombstone file and no dropbox record exist (uid ${uid:-unknown} on '${image:-unknown}'), so the platform kept no tombstone of this crash and the main-buffer line above is the only record of it - a fact about tombstone writing on this image, not a failure of the re-raise" | tee -a "$SHOTS/taps.txt"
+    return 0
+  fi
   if [ "$denied" = 1 ]; then
     echo "::error::tombstone check: $what aborted and nothing shows it - no crash-buffer fatal signal for $pkg, /data/tombstones refused as uid ${uid:-unknown} on image '${image:-unknown}', and no dropbox record - a permission finding, not an absent tombstone" | tee -a "$SHOTS/taps.txt"
   else
-    echo "::error::tombstone check: $what aborted and nothing shows it - no crash-buffer fatal signal for $pkg, no tombstone file, no dropbox record (uid ${uid:-unknown} on '${image:-unknown}'), so the re-raise is not visible to this harness at all" | tee -a "$SHOTS/taps.txt"
+    if [ -n "$app_pid" ]; then
+      echo "::error::tombstone check: $what aborted and nothing shows it - no crash-buffer fatal signal for $pkg, no main-buffer libc re-raise line for pid $app_pid (the pid this package ran as), no tombstone file, no dropbox record (uid ${uid:-unknown} on '${image:-unknown}'), so the re-raise is not visible to this harness at all" | tee -a "$SHOTS/taps.txt"
+    else
+      echo "::error::tombstone check: $what aborted and nothing shows it - no crash-buffer fatal signal for $pkg, no tombstone file, no dropbox record, and the main buffer could not be tied to this process at all (no ruu-tagged line in it, so its pid is unknown) (uid ${uid:-unknown} on '${image:-unknown}')" | tee -a "$SHOTS/taps.txt"
+    fi
   fi
   return 1
 }
