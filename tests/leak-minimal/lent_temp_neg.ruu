@@ -1,0 +1,24 @@
+struct Hold { pub v: &Vec<int64> }
+fn take(v: &Vec<int64>) -> int64 {
+  var s: int64 = 0;
+  var i: uint64 = 0;
+  while i < v.len() { s += v[i]; i += 1; }
+  return s;
+}
+fn keep(v: &Vec<int64>) -> int64 {
+  let h = Hold { v: v };
+  return h.v.len() as int64;
+}
+fn mk() -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < 10 { out.push(i); i += 1; }
+  return out;
+}
+fn neg_keep() -> int64 { return keep(&mk()); }
+fn pos_take() -> int64 { return take(&mk()); }
+fn main() {
+  var i: int32 = 0; var s: int64 = 0;
+  while i < 20 { s += neg_keep() + pos_take(); i += 1; }
+  print(to_string(s));
+}
