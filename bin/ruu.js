@@ -102,6 +102,20 @@ for (let i = 0; i < argv.length; i++) {
 }
 
 const flags = new Set(argv.filter((a) => a.startsWith('--') || a === '-v' || a === '-h'));
+
+// A single-valued flag given twice used to keep the first and drop the rest in silence. On
+// --target that is the flag deciding which phone the artifact runs on: `--target=a --target=b`
+// built, reported success, and produced the first target's artifact byte for byte. A repeated flag
+// is refused here instead. `--link` is not in this list because it is read as a list, and the
+// comma-list flags (--net-allow, --links, --queries) accumulate by design.
+const SINGLE_VALUED = ['--backend', '--mode', '--target', '--jni-class', '--out', '--advisories', '--fs-root'];
+for (const name of SINGLE_VALUED) {
+  const seen = argv.filter((a) => a === name || a.startsWith(`${name}=`)).map((a) => (a === name ? '' : a.slice(name.length + 1)));
+  if (seen.length > 1) {
+    console.error(`ruu ${argv.find((a) => !a.startsWith('-')) ?? ''}: ${name} was given ${seen.length} times (${seen.join(', ')}). Only one value is read, so a repeated flag is refused rather than silently dropped.`.replace('ruu  :', 'ruu:'));
+    process.exit(2);
+  }
+}
 const rest = argv.filter((a) => !a.startsWith('--') && a !== '-v' && a !== '-h');
 const [cmd, file] = rest;
 // A throw from a callback, and a rejection nothing awaited, do not reach the try/catch around the
