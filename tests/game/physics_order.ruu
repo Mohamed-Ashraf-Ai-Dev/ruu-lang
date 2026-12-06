@@ -1,0 +1,92 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A stack must not care what order its boxes were created in. The same 4x10 stack (40 unit boxes,
+// 1.02 spacing so neighbours do not start touching, floor at y=10) is built four ways and every one
+// of them must be asleep at the end of 300 steps at the DEFAULT solver settings (10 velocity, 4
+// position iterations):
+//   1. bottom-up:  rows created ground to top, so body id sorts the chain one way
+//   2. top-down:   rows created top to ground, so body id sorts it the other way
+//   3. shuffle:    a fixed LCG permutation, seed 12345, reproducible in every backend
+//   4. reversed:   the same permutation backwards
+// A player does not choose the order they drop boxes in, so an engine whose resting behaviour
+// depends on construction order is wrong no matter which order is the good one. This file states
+// that requirement rather than the current behaviour, so the orders that fail print FAIL.
+import physics;
+
+fn check(name: string, ok: bool, detail: string) -> int64 {
+  if ok {
+    print("PASS " + name + " " + detail);
+    return 0;
+  }
+  print("FAIL " + name + " " + detail);
+  return 1;
+}
+
+// A deterministic permutation of 0..n-1: an LCG, so the order is identical on every backend and
+// every run. No library random number generator is involved.
+fn lcg_order(n: int64, seed: int64) -> Vec<int64> {
+  var order: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < n { order.push(i); i += 1; }
+  var state: int64 = seed;
+  var k: int64 = n - 1;
+  while k > 0 {
+    state = (state * 1103515245 + 12345) % 2147483648;
+    let j = state % (k + 1);
+    let t = order[k as uint64];
+    order[k as uint64] = order[j as uint64];
+    order[j as uint64] = t;
+    k -= 1;
+  }
+  return order;
+}
+
+// Builds the 4x10 grid in the given creation order and returns (awake, asleep) after 300 steps.
+fn grid_in_order(kind: int64, steps: int64) -> (int64, int64) {
+  let cols: int64 = 4;
+  let rows: int64 = 10;
+  let n = cols * rows;
+  var order: Vec<int64> = Vec::new();
+  if kind == 0 {
+    var i: int64 = 0;
+    while i < n { order.push(i); i += 1; }
+  } else if kind == 1 {
+    var i: int64 = n - 1;
+    while i >= 0 { order.push(i); i -= 1; }
+  } else if kind == 2 {
+    order = lcg_order(n, 12345);
+  } else {
+    let fwd = lcg_order(n, 12345);
+    var i: int64 = n - 1;
+    while i >= 0 { order.push(fwd[i as uint64]); i -= 1; }
+  }
+  var w = physics::new(0.0, 10.0);
+  physics::add_static_box(&mut w, 0.0, 10.0, 60.0, 1.0);
+  var oi: uint64 = 0;
+  while oi < order.len() {
+    let cell = order[oi];
+    let col = cell % cols;
+    let row = cell / cols;
+    physics::add_box(&mut w, -4.5 + (col as float64) * 1.02, 9.0 - (row as float64), 1.0, 1.0, 1.0);
+    oi += 1;
+  }
+  var s: int64 = 0;
+  while s < steps {
+    physics::step(&mut w, 1.0 / 60.0);
+    s += 1;
+  }
+  return (physics::awake_bodies(&w), physics::sleeping_bodies(&w));
+}
+
+fn main() {
+  var fails: int64 = 0;
+  let steps: int64 = 300;
+  let a = grid_in_order(0, steps);
+  fails += check("4x10 built bottom-up sleeps at 10/4", a.0 == 0, "awake " + to_string(a.0) + " asleep " + to_string(a.1));
+  let b = grid_in_order(1, steps);
+  fails += check("4x10 built top-down sleeps at 10/4", b.0 == 0, "awake " + to_string(b.0) + " asleep " + to_string(b.1));
+  let c = grid_in_order(2, steps);
+  fails += check("4x10 built in a fixed shuffle sleeps at 10/4", c.0 == 0, "awake " + to_string(c.0) + " asleep " + to_string(c.1));
+  let d = grid_in_order(3, steps);
+  fails += check("4x10 built in the reversed shuffle sleeps at 10/4", d.0 == 0, "awake " + to_string(d.0) + " asleep " + to_string(d.1));
+  print("FAILS " + to_string(fails));
+}
