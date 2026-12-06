@@ -22,9 +22,10 @@ import { spawnSync } from 'node:child_process';
 // Two conventions inside an executed transcript, both of which are what the lines mean to a
 // reader who types them:
 //
-//   $ cat FILE           the file exists and holds what is shown. If the session has not created
-//                        it yet, the test creates it with that content, so the steps after it are
-//                        real. A later `$ cat FILE` is then checked for real: whatever changed it
+//   $ cat FILE           the file exists and holds what is shown. The first `$ cat` of a path in
+//                        a block sets the file, so the steps after it are real and a block can
+//                        show a file an earlier block showed differently. A second `$ cat` of the
+//                        same path in the same block is checked for real: whatever changed it
 //                        (ruu add, say) has to have produced what the page shows.
 //   ...                  one or more output lines are left out here, so a long listing can be
 //                        quoted in part. It never hides a wrong answer: everything shown around
@@ -121,12 +122,14 @@ for (const { doc, transcripts } of sessions) {
     if (t.lang === 'console illustrative') continue;
     test(`${doc} fence ${t.i + 1}: the session prints what the page shows`, () => {
       let status = 0;
+      const declaredHere = new Set();
       for (const s of steps(t.src)) {
         const where = `${doc} fence ${t.i + 1}: $ ${s.cmd}`;
         const declared = /^cat ([^\s|>&;]+)$/.exec(s.cmd);
         const path = declared && resolve(cwd, declared[1]);
         if (declared && !path.startsWith(root)) assert.fail(`${where} names a file outside the session`);
-        if (declared && !existsAt(path)) {
+        if (declared && !declaredHere.has(path)) {
+          declaredHere.add(path);
           mkdirSync(dirname(path), { recursive: true });
           writeFileSync(path, `${s.want.join('\n')}\n`);
         }

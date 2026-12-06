@@ -65,7 +65,37 @@ error (`E-PKG-0005`).
 
 ## `ruu add <source>`
 
-```console illustrative
+```console
+$ cat ruu.json
+{
+  "name": "app",
+  "version": "0.1.0",
+  "entry": "main.ruu",
+  "dependencies": {}
+}
+
+$ cat ../util/ruu.json
+{
+  "name": "util",
+  "version": "1.0.0",
+  "entry": "lib.ruu",
+  "dependencies": {}
+}
+
+$ cat ../util/lib.ruu
+pub fn add(a: int64, b: int64) -> int64 { return a + b; }
+
+$ cat ../acme/ruu.json
+{
+  "name": "acme",
+  "version": "2.1.0",
+  "entry": "acme.ruu",
+  "dependencies": {}
+}
+
+$ cat ../acme/acme.ruu
+pub fn twice(x: int64) -> int64 { return x * 2; }
+
 $ ruu add ../util
 added util@1.0.0 -> deps/util
 wrote ruu.json and ruu.lock (1 package in the graph)
@@ -115,7 +145,42 @@ Every module is linked into a single flat namespace, so `util::add` can exist on
 versions of `util` therefore cannot both be loaded, and resolution does not pretend
 otherwise: a disagreement stops the command and names every requirement that took part.
 
-```console illustrative
+```console
+$ cat ruu.json
+{
+  "name": "app",
+  "version": "0.1.0",
+  "entry": "main.ruu",
+  "dependencies": {
+    "util": {
+      "path": "../util"
+    }
+  }
+}
+
+$ cat ../util2/ruu.json
+{
+  "name": "util",
+  "version": "2.0.0",
+  "entry": "lib.ruu",
+  "dependencies": {}
+}
+
+$ cat ../util2/lib.ruu
+pub fn add(a: int64, b: int64) -> int64 { return a + b; }
+
+$ cat ../acme/ruu.json
+{
+  "name": "acme",
+  "version": "2.1.0",
+  "entry": "acme.ruu",
+  "dependencies": {
+    "util": {
+      "path": "../util2"
+    }
+  }
+}
+
 $ ruu add ../acme
 error[E-PKG-0004]: two versions of 'util' are required: 1.0.0 and 2.0.0
   this package -> util@1.0.0 (path ../util)
