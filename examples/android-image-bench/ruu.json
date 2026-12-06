@@ -1,7 +1,7 @@
 {
   "name": "android_image_bench",
   "version": "0.1.0",
-  "package": "dev.ruu.imgb",
+  "package": "dev.ruu.imagebench",
   "versionCode": 1,
   "entry": "main.ruu",
   "minSdk": 24,

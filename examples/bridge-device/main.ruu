@@ -11,7 +11,7 @@
 // run with 32 failures had 24 of them reading "no line at all". A marker names the call the program
 // stopped in, and the line after it says how that call ended.
 //
-//   build:  ruu build android examples/bridge-device --package=dev.ruu.bdev --out=build
+//   build:  ruu build android examples/bridge-device --package=dev.ruu.bridgedevice --out=build
 import android;
 import channel;
 

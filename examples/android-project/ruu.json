@@ -1,6 +1,6 @@
 {
   "name": "ruu_hello",
-  "package": "dev.ruu.zapp",
+  "package": "dev.ruu.project",
   "version": "1.0.0",
   "versionCode": 1,
   "entry": "main.ruu",

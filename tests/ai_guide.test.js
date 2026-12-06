@@ -65,15 +65,15 @@ test('the APK command the guide gives is the one the build accepts', { timeout: 
   const project = JSON.parse(readFileSync(join(root, 'examples/todo-app/ruu.json'), 'utf8'));
   // The guide prints this exact command; check the pieces it names against the project.
   assert.match(guide, /build android examples\/todo-app\/main\.ruu/, 'the guide must print the APK command for the worked example');
-  assert.match(guide, /--package=dev\.ruu\.todo/, 'the guide must name the project package');
+  assert.match(guide, /--package=dev\.ruu\.todoapp/, 'the guide must name the project package');
   assert.match(guide, /--name="Ruu Todo"/, 'the guide must name the app label');
-  assert.equal(project.package, 'dev.ruu.todo', 'the package in the guide must be the project package');
+  assert.equal(project.package, 'dev.ruu.todoapp', 'the package in the guide must be the project package');
   assert.equal(project.entry, 'main.ruu', 'the entry in the guide must be the project entry');
   // The APK build runs here, with whatever build-tools this machine has: the guide's command is
   // the command, not a sketch of one. If it cannot run, it must fail loudly rather than print a
   // success line, so a broken toolchain can never look like a built app.
   const out = join(dir, 'apk');
-  const built = run(['build', 'android', APP, '--package=dev.ruu.todo', '--name=Ruu Todo', '--version-code=1', `--out=${out}`]);
+  const built = run(['build', 'android', APP, '--package=dev.ruu.todoapp', '--name=Ruu Todo', '--version-code=1', `--out=${out}`]);
   if (built.status !== 0) {
     assert.doesNotMatch(built.stdout, /apk built/, 'a failed build must not claim it built an APK');
     assert.match(built.stderr + built.stdout, /error|Error|missing|not found/i, 'a failed build must say why');

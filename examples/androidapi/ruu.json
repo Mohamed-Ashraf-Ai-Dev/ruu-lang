@@ -1,6 +1,6 @@
 {
   "name": "ruu_bridge",
-  "package": "dev.ruu.apib",
+  "package": "dev.ruu.androidapi",
   "version": "1.0.0",
   "versionCode": 1,
   "entry": "main.ruu",

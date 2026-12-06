@@ -125,7 +125,7 @@ jobs:
           # The two examples the release notes make claims about, built the way each one's own
           # header documents: plain apps with no --report-gate, so they open into their program.
           node bin/ruu.js build android examples/android-image/main.ruu \
-            --package=dev.ruu.img0 --name="RuuImage" --type=debug-apk --out=out
+            --package=dev.ruu.image --name="RuuImage" --type=debug-apk --out=out
           node bin/ruu.js build android examples/android-sound/main.ruu \
             --package=dev.ruu.snd0 --name="RuuSound" --type=debug-apk --out=out
           ls -l out out/nogate

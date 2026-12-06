@@ -1,7 +1,7 @@
 // What Android requires of a manifest element, checked on the host instead of on a phone.
 //
 // Run 47612820049 installed a debug APK and reported "Scheduled service
-// ComponentInfo{dev.ruu.bdev/dev.ruu.app0.RuuJobService} does not require
+// ComponentInfo{dev.ruu.bridgedevice/dev.ruu.app0.RuuJobService} does not require
 // android.permission.BIND_JOB_SERVICE permission", while the manifest the build wrote plainly
 // contained that attribute. The attribute was there and Android could not see it: AXML attributes
 // are read through a binary search that needs them in ascending resource-id order, and the service

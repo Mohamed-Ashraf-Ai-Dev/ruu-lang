@@ -999,7 +999,7 @@ jobs:
     timeout-minutes: 30
     env:
       # The android-examples job builds one APK per example. The bridge script drives the wrapper
-      # through the channel, so the default is the bridge demo (dev.ruu.apib), overridable per
+      # through the channel, so the default is the bridge demo (dev.ruu.androidapi), overridable per
       # dispatch with an example name or an examples/ path.
       DEVICE_TEST_EXAMPLE: ${{ inputs.device-test-example || 'examples/bridge-device' }}
     steps:

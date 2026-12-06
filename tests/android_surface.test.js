@@ -77,7 +77,7 @@ const REPLIES = {
   'torch on': 'ok on',
   'immersive on': 'ok on',
   'media playpause': 'ok dispatched playpause',
-  'jobsvc': 'ok permission=android.permission.BIND_JOB_SERVICE exported=1 process=dev.ruu.bdev',
+  'jobsvc': 'ok permission=android.permission.BIND_JOB_SERVICE exported=1 process=dev.ruu.bridgedevice',
   'biometric state': 'ok unavailable',
   'biometric request|7|Unlock|the test': 'ok unavailable',
 };
@@ -122,7 +122,7 @@ test('every hardware capability is reachable from Ruu and reads the wrapper\'s r
     'torch on',
     'immersive on',
     'media dispatched playpause',
-    'jobsvc permission=android.permission.BIND_JOB_SERVICE exported=1 process=dev.ruu.bdev',
+    'jobsvc permission=android.permission.BIND_JOB_SERVICE exported=1 process=dev.ruu.bridgedevice',
     'bio state unavailable',
     'bio request unavailable',
   ]);

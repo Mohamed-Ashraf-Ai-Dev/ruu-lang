@@ -29,7 +29,7 @@ function extract(name) {
   return script.slice(start + 1, end + 3);
 }
 
-const HEALTHY = `** Graphics info for pid 1234 [dev.ruu.bdev] **
+const HEALTHY = `** Graphics info for pid 1234 [dev.ruu.bridgedevice] **
 Total frames rendered: 42
 Janky frames: 3 (7.14%)
 50th percentile: 4ms
@@ -37,7 +37,7 @@ Janky frames: 3 (7.14%)
 95th percentile: 12ms
 99th percentile: 20ms
 `;
-const WEDGED = `** Graphics info for pid 1234 [dev.ruu.bdev] **
+const WEDGED = `** Graphics info for pid 1234 [dev.ruu.bridgedevice] **
 Total frames rendered: 40
 50th percentile: 6778ms
 90th percentile: 23221ms
@@ -45,18 +45,18 @@ Total frames rendered: 40
 99th percentile: 59980ms
 `;
 // What run 47602158994 actually printed: one frame, and a 99th percentile of 4950 ms.
-const ONE_FRAME_4950 = `** Graphics info for pid 3760 [dev.ruu.bdev] **
+const ONE_FRAME_4950 = `** Graphics info for pid 3760 [dev.ruu.bridgedevice] **
 Total frames rendered: 1
 50th percentile: 4950ms
 90th percentile: 4950ms
 95th percentile: 4950ms
 99th percentile: 4950ms
 `;
-const NO_FRAMES = `** Graphics info for pid 1234 [dev.ruu.bdev] **
+const NO_FRAMES = `** Graphics info for pid 1234 [dev.ruu.bridgedevice] **
 Total frames rendered: 0
 `;
 
-const FOCUS_OURS = '  mCurrentFocus=Window{abc123 u0 dev.ruu.bdev/dev.ruu.app0.MainActivity}\n';
+const FOCUS_OURS = '  mCurrentFocus=Window{abc123 u0 dev.ruu.bridgedevice/dev.ruu.app0.MainActivity}\n';
 const FOCUS_ANR = '  mCurrentFocus=Window{dff4ee0 u0 Application Not Responding: com.google.android.apps.nexuslauncher}\n';
 // Run 47602158994: the dialog was on screen and mCurrentFocus still named the launcher's activity,
 // so a gate that reads only mCurrentFocus cannot see it. This is the window list from that run.
@@ -64,8 +64,8 @@ const FOCUS_LAUNCHER_WITH_ANR_ON_TOP =
   '  mCurrentFocus=Window{8584d1e u0 com.google.android.apps.nexuslauncher/com.google.android.apps.nexuslauncher.NexusLauncherActivity}\n' +
   '  Window #7 Window{2f1c8a1 u0 Application Not Responding: com.google.android.apps.nexuslauncher}:\n';
 const WINDOWS_OURS_ONLY =
-  '  mCurrentFocus=Window{abc123 u0 dev.ruu.bdev/dev.ruu.app0.MainActivity}\n' +
-  '  Window #3 Window{abc123 u0 dev.ruu.bdev/dev.ruu.app0.MainActivity}:\n';
+  '  mCurrentFocus=Window{abc123 u0 dev.ruu.bridgedevice/dev.ruu.app0.MainActivity}\n' +
+  '  Window #3 Window{abc123 u0 dev.ruu.bridgedevice/dev.ruu.app0.MainActivity}:\n';
 
 function run(gfxinfo, windows, body) {
   const d = mkdtempSync(join(dir, 'h-'));
@@ -87,7 +87,7 @@ exit 0
   writeFileSync(file, [
     'set -uo pipefail',
     `adb=${stub}`,
-    'pkg=dev.ruu.bdev',
+    'pkg=dev.ruu.bridgedevice',
     `out=${out}`,
     'max_frame_ms=1000',
     'min_frames=20',
@@ -167,7 +167,7 @@ test('an ANR dialog on screen is caught even when mCurrentFocus names the launch
 
 test('our own window in front passes the front gate', () => {
   const r = run(HEALTHY, WINDOWS_OURS_ONLY, 'front_gate; echo REACHED');
-  assert.match(r.out, /^focused window: Window\{abc123 u0 dev\.ruu\.bdev\/dev\.ruu\.app0\.MainActivity\}$/m);
+  assert.match(r.out, /^focused window: Window\{abc123 u0 dev\.ruu\.bridgedevice\/dev\.ruu\.app0\.MainActivity\}$/m);
   assert.match(r.out, /REACHED/);
   assert.equal(r.status, 0, r.out);
 });

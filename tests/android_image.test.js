@@ -66,7 +66,7 @@ test('an android APK with img:: builds, and the shared draw code respects alpha'
   const cache = join(d, 'cache');
   const env = { ...process.env, RUU_CACHE_DIR: cache, TMPDIR: d };
   rmSync(join(root, 'compiler/backend/vendor/stb/libstb-android.a'), { force: true });
-  const b = spawnSync('node', [ruu, 'build', 'android', join(root, 'examples/android-image/main.ruu'), '--package=dev.ruu.img0', '--name=RuuImage', '--type=debug-apk', `--out=${d}`], { env, encoding: 'utf8' });
+  const b = spawnSync('node', [ruu, 'build', 'android', join(root, 'examples/android-image/main.ruu'), '--package=dev.ruu.image', '--name=RuuImage', '--type=debug-apk', `--out=${d}`], { env, encoding: 'utf8' });
   assert.equal(b.status, 0, b.stdout + b.stderr);
   assert.match(b.stdout, /apk built: .*dev\.ruu\.img0-debug\.apk/);
   assert.ok(readdirSync(join(cache, 'vendor')).some((k) => existsSync(join(cache, 'vendor', k, 'libstb-android.a'))), 'libstb-android.a was built into the cache');

@@ -259,8 +259,8 @@ for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh; do
   fi
   ran=$((ran + 1))
   # Each script drives its own example, and this loop used to hand both of them the one package the
-  # job installed. The lifecycle suite was therefore given dev.ruu.bdev and answered "0 passed,
-  # 0 failed, 0 unproven (skipped: dev.ruu.bdev is not dev.ruu.lifecycle)" - a run reporting a suite
+  # job installed. The lifecycle suite was therefore given dev.ruu.bridgedevice and answered "0 passed,
+  # 0 failed, 0 unproven (skipped: dev.ruu.bridgedevice is not dev.ruu.lifecycle)" - a run reporting a suite
   # it never ran. Build the APK for this script's own example, install it, and give the script that
   # package; a build that fails is this script's failure, not a reason to run it against something
   # else and call the result a pass.

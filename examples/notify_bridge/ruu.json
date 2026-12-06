@@ -1,6 +1,6 @@
 {
   "name": "ruu_notify_bridge",
-  "package": "dev.ruu.notb",
+  "package": "dev.ruu.notifybridge",
   "version": "1.0.0",
   "versionCode": 1,
   "entry": "main.ruu",

@@ -2,10 +2,10 @@
 # Device tests for the wrapper's bridge surface: the services a Ruu program reaches through the
 # channel. Run on a booted device or emulator with the debug APK installed.
 #
-#   PACKAGE=dev.ruu.bdev bash tools/device-tests-bridge.sh
+#   PACKAGE=dev.ruu.bridgedevice bash tools/device-tests-bridge.sh
 #
 # Env:
-#   PACKAGE      the installed package (default dev.ruu.bdev, this lane's example)
+#   PACKAGE      the installed package (default dev.ruu.bridgedevice, this lane's example)
 #   OUT          where the evidence goes (default ./device-evidence)
 #   ADB          adb to use (default: adb)
 #   ONLY         space-separated check names to run, e.g. ONLY="notify screen" (default: all)
@@ -45,7 +45,7 @@ ONLY="${ONLY:-}"
 # The one package this script knows how to drive. The job installs one APK and runs every lane's
 # script against it, so a run dispatched for another lane has to say so once and stop, rather than
 # fail a hundred assertions about an app it was never written for.
-EXPECT_PKG="dev.ruu.bdev"
+EXPECT_PKG="dev.ruu.bridgedevice"
 
 SHOTS=0
 FAILS=0

@@ -26,8 +26,8 @@ function extract(name) {
 }
 
 const OURS = `ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)
-  * Task{1234 #1 type=standard A=10123:dev.ruu.bdev}
-    mResumedActivity: ActivityRecord{abc123 u0 dev.ruu.bdev/dev.ruu.app0.MainActivity t1}
+  * Task{1234 #1 type=standard A=10123:dev.ruu.bridgedevice}
+    mResumedActivity: ActivityRecord{abc123 u0 dev.ruu.bridgedevice/dev.ruu.app0.MainActivity t1}
 `;
 const PICKER = `  topResumedActivity=ActivityRecord{def456 u0 com.android.documentsui/.picker.PickActivity t2}
 `;
@@ -44,7 +44,7 @@ function harness(dumpsys, body) {
   writeFileSync(file, [
     'set -uo pipefail',
     `ADB=${stub}`,
-    'PKG=dev.ruu.bdev',
+    'PKG=dev.ruu.bridgedevice',
     `OUT=${out}`,
     'CHECKS=0; FAILS=0; SKIPS=0; UNPROVEN=0',
     'say() { printf "%s\\n" "$*"; }',
@@ -59,7 +59,7 @@ function harness(dumpsys, body) {
 
 test('top_activity reads both shapes Android prints, and front_is_ours answers for each', () => {
   const a = harness(OURS, 'top_activity; front_is_ours && echo OURS || echo NOT');
-  assert.match(a.out, /dev\.ruu\.bdev\/dev\.ruu\.app0\.MainActivity/);
+  assert.match(a.out, /dev\.ruu\.bridgedevice\/dev\.ruu\.app0\.MainActivity/);
   assert.match(a.out, /OURS/);
   const b = harness(PICKER, 'top_activity; front_is_ours && echo OURS || echo NOT');
   assert.match(b.out, /com\.android\.documentsui\/\.picker\.PickActivity/);
@@ -74,7 +74,7 @@ test('a failure while our activity is in front is a FAIL and captures the activi
 
 test('a failure while another activity is in front is a SKIP that names it, not a product bug', () => {
   const r = harness(PICKER, 'fail "camera: open (timeout)"; echo "FAILS=$FAILS SKIPS=$SKIPS"');
-  assert.match(r.out, /^SKIP {2}camera: open \(timeout\) \(not dev\.ruu\.bdev in front: com\.android\.documentsui\/\.picker\.PickActivity\)/m);
+  assert.match(r.out, /^SKIP {2}camera: open \(timeout\) \(not dev\.ruu\.bridgedevice in front: com\.android\.documentsui\/\.picker\.PickActivity\)/m);
   assert.match(r.out, /FAILS=0 SKIPS=1/);
 });
 
@@ -108,7 +108,7 @@ test('section prints its header and the window in front, and reaches the line af
   ].join('\n');
   const r = harness(OURS, body);
   assert.match(r.out, /^-- which wrapper is on the device$/m);
-  assert.match(r.out, /^ {3}in front: dev\.ruu\.bdev\/dev\.ruu\.app0\.MainActivity$/m);
+  assert.match(r.out, /^ {3}in front: dev\.ruu\.bridgedevice\/dev\.ruu\.app0\.MainActivity$/m);
   assert.match(r.out, /REACHED/);
   assert.equal(r.status, 0, r.out);
 });

@@ -5,7 +5,7 @@
 // and the soft edge of the disc.
 //
 // Build: node bin/ruu.js build android examples/android-image/main.ruu \
-//          --package=dev.ruu.img0 --name=RuuImage --type=debug-apk --out=build
+//          --package=dev.ruu.image --name=RuuImage --type=debug-apk --out=build
 import gfx;
 import draw;
 

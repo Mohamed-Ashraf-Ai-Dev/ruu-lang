@@ -4,7 +4,7 @@
 //
 //   ruu run examples/todo-app/main.ruu           deterministic selftest on the host, then exit
 //   ruu test examples/todo-app/main.ruu          the logic tests (fn test_*)
-//   ruu build android examples/todo-app/main.ruu --package=dev.ruu.todo --name="Ruu Todo" --version-code=1 --out=out
+//   ruu build android examples/todo-app/main.ruu --package=dev.ruu.todoapp --name="Ruu Todo" --version-code=1 --out=out
 //
 // Inside the Android wrapper (channel::ping answers) it runs the frame loop instead of the
 // selftest. This file is the worked example in docs/AI-GUIDE.md.

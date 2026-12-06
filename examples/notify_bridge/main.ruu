@@ -10,7 +10,7 @@
 // The screen shows each step's answer, including the error code when a step fails, so a failure
 // on a device names itself instead of showing a blank screen.
 //
-//   build:  ruu build android examples/notify_bridge --package=dev.ruu.notb --out=build
+//   build:  ruu build android examples/notify_bridge --package=dev.ruu.notifybridge --out=build
 //   install the APK, open it, then pull down the notification shade.
 //
 // API 24 and 25 have no notification channel; the program asks Build.VERSION.SDK_INT and takes

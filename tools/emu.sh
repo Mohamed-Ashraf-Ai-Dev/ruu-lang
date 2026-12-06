@@ -332,21 +332,21 @@ image_stage() {
     FAILED=1
     return 1
   fi
-  install_strict "$apk" dev.ruu.img0
-  launch dev.ruu.img0
+  install_strict "$apk" dev.ruu.image
+  launch dev.ruu.image
   # The program prints its decode status and the canvas checksum, and print reaches logcat on a
   # phone. A decode failure still draws a frame - a 1x1 placeholder over the checkerboard - so the
   # picture alone cannot tell the discs from the placeholder. The status line can.
-  if wait_for_log dev.ruu.img0 "status: decoded 48x48" 180; then
+  if wait_for_log dev.ruu.image "status: decoded 48x48" 180; then
     adb logcat -d -s ruu:I 2>/dev/null | grep -E 'status:|checksum:' | tail -5 | tee -a "$SHOTS/taps.txt"
   else
     echo "::error::android-image never reported a decoded 48x48 sprite: the frame shows the placeholder, not the discs" | tee -a "$SHOTS/taps.txt"
-    dump_state dev.ruu.img0 image-fail
+    dump_state dev.ruu.image image-fail
     FAILED=1
   fi
   sleep 3
-  shoot dev.ruu.img0 image.png 0
-  adb shell am force-stop dev.ruu.img0 >/dev/null 2>&1 || true
+  shoot dev.ruu.image image.png 0
+  adb shell am force-stop dev.ruu.image >/dev/null 2>&1 || true
 }
 
 sound_stage() {
