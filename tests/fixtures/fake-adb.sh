@@ -161,6 +161,19 @@ case "${1:-}" in
         shift 2 2>/dev/null || true
         body="$*"
         case "$body" in
+          # The lifecycle program watches files/rotate.txt and calls screen::lock / screen::unlock
+          # through the reflection bridge. The stub answers the way the app does: the lock line the
+          # script reads back, and the orientation event the platform delivers afterwards in the same
+          # run. Without this the three in-app lock assertions failed on a device where nothing was
+          # wrong, which is the stub being incomplete, not the script.
+          *rotate.txt*)
+            # The boot the app is on now, which is the last one it published: after a restart that is
+            # the new instance's number, and the script asserts the event came from the same run.
+            b=$(grep '^boot=' "$R" 2>/dev/null | tail -1 | sed 's/^boot=//'); b=${b:-$(runs)}
+            case "$body" in
+              *landscape*) append "lock=landscape locked=landscape"; append "orient=landscape boot=$b" ;;
+              *auto*) append "lock=auto locked=auto"; append "orient=portrait boot=$b" ;;
+            esac ;;
           *go_open*)
             echo 1 > "$S/go_open"
             if [ "$MODE" = "noqueries" ]; then append "open=channel::open no_handler"; else append "open=ok"; fi ;;
