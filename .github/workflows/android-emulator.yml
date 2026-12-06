@@ -192,13 +192,33 @@ jobs:
               fi
               machine=$(printf '%s' "$so" | cut -c37-40)
               case "$abi:$machine" in
-                arm64-v8a:c701) ;;
+                # e_machine is two little-endian bytes at offset 18. 0x00b7 is 183, EM_AARCH64, and
+                # 0x003e is 62, EM_X86_64 - the two values the ELF spec gives these machines. This
+                # expected c701 for arm64, which is 455 and not a machine at all, so the check failed
+                # on a correct artifact: run 47656706457 reported "libprogram.so is machine b700, not
+                # the ELF machine for arm64-v8a" for a library that is exactly right.
+                arm64-v8a:b700) ;;
                 x86_64:3e00) ;;
                 *) echo "::error::$apk lib/$abi/libprogram.so is machine $machine, not the ELF machine for $abi" >&2; exit 1 ;;
               esac
               echo "$apk: lib/$abi/libprogram.so is machine $machine (ok)"
             done
           done
+
+      # The control for the check above: with the expectation corrected, prove the comparison still
+      # rejects a genuinely wrong machine. The x86_64 library of the same APK reads 3e00, so asking the
+      # arm64 expectation about it must fail - if that ever passes, the check has stopped discriminating
+      # and the corrected value above is hiding it.
+      - name: Control: a wrong machine is still rejected
+        run: |
+          set -euo pipefail
+          apk=$(ls out/*.apk | head -1)
+          wrong=$(unzip -p "$apk" lib/x86_64/libprogram.so | od -An -tx1 -N20 | tr -d ' \n' | cut -c37-40)
+          echo "control: $apk lib/x86_64/libprogram.so is machine $wrong, read as arm64-v8a"
+          case "arm64-v8a:$wrong" in
+            arm64-v8a:b700) echo "::error::control failed: an x86_64 library was accepted as arm64-v8a" >&2; exit 1 ;;
+            *) echo "control: an x86_64 library is rejected as arm64-v8a (machine $wrong), so the check still discriminates" ;;
+          esac
 
       # Create the AVD fresh on every run; no cache, no snapshot. See the Speed note above.
       - name: Create the AVD
