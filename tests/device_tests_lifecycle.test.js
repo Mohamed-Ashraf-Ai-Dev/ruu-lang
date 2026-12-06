@@ -47,6 +47,8 @@ test('a device where everything works: every assertion passes, exit 0', () => {
   assert.equal(r.status, 0, r.out.slice(-3000));
   assert.match(r.out, /^PASS: the package dev\.ruu\.lifecycle is installed$/m);
   assert.match(r.out, /^PASS: a VIEW intent at cold start reaches the program/m);
+  assert.match(r.out, /^PASS: files\/link\.txt holds the uri before the program's first frame \(1 ruudemo:\/\/open\/cold\)$/m);
+  assert.match(r.out, /^PASS: no write-before-the-files-directory warning/m);
   assert.match(r.out, /^PASS: main\(\) ran once \(boot=1\)$/m);
   assert.match(r.out, /^PASS: rotation to landscape reported a new size/m);
   assert.match(r.out, /^PASS: the program was not restarted by the rotation/m);
@@ -119,6 +121,18 @@ test('a clean-up that does nothing: boot=2 is caught, not blamed on the rotation
   const r = run('dirtyfail');
   assert.equal(r.status, 1, r.out.slice(-3000));
   assert.match(r.out, /^FAIL: boot is not 1/m);
+});
+
+test('a link.txt with the wrong uri: FAIL, because a wrong link is as broken as none', () => {
+  const r = run('badlink');
+  assert.equal(r.status, 1, r.out.slice(-3000));
+  assert.match(r.out, /^FAIL: files\/link\.txt carries the wrong uri: '1 ruudemo:\/\/open\/other'/m);
+});
+
+test('a write before the files directory exists: named from crashlog.txt, not ignored', () => {
+  const r = run('crashlog');
+  assert.equal(r.status, 1, r.out.slice(-3000));
+  assert.match(r.out, /^FAIL: the wrapper wrote before its files directory existed: atomicWrite link\.txt: no files directory yet$/m);
 });
 
 test('an example this script does not know: SKIP with the dispatch input, not a FAIL', () => {

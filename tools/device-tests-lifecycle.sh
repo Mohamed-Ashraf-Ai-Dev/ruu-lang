@@ -137,6 +137,24 @@ if wait_for '^initlink=ruudemo://open/cold$'; then
 else
   fail "the cold-start link never reached the program: report.txt is '$(app_report | tr '\n' ' ')'"
 fi
+# A link that arrives with the wrong value is as broken as one that never arrives, and "some link
+# line appeared" cannot tell the two apart. The file the wrapper writes is the thing the program
+# reads, so check it directly: present, non-empty, and carrying this uri.
+LINKFILE=$(app_file link.txt)
+if [ -z "$LINKFILE" ]; then
+  fail "files/link.txt is missing or empty after a cold start with ruudemo://open/cold"
+elif [ "${LINKFILE#* }" != "ruudemo://open/cold" ]; then
+  fail "files/link.txt carries the wrong uri: '$LINKFILE' (expected '<seq> ruudemo://open/cold')"
+else
+  pass "files/link.txt holds the uri before the program's first frame ($LINKFILE)"
+fi
+# The wrapper now names a write it cannot place. A launch that writes before its files directory
+# exists says so here instead of dropping the write, and that is this class of bug with a new name.
+if app_file crashlog.txt | grep -q 'no files directory yet'; then
+  fail "the wrapper wrote before its files directory existed: $(app_file crashlog.txt | grep 'no files directory yet' | head -1)"
+else
+  pass "no write-before-the-files-directory warning in crashlog.txt"
+fi
 wait_for '^size=' || true
 PID1=$(app_pid)
 if [ -n "$PID1" ]; then pass "the app is running (pid $PID1)"; else fail "the app is not running after the cold-start link"; fi

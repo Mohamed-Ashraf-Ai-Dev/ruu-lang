@@ -10,6 +10,8 @@
 #   wrongapp   a device where the installed package is another lane's example: it does not declare
 #              the ruudemo scheme, so the script must SKIP with a reason and exit 0
 #   dirtyfail  the same device where the clean-up deletes nothing, so boot=2 must be caught
+#   badlink    a cold start whose link.txt carries a different uri than the intent
+#   crashlog   a wrapper that wrote before its files directory existed
 #   dirty      a device where the app already ran once before the script (the CI job launches it):
 #              runs.txt says 1, so a script whose clean-up works still reads boot=1 and one whose
 #              clean-up silently fails reads boot=2 and must FAIL rather than blame the rotation
@@ -86,6 +88,7 @@ case "${1:-}" in
       r=$(( $(runs) + 1 )); echo "$r" > "$S/runs"
       echo 1 > "$S/running"; echo 4242 > "$S/pid"; echo 2 > "$S/depth"
       if [ -n "$uri" ]; then
+        if [ "$MODE" = "badlink" ]; then echo "1 ruudemo://open/other" > "$S/link"; else echo "1 $uri" > "$S/link"; fi
         append "initlink=$uri"; append "boot=$r"; append "top=detail depth=2"
       else
         append "boot=$r"; append "top=detail depth=2"
@@ -129,6 +132,8 @@ case "${1:-}" in
         case "${2:-}" in
           files/report.txt) cat "$R" ;;
           files/go_open.txt) cat "$S/go_open" 2>/dev/null ;;
+          files/link.txt) cat "$S/link" 2>/dev/null ;;
+          files/crashlog.txt) [ "$MODE" = "crashlog" ] && echo "atomicWrite link.txt: no files directory yet" ;;
           files/chan_evt.txt) printf '1 touch down 200 800\n2 ptouch down 0 200 800\n3 touch up 600 800 0 0\n4 ptouch up 0 600 800\n' ;;
           *) : ;;
         esac ;;
