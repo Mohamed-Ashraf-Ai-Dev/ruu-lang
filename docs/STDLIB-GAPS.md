@@ -66,7 +66,7 @@ two generators to agree.
   deflate/gzip (so no HTTP body decoding), no base32, no bit-level read/write cursor.
 - **io (7).** `print`, `print_line`, `eprint`, `eprint_line`, `read_line`, `read_all`, `flush`.
   No binary read/write from a file descriptor, no buffered reader for a large file.
-- **string (43).** No character insert or remove (`string::insert`, `string::remove`).
+- **string (45).** The listed gaps are closed: normalization, case-insensitive compare and search, `split_whitespace`, `trim_matches`, `insert` and `remove` all exist now (see above and the `nfc` and `casefold` sections). Still missing: nothing that a program calls early; the remaining wants are `string::format` beyond the int form, and a `trim_matches`-style predicate variant that takes a function.
   Grapheme clusters live in `unicode`, normalization in `nfc`, case-insensitive compare and search
   in `casefold` (see above). Out of scope for now, with the reason: full case folding
   (CaseFolding.txt status F, where one letter becomes two) and the Turkic mappings (status T) are

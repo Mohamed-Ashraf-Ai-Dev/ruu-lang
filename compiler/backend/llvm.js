@@ -1920,6 +1920,8 @@ const STD_NATIVES = {
   'string::count': { c: 'ruu_std_str_count', args: ['ptr', 'ptr'], ret: 'i64' },
   'string::trim': { c: 'ruu_std_str_trim', args: ['ptr'], ret: 'ptr' },
   'string::trim_matches': { c: 'ruu_std_str_trim_matches', args: ['ptr', 'ptr'], ret: 'ptr' },
+  'string::insert': { c: 'ruu_std_str_insert', args: ['ptr', 'i64', 'ptr'], ret: 'ptr' },
+  'string::remove': { c: 'ruu_std_str_remove', args: ['ptr', 'i64', 'i64'], ret: 'ptr' },
   'string::split_whitespace': { c: 'ruu_std_str_split_whitespace', args: ['ptr'], ret: 'ptr' },
   'string::trim_start': { c: 'ruu_std_str_trim_start', args: ['ptr'], ret: 'ptr' },
   'string::trim_end': { c: 'ruu_std_str_trim_end', args: ['ptr'], ret: 'ptr' },
@@ -12210,6 +12212,36 @@ char* ruu_std_str_split_whitespace(const char* s) {
     while (*p) { int l; uint32_t c = std_decode(p, &l); if (!std_is_ws(c)) break; p += l; }
   }
   return v;
+}
+char* ruu_std_str_insert(const char* s, int64_t at, const char* ins) {
+  int64_t len = ruu_rt_len(s);
+  if (at < 0 || at > len) return std_err_fmt("std::out_of_range", "index %lld is past the end of the string (%lld)", at, len);
+  const unsigned char* p = (const unsigned char*)s;
+  for (int64_t i = 0; i < at; i++) p += std_utf8_len_at(p);
+  size_t head = (size_t)(p - (const unsigned char*)s);
+  size_t insn = strlen(ins);
+  size_t tail = strlen((const char*)p);
+  char* out = (char*)ruu_rt_alloc((int64_t)(head + insn + tail + 1));
+  memcpy(out, s, head);
+  memcpy(out + head, ins, insn);
+  memcpy(out + head + insn, p, tail + 1);
+  return std_ok_ptr(out);
+}
+char* ruu_std_str_remove(const char* s, int64_t at, int64_t count) {
+  int64_t len = ruu_rt_len(s);
+  if (at < 0 || at > len) return std_err_fmt("std::out_of_range", "index %lld is past the end of the string (%lld)", at, len);
+  if (count < 0) return std_err_fmt("std::out_of_range", "count %lld is negative in a string of %lld", count, len);
+  if (count > len - at) return std_err_fmt("std::out_of_range", "removing %lld from %lld runs past the end", count, at);
+  const unsigned char* p = (const unsigned char*)s;
+  for (int64_t i = 0; i < at; i++) p += std_utf8_len_at(p);
+  const unsigned char* q = p;
+  for (int64_t i = 0; i < count; i++) q += std_utf8_len_at(q);
+  size_t head = (size_t)(p - (const unsigned char*)s);
+  size_t tail = strlen((const char*)q);
+  char* out = (char*)ruu_rt_alloc((int64_t)(head + tail + 1));
+  memcpy(out, s, head);
+  memcpy(out + head, q, tail + 1);
+  return std_ok_ptr(out);
 }
 char* ruu_std_str_trim_matches(const char* s, const char* set) {
   // The set is short (a handful of characters), so a linear scan beats building a hash.

@@ -136,8 +136,8 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
-function. 363 functions in total across 21 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 19,
-img 8, io 7, json 23, math 41, net 14, os 5, path 9, process 2, rand 6, reflect 2, sql 24, string 43, testing 11,
+function. 365 functions in total across 21 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 19,
+img 8, io 7, json 23, math 41, net 14, os 5, path 9, process 2, rand 6, reflect 2, sql 24, string 45, testing 11,
 text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
 ### core
@@ -230,7 +230,7 @@ Case mapping is the Unicode default mapping (table-driven on every backend, veri
 all four by `tests/stdruu/case_sweep.ruu`), so `ß` becomes `SS` and the length can change. Grapheme clusters (an emoji with a skin tone, a letter plus a combining
 mark) still count as several code points.
 
-`split`, `split_whitespace`, `join`, `trim`, `trim_matches`, `trim_start`, `trim_end`, `replace`,
+`split`, `split_whitespace`, `join`, `trim`, `trim_matches`, `trim_start`, `trim_end`, `insert`, `remove`, `replace`,
 `replace_all`, `find`, `rfind`,
 `contains`, `starts_with`, `ends_with`, `count`, `to_upper`, `to_lower`, `repeat`, `slice`,
 `char_len`, `byte_len`, `chars`, `reverse`, `is_empty`, `pad_left`, `pad_right`, `parse_int`,
@@ -244,6 +244,11 @@ plus U+FEFF) and produces no empty pieces, so leading or trailing whitespace add
 `split_whitespace("   ")` is `[]`. `trim_matches(text, characters)` removes the code points listed
 in `characters` from both ends only, and trims nothing when that set is empty:
 `trim_matches("xaxbx", "x")` is `"axb"`.
+
+`insert(text, at, extra)` and `remove(text, at, count)` are the only two that edit a string, and
+both are code-point indexed and return `Result<string>`: an index past the end, or a count that runs
+past it, is an `Err(std::out_of_range)`, never a clamp. `insert("abc", 3, "x")` is `"abcx"` and
+`remove("abcdef", 1, 3)` is `"aef"`; a zero count is allowed and changes nothing.
 
 Edge cases, the same on every backend: `lines` splits on `\n` and `\r\n` (the `\r` of a CRLF is
 not part of the line; a lone `\r` stays), and a final line break does not add an empty line, so

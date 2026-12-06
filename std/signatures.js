@@ -188,6 +188,8 @@ export const SIGNATURES = {
   'string::trim': { params: ['string'], ret: 'string' },
   'string::trim_matches': { params: ['string', 'string'], ret: 'string' },
   'string::split_whitespace': { params: ['string'], ret: 'Vec<string>' },
+  'string::insert': { params: ['string', 'uint64', 'string'], ret: 'Result<string>' },
+  'string::remove': { params: ['string', 'uint64', 'uint64'], ret: 'Result<string>' },
   'string::trim_start': { params: ['string'], ret: 'string' },
   'string::trim_end': { params: ['string'], ret: 'string' },
   'string::replace': { params: ['string', 'string', 'string'], ret: 'string' },

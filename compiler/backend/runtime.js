@@ -1373,6 +1373,20 @@ const str = {
     if (cur !== '') out.push(cur);
     return { $vec: out };
   }),
+  'string::insert': safeNative((s, at, ins) => {
+    const cs = charsOf(checkStr(s));
+    const k = strIndex(at);
+    if (k > cs.length) throw new BadArg('std::out_of_range', `index ${k} is past the end of the string (${cs.length})`);
+    return okRes(cs.slice(0, k).join('') + checkStr(ins) + cs.slice(k).join(''));
+  }),
+  'string::remove': safeNative((s, at, count) => {
+    const cs = charsOf(checkStr(s));
+    const k = strIndex(at);
+    const n = strIndex(count, 'count');
+    if (k > cs.length) throw new BadArg('std::out_of_range', `index ${k} is past the end of the string (${cs.length})`);
+    if (n > cs.length - k) throw new BadArg('std::out_of_range', `removing ${n} from ${k} runs past the end of the string (${cs.length})`);
+    return okRes(cs.slice(0, k).join('') + cs.slice(k + n).join(''));
+  }),
   'string::trim_matches': safeNative((s, set) => {
     const cs = charsOf(checkStr(s));
     const drop = new Set(charsOf(checkStr(set)));

@@ -1,0 +1,25 @@
+// The same input split and trimmed, printed once, so the four backends' OUTPUTS can be compared
+// to each other rather than only counted: a per-backend assertion says each backend ran, this
+// says they agreed. tests/stdruu_ext.test.js runs this on all four and requires identical stdout.
+fn show(parts: Vec<string>) -> string {
+  var out = "[";
+  var i: int64 = 0;
+  let n = parts.len() as int64;
+  while i < n {
+    if i > 0 { out = out + ","; }
+    out = out + "<" + parts[i as uint64] + ">";
+    i += 1;
+  }
+  return out + "]";
+}
+
+fn main() {
+  print(show(string::split_whitespace("  a  b\tc\n\u{a0}d\u{3000}e\u{feff}f  ")));
+  print(show(string::split_whitespace("e\u{301} x")));
+  print(show(string::split_whitespace("   ")));
+  print("[" + string::trim_matches("xxabcxx", "x") + "]");
+  print("[" + string::trim_matches("\u{e9}a\u{e9}", "\u{e9}") + "]");
+  print("[" + string::trim_matches("\u{1f600}a\u{1f600}", "\u{1f600}") + "]");
+  print("[" + string::trim_matches("  a  ", " ") + "]");
+  print("[" + string::trim_matches("xyabcxy", "xy") + "]");
+}

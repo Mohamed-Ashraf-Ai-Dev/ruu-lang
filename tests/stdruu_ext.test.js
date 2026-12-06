@@ -18,7 +18,7 @@ const ruu = (...a) => spawnSync(process.execPath, ['bin/ruu.js', ...a], { encodi
 const nativeOk = getBackend('llvm').available().ok;
 
 const SLOW_PROGRAMS = ['case_sweep_full']; // RUU_STD_SLOW=1: minutes of interp, on demand
-const PROGRAMS = ['colls_ext', 'iter_ext', 'fmath_ext', 'fmath_pure', 'heap_queue', 'calendar_dates', 'csv_records', 'os_io', 'unicode_graphemes', 'option_return', 'binary_bytes', 'nfc_forms', 'casefold_forms', 'case_sweep', 'grapheme_versions', 'string_ws'];
+const PROGRAMS = ['colls_ext', 'iter_ext', 'fmath_ext', 'fmath_pure', 'heap_queue', 'calendar_dates', 'csv_records', 'os_io', 'unicode_graphemes', 'option_return', 'binary_bytes', 'nfc_forms', 'casefold_forms', 'case_sweep', 'grapheme_versions', 'string_ws', 'string_edit'];
 // Programs that need a filesystem. The wasm backend has none, so it skips these rather than
 // failing them: the interpreter, js and native builds all run them.
 const HOST_PROGRAMS = ['files_tree'];
@@ -35,6 +35,21 @@ const runners = {
   llvm: (name) => spawnSync(join(build(name, 'llvm'), 'program'), { encoding: 'utf8' }),
   wasm: (name) => spawnSync(process.execPath, [join(build(name, 'wasm'), 'program.mjs')], { encoding: 'utf8' }),
 };
+
+// Cross-backend output identity: the same fixture on all four backends must print the same bytes,
+// not merely pass its own assertions on each. A per-backend assertion says each backend ran; this
+// says they agreed, which is a different fact.
+test('stdruu string_ws_agree prints identical output on every backend', () => {
+  const outs = {};
+  for (const [b, run] of Object.entries(runners)) {
+    if ((b === 'llvm' || b === 'wasm') && !nativeOk) continue;
+    const r = run('string_ws_agree');
+    assert.equal(r.status, 0, `${b}: ${r.stdout}${r.stderr}`);
+    outs[b] = r.stdout;
+  }
+  const names = Object.keys(outs);
+  for (const b of names) assert.equal(outs[b], outs[names[0]], `${b} prints different output than ${names[0]}`);
+});
 
 // The full-range sweeps: minutes of interpreter time, so they run on demand or on a schedule
 // rather than on every push (RUU_STD_SLOW=1 node --test tests/stdruu_ext.test.js).

@@ -1,0 +1,47 @@
+// string::insert and string::remove: code point indexed, and an index that is out of range is an
+// Err rather than a silent clamp, so a program cannot lose text without noticing.
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+  let okv = |r: Result<string>, what: string| -> string {
+    match r {
+      Ok(s) => { return s; }
+      Err(e) => { print("FAIL " + what + " was an error: " + e.message); return "<err>"; }
+    }
+  };
+  let isErr = |r: Result<string>| -> bool {
+    match r {
+      Ok(s) => { return false; }
+      Err(e) => { return true; }
+    }
+  };
+
+  // insert: at a code point index, including the two ends.
+  failures = failures + check(okv(string::insert("ac", 1, "b"), "insert middle") == "abc", "insert in the middle");
+  failures = failures + check(okv(string::insert("abc", 0, "x"), "insert front") == "xabc", "insert at 0");
+  failures = failures + check(okv(string::insert("abc", 3, "x"), "insert back") == "abcx", "insert at the end");
+  failures = failures + check(okv(string::insert("", 0, "x"), "insert into empty") == "x", "insert into empty text");
+  failures = failures + check(okv(string::insert("ab", 1, ""), "insert nothing") == "ab", "insert empty text");
+  // Code points, not bytes: inserting after a four-byte character lands after the whole character.
+  failures = failures + check(okv(string::insert("\u{1f600}b", 1, "-"), "after four bytes") == "\u{1f600}-b", "index counts code points");
+  // Out of range is an error.
+  failures = failures + check(isErr(string::insert("abc", 4, "x")), "insert past the end is an error");
+
+  // remove: a count of code points from an index.
+  failures = failures + check(okv(string::remove("abcdef", 1, 3), "remove middle") == "aef", "remove three in the middle");
+  failures = failures + check(okv(string::remove("abc", 0, 0), "remove none") == "abc", "removing nothing");
+  failures = failures + check(okv(string::remove("abc", 3, 0), "remove none at the end") == "abc", "removing nothing at the end");
+  failures = failures + check(okv(string::remove("abc", 0, 3), "remove all") == "", "removing everything");
+  failures = failures + check(okv(string::remove("a\u{1f600}b", 1, 1), "remove a four-byte char") == "ab", "a four-byte character is one code point");
+  failures = failures + check(isErr(string::remove("abc", 2, 2)), "remove past the end is an error");
+  failures = failures + check(isErr(string::remove("abc", 4, 0)), "index past the end is an error even with a zero count");
+
+  // insert and remove undo each other.
+  failures = failures + check(okv(string::remove(okv(string::insert("abc", 1, "XY"), "insert for undo"), 1, 2), "remove the insert") == "abc", "insert then remove restores the text");
+
+  if failures > 0 { print("FAILURES: " + to_string(failures)); return; }
+  print("ALL PASS");
+}

@@ -56,6 +56,20 @@ export function register(reg) {
     if (cur !== '') out.push(cur);
     return { $vec: out };
   }));
+  reg.define('string::insert', 3, safe((s, at, ins) => {
+    const cs = chars(checkStr(s, 'text'));
+    const k = index(at, 'index');
+    if (k > cs.length) throw new BadArg('std::out_of_range', `index ${k} is past the end of the string (${cs.length})`);
+    return ok(cs.slice(0, k).join('') + checkStr(ins, 'text') + cs.slice(k).join(''));
+  }));
+  reg.define('string::remove', 3, safe((s, at, count) => {
+    const cs = chars(checkStr(s, 'text'));
+    const k = index(at, 'index');
+    const n = index(count, 'count');
+    if (k > cs.length) throw new BadArg('std::out_of_range', `index ${k} is past the end of the string (${cs.length})`);
+    if (n > cs.length - k) throw new BadArg('std::out_of_range', `removing ${n} from ${k} runs past the end of the string (${cs.length})`);
+    return ok(cs.slice(0, k).join('') + cs.slice(k + n).join(''));
+  }));
   reg.define('string::trim_matches', 2, safe((s, set) => {
     const cs = chars(checkStr(s, 'text'));
     const drop = new Set(chars(checkStr(set, 'characters')));
