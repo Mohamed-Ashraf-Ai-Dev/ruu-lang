@@ -12,6 +12,7 @@
     "bin/",
     "compiler/",
     "tools/leak/owned_returns.mjs",
+    "tools/wrapper-src-digest.mjs",
     "std/",
     "crypto/",
     "examples/",
