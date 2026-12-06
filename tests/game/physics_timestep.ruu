@@ -167,5 +167,60 @@ fn main() {
   fails += check("bad elapsed runs no steps", r_neg == 0 && r_nan == 0 && r_inf == 0, "neg " + to_string(r_neg) + " nan " + to_string(r_nan) + " inf " + to_string(r_inf));
   fails += check("bad elapsed changes nothing", physics::y(&w6, b6) == 3.0 && physics::alpha(&w6) == 0.0, "y " + to_string(physics::y(&w6, b6)) + " alpha " + to_string(physics::alpha(&w6)));
 
+  // 9. a one-ulp difference in dt must not change the trajectory. This is the property that the
+  //    substep decision has to hold: the number of substeps a step takes may depend on the body's
+  //    speed and size, but not on the last bit of dt. Two worlds, one stepped with dt and one with
+  //    dt * (1 + 2^-52), must agree bit for bit on every body after every step.
+  let ulp = 1.0 / 4503599627370496.0;
+  let dt_b = dt * (1.0 + ulp);
+  var wa2 = physics::new(0.0, 10.0);
+  var wb2 = physics::new(0.0, 10.0);
+  physics::add_static_box(&mut wa2, 0.0, 10.0, 40.0, 1.0);
+  physics::add_static_box(&mut wb2, 0.0, 10.0, 40.0, 1.0);
+  // a body fast enough to need more than one substep: 0.5 m per step against a 0.25 m extent
+  let fa = physics::add_circle(&mut wa2, -6.0, 2.0, 0.25, 1.0);
+  let fb = physics::add_circle(&mut wb2, -6.0, 2.0, 0.25, 1.0);
+  physics::set_velocity(&mut wa2, fa, 30.0, 0.0);
+  physics::set_velocity(&mut wb2, fb, 30.0, 0.0);
+  var ulp_bad: int64 = 0;
+  var first_bad: int64 = -1;
+  var worst = 0.0;
+  var worst_at: int64 = -1;
+  i = 0;
+  while i < 120 {
+    physics::step(&mut wa2, dt);
+    physics::step(&mut wb2, dt_b);
+    let dx = glmath::abs(physics::x(&wa2, fa) - physics::x(&wb2, fb));
+    let dy = glmath::abs(physics::y(&wa2, fa) - physics::y(&wb2, fb));
+    let d = if dx > dy { dx } else { dy };
+    if d > worst { worst = d; worst_at = i; }
+    if d > 1.0e-9 {
+      ulp_bad += 1;
+      if first_bad < 0 { first_bad = i; }
+    }
+    i += 1;
+  }
+  // Bit-identical is not the property: dt really is a different number, so h = dt / sub is too and
+  // the integration differs in the last bits. What must not happen is the difference leaving ulp
+  // scale, which is what a substep count that reads dt did: before this check, a one-ulp dt change
+  // moved the body by 0.0278 px on a single frame (g * dt^2) and by 0.077 px over 480.
+  fails += check("a one-ulp dt change stays at ulp scale", ulp_bad == 0, "worst " + to_string(worst) + " at frame " + to_string(worst_at) + " frames_over_1e-9 " + to_string(ulp_bad));
+
+  // 10. the substep cap is visible. A body that wants more than eight substeps is clamped, and the
+  //     world counts the clamp instead of hiding it: 400 px/s against a 0.25 extent is 26.7 extents
+  //     per reference step, so one step caps.
+  var w7 = physics::new(0.0, 10.0);
+  physics::add_static_box(&mut w7, 0.0, 10.0, 40.0, 1.0);
+  let fast = physics::add_circle(&mut w7, -6.0, 2.0, 0.25, 1.0);
+  physics::set_velocity(&mut w7, fast, 400.0, 0.0);
+  physics::step(&mut w7, dt);
+  fails += check("a body past the substep cap is counted", physics::capped_steps(&w7) == 1, "capped " + to_string(physics::capped_steps(&w7)));
+  var w8 = physics::new(0.0, 10.0);
+  physics::add_static_box(&mut w8, 0.0, 10.0, 40.0, 1.0);
+  let slow = physics::add_circle(&mut w8, -6.0, 2.0, 0.25, 1.0);
+  physics::set_velocity(&mut w8, slow, 30.0, 0.0);
+  physics::step(&mut w8, dt);
+  fails += check("a body under the cap is not counted", physics::capped_steps(&w8) == 0, "capped " + to_string(physics::capped_steps(&w8)));
+
   print("FAILS " + to_string(fails));
 }

@@ -123,7 +123,7 @@ pub struct World {
   pub joints: Vec<Joint>,
   pub gx: float64, pub gy: float64,
   pub vel_iters: int64, pub pos_iters: int64,
-  pub fixed_dt: float64, pub accum: float64, pub max_steps: int64,
+  pub fixed_dt: float64, pub accum: float64, pub max_steps: int64, pub capped: int64,
   pub sleep_enabled: bool,
   pub sleep_lin: float64, pub sleep_ang: float64, pub sleep_after: float64,
   pub steps: int64,
@@ -327,7 +327,7 @@ pub fn new(gx: float64, gy: float64) -> World {
   return World {
     bodies: Vec::new(), shapes: Vec::new(), pairs: Vec::new(), joints: Vec::new(),
     gx: g1, gy: g2, vel_iters: 10, pos_iters: 4,
-    fixed_dt: 1.0 / 60.0, accum: 0.0, max_steps: 8,
+    fixed_dt: 1.0 / 60.0, accum: 0.0, max_steps: 8, capped: 0,
     sleep_enabled: true, sleep_lin: 0.05, sleep_ang: 0.05, sleep_after: 0.5,
     steps: 0, bp_pairs: 0, n_contacts: 0, n_spec: 0,
     begin_events: 0, end_events: 0, awake_count: 0, sleep_count: 0,
@@ -1941,7 +1941,16 @@ fn step_once(w: &mut World, dt: float64) {
 // substeps.
 pub fn step(w: &mut World, dt: float64) -> bool {
   if !fin(dt) || !(dt > 0.0) || dt > 1.0 { return false; }
-  var sub: int64 = 1;
+  // Substeps are for tunneling, not for accuracy: a body that moves less than its own extent in
+  // one step cannot pass through anything, so it takes the step whole.
+  //
+  // The count is chosen from the fastest body in the world, measured against the world's own
+  // reference step and quantized to a power of two, and it deliberately does NOT read `dt`. A count
+  // that moves with the last bit of dt makes a one-ulp difference in the frame clock change the
+  // trajectory of the whole world, which is what `physics_timestep.ruu` now checks. With this
+  // shape the count only changes when a body's speed crosses 1, 3 or 7 of its own extents per
+  // reference step, which is a physical event rather than a floating-point one.
+  var ratio = 0.0;
   var i: int64 = 0;
   let nb = w.bodies.len() as int64;
   while i < nb {
@@ -1951,17 +1960,23 @@ pub fn step(w: &mut World, dt: float64) -> bool {
       var size = s.br;
       if s.kind == 0 { size = s.radius; }
       if size < 0.0001 { size = 0.0001; }
-      // Substeps are for tunneling, not for accuracy: a body that moves less than its own extent
-      // in one step cannot pass through anything, so it takes the step whole. Triggering at half a
-      // body made the substep count flip on a float-noise difference in dt, which turned a 1e-13 s
-      // difference into a visible 0.02 px one.
-      let disp = (glmath::abs(b.vx) + glmath::abs(b.vy)) * dt + glmath::abs(b.w) * dt * s.br;
-      let need = (disp / size) as int64 + 1;
-      if need > sub { sub = need; }
+      let disp = (glmath::abs(b.vx) + glmath::abs(b.vy)) * w.fixed_dt + glmath::abs(b.w) * w.fixed_dt * s.br;
+      let r = disp / size;
+      if r > ratio { ratio = r; }
     }
     i += 1;
   }
-  if sub > 8 { sub = 8; }
+  var sub: int64 = 1;
+  if ratio > 7.0 {
+    // Beyond eight substeps the answer is not more substeps: the step is clamped and the clamp is
+    // counted, so a game can see it with `capped_steps` instead of discovering a tunnel.
+    sub = 8;
+    w.capped += 1;
+  } else if ratio > 3.0 {
+    sub = 4;
+  } else if ratio > 1.0 {
+    sub = 2;
+  }
   let h = dt / (sub as float64);
   var k: int64 = 0;
   while k < sub {
@@ -1995,6 +2010,11 @@ pub fn alpha(w: &World) -> float64 {
 }
 
 pub fn steps(w: &World) -> int64 { return w.steps; }
+
+// How many steps were clamped to the substep cap because a body wanted more than eight substeps.
+// A non-zero count means some body moved more than seven of its own extents in one reference step
+// and may have tunnelled; the world does not hide that.
+pub fn capped_steps(w: &World) -> int64 { return w.capped; }
 pub fn pair_count(w: &World) -> int64 { return w.pairs.len() as int64; }
 pub fn broadphase_pairs(w: &World) -> int64 { return w.bp_pairs; }
 pub fn contact_points(w: &World) -> int64 { return w.n_contacts; }
