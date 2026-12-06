@@ -237,6 +237,24 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
 
+      # tests/bridge_host.test.js runs the direct JNI path and the events ring buffer in a real JVM,
+      # and skipped both ("set RUU_JVM_LIB to a libjvm.so") because this job had no JDK. A skip that
+      # names an unset variable is a failure in the skip gate, so the job gets the JDK and exports the
+      # variable instead of the allowlist carrying it. javac is on PATH from setup-java, so no ECJ jar.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Point RUU_JVM_LIB at the JDK's libjvm.so
+        run: |
+          set -euo pipefail
+          lib="$JAVA_HOME/lib/server/libjvm.so"
+          test -s "$lib"
+          echo "RUU_JVM_LIB=$lib" >> "$GITHUB_ENV"
+          echo "RUU_JVM_LIB=$lib"
+          javac -version
+
       # The llvm backend drives the clang inside a zig distribution. Without it two tests
       # fail and fourteen skip, so the job would be red for a missing toolchain rather than
       # for a real regression.
