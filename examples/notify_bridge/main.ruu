@@ -1,0 +1,188 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// notify-bridge: one real Android API, reached with reflection only.
+//
+// NotificationManager has no typed method in the wrapper. There is no notify_service, no Java
+// method for it, nothing in classes.dex that knows what a notification is. This program builds a
+// channel, builds a Notification and posts it through androidapi alone: create_instance,
+// call_method, get_system_service, the arg_* builders and release. If the notification appears,
+// the bridge reached an API nobody wrote Java for.
+//
+// The screen shows each step's answer, including the error code when a step fails, so a failure
+// on a device names itself instead of showing a blank screen.
+//
+//   build:  ruu build android examples/notify_bridge --package=dev.ruu.notb --out=build
+//   install the APK, open it, then pull down the notification shade.
+//
+// API 24 and 25 have no notification channel; the program asks Build.VERSION.SDK_INT and takes
+// the constructor that exists on the device rather than assuming one.
+import gfx;
+import androidapi;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+fn draw(lines: &Vec<string>) {
+  var c = gfx::new_canvas(1080, 2400);
+  gfx::clear(c, gfx::rgb(24, 28, 40));
+  var y: int64 = 90;
+  var i: uint64 = 0;
+  while i < lines.len() {
+    gfx::draw_text(c, lines[i], 40, y as int32, 3, gfx::rgb(235, 240, 250));
+    y += 60;
+    i += 1;
+  }
+  unsafe {
+    ruu_gfx_blit(0, 0);
+    ruu_gfx_swap();
+  }
+}
+
+fn handle_of(r: Result<androidapi::Ref>) -> int64 {
+  match r {
+    Ok(v) => { match androidapi::as_handle(v) { Ok(h) => { return h; } Err(e) => { return -1; } } }
+    Err(e) => { return -1; }
+  }
+}
+
+fn int_of(r: Result<androidapi::Ref>) -> int64 {
+  match r {
+    Ok(v) => { match androidapi::as_int(v) { Ok(n) => { return n; } Err(e) => { return -1; } } }
+    Err(e) => { return -1; }
+  }
+}
+
+// One instance method call, as the line to show for it: the step's own name and its answer, or the
+// error code and message when it failed. The caller pushes it, because a shared reference cannot
+// mutate the list.
+fn step(target: int64, method: string, args: Vec<string>, label: string) -> string {
+  match androidapi::call_method(target, method, args) {
+    Ok(v) => { return label + ": ok"; }
+    Err(e) => { return label + ": " + core::error_code(e) + " " + core::error_message(e); }
+  }
+}
+
+fn main() {
+  var lines: Vec<string> = Vec::new();
+  lines.push("notify-bridge: NotificationManager, no typed bridge");
+  lines.push("transport: " + androidapi::transport());
+
+  let sdkInt = int_of(androidapi::static_field("android.os.Build$VERSION", "SDK_INT"));
+  lines.push("SDK_INT: " + to_string(sdkInt));
+
+  // POST_NOTIFICATIONS is a runtime permission from API 33. Asking first is the difference between
+  // a notification and a silent no-op on a phone that never granted it.
+  if sdkInt >= 33 {
+    match androidapi::request_permissions(1, "android.permission.POST_NOTIFICATIONS") {
+      Ok(code) => { lines.push("POST_NOTIFICATIONS: asked, code " + to_string(code)); }
+      Err(e) => { lines.push("POST_NOTIFICATIONS: " + core::error_code(e) + " " + core::error_message(e)); }
+    }
+    var state = "";
+    let t0 = time::now_millis();
+    while time::now_millis() - t0 < 60000 && string::char_len(state) == 0 {
+      match androidapi::next_event(500) {
+        Ok(e) => { if e.kind == "permission" { state = androidapi::permission_state(e); } }
+        Err(e) => { }
+      }
+    }
+    if string::char_len(state) == 0 { lines.push("POST_NOTIFICATIONS: no answer in 60 s"); }
+    else { lines.push("POST_NOTIFICATIONS: " + state); }
+  } else {
+    lines.push("POST_NOTIFICATIONS: not needed below API 33");
+  }
+
+  // The Context, then the service by its Android name. This is the step a typed service would have
+  // hidden: "notification" is Context.NOTIFICATION_SERVICE, and nothing in the program names a Java
+  // class to get it.
+  var ctx: int64 = -1;
+  match androidapi::context() {
+    Ok(h) => { ctx = h; lines.push("Context: handle " + to_string(h)); }
+    Err(e) => { lines.push("Context: " + core::error_code(e) + " " + core::error_message(e)); }
+  }
+  var nm: int64 = -1;
+  match androidapi::get_system_service("notification") {
+    Ok(h) => { nm = h; lines.push("getSystemService(notification): handle " + to_string(h)); }
+    Err(e) => { lines.push("getSystemService: " + core::error_code(e) + " " + core::error_message(e)); }
+  }
+
+  // The channel: API 26 and up refuses a notification with no channel, and creating one twice is
+  // allowed (Android keeps the first importance).
+  let channel = "ruu_bridge";
+  if sdkInt >= 26 && nm >= 0 {
+    match androidapi::create_instance("android.app.NotificationChannel",
+        Vec::from([androidapi::arg_string(channel),
+                   androidapi::arg_string("Ruu bridge"),
+                   androidapi::arg_int(3)])) {
+      Ok(v) => {
+        let ch = androidapi::as_handle(v);
+        match ch {
+          Ok(h) => {
+            lines.push(step(h, "setDescription", Vec::from([androidapi::arg_string("posted through reflection")]), "channel description"));
+            lines.push(step(nm, "createNotificationChannel", Vec::from([androidapi::arg_handle(h)]), "createNotificationChannel"));
+            androidapi::release(h);
+          }
+          Err(e) => { lines.push("channel handle: " + core::error_message(e)); }
+        }
+      }
+      Err(e) => { lines.push("NotificationChannel: " + core::error_code(e) + " " + core::error_message(e)); }
+    }
+  }
+
+  // The icon is a resource id, and android.R$drawable is a class like any other.
+  let icon = int_of(androidapi::static_field("android.R$drawable", "ic_dialog_info"));
+  lines.push("icon resource: " + to_string(icon));
+
+  // The Builder takes the Context and, from API 26, the channel id. Two constructors, chosen from
+  // SDK_INT, because a bridge that guesses an overload is a bridge that calls the wrong one.
+  var builder: int64 = -1;
+  if ctx >= 0 {
+    if sdkInt >= 26 {
+      builder = handle_of(androidapi::create_instance("android.app.Notification$Builder",
+          Vec::from([androidapi::arg_handle(ctx), androidapi::arg_string(channel)])));
+    } else {
+      builder = handle_of(androidapi::create_instance("android.app.Notification$Builder",
+          Vec::from([androidapi::arg_handle(ctx)])));
+    }
+  }
+  if builder < 0 { lines.push("Notification.Builder: no handle"); }
+  else {
+    lines.push("Notification.Builder: handle " + to_string(builder));
+    lines.push(step(builder, "setSmallIcon", Vec::from([androidapi::arg_int(icon)]), "setSmallIcon"));
+    lines.push(step(builder, "setContentTitle", Vec::from([androidapi::arg_string("Ruu bridge")]), "setContentTitle"));
+    lines.push(step(builder, "setContentText", Vec::from([androidapi::arg_string("posted through reflection, no typed service")]), "setContentText"));
+    lines.push(step(builder, "setAutoCancel", Vec::from([androidapi::arg_bool(true)]), "setAutoCancel"));
+
+    let note = handle_of(androidapi::call_method(builder, "build", Vec::new()));
+    if note < 0 { lines.push("build(): no handle"); }
+    else {
+      lines.push("Notification: handle " + to_string(note));
+      if nm >= 0 {
+        lines.push(step(nm, "notify", Vec::from([androidapi::arg_int(1001), androidapi::arg_handle(note)]), "notify(1001)"));
+        lines.push("if notify is ok: pull down the shade");
+      } else {
+        lines.push("notify: no NotificationManager");
+      }
+      androidapi::release(note);
+    }
+    androidapi::release(builder);
+  }
+
+  if nm >= 0 { androidapi::release(nm); }
+  if ctx >= 0 { androidapi::release(ctx); }
+
+  lines.push("round trips: " + to_string(androidapi::exchanges()));
+  match androidapi::live_handles() {
+    Ok(t) => { lines.push("handles live: " + t); }
+    Err(e) => { lines.push("handles: " + core::error_message(e)); }
+  }
+
+  // The same lines on logcat, tag "ruu", so a run can be read without the screen.
+  var i: uint64 = 0;
+  while i < lines.len() { print(lines[i]); i += 1; }
+
+  draw(lines);
+  unsafe {
+    // Keep the process alive so the presented frame stays on screen.
+    while true { ruu_gfx_sleep(500); }
+  }
+}

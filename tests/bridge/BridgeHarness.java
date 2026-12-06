@@ -189,6 +189,23 @@ public final class BridgeHarness {
       public void post(Runnable r) { r.run(); }
       public void ask(String permission, int code) { asked[0] = permission; askedCode[0] = code; }
     });
+    // C: the wrapper's Context as a handle. A host with no Activity has none, and that is a named
+    // error the program can show, not a null that fails later at the call site.
+    t("C", "error internal no_context_host");
+    Bridge.attachHost(new Bridge.Host() {
+      public void post(Runnable r) { r.run(); }
+      public void ask(String permission, int code) { }
+      public Object context() { return new java.util.ArrayList<Object>(); }
+    });
+    String c1 = Bridge.handle("C");
+    if (c1.startsWith("ok h")) {
+      pass++; System.out.println("PASS  C with a host  ->  " + c1);
+      t("r " + c1.substring(3), "ok v");
+    } else { fail++; System.out.println("FAIL  C with a host  ->  " + c1); }
+    Bridge.attachHost(new Bridge.Host() {
+      public void post(Runnable r) { r.run(); }
+      public void ask(String permission, int code) { asked[0] = permission; askedCode[0] = code; }
+    });
     String k1 = Bridge.handle("K 11 android.permission.CAMERA");
     if (k1.startsWith("ok i") && "android.permission.CAMERA".equals(asked[0])
         && askedCode[0] == Integer.parseInt(k1.substring(4))) {

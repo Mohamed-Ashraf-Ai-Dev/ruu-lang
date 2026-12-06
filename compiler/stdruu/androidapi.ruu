@@ -356,6 +356,9 @@ pub fn op_length(handle: int64) -> string { return "L h" + to_string(handle); }
 
 pub fn op_release(handle: int64) -> string { return "r h" + to_string(handle); }
 
+// The wrapper's own Context, as a handle. It is how a program reaches a system service by name.
+pub fn op_context() -> string { return "C"; }
+
 // ---- one call ----------------------------------------------------------------------------
 
 pub fn static_call(cls: string, method: string, args: Vec<string>) -> Result<Ref> {
@@ -376,6 +379,57 @@ pub fn new_object(cls: string, args: Vec<string>) -> Result<Ref> {
 
 pub fn call(handle: int64, method: string, args: Vec<string>) -> Result<Ref> {
   return first(op_call(handle, method, args));
+}
+
+// ---- the three names a program reads first -----------------------------------------------
+//
+// create_instance, call_method and get_system_service are the front door: the same ops as
+// new_object, call and context+getSystemService, named for what the caller is doing. A library
+// module wraps these, so a Ruu program never types a Java class name itself.
+
+pub fn create_instance(cls: string, args: Vec<string>) -> Result<Ref> {
+  return new_object(cls, args);
+}
+
+pub fn call_method(target: int64, method: string, args: Vec<string>) -> Result<Ref> {
+  return call(target, method, args);
+}
+
+// The wrapper's Context as a handle. Release it when the program is done: it keeps the Activity
+// alive. An APK whose wrapper has no Activity answers internal no_context_host.
+pub fn context() -> Result<int64> {
+  match first(op_context()) {
+    Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
+    Ok(r) => {
+      match as_handle(r) {
+        Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
+        Ok(h) => { return core::ok(h); }
+      }
+    }
+  }
+}
+
+// getSystemService by name on the wrapper's Context. The name is Android's own constant string
+// ("notification", "connectivity", "bluetooth", "vibrator", "clipboard", "sensor", "telephony"),
+// so a program never needs a Java field reference for it. The Context handle is released here:
+// the service keeps what it needs, and a program that got a service should not leak a handle for it.
+pub fn get_system_service(name: string) -> Result<int64> {
+  match context() {
+    Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
+    Ok(ctx) => {
+      let r = call(ctx, "getSystemService", Vec::from([arg_string(name)]));
+      release(ctx);
+      match r {
+        Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
+        Ok(v) => {
+          match as_handle(v) {
+            Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
+            Ok(h) => { return core::ok(h); }
+          }
+        }
+      }
+    }
+  }
 }
 
 pub fn field(handle: int64, name: string) -> Result<Ref> {

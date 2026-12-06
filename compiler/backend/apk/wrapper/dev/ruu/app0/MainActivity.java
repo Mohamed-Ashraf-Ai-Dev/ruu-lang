@@ -1133,6 +1133,7 @@ if (svc.equals("reflect")) { atomicWrite("chan_resp.txt", id + " " + Bridge.hand
     Bridge.attachHost(new Bridge.Host() {
       public void post(Runnable r) { runOnUiThread(r); }
       public void ask(String permission, int code) { requestPermissions(new String[]{ permission }, code); }
+      public Object context() { return this; }
     });
     try {
       init(b);

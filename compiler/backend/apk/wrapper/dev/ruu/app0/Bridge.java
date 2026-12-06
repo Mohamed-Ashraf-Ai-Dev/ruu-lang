@@ -44,6 +44,7 @@ import java.lang.reflect.Proxy;
 //   L <handle>                      array length
 //   r <handle>                      release one handle
 //   h                               how many handles are live, and the cap
+//   C                               the wrapper's Context as a handle, for getSystemService
 //   x <class> [method]              the public signatures, so a program (or an AI writing one)
 //                                   can look up what exists instead of inventing it
 //   W <iface> <id>                  a proxy for any listener interface, as a handle
@@ -181,6 +182,15 @@ final class Bridge {
     if (op.equals("h")) {
       if (t.length != 1) throw new Bad("bad_op", "h takes nothing");
       return "ok n=" + handles.size() + " cap=" + HANDLE_CAP;
+    }
+    // C: the wrapper's own Context as a handle. A program needs one to reach a system service by
+    // name (getSystemService) when there is no typed method for that service. No Activity attached
+    // is an error here rather than a null that fails at the call site with no clue why.
+    if (op.equals("C")) {
+      if (t.length != 1) throw new Bad("bad_op", "C takes nothing");
+      Object ctx = (host == null) ? null : host.context();
+      if (ctx == null) throw new Bad("internal", "no_context_host");
+      return "ok h" + retain(ctx);
     }
     if (op.equals("r")) {
       if (t.length != 2) throw new Bad("bad_op", "r needs a handle and nothing else");
@@ -372,6 +382,9 @@ final class Bridge {
   interface Host {
     void post(Runnable r);
     void ask(String permission, int code);
+    // The Activity, as a Context a program can call getSystemService on. A host with no Activity
+    // (the JVM harness) leaves it null and "C" answers internal no_context_host.
+    default Object context() { return null; }
   }
 
   private static volatile Host host = null;

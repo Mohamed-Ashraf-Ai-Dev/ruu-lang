@@ -123,6 +123,9 @@ them, and it changes none of them.
 
 | call | what it does |
 | --- | --- |
+| `create_instance(cls, args)` | constructs one and returns its handle (the same op as `new_object`) |
+| `call_method(h, method, args)` | calls one on a handle (the same op as `call`) |
+| `context()` / `get_system_service(name)` | the wrapper's Context as a handle, and a service by Android's own name: `get_system_service("notification")` |
 | `static_field(cls, field)` | reads a static field: `static_field("android.os.Build", "MODEL")` |
 | `static_call(cls, method, args)` | calls a static method: `static_call("java.lang.Integer", "toHexString", Vec::from([arg_int(255)]))` |
 | `new_object(cls, args)` | constructs one and returns its handle |
@@ -138,6 +141,66 @@ them, and it changes none of them.
 
 Arguments are built with `arg_int`, `arg_long`, `arg_bool`, `arg_decimal`, `arg_string`,
 `arg_null` and `arg_handle`; `arg_as(type, value)` forces one parameter's type.
+
+**The value model.** Decided before the code, because this is the real work and the reflection is
+not.
+
+- Primitives cross as themselves: boolean, int, long, float, double. A string crosses as UTF-8 text
+  with five escapes (percent, space, newline, carriage return, tab), so a string may hold Arabic; a
+  NUL byte is refused as `unsupported_type nul_in_string`, because the file channel cannot carry one.
+- `null` is bare `n`.
+- An array is an object, so it crosses as a handle; `length`, `element` and `set_element` read and
+  write it.
+- Any other object crosses as a handle: an integer standing for the live Java object in a table
+  capped at 128. Handles are not garbage collected and nothing expires them, so a leak appears as
+  `too_many_handles` at the call that would have exceeded the cap instead of as silent growth. One
+  release path: `release(h)`, and releasing twice is an error rather than a silent no-op.
+- An enum return crosses as its name in a string; a `CharSequence` crosses as a string.
+- What comes back is a `Ref`, read with `as_int`, `as_string`, `as_bool`, `as_float` or `as_handle`,
+  each of which is checked rather than cast.
+- Arguments are matched to parameters by score: exact type wins, a widening conversion is worse,
+  `null` fits any reference type. A tie answers `ambiguous` with the candidates, and `arg_as(type,
+  value)` settles it. Guessing a winner is how a bridge calls the wrong overload.
+- `context()` is the wrapper's Activity as a Context, and `get_system_service(name)` is
+  `getSystemService` on it, with the name Android itself uses (`"notification"`, `"connectivity"`,
+  `"bluetooth"`, `"vibrator"`, `"clipboard"`, `"sensor"`, `"telephony"`). Both hand back handles;
+  both are released like any other. An APK whose wrapper has no Activity answers
+  `internal no_context_host`.
+
+**The thread model.**
+
+- A direct call runs on the Ruu thread. `ruu_bridge_call()` in the program's own `.so` calls
+  `Bridge.direct()` in-process, so no other thread is involved and the UI thread is never waited on.
+- A call that must run on the UI thread is posted with `post_ui(id, op)` and answered through the
+  ring buffer; `run_ui` is the blocking escape through the file channel for the cases that
+  genuinely must block.
+- A Java thread never calls into Ruu. A listener is a `java.lang.reflect.Proxy` whose handler writes
+  one line into a fixed ring buffer (4096 events) and returns the type's default; Ruu drains it on
+  its own loop with `next_event(ms)` or `poll_events()`. So a callback cannot run on top of the Ruu
+  thread, cannot deadlock it, and cannot hold a lock the UI thread needs.
+- Order is per producer. A burst of 1000 arrives complete and in order; between two threads nothing
+  is promised except that nothing is lost, and a full buffer reports a `dropped` event with a count
+  instead of dropping quietly.
+- A listener argument crosses as a value (string, number, bool, enum name, or an object's class
+  name), not a handle, so a burst of callbacks cannot exhaust the handle table.
+- The permission answer is the one thing that arrives on a Java thread and is not a value: it is
+  turned into an event word (`granted`, `denied`, `blocked`) on the UI thread and read like any
+  other event.
+
+**R8 and string class names.** The bridge names classes, methods and fields as strings, and a
+shrinker would rename them. Nothing in this build shrinks: `compiler/backend/apk` dexes the wrapper
+with d8 and runs no R8 or ProGuard pass, so a string in a program is the name at run time. A release
+build that ever turns on shrinking would need keep rules for classes a program names at run time,
+which cannot be known ahead of time; the bridge and a shrunk build do not mix without keeping the
+reflective surface, and a build that shrinks must be tested by running the program, not by reading
+the rules.
+
+**One proof on an API with no typed service.** `examples/notify_bridge` posts a notification through
+`NotificationManager` with reflection only: `context()`, `get_system_service("notification")`, a
+`NotificationChannel` from `create_instance`, a `Notification.Builder`, `build()` and `notify()`.
+No Java in the wrapper knows what a notification is. It builds with
+`ruu build android examples/notify_bridge --package=dev.ruu.notb --out=build`; it has not been run
+on a device here, so it is a proof that it builds and a thing to run, not a result.
 
 **Two transports, one protocol.** The request and the answer are the same text either way; only
 the road differs, and `transport()` says which one is in use.
