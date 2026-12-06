@@ -419,8 +419,8 @@ sound_stage() {
 # counter and every sfx line the app printed. The one assertion is that a frame reached the screen,
 # because a black rectangle is the failure this stage exists to catch.
 game_stage() {
-  local apk="tests/fixtures/ruugame-0.5.0-x86_64-release.apk"
-  local want="6cea7901f5a197a6077319b34016d28504b9f230ec653878f1eded4b933811ff"
+  local apk="tests/fixtures/ruugame-0.6.0-x86_64-release.apk"
+  local want="27c1fb075cc5846f8bfc497af97d7b22b70aefbe78682b36039fb0af8d5bfcd3"
   if [ ! -f "$apk" ]; then
     echo "::warning::no game APK at $apk: the game render stage did not run, so the emulator rendering this game is UNPROVEN" | tee -a "$SHOTS/taps.txt"
     return 0
@@ -458,6 +458,21 @@ game_stage() {
     echo "== game sfx and swap lines"
     adb logcat -d -s ruu:I 2>&1 | grep -iE "sfx|catch|miss|loop|freed|swap|texture|score|lives" | tail -40
   } > "$SHOTS/game-log.txt" 2>&1 || true
+  # The pool the game reports through. These strings are the binary's own, read from
+  # lib/x86_64/libprogram.so rather than guessed: "catch: catch score=" and "catch: miss score="
+  # are the two triggers and " miss_pool=" carries the pool state. A run where neither appears
+  # played the sounds without saying so, which is the thing worth failing on.
+  local nc nm
+  nc=$(grep -c "catch: catch score=" "$SHOTS/game-log.txt" 2>/dev/null || true)
+  nm=$(grep -c "catch: miss score=" "$SHOTS/game-log.txt" 2>/dev/null || true)
+  nc=${nc:-0}
+  nm=${nm:-0}
+  echo "catches=$nc misses=$nm" | tee -a "$SHOTS/game.txt"
+  grep -E " miss_pool=| lives=" "$SHOTS/game-log.txt" | tail -3 | tee -a "$SHOTS/game.txt" || true
+  if [ "$nc" -lt 1 ] || [ "$nm" -lt 1 ]; then
+    echo "::error::the game fired no catch or no miss sfx (catches=$nc misses=$nm): the pool or its triggers did not run" | tee -a "$SHOTS/taps.txt"
+    FAILED=1
+  fi
   cp -f "$SHOTS/game-1.png" "$SHOTS/game.png" 2>/dev/null || true
   local sz
   sz=$(stat -c %s "$SHOTS/game.png" 2>/dev/null || echo 0)
