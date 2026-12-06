@@ -713,10 +713,22 @@ and equal priorities drain in the order they were pushed: a sequence number brea
 queue of work comes out in the order it went in.
 
 ```ruu
-var q = heap::new_min::<string>();
-heap::push(&mut q, 5, "write the report");
-heap::push(&mut q, 1, "answer the client");
-let next = heap::pop(&mut q) ?? "";
+import heap;
+
+fn main() {
+  var q = heap::new_min::<string>();
+  heap::push(&mut q, 5, "write the report");
+  heap::push(&mut q, 1, "answer the client");
+  print(heap::pop(&mut q) ?? "nothing left");
+  print(heap::pop(&mut q) ?? "nothing left");
+  print(heap::pop(&mut q) ?? "nothing left");
+}
+```
+
+```text
+answer the client
+write the report
+nothing left
 ```
 
 `tests/stdruu/heap_queue.ruu` covers the ordering both ways, tie stability, heapify, push_pop,
@@ -741,9 +753,18 @@ Nothing traps: `parse` gives none for text that is not a date and for a date tha
 (31 February), and `valid` is the same test exposed.
 
 ```ruu
-let d = calendar::parse("2026-12-06") ?? calendar::Date { year: 1970, month: 1, day: 1 };
-calendar::weekday(&d);                 // 7, a Sunday
-calendar::format(&calendar::add_months(&d, 2));   // "2027-02-06"
+import calendar;
+
+fn main() {
+  let d = calendar::parse("2026-12-06") ?? calendar::Date { year: 1970, month: 1, day: 1 };
+  print(to_string(calendar::weekday(&d)));          // 7, a Sunday
+  print(calendar::format(&calendar::add_months(&d, 2)));
+}
+```
+
+```text
+7
+2027-02-06
 ```
 
 `tests/stdruu/calendar_dates.ruu` covers the leap-year rule (1900 and 2000 included), the epoch
@@ -789,9 +810,18 @@ own, and `header(&rows)` and `column(&rows, index)` are the two readers every pr
 itself (a row shorter than the column gives `""`).
 
 ```ruu
-let rows = csv::parse("name,note\nsara,\"likes tea, mostly\"\n");
-csv::column(&rows, 1);      // ["likes tea, mostly"]
-csv::format(&rows);         // the same text back, with CRLF endings
+import csv;
+
+fn main() {
+  let rows = csv::parse("name,note\nsara,\"likes tea, mostly\"\n");
+  print(to_string(csv::column(&rows, 1)));
+  print(csv::field("likes tea, mostly", ","));
+}
+```
+
+```text
+[likes tea, mostly]
+"likes tea, mostly"
 ```
 
 Nothing traps and the parser works in code points, so an Arabic field is never split.
