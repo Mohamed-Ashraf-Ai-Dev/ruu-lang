@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The four-state sequence, in one place. The app runs these steps on the phone; the host test runs
+// the same steps against a fake wrapper. The order, the call each step makes and the word it is
+// supposed to produce live here, so a test checks the app's real answers rather than a copy of them.
+//
+// One permission per role, so a single wrong tap cannot poison the rest:
+//   camera    declared, and the person taps Allow  -> granted
+//   contacts  declared, and the person taps Deny twice -> denied, then denied_permanently
+//   mic       not declared at all                  -> not_declared, with no tap and no dialog
+//
+// Which tap produces which word, because the difference is not obvious and a run on a real phone
+// showed it: a plain denied needs a permission that was never granted before and is denied exactly
+// once. A permission revoked in Settings has already been refused for good by the platform, so the
+// next denial answers denied_permanently and the plain denied never appears. That is the platform's
+// rule, not the wrapper's, and the screen says it before the taps.
+import channel;
+
+pub fn steps() -> Vec<string> {
+  return Vec::from([
+    "mic_undeclared", "camera_before", "contacts_before",
+    "ask_camera", "ask_contacts_1", "ask_contacts_2", "contacts_state", "ask_contacts_3",
+  ]);
+}
+
+// What each step must answer when the person does what the screen asks.
+pub fn expected(step: string) -> string {
+  if step == "mic_undeclared" { return "not_declared"; }
+  if step == "camera_before" { return "denied"; }
+  if step == "contacts_before" { return "denied"; }
+  if step == "ask_camera" { return "granted"; }
+  if step == "ask_contacts_1" { return "denied"; }
+  if step == "ask_contacts_2" { return "denied_permanently"; }
+  if step == "contacts_state" { return "denied_permanently"; }
+  if step == "ask_contacts_3" { return "denied_permanently"; }
+  return "unknown_step";
+}
+
+// What the screen says before a step that needs a tap, and what it says about the ones that do not.
+pub fn instruction(step: string) -> string {
+  if step == "mic_undeclared" { return "mic is not declared: no dialog, no tap"; }
+  if step == "ask_camera" { return "tap Allow for the camera"; }
+  if step == "ask_contacts_1" { return "tap Deny for contacts"; }
+  if step == "ask_contacts_2" { return "tap Deny for contacts again"; }
+  if step == "ask_contacts_3" { return "no dialog should appear now"; }
+  return "";
+}
+
+fn word(r: Result<string>) -> string {
+  match r {
+    Ok(w) => { return w; }
+    Err(e) => { return "error " + core::error_code(e) + " " + core::error_message(e); }
+  }
+}
+
+// One step, run. This is the only place that decides which call a step makes.
+pub fn run_step(step: string) -> string {
+  if step == "mic_undeclared" { return word(channel::perm_state("mic")); }
+  if step == "camera_before" { return word(channel::perm_state("camera")); }
+  if step == "contacts_before" { return word(channel::perm_state("contacts")); }
+  if step == "ask_camera" { return word(channel::perm_request("camera")); }
+  if step == "ask_contacts_1" { return word(channel::perm_request("contacts")); }
+  if step == "ask_contacts_2" { return word(channel::perm_request("contacts")); }
+  if step == "contacts_state" { return word(channel::perm_state("contacts")); }
+  if step == "ask_contacts_3" { return word(channel::perm_request("contacts")); }
+  return "unknown_step";
+}
+
+// The answer against the question. A tap that did not match the label is a mis-tap, not a broken
+// wrapper, and saying so on the screen is the difference between a diagnosis and a mystery.
+pub fn verdict(step: string, got: string) -> string {
+  let want = expected(step);
+  if got == want { return "as expected"; }
+  return "EXPECTED " + want + ", GOT " + got;
+}

@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Drives the app's own four-state sequence (examples/perm-proof/sequence.ruu) against a fake
+// wrapper, so the answers can be checked without a phone: the steps, the call each one makes and
+// the word each one must produce are the app's, not a copy of them.
+//
+//   build: ruu build tests/perm_proof/run.ruu --backend=llvm --cap=env --fs-open \
+//            --module-root=examples/perm-proof --out=out
+import sequence;
+
+fn main() {
+  let steps = sequence::steps();
+  var i: uint64 = 0;
+  while i < steps.len() {
+    let step = steps[i];
+    let got = sequence::run_step(step);
+    print(step + "|" + sequence::expected(step) + "|" + got + "|" + sequence::verdict(step, got));
+    i += 1;
+  }
+  print("done");
+}

@@ -1,26 +1,26 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // perm-proof: the one APK for the single phone moment.
 //
-// Three things in one program, because there is one moment on the phone and no second run to
-// spare:
+// Three things in one program, because there is one moment on the phone and no second run to spare:
 //
 //   1. a static Android method reached through reflection only (no typed wrapper method for it),
 //   2. a callback: a Java Runnable posted to the UI thread, whose run() comes back as an event,
-//   3. the four permission states, with a permission this app really declares.
+//   3. the four permission states, in sequence.ruu, which the host test drives too.
 //
-// It draws every line on the screen as it goes, so the phone shows its own result without adb,
-// and prints the same lines to logcat, tag "ruu", so the run can be read afterwards either way.
+// It draws every line on the screen as it goes, so the phone shows its own result without adb, and
+// prints the same lines to logcat, tag "ruu", so the run reads either way afterwards.
 //
-// The permission steps need taps, and the taps decide what the run proves:
-//   contacts is not in this app's manifest, so its state is not_declared with no tap at all.
-//   camera is declared: tap Allow, and it must answer granted.
-//   mic is declared: tap Deny twice, and it must answer denied then denied_permanently.
-//   the third mic ask must answer at once, with no dialog: that is the state doing its job.
+// Every permission answer is compared against the word that step was supposed to produce and the
+// line says "EXPECTED denied, GOT granted" when they differ. A tap that did not match the label is
+// a mis-tap, and saying so is the difference between a diagnosis and a mystery: the first run of
+// this app on a phone showed four lines of "granted" because the microphone was allowed instead of
+// denied, and nothing on the screen said so.
 //
-//   build:  ruu build android examples/perm-proof --out=build
+//   build:  ruu build android examples/perm-proof/main.ruu --out=build
 import gfx;
 import channel;
 import androidapi;
+import sequence;
 
 extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_swap() -> int64;
@@ -53,20 +53,6 @@ fn int_of(r: Result<androidapi::Ref>) -> int64 {
   match r {
     Ok(v) => { match androidapi::as_int(v) { Ok(n) => { return n; } Err(e) => { return -1; } } }
     Err(e) => { return -1; }
-  }
-}
-
-fn state_of(name: string) -> string {
-  match channel::perm_state(name) {
-    Ok(w) => { return w; }
-    Err(e) => { return "err " + core::error_code(e) + " " + core::error_message(e); }
-  }
-}
-
-fn req_of(name: string) -> string {
-  match channel::perm_request(name) {
-    Ok(w) => { return w; }
-    Err(e) => { return "err " + core::error_code(e) + " " + core::error_message(e); }
   }
 }
 
@@ -134,66 +120,36 @@ fn main() {
   }
   draw(&lines);
 
-  // ---- 3. the four permission states ----
+  // ---- 3. the four permission states, one permission per role ----
   lines.push("3. permissions: four states");
-  // not_declared needs no tap: contacts is not in this app's manifest, and the answer comes from
-  // the package the phone installed, not from a file this build wrote.
-  let c1 = state_of("contacts");
-  lines.push("contacts undeclared: " + c1);
-  print("contacts undeclared: " + c1);
-
-  let cam0 = state_of("camera");
-  lines.push("camera before ask: " + cam0);
-  print("camera before ask: " + cam0);
-
-  let mic0 = state_of("mic");
-  lines.push("mic before ask: " + mic0);
-  print("mic before ask: " + mic0);
-
-  lines.push("now: tap Allow for camera");
-  draw(&lines);
-  let cam1 = req_of("camera");
-  lines.push("camera after ask: " + cam1);
-  print("camera after ask: " + cam1);
-  draw(&lines);
-
-  lines.push("now: tap Deny for mic");
-  draw(&lines);
-  let mic1 = req_of("mic");
-  lines.push("mic after deny 1: " + mic1);
-  print("mic after deny 1: " + mic1);
-  draw(&lines);
-
-  // What the second denial means depends on the phone, and the phone should say so rather than
-  // leave it to a report nobody reads while holding it.
-  if sdk >= 30 {
-    lines.push("2nd deny = permanent here (Android 11+)");
-  } else {
-    lines.push("2nd deny stays denied here (Android 9/10)");
+  // Which tap produces which word, for whoever runs this next: a plain denied needs a permission
+  // that was never granted before and is denied exactly once. A permission revoked in Settings has
+  // already been refused permanently by the platform, so the next denial comes back
+  // denied_permanently and the plain denied never appears.
+  lines.push("denied = never granted, denied once");
+  lines.push("a Settings revoke counts as don't ask again");
+  let steps = sequence::steps();
+  var i: uint64 = 0;
+  while i < steps.len() {
+    let step = steps[i];
+    let note = sequence::instruction(step);
+    if string::char_len(note) > 0 {
+      lines.push(note);
+      draw(&lines);
+    }
+    let got = sequence::run_step(step);
+    let line = step + ": " + got + " (" + sequence::verdict(step, got) + ")";
+    lines.push(line);
+    print(line);
+    draw(&lines);
+    i += 1;
   }
-  lines.push("now: tap Deny for mic again");
-  draw(&lines);
-  let mic2 = req_of("mic");
-  lines.push("mic after deny 2: " + mic2);
-  print("mic after deny 2: " + mic2);
-  let mic2s = state_of("mic");
-  lines.push("mic state: " + mic2s);
-  print("mic state: " + mic2s);
-  draw(&lines);
-
-  // The third ask is the point of the fourth word: it must answer at once, with no dialog, because
-  // there is no dialog left to show.
-  lines.push("mic 3rd ask: no dialog expected");
-  draw(&lines);
-  let mic3 = req_of("mic");
-  lines.push("mic 3rd ask: " + mic3);
-  print("mic 3rd ask: " + mic3);
 
   lines.push("round trips: " + to_string(androidapi::exchanges()));
   draw(&lines);
 
-  var i: uint64 = 0;
-  while i < lines.len() { print(lines[i]); i += 1; }
+  var j: uint64 = 0;
+  while j < lines.len() { print(lines[j]); j += 1; }
   print("perm-proof done");
 
   unsafe {
