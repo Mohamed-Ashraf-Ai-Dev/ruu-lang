@@ -36,7 +36,14 @@ print(to_string(physics::y(&w, b)));        // and physics::alpha(&w) to interpo
   and a separate position pass with `SLOP` 0.005 and `BETA` 0.2 so penetration is removed without
   adding energy.
 - Joints: distance, revolute (with limits and a motor), prismatic (with limits and a motor), weld.
-- CCD: substeps a body that would move more than its own extent in one step, capped at 8.
+- CCD: substeps the step so no body moves more than one of its own extents per substep. The count
+  comes from the fastest body in the world, measured against the world's reference step and
+  quantized to a power of two (1, 2, 4, 8), and it deliberately does not read the `dt` that
+  arrived: a count that moves with the last bit of the frame clock would make a one-ulp change in
+  `dt` change the whole world's trajectory. Beyond eight substeps the step is clamped, and the
+  clamp is counted: `capped_steps(&w)` is non-zero when some body wanted more than seven of its
+  own extents in one reference step and may have tunnelled. That is the limit of this CCD: it is a
+  substepping scheme, not a swept solve, and it tells you when it runs out instead of hiding it.
 - Sleeping: an island sleeps when every body in it has been slow for `sleep_time`, and wakes on
   contact, impulse or a setter.
 - Fixed timestep: `step_frame(elapsed)` accumulates and runs whole `fixed_dt` steps, capped at
