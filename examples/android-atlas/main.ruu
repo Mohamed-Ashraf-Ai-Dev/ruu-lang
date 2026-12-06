@@ -11,6 +11,7 @@
 // fast time and no pixels, so the ink count is what makes the timings a result.
 import gfx;
 import ttf;
+import shape;
 import glyphatlas;
 import font_data;
 
@@ -20,6 +21,8 @@ extern "C" fn ruu_gfx_sleep(ms: int64) -> int64;
 
 pub const WORD: string = "محمد أشرف";
 pub const MIXED: string = "مرحبا Ruu 42";
+// Deliberate probe: the last character is CJK and is not in this Arabic subset, so this line must
+// draw a box. It is not a defect in the font.
 pub const UNKNOWN: string = "محمد 漢";
 
 fn font_bytes() -> bytes {
@@ -170,6 +173,16 @@ fn main() {
   let ink_word = ink(&c, bgc, 300, 250, 1060, 460);
   let ink_mixed = ink(&c, bgc, 300, 530, 1060, 660);
   let ink_unknown = ink(&c, bgc, 300, 850, 1060, 980);
+  // What a program pays before its first frame if it draws plain while the atlas is baked: shape::draw_rtl,
+  // no cache, every frame.
+  let pl0 = time::now_millis();
+  var pn: int64 = 0;
+  while pn < 20 {
+    shape::draw_rtl(&mut c, &a.font, WORD, 1040 * 256, 1800 * 256, 160, inkc);
+    pn += 1;
+  }
+  let plain_hundredths = (time::now_millis() - pl0) * 100 / 20;
+  print("plain draw " + hundredths(plain_hundredths) + " ms a frame before the atlas is ready");
   let s1 = "first draw " + to_string(first_ms) + " ms = layout " + to_string(first_layout_ms) + " + bake " + to_string(first_raster_ms) + " (" + to_string(baked_after_first) + " glyphs)";
   let s2 = "same word again " + hundredths(word_hundredths) + " ms/draw";
   let s3 = "word again after 2nd string " + hundredths(word_again_hundredths) + " ms/draw";
@@ -184,7 +197,9 @@ fn main() {
   gfx::draw_text(&mut c, s6, 80, 1280, 2, dim);
   gfx::draw_text(&mut c, "prebake " + to_string(baked160) + " glyphs at 160 px in " + to_string(pb160_ms) + " ms, +" + to_string(baked96) + " at 96 px in " + to_string(pb96_ms) + " ms", 80, 1380, 2, dim);
   gfx::draw_text(&mut c, "ligature word after prebake " + to_string(cold_after_ms) + " ms, " + to_string(glyphatlas::bytes_used(&pb)) + " bytes held", 80, 1430, 2, dim);
+  gfx::draw_text(&mut c, "plain draw " + hundredths(plain_hundredths) + " ms a frame, atlas not ready yet", 80, 1530, 2, dim);
   gfx::draw_text(&mut c, "bg prebake " + to_string(queued) + " glyphs in " + to_string(steps) + " steps of 2 ms, worst " + to_string(worst) + " ms", 80, 1480, 2, dim);
+  gfx::draw_text(&mut c, "the missing box is deliberate: last character is not in this subset", 80, 1580, 2, dim);
   gfx::draw_text(&mut c, "ink px: word " + to_string(ink_word) + " mixed " + to_string(ink_mixed) + " missing-box " + to_string(ink_unknown), 80, 1330, 2, dim);
   print(glyphatlas::stats(&a));
   print(s1 + " | " + s2 + " | " + s3 + " | " + s4 + " | " + s5 + " | " + s6);
