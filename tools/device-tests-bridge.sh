@@ -540,6 +540,51 @@ if want_check link; then
   shot link
 fi
 
+if want_check ptouch; then
+  say "-- ptouch: two real fingers, written to the touchscreen node"
+  # adb's input sends one pointer and cannot do two, so a genuine second finger has to go to the
+  # touchscreen's evdev node with sendevent. That needs root: an emulator image gives it, a real
+  # phone never does, and on a phone this check SKIPs with that reason instead of pretending.
+  if ! "$ADB" root >/dev/null 2>&1; then
+    skip "ptouch: adb root is refused here, and sendevent needs it to write the touchscreen node"
+  else
+    sleep 1
+    if [ "$("$ADB" shell id 2>/dev/null | grep -c 'uid=0')" != "1" ]; then
+      skip "ptouch: adb root did not take effect, so the touchscreen node cannot be written"
+    else
+      "$ADB" shell getevent -pl >"$OUT/touchscreen.txt" 2>/dev/null || true
+      geo=$(python3 tools/device/touchscreen.py find <"$OUT/touchscreen.txt" 2>/dev/null)
+      if [ -z "$geo" ]; then
+        unproven "ptouch: this image's touchscreen advertises no ABS_MT_POSITION_X/Y, so no multi-touch can be injected here"
+      else
+        read -r node maxx maxy <<<"$geo"
+        size=$("$ADB" shell wm size 2>/dev/null | head -1 | sed 's/.*: //' | tr -d '\r')
+        sw=${size%x*}
+        sh=${size#*x}
+        start_app || fail "ptouch: the app did not start"
+        clear_evt
+        # Two fingers a comfortable distance apart, moved, then lifted. The raw axis range and the
+        # screen size come from the device, so the same fractions of the screen land in the same
+        # place whatever the panel reports.
+        python3 tools/device/touchscreen.py send "$node" "$maxx" "$maxy" "$sw" "$sh" \
+          300 900 780 1500 >"$OUT/ptouch-sendevent.txt" 2>&1
+        while read -r line; do "$ADB" shell $line >/dev/null 2>&1; done <"$OUT/ptouch-sendevent.txt"
+        sleep 1
+        ev=$(get chan_evt.txt)
+        case "$ev" in
+          *"down 0 "*"down 1 "*) pass "ptouch: two pointers arrived, as down 0 and down 1" ;;
+          *) fail "ptouch: the event stream did not show two pointers ($ev)" ;;
+        esac
+        case "$ev" in
+          *"up 0"*"up 1"*) pass "ptouch: both pointers lifted" ;;
+          *) fail "ptouch: a pointer never lifted ($ev)" ;;
+        esac
+        shot ptouch
+      fi
+    fi
+  fi
+fi
+
 # ---- evidence ----------------------------------------------------------------------------
 
 "$ADB" logcat -d > "$OUT/logcat.txt" 2>/dev/null || true
