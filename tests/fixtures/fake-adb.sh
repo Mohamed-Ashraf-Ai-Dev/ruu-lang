@@ -15,6 +15,10 @@
 #   dirty      a device where the app already ran once before the script (the CI job launches it):
 #              runs.txt says 1, so a script whose clean-up works still reads boot=1 and one whose
 #              clean-up silently fails reads boot=2 and must FAIL rather than blame the rotation
+#   nolock     DELIBERATE NEGATIVE CONTROL - do not "fix" this mode. A device that never answers
+#              the in-app lock: the script must FAIL on the lock, the orientation event and the
+#              unlock, and the report it quotes must show what the app did send, so a real device
+#              that goes quiet stays distinguishable from a stub that does
 #   fasttouch  a device where the whole swipe arrives inside one frame: the program drains the down
 #              and the up together, reads count=0 and never prints ptrs=1, so the script must FAIL
 #
@@ -40,6 +44,7 @@ is_running() { [ "$(cat "$S/running" 2>/dev/null || echo 0)" = "1" ]; }
 
 cmd="${1:-}"
 shift || true
+ARGS="$*"
 
 case "$cmd" in
   get-state) echo device; exit 0 ;;
@@ -50,7 +55,9 @@ case "$cmd" in
     exit 0 ;;
   install) echo "Success"; exit 0 ;;
   shell) : ;;
-  *) echo "fake-adb: unhandled: $cmd $*" >&2; exit 0 ;;
+  *)
+    echo "fake-adb: UNIMPLEMENTED: $cmd ${ARGS:-}" >&2
+    exit 97 ;;
 esac
 
 # One string was passed (adb shell "run-as pkg sh -c '...'"): split it.
@@ -182,18 +189,38 @@ case "${1:-}" in
           # run. Without this the three in-app lock assertions failed on a device where nothing was
           # wrong, which is the stub being incomplete, not the script.
           *rotate.txt*)
-            # The boot the app is on now, which is the last one it published: after a restart that is
-            # the new instance's number, and the script asserts the event came from the same run.
-            b=$(grep '^boot=' "$R" 2>/dev/null | tail -1 | sed 's/^boot=//'); b=${b:-$(runs)}
-            case "$body" in
-              *landscape*) append "lock=landscape locked=landscape"; append "orient=landscape boot=$b" ;;
-              *auto*) append "lock=auto locked=auto"; append "orient=portrait boot=$b" ;;
-            esac ;;
+            if [ "$MODE" = "nolock" ]; then
+              # A device that never answers the lock: the FAIL path has to stay exercised, or a stub
+              # that always replies would delete the assertions these tests exist to check.
+              :
+            else
+              # The boot the app is on now, which is the last one it published: after a restart that
+              # is the new instance's number, and the script asserts the event came from the same run.
+              b=$(grep '^boot=' "$R" 2>/dev/null | tail -1 | sed 's/^boot=//'); b=${b:-$(runs)}
+              case "$body" in
+                *landscape*) append "lock=landscape locked=landscape"; append "orient=landscape boot=$b" ;;
+                *auto*) append "lock=auto locked=auto"; append "orient=portrait boot=$b" ;;
+              esac
+            fi ;;
           *go_open*)
             echo 1 > "$S/go_open"
             if [ "$MODE" = "noqueries" ]; then append "open=channel::open no_handler"; else append "open=ok"; fi ;;
+          *)
+            # Same rule one level down: a body this stub does not implement is named and exits 97.
+            # This is the level where the in-app lock was dropped - the arm above did not exist, the
+            # body fell through the case, and the silence was read as an app that never answered.
+            echo "fake-adb: UNIMPLEMENTED: run-as $PKG sh -c ${body}" >&2
+            exit 97 ;;
         esac ;;
       ls) echo "total 4"; echo "-rw-r--r-- 1 u0_a1 u0_a1 120 report.txt" ;;
+      pidof) cat "$S/pid" 2>/dev/null ;;
+      settings)
+        shift
+        case "${1:-}" in
+          put) echo "${4:-0}" > "$S/user_rotation" ;;
+          get) cat "$S/user_rotation" 2>/dev/null || echo 0 ;;
+          *) : ;;
+        esac ;;
       *) : ;;
     esac ;;
   dumpsys)
@@ -210,6 +237,13 @@ case "${1:-}" in
       activity) echo "ACTIVITY MANAGER" ;;
       *) : ;;
     esac ;;
-  *) : ;;
+  *)
+    # A stub that ignores a command it does not implement turns its own silence into a
+    # product-sounding failure. The in-app lock section waited for lines no handler ever wrote, and
+    # the sentence that came out accused the app: the fixture had simply never been taught the
+    # command. Anything unimplemented is named, on stderr, with exit 97, so a fixture gap reads as a
+    # fixture gap and the next person does not have to trace it back from an accusation.
+    echo "fake-adb: UNIMPLEMENTED: $cmd ${ARGS:-}" >&2
+    exit 97 ;;
 esac
 exit 0
