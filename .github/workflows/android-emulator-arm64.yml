@@ -171,7 +171,20 @@ jobs:
         run: |
           set -euo pipefail
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "system-images;android-30;google_apis;arm64-v8a" >/dev/null
-          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n emu -k "system-images;android-30;google_apis;arm64-v8a" --device pixel_5 --force
+          mkdir -p "$HOME/.android/avd"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n emu -k "system-images;android-30;google_apis;arm64-v8a" --device pixel_5 --force
+          # Same check as the x86_64 workflow: ask the emulator, not avdmanager, whether the AVD it is
+          # about to boot exists. This workflow is parked (no arm64 runner with KVM), and a parked
+          # workflow that comes back with the same defect is worse than one that is deleted.
+          EMULATOR="$ANDROID_HOME/emulator/emulator"
+          [ -x "$EMULATOR" ] || EMULATOR="$(command -v emulator || true)"
+          if ! "$EMULATOR" -list-avds 2>/dev/null | grep -qx emu; then
+            echo "::error::avdmanager did not create the AVD emu, so the emulator has nothing to boot"
+            ls -la "$ANDROID_AVD_HOME" || true
+            exit 1
+          fi
+          echo "avd present: $("$EMULATOR" -list-avds 2>/dev/null | tr '\n' ' ')"
 
       - name: Run both apps in the emulator and screenshot
         env:
