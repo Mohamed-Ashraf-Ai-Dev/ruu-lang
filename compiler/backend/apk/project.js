@@ -87,7 +87,7 @@ export function readZip(buf, limits = {}) {
   return files;
 }
 
-const KNOWN_KEYS = new Set(['name', 'package', 'version', 'versionCode', 'versionName', 'entry', 'icon', 'permissions', 'fullscreen', 'orientation', 'caps', 'minSdk', 'targetSdk', 'sign', 'keystore', 'keyAlias', 'keystorePassFile', 'type', 'links', 'queries']);
+const KNOWN_KEYS = new Set(['name', 'package', 'version', 'versionCode', 'versionName', 'entry', 'icon', 'permissions', 'fullscreen', 'fullBleed', 'orientation', 'caps', 'minSdk', 'targetSdk', 'sign', 'keystore', 'keyAlias', 'keystorePassFile', 'type', 'links', 'queries']);
 const PKG_RE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
 
 
@@ -105,6 +105,10 @@ export function parseManifest(text, zipName) {
     icon: m.icon ?? null,
     permissions: m.permissions ?? [],
     fullscreen: m.fullscreen ?? true,
+    // The same flag --full-bleed sets on the command line. A build option that exists only as a flag
+    // disappears the moment someone builds from a project file, which is how a project loses a
+    // property it asked for and gets it back only when the right button is pressed.
+    fullBleed: m.fullBleed ?? false,
     orientation: m.orientation ?? null,
     caps: m.caps ?? [],
     minSdk: m.minSdk,
@@ -131,6 +135,7 @@ export function parseManifest(text, zipName) {
   if (out.icon !== null && typeof out.icon !== 'string') fail('manifest.bad_icon', '"icon" must be a file path inside the zip');
   if (!Array.isArray(out.permissions) || out.permissions.some((p) => typeof p !== 'string' || !p.startsWith('android.permission.'))) fail('manifest.bad_permissions', '"permissions" must be a list of android.permission.* strings');
   if (typeof out.fullscreen !== 'boolean') fail('manifest.bad_fullscreen', '"fullscreen" must be true or false');
+  if (typeof out.fullBleed !== 'boolean') fail('manifest.bad_full_bleed', '"fullBleed" must be true or false');
   if (out.orientation !== null && !['portrait', 'landscape'].includes(out.orientation)) fail('manifest.bad_orientation', '"orientation" must be "portrait" or "landscape"');
   if (!Array.isArray(out.caps) || out.caps.some((c) => typeof c !== 'string')) fail('manifest.bad_caps', '"caps" must be a list of capability names (like "env" or "args")');
   if (out.minSdk !== undefined && (!Number.isInteger(out.minSdk) || out.minSdk < 1)) fail('manifest.bad_min_sdk', '"minSdk" must be a positive integer');
@@ -207,7 +212,7 @@ export async function buildProjectZip(opts) {
     outDir,
     compileFileToIr: opts.compileFileToIr, getBackend: opts.getBackend, projectFor: opts.projectFor,
     capabilityErrors: opts.capabilityErrors, loadFile: opts.loadFile,
-    netAllow: opts.netAllow ?? [], link: opts.link ?? [], gate: !!opts.gate, fullBleed: !!opts.fullBleed,
+    netAllow: opts.netAllow ?? [], link: opts.link ?? [], gate: !!opts.gate, fullBleed: !!(opts.fullBleed || m.fullBleed),
     links: (opts.links && opts.links.length ? opts.links : m.links), queries: (opts.queries && opts.queries.length ? opts.queries : m.queries),
     capList: () => m.caps, log,
   }));

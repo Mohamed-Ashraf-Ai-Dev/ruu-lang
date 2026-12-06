@@ -17,7 +17,8 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildAndroid, androidBuildArgs, keygen } from '../compiler/backend/apk/build_android.js';
-import { readZip } from '../compiler/backend/apk/project.js';
+import { readZip, buildProjectZip } from '../compiler/backend/apk/project.js';
+import { writeZip } from '../compiler/backend/apk/zip.js';
 import { manifestOf } from './helpers/axml-read.mjs';
 import { readProtoManifest, flatten, attrOf } from './helpers/proto-read.mjs';
 
@@ -203,4 +204,32 @@ test('the bundle is a signed JAR with the base module bundletool needs', async (
   assert.equal(r.outPath, join(p.dir, 'out', 'dev.ruu.aabopts-release.aab'));
   assert.match(r.sha256, /^[0-9a-f]{64}$/);
   assert.ok(existsSync(r.outPath));
+});
+
+test('a project file can ask for full bleed, and both outputs honour it', async () => {
+  const p = project();
+  const zipOf = (manifest, type) => {
+    const { zip } = writeZip([
+      { name: 'ruu.json', data: Buffer.from(JSON.stringify({ name: 'Proj', package: 'dev.ruu.proj', ...manifest, type })) },
+      { name: 'main.ruu', data: Buffer.from('fn main() { }\n') },
+    ]);
+    const file = join(p.dir, `proj-${type}-${Math.random().toString(36).slice(2)}.zip`);
+    writeFileSync(file, zip);
+    return file;
+  };
+  // The zip route reads the project file, so this is the path a build from a config file takes:
+  // --full-bleed exists only as a flag, and an option that lives only on the command line
+  // disappears the moment the project is built from its own manifest.
+  const buildZip = (manifest, type) => buildProjectZip({
+    zipPath: zipOf(manifest, type), outDir: join(p.dir, 'out'), keystorePath: p.ks,
+    keyAlias: type === 'release-aab' ? 'release' : 'debug',
+    ...stubBuild({ appFile: p.appFile }), loadFile: () => ({ modules: new Map() }),
+  });
+  const bundle = await buildZip({ fullBleed: true }, 'release-aab');
+  assert.ok(aabFiles(bundle).has('base/assets/ruu_fullbleed'), 'the bundle honours fullBleed from ruu.json');
+  const apk = await buildZip({ fullBleed: true }, 'debug-apk');
+  assert.ok(readFileSync(apk.outPath).toString('latin1').includes('assets/ruu_fullbleed'), 'the APK honours it too');
+  const plain = await buildZip({}, 'release-aab');
+  assert.ok(!aabFiles(plain).has('base/assets/ruu_fullbleed'), 'and a project that does not ask for it does not get it');
+  await assert.rejects(() => buildZip({ fullBleed: 'yes' }, 'release-aab'), /manifest\.bad_full_bleed/);
 });

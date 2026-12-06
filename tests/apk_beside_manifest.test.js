@@ -49,3 +49,13 @@ test('an invalid ruu.json beside the entry is an error, not ignored', skip, () =
   assert.notEqual(r.status, 0);
   assert.match(r.stdout + r.stderr, /unknown field "packge"/);
 });
+
+test('full bleed asked for in the ruu.json beside the entry reaches the APK', skip, () => {
+  // --full-bleed was the only way to ask, so a project that carries its own config lost full bleed
+  // whenever it was built without the flag.
+  writeFileSync(join(dir, 'ruu.json'), JSON.stringify({ ...manifest, fullBleed: true }));
+  const r = build([], 'f');
+  assert.equal(r.status, 0, (r.stdout + r.stderr).slice(-600));
+  const apk = join(dir, 'f', 'dev.ruu.bsd1-debug.apk');
+  assert.ok(spawnSync('unzip', ['-l', apk], { encoding: 'utf8' }).stdout.includes('assets/ruu_fullbleed'), 'the APK carries the full-bleed marker');
+});
