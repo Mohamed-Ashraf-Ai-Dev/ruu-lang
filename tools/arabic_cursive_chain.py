@@ -42,6 +42,7 @@ ROOT = os.path.dirname(HERE)
 TTF = os.path.join(ROOT, 'tests', 'arabic_hb', 'cursive_chain.ttf')
 EXPECTED = os.path.join(ROOT, 'tests', 'arabic_hb', 'cursive_chain_expected.txt')
 TEXT = 'abcd'
+TOL = 1.0        # font units; see check_build
 # every glyph exits at (0,0); every glyph after the first enters at (400,100). The 100 in y is what
 # makes the two readings of the flag differ: with a flat y every reading gives the same answer.
 ENTRY = (400, 100)
@@ -91,7 +92,8 @@ def shape(path):
     buf.script = 'Arab'
     buf.language = 'ar'
     hb.shape(font, buf, {})
-    out = [(inf.codepoint, p.y_offset) for inf, p in zip(buf.glyph_infos, buf.glyph_positions)]
+    out = [(inf.codepoint, p.y_offset, p.x_advance)
+           for inf, p in zip(buf.glyph_infos, buf.glyph_positions)]
     return out[::-1]        # an RTL buffer comes back in visual order; the model wants logical
 
 
@@ -113,12 +115,31 @@ def regenerate():
         '# The chain is a-b-c-d: a has no entry, d has no exit, b and c have both, so b and c are each',
         '# a child of one link and the parent of another. That is what the corpus never contains.',
         '# font-sha256 %s' % sha256(TTF),
-        '# format: G <gid...>   |   Y <gid:y> ...   (logical order, font units, y up as HarfBuzz gives it)',
-        'G ' + ' '.join(str(g) for g, _ in hb_out),
-        'Y ' + ' '.join('%d:%d' % (g, y) for g, y in hb_out),
+        '# format: G <gid...>   |   Y <gid:y> ...   |   A <gid:advance> ...   |   X <gid:x> ...',
+        '# (logical order, font units; y up as HarfBuzz gives it, advance as HarfBuzz sets it,',
+        '#  x as the build frames an RTL line: the right edge of the line is 0, so x is negative)',
+        'G ' + ' '.join(str(g) for g, _, _ in hb_out),
+        'Y ' + ' '.join('%d:%d' % (g, y) for g, y, _ in hb_out),
+        'A ' + ' '.join('%d:%d' % (g, a) for g, _, a in hb_out),
+        'X ' + ' '.join('%d:%d' % (g, x) for g, x in zip((g for g, _, _ in hb_out), _cum(hb_out))),
     ]
     open(EXPECTED, 'w').write('\n'.join(lines) + '\n')
     print('wrote %s and %s' % (TTF, EXPECTED))
+
+
+def _cum(hb_out):
+    """The pen positions HarfBuzz's advances imply, in the frame the build uses for RTL.
+
+    HarfBuzz reports advances and offsets, not a pen: an RTL line runs right to left, so a glyph's
+    origin sits one cumulative advance to the left of the line's right edge. That is the same
+    frame gpos_place reports, which is what makes the two numbers comparable at all.
+    """
+    total = 0
+    out = []
+    for _, _, adv in hb_out:
+        total += adv
+        out.append(-total)
+    return out
 
 
 def _hb_version():
@@ -130,7 +151,7 @@ def _hb_version():
 
 
 def load_expected():
-    fields, gids, ys = {}, None, None
+    fields, gids, ys, advs, xs = {}, None, None, None, None
     for line in open(EXPECTED, encoding='utf8'):
         line = line.rstrip('\n')
         if line.startswith('# font-sha256'):
@@ -139,7 +160,11 @@ def load_expected():
             gids = [int(x) for x in line.split()[1:]]
         elif line.startswith('Y '):
             ys = [int(t.split(':')[1]) for t in line.split()[1:]]
-    return fields.get('font'), gids, ys
+        elif line.startswith('A '):
+            advs = [int(t.split(':')[1]) for t in line.split()[1:]]
+        elif line.startswith('X '):
+            xs = [int(t.split(':')[1]) for t in line.split()[1:]]
+    return fields.get('font'), gids, ys, advs, xs
 
 
 def check(gate_module=None, quiet=False):
@@ -148,7 +173,7 @@ def check(gate_module=None, quiet=False):
         print('fixture missing: %s or %s - run with --regenerate on a machine with uharfbuzz'
               % (TTF, EXPECTED))
         return False, 0, 0.0, []
-    want, gids, ys = load_expected()
+    want, gids, ys, advs, xs = load_expected()
     got = sha256(TTF)
     if want != got:
         print('fixture font and table do not match:')
@@ -199,7 +224,7 @@ def parse_dump(path):
         elif line.startswith('P '):
             q = line.split()
             n = [int(t) for t in q[2:] if t]
-            out[int(q[1])] = [tuple(n[i:i + 3]) for i in range(0, len(n) - 2, 3)]
+            out[int(q[1])] = [tuple(n[i:i + 4]) for i in range(0, len(n) - 3, 4)]
     return gids, out
 
 
@@ -210,7 +235,7 @@ def check_build(dump_path, gate_module=None):
     HarfBuzz's, read from the committed table, never from the model - a model that agrees with
     itself proves nothing about the build.
     """
-    want, gids, ys = load_expected()
+    want, gids, ys, advs, xs = load_expected()
     got = sha256(TTF)
     if want != got:
         print('fixture font and table do not match; regenerate both')
@@ -237,18 +262,27 @@ def check_build(dump_path, gate_module=None):
     print('build     %s  (chain entry %d)' % (dump_path, chain_idx))
     print('table     %s  (HarfBuzz)' % EXPECTED)
     print('')
-    print('%-5s %-6s %-11s %-11s %-11s' % ('gly', 'role', 'HarfBuzz y', 'build y', 'build - HB'))
-    worst = 0.0
+    print('%-5s %-6s %-10s %-10s %-10s %-10s %-10s %-10s %-8s %-8s %-8s'
+          % ('gly', 'role', 'HB y', 'build y', 'HB x', 'build x',
+             'HB adv', 'build adv', 'dy', 'dx', 'dadv'))
+    worst_y = worst_x = worst_adv = 0.0
     for k, gid in enumerate(gids):
         up = -dp[chain_idx][k][2] / k_units     # the dump's y is screen down
-        diff = up - ys[k]
-        worst = max(worst, abs(diff))
+        bx = dp[chain_idx][k][1] / k_units
+        adv = dp[chain_idx][k][3] / k_units
+        dy, dx, dadv = up - ys[k], bx - xs[k], adv - advs[k]
+        worst_y, worst_x, worst_adv = (max(worst_y, abs(dy)), max(worst_x, abs(dx)),
+                                       max(worst_adv, abs(dadv)))
         role = 'child' if k in a['cursive'] else ('parent' if k in parents else '-')
-        print('%-5d %-6s %-11.1f %-11.1f %-11.1f' % (gid, role, ys[k], up, diff))
+        print('%-5d %-6s %-10.1f %-10.1f %-10.1f %-10.1f %-10d %-10.1f %-8.1f %-8.1f %-8.1f'
+              % (gid, role, ys[k], up, xs[k], bx, advs[k], adv, dy, dx, dadv))
     print('')
     print('cursive chains exercised: %d' % chains)
-    ok = worst <= 1e-6
-    return ok, chains, worst
+    # TOL is one font unit: the build places in 1/256 px, so at 64 px a font unit is 0.064 px and
+    # the fixed-point rounding alone is worth a fraction of one. The repo's rule for a position is
+    # 0.5 px, which is 7.8 font units here; anything under one unit is the arithmetic, not the font.
+    ok = max(worst_y, worst_x, worst_adv) <= TOL
+    return ok, chains, max(worst_y, worst_x, worst_adv), (worst_y, worst_x, worst_adv)
 
 
 def main():
@@ -257,10 +291,11 @@ def main():
         return 0
     if '--build' in sys.argv:
         dump = sys.argv[sys.argv.index('--build') + 1]
-        ok, chains, worst = check_build(dump)
+        ok, chains, worst, parts = check_build(dump)
         if not ok:
             print('')
-            print('FAIL: the build places the chain %.1f font units from where HarfBuzz does.' % worst)
+            print('FAIL: the build is %.1f font units from HarfBuzz (y %.1f, x %.1f, advance %.1f).'
+                  % (worst, parts[0], parts[1], parts[2]))
             print('      The fixture is HarfBuzz\'s answer; the build either meets it or it does not.')
             return 1
         print('')

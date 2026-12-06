@@ -1,20 +1,20 @@
-// chainpos: the BUILD's placement of a cursive chain, for comparison with HarfBuzz.
+// Dump the build's own layout of the cursive chain fixture: glyph ids, positions and advances.
 //
-// The corpus has no cursive chain (12 single pairs, 0 chains), so nothing in the ordinary Arabic
-// runs exercises one. This program shapes the four glyphs of tests/arabic_hb/cursive_chain.ttf -
-// one CursivePos lookup, lookupflag RightToLeft, exit anchors (0,0), entry anchors (400,100), the
-// chain a-b-c-d - and prints the positions the shaper produces. The comparison against HarfBuzz is
-// tools/arabic_cursive_chain.py --build DUMP, which reads the committed expected table, not the
-// gate's model: this file exists so that the claim about chains is measured on the build.
+// The font is the fixture HarfBuzz was recorded against (tests/arabic_hb/cursive_chain.ttf),
+// embedded as base64 in chain_font_data.ruu so this program needs no file IO. The output is read
+// by tools/arabic_cursive_chain.py --build, which compares it against the committed HarfBuzz
+// table: nothing here compares anything, so a shaper that places the chain wrongly still prints.
 //
-//   G 0 <gid...>            logical order
-//   P 0 <gid> <x> <y> ...   x, y in 1/256 px at 64 px, y screen down, as shape::layout_rtl returns
+//   node bin/ruu.js run examples/kit-demo-ar/chainpos.ruu
+//   G <i> <gid...>                        glyph ids, logical order
+//   P <i> <gid> <x> <y> <adv> ...         positions and advances, 1/256 px at 64 px, y screen down
+//
+// "ab" is the control: one pair, the case the corpus already contains. "abcd" is the chain.
 import ttf;
 import shape;
 import chain_font_data;
 
 const PX: int64 = 64;
-const TEXT: string = "abcd";
 
 fn load(chunks: Vec<string>) -> ttf::Font {
   var s = "";
@@ -29,18 +29,22 @@ fn load(chunks: Vec<string>) -> ttf::Font {
 fn dump(f: &ttf::Font, text: string, idx: int64) {
   let lay = shape::layout_rtl(f, text, 0, 0, PX);
   let ng = lay.len() / 3;
-  var g = "";
-  var p = "";
+  var gids: Vec<int64> = Vec::new();
   var k: uint64 = 0;
+  while k < ng { gids.push(lay[k * 3]); k += 1; }
+  let p = ttf::gpos_place(f, &gids, PX, true);
+  var g = "";
+  var q = "";
+  k = 0;
   while k < ng {
-    let gid = lay[k * 3];
-    if k > 0 { g = g + " "; p = p + " "; }
-    g = g + to_string(gid);
-    p = p + to_string(gid) + " " + to_string(lay[k * 3 + 1]) + " " + to_string(lay[k * 3 + 2]);
+    if k > 0 { g = g + " "; q = q + " "; }
+    g = g + to_string(gids[k]);
+    q = q + to_string(gids[k]) + " " + to_string(p.x[k]) + " " + to_string(p.y[k])
+      + " " + to_string(p.adv[k]);
     k += 1;
   }
   print("G " + to_string(idx) + " " + g);
-  print("P " + to_string(idx) + " " + p);
+  print("P " + to_string(idx) + " " + q);
 }
 
 fn main() {

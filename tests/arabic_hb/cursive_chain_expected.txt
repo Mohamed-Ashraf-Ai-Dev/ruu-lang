@@ -4,6 +4,10 @@
 # The chain is a-b-c-d: a has no entry, d has no exit, b and c have both, so b and c are each
 # a child of one link and the parent of another. That is what the corpus never contains.
 # font-sha256 2978d0b953da7046f5786ce20b591630e74f5fba812f0724fbf66803cd40dd5d
-# format: G <gid...>   |   Y <gid:y> ...   (logical order, font units, y up as HarfBuzz gives it)
+# format: G <gid...>   |   Y <gid:y> ...   |   A <gid:advance> ...   |   X <gid:x> ...
+# (logical order, font units; y up as HarfBuzz gives it, advance as HarfBuzz sets it,
+#  x as the build frames an RTL line: the right edge of the line is 0, so x is negative)
 G 1 2 3 4
 Y 1:300 2:200 3:100 4:0
+A 1:500 2:400 3:400 4:400
+X 1:-500 2:-900 3:-1300 4:-1700
