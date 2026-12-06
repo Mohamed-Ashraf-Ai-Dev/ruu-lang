@@ -67,7 +67,11 @@ test('an android APK with img:: builds, and the shared draw code respects alpha'
   // per-uid /tmp cache, so an archive left by an earlier build on this machine would be found
   // there and the build would link it without ever writing the cache this test watches.
   const cache = join(d, 'cache');
-  const env = { ...process.env, RUU_CACHE_DIR: cache, TMPDIR: d, HOME: join(d, 'home'), XDG_CACHE_HOME: join(d, 'home', '.cache') };
+  // CI builds libstb-android*.a into the package directory before this runs; RUU_STB_CACHE_ONLY
+  // below makes the build ignore them, and the list is read first so the check at the end is "the
+  // build added nothing there", not "there is nothing there".
+  const packaged = readdirSync(join(root, 'compiler/backend/vendor/stb')).filter((f) => /^libstb-.*\.a$/.test(f)).sort();
+  const env = { ...process.env, RUU_CACHE_DIR: cache, RUU_STB_CACHE_ONLY: '1', TMPDIR: d, HOME: join(d, 'home'), XDG_CACHE_HOME: join(d, 'home', '.cache') };
   mkdirSync(join(d, 'home'), { recursive: true });
   const b = spawnSync('node', [ruu, 'build', 'android', join(root, 'examples/android-image/main.ruu'), '--package=dev.ruu.image', '--name=RuuImage', '--type=debug-apk', `--out=${d}`], { env, encoding: 'utf8' });
   assert.equal(b.status, 0, b.stdout + b.stderr);
@@ -87,7 +91,7 @@ test('an android APK with img:: builds, and the shared draw code respects alpha'
     assert.ok(existsSync(a), `libstb-${abi}.a was built into the cache`);
     assert.ok(statSync(a).size > 4096, `libstb-${abi}.a is too small to be the archive`);
   }
-  assert.deepEqual(readdirSync(join(root, 'compiler/backend/vendor/stb')).filter((f) => /^libstb-.*\.a$/.test(f)), [], 'the package directory stayed untouched');
+  assert.deepEqual(readdirSync(join(root, 'compiler/backend/vendor/stb')).filter((f) => /^libstb-.*\.a$/.test(f)).sort(), packaged, 'the build wrote no archive into the package directory');
 
   const shim = join(d, 'shim_env.o');
   const cc = spawnSync(ZIG, ['cc', '-O2', '-c', join(root, 'fb/shim_env.c'), '-o', shim], { encoding: 'utf8' });
@@ -125,7 +129,7 @@ test('the archive the android link reads is the one the build wrote into the cac
   const d = mkdtempSync(join(tmpdir(), 'ruu-stbprov-'));
   try {
     const cache = join(d, 'cache');
-    const env = { ...process.env, RUU_CACHE_DIR: cache, TMPDIR: d, HOME: join(d, 'home'), XDG_CACHE_HOME: join(d, 'home', '.cache') };
+    const env = { ...process.env, RUU_CACHE_DIR: cache, RUU_STB_CACHE_ONLY: '1', TMPDIR: d, HOME: join(d, 'home'), XDG_CACHE_HOME: join(d, 'home', '.cache') };
     mkdirSync(join(d, 'home'), { recursive: true });
     const build = (out) => spawnSync('node', [ruu, 'build', 'android', join(root, 'examples/android-image/main.ruu'), '--package=dev.ruu.image', '--name=RuuImage', '--type=debug-apk', `--out=${out}`], { env, encoding: 'utf8' });
     const first = build(join(d, 'one'));
