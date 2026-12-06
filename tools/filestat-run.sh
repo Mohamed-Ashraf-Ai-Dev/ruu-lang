@@ -80,6 +80,21 @@ done
   printf '%s\n' "$seen"
 } | tee -a "$SHOTS/taps.txt"
 
+# What the platform itself answers about the same paths, recorded next to the runtime's answers.
+# toybox stat reads the kernel's own struct stat, so this is the column the runtime is checked
+# against: a runtime whose st_mode reads st_nlink shows a mode with no file-type bits while this
+# one shows 81a4 for a file and 41ed for a directory. The layout is then in the run, not inferred
+# from whether the predicates happened to pass.
+{
+  echo "== platform stat (toybox), for the same paths the probe asked about"
+  for p in /system/fonts/Roboto-Regular.ttf /system/fonts; do
+    printf '%s ' "$p"
+    adb shell "stat -c 'mode=%f nlink=%h size=%s' $p" 2>&1 | tr -d '\r'
+  done
+  printf 'own '
+  adb shell "run-as $PKG sh -c \"stat -c 'mode=%f nlink=%h size=%s' files/filestat-probe.txt\"" 2>&1 | tr -d '\r'
+} | tee -a "$SHOTS/filestat-stat.txt"
+
 if printf '%s\n' "$seen" | grep -qx 'filestat PASS'; then
   echo "filestat: is_file, is_dir, exists and size answer correctly on this runtime" | tee -a "$SHOTS/taps.txt"
   adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
