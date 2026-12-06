@@ -2182,7 +2182,7 @@ function auditFreestanding(zig, rt, dir) {
       const sqlLibs = sqliteLink(null, ll);
       // The C glue compiles only when the archive links: ruu_rt.o is one object, so its
       // sqlite3_* references would be undefined in a program that never calls sql::.
-      const rtDir = rtCacheDir(zig, ['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), '-c', '<rt>/ruu_rt.c', '-o', '<rt>/ruu_rt.o'], rtSrc, includeRoots(RUNTIME_INCLUDES));
+      const rtDir = rtCacheDir(zig, ['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), '-c', '<rt>/ruu_rt.c', '-o', '<rt>/ruu_rt.o'], rtSrc, includeRoots(RUNTIME_INCLUDE_ROOTS));
       const rtObj = join(rtDir, 'ruu_rt.o');
       const rtTmp = join(rtDir, `ruu_rt.${process.pid}.o`);
       run(['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), '-c', join(rtDir, 'ruu_rt.c'), '-o', rtTmp]);
@@ -2311,13 +2311,12 @@ function rtCacheEvict(base, keep) {
   const aged = names.filter((x) => x !== keep).map((x) => { const p = join(base, x); let t = 0; try { t = statSync(p).mtimeMs; } catch { t = 0; } return { p, t }; }).sort((a, b) => a.t - b.t);
   for (const v of aged) { if (over <= 0) break; try { rmSync(v.p, { recursive: true, force: true }); } catch {} over--; }
 }
-// The roots come out of the -I flags the compile already carries, never from a second list: a list
-// to maintain is a list that goes stale, and the first time it did the cache would serve a stale
-// object with no symptom.
-function includeRoots(flags) {
-  const out = [];
-  for (let i = 0; i < flags.length; i++) if (flags[i] === '-I' && flags[i + 1]) out.push(flags[i + 1]);
-  return out;
+// The roots are the constants the include flag arrays are built from, not a second list and not a
+// scan of a flag array for its include marker: a list to maintain is a list that goes stale, and a
+// marker parsed back out of an array is the drift the runtime-includes test exists to catch. Passing
+// the same constants means the cache hashes exactly the directories the compile reads.
+function includeRoots(...roots) {
+  return roots.flat();
 }
 // Content hashes keyed by relative path, in sorted order: a fresh checkout hashes the same and an
 // mtime means nothing to the key. The result is memoised per process against the listing plus
@@ -2643,7 +2642,9 @@ const SQLITE_INC = fileURLToPath(SQLITE_DIR);
 // compile the C the phone compiles, so if its include path could drift from the build's it would keep
 // passing while the build rejected the same file, which is worse than no audit at all. The shim is
 // Android-only, so it is an addition to this list rather than a second list beside it.
+const RUNTIME_INCLUDE_ROOTS = [BEARSSL_INC, SQLITE_INC];
 const RUNTIME_INCLUDES = ['-I', BEARSSL_INC, '-I', SQLITE_INC];
+const ANDROID_RUNTIME_INCLUDE_ROOTS = [...RUNTIME_INCLUDE_ROOTS, BEARSSL_SHIM];
 const ANDROID_RUNTIME_INCLUDES = [...RUNTIME_INCLUDES, '-I', BEARSSL_SHIM];
 // The audit compiles the runtime the phone compiles, so a warning in it is an emitter defect: a
 // char*/const char* mismatch that is only a warning here is the same mismatch that reads the wrong
@@ -2787,7 +2788,7 @@ function crossEmit(zig, ll, target, opts, prof) {
       ? (target.abi === 'x86_64' || process.env.RUU_TEST_FORCE_EMUTLS ? ['-femulated-tls'] : ['-fno-emulated-tls'])
       : [];
     run(['cc', ...cflags, ...tlsFlags, ...macSafe(prof.irFlags), '-c', 'program.ll', '-o', 'program.o']);
-    const rtDirX = rtCacheDir(zig, ['cc', ...cflags, ...tlsFlags, ...defs, prof.optFlag, '-c', '<rt>/ruu_rt.c', '-o', '<rt>/ruu_rt.o'], rtSrcX, includeRoots(rtInc));
+    const rtDirX = rtCacheDir(zig, ['cc', ...cflags, ...tlsFlags, ...defs, prof.optFlag, '-c', '<rt>/ruu_rt.c', '-o', '<rt>/ruu_rt.o'], rtSrcX, includeRoots(target.kind === 'android' ? ANDROID_RUNTIME_INCLUDE_ROOTS : RUNTIME_INCLUDE_ROOTS));
     const rtObjX = join(rtDirX, 'ruu_rt.o');
     const rtTmpX = join(rtDirX, `ruu_rt.${process.pid}.o`);
     run(['cc', ...cflags, ...tlsFlags, ...defs, prof.optFlag, '-c', join(rtDirX, 'ruu_rt.c'), '-o', rtTmpX]);
