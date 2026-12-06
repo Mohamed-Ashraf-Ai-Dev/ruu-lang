@@ -11,6 +11,7 @@
   "files": [
     "bin/",
     "compiler/",
+    "tools/leak/owned_returns.mjs",
     "std/",
     "crypto/",
     "examples/",
