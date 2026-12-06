@@ -1,0 +1,34 @@
+import channel;
+
+// A claim that lands while the wrapper is still writing a line. The event file is appended one line
+// at a time, so a read can catch a half-written last line; that tail is not an event yet, and treating
+// it as one moves the cursor past a number that does not exist yet, so the finished line is never
+// delivered. Run 47644312794 lost a gesture's pointer-down that way: 57 events in the file, 56 of them
+// in the program's hands, and the missing one was the down.
+fn main() {
+  let d = os::env("GFX_DIR") ?? "";
+  let p = d + "/chan_evt.txt";
+
+  // A previous activity's line, then this session's, so the cursor starts on this session the way it
+  // does in a running program (the wrapper numbers from 1 again on every activity start).
+  fs::write_text(p, "9 old x\n1 ptouch down 0 200 672\n");
+  print("first=[" + channel::claim(Vec::from(["ptouch"])) + "]");
+
+  // The next line, half written. Nothing may be delivered, and the cursor may not move past it.
+  fs::write_text(p, "9 old x\n1 ptouch down 0 200 672\n2 ptouch mo");
+  print("partial=[" + channel::claim(Vec::from(["ptouch"])) + "]");
+
+  // The same line, complete. It arrives once, whole.
+  fs::write_text(p, "9 old x\n1 ptouch down 0 200 672\n2 ptouch move 0 210 672\n");
+  print("complete=[" + channel::claim(Vec::from(["ptouch"])) + "]");
+  print("again=[" + channel::claim(Vec::from(["ptouch"])) + "]");
+
+  // An empty file is not an event.
+  fs::write_text(p, "");
+  print("empty=[" + channel::claim(Vec::from(["ptouch"])) + "]");
+
+  // Two events written while nobody was claiming: each once, in the order the wrapper wrote them.
+  fs::write_text(p, "3 ptouch move 0 220 672\n4 ptouch up 0 230 672\n");
+  print("two=[" + channel::claim(Vec::from(["ptouch"])) + "]");
+  print("after=[" + channel::claim(Vec::from(["ptouch"])) + "]");
+}

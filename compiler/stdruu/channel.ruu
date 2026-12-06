@@ -857,8 +857,33 @@ var evt_no_file: bool = false;
 // drawing and never saw another touch. So a file with no restart in it is treated as somebody
 // else's log and only sets the baseline; a file with a restart is read from that point on, which is
 // also what keeps a share or pick event that landed before the first poll from being discarded.
-fn session_start(t: string) -> int64 {
+// The lines of the event file that are actually complete.
+//
+// The wrapper appends one line at a time, so a read can land between the bytes of a line. The final
+// segment of a file that does not end in a newline is a line still being written: it is not an event
+// yet. Reading it as one is not a harmless guess - it moves the cursor past a number that does not
+// exist yet, and when the line finishes it is not newer than the cursor, so it is never delivered at
+// all. Run 47644312794 lost a gesture's pointer-down that way: 57 events in the file, 56 in the
+// program's hands, and with no down every later frame read a pointer count of zero.
+//
+// Dropping the incomplete tail keeps the cursor on it: the line is delivered once, when it completes.
+// The alternative fixes are both worse - not advancing at all or re-reading from the start would
+// deliver events twice, and a duplicated down reads as a double tap.
+fn evt_complete(t: string) -> Vec<string> {
   let lines = string::split(t, "\n");
+  var out: Vec<string> = Vec::new();
+  let n: uint64 = lines.len();
+  var limit: uint64 = n;
+  if n > 0 {
+    if len(lines[n - 1]) > 0 { limit = n - 1; }
+  }
+  var i: uint64 = 0;
+  while i < limit { out.push(lines[i]); i += 1; }
+  return out;
+}
+
+fn session_start(t: string) -> int64 {
+  let lines = evt_complete(t);
   var start: int64 = -1;
   var prev: int64 = -1;
   var i: uint64 = 0;
@@ -883,7 +908,7 @@ fn session_start(t: string) -> int64 {
 
 // The highest sequence number in the file, or -1 when it holds none.
 fn evt_max(t: string) -> int64 {
-  let lines = string::split(t, "\n");
+  let lines = evt_complete(t);
   var m: int64 = -1;
   var i: uint64 = 0;
   while i < lines.len() {
@@ -993,7 +1018,9 @@ fn evt_fill() -> bool {
           }
           var from: int64 = 0;
           if st >= 0 { from = st; }
-          let lines = string::split(t, "\n");
+          // Complete lines only: a half-written tail stays unconsumed until it finishes, so the
+          // cursor cannot step over an event that has not been written yet.
+          let lines = evt_complete(t);
           var i: uint64 = from as uint64;
           while i < lines.len() {
             let ln = lines[i];

@@ -1,0 +1,15 @@
+import channel;
+
+// The same defect at the very first read, which takes a different path: with no cursor yet the
+// stream's highest number is taken from the file, and a half-written tail contributed its number, so
+// the finished line was already "old" when it arrived and was never delivered at all.
+fn main() {
+  let d = os::env("GFX_DIR") ?? "";
+  let p = d + "/chan_evt.txt";
+
+  fs::write_text(p, "1 ptouch do");
+  print("partial=[" + channel::claim(Vec::from(["ptouch"])) + "]");
+  fs::write_text(p, "1 ptouch down 0 200 672\n");
+  print("complete=[" + channel::claim(Vec::from(["ptouch"])) + "]");
+  print("again=[" + channel::claim(Vec::from(["ptouch"])) + "]");
+}
