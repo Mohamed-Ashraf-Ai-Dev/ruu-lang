@@ -11,7 +11,7 @@ of another agent's run rather than a check made here, it says so.
   server, site builder, and the APK/AAB toolchain under `compiler/backend/apk/`.
 - `std/`, `crypto/` - the standard library signatures and the cryptography in JavaScript.
 - `compiler/stdruu/` - modules written in Ruu on top of builtins and externs: `canvas`, `gl`,
-  `gl2d`, `gl3d`, `glmath`, `ui`, `kit*`, `web`, `scene`, `collide`, `physics2d`, `particles`,
+  `gl2d`, `gl3d`, `glmath`, `ui`, `kit*`, `web`, `scene`, `collide`, `physics`, `particles`,
   `tween`, `iter`, `vecs`, `text`, `arabic`, `sound`, `webaudio`, `gamepad`, `reactive`,
   `channel`, `touch`, `android`, `sqlite`.
 - `engine/` (`gpu`, `text`), `fb/` - the native framebuffer/text/GPU work and its state notes.

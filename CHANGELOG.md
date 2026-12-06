@@ -13,6 +13,19 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   is unaffected. Found by `tools/fuzz_ownership.mjs`, which asked whether the checker accepts a
   program the model says it must refuse and what that program then does; it went from three holes
   to none, and the 368-file sweep did not move.
+- **`physics` replaces `physics2d`: a full 2D rigid-body engine in plain Ruu.** `compiler/stdruu/physics.ruu`
+  is a first-class module, not a demo: rigid bodies with position, rotation, mass and inertia; circle,
+  box and convex polygon shapes (3 to 8 vertices); a sweep-and-prune broadphase over swept AABBs that
+  sorts pair keys instead of testing every pair; real contact manifolds for circle-circle, polygon-circle
+  and polygon-polygon (reference and incident face clipping, up to two points, feature ids); a
+  sequential-impulse solver with restitution, per-point friction, warm starting, a 2x2 block contact
+  solve for stable stacks and a separate position solver with slop; distance, revolute, prismatic and
+  weld joints with limits and motors; speculative contacts from the swept bounds; substepped CCD for
+  fast bodies; sleeping by union-find islands; and a fixed timestep accumulator with `alpha()`.
+  Deterministic: the same calls produce bit-identical results on the interpreter and on every backend.
+  `physics2d` is gone and `mini_core`, `mini_game`, `physlab` and the game docs now use `physics`.
+  See docs/GAME_PHYSICS.md, tests/game/physics_world.ruu, tests/game/physics_joints.ruu and
+  tests/game/physics_bench.ruu.
 
 - **A reference cannot outlive the value it borrows.** `var out = &a; { let b = Vec::from([2, 3]);
   out = &b; } print(to_string(out.len()));` was accepted, and `out` names a dead value from the

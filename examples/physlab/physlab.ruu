@@ -1,10 +1,10 @@
 // PhysLab: a physics lab for the phone, written in Ruu.
 // Five live experiments on a 360-wide logical canvas whose height follows the phone's screen:
-//   0 projectile motion, 1 pendulum, 2 spring-mass, 3 orbit (gravity), 4 collisions (physics2d).
+//   0 projectile motion, 1 pendulum, 2 spring-mass, 3 orbit (gravity), 4 collisions (physics).
 // This module has no externs: the Android loop is in main.ruu, a host harness renders it in tests.
 import gfx;
 import glmath;
-import physics2d;
+import physics;
 
 const W: int32 = 360;
 // The layout was designed at 360x640. The phone's screen sets the live logical height (LH): the
@@ -46,7 +46,7 @@ pub struct App {
   pub o_vx: float64, pub o_vy: float64, pub o_trail: Vec<float64>,
   pub o_ke: Vec<float64>, pub o_pe: Vec<float64>, pub o_n: int64,
   // collisions
-  pub c_w: physics2d::World, pub c_g: float64, pub c_e: float64, pub c_seed: int64,
+  pub c_w: physics::World, pub c_g: float64, pub c_e: float64, pub c_seed: int64,
   pub c_ids: Vec<int64>, pub c_hist: Vec<float64>, pub c_n: int64,
 }
 
@@ -178,32 +178,32 @@ fn spring_reset(app: &mut App) {
 }
 
 fn coll_walls(app: &mut App) {
-  app.c_w = physics2d::new(0.0, app.c_g);
+  app.c_w = physics::new(0.0, app.c_g);
   app.c_ids = Vec::new();
-  let a = physics2d::add_box(&mut app.c_w, 0.0 - 0.5, 8.7, 1.0, 60.0, 0.0);
-  let b = physics2d::add_box(&mut app.c_w, 18.5, 8.7, 1.0, 60.0, 0.0);
+  let a = physics::add_box(&mut app.c_w, 0.0 - 0.5, 8.7, 1.0, 60.0, 0.0);
+  let b = physics::add_box(&mut app.c_w, 18.5, 8.7, 1.0, 60.0, 0.0);
   // the floor follows the panel, so the box the balls bounce in is exactly the box on screen
-  let f = physics2d::add_box(&mut app.c_w, 9.0, world_h() + 0.5, 40.0, 1.0, 0.0);
-  let t = physics2d::add_box(&mut app.c_w, 9.0, 0.0 - 0.5, 40.0, 1.0, 0.0);
-  physics2d::set_restitution(&mut app.c_w, a, app.c_e);
-  physics2d::set_restitution(&mut app.c_w, b, app.c_e);
-  physics2d::set_restitution(&mut app.c_w, f, app.c_e);
-  physics2d::set_restitution(&mut app.c_w, t, app.c_e);
+  let f = physics::add_box(&mut app.c_w, 9.0, world_h() + 0.5, 40.0, 1.0, 0.0);
+  let t = physics::add_box(&mut app.c_w, 9.0, 0.0 - 0.5, 40.0, 1.0, 0.0);
+  physics::set_restitution(&mut app.c_w, a, app.c_e);
+  physics::set_restitution(&mut app.c_w, b, app.c_e);
+  physics::set_restitution(&mut app.c_w, f, app.c_e);
+  physics::set_restitution(&mut app.c_w, t, app.c_e);
   app.c_hist = zeros(NHIST);
   app.c_n = 0;
 }
 
 fn spawn_ball(app: &mut App, wx: float64, wy: float64) {
   let r = 0.45 + unit_rand(app) * 0.45;
-  let id = physics2d::add_circle(&mut app.c_w, wx, wy, r, r * r * 3.0);
+  let id = physics::add_circle(&mut app.c_w, wx, wy, r, r * r * 3.0);
   if id < 0 { return; }
-  physics2d::set_restitution(&mut app.c_w, id, app.c_e);
+  physics::set_restitution(&mut app.c_w, id, app.c_e);
   let rvx = (unit_rand(app) - 0.5) * 14.0;
   let rvy = (unit_rand(app) - 0.7) * 10.0;
-  physics2d::set_velocity(&mut app.c_w, id, rvx, rvy);
+  physics::set_velocity(&mut app.c_w, id, rvx, rvy);
   app.c_ids.push(id);
   if app.c_ids.len() > 22 {
-    physics2d::remove(&mut app.c_w, app.c_ids[0]);
+    physics::remove(&mut app.c_w, app.c_ids[0]);
     var rest: Vec<int64> = Vec::new();
     var i: uint64 = 1;
     while i < app.c_ids.len() { rest.push(app.c_ids[i]); i += 1; }
@@ -220,7 +220,7 @@ pub fn new_app() -> App {
     s_k: 24.0, s_c: 0.15, s_x: 1.8, s_v: 0.0, s_hist: zeros(NHIST), s_n: 0,
     o_v: 1.0, o_gm: 250000.0, o_x: 0.0, o_y: 0.0, o_vx: 0.0, o_vy: 0.0, o_trail: Vec::new(),
     o_ke: zeros(NHIST), o_pe: zeros(NHIST), o_n: 0,
-    c_w: physics2d::new(0.0, 9.8), c_g: 9.8, c_e: 0.7, c_seed: 12345, c_ids: Vec::new(), c_hist: zeros(NHIST), c_n: 0,
+    c_w: physics::new(0.0, 9.8), c_g: 9.8, c_e: 0.7, c_seed: 12345, c_ids: Vec::new(), c_hist: zeros(NHIST), c_n: 0,
   };
   proj_reset(&mut app);
   pend_reset(&mut app);
@@ -266,7 +266,7 @@ fn adjust(app: &mut App, which: int64, dir: float64) {
       app.c_e = glmath::clamp(app.c_e + dir * 0.1, 0.0, 1.0);
       var i: int64 = 0;
       while i < app.c_w.bodies.len() as int64 {
-        physics2d::set_restitution(&mut app.c_w, i, app.c_e);
+        physics::set_restitution(&mut app.c_w, i, app.c_e);
         i += 1;
       }
     }
@@ -445,8 +445,8 @@ fn coll_ke(app: &App) -> float64 {
   var i: uint64 = 0;
   while i < app.c_ids.len() {
     let id = app.c_ids[i];
-    let vx = physics2d::vx(&app.c_w, id);
-    let vy = physics2d::vy(&app.c_w, id);
+    let vx = physics::vx(&app.c_w, id);
+    let vy = physics::vy(&app.c_w, id);
     k += 0.5 * (vx * vx + vy * vy);
     i += 1;
   }
@@ -462,8 +462,8 @@ pub fn update(app: &mut App) {
   else if s == 2 { step_spring(app, dt); }
   else if s == 3 { step_orbit(app, dt); }
   else {
-    physics2d::step(&mut app.c_w, dt);
-    physics2d::step(&mut app.c_w, dt);
+    physics::step(&mut app.c_w, dt);
+    physics::step(&mut app.c_w, dt);
     let ke_now = coll_ke(app);
     ring_put(&mut app.c_hist, app.c_n, ke_now);
     app.c_n += 1;
@@ -771,7 +771,7 @@ fn draw_collisions(c: &mut gfx::Canvas, app: &App) {
   while i < app.c_ids.len() {
     let id = app.c_ids[i];
     let b = app.c_w.bodies[id as uint64];
-    glow(c, INSET_X + b.x * s, stage_y() as float64 + INSET_Y + b.y * s, ri(b.a * s) - 3, ball_color(id));
+    glow(c, INSET_X + b.x * s, stage_y() as float64 + INSET_Y + b.y * s, ri(physics::angle(&app.c_w, id) * s) - 3, ball_color(id));
     i += 1;
   }
   var lines: Vec<string> = Vec::new();

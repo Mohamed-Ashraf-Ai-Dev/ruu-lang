@@ -1,0 +1,23 @@
+import physics;
+
+fn main() {
+  var w = physics::new(0.0, 10.0);
+  let g = physics::add_static_box(&mut w, 0.0, 10.0, 20.0, 1.0);
+  let b = physics::add_circle(&mut w, 0.0, 0.0, 0.5, 1.0);
+  var i = 0;
+  while i < 120 {
+    physics::step(&mut w, 1.0 / 60.0);
+    i += 1;
+  }
+  print("y " + to_string(physics::y(&w, b)));
+  print("contacts " + to_string(physics::contact_points(&w)) + " pairs " + to_string(physics::pair_count(&w)));
+  print("sleep " + to_string(physics::is_sleeping(&w, b)));
+  let bx = physics::add_box(&mut w, 3.0, 2.0, 1.0, 1.0, 1.0);
+  print("box y " + to_string(physics::y(&w, bx)));
+  var j = 0;
+  while j < 120 {
+    physics::step(&mut w, 1.0 / 60.0);
+    j += 1;
+  }
+  print("box rest " + to_string(physics::y(&w, bx)) + " angle " + to_string(physics::angle(&w, bx)));
+}

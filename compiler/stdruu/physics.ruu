@@ -1,0 +1,2727 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// physics: a 2D rigid-body engine written in plain Ruu. Bodies have position, rotation, mass and
+// inertia; shapes are circles, boxes and convex polygons (up to 8 vertices); contacts carry real
+// manifolds with up to two points and warm-started impulses; a sequential-impulse solver handles
+// restitution, friction and position correction; joints cover distance, revolute, prismatic and
+// weld with optional limits and motors; a sweep-and-prune broadphase keeps pair finding off the
+// n-squared path; fast bodies are caught by speculative contacts built from swept boxes, and a
+// step that moves a body further than half its size is split into substeps; bodies sleep in
+// islands; a fixed-timestep accumulator makes a run reproducible frame for frame.
+//
+//   import physics;
+//   var w = physics::new(0.0, 9.8);                       // gravity (gx, gy); y grows downward
+//   let ground = physics::add_static_box(&mut w, 0.0, 10.0, 40.0, 1.0);
+//   let ball = physics::add_circle(&mut w, 0.0, 0.0, 0.5, 1.0);
+//   physics::set_restitution(&mut w, ball, 0.6);
+//   var n: int64 = 0;
+//   while n < 60 { physics::step(&mut w, 1.0 / 60.0); n += 1; }
+//   print(to_string(physics::y(&w, ball)));
+//
+// Conventions, all checked by the tests in tests/game/physics_*.ruu:
+//  - Everything is float64 in the caller's units. Angles are radians and grow clockwise on a
+//    screen whose y grows downward (the same convention as gl2d). Gravity is a caller choice:
+//    (0, 9.8) falls toward larger y.
+//  - Mass 0 makes a static body: it never moves and never takes an impulse. `add_kinematic`
+//    makes a body that moves by its velocity and pushes others but is never pushed itself.
+//  - A shape's local vertices are centred on its centroid, so the body position is its centre
+//    of mass. A polygon must be convex and have 3 to 8 vertices.
+//  - `step(dt)` advances exactly one step of length dt. `step_frame(elapsed)` is the fixed
+//    timestep: it adds elapsed to an accumulator and runs whole `fixed_dt` steps, so a replay
+//    with the same inputs produces the same state, frame for frame. `alpha` is the fraction of
+//    a fixed step left over, for drawing interpolation.
+//  - Bad input (a non-finite number, a non-positive size, a polygon that is not convex, a dt
+//    outside (0, 1]) is refused: `add_*` returns -1 and setters return false, changing nothing.
+//  - Ids are never reused: after `remove`, the next body gets a new id. Every getter on a dead
+//    or unknown id returns 0 and `is_alive` is false.
+//  - Pairs are processed in ascending id order and contact points in a fixed order, so two runs
+//    of the same program agree bit for bit. Nothing here reads a clock or a random number.
+import glmath;
+
+const MAXV: float64 = 10000.0;
+const MAXP: float64 = 10000000.0;
+const SLOP: float64 = 0.005;
+const BETA: float64 = 0.2;
+const MAX_CORRECTION: float64 = 0.2;
+const MAX_POLY: int64 = 8;
+const MINMASS: float64 = 1.0e-300;
+const MAXMASS: float64 = 1.0e300;
+
+pub struct Shape {
+  pub kind: int64,            // 0 circle, 1 polygon
+  pub radius: float64,        // circle radius
+  pub count: int64,           // polygon vertices
+  pub vx: [float64; 8], pub vy: [float64; 8],     // local vertices, centred on the centroid
+  pub nx: [float64; 8], pub ny: [float64; 8],     // local outward unit normals
+  pub br: float64,            // bounding radius around the body origin
+}
+
+pub struct Body {
+  pub alive: bool,
+  pub kinematic: bool,
+  pub sleeping: bool,
+  pub allow_sleep: bool,
+  pub bullet: bool,
+  pub shape: int64,
+  pub x: float64, pub y: float64, pub angle: float64,
+  pub vx: float64, pub vy: float64, pub w: float64,
+  pub fx: float64, pub fy: float64, pub torque: float64,
+  pub mass: float64, pub inv_mass: float64, pub inertia: float64, pub inv_inertia: float64,
+  pub restitution: float64, pub friction: float64,
+  pub linear_damping: float64, pub angular_damping: float64,
+  pub gravity_scale: float64,
+  pub sleep_time: float64,
+  pub min_x: float64, pub min_y: float64, pub max_x: float64, pub max_y: float64,
+}
+
+// One persistent contact pair. `pn` and `pt` are the accumulated normal and tangent impulses
+// per point, carried from step to step (warm starting) and matched by feature id.
+pub struct Pair {
+  pub key: int64, pub a: int64, pub b: int64,
+  pub touching: bool,
+  pub n: int64,
+  pub nx: float64, pub ny: float64,
+  pub ax: [float64; 2], pub ay: [float64; 2],      // world contact point on A
+  pub bx: [float64; 2], pub by: [float64; 2],      // world contact point on B
+  pub la_x: [float64; 2], pub la_y: [float64; 2],  // the same point in A's local frame
+  pub lb_x: [float64; 2], pub lb_y: [float64; 2],  // and in B's local frame
+  pub sep: [float64; 2],
+  pub cid: [int64; 2],
+  pub pn: [float64; 2], pub pt: [float64; 2],
+  pub kn: [float64; 2], pub kt: [float64; 2],
+  pub bias: [float64; 2],
+  pub mu: float64, pub e: float64,
+  pub k11: float64, pub k12: float64, pub k22: float64,
+  pub m11: float64, pub m12: float64, pub m22: float64,
+}
+
+pub struct Joint {
+  pub alive: bool,
+  pub kind: int64,            // 1 distance, 2 revolute, 3 prismatic, 4 weld
+  pub a: int64, pub b: int64,
+  pub ax: float64, pub ay: float64,        // anchor on A, local
+  pub bx: float64, pub by: float64,        // anchor on B, local
+  pub axis_x: float64, pub axis_y: float64,// prismatic axis, local to A
+  pub rest: float64,          // distance joint rest length
+  pub ref_angle: float64,     // revolute/prismatic/weld reference angle
+  pub lower: float64, pub upper: float64,
+  pub use_limit: bool,
+  pub motor_speed: float64, pub max_motor_impulse: float64,
+  pub use_motor: bool,
+  pub p: float64,             // distance impulse
+  pub p2x: float64, pub p2y: float64,   // revolute/prismatic point impulse
+  pub p2a: float64,           // revolute/prismatic angular impulse
+  pub p3x: float64, pub p3y: float64, pub p3a: float64,  // weld impulse
+  pub lim: float64,           // limit impulse
+  pub mot: float64,           // motor impulse
+}
+
+pub struct World {
+  pub bodies: Vec<Body>,
+  pub shapes: Vec<Shape>,
+  pub pairs: Vec<Pair>,
+  pub joints: Vec<Joint>,
+  pub gx: float64, pub gy: float64,
+  pub vel_iters: int64, pub pos_iters: int64,
+  pub fixed_dt: float64, pub accum: float64, pub max_steps: int64,
+  pub sleep_enabled: bool,
+  pub sleep_lin: float64, pub sleep_ang: float64, pub sleep_after: float64,
+  pub steps: int64,
+  pub bp_pairs: int64, pub n_contacts: int64, pub n_spec: int64,
+  pub begin_events: int64, pub end_events: int64,
+  pub awake_count: int64, pub sleep_count: int64,
+}
+
+fn fin(x: float64) -> bool { return x - x == 0.0; }
+
+fn clampv(v: float64) -> float64 {
+  if v > MAXV { return MAXV; }
+  if v < -MAXV { return -MAXV; }
+  return v;
+}
+
+fn cap_pos(v: float64) -> float64 {
+  if v > MAXP { return MAXP; }
+  if v < -MAXP { return -MAXP; }
+  return v;
+}
+
+fn in_range(v: float64) -> bool { return fin(v) && v <= MAXP && v >= -MAXP; }
+
+fn mass_ok(m: float64) -> bool {
+  if !fin(m) { return false; }
+  if m <= 0.0 { return true; }
+  return m >= MINMASS && m <= MAXMASS;
+}
+
+fn inv_of(m: float64) -> float64 { if m > 0.0 { return 1.0 / m; } return 0.0; }
+
+fn empty_shape() -> Shape {
+  return Shape {
+    kind: 0, radius: 0.0, count: 0,
+    vx: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], vy: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    nx: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], ny: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    br: 0.0,
+  };
+}
+
+fn circle_shape(r: float64) -> Shape {
+  var s = empty_shape();
+  s.kind = 0;
+  s.radius = r;
+  s.br = r;
+  return s;
+}
+
+// A convex polygon from local vertices. The winding is normalised (positive signed area) and the
+// vertices are shifted so their centroid is the origin.
+fn poly_shape(vx: &Vec<float64>, vy: &Vec<float64>) -> ?Shape {
+  let n = vx.len() as int64;
+  if n < 3 || n > MAX_POLY { return none; }
+  if vy.len() as int64 != n { return none; }
+  var area = 0.0;
+  var i: int64 = 0;
+  while i < n {
+    let j = if i + 1 < n { i + 1 } else { 0 as int64 };
+    let xa = vx[i as uint64];
+    let ya = vy[i as uint64];
+    let xb = vx[j as uint64];
+    let yb = vy[j as uint64];
+    if !fin(xa) || !fin(ya) || !fin(xb) || !fin(yb) { return none; }
+    area += xa * yb - xb * ya;
+    i += 1;
+  }
+  if !fin(area) || area == 0.0 { return none; }
+  // centroid of a polygon
+  var cx = 0.0;
+  var cy = 0.0;
+  i = 0;
+  while i < n {
+    let j = if i + 1 < n { i + 1 } else { 0 as int64 };
+    let xa = vx[i as uint64];
+    let ya = vy[i as uint64];
+    let xb = vx[j as uint64];
+    let yb = vy[j as uint64];
+    let cr = xa * yb - xb * ya;
+    cx += (xa + xb) * cr;
+    cy += (ya + yb) * cr;
+    i += 1;
+  }
+  cx = cx / (3.0 * area);
+  cy = cy / (3.0 * area);
+  var s = empty_shape();
+  s.kind = 1;
+  s.count = n;
+  let flip = area < 0.0;
+  i = 0;
+  while i < n {
+    let src = if flip { n - 1 - i } else { i };
+    s.vx[i as uint64] = vx[src as uint64] - cx;
+    s.vy[i as uint64] = vy[src as uint64] - cy;
+    i += 1;
+  }
+  // outward normals of the normalised winding: for a positive signed area the outward normal of
+  // the edge (i -> i+1) is (e.y, -e.x) / |e|
+  var br = 0.0;
+  i = 0;
+  while i < n {
+    let j = if i + 1 < n { i + 1 } else { 0 as int64 };
+    let ex = s.vx[j as uint64] - s.vx[i as uint64];
+    let ey = s.vy[j as uint64] - s.vy[i as uint64];
+    let len = glmath::sqrt(ex * ex + ey * ey);
+    if !(len > 0.0) || !fin(len) { return none; }
+    s.nx[i as uint64] = ey / len;
+    s.ny[i as uint64] = -ex / len;
+    let vx1 = s.vx[i as uint64];
+    let vy1 = s.vy[i as uint64];
+    let d = glmath::sqrt(vx1 * vx1 + vy1 * vy1);
+    if d > br { br = d; }
+    i += 1;
+  }
+  s.br = br;
+  return s;
+}
+
+fn box_shape(w: float64, h: float64) -> Shape {
+  var vx: Vec<float64> = Vec::new();
+  var vy: Vec<float64> = Vec::new();
+  let hx = w * 0.5;
+  let hy = h * 0.5;
+  vx.push(-hx); vy.push(-hy);
+  vx.push(hx);  vy.push(-hy);
+  vx.push(hx);  vy.push(hy);
+  vx.push(-hx); vy.push(hy);
+  let s = poly_shape(&vx, &vy) ?? empty_shape();
+  return s;
+}
+
+fn poly_inertia(m: float64, s: &Shape) -> float64 {
+  var num = 0.0;
+  var den = 0.0;
+  let n = s.count;
+  var i: int64 = 0;
+  while i < n {
+    let j = if i + 1 < n { i + 1 } else { 0 as int64 };
+    let xa = s.vx[i as uint64];
+    let ya = s.vy[i as uint64];
+    let xb = s.vx[j as uint64];
+    let yb = s.vy[j as uint64];
+    let cr = xa * yb - xb * ya;
+    num += cr * (xa * xa + xa * xb + xb * xb + ya * ya + ya * yb + yb * yb);
+    den += cr;
+    i += 1;
+  }
+  if den == 0.0 || !fin(num) || !fin(den) { return m * s.br * s.br * 0.5; }
+  let r = m * num / (6.0 * den);
+  if !fin(r) || r <= 0.0 { return m * s.br * s.br * 0.5; }
+  return r;
+}
+
+fn shape_inertia(m: float64, s: &Shape) -> float64 {
+  if s.kind == 0 { return 0.5 * m * s.radius * s.radius; }
+  return poly_inertia(m, s);
+}
+
+fn empty_body() -> Body {
+  return Body {
+    alive: false, kinematic: false, sleeping: false, allow_sleep: true, bullet: false, shape: -1,
+    x: 0.0, y: 0.0, angle: 0.0, vx: 0.0, vy: 0.0, w: 0.0,
+    fx: 0.0, fy: 0.0, torque: 0.0,
+    mass: 0.0, inv_mass: 0.0, inertia: 0.0, inv_inertia: 0.0,
+    restitution: 0.0, friction: 0.4,
+    linear_damping: 0.0, angular_damping: 0.0,
+    gravity_scale: 1.0, sleep_time: 0.0,
+    min_x: 0.0, min_y: 0.0, max_x: 0.0, max_y: 0.0,
+  };
+}
+
+fn empty_joint() -> Joint {
+  return Joint {
+    alive: false, kind: 0, a: -1, b: -1,
+    ax: 0.0, ay: 0.0, bx: 0.0, by: 0.0, axis_x: 1.0, axis_y: 0.0,
+    rest: 0.0, ref_angle: 0.0, lower: 0.0, upper: 0.0,
+    use_limit: false, motor_speed: 0.0, max_motor_impulse: 0.0, use_motor: false,
+    p: 0.0, p2x: 0.0, p2y: 0.0, p2a: 0.0,
+    p3x: 0.0, p3y: 0.0, p3a: 0.0, lim: 0.0, mot: 0.0,
+  };
+}
+
+fn empty_pair() -> Pair {
+  return Pair {
+    key: -1, a: -1, b: -1, touching: false, n: 0, nx: 0.0, ny: 0.0,
+    ax: [0.0, 0.0], ay: [0.0, 0.0], bx: [0.0, 0.0], by: [0.0, 0.0],
+    la_x: [0.0, 0.0], la_y: [0.0, 0.0], lb_x: [0.0, 0.0], lb_y: [0.0, 0.0],
+    sep: [0.0, 0.0], cid: [0, 0], pn: [0.0, 0.0], pt: [0.0, 0.0],
+    kn: [0.0, 0.0], kt: [0.0, 0.0], bias: [0.0, 0.0], mu: 0.0, e: 0.0,
+    k11: 0.0, k12: 0.0, k22: 0.0, m11: 0.0, m12: 0.0, m22: 0.0,
+  };
+}
+
+pub fn new(gx: float64, gy: float64) -> World {
+  var g1 = gx;
+  var g2 = gy;
+  if !fin(g1) { g1 = 0.0; }
+  if !fin(g2) { g2 = 0.0; }
+  g1 = clampv(g1);
+  g2 = clampv(g2);
+  return World {
+    bodies: Vec::new(), shapes: Vec::new(), pairs: Vec::new(), joints: Vec::new(),
+    gx: g1, gy: g2, vel_iters: 10, pos_iters: 4,
+    fixed_dt: 1.0 / 60.0, accum: 0.0, max_steps: 8,
+    sleep_enabled: true, sleep_lin: 0.05, sleep_ang: 0.05, sleep_after: 0.5,
+    steps: 0, bp_pairs: 0, n_contacts: 0, n_spec: 0,
+    begin_events: 0, end_events: 0, awake_count: 0, sleep_count: 0,
+  };
+}
+
+pub fn set_gravity(w: &mut World, gx: float64, gy: float64) -> bool {
+  if !fin(gx) || !fin(gy) { return false; }
+  w.gx = clampv(gx);
+  w.gy = clampv(gy);
+  return true;
+}
+
+pub fn set_iterations(w: &mut World, velocity: int64, position: int64) -> bool {
+  if velocity < 1 || velocity > 100 { return false; }
+  if position < 0 || position > 100 { return false; }
+  w.vel_iters = velocity;
+  w.pos_iters = position;
+  return true;
+}
+
+pub fn set_sleep(w: &mut World, enabled: bool, linear: float64, angular: float64, after: float64) -> bool {
+  if enabled {
+    if !fin(linear) || !fin(angular) || !fin(after) { return false; }
+    if linear <= 0.0 || angular <= 0.0 || after <= 0.0 { return false; }
+    w.sleep_lin = linear;
+    w.sleep_ang = angular;
+    w.sleep_after = after;
+  }
+  w.sleep_enabled = enabled;
+  return true;
+}
+
+pub fn set_fixed_dt(w: &mut World, dt: float64) -> bool {
+  if !fin(dt) || !(dt > 0.0) || dt > 1.0 { return false; }
+  w.fixed_dt = dt;
+  return true;
+}
+
+pub fn set_max_steps(w: &mut World, n: int64) -> bool {
+  if n < 1 || n > 1000 { return false; }
+  w.max_steps = n;
+  return true;
+}
+
+fn push_body(w: &mut World, s: Shape, x: float64, y: float64, angle: float64, mass: float64, kinematic: bool) -> int64 {
+  w.shapes.push(s);
+  let sid = w.shapes.len() as int64 - 1;
+  var b = empty_body();
+  b.alive = true;
+  b.shape = sid;
+  b.x = x;
+  b.y = y;
+  b.angle = angle;
+  b.kinematic = kinematic;
+  if mass > 0.0 && !kinematic {
+    b.mass = mass;
+    b.inv_mass = inv_of(mass);
+    b.inertia = shape_inertia(mass, &s);
+    b.inv_inertia = inv_of(b.inertia);
+  }
+  w.bodies.push(b);
+  let id = w.bodies.len() as int64 - 1;
+  update_aabb(w, id, 0.0);
+  return id;
+}
+
+pub fn add_circle(w: &mut World, x: float64, y: float64, r: float64, mass: float64) -> int64 {
+  if !in_range(x) || !in_range(y) { return -1; }
+  if !fin(r) || !(r > 0.0) || r > MAXP { return -1; }
+  if !mass_ok(mass) { return -1; }
+  return push_body(w, circle_shape(r), x, y, 0.0, mass, false);
+}
+
+pub fn add_box(w: &mut World, x: float64, y: float64, width: float64, height: float64, mass: float64) -> int64 {
+  return add_box_rot(w, x, y, width, height, 0.0, mass);
+}
+
+pub fn add_box_rot(w: &mut World, x: float64, y: float64, width: float64, height: float64, angle: float64, mass: float64) -> int64 {
+  if !in_range(x) || !in_range(y) { return -1; }
+  if !fin(width) || !(width > 0.0) || width > MAXP { return -1; }
+  if !fin(height) || !(height > 0.0) || height > MAXP { return -1; }
+  if !fin(angle) { return -1; }
+  if !mass_ok(mass) { return -1; }
+  let s = box_shape(width, height);
+  if s.count < 3 { return -1; }
+  return push_body(w, s, x, y, angle, mass, false);
+}
+
+// A convex polygon from flat local vertices (x0, y0, x1, y1, ...), 3 to 8 of them. The vertices
+// are recentred on their centroid and their winding is normalised.
+pub fn add_polygon(w: &mut World, x: float64, y: float64, verts: &Vec<float64>, mass: float64) -> int64 {
+  return add_polygon_rot(w, x, y, verts, 0.0, mass);
+}
+
+pub fn add_polygon_rot(w: &mut World, x: float64, y: float64, verts: &Vec<float64>, angle: float64, mass: float64) -> int64 {
+  if !in_range(x) || !in_range(y) { return -1; }
+  if !fin(angle) { return -1; }
+  if !mass_ok(mass) { return -1; }
+  if verts.len() % 2 != 0 { return -1; }
+  var vx: Vec<float64> = Vec::new();
+  var vy: Vec<float64> = Vec::new();
+  var i: uint64 = 0;
+  while i + 1 < verts.len() {
+    vx.push(verts[i]);
+    vy.push(verts[i + 1]);
+    i += 2;
+  }
+  let sh = poly_shape(&vx, &vy) ?? empty_shape();
+  if sh.count < 3 { return -1; }
+  return push_body(w, sh, x, y, angle, mass, false);
+}
+
+pub fn add_kinematic_circle(w: &mut World, x: float64, y: float64, r: float64) -> int64 {
+  if !in_range(x) || !in_range(y) || !fin(r) || !(r > 0.0) || r > MAXP { return -1; }
+  return push_body(w, circle_shape(r), x, y, 0.0, 0.0, true);
+}
+
+pub fn add_kinematic_box(w: &mut World, x: float64, y: float64, width: float64, height: float64) -> int64 {
+  if !in_range(x) || !in_range(y) { return -1; }
+  if !fin(width) || !(width > 0.0) || width > MAXP { return -1; }
+  if !fin(height) || !(height > 0.0) || height > MAXP { return -1; }
+  return push_body(w, box_shape(width, height), x, y, 0.0, 0.0, true);
+}
+
+pub fn add_static_circle(w: &mut World, x: float64, y: float64, r: float64) -> int64 {
+  return add_circle(w, x, y, r, 0.0);
+}
+
+pub fn add_static_box(w: &mut World, x: float64, y: float64, width: float64, height: float64) -> int64 {
+  return add_box(w, x, y, width, height, 0.0);
+}
+
+pub fn add_static_box_rot(w: &mut World, x: float64, y: float64, width: float64, height: float64, angle: float64) -> int64 {
+  return add_box_rot(w, x, y, width, height, angle, 0.0);
+}
+
+pub fn add_static_polygon(w: &mut World, x: float64, y: float64, verts: &Vec<float64>) -> int64 {
+  return add_polygon(w, x, y, verts, 0.0);
+}
+
+pub fn remove(w: &mut World, id: int64) -> bool {
+  if !valid(w, id) { return false; }
+  w.bodies[id as uint64].alive = false;
+  var i: uint64 = 0;
+  while i < w.joints.len() {
+    if w.joints[i].alive && (w.joints[i].a == id || w.joints[i].b == id) { w.joints[i].alive = false; }
+    i += 1;
+  }
+  return true;
+}
+
+fn valid(w: &World, id: int64) -> bool {
+  if id < 0 { return false; }
+  if id >= w.bodies.len() as int64 { return false; }
+  return w.bodies[id as uint64].alive;
+}
+
+pub fn is_alive(w: &World, id: int64) -> bool { return valid(w, id); }
+pub fn count(w: &World) -> int64 {
+  var n: int64 = 0;
+  var i: uint64 = 0;
+  while i < w.bodies.len() {
+    if w.bodies[i].alive { n += 1; }
+    i += 1;
+  }
+  return n;
+}
+
+// ---- body access ----
+
+fn update_aabb(w: &mut World, id: int64, margin: float64) {
+  let b = w.bodies[id as uint64];
+  let s = w.shapes[b.shape as uint64];
+  let c = glmath::cos(b.angle);
+  let sn = glmath::sin(b.angle);
+  var minx = MAXP;
+  var miny = MAXP;
+  var maxx = -MAXP;
+  var maxy = -MAXP;
+  if s.kind == 0 {
+    minx = b.x - s.radius;
+    maxx = b.x + s.radius;
+    miny = b.y - s.radius;
+    maxy = b.y + s.radius;
+  } else {
+    var i: int64 = 0;
+    while i < s.count {
+      let lx = s.vx[i as uint64];
+      let ly = s.vy[i as uint64];
+      let wx = b.x + c * lx - sn * ly;
+      let wy = b.y + sn * lx + c * ly;
+      if wx < minx { minx = wx; }
+      if wx > maxx { maxx = wx; }
+      if wy < miny { miny = wy; }
+      if wy > maxy { maxy = wy; }
+      i += 1;
+    }
+  }
+  w.bodies[id as uint64].min_x = minx - margin;
+  w.bodies[id as uint64].min_y = miny - margin;
+  w.bodies[id as uint64].max_x = maxx + margin;
+  w.bodies[id as uint64].max_y = maxy + margin;
+}
+
+pub fn x(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].x; }
+pub fn y(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].y; }
+pub fn angle(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].angle; }
+pub fn vx(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].vx; }
+pub fn vy(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].vy; }
+pub fn angular_velocity(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].w; }
+pub fn mass(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].mass; }
+pub fn inv_mass(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].inv_mass; }
+pub fn inertia(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].inertia; }
+pub fn is_static(w: &World, id: int64) -> bool { if !valid(w, id) { return false; } return w.bodies[id as uint64].inv_mass == 0.0 && !w.bodies[id as uint64].kinematic; }
+pub fn is_kinematic(w: &World, id: int64) -> bool { if !valid(w, id) { return false; } return w.bodies[id as uint64].kinematic; }
+pub fn is_sleeping(w: &World, id: int64) -> bool { if !valid(w, id) { return false; } return w.bodies[id as uint64].sleeping; }
+pub fn shape_kind(w: &World, id: int64) -> int64 { if !valid(w, id) { return -1; } return w.shapes[w.bodies[id as uint64].shape as uint64].kind; }
+pub fn radius(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.shapes[w.bodies[id as uint64].shape as uint64].radius; }
+pub fn vertex_count(w: &World, id: int64) -> int64 { if !valid(w, id) { return 0; } return w.shapes[w.bodies[id as uint64].shape as uint64].count; }
+
+pub fn vertex_x(w: &World, id: int64, i: int64) -> float64 {
+  if !valid(w, id) { return 0.0; }
+  let b = w.bodies[id as uint64];
+  let s = w.shapes[b.shape as uint64];
+  if i < 0 || i >= s.count { return 0.0; }
+  let c = glmath::cos(b.angle);
+  let sn = glmath::sin(b.angle);
+  return b.x + c * s.vx[i as uint64] - sn * s.vy[i as uint64];
+}
+
+pub fn vertex_y(w: &World, id: int64, i: int64) -> float64 {
+  if !valid(w, id) { return 0.0; }
+  let b = w.bodies[id as uint64];
+  let s = w.shapes[b.shape as uint64];
+  if i < 0 || i >= s.count { return 0.0; }
+  let c = glmath::cos(b.angle);
+  let sn = glmath::sin(b.angle);
+  return b.y + sn * s.vx[i as uint64] + c * s.vy[i as uint64];
+}
+
+fn norm_angle(a: float64) -> float64 {
+  let pi = 3.141592653589793;
+  let pi2 = 6.283185307179586;
+  var r = a - pi2 * glmath::floor((a + pi) / pi2);
+  if r > pi { r -= pi2; }
+  if r < -pi { r += pi2; }
+  return r;
+}
+
+pub fn set_position(w: &mut World, id: int64, x0: float64, y0: float64) -> bool {
+  if !valid(w, id) { return false; }
+  if !in_range(x0) || !in_range(y0) { return false; }
+  w.bodies[id as uint64].x = x0;
+  w.bodies[id as uint64].y = y0;
+  wake(w, id);
+  update_aabb(w, id, 0.0);
+  return true;
+}
+
+pub fn set_rotation(w: &mut World, id: int64, a: float64) -> bool {
+  if !valid(w, id) { return false; }
+  if !fin(a) { return false; }
+  w.bodies[id as uint64].angle = norm_angle(a);
+  wake(w, id);
+  update_aabb(w, id, 0.0);
+  return true;
+}
+
+pub fn set_velocity(w: &mut World, id: int64, vx0: float64, vy0: float64) -> bool {
+  if !valid(w, id) { return false; }
+  if !fin(vx0) || !fin(vy0) { return false; }
+  if w.bodies[id as uint64].inv_mass == 0.0 { return false; }
+  w.bodies[id as uint64].vx = clampv(vx0);
+  w.bodies[id as uint64].vy = clampv(vy0);
+  wake(w, id);
+  return true;
+}
+
+pub fn set_angular_velocity(w: &mut World, id: int64, av: float64) -> bool {
+  if !valid(w, id) { return false; }
+  if !fin(av) { return false; }
+  if w.bodies[id as uint64].inv_inertia == 0.0 { return false; }
+  w.bodies[id as uint64].w = clampv(av);
+  wake(w, id);
+  return true;
+}
+
+pub fn set_restitution(w: &mut World, id: int64, e: float64) -> bool {
+  if !valid(w, id) { return false; }
+  if !fin(e) || e < 0.0 || e > 1.0 { return false; }
+  w.bodies[id as uint64].restitution = e;
+  return true;
+}
+
+pub fn set_friction(w: &mut World, id: int64, mu: float64) -> bool {
+  if !valid(w, id) { return false; }
+  if !fin(mu) || mu < 0.0 || mu > 1000.0 { return false; }
+  w.bodies[id as uint64].friction = mu;
+  return true;
+}
+
+pub fn set_damping(w: &mut World, id: int64, linear: float64, angular: float64) -> bool {
+  if !valid(w, id) { return false; }
+  if !fin(linear) || !fin(angular) { return false; }
+  if linear < 0.0 || linear > 100.0 || angular < 0.0 || angular > 100.0 { return false; }
+  w.bodies[id as uint64].linear_damping = linear;
+  w.bodies[id as uint64].angular_damping = angular;
+  return true;
+}
+
+pub fn set_gravity_scale(w: &mut World, id: int64, s: float64) -> bool {
+  if !valid(w, id) { return false; }
+  if !fin(s) || s < -100.0 || s > 100.0 { return false; }
+  w.bodies[id as uint64].gravity_scale = s;
+  return true;
+}
+
+pub fn set_bullet(w: &mut World, id: int64, on: bool) -> bool {
+  if !valid(w, id) { return false; }
+  w.bodies[id as uint64].bullet = on;
+  return true;
+}
+
+pub fn set_allow_sleep(w: &mut World, id: int64, on: bool) -> bool {
+  if !valid(w, id) { return false; }
+  w.bodies[id as uint64].allow_sleep = on;
+  if !on { wake(w, id); }
+  return true;
+}
+
+pub fn wake(w: &mut World, id: int64) -> bool {
+  if !valid(w, id) { return false; }
+  w.bodies[id as uint64].sleeping = false;
+  w.bodies[id as uint64].sleep_time = 0.0;
+  return true;
+}
+
+pub fn sleep(w: &mut World, id: int64) -> bool {
+  if !valid(w, id) { return false; }
+  if w.bodies[id as uint64].inv_mass == 0.0 { return false; }
+  w.bodies[id as uint64].sleeping = true;
+  w.bodies[id as uint64].vx = 0.0;
+  w.bodies[id as uint64].vy = 0.0;
+  w.bodies[id as uint64].w = 0.0;
+  return true;
+}
+
+pub fn set_mass(w: &mut World, id: int64, m: float64) -> bool {
+  if !valid(w, id) { return false; }
+  if !mass_ok(m) || m <= 0.0 { return false; }
+  let b = w.bodies[id as uint64];
+  if b.inv_mass == 0.0 { return false; }
+  let s = w.shapes[b.shape as uint64];
+  w.bodies[id as uint64].mass = m;
+  w.bodies[id as uint64].inv_mass = 1.0 / m;
+  let i2 = shape_inertia(m, &s);
+  w.bodies[id as uint64].inertia = i2;
+  w.bodies[id as uint64].inv_inertia = inv_of(i2);
+  wake(w, id);
+  return true;
+}
+
+// A force applied at the centre of mass, cleared at the end of every step.
+pub fn apply_force(w: &mut World, id: int64, fx: float64, fy: float64) -> bool {
+  if !valid(w, id) { return false; }
+  if !fin(fx) || !fin(fy) { return false; }
+  w.bodies[id as uint64].fx += fx;
+  w.bodies[id as uint64].fy += fy;
+  wake(w, id);
+  return true;
+}
+
+pub fn apply_torque(w: &mut World, id: int64, t: float64) -> bool {
+  if !valid(w, id) { return false; }
+  if !fin(t) { return false; }
+  w.bodies[id as uint64].torque += t;
+  wake(w, id);
+  return true;
+}
+
+// An instant change of momentum (jx, jy) at the world point (px, py). The off-centre part spins
+// the body, so this is how a kick or a hit is applied.
+pub fn apply_impulse_at(w: &mut World, id: int64, jx: float64, jy: float64, px: float64, py: float64) -> bool {
+  if !valid(w, id) { return false; }
+  if !fin(jx) || !fin(jy) || !in_range(px) || !in_range(py) { return false; }
+  let b = w.bodies[id as uint64];
+  if b.inv_mass == 0.0 { return false; }
+  let rx = px - b.x;
+  let ry = py - b.y;
+  let nvx = b.vx + jx * b.inv_mass;
+  let nvy = b.vy + jy * b.inv_mass;
+  let nw = b.w + (rx * jy - ry * jx) * b.inv_inertia;
+  if !fin(nvx) || !fin(nvy) || !fin(nw) { return false; }
+  w.bodies[id as uint64].vx = clampv(nvx);
+  w.bodies[id as uint64].vy = clampv(nvy);
+  w.bodies[id as uint64].w = clampv(nw);
+  wake(w, id);
+  return true;
+}
+
+pub fn apply_impulse(w: &mut World, id: int64, jx: float64, jy: float64) -> bool {
+  if !valid(w, id) { return false; }
+  let b = w.bodies[id as uint64];
+  return apply_impulse_at(w, id, jx, jy, b.x, b.y);
+}
+
+pub fn clear_forces(w: &mut World, id: int64) -> bool {
+  if !valid(w, id) { return false; }
+  w.bodies[id as uint64].fx = 0.0;
+  w.bodies[id as uint64].fy = 0.0;
+  w.bodies[id as uint64].torque = 0.0;
+  return true;
+}
+
+// ---- world-space polygons and manifolds ----
+
+struct Poly {
+  count: int64,
+  x: [float64; 8], y: [float64; 8],
+  nx: [float64; 8], ny: [float64; 8],
+}
+
+struct Man {
+  n: int64,
+  nx: float64, ny: float64,
+  ax: [float64; 2], ay: [float64; 2],
+  bx: [float64; 2], by: [float64; 2],
+  sep: [float64; 2],
+  cid: [int64; 2],
+}
+
+fn empty_poly() -> Poly {
+  return Poly {
+    count: 0,
+    x: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], y: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    nx: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], ny: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+  };
+}
+
+fn empty_man() -> Man {
+  return Man {
+    n: 0, nx: 0.0, ny: 0.0,
+    ax: [0.0, 0.0], ay: [0.0, 0.0], bx: [0.0, 0.0], by: [0.0, 0.0],
+    sep: [0.0, 0.0], cid: [0, 0],
+  };
+}
+
+fn poly_world(b: &Body, s: &Shape) -> Poly {
+  let c = glmath::cos(b.angle);
+  let sn = glmath::sin(b.angle);
+  var p = empty_poly();
+  p.count = s.count;
+  var i: int64 = 0;
+  while i < s.count {
+    let lx = s.vx[i as uint64];
+    let ly = s.vy[i as uint64];
+    p.x[i as uint64] = b.x + c * lx - sn * ly;
+    p.y[i as uint64] = b.y + sn * lx + c * ly;
+    let lnx = s.nx[i as uint64];
+    let lny = s.ny[i as uint64];
+    p.nx[i as uint64] = c * lnx - sn * lny;
+    p.ny[i as uint64] = sn * lnx + c * lny;
+    i += 1;
+  }
+  return p;
+}
+
+fn man_point(m: &mut Man, i: int64, ax: float64, ay: float64, bx: float64, by: float64, sep: float64, cid: int64) {
+  m.ax[i as uint64] = ax;
+  m.ay[i as uint64] = ay;
+  m.bx[i as uint64] = bx;
+  m.by[i as uint64] = by;
+  m.sep[i as uint64] = sep;
+  m.cid[i as uint64] = cid;
+}
+
+fn man_flip(m: Man) -> Man {
+  var o = empty_man();
+  o.n = m.n;
+  o.nx = -m.nx;
+  o.ny = -m.ny;
+  var i: int64 = 0;
+  while i < m.n {
+    o.ax[i as uint64] = m.bx[i as uint64];
+    o.ay[i as uint64] = m.by[i as uint64];
+    o.bx[i as uint64] = m.ax[i as uint64];
+    o.by[i as uint64] = m.ay[i as uint64];
+    o.sep[i as uint64] = m.sep[i as uint64];
+    o.cid[i as uint64] = m.cid[i as uint64];
+    i += 1;
+  }
+  return o;
+}
+
+// ---- circle against circle ----
+
+fn man_circle_circle(a: Body, ra: float64, b: Body, rb: float64) -> Man {
+  var m = empty_man();
+  let dx = b.x - a.x;
+  let dy = b.y - a.y;
+  let d2 = dx * dx + dy * dy;
+  let rr = ra + rb;
+  if !fin(d2) || !fin(rr * rr) { return m; }
+  var nx = 1.0;
+  var ny = 0.0;
+  var d = 0.0;
+  if d2 > 0.0 {
+    d = glmath::sqrt(d2);
+    nx = dx / d;
+    ny = dy / d;
+  }
+  let sep = d - rr;
+  m.n = 1;
+  m.nx = nx;
+  m.ny = ny;
+  man_point(&mut m, 0, a.x + nx * ra, a.y + ny * ra, b.x - nx * rb, b.y - ny * rb, sep, 0);
+  return m;
+}
+
+// ---- polygon against circle: the normal points from the polygon towards the circle ----
+
+fn man_poly_circle(p: Poly, cx: float64, cy: float64, r: float64) -> Man {
+  var m = empty_man();
+  var bi: int64 = 0;
+  var best = -MAXP;
+  var i: int64 = 0;
+  while i < p.count {
+    let nx = p.nx[i as uint64];
+    let ny = p.ny[i as uint64];
+    let s = nx * (cx - p.x[i as uint64]) + ny * (cy - p.y[i as uint64]);
+    if s > best { best = s; bi = i; }
+    i += 1;
+  }
+  if !fin(best) { return m; }
+  let j = if bi + 1 < p.count { bi + 1 } else { 0 as int64 };
+  let v1x = p.x[bi as uint64];
+  let v1y = p.y[bi as uint64];
+  let v2x = p.x[j as uint64];
+  let v2y = p.y[j as uint64];
+  let nx = p.nx[bi as uint64];
+  let ny = p.ny[bi as uint64];
+  // the face's outward projection of the centre
+  let px = cx - nx * best;
+  let py = cy - ny * best;
+  // vertex regions
+  let u1 = (cx - v1x) * (v2x - v1x) + (cy - v1y) * (v2y - v1y);
+  let u2 = (cx - v2x) * (v1x - v2x) + (cy - v2y) * (v1y - v2y);
+  var qx = px;
+  var qy = py;
+  var cnx = nx;
+  var cny = ny;
+  if best < 0.0 {
+    // the centre is inside: leave through the nearest face
+    qx = px;
+    qy = py;
+    cnx = nx;
+    cny = ny;
+  } else if u1 <= 0.0 {
+    qx = v1x;
+    qy = v1y;
+    let dx = cx - v1x;
+    let dy = cy - v1y;
+    let d = glmath::sqrt(dx * dx + dy * dy);
+    if d > 0.0 { cnx = dx / d; cny = dy / d; }
+  } else if u2 <= 0.0 {
+    qx = v2x;
+    qy = v2y;
+    let dx = cx - v2x;
+    let dy = cy - v2y;
+    let d = glmath::sqrt(dx * dx + dy * dy);
+    if d > 0.0 { cnx = dx / d; cny = dy / d; }
+  }
+  let sep = (cx - qx) * cnx + (cy - qy) * cny - r;
+  m.n = 1;
+  m.nx = cnx;
+  m.ny = cny;
+  man_point(&mut m, 0, qx, qy, cx - cnx * r, cy - cny * r, sep, 0);
+  return m;
+}
+
+// ---- polygon against polygon ----
+
+fn face_sep(p: &Poly, q: &Poly, i: int64) -> float64 {
+  let nx = p.nx[i as uint64];
+  let ny = p.ny[i as uint64];
+  let px = p.x[i as uint64];
+  let py = p.y[i as uint64];
+  var best = MAXP;
+  var j: int64 = 0;
+  while j < q.count {
+    let d = nx * (q.x[j as uint64] - px) + ny * (q.y[j as uint64] - py);
+    if d < best { best = d; }
+    j += 1;
+  }
+  return best;
+}
+
+fn max_sep(p: &Poly, q: &Poly) -> int64 {
+  var bi: int64 = 0;
+  var best = -MAXP;
+  var i: int64 = 0;
+  while i < p.count {
+    let s = face_sep(p, q, i);
+    if s > best { best = s; bi = i; }
+    i += 1;
+  }
+  return bi;
+}
+
+fn sep_value(p: &Poly, q: &Poly, i: int64) -> float64 { return face_sep(p, q, i); }
+
+// The vertex of q furthest along -n, the point of q that faces p's face.
+fn support_min(q: &Poly, nx: float64, ny: float64) -> int64 {
+  var bi: int64 = 0;
+  var best = MAXP;
+  var i: int64 = 0;
+  while i < q.count {
+    let d = nx * q.x[i as uint64] + ny * q.y[i as uint64];
+    if d < best { best = d; bi = i; }
+    i += 1;
+  }
+  return bi;
+}
+
+fn incident_edge(p: &Poly, nx: float64, ny: float64) -> int64 {
+  var bi: int64 = 0;
+  var best = MAXP;
+  var i: int64 = 0;
+  while i < p.count {
+    let d = nx * p.nx[i as uint64] + ny * p.ny[i as uint64];
+    if d < best { best = d; bi = i; }
+    i += 1;
+  }
+  return bi;
+}
+
+// Clip the segment (v0, v1) to the half-plane dot(n, x) <= offset. Returns up to two points.
+struct Clip { pub n: int64, pub x: [float64; 2], pub y: [float64; 2], pub k: [int64; 2] }
+
+fn clip_segment(nx: float64, ny: float64, offset: float64, x0: float64, y0: float64, k0: int64, x1: float64, y1: float64, k1: int64) -> Clip {
+  var c = Clip { n: 0, x: [0.0, 0.0], y: [0.0, 0.0], k: [0, 0] };
+  let d0 = nx * x0 + ny * y0 - offset;
+  let d1 = nx * x1 + ny * y1 - offset;
+  if d0 <= 0.0 {
+    c.x[c.n as uint64] = x0;
+    c.y[c.n as uint64] = y0;
+    c.k[c.n as uint64] = k0;
+    c.n += 1;
+  }
+  if d1 <= 0.0 {
+    c.x[c.n as uint64] = x1;
+    c.y[c.n as uint64] = y1;
+    c.k[c.n as uint64] = k1;
+    c.n += 1;
+  }
+  if d0 * d1 < 0.0 {
+    let t = d0 / (d0 - d1);
+    let ix = x0 + (x1 - x0) * t;
+    let iy = y0 + (y1 - y0) * t;
+    if c.n < 2 {
+      c.x[c.n as uint64] = ix;
+      c.y[c.n as uint64] = iy;
+      c.k[c.n as uint64] = 2;
+      c.n += 1;
+    }
+  }
+  return c;
+}
+
+fn man_poly_poly(pa: Poly, pb: Poly) -> Man {
+  var m = empty_man();
+  let ia = max_sep(&pa, &pb);
+  let sa = sep_value(&pa, &pb, ia);
+  let ib = max_sep(&pb, &pa);
+  let sb = sep_value(&pb, &pa, ib);
+  if sa > 0.0 || sb > 0.0 {
+    // separated: the closest features along the better axis, one speculative point
+    if sa >= sb {
+      let nx = pa.nx[ia as uint64];
+      let ny = pa.ny[ia as uint64];
+      let k = support_min(&pb, nx, ny);
+      let bx = pb.x[k as uint64];
+      let by = pb.y[k as uint64];
+      let gap = nx * (bx - pa.x[ia as uint64]) + ny * (by - pa.y[ia as uint64]);
+      m.n = 1;
+      m.nx = nx;
+      m.ny = ny;
+      man_point(&mut m, 0, bx - nx * gap, by - ny * gap, bx, by, gap, 700 + ia * 8 + k);
+    } else {
+      let nx = pb.nx[ib as uint64];
+      let ny = pb.ny[ib as uint64];
+      let k = support_min(&pa, nx, ny);
+      let ax = pa.x[k as uint64];
+      let ay = pa.y[k as uint64];
+      let gap = nx * (ax - pb.x[ib as uint64]) + ny * (ay - pb.y[ib as uint64]);
+      m.n = 1;
+      m.nx = -nx;
+      m.ny = -ny;
+      man_point(&mut m, 0, ax, ay, ax - nx * gap, ay - ny * gap, gap, 800 + ib * 8 + k);
+    }
+    return m;
+  }
+  // overlapping: pick the reference face, clip the incident face against its side planes
+  var refp = pa;
+  var inc = pb;
+  var refi = ia;
+  var flip = false;
+  if sb > sa + 0.0005 {
+    refp = pb;
+    inc = pa;
+    refi = ib;
+    flip = true;
+  }
+  let nx = refp.nx[refi as uint64];
+  let ny = refp.ny[refi as uint64];
+  let rj = if refi + 1 < refp.count { refi + 1 } else { 0 as int64 };
+  let v11x = refp.x[refi as uint64];
+  let v11y = refp.y[refi as uint64];
+  let v12x = refp.x[rj as uint64];
+  let v12y = refp.y[rj as uint64];
+  var tx = v12x - v11x;
+  var ty = v12y - v11y;
+  let tl = glmath::sqrt(tx * tx + ty * ty);
+  if !(tl > 0.0) { return m; }
+  tx = tx / tl;
+  ty = ty / tl;
+  let ii = incident_edge(&inc, nx, ny);
+  let ij = if ii + 1 < inc.count { ii + 1 } else { 0 as int64 };
+  let c1 = clip_segment(-tx, -ty, -(tx * v11x + ty * v11y), inc.x[ii as uint64], inc.y[ii as uint64], ii * 2, inc.x[ij as uint64], inc.y[ij as uint64], ii * 2 + 1);
+  if c1.n < 2 { return m; }
+  let c2 = clip_segment(tx, ty, tx * v12x + ty * v12y, c1.x[0], c1.y[0], c1.k[0], c1.x[1], c1.y[1], c1.k[1]);
+  if c2.n < 2 { return m; }
+  let front = nx * v11x + ny * v11y;
+  var cnt: int64 = 0;
+  var k: int64 = 0;
+  while k < 2 {
+    let px = c2.x[k as uint64];
+    let py = c2.y[k as uint64];
+    let sep = nx * px + ny * py - front;
+    if sep <= 0.01 && cnt < 2 {
+      let cid = 100 + refi * 64 + ii * 8 + c2.k[k as uint64];
+      if flip {
+        // reference is B: the incident point is on A
+        man_point(&mut m, cnt, px, py, px - nx * sep, py - ny * sep, sep, cid);
+      } else {
+        man_point(&mut m, cnt, px - nx * sep, py - ny * sep, px, py, sep, cid);
+      }
+      cnt += 1;
+    }
+    k += 1;
+  }
+  if cnt == 0 { return m; }
+  m.n = cnt;
+  if flip { m.nx = -nx; m.ny = -ny; } else { m.nx = nx; m.ny = ny; }
+  return m;
+}
+
+fn collide_pair(w: &World, a: int64, b: int64) -> Man {
+  let ba = w.bodies[a as uint64];
+  let bb = w.bodies[b as uint64];
+  let sa = w.shapes[ba.shape as uint64];
+  let sb = w.shapes[bb.shape as uint64];
+  if sa.kind == 0 && sb.kind == 0 {
+    return man_circle_circle(ba, sa.radius, bb, sb.radius);
+  }
+  if sa.kind == 1 && sb.kind == 0 {
+    return man_poly_circle(poly_world(&ba, &sa), bb.x, bb.y, sb.radius);
+  }
+  if sa.kind == 0 && sb.kind == 1 {
+    return man_flip(man_poly_circle(poly_world(&bb, &sb), ba.x, ba.y, sa.radius));
+  }
+  return man_poly_poly(poly_world(&ba, &sa), poly_world(&bb, &sb));
+}
+
+// ---- broadphase: sweep and prune over swept boxes ----
+
+struct Proxy { pub minx: float64, pub maxx: float64, pub miny: float64, pub maxy: float64, pub id: int64 }
+
+fn proxy_less(a: Proxy, b: Proxy) -> bool {
+  if a.minx < b.minx { return true; }
+  if a.minx > b.minx { return false; }
+  return a.id < b.id;
+}
+
+// Bottom-up merge sort: O(n log n) whatever order the boxes arrive in.
+fn sort_proxies(src: Vec<Proxy>) -> Vec<Proxy> {
+  let n = src.len();
+  if n < 2 { return src; }
+  var a = src;
+  var b: Vec<Proxy> = Vec::new();
+  var i: uint64 = 0;
+  while i < n {
+    b.push(Proxy { minx: 0.0, maxx: 0.0, miny: 0.0, maxy: 0.0, id: 0 });
+    i += 1;
+  }
+  var width: uint64 = 1;
+  while width < n {
+    var lo: uint64 = 0;
+    while lo < n {
+      var mid = lo + width;
+      if mid > n { mid = n; }
+      var hi = lo + 2 * width;
+      if hi > n { hi = n; }
+      var p: uint64 = lo;
+      var q: uint64 = mid;
+      var k: uint64 = lo;
+      while p < mid && q < hi {
+        if proxy_less(a[q], a[p]) { b[k] = a[q]; q += 1; } else { b[k] = a[p]; p += 1; }
+        k += 1;
+      }
+      while p < mid { b[k] = a[p]; p += 1; k += 1; }
+      while q < hi { b[k] = a[q]; q += 1; k += 1; }
+      lo += 2 * width;
+    }
+    let t = a;
+    a = b;
+    b = t;
+    width *= 2;
+  }
+  return a;
+}
+
+fn sort_keys(src: Vec<int64>) -> Vec<int64> {
+  let n = src.len();
+  if n < 2 { return src; }
+  var a = src;
+  var b: Vec<int64> = Vec::new();
+  var i: uint64 = 0;
+  while i < n { b.push(0); i += 1; }
+  var width: uint64 = 1;
+  while width < n {
+    var lo: uint64 = 0;
+    while lo < n {
+      var mid = lo + width;
+      if mid > n { mid = n; }
+      var hi = lo + 2 * width;
+      if hi > n { hi = n; }
+      var p: uint64 = lo;
+      var q: uint64 = mid;
+      var k: uint64 = lo;
+      while p < mid && q < hi {
+        if a[q] < a[p] { b[k] = a[q]; q += 1; } else { b[k] = a[p]; p += 1; }
+        k += 1;
+      }
+      while p < mid { b[k] = a[p]; p += 1; k += 1; }
+      while q < hi { b[k] = a[q]; q += 1; k += 1; }
+      lo += 2 * width;
+    }
+    let t = a;
+    a = b;
+    b = t;
+    width *= 2;
+  }
+  return a;
+}
+
+const KEY_MUL: int64 = 100000000;
+
+fn collect_pairs(w: &mut World, dt: float64) -> Vec<int64> {
+  var ps: Vec<Proxy> = Vec::new();
+  var i: int64 = 0;
+  let nb = w.bodies.len() as int64;
+  while i < nb {
+    let b = w.bodies[i as uint64];
+    if b.alive {
+      let s = w.shapes[b.shape as uint64];
+      let motion = (glmath::abs(b.vx) + glmath::abs(b.vy)) * dt + glmath::abs(b.w) * dt * s.br + 2.0 * SLOP + 0.05;
+      update_aabb(w, i, motion);
+      let b2 = w.bodies[i as uint64];
+      ps.push(Proxy { minx: b2.min_x, maxx: b2.max_x, miny: b2.min_y, maxy: b2.max_y, id: i });
+    }
+    i += 1;
+  }
+  let sorted = sort_proxies(ps);
+  var keys: Vec<int64> = Vec::new();
+  let n = sorted.len();
+  var a: uint64 = 0;
+  while a < n {
+    let pa = sorted[a];
+    var c: uint64 = a + 1;
+    while c < n {
+      let pb = sorted[c];
+      if pb.minx > pa.maxx { break; }
+      if pa.miny <= pb.maxy && pb.miny <= pa.maxy {
+        let ba = w.bodies[pa.id as uint64];
+        let bb = w.bodies[pb.id as uint64];
+        let da = ba.inv_mass > 0.0 && !ba.sleeping;
+        let db = bb.inv_mass > 0.0 && !bb.sleeping;
+        let dyna = ba.inv_mass > 0.0 || bb.inv_mass > 0.0;
+        if dyna {
+          if da && bb.inv_mass > 0.0 && bb.sleeping { wake(w, pb.id); }
+          if db && ba.inv_mass > 0.0 && ba.sleeping { wake(w, pa.id); }
+          var lo = pa.id;
+          var hi = pb.id;
+          if lo > hi { lo = pb.id; hi = pa.id; }
+          keys.push(lo * KEY_MUL + hi);
+        }
+      }
+      c += 1;
+    }
+    a += 1;
+  }
+  let out = sort_keys(keys);
+  w.bp_pairs = out.len() as int64;
+  return out;
+}
+
+fn local_of(b: &Body, wx: float64, wy: float64) -> (float64, float64) {
+  let c = glmath::cos(b.angle);
+  let sn = glmath::sin(b.angle);
+  let dx = wx - b.x;
+  let dy = wy - b.y;
+  return (c * dx + sn * dy, -sn * dx + c * dy);
+}
+
+fn world_of(b: &Body, lx: float64, ly: float64) -> (float64, float64) {
+  let c = glmath::cos(b.angle);
+  let sn = glmath::sin(b.angle);
+  return (b.x + c * lx - sn * ly, b.y + sn * lx + c * ly);
+}
+
+// Rebuilds the pair list from the broadphase keys, keeping warm-start impulses whose feature ids
+// still match, and counting begin/end touch events.
+fn rebuild_pairs(w: &mut World, keys: Vec<int64>, dt: float64) {
+  var np: Vec<Pair> = Vec::new();
+  var oi: uint64 = 0;
+  var ki: uint64 = 0;
+  while ki < keys.len() {
+    let key = keys[ki];
+    let a = key / KEY_MUL;
+    let b = key % KEY_MUL;
+    if valid(w, a) && valid(w, b) {
+      let man = collide_pair(w, a, b);
+      if man.n > 0 {
+        let ba = w.bodies[a as uint64];
+        let bb = w.bodies[b as uint64];
+        let rel = (glmath::abs(bb.vx - ba.vx) + glmath::abs(bb.vy - ba.vy)) * dt
+          + (glmath::abs(ba.w) * 0.5 + glmath::abs(bb.w) * 0.5) * dt * 2.0 + 0.05;
+        var keep = man.sep[0] <= rel;
+        if man.n > 1 && man.sep[1] <= rel { keep = true; }
+        if keep {
+          var p = empty_pair();
+          p.key = key;
+          p.a = a;
+          p.b = b;
+          p.n = man.n;
+          p.nx = man.nx;
+          p.ny = man.ny;
+          var k: int64 = 0;
+          while k < man.n {
+            p.ax[k as uint64] = man.ax[k as uint64];
+            p.ay[k as uint64] = man.ay[k as uint64];
+            p.bx[k as uint64] = man.bx[k as uint64];
+            p.by[k as uint64] = man.by[k as uint64];
+            p.sep[k as uint64] = man.sep[k as uint64];
+            p.cid[k as uint64] = man.cid[k as uint64];
+            let la = local_of(&ba, man.ax[k as uint64], man.ay[k as uint64]);
+            let lb = local_of(&bb, man.bx[k as uint64], man.by[k as uint64]);
+            p.la_x[k as uint64] = la.0;
+            p.la_y[k as uint64] = la.1;
+            p.lb_x[k as uint64] = lb.0;
+            p.lb_y[k as uint64] = lb.1;
+            if man.sep[k as uint64] <= 0.01 { p.touching = true; }
+            k += 1;
+          }
+          // warm start from the matching prev pair
+          while oi < w.pairs.len() && w.pairs[oi].key < key { oi += 1; }
+          if oi < w.pairs.len() && w.pairs[oi].key == key {
+            var q: int64 = 0;
+            while q < man.n {
+              var r: int64 = 0;
+              while r < w.pairs[oi].n {
+                if w.pairs[oi].cid[r as uint64] == p.cid[q as uint64] {
+                  p.pn[q as uint64] = w.pairs[oi].pn[r as uint64];
+                  p.pt[q as uint64] = w.pairs[oi].pt[r as uint64];
+                }
+                r += 1;
+              }
+              q += 1;
+            }
+          }
+          np.push(p);
+        }
+      }
+    }
+    ki += 1;
+  }
+  // touch events by a merge scan of the two sorted lists
+  var i: uint64 = 0;
+  var j: uint64 = 0;
+  while i < w.pairs.len() || j < np.len() {
+    if i < w.pairs.len() && (j >= np.len() || w.pairs[i].key < np[j].key) {
+      if w.pairs[i].touching { w.end_events += 1; }
+      i += 1;
+    } else if j < np.len() && (i >= w.pairs.len() || np[j].key < w.pairs[i].key) {
+      if np[j].touching { w.begin_events += 1; }
+      j += 1;
+    } else {
+      if w.pairs[i].touching && !np[j].touching { w.end_events += 1; }
+      if !w.pairs[i].touching && np[j].touching { w.begin_events += 1; }
+      i += 1;
+      j += 1;
+    }
+  }
+  w.pairs = np;
+  w.n_contacts = 0;
+  w.n_spec = 0;
+  var c: uint64 = 0;
+  while c < w.pairs.len() {
+    let p = w.pairs[c];
+    if p.touching { w.n_contacts += p.n; }
+    var k2: int64 = 0;
+    while k2 < p.n {
+      if p.sep[k2 as uint64] > 0.0 { w.n_spec += 1; }
+      k2 += 1;
+    }
+    c += 1;
+  }
+}
+
+// ---- contact preparation ----
+
+fn prepare_contacts(w: &mut World, dt: float64) {
+  var i: uint64 = 0;
+  while i < w.pairs.len() {
+    var p = w.pairs[i];
+    let ba = w.bodies[p.a as uint64];
+    let bb = w.bodies[p.b as uint64];
+    p.mu = glmath::sqrt(ba.friction * bb.friction);
+    p.e = if ba.restitution > bb.restitution { ba.restitution } else { bb.restitution };
+    let tx = -p.ny;
+    let ty = p.nx;
+    var k: int64 = 0;
+    while k < p.n {
+      let ax = p.ax[k as uint64];
+      let ay = p.ay[k as uint64];
+      let bx = p.bx[k as uint64];
+      let by = p.by[k as uint64];
+      let rax = ax - ba.x;
+      let ray = ay - ba.y;
+      let rbx = bx - bb.x;
+      let rby = by - bb.y;
+      let rn_a = rax * p.ny - ray * p.nx;
+      let rn_b = rbx * p.ny - rby * p.nx;
+      let kn = ba.inv_mass + bb.inv_mass + ba.inv_inertia * rn_a * rn_a + bb.inv_inertia * rn_b * rn_b;
+      p.kn[k as uint64] = if kn > 0.0 { 1.0 / kn } else { 0.0 };
+      let rt_a = rax * ty - ray * tx;
+      let rt_b = rbx * ty - rby * tx;
+      let kt = ba.inv_mass + bb.inv_mass + ba.inv_inertia * rt_a * rt_a + bb.inv_inertia * rt_b * rt_b;
+      p.kt[k as uint64] = if kt > 0.0 { 1.0 / kt } else { 0.0 };
+      // relative normal velocity right now (after gravity, before the solver)
+      let vax = ba.vx - ba.w * ray;
+      let vay = ba.vy + ba.w * rax;
+      let vbx = bb.vx - bb.w * rby;
+      let vby = bb.vy + bb.w * rbx;
+      let vn = (vbx - vax) * p.nx + (vby - vay) * p.ny;
+      let sep = p.sep[k as uint64];
+      var bias = 0.0;
+      if sep > 0.0 {
+        bias = -sep / dt;
+      } else {
+        bias = 0.0;
+      }
+      if vn < -1.0 && p.e > 0.0 {
+        let rb = -p.e * vn;
+        if rb > bias { bias = rb; }
+      }
+      p.bias[k as uint64] = bias;
+      k += 1;
+    }
+    if p.n == 2 {
+      let a1x = p.ax[0];
+      let a1y = p.ay[0];
+      let b1x = p.bx[0];
+      let b1y = p.by[0];
+      let a2x = p.ax[1];
+      let a2y = p.ay[1];
+      let b2x = p.bx[1];
+      let b2y = p.by[1];
+      let r1ax = a1x - ba.x;
+      let r1ay = a1y - ba.y;
+      let r1bx = b1x - bb.x;
+      let r1by = b1y - bb.y;
+      let r2ax = a2x - ba.x;
+      let r2ay = a2y - ba.y;
+      let r2bx = b2x - bb.x;
+      let r2by = b2y - bb.y;
+      let rn1a = r1ax * p.ny - r1ay * p.nx;
+      let rn1b = r1bx * p.ny - r1by * p.nx;
+      let rn2a = r2ax * p.ny - r2ay * p.nx;
+      let rn2b = r2bx * p.ny - r2by * p.nx;
+      let mm = ba.inv_mass + bb.inv_mass;
+      let iA = ba.inv_inertia;
+      let iB = bb.inv_inertia;
+      p.k11 = mm + iA * rn1a * rn1a + iB * rn1b * rn1b;
+      p.k22 = mm + iA * rn2a * rn2a + iB * rn2b * rn2b;
+      p.k12 = mm + iA * rn1a * rn2a + iB * rn1b * rn2b;
+      let det = p.k11 * p.k22 - p.k12 * p.k12;
+      if det != 0.0 {
+        p.m11 = p.k22 / det;
+        p.m12 = -p.k12 / det;
+        p.m22 = p.k11 / det;
+      } else {
+        p.m11 = 0.0;
+        p.m12 = 0.0;
+        p.m22 = 0.0;
+      }
+    }
+    w.pairs[i] = p;
+    i += 1;
+  }
+}
+
+fn warm_start(w: &mut World) {
+  var i: uint64 = 0;
+  while i < w.pairs.len() {
+    let p = w.pairs[i];
+    let tx = -p.ny;
+    let ty = p.nx;
+    var k: int64 = 0;
+    while k < p.n {
+      let ax = p.ax[k as uint64];
+      let ay = p.ay[k as uint64];
+      let bx = p.bx[k as uint64];
+      let by = p.by[k as uint64];
+      let pn = p.pn[k as uint64];
+      let pt = p.pt[k as uint64];
+      let ix = pn * p.nx + pt * tx;
+      let iy = pn * p.ny + pt * ty;
+      apply_contact_impulse(w, p.a, p.b, ix, iy, ax, ay, bx, by, 1.0);
+      k += 1;
+    }
+    i += 1;
+  }
+  warm_start_joints(w);
+}
+
+// Applies +impulse at (bx, by) on b and -impulse at (ax, ay) on a; `s` scales the impulse.
+fn apply_contact_impulse(w: &mut World, a: int64, b: int64, ix: float64, iy: float64, ax: float64, ay: float64, bx: float64, by: float64, s: float64) {
+  let ba = w.bodies[a as uint64];
+  let bb = w.bodies[b as uint64];
+  if ba.inv_mass > 0.0 && !ba.sleeping {
+    let rax = ax - ba.x;
+    let ray = ay - ba.y;
+    let jx = ix * s;
+    let jy = iy * s;
+    w.bodies[a as uint64].vx = clampv(ba.vx - jx * ba.inv_mass);
+    w.bodies[a as uint64].vy = clampv(ba.vy - jy * ba.inv_mass);
+    w.bodies[a as uint64].w = clampv(ba.w - (rax * jy - ray * jx) * ba.inv_inertia);
+  }
+  if bb.inv_mass > 0.0 && !bb.sleeping {
+    let rbx = bx - bb.x;
+    let rby = by - bb.y;
+    let jx = ix * s;
+    let jy = iy * s;
+    w.bodies[b as uint64].vx = clampv(bb.vx + jx * bb.inv_mass);
+    w.bodies[b as uint64].vy = clampv(bb.vy + jy * bb.inv_mass);
+    w.bodies[b as uint64].w = clampv(bb.w + (rbx * jy - rby * jx) * bb.inv_inertia);
+  }
+}
+
+fn contact_vel(w: &World, p: Pair, k: int64, nx: float64, ny: float64) -> float64 {
+  let ba = w.bodies[p.a as uint64];
+  let bb = w.bodies[p.b as uint64];
+  let ax = p.ax[k as uint64];
+  let ay = p.ay[k as uint64];
+  let bx = p.bx[k as uint64];
+  let by = p.by[k as uint64];
+  let rax = ax - ba.x;
+  let ray = ay - ba.y;
+  let rbx = bx - bb.x;
+  let rby = by - bb.y;
+  let vax = ba.vx - ba.w * ray;
+  let vay = ba.vy + ba.w * rax;
+  let vbx = bb.vx - bb.w * rby;
+  let vby = bb.vy + bb.w * rbx;
+  return (vbx - vax) * nx + (vby - vay) * ny;
+}
+
+fn solve_contacts_velocity(w: &mut World) {
+  var i: uint64 = 0;
+  while i < w.pairs.len() {
+    var p = w.pairs[i];
+    let tx = -p.ny;
+    let ty = p.nx;
+    if p.n == 2 {
+      // Two points solved together: the 2x2 LCP that makes stacks converge.
+      let vn1 = contact_vel(w, p, 0, p.nx, p.ny);
+      let vn2 = contact_vel(w, p, 1, p.nx, p.ny);
+      var b1 = vn1 - p.bias[0];
+      var b2 = vn2 - p.bias[1];
+      let a1 = p.pn[0];
+      let a2 = p.pn[1];
+      b1 = b1 - (p.k11 * a1 + p.k12 * a2);
+      b2 = b2 - (p.k12 * a1 + p.k22 * a2);
+      var x1 = -(p.m11 * b1 + p.m12 * b2);
+      var x2 = -(p.m12 * b1 + p.m22 * b2);
+      if x1 < 0.0 || x2 < 0.0 {
+        if x1 < 0.0 && x2 < 0.0 {
+          x1 = 0.0;
+          x2 = 0.0;
+        } else if x1 < 0.0 {
+          x1 = 0.0;
+          if p.k22 > 0.0 { x2 = -b2 / p.k22; } else { x2 = 0.0; }
+          if x2 < 0.0 { x2 = 0.0; }
+        } else {
+          x2 = 0.0;
+          if p.k11 > 0.0 { x1 = -b1 / p.k11; } else { x1 = 0.0; }
+          if x1 < 0.0 { x1 = 0.0; }
+        }
+      }
+      let d1 = x1 - a1;
+      let d2 = x2 - a2;
+      p.pn[0] = x1;
+      p.pn[1] = x2;
+      if d1 != 0.0 {
+        apply_contact_impulse(w, p.a, p.b, d1 * p.nx, d1 * p.ny, p.ax[0], p.ay[0], p.bx[0], p.by[0], 1.0);
+      }
+      if d2 != 0.0 {
+        apply_contact_impulse(w, p.a, p.b, d2 * p.nx, d2 * p.ny, p.ax[1], p.ay[1], p.bx[1], p.by[1], 1.0);
+      }
+    } else {
+      var k: int64 = 0;
+      while k < p.n {
+        let vn = contact_vel(w, p, k, p.nx, p.ny);
+        let dPn = p.kn[k as uint64] * (p.bias[k as uint64] - vn);
+        var pn = p.pn[k as uint64] + dPn;
+        if pn < 0.0 { pn = 0.0; }
+        let applied = pn - p.pn[k as uint64];
+        p.pn[k as uint64] = pn;
+        if applied != 0.0 {
+          apply_contact_impulse(w, p.a, p.b, applied * p.nx, applied * p.ny, p.ax[k as uint64], p.ay[k as uint64], p.bx[k as uint64], p.by[k as uint64], 1.0);
+        }
+        k += 1;
+      }
+    }
+    // friction, per point, using the normal impulse the block just settled on
+    var q: int64 = 0;
+    while q < p.n {
+      let ba2 = w.bodies[p.a as uint64];
+      let bb2 = w.bodies[p.b as uint64];
+      let ax = p.ax[q as uint64];
+      let ay = p.ay[q as uint64];
+      let bx = p.bx[q as uint64];
+      let by = p.by[q as uint64];
+      let rax = ax - ba2.x;
+      let ray = ay - ba2.y;
+      let rbx = bx - bb2.x;
+      let rby = by - bb2.y;
+      let vax = ba2.vx - ba2.w * ray;
+      let vay = ba2.vy + ba2.w * rax;
+      let vbx = bb2.vx - bb2.w * rby;
+      let vby = bb2.vy + bb2.w * rbx;
+      let vt = (vbx - vax) * tx + (vby - vay) * ty;
+      let dPt = p.kt[q as uint64] * (-vt);
+      let maxPt = p.mu * p.pn[q as uint64];
+      var pt = p.pt[q as uint64] + dPt;
+      if pt > maxPt { pt = maxPt; }
+      if pt < -maxPt { pt = -maxPt; }
+      let applied_t = pt - p.pt[q as uint64];
+      p.pt[q as uint64] = pt;
+      if applied_t != 0.0 {
+        apply_contact_impulse(w, p.a, p.b, applied_t * tx, applied_t * ty, ax, ay, bx, by, 1.0);
+      }
+      q += 1;
+    }
+    w.pairs[i] = p;
+    i += 1;
+  }
+}
+
+fn solve_contacts_position(w: &mut World) {
+  var i: uint64 = 0;
+  while i < w.pairs.len() {
+    let p = w.pairs[i];
+    var k: int64 = 0;
+    while k < p.n {
+      let ba = w.bodies[p.a as uint64];
+      let bb = w.bodies[p.b as uint64];
+      let ca = glmath::cos(ba.angle);
+      let sa = glmath::sin(ba.angle);
+      let cb = glmath::cos(bb.angle);
+      let sb = glmath::sin(bb.angle);
+      let lax = p.la_x[k as uint64];
+      let lay = p.la_y[k as uint64];
+      let lbx = p.lb_x[k as uint64];
+      let lby = p.lb_y[k as uint64];
+      let ax = ba.x + ca * lax - sa * lay;
+      let ay = ba.y + sa * lax + ca * lay;
+      let bx = bb.x + cb * lbx - sb * lby;
+      let by = bb.y + sb * lbx + cb * lby;
+      let rax = ax - ba.x;
+      let ray = ay - ba.y;
+      let rbx = bx - bb.x;
+      let rby = by - bb.y;
+      let sep_now = (bx - ax) * p.nx + (by - ay) * p.ny;
+      let rn_a = rax * p.ny - ray * p.nx;
+      let rn_b = rbx * p.ny - rby * p.nx;
+      let kn = ba.inv_mass + bb.inv_mass + ba.inv_inertia * rn_a * rn_a + bb.inv_inertia * rn_b * rn_b;
+      if kn > 0.0 {
+        var c = sep_now + SLOP;
+        if c < 0.0 {
+          if c < -MAX_CORRECTION { c = -MAX_CORRECTION; }
+          let imp = -c / kn;
+          position_impulse(w, p.a, p.b, imp * p.nx, imp * p.ny, ax, ay, bx, by);
+        }
+      }
+      k += 1;
+    }
+    i += 1;
+  }
+}
+
+fn position_impulse(w: &mut World, a: int64, b: int64, ix: float64, iy: float64, ax: float64, ay: float64, bx: float64, by: float64) {
+  let ba = w.bodies[a as uint64];
+  if ba.inv_mass > 0.0 {
+    let rax = ax - ba.x;
+    let ray = ay - ba.y;
+    w.bodies[a as uint64].x = cap_pos(ba.x - ix * ba.inv_mass);
+    w.bodies[a as uint64].y = cap_pos(ba.y - iy * ba.inv_mass);
+    w.bodies[a as uint64].angle = norm_angle(ba.angle - (rax * iy - ray * ix) * ba.inv_inertia);
+  }
+  let bb = w.bodies[b as uint64];
+  if bb.inv_mass > 0.0 {
+    let rbx = bx - bb.x;
+    let rby = by - bb.y;
+    w.bodies[b as uint64].x = cap_pos(bb.x + ix * bb.inv_mass);
+    w.bodies[b as uint64].y = cap_pos(bb.y + iy * bb.inv_mass);
+    w.bodies[b as uint64].angle = norm_angle(bb.angle + (rbx * iy - rby * ix) * bb.inv_inertia);
+  }
+}
+
+// ---- integration ----
+
+fn integrate_forces(w: &mut World, dt: float64) {
+  var i: uint64 = 0;
+  while i < w.bodies.len() {
+    let b = w.bodies[i as uint64];
+    if b.alive && b.inv_mass > 0.0 && !b.sleeping {
+      let gx = w.gx * b.gravity_scale;
+      let gy = w.gy * b.gravity_scale;
+      var nvx = b.vx + (gx + b.fx * b.inv_mass) * dt;
+      var nvy = b.vy + (gy + b.fy * b.inv_mass) * dt;
+      var nw = b.w + b.torque * b.inv_inertia * dt;
+      if b.linear_damping > 0.0 {
+        let d = 1.0 / (1.0 + dt * b.linear_damping);
+        nvx = nvx * d;
+        nvy = nvy * d;
+      }
+      if b.angular_damping > 0.0 {
+        nw = nw / (1.0 + dt * b.angular_damping);
+      }
+      w.bodies[i].vx = clampv(nvx);
+      w.bodies[i].vy = clampv(nvy);
+      w.bodies[i].w = clampv(nw);
+    }
+    w.bodies[i].fx = 0.0;
+    w.bodies[i].fy = 0.0;
+    w.bodies[i].torque = 0.0;
+    i += 1;
+  }
+}
+
+fn integrate_positions(w: &mut World, dt: float64) {
+  var i: uint64 = 0;
+  while i < w.bodies.len() {
+    let b = w.bodies[i as uint64];
+    if b.alive && !b.sleeping && b.inv_mass > 0.0 {
+      w.bodies[i].x = cap_pos(b.x + b.vx * dt);
+      w.bodies[i].y = cap_pos(b.y + b.vy * dt);
+      w.bodies[i].angle = norm_angle(b.angle + b.w * dt);
+    } else if b.alive && !b.sleeping && b.kinematic {
+      w.bodies[i].x = cap_pos(b.x + b.vx * dt);
+      w.bodies[i].y = cap_pos(b.y + b.vy * dt);
+      w.bodies[i].angle = norm_angle(b.angle + b.w * dt);
+    }
+    if b.alive {
+      update_aabb(w, i as int64, 0.0);
+    }
+    i += 1;
+  }
+}
+
+// ---- sleeping: union-find islands ----
+
+fn uf_find(parent: &Vec<int64>, x0: int64) -> int64 {
+  var x = x0;
+  while parent[x as uint64] != x {
+    x = parent[x as uint64];
+  }
+  return x;
+}
+
+fn uf_union(parent: &mut Vec<int64>, a: int64, b: int64) {
+  let ra = uf_find(parent, a);
+  let rb = uf_find(parent, b);
+  if ra == rb { return; }
+  if ra < rb { parent[rb as uint64] = ra; } else { parent[ra as uint64] = rb; }
+}
+
+fn update_sleep(w: &mut World, dt: float64) {
+  let nb = w.bodies.len() as int64;
+  var parent: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < nb {
+    parent.push(i);
+    i += 1;
+  }
+  var p: uint64 = 0;
+  while p < w.pairs.len() {
+    let pr = w.pairs[p];
+    if pr.touching {
+      let ba = w.bodies[pr.a as uint64];
+      let bb = w.bodies[pr.b as uint64];
+      if ba.inv_mass > 0.0 && bb.inv_mass > 0.0 { uf_union(&mut parent, pr.a, pr.b); }
+    }
+    p += 1;
+  }
+  var j: uint64 = 0;
+  while j < w.joints.len() {
+    let jt = w.joints[j];
+    if jt.alive { uf_union(&mut parent, jt.a, jt.b); }
+    j += 1;
+  }
+  // per-body motion timer
+  i = 0;
+  while i < nb {
+    let b = w.bodies[i as uint64];
+    if b.alive && b.inv_mass > 0.0 {
+      let lin = b.vx * b.vx + b.vy * b.vy;
+      let ang = b.w * b.w;
+      if lin < w.sleep_lin * w.sleep_lin && ang < w.sleep_ang * w.sleep_ang {
+        w.bodies[i as uint64].sleep_time = b.sleep_time + dt;
+      } else {
+        w.bodies[i as uint64].sleep_time = 0.0;
+      }
+    }
+    i += 1;
+  }
+  if !w.sleep_enabled {
+    i = 0;
+    while i < nb {
+      if w.bodies[i as uint64].inv_mass > 0.0 { w.bodies[i as uint64].sleeping = false; }
+      i += 1;
+    }
+    return;
+  }
+  // island verdict: all dynamic members slow for long enough, and allowed to sleep
+  var island_sleep: Vec<bool> = Vec::new();
+  i = 0;
+  while i < nb { island_sleep.push(true); i += 1; }
+  i = 0;
+  while i < nb {
+    let b = w.bodies[i as uint64];
+    if b.alive && b.inv_mass > 0.0 {
+      let r = uf_find(&parent, i);
+      if !b.allow_sleep || b.sleep_time < w.sleep_after { island_sleep[r as uint64] = false; }
+    }
+    i += 1;
+  }
+  var awake: int64 = 0;
+  var asleep: int64 = 0;
+  i = 0;
+  while i < nb {
+    let b = w.bodies[i as uint64];
+    if b.alive {
+      if b.inv_mass > 0.0 {
+        let r = uf_find(&parent, i);
+        if island_sleep[r as uint64] {
+          w.bodies[i as uint64].sleeping = true;
+          w.bodies[i as uint64].vx = 0.0;
+          w.bodies[i as uint64].vy = 0.0;
+          w.bodies[i as uint64].w = 0.0;
+          asleep += 1;
+        } else {
+          if b.sleeping { w.bodies[i as uint64].sleep_time = 0.0; }
+          w.bodies[i as uint64].sleeping = false;
+          awake += 1;
+        }
+      }
+    }
+    i += 1;
+  }
+  w.awake_count = awake;
+  w.sleep_count = asleep;
+}
+
+// ---- stepping ----
+
+fn step_once(w: &mut World, dt: float64) {
+  integrate_forces(w, dt);
+  let keys = collect_pairs(w, dt);
+  rebuild_pairs(w, keys, dt);
+  prepare_contacts(w, dt);
+  prepare_joints(w, dt);
+  warm_start(w);
+  var it: int64 = 0;
+  while it < w.vel_iters {
+    solve_joints_velocity(w, dt);
+    solve_contacts_velocity(w);
+    it += 1;
+  }
+  integrate_positions(w, dt);
+  var jt: int64 = 0;
+  while jt < w.pos_iters {
+    solve_joints_position(w);
+    solve_contacts_position(w);
+    jt += 1;
+  }
+  update_sleep(w, dt);
+  w.steps += 1;
+}
+
+// One step of length dt. A body that would move more than half its smallest extent in this dt
+// splits the step into equal substeps (at most 8), so a very fast body cannot skip past a thin
+// one between substeps.
+pub fn step(w: &mut World, dt: float64) -> bool {
+  if !fin(dt) || !(dt > 0.0) || dt > 1.0 { return false; }
+  var sub: int64 = 1;
+  var i: int64 = 0;
+  let nb = w.bodies.len() as int64;
+  while i < nb {
+    let b = w.bodies[i as uint64];
+    if b.alive && b.inv_mass > 0.0 && !b.sleeping {
+      let s = w.shapes[b.shape as uint64];
+      var size = s.br;
+      if s.kind == 0 { size = s.radius; }
+      if size < 0.0001 { size = 0.0001; }
+      let disp = (glmath::abs(b.vx) + glmath::abs(b.vy)) * dt + glmath::abs(b.w) * dt * s.br;
+      let need = (disp / (0.5 * size)) as int64 + 1;
+      if need > sub { sub = need; }
+    }
+    i += 1;
+  }
+  if sub > 8 { sub = 8; }
+  let h = dt / (sub as float64);
+  var k: int64 = 0;
+  while k < sub {
+    step_once(w, h);
+    k += 1;
+  }
+  return true;
+}
+
+// The fixed timestep: adds `elapsed` seconds to the accumulator and runs whole fixed steps.
+// Returns how many steps ran. A frame longer than max_steps * fixed_dt drops the rest rather
+// than spiralling.
+pub fn step_frame(w: &mut World, elapsed: float64) -> int64 {
+  if !fin(elapsed) || elapsed < 0.0 { return 0; }
+  var e = elapsed;
+  if e > 0.25 { e = 0.25; }
+  w.accum += e;
+  var n: int64 = 0;
+  while w.accum >= w.fixed_dt && n < w.max_steps {
+    step(w, w.fixed_dt);
+    w.accum -= w.fixed_dt;
+    n += 1;
+  }
+  if w.accum >= w.fixed_dt { w.accum = w.fixed_dt; }
+  return n;
+}
+
+pub fn alpha(w: &World) -> float64 {
+  if w.fixed_dt <= 0.0 { return 0.0; }
+  return w.accum / w.fixed_dt;
+}
+
+pub fn steps(w: &World) -> int64 { return w.steps; }
+pub fn pair_count(w: &World) -> int64 { return w.pairs.len() as int64; }
+pub fn broadphase_pairs(w: &World) -> int64 { return w.bp_pairs; }
+pub fn contact_points(w: &World) -> int64 { return w.n_contacts; }
+pub fn speculative_points(w: &World) -> int64 { return w.n_spec; }
+pub fn begin_events(w: &World) -> int64 { return w.begin_events; }
+pub fn end_events(w: &World) -> int64 { return w.end_events; }
+pub fn awake_bodies(w: &World) -> int64 { return w.awake_count; }
+pub fn sleeping_bodies(w: &World) -> int64 { return w.sleep_count; }
+
+// The contact normal of the pair (a, b), pointing from a towards b, or (0, 0) when they are not
+// in contact this step.
+pub fn contact_normal_x(w: &World, a: int64, b: int64) -> float64 {
+  let p = find_pair(w, a, b);
+  if p.key < 0 { return 0.0; }
+  return p.nx;
+}
+
+pub fn contact_normal_y(w: &World, a: int64, b: int64) -> float64 {
+  let p = find_pair(w, a, b);
+  if p.key < 0 { return 0.0; }
+  return p.ny;
+}
+
+pub fn touching(w: &World, a: int64, b: int64) -> bool {
+  let p = find_pair(w, a, b);
+  if p.key < 0 { return false; }
+  return p.touching;
+}
+
+fn find_pair(w: &World, a: int64, b: int64) -> Pair {
+  var lo = a;
+  var hi = b;
+  if lo > hi { lo = b; hi = a; }
+  let key = lo * KEY_MUL + hi;
+  var i: uint64 = 0;
+  while i < w.pairs.len() {
+    if w.pairs[i].key == key { return w.pairs[i]; }
+    i += 1;
+  }
+  return empty_pair();
+}
+
+// ---- joints ----
+
+fn cross2(ax: float64, ay: float64, bx: float64, by: float64) -> float64 {
+  return ax * by - ay * bx;
+}
+
+fn add_joint(w: &mut World, kind: int64, a: int64, b: int64) -> int64 {
+  var jt = empty_joint();
+  jt.alive = true;
+  jt.kind = kind;
+  jt.a = a;
+  jt.b = b;
+  w.joints.push(jt);
+  return w.joints.len() as int64 - 1;
+}
+
+fn anchors_ok(w: &World, a: int64, b: int64) -> bool {
+  if !valid(w, a) || !valid(w, b) { return false; }
+  if a == b { return false; }
+  let ba = w.bodies[a as uint64];
+  let bb = w.bodies[b as uint64];
+  return ba.inv_mass > 0.0 || bb.inv_mass > 0.0;
+}
+
+// A rigid rod between two world points. A length <= 0 uses the current distance.
+pub fn add_distance_joint(w: &mut World, a: int64, b: int64, wax: float64, way: float64, wbx: float64, wby: float64, length: float64) -> int64 {
+  if !anchors_ok(w, a, b) { return -1; }
+  if !in_range(wax) || !in_range(way) || !in_range(wbx) || !in_range(wby) { return -1; }
+  if !fin(length) { return -1; }
+  let ba = w.bodies[a as uint64];
+  let bb = w.bodies[b as uint64];
+  let la = local_of(&ba, wax, way);
+  let lb = local_of(&bb, wbx, wby);
+  let dx = wbx - wax;
+  let dy = wby - way;
+  let d = glmath::sqrt(dx * dx + dy * dy);
+  let jid = add_joint(w, 1, a, b);
+  w.joints[jid as uint64].ax = la.0;
+  w.joints[jid as uint64].ay = la.1;
+  w.joints[jid as uint64].bx = lb.0;
+  w.joints[jid as uint64].by = lb.1;
+  w.joints[jid as uint64].rest = if length > 0.0 { length } else { d };
+  return jid;
+}
+
+// A hinge: the two world points stay together, with an optional angle range and motor.
+pub fn add_revolute_joint(w: &mut World, a: int64, b: int64, wax: float64, way: float64) -> int64 {
+  if !anchors_ok(w, a, b) { return -1; }
+  if !in_range(wax) || !in_range(way) { return -1; }
+  let ba = w.bodies[a as uint64];
+  let bb = w.bodies[b as uint64];
+  let la = local_of(&ba, wax, way);
+  let lb = local_of(&bb, wax, way);
+  let jid = add_joint(w, 2, a, b);
+  w.joints[jid as uint64].ax = la.0;
+  w.joints[jid as uint64].ay = la.1;
+  w.joints[jid as uint64].bx = lb.0;
+  w.joints[jid as uint64].by = lb.1;
+  w.joints[jid as uint64].ref_angle = norm_angle(bb.angle - ba.angle);
+  return jid;
+}
+
+// A slider: B may move only along the axis, and may not rotate relative to A.
+pub fn add_prismatic_joint(w: &mut World, a: int64, b: int64, wax: float64, way: float64, axis_x: float64, axis_y: float64) -> int64 {
+  if !anchors_ok(w, a, b) { return -1; }
+  if !in_range(wax) || !in_range(way) { return -1; }
+  if !fin(axis_x) || !fin(axis_y) { return -1; }
+  let al = glmath::sqrt(axis_x * axis_x + axis_y * axis_y);
+  if !(al > 0.0) { return -1; }
+  let ba = w.bodies[a as uint64];
+  let bb = w.bodies[b as uint64];
+  let la = local_of(&ba, wax, way);
+  let lb = local_of(&bb, wax, way);
+  let c = glmath::cos(ba.angle);
+  let sn = glmath::sin(ba.angle);
+  let jid = add_joint(w, 3, a, b);
+  w.joints[jid as uint64].ax = la.0;
+  w.joints[jid as uint64].ay = la.1;
+  w.joints[jid as uint64].bx = lb.0;
+  w.joints[jid as uint64].by = lb.1;
+  w.joints[jid as uint64].axis_x = (c * axis_x + sn * axis_y) / al;
+  w.joints[jid as uint64].axis_y = (-sn * axis_x + c * axis_y) / al;
+  w.joints[jid as uint64].ref_angle = norm_angle(bb.angle - ba.angle);
+  return jid;
+}
+
+// A rigid weld: relative position and angle are fixed.
+pub fn add_weld_joint(w: &mut World, a: int64, b: int64, wax: float64, way: float64) -> int64 {
+  if !anchors_ok(w, a, b) { return -1; }
+  if !in_range(wax) || !in_range(way) { return -1; }
+  let ba = w.bodies[a as uint64];
+  let bb = w.bodies[b as uint64];
+  let la = local_of(&ba, wax, way);
+  let lb = local_of(&bb, wax, way);
+  let jid = add_joint(w, 4, a, b);
+  w.joints[jid as uint64].ax = la.0;
+  w.joints[jid as uint64].ay = la.1;
+  w.joints[jid as uint64].bx = lb.0;
+  w.joints[jid as uint64].by = lb.1;
+  w.joints[jid as uint64].ref_angle = norm_angle(bb.angle - ba.angle);
+  return jid;
+}
+
+pub fn remove_joint(w: &mut World, j: int64) -> bool {
+  if j < 0 || j >= w.joints.len() as int64 { return false; }
+  if !w.joints[j as uint64].alive { return false; }
+  w.joints[j as uint64].alive = false;
+  return true;
+}
+
+pub fn joint_count(w: &World) -> int64 {
+  var n: int64 = 0;
+  var i: uint64 = 0;
+  while i < w.joints.len() {
+    if w.joints[i].alive { n += 1; }
+    i += 1;
+  }
+  return n;
+}
+
+pub fn joint_kind(w: &World, j: int64) -> int64 {
+  if j < 0 || j >= w.joints.len() as int64 { return 0; }
+  if !w.joints[j as uint64].alive { return 0; }
+  return w.joints[j as uint64].kind;
+}
+
+pub fn is_joint_alive(w: &World, j: int64) -> bool {
+  if j < 0 || j >= w.joints.len() as int64 { return false; }
+  return w.joints[j as uint64].alive;
+}
+
+pub fn set_joint_limits(w: &mut World, j: int64, lower: float64, upper: float64) -> bool {
+  if j < 0 || j >= w.joints.len() as int64 { return false; }
+  if !w.joints[j as uint64].alive { return false; }
+  if !fin(lower) || !fin(upper) || lower > upper { return false; }
+  w.joints[j as uint64].lower = lower;
+  w.joints[j as uint64].upper = upper;
+  w.joints[j as uint64].use_limit = true;
+  w.joints[j as uint64].lim = 0.0;
+  return true;
+}
+
+pub fn set_joint_motor(w: &mut World, j: int64, speed: float64, max_impulse: float64) -> bool {
+  if j < 0 || j >= w.joints.len() as int64 { return false; }
+  if !w.joints[j as uint64].alive { return false; }
+  if !fin(speed) || !fin(max_impulse) || max_impulse < 0.0 { return false; }
+  w.joints[j as uint64].motor_speed = speed;
+  w.joints[j as uint64].max_motor_impulse = max_impulse;
+  w.joints[j as uint64].use_motor = true;
+  return true;
+}
+
+pub fn clear_joint_motor(w: &mut World, j: int64) -> bool {
+  if j < 0 || j >= w.joints.len() as int64 { return false; }
+  if !w.joints[j as uint64].alive { return false; }
+  w.joints[j as uint64].use_motor = false;
+  w.joints[j as uint64].mot = 0.0;
+  return true;
+}
+
+// The current distance between the two anchors (distance joints).
+pub fn joint_length(w: &World, j: int64) -> float64 {
+  if j < 0 || j >= w.joints.len() as int64 { return 0.0; }
+  let jt = w.joints[j as uint64];
+  if !jt.alive { return 0.0; }
+  let ba = w.bodies[jt.a as uint64];
+  let bb = w.bodies[jt.b as uint64];
+  let pa = world_of(&ba, jt.ax, jt.ay);
+  let pb = world_of(&bb, jt.bx, jt.by);
+  let dx = pb.0 - pa.0;
+  let dy = pb.1 - pa.1;
+  return glmath::sqrt(dx * dx + dy * dy);
+}
+
+// The relative angle of a revolute or weld joint, after the reference angle.
+pub fn joint_angle(w: &World, j: int64) -> float64 {
+  if j < 0 || j >= w.joints.len() as int64 { return 0.0; }
+  let jt = w.joints[j as uint64];
+  if !jt.alive { return 0.0; }
+  let ba = w.bodies[jt.a as uint64];
+  let bb = w.bodies[jt.b as uint64];
+  return norm_angle(bb.angle - ba.angle - jt.ref_angle);
+}
+
+// The translation along a prismatic joint's axis.
+pub fn joint_translation(w: &World, j: int64) -> float64 {
+  if j < 0 || j >= w.joints.len() as int64 { return 0.0; }
+  let jt = w.joints[j as uint64];
+  if !jt.alive { return 0.0; }
+  let ba = w.bodies[jt.a as uint64];
+  let bb = w.bodies[jt.b as uint64];
+  let c = glmath::cos(ba.angle);
+  let sn = glmath::sin(ba.angle);
+  let axx = c * jt.axis_x - sn * jt.axis_y;
+  let axy = sn * jt.axis_x + c * jt.axis_y;
+  let pa = world_of(&ba, jt.ax, jt.ay);
+  let pb = world_of(&bb, jt.bx, jt.by);
+  return (pb.0 - pa.0) * axx + (pb.1 - pa.1) * axy;
+}
+
+fn joint_apply(w: &mut World, j: int64, ix: float64, iy: float64, ax: float64, ay: float64, bx: float64, by: float64, angular: float64) {
+  let jt = w.joints[j as uint64];
+  let ba = w.bodies[jt.a as uint64];
+  let bb = w.bodies[jt.b as uint64];
+  if ba.inv_mass > 0.0 {
+    let rax = ax - ba.x;
+    let ray = ay - ba.y;
+    w.bodies[jt.a as uint64].vx = clampv(ba.vx - ix * ba.inv_mass);
+    w.bodies[jt.a as uint64].vy = clampv(ba.vy - iy * ba.inv_mass);
+    w.bodies[jt.a as uint64].w = clampv(ba.w - (rax * iy - ray * ix) * ba.inv_inertia - angular * ba.inv_inertia);
+  }
+  if bb.inv_mass > 0.0 {
+    let rbx = bx - bb.x;
+    let rby = by - bb.y;
+    w.bodies[jt.b as uint64].vx = clampv(bb.vx + ix * bb.inv_mass);
+    w.bodies[jt.b as uint64].vy = clampv(bb.vy + iy * bb.inv_mass);
+    w.bodies[jt.b as uint64].w = clampv(bb.w + (rbx * iy - rby * ix) * bb.inv_inertia + angular * bb.inv_inertia);
+  }
+}
+
+fn joint_apply_pos(w: &mut World, j: int64, ix: float64, iy: float64, ax: float64, ay: float64, bx: float64, by: float64, angular: float64) {
+  let jt = w.joints[j as uint64];
+  let ba = w.bodies[jt.a as uint64];
+  let bb = w.bodies[jt.b as uint64];
+  if ba.inv_mass > 0.0 {
+    let rax = ax - ba.x;
+    let ray = ay - ba.y;
+    w.bodies[jt.a as uint64].x = cap_pos(ba.x - ix * ba.inv_mass);
+    w.bodies[jt.a as uint64].y = cap_pos(ba.y - iy * ba.inv_mass);
+    w.bodies[jt.a as uint64].angle = norm_angle(ba.angle - (rax * iy - ray * ix) * ba.inv_inertia - angular * ba.inv_inertia);
+  }
+  if bb.inv_mass > 0.0 {
+    let rbx = bx - bb.x;
+    let rby = by - bb.y;
+    w.bodies[jt.b as uint64].x = cap_pos(bb.x + ix * bb.inv_mass);
+    w.bodies[jt.b as uint64].y = cap_pos(bb.y + iy * bb.inv_mass);
+    w.bodies[jt.b as uint64].angle = norm_angle(bb.angle + (rbx * iy - rby * ix) * bb.inv_inertia + angular * bb.inv_inertia);
+  }
+}
+
+fn prepare_joints(w: &mut World, dt: float64) {
+  var j: uint64 = 0;
+  while j < w.joints.len() {
+    let jt = w.joints[j];
+    if jt.alive {
+      let ba = w.bodies[jt.a as uint64];
+      let bb = w.bodies[jt.b as uint64];
+      // limit and motor impulses are solved from scratch each step
+      w.joints[j].lim = 0.0;
+      w.joints[j].mot = 0.0;
+      if ba.sleeping && bb.sleeping {
+        // both asleep: nothing to solve
+      } else {
+        if ba.sleeping && bb.inv_mass > 0.0 { wake(w, jt.a); }
+        if bb.sleeping && ba.inv_mass > 0.0 { wake(w, jt.b); }
+      }
+    }
+    j += 1;
+  }
+}
+
+fn warm_start_joints(w: &mut World) {
+  var j: uint64 = 0;
+  while j < w.joints.len() {
+    let jt = w.joints[j];
+    if jt.alive {
+      if jt.kind == 1 {
+        let ba = w.bodies[jt.a as uint64];
+        let bb = w.bodies[jt.b as uint64];
+        let pa = world_of(&ba, jt.ax, jt.ay);
+        let pb = world_of(&bb, jt.bx, jt.by);
+        var ux = pb.0 - pa.0;
+        var uy = pb.1 - pa.1;
+        let l = glmath::sqrt(ux * ux + uy * uy);
+        if l > 0.0000001 { ux = ux / l; uy = uy / l; } else { ux = 1.0; uy = 0.0; }
+        joint_apply(w, j as int64, jt.p * ux, jt.p * uy, pa.0, pa.1, pb.0, pb.1, 0.0);
+      } else if jt.kind == 2 {
+        let ba = w.bodies[jt.a as uint64];
+        let bb = w.bodies[jt.b as uint64];
+        let pa = world_of(&ba, jt.ax, jt.ay);
+        let pb = world_of(&bb, jt.bx, jt.by);
+        joint_apply(w, j as int64, jt.p2x, jt.p2y, pa.0, pa.1, pb.0, pb.1, 0.0);
+      } else if jt.kind == 3 {
+        let ba = w.bodies[jt.a as uint64];
+        let bb = w.bodies[jt.b as uint64];
+        let pa = world_of(&ba, jt.ax, jt.ay);
+        let pb = world_of(&bb, jt.bx, jt.by);
+        let c = glmath::cos(ba.angle);
+        let sn = glmath::sin(ba.angle);
+        let axx = c * jt.axis_x - sn * jt.axis_y;
+        let axy = sn * jt.axis_x + c * jt.axis_y;
+        let px = -axy;
+        let py = axx;
+        joint_apply(w, j as int64, jt.p2x * px, jt.p2x * py, pa.0, pa.1, pb.0, pb.1, jt.p2a);
+      } else if jt.kind == 4 {
+        let ba = w.bodies[jt.a as uint64];
+        let bb = w.bodies[jt.b as uint64];
+        let pa = world_of(&ba, jt.ax, jt.ay);
+        let pb = world_of(&bb, jt.bx, jt.by);
+        joint_apply(w, j as int64, jt.p3x, jt.p3y, pa.0, pa.1, pb.0, pb.1, jt.p3a);
+      }
+    }
+    j += 1;
+  }
+}
+
+// ---- joint solvers ----
+
+fn clamp_bias(v: float64, dt: float64) -> float64 {
+  let m = MAX_CORRECTION / dt;
+  if v > m { return m; }
+  if v < -m { return -m; }
+  return v;
+}
+
+fn solve_distance_velocity(w: &mut World, j: int64, dt: float64) {
+  let jt = w.joints[j as uint64];
+  let ba = w.bodies[jt.a as uint64];
+  let bb = w.bodies[jt.b as uint64];
+  let pa = world_of(&ba, jt.ax, jt.ay);
+  let pb = world_of(&bb, jt.bx, jt.by);
+  let rax = pa.0 - ba.x;
+  let ray = pa.1 - ba.y;
+  let rbx = pb.0 - bb.x;
+  let rby = pb.1 - bb.y;
+  var ux = pb.0 - pa.0;
+  var uy = pb.1 - pa.1;
+  let len = glmath::sqrt(ux * ux + uy * uy);
+  if len > 0.0000001 { ux = ux / len; uy = uy / len; } else { ux = 1.0; uy = 0.0; }
+  let cra = cross2(rax, ray, ux, uy);
+  let crb = cross2(rbx, rby, ux, uy);
+  let k = ba.inv_mass + bb.inv_mass + ba.inv_inertia * cra * cra + bb.inv_inertia * crb * crb;
+  if !(k > 0.0) { return; }
+  let c = len - jt.rest;
+  let vax = ba.vx - ba.w * ray;
+  let vay = ba.vy + ba.w * rax;
+  let vbx = bb.vx - bb.w * rby;
+  let vby = bb.vy + bb.w * rbx;
+  let cdot = (vbx - vax) * ux + (vby - vay) * uy;
+  let bias = clamp_bias(-BETA * c / dt, dt);
+  let dP = -(cdot + bias) / k;
+  let np = jt.p + dP;
+  let applied = np - jt.p;
+  w.joints[j as uint64].p = np;
+  joint_apply(w, j, applied * ux, applied * uy, pa.0, pa.1, pb.0, pb.1, 0.0);
+}
+
+fn solve_revolute_velocity(w: &mut World, j: int64, dt: float64) {
+  let jt = w.joints[j as uint64];
+  let ba = w.bodies[jt.a as uint64];
+  let bb = w.bodies[jt.b as uint64];
+  let pa = world_of(&ba, jt.ax, jt.ay);
+  let pb = world_of(&bb, jt.bx, jt.by);
+  let rax = pa.0 - ba.x;
+  let ray = pa.1 - ba.y;
+  let rbx = pb.0 - bb.x;
+  let rby = pb.1 - bb.y;
+  let cx = pb.0 - pa.0;
+  let cy = pb.1 - pa.1;
+  let k11 = ba.inv_mass + bb.inv_mass + ba.inv_inertia * ray * ray + bb.inv_inertia * rby * rby;
+  let k12 = -ba.inv_inertia * rax * ray - bb.inv_inertia * rbx * rby;
+  let k22 = ba.inv_mass + bb.inv_mass + ba.inv_inertia * rax * rax + bb.inv_inertia * rbx * rbx;
+  let det = k11 * k22 - k12 * k12;
+  if !(det > 0.0) { return; }
+  let vax = ba.vx - ba.w * ray;
+  let vay = ba.vy + ba.w * rax;
+  let vbx = bb.vx - bb.w * rby;
+  let vby = bb.vy + bb.w * rbx;
+  let rhsx = (vbx - vax) + clamp_bias(-BETA * cx / dt, dt);
+  let rhsy = (vby - vay) + clamp_bias(-BETA * cy / dt, dt);
+  let dpx = -(k22 * rhsx - k12 * rhsy) / det;
+  let dpy = -(-k12 * rhsx + k11 * rhsy) / det;
+  w.joints[j as uint64].p2x = jt.p2x + dpx;
+  w.joints[j as uint64].p2y = jt.p2y + dpy;
+  joint_apply(w, j, dpx, dpy, pa.0, pa.1, pb.0, pb.1, 0.0);
+  let kAng = ba.inv_inertia + bb.inv_inertia;
+  // motor
+  if kAng > 0.0 && jt.use_motor {
+    let aw = w.bodies[jt.a as uint64].w;
+    let bw = w.bodies[jt.b as uint64].w;
+    let cdot = bw - aw - jt.motor_speed;
+    let dImp = -cdot / kAng;
+    var mot = jt.mot + dImp;
+    if mot > jt.max_motor_impulse { mot = jt.max_motor_impulse; }
+    if mot < -jt.max_motor_impulse { mot = -jt.max_motor_impulse; }
+    let applied = mot - jt.mot;
+    w.joints[j as uint64].mot = mot;
+    joint_apply(w, j, 0.0, 0.0, pa.0, pa.1, pb.0, pb.1, applied);
+  }
+  // angular limit
+  if kAng > 0.0 && jt.use_limit {
+    let a = norm_angle(bb.angle - ba.angle - jt.ref_angle);
+    var c = 0.0;
+    var active = false;
+    if a <= jt.lower { c = a - jt.lower; active = true; }
+    if a >= jt.upper { c = a - jt.upper; active = true; }
+    if active {
+      let aw = w.bodies[jt.a as uint64].w;
+      let bw = w.bodies[jt.b as uint64].w;
+      let cdot = bw - aw;
+      let dImp = -(cdot + clamp_bias(BETA * c / dt, dt)) / kAng;
+      var lim = jt.lim + dImp;
+      if c < 0.0 {
+        if lim < 0.0 { lim = 0.0; }
+      } else {
+        if lim > 0.0 { lim = 0.0; }
+      }
+      let applied = lim - jt.lim;
+      w.joints[j as uint64].lim = lim;
+      joint_apply(w, j, 0.0, 0.0, pa.0, pa.1, pb.0, pb.1, applied);
+    }
+  }
+
+}
+
+fn prismatic_axes(w: &World, jt: Joint) -> (float64, float64, float64, float64) {
+  let ba = w.bodies[jt.a as uint64];
+  let c = glmath::cos(ba.angle);
+  let sn = glmath::sin(ba.angle);
+  let axx = c * jt.axis_x - sn * jt.axis_y;
+  let axy = sn * jt.axis_x + c * jt.axis_y;
+  return (axx, axy, -axy, axx);
+}
+
+fn solve_prismatic_velocity(w: &mut World, j: int64, dt: float64) {
+  let jt = w.joints[j as uint64];
+  let ba = w.bodies[jt.a as uint64];
+  let bb = w.bodies[jt.b as uint64];
+  let pa = world_of(&ba, jt.ax, jt.ay);
+  let pb = world_of(&bb, jt.bx, jt.by);
+  let rax = pa.0 - ba.x;
+  let ray = pa.1 - ba.y;
+  let rbx = pb.0 - bb.x;
+  let rby = pb.1 - bb.y;
+  let dx = pb.0 - pa.0;
+  let dy = pb.1 - pa.1;
+  let ax = prismatic_axes(w, jt);
+  let axx = ax.0;
+  let axy = ax.1;
+  let px = ax.2;
+  let py = ax.3;
+  let s1 = cross2(dx + rax, dy + ray, px, py);
+  let s2 = cross2(rbx, rby, px, py);
+  let k11 = ba.inv_mass + bb.inv_mass + ba.inv_inertia * s1 * s1 + bb.inv_inertia * s2 * s2;
+  let k12 = ba.inv_inertia * s1 + bb.inv_inertia * s2;
+  let k22 = ba.inv_inertia + bb.inv_inertia;
+  let det = k11 * k22 - k12 * k12;
+  if !(det > 0.0) { return; }
+  let vax = ba.vx - ba.w * ray;
+  let vay = ba.vy + ba.w * rax;
+  let vbx = bb.vx - bb.w * rby;
+  let vby = bb.vy + bb.w * rbx;
+  let cperp = px * dx + py * dy;
+  let cang = norm_angle(bb.angle - ba.angle - jt.ref_angle);
+  let rhs1 = (vbx - vax) * px + (vby - vay) * py + clamp_bias(-BETA * cperp / dt, dt);
+  let rhs2 = (bb.w - ba.w) + clamp_bias(-BETA * cang / dt, dt);
+  let d1 = -(k22 * rhs1 - k12 * rhs2) / det;
+  let d2 = -(-k12 * rhs1 + k11 * rhs2) / det;
+  w.joints[j as uint64].p2x = jt.p2x + d1;
+  w.joints[j as uint64].p2a = jt.p2a + d2;
+  joint_apply(w, j, d1 * px, d1 * py, pa.0, pa.1, pb.0, pb.1, d2);
+  // motor along the axis
+  if jt.use_motor {
+    let s1u = cross2(dx + rax, dy + ray, axx, axy);
+    let s2u = cross2(rbx, rby, axx, axy);
+    let u11 = ba.inv_mass + bb.inv_mass + ba.inv_inertia * s1u * s1u + bb.inv_inertia * s2u * s2u;
+    let u12 = ba.inv_inertia * s1u + bb.inv_inertia * s2u;
+    let udet = u11 * k22 - u12 * u12;
+    if udet > 0.0 {
+      let a3 = w.bodies[jt.a as uint64];
+      let b3 = w.bodies[jt.b as uint64];
+      let vax3 = a3.vx - a3.w * ray;
+      let vay3 = a3.vy + a3.w * rax;
+      let vbx3 = b3.vx - b3.w * rby;
+      let vby3 = b3.vy + b3.w * rbx;
+      let r1 = (vbx3 - vax3) * axx + (vby3 - vay3) * axy - jt.motor_speed;
+      let r2 = b3.w - a3.w;
+      let e1 = -(k22 * r1 - u12 * r2) / udet;
+      let e2 = -(-u12 * r1 + u11 * r2) / udet;
+      var mot = jt.mot + e1;
+      if mot > jt.max_motor_impulse { mot = jt.max_motor_impulse; }
+      if mot < -jt.max_motor_impulse { mot = -jt.max_motor_impulse; }
+      let a1 = mot - jt.mot;
+      w.joints[j as uint64].mot = mot;
+      joint_apply(w, j, a1 * axx, a1 * axy, pa.0, pa.1, pb.0, pb.1, e2);
+    }
+  }
+  // limit along the axis
+  let t = axx * dx + axy * dy;
+  var c = 0.0;
+  var active = false;
+  if jt.use_limit {
+    if t <= jt.lower { c = t - jt.lower; active = true; }
+    if t >= jt.upper { c = t - jt.upper; active = true; }
+  }
+  if active {
+    let s1u = cross2(dx + rax, dy + ray, axx, axy);
+    let s2u = cross2(rbx, rby, axx, axy);
+    let u11 = ba.inv_mass + bb.inv_mass + ba.inv_inertia * s1u * s1u + bb.inv_inertia * s2u * s2u;
+    let u12 = ba.inv_inertia * s1u + bb.inv_inertia * s2u;
+    let udet = u11 * k22 - u12 * u12;
+    if udet > 0.0 {
+      let a2 = w.bodies[jt.a as uint64];
+      let b2 = w.bodies[jt.b as uint64];
+      let vax2 = a2.vx - a2.w * ray;
+      let vay2 = a2.vy + a2.w * rax;
+      let vbx2 = b2.vx - b2.w * rby;
+      let vby2 = b2.vy + b2.w * rbx;
+      let r1 = (vbx2 - vax2) * axx + (vby2 - vay2) * axy + clamp_bias(BETA * c / dt, dt);
+      let r2 = b2.w - a2.w;
+      let e1 = -(k22 * r1 - u12 * r2) / udet;
+      let e2 = -(-u12 * r1 + u11 * r2) / udet;
+      var lim = jt.lim + e1;
+      if c < 0.0 {
+        if lim < 0.0 { lim = 0.0; }
+      } else {
+        if lim > 0.0 { lim = 0.0; }
+      }
+      let a1 = lim - jt.lim;
+      w.joints[j as uint64].lim = lim;
+      joint_apply(w, j, a1 * axx, a1 * axy, pa.0, pa.1, pb.0, pb.1, e2);
+    }
+  }
+
+}
+
+fn solve_weld_velocity(w: &mut World, j: int64, dt: float64) {
+  let jt = w.joints[j as uint64];
+  let ba = w.bodies[jt.a as uint64];
+  let bb = w.bodies[jt.b as uint64];
+  let pa = world_of(&ba, jt.ax, jt.ay);
+  let pb = world_of(&bb, jt.bx, jt.by);
+  let rax = pa.0 - ba.x;
+  let ray = pa.1 - ba.y;
+  let rbx = pb.0 - bb.x;
+  let rby = pb.1 - bb.y;
+  let cx = pb.0 - pa.0;
+  let cy = pb.1 - pa.1;
+  let cang = norm_angle(bb.angle - ba.angle - jt.ref_angle);
+  let iA = ba.inv_inertia;
+  let iB = bb.inv_inertia;
+  let mA = ba.inv_mass;
+  let mB = bb.inv_mass;
+  let k11 = mA + mB + iA * ray * ray + iB * rby * rby;
+  let k12 = -iA * rax * ray - iB * rbx * rby;
+  let k13 = -iA * ray - iB * rby;
+  let k22 = mA + mB + iA * rax * rax + iB * rbx * rbx;
+  let k23 = iA * rax + iB * rbx;
+  let k33 = iA + iB;
+  let det = k11 * (k22 * k33 - k23 * k23) - k12 * (k12 * k33 - k23 * k13) + k13 * (k12 * k23 - k22 * k13);
+  if !(det != 0.0) { return; }
+  let vax = ba.vx - ba.w * ray;
+  let vay = ba.vy + ba.w * rax;
+  let vbx = bb.vx - bb.w * rby;
+  let vby = bb.vy + bb.w * rbx;
+  let r1 = (vbx - vax) + clamp_bias(-BETA * cx / dt, dt);
+  let r2 = (vby - vay) + clamp_bias(-BETA * cy / dt, dt);
+  let r3 = (bb.w - ba.w) + clamp_bias(-BETA * cang / dt, dt);
+  // solve K * imp = -r by Cramer's rule
+  let b1 = -r1;
+  let b2 = -r2;
+  let b3 = -r3;
+  let d1 = b1 * (k22 * k33 - k23 * k23) - k12 * (b2 * k33 - k23 * b3) + k13 * (b2 * k23 - k22 * b3);
+  let d2 = k11 * (b2 * k33 - k23 * b3) - b1 * (k12 * k33 - k23 * k13) + k13 * (k12 * b3 - b2 * k13);
+  let d3 = k11 * (k22 * b3 - b2 * k23) - k12 * (k12 * b3 - b2 * k13) + b1 * (k12 * k23 - k22 * k13);
+  let ix = d1 / det;
+  let iy = d2 / det;
+  let ia = d3 / det;
+  w.joints[j as uint64].p3x = jt.p3x + ix;
+  w.joints[j as uint64].p3y = jt.p3y + iy;
+  w.joints[j as uint64].p3a = jt.p3a + ia;
+  joint_apply(w, j, ix, iy, pa.0, pa.1, pb.0, pb.1, ia);
+}
+
+fn solve_joints_velocity(w: &mut World, dt: float64) {
+  var j: uint64 = 0;
+  while j < w.joints.len() {
+    let jt = w.joints[j];
+    if jt.alive {
+      if jt.kind == 1 { solve_distance_velocity(w, j as int64, dt); }
+      else if jt.kind == 2 { solve_revolute_velocity(w, j as int64, dt); }
+      else if jt.kind == 3 { solve_prismatic_velocity(w, j as int64, dt); }
+      else if jt.kind == 4 { solve_weld_velocity(w, j as int64, dt); }
+    }
+    j += 1;
+  }
+}
+
+// ---- joint position correction ----
+
+fn solve_joint_position(w: &mut World, j: int64) {
+  let jt = w.joints[j as uint64];
+  let ba = w.bodies[jt.a as uint64];
+  let bb = w.bodies[jt.b as uint64];
+  let pa = world_of(&ba, jt.ax, jt.ay);
+  let pb = world_of(&bb, jt.bx, jt.by);
+  let rax = pa.0 - ba.x;
+  let ray = pa.1 - ba.y;
+  let rbx = pb.0 - bb.x;
+  let rby = pb.1 - bb.y;
+  let cx = pb.0 - pa.0;
+  let cy = pb.1 - pa.1;
+  if jt.kind == 1 {
+    let len = glmath::sqrt(cx * cx + cy * cy);
+    var ux = 1.0;
+    var uy = 0.0;
+    if len > 0.0000001 { ux = cx / len; uy = cy / len; }
+    let cra = cross2(rax, ray, ux, uy);
+    let crb = cross2(rbx, rby, ux, uy);
+    let k = ba.inv_mass + bb.inv_mass + ba.inv_inertia * cra * cra + bb.inv_inertia * crb * crb;
+    if k > 0.0 {
+      var c = len - jt.rest;
+      if c > MAX_CORRECTION { c = MAX_CORRECTION; }
+      if c < -MAX_CORRECTION { c = -MAX_CORRECTION; }
+      let imp = -c / k;
+      joint_apply_pos(w, j, imp * ux, imp * uy, pa.0, pa.1, pb.0, pb.1, 0.0);
+    }
+    return;
+  }
+  if jt.kind == 2 {
+    let k11 = ba.inv_mass + bb.inv_mass + ba.inv_inertia * ray * ray + bb.inv_inertia * rby * rby;
+    let k12 = -ba.inv_inertia * rax * ray - bb.inv_inertia * rbx * rby;
+    let k22 = ba.inv_mass + bb.inv_mass + ba.inv_inertia * rax * rax + bb.inv_inertia * rbx * rbx;
+    let det = k11 * k22 - k12 * k12;
+    if det > 0.0 {
+      let r1 = cx;
+      let r2 = cy;
+      let ix = -(k22 * r1 - k12 * r2) / det;
+      let iy = -(-k12 * r1 + k11 * r2) / det;
+      joint_apply_pos(w, j, ix, iy, pa.0, pa.1, pb.0, pb.1, 0.0);
+    }
+    if jt.use_limit {
+      let a1 = w.bodies[jt.a as uint64];
+      let b1 = w.bodies[jt.b as uint64];
+      let kAng = a1.inv_inertia + b1.inv_inertia;
+      if kAng > 0.0 {
+        let ang = norm_angle(b1.angle - a1.angle - jt.ref_angle);
+        var cc = 0.0;
+        if ang < jt.lower { cc = ang - jt.lower; }
+        if ang > jt.upper { cc = ang - jt.upper; }
+        if cc != 0.0 {
+          if cc > MAX_CORRECTION { cc = MAX_CORRECTION; }
+          if cc < -MAX_CORRECTION { cc = -MAX_CORRECTION; }
+          let imp = -cc / kAng;
+          w.bodies[jt.a as uint64].angle = norm_angle(a1.angle - imp * a1.inv_inertia);
+          w.bodies[jt.b as uint64].angle = norm_angle(b1.angle + imp * b1.inv_inertia);
+        }
+      }
+    }
+    return;
+  }
+  if jt.kind == 3 {
+    let ax = prismatic_axes(w, jt);
+    let axx = ax.0;
+    let axy = ax.1;
+    let px = ax.2;
+    let py = ax.3;
+    let s1 = cross2(cx + rax, cy + ray, px, py);
+    let s2 = cross2(rbx, rby, px, py);
+    let k11 = ba.inv_mass + bb.inv_mass + ba.inv_inertia * s1 * s1 + bb.inv_inertia * s2 * s2;
+    let k12 = ba.inv_inertia * s1 + bb.inv_inertia * s2;
+    let k22 = ba.inv_inertia + bb.inv_inertia;
+    let det = k11 * k22 - k12 * k12;
+    if det > 0.0 {
+      var r1 = px * cx + py * cy;
+      var r2 = norm_angle(bb.angle - ba.angle - jt.ref_angle);
+      if r1 > MAX_CORRECTION { r1 = MAX_CORRECTION; }
+      if r1 < -MAX_CORRECTION { r1 = -MAX_CORRECTION; }
+      if r2 > MAX_CORRECTION { r2 = MAX_CORRECTION; }
+      if r2 < -MAX_CORRECTION { r2 = -MAX_CORRECTION; }
+      let i1 = -(k22 * r1 - k12 * r2) / det;
+      let i2 = -(-k12 * r1 + k11 * r2) / det;
+      joint_apply_pos(w, j, i1 * px, i1 * py, pa.0, pa.1, pb.0, pb.1, i2);
+    }
+    if jt.use_limit {
+      let a2 = w.bodies[jt.a as uint64];
+      let b2 = w.bodies[jt.b as uint64];
+      let pa2 = world_of(&a2, jt.ax, jt.ay);
+      let pb2 = world_of(&b2, jt.bx, jt.by);
+      let dx2 = pb2.0 - pa2.0;
+      let dy2 = pb2.1 - pa2.1;
+      let tt = axx * dx2 + axy * dy2;
+      var cc = 0.0;
+      if tt < jt.lower { cc = tt - jt.lower; }
+      if tt > jt.upper { cc = tt - jt.upper; }
+      if cc != 0.0 {
+        if cc > MAX_CORRECTION { cc = MAX_CORRECTION; }
+        if cc < -MAX_CORRECTION { cc = -MAX_CORRECTION; }
+        let rax2 = pa2.0 - a2.x;
+        let ray2 = pa2.1 - a2.y;
+        let rbx2 = pb2.0 - b2.x;
+        let rby2 = pb2.1 - b2.y;
+        let s1c = cross2(dx2 + rax2, dy2 + ray2, axx, axy);
+        let s2c = cross2(rbx2, rby2, axx, axy);
+        let u11 = a2.inv_mass + b2.inv_mass + a2.inv_inertia * s1c * s1c + b2.inv_inertia * s2c * s2c;
+        let u12 = a2.inv_inertia * s1c + b2.inv_inertia * s2c;
+        let u22 = a2.inv_inertia + b2.inv_inertia;
+        let udet = u11 * u22 - u12 * u12;
+        if udet > 0.0 {
+          let j1 = -u22 * cc / udet;
+          let j2 = u12 * cc / udet;
+          joint_apply_pos(w, j, j1 * axx, j1 * axy, pa2.0, pa2.1, pb2.0, pb2.1, j2);
+        }
+      }
+    }
+    return;
+  }
+  if jt.kind == 4 {
+    let cang = norm_angle(bb.angle - ba.angle - jt.ref_angle);
+    let iA = ba.inv_inertia;
+    let iB = bb.inv_inertia;
+    let mA = ba.inv_mass;
+    let mB = bb.inv_mass;
+    let k11 = mA + mB + iA * ray * ray + iB * rby * rby;
+    let k12 = -iA * rax * ray - iB * rbx * rby;
+    let k13 = -iA * ray - iB * rby;
+    let k22 = mA + mB + iA * rax * rax + iB * rbx * rbx;
+    let k23 = iA * rax + iB * rbx;
+    let k33 = iA + iB;
+    let det = k11 * (k22 * k33 - k23 * k23) - k12 * (k12 * k33 - k23 * k13) + k13 * (k12 * k23 - k22 * k13);
+    if det != 0.0 {
+      var r1 = cx;
+      var r2 = cy;
+      var r3 = cang;
+      if r1 > MAX_CORRECTION { r1 = MAX_CORRECTION; }
+      if r1 < -MAX_CORRECTION { r1 = -MAX_CORRECTION; }
+      if r2 > MAX_CORRECTION { r2 = MAX_CORRECTION; }
+      if r2 < -MAX_CORRECTION { r2 = -MAX_CORRECTION; }
+      if r3 > MAX_CORRECTION { r3 = MAX_CORRECTION; }
+      if r3 < -MAX_CORRECTION { r3 = -MAX_CORRECTION; }
+      let b1 = -r1;
+      let b2 = -r2;
+      let b3 = -r3;
+      let d1 = b1 * (k22 * k33 - k23 * k23) - k12 * (b2 * k33 - k23 * b3) + k13 * (b2 * k23 - k22 * b3);
+      let d2 = k11 * (b2 * k33 - k23 * b3) - b1 * (k12 * k33 - k23 * k13) + k13 * (k12 * b3 - b2 * k13);
+      let d3 = k11 * (k22 * b3 - b2 * k23) - k12 * (k12 * b3 - b2 * k13) + b1 * (k12 * k23 - k22 * k13);
+      joint_apply_pos(w, j, d1 / det, d2 / det, pa.0, pa.1, pb.0, pb.1, d3 / det);
+    }
+  }
+}
+
+fn solve_joints_position(w: &mut World) {
+  var j: uint64 = 0;
+  while j < w.joints.len() {
+    if w.joints[j].alive { solve_joint_position(w, j as int64); }
+    j += 1;
+  }
+}
+
+// ---- contact introspection (tests and debug overlays) ----
+
+pub fn pair_a(w: &World, i: int64) -> int64 {
+  if i < 0 || i >= w.pairs.len() as int64 { return -1; }
+  return w.pairs[i as uint64].a;
+}
+
+pub fn pair_b(w: &World, i: int64) -> int64 {
+  if i < 0 || i >= w.pairs.len() as int64 { return -1; }
+  return w.pairs[i as uint64].b;
+}
+
+pub fn pair_points(w: &World, i: int64) -> int64 {
+  if i < 0 || i >= w.pairs.len() as int64 { return 0; }
+  return w.pairs[i as uint64].n;
+}
+
+pub fn pair_normal_x(w: &World, i: int64) -> float64 {
+  if i < 0 || i >= w.pairs.len() as int64 { return 0.0; }
+  return w.pairs[i as uint64].nx;
+}
+
+pub fn pair_normal_y(w: &World, i: int64) -> float64 {
+  if i < 0 || i >= w.pairs.len() as int64 { return 0.0; }
+  return w.pairs[i as uint64].ny;
+}
+
+pub fn pair_sep(w: &World, i: int64, k: int64) -> float64 {
+  if i < 0 || i >= w.pairs.len() as int64 { return 0.0; }
+  if k < 0 || k >= w.pairs[i as uint64].n { return 0.0; }
+  return w.pairs[i as uint64].sep[k as uint64];
+}
+
+pub fn pair_normal_impulse(w: &World, i: int64, k: int64) -> float64 {
+  if i < 0 || i >= w.pairs.len() as int64 { return 0.0; }
+  if k < 0 || k >= w.pairs[i as uint64].n { return 0.0; }
+  return w.pairs[i as uint64].pn[k as uint64];
+}

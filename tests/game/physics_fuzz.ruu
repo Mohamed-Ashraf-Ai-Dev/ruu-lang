@@ -1,4 +1,4 @@
-import physics2d;
+import physics;
 
 struct Rng { state: int64 }
 fn next(r: &mut Rng) -> float64 {
@@ -8,10 +8,10 @@ fn next(r: &mut Rng) -> float64 {
 
 fn main() {
   var r = Rng { state: 20240229 };
-  var w = physics2d::new(0.0, 9.8);
-  physics2d::add_box(&mut w, 0.0, 30.0, 80.0, 2.0, 0.0);
-  physics2d::add_box(&mut w, -40.0, 15.0, 2.0, 40.0, 0.0);
-  physics2d::add_box(&mut w, 40.0, 15.0, 2.0, 40.0, 0.0);
+  var w = physics::new(0.0, 9.8);
+  physics::add_box(&mut w, 0.0, 30.0, 80.0, 2.0, 0.0);
+  physics::add_box(&mut w, -40.0, 15.0, 2.0, 40.0, 0.0);
+  physics::add_box(&mut w, 40.0, 15.0, 2.0, 40.0, 0.0);
   var i = 0;
   while i < 40 {
     let x = next(&mut r) * 60.0 - 30.0;
@@ -20,15 +20,15 @@ fn main() {
       let r1 = next(&mut r);
       let r2 = next(&mut r);
       let r3 = next(&mut r);
-      let id = physics2d::add_circle(&mut w, x, y, 0.5 + r1, 1.0 + r2);
-      physics2d::set_restitution(&mut w, id, r3);
+      let id = physics::add_circle(&mut w, x, y, 0.5 + r1, 1.0 + r2);
+      physics::set_restitution(&mut w, id, r3);
     } else {
       let r1 = next(&mut r);
       let r2 = next(&mut r);
       let r3 = next(&mut r);
       let r4 = next(&mut r);
-      let id = physics2d::add_box(&mut w, x, y, 1.0 + r1 * 2.0, 1.0 + r2, 1.0 + r3);
-      physics2d::set_restitution(&mut w, id, r4);
+      let id = physics::add_box(&mut w, x, y, 1.0 + r1 * 2.0, 1.0 + r2, 1.0 + r3);
+      physics::set_restitution(&mut w, id, r4);
     }
     i += 1;
   }
@@ -36,13 +36,13 @@ fn main() {
   var bad = 0;
   var maxv = 0.0;
   while step < 300 {
-    physics2d::step(&mut w, 1.0 / 60.0);
+    physics::step(&mut w, 1.0 / 60.0);
     var k: int64 = 0;
     while k < 43 {
-      let px = physics2d::x(&w, k);
-      let py = physics2d::y(&w, k);
-      let vx = physics2d::vx(&w, k);
-      let vy = physics2d::vy(&w, k);
+      let px = physics::x(&w, k);
+      let py = physics::y(&w, k);
+      let vx = physics::vx(&w, k);
+      let vy = physics::vy(&w, k);
       if !(px - px == 0.0) || !(py - py == 0.0) || !(vx - vx == 0.0) || !(vy - vy == 0.0) { bad += 1; }
       if vx > maxv { maxv = vx; }
       if vy > maxv { maxv = vy; }
@@ -54,10 +54,10 @@ fn main() {
   var out = 0;
   var k2: int64 = 3;
   while k2 < 43 {
-    let px = physics2d::x(&w, k2);
-    let py = physics2d::y(&w, k2);
+    let px = physics::x(&w, k2);
+    let py = physics::y(&w, k2);
     if px < -40.0 || px > 40.0 || py > 31.0 { out += 1; }
     k2 += 1;
   }
-  print("steps " + to_string(step) + " bodies " + to_string(physics2d::count(&w)) + " nonfinite " + to_string(bad) + " escaped " + to_string(out) + " vmax_ok " + to_string(maxv <= 10000.0));
+  print("steps " + to_string(step) + " bodies " + to_string(physics::count(&w)) + " nonfinite " + to_string(bad) + " escaped " + to_string(out) + " vmax_ok " + to_string(maxv <= 10000.0));
 }

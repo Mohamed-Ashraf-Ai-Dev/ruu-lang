@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Cost measurement for the physics module: a pile of boxes falling onto a static floor.
+// Usage: ruu run tests/game/physics_bench.ruu --cap=args -- <bodies> <steps>
+// Prints the work done and a checksum, so the harness can time it and compare backends.
+import physics;
+
+fn arg_or(args: &Vec<string>, i: int64, fallback: int64) -> int64 {
+  if i >= (args.len() as int64) { return fallback; }
+  match string::parse_int(args[i as uint64]) {
+    Ok(v) => { return v; }
+    Err(e) => { return fallback; }
+  }
+}
+
+fn main() {
+  let args = os::args();
+  let n = arg_or(&args, 0, 100);
+  let steps = arg_or(&args, 1, 30);
+  let cols = arg_or(&args, 2, 20);
+
+  var w = physics::new(0.0, 10.0);
+  physics::add_static_box(&mut w, 0.0, 10.0, 60.0, 1.0);
+  var i: int64 = 0;
+  while i < n {
+    let col = i % cols;
+    let row = i / cols;
+    let bx = ((col as float64) - (cols as float64) * 0.5) * 1.0;
+    let by = 7.0 - (row as float64) * 1.0;
+    physics::add_box(&mut w, bx, by, 0.9, 0.9, 1.0);
+    i += 1;
+  }
+
+  var acc: float64 = 0.0;
+  i = 0;
+  while i < steps {
+    physics::step(&mut w, 1.0 / 60.0);
+    acc = acc + (physics::contact_points(&w) as float64);
+    i += 1;
+  }
+
+  var sum: float64 = 0.0;
+  i = 0;
+  while i < n {
+    sum = sum + physics::x(&w, i + 1) + physics::y(&w, i + 1);
+    i += 1;
+  }
+  print("bodies " + to_string(n) + " steps " + to_string(steps) + " pairs " + to_string(physics::pair_count(&w)) + " contacts " + to_string(physics::contact_points(&w)) + " avg_contacts " + to_string(acc / (steps as float64)) + " checksum " + to_string(sum));
+}

@@ -1,0 +1,186 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Joint checks: distance, revolute, prismatic, weld, limits, motors, a chain, and refused input.
+// Every line prints PASS or FAIL with the numbers behind it; the node test asserts FAILS 0.
+import physics;
+import glmath;
+
+fn check(name: string, ok: bool, detail: string) -> int64 {
+  if ok {
+    print("PASS " + name + " " + detail);
+    return 0;
+  }
+  print("FAIL " + name + " " + detail);
+  return 1;
+}
+
+fn near(a: float64, b: float64, tol: float64) -> bool {
+  let d = a - b;
+  return glmath::abs(d) <= tol;
+}
+
+fn dist(ax: float64, ay: float64, bx: float64, by: float64) -> float64 {
+  let dx = bx - ax;
+  let dy = by - ay;
+  return glmath::sqrt(dx * dx + dy * dy);
+}
+
+fn main() {
+  var fails: int64 = 0;
+  var i: int64 = 0;
+
+  // 1. distance joint: a 3 m rod from the origin holds a swinging body at 3 m
+  var w = physics::new(0.0, 10.0);
+  let anchor = physics::add_static_circle(&mut w, 0.0, 0.0, 0.2);
+  let bob = physics::add_circle(&mut w, 3.0, 0.0, 0.3, 1.0);
+  let rod = physics::add_distance_joint(&mut w, anchor, bob, 0.0, 0.0, 3.0, 0.0, 3.0);
+  var maxy: float64 = 0.0;
+  i = 0;
+  while i < 120 {
+    physics::step(&mut w, 1.0 / 60.0);
+    if physics::y(&w, bob) > maxy { maxy = physics::y(&w, bob); }
+    i += 1;
+  }
+  let d1 = dist(0.0, 0.0, physics::x(&w, bob), physics::y(&w, bob));
+  fails += check("distance joint holds 3 m", near(d1, 3.0, 0.05) && near(physics::joint_length(&w, rod), 3.0, 0.05), "len " + to_string(d1));
+  fails += check("distance joint body swings down", near(maxy, 3.0, 0.05), "max y " + to_string(maxy));
+
+  // 2. revolute: a box hangs from a hinge 2 m away and swings, hinge point stays put
+  var w2 = physics::new(0.0, 10.0);
+  let post = physics::add_static_box(&mut w2, 0.0, 0.0, 0.4, 0.4);
+  let arm = physics::add_box(&mut w2, 2.0, 0.0, 1.0, 0.3, 1.0);
+  let hinge = physics::add_revolute_joint(&mut w2, post, arm, 0.0, 0.0);
+  var maxy2: float64 = 0.0;
+  var maxang: float64 = 0.0;
+  i = 0;
+  while i < 90 {
+    physics::step(&mut w2, 1.0 / 60.0);
+    if physics::y(&w2, arm) > maxy2 { maxy2 = physics::y(&w2, arm); }
+    if glmath::abs(physics::joint_angle(&w2, hinge)) > maxang { maxang = glmath::abs(physics::joint_angle(&w2, hinge)); }
+    i += 1;
+  }
+  let d2 = dist(0.0, 0.0, physics::x(&w2, arm), physics::y(&w2, arm));
+  fails += check("revolute keeps the hinge point", near(d2, 2.0, 0.05), "arm dist " + to_string(d2));
+  fails += check("revolute arm swings", maxy2 > 1.9 && maxang > 1.0, "max y " + to_string(maxy2) + " max angle " + to_string(maxang));
+
+  // 3. prismatic: gravity cannot pull the slider off its axis, and the axis stays free
+  var w3 = physics::new(0.0, 10.0);
+  let rail = physics::add_static_box(&mut w3, 0.0, 0.0, 4.0, 0.2);
+  let slider = physics::add_box(&mut w3, 0.0, -0.5, 0.4, 0.4, 1.0);
+  let slide = physics::add_prismatic_joint(&mut w3, rail, slider, 0.0, -0.5, 1.0, 0.0);
+  physics::set_velocity(&mut w3, slider, 5.0, 0.0);
+  i = 0;
+  while i < 60 {
+    physics::step(&mut w3, 1.0 / 60.0);
+    i += 1;
+  }
+  fails += check("prismatic blocks the perpendicular", near(physics::y(&w3, slider), -0.5, 0.01), "y " + to_string(physics::y(&w3, slider)));
+  fails += check("prismatic slides along the axis", near(physics::x(&w3, slider), 5.0, 0.1) && near(physics::joint_translation(&w3, slide), 5.0, 0.1), "x " + to_string(physics::x(&w3, slider)) + " t " + to_string(physics::joint_translation(&w3, slide)));
+
+  // 4. weld: the body cannot move or turn relative to its anchor
+  var w4 = physics::new(0.0, 10.0);
+  let frame = physics::add_static_box(&mut w4, 0.0, 0.0, 0.4, 0.4);
+  let plate = physics::add_box(&mut w4, 2.0, 0.0, 1.0, 0.3, 1.0);
+  let weld = physics::add_weld_joint(&mut w4, frame, plate, 1.0, 0.0);
+  i = 0;
+  while i < 120 {
+    physics::step(&mut w4, 1.0 / 60.0);
+    i += 1;
+  }
+  fails += check("weld holds position", near(physics::x(&w4, plate), 2.0, 0.01) && near(physics::y(&w4, plate), 0.0, 0.01), "x " + to_string(physics::x(&w4, plate)) + " y " + to_string(physics::y(&w4, plate)));
+  fails += check("weld holds angle", near(physics::angle(&w4, plate), 0.0, 0.01) && near(physics::joint_angle(&w4, weld), 0.0, 0.01), "angle " + to_string(physics::angle(&w4, plate)));
+
+  // 5. limits: a hinge with a narrow range stops the swing inside it
+  var w5 = physics::new(0.0, 10.0);
+  let post5 = physics::add_static_box(&mut w5, 0.0, 0.0, 0.4, 0.4);
+  let arm5 = physics::add_box(&mut w5, 2.0, 0.0, 2.0, 0.3, 1.0);
+  let hinge5 = physics::add_revolute_joint(&mut w5, post5, arm5, 0.0, 0.0);
+  physics::set_joint_limits(&mut w5, hinge5, -0.2, 0.2);
+  i = 0;
+  var worst: float64 = 0.0;
+  var spin: float64 = 0.0;
+  while i < 120 {
+    physics::step(&mut w5, 1.0 / 60.0);
+    let ang = physics::joint_angle(&w5, hinge5);
+    if ang > worst { worst = ang; }
+    if -ang > worst { worst = -ang; }
+    i += 1;
+  }
+  spin = glmath::abs(physics::angular_velocity(&w5, arm5));
+  fails += check("hinge limit holds", worst <= 0.205 && near(physics::joint_angle(&w5, hinge5), 0.2, 0.005), "max angle " + to_string(worst));
+  fails += check("hinge limit settles", spin < 0.01, "rest spin " + to_string(spin));
+
+  // 6. motor: a prismatic motor drives the slider at the requested speed
+  var w6 = physics::new(0.0, 10.0);
+  let rail6 = physics::add_static_box(&mut w6, 0.0, 0.0, 4.0, 0.2);
+  let slider6 = physics::add_box(&mut w6, 0.0, -0.5, 0.4, 0.4, 1.0);
+  let slide6 = physics::add_prismatic_joint(&mut w6, rail6, slider6, 0.0, -0.5, 1.0, 0.0);
+  physics::set_joint_motor(&mut w6, slide6, 2.0, 100.0);
+  i = 0;
+  while i < 60 {
+    physics::step(&mut w6, 1.0 / 60.0);
+    i += 1;
+  }
+  fails += check("prismatic motor reaches speed", near(physics::joint_translation(&w6, slide6), 2.0, 0.05), "t " + to_string(physics::joint_translation(&w6, slide6)));
+
+  // 7. a prismatic limit stops the motor at the end of the rail
+  physics::set_joint_limits(&mut w6, slide6, -1.0, 1.0);
+  i = 0;
+  while i < 60 {
+    physics::step(&mut w6, 1.0 / 60.0);
+    i += 1;
+  }
+  fails += check("prismatic limit stops the slider", near(physics::joint_translation(&w6, slide6), 1.0, 0.01), "t " + to_string(physics::joint_translation(&w6, slide6)));
+
+  // 8. a three-link chain stays connected and hangs
+  var w7 = physics::new(0.0, 10.0);
+  let hook = physics::add_static_circle(&mut w7, 0.0, 0.0, 0.2);
+  let l1 = physics::add_circle(&mut w7, 0.0, 1.0, 0.2, 1.0);
+  let l2 = physics::add_circle(&mut w7, 0.0, 2.0, 0.2, 1.0);
+  let l3 = physics::add_circle(&mut w7, 0.0, 3.0, 0.2, 1.0);
+  let j1 = physics::add_distance_joint(&mut w7, hook, l1, 0.0, 0.0, 0.0, 1.0, 1.0);
+  let j2 = physics::add_distance_joint(&mut w7, l1, l2, 0.0, 1.0, 0.0, 2.0, 1.0);
+  let j3 = physics::add_distance_joint(&mut w7, l2, l3, 0.0, 2.0, 0.0, 3.0, 1.0);
+  i = 0;
+  while i < 180 {
+    physics::step(&mut w7, 1.0 / 60.0);
+    i += 1;
+  }
+  let e1 = glmath::abs(physics::joint_length(&w7, j1) - 1.0);
+  let e2 = glmath::abs(physics::joint_length(&w7, j2) - 1.0);
+  let e3 = glmath::abs(physics::joint_length(&w7, j3) - 1.0);
+  fails += check("chain of 3 stays connected", e1 < 0.02 && e2 < 0.02 && e3 < 0.02 && physics::joint_count(&w7) == 3, "err " + to_string(e1) + " " + to_string(e2) + " " + to_string(e3));
+  fails += check("chain hangs straight", glmath::abs(physics::x(&w7, l3)) < 0.05 && near(physics::y(&w7, l3), 3.0, 0.05), "x " + to_string(physics::x(&w7, l3)) + " y " + to_string(physics::y(&w7, l3)));
+
+  // 9. removing a joint lets the body go
+  var w8 = physics::new(0.0, 10.0);
+  let hold = physics::add_static_box(&mut w8, 0.0, 0.0, 0.4, 0.4);
+  let free = physics::add_box(&mut w8, 2.0, 0.0, 0.4, 0.4, 1.0);
+  let cut = physics::add_weld_joint(&mut w8, hold, free, 1.0, 0.0);
+  let cut_ok = physics::remove_joint(&mut w8, cut);
+  let cut_alive = physics::is_joint_alive(&w8, cut);
+  fails += check("joint removed", cut_ok && !cut_alive && physics::joint_count(&w8) == 0, "count " + to_string(physics::joint_count(&w8)));
+  i = 0;
+  while i < 30 {
+    physics::step(&mut w8, 1.0 / 60.0);
+    i += 1;
+  }
+  fails += check("body falls after the cut", physics::y(&w8, free) > 1.0, "y " + to_string(physics::y(&w8, free)));
+
+  // 10. refused input
+  var w9 = physics::new(0.0, 10.0);
+  let ba = physics::add_circle(&mut w9, 0.0, 0.0, 0.5, 1.0);
+  let bb = physics::add_circle(&mut w9, 1.0, 0.0, 0.5, 1.0);
+  let good = physics::add_revolute_joint(&mut w9, ba, bb, 0.5, 0.0);
+  let self = physics::add_revolute_joint(&mut w9, ba, ba, 0.0, 0.0);
+  let dead = physics::add_distance_joint(&mut w9, ba, 77, 0.0, 0.0, 1.0, 0.0, 1.0);
+  let nanjoint = physics::add_distance_joint(&mut w9, ba, bb, 0.0, 0.0, 1.0, 0.0, 0.0 / 0.0);
+  fails += check("bad joints refused", self == -1 && dead == -1 && nanjoint == -1 && good >= 0, "ok");
+  let lim_bad1 = physics::set_joint_limits(&mut w9, good, 1.0, 0.0);
+  let lim_bad2 = physics::set_joint_limits(&mut w9, good, 0.0, 0.0 / 0.0);
+  fails += check("bad limits refused", !lim_bad1 && !lim_bad2, "ok");
+  let mot_bad1 = physics::set_joint_motor(&mut w9, good, 1.0, -1.0);
+  let mot_bad2 = physics::set_joint_motor(&mut w9, 99, 1.0, 1.0);
+  fails += check("bad motor refused", !mot_bad1 && !mot_bad2, "ok");
+
+  print("FAILS " + to_string(fails));
+}

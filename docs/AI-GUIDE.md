@@ -221,7 +221,7 @@ fn main() {
 pulls in a module; a program built straight from a file resolves it through `--module-root`, and a
 project through `"modules"` in `ruu.json`. Both are shown together in the canvas program below.
 The device canvas modules (`gfx`, `gl`, `gl2d`, `gl3d`, `touch`, `scene`, `tween`, `particles`,
-`physics2d`, `collide`, `sound`) live in the source checkout's `engine/gpu` and `compiler/stdruu`,
+`physics`, `collide`, `sound`) live in the source checkout's `engine/gpu` and `compiler/stdruu`,
 and `engine/gpu` is not part of the npm package, so point `--module-root` or `"modules"` at your
 checkout; the CPU canvas in `examples/gfx` does ship with the package.
 
@@ -259,7 +259,7 @@ And the higher-level modules in `compiler/stdruu/`, which a project imports thro
 
 `kit`, `kitbutton`, `kitdraw`, `kitfont`, `kittext`, `kitscroll`, `ui` (layout and widgets),
 `gfx` (CPU canvas: shapes, text, blit, swap), `gl`, `gl2d`, `gl3d`, `touch` (event polling),
-`scene`, `tween`, `particles`, `physics2d`, `collide`, `sound`, `channel` (Android services:
+`scene`, `tween`, `particles`, `physics`, `collide`, `sound`, `channel` (Android services:
 `gps`, `notify`, `share`, `clipboard_get/set`, `perm_request`, `pick`), `androidapi` (the dynamic
 bridge: any public Android class, method or field by name, batched), `web`, `reactive`.
 

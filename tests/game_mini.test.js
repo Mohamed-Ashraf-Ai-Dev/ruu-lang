@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs';
 import { ROOT, RUU, HAVE_ZIG, tmp, clean, interp, built } from './_fourway.js';
 
 // The headless mini game (examples/game/mini_game_headless.ruu, logic in mini_core.ruu): scene,
-// collide, physics2d, particles and tween driven by a fake clock and scripted input. The
+// collide, physics, particles and tween driven by a fake clock and scripted input. The
 // interpreter is the oracle. The checks below are facts worked out by hand, plus byte equality
 // of the js, llvm and wasm builds with the interpreter. The full log is not hand-verified.
 const dir = tmp();

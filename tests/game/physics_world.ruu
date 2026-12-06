@@ -1,0 +1,212 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// World checks: integration, resting, restitution, friction, momentum, inertia, polygons,
+// contacts, sleeping, determinism, the fixed timestep, and refused input. Every line prints
+// PASS or FAIL with the numbers behind it; the node test asserts FAILS 0.
+import physics;
+import glmath;
+
+fn check(name: string, ok: bool, detail: string) -> int64 {
+  if ok {
+    print("PASS " + name + " " + detail);
+    return 0;
+  }
+  print("FAIL " + name + " " + detail);
+  return 1;
+}
+
+fn near(a: float64, b: float64, tol: float64) -> bool {
+  let d = a - b;
+  return glmath::abs(d) <= tol;
+}
+
+fn max_vertex_y(w: &physics::World, id: int64) -> float64 {
+  var m = -1.0e9;
+  var i: int64 = 0;
+  let n = physics::vertex_count(w, id);
+  while i < n {
+    let y = physics::vertex_y(w, id, i);
+    if y > m { m = y; }
+    i += 1;
+  }
+  return m;
+}
+
+fn main() {
+  var fails: int64 = 0;
+
+  // 1. free fall: semi-implicit Euler, v = g t and y = g dt^2 n (n+1) / 2
+  var w = physics::new(0.0, 10.0);
+  let a = physics::add_circle(&mut w, 0.0, 0.0, 0.5, 2.0);
+  var i: int64 = 0;
+  while i < 60 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  fails += check("free fall velocity", near(physics::vy(&w, a), 10.0, 1.0e-9), to_string(physics::vy(&w, a)));
+  fails += check("free fall position", near(physics::y(&w, a), 10.0 * 1830.0 / 3600.0, 1.0e-9), to_string(physics::y(&w, a)));
+
+  // 2. rest on a static box and sleep
+  var w2 = physics::new(0.0, 10.0);
+  let ground = physics::add_static_box(&mut w2, 0.0, 10.0, 40.0, 1.0);
+  let ball = physics::add_circle(&mut w2, 0.0, 0.0, 0.5, 1.0);
+  i = 0;
+  while i < 240 { physics::step(&mut w2, 1.0 / 60.0); i += 1; }
+  fails += check("rest height", near(physics::y(&w2, ball), 9.0, 0.01), to_string(physics::y(&w2, ball)));
+  fails += check("rest sleeps", physics::is_sleeping(&w2, ball), "sleeping " + to_string(physics::is_sleeping(&w2, ball)));
+  fails += check("touching query", physics::touching(&w2, ball, ground), "normal " + to_string(physics::contact_normal_y(&w2, ball, ground)));
+  fails += check("contact normal points at the ball", near(physics::contact_normal_y(&w2, ball, ground), -1.0, 0.001), to_string(physics::contact_normal_y(&w2, ball, ground)));
+
+  // 3. restitution 1 returns most of the drop; restitution 0 does not bounce
+  var w3 = physics::new(0.0, 10.0);
+  let fl = physics::add_static_box(&mut w3, 0.0, 10.0, 40.0, 1.0);
+  let bb = physics::add_circle(&mut w3, 0.0, 2.0, 0.5, 1.0);
+  physics::set_restitution(&mut w3, fl, 1.0);
+  physics::set_restitution(&mut w3, bb, 1.0);
+  var apex = 100.0;
+  var hit = false;
+  i = 0;
+  while i < 200 {
+    physics::step(&mut w3, 1.0 / 60.0);
+    let yy = physics::y(&w3, bb);
+    if !hit && physics::vy(&w3, bb) < 0.0 { hit = true; }
+    if hit && yy < apex { apex = yy; }
+    i += 1;
+  }
+  fails += check("bounce returns", hit && apex < 2.6 && apex > 1.2, "apex " + to_string(apex));
+
+  var w4 = physics::new(0.0, 10.0);
+  let fl4 = physics::add_static_box(&mut w4, 0.0, 10.0, 40.0, 1.0);
+  let dead = physics::add_circle(&mut w4, 0.0, 2.0, 0.5, 1.0);
+  i = 0;
+  var top_after = 9.0;
+  var landed = false;
+  while i < 200 {
+    physics::step(&mut w4, 1.0 / 60.0);
+    let yy = physics::y(&w4, dead);
+    if !landed && yy > 8.9 { landed = true; }
+    if landed && yy < top_after { top_after = yy; }
+    i += 1;
+  }
+  fails += check("restitution 0 does not bounce", landed && top_after > 8.9, "top " + to_string(top_after));
+
+  // 4. friction: mu = 0.5 on a 10 m/s slide loses mu * g in one second
+  var w5 = physics::new(0.0, 10.0);
+  let fl5 = physics::add_static_box(&mut w5, 0.0, 10.0, 200.0, 1.0);
+  let slider = physics::add_box(&mut w5, 0.0, 9.0, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut w5, fl5, 0.5);
+  physics::set_friction(&mut w5, slider, 0.5);
+  physics::set_velocity(&mut w5, slider, 10.0, 0.0);
+  i = 0;
+  while i < 60 { physics::step(&mut w5, 1.0 / 60.0); i += 1; }
+  fails += check("friction decelerates", near(physics::vx(&w5, slider), 5.0, 0.2), to_string(physics::vx(&w5, slider)));
+
+  // 5. equal masses, e = 1: the velocities swap
+  var w6 = physics::new(0.0, 0.0);
+  let c1 = physics::add_circle(&mut w6, -1.0, 0.0, 0.5, 1.0);
+  let c2 = physics::add_circle(&mut w6, 1.0, 0.0, 0.5, 1.0);
+  physics::set_restitution(&mut w6, c1, 1.0);
+  physics::set_restitution(&mut w6, c2, 1.0);
+  physics::set_velocity(&mut w6, c1, 5.0, 0.0);
+  physics::set_velocity(&mut w6, c2, -5.0, 0.0);
+  i = 0;
+  while i < 60 { physics::step(&mut w6, 1.0 / 60.0); i += 1; }
+  fails += check("elastic swap", near(physics::vx(&w6, c1), -5.0, 0.01) && near(physics::vx(&w6, c2), 5.0, 0.01), to_string(physics::vx(&w6, c1)) + " " + to_string(physics::vx(&w6, c2)));
+
+  // 6. mass properties: box 2 x 4 of mass 3 has I = m (w^2 + h^2) / 12 = 5; circle r 2 m 3 has 6
+  var w7 = physics::new(0.0, 0.0);
+  let bx = physics::add_box(&mut w7, 0.0, 0.0, 2.0, 4.0, 3.0);
+  let ci = physics::add_circle(&mut w7, 0.0, 0.0, 2.0, 3.0);
+  fails += check("box inertia", near(physics::inertia(&w7, bx), 5.0, 1.0e-9), to_string(physics::inertia(&w7, bx)));
+  fails += check("circle inertia", near(physics::inertia(&w7, ci), 6.0, 1.0e-9), to_string(physics::inertia(&w7, ci)));
+
+  // 7. convex polygon rests on the floor without sinking
+  var w8 = physics::new(0.0, 10.0);
+  physics::add_static_box(&mut w8, 0.0, 10.0, 40.0, 1.0);
+  var tri: Vec<float64> = Vec::new();
+  tri.push(-1.0); tri.push(0.5);
+  tri.push(1.0); tri.push(0.5);
+  tri.push(0.0); tri.push(-0.5);
+  let poly = physics::add_polygon(&mut w8, 0.0, 3.0, &tri, 1.0);
+  i = 0;
+  while i < 300 { physics::step(&mut w8, 1.0 / 60.0); i += 1; }
+  fails += check("polygon rests on the floor", near(max_vertex_y(&w8, poly), 9.5, 0.03), "lowest vertex " + to_string(max_vertex_y(&w8, poly)));
+
+  // 8. a stack of six boxes stays put and goes to sleep
+  var w9 = physics::new(0.0, 10.0);
+  physics::add_static_box(&mut w9, 0.0, 10.0, 40.0, 1.0);
+  var ids: Vec<int64> = Vec::new();
+  i = 0;
+  while i < 6 {
+    ids.push(physics::add_box(&mut w9, 0.0, 9.0 - (i as float64), 1.0, 1.0, 1.0));
+    i += 1;
+  }
+  i = 0;
+  while i < 300 { physics::step(&mut w9, 1.0 / 60.0); i += 1; }
+  fails += check("stack holds", near(physics::y(&w9, ids[5]), 4.0, 0.02), "top " + to_string(physics::y(&w9, ids[5])));
+  fails += check("stack sleeps", physics::sleeping_bodies(&w9) == 6, "sleeping " + to_string(physics::sleeping_bodies(&w9)));
+
+  // 9. the same run twice gives the same numbers, bit for bit
+  var w10 = physics::new(0.0, 9.8);
+  physics::add_static_box(&mut w10, 0.0, 10.0, 40.0, 1.0);
+  let d1 = physics::add_box(&mut w10, -0.2, 0.0, 0.8, 0.8, 1.0);
+  let d2 = physics::add_circle(&mut w10, 0.3, 1.0, 0.4, 1.0);
+  physics::set_velocity(&mut w10, d2, 1.3, -2.0);
+  var w11 = physics::new(0.0, 9.8);
+  physics::add_static_box(&mut w11, 0.0, 10.0, 40.0, 1.0);
+  let e1 = physics::add_box(&mut w11, -0.2, 0.0, 0.8, 0.8, 1.0);
+  let e2 = physics::add_circle(&mut w11, 0.3, 1.0, 0.4, 1.0);
+  physics::set_velocity(&mut w11, e2, 1.3, -2.0);
+  i = 0;
+  while i < 200 { physics::step(&mut w10, 1.0 / 60.0); physics::step(&mut w11, 1.0 / 60.0); i += 1; }
+  let same = physics::x(&w10, d1) == physics::x(&w11, e1)
+    && physics::y(&w10, d1) == physics::y(&w11, e1)
+    && physics::angle(&w10, d1) == physics::angle(&w11, e1)
+    && physics::x(&w10, d2) == physics::x(&w11, e2)
+    && physics::y(&w10, d2) == physics::y(&w11, e2);
+  fails += check("determinism bit for bit", same, "x " + to_string(physics::x(&w10, d1)));
+
+  // 10. the fixed timestep runs the same steps as an explicit loop
+  var w12 = physics::new(0.0, 9.8);
+  let f1 = physics::add_circle(&mut w12, 0.0, 0.0, 0.5, 1.0);
+  var w13 = physics::new(0.0, 9.8);
+  let f2 = physics::add_circle(&mut w13, 0.0, 0.0, 0.5, 1.0);
+  i = 0;
+  while i < 120 { physics::step(&mut w12, 1.0 / 60.0); i += 1; }
+  i = 0;
+  var frames: int64 = 0;
+  while i < 120 { frames += physics::step_frame(&mut w13, 1.0 / 60.0); i += 1; }
+  fails += check("fixed timestep matches", physics::y(&w12, f1) == physics::y(&w13, f2) && frames == 120, "frames " + to_string(frames) + " y " + to_string(physics::y(&w13, f2)));
+  fails += check("alpha after exact frames", near(physics::alpha(&w13), 0.0, 1.0e-12), to_string(physics::alpha(&w13)));
+
+  // 11. bad input is refused and changes nothing
+  var w14 = physics::new(0.0, 10.0);
+  let nan = 0.0 / 0.0;
+  let inf = 1.0 / 0.0;
+  let r1 = physics::add_circle(&mut w14, nan, 0.0, 1.0, 1.0);
+  let r2 = physics::add_box(&mut w14, 0.0, 0.0, -1.0, 1.0, 1.0);
+  let r3 = physics::add_circle(&mut w14, 0.0, 0.0, 1.0, nan);
+  let r4 = physics::add_circle(&mut w14, 0.0, 0.0, inf, 1.0);
+  var two: Vec<float64> = Vec::new();
+  two.push(0.0); two.push(0.0);
+  two.push(1.0); two.push(0.0);
+  let r5 = physics::add_polygon(&mut w14, 0.0, 0.0, &two, 1.0);
+  fails += check("bad input refused", r1 == -1 && r2 == -1 && r3 == -1 && r4 == -1 && r5 == -1, to_string(r1) + " " + to_string(r2) + " " + to_string(r3) + " " + to_string(r4) + " " + to_string(r5));
+  let s1 = physics::step(&mut w14, 0.0);
+  let s2 = physics::step(&mut w14, -1.0);
+  let s3 = physics::step(&mut w14, nan);
+  fails += check("bad step refused", !s1 && !s2 && !s3, "ok");
+  let st = physics::add_static_box(&mut w14, 0.0, 0.0, 1.0, 1.0);
+  fails += check("static refuses velocity", !physics::set_velocity(&mut w14, st, 1.0, 0.0), "ok");
+  fails += check("unknown id refused", !physics::is_alive(&w14, 99) && physics::x(&w14, 99) == 0.0, "ok");
+
+  // 12. broadphase does not look at every pair: a spread-out field of 400 bodies
+  var w15 = physics::new(0.0, 0.0);
+  i = 0;
+  while i < 400 {
+    let gx = ((i % 20) as float64) * 5.0;
+    let gy = ((i / 20) as float64) * 5.0;
+    physics::add_circle(&mut w15, gx, gy, 0.4, 1.0);
+    i += 1;
+  }
+  physics::step(&mut w15, 1.0 / 60.0);
+  fails += check("broadphase is not n squared", physics::broadphase_pairs(&w15) < 400, "pairs " + to_string(physics::broadphase_pairs(&w15)));
+
+  print("FAILS " + to_string(fails));
+}

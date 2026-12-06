@@ -1,8 +1,8 @@
 # Mini game example
 
-`examples/game/` has a small game that uses scene, collide, physics2d, particles, tween and gamepad together.
+`examples/game/` has a small game that uses scene, collide, physics, particles, tween and gamepad together.
 
-- `mini_core.ruu`: the game logic, no externs. A player box on a floor between two walls (physics2d), coins that fall (collide finds the catch, a scene node per coin and for the player), a particle burst per catch, a tween that pulses the score. `step(&mut g, dt, stick_x, jump)` advances one frame.
+- `mini_core.ruu`: the game logic, no externs. A player box on a floor between two walls (physics), coins that fall (collide finds the catch, a scene node per coin and for the player), a particle burst per catch, a tween that pulses the score. `step(&mut g, dt, stick_x, jump)` advances one frame.
 - `mini_game_headless.ruu`: a fixed 1/60 s fake clock and scripted input for 480 frames; prints a line every 30 frames and `final score 12 frames 480`. It has no externs, so interpreter, js, llvm and wasm print the same bytes.
 - `mini_game.ruu`: the browser main (`ruu build --backend=js --target=html`). Canvas 320 x 200, `canvas::request_frame` each frame (it is single shot, so the frame callback requests the next one), stick 0 of the first gamepad (dead zone 0.15) to move, button 0 to jump, frame time clamped to 0.05 s. It uses `extern "js"` through canvas and gamepad, so llvm refuses to build it and a wasm build needs the html host.
 

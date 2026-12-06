@@ -763,7 +763,7 @@ this list is the map, so a module is findable from here.
 - `kittext`: text metrics and text runs for kit, by dependency injection. (docs/KIT.md)
 - `kittext_gpu`: Android-side adapter that plugs the real text stack into kit. (docs/KIT.md)
 - `particles`: a deterministic 2D particle system in plain Ruu. (docs/GAME_PARTICLES.md)
-- `physics2d`: a small 2D rigid-body world in plain Ruu: circles and axis-aligned boxes that move and collide, no rotation. (docs/GAME_PHYSICS2D.md)
+- `physics`: a full 2D rigid-body engine in plain Ruu: circles, boxes and convex polygons, a sweep-and-prune broadphase, contact manifolds, a sequential-impulse solver with friction, warm starting and restitution, distance/revolute/prismatic/weld joints with limits and motors, CCD, sleeping and a fixed timestep. (docs/GAME_PHYSICS.md)
 - `reactive`: signals and effects with automatic dependency tracking, written in Ruu. (docs/SITE.md)
 - `scene`: a 2D scene graph in plain Ruu. (docs/GAME_SCENE.md)
 - `sound`: real sound-file playback (wav/ogg/mp3 and anything else the platform decodes) for programs built with `ruu ... (docs/GAME_WEBHOST.md)

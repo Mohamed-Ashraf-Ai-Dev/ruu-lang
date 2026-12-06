@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // Mini game for the browser: a player on a floor catches falling coins.
-// Logic is in mini_core.ruu (scene, collide, physics2d, particles, tween). This file reads input,
+// Logic is in mini_core.ruu (scene, collide, physics, particles, tween). This file reads input,
 // drives the frames with canvas::request_frame and draws.
 //   Move: gamepad stick 0 (dead zone 0.15), arrow keys or A/D, or the on-screen buttons.
 //   Jump: gamepad button 0, space or W or the up arrow, or the on-screen button.

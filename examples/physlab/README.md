@@ -1,7 +1,7 @@
 # PhysLab (Ruu)
 
 Five live physics experiments on a CPU canvas (360x640 logical, integer-upscaled to the screen):
-projectile motion, pendulum (RK4), spring-mass, orbit (gravity, Verlet) and collisions (physics2d).
+projectile motion, pendulum (RK4), spring-mass, orbit (gravity, Verlet) and collisions (physics).
 Drag the pendulum bob / spring block, tap the stage in COLLISIONS to drop balls, +/- change parameters.
 
 ## Build the APK
