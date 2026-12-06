@@ -130,6 +130,18 @@ fi
 # while asserting nothing about this work. The link scheme is read out of the installed manifest:
 # only examples/android-lifecycle declares it.
 PKG_DUMP=$("$ADB" shell dumpsys package "$PKG" 2>/dev/null | tr -d '\r')
+# Two different wrongs, and they need different answers. A run pointed at ANOTHER lane's package has
+# nothing to assert here and must not go red: the job installs one APK and hands the same package to
+# every device script. A run pointed at OUR package whose APK does not declare our scheme is a wiring
+# defect in the job, and that one stays red - a skip there reads as "not applicable" and the lane
+# reports success having tested nothing.
+if [ "$PKG" != "$EXPECT_PKG" ] && ! printf '%s' "$PKG_DUMP" | grep -Eqi "Scheme: \"?$EXPECT_SCHEME\"?"; then
+  skip "$PKG does not declare the $EXPECT_SCHEME:// link scheme"
+  skip "nothing asserted; run this job with device-test-example: examples/android-lifecycle"
+  printf '%s' "$PKG_DUMP" > "$SHOTS/package-dump.txt"
+  say "== result: $PASSES passed, $FAILS failed, $SKIPS skipped, $UNPROVEN unproven (not passes; see == unproven)"
+  exit 0
+fi
 # dumpsys prints the value quoted (Scheme: "ruudemo"); accept both spellings.
 if ! printf '%s' "$PKG_DUMP" | grep -Eqi "Scheme: \"?$EXPECT_SCHEME\"?"; then
   say "FAIL: $PKG does not declare the $EXPECT_SCHEME:// link scheme, so it is not examples/android-lifecycle"

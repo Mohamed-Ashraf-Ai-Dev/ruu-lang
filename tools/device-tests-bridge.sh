@@ -341,7 +341,9 @@ start_app() { # start_app [extra...]: an idle app, not program mode
 # already up, `am start` delivered onNewIntent to a live activity and autoMode() never re-read the
 # stage, so no program started. start_app force-stops first, so every launch is a fresh process that
 # does read its stage. The program lane does its own force-stop and its own `--es ruu_mode program`.
-start_app_idle() { start_app; } # start_app is the idle launch now; kept so the call site reads the same
+start_app_idle() { # kept as the name the version check calls; start_app is the idle launch now
+  start_app
+}
 
 # ---- what this run is testing ------------------------------------------------------------
 
