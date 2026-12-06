@@ -2814,7 +2814,7 @@ function requireVendor(ll, opts, target) {
   const usesGfxFb = /\bcall\s[^\n]*@ruu_gfx_fb_/.test(ll);
   if (usesGfxFb && !(target && target.kind === 'android') && !(opts.link ?? []).length) {
     throw new UnsupportedByBackend('llvm', null,
-      'this program draws through gfx::, and the framebuffer it draws into is not part of the runtime for this target: pass --link=<libshimenv.a> built from fb/shim_env.c (zig cc -O2 -mcpu=baseline -c fb/shim_env.c && ar rcs libshimenv.a shim_env.o), or set RUU_SHIMENV, which the kit suites do. A program that does not touch gfx:: needs neither.');
+      'this program draws through gfx::, and the framebuffer it draws into is not part of the runtime for this target: pass --link=<libshimenv.a> built from fb/shim_env.c (zig cc -O2 -mcpu=baseline -c fb/shim_env.c && ar rcs libshimenv.a shim_env.o). A program that does not touch gfx:: needs neither.');
   }
 }
 function crossEmit(zig, ll, target, opts, prof) {
