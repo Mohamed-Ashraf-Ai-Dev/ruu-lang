@@ -34,6 +34,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/zig"
           curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
           tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          # Verify the toolchain that arrived, here, before anything uses it: a release is the one
+          # place a wrong zig matters most, and ci.yml has checked its version all along while this
+          # job only checked that curl succeeded.
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "0.17.1" ]; then
+            echo "::error::ZIG_URL installed zig $v, but this job pins 0.17.1" >&2
+            exit 1
+          fi
+          echo "zig $v"
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
       - name: The tag matches package.json
