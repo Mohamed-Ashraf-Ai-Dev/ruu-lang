@@ -907,6 +907,18 @@ jobs:
           fi
           echo "kvm is present and writable"
 
+      # The KVM node is crw-rw---- root:kvm, so a job whose user is not in the kvm group cannot open
+      # it. That is what the emulator action's own detection hit on the first device run: it tried,
+      # failed, concluded "no hardware acceleration", and launched with -accel off, which emulator
+      # 37 refuses outright. This is the rule the action's docs prescribe for GitHub runners.
+      - name: Enable KVM group perms
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
       - uses: actions/download-artifact@v4
         with:
           name: android-examples-apks
@@ -951,6 +963,28 @@ jobs:
           echo "apk=$apk" >> "$GITHUB_OUTPUT"
           echo "pkg=$pkg" >> "$GITHUB_OUTPUT"
           echo "installing $(basename "$apk") as package $pkg"
+
+      # Assert the accelerator works before booting, so a failure names its cause in one line
+      # instead of arriving as a 600-second "Timeout waiting for emulator to boot".
+      - name: The emulator can accelerate
+        run: |
+          set -euo pipefail
+          emu=$(command -v emulator || true)
+          if [ -z "$emu" ]; then
+            for c in "${ANDROID_HOME:-}/emulator/emulator" "${ANDROID_SDK_ROOT:-}/emulator/emulator" /usr/local/lib/android/sdk/emulator/emulator; do
+              if [ -x "$c" ]; then emu="$c"; break; fi
+            done
+          fi
+          if [ -z "$emu" ]; then
+            echo "::warning::no emulator binary on this runner yet (the action installs one); skipping the accelerator check, the KVM gate and the udev rule above are what this run has"
+            exit 0
+          fi
+          out=$("$emu" -accel-check 2>&1) || true
+          echo "$out"
+          if ! printf '%s' "$out" | grep -q "is installed and usable"; then
+            echo "::error::the emulator reports no usable accelerator, so the boot step would launch with -accel off and time out; its output is above"
+            exit 1
+          fi
 
       - name: Boot the emulator, install, launch, run the device scripts
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d  # v2.38.0
