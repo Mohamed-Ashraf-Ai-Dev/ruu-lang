@@ -60,8 +60,10 @@ fn main() {
   meets - body id, world hit point, surface normal and the fraction along the segment - or nothing,
   with `no_ray()` as the value a `??` fallback gives. The broadphase is the segment against each
   body's box (`collide::segment_aabb`), and a body whose box the ray enters later than the best hit
-  so far is skipped before any per-edge work. A ray that starts inside a shape does not report it,
-  and static, kinematic and sleeping bodies are all hittable. It is a query against the shapes
+  so far is skipped before any per-edge work. A ray that starts inside a shape does not report that
+  shape - the query answers "the first surface this ray meets from outside" - so a ray fired from a
+  body's own centre comes back empty and must be started just outside the body. Static, kinematic
+  and sleeping bodies are all hittable. It is a query against the shapes
   where the last step left them: it does not sweep, so a body moving fast within a step is still
   where that step put it. Cost on a 400-body field, 2,000 rays, 878 hits: js 281 us per ray, llvm
   35 us, wasm 37 us, which is 0.70 / 0.087 / 0.091 us per body tested. The first version of the
