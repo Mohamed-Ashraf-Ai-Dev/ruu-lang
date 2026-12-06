@@ -42,6 +42,47 @@ SHOTS=${SHOTS_DIR:-shots}
 mkdir -p "$SHOTS"
 FAILED=0
 
+# WHICH APK A STAGE RUNS. The package is the name the stage installs and launches, so the file is
+# the one the build wrote for that package. Nothing here matches a fragment of a file name: a
+# fragment is a copy of a name, and a copy drifts. ccabdbcb renamed dev.ruu.img0 to dev.ruu.image
+# in the workflow and left `out/*img0*.apk` in this file, so the image stage printed "no
+# android-image APK in out/: the image stage did not run" on run 47708670767 - a run that had just
+# built out/dev.ruu.image-debug.apk and passed the ABI gate on it. The stage had run; the copy of
+# the name had not.
+apk_package() {                    # apk_package <file> -> the package its manifest declares
+  local aapt
+  for aapt in "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/*/aapt2; do
+    [ -x "$aapt" ] || continue
+    "$aapt" dump badging "$1" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1
+    return 0
+  done
+  return 0
+}
+
+apk_for() {                        # apk_for <package> -> path, or nothing
+  local pkg=$1 apk a
+  for apk in "out/$pkg-debug.apk" "out/$pkg.apk" out/"$pkg"-*.apk; do
+    [ -f "$apk" ] && { printf '%s\n' "$apk"; return 0; }
+  done
+  # The build may name the file something this file cannot predict. Ask the APKs which package
+  # they carry instead of trusting their names.
+  for a in out/*.apk; do
+    [ -f "$a" ] || continue
+    if [ "$(apk_package "$a")" = "$pkg" ]; then printf '%s\n' "$a"; return 0; fi
+  done
+  return 1
+}
+
+apk_or_fail() {                    # apk_or_fail <stage> <package> -> path, or 1 having said why
+  local apk
+  if apk=$(apk_for "$2") && [ -n "$apk" ]; then printf '%s\n' "$apk"; return 0; fi
+  echo "::error::no APK for the $1 stage (package $2) in out/: nothing there carries that package under any name" | tee -a "$SHOTS/taps.txt"
+  # What it saw, so the message cannot be false the way "the image stage did not run" was.
+  { echo "out/ holds:"; ls -l out 2>/dev/null | sed 's/^/  /'; } | tee -a "$SHOTS/taps.txt"
+  FAILED=1
+  return 1
+}
+
 # The input service is not registered the instant the emulator reports itself booted, and every
 # `adb shell input ...` in that window dies with ServiceNotFoundException (a run was lost to it
 # before a single screenshot was taken). Wait for the service, then retry each input call.
@@ -117,8 +158,10 @@ install_strict() {
   adb shell dumpsys package "$pkg" 2>/dev/null | grep -E "versionCode|versionName|lastUpdateTime" | head -3 | tee -a "$SHOTS/install.txt"
 }
 
-install_strict "$(ls out/*kitdemo*.apk | head -1)" dev.ruu.kitdemo
-install_strict "$(ls out/*gpu2*.apk | head -1)" dev.ruu.gpu2
+APK_KIT=$(apk_or_fail kit dev.ruu.kitdemo) || APK_KIT=
+[ -n "$APK_KIT" ] && install_strict "$APK_KIT" dev.ruu.kitdemo
+APK_GPU=$(apk_or_fail gpu dev.ruu.gpu2) || APK_GPU=
+[ -n "$APK_GPU" ] && install_strict "$APK_GPU" dev.ruu.gpu2
 
 # What is actually installed, as opposed to what we think we installed.
 {
@@ -326,12 +369,7 @@ run_app dev.ruu.gpu2 gpu 90
 
 image_stage() {
   local apk
-  apk=$(ls out/*img0*.apk 2>/dev/null | head -1)
-  if [ -z "$apk" ]; then
-    echo "::error::no android-image APK in out/: the image stage did not run" | tee -a "$SHOTS/taps.txt"
-    FAILED=1
-    return 1
-  fi
+  apk=$(apk_or_fail image dev.ruu.image) || return 1
   install_strict "$apk" dev.ruu.image
   launch dev.ruu.image
   # The program prints its decode status and the canvas checksum, and print reaches logcat on a
@@ -351,12 +389,7 @@ image_stage() {
 
 sound_stage() {
   local apk dumps
-  apk=$(ls out/*snd0*.apk 2>/dev/null | head -1)
-  if [ -z "$apk" ]; then
-    echo "::error::no android-sound APK in out/: the sound stage did not run" | tee -a "$SHOTS/taps.txt"
-    FAILED=1
-    return 1
-  fi
+  apk=$(apk_or_fail sound dev.ruu.snd0) || return 1
   install_strict "$apk" dev.ruu.snd0
   dumps="$SHOTS/sound-media.txt"
   launch dev.ruu.snd0
@@ -414,15 +447,16 @@ sound_stage
 # stage runs the round trip on the device and fails the run unless it prints the PASS line.
 sqlite_stage() {
   local apk
-  apk=$(ls out/*sqlite*.apk 2>/dev/null | head -1)
+  apk=$(apk_for dev.ruu.sqlite || true)
   if [ -z "$apk" ] && command -v node >/dev/null 2>&1; then
     echo "== build the sqlite demo" | tee -a "$SHOTS/taps.txt"
     node bin/ruu.js build android tests/sqlite/roundtrip.ruu --package=dev.ruu.sqlite \
       --name="Ruu SQLite" --version-code=1 --out=out >>"$SHOTS/sqlite-build.txt" 2>&1 || true
-    apk=$(ls out/*sqlite*.apk 2>/dev/null | head -1)
+    apk=$(apk_for dev.ruu.sqlite || true)
   fi
   if [ -z "$apk" ]; then
     echo "::error::no sqlite APK in out/ and it could not be built: the device sqlite check did not run" | tee -a "$SHOTS/taps.txt"
+    { echo "out/ holds:"; ls -l out 2>/dev/null | sed 's/^/  /'; } | tee -a "$SHOTS/taps.txt"
     FAILED=1
     return 1
   fi
@@ -493,7 +527,7 @@ menu_stage() {
   # A normal build opens straight into the program and has no gate to check. The menu pass needs
   # an APK built with --report-gate, so say so plainly instead of reporting a missing button.
   local gapk
-  gapk=$(ls out/*"${pkg##*.}"*.apk 2>/dev/null | head -1)
+  gapk=$(apk_for "$pkg" || true)
   if [ -n "$gapk" ] && ! unzip -Z1 "$gapk" 2>/dev/null | grep -qx 'assets/ruu_gate'; then
     echo "::error::menu: $gapk was built without --report-gate, so it opens into the program and has no gate to check: add --report-gate to the build of $pkg" | tee -a "$SHOTS/taps.txt"
     FAILED=1
