@@ -575,6 +575,10 @@ export async function buildAndroid(opts) {
       }
       throw e;
     }
+    // What the backend could not include, said out loud in the build's own output: a tree with a
+    // half-built vendor directory produces a smaller library and a working APK, which is the kind of
+    // difference nobody finds until something text-shaped fails on a device.
+    for (const w of artifact.warnings ?? []) log?.(`warning: ${w}`);
     const soFile = artifact.files.find((f) => f.path.endsWith('.so'));
     if (!soFile) throw new Error(`llvm backend did not produce a .so for ${target}`);
     // Emulated TLS leaves an undefined __emutls_get_address in the .so; Android's linker then refuses
