@@ -492,11 +492,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   private long lastEventTime() { return android.os.SystemClock.uptimeMillis(); }
   private void evt(String svc, String payload) {
     try {
-      String old = readFile("chan_evt.txt");
-      evtSeq++;
-      atomicWrite("chan_evt.txt", old + evtSeq + " " + svc + " " + payload + "\n");
+      // Locked: the channel thread serves the services that emit events (share, pick, saved) while
+      // the window's touch listener emits ptouch on the UI thread. The read-modify-write below lost
+      // whichever line the other thread appended in between.
+      synchronized (evtLock) {
+        String old = readFile("chan_evt.txt");
+        evtSeq++;
+        atomicWrite("chan_evt.txt", old + evtSeq + " " + svc + " " + payload + "\n");
+      }
     } catch (Throwable ignored) { }
   }
+  private final Object evtLock = new Object();
 
   // Every service name handleChan answers. The version reply carries this list: a run that expects
   // work_list and does not find it here is talking to a build that predates it.
@@ -1491,37 +1497,38 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       // "on" | "off" | "state". The camera's flash as a torch, without opening a camera session:
       // setTorchMode is the platform's own switch for exactly this, and a phone with no flash
       // answers no_flash instead of pretending to have turned something on.
-      String cmd = rest.trim();
-      try {
-        android.hardware.camera2.CameraManager cm = (android.hardware.camera2.CameraManager) getSystemService(CAMERA_SERVICE);
-        if (cm == null) { atomicWrite("chan_resp.txt", id + " error no_camera_service"); return; }
-        String flash = null;
-        String[] ids = cm.getCameraIdList();
-        for (int i = 0; i < ids.length && flash == null; i++) {
-          Boolean has = cm.getCameraCharacteristics(ids[i]).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE);
-          if (has != null && has.booleanValue()) flash = ids[i];
-        }
-        if (flash == null) { atomicWrite("chan_resp.txt", id + " error no_flash"); return; }
-        if (cmd.equals("state")) {
-          atomicWrite("chan_resp.txt", id + " ok " + (torchOn ? "on" : "off"));
-          return;
-        }
-        final boolean on = cmd.equals("on");
-        final String camId = flash;
-        if (on && checkSelfPermission("android.permission.CAMERA") != PackageManager.PERMISSION_GRANTED) {
-          atomicWrite("chan_resp.txt", id + " error perm_denied");
-          return;
-        }
-        runOnUiThread(() -> {
-          String out;
-          try {
-            cm.setTorchMode(camId, on);
-            torchOn = on;
-            out = id + " ok " + (on ? "on" : "off");
-          } catch (Throwable t) { out = id + " error " + reason(t); }
-          atomicWrite("chan_resp.txt", out);
-        });
-      } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      //
+      // On its own thread: getCameraCharacteristics talks to the camera service, and on a cold
+      // emulator it takes longer than the caller's bound. Run from the channel thread it answered
+      // "timeout" and, worse, held every other service behind it.
+      final String cmd = rest.trim();
+      new Thread(() -> {
+        String out;
+        try {
+          android.hardware.camera2.CameraManager cm = (android.hardware.camera2.CameraManager) getSystemService(CAMERA_SERVICE);
+          if (cm == null) { atomicWrite("chan_resp.txt", id + " error no_camera_service"); return; }
+          String flash = null;
+          String[] ids = cm.getCameraIdList();
+          for (int i = 0; i < ids.length && flash == null; i++) {
+            Boolean has = cm.getCameraCharacteristics(ids[i]).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE);
+            if (has != null && has.booleanValue()) flash = ids[i];
+          }
+          if (flash == null) { atomicWrite("chan_resp.txt", id + " error no_flash"); return; }
+          if (cmd.equals("state")) {
+            atomicWrite("chan_resp.txt", id + " ok " + (torchOn ? "on" : "off"));
+            return;
+          }
+          final boolean on = cmd.equals("on");
+          if (on && checkSelfPermission("android.permission.CAMERA") != PackageManager.PERMISSION_GRANTED) {
+            atomicWrite("chan_resp.txt", id + " error perm_denied");
+            return;
+          }
+          cm.setTorchMode(flash, on);
+          torchOn = on;
+          out = id + " ok " + (on ? "on" : "off");
+        } catch (Throwable t) { out = id + " error " + reason(t); }
+        atomicWrite("chan_resp.txt", out);
+      }, "ruu-torch").start();
       return;
     }
     if (svc.equals("immersive")) {
@@ -1569,13 +1576,21 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       else if (cmd.equals("prev")) key = android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS;
       else if (cmd.equals("stop")) key = android.view.KeyEvent.KEYCODE_MEDIA_STOP;
       else { atomicWrite("chan_resp.txt", id + " error bad_arg media " + cmd); return; }
-      try {
-        android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
-        if (am == null) { atomicWrite("chan_resp.txt", id + " error no_audio_service"); return; }
-        am.dispatchMediaKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, key));
-        am.dispatchMediaKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, key));
-        atomicWrite("chan_resp.txt", id + " ok dispatched " + cmd);
-      } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      // Dispatch on its own thread: dispatchMediaKeyEvent is a call into the media session
+      // service, and on an emulator with no player it blocks for seconds. On the channel thread it
+      // answered "timeout" and held every later call behind it.
+      final int mediaKey = key;
+      new Thread(() -> {
+        String out;
+        try {
+          android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+          if (am == null) { atomicWrite("chan_resp.txt", id + " error no_audio_service"); return; }
+          am.dispatchMediaKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, mediaKey));
+          am.dispatchMediaKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, mediaKey));
+          out = id + " ok dispatched " + cmd;
+        } catch (Throwable t) { out = id + " error " + reason(t); }
+        atomicWrite("chan_resp.txt", out);
+      }, "ruu-media").start();
       return;
     }
     if (svc.equals("jobsvc")) {
@@ -2523,6 +2538,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     // so the write went to a relative path and was dropped: a cold-start link never reached the
     // program, and back.txt only appeared later, once onBackPressed had run.
     atomicWrite("back.txt", "0");
+    // chan_evt.txt has to exist before the program's first poll. The wrapper used to create it with
+    // its first event, so on a fresh install the program's first read failed, nothing was
+    // baselined, and the next read - now holding the down of the first gesture - looked like a
+    // previous session's log and was thrown away. The pointer list stayed empty and touch::count()
+    // answered 0 for a whole gesture: run 47621934182's lifecycle lane, eight lines of
+    // "pointer-events=3 count=0" and one "touch::count() never reported 1".
+    if (!new java.io.File(dir, "chan_evt.txt").exists()) atomicWrite("chan_evt.txt", "");
     try {
       Uri launch = getIntent() == null ? null : getIntent().getData();
       if (launch != null) { linkSeq = 1; atomicWrite("link.txt", "1 " + launch); }
@@ -2699,6 +2721,21 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       return true;
     });
     startSfxQueue();
+    // The channel is served from its own thread, not the UI thread. The poll used to run on the UI
+    // thread, so anything slow on that thread - the first frames on a software-rendered emulator,
+    // a framework call inside a service - stalled every channel call, and a program's first calls
+    // after launch timed out while the app was still drawing. Run 47621934182: "ruu_side: back_take
+    // on (the wrapper did not answer in time)" two seconds after the program started, on a build
+    // that answered camera_open immediately afterwards. Every handler inside handleChan that
+    // touches a view already posts to the UI thread, so the loop itself can live here.
+    Thread chanThread = new Thread(() -> {
+      while (true) {
+        try { handleChan(); } catch (Throwable t) { handlerCrash("chan", t); }
+        try { Thread.sleep(150); } catch (Throwable e) { return; }
+      }
+    }, "ruu-chan");
+    chanThread.setDaemon(true);
+    chanThread.start();
     handler.postDelayed(new Runnable() {
       public void run() {
         // Each handler is caught on its own. A service that throws used to take the whole loop with
@@ -2708,7 +2745,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         try { handleHttp(); } catch (Throwable t) { handlerCrash("http", t); }
         try { handleSnd(); } catch (Throwable t) { handlerCrash("snd", t); }
         try { handleKbd(); } catch (Throwable t) { handlerCrash("kbd", t); }
-        try { handleChan(); } catch (Throwable t) { handlerCrash("chan", t); }
         handler.postDelayed(this, 150);
       }
     }, 400);

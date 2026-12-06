@@ -837,6 +837,14 @@ pub fn vibrate_stop() -> Result<bool> {
 var last_seq: int64 = -1;
 var evt_ready: bool = false;
 var evt_start: int64 = -1;
+// True once a fill found no chan_evt.txt at all. The wrapper creates that file with its first
+// event, so a program that starts on a fresh install looks before the file exists: the read fails,
+// nothing is baselined, and the next successful read is the first event of this very session. Read
+// without this flag it is a file with no restart in it, which is what a previous session's log
+// looks like, so the first event of the session - the down of the first gesture - was baselined
+// away and never delivered: the pointer list stayed empty and touch::count() answered zero for
+// every event of a gesture whose every other line arrived.
+var evt_no_file: bool = false;
 
 // Where this session's events begin in the file: one past the last place the sequence restarts, or
 // -1 when the file has no restart in it and is therefore one session's log end to end.
@@ -969,13 +977,15 @@ fn evt_fill() -> bool {
     Err(e) => { return false; }
     Ok(dir) => {
       match fs::read_text(dir + "/chan_evt.txt") {
-        Err(e) => { return false; }
+        Err(e) => { evt_no_file = true; return false; }
         Ok(t) => {
           let st = session_start(t);
           if !evt_ready {
             evt_ready = true;
             evt_start = st;
-            if st >= 0 { last_seq = -1; } else { last_seq = evt_max(t); }
+            // A file that did not exist when this program first looked was written by this
+            // session, so its first line is news and not history.
+            if st >= 0 || evt_no_file { last_seq = -1; } else { last_seq = evt_max(t); }
           } else if st != evt_start {
             // a new activity start: the wrapper began numbering again
             evt_start = st;
