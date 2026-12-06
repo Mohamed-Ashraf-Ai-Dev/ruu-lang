@@ -1,0 +1,112 @@
+// A struct field built by the callee: what the block costs per iteration, and which path the field
+// took. The fixtures live in tests/leak-struct-fields/ and the record with the rules and the
+// residuals is that directory's README.md.
+//
+// Why these numbers and not "zero": a string literal is a pointer into the program's own data
+// (`@.str`), so a string field owns no block and this backend must never free one. str_path and
+// share therefore stay at 2.00 blocks / 48.00 B per iteration and that is the correct answer, not a
+// missed case: str_path's value is a concat the compiler folds to a static string, and share's
+// value is a parameter that the caller also owns. Freeing either would be a free of read-only data
+// or a double free. Do not "fix" those two rows. nest is 1 block of 8 B because the recursion into
+// the nested field returns an empty sub-list; when that is fixed, change the number here on purpose.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync, execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const fixtures = join(root, 'tests/leak-struct-fields');
+const have = (cmd) => { try { execFileSync(cmd, ['--version'], { stdio: 'ignore' }); return true; } catch { return false; } };
+const zigOk = (() => { try { execFileSync(process.env.RUU_ZIG || 'zig', ['version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
+const skip = !zigOk || !have('cc') ? 'needs zig and a C compiler for the allocation counter' : false;
+
+const dirs = [];
+const tempDir = () => { const d = mkdtempSync(join(tmpdir(), 'ruu-leak-struct-')); dirs.push(d); return d; };
+test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+
+function shim() {
+  const d = tempDir();
+  const so = join(d, 'mtrack_live.so');
+  const r = spawnSync('cc', ['-shared', '-fPIC', '-O2', '-o', so, join(root, 'tools/leak/mtrack_live.c'), '-ldl'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  return so;
+}
+
+// One build, one run: the live blocks and requested bytes at exit.
+function build(name, iterations, so) {
+  const src = readFileSync(join(fixtures, `${name}.ruu`), 'utf8');
+  const d = tempDir();
+  const file = join(d, 'main.ruu');
+  writeFileSync(file, src.replace('i < 2000', `i < ${iterations}`));
+  const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', file, '--backend=llvm', `--out=${join(d, 'out')}`], { encoding: 'utf8' });
+  assert.equal(b.status, 0, `${name}: ${b.stdout}${b.stderr}`);
+  const r = spawnSync(join(d, 'out/program'), [], { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: so } });
+  assert.equal(r.status, 0, `${name} crashed: ${r.stdout}${r.stderr}`);
+  const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
+  assert.ok(m, `${name}: no counter line: ${r.stderr}`);
+  return { blocks: Number(m[1]), bytes: Number(m[2]) };
+}
+
+function perIteration(name, so) {
+  const a = build(name, 2000, so), b = build(name, 4000, so);
+  return { blocks: (b.blocks - a.blocks) / 2000, bytes: (b.bytes - a.bytes) / 2000 };
+}
+
+test('a struct field built by the callee costs what the record says per iteration', { skip, timeout: 600000 }, () => {
+  const so = shim();
+  const expected = {
+    scalars: { blocks: 0, bytes: 0 },   // control: two int32 fields
+    str_lit: { blocks: 0, bytes: 0 },   // a literal is read-only data; nothing to free, block freed
+    vec_path: { blocks: 0, bytes: 0 },  // a Vec the callee bound once to Vec::new()
+    nest: { blocks: 1, bytes: 8 },      // residual: the inner struct's own block still leaks
+    str_path: { blocks: 2, bytes: 48 }, // no rule: a concat folded to a static string
+    share: { blocks: 2, bytes: 48 },    // no rule: the field takes a parameter the caller owns
+  };
+  for (const [name, want] of Object.entries(expected)) {
+    const got = perIteration(name, so);
+    assert.equal(got.blocks.toFixed(2), want.blocks.toFixed(2), `${name}: blocks per iteration ${got.blocks} want ${want.blocks}`);
+    assert.equal(got.bytes.toFixed(2), want.bytes.toFixed(2), `${name}: bytes per iteration ${got.bytes} want ${want.bytes}`);
+  }
+});
+
+// The numbers above would also be satisfied by a compiler that freed nothing and never allocated:
+// what proves the fix is the path the field took, printed from inside the decision.
+test('the free path is taken for a literal field and a Vec path, and refused for the two that have no rule', { skip, timeout: 600000 }, () => {
+  const decisions = (name) => {
+    const d = tempDir();
+    const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', join(fixtures, `${name}.ruu`), '--backend=llvm', '--emit-ir', `--out=${join(d, 'out')}`],
+      { encoding: 'utf8', env: { ...process.env, RUU_DBG_FIELD: '1' } });
+    assert.equal(b.status, 0, `${name}: ${b.stdout}${b.stderr}`);
+    return b.stderr.split('\n').filter((l) => l.startsWith('[structfree]')).join('\n');
+  };
+  for (const name of ['str_lit', 'vec_path', 'nest', 'scalars']) {
+    assert.match(decisions(name), /free=true/, `${name}: the struct free was not taken:\n${decisions(name)}`);
+  }
+  for (const name of ['str_path', 'share']) {
+    const d = decisions(name);
+    assert.match(d, /free=false/, `${name}: the free must stay refused`);
+    assert.doesNotMatch(d, /free=true/, `${name}: a free was taken where no rule exists`);
+  }
+});
+
+// And the caller must not be cloning the block it just proved fresh: the clone is what made the
+// leak two blocks instead of one.
+test('a proven-fresh call result is taken, not cloned', { skip, timeout: 600000 }, () => {
+  const main = (name) => {
+    const d = tempDir();
+    const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', join(fixtures, `${name}.ruu`), '--backend=llvm', '--emit-ir', `--out=${join(d, 'out')}`], { encoding: 'utf8' });
+    assert.equal(b.status, 0, `${name}: ${b.stdout}${b.stderr}`);
+    const ir = readFileSync(join(d, 'out/program.ll'), 'utf8');
+    const at = ir.indexOf('define void @ruuf_main');
+    return ir.slice(at, ir.indexOf('\ndefine ', at + 10));
+  };
+  for (const name of ['scalars', 'str_lit', 'vec_path']) {
+    assert.doesNotMatch(main(name), /ruuh_clone_struct/, `${name}: the caller still clones the callee's block`);
+  }
+  for (const name of ['str_path', 'share']) {
+    assert.match(main(name), /ruuh_clone_struct/, `${name}: the clone must stay while the field has no rule`);
+  }
+});
