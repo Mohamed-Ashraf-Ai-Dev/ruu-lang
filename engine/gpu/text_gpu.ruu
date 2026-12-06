@@ -17,6 +17,7 @@
 import gfx;
 import paths;
 import ttf;
+import ttfpath;
 import gpu;
 
 pub struct Atlas {
@@ -60,7 +61,7 @@ fn translate2(p: &mut paths::Path, dx: int64, dy: int64) {
 // Measure one glyph (with phase) into ox/oy/bw/bh via the keys vec of a temp
 // cell; returns false for an empty glyph (space).
 fn measure(f: &ttf::Font, gid: int64, qx: int64, qy: int64, px: int64, out: &mut Vec<int64>) -> bool {
-  let path = ttf::glyph_path(f, gid, px);
+  let path = ttfpath::glyph_path(f, gid, px);
   if path.xs.len() == 0 { return false; }
   var minx = path.xs[0] + qx * 64; var maxx = minx;
   var miny = path.ys[0] + qy * 64; var maxy = miny;
@@ -160,7 +161,7 @@ pub fn atlas_build(at: &mut Atlas, c: &mut gfx::Canvas, f: &ttf::Font, lay1: &Ve
       let ox = m[0]; let oy = m[1]; let bw = m[2]; let bh = m[3];
       // black strip, white glyph: red channel of each pixel = CPU coverage
       gfx::px_fill_rect(c, 0, strip_y, bw as int32, strip_y + (bh as int32), 0);
-      var p2 = ttf::glyph_path(f, gid, px);
+      var p2 = ttfpath::glyph_path(f, gid, px);
       translate2(&mut p2, qx * 64 - ox * 256, qy * 64 - oy * 256 + (strip_y as int64) * 256);
       paths::fill_nonzero(c, &p2, 4294967295);
       let col = at.n % at.cols;

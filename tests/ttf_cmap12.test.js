@@ -200,20 +200,11 @@ test('the interpreter reads a collection, its face offsets and cmap format 12', 
 
 const zig = process.env.RUU_ZIG || (() => { try { return llvmInternals.findZig(); } catch { return null; } })();
 
-// ttf.ruu imports paths, which is a canvas module, so the native build links the host shim the
-// same way every other canvas test does: the exported library when there is one, else fb/shim_env.c
-// compiled with the same zig the llvm backend uses.
-function shimLib() {
-  if (process.env.RUU_SHIMENV && existsSync(process.env.RUU_SHIMENV)) return process.env.RUU_SHIMENV;
-  const o = join(dir, 'shim_env.o');
-  const r = spawnSync(zig, ['cc', '-O2', '-c', join(repoRoot, 'fb', 'shim_env.c'), '-o', o], { encoding: 'utf8' });
-  assert.equal(r.status, 0, r.stderr);
-  return o;
-}
-
+// No --link: ttf.ruu no longer imports paths (the outlines are ttfpath.ruu), so this program reaches no
+// canvas and declares no extern "C" function; the compiler refuses a --link it has no use for.
 test('the llvm backend reads the same collection', { skip: !zig ? 'set RUU_ZIG to the zig binary' : false }, () => {
   const out = join(dir, 'llvm');
-  const b = spawnSync(process.execPath, [join(process.cwd(), 'bin/ruu.js'), 'build', 'prog.ruu', '--backend=llvm', `--link=${shimLib()}`, `--out=${out}`], { encoding: 'utf8', cwd: dir, timeout: 180000 });
+  const b = spawnSync(process.execPath, [join(process.cwd(), 'bin/ruu.js'), 'build', 'prog.ruu', '--backend=llvm', `--out=${out}`], { encoding: 'utf8', cwd: dir, timeout: 180000 });
   assert.equal(b.status, 0, b.stderr);
   const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8', cwd: dir, timeout: 30000 });
   assert.equal(r.status, 0, r.stderr);

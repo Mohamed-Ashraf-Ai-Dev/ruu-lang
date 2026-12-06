@@ -1,6 +1,7 @@
 // sysfont on the host: the Android paths do not exist here, so the chain is empty and nothing
 // fails; with a real collection path handed to it, the face opens and Han is drawable.
 import ttf;
+import ttfpath;
 import sysfont;
 
 fn main() {
@@ -41,7 +42,7 @@ fn main() {
           print("outlines_ok=" + to_string(o.font.ok));
           print("outlines_bytes=" + to_string(o.bytes_read));
           let gid = ttf::glyph_id(&o.font, 19968);
-          let po = ttf::glyph_path(&o.font, gid, 24);
+          let po = ttfpath::glyph_path(&o.font, gid, 24);
           print("outline_pts=" + to_string(po.xs.len()));
         }
         Err(e) => { print("outlines_failed=" + e.code + " " + e.message); }
@@ -49,7 +50,7 @@ fn main() {
       match sysfont::open_metrics(&c) {
         Ok(o) => {
           let gid2 = ttf::glyph_id(&o.font, 19968);
-          let pm = ttf::glyph_path(&o.font, gid2, 24);
+          let pm = ttfpath::glyph_path(&o.font, gid2, 24);
           print("metrics_pts=" + to_string(pm.xs.len()));
         }
         Err(e) => { print("metrics_pts_failed=" + e.code); }

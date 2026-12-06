@@ -119,6 +119,7 @@ writeFileSync(join(dir, 'ruu.json'), JSON.stringify({
 }, null, 2) + '\n');
 
 writeFileSync(join(dir, 'prog.ruu'), `import ttf;
+import ttfpath;
 
 fn pts(p: &paths::Path) -> string {
   var out = "";
@@ -142,10 +143,10 @@ fn main() {
       print("cff ok=" + to_string(c.ok) + " nglyphs=" + to_string(c.nglyphs) + " cs=" + to_string(c.charstrings) + " gsubrs=" + to_string(c.gsubrs) + " fdarray=" + to_string(c.fdarray) + " fdselect=" + to_string(c.fdselect) + " priv=" + to_string(c.private_len));
       let gid = ttf::glyph_id(&f, 19968);
       print("cmap U4E00=" + to_string(gid));
-      print("notdef ok=" + to_string(ttf::cff_glyph_ok(&f, &c, 0)) + " pts=" + pts(&ttf::glyph_path(&f, 0, 1000)));
-      print("square ok=" + to_string(ttf::cff_glyph_ok(&f, &c, 1)) + " pts=" + pts(&ttf::glyph_path(&f, 1, 1000)));
-      print("square@50 pts=" + pts(&ttf::glyph_path(&f, 1, 50)));
-      print("oob ok=" + to_string(ttf::cff_glyph_ok(&f, &c, 5)) + " pts=" + pts(&ttf::glyph_path(&f, 5, 1000)));
+      print("notdef ok=" + to_string(ttfpath::cff_glyph_ok(&f, &c, 0)) + " pts=" + pts(&ttfpath::glyph_path(&f, 0, 1000)));
+      print("square ok=" + to_string(ttfpath::cff_glyph_ok(&f, &c, 1)) + " pts=" + pts(&ttfpath::glyph_path(&f, 1, 1000)));
+      print("square@50 pts=" + pts(&ttfpath::glyph_path(&f, 1, 50)));
+      print("oob ok=" + to_string(ttfpath::cff_glyph_ok(&f, &c, 5)) + " pts=" + pts(&ttfpath::glyph_path(&f, 5, 1000)));
     }
   }
 }

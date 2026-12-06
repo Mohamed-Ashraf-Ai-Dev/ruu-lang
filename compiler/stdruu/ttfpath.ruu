@@ -1,0 +1,601 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// ttfpath: glyph outlines as a paths::Path, for TrueType (glyf) and CFF (charstring) faces.
+// ttf.ruu parses the font and answers numbers; this module turns an outline into a path the
+// rasterizer fills, so it is the one part of the font code that needs `paths` (and through it
+// gfx). The three public functions here were in ttf.ruu before the split; the code is unchanged. With it gone, ttf.ruu and shape.ruu
+// import nothing that reaches a canvas, so wasm builds them.
+import ttf;
+import paths;
+
+pub fn glyph_path(f: &ttf::Font, gid: int64, px: int64) -> paths::Path {
+  var p = paths::new();
+  if !f.ok || gid < 0 || gid >= f.num_glyphs { return p; }   // gid 0 is .notdef: a missing codepoint must draw visibly, never nothing
+  // A CFF/OTTO face has no glyf: its outlines are charstrings, read below.
+  if f.cff > 0 && (f.glyf <= 0 || f.loca <= 0) {
+    let c = ttf::cff_parse(f);
+    return cff_glyph_path(f, &c, gid, px);
+  }
+  let pts = ttf::glyph_points(f, gid, 0);
+  let nc = pts.ends.len() as int64;
+  if nc == 0 { return p; }
+  // contours -> path, scaling to fixed point and flipping y
+  let sn = px * 256;
+  let sd = f.upe;
+  var pt: int64 = 0;
+  var ci: int64 = 0;
+  while ci < nc {
+    let last = pts.ends[ci as uint64];
+    // expand implied midpoints: build on/off lists for this contour
+    var cx: Vec<int64> = Vec::new();
+    var cy: Vec<int64> = Vec::new();
+    var con: Vec<int64> = Vec::new();
+    var j = pt;
+    while j <= last {
+      cx.push(pts.xs[j as uint64]);
+      cy.push(pts.ys[j as uint64]);
+      con.push(pts.on[j as uint64]);
+      j += 1;
+    }
+    let cnt = last - pt + 1;
+    if cnt > 0 {
+      // find the starting on-curve point (or synthesize from midpoints)
+      var sx: int64 = 0; var sy: int64 = 0; var si: int64 = 0;
+      if con[0] == 1 {
+        sx = cx[0]; sy = cy[0]; si = 0;
+      } else if con[(cnt - 1) as uint64] == 1 {
+        sx = cx[(cnt - 1) as uint64]; sy = cy[(cnt - 1) as uint64]; si = cnt - 1;
+      } else {
+        sx = (cx[0] + cx[(cnt - 1) as uint64]) / 2;
+        sy = (cy[0] + cy[(cnt - 1) as uint64]) / 2;
+        si = 0 - 1;                                // virtual start, process all points
+      }
+      paths::move_to(&mut p, paths::i2f(ttf::rdiv(sx * sn, sd)), paths::i2f(0 - ttf::rdiv(sy * sn, sd)));
+      var cur = si + 1;
+      var steps: int64 = 0;
+      while steps < cnt {
+        let idx = (si + 1 + steps) % cnt;
+        if con[idx as uint64] == 1 {
+          paths::line_to(&mut p, paths::i2f(ttf::rdiv(cx[idx as uint64] * sn, sd)), paths::i2f(0 - ttf::rdiv(cy[idx as uint64] * sn, sd)));
+          cur = idx;
+          steps += 1;
+        } else {
+          // control point; the next point is either on-curve or implies a midpoint
+          let nidx = (idx + 1) % cnt;
+          var ex = cx[nidx as uint64]; var ey = cy[nidx as uint64];
+          if con[nidx as uint64] == 0 {
+            ex = (cx[idx as uint64] + cx[nidx as uint64]) / 2;
+            ey = (cy[idx as uint64] + cy[nidx as uint64]) / 2;
+            paths::quad_to(&mut p,
+              paths::i2f(ttf::rdiv(cx[idx as uint64] * sn, sd)), paths::i2f(0 - ttf::rdiv(cy[idx as uint64] * sn, sd)),
+              paths::i2f(ttf::rdiv(ex * sn, sd)), paths::i2f(0 - ttf::rdiv(ey * sn, sd)));
+            steps += 2;
+          } else {
+            paths::quad_to(&mut p,
+              paths::i2f(ttf::rdiv(cx[idx as uint64] * sn, sd)), paths::i2f(0 - ttf::rdiv(cy[idx as uint64] * sn, sd)),
+              paths::i2f(ttf::rdiv(ex * sn, sd)), paths::i2f(0 - ttf::rdiv(ey * sn, sd)));
+            steps += 1;
+          }
+        }
+      }
+      paths::close(&mut p);
+    }
+    pt = last + 1;
+    ci += 1;
+  }
+  return p;
+}
+
+
+// Advance width scaled to pixels, in fixed point (1/256 px).
+
+// Interpreter state: the operand stack in 16.16, the 32-slot transient array type-2 arithmetic
+// can use, the current point, the stem count a hintmask depends on, and the scale.
+struct CffSt {
+  pub path: paths::Path,
+  pub stk: Vec<int64>,
+  pub trans: Vec<int64>,
+  pub x: int64,
+  pub y: int64,
+  pub nstems: int64,
+  pub width_done: bool,
+  pub sn: int64,
+  pub sd: int64,
+  pub bad: bool,
+}
+
+fn cff_new_st(px: int64, upe: int64) -> CffSt {
+  var t: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < 32 { t.push(0); i += 1; }
+  return CffSt { path: paths::new(), stk: Vec::new(), trans: t, x: 0, y: 0, nstems: 0,
+    width_done: false, sn: px, sd: 256 * upe, bad: false };
+}
+
+// 16.16 font units -> 1/256 px, one rounding, y flipped (font y grows up, canvas y grows down).
+fn cff_px(v: int64, sn: int64, sd: int64) -> float64 { return paths::i2f(ttf::rdiv(v * sn, sd)); }
+fn cff_py(v: int64, sn: int64, sd: int64) -> float64 { return paths::i2f(0 - ttf::rdiv(v * sn, sd)); }
+
+fn cff_move(s: &mut CffSt, nx: int64, ny: int64) {
+  let sn = s.sn; let sd = s.sd;
+  let fx = cff_px(nx, sn, sd);
+  let fy = cff_py(ny, sn, sd);
+  if s.path.open { paths::close(&mut s.path); }
+  paths::move_to(&mut s.path, fx, fy);
+  s.x = nx;
+  s.y = ny;
+}
+
+fn cff_line(s: &mut CffSt, nx: int64, ny: int64) {
+  let sn = s.sn; let sd = s.sd;
+  let fx = cff_px(nx, sn, sd);
+  let fy = cff_py(ny, sn, sd);
+  paths::line_to(&mut s.path, fx, fy);
+  s.x = nx;
+  s.y = ny;
+}
+
+fn cff_curve(s: &mut CffSt, c1x: int64, c1y: int64, c2x: int64, c2y: int64, nx: int64, ny: int64) {
+  let sn = s.sn; let sd = s.sd;
+  let a = cff_px(c1x, sn, sd);
+  let b = cff_py(c1y, sn, sd);
+  let c = cff_px(c2x, sn, sd);
+  let d = cff_py(c2y, sn, sd);
+  let e = cff_px(nx, sn, sd);
+  let f = cff_py(ny, sn, sd);
+  paths::cubic_to(&mut s.path, a, b, c, d, e, f);
+  s.x = nx;
+  s.y = ny;
+}
+
+fn cff_abs(v: int64) -> int64 { if v < 0 { return 0 - v; } return v; }
+
+// Run one type-2 charstring (or a subroutine of one). Stops at endchar, at return, at the end of
+// the range, or at an operator this interpreter does not implement, which sets bad so the caller
+// gets no path at all instead of a plausible wrong one.
+fn cff_run(d: bytes, s: &mut CffSt, start: int64, len: int64, subrs: int64, gsubrs: int64, depth: int64) {
+  if depth > 10 { s.bad = true; return; }
+  var i = start;
+  let end = start + len;
+  var fin = false;
+  while i < end && fin == false {
+    let b0 = ttf::gb(d, i);
+    i += 1;
+    if b0 == 28 {
+      s.stk.push(ttf::i16(d, i) * 65536);
+      i += 2;
+    } else if b0 == 255 {
+      s.stk.push(ttf::i32(d, i));
+      i += 4;
+    } else if b0 >= 32 && b0 <= 246 {
+      s.stk.push((b0 - 139) * 65536);
+    } else if b0 >= 247 && b0 <= 250 {
+      s.stk.push(((b0 - 247) * 256 + ttf::gb(d, i) + 108) * 65536);
+      i += 1;
+    } else if b0 >= 251 && b0 <= 254 {
+      s.stk.push((0 - (b0 - 251) * 256 - ttf::gb(d, i) - 108) * 65536);
+      i += 1;
+    } else if b0 == 1 || b0 == 3 || b0 == 18 || b0 == 23 {
+      // hstem vstem hstemhm vstemhm: pairs, the first operand is the width when the count is odd
+      let n = s.stk.len() as int64;
+      s.nstems += n / 2;
+      s.stk = Vec::new();
+      s.width_done = true;
+    } else if b0 == 19 || b0 == 20 {
+      // hintmask cntrmask: operands are an implicit vstem, then the mask bytes
+      let n = s.stk.len() as int64;
+      s.nstems += n / 2;
+      s.stk = Vec::new();
+      s.width_done = true;
+      i += (s.nstems + 7) / 8;
+    } else if b0 == 21 || b0 == 22 || b0 == 4 {
+      var want: int64 = 1;
+      if b0 == 21 { want = 2; }
+      let n = s.stk.len() as int64;
+      if n < want { s.bad = true; fin = true; }
+      else {
+        let o = n - want;
+        var nx = s.x;
+        var ny = s.y;
+        if b0 == 21 {
+          nx = s.x + s.stk[o as uint64];
+          ny = s.y + s.stk[(o + 1) as uint64];
+        } else if b0 == 22 {
+          nx = s.x + s.stk[o as uint64];
+        } else {
+          ny = s.y + s.stk[o as uint64];
+        }
+        cff_move(s, nx, ny);
+        s.stk = Vec::new();
+        s.width_done = true;
+      }
+    } else if b0 == 5 {
+      // rlineto
+      let n = s.stk.len() as int64;
+      var k = n - (n / 2) * 2;
+      while k + 1 < n {
+        let nx = s.x + s.stk[k as uint64];
+        let ny = s.y + s.stk[(k + 1) as uint64];
+        cff_line(s, nx, ny);
+        k += 2;
+      }
+      s.stk = Vec::new();
+    } else if b0 == 6 || b0 == 7 {
+      // hlineto / vlineto: alternating single steps, starting horizontal for 6
+      let n = s.stk.len() as int64;
+      var horiz = (b0 == 6);
+      var k: int64 = 0;
+      while k < n {
+        let v = s.stk[k as uint64];
+        var nx = s.x;
+        var ny = s.y;
+        if horiz { nx = s.x + v; } else { ny = s.y + v; }
+        cff_line(s, nx, ny);
+        if horiz { horiz = false; } else { horiz = true; }
+        k += 1;
+      }
+      s.stk = Vec::new();
+    } else if b0 == 8 {
+      // rrcurveto
+      let n = s.stk.len() as int64;
+      var k: int64 = 0;
+      while k + 5 < n {
+        let c1x = s.x + s.stk[k as uint64];
+        let c1y = s.y + s.stk[(k + 1) as uint64];
+        let c2x = c1x + s.stk[(k + 2) as uint64];
+        let c2y = c1y + s.stk[(k + 3) as uint64];
+        let nx = c2x + s.stk[(k + 4) as uint64];
+        let ny = c2y + s.stk[(k + 5) as uint64];
+        cff_curve(s, c1x, c1y, c2x, c2y, nx, ny);
+        k += 6;
+      }
+      s.stk = Vec::new();
+    } else if b0 == 24 {
+      // rcurveline: curves, then one line
+      let n = s.stk.len() as int64;
+      var k: int64 = 0;
+      while n - k >= 8 {
+        let c1x = s.x + s.stk[k as uint64];
+        let c1y = s.y + s.stk[(k + 1) as uint64];
+        let c2x = c1x + s.stk[(k + 2) as uint64];
+        let c2y = c1y + s.stk[(k + 3) as uint64];
+        let nx = c2x + s.stk[(k + 4) as uint64];
+        let ny = c2y + s.stk[(k + 5) as uint64];
+        cff_curve(s, c1x, c1y, c2x, c2y, nx, ny);
+        k += 6;
+      }
+      if n - k >= 2 {
+        let nx = s.x + s.stk[k as uint64];
+        let ny = s.y + s.stk[(k + 1) as uint64];
+        cff_line(s, nx, ny);
+      }
+      s.stk = Vec::new();
+    } else if b0 == 25 {
+      // rlinecurve: lines, then one curve
+      let n = s.stk.len() as int64;
+      var k: int64 = 0;
+      while n - k > 6 {
+        let nx = s.x + s.stk[k as uint64];
+        let ny = s.y + s.stk[(k + 1) as uint64];
+        cff_line(s, nx, ny);
+        k += 2;
+      }
+      if n - k == 6 {
+        let c1x = s.x + s.stk[k as uint64];
+        let c1y = s.y + s.stk[(k + 1) as uint64];
+        let c2x = c1x + s.stk[(k + 2) as uint64];
+        let c2y = c1y + s.stk[(k + 3) as uint64];
+        let nx = c2x + s.stk[(k + 4) as uint64];
+        let ny = c2y + s.stk[(k + 5) as uint64];
+        cff_curve(s, c1x, c1y, c2x, c2y, nx, ny);
+      }
+      s.stk = Vec::new();
+    } else if b0 == 26 {
+      // vvcurveto: {dya dxb dyb dyc}+, with an optional dx1 in front
+      let n = s.stk.len() as int64;
+      var k: int64 = 0;
+      var dx1: int64 = 0;
+      if n % 2 == 1 { dx1 = s.stk[0 as uint64]; k = 1; }
+      while k + 3 < n {
+        let c1x = s.x + dx1;
+        let c1y = s.y + s.stk[k as uint64];
+        let c2x = c1x + s.stk[(k + 1) as uint64];
+        let c2y = c1y + s.stk[(k + 2) as uint64];
+        let nx = c2x;
+        let ny = c2y + s.stk[(k + 3) as uint64];
+        cff_curve(s, c1x, c1y, c2x, c2y, nx, ny);
+        dx1 = 0;
+        k += 4;
+      }
+      s.stk = Vec::new();
+    } else if b0 == 27 {
+      // hhcurveto: {dxa dxb dyb dxc}+, with an optional dy1 in front
+      let n = s.stk.len() as int64;
+      var k: int64 = 0;
+      var dy1: int64 = 0;
+      if n % 2 == 1 { dy1 = s.stk[0 as uint64]; k = 1; }
+      while k + 3 < n {
+        let c1x = s.x + s.stk[k as uint64];
+        let c1y = s.y + dy1;
+        let c2x = c1x + s.stk[(k + 1) as uint64];
+        let c2y = c1y + s.stk[(k + 2) as uint64];
+        let nx = c2x + s.stk[(k + 3) as uint64];
+        let ny = c2y;
+        cff_curve(s, c1x, c1y, c2x, c2y, nx, ny);
+        dy1 = 0;
+        k += 4;
+      }
+      s.stk = Vec::new();
+    } else if b0 == 30 || b0 == 31 {
+      // vhcurveto / hvcurveto: four operands per curve, alternating, plus a last d
+      let n = s.stk.len() as int64;
+      var horiz = (b0 == 31);
+      var k: int64 = 0;
+      while k + 3 < n {
+        let last = (n - k == 5);
+        let d1 = s.stk[k as uint64];
+        let d2 = s.stk[(k + 1) as uint64];
+        let d3 = s.stk[(k + 2) as uint64];
+        let d4 = s.stk[(k + 3) as uint64];
+        var dx1: int64 = 0; var dy1: int64 = 0;
+        var dx2: int64 = 0; var dy2: int64 = 0;
+        var dx3: int64 = 0; var dy3: int64 = 0;
+        if horiz {
+          dx1 = d1; dx2 = d2; dy2 = d3; dy3 = d4;
+          if last { dx3 = s.stk[(k + 4) as uint64]; }
+        } else {
+          dy1 = d1; dx2 = d2; dy2 = d3; dx3 = d4;
+          if last { dy3 = s.stk[(k + 4) as uint64]; }
+        }
+        let c1x = s.x + dx1;
+        let c1y = s.y + dy1;
+        let c2x = c1x + dx2;
+        let c2y = c1y + dy2;
+        let nx = c2x + dx3;
+        let ny = c2y + dy3;
+        cff_curve(s, c1x, c1y, c2x, c2y, nx, ny);
+        k += 4;
+        if last { k += 1; }
+        if horiz { horiz = false; } else { horiz = true; }
+      }
+      s.stk = Vec::new();
+    } else if b0 == 10 || b0 == 29 {
+      // callsubr / callgsubr
+      let n = s.stk.len() as int64;
+      if n < 1 { s.bad = true; fin = true; }
+      else {
+        let idx = s.stk[(n - 1) as uint64] / 65536;
+        s.stk.pop();
+        var table = subrs;
+        if b0 == 29 { table = gsubrs; }
+        let cnt = ttf::idx_count(d, table);
+        if table <= 0 || cnt <= 0 { s.bad = true; fin = true; }
+        else {
+          let si = idx + ttf::subr_bias(cnt);
+          if si < 0 || si >= cnt { s.bad = true; fin = true; }
+          else {
+            cff_run(d, s, ttf::idx_start(d, table, si), ttf::idx_len(d, table, si), subrs, gsubrs, depth + 1);
+          }
+        }
+      }
+    } else if b0 == 11 {
+      fin = true;
+    } else if b0 == 14 {
+      // endchar: also ends the last contour. A seac accent (4 operands) is not composed here.
+      if s.path.open { paths::close(&mut s.path); }
+      s.stk = Vec::new();
+      fin = true;
+    } else if b0 == 12 {
+      let b1 = ttf::gb(d, i);
+      i += 1;
+      let n = s.stk.len() as int64;
+      if b1 == 35 || b1 == 34 || b1 == 36 || b1 == 37 {
+        // flex hflex hflex1 flex1: two cubics, the flex depth operand is ignored (it only picks
+        // how finely a renderer flattens the flex)
+        var k: int64 = 0;
+        var x0 = s.x;
+        var y0 = s.y;
+        if b1 == 35 && n >= 13 {
+          var c1x = s.x + s.stk[0 as uint64];
+          var c1y = s.y + s.stk[1 as uint64];
+          var c2x = c1x + s.stk[2 as uint64];
+          var c2y = c1y + s.stk[3 as uint64];
+          var nx = c2x + s.stk[4 as uint64];
+          var ny = c2y + s.stk[5 as uint64];
+          cff_curve(s, c1x, c1y, c2x, c2y, nx, ny);
+          c1x = s.x + s.stk[6 as uint64];
+          c1y = s.y + s.stk[7 as uint64];
+          c2x = c1x + s.stk[8 as uint64];
+          c2y = c1y + s.stk[9 as uint64];
+          nx = c2x + s.stk[10 as uint64];
+          ny = c2y + s.stk[11 as uint64];
+          cff_curve(s, c1x, c1y, c2x, c2y, nx, ny);
+        } else if b1 == 34 && n >= 7 {
+          var c1x = s.x + s.stk[0 as uint64];
+          var c1y = s.y;
+          var c2x = c1x + s.stk[1 as uint64];
+          var c2y = c1y + s.stk[2 as uint64];
+          var nx = c2x + s.stk[3 as uint64];
+          var ny = c2y;
+          cff_curve(s, c1x, c1y, c2x, c2y, nx, ny);
+          c1x = s.x + s.stk[4 as uint64];
+          c1y = s.y;
+          c2x = c1x + s.stk[5 as uint64];
+          c2y = c1y - s.stk[2 as uint64];
+          nx = c2x + s.stk[6 as uint64];
+          ny = c2y;
+          cff_curve(s, c1x, c1y, c2x, c2y, nx, ny);
+        } else if b1 == 36 && n >= 9 {
+          var c1x = s.x + s.stk[0 as uint64];
+          var c1y = s.y + s.stk[1 as uint64];
+          var c2x = c1x + s.stk[2 as uint64];
+          var c2y = c1y + s.stk[3 as uint64];
+          var nx = c2x + s.stk[4 as uint64];
+          var ny = c2y;
+          cff_curve(s, c1x, c1y, c2x, c2y, nx, ny);
+          c1x = s.x + s.stk[5 as uint64];
+          c1y = s.y;
+          c2x = c1x + s.stk[6 as uint64];
+          c2y = c1y + s.stk[7 as uint64];
+          nx = c2x + s.stk[8 as uint64];
+          ny = y0;
+          cff_curve(s, c1x, c1y, c2x, c2y, nx, ny);
+        } else if b1 == 37 && n >= 11 {
+          let dxs = s.stk[0 as uint64] + s.stk[2 as uint64] + s.stk[4 as uint64] + s.stk[6 as uint64] + s.stk[8 as uint64];
+          let dys = s.stk[1 as uint64] + s.stk[3 as uint64] + s.stk[5 as uint64] + s.stk[7 as uint64] + s.stk[9 as uint64];
+          let d6 = s.stk[10 as uint64];
+          var ex = x0 + d6;
+          var ey = s.y + dys;
+          if cff_abs(dxs) > cff_abs(dys) { ex = s.x + dxs + d6; ey = y0; }
+          var c1x = s.x + s.stk[0 as uint64];
+          var c1y = s.y + s.stk[1 as uint64];
+          var c2x = c1x + s.stk[2 as uint64];
+          var c2y = c1y + s.stk[3 as uint64];
+          var nx = c2x + s.stk[4 as uint64];
+          var ny = c2y + s.stk[5 as uint64];
+          cff_curve(s, c1x, c1y, c2x, c2y, nx, ny);
+          c1x = s.x + s.stk[6 as uint64];
+          c1y = s.y + s.stk[7 as uint64];
+          c2x = c1x + s.stk[8 as uint64];
+          c2y = c1y + s.stk[9 as uint64];
+          cff_curve(s, c1x, c1y, c2x, c2y, ex, ey);
+        } else {
+          s.bad = true;
+          fin = true;
+        }
+        s.stk = Vec::new();
+      } else if b1 == 3 || b1 == 4 || b1 == 5 || b1 == 9 || b1 == 10 || b1 == 11 || b1 == 12 ||
+                b1 == 14 || b1 == 15 || b1 == 18 || b1 == 20 || b1 == 21 || b1 == 22 ||
+                b1 == 23 || b1 == 24 || b1 == 26 || b1 == 27 || b1 == 28 || b1 == 29 || b1 == 30 {
+        // arithmetic and storage
+        var a: int64 = 0;
+        var b: int64 = 0;
+        if n >= 1 { a = s.stk[(n - 1) as uint64]; }
+        if n >= 2 { b = s.stk[(n - 2) as uint64]; }
+        if b1 == 3 { s.stk.pop(); s.stk.pop(); if a != 0 && b != 0 { s.stk.push(65536); } else { s.stk.push(0); } }
+        else if b1 == 4 { s.stk.pop(); s.stk.pop(); if a != 0 || b != 0 { s.stk.push(65536); } else { s.stk.push(0); } }
+        else if b1 == 5 { s.stk.pop(); if a == 0 { s.stk.push(65536); } else { s.stk.push(0); } }
+        else if b1 == 9 { s.stk.pop(); s.stk.push(cff_abs(a)); }
+        else if b1 == 10 { s.stk.pop(); s.stk.pop(); s.stk.push(b + a); }
+        else if b1 == 11 { s.stk.pop(); s.stk.pop(); s.stk.push(b - a); }
+        else if b1 == 12 {
+          s.stk.pop();
+          s.stk.pop();
+          if a == 0 { s.bad = true; fin = true; } else { s.stk.push((b * 65536) / a); }
+        }
+        else if b1 == 14 { s.stk.pop(); s.stk.push(0 - a); }
+        else if b1 == 15 { s.stk.pop(); s.stk.pop(); if a == b { s.stk.push(65536); } else { s.stk.push(0); } }
+        else if b1 == 18 { s.stk.pop(); }
+        else if b1 == 20 {
+          // put: value index put
+          let idx = a / 65536;
+          s.stk.pop();
+          s.stk.pop();
+          if idx >= 0 && idx < 32 { s.trans[idx as uint64] = b; } else { s.bad = true; fin = true; }
+        }
+        else if b1 == 21 {
+          // get
+          let idx = a / 65536;
+          s.stk.pop();
+          if idx >= 0 && idx < 32 { s.stk.push(s.trans[idx as uint64]); } else { s.bad = true; fin = true; }
+        }
+        else if b1 == 22 {
+          // ifelse: v1 v2 s1 s2 ifelse -> s1 when v1 <= v2 else s2
+          if n < 4 { s.bad = true; fin = true; }
+          let v1 = s.stk[(n - 4) as uint64];
+          let v2 = s.stk[(n - 3) as uint64];
+          let s1 = s.stk[(n - 2) as uint64];
+          let s2 = s.stk[(n - 1) as uint64];
+          s.stk.pop(); s.stk.pop(); s.stk.pop(); s.stk.pop();
+          if v1 <= v2 { s.stk.push(s1); } else { s.stk.push(s2); }
+        }
+        else if b1 == 23 {
+          // random: fixed 0.5, so every backend draws the same pixels
+          s.stk.push(32768);
+        }
+        else if b1 == 24 { s.stk.pop(); s.stk.pop(); s.stk.push((b * a) / 65536); }
+        else if b1 == 26 { s.stk.pop(); s.stk.push(ttf::isqrt64(a * 65536)); }
+        else if b1 == 27 { s.stk.push(a); }
+        else if b1 == 28 {
+          s.stk.pop();
+          s.stk.pop();
+          s.stk.push(a);
+          s.stk.push(b);
+        }
+        else if b1 == 29 {
+          // index: duplicate the i-th element below the top
+          let idx = a / 65536;
+          s.stk.pop();
+          let m = s.stk.len() as int64;
+          if idx < 0 || idx >= m { s.bad = true; fin = true; }
+          else { s.stk.push(s.stk[(m - 1 - idx) as uint64]); }
+        }
+        else if b1 == 30 {
+          // roll: ... n j roll, rotate the top n elements by j
+          let j = a / 65536;
+          s.stk.pop();
+          let m = s.stk.len() as int64;
+          let cnt = s.stk[(m - 1) as uint64] / 65536;
+          s.stk.pop();
+          if cnt > 0 && cnt <= m - 1 {
+            let base = m - 1 - cnt;
+            var jj = j % cnt;
+            if jj < 0 { jj += cnt; }
+            var tmp: Vec<int64> = Vec::new();
+            var k: int64 = 0;
+            while k < cnt {
+              tmp.push(s.stk[(base + k) as uint64]);
+              k += 1;
+            }
+            k = 0;
+            while k < cnt {
+              let src = (k + cnt - jj) % cnt;
+              s.stk[(base + k) as uint64] = tmp[src as uint64];
+              k += 1;
+            }
+          } else if cnt != 0 { s.bad = true; fin = true; }
+        }
+        else { s.bad = true; fin = true; }
+      } else if b1 == 0 {
+        // dotsection, deprecated: nothing to do
+      } else if b1 == 1 || b1 == 2 {
+        // vstem3 / hstem3, deprecated: count them as stems
+        let n2 = s.stk.len() as int64;
+        s.nstems += n2 / 2;
+        s.stk = Vec::new();
+        s.width_done = true;
+      } else {
+        s.bad = true;
+        fin = true;
+      }
+    } else {
+      s.bad = true;
+      fin = true;
+    }
+  }
+}
+
+// The outline of one glyph from a CFF face, at `px` pixels per em. An empty path means the glyph
+// could not be read (bad cff, bad gid, or a charstring using something this interpreter does not
+// implement); the caller can tell those apart with cff_glyph_ok.
+pub fn cff_glyph_path(f: &ttf::Font, c: &ttf::Cff, gid: int64, px: int64) -> paths::Path {
+  var s = cff_new_st(px, f.upe);
+  if !c.ok || gid < 0 || gid >= c.nglyphs { s.bad = true; return s.path; }
+  let pv = ttf::cff_private(f.data, c, gid);
+  let soff = pv[2 as uint64];
+  let at = ttf::idx_start(f.data, c.charstrings, gid);
+  let ln = ttf::idx_len(f.data, c.charstrings, gid);
+  cff_run(f.data, &mut s, at, ln, soff, c.gsubrs, 0);
+  if s.bad { return paths::new(); }
+  return s.path;
+}
+
+// True when cff_glyph_path can draw this glyph: the same run, without keeping the path.
+pub fn cff_glyph_ok(f: &ttf::Font, c: &ttf::Cff, gid: int64) -> bool {
+  var s = cff_new_st(1000, f.upe);
+  if !c.ok || gid < 0 || gid >= c.nglyphs { return false; }
+  let pv = ttf::cff_private(f.data, c, gid);
+  let soff = pv[2 as uint64];
+  cff_run(f.data, &mut s, ttf::idx_start(f.data, c.charstrings, gid),
+    ttf::idx_len(f.data, c.charstrings, gid), soff, c.gsubrs, 0);
+  return s.bad == false;
+}

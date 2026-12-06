@@ -30,6 +30,7 @@
 import gfx;
 import comp;
 import ttf;
+import ttfpath;
 import shape;
 import paths;
 
@@ -327,7 +328,7 @@ fn floor_px(v: int64) -> int64 {
 // here as four filled bars, so it bakes into the atlas like any other glyph instead of being redrawn
 // every frame by a program that keeps drawing the same unsupported character.
 fn glyph_outline(a: &Atlas, gid: int64, px: int64) -> (paths::Path, bool) {
-  var p = ttf::glyph_path(&a.font, gid, px);
+  var p = ttfpath::glyph_path(&a.font, gid, px);
   if p.xs.len() > 0 { return (p, true); }
   if gid != 0 { return (p, false); }
   let w = ttf::advance_fp(&a.font, 0, px) - 512;

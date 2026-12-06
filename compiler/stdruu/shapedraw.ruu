@@ -4,6 +4,7 @@
 // where those do (the llvm targets). draw_rtl, draw_ltr, draw_paragraph_ltr and draw_paragraph_rtl
 // lived in shape.ruu before the split; the code and the ink are unchanged.
 import ttf;
+import ttfpath;
 import paths;
 import gfx;
 import shape;
@@ -19,7 +20,7 @@ fn translate(p: &mut paths::Path, dx: int64, dy: int64) {
 }
 
 fn draw_gid_at(c: &mut gfx::Canvas, f: &ttf::Font, gid: int64, x_fp: int64, y_base_fp: int64, px: int64, color: uint32) {
-  var p = ttf::glyph_path(f, gid, px);
+  var p = ttfpath::glyph_path(f, gid, px);
   translate(&mut p, x_fp, y_base_fp);
   if gid == 0 && p.xs.len() == 0 {
     // Synthesized .notdef: the subset's glyph 0 can be empty, and an unmapped codepoint must

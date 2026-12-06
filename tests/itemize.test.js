@@ -38,7 +38,9 @@ test('itemization puts each character in the font that has it', { skip: !zig ? '
     copyFileSync(join(repo, 'compiler/stdruu/itemize.ruu'), join(d, 'itemize.ruu'));
     copyFileSync(join(repo, 'tests/itemize/mixed.ruu'), join(d, 'prog.ruu'));
     writeFileSync(join(d, 'ruu.json'), JSON.stringify({ name: 'itemize_fixture', version: '0.1.0', entry: 'prog.ruu' }));
-    const b = spawnSync(process.execPath, [join(repo, 'bin/ruu.js'), 'build', 'prog.ruu', '--backend=llvm', `--link=${shimLib(d)}`, '-o', join(d, 'p')], { encoding: 'utf8', cwd: d, timeout: 180000 });
+    // No --link: itemize and ttf no longer reach gfx (ttf's outlines moved to ttfpath), so this program
+    // declares no extern "C" function and the compiler refuses a --link it has no use for.
+    const b = spawnSync(process.execPath, [join(repo, 'bin/ruu.js'), 'build', 'prog.ruu', '--backend=llvm', '-o', join(d, 'p')], { encoding: 'utf8', cwd: d, timeout: 180000 });
     assert.equal(b.status, 0, b.stderr);
     const r = spawnSync(join(d, 'p', 'program'), [], { encoding: 'utf8', cwd: d, timeout: 30000 });
     assert.equal(r.status, 0, r.stderr);
@@ -90,7 +92,7 @@ test('the kit draws Arabic in the fallback face and Latin exactly as before', { 
     // ttf and the shaping family live in compiler/stdruu now; only the demo's own font data is
     // still in examples/kit-demo.
     for (const f of ['ttf.ruu', 'shape.ruu', 'arabic_data.ruu',
-      'liga_data.ruu', 'gsub.ruu', 'joining_data.ruu', 'bidi.ruu', 'shapedraw.ruu']) copyFileSync(join(repo, 'compiler/stdruu', f), join(d, f));
+      'liga_data.ruu', 'gsub.ruu', 'joining_data.ruu', 'bidi.ruu', 'shapedraw.ruu', 'ttfpath.ruu']) copyFileSync(join(repo, 'compiler/stdruu', f), join(d, f));
     for (const f of ['font_plex.ruu', 'font_data.ruu']) copyFileSync(join(repo, 'examples/kit-demo', f), join(d, f));
     for (const f of ['paths.ruu', 'gfx.llvm.ruu']) copyFileSync(join(repo, 'engine/gpu', f), join(d, f));
     for (const f of ['kit.ruu', 'kittext.ruu', 'kitfont.ruu', 'itemize.ruu']) copyFileSync(join(repo, 'compiler/stdruu', f), join(d, f));

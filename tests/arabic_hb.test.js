@@ -13,7 +13,9 @@
 //      tests/arabic_hb/known_position_diffs.txt, is gone: the runtime GPOS reader landed and every
 //      group matches the font (tools/arabic_font_gate.py: 1833 positions judged, 0 failures, 0
 //      unverified, 0 disputed). Re-adding an allow-list here is how a divergence stops being a bug.
-// Needs RUU_ZIG and RUU_SHIMENV (libshimenv.a built from fb/shim_env.c), like tests/kitwidgets.test.js.
+// Needs RUU_ZIG only. It used to need RUU_SHIMENV (libshimenv.a, like tests/kitwidgets.test.js) just to
+// satisfy a --link the program had no use for once ttf's outlines moved to ttfpath: arabicpos reaches no
+// canvas, and the compiler refuses a --link with no extern to use it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, existsSync, readFileSync } from 'node:fs';
@@ -21,13 +23,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-const ZIG = process.env.RUU_ZIG, SHIM = process.env.RUU_SHIMENV;
+const ZIG = process.env.RUU_ZIG;
 const root = new URL('..', import.meta.url).pathname;
 // Not a skip. This suite once read green while nothing shaped anything, because a missing toolchain
 // turned it into a skip that the run still counted as fine. The toolchain is part of what the suite
 // claims, so its absence is a failure that names the variable it wanted.
-if (!ZIG || !SHIM || !existsSync(SHIM)) {
-  throw new Error(`arabic shaping needs RUU_ZIG and RUU_SHIMENV (libshimenv.a built from fb/shim_env.c); got RUU_ZIG=${ZIG || 'unset'} RUU_SHIMENV=${SHIM || 'unset'}`);
+if (!ZIG) {
+  throw new Error('arabic shaping needs RUU_ZIG (the zig compiler); it is unset');
 }
 const TOL_PX = 0.5, PX = 64;
 
@@ -48,7 +50,7 @@ function ours() {
   if (cache) return cache;
   const d = mkdtempSync(join(tmpdir(), 'ruu-arhb-'));
   const src = join(root, 'examples/kit-demo-ar/arabicpos.ruu');
-  const b = spawnSync('node', [join(root, 'bin/ruu.js'), 'build', src, '-o', join(d, 'p'), '--backend=llvm', `--link=${SHIM}`],
+  const b = spawnSync('node', [join(root, 'bin/ruu.js'), 'build', src, '-o', join(d, 'p'), '--backend=llvm'],
     { env: { ...process.env, RUU_ZIG: ZIG } });
   assert.equal(b.status, 0, String(b.stdout) + String(b.stderr));
   const out = String(spawnSync(join(d, 'p', 'program'), [], { env: { ...process.env, GFX_DIR: d } }).stdout);

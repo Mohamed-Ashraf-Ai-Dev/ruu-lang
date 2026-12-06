@@ -11,6 +11,7 @@
 // subscanline boundary being handled differently. The shapes are chosen to hit exactly those cases.
 import gfx;
 import ttf;
+import ttfpath;
 import paths;
 import font_data;
 
@@ -118,9 +119,9 @@ fn main() {
   let t0 = time::now_millis();
   var n: int64 = 0;
   var pts: int64 = 0;
-  while n < N { let p = ttf::glyph_path(&f, gid, px); pts = p.xs.len() as int64; n += 1; }
+  while n < N { let p = ttfpath::glyph_path(&f, gid, px); pts = p.xs.len() as int64; n += 1; }
   let decode_h = (time::now_millis() - t0) * 100 / N;
-  var p = ttf::glyph_path(&f, gid, px);
+  var p = ttfpath::glyph_path(&f, gid, px);
   var x0 = p.xs[0]; var x1 = p.xs[0]; var y0 = p.ys[0]; var y1 = p.ys[0];
   var i: uint64 = 1;
   while i < p.xs.len() {
@@ -135,7 +136,7 @@ fn main() {
   let area = w * h;
   let t1 = time::now_millis();
   n = 0;
-  while n < N { var q = ttf::glyph_path(&f, gid, px); shift(&mut q, 100 * 256 - x0, 400 * 256 - y0); paths::fill_nonzero(&mut c, &q, col); n += 1; }
+  while n < N { var q = ttfpath::glyph_path(&f, gid, px); shift(&mut q, 100 * 256 - x0, 400 * 256 - y0); paths::fill_nonzero(&mut c, &q, col); n += 1; }
   let glyphfill_h = (time::now_millis() - t1) * 100 / N;
   let rp = rect_path(w * 256, h * 256, 300 * 256, 400 * 256);
   let t2 = time::now_millis();
