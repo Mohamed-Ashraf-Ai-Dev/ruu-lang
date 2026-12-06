@@ -8,16 +8,18 @@ native backends. It is the module `mini_core`, `mini_game`, `physlab` and the de
 ```ruu
 import physics;
 
-var w = physics::new(0.0, 10.0);           // gravity: +y points down the screen
-physics::add_static_box(&mut w, 0.0, 10.0, 40.0, 1.0);   // floor: x, y, width, height
-let b = physics::add_box(&mut w, 0.0, 4.0, 1.0, 1.0, 1.0); // x, y, width, height, mass
+fn main() {
+  var w = physics::new(0.0, 10.0);           // gravity: +y points down the screen
+  physics::add_static_box(&mut w, 0.0, 10.0, 40.0, 1.0);   // floor: x, y, width, height
+  let b = physics::add_box(&mut w, 0.0, 4.0, 1.0, 1.0, 1.0); // x, y, width, height, mass
 
-var frames: int64 = 0;
-while frames < 60 {
-  physics::step_frame(&mut w, 1.0 / 60.0);  // whole fixed steps for this frame's elapsed time
-  frames += 1;
+  var frames: int64 = 0;
+  while frames < 60 {
+    physics::step_frame(&mut w, 1.0 / 60.0);  // whole fixed steps for this frame's elapsed time
+    frames += 1;
+  }
+  print(to_string(physics::y(&w, b)));        // and physics::alpha(&w) to interpolate for drawing
 }
-print(to_string(physics::y(&w, b)));        // and physics::alpha(&w) to interpolate for drawing
 ```
 
 ## What it does
