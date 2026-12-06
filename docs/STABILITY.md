@@ -168,6 +168,15 @@ as usable with a fallback, not as load-bearing.
   do not see the real content. A listed path that matches no route warns and still writes a
   page. Untested: a wasm build with `paths`, a base path with `paths`, and `ruu site serve`
   with `paths`.
+- **An invariant is checked only when the value is used.** `struct P { x: int32, invariant x > 0 }`
+  with `fn main() { let p = P { x: -1 }; print(to_string(p.x)); }` stops with `runtime error
+  [contract] invariant of 'P' violated` and exit 1. Change the body to `print("built")` and the same
+  program prints `built` and exits 0: the binding is never used, the optimizer drops the dead `let`,
+  and the construction's check goes with it. `ruu check` accepts both. The interpreter and the `js`
+  backend agree because both run the same optimized IR, so this is one hole in what `invariant`
+  promises rather than a difference between backends. A check that must hold for every construction
+  has to be emitted where nothing can drop it, which is a change to the lowering, not a bug fix;
+  left as a known divergence.
 - **No memory cap on a growing `Vec`.** A program that appends without end uses memory until the
   operating system stops it; the interpreter can be killed that way. The per-call limits (16 MiB
   net replies, the `string` pad width cap, the call-depth traps) are the only resource bounds.
