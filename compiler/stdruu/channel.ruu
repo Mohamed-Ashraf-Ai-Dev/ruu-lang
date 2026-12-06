@@ -194,10 +194,10 @@ pub fn back_take(on: bool) -> Result<bool> {
   match call("back_take", p, 10000) {
     Err(e) => { return core::err(e.code, e.message); }
     Ok(t) => {
-      // Exactly "ok on" or "ok off", not "contains ok": the reply is a contract with every program
-      // already written against it, and a build that answers a bare "on" must fail here rather
-      // than look like a success.
-      if t == "ok on" || t == "ok off" { return core::ok(true); }
+      // The reply is "ok on" / "ok off" and call() has already taken the "ok " off, so t is the
+      // state. This check used to look for the word "ok" in t and could never find it: it failed
+      // every back_take on a real wrapper and printed the state as the "unexpected" reply.
+      if t == p { return core::ok(true); }
       return core::err("channel::protocol", "unexpected back_take reply: " + t);
     }
   }
@@ -223,10 +223,9 @@ pub fn work_enqueue(name: string, delay_ms: int64) -> Result<bool> {
   }
   match call("work_enqueue", name + "|" + to_string(delay_ms), 10000) {
     Err(e) => { return core::err(e.code, e.message); }
-    Ok(t) => {
-      if t == "ok" { return core::ok(true); }
-      return core::err("channel::work", t);
-    }
+    // The wrapper answers "ok" with nothing after it, and call() strips the "ok ", so success is
+    // an empty payload. Comparing against the word "ok" failed every job the platform accepted.
+    Ok(_) => { return core::ok(true); }
   }
 }
 
@@ -239,9 +238,11 @@ pub fn work_periodic(name: string, minutes: int64) -> Result<bool> {
   }
   match call("work_periodic", name + "|" + to_string(minutes), 10000) {
     Err(e) => { return core::err(e.code, e.message); }
+    // "<name> <minutes>m", the minutes the wrapper actually read. Empty means it accepted the job
+    // and said nothing about the period, which is a wrapper that lost the guard, not a success.
     Ok(t) => {
-      if t == "ok" { return core::ok(true); }
-      return core::err("channel::work", t);
+      if string::char_len(t) == 0 { return core::err("channel::work", "the wrapper accepted the job but did not say the period"); }
+      return core::ok(true);
     }
   }
 }
@@ -249,10 +250,8 @@ pub fn work_periodic(name: string, minutes: int64) -> Result<bool> {
 pub fn work_cancel(name: string) -> Result<bool> {
   match call("work_cancel", name, 10000) {
     Err(e) => { return core::err(e.code, e.message); }
-    Ok(t) => {
-      if t == "ok" { return core::ok(true); }
-      return core::err("channel::work", t);
-    }
+    // "ok" with nothing after it, so the payload is empty on success.
+    Ok(_) => { return core::ok(true); }
   }
 }
 
