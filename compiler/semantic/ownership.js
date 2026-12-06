@@ -22,10 +22,11 @@
 // local, E0704 moving out of a borrowed place, E0705 assigning to a borrowed place,
 // E0707 a reference that outlives the value it borrows.
 //
-// What it does not do: it does not track borrows held inside closures past the statement
-// that creates the closure, it does not infer reference origins across function calls,
-// and it is flow-insensitive inside loops (the loop body is analysed once
-// and its result merged). Those are honest limits of this pass, not claims.
+// What it does not do: it does not infer reference origins across function calls, and it is
+// flow-insensitive inside loops (the loop body is analysed once and its result merged). Those are
+// honest limits of this pass, not claims. A closure that captures a binding is tracked: the capture
+// is a borrow that lives as long as the closure does, so handing the closure out of the block that
+// declared what it captured is E0707.
 
 const BUILTIN_READERS = new Set(['print', 'to_string', 'len', 'div_round']);
 
@@ -143,6 +144,10 @@ class Ownership {
     this.refValues = new WeakMap();
     // A block expression whose value is a reference to a value the block declared: `{ let b = ...; &b }`.
     this.danglingValues = new WeakMap();
+    // The names each binding's closure captures. A capture is a borrow that lives as long as the
+    // closure does, not as long as the statement that made it: `{ let b = ...; f = || b.len(); }`
+    // hands the closure out of the block with `b` still inside it.
+    this.closureBorrows = new Map();
     this.tupleValues = new WeakMap();
     this.targetValues = new WeakMap();
     this.block(f.body);
@@ -172,6 +177,21 @@ class Ownership {
 
   // Is some ancestor of this place gone? `b.items` moved makes `b` partly dead, but
   // reading `b.n` is still fine, so only prefixes count here.
+  // The names a closure value captures, when the value is a closure at all.
+  closureCaptures(value) {
+    let v = value;
+    while (v && v.type === 'Paren') v = v.expr;
+    if (!v || v.type !== 'Closure') return null;
+    const names = (v.captures ?? []).map((c) => c.name);
+    return names.length ? names : null;
+  }
+
+  rememberClosure(binding, value) {
+    const names = this.closureCaptures(value);
+    if (!binding || !names) return;
+    this.closureBorrows.set(binding, new Set([...(this.closureBorrows.get(binding) ?? []), ...names]));
+  }
+
   // Was this name declared by the block that is running now, rather than by an enclosing one?
   declaredInThisBlock(name) {
     const start = this.blockStarts?.[this.blockStarts.length - 1];
@@ -212,7 +232,9 @@ class Ownership {
   readPlace(place, n, ty) {
     const dead = this.danglingAncestor(place);
     if (dead) {
-      return this.report('E0707', `'${place}' borrows '${dead}', which died at the end of its block: a reference cannot outlive the value it borrows. Read it inside the block, or declare '${dead.split('.')[0]}' outside it`, n);
+      return this.report('E0707', dead.capture
+        ? `'${place}' captures '${dead.place}', which died at the end of its block: a closure cannot outlive what it captures. Call it inside the block, or declare '${dead.place.split('.')[0]}' outside it`
+        : `'${place}' borrows '${dead.place}', which died at the end of its block: a reference cannot outlive the value it borrows. Read it inside the block, or declare '${dead.place.split('.')[0]}' outside it`, n);
     }
     if (this.state.moved.has(place) || this.partiallyMoved(place) || this.ancestorMoved(place)) {
       return this.report('E0700', `'${place}' was moved and cannot be used here`, n);
@@ -234,7 +256,9 @@ class Ownership {
     if (ref && ref === this.locals.get(place)) this.state.dangling.delete(ref);
     else if (ref) {
       const dead = this.danglingAncestor(place);
-      if (dead) this.report('E0707', `'${place}' borrows '${dead}', which died at the end of its block: a reference cannot outlive the value it borrows`, n);
+      if (dead) this.report('E0707', dead.capture
+        ? `'${place}' captures '${dead.place}', which died at the end of its block: a closure cannot outlive what it captures`
+        : `'${place}' borrows '${dead.place}', which died at the end of its block: a reference cannot outlive the value it borrows`, n);
     }
     // Assigning a moved place brings it back to life.
     for (const k of [...this.state.moved.keys()]) {
@@ -348,7 +372,16 @@ class Ownership {
     for (const [refBinding, origins] of this.state.refs) {
       if (!origins || origins.size === 0 || declaredHere.has(refBinding)) continue;
       const dead = deadHere(origins);
-      if (dead) this.state.dangling.set(refBinding, dead);
+      if (dead) this.state.dangling.set(refBinding, { place: dead, capture: false });
+    }
+    // A closure that captured a value this block declared and was handed to a binding outside it
+    // carries that borrow out with it: calling it after the block reads a dead value.
+    for (const [holder, names] of this.closureBorrows) {
+      if (declaredHere.has(holder)) continue;
+      for (const name of names) {
+        const owner = this.locals.get(name);
+        if (owner && declaredHere.has(owner)) { this.state.dangling.set(holder, { place: name, capture: true }); break; }
+      }
     }
     // The block's own value can carry the reference out: `let r = { let b = ...; &b };` is the same
     // hole with the binding made one step later.
@@ -487,7 +520,8 @@ class Ownership {
         if (s.init?.type === 'Borrow') this.markBorrowOwner(s.init, s.name);
         if (binding.isRef) this.state.targets.set(binding, this.targets(s.init));
         if (carriesRef(t)) this.state.refs.set(binding, this.origins(s.init));
-        if (carriesRef(t) && this.danglingValues.has(s.init)) this.state.dangling.set(binding, this.danglingValues.get(s.init));
+        if (carriesRef(t) && this.danglingValues.has(s.init)) this.state.dangling.set(binding, { place: this.danglingValues.get(s.init), capture: false });
+        this.rememberClosure(binding, s.init);
         const borrowedHere = carriesRef(t) ? this.callBorrowsBlockLocal(s.init) : null;
         if (borrowedHere) this.state.refs.set(binding, new Set([...(this.state.refs.get(binding) ?? []), { place: borrowedHere, node: s.init }]));
         if (carriesTuple(t)) this.state.tuples.set(binding, this.tupleParts(s.init));
@@ -867,7 +901,8 @@ class Ownership {
           const binding = this.locals.get(e.target.segments[0]);
           if (binding?.isRef) this.state.targets.set(binding,this.targets(e.value));
           if (carriesRef(binding?.ty)) this.state.refs.set(binding, this.origins(e.value));
-          if (carriesRef(binding?.ty) && this.danglingValues.has(e.value)) this.state.dangling.set(binding, this.danglingValues.get(e.value));
+          if (carriesRef(binding?.ty) && this.danglingValues.has(e.value)) this.state.dangling.set(binding, { place: this.danglingValues.get(e.value), capture: false });
+          this.rememberClosure(binding, e.value);
           const borrowedHere = carriesRef(binding?.ty) ? this.callBorrowsBlockLocal(e.value) : null;
           if (borrowedHere) this.state.refs.set(binding, new Set([...(this.state.refs.get(binding) ?? []), { place: borrowedHere, node: e.value }]));
           if (carriesTuple(binding?.ty)) this.state.tuples.set(binding, this.tupleParts(e.value));

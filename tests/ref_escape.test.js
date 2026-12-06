@@ -81,3 +81,17 @@ test('a reference that arrives as a call result borrows the argument it was give
   ok(pick + main('let a: Vec<int64> = Vec::from([1]); let b: Vec<int64> = Vec::from([2, 3]); ' +
     'var out = &a; out = pick(&a, &b); print(to_string(out.len()));'));
 });
+
+test('a closure that captured a block local cannot be called after the block', () => {
+  // A capture is a borrow that lives as long as the closure does, not as long as the statement
+  // that made the closure: the closure is handed out of the block with `b` still inside it.
+  const VV = 'var a: Vec<Vec<int32>> = Vec::new(); var f: fn() -> uint64 = || a.len(); ';
+  const src = main(VV + '{ let b: Vec<Vec<int32>> = Vec::new(); f = || b.len(); } print(to_string(f()));');
+  assert.deepEqual(codes(src), ['E0707']);
+  const d = diags(src)[0];
+  assert.match(d.message, /'f' captures 'b', which died at the end of its block/);
+  assert.match(d.message, /declare 'b' outside it/);
+  // Called inside the block, or a closure that captures only what outlives the block, is fine.
+  ok(main(VV + '{ let b: Vec<Vec<int32>> = Vec::new(); f = || b.len(); print(to_string(f())); }'));
+  ok(main(VV + '{ let b: Vec<Vec<int32>> = Vec::new(); let g: fn() -> uint64 = || b.len(); print(to_string(g())); }'));
+});
