@@ -16,6 +16,7 @@ Measured on f97b6ed, host, llvm backend, release, with the live-block counter
 | str_path.ruu | string, path to a fresh concat | 4,001 / 100,096 | 8,001 / 196,096 | 2.00 blocks / 48.00 B |
 | nest.ruu | nested struct, path to a callee local | 12,001 / 164,096 | 24,001 / 324,096 | 6.00 blocks / 80.00 B |
 | vec_path.ruu | `Vec<uint32>`, path to a callee local | 4,001 / 1,076,096 | 8,001 / 2,148,096 | 2.00 blocks / 536.00 B |
+| share.ruu | string field aliased by the caller, which still owns and frees it | 4,001 / 100,096 | 8,001 / 196,096 | 2.00 blocks / 48.00 B |
 
 Per-site split at 2000 iterations (`tools/leak/mtrack_site.c`, `MTRK_LO=1 MTRK_HI=100000000`):
 
@@ -64,3 +65,12 @@ Caveat worth keeping, so nobody has to derive it twice: an app that rebuilds its
 frame turns the three kit sites into 48 B a frame. That is a legitimate pattern, and it is not what
 the shipped demo does. No per-frame figure is claimed for shipped code. The canvas probe above is
 the case where the per-call cost is page-sized, and there the leak is per frame by construction.
+
+`share.ruu` is the sixth fixture and the only one that is about ownership rather than freshness: the
+callee puts a parameter's string into the field, so the buffer has two holders and the caller is the
+one that frees it. It measures the same 48 B per iteration as `str_path.ruu` today, because nothing
+frees a string field at all, so the number cannot tell the two cases apart. Its job is the other
+half: it must stay alive. A fix that frees a string field because the value was constructed here,
+rather than because the field is the buffer's only owner, turns this fixture into a double free,
+and a double free is worse than the leak. Any rule that licenses a string-field free has to be
+stateable in one sentence for the case it covers; a case with no sentence stays vetoed.
