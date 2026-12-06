@@ -193,7 +193,19 @@ section() { # section <what>: the header, plus which window is in front before a
 
 shot() { # shot <name>
   SHOTS=$((SHOTS+1))
-  "$ADB" exec-out screencap -p > "$OUT/$(printf '%02d' "$SHOTS")-$1.png" 2>/dev/null || true
+  local file prev
+  file="$OUT/$(printf '%02d' "$SHOTS")-$1.png"
+  # The previous shot, taken before this one exists. Numbering is zero-padded, so lexical order is
+  # capture order.
+  prev=$(ls "$OUT"/*.png 2>/dev/null | tail -1)
+  "$ADB" exec-out screencap -p > "$file" 2>/dev/null || true
+  # A screenshot identical to the one before it is evidence of nothing, and worse than no
+  # screenshot because it looks like proof: run 47621934182's artifact had fourteen files, seven
+  # distinct images, and five stages sharing one black frame. If the stage's own log line had not
+  # appeared when this was taken, that is the finding, and it has to be reported as one.
+  if [ -s "$file" ] && [ -n "$prev" ] && [ -s "$prev" ] && cmp -s "$file" "$prev"; then
+    fail "shot $1: byte-identical to $(basename "$prev"), so it shows nothing about this stage - the stage's own evidence had not appeared when it was taken"
+  fi
 }
 
 want_check() { # want_check <name>: run this check at all?
@@ -1040,8 +1052,15 @@ if want_check ruu_side; then
         # notify answered notify_denied and record_start answered perm_denied: the platform telling
         # the truth about a permission nobody granted, read as a broken product.
         "$ADB" shell pm grant "$PKG" android.permission.CAMERA >/dev/null 2>&1 || true
-        "$ADB" shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
-        "$ADB" shell pm grant "$PKG" android.permission.RECORD_AUDIO >/dev/null 2>&1 || true
+        # Whether each grant took is a state this stage asserts against, not something to hide: with
+        # POST_NOTIFICATIONS in place notify must answer ok, and without it the denial is the
+        # platform's correct answer. Recording the result is what lets the two cases be told apart
+        # instead of a correct denial being reported as a broken product.
+        notify_granted=1
+        "$ADB" shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || notify_granted=0
+        audio_granted=1
+        "$ADB" shell pm grant "$PKG" android.permission.RECORD_AUDIO >/dev/null 2>&1 || audio_granted=0
+        say "ruu_side: POST_NOTIFICATIONS granted=$notify_granted RECORD_AUDIO granted=$audio_granted"
         # A stopped app, so the stage in the intent is read. `am start` on an activity that is
         # already up delivers onNewIntent and never runs onCreate again, so autoMode() keeps the
         # stage it had: run 47624884531 launched the program into an app that was already open in
@@ -1070,6 +1089,12 @@ if want_check ruu_side; then
         if [ "$stream_live" != 1 ]; then
           say "ruu_side: the logcat stream never showed the harness marker, so the program's first lines may be missing from this run's evidence"
         fi
+        # The emulator can be given a location fix, so "unavailable" is only the platform's answer
+        # when there was none to have. adb emu geo fix takes <longitude> <latitude>; a real device
+        # refuses it, and then the fix really is absent and the gps answer stays unproven.
+        gps_fix_sent=0
+        if "$ADB" emu geo fix 31.04 30.04 >/dev/null 2>&1; then gps_fix_sent=1; fi
+        say "ruu_side: gps fix sent=$gps_fix_sent"
         "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode program >/dev/null 2>&1
         # Wait for the program's own last line rather than guessing how long the program takes: a
         # fixed sleep is a race with the device, and a lost race looks exactly like a broken wrapper.
@@ -1089,6 +1114,15 @@ if want_check ruu_side; then
           fail "ruu_side: the program never reached its last line in ${waited}s (logcat in $OUT/ruu-side-logcat.txt; last lines: ${tail3:-none})"
         else
           pass "ruu_side: the program ran to the end through the wrapper"
+          # The window has to cover the program's first step, not only its last. The marker proves
+          # the stream was attached; this proves the file holds the start of the program, so nobody
+          # reads steps 08 onward and reports "no line at all" for a call that answered at step 01.
+          first_step=$(grep -a -m1 'bridge-device: step ' "$OUT/ruu-side-logcat.txt" 2>/dev/null | sed 's/.*bridge-device: step //')
+          case "$first_step" in
+            01*) pass "ruu_side: the logcat window starts at step 01 ($first_step)" ;;
+            "") fail "ruu_side: the logcat window holds no step line at all, so nothing in it is evidence" ;;
+            *) fail "ruu_side: the logcat window starts at step '$first_step', not step 01, so a 'no line at all' below may be the window and not the program" ;;
+          esac
         fi
         # Every call the program made reports its own verdict; a FAIL line names the one that broke.
         for name in "work_periodic 15" "work_periodic 5 refused" "work_enqueue" "work_list" "work_cancel" "back_take on" "back_take off" "sensor_watch" "sensor_read" "sensor_stop" "screen_keep_on on" "screen_keep_on off" "notify" "clipboard" "vibrate" "gps" "record" "camera_open" "camera_seq" "camera_grab" "camera_still" "camera_close"; do
@@ -1100,6 +1134,10 @@ if want_check ruu_side; then
             if [ -n "$bad" ]; then
               if [ "$name" = "notify" ] && [ "${notify_granted:-1}" = "0" ]; then
                 skip "ruu_side: notify (POST_NOTIFICATIONS is not granted to $PKG here, so notify_denied is the platform's answer, not a broken post)"
+              elif [ "$name" = "record" ] && [ "${audio_granted:-1}" = "0" ] && case "$bad" in *perm_denied*) true ;; *) false ;; esac; then
+                skip "ruu_side: record (RECORD_AUDIO is not granted to $PKG here, so perm_denied is the platform's answer, not a broken recorder)"
+              elif [ "$name" = "gps" ] && [ "${gps_fix_sent:-0}" = "1" ]; then
+                fail "ruu_side: gps ($bad) after adb emu geo fix sent a fix, so the emulator had one to give and the call did not get it"
               elif [ "$name" = "gps" ] && case "$bad" in *unavailable*) true ;; *) false ;; esac; then
                 # "FAIL gps | unavailable" is the program reporting the platform's answer: this image
                 # has no location fix, and the wrapper said so correctly. The call is proven - the
@@ -1113,9 +1151,16 @@ if want_check ruu_side; then
               # record is two calls: record_start prints its own verdict, and the record line only
               # exists when the start succeeded. "record (no line at all)" was the pair's first half
               # failing, so report that verdict instead of a missing line.
+              # A missing line has to be impossible to report when a line exists. Whatever the file
+              # holds for this name is printed with the failure, so the next reader sees what was
+              # actually there instead of concluding the program never made the call: run
+              # 47621934182 reported "record (no line at all)" while the file held
+              # "FAIL record_start | perm_denied" on line 141.
+              near=$(grep -a -F "$name" "$OUT/ruu-side-logcat.txt" 2>/dev/null | tail -3 | tr '\n' ' ')
               paired=""
               if [ "$name" = "record" ]; then paired=$(grep -a -F "FAIL record_start |" "$OUT/ruu-side-logcat.txt" | head -1); fi
-              if [ -n "$paired" ]; then fail "ruu_side: record (record_start refused: $paired)"; else fail "ruu_side: $name (no line at all)"; fi
+              if [ -n "$paired" ]; then fail "ruu_side: record (record_start refused: $paired)"
+              else fail "ruu_side: $name (no line at all; the file's lines for this name: ${near:-none})"; fi
             fi
           fi
         done
@@ -1308,19 +1353,46 @@ if want_check ptouch; then
         # reached the kernel and not the window; with them absent, the injection never landed.
         ( "$ADB" shell getevent -lt "$node" >"$OUT/ptouch-getevent.txt" 2>&1 & echo $! >"$OUT/ptouch-getevent.pid" )
         sleep 0.5
+        # A capture that records nothing looks the same whether the node is the wrong one or the
+        # capture never attached: run 47621934182 recorded a pid and a 0-byte file while the injection
+        # side wrote 864 bytes. Prove the pipe before the gesture: a single tap goes through the
+        # input stack, so a live getevent on the live touchscreen has to see it. The probe's own
+        # events are dropped by the clear_evt below, so it cannot reach the two-pointer checks.
+        "$ADB" shell input tap $((sw / 2)) $((sh / 2)) >/dev/null 2>&1 || true
+        evdev_live=0
+        for _ in 1 2 3 4 5 6; do
+          sleep 0.5
+          if [ -s "$OUT/ptouch-getevent.txt" ]; then evdev_live=1; break; fi
+        done
+        if [ "$evdev_live" != 1 ]; then
+          say "ptouch: getevent on $node recorded nothing after a real tap, so this capture cannot answer anything; the nodes this image advertises:"
+          grep -a -iE 'add device|name:' "$OUT/touchscreen.txt" 2>/dev/null | head -20 || true
+        fi
+        clear_evt
         # Two fingers a comfortable distance apart, moved, then lifted. The raw axis range and the
         # screen size come from the device, so the same fractions of the screen land in the same
         # place whatever the panel reports.
         python3 tools/device/touchscreen.py send "$node" "$maxx" "$maxy" "$sw" "$sh" \
           300 900 780 1500 >"$OUT/ptouch-sendevent.txt" 2>&1
         while read -r line; do "$ADB" shell $line >/dev/null 2>&1; done <"$OUT/ptouch-sendevent.txt"
+        # The injected event count, in a file of its own. Run 47621934182's artifact had no taps.txt
+        # at all, so "the event stream did not show two pointers" could not be told apart from "we
+        # injected nothing"; this is the number the reader needs to answer that.
+        {
+          echo "ptouch: injected $(grep -c . "$OUT/ptouch-sendevent.txt" 2>/dev/null || echo 0) sendevent lines into $node (see ptouch-sendevent.txt)"
+        } | tee -a "$OUT/taps.txt"
         sleep 1
         kill "$(cat "$OUT/ptouch-getevent.pid" 2>/dev/null)" 2>/dev/null || true
         kernel=$(grep -ac 'EV_ABS\|EV_KEY' "$OUT/ptouch-getevent.txt" 2>/dev/null || true)
         say "ptouch: the kernel reported ${kernel:-0} lines of the injection (see $OUT/ptouch-getevent.txt)"
         "$ADB" logcat -d -s ruu:* >"$OUT/ptouch-logcat.txt" 2>/dev/null || true
         say "ptouch: the window saw $(grep -ac 'touch: window' "$OUT/ptouch-logcat.txt" 2>/dev/null || echo 0) touch events, the surface saw $(grep -ac 'touch: surface' "$OUT/ptouch-logcat.txt" 2>/dev/null || echo 0) (see $OUT/ptouch-logcat.txt)"
-        if [ "${kernel:-0}" -eq 0 ]; then
+        if [ "${evdev_live:-0}" != 1 ]; then
+          # Not the app's fault and not the wrapper's: the capture itself saw nothing, so neither
+          # ptouch assertion has a stream to judge. Named as the capture's failure so the next run
+          # fixes getevent rather than the product.
+          unproven "ptouch: getevent on $node saw nothing even for a plain tap, so the event stream the two pointer checks read does not exist on this image (pid $(cat "$OUT/ptouch-getevent.pid" 2>/dev/null), 0 bytes recorded)"
+        elif [ "${kernel:-0}" -eq 0 ]; then
           # Nothing reached the kernel, so nothing could reach the window: the gesture was never
           # injected. This image advertises twelve virtio_input_multi_touch nodes, and the one
           # chosen is not the live touchscreen - getevent on it saw zero lines while the injection
