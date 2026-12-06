@@ -419,6 +419,27 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     } catch (Throwable ignored) { }
   }
 
+  // Every service name handleChan answers. The version reply carries this list: a run that expects
+  // work_list and does not find it here is talking to a build that predates it.
+  static final String SERVICES =
+      "version ping gps notify share pick clipget clipset permcheck permreq save save_document "
+    + "back_take finish ptouch alarm alarm_cancel alarm_list alarm_selftest wake vibrate sfx fsvc "
+    + "toast battery net open camcap camera sensor_watch sensor sensor_stop screen_keep_on "
+    + "work_enqueue work_periodic work_cancel work_list reflect";
+
+  // A handler threw. Say which one and why, and answer the request that was in flight so a program
+  // waiting on it gets an error instead of a timeout with no reason.
+  private void handlerCrash(String what, Throwable t) {
+    try { appendLog("handler " + what + " crashed: " + reason(t)); } catch (Throwable ignored) { }
+    try {
+      String req = readFile("chan_req.txt").trim();
+      String[] p = req.split(" ", 3);
+      if (p.length >= 1 && p[0].length() > 0) {
+        atomicWrite("chan_resp.txt", p[0] + " error handler_crash " + what + " " + reason(t));
+      }
+    } catch (Throwable ignored) { }
+  }
+
   private void handleChan() {
     String req = readFile("chan_req.txt").trim();
     if (req.length() == 0 || req.equals(lastChanReq)) return;
@@ -1001,6 +1022,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
     // The dynamic bridge. Bridge.handle never throws and never returns an empty answer: it is
     // either "ok <value>" or "error <code> <detail>", and a batch answer is one line per op.
+    if (svc.equals("version")) {
+      // Which wrapper is on this device, and which services it has. A device run that talks to a
+      // different build answers every question plausibly and proves nothing: this is the first
+      // thing the device script asks, so a wrong build fails once, at the top, by name.
+      atomicWrite("chan_resp.txt", id + " ok api=" + android.os.Build.VERSION.SDK_INT + " " + SERVICES);
+      return;
+    }
     if (svc.equals("work_enqueue")) {
       String[] f = rest.split("\\|", 2);
       if (f.length < 1 || f[0].trim().length() == 0) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
@@ -1580,12 +1608,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     });
     handler.postDelayed(new Runnable() {
       public void run() {
-        handlePermReq();
-        refreshPermState();
-        handleHttp();
-        handleSnd();
-        handleKbd();
-        handleChan();
+        // Each handler is caught on its own. A service that throws used to take the whole loop with
+        // it: the app stayed on screen, answered nothing, and every later call timed out with no
+        // trace of why. A crash now names itself in crashlog.txt and the loop keeps its beat.
+        try { handlePermReq(); } catch (Throwable t) { handlerCrash("perm", t); }
+        try { refreshPermState(); } catch (Throwable t) { handlerCrash("perm_state", t); }
+        try { handleHttp(); } catch (Throwable t) { handlerCrash("http", t); }
+        try { handleSnd(); } catch (Throwable t) { handlerCrash("snd", t); }
+        try { handleKbd(); } catch (Throwable t) { handlerCrash("kbd", t); }
+        try { handleChan(); } catch (Throwable t) { handlerCrash("chan", t); }
         handler.postDelayed(this, 150);
       }
     }, 400);

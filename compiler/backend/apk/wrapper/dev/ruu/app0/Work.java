@@ -45,8 +45,7 @@ final class Work {
         new ComponentName(c.getPackageName(), RuuJobService.class.getName()));
     b.setMinimumLatency(delayMs < 0 ? 0 : delayMs);
     b.setExtras(bundle(name));
-    b.setPersisted(true);
-    return s.schedule(b.build()) == JobScheduler.RESULT_SUCCESS ? "ok" : "error refused";
+    return schedule(c, s, b, name);
   }
 
   // "periodic|<name>|<minutes>": every N minutes, minimum 15. A smaller N is refused by name
@@ -60,8 +59,32 @@ final class Work {
         new ComponentName(c.getPackageName(), RuuJobService.class.getName()));
     b.setPeriodic(minutes * 60000L);
     b.setExtras(bundle(name));
-    b.setPersisted(true);
-    return s.schedule(b.build()) == JobScheduler.RESULT_SUCCESS ? "ok" : "error refused";
+    String r = schedule(c, s, b, name);
+    // The reply carries the minutes it actually read, so a device that answers ok for 5 says so
+    // instead of leaving the next person to guess whether the guard ran.
+    if (r.equals("ok")) return "ok " + name + " " + minutes + "m";
+    return r;
+  }
+
+  // setPersisted(true) without RECEIVE_BOOT_COMPLETED makes schedule() throw IllegalArgumentException,
+  // which used to escape the handler and leave the app answering nothing at all. Persist only when
+  // the permission is held, and turn any remaining throw into a named error rather than an escape.
+  private static boolean canPersist(Context c) {
+    try {
+      return c.checkSelfPermission(android.Manifest.permission.RECEIVE_BOOT_COMPLETED)
+          == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    } catch (Throwable t) { return false; }
+  }
+
+  private static String schedule(Context c, JobScheduler s, JobInfo.Builder b, String name) {
+    try {
+      b.setPersisted(canPersist(c));
+    } catch (Throwable ignored) { }
+    try {
+      return s.schedule(b.build()) == JobScheduler.RESULT_SUCCESS ? "ok" : "error refused " + name;
+    } catch (Throwable t) {
+      return "error " + t.getClass().getSimpleName() + " " + t.getMessage();
+    }
   }
 
   static String cancel(Context c, String name) {
@@ -81,7 +104,10 @@ final class Work {
       String n = j.getExtras() == null ? "" : j.getExtras().getString("name", "");
       out.append(j.getId()).append(' ').append(n.length() == 0 ? "?" : n);
     }
-    return out.length() == 0 ? "none" : out.toString();
+    // Always a count first: "0 none" and "2 7101 devtest ..." cannot be confused, and a list call
+    // that answers nothing at all is the one answer a program cannot act on.
+    int n = s.getAllPendingJobs().size();
+    return n + " " + (out.length() == 0 ? "none" : out.toString());
   }
 
   private static android.os.PersistableBundle bundle(String name) {

@@ -173,6 +173,33 @@ fi
 
 # ---- checks ------------------------------------------------------------------------------
 
+if want_check version; then
+  say "-- which wrapper is on the device"
+  # Before any check: a run that talks to a different build answers everything plausibly and proves
+  # nothing. The reply lists the services this build has, so the one that matters is named.
+  if ! start_app; then
+    fail "version: the app did not start"
+  else
+    v=$(req version)
+    case "$v" in
+      "ok "*) pass "version: the wrapper answered ($v)" ;;
+      *) fail "version: no version answer ($v)"; v="" ;;
+    esac
+    if [ -n "$v" ]; then
+      case "$v" in
+        *work_list*) pass "version: this build has the work_* services the checks drive" ;;
+        *) fail "version: this build has no work_list, so it is not the build these checks were written for ($v)" ;;
+      esac
+      case "$v" in
+        *camera*) pass "version: this build has the camera service" ;;
+        *) fail "version: this build has no camera service ($v)" ;;
+      esac
+    fi
+    # The identity goes into the evidence, so a run can be checked against the build it claims.
+    printf '%s\n' "$v" >"$OUT/wrapper-version.txt"
+  fi
+fi
+
 if want_check save_document; then
   say "-- save_document: a file the app owns, saved where the user chooses"
   start_app || fail "save_document: the app did not start"

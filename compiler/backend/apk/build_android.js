@@ -51,6 +51,14 @@ export const CHANNEL_NEEDS = {
   gps: {
     permissions: ['android.permission.ACCESS_FINE_LOCATION'],
   },
+  work_enqueue: {
+    // A scheduled job is persisted across a reboot, and setPersisted(true) without this permission
+    // throws when the job is scheduled.
+    permissions: ['android.permission.RECEIVE_BOOT_COMPLETED'],
+  },
+  work_periodic: {
+    permissions: ['android.permission.RECEIVE_BOOT_COMPLETED'],
+  },
   camera_open: {
     // The live camera (Camera2) opens the device itself, so the app needs CAMERA. camcap does not:
     // there the camera app the user already trusts holds the permission, not this one.
