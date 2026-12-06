@@ -6,6 +6,9 @@ on:
 jobs:
   apk:
     runs-on: ubuntu-latest
+    # A job with no cap runs until the platform gives up six hours later, which is how a
+    # wedged build looks like a slow one. The APK build here takes a few minutes.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

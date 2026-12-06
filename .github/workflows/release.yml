@@ -19,6 +19,9 @@ jobs:
   release:
     name: test, pack and attach the release assets
     runs-on: ubuntu-latest
+    # A release job with no cap would sit for hours on a wedged step. The same checks on ci.yml
+    # finish inside about twenty minutes, so 45 is generous and still bounded.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
