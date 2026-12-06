@@ -27,6 +27,28 @@ cases, which is where a compiler change usually shows up first. Everything else 
 All three workflows cancel a superseded run (`concurrency` with `cancel-in-progress`) and every
 job has a `timeout-minutes`, so a hung job cannot hold a queue slot for an hour.
 
+## Running one suite, or one test in it, by hand
+
+`node --test tests/foo.test.js` runs a file. `--test-name-pattern=<name>` runs only the subtests
+whose name matches. Two traps cost real time before anyone notices them:
+
+- `--test-name-pattern` is a **regular expression**, not a substring. A name containing `&&` or
+  `||` compiles to an empty alternative, which matches every subtest in the file, so a 0.2 s test
+  reads as a multi-minute hang and the hang is the whole file running. Escape the name (`re.escape`
+  in Python; `\&\&` and `\|\|` in a shell) before passing it.
+- If you run slices of the suite under an outer `timeout`, the outer window has to be **longer than
+  the per-slice timeout**. A slice killed by the outer window never records a result, and the next
+  run starts it again: a 45 s slice inside a 105 s window is fine, a 150 s slice inside the same
+  window is killed and restarted forever and the suite never advances.
+
+Some suites are long for a reason, and sharding is better than a bigger window.
+`backend-llvm.test.js` and `backend-wasm.test.js` each end with a sweep over every conformance
+program, and both honour `RUU_SWEEP_SHARD="k/n"` to run one shard of it. On the reference machine
+the llvm sweep is about 110 s in six shards (17-20 s each) and the wasm sweep about 650 s in
+twenty-four (21-39 s each). `backend-llvm.test.js` is about 4 min 24 s in total, most of it in
+`fib.ruu`'s native build and the cross-target builds, so a two-minute window reads as a hang and
+is not one.
+
 ## What "emulator-confirmed" means
 
 The emulator workflows are the only automated check that an APK starts and draws. They are
