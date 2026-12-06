@@ -1975,6 +1975,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       else startProgram();
     }
     sv.setOnTouchListener((v, ev) -> {
+      try {
+        android.util.Log.i("ruu", "touch: surface got action=" + ev.getActionMasked()
+            + " pointers=" + ev.getPointerCount());
+      } catch (Throwable t) { }
       // The per-pointer lines come from Touches.plan, which is where the raw action is masked. The
       // switch below used to read the raw action too, and that is what a device run showed: the
       // second finger's down arrives as 0x0105 (pointer index in the high byte), so no case matched,
@@ -2122,6 +2126,21 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // system-bar insets into steps.txt (shown in the report), so the offset is a measured number.
   private int inputLogged = 0;
   @Override public boolean dispatchTouchEvent(MotionEvent ev) {
+    try {
+      // Every event, on logcat under the tag "ruu", before any view sees it. A device run reported
+      // that a two-finger gesture left no trace at all, and three cases looked identical: the events
+      // never reached the window, they reached the window and not the surface, or they reached the
+      // surface and the event file did not get them. This line separates the first from the others,
+      // the listener's own line separates the second, and the event file the third.
+      StringBuilder plan = new StringBuilder();
+      for (String line : Touches.plan(ev.getAction(), ev.getActionIndex(), ev.getPointerCount())) {
+        if (plan.length() > 0) plan.append(',');
+        plan.append(line);
+      }
+      android.util.Log.i("ruu", "touch: window raw=" + ev.getAction() + " masked=" + ev.getActionMasked()
+          + " pointers=" + ev.getPointerCount() + " index=" + ev.getActionIndex()
+          + " plan=[" + plan + "]");
+    } catch (Throwable ignored) { }
     try {
       if (ev.getActionMasked() == MotionEvent.ACTION_DOWN && inputLogged < 12 && root != null) {
         inputLogged++;

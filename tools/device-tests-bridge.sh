@@ -932,8 +932,42 @@ if want_check ptouch; then
         size=$("$ADB" shell wm size 2>/dev/null | head -1 | sed 's/.*: //' | tr -d '\r')
         sw=${size%x*}
         sh=${size#*x}
-        start_app || fail "ptouch: the app did not start"
+        # The surface has to be in the window before a gesture can land on it. start_app starts the
+        # app idle, which is what the service checks need so no program competes for chan_req.txt,
+        # and an idle app never puts its SurfaceView on screen: the view is created and given the
+        # touch listener, but only a program run or a surface run adds it to the layout. So every
+        # gesture landed on the report screen and chan_evt.txt stayed empty, and an empty stream
+        # read as "two pointers never arrived" on every build. "surface" mode is the app with its
+        # surface on screen and no program running.
+        put screen.txt ""
+        start_app --es ruu_mode surface || fail "ptouch: the app did not start"
+        # Laid out, not merely requested: files/screen.txt carries "<x> <y> <w> <h> ..." and is
+        # written when the surface reports a size, so a zero width means the gesture has nowhere to
+        # land and the two pointer checks below would be measuring the report screen again.
+        laid=0
+        i=0
+        while [ "$i" -lt 20 ]; do
+          laid=$(get screen.txt | cut -d' ' -f3)
+          case "$laid" in ''|0) ;; *) break ;; esac
+          sleep 0.25; i=$((i+1))
+        done
+        case "$laid" in
+          ''|0) fail "ptouch: the surface never came up (files/screen.txt width '${laid}'), so a gesture has nowhere to land" ;;
+          *) pass "ptouch: the surface is on screen, ${laid} wide" ;;
+        esac
+        # adb root restarted adbd a moment ago and this is the only check that runs after it: prove
+        # the harness can still read the app's own files, or an empty one here says nothing about
+        # the app at all.
+        if ! "$ADB" shell run-as "$PKG" cat files/screen.txt >/dev/null 2>&1; then
+          fail "ptouch: run-as cannot read the app's files after adb root, so an empty event file here would say nothing about the app"
+        fi
+        say "ptouch: injecting two fingers into $node (ABS_MT max $maxx $maxy, screen ${sw}x${sh})"
         clear_evt
+        # The kernel's own view of the injection, so a gesture that never became a touch is not
+        # blamed on the wrapper: with these lines present and no touch line in logcat, the events
+        # reached the kernel and not the window; with them absent, the injection never landed.
+        ( "$ADB" shell getevent -lt "$node" >"$OUT/ptouch-getevent.txt" 2>&1 & echo $! >"$OUT/ptouch-getevent.pid" )
+        sleep 0.5
         # Two fingers a comfortable distance apart, moved, then lifted. The raw axis range and the
         # screen size come from the device, so the same fractions of the screen land in the same
         # place whatever the panel reports.
@@ -941,6 +975,11 @@ if want_check ptouch; then
           300 900 780 1500 >"$OUT/ptouch-sendevent.txt" 2>&1
         while read -r line; do "$ADB" shell $line >/dev/null 2>&1; done <"$OUT/ptouch-sendevent.txt"
         sleep 1
+        kill "$(cat "$OUT/ptouch-getevent.pid" 2>/dev/null)" 2>/dev/null || true
+        kernel=$(grep -ac 'EV_ABS\|EV_KEY' "$OUT/ptouch-getevent.txt" 2>/dev/null || true)
+        say "ptouch: the kernel reported ${kernel:-0} lines of the injection (see $OUT/ptouch-getevent.txt)"
+        "$ADB" logcat -d -s ruu:* >"$OUT/ptouch-logcat.txt" 2>/dev/null || true
+        say "ptouch: the window saw $(grep -ac 'touch: window' "$OUT/ptouch-logcat.txt" 2>/dev/null || echo 0) touch events, the surface saw $(grep -ac 'touch: surface' "$OUT/ptouch-logcat.txt" 2>/dev/null || echo 0) (see $OUT/ptouch-logcat.txt)"
         ev=$(get chan_evt.txt)
         case "$ev" in
           *"down 0 "*"down 1 "*) pass "ptouch: two pointers arrived, as down 0 and down 1" ;;
