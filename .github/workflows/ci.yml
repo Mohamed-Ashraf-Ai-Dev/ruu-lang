@@ -1302,15 +1302,14 @@ jobs:
           disable-linux-hw-accel: false
           # -camera-back virtualscene gives the AVD a camera service. Without one camera_open answers
           # "error unknown_service", which reads like a wrapper bug and is an AVD with no camera.
-          # -gpu guest, not -gpu swiftshader_indirect: with swiftshader_indirect this runner never found
-          # SwiftShader and fell back to the host's Mesa llvmpipe for Vulkan, which is why every run -
-          # including 47625734735, with -feature -Vulkan already set - still reported
-          # `VER: Using Vulkan device: llvmpipe` and frames around 4950 ms. -feature -Vulkan alone does
-          # not stop that, because swiftshader_indirect is itself the Vulkan path. -gpu guest is the
-          # software GLES path with no Vulkan at all; this app draws through EGL and nothing here needs
-          # a Vulkan device. The next run's job log says whether the llvmpipe line is gone and the
-          # frame time with it.
-          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu guest -feature -Vulkan -camera-back virtualscene
+          # -gpu swiftshader_indirect, and the llvmpipe line stays. Run 47627138595 tried -gpu guest
+          # to get off the host's Mesa llvmpipe Vulkan fallback and the run got worse, not better: the
+          # guest's own software GLES is slower still, the device answered package queries short
+          # enough that the harness read "no com.android.settings", and two lanes lost their app. So
+          # the rasteriser is a known cost, not a lever: this suite must not make a reply wait on a
+          # frame (the immersive fix in 601f4dc is that principle), and no timing bound should assume
+          # a frame arrives quickly.
+          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -feature -Vulkan -camera-back virtualscene
           # android-emulator-runner runs each line of `script:` as its own `sh -c`, so shell
           # variables do not survive from one line to the next: the first run of this job died at
           # `mkdir -p "$out/screenshots"` with "Permission denied" because $out was empty by then
