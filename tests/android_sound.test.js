@@ -2,6 +2,7 @@
 // The stand-in (tests/android_sound/fake_sfx.js) decodes the test wav for real, so durations and
 // playback positions are checked against true decoded values. The real Java wrapper (MediaPlayer)
 // must be run on a device; ogg/mp3 decode is platform-side only and not covered here.
+import { readyOnStdout } from './_rununtil.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
@@ -40,15 +41,16 @@ test('sound module over the channel bridge', { skip: !ZIG && 'needs RUU_ZIG' }, 
   assert.equal(b.status, 0, String(b.stdout) + String(b.stderr));
   const fw = spawn('node', [new URL('./android_sound/fake_sfx.js', import.meta.url).pathname, d]);
   try {
-    await new Promise((r) => setTimeout(r, 300));
+    await readyOnStdout(fw);
     const out = await new Promise((res) => {
       const p = spawn(join(d, 'p', 'program'), [], {
         env: { ...process.env, GFX_DIR: d, TEST_WAV: join(d, 'test.wav'), TEST_BAD: join(d, 'bad.bin'), TEST_MISSING: join(d, 'missing.wav') },
       });
-      let o = ''; p.stdout.on('data', (x) => { o += x; }); p.on('close', () => res(o));
-      setTimeout(() => { p.kill(); res(o); }, 30000);
+      let o = ''; p.stdout.on('data', (x) => { o += x; }); const cap = setTimeout(() => { p.kill(); res(o + '\n<<CAP HIT>>'); }, 300000);
+      p.on('close', () => { clearTimeout(cap); res(o); });
     });
 
+    assert.ok(!out.includes('<<CAP HIT>>'), `the program did not finish in 300 s:\n${out.slice(0, 800)}`);
     // argument validation happens in Ruu, no wrapper round-trip needed
     assert.match(out, /vol-neg ERR sound::bad_arg/);
     assert.match(out, /vol-over ERR sound::bad_arg/);
