@@ -1,0 +1,14 @@
+import gfx;
+fn step() -> int64 {
+  var c = gfx::new_canvas(100, 100);
+  return c.w as int64;
+}
+fn main() {
+  var i: int32 = 0;
+  var s: int64 = 0;
+  while i < 100 {
+    s += step();
+    i += 1;
+  }
+  print(to_string(s));
+}
