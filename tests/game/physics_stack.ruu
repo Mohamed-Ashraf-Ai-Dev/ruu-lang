@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Stacking thresholds: how tall a stack this solver actually holds, at the two iteration counts a
+// game is likely to pick. These numbers were measured before they were asserted, and every line
+// prints the value behind it. The setup is deliberately asymmetric - each box is offset 0.02 in x
+// and rotated 0.01 rad - because a perfectly symmetric stack hides the drift that topples a real
+// one. The stack is one box tall per body, so a 16-box stack is 16 units high on a floor at y=10.
+//
+// What is exact and what is a bound:
+//   - "holds" is a bound: the top box slides less than 0.05 and the stack is asleep at the end.
+//   - "topples" is a bound in the other direction: the top box slides more than 1.0 or ends more
+//     than 0.5 rad off axis.
+//   - "blows up" is a bound: some body is more than 50 units from the origin, which for a stack
+//     that started inside x in [-0.1, 0.1] and y in [-15, 9] can only be the solver throwing it.
+// The exact resting heights are asserted with a tolerance, not by equality, because SLOP (0.005)
+// leaves each contact slightly interpenetrated and the total is per-contact.
+//
+// This file runs on the js backend only (see tests/game_physics.test.js): the interpreter does not
+// finish this scene inside the test time budget.
+import physics;
+import glmath;
+
+fn check(name: string, ok: bool, detail: string) -> int64 {
+  if ok {
+    print("PASS " + name + " " + detail);
+    return 0;
+  }
+  print("FAIL " + name + " " + detail);
+  return 1;
+}
+
+// Returns (slide of the top box, final y of the top box, final angle of the top box, top box
+// asleep, largest |x| or |y| over the whole stack).
+fn run_stack(nb: int64, vel: int64, pos: int64, steps: int64) -> (float64, float64, float64, bool, float64) {
+  var w = physics::new(0.0, 10.0);
+  physics::set_iterations(&mut w, vel, pos);
+  physics::add_static_box(&mut w, 0.0, 10.0, 40.0, 1.0);
+  var ids: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < nb {
+    let dx = if i % 2 == 0 { 0.02 } else { -0.02 };
+    let da = if i % 3 == 0 { 0.01 } else { -0.005 };
+    ids.push(physics::add_box_rot(&mut w, dx, 8.5 - (i as float64), 1.0, 1.0, da, 1.0));
+    i += 1;
+  }
+  let top = ids[(nb - 1) as uint64];
+  let x0 = physics::x(&w, top);
+  i = 0;
+  while i < steps {
+    physics::step(&mut w, 1.0 / 60.0);
+    i += 1;
+  }
+  var maxabs = 0.0;
+  var k: int64 = 0;
+  while k < nb {
+    let ax = glmath::abs(physics::x(&w, ids[k as uint64]));
+    let ay = glmath::abs(physics::y(&w, ids[k as uint64]));
+    if ax > maxabs { maxabs = ax; }
+    if ay > maxabs { maxabs = ay; }
+    k += 1;
+  }
+  return (glmath::abs(physics::x(&w, top) - x0), physics::y(&w, top),
+    physics::angle(&w, top), physics::is_sleeping(&w, top), maxabs);
+}
+
+fn detail(tag: string, r: (float64, float64, float64, bool, float64)) -> string {
+  return tag + " slide=" + to_string(r.0) + " top_y=" + to_string(r.1) + " angle=" + to_string(r.2)
+    + " asleep=" + to_string(r.3) + " maxabs=" + to_string(r.4);
+}
+
+fn main() {
+  var fails: int64 = 0;
+  let steps: int64 = 900;
+
+  // 1-2. six boxes hold at both iteration counts. The top box of a 6-stack rests at 9.0 - 5.0 =
+  // 4.0 and the offsets cost a few thousandths.
+  let s6a = run_stack(6, 10, 4, steps);
+  fails += check("stack 6 at 10/4 holds and sleeps", s6a.0 < 0.05 && s6a.3 && glmath::abs(s6a.1 - 4.0) < 0.02, detail("10/4", s6a));
+  let s6b = run_stack(6, 16, 8, steps);
+  fails += check("stack 6 at 16/8 holds and sleeps", s6b.0 < 0.05 && s6b.3 && glmath::abs(s6b.1 - 4.0) < 0.02, detail("16/8", s6b));
+
+  // 3-4. ten boxes still hold. This is the height the old committed test asserted, and it holds at
+  // both counts, so ten is not where the solver gives out.
+  let s10a = run_stack(10, 10, 4, steps);
+  fails += check("stack 10 at 10/4 holds and sleeps", s10a.0 < 0.05 && s10a.3, detail("10/4", s10a));
+  let s10b = run_stack(10, 16, 8, steps);
+  fails += check("stack 10 at 16/8 holds and sleeps", s10b.0 < 0.05 && s10b.3, detail("16/8", s10b));
+
+  // 5-6. sixteen boxes is the threshold, and the iteration count decides which side of it you are
+  // on: at 10/4 the stack topples and the top box ends on its side on the floor (angle 1.57 rad),
+  // at 16/8 it holds with a slide of 0.003.
+  let s16a = run_stack(16, 10, 4, steps);
+  fails += check("stack 16 topples at 10/4", s16a.0 > 1.0 && glmath::abs(s16a.2) > 0.5, detail("10/4", s16a));
+  let s16b = run_stack(16, 16, 8, steps);
+  fails += check("stack 16 holds and sleeps at 16/8", s16b.0 < 0.05 && s16b.3 && glmath::abs(s16b.2) < 0.1, detail("16/8", s16b));
+
+  // 7-8. twenty and twenty-four boxes are past what this solver holds at EITHER iteration count on
+  // this build: the pile is thrown out of the world (bodies 85 to 206 units away), not merely
+  // slid. Asserted as the defect it is, so a fix shows up here as a red test that has to be
+  // re-pinned with numbers.
+  let s20a = run_stack(20, 10, 4, steps);
+  fails += check("stack 20 is thrown out at 10/4", s20a.4 > 50.0 && !s20a.3, detail("10/4", s20a));
+  let s20b = run_stack(20, 16, 8, steps);
+  fails += check("stack 20 is thrown out at 16/8", s20b.4 > 50.0 && !s20b.3, detail("16/8", s20b));
+  let s24a = run_stack(24, 10, 4, steps);
+  fails += check("stack 24 is thrown out at 10/4", s24a.4 > 50.0 && !s24a.3, detail("10/4", s24a));
+  let s24b = run_stack(24, 16, 8, steps);
+  fails += check("stack 24 is thrown out at 16/8", s24b.4 > 50.0 && !s24b.3, detail("16/8", s24b));
+
+  print("FAILS " + to_string(fails));
+}

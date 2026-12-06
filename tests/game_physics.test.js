@@ -36,6 +36,22 @@ for (const prog of PROGS) {
   }
 }
 
+// physics_stack.ruu asserts the stacking thresholds measured on this build: six and ten boxes hold
+// at both 10/4 and 16/8, sixteen topples at 10/4 (top box ends 1.57 rad over, 12.84 slid) and holds
+// at 16/8 (0.003 slid), and twenty and twenty-four are thrown out of the world at BOTH counts (85 to
+// 206 units away). That last line is a defect asserted as a defect, so a fix turns this red and the
+// new numbers have to be recorded rather than a tolerance widened. The file's header says which
+// parts are exact and which are bounds. It runs on the js backend only: the interpreter does not
+// finish 900 steps of up to 24 bodies inside the test budget, and these are behaviour thresholds,
+// not a determinism claim - determinism is PROGS above.
+test('physics_stack.ruu: the measured stacking thresholds hold (js)', { timeout: 240000 }, () => {
+  const got = built(P('physics_stack.ruu'), 'js', dir);
+  assert.ok(!got.buildFailed, got.err);
+  assert.equal(got.status, 0, got.err);
+  assert.match(got.out, /^FAILS 0$/m, got.out);
+  assert.equal((got.out.match(/^PASS /gm) || []).length, 10, got.out);
+});
+
 // The fuzz run keeps its invariant form: every body finite, inside the walls, and under the speed
 // cap after 300 steps of a 43-body pile.
 test('physics_fuzz: finite, contained, capped (interpreter)', () => {
