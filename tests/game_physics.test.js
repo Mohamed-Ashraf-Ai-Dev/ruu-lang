@@ -68,6 +68,22 @@ test('physics_sleep.ruu: grids at rest sleep, except the two 10-tall ones (defec
   assert.match(got.out, /^FAILS 2$/m, got.out);
 });
 
+// physics_order.ruu is the permutation fixture: the same 4x10 stack built four ways (bottom-up ids,
+// top-down ids, a fixed LCG shuffle with seed 12345, and that shuffle reversed) must reach sleep at
+// the DEFAULT 10/4. A player does not choose the order they drop boxes in, so an engine whose resting
+// behaviour depends on construction order is wrong whichever order happens to be the good one.
+// Today only top-down sleeps: bottom-up, shuffle and reversed shuffle all end with 40 bodies awake,
+// so this test pins 1 PASS / 3 FAIL / FAILS 3. When the engine becomes order-insensitive the count
+// becomes 0 and this test goes red until the record is updated.
+test('physics_order.ruu: the same stack sleeps whatever order it was built in (defect recorded)', { timeout: 240000 }, () => {
+  const got = built(P('physics_order.ruu'), 'js', dir);
+  assert.ok(!got.buildFailed, got.err);
+  assert.equal(got.status, 0, got.err);
+  assert.equal((got.out.match(/^PASS /gm) || []).length, 1, got.out);
+  assert.equal((got.out.match(/^FAIL /gm) || []).length, 3, got.out);
+  assert.match(got.out, /^FAILS 3$/m, got.out);
+});
+
 // The fuzz run keeps its invariant form: every body finite, inside the walls, and under the speed
 // cap after 300 steps of a 43-body pile.
 test('physics_fuzz: finite, contained, capped (interpreter)', () => {
