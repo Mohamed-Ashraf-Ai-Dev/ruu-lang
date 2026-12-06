@@ -2350,7 +2350,11 @@ function fsRootDef(opts) {
 // The source bytes are still compared against the file already there and it is only rewritten when
 // they differ, which is what lets zig's own cache hit: zig keys a compile on the source file's
 // stat, mtime included, so rewriting an unchanged file would turn every build back into a cold one.
-const RT_CACHE_CAP = 8;
+// The cap is read from the environment so tests/rt_cache_contention.test.js can force eviction with
+// five keys instead of nine. The claim that test makes is about eviction and readiness, not about
+// the number eight, and the same code paths run at either cap; what changes is how much CPU the lane
+// spends proving it. The shipped value is 8, and a missing or unparseable value falls back to it.
+const RT_CACHE_CAP = (() => { const n = Number(process.env.RUU_RT_CACHE_CAP); return Number.isInteger(n) && n > 0 ? n : 8; })();
 // A directory that exists says only that someone claimed the key. The value that says the work is
 // done is ruu_rt.o, which arrives by rename from ruu_rt.<pid>.o, so readiness is that file and
 // never the directory. Two workers on the rest lane build the same key at once - three test
