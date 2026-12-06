@@ -172,7 +172,10 @@ def check(gate_module=None, quiet=False):
         for gid, role, want_y, got_y, diff in rows:
             print('%-5d %-6s %-11.1f %-11.1f %-11.1f' % (gid, role, want_y, got_y, diff))
         print('')
-        print('cursive chains exercised: %d' % (1 if chains else 0))
+        # The count, not a yes/no dressed as one: this line read 1 on a fixture with two glyphs
+        # that are both a child and a parent, because it printed `1 if chains else 0`. The gate's
+        # own row prints the count; this one now agrees with it.
+        print('cursive chains exercised: %d' % chains)
     ok = worst <= 1e-6
     return ok, chains, worst, rows
 
