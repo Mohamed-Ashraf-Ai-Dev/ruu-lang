@@ -25,7 +25,7 @@ Counts come from `reg.define(` in `std/*.js` and `pub fn` in `compiler/stdruu/*.
 
 | Unicode normalization: `nfc::nfd`, `nfc::nfc`, `nfc::is_nfc` in pure Ruu, tables generated from the UCD (ccc, recursive decompositions, composition pairs minus the exclusions), Hangul algorithmic; the four easy-to-skip cases pinned | `compiler/stdruu/nfc.ruu`, `compiler/backend/gen_nfc_tables.mjs`, `tests/stdruu/nfc_forms.ruu` | 3e69fcf |
 
-| Case-insensitive compare and search: `casefold::eq_ignore_case`, `contains_ignore_case`, `find_ignore_case`, `fold` in pure Ruu on simple case folding generated from CaseFolding.txt; the host-dependent cases pinned, plus a full-range sweep of `to_lower`/`to_upper` that agrees on all four backends | `compiler/stdruu/casefold.ruu`, `compiler/backend/gen_casefold_tables.mjs`, `tests/stdruu/casefold_forms.ruu`, `tests/stdruu/case_sweep.ruu` | CASECOMMIT |
+| Case-insensitive compare and search: `casefold::eq_ignore_case`, `contains_ignore_case`, `find_ignore_case`, `fold` in pure Ruu on simple case folding generated from CaseFolding.txt; the host-dependent cases pinned, plus a full-range sweep of `to_lower`/`to_upper` that agrees on all four backends | `compiler/stdruu/casefold.ruu`, `compiler/backend/gen_casefold_tables.mjs`, `tests/stdruu/casefold_forms.ruu`, `tests/stdruu/case_sweep.ruu` | 136b190 |
 
 ## Open
 
