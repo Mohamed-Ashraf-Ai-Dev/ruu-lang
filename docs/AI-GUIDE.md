@@ -471,8 +471,8 @@ verified to do, and where:
   wrapper the app prints a deterministic selftest and exits: the list state, a toggled line, the
   encode/decode round trip and the removal count.
 - `node bin/ruu.js test examples/todo-app/main.ruu` - host-verified: four logic tests.
-- `node bin/ruu.js build android examples/todo-app/main.ruu --package=dev.ruu.todo --name="Ruu Todo"
-  --version-code=1 --out=out` - host-verified to produce `out/dev.ruu.todo-debug.apk`. It has not
+- `node bin/ruu.js build android examples/todo-app/main.ruu --package=dev.ruu.todoapp --name="Ruu Todo"
+  --version-code=1 --out=out` - host-verified to produce `out/dev.ruu.todoapp-debug.apk`. It has not
   been installed here: the APK is built, not run. Install it in an emulator before you claim more.
 
 `tests/ai_guide.test.js` runs every command in this section, so the guide cannot drift away from

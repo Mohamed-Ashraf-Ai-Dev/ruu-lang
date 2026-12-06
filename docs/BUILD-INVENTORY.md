@@ -9,7 +9,7 @@ comes from. Written 2026-12-06 06:15 EET against `gpu-game` at `f710065`.
 | | |
 | --- | --- |
 | program | `examples/bench-game/main.ruu` (the only program in it) |
-| project file | `examples/bench-game/ruu.json` - name `RuuGame`, package `dev.ruu.game`, portrait, fullscreen, minSdk 24, entry `main.ruu` |
+| project file | `examples/bench-game/ruu.json` - name `RuuGame`, package `dev.ruu.benchgame`, portrait, fullscreen, minSdk 24, entry `main.ruu` |
 | modules it compiles against | `engine/gpu`, `compiler/stdruu`, `examples/android-arabic` (from `ruu.json`) |
 | signing | `release`, keystore `gamebench.json` via `RUU_KEYSTORE` - the same key as every earlier build, so it installs over them |
 | version | `ruu.json` still says versionCode 2 / versionName 0.2.0; the held 0.3.0 was produced with `--version-code=3 --version-name=0.3.0` on the command line. **For a CI build, bump `ruu.json` instead** (4 / 0.4.0), so the artifact carries its own version and no flag can be forgotten |

@@ -1,7 +1,7 @@
 # The commits the next push to main must carry, by subject, in the order they were assembled.
 # tools/assert-stack.sh reads this file and fails, naming any that is absent. Replace it at each
 # landing: it describes one push, not the repository.
-tools: the expected stack carries the four lifecycle commits without their doc edits
+docs: the renamed packages in the commands the docs quote
 unicode and option_return close batch 3: both fixtures in the four-backend suite
 docs: batch 3 closed in the gaps list
 binio: little-endian words, LEB128 varint with zigzag and crc32, in pure Ruu
@@ -46,3 +46,4 @@ manifest: what the platform requires, checked before a device instead of on one
 manifest: a project can declare its own services and receivers, and is held to the same gate
 apk: the package name rule is Android's, in one place, with the table as a test
 examples: rename the ten twelve-character packages
+tools: the expected stack carries the four lifecycle commits without their doc edits

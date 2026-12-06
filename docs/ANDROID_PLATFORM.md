@@ -451,7 +451,7 @@ the rules.
 `NotificationManager` with reflection only: `context()`, `get_system_service("notification")`, a
 `NotificationChannel` from `create_instance`, a `Notification.Builder`, `build()` and `notify()`.
 No Java in the wrapper knows what a notification is. It builds with
-`ruu build android examples/notify_bridge --package=dev.ruu.notb --out=build`; it has not been run
+`ruu build android examples/notify_bridge --package=dev.ruu.notifybridge --out=build`; it has not been run
 on a device here, so it is a proof that it builds and a thing to run, not a result.
 
 **Two transports, one protocol.** The request and the answer are the same text either way; only
