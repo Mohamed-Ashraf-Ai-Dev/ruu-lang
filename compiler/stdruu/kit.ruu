@@ -350,14 +350,17 @@ fn imax(a: int64, b: int64) -> int64 {
 // direction differs from its parent's is measured on the parent's axes, not its own.
 // A leaf is text: its width is measure(text), its height is line_height(). A container sums
 // its children along its main axis (plus gaps) and takes the largest along its cross axis.
-fn nat_along(b: Box, horiz: bool) -> int64 {
+// Measured through a reference: a Box parameter is a deep copy of the whole subtree (struct copy
+// clones the children Vec and every child in it), so measuring by value allocated a full copy of
+// each child per redraw and dropped it.
+fn nat_along(b: &Box, horiz: bool) -> int64 {
   let own_horiz = b.dir == "row";
   if b.children.len() == 0 {
     // Only a hug leaf is its text: it needs real metrics, and text_w traps when the caller
     // skipped them. A leaf with an explicit size is handled by its parent (below), which knows
     // which of the leaf's two sizes belongs to the axis being measured.
     if len(b.text) > 0 {
-      if horiz { return text_w(&b) + b.pad.l + b.pad.r; }
+      if horiz { return text_w(b) + b.pad.l + b.pad.r; }
       return line_height() + b.pad.t + b.pad.b;
     }
     if horiz { return b.pad.l + b.pad.r; }
@@ -378,7 +381,7 @@ fn nat_along(b: Box, horiz: bool) -> int64 {
       // space, so inside a hug box it adds nothing. Only a hug child is its content, and for a
       // hug text leaf that means the real shaped width - text_w traps without metrics.
       var add: int64 = 0;
-      if fk == "fixed" { add = fp; } else if fk == "fill" { add = 0; } else { add = nat_along(b.children[i], horiz); }
+      if fk == "fixed" { add = fp; } else if fk == "fill" { add = 0; } else { add = nat_along(&b.children[i], horiz); }
       if horiz && mw > 0 && add < mw { add = mw; }
       along = along + add;
       i += 1;
@@ -392,7 +395,7 @@ fn nat_along(b: Box, horiz: bool) -> int64 {
       let fk: string = b.children[i].cross_size.kind;
       let fp: int64 = b.children[i].cross_size.px;
       var add: int64 = 0;
-      if fk == "fixed" { add = fp; } else if fk == "fill" { add = 0; } else { add = nat_along(b.children[i], horiz); }
+      if fk == "fixed" { add = fp; } else if fk == "fill" { add = 0; } else { add = nat_along(&b.children[i], horiz); }
       if horiz && mw > 0 && add < mw { add = mw; }
       along = imax(along, add);
       i += 1;
@@ -402,8 +405,8 @@ fn nat_along(b: Box, horiz: bool) -> int64 {
   return along + b.pad.t + b.pad.b;
 }
 
-fn nat_main(b: Box, horiz: bool) -> int64 { return nat_along(b, horiz); }
-fn nat_cross(b: Box, horiz: bool) -> int64 { return nat_along(b, !horiz); }
+fn nat_main(b: &Box, horiz: bool) -> int64 { return nat_along(b, horiz); }
+fn nat_cross(b: &Box, horiz: bool) -> int64 { return nat_along(b, !horiz); }
 
 fn layout_into(b: &mut Box) {
   let is_row = b.dir == "row";
@@ -425,8 +428,7 @@ fn layout_into(b: &mut Box) {
   var total_weight: int64 = 0;
   var i: uint64 = 0;
   while i < b.children.len() {
-    let c = b.children[i];
-    // read before c is passed by value below (nat_main takes it by value)
+    let c = &b.children[i];
     let cmin: int64 = c.min_w;
     var cm: int64 = 0;
     if c.main_size.kind == "fill" {
@@ -437,7 +439,7 @@ fn layout_into(b: &mut Box) {
       } else if len(c.text) > 0 && c.children.len() == 0 {
         // a hug text leaf is its text plus its own padding, the same sum nat_along gives and the
         // same inset kitdraw draws the text at
-        if is_row { cm = text_w(&c) + c.pad.l + c.pad.r; } else { cm = line_height() + c.pad.t + c.pad.b; }
+        if is_row { cm = text_w(c) + c.pad.l + c.pad.r; } else { cm = line_height() + c.pad.t + c.pad.b; }
       } else {
         cm = nat_main(c, is_row);
       }
@@ -474,7 +476,7 @@ fn layout_into(b: &mut Box) {
       // a hug text leaf on the cross axis is its shaped text plus padding - real metrics, or trap
       if is_row { cc = line_height() + b.children[i].pad.t + b.children[i].pad.b; } else { cc = text_w(&b.children[i]) + b.children[i].pad.l + b.children[i].pad.r; }
     } else {
-      cc = nat_cross(b.children[i], is_row);
+      cc = nat_cross(&b.children[i], is_row);
     }
     if !is_row && cw > 0 && cc < cw { cc = cw; }
     var co: int64 = 0;

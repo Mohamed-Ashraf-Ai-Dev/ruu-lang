@@ -59,12 +59,13 @@ fn langsys(data: bytes, script: int64, lang: int64) -> int64 {
 
 // Sorted lookup indices for one feature tag in the chosen LangSys.
 // lang 0 = DefaultLangSys. Includes the LangSys's required feature.
-pub fn feature_lookups(data: bytes, gsub: int64, script_tag: int64, lang: int64, feature_tag: int64) -> Vec<int64> {
-  var out: Vec<int64> = Vec::new();
+// Appends this feature's lookup indices to `out`; the caller sorts and dedupes across tags. The
+// buffer belongs to the caller so a shaping pass allocates one list instead of one per tag.
+pub fn feature_lookups_into(data: bytes, gsub: int64, script_tag: int64, lang: int64, feature_tag: int64, out: &mut Vec<int64>) {
   let st = script_table(data, gsub, script_tag);
-  if st == 0 { return out; }
+  if st == 0 { return; }
   let ls = langsys(data, st, lang);
-  if ls == 0 { return out; }
+  if ls == 0 { return; }
   let fl = gsub + u16(data, gsub + 6);
   let nfeat = u16(data, fl);
   let req = i16(data, ls + 2);                       // requiredFeatureIndex (0xFFFF = none)
@@ -88,22 +89,8 @@ pub fn feature_lookups(data: bytes, gsub: int64, script_tag: int64, lang: int64,
     }
     k += 1;
   }
-  // sort ascending and dedupe (lists are short: insertion sort)
-  var a: uint64 = 1;
-  while a < out.len() {
-    let key = out[a];
-    var t = a;
-    while t > 0 && out[t - 1] > key { out[t] = out[t - 1]; t -= 1; }
-    out[t] = key;
-    a += 1;
-  }
-  var dedup: Vec<int64> = Vec::new();
-  a = 0;
-  while a < out.len() {
-    if dedup.len() == 0 || dedup[dedup.len() - 1] != out[a] { dedup.push(out[a]); }
-    a += 1;
-  }
-  return dedup;
+  // No sort or dedupe here: the buffer is shared across tags, so a per-tag sort would reorder
+  // another tag's run. stage sorts and dedupes the whole list once, as it already did.
 }
 
 // ---- Lookup table ----
@@ -873,9 +860,7 @@ pub fn stage(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, tags: &Vec<int6
   var lks: Vec<int64> = Vec::new();
   var t: uint64 = 0;
   while t < tags.len() {
-    let fl = feature_lookups(data, gsub, TAG_ARAB, lang, tags[t]);
-    var j: uint64 = 0;
-    while j < fl.len() { lks.push(fl[j]); j += 1; }
+    feature_lookups_into(data, gsub, TAG_ARAB, lang, tags[t], &mut lks);
     t += 1;
   }
   // sort + dedupe

@@ -22,9 +22,9 @@
 // a user enum and the rest of the list in docs/BACKENDS.md) are refused with a located error.
 
 import { profile, ModeError } from './modes.js';
-import { writeFileSync, readFileSync, mkdtempSync, rmSync, existsSync, mkdirSync, renameSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { writeFileSync, readFileSync, mkdtempSync, rmSync, existsSync, readdirSync, mkdirSync, renameSync, unlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { tmpdir, homedir } from 'node:os';
 import { join, resolve as resolvePath, relative, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -266,7 +266,7 @@ function isFreshVecInit(init) {
   if (seg[1] === 'from') return (init.args ?? []).length === 1;
   return false;
 }
-function onlyVecSafe(name, nodes) {
+function onlyVecSafe(name, nodes, allowReturn = false, g = null) {
   let mentions = 0, allowed = 0, ok = true;
   const seen = new Set();
   const isV = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
@@ -296,7 +296,9 @@ function onlyVecSafe(name, nodes) {
       }
       ok = false; return;
     }
-    if (n.type === 'Call' && n.callee && n.callee.type === 'Field' && isV(n.callee.object) && VEC_METHODS.has(n.callee.name)) {
+    // clear() empties the Vec and keeps the block, so it cannot hand anything out: allowed here (a
+    // local that owns its block), and not in the field whitelists that share VEC_METHODS.
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Field' && isV(n.callee.object) && (VEC_METHODS.has(n.callee.name) || (n.callee.name === 'clear' && (n.args ?? []).length === 0))) {
       mentions++; allowed++;
       for (const x of n.args ?? []) walk(x);
       return;
@@ -307,6 +309,32 @@ function onlyVecSafe(name, nodes) {
       return;
     }
     if (n.type === 'Index' && isV(n.object)) { mentions++; allowed++; walk(n.index); return; }
+    // `f(&mut v)` where f provably keeps nothing at that parameter: the borrow cannot outlive the
+    // call, so the local still owns its buffer and can be freed at the block's end. A borrow the
+    // callee could keep vetoes, exactly as any other escape does.
+    if (g && n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.callee.segments)) {
+      let borrowsName = false, retaining = false;
+      (n.args ?? []).forEach((a, i) => {
+        if (a && a.type === 'Borrow' && isV(a.operand)) {
+          borrowsName = true;
+          if (!borrowClearedAt(g, n, i)) retaining = true;
+        }
+      });
+      if (borrowsName) {
+        if (retaining) { ok = false; return; }
+        mentions++; allowed++;
+        for (const a of n.args ?? []) if (!(a && a.type === 'Borrow' && isV(a.operand))) walk(a);
+        return;
+      }
+    }
+    // A field NAME is not a mention of a local that happens to share it. `p.xs` reads p; it does not
+    // touch a local called xs. Counting the name here refused every local whose name matched a field
+    // of any struct the function touched - paths::fill_rule's crossing buffer `xs` sat unfreed for
+    // that reason alone, while its twin `ds` (no such field) was freed.
+    // `return v` hands the buffer out of the function; the return proof checks that separately, so
+    // here it is a use of the local rather than an escape a caller could keep.
+    if (allowReturn && n.type === 'Return' && isV(n.value)) { mentions++; allowed++; return; }
+    if (n.type === 'Field') { walk(n.object); if (n.computed) walk(n.index); return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
       if (typeof v === 'string') { if (v === name) mentions++; }
@@ -382,21 +410,218 @@ function onlyCalled(name, nodes) {
   return ok && mentions === allowed;
 }
 
-// True when every mention of `name` is a field read on it (`p.x`). A struct value is a heap block
-// built fresh by its literal, so when nothing keeps it - it is not returned, stored, passed,
-// borrowed, captured or reassigned - the block can be freed at the end of the block. Field reads
-// copy the value out; a string field hands back the string, never a pointer into the block.
-function onlyFieldReads(name, nodes) {
+// True when the callee at this call takes the argument at index `i` as a by-value struct
+// parameter it owns and frees (see markDropParams). The caller's copy is then a private copy the
+// callee releases, so passing the local by value does not hand the caller's block to anyone.
+function droppedStructArg(g, callNode, i) {
+  const cp = callNode && callNode.callee;
+  if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
+  const key = qkey(g, cp.segments);
+  if (!g.fnByName?.get(key)) return false;
+  const sig = g.fnTypes?.get(key);
+  return !!(sig && sig.dropStructParams && sig.dropStructParams.has(i));
+}
+
+
+// The local a Borrow roots at, through parentheses, fields and indices (`&p`, `&p.xs[0]` both
+// root at `p`). Null when the borrow does not root at a single-segment path.
+function borrowRootName(n) {
+  let x = n && n.type === 'Borrow' ? n.operand : n;
+  while (x && ['Paren', 'Field', 'Index'].includes(x.type)) x = x.object ?? x.expr;
+  return x && x.type === 'Path' && x.segments && x.segments.length === 1 ? x.segments[0] : null;
+}
+
+// True when parameter paramIdx of fnName is a struct borrow the callee never keeps. The body may
+// read through it (field and index reads, whitelisted Vec methods on its Vec fields), write
+// through it in place when it is &mut (index writes, scalar field writes), and hand the same
+// borrow on to a callee this same proof clears. Anything that can carry the pointer out vetoes:
+// a binding of the pointer, a return that mentions it, an aggregate field write (which replaces
+// the field), a borrow of one of its fields, a closure capture, or the bare pointer anywhere
+// else. Depth-capped; a cycle cannot be proven, so it vetoes - the leak is kept, never the crash.
+// A call inside a module names a sibling by its bare name; the function table keys it with the module.
+// The context stack holds the function whose body is being read, so a bare name resolves against it.
+function qkey(g, segs) {
+  const key = segs.join('::');
+  if (segs.length !== 1 || g.fnByName?.has(key)) return key;
+  const ctx = g._ctx?.[g._ctx.length - 1];
+  const at = ctx ? ctx.lastIndexOf('::') : -1;
+  if (at > 0) { const q = ctx.slice(0, at) + '::' + key; if (g.fnByName?.has(q)) return q; }
+  return key;
+}
+function withCtx(g, name, f) {
+  (g._ctx ??= []).push(name);
+  try { return f(); } finally { g._ctx.pop(); }
+}
+function nonRetainingBorrowParam(g, fnName, paramIdx, depth, seen, onlyField = null) {
+  return withCtx(g, fnName, () => nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField));
+}
+function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = null) {
+  if (depth > 4) return false;
+  const fnDecl = g.fnByName?.get(fnName);
+  if (!fnDecl || fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method' || !fnDecl.body) return false;
+  if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return false;
+  const sig = g.fnTypes?.get(fnName);
+  const pty = sig?.params?.[paramIdx]?.ty;
+  if (!pty || pty.k !== 'ref' || !pty.inner || pty.inner.k !== 'named') return false;
+  // A struct parameter or a Vec parameter. The rest of this walk is type-agnostic: it asks whether
+  // the parameter is stored, returned or handed to something that could keep it.
+  const innerOk = pty.inner.kind === 'struct' || pty.inner.name === 'Vec';
+  if (!innerOk) return false;
+  const pm = fnDecl.params[paramIdx];
+  if (!pm || !pm.name) return false;
+  const key = fnName + ':' + paramIdx;
+  // Field mode (onlyField set) asks a narrower question, so a call cycle can assume itself: a
+  // recursion adds no new write to the field beyond what this same walk already checks.
+  if (seen.has(key)) return onlyField !== null;
+  seen.add(key);
+  const isMut = !!pty.mut;
+  const name = pm.name;
+  let ok = true;
+  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  const rootsAtP = (t) => {
+    let x = t;
+    while (x && ['Index', 'Field', 'Paren'].includes(x.type)) x = x.object ?? x.expr;
+    return isP(x);
+  };
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Assign' && rootsAtP(n.target)) {
+      if (!isMut) { ok = false; return; }
+      let x = n.target;
+      while (x && x.type === 'Paren') x = x.expr;
+      if (x && x.type === 'Index') { walk(n.value); return; }
+      if (x && x.type === 'Field' && isP(x.object)) {
+        let info = null;
+        try { info = g.structInfo(pty.inner.name); } catch { info = null; }
+        const fty = info?.fields?.find((f) => f.name === x.name)?.ty;
+        const rendered = String(typeName(fty) ?? fty?.name ?? '');
+        const scalar = !!fty && ((fty.k === 'prim' && !/^(string|bytes)$/.test(rendered)) || fty.k === 'enum');
+        if (!scalar && (onlyField === null || x.name === onlyField)) { ok = false; return; }
+        walk(n.value); return;
+      }
+      ok = false; return;
+    }
+    if ((n.type === 'MethodCall' || n.type === 'Call') && n.object && rootsAtP(n.object) && VEC_METHODS.has(n.name)) {
+      for (const a of n.args ?? []) walk(a);
+      return;
+    }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Field' && rootsAtP(n.callee.object) && VEC_METHODS.has(n.callee.name)) {
+      for (const a of n.args ?? []) walk(a);
+      return;
+    }
+    if (n.type === 'Call' && Array.isArray(n.args)) {
+      const cp = n.callee;
+      const cn = cp && cp.type === 'Path' && Array.isArray(cp.segments) ? qkey(g, cp.segments) : null;
+      for (let i = 0; i < n.args.length; i++) {
+        if (!ok) return;
+        const a = n.args[i];
+        const bare = a && a.type === 'Borrow' ? a.operand : a;
+        if (isP(bare)) {
+          // The whole borrow handed onward: only to a parameter this proof clears, recursively.
+          if (!cn || !nonRetainingBorrowParam(g, cn, i, depth + 1, seen, onlyField)) { ok = false; return; }
+        } else if (onlyField !== null && a && a.type === 'Borrow' && a.operand && a.operand.type === 'Field' && isP(a.operand.object) && a.operand.name !== onlyField) {
+          // a borrow of another field cannot touch the proven one
+        } else if (onlyField !== null && a && a.type === 'Borrow' && a.operand && a.operand.type === 'Field' && isP(a.operand.object)) {
+          if (!cn || !nonRetainingFieldBorrow(g, cn, i)) { ok = false; return; }
+        } else if (a && a.type === 'Borrow' && mentionsName(name, a)) { ok = false; return; }
+        else walk(a);
+      }
+      return;
+    }
+    if ((n.type === 'Field' || n.type === 'Index') && rootsAtP(n)) return;
+    if ((n.type === 'Borrow' || n.type === 'Closure') && mentionsName(name, n)) { ok = false; return; }
+    if (isP(n)) { ok = false; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  seen.delete(key);
+  return ok;
+}
+
+// The memo for nonRetainingBorrowParam: whether (callee, param index) keeps nothing is a property
+// of the callee, not of the call site, so it is computed once per function and param.
+// A borrow of the proven field itself, handed to a callee: the callee's own parameter has to keep
+// nothing and replace no aggregate field, which is the plain (whole-struct) proof on that parameter.
+function nonRetainingFieldBorrow(g, fnName, i) {
+  g._nonRetainCache ??= new Map();
+  const ck = fnName + ':' + i;
+  if (!g._nonRetainCache.has(ck)) g._nonRetainCache.set(ck, nonRetainingBorrowParam(g, fnName, i, 0, new Set()));
+  return g._nonRetainCache.get(ck);
+}
+
+// Whole-struct borrow of a local whose ONE field is being returned: other fields may be replaced.
+function borrowClearedForField(g, callNode, i, field) {
+  const cp = callNode && callNode.callee;
+  if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
+  const key = qkey(g, cp.segments);
+  if (!g.fnByName?.get(key)) return false;
+  g._nonRetainCache ??= new Map();
+  const ck = key + ':' + i + ':f:' + field;
+  if (!g._nonRetainCache.has(ck)) g._nonRetainCache.set(ck, nonRetainingBorrowParam(g, key, i, 0, new Set(), field));
+  return g._nonRetainCache.get(ck);
+}
+
+function borrowClearedAt(g, callNode, i) {
+  const cp = callNode && callNode.callee;
+  if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
+  const key = qkey(g, cp.segments);
+  if (!g.fnByName?.get(key)) return false;
+  g._nonRetainCache ??= new Map();
+  const ck = key + ':' + i;
+  if (!g._nonRetainCache.has(ck)) g._nonRetainCache.set(ck, nonRetainingBorrowParam(g, key, i, 0, new Set()));
+  return g._nonRetainCache.get(ck);
+}
+
+// onlyFieldReads, plus one more use that cannot carry the block out: the value passed by value to
+// a callee that owns and frees that parameter. Everything else vetoes exactly as before.
+function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared) {
   let mentions = 0, allowed = 0, ok = true;
   const seen = new Set();
   const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  const rootsAtName = (t) => {
+    let x = t;
+    while (x && ['Index', 'Field', 'Paren'].includes(x.type)) x = x.object ?? x.expr;
+    return isP(x);
+  };
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
     if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
     if (n.type === 'Field' && isP(n.object)) { mentions++; allowed++; return; }
-    if (n.type === 'Assign' || n.type === 'Return' || n.type === 'Closure' || n.type === 'Borrow' ||
-        n.type === 'Try' || n.type === 'For' || n.type === 'AtomicBlock' || n.type === 'UnsafeBlock') { ok = false; return; }
+    if (n.type === 'Call' && Array.isArray(n.args)) {
+      let took = false;
+      const consumed = [];
+      for (let i = 0; i < n.args.length; i++) {
+        // A dropped-arg read that carries $owned MOVES the block into the callee, which frees
+        // it; the scope-end free must not fire on that block too. This is the exact place where
+        // two rules about the same block disagree, and the veto keeps the leak over the crash.
+        if (isP(n.args[i]) && !n.args[i].$owned && droppedStructArg(g, n, i)) { mentions++; allowed++; took = true; continue; }
+        const a = n.args[i];
+        // A borrow of the local as an argument hands the pointer to the callee for the call's
+        // duration only when the callee provably keeps nothing; then the scope-end free is safe.
+        if (a && a.type === 'Borrow' && borrowRootName(a) === name && borrowCleared && borrowCleared(n, i)) {
+          mentions++; allowed++; took = true; consumed.push(a);
+        }
+      }
+      if (took) { for (const a of n.args) if (!isP(a) && !consumed.includes(a)) walk(a); return; }
+    }
+    if (n.type === 'Assign' && rootsAtName(n.target)) { ok = false; return; }
+    // A return hands the block out only when the returned value IS the struct. Returning a field
+    // read copies the field out, which is what any other field read does - a parameter whose body
+    // ends in `return s.a` owns nothing on the way out.
+    if (n.type === 'Return') {
+      const rv = n.value;
+      if (!rv) return; // a bare `return;` carries nothing out
+      if (isP(rv) || rv.type === 'Borrow') { ok = false; return; }
+      if (rv.type === 'Index' && mentionsName(name, rv)) { ok = false; return; }
+      walk(rv);
+      return;
+    }
+    if ((n.type === 'Borrow' || n.type === 'Closure') && mentionsName(name, n)) { ok = false; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
       if (typeof v === 'string') { if (v === name) mentions++; }
@@ -405,6 +630,680 @@ function onlyFieldReads(name, nodes) {
   };
   walk(nodes);
   return ok && mentions === allowed && mentions > 0;
+}
+
+// True when every mention of `name` is a field read on it (`p.x`). A struct value is a heap block
+// built fresh by its literal, so when nothing keeps it - it is not returned, stored, passed,
+// borrowed, captured or reassigned - the block can be freed at the end of the block. Field reads
+// copy the value out; a string field hands back the string, never a pointer into the block.
+function onlyFieldReads(name, nodes) {
+  let mentions = 0, allowed = 0, ok = true;
+  const seen = new Set();
+  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  // The variable an assignment target roots at: `s`, `s.x`, `s.v[i]` all root at `s`.
+  const rootsAtName = (t) => {
+    let x = t;
+    while (x && ['Index', 'Field', 'Paren'].includes(x.type)) x = x.object ?? x.expr;
+    return isP(x);
+  };
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+    if (n.type === 'Field' && isP(n.object)) { mentions++; allowed++; return; }
+    // Only what can carry the value out vetoes: an assignment whose target is the struct or a
+    // field of it, a return, a borrow or a closure that mentions it. An assignment to some other
+    // variable (`i += 1` in the loop around it) says nothing about this value, and treating it as
+    // a reason to keep the block is what kept every struct local in every loop alive forever.
+    if (n.type === 'Assign' && rootsAtName(n.target)) { ok = false; return; }
+    // A return hands the block out only when the returned value IS the struct. Returning a field
+    // read copies the field out, which is what any other field read does - a parameter whose body
+    // ends in `return s.a` owns nothing on the way out.
+    if (n.type === 'Return') {
+      const rv = n.value;
+      if (!rv) return; // a bare `return;` carries nothing out
+      if (isP(rv) || rv.type === 'Borrow') { ok = false; return; }
+      if (rv.type === 'Index' && mentionsName(name, rv)) { ok = false; return; }
+      walk(rv);
+      return;
+    }
+    if ((n.type === 'Borrow' || n.type === 'Closure') && mentionsName(name, n)) { ok = false; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (typeof v === 'string') { if (v === name) mentions++; }
+      else walk(v);
+    }
+  };
+  walk(nodes);
+  return ok && mentions === allowed && mentions > 0;
+}
+
+// True when every mention of `s.<field>` is a read that cannot hand the field's block to anyone
+// else: indexing it (`s.f[i]`), asking its length (`s.f.len()`, `s.f.is_empty()`), or a read inside
+// such an expression. Anything else - a copy into another local, a call argument, a store into
+// another aggregate, a push, a return, a borrow, a capture - vetoes, and the field is left unfreed.
+// A leak wastes memory; a double free corrupts it, so every uncertain case keeps the leak.
+function onlyFieldInnerReads(name, field, nodes, methods = VEC_METHODS, borrowCleared) {
+  let ok = true, mentions = 0, allowed = 0;
+  const seen = new Set();
+  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  const isF = (n) => n && n.type === 'Field' && isP(n.object) && n.name === field;
+  const walk = (n, parent) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x, parent); return; }
+    if (isF(n)) {
+      mentions++;
+      const p = parent;
+      const pIsIndex = p && p.type === 'Index' && p.object === n;
+      // The Vec's own methods on the field, and a write through an index (`s.v[i] = x`), keep the
+      // buffer with the field: they never hand the block itself to anyone. `VEC_METHODS` is the
+      // same set the local-Vec whitelist allows.
+      // `s.v.push(x)` parses as a call whose callee is the field `push` on `s.v`, so the field's
+      // parent is a Field naming a Vec method; `s.v.len()` arrives the same way.
+      const pIsMethod = (p && (p.type === 'MethodCall' || p.type === 'Call') && p.object === n && methods.has(p.name))
+        || (p && p.type === 'Field' && methods.has(p.name));
+      if (pIsIndex || pIsMethod) allowed++; else ok = false;
+      return;
+    }
+    if (n.type === 'Closure') { ok = false; return; }
+    if (n.type === 'Borrow') {
+      // A borrow of some other variable says nothing about this field. A borrow of the struct
+      // itself exposes every field through the callee, so it vetoes unless the callee provably
+      // keeps nothing - and a borrow of a field itself always vetoes, cleared or not.
+      if (borrowRootName(n) !== name) return;
+      const op = n.operand;
+      const whole = op && op.type === 'Path' && op.segments?.length === 1;
+      const pi = parent && parent.type === 'Call' && Array.isArray(parent.args) ? parent.args.indexOf(n) : -1;
+      if (whole && pi >= 0 && borrowCleared && borrowCleared(parent, pi)) return;
+      ok = false; return;
+    }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v, n);
+    }
+  };
+  walk(nodes, undefined);
+  // Zero mentions is the best case: the field is never read, so nothing can hold it.
+  return ok && mentions === allowed;
+}
+
+// The fields of a struct literal this block owns outright, in slot order: a `Vec<scalar>` field
+// built by `Vec::new()` in the literal (kind 'vec'), a `Vec<Vec<scalar>>` likewise (kind 'deep'),
+// and a nested struct literal (kind 'struct', recursed). A field whose value is a parameter, a
+// global, a read out of another struct or any other call is not owned and is left alone, and so
+// is a field mentioned anywhere the whitelist above does not allow.
+function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared) {
+  let info;
+  try { info = g.structInfo(tyName); } catch { return []; }
+  const byName = new Map((litFields ?? []).map((f) => [f.name, f.value]));
+  const out = [];
+  info.fields.forEach((field, index) => {
+    const src = byName.get(field.name);
+    if (!src) return;
+    // the literal's own value type is resolved here; the struct definition's field type can be
+    // left unresolved in this pass
+    const t = src.ty ?? field.ty;
+    const rendered = String(typeName(t) ?? t?.name ?? '');
+    // A Vec field first: the checker renders the element type into the name ('Vec<int32>').
+    //
+    // If you are writing a pass that matches type syntax here, read this first. A named generic
+    // type arrives with the whole rendered type in `name` and nothing in `args`: a `Vec<int32>`
+    // field has `t.name === 'Vec<int32>'` and `t.args === undefined`. A matcher written against
+    // `t.args[0]` therefore matches nothing, and the pass reports no matches rather than an error,
+    // so it looks exactly like "this pattern does not occur in the program". It cost an hour here:
+    // every struct-literal-with-a-Vec-field case was silently skipped, the pass looked correct, and
+    // the only symptom was a leak that would not go away. Match on the rendered name (`typeName(t)`,
+    // then a /^Vec<(.+)>$/ split) and keep a temporary env-gated print of the field list while you
+    // are writing the pass, so a silent no-match shows up as an empty list instead of a puzzle.
+    const vm = /^Vec<(.+)>$/.exec(rendered);
+    if (vm) {
+      const inner = vm[1].trim();
+      const innerIsVec = /^Vec</.test(inner);
+      if (!isFreshVecNewInit(src)) return;
+      // Only the two shapes the runtime knows how to free: a Vec of scalars (block and buffer) and
+      // a Vec of Vecs of scalars (deep, every inner block first). A Vec of structs, of closures or
+      // of strings keeps the leak it has today.
+      if (innerIsVec ? !/^Vec<[^<>]+>$/.test(inner) : !VEC_ELEM_SCALARS.has(inner)) return;
+      // A `Vec<Vec<...>>` field is freed deeply, which frees every inner block, so a push() into it
+      // after the literal could have put a block there this block does not own: only index and
+      // length reads are allowed for it. A `Vec<scalar>` field keeps the ordinary Vec methods.
+      const methods = innerIsVec ? new Set(['len', 'is_empty']) : VEC_METHODS;
+      if (!onlyFieldInnerReads(name, field.name, nodes, methods, borrowCleared)) return;
+      out.push({ index, kind: innerIsVec ? 'deep' : 'vec' });
+      return;
+    }
+    // A nested struct literal the block also owns, recursed.
+    if (t && t.k === 'named' && t.kind === 'struct') {
+      if (!onlyFieldInnerReads(name, field.name, nodes, VEC_METHODS, borrowCleared)) return;
+      if (src.type !== 'StructLit' || !src.ty || src.ty.k !== 'named') return;
+      out.push({ index, kind: 'struct', sub: ownedStructFieldFrees(g, src.ty.name, src.fields, name, nodes, borrowCleared) });
+    }
+  });
+  return out;
+}
+
+// Site 2: a struct value that arrives as a call result, freed at the end of the block that binds
+// it. The callee has to prove the value it hands back is wholly fresh: every return is a struct
+// literal, and every field of that literal is itself fresh. A field that copied a parameter's
+// reference would make the free pull the caller's argument out from under it, so a path (parameter,
+// global, local), a field read, an index, a borrow or a method result vetoes the whole function.
+// Depth-limited, because a chain of calls that returns fresh literals has to bottom out somewhere.
+
+// The same field frees when there is no literal to read them from: the freshness proof has
+// already shown every aggregate field is owned (fresh at construction, never replaced), so the
+// fields come from the struct definition itself.
+function ownedStructFieldFreesFromType(g, tyName, name, nodes, borrowCleared) {
+  let info;
+  try { info = g.structInfo(tyName); } catch { return []; }
+  const out = [];
+  info.fields.forEach((field, index) => {
+    const t = field.ty;
+    const rendered = String(typeName(t) ?? t?.name ?? '');
+    const vm = /^Vec<(.+)>$/.exec(rendered);
+    if (vm) {
+      const inner = vm[1].trim();
+      const innerIsVec = /^Vec</.test(inner);
+      if (innerIsVec ? !/^Vec<[^<>]+>$/.test(inner) : !VEC_ELEM_SCALARS.has(inner)) return;
+      const methods = innerIsVec ? new Set(['len', 'is_empty']) : VEC_METHODS;
+      if (!onlyFieldInnerReads(name, field.name, nodes, methods, borrowCleared)) return;
+      out.push({ index, kind: innerIsVec ? 'deep' : 'vec' });
+      return;
+    }
+    if (t && t.k === 'named' && t.kind === 'struct') {
+      if (!onlyFieldInnerReads(name, field.name, nodes, VEC_METHODS, borrowCleared)) return;
+      out.push({ index, kind: 'struct', sub: ownedStructFieldFreesFromType(g, t.name, name, nodes, borrowCleared) });
+    }
+  });
+  return out;
+}
+
+// `return out` hands the caller the block the body built. It is fresh when the body binds `out`
+// exactly once, the binding's init is proven fresh, the local is never reassigned, no aggregate
+// field is ever replaced (scalar field writes and in-place index writes keep block and buffers),
+// no closure captures it, and every borrow of it goes to a callee that provably keeps nothing.
+// Returns { tyName } or null. A by-value pass of the local needs no check: arguments are copies,
+// and a read the IR marked $owned is dead afterwards, so no returning path can observe it.
+function proveReturnedLocal(g, fnDecl, name, depth) {
+  return withCtx(g, fnDecl.name, () => proveReturnedLocal0(g, fnDecl, name, depth));
+}
+function proveReturnedLocal0(g, fnDecl, name, depth) {
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return null;
+  let init = null, binds = 0;
+  let ok = true;
+  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  const rootsAtP = (t) => {
+    let x = t;
+    while (x && ['Index', 'Field', 'Paren'].includes(x.type)) x = x.object ?? x.expr;
+    return isP(x);
+  };
+  const scan = (n) => {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) scan(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return;
+    if (n.type === 'Let' && n.name === name) { binds++; init = n.init; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') scan(v);
+    }
+  };
+  scan(fnDecl.body);
+  if (binds !== 1 || !init) return null;
+  let tyName = null;
+  if (init.type === 'StructLit' && init.ty && init.ty.k === 'named') {
+    tyName = init.ty.name;
+    for (const f of init.fields ?? []) {
+      let info = null;
+      try { info = g.structInfo(tyName); } catch { info = null; }
+      const ft = info?.fields?.find((x) => x.name === f.name)?.ty ?? f.value?.ty;
+      const rendered = String(typeName(ft) ?? ft?.name ?? '');
+      const scalar = !!ft && ((ft.k === 'prim' && !/^(string|bytes)$/.test(rendered)) || ft.k === 'enum');
+      if (scalar) continue;
+      if (!freshFieldValue(g, f.value, depth)) return null;
+    }
+  } else if (init.type === 'Call' && init.callee?.type === 'Path' && Array.isArray(init.callee.segments)) {
+    const sub = freshStructReturn(g, g.fnByName?.get(qkey(g, init.callee.segments)), depth + 1);
+    if (!sub) return null;
+    tyName = sub.tyName;
+  } else return null;
+  let info = null;
+  try { info = g.structInfo(tyName); } catch { info = null; }
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') { if (mentionsName(name, n)) ok = false; return; }
+    if (n.type === 'Assign' && rootsAtP(n.target)) {
+      let x = n.target;
+      while (x && x.type === 'Paren') x = x.expr;
+      if (x && x.type === 'Index') { walk(n.value); return; }
+      if (x && x.type === 'Field' && isP(x.object)) {
+        const fty = info?.fields?.find((f) => f.name === x.name)?.ty;
+        const rendered = String(typeName(fty) ?? fty?.name ?? '');
+        const scalar = !!fty && ((fty.k === 'prim' && !/^(string|bytes)$/.test(rendered)) || fty.k === 'enum');
+        if (!scalar) { ok = false; return; }
+        walk(n.value); return;
+      }
+      ok = false; return;
+    }
+    if (n.type === 'Call' && Array.isArray(n.args)) {
+      const consumed = [];
+      for (let i = 0; i < n.args.length; i++) {
+        const a = n.args[i];
+        if (a && a.type === 'Borrow' && borrowRootName(a) === name) {
+          const whole = a.operand && a.operand.type === 'Path' && a.operand.segments?.length === 1;
+          if (!whole || !borrowClearedAt(g, n, i)) { ok = false; return; }
+          consumed.push(a);
+        }
+      }
+      for (const a of n.args) if (!consumed.includes(a)) walk(a);
+      if (n.callee && typeof n.callee === 'object') walk(n.callee);
+      return;
+    }
+    if (n.type === 'Borrow' && mentionsName(name, n)) { ok = false; return; }
+    if (n.type === 'Return') {
+      const rv = n.value;
+      if (rv && !isP(rv) && mentionsName(name, rv)) { ok = false; return; }
+      return;
+    }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  return ok ? { tyName } : null;
+}
+
+// `return s.f` where `s` is a local this body built fresh and `f` is an aggregate field. Field-
+// granular: the field is fresh when s is bound once to a proven-fresh struct, the field is never
+// assigned in this body, no closure captures s, s never travels by value, and every borrow of s (or
+// of s.f) goes to a callee that provably replaces and keeps nothing of f. Other fields of s may
+// be replaced freely, because only f's block leaves. Returns { tyName: type of f } or null.
+function proveReturnedField(g, fnDecl, sname, fname, depth) {
+  return withCtx(g, fnDecl.name, () => proveReturnedField0(g, fnDecl, sname, fname, depth));
+}
+function proveReturnedField0(g, fnDecl, sname, fname, depth) {
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return null;
+  let init = null, binds = 0, ok = true;
+  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === sname;
+  const scan = (n) => {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) scan(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return;
+    if (n.type === 'Let' && n.name === sname) { binds++; init = n.init; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') scan(v);
+    }
+  };
+  scan(fnDecl.body);
+  if (binds !== 1 || !init) return null;
+  let sty = null;
+  if (init.type === 'StructLit' && init.ty && init.ty.k === 'named') {
+    const sub = freshStructReturn(g, { ...fnDecl, body: { type: 'Block', stmts: [{ type: 'Return', value: init }] } }, depth + 1);
+    if (!sub) return null;
+    sty = sub.tyName;
+  } else if (init.type === 'Call' && init.callee?.type === 'Path' && Array.isArray(init.callee.segments)) {
+    const sub = freshStructReturn(g, g.fnByName?.get(qkey(g, init.callee.segments)), depth + 1);
+    if (!sub) return null;
+    sty = sub.tyName;
+  } else return null;
+  let info = null;
+  try { info = g.structInfo(sty); } catch { return null; }
+  const fld = info?.fields?.find((f) => f.name === fname);
+  const fty = fld?.ty;
+  if (!fty || fty.k !== 'named' || fty.kind !== 'struct') return null;
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') { if (mentionsName(sname, n)) ok = false; return; }
+    if (n.type === 'Assign') {
+      let x = n.target;
+      while (x && x.type === 'Paren') x = x.expr;
+      let r = x;
+      while (r && ['Index', 'Field', 'Paren'].includes(r.type)) r = r.object ?? r.expr;
+      if (isP(r)) {
+        // any write to s.f or into it (s.f.x = ...) breaks the field's freshness
+        let t = x, hitsF = false;
+        while (t && ['Index', 'Field', 'Paren'].includes(t.type)) {
+          if (t.type === 'Field' && isP(t.object) && t.name === fname) hitsF = true;
+          t = t.object ?? t.expr;
+        }
+        if (hitsF && x.type === 'Field') {
+          if (isP(x.object) && x.name === fname) { ok = false; return; }
+          const vt = n.value?.ty;
+          const vr = String(typeName(vt) ?? vt?.name ?? '');
+          const sc = !!vt && ((vt.k === 'prim' && !/^(string|bytes)$/.test(vr)) || vt.k === 'enum');
+          if (!sc) { ok = false; return; }
+        }
+        walk(n.value); return;
+      }
+    }
+    if (n.type === 'Call' && Array.isArray(n.args)) {
+      const consumed = [];
+      for (let i = 0; i < n.args.length; i++) {
+        const a = n.args[i];
+        if (!a || a.type !== 'Borrow') continue;
+        const op = a.operand;
+        if (isP(op)) {
+          if (!borrowClearedForField(g, n, i, fname)) { ok = false; return; }
+          consumed.push(a);
+        } else if (op && op.type === 'Field' && isP(op.object) && op.name === fname) {
+          if (!n.callee || n.callee.type !== 'Path' || !Array.isArray(n.callee.segments) || !nonRetainingFieldBorrow(g, qkey(g, n.callee.segments), i)) { ok = false; return; }
+          consumed.push(a);
+        } else if (op && op.type === 'Field' && isP(op.object)) {
+          // a borrow of another field: only scalars and Vec methods can come back out; refuse a callee we cannot see
+          if (!n.callee || n.callee.type !== 'Path' || !nonRetainingFieldBorrow(g, qkey(g, n.callee.segments), i)) { ok = false; return; }
+          consumed.push(a);
+        }
+      }
+      for (const a of n.args) if (!consumed.includes(a)) walk(a);
+      if (n.callee && typeof n.callee === 'object') walk(n.callee);
+      return;
+    }
+    if (n.type === 'Borrow' && mentionsName(sname, n)) { ok = false; return; }
+    if (n.type === 'Return') {
+      const rv = n.value;
+      if (rv && rv.type === 'Field' && isP(rv.object) && rv.name === fname) return;
+      if (rv && !isP(rv) && mentionsName(sname, rv)) { ok = false; return; }
+      if (rv && isP(rv)) { ok = false; return; }
+      return;
+    }
+    if (n.type === 'Field' && isP(n.object)) return; // a read of a field
+    if (isP(n)) { ok = false; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  return ok ? { tyName: fty.name } : null;
+}
+
+// Memoised proveReturnedField for one (function, local, field), used where the return is
+// compiled (the field block moves out instead of being copied) and where the local's own scope
+// free is decided (a local whose field has left must not free it a second time).
+function movedFieldProof(g, fnDecl, sname, fname) {
+  g._mfCache ??= new Map();
+  let per = g._mfCache.get(fnDecl);
+  if (!per) { per = new Map(); g._mfCache.set(fnDecl, per); }
+  const k = sname + '.' + fname;
+  if (!per.has(k)) per.set(k, !!proveReturnedField(g, fnDecl, sname, fname, 0));
+  return per.get(k);
+}
+function movedFieldLocal(g, fnDecl, sname) {
+  if (!fnDecl || !fnDecl.body) return false;
+  let hit = false;
+  const walk = (n) => {
+    if (hit || !n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return;
+    if (n.type === 'Return' && n.value && n.value.type === 'Field' && n.value.object?.type === 'Path'
+      && n.value.object.segments?.length === 1 && n.value.object.segments[0] === sname
+      && movedFieldProof(g, fnDecl, sname, n.value.name)) { hit = true; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  return hit;
+}
+
+function freshStructReturn(g, fnDecl, depth = 0) {
+  if (!fnDecl) return null;
+  const r = withCtx(g, fnDecl.name, () => freshStructReturn0(g, fnDecl, depth));
+  return r;
+}
+function freshStructReturn0(g, fnDecl, depth = 0) {
+  if (!fnDecl || depth > 6) return null;
+  if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return null;
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return null;
+  if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return null;
+  const rets = [];
+  const seen = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return; // a nested body's returns are its own
+    if (n.type === 'Return') { rets.push(n.value ?? null); return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  if (!rets.length) return null;
+  let ty = null, litFields = null, names = null, sawNonLiteral = false;
+  for (const r of rets) {
+    // Three fresh shapes: a literal (the block is built here), a local this body built fresh and
+    // never handed out (proveReturnedLocal), and a call to a callee this same proof clears.
+    if (r && r.type === 'Path' && r.segments?.length === 1) {
+      const pr = proveReturnedLocal(g, fnDecl, r.segments[0], depth);
+      if (!pr) return null;
+      if (ty === null) ty = pr.tyName;
+      else if (ty !== pr.tyName) return null;
+      litFields = null; names = null; sawNonLiteral = true;
+      continue;
+    }
+    if (r && r.type === 'Field' && r.object?.type === 'Path' && r.object.segments?.length === 1) {
+      const pr = proveReturnedField(g, fnDecl, r.object.segments[0], r.name, depth);
+      if (!pr) return null;
+      if (ty === null) ty = pr.tyName;
+      else if (ty !== pr.tyName) return null;
+      litFields = null; names = null; sawNonLiteral = true;
+      continue;
+    }
+    if (r && r.type === 'Call' && r.callee?.type === 'Path' && Array.isArray(r.callee.segments)) {
+      const sub = freshStructReturn(g, g.fnByName?.get(qkey(g, r.callee.segments)), depth + 1);
+      if (!sub) return null;
+      if (ty === null) ty = sub.tyName;
+      else if (ty !== sub.tyName) return null;
+      litFields = null; names = null; sawNonLiteral = true;
+      continue;
+    }
+    if (!r || r.type !== 'StructLit' || !r.ty || r.ty.k !== 'named') return null;
+    if (ty === null) ty = r.ty.name;
+    else if (ty !== r.ty.name) return null;
+    const fs = r.fields ?? [];
+    const ns = fs.map((f) => f.name).sort().join(',');
+    // A non-literal return has no fields to read, so a literal after one contributes none either:
+    // the caller then frees fields from the struct definition, which covers every return path.
+    if (sawNonLiteral) { litFields = null; continue; }
+    if (names === null) { names = ns; litFields = fs; } else if (names !== ns) return null;
+    // Only an aggregate field can carry a block out of the callee. A scalar field is a copy of a
+    // number, so it needs no freshness proof - requiring one rejected every literal whose fields
+    // were computed values, which is most of them.
+    let info = null;
+    try { info = g.structInfo(r.ty.name); } catch { info = null; }
+    for (const f of fs) {
+      // The struct definition's field type can be unresolved in this pass, so fall back to the
+      // literal value's own resolved type: a field with no type at all then stays non-scalar.
+      const ft = info?.fields?.find((x) => x.name === f.name)?.ty ?? f.value?.ty;
+      const rendered = String(typeName(ft) ?? ft?.name ?? '');
+      const scalar = !!ft && ((ft.k === 'prim' && !/^(string|bytes)$/.test(rendered)) || ft.k === 'enum');
+      if (scalar) continue;
+      if (!freshFieldValue(g, f.value, depth)) return null;
+    }
+  }
+  return { tyName: ty, litFields };
+}
+
+// A call that hands back a Vec the caller owns. Every return is either a local this body built
+// with Vec::new() and never let out, or a call this same proof clears. Returns the rendered Vec
+// type, or null when it cannot be proven - and null means the caller keeps its leak.
+function freshVecReturn(g, fnDecl, depth = 0) {
+  if (!fnDecl || depth > 6) return null;
+  if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return null;
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return null;
+  if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return null;
+  const rets = [];
+  const seen = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return;
+    if (n.type === 'Return') { rets.push(n.value ?? null); return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  if (!rets.length) return null;
+  let ty = null;
+  for (const r of rets) {
+    let t = null;
+    if (r && r.type === 'Path' && r.segments?.length === 1) {
+      t = freshVecLocal(g, fnDecl, r.segments[0]);
+    } else if (r && r.type === 'Call' && r.callee?.type === 'Path' && Array.isArray(r.callee.segments)) {
+      t = freshVecReturn(g, g.fnByName?.get(r.callee.segments.join('::')), depth + 1);
+    }
+    if (!t) return null;
+    if (ty === null) ty = t;
+    else if (ty !== t) return null;
+  }
+  return ty;
+}
+
+// The local is bound once in this body as a scalar Vec built by Vec::new(), and every other mention
+// is a use onlyVecSafe allows plus the returns themselves. A field store, a call argument or a
+// capture means the buffer may outlive the return, and then the caller must not free it.
+function freshVecLocal(g, fnDecl, name) {
+  const stmts = fnDecl.body.stmts ?? [];
+  const idx = stmts.findIndex((x) => x.type === 'Let' && !x.pattern && x.name === name && x.init);
+  if (idx < 0) return null;
+  const decl = stmts[idx];
+  if (!vecOfScalar(decl.ty) || !isFreshVecInit(decl.init)) return null;
+  const rest = stmts.slice(idx + 1).concat(fnDecl.body.tail ? [fnDecl.body.tail] : []);
+  if (assignsName(name, rest)) return null;
+  if (!onlyVecSafe(name, rest, true)) return null;
+  return String(typeName(decl.ty) ?? decl.ty?.name ?? '');
+}
+
+function freshFieldValue(g, v, depth) {
+  if (!v) return false;
+  if (isFreshVecNewInit(v)) return true; // Vec::new() in the literal: a fresh block and buffer
+  switch (v.type) {
+    case 'Literal': return true; // numbers, bools, chars, string literals (each its own block)
+    case 'StructLit': {
+      if (!v.ty || v.ty.k !== 'named') return false;
+      for (const f of v.fields ?? []) if (!freshFieldValue(g, f.value, depth)) return false;
+      return true;
+    }
+    case 'Call': {
+      if (v.callee?.type !== 'Path' || !Array.isArray(v.callee.segments)) return false;
+      return !!freshStructReturn(g, g.fnByName?.get(qkey(g, v.callee.segments)), depth + 1);
+    }
+    case 'Path': {
+      // A local Vec of scalars bound once to Vec::new() in this same body: the field gets either the
+      // block itself (last use, moved) or a copy of it; both are private to the new struct.
+      if (!v.segments || v.segments.length !== 1) return false;
+      const ctx = g._ctx?.[g._ctx.length - 1];
+      const fd = ctx ? g.fnByName?.get(ctx) : null;
+      if (!fd || !fd.body) return false;
+      if ((fd.params ?? []).some((pm) => pm.name === v.segments[0])) return false;
+      const rendered = String(typeName(v.ty) ?? v.ty?.name ?? '');
+      const vm = /^Vec<(.+)>$/.exec(rendered);
+      if (!vm || !VEC_ELEM_SCALARS.has(vm[1].trim())) return false;
+      let binds = 0, fresh = false;
+      const scan = (n) => {
+        if (!n || typeof n !== 'object') return;
+        if (Array.isArray(n)) { for (const x of n) scan(x); return; }
+        if (n.type === 'Closure' || n.type === 'Fn') { if (mentionsName(v.segments[0], n)) binds += 99; return; }
+        if ((n.type === 'Let' && n.name === v.segments[0])) { binds++; fresh = isFreshVecNewInit(n.init); }
+        for (const [k, x] of Object.entries(n)) {
+          if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+          if (x && typeof x === 'object') scan(x);
+        }
+      };
+      scan(fd.body);
+      return binds === 1 && fresh;
+    }
+    default: return false; // Field, Index, Borrow, MethodCall, ...
+  }
+}
+
+// A Result value is a 16-byte block that the C helper `std_res` allocates on every construction
+// (`Result::Ok`/`Result::Err` lower to it), and nothing in the language frees one: measured on the
+// Arabic redraw page, 18,140,811 allocated and 0 freed in a single run. These two predicates are
+// the narrow rule that starts closing that: a local bound directly to a constructor owns the block.
+function isResultCtorCall(n) {
+  return !!n && n.type === 'Call' && n.callee && n.callee.type === 'Path'
+    && Array.isArray(n.callee.segments) && n.callee.segments.length === 2
+    && n.callee.segments[0] === 'Result'
+    && (n.callee.segments[1] === 'Ok' || n.callee.segments[1] === 'Err');
+}
+
+// True when every mention of `name` is a read that keeps the block in this scope: the subject of a
+// `match` (which reads the tag and copies the payload out) or a field read on it. A return, a call
+// argument, a borrow, a capture, an assignment or a store into another aggregate vetoes, and the
+// block is left unfreed. Same rule as the struct free: a leak wastes memory, a double free corrupts.
+function onlyResultReads(name, nodes) {
+  let ok = true, mentions = 0, allowed = 0;
+  const seen = new Set();
+  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  const walk = (n, parent) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x, parent); return; }
+    if (isP(n)) {
+      mentions++;
+      const p = parent;
+      const pIsMatch = p && p.type === 'Match';
+      const pIsField = p && p.type === 'Field' && p.object === n;
+      if (pIsMatch || pIsField) allowed++; else ok = false;
+      return;
+    }
+    if (n.type === 'Borrow' || n.type === 'Closure' || n.type === 'Return') { if (mentionsName(name, n)) ok = false; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v, n);
+    }
+  };
+  walk(nodes, undefined);
+  return ok && mentions === allowed;
+}
+
+// True when `n` is a call whose result is a Result block that nobody else holds: a constructor
+// (`Result::Ok`/`Result::Err`), a native on the proven-fresh list, or a Ruu function whose every
+// return is one of those (depth-limited). This is what lets a match on a call result free the
+// temporary: the block was allocated for this expression alone.
+function isResultTyName(t) { return /^Result</.test(String(typeName(t) ?? t?.name ?? '')); }
+
+function isFreshResultCall(g, n, depth = 0) {
+  if (!n || n.type !== 'Call' || depth > 6) return false;
+  if (!isResultTyName(n.ty)) return false;
+  const cp = n.callee;
+  if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
+  if (cp.segments.length === 2 && cp.segments[0] === 'Result'
+      && (cp.segments[1] === 'Ok' || cp.segments[1] === 'Err')) return true;
+  const key = cp.segments.join('::');
+  const nat = STD_NATIVES[key];
+  if (nat) return FRESH_RESULT_NATIVES.has(nat.c);
+  const fd = cp.segments.length === 1 ? g.fnByName?.get(cp.segments[0]) : null;
+  if (!fd) return false;
+  return resultReturnsFresh(g, fd, depth + 1);
+}
+
+function resultReturnsFresh(g, fnDecl, depth = 0) {
+  if (!fnDecl || depth > 6 || fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return false;
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return false;
+  let seen = 0, ok = true;
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return;
+    if (n.type === 'Return') { seen++; if (!isFreshResultCall(g, n.value, depth + 1)) ok = false; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  return ok && seen > 0;
 }
 
 function onlyPlainReads(name, nodes) {
@@ -576,6 +1475,82 @@ export function parseShownType(name, isStruct = () => false, isEnum = () => fals
 // compiler/backend/runtime.js, messages and codes included; tests/std_differential.test.js
 // compares every entry with the interpreter byte for byte. A std function that is not
 // listed here is refused, never approximated.
+// Native entry points proven to hand back a freshly allocated Result block.
+//
+// A Result value is a 16-byte block that `std_res` mallocs. A native returning one is only safe to
+// free at the call site if EVERY return path in its C body builds a new block - a native that
+// returns a cached or static Result would be freed twice. This list is generated from the runtime
+// source itself (RUU_RT_C below): every `char*` function whose every `return` is `std_res(...)`,
+// `std_ok_*(...)` or `std_err*(...)`. Regenerate with compiler/backend/fresh-result-natives.mjs;
+// a native that is not on this list keeps its leak, which is the safe direction.
+const FRESH_RESULT_NATIVES = new Set([
+  'ffi_err2',
+  'fs_errv',
+  'fs_getcwd',
+  'fs_unit',
+  'js_stringify',
+  'js_wrong',
+  'net_err',
+  'process_err2',
+  'ruu_std_abs_int',
+  'ruu_std_bin_b64_decode',
+  'ruu_std_bin_get',
+  'ruu_std_bin_hex_decode',
+  'ruu_std_bin_slice',
+  'ruu_std_bin_to_utf8',
+  'ruu_std_bin_u32_from_be',
+  'ruu_std_bin_u64_from_be',
+  'ruu_std_bin_xor',
+  'ruu_std_clamp_int',
+  'ruu_std_core_bad_arg',
+  'ruu_std_core_err',
+  'ruu_std_core_ok_f',
+  'ruu_std_core_ok_f_i',
+  'ruu_std_core_ok_f_u',
+  'ruu_std_core_ok_i64',
+  'ruu_std_core_to_int_f',
+  'ruu_std_core_to_int_u',
+  'ruu_std_dec_trunc',
+  'ruu_std_div_rem',
+  'ruu_std_ffi_call_f64',
+  'ruu_std_ffi_call_i64',
+  'ruu_std_gcd',
+  'ruu_std_io_read_all',
+  'ruu_std_io_read_line',
+  'ruu_std_json_parse',
+  'ruu_std_lcm',
+  'ruu_std_net_tcp_connect',
+  'ruu_std_net_tcp_recv',
+  'ruu_std_net_tcp_send',
+  'ruu_std_net_ws_recv',
+  'ruu_std_net_ws_recv_text',
+  'ruu_std_net_ws_send',
+  'ruu_std_net_ws_send_text',
+  'ruu_std_pow_int',
+  'ruu_std_sql_changes',
+  'ruu_std_sql_last_insert_id',
+  'ruu_std_sql_prepare',
+  'ruu_std_str_slice',
+  'ruu_std_testing_fail',
+  'ruu_std_time_add_millis',
+  'ruu_std_time_days_in_month',
+  'ruu_std_vec_get',
+  'ruu_std_vec_slice',
+  'ruu_std_vec_sum_int',
+  'std_bad_mode',
+  'std_div_q',
+  'std_div_r',
+  'std_err',
+  'std_err_fmt',
+  'std_ok_i64',
+  'std_ok_pair',
+  'std_ok_ptr',
+  't_bad_format',
+  't_range_err',
+  'tst_fail',
+  'tst_ok',
+]);
+
 const STD_NATIVES = {
   'math::abs_int': { c: 'ruu_std_abs_int', args: ['i64'], ret: 'ptr' },
   'math::sign_int': { c: 'ruu_std_sign_int', args: ['i64'], ret: 'i64' },
@@ -1001,12 +1976,111 @@ export default {
       if (e instanceof ModeError) throw new UnsupportedByBackend('llvm', null, e.message);
       throw e;
     }
+
+// Diagnostic only, off unless RUU_SITE_INSTR is set: give every emitted call to @ruu_rt_alloc its
+// own counter, bumped just before the call, and print the totals from a global destructor. It
+// answers "which allocation site runs four million times" from the IR itself, with no symbol
+// table, no sampler and no change to the runtime ABI - so it needs no android or wasm branch.
+const SITES_RT_C = String.raw`
+// Diagnostic only (RUU_SITE_INSTR): live blocks per emitted allocation site. Nothing allocates
+// through here; the instrumented IR calls note() with the block a site just returned and drop()
+// before every free, so the exit dump is the survivor count per site - the number a sampler
+// cannot give, because a sample cannot tell an allocation that is later freed from one that is not.
+#include <stdio.h>
+#include <stdlib.h>
+#define RUUS_CAP (1u<<21)
+#define RUUS_SITES 8192
+static struct { void *p; int id; } ruus_tab[RUUS_CAP];
+static unsigned long long ruus_cnt[RUUS_SITES], ruus_live[RUUS_SITES];
+void ruu_site_drop(void *p);
+void ruu_site_note(void *p, long long id) {
+  if (!p || id < 0 || id >= RUUS_SITES) return;
+  ruus_cnt[id]++;
+  unsigned h = ((unsigned long)p >> 4) & (RUUS_CAP - 1);
+  for (unsigned i = 0; i < 4096; i++) {
+    unsigned j = (h + i) & (RUUS_CAP - 1);
+    if (ruus_tab[j].p == p) return;
+    if (!ruus_tab[j].p) { ruus_tab[j].p = p; ruus_tab[j].id = (int)id; return; }
+  }
+}
+// The runtime frees blocks inside its own C (a Vec that grows frees its old buffer), so the IR
+// alone cannot see every free. free() is defined here to drop the block first: the executable's
+// symbol wins for every object in the link, so the runtime's own frees are counted too.
+extern void __real_free(void *);
+extern void *__real_realloc(void *, unsigned long);
+void __wrap_free(void *p) { ruu_site_drop(p); __real_free(p); }
+void *__wrap_realloc(void *p, unsigned long n) { ruu_site_drop(p); return __real_realloc(p, n); }
+
+void ruu_site_drop(void *p) {
+  if (!p) return;
+  unsigned h = ((unsigned long)p >> 4) & (RUUS_CAP - 1);
+  for (unsigned i = 0; i < 4096; i++) {
+    unsigned j = (h + i) & (RUUS_CAP - 1);
+    if (ruus_tab[j].p == p) { ruus_tab[j].p = 0; return; }
+    if (!ruus_tab[j].p) return;
+  }
+}
+__attribute__((destructor)) static void ruu_site_report(void) {
+  for (unsigned i = 0; i < RUUS_CAP; i++) if (ruus_tab[i].p) ruus_live[ruus_tab[i].id]++;
+  for (int i = 0; i < RUUS_SITES; i++)
+    if (ruus_cnt[i] || ruus_live[i]) fprintf(stderr, "SITELIVE %d total=%llu live=%llu\n", i, ruus_cnt[i], ruus_live[i]);
+}
+`;
+
+function instrumentSites(ll) {
+  // Every runtime entry point that hands back a heap block, not just the raw allocator: a Vec
+  // buffer comes from vec_from, vec_new, concat and append_local, and those are exactly the
+  // per-frame buffers this tool exists to find.
+  const ALLOCATORS = ['ruu_rt_alloc', 'ruu_rt_vec_new', 'ruu_rt_vec_from', 'ruu_rt_vec_with_cap',
+    'ruu_rt_concat', 'ruu_rt_append_local', 'ruu_rt_vec_push_slot', 'ruu_rt_dyn_box', 'ruu_rt_string_from'];
+  const re = new RegExp(`call ptr @(${ALLOCATORS.join('|')})\\(`);
+  let n = 0;
+  for (const line of ll.split('\n')) if (!/^declare/.test(line) && re.test(line)) n++;
+  const gep = (id) => `getelementptr ([${n} x i64], ptr @ruu_site_counts, i64 0, i64 ${id})`;
+  const out = [];
+  let id = 0;
+  for (const line of ll.split('\n')) {
+    const m = /^\s*(%[-\w.$]+) = call ptr @(?:\w+)\(/.exec(line);
+    if (!/^declare/.test(line) && re.test(line)) {
+      out.push(`  %ruu_site_pre${id} = load i64, ptr ${gep(id)}`);
+      out.push(`  %ruu_site_inc${id} = add i64 %ruu_site_pre${id}, 1`);
+      out.push(`  store i64 %ruu_site_inc${id}, ptr ${gep(id)}`);
+      out.push(line);
+      if (m) out.push(`  call void @ruu_site_note(ptr ${m[1]}, i64 ${id})`);
+      id++;
+      continue;
+    }
+    const f = /call void @ruu_rt_free\(ptr (%[-\w.$]+)\)/.exec(line);
+    if (f && !/^declare/.test(line)) out.push(`  call void @ruu_site_drop(ptr ${f[1]})`);
+    out.push(line);
+  }
+  const dump = [];
+  for (let i = 0; i < n; i++) {
+    dump.push(`  %ruu_site_v${i} = load i64, ptr ${gep(i)}`);
+    dump.push(`  %ruu_site_p${i} = call i32 (ptr, ...) @printf(ptr @.ruu_site_fmt, i64 ${i}, i64 %ruu_site_v${i})`);
+  }
+  return out.join('\n') + `
+@ruu_site_counts = internal global [${n} x i64] zeroinitializer
+@.ruu_site_fmt = private unnamed_addr constant [13 x i8] c"S %lld %lld\\0A\\00"
+declare i32 @printf(ptr, ...)
+declare void @ruu_site_note(ptr, i64)
+declare void @ruu_site_drop(ptr)
+define internal void @ruu_dump_sites() {
+${dump.join('\n')}
+  ret void
+}
+@llvm.global_dtors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @ruu_dump_sites, ptr null }]
+`;
+}
+
     if (target) { requireVendor(ll, opts, target); return crossEmit(zig, ll, target, opts, prof); }
     requireVendor(ll, opts, null);
     const dir = mkdtempSync(join(tmpdir(), 'ruu-llvm-'));
     try {
-      writeFileSync(join(dir, 'program.ll'), ll);
-      writeFileSync(join(dir, 'ruu_rt.c'), fsDefines(opts) + netDefines(opts) + capDefines(opts) + vendorDefines(null) + RUU_RT_C);
+      const instrSites = !!process.env.RUU_SITE_INSTR;
+      writeFileSync(join(dir, 'program.ll'), instrSites ? instrumentSites(ll) : ll);
+      if (instrSites) writeFileSync(join(dir, 'ruu_sites.c'), SITES_RT_C);
+      writeFileSync(join(dir, 'ruu_rt.c'), fsDefines(opts) + netDefines(opts, ll) + capDefines(opts) + vendorDefines(null) + RUU_RT_C);
       const run = (args) => {
         try { execFileSync(zig, args, { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) {
           const le = linkError(e, opts, null);
@@ -1028,8 +2102,9 @@ export default {
       // The C glue compiles only when the archive links: ruu_rt.o is one object, so its
       // sqlite3_* references would be undefined in a program that never calls sql::.
       run(['cc', prof.optFlag, ...prof.cflags, '-I', BEARSSL_INC, '-I', SQLITE_INC, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), '-c', 'ruu_rt.c', '-o', 'ruu_rt.o']);
+      if (instrSites) run(['cc', prof.optFlag, ...prof.cflags, '-c', 'ruu_sites.c', '-o', 'ruu_sites.o']);
       const textLibs = textLink(null);
-      run([textLibs.length ? 'c++' : 'cc', ...prof.pie, ...prof.ldflags, 'program.o', 'ruu_rt.o', ...opts.link, ...bearsslLink(opts, null), ...stbLink(null), ...textLibs, ...sqlLibs, '-o', 'program']);
+      run([textLibs.length ? 'c++' : 'cc', ...prof.pie, ...prof.ldflags, 'program.o', 'ruu_rt.o', ...(instrSites ? ['ruu_sites.o', '-Wl,--wrap=free', '-Wl,--wrap=realloc'] : []), ...opts.link, ...bearsslLink(opts, null, ll), ...stbLink(null), ...textLibs, ...sqlLibs, '-o', 'program']);
       return {
         backend: this.id,
         files: [
@@ -1153,10 +2228,77 @@ function vendorArchive(dir, base, target) {
 const BEARSSL_DIR = new URL('./vendor/bearssl/', import.meta.url);
 const BEARSSL_INC = fileURLToPath(new URL('./inc/', BEARSSL_DIR));
 const BEARSSL_SHIM = fileURLToPath(new URL('./shim/', BEARSSL_DIR));
-function bearsslLink(opts, target) {
-  if (!(opts.netAllow ?? []).length) return [];
-  const a = vendorArchive(BEARSSL_DIR, 'libbearssl', target);
+// TLS is in the build only when the program can reach it: https_get always, and ws_connect
+// because its URL is a run-time value that may be wss://. A plain http program links no BearSSL,
+// so it builds and runs on a checkout where the archive was never built.
+function usesTls(ll) {
+  // Any call that can reach TLS counts. http_get and http_post take the URL as a run-time value,
+  // so an https:// URL reaches the same client: the native one speaks TLS there (the interpreter
+  // refuses it), which is why a program calling them needs the archive even if its own literals
+  // are all http. dns_resolve and the tcp_* calls cannot reach TLS and pull nothing.
+  const tls = ['ruu_std_net_http_get', 'ruu_std_net_http_post', 'ruu_std_net_https_get', 'ruu_std_net_ws_connect'];
+  return tls.some((c) => new RegExp(`\\bcall\\s[^\\n]*@${c}\\(`).test(ll));
+}
+function bearsslLink(opts, target, ll) {
+  if (!(opts.netAllow ?? []).length || !ll || !usesTls(ll)) return [];
+  const a = vendorArchive(BEARSSL_DIR, 'libbearssl', target) ?? BEARSSL_BUILT.get(target ? vendorSuffix(target)[0] : 'host');
   return a ? [a] : [];
+}
+// On demand: the vendored .a files are local build artifacts, not part of the checkout, so a
+// program that needs TLS used to stop at a named error telling the user to run a script. The
+// compiler can run that script itself, once, into a cache outside the checkout.
+function vendorCacheDir(env = process.env) {
+  const base = env.XDG_CACHE_HOME ? env.XDG_CACHE_HOME : join(homedir(), '.cache');
+  return join(base, 'ruu', 'vendor');
+}
+let bearsslSources = null;
+function bearsslSourceHash() {
+  if (bearsslSources) return bearsslSources;
+  const files = [fileURLToPath(new URL('./build.sh', BEARSSL_DIR))];
+  const walk = (d) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p); else files.push(p);
+    }
+  };
+  for (const d of ['src', 'inc', 'shim']) {
+    const r = fileURLToPath(new URL(`./${d}/`, BEARSSL_DIR));
+    if (existsSync(r)) walk(r);
+  }
+  files.sort();
+  const h = createHash('sha256');
+  const root = fileURLToPath(BEARSSL_DIR);
+  for (const f of files) { h.update(relative(root, f)); h.update('\0'); h.update(readFileSync(f)); }
+  bearsslSources = h.digest('hex').slice(0, 16);
+  return bearsslSources;
+}
+const BEARSSL_BUILT = new Map();
+function ensureBearsslArchive(target) {
+  // Host only: a cross target needs its own triple and freestanding libc, which is a different
+  // job from "the archive was never built here" and keeps the named error as its answer.
+  if (target) return null;
+  let zig;
+  try { zig = findZig(); } catch { return null; }
+  let zigVersion;
+  try { zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); } catch { return null; }
+  const dir = vendorCacheDir();
+  // Keyed by compiler version and source hash: a zig upgrade or a changed source rebuilds
+  // instead of reusing an archive that would be silently wrong.
+  const name = `libbearssl-host-zig${zigVersion}-${bearsslSourceHash()}.a`;
+  const out = join(dir, name);
+  if (existsSync(out)) { BEARSSL_BUILT.set('host', out); return out; }
+  mkdirSync(dir, { recursive: true });
+  const tmp = join(dir, `.${name}.${process.pid}.tmp`);
+  process.stderr.write(`ruu: building the TLS archive once, cached at ${out}\n`);
+  try {
+    execFileSync('sh', [fileURLToPath(new URL('./build.sh', BEARSSL_DIR)), zig, 'x86_64-linux-gnu', tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
+    renameSync(tmp, out);
+  } catch {
+    try { unlinkSync(tmp); } catch { /* nothing to clean */ }
+    return null;
+  }
+  BEARSSL_BUILT.set('host', out);
+  return out;
 }
 // Vendored stb_image (img:: decode): always linked; gc-sections drops it when unused.
 const STB_DIR = new URL('./vendor/stb/', import.meta.url);
@@ -1242,11 +2384,13 @@ function sqliteLink(target, ll) {
   }
   return [a];
 }
-function netDefines(opts) {
+function netDefines(opts, ll) {
   const hosts = (opts.netAllow ?? []).filter((h) => /^[a-z0-9.-]+$/.test(h));
   if (!hosts.length) return '';
-  // net:: is in the build, with TLS: vendored BearSSL does the certificates.
-  return `#define RUU_NET_ALLOW "${hosts.join(',')},"\n#define RUU_NET_TLS 1\n`;
+  // RUU_NET_TLS is what pulls BearSSL in, so it follows the program's calls, not the flag: a
+  // plain http program with --net-allow must not need the TLS archive.
+  const tls = ll && usesTls(ll) ? '\n#define RUU_NET_TLS 1' : '';
+  return `#define RUU_NET_ALLOW "${hosts.join(',')},"${tls}\n`;
 }
 // A cross target with no vendored archive links none (gc-sections would drop them anyway), so
 // programs that do not use img::, text:: or net TLS build as before. A program that does use one
@@ -1298,7 +2442,7 @@ function crossEmit(zig, ll, target, opts, prof) {
     const macSafe = (fl) => (target.macos ? fl.filter((x) => x !== '-fstack-clash-protection' && !x.startsWith('-fcf-protection')) : fl);
     const cflags = ['-target', target.triple, '-Wno-override-module', '-fPIC', '-I', BEARSSL_INC, '-I', SQLITE_INC, ...(target.kind === 'exe' && !target.windows ? macSafe(prof.cflags) : []), ...(target.kind === 'android' ? ['-ffreestanding', '-I', BEARSSL_SHIM] : [])];
     writeFileSync(join(dir, 'program.ll'), ll);
-    let rt = fsDefines(opts) + netDefines(opts) + capDefines(opts) + vendorDefines(target) + RUU_RT_C;
+    let rt = fsDefines(opts) + netDefines(opts, ll) + capDefines(opts) + vendorDefines(target) + RUU_RT_C;
     if (target.kind === 'android') {
       const cls = opts.jniClass ?? 'dev.ruu.Program';
       if (!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(cls)) throw new UnsupportedByBackend('llvm', null, `--jni-class '${cls}' is not a Java class name`);
@@ -1369,7 +2513,7 @@ function crossEmit(zig, ll, target, opts, prof) {
       outName = 'libprogram.so';
       const strictLink = !!(ndkDir && existsSync(join(ndkDir, 'libc.so')));
       try {
-        run([textLink(target).length ? 'c++' : 'cc', '-target', target.triple, '-ffreestanding', '-shared', '-nostdlib', '-rtlib=compiler-rt', '-fPIC', 'program.o', 'ruu_rt.o', ...opts.link, ...bearsslLink(opts, target), ...stbLink(target), ...textLink(target), ...sqlLibs, '-Wl,--no-as-needed', ...androidLibs, // by path: `-lc` would make zig look for a libc it lacks
+        run([textLink(target).length ? 'c++' : 'cc', '-target', target.triple, '-ffreestanding', '-shared', '-nostdlib', '-rtlib=compiler-rt', '-fPIC', 'program.o', 'ruu_rt.o', ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLink(target), ...sqlLibs, '-Wl,--no-as-needed', ...androidLibs, // by path: `-lc` would make zig look for a libc it lacks
           // with real NDK stubs every reference must resolve at link time; --no-undefined makes
           // an unexported bionic symbol a build error instead of a dlopen failure on the phone
           ...(strictLink ? ['-Wl,--no-undefined'] : []),
@@ -1380,7 +2524,7 @@ function crossEmit(zig, ll, target, opts, prof) {
     } else {
       outName = `program${target.ext ?? ''}`;
       const textLibsX = textLink(target);
-      run([textLibsX.length ? 'c++' : 'cc', '-target', target.triple, ...(target.windows ? [...(prof.strip ? ['-Wl,--strip-all'] : []), ...(prof.lto ? ['-flto'] : []), '-lws2_32', '-lbcrypt'] : [...prof.pie, ...prof.ldflags]), 'program.o', 'ruu_rt.o', ...opts.link, ...bearsslLink(opts, target), ...stbLink(target), ...textLibsX, ...sqlLibs, '-o', outName]);
+      run([textLibsX.length ? 'c++' : 'cc', '-target', target.triple, ...(target.windows ? [...(prof.strip ? ['-Wl,--strip-all'] : []), ...(prof.lto ? ['-flto'] : []), '-lws2_32', '-lbcrypt'] : [...prof.pie, ...prof.ldflags]), 'program.o', 'ruu_rt.o', ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLibsX, ...sqlLibs, '-o', outName]);
     }
     files = [
       { path: 'program.ll', contents: ll },
@@ -1491,6 +2635,11 @@ class Generator {
       }
     };
     walk(program.items, false);
+    // One pass would make the answer depend on declaration order: a callee can only be found
+    // to pass its parameter to a dropping callee once that callee's dropStructParams exists.
+    // Adding drops only ever enables more drops, so iterate until nothing changes.
+    for (let changed = true; changed;) {
+    changed = false;
     for (const f of fns) {
       if (f.kind === 'method' || f.extern || f.name === 'main' || f.name.includes('<') || valueUsed.has(f.name)) continue;
       if (!f.body || f.body.type !== 'Block' || (f.requires ?? []).length || (f.ensures ?? []).length) continue;
@@ -1504,7 +2653,31 @@ class Generator {
         if (!el || !VEC_ELEM_SCALARS.has(typeName(el))) return;
         if (onlyVecSafe(pm.name, [f.body])) drop.add(i);
       });
+      // A by-value struct parameter the callee only reads fields of: the caller hands over a private
+      // copy (by-value arguments are copied), so the callee owns that block and frees it on every
+      // exit. This is the same rule as the Vec<scalar> parameter above, for the same reason - the
+      // alternative, eliding the copy, is unsound when the caller still reads the value afterwards.
+      const dropStruct = new Set(sig.dropStructParams ?? []);
+      f.params.forEach((pm, i) => {
+        // A Vec is a named struct type, so it matches the shape test below: when the Vec rule already
+        // owns this parameter, the struct rule must not add a second free for the same block. Two
+        // frees of one block is a double free, not a leak, and it aborts (probe: a Vec param read only
+        // through len/index, hostile-call-sites in tests/vec_drop_params.test.js).
+        if (drop.has(i)) return;
+        const t = sig.params[i]?.ty;
+        if (!t || t.k !== 'named' || t.kind !== 'struct') return;
+        // The same guard the Let rules use: only field reads, or passed by value to a callee
+        // that drops that parameter without the read being an $owned move. Strictness here was
+        // measured to leak (probe h5): inner frees the copy, nobody frees the original.
+        if (!onlyFieldReadsOrDroppedArg(this, pm.name, [f.body])) return;
+        dropStruct.add(i);
+      });
+      if (dropStruct.size) {
+        if (!sig.dropStructParams || sig.dropStructParams.size !== dropStruct.size) changed = true;
+        sig.dropStructParams = dropStruct;
+      }
       if (drop.size) sig.dropParams = drop;
+    }
     }
   }
 
@@ -1546,6 +2719,9 @@ class Generator {
       else if (it.type === 'Enum') this.items.enums.set(it.name, it);
     }
     const fns = program.items.filter((it) => it.type === 'Fn');
+    // Callee bodies, for the passes that have to look inside a function to trust its result
+    // (site 2: a struct returned by a call is freed only when every return is a fresh literal).
+    this.fnByName = new Map(fns.map((f) => [f.name, f]));
     for (const it of program.items) {
       if(it.type==='GlobalVar'){
         const ty=this.env.globals.get(it.name).ty,lty=this.ltyChecked(ty,it,'module var'),ptr='@'+this.mangle('ruug',it.name);
@@ -3199,6 +4375,8 @@ class FnGen {
 
   run(f, sigOverride = null) {
     this.file = f.file ?? 'main.ruu';
+    this.curFn = f;
+    this.g._ctx = [f.name];
     this.enterCall(f);
     this.sig = sigOverride ?? this.g.fnTypes.get(f.kind === 'method' ? `${f.owner}::${f.name}` : f.name);
     this.subst = this.g.fnSubstFor(f);
@@ -3232,6 +4410,7 @@ class FnGen {
     });
     // S1b: the parameters this function owns and frees on every exit (the caller passes an owned Vec).
     for (const i of this.sig.dropParams ?? []) this.frees().push({ name: f.params[i].name, vec: true });
+    for (const i of this.sig.dropStructParams ?? []) this.frees().push({ name: f.params[i].name, structFields: [] });
     // Contracts, as the interpreter's callFn does them: requires at entry (a failure
     // traps `precondition failed in '<name>'` at the condition's position), then the
     // old() snapshots used by the ensures, captured before the body can mutate state.
@@ -3327,7 +4506,15 @@ class FnGen {
       const rest = stmts.slice(i + 1);
       st.freeAtEnd = !vecOnly && onlyPlainReads(st.name, tail ? [rest, tail] : rest);
       st.ownedVecLet = ((vecOfScalar(st.ty) && isFreshVecInit(st.init)) || this.isScalarVecAliasRead(st.init)) && !assignsName(st.name, tail ? [rest, tail] : rest);
-      if ((vecOfScalar(st.ty) && isFreshVecInit(st.init)) || this.isScalarVecAliasRead(st.init)) st.freeVecAtEnd = onlyVecSafe(st.name, tail ? [rest, tail] : rest);
+      if ((vecOfScalar(st.ty) && isFreshVecInit(st.init)) || this.isScalarVecAliasRead(st.init)) st.freeVecAtEnd = onlyVecSafe(st.name, tail ? [rest, tail] : rest, false, this.g);
+      // A let bound to a call whose callee hands back a Vec it built: the caller owns that buffer,
+      // so it is freed at the block's end under the same reads-only rule as a fresh local.
+      if (st.init?.type === 'Call' && st.init.callee?.type === 'Path' && Array.isArray(st.init.callee.segments)) {
+        const pv = freshVecReturn(this.g, this.g.fnByName?.get(st.init.callee.segments.join('::')));
+        // The callee's return type is the proof's, not the let's: a let bound to a call has no
+        // resolved type at this point (st.ty is null), which is why the gate is the proof alone.
+        if (pv) st.freeVecAtEnd = onlyVecSafe(st.name, tail ? [rest, tail] : rest, false, this.g);
+      }
       // A Vec<Vec<scalar>> local that owns every inner block: its own push, len and is_empty only,
       // and every pushed Vec a fresh local of this block that nothing else moves or keeps.
       if (vecOfVecScalar(st.ty) && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
@@ -3354,7 +4541,41 @@ class FnGen {
       // restricted to fresh Vecs bound earlier in the same block that the closure only reads
       // through the Vec whitelist, so freeing the value cannot pull memory out from under anyone.
       // A struct local built by its literal owns a fresh block; free it when only its fields are read.
-      if (st.init.type === 'StructLit' && onlyFieldReads(st.name, tail ? [rest, tail] : rest)) st.freeStructAtEnd = true;
+      if (st.init.type === 'StructLit' && !movedFieldLocal(this.g, this.curFn, st.name) && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest)) {
+        st.freeStructAtEnd = true;
+        // The block alone is not the whole value: a field that holds a Vec owns a block and a
+        // buffer of its own, and freeing only the struct leaked both on every pass.
+        const scope = tail ? [rest, tail] : rest;
+        st.freeStructFields = ownedStructFieldFrees(this.g, st.init.ty?.name, st.init.fields, st.name, scope);
+      }
+      // The narrow Result rule: a local bound directly to Result::Ok(...) or Result::Err(...) owns
+      // the 16-byte block the constructor allocated, and frees it at the end of the block when
+      // nothing can carry it out. No fields: the block is the whole value.
+      if (isResultCtorCall(st.init) && onlyResultReads(st.name, tail ? [rest, tail] : rest)) {
+        st.freeStructAtEnd = true;
+        st.freeStructFields = [];
+      }
+      // Site 2: the same free when the value arrives as a call result, behind the callee proof.
+      // The fields come from the callee's literal, because that is where the blocks are allocated.
+      if (st.init.type === 'Call' && st.init.callee?.type === 'Path' && Array.isArray(st.init.callee.segments)) {
+        const proof = freshStructReturn(this.g, this.g.fnByName?.get(st.init.callee.segments.join('::')));
+        const scope2 = tail ? [rest, tail] : rest;
+        // The same guard as the StructLit site two rules above: a fresh block is freeable when
+        // only its fields are read, it is passed by value to a callee that drops that parameter,
+        // or it is borrowed by a callee that provably keeps nothing.
+        const bc2 = (cn, i) => borrowClearedAt(this.g, cn, i);
+        if (proof && !movedFieldLocal(this.g, this.curFn, st.name) && onlyFieldReadsOrDroppedArg(this.g, st.name, scope2, bc2)) {
+          st.freeStructAtEnd = true;
+          // The proof's literal fields when every return was a literal; otherwise the struct
+          // definition's, which the returned-local proof has already shown are all owned.
+          st.freeStructFields = proof.litFields
+            ? ownedStructFieldFrees(this.g, proof.tyName, proof.litFields, st.name, scope2, bc2)
+            : ownedStructFieldFreesFromType(this.g, proof.tyName, st.name, scope2, bc2);
+          // Every borrow of this local was just proven non-retaining, so the exit-free emitters'
+          // borrowedLocals skip no longer applies to it.
+          this.borrowedLocals?.delete(st.name);
+        }
+      }
       if (st.init.type === 'Closure' && onlyCalled(st.name, tail ? [rest, tail] : rest)) {
         const caps = [];
         for (const c of st.init.captures ?? []) {
@@ -3399,6 +4620,39 @@ class FnGen {
     });
   }
 
+  // Frees the heap a struct value owns through its fields, before the struct block itself: a Vec
+  // field's block and buffer, a nested struct field's own block (recursed, fields first). Only the
+  // fields markFreeLets proved this block owns are in the list.
+  // The one place a nullable temporary is released: free if the slot still holds a block, then null
+  // it. Both the join path and the exit-frees path call this, so neither can drift from the other,
+  // and a temporary freed on one path cannot be freed again on the other.
+  emitNullableFree(slot, r) {
+    const isn = this.reg();
+    this.ins(`  ${isn} = icmp eq ptr ${r}, null`);
+    const skipB = this.block('tmpfree.skip'), doB = this.block('tmpfree.do');
+    this.ins(`  br i1 ${isn}, label %${skipB}, label %${doB}`);
+    this.startBlock(doB);
+    this.ins(`  call void @ruu_rt_free(ptr ${r})`);
+    this.ins(`  store ptr null, ptr ${slot.ptr}`);
+    this.ins(`  br label %${skipB}`);
+    this.startBlock(skipB);
+  }
+
+  emitStructFieldFrees(blockReg, fields) {
+    for (const f of fields) {
+      const a = this.reg();
+      this.ins(`  ${a} = getelementptr i8, ptr ${blockReg}, i64 ${f.index * 8}`);
+      const p = this.reg();
+      this.ins(`  ${p} = load ptr, ptr ${a}`);
+      if (f.kind === 'struct') {
+        if (f.sub && f.sub.length) this.emitStructFieldFrees(p, f.sub);
+        this.ins(`  call void @ruu_rt_free(ptr ${p})`);
+      } else {
+        this.ins(`  call void @${f.kind === 'deep' ? 'ruu_rt_vec_free_deep' : 'ruu_rt_vec_free'}(ptr ${p})`);
+      }
+    }
+  }
+
   // The drop stack is also flushed, without popping, on an early exit: every free that a path
   // out of the function (return) or out of a loop body (break, continue, down to the loop's
   // mark) would otherwise skip.
@@ -3424,9 +4678,11 @@ class FnGen {
         }
         continue;
       }
-      if (!slot || slot.lty !== 'ptr' || this.promote?.has(f.name) || !this.borrowedLocals || this.borrowedLocals.has(f.name)) continue;
+      if (!slot || slot.lty !== 'ptr' || this.promote?.has(f.name) || !this.borrowedLocals || (this.borrowedLocals.has(f.name) && !f.borrowCleared)) continue;
       const r = this.reg();
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
+      if (f.nullable) { this.emitNullableFree(slot, r); continue; }
+      if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields);
       this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${r})`);
     }
   }
@@ -3458,9 +4714,11 @@ class FnGen {
         }
         continue;
       }
-      if (!slot || slot.lty !== 'ptr' || this.promote?.has(name) || !this.borrowedLocals || this.borrowedLocals.has(name)) continue;
+      if (!slot || slot.lty !== 'ptr' || this.promote?.has(name) || !this.borrowedLocals || (this.borrowedLocals.has(name) && !f.borrowCleared)) continue;
       const r = this.reg();
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
+      if (f.nullable) { this.emitNullableFree(slot, r); continue; }
+      if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields);
       this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${r})`);
     }
   }
@@ -3600,7 +4858,17 @@ class FnGen {
         let v;
         if (s.init) {
           const v0 = this.expr(s.init);
-          v = this.maybeClone(v0);
+          // A call that provably hands back a wholly fresh struct has already allocated the block
+          // the binding owns, so the binding takes it: copying it orphans the callee's block, which
+          // is the per-call leak the clone class named. Nothing else holds that block.
+          // A call that provably hands back a wholly fresh struct has already allocated the block the
+          // binding owns, so the binding takes it: copying it orphans the callee's block, which is the
+          // per-call leak the clone class named. isFreshResultCall is the Result-specific rule, so the
+          // proof here is freshStructReturn, the same one the struct-literal free uses.
+          const freshStructCall = s.init.type === 'Call' && s.init.callee?.type === 'Path'
+            && s.init.callee.segments?.length === 1
+            && !!freshStructReturn(this.g, this.g.fnByName?.get(s.init.callee.segments[0]));
+          v = freshStructCall ? v0 : this.maybeClone(v0);
           // A plain value stored into an optional binding wraps as some, like a return.
           const declTy = s.ty ? this.g.resolveSyntax(s.ty, this.subst) : null;
           if (declTy) v = this.coerceForTarget(v, declTy, s.init);
@@ -3625,9 +4893,9 @@ class FnGen {
           const mv = s.init.isMove && this.lastClosureEnv ? this.lastClosureEnv.map((n) => { const c = s.closureFree.caps.find((x) => x.name === n); return { vec: !!(c && c.vec) }; }) : null;
           this.frees().push({ name: s.name, closure: true, moveCaps: mv });
         }
-        if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name });
+        if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [] });
         if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
-        else if (s.freeVecAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true });
+        else if (s.freeVecAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, borrowCleared: true });
         else if (s.freeVecDeepAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, deep: true });
         if (s.ownedVecLet && s.init && v.freshVecLet && !s.shield) {
           const ent = this.scope.get(s.name);
@@ -3641,12 +4909,36 @@ class FnGen {
         if (s.expr.type === 'Assign') { this.assign(s.expr.target, s.expr.op, s.expr.value, s.expr); return; }
         if (s.expr.type === 'If') { this.ifStmt(s.expr); return; }
         if (s.expr.type === 'Match') { this.matchGen(s.expr, null); return; }
-        this.expr(s.expr); // value discarded
+        const dv = this.expr(s.expr); // value discarded
+        // `v.pop();` as a statement: the Option box of a plain scalar element is a fresh temporary
+        // nobody holds (the element itself stays in the Vec's buffer), so it is released here.
+        // The element type decides this, not the result type: a Vec of optionals returns the
+        // popped slot itself, which is a box the Vec's element or some other holder still owns,
+        // so freeing it would be a use after free (h19). A user method named pop owns whatever
+        // it returns, and a receiver that is not a Vec is not this lowering.
+        const ce = s.expr;
+        const pel = ce.type === 'Call' && ce.callee?.type === 'Field' && ce.callee.name === 'pop'
+          && isVecTy(ce.callee.object?.ty) ? this.g.vecElemOf(ce.callee.object.ty) : null;
+        if (dv && dv.lty === 'ptr' && pel && pel.k === 'prim' && VEC_ELEM_SCALARS.has(typeName(pel))
+          && (ce.args ?? []).length === 0 && dv.ty?.k === 'opt') {
+          this.ins(`  call void @ruu_rt_free(ptr ${dv.text})`);
+        }
         return;
       }
       case 'Return': {
-        if (s.value) this.retValue(this.expr(s.value), s.value);
-        else this.retValue(null, null);
+        if (s.value) {
+          let rv = this.expr(s.value);
+          // `return s.f` of a proven-fresh field: the block moves out, the copy is skipped.
+          if (rv && rv.ty && this.curFn && s.value.type === 'Field' && s.value.object?.type === 'Path'
+            && s.value.object.segments?.length === 1
+            && movedFieldProof(this.g, this.curFn, s.value.object.segments[0], s.value.name)) {
+            const c = new V(rv.lty, rv.text, rv.ruuTy, rv.ty);
+            Object.assign(c, rv);
+            c.aliased = false; c.owned = true;
+            rv = c;
+          }
+          this.retValue(rv, s.value);
+        } else this.retValue(null, null);
         return;
       }
       case 'Break': {
@@ -4118,10 +5410,23 @@ class FnGen {
     if (b.type === 'If') { this.ifStmt(b); return; }
     if (b.type === 'Match') { this.matchGen(b, null); return; }
     if (b.type === 'Block') {
-      for (const s of b.stmts) this.stmt(s);
-      // A branch block can end in a unit-typed tail (a nested block, an unsafe or atomic
-      // block): it has no value anyone reads, but its effects still have to run.
-      if (b.tail && !this.terminated) this.expr(b.tail);
+      // A branch block is a scope like any other: a let it declares is dropped at its end, and a
+      // path that leaves it early (return, break, continue) frees through the drop stack. Without
+      // this the lets of an if/else or match arm were never marked, so a fresh Vec declared in a
+      // branch was cloned at every by-value call and the original block was never freed.
+      const mark = this.frees().length;
+      if (!b.tail) this.markFreeLets(b.stmts, null);
+      this.scoped(() => {
+        for (const s of b.stmts) {
+          if (this.terminated) break;
+          this.stmt(s);
+        }
+        // A branch block can end in a unit-typed tail (a nested block, an unsafe or atomic
+        // block): it has no value anyone reads, but its effects still have to run.
+        if (b.tail && !this.terminated) this.expr(b.tail);
+        if (!b.tail) this.flushFrees(mark);
+      });
+      this.frees().length = mark;
       return;
     }
     this.expr(b); // a value nobody reads
@@ -4198,7 +5503,24 @@ class FnGen {
   // match's type receives each arm's result). Returns the loaded value in the latter
   // case. Arms are tried in order; a failed pattern or guard falls to the next arm.
   matchGen(m, asValue) {
+    // A Result temporary: built by a call, matched on here, held by nobody else. The block is
+    // freed at the join. This is the shape the Arabic redraw page is made of - `match
+    // binary::get(b, i)` per glyph byte, ~394k per frame, none of them freed before this.
+    const freeScrut = isFreshResultCall(this.g, m.scrutinee);
     let scrut = this.expr(m.scrutinee);
+    // A Result block nobody else holds: park it in a slot and register it for the block's frees, so
+    // a return from inside an arm releases it (emitExitFrees) and a fall-through releases it at the
+    // join. Without the slot the free would only ever exist in an unreachable join block.
+    let tmpName = null, tmpMark = null;
+    if (freeScrut && scrut && scrut.lty === 'ptr') {
+      tmpName = `$result_tmp${this.n++}`;
+      const slot = this.reg();
+      this.ins(`  ${slot} = alloca ptr`);
+      this.ins(`  store ptr ${scrut.text}, ptr ${slot}`);
+      this.scope.set(tmpName, { lty: 'ptr', ptr: slot, ty: scrut.ty, ruuTy: scrut.ruuTy });
+      this.frees().push({ name: tmpName, nullable: true });
+      tmpMark = this.frees().length - 1;
+    }
     // Constant propagation can replace an optional local with its raw literal while
     // keeping the ?T annotation. Restore the optional box before testing its pointer.
     if (m.scrutinee.ty?.k === 'opt') scrut = this.wrapOpt(scrut, m.scrutinee, m.scrutinee.ty);
@@ -4298,6 +5620,18 @@ class FnGen {
       return new V('void', 'void', null, null);
     }
     this.startBlock(endB);
+    // The temporary is freed here when an arm falls through, and by the exit frees when an arm
+    // returns: most hot matches return from every arm, so a free only at the join would never run.
+    if (tmpName && !this.terminated) {
+      const tslot = this.scope.get(tmpName);
+      if (tslot) {
+        const tr = this.reg();
+        this.ins(`  ${tr} = load ptr, ptr ${tslot.ptr}`);
+        this.emitNullableFree(tslot, tr);
+      }
+      this.frees().length = tmpMark;
+      this.scope.delete(tmpName);
+    }
     if (!asValue) return null;
     if (!slot) return new V('void', 'void', resultRuuTy, m.ty);
     const r = this.reg();
@@ -16152,7 +17486,7 @@ static char* fs_abs(const char* raw, char** err) {
 #if !defined(__wasi__)
     if (inside && !fs_real_inside(out, root)) inside = 0;
 #endif
-    if (!inside) { free(out); *err = fs_errv("fs::outside_root", "path escapes the filesystem root: %s", raw);
+    if (!inside) { free(out); *err = fs_errv("fs::outside_root", "path escapes the filesystem root: %s (this binary's root, baked in at build time; rebuild with --fs-root=<dir> or --fs-open)", raw);
 #if defined(_WIN32)
       free(rawbuf);
 #endif
