@@ -2235,6 +2235,10 @@ function auditFreestanding(zig, rt, dir) {
       const rtTmp = join(rtDir, `ruu_rt.${process.pid}.o`);
       run(['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), '-c', join(rtDir, 'ruu_rt.c'), '-o', rtTmp]);
       renameSync(rtTmp, rtObj);
+      // The object is in place, so this worker is done with the directory: drop the claim that kept
+      // eviction away from it. A worker that dies before this line leaves a claim that the eviction
+      // rule treats as stale after the grace period, so a dead worker cannot pin a directory either.
+      try { unlinkSync(join(rtDir, `claim.${process.pid}`)); } catch {}
       if (instrSites) run(['cc', prof.optFlag, ...prof.cflags, '-c', 'ruu_sites.c', '-o', 'ruu_sites.o']);
       const textLibs = textLink(null, ll);
       run([textLibs.length ? 'c++' : 'cc', ...prof.pie, ...prof.ldflags, 'program.o', rtObj, ...(instrSites ? ['ruu_sites.o', '-Wl,--wrap=free', '-Wl,--wrap=realloc'] : []), ...opts.link, ...bearsslLink(opts, null, ll), ...stbLink(null), ...textLibs, ...sqlLibs, '-o', 'program']);
@@ -2380,6 +2384,19 @@ function rtCacheEvict(base, keep) {
     // No object means a worker is still compiling into it, or one died there. Deleting it is how a
     // link gets handed a path that has stopped existing, which is the failure this rule exists for.
     if (!existsSync(join(p, 'ruu_rt.o'))) continue;
+    // An object being finished is not the same as nobody working here: a directory can hold the
+    // object from an earlier build while a worker is compiling a fresh one into it, and on a loaded
+    // runner that compile can outlast the grace period without touching the directory's mtime. The
+    // claim file is the live signal, and its own mtime is the heartbeat that bounds a worker which
+    // died holding it - a stale claim is ignored rather than trusted forever.
+    let claimed = false;
+    try {
+      for (const f of readdirSync(p)) {
+        if (!f.startsWith('claim.')) continue;
+        try { if (now - statSync(join(p, f)).mtimeMs < RT_EVICT_GRACE_MS) claimed = true; } catch {}
+      }
+    } catch { continue; }
+    if (claimed) continue;
     let t = 0;
     try { t = statSync(p).mtimeMs; } catch { continue; }
     if (now - t < RT_EVICT_GRACE_MS) continue;
@@ -2502,6 +2519,10 @@ function rtCacheDir(zig, argv, src, roots) {
     return false;
   };
   const objPath = join(dir, 'ruu_rt.o');
+  // Readiness is this file's existence, and that is only sound because the caller creates it by
+  // renaming ruu_rt.<pid>.o over it: an object written in place would be visible half-written, and
+  // lld would sometimes accept a truncated one. If the rename is ever optimised away, this check
+  // stops meaning "finished" and has to become something that does.
   let used = dir;
   if (mine) {
     const wrote = seed(dir);
@@ -2528,6 +2549,10 @@ function rtCacheDir(zig, argv, src, roots) {
       process.stderr.write(`ruu: the runtime cache entry ${key} was claimed but never finished, so this build compiled its own copy in ${basename(used)}\n`);
     }
   }
+  // A claim file says a worker is building here right now; it is what keeps eviction off a
+  // directory whose object is finished but whose owner is still compiling. Private directories need
+  // none - nobody else can name them - and the callers clear the claim after the rename.
+  if (used === dir) { try { writeFileSync(join(dir, `claim.${process.pid}`), ''); } catch {} }
   rtCacheEvict(base, basename(used));
   return used;
 }
@@ -2960,6 +2985,7 @@ function crossEmit(zig, ll, target, opts, prof) {
     const rtTmpX = join(rtDirX, `ruu_rt.${process.pid}.o`);
     run(['cc', ...cflags, ...tlsFlags, ...defs, prof.optFlag, '-c', join(rtDirX, 'ruu_rt.c'), '-o', rtTmpX]);
     renameSync(rtTmpX, rtObjX);
+    try { unlinkSync(join(rtDirX, `claim.${process.pid}`)); } catch {}
     let outName, files;
     if (target.kind === 'android') {
       // Empty stubs named like the system libraries give the library DT_NEEDED entries
