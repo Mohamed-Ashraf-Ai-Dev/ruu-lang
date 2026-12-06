@@ -1010,3 +1010,75 @@ It is a warning, not an error: a third-party permission (`com.example.permission
 simply not in the platform list. The list is `compiler/backend/apk/platform-permissions.js`, the 316
 constants in platform-35's `android.jar`, and a test keeps it identical to
 `tests/fixtures/android-permissions-35.txt`.
+
+## The capabilities added in December: eight in, two out
+
+Eight of the ten capabilities this section used to leave out are now reachable from Ruu. Each one is
+four things: a function in `compiler/stdruu/channel.ruu`, a branch of `handleChan` in the wrapper, a
+manifest consequence the build derives from the program's own sources, and a test. A program that
+calls none of them declares none of it: a calculator does not ask for the contact list, and a drawing
+app does not advertise that it accepts a share.
+
+| capability | Ruu (`channel::`) | wrapper | what the build adds to the manifest | test |
+| --- | --- | --- | --- | --- |
+| receiving a share | `share_seq`, `share_word`, `share_mime`, `share_uri`, `share_subject`, `share_text` | `takeInbound()` on create and on `onNewIntent` writes `share_in.txt` | an `<intent-filter>` on the activity for `SEND`, `SEND_MULTIPLE` and `PROCESS_TEXT` with `DEFAULT` and `text/plain`, and `launchMode="singleTop"` | `tests/capabilities_host.test.js`, `tests/alarm_wrapper.test.js`, `tests/aab_options.test.js` |
+| continuous location | `loc_watch(min_ms, min_dist_m)`, `loc_read()`, `loc_stop()` | `svcLoc` holds one `LocationManager` listener and appends to `loc.txt`; `onPause` stops it | `ACCESS_FINE_LOCATION` and `ACCESS_COARSE_LOCATION` | same three |
+| video playback | `video_play(src, looping)`, `video_pause`, `video_resume`, `video_stop`, `video_state` | `svcVideo` drives a `VideoView`; a `file` or `content` source is copied into the app's own files first; `onDestroy` releases it | nothing | `tests/capabilities_host.test.js` |
+| text to speech | `speak(text)`, `speak_state()`, `speak_stop()` | `svcTts` over `TextToSpeech`, queue depth reported, engine shut down in `onDestroy` | nothing | `tests/capabilities_host.test.js` |
+| contacts | `contacts_find(query, limit)` | `svcContacts` over `ContactsContract` | `READ_CONTACTS` | `tests/capabilities_host.test.js` |
+| SMS | `sms_send(number, text)`, `sms_inbox(limit)` | `svcSms`: `SmsManager` with the part count, and `content://sms/inbox` | `SEND_SMS` and `READ_SMS`, plus `android.hardware.telephony` as a `required="false"` feature | `tests/capabilities_host.test.js` |
+| biometric-gated keys | `biokey_create`, `biokey_state`, `biokey_seal`, `biokey_open` | `svcBiokey`: a `KeyGenParameterSpec` with `setUserAuthenticationRequired(true)`, and the cipher handed to `BiometricPrompt` as a `CryptoObject`, so the key is usable only inside an authenticated session | nothing | `tests/capabilities_host.test.js` |
+| app shortcuts | `shortcut_set`, `shortcut_list`, `shortcut_remove`, `shortcut_clear`, `shortcut_taken`, `shortcut_seq` | `svcShortcut` over `ShortcutManager`; a shortcut's action comes back as an inbound intent | `launchMode="singleTop"`, for the same reason a share needs it | `tests/capabilities_host.test.js` |
+
+Every permission in that table comes from `CHANNEL_NEEDS` in `compiler/backend/apk/build_android.js`,
+keyed by the Ruu function name, and is reached only when the program's own sources name the function
+(the scan skips `compiler/stdruu`, so the library declaring the functions does not declare anything
+for the app). `share_seq` and `shortcut_set` add no permission: what they add is the filter and the
+launch mode, which is why `wrapperNeeds()` returns `shareIn` and `singleTop` beside permissions,
+receivers and services, and why both encoders take them from the same place.
+
+A share is read, not remembered as an event: `share_seq` is a counter that only goes up, so a program
+that reads at its own pace sees each share once. The body is escaped with `%` (newline, pipe and `%`
+itself), and `channel::unesc` undoes it, which is the same escaping the rest of the channel protocol
+uses.
+
+### What is not there: push, and home-screen widgets
+
+**Push (FCM) is not there, and cannot be in this build.** A `FirebaseMessagingService` needs the
+`firebase-messaging` AAR on the classpath, and a `google-services.json` turned into string resources
+by the gradle plugin at build time. The wrapper's dex is ECJ over `android.jar` alone
+(`tools/build-wrapper.sh`), and this build has no dependency resolution at all: no gradle, no maven,
+no AAR ingestion anywhere under `compiler/backend/apk`. The APK also writes a resource table with
+exactly one entry, the launcher icon (`build_android.js` writes
+`res/mipmap-xxxhdpi/ic_launcher.png` and nothing else into `res/`), so a library that brings its own
+resources cannot be packaged either. `channel::notify` is therefore the whole notification story: a
+local notification the program posts itself, with no server-side delivery. An app that needs push has
+to be built by gradle with the Firebase plugin; that is not this build, and no function here pretends
+otherwise.
+
+**Home-screen widgets are not there.** A widget needs three things this writer cannot produce: an
+`AppWidgetProviderInfo` in `res/xml/`, a `RemoteViews` layout in `res/layout/`, and a `<receiver>`
+for `APPWIDGET_UPDATE` pointing at both through `android:resource` and `android:initialLayout`. There
+is no writer for compiled layout or XML resources (`writeArsc` is handed one entry, the launcher
+icon), and a receiver that names a resource the table does not hold is a widget the launcher refuses
+to inflate. So there is no `channel::widget_*` to call and get an error from: the absence is here,
+where a program author looks. App shortcuts are in the table above precisely because a dynamic
+shortcut is an intent the app hands the launcher and needs no resources at all.
+
+### What proves it
+
+`tests/capabilities_host.test.js` compiles the wrapper's own helper classes with ECJ and runs
+`tests/bridge/CapabilitiesHarness.java` on a JVM: the share protocol round-trips, a location fix
+parses and a zero fix does not, a video source's scheme decides between `url`, `content`, `file` and
+`unsupported`, an empty or oversized speech request is refused, a contact row survives a pipe and a
+newline, an SMS part count is right at 160, 306 and 307 characters, a sealed blob is versioned and a
+truncated one is refused, and a shortcut id with a space is refused. The manifest half is asserted
+where the other manifest decisions are: `tests/alarm_wrapper.test.js` for the filter, the
+`android:mimeType` resource id and the launch mode in the APK, and `tests/aab_options.test.js` for
+the bundle carrying the same attributes, value for value, as the APK.
+
+What is not proven here is behaviour on a device: this machine has no `adb`, no emulator image and no
+attached phone, so the eight are proven at the level the rest of these suites use (the wrapper's own
+Java, the encoded manifest, the packaged dex) and not by a handset exercising the sensor, the
+speaker or the keystore. The device script is `tools/device-tests-bridge.sh`, and the check for a
+capability on a real phone is the one it already runs for the channels that were there before.
