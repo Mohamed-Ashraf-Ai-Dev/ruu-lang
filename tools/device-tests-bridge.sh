@@ -1219,6 +1219,32 @@ if want_check ptouch; then
   fi
 fi
 
+if want_check chan_replay; then
+  section "channel: a request that was already answered is not run again"
+  # The wrapper re-reads chan_req.txt at init, so a restart re-executed whatever the file held last.
+  # Run 47630288756 died of it: the app came back mid-run, re-ran the program's old `rec` request,
+  # wedged, and eleven requests timed out behind a frozen chan_resp.txt. This plants exactly that
+  # situation - a request whose id the wrapper has already answered, left in the file, then a restart -
+  # and asserts that nothing is re-run and that the channel still answers a fresh request afterwards.
+  # It does not use start_app, because start_app clears the file: the planting is the point.
+  start_app || fail "chan_replay: the app did not start"
+  a=$(req ping replay-me)
+  want "chan_replay: the first request is answered" "ok replay-me" "$a"
+  answered="$ID"
+  put chan_req.txt "$answered ping replay-me"
+  put chan_resp.txt ""
+  "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
+  "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode library >/dev/null 2>&1
+  sleep 10
+  r=$(get chan_resp.txt)
+  case "$r" in
+    "") pass "chan_replay: the restart did not re-run the answered request (chan_resp.txt stayed empty)" ;;
+    *) fail "chan_replay: the restart re-ran an answered request (chan_resp.txt: $r)" ;;
+  esac
+  a=$(req ping after-replay)
+  want "chan_replay: a fresh request after the restart is answered" "ok after-replay" "$a"
+fi
+
 # ---- evidence ----------------------------------------------------------------------------
 
 "$ADB" logcat -d > "$OUT/logcat.txt" 2>/dev/null || true
