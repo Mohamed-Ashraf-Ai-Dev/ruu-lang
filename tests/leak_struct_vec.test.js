@@ -43,7 +43,7 @@ function live(name, n) {
   return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout.trim() };
 }
 
-for (const name of ['returned_struct_vec', 'new_canvas_loop']) {
+for (const name of ['returned_struct_vec', 'new_canvas_loop', 'iter_struct_vec_flat', 'iter_struct_vec_lent_read']) {
   test(`${name}: live blocks and bytes do not grow with the iteration count`, { ...skip, timeout: 300000 }, () => {
     const a = live(name, 100), b = live(name, 400);
     assert.equal(b.blocks, a.blocks, `${name} holds ${b.blocks - a.blocks} more blocks after 300 more iterations`);
@@ -63,6 +63,11 @@ const NEG = [
   ['struct_wraps_param_vec', '100200 2 2', 'the Vec came in as a parameter, so the callee owns it'],
   ['borrow_stashes_field_NEG1', '500 7000 1000', 'a borrowed callee copies the field into another struct that outlives the call'],
   ['borrow_pushes_field_NEG2', '500 700000 100', 'a borrowed callee pushes the field into a Vec that outlives the call'],
+  // Vec of flat structs: an element block is shared, so the Vec must not free it.
+  ['NEG3_elem_copied_out', '500 199 1 0', 'an element is stored into a struct that outlives the Vec'],
+  ['NEG4_elem_pushed_elsewhere', '500 0 0 14950', 'an element is pushed into another Vec that outlives it'],
+  ['NEG5_lent_to_storing_callee', '500 199 1 0', 'the Vec is lent to a callee that stores an element'],
+  ['NEG6_builder_aliases_elem', '100 199 7 0', 'the builder keeps the element it pushed in a struct it was lent'],
 ];
 for (const [name, expected, why] of NEG) {
   test(`${name}: not freed, right answer under MALLOC_PERTURB_ (${why})`, { ...skip, timeout: 300000 }, () => {

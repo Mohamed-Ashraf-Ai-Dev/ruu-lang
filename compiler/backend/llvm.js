@@ -1180,7 +1180,7 @@ function freshVecReturn(g, fnDecl, depth = 0) {
   for (const r of rets) {
     let t = null;
     if (r && r.type === 'Path' && r.segments?.length === 1) {
-      t = freshVecLocal(g, fnDecl, r.segments[0]);
+      t = freshVecLocal(g, fnDecl, r.segments[0]) ?? freshStructVecLocal(g, fnDecl, r.segments[0]);
     } else if (r && r.type === 'Call' && r.callee?.type === 'Path' && Array.isArray(r.callee.segments)) {
       t = freshVecReturn(g, g.fnByName?.get(r.callee.segments.join('::')), depth + 1);
     }
@@ -1189,6 +1189,166 @@ function freshVecReturn(g, fnDecl, depth = 0) {
     else if (ty !== t) return null;
   }
   return ty;
+}
+
+// ---- Vec of flat structs -------------------------------------------------------------------
+// `Vec<S>` where S is a struct whose fields are all scalar. Each element is its own heap block
+// (push stores a pointer), so freeing the Vec means freeing every element block. That is sound
+// only when no element block is named anywhere else, which is what the three functions below
+// establish: the builder pushes struct LITERALS (never a local that could be kept), readers touch an
+// element only as `v[i].field` (a scalar copy), and a lend (`&v`) goes only to a callee that reads
+// the same way. A bare `v[i]`, `for x in v`, a captured v, a field store or any other call keeps the leak.
+function flatStructVecName(g, ty) {
+  if (!ty || ty.type !== 'NamedType' || ty.name !== 'Vec' || !Array.isArray(ty.args) || ty.args.length !== 1) return null;
+  const e = ty.args[0];
+  if (!e || e.type !== 'NamedType' || (e.args && e.args.length)) return null;
+  let info;
+  try { info = g.structInfo(e.name); } catch { return null; }
+  if (!info || !info.fields || !info.fields.length) return null;
+  for (const f of info.fields) {
+    const rendered = String(typeName(f.ty) ?? f.ty?.name ?? '');
+    const scalar = !!f.ty && ((f.ty.k === 'prim' && !/^(string|bytes)$/.test(rendered)) || f.ty.k === 'enum');
+    if (!scalar) return null;
+  }
+  return e.name;
+}
+// Walk `nodes` for every mention of `name`; true when all are one of the allowed reads. Builder
+// mode (elemName set) also allows `name.push(<literal of that struct>)` and `return name`.
+function onlyStructVecSafe(g, name, nodes, allowReturn, elemName) {
+  let mentions = 0, allowed = 0, ok = true;
+  const seen = new Set();
+  const isV = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+    if (n.type === 'Closure') { if ((n.captures ?? []).some((c) => c.name === name) || mentionsName(name, n)) ok = false; return; }
+    if (VEC_DENY.has(n.type)) { ok = false; return; }
+    // v[i].field: a scalar read of one field of one element
+    if (n.type === 'Field' && !n.computed && n.object && n.object.type === 'Index' && isV(n.object.object)) {
+      mentions++; allowed++; walk(n.object.index); return;
+    }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Field' && isV(n.callee.object) && !n.callee.computed) {
+      const m = n.callee.name;
+      if ((m === 'len' || m === 'is_empty') && (n.args ?? []).length === 0) { mentions++; allowed++; return; }
+      if (m === 'push' && elemName && (n.args ?? []).length === 1) {
+        const a = n.args[0];
+        if (a && a.type === 'StructLit' && a.ty && a.ty.k === 'named' && a.ty.name === elemName) {
+          mentions++; allowed++;
+          for (const f of a.fields ?? []) walk(f.value);
+          return;
+        }
+      }
+      ok = false; return;
+    }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && (n.callee.segments ?? []).length === 1 &&
+        n.callee.segments[0] === 'len' && (n.args ?? []).length === 1 && isV(n.args[0])) { mentions++; allowed++; return; }
+    if (g && n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.callee.segments)) {
+      let lends = false, bad = false;
+      (n.args ?? []).forEach((a, i) => {
+        if (a && a.type === 'Borrow' && !a.mut && isV(a.operand)) { lends = true; if (!elemReadBorrowAt(g, n, i)) bad = true; }
+      });
+      if (lends) {
+        if (bad) { ok = false; return; }
+        mentions++; allowed++;
+        for (const a of n.args ?? []) if (!(a && a.type === 'Borrow' && isV(a.operand))) walk(a);
+        return;
+      }
+    }
+    if (allowReturn && n.type === 'Return' && isV(n.value)) { mentions++; allowed++; return; }
+    if (n.type === 'Field') { walk(n.object); if (n.computed) walk(n.index); return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (typeof v === 'string') { if (v === name) mentions++; }
+      else walk(v);
+    }
+  };
+  walk(nodes);
+  return ok && mentions === allowed;
+}
+// The builder side: `let out: Vec<S> = Vec::new()` bound once, only pushed with literals of S,
+// never reassigned, otherwise read as above, returned. Returns 'elems:Vec<S>' or null.
+function freshStructVecLocal(g, fnDecl, name) {
+  const stmts = fnDecl.body.stmts ?? [];
+  const idx = stmts.findIndex((x) => x.type === 'Let' && !x.pattern && x.name === name && x.init);
+  if (idx < 0) return null;
+  const decl = stmts[idx];
+  const elem = flatStructVecName(g, decl.ty);
+  if (!elem || !isFreshVecNewInit(decl.init)) return null;
+  const rest = stmts.slice(idx + 1).concat(fnDecl.body.tail ? [fnDecl.body.tail] : []);
+  if (assignsName(name, rest)) return null;
+  if (!onlyStructVecSafe(g, name, rest, true, elem)) return null;
+  return 'elems:' + String(typeName(decl.ty) ?? decl.ty?.name ?? '');
+}
+// Does parameter `i` of the call's callee only read the Vec it is lent as v[i].field, len and
+// is_empty, passing it on only to callees that do the same? A cycle assumes itself, like the
+// borrow proof above; nothing inside a cycle is cached.
+function elemReadBorrowAt(g, callNode, i) {
+  const cp = callNode && callNode.callee;
+  if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
+  const key = qkey(g, cp.segments);
+  if (!g.fnByName?.get(key)) return false;
+  g._elemReadCache ??= new Map();
+  const ck = key + ':' + i;
+  if (!g._elemReadCache.has(ck)) g._elemReadCache.set(ck, elemReadParam(g, key, i, 0, new Set()));
+  return g._elemReadCache.get(ck);
+}
+function elemReadParam(g, fnName, paramIdx, depth, seen) {
+  return withCtx(g, fnName, () => {
+    if (depth > 10) return false;
+    const fnDecl = g.fnByName?.get(fnName);
+    if (!fnDecl || fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method' || !fnDecl.body) return false;
+    if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return false;
+    const sig = g.fnTypes?.get(fnName);
+    const pty = sig?.params?.[paramIdx]?.ty;
+    if (!pty || pty.k !== 'ref' || pty.mut || !pty.inner || !/^Vec</.test(String(pty.inner.name ?? ''))) return false;
+    const pm = fnDecl.params[paramIdx];
+    if (!pm || !pm.name) return false;
+    const key = fnName + ':' + paramIdx;
+    if (seen.has(key)) return true;
+    seen.add(key);
+    const name = pm.name;
+    let mentions = 0, allowed = 0, ok = true;
+    const seen2 = new Set();
+    const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+    const walk = (n) => {
+      if (!ok || !n || typeof n !== 'object' || seen2.has(n)) return;
+      seen2.add(n);
+      if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+      if (n.type === 'Closure') { if (mentionsName(name, n)) ok = false; return; }
+      if (VEC_DENY.has(n.type)) { ok = false; return; }
+      if (n.type === 'Field' && !n.computed && n.object && n.object.type === 'Index' && isP(n.object.object)) { mentions++; allowed++; walk(n.object.index); return; }
+      if (n.type === 'Call' && n.callee && n.callee.type === 'Field' && isP(n.callee.object) && !n.callee.computed) {
+        if ((n.callee.name === 'len' || n.callee.name === 'is_empty') && (n.args ?? []).length === 0) { mentions++; allowed++; return; }
+        ok = false; return;
+      }
+      if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && (n.callee.segments ?? []).length === 1 &&
+          n.callee.segments[0] === 'len' && (n.args ?? []).length === 1 && isP(n.args[0])) { mentions++; allowed++; return; }
+      if (n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.callee.segments)) {
+        let passes = false, bad = false;
+        const cn = qkey(g, n.callee.segments);
+        (n.args ?? []).forEach((a, i) => {
+          const bare = a && a.type === 'Borrow' ? a.operand : a;
+          if (isP(bare)) { passes = true; if ((a.type === 'Borrow' && a.mut) || !elemReadParam(g, cn, i, depth + 1, seen)) bad = true; }
+        });
+        if (passes) {
+          if (bad) { ok = false; return; }
+          mentions++; allowed++;
+          for (const a of n.args ?? []) { const bare = a && a.type === 'Borrow' ? a.operand : a; if (!isP(bare)) walk(a); }
+          return;
+        }
+      }
+      if (n.type === 'Field') { walk(n.object); if (n.computed) walk(n.index); return; }
+      for (const [k, v] of Object.entries(n)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+        if (typeof v === 'string') { if (v === name) mentions++; }
+        else walk(v);
+      }
+    };
+    walk(fnDecl.body);
+    seen.delete(key);
+    return ok && mentions === allowed;
+  });
 }
 
 // The local is bound once in this body as a scalar Vec built by Vec::new(), and every other mention
@@ -3612,6 +3772,7 @@ class Generator {
       'declare ptr @ruu_rt_vec_new()',
       'declare void @ruu_rt_vec_free(ptr)',
       'declare void @ruu_rt_vec_free_deep(ptr)',
+      'declare void @ruu_rt_vec_free_elems(ptr)',
       'declare ptr @ruu_rt_vec_snapshot(ptr)',
       'declare ptr @ruu_rt_arr_snapshot(ptr, i64)',
       'declare ptr @ruu_rt_vec_from(ptr, i64)',
@@ -4904,7 +5065,8 @@ class FnGen {
         const pv = freshVecReturn(this.g, this.g.fnByName?.get(st.init.callee.segments.join('::')));
         // The callee's return type is the proof's, not the let's: a let bound to a call has no
         // resolved type at this point (st.ty is null), which is why the gate is the proof alone.
-        if (pv) st.freeVecAtEnd = onlyVecSafe(st.name, tail ? [rest, tail] : rest, false, this.g);
+        if (pv && pv.startsWith('elems:')) st.freeVecElemsAtEnd = !assignsName(st.name, tail ? [rest, tail] : rest) && onlyStructVecSafe(this.g, st.name, tail ? [rest, tail] : rest, false, null);
+        else if (pv) st.freeVecAtEnd = onlyVecSafe(st.name, tail ? [rest, tail] : rest, false, this.g);
       }
       // A Vec<Vec<scalar>> local that owns every inner block: its own push, len and is_empty only,
       // and every pushed Vec a fresh local of this block that nothing else moves or keeps.
@@ -5067,7 +5229,7 @@ class FnGen {
         } else {
           const v0 = this.reg();
           this.ins(`  ${v0} = load ${slot.lty}, ptr ${slot.ptr}`);
-          this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${v0})`);
+          this.ins(`  call void @${f.elems ? 'ruu_rt_vec_free_elems' : f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${v0})`);
           this.ins(`  call void @ruu_rt_free(ptr ${slot.ptr})`);
         }
         continue;
@@ -5077,7 +5239,7 @@ class FnGen {
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
       if (f.nullable) { this.emitNullableFree(slot, r); continue; }
       if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields);
-      this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${r})`);
+      this.ins(`  call void @${f.elems ? 'ruu_rt_vec_free_elems' : f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${r})`);
     }
   }
 
@@ -5103,7 +5265,7 @@ class FnGen {
           // The cell is the local's storage: free the value it holds, then the cell.
           const val = this.reg();
           this.ins(`  ${val} = load ${slot.lty}, ptr ${slot.ptr}`);
-          this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${val})`);
+          this.ins(`  call void @${f.elems ? 'ruu_rt_vec_free_elems' : f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${val})`);
           this.ins(`  call void @ruu_rt_free(ptr ${slot.ptr})`);
         }
         continue;
@@ -5113,7 +5275,7 @@ class FnGen {
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
       if (f.nullable) { this.emitNullableFree(slot, r); continue; }
       if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields);
-      this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${r})`);
+      this.ins(`  call void @${f.elems ? 'ruu_rt_vec_free_elems' : f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${r})`);
     }
   }
 
@@ -5291,6 +5453,7 @@ class FnGen {
         if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
         else if (s.freeVecAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, borrowCleared: true });
         else if (s.freeVecDeepAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, deep: true });
+        else if (s.freeVecElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
         if (s.ownedVecLet && s.init && v.freshVecLet && !s.shield) {
           const ent = this.scope.get(s.name);
           if (ent) { ent.ownedVec = true; ent.loopDepth = this.loops.length; }
@@ -9845,6 +10008,19 @@ void ruu_rt_vec_free_deep(char* v) {
   char** d = (char**)vec_data(v);
   int64_t n = vec_len_of(v);
   for (int64_t i = 0; i < n; i++) { char* e = d[i]; if (e) { free(vec_data(e)); free(e); } }
+  free(d);
+  free(v);
+}
+
+// Frees a Vec<S> whose elements are struct blocks of scalar fields that nothing else names: each
+// element block, then the element buffer and the Vec block. Written once, here; the compiler emits
+// it only for a Vec proved owned by onlyStructVecSafe (every element a literal pushed by the
+// builder, read only as v[i].field, lent only to callees that read the same way).
+void ruu_rt_vec_free_elems(char* v) {
+  if (!v) return;
+  char** d = (char**)vec_data(v);
+  int64_t n = vec_len_of(v);
+  for (int64_t i = 0; i < n; i++) { if (d[i]) free(d[i]); }
   free(d);
   free(v);
 }
