@@ -12,6 +12,12 @@
 # success, so a boot loop polled for a device that could never appear for twenty minutes. A sweep
 # that lives only in one afternoon's shell history gets repeated next month by someone else.
 #
+# What it counts is checks, not correct checks. It cannot tell a check that measures what it names
+# from one that measures something adjacent - `1 if chains else 0` printed beside a header saying
+# two, a tracker row that reads zero, an avdmanager step that exits 0 whatever it finds. Three of
+# those in one afternoon, so: a step passing this audit still has to be read against the thing it
+# claims to verify.
+#
 # Usage: sh tools/ci-audit.sh [repo-root]
 set -u
 root="${1:-.}"
