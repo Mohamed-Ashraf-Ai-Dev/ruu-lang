@@ -17,6 +17,7 @@ import { buildAndroid, androidBuildArgs, keygen } from '../compiler/backend/apk/
 import { readZip } from '../compiler/backend/apk/project.js';
 import { manifestOf } from './helpers/axml-read.mjs';
 import { readProtoManifest, flatten, attrOf } from './helpers/proto-read.mjs';
+import { build, protoPairs, axmlPairs, readStoredEntry, walk, resMap } from './helpers/aab_artifacts.js';
 
 const FAKE_SO = Buffer.from('a stand-in for the arm64 library the llvm backend emits\n');
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
@@ -47,32 +48,10 @@ function project() {
   return { dir, ks, enc, passFile, icon, appFile, lib };
 }
 
-const build = (p, opts, type) => buildAndroid(androidBuildArgs({
+const buildWith = (p, opts, type) => buildAndroid(androidBuildArgs({
   appFile: p.appFile, pkg: 'dev.ruu.mx', label: 'Mx', outDir: join(p.dir, 'out-' + Math.random().toString(36).slice(2)),
   keystorePath: p.ks, ...stubBuild(p), ...opts, type,
 }));
-
-const T = { 0x03: 'str', 0x01: 'ref', 0x10: 'int', 0x12: 'bool' };
-function axmlPairs(apkPath) {
-  const out = [];
-  for (const el of manifestOf(apkPath, readFileSync)) {
-    for (const [name, a] of Object.entries(el.attrs)) {
-      const kind = T[a.type] ?? `type${a.type}`;
-      out.push(`${el.name}|${name}=${kind}:${kind === 'str' ? a.raw : kind === 'bool' ? (a.data !== 0) : a.data}`);
-    }
-  }
-  return out;
-}
-function protoPairs(pbBuf) {
-  const out = [];
-  for (const el of flatten(readProtoManifest(pbBuf))) {
-    for (const a of el.attrs) {
-      const [kind, v] = 'int' in a ? ['int', a.int] : 'bool' in a ? ['bool', a.bool] : 'ref' in a ? ['ref', a.ref] : ['str', a.str ?? a.value];
-      out.push(`${el.name}|${a.name}=${kind}:${v}`);
-    }
-  }
-  return out;
-}
 
 const aabManifest = (r) => protoPairs(readZip(readFileSync(r.outPath)).get('base/manifest/AndroidManifest.xml'));
 const aabFiles = (r) => readZip(readFileSync(r.outPath));
@@ -103,8 +82,8 @@ test('every build option has the same effect in the APK and the bundle', async (
     ['--no-allow-backup', { allowBackup: false }, ['application|allowBackup=bool:false']],
   ];
   for (const [name, opts, expected] of cases) {
-    const apk = await build(p, opts, 'release-apk');
-    const aab = await build(p, opts, 'release-aab');
+    const apk = await buildWith(p, opts, 'release-apk');
+    const aab = await buildWith(p, opts, 'release-aab');
     const fromApk = axmlPairs(apk.outPath);
     const fromBundle = aabManifest(aab);
     for (const want of expected) {
@@ -120,17 +99,17 @@ test('every build option has the same effect in the APK and the bundle', async (
 
   // The markers are files, not attributes.
   for (const [name, opts, entry] of [['--full-bleed', { fullBleed: true }, 'ruu_fullbleed'], ['--report-gate', { gate: true }, 'ruu_gate']]) {
-    const apk = await build(p, opts, 'release-apk');
-    const aab = await build(p, opts, 'release-aab');
+    const apk = await buildWith(p, opts, 'release-apk');
+    const aab = await buildWith(p, opts, 'release-aab');
     assert.ok(aabFiles(aab).has(`base/assets/${entry}`), `${name}: the bundle has the marker`);
     assert.ok(apkBytes(apk).includes(`assets/${entry}`), `${name}: the APK has the marker`);
     rows.push(`${name.padEnd(16)} marker ${entry} in both`);
   }
 
   // Signing: the keystore, the alias and a passphrase-protected key.
-  const signed = await build(p, { keystorePath: p.enc, keyAlias: 'release', passFile: p.passFile }, 'release-aab');
+  const signed = await buildWith(p, { keystorePath: p.enc, keyAlias: 'release', passFile: p.passFile }, 'release-aab');
   assert.ok(aabFiles(signed).has('META-INF/RUU.RSA'), 'the bundle is signed with the encrypted key');
-  const signedApk = await build(p, { keystorePath: p.enc, keyAlias: 'release', passFile: p.passFile }, 'release-apk');
+  const signedApk = await buildWith(p, { keystorePath: p.enc, keyAlias: 'release', passFile: p.passFile }, 'release-apk');
   assert.ok(apkBytes(signedApk).includes('APK Sig Block 42'), 'the APK is signed with it');
   rows.push(`${'--keystore'.padEnd(16)} encrypted key + alias: signed JAR and v2 block`);
 
@@ -143,9 +122,9 @@ test('every build option has the same effect in the APK and the bundle', async (
 
   // --type is the one option that selects the format instead of travelling into it: it decides
   // which artifact is written, and the only manifest difference it makes is by design.
-  const dbg = await build(p, {}, 'debug-apk');
-  const rel = await build(p, {}, 'release-apk');
-  const relAab = await build(p, {}, 'release-aab');
+  const dbg = await buildWith(p, {}, 'debug-apk');
+  const rel = await buildWith(p, {}, 'release-apk');
+  const relAab = await buildWith(p, {}, 'release-aab');
   assert.ok(axmlPairs(dbg.outPath).includes('application|debuggable=bool:true'), 'a debug APK is debuggable');
   // The attribute is written either way, so the value is what distinguishes them: -1 for a debug
   // build, 0 for a release one, and the bundle has to agree with the APK of the same type.
@@ -155,9 +134,56 @@ test('every build option has the same effect in the APK and the bundle', async (
 
   // --out decides where the artifact goes, and both formats honour it.
   for (const type of ['release-apk', 'release-aab']) {
-    const r = await build(p, {}, type);
+    const r = await buildWith(p, {}, type);
     assert.ok(r.outPath.startsWith(p.dir), `--out is honoured for ${type}`);
   }
   rows.push(`${'--out'.padEnd(16)} honoured by both`);
   console.log('\noption matrix\n' + rows.join('\n'));
+});
+
+test('the capabilities added on 6 December reach both outputs, and reach them identically', async () => {
+  // One project that reads a share, watches location and sends an SMS: the three capabilities with a
+  // manifest consequence that is not a component. What must hold is that the APK and the bundle say
+  // the same thing - the audit that added these found the two writers had drifted before (an
+  // attribute the AAB carried and the APK dropped, and a mimeType id the APK never wrote), and a
+  // capability that works from one output and not the other is the same defect wearing a new name.
+  const dir = mkdtempSync(join(tmpdir(), 'ruu-caps-aab-'));
+  const ks = join(dir, 'keystore.json');
+  keygen({ out: ks, alias: 'debug', cn: 'Ruu Test' });
+  keygen({ out: ks, alias: 'release', cn: 'Ruu Test' });
+  const appFile = join(dir, 'main.ruu');
+  writeFileSync(appFile, 'import channel;\nfn main() {\n  let s = channel::share_seq();\n  let w = channel::loc_watch(1000, 0);\n  let m = channel::sms_send("+201000000000", "hi");\n}\n');
+  const p = { dir, ks, icon: '', appFile };
+  const opts = { type: 'release-aab' };
+  const aab = await build(p, { ...opts });
+  const apk = await build(p, { ...opts, type: 'release-apk' });
+  const fromBundle = protoPairs(aabFiles(aab).get('base/manifest/AndroidManifest.xml'));
+  const fromApk = axmlPairs(apk.outPath);
+  assert.deepEqual(fromBundle.sort(), fromApk.sort(),
+    'every attribute of the bundle manifest is in the APK manifest with the same value');
+  for (const s of [
+    'uses-permission|name=str:android.permission.ACCESS_FINE_LOCATION',
+    'uses-permission|name=str:android.permission.ACCESS_COARSE_LOCATION',
+    'uses-permission|name=str:android.permission.SEND_SMS',
+    'action|name=str:android.intent.action.SEND',
+    'category|name=str:android.intent.category.DEFAULT',
+    'data|mimeType=str:text/plain',
+  ]) {
+    assert.ok(fromBundle.includes(s), `the bundle manifest has ${s}`);
+    assert.ok(fromApk.includes(s), `the APK manifest has ${s}`);
+  }
+  // And the launch mode that keeps a share on the running activity, in both.
+  for (const pairs of [fromBundle, fromApk]) {
+    assert.ok(pairs.some((x) => x.startsWith('activity|launchMode=int:1')), 'the activity is singleTop in both outputs');
+  }
+  // The mimeType must carry its resource id in both encodings: an attribute with a name and no id
+  // is one the platform ignores, which is how the APK's <queries> entries were dead for months.
+  const els = flatten(readProtoManifest(aabFiles(aab).get('base/manifest/AndroidManifest.xml')));
+  const data = els.find((e) => e.name === 'data' && attrOf(e, 'mimeType'));
+  assert.equal(attrOf(data, 'mimeType').resId, 0x01010026, 'the bundle writes android:mimeType with its id');
+  const apkBuf = readFileSync(apk.outPath);
+  const apkXml = readStoredEntry(apkBuf, 'AndroidManifest.xml');
+  const apkData = walk(apkXml).find((e) => e.name === 'data' && e.attrs.mimeType);
+  assert.ok(apkData, 'the APK manifest has a data element with a mimeType');
+  assert.equal(resMap(apkXml)[apkData.attrs.mimeType.nameIdx], 0x01010026, 'the APK writes android:mimeType with its id');
 });

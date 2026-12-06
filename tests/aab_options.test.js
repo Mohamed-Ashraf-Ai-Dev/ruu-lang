@@ -22,76 +22,7 @@ import { writeZip } from '../compiler/backend/apk/zip.js';
 import { manifestOf, resMap, readStoredEntry, walk } from './helpers/axml-read.mjs';
 import { readProtoManifest, flatten, attrOf } from './helpers/proto-read.mjs';
 
-const FAKE_SO = Buffer.from('a stand-in for the arm64 library the llvm backend emits\n');
-const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
-
-// The llvm backend is the only step that needs a toolchain. Replacing it keeps every other step -
-// the manifest writers, the asset markers, the zip, the signature - the real code under test.
-const stubBuild = (p) => ({
-  compileFileToIr: () => ({ optimized: { env: { fns: new Map([['main', {}]]) } } }),
-  getBackend: () => ({
-    available: () => ({ ok: true }),
-    emit: () => ({ files: [{ path: 'libprogram.so', contents: FAKE_SO }] }),
-  }),
-  projectFor: async () => ({}),
-  capabilityErrors: async () => [],
-  // The program module is the real file on disk, so the channel scan that decides which manifest
-  // components an app needs runs for real.
-  loadFile: () => ({ modules: new Map([['main', { file: p.appFile }]]) }),
-  capList: () => [],
-});
-
-function project() {
-  const dir = mkdtempSync(join(tmpdir(), 'ruu-aab-'));
-  const ks = join(dir, 'keystore.json');
-  keygen({ out: ks, alias: 'debug', cn: 'Ruu Test' });
-  keygen({ out: ks, alias: 'release', cn: 'Ruu Test' });
-  const icon = join(dir, 'icon.png');
-  writeFileSync(icon, PNG);
-  // A program that can reach an alarm call, so the manifest components the wrapper needs are
-  // exercised on both paths rather than only the launcher activity.
-  const appFile = join(dir, 'main.ruu');
-  writeFileSync(appFile, 'fn main() { channel::alarm_set("a", 1); }\n');
-  return { dir, ks, icon, appFile };
-}
-
-async function build(p, opts) {
-  return buildAndroid(androidBuildArgs({
-    appFile: p.appFile, pkg: 'dev.ruu.aabopts', label: 'AabOpts', iconPath: p.icon,
-    outDir: join(p.dir, 'out'), keystorePath: p.ks, ...stubBuild(p), ...opts,
-  }));
-}
-
-const aabFiles = (r) => readZip(readFileSync(r.outPath));
-
-// One comparable string per attribute, so the two encodings can be held against each other: a
-// number in a binary AXML attribute and a compiled protobuf item are the same fact about the app.
-function axmlPairs(apkPath) {
-  const T = { 0x03: 'str', 0x01: 'ref', 0x10: 'int', 0x12: 'bool' };
-  const out = [];
-  for (const el of manifestOf(apkPath, readFileSync)) {
-    for (const [name, a] of Object.entries(el.attrs)) {
-      const kind = T[a.type] ?? `type${a.type}`;
-      const v = kind === 'str' ? a.raw : kind === 'bool' ? (a.data !== 0) : a.data;
-      out.push(`${el.name}|${name}=${kind}:${v}`);
-    }
-  }
-  return out;
-}
-
-function protoPairs(pbBuf) {
-  const out = [];
-  for (const el of flatten(readProtoManifest(pbBuf))) {
-    for (const a of el.attrs) {
-      const [kind, v] = 'int' in a ? ['int', a.int]
-        : 'bool' in a ? ['bool', a.bool]
-        : 'ref' in a ? ['ref', a.ref]
-        : ['str', a.str ?? a.value];
-      out.push(`${el.name}|${a.name}=${kind}:${v}`);
-    }
-  }
-  return out;
-}
+import { build, project, aabFiles, axmlPairs, protoPairs, stubBuild } from './helpers/aab_artifacts.js';
 
 test('the bundle carries the SDK range, the orientation and the theme the project asked for', async () => {
   const p = project();
@@ -367,51 +298,4 @@ test('a soft-input mode Android does not define is refused, not encoded', async 
   );
   assert.equal(androidBuildArgs({ appFile: p.appFile, pkg: 'dev.ruu.aabopts', keystorePath: p.ks, ...stubBuild(p), windowSoftInputMode: 0x20 }).windowSoftInputMode, 0x20,
     'a number is taken as the flags Android reads');
-});
-
-test('the capabilities added on 6 December reach both outputs, and reach them identically', async () => {
-  // One project that reads a share, watches location and sends an SMS: the three capabilities with a
-  // manifest consequence that is not a component. What must hold is that the APK and the bundle say
-  // the same thing - the audit that added these found the two writers had drifted before (an
-  // attribute the AAB carried and the APK dropped, and a mimeType id the APK never wrote), and a
-  // capability that works from one output and not the other is the same defect wearing a new name.
-  const dir = mkdtempSync(join(tmpdir(), 'ruu-caps-aab-'));
-  const ks = join(dir, 'keystore.json');
-  keygen({ out: ks, alias: 'debug', cn: 'Ruu Test' });
-  keygen({ out: ks, alias: 'release', cn: 'Ruu Test' });
-  const appFile = join(dir, 'main.ruu');
-  writeFileSync(appFile, 'import channel;\nfn main() {\n  let s = channel::share_seq();\n  let w = channel::loc_watch(1000, 0);\n  let m = channel::sms_send("+201000000000", "hi");\n}\n');
-  const p = { dir, ks, icon: '', appFile };
-  const opts = { type: 'release-aab' };
-  const aab = await build(p, { ...opts });
-  const apk = await build(p, { ...opts, type: 'release-apk' });
-  const fromBundle = protoPairs(aabFiles(aab).get('base/manifest/AndroidManifest.xml'));
-  const fromApk = axmlPairs(apk.outPath);
-  assert.deepEqual(fromBundle.sort(), fromApk.sort(),
-    'every attribute of the bundle manifest is in the APK manifest with the same value');
-  for (const s of [
-    'uses-permission|name=str:android.permission.ACCESS_FINE_LOCATION',
-    'uses-permission|name=str:android.permission.ACCESS_COARSE_LOCATION',
-    'uses-permission|name=str:android.permission.SEND_SMS',
-    'action|name=str:android.intent.action.SEND',
-    'category|name=str:android.intent.category.DEFAULT',
-    'data|mimeType=str:text/plain',
-  ]) {
-    assert.ok(fromBundle.includes(s), `the bundle manifest has ${s}`);
-    assert.ok(fromApk.includes(s), `the APK manifest has ${s}`);
-  }
-  // And the launch mode that keeps a share on the running activity, in both.
-  for (const pairs of [fromBundle, fromApk]) {
-    assert.ok(pairs.some((x) => x.startsWith('activity|launchMode=int:1')), 'the activity is singleTop in both outputs');
-  }
-  // The mimeType must carry its resource id in both encodings: an attribute with a name and no id
-  // is one the platform ignores, which is how the APK's <queries> entries were dead for months.
-  const els = flatten(readProtoManifest(aabFiles(aab).get('base/manifest/AndroidManifest.xml')));
-  const data = els.find((e) => e.name === 'data' && attrOf(e, 'mimeType'));
-  assert.equal(attrOf(data, 'mimeType').resId, 0x01010026, 'the bundle writes android:mimeType with its id');
-  const apkBuf = readFileSync(apk.outPath);
-  const apkXml = readStoredEntry(apkBuf, 'AndroidManifest.xml');
-  const apkData = walk(apkXml).find((e) => e.name === 'data' && e.attrs.mimeType);
-  assert.ok(apkData, 'the APK manifest has a data element with a mimeType');
-  assert.equal(resMap(apkXml)[apkData.attrs.mimeType.nameIdx], 0x01010026, 'the APK writes android:mimeType with its id');
 });
