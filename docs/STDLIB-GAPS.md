@@ -19,19 +19,11 @@ Counts come from `reg.define(` in `std/*.js` and `pub fn` in `compiler/stdruu/*.
 | Civil dates: day numbers, weekday, month arithmetic with clamping, ISO week, format/parse | `compiler/stdruu/calendar.ruu` | 0157af1 |
 | Atomic file writes, recursive walk, byte copy, tree removal | `compiler/stdruu/files.ruu` | c750633 |
 | CSV parse and format (RFC 4180) | `compiler/stdruu/csv.ruu` | 3fb0ba7 |
-| Grapheme clusters in pure Ruu, with the Arabic cases | `compiler/stdruu/unicode.ruu` | 9c86486 (fixture open, see below) |
+| Grapheme clusters in pure Ruu, with the Arabic cases | `compiler/stdruu/unicode.ruu`, `tests/stdruu/unicode_graphemes.ruu` | 9c86486, fixture 66a78c5 |
+| The optional-return shape pinned by a fixture: a function returning `?T` from a match crashed llvm and trapped on wasm until 385a911 | `tests/stdruu/option_return.ruu` | 66a78c5 |
 | `os::sleep`, `os::platform` and `io::flush` on all four backends (a wasm sleep returns at once, stated in STDLIB.md); both `VALUE_ONLY` lists resynced, 35 plain-returning functions had been missing from them | `std/os.js`, `std/io.js`, `compiler/backend/runtime.js` | 23fb015 |
 
 ## Open
-
-### Blocked on something else
-
-- **unicode / grapheme clusters on llvm and wasm.** The module passes on the interpreter and js;
-  the llvm build segfaults and the wasm build aborts on `tests/stdruu/unicode_graphemes.ruu`, which
-  is therefore uncommitted. Narrowed to the four functions that call `string::slice` inside the
-  module (`graphemes`, `grapheme_at`, `slice_graphemes`, `reverse_graphemes`); `string::slice`
-  itself agrees between the interpreter and llvm, including its out-of-range error. With the
-  compiler lane.
 
 ### Thin, in the order I would take them
 
