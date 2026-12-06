@@ -3290,6 +3290,7 @@ function platformName() {
   return p.platform;
 }
 
+let monoLast = 0n;
 const osNatives = {
   'os::args': safeNative(() => {
     if (!caps.includes('args')) throw new BadArg('os::denied', 'os::args needs the capability: run with --cap=args');
@@ -3462,6 +3463,15 @@ function tParseIso(text) {
 }
 
 const timeNatives = {
+  // Monotonic: performance.now() where the host has it, and the wall clock clamped against the
+  // last value returned where it does not, so the reading can never go backwards. The epoch is
+  // unspecified; only differences between two readings mean anything.
+  'time::now_monotonic_millis': safeNative(() => {
+    const raw = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+    const ms = BigInt(Math.floor(raw));
+    if (ms > monoLast) monoLast = ms;
+    return monoLast;
+  }),
   'time::now_millis': safeNative(() => BigInt(Date.now())),
   'time::now_unix': safeNative(() => BigInt(Date.now()) / 1000n),
   'time::format_iso': safeNative((v) => tFormatIso(tMillis(v))),

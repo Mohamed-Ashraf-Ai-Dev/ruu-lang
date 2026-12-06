@@ -1903,6 +1903,7 @@ const STD_NATIVES = {
   'io::eprint_line': { c: 'ruu_std_io_eprint_line', args: ['ptr'], ret: 'void' },
   'io::read_line': { c: 'ruu_std_io_read_line', args: [], ret: 'ptr', loc: true },
   'io::read_all': { c: 'ruu_std_io_read_all', args: [], ret: 'ptr', loc: true },
+  'time::now_monotonic_millis': { c: 'ruu_std_time_now_monotonic_millis', args: [], ret: 'i64' },
   'time::now_millis': { c: 'ruu_std_time_now_millis', args: [], ret: 'i64' },
   'time::now_unix': { c: 'ruu_std_time_now_unix', args: [], ret: 'i64' },
   'time::format_iso': { c: 'ruu_std_time_format_iso', args: ['i64'], ret: 'ptr', loc: true },
@@ -8526,6 +8527,10 @@ int clock_gettime(int, struct timespec*);
 // or a second name for the same two longs - would be two types for one ABI.
 int nanosleep(const struct timespec*, struct timespec*);
 #define CLOCK_REALTIME 0
+// CLOCK_MONOTONIC is the same constant in bionic and in every libc this runtime is built
+// against; the freestanding Android unit has no <time.h>, so it is named here beside the
+// clock_gettime declaration that takes it.
+#define CLOCK_MONOTONIC 1
 int _setjmp(void*);
 void longjmp(void*, int) __attribute__((noreturn));
 #define floor __builtin_floor
@@ -16152,6 +16157,20 @@ int64_t ruu_std_time_now_millis(void) {
   struct timespec ts;
   clock_gettime(CLOCK_REALTIME, &ts);
   return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+}
+// A clock that never goes backwards: CLOCK_MONOTONIC, or the performance counter on Windows.
+// The epoch is unspecified; only differences between two readings mean anything.
+uint64_t ruu_std_time_now_monotonic_millis(void) {
+#if defined(_WIN32)
+  static LARGE_INTEGER freq; static int have = 0;
+  if (!have) { QueryPerformanceFrequency(&freq); have = 1; }
+  LARGE_INTEGER c; QueryPerformanceCounter(&c);
+  return (uint64_t)((double)c.QuadPart * 1000.0 / (double)freq.QuadPart);
+#else
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000);
+#endif
 }
 int64_t ruu_std_time_now_unix(void) { return ruu_std_time_now_millis() / 1000; }
 char* ruu_std_time_format_iso(int64_t v, const char* file, int32_t line, int32_t col) {
