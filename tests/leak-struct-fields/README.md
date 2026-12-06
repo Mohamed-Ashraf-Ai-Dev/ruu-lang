@@ -44,3 +44,23 @@ literal to read the fields from.
 
 The cost is one block per site per call. It is not a page-sized leak except for the Vec case, where
 the buffer is the size of the canvas.
+
+## On what path the shipped sites sit
+
+The 21 shipped `return <Struct with a string field> {…}` sites are setup, rebuild, event and request
+paths, not paint. Chains followed by reading the callers in the tree:
+
+- kit `box_row` / `box_col` / `leaf` (`compiler/stdruu/kit.ruu` 79, 85, 91): reached from `build_tree`
+  in `examples/demo/kitweb/main.ruu:44`, so per rebuild. `redraw` (:99) calls only `kitdraw::draw`
+  (:108, :112), which constructs nothing.
+- `touch::centroid` (`touch.ruu` 240, 246): per gesture event.
+- `ui::route` (`ui.ruu` 546): reached through `set_route` from `popstate` and `hashchange`
+  (`ui.ruu` 624-625), so per navigation event.
+- scene `apply` / `unapply` / `local_position` / `world_position` (`scene.ruu` 91, 112, 328, 329,
+  380): per hit-test and per transform.
+- web `request` and its `with_*` builders (`web.ruu` 512, 523, 526, 531, 537): per request.
+
+Caveat worth keeping, so nobody has to derive it twice: an app that rebuilds its widget tree every
+frame turns the three kit sites into 48 B a frame. That is a legitimate pattern, and it is not what
+the shipped demo does. No per-frame figure is claimed for shipped code. The canvas probe above is
+the case where the per-call cost is page-sized, and there the leak is per frame by construction.
