@@ -689,6 +689,34 @@ record inside it carry their own length prefix. The signature is over the signed
 (without the outer prefix), the digest covers the zip entries, the central directory, and the
 end-of-central-directory record with its central-directory offset pointing at the signing block.
 
+## Verifying a release bundle with bundletool
+
+An `.aab` is a protobuf manifest in a zip; `bundletool` is Google's own reader for it, and it is
+the one check that does not go through our encoder. Get the runnable jar from the GitHub release,
+not from Maven Central: `com/android/tools/build/bundletool` there is the library jar with no main
+class (`no main manifest attribute`), and `dl.google.com/bundletool-all` does not serve it. The
+fat jar is
+
+    https://github.com/google/bundletool/releases/download/1.17.2/bundletool-all-1.17.2.jar
+
+Then, on a bundle this toolchain produced:
+
+    java -jar bundletool-all-1.17.2.jar validate --bundle=out/dev.ruu.app-release.aab
+    java -jar bundletool-all-1.17.2.jar build-apks --bundle=out/dev.ruu.app-release.aab \
+      --output=out/app.apks --mode=universal \
+      --ks=out/release.jks --ks-key-alias=release --ks-pass=pass:... --key-pass=pass:...
+
+`build-apks` needs a keystore to sign the APK set even though the bundle is already signed. The
+universal APK is inside the `.apks` zip as `universal.apk`; unpack it and compare its manifest with
+the APK `--type=release-apk` produced from the same program: every attribute should match, and the
+only additions are bundletool's own `meta-data` (`com.android.dynamic.apk.fused.modules`). That
+comparison is how the opt-in `<application>` attributes (`allowBackup`, `largeHeap`,
+`windowSoftInputMode`) were shown to survive the bundle-to-APK path.
+
+One trap for the test helpers: bundletool deflates `AndroidManifest.xml`, and `readStoredEntry` in
+`tests/helpers/axml-read.mjs` only reads STORED entries. Pull the entry out with `zipfile` and parse
+the bytes with `walk()`.
+
 ## Rebuilding the wrapper (the dex in the tree is the wrapper)
 
 The Java wrapper in `compiler/backend/apk/wrapper/dev/ruu/app0/` is not compiled at APK build
