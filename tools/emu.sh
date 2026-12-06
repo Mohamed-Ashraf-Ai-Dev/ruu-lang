@@ -467,6 +467,23 @@ fontprobe_stage() {
 
 fontprobe_stage
 
+# FILE SYSTEM ANSWERS, ON THE DEVICE. fontprobe reported /system/fonts/Roboto-Regular.ttf as
+# exists=true is_file=false with the right size, and a regular file answering is_file false is the
+# runtime being wrong about the file system rather than a font problem. tools/filestat-run.sh is
+# the whole check - a file the program creates, a system file, a missing path and a directory - so
+# the CI script can call the same file and there is one implementation.
+filestat_stage() {
+  SHOTS="$SHOTS" bash tools/filestat-run.sh
+  local st=$?
+  if [ "$st" -ne 0 ]; then
+    dump_state dev.ruu.filestat filestat-fail
+    FAILED=1
+  fi
+  return "$st"
+}
+
+filestat_stage
+
 # THE MENU, ON THE DEVICE. Autorun skips the report gate on purpose, so nothing above proves the
 # three buttons are on screen: the layout once put "Run the program" at bounds [0,0][0,0] - present
 # in the tree, laid out outside the window - and a source review cannot see that. This pass takes
@@ -613,6 +630,37 @@ alarm_stage() {
 }
 
 alarm_stage
+
+# THE INSTALLED APP'S ABI, BEFORE THE TEARDOWN. This used to be the workflow's next step, and the
+# trap above kills the emulator when this script exits, so that step only ever printed "emulator
+# not reachable" and the check has never once run. A step that destroys the resource the next step
+# needs is ordered so the check cannot happen; recording it here, while the device is alive, is the
+# fix, and the workflow step now reads this file instead of asking adb.
+abi_stage() {
+  local apk abilist abi
+  abilist=$(adb shell getprop ro.product.cpu.abilist 2>/dev/null | tr -d '\r')
+  echo "abilist: $abilist" | tee "$SHOTS/abi.txt"
+  apk=$(ls out/nogate/*.apk 2>/dev/null | head -1)
+  if [ -z "$apk" ]; then
+    echo "::error::no out/nogate APK to check the installed ABI with" | tee -a "$SHOTS/abi.txt"
+    FAILED=1
+    return 1
+  fi
+  if ! adb install -r "$apk" >"$SHOTS/abi-install.txt" 2>&1; then
+    echo "::error::the ABI check APK did not install on this image; see $SHOTS/abi-install.txt" | tee -a "$SHOTS/abi.txt"
+    FAILED=1
+    return 1
+  fi
+  abi=$(adb shell dumpsys package dev.ruu.nogate 2>/dev/null | tr -d '\r' | awk -F= '/primaryCpuAbi=/{print $2; exit}')
+  echo "primaryCpuAbi: $abi" | tee -a "$SHOTS/abi.txt"
+  case "$abilist:$abi" in
+    *x86_64*:x86_64) echo "the APK installed natively on x86_64" | tee -a "$SHOTS/abi.txt" ;;
+    *) echo "::warning::primaryCpuAbi is '$abi' on an image whose abilist is '$abilist'" | tee -a "$SHOTS/abi.txt" ;;
+  esac
+  adb uninstall dev.ruu.nogate >/dev/null 2>&1 || true
+}
+
+abi_stage
 
 cp -f "$SHOTS/kit-3-tapped.png" "$SHOTS/kit.png" 2>/dev/null || true
 cp -f "$SHOTS/gpu-3-tapped.png" "$SHOTS/gpu.png" 2>/dev/null || true

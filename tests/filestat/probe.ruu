@@ -1,0 +1,94 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// filestat: does fs::is_file tell the truth on Android?
+//
+// fontprobe found /system/fonts/Roboto-Regular.ttf answering exists=true is_file=false with the
+// right size (305608). A regular file answering is_file false is the runtime giving a wrong answer
+// about the file system, and that would affect every program that touches a file, not only fonts.
+// One line is not proof, so this asks four questions whose answers are known in advance: a file
+// this program creates itself, a file the system owns, a path that does not exist, and a
+// directory. If the created file also answers is_file false, is_file is broken. If it answers true,
+// the difference is the /system path and the finding is smaller.
+//
+// Output: filestat stat <tag> path=<p> exists=<b> is_file=<b> is_dir=<b> size=<n> head=<hex4>
+// Final line: filestat PASS | filestat FAIL <what>
+fn hexd(v: int64) -> string {
+  if v == 0 { return "0"; } if v == 1 { return "1"; } if v == 2 { return "2"; } if v == 3 { return "3"; }
+  if v == 4 { return "4"; } if v == 5 { return "5"; } if v == 6 { return "6"; } if v == 7 { return "7"; }
+  if v == 8 { return "8"; } if v == 9 { return "9"; } if v == 10 { return "a"; } if v == 11 { return "b"; }
+  if v == 12 { return "c"; } if v == 13 { return "d"; } if v == 14 { return "e"; }
+  return "f";
+}
+
+fn hex2(v: int64) -> string { return hexd(v / 16) + hexd(v % 16); }
+
+// The first four bytes as hex, or err:<code> when the file cannot be read: the difference between
+// "the stat is wrong" and "the file is not there to read" has to be visible on the line itself.
+fn head4(path: string) -> string {
+  match fs::read_bytes(path) {
+    Err(e) => { return "err:" + e.code; }
+    Ok(b) => {
+      var tag = "";
+      var i: uint64 = 0;
+      while i < 4 {
+        match binary::get(b, i) { Ok(x) => { tag = tag + hex2(x as int64); } Err(e) => { tag = tag + "??"; } }
+        i += 1;
+      }
+      return tag;
+    }
+  }
+}
+
+fn stat_line(tag: string, path: string) {
+  let ex = fs::exists(path);
+  let isf = fs::is_file(path);
+  let isd = fs::is_dir(path);
+  var size: int64 = -1;
+  match fs::size(path) { Ok(n) => { size = n as int64; } Err(e) => { } }
+  print("filestat stat " + tag + " path=" + path + " exists=" + to_string(ex) + " is_file=" + to_string(isf) + " is_dir=" + to_string(isd) + " size=" + to_string(size) + " head=" + head4(path));
+}
+
+// The two system paths come from the environment when it names them, so a host run can point this
+// at a fixture directory and prove the assertions discriminate without a device. On Android both
+// variables are unset and the real /system/fonts is asked.
+fn main() -> Result<()> {
+  var sysfile = "/system/fonts/Roboto-Regular.ttf";
+  let sysfile_env = os::env("FILESTAT_SYS") ?? "";
+  if string::char_len(sysfile_env) > 0 { sysfile = sysfile_env; }
+  var sysdir = "/system/fonts";
+  let sysdir_env = os::env("FILESTAT_DIR") ?? "";
+  if string::char_len(sysdir_env) > 0 { sysdir = sysdir_env; }
+
+  let own = "filestat-probe.txt";
+  // Exactly twelve bytes, so the size assertion is a number this program chose rather than one it
+  // read back from whatever the write happened to leave.
+  match fs::write_text(own, "filestat12by") {
+    Err(e) => { print("filestat FAIL write " + own + ": " + e.code + " " + e.message); return core::err("filestat", "write"); }
+    Ok(x) => { }
+  }
+
+  stat_line("own", own);
+  stat_line("system", sysfile);
+  stat_line("missing", "filestat-no-such-file");
+  stat_line("dir", sysdir);
+
+  var own_size: int64 = -1;
+  match fs::size(own) { Ok(n) => { own_size = n as int64; } Err(e) => { } }
+  let own_head = head4(own);
+  let sys_isf = fs::is_file(sysfile);
+  let own_isf = fs::is_file(own);
+  let missing = fs::exists("filestat-no-such-file");
+  let dir_isf = fs::is_file(sysdir);
+  let dir_isd = fs::is_dir(sysdir);
+
+  // The order matters: the created file is asked first, because it is the one whose answer cannot
+  // depend on anything but the runtime.
+  if !own_isf { print("filestat FAIL is_file is false for a file this program just created"); return core::err("filestat", "own"); }
+  if own_size != 12 { print("filestat FAIL size of the created file is " + to_string(own_size) + ", not 12"); return core::err("filestat", "own-size"); }
+  if own_head != "66696c65" { print("filestat FAIL head of the created file is " + own_head + ", not 66696c65 (files)"); return core::err("filestat", "own-head"); }
+  if !sys_isf { print("filestat FAIL is_file is false for " + sysfile); return core::err("filestat", "system"); }
+  if missing { print("filestat FAIL exists is true for a path that does not exist"); return core::err("filestat", "missing"); }
+  if dir_isf { print("filestat FAIL is_file is true for a directory"); return core::err("filestat", "dir"); }
+  if !dir_isd { print("filestat FAIL is_dir is false for " + sysdir); return core::err("filestat", "isdir"); }
+  print("filestat PASS");
+  return core::ok(());
+}

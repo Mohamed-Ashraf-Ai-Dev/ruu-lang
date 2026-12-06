@@ -247,6 +247,20 @@ jobs:
         if: always()
         run: |
           set -uo pipefail
+          # tools/emu.sh records this while the emulator is still alive, because its teardown trap
+          # kills the emulator as it exits. This step used to run afterwards and only ever printed
+          # "emulator not reachable", which means the check has never once run: a step ordered after
+          # the thing that destroys its input is ordered so the check cannot happen. Read the record
+          # first, and fall back to adb only for a run where emu.sh did not reach its ABI stage.
+          if [ -f shots/abi.txt ]; then
+            cat shots/abi.txt
+            if ! grep -q '^primaryCpuAbi: ' shots/abi.txt; then
+              echo "::error::shots/abi.txt has no primaryCpuAbi line: the installed ABI is UNPROVEN"
+              exit 1
+            fi
+            exit 0
+          fi
+          echo "::error::no shots/abi.txt: tools/emu.sh did not reach the ABI stage, so the installed ABI is UNPROVEN"
           if ! adb get-state >/dev/null 2>&1; then
             echo "emulator not reachable: primaryCpuAbi not recorded" | tee -a /tmp/abi.txt
             exit 0
