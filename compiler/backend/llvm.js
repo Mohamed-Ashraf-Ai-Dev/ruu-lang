@@ -10722,6 +10722,11 @@ static void vec_cap_set(char* v, int64_t n) { memcpy(v + 8, &n, 8); }
 static char* vec_data(const char* v) { char* d; memcpy(&d, v + 16, 8); return d; }
 static void vec_data_set(char* v, char* d) { memcpy(v + 16, &d, 8); }
 
+// The shallow free below (ruu_rt_vec_free) frees the buffer and the block and never the elements, and
+// the rule that emits it rests on one property of this representation: the data pointer is ALWAYS
+// either NULL or a separate allocation, so free(vec_data(v)) and free(v) are two distinct objects.
+// There is no small-vector optimisation here and there must not be one: an SSO that put the data
+// inside the block would make that free a double free, silently, on every Vec the rule fires on.
 char* ruu_rt_vec_new(void) {
   char* v = (char*)ruu_rt_alloc(24);
   vec_len_set(v, 0);

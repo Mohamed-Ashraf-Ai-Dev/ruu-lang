@@ -1,3 +1,8 @@
+// A rule is only tested by an input that fails without it. Every analysis branch below has at least
+// one program whose ONLY possible pass is through that branch - the branch never running and the
+// branch running and declining look identical from the outside, which is how a one-line bug (a proof
+// called without `g`, so its borrow branch could not run at all) survived a green suite.
+//
 // A struct that holds a Vec, returned from a call or handed to a callee, must be freed with its Vec
 // when the caller provably owns it, and must NOT be freed when anything else could still hold the
 // Vec. Both directions are measured on the native backend with tools/leak/mtrack_live.c: each
@@ -138,6 +143,9 @@ for (const [name, out] of [['elem_lend_kept_neg', '100'], ['elem_lend_mut_neg', 
 // frees the buffer and the block and never the elements) at the end of its lexical scope. The scope
 // is the conservative version on purpose: a last-use analysis that is wrong is a use-after-free, and a
 // binding that dies at the end of its block is provable by reading the block.
+// This is the borrow-branch program: the builder fills its Vec through a push-only helper, so the only
+// way it can be freed is if the mut lend is checked against pushOnlyParam. With the proof called
+// without `g` this test goes red (2 blocks per iteration), which is what it is here for.
 test('vecshared_100: a Vec<string> built by a callee is freed at the end of its scope', { ...skip, timeout: 300000 }, () => {
   const a = live('vecshared_100', 100), b = live('vecshared_100', 400);
   assert.equal(a.out, '100', 'the program prints the right answer');
