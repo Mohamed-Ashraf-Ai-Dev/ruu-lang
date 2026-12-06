@@ -18,7 +18,10 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   the compiler prints, the package walkthrough started from a manifest and an entry file the page
   never showed, and it then used `main.ruu` for a program that imports `util` while an earlier
   block on the same page showed `main.ruu` holding something else, so that example's program is
-  `app.ruu` now.
+  `app.ruu` now. A page that shows one file with two contents is exactly that bug, so a block that
+  restates a file says so with the `console restages` label (the package conflict does, and the
+  test fails if a block claims the label without restating anything); a difference with no such
+  label is printed as a diagnostic on every run, naming the page, the file and the two blocks.
 
 - **Every code block in every page is compiled, or says why it is not.** `tests/docs_examples.test.js`
   compiled only the fences that happened to be labelled `ruu`, so a fence with no language, or one

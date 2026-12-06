@@ -18,6 +18,12 @@ import { spawnSync } from 'node:child_process';
 //                        above, a project beside it) or it prints what this machine happens to
 //                        have installed (zig, a backend). The label is the promise: a transcript
 //                        that CAN run must not be marked this way.
+//   console restages     executed, and it stages its own starting files: it shows a file an
+//                        earlier block on the same page showed differently. A page may do that to
+//                        set up a second scenario, but it has to say so, because a block that
+//                        quietly shows one file with two contents is the bug this page was fixed
+//                        for. Without the label the difference is reported (see below), and a
+//                        block carrying the label has to actually restate something.
 //
 // Two conventions inside an executed transcript, both of which are what the lines mean to a
 // reader who types them:
@@ -33,9 +39,16 @@ import { spawnSync } from 'node:child_process';
 //
 // The transcripts on one page share one directory and run in page order, the way a reader walks
 // the page: a block may use a file an earlier block on the same page created.
+//
+// Because a block may set a file its own way, a page can show one file with two contents. That is
+// allowed - a page may stage a second scenario, as the package conflict on PACKAGES.md does - but
+// only when the file belongs to a package staged beside the project. Two versions of a file in the
+// page's own project is a contradiction a reader has to resolve, and nothing else on this page
+// would notice it, so it is printed as a diagnostic under a test that runs on every push. It is
+// not a failure: the page may be showing a file change on purpose.
 const FENCE = /^```([^\n`]*)\n([\s\S]*?)^```[ \t]*$/gm;
 const docs = ['README.md', ...readdirSync(join(process.cwd(), 'docs')).filter((f) => f.endsWith('.md')).map((f) => join('docs', f))];
-const LABELS = ['console', 'console illustrative'];
+const LABELS = ['console', 'console illustrative', 'console restages'];
 
 // "$ cmd" starts a step; everything up to the next one is that step's output.
 function steps(body) {
@@ -96,6 +109,22 @@ function matchBoth(want, out, err, label) {
   assert.deepEqual(err.slice(e), [], `${label}: stderr has lines the page does not show`);
 }
 
+// Every file a page shows with `$ cat`, in page order, so two blocks showing one file with
+// different contents can be compared. A `$ cat` inside a transcript is the page telling the
+// reader what the file holds at that moment.
+function shownFiles(doc) {
+  const shown = [];
+  const all = [...readFileSync(join(process.cwd(), doc), 'utf8').matchAll(FENCE)].map((m) => ({ lang: m[1].trim(), src: m[2] }));
+  all.forEach((f, i) => {
+    if (!/^console/.test(f.lang)) return;
+    for (const s of steps(f.src)) {
+      const m = /^cat ([^\s|>&;]+)$/.exec(s.cmd);
+      if (m) shown.push({ block: i + 1, lang: f.lang, path: m[1], content: s.want.join('\n') });
+    }
+  });
+  return shown;
+}
+
 const sessions = [];
 for (const doc of docs) {
   const all = [...readFileSync(join(process.cwd(), doc), 'utf8').matchAll(FENCE)].map((m) => ({ lang: m[1].trim(), src: m[2] }));
@@ -144,6 +173,61 @@ for (const { doc, transcripts } of sessions) {
     });
   }
 }
+
+// The first `$ cat` of a path inside a block is what that block says the file holds; a later one
+// in the same block is an assertion the transcript already checks, so only the first counts here.
+const pageLabels = new Map();
+const pageFiles = new Map();
+for (const doc of docs) {
+  const labels = [...readFileSync(join(process.cwd(), doc), 'utf8').matchAll(FENCE)].map((m) => m[1].trim());
+  pageLabels.set(doc, labels);
+  const files = new Map();
+  for (const s of shownFiles(doc)) {
+    if (!files.has(s.block)) files.set(s.block, new Map());
+    if (!files.get(s.block).has(s.path)) files.get(s.block).set(s.path, s.content);
+  }
+  pageFiles.set(doc, files);
+}
+
+function differences() {
+  const out = [];
+  for (const [doc, files] of pageFiles) {
+    const byPath = new Map();
+    for (const [block, paths] of files) {
+      for (const [path, content] of paths) {
+        if (!byPath.has(path)) byPath.set(path, []);
+        byPath.get(path).push({ block, content });
+      }
+    }
+    for (const [path, list] of byPath) {
+      if (new Set(list.map((s) => s.content)).size < 2) continue;
+      const blocks = [...new Set(list.map((s) => s.block))];
+      const silent = blocks.slice(1).every((b) => pageLabels.get(doc)[b - 1] === 'console restages');
+      out.push({ doc, path, blocks, silent });
+    }
+  }
+  return out;
+}
+
+test('no page shows one file with two contents unless a block says it restages', (t) => {
+  for (const d of differences()) {
+    if (d.silent) continue;
+    t.diagnostic(`${d.doc}: ${d.path} is shown with different contents in blocks ${d.blocks.join(' and ')}; mark the block that restates it console restages, or fix the page`);
+  }
+});
+
+test('a block marked console restages restates something', () => {
+  const diffs = differences();
+  const wrong = [];
+  for (const [doc, files] of pageFiles) {
+    for (const [block, paths] of files) {
+      if (pageLabels.get(doc)[block - 1] !== 'console restages') continue;
+      const restates = diffs.some((d) => d.doc === doc && d.blocks.includes(block) && d.path && paths.has(d.path));
+      if (!restates) wrong.push(`${doc} block ${block}`);
+    }
+  }
+  assert.deepEqual(wrong, [], `marked console restages but restates nothing: ${wrong.join(', ')}`);
+});
 
 function existsAt(path) {
   try {

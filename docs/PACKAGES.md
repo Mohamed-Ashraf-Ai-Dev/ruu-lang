@@ -145,7 +145,7 @@ Every module is linked into a single flat namespace, so `util::add` can exist on
 versions of `util` therefore cannot both be loaded, and resolution does not pretend
 otherwise: a disagreement stops the command and names every requirement that took part.
 
-```console
+```console restages
 $ cat ruu.json
 {
   "name": "app",
