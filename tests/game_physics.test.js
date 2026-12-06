@@ -4,14 +4,15 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ROOT, RUU, HAVE_ZIG, tmp, clean, interp, built } from './_fourway.js';
 
-// std physics (compiler/stdruu/physics.ruu): the full 2D engine. physics_world.ruu and
-// physics_joints.ruu print one PASS/FAIL line per behaviour and end with `FAILS n`; this file
+// std physics (compiler/stdruu/physics.ruu): the full 2D engine. physics_world.ruu,
+// physics_joints.ruu and physics_timestep.ruu print one PASS/FAIL line per behaviour and end with
+// `FAILS n`; this file
 // asserts that n is zero, that every backend produces the same bytes, and measures the cost of a
 // pile of boxes per body count.
 const dir = tmp();
 test.after(() => clean(dir));
 const P = (n) => join(ROOT, 'tests', 'game', n);
-const PROGS = ['physics_world.ruu', 'physics_joints.ruu'];
+const PROGS = ['physics_world.ruu', 'physics_joints.ruu', 'physics_timestep.ruu'];
 const skipNative = (backend) => backend !== 'js' && !HAVE_ZIG && 'RUU_ZIG is not set';
 
 for (const prog of PROGS) {

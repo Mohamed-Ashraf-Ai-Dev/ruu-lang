@@ -35,6 +35,7 @@
 //    or unknown id returns 0 and `is_alive` is false.
 //  - Pairs are processed in ascending id order and contact points in a fixed order, so two runs
 //    of the same program agree bit for bit. Nothing here reads a clock or a random number.
+import fmath;
 import glmath;
 
 const MAXV: float64 = 10000.0;
@@ -501,8 +502,8 @@ pub fn count(w: &World) -> int64 {
 fn update_aabb(w: &mut World, id: int64, margin: float64) {
   let b = w.bodies[id as uint64];
   let s = w.shapes[b.shape as uint64];
-  let c = glmath::cos(b.angle);
-  let sn = glmath::sin(b.angle);
+  let c = fmath::cos(b.angle);
+  let sn = fmath::sin(b.angle);
   var minx = MAXP;
   var miny = MAXP;
   var maxx = -MAXP;
@@ -553,8 +554,8 @@ pub fn vertex_x(w: &World, id: int64, i: int64) -> float64 {
   let b = w.bodies[id as uint64];
   let s = w.shapes[b.shape as uint64];
   if i < 0 || i >= s.count { return 0.0; }
-  let c = glmath::cos(b.angle);
-  let sn = glmath::sin(b.angle);
+  let c = fmath::cos(b.angle);
+  let sn = fmath::sin(b.angle);
   return b.x + c * s.vx[i as uint64] - sn * s.vy[i as uint64];
 }
 
@@ -563,8 +564,8 @@ pub fn vertex_y(w: &World, id: int64, i: int64) -> float64 {
   let b = w.bodies[id as uint64];
   let s = w.shapes[b.shape as uint64];
   if i < 0 || i >= s.count { return 0.0; }
-  let c = glmath::cos(b.angle);
-  let sn = glmath::sin(b.angle);
+  let c = fmath::cos(b.angle);
+  let sn = fmath::sin(b.angle);
   return b.y + sn * s.vx[i as uint64] + c * s.vy[i as uint64];
 }
 
@@ -776,8 +777,8 @@ fn empty_man() -> Man {
 }
 
 fn poly_world(b: &Body, s: &Shape) -> Poly {
-  let c = glmath::cos(b.angle);
-  let sn = glmath::sin(b.angle);
+  let c = fmath::cos(b.angle);
+  let sn = fmath::sin(b.angle);
   var p = empty_poly();
   p.count = s.count;
   var i: int64 = 0;
@@ -1236,16 +1237,16 @@ fn collect_pairs(w: &mut World, dt: float64) -> Vec<int64> {
 }
 
 fn local_of(b: &Body, wx: float64, wy: float64) -> (float64, float64) {
-  let c = glmath::cos(b.angle);
-  let sn = glmath::sin(b.angle);
+  let c = fmath::cos(b.angle);
+  let sn = fmath::sin(b.angle);
   let dx = wx - b.x;
   let dy = wy - b.y;
   return (c * dx + sn * dy, -sn * dx + c * dy);
 }
 
 fn world_of(b: &Body, lx: float64, ly: float64) -> (float64, float64) {
-  let c = glmath::cos(b.angle);
-  let sn = glmath::sin(b.angle);
+  let c = fmath::cos(b.angle);
+  let sn = fmath::sin(b.angle);
   return (b.x + c * lx - sn * ly, b.y + sn * lx + c * ly);
 }
 
@@ -1701,10 +1702,10 @@ fn solve_contacts_position(w: &mut World) {
     while k < n {
       let ba = w.bodies[a as uint64];
       let bb = w.bodies[b as uint64];
-      let ca = glmath::cos(ba.angle);
-      let sa = glmath::sin(ba.angle);
-      let cb = glmath::cos(bb.angle);
-      let sb = glmath::sin(bb.angle);
+      let ca = fmath::cos(ba.angle);
+      let sa = fmath::sin(ba.angle);
+      let cb = fmath::cos(bb.angle);
+      let sb = fmath::sin(bb.angle);
       let lax = w.pairs[i].la_x[k as uint64];
       let lay = w.pairs[i].la_y[k as uint64];
       let lbx = w.pairs[i].lb_x[k as uint64];
@@ -2109,8 +2110,8 @@ pub fn add_prismatic_joint(w: &mut World, a: int64, b: int64, wax: float64, way:
   let bb = w.bodies[b as uint64];
   let la = local_of(&ba, wax, way);
   let lb = local_of(&bb, wax, way);
-  let c = glmath::cos(ba.angle);
-  let sn = glmath::sin(ba.angle);
+  let c = fmath::cos(ba.angle);
+  let sn = fmath::sin(ba.angle);
   let jid = add_joint(w, 3, a, b);
   w.joints[jid as uint64].ax = la.0;
   w.joints[jid as uint64].ay = la.1;
@@ -2227,8 +2228,8 @@ pub fn joint_translation(w: &World, j: int64) -> float64 {
   if !jt.alive { return 0.0; }
   let ba = w.bodies[jt.a as uint64];
   let bb = w.bodies[jt.b as uint64];
-  let c = glmath::cos(ba.angle);
-  let sn = glmath::sin(ba.angle);
+  let c = fmath::cos(ba.angle);
+  let sn = fmath::sin(ba.angle);
   let axx = c * jt.axis_x - sn * jt.axis_y;
   let axy = sn * jt.axis_x + c * jt.axis_y;
   let pa = world_of(&ba, jt.ax, jt.ay);
@@ -2323,8 +2324,8 @@ fn warm_start_joints(w: &mut World) {
         let bb = w.bodies[jt.b as uint64];
         let pa = world_of(&ba, jt.ax, jt.ay);
         let pb = world_of(&bb, jt.bx, jt.by);
-        let c = glmath::cos(ba.angle);
-        let sn = glmath::sin(ba.angle);
+        let c = fmath::cos(ba.angle);
+        let sn = fmath::sin(ba.angle);
         let axx = c * jt.axis_x - sn * jt.axis_y;
         let axy = sn * jt.axis_x + c * jt.axis_y;
         let px = -axy;
@@ -2453,8 +2454,8 @@ fn solve_revolute_velocity(w: &mut World, j: int64, dt: float64) {
 
 fn prismatic_axes(w: &World, jt: Joint) -> (float64, float64, float64, float64) {
   let ba = w.bodies[jt.a as uint64];
-  let c = glmath::cos(ba.angle);
-  let sn = glmath::sin(ba.angle);
+  let c = fmath::cos(ba.angle);
+  let sn = fmath::sin(ba.angle);
   let axx = c * jt.axis_x - sn * jt.axis_y;
   let axy = sn * jt.axis_x + c * jt.axis_y;
   return (axx, axy, -axy, axx);

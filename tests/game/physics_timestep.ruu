@@ -1,0 +1,171 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Fixed timestep under bad frame rates: a frame that takes seconds, a game that runs at 4 fps,
+// frames that are never exactly one step, and the guarantee that dropped time is dropped rather
+// than repaid. Every line prints PASS or FAIL with the numbers behind it.
+//
+// Convention, as in the rest of the module: +y points down the screen, so gravity is a positive
+// y acceleration and a body coming down onto a floor at y = 9.5 rests with its near face there.
+import physics;
+import glmath;
+
+fn check(name: string, ok: bool, detail: string) -> int64 {
+  if ok {
+    print("PASS " + name + " " + detail);
+    return 0;
+  }
+  print("FAIL " + name + " " + detail);
+  return 1;
+}
+
+fn near(a: float64, b: float64, tol: float64) -> bool {
+  let d = a - b;
+  return glmath::abs(d) <= tol;
+}
+
+fn fin(x: float64) -> bool {
+  return !(x != x) && glmath::abs(x) < 1.0e300;
+}
+
+fn main() {
+  var fails: int64 = 0;
+  let dt = 1.0 / 60.0;
+
+  // 1. a single 5 s frame (a debugger break, a tab restored from the background) is clamped to
+  //    0.25 s and then to max_steps: 8 steps, not 300. The body falls 8 steps of gravity and no
+  //    more, so y = g dt^2 n (n+1) / 2 with n = 8.
+  var w = physics::new(0.0, 10.0);
+  let b = physics::add_circle(&mut w, 0.0, 0.0, 0.5, 1.0);
+  let ran = physics::step_frame(&mut w, 5.0);
+  let expect_y = 10.0 * dt * dt * 8.0 * 9.0 / 2.0;
+  fails += check("5 s frame runs max_steps", ran == 8, "steps " + to_string(ran));
+  fails += check("5 s frame simulates 8 steps only", near(physics::y(&w, b), expect_y, 1.0e-9) && near(physics::vy(&w, b), 10.0 * dt * 8.0, 1.0e-9), "y " + to_string(physics::y(&w, b)) + " expect " + to_string(expect_y));
+  fails += check("accumulator left below one step", physics::alpha(&w) <= 1.0 && physics::alpha(&w) >= 0.0, "alpha " + to_string(physics::alpha(&w)));
+
+  // 2. the dropped time is not repaid. The accumulator is left holding at most one step of
+  //    backlog (that is the anti-spiral clamp), so the next frame runs two steps and every frame
+  //    after it runs exactly one: eleven steps over ten frames, and the other 4.87 s is gone.
+  //    Without the clamp this would be 300 steps and a visible fast-forward.
+  var extra: int64 = 0;
+  var alpha_bad: int64 = 0;
+  var doubled: int64 = 0;
+  var i: int64 = 0;
+  while i < 10 {
+    let n = physics::step_frame(&mut w, dt);
+    extra += n;
+    if n == 2 { doubled += 1; }
+    if physics::alpha(&w) < 0.0 || physics::alpha(&w) >= 1.0 { alpha_bad += 1; }
+    i += 1;
+  }
+  fails += check("at most one step of backlog is repaid", extra == 11 && doubled == 1 && alpha_bad == 0, "steps " + to_string(extra) + " catch_up_frames " + to_string(doubled) + " alpha_out_of_range " + to_string(alpha_bad));
+  var tail: int64 = 0;
+  i = 0;
+  while i < 10 {
+    tail += physics::step_frame(&mut w, dt);
+    i += 1;
+  }
+  fails += check("the backlog does not carry over", tail == 10, "steps " + to_string(tail));
+
+  // 3. a sustained 4 fps: 300 frames of 0.25 s. Every frame runs the full 8 steps, the box lands
+  //    on the floor and stays there, and nothing goes non-finite. 300 * 8 = 2400 steps of
+  //    simulation, which is 40 s of game time, plenty to settle.
+  var w2 = physics::new(0.0, 10.0);
+  let floor = physics::add_static_box(&mut w2, 0.0, 10.0, 40.0, 1.0);
+  let box = physics::add_box(&mut w2, 0.0, 4.0, 0.5, 0.5, 1.0);
+  var total: int64 = 0;
+  var bad: int64 = 0;
+  i = 0;
+  while i < 300 {
+    total += physics::step_frame(&mut w2, 0.25);
+    let y = physics::y(&w2, box);
+    let vy = physics::vy(&w2, box);
+    if !fin(y) || !fin(vy) || glmath::abs(vy) > 100.0 { bad += 1; }
+    i += 1;
+  }
+  fails += check("4 fps runs 8 steps per frame", total == 2400, "steps " + to_string(total));
+  fails += check("4 fps stays finite and bounded", bad == 0, "bad_frames " + to_string(bad));
+  //    The floor's near face is y = 9.5 and the box is 0.5 tall, so its centre rests at 9.25; a
+  //    body that went through the floor would be past 9.5 and keep falling.
+  fails += check("4 fps lands on the floor, does not tunnel", near(physics::y(&w2, box), 9.25, 0.01), "y " + to_string(physics::y(&w2, box)));
+  fails += check("4 fps comes to rest on the floor", physics::is_sleeping(&w2, box) && glmath::abs(physics::vy(&w2, box)) < 0.01, "sleeping " + to_string(physics::is_sleeping(&w2, box)) + " vy " + to_string(physics::vy(&w2, box)));
+
+  // 4. frames that are never exactly one step: 600 frames of 16.6 ms against a 16.667 ms step.
+  //    The accumulator must run 597 or 598 steps (600 * 0.0166 / (1/60) = 597.6), never zero and
+  //    never a double step in a row that would show as a stutter, and alpha must stay in range.
+  var w3 = physics::new(0.0, 0.0);
+  physics::add_circle(&mut w3, 0.0, 0.0, 0.5, 1.0);
+  var s3: int64 = 0;
+  var prev: int64 = -1;
+  var doubles: int64 = 0;
+  var abad: int64 = 0;
+  i = 0;
+  while i < 600 {
+    let n = physics::step_frame(&mut w3, 0.0166);
+    s3 += n;
+    if n == 2 && prev == 2 { doubles += 1; }
+    prev = n;
+    if physics::alpha(&w3) < 0.0 || physics::alpha(&w3) > 1.0 { abad += 1; }
+    i += 1;
+  }
+  fails += check("16.6 ms frames accumulate to the right step count", s3 >= 596 && s3 <= 599, "steps " + to_string(s3));
+  fails += check("no back to back double steps", doubles == 0, "pairs " + to_string(doubles));
+  fails += check("alpha stays in range over 600 frames", abad == 0, "out_of_range " + to_string(abad));
+
+  // 5. jittery frame times, including one very long frame: alpha in [0, 1] on every frame and the
+  //    world stays finite. The list is fixed, so this is reproducible.
+  var frames: Vec<float64> = Vec::new();
+  frames.push(0.001); frames.push(0.3); frames.push(0.016);
+  frames.push(0.0); frames.push(0.05); frames.push(0.249);
+  frames.push(0.0167); frames.push(0.12); frames.push(0.016);
+  frames.push(0.2); frames.push(0.016); frames.push(0.008);
+  var w4 = physics::new(0.0, 10.0);
+  physics::add_static_box(&mut w4, 0.0, 10.0, 40.0, 1.0);
+  let jb = physics::add_circle(&mut w4, 0.0, 1.0, 0.5, 1.0);
+  var jbad: int64 = 0;
+  var jsteps: int64 = 0;
+  i = 0;
+  while i < (frames.len() as int64) {
+    jsteps += physics::step_frame(&mut w4, frames[i as uint64]);
+    let a = physics::alpha(&w4);
+    if !(a >= 0.0) || a > 1.0 || !fin(a) { jbad += 1; }
+    i += 1;
+  }
+  fails += check("jittery frames keep alpha in range", jbad == 0, "bad " + to_string(jbad) + " steps " + to_string(jsteps));
+  fails += check("jittery frames stay finite", fin(physics::x(&w4, jb)) && fin(physics::y(&w4, jb)), "x " + to_string(physics::x(&w4, jb)) + " y " + to_string(physics::y(&w4, jb)));
+
+  // 6. determinism under a bad frame rate: the same frame list on two worlds ends bit for bit
+  //    identical. This is the property a replay depends on.
+  var wa = physics::new(0.0, 10.0);
+  var wb = physics::new(0.0, 10.0);
+  physics::add_static_box(&mut wa, 0.0, 10.0, 40.0, 1.0);
+  physics::add_static_box(&mut wb, 0.0, 10.0, 40.0, 1.0);
+  let ca = physics::add_circle(&mut wa, 0.0, 1.0, 0.5, 1.0);
+  let cb = physics::add_circle(&mut wb, 0.0, 1.0, 0.5, 1.0);
+  i = 0;
+  while i < (frames.len() as int64) {
+    physics::step_frame(&mut wa, frames[i as uint64]);
+    physics::step_frame(&mut wb, frames[i as uint64]);
+    i += 1;
+  }
+  fails += check("same frame list, same numbers", physics::y(&wa, ca) == physics::y(&wb, cb) && physics::x(&wa, ca) == physics::x(&wb, cb), "y " + to_string(physics::y(&wa, ca)));
+
+  // 7. max_steps is the cap, and it is settable: at 2 a 0.25 s frame runs 2 steps.
+  var w5 = physics::new(0.0, 10.0);
+  let b5 = physics::add_circle(&mut w5, 0.0, 0.0, 0.5, 1.0);
+  fails += check("set_max_steps accepts 2", physics::set_max_steps(&mut w5, 2), "ok");
+  let r5 = physics::step_frame(&mut w5, 0.25);
+  fails += check("max_steps caps the frame", r5 == 2, "steps " + to_string(r5));
+  fails += check("max_steps cap still integrates", near(physics::y(&w5, b5), 10.0 * dt * dt * 2.0 * 3.0 / 2.0, 1.0e-9), "y " + to_string(physics::y(&w5, b5)));
+
+  // 8. nonsense elapsed is refused and changes nothing: negative, NaN, and infinite.
+  var w6 = physics::new(0.0, 10.0);
+  let b6 = physics::add_circle(&mut w6, 0.0, 3.0, 0.5, 1.0);
+  let nan = 0.0 / 0.0;
+  let inf = 1.0 / 0.0;
+  let r_neg = physics::step_frame(&mut w6, -1.0);
+  let r_nan = physics::step_frame(&mut w6, nan);
+  let r_inf = physics::step_frame(&mut w6, inf);
+  fails += check("bad elapsed runs no steps", r_neg == 0 && r_nan == 0 && r_inf == 0, "neg " + to_string(r_neg) + " nan " + to_string(r_nan) + " inf " + to_string(r_inf));
+  fails += check("bad elapsed changes nothing", physics::y(&w6, b6) == 3.0 && physics::alpha(&w6) == 0.0, "y " + to_string(physics::y(&w6, b6)) + " alpha " + to_string(physics::alpha(&w6)));
+
+  print("FAILS " + to_string(fails));
+}

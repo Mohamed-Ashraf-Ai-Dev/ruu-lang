@@ -3,7 +3,9 @@
 // Space jumps, a click drops a ball. A hinged arm swings on the left, a four-link chain hangs on
 // the right, and every contact is drawn as a yellow dot, so what the solver thinks is visible.
 //
-//   ruu run examples/game/physics_play.ruu            (a window; needs the llvm backend or a browser)
+//   ruu run examples/game/physics_play.ruu                       (a window: llvm backend or a browser)
+//   ruu run examples/game/physics_play.ruu --cap=args -- --headless 300   (a terminal: same world,
+//                                                                scripted input, one line a second)
 //
 // The whole simulation is compiler/stdruu/physics.ruu: no externs, the same code the tests and the
 // Android build run.
@@ -102,7 +104,65 @@ fn draw_body(r: &mut gl2d::Renderer, w: &physics::World, id: int64) {
 fn cosd(a: float64) -> float64 { return glmath::cos(a); }
 fn sind(a: float64) -> float64 { return glmath::sin(a); }
 
+// The same world, stepped by a script instead of a keyboard, printing what happens. This is the
+// path a terminal, a test or a phone without a window can run; it is what "the demo runs" means.
+fn run_headless(frames: int64) {
+  var g = build();
+  var f: int64 = 0;
+  var dropped: int64 = 0;
+  var peak_contacts: int64 = 0;
+  while f < frames {
+    // walk right for a second, jump at frame 40, walk back left, drop a body every 45 frames
+    var stick = 0.0;
+    if f < 60 { stick = 1.0; }
+    if f >= 90 && f < 150 { stick = -1.0; }
+    let pvy = physics::vy(&g.world, g.player);
+    physics::set_velocity(&mut g.world, g.player, stick * 240.0, pvy);
+    if f == 40 {
+      let grounded = physics::touching(&g.world, g.player, g.floor_id);
+      if grounded { physics::set_velocity(&mut g.world, g.player, stick * 240.0, -420.0); }
+    }
+    if f % 45 == 0 && dropped < 6 {
+      physics::add_circle(&mut g.world, 200.0 + 60.0 * (dropped as float64), 80.0, 14.0, 1.0);
+      dropped += 1;
+    }
+    physics::step(&mut g.world, 1.0 / 60.0);
+    let c = physics::contact_points(&g.world);
+    if c > peak_contacts { peak_contacts = c; }
+    if f % 60 == 0 {
+      print("frame " + to_string(f) + " bodies " + to_string(physics::count(&g.world)) + " contacts " + to_string(c) + " awake " + to_string(physics::awake_bodies(&g.world)) + " player " + to_string(physics::x(&g.world, g.player)) + "," + to_string(physics::y(&g.world, g.player)));
+    }
+    f += 1;
+  }
+  var nonfinite: int64 = 0;
+  var id: int64 = 0;
+  let n = physics::count(&g.world);
+  while id < n {
+    if physics::is_alive(&g.world, id) {
+      let xv = physics::x(&g.world, id);
+      let yv = physics::y(&g.world, id);
+      if !(xv - xv == 0.0) || !(yv - yv == 0.0) { nonfinite += 1; }
+    }
+    id += 1;
+  }
+  print("final bodies " + to_string(n) + " dropped " + to_string(dropped) + " peak_contacts " + to_string(peak_contacts) + " sleeping " + to_string(physics::sleeping_bodies(&g.world)) + " nonfinite " + to_string(nonfinite));
+}
+
 fn main() {
+  let args = os::args();
+  if args.len() > 0 {
+    if args[0] == "--headless" {
+      var frames: int64 = 300;
+      if args.len() > 1 {
+        match string::parse_int(args[1 as uint64]) {
+          Ok(v) => { frames = v; }
+          Err(e) => { frames = 300; }
+        }
+      }
+      run_headless(frames);
+      return;
+    }
+  }
   let ctx = gl::start(720, 480, false);
   if ctx == 0 { return; }
   var r = gl2d::renderer(W, H);

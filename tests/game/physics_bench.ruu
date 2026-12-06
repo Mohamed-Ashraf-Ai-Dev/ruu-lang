@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // Cost measurement for the physics module: a pile of boxes falling onto a static floor.
-// Usage: ruu run tests/game/physics_bench.ruu --cap=args -- <bodies> <steps>
+// Usage: ruu run tests/game/physics_bench.ruu --cap=args -- <bodies> <steps> <cols> <vel_iters> <pos_iters>
+// The last two are optional and default to the module's 10 and 4, so the cost of a solver setting
+// can be measured against the same scene.
 // Prints the work done and a checksum, so the harness can time it and compare backends.
 import physics;
 
@@ -17,8 +19,11 @@ fn main() {
   let n = arg_or(&args, 0, 100);
   let steps = arg_or(&args, 1, 30);
   let cols = arg_or(&args, 2, 20);
+  let vel = arg_or(&args, 3, 0);
+  let pos = arg_or(&args, 4, 0);
 
   var w = physics::new(0.0, 10.0);
+  if vel > 0 && pos > 0 { physics::set_iterations(&mut w, vel, pos); }
   physics::add_static_box(&mut w, 0.0, 10.0, 60.0, 1.0);
   var i: int64 = 0;
   while i < n {
@@ -44,5 +49,5 @@ fn main() {
     sum = sum + physics::x(&w, i + 1) + physics::y(&w, i + 1);
     i += 1;
   }
-  print("bodies " + to_string(n) + " steps " + to_string(steps) + " pairs " + to_string(physics::pair_count(&w)) + " contacts " + to_string(physics::contact_points(&w)) + " avg_contacts " + to_string(acc / (steps as float64)) + " checksum " + to_string(sum));
+  print("iters " + to_string(vel) + "/" + to_string(pos) + " bodies " + to_string(n) + " steps " + to_string(steps) + " pairs " + to_string(physics::pair_count(&w)) + " contacts " + to_string(physics::contact_points(&w)) + " avg_contacts " + to_string(acc / (steps as float64)) + " checksum " + to_string(sum));
 }
