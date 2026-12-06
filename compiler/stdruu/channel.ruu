@@ -696,6 +696,21 @@ fn evt_max(t: string) -> int64 {
 }
 
 // New host events since the last poll, one "<seq> <service> <payload>" per line, or "".
+// The whole event file as it stands. poll() keeps a cursor and returns only what is new; a module
+// that has to know what the running app has already been told - which fingers are down, which
+// screen it started on - reads the file here. Nothing is consumed by reading it.
+pub fn evt_raw() -> string {
+  match dir_inner() {
+    Err(e) => { return ""; }
+    Ok(dir) => {
+      match fs::read_text(dir + "/chan_evt.txt") {
+        Err(e) => { return ""; }
+        Ok(t) => { return t; }
+      }
+    }
+  }
+}
+
 pub fn poll() -> string {
   match dir_inner() {
     Err(e) => { return ""; }

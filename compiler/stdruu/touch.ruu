@@ -119,9 +119,43 @@ fn pfeed(kind: string, id: int64, x: int64, y: int64) {
   }
 }
 
+var primed: bool = false;
+
+// A program can be started while a finger is already on the screen: the wrapper restarts it when the
+// screen rotates, and a user who taps the icon and keeps moving is touching before the first frame.
+// poll() returns only what is new, so that program would never see the down - it would read moves
+// and an up for a pointer it never knew was down, which is exactly what a run reported (one pointer
+// event, a count of zero). Replay the tail of the history through the same feed so the pointer
+// state is right from the first frame. Nothing is emitted: this is history, not news.
+fn prime_from_history() {
+  let t = channel::evt_raw();
+  let lines = string::split(t, "\n");
+  var from: uint64 = 0;
+  if lines.len() > 200 { from = lines.len() - 200; }
+  var i: uint64 = from;
+  while i < lines.len() {
+    let ln = lines[i];
+    if len(ln) > 0 {
+      let p = string::split(ln, " ");
+      if p.len() >= 5 && p[1] == "touch" {
+        var vx: int64 = 0; var vy: int64 = 0;
+        if p.len() >= 7 { vx = atoi(p[5]); vy = atoi(p[6]); }
+        feed(p[2], atoi(p[3]), atoi(p[4]), vx, vy);
+      } else if p.len() >= 6 && p[1] == "ptouch" {
+        pfeed(p[2], atoi(p[3]), atoi(p[4]), atoi(p[5]));
+      }
+    }
+    i += 1;
+  }
+}
+
 // Drains the wrapper's new touch events. Returns the single-pointer events since the last call;
 // the per-pointer events of the same frame are available from pointers().
 pub fn poll() -> Vec<Event> {
+  if !primed {
+    primed = true;
+    prime_from_history();
+  }
   let lines = string::split(channel::poll(), "\n");
   var out: Vec<Event> = Vec::new();
   evs = Vec::new();
