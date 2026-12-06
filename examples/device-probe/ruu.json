@@ -1,0 +1,16 @@
+{
+  "name": "ruu_device_probe",
+  "package": "dev.ruu.probe",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "entry": "main.ruu",
+  "icon": "icon.png",
+  "fullscreen": true,
+  "orientation": "portrait",
+  "minSdk": 24,
+  "targetSdk": 35,
+  "sign": "debug",
+  "modules": [
+    "../../engine/gpu"
+  ]
+}

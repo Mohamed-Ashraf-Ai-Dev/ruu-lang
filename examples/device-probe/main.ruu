@@ -1,0 +1,258 @@
+// Ruu device probe: every host-verified Android surface, one install, one screen.
+// Each numbered line is what was called and the value that came back, so a wrong value that still
+// returns is visible instead of hiding behind PASS. A capability the phone does not have says so in
+// the wrapper's own words (no_vibrator, no_flash, no_<sensor>, camera_denied, ...).
+import gfx;
+import channel;
+import android;
+import androidapi;
+import sound;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+fn draw(lines: &Vec<string>) {
+  var c = gfx::new_canvas(1080, 2400);
+  gfx::clear(c, gfx::rgb(14, 16, 24));
+  gfx::draw_text(c, "Ruu device probe", 24, 30, 2, gfx::rgb(120, 220, 255));
+  var y: int64 = 80;
+  var i: uint64 = 0;
+  while i < lines.len() {
+    gfx::draw_text(c, lines[i], 20, y as int32, 2, gfx::rgb(232, 236, 246));
+    y += 42;
+    i += 1;
+  }
+  unsafe {
+    ruu_gfx_blit(0, 0);
+    ruu_gfx_swap();
+  }
+}
+
+fn s_of(r: Result<string>) -> string {
+  match r { Ok(v) => { return v; }, Err(e) => { return "ERR " + core::error_code(e) + " " + core::error_message(e); } }
+}
+
+fn b_of(r: Result<bool>) -> string {
+  match r { Ok(v) => { if v { return "true"; } return "false"; }, Err(e) => { return "ERR " + core::error_code(e) + " " + core::error_message(e); } }
+}
+
+fn u_of(r: Result<()>) -> string {
+  match r { Ok(_) => { return "ok"; }, Err(e) => { return "ERR " + core::error_code(e) + " " + core::error_message(e); } }
+}
+
+fn al_of(r: Result<Vec<channel::Alarm>>) -> string {
+  match r {
+    Ok(v) => {
+      var s = to_string(v.len()) + " alarm(s)";
+      var i: uint64 = 0;
+      while i < v.len() { s = s + " " + v[i].id + "@" + to_string(v[i].at_ms); i += 1; }
+      return s;
+    },
+    Err(e) => { return "ERR " + core::error_code(e) + " " + core::error_message(e); },
+  }
+}
+
+fn i_of(r: Result<int64>) -> string {
+  match r { Ok(v) => { return to_string(v); }, Err(e) => { return "ERR " + core::error_code(e) + " " + core::error_message(e); } }
+}
+
+fn main() {
+  var lines: Vec<string> = Vec::new();
+  let dir = os::env("GFX_DIR") ?? "";
+  lines.push("dir " + dir);
+  draw(&lines);
+
+  // 1 files: write, read back, and read the bytes count.
+  let fp = dir + "/probe.txt";
+  lines.push("1 fs.write_text: " + u_of(fs::write_text(fp, "probe-42")));
+  draw(&lines);
+  lines.push("2 fs.read_text: " + s_of(fs::read_text(fp)));
+  draw(&lines);
+
+  // 3 storage: copy a file the app owns into the user's Downloads, and read it back.
+  lines.push("3 save_document: " + s_of(channel::save_document(fp, "ruu-probe.txt", "text/plain")));
+  draw(&lines);
+
+  // 4 camera: open, sequence, one RGBA frame, one JPEG, close.
+  lines.push("4 camera_open 640x480: " + s_of(channel::camera_open(640, 480)));
+  draw(&lines);
+  lines.push("5 camera_seq: " + s_of(channel::camera_seq()));
+  draw(&lines);
+  lines.push("6 camera_grab: " + s_of(channel::camera_grab(dir + "/frame.rgba")));
+  draw(&lines);
+  lines.push("7 camera_still: " + s_of(channel::camera_still(dir + "/still.jpg")));
+  draw(&lines);
+  lines.push("8 camera_close: " + s_of(channel::camera_close()));
+  draw(&lines);
+
+  // 9 notifications: the value says whether the platform posted it or refused.
+  lines.push("9 notify: " + s_of(channel::notify("Ruu probe", "probe notification")));
+  draw(&lines);
+
+  // 10 permissions, read without a dialog.
+  lines.push("10 perm camera=" + s_of(channel::perm_state("camera")) + " mic=" + s_of(channel::perm_state("mic")));
+  draw(&lines);
+  lines.push("11 perm notify=" + s_of(channel::perm_state("notify")) + " location=" + s_of(channel::perm_state("location")));
+  draw(&lines);
+
+  // 12 alarms and background work.
+  let at = time::now_millis() + 120000;
+  lines.push("12 alarm_set: " + s_of(channel::alarm_set(at, "probe1", "Ruu probe", "alarm")));
+  draw(&lines);
+  lines.push("13 alarm_list: " + al_of(channel::alarm_list()));
+  draw(&lines);
+  lines.push("14 alarm_cancel: " + b_of(channel::alarm_cancel("probe1")));
+  draw(&lines);
+  lines.push("15 work_enqueue: " + b_of(channel::work_enqueue("probejob", 5000)));
+  draw(&lines);
+  lines.push("16 work_list: " + s_of(channel::work_list()));
+  draw(&lines);
+  lines.push("17 work_cancel: " + b_of(channel::work_cancel("probejob")));
+  draw(&lines);
+  lines.push("18 fsvc_start: " + b_of(channel::fsvc_start("Ruu probe", "foreground")));
+  draw(&lines);
+  lines.push("19 fsvc_state: " + s_of(channel::fsvc_state()));
+  draw(&lines);
+  lines.push("20 fsvc_stop: " + b_of(channel::fsvc_stop()));
+  draw(&lines);
+  lines.push("21 wake_acquire: " + i_of(channel::wake_acquire(60000)));
+  draw(&lines);
+  lines.push("22 wake_state: " + s_of(channel::wake_state()));
+  draw(&lines);
+  lines.push("23 wake_release: " + b_of(channel::wake_release()));
+  draw(&lines);
+
+  // 24 sensors: each kind answers its own name, then a sample, then a count.
+  var kinds: Vec<string> = Vec::new();
+  kinds.push("accel"); kinds.push("gyro"); kinds.push("mag"); kinds.push("light"); kinds.push("proximity");
+  var k: uint64 = 0;
+  var n: int64 = 24;
+  // location: the last known fix, as "<lat_e6> <lon_e6> <acc_m> <age_ms>".
+  lines.push(to_string(n) + " gps: " + s_of(channel::gps()));
+  n += 1;
+  draw(&lines);
+  while k < kinds.len() {
+    let kind = kinds[k];
+    let w = s_of(channel::sensor_watch(kind, 20));
+    unsafe { ruu_gfx_sleep(400); }
+    let r = s_of(channel::sensor_read(kind));
+    let st = s_of(channel::sensor_stop(kind));
+    lines.push(to_string(n) + " sensor " + kind + ": " + w + " | " + r + " | " + st);
+    n += 1;
+    draw(&lines);
+    k += 1;
+  }
+
+  // 29 audio: record a second, then play it back through MediaPlayer.
+  let rec = dir + "/probe.m4a";
+  lines.push(to_string(n) + " record_start: " + b_of(channel::record_start(rec, 3000)));
+  n += 1;
+  draw(&lines);
+  unsafe { ruu_gfx_sleep(1800); }
+  lines.push(to_string(n) + " record_stop bytes: " + i_of(channel::record_stop()));
+  n += 1;
+  draw(&lines);
+  match sound::load(rec) {
+    Ok(s) => {
+      lines.push(to_string(n) + " sound.play: " + b_of(sound::play(s)));
+      n += 1;
+      draw(&lines);
+      unsafe { ruu_gfx_sleep(600); }
+      lines.push(to_string(n) + " sound.position_ms: " + i_of(sound::position_ms(s)));
+      n += 1;
+      draw(&lines);
+      let _stop = sound::stop(s);
+      let _free = sound::free(s);
+    },
+    Err(e) => {
+      lines.push(to_string(n) + " sound.load: " + "ERR " + core::error_code(e) + " " + core::error_message(e));
+      n += 1;
+      draw(&lines);
+    }
+  }
+  lines.push(to_string(n) + " play_tone: " + b_of(android::play_tone(660, 300)));
+  n += 1;
+  draw(&lines);
+
+  // clipboard, battery, network, vibration, torch, immersive, media buttons, biometric.
+  lines.push(to_string(n) + " clip.set: " + s_of(channel::clipboard_set("ruu-probe-7")));
+  n += 1;
+  draw(&lines);
+  lines.push(to_string(n) + " clip.get: " + s_of(channel::clipboard_get()));
+  n += 1;
+  draw(&lines);
+  match channel::battery() {
+    Ok(b) => { lines.push(to_string(n) + " battery: level=" + to_string(b.level) + " charging=" + to_string(b.charging) + " plugged=" + b.plugged); },
+    Err(e) => { lines.push(to_string(n) + " battery: " + "ERR " + core::error_code(e) + " " + core::error_message(e)); },
+  }
+  n += 1;
+  draw(&lines);
+  match channel::net() {
+    Ok(t) => { lines.push(to_string(n) + " net: connected=" + to_string(t.connected) + " kind=" + t.kind + " metered=" + to_string(t.metered)); },
+    Err(e) => { lines.push(to_string(n) + " net: " + "ERR " + core::error_code(e) + " " + core::error_message(e)); },
+  }
+  n += 1;
+  draw(&lines);
+  lines.push(to_string(n) + " vibrate: " + i_of(channel::vibrate(250)));
+  n += 1;
+  draw(&lines);
+  lines.push(to_string(n) + " vibrate_pattern: " + s_of(channel::vibrate_pattern("0,120,80,120", false)));
+  n += 1;
+  draw(&lines);
+  lines.push(to_string(n) + " vibrate_stop: " + b_of(channel::vibrate_stop()));
+  n += 1;
+  draw(&lines);
+  lines.push(to_string(n) + " torch on: " + b_of(channel::torch(true)) + " state=" + b_of(channel::torch_state()));
+  n += 1;
+  draw(&lines);
+  lines.push(to_string(n) + " torch off: " + b_of(channel::torch(false)));
+  n += 1;
+  draw(&lines);
+  lines.push(to_string(n) + " immersive on: " + b_of(channel::immersive(true)) + " state=" + b_of(channel::immersive_state()));
+  n += 1;
+  draw(&lines);
+  lines.push(to_string(n) + " immersive off: " + b_of(channel::immersive(false)));
+  n += 1;
+  draw(&lines);
+  lines.push(to_string(n) + " media play: " + s_of(channel::media("play")));
+  n += 1;
+  draw(&lines);
+  lines.push(to_string(n) + " biometric_state: " + s_of(channel::biometric_state()));
+  n += 1;
+  draw(&lines);
+  lines.push(to_string(n) + " jobsvc: " + s_of(channel::job_service()));
+  n += 1;
+  draw(&lines);
+
+  // androidapi: the bridge itself, with a value only a real device has.
+  lines.push(to_string(n) + " androidapi transport: " + androidapi::transport());
+  n += 1;
+  draw(&lines);
+  match androidapi::static_field("android.os.Build$VERSION", "SDK_INT") {
+    Ok(v) => { match androidapi::as_int(v) { Ok(sdk) => { lines.push(to_string(n) + " SDK_INT: " + to_string(sdk)); }, Err(e) => { lines.push(to_string(n) + " SDK_INT: " + "ERR " + core::error_code(e) + " " + core::error_message(e)); } } },
+    Err(e) => { lines.push(to_string(n) + " SDK_INT: " + "ERR " + core::error_code(e) + " " + core::error_message(e)); },
+  }
+  n += 1;
+  draw(&lines);
+  match androidapi::static_field("android.os.Build", "MODEL") {
+    Ok(v) => { match androidapi::as_string(v) { Ok(m) => { lines.push(to_string(n) + " MODEL: " + m); }, Err(e) => { lines.push(to_string(n) + " MODEL: " + "ERR " + core::error_code(e) + " " + core::error_message(e)); } } },
+    Err(e) => { lines.push(to_string(n) + " MODEL: " + "ERR " + core::error_code(e) + " " + core::error_message(e)); },
+  }
+  n += 1;
+  draw(&lines);
+
+  // Sharing and the picker are interactive: the picker waits for a tap and answers nothing if the
+  // screen is not touched, so they come last and their timeout is reported as the value it is.
+  lines.push(to_string(n) + " share: " + s_of(channel::share("Ruu probe")));
+  n += 1;
+  draw(&lines);
+  lines.push(to_string(n) + " pick image/*: " + s_of(channel::pick("image/*")));
+  n += 1;
+  draw(&lines);
+  lines.push(to_string(n) + " back_take: " + b_of(channel::back_take(true)));
+  n += 1;
+  draw(&lines);
+  lines.push("done: " + to_string(n - 1) + " probes");
+  draw(&lines);
+}
