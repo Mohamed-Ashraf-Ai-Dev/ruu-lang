@@ -2317,6 +2317,22 @@ function vendorArchive(dir, base, target) {
 const BEARSSL_DIR = new URL('./vendor/bearssl/', import.meta.url);
 const BEARSSL_INC = fileURLToPath(new URL('./inc/', BEARSSL_DIR));
 const BEARSSL_SHIM = fileURLToPath(new URL('./shim/', BEARSSL_DIR));
+// The targets a BearSSL archive actually exists for on this machine, read from the directory rather
+// than written down. Nothing is committed (git ls-files '*.a' is empty), so a fresh clone has none,
+// and a refusal that names a target as a place to go has to name one of these or none at all.
+// A message telling the user to build "for a target that has them (host, android)" named android,
+// which has no archive in a checkout and no way to get one without running the vendor build for
+// that ABI - the compiler pointing at itself as the fix for its own refusal.
+export function bearsslArchiveTargets(dir = BEARSSL_DIR) {
+  let base;
+  try { base = typeof dir === 'string' ? dir : fileURLToPath(dir); } catch { return []; }
+  let names;
+  try { names = readdirSync(base); } catch { return []; }
+  return names
+    .filter((f) => /^libbearssl-.+\.a$/.test(f))
+    .map((f) => f.slice('libbearssl-'.length, -'.a'.length))
+    .sort();
+}
 // TLS is in the build only when the program can reach it: https_get always, and ws_connect
 // because its URL is a run-time value that may be wss://. A plain http program links no BearSSL,
 // so it builds and runs on a checkout where the archive was never built.
@@ -2499,6 +2515,21 @@ function netDefines(opts, ll) {
 // A cross target with no vendored archive links none (gc-sections would drop them anyway), so
 // programs that do not use img::, text:: or net TLS build as before. A program that does use one
 // gets a clear error naming the feature instead of a wrong-architecture link failure.
+// The refusal a program gets when a vendored archive it needs is not there. Exported because the
+// message is the product here: it is the only thing a user sees, and the defect it had was naming a
+// target that has no archive as the place to go. tests/vendor_refusal_targets.test.js reads the
+// archive list off the directory and holds every message to it.
+export function vendorRefusal(feature, libs, how, target) {
+  // What exists is read, never assumed: naming a target that has no archive sends the reader to a
+  // build that fails the same way.
+  // No target is offered as a place to go. The archives are local build artifacts and none is
+  // committed, so any target named here would be a promise this checkout cannot keep: the message
+  // says how to build the one the user actually needs, and names only the target they asked for.
+  const where = ' The archives are local build artifacts, not part of the checkout, so a fresh copy has none for any target.';
+  return target
+    ? `${feature} is not available for --target=${target.triple}: no prebuilt ${libs} archive for this target exists yet (build it with ${how}).${where} Or leave ${feature.split(' ')[0]} out.`
+    : `${feature} is not available on this machine: no ${libs} archive has been built for it (build it with ${how}).${where}`;
+}
 function requireVendor(ll, opts, target) {
   // Match call sites only: the module emits a `declare` line for every std native it imports,
   // so a bare `@name(` substring also matches programs that never call the native.
@@ -2506,12 +2537,7 @@ function requireVendor(ll, opts, target) {
   // Host builds need the same archives and the same clear error: the .a files are local build
   // artifacts, not part of the checkout, so a fresh copy that never ran build.sh used to die in
   // the linker with an undefined symbol from a toolchain the user did not choose.
-  const need = (feature, libs, how) => {
-    const msg = target
-      ? `${feature} is not available for --target=${target.name}: no prebuilt ${libs} archive for this target exists yet (build it with ${how}). Build this program for a target that has them (host, android), or leave ${feature.split(' ')[0]} out.`
-      : `${feature} is not available on this machine: no ${libs} archive has been built for it (build it with ${how}). The archive is a local build artifact, not part of the checkout.`;
-    throw new UnsupportedByBackend('llvm', null, msg);
-  };
+  const need = (feature, libs, how) => vendorRefusal(feature, libs, how, target);
   if (usesNative('img::') && !stbLink(target).length) need('img:: (image decoding)', 'stb_image', 'compiler/backend/vendor/stb/build.sh');
   if (usesNative('text::') && !textLink(target).length) need('text:: (shaping and glyph rendering)', 'FreeType/HarfBuzz/SheenBidi', 'the build.sh in vendor/{text,freetype,harfbuzz,sheenbidi}');
   if ((opts.netAllow ?? []).length && !bearsslLink(opts, target, ll).length) need('net:: with TLS (--net-allow)', 'BearSSL', 'compiler/backend/vendor/bearssl/build.sh');
