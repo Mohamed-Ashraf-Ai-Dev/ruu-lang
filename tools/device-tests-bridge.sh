@@ -89,7 +89,22 @@ trap 'rm -f "$IDF"' EXIT
 mkdir -p "$OUT"
 say() { printf '%s\n' "$*"; }
 pass() { CHECKS=$((CHECKS+1)); say "PASS  $*"; }
+# A red about the channel, not the screen: the app was asked and did not answer. This one never
+# becomes a skip. Which window held the focus cannot explain a request that got no answer, and the
+# guard that turned these into skips hid a real harness defect twice (run 47635794368: two
+# sensor_watch requests a program inside the app took out from under the harness read as "not in
+# front"). The channel files go in the line, because that is where the answer would have been.
+fail_no_answer() { # fail_no_answer <what>
+  CHECKS=$((CHECKS+1)); FAILS=$((FAILS+1)); say "FAIL  $*"
+  say "      chan_last: $(get chan_last.txt 2>/dev/null | head -c 40) | chan_req: $(get chan_req.txt 2>/dev/null | head -c 60) | chan_resp: $(get chan_resp.txt 2>/dev/null | head -c 80)"
+  "$ADB" shell dumpsys activity activities > "$OUT/fail-$(printf '%02d' "$FAILS")-activities.txt" 2>/dev/null || true
+}
+
 fail() { # fail <what>
+  # A red that says the app never answered is never a skip, whatever the screen was showing.
+  case "$1" in
+    *timeout*|*"answered nothing"*|*"no answer"*) fail_no_answer "$1"; return ;;
+  esac
   # A red line has to mean the product is wrong. If our activity is not the window in front, the
   # assertion measured something else - a system dialog, the document picker, Settings - and that is
   # a skip with a named reason, not a failure. The top activity is recorded either way, and a real
@@ -136,8 +151,8 @@ want() { # want <what> <substring> <got>
     # never writes leading whitespace, so if there is some, something else wrote into the capture.
     " "*|$'\t'*) fail "$1: the answer starts with whitespace, so something was written in front of it (got '$(printf '%s' "$3" | head -c 160)')" ;;
     *"$2"*) pass "$1" ;;
-    "") fail "$1: the app answered nothing at all (no chan_resp line - this is not a wrong answer)" ;;
-    timeout) fail "$1: the app never answered inside the bound (timeout)" ;;
+    "") fail_no_answer "$1: the app answered nothing at all (no chan_resp line - this is not a wrong answer)" ;;
+    timeout) fail_no_answer "$1: the app never answered inside the bound (timeout)" ;;
     *$'\n'*) fail "$1: the answer carried more than one line, so it is not one answer (wanted '$2', got '$(printf '%s' "$3" | tr '\n' '|')')" ;;
     *) fail "$1 (wanted '$2', got '$3')" ;;
   esac
@@ -294,7 +309,13 @@ start_app() { # start_app [extra...]: an idle app, not program mode
   for foreign in com.android.documentsui com.android.settings com.android.chrome com.android.intentresolver; do
     "$ADB" shell am force-stop "$foreign" >/dev/null 2>&1
   done
-  "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" "$@" >/dev/null 2>&1
+  # --es ruu_mode library is the whole point of the comment above, and it was missing here: without a
+  # stage the wrapper's autoMode() answers "program", the app autoruns the example, and the example's
+  # bridge calls go through the same chan_req.txt and chan_resp.txt this harness writes. Run
+  # 47635794368 lost `sensor: watch proximity` and `sensor: an unknown kind` to that: chan_resp.txt
+  # held a program-format answer (<epochms>.<n> ok closed) while both requests got nothing, and the
+  # focus guard then reported them as "not in front" because the program's activity had gone.
+  "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode library "$@" >/dev/null 2>&1
   local i=0
   while [ "$i" -lt 40 ]; do
     app_running && break
@@ -312,32 +333,15 @@ start_app() { # start_app [extra...]: an idle app, not program mode
   return 0
 }
 
-# start_app_idle: the app open with no program, for the one check that cannot share the request file
-# with one. "library" is the wrapper's stage for loading the library and running nothing, and run
-# 47624884531 proved it fixes the race: version passed there for the first time on a branch run, with
-# the whole service list in its answer.
+# start_app_idle: kept as the name the version check calls. Every service check launches idle now,
+# because "library" is the wrapper's stage for loading the library and running nothing, and anything
+# else shares the request file. Run 47624884531 proved library mode answers the whole service list.
 #
-# It is deliberately not used for the other checks. In that same run "net: the app did not start" and
-# the Ruu-side program produced no line at all, both because the app was already up in library mode
-# and `am start` delivers onNewIntent to a live activity instead of recreating it, so autoMode() never
-# re-read the stage and no program ever started.
-start_app_idle() {
-  "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
-  "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode library >/dev/null 2>&1
-  local i=0
-  while [ "$i" -lt 40 ]; do
-    app_running && break
-    sleep 0.25; i=$((i+1))
-  done
-  app_running || return 1
-  local j=0
-  while [ "$j" -lt 10 ]; do
-    front_is_ours && break
-    sleep 0.3; j=$((j+1))
-  done
-  sleep 1
-  return 0
-}
+# The reason it was once kept to one call site does not apply any more: in that run the app was
+# already up, `am start` delivered onNewIntent to a live activity and autoMode() never re-read the
+# stage, so no program started. start_app force-stops first, so every launch is a fresh process that
+# does read its stage. The program lane does its own force-stop and its own `--es ruu_mode program`.
+start_app_idle() { start_app; } # start_app is the idle launch now; kept so the call site reads the same
 
 # ---- what this run is testing ------------------------------------------------------------
 
@@ -679,7 +683,10 @@ if want_check back; then
   "$ADB" shell input keyevent KEYCODE_BACK >/dev/null 2>&1
   sleep 1
   want "back: the first press is a count, not a close" "1" "$(get back.txt)"
-  if app_running; then pass "back: the app is still running"; else fail "back: the app closed on a press it had taken"; fi
+  # The activity, not the pid: a taken press has to leave the app on screen, and "pidof still true"
+  # is also what a cached, closed app looks like.
+  if front_is_ours; then pass "back: the app is still on screen after a press it had taken"
+  else fail "back: the app closed on a press it had taken"; fi
   "$ADB" shell input keyevent KEYCODE_BACK >/dev/null 2>&1
   sleep 1
   want "back: the second press increments" "2" "$(get back.txt)"
@@ -688,16 +695,25 @@ if want_check back; then
   want "back: giving it back" "ok off" "$a"
   "$ADB" shell input keyevent KEYCODE_BACK >/dev/null 2>&1
   sleep 2
-  if app_running; then fail "back: the app survived a press it had given back"; else pass "back: the app closed once back was the system's again"; fi
+  # The activity, not the pid. Run 47635794368: the activity closed, the launcher came up - the pass
+  # condition - and the cached process was still there, so this asked pidof, called it a survival and
+  # the focus guard turned it into a skip.
+  if front_is_ours; then fail "back: the app is still in front after a press it had given back"
+  else pass "back: the app left the screen once back was the system's again (a cached process may linger)"; fi
 fi
 
 if want_check finish; then
   section "finish: how the router closes the app"
   start_app || fail "finish: the app did not start"
+  # The control: if the probe cannot see the app in front before the close, "it is gone afterwards"
+  # proves nothing.
+  if front_is_ours; then pass "finish: the app is in front before the close (the probe can see it)"
+  else fail "finish: the app was not in front before the close, so the close proves nothing"; fi
   a=$(req finish)
   want "finish: the answer" "ok" "$a"
   sleep 2
-  if app_running; then fail "finish: the app is still running"; else pass "finish: the app is gone"; fi
+  if front_is_ours; then fail "finish: the app is still in front after finish"
+  else pass "finish: the app left the screen (a cached process may linger)"; fi
 fi
 
 if want_check work; then
@@ -796,6 +812,7 @@ if want_check sensor; then
     case "$a" in
       "ok "*) pass "sensor: watch $k -> ${a#ok }" ;;
       no_*) skip "sensor: this device has no $k (${a})" ; continue ;;
+      timeout) fail_no_answer "sensor: watch $k (no answer inside the bound)"; continue ;;
       *) fail "sensor: watch $k ($a)"; continue ;;
     esac
     sleep 1
@@ -823,6 +840,7 @@ if want_check sensor; then
   a=$(req sensor_watch "nosuchsensor|10")
   case "$a" in
     *unknown_kind*accel*) pass "sensor: an unknown kind is refused and the refusal lists the kinds ($a)" ;;
+    timeout) fail_no_answer "sensor: an unknown kind got no answer inside the bound" ;;
     error*) fail "sensor: an unknown kind is refused but the refusal does not list the kinds ($a)" ;;
     *) fail "sensor: an unknown kind was not refused ($a)" ;;
   esac
