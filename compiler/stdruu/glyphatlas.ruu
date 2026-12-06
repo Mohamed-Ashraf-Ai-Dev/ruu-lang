@@ -49,6 +49,11 @@ pub struct Atlas {
   lflat: Vec<int64>,
   pub baked: int64,
   pub missing: int64,
+  // background prebake: the glyphs the program's own strings reach, and how far through them it is
+  pb_gids: Vec<int64>,
+  pb_at: int64,
+  pb_baked: int64,
+  pb_steps: int64,
   pub last_draw_ms: int64,
   pub last_layout_ms: int64,
   pub last_raster_ms: int64,
@@ -98,6 +103,10 @@ pub fn empty() -> Atlas {
     lflat: Vec::new(),
     baked: 0,
     missing: 0,
+    pb_gids: Vec::new(),
+    pb_at: 0,
+    pb_baked: 0,
+    pb_steps: 0,
     last_draw_ms: 0,
     last_layout_ms: 0,
     last_raster_ms: 0,
@@ -205,6 +214,83 @@ pub fn tex_dims(a: &Atlas, i: int64) -> string {
   if i < 0 || (i as uint64) >= a.imgs.len() { return "none"; }
   return to_string(a.imgs[i as uint64].w) + "x" + to_string(a.imgs[i as uint64].h) + " at " + to_string(a.ox[i as uint64]) + "," + to_string(a.oy[i as uint64]);
 }
+
+// Queues the glyphs a set of strings actually reaches, in the order shaping produces them, so a
+// program can bake what it is about to draw instead of guessing at a glyph id range. A range is the
+// wrong unit: the presentation forms and ligatures shaping selects are not next to the letters that
+// produce them, so a word of lam-alef can still cost a full bake right after a range was prebaked.
+// Returns how many distinct glyphs were queued.
+pub fn prebake_strings(a: &mut Atlas, texts: Vec<string>, rtl: bool, px: int64) -> int64 {
+  var i: uint64 = 0;
+  while i < texts.len() {
+    var triples: Vec<int64> = Vec::new();
+    if rtl { triples = shape::layout_rtl(&a.font, texts[i], 0, 0, px); }
+    else { triples = shape::layout_ltr(&a.font, texts[i], 0, 0, px); }
+    var j: uint64 = 0;
+    while j < triples.len() {
+      let gid = triples[j];
+      var seen = false;
+      var k: uint64 = 0;
+      while k < a.pb_gids.len() {
+        if a.pb_gids[k] == gid { seen = true; }
+        k += 1;
+      }
+      if !seen { a.pb_gids.push(gid); }
+      j += 3;
+    }
+    i += 1;
+  }
+  a.pb_at = 0;
+  a.pb_baked = 0;
+  a.pb_steps = 0;
+  return a.pb_gids.len() as int64;
+}
+
+// Bakes queued glyphs until the budget runs out, so the work is spread over frames instead of
+// landing in one freeze. Call it once a frame; check prebake_done to know when to switch from plain
+// draw to the atlas. Returns how many glyphs this step baked.
+pub fn prebake_step(a: &mut Atlas, c: &mut gfx::Canvas, px: int64, color: uint32, budget_ms: int64) -> int64 {
+  let t0 = time::now_millis();
+  var n: int64 = 0;
+  a.pb_steps += 1;
+  while a.pb_at < a.pb_gids.len() as int64 {
+    let gid = a.pb_gids[a.pb_at as uint64];
+    a.pb_at += 1;
+    if find_glyph(a, gid, px, color) < 0 {
+      let (p, has) = glyph_outline(a, gid, px);
+      if has {
+        let bb = path_bbox(&p);
+        var one: Vec<Pending> = Vec::new();
+        one.push(Pending {
+          gid: gid,
+          path: p,
+          bx: bb.xmin,
+          by: bb.ymin,
+          w: floor_px(bb.xmax) - floor_px(bb.xmin) + 3,
+          h: floor_px(bb.ymax) - floor_px(bb.ymin) + 3,
+          ox: floor_px(bb.xmin) - 1,
+          oy: floor_px(bb.ymin) - 1,
+          sx: 0,
+          penx: 0,
+          peny: 0,
+        });
+        bake_pending(c, a, &mut one, px, color);
+        a.pb_baked += 1;
+        n += 1;
+      }
+    }
+    if time::now_millis() - t0 >= budget_ms { break; }
+  }
+  return n;
+}
+
+pub fn prebake_done(a: &Atlas) -> bool { return a.pb_at >= a.pb_gids.len() as int64; }
+
+pub fn prebake_queued(a: &Atlas) -> int64 { return a.pb_gids.len() as int64; }
+
+pub fn prebake_baked(a: &Atlas) -> int64 { return a.pb_baked; }
+
+pub fn prebake_steps(a: &Atlas) -> int64 { return a.pb_steps; }
 
 pub fn stats(a: &Atlas) -> string {
   return "glyphs=" + to_string(glyphs(a)) + " baked=" + to_string(a.baked) + " missing=" + to_string(a.missing) + " layouts=" + to_string(layouts(a)) + " bytes=" + to_string(bytes_used(a)) + " draw_ms=" + to_string(a.last_draw_ms) + " layout_ms=" + to_string(a.last_layout_ms) + " raster_ms=" + to_string(a.last_raster_ms);
