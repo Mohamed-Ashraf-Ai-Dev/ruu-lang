@@ -16,13 +16,22 @@ a chain keeps its position and the chain is built backwards from it. Without it,
 chain stays. On a single pair the two readings are the same relation; on a chain they differ by a
 translation of the whole chain, and a relative anchor test cannot see a translation.
 
-Two modes:
-  (default)      check the model against the committed fixture: tests/arabic_hb/cursive_chain.ttf
+Three modes:
+  (default)      check the MODEL against the committed fixture: tests/arabic_hb/cursive_chain.ttf
                  and its expected table. Needs fontTools only, so CI can run it anywhere.
+  --build DUMP   check the SHAPER: read a dump the build produced and compare its y values against
+                 the same committed table. This is the half the model check cannot reach - the model
+                 agreeing with HarfBuzz says nothing about what the build places.
+                 Make the dump with:
+                   node bin/ruu.js run examples/kit-demo-ar/chainpos.ruu > /tmp/chain_build.out
+                   python3 tools/arabic_cursive_chain.py --build /tmp/chain_build.out
+                 The dump is G <i> <gids...> and P <i> <gid> <x> <y> ... in 1/256 px at 64 px,
+                 y screen down. The expected values are always HarfBuzz's; a disagreement is
+                 reported with both sides and never fixed by editing the table to match the build.
   --regenerate   rebuild both with HarfBuzz (needs uharfbuzz) and rewrite the expected table.
 
-Exit 0 when the model matches HarfBuzz, 1 when it does not, 3 when the fixture is missing or its
-font is not the one the table was recorded against.
+Exit 0 when the model (or, with --build, the shaper) matches HarfBuzz, 1 when it does not, 3 when
+the fixture is missing or its font is not the one the table was recorded against.
 """
 import hashlib
 import os
@@ -180,9 +189,82 @@ def check(gate_module=None, quiet=False):
     return ok, chains, worst, rows
 
 
+def parse_dump(path):
+    """G/P lines from a build dump: index -> [(gid, x, y)], x and y in 1/256 px at 64 px."""
+    out, gids = {}, {}
+    for line in open(path, encoding='utf8'):
+        if line.startswith('G '):
+            q = line.split()
+            gids[int(q[1])] = [int(t) for t in q[2:] if t]
+        elif line.startswith('P '):
+            q = line.split()
+            n = [int(t) for t in q[2:] if t]
+            out[int(q[1])] = [tuple(n[i:i + 3]) for i in range(0, len(n) - 2, 3)]
+    return gids, out
+
+
+def check_build(dump_path, gate_module=None):
+    """The build's placement of the chain against the committed HarfBuzz table.
+
+    This is the half the model comparison cannot do: it judges the SHAPER. The expected values are
+    HarfBuzz's, read from the committed table, never from the model - a model that agrees with
+    itself proves nothing about the build.
+    """
+    want, gids, ys = load_expected()
+    got = sha256(TTF)
+    if want != got:
+        print('fixture font and table do not match; regenerate both')
+        return False, 0, 0.0
+    dg, dp = parse_dump(dump_path)
+    chain_idx = None
+    for idx in sorted(dp):
+        if [t[0] for t in dp[idx]] == gids:
+            chain_idx = idx
+    if chain_idx is None:
+        print('the dump has no entry whose glyphs are %s, so it did not shape the chain' % gids)
+        print('cursive chains exercised: 0')
+        return False, 0, 0.0
+    if gate_module is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('gate', os.path.join(HERE, 'arabic_font_gate.py'))
+        gate_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate_module)
+    font = gate_module.Font(TTF)
+    a = gate_module.analyse(font, gids, string_index=None)
+    parents = {v[0] for v in a['cursive'].values()}
+    chains = sum(1 for k in a['cursive'] if k in parents)
+    k_units = 64 * 256 / font.upem          # dump 1/256 px -> font units
+    print('build     %s  (chain entry %d)' % (dump_path, chain_idx))
+    print('table     %s  (HarfBuzz)' % EXPECTED)
+    print('')
+    print('%-5s %-6s %-11s %-11s %-11s' % ('gly', 'role', 'HarfBuzz y', 'build y', 'build - HB'))
+    worst = 0.0
+    for k, gid in enumerate(gids):
+        up = -dp[chain_idx][k][2] / k_units     # the dump's y is screen down
+        diff = up - ys[k]
+        worst = max(worst, abs(diff))
+        role = 'child' if k in a['cursive'] else ('parent' if k in parents else '-')
+        print('%-5d %-6s %-11.1f %-11.1f %-11.1f' % (gid, role, ys[k], up, diff))
+    print('')
+    print('cursive chains exercised: %d' % chains)
+    ok = worst <= 1e-6
+    return ok, chains, worst
+
+
 def main():
     if '--regenerate' in sys.argv:
         regenerate()
+        return 0
+    if '--build' in sys.argv:
+        dump = sys.argv[sys.argv.index('--build') + 1]
+        ok, chains, worst = check_build(dump)
+        if not ok:
+            print('')
+            print('FAIL: the build places the chain %.1f font units from where HarfBuzz does.' % worst)
+            print('      The fixture is HarfBuzz\'s answer; the build either meets it or it does not.')
+            return 1
+        print('')
+        print('PASS: the build places the chain where HarfBuzz does.')
         return 0
     ok, chains, worst, _ = check()
     if not ok:

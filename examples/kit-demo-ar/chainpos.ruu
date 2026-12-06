@@ -1,0 +1,50 @@
+// chainpos: the BUILD's placement of a cursive chain, for comparison with HarfBuzz.
+//
+// The corpus has no cursive chain (12 single pairs, 0 chains), so nothing in the ordinary Arabic
+// runs exercises one. This program shapes the four glyphs of tests/arabic_hb/cursive_chain.ttf -
+// one CursivePos lookup, lookupflag RightToLeft, exit anchors (0,0), entry anchors (400,100), the
+// chain a-b-c-d - and prints the positions the shaper produces. The comparison against HarfBuzz is
+// tools/arabic_cursive_chain.py --build DUMP, which reads the committed expected table, not the
+// gate's model: this file exists so that the claim about chains is measured on the build.
+//
+//   G 0 <gid...>            logical order
+//   P 0 <gid> <x> <y> ...   x, y in 1/256 px at 64 px, y screen down, as shape::layout_rtl returns
+import ttf;
+import shape;
+import chain_font_data;
+
+const PX: int64 = 64;
+const TEXT: string = "abcd";
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn dump(f: &ttf::Font, text: string, idx: int64) {
+  let lay = shape::layout_rtl(f, text, 0, 0, PX);
+  let ng = lay.len() / 3;
+  var g = "";
+  var p = "";
+  var k: uint64 = 0;
+  while k < ng {
+    let gid = lay[k * 3];
+    if k > 0 { g = g + " "; p = p + " "; }
+    g = g + to_string(gid);
+    p = p + to_string(gid) + " " + to_string(lay[k * 3 + 1]) + " " + to_string(lay[k * 3 + 2]);
+    k += 1;
+  }
+  print("G " + to_string(idx) + " " + g);
+  print("P " + to_string(idx) + " " + p);
+}
+
+fn main() {
+  let f = load(chain_font_data::font_b64());
+  dump(&f, "ab", 0);
+  dump(&f, "abcd", 1);
+}
