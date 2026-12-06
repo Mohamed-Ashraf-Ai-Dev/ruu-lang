@@ -89,7 +89,7 @@ test('the kit draws Arabic in the fallback face and Latin exactly as before', { 
   try {
     // ttf and the shaping family live in compiler/stdruu now; only the demo's own font data is
     // still in examples/kit-demo.
-    for (const f of ['ttf.ruu', 'shape.ruu', 'arabic_data.ruu', 'mark_data.ruu', 'kern_data.ruu',
+    for (const f of ['ttf.ruu', 'shape.ruu', 'arabic_data.ruu',
       'liga_data.ruu', 'gsub.ruu', 'joining_data.ruu']) copyFileSync(join(repo, 'compiler/stdruu', f), join(d, f));
     for (const f of ['font_plex.ruu', 'font_data.ruu']) copyFileSync(join(repo, 'examples/kit-demo', f), join(d, f));
     for (const f of ['paths.ruu', 'gfx.llvm.ruu']) copyFileSync(join(repo, 'engine/gpu', f), join(d, f));

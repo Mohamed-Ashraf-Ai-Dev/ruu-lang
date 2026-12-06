@@ -195,3 +195,26 @@ measured on the parent's axes), `tests/kitdraw.test.js` (card, shadow and image 
 and runs, clipped draw, the GPU adapter), `tests/kit_surface.test.js` (the host shim reports no
 surface size until the surface is up). The host tests use the fixtures in `tests/kit/` and
 `tests/kitdraw/`.
+
+### Runtime font positioning
+
+`shape.ruu` reads positioning from the loaded font's GPOS and GDEF tables through
+`ttf::gpos_apply` / `ttf::gpos_place`. It selects `curs`, `kern`, `mark`, and `mkmk`
+features from the Arabic default language system (then DFLT, then all feature
+records if neither script exists). Supported lookups are SinglePos, PairPos,
+CursivePos, MarkBasePos, MarkMarkPos, ChainContextPos format 3, and extensions
+of these. ChainContextPos formats 1 and 2 are not implemented.
+
+A font without GPOS gets native hmtx advances only, with no GPOS positioning.
+There is no generated-table positioning fallback. The old `mark_data.ruu` and
+`kern_data.ruu` modules remain as diagnostic records, not a second source of
+positions for the shaper. PairPos applies both placement and advance fields;
+GDEF mark filtering sets are honoured when present. The focused regressions in
+`tests/arabic_marksets.test.js` cover those rules, absent-GPOS behaviour, and
+cursive parent-y attachment.
+
+The embedded Amiri subset has GDEF version 1.2, with MarkGlyphSetsDef at header
+`+12` (not `+8`, which is LigCaretList). Its four sets are: set 0, 2 glyphs;
+set 1, 27 glyphs; set 2, 7 glyphs; set 3, 8 glyphs. GPOS lookups 27, 28, 29,
+and 30 use those sets respectively. A missing MarkGlyphSetsDef means an absent
+filter, not an empty filter that excludes every mark.
