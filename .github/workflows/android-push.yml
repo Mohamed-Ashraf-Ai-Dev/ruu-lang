@@ -86,9 +86,22 @@ jobs:
           set -uo pipefail
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
+          # The Play Store image authorizes adb against the host key. Run 47648160341 sat at "device
+          # unauthorized" for the full 900 s and the emulator's own log said, six times over,
+          # "This adb server's $ADB_VENDOR_KEYS is not set". The arabic job uses the google_apis
+          # image with this same script and booted in 31 s of wall clock, so the image is the
+          # difference: google_apis auto-authorizes, google_apis_playstore does not. Make the key
+          # exist before the emulator starts and tell adb to use it.
+          timeout 30 adb start-server >/dev/null 2>&1 || true
+          if [ ! -f "$HOME/.android/adbkey" ]; then
+            timeout 30 adb keygen "$HOME/.android/adbkey" >/dev/null 2>&1 || true
+          fi
+          ls -l "$HOME/.android/adbkey" "$HOME/.android/adbkey.pub" 2>/dev/null || echo "::warning::no adb key on disk; the device may come up unauthorized"
+          export ADB_VENDOR_KEYS="$HOME/.android/adbkey"
+          echo "ADB_VENDOR_KEYS=$ADB_VENDOR_KEYS" >> "$GITHUB_ENV"
           # -feature -Vulkan is what makes this image boot: ci.yml's device-tests job carries it and
           # its own comment records that the emulator was unusable without it.
-          "$SDK/emulator/emulator" -avd emu -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot \
+          "$SDK/emulator/emulator" -avd emu -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot \\
             -gpu swiftshader_indirect -feature -Vulkan -camera-back none > logs/emulator.log 2>&1 &
           emu_pid=$!
           # Bounded on wall clock, not on iterations. Run 47645804063's loop counted 300 iterations of
@@ -98,18 +111,29 @@ jobs:
           # a device that was never going to exist.
           BOOT_LIMIT=900
           boot_start=$SECONDS
+          auth_retried=0
           while :; do
             if ! kill -0 "$emu_pid" 2>/dev/null; then
               echo "::error::the emulator process exited before a device came up; its log follows"
               tail -40 logs/emulator.log || true
               exit 1
             fi
-            if [ "$(timeout 10 adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+            if [ "$(timeout 10 adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\\r')" = "1" ]; then
               break
             fi
             elapsed=$((SECONDS - boot_start))
             if [ $((elapsed % 30)) -lt 5 ]; then
-              echo "booting: ${elapsed}s elapsed; $(timeout 10 adb devices | tr '\n' ' ')"
+              state=$(timeout 10 adb devices | tr '\\n' ' ')
+              echo "booting: ${elapsed}s elapsed; $state"
+              case "$state" in
+                *unauthorized*)
+                  if [ "$auth_retried" -eq 0 ] && [ "$elapsed" -ge 60 ]; then
+                    echo "device unauthorized at ${elapsed}s: restarting the adb server once so it presents the key at $ADB_VENDOR_KEYS"
+                    timeout 20 adb kill-server >/dev/null 2>&1 || true
+                    timeout 30 adb start-server >/dev/null 2>&1 || true
+                    auth_retried=1
+                  fi ;;
+              esac
             fi
             if [ "$elapsed" -ge "$BOOT_LIMIT" ]; then
               echo "::error::no sys.boot_completed within ${BOOT_LIMIT}s of wall clock; the emulator log follows"
