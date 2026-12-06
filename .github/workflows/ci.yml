@@ -890,6 +890,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The KVM node is crw-rw---- root:kvm, so a job whose user is not in the kvm group cannot open
+      # it. That is what the emulator action's own detection hit on the first device run: it tried,
+      # failed, concluded "no hardware acceleration", and launched with -accel off, which emulator
+      # 37 refuses outright. This is the rule the action's docs prescribe for GitHub runners.
+      - name: Enable KVM group perms
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
       # An emulator without KVM boots in software, and this job would then die on the clock
       # instead of on a test. Fail here, in two seconds, with the reason.
       - name: This runner can accelerate an emulator
@@ -906,18 +918,6 @@ jobs:
             exit 1
           fi
           echo "kvm is present and writable"
-
-      # The KVM node is crw-rw---- root:kvm, so a job whose user is not in the kvm group cannot open
-      # it. That is what the emulator action's own detection hit on the first device run: it tried,
-      # failed, concluded "no hardware acceleration", and launched with -accel off, which emulator
-      # 37 refuses outright. This is the rule the action's docs prescribe for GitHub runners.
-      - name: Enable KVM group perms
-        run: |
-          set -euo pipefail
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          ls -l /dev/kvm
 
       - uses: actions/download-artifact@v4
         with:
