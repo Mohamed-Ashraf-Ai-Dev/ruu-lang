@@ -16,6 +16,7 @@
     "examples/",
     "docs/",
     "engine/",
+    "fb/",
     "README.md",
     "CONTRIBUTING.md",
     "LICENSE",
