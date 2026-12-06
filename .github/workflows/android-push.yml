@@ -42,6 +42,15 @@ jobs:
       - name: Install the emulator and the Play Services image, and fetch the APK
         run: |
           set -uo pipefail
+          # Run 47644724017 died here: the emulator binary could not load libpulse.so.0
+          # ("error while loading shared libraries: libpulse.so.0", exit 127), which is a missing
+          # package on this image, not a missing emulator. Installed before anything uses it.
+          if ! ldconfig -p | grep -q libpulse.so.0; then
+            sudo apt-get update -qq >/dev/null 2>&1 || true
+            sudo apt-get install -y -qq libpulse0 libasound2t64 >/dev/null 2>&1 \
+              || sudo apt-get install -y -qq libpulse0 libasound2 >/dev/null 2>&1 || true
+          fi
+          ldconfig -p | grep -q libpulse.so.0 && echo "libpulse present" || echo "::warning::libpulse still missing after install"
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
@@ -55,7 +64,7 @@ jobs:
           test -n "$asset_url" || { echo "::error::no $ASSET asset on the $RELEASE_TAG release"; exit 1; }
           curl -fsSL -H "Authorization: Bearer ${{ github.token }}" -H 'Accept: application/octet-stream' -o app.apk "$asset_url"
           sha256sum app.apk | tee logs/apk.txt
-          "$SDK/emulator/emulator" -version 2>&1 | head -2
+          "$SDK/emulator/emulator" -version 2>&1 | head -3 || { echo "::error::the emulator binary does not run on this image"; ldd "$SDK/emulator/qemu/linux-x86_64/qemu-system-x86_64" | grep -i 'not found' || true; exit 1; }
 
       - name: Boot the emulator
         run: |
