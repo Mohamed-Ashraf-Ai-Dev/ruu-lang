@@ -82,6 +82,32 @@ node OUT/program.mjs 100 60 20 10 4
 ms/step. The cost is dominated by the runtime's struct copies in this backend, not by the physics
 math, so these numbers say more about the js backend than about the solver.
 
+### Where the per-step allocation goes
+
+The runtime allocates a heap copy for every struct-typed binding and does not free it, so a `let b =
+w.bodies[i]` inside a per-step loop retains memory every step. Measured on wasm with the runtime's
+live counter, a 200-body pile retains 4.35 MB per step at cda6cd6. Clone call sites in the generated
+ll, by function, with the struct types:
+
+| function | sites | types | reached per |
+| --- | --- | --- | --- |
+| warm_start_joints | 9 | Joint 1, Body 8 | joint per step |
+| collect_pairs | 7 | Body 4, Shape 1, Proxy 2 | body per step |
+| solve_prismatic_velocity | 7 | Joint 1, Body 6 | joint per iteration |
+| solve_joint_position | 7 | Joint 1, Body 6 | joint per position pass |
+| sort_proxies | 6 | Proxy 6 | comparison per step |
+| collide_pair | 4 | Body 2, Shape 2 | pair per step |
+| update_sleep | 4 | Joint 1, Body 3 | body per step |
+| step | 4 | Body 2, Shape 2 | step |
+| rebuild_pairs | 3 | Body 2, Pair 1 | pair per step |
+| prepare_contacts | 3 | Pair 1, Body 2 | pair per step |
+
+Thirty of those 55 sites are in the four joint functions and cost nothing in a scene with no
+joints, which is most of them. The measured value of fixing a site is small: `collect_pairs` alone,
+converted to field reads, saves 160,800 bytes per step (3.7% of 4.35 MB) and 2% of the wall clock at
+200 bodies, 60 steps, wasm. Fixing the sites is not a route to zero and not a route to the native
+tier; only the compiler emitting no copy gets there.
+
 ### The 36-body cliff on js
 
 A resting grid costs more than its body count suggests, and the reason is the adaptive velocity
