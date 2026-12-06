@@ -726,7 +726,12 @@ try {
     const jniClass = flagValue('--jni-class');
     // Only an explicit root is baked in; otherwise the artifact confines fs:: to runtime cwd.
     const fsOpen = flags.has('--fs-open');
-    const fsRoot = fsOpen || flagValue('--fs-root') === null ? undefined : resolve(flagValue('--fs-root'));
+    // --fs-root=program means the program's own directory, the same thing it means for run and
+    // test. Resolving it as a path baked <cwd>/program into the artifact - a directory that
+    // usually does not exist - so a build and a run of the same file disagreed about where fs::
+    // may look, silently.
+    const rootFlag = flagValue('--fs-root');
+    const fsRoot = fsOpen || rootFlag === null ? undefined : rootFlag === 'program' ? dirname(resolve(file)) : resolve(rootFlag);
     if (mode === 'audit') {
       const { audit } = await import('../compiler/audit/audit.js');
       const bad = audit(file).filter((f) => f.severity === 'error' || f.severity === 'warning');
