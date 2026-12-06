@@ -37,13 +37,18 @@ for (const prog of PROGS) {
 }
 
 // physics_stack.ruu asserts the stacking thresholds measured on this build: six and ten boxes hold
-// at both 10/4 and 16/8, sixteen topples at 10/4 (top box ends 1.57 rad over, 12.84 slid) and holds
-// at 16/8 (0.003 slid), and twenty and twenty-four are thrown out of the world at BOTH counts (85 to
-// 206 units away). That last line is a defect asserted as a defect, so a fix turns this red and the
-// new numbers have to be recorded rather than a tolerance widened. The file's header says which
-// parts are exact and which are bounds. It runs on the js backend only: the interpreter does not
-// finish 900 steps of up to 24 bodies inside the test budget, and these are behaviour thresholds,
-// not a determinism claim - determinism is PROGS above.
+// at both 10/4 and 16/8, and so does sixteen (it used to topple at 10/4 with the top box 1.57 rad
+// over and 12.84 slid). Twenty and twenty-four used to be thrown out of the world at BOTH counts,
+// 85 to 206 units away; they now stay inside it, 9.97 and 13.95 from the origin, and sleep.
+//
+// That reversal is the adaptive per-island velocity iterations in physics.ruu doing what they were
+// added for, and it is the case the fixture was written to make visible: it asserted the defect as
+// a defect, the fix turned it red, and the numbers were re-recorded rather than a tolerance
+// widened. The new assertions are the positive requirement - a tall stack stands and sleeps - which
+// is a stronger claim than "more than 50 units away" was. The file's header says which parts are
+// exact and which are bounds. It runs on the js backend only: the interpreter does not finish 900
+// steps of up to 24 bodies inside the test budget, and these are behaviour thresholds, not a
+// determinism claim - determinism is PROGS above.
 test('physics_stack.ruu: the measured stacking thresholds hold (js)', { timeout: 240000 }, () => {
   const got = built(P('physics_stack.ruu'), 'js', dir);
   assert.ok(!got.buildFailed, got.err);
