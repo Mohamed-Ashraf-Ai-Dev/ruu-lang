@@ -22,6 +22,11 @@ pkg="${DEVICE_PKG:-}"
 # few hundred. One second per frame is the point where no assertion on that screen can mean
 # anything, so that is the line.
 max_frame_ms="${MAX_FRAME_MS:-1000}"
+# A percentile is only a frame duration when there are enough frames to take one from. Below
+# this many, the number is reported and not acted on (see frame_gate).
+min_frames="${MIN_FRAMES:-20}"
+# Set by invalid_run; the run still finishes and says so in its last line.
+invalid=""
 
 if [ -z "$apk" ] || [ -z "$pkg" ]; then
   echo "::error::DEVICE_APK and DEVICE_PKG must both be set"
@@ -43,50 +48,92 @@ mkdir -p "$out/screenshots" "$out/files" || {
 # top of it, and the document picker was left open behind that dialog. Every assertion after the
 # first was read against a frozen screen. A run that cannot produce evidence has to say so in one
 # line and stop, instead of spending ten minutes producing evidence that means nothing.
-frame_time_ms() { # frame_time_ms: the worst frame percentile the platform reports for $pkg, in ms
-  "$adb" shell dumpsys gfxinfo "$pkg" 2>/dev/null | tr -d '\r' | awk '
+# The platform's own report is kept whole, because the one number that decides whether a run counts
+# must never be the only thing kept. Run 47602158994 printed 4950 ms from a percentile and the app's
+# own logcat showed its worst frame that run was 1028 ms, and the raw output was not saved, so the
+# number could not be checked after the fact. gfxinfo is dumped once into the evidence directory and
+# every reader below reads that file.
+gfxinfo_dump() { # gfxinfo_dump: the platform's frame report for $pkg, into the evidence directory
+  "$adb" shell dumpsys gfxinfo "$pkg" 2>/dev/null | tr -d '\r' > "$out/gfxinfo.txt" || true
+}
+
+frame_time_ms() { # frame_time_ms: the worst frame percentile in $out/gfxinfo.txt, in ms
+  awk '
     /percentile:/ { for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+ms$/) { v = $i; sub(/ms$/, "", v); if (v + 0 > max) max = v + 0 } }
-    END { if (max == "") print "unmeasurable"; else print max }'
+    END { if (max == "") print "unmeasurable"; else print max }' "$out/gfxinfo.txt"
+}
+
+frames_rendered() { # frames_rendered: how many frames the platform says $pkg drew, or nothing
+  sed -n 's/^Total frames rendered: *\([0-9][0-9]*\).*/\1/p' "$out/gfxinfo.txt" | head -1
 }
 
 front_window() { # front_window: the window the platform says has the focus
   "$adb" shell dumpsys window 2>/dev/null | tr -d '\r' | sed -n 's/^ *mCurrentFocus=//p' | head -1
 }
 
+anr_dialog() { # anr_dialog: the not-responding dialog the window manager knows about, if any
+  # mCurrentFocus is not enough: run 47602158994 had "Pixel Launcher isn't responding" on screen and
+  # mCurrentFocus still named the launcher's activity window, so the dialog was invisible to the gate
+  # that exists to see it. The window list names the dialog itself.
+  "$adb" shell dumpsys window windows 2>/dev/null | tr -d '\r' \
+    | grep -m1 -E "(Application Not Responding|isn't responding|is not responding)" | sed 's/^ *//'
+}
+
 front_gate() { # front_gate: a modal that is not our app is already the whole story
-  local fw; fw=$(front_window)
+  local fw dlg; fw=$(front_window)
   echo "focused window: ${fw:-none}"
   case "$fw" in
     *"Application Not Responding"*|*"isn't responding"*)
       invalid_run "an ANR dialog has the focus, so every check below would measure it ($fw)" ;;
   esac
+  dlg=$(anr_dialog)
+  if [ -n "$dlg" ]; then
+    echo "not-responding dialog on screen: $dlg"
+    invalid_run "a not-responding dialog is on screen, so every check below would measure it ($dlg)"
+  fi
 }
 
 frame_gate() { # frame_gate: is the emulator drawing at a rate that makes a screen worth reading?
-  local ft; ft=$(frame_time_ms)
-  echo "frame time: $ft ms (the threshold is $max_frame_ms ms)"
+  gfxinfo_dump
+  local ft frames
+  ft=$(frame_time_ms)
+  frames=$(frames_rendered)
+  # The raw lines go in the log next to the number they produce, not only into the artifact.
+  sed -n -e '/percentile:/p' -e '/Total frames rendered/p' "$out/gfxinfo.txt" 2>/dev/null | sed 's/^ */  /' | head -8 || true
+  echo "frame time: $ft ms from ${frames:-0} frames (the threshold is $max_frame_ms ms, and a percentile is only a frame duration past $min_frames frames)"
   case "$ft" in
     unmeasurable)
       echo "::warning::the platform reported no frame time for $pkg, so the frame gate cannot rule out a wedged emulator; the ANR check and the per-check front guard in the device scripts are what is left" ;;
     *)
-      if [ "$ft" -gt "$max_frame_ms" ]; then
-        invalid_run "emulator frame time $ft ms (threshold $max_frame_ms ms)"
+      if [ "${frames:-0}" -lt "$min_frames" ]; then
+        # Run 47602158994: 4950 ms, three heads in a row, to the millisecond, on a package that had
+        # drawn a handful of frames and whose own logcat reported a 1028 ms worst frame. A percentile
+        # over a handful of frames is not a frame duration, and a gate that reads it as one stops
+        # every healthy run: four dispatches produced no device verdict at all. Say the number, say
+        # why it is not a measurement, and let the scripts run.
+        echo "::warning::only ${frames:-0} frame(s) in $out/gfxinfo.txt, so $ft ms is a percentile over too few frames to be a frame duration; this is not a wedge on that number"
+      elif [ "$ft" -gt "$max_frame_ms" ]; then
+        invalid_run "emulator frame time $ft ms over $frames frames (threshold $max_frame_ms ms)"
       fi ;;
   esac
 }
 
 invalid_run() { # invalid_run <what>: nothing here can be read as a product verdict
+  # This used to exit 3 here, and that is why four dispatches produced no device verdict: the gate
+  # fired before the first device script, so the bridge and lifecycle checks never ran. It now marks
+  # the run invalid, keeps the evidence, and lets the scripts run to their own verdict; the exit code
+  # and the last line of the log still say the run is invalid.
+  invalid="$*"
   echo "INVALID RUN: $*"
   echo "::error::INVALID RUN: $*"
   {
     echo "INVALID RUN: $*"
     echo "focused window: $(front_window)"
-    echo "frame time: $(frame_time_ms) ms (the threshold is $max_frame_ms ms)"
+    echo "frame time: $(frame_time_ms) ms from $(frames_rendered) frames (the threshold is $max_frame_ms ms)"
   } > "$out/invalid-run.txt"
   "$adb" shell dumpsys activity activities > "$out/invalid-run-activities.txt" 2>/dev/null || true
-  "$adb" logcat -d > "$out/logcat.txt" 2>/dev/null || true
+  "$adb" logcat -d > "$out/invalid-run-logcat.txt" 2>/dev/null || true
   "$adb" exec-out screencap -p > "$out/screenshots/invalid-run.png" 2>/dev/null || true
-  exit 3
 }
 
 "$adb" wait-for-device
@@ -269,6 +316,15 @@ echo "== collecting evidence"
 "$adb" shell dumpsys activity activities > "$out/activities.txt" 2>/dev/null || true
 "$adb" shell pm list packages 2>/dev/null | grep -F "$pkg" > "$out/installed.txt" || true
 ls -la "$out" "$out/screenshots" "$out/files" || true
+
+# The verdicts above were produced under a condition that makes them unreadable, so the run ends
+# here as INVALID rather than as a pass or a product failure. Both facts are in the log: what the
+# scripts said, and that nothing in this run can be counted.
+if [ -n "$invalid" ]; then
+  echo "RESULT: INVALID RUN ($invalid); the device verdicts above were produced anyway and are not evidence"
+  echo "::error::RESULT: INVALID RUN ($invalid)"
+  exit 3
+fi
 
 if [ "$failed" -ne 0 ]; then
   echo "::error::$failed device script(s) failed; the evidence is in the device-tests-evidence artifact"
