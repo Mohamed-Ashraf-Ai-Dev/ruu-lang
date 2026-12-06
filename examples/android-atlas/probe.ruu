@@ -1,0 +1,86 @@
+// Where the cost of baking one glyph goes: outline decode, the antialiased fill, and a solid fill of
+// the same area as the floor. Same font, same size, same canvas as the atlas bakes into.
+import gfx;
+import ttf;
+import paths;
+import font_data;
+
+extern "C" fn ruu_gfx_sleep(ms: int64) -> int64;
+
+fn font_bytes() -> bytes {
+  var s = "";
+  let chunks = font_data::font_b64();
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return d; }
+    Err(e) => { return binary::zero(0); }
+  }
+}
+
+fn shift(p: &mut paths::Path, dx: int64, dy: int64) {
+  var i: uint64 = 0;
+  while i < p.xs.len() {
+    p.xs[i] = p.xs[i] + dx;
+    p.ys[i] = p.ys[i] + dy;
+    i += 1;
+  }
+}
+
+fn rect_path(w: int64, h: int64, dx: int64, dy: int64) -> paths::Path {
+  var q = paths::new();
+  q.xs.push(dx); q.ys.push(dy);
+  q.xs.push(dx + w); q.ys.push(dy);
+  q.xs.push(dx + w); q.ys.push(dy + h);
+  q.xs.push(dx); q.ys.push(dy + h);
+  q.start.push(0);
+  q.closed.push(true);
+  return q;
+}
+
+fn main() {
+  var c = gfx::new_canvas(1080, 2400);
+  let f = ttf::parse(font_bytes());
+  let px: int64 = 160;
+  let gid = ttf::glyph_id(&f, 1605);   // ARABIC LETTER MEEM
+  let col = gfx::rgb(242, 238, 228);
+  let N: int64 = 20;
+  // decode
+  let t0 = time::now_millis();
+  var n: int64 = 0;
+  var pts: int64 = 0;
+  while n < N { let p = ttf::glyph_path(&f, gid, px); pts = p.xs.len() as int64; n += 1; }
+  let decode_h = (time::now_millis() - t0) * 100 / N;
+  // one decoded path, measured for its bounds
+  var p = ttf::glyph_path(&f, gid, px);
+  var x0 = p.xs[0]; var x1 = p.xs[0]; var y0 = p.ys[0]; var y1 = p.ys[0];
+  var i: uint64 = 1;
+  while i < p.xs.len() {
+    if p.xs[i] < x0 { x0 = p.xs[i]; }
+    if p.xs[i] > x1 { x1 = p.xs[i]; }
+    if p.ys[i] < y0 { y0 = p.ys[i]; }
+    if p.ys[i] > y1 { y1 = p.ys[i]; }
+    i += 1;
+  }
+  let w = (x1 - x0) / 256 + 2;
+  let h = (y1 - y0) / 256 + 2;
+  let area = w * h;
+  // the glyph fill, in place
+  let t1 = time::now_millis();
+  n = 0;
+  while n < N { var q = ttf::glyph_path(&f, gid, px); shift(&mut q, 100 * 256 - x0, 400 * 256 - y0); paths::fill_nonzero(&mut c, &q, col); n += 1; }
+  let glyphfill_h = (time::now_millis() - t1) * 100 / N;
+  // a rectangle of the same bounding box: same cover-buffer size and same row count, four segments
+  let rp = rect_path(w * 256, h * 256, 300 * 256, 400 * 256);
+  let t2 = time::now_millis();
+  n = 0;
+  while n < N { paths::fill_nonzero(&mut c, &rp, col); n += 1; }
+  let rectfill_h = (time::now_millis() - t2) * 100 / N;
+  // solid fill of the same area, no antialiasing at all: the memory floor
+  let t3 = time::now_millis();
+  n = 0;
+  while n < N { gfx::px_fill_rect(&mut c, 600, 400, 600 + (w as int32), 400 + (h as int32), col); n += 1; }
+  let solid_h = (time::now_millis() - t3) * 100 / N;
+  print("gid=" + to_string(gid) + " pts=" + to_string(pts) + " bbox=" + to_string(w) + "x" + to_string(h) + " area=" + to_string(area) + " segments=" + to_string(p.start.len()) + " | decode " + to_string(decode_h) + " hundredths | glyph fill " + to_string(glyphfill_h) + " | same-box rect fill " + to_string(rectfill_h) + " | solid fill " + to_string(solid_h));
+  unsafe { ruu_gfx_sleep(1); }
+}
