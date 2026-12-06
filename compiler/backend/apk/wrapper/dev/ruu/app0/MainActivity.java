@@ -173,6 +173,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // copy lands in the app's own directory.
   private Uri captureUri;
   private String capturePath = "";
+  // The app-side file a pending ACTION_CREATE_DOCUMENT is copying from, and whether the all-files
+  // Settings screen is open so the answer can be reported when the user comes back.
+  private String docPath = "";
+  private boolean pendingFilesPerm = false;
   private Sensor accel;
   private long accelCount = 0, accelLastWrite = 0;
   private final SensorEventListener accelListener = new SensorEventListener() {
@@ -615,6 +619,29 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       });
       return;
     }
+    if (svc.equals("save_document")) {
+      // "create|<app path>|<name>|<mime>": ACTION_CREATE_DOCUMENT, so the user chooses where the
+      // file goes, then the bytes are copied from the app's own file into the uri they chose with
+      // openOutputStream. The app's file is not moved or deleted: the user asked for a copy
+      // somewhere they can find it, not for the app to lose its own.
+      String[] f = rest.split("\\|", 3);
+      final String src = f.length > 0 ? f[0].trim() : "";
+      final String name = f.length > 1 ? f[1].trim() : "";
+      final String mime = f.length > 2 ? f[2].trim() : "";
+      if (src.length() == 0) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+      runOnUiThread(() -> {
+        try {
+          Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+          i.addCategory(Intent.CATEGORY_OPENABLE);
+          i.setType(mime.length() > 0 ? mime : "application/octet-stream");
+          if (name.length() > 0) i.putExtra(Intent.EXTRA_TITLE, name);
+          docPath = src;
+          startActivityForResult(i, 774);
+          atomicWrite("chan_resp.txt", id + " ok launched");
+        } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      });
+      return;
+    }
     if (svc.equals("save")) {
       // "image|<path>|<name>|<mime>" or "file|<path>|<name>|<mime>": copies a file the app already
       // has into the device's media store, so it appears in the gallery or Downloads and survives
@@ -857,6 +884,23 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     if (svc.equals("sfx")) { handleSfx(id, rest); return; }
     if (svc.equals("permreq")) {
       if (rest.equals("all_files")) { atomicWrite("chan_resp.txt", id + " error use_settings"); return; }
+      if (rest.equals("files")) {
+        // MANAGE_EXTERNAL_STORAGE is special access, not a runtime permission: requestPermissions
+        // ignores it, so the old path showed no dialog and never answered. The only screen that can
+        // grant it is Settings, and the answer is read when the user comes back (onResume), which
+        // is where the perm event is sent from.
+        runOnUiThread(() -> {
+          try {
+            startActivity(new Intent("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION",
+                Uri.parse("package:" + getPackageName())));
+          } catch (Throwable t) {
+            try { startActivity(new Intent("android.settings.MANAGE_ALL_FILES_ACCESS_PERMISSION")); } catch (Throwable t2) { }
+          }
+        });
+        pendingFilesPerm = true;
+        atomicWrite("chan_resp.txt", id + " ok requested");
+        return;
+      }
       if (rest.equals("alarm")) {
         // SCHEDULE_EXACT_ALARM cannot be requested with requestPermissions: it is special access,
         // granted only from Settings. The answer comes back through perm_state.txt like the others.
@@ -877,7 +921,21 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
     // The dynamic bridge. Bridge.handle never throws and never returns an empty answer: it is
     // either "ok <value>" or "error <code> <detail>", and a batch answer is one line per op.
-if (svc.equals("reflect")) { atomicWrite("chan_resp.txt", id + " " + Bridge.handle(rest)); return; }
+if (svc.equals("finish")) {
+      // How the router closes the app when its own stack is empty.
+      runOnUiThread(this::finish);
+      atomicWrite("chan_resp.txt", id + " ok");
+      return;
+    }
+    if (svc.equals("back_take")) {
+      // "on" | "off": whether a back press is delivered to the program as an event instead of
+      // closing the app. The file is the whole state, so a router and the Activity cannot disagree.
+      boolean on = rest.trim().equals("on");
+      writeFile("back_handled.txt", on ? "1" : "");
+      atomicWrite("chan_resp.txt", id + (on ? " ok on" : " ok off"));
+      return;
+    }
+    if (svc.equals("reflect")) { atomicWrite("chan_resp.txt", id + " " + Bridge.handle(rest)); return; }
     atomicWrite("chan_resp.txt", id + " error unknown_service");
   }
 
@@ -911,10 +969,73 @@ if (svc.equals("reflect")) { atomicWrite("chan_resp.txt", id + " " + Bridge.hand
       }, "ruu-cam").start();
       return;
     }
-    if (code == 772) {
-      if (rc == RESULT_OK && data != null && data.getData() != null) evt("pick", data.getData().toString());
-      else evt("pick", "canceled");
+    if (code == 774) {
+      final String src = docPath;
+      docPath = "";
+      if (rc != RESULT_OK || data == null || data.getData() == null) { evt("saved", "canceled"); return; }
+      // The bytes are copied off the UI thread, so a gigabyte to a cloud provider does not freeze
+      // the screen, and the answer arrives as an event like every other picker answer.
+      final Uri dest = data.getData();
+      new Thread(() -> {
+        long total = 0;
+        try {
+          java.io.InputStream in = new java.io.FileInputStream(src);
+          try {
+            OutputStream os = getContentResolver().openOutputStream(dest, "wt");
+            if (os == null) throw new java.io.IOException("no stream for " + dest);
+            try {
+              byte[] buf = new byte[65536];
+              int n;
+              while ((n = in.read(buf)) > 0) { os.write(buf, 0, n); total += n; }
+              os.flush();
+            } finally { os.close(); }
+          } finally { in.close(); }
+          evt("saved", dest.toString());
+          Alarms.log(MainActivity.this, "saved " + dest + " bytes=" + total);
+        } catch (Throwable t) { evt("saved", "failed " + reason(t)); }
+      }, "ruu-save").start();
+      return;
     }
+    if (code == 772) {
+      if (rc != RESULT_OK || data == null || data.getData() == null) { evt("pick", "canceled"); return; }
+      // The uri is a grant to read bytes, not a path, and Ruu reads files by path. Copy it into the
+      // app's own storage off the UI thread and answer with the real path and the size, so an
+      // ordinary Ruu file read works on it long after this Activity's grant would have lapsed.
+      final Uri u = data.getData();
+      new Thread(() -> {
+        try { evt("pick", Picked.copy(MainActivity.this, u)); }
+        catch (Throwable t) { evt("pick", "failed " + reason(t)); }
+      }, "ruu-pick").start();
+    }
+  }
+
+  @Override public void onBackPressed() {
+    // The program takes back when it wants it: files/back_handled.txt with anything in it means the
+    // press arrives as an event and the app stays open. Otherwise back closes the app exactly as it
+    // always has, so a program that never asks for back sees no change at all.
+    String h = null;
+    try { h = readFile("back_handled.txt"); } catch (Throwable t) { }
+    if (h != null && h.trim().length() > 0) { evt("back", "pressed"); return; }
+    super.onBackPressed();
+  }
+
+  @Override protected void onNewIntent(Intent it) {
+    super.onNewIntent(it);
+    setIntent(it);
+    try {
+      Uri u = it == null ? null : it.getData();
+      // The file covers a cold start and the event covers an app that is already running, so a
+      // program can do one or the other and neither case is silently missed.
+      if (u != null) { atomicWrite("link.txt", u.toString()); evt("link", u.toString()); }
+    } catch (Throwable t) { }
+  }
+
+  // One line per pointer: "<down|up|move|cancel> <id> <x> <y>". Coordinates are the same surface
+  // pixels the touch lines carry, so a program can mix the two without a second coordinate system.
+  private void ptouch(String what, MotionEvent ev, int index) {
+    try {
+      evt("ptouch", what + " " + ev.getPointerId(index) + " " + (int) ev.getX(index) + " " + (int) ev.getY(index));
+    } catch (Throwable t) { }
   }
 
   // The error a caller sees: the exception's simple name, plus the message when it has one, so a
@@ -1015,7 +1136,7 @@ if (svc.equals("reflect")) { atomicWrite("chan_resp.txt", id + " " + Bridge.hand
 
   private int permGranted(String name) {
     try {
-      if (name.equals("all_files")) return Environment.isExternalStorageManager() ? 1 : 0;
+      if (name.equals("all_files") || name.equals("files")) return Environment.isExternalStorageManager() ? 1 : 0;
       // "alarm" is not a runtime permission: from API 31 an exact alarm needs the SCHEDULE_EXACT_ALARM
       // special access, which the user grants in Settings. Asked here so the app can tell whether an
       // alarm will be exact instead of finding out when it rings late.
@@ -1084,6 +1205,12 @@ if (svc.equals("reflect")) { atomicWrite("chan_resp.txt", id + " " + Bridge.hand
     }
     for (MediaPlayer mp : resumeSfx) { try { mp.start(); } catch (Throwable ignored) { } }
     refreshPermState();
+    if (pendingFilesPerm) {
+      // Back from the all-files Settings screen: the same event the runtime permissions send, so a
+      // program does not have to care which kind of grant it asked for.
+      pendingFilesPerm = false;
+      evt("perm", "files " + permGranted("files"));
+    }
     try {
       sm = (SensorManager) getSystemService(SENSOR_SERVICE);
       accel = sm == null ? null : sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
@@ -1117,6 +1244,12 @@ if (svc.equals("reflect")) { atomicWrite("chan_resp.txt", id + " " + Bridge.hand
 
   @Override public void onCreate(Bundle b) {
     super.onCreate(b);
+    // A deep link that started the app: the uri goes into files/link.txt before the program runs, so
+    // a program reads it with an ordinary file read and does not have to exist when the intent lands.
+    try {
+      Uri launch = getIntent() == null ? null : getIntent().getData();
+      if (launch != null) atomicWrite("link.txt", launch.toString());
+    } catch (Throwable t) { }
     // A screen first, built from the simplest widgets only, and every later step inside a catch:
     // a launch must never be a black flash back to the launcher with no reason left on it.
     traceView = new TextView(this);
@@ -1133,7 +1266,7 @@ if (svc.equals("reflect")) { atomicWrite("chan_resp.txt", id + " " + Bridge.hand
     Bridge.attachHost(new Bridge.Host() {
       public void post(Runnable r) { runOnUiThread(r); }
       public void ask(String permission, int code) { requestPermissions(new String[]{ permission }, code); }
-      public Object context() { return this; }
+      public Object context() { return MainActivity.this; }
     });
     try {
       init(b);
@@ -1271,9 +1404,20 @@ if (svc.equals("reflect")) { atomicWrite("chan_resp.txt", id + " " + Bridge.hand
           if (vt == null) vt = VelocityTracker.obtain(); else vt.clear();
           vt.addMovement(ev);
           evt("touch", "down " + (int) ev.getX() + " " + (int) ev.getY());
+          // ptouch: the same press, per pointer id, so a program can follow several fingers. The
+          // touch lines above are untouched, byte for byte, for programs that already read them.
+          ptouch("down", ev, ev.getActionIndex());
           longAt = ev.getEventTime();
           longFired = false;
           handler.postDelayed(longCheck, 500);
+          break;
+        case MotionEvent.ACTION_POINTER_DOWN:
+          // A second finger: the id is the one Android assigned, and it is the id every later move
+          // and the matching up carry.
+          ptouch("down", ev, ev.getActionIndex());
+          break;
+        case MotionEvent.ACTION_POINTER_UP:
+          ptouch("up", ev, ev.getActionIndex());
           break;
         case MotionEvent.ACTION_MOVE:
           accX += ev.getX() - lastX; accY += ev.getY() - lastY;
@@ -1285,6 +1429,7 @@ if (svc.equals("reflect")) { atomicWrite("chan_resp.txt", id + " " + Bridge.hand
             accX = 0; accY = 0;
           }
           evt("touch", "move " + (int) ev.getX() + " " + (int) ev.getY());
+          for (int pi = 0; pi < ev.getPointerCount(); pi++) ptouch("move", ev, pi);
           break;
         case MotionEvent.ACTION_UP:
           int vx = 0, vy = 0;
@@ -1299,10 +1444,12 @@ if (svc.equals("reflect")) { atomicWrite("chan_resp.txt", id + " " + Bridge.hand
             writeFile("req.txt", "tap " + taps + " " + (int) ev.getX() + " " + (int) ev.getY() + " " + v.getWidth() + " " + v.getHeight());
           }
           evt("touch", "up " + (int) ev.getX() + " " + (int) ev.getY() + " " + vx + " " + vy);
+          ptouch("up", ev, ev.getActionIndex());
           break;
         case MotionEvent.ACTION_CANCEL:
           if (vt != null) { vt.recycle(); vt = null; }
           evt("touch", "cancel 0 0");
+          for (int pi = 0; pi < ev.getPointerCount(); pi++) ptouch("cancel", ev, pi);
           break;
       }
       return true;

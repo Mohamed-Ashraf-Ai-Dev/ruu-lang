@@ -53,7 +53,7 @@ One line per call:
 | `gps()` | last known fix: `"<lat_e6> <lon_e6> <acc_m> <age_ms>"` | `channel::gps unavailable` |
 | `notify(title, body)` | posts a notification | `channel::notify notify_denied` when POST_NOTIFICATIONS is refused |
 | `share(text)` | system share sheet with text | `channel::no_wrapper` |
-| `pick(mime)` | system file picker; the uri arrives via `poll()` as `pick <uri>` | `channel::no_wrapper` |
+| `pick(mime)` | system file picker; the picked file is copied into the app's own storage and arrives via `poll()` as `pick <path> <bytes>` | `channel::no_wrapper` |
 | `clipboard_set(text)` / `clipboard_get()` | system clipboard | `channel::clipget empty` |
 | `perm_granted(name)` / `perm_request(name)` | runtime permission state and request; names `camera`, `mic`, `notify`, `location`, `files`, `alarm` | `channel::permcheck` |
 | `alarm_set(at_ms, id, title, body) -> Result<string>` | schedules an alarm; `Ok("exact")` or `Ok("inexact")` says what the platform will do | `channel::bad_arg`, `channel::alarm <reason>` |
@@ -112,6 +112,30 @@ claim and never exercise (a refused notification, a refused background activity 
 ringtone last resort) and the reboot re-arm. That script has not been run on any Android runtime
 yet: treat every one of these calls as host-verified only until it is, and say which runtime it
 ran on when it is.
+
+### What the picker does with the file
+
+`ACTION_OPEN_DOCUMENT` hands back a `content://` uri. That is a grant to read bytes, not a path, and
+it lasts as long as this Activity's grant does. Ruu reads files by path, so the wrapper copies the
+bytes into the app's own storage and answers with the real path and the size: `pick <path> <bytes>`.
+From then on an ordinary Ruu file read works on it, with no uri, no resolver and no permission.
+
+- The copy is streamed in 64 KiB pieces, so a picked gigabyte of video costs 64 KiB of memory and
+  not a gigabyte.
+- The name is the provider's display name, cut down to one path segment: control characters and
+  `/ \ : * ? " < > |` removed, leading dots stripped, at most 100 characters with the extension
+  kept, and `picked` when nothing usable survives. A provider that does not answer the name query
+  falls back to the uri's last segment.
+- A second pick with the same name does not overwrite the first: `photo.jpg` becomes `photo-1.jpg`,
+  then `photo-2.jpg`. A pick never destroys a file the program already has.
+- A copy that fails half way is deleted, so a truncated file is never left looking complete.
+- The files live in `filesDir/picked`, not in the cache. The system deletes cache whenever it wants
+  space, and a picked file that vanishes between the pick and the read is worse than no picker at
+  all. Nothing in the wrapper deletes these copies: they go when the app is uninstalled or its data
+  is cleared, and otherwise they stay until the program deletes them. A program that picks often
+  should delete what it is done with.
+- The answer is an event, so the pick never blocks the program: `pick <path> <bytes>` on success,
+  `pick canceled` when the user backs out, or `pick failed <reason>` when the copy could not be made.
 
 ## androidapi: the dynamic bridge
 
