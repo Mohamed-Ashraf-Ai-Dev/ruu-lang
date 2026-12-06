@@ -1,0 +1,18 @@
+// NEGATIVE: two functions that each return the other's result. Neither builds a block on its own,
+// so the proof must refuse the pair - and must refuse it without recursing until the compiler dies.
+fn a(n: int64) -> string {
+  if n <= 0 { return string::new(); }
+  let s = b(n - 1);
+  return s;
+}
+fn b(n: int64) -> string {
+  if n <= 0 { return string::new(); }
+  let s = a(n - 1);
+  return s;
+}
+fn main() {
+  var i: int64 = 0;
+  var t: int64 = 0;
+  while i < 100 { let e = a(1); t += len(e) as int64; i += 1; }
+  print(to_string(t));
+}

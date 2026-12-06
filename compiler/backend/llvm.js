@@ -1234,7 +1234,10 @@ const FRESH_BYTES_CALLS = new Set([
 ]);
 // The builtins that take a bytes value and only read it: the block they are handed stays the
 // caller's. A user function joins this set through bytesArgReadOnly below.
-const BYTES_READERS = new Set(['len', 'binary::len', 'binary::get', 'binary::compare', 'binary::equal_ct', 'binary::to_utf8', 'print']);
+// Natives that read a block and keep nothing of it: each one copies what it needs inside the call
+// (bin_from memcpy's, to_utf8 builds a new block), so a caller may release the argument once the
+// call returns. binary::copy is deliberately absent: it hands its argument back.
+const BYTES_READERS = new Set(['len', 'binary::len', 'binary::get', 'binary::compare', 'binary::equal_ct', 'binary::to_utf8', 'binary::from_utf8', 'print']);
 
 // Every occurrence of `name` anywhere under `nodes`, including a bare Path's segment list. The bytes
 // proofs below require that every one of them was recognised as an allowed read, so a shape they do
@@ -1332,7 +1335,7 @@ function bytesArgReadOnly(g, fnDecl, idx, depth = 0) {
         const a = n.args[i];
         if (!argIsP(a)) continue;
         allowed++;
-        if (key && BYTES_READERS.has(key)) continue;
+        if (key && (BYTES_READERS.has(key) || STRING_ARG_KEEPS_NOTHING.has(key))) continue;
         const sub = key ? g.fnByName?.get(qkey(g, n.callee.segments)) : null;
         if (sub && bytesArgReadOnly(g, sub, i, depth + 1)) continue;
         ok = false; return;
@@ -2020,6 +2023,147 @@ export const NATIVE_ARG_MAY_RETAIN = new Map([
   ['text::font_load', { 0: 'ruu_std_text_font_load hands the buffer to rt_font_load (the font library); whether that keeps the pointer is not visible in this file, so no free' }],
 ]);
 
+// Every std native that can take a string parameter, classified by what it does with the pointer.
+// The free rule in markFreeLets may hand a string local to a callee only when that callee keeps
+// nothing of it, and these two tables are the whole answer for natives: STRING_ARG_KEEPS_NOTHING
+// means the C body either reads the bytes during the call or copies what it needs into a block of
+// its own, and STRING_ARG_MAY_RETAIN means the body stores the pointer or hands it back. The
+// default for a native that is in neither table is the second one, because that is the direction
+// that leaks instead of dangling. tests/leak_string_rule.test.js fails when a native with a string
+// parameter appears in neither, which is the only thing that stops this becoming a list someone
+// appends to until the build passes. Each entry was classified by reading the C body it names.
+export const STRING_ARG_KEEPS_NOTHING = new Map([
+  ['binary::base64_decode', 'reads or copies within the call; keeps nothing'],
+  ['binary::from_utf8', 'reads or copies within the call; keeps nothing'],
+  ['binary::hex_decode', 'reads or copies within the call; keeps nothing'],
+  ['collections::contains_string', 'reads or copies within the call; keeps nothing'],
+  ['collections::index_of_string', 'reads or copies within the call; keeps nothing'],
+  ['collections::map_get', 'reads or copies within the call; keeps nothing'],
+  ['collections::map_has', 'reads or copies within the call; keeps nothing'],
+  ['collections::map_remove', 'reads or copies within the call; keeps nothing'],
+  ['collections::set_has', 'reads or copies within the call; keeps nothing'],
+  ['collections::set_remove', 'reads or copies within the call; keeps nothing'],
+  ['collections::smap_get', 'reads or copies within the call; keeps nothing'],
+  ['collections::smap_has', 'reads or copies within the call; keeps nothing'],
+  ['collections::smap_remove', 'reads or copies within the call; keeps nothing'],
+  ['collections::smap_set', 'reads or copies within the call; keeps nothing'],
+  ['core::err', 'reads or copies within the call; keeps nothing'],
+  ['ffi::open', 'reads or copies within the call; keeps nothing'],
+  ['ffi::sym', 'reads or copies within the call; keeps nothing'],
+  ['fs::append_text', 'reads or copies within the call; keeps nothing'],
+  ['fs::basename', 'reads or copies within the call; keeps nothing'],
+  ['fs::create_dir', 'reads or copies within the call; keeps nothing'],
+  ['fs::create_dir_all', 'reads or copies within the call; keeps nothing'],
+  ['fs::dirname', 'reads or copies within the call; keeps nothing'],
+  ['fs::exists', 'reads or copies within the call; keeps nothing'],
+  ['fs::is_dir', 'reads or copies within the call; keeps nothing'],
+  ['fs::is_file', 'reads or copies within the call; keeps nothing'],
+  ['fs::join', 'reads or copies within the call; keeps nothing'],
+  ['fs::list_dir', 'reads or copies within the call; keeps nothing'],
+  ['fs::read_bytes', 'reads or copies within the call; keeps nothing'],
+  ['fs::read_range', 'reads or copies within the call; keeps nothing'],
+  ['fs::read_text', 'reads or copies within the call; keeps nothing'],
+  ['fs::remove_dir', 'reads or copies within the call; keeps nothing'],
+  ['fs::remove_file', 'reads or copies within the call; keeps nothing'],
+  ['fs::rename', 'reads or copies within the call; keeps nothing'],
+  ['fs::size', 'reads or copies within the call; keeps nothing'],
+  ['fs::write_bytes', 'reads or copies within the call; keeps nothing'],
+  ['fs::write_text', 'reads or copies within the call; keeps nothing'],
+  ['io::eprint', 'reads or copies within the call; keeps nothing'],
+  ['io::eprint_line', 'reads or copies within the call; keeps nothing'],
+  ['io::print', 'reads or copies within the call; keeps nothing'],
+  ['io::print_line', 'reads or copies within the call; keeps nothing'],
+  ['json::get', 'reads or copies within the call; keeps nothing'],
+  ['json::parse', 'reads or copies within the call; keeps nothing'],
+  ['math::decimal_div', 'reads or copies within the call; keeps nothing'],
+  ['math::decimal_parse', 'reads or copies within the call; keeps nothing'],
+  ['math::decimal_rescale', 'reads or copies within the call; keeps nothing'],
+  ['math::round_dec', 'reads or copies within the call; keeps nothing'],
+  ['net::_fetch_raw', 'reads or copies within the call; keeps nothing'],
+  ['net::dns_resolve', 'reads or copies within the call; keeps nothing'],
+  ['net::http_get', 'reads or copies within the call; keeps nothing'],
+  ['net::http_get_ms', 'reads or copies within the call; keeps nothing'],
+  ['net::http_post', 'reads or copies within the call; keeps nothing'],
+  ['net::http_post_ms', 'reads or copies within the call; keeps nothing'],
+  ['net::https_get', 'reads or copies within the call; keeps nothing'],
+  ['net::https_get_ms', 'reads or copies within the call; keeps nothing'],
+  ['net::tcp_connect', 'reads or copies within the call; keeps nothing'],
+  ['net::ws_connect', 'reads or copies within the call; keeps nothing'],
+  ['net::ws_send_text', 'reads or copies within the call; keeps nothing'],
+  ['os::env', 'reads or copies within the call; keeps nothing'],
+  ['path::components', 'reads or copies within the call; keeps nothing'],
+  ['path::extension', 'reads or copies within the call; keeps nothing'],
+  ['path::file_name', 'reads or copies within the call; keeps nothing'],
+  ['path::is_absolute', 'reads or copies within the call; keeps nothing'],
+  ['path::normalize', 'reads or copies within the call; keeps nothing'],
+  ['path::parent', 'reads or copies within the call; keeps nothing'],
+  ['path::stem', 'reads or copies within the call; keeps nothing'],
+  ['path::with_extension', 'reads or copies within the call; keeps nothing'],
+  ['sql::bind_text', 'reads or copies within the call; keeps nothing'],
+  ['sql::exec', 'reads or copies within the call; keeps nothing'],
+  ['sql::open', 'reads or copies within the call; keeps nothing'],
+  ['sql::prepare', 'reads or copies within the call; keeps nothing'],
+  ['string::byte_len', 'reads or copies within the call; keeps nothing'],
+  ['string::char_len', 'reads or copies within the call; keeps nothing'],
+  ['string::chars', 'reads or copies within the call; keeps nothing'],
+  ['string::compare', 'reads or copies within the call; keeps nothing'],
+  ['string::contains', 'reads or copies within the call; keeps nothing'],
+  ['string::count', 'reads or copies within the call; keeps nothing'],
+  ['string::ends_with', 'reads or copies within the call; keeps nothing'],
+  ['string::find', 'reads or copies within the call; keeps nothing'],
+  ['string::has_control_chars', 'reads or copies within the call; keeps nothing'],
+  ['string::insert', 'reads or copies within the call; keeps nothing'],
+  ['string::is_alphabetic', 'reads or copies within the call; keeps nothing'],
+  ['string::is_alphanumeric', 'reads or copies within the call; keeps nothing'],
+  ['string::is_ascii', 'reads or copies within the call; keeps nothing'],
+  ['string::is_digit', 'reads or copies within the call; keeps nothing'],
+  ['string::is_empty', 'reads or copies within the call; keeps nothing'],
+  ['string::is_lowercase', 'reads or copies within the call; keeps nothing'],
+  ['string::is_numeric_text', 'reads or copies within the call; keeps nothing'],
+  ['string::is_punctuation', 'reads or copies within the call; keeps nothing'],
+  ['string::is_uppercase', 'reads or copies within the call; keeps nothing'],
+  ['string::is_valid_identifier', 'reads or copies within the call; keeps nothing'],
+  ['string::is_whitespace', 'reads or copies within the call; keeps nothing'],
+  ['string::join', 'reads or copies within the call; keeps nothing'],
+  ['string::lines', 'reads or copies within the call; keeps nothing'],
+  ['string::max_len_ok', 'reads or copies within the call; keeps nothing'],
+  ['string::pad_left', 'reads or copies within the call; keeps nothing'],
+  ['string::pad_right', 'reads or copies within the call; keeps nothing'],
+  ['string::parse_float', 'reads or copies within the call; keeps nothing'],
+  ['string::parse_int', 'reads or copies within the call; keeps nothing'],
+  ['string::remove', 'reads or copies within the call; keeps nothing'],
+  ['string::repeat', 'reads or copies within the call; keeps nothing'],
+  ['string::replace', 'reads or copies within the call; keeps nothing'],
+  ['string::replace_all', 'reads or copies within the call; keeps nothing'],
+  ['string::reverse', 'reads or copies within the call; keeps nothing'],
+  ['string::rfind', 'reads or copies within the call; keeps nothing'],
+  ['string::slice', 'reads or copies within the call; keeps nothing'],
+  ['string::split', 'reads or copies within the call; keeps nothing'],
+  ['string::split_whitespace', 'reads or copies within the call; keeps nothing'],
+  ['string::starts_with', 'reads or copies within the call; keeps nothing'],
+  ['string::to_lower', 'reads or copies within the call; keeps nothing'],
+  ['string::to_upper', 'reads or copies within the call; keeps nothing'],
+  ['string::trim', 'reads or copies within the call; keeps nothing'],
+  ['string::trim_end', 'reads or copies within the call; keeps nothing'],
+  ['string::trim_matches', 'reads or copies within the call; keeps nothing'],
+  ['string::trim_start', 'reads or copies within the call; keeps nothing'],
+  ['testing::check', 'reads or copies within the call; keeps nothing'],
+  ['testing::eq_bool', 'reads or copies within the call; keeps nothing'],
+  ['testing::eq_bytes', 'reads or copies within the call; keeps nothing'],
+  ['testing::eq_decimal', 'reads or copies within the call; keeps nothing'],
+  ['testing::eq_int', 'reads or copies within the call; keeps nothing'],
+  ['testing::eq_string', 'reads or copies within the call; keeps nothing'],
+  ['testing::fail', 'reads or copies within the call; keeps nothing'],
+  ['testing::require', 'reads or copies within the call; keeps nothing'],
+  ['text::shape', 'reads or copies within the call; keeps nothing'],
+  ['time::parse_iso', 'reads or copies within the call; keeps nothing'],
+]);
+export const STRING_ARG_MAY_RETAIN = new Map([
+  ['collections::map_set', 'may store the pointer or hand it back'],
+  ['collections::set_add', 'may store the pointer or hand it back'],
+  ['json::str', 'may store the pointer or hand it back'],
+  ['testing::eq', 'may store the pointer or hand it back'],
+]);
 // Natives whose result is a bytes block allocated for that call alone, so an argument-position
 // temporary can be freed by whoever consumed it. binary::copy is NOT here: it returns its argument,
 // so freeing the argument would leave the result pointing at a freed block.
@@ -2066,6 +2210,89 @@ function resultReturnsFresh(g, fnDecl, depth = 0) {
   };
   walk(fnDecl.body);
   return ok && seen > 0;
+}
+
+// ---- strings whose block this frame owns ------------------------------------------------
+// Natives whose result is a string block allocated for that call alone.
+const FRESH_STRING_NATIVES = new Set([
+  'ruu_std_str_new', 'ruu_std_str_repeat', 'ruu_std_str_join', 'ruu_std_str_reverse',
+  'ruu_std_str_to_upper', 'ruu_std_str_to_lower',
+]);
+
+function isFreshStringCall(g, n, depth = 0, seen = null) {
+  if (!n || depth > 6) return false;
+  if (n.type === 'Block') return n.tail ? isFreshStringCall(g, n.tail, depth + 1, seen) : false;
+  if (n.type !== 'Call' || !n.callee || n.callee.type !== 'Path' || !Array.isArray(n.callee.segments)) return false;
+  const nat = STD_NATIVES[n.callee.segments.join('::')];
+  if (nat) return nat.ret === 'ptr' && FRESH_STRING_NATIVES.has(nat.c);
+  return stringReturnsFresh(g, g.fnByName?.get(qkey(g, n.callee.segments)), depth + 1, seen);
+}
+
+// A local that always holds a string block this frame built: its initializer is a fresh-string
+// call, and every assignment to it is a concatenation, which allocates a block of its own. So
+// whatever the name points at was built here and no other name can reach it. Fail-closed: a bare
+// assignment, a closure that touches it, a field or index store, or any other initializer vetoes.
+function stringLocalOwned(g, fnDecl, name, depth = 0, seen = null) {
+  if (!fnDecl || !fnDecl.body || fnDecl.body.type !== 'Block') return false;
+  let init = false, assigns = 0, ok = true;
+  const isP = (n) => n && n.type === 'Path' && n.segments?.length === 1 && n.segments[0] === name;
+  const walk = (n, isInitNode) => {
+    if (!ok || !n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) walk(x, false); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') { if (mentionsName(name, n)) ok = false; return; }
+    if (n.type === 'Let' && n.name === name) {
+      init = true;
+      if (!isFreshStringCall(g, n.init, depth + 1, seen)) ok = false;
+      return;
+    }
+    if (n.type === 'Assign' && isP(n.target)) {
+      assigns++;
+      const v = n.value;
+      // `s = s + x` and `s = x + s` both concatenate, and a concatenation allocates.
+      if (!(v && v.type === 'Binary' && v.op === '+')) ok = false;
+      return;
+    }
+    if (n.type === 'Assign' && mentionsName(name, n.target)) { ok = false; return; }
+    if (n.type === 'Index' && isP(n.object)) { ok = false; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v, false);
+    }
+  };
+  walk(fnDecl.body, false);
+  return ok && init;
+}
+
+// A function that hands back a string block it built on every path: every return is a fresh-string
+// call, or a local stringLocalOwned proved always holds a block this frame built. Fail-closed: no
+// return at all, a return of a parameter, a literal, a field, or a borrow all veto.
+function stringReturnsFresh(g, fnDecl, depth = 0, seenSet = null) {
+  if (!fnDecl || depth > 6 || fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return false;
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return false;
+  // A cycle in the call graph is a refusal, not a recursion: two functions that each hand back the
+  // other's result build nothing on their own.
+  const seen = seenSet ?? new Set();
+  if (seen.has(fnDecl)) return false;
+  seen.add(fnDecl);
+  let n0 = 0, ok = true;
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return;
+    if (n.type === 'Return') {
+      n0++;
+      const v = n.value;
+      if (v && v.type === 'Path' && v.segments?.length === 1 && stringLocalOwned(g, fnDecl, v.segments[0], depth, seen)) return;
+      if (!isFreshStringCall(g, v, depth + 1, seen)) ok = false;
+      return;
+    }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  return ok && n0 > 0;
 }
 
 function onlyPlainReads(name, nodes) {
@@ -2406,6 +2633,7 @@ const STD_NATIVES = {
   'collections::set_is_subset': { c: 'ruu_std_set_is_subset', args: ['ptr', 'ptr'], ret: 'bool' },
   'string::join': { c: 'ruu_std_str_join', args: ['ptr', 'ptr'], ret: 'ptr' },
   'string::repeat': { c: 'ruu_std_str_repeat', args: ['ptr', 'i64'], ret: 'ptr', loc: true },
+  'string::new': { c: 'ruu_std_str_new', args: [], ret: 'ptr', loc: true },
   'string::reverse': { c: 'ruu_std_str_reverse', args: ['ptr'], ret: 'ptr' },
   'string::find': { c: 'ruu_std_str_find', args: ['ptr', 'ptr'], ret: 'ptr' },
   'string::rfind': { c: 'ruu_std_str_rfind', args: ['ptr', 'ptr'], ret: 'ptr' },
@@ -4323,6 +4551,7 @@ class Generator {
       'declare ptr @ruu_rt_concat(ptr, ptr)',
       'declare void @ruu_rt_free(ptr)',
       'declare void @ruu_rt_bytes_free(ptr)',
+      'declare void @ruu_rt_string_free(ptr)',
       'declare ptr @ruu_rt_append_local(ptr, ptr, ptr)',
       'declare void @ruu_rt_share_local(ptr)',
       'declare i32 @ruu_rt_streq(ptr, ptr)',
@@ -5687,6 +5916,13 @@ class FnGen {
         else if (pv) st.freeVecAtEnd = (assignsFreshVecOnly(this.g, st.name, scopeR, false) || !assignsName(st.name, scopeR)) && onlyVecSafe(st.name, scopeR, false, this.g);
         // A let bound to a call that builds a bytes block: the block is this frame's, so it is freed
         // at the end of the block unless the binding lets it out.
+        // A let bound to a call whose every return path builds a fresh string: this frame owns the
+        // block, so it is freed at the end of the enclosing lexical scope unless the binding lets it
+        // out. onlyBytesReads is the same walk for a string local: every use a read or an argument
+        // to a callee that provably keeps nothing (bytesArgReadOnly, transitive and fail-closed).
+        if (stringReturnsFresh(this.g, this.g.fnByName?.get(qkey(this.g, st.init.callee.segments)))
+          && !assignsName(st.name, tail ? [rest, tail] : rest)
+          && onlyBytesReads(this.g, st.name, tail ? [rest, tail] : rest)) st.freeStringAtEnd = true;
         if (!pv && freshBytesReturn(this.g, this.g.fnByName?.get(qkey(this.g, st.init.callee.segments)), 0, st.init.callee.segments)
           && !assignsName(st.name, tail ? [rest, tail] : rest)
           && onlyBytesReads(this.g, st.name, tail ? [rest, tail] : rest)) st.freeBytesAtEnd = true;
@@ -5865,7 +6101,7 @@ class FnGen {
   // element goes through that struct's own deep free.
   freeCallText(f, ptrText) {
     if (f.dfree) return `call void @ruu_rt_vec_free_deep_fn(ptr ${ptrText}, ptr @${this.g.dfreeName(f.dfree)})`;
-    return `call void @${f.elems ? 'ruu_rt_vec_free_elems' : f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : f.bytes ? 'ruu_rt_bytes_free' : 'ruu_rt_free'}(ptr ${ptrText})`;
+    return `call void @${f.elems ? 'ruu_rt_vec_free_elems' : f.deep ? 'ruu_rt_vec_free_deep' : f.vec ? 'ruu_rt_vec_free' : f.bytes ? 'ruu_rt_bytes_free' : f.str ? 'ruu_rt_string_free' : 'ruu_rt_free'}(ptr ${ptrText})`;
   }
 
   emitExitFrees(downTo) {
@@ -6121,6 +6357,7 @@ class FnGen {
         if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
         else if (s.freeVecAtEnd && s.init && v.freshVecLet && !s.shield) { this.frees().push({ name: s.name, vec: true, borrowCleared: true }); this.markOwnedFree(s.name, 'vec'); }
         else if (s.freeBytesAtEnd && s.init && v.lty === 'ptr' && !s.shield) { this.frees().push({ name: s.name, bytes: true, borrowCleared: true }); this.markOwnedFree(s.name, 'bytes'); }
+        else if (s.freeStringAtEnd && s.init && v.lty === 'ptr' && !s.shield) { this.frees().push({ name: s.name, str: true, borrowCleared: true }); this.markOwnedFree(s.name, 'str'); }
         else if (s.freeVecDeepAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, deep: true });
         else if (s.freeVecElemsAtEnd && s.init && v.freshVecLet && !s.shield) { this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true }); this.markOwnedFree(s.name, 'elems'); }
         else if (s.freeVecDeepElemAtEnd && s.init && v.freshVecLet && !s.shield) { this.frees().push({ name: s.name, vec: true, dfree: s.freeVecDeepElemAtEnd, borrowCleared: true }); this.markOwnedFree(s.name, 'dfree:' + s.freeVecDeepElemAtEnd); }
@@ -6586,6 +6823,7 @@ class FnGen {
       this.ins(`  ${oldv} = load ptr, ptr ${p.addr}`);
       if (String(slot.ownedFree).startsWith('dfree:')) this.ins(`  ${this.freeCallText({ dfree: String(slot.ownedFree).slice(6) }, oldv)}`);
       else if (slot.ownedFree === 'bytes') this.ins(`  call void @ruu_rt_bytes_free(ptr ${oldv})`);
+      else if (slot.ownedFree === 'str') this.ins(`  call void @ruu_rt_string_free(ptr ${oldv})`);
       else this.ins(`  call void @${slot.ownedFree === 'elems' ? 'ruu_rt_vec_free_elems' : 'ruu_rt_vec_free'}(ptr ${oldv})`);
     }
     if (op !== '=') {
@@ -10636,6 +10874,10 @@ void ruu_rt_free(void* p) { free(p); }
 // A bytes value is one block: an 8-byte length, then the data. One free for the kind, used by the
 // lowering's bytes rule; nothing else frees a bytes value.
 void ruu_rt_bytes_free(void* p) { free(p); }
+// Frees a string block that a local owns and nothing else can reach. One central free per kind:
+// emitted only for a let bound to a call whose every return path builds a fresh string
+// (stringReturnsFresh in this file), and only when the binding lets nothing out.
+void ruu_rt_string_free(char* s) { if (s) free(s); }
 char* ruu_rt_concat(const char* a, const char* b) {
   size_t na = strlen(a), nb = strlen(b);
   char* out = (char*)malloc(na + nb + 1);
@@ -12486,6 +12728,15 @@ double ruu_std_pow_float(double b, double e, const char* file, int32_t line, int
 double ruu_std_sqrt_float(double v, const char* file, int32_t line, int32_t col) {
   if (!isfinite(v) || v < 0) std_value_trap(file, line, col, "math::sqrt_float: sqrt_float needs a non-negative finite float64 (std::bad_arg)");
   return __builtin_sqrt(v);
+}
+// An empty string whose block the caller owns, on every path. Not a trick to reach an allocator:
+// a builder that returns a string has to hand back a block the caller can release, and a literal
+// hands back nothing to release, so the empty case has to allocate like the others. The contract
+// is uniform ownership, and tests/leak_string_rule.test.js fails if this stops allocating.
+char* ruu_std_str_new(const char* file, int32_t line, int32_t col) {
+  char* out = (char*)ruu_rt_alloc(1);
+  out[0] = 0;
+  return out;
 }
 char* ruu_std_str_repeat(const char* s, int64_t k, const char* file, int32_t line, int32_t col) {
   size_t len = strlen(s);

@@ -1,0 +1,15 @@
+// NEGATIVE: the callee hands its own parameter back, so the block the caller would free is the one
+// the callee's result also points at. A return of a parameter is never a fresh block.
+fn mk(n: int64) -> string {
+  var s = string::new();
+  var i: int64 = 0;
+  while i < n { s = s + "x"; i += 1; }
+  return s;
+}
+fn ident(s: string) -> string { return s; }
+fn main() {
+  var i: int64 = 0;
+  var t: int64 = 0;
+  while i < 100 { let e = mk(1); let u = ident(e); t += len(u) as int64; i += 1; }
+  print(to_string(t));
+}

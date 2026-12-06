@@ -1,0 +1,15 @@
+// NEGATIVE: the binding is handed to a callee that stores it. The callee-body walk sees the push
+// and refuses, so the caller keeps the block.
+fn mk(n: int64) -> string {
+  var s = string::new();
+  var i: int64 = 0;
+  while i < n { s = s + "x"; i += 1; }
+  return s;
+}
+fn keep(s: string, out: &mut Vec<string>) { out.push(s); }
+fn main() {
+  var i: int64 = 0;
+  var v: Vec<string> = Vec::new();
+  while i < 100 { let e = mk(1); keep(e, &mut v); i += 1; }
+  print(to_string(v.len()));
+}

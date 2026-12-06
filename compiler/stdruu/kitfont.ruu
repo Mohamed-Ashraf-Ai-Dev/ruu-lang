@@ -144,7 +144,11 @@ fn chain_of(k: &FontKit) -> Vec<ttf::Font> {
 // The substring covering codepoints [a, b), rebuilt as a string so it can be shaped on its own:
 // two characters in different fonts are two shaping runs, and kerning does not cross the boundary.
 fn run_text(cps: &Vec<int64>, a: int64, b: int64) -> string {
-  var s = "";
+  // string::new, not "": every path out of this function hands back a block the caller owns, so a
+  // caller can release it. A literal would make the empty run hand back nothing to release, and the
+  // rule that frees the result refuses that shape rather than guess. tests/leak_string_rule.test.js
+  // fails if this line goes back to a literal.
+  var s = string::new();
   var i = a;
   while i < b { s = s + arabic::char_string(cps[i as uint64]); i += 1; }
   return s;

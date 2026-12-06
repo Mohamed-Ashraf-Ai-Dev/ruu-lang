@@ -1,0 +1,15 @@
+// The appending path of the same builder. The returned block is freed at the caller's scope end;
+// what stays is the initial buffer string::new handed to the first append, which append_local
+// replaces without freeing it. One block of one byte per call, pinned by the test.
+fn mk(n: int64) -> string {
+  var s = string::new();
+  var i: int64 = 0;
+  while i < n { s = s + "x"; i += 1; }
+  return s;
+}
+fn main() {
+  var i: int64 = 0;
+  var t: int64 = 0;
+  while i < 100 { let e = mk(1); t += len(e) as int64; i += 1; }
+  print(to_string(t));
+}

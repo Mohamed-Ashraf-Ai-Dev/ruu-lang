@@ -1,0 +1,12 @@
+// NEGATIVE: the callee has one return that is a literal. Not every path builds a block, so the
+// callee proof refuses and the caller frees nothing.
+fn pick(n: int64) -> string {
+  if n > 0 { return string::repeat("y", 1); }
+  return "";
+}
+fn main() {
+  var i: int64 = 0;
+  var t: int64 = 0;
+  while i < 100 { let e = pick(1); t += len(e) as int64; i += 1; }
+  print(to_string(t));
+}

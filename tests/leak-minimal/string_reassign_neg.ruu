@@ -1,0 +1,14 @@
+// NEGATIVE: the binding is reassigned to a literal, so the block the call built is no longer what
+// the name holds and the rule must decline. Growth with the iteration count is the pass.
+fn mk(n: int64) -> string {
+  var s = string::new();
+  var i: int64 = 0;
+  while i < n { s = s + "x"; i += 1; }
+  return s;
+}
+fn main() {
+  var i: int64 = 0;
+  var t: int64 = 0;
+  while i < 100 { var e = mk(1); e = "lit"; t += len(e) as int64; i += 1; }
+  print(to_string(t));
+}

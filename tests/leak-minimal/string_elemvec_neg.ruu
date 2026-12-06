@@ -1,0 +1,15 @@
+// NEGATIVE: the binding is pushed into a Vec, which keeps the pointer past the scope. The free must
+// not fire, or the Vec would hold a dangling block.
+fn mk(n: int64) -> string {
+  var s = string::new();
+  var i: int64 = 0;
+  while i < n { s = s + "x"; i += 1; }
+  return s;
+}
+fn main() {
+  var i: int64 = 0;
+  var t: int64 = 0;
+  var v: Vec<string> = Vec::new();
+  while i < 100 { let e = mk(1); v.push(e); t += len(e) as int64; i += 1; }
+  print(to_string(t) + to_string(v.len()));
+}

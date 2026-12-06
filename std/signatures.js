@@ -209,6 +209,7 @@ export const SIGNATURES = {
   'string::to_upper': { params: ['string'], ret: 'string' },
   'string::to_lower': { params: ['string'], ret: 'string' },
   'string::repeat': { params: ['string', 'uint32'], ret: 'string' },
+  'string::new': { params: [], ret: 'string' },
   'string::slice': { params: ['string', 'uint64', 'uint64'], ret: 'Result<string>' },
   'string::char_len': { params: ['string'], ret: 'uint64' },
   'string::byte_len': { params: ['string'], ret: 'uint64' },
