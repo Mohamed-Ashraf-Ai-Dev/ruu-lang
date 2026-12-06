@@ -51,7 +51,11 @@ test('a device where everything works: every assertion passes, exit 0', () => {
   assert.match(r.out, /^PASS: no write-before-the-files-directory warning/m);
   assert.match(r.out, /^PASS: main\(\) ran once \(boot=1\)$/m);
   assert.match(r.out, /^PASS: rotation to landscape reported a new size/m);
-  assert.match(r.out, /^PASS: the program was not restarted by the rotation/m);
+  // The line the script actually prints. It used to assert "the program was not restarted by the
+  // rotation", which no run of the script has ever printed - the script says the rotation did not
+  // restart the program, and names the boot value it compared. Asserting a message that does not
+  // exist is a test that cannot fail for the reason it claims to test.
+  assert.match(r.out, /^PASS: the rotation did not restart the program \(boot=1 before and after\)$/m);
   assert.match(r.out, /^PASS: same process after the rotation/m);
   assert.match(r.out, /^PASS: rotating back reported portrait again/m);
   assert.match(r.out, /^PASS: the pointer path delivered events/m);
