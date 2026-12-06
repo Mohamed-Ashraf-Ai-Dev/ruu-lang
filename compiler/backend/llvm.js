@@ -1123,6 +1123,19 @@ function freshStructReturn0(g, fnDecl, depth = 0) {
     // were computed values, which is most of them.
     let info = null;
     try { info = g.structInfo(r.ty.name); } catch { info = null; }
+    // Two fields bound from the same local would be freed twice by the caller.
+    {
+      const used = new Set();
+      for (const f of fs) {
+        if (f.value?.type !== 'Path' || f.value.segments?.length !== 1) continue;
+        const ft0 = f.value.ty;
+        const r0 = String(typeName(ft0) ?? ft0?.name ?? '');
+        if (!/^Vec</.test(r0)) continue; // a scalar read twice is a copy; only an aggregate can be freed twice
+        const nm = f.value.segments[0];
+        if (used.has(nm)) return null;
+        used.add(nm);
+      }
+    }
     for (const f of fs) {
       // The struct definition's field type can be unresolved in this pass, so fall back to the
       // literal value's own resolved type: a field with no type at all then stays non-scalar.
@@ -4945,9 +4958,12 @@ class FnGen {
           st.freeStructAtEnd = true;
           // The proof's literal fields when every return was a literal; otherwise the struct
           // definition's, which the returned-local proof has already shown are all owned.
-          st.freeStructFields = proof.litFields
-            ? ownedStructFieldFrees(this.g, proof.tyName, proof.litFields, st.name, scope2, bc2)
-            : ownedStructFieldFreesFromType(this.g, proof.tyName, st.name, scope2, bc2);
+          // Always from the type: freshStructReturn has proved every aggregate field of every
+          // returned literal is owned (a Vec::new() in the literal, or a local Vec bound once to
+          // Vec::new() and used by no other field), so the caller owns each Vec field's header and
+          // buffer too. Reading the fields off the literal instead skipped a field bound from a
+          // local, and freed only the struct's own 16-byte block.
+          st.freeStructFields = ownedStructFieldFreesFromType(this.g, proof.tyName, st.name, scope2, bc2);
           // Every borrow of this local was just proven non-retaining, so the exit-free emitters'
           // borrowedLocals skip no longer applies to it.
           this.borrowedLocals?.delete(st.name);
