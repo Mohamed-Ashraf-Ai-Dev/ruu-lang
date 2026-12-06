@@ -73,11 +73,11 @@ Measured per call on four fixtures, with a scalar-only control that is flat: a s
 field costs 2.00 blocks and the field's whole buffer plus 24 bytes - 2,097,176.00 B for the 360x640
 canvas, because its buffer is 2 MiB.
 
-This is not a defect that only bites someone writing their own code: 25 sites in the tree return a
+This is not a defect that only bites someone writing their own code: 21 places in the tree return a
 struct literal with a string field from inside the function. 16 of them are in `compiler/stdruu` -
-the kit, scene, touch, ui and web modules - 3 are in the examples, 2 are in the test tree, and 4 are
-elsewhere in the tree. Which of those runs per frame has not been measured, so no per-frame figure is
-claimed here; the per-call cost and the count of sites are the two numbers that exist.
+the kit, scene, touch, ui and web modules - 3 are in the examples, and 2 are in the test tree. Which
+of those runs per frame has not been measured, so no per-frame figure is claimed here; the per-call
+cost and the count of sites are the two numbers that exist.
 
 This is not fixed in this release. The fix is a compiler change and it comes after it.
 
