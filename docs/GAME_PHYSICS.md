@@ -45,16 +45,28 @@ fn main() {
   `dt` change the whole world's trajectory. Beyond eight substeps the step is clamped, and the
   A body past seven extents per reference step does not raise the world's count: it is stopped by
   the swept AABB and the speculative contact it generates, which is what actually prevents
-  tunnelling (measured to 20,000 px/s against a 0.1 thick wall, 667 of the bullet's own extents per
-  step). `capped_steps(&w)` counts the steps where a body relied on that rather than on substeps,
-  so the state is visible. The point of keeping such a body out of the count is that one bullet
-  must not make every other body in the world take eight substeps: that would cost the whole world
-  for one body and change everyone else's numbers.
+  tunnelling (measured to 20,000 px/s against a 0.1 thick wall, 667 of the fast body's own extents
+  per step). `capped_steps(&w)` counts the steps where a body relied on that rather than on
+  substeps, so the state is visible. The point of keeping such a body out of the count is that one
+  very fast body must not make every other body in the world take eight substeps: that would cost
+  the whole world for one body and change everyone else's numbers. There is nothing to switch on:
+  every body gets the swept box and the speculative contact.
 - Sleeping: an island sleeps when every body in it has been slow for `sleep_time`, and wakes on
   contact, impulse or a setter.
 - Fixed timestep: `step_frame(elapsed)` accumulates and runs whole `fixed_dt` steps, capped at
   `max_steps` (8 by default) so a long frame cannot spiral. `alpha()` is the leftover fraction for
   drawing.
+- Queries: `raycast(&w, ox, oy, dx, dy)` takes a finite segment and returns the nearest shape it
+  meets - body id, world hit point, surface normal and the fraction along the segment - or nothing,
+  with `no_ray()` as the value a `??` fallback gives. The broadphase is the segment against each
+  body's box (`collide::segment_aabb`), and a body whose box the ray enters later than the best hit
+  so far is skipped before any per-edge work. A ray that starts inside a shape does not report it,
+  and static, kinematic and sleeping bodies are all hittable. It is a query against the shapes
+  where the last step left them: it does not sweep, so a body moving fast within a step is still
+  where that step put it. Cost on a 400-body field, 2,000 rays, 878 hits: js 281 us per ray, llvm
+  35 us, wasm 37 us, which is 0.70 / 0.087 / 0.091 us per body tested. The first version of the
+  scan bound each body to a local, and a struct binding is a heap copy: that cost 2.14 ms per ray
+  on js. Reading body fields one at a time took it to 0.28 ms, 7.6x.
 - Introspection: `pair_count`, `pair_a`, `pair_b`, `pair_points`, `pair_normal_x/y`,
   `pair_point_x/y`, `pair_sep`, `pair_normal_impulse`, `contact_points`, `touching`,
   `contact_normal_x/y`. This is what the tests assert on.
@@ -177,13 +189,15 @@ Seven things a game needs from a 2D physics library, and where this one stands o
 | narrowphase | exists | `man_circle_circle`, `man_poly_circle`, `man_poly_poly`; two contact points per manifold, one speculative point when the shapes are separated, a stable contact id per point for warm starting |
 | solver | exists, with a measured cost limit | sequential impulse with warm starting, restitution, friction, a position pass, per-island adaptive velocity iterations, and island sleeping. The 36-body cliff above is the cost limit |
 | joints | exists | distance, revolute, prismatic and weld, with limits and motors, solved in both the velocity and position passes |
-| CCD | partial - speculative contacts, no time of impact | fast bodies are caught by swept AABBs and speculative contacts, plus up to 8 substeps. Measured: a 0.05-radius circle against a 0.1-thick static wall stops dead at every speed tested to 100,000 units/s (1,667 units per step, 33,333 of its own radii). With the swept AABB disabled the same probe tunnels at the lowest speed tested, 100 units/s, so the mechanism is what is doing the work. There is no time-of-impact solver, no rotation-aware sweep, and `set_bullet` stores a flag nothing reads |
+| CCD | partial - speculative contacts, no time of impact | fast bodies are caught by swept AABBs and speculative contacts, plus up to 8 substeps. Measured: a 0.05-radius circle against a 0.1-thick static wall stops dead at every speed tested to 100,000 units/s (1,667 units per step, 33,333 of its own radii). With the swept AABB disabled the same probe tunnels at the lowest speed tested, 100 units/s, so the mechanism is what is doing the work. There is no time-of-impact solver and no rotation-aware sweep |
+| queries | exists | `raycast` returns the nearest shape along a segment with its body, point, normal and fraction; box-rejected before any per-edge work. Measured: 15 checks, a wall hit at fraction 0.49375, a gap miss with a plug-in-the-gap control that hits, a rotated box hit at its rotated corner (-sqrt(2)), a ray that starts inside a shape reporting nothing, a ray every step leaving the world bit-identical to one never probed. 0.70 us per body tested on js, 0.087 on llvm |
 | determinism | exists | pairs in ascending id order, contact points in a fixed order, trigonometry through `fmath` rather than the host libm, and every behaviour file compared byte for byte against the interpreter on js, llvm and wasm |
 
 The honest summary: a platformer or a top-down game with ordinary speeds is fully covered, including
-joints and sleeping. What is missing is true continuous collision - the swept contacts cover the
-common case and are measured to absurd speeds, but a game that needs exact time of impact, or a
-sweep that accounts for rotation, does not have it here.
+joints, sleeping and ray queries. What is missing is true continuous collision - the swept contacts
+cover the common case and are measured to absurd speeds, but a game that needs exact time of impact,
+or a sweep that accounts for rotation, does not have it here. `raycast` is a static query: it tests
+the shapes as the last step left them and does not sweep between steps.
 
 ## Tests
 
@@ -192,6 +206,9 @@ sweep that accounts for rotation, does not have it here.
 - `tests/game/physics_joints.ruu` - the four joint types, limits and motors.
 - `tests/game/physics_timestep.ruu` - a 5 s frame, a sustained 4 fps, frames that are never exactly
   one step, jittery frame lists, and determinism under a bad frame rate.
+- `tests/game/physics_raycast.ruu` - a ray at a wall, through a gap (and the same ray with the gap
+  plugged), a circle, nearest-wins, a segment too short, a ray starting inside a shape, a rotated
+  box, a ray from below, a sleeping body, a query that changes nothing, refused input.
 - `tests/game/physics_fuzz.ruu` - a 43-body pile stays finite, inside the walls and under the speed
   cap.
 - `tests/game_physics.test.js` - runs all of them on the interpreter and compares each backend's

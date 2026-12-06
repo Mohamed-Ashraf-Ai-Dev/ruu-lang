@@ -12,7 +12,7 @@ import { ROOT, RUU, HAVE_ZIG, tmp, clean, interp, built } from './_fourway.js';
 const dir = tmp();
 test.after(() => clean(dir));
 const P = (n) => join(ROOT, 'tests', 'game', n);
-const PROGS = ['physics_world.ruu', 'physics_joints.ruu', 'physics_timestep.ruu'];
+const PROGS = ['physics_world.ruu', 'physics_joints.ruu', 'physics_timestep.ruu', 'physics_raycast.ruu'];
 const skipNative = (backend) => backend !== 'js' && !HAVE_ZIG && 'RUU_ZIG is not set';
 
 for (const prog of PROGS) {
