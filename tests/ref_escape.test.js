@@ -66,3 +66,18 @@ test('a reference to a value declared outside the block is unaffected', () => {
   ok(main(A + 'let r = &a; { let b = Vec::from([2, 3]); print(to_string(b.len())); } print(to_string(r.len()));'));
   ok('fn f(r: &Vec<int32>) -> uint64 { var out = r; return out.len(); } ' + main(A + 'print(to_string(f(&a)));'));
 });
+
+test('a reference that arrives as a call result borrows the argument it was given', () => {
+  // The pass does not follow origins through a call, so `pick(&a, &b)` returns an untracked
+  // reference. The argument is in front of it, though, so the borrow is visible even when the
+  // result is not: storing it in an outer binding that outlives the block is the same E0707.
+  const pick = 'fn pick(a: &Vec<int64>, b: &Vec<int64>) -> &Vec<int64> { return b; }\n';
+  const body = 'let a: Vec<int64> = Vec::from([1]); var out = &a; ' +
+    '{ let b: Vec<int64> = Vec::from([2, 3]); out = pick(&a, &b); } print(to_string(out.len()));';
+  assert.deepEqual(codes(pick + main(body)), ['E0707']);
+  // Read inside the block, or a call whose arguments borrow only live values, stays clean.
+  ok(pick + main('let a: Vec<int64> = Vec::from([1]); var out = &a; ' +
+    '{ let b: Vec<int64> = Vec::from([2, 3]); out = pick(&a, &b); print(to_string(out.len())); }'));
+  ok(pick + main('let a: Vec<int64> = Vec::from([1]); let b: Vec<int64> = Vec::from([2, 3]); ' +
+    'var out = &a; out = pick(&a, &b); print(to_string(out.len()));'));
+});

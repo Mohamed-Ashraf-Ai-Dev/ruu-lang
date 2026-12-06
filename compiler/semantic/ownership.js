@@ -172,6 +172,26 @@ class Ownership {
 
   // Is some ancestor of this place gone? `b.items` moved makes `b` partly dead, but
   // reading `b.n` is still fine, so only prefixes count here.
+  // Was this name declared by the block that is running now, rather than by an enclosing one?
+  declaredInThisBlock(name) {
+    const start = this.blockStarts?.[this.blockStarts.length - 1];
+    const now = this.locals.get(name);
+    return !!(now && start && start.get(name) !== now);
+  }
+
+  // A reference that arrives as a call's result can borrow a value this block declared: the call
+  // returns one of its arguments, and the pass cannot follow origins through a call. The argument
+  // is right there, so the borrow is visible even when the result is not.
+  callBorrowsBlockLocal(value) {
+    if (!value || value.type !== 'Call') return null;
+    for (const arg of value.args ?? []) {
+      if (!arg || arg.type !== 'Borrow') continue;
+      const root = arg.operand?.type === 'Path' && arg.operand.segments.length === 1 ? arg.operand.segments[0] : null;
+      if (root && this.declaredInThisBlock(root)) return root;
+    }
+    return null;
+  }
+
   // The binding a place names, when that binding holds a reference that is dangling.
   danglingBinding(place) {
     const binding = this.locals.get(place.split('.')[0]);
@@ -287,6 +307,7 @@ class Ownership {
   // ---- blocks and statements ----
   block(b) {
     const savedLocals = this.locals;
+    (this.blockStarts ??= []).push(savedLocals);
     this.locals = new Map(savedLocals);
     const savedLast = this.lastUse;
     this.lastUse = this.lastUses(b);
@@ -337,6 +358,7 @@ class Ownership {
     }
     this.lastUse = savedLast;
     this.locals = savedLocals;
+    this.blockStarts.pop();
   }
 
   // Index of the last statement in this block that mentions each name.
@@ -466,6 +488,8 @@ class Ownership {
         if (binding.isRef) this.state.targets.set(binding, this.targets(s.init));
         if (carriesRef(t)) this.state.refs.set(binding, this.origins(s.init));
         if (carriesRef(t) && this.danglingValues.has(s.init)) this.state.dangling.set(binding, this.danglingValues.get(s.init));
+        const borrowedHere = carriesRef(t) ? this.callBorrowsBlockLocal(s.init) : null;
+        if (borrowedHere) this.state.refs.set(binding, new Set([...(this.state.refs.get(binding) ?? []), { place: borrowedHere, node: s.init }]));
         if (carriesTuple(t)) this.state.tuples.set(binding, this.tupleParts(s.init));
         this.ownBorrows(s.name, this.storedOrigins(binding));
         this.state.moved.delete(s.name);
@@ -844,6 +868,8 @@ class Ownership {
           if (binding?.isRef) this.state.targets.set(binding,this.targets(e.value));
           if (carriesRef(binding?.ty)) this.state.refs.set(binding, this.origins(e.value));
           if (carriesRef(binding?.ty) && this.danglingValues.has(e.value)) this.state.dangling.set(binding, this.danglingValues.get(e.value));
+          const borrowedHere = carriesRef(binding?.ty) ? this.callBorrowsBlockLocal(e.value) : null;
+          if (borrowedHere) this.state.refs.set(binding, new Set([...(this.state.refs.get(binding) ?? []), { place: borrowedHere, node: e.value }]));
           if (carriesTuple(binding?.ty)) this.state.tuples.set(binding, this.tupleParts(e.value));
           if (binding) this.ownBorrows(e.target.segments[0], this.storedOrigins(binding));
         }
