@@ -119,7 +119,7 @@ A deep link is written in `onCreate` before the program starts, so a program tha
 | `camera_capture(path)` | asks the camera app for one photo; the outcome arrives via `poll()` as `cam <path> <bytes>`, `cam canceled` or `cam failed <reason>` | `channel::camcap no_camera_app`, `needs_api29` |
 | `save_file(path, name, mime)` | copies a file into the gallery (`image/*`) or Downloads and returns its `content://` uri | `channel::save no_file`, `needs_api29` |
 | `share_file(path, name, mime)` | saves it, then shares that uri (the app's own file never leaves its directory) | same as `save_file` |
-| `record_start(path, max_ms)` / `record_stop()` | AAC `.m4a` recording; stop returns the byte count | `channel::rec perm_denied`, `busy`, `not_recording` |
+| `record_start(path, max_ms)` / `record_stop()` | AAC `.m4a` recording; stop returns the byte count. A relative path is in the app's own files directory, so `rec.m4a` and `files/rec.m4a` both mean that directory, and an absolute path is used as given | `channel::rec perm_denied`, `busy`, `not_recording`, `bad_path` |
 
 Cost of one call, measured. The client writes `chan_req.txt`, then polls `chan_resp.txt` every
 3 ms, looking once before its first sleep, and gives up when the caller's wait runs out (a wedged

@@ -5,6 +5,12 @@
 // functions a program would call, prints one line per answer, and ends with "ruu-side ok" so the
 // device script can tell a program that ran from a program that never started.
 //
+// Every line goes out as it happens, and a numbered marker goes out before each call. This used to
+// buffer the whole report in a Vec and print it at the end, so a program that stopped for any reason
+// left no lines at all: "died at startup" and "hung at feature twelve" read the same, and a device
+// run with 32 failures had 24 of them reading "no line at all". A marker names the call the program
+// stopped in, and the line after it says how that call ended.
+//
 //   build:  ruu build android examples/bridge-device --package=dev.ruu.bdev --out=build
 import android;
 import channel;
@@ -14,54 +20,76 @@ fn ok(name: string, good: bool, detail: string) -> string {
   return "FAIL " + name + " " + detail;
 }
 
+// One report line, out now. On Android print is a logcat write per call, so nothing is buffered;
+// the flush is for the backends that do buffer stdout.
+fn say(line: string) {
+  print(line);
+  io::flush();
+}
+
+// The marker before a call. Numbered, so two calls to the same service are still told apart.
+fn step(name: string) {
+  print("bridge-device: step " + name);
+  io::flush();
+}
+
 fn main() {
-  var lines: Vec<string> = Vec::new();
-  lines.push("bridge-device: the Ruu side");
+  say("bridge-device: the Ruu side");
 
   // Scheduled work. 15 minutes is the platform minimum and 5 is refused before it reaches Java.
+  step("01 work_periodic");
   match channel::work_periodic("devtest-periodic", 15) {
-    Ok(_) => { lines.push(ok("work_periodic 15", true, "")); }
-    Err(e) => { lines.push(ok("work_periodic 15", false, core::error_message(e))); }
+    Ok(_) => { say(ok("work_periodic 15", true, "")); }
+    Err(e) => { say(ok("work_periodic 15", false, core::error_message(e))); }
   }
+  step("02 work_periodic");
   match channel::work_periodic("devtest-too-soon", 5) {
-    Ok(_) => { lines.push(ok("work_periodic 5 refused", false, "it was accepted")); }
-    Err(e) => { lines.push(ok("work_periodic 5 refused", true, core::error_code(e))); }
+    Ok(_) => { say(ok("work_periodic 5 refused", false, "it was accepted")); }
+    Err(e) => { say(ok("work_periodic 5 refused", true, core::error_code(e))); }
   }
+  step("03 work_enqueue");
   match channel::work_enqueue("devtest-once", 60000) {
-    Ok(_) => { lines.push(ok("work_enqueue", true, "")); }
-    Err(e) => { lines.push(ok("work_enqueue", false, core::error_message(e))); }
+    Ok(_) => { say(ok("work_enqueue", true, "")); }
+    Err(e) => { say(ok("work_enqueue", false, core::error_message(e))); }
   }
+  step("04 work_list");
   match channel::work_list() {
-    Ok(t) => { lines.push(ok("work_list", string::contains(t, "devtest"), t)); }
-    Err(e) => { lines.push(ok("work_list", false, core::error_message(e))); }
+    Ok(t) => { say(ok("work_list", string::contains(t, "devtest"), t)); }
+    Err(e) => { say(ok("work_list", false, core::error_message(e))); }
   }
+  step("05 work_cancel");
   match channel::work_cancel("devtest-once") {
-    Ok(_) => { lines.push(ok("work_cancel", true, "")); }
-    Err(e) => { lines.push(ok("work_cancel", false, core::error_message(e))); }
+    Ok(_) => { say(ok("work_cancel", true, "")); }
+    Err(e) => { say(ok("work_cancel", false, core::error_message(e))); }
   }
+  step("06 work_cancel");
   match channel::work_cancel("devtest-periodic") {
-    Ok(_) => { lines.push(ok("work_cancel periodic", true, "")); }
-    Err(e) => { lines.push(ok("work_cancel periodic", false, core::error_message(e))); }
+    Ok(_) => { say(ok("work_cancel periodic", true, "")); }
+    Err(e) => { say(ok("work_cancel periodic", false, core::error_message(e))); }
   }
 
   // Back: taken, then given back. No press is simulated here, only the switch.
+  step("07 back_take");
   match channel::back_take(true) {
-    Ok(_) => { lines.push(ok("back_take on", true, "")); }
-    Err(e) => { lines.push(ok("back_take on", false, core::error_message(e))); }
+    Ok(_) => { say(ok("back_take on", true, "")); }
+    Err(e) => { say(ok("back_take on", false, core::error_message(e))); }
   }
+  step("08 back_take");
   match channel::back_take(false) {
-    Ok(_) => { lines.push(ok("back_take off", true, "")); }
-    Err(e) => { lines.push(ok("back_take off", false, core::error_message(e))); }
+    Ok(_) => { say(ok("back_take off", true, "")); }
+    Err(e) => { say(ok("back_take off", false, core::error_message(e))); }
   }
 
   // The live camera: open, wait for a frame, pull it, take a still, close. The size comes back from
   // the reply rather than being assumed, because the device may not advertise the one we asked for.
+  step("09 camera_open");
   match channel::camera_open(320, 240) {
     Ok(t) => {
-      lines.push(ok("camera_open", true, t));
+      say(ok("camera_open", true, t));
       var waited: int64 = 0;
       var seqline = "";
       while waited < 6000 {
+        step("10 camera_seq");
         match channel::camera_seq() {
           Ok(s2) => { seqline = s2; if !string::contains(s2, " 0 ") { break; } }
           Err(e) => { seqline = core::error_message(e); break; }
@@ -69,34 +97,39 @@ fn main() {
         android::sleep_ms(200);
         waited += 200;
       }
-      lines.push(ok("camera_seq", string::contains(seqline, " ") && !string::contains(seqline, " 0 "), seqline));
+      say(ok("camera_seq", string::contains(seqline, " ") && !string::contains(seqline, " 0 "), seqline));
+      step("11 camera_grab");
       match channel::camera_grab("frame.rgba") {
-        Ok(g) => { lines.push(ok("camera_grab", true, g)); }
-        Err(e) => { lines.push(ok("camera_grab", false, core::error_message(e))); }
+        Ok(g) => { say(ok("camera_grab", true, g)); }
+        Err(e) => { say(ok("camera_grab", false, core::error_message(e))); }
       }
+      step("12 camera_still");
       match channel::camera_still("still.jpg") {
-        Ok(st) => { lines.push(ok("camera_still", true, st)); }
-        Err(e) => { lines.push(ok("camera_still", false, core::error_message(e))); }
+        Ok(st) => { say(ok("camera_still", true, st)); }
+        Err(e) => { say(ok("camera_still", false, core::error_message(e))); }
       }
+      step("13 camera_close");
       match channel::camera_close() {
-        Ok(_) => { lines.push(ok("camera_close", true, "")); }
-        Err(e) => { lines.push(ok("camera_close", false, core::error_message(e))); }
+        Ok(_) => { say(ok("camera_close", true, "")); }
+        Err(e) => { say(ok("camera_close", false, core::error_message(e))); }
       }
     }
     Err(e) => {
       // No permission, no camera, or the device is busy: one line that says which, not a crash.
-      lines.push(ok("camera_open", false, core::error_message(e)));
+      say(ok("camera_open", false, core::error_message(e)));
     }
   }
 
   // Sensors: watch accel at 10 Hz, wait for a sample, read it, stop. The same three calls cover
   // gyro, compass, light and proximity; accel is the one every phone has.
+  step("14 sensor_watch");
   match channel::sensor_watch("accel", 10) {
     Ok(name) => {
-      lines.push(ok("sensor_watch", true, name));
+      say(ok("sensor_watch", true, name));
       var sw: int64 = 0;
       var sample = "";
       while sw < 3000 {
+        step("15 sensor_read");
         match channel::sensor_read("accel") {
           Ok(v) => { sample = v; break; }
           Err(e) => { }
@@ -104,69 +137,74 @@ fn main() {
         android::sleep_ms(100);
         sw += 100;
       }
-      lines.push(ok("sensor_read", string::char_len(sample) > 0, sample));
+      say(ok("sensor_read", string::char_len(sample) > 0, sample));
+      step("16 sensor_stop");
       match channel::sensor_stop("accel") {
-        Ok(t2) => { lines.push(ok("sensor_stop", true, t2)); }
-        Err(e) => { lines.push(ok("sensor_stop", false, core::error_message(e))); }
+        Ok(t2) => { say(ok("sensor_stop", true, t2)); }
+        Err(e) => { say(ok("sensor_stop", false, core::error_message(e))); }
       }
     }
-    Err(e) => { lines.push(ok("sensor_watch", false, core::error_message(e))); }
+    Err(e) => { say(ok("sensor_watch", false, core::error_message(e))); }
   }
 
   // Screen flag on and off. Nothing to see in a headless run except that both answer.
+  step("17 screen_keep_on");
   match channel::screen_keep_on(true) {
-    Ok(t3) => { lines.push(ok("screen_keep_on on", true, t3)); }
-    Err(e) => { lines.push(ok("screen_keep_on on", false, core::error_message(e))); }
+    Ok(t3) => { say(ok("screen_keep_on on", true, t3)); }
+    Err(e) => { say(ok("screen_keep_on on", false, core::error_message(e))); }
   }
+  step("18 screen_keep_on");
   match channel::screen_keep_on(false) {
-    Ok(t4) => { lines.push(ok("screen_keep_on off", true, t4)); }
-    Err(e) => { lines.push(ok("screen_keep_on off", false, core::error_message(e))); }
+    Ok(t4) => { say(ok("screen_keep_on off", true, t4)); }
+    Err(e) => { say(ok("screen_keep_on off", false, core::error_message(e))); }
   }
 
   // The rest of the surface, called so the manifest the build produces carries their permissions:
   // the scan that adds uses-permission entries reads this program, so a service this program never
   // names is a permission the APK never declares, and the device script's direct call to it is
   // refused before it reaches any code. Each one reports its own verdict.
+  step("19 notify");
   match channel::notify("bridge-device", "posted by the Ruu-side program") {
-    Ok(t5) => { lines.push(ok("notify", true, t5)); }
-    Err(e) => { lines.push(ok("notify", false, core::error_message(e))); }
+    Ok(t5) => { say(ok("notify", true, t5)); }
+    Err(e) => { say(ok("notify", false, core::error_message(e))); }
   }
+  step("20 clipboard_set");
   match channel::clipboard_set("ruu-side-clip") {
     Ok(_) => {
+      step("21 clipboard_get");
       match channel::clipboard_get() {
-        Ok(v2) => { lines.push(ok("clipboard", string::contains(v2, "ruu-side-clip"), v2)); }
-        Err(e) => { lines.push(ok("clipboard", false, core::error_message(e))); }
+        Ok(v2) => { say(ok("clipboard", string::contains(v2, "ruu-side-clip"), v2)); }
+        Err(e) => { say(ok("clipboard", false, core::error_message(e))); }
       }
     }
-    Err(e) => { lines.push(ok("clipboard_set", false, core::error_message(e))); }
+    Err(e) => { say(ok("clipboard_set", false, core::error_message(e))); }
   }
+  step("22 vibrate");
   match channel::vibrate(120) {
-    Ok(ms) => { lines.push(ok("vibrate", true, to_string(ms))); }
-    Err(e) => { lines.push(ok("vibrate", false, core::error_message(e))); }
+    Ok(ms) => { say(ok("vibrate", true, to_string(ms))); }
+    Err(e) => { say(ok("vibrate", false, core::error_message(e))); }
   }
+  step("23 gps");
   match channel::gps() {
-    Ok(fix) => { lines.push(ok("gps", true, fix)); }
-    Err(e) => { lines.push(ok("gps", false, core::error_message(e))); }
+    Ok(fix) => { say(ok("gps", true, fix)); }
+    Err(e) => { say(ok("gps", false, core::error_message(e))); }
   }
   // A recording long enough to have bytes, short enough not to hold the run up.
+  step("24 record_start");
   match channel::record_start("rec.m4a", 3000) {
     Ok(_) => {
       android::sleep_ms(600);
+      step("25 record_stop");
       match channel::record_stop() {
-        Ok(bytes) => { lines.push(ok("record", bytes > 1000, to_string(bytes) + " bytes")); }
-        Err(e) => { lines.push(ok("record", false, core::error_message(e))); }
+        Ok(bytes) => { say(ok("record", bytes > 1000, to_string(bytes) + " bytes")); }
+        Err(e) => { say(ok("record", false, core::error_message(e))); }
       }
     }
-    Err(e) => { lines.push(ok("record_start", false, core::error_message(e))); }
+    Err(e) => { say(ok("record_start", false, core::error_message(e))); }
   }
 
   // save_document launches the system dialog, so the example does not call it: a dialog nobody taps
   // would leave the program waiting. The device script drives that one directly.
 
-  var i: uint64 = 0;
-  while i < lines.len() {
-    print(lines[i]);
-    i += 1;
-  }
-  print("ruu-side ok");
+  say("ruu-side ok");
 }

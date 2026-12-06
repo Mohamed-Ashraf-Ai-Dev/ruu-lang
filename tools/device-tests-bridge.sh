@@ -52,7 +52,16 @@ FAILS=0
 CHECKS=0
 SKIPS=0
 UNPROVEN=0
+# The request id, kept in a file rather than in a variable: every caller runs req in a command
+# substitution, which is a subshell, so an increment inside req was thrown away and every request
+# carried the same id. The harness then read the previous answer as this request's answer - the
+# clipboard read-back was reported as "ok set", which is the setter's reply - and a slow app could
+# not be told from a fast one. $$ survives a command substitution, so the file is shared by every
+# call in this run and by no other.
 ID=100
+IDF="${TMPDIR:-/tmp}/ruu-devtests-reqid.$$"
+printf '%s' "$ID" >"$IDF"
+trap 'rm -f "$IDF"' EXIT
 
 mkdir -p "$OUT"
 say() { printf '%s\n' "$*"; }
@@ -121,7 +130,8 @@ req() { # req <service> <payload> [seconds] -> the answer without the id ("ok ..
   # "timeout" and looks like a broken feature. 10 s default; camera open asks for more.
   local svc="$1" payload="${2:-}" secs="${3:-10}" i=0 n r
   n=$((secs * 4))
-  ID=$((ID+1))
+  ID=$(( $(cat "$IDF" 2>/dev/null || echo 100) + 1 ))
+  printf '%s' "$ID" >"$IDF"
   put chan_req.txt "$ID $svc $payload"
   while [ "$i" -lt "$n" ]; do
     sleep 0.25

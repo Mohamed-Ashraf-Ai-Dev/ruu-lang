@@ -1105,8 +1105,21 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
               return;
             }
             if (recorder != null) { atomicWrite("chan_resp.txt", id + " error busy"); return; }
-            String path = f.length > 1 ? f[1] : "";
+            // The program names the file the way the language does - "rec.m4a" or "files/rec.m4a" -
+            // and both mean this app's files directory. Handing the relative name straight to
+            // MediaRecorder resolved it against the process working directory, "/", and the device
+            // answered FileNotFoundException "files/rec.m4a: open failed: ENOENT". Recs.resolve
+            // makes it absolute; the directory is created and then checked, so a bad name answers
+            // bad_path instead of throwing out of the recorder.
+            String path = Recs.resolve(getFilesDir().getAbsolutePath(), f.length > 1 ? f[1] : "");
             if (path.length() == 0) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+            String pathDir = Recs.parentOf(path);
+            if (pathDir.length() > 0) { try { new File(pathDir).mkdirs(); } catch (Throwable t) { } }
+            File pathParent = new File(path).getParentFile();
+            if (pathParent == null || !pathParent.isDirectory()) {
+              atomicWrite("chan_resp.txt", id + " error bad_path " + path);
+              return;
+            }
             long max = 60000;
             if (f.length > 2) { try { max = Long.parseLong(f[2].trim()); } catch (Throwable t) { } }
             MediaRecorder r;
@@ -1962,7 +1975,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       else startProgram();
     }
     sv.setOnTouchListener((v, ev) -> {
-      switch (ev.getAction()) {
+      // The per-pointer lines come from Touches.plan, which is where the raw action is masked. The
+      // switch below used to read the raw action too, and that is what a device run showed: the
+      // second finger's down arrives as 0x0105 (pointer index in the high byte), so no case matched,
+      // two pointers never arrived and one never lifted. plan() is a plain class so a JVM can check
+      // the mapping without a phone.
+      for (String line : Touches.plan(ev.getAction(), ev.getActionIndex(), ev.getPointerCount())) {
+        int sp = line.indexOf(' ');
+        ptouch(line.substring(0, sp), ev, Integer.parseInt(line.substring(sp + 1)));
+      }
+      switch (ev.getActionMasked()) {
         case MotionEvent.ACTION_DOWN:
           lastX = ev.getX(); lastY = ev.getY(); accX = 0; accY = 0; moved = false;
           if (vt == null) vt = VelocityTracker.obtain(); else vt.clear();
@@ -1970,18 +1992,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
           evt("touch", "down " + (int) ev.getX() + " " + (int) ev.getY());
           // ptouch: the same press, per pointer id, so a program can follow several fingers. The
           // touch lines above are untouched, byte for byte, for programs that already read them.
-          ptouch("down", ev, ev.getActionIndex());
           longAt = ev.getEventTime();
           longFired = false;
           handler.postDelayed(longCheck, 500);
-          break;
-        case MotionEvent.ACTION_POINTER_DOWN:
-          // A second finger: the id is the one Android assigned, and it is the id every later move
-          // and the matching up carry.
-          ptouch("down", ev, ev.getActionIndex());
-          break;
-        case MotionEvent.ACTION_POINTER_UP:
-          ptouch("up", ev, ev.getActionIndex());
           break;
         case MotionEvent.ACTION_MOVE:
           accX += ev.getX() - lastX; accY += ev.getY() - lastY;
@@ -1993,7 +2006,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             accX = 0; accY = 0;
           }
           evt("touch", "move " + (int) ev.getX() + " " + (int) ev.getY());
-          for (int pi = 0; pi < ev.getPointerCount(); pi++) ptouch("move", ev, pi);
           break;
         case MotionEvent.ACTION_UP:
           int vx = 0, vy = 0;
@@ -2008,12 +2020,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             writeFile("req.txt", "tap " + taps + " " + (int) ev.getX() + " " + (int) ev.getY() + " " + v.getWidth() + " " + v.getHeight());
           }
           evt("touch", "up " + (int) ev.getX() + " " + (int) ev.getY() + " " + vx + " " + vy);
-          ptouch("up", ev, ev.getActionIndex());
           break;
         case MotionEvent.ACTION_CANCEL:
           if (vt != null) { vt.recycle(); vt = null; }
           evt("touch", "cancel 0 0");
-          for (int pi = 0; pi < ev.getPointerCount(); pi++) ptouch("cancel", ev, pi);
           break;
       }
       return true;

@@ -35,12 +35,32 @@ fn rest_of(t: string) -> string {
   return out;
 }
 
+// The id a request carries. The wrapper echoes it back and the caller matches on it, so two
+// requests that share an id make the second call read the first call's answer. That is not
+// hypothetical: on a device, clipboard_set followed by clipboard_get answered "ok set", because
+// both requests were written inside the same millisecond and the clock alone was the id.
+//
+// The clock keeps ids apart across a restart; the counter keeps them apart inside one process,
+// whatever the clock's resolution happens to be. Both parts are needed and neither is enough.
+var chan_seq: int64 = 0;
+
+fn next_seq() -> int64 {
+  chan_seq = chan_seq + 1;
+  return chan_seq;
+}
+
+// The id for one call, from the clock and the counter. Pure, so the property that matters - two
+// ids from the same clock reading are still different - can be checked without a phone.
+pub fn id_from(now: int64, seq: int64) -> string { return to_string(now) + "." + to_string(seq); }
+
+pub fn next_id() -> string { return id_from(time::now_millis(), next_seq()); }
+
 // Low-level call. Answers Ok(payload-after-"ok ") or Err("channel::<service>", message-from-the-reply).
 pub fn call(service: string, payload: string, wait_ms: int64) -> Result<string> {
   match dir_inner() {
     Err(e) => { return core::err("channel::no_dir", "GFX_DIR is not set: not running inside the Android wrapper"); }
     Ok(dir) => {
-      let id = to_string(time::now_millis());
+      let id = next_id();
       match fs::write_text(dir + "/chan_req.txt", id + " " + service + " " + payload) {
         Ok(_) => { }
         Err(e) => { return core::err("channel::io", "cannot write the request file"); }
