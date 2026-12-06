@@ -207,11 +207,7 @@ start_app() { # start_app [extra...]: an idle app, not program mode
   # there, having proved nothing about anything. "library" is the wrapper's own stage for loading
   # the library and running nothing, which is the idle app the service checks want.
   "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
-  if [ "$#" -eq 0 ]; then
-    "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode library >/dev/null 2>&1
-  else
-    "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" "$@" >/dev/null 2>&1
-  fi
+  "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" "$@" >/dev/null 2>&1
   local i=0
   while [ "$i" -lt 40 ]; do
     app_running && break
@@ -220,6 +216,33 @@ start_app() { # start_app [extra...]: an idle app, not program mode
   app_running || return 1
   # The process being alive is not the app being on screen: a dialog or another activity left over
   # from an earlier check can be in front, and every assertion after this one would measure it.
+  local j=0
+  while [ "$j" -lt 10 ]; do
+    front_is_ours && break
+    sleep 0.3; j=$((j+1))
+  done
+  sleep 1
+  return 0
+}
+
+# start_app_idle: the app open with no program, for the one check that cannot share the request file
+# with one. "library" is the wrapper's stage for loading the library and running nothing, and run
+# 47624884531 proved it fixes the race: version passed there for the first time on a branch run, with
+# the whole service list in its answer.
+#
+# It is deliberately not used for the other checks. In that same run "net: the app did not start" and
+# the Ruu-side program produced no line at all, both because the app was already up in library mode
+# and `am start` delivers onNewIntent to a live activity instead of recreating it, so autoMode() never
+# re-read the stage and no program ever started.
+start_app_idle() {
+  "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
+  "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode library >/dev/null 2>&1
+  local i=0
+  while [ "$i" -lt 40 ]; do
+    app_running && break
+    sleep 0.25; i=$((i+1))
+  done
+  app_running || return 1
   local j=0
   while [ "$j" -lt 10 ]; do
     front_is_ours && break
@@ -250,7 +273,7 @@ if want_check version; then
   section "which wrapper is on the device"
   # Before any check: a run that talks to a different build answers everything plausibly and proves
   # nothing. The reply lists the services this build has, so the one that matters is named.
-  if ! start_app; then
+  if ! start_app_idle; then
     fail "version: the app did not start"
   else
     v=$(req version)
@@ -820,7 +843,19 @@ if want_check ruu_side; then
       if [ "$installed" != "0" ]; then
         fail "ruu_side: could not install the example APK (see $OUT/ruu-side-install.txt)"
       else
+        # The permissions this program exercises, granted to the package the program runs in. On run
+        # 47621934182 the grants went to the APK the job installed while this lane drove its own, so
+        # notify answered notify_denied and record_start answered perm_denied: the platform telling
+        # the truth about a permission nobody granted, read as a broken product.
         "$ADB" shell pm grant "$PKG" android.permission.CAMERA >/dev/null 2>&1 || true
+        "$ADB" shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+        "$ADB" shell pm grant "$PKG" android.permission.RECORD_AUDIO >/dev/null 2>&1 || true
+        # A stopped app, so the stage in the intent is read. `am start` on an activity that is
+        # already up delivers onNewIntent and never runs onCreate again, so autoMode() keeps the
+        # stage it had: run 47624884531 launched the program into an app that was already open in
+        # library mode and the program never ran at all - sixty seconds of no line, then twenty
+        # "no line at all" failures for calls that were never made.
+        "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1 || true
         "$ADB" logcat -c >/dev/null 2>&1
         # Stream the one tag into a file from before the app starts, rather than dumping the shared
         # buffer every two seconds. A dump loses whatever the ring buffer has already wrapped, and
