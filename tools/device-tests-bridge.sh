@@ -2,10 +2,10 @@
 # Device tests for the wrapper's bridge surface: the services a Ruu program reaches through the
 # channel. Run on a booted device or emulator with the debug APK installed.
 #
-#   PACKAGE=dev.ruu.apib bash tools/device-tests-bridge.sh
+#   PACKAGE=dev.ruu.bdev bash tools/device-tests-bridge.sh
 #
 # Env:
-#   PACKAGE      the installed package (default dev.ruu.apib)
+#   PACKAGE      the installed package (default dev.ruu.bdev, this lane's example)
 #   OUT          where the evidence goes (default ./device-evidence)
 #   ADB          adb to use (default: adb)
 #   ONLY         space-separated check names to run, e.g. ONLY="notify screen" (default: all)
@@ -36,7 +36,7 @@ set -uo pipefail
 # The device job exports RUU_DEVICE_PACKAGE, RUU_DEVICE_APK and RUU_DEVICE_OUT; PACKAGE, APK and OUT
 # stay as the hand-run spellings. Everything this script writes goes under OUT, so a run's screenshots
 # and logs land in the uploaded artifact instead of next to it.
-PKG="${RUU_DEVICE_PACKAGE:-${PACKAGE:-dev.ruu.apib}}"
+PKG="${RUU_DEVICE_PACKAGE:-${PACKAGE:-dev.ruu.bdev}}"
 APK="${RUU_DEVICE_APK:-${APK:-}}"
 OUT="${RUU_DEVICE_OUT:-${OUT:-$PWD/device-evidence}}"
 ADB="${ADB:-adb}"
@@ -45,7 +45,7 @@ ONLY="${ONLY:-}"
 # The one package this script knows how to drive. The job installs one APK and runs every lane's
 # script against it, so a run dispatched for another lane has to say so once and stop, rather than
 # fail a hundred assertions about an app it was never written for.
-EXPECT_PKG="dev.ruu.apib"
+EXPECT_PKG="dev.ruu.bdev"
 
 SHOTS=0
 FAILS=0
@@ -142,9 +142,12 @@ PY
 
 app_running() { "$ADB" shell pidof "$PKG" >/dev/null 2>&1; }
 
-start_app() { # start_app [extra...]
+start_app() { # start_app [extra...]: an idle app, not program mode
+  # Program mode runs the example, which calls the same channel through the same chan_req.txt. Two
+  # writers on one request file is a race these checks would lose, so the service checks drive an
+  # app that is open and idle, and the one check that needs the program starts it itself.
   "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
-  "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode program "$@" >/dev/null 2>&1
+  "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" "$@" >/dev/null 2>&1
   local i=0
   while [ "$i" -lt 40 ]; do
     app_running && { sleep 1; return 0; }
@@ -387,13 +390,21 @@ if want_check ruu_side; then
     if [ -z "$apk" ]; then
       fail "ruu_side: the example built no APK (see $OUT/ruu-side-build.txt)"
     else
-      "$ADB" uninstall dev.ruu.bdev >/dev/null 2>&1
-      if ! "$ADB" install -r "$apk" >"$OUT/ruu-side-install.txt" 2>&1; then
+      # The job installs this lane's APK itself, so when it did, use that install rather than
+      # replacing the very build the run was dispatched for.
+      if [ -n "$APK" ] && "$ADB" shell pm path "$PKG" >/dev/null 2>&1; then
+        say "ruu_side: using the APK the job installed for $PKG"
+        installed=0
+      else
+        "$ADB" uninstall "$PKG" >/dev/null 2>&1
+        "$ADB" install -r "$apk" >"$OUT/ruu-side-install.txt" 2>&1 && installed=0 || installed=1
+      fi
+      if [ "$installed" != "0" ]; then
         fail "ruu_side: could not install the example APK (see $OUT/ruu-side-install.txt)"
       else
-        "$ADB" shell pm grant dev.ruu.bdev android.permission.CAMERA >/dev/null 2>&1 || true
+        "$ADB" shell pm grant "$PKG" android.permission.CAMERA >/dev/null 2>&1 || true
         "$ADB" logcat -c >/dev/null 2>&1
-        "$ADB" shell am start -n dev.ruu.bdev/dev.ruu.app0.MainActivity --es ruu_mode program >/dev/null 2>&1
+        "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode program >/dev/null 2>&1
         sleep 14
         shot ruu-side
         "$ADB" logcat -d >"$OUT/ruu-side-logcat.txt" 2>/dev/null || true
@@ -411,10 +422,122 @@ if want_check ruu_side; then
             if [ -n "$bad" ]; then fail "ruu_side: $name ($bad)"; else fail "ruu_side: $name (no line at all)"; fi
           fi
         done
-        "$ADB" shell run-as dev.ruu.bdev ls files >"$OUT/ruu-side-files.txt" 2>/dev/null || true
+        "$ADB" shell run-as "$PKG" ls files >"$OUT/ruu-side-files.txt" 2>/dev/null || true
       fi
     fi
   fi
+fi
+
+if want_check clipboard; then
+  say "-- clipboard: set, then read back"
+  start_app || fail "clipboard: the app did not start"
+  a=$(req clipset "ruu-clipboard-roundtrip")
+  want "clipboard: set" "ok" "$a"
+  a=$(req clipget "")
+  want "clipboard: read back what was just set" "ruu-clipboard-roundtrip" "$a"
+fi
+
+if want_check openurl; then
+  say "-- open URL and open app"
+  start_app || fail "openurl: the app did not start"
+  a=$(req open "url|https://example.com")
+  case "$a" in
+    "ok "*) pass "openurl: a browser took the url" ;;
+    *no_handler*) skip "openurl: no app on this device handles a web url" ;;
+    *) fail "openurl: open url ($a)" ;;
+  esac
+  a=$(req open "app|com.android.settings")
+  case "$a" in
+    "ok "*) pass "openurl: Settings was started by package" ;;
+    *no_handler*) skip "openurl: com.android.settings is not installed here" ;;
+    *) fail "openurl: open app ($a)" ;;
+  esac
+  start_app >/dev/null 2>&1 || true
+fi
+
+if want_check share; then
+  say "-- share sheet"
+  start_app || fail "share: the app did not start"
+  a=$(req share "ruu share sheet test")
+  want "share: the chooser opened" "ok" "$a"
+  "$ADB" shell input keyevent KEYCODE_BACK >/dev/null 2>&1
+fi
+
+if want_check vibrate; then
+  say "-- vibrate"
+  start_app || fail "vibrate: the app did not start"
+  a=$(req vibrate "200")
+  case "$a" in
+    "ok "*) unproven "vibrate: the call answered ($a) - whether it is felt is not something a dump can tell" ;;
+    *no_vibrator*) skip "vibrate: this device reports no vibrator" ;;
+    *) fail "vibrate: ($a)" ;;
+  esac
+  a=$(req vibrate "100,200,100")
+  want "vibrate: a pattern" "ok" "$a"
+fi
+
+if want_check location; then
+  say "-- location: last known fix"
+  start_app || fail "location: the app did not start"
+  a=$(req gps)
+  case "$a" in
+    "ok "*) unproven "location: a fix came back ($a) - the emulator's fix is a fixed point, so this proves the path" ;;
+    *unavailable*) skip "location: no last known fix on this device (nothing has asked for one yet)" ;;
+    *) fail "location: ($a)" ;;
+  esac
+fi
+
+if want_check mic; then
+  say "-- mic: record, then stop"
+  "$ADB" shell pm grant "$PKG" android.permission.RECORD_AUDIO >/dev/null 2>&1 || true
+  start_app || fail "mic: the app did not start"
+  a=$(req rec "start|files/rec.m4a|5000")
+  case "$a" in
+    "ok "*) pass "mic: recording started ($a)" ;;
+    *perm_denied*) fail "mic: RECORD_AUDIO was refused even after pm grant" ;;
+    *) fail "mic: start ($a)"; a="" ;;
+  esac
+  if [ -n "$a" ]; then
+    sleep 2
+    a=$(req rec "stop")
+    want "mic: stop" "ok" "$a"
+    bytes=$(printf '%s' "$a" | awk '{print $NF}')
+    if [ "${bytes:-0}" -gt 1000 ] 2>/dev/null; then pass "mic: the recording is $bytes bytes"
+    else fail "mic: the recording is ${bytes:-0} bytes, too small to be audio"; fi
+  fi
+fi
+
+if want_check pick; then
+  say "-- file picker: it opens, and backing out is reported as canceled"
+  start_app || fail "pick: the app did not start"
+  clear_evt
+  a=$(req pick "*/*")
+  want "pick: the picker was launched" "ok" "$a"
+  sleep 2
+  fg=$("$ADB" shell dumpsys activity activities 2>/dev/null | grep -m1 -i "mResumedActivity\|topResumedActivity")
+  case "$fg" in
+    *documentsui*|*DocumentsUI*) pass "pick: DocumentsUI is in front" ;;
+    *) skip "pick: the picker's activity is not the AOSP one on this device, so the screenshot is the evidence ($fg)" ;;
+  esac
+  shot pick
+  "$ADB" shell input keyevent KEYCODE_BACK >/dev/null 2>&1
+  sleep 2
+  ev=$(get chan_evt.txt)
+  case "$ev" in
+    *"pick canceled"*) pass "pick: backing out answers pick canceled" ;;
+    *"pick failed"*) fail "pick: backing out answered a failure ($ev)" ;;
+    *) fail "pick: no answer after backing out ($ev)" ;;
+  esac
+fi
+
+if want_check link; then
+  say "-- deep links: the uri lands in files/link.txt"
+  "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
+  "$ADB" shell am start -a android.intent.action.VIEW -d "https://example.com/ruu-deep-link" -n "$PKG/dev.ruu.app0.MainActivity" >/dev/null 2>&1
+  sleep 3
+  l=$(get link.txt)
+  want "link: the uri is in link.txt" "https://example.com/ruu-deep-link" "$l"
+  shot link
 fi
 
 # ---- evidence ----------------------------------------------------------------------------
