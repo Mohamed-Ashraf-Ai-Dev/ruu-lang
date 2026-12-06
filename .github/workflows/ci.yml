@@ -1524,7 +1524,11 @@ jobs:
           set +euo pipefail
           out="$RUNNER_TEMP/arabic_gate.out"
           dump="$RUNNER_TEMP/arabic_gate_dump.out"
-          python3 tools/arabic_font_gate.py --run --dump "$dump" --repo "$PWD" > "$out" 2>&1
+          # --chain-fixture runs the cursive chain fixture inside the gate and --require-chains
+          # refuses a pass that exercised no chain: the corpus has 12 single pairs and no chain, so
+          # without the fixture the CursivePos row would be green over the easiest case there is.
+          python3 tools/arabic_font_gate.py --run --dump "$dump" --repo "$PWD" \
+            --chain-fixture --require-chains > "$out" 2>&1
           code=$?
           cat "$out"
           case "$code" in
@@ -1588,3 +1592,26 @@ jobs:
             echo "::error::the gate's own mutation table did not come out green, so its verdict above proves nothing"
             exit 1
           fi
+
+      # The corpus has no cursive chain, so the CursivePos row is green over single pairs only. This
+      # fixture is a 4-glyph font whose cursive lookup sets the RightToLeft flag and covers a chain
+      # of four glyphs, with HarfBuzz's placement committed beside it: the model has to agree with
+      # HarfBuzz to the unit. It reads the committed font and table, so it needs no uharfbuzz here;
+      # --regenerate rebuilds both on a machine that has it.
+      - name: "Cursive chain fixture: the model must place a chain where HarfBuzz does"
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/chain.out"
+          python3 tools/arabic_cursive_chain.py > "$out" 2>&1
+          cat "$out"
+          {
+            echo ""
+            echo "### Cursive chain fixture"
+            echo '```'
+            cat "$out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep -q '^cursive chains exercised: [1-9]' "$out" || {
+            echo "::error::the cursive chain fixture exercised no chain, so it proves nothing about the RightToLeft half of the flag"
+            exit 1
+          }

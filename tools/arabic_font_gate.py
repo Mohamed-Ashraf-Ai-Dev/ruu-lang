@@ -183,7 +183,12 @@ class Font:
         self.gpos = self.f['GPOS'].table
         self.upem = self.f['head'].unitsPerEm
         self.hmtx = self.f['hmtx']
-        self.cls = self.f['GDEF'].table.GlyphClassDef.classDefs
+        # GDEF is optional in the format: a font with no glyph classes is legal, and so is a
+        # GDEF with no GlyphClassDef. Reading it unconditionally made the gate refuse a
+        # perfectly valid fixture font before it judged anything.
+        gdef = self.f['GDEF'].table if 'GDEF' in self.f else None
+        gcd = getattr(gdef, 'GlyphClassDef', None) if gdef is not None else None
+        self.cls = gcd.classDefs if gcd is not None else {}
         self.lookups = self.gpos.LookupList.Lookup
         self.feature_of = {}
         for rec in self.gpos.FeatureList.FeatureRecord:
@@ -196,7 +201,7 @@ class Font:
         for cp, name in self.f.getBestCmap().items():
             self.rev_cmap.setdefault(self.order.index(name), set()).add(cp)
         self.paragraph = {}          # string index -> 'L' or 'R', filled from the corpus text
-        mgs = getattr(self.f['GDEF'].table, 'MarkGlyphSetsDef', None)
+        mgs = getattr(gdef, 'MarkGlyphSetsDef', None) if gdef is not None else None
         self.mark_sets = [set(c.glyphs) for c in mgs.Coverage] if mgs else []
 
     def name(self, gid):
@@ -465,7 +470,17 @@ def analyse(font, gids, skip=(), string_index=None):
         par, ex, en = cursive[k]
         if par == k - 1:
             x[k] = x[par] + ex[0] - en[0]
-            y[k] = y[par] - ex[1] + en[1]
+    # y, the other way round: HarfBuzz holds the END of a cursive chain and moves the glyphs before
+    # it. The RightToLeft lookup flag makes the earlier glyph the child that carries the offset, so
+    # walking a chain from its end is the flag-set reading and walking it from its start is the
+    # flag-unset one. On a single pair the two are the same relation; on a chain they differ by a
+    # translation of the whole chain, which a relative anchor test cannot see. This face sets the
+    # flag on its only cursive lookup, and both HarfBuzz's output and our build put the offset on
+    # the parent.
+    for k in sorted(cursive, reverse=True):
+        par, ex, en = cursive[k]
+        if par == k - 1:
+            y[par] = y[k] - en[1] + ex[1]
     return dict(adv=adv, xadv=xadv, xpl=xpl, x=x, y=y, groups=groups, mark=mark,
                 cursive=cursive, events=events, runs=runs, contrib=contrib)
 
@@ -494,6 +509,7 @@ def check(font, ref_p, our_p, want=None):
     per_lookup = {}
     stats, fails, unverified = {}, {}, {}
     seq_bad, ybad, disputed, checked = [], [], [], 0
+    chains = 0          # cursive links whose child is itself a parent: a chain, not a single pair
     cursive_skipped = []   # (string, child, parent): a cursive pair the anchor test cannot see
     for i in sorted(ref_p):
         if i not in our_p: continue
@@ -578,8 +594,11 @@ def check(font, ref_p, our_p, want=None):
                             ', mark dx %+d' % a['mark'][k][1] if k in a['mark'] else '',
                             ('  from ' + '; '.join(src)) if src else '')))
                     per_lookup.setdefault((g, src[0] if src else '?'), []).append((i, k, d))
+        parents = {v[0] for v in a['cursive'].values()}
+        chains += sum(1 for k in a['cursive'] if k in parents)
         for k in range(n):
-            if k in a['cursive']: continue        # the anchor test above already covers y
+            # cursive positions are judged here too: the anchor test above is translation
+            # invariant, so on its own it passes a chain placed anywhere vertically.
             if abs(a['y'][k]) <= TOL: continue
             our_y = u(ours[k][2])
             if abs(our_y - a['y'][k]) <= TOL: continue
@@ -592,7 +611,7 @@ def check(font, ref_p, our_p, want=None):
                     (i, k, 'y: font %+.1f u, build %+.1f u' % (a['y'][k], our_y)))
     return dict(stats=stats, fails=fails, unverified=unverified, seq_bad=seq_bad,
                 ybad=ybad, disputed=disputed, checked=checked, u=u, per_lookup=per_lookup,
-                cursive_skipped=cursive_skipped)
+                cursive_skipped=cursive_skipped, chains=chains)
 
 
 def synth_dump(font, our_p, skip=()):
@@ -682,6 +701,33 @@ def prove(font, ref_p, our_p):
         for k in range(1, len(base[i])):
             if not a['groups'][k] and not a['groups'][k - 1]: nogroup.append((i, k))
     units = lambda v: int(round(v * 64 * 256 / font.upem))
+    # The negative control for the RightToLeft half of the cursive flag: put the y offset back on
+    # the child, which is the reading HarfBuzz does not take on a font whose cursive lookup sets
+    # the flag, and the gate must see it. Without this row a change that reverted the model to the
+    # flag-unset branch would come back green, because the anchor test alone is translation
+    # invariant and cannot tell the two placements apart.
+    old, touched = {}, 0
+    for i in sorted(base):
+        gids = [t[0] for t in base[i]]
+        a = analyse(font, gids, string_index=i)
+        row = [list(t) for t in base[i]]
+        for k in sorted(a['cursive']):
+            par, ex, en = a['cursive'][k]
+            if par != k - 1: continue
+            dy = a['y'][k] - a['y'][par]
+            if abs(dy) <= 1e-9: continue
+            row[par][2] = units(0.0)
+            row[k][2] = units(dy)
+            touched += 1
+        old[i] = [tuple(t) for t in row]
+    if touched:
+        ro = check(font, ref_p, old)
+        rows.append(('cursive y on the child', '%d pairs, the flag-unset reading' % touched,
+                     'a y failure in CursivePos', 'y %d, fail %d' % (len(ro['ybad']), tot(ro)),
+                     len(ro['ybad']) >= 1))
+    else:
+        rows.append(('cursive y on the child', 'no pair with a non-zero dy here',
+                     'nothing to see', 'skipped', True))
 
     def shifted(dump, i, k, d):
         m = {j: list(v) for j, v in dump.items()}
@@ -856,6 +902,24 @@ def main():
             print('   string %-4d glyph %-3d %s' % r)
         if len(rows) > 40: print('   ... %d more' % (len(rows) - 40))
         print('')
+    fixture_bad, fixture_chains = False, 0
+    if '--chain-fixture' in sys.argv:
+        import importlib.util as _ilu
+        _spec = _ilu.spec_from_file_location(
+            'arabic_cursive_chain',
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), 'arabic_cursive_chain.py'))
+        _chain = _ilu.module_from_spec(_spec)
+        _spec.loader.exec_module(_chain)
+        _ok, fixture_chains, _worst, _rows = _chain.check(
+            gate_module=sys.modules[__name__], quiet=True)
+        print('cursive chain fixture: %s (%d glyphs both child and parent, worst |model - HarfBuzz| '
+              '%.1f units)' % ('matches HarfBuzz' if _ok else 'DOES NOT MATCH HarfBuzz',
+                               fixture_chains, _worst))
+        fixture_bad = not _ok
+    chains = fixture_chains or res.get('chains', 0)
+    print('cursive chains exercised: %d%s'
+          % (chains, '' if chains else '  (0: the CursivePos row judges single pairs only)'))
+    print('')
     pl = res.get('per_lookup') or {}
     if pl:
         print('by lookup, which one carries each failure:')
@@ -904,6 +968,10 @@ def main():
         print('GATE: PASS - every lookup group matches the font' +
               (' (%d positions unverified, build agrees with HB there)' % unv if unv else ''))
         code = 0 if unv == 0 else 2
+        if '--require-chains' in sys.argv and chains == 0:
+            print('GATE: no cursive chain in this run, so the CursivePos row judged single pairs')
+            print('      only; --require-chains was given, so this is not a pass.')
+            code = 2
         if res['cursive_skipped'] and code == 0:
             # Exit 2 is the gate's own word for "these positions are not judged". An unbounded
             # exclusion has to be a red job, not a green one: a pass over a subset is not a pass.
@@ -914,6 +982,10 @@ def main():
         print('GATE: FAIL - %d position failures, %d sequence differences, %d y offsets, '
               '%d disputed positions'
               % (total_fail, len(res['seq_bad']), len(ybad), len(res['disputed'])))
+    if fixture_bad:
+        print('GATE: the cursive chain fixture does not match HarfBuzz: the model places a chain')
+        print('      on the wrong end, which a relative anchor test cannot see.')
+        code = 1
     if '--prove-fixtures' in sys.argv:
         print('')
         if not prove_fixtures(font_path, ref_path, cpath): code = 1
