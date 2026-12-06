@@ -16286,16 +16286,14 @@ char* ruu_std_os_env(const char* name, const char* file, int32_t line, int32_t c
 }
 void ruu_std_os_sleep(int64_t millis) {
   if (millis <= 0) return;
-#if defined(__wasm__) || defined(__EMSCRIPTEN__)
-  // A wasm build has no blocking sleep: the clock belongs to the host, so this returns at once
-  // rather than spinning inside the module.
-  (void)millis;
-#else
+  // Every target sleeps the same way, wasm included: on wasi nanosleep is poll_oneoff with one
+  // clock subscription, and node:wasi waits for it. A build that returned at once here made
+  // os::sleep a no-op, so a program that slept went straight on and every duration it measured
+  // around the call came out zero.
   struct timespec ts;
   ts.tv_sec = (long)(millis / 1000);
   ts.tv_nsec = (long)((millis % 1000) * 1000000L);
   nanosleep(&ts, NULL);
-#endif
 }
 char* ruu_std_os_platform(void) {
 #if defined(__ANDROID__)

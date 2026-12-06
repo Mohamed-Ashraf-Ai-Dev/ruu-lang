@@ -297,9 +297,8 @@ the std layer, so the code reaches whoever started the program. See REFERENCE.md
 `sleep(millis)` blocks for that long. A zero or negative count returns at once instead of
 trapping, so a computed delay is safe. The interpreter and the js backend use the host's
 synchronous wait (`Atomics.wait`, spinning on the clock where the host refuses it), the native
-builds call `nanosleep`, and a wasm build returns at once: the clock there belongs to the host
-and a module cannot block it. That last one is a stated difference, not an accident, so a wasm
-program that must wait has to be driven by its host.
+builds call `nanosleep`, and a wasm build does the same: on wasi `nanosleep` is `poll_oneoff`
+with one clock subscription, and node:wasi waits for it.
 
 `platform()` gives one name for the host the program runs on: `linux`, `macos`, `windows`,
 `android`, `wasm` or `browser`. It is the library's own spelling (`macos`, not `darwin`;
@@ -522,10 +521,9 @@ value whose type is known at the call (not an optional or a reference).
 `now_monotonic_millis` is a `uint64` clock for measuring durations: it never goes backwards,
 and the epoch is unspecified, so only the difference between two readings means anything.
 It reads the host's monotonic source (`performance.now()`, `CLOCK_MONOTONIC`, or the Windows
-performance counter); where a host has no monotonic source the wall clock is clamped against
-the last value returned, so a clock correction cannot make it go back either. On wasm the
-clock is currently frozen - `now_millis` returns the same value across a sleep too - so a
-duration measured there is zero until the wasm clock source is fixed.
+performance counter, or wasi's `clock_time_get`); where a host has no monotonic source the
+wall clock is clamped against the last value returned, so a clock correction cannot make it go
+back either.
 
 Instants are `int64` milliseconds since the Unix epoch. Everything is UTC and fixed-width;
 there is no local-time zone handling, because a time zone needs a database that changes
