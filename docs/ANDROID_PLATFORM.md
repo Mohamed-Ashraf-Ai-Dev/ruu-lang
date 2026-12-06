@@ -662,6 +662,38 @@ Host: `tests/screen_resize.test.js`. Device: the script rotates to landscape and
 The emulator cannot prove a physical rotation: `settings put system user_rotation` changes the
 configuration and the activity lifecycle exactly as a phone does, but no sensor moved.
 
+### Orientation at run time
+
+The build-time choice is the manifest's (`"orientation": "portrait"` in `ruu.json`); a project that
+sets it never rotates at all. A program that decides for itself uses `screen`:
+
+    let now = screen::orientation();          // "portrait", "landscape" or "square" ("" with no wrapper)
+    screen::lock("landscape");                // or "portrait", "sensor", "sensor-landscape",
+                                              // "sensor-portrait"; screen::unlock() follows the device
+    let asked = screen::locked();             // what the activity is currently asked to be
+
+    while true {
+      match screen::rotation() {              // once per change, carrying the new orientation
+        some(r) => { if r.orientation == "landscape" { go_wide(r.w, r.h); } }
+        none => { }
+      }
+      ...
+    }
+
+`rotation()` and `poll()` keep separate edges: a program may use either or both, and one consuming
+the other's event is exactly the silent drop this chapter is about. Both are read off
+`files/screen.txt`, which the wrapper republishes when the surface is laid out again.
+
+`lock()` goes through the reflection bridge (`Activity.setRequestedOrientation`), so no Java method
+was added for it and the wrapper's own dex is unchanged.
+
+A rotation the app asks for is the same configuration change a physical one is, so it arrives at the
+running activity rather than restarting it. That is the claim, and it is only a claim until a device
+shows it: `tools/device-tests-lifecycle.sh` asks for landscape from inside the app and asserts the
+orientation event arrived, `boot` is unchanged and the pid is the same. Host:
+`tests/screen_orientation.test.js` covers the event and the bad-name refusal; the lock itself cannot
+run on the interpreter, because the reflection bridge is extern and needs the native backend.
+
 ### The `screenOrientation` id was wrong
 
 `android:screenOrientation` was written with resource id 0x01010227, which is `privateImeOptions`.

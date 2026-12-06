@@ -78,12 +78,42 @@ fn main() {
   var frames: int64 = 0;
   var max_ptrs: int64 = 0;
   var opened: bool = false;
+  // What the device test last asked the app to do about orientation. Writing the file again with
+  // the same word is not a second request, so the app acts on a change of the word.
+  var want: string = "";
   while true {
     // The size event: a rotation is a new width and height, and the program keeps its state.
     match screen::poll() {
       some(s) => {
         sw = s.w; sh = s.h;
         log_line(dir, "resize=" + to_string(sw) + "x" + to_string(sh) + " boot=" + to_string(runs));
+      }
+      none => { }
+    }
+
+    // A rotation the app itself asks for: the device test writes files/rotate.txt, the program calls
+    // screen::lock, and the change has to arrive as a configuration change on this same run - not as
+    // a restarted activity. "auto" releases the lock.
+    let ask = read_file(dir, "rotate.txt");
+    if string::char_len(ask) > 0 && ask != want {
+      want = ask;
+      if ask == "auto" {
+        match screen::unlock() {
+          Ok(b) => { log_line(dir, "lock=auto locked=" + screen::locked()); }
+          Err(e) => { log_line(dir, "lock=auto err=" + e.code + " " + e.message); }
+        }
+      } else {
+        match screen::lock(ask) {
+          Ok(b) => { log_line(dir, "lock=" + ask + " locked=" + screen::locked()); }
+          Err(e) => { log_line(dir, "lock=" + ask + " err=" + e.code + " " + e.message); }
+        }
+      }
+    }
+
+    // The orientation event: what the screen is now, once per change, carrying the orientation.
+    match screen::rotation() {
+      some(o) => {
+        log_line(dir, "orient=" + o.orientation + " " + to_string(o.w) + "x" + to_string(o.h) + " boot=" + to_string(runs));
       }
       none => { }
     }

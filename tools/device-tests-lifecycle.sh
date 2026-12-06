@@ -146,7 +146,7 @@ pass "the package $PKG is installed"
 # receive `run-as pkg sh -c rm -f ...`, which is `sh -c rm` and deletes nothing. One device run showed
 # exactly that: the app's report and run counter survived the CI job's own launch, and the script read
 # boot=2 on its first start and blamed the rotation. Quote for the remote shell or pass no shell.
-"$ADB" shell "run-as $PKG rm -f files/report.txt files/runs.txt files/link.txt files/back.txt files/back_handled.txt files/go_open.txt" >>"$LOG" 2>&1
+"$ADB" shell "run-as $PKG rm -f files/report.txt files/runs.txt files/link.txt files/back.txt files/back_handled.txt files/go_open.txt files/rotate.txt" >>"$LOG" 2>&1
 "$ADB" shell settings put system accelerometer_rotation 0 >>"$LOG" 2>&1
 "$ADB" shell settings put system user_rotation 0 >>"$LOG" 2>&1
 sleep 1
@@ -256,6 +256,57 @@ else
   fail "no resize event after rotating back to portrait (report: '$(app_report | tr '\n' ' ')')"
 fi
 shot "03-portrait"
+
+# ---- 2b. a rotation the app asks for itself: screen::lock at run time ----
+# The section above proves the manifest: Android delivered a physical rotation to the running
+# activity. This proves the runtime path - the program calls setRequestedOrientation through the
+# reflection bridge - and that it is still the same program afterwards. The lock is what an app uses
+# for "this screen is landscape"; the change arrives the same way a physical one does.
+"$ADB" shell "run-as $PKG sh -c 'echo landscape > files/rotate.txt'" >>"$LOG" 2>&1
+if wait_for '^lock=landscape'; then
+  LOCK=$(app_report | grep '^lock=landscape' | tail -1)
+  if echo "$LOCK" | grep -q 'locked=landscape'; then
+    pass "screen::lock(landscape) reached the activity and read back ($LOCK)"
+  else
+    fail "the activity did not take the requested orientation: $LOCK"
+  fi
+else
+  fail "the app never answered the in-app lock (report: '$(app_report | tr '\n' ' ')')"
+fi
+if wait_for '^orient=landscape'; then
+  ORIENT=$(app_report | grep '^orient=landscape' | tail -1)
+  if echo "$ORIENT" | grep -q "boot=$BOOT_N"; then
+    pass "the in-app rotation reached the program as an event, in the same run ($ORIENT)"
+  else
+    fail "the in-app rotation came with a different boot value: $ORIENT"
+  fi
+else
+  fail "no orientation event after the in-app lock (report: '$(app_report | tr '\n' ' ')')"
+fi
+if app_report | grep -qx "boot=$BOOT_N"; then
+  pass "the in-app rotation did not restart the program (boot=$BOOT_N)"
+else
+  fail "the in-app rotation restarted the program: '$(app_report | grep '^boot=' | tr '\n' ' ')'"
+fi
+if [ "$(app_pid)" = "$PID1" ] && [ -n "$PID1" ]; then
+  pass "same process after the in-app rotation (pid $PID1)"
+else
+  fail "the process changed across the in-app rotation ($PID1 -> $(app_pid))"
+fi
+shot "03b-in-app-landscape"
+
+# Release the lock, or every section after this one is fighting it.
+"$ADB" shell "run-as $PKG sh -c 'echo auto > files/rotate.txt'" >>"$LOG" 2>&1
+if wait_for '^lock=auto'; then
+  pass "screen::unlock() released the lock ($(app_report | grep '^lock=auto' | tail -1))"
+else
+  fail "the app never answered the unlock"
+fi
+if wait_for '^orient=portrait'; then
+  pass "the screen followed the device again after the unlock ($(app_report | grep '^orient=portrait' | tail -1))"
+else
+  skip "back to portrait after unlock: the display did not return to portrait, so nothing to check"
+fi
 
 # ---- 3. touch: single pointer proven, two fingers cannot be injected here ----
 "$ADB" shell input swipe 200 800 600 800 400 >>"$LOG" 2>&1

@@ -15,6 +15,7 @@
 // zero and available() is false.
 
 import channel;
+import androidapi;
 
 pub struct Area { pub x: int64, pub y: int64, pub w: int64, pub h: int64 }
 pub struct Insets { pub l: int64, pub t: int64, pub r: int64, pub b: int64 }
@@ -100,4 +101,128 @@ pub fn poll() -> ?Size {
   if a.w == last_w && a.h == last_h { return none; }
   last_w = a.w; last_h = a.h;
   return Size { w: a.w, h: a.h };
+}
+
+// ---- orientation: which way the screen is, and how to make it that way ----
+//
+// Three things a program needs and none of them is a guess:
+//
+//   screen::orientation()          "portrait", "landscape" or "square" - how the surface is now
+//   screen::rotation()             the edge: the new orientation once, then none until it changes
+//   screen::lock("landscape")      make the activity that way; screen::unlock() lets it follow the
+//                                  device again; screen::locked() says what is currently requested
+//
+// The build-time choice is the manifest's (ruu.json "orientation", or --type's defaults): a locked
+// project never reports a rotation at all. These are for the app that decides at run time - a video
+// that goes full-width, a form that stays upright.
+//
+// A rotation does not restart the program: the activity is declared with android:configChanges, so
+// Android hands the change to the running activity, the wrapper republishes files/screen.txt, and
+// the same main() keeps running with its state. That is what screen::poll() and screen::rotation()
+// are reading. It holds for a rotation the user causes and for one lock() causes, which is the same
+// configuration change arriving the same way.
+
+// How the surface is now. "square" is Android's own third value (ORIENTATION_SQUARE), not a case
+// invented here; "" means there is no wrapper or no surface yet.
+pub fn orientation() -> string {
+  let a = area();
+  if a.w <= 0 || a.h <= 0 { return ""; }
+  if a.w > a.h { return "landscape"; }
+  if a.h > a.w { return "portrait"; }
+  return "square";
+}
+
+pub struct Rotation { pub orientation: string, pub w: int64, pub h: int64 }
+
+// The orientation the last rotation() reported, so a change is an edge rather than a level. Kept
+// separately from poll()'s size state: a program may use either, or both, and one consuming the
+// other's edge would silently drop the event it was waiting for.
+var last_orientation: string = "";
+
+// A rotation since the last call: the new orientation and the size that came with it, or none.
+//
+//   match screen::rotation() {
+//     some(r) => { if r.orientation == "landscape" { go_wide(r.w, r.h); } }
+//     none => { }
+//   }
+//
+// The first call only records where the screen started, so the frame after startup is not a rotation.
+pub fn rotation() -> ?Rotation {
+  let a = area();
+  if a.w <= 0 || a.h <= 0 { return none; }
+  let o = orientation();
+  if string::char_len(last_orientation) == 0 { last_orientation = o; return none; }
+  if o == last_orientation { return none; }
+  last_orientation = o;
+  return Rotation { orientation: o, w: a.w, h: a.h };
+}
+
+// ActivityInfo.screenOrientation values, by the names this module takes. -2 is "not a name".
+fn requested_value(which: string) -> int64 {
+  if which == "landscape" { return 0; }
+  if which == "portrait" { return 1; }
+  if which == "sensor" { return 4; }
+  if which == "sensor-landscape" { return 6; }
+  if which == "sensor-portrait" { return 7; }
+  if which == "unspecified" { return -1; }
+  return -2;
+}
+
+fn orientation_name(v: int64) -> string {
+  if v == 0 { return "landscape"; }
+  if v == 1 { return "portrait"; }
+  if v == 4 { return "sensor"; }
+  if v == 6 { return "sensor-landscape"; }
+  if v == 7 { return "sensor-portrait"; }
+  if v == -1 { return "unspecified"; }
+  return "";
+}
+
+// Ask the activity to be this way. Goes through the reflection bridge, so no Java method was added
+// for it: setRequestedOrientation on the wrapper's Activity is the platform's own call.
+//
+// The change arrives as a configuration change, not a restart (see the note above). It does not
+// take effect immediately: the activity is laid out again and screen.txt is republished, so a
+// program that wants to know when reads screen::rotation().
+pub fn lock(which: string) -> Result<bool> {
+  let v = requested_value(which);
+  if v == -2 {
+    return core::err("screen::bad_orientation", which + " is not an orientation: landscape, portrait, sensor, sensor-landscape, sensor-portrait or unspecified");
+  }
+  match androidapi::context() {
+    Ok(h) => {
+      let r = androidapi::call_method(h, "setRequestedOrientation", Vec::from([androidapi::arg_int(v)]));
+      // The handle keeps the Activity alive, so it is released whatever the call did.
+      match androidapi::release(h) { Ok(_) => { } Err(e) => { } }
+      match r {
+        Ok(_) => { return core::ok(true); }
+        Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
+      }
+    }
+    Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
+  }
+}
+
+// Let the device decide again: the activity follows the sensor and the user's rotation lock.
+pub fn unlock() -> Result<bool> { return lock("unspecified"); }
+
+// What the activity is currently asked to be: one of the names lock() takes, or "" when there is no
+// wrapper. "unspecified" means nothing is locked, which is the default.
+pub fn locked() -> string {
+  match androidapi::context() {
+    Ok(h) => {
+      let r = androidapi::call_method(h, "getRequestedOrientation", Vec::new());
+      match androidapi::release(h) { Ok(_) => { } Err(e) => { } }
+      match r {
+        Ok(val) => {
+          match androidapi::as_int(val) {
+            Ok(n) => { return orientation_name(n); }
+            Err(e) => { return ""; }
+          }
+        }
+        Err(e) => { return ""; }
+      }
+    }
+    Err(e) => { return ""; }
+  }
 }

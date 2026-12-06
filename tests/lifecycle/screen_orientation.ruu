@@ -1,0 +1,57 @@
+import screen;
+
+// The orientation event and the runtime lock, on the interpreter with files/screen.txt as the
+// wrapper's stand-in. What it cannot prove: that setRequestedOrientation reaches the activity and
+// lays it out again without restarting the program (wrapper + device).
+fn show(tag: string, r: ?screen::Rotation) {
+  match r {
+    some(v) => { print(tag + "=" + v.orientation + " " + to_string(v.w) + "x" + to_string(v.h)); }
+    none => { print(tag + "=none"); }
+  }
+}
+
+fn showSize(tag: string, r: ?screen::Size) {
+  match r {
+    some(v) => { print(tag + "=" + to_string(v.w) + "x" + to_string(v.h)); }
+    none => { print(tag + "=none"); }
+  }
+}
+
+fn set(dir: string, line: string) {
+  match fs::write_text(dir + "/screen.txt", line) { Ok(_) => { } Err(e) => { print("write " + e.code); } }
+}
+
+fn main() {
+  let dir = os::env("GFX_DIR") ?? ".";
+  print("o0=" + screen::orientation());
+  // The first rotation() only records where the screen started.
+  show("r0", screen::rotation());
+  show("r0b", screen::rotation());
+
+  set(dir, "0 0 640 360 0 0 0 0 0\n");
+  print("o1=" + screen::orientation());
+  show("r1", screen::rotation());
+  show("r1b", screen::rotation());
+
+  set(dir, "0 0 360 640 0 0 0 0 0\n");
+  show("r2", screen::rotation());
+
+  // poll() and rotation() keep their own edges: using one must not consume the other's event.
+  // poll's first call is its baseline, so it is taken here, on the portrait size.
+  showSize("pollbase", screen::poll());
+  set(dir, "0 0 640 360 0 0 0 0 0\n");
+  showSize("poll", screen::poll());
+  show("r3", screen::rotation());
+
+  set(dir, "0 0 500 500 0 0 0 0 0\n");
+  print("o4=" + screen::orientation());
+  show("r4", screen::rotation());
+
+  // A name that is not an orientation is refused here, before anything reaches the platform. The
+  // real lock() cannot run on the interpreter: the reflection bridge is extern and needs the native
+  // backend, so setRequestedOrientation is proved on a device, not here.
+  match screen::lock("sideways") {
+    Ok(b) => { print("bad=ok"); }
+    Err(e) => { print("bad=" + core::error_code(e)); }
+  }
+}
