@@ -155,7 +155,10 @@ test('the build passes the derived needs to both manifest encoders', () => {
   // project's own receivers from shadowing the wrapper's (a hand-written JobService without
   // BIND_JOB_SERVICE used to ship unable to schedule). Asserting the old one-line form would have
   // been asserting a line that no longer exists - and it was failing for exactly that reason.
-  assert.match(src, /receivers: mergeComponents\(needs\.receivers, projectReceivers, 'receiver'\)/);
+  // The widget's receiver joins the wrapper's own list before mergeComponents, because its meta-data
+  // resource id is assigned while the resource table is written; it still reaches the spec through
+  // mergeComponents, so a project cannot shadow it either.
+  assert.match(src, /receivers: mergeComponents\(\[\.\.\.\(needs\.receivers \|\| \[\]\), \.\.\.\(widgetOn \? \[widgetReceiver\(widgetIds\.info\)\] : \[\]\)\], projectReceivers, 'receiver'\)/);
   assert.match(src, /services: mergeComponents\(needs\.services, projectServices, 'service'\)/);
   // The two facts that are not components: the share filter and the launch mode that keeps a share
   // or a shortcut on the running activity.
