@@ -59,7 +59,7 @@ import android.location.Location;
 import android.location.LocationManager;
 
 // Ruu generic wrapper activity: touch -> req.txt, permission bridge via
-// perm_req.txt/perm_state.txt poll, Ruu renders to the SurfaceView.
+// perm_state.txt poll, Ruu renders to the SurfaceView.
 // Platform bridges (same file-poll pattern, all under getFilesDir()):
 //   http_req.txt  "<id> <url>"  or  "<id> POST <url> <content-type>\n<body>"
 //                 -> http_resp.txt  "<id> <code|error> <proto> <cipher>\n<full body>"
@@ -157,7 +157,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   };
   private File dir;
   private final Handler handler = new Handler();
-  private String lastPermReq = "";
   private String lastHttpReq = "", lastSndReq = "", lastKbdReq = "", lastChanReq = "";
   private long evtSeq = 0;
   private EditText kb;
@@ -1381,28 +1380,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     writeFile("perm_state.txt", "camera=" + permGranted("camera") + " files=" + permGranted("files") + " all_files=" + permGranted("all_files") + " notify=" + permGranted("notify") + " alarm=" + permGranted("alarm"));
   }
 
-  private void handlePermReq() {
-    String req = readFile("perm_req.txt");
-    if (req.length() == 0 || req.equals(lastPermReq)) return;
-    lastPermReq = req;
-    String[] parts = req.trim().split(" ");
-    if (parts.length < 2) return;
-    final String kind = parts[0];
-    if (kind.equals("request")) {
-      final String p = parts[1].equals("camera") ? "android.permission.CAMERA" : parts[1];
-      runOnUiThread(() -> requestPermissions(new String[]{ p }, 771));
-    } else if (kind.equals("settings")) {
-      runOnUiThread(() -> {
-        try {
-          Intent i = new Intent("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION", Uri.parse("package:" + getPackageName()));
-          startActivity(i);
-        } catch (Throwable t) {
-          try { startActivity(new Intent("android.settings.MANAGE_ALL_FILES_ACCESS_PERMISSION")); } catch (Throwable t2) { }
-        }
-      });
-    }
-  }
-
   @Override public void onRequestPermissionsResult(int code, String[] perms, int[] grants) {
     refreshPermState();
     // A request the dynamic bridge made answers by event id; anything else falls through to the
@@ -1697,7 +1674,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         // Each handler is caught on its own. A service that throws used to take the whole loop with
         // it: the app stayed on screen, answered nothing, and every later call timed out with no
         // trace of why. A crash now names itself in crashlog.txt and the loop keeps its beat.
-        try { handlePermReq(); } catch (Throwable t) { handlerCrash("perm", t); }
         try { refreshPermState(); } catch (Throwable t) { handlerCrash("perm_state", t); }
         try { handleHttp(); } catch (Throwable t) { handlerCrash("http", t); }
         try { handleSnd(); } catch (Throwable t) { handlerCrash("snd", t); }
