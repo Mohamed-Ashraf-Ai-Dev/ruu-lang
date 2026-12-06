@@ -34,6 +34,25 @@ function workflowBuilds() {
   return out;
 }
 
+
+// The workflow's line is shell text, so it has to be read the way a shell reads it: --name="Ruu Kit"
+// is one argument with a space in it, not two. Splitting on spaces handed the build `--name="Ruu` and
+// `Kit"`, and the build refused with "'Kit\"' would be dropped" - a test failure that said nothing
+// about the workflow, which was correct all along.
+function shellSplit(s) {
+  const out = [];
+  let cur = '';
+  let q = null;
+  for (const ch of s) {
+    if (q) { if (ch === q) q = null; else cur += ch; }
+    else if (ch === '"' || ch === "'") q = ch;
+    else if (ch === ' ' || ch === '\t') { if (cur) { out.push(cur); cur = ''; } }
+    else cur += ch;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
 const zig = process.env.RUU_ZIG;
 const cmds = workflowBuilds();
 
@@ -55,7 +74,7 @@ for (const cmd of cmds) {
       // --out goes to a temp dir so the checkout stays clean; everything else is the workflow's
       // own text, including --package, --name, --version-code and --cap.
       // The workflow line carries its own --out; replace it so the checkout stays clean.
-      const args = cmd.split(' ').slice(1).filter((a) => !a.startsWith('--out=')).concat([`--out=${out}`]);
+      const args = shellSplit(cmd).slice(1).filter((a) => !a.startsWith('--out=')).concat([`--out=${out}`]);
       const r = spawnSync('node', args, {
         cwd: root,
         encoding: 'utf8',

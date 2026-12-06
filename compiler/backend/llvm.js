@@ -2738,8 +2738,15 @@ export function vendorRefusal(feature, libs, how, target) {
   // committed, so any target named here would be a promise this checkout cannot keep: the message
   // says how to build the one the user actually needs, and names only the target they asked for.
   const where = ' The archives are local build artifacts, not part of the checkout, so a fresh copy has none for any target.';
+  // The name the user typed, not the triple it resolves to. --target=armv7-linux used to be refused
+  // with "--target=arm-linux-musleabihf", so the one thing the message exists to say - which target
+  // you asked for and therefore which archive to build - named a target nobody had typed and that
+  // the CLI does not accept as written. The triple follows in brackets, because that is what the
+  // build script is keyed on.
+  const asked = target ? (target.name ?? target.triple) : '';
+  const triple = target && target.triple && target.triple !== asked ? ` (${target.triple})` : '';
   return target
-    ? `${feature} is not available for --target=${target.triple}: no prebuilt ${libs} archive for this target exists yet (build it with ${how}).${where} Or leave ${feature.split(' ')[0]} out.`
+    ? `${feature} is not available for --target=${asked}${triple}: no prebuilt ${libs} archive for this target exists yet (build it with ${how}).${where} Or leave ${feature.split(' ')[0]} out.`
     : `${feature} is not available on this machine: no ${libs} archive has been built for it (build it with ${how}).${where}`;
 }
 function requireVendor(ll, opts, target) {
