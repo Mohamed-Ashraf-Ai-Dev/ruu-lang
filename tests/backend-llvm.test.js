@@ -1300,6 +1300,13 @@ test('img:: links the per-target stb archive; text:: without a per-target archiv
   for (const target of ['x86_64-windows', 'aarch64-linux', 'armv7-linux', 'x86_64-macos', 'aarch64-macos']) {
     assert.throws(() => llvm.emit(textIr, { target }), new RegExp(`text:: .*not available for --target=${target}`), `${target}: clear text:: error`);
   }
+  // The message names what to do about it: the archives that are missing and the script that builds
+  // them, and for armv7-linux the zig triple it builds as, next to the --target name the user typed.
+  let said = '';
+  try { llvm.emit(textIr, { target: 'armv7-linux' }); } catch (e) { said = String(e.message); }
+  assert.match(said, /--target=armv7-linux \(zig triple arm-linux-musleabihf\)/, said);
+  assert.match(said, /missing: lib\w+\.a/, said);
+  assert.match(said, /build\.sh/, said);
 });
 
 test('an unknown --target is refused, and wasm refuses a native target', opts, () => {
