@@ -33,11 +33,14 @@ export function interp(file) {
 }
 
 // backend is 'js', 'llvm' or 'wasm'; `dir` is a scratch directory.
-export function built(file, backend, dir) {
+// `timeout` is the child's limit in ms and defaults to the 180 s every child gets; a test that
+// declares a longer limit passes the same number here, or the declaration is a label for a limit
+// that does not apply.
+export function built(file, backend, dir, timeout = 180000) {
   const out = join(dir, `${backend}-${Math.abs(hash(file))}`);
-  const b = sh(process.execPath, [RUU, 'build', `--backend=${backend}`, `--out=${out}`, file]);
+  const b = sh(process.execPath, [RUU, 'build', `--backend=${backend}`, `--out=${out}`, file], { timeout });
   if (b.status !== 0) return { out: '', err: b.stderr, status: b.status, buildFailed: true };
-  const r = backend === 'llvm' ? sh(join(out, 'program'), []) : sh(process.execPath, [join(out, 'program.mjs')]);
+  const r = backend === 'llvm' ? sh(join(out, 'program'), [], { timeout }) : sh(process.execPath, [join(out, 'program.mjs')], { timeout });
   return { out: r.stdout, err: r.stderr, status: r.status };
 }
 
