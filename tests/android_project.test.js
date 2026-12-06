@@ -16,6 +16,51 @@ function makeZip(entries) {
   return zip;
 }
 
+// A zip whose entries are deflated and whose headers lie about the size: `declared` goes in the
+// central directory, while the stream inflates to `real` bytes. This is the shape a zip bomb has:
+// a tiny declared size that passes every header check, and a stream that expands far past it.
+// entries: [{ name, real, declared }]
+function lyingZip(entries) {
+  const parts = [];
+  const central = [];
+  let off = 0;
+  for (const e of entries) {
+    const payload = deflateRawSync(Buffer.alloc(e.real, 0x61), { level: 9 });
+    const nb = Buffer.from(e.name, 'utf8');
+    const lh = Buffer.alloc(30 + nb.length);
+    lh.writeUInt32LE(0x04034b50, 0);
+    lh.writeUInt16LE(20, 4);
+    lh.writeUInt16LE(0, 6);
+    lh.writeUInt16LE(8, 8);                     // deflate
+    lh.writeUInt32LE(0, 14);                    // crc32 (the reader does not check it)
+    lh.writeUInt32LE(payload.length, 18);       // csize: true
+    lh.writeUInt32LE(e.declared, 22);           // usize: the lie
+    lh.writeUInt16LE(nb.length, 26);
+    nb.copy(lh, 30);
+    const cd = Buffer.alloc(46 + nb.length);
+    cd.writeUInt32LE(0x02014b50, 0);
+    cd.writeUInt16LE(20, 4);
+    cd.writeUInt16LE(20, 6);
+    cd.writeUInt16LE(8, 10);                    // deflate
+    cd.writeUInt32LE(payload.length, 20);       // csize: true
+    cd.writeUInt32LE(e.declared, 24);           // usize: the lie the reader trusted
+    cd.writeUInt16LE(nb.length, 28);
+    cd.writeUInt32LE(off, 42);                  // local header offset
+    nb.copy(cd, 46);
+    parts.push(lh, payload);
+    central.push(cd);
+    off += lh.length + payload.length;
+  }
+  const cdBuf = Buffer.concat(central);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(off, 16);
+  return Buffer.concat([...parts, cdBuf, eocd]);
+}
+
 test('manifest: a minimal valid manifest gets defaults', () => {
   const m = parseManifest('{}', 'demo');
   assert.equal(m.pkg, 'dev.ruu.app0');
@@ -65,6 +110,51 @@ test('zip reader enforces size caps (zip-bomb guard)', () => {
   const buf = makeZip([['a.txt', big], ['b.txt', big]]);
   assert.throws(() => readZip(buf, { maxTotalBytes: 3000 }), /RUUZIP zip\.total_too_large/);
   assert.throws(() => readZip(buf, { maxFileBytes: 1000 }), /RUUZIP zip\.entry_too_large/);
+});
+
+test('zip reader caps what inflate produces, not what the header declares (zip bomb)', () => {
+  // 1,048,576 bytes of 'a' deflated to 1,047 bytes, in an entry whose header says 10 bytes.
+  // The declared size passes every header check; the old reader inflated all 1 MiB anyway and
+  // returned it, and at the default limits a 261,031-byte zip returned 268,435,456 bytes.
+  const buf = lyingZip([{ name: 'main.ruu', real: 1024 * 1024, declared: 10 }]);
+  assert.ok(buf.length < 4096, `the whole bomb is ${buf.length} bytes`);
+  assert.throws(() => readZip(buf, { maxFileBytes: 4096 }), (e) => {
+    assert.match(e.message, /^RUUZIP zip\.entry_too_large: file 'main\.ruu' inflates past the 4096-byte limit on one file/);
+    assert.match(e.message, /header declares 10 bytes/);
+    return true;
+  });
+});
+
+test('zip reader counts produced bytes against the total budget', () => {
+  // Entry one is honest: 524,288 declared, 524,288 produced. Entry two declares 10 bytes and
+  // produces 524,288, so the two headers add up to 524,298 declared bytes and 1,048,576 real ones.
+  // A 786,432-byte budget leaves entry two 262,144 bytes of room, and only the bytes that came
+  // out can see that: the declared sum sits comfortably under the budget.
+  const buf = lyingZip([
+    { name: 'a.bin', real: 512 * 1024, declared: 512 * 1024 },
+    { name: 'b.bin', real: 512 * 1024, declared: 10 },
+  ]);
+  assert.throws(() => readZip(buf, { maxFileBytes: 1024 * 1024, maxTotalBytes: 768 * 1024 }), /RUUZIP zip\.total_too_large/);
+  // The same two files, honestly declared, read under the same per-file limit when the total
+  // budget is honest about them too.
+  const files = readZip(lyingZip([
+    { name: 'a.bin', real: 512 * 1024, declared: 512 * 1024 },
+    { name: 'b.bin', real: 512 * 1024, declared: 512 * 1024 },
+  ]), { maxFileBytes: 1024 * 1024, maxTotalBytes: 2 * 1024 * 1024 });
+  assert.equal(files.get('a.bin').length + files.get('b.bin').length, 1024 * 1024);
+});
+
+test('zip reader refuses an entry whose header and data disagree', () => {
+  // 5,000 bytes of data under a 10-byte header: small enough to fit every limit, so the only
+  // thing wrong with it is that the zip contradicts itself.
+  assert.throws(() => readZip(lyingZip([{ name: 'main.ruu', real: 5000, declared: 10 }])), /RUUZIP zip\.size_mismatch: file 'main\.ruu' says it is 10 bytes but holds 5000/);
+});
+
+test('zip reader still reads an honest deflated entry', () => {
+  const buf = lyingZip([{ name: 'main.ruu', real: 5000, declared: 5000 }]);
+  const files = readZip(buf);
+  assert.equal(files.get('main.ruu').length, 5000);
+  assert.equal(files.get('main.ruu')[4999], 0x61);
 });
 
 test('buildProjectZip: missing manifest is a keyed error', async () => {

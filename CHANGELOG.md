@@ -4,6 +4,18 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased (build 52)
 
+- **A project zip's size limits now count the bytes that come out, not the bytes a header
+  claims.** `ruu build android <project>.zip` checked each entry's declared uncompressed size and
+  then inflated with no ceiling at all, so a zip could declare 10 bytes for an entry whose deflate
+  stream expanded to hundreds of megabytes: a 261,031-byte zip returned a 268,435,456-byte buffer
+  with no error, past both the 64 MiB per-file and the 256 MiB total limit. Inflate now runs with
+  `maxOutputLength` set to the smaller of the per-file limit and what is left of the total budget,
+  both limits count produced bytes, and an entry whose header and data disagree is refused rather
+  than handed back (`zip.entry_too_large`, `zip.total_too_large`, and the new
+  `zip.size_mismatch`). `tests/android_project.test.js` pins a 1,048,576-byte stream under a
+  10-byte header, a header that hides 1,048,576 produced bytes behind 524,298 declared ones, an
+  entry whose header and data disagree, and an honest deflated entry that still reads.
+
 - **Composite literals now take their element types from the context they are written in.**
   `let x: int64 = 1` and `let o: ?int64 = 1` worked, but `let t: ?(int64, int64) = (1, 2)` and
   `let a: ?[int64; 2] = [1, 2]` were refused with E0200 "expected ?(int64, int64), found

@@ -28,6 +28,8 @@ export function readZip(buf, limits = {}) {
   const count = buf.readUInt16LE(eocd + 10);
   let off = buf.readUInt32LE(eocd + 16);
   const files = new Map();
+  // Bytes actually produced by an entry, never bytes its header claims: the declared size is a
+  // promise by the zip, and both limits have to hold when the promise is a lie.
   let total = 0;
   for (let n = 0; n < count; n++) {
     if (off + 46 > buf.length || buf.readUInt32LE(off) !== 0x02014b50) fail('zip.corrupt', 'the zip is damaged (bad central directory)');
@@ -48,16 +50,37 @@ export function readZip(buf, limits = {}) {
     const dataOff = lhoff + 30 + lnameLen + lextraLen;
     if (dataOff + csize > buf.length) fail('zip.corrupt', 'the zip is damaged (truncated data)');
     if (usize > maxFileBytes) fail('zip.entry_too_large', `file '${name}' is too large (${usize} bytes, max ${maxFileBytes})`);
-    total += usize;
-    if (total > maxTotalBytes) fail('zip.total_too_large', `the zip unpacks to more than ${maxTotalBytes} bytes`);
     const raw = buf.slice(dataOff, dataOff + csize);
     let data;
-    try {
-      data = method === 0 ? raw : method === 8 ? inflateRawSync(raw) : fail('zip.unsupported_compression', `file '${name}' uses an unsupported compression (method ${method}); re-zip with "deflate"`);
-    } catch (e) {
-      if (e.message.startsWith('RUUZIP ')) throw e;
-      fail('zip.corrupt', `file '${name}' does not decompress (damaged zip)`);
+    if (method === 0) {
+      data = raw;
+    } else if (method === 8) {
+      // usize above is only what the entry header claims. A stream that declares 10 bytes can
+      // inflate to hundreds of megabytes, and an uncapped inflate fills memory before any check
+      // on the result runs, so the ceiling goes on what inflate actually produces: the smaller of
+      // the per-file limit and what is left of the total budget. Passing the ceiling is a named
+      // error, never a truncated file: a short file with no error is the worse failure.
+      const cap = Math.min(maxFileBytes, maxTotalBytes - total);
+      if (cap < 1) fail('zip.total_too_large', `the zip unpacks to more than ${maxTotalBytes} bytes (file '${name}' needs more)`);
+      try {
+        data = inflateRawSync(raw, { maxOutputLength: cap });
+      } catch (e) {
+        if (e.code === 'ERR_BUFFER_TOO_LARGE') {
+          if (cap < maxFileBytes) fail('zip.total_too_large', `the zip unpacks to more than ${maxTotalBytes} bytes (file '${name}' inflates past what is left of it)`);
+          fail('zip.entry_too_large', `file '${name}' inflates past the ${maxFileBytes}-byte limit on one file (its header declares ${usize} bytes)`);
+        }
+        if (e.message.startsWith('RUUZIP ')) throw e;
+        fail('zip.corrupt', `file '${name}' does not decompress (damaged zip)`);
+      }
+    } else {
+      fail('zip.unsupported_compression', `file '${name}' uses an unsupported compression (method ${method}); re-zip with "deflate"`);
     }
+    if (data.length > maxFileBytes) fail('zip.entry_too_large', `file '${name}' is too large (${data.length} bytes, max ${maxFileBytes})`);
+    if (total + data.length > maxTotalBytes) fail('zip.total_too_large', `the zip unpacks to more than ${maxTotalBytes} bytes`);
+    total += data.length;
+    // An honest zip's header and data agree. When they do not, say so instead of handing the
+    // caller bytes that a different part of the archive denies exist.
+    if (data.length !== usize) fail('zip.size_mismatch', `file '${name}' says it is ${usize} bytes but holds ${data.length} (the zip's header and its data disagree)`);
     files.set(name, data);
     off += 46 + nameLen + extraLen + commentLen;
   }
