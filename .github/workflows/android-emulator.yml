@@ -162,25 +162,14 @@ jobs:
       # lib/<abi>/libprogram.so by name, so a missing directory is INSTALL_FAILED_NO_MATCHING_ABIS
       # on an image that cannot run the other ABI, and a library for the wrong machine would be
       # worse. e_machine is two little-endian bytes at offset 18: 183 is AArch64, 62 is x86-64.
+      # The numbers and the comparison live in tools/apk-abi-check.sh, and its self-test runs first:
+      # this step used to carry a hex table whose arm64-v8a entry, c701, is not an ELF machine at
+      # all, so it failed every APK on that ABI and nothing could tell a typo from a bad build.
       - name: Assert every APK carries arm64-v8a and x86_64 native libraries
         run: |
           set -euo pipefail
-          for apk in out/*.apk out/nogate/*.apk; do
-            for abi in arm64-v8a x86_64; do
-              so=$(unzip -p "$apk" "lib/$abi/libprogram.so" 2>/dev/null | od -An -tx1 -N20 | tr -d ' \n')
-              if [ -z "$so" ]; then
-                echo "::error::$apk has no lib/$abi/libprogram.so: an x86_64 image without ARM translation cannot install it" >&2
-                exit 1
-              fi
-              machine=$(printf '%s' "$so" | cut -c37-40)
-              case "$abi:$machine" in
-                arm64-v8a:c701) ;;
-                x86_64:3e00) ;;
-                *) echo "::error::$apk lib/$abi/libprogram.so is machine $machine, not the ELF machine for $abi" >&2; exit 1 ;;
-              esac
-              echo "$apk: lib/$abi/libprogram.so is machine $machine (ok)"
-            done
-          done
+          tools/apk-abi-check.sh --self-test
+          tools/apk-abi-check.sh out/*.apk out/nogate/*.apk
 
       # Create the AVD fresh on every run; no cache, no snapshot. See the Speed note above.
       - name: Create the AVD
