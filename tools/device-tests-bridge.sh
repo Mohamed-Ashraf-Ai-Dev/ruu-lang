@@ -235,6 +235,39 @@ shot_when() { # shot_when <name>
   shot "$name"
 }
 
+# A stage whose calls do not draw has no screen of its own: the work, camera, sensor, notify and
+# screen-on stages answer over the channel and change nothing on the display, and the Ruu-side
+# program prints instead of drawing. Taking a screenshot there produced an image identical to the
+# previous stage's, which looks like proof of this stage and is proof of nothing - run 47690519252
+# showed six of them, identical on every green run this suite has ever had.
+#
+# So those stages get this instead: the verdict gate still applies, the screen is still read, and the
+# assertion is inverted to the true one - a stage that does not draw must leave the screen alone. If
+# the screen does change, that is a finding and it fails here. No picture is written, because a
+# picture nobody can tell apart from its predecessor is the thing being fixed.
+no_shot() { # no_shot <name> <why this stage cannot change the screen>
+  local name=$1 why=$2 prev probe
+  if [ "${CHECKS:-0}" -le "${SECTION_CHECKS:-0}" ]; then
+    fail "shot $name: this stage has not recorded a verdict yet, so a screenshot now would be the previous stage's screen"
+    return 0
+  fi
+  prev=$(ls "$OUT"/*.png 2>/dev/null | tail -1)
+  probe="$OUT/.probe.png"
+  "$ADB" exec-out screencap -p > "$probe" 2>/dev/null || true
+  if [ ! -s "$probe" ]; then
+    fail "shot $name: the screen could not be read, so whether this stage changed it is unknown"
+    rm -f "$probe"
+    return 0
+  fi
+  if [ -n "$prev" ] && [ -s "$prev" ] && ! cmp -s "$probe" "$prev"; then
+    fail "shot $name: the screen changed during a stage that does not draw ($why), so this stage is putting something on the display that the check did not expect"
+    rm -f "$probe"
+    return 0
+  fi
+  rm -f "$probe"
+  pass "shot $name: no screenshot, because $why - the screen is unchanged, and the answers above are this stage's evidence"
+}
+
 want_check() { # want_check <name>: run this check at all?
   [ -z "$ONLY" ] && return 0
   case " $ONLY " in *" $1 "*) return 0 ;; esac
@@ -848,7 +881,7 @@ if want_check work; then
   esac
   a=$(req work_cancel "device-test")
   want "work: cancel" "ok" "$a"
-  shot_when work
+  no_shot work "the work calls answer over the channel and draw nothing, so the app's screen is not this stage's evidence"
       ;;
   esac
 fi
@@ -898,7 +931,7 @@ if want_check camera; then
       a=$(req camera_close)
       want "camera: close" "ok" "$a"
     fi
-    shot_when camera
+    no_shot camera "the camera frames are pulled into files, not drawn, so this stage changes nothing on the display"
   fi
 fi
 
@@ -947,7 +980,7 @@ if want_check sensor; then
     error*) fail "sensor: an unknown kind is refused but the refusal does not list the kinds ($a)" ;;
     *) fail "sensor: an unknown kind was not refused ($a)" ;;
   esac
-  shot_when sensor
+  no_shot sensor "the sensor readings are written to files, not drawn, so this stage changes nothing on the display"
 fi
 
 if want_check battery; then
@@ -1032,7 +1065,7 @@ if want_check notify; then
     *) fail "notify: post failed ($a)"; NID="" ;;
   esac
   sleep 1
-  shot_when notify
+  no_shot notify "a posted notification lives in the shade, not in this app's window, so this stage changes nothing on the display"
   if [ -n "$NID" ]; then
     a=$(req notify "cancel|$NID")
     want "notify: cancel" "ok" "$a"
@@ -1044,7 +1077,7 @@ if want_check screen; then
   start_app || fail "screen: the app did not start"
   a=$(req screen_keep_on on)
   want "screen: on" "ok" "$a"
-  shot_when screen-on
+  no_shot screen-on "keep-screen-on changes the display timeout, not a pixel, so this stage changes nothing on the display"
   a=$(req screen_keep_on off)
   want "screen: off" "ok" "$a"
   # The flag is on the window, so it has to be readable back: dumpsys reports it while it is set.
@@ -1133,6 +1166,14 @@ if want_check ruu_side; then
         gps_fix_sent=0
         if "$ADB" emu geo fix 31.04 30.04 >/dev/null 2>&1; then gps_fix_sent=1; fi
         say "ruu_side: gps fix sent=$gps_fix_sent"
+        # What the platform says about location, recorded instead of inferred, and what the bridge's
+        # own Java gps call answers after the same fix. The bridge is not the runtime: when both answer
+        # unavailable, the platform gave neither of them a fix, and the runtime's gps path is unproven
+        # here rather than wrong. When the bridge answers and the runtime does not, that is the product.
+        loc_mode=$("$ADB" shell settings get secure location_mode 2>/dev/null | tr -d '\r')
+        fine_granted=$("$ADB" shell dumpsys package "$PKG" 2>/dev/null | tr -d '\r' | grep -c 'ACCESS_FINE_LOCATION: granted=true')
+        bridge_gps=$(req gps)
+        say "ruu_side: location_mode=${loc_mode:-unknown} ACCESS_FINE_LOCATION granted=${fine_granted:-unknown} bridge gps='${bridge_gps:-none}'"
         "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode program >/dev/null 2>&1
         # Wait for the program's own last line rather than guessing how long the program takes: a
         # fixed sleep is a race with the device, and a lost race looks exactly like a broken wrapper.
@@ -1146,7 +1187,6 @@ if want_check ruu_side; then
         done
         kill "$logcat_pid" >/dev/null 2>&1 || true
         wait "$logcat_pid" 2>/dev/null || true
-        shot_when ruu-side
         if [ -z "$got" ]; then
           tail3=$(grep -a " ruu " "$OUT/ruu-side-logcat.txt" 2>/dev/null | tail -3 | tr '\n' ' ')
           fail "ruu_side: the program never reached its last line in ${waited}s (logcat in $OUT/ruu-side-logcat.txt; last lines: ${tail3:-none})"
@@ -1175,7 +1215,10 @@ if want_check ruu_side; then
               elif [ "$name" = "record" ] && [ "${audio_granted:-1}" = "0" ] && case "$bad" in *perm_denied*) true ;; *) false ;; esac; then
                 skip "ruu_side: record (RECORD_AUDIO is not granted to $PKG here, so perm_denied is the platform's answer, not a broken recorder)"
               elif [ "$name" = "gps" ] && [ "${gps_fix_sent:-0}" = "1" ]; then
-                fail "ruu_side: gps ($bad) after adb emu geo fix sent a fix, so the emulator had one to give and the call did not get it"
+                case "${bridge_gps:-none}" in
+                  ok*) fail "ruu_side: gps ($bad) after adb emu geo fix sent a fix and the bridge's own Java gps answered '${bridge_gps}', so the platform had a fix to give and the runtime did not get it" ;;
+                  *) unproven "ruu_side: gps ($bad) after adb emu geo fix sent a fix, but the bridge's own Java gps answered '${bridge_gps:-none}' to the same fix (location_mode=${loc_mode:-unknown}, ACCESS_FINE_LOCATION granted=${fine_granted:-unknown}), so this image gave neither implementation a fix and the runtime's gps path is unproven here, not wrong" ;;
+                esac
               elif [ "$name" = "gps" ] && case "$bad" in *unavailable*) true ;; *) false ;; esac; then
                 # "FAIL gps | unavailable" is the program reporting the platform's answer: this image
                 # has no location fix, and the wrapper said so correctly. The call is proven - the
@@ -1202,6 +1245,7 @@ if want_check ruu_side; then
             fi
           fi
         done
+        no_shot ruu-side "the Ruu-side program calls channels and prints; it never draws, so the answers above are this stage's evidence"
         "$ADB" shell run-as "$PKG" ls files >"$OUT/ruu-side-files.txt" 2>/dev/null || true
       fi
     fi
