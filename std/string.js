@@ -5,10 +5,11 @@
 // (not UTF-16 units and not bytes), a range is half-open [start, end), and a
 // negative or out-of-range index is an Err, never a silent clamp.
 //
-// Limits worth knowing: case mapping uses the host's default (locale-independent)
-// Unicode mapping, so "ß" -> "SS" can change the number of code points; a
-// "grapheme cluster" (an emoji with a skin tone, a base letter plus a combining
-// mark) still counts as several code points.
+// Limits worth knowing: case mapping is the Unicode default mapping (not the Turkic
+// one), table-driven on every backend and verified identical on the interpreter, js,
+// llvm and wasm by tests/stdruu/case_sweep.ruu, so "ß" -> "SS" can change the number
+// of code points; a "grapheme cluster" (an emoji with a skin tone, a base letter plus
+// a combining mark) still counts as several code points.
 
 import { BadArg, safe, ok, index, int64, I64_MIN, I64_MAX } from './values.js';
 

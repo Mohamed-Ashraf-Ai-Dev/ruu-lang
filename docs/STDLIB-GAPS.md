@@ -25,6 +25,8 @@ Counts come from `reg.define(` in `std/*.js` and `pub fn` in `compiler/stdruu/*.
 
 | Unicode normalization: `nfc::nfd`, `nfc::nfc`, `nfc::is_nfc` in pure Ruu, tables generated from the UCD (ccc, recursive decompositions, composition pairs minus the exclusions), Hangul algorithmic; the four easy-to-skip cases pinned | `compiler/stdruu/nfc.ruu`, `compiler/backend/gen_nfc_tables.mjs`, `tests/stdruu/nfc_forms.ruu` | 3e69fcf |
 
+| Case-insensitive compare and search: `casefold::eq_ignore_case`, `contains_ignore_case`, `find_ignore_case`, `fold` in pure Ruu on simple case folding generated from CaseFolding.txt; the host-dependent cases pinned, plus a full-range sweep of `to_lower`/`to_upper` that agrees on all four backends | `compiler/stdruu/casefold.ruu`, `compiler/backend/gen_casefold_tables.mjs`, `tests/stdruu/casefold_forms.ruu`, `tests/stdruu/case_sweep.ruu` | CASECOMMIT |
+
 ## Open
 
 ### Thin, in the order I would take them
@@ -41,9 +43,13 @@ Counts come from `reg.define(` in `std/*.js` and `pub fn` in `compiler/stdruu/*.
   deflate/gzip (so no HTTP body decoding), no base32, no bit-level read/write cursor.
 - **io (7).** `print`, `print_line`, `eprint`, `eprint_line`, `read_line`, `read_all`, `flush`.
   No binary read/write from a file descriptor, no buffered reader for a large file.
-- **string (41).** No case-insensitive compare or search. No `split_whitespace`,
-  no `trim_matches`, no character insert/remove. Grapheme clusters live in `unicode` and
-  normalization in `nfc` (see above), so text from two sources can be compared on the same bytes.
+- **string (41).** No `split_whitespace`, no `trim_matches`, no character insert/remove.
+  Grapheme clusters live in `unicode`, normalization in `nfc`, case-insensitive compare and search
+  in `casefold` (see above). Out of scope for now, with the reason: full case folding
+  (CaseFolding.txt status F, where one letter becomes two) and the Turkic mappings (status T) are
+  not what a program reaches for before the functions above, and adding them changes what
+  `fold` promises; NFKC/NFKD are compatibility normalization, a different transformation from the
+  NFC/NFD the string row asked for, and neither is called before the plain ones.
 - **json (23).** `parse`, `stringify`, `stringify_pretty`, `get`, `at`, the typed accessors and the
   constructors are all there. Missing: mutation (`set`/`remove`/`merge`), a path that writes, and
   anything for a file too large to hold as a tree.

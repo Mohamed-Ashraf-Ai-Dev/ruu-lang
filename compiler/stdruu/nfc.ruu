@@ -4,42 +4,6 @@
 import unicode;
 import nfc_data;
 
-// ---- code point to UTF-8 text ----
-
-fn encode_cp(cp: int64) -> string {
-  var b = binary::zero(0);
-  if cp < 128 {
-    b = binary::u8(cp as uint8);
-  } else if cp < 2048 {
-    b = binary::concat(binary::u8((192 + cp / 64) as uint8), binary::u8((128 + cp % 64) as uint8));
-  } else if cp < 65536 {
-    b = binary::concat(binary::concat(binary::u8((224 + cp / 4096) as uint8),
-                                     binary::u8((128 + (cp / 64) % 64) as uint8)),
-                       binary::u8((128 + cp % 64) as uint8));
-  } else {
-    b = binary::concat(binary::concat(binary::u8((240 + cp / 262144) as uint8),
-                                     binary::u8((128 + (cp / 4096) % 64) as uint8)),
-                       binary::concat(binary::u8((128 + (cp / 64) % 64) as uint8),
-                                      binary::u8((128 + cp % 64) as uint8)));
-  }
-  match binary::to_utf8(b) {
-    Ok(s) => { return s; }
-    Err(e) => { return ""; }
-  }
-  return "";
-}
-
-fn encode(cps: Vec<int64>) -> string {
-  var out = "";
-  var i: int64 = 0;
-  let n = cps.len() as int64;
-  while i < n {
-    out = out + encode_cp(cps[i as uint64]);
-    i += 1;
-  }
-  return out;
-}
-
 // ---- Hangul (algorithmic: the syllables are not in the decomposition table) ----
 
 fn hangul_decompose(cp: int64, out: &mut Vec<int64>) -> bool {
@@ -109,7 +73,7 @@ pub fn nfd(s: string) -> string {
     }
     pass += 1;
   }
-  return encode(d);
+  return unicode::from_code_points(d);
 }
 
 // ---- composition ----
@@ -140,7 +104,7 @@ pub fn nfc(s: string) -> string {
     }
     i += 1;
   }
-  return encode(out);
+  return unicode::from_code_points(out);
 }
 
 pub fn is_nfc(s: string) -> bool { return nfc(s) == s; }

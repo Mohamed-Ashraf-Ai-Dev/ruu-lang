@@ -17,7 +17,7 @@ test.after(() => rmSync(dir, { recursive: true, force: true }));
 const ruu = (...a) => spawnSync(process.execPath, ['bin/ruu.js', ...a], { encoding: 'utf8', timeout: 110000 });
 const nativeOk = getBackend('llvm').available().ok;
 
-const PROGRAMS = ['colls_ext', 'iter_ext', 'fmath_ext', 'fmath_pure', 'heap_queue', 'calendar_dates', 'csv_records', 'os_io', 'unicode_graphemes', 'option_return', 'binary_bytes', 'nfc_forms'];
+const PROGRAMS = ['colls_ext', 'iter_ext', 'fmath_ext', 'fmath_pure', 'heap_queue', 'calendar_dates', 'csv_records', 'os_io', 'unicode_graphemes', 'option_return', 'binary_bytes', 'nfc_forms', 'casefold_forms', 'case_sweep'];
 // Programs that need a filesystem. The wasm backend has none, so it skips these rather than
 // failing them: the interpreter, js and native builds all run them.
 const HOST_PROGRAMS = ['files_tree'];

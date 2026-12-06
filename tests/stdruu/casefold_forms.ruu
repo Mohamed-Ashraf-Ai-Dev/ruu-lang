@@ -1,0 +1,50 @@
+// The fold cases that are easy to skip: the ones where a host's lowercase is not the answer.
+import casefold;
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+
+  // ASCII, both directions.
+  failures = failures + check(casefold::eq_ignore_case("Hello", "hELLo"), "ascii equal");
+  failures = failures + check(!casefold::eq_ignore_case("Hello", "Hell"), "different lengths differ");
+
+  // The sharp s does not expand: simple folding keeps one code point, so it is not "ss".
+  failures = failures + check(!casefold::eq_ignore_case("Stra\u{df}e", "STRASSE"), "sharp s is not ss");
+  // But the capital sharp s folds to the small one, so these two are equal.
+  failures = failures + check(casefold::eq_ignore_case("STRA\u{1e9e}E", "stra\u{df}e"), "capital sharp s folds to sharp s");
+
+  // Greek final sigma folds to sigma, so a word written in capitals matches one in lowercase.
+  failures = failures + check(casefold::eq_ignore_case("\u{3a3}\u{39f}\u{3a6}\u{39f}\u{3a3}", "\u{3c3}\u{3bf}\u{3c6}\u{3bf}\u{3c2}"), "final sigma folds to sigma");
+
+  // U+0130 has only a full and a Turkic mapping, no simple one, so it folds to itself: "i" is not it.
+  failures = failures + check(!casefold::eq_ignore_case("\u{130}", "i"), "dotted capital i is not i");
+  failures = failures + check(casefold::eq_ignore_case("\u{130}", "\u{130}"), "dotted capital i is itself");
+  // The dotless i has only a Turkic mapping, so "I" and "i" fold together but "\u{131}" does not join them.
+  failures = failures + check(casefold::eq_ignore_case("I", "i"), "I folds to i");
+  failures = failures + check(!casefold::eq_ignore_case("\u{131}", "i"), "dotless i is not i");
+
+  // The Kelvin sign folds to a plain k, and the long s folds to s.
+  failures = failures + check(casefold::eq_ignore_case("\u{212a}", "k"), "kelvin sign folds to k");
+  failures = failures + check(casefold::eq_ignore_case("\u{17f}", "s"), "long s folds to s");
+
+  // fold itself, pinned literally.
+  failures = failures + check(casefold::fold("AbC") == "abc", "fold ascii");
+  failures = failures + check(casefold::fold("\u{130}") == "\u{130}", "fold keeps the dotted capital i");
+  failures = failures + check(casefold::fold("") == "", "fold empty");
+
+  // Search: the index is a code point index into the original text, not the folded one.
+  failures = failures + check(casefold::contains_ignore_case("Content-Type: text/HTML", "text/html"), "contains ignoring case");
+  failures = failures + check(!casefold::contains_ignore_case("Content-Type", "json"), "does not contain");
+  failures = failures + check((casefold::find_ignore_case("\u{3a3}\u{39f}\u{3a6}\u{39f}\u{3a3}", "\u{3c3}\u{3bf}") ?? -1) == 0, "find in greek");
+  failures = failures + check((casefold::find_ignore_case("ABCabc", "abc") ?? -1) == 0, "find matches the first occurrence whatever its case");
+  failures = failures + check((casefold::find_ignore_case("xxABCabc", "abc") ?? -1) == 2, "find returns the code point index");
+  failures = failures + check((casefold::find_ignore_case("abc", "") ?? -1) == 0, "empty needle matches at 0");
+  failures = failures + check((casefold::find_ignore_case("ab", "abc") ?? -1) == -1, "needle longer than hay is none");
+
+  if failures > 0 { print("FAILURES: " + to_string(failures)); return; }
+  print("ALL PASS");
+}

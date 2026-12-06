@@ -45,6 +45,45 @@ fn byte_at(b: bytes, i: int64) -> int64 {
   }
 }
 
+// One code point as UTF-8 text. A code point above U+10FFFF or in the surrogate range encodes
+// to the replacement character rather than to an invalid sequence: Ruu strings stay valid UTF-8.
+pub fn from_code_point(cp: int64) -> string {
+  var b = binary::zero(0);
+  if cp < 128 {
+    b = binary::u8(cp as uint8);
+  } else if cp < 2048 {
+    b = binary::concat(binary::u8((192 + cp / 64) as uint8), binary::u8((128 + cp % 64) as uint8));
+  } else if cp < 65536 {
+    b = binary::concat(binary::concat(binary::u8((224 + cp / 4096) as uint8),
+                                     binary::u8((128 + (cp / 64) % 64) as uint8)),
+                       binary::u8((128 + cp % 64) as uint8));
+  } else if cp <= 1114111 {
+    b = binary::concat(binary::concat(binary::u8((240 + cp / 262144) as uint8),
+                                     binary::u8((128 + (cp / 4096) % 64) as uint8)),
+                       binary::concat(binary::u8((128 + (cp / 64) % 64) as uint8),
+                                      binary::u8((128 + cp % 64) as uint8)));
+  } else {
+    return from_code_point(65533);
+  }
+  match binary::to_utf8(b) {
+    Ok(s) => { return s; }
+    Err(e) => { return from_code_point(65533); }
+  }
+  return "";
+}
+
+// A sequence of code points as UTF-8 text.
+pub fn from_code_points(cps: Vec<int64>) -> string {
+  var out = "";
+  var i: int64 = 0;
+  let n = cps.len() as int64;
+  while i < n {
+    out = out + from_code_point(cps[i as uint64]);
+    i += 1;
+  }
+  return out;
+}
+
 // The code points of a string, in order. Ruu strings are valid UTF-8 by construction, so no
 // sequence here can be malformed and there is no error path to report.
 pub fn code_points(s: string) -> Vec<int64> {
