@@ -1,0 +1,56 @@
+struct Item { cp: int64, font: int64, missing: bool }
+fn mk(n: int64) -> Vec<Item> {
+  var out: Vec<Item> = Vec::new();
+  var i: int64 = 0;
+  while i < n { out.push(Item { cp: i, font: 1, missing: false }); i += 1; }
+  return out;
+}
+struct Hold { pub v: &Vec<Item> }
+fn stash(v: &Vec<Item>) -> int64 { let h = Hold { v: v }; return h.v.len() as int64; }
+fn keep(v: &Vec<Item>) -> int64 {
+  var s: int64 = 0;
+  var k: uint64 = 0;
+  while k < v.len() { s += v[k].cp; k += 1; }
+  return s;
+}
+fn sum(v: &Vec<Item>) -> int64 {
+  var s: int64 = 0;
+  var k: uint64 = 0;
+  while k < v.len() { s += v[k].cp; k += 1; }
+  return s;
+}
+// negative: the replacement value is another local, not a value this frame built
+fn neg_branch_alias(flag: bool) -> int64 {
+  var it = mk(10);
+  var other = mk(5);
+  if flag { it = other; }
+  return sum(&it);
+}
+// negative: the value was lent to a callee before the assignment
+fn neg_lent(flag: bool) -> int64 {
+  var it = mk(10);
+  let n = stash(&it);
+  if flag { it = mk(20); }
+  return n + sum(&it);
+}
+// negative: an element was pushed in from elsewhere
+fn neg_push(flag: bool) -> int64 {
+  var it = mk(10);
+  let e = it[0];
+  it.push(e);
+  if flag { it = mk(20); }
+  return sum(&it);
+}
+// positive: reassigned in a loop, every value built here
+fn pos_loop() -> int64 {
+  var it = mk(2);
+  var i: int32 = 0;
+  var s: int64 = 0;
+  while i < 3 { it = mk(4); s += sum(&it); i += 1; }
+  return s + sum(&it);
+}
+fn main() {
+  var i: int32 = 0; var s: int64 = 0;
+  while i < 20 { s += neg_branch_alias(i % 2 == 0) + neg_lent(i % 2 == 0) + neg_push(i % 2 == 0) + pos_loop(); i += 1; }
+  print(to_string(s));
+}

@@ -315,6 +315,9 @@ function onlyVecSafe(name, nodes, allowReturn = false, g = null) {
       return;
     }
     if (n.type === 'Index' && isV(n.object)) { mentions++; allowed++; walk(n.index); return; }
+    // `v = <expr>` replaces the block this local holds; it hands nothing out, so the read proof
+    // allows it. Whether the new block is ours is assignsFreshVecOnly's question.
+    if (n.type === 'Assign' && isV(n.target)) { mentions++; allowed++; walk(n.value); return; }
     // `f(&mut v)` where f provably keeps nothing at that parameter: the borrow cannot outlive the
     // call, so the local still owns its buffer and can be freed at the block's end. A borrow the
     // callee could keep vetoes, exactly as any other escape does.
@@ -1365,6 +1368,40 @@ function onlyBytesReads(g, name, nodes) {
   return ok && mentionsTotal(name, nodes) === allowed;
 }
 
+// Rule 4, the narrow form: a local may be assigned again and still own its block, when every
+// assignment gives it a value this frame built - a Vec::new()/from() expression, or a call a
+// fresh-Vec proof clears (the element variant when the local holds flat structs). A value that
+// came from anywhere else (a parameter, another local, a field) vetoes, because that block belongs
+// to somebody else and freeing it at the scope's end would pull it out from under them.
+function assignsFreshVecOnly(g, name, nodes, elems) {
+  let n = 0, ok = true;
+  const walk = (x) => {
+    if (!ok || !x || typeof x !== 'object') return;
+    if (Array.isArray(x)) { for (const y of x) walk(y); return; }
+    if (x.type === 'Closure' || x.type === 'Fn') { if (mentionsName(name, x)) ok = false; return; }
+    if (x.type === 'Assign') {
+      const t = x.target;
+      const plain = t && t.type === 'Path' && t.segments && t.segments.length === 1 && t.segments[0] === name;
+      if (plain) {
+        n++;
+        const rhs = x.value;
+        let fresh = isFreshVecInit(rhs);
+        if (!fresh && rhs && rhs.type === 'Call' && rhs.callee?.type === 'Path' && Array.isArray(rhs.callee.segments)) {
+          const pv = freshVecReturn(g, g.fnByName?.get(qkey(g, rhs.callee.segments)));
+          fresh = !!pv && (elems ? String(pv).startsWith('elems:') : !String(pv).startsWith('elems:'));
+        }
+        if (!fresh) ok = false;
+      }
+    }
+    for (const [k, v] of Object.entries(x)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(nodes);
+  return ok && n > 0;
+}
+
 // ---- Vec of flat structs -------------------------------------------------------------------
 // `Vec<S>` where S is a struct whose fields are all scalar. Each element is its own heap block
 // (push stores a pointer), so freeing the Vec means freeing every element block. That is sound
@@ -1399,6 +1436,7 @@ function onlyStructVecSafe(g, name, nodes, allowReturn, elemName) {
     if (n.type === 'Closure') { if ((n.captures ?? []).some((c) => c.name === name) || mentionsName(name, n)) ok = false; return; }
     if (VEC_DENY.has(n.type)) { ok = false; return; }
     // v[i].field: a scalar read of one field of one element
+    if (n.type === 'Assign' && isV(n.target)) { mentions++; allowed++; walk(n.value); return; }
     if (n.type === 'Field' && !n.computed && n.object && n.object.type === 'Index' && isV(n.object.object)) {
       mentions++; allowed++; walk(n.object.index); return;
     }
@@ -5253,8 +5291,9 @@ class FnGen {
         const pv = freshVecReturn(this.g, this.g.fnByName?.get(st.init.callee.segments.join('::')));
         // The callee's return type is the proof's, not the let's: a let bound to a call has no
         // resolved type at this point (st.ty is null), which is why the gate is the proof alone.
-        if (pv && pv.startsWith('elems:')) st.freeVecElemsAtEnd = !assignsName(st.name, tail ? [rest, tail] : rest) && onlyStructVecSafe(this.g, st.name, tail ? [rest, tail] : rest, false, null);
-        else if (pv) st.freeVecAtEnd = onlyVecSafe(st.name, tail ? [rest, tail] : rest, false, this.g);
+        const scopeR = tail ? [rest, tail] : rest;
+        if (pv && pv.startsWith('elems:')) st.freeVecElemsAtEnd = (assignsFreshVecOnly(this.g, st.name, scopeR, true) || !assignsName(st.name, scopeR)) && onlyStructVecSafe(this.g, st.name, scopeR, false, null);
+        else if (pv) st.freeVecAtEnd = (assignsFreshVecOnly(this.g, st.name, scopeR, false) || !assignsName(st.name, scopeR)) && onlyVecSafe(st.name, scopeR, false, this.g);
         // A let bound to a call that builds a bytes block: the block is this frame's, so it is freed
         // at the end of the block unless the binding lets it out.
         if (!pv && freshBytesReturn(this.g, this.g.fnByName?.get(qkey(this.g, st.init.callee.segments)), 0, st.init.callee.segments)
@@ -5581,6 +5620,14 @@ class FnGen {
     return r;
   }
 
+  // A local whose block the scope-end free will release: an assignment to it must release the
+  // value it replaces first, or that block is orphaned. The flag lives on the scope entry, so it
+  // never crosses a function boundary.
+  markOwnedFree(name, kind) {
+    const ent = this.scope.get(name);
+    if (ent) ent.ownedFree = kind;
+  }
+
   bindLocal(name, v) {
     const ptr = this.reg();
     // A local a closure captures is heap-promoted, so a closure that outlives the
@@ -5648,10 +5695,10 @@ class FnGen {
         }
         if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [] });
         if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
-        else if (s.freeVecAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, borrowCleared: true });
+        else if (s.freeVecAtEnd && s.init && v.freshVecLet && !s.shield) { this.frees().push({ name: s.name, vec: true, borrowCleared: true }); this.markOwnedFree(s.name, 'vec'); }
         else if (s.freeBytesAtEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name, bytes: true, borrowCleared: true });
         else if (s.freeVecDeepAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, deep: true });
-        else if (s.freeVecElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
+        else if (s.freeVecElemsAtEnd && s.init && v.freshVecLet && !s.shield) { this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true }); this.markOwnedFree(s.name, 'elems'); }
         if (s.ownedVecLet && s.init && v.freshVecLet && !s.shield) {
           const ent = this.scope.get(s.name);
           if (ent) { ent.ownedVec = true; ent.loopDepth = this.loops.length; }
@@ -6107,6 +6154,13 @@ class FnGen {
     }
     let v = this.expr(value);
     if (!p) p = this.place(target);
+    // Rule 4: this local owns the block it holds, so the value being replaced is released here.
+    // The new value was computed first, so a right side that reads the old one has finished.
+    if (localTarget && op === '=' && slot && slot.ownedFree && p.lty === 'ptr') {
+      const oldv = this.reg();
+      this.ins(`  ${oldv} = load ptr, ptr ${p.addr}`);
+      this.ins(`  call void @${slot.ownedFree === 'elems' ? 'ruu_rt_vec_free_elems' : 'ruu_rt_vec_free'}(ptr ${oldv})`);
+    }
     if (op !== '=') {
       const cur = this.reg();
       this.ins(`  ${cur} = load ${p.lty}, ptr ${p.addr}`);

@@ -1,0 +1,20 @@
+struct Item { cp: int64, font: int64, missing: bool }
+fn mk(n: int64) -> Vec<Item> {
+  var out: Vec<Item> = Vec::new();
+  var i: int64 = 0;
+  while i < n { out.push(Item { cp: i, font: 1, missing: false }); i += 1; }
+  return out;
+}
+fn step(flag: bool) -> int64 {
+  var it = mk(10);
+  if flag { it = mk(20); }
+  var s: int64 = 0;
+  var k: uint64 = 0;
+  while k < it.len() { s += it[k].cp; k += 1; }
+  return s;
+}
+fn main() {
+  var i: int32 = 0; var s: int64 = 0;
+  while i < 100 { s += step(i % 2 == 0); i += 1; }
+  print(to_string(s));
+}
