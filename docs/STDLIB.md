@@ -982,9 +982,13 @@ reason in `docs/STDLIB-GAPS.md`.
 
 `tests/stdruu/casefold_forms.ruu` covers the cases a host's `lower` gets wrong: the sharp s, final
 sigma, the dotted and dotless i, the Kelvin sign and the long s, plus the index arithmetic of
-search. `tests/stdruu/case_sweep.ruu` is the guard on `string::to_lower` and `string::to_upper`:
-every non-surrogate code point below U+30000 hashed in Ruu, pinned at the same three numbers on all
-four backends, so a backend whose case tables drift goes red instead of shipping.
+search. The guard on `string::to_lower` and `string::to_upper` is a sweep hashed in Ruu and pinned
+at the same numbers on all four backends, so a backend whose case tables drift goes red instead of
+shipping: `tests/stdruu/case_sweep.ruu` is the fast one (every code point below U+3000 plus the
+U+1F000..U+1FFFF block, 16,383 code points, 4.3 s on the interpreter including the build) and runs
+every push, while `tests/stdruu/case_sweep_full.ruu` covers all 194,559 non-surrogate code points
+below U+30000 and runs on demand with `RUU_STD_SLOW=1`, because a guard nobody runs because it is
+slow is not a guard.
 
 ## Bundled Ruu modules: `bignum`
 

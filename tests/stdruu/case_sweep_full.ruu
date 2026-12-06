@@ -1,0 +1,35 @@
+// The full case-mapping sweep: every non-surrogate code point below U+30000 (194,559 of them)
+// through string::to_lower and string::to_upper, hashed in Ruu. Slow on the interpreter (about 17 s)
+// and run on demand rather than every push: RUU_STD_SLOW=1 node --test tests/stdruu_ext.test.js.
+import unicode;
+
+fn mix(h: int64, v: int64) -> int64 { return (h * 131 + v) % 1000000007; }
+
+fn hash_of(s: string, h0: int64) -> int64 {
+  let v = unicode::code_points(s);
+  var h = h0;
+  var i: int64 = 0;
+  let n = v.len() as int64;
+  while i < n { h = mix(h, v[i as uint64]); i += 1; }
+  return h;
+}
+
+fn main() {
+  var hl: int64 = 7;
+  var hu: int64 = 7;
+  var cp: int64 = 1;
+  var count: int64 = 0;
+  while cp < 196608 {
+    if cp < 55296 || cp > 57343 {
+      let s = unicode::from_code_point(cp);
+      hl = hash_of(string::to_lower(s), hl);
+      hu = hash_of(string::to_upper(s), hu);
+      count += 1;
+    }
+    cp += 1;
+  }
+  if count != 194559 { print("FAIL count " + to_string(count)); return; }
+  if hl != 862996329 { print("FAIL lower hash " + to_string(hl)); return; }
+  if hu != 568784361 { print("FAIL upper hash " + to_string(hu)); return; }
+  print("ALL PASS");
+}

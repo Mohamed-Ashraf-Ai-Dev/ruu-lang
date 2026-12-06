@@ -1,8 +1,10 @@
-// The case-mapping sweep: every non-surrogate code point below U+30000 (194,559 of them) through
-// string::to_lower and string::to_upper, hashed in Ruu. The pinned numbers are the same on the
-// interpreter, js, llvm and wasm. They are a guard, not a proof of correctness: if a backend's case
-// tables drift from the Unicode version the others were generated from, this goes red and prints
-// what that backend produced, which is the failure that would otherwise arrive as a user report.
+// The fast case-mapping sweep: every code point below U+3000 (the Latin, Greek, Cyrillic, Armenian,
+// Georgian and punctuation blocks, where the cased letters live) plus the U+1F000..U+1FFFF block
+// (emoji and symbols, where a wrong table shows up as a mangled character). through string::to_lower and
+// string::to_upper and hashed in Ruu. The full range sweep is tests/stdruu/case_sweep_full.ruu and
+// runs on demand (RUU_STD_SLOW=1), because 194,559 code points on the interpreter is not an
+// every-push cost. Both pin the same numbers on all four backends, so a backend whose case tables
+// drift goes red instead of shipping.
 import unicode;
 
 fn mix(h: int64, v: int64) -> int64 { return (h * 131 + v) % 1000000007; }
@@ -21,17 +23,19 @@ fn main() {
   var hu: int64 = 7;
   var cp: int64 = 1;
   var count: int64 = 0;
-  while cp < 196608 {
+  while cp < 1114112 {
     if cp < 55296 || cp > 57343 {
-      let s = unicode::from_code_point(cp);
-      hl = hash_of(string::to_lower(s), hl);
-      hu = hash_of(string::to_upper(s), hu);
-      count += 1;
+      if cp < 12288 || (cp >= 126976 && cp <= 131071) {
+        let s = unicode::from_code_point(cp);
+        hl = hash_of(string::to_lower(s), hl);
+        hu = hash_of(string::to_upper(s), hu);
+        count += 1;
+      }
     }
     cp += 1;
   }
-  if count != 194559 { print("FAIL count " + to_string(count)); return; }
-  if hl != 862996329 { print("FAIL lower hash " + to_string(hl)); return; }
-  if hu != 568784361 { print("FAIL upper hash " + to_string(hu)); return; }
+  if count != 16383 { print("FAIL count " + to_string(count)); return; }
+  if hl != 70470517 { print("FAIL lower hash " + to_string(hl)); return; }
+  if hu != 630340326 { print("FAIL upper hash " + to_string(hu)); return; }
   print("ALL PASS");
 }

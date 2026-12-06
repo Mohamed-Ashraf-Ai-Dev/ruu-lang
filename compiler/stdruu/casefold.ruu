@@ -47,6 +47,11 @@ fn matches_at(hay: &Vec<int64>, needle: &Vec<int64>, at: int64) -> bool {
 }
 
 // The code point index of the first match, or none. An empty needle matches at 0.
+//
+// The index is valid in the ORIGINAL text, not in a folded copy of it: every simple fold entry maps
+// one code point to one, so folding never changes the code point count. If full folding is ever
+// added (the sharp s becoming two letters), this function must return a range instead of an index,
+// or it will hand back positions that do not exist in the caller's string.
 pub fn find_ignore_case(hay: string, needle: string) -> ?int64 {
   let h = unicode::code_points(hay);
   let nd = unicode::code_points(needle);

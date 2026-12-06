@@ -17,6 +17,7 @@ test.after(() => rmSync(dir, { recursive: true, force: true }));
 const ruu = (...a) => spawnSync(process.execPath, ['bin/ruu.js', ...a], { encoding: 'utf8', timeout: 110000 });
 const nativeOk = getBackend('llvm').available().ok;
 
+const SLOW_PROGRAMS = ['case_sweep_full']; // RUU_STD_SLOW=1: minutes of interp, on demand
 const PROGRAMS = ['colls_ext', 'iter_ext', 'fmath_ext', 'fmath_pure', 'heap_queue', 'calendar_dates', 'csv_records', 'os_io', 'unicode_graphemes', 'option_return', 'binary_bytes', 'nfc_forms', 'casefold_forms', 'case_sweep'];
 // Programs that need a filesystem. The wasm backend has none, so it skips these rather than
 // failing them: the interpreter, js and native builds all run them.
@@ -34,6 +35,21 @@ const runners = {
   llvm: (name) => spawnSync(join(build(name, 'llvm'), 'program'), { encoding: 'utf8' }),
   wasm: (name) => spawnSync(process.execPath, [join(build(name, 'wasm'), 'program.mjs')], { encoding: 'utf8' }),
 };
+
+// The full-range sweeps: minutes of interpreter time, so they run on demand or on a schedule
+// rather than on every push (RUU_STD_SLOW=1 node --test tests/stdruu_ext.test.js).
+for (const name of SLOW_PROGRAMS) {
+  for (const [b, run] of Object.entries(runners)) {
+    const skip = !process.env.RUU_STD_SLOW ? 'on demand: set RUU_STD_SLOW=1'
+      : (b === 'llvm' || b === 'wasm') && !nativeOk ? 'no zig' : false;
+    test(`stdruu ${name} on ${b}`, { skip }, () => {
+      const r = run(name);
+      assert.equal(r.stderr.replace(/\(node:\d+\)[^\n]*\n|\(Use `node[^\n]*\n/g, ''), '');
+      assert.equal(r.status, 0, r.stdout);
+      assert.equal(r.stdout.trim(), 'ALL PASS', r.stdout);
+    });
+  }
+}
 
 for (const name of [...PROGRAMS, ...HOST_PROGRAMS]) {
   for (const [b, run] of Object.entries(runners)) {
