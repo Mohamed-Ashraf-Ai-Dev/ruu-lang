@@ -533,7 +533,12 @@ fi
 if want_check media; then
   section "media: the play/pause button reaches the system"
   start_app || fail "media: the app did not start"
-  want "media: playpause is dispatched" "ok dispatched playpause" "$(req media playpause)"
+  # 40 s, not the default 10. The dispatch is a call into the media session service and it has no
+  # bound of its own: on this image there is no player holding a session, and the call sits in binder
+  # for longer than the default bound - runs 47625734735 and 47627138595 both read "timeout" with the
+  # dispatch still in flight. The assertion is unchanged (the dispatch has to come back saying it
+  # happened); only the wait stops assuming the media service answers as fast as the wrapper does.
+  want "media: playpause is dispatched" "ok dispatched playpause" "$(req media playpause 40)"
   a=$(req media nosuchkey)
   want "media: an unknown key is refused" "error bad_arg" "$a"
 fi
