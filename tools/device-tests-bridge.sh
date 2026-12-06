@@ -585,7 +585,12 @@ fi
 if want_check torch; then
   section "torch: the flash as a torch, and what it says when there is none"
   start_app || fail "torch: the app did not start"
-  a=$(req torch on)
+  # 40 s, not the default 10: setTorchMode and getCameraCharacteristics are calls into the
+  # camera service, and on this image they outlast the default bound even though the handler already
+  # runs on its own thread (it has since ef12070). Run 47635794368: "torch: on (timeout)". The
+  # assertion is unchanged; only the wait stops assuming a camera service answers as fast as the
+  # wrapper does.
+  a=$(req torch on 40)
   case "$a" in
     "ok on")
       pass "torch: on"
@@ -1028,6 +1033,12 @@ if want_check ruu_side; then
             if [ -n "$bad" ]; then
               if [ "$name" = "notify" ] && [ "${notify_granted:-1}" = "0" ]; then
                 skip "ruu_side: notify (POST_NOTIFICATIONS is not granted to $PKG here, so notify_denied is the platform's answer, not a broken post)"
+              elif [ "$name" = "gps" ] && case "$bad" in *unavailable*) true ;; *) false ;; esac; then
+                # "FAIL gps | unavailable" is the program reporting the platform's answer: this image
+                # has no location fix, and the wrapper said so correctly. The call is proven - the
+                # program got an answer through the channel - and the fix is what cannot be proven
+                # here. Unproven, not a pass and not the app's fault.
+                unproven "ruu_side: gps answered 'unavailable' - this image has no location fix, so the call is proven and the fix is not"
               else
                 fail "ruu_side: $name ($bad)"
               fi
