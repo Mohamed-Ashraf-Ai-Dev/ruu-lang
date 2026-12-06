@@ -7,11 +7,12 @@
 //   - bidi runs: each string is split by UAX#9 level in an RTL paragraph and each run is shaped in its own
 //     direction, so digits (level 2) form an LTR run; #38-#40 compare a digit run in logical order on both sides
 //   - positions are compared with a 0.5 px tolerance at 64 px
-// Three tests:
+// Two tests:
 //   1. glyph ids: strict, all 360 strings (the arabictest path: GSUB + bidi post-pass).
-//   2. position regression: no string outside tests/arabic_hb/known_position_diffs.txt may diverge.
-//   3. position parity: strict, all 360. It is a TODO while known_position_diffs.txt is not empty:
-//      node:test reports it as todo with the count, and CI does not go red for it. It is NOT green.
+//   2. positions: strict, all 360 strings, no allow-list. The allow-list this file used to carry,
+//      tests/arabic_hb/known_position_diffs.txt, is gone: the runtime GPOS reader landed and every
+//      group matches the font (tools/arabic_font_gate.py: 1833 positions judged, 0 failures, 0
+//      unverified, 0 disputed). Re-adding an allow-list here is how a divergence stops being a bug.
 // Needs RUU_ZIG and RUU_SHIMENV (libshimenv.a built from fb/shim_env.c), like tests/kitwidgets.test.js.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -27,8 +28,6 @@ const TOL_PX = 0.5, PX = 64;
 
 const refTxt = readFileSync(join(root, 'tests/arabic_hb/hb_reference_64px.txt'), 'utf8').split('\n');
 const upem = Number(/upem (\d+)/.exec(refTxt[0])[1]);
-const knownTxt = readFileSync(join(root, 'tests/arabic_hb/known_position_diffs.txt'), 'utf8').split('\n');
-const known = new Set(knownTxt.filter((l) => /^\d+/.test(l)).map((l) => Number(l.split(/\s+/)[0])));
 
 const refG = new Map(), refP = new Map();
 for (const l of refTxt) {
@@ -101,31 +100,16 @@ test('arabic vs HarfBuzz: glyph ids, 360 strings, strict', { skip }, () => {
   assert.deepEqual(bad, [], `${bad.length} of 360 strings differ in glyph ids: ${bad.join(',')}`);
 });
 
-test('arabic vs HarfBuzz: positions, no divergence outside the known list', { skip }, (t) => {
+test('arabic vs HarfBuzz: positions, all 360 strings, strict', { skip }, (t) => {
   const { P } = ours();
   const diff = [];
   for (let i = 0; i < 360; i++) if (posDiff(P, i)) diff.push(i);
-  const fresh = diff.filter((i) => !known.has(i));
-  const stale = [...known].filter((i) => !diff.includes(i));
   const events = diff.reduce((n, i) => n + posEvents(P, i), 0);
   // The unit here is a glyph position outside the 0.5 px tolerance, after converting our 26.6
   // fixed-point x and y to the reference's font units. It is not the same unit as "a string that
   // differs", and a note that quotes a number of positions has to say which rule produced it: this
   // line is that rule's count, and the llvm build and the interpreter produce identical positions
   // (checked on e807b57: 0 of 343 strings disagreed between the two backends).
-  t.diagnostic(`positions: ${diff.length} of 360 strings differ, ${events} glyph positions outside 0.5 px (known list: ${known.size}); new: ${fresh.length}; fixed but still listed: ${stale.length}`);
-  assert.deepEqual(fresh, [], `new position divergences: ${fresh.map((i) => i + ' (' + posDiff(P, i) + ')').join('; ')}`);
-  // The list is an allow-list, so it has to be exact in both directions. Checking only for new
-  // divergences let it report completeness without containing everything: a string that got fixed
-  // stayed listed and nobody noticed, and a list that is wrong in the other direction is how a
-  // count in a release note stops matching the run it came from.
-  assert.deepEqual(stale, [], `listed as differing but they now match: ${stale.join(',')} - delete those lines from tests/arabic_hb/known_position_diffs.txt`);
-});
-
-test('arabic vs HarfBuzz: positions, all 360 strings, strict',
-  { skip, todo: known.size > 0 && `${known.size} of 360 strings differ from HarfBuzz, see tests/arabic_hb/known_position_diffs.txt` }, () => {
-  const { P } = ours();
-  const diff = [];
-  for (let i = 0; i < 360; i++) if (posDiff(P, i)) diff.push(i);
-  assert.equal(diff.length, 0, `${diff.length} of 360 strings differ in position`);
+  t.diagnostic(`positions: ${diff.length} of 360 strings differ, ${events} glyph positions outside 0.5 px`);
+  assert.deepEqual(diff, [], `${diff.length} of 360 strings differ in position: ${diff.map((i) => i + ' (' + posDiff(P, i) + ')').join('; ')}`);
 });
