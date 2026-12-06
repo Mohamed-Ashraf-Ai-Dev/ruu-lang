@@ -31,6 +31,9 @@ pub fn new() -> Game {
   physics::add_box(&mut w, -5.0, H * 0.5, 10.0, H, 0.0);
   physics::add_box(&mut w, W + 5.0, H * 0.5, 10.0, H, 0.0);
   let p = physics::add_box(&mut w, W * 0.5, H - 25.0, 20.0, 20.0, 2.0);
+  // A platformer player moves at exactly the speed the game sets, so it has no friction against the
+  // floor; the solver would otherwise eat part of the requested velocity every step.
+  physics::set_friction(&mut w, p, 0.0);
   var s = scene::new();
   let world_node = scene::add(&mut s, scene::ROOT, 0.0, 0.0);
   let pn = scene::add(&mut s, world_node, W * 0.5, H - 25.0);

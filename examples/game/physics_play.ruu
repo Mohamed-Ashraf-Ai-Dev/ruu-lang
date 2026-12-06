@@ -1,0 +1,174 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A playable physics playground on the physics module: arrow keys or A/D drive the green box,
+// Space jumps, a click drops a ball. A hinged arm swings on the left, a four-link chain hangs on
+// the right, and every contact is drawn as a yellow dot, so what the solver thinks is visible.
+//
+//   ruu run examples/game/physics_play.ruu            (a window; needs the llvm backend or a browser)
+//
+// The whole simulation is compiler/stdruu/physics.ruu: no externs, the same code the tests and the
+// Android build run.
+import gl;
+import gl2d;
+import glmath;
+import physics;
+
+const W: float64 = 720.0;
+const H: float64 = 480.0;
+const GRAVITY: float64 = 900.0;
+
+struct Play {
+  pub world: physics::World,
+  pub player: int64,
+  pub floor_id: int64,
+  pub drops: int64,
+}
+
+fn build() -> Play {
+  var w = physics::new(0.0, GRAVITY);
+  // fixed timestep: 60 Hz, at most 4 steps per frame
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_max_steps(&mut w, 4);
+  physics::set_iterations(&mut w, 10, 4);
+
+  let floor_id = physics::add_static_box(&mut w, W * 0.5, H - 12.0, W, 24.0);
+  physics::add_static_box(&mut w, -12.0, H * 0.5, 24.0, H);
+  physics::add_static_box(&mut w, W + 12.0, H * 0.5, 24.0, H);
+  physics::set_friction(&mut w, floor_id, 0.7);
+
+  let player = physics::add_box(&mut w, 360.0, H - 70.0, 34.0, 34.0, 1.0);
+  physics::set_friction(&mut w, player, 0.2);
+  physics::set_restitution(&mut w, player, 0.0);
+  physics::set_allow_sleep(&mut w, player, false);
+
+  // a hinged arm on the left: a static post and a bar welded to a revolute joint
+  let post = physics::add_static_box(&mut w, 96.0, 96.0, 16.0, 16.0);
+  let arm = physics::add_box(&mut w, 96.0, 150.0, 14.0, 108.0, 1.0);
+  physics::add_revolute_joint(&mut w, post, arm, 96.0, 96.0);
+
+  // a four-link chain hanging on the right
+  let hook = physics::add_static_circle(&mut w, 620.0, 70.0, 8.0);
+  var prev = hook;
+  var i: int64 = 0;
+  while i < 4 {
+    let y = 70.0 + 46.0 * ((i + 1) as float64);
+    let link = physics::add_circle(&mut w, 620.0, y, 14.0, 1.0);
+    physics::add_distance_joint(&mut w, prev, link, 620.0, y - 46.0, 620.0, y, 46.0);
+    prev = link;
+    i += 1;
+  }
+
+  // a small stack to knock over
+  var row: int64 = 0;
+  while row < 3 {
+    physics::add_box(&mut w, 300.0, H - 40.0 - 34.0 * (row as float64), 30.0, 30.0, 1.0);
+    row += 1;
+  }
+  return Play { world: w, player: player, floor_id: floor_id, drops: 0 };
+}
+
+fn draw_body(r: &mut gl2d::Renderer, w: &physics::World, id: int64) {
+  let sleeping = physics::is_sleeping(w, id);
+  let is_static = physics::is_static(w, id);
+  var cr = 0.55;
+  var cg = 0.78;
+  var cb = 0.98;
+  if is_static { cr = 0.35; cg = 0.37; cb = 0.42; }
+  if sleeping { cr = cr * 0.6; cg = cg * 0.6; cb = cb * 0.6; }
+  if physics::shape_kind(w, id) == 0 {
+    // a circle: 14 straight edges around the radius
+    let cx = physics::x(w, id);
+    let cy = physics::y(w, id);
+    let rad = physics::radius(w, id);
+    var k: int64 = 0;
+    while k < 14 {
+      let a0 = 6.283185307 * ((k as float64) / 14.0);
+      let a1 = 6.283185307 * (((k + 1) as float64) / 14.0);
+      gl2d::line(r, cx + rad * cosd(a0), cy + rad * sind(a0), cx + rad * cosd(a1), cy + rad * sind(a1), 2.0, cr, cg, cb, 1.0);
+      k += 1;
+    }
+    return;
+  }
+  let n = physics::vertex_count(w, id);
+  var v: int64 = 0;
+  while v < n {
+    let x0 = physics::vertex_x(w, id, v);
+    let y0 = physics::vertex_y(w, id, v);
+    let nx = (v + 1) % n;
+    gl2d::line(r, x0, y0, physics::vertex_x(w, id, nx), physics::vertex_y(w, id, nx), 2.0, cr, cg, cb, 1.0);
+    v += 1;
+  }
+}
+
+fn cosd(a: float64) -> float64 { return glmath::cos(a); }
+fn sind(a: float64) -> float64 { return glmath::sin(a); }
+
+fn main() {
+  let ctx = gl::start(720, 480, false);
+  if ctx == 0 { return; }
+  var r = gl2d::renderer(W, H);
+  var g = build();
+  var left_down = false;
+  var right_down = false;
+  var seed = 7;
+  gl::loop_frames(|| {
+    let speed = 240.0;
+    let pvx = physics::vx(&g.world, g.player);
+    let pvy = physics::vy(&g.world, g.player);
+    if gl::gl_key("ArrowLeft") || gl::gl_key("KeyA") { left_down = true; } else { left_down = false; }
+    if gl::gl_key("ArrowRight") || gl::gl_key("KeyD") { right_down = true; } else { right_down = false; }
+    if left_down { physics::set_velocity(&mut g.world, g.player, -speed, pvy); }
+    if right_down { physics::set_velocity(&mut g.world, g.player, speed, pvy); }
+    if !left_down && !right_down { physics::set_velocity(&mut g.world, g.player, 0.0, pvy); }
+    if gl::gl_key_pressed("Space") {
+      let grounded = physics::touching(&g.world, g.player, g.floor_id);
+      if grounded {
+        physics::set_velocity(&mut g.world, g.player, pvx, -420.0);
+      }
+    }
+    if gl::gl_mouse_pressed() {
+      seed = seed * 1103515245 + 12345;
+      let pick = seed % 3;
+      let mx = gl::gl_mouse_x();
+      let my = gl::gl_mouse_y();
+      if pick == 0 {
+        physics::add_circle(&mut g.world, mx, my, 14.0, 1.0);
+      } else if pick == 1 {
+        physics::add_box_rot(&mut g.world, mx, my, 26.0, 26.0, 0.4, 1.0);
+      } else {
+        var verts: Vec<float64> = Vec::new();
+        verts.push(-16.0); verts.push(12.0);
+        verts.push(16.0); verts.push(12.0);
+        verts.push(0.0); verts.push(-16.0);
+        physics::add_polygon(&mut g.world, mx, my, &verts, 1.0);
+      }
+      g.drops += 1;
+    }
+
+    // one fixed-timestep step per frame keeps the demo honest at any frame rate
+    physics::step(&mut g.world, 1.0 / 60.0);
+
+    gl2d::begin(&mut r, 0.07, 0.08, 0.11);
+    var id: int64 = 0;
+    let n = physics::count(&g.world);
+    while id < n {
+      if physics::is_alive(&g.world, id) { draw_body(&mut r, &g.world, id); }
+      id += 1;
+    }
+    // contacts
+    var pi: int64 = 0;
+    let np = physics::pair_count(&g.world);
+    while pi < np {
+      var k: int64 = 0;
+      let pts = physics::pair_points(&g.world, pi);
+      while k < pts {
+        gl2d::rect(&mut r, physics::pair_point_x(&g.world, pi, k) - 2.0, physics::pair_point_y(&g.world, pi, k) - 2.0, 4.0, 4.0, 1.0, 0.85, 0.2, 1.0);
+        k += 1;
+      }
+      pi += 1;
+    }
+    let hud = "bodies " + to_string(n) + "  pairs " + to_string(np) + "  contacts " + to_string(physics::contact_points(&g.world)) + "  awake " + to_string(physics::awake_bodies(&g.world)) + "  dropped " + to_string(g.drops);
+    gl2d::text(&mut r, hud, 12.0, 12.0, 2.0, "#dfe6ff");
+    gl2d::text(&mut r, "arrows or A/D to move, space to jump, click to drop a body", 12.0, H - 24.0, 1.6, "#8fa0c8");
+    gl2d::end(&mut r);
+  });
+}

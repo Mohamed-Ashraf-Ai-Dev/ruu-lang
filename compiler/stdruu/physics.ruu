@@ -1507,94 +1507,118 @@ fn contact_vel(w: &World, p: Pair, k: int64, nx: float64, ny: float64) -> float6
   return (vbx - vax) * nx + (vby - vay) * ny;
 }
 
+fn contact_vel_pair(w: &World, pi: uint64, k: int64, nx: float64, ny: float64) -> float64 {
+  let a = w.pairs[pi].a;
+  let b = w.pairs[pi].b;
+  let rax = w.pairs[pi].ax[k as uint64] - w.bodies[a as uint64].x;
+  let ray = w.pairs[pi].ay[k as uint64] - w.bodies[a as uint64].y;
+  let rbx = w.pairs[pi].bx[k as uint64] - w.bodies[b as uint64].x;
+  let rby = w.pairs[pi].by[k as uint64] - w.bodies[b as uint64].y;
+  let vax = w.bodies[a as uint64].vx - w.bodies[a as uint64].w * ray;
+  let vay = w.bodies[a as uint64].vy + w.bodies[a as uint64].w * rax;
+  let vbx = w.bodies[b as uint64].vx - w.bodies[b as uint64].w * rby;
+  let vby = w.bodies[b as uint64].vy + w.bodies[b as uint64].w * rbx;
+  return (vbx - vax) * nx + (vby - vay) * ny;
+}
+
+// The hot path: the pair and both bodies are read and written field by field, so no struct copy
+// happens per iteration.
+fn apply_pair_impulse(w: &mut World, pi: uint64, k: int64, ix: float64, iy: float64, s: float64) {
+  let a = w.pairs[pi].a;
+  let b = w.pairs[pi].b;
+  let ax = w.pairs[pi].ax[k as uint64];
+  let ay = w.pairs[pi].ay[k as uint64];
+  let bx = w.pairs[pi].bx[k as uint64];
+  let by = w.pairs[pi].by[k as uint64];
+  if w.bodies[a as uint64].inv_mass > 0.0 && !w.bodies[a as uint64].sleeping {
+    let rax = ax - w.bodies[a as uint64].x;
+    let ray = ay - w.bodies[a as uint64].y;
+    let jx = ix * s;
+    let jy = iy * s;
+    w.bodies[a as uint64].vx = clampv(w.bodies[a as uint64].vx - jx * w.bodies[a as uint64].inv_mass);
+    w.bodies[a as uint64].vy = clampv(w.bodies[a as uint64].vy - jy * w.bodies[a as uint64].inv_mass);
+    w.bodies[a as uint64].w = clampv(w.bodies[a as uint64].w - (rax * jy - ray * jx) * w.bodies[a as uint64].inv_inertia);
+  }
+  if w.bodies[b as uint64].inv_mass > 0.0 && !w.bodies[b as uint64].sleeping {
+    let rbx = bx - w.bodies[b as uint64].x;
+    let rby = by - w.bodies[b as uint64].y;
+    let jx = ix * s;
+    let jy = iy * s;
+    w.bodies[b as uint64].vx = clampv(w.bodies[b as uint64].vx + jx * w.bodies[b as uint64].inv_mass);
+    w.bodies[b as uint64].vy = clampv(w.bodies[b as uint64].vy + jy * w.bodies[b as uint64].inv_mass);
+    w.bodies[b as uint64].w = clampv(w.bodies[b as uint64].w + (rbx * jy - rby * jx) * w.bodies[b as uint64].inv_inertia);
+  }
+}
+
+// The hot path: the pair is read and written in place, so no manifold copy per iteration.
+
 fn solve_contacts_velocity(w: &mut World) {
   var i: uint64 = 0;
   while i < w.pairs.len() {
-    var p = w.pairs[i];
-    let tx = -p.ny;
-    let ty = p.nx;
-    if p.n == 2 {
+    let nx = w.pairs[i].nx;
+    let ny = w.pairs[i].ny;
+    let tx = -ny;
+    let ty = nx;
+    let n = w.pairs[i].n;
+    if n == 2 {
       // Two points solved together: the 2x2 LCP that makes stacks converge.
-      let vn1 = contact_vel(w, p, 0, p.nx, p.ny);
-      let vn2 = contact_vel(w, p, 1, p.nx, p.ny);
-      var b1 = vn1 - p.bias[0];
-      var b2 = vn2 - p.bias[1];
-      let a1 = p.pn[0];
-      let a2 = p.pn[1];
-      b1 = b1 - (p.k11 * a1 + p.k12 * a2);
-      b2 = b2 - (p.k12 * a1 + p.k22 * a2);
-      var x1 = -(p.m11 * b1 + p.m12 * b2);
-      var x2 = -(p.m12 * b1 + p.m22 * b2);
+      let vn1 = contact_vel_pair(w, i, 0, nx, ny);
+      let vn2 = contact_vel_pair(w, i, 1, nx, ny);
+      var b1 = vn1 - w.pairs[i].bias[0];
+      var b2 = vn2 - w.pairs[i].bias[1];
+      let a1 = w.pairs[i].pn[0];
+      let a2 = w.pairs[i].pn[1];
+      b1 = b1 - (w.pairs[i].k11 * a1 + w.pairs[i].k12 * a2);
+      b2 = b2 - (w.pairs[i].k12 * a1 + w.pairs[i].k22 * a2);
+      var x1 = -(w.pairs[i].m11 * b1 + w.pairs[i].m12 * b2);
+      var x2 = -(w.pairs[i].m12 * b1 + w.pairs[i].m22 * b2);
       if x1 < 0.0 || x2 < 0.0 {
         if x1 < 0.0 && x2 < 0.0 {
           x1 = 0.0;
           x2 = 0.0;
         } else if x1 < 0.0 {
           x1 = 0.0;
-          if p.k22 > 0.0 { x2 = -b2 / p.k22; } else { x2 = 0.0; }
+          if w.pairs[i].k22 > 0.0 { x2 = -b2 / w.pairs[i].k22; } else { x2 = 0.0; }
           if x2 < 0.0 { x2 = 0.0; }
         } else {
           x2 = 0.0;
-          if p.k11 > 0.0 { x1 = -b1 / p.k11; } else { x1 = 0.0; }
+          if w.pairs[i].k11 > 0.0 { x1 = -b1 / w.pairs[i].k11; } else { x1 = 0.0; }
           if x1 < 0.0 { x1 = 0.0; }
         }
       }
       let d1 = x1 - a1;
       let d2 = x2 - a2;
-      p.pn[0] = x1;
-      p.pn[1] = x2;
-      if d1 != 0.0 {
-        apply_contact_impulse(w, p.a, p.b, d1 * p.nx, d1 * p.ny, p.ax[0], p.ay[0], p.bx[0], p.by[0], 1.0);
-      }
-      if d2 != 0.0 {
-        apply_contact_impulse(w, p.a, p.b, d2 * p.nx, d2 * p.ny, p.ax[1], p.ay[1], p.bx[1], p.by[1], 1.0);
-      }
+      w.pairs[i].pn[0] = x1;
+      w.pairs[i].pn[1] = x2;
+      if d1 != 0.0 { apply_pair_impulse(w, i, 0, d1 * nx, d1 * ny, 1.0); }
+      if d2 != 0.0 { apply_pair_impulse(w, i, 1, d2 * nx, d2 * ny, 1.0); }
     } else {
       var k: int64 = 0;
-      while k < p.n {
-        let vn = contact_vel(w, p, k, p.nx, p.ny);
-        let dPn = p.kn[k as uint64] * (p.bias[k as uint64] - vn);
-        var pn = p.pn[k as uint64] + dPn;
+      while k < n {
+        let vn = contact_vel_pair(w, i, k, nx, ny);
+        let dPn = w.pairs[i].kn[k as uint64] * (w.pairs[i].bias[k as uint64] - vn);
+        var pn = w.pairs[i].pn[k as uint64] + dPn;
         if pn < 0.0 { pn = 0.0; }
-        let applied = pn - p.pn[k as uint64];
-        p.pn[k as uint64] = pn;
-        if applied != 0.0 {
-          apply_contact_impulse(w, p.a, p.b, applied * p.nx, applied * p.ny, p.ax[k as uint64], p.ay[k as uint64], p.bx[k as uint64], p.by[k as uint64], 1.0);
-        }
+        let applied = pn - w.pairs[i].pn[k as uint64];
+        w.pairs[i].pn[k as uint64] = pn;
+        if applied != 0.0 { apply_pair_impulse(w, i, k, applied * nx, applied * ny, 1.0); }
         k += 1;
       }
     }
     // friction, per point, using the normal impulse the block just settled on
     var q: int64 = 0;
-    while q < p.n {
-      let ba2 = w.bodies[p.a as uint64];
-      let bb2 = w.bodies[p.b as uint64];
-      let ax = p.ax[q as uint64];
-      let ay = p.ay[q as uint64];
-      let bx = p.bx[q as uint64];
-      let by = p.by[q as uint64];
-      let rax = ax - ba2.x;
-      let ray = ay - ba2.y;
-      let rbx = bx - bb2.x;
-      let rby = by - bb2.y;
-      let vax = ba2.vx - ba2.w * ray;
-      let vay = ba2.vy + ba2.w * rax;
-      let vbx = bb2.vx - bb2.w * rby;
-      let vby = bb2.vy + bb2.w * rbx;
-      let vt = (vbx - vax) * tx + (vby - vay) * ty;
-      let dPt = p.kt[q as uint64] * (-vt);
-      let maxPt = p.mu * p.pn[q as uint64];
-      var pt = p.pt[q as uint64] + dPt;
+    while q < n {
+      let vt = contact_vel_pair(w, i, q, tx, ty);
+      let dPt = w.pairs[i].kt[q as uint64] * (-vt);
+      let maxPt = w.pairs[i].mu * w.pairs[i].pn[q as uint64];
+      var pt = w.pairs[i].pt[q as uint64] + dPt;
       if pt > maxPt { pt = maxPt; }
       if pt < -maxPt { pt = -maxPt; }
-      let applied_t = pt - p.pt[q as uint64];
-      p.pt[q as uint64] = pt;
-      if applied_t != 0.0 {
-        apply_contact_impulse(w, p.a, p.b, applied_t * tx, applied_t * ty, ax, ay, bx, by, 1.0);
-      }
+      let applied_t = pt - w.pairs[i].pt[q as uint64];
+      w.pairs[i].pt[q as uint64] = pt;
+      if applied_t != 0.0 { apply_pair_impulse(w, i, q, applied_t * tx, applied_t * ty, 1.0); }
       q += 1;
     }
-    w.pairs[i] = p;
     i += 1;
   }
 }
@@ -1602,19 +1626,23 @@ fn solve_contacts_velocity(w: &mut World) {
 fn solve_contacts_position(w: &mut World) {
   var i: uint64 = 0;
   while i < w.pairs.len() {
-    let p = w.pairs[i];
+    let a = w.pairs[i].a;
+    let b = w.pairs[i].b;
+    let nx = w.pairs[i].nx;
+    let ny = w.pairs[i].ny;
+    let n = w.pairs[i].n;
     var k: int64 = 0;
-    while k < p.n {
-      let ba = w.bodies[p.a as uint64];
-      let bb = w.bodies[p.b as uint64];
+    while k < n {
+      let ba = w.bodies[a as uint64];
+      let bb = w.bodies[b as uint64];
       let ca = glmath::cos(ba.angle);
       let sa = glmath::sin(ba.angle);
       let cb = glmath::cos(bb.angle);
       let sb = glmath::sin(bb.angle);
-      let lax = p.la_x[k as uint64];
-      let lay = p.la_y[k as uint64];
-      let lbx = p.lb_x[k as uint64];
-      let lby = p.lb_y[k as uint64];
+      let lax = w.pairs[i].la_x[k as uint64];
+      let lay = w.pairs[i].la_y[k as uint64];
+      let lbx = w.pairs[i].lb_x[k as uint64];
+      let lby = w.pairs[i].lb_y[k as uint64];
       let ax = ba.x + ca * lax - sa * lay;
       let ay = ba.y + sa * lax + ca * lay;
       let bx = bb.x + cb * lbx - sb * lby;
@@ -1623,16 +1651,16 @@ fn solve_contacts_position(w: &mut World) {
       let ray = ay - ba.y;
       let rbx = bx - bb.x;
       let rby = by - bb.y;
-      let sep_now = (bx - ax) * p.nx + (by - ay) * p.ny;
-      let rn_a = rax * p.ny - ray * p.nx;
-      let rn_b = rbx * p.ny - rby * p.nx;
+      let sep_now = (bx - ax) * nx + (by - ay) * ny;
+      let rn_a = rax * ny - ray * nx;
+      let rn_b = rbx * ny - rby * nx;
       let kn = ba.inv_mass + bb.inv_mass + ba.inv_inertia * rn_a * rn_a + bb.inv_inertia * rn_b * rn_b;
       if kn > 0.0 {
         var c = sep_now + SLOP;
         if c < 0.0 {
           if c < -MAX_CORRECTION { c = -MAX_CORRECTION; }
           let imp = -c / kn;
-          position_impulse(w, p.a, p.b, imp * p.nx, imp * p.ny, ax, ay, bx, by);
+          position_impulse(w, a, b, imp * nx, imp * ny, ax, ay, bx, by);
         }
       }
       k += 1;
@@ -1841,9 +1869,9 @@ fn step_once(w: &mut World, dt: float64) {
   w.steps += 1;
 }
 
-// One step of length dt. A body that would move more than half its smallest extent in this dt
-// splits the step into equal substeps (at most 8), so a very fast body cannot skip past a thin
-// one between substeps.
+// One step of length dt. A body that would move further than its own extent in this dt splits the
+// step into equal substeps (at most 8), so a very fast body cannot skip past a thin one between
+// substeps.
 pub fn step(w: &mut World, dt: float64) -> bool {
   if !fin(dt) || !(dt > 0.0) || dt > 1.0 { return false; }
   var sub: int64 = 1;
@@ -1856,8 +1884,12 @@ pub fn step(w: &mut World, dt: float64) -> bool {
       var size = s.br;
       if s.kind == 0 { size = s.radius; }
       if size < 0.0001 { size = 0.0001; }
+      // Substeps are for tunneling, not for accuracy: a body that moves less than its own extent
+      // in one step cannot pass through anything, so it takes the step whole. Triggering at half a
+      // body made the substep count flip on a float-noise difference in dt, which turned a 1e-13 s
+      // difference into a visible 0.02 px one.
       let disp = (glmath::abs(b.vx) + glmath::abs(b.vy)) * dt + glmath::abs(b.w) * dt * s.br;
-      let need = (disp / (0.5 * size)) as int64 + 1;
+      let need = (disp / size) as int64 + 1;
       if need > sub { sub = need; }
     }
     i += 1;
@@ -2712,6 +2744,21 @@ pub fn pair_normal_x(w: &World, i: int64) -> float64 {
 pub fn pair_normal_y(w: &World, i: int64) -> float64 {
   if i < 0 || i >= w.pairs.len() as int64 { return 0.0; }
   return w.pairs[i as uint64].ny;
+}
+
+// The world position of a contact point (for debug overlays and tests).
+pub fn pair_point_x(w: &World, i: int64, k: int64) -> float64 {
+  if i < 0 || i >= w.pairs.len() as int64 { return 0.0; }
+  if k < 0 || k >= w.pairs[i as uint64].n { return 0.0; }
+  let p = w.pairs[i as uint64];
+  return (p.ax[k as uint64] + p.bx[k as uint64]) * 0.5;
+}
+
+pub fn pair_point_y(w: &World, i: int64, k: int64) -> float64 {
+  if i < 0 || i >= w.pairs.len() as int64 { return 0.0; }
+  if k < 0 || k >= w.pairs[i as uint64].n { return 0.0; }
+  let p = w.pairs[i as uint64];
+  return (p.ay[k as uint64] + p.by[k as uint64]) * 0.5;
 }
 
 pub fn pair_sep(w: &World, i: int64, k: int64) -> float64 {
