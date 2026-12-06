@@ -606,9 +606,7 @@ export async function buildAndroid(opts) {
     layout: resTable.ids.get(`layout/${WIDGET_LAYOUT}`),
     text: resTable.ids.get(`id/${WIDGET_TEXT_ID}`),
   } : null;
-  if (widgetOn && type === 'release-aab') {
-    throw new Error('a home-screen widget needs resources.pb entries of type xml, layout and id, and the bundle writer does not carry them yet: build an APK for now (--type=debug-apk or release-apk). The docs say the same, so this is a stated gap and not a silent one.');
-  }
+
   const network = networkUses(programModules);
   const allPerms = manifestPermissions(permissions, needs.permissions, network, log);
   if (needs.permissions.length) log?.(`manifest: ${needs.permissions.join(', ')} (from the channel calls this program can reach)`);
@@ -657,7 +655,7 @@ export async function buildAndroid(opts) {
   if (bad.length) throw new Error(`the generated manifest would not work on a device:\n  ${bad.join('\n  ')}`);
   const manifest = writeManifest(resolved);
 
-  if (type === 'release-aab') return buildAab({ spec: resolved, iconPath, fullBleed, gate, dex, sos: soFiles, keystorePath, keyAlias, passFile, outDir, log });
+  if (type === 'release-aab') return buildAab({ spec: resolved, iconPath, fullBleed, gate, dex, sos: soFiles, keystorePath, keyAlias, passFile, outDir, log, widget: widgetOn ? { ids: widgetIds, entries: resEntries, files: widgetFiles(widgetIds) } : null });
 
   const entries = [{ name: 'AndroidManifest.xml', data: manifest, align: 4 }];
   entries.push({ name: 'classes.dex', data: dex, align: 4 });
@@ -701,7 +699,7 @@ export async function buildAndroid(opts) {
 }
 
 // release-aab: base module with proto manifest + resources.pb, JAR (v1) signed. Bundletool turns it into split/universal APKs.
-function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, sos, keystorePath, keyAlias, passFile, outDir, log }) {
+function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, sos, keystorePath, keyAlias, passFile, outDir, log, widget = null }) {
   const manifestPb = writeManifestPb(spec);
   const payload = [
     { name: 'BundleConfig.pb', data: bundleConfigPb() },
@@ -712,9 +710,24 @@ function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, sos, k
   // build-time markers the wrapper reads by name ship here too.
   if (fullBleed) payload.push({ name: `base/${BUILD_ASSETS.fullBleed.name}`, data: Buffer.from(BUILD_ASSETS.fullBleed.text) });
   if (gate) payload.push({ name: `base/${BUILD_ASSETS.gate.name}`, data: Buffer.from(BUILD_ASSETS.gate.text) });
-  if (iconPath) {
-    payload.push({ name: 'base/resources.pb', data: writeResourcesPb(spec.pkg, [{ name: 'ic_launcher', type: 'mipmap', path: 'res/mipmap-xxxhdpi/ic_launcher.png', density: 640 }], 'ruu') });
-    payload.push({ name: 'base/res/mipmap-xxxhdpi/ic_launcher.png', data: readFileSync(iconPath) });
+  // The bundle's resource table, from the same entries the APK's table was written from: one list, so
+  // an id the manifest references is the id both outputs assign. fileType 2 marks the widget's two
+  // documents as compiled XML; an id entry is an empty Id message.
+  const resPb = [];
+  if (iconPath) resPb.push({ name: 'ic_launcher', type: 'mipmap', path: 'res/mipmap-xxxhdpi/ic_launcher.png', density: 640, fileType: 1 });
+  if (widget) {
+    for (const e of widget.entries) {
+      if (e.path) resPb.push({ name: e.name, type: e.type, path: e.path, fileType: 2 });
+      else resPb.push({ name: e.name, type: e.type, idEntry: true });
+    }
+  }
+  if (resPb.length) {
+    payload.push({ name: 'base/resources.pb', data: writeResourcesPb(spec.pkg, resPb, 'ruu') });
+    if (iconPath) payload.push({ name: 'base/res/mipmap-xxxhdpi/ic_launcher.png', data: readFileSync(iconPath) });
+    if (widget) {
+      for (const f of widget.files) payload.push({ name: `base/${f.path}`, data: f.data });
+      payload.push({ name: 'base/assets/ruu_widget_ids', data: Buffer.from(`layout ${widget.ids.layout}\ntext ${widget.ids.text}\n`) });
+    }
   }
   for (const s of sos) payload.push({ name: `base/lib/${s.abi}/libprogram.so`, data: s.contents });
   const ksPath = keystorePath ?? keystoreDefaultPath();

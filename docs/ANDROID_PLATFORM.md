@@ -1079,13 +1079,17 @@ floor: anything smaller is silently rounded up, so the writer refuses to write a
 `widget_set` refuses text with a newline in it, because the channel is line-based and a truncated
 sentence in a widget is worse than a refused call.
 
-Two limits are stated rather than implied:
+A bundle carries the widget too. `base/resources.pb` gets the three entries with `FileReference`
+type 2 (compiled XML) for the two documents and an empty `Id` message for the view id, and the
+manifest proto carries the receiver's meta-data with `android:resource`. That is checked the way a
+bundle should be checked: `bundletool build-apks --mode=universal` on a bundle this build produced,
+then the APK bundletool emitted is parsed back - the receiver, the meta-data with attribute id
+`0x01010025` pointing at `0x7f010000`, both `res/` documents, the asset file, and ids that agree with
+it. `bundletool validate` also accepts the bundle.
 
-- **A bundle does not carry a widget yet.** `--type=release-aab` with a program that calls
-  `widget_set` fails with an error that says so. The bundle's `resources.pb` needs entries of type
-  xml, layout and id, and the proto writer does not emit them yet. An APK carries the whole widget.
-- **Nothing here proves a launcher shows it.** That needs a phone: `tools/widget-device.sh` prints
-  the steps (install, place, update, screenshot) and the docs' device section says what to send back.
+One limit is stated rather than implied: **nothing here proves a launcher shows the widget.** That
+needs a phone. `tools/widget-device.sh` builds the demo and prints the five steps (install, place,
+update, screenshot twice); the accumulated device build carries it, and the screenshots are the proof.
 
 ### What proves it
 
