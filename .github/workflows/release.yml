@@ -8,6 +8,10 @@ name: Release
 on:
   push:
     tags: ['v*']
+  # A dispatch is how the gate gets a runner verdict without creating anything. At ref main it runs
+  # every test, conformance, leak and packaging step below and every step that writes to a release
+  # or a tag is skipped, so a tag is never the first time this file is exercised on a runner.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -22,6 +26,10 @@ jobs:
   release:
     name: test, pack and attach the release assets
     runs-on: ubuntu-latest
+    # The same suite as ci.yml's test job plus std_differential, conformance and the packaging
+    # steps. ci.yml gives its test job 100 minutes and conformance its own 39, so 300 leaves room
+    # for all of them in one job without letting the default six hours decide when it stops.
+    timeout-minutes: 300
     env:
       # ci.yml's test job sets this so tests/stdruu_ext.test.js case_sweep_full runs instead of
       # skipping. The same suite runs here, so the same switch does.
@@ -59,6 +67,7 @@ jobs:
           echo "RUU_ZIG=$RUNNER_TEMP/zig/zig" >> "$GITHUB_ENV"
 
       - name: The tag matches package.json
+        if: github.ref_type == 'tag'
         run: |
           set -euo pipefail
           version=$(node -p "require('./package.json').version")
@@ -84,6 +93,19 @@ jobs:
           test -s "$lib"
           echo "RUU_JVM_LIB=$lib" >> "$GITHUB_ENV"
           echo "RUU_JVM_LIB=$lib"
+          javac -version
+
+      # bridge_jvm.test.js reads RUU_ECJ, and ci.yml gives it its own job with this jar. The rest
+      # lane here carries that suite (the release gate must cover at least what the passing gate
+      # covered), so it gets the jar here. Without it the suite skips, and a skip at the release
+      # gate is exactly what the skip gate below is for.
+      - name: Fetch the ECJ jar the bridge harness compiles with
+        run: |
+          set -euo pipefail
+          curl -sSL -o "$RUNNER_TEMP/ecj.jar" \
+            https://repo1.maven.org/maven2/org/eclipse/jdt/ecj/3.33.0/ecj-3.33.0.jar
+          test -s "$RUNNER_TEMP/ecj.jar"
+          echo "RUU_ECJ=$RUNNER_TEMP/ecj.jar" >> "$GITHUB_ENV"
           javac -version
 
       # The reference faces two suites compare against are distribution files, not repo files, so a
@@ -179,17 +201,120 @@ jobs:
           ls -l "$RUNNER_TEMP/shim/libshimenv.a"
           echo "RUU_SHIMENV=$RUNNER_TEMP/shim/libshimenv.a" >> "$GITHUB_ENV"
 
-      - name: Test
-        run: npm test
+      # Three lanes, and one gate that decides the job. `npm test` was one concurrent run of every
+      # file, which is not the shape ci.yml uses and not a shape a 4-core runner survives: the wasm
+      # suites spawn zig cc and a node worker per case, and a few at once starve the box so children
+      # die with no output and a null status, which reads as a wrong answer instead of a load
+      # problem. ci.yml's note on that is on its own lane split; this mirrors it.
+      #
+      # The one place this deliberately differs from ci.yml: its test:rest excludes bridge_jvm and
+      # std_differential because they have their own jobs there. Here they stay in, because the
+      # release gate must cover at least what the gate that went green covered. A release gate
+      # narrower than the gate that passed is the same defect in a new place.
+      - name: Test (wasm suites, serial lane)
+        id: wasm
+        continue-on-error: true
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -o pipefail
+          npm run test:wasm:tap 2>&1 | tee "$RUNNER_TEMP/wasm.tap"
+
+      - name: Test (everything else)
+        id: rest
+        continue-on-error: true
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -o pipefail
+          node --test --test-reporter=tap \
+            $(ls tests/*.test.js | grep -vE 'backend-wasm|gfx_wasm_apps|std_differential') \
+            2>&1 | tee "$RUNNER_TEMP/rest.tap"
+
+      # The same three slices ci.yml runs, in one lane, with RUU_STD_DIFF_SLICE exactly as it sets
+      # it. Whole-file would be the same programs; slicing keeps each segment's TAP readable and
+      # keeps one slow slice from looking like the whole suite hanging.
+      - name: Test (std differential, three slices)
+        id: stddiff
+        continue-on-error: true
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -uo pipefail
+          : > "$RUNNER_TEMP/stddiff.tap"
+          bad=0
+          for slice in 0 1 2; do
+            echo "== slice $slice/3"
+            RUU_STD_DIFF_SLICE="$slice/3" node --test --test-reporter=tap tests/std_differential.test.js \
+              2>&1 | tee -a "$RUNNER_TEMP/stddiff.tap"
+            if [ "${PIPESTATUS[0]}" -ne 0 ]; then bad=1; fi
+          done
+          exit $bad
+
+      # A skip is not a pass. Every lane's TAP is read by tools/skip-gate.mjs, which fails for any
+      # skip whose reason tests/skip-allowlist.txt does not carry. Without this, a suite that skips
+      # on a missing toolchain reads green at the release gate - tonight's red inverted, and the one
+      # that would fool us quietly.
+      - name: Skip gate
+        id: skips
+        continue-on-error: true
+        if: always()
+        run: node tools/skip-gate.mjs "$RUNNER_TEMP/wasm.tap" "$RUNNER_TEMP/rest.tap" "$RUNNER_TEMP/stddiff.tap"
 
       - name: Conformance
+        id: conformance
+        continue-on-error: true
         run: node conformance/run.js
 
       # The same floor on the tag's own tree, so the release number is produced by CI on the exact
       # candidate instead of a one-off run on someone's box. ci.yml carries the note on why n is
       # pinned at 1,000,000, and on what this does and does not measure.
       - name: Leak shapes (native, exact, n pinned)
+        id: leak
+        continue-on-error: true
         run: node tools/leak-check.mjs --backend=llvm --n=1000000
+
+      # The one place this job's status comes from, so one red lane never costs us the rest of the
+      # picture and never lets a skipped lane pass as a green one. Same shape as ci.yml's lane gate,
+      # with the conformance and leak outcomes folded in because they are part of the same verdict.
+      - name: Lane gate
+        if: always()
+        run: |
+          set -uo pipefail
+          wasm='${{ steps.wasm.outcome }}'
+          rest='${{ steps.rest.outcome }}'
+          stddiff='${{ steps.stddiff.outcome }}'
+          skips='${{ steps.skips.outcome }}'
+          conformance='${{ steps.conformance.outcome }}'
+          leak='${{ steps.leak.outcome }}'
+          {
+            echo "| lane | outcome |"
+            echo "| --- | --- |"
+            echo "| wasm (serial) | $wasm |"
+            echo "| everything else | $rest |"
+            echo "| std differential (3 slices) | $stddiff |"
+            echo "| skip gate | $skips |"
+            echo "| conformance | $conformance |"
+            echo "| leak shapes | $leak |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "wasm=$wasm rest=$rest stddiff=$stddiff skips=$skips conformance=$conformance leak=$leak"
+          bad=0
+          for lane in "wasm:$wasm" "rest:$rest" "stddiff:$stddiff" "skips:$skips" \
+                      "conformance:$conformance" "leak:$leak"; do
+            name="${lane%%:*}"
+            outcome="${lane#*:}"
+            case "$outcome" in
+              success) ;;
+              skipped)
+                if [ "$name" = "skips" ]; then
+                  echo "::error::the skip gate did not run, so no lane's skips were audited"; bad=1
+                else
+                  echo "::error::the $name lane never ran (outcome: skipped)"; bad=1
+                fi ;;
+              *) echo "::error::the $name lane did not pass (outcome: $outcome)"; bad=1 ;;
+            esac
+          done
+          exit $bad
 
       - name: Pack
         run: |
@@ -246,14 +371,36 @@ jobs:
           env -i PATH=/nonexistent HOME="$RUNNER_TEMP" RUU_ZIG="$RUNNER_TEMP/zig/zig" ./bin/ruu build fib.ruu --backend=llvm --out=llvmb
           ./llvmb/program
 
+      # The only step here that writes to a release, and it runs only when the ref is a tag. A
+      # workflow_dispatch at main runs every step above and stops here, which is the point: a runner
+      # verdict on the gate without creating anything.
+      #
+      # The body is docs/RELEASE-NOTES-<version>.md from the tagged tree. --generate-notes used to
+      # fill it with a commit list: a body that does not say what the release says, published
+      # unread. If the file is missing this step fails rather than falling back to generated text,
+      # and an existing release is edited and uploaded to rather than making the step fail outright
+      # the way it would have on v1.0.0.
       - name: Attach the tarballs and their checksums to the release
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          gh release create "$GITHUB_REF_NAME" \
-            ./ruu-lang-*.tgz ./ruu-lang.tgz.sha256 \
-            ./dist/ruu-lang-*.tar.gz ./dist/SHA256SUMS.txt \
-            --title "Ruu $GITHUB_REF_NAME" \
-            --generate-notes \
-            --verify-tag
+          version="${GITHUB_REF_NAME#v}"
+          notes="docs/RELEASE-NOTES-$version.md"
+          if [ ! -f "$notes" ]; then
+            echo "no $notes in the tree at $GITHUB_REF_NAME: the release notes are a reviewed file and this step will not publish generated ones instead" >&2
+            exit 1
+          fi
+          assets=(./ruu-lang-*.tgz ./ruu-lang.tgz.sha256 ./dist/ruu-lang-*.tar.gz ./dist/SHA256SUMS.txt)
+          if gh release view "$GITHUB_REF_NAME" --json tagName >/dev/null 2>&1; then
+            echo "release $GITHUB_REF_NAME exists: editing its notes from $notes and uploading the assets"
+            gh release edit "$GITHUB_REF_NAME" --title "Ruu $GITHUB_REF_NAME" --notes-file "$notes"
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+          else
+            echo "release $GITHUB_REF_NAME does not exist: creating it with the notes from $notes"
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
+              --title "Ruu $GITHUB_REF_NAME" \
+              --notes-file "$notes" \
+              --verify-tag
+          fi
