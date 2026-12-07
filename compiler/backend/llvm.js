@@ -3818,6 +3818,7 @@ class Generator {
       'declare void @ruu_rt_free(ptr)',
       'declare ptr @ruu_rt_append_local(ptr, ptr, ptr)',
       'declare ptr @ruu_rt_append_local_take(ptr, ptr, ptr)',
+      'declare void @ruu_rt_release_local(ptr)',
       'declare void @ruu_rt_share_local(ptr)',
       'declare i32 @ruu_rt_streq(ptr, ptr)',
       'declare i64 @ruu_rt_len(ptr)',
@@ -5322,6 +5323,11 @@ class FnGen {
     for (let i = st.length - 1; i >= downTo; i--) {
       const f = st[i];
       const slot = this.scope.get(f.name);
+      // An append cell is not released on an early exit: the value leaving the frame may be the
+      // one the cell still holds, and the cell cannot tell that from a value nobody kept. Leaking
+      // it on a return, break or continue is the safe direction; the normal block end still frees
+      // what the cell owns.
+      if (f.appendCell) continue;
       if (f.closure || f.promoted) {
         if (!slot) continue;
         if (f.closure) {
@@ -5356,6 +5362,10 @@ class FnGen {
       const f = this.frees().pop();
       const name = f.name;
       const slot = this.scope.get(name);
+      if (f.appendCell) {
+        if (slot && slot.append) this.ins(`  call void @ruu_rt_release_local(ptr ${slot.append})`);
+        continue;
+      }
       if (f.closure || f.promoted) {
         if (!slot) continue;
         if (f.closure) {
@@ -5565,6 +5575,16 @@ class FnGen {
         // Vec<S> that qualifies for the header-only free would leave every element block behind.
         else if (s.freeVecElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
         else if (s.freeVecAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, borrowCleared: true });
+        // An append local's buffer belongs to its cell, and the cell's own record is exact: a read
+        // clears it, so the cell frees what it still holds at the binding's end and never a buffer
+        // it handed out. That is why this is pushed for every append local instead of behind the
+        // reads-only rule above - the cell decides, not the analysis. Skipped when the slot value
+        // itself is freed at the end, which is the same block by another route.
+        {
+          const cell = this.scope.get(s.name);
+          const slotFree = !!(s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield);
+          if (cell && cell.append && !slotFree) this.frees().push({ name: s.name, appendCell: true });
+        }
         if (s.ownedVecLet && s.init && v.freshVecLet && !s.shield) {
           const ent = this.scope.get(s.name);
           if (ent) { ent.ownedVec = true; ent.loopDepth = this.loops.length; }
@@ -10070,15 +10090,29 @@ char* ruu_rt_concat(const char* a, const char* b) {
 
 typedef struct { char* data; size_t len, cap; } RuuLocalString;
 void ruu_rt_share_local(void* state) { ((RuuLocalString*)state)->data = NULL; }
+// The cell owns the buffer its appends built until something reads the local: a read hands the
+// buffer out (share_local clears the record), so from then on the cell no longer knows who holds it
+// and must not free it. At the binding's end the cell frees what it still owns, and nothing else -
+// which is why this is safe for every shape and not only for the ones an analysis can prove.
+void ruu_rt_release_local(void* state) {
+  RuuLocalString* s = (RuuLocalString*)state;
+  if (s->data) { free(s->data); s->data = NULL; }
+}
 char* ruu_rt_append_local(void* state, const char* before, const char* suffix) {
   RuuLocalString* s = (RuuLocalString*)state;
   size_t nb = strlen(suffix);
   if (s->data != before) {
+    // The cell may still hold the buffer its own previous append built, and re-pointing it here is
+    // the last reference: a read of the local would have cleared s->data (share_local), because a
+    // read can hand the buffer out. Nothing else can reach it, so it is freed where the copy is
+    // decided rather than left to be overwritten.
+    char* stale = s->data;
     s->len = strlen(before);
     s->cap = s->len + nb + 1;
     if (s->cap < 32) s->cap = 32;
     s->data = (char*)malloc(s->cap);
     memcpy(s->data, before, s->len + 1);
+    if (stale) free(stale);
   }
   if (s->len + nb + 1 > s->cap) {
     while (s->len + nb + 1 > s->cap) s->cap *= 2;
@@ -10097,12 +10131,14 @@ char* ruu_rt_append_local_take(void* state, const char* before, const char* suff
   RuuLocalString* s = (RuuLocalString*)state;
   size_t nb = strlen(suffix);
   if (s->data != before) {
+    char* stale = s->data; // the same cell-owned buffer the plain entry frees, plus the caller's block
     s->len = strlen(before);
     s->cap = s->len + nb + 1;
     if (s->cap < 32) s->cap = 32;
     s->data = (char*)malloc(s->cap);
     memcpy(s->data, before, s->len + 1);
     free((void*)before);
+    if (stale) free(stale);
   }
   if (s->len + nb + 1 > s->cap) {
     while (s->len + nb + 1 > s->cap) s->cap *= 2;
