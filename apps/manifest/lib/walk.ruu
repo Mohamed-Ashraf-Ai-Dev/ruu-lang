@@ -1,0 +1,73 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Walking a directory tree and fingerprinting every file in it.
+
+pub struct FileInfo {
+  pub path: string,
+  pub bytes: int64,
+  pub sha256: string,
+}
+
+pub struct Scan {
+  pub root: string,
+  pub files: Vec<FileInfo>,
+  pub dirs: uint64,
+}
+
+// The accumulator for one walk. Passed as one &mut struct rather than several
+// &mut parameters, which keeps the recursion readable.
+pub struct WalkState {
+  pub files: Vec<FileInfo>,
+  pub dirs: uint64,
+}
+
+// fs::list_dir gives one directory; this recurses into it. Entries are visited in
+// sorted order so two scans of the same tree produce byte-identical manifests.
+pub fn scan(root: string) -> Result<Scan> {
+  var state = WalkState { files: Vec::new(), dirs: 0 };
+  walk_into(root, "", &mut state)?;
+  return Result::Ok(Scan { root: root, files: sort_by_path(state.files), dirs: state.dirs });
+}
+
+fn walk_into(dir: string, prefix: string, state: &mut WalkState) -> Result<bool> {
+  let names = fs::list_dir(dir)?;
+  let ordered = collections::sort_string(names);
+  for name in &ordered {
+    var rel = name;
+    if prefix != "" { rel = fs::join(prefix, name); }
+    let full = fs::join(dir, name);
+    if fs::is_dir(full) {
+      state.dirs = state.dirs + 1;
+      walk_into(full, rel, state)?;
+    } else if fs::is_file(full) {
+      let content = fs::read_bytes(full)?;
+      let digest = crypto::sha256(content);
+      state.files.push(FileInfo { path: rel, bytes: binary::len(content) as int64, sha256: crypto::to_hex(digest) });
+    }
+  }
+  return Result::Ok(true);
+}
+
+fn sort_by_path(v: Vec<FileInfo>) -> Vec<FileInfo> {
+  var out: Vec<FileInfo> = Vec::new();
+  for f in v {
+    var at: uint64 = 0;
+    var placed = false;
+    while at < out.len() {
+      let other = out[at].path;
+      if string::compare(f.path, other) < 0 {
+        out.insert(at, f);
+        placed = true;
+        break;
+      }
+      at += 1;
+    }
+    if !placed { out.push(f); }
+  }
+  return out;
+}
+
+pub fn total_bytes(files: &Vec<FileInfo>) -> int64 {
+  var t: int64 = 0;
+  for f in files { t += f.bytes; }
+  return t;
+}

@@ -1,0 +1,210 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The JSON side: manifests as JSON, a dotted path query, key sorting, and the
+// comparison of two manifests.
+
+import lib.walk;
+
+pub fn manifest_json(s: &walk::Scan) -> JsonValue {
+  var items: Vec<JsonValue> = Vec::new();
+  for f in &s.files {
+    var keys: Vec<string> = Vec::new();
+    keys.push("path"); keys.push("bytes"); keys.push("sha256");
+    var vals: Vec<JsonValue> = Vec::new();
+    vals.push(json::str(f.path));
+    vals.push(json::int(f.bytes));
+    vals.push(json::str(f.sha256));
+    items.push(json::obj(keys, vals));
+  }
+  var keys: Vec<string> = Vec::new();
+  keys.push("version"); keys.push("root"); keys.push("files"); keys.push("count"); keys.push("dirs"); keys.push("total_bytes");
+  var vals: Vec<JsonValue> = Vec::new();
+  vals.push(json::int(1));
+  vals.push(json::str(s.root));
+  vals.push(json::arr(items));
+  vals.push(json::int(s.files.len() as int64));
+  vals.push(json::int(s.dirs as int64));
+  vals.push(json::int(walk::total_bytes(&s.files)));
+  return json::obj(keys, vals);
+}
+
+pub fn manifest_from_json(v: JsonValue) -> Result<walk::Scan> {
+  var files: Vec<walk::FileInfo> = Vec::new();
+  let list = match json::get(core::clone(&v), "files") {
+    none => { return core::err("manifest::bad_file", "no 'files' array"); }
+    some(x) => { x }
+  };
+  let n = json::array_len(core::clone(&list))?;
+  var i: uint64 = 0;
+  while i < n {
+    let item = json::at(core::clone(&list), i) ?? json::null();
+    let path = match json::get(core::clone(&item), "path") {
+      none => { return core::err("manifest::bad_file", "file entry without a path"); }
+      some(p) => { json::as_string(p)? }
+    };
+    let bytes: int64 = match json::get(core::clone(&item), "bytes") {
+      none => { 0 as int64 }
+      some(b) => { core::unwrap_or(json::as_int(b), 0 as int64) }
+    };
+    let sha = match json::get(core::clone(&item), "sha256") {
+      none => { "" }
+      some(h) => { core::unwrap_or(json::as_string(h), "") }
+    };
+    files.push(walk::FileInfo { path: path, bytes: bytes, sha256: sha });
+    i += 1;
+  }
+  let root = match json::get(core::clone(&v), "root") {
+    none => { "" }
+    some(r) => { core::unwrap_or(json::as_string(r), "") }
+  };
+  return Result::Ok(walk::Scan { root: root, files: files, dirs: 0 });
+}
+
+// A dotted path into a JSON tree: "entries.0.amount". A segment that is all digits
+// indexes an array; anything else is an object key.
+pub fn query(v: JsonValue, path: string) -> ?JsonValue {
+  if path == "" { return v; }
+  let dot = string::find(path, ".");
+  var head = path;
+  var tail = "";
+  match dot {
+    none => {}
+    some(at) => {
+      head = match string::slice(path, 0, at) { Ok(s) => { s } Err(e) => { "" } };
+      tail = match string::slice(path, at + 1, string::char_len(path)) { Ok(s) => { s } Err(e) => { "" } };
+    }
+  }
+  let kind = json::kind(core::clone(&v));
+  if kind == "object" {
+    match json::get(core::clone(&v), head) {
+      none => { return none; }
+      some(next) => { return query(next, tail); }
+    }
+  }
+  if kind == "array" {
+    if !string::is_numeric_text(head) { return none; }
+    let idx = match string::parse_int(head) {
+      Ok(n) => { n }
+      Err(e) => { return none; }
+    };
+    if idx < 0 { return none; }
+    match json::at(core::clone(&v), idx as uint64) {
+      none => { return none; }
+      some(next) => { return query(next, tail); }
+    }
+  }
+  return none;
+}
+
+// Rebuild a value with object keys in sorted order, recursively. Used by `fmt
+// --sort-keys` so two documents that differ only in key order compare equal.
+pub fn sort_keys(v: JsonValue) -> JsonValue {
+  let kind = json::kind(core::clone(&v));
+  if kind == "array" {
+    let n: uint64 = core::unwrap_or(json::array_len(core::clone(&v)), 0 as uint64);
+    var items: Vec<JsonValue> = Vec::new();
+    var i: uint64 = 0;
+    while i < n {
+      let item = json::at(core::clone(&v), i) ?? json::null();
+      items.push(sort_keys(item));
+      i += 1;
+    }
+    return json::arr(items);
+  }
+  if kind == "object" {
+    // A match, not core::unwrap_or: the llvm backend refuses unwrap_or with an
+    // aggregate fallback ("not in the llvm backend yet"), so a Vec fallback has to
+    // be spelled as a match arm to keep the program buildable natively.
+    var keys: Vec<string> = Vec::new();
+    match json::object_keys(core::clone(&v)) {
+      Ok(k) => { keys = k; }
+      Err(e) => {}
+    }
+    let ordered = collections::sort_string(keys);
+    var out_keys: Vec<string> = Vec::new();
+    var out_vals: Vec<JsonValue> = Vec::new();
+    for k in &ordered {
+      let child = json::get(core::clone(&v), k) ?? json::null();
+      out_keys.push(k);
+      out_vals.push(sort_keys(child));
+    }
+    return json::obj(out_keys, out_vals);
+  }
+  return v;
+}
+
+pub fn depth(v: JsonValue) -> int64 {
+  let kind = json::kind(core::clone(&v));
+  if kind == "array" {
+    let n: uint64 = core::unwrap_or(json::array_len(core::clone(&v)), 0 as uint64);
+    var deepest: int64 = 0;
+    var i: uint64 = 0;
+    while i < n {
+      let item = json::at(core::clone(&v), i) ?? json::null();
+      let d = depth(item);
+      if d > deepest { deepest = d; }
+      i += 1;
+    }
+    return deepest + 1;
+  }
+  if kind == "object" {
+    var keys: Vec<string> = Vec::new();
+    match json::object_keys(core::clone(&v)) {
+      Ok(k) => { keys = k; }
+      Err(e) => {}
+    }
+    var deepest: int64 = 0;
+    for k in &keys {
+      let child = json::get(core::clone(&v), k) ?? json::null();
+      let d = depth(child);
+      if d > deepest { deepest = d; }
+    }
+    return deepest + 1;
+  }
+  return 1;
+}
+
+// Compare two manifests by path. Both are sorted, so one merge pass is enough.
+pub fn diff(a: &Vec<walk::FileInfo>, b: &Vec<walk::FileInfo>) -> Vec<Change> {
+  var out: Vec<Change> = Vec::new();
+  var i: uint64 = 0;
+  var j: uint64 = 0;
+  while i < a.len() || j < b.len() {
+    if i == a.len() {
+      out.push(Change { kind: "added", path: b[j].path, detail: to_string(b[j].bytes) + " bytes" });
+      j += 1;
+      continue;
+    }
+    if j == b.len() {
+      out.push(Change { kind: "removed", path: a[i].path, detail: to_string(a[i].bytes) + " bytes" });
+      i += 1;
+      continue;
+    }
+    let ap = a[i].path;
+    let bp = b[j].path;
+    let order = string::compare(ap, bp);
+    if order < 0 {
+      out.push(Change { kind: "removed", path: ap, detail: to_string(a[i].bytes) + " bytes" });
+      i += 1;
+      continue;
+    }
+    if order > 0 {
+      out.push(Change { kind: "added", path: bp, detail: to_string(b[j].bytes) + " bytes" });
+      j += 1;
+      continue;
+    }
+    let ah = a[i].sha256;
+    let bh = b[j].sha256;
+    if ah != bh {
+      out.push(Change { kind: "changed", path: ap, detail: to_string(a[i].bytes) + " -> " + to_string(b[j].bytes) + " bytes" });
+    }
+    i += 1;
+    j += 1;
+  }
+  return out;
+}
+
+pub struct Change {
+  pub kind: string,
+  pub path: string,
+  pub detail: string,
+}

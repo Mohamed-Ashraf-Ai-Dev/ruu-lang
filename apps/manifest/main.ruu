@@ -1,0 +1,288 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// ruuman: a file manifest tool with a JSON query, a manifest diff and a JSON
+// formatter. It walks a tree, fingerprints every file with SHA-256, and answers
+// "what changed?" from two manifests.
+import lib.walk;
+import lib.tree;
+
+fn main() {
+  let args = os::args();
+  if args.len() == 0 { usage(); os::exit(1); }
+  let cmd = args[0];
+  var rest: Vec<string> = Vec::new();
+  var i: uint64 = 1;
+  while i < args.len() { rest.push(args[i]); i += 1; }
+  if cmd == "scan" { os::exit(cmd_scan(&rest) as uint8); }
+  if cmd == "verify" { os::exit(cmd_verify(&rest) as uint8); }
+  if cmd == "diff" { os::exit(cmd_diff(&rest) as uint8); }
+  if cmd == "query" { os::exit(cmd_query(&rest) as uint8); }
+  if cmd == "fmt" { os::exit(cmd_fmt(&rest) as uint8); }
+  if cmd == "stats" { os::exit(cmd_stats(&rest) as uint8); }
+  if cmd == "help" || cmd == "--help" { usage(); os::exit(0); }
+  io::eprint_line("ruuman: unknown command '" + cmd + "'");
+  usage();
+  os::exit(2);
+}
+
+fn usage() {
+  print("ruuman - file manifests and JSON, in Ruu");
+  print("");
+  print("  scan <dir> [--out=FILE]           fingerprint every file under <dir>");
+  print("  verify <manifest.json> [--root=D]  re-hash the tree and report drift");
+  print("  diff <a.json> <b.json> [--json]    what changed between two manifests");
+  print("  query <file.json> <path>          read a dotted path, e.g. files.0.sha256");
+  print("  fmt <file.json> [--indent=N] [--sort-keys] [--minify] [--write]");
+  print("  stats <file.json>                 size, depth, kinds");
+  print("");
+  print("Paths are read inside the directory the program is started in; an absolute");
+  print("path outside it needs --fs-open or --fs-root=<dir> on the ruu command line.");
+}
+
+// ---------------------------------------------------------------- arguments
+
+struct Flags {
+  names: Vec<string>,
+  values: Vec<string>,
+  words: Vec<string>,
+}
+
+fn parse_flags(args: &Vec<string>) -> Flags {
+  var f = Flags { names: Vec::new(), values: Vec::new(), words: Vec::new() };
+  for a in args {
+    if string::starts_with(a, "--") {
+      let body = match string::slice(a, 2, string::char_len(a)) { Ok(s) => { s } Err(e) => { "" } };
+      match string::find(body, "=") {
+        none => { f.names.push(body); f.values.push(""); }
+        some(at) => {
+          let name = match string::slice(body, 0, at) { Ok(s) => { s } Err(e) => { "" } };
+          let value = match string::slice(body, at + 1, string::char_len(body)) { Ok(s) => { s } Err(e) => { "" } };
+          f.names.push(name);
+          f.values.push(value);
+        }
+      }
+    } else {
+      f.words.push(a);
+    }
+  }
+  return f;
+}
+
+fn flag(f: &Flags, name: string) -> ?string {
+  var i: uint64 = 0;
+  while i < f.names.len() {
+    if f.names[i] == name { return f.values[i]; }
+    i += 1;
+  }
+  return none;
+}
+
+fn has(f: &Flags, name: string) -> bool {
+  var i: uint64 = 0;
+  while i < f.names.len() {
+    if f.names[i] == name { return true; }
+    i += 1;
+  }
+  return false;
+}
+
+fn fail(message: string) -> int64 {
+  io::eprint_line("ruuman: " + message);
+  return 1;
+}
+
+fn human_bytes(n: int64) -> string {
+  if n < 1024 { return to_string(n) + " B"; }
+  if n < 1024 * 1024 { return to_string(n / 1024) + " KiB"; }
+  return to_string(n / (1024 * 1024)) + " MiB";
+}
+
+// ---------------------------------------------------------------- commands
+
+fn cmd_scan(args: &Vec<string>) -> int64 {
+  let f = parse_flags(args);
+  if f.words.len() < 1 { return fail("scan needs a directory"); }
+  let root = f.words[0];
+  let scan = match walk::scan(root) {
+    Ok(s) => { s }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  let tree = tree::manifest_json(&scan);
+  let text = match json::stringify_pretty(tree, 2) {
+    Ok(t) => { t }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  match flag(f, "out") {
+    none => { print(text); }
+    some(path) => {
+      match fs::write_text(path, text + "\n") {
+        Ok(w) => { print("wrote " + path + ": " + to_string(scan.files.len()) + " files, " + human_bytes(walk::total_bytes(&scan.files))); }
+        Err(e) => { return fail(e.code + ": " + e.message); }
+      }
+    }
+  }
+  return 0;
+}
+
+fn load_manifest(path: string) -> Result<walk::Scan> {
+  let text = fs::read_text(path)?;
+  let tree = json::parse(text)?;
+  return tree::manifest_from_json(tree);
+}
+
+fn cmd_verify(args: &Vec<string>) -> int64 {
+  let f = parse_flags(args);
+  if f.words.len() < 1 { return fail("verify needs a manifest file"); }
+  let manifest = match load_manifest(f.words[0]) {
+    Ok(m) => { m }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  // The root the manifest was taken from is the one to re-check, unless --root
+  // says otherwise: a manifest is only meaningful against the tree it describes.
+  var root = manifest.root;
+  match flag(f, "root") {
+    none => {}
+    some(r) => { root = r; }
+  }
+  if root == "" { root = "."; }
+  let now = match walk::scan(root) {
+    Ok(s) => { s }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  let changes = tree::diff(&manifest.files, &now.files);
+  if changes.len() == 0 {
+    print("ok: " + to_string(manifest.files.len()) + " files match the manifest");
+    return 0;
+  }
+  for c in &changes {
+    print(c.kind + "  " + c.path + "  (" + c.detail + ")");
+  }
+  print(to_string(changes.len()) + " file(s) differ from the manifest");
+  return 1;
+}
+
+fn cmd_diff(args: &Vec<string>) -> int64 {
+  let f = parse_flags(args);
+  if f.words.len() < 2 { return fail("diff needs two manifest files"); }
+  let a = match load_manifest(f.words[0]) {
+    Ok(m) => { m }
+    Err(e) => { return fail(f.words[0] + ": " + e.code + ": " + e.message); }
+  };
+  let b = match load_manifest(f.words[1]) {
+    Ok(m) => { m }
+    Err(e) => { return fail(f.words[1] + ": " + e.code + ": " + e.message); }
+  };
+  let changes = tree::diff(&a.files, &b.files);
+  if has(&f, "json") {
+    var items: Vec<JsonValue> = Vec::new();
+    for c in &changes {
+      var keys: Vec<string> = Vec::new();
+      keys.push("kind"); keys.push("path"); keys.push("detail");
+      var vals: Vec<JsonValue> = Vec::new();
+      vals.push(json::str(c.kind));
+      vals.push(json::str(c.path));
+      vals.push(json::str(c.detail));
+      items.push(json::obj(keys, vals));
+    }
+    match json::stringify_pretty(json::arr(items), 2) {
+      Ok(text) => { print(text); }
+      Err(e) => { return fail(e.code + ": " + e.message); }
+    }
+    if changes.len() > 0 { return 1; }
+    return 0;
+  }
+  if changes.len() == 0 { print("identical"); return 0; }
+  for c in &changes { print(c.kind + "  " + c.path + "  (" + c.detail + ")"); }
+  print(to_string(changes.len()) + " change(s)");
+  return 1;
+}
+
+fn cmd_query(args: &Vec<string>) -> int64 {
+  let f = parse_flags(args);
+  if f.words.len() < 2 { return fail("query needs a JSON file and a path"); }
+  let text = match fs::read_text(f.words[0]) {
+    Ok(t) => { t }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  let tree = match json::parse(text) {
+    Ok(v) => { v }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  match tree::query(tree, f.words[1]) {
+    none => { return fail("no value at '" + f.words[1] + "'"); }
+    some(v) => {
+      match json::stringify(v) {
+        Ok(s) => { print(s); }
+        Err(e) => { return fail(e.code + ": " + e.message); }
+      }
+    }
+  }
+  return 0;
+}
+
+fn cmd_fmt(args: &Vec<string>) -> int64 {
+  let f = parse_flags(args);
+  if f.words.len() < 1 { return fail("fmt needs a JSON file"); }
+  let path = f.words[0];
+  let text = match fs::read_text(path) {
+    Ok(t) => { t }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  var tree = match json::parse(text) {
+    Ok(v) => { v }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  if has(&f, "sort-keys") { tree = tree::sort_keys(tree); }
+  var out = "";
+  if has(&f, "minify") {
+    match json::stringify(tree) {
+      Ok(s) => { out = s; }
+      Err(e) => { return fail(e.code + ": " + e.message); }
+    }
+  } else {
+    var indent: uint32 = 2;
+    match flag(f, "indent") {
+      none => {}
+      some(n) => {
+        match string::parse_int(n) {
+          Ok(v) => { if v >= 0 && v <= 16 { indent = v as uint32; } }
+          Err(e) => { return fail("--indent: " + e.message); }
+        }
+      }
+    }
+    match json::stringify_pretty(tree, indent) {
+      Ok(s) => { out = s; }
+      Err(e) => { return fail(e.code + ": " + e.message); }
+    }
+  }
+  if has(&f, "write") {
+    match fs::write_text(path, out + "\n") {
+      Ok(w) => { print("rewrote " + path); }
+      Err(e) => { return fail(e.code + ": " + e.message); }
+    }
+  } else {
+    print(out);
+  }
+  return 0;
+}
+
+fn cmd_stats(args: &Vec<string>) -> int64 {
+  let f = parse_flags(args);
+  if f.words.len() < 1 { return fail("stats needs a JSON file"); }
+  let text = match fs::read_text(f.words[0]) {
+    Ok(t) => { t }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  let tree = match json::parse(text) {
+    Ok(v) => { v }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  let kind = json::kind(core::clone(&tree));
+  var detail = "";
+  if kind == "array" { detail = to_string(core::unwrap_or(json::array_len(core::clone(&tree)), 0 as uint64)) + " items"; }
+  if kind == "object" { detail = to_string(core::unwrap_or(json::object_len(core::clone(&tree)), 0 as uint64)) + " keys"; }
+  print("kind   " + kind + (if detail == "" { "" } else { " (" + detail + ")" }));
+  print("depth  " + to_string(tree::depth(core::clone(&tree))));
+  print("bytes  " + to_string(string::byte_len(text)));
+  print("lines  " + to_string(string::lines(text).len()));
+  return 0;
+}
