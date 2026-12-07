@@ -637,6 +637,12 @@ function borrowClearedForField(g, callNode, i, field) {
 // Proved behaviourally in tests/by_value_arg_copies.test.js: a callee that mutates its parameter
 // leaves the caller's value alone for a local, a field read, an index read and an aggregate-alias
 // binding.
+//
+// One rule learned while writing the rule above, and it applies to every free in this file: when two
+// mechanisms could each explain a clean measurement, the clean measurement proves nothing about
+// which one is doing the work - force each off in turn and compare against your model of the
+// mechanism, and treat a result that stays clean when the model says it should not as the finding.
+// That mismatch is how a second free arm for the same block was caught here before it shipped.
 function byValueAggArg(g, callNode, i) {
   const cp = callNode && callNode.callee;
   if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
@@ -978,6 +984,16 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       const methods = innerIsVec ? new Set(['len', 'is_empty']) : VEC_METHODS;
       if (!onlyFieldInnerReads(name, field.name, nodes, methods, borrowCleared)) return;
       out.push({ index, kind: innerIsVec ? 'deep' : 'vec' });
+      return;
+    }
+    // An array field is one block of its own, and every copy of the struct owns its own: the
+    // generated clone allocates a fresh block for each array field rather than sharing the source's.
+    // So it is freed with the block it sits in, under the same read guard as the FromType variant -
+    // this case was missing here while FromType had it, which is why a taken literal with an array
+    // field still leaked that field's block, one 16-byte block per call.
+    if (t && t.k === 'array' && t.elem && (t.elem.k === 'prim' || t.elem.k === 'enum')) {
+      if (!onlyFieldInnerReads(name, field.name, nodes, VEC_METHODS, borrowCleared)) return;
+      out.push({ index, kind: 'struct' });
       return;
     }
     // A nested struct literal the block also owns, recursed.

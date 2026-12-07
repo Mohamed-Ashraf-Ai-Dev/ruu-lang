@@ -11,11 +11,12 @@
 // bench's per-step leak: 2,940,928 B per step before, 2,280,192 B per step after (200 bodies,
 // 1/4/10 steps, checksum unchanged).
 //
-// Two shapes are pinned here. A struct of scalars must be free of growth entirely. A struct with an
-// array field is pinned by a bound rather than by zero: the caller now takes the block, but the
-// array field's own block is still not freed - one 16-byte block per call, 6.4 MB over 400,000 - and
-// that is a separate defect with its own row, not this rule. Before this change the same program
-// retained four blocks per call, so the bound below is the assertion that the clone is gone.
+// Both shapes assert zero growth, and both go red without the change. The array-field shape was
+// pinned by a bound for one commit while the field's own block was still unfreed; the free landed in
+// the commit after it (ownedStructFieldFrees was missing the array case that
+// ownedStructFieldFreesFromType already had), and the bound was deleted rather than loosened. A
+// bound that outlives the cause it was written for hides the next regression, so if this test ever
+// needs one again it says here what closes it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
@@ -104,8 +105,7 @@ test('llvm: an array field in a returned struct literal does not block the take'
   const base = await peakRssKb(bin, '0');
   const many = await peakRssKb(bin, '400000');
   assert.equal(many.code, 0, 'the 400,000-iteration run finished');
-  // Measured on this program: 51,400 kB of peak growth with the result still cloned, 13,816 kB with
-  // the take. The bound sits between them, and what remains is the array field's own block - one
-  // 16-byte block per call, 6.4 MB of live blocks over 400,000 - which is a separate defect.
-  assert.ok(many.peak - base.peak < 24000, `${many.peak - base.peak} kB retained over 400,000 calls - the result was still cloned`);
+  // 51,400 kB of peak growth with the result cloned, 13,816 kB with the take but the field block
+  // still unfreed, 0 with both. Zero is the assertion now.
+  assert.ok(many.peak - base.peak < 4096, `${many.peak - base.peak} kB retained over 400,000 calls of a callee that returns a literal with an array field`);
 });
