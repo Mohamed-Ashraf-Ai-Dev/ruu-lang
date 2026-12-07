@@ -35,3 +35,14 @@ test('the ruu_side gps red does not offer the bridge request timeout as an expla
   assert.doesNotMatch(s, /gave neither implementation a fix/);
   assert.match(s, /a timeout there is no answer, not evidence about the platform/);
 });
+
+test('ptouch photographs the screen only when the gesture reached the app', () => {
+  // Both unproven branches must account for the screen without taking a picture: the injection
+  // never landed, so a picture of it can only be an earlier stage's screen.
+  const noShots = s.match(/no_shot ptouch "the two-finger injection never landed/g) || [];
+  assert.equal(noShots.length, 2, 'both unproven ptouch branches must call no_shot with the reason');
+  // And the picture must live inside the branch that actually injected, not after the whole if:
+  // this is the shape that shipped in c095df30 and failed run 47785432360 twice.
+  assert.doesNotMatch(s, /esac\n        fi\n        shot_when ptouch\n/,
+    'shot_when ptouch must not sit after the injection if/elif/else, where it runs even when nothing was injected');
+});

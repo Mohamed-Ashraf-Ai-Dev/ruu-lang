@@ -1583,6 +1583,12 @@ if want_check ptouch; then
           # ptouch assertion has a stream to judge. Named as the capture's failure so the next run
           # fixes getevent rather than the product.
           unproven "ptouch: getevent on $node recorded nothing after events written straight to that node, so the capture cannot answer; the event stream the two pointer checks read does not exist on this image (pid $(cat "$OUT/ptouch-getevent.pid" 2>/dev/null), 0 bytes recorded). This is a capture to fix, not a limit of the technique: the goal is a real two-pointer test and the route is sendevent, which already writes its lines (see taps.txt), so the open question is which node is live and whether -t is what the capture needs"
+          # Nothing was injected, so there is no gesture on the screen to photograph. The stage
+          # still has to account for the screen, and the true assertion there is that it did not
+          # change. Run 47785432360 (v3, c095df30) shot the screen anyway on this image: the picture
+          # came back byte-identical to after-launch.png and failed twice for a reason the run had
+          # already named as unproven. Gate the picture on the injection, not the other way round.
+          no_shot ptouch "the two-finger injection never landed on this image, so the screen cannot show a gesture"
         elif [ "${kernel:-0}" -eq 0 ]; then
           # Nothing reached the kernel, so nothing could reach the window: the gesture was never
           # injected. This image advertises twelve virtio_input_multi_touch nodes, and the one
@@ -1592,6 +1598,7 @@ if want_check ptouch; then
           # the two-pointer test is wired up and misdirected rather than impossible. The pinch/rotate
           # maths is host-tested in tests/android_touch_multi.test.js.
           unproven "ptouch: the injection did not land - the injection reached no touchscreen this kernel reports on (0 lines on $node), so a two-finger gesture cannot be driven on this emulator; the pinch/rotate maths is host-tested (tests/android_touch_multi.test.js)"
+          no_shot ptouch "the two-finger injection never landed on this image, so the screen cannot show a gesture"
         else
           ev=$(get chan_evt.txt)
           case "$ev" in
@@ -1602,8 +1609,9 @@ if want_check ptouch; then
             *"up 0"*"up 1"*) pass "ptouch: both pointers lifted" ;;
             *) fail "ptouch: a pointer never lifted ($ev)" ;;
           esac
+          # The gesture reached the app, so the screen is this stage's to photograph.
+          shot_when ptouch
         fi
-        shot_when ptouch
       fi
     fi
   fi
