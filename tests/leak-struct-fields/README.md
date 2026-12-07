@@ -84,21 +84,16 @@ Per iteration, the difference between 2000 and 4000, same instrument and command
 | scalars | 0.00 / 0.00 | 0.00 / 0.00 | control |
 | str_lit | 2.00 / 48.00 | 0.00 / 0.00 | a string literal is a pointer into the program's data, so the field owns nothing and the block is freed on its own |
 | vec_path | 2.00 / 536.00 | 0.00 / 0.00 | a Vec field whose value is a path to a local the callee bound once to Vec::new(), which is the question freshFieldValue already answers |
-| nest | 6.00 / 80.00 | 1.00 / 8.00 | a nested struct field whose value is a path to a local the callee built and does not free: taken, and recursed through the struct definition |
+| nest | 6.00 / 80.00 | 0.00 / 0.00 | a nested struct field whose value is a path to a local the callee built and does not free: taken, and recursed through the struct definition. It reached 0.00 when a move-type literal started counting as owned (compiler/ir/takes.js), so the inner struct's block is freed instead of cloned |
 | str_path | 2.00 / 48.00 | 2.00 / 48.00 | no rule: the AST says a fresh concat, the emitted pointer is static, and this pass cannot tell them apart |
 | share | 2.00 / 48.00 | 2.00 / 48.00 | no rule: the field takes a parameter, which has two owners |
 | canvas probe | 2.00 / 2,097,176 | 0 per frame (1 block / 4,096 B total) | the Vec path rule at scale |
 
 Two residuals, stated so nobody reads the table as "done":
 
-- `nest` is 1 block of 8 B per iteration, not zero. The outer block and its fields are freed; the
-  inner struct's own block still leaks, so the recursion into the nested field is returning an
-  empty sub-list (onlyFieldInnerReads on `b.inner.v` is the likely refusal). Chase it with
-  RUU_DBG_FIELD.
-- `str_path` and `share` are unchanged and must stay that way until a rule exists that can tell a
-  heap string from a static one at this level. Freeing a string field on freshness alone would call
-  `ruu_rt_free` on `@.str` for `str_lit` and on the caller's buffer for `share`: a crash and a
-  double free, both worse than the leak.
+- `nest` is 0 blocks / 0 B per iteration. It was 1 block of 8 B while the inner struct's block was
+  cloned rather than freed; marking a freshly built move-type literal as owned (compiler/ir/takes.js)
+  removed the clone, so the recursion into the nested field now frees the block it built.
 
 ## The append buffer, and a fix that was withdrawn
 
