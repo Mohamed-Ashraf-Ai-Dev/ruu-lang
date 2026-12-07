@@ -100,6 +100,16 @@ export function build(programPath, backend, root, timeout) {
   } finally { rmSync(wd, { recursive: true, force: true }); }
 }
 
+// Run an already-built artifact again, in a fresh directory: the determinism check must ask
+// whether the program prints the same thing twice, not whether the build is reproducible.
+export function rerun(cmd, root, timeout) {
+  const wd = mkdtempSync(join(root, 'rerun-'));
+  try {
+    const r = sh(cmd[0], cmd.slice(1), { cwd: wd, timeout });
+    return { ...r, trap: parseTrap(r.stderr) };
+  } finally { rmSync(wd, { recursive: true, force: true }); }
+}
+
 export function check(programPath, timeout) {
   const wd = freshDir(programPath, ROOT);
   try {
@@ -216,12 +226,17 @@ export function runSeed(seed, opts) {
       else { res.findings.push({ cls: 'hang', target: backend, detail: `still running after ${opts.slow} ms` }); continue; }
     }
     res.backends = { ...(res.backends ?? {}), [backend]: run };
-    // determinism: the same build run again must print the same bytes
-    const again = build(file, backend, root, opts.timeout);
-    if (again.ok && !again.run.timedOut) {
-      if (!again.run.stdout.equals(run.stdout) || again.run.status !== run.status) {
-        res.findings.push({ cls: 'nondet', target: backend, detail: `two runs of the same program differ: ${JSON.stringify(linesOf(run.stdout).slice(0, 3))} vs ${JSON.stringify(linesOf(again.run.stdout).slice(0, 3))}` });
+    // determinism: the same artifact run again must print the same bytes and exit the same way
+    const againRun = rerun(b.cmd, root, opts.timeout);
+    if (!againRun.timedOut) {
+      if (!againRun.stdout.equals(run.stdout) || againRun.status !== run.status) {
+        res.findings.push({ cls: 'nondet', target: backend, detail: `two runs of the same program differ: ${JSON.stringify(linesOf(run.stdout).slice(0, 3))} vs ${JSON.stringify(linesOf(againRun.stdout).slice(0, 3))}` });
       }
+    }
+    // the interpreter is checked the same way: two runs, same bytes
+    const ref2 = runInterp(file, root, opts.timeout);
+    if (!ref2.timedOut && (!ref2.stdout.equals(res.ref.stdout) || ref2.status !== res.ref.status)) {
+      res.findings.push({ cls: 'nondet', target: 'interpreter', detail: `two runs of the same program differ: ${JSON.stringify(linesOf(res.ref.stdout).slice(0, 3))} vs ${JSON.stringify(linesOf(ref2.stdout).slice(0, 3))}` });
     }
     const vsm = vsModel(run, program.expected);
     if (vsm) res.findings.push({ ...vsm, target: backend });
