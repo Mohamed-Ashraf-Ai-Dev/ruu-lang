@@ -12,9 +12,13 @@ jobs:
         with: { node-version: '22' }
       - name: Physics tests (interpreter)
         run: |
+          # test_balls_stay_inside_the_box costs 100M-150M interpreted steps at 600 frames, so the
+          # 100M bar this file used to carry failed it on the tag (PhysLab APK run 47735242098: "FAIL
+          # test_balls_stay_inside_the_box 1852:18: [timeout] test execution limit exceeded"). The same
+          # command passes in about 11 s at 150M steps and above, and the 120 s wall timeout never fired.
           node bin/ruu.js test examples/physlab/test_physlab.ruu \
             --module-root=examples/gfx --module-root=examples/physlab \
-            --test-steps=100000000 --test-timeout-ms=120000
+            --test-steps=300000000 --test-timeout-ms=120000
       - name: Install zig (the llvm/Android backend needs it)
         run: |
           set -euo pipefail
