@@ -32,16 +32,17 @@ on:
 permissions:
   contents: read
 
-# Nothing in this file cancels anything, and the group carries the event kind so an event cannot reach
-# a run it has no business touching. Two cancellations on 7 December cost two runs that had already
-# started: 47814477727 was a workflow_dispatch on main that a nightly schedule cancelled when it fired
-# late on the same ref, and 47835806421 was a pull_request run cancelled by the run a second
-# pull_request event started on the same head. A cancelled run is not a zero and it is not a red, it
-# is time spent to learn nothing. So a schedule now lands in a group a dispatch cannot see, and two
-# runs of the same kind queue behind each other instead of replacing each other.
+# The group carries the event kind, so an event can only ever reach a run of its own kind on its own
+# ref. One cancellation is right and the rest are not:
+#   * a schedule, a dispatch, a push or a tag run is cancelled by nothing. 47814477727 was a
+#     workflow_dispatch on main that a nightly schedule killed when it fired late on the same ref, and
+#     a cancelled run is not a zero and it is not a red, it is time spent to learn nothing.
+#   * a pull_request run is cancelled by a newer pull_request run on the same ref, and only by that.
+#     The head it measured is superseded, so finishing it is waste, and on 7 December a full test job
+#     took 46 minutes while runs queued behind runner capacity.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # One source of truth for the zig version: it appears in ZIG_URL, it is the version each job
