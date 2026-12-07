@@ -4794,7 +4794,7 @@ class Generator {
       f.ins(`  ${r} = call ptr @ruu_std_crypto_to_hex(ptr ${valText})`);
       return r;
     }
-    if (typeName(ty) === 'secret') throw new UnsupportedByBackend('llvm', null, 'to_string for a secret is not in the llvm backend');
+    if (typeName(ty) === 'secret') throw new BackendRefusal('to_string for a secret is not in the llvm backend');
     if (ty && ty.k === 'opt') {
       const r = f.reg();
       f.ins(`  ${r} = call ptr @ruu_rt_opt_tos(ptr ${valText}, ptr @${this.slotTosName(ty.inner)})`);
@@ -4802,7 +4802,7 @@ class Generator {
     }
     if (isVecTy(ty)) {
       const elem = this.vecElemOf(ty);
-      if (!elem) throw new UnsupportedByBackend('llvm', null, `to_string for ${describeType(ty)} is not in the llvm backend yet`);
+      if (!elem) throw new BackendRefusal(`to_string for ${describeType(ty)} is not in the llvm backend yet`);
       const r = f.reg();
       f.ins(`  ${r} = call ptr @ruu_rt_vec_tos(ptr ${valText}, ptr @${this.slotTosName(elem)})`);
       return r;
@@ -4910,7 +4910,7 @@ class Generator {
       this.helpers.push(f.done(`define ptr @${fname}(ptr %v)`));
       return;
     }
-    throw new UnsupportedByBackend('llvm', null, `to_string for ${describeType(ty)} is not in the llvm backend yet`);
+    throw new BackendRefusal(`to_string for ${describeType(ty)} is not in the llvm backend yet`);
   }
 
   // The element type of a Vec<T> instance, from the checker's instance table.
@@ -7755,17 +7755,17 @@ FnGen.prototype.toStringOf = function (v, node) {
     const elem = this.g.vecElemOf(v.ty);
     if (!elem) throw new UnsupportedByBackend('llvm', node, `to_string for ${describeType(v.ty)} is not in the llvm backend yet`);
     const r = this.reg();
-    this.ins(`  ${r} = call ptr @ruu_rt_vec_tos(ptr ${v.text}, ptr @${this.g.slotTosName(elem)})`);
+    this.ins(`  ${r} = call ptr @ruu_rt_vec_tos(ptr ${v.text}, ptr @${this.g.at(node, () => this.g.slotTosName(elem))})`);
     return new V('ptr', r, 'string', { k: 'prim', name: 'string' });
   }
   if (v.ty && v.ty.k === 'opt') {
     const r = this.reg();
-    this.ins(`  ${r} = call ptr @ruu_rt_opt_tos(ptr ${v.text}, ptr @${this.g.slotTosName(v.ty.inner)})`);
+    this.ins(`  ${r} = call ptr @ruu_rt_opt_tos(ptr ${v.text}, ptr @${this.g.at(node, () => this.g.slotTosName(v.ty.inner))})`);
     return new V('ptr', r, 'string', { k: 'prim', name: 'string' });
   }
   if (v.ty && isAggType(v.ty) && !isVecTy(v.ty)) {
     const r = this.reg();
-    this.ins(`  ${r} = call ptr @${this.g.tosName(v.ty)}(ptr ${v.text})`);
+    this.ins(`  ${r} = call ptr @${this.g.at(node, () => this.g.tosName(v.ty))}(ptr ${v.text})`);
     return new V('ptr', r, 'string', { k: 'prim', name: 'string' });
   }
   if (isDecType(v.ty)) {
