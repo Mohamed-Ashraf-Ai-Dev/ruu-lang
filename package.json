@@ -45,14 +45,14 @@
     "javascript"
   ],
   "scripts": {
-    "test": "node --test tests/*.test.js",
+    "test": "node tests/run-tests.mjs tests/*.test.js",
     "smoke": "node bin/ruu.js check examples/fib.ruu && node bin/ruu.js run examples/fib.ruu",
     "conformance": "node conformance/run.js",
-    "test:wasm": "node --test --test-concurrency=1 tests/backend-wasm.test.js tests/backend-wasm-canvas.test.js tests/gfx_wasm_apps.test.js",
-    "test:rest": "node --test $(ls tests/*.test.js | grep -vE 'backend-wasm|gfx_wasm_apps|bridge_jvm|std_differential')",
-    "test:wasm:tap": "node --test --test-concurrency=1 --test-reporter=tap tests/backend-wasm.test.js tests/backend-wasm-canvas.test.js tests/gfx_wasm_apps.test.js",
-    "test:rest:tap": "node --test --test-reporter=tap $(ls tests/*.test.js | grep -vE 'backend-wasm|gfx_wasm_apps|bridge_jvm|std_differential')",
-    "test:site": "node --test tests/site/*.test.js",
-    "test:site:tap": "node --test --test-reporter=tap tests/site/*.test.js"
+    "test:wasm": "node tests/run-tests.mjs tests/backend-wasm.test.js tests/backend-wasm-canvas.test.js tests/gfx_wasm_apps.test.js",
+    "test:rest": "node tests/run-tests.mjs $(ls tests/*.test.js | grep -vE 'backend-wasm|gfx_wasm_apps|bridge_jvm|std_differential')",
+    "test:wasm:tap": "node tests/run-tests.mjs tests/backend-wasm.test.js tests/backend-wasm-canvas.test.js tests/gfx_wasm_apps.test.js -- --test-reporter=tap",
+    "test:rest:tap": "node tests/run-tests.mjs $(ls tests/*.test.js | grep -vE 'backend-wasm|gfx_wasm_apps|bridge_jvm|std_differential') -- --test-reporter=tap",
+    "test:site": "node tests/run-tests.mjs tests/site/*.test.js",
+    "test:site:tap": "node tests/run-tests.mjs tests/site/*.test.js -- --test-reporter=tap"
   }
 }
