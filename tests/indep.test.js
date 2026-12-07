@@ -1,0 +1,132 @@
+// Independent testing: the model, the generator, and the negative gate.
+//
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// These tests pin the harness itself. A harness nobody has seen refuse is not evidence, so the
+// negative gate is fed a case that must be reported as failing, and the comparator is fed a
+// doctored run that must be reported as a divergence.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import * as M from '../tools/indep/model.mjs';
+import { genProgram, UNIT_NAMES } from '../tools/indep/gen.mjs';
+import { CASES, runCases } from '../tools/indep/neg.mjs';
+import { vsModel, vsRef, runInterp, check, parseTrap } from '../tools/indep/run.mjs';
+
+const dir = mkdtempSync(join(tmpdir(), 'ruu-indep-t-'));
+test.after(() => rmSync(dir, { recursive: true, force: true }));
+
+test('model: the decimal examples in the reference are reproduced exactly', () => {
+  const price = { v: 1999n, s: 2 };
+  const qty = { v: 3n, s: 0 };
+  assert.equal(M.decToString(M.decMul(price, qty)), '59.97');
+  assert.equal(M.decToString(M.decAdd(M.decMul(price, qty), { v: 1n, s: 2 })), '59.98');
+  assert.equal(M.decToString(M.decAdd({ v: 1250n, s: 2 }, { v: 250n, s: 2 })), '15.00');
+  const ten = { v: 1000n, s: 2 };
+  const three = { v: 3n, s: 0 };
+  const table = { half_even: '3.33', half_up: '3.33', floor: '3.33', ceil: '3.34', down: '3.33', up: '3.34', half_down: '3.33' };
+  for (const [mode, want] of Object.entries(table)) {
+    assert.equal(M.decToString(M.divRound(ten, three, 2, mode)), want, `div_round mode ${mode}`);
+  }
+});
+
+test('model: integer division truncates toward zero and the remainder keeps the dividend sign', () => {
+  assert.equal(M.div(-7n, 2n), -3n);
+  assert.equal(M.rem(-7n, 2n), -1n);
+  assert.equal(M.div(7n, 2n), 3n);
+  assert.equal(M.rem(-7n, 3n), -1n);
+  assert.throws(() => M.div(1n, 0n), /division by zero/);
+});
+
+test('generator: a seed fixes the program, and different seeds differ', () => {
+  for (const seed of [1, 7, 42, 1234]) {
+    assert.equal(genProgram(seed).source, genProgram(seed).source, `seed ${seed} is reproducible`);
+  }
+  const sources = new Set([1, 2, 3, 4, 5, 6, 7, 8].map((s) => genProgram(s).source));
+  assert.ok(sources.size > 5, 'different seeds produce different programs');
+});
+
+test('generator: every unit type produces a program the front end accepts', () => {
+  const rejected = [];
+  for (const name of UNIT_NAMES) {
+    const p = genProgram(900, { only: name });
+    const f = join(dir, `unit-${name}.ruu`);
+    writeFileSync(f, p.source);
+    const r = check(f, 30000);
+    if (r.status !== 0) rejected.push(`${name}: ${r.stderr.split('\n')[0]}`);
+  }
+  assert.deepEqual(rejected, [], 'a unit the front end rejects is a generator bug, and it is reported, not skipped');
+});
+
+test('generator: a generated program the front end accepts prints exactly what the model says', () => {
+  const mismatches = [];
+  for (const seed of [1, 2, 3, 4, 5, 11, 12, 13, 21, 22]) {
+    const p = genProgram(seed);
+    const f = join(dir, `seed-${seed}.ruu`);
+    writeFileSync(f, p.source);
+    const r = runInterp(f, dir, 30000);
+    const d = vsModel(r, p.expected);
+    if (d) mismatches.push(`seed ${seed}: ${d.cls} ${d.detail}`);
+  }
+  assert.deepEqual(mismatches, []);
+});
+
+test('negative gate: every case refuses with its documented code and every source is accepted', () => {
+  const res = runCases(CASES, { timeout: 30000 });
+  const bad = res.filter((r) => !r.ok);
+  assert.deepEqual(bad.map((r) => `${r.name}: ${r.problems.join('; ')}`), []);
+  assert.ok(res.length >= 30, 'the gate has real coverage');
+});
+
+test('negative gate: a case whose "bad" program is valid is reported as a failure, not a pass', () => {
+  const control = [{
+    name: 'control-accepts-a-valid-program',
+    code: 'E9999',
+    good: 'fn main() { print("a"); }',
+    bad: 'fn main() { print("b"); }',
+  }];
+  const res = runCases(control, { timeout: 30000 });
+  assert.equal(res.length, 1);
+  assert.equal(res[0].ok, false, 'the gate must refuse a case that is not actually invalid');
+  assert.match(res[0].problems.join(' '), /ACCEPTED/);
+});
+
+test('negative gate: a case whose "good" program is invalid is reported as a failure', () => {
+  const control = [{
+    name: 'control-rejects-an-invalid-good',
+    code: 'E0201',
+    good: 'fn main() { let a: int32 = 1; let b: int64 = 2; print(to_string(a + b)); }',
+    bad: 'fn main() { let a: int32 = 1; let b: int64 = 2; print(to_string(a + b)); }',
+  }];
+  const res = runCases(control, { timeout: 30000 });
+  assert.equal(res[0].ok, false);
+  assert.match(res[0].problems.join(' '), /good program is rejected/);
+});
+
+test('comparator: a doctored run is reported as a divergence, and an honest one is not', () => {
+  const expected = { lines: ['1', '2'], exit: 0, trap: null };
+  const honest = { stdout: Buffer.from('1\n2\n'), status: 0, trap: null };
+  assert.equal(vsModel(honest, expected), null);
+  assert.equal(vsModel({ ...honest, stdout: Buffer.from('1\n3\n') }, expected).cls, 'model-stdout');
+  assert.equal(vsModel({ ...honest, stdout: Buffer.from('1\n') }, expected).cls, 'model-stdout');
+  assert.match(vsModel({ ...honest, stdout: Buffer.from('1\n') }, expected).detail, /silent loss/);
+  assert.equal(vsModel({ ...honest, status: 3 }, expected).cls, 'model-exit');
+  const trapExpected = { lines: [], exit: 1, trap: { code: 'divzero', message: 'division by zero' } };
+  assert.equal(vsModel({ stdout: Buffer.from(''), status: 1, trap: { line: 2, col: 3, message: '[divzero] division by zero' } }, trapExpected), null);
+  assert.equal(vsModel({ stdout: Buffer.from(''), status: 1, trap: null }, trapExpected).cls, 'model-trap');
+  const ref = { stdout: Buffer.from('a\nb\n'), status: 0, trap: null };
+  assert.equal(vsRef(ref, { stdout: Buffer.from('a\nb\n'), status: 0, trap: null }), null);
+  assert.match(vsRef(ref, { stdout: Buffer.from('a\nc\n'), status: 0, trap: null }), /stdout line 2/);
+  assert.match(vsRef(ref, { stdout: Buffer.from('a\nb\n'), status: 0, trap: { line: 1, col: 1, message: 'x' } }), /trap/);
+});
+
+test('comparator: a trap line or column that differs is a divergence, not a pass', () => {
+  const a = parseTrap('prog.ruu:4:5: runtime error [bounds] index 9 out of bounds for length 2');
+  assert.deepEqual(a, { line: 4, col: 5, message: '[bounds] index 9 out of bounds for length 2' });
+  const ref = { stdout: Buffer.from(''), status: 1, trap: a };
+  const got = { stdout: Buffer.from(''), status: 1, trap: { ...a, line: 5 } };
+  assert.match(vsRef(ref, got), /trap/);
+});
