@@ -68,3 +68,35 @@ counts undercount without saying so.
 The per-redraw figure is (live at N frames - live at M frames) / (N - M) on the same binary and the
 same build mode. Debug and release are not comparable: debug allocates roughly 1.6x the blocks and
 8x the bytes for the same program.
+
+## livelog.c - the order of allocations and frees
+
+    cc -shared -fPIC -O2 -o livelog.so livelog.c -ldl
+    LD_PRELOAD=$PWD/livelog.so ./program 2>events.log
+
+Same interposition as mtrack_live.c, but it writes one line per event instead of a total at exit:
+
+    M <bytes> <live blocks> <live bytes>      malloc
+    C <bytes> <live blocks> <live bytes>      calloc
+    R <bytes> <live blocks> <live bytes>      realloc
+    F <bytes> <live blocks> <live bytes>      free
+
+mtrack_live.c answers "how many blocks are alive at exit", which cannot tell a block freed at a drop
+point from one that was never allocated or one the runtime frees during teardown - all three end at
+the same total. This shim answers "in what order", so a drop point is a fact about the run: the
+free appears before the allocations that follow it. Read the log in order; the totals are only the
+summary. Its controls live in tests/livelog_detector.test.js.
+
+What it cannot see, and what it therefore cannot answer:
+- memory from mmap or any other route to the OS, stack, or static storage;
+- blocks allocated before the shim loaded, and blocks whose usable size is outside
+  [MTRK_LO, MTRK_HI] (defaults 1 and 1048576). A window can hide a leak; say which window a figure
+  came from;
+- requested sizes: sizes here are malloc_usable_size, which is larger than the request, so one
+  block reads 24 here and 16 in mtrack_live.c. Do not compare byte figures between the two;
+- whether a block is a leak, and which function allocated it (mtrack_site.c);
+- a double free or a use after free (dfree.c). A second free is counted as another free;
+- program statement order strictly: it logs interceptor order, which is program order for a
+  single-threaded program and is not for a threaded one;
+- anything after the flush. Lines are buffered and written at exit, so a program that calls _exit
+  or dies on a signal loses the tail of its log.
