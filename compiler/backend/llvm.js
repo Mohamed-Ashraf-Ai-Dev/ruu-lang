@@ -1029,6 +1029,76 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
 // The same field frees when there is no literal to read them from: the freshness proof has
 // already shown every aggregate field is owned (fresh at construction, never replaced), so the
 // fields come from the struct definition itself.
+// The fields a value of this struct type owns when every value stored into a local of that type is
+// wholly owned: a fixed-size array field is one block of its own, a nested struct field is its block
+// (recursed), a Vec of scalars is its header and its buffer. Anything else refuses the whole record -
+// a string field may be a literal's static bytes, a trait object is shared, a Vec of aggregates has
+// inner blocks this rule cannot walk - because freeing one of those corrupts memory instead of
+// leaking it, and the leak is the safe direction.
+function ownedFieldsOfType(g, tyName, depth = 0) {
+  if (!tyName || depth > 4) return null;
+  let info;
+  try { info = g.structInfo(tyName); } catch { return null; }
+  const out = [];
+  for (let i = 0; i < info.fields.length; i++) {
+    const t = info.fields[i].ty;
+    const rendered = String(typeName(t) ?? t?.name ?? '');
+    const vm = /^Vec<(.+)>$/.exec(rendered);
+    if (vm) {
+      if (!VEC_ELEM_SCALARS.has(vm[1].trim())) return null;
+      out.push({ index: i, kind: 'vec' });
+      continue;
+    }
+    if (t && t.k === 'array' && t.elem && (t.elem.k === 'prim' || t.elem.k === 'enum')) { out.push({ index: i, kind: 'struct' }); continue; }
+    if (t && t.k === 'named' && t.kind === 'struct') {
+      const sub = ownedFieldsOfType(g, t.name, depth + 1);
+      if (!sub) return null;
+      out.push({ index: i, kind: 'struct', sub });
+      continue;
+    }
+    if (t && (t.k === 'prim' || t.k === 'enum')) continue; // no block of its own
+    return null;
+  }
+  return out;
+}
+
+// True when every mention of `name` in `nodes` is an assignment whose right side this block owns (a
+// struct literal of the same type, or a call the owned-return table proves fresh) or a read of one of
+// its fields. A bare read, a borrow, a return, a store into another aggregate, a closure capture or an
+// index into it all refuse: the old block may be visible somewhere else, and freeing a block somebody
+// else can still reach corrupts memory instead of leaking it.
+function onlyOwnedStoresAndFieldReads(g, name, tyName, nodes) {
+  const seen = new Set();
+  let ok = true;
+  const isName = (n) => !!n && n.type === 'Path' && n.segments?.length === 1 && n.segments[0] === name;
+  const owns = (v) => {
+    if (!v) return false;
+    if (v.type === 'StructLit' && v.ty?.name === tyName) return true;
+    if (v.type === 'Call' && v.callee?.type === 'Path' && Array.isArray(v.callee.segments)) {
+      const nm = v.callee.segments.join('::');
+      if (v.callee.segments.length === 1 && freshStructReturn(g, g.fnByName?.get(nm))) return true;
+      // The AST call node carries no resolved type at this pass, so the row is judged against the
+      // type of the local being stored into - which is an owning aggregate by construction here.
+      if (ownedAggReturn(nm, { k: 'named', kind: 'struct', name: tyName }, isAggType)) return true;
+    }
+    return false;
+  };
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Assign' && isName(n.target)) { if (!owns(n.value)) { ok = false; return; } walk(n.value); return; }
+    if (n.type === 'Field' && isName(n.object)) return; // a read of a field is not a read of the block
+    if (isName(n)) { ok = false; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(nodes);
+  return ok;
+}
+
 function ownedStructFieldFreesFromType(g, tyName, name, nodes, borrowCleared) {
   let info;
   try { info = g.structInfo(tyName); } catch { return []; }
@@ -5714,6 +5784,19 @@ class FnGen {
         st.freeStructFields = ownedStructFieldFrees(this.g, st.init.ty?.name, st.init.fields, st.name, scope, bcLet);
         if (FIELD_DBG) FIELD_DBG(this.curFn?.name ?? '?', st.name, 'lit:' + (st.init.ty?.name ?? '-'), 'fields=' + JSON.stringify(st.freeStructFields));
       }
+      // A `var` whose value is replaced inside the block. markFreeLets refuses a local that is
+      // assigned, so nothing ever frees what it held before: the value it replaced is leaked on
+      // every pass, whatever the field types are. When every store into it is a value this block
+      // wholly owns, the local owns what it holds between assignments, so each assignment can free
+      // what it replaces - fields first, then the block, the same order the exit-frees path uses.
+      if (st.name && assignsName(st.name, tail ? [rest, tail] : rest)) {
+        const vty = st.init?.ty ?? st.ty;
+        const tyName = vty?.k === 'named' && vty.kind === 'struct' ? vty.name : null;
+        const fields = tyName ? ownedFieldsOfType(this.g, tyName) : null;
+        if (fields && onlyOwnedStoresAndFieldReads(this.g, st.name, tyName, tail ? [rest, tail] : rest)) {
+          st.varOwnFields = fields;
+        }
+      }
       // A `let p = v[i]` out of a collection, or any other struct read from a place that stays
       // alive: maybeClone deep-copies it, so the binding owns a private block and nobody else can
       // reach it. That is the case isScalarVecAliasRead already frees for a Vec of scalars, and it
@@ -6125,7 +6208,7 @@ class FnGen {
       this.ins(`  ${append} = alloca [4 x i64], align 8`); // the state cell lives in the frame (hoisted to entry): no heap block per let
       this.ins(`  store ptr null, ptr ${append}`);
     }
-    this.scope.set(name, { ptr, lty: v.lty, ruuTy: v.ruuTy, ty: v.ty, append, initFresh: !!v.fresh, readYet: false });
+    this.scope.set(name, { ptr, lty: v.lty, ruuTy: v.ruuTy, ty: v.ty, append, initFresh: !!v.fresh, readYet: false, varOwnFields: v.varOwnFields ?? null });
   }
 
   stmt(s) {
@@ -6155,6 +6238,7 @@ class FnGen {
             (s.init.callee.segments.length === 1 && !!freshStructReturn(this.g, this.g.fnByName?.get(callName)))
             || !!ownedAggReturn(callName, v0.ty, isAggType));
           v = freshStructCall ? v0 : this.maybeClone(v0);
+          if (s.varOwnFields) v.varOwnFields = s.varOwnFields;
           // A plain value stored into an optional binding wraps as some, like a return.
           const declTy = s.ty ? this.g.resolveSyntax(s.ty, this.subst) : null;
           if (declTy) v = this.coerceForTarget(v, declTy, s.init);
@@ -6683,10 +6767,27 @@ class FnGen {
       v = this.binary({ op: op.slice(0, -1), right: { ...value, type: 'Pre', v }, line: node.line, col: node.col, file: node.file }, new V(p.lty, cur, typeName(p.ty), p.ty));
     }
     if (op === '=') {
-      v = this.maybeClone(v);
+      // A call that hands back a wholly fresh struct already allocated the block the slot owns, so
+      // the assignment takes it: copying it orphans the callee's block. Same gate as the Let site,
+      // and the same reason - the owned-return table is the only thing that can say a builtin is
+      // fresh.
+      const freshCall = value.type === 'Call' && value.callee?.type === 'Path' && Array.isArray(value.callee.segments)
+        && ((value.callee.segments.length === 1 && !!freshStructReturn(this.g, this.g.fnByName?.get(value.callee.segments.join('::'))))
+          || !!ownedAggReturn(value.callee.segments.join('::'), v.ty, isAggType));
+      v = freshCall ? v : this.maybeClone(v);
       // A plain value assigned to an optional place wraps as some; a concrete value
       // assigned to a trait-typed place becomes a fat block.
       v = this.coerceForTarget(v, p.ty, value);
+      // The value this slot held is replaced here, and the block owns it: free what it holds before
+      // the store, fields first so a freed block never leaves its fields behind. The proof on the
+      // binding is that every store into it was a value this block owns, so the old block cannot be
+      // reachable from anywhere else.
+      if (slot && slot.varOwnFields && p.lty === 'ptr' && localTarget) {
+        const old = this.reg();
+        this.ins(`  ${old} = load ptr, ptr ${p.addr}`);
+        this.emitStructFieldFrees(old, slot.varOwnFields);
+        this.ins(`  call void @ruu_rt_free(ptr ${old})`);
+      }
     }
     this.ins(`  store ${p.lty} ${v.text}, ptr ${p.addr}`);
     if (p.struct) {
