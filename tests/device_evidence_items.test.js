@@ -28,3 +28,6 @@ test('a gps miss after a fix was sent is red, never unproven', () => {
 test('the ptouch probe says it proves the capture pipe only', () => {
   assert.match(s, /CAPTURE PIPE only/);
 });
+test('the ptouch getevent capture has a terminal, so it is not block-buffered into a 0-byte file', () => {
+  assert.match(s, /shell -tt getevent -lt "\$node"/);
+});

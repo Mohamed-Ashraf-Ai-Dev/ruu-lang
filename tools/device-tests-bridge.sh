@@ -1531,7 +1531,12 @@ if want_check ptouch; then
         # The kernel's own view of the injection, so a gesture that never became a touch is not
         # blamed on the wrapper: with these lines present and no touch line in logcat, the events
         # reached the kernel and not the window; with them absent, the injection never landed.
-        ( "$ADB" shell getevent -lt "$node" >"$OUT/ptouch-getevent.txt" 2>&1 & echo $! >"$OUT/ptouch-getevent.pid" )
+        # -tt gives getevent a terminal, so it writes each event as it reads it. Without one it writes to a
+        # pipe, stdio buffers the output, and nothing reaches the file until the process exits: run
+        # 47779697399 wrote 23 events into the node and the file stayed 0 bytes with a live pid, even
+        # for a SYN_REPORT written straight to the node. (A reading of that run, to be confirmed by the
+        # next one; the output has carriage returns, which the greps below do not care about.)
+        ( "$ADB" shell -tt getevent -lt "$node" >"$OUT/ptouch-getevent.txt" 2>&1 & echo $! >"$OUT/ptouch-getevent.pid" )
         sleep 0.5
         # A capture that records nothing looks the same whether the node is the wrong one or the
         # capture never attached: run 47621934182 recorded a pid and a 0-byte file while the injection
@@ -1576,7 +1581,7 @@ if want_check ptouch; then
           # Not the app's fault and not the wrapper's: the capture itself saw nothing, so neither
           # ptouch assertion has a stream to judge. Named as the capture's failure so the next run
           # fixes getevent rather than the product.
-          unproven "ptouch: getevent on $node saw nothing even for a plain tap, so the event stream the two pointer checks read does not exist on this image (pid $(cat "$OUT/ptouch-getevent.pid" 2>/dev/null), 0 bytes recorded). This is a capture to fix, not a limit of the technique: the goal is a real two-pointer test and the route is sendevent, which already writes its lines (see taps.txt), so the open question is which node is live and whether -t is what the capture needs"
+          unproven "ptouch: getevent on $node recorded nothing after events written straight to that node, so the capture cannot answer; the event stream the two pointer checks read does not exist on this image (pid $(cat "$OUT/ptouch-getevent.pid" 2>/dev/null), 0 bytes recorded). This is a capture to fix, not a limit of the technique: the goal is a real two-pointer test and the route is sendevent, which already writes its lines (see taps.txt), so the open question is which node is live and whether -t is what the capture needs"
         elif [ "${kernel:-0}" -eq 0 ]; then
           # Nothing reached the kernel, so nothing could reach the window: the gesture was never
           # injected. This image advertises twelve virtio_input_multi_touch nodes, and the one
