@@ -103,7 +103,7 @@ resolves inside it the same way the compiler resolves imports anywhere else (`do
 An absolute path is refused, and the message says why:
 
 ```sh
-$ node bin/ruu.js build android main.ruu
+$ ruu build android main.ruu
 ```
 
 ```text
@@ -254,9 +254,8 @@ name rather than shipped, because every socket call would fail with EACCES on th
 ruu build android: net:: is enabled (--net-allow=example.com) but the manifest has no android.permission.INTERNET, so every socket call would fail on the phone: add --permission=android.permission.INTERNET (or "permissions": ["android.permission.INTERNET"] in a project file)
 ```
 
-`net::` with TLS is
-refused for Android targets outright, with a message naming the missing BearSSL archive for that
-target. Both refusals are quoted in `docs/ANDROID_PLATFORM.md`, and `docs/SECURITY.md` describes
+`net::` with TLS is refused for Android targets outright, with a message naming the missing
+BearSSL archive for that target. Both refusals are quoted in `docs/ANDROID_PLATFORM.md`, and `docs/SECURITY.md` describes
 what the policy is protecting.
 
 ## When the build stops
