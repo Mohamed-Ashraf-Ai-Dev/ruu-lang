@@ -1,0 +1,401 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// warehouse: stock, sales and quotes, with a generic table, two traits and a real
+// package dependency (tables, vendored by ruu add).
+import lib.model;
+import lib.store;
+import lib.pricing;
+import lib.report;
+import tables;
+
+fn main() {
+  let args = os::args();
+  if args.len() == 0 { usage(); os::exit(1); }
+  let cmd = args[0];
+  var rest: Vec<string> = Vec::new();
+  var i: uint64 = 1;
+  while i < args.len() { rest.push(args[i]); i += 1; }
+  if cmd == "product" { os::exit(cmd_product(&rest) as uint8); }
+  if cmd == "service" { os::exit(cmd_service(&rest) as uint8); }
+  if cmd == "stock" { os::exit(cmd_stock(&rest) as uint8); }
+  if cmd == "sell" { os::exit(cmd_sell(&rest) as uint8); }
+  if cmd == "quote" { os::exit(cmd_quote(&rest) as uint8); }
+  if cmd == "list" { os::exit(cmd_list(&rest) as uint8); }
+  if cmd == "low" { os::exit(cmd_low(&rest) as uint8); }
+  if cmd == "report" { os::exit(cmd_report(&rest) as uint8); }
+  if cmd == "help" || cmd == "--help" { usage(); os::exit(0); }
+  io::eprint_line("warehouse: unknown command '" + cmd + "'");
+  usage();
+  os::exit(2);
+}
+
+fn usage() {
+  print("warehouse - stock, sales and quotes");
+  print("");
+  print("  product <sku> <name> <price> [--on-hand=N] [--reorder=N] [--tax=standard|exempt]");
+  print("  service <code> <name> <rate> [--hours=N]");
+  print("  stock <sku> <n>                 add n units to a product");
+  print("  sell <sku> <qty>                take units out of stock and record the sale");
+  print("  quote <sku>:<qty> [...]         a quote with the volume discount and VAT");
+  print("  list                            products and services");
+  print("  low                             products at or under their reorder point");
+  print("  report                          stock value, tax, sales, top sellers");
+  print("");
+  print("Every command takes --file=PATH (default inventory.json).");
+}
+
+// ---------------------------------------------------------------- arguments
+
+struct Flags {
+  names: Vec<string>,
+  values: Vec<string>,
+  words: Vec<string>,
+}
+
+fn parse_flags(args: &Vec<string>) -> Flags {
+  var f = Flags { names: Vec::new(), values: Vec::new(), words: Vec::new() };
+  for a in args {
+    if string::starts_with(a, "--") {
+      let body = match string::slice(a, 2, string::char_len(a)) { Ok(s) => { s } Err(e) => { "" } };
+      match string::find(body, "=") {
+        none => { f.names.push(body); f.values.push(""); }
+        some(at) => {
+          let name = match string::slice(body, 0, at) { Ok(s) => { s } Err(e) => { "" } };
+          let value = match string::slice(body, at + 1, string::char_len(body)) { Ok(s) => { s } Err(e) => { "" } };
+          f.names.push(name);
+          f.values.push(value);
+        }
+      }
+    } else {
+      f.words.push(a);
+    }
+  }
+  return f;
+}
+
+fn flag(f: &Flags, name: string) -> ?string {
+  var i: uint64 = 0;
+  while i < f.names.len() {
+    if f.names[i] == name { return f.values[i]; }
+    i += 1;
+  }
+  return none;
+}
+
+fn fail(message: string) -> int64 {
+  io::eprint_line("warehouse: " + message);
+  return 1;
+}
+
+fn money_arg(text: string) -> Result<decimal> {
+  let d = math::decimal_parse(text)?;
+  if math::decimal_compare(d, 0.00d) < 0 {
+    return core::err("warehouse::amount", "an amount cannot be negative");
+  }
+  if math::decimal_scale(d) > 2 {
+    return core::err("warehouse::amount", "at most two decimal places");
+  }
+  return Result::Ok(d);
+}
+
+fn int_arg(text: string) -> Result<int64> {
+  let n = string::parse_int(text)?;
+  if n < 0 { return core::err("warehouse::count", "a count cannot be negative"); }
+  return Result::Ok(n);
+}
+
+fn inv_path(f: &Flags) -> string {
+  return flag(f, "file") ?? "inventory.json";
+}
+
+fn load_inv(path: string) -> Result<model::Inventory> {
+  return store::load(path);
+}
+
+fn save_inv(path: string, inv: &model::Inventory) -> Result<bool> {
+  return store::save(path, inv);
+}
+
+// ---------------------------------------------------------------- commands
+
+fn cmd_product(args: &Vec<string>) -> int64 {
+  let f = parse_flags(args);
+  if f.words.len() < 3 { return fail("product needs a sku, a name and a price"); }
+  let price = match money_arg(f.words[2]) {
+    Ok(d) => { d }
+    Err(e) => { return fail("price: " + e.message); }
+  };
+  var on_hand: int64 = 0;
+  match flag(f, "on-hand") {
+    none => {}
+    some(t) => {
+      match int_arg(t) {
+        Ok(n) => { on_hand = n; }
+        Err(e) => { return fail("--on-hand: " + e.message); }
+      }
+    }
+  }
+  var reorder: int64 = 0;
+  match flag(f, "reorder") {
+    none => {}
+    some(t) => {
+      match int_arg(t) {
+        Ok(n) => { reorder = n; }
+        Err(e) => { return fail("--reorder: " + e.message); }
+      }
+    }
+  }
+  var tax_class = "standard";
+  match flag(f, "tax") {
+    none => {}
+    some(t) => {
+      if t != "standard" && t != "exempt" { return fail("--tax must be standard or exempt"); }
+      tax_class = t;
+    }
+  }
+  let path = inv_path(&f);
+  var inv = match load_inv(path) {
+    Ok(x) => { x }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  let sku = f.words[0];
+  let name = f.words[1];
+  let replaced = inv.products.upsert(model::product(sku, name, price, on_hand, reorder, tax_class));
+  match save_inv(path, &inv) {
+    Ok(w) => {}
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  }
+  let price_text = tables::money(price);
+  if replaced { print("updated {sku} ({name}) at {price_text}"); }
+  else { print("added {sku} ({name}) at {price_text}"); }
+  return 0;
+}
+
+fn cmd_service(args: &Vec<string>) -> int64 {
+  let f = parse_flags(args);
+  if f.words.len() < 3 { return fail("service needs a code, a name and a rate"); }
+  let rate = match money_arg(f.words[2]) {
+    Ok(d) => { d }
+    Err(e) => { return fail("rate: " + e.message); }
+  };
+  var hours = 0.00d;
+  match flag(f, "hours") {
+    none => {}
+    some(t) => {
+      match money_arg(t) {
+        Ok(d) => { hours = d; }
+        Err(e) => { return fail("--hours: " + e.message); }
+      }
+    }
+  }
+  let path = inv_path(&f);
+  var inv = match load_inv(path) {
+    Ok(x) => { x }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  let code = f.words[0];
+  let name = f.words[1];
+  let replaced = inv.services.upsert(model::service(code, name, rate, hours));
+  match save_inv(path, &inv) {
+    Ok(w) => {}
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  }
+  let rate_text = tables::money(rate);
+  if replaced { print("updated service {code} ({name}) at {rate_text} per hour"); }
+  else { print("added service {code} ({name}) at {rate_text} per hour"); }
+  return 0;
+}
+
+fn cmd_stock(args: &Vec<string>) -> int64 {
+  let f = parse_flags(args);
+  if f.words.len() < 2 { return fail("stock needs a sku and a count"); }
+  let n = match int_arg(f.words[1]) {
+    Ok(v) => { v }
+    Err(e) => { return fail(e.message); }
+  };
+  let path = inv_path(&f);
+  var inv = match load_inv(path) {
+    Ok(x) => { x }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  let sku = f.words[0];
+  match inv.products.find(sku) {
+    none => { return fail("no product with sku '" + sku + "'"); }
+    some(i) => {
+      inv.products.rows[i].on_hand = inv.products.rows[i].on_hand + n;
+      let now = inv.products.rows[i].on_hand;
+      match save_inv(path, &inv) {
+        Ok(w) => {}
+        Err(e) => { return fail(e.code + ": " + e.message); }
+      }
+      print("{sku}: {now} on hand");
+    }
+  }
+  return 0;
+}
+
+fn cmd_sell(args: &Vec<string>) -> int64 {
+  let f = parse_flags(args);
+  if f.words.len() < 2 { return fail("sell needs a sku and a quantity"); }
+  let qty = match int_arg(f.words[1]) {
+    Ok(v) => { v }
+    Err(e) => { return fail(e.message); }
+  };
+  if qty == 0 { return fail("quantity must be more than zero"); }
+  let path = inv_path(&f);
+  var inv = match load_inv(path) {
+    Ok(x) => { x }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  let sku = f.words[0];
+  match inv.products.find(sku) {
+    none => { return fail("no product with sku '" + sku + "'"); }
+    some(i) => {
+      if inv.products.rows[i].on_hand < qty {
+        return fail("not enough stock: " + to_string(inv.products.rows[i].on_hand) + " on hand");
+      }
+      let unit = inv.products.rows[i].price;
+      let rate = inv.products.rows[i].tax_rate();
+      let net = pricing::round2(unit * qty as decimal);
+      let tax = pricing::round2(math::decimal_mul(net, rate));
+      inv.products.rows[i].on_hand = inv.products.rows[i].on_hand - qty;
+      let left = inv.products.rows[i].on_hand;
+      inv.sales.push(model::Sale { sku: sku, qty: qty, net: net, tax: tax, at: time::format_iso(time::now_millis()) });
+      inv.next_sale = inv.next_sale + 1;
+      match save_inv(path, &inv) {
+        Ok(w) => {}
+        Err(e) => { return fail(e.code + ": " + e.message); }
+      }
+      let net_text = tables::money(net);
+      let tax_text = tables::money(tax);
+      let total_text = tables::money(net + tax);
+      print("sold {qty} x {sku}: net {net_text}, VAT {tax_text}, total {total_text}; {left} left");
+    }
+  }
+  return 0;
+}
+
+fn parse_pair(text: string) -> Result<(string, int64)> {
+  let colon = match string::find(text, ":") {
+    none => { return core::err("warehouse::pair", "use <sku>:<qty>"); }
+    some(at) => { at }
+  };
+  let sku = string::slice(text, 0, colon)?;
+  let qty_text = string::slice(text, colon + 1, string::char_len(text))?;
+  let qty = string::parse_int(qty_text)?;
+  if qty <= 0 { return core::err("warehouse::pair", "quantity must be more than zero"); }
+  return Result::Ok((sku, qty));
+}
+
+fn cmd_quote(args: &Vec<string>) -> int64 {
+  let f = parse_flags(args);
+  if f.words.len() < 1 { return fail("quote needs at least one <sku>:<qty>"); }
+  let path = inv_path(&f);
+  let inv = match load_inv(path) {
+    Ok(x) => { x }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  var lines: Vec<pricing::QuoteLine> = Vec::new();
+  for w in &f.words {
+    let pair = match parse_pair(w) {
+      Ok(p) => { p }
+      Err(e) => { return fail(e.message); }
+    };
+    let sku = pair.0;
+    let qty = pair.1;
+    var found = false;
+    match inv.products.find(sku) {
+      none => {}
+      some(i) => {
+        lines.push(pricing::line_for(&inv.products.rows[i], qty));
+        found = true;
+      }
+    }
+    if !found {
+      match inv.services.find(sku) {
+        none => { return fail("no product or service with key '" + sku + "'"); }
+        some(i) => { lines.push(pricing::line_for_service(&inv.services.rows[i], qty)); }
+      }
+    }
+  }
+  let q = pricing::build(lines);
+  print("quote");
+  for l in &q.lines {
+    let net_text = tables::money(l.net);
+    let unit_text = tables::money(l.unit);
+    print("  " + tables::pad_right(l.label, 22) + to_string(l.qty) + " x " + tables::pad_left(unit_text, 9) + " = " + tables::pad_left(net_text, 11));
+  }
+  let subtotal_text = tables::money(q.subtotal);
+  print("  " + tables::pad_right("subtotal", 34) + tables::pad_left(subtotal_text, 14));
+  if math::decimal_compare(q.discount, 0.00d) > 0 {
+    let pct = pricing::round2(math::decimal_mul(q.discount_rate, 100.0d));
+    let disc_text = tables::money(q.discount);
+    print("  " + tables::pad_right("discount " + to_string(pct) + "%", 34) + tables::pad_left("-" + disc_text, 14));
+  }
+  let tax_text = tables::money(q.tax);
+  print("  " + tables::pad_right("VAT", 34) + tables::pad_left(tax_text, 14));
+  let total_text = tables::money(q.total);
+  print("  " + tables::pad_right("total", 34) + tables::pad_left(total_text, 14));
+  return 0;
+}
+
+fn cmd_list(args: &Vec<string>) -> int64 {
+  let f = parse_flags(args);
+  let path = inv_path(&f);
+  let inv = match load_inv(path) {
+    Ok(x) => { x }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  print("products");
+  for line in report::product_table(&inv) { print(line); }
+  if inv.services.len() > 0 {
+    print("");
+    print("services");
+    for line in report::service_table(&inv) { print(line); }
+  }
+  return 0;
+}
+
+fn cmd_low(args: &Vec<string>) -> int64 {
+  let f = parse_flags(args);
+  let path = inv_path(&f);
+  let inv = match load_inv(path) {
+    Ok(x) => { x }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  let low = report::low_stock(&inv);
+  if low.len() == 0 { print("nothing at or under its reorder point"); return 0; }
+  for line in &low { print(line); }
+  return 0;
+}
+
+fn cmd_report(args: &Vec<string>) -> int64 {
+  let f = parse_flags(args);
+  let path = inv_path(&f);
+  let inv = match load_inv(path) {
+    Ok(x) => { x }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  let value_text = tables::money(report::stock_value(&inv));
+  let tax_text = tables::money(report::stock_tax(&inv));
+  let (sold_net, sold_tax, units) = report::sales_totals(&inv);
+  print("stock value   " + tables::pad_left(value_text, 12));
+  print("stock VAT     " + tables::pad_left(tax_text, 12));
+  print("products      " + tables::pad_left(to_string(inv.products.len()), 12));
+  print("services      " + tables::pad_left(to_string(inv.services.len()), 12));
+  print("units sold    " + tables::pad_left(to_string(units), 12));
+  print("sold net      " + tables::pad_left(tables::money(sold_net), 12));
+  print("sold VAT      " + tables::pad_left(tables::money(sold_tax), 12));
+  let low = report::low_stock(&inv);
+  if low.len() > 0 {
+    print("");
+    print("low stock");
+    for line in &low { print("  " + line); }
+  }
+  let top = report::top_sellers(&inv, 5);
+  if top.len() > 0 {
+    print("");
+    print("top sellers");
+    for line in &top { print("  " + line); }
+  }
+  return 0;
+}

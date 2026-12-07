@@ -1,0 +1,140 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Rendering the inventory: product and service tables, stock value, low stock, and
+// what has sold. Uses the `tables` package for the text layout.
+
+import lib.model;
+import tables;
+import lib.pricing;
+
+pub fn product_table(inv: &model::Inventory) -> Vec<string> {
+  var rows: Vec<Vec<string>> = Vec::new();
+  var header: Vec<string> = Vec::new();
+  header.push("sku"); header.push("name"); header.push("price"); header.push("on hand"); header.push("reorder"); header.push("class");
+  rows.push(header);
+  let keys = inv.products.keys();
+  for k in &keys {
+    match inv.products.find(k) {
+      none => {}
+      some(i) => {
+        let p = &inv.products.rows[i];
+        var r: Vec<string> = Vec::new();
+        r.push(p.sku);
+        r.push(p.name);
+        r.push(tables::money(p.price));
+        r.push(to_string(p.on_hand));
+        r.push(to_string(p.reorder_at));
+        r.push(p.tax_class);
+        rows.push(r);
+      }
+    }
+  }
+  return render(rows, 2);
+}
+
+pub fn service_table(inv: &model::Inventory) -> Vec<string> {
+  var rows: Vec<Vec<string>> = Vec::new();
+  var header: Vec<string> = Vec::new();
+  header.push("code"); header.push("name"); header.push("rate"); header.push("hours"); header.push("net");
+  rows.push(header);
+  let keys = inv.services.keys();
+  for k in &keys {
+    match inv.services.find(k) {
+      none => {}
+      some(i) => {
+        let s = &inv.services.rows[i];
+        var r: Vec<string> = Vec::new();
+        r.push(s.code);
+        r.push(s.name);
+        r.push(tables::money(s.rate));
+        r.push(to_string(s.hours));
+        r.push(tables::money(s.net()));
+        rows.push(r);
+      }
+    }
+  }
+  return render(rows, 2);
+}
+
+fn render(rows: Vec<Vec<string>>, numeric_from: uint64) -> Vec<string> {
+  let widths = tables::widths_of(&rows);
+  var out: Vec<string> = Vec::new();
+  var i: uint64 = 0;
+  while i < rows.len() {
+    out.push(tables::row_num(&rows[i], &widths, numeric_from));
+    i += 1;
+  }
+  return out;
+}
+
+pub fn low_stock(inv: &model::Inventory) -> Vec<string> {
+  var out: Vec<string> = Vec::new();
+  let keys = inv.products.keys();
+  for k in &keys {
+    match inv.products.find(k) {
+      none => {}
+      some(i) => {
+        let p = &inv.products.rows[i];
+        if p.on_hand <= p.reorder_at {
+          out.push(p.sku + " " + p.name + ": " + to_string(p.on_hand) + " left, reorder at " + to_string(p.reorder_at));
+        }
+      }
+    }
+  }
+  return out;
+}
+
+pub fn stock_value(inv: &model::Inventory) -> decimal {
+  return model::total_net(&inv.products.rows);
+}
+
+pub fn stock_tax(inv: &model::Inventory) -> decimal {
+  return pricing::round2(model::total_tax(&inv.products.rows));
+}
+
+pub fn sales_totals(inv: &model::Inventory) -> (decimal, decimal, int64) {
+  var net = 0.00d;
+  var tax = 0.00d;
+  var units: int64 = 0;
+  for s in &inv.sales {
+    net = net + s.net;
+    tax = tax + s.tax;
+    units = units + s.qty;
+  }
+  return (net, tax, units);
+}
+
+pub fn top_sellers(inv: &model::Inventory, limit: uint64) -> Vec<string> {
+  var skus: Vec<string> = Vec::new();
+  var units: Vec<int64> = Vec::new();
+  for s in &inv.sales {
+    var at: uint64 = 0;
+    var found = false;
+    while at < skus.len() {
+      if skus[at] == s.sku { units[at] = units[at] + s.qty; found = true; break; }
+      at += 1;
+    }
+    if !found { skus.push(s.sku); units.push(s.qty); }
+  }
+  // insertion sort by units, descending
+  var out: Vec<string> = Vec::new();
+  var used: Vec<bool> = Vec::new();
+  var i: uint64 = 0;
+  while i < skus.len() { used.push(false); i += 1; }
+  var taken: uint64 = 0;
+  while taken < limit && taken < skus.len() {
+    var best: uint64 = 0;
+    var best_units: int64 = -1;
+    var j: uint64 = 0;
+    while j < skus.len() {
+      if !used[j] && units[j] > best_units {
+        best = j;
+        best_units = units[j];
+      }
+      j += 1;
+    }
+    used[best] = true;
+    out.push(tables::pad_right(skus[best], 10) + tables::pad_left(to_string(units[best]), 6) + " units");
+    taken += 1;
+  }
+  return out;
+}

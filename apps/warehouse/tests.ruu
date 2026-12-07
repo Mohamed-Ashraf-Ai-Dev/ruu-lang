@@ -1,0 +1,118 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// `ruu test apps/warehouse/tests.ruu`
+import lib.model;
+import lib.pricing;
+import lib.store;
+import lib.report;
+import tables;
+
+fn sample() -> model::Inventory {
+  var inv = model::new_inventory();
+  inv.products.upsert(model::product("A", "Alpha", 100.00d, 10, 2, "standard"));
+  inv.products.upsert(model::product("B", "Beta", 20.00d, 5, 5, "exempt"));
+  inv.services.upsert(model::service("S", "Setup", 300.00d, 1.00d));
+  return inv;
+}
+
+fn test_generic_table_find_upsert_remove() {
+  var inv = sample();
+  assert inv.products.len() == 2, to_string(inv.products.len());
+  match inv.products.find("A") {
+    none => { assert false, "A should be there"; }
+    some(i) => { assert inv.products.rows[i].name == "Alpha", inv.products.rows[i].name; }
+  }
+  assert inv.products.find("Z") == none, "Z is not there";
+  assert inv.products.has("B"), "has(B)";
+  // upsert replaces, it does not duplicate
+  let replaced = inv.products.upsert(model::product("A", "Alpha 2", 110.00d, 4, 2, "standard"));
+  assert replaced, "A was replaced";
+  assert inv.products.len() == 2, "still two products";
+  match inv.products.find("A") {
+    none => { assert false, "A should still be there"; }
+    some(i) => { assert inv.products.rows[i].on_hand == 4, to_string(inv.products.rows[i].on_hand); }
+  }
+  assert inv.products.remove("B"), "removed B";
+  assert !inv.products.remove("B"), "removing it twice reports false";
+  assert inv.products.len() == 1, "one left";
+}
+
+fn test_table_keys_are_sorted() {
+  var inv = sample();
+  let keys = inv.products.keys();
+  assert keys.len() == 2, to_string(keys.len());
+  assert keys[0] == "A" && keys[1] == "B", keys[0] + "," + keys[1];
+}
+
+fn test_discount_tiers() {
+  assert math::decimal_is_zero(pricing::discount_rate_for(499.99d)), "under 500 is no discount";
+  assert pricing::discount_rate_for(500.00d) == 0.05d, "500 is 5%";
+  assert pricing::discount_rate_for(1999.99d) == 0.05d, "under 2000 is still 5%";
+  assert pricing::discount_rate_for(2000.00d) == 0.10d, "2000 is 10%";
+}
+
+fn test_quote_totals_with_vat_per_class() {
+  var inv = sample();
+  var lines: Vec<pricing::QuoteLine> = Vec::new();
+  lines.push(pricing::line_for(&inv.products.rows[0], 4));   // 400.00 standard
+  lines.push(pricing::line_for(&inv.products.rows[1], 5));   // 100.00 exempt
+  let q = pricing::build(lines);
+  assert tables::money(q.subtotal) == "500.00", tables::money(q.subtotal);
+  assert tables::money(q.discount) == "25.00", tables::money(q.discount);
+  // 475.00 kept: 400/500 standard share 380.00 * 14% = 53.20, the exempt share adds nothing
+  assert tables::money(q.tax) == "53.20", tables::money(q.tax);
+  assert tables::money(q.total) == "528.20", tables::money(q.total);
+}
+
+fn test_service_is_not_taxed_by_default() {
+  var inv = sample();
+  let line = pricing::line_for_service(&inv.services.rows[0], 2);
+  assert tables::money(line.net) == "600.00", tables::money(line.net);
+  assert math::decimal_is_zero(line.tax_rate), "a service is not standard-rated";
+}
+
+fn test_totals_over_a_mixed_table() {
+  var inv = sample();
+  assert tables::money(model::total_net(&inv.products.rows)) == "1100.00", tables::money(model::total_net(&inv.products.rows));
+  // 1000.00 standard at 14% + 100.00 exempt at 0
+  assert tables::money(model::total_tax(&inv.products.rows)) == "140.00", tables::money(model::total_tax(&inv.products.rows));
+}
+
+fn test_low_stock_respects_the_reorder_point() {
+  var inv = sample();
+  let low = report::low_stock(&inv);
+  assert low.len() == 1, to_string(low.len());
+  assert string::contains(low[0], "Beta"), low[0];
+}
+
+fn test_store_round_trip_keeps_decimals_and_sales() {
+  var inv = sample();
+  inv.sales.push(model::Sale { sku: "A", qty: 2, net: 200.00d, tax: 28.00d, at: "2026-12-07T00:00:00.000Z" });
+  let text = core::unwrap_or(json::stringify(store::to_json(&inv)), "");
+  match json::parse(text) {
+    Err(e) => { assert false, e.message; }
+    Ok(tree) => {
+      match store::from_json(tree) {
+        Err(e) => { assert false, e.message; }
+        Ok(back) => {
+          assert back.products.len() == 2, "two products survive";
+          match back.products.find("A") {
+            none => { assert false, "A survives"; }
+            some(i) => { assert tables::money(back.products.rows[i].price) == "100.00", tables::money(back.products.rows[i].price); }
+          }
+          assert back.sales.len() == 1, "the sale survives";
+          assert tables::money(back.sales[0].tax) == "28.00", tables::money(back.sales[0].tax);
+          assert back.services.len() == 1, "the service survives";
+        }
+      }
+    }
+  }
+}
+
+fn test_rendered_table_has_a_header_and_one_row_per_item() {
+  let inv = sample();
+  let lines = report::product_table(&inv);
+  assert lines.len() == 3, to_string(lines.len());
+  assert string::starts_with(lines[0], "sku"), lines[0];
+  assert string::contains(lines[1], "Alpha"), lines[1];
+  assert string::contains(lines[2], "Beta"), lines[2];
+}

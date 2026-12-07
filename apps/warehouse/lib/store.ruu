@@ -1,0 +1,150 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The inventory file: one JSON object holding products, services and the sales log.
+
+import lib.model;
+
+pub fn to_json(inv: &model::Inventory) -> JsonValue {
+  var products: Vec<JsonValue> = Vec::new();
+  for p in &inv.products.rows {
+    var keys: Vec<string> = Vec::new();
+    keys.push("sku"); keys.push("name"); keys.push("price"); keys.push("on_hand"); keys.push("reorder_at"); keys.push("tax_class");
+    var vals: Vec<JsonValue> = Vec::new();
+    vals.push(json::str(p.sku));
+    vals.push(json::str(p.name));
+    vals.push(json::decimal(p.price));
+    vals.push(json::int(p.on_hand));
+    vals.push(json::int(p.reorder_at));
+    vals.push(json::str(p.tax_class));
+    products.push(json::obj(keys, vals));
+  }
+  var services: Vec<JsonValue> = Vec::new();
+  for s in &inv.services.rows {
+    var keys: Vec<string> = Vec::new();
+    keys.push("code"); keys.push("name"); keys.push("rate"); keys.push("hours");
+    var vals: Vec<JsonValue> = Vec::new();
+    vals.push(json::str(s.code));
+    vals.push(json::str(s.name));
+    vals.push(json::decimal(s.rate));
+    vals.push(json::decimal(s.hours));
+    services.push(json::obj(keys, vals));
+  }
+  var sales: Vec<JsonValue> = Vec::new();
+  for s in &inv.sales {
+    var keys: Vec<string> = Vec::new();
+    keys.push("sku"); keys.push("qty"); keys.push("net"); keys.push("tax"); keys.push("at");
+    var vals: Vec<JsonValue> = Vec::new();
+    vals.push(json::str(s.sku));
+    vals.push(json::int(s.qty));
+    vals.push(json::decimal(s.net));
+    vals.push(json::decimal(s.tax));
+    vals.push(json::str(s.at));
+    sales.push(json::obj(keys, vals));
+  }
+  var keys: Vec<string> = Vec::new();
+  keys.push("version"); keys.push("next_sale"); keys.push("products"); keys.push("services"); keys.push("sales");
+  var vals: Vec<JsonValue> = Vec::new();
+  vals.push(json::int(1));
+  vals.push(json::int(inv.next_sale));
+  vals.push(json::arr(products));
+  vals.push(json::arr(services));
+  vals.push(json::arr(sales));
+  return json::obj(keys, vals);
+}
+
+fn field(v: &JsonValue, name: string) -> JsonValue {
+  return json::get(core::clone(v), name) ?? json::null();
+}
+
+fn as_string_or(v: &JsonValue, name: string, fallback: string) -> string {
+  let x = field(v, name);
+  if json::is_null(core::clone(&x)) { return fallback; }
+  return core::unwrap_or(json::as_string(x), fallback);
+}
+
+fn as_int_or(v: &JsonValue, name: string, fallback: int64) -> int64 {
+  let x = field(v, name);
+  if json::is_null(core::clone(&x)) { return fallback; }
+  return core::unwrap_or(json::as_int(x), fallback);
+}
+
+fn as_decimal_or(v: &JsonValue, name: string, fallback: decimal) -> decimal {
+  let x = field(v, name);
+  if json::is_null(core::clone(&x)) { return fallback; }
+  return core::unwrap_or(json::as_decimal(x), fallback);
+}
+
+pub fn from_json(v: JsonValue) -> Result<model::Inventory> {
+  var inv = model::new_inventory();
+  let np = match json::get(core::clone(&v), "next_sale") {
+    none => { 1 as int64 }
+    some(x) => { core::unwrap_or(json::as_int(x), 1 as int64) }
+  };
+  inv.next_sale = np;
+  let products = json::get(core::clone(&v), "products") ?? json::null();
+  if !json::is_null(core::clone(&products)) {
+    let n = core::unwrap_or(json::array_len(core::clone(&products)), 0 as uint64);
+    var i: uint64 = 0;
+    while i < n {
+      let item = json::at(core::clone(&products), i) ?? json::null();
+      let p = model::product(
+        as_string_or(&item, "sku", ""),
+        as_string_or(&item, "name", ""),
+        as_decimal_or(&item, "price", 0.00d),
+        as_int_or(&item, "on_hand", 0 as int64),
+        as_int_or(&item, "reorder_at", 0 as int64),
+        as_string_or(&item, "tax_class", "standard"),
+      );
+      inv.products.upsert(p);
+      i += 1;
+    }
+  }
+  let services = json::get(core::clone(&v), "services") ?? json::null();
+  if !json::is_null(core::clone(&services)) {
+    let n = core::unwrap_or(json::array_len(core::clone(&services)), 0 as uint64);
+    var i: uint64 = 0;
+    while i < n {
+      let item = json::at(core::clone(&services), i) ?? json::null();
+      let s = model::service(
+        as_string_or(&item, "code", ""),
+        as_string_or(&item, "name", ""),
+        as_decimal_or(&item, "rate", 0.00d),
+        as_decimal_or(&item, "hours", 0.00d),
+      );
+      inv.services.upsert(s);
+      i += 1;
+    }
+  }
+  let sales = json::get(core::clone(&v), "sales") ?? json::null();
+  if !json::is_null(core::clone(&sales)) {
+    let n = core::unwrap_or(json::array_len(core::clone(&sales)), 0 as uint64);
+    var i: uint64 = 0;
+    while i < n {
+      let item = json::at(core::clone(&sales), i) ?? json::null();
+      inv.sales.push(model::Sale {
+        sku: as_string_or(&item, "sku", ""),
+        qty: as_int_or(&item, "qty", 0 as int64),
+        net: as_decimal_or(&item, "net", 0.00d),
+        tax: as_decimal_or(&item, "tax", 0.00d),
+        at: as_string_or(&item, "at", ""),
+      });
+      i += 1;
+    }
+  }
+  return Result::Ok(inv);
+}
+
+pub fn load(path: string) -> Result<model::Inventory> {
+  if !fs::exists(path) { return Result::Ok(model::new_inventory()); }
+  let text = fs::read_text(path)?;
+  if string::trim(text) == "" { return Result::Ok(model::new_inventory()); }
+  let tree = json::parse(text)?;
+  return from_json(tree);
+}
+
+// Result<bool>, not Result<()>: a unit payload in a Result breaks the llvm and wasm
+// lowerings (they emit `store void void`), and this program is built natively too.
+pub fn save(path: string, inv: &model::Inventory) -> Result<bool> {
+  let text = json::stringify_pretty(to_json(inv), 2)?;
+  fs::write_text(path, text + "\n")?;
+  return Result::Ok(true);
+}

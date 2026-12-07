@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Quotes: line totals, the volume discount, and VAT per tax class. Everything is
+// decimal, and every rounding point is explicit (half-even to two places).
+
+import lib.model;
+
+pub struct QuoteLine {
+  pub sku: string,
+  pub label: string,
+  pub qty: int64,
+  pub unit: decimal,
+  pub net: decimal,
+  pub tax_rate: decimal,
+}
+
+pub struct Quote {
+  pub lines: Vec<QuoteLine>,
+  pub subtotal: decimal,
+  pub discount_rate: decimal,
+  pub discount: decimal,
+  pub tax: decimal,
+  pub total: decimal,
+}
+
+pub fn round2(d: decimal) -> decimal {
+  return core::unwrap_or(math::round_dec(d, 2, "half_even"), d);
+}
+
+// Volume discount: 5% from 500.00, 10% from 2,000.00, on the whole order.
+pub fn discount_rate_for(subtotal: decimal) -> decimal {
+  if math::decimal_compare(subtotal, 2000.00d) >= 0 { return 0.10d; }
+  if math::decimal_compare(subtotal, 500.00d) >= 0 { return 0.05d; }
+  return 0.00d;
+}
+
+pub fn line_for(p: &model::Product, qty: int64) -> QuoteLine {
+  return QuoteLine {
+    sku: p.sku,
+    label: p.name,
+    qty: qty,
+    unit: p.price,
+    net: p.price * qty as decimal,
+    tax_rate: p.tax_rate(),
+  };
+}
+
+pub fn line_for_service(s: &model::Service, qty: int64) -> QuoteLine {
+  return QuoteLine {
+    sku: s.code,
+    label: s.name,
+    qty: qty,
+    unit: s.rate,
+    net: s.rate * qty as decimal,
+    tax_rate: s.tax_rate(),
+  };
+}
+
+pub fn build(lines: Vec<QuoteLine>) -> Quote {
+  var subtotal = 0.00d;
+  for l in &lines { subtotal = subtotal + l.net; }
+  let rate = discount_rate_for(subtotal);
+  let discount = round2(math::decimal_mul(subtotal, rate));
+  let kept = 1.00d - rate;
+  var tax = 0.00d;
+  for l in &lines {
+    let share = math::decimal_mul(l.net, kept);
+    tax = tax + round2(math::decimal_mul(share, l.tax_rate));
+  }
+  let total = subtotal - discount + tax;
+  return Quote { lines: lines, subtotal: subtotal, discount_rate: rate, discount: discount, tax: tax, total: total };
+}

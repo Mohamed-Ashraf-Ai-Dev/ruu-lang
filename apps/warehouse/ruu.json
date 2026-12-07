@@ -1,0 +1,10 @@
+{
+  "name": "warehouse",
+  "version": "1.0.0",
+  "entry": "main.ruu",
+  "dependencies": {
+    "tables": {
+      "path": "packages/tables"
+    }
+  }
+}

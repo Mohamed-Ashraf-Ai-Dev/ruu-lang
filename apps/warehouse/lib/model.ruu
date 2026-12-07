@@ -1,0 +1,154 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The inventory's types and its two traits. `Keyed` is what a row has to be before
+// it can live in a Table; `Priced` is what a thing has to be before the books can
+// total it. Products and services implement both, and the same generic code handles
+// them.
+
+pub trait Keyed {
+  fn key(&self) -> string;
+}
+
+pub trait Priced {
+  fn net(&self) -> decimal;
+  fn label(&self) -> string;
+  // A default method: a Priced thing is taxed at the standard rate unless it says
+  // otherwise, and a service does.
+  fn tax_rate(&self) -> decimal { return 0.14d; }
+}
+
+pub struct Product {
+  pub sku: string,
+  pub name: string,
+  pub price: decimal,
+  pub on_hand: int64,
+  pub reorder_at: int64,
+  pub tax_class: string,
+}
+
+impl Keyed for Product {
+  fn key(&self) -> string { return self.sku; }
+}
+
+impl Priced for Product {
+  fn net(&self) -> decimal { return self.price * self.on_hand as decimal; }
+  fn label(&self) -> string { return self.name; }
+  fn tax_rate(&self) -> decimal {
+    if self.tax_class == "exempt" { return 0.0d; }
+    return 0.14d;
+  }
+}
+
+pub struct Service {
+  pub code: string,
+  pub name: string,
+  pub rate: decimal,
+  pub hours: decimal,
+}
+
+impl Keyed for Service {
+  fn key(&self) -> string { return self.code; }
+}
+
+impl Priced for Service {
+  fn net(&self) -> decimal { return self.rate * self.hours; }
+  fn label(&self) -> string { return self.name; }
+  fn tax_rate(&self) -> decimal { return 0.0d; }
+}
+
+pub struct Sale {
+  pub sku: string,
+  pub qty: int64,
+  pub net: decimal,
+  pub tax: decimal,
+  pub at: string,
+}
+
+pub struct Inventory {
+  pub products: Table<Product>,
+  pub services: Table<Service>,
+  pub sales: Vec<Sale>,
+  pub next_sale: int64,
+}
+
+// One generic container, bounded by the trait that makes lookup possible. `find`
+// is the only thing Table needs from T, and `Keyed` is exactly that.
+pub struct Table<T> {
+  pub rows: Vec<T>,
+}
+
+impl<T: Keyed> Table<T> {
+  pub fn new() -> Table<T> {
+    return Table { rows: Vec::new() };
+  }
+
+  pub fn len(&self) -> uint64 {
+    return self.rows.len();
+  }
+
+  pub fn find(&self, k: string) -> ?uint64 {
+    var i: uint64 = 0;
+    while i < self.rows.len() {
+      if self.rows[i].key() == k { return i; }
+      i += 1;
+    }
+    return none;
+  }
+
+  pub fn has(&self, k: string) -> bool {
+    return self.find(k) != none;
+  }
+
+  // Insert or replace by key. True when an existing row was replaced.
+  pub fn upsert(&mut self, item: T) -> bool {
+    match self.find(item.key()) {
+      none => { self.rows.push(item); return false; }
+      some(i) => { self.rows[i] = item; return true; }
+    }
+  }
+
+  pub fn remove(&mut self, k: string) -> bool {
+    match self.find(k) {
+      none => { return false; }
+      some(i) => { let gone = self.rows.remove(i); return gone.key() == k; }
+    }
+  }
+
+  pub fn keys(&self) -> Vec<string> {
+    var out: Vec<string> = Vec::new();
+    for r in &self.rows { out.push(r.key()); }
+    return collections::sort_string(out);
+  }
+}
+
+// A generic function over the other trait: the books total anything Priced.
+pub fn total_net<T: Priced>(items: &Vec<T>) -> decimal {
+  var t = 0.00d;
+  for it in items { t = t + it.net(); }
+  return t;
+}
+
+pub fn total_tax<T: Priced>(items: &Vec<T>) -> decimal {
+  var t = 0.00d;
+  for it in items {
+    let tax = math::decimal_mul(it.net(), it.tax_rate());
+    t = t + tax;
+  }
+  return t;
+}
+
+pub fn new_inventory() -> Inventory {
+  return Inventory {
+    products: Table::new(),
+    services: Table::new(),
+    sales: Vec::new(),
+    next_sale: 1,
+  };
+}
+
+pub fn product(sku: string, name: string, price: decimal, on_hand: int64, reorder_at: int64, tax_class: string) -> Product {
+  return Product { sku: sku, name: name, price: price, on_hand: on_hand, reorder_at: reorder_at, tax_class: tax_class };
+}
+
+pub fn service(code: string, name: string, rate: decimal, hours: decimal) -> Service {
+  return Service { code: code, name: name, rate: rate, hours: hours };
+}

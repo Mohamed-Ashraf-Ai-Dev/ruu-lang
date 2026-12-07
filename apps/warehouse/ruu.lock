@@ -1,0 +1,19 @@
+{
+  "lockfileVersion": 1,
+  "root": {
+    "tables": "1.0.0"
+  },
+  "packages": {
+    "tables": {
+      "version": "1.0.0",
+      "source": {
+        "kind": "path",
+        "path": "packages/tables",
+        "resolved": "/home/sandbox/work/ruu-lang/apps/warehouse/packages/tables"
+      },
+      "entry": "tables.ruu",
+      "integrity": "sha256-d5dd200944b6a7d06e75f58bbd88ff12f0543e8826c4d1e52a274abf50b8cf35",
+      "dependencies": {}
+    }
+  }
+}

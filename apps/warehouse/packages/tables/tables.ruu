@@ -1,0 +1,85 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// tables: money text and plain-text table rendering, as a real Ruu package.
+// It is a dependency of apps/warehouse through ruu add, not a file in that app.
+module tables;
+
+// Two decimal places, always: to_string prints a decimal's shortest text, so the
+// scale is applied here rather than trusted to the formatter.
+pub fn money(d: decimal) -> string {
+  var scaled = d;
+  match math::round_dec(d, 2, "half_even") {
+    Ok(v) => { scaled = v; }
+    Err(e) => {}
+  }
+  let text = to_string(scaled);
+  match string::find(text, ".") {
+    none => { return text + ".00"; }
+    some(at) => {
+      let frac = match string::slice(text, at + 1, string::char_len(text)) { Ok(f) => { f } Err(e) => { "" } };
+      if string::char_len(frac) >= 2 { return text; }
+      if string::char_len(frac) == 0 { return text + "00"; }
+      return text + "0";
+    }
+  }
+}
+
+pub fn pad_right(text: string, width: uint64) -> string {
+  return string::pad_right(text, width, " ");
+}
+
+pub fn pad_left(text: string, width: uint64) -> string {
+  return string::pad_left(text, width, " ");
+}
+
+// A left-aligned row: each cell padded to its column width, two spaces apart.
+// The widths come from the caller, which knows the header.
+pub fn row(cells: &Vec<string>, widths: &Vec<uint64>) -> string {
+  var out = "";
+  var i: uint64 = 0;
+  while i < cells.len() {
+    var w: uint64 = 0;
+    if i < widths.len() { w = widths[i]; }
+    if i > 0 { out = out + "  "; }
+    if i + 1 == cells.len() { out = out + cells[i]; }
+    else { out = out + pad_right(cells[i], w); }
+    i += 1;
+  }
+  return out;
+}
+
+// A right-aligned numeric column, which is what money wants.
+pub fn row_num(cells: &Vec<string>, widths: &Vec<uint64>, numeric_from: uint64) -> string {
+  var out = "";
+  var i: uint64 = 0;
+  while i < cells.len() {
+    var w: uint64 = 0;
+    if i < widths.len() { w = widths[i]; }
+    if i > 0 { out = out + "  "; }
+    if i >= numeric_from { out = out + pad_left(cells[i], w); }
+    else { out = out + pad_right(cells[i], w); }
+    i += 1;
+  }
+  return out;
+}
+
+pub fn widths_of(rows: &Vec<Vec<string>>) -> Vec<uint64> {
+  var widths: Vec<uint64> = Vec::new();
+  for r in rows {
+    var i: uint64 = 0;
+    while i < r.len() {
+      let w = string::char_len(r[i]);
+      if i < widths.len() {
+        if w > widths[i] { widths[i] = w; }
+      } else {
+        widths.push(w);
+      }
+      i += 1;
+    }
+  }
+  return widths;
+}
+
+pub fn plural(n: int64, one: string, many: string) -> string {
+  if n == 1 { return to_string(n) + " " + one; }
+  return to_string(n) + " " + many;
+}
