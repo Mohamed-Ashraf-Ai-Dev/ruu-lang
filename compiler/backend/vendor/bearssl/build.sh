@@ -20,6 +20,14 @@
 # BearSSL needs by hand (zig ships no bionic headers); the device's libc.so resolves them at load,
 # the same trick the runtime in llvm.js uses. rand/sysrng.c is excluded: entropy comes from
 # ruu_rt.c's getrandom shim.
+#
+# The objects carry .debug_line and .debug_str, which is about 80% of an archive: measured
+# 2026-12-07, -g0 takes the arm64 archive from 4,578,620 bytes to 924,436 and x86_64 from 4,490,756
+# to 961,756, and it costs nothing in the APK because the linker drops those sections (the x86_64
+# libprogram.so is bit-identical either way). It is not set, because on arm64 -g0 also reorders one
+# instruction in one function: 14 bytes of a 508,012-byte .text, the same instructions in a
+# different order. That reads as harmless and nothing here can run on a phone to confirm it, so the
+# flags stay as they were and the size stays as it is.
 set -e
 DIR=$(cd "$(dirname "$0")" && pwd)
 TMP=$(mktemp -d)

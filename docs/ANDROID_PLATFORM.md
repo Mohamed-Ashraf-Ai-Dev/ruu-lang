@@ -38,9 +38,17 @@ of the vendored sources rather than copied into the test; no BearSSL symbol left
 `.so`; and the same app without TLS carrying none of it. Measured 2026-12-07: 4,578,620 bytes for the
 arm64 archive and 4,490,756 for x86_64, 275 objects each, every object of the ABI its archive is
 named for; 750,920 bytes of arm64 `.so` and 806,336 of x86_64 for the https app, against 606,920 and
-628,064 for the same app without TLS. What is not proven: a handshake. No TLS request has been made
-from a phone by these tools, and the device record above does not say whether its https request went
-through `net::` or `android::http_get`. wss and the `tcp_*`/`ws_*` sockets have no device result yet.
+628,064 for the same app without TLS. An archive size is not a constant: the objects carry
+`.debug_line` and `.debug_str` with the absolute source path in them, so the same sources built in
+another directory give another size (a fresh clone built 4,563,420 and 4,475,588), which is why the
+test holds a floor and the object count and never a number. The machine check is there because a
+wrong-ABI archive is the one mistake the per-ABI names exist to prevent, and it is caught twice: the
+test reads every object's `e_machine`, and the link refuses the archive by name - `ld.lld: error:
+...libbearssl-android-x86_64.a(aes_big_cbcdec.o) is incompatible with elf_x86_64` - leaving an APK
+with the one ABI it could build rather than a library that is wrong in ways only the device shows.
+What is not proven: a handshake. No TLS request has been made from a phone by these tools, and the
+device record above does not say whether its https request went through `net::` or
+`android::http_get`. wss and the `tcp_*`/`ws_*` sockets have no device result yet.
 
 Device-confirmed so far (same phone, same API level, reported by the project owner, not run by the
 build tools): networking as above, the text-input widget, the three-button menu and SQLite.
