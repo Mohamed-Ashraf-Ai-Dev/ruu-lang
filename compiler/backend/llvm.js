@@ -222,8 +222,12 @@ function vecOfVecScalar(ty) {
 }
 // A fresh empty Vec::new() and nothing else: Vec::from([...]) would put the literal's elements
 // into the outer Vec, and those it does not own.
-// A Vec<S> where S is a struct whose every field is a plain scalar: each element is one block
-// with no pointers in it, so freeing the element is free(block) and needs no walk below it.
+// A Vec<S> where S is a struct whose every field is a plain scalar or a string: each element is one
+// block, and freeing the element is free(block) with no walk below it. A string field is a pointer,
+// but the element walk does not touch it - it frees the element block and nothing else - so a string
+// that points into constant data is left alone, which is the only safe answer for a literal. A string
+// field that owns a heap block is left live by the same walk: a leak, which is the safe direction,
+// and the element blocks are the larger half of what an element with a name in it used to leak.
 function vecOfScalarStructName(g, ty) {
   if (!ty || ty.type !== 'NamedType' || ty.name !== 'Vec' || !Array.isArray(ty.args) || ty.args.length !== 1) return null;
   const e = ty.args[0];
@@ -234,7 +238,7 @@ function vecOfScalarStructName(g, ty) {
   for (const f of info.fields) {
     const t = f.ty;
     const rendered = String(typeName(t) ?? t?.name ?? '');
-    if (!(t && t.k === 'prim' && !/^(string|bytes)$/.test(rendered))) return null;
+    if (!(t && t.k === 'prim' && !/^bytes$/.test(rendered))) return null;
   }
   return e.name;
 }
