@@ -246,7 +246,7 @@ Four commands, four answers. If they all behave, the installation is good:
 | `RUU_ZIG is set to '<path>', and no zig ran there: fix that path, put zig on the PATH, or see docs/BACKENDS.md for the download` | `$RUU_ZIG` names something that is not a working zig binary | point it at `.../zig-<platform>/zig`, not at the directory |
 | `ruu: unknown option --nope` and exit status 2 | the command line was wrong, not the program | see `ruu` with no arguments for the flag list |
 | `error[E-MAIN]: program has no 'main' function` | `run`, `test` and `build` need an entry point; `check` does not | add `fn main() { }`, or run `check` instead |
-| `error[E0401]: cannot read module file <path>: ENOENT` | the path given to `ruu` does not exist, or an `import` names a file that is not there | fix the path; imports resolve next to the entry file first, then next to the importing file |
+| `error[E0401]: cannot read module file <path>: ENOENT` | the path given to `ruu` does not exist, or an `import` names a file that is not there | fix the path; imports are looked for in the entry file's directory and then in the project's module roots, never next to the importing file (docs/SPEC.md S7.2) |
 | `npm error code EACCES` on `npm i -g` | a global prefix you cannot write to | use `--prefix` somewhere you own, as in path 3 |
 
 ## What an installation does not include

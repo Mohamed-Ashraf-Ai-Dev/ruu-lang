@@ -40,9 +40,13 @@ as usable with a fallback, not as load-bearing.
 
 - **Concurrency.** The interpreter and the `js` backend use real Node worker threads, with
   owned inputs and results, typed bounded channels and a `Mutex`/atomics stage, as described
-  in docs/CONCURRENCY.md. Only the gates that page lists are implemented: general `Send`
-  payloads, `async`/`await`, an executor and cancellation are not. Browser JavaScript and
-  wasm refuse a concurrency operation. Native LLVM runs `concurrent::spawn_int64`/`join_int64` and the int64 channels, atomics and mutexes on POSIX threads on Linux and macOS, on Windows threads, and on Android's bionic pthreads (docs/CONCURRENCY.md); the Windows and Android builds are compile- and link-verified here but were never run, so treat them as build-verified only. The old
+  in docs/CONCURRENCY.md. The gates that page lists, one section each, are what exists: int64
+  workers; bounded int64, string and bytes channels with sender duplication and the try
+  operations; int64 and bool atomics; int64 mutexes with a non-blocking update; the int64
+  `async`/`await` gate with its timer executor; and structured int64 tasks with cooperative
+  cancellation. Not implemented: general `Send` payloads beyond the listed ones, `Future<T>` for
+  another type, async channel and lock wakeups, weaker memory orderings, and timed locks. Browser
+  JavaScript and wasm refuse a concurrency operation. Native LLVM runs `concurrent::spawn_int64`/`join_int64` and the int64 channels, atomics and mutexes on POSIX threads on Linux and macOS, on Windows threads, and on Android's bionic pthreads (docs/CONCURRENCY.md); the Windows and Android builds are compile- and link-verified here but were never run, so treat them as build-verified only. The old
   `atomic { ... }` block is a rollback transaction in one execution context, not a lock.
 - **`--backend=wasm --target=html`.** One self-contained page that embeds the module and a
   WASI shim; no server, no filesystem, no network. The host build of wasm is the tested one;
