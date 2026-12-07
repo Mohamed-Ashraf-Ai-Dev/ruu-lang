@@ -456,9 +456,8 @@ What a Ruu app can do now, verified where it says so:
 - **Fonts and RTL**: the kit draws text from shipped subset fonts with real metrics, kerning and
   ligatures, and Arabic shaping comes from a joining table for the shipped Amiri subset. Complex
   scripts outside those subsets, and system font fallback, are not supported.
-- **Home-screen widgets** are supported for an APK and not yet for a bundle. They are built but
-  not yet verified on a device (docs/ANDROID_PLATFORM.md, "What is not there: push, and
-  home-screen widgets").
+- **Home-screen widgets** are supported for an APK. They are built but not yet verified on a
+  device (docs/ANDROID_PLATFORM.md, "Home-screen widgets: built, not yet verified on a device").
 - **Not there yet**: push notifications, Play Store bundles beyond
   the AAB that `ruu build android --type=release-aab` produces, JNI beyond the wrapper, general
   (non-int64) concurrency payloads and a scheduler behind `await`, and a general text-input widget.
