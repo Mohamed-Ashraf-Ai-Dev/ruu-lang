@@ -64,9 +64,17 @@ const vendorDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'compiler'
 // the host; the device archives need a freestanding target nothing here links, and the emulator
 // workflows build those. A test that needs a device archive therefore skips with the reason
 // stated, never passes silently and never fails for a missing toolchain step.
+// One entry per archive, with every name the compiler accepts for it: the arm64 BearSSL archive is
+// libbearssl-android-arm64.a in a tree that built it with today's build.sh and libbearssl-android.a
+// in one built before the ABI went in the name, and the compiler looks for both, so this does too.
 function missingCrossArchives() {
-  const need = ['bearssl/libbearssl-x86_64-windows.a', 'bearssl/libbearssl-android.a', 'stb/libstb-x86_64-windows.a', 'stb/libstb-android.a'];
-  const missing = need.filter((f) => !existsSync(join(vendorDir, f)));
+  const need = [
+    ['bearssl/libbearssl-x86_64-windows.a'],
+    ['bearssl/libbearssl-android-arm64.a', 'bearssl/libbearssl-android.a'],
+    ['stb/libstb-x86_64-windows.a'],
+    ['stb/libstb-android.a'],
+  ];
+  const missing = need.filter((names) => !names.some((f) => existsSync(join(vendorDir, f)))).map((names) => names[0]);
   return missing.length > 0 ? missing.join(' ') : null;
 }
 
