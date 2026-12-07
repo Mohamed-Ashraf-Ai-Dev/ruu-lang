@@ -18716,7 +18716,7 @@ static char* fs_abs(const char* raw, char** err) {
 #if !defined(__wasi__)
     if (inside && !fs_real_inside(out, root)) inside = 0;
 #endif
-    if (!inside) { free(out); *err = fs_errv("fs::outside_root", "path escapes the filesystem root: %s (this binary's root, baked in at build time; rebuild with --fs-root=<dir> or --fs-open)", raw);
+    if (!inside) { free(out); *err = fs_errv("fs::outside_root", "path escapes the filesystem root: %s", raw);
 #if defined(_WIN32)
       free(rawbuf);
 #endif
