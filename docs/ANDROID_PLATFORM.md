@@ -23,13 +23,20 @@ rule applies to a project file, through its `permissions` list.
 `net::` with TLS on an Android target links `compiler/backend/vendor/bearssl/libbearssl-android-arm64.a`
 for arm64-v8a and `libbearssl-android-x86_64.a` for x86_64: one archive per ABI, named for the ABI,
 because an arm64 object linked into an x86_64 library is a library that is wrong in ways only the
-device shows. They are local build artifacts, not part of the checkout, so a fresh copy has none.
-`sh compiler/backend/vendor/bearssl/build.sh` with no arguments builds both from the vendored
-sources (about 25 seconds cold, about 4 once zig has cached the objects; it reads `RUU_ZIG` or a
-`zig` on PATH), and `ruu build android` then links the one for the ABI it is building. On a tree
-that has not built them, a program that passes `--net-allow` and calls `http_get`, `http_post`,
-`https_get` or `ws_connect` stops at build time with `error[E-BACKEND]` naming the target and that
-script, instead of at the linker with an undefined BearSSL symbol.
+device shows. They are local build artifacts, not part of the checkout, so a fresh copy has none. The compiler
+builds them itself, on demand, the first time an Android build needs one: a program that passes
+`--net-allow` and calls `http_get`, `http_post`, `https_get` or `ws_connect` makes `ruu build android`
+build the archive for the ABI it is linking, once, into the per-user vendor cache
+(`RUU_CACHE_DIR`, then `$XDG_CACHE_HOME/ruu`, then `~/.cache/ruu`), and says so on stderr:
+`ruu: building the TLS archive for android-arm64 once, cached at ...`. That is automatic and needs no
+setup beyond a `zig` on PATH or `RUU_ZIG`; a machine without zig gets the named `error[E-BACKEND]`
+refusal instead of a linker error, and the cache is an optimisation, not a requirement - a cold
+build costs about 56 seconds for both ABIs including the runtime compiles.
+
+`sh compiler/backend/vendor/bearssl/build.sh` with no arguments is the manual route: it builds all
+three archives a checkout can use into the vendor directory (about 25 seconds cold, about 4 once zig
+has cached the objects), which is what CI does so that the suite reuses them. A tree that ran it
+never reaches the on-demand path, because the vendor directory is read first.
 
 What is proven is proven inside the built `.so`, not on a phone. `tests/android_tls.test.js` builds
 an app that calls `net::https_get` and reads `lib/<abi>/libprogram.so` for both ABIs out of the APK:
