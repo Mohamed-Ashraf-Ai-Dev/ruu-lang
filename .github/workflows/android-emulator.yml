@@ -128,8 +128,13 @@ jobs:
             --package=dev.ruu.image --name="RuuImage" --type=debug-apk --out=out
           node bin/ruu.js build android examples/android-sound/main.ruu \
             --package=dev.ruu.snd0 --name="RuuSound" --type=debug-apk --out=out
-          ls -l out out/nogate
-          sha256sum out/*.apk out/nogate/*.apk
+          # The floor: one line of program, built the way a real app is built. The startup stage
+          # times this one and the nogate demo in the same job, so the fixed cost of being a Ruu
+          # app and the cost of an app that draws are measured on the same device in one run.
+          node bin/ruu.js build android examples/android-min/main.ruu \
+            --package=dev.ruu.min1 --name="Ruu Min" --version-code=51 --out=out/min
+          ls -l out out/nogate out/min
+          sha256sum out/*.apk out/nogate/*.apk out/min/*.apk
 
       # The gate is opt-in, and that promise is checked here, where the APKs are actually made:
       # the gated demos must carry assets/ruu_gate, and a plain build must carry neither the asset

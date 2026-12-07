@@ -1,0 +1,4 @@
+// The floor: the smallest app this tree can build. One line of program, no gfx, no img, no text,
+// so what the startup stage measures here is the cost of being a Ruu app at all - the wrapper, the
+// native library, the activity - before any program of the user's runs.
+fn main() { print("min: alive"); }
