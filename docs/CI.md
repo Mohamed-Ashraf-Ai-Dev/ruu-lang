@@ -27,6 +27,26 @@ cases, which is where a compiler change usually shows up first. Everything else 
 All three workflows cancel a superseded run (`concurrency` with `cancel-in-progress`) and every
 job has a `timeout-minutes`, so a hung job cannot hold a queue slot for an hour.
 
+## The camera runs, and which of them can be red on purpose
+
+`android-emulator.yml`'s nightly schedule and every push run the camera stage with the defaults:
+`camera_back=emulated`, `camera_mode=shutter`, `camera_app=present`. That is the only combination a
+gated run can have, and it is the one that must be green - it takes a photo and asserts the file.
+
+Three other combinations exist and can only be produced by a manual `workflow_dispatch`, because a
+scheduled run cannot set inputs:
+
+| dispatch | what it is | expected result |
+| --- | --- | --- |
+| `camera_back=none` | negative control: no camera device, so the stage cannot judge the product | UNPROVEN, never a pass |
+| `camera_app=absent` | the camera packages are disabled, so the call has nothing to resolve | UNPROVEN with the `no_camera_app` reason |
+| `camera_mode=cancel` | BACK is pressed on the review screen, as a person changing their mind does | FAIL, deliberately: a cancel is not a photo, and the log carries the cache and media-store listings that show what was left behind |
+
+The last one is red on purpose, which is only safe because it cannot sit in a gated job: nothing in
+`ci.yml`, `release.yml` or the schedule can ask for it. Its value is the refusal line and the
+`leftovers after the capture attempt` line above it, and the stage says in the log that the refusal
+is the result the run was dispatched to see.
+
 ## Two rules a check has to obey
 
 Both of these came out of run

@@ -15,6 +15,12 @@
 //
 // So this asserts the emitted bytes, in the APK and in the bundle, and the attribute resource ids
 // PackageParser actually matches on (a name with no id is a declaration that does nothing).
+//
+// What the writer tests cannot cover, and what the sixth test is for: the first five hand a writer a
+// spec this file built itself, so they would all stay green if the build stopped deriving the
+// authority from the package and wrote a constant instead - they would be testing this file's own
+// input. Only "the authority is computed from the package at build time" calls the function the
+// build calls, and it was watched go red with the authority hardcoded before it was kept.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
