@@ -2909,7 +2909,10 @@ const realInsideRoot = (abs, root) => {
     const rest = [];
     let cur = p;
     for (;;) {
-      try { return join(realpathSync(cur), ...rest.reverse()); } catch {
+      try { return join(realpathSync(cur), ...rest.reverse()); } catch (e) {
+        if (e && e.code === 'ELOOP') {
+          throw new BadArg('fs::io', `too many links while resolving: ${p} (a cyclic link, or a chain longer than 40)`);
+        }
         try { if (lstatSync(cur).isSymbolicLink()) return null; } catch { /* not there */ }
         const d = dirname(cur);
         if (d === cur) return p;

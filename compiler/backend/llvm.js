@@ -8722,6 +8722,7 @@ int* __errno_location(void) { return __errno(); }
 #define EROFS 30
 #define ENOTEMPTY 39
 #define EINPROGRESS 115
+#define ELOOP 40 // a symlink chain that never lands: fs_real tells it apart from a dangling link
 char* strerror(int);
 // stdio is only needed to read /dev/urandom, which every Android version has: that keeps
 // the entropy floor below getrandom's API 28.
@@ -18415,8 +18416,11 @@ static int fs_real(const char* path, char* res, size_t cap) {
       free(tmp);
       return (w < 0 || (size_t)w >= cap) ? -1 : 0;
     }
+    int en = errno;
     struct stat ls;
-    if (lstat(tmp, &ls) == 0 && S_ISLNK(ls.st_mode)) { free(tmp); return -1; }
+    // -2 is the loop: a link chain that never lands, which every backend reports as fs::io so a
+    // cyclic link reads the same way wherever the program runs.
+    if (lstat(tmp, &ls) == 0 && S_ISLNK(ls.st_mode)) { free(tmp); return en == ELOOP ? -2 : -1; }
     char* sl = strrchr(tmp, '/');
     if (!sl) { free(tmp); return -1; }
     char piece[4096];
@@ -18426,10 +18430,75 @@ static int fs_real(const char* path, char* res, size_t cap) {
   }
 }
 #endif
-#if !defined(__wasi__)
+#if defined(__wasi__)
+// wasi has no realpath, so this is the resolver wasi never had, not a workaround for a missing
+// guard: walk the path component by component from the root, readlink each component that is a
+// link, and hand the caller the resolved path to compare against the root. Bounded by
+// FS_LINK_HOPS (40, the number POSIX allows a symlink chain before it gives up with ELOOP), and
+// the refusal at the cap names itself, so a cyclic link is a refusal and not a hang. This costs a
+// component walk per path; the interpreter, the js backend and the native builds do not pay it,
+// because they have a realpath to ask.
+#define FS_LINK_HOPS 40
+#define FS_WASI_PATH 4096
+static int fs_wasi_resolve(const char* path, char* out, size_t cap) {
+  char work[FS_WASI_PATH];
+  char cur[FS_WASI_PATH];
+  snprintf(work, sizeof work, "%s", path);
+  cur[0] = 0;
+  int hops = 0;
+  size_t at = 0;
+  for (;;) {
+    while (work[at] == '/') at++;
+    if (!work[at]) break;
+    char comp[512];
+    size_t cn = 0;
+    while (work[at] && work[at] != '/' && cn < sizeof comp - 1) comp[cn++] = work[at++];
+    comp[cn] = 0;
+    if (strcmp(comp, ".") == 0) continue;
+    if (strcmp(comp, "..") == 0) {
+      char* sl = strrchr(cur, '/');
+      if (!sl) cur[0] = 0;
+      else if (sl == cur) sl[1] = 0;
+      else *sl = 0;
+      continue;
+    }
+    size_t cl = strlen(cur);
+    if (cl + cn + 2 > cap) return -1;
+    if (cl == 0) snprintf(cur, cap, "/%s", comp);
+    else if (cl == 1 && cur[0] == '/') snprintf(cur + 1, cap - 1, "%s", comp);
+    else snprintf(cur + cl, cap - cl, "/%s", comp);
+    char target[FS_WASI_PATH];
+    ssize_t n = readlink(cur, target, sizeof target - 1);
+    if (n >= 0) {
+      target[n] = 0;
+      if (++hops > FS_LINK_HOPS) return -2;
+      char rest[FS_WASI_PATH];
+      snprintf(rest, sizeof rest, "%s", work + at);
+      if (target[0] == '/') cur[0] = 0; // an absolute target restarts at the root
+      if (snprintf(work, sizeof work, "%s%s%s", target, rest[0] ? "/" : "", rest) >= (int)sizeof work) return -1;
+      at = 0;
+    }
+  }
+  if (cur[0] == 0) snprintf(cur, cap, "/");
+  snprintf(out, cap, "%s", cur);
+  return 0;
+}
+// 1 inside the root, 0 outside, -1 unresolved (too many links, or a path too long to resolve).
+static int fs_real_inside(const char* abs, const char* root) {
+  char a[FS_WASI_PATH], r[FS_WASI_PATH];
+  if (fs_wasi_resolve(abs, a, sizeof a) != 0) return -1;
+  if (fs_wasi_resolve(root, r, sizeof r) != 0) return -1;
+  size_t rn = strlen(r);
+  return (strncmp(a, r, rn) == 0 && (a[rn] == 0 || a[rn] == '/' || (rn == 1 && r[0] == '/'))) ? 1 : 0;
+}
+#else
 static int fs_real_inside(const char* abs, const char* root) {
   char a[8192], r[8192];
-  if (fs_real(abs, a, sizeof a) != 0 || fs_real(root, r, sizeof r) != 0) return 0;
+  int ra = fs_real(abs, a, sizeof a);
+  if (ra == -2) return -1;
+  int rr = fs_real(root, r, sizeof r);
+  if (rr == -2) return -1;
+  if (ra != 0 || rr != 0) return 0;
   size_t rn = strlen(r);
   return strncmp(a, r, rn) == 0 && (a[rn] == 0 || a[rn] == '/' || (rn == 1 && r[0] == '/'));
 }
@@ -18513,9 +18582,16 @@ static char* fs_abs(const char* raw, char** err) {
   if (root) {
     size_t rn = strlen(root);
     int inside = strncmp(out, root, rn) == 0 && (out[rn] == 0 || out[rn] == '/' || (rn == 1 && root[0] == '/'));
-#if !defined(__wasi__)
-    if (inside && !fs_real_inside(out, root)) inside = 0;
+    int ri = fs_real_inside(out, root);
+    if (ri < 0) {
+      free(out);
+      *err = fs_errv("fs::io", "too many links while resolving: %s (a cyclic link, or a chain longer than 40)", raw);
+#if defined(_WIN32)
+      free(rawbuf);
 #endif
+      return NULL;
+    }
+    if (inside && ri == 0) inside = 0;
     if (!inside) { free(out); *err = fs_errv("fs::outside_root", "path escapes the filesystem root: %s (this binary's root, baked in at build time; rebuild with --fs-root=<dir> or --fs-open)", raw);
 #if defined(_WIN32)
       free(rawbuf);

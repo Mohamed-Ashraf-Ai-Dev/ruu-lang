@@ -39,7 +39,12 @@ const realInsideRoot = (abs, root) => {
     const rest = [];
     let cur = p;
     for (;;) {
-      try { return join(realpathSync(cur), ...rest.reverse()); } catch {
+      try { return join(realpathSync(cur), ...rest.reverse()); } catch (e) {
+        // A link chain that never lands is fs::io on every backend, not an escape and not a hang:
+        // the native builds and wasm say the same, and the message names the loop.
+        if (e && e.code === 'ELOOP') {
+          throw new BadArg('fs::io', `too many links while resolving: ${p} (a cyclic link, or a chain longer than 40)`);
+        }
         try { if (lstatSync(cur).isSymbolicLink()) return null; } catch { /* not there */ }
         const d = dirname(cur);
         if (d === cur) return p;

@@ -451,6 +451,14 @@ than a path that cannot hold a file. `tests/fs_temp.test.js` asserts both sides 
 paragraph says it is and a file written there reads back, a path built out of it is
 `fs::outside_root`, and the files are still on disk after the process exits.
 
+`fs::entry_kind(path)` answers `"file"`, `"dir"`, `"link"` or `"other"` from `lstat`, and
+`fs::read_link(path)` gives a link's target text as written. Reporting a link is not following
+it: a link whose target is outside the root is still a link, and the refusal belongs to the call
+that follows it, which is `fs::read_text` and is `fs::outside_root` on every backend. A chain that
+never lands is `fs::io` everywhere rather than a hang. On wasm the root check walks the path
+component by component because wasi has no `realpath`; that is the one place the four backends pay
+different costs for the same answer, and docs/BACKENDS.md says why.
+
 `fs::read_range(path, offset, len)` reads a window instead of the whole file: at most `len` bytes
 starting at `offset`. A window that runs past the end returns the bytes that are there, never an
 error, because the caller walking a table reads its last record with a full-size window; an offset
