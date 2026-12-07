@@ -9,12 +9,16 @@
 // inside the profile, then compares the two teardown hooks. Measured on the branch that fixes it:
 //
 //   old hook (kill the browser process, then rmSync with maxRetries: 5, retryDelay: 200):
-//     3 of 8 trials failed with ENOTEMPTY
+//     8 of 8 trials failed with ENOTEMPTY
 //   new hook (kill the process group, wait for its exit, then remove with a bounded wait):
 //     0 of 8 trials failed
 //
-// Retries are not the fix: the directory is not empty because a writer is still alive, so a longer
-// fuse only moves the same failure later. Not part of the test run (CI globs tests/*.test.js).
+// The stand-in's write cadence is what decides whether the old hook loses. At one new entry every
+// 5 ms it failed only 3 of 8 trials, which is the same intermittent shape CI saw; at the cadence
+// below (ten entries every 2 ms, closer to what Chrome does while it shuts down) it failed every
+// time. Retries are not the fix either way: the directory is not empty because a writer is still
+// alive, so a longer fuse only moves the same failure later. Not part of the test run: CI globs
+// tests/*.test.js.
 //
 //   node tests/reactive_web_teardown_control.mjs [trials]
 import{spawn}from'node:child_process';
@@ -27,7 +31,7 @@ const trials=Number(process.argv[2]||8);
 const fake=join(mkdtempSync(join(tmpdir(),'ctl-bin-')),'fake-browser.sh');
 writeFileSync(fake,`#!/bin/bash
 p="$1"; mkdir -p "$p/Default/Cache"
-( for i in $(seq 1 500); do echo "$i" > "$p/Default/Cache/x$i"; sleep 0.005; done ) &
+( i=0; while [ $i -lt 300 ]; do i=$((i+1)); for j in $(seq 1 10); do echo "$i$j" > "$p/Default/Cache/x$i-$j"; done; sleep 0.002; done ) &
 sleep 60
 `);
 chmodSync(fake,0o755);
