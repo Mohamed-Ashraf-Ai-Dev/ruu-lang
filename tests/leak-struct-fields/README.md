@@ -358,7 +358,7 @@ and command as the table above (live-block counter, 2000 vs 4000 iterations):
 | fixture | what the field is | 2000 | 4000 | per iteration |
 | --- | --- | --- | --- | --- |
 | scalars.ruu | control, two int32 fields | 1 block / 4,096 B | 1 block / 4,096 B | 0.00 / 0.00 |
-| vec_owned_local.ruu | `Vec<uint32>` built by `main`, moved into a caller-built struct | 4,001 / 1,076,096 | 8,001 / 2,148,096 | 2.00 blocks / 536.00 B |
+| vec_owned_local.ruu | `Vec<uint32>` built by `main`, moved into a caller-built struct. Now a row in `tests/leak_struct_fields.test.js` | 4,001 / 1,076,096 | 8,001 / 2,148,096 | 2.00 blocks / 536.00 B |
 
 536.00 B is the 24 B Vec header plus the 512 B payload for 64 `uint32`, so the caller-built shape
 leaks the same per-iteration amount as `vec_path.ruu`. Ownership does not change the number: nothing
