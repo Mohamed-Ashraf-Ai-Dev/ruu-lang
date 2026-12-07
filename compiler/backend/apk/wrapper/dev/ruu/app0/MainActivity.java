@@ -1227,6 +1227,45 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
           Location loc = null;
           try { loc = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER); } catch (Throwable t) { }
           if (loc == null) try { loc = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER); } catch (Throwable t) { }
+          // Nothing cached is not the same as no location: getLastKnownLocation is empty until
+          // something has asked the platform for a fix. Ask once, inside the call's own bound
+          // (channel::gps waits 10 s), and only then answer unavailable. If both providers fail the
+          // wait ends at 6 s with "unavailable": it does not block past the bound and it never
+          // returns a stale value, because nothing is cached to return.
+          if (loc == null) {
+            final Location[] box = new Location[1];
+            final java.util.concurrent.CountDownLatch got = new java.util.concurrent.CountDownLatch(1);
+            final android.os.CancellationSignal cancel = new android.os.CancellationSignal();
+            final android.location.LocationListener one = new android.location.LocationListener() {
+              @Override public void onLocationChanged(Location l) { if (box[0] == null) { box[0] = l; got.countDown(); } }
+              @Override public void onStatusChanged(String p, int st, Bundle ex) { }
+              @Override public void onProviderEnabled(String p) { }
+              @Override public void onProviderDisabled(String p) { }
+            };
+            try {
+              if (android.os.Build.VERSION.SDK_INT >= 30) {
+                // getCurrentLocation(String, CancellationSignal, Executor, Consumer) is the API 30
+                // call; requestSingleUpdate is deprecated at 30 for it. The consumer gets null when
+                // the provider could not produce a fix, which is not an answer.
+                for (String prov : new String[] { LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER }) {
+                  try {
+                    lm.getCurrentLocation(prov, cancel, Runnable::run, (Location l) -> {
+                      if (l != null && box[0] == null) { box[0] = l; got.countDown(); }
+                    });
+                  } catch (Throwable t) { }
+                }
+              } else {
+                try { lm.requestSingleUpdate(LocationManager.GPS_PROVIDER, one, getMainLooper()); } catch (Throwable t) { }
+                try { lm.requestSingleUpdate(LocationManager.NETWORK_PROVIDER, one, getMainLooper()); } catch (Throwable t) { }
+              }
+              got.await(6, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+            finally {
+              try { cancel.cancel(); } catch (Throwable t) { }
+              try { lm.removeUpdates(one); } catch (Throwable t) { }
+            }
+            loc = box[0];
+          }
           if (loc == null) out = id + " error unavailable";
           else out = id + " ok " + (long) (loc.getLatitude() * 1000000) + " " + (long) (loc.getLongitude() * 1000000) + " " + (long) loc.getAccuracy() + " " + (System.currentTimeMillis() - loc.getTime());
         } catch (Throwable t) { out = id + " error " + t.getClass().getName(); }

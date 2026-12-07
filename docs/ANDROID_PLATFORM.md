@@ -66,7 +66,7 @@ One line per call:
 | call | what it does | errors |
 | --- | --- | --- |
 | `ping(payload)` | round trip through the wrapper | `channel::no_wrapper` |
-| `gps()` | last known fix: `"<lat_e6> <lon_e6> <acc_m> <age_ms>"` | `channel::gps unavailable` |
+| `gps()` | the last known fix, or when none is cached one fresh fix asked for (up to 6 s; if both providers fail it answers `unavailable` at 6 s, never blocks past the 10 s call bound and never returns a stale value): `"<lat_e6> <lon_e6> <acc_m> <age_ms>"` | `channel::gps unavailable` |
 | `notify(title, body)` | posts a notification | `channel::notify notify_denied` when POST_NOTIFICATIONS is refused |
 | `share(text)` | system share sheet with text | `channel::no_wrapper` |
 | `pick(mime)` | system file picker; the picked file is copied into the app's own storage and arrives via `poll()` as `pick <path> <bytes>` | `channel::no_wrapper` |
