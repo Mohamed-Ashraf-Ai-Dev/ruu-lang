@@ -177,3 +177,16 @@ export class MVec {
 
 export const toStr = (v) => (typeof v === 'bigint' ? v.toString() : String(v));
 export const vecToString = (v) => '[' + v.items.map(toStr).join(', ') + ']';
+
+// ---- floats ----
+// `to_string` of a float prints the shortest round-tripping decimal, with ".0" on an integral
+// value and "0.0" for both zeros. Confirmed against the reference for 1.0, 0.5, -2.25, 100.0,
+// 1e21, 1e-7, 1/3, 123456789.0, 0.0 and -0.0 in tests/indep_model.test.js.
+export function floatToString(x) {
+  if (x === 0) return '0.0';
+  if (Number.isInteger(x) && Math.abs(x) < 1e21) return x.toFixed(1);
+  return String(x);
+}
+
+// ---- bytes ----
+export const hex = (s) => Buffer.from(s, 'utf8').toString('hex');
