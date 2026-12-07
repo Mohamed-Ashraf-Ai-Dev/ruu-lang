@@ -95,7 +95,7 @@ function pureRead(e) {
 
 // The statement kinds the type checker dispatches. A kind in neither this set nor the cases below
 // stops the compiler instead of being skipped.
-const CHECKER_STMT_KINDS = new Set(['Assert', 'Break', 'Continue', 'ExprStmt', 'For', 'Let', 'Loop', 'Return', 'Verify', 'While']);
+const CHECKER_STMT_KINDS = new Set(['Assert', 'Break', 'Continue', 'ExprStmt', 'For', 'Let', 'Loop', 'Return', 'Splice', 'Verify', 'While']);
 
 // The expression kinds the type checker dispatches. A kind in neither this set nor the cases below
 // stops the compiler instead of being skipped.
@@ -1607,6 +1607,11 @@ class Checker {
         this.loopBody(s.body);
         break;
       case 'Loop': this.loopBody(s.body); break;
+      // A `for` over an iter::Iter is rewritten in place into the two statements that describe the
+      // loop (desugarIterFor), and block() flattens them into the enclosing block afterwards. A block
+      // that is walked a second time can still hold the splice, so it is walked here too: the case
+      // checks the statements it carries, it does not skip them.
+      case 'Splice': for (const part of s.stmts) this.stmt(part); break;
       case 'For': {
         let it = this.expr(s.iter, null);
         if (it.k === 'ref') it = it.inner;
