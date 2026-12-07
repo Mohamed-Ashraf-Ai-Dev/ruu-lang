@@ -26,7 +26,7 @@ continues to a backend.
 | Ownership and borrows | `compiler/semantic/ownership.js` | 1,124 | the same AST, with moves and borrows checked | `E0700`..`E0705`, `E0707` |
 | IR lowering | `compiler/ir/lower.js` | 202 | Ruu IR: typed, normalised, every call resolved | — |
 | Optimizer | `compiler/ir/optimize.js`, `takes.js` | 751 | Ruu IR, optimized | — |
-| Backend | `compiler/backend/` | 30,815 | an artifact | `E-BACKEND` |
+| Backend | `compiler/backend/` | 30,834 | an artifact | `E-BACKEND` |
 
 The two diagnostic registries live in `compiler/semantic/codes.js` (every `E0xxx`, with its one-line
 meaning and its band) and `compiler/package/errors.js` (package errors). `tests/frontend_codes.test.js`

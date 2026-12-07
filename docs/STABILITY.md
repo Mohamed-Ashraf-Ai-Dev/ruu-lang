@@ -221,7 +221,10 @@ Three gates matter, and they are the three the release workflow runs:
 is why a run without zig is not a release check. The browser tests need Chrome and are skipped
 when no `google-chrome`, `chromium` or `chromium-browser` is installed.
 
-On this tree `tests/` holds 406 `*.test.js` files (394 at the top level, 12 under `tests/site/`)
+On this tree `tests/` holds 410 `*.test.js` files (398 at the top level, 12 under `tests/site/`),
+counted with `find tests -name '*.test.js' | wc -l`: files, not test cases, and the four `*.e2e.mjs`
+harnesses under `tests/site/`, the programs in `conformance/programs/` and `examples/`, and
+`tools/` are outside the count
 and `conformance/programs/` holds 224 `.ruu` programs; with the 18 programs in `examples/`,
 `node conformance/run.js` has 242 programs to compare. The file count is counted from the tree
 (`find tests -name '*.test.js' | wc -l`); the totals below come from the recorded release run,
@@ -255,9 +258,21 @@ What the numbers do not cover is as important as what they do: a run on one Linu
 machine with node 22.23.5 and zig 0.17.1 says nothing about macOS, Windows, a real phone,
 Firefox or Safari.
 
-One gate is toolchain-dependent in a way worth stating. `tests/arabic_hb.test.js` throws at load
+Two gates are toolchain-dependent in a way worth stating. `tests/arabic_hb.test.js` throws at load
 when `$RUU_ZIG` is unset ("arabic shaping needs RUU_ZIG (the zig compiler); it is unset") and counts
 as one failed test, while `tests/fontdraw_atlas.test.js` prints `ok ... # SKIP Zig unavailable`. With
 zig 0.17.1 the pair passes, 3 of 3, and arabic_hb reports "positions: 0 of 360 strings differ, 0
 glyph positions outside 0.5 px". A run without zig therefore shows one failure and one skip, not two
 passes, and any shaping claim has to say which run it came from.
+
+The font and Arabic coverage itself does not depend on that toolchain. `tests/font_copies.test.js`
+(3 tests), `tests/arabic_exta.test.js` and `tests/arabic_ayah.test.js` (8 more) compare the shaper
+against committed HarfBuzz references (`tests/arabic_hb/exta_reference.txt`, `ayah_reference.txt`)
+and run with no zig at all: 11 of 11 pass with `RUU_ZIG` unset, measured on this tree. font_copies
+also holds that all nine shipped copies of the Amiri subset are one face - four `amiri_subset.ttf`
+and five `font_data.ruu` - that each decoded `font_data.ruu` equals that TTF, and that the APK's own
+file shapes an Extended-A string. `shape.ruu` uses the glyph count (`AMIRI_GLYPHS`, 5387) as the
+identity of the face its tables were built from: a face with a different count or units/em prints
+one line on stderr saying so and falls back to the font's own cmap instead of substituting glyph ids
+from the wrong font. Arabic Extended-A U+08A0-08FF is covered to the extent Amiri 1.002 carries it,
+38 of the 96 code points; the other 58 are not in the font and stay absent rather than approximated.
