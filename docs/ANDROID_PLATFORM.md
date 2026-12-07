@@ -788,6 +788,61 @@ for the strings the wrapper needs, and when a Java compiler and d8 are present i
 compares the bytes, failing with "the wrapper source and the shipped dex disagree" when they do
 not match. Run it after every Java edit.
 
+## App startup: what was measured, and what the number is worth
+
+The measurement below was made by the emulator stage in `tools/emu.sh` together with
+`examples/android-min/main.ruu`, both of which live on the branch `perf/startup-floor` and are not in
+this tree, so nothing in this tree can reproduce it today. The numbers are that run's, cited with its
+run id and its APK shas. The branch is kept rather than merged because the harness changes no build
+input and its effect is smaller than its own noise: landing it would add a stage to the emulator job
+that cannot resolve the thing it measures.
+
+How it was measured: `adb shell am start -W` reports the activity manager's own `TotalTime`, which is
+process start to the first frame the system waits for; a stopwatch around adb would measure the harness
+instead. Cold is a fresh process after `am force-stop` with no reinstall; warm is `HOME` then a relaunch
+with the process still alive. Three runs each. The harness performs one throwaway launch of each app
+after the install and before the cold rounds, so the first reading is not the install; the log of the
+run cited below does not print that step, because printing it was added to the harness afterwards,
+while the step itself was in the code that run built.
+
+| app | what it is | cold runs (ms) | cold min / median | cold spread | warm min |
+| --- | --- | --- | ---: | ---: | ---: |
+| `dev.ruu.nogate` | draws a GPU frame | 981 / 897 / 870 | 870 / 897 | 12.8% | 71 ms |
+| `dev.ruu.min1` | one line: `print` | 899 / 974 / 747 | 747 / 899 | 30.4% | 73 ms |
+
+Run 47827866087, job 146658739446, on the branch head `af6145d1a`. Device:
+`sdk_gphone_x86_64-userdebug`, API 30, abilist `x86_64,x86,arm64-v8a,armeabi-v7a,armeabi`, under KVM
+with SwiftShader. This is an **x86_64 emulator, not an ARM64 phone**, and none of these numbers may be
+quoted as a device number. APKs: `6c81ca1a` (3,846,756 B) and `2b3cd37d` (1,449,492 B).
+
+**The finding: startup here is a fixed cost.** The two apps are indistinguishable. Their cold ranges
+overlap from 870 to 974 ms, their medians are 2 ms apart, and the 123 ms gap between the minima is one
+fast run of the smaller app. A program that prints one line and a program that draws a frame cost the
+same to start within the noise, so an app's own code is not where a startup fix would come from.
+Whatever the floor is made of, the process, the native library load and the wrapper's activity are the
+candidates, and splitting them apart is where a measurement on a real ARM64 phone would start.
+
+**The instrument is coarser than the effect anyone would want to claim.** Within one run, cold spread is
+12.8% for the app that draws and 30.4% for the one-line app, and warm spread is 70.4% to 124.7%. Between
+runs the same app on the same profile has given 771 ms cold and 54 ms warm (run 47682357816, APK
+`95a9b27b`, a run whose job concluded failure and which is cited here as superseded, not as evidence)
+and 870 ms cold and 71 ms warm (run 47827866087, APK `6c81ca1a`): 13% and 31% apart, which is the same
+size as the spread inside a single run. So the honest statement is a range, not a point: cold roughly
+750 to 980 ms, with the extremes the runs actually printed, 747 and 981 ms, both in the table above.
+Warm minima in this run are 71 and 73 ms, and 54 and 71 ms across the two runs of the app that draws,
+with individual warm runs printed as high as 121 and 164 ms. Expect about 110 ms of uncertainty cold
+for the app that draws and about 230 ms for the one-line app, and about 50 ms warm for the app that
+draws against 90 ms for the one-line app.
+
+**What it would take to see a 100 ms effect.** Three runs cannot: the spread of three is already larger
+than the effect. Either many more runs with a median and an interval (ten or more per app, and the two
+apps alternated inside one boot so that drift hits both), or a different instrument: `atrace`/Perfetto
+app-start tracing, which reports the same interval without adb in the loop, or a release build on a
+physical ARM64 device, where the fixed cost that dominates here is not the same cost. The harness on
+`perf/startup-floor` now alternates the two apps inside one boot, which is the first of those; the run
+count is still three, so the resolution has not changed yet. Until one of them exists, treat a startup
+change as unmeasured rather than improved.
+
 ## Lifecycle: rotation, multi-touch, queries, the router and deep links
 
 Five things an app used to lose on Android, and what the build now emits for each. The generated
