@@ -388,8 +388,11 @@ jobs:
           set -euo pipefail
           export RUU_ZIG="$RUNNER_TEMP/zig/zig"
           cd compiler/backend/vendor
+          # The two Android archives are named for their ABI, the way build.sh writes them and the
+          # way tests/android_tls.test.js looks for them. The bare `android` name is still the arm64
+          # one for every archive built before x86_64 existed, so an older cache entry still links.
           ( cd bearssl && sh build.sh "$RUU_ZIG" x86_64-windows-gnu libbearssl-x86_64-windows.a \
-              && sh build.sh "$RUU_ZIG" aarch64-linux-android libbearssl-android.a \
+              && sh build.sh "$RUU_ZIG" aarch64-linux-android libbearssl-android-arm64.a \
               && sh build.sh "$RUU_ZIG" x86_64-linux-android libbearssl-android-x86_64.a )
           ( cd stb && sh build.sh "$RUU_ZIG" x86_64-windows-gnu libstb-x86_64-windows.a \
               && sh build.sh "$RUU_ZIG" aarch64-linux-android libstb-android.a \
