@@ -87,6 +87,17 @@ fn main() {
 }
 `;
 
+// The dead branch in the to_string layer, made visible: the checker refuses to_string of anything
+// holding a secret before the backend can, so the backend's own secret refusal cannot fire. If this
+// rule ever loosens, this test goes red at the same moment that branch comes alive.
+const TOS_SECRET = `struct Holder { s: secret }
+fn main() {
+  let k = crypto::secret_from_bytes(crypto::utf8("0123456789abcdef"));
+  let h = Holder { s: crypto::secret_copy(k) };
+  print("{h}");
+}
+`;
+
 test('the helper-layer clone refusal names the line and column of the expression that needed it', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
   const { b } = build(WITH_OPT);
   assert.notEqual(b.status, 0);
@@ -133,4 +144,14 @@ test('the same struct without the trait object builds and prints', { skip: !ZIG 
   assert.equal(b.status, 0, String(b.stdout) + String(b.stderr));
   const r = spawnSync(join(d, 'p', 'program'));
   assert.equal(String(r.stdout).trim(), 'Holder { s: none }');
+});
+
+test('the checker refuses to_string of a value holding a secret, with a span', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+  const { b } = build(TOS_SECRET, 'tos_secret.ruu');
+  assert.notEqual(b.status, 0);
+  const out = String(b.stdout) + String(b.stderr);
+  assert.match(out, /values containing a 'secret' cannot be converted to a string/);
+  assert.match(out, /tos_secret\.ruu:5:\d+: error\[E0303\]/);
+  assert.match(out, /\^/);
+  assert.doesNotMatch(out, /to_string for a secret is not in the llvm backend/);
 });
