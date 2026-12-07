@@ -294,6 +294,18 @@ function fieldVecStorePlan(g, stmts, idx, wName, asg) {
   };
   for (const st2 of stmts) if (st2 !== stmts[idx]) walk(st2, false);
   if (escapes) { return null; }
+  // The field may already have been moved out earlier in this block (`let v = s.pairs;`). The value
+  // it held belongs to the binding that took it, so freeing it here would free a live block.
+  const movedOut = (n) => {
+    let x = n;
+    while (x && (x.type === 'Paren' || x.type === 'Cast')) x = x.expr;
+    return !!x && x.type === 'Field' && x.object?.type === 'Path' && x.object.segments?.length === 1
+      && x.object.segments[0] === wName && x.name === asg.target.name;
+  };
+  for (let k = 0; k < idx; k++) {
+    const st3 = stmts[k];
+    if (st3.type === 'Let' && st3.init && movedOut(st3.init)) { return null; }
+  }
   const rhs = asg.value;
   if (isFreshVecNewInit(rhs)) { return plan; }
   if (!(rhs && rhs.type === 'Path' && rhs.segments?.length === 1)) { return null; }
@@ -5898,6 +5910,29 @@ class FnGen {
         if (plan) asg.fieldVecFree = plan;
       }
     }
+    // Fields moved out of a local struct by a later `let v = s.f` in the same block. The binding owns
+    // the block from that point on - the checker agrees, it refuses a read of `s.f` afterwards with
+    // E0700 - so the struct must not free that field at scope end, and a store into it must not free
+    // what it replaced. Both rules below read this map.
+    const movedOutOf = new Map();
+    for (let mi = 0; mi < stmts.length; mi++) {
+      const mv = stmts[mi];
+      if (mv.type !== 'Let' || mv.pattern || !mv.init) continue;
+      let init = mv.init;
+      while (init && init.type === 'Paren') init = init.expr;
+      if (!init || init.type !== 'Field' || init.object?.type !== 'Path' || init.object.segments?.length !== 1) continue;
+      const base = init.object.segments[0];
+      const owner = stmts.find((x) => x.type === 'Let' && !x.pattern && x.name === base && x.init && x.init.type === 'StructLit');
+      if (!owner) continue;
+      // A borrowed or captured struct is not this block's to take a field out of.
+      if (this.borrowedLocals?.has(base) || this.promote?.has(base)) continue;
+      // The mark lives in a set, not on the node: every AST walk in this file iterates the node's own
+      // keys, and a marker object there reads as a mention of the base local (it cost one debugging
+      // round: the struct-free proof counted `s` twice and refused the whole struct).
+      (this.movedFieldLets ??= new Set()).add(mv);
+      if (!movedOutOf.has(base)) movedOutOf.set(base, new Set());
+      movedOutOf.get(base).add(init.name);
+    }
     for (let i = 0; i < stmts.length; i++) {
       const st = stmts[i];
       if (st.type !== 'Let' || st.pattern || !st.init || st.shield || typeof st.name !== 'string') continue;
@@ -5981,6 +6016,16 @@ class FnGen {
         // literal, the block is freed, and the field's block leaks - a partial free that reads like
         // a complete one at the call site.
         st.freeStructFields = ownedStructFieldFrees(this.g, st.init.ty?.name, st.init.fields, st.name, scope, bcLet);
+        // A field this block moved out belongs to the binding that took it, so the struct does not free
+        // it. The index list comes from the declaration, the same place the free list came from.
+        const moved = movedOutOf.get(st.name);
+        if (moved && moved.size && st.freeStructFields?.length) {
+          let info = null;
+          try { info = this.g.structInfo(st.init.ty.name); } catch { info = null; }
+          const idxs = new Set();
+          (info?.fields ?? []).forEach((f, i) => { if (moved.has(f.name)) idxs.add(i); });
+          st.freeStructFields = st.freeStructFields.filter((f) => !idxs.has(f.index));
+        }
         if (FIELD_DBG) FIELD_DBG(this.curFn?.name ?? '?', st.name, 'lit:' + (st.init.ty?.name ?? '-'), 'fields=' + JSON.stringify(st.freeStructFields));
       }
       // A `var` whose value is replaced inside the block. markFreeLets refuses a local that is
@@ -6478,7 +6523,11 @@ class FnGen {
           const freshStructCall = !!callName && (
             (s.init.callee.segments.length === 1 && !!freshStructReturn(this.g, this.g.fnByName?.get(callName)))
             || !!ownedAggReturn(callName, v0.ty, isAggType));
-          v = freshStructCall ? v0 : this.maybeClone(v0);
+          // A field moved out of a local struct this block owns: the binding takes the block. The
+          // checker has already decided this is a move (a read of the field afterwards is E0700), and
+          // cloning here would leave the struct owning a block nobody frees while the binding owns a
+          // copy of it - which is what this line did until the move was implemented.
+          v = this.movedFieldLets?.has(s) ? v0 : (freshStructCall ? v0 : this.maybeClone(v0));
           if (s.varOwnFields) v.varOwnFields = s.varOwnFields;
           // A plain value stored into an optional binding wraps as some, like a return.
           const declTy = s.ty ? this.g.resolveSyntax(s.ty, this.subst) : null;
