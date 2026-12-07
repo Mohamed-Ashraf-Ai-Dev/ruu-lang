@@ -238,6 +238,19 @@ function vecOfScalarStructName(g, ty) {
   }
   return e.name;
 }
+// A Vec<S> whose element struct owns plain array fields: every one of its owned fields is a single
+// block with nothing under it, which is what ruu_rt_vec_free_elems_fields can free. Anything else -
+// a Vec field, a nested struct, a field type this backend cannot walk - returns null and keeps the
+// previous behaviour, a leak, rather than freeing a block it cannot account for.
+function elemStructWithArrayFields(g, ty) {
+  if (!ty || ty.type !== 'NamedType' || ty.name !== 'Vec' || !Array.isArray(ty.args) || ty.args.length !== 1) return null;
+  const e = ty.args[0];
+  if (!e || e.type !== 'NamedType' || (e.args && e.args.length)) return null;
+  const fields = ownedFieldsOfType(g, e.name);
+  if (!fields || fields.length === 0) return null;
+  for (const f of fields) if (f.kind !== 'struct' || (f.sub && f.sub.length)) return null;
+  return { name: e.name, fields };
+}
 function isFreshVecNewInit(init) {
   if (!init || init.type !== 'Call' || !init.callee || init.callee.type !== 'Path') return false;
   const seg = init.callee.segments ?? [];
@@ -4409,6 +4422,7 @@ class Generator {
       'declare void @ruu_rt_vec_free(ptr)',
       'declare void @ruu_rt_vec_free_deep(ptr)',
       'declare void @ruu_rt_vec_free_elems(ptr)',
+      'declare void @ruu_rt_vec_free_elems_fields(ptr, ptr, i64)',
       'declare ptr @ruu_rt_vec_snapshot(ptr)',
       'declare ptr @ruu_rt_arr_snapshot(ptr, i64)',
       'declare ptr @ruu_rt_vec_from(ptr, i64)',
@@ -5764,6 +5778,14 @@ class FnGen {
       if (elemName && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
         st.freeVecElemsAtEnd = onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemName).ok;
       }
+      // A Vec<S> whose element struct owns array fields: the element block is not the whole value
+      // either. Same proofs as the rule above - a fresh Vec::new() and struct literals alone - plus
+      // the element's field list, which is what says the blocks under each element are this Vec's.
+      const elemOwn = elemStructWithArrayFields(this.g, st.ty);
+      if (elemOwn && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)
+        && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name).ok) {
+        st.freeVecElemFieldsAtEnd = elemOwn.fields;
+      }
       // A closure that is only ever called cannot outlive the block, so its environment block and
       // the cells of the locals it captures can be freed at the block's end. The captures are
       // restricted to fresh Vecs bound earlier in the same block that the closure only reads
@@ -5956,6 +5978,34 @@ class FnGen {
     this.startBlock(skipB);
   }
 
+  // The runtime call that releases a Vec slot: the plain header+buffer free, the element walk, or
+  // the element walk that frees each element's own fields first. One place, so the exit paths and
+  // the block-end path cannot drift apart.
+  vecFreeCall(f, v0) {
+    if (f.deep) return `call void @ruu_rt_vec_free_deep(ptr ${v0})`;
+    if (f.elems) return `call void @ruu_rt_vec_free_elems(ptr ${v0})`;
+    if (f.elemFields) {
+      const c = this.elemFieldConst(f.elemFields);
+      return `call void @ruu_rt_vec_free_elems_fields(ptr ${v0}, ptr ${c}, i64 ${f.elemFields.length})`;
+    }
+    if (f.vec) return `call void @ruu_rt_vec_free(ptr ${v0})`;
+    return `call void @ruu_rt_free(ptr ${v0})`;
+  }
+
+  // The constant field-offset list for one element type, emitted once per module.
+  elemFieldConst(fields) {
+    const g = this.g;
+    g.elemFieldConsts = g.elemFieldConsts || new Map();
+    const key = fields.map((f) => f.index).join(',');
+    const have = g.elemFieldConsts.get(key);
+    if (have) return have;
+    const name = `@.elemfields.${g.elemFieldConsts.size}`;
+    const vals = fields.map((f) => `i64 ${f.index * 8}`).join(', ');
+    g.globals.push(`${name} = private unnamed_addr constant [${fields.length} x i64] [${vals}]`);
+    g.elemFieldConsts.set(key, name);
+    return name;
+  }
+
   emitStructFieldFrees(blockReg, fields, exitPath = false) {
     for (const f of fields) {
       // A string field belongs to the block because of an assignment inside it, so only the path
@@ -6007,7 +6057,7 @@ class FnGen {
         } else {
           const v0 = this.reg();
           this.ins(`  ${v0} = load ${slot.lty}, ptr ${slot.ptr}`);
-          this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.elems ? 'ruu_rt_vec_free_elems' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${v0})`);
+      this.ins(`  ${this.vecFreeCall(f, v0)}`);
           this.ins(`  call void @ruu_rt_free(ptr ${slot.ptr})`);
         }
         continue;
@@ -6017,7 +6067,7 @@ class FnGen {
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
       if (f.nullable) { this.emitNullableFree(slot, r); continue; }
       if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields, true);
-      this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.elems ? 'ruu_rt_vec_free_elems' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${r})`);
+      this.ins(`  ${this.vecFreeCall(f, r)}`);
     }
   }
 
@@ -6051,7 +6101,7 @@ class FnGen {
           // The cell is the local's storage: free the value it holds, then the cell.
           const val = this.reg();
           this.ins(`  ${val} = load ${slot.lty}, ptr ${slot.ptr}`);
-          this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.elems ? 'ruu_rt_vec_free_elems' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${val})`);
+      this.ins(`  ${this.vecFreeCall(f, val)}`);
           this.ins(`  call void @ruu_rt_free(ptr ${slot.ptr})`);
         }
         continue;
@@ -6061,7 +6111,7 @@ class FnGen {
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
       if (f.nullable) { this.emitNullableFree(slot, r); continue; }
       if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields);
-      this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.elems ? 'ruu_rt_vec_free_elems' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${r})`);
+      this.ins(`  ${this.vecFreeCall(f, r)}`);
     }
   }
 
@@ -6276,6 +6326,7 @@ class FnGen {
         // The element free also beats the shallow one, for the same reason as the deep one: a
         // Vec<S> that qualifies for the header-only free would leave every element block behind.
         else if (s.freeVecElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
+        else if (s.freeVecElemFieldsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elemFields: s.freeVecElemFieldsAtEnd });
         else if (s.freeVecAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, borrowCleared: true });
         // An append local's buffer belongs to its cell, and the cell's own record is exact: a read
         // clears it, so the cell frees what it still holds at the binding's end and never a buffer
@@ -11068,6 +11119,25 @@ void ruu_rt_vec_free_elems(char* v) {
   int64_t n = vec_len_of(v);
   // Slots are 8 bytes, pointers are 4 on wasm32: read each slot with memcpy at a stride of 8.
   for (int64_t i = 0; i < n; i++) { char* e; memcpy(&e, d + i * 8, sizeof e); if (e) free(e); }
+  free(d);
+  free(v);
+}
+
+// Frees a Vec whose every element is a struct block this Vec owns and whose owned fields are single
+// array blocks: each element's field blocks first, then the element block, then the buffer, then the
+// header. The order is the point - freeing the buffer before the elements would leave the walk over
+// freed memory, so a skipped element free has to show up as a leak and never as a read of freed
+// bytes. The offsets are the element struct's owned field slots, emitted as a constant per type.
+void ruu_rt_vec_free_elems_fields(char* v, const int64_t* offs, int64_t nf) {
+  if (!v) return;
+  char* d = vec_data(v);
+  int64_t n = vec_len_of(v);
+  for (int64_t i = 0; i < n; i++) {
+    char* e; memcpy(&e, d + i * 8, sizeof e);
+    if (!e) continue;
+    for (int64_t f = 0; f < nf; f++) { char* p; memcpy(&p, e + offs[f], sizeof p); if (p) free(p); }
+    free(e);
+  }
   free(d);
   free(v);
 }
