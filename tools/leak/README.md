@@ -26,6 +26,25 @@ What it cannot see, and what it therefore cannot answer:
   because that figure is the difference between two frame counts. A flat per-redraw figure is not a
   zero claim: a program can show 0 blocks per redraw and still hold every block it ever allocated.
 
+## dfree.c - a block freed twice
+
+    cc -shared -fPIC -O2 -o dfree.so dfree.c -ldl
+    LD_PRELOAD=$PWD/dfree.so ./program
+
+Interposes malloc, calloc, realloc and free, tracks the live set, and prints
+
+    DFREE fires=<n>
+
+on stderr at exit, plus one `DOUBLE FREE <ptr>` line per fire. A free of a pointer that is not
+currently live is a fire. It tracks the live set rather than the history of frees on purpose: the
+next malloc hands out a freed address all the time, and a history of freed pointers would call that
+reuse a double free. Its two controls live in tests/dfree_detector.test.js - a program that frees
+twice must fire, a thousand malloc/free pairs must report zero - so a green run means the shim is
+working rather than merely quiet.
+
+A leak figure from mtrack_live.c without a `DFREE fires=0` from this shim beside it is half an
+argument: a change that frees a block twice can lower a live count.
+
 ## mtrack_site.c - live blocks per allocation site
 
     cc -shared -fPIC -O2 -o mtrack_site.so mtrack_site.c -ldl
