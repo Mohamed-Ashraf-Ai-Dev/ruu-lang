@@ -161,7 +161,11 @@ fail() { # fail <what>
 unproven() { CHECKS=$((CHECKS+1)); UNPROVEN=$((UNPROVEN+1)); say "UNPROVEN  $*"; }
 # Not built yet, or blocked on something outside this file. A skip names the reason, because a red
 # run caused by work we have not done yet hides a real regression behind it.
-skip() { CHECKS=$((CHECKS+1)); SKIPS=$((SKIPS+1)); say "SKIP  $*"; }
+skip() { # skip <what>: a verdict with a named reason, and the first reason is kept for this stage
+  if [ "${SECTION_SKIPS:-0}" -eq 0 ]; then SECTION_SKIP_WHY=$1; fi
+  SECTION_SKIPS=$(( ${SECTION_SKIPS:-0} + 1 ))
+  CHECKS=$((CHECKS+1)); SKIPS=$((SKIPS+1)); say "SKIP  $*"
+}
 
 want() { # want <what> <substring> <got>
   # Three failures that read differently on purpose, because they send you to different places. "The
@@ -187,6 +191,10 @@ section() { # section <what>: the header, plus which window is in front before a
   # The verdict count when this stage starts, so a screenshot can require that the stage has already
   # said something about itself before the picture is allowed to count as evidence for it.
   SECTION_CHECKS=$CHECKS
+  # What this stage's verdicts were. A stage that skipped has no screen of its own to photograph, and
+  # shot() reads these to say so instead of asking a stage that never happened for evidence.
+  SECTION_SKIPS=0
+  SECTION_SKIP_WHY=""
   local fw; fw=$(focused_window)
   case "$fw" in
     ""|*"$PKG"*) ;;
@@ -202,6 +210,15 @@ shot() { # shot <name>
   # capture order.
   prev=$(ls "$OUT"/*.png 2>/dev/null | tail -1)
   "$ADB" exec-out screencap -p > "$file" 2>/dev/null || true
+  # A stage that skipped has no screen of its own: the SAF dialog carries no node labelled Save on
+  # this API level, so the save stage produced no evidence and a picture of whatever was on screen is
+  # context, not this stage's proof. Requiring that picture to differ from the last one asks a stage
+  # that never happened for evidence it cannot have. Run 47828693097 failed exactly that way, one
+  # stage after the skip that made it inevitable.
+  if [ "${SECTION_SKIPS:-0}" -gt 0 ]; then
+    skip "shot $1: this stage skipped (${SECTION_SKIP_WHY}), so this picture is context and not this stage's evidence"
+    return 0
+  fi
   # A screenshot identical to the one before it is evidence of nothing, and worse than no
   # screenshot because it looks like proof: run 47621934182's artifact had fourteen files, seven
   # distinct images, and five stages sharing one black frame. If the stage's own log line had not
@@ -233,6 +250,26 @@ shot_when() { # shot_when <name>
     fail "shot $name: the screen never changed after this stage's verdict, so the picture is the previous stage's and not this one's"
   fi
   shot "$name"
+}
+
+# shot_when_present <name> <what the screen must show> <predicate...>: the picture is taken when the
+# stage's own screen is actually in front, not after a fixed sleep. A sleep long enough to hide the
+# race is the same race with a worse failure mode: it either costs seconds on every stage or it fails
+# later, somewhere else, with a message about a duplicate image instead of the wait that expired. The
+# timeout names what it was waiting for, so a red says which screen never arrived.
+shot_when_present() { # shot_when_present <name> <what> <predicate...>
+  local name=$1 what=$2; shift 2
+  local i=0
+  while [ "$i" -lt 20 ]; do
+    if "$@" >/dev/null 2>&1; then
+      say "   $name: $what was in front after $i poll(s)"
+      shot "$name"
+      return 0
+    fi
+    sleep 0.5; i=$((i+1))
+  done
+  fail "shot $name: waited 10s for $what and it never appeared, so a picture now would be the previous stage's screen"
+  return 1
 }
 
 # A stage whose calls do not draw has no screen of its own: the work, camera, sensor, notify and
@@ -372,6 +409,12 @@ top_activity() {
   "$ADB" shell dumpsys activity activities 2>/dev/null \
     | grep -m1 -E 'topResumedActivity|mResumedActivity' \
     | sed -E 's/.*ActivityRecord\{[^ ]+ [^ ]+ ([^ }]+).*/\1/' | tr -d '\r'
+}
+
+settings_in_front() { # settings_in_front: is the all-files access screen (or Settings) in front?
+  # The title differs by API level, so this looks for the package the screen belongs to.
+  "$ADB" shell dumpsys activity activities 2>/dev/null \
+    | grep -qi "MANAGE_APP_ALL_FILES_ACCESS_PERMISSION\|com.android.settings"
 }
 
 front_is_ours() { # front_is_ours: is our activity the one in front?
@@ -630,11 +673,11 @@ if want_check save_document; then
     fi
     "$ADB" shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
   fi
-  # Plain shot() for the same reason: this is the frame the save left behind, taken after the dialog
-  # is dismissed, and it is the only record of what the app showed once the flow ended. Nothing
-  # asserts on it, so there is no line for a gate to wait for. The compare against the previous file
-  # still applies.
-  shot save-done
+  # The frame the save left behind, taken once the app's own screen is back rather than after a fixed
+  # sleep: the dialog closing is what this stage's screen depends on, and how long the emulator takes
+  # is the emulator's business. Nothing asserts on this picture, and the stage above may have skipped,
+  # in which case shot() records that instead of comparing it to the previous file.
+  shot_when_present save-done "the app's own screen after the save flow" front_is_ours
 fi
 
 if want_check files_permission; then
@@ -659,23 +702,22 @@ if want_check files_permission; then
       ;;
     *) fail "files_permission: expected denied_permanently, got ($a)" ;;
   esac
-  sleep 2
-  # Plain shot() for the same reason as the dialog: the Settings screen is what the check below
-  # asserts on, so it has to be photographed while it is in front. The compare against the previous
-  # file still applies.
-  shot files-settings
   if [ "$files_route" -eq 1 ]; then
-  # The Settings screen for all-files access is what should be in front. Its title differs by API
-  # level, so the check looks for the package it belongs to rather than a title.
-  if "$ADB" shell dumpsys activity activities 2>/dev/null | grep -qi "MANAGE_APP_ALL_FILES_ACCESS_PERMISSION\|com.android.settings"; then
+  # The Settings screen for all-files access is this stage's evidence, so the picture waits for it
+  # instead of a fixed sleep: the predicate is the same test the assertion makes, polled until it
+  # holds or the wait expires naming what it waited for.
+  if shot_when_present files-settings "the Settings screen for all-files access" settings_in_front; then
     pass "files_permission: Settings opened instead of a dialog that never comes"
-  else
-    fail "files_permission: Settings did not open (screenshot $OUT/$(printf '%02d' "$SHOTS")-files-settings.png)"
   fi
   "$ADB" shell input keyevent KEYCODE_BACK >/dev/null 2>&1
   sleep 2
   if evt_has "perm files "; then pass "files_permission: the answer came back as a perm event"
   else fail "files_permission: no 'perm files' event after returning from Settings"; fi
+  else
+    # not_declared means there is no Settings route to open, so nothing on the display is this
+    # stage's evidence: the answer above is. A picture here would be the app's own screen, which
+    # proves nothing about files access.
+    unproven "shot files-settings: the answer was not_declared, so this stage opens no Settings screen and nothing on the display is its evidence"
   fi
 fi
 
