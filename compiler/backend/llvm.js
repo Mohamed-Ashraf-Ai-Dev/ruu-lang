@@ -5451,12 +5451,25 @@ class FnGen {
           this.borrowedLocals?.delete(st.name);
         }
       }
-      if (st.init.type === 'Closure' && onlyCalled(st.name, tail ? [rest, tail] : rest)) {
+      // A closure need not be the initializer itself: `let f = { var s = ...; move || s }` binds a block
+      // whose tail is the closure, and reading `st.init.type` there saw a Block and built no record at
+      // all, so the environment, the cells and the captured string were never freed (4.00 blocks /
+      // 62.00 B an iteration with `move`, 3.00 / 54.00 without). The captured local is declared inside
+      // that block, so the search for it looks there first and then in the enclosing statement list.
+      const closureInit = st.init?.type === 'Closure' ? st.init
+        : (st.init?.type === 'Block' && st.init.tail?.type === 'Closure' ? st.init.tail : null);
+      if (closureInit && onlyCalled(st.name, tail ? [rest, tail] : rest)) {
         const caps = [];
-        for (const c of st.init.captures ?? []) {
-          const at = stmts.findIndex((x, j) => j < i && x.type === 'Let' && !x.pattern && x.name === c.name && x.init);
-          if (at < 0) continue;
-          const cap = stmts[at];
+        const inner = closureInit === st.init ? stmts : (st.init.stmts ?? []);
+        for (const c of closureInit.captures ?? []) {
+          let cap = null;
+          const at = inner.findIndex((x) => x.type === 'Let' && !x.pattern && x.name === c.name && x.init);
+          if (at >= 0) cap = inner[at];
+          if (!cap) {
+            const j = stmts.findIndex((x, k) => k < i && x.type === 'Let' && !x.pattern && x.name === c.name && x.init);
+            if (j >= 0) cap = stmts[j];
+          }
+          if (!cap) continue;
           if (this.borrowedLocals && this.borrowedLocals.has(cap.name)) continue;
           if (!this.promote || !this.promote.has(cap.name)) continue;
           // The cell is the closure's own storage: it is heap-promoted for exactly that reason, and
@@ -5469,7 +5482,7 @@ class FnGen {
           // whitelist, and a string capture is freed as the cell alone, so the string leaks. The
           // record says why: the cell has no record of whether anything else holds the string.
           const assigned = assignsName(cap.name, tail ? [rest, tail] : rest);
-          if (!assigned && vecOfScalar(cap.ty) && isFreshVecInit(cap.init) && onlyVecSafe(cap.name, [st.init.body])) caps.push({ name: cap.name, vec: true });
+          if (!assigned && vecOfScalar(cap.ty) && isFreshVecInit(cap.init) && onlyVecSafe(cap.name, [closureInit.body])) caps.push({ name: cap.name, vec: true });
           else caps.push({ name: cap.name, vec: false });
         }
         st.closureFree = { caps };
@@ -5811,7 +5824,8 @@ class FnGen {
           // Captures first, then the closure: the stack is popped in reverse, so the environment
           // block goes before the cells it points at.
           for (const cap of s.closureFree.caps) this.frees().push({ name: cap.name, promoted: true, vec: cap.vec, cellOnly: !cap.vec });
-          const mv = s.init.isMove && this.lastClosureEnv ? this.lastClosureEnv.map((n) => { const c = s.closureFree.caps.find((x) => x.name === n); return { vec: !!(c && c.vec) }; }) : null;
+          const isMoveInit = !!(s.init.isMove || (s.init.type === 'Block' && s.init.tail?.isMove));
+          const mv = isMoveInit && this.lastClosureEnv ? this.lastClosureEnv.map((n) => { const c = s.closureFree.caps.find((x) => x.name === n); return { vec: !!(c && c.vec) }; }) : null;
           this.frees().push({ name: s.name, closure: true, moveCaps: mv });
         }
         if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [] });
