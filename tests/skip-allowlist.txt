@@ -19,6 +19,8 @@
 # that the capability is absent. If what is missing is really something a hosted runner cannot have,
 # say that in the reason and mark the line `ci-exempt: <why>`; the gate prints every exemption it uses.
 #
-# The reasons below are the ones a GitHub-hosted runner genuinely cannot satisfy.
-no Android SDK here: set ANDROID_HOME to check this  # capability: ANDROID_HOME; probe: android-sdk; local runs only, deliberately not ci-exempt: the hosted ubuntu image ships the SDK at /usr/local/lib/android/sdk with ANDROID_HOME, d8 and android.jar, so this reason in CI means the image changed
-no Java compiler, android.jar or d8 here  # capability: ANDROID_HOME plus a JDK, neither is on a hosted runner; probe: jdk-android-jar
+# There are no entries below, and that is the state this file should stay in: every skip reason the
+# suite can produce names a capability a hosted runner has, so the gate fails the lane rather than
+# excusing it. The two entries that used to be here - "no Android SDK here: set ANDROID_HOME to
+# check this" and "no Java compiler, android.jar or d8 here" - were both proven false by their own
+# probes on run 47838979707, and the tests they were skipping now run instead.
