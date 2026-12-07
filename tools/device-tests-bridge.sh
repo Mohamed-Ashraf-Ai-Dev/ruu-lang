@@ -25,6 +25,23 @@
 # are written under $OUT, whether the run passed or failed, because the point of a failing run is
 # the evidence.
 #
+# THREE RULES FOR EVERY READ THAT DECIDES A VERDICT (each one is a real red from this lane):
+#   1. Read the thing it claims to read, by name, from where that thing lives. Not "a line that
+#      mentions it": `dumpsys window | grep -m1 mCurrentFocus` read a stale WINDOW MANAGER LAST ANR
+#      section and reported the launcher in all 32 lines of run 47792304857 while the activity dump
+#      taken at the same instant named our activity in every field. That read is now the named field
+#      of `dumpsys activity activities` (focused_window).
+#   2. A check for the absence of something must not be answered by the thing you are leaving behind.
+#      force-stop, kill, close and cancel all return before the effect has landed, so a read straight
+#      after one is reading the old state. Run 47792304857's "the app did not start" came from a
+#      pidof answered by the process the force-stop was still removing, one second before the app
+#      answered its channel. The launch is now decided by the app answering (start_app), and the
+#      process from before the force-stop is recorded so a launch can be told from its corpse.
+#   3. A start probe is a positive signal from the app, never an absence from the system. A red that
+#      could not look is a FAIL; declared non-coverage is unproven() or skip() with a reason.
+# When a read is ambiguous (the same field in more than one section with different values) the honest
+# answer is the empty one or a skip that says so, never a guess at which section was live.
+#
 # HOW IT DRIVES THE WRAPPER
 #   The wrapper reads "<id> <service> <payload>" from files/chan_req.txt and answers in
 #   files/chan_resp.txt as "<id> ok ..." or "<id> error ...". A debug build allows `run-as`, so the
@@ -157,6 +174,7 @@ fail() { # fail <what>
   CHECKS=$((CHECKS+1)); FAILS=$((FAILS+1)); VERDICTS=$((VERDICTS+1)); say "FAIL  $*$why"
   "$ADB" shell dumpsys activity activities > "$OUT/fail-$(printf '%02d' "$FAILS")-activities.txt" 2>/dev/null || true
   say "      in front: ${top:-unknown} (stack captured in fail-$(printf '%02d' "$FAILS")-activities.txt)"
+  focus_probe "fail-$(printf '%02d' "$FAILS")"
 }
 # A check that ran and cannot prove what it looks like it proves on this runtime: counted apart from
 # PASS, because an unproven assertion that reads like a pass is worse than no assertion.
@@ -421,20 +439,60 @@ program_died() { # program_died <logcat file the program writes to> [marker the 
 # Which activity Android has in front, as "package/class" or empty. A check that asserts while a
 # system dialog or another app is on top is measuring that window, not ours: the app is alive, its
 # process is up, and every assertion after it is about the wrong screen.
-focused_window() { # the window that actually has input focus, or empty
+focused_window() { # the window that has input focus right now, or empty
   # The resumed activity and the focused window are not the same thing. Run 47632425998 measured a
   # device where `Application Not Responding: com.google.android.apps.nexuslauncher` held input focus
   # for the whole lane while our activity was still topResumed: every back press went to that dialog,
   # Settings never opened, and the harness read all of it as the app misbehaving. The stack says what
   # is resumed; this says where the keys and taps actually go.
-  "$ADB" shell dumpsys window 2>/dev/null | grep -m1 'mCurrentFocus' \
-    | sed -E 's/.*mCurrentFocus=//' | tr -d '\r'
+  #
+  # Read from `dumpsys activity activities` and the field by name. It was the first `mCurrentFocus`
+  # line of `dumpsys window`, a document with more than one section that can carry the line. Run
+  # 47792304857 read the launcher, window id 6a67851, in all 32 "input focus is elsewhere" lines
+  # while fail-05-activities.txt, taken at one of those failures, named our activity in every field
+  # (topResumedActivity, ResumedActivity, mCurrentFocus, mFocusedApp, mFocusedWindow) and the app
+  # answered its channel throughout. A harness read that decides a verdict names the section it
+  # read from, never the first line that matched. Here the section is the one `dumpsys activity
+  # activities` prints for the live window state; `null` (a transition) reads as empty, as before.
+  "$ADB" shell dumpsys activity activities 2>/dev/null | tr -d '\r' \
+    | sed -n -E 's/^[[:space:]]*mCurrentFocus=//p' | head -1 | sed -E 's/^null$//'
+}
+
+# The first-match read the guard used to make, kept ONLY so the probe below can show, at the same
+# instant, what each reader says. Nothing decides a verdict from it.
+focused_window_first_match() {
+  "$ADB" shell dumpsys window 2>/dev/null | grep -m1 'mCurrentFocus' | sed -E 's/.*mCurrentFocus=//' | tr -d '\r'
+}
+
+# Capture at one instant, for the evidence: every mCurrentFocus line in `dumpsys window` with the
+# section it sits in and its line number (the mechanism, not a belief about it), what the old
+# first-match read and the live read say, and the named fields of the activity dump. The full window
+# dump is kept for the first three probes only.
+FOCUS_PROBES=0
+focus_probe() { # focus_probe <label>
+  local f="$OUT/focus-$1-sections.txt" w="$OUT/focus-$1-window.txt"
+  FOCUS_PROBES=$((FOCUS_PROBES+1))
+  "$ADB" shell dumpsys window 2>/dev/null | tr -d '\r' > "$w.tmp" || true
+  {
+    echo "probe $1: mCurrentFocus lines in dumpsys window, with the section header above each"
+    awk '/^WINDOW MANAGER /{sec=$0} /mCurrentFocus/{printf "line %d [%s]: %s\n", NR, sec, $0}' "$w.tmp"
+    echo "first-match read (old guard): $(grep -m1 mCurrentFocus "$w.tmp" | sed -E 's/.*mCurrentFocus=//')"
+    echo "live read (focused_window):   $(focused_window)"
+    "$ADB" shell dumpsys activity activities 2>/dev/null | tr -d '\r' \
+      | grep -E '^[[:space:]]*(topResumedActivity|ResumedActivity:|mCurrentFocus|mFocusedApp|mFocusedWindow)' | cut -c1-200
+  } > "$f" 2>&1
+  if [ "$FOCUS_PROBES" -le 3 ]; then mv "$w.tmp" "$w"; else rm -f "$w.tmp"; fi
 }
 
 top_activity() {
-  "$ADB" shell dumpsys activity activities 2>/dev/null \
-    | grep -m1 -E 'topResumedActivity|mResumedActivity' \
-    | sed -E 's/.*ActivityRecord\{[^ ]+ [^ ]+ ([^ }]+).*/\1/' | tr -d '\r'
+  # The field by name: topResumedActivity is the activity that has the top of the focused display.
+  # ResumedActivity (one per root task) is the fallback only when the dump has no topResumedActivity,
+  # so the answer never depends on which of several matching lines came first.
+  local dump line
+  dump=$("$ADB" shell dumpsys activity activities 2>/dev/null)
+  line=$(printf '%s\n' "$dump" | grep -m1 -E '^[[:space:]]*topResumedActivity=')
+  [ -n "$line" ] || line=$(printf '%s\n' "$dump" | grep -m1 -E '^[[:space:]]*mResumedActivity|^[[:space:]]*ResumedActivity')
+  printf '%s\n' "$line" | sed -E 's/.*ActivityRecord\{[^ ]+ [^ ]+ ([^ }]+).*/\1/' | tr -d '\r'
 }
 
 dialog_in_front() { # dialog_in_front: is the system's SAF picker the resumed activity?
@@ -711,6 +769,7 @@ if want_check save_document; then
     shot save-done
   fi
 fi
+if want_check save_document; then focus_probe after-save-document; fi
 
 if want_check files_permission; then
   section "perm_request(files): the only route that can actually grant it"
@@ -1118,6 +1177,8 @@ if want_check net; then
     sys=$("$ADB" shell dumpsys connectivity 2>/dev/null | tr -d '\r' | grep -m1 'Active default network' || true)
     case "$sys" in
       '') skip "net: this device's dumpsys connectivity did not report a default network to compare against" ;;
+      *'
+'*) skip "net: dumpsys connectivity reported more than one distinct 'Active default network' value ($(printf '%s' "$sys" | tr '\n' ' ')), so the system side of this comparison is ambiguous" ;;
       *none*) if [ "$conn" = 0 ]; then pass "net: the system reports no default network either"
                else fail "net: the bridge says connected=1, the system says no default network"; fi ;;
       *) if [ "$conn" = 1 ]; then pass "net: the system reports a default network too"
@@ -1511,7 +1572,8 @@ if want_check pick; then
     want "pick: the picker was launched" "ok" "$a"
   fi
   sleep 2
-  fg=$("$ADB" shell dumpsys activity activities 2>/dev/null | grep -m1 -i "mResumedActivity\|topResumedActivity")
+  # The activity by name (topResumedActivity), not the first line that mentions a resumed one.
+  fg=$(top_activity)
   case "$fg" in
     *documentsui*|*DocumentsUI*) pass "pick: DocumentsUI is in front"
       # The picture is the picker, so it is taken only where the assertion above says the picker is
