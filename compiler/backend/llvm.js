@@ -330,7 +330,7 @@ function isFreshVecNewInit(init) {
 // fresh Vec::new() expression, or a local declared in the same block with a fresh Vec init that
 // nothing else moves. An index read or get() would hand out an inner block the program could
 // keep, and a for loop would walk it, so both stay out, as does anything that could leave the block.
-function onlyVecDeepSafe(name, nodes, elemStruct = null) {
+function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false) {
   let mentions = 0, allowed = 0, ok = true;
   const pushed = [];
   const seen = new Set();
@@ -362,6 +362,19 @@ function onlyVecDeepSafe(name, nodes, elemStruct = null) {
     }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && (n.callee.segments ?? []).length === 1 &&
         n.callee.segments[0] === 'len' && (n.args ?? []).length === 1 && isV(n.args[0])) { mentions++; allowed++; return; }
+    // Reading one scalar field out of one element - `v[i].a` - copies a value the element block
+    // owns and keeps nothing: the block is still reachable only through this Vec, so the element
+    // walk is still the only free and the read must not take it away. Without this, a pair list
+    // read element by element leaks one element block per read, which is 8 bytes a step in a
+    // simulation. The index expression is walked so a mention of this Vec inside it still counts.
+    // Gated on scalarElems, which only the all-scalar element rule passes: when the element owns
+    // a nested struct or a buffer, `let x = v[0].inner` hands that block to a binding, and freeing
+    // it here as well would be a double free. Those shapes keep the conservative answer.
+    if (scalarElems && n.type === 'Field' && n.object && n.object.type === 'Index' && isV(n.object.object)) {
+      mentions++; allowed++;
+      walk(n.object.index);
+      return;
+    }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
       if (typeof v === 'string') { if (v === name) mentions++; }
@@ -5977,7 +5990,7 @@ class FnGen {
       // fresh private block, so the elements are freed one by one before the buffer and header.
       const elemName = vecOfScalarStructName(this.g, st.ty);
       if (elemName && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
-        st.freeVecElemsAtEnd = onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemName).ok;
+        st.freeVecElemsAtEnd = onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemName, true).ok;
       }
       // A Vec<S> whose element struct owns array fields: the element block is not the whole value
       // either. Same proofs as the rule above - a fresh Vec::new() and struct literals alone - plus
