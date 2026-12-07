@@ -51,9 +51,15 @@ Still leaking, deliberately, each for its own reason:
   freed. It moved from 1.00 / 32.00 to 0.00 / 0.00 because the fix landed, not because the fixture
   changed. The shapes that must not free - a local passed through, a global store, a captured
   parameter, a mixed arm and a call cycle - are pinned in `tests/string_passthrough.test.js`.
-- **a struct field store** - `b.s = make()`. 2.00 blocks / 48.00 B: 32 B is the returned buffer and
-  16 B is the struct block, which stops being freed once a field is assigned. That is the
-  consumer-side todo, not this one.
+- **a struct field store** - `b.s = make()`. This one is released now too: 2.00 blocks / 48.00 B
+  (32 B for the returned buffer, 16 B for the struct block, which stopped being freed once a field
+  was assigned at all) moved to 0.00 / 0.00. One predicate decides both halves of that rule
+  (`assignedOwnedStringField` in `compiler/backend/llvm.js`): the field is written exactly once, at
+  the top level of the block, with a value the block built, and never read in a way that can hand
+  the pointer out - and that same answer is what puts the field in the exit-free list, so the veto
+  and the free cannot disagree. The shapes it refuses keep their leak on purpose and are measured,
+  with the reason beside each number, in `tests/struct_field_store.test.js`: written twice, read out
+  through a let, assigned a borrowed value, assigned a fresh Vec, and carried out of the block.
 
 ## Measured
 
