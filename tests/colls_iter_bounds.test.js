@@ -34,7 +34,14 @@ const dir = mkdtempSync(join(tmpdir(), 'ruu-ci-bounds-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 const ruu = (...a) => spawnSync(process.execPath, ['bin/ruu.js', ...a], { encoding: 'utf8', timeout: 170000, maxBuffer: 1 << 28 });
 const NOISE = /\(node:\d+\)[^\n]*\n|\(Use `node[^\n]*\n/g;
+// Two budgets, because one number was doing two jobs. Measured on a 1-core box, the slowest
+// legitimate program here finishes in 10.5 s; a runner twice as slow takes 21 s, and the old
+// single 20 s wall clock therefore failed on machine speed while claiming to catch a hang - a
+// real hang never returns at all, so any finite budget catches it. The hang program keeps the
+// short budget; the correctness programs get one with 1.9x headroom over the slowest measured
+// runner (11x over the 10.5 s measured here), which still bounds the suite instead of hanging it.
 const HANG_TIMEOUT = 20000;
+const PROGRAM_TIMEOUT = 40000;
 
 const PROGRAMS = ['colls_iter_bounds', 'colls_iter_hang', 'colls_iter_props', 'colls_props', 'iter_props'];
 const BACKENDS = ['interp', 'js', 'llvm', 'wasm'];
@@ -49,7 +56,8 @@ function build(name, backend) {
 // Every run gets an explicit timeout. A child killed by it comes back with signal SIGTERM and a
 // null status; that is a hang, so it fails here rather than never finishing.
 function run(name, backend) {
-  const opts = { encoding: 'utf8', maxBuffer: 1 << 28, timeout: HANG_TIMEOUT };
+  const budget = name === 'colls_iter_hang' ? HANG_TIMEOUT : PROGRAM_TIMEOUT;
+  const opts = { encoding: 'utf8', maxBuffer: 1 << 28, timeout: budget };
   if (backend === 'interp') return spawnSync(process.execPath, ['bin/ruu.js', 'run', `tests/stdruu/${name}.ruu`], opts);
   if (backend === 'js') return spawnSync(process.execPath, [join(build(name, 'js'), 'program.mjs')], opts);
   if (backend === 'llvm') return spawnSync(join(build(name, 'llvm'), 'program'), opts);
@@ -61,7 +69,7 @@ for (const name of PROGRAMS) {
   for (const b of BACKENDS) {
     test(`${name} on ${b}`, () => {
       const r = run(name, b);
-      assert.notEqual(r.signal, 'SIGTERM', `${name} on ${b} did not finish within ${HANG_TIMEOUT} ms`);
+      assert.notEqual(r.signal, 'SIGTERM', `${name} on ${b} did not finish within ${name === 'colls_iter_hang' ? HANG_TIMEOUT : PROGRAM_TIMEOUT} ms`);
       assert.equal(r.stderr.replace(NOISE, ''), '');
       assert.equal(r.status, 0, r.stdout);
       const out = r.stdout.trim();
