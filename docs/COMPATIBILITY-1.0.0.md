@@ -59,7 +59,7 @@ real arm64 device is untested, and Arabic shaping is a partial because of one kn
 | `js` | `program.mjs` plus `ruu-runtime.mjs`; plain node 20+, no Ruu installed | T | pass (R1), pass (R1); R2 `js` column |
 | `js --target=html` | One self-contained `program.html`, runs in a browser from `file://` | T | pass (R1); the site and ui suites drive headless Chrome |
 | `llvm` | `program.ll`, `program.o`, and a native executable through the clang in zig | T | pass, 2 skip (R1); R2 `llvm` column |
-| `wasm` (wasm32-wasi) | `program.ll`, `program.wasm`, `program.mjs` on node's `node:wasi` | T | `tests/backend-wasm.test.js` **timed out in R1** (killed at 100 s, no tests recorded), so the wasm backend's own suite did not finish here. This row rests on the R2 record and R2a, where `wasm` PASSed all 31 programs |
+| `wasm` (wasm32-wasi) | `program.ll`, `program.wasm`, `program.mjs` on node's `node:wasi` | T | `tests/backend-wasm.test.js` **does not finish here**: three tests pass (1.4 s, 1.4 s, 0.02 s) and the fourth, the `--target=html` page test, has not returned when the alarm kills the run, at 100 s and again at 600 s. So the wasm backend's own suite never reached the other 48 of its 51 tests. This row rests on the R2 record and R2a, where `wasm` PASSed all 31 programs. The page build that the fourth test drives is covered separately by `tests/backend-html.test.js` (10 tests, pass, including headless Chrome) |
 | `wasm --target=html` | One page that embeds the module and a WASI shim | P | pass (R1), 2 tests. Experimental: no filesystem, no network, no server |
 | `ruu test` | Runs every `fn test_*()` in a program on the interpreter | T | pass (R1), `tests/cli_run.test.js` |
 
@@ -439,7 +439,7 @@ This appendix is the authority on what ran. The body of this page was written wh
 
 Run at `4d19943` with node 22.23.5, zig 0.17.1 (`RUU_ZIG`), `RUU_SHIMENV` built from `fb/shim_env.c`, headless Chrome present, one file at a time. The run was time-boxed: the files below are the ones that ran, and a file not in this table was not run for this page.
 
-Files run: 77. Tests: 639 passed, 0 failed, 8 skipped.
+Files run: 77. Tests: 642 passed, 0 failed, 8 skipped. The three passes in the wasm row are counted from the output printed before the kill: a killed run prints no summary line, so a tally that reads only the summary shows none.
 
 | File | status | pass | fail | skip |
 |---|---|---|---|---|
@@ -491,7 +491,7 @@ Files run: 77. Tests: 639 passed, 0 failed, 8 skipped.
 | `tests/backend-js.test.js` | ok | 24 | 0 | 0 |
 | `tests/backend-llvm.test.js` | ok | 79 | 0 | 2 |
 | `tests/backend-wasm-canvas.test.js` | ok | 2 | 0 | 0 |
-| `tests/backend-wasm.test.js` | TIMEOUT (killed at 100 s) | 0 | 0 | 0 |
+| `tests/backend-wasm.test.js` | TIMEOUT (3 passed, then the 4th test never returned; killed at 100 s and again at 600 s) | 3 | 0 | 0 |
 | `tests/backend.test.js` | ok | 7 | 0 | 0 |
 | `tests/backend_target_natives.test.js` | ok | 4 | 0 | 0 |
 | `tests/bignum.test.js` | ok | 6 | 0 | 0 |
