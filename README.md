@@ -324,10 +324,11 @@ because a closure that only uses the `Vec` through the whitelist takes ownership
 exit. Not measured yet: a `Vec` passed to a callback or a method the freeing rule does not cover,
 and the web page's own allocations on wasm. `docs/STABILITY.md` has the numbers and the method.
 
-Native binaries on Linux are built position-independent (PIE) with RELRO and stripped,
-statically linked against musl. That is a hardened link, not a security audit of the generated
-code. The Windows `.exe` and the Android `.so` that `--target` produces are built
-and inspected, but they have never been run.
+A native build on Linux is position-independent (PIE) with RELRO and stripped, linked against
+the host's libc; `--target=x86_64-linux`, `--target=aarch64-linux` and `--target=armv7-linux`
+build static musl binaries instead, which need no libc on the machine that runs them. That is a
+hardened link, not a security audit of the generated code. The Windows `.exe` and the Android `.so`
+that `--target` produces are built and inspected, but they have never been run.
 
 Both need a zig toolchain at build time. Without one the tests that execute native and
 WebAssembly artifacts cannot run, so `npm test` is red for a missing toolchain rather than for
