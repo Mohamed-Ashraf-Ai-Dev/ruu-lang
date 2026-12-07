@@ -1,0 +1,270 @@
+# Android: from a clean machine to an APK
+
+Created by Mohamed Ashraf. https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang
+
+This page is the development path: what to install, what a project looks like, the build commands,
+and the signing and permissions rules that bite. `docs/ANDROID_PLATFORM.md` is the reference for
+what an app can call once it runs (`import android;`, the file bridge, sensors, keyboard, lifecycle);
+this page points there instead of repeating it.
+
+Read the evidence labels before you trust a sentence here:
+
+| Label | Means |
+|---|---|
+| **verified here** | the command was run on a clean checkout of v1.0.0 and the output is quoted from that run |
+| **emulator-confirmed** | the project's CI emulator run showed it; it is not a device |
+| **device-confirmed** | the project owner ran it on a physical phone and reported the result |
+| **unproven** | nobody has run it, and nothing here should be read as passing |
+
+The build is **verified here**. Installing the APK and running the app are **not**: this machine has
+no `adb`, no emulator image and no Android SDK, so nothing below claims an app opened on a screen.
+
+## What you need
+
+Node and zig. That is the whole list: the APK and AAB assembly, the v2 signature and the protobuf
+manifest encoder are in this repository, so there is no Android SDK, no NDK, no Java and no Gradle
+to install.
+
+```sh
+$ node bin/ruu.js backends
+```
+
+```text
+interpreted  works              ready
+             target: the IR, executed in this process
+             Interprets the optimized IR. Covers every construct the front end accepts.
+js           works              ready
+             target: a standalone JavaScript program for node
+             Compiles to JavaScript you can run with node, for a documented subset of the language.
+llvm         works              ready
+             target: a native executable for this machine, through LLVM IR and zig cc
+             Compiles to LLVM IR and links a native binary with zig cc, for a documented subset of the language.
+wasm         works              ready
+             target: a WebAssembly module (wasm32-wasi) plus a node harness that runs it
+             Compiles to WebAssembly through the llvm backend's lowering; runs on node:wasi.
+```
+
+`llvm ... ready` is the line that matters: the Android target is lowered through LLVM and linked
+with `zig cc`, so `ruu build android` needs the same zig `--backend=llvm` needs. With no zig, the
+build stops before it writes anything and says which backend is missing:
+
+```text
+ruu build android: backend 'llvm' is not available here: zig cc not found (set RUU_ZIG, put zig on the PATH, or see docs/BACKENDS.md for the download)
+```
+
+The commands on this page are written as `ruu ...`. They were run as `node bin/ruu.js ...` from a
+checkout of the tag, which is the same CLI; `docs/INSTALL.md` covers putting `ruu` on your PATH.
+
+## A project is a directory
+
+Three files, and only the first two are required:
+
+```text
+myapp/
+  main.ruu
+  ruu.json
+  icon.png      (optional; a default icon is used without it)
+```
+
+`ruu.json` sits beside the entry file and is read when you build. A flag on the command line
+overrides the file.
+
+```json
+{
+  "name": "hello",
+  "package": "dev.ruu.hello",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "entry": "main.ruu",
+  "permissions": [],
+  "fullscreen": true,
+  "orientation": "portrait",
+  "minSdk": 24,
+  "targetSdk": 35,
+  "sign": "debug",
+  "modules": ["../engine/gpu"]
+}
+```
+
+| Key | What it does |
+|---|---|
+| `package` | the Android package name; also the APK's file name (`dev.ruu.hello-debug.apk`) |
+| `name` | the label under the icon |
+| `entry` | the program the build compiles |
+| `version` / `versionCode` | `versionName` / `versionCode` in the manifest; the code must go up for every upload |
+| `permissions` | written into the manifest as `<uses-permission>` |
+| `minSdk` / `targetSdk` | the manifest's SDK levels |
+| `orientation`, `fullscreen` | the activity's screen settings |
+| `sign` | `debug` or `release`; which key the build signs with |
+| `modules` | the module roots this project can import from, each **relative to the project root** |
+
+The last row is the one that surprises people. A module root is a directory, and `import gfx;`
+resolves inside it the same way the compiler resolves imports anywhere else (`docs/SPEC.md` §7).
+An absolute path is refused, and the message says why:
+
+```sh
+$ node bin/ruu.js build android main.ruu
+```
+
+```text
+ruu build android: /tmp/myapp/ruu.json: "modules": "/tmp/ruu/engine/gpu" must be relative to the project root, not absolute
+```
+
+`ruu.json` also accepts `icon`, `queries` and `links` (packages the app may see, and the deep-link
+schemes it answers). `docs/ANDROID_PLATFORM.md` covers what each one changes in the manifest.
+
+The smallest app that puts a frame on the screen draws into a canvas and presents it:
+
+```ruu check
+import gfx;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+fn main() {
+  var c = gfx::new_canvas(1080, 2400);
+  gfx::clear(c, gfx::rgb(20, 24, 32));
+  gfx::draw_text(c, "hello", 40, 80, 6, gfx::rgb(240, 240, 240));
+  unsafe {
+    ruu_gfx_blit(0, 0);
+    ruu_gfx_swap();
+    while true { ruu_gfx_sleep(500); }
+  }
+}
+```
+
+The three `extern "C"` declarations are the wrapper's graphics entry points: the canvas is memory
+until `ruu_gfx_blit` uploads it to the surface and `ruu_gfx_swap` shows it. The loop at the end is
+not decoration, it keeps the process alive so the frame stays on screen.
+
+This program is compiled by the docs test but not run, because it never returns. The `import gfx;`
+line is resolved against the module roots the build gives it.
+
+## Build it
+
+```sh
+$ ruu build android main.ruu --out=build
+```
+
+```text
+using ruu.json beside main.ruu (command-line flags override it)
+apk built: build/dev.ruu.hello-debug.apk
+sha256 968ea7dce07f85794ca1233d1ee18d16409a9a6abb0d407a012161f20a78a284
+apk: native libraries for arm64-v8a, x86_64
+```
+
+That is a 1,592,036-byte APK containing the dex wrapper, the manifest, the arm64 `libprogram.so`
+and the x86_64 one the emulator uses. `--type` picks the artifact:
+
+| `--type` | Writes |
+|---|---|
+| `debug-apk` (default) | `<package>-debug.apk`, signed with the debug key |
+| `release-apk` | `<package>-release.apk`, signed with the release alias |
+| `release-aab` | `<package>-release.aab`, the bundle for Play |
+
+Release builds need a release key. Without one the build stops and tells you the command:
+
+```text
+ruu build android: keystore /home/you/.ruu/keystore/debug.json has no alias 'release': the aliases in it are 'debug'. Add one with 'ruu keygen --out=/home/you/.ruu/keystore/debug.json --alias=release --cn="Your Name"'
+```
+
+```sh
+$ ruu keygen --out=$HOME/.ruu/keystore/debug.json --alias=release --cn="Your Name"
+$ ruu build android main.ruu --type=release-apk --out=rel
+$ ruu build android main.ruu --type=release-aab --out=aab
+```
+
+```text
+key written: /home/you/.ruu/keystore/debug.json (alias release, cert sha256 090af35c...)
+apk built: rel/dev.ruu.hello-release.apk
+sha256 0a36da9308555f83db8c20ac9fb29b08a66af59baa8c8c2dd3832a2f2e04c41f
+apk: native libraries for arm64-v8a, x86_64
+apk built: aab/dev.ruu.hello-release.aab
+sha256 25adbd615a1330b13edcebc0df8b0d321d42415bc42494e3835a991e964d3aab
+apk: native libraries for arm64-v8a, x86_64
+```
+
+The AAB build says `apk built:` for a bundle. The file it names is the bundle, and the line is
+wording, not a wrong artifact.
+
+Keep the keystore. A release key that is lost cannot sign an update for a package already on Play,
+and a debug-signed APK cannot replace a release-signed one.
+
+## What the build proves, and what it does not
+
+Verified here, by running the commands above on a checkout of v1.0.0:
+
+- the three artifacts are produced, with both ABIs in each
+- the APK carries a v2 signature over the dex, the manifest and the `.so` files (the build refuses
+  to write an APK it cannot sign): the file has 4 entries, `classes.dex` and
+  `lib/arm64-v8a/libprogram.so` plus `lib/x86_64/libprogram.so`, and the APK signing block
+- the AAB is a valid zip with `BundleConfig.pb`, `base/manifest/AndroidManifest.xml`,
+  `base/dex/classes.dex`, both `base/lib/` ABIs, and a v1 JAR signature
+  (`META-INF/MANIFEST.MF`, `RUU.SF`, `RUU.RSA`)
+
+Not verified here:
+
+- **install.** `adb install` was never run against these artifacts on this machine; there is no
+  `adb` here. Whether a package installs is a property of the device and the manifest, and this
+  page does not claim it.
+- **run.** No app from this page has been launched on a device or an emulator by these commands.
+- **the AAB through Google's tooling.** `bundletool` is not installed here, so the bundle has not
+  been turned into APKs or checked by Play's own validator.
+- **a physical ARM64 phone.** Nothing in this project has been run on an ARM64 device by the build
+  tools. Device results in `docs/ANDROID_PLATFORM.md` come from the project owner's phone and are
+  labelled as such there.
+
+## Running it somewhere
+
+The project's emulator harness is `tools/emu.sh`. It drives an APK through the wrapper's three
+stages with `am start --es ruu_mode program`, captures screenshots, and writes an `ok`/`FAIL` line
+per assertion. It needs `adb` and an emulator image and it points `PATH` at
+`${ANDROID_HOME:-/usr/local/lib/android/sdk}`, so it runs on a machine that has the SDK, not on a
+plain checkout. It was not run for this page.
+
+What an emulator proves, and what it cannot:
+
+| Question | Emulator | Device |
+|---|---|---|
+| the app starts and draws | yes, at API 30 | device-confirmed for the demo apps |
+| one finger drags, taps and types | yes | device-confirmed for the text widget |
+| two fingers at once | **no**: synthetic multi-touch is not a real gesture, and the harness records it as UNPROVEN | unproven |
+| a physical rotation | **no**: `settings put system user_rotation` changes the setting, not the hinge | unproven |
+| a real ARM64 build, thermals, battery, OEM skins | no | unproven in this project |
+
+`docs/ANDROID_PLATFORM.md` states, per feature, which of these levels it has; its §"What proves it"
+is the summary. Treat any capability there without a label as unproven rather than as working.
+
+## Permissions and capabilities
+
+Two separate gates, and getting one without the other produces an app that builds and then fails on
+the phone:
+
+- **The manifest permission.** `--permission=android.permission.CAMERA`, or `"permissions"` in
+  `ruu.json`. Without it Android denies the call at run time.
+- **The capability policy.** The compiler grants capabilities per build (`--cap=`, `--fs-open`,
+  `--net-allow=`). The Android build's default policy grants `os::env`, `os::args` and an open
+  filesystem, which is what an app needs to reach its own directory and the wrapper's bridge files.
+
+A build that enables `net::` with `--net-allow` and forgets the INTERNET permission is refused by
+name rather than shipped, because every socket call would fail with EACCES on the phone:
+
+```text
+ruu build android: net:: is enabled (--net-allow=example.com) but the manifest has no android.permission.INTERNET, so every socket call would fail on the phone: add --permission=android.permission.INTERNET (or "permissions": ["android.permission.INTERNET"] in a project file)
+```
+
+`net::` with TLS is
+refused for Android targets outright, with a message naming the missing BearSSL archive for that
+target. Both refusals are quoted in `docs/ANDROID_PLATFORM.md`, and `docs/SECURITY.md` describes
+what the policy is protecting.
+
+## When the build stops
+
+The diagnostics are the compiler's own, so they read like any other compile error: a bad import is
+`E0401` with the list of paths it tried, an unknown name is `E0100`, and a build-level refusal
+(unsupported target, missing archive, missing permission) is `E-BACKEND` with the reason in the
+message. `docs/ERRORS.md` has every code with the message it is reported with.
+
+`import android;` is documented in `docs/ANDROID_PLATFORM.md`: HTTPS GET and POST, a tone, the
+accelerometer and the system keyboard, each as a call over the wrapper's file bridge.
