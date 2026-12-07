@@ -1,0 +1,16 @@
+// print is a read that keeps nothing: ruu_rt_print copies the bytes into stdout's buffer and stores
+// no reference to its argument, so a bare local name passed to print does not hand the append
+// buffer out and the cell keeps its record and frees at the binding's end. Before that
+// classification this fixture kept one block of 32 B per iteration.
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    var s: string = to_string(12);
+    s = s + "x";
+    print(s);
+    acc = acc + 1;
+    i += 1;
+  }
+  print("acc " + to_string(acc));
+}
