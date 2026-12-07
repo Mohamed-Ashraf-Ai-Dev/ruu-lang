@@ -29,8 +29,8 @@ it does elsewhere.
 program and MUST be the definition of its behaviour. A compiled backend (`js`, `llvm`, `wasm`) MAY
 refuse a well-formed program with a located `E-BACKEND` diagnostic; it MUST NOT accept a program and
 then differ from the reference in any observable way. The one thing the interpreter cannot run is a
-program that calls a C library (`extern "C"` or `ffi::`): it has no way to load one, and `ruu run`
-refuses such a program with a located error rather than pretending otherwise (S10.4).
+call into a C library (`extern "C"` or `ffi::`): it has no way to load one, so it traps at the call
+with `[extern]` rather than pretending otherwise (S10.4).
 
 **S1.5** Observable behaviour is: the bytes on stdout, the bytes on stderr, the exit status, and for
 a trap the kind, the message and the file:line:column. Nothing else is observable, and nothing else
@@ -409,8 +409,11 @@ Closures and method values cannot cross. A trap inside a callback ends the progr
 
 **S10.4** Linking is explicit: `--link=<path>` names a static archive or object for the target,
 repeatable, and nothing is searched for. A missing file, or an extern whose symbol no library and no
-libc provides, is a located error. `ruu run`, `--backend=js` and `--backend=wasm` refuse `extern
-"C"`: they cannot call a C library.
+libc provides, is a located error (`E-BACKEND`, naming the symbol and the archive). The interpreter
+does not refuse such a program at compile time: it traps at the call with `[extern]` ("extern "C"
+functions need the native llvm backend; build with --backend=llvm --link=<library>"), and
+`--backend=js` and `--backend=wasm` refuse it at build time with a located `E-BACKEND`, because
+neither can call a C library.
 
 **S10.5** `ffi::open`, `ffi::sym`, `ffi::call_i64` and `ffi::call_f64` reach a library chosen at run
 time, with up to six arguments in the two integer or two float shapes. Nothing checks the symbol's
