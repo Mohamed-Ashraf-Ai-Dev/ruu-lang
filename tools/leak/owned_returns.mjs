@@ -66,3 +66,36 @@ export const OWNED_STRING_RETURNS = new Map([
 ]);
 
 export const OWNED_RETURN_CLASSES = ['fresh', 'arg', 'static', 'borrowed', 'unknown'];
+
+// The aggregate half of the same rule: a call whose result is a struct the caller owns. A separate
+// table because the evidence is a different kind - a Ruu-bodied callee is proved by reading its
+// returns, a builtin by reading its emitter - and a reader must be able to tell which one backs a
+// row without following a comment. Every row states its `evidence`; a row without one is refused by
+// the gate below, so the next row someone adds has to say why it is there.
+export const OWNED_AGG_RETURNS = new Map([
+  ['core::clone', { kind: 'fresh', evidence: 'emitter-read', why: 'makeClone allocates %out with ruu_rt_alloc and returns it on every path; nothing in the helper aliases the argument' }],
+]);
+
+// A row enables a free only when it says fresh AND carries its evidence, and only when the result is
+// an owning aggregate: clone of an int64 hands back a scalar and there is no block to own. Anything
+// else refuses, and refusing is the safe direction - it leaks instead of corrupting.
+export function ownedAggReturn(name, ty, isAggType, table = OWNED_AGG_RETURNS) {
+  const row = table.get(name);
+  if (!row || row.kind !== 'fresh' || !row.evidence) return null;
+  if (!ty || !isAggType(ty)) return null;
+  return row;
+}
+
+// The other direction: a call that provably does NOT keep a pointer it is handed. The borrow veto is
+// default-deny - a local passed to a call is not freed, because the callee might store the pointer -
+// so this is an exception list, and a callee joins it only with the emitter fact that shows it reads
+// the argument and allocates its own block instead of storing the pointer. Same evidence discipline.
+export const OWNED_NON_RETAINING = new Map([
+  ['core::clone', { evidence: 'emitter-read', why: 'makeClone loads the argument slots and writes a new block it allocated; the argument pointer is never stored in the result or anywhere else' }],
+]);
+
+export function nonRetainingCallee(name, table = OWNED_NON_RETAINING) {
+  const row = table.get(name);
+  if (!row || !row.evidence) return null;
+  return row;
+}
