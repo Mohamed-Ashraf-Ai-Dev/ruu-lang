@@ -1382,9 +1382,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
     if (svc.equals("camcap")) {
       // "capture|<dest path>": asks whatever camera app the device has to take one photo, writing
-      // into a media store entry we created, then copies it to the app's own path. The camera app
-      // holds the CAMERA permission, so this app needs none - and a device with no camera app
-      // answers error no_camera_app instead of failing later.
+      // into a file this app owns, then copies it to the app's own path. The camera app holds the
+      // CAMERA permission, so this app needs none - and a device with no camera app answers error
+      // no_camera_app instead of failing later.
+      //
+      // The output URI comes from RuuFileProvider, not from MediaStore. A MediaStore item that is
+      // still pending is refused to any app but the one that inserted it on API 30+, and the camera
+      // app dies with "Only owner is able to interact with pending item" - the photo is taken and
+      // then thrown away, which is exactly the defect an emulator run showed on 7 December.
       // The result is asynchronous: the reply is "ok launched" and the outcome arrives through
       // poll() as "cam <path> <bytes>" or "cam failed <reason>" / "cam canceled".
       String dest = rest.trim();
@@ -1392,19 +1397,19 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       runOnUiThread(() -> {
         try {
           if (android.os.Build.VERSION.SDK_INT < 29) throw new IllegalStateException("needs_api29");
-          String nm = "ruu-" + System.currentTimeMillis() + ".jpg";
-          ContentValues v = new ContentValues();
-          v.put(MediaStore.MediaColumns.DISPLAY_NAME, nm);
-          v.put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg");
-          v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Ruu");
-          v.put(MediaStore.MediaColumns.IS_PENDING, 1);
-          Uri item = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
-          if (item == null) throw new IllegalStateException("insert_failed");
+          File dir = RuuFileProvider.dir(this);
+          File[] stale = dir.listFiles();
+          if (stale != null) for (File old : stale) old.delete();
+          File out = new File(dir, "capture-" + System.currentTimeMillis() + ".jpg");
+          Uri item = RuuFileProvider.uriFor(this, out);
           Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
           i.putExtra(MediaStore.EXTRA_OUTPUT, item);
-          i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+          // Some camera apps read the output out of ClipData and ignore EXTRA_OUTPUT, so both carry
+          // it. Both grants are needed: the app reads the URI's metadata before it writes the photo.
+          i.setClipData(ClipData.newRawUri("", item));
+          i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
           if (i.resolveActivity(getPackageManager()) == null) {
-            getContentResolver().delete(item, null, null);
+            out.delete();
             atomicWrite("chan_resp.txt", id + " error no_camera_app");
             return;
           }
@@ -2062,33 +2067,64 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     atomicWrite("chan_resp.txt", id + " error unknown_service");
   }
 
+  // Delete the cache file behind a capture URI: the photo the app keeps is at dest, and the file
+  // the camera wrote through the provider is scratch. Called on both the cancel and the success path,
+  // because a cancelled capture leaves an empty file behind otherwise.
+  private void dropCapture(Uri u) {
+    try {
+      File f = RuuFileProvider.fileForUri(this, u);
+      if (f != null) f.delete();
+    } catch (Throwable ignored) { }
+  }
+
   @Override protected void onActivityResult(int code, int rc, Intent data) {
     if (code == 773) {
-      // The camera app has finished. Copy what it wrote into the app's own directory, then drop the
-      // pending media entry so the gallery does not keep a second copy of a photo the app owns.
+      // The camera app has finished. Copy what it wrote into the app's own path, then delete the
+      // cache file the provider handed out: that file is the camera's scratch output, and the app
+      // keeps its own copy at dest.
       final Uri u = captureUri;
       final String dest = capturePath;
       captureUri = null;
       capturePath = "";
       if (rc != RESULT_OK || u == null) {
-        if (u != null) try { getContentResolver().delete(u, null, null); } catch (Throwable ignored) { }
+        dropCapture(u);
         evt("cam", "canceled");
         return;
       }
       new Thread(() -> {
+        long total = 0;
         try {
           InputStream in = getContentResolver().openInputStream(u);
           OutputStream os = new java.io.FileOutputStream(new File(dest));
           byte[] buf = new byte[65536];
           int n;
-          long total = 0;
           while ((n = in.read(buf)) > 0) { os.write(buf, 0, n); total += n; }
           in.close();
           os.close();
-          try { getContentResolver().delete(u, null, null); } catch (Throwable ignored) { }
-          Alarms.log(MainActivity.this, "camcap " + dest + " bytes=" + total);
-          evt("cam", dest + " " + total);
-        } catch (Throwable t) { evt("cam", "failed " + reason(t)); }
+          // A capture that leaves a zero-byte file is the same defect wearing a success label, so
+          // the destination is read back and decoded here rather than trusted: the size has to be
+          // greater than zero and the bytes have to be an image, with real dimensions.
+          long size = new File(dest).length();
+          android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+          o.inJustDecodeBounds = true;
+          android.graphics.BitmapFactory.decodeFile(dest, o);
+          if (size <= 0 || total <= 0) {
+            Alarms.log(MainActivity.this, "camcap " + dest + " bytes=" + size + " dims=none empty");
+            evt("cam", "failed empty_photo");
+            return;
+          }
+          if (o.outWidth <= 0 || o.outHeight <= 0) {
+            Alarms.log(MainActivity.this, "camcap " + dest + " bytes=" + size + " dims=none not_an_image");
+            evt("cam", "failed not_an_image");
+            return;
+          }
+          Alarms.log(MainActivity.this, "camcap " + dest + " bytes=" + size + " dims=" + o.outWidth + "x" + o.outHeight);
+          evt("cam", dest + " " + size);
+        } catch (Throwable t) {
+          evt("cam", "failed " + reason(t));
+        } finally {
+          dropCapture(u);
+        }
       }, "ruu-cam").start();
       return;
     }

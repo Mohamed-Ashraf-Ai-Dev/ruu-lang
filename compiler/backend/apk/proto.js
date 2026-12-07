@@ -57,6 +57,7 @@ const A_MAX_SDK_VERSION = 0x01010271; // android:maxSdkVersion, the ceiling on a
 const A_SCREEN_ORIENTATION = 0x0101001e;
 const A_CONFIG_CHANGES = 0x0101001f, A_LAUNCH_MODE = 0x0101001d;
 const A_PERMISSION = 0x01010006;
+const A_AUTHORITIES = 0x01010018, A_GRANT_URI_PERMISSIONS = 0x0101001b;
 const A_SCHEME = 0x01010027, A_HOST = 0x01010028, A_PATH_PREFIX = 0x0101002b, A_MIME_TYPE = 0x01010026;
 // android:resource, on <meta-data>: how a widget receiver points at its AppWidgetProviderInfo.
 const A_RESOURCE = 0x01010025;
@@ -176,6 +177,17 @@ export function writeManifestPb(spec) {
     if (v.permission) sattrs.push(attr(ANDROID_NS, 'permission', v.permission, A_PERMISSION, itemStr(v.permission)));
     if (v.foregroundServiceType) sattrs.push(attr(ANDROID_NS, 'foregroundServiceType', String(v.foregroundServiceType), A_FOREGROUND_SERVICE_TYPE, itemPrimInt(v.foregroundServiceType)));
     components.push(elem('service', sattrs));
+  }
+  // Providers, exactly as axml.js writes them: a bundle whose manifest lacks the provider is a
+  // release build where the camera call has nowhere to write.
+  for (const p of (spec.providers || [])) {
+    const pattrs = [
+      attr(ANDROID_NS, 'name', p.name, A_NAME, itemStr(p.name)),
+      attr(ANDROID_NS, 'authorities', p.authorities, A_AUTHORITIES, itemStr(p.authorities)),
+      attr(ANDROID_NS, 'exported', p.exported ? 'true' : 'false', A_EXPORTED, itemPrimBool(!!p.exported)),
+    ];
+    if (p.grantUriPermissions) pattrs.push(attr(ANDROID_NS, 'grantUriPermissions', 'true', A_GRANT_URI_PERMISSIONS, itemPrimBool(true)));
+    components.push(elem('provider', pattrs));
   }
   const application = elem('application', appAttrs, components);
   // <queries> before <application>: the packages this app may look up on Android 11+.

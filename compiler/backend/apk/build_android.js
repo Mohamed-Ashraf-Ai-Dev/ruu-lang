@@ -46,6 +46,19 @@ const SERVICE_JOB = {
   exported: false,
   permission: 'android.permission.BIND_JOB_SERVICE',
 };
+// The capture provider. ACTION_IMAGE_CAPTURE needs an output the camera app can write, and on API
+// 30+ a MediaStore item that is still pending is refused to anyone but its owner: the camera app
+// dies with "Only owner is able to interact with pending item" and no photo ever comes back. So the
+// wrapper hands out a content:// URI from its own provider instead, which is the documented path.
+// The authority carries the app's own package, because a constant authority would collide: two apps
+// built with this toolchain would declare the same provider and the second one would fail to
+// install with "Provider already installed".
+const PROVIDER_CAPTURE = {
+  name: `${WRAPPER_PKG}.RuuFileProvider`,
+  authoritySuffix: '.ruufileprovider',
+  exported: false,
+  grantUriPermissions: true,
+};
 
 // What each channel function needs from the platform. A permission is added to an app's manifest
 // only when the program can actually reach the call that needs it: an alarm permission on a
@@ -80,6 +93,11 @@ export const CHANNEL_NEEDS = {
     // The live camera (Camera2) opens the device itself, so the app needs CAMERA. camcap does not:
     // there the camera app the user already trusts holds the permission, not this one.
     permissions: ['android.permission.CAMERA'],
+  },
+  camcap: {
+    // No permission: the camera app holds CAMERA. What it needs is a writable output URI, and that
+    // is a provider of our own (PROVIDER_CAPTURE above), declared only for a program that calls it.
+    providers: [PROVIDER_CAPTURE],
   },
   alarm_set: {
     permissions: [
@@ -232,6 +250,7 @@ export function wrapperNeeds(used) {
   const permissions = new Set();
   const receivers = new Map();
   const services = new Map();
+  const providers = new Map();
   let shareIn = false;
   let singleTop = false;
   for (const fn of [...used].sort()) {
@@ -240,6 +259,7 @@ export function wrapperNeeds(used) {
     for (const p of need.permissions ?? []) permissions.add(p);
     for (const r of need.receivers ?? []) receivers.set(r.name, r);
     for (const v of need.services ?? []) services.set(v.name, v);
+    for (const v of need.providers ?? []) providers.set(v.name, v);
     // Two things a program needs from the manifest that are not permissions: an intent-filter that
     // lets another app send it something, and the launch mode that keeps that something on the
     // activity that is already running. Both are per-capability, so both come from this one table.
@@ -250,6 +270,7 @@ export function wrapperNeeds(used) {
     permissions: [...permissions].sort(),
     receivers: [...receivers.values()],
     services: [...services.values()],
+    providers: [...providers.values()],
     shareIn,
     singleTop,
   };
@@ -486,6 +507,7 @@ export function manifestSpec(raw) {
     queries: raw.queries ?? [],
     receivers: raw.receivers ?? [],
     services: raw.services ?? [],
+    providers: raw.providers ?? [],
     // Which channels the program can reach; manifest-attrs.js turns that into <queries><intent> and
     // <uses-feature> entries.
     channels: raw.channels ?? [],
@@ -639,6 +661,9 @@ export async function buildAndroid(opts) {
     permissions: allPerms, network,
     receivers: mergeComponents([...(needs.receivers || []), ...(widgetOn ? [widgetReceiver(widgetIds.info)] : [])], projectReceivers, 'receiver'),
     services: mergeComponents(needs.services, projectServices, 'service'),
+    // The authority is per app, so it is resolved here where the package name is known: a constant
+    // authority makes two apps built with this toolchain collide at install time.
+    providers: mergeComponents((needs.providers || []).map((p) => ({ ...p, authorities: pkg + p.authoritySuffix })), [], 'provider'),
     // The three opt-in attributes: accepted by the CLI and by ruu.json since they were added, and
     // dropped here until the AAB audit, so neither output carried them and nothing said so.
     allowBackup, largeHeap, windowSoftInputMode,

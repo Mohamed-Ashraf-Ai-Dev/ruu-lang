@@ -51,6 +51,11 @@ const A_EXPORTED = 0x01010010;
 const A_LAUNCH_MODE = 0x0101001d; // android:launchMode
 const A_SCREEN_ORIENTATION = 0x0101001e; // android:screenOrientation (was 0x01010227: privateImeOptions)
 const A_PERMISSION = 0x01010006;
+// android:authorities (0x01010018) and android:grantUriPermissions (0x0101001b), the two attributes
+// a <provider> cannot do without: the first names the authority the URI carries, the second is what
+// lets the camera app write to it.
+const A_AUTHORITIES = 0x01010018;
+const A_GRANT_URI_PERMISSIONS = 0x0101001b;
 // android:maxSdkVersion (0x01010271): the highest API level at which a <uses-permission> still means
 // anything. Without it the storage permissions ask for grants the platform stopped handing out.
 const A_MAX_SDK_VERSION = 0x01010271; // android:permission
@@ -147,6 +152,13 @@ export function writeManifest(spec) {
     ...(spec.features ?? usesFeatures(spec.permissions)),
     ...(spec.queryIntents ?? queryIntents(spec.channels)).flatMap((q) => [q.action, q.scheme, q.mimeType].filter(Boolean)),
     ...(spec.links || []).flatMap((l) => [l.scheme, l.host, l.pathPrefix].filter(Boolean)),
+    // Providers, and the one element name they add. Appended at the end on purpose: the indices of
+    // every name above stay where they were, so a manifest that declares no provider keeps the bytes
+    // it had. A name that is emitted but not interned here is written as a zero index - the element
+    // then reads as whatever string sits at 0, and a walk of the output showed "theme" where the
+    // <provider> should have been.
+    'provider',
+    ...(spec.providers || []).flatMap((p) => [p.name, p.authorities]),
     ANDROID,
   ];
   const sp = stringPool(strings);
@@ -166,9 +178,9 @@ export function writeManifest(spec) {
     // by its resource id, so the <queries> entries for share, camcap and pick matched nothing. The
     // AAB writer had the id; the parity test compared values and never ids, which is how a whole
     // attribute could be present in one output and dead in the other.
-    A_MIME_TYPE, A_RESOURCE];
+    A_MIME_TYPE, A_RESOURCE, A_AUTHORITIES, A_GRANT_URI_PERMISSIONS];
   const nameStrs = ['theme', 'name', 'label', 'icon', 'versionCode', 'versionName', 'minSdkVersion', 'targetSdkVersion', 'exported', 'screenOrientation', 'extractNativeLibs', 'debuggable', 'foregroundServiceType', 'configChanges', 'launchMode', 'scheme', 'host', 'pathPrefix', 'permission', 'maxSdkVersion', 'required',
-    'enableOnBackInvokedCallback', 'supportsRtl', 'allowBackup', 'largeHeap', 'requestLegacyExternalStorage', 'windowSoftInputMode', 'mimeType', 'resource'];
+    'enableOnBackInvokedCallback', 'supportsRtl', 'allowBackup', 'largeHeap', 'requestLegacyExternalStorage', 'windowSoftInputMode', 'mimeType', 'resource', 'authorities', 'grantUriPermissions'];
   const all = [...nameStrs, ...strings.filter((s) => !nameStrs.includes(s))];
   const sp2 = stringPool(all);
   const j = (s) => sp2.idx.get(s);
@@ -363,6 +375,18 @@ export function writeManifest(spec) {
     if (v.foregroundServiceType) attrs.push(A('foregroundServiceType', 0xffffffff, T_INT_DEC, v.foregroundServiceType));
     chunks.push(el(j('service'), attrs));
     chunks.push(endEl(j('service')));
+  }
+  // Providers last, from the build spec: a <provider> whose class is not in the dex is a component
+  // the platform fails to instantiate at the moment it is first used, which is the camera call.
+  for (const p of (spec.providers || [])) {
+    const pattrs = [
+      A('name', j(p.name), T_STRING, j(p.name)),
+      A('authorities', j(p.authorities), T_STRING, j(p.authorities)),
+      A('exported', 0xffffffff, T_INT_BOOL, p.exported ? 0xffffffff : 0),
+    ];
+    if (p.grantUriPermissions) pattrs.push(A('grantUriPermissions', 0xffffffff, T_INT_BOOL, 0xffffffff));
+    chunks.push(el(j('provider'), pattrs));
+    chunks.push(endEl(j('provider')));
   }
   chunks.push(endEl(j('application')));
   chunks.push(endEl(j('manifest')));

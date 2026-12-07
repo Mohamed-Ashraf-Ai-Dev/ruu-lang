@@ -220,6 +220,16 @@ fn do_media() -> bool {
 
 // One photo through whatever camera app the device has. The call returns when the camera UI is up;
 // the outcome comes back through poll() as "cam <path> <bytes>", "cam canceled" or "cam failed".
+//
+// The wait is 90 s, not 20. On the x86_64 emulator the shutter-to-review round trip was measured at
+// 17 s (run 47744718530), and a 20 s window gave up 0.8 s after the confirm tap: the stage then
+// reported a timeout that was the emulator's slowness, not the product's. This is a timeout, not an
+// assertion - the assertions are on the file the stage checks.
+//
+// The two failures are also told apart here, because they are different defects: "never came back"
+// (the camera app was launched and nothing arrived) and "came back with nothing" (an event arrived
+// and it was a cancel or a failure). A single "timeout" line for both is how tonight's run would
+// have read if the app had answered with a cancel.
 fn do_camera() -> bool {
   let d = os::env("GFX_DIR") ?? "";
   if string::char_len(d) == 0 { print("alarmdemo camera error=no_dir"); return false; }
@@ -229,16 +239,24 @@ fn do_camera() -> bool {
     Ok(b) => {
       print("alarmdemo camera launched=" + to_string(b));
       var waited: int64 = 0;
-      while waited < 20000 {
+      while waited < 90000 {
         let ev = channel::poll();
         if string::contains(ev, " cam ") {
           print("alarmdemo camera_event=" + ev);
+          if string::contains(ev, "cam canceled") {
+            print("alarmdemo camera_note=the camera app came back with a cancel, not a photo");
+          } else if string::contains(ev, "cam failed") {
+            print("alarmdemo camera_note=the camera app came back with a failure, not a photo");
+          } else {
+            print("alarmdemo camera_note=the camera app came back with a photo path");
+          }
           return true;
         }
         android::sleep_ms(200);
         waited += 200;
       }
       print("alarmdemo camera_event=timeout");
+      print("alarmdemo camera_note=the camera app never came back within 90 s");
       return false;
     }
   }
