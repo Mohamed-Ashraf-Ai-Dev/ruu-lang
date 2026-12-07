@@ -126,3 +126,20 @@ test('a clean loop reports close_thread_alive=0 as a counted zero', () => {
   const r = run({ body, alive: true });
   assert.match(r.out, /process_deaths=0 close_thread_alive=0/);
 });
+
+test('a death at the close of iter 0 is booked to iter 0 immediate, not to the iteration whose start line printed after it', () => {
+  // The shape of run 47779697399: close reply, the signal, then the next iteration's start line.
+  const body = [
+    '12-07 08:31:17.318 I/ruu     (9450): camera-loop: start iter=0 timing=immediate',
+    '12-07 08:31:17.925 I/ruu     (9450): camera-loop: open iter=0 timing=immediate ok 320 240 90',
+    '12-07 08:31:18.020 I/ruu     (9450): camera-loop: close iter=0 timing=immediate ok closed',
+    '12-07 08:31:18.020 E/libsigchain(9450): reverting to SIG_DFL handler for signal 11, ucontext 0x7476e1c25ac0',
+    '12-07 08:31:18.020 I/ruu     (9450): camera-loop: start iter=1 timing=after-frame',
+  ];
+  const r = run({ body, alive: false });
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /^FAIL: round 1 iter 0 timing=immediate: the app process DIED \(its last marker before the crash was the close line/m);
+  assert.match(r.out, /timing=immediate started=2 clean=0 process_died_in=2/);
+  assert.match(r.out, /timing=after-frame started=0 clean=0 process_died_in=0/);
+  assert.doesNotMatch(r.out, /^PASS: round 1 iter 0/m);
+});

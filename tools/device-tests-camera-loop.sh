@@ -107,6 +107,24 @@ while [ "$round" -le "$ROUNDS" ]; do
   kill "$lpid" >/dev/null 2>&1 || true
   wait "$lpid" 2>/dev/null || true
 
+  # Which iteration the process died in. The last marker STARTED is not it: the signal can land in the
+  # close of iteration N a millisecond before iteration N+1 prints its start line. Run 47779697399:
+  # SIG_DFL for signal 11 came with the reply of iter 0's close, "start iter=1" printed after it, and
+  # all three deaths were booked to iter 1 after-frame. The death belongs to the last marker line
+  # that comes BEFORE the first crash line in the logcat file, and that iteration is not "clean".
+  death_iter=""; death_timing=""; death_after=""
+  if [ "$crashed" -eq 1 ]; then
+    crash_ln=$(grep -a -n -E 'reverting to SIG_DFL|segfault at|Fatal signal|FATAL EXCEPTION' "$RLOG" | head -1 | cut -d: -f1)
+    if [ -n "$crash_ln" ]; then
+      mk=$(head -n "$crash_ln" "$RLOG" | grep -a -o 'camera-loop: \(start\|open\|close\) iter=[0-9]* timing=[a-z0-9-]*' | tail -1)
+      if [ -n "$mk" ]; then
+        death_iter=${mk#*iter=}; death_iter=${death_iter%% *}
+        death_timing=${mk##*timing=}
+        death_after=${mk#camera-loop: }; death_after=${death_after%% *}
+      fi
+    fi
+  fi
+
   # One evidence line per iteration: from the program's own lines, with the iteration and timing.
   last_iter=""; last_timing=""
   final_iter=""
@@ -118,6 +136,8 @@ while [ "$round" -le "$ROUNDS" ]; do
     [ -z "$start" ] && continue
     t=${start##*timing=}
     last_iter=$i; last_timing=$t
+    # An iteration that only printed its start line after the process had already died ran no call.
+    if [ -n "$death_iter" ] && [ "$i" -gt "$death_iter" ]; then continue; fi
     STARTED[$t]=$((STARTED[$t] + 1)); TOTAL_STARTED=$((TOTAL_STARTED + 1))
     open_ok=$(grep -a -c "camera-loop: open iter=$i timing=$t ok" "$RLOG")
     open_bad=$(grep -a "camera-loop: open iter=$i timing=$t FAIL" "$RLOG" | head -1 | sed 's/.*FAIL //')
@@ -125,7 +145,9 @@ while [ "$round" -le "$ROUNDS" ]; do
     close_bad=$(grep -a "camera-loop: close iter=$i timing=$t FAIL" "$RLOG" | head -1 | sed 's/.*FAIL //')
     frame_bad=$(grep -a "camera-loop: frame iter=$i timing=$t FAIL" "$RLOG" | head -1 | sed 's/.*FAIL //')
     close_alive=$(grep -a -c "camera-loop: close iter=$i timing=$t ok .*thread_alive" "$RLOG")
-    if [ "$open_ok" -ge 1 ] && [ "$close_ok" -ge 1 ] && [ -z "$frame_bad" ]; then
+    if [ -n "$death_iter" ] && [ "$i" = "$death_iter" ]; then
+      : # the process died in this iteration: reported once, below, and not counted clean
+    elif [ "$open_ok" -ge 1 ] && [ "$close_ok" -ge 1 ] && [ -z "$frame_bad" ]; then
       CLEAN[$t]=$((CLEAN[$t] + 1))
       if [ "$close_alive" -ge 1 ]; then
         ALIVE[$t]=$((ALIVE[$t] + 1)); TOTAL_ALIVE=$((TOTAL_ALIVE + 1))
@@ -149,8 +171,9 @@ while [ "$round" -le "$ROUNDS" ]; do
   if [ -z "$last_iter" ]; then
     fail "round $round: the program never printed its first iteration marker in ${waited}s, so the camera was never opened (logcat in $RLOG)"
   elif [ "$crashed" -eq 1 ]; then
+    if [ -n "$death_iter" ]; then last_iter=$death_iter; last_timing=$death_timing; fi
     DIED[$last_timing]=$((DIED[$last_timing] + 1)); TOTAL_DIED=$((TOTAL_DIED + 1))
-    fail "round $round iter $last_iter timing=$last_timing: the app process DIED (crash: ${died:-no crash line in logcat}); logcat in $RLOG"
+    fail "round $round iter $last_iter timing=$last_timing: the app process DIED (${death_after:+its last marker before the crash was the $death_after line; }crash: ${died:-no crash line in logcat}); logcat in $RLOG"
   elif [ -z "$done_line" ]; then
     fail "round $round: the program did not reach its end in ${ROUND_S}s and the process is alive, last iteration $last_iter timing=$last_timing (logcat in $RLOG)"
   else
