@@ -1,0 +1,187 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// studio: a graphics and interaction app - a live release dashboard, drawn pixel by pixel in Ruu
+// and driven by real pointer events in a browser.
+//
+//   node bin/ruu.js build apps/studio/main.ruu --backend=wasm --target=html --out=/tmp/studio --module-root=examples/gfx
+//
+// Ruu has no globals, so the state that has to outlive an event lives in wasm state slots:
+//   slot 0 = the selected card (0 build, 1 tests, 2 size)
+//   slot 1 = the button held down at press time (-1 none)
+//   slot 2 = the theme (0 dark, 1 light)
+import gfx_fb;
+
+fn width() -> int32 { return 480; }
+fn height() -> int32 { return 320; }
+
+struct Metric {
+  title: string,
+  value: string,
+  note: string,
+  fraction: int32,   // 0..100, the bar
+}
+
+fn metric(i: int32) -> Metric {
+  if i == 0 {
+    return Metric { title: "build", value: "18.4s", note: "llvm, release", fraction: 62 };
+  }
+  if i == 1 {
+    return Metric { title: "tests", value: "48/48", note: "green on 4 backends", fraction: 100 };
+  }
+  return Metric { title: "size", value: "603K", note: "static, no libc", fraction: 38 };
+}
+
+fn bg(theme: int32) -> uint32 {
+  if theme == 1 { return gfx_fb::rgb(247, 248, 252); }
+  return gfx_fb::rgb(18, 20, 28);
+}
+
+fn ink(theme: int32) -> uint32 {
+  if theme == 1 { return gfx_fb::rgb(24, 26, 38); }
+  return gfx_fb::rgb(235, 238, 248);
+}
+
+fn muted(theme: int32) -> uint32 {
+  if theme == 1 { return gfx_fb::rgb(110, 116, 132); }
+  return gfx_fb::rgb(140, 148, 168);
+}
+
+fn card_fill(theme: int32, selected: bool) -> uint32 {
+  if theme == 1 {
+    if selected { return gfx_fb::rgb(226, 236, 255); }
+    return gfx_fb::rgb(255, 255, 255);
+  }
+  if selected { return gfx_fb::rgb(44, 62, 104); }
+  return gfx_fb::rgb(32, 35, 46);
+}
+
+fn accent(i: int32) -> uint32 {
+  if i == 0 { return gfx_fb::rgb(72, 150, 240); }
+  if i == 1 { return gfx_fb::rgb(60, 190, 130); }
+  return gfx_fb::rgb(230, 150, 70);
+}
+
+fn card_x(i: int32) -> int32 { return 16 + i * 152; }
+
+// The whole screen, drawn from scratch on every event.
+fn paint(selected: int32, theme: int32, pressed: int32) {
+  var c = gfx_fb::new_canvas(width(), height());
+  gfx_fb::clear(&mut c, bg(theme));
+
+  // The tab row first: draw_ui paints the Ui background, so it goes down before the rest.
+  var ui = build_ui(selected, theme, pressed);
+  gfx_fb::draw_ui(&mut c, &ui);
+
+  // Header
+  gfx_fb::draw_text(&mut c, "ruu studio", 16, 14, 2, ink(theme));
+  gfx_fb::draw_text(&mut c, "release dashboard", 150, 20, 1, muted(theme));
+  gfx_fb::hline(&mut c, 16, 36, 448, muted(theme));
+
+  // Three cards, each a bar chart and a number
+  var i: int32 = 0;
+  while i < 3 {
+    let m = metric(i);
+    let x = card_x(i);
+    let is_sel = i == selected;
+    gfx_fb::fill_round_rect(&mut c, x, 48, 140, 92, 10, card_fill(theme, is_sel));
+    if is_sel {
+      gfx_fb::stroke_round_rect(&mut c, x, 48, 140, 92, 10, 2, accent(i));
+    }
+    gfx_fb::draw_text(&mut c, m.title, x + 12, 58, 1, muted(theme));
+    gfx_fb::draw_text(&mut c, m.value, x + 12, 74, 3, ink(theme));
+    // the bar: track then fill
+    gfx_fb::fill_round_rect(&mut c, x + 12, 116, 116, 8, 4, gfx_fb::rgb(120, 124, 140));
+    gfx_fb::fill_round_rect(&mut c, x + 12, 116, (m.fraction * 116) / 100, 8, 4, accent(i));
+    i += 1;
+  }
+
+  // Detail panel for the selected card
+  let m = metric(selected);
+  gfx_fb::fill_round_rect(&mut c, 16, 156, 448, 74, 10, card_fill(theme, false));
+  gfx_fb::draw_text(&mut c, "{m.title} - {m.note}", 28, 168, 2, ink(theme));
+  gfx_fb::draw_text(&mut c, "selected card {selected + 1} of 3", 28, 196, 1, muted(theme));
+  gfx_fb::draw_text(&mut c, "click a card or a tab below", 28, 210, 1, muted(theme));
+
+  // Sparkline: a deterministic wave, so the frame is the same every run
+  var px: int32 = 0;
+  while px < 448 {
+    let y = 258 + ((px * px) / 260) % 22 - 11;
+    gfx_fb::vline(&mut c, 16 + px, y, 6, accent(selected));
+    px += 2;
+  }
+
+  gfx_fb::draw_text(&mut c, "wasm + html, every pixel from Ruu", 16, 306, 1, muted(theme));
+}
+
+fn build_ui(selected: int32, theme: int32, pressed: int32) -> gfx_fb::Ui {
+  var ui = gfx_fb::new_ui(bg(theme));
+  gfx_fb::add_button(&mut ui, 16, 280, 84, 22, "build", accent(0));
+  gfx_fb::add_button(&mut ui, 108, 280, 84, 22, "tests", accent(1));
+  gfx_fb::add_button(&mut ui, 200, 280, 84, 22, "size", accent(2));
+  gfx_fb::add_button(&mut ui, 292, 280, 84, 22, "theme", muted(theme));
+  ui.pressed = pressed;
+  return ui;
+}
+
+fn main() {
+  wasm::state_set_i(0, 0);
+  wasm::state_set_i(1, -1);
+  wasm::state_set_i(2, 0);
+  paint(0, 0, -1);
+}
+
+// A card click, by hand: the cards are drawn, not widgets.
+fn card_at(x: int32, y: int32) -> int32 {
+  if y < 48 || y > 140 { return -1; }
+  var i: int32 = 0;
+  while i < 3 {
+    let cx = card_x(i);
+    if x >= cx && x < cx + 140 { return i; }
+    i += 1;
+  }
+  return -1;
+}
+
+fn repaint() {
+  paint(wasm::state_i(0) as int32, wasm::state_i(2) as int32, wasm::state_i(1) as int32);
+}
+
+export fn pointer_down(x: int32, y: int32) {
+  let card = card_at(x, y);
+  if card >= 0 {
+    wasm::state_set_i(0, card as int64);
+    wasm::state_set_i(1, -1);
+  } else {
+    var ui = build_ui(wasm::state_i(0) as int32, wasm::state_i(2) as int32, -1);
+    gfx_fb::pointer_down(&mut ui, x, y);
+    wasm::state_set_i(1, ui.pressed as int64);
+  }
+  repaint();
+}
+
+export fn pointer_move(x: int32, y: int32) {
+  let held = wasm::state_i(1) as int32;
+  if held >= 0 {
+    var ui = build_ui(wasm::state_i(0) as int32, wasm::state_i(2) as int32, held);
+    gfx_fb::pointer_move(&mut ui, x, y);
+    repaint();
+  }
+}
+
+export fn pointer_up(x: int32, y: int32) {
+  let card = card_at(x, y);
+  if card >= 0 {
+    wasm::state_set_i(0, card as int64);
+  } else {
+    var ui = build_ui(wasm::state_i(0) as int32, wasm::state_i(2) as int32, wasm::state_i(1) as int32);
+    let hit = gfx_fb::pointer_up(&mut ui, x, y);
+    if hit >= 0 && hit <= 2 {
+      wasm::state_set_i(0, hit as int64);
+    }
+    if hit == 3 {
+      let next = 1 - (wasm::state_i(2) as int32);
+      wasm::state_set_i(2, next as int64);
+    }
+  }
+  wasm::state_set_i(1, -1);
+  repaint();
+}
