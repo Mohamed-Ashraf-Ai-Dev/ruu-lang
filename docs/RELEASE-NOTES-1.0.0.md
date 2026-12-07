@@ -56,10 +56,10 @@ and release are not comparable. A flat per-redraw figure is not a zero claim: a 
 quotes the live totals as well.
 
 What is fixed and what is not: the ten allocation shapes the leak check covers are freed on both
-native and wasm, at 0 B per iteration. The page is not zero. A `Vec` passed to a callback or a
-method that the freeing rule does not cover still leaks, and so do the web page's own wasm
-allocations (`docs/STABILITY.md`, "Native and wasm free every allocation shape the leak check
-measures").
+native and wasm, measured at 0 B per iteration, against a gate that fails a freed shape above 8 B per
+iteration. The page is not zero. A `Vec` passed to a callback or a method that the freeing rule does
+not cover still leaks, and so do the web page's own wasm allocations (`docs/STABILITY.md`, "Native and
+wasm free every allocation shape the leak check measures").
 
 ### Memory: a struct literal returned from a function keeps its fields
 
@@ -170,3 +170,8 @@ the row above counts the calls that answered, not the calls that exist.
 
 The leak figures above come from `tools/leak`; `tools/leak/README.md` says what each shim can and
 cannot see, including the two settings without which a site total is wrong.
+
+`tests/leak_zero.test.js` (three tests) and `tests/wasm_leak.test.js` (one test) skip silently when
+`RUU_ZIG` is not set, so a hand reproduction without it shows four skips and a green file that
+measured nothing. CI sets `RUU_ZIG` on the `test` job's two test steps, "Test (wasm suites, serial
+lane)" and "Test (everything else)".

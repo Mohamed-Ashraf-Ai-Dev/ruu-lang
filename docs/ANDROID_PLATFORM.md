@@ -928,7 +928,10 @@ why the touch path's `chan_evt.txt` cursor is left alone.
 `router::exit()` calls the wrapper's `finish` service, so the app closes itself from Ruu instead of
 leaving a back press that lands on an empty stack and does nothing. Host: `tests/router_stack.test.js`
 and `tests/lifecycle/router_stack.ruu`. Device: the script presses back (pop, `boot` unchanged),
-presses back on an empty stack (`exit=1`), and checks the process is gone.
+presses back on an empty stack (`exit=1`), and checks that the activity has left the activity record,
+not that the process is gone: Android keeps a finished app's process as an empty one. The `finish`
+service has the stronger device proof, `tools/device-tests-bridge.sh` calling it through a channel
+probe with a positive control, the app in front before the close and gone after.
 
 ### Deep links
 
