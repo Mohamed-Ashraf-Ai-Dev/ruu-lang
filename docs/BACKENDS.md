@@ -134,9 +134,12 @@ package manager:
     curl -sL -o zig.tar.xz https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
     tar xf zig.tar.xz        # about 55 MB
 
-The backend looks for `zig` in this order: `$RUU_ZIG`, the `PATH`, then
-`/tmp/tc/zig-x86_64-linux-0.17.1/zig`. `ruu backends` and `ruu build` both report honestly
-when none of them exists.
+The backend looks for `zig` in this order: `$RUU_ZIG`, then `<dir>/zig` in every directory on
+the `PATH`, then `<repo>/zig/zig` in a checkout or `<install>/zig/zig` in a standalone
+distribution (a zig distribution unpacked beside `lib/`). There is no other fallback: unpacking
+zig at `/tmp/tc/zig-x86_64-linux-0.17.1/` does not make it found unless you point `RUU_ZIG` at it
+or put it on the `PATH` (docs/INSTALL.md has the three ways). `ruu backends` and `ruu build` both
+report honestly when none of them exists.
 
 ### What it accepts
 

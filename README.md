@@ -13,28 +13,29 @@ to produce the output printed under it.
 
 ## Install
 
-Ruu is distributed from this repository's GitHub releases, not from the npm registry. The
-standalone tarball needs nothing installed: no Node.js, no npm. It carries its own Node.js
-runtime. Download `ruu-lang-1.0.0-<platform>.tar.gz`, unpack it anywhere and call its
-`bin/ruu` (or put that `bin/` on your PATH); `SHA256SUMS.txt` on the release covers every
-artifact. See docs/DISTRIBUTION.md for the layout and the zig setup that
-`--backend=llvm` and `--backend=wasm` need.
+Ruu is distributed from this repository, not from the npm registry. The standalone tarball needs
+nothing installed: no Node.js, no npm. It carries its own Node.js runtime. A release attaches one
+per platform, `ruu-lang-1.0.0-<platform>.tar.gz`, with `SHA256SUMS.txt` beside it; the `v1.0.0`
+tag in this repository has no release assets attached yet, so until it does, `node
+tools/dist.mjs --platforms=linux-x64 --out=dist` builds the same tarball from a checkout. Unpack
+it anywhere and call its `bin/ruu`, or put that `bin/` on your PATH. **[docs/INSTALL.md](docs/INSTALL.md)
+is the installation page**: all three paths, the zig setup that `--backend=llvm` and
+`--backend=wasm` need, and the messages a broken install prints.
 
     $ tar -xzf ruu-lang-1.0.0-linux-x64.tar.gz
     $ ruu-lang-1.0.0-linux-x64/bin/ruu --version
     ruu 1.0.0 (build 1.0.0-<short sha>)
 
-On a machine that already has Node.js 20 or newer, the package tarball works too:
-`npm i -g ./ruu-lang-1.0.0.tgz`. Either way `ruu` is the only executable, and it works
-from any directory once installed: the standard library, the examples and the docs are
-found relative to the installed package, not to your working directory. The package is
-marked `private`, so `npm publish` refuses to run on it.
-
-From a release tarball, downloaded from the releases page:
+On a machine that already has Node.js 20 or newer, the package tarball works too. Build it with
+`npm pack`, then install it:
 
     $ npm i -g ./ruu-lang-1.0.0.tgz
     $ ruu --version
     ruu 1.0.0 (build 1.0.0-<short sha>)
+
+Either way `ruu` is the only executable, and it works from any directory once installed: the
+standard library, the examples and the docs are found relative to the installed package, not to
+your working directory. The package is marked `private`, so `npm publish` refuses to run on it.
 
 From a checkout of this repository:
 

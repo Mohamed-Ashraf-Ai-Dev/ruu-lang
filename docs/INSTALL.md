@@ -1,0 +1,257 @@
+# Install Ruu
+
+Created by Mohamed Ashraf. https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang
+
+This page takes a machine that has never seen Ruu to a working `ruu` command, and then to a program
+that runs. Every transcript on it was run on the machine described in the next section; the
+versions and paths in them are that machine's.
+
+## What you need
+
+| You want to | You need |
+|---|---|
+| check, run, test and build `--backend=js` | Node.js 20 or newer, or nothing at all if you use the standalone distribution |
+| build `--backend=llvm` or `--backend=wasm` | the same, plus a zig distribution (0.17.1), see [Native and WebAssembly builds](#native-and-webassembly-builds) |
+| build an APK | the same as native, plus the vendored C archives (docs/ANDROID_PLATFORM.md) |
+
+There is no package manager to configure, no build step and no network access at compile time. The
+compiler is JavaScript, and `bin/ruu.js` is the whole command line.
+
+What was checked here: Linux x86_64, Node.js 22.23.5, zig 0.17.1. macOS and Windows are untested
+in this tree (docs/STABILITY.md says why, and what would have to change).
+
+## Path 1: the standalone distribution (no Node.js needed)
+
+A standalone tarball carries its own Node.js runtime, the `ruu` package, and a launcher. Nothing
+is installed system-wide.
+
+The release workflow attaches one per platform to a GitHub release, as
+`ruu-lang-<version>-<platform>.tar.gz` with a `SHA256SUMS.txt` beside it. Check what a release
+actually carries before you quote a download: the `v1.0.0` tag exists in this repository, and as
+of this page no release assets are attached to it, so the release download is not available yet.
+Until it is, build the same tarball from a checkout:
+
+```sh
+git clone --branch v1.0.0 https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang
+cd ruu-lang
+node tools/dist.mjs --platforms=linux-x64 --out=dist
+```
+
+```console
+$ node tools/dist.mjs --platforms=linux-x64 --out=dist
+ruu-lang-1.0.0-linux-x64.tar.gz  64.4 MB
+SHA256SUMS.txt written for 1 artifact(s) in dist
+```
+
+`--platforms` takes `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`, `win-x64`, or
+`all`. Each Node.js distribution it downloads is checked against the `SHASUMS256.txt` published
+next to it on nodejs.org before it is unpacked.
+
+Then unpack it and check it, from the directory that holds both files:
+
+```sh
+cd dist
+sha256sum -c SHA256SUMS.txt
+tar xzf ruu-lang-1.0.0-linux-x64.tar.gz
+cd ruu-lang-1.0.0-linux-x64
+bin/ruu --version
+bin/ruu run lib/examples/fib.ruu
+```
+
+```console
+$ sha256sum -c SHA256SUMS.txt
+ruu-lang-1.0.0-linux-x64.tar.gz: OK
+$ bin/ruu --version
+ruu 1.0.0 (build 1.0.0-235a777)
+$ bin/ruu run lib/examples/fib.ruu
+55
+2880067194370816120
+```
+
+That run had no `node` on `PATH` at all (`env -i PATH=/nonexistent HOME=/tmp bin/ruu ...`): the
+launcher runs the runtime in `runtime/`, so nothing else has to be installed. Put `bin/` on your
+`PATH` if you want `ruu` on its own:
+
+```sh
+export PATH="$PWD/bin:$PATH"
+ruu --version
+```
+
+The layout of that directory, from `INSTALL.txt` inside it:
+
+```text
+bin/ruu, bin/ruu.cmd   launchers (use the one your shell understands)
+runtime/               the Node.js runtime the launchers run (nothing is installed system-wide)
+lib/                   the ruu package: the compiler, the standard library, docs and examples
+```
+
+## Path 2: from a checkout (Node.js only)
+
+This is the shortest path if you already have Node.js 20 or newer, and it is the one to use if you
+want to read or change the compiler.
+
+```sh
+git clone --branch v1.0.0 https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang
+cd ruu-lang
+node bin/ruu.js --version
+node bin/ruu.js run examples/fib.ruu
+node bin/ruu.js test examples/shapes.ruu
+node bin/ruu.js build examples/fib.ruu --out=build
+node build/program.mjs
+```
+
+```console
+$ node bin/ruu.js --version
+ruu 1.0.0 (build 1.0.0-235a777)
+$ node bin/ruu.js run examples/fib.ruu
+55
+2880067194370816120
+$ node bin/ruu.js test examples/shapes.ruu
+ok   test_areas
+1 passed, 0 failed
+$ node bin/ruu.js build examples/fib.ruu --out=build
+program.mjs imports ./ruu-runtime.mjs from the same directory
+run it with: node build/program.mjs
+$ node build/program.mjs
+55
+2880067194370816120
+```
+
+`node bin/ruu.js` and an installed `ruu` are the same program; use whichever is shorter for you.
+
+## Path 3: install the package tarball
+
+The package is `private` in `package.json`, so `npm publish` refuses to run on it and there is
+nothing to download from the npm registry. You can still pack and install it locally, which is
+what a checkout gives you with one more step:
+
+```sh
+cd ruu-lang
+npm pack --pack-destination /tmp/pk
+npm i -g --prefix /tmp/prefix /tmp/pk/ruu-lang-1.0.0.tgz
+export PATH="/tmp/prefix/bin:$PATH"
+cd /tmp && ruu --version
+```
+
+```console
+$ npm pack --pack-destination /tmp/pk
+ruu-lang-1.0.0.tgz
+$ npm i -g --prefix /tmp/prefix /tmp/pk/ruu-lang-1.0.0.tgz
+added 1 package in 3s
+$ cd /tmp && ruu --version
+ruu 1.0.0 (build 1.0.0-235a777)
+$ ruu run /tmp/prefix/lib/node_modules/ruu-lang/examples/fib.ruu
+55
+2880067194370816120
+```
+
+The package is self-locating: the standard library, the docs and the examples are found next to
+the installed `lib/`, not next to your working directory, which is why `ruu` works from `/tmp`.
+`npm rm -g --prefix /tmp/prefix ruu-lang` removes it again.
+
+## Native and WebAssembly builds
+
+`--backend=llvm` and `--backend=wasm` compile through the `clang`, `zig cc` and `wasm-ld` inside a
+zig distribution. One download, no package manager:
+
+```sh
+mkdir -p /tmp/tc && cd /tmp/tc
+curl -sLO https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+tar xf zig-x86_64-linux-0.17.1.tar.xz
+./zig-x86_64-linux-0.17.1/zig version
+```
+
+```console
+$ ./zig-x86_64-linux-0.17.1/zig version
+0.17.1
+```
+
+The compiler looks for zig in this order, and stops at the first one that runs:
+
+1. `$RUU_ZIG`, when it is set;
+2. every directory on `PATH`, as `<dir>/zig` (and `<dir>/zig.exe` on Windows);
+3. `<repo>/zig/zig` in a checkout, or `<install>/zig/zig` in a standalone distribution (that is,
+   a zig distribution unpacked next to `lib/`, or next to the unpacked `zig/` directory itself).
+
+There is no other fallback: a zig distribution unpacked at `/tmp/tc/zig-x86_64-linux-0.17.1/` is
+found only if you point `RUU_ZIG` at it or put it on `PATH`. Point at it:
+
+```sh
+export RUU_ZIG=/tmp/tc/zig-x86_64-linux-0.17.1/zig
+node bin/ruu.js backends
+```
+
+```console
+$ node bin/ruu.js backends
+interpreted  works              ready
+js           works              ready
+llvm         works              ready
+wasm         works              ready
+```
+
+Without zig the same command reports the two native backends honestly rather than failing:
+
+```console
+$ node bin/ruu.js backends
+interpreted  works              ready
+js           works              ready
+llvm         works              unavailable: zig cc not found (set RUU_ZIG, put zig on the PATH, or see docs/BACKENDS.md for the download)
+wasm         works              unavailable: zig cc not found (set RUU_ZIG, put zig on the PATH, or see docs/BACKENDS.md for the download)
+```
+
+Then a native binary and a WebAssembly module:
+
+```sh
+node bin/ruu.js build examples/fib.ruu --backend=llvm --out=native
+./native/program
+node bin/ruu.js build examples/fib.ruu --backend=wasm --out=wasm
+node wasm/program.mjs
+```
+
+```console
+$ node bin/ruu.js build examples/fib.ruu --backend=llvm --out=native
+wrote native/program
+program is a native executable for this machine; program.ll is the LLVM IR it was built from
+run it with: native/program
+$ ./native/program
+55
+2880067194370816120
+$ node bin/ruu.js build examples/fib.ruu --backend=wasm --out=wasm
+wrote wasm/program.mjs
+program.mjs runs program.wasm on node:wasi (node 20+); stdout, stderr and the exit code pass through
+run it with: node wasm/program.mjs
+$ node wasm/program.mjs
+55
+2880067194370816120
+```
+
+Those two builds took 0.4 s and 2.9 s on the machine this page was checked on.
+
+## Check the installation
+
+Four commands, four answers. If they all behave, the installation is good:
+
+| Command | What it proves |
+|---|---|
+| `ruu --version` | the launcher, the package and the runtime agree: `ruu 1.0.0 (build 1.0.0-235a777)` |
+| `ruu run lib/examples/fib.ruu` | the front end, the IR, the optimizer and the interpreter work |
+| `ruu build lib/examples/fib.ruu --out=out && node out/program.mjs` | the js backend works and produces a program that runs on its own |
+| `ruu backends` | which backends this machine can actually run, and why the others cannot |
+
+## Troubleshooting
+
+| Message | What it means | Fix |
+|---|---|---|
+| `unavailable: zig cc not found (set RUU_ZIG, put zig on the PATH, or see docs/BACKENDS.md for the download)` | no zig was found, so `llvm` and `wasm` cannot assemble anything. Nothing else is affected | set `RUU_ZIG`, or put zig on `PATH` |
+| `RUU_ZIG is set to '<path>', and no zig ran there: fix that path, put zig on the PATH, or see docs/BACKENDS.md for the download` | `$RUU_ZIG` names something that is not a working zig binary | point it at `.../zig-<platform>/zig`, not at the directory |
+| `ruu: unknown option --nope` and exit status 2 | the command line was wrong, not the program | see `ruu` with no arguments for the flag list |
+| `error[E-MAIN]: program has no 'main' function` | `run`, `test` and `build` need an entry point; `check` does not | add `fn main() { }`, or run `check` instead |
+| `error[E0401]: cannot read module file <path>: ENOENT` | the path given to `ruu` does not exist, or an `import` names a file that is not there | fix the path; imports resolve next to the entry file first, then next to the importing file |
+| `npm error code EACCES` on `npm i -g` | a global prefix you cannot write to | use `--prefix` somewhere you own, as in path 3 |
+
+## What an installation does not include
+
+No editor extension, no debugger, no package registry, and no incremental compilation: every
+`check`, `run` and `build` re-reads and re-checks the whole program. `ruu lsp` is a language server
+an editor can be pointed at. docs/STABILITY.md is the full list of what is missing and what is
+experimental, and it is the page to read before you rely on a feature.
