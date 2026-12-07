@@ -320,8 +320,22 @@ which would hand it every secret in the environment.
 never zero. It is the machine's count, not the share this process may use: the native builds
 read `/sys/devices/system/cpu/online` and fall back to `sysconf`, which a container's cpu quota
 does not change, while the interpreter and the js backend answer Node's parallelism, which does
-honor an affinity mask. Clamp it when a program needs a hard bound. A wasm build answers 1: a
+honor an affinity mask, so a cpu-limited container can give two different numbers. That is a
+limitation of the answer, not a bug to paper over: the native side could read its affinity mask,
+but the Android freestanding audit has no `cpu_set_t` in its declaration block, so making the
+two agree is a change of its own. A wasm build answers 1: a
 module without shared memory runs on one core.
+
+None of the four needs a capability, and the reason is the same for each: they answer a fact
+about the process or the machine, never text someone handed to the program. `os::cwd` and
+`os::home_dir` return a path, not the contents of anything, and `fs::` is confined to the
+directory `cwd` names, so a path to the home directory opens no file. `os::home_dir` reads
+exactly one well-known variable and answers one path, which is a bounded disclosure;
+`os::env`, which is gated, hands over the whole table and with it whatever secrets are in it.
+`os::cpu_count` and `os::monotonic_ms` say nothing about the person at all, the same class as
+`os::platform` and `time::now_millis`. So a program gets all four with no `--cap` at all, and
+`tests/os_platform.test.js` runs it both ways: the same answers with `--cap=args,env` and with
+no capability granted, while `os::env` in the same file is `os::denied` without its grant.
 
 `monotonic_ms()` gives milliseconds from an arbitrary fixed point, for measuring an interval:
 `time::now_millis` is the wall clock and can jump, and this one never goes backwards. The point

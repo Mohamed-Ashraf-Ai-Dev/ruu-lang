@@ -90,6 +90,48 @@ function onlineCpus() {
   return total;
 }
 
+// The capability boundary, asserted from both sides: the four answer with no grant at all and
+// are unchanged by one, and the call next door that reads the same environment table is
+// os::denied without --cap=env. A capability nothing can deny is not a capability, so the
+// denied side is here too.
+const ENVPROG = `
+fn main() {
+  print("env [" + (os::env("HOME") ?? "none") + "]");
+}
+`;
+
+// The clock line is a measurement, so it is the one line two runs cannot share; everything else
+// must be byte-identical.
+const stable = (out) => out.split('\n').map((l) => (l.startsWith('mono delta ') ? 'mono delta <n>' : l)).join('\n');
+
+test('the four need no capability, and a grant changes nothing', () => {
+  const bare = run([process.execPath, BIN, 'run', src], withHome);
+  assert.equal(bare.status, 0, bare.stderr);
+  const granted = run([process.execPath, BIN, 'run', '--cap=args,env', src], withHome);
+  assert.equal(granted.status, 0, granted.stderr);
+  assert.equal(stable(granted.stdout), stable(bare.stdout), 'interpreter: --cap=args,env changed an os:: answer');
+  for (const [dir, extra] of [[join(root, 'js-bare'), []], [join(root, 'js-cap'), ['--cap=args,env']]]) {
+    const b = run([process.execPath, BIN, 'build', ...extra, `--out=${dir}`, src], withHome);
+    assert.equal(b.status, 0, b.stderr);
+    const r = run([process.execPath, join(dir, 'program.mjs')], withHome);
+    assert.equal(stable(r.stdout), stable(bare.stdout), `js (${extra.join(' ') || 'no grant'}) disagrees with the interpreter`);
+  }
+});
+
+test('os::home_dir needs no env grant while os::env does', () => {
+  const f = join(work, 'env.ruu');
+  writeFileSync(f, ENVPROG);
+  const granted = run([process.execPath, BIN, 'run', '--cap=env', f], withHome);
+  assert.equal(granted.status, 0, granted.stderr);
+  assert.equal(granted.stdout, `env [${home}]\n`);
+  const denied = run([process.execPath, BIN, 'run', f], withHome);
+  assert.notEqual(denied.status, 0, 'os::env without the grant must not be a success');
+  assert.match(denied.stdout + denied.stderr, /os::denied/);
+  // and the same program's os::home_dir answer, in the run that was denied the environment
+  const still = run([process.execPath, BIN, 'run', src], withHome);
+  assert.match(still.stdout, new RegExp(`^home \\[${home}\\]$`, 'm'), 'home_dir must survive the missing env grant');
+});
+
 test('the interpreter: cwd is where the program runs, home is the variable, the clock moves', () => {
   answers(run([process.execPath, BIN, 'run', src], withHome), 'interpreter', {
     cwd: `cwd ok [${workReal}]`,

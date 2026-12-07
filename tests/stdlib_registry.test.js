@@ -1,6 +1,7 @@
 // The registry contract, the Result shape, decimals and rounding.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createRegistry, MODULES, implTable } from '../std/registry.js';
 import { SIGNATURES, STD_TYPES } from '../std/signatures.js';
 import { PRELUDE } from '../std/prelude.js';
@@ -47,6 +48,21 @@ test('MODULES lists every module file and each one registers functions', () => {
   // it adds no native; its one native, net::_fetch_raw, is internal and counted apart above.
   // +4 in build 53: os::cwd, os::home_dir, os::cpu_count and os::monotonic_ms (tests/os_platform.test.js).
   assert.equal(names.length, 372, `expected the 372 documented functions, got ${names.length}`);
+  // The rule, read out of the doc rather than kept here: every module docs/STDLIB.md's tally
+  // names must register functions under its own prefix, and the per-module numbers it gives must
+  // add up to the total this file pins. A module added to the library without a line in the doc,
+  // or a doc that drifts from the registry, fails here; the hand list below stays as the shorter
+  // check that these particular names are spelled the way the doc spells them.
+  const doc = readFileSync(new URL('../docs/STDLIB.md', import.meta.url), 'utf8');
+  const tally = /(\d+) functions in total across (\d+) modules \(([^)]+)\)/.exec(doc);
+  assert.ok(tally, 'docs/STDLIB.md must state the tally');
+  const per = tally[3].split(',').map((x) => x.trim().split(/\s+/));
+  assert.equal(Number(tally[1]), names.length, 'the doc\'s total');
+  assert.equal(Number(tally[2]), per.length, 'the doc\'s module count');
+  assert.equal(per.reduce((a, [, n]) => a + Number(n), 0), names.length, 'the doc\'s per-module counts');
+  for (const [mod] of per) {
+    assert.ok(names.some((n) => n.startsWith(`${mod}::`)), `docs/STDLIB.md names ${mod}, but nothing registers ${mod}::`);
+  }
   for (const prefix of ['core::', 'collections::', 'math::', 'string::', 'io::', 'fs::', 'time::', 'json::', 'binary::', 'testing::', 'img::', 'text::', 'sql::', 'process::', 'ffi::', 'float::', 'path::', 'rand::', 'os::']) {
     assert.ok(names.some((n) => n.startsWith(prefix)), `no functions registered for ${prefix}`);
   }
