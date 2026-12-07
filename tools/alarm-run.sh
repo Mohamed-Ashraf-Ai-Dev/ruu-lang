@@ -87,6 +87,18 @@ cam_file_check() {
 # camera_verdict <event> <camera_back> <file_check> : PASS | FAIL <reason> | UNPROVEN <reason>.
 camera_verdict() {
   local ev=$1 cam=$2 fc=$3 rest path bytes
+  # With no camera device there is nothing to exercise. Whatever the camera app answers on such an
+  # image - a cancel, a failure, a timeout, or even a file - the run cannot say whether the product
+  # works, so it is UNPROVEN. A negative control that passes is a broken gate, and one that fails
+  # is a red nobody can use.
+  if [ "$cam" = none ]; then
+    case "$ev" in
+      *"cam /"*)        printf '%s' "UNPROVEN the emulator was started with -camera-back none, yet an outcome arrived ($ev): nothing about the capture path can be concluded from this image"; return ;;
+      *"cam canceled"*) printf '%s' "UNPROVEN the emulator was started with -camera-back none: the camera app came back canceled, which is this image's limit, not the product's"; return ;;
+      *"cam failed "*)  printf '%s' "UNPROVEN the emulator was started with -camera-back none: the camera app reported '${ev##*cam failed }', which is this image's limit, not the product's"; return ;;
+      *)                printf '%s' "UNPROVEN the emulator was started with -camera-back none, so no capture was possible"; return ;;
+    esac
+  fi
   case "$ev" in
     *no_camera_app*)
       printf '%s' "UNPROVEN this image has no camera app, so the capture path was not exercised (the call said so)"; return ;;
@@ -146,6 +158,9 @@ camera_selftest() {
   cam_case "a camera failure"    "alarmdemo camera_event=cam failed io"  emulated -               FAIL
   cam_case "no event, camera on" "alarmdemo camera_event=timeout"        emulated -               FAIL
   cam_case "no event, no camera" "alarmdemo camera_event=timeout"        none     -               UNPROVEN
+  cam_case "a cancel, no camera" "alarmdemo camera_event=cam canceled"   none     -               UNPROVEN
+  cam_case "a failure, no camera" "alarmdemo camera_event=cam failed io" none     -               UNPROVEN
+  cam_case "a photo, no camera"  "alarmdemo camera_event=cam $j 41234"   none     ok:640x480      UNPROVEN
   cam_case "no camera app"       "alarmdemo camera error=channel::camcap no_camera_app" emulated - UNPROVEN
   cam_case "nothing at all"      ""                                      unset    -               FAIL
   [ "$bad" -eq 0 ] || return 1
@@ -414,8 +429,31 @@ cam_confirm() {
   adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 )) >/dev/null 2>&1 || true
 }
 
+# cam_state <tag> : what the app's own directories and the media store hold, printed and returned.
+# "A cancelled capture leaves nothing in the gallery" is the reason this path is a FileProvider
+# rather than an IS_PENDING=0 insert, so it is measured here rather than asserted: the cache
+# directory the provider hands out, the app's own files directory, and the number of rows in the
+# media store's images table.
+cam_state() {
+  local tag=$1 cache files media
+  cache=$(adb shell run-as "$PKG" ls -A cache/ruu-capture 2>/dev/null | tr -d '\r' | tr '\n' ' ')
+  files=$(adb shell run-as "$PKG" ls -A files 2>/dev/null | tr -d '\r' | tr '\n' ' ')
+  media=$(adb shell content query --uri content://media/external/images/media --projection _id 2>/dev/null | tr -d '\r' | grep -c '_id=' || true)
+  say "camera: app state $tag cache=[${cache}] files=[${files}] media_rows=${media}"
+  printf '%s' "${cache}|${files}|${media}"
+}
+
 say "== camera"
 say "camera: this emulator was started with -camera-back $CAM_BACK"
+# No camera app at all: a real case, not a simulation. The packages are disabled, so the capture
+# call has nothing to resolve and must answer no_camera_app rather than hang or pass.
+if [ "${ALARM_CAM_APP_ABSENT:-}" = 1 ]; then
+  say "camera: ALARM_CAM_APP_ABSENT=1, disabling the camera packages so the capture call has no app"
+  for p in com.android.camera2 com.android.camera com.google.android.GoogleCamera; do
+    adb shell pm disable-user --user 0 "$p" >/dev/null 2>&1 || true
+  done
+  say "camera: disabled packages now: $(adb shell pm list packages -d 2>/dev/null | tr -d '\r' | tr '\n' ' ')"
+fi
 adb logcat -c >/dev/null 2>&1 || true
 adb shell "run-as $PKG sh -c 'mkdir -p files; echo camera > files/alarmdemo_mode.txt'" >/dev/null 2>&1 || true
 # The share step leaves its chooser on top of the app's task, and the app's activity record stays in
@@ -469,6 +507,7 @@ case "$launched" in
     esac
     say "camera: the camera app is in front: $act"
     sleep 2
+    cam_before=$(cam_state before)
     cam_shutter
     i=0
     ev=""
@@ -476,10 +515,30 @@ case "$launched" in
     while [ "$i" -lt 60 ]; do
       ev=$(adb logcat -d -s ruu:I 2>/dev/null | grep -F 'alarmdemo camera_event=' | tail -1)
       [ -n "$ev" ] && break
-      if [ "$i" -ge 10 ] && [ -z "$confirmed" ]; then confirmed=1; cam_confirm; fi
+      if [ "${ALARM_CAM_CANCEL:-}" = 1 ]; then
+        # The cancel path: the photo is in the camera app's review screen and BACK is pressed, which
+        # is what a person does when they change their mind. This run is dispatched to see the
+        # refusal and the cleanliness of the app's directories afterwards, so the verdict is
+        # expected to be FAIL - a cancel is not a photo - and the log says so before it fails.
+        if [ -z "$confirmed" ] && [ "$i" -ge 4 ]; then
+          confirmed=1
+          say "camera: cancel mode - pressing BACK on the camera app to cancel the capture"
+          adb shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
+        fi
+      elif [ "$i" -ge 10 ] && [ -z "$confirmed" ]; then confirmed=1; cam_confirm; fi
       sleep 2
       i=$((i + 2))
     done
+    # Whatever happened, what the app left behind is measured before the verdict is read.
+    cam_after=$(cam_state after)
+    before_cache=${cam_before%%|*}; after_cache=${cam_after%%|*}
+    after_files=${cam_after#*|}; after_files=${after_files%%|*}
+    before_media=${cam_before##*|}; after_media=${cam_after##*|}
+    case "$after_files" in
+      *shot.jpg*) shot_left=yes ;;
+      *) shot_left=no ;;
+    esac
+    say "camera: leftovers after the capture attempt: cache_entries_before=$(printf '%s' "$before_cache" | wc -w) cache_entries_after=$(printf '%s' "$after_cache" | wc -w) shot_in_files=$shot_left media_rows_before=${before_media} media_rows_after=${after_media}"
     if [ -n "${ALARM_CAM_FORCE_EVENT:-}" ]; then
       ev="alarmdemo camera_event=${ALARM_CAM_FORCE_EVENT}"
       say "camera: SIMULATED outcome from ALARM_CAM_FORCE_EVENT (test hook, not a device result): '$ev'"
@@ -492,6 +551,9 @@ case "$launched" in
         say "camera: file check on the device: $fc" ;;
     esac
     v=$(camera_verdict "$ev" "$CAM_BACK" "$fc")
+    if [ "${ALARM_CAM_CANCEL:-}" = 1 ]; then
+      say "camera: cancel mode - this run was dispatched to see the refusal below, and it is the result, not a regression"
+    fi
     say "camera: $v"
     CAM_VERDICT=${v%% *}
     case "$CAM_VERDICT" in

@@ -58,6 +58,29 @@ on:
           - emulated
           - none
         default: emulated
+      camera_mode:
+        description: >-
+          What the camera stage does once the camera app is in front. shutter takes the photo and
+          asserts the file. cancel presses BACK on the review screen, which is what a person does
+          when they change their mind: the stage must then refuse (a cancel is not a photo), and it
+          reports what the app left behind - the provider's cache directory, the app's files
+          directory and the media store's row count - because "a cancelled capture leaves nothing
+          in the gallery" is the reason this path is a FileProvider, not an IS_PENDING=0 insert.
+        type: choice
+        options:
+          - shutter
+          - cancel
+        default: shutter
+      camera_app:
+        description: >-
+          present (default) or absent. absent disables the camera packages before the capture, so
+          the call has nothing to resolve: the program must answer no_camera_app and the stage must
+          record UNPROVEN. It is a real case, not the camera_force_event simulation.
+        type: choice
+        options:
+          - present
+          - absent
+        default: present
       camera_force_event:
         description: >-
           Test hook for the refusal, not a device result: replay this outcome instead of the
@@ -282,6 +305,8 @@ jobs:
           # "alarmdemo camera_event=1 cam canceled" and the stage passed. One variable, four runs.
           EMU_CAMERA_BACK: ${{ inputs.camera_back || 'emulated' }}
           ALARM_CAM_FORCE_EVENT: ${{ inputs.camera_force_event }}
+          ALARM_CAM_CANCEL: ${{ inputs.camera_mode == 'cancel' && '1' || '' }}
+          ALARM_CAM_APP_ABSENT: ${{ inputs.camera_app == 'absent' && '1' || '' }}
           EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back ${{ inputs.camera_back || 'emulated' }}
         run: |
           bash .github/ci/emu-boot.sh
