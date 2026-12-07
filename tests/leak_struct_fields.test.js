@@ -101,6 +101,21 @@ test('the free path is taken for a literal field and a Vec path, and refused for
   }
 });
 
+// A Vec local whose element type is not a scalar: the 24-byte header is one allocation with no
+// elements in it, so the element type cannot decide whether it may be freed. Before e1fbb22 the
+// scope-exit gate asked `vecOfScalar(element) && isFreshVecInit(init)` and this shape leaked one
+// block of 24 B per iteration; the fixture is a `Vec<Point>` local that is only read, which is the
+// shape the old gate missed. The control is the live-block counter, not an IR count: with the free
+// taken the counter is flat, and with it removed the fixture adds exactly 1.00 block / 24.00 B per
+// iteration, so this test goes red for the leak and not for a changed number of call sites.
+test('a non-scalar Vec local frees its own block at scope end', { timeout: 600000 }, () => {
+  requireToolchain();
+  const so = shim();
+  const got = perIteration('vec_struct_local', so);
+  assert.equal(got.blocks.toFixed(2), '0.00', `blocks per iteration ${got.blocks}: the header of a fresh Vec<Point> local is not being freed`);
+  assert.equal(got.bytes.toFixed(2), '0.00', `bytes per iteration ${got.bytes}: the header of a fresh Vec<Point> local is not being freed`);
+});
+
 // And the caller must not be cloning the block it just proved fresh: the clone is what made the
 // leak two blocks instead of one.
 test('a proven-fresh call result is taken, not cloned', { timeout: 600000 }, () => {
