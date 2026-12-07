@@ -6507,7 +6507,13 @@ FnGen.prototype.exprInner = function (e) {
       const liveName = !!slot && (!localSlot || localSlot.captured);
       if (slot) {
         if(slot.ready){const ready=this.reg(),ok=this.block(),bad=this.block();this.ins(`  ${ready} = load i1, ptr ${slot.ready}`);this.ins(`  br i1 ${ready}, label %${ok}, label %${bad}`);this.terminated=true;this.startBlock(bad);this.ins(`  call void @ruu_rt_trap(ptr ${this.loc(e)}, ptr ${this.g.stringGlobal('init')}, ptr ${this.g.stringGlobal(`module var '${name}' read before initialization`)})`);this.ins('  unreachable');this.terminated=true;this.startBlock(ok);}
-        if (slot.append) { slot.readYet = true; this.ins(`  call void @ruu_rt_share_local(ptr ${slot.append})`); }
+        if (slot.append) {
+          // A read whose only consumer is a call proven to look at the bytes and keep nothing
+          // (len, and the rest of the read-only set) does not hand the buffer out, so the cell
+          // keeps its record and the take stays eligible. Every other read shares: the cell
+          // forgets the buffer, and nothing can free what the cell no longer records.
+          if (!this.nonRetainingRead) { slot.readYet = true; this.ins(`  call void @ruu_rt_share_local(ptr ${slot.append})`); }
+        }
         const r = this.reg();
         this.ins(`  ${r} = load ${slot.lty}, ptr ${slot.ptr}`);
         const pv = new V(slot.lty, r, slot.ruuTy, slot.ty);
@@ -7779,7 +7785,15 @@ FnGen.prototype.call = function (e) {
       return new V('ptr', r, typeName(e.ty), e.ty);
     }
     const la = e.args[0];
-    let v = this.expr(la.type === 'Borrow' && !la.mut ? la.operand : la); // len
+    const lenArg = la.type === 'Borrow' && !la.mut ? la.operand : la;
+    // ruu_rt_len walks the bytes and returns a count; it stores no pointer and returns none, so a
+    // bare local name passed to it is not handed out. Anything else - a call, a field, an index -
+    // stays a retaining read, because the value may be going somewhere this check cannot see.
+    const lenBareName = lenArg.type === 'Path' && Array.isArray(lenArg.segments) && lenArg.segments.length === 1;
+    const lenPrev = this.nonRetainingRead;
+    if (lenBareName) this.nonRetainingRead = true;
+    let v = this.expr(lenArg); // len
+    this.nonRetainingRead = lenPrev;
     if (v.ty && v.ty.k === 'ref') v = this.derefV(v, la);
     if (v.ty && v.ty.k === 'array') return new V('i64', String(Number(v.ty.len)), 'uint64', { k: 'prim', name: 'uint64' });
     if (isVecTy(v.ty) || (v.lty === 'ptr' && typeName(v.ty) === 'bytes')) {
