@@ -341,6 +341,14 @@ leak instruments, and pack plus install-and-smoke. The release workflow at that 
 none of them, because it failed at `Test` first, and the tag therefore has no attached assets and
 no PhysLab APK. The tag ref's own `ci.yml` run was cancelled, not green.
 
+These run facts come from the Actions API, which reports each job's own conclusion and each
+step's own conclusion separately, not from a summary line at the end of a log. That cuts both
+ways. A job can conclude success while steps inside it were skipped, which is why the rows above
+name steps rather than resting on a job's green. And a job the workflow defines but never created,
+because the run stopped before reaching it, does not appear in the API at all, so a job count is a
+count of the jobs that exist, not of the jobs the workflow defines. That is why the two tag-run
+rows describe which steps ran instead of quoting a job count.
+
 Why the tag ref's run looks empty, and it is not an environment failure: `ci.yml` gates eight
 jobs on the event, seven on `github.event_name == 'workflow_dispatch' || github.event_name ==
 'schedule'` (lines 175, 220, 579, 697, 745, 818 and 1419) and one on `workflow_dispatch ||
