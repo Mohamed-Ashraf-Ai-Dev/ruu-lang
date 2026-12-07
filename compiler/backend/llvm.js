@@ -1306,6 +1306,35 @@ function passthroughParam(g, fnDecl, depth = 0) {
   return idx;
 }
 
+// A closure body's returned string, the way freshStringReturn answers it for a named function. A
+// closure call goes through callFnValue, which never asked: a closure that builds a string and returns
+// it leaked that block on every call, move or not (2.00 blocks / 5.00 B an iteration measured), while
+// the same body written as a named function was already owned by its caller. The params are the
+// closure's own, so a body that returns a parameter does not qualify, and a nested closure's returns
+// are its own.
+function freshClosureReturn(g, node, depth = 0) {
+  if (!node || node.type !== 'Closure' || !node.body || node.body.type !== 'Block') return false;
+  if (depth > 6) return false;
+  const rets = [];
+  const seen = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return;
+    if (n.type === 'Return') { rets.push(n.value ?? null); return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(node.body);
+  if (!rets.length) return false;
+  const decl = { params: node.params ?? [], body: node.body, name: null };
+  for (const r of rets) if (!freshStringValue(g, decl, r, depth)) return false;
+  return true;
+}
+
 function freshStructReturn(g, fnDecl, depth = 0) {
   if (!fnDecl) return null;
   const r = withCtx(g, fnDecl.name, () => freshStructReturn0(g, fnDecl, depth));
@@ -5626,6 +5655,8 @@ class FnGen {
         if (s.init && s.init.type === 'Closure') {
           const cent = this.scope.get(s.name);
           if (cent && this.lastClosureDrop) cent.closureDrop = this.lastClosureDrop;
+          // Keep the body so a call through this local can ask whether it built its result.
+          if (cent) cent.closureNode = s.init;
           this.lastClosureDrop = null;
         }
         if (s.closureFree && s.init && v.lty === 'ptr' && !s.shield) {
@@ -8653,7 +8684,12 @@ FnGen.prototype.callFnValue = function (e) {
   }
   const r = this.reg();
   this.ins(`  ${r} = call ${retLty} ${fp}(ptr ${cv.text}${args.length ? ', ' : ''}${args.join(', ')})`);
-  return new V(retLty, r, typeName(fnty.ret), fnty.ret);
+  const rv = new V(retLty, r, typeName(fnty.ret), fnty.ret);
+  // A closure whose body builds the string it returns hands the caller that block, exactly as a named
+  // function does: the consumers that keep no pointer release it.
+  if (retLty === 'ptr' && typeName(fnty.ret) === 'string' && cent0 && cent0.closureNode
+    && freshClosureReturn(this.g, cent0.closureNode)) return fresh(rv);
+  return rv;
 };
 
 // A dynamically dispatched call: the receiver is a fat block [vtable, data]; the
