@@ -84,7 +84,7 @@ the target by the same zig. Nothing below is a claim about a machine this projec
 | Android arm64 (`aarch64-linux-android`) | `libprogram.so` in an APK | B | Built by the APK toolchain, headers checked (pass (R1)). No arm64 Android device has run it |
 | Android x86_64 (`x86_64-linux-android`) | `libprogram.so` in the same APK | E | Emulator run R3 (`android-emulator`, run 47721389474, conclusion success at `4d19943`) |
 | **Android, real arm64 device** | the APK above | **untested (Decided)** | **No test, no CI lane and no run in this tree installs the APK on an arm64 phone. The only device-level evidence anywhere is an x86_64 emulator, and the owner will not run it on his phone. Nothing in this document may be read as device support.** |
-| Browser, Chrome | `js --target=html` page | T | the site and ui end-to-end suites drive headless Chrome; not run in R1 |
+| Browser, Chrome | `js --target=html` page | T | the site and ui end-to-end suites drive headless Chrome; R1: `tests/site/selector_chrome.test.js` pass 1, `tests/backend-html.test.js` pass 10, `tests/web_ui.test.js` pass 3, `tests/canvas_pixeldiff.test.js` pass 3 |
 | Browser, Firefox | the same page | P | Not in the suite. One manual run of the ui lab page passed 27 of 30 checks; the 3 failures were WebGL, which that Firefox did not have (`docs/STABILITY.md`) |
 | Browser, Safari or any WebKit | the same page | S | Never exercised |
 | Termux or a phone as the build host | the compiler itself on node | S | Claimed in `RUU-CURRENT.md`; no test in this tree runs the compiler on a phone |
@@ -119,8 +119,8 @@ and on an x86_64 emulator image. Which of those has run, and where:
 |---|---|---|
 | `js --target=html` page: input, arguments, Run, output, exit code | T | pass (R1) |
 | `web`, `ui`, `canvas`, `gl` host functions (`extern "js"`) | T | pass (R1): `tests/backend-html.test.js` (10 tests). The fake-DOM suites were not run here |
-| `ruu site build`: routes, prerendered pages, keyed lists, forms, routers | T | not run in R1 |
-| Site pages in headless Chrome, including wasm pages and a trap heap measurement | T | not run in R1 |
+| `ruu site build`: routes, prerendered pages, keyed lists, forms, routers | T | R1: 13 of 13 files pass (`tests/site/boot_wasm_wasi.test.js`, `tests/site/fake_dom_api.test.js`, `tests/site/fake_dom_canvas.test.js`, `tests/site/fake_dom_html.test.js`, and 9 more) |
+| Site pages in headless Chrome, including wasm pages and a trap heap measurement | T | R1: `tests/site/selector_chrome.test.js` pass 1, `tests/site/boot_wasm_wasi.test.js` pass 1, `tests/gl_wasm.test.js` killed at 100 s, then rerun alone at 600 s: ok, 13 passed, 184 s, `tests/web_ui.test.js` pass 3 |
 | `ruu site serve` | P | Development server only: rebuilds on change, no auth, no TLS, no range requests |
 | Prerendered dynamic routes carrying data | P | A listed path writes the route title and a loading placeholder, not API data (`docs/STABILITY.md`) |
 
@@ -146,13 +146,13 @@ re-ran it".
 | Integers, decimals, money, floats, strings, interpolation | T | R2 (`conformance/programs/01_integers.ruu` onwards) |
 | Structs, enums with payloads, tuples, fixed arrays, `Vec<T>` | T | R2 (`06_maps`, `10_structs`, `63_trait_objects_by_value` and the rest) |
 | `match` with guards, or-patterns, ranges, nested patterns | T | R2 plus pass, 2 skip (R1) |
-| Ownership and borrow checking, `E07xx` diagnostics | T | not run in R1 (see Appendix A) |
+| Ownership and borrow checking, `E07xx` diagnostics | T | R1: 19 of 19 files pass (`tests/ownership.test.js`, `tests/ownership_early_return.test.js`, `tests/reference.test.js`, `tests/ref_escape.test.js`, and 15 more) |
 | Contracts (`require`/`ensure`/`old`), invariants | P | Tested, with one hole: an invariant is checked only when the value is used, because the optimizer can drop the dead `let` and its construction check with it. `docs/STABILITY.md` records it as a known divergence, not a bug fix |
-| Capabilities (`--cap`, `ruu.caps.json`) | T | not run in R1 |
-| `extern "C"` FFI and `--link` | P | not run in R1. Refused by name on the interpreter, `js` and `wasm`; `dlopen` on Windows and Android is build-verified only |
+| Capabilities (`--cap`, `ruu.caps.json`) | T | R1: `tests/cap.test.js` pass 5, `tests/capabilities.test.js` pass 14, `tests/capabilities_host.test.js` skipped (1) |
+| `extern "C"` FFI and `--link` | P | R1: 6 of 6 files pass (`tests/c_abi.test.js`, `tests/extern_callbacks_scalar.test.js`, `tests/extern_dup_sig.test.js`, `tests/extern_js.test.js`, and 2 more). Refused by name on the interpreter, `js` and `wasm`; `dlopen` on Windows and Android is build-verified only |
 | `extern "js"` (web host functions) | T | pass (R1) |
-| Macros | T | not run in R1 (see Appendix A) |
-| Module-level variables | P | not run in R1 (see Appendix A). A program with module-level variables refuses workers |
+| Macros | T | R1: `tests/macros.test.js` pass 8, `tests/macro_field_key.test.js` pass 4, `tests/macro_ident_member.test.js` pass 7 |
+| Module-level variables | P | R1: `tests/module_vars.test.js` pass 38, `tests/ir_globalvar.test.js` pass 3. A program with module-level variables refuses workers |
 | Language server (`ruu lsp`) | P | pass (R1) (see Appendix A). Diagnostics, hover, definition, references, completion, rename. No code actions, no workspace symbols, whole-program re-check on every change |
 | Debugger | U | There is none. `--emit-ir` and trap positions are the whole debugging story |
 | Package registry | U | `ruu add` takes a path, a git URL or a registry URL you supply. No central index, exact versions only |
@@ -167,28 +167,28 @@ natives and compare the result against the interpreter on both native backends.
 
 | Module | interp | js | llvm | wasm | browser | android | Evidence |
 |---|---|---|---|---|---|---|---|
-| `core` | T | T | P | P | T | P | not run in R1; R2 `132_core_helpers`, `134_reflect_introspect` |
-| `collections` | T | T | P | P | T | P | not run in R1; R2 `38_collections`, `39_map_set` |
-| `math` | T | T | P | P | T | P | not run in R1; R2 `41_math_std`, `136_math_decimal` |
-| `string` | T | T | P | P | T | P | not run in R1; R2 `03_strings` |
-| `io` | T | T | T | T | P | T | not run in R1; R2 `49_stdin_eof`, `62_io_print_forms` |
-| `os` | T | T | T | P | P | P | not run in R1. wasm sleep returns at once; `os::exit` is refused on the Android target |
-| `process` | T | T | U | U | U | U | not run in R1. No capture, timeout, kill or wait-with-status |
-| `ffi` | U | U | T | U | U | P | not run in R1. `dlopen` on Windows and Android is build-verified only |
-| `filesystem` (`fs::`) | T | T | T | T | U | T | not run in R1; R2 `67_fs_bytes`, `118_dirname_basename_edges` |
-| `network` (`net::`) | T | T | P | U | U | P | pass (R1), not run in R1. Plain HTTP and HTTPS (BearSSL) on native; no sockets on wasm or in a page |
-| `wasm` | U | U | U | T | U | U | not run in R1 |
-| `reflect` | T | T | T | T | T | T | not run in R1; R2 `134_reflect_introspect` |
-| `time` | T | T | P | P | T | P | not run in R1; R2 `60_time_format` |
-| `json` | T | T | P | P | T | P | not run in R1; R2 `131_json_ops` |
-| `binary` | T | T | P | P | T | P | not run in R1; R2 `130_binary_ops` |
-| `testing` | T | T | P | P | T | P | not run in R1; R2 `133_testing_api` |
-| `image` (`img::`) | U | U | T | U | U | U | not run in R1. Needs `vendor/stb` built; there is no Android archive for it |
+| `core` | T | T | P | P | T | P | 42 test files name it in the module-to-test map and 41 pass (not green: `tests/backend-wasm.test.js`); R2 `132_core_helpers`, `134_reflect_introspect` |
+| `collections` | T | T | P | P | T | P | R1: `tests/collections_borrow.test.js` pass 6, `tests/collections_natives.test.js` pass 3; 18 other test files name it in the module-to-test map and 17 pass (not green: `tests/backend-wasm.test.js`); R2 `38_collections`, `39_map_set` |
+| `math` | T | T | P | P | T | P | R1: `tests/fmath_math.test.js` pass 9, `tests/math_natives.test.js` pass 3; 13 other test files name it in the module-to-test map and 12 pass (not green: `tests/backend-wasm.test.js`); R2 `41_math_std`, `136_math_decimal` |
+| `string` | T | T | P | P | T | P | R1: 8 of 8 files pass (`tests/borrowed_vec_string.test.js`, `tests/string_append.test.js`, `tests/string_append_native.test.js`, `tests/string_classes.test.js`, and 4 more); 31 other test files name it in the module-to-test map and 30 pass (not green: `tests/backend-wasm.test.js`); R2 `03_strings` |
+| `io` | T | T | T | T | P | T | R1: `tests/stdlib_io_data.test.js` pass 10; 13 other test files name it in the module-to-test map and 12 pass (not green: `tests/backend-wasm.test.js`); R2 `49_stdin_eof`, `62_io_print_forms` |
+| `os` | T | T | T | P | P | P | R1: `tests/os_args.test.js` pass 8, `tests/os_args_exit.test.js` pass 11; 13 other test files name it in the module-to-test map and 13 pass (`tests/std_llvm.test.js` was killed at 100 s and passed a rerun alone at 600 s, 236 s). wasm sleep returns at once; `os::exit` is refused on the Android target |
+| `process` | T | T | U | U | U | U | R1: `tests/process_spawn.test.js` pass 11; 2 other test files name it in the module-to-test map and 2 pass. No capture, timeout, kill or wait-with-status |
+| `ffi` | U | U | T | U | U | P | R1: `tests/ffi_dlopen.test.js` pass 7; 4 other test files name it in the module-to-test map and 4 pass. `dlopen` on Windows and Android is build-verified only |
+| `filesystem` (`fs::`) | T | T | T | T | U | T | 29 test files name it in the module-to-test map and 28 pass (not green: `tests/backend-wasm.test.js`); R2 `67_fs_bytes`, `118_dirname_basename_edges` |
+| `network` (`net::`) | T | T | P | U | U | P | R1: `tests/network.test.js` pass 12, `tests/network_limits.test.js` pass 3, `tests/no_network_imports.test.js` pass 4; 12 other test files name it in the module-to-test map and 12 pass. Plain HTTP and HTTPS (BearSSL) on native; no sockets on wasm or in a page |
+| `wasm` | U | U | U | T | U | U | R1: 16 of 17 files pass; not green: `tests/backend-wasm.test.js` (killed at 100 s with 3 passed, and killed again at 600 s); `tests/gfx_wasm_apps.test.js` and `tests/gl_wasm.test.js` were killed at 100 s and passed reruns alone at 600 s (157 s and 184 s) (`tests/backend-wasm-canvas.test.js`, `tests/backend-wasm.test.js`, `tests/gfx_wasm_apps.test.js`, `tests/gl_wasm.test.js`, and 13 more); 4 other test files name it in the module-to-test map and 4 pass |
+| `reflect` | T | T | T | T | T | T | R1: `tests/reflect.test.js` pass 8; 1 other test file names it in the module-to-test map and 1 pass; R2 `134_reflect_introspect` |
+| `time` | T | T | P | P | T | P | R1: `tests/time_out_of_range_trap.test.js` pass 18, `tests/time_testing_natives.test.js` pass 4; 6 other test files name it in the module-to-test map and 6 pass; R2 `60_time_format` |
+| `json` | T | T | P | P | T | P | R1: `tests/json-mirror.test.js` pass 2, `tests/json_decimal.test.js` pass 1, `tests/json_natives.test.js` pass 3; 6 other test files name it in the module-to-test map and 6 pass; R2 `131_json_ops` |
+| `binary` | T | T | P | P | T | P | R1: `tests/binary_natives.test.js` pass 3, `tests/std_binary_u8.test.js` pass 3; 16 other test files name it in the module-to-test map and 16 pass; R2 `130_binary_ops` |
+| `testing` | T | T | P | P | T | P | R1: `tests/testing_eq.test.js` pass 2, `tests/time_testing_natives.test.js` pass 4; 5 other test files name it in the module-to-test map and 5 pass; R2 `133_testing_api` |
+| `image` (`img::`) | U | U | T | U | U | U | R1: `tests/android_image.test.js` pass 6; 5 other test files name it in the module-to-test map and 5 pass. Needs `vendor/stb` built; there is no Android archive for it |
 | `text` (`text::`) | U | U | T | U | U | U | pass (R1), pass (R1), pass (R1). Needs the FreeType/HarfBuzz/SheenBidi archives; no archive for an Android target is built by CI for `text` on x86_64 |
-| `sql` (`sql::`) | U | U | T | U | U | P | not run in R1. The interpreter and `js` answer `Err(sql::unsupported_backend)`; wasm refuses the program |
-| `float` | T | T | T | T | T | T | not run in R1. 21 exact functions; the 17 transcendentals are pure Ruu in `fmath` |
-| `path` | T | T | T | T | T | T | not run in R1; R2 `118_dirname_basename_edges` |
-| `rand` | T | T | T | T | T | T | not run in R1 |
+| `sql` (`sql::`) | U | U | T | U | U | P | R1: `tests/sqlite.test.js` pass 6, 1 skip, `tests/sqlite_shim_abi.test.js` pass 1, `tests/sqlite_shim_stat.test.js` pass 5; 4 other test files name it in the module-to-test map and 4 pass. The interpreter and `js` answer `Err(sql::unsupported_backend)`; wasm refuses the program |
+| `float` | T | T | T | T | T | T | R1: `tests/pow_float.test.js` pass 2; 3 other test files name it in the module-to-test map and 3 pass. 21 exact functions; the 17 transcendentals are pure Ruu in `fmath` |
+| `path` | T | T | T | T | T | T | 2 test files name it in the module-to-test map and 2 pass; R2 `118_dirname_basename_edges` |
+| `rand` | T | T | T | T | T | T | 3 test files name it in the module-to-test map and 3 pass |
 
 Where a module is T on `llvm` but the test needs a vendored archive (`text`, `image`, `sql`,
 `net::https_*`), the archive is not committed. A checkout without it refuses those calls at
@@ -203,64 +203,64 @@ module's limits above.
 
 | Module | Status | Evidence |
 |---|---|---|
-| `iter` (35 fns) | T | not run in R1 |
-| `colls` (57 fns) | T | not run in R1 |
-| `heap` (priority queue) | T | not run in R1 via `tests/stdruu/heap_queue.ruu` (Appendix A) |
+| `iter` (35 fns) | T | R1: `tests/colls_iter_bounds.test.js` pass 20, `tests/colls_iter_more.test.js` pass 4, `tests/iter.test.js` pass 27, `tests/iter_adapters.test.js` pass 4 |
+| `colls` (57 fns) | T | R1: `tests/colls_iter_bounds.test.js` pass 20, `tests/colls_iter_more.test.js` pass 4, `tests/colls_numeric.test.js` pass 4, `tests/fmath_colls.test.js` pass 4; 1 other test file names it in the module-to-test map and 1 pass |
+| `heap` (priority queue) | T | R1: `tests/stdruu_ext.test.js` pass 76, 5 skip, `tests/stdlib_ruu.test.js` pass 9 |
 | `calendar` | T | `tests/stdruu/calendar_dates.ruu` (Appendix A); R2 `138_time_calendar` |
 | `files` (atomic writes, tree walk) | T | `tests/stdruu/files_tree.ruu` (Appendix A) |
 | `csv` | T | `tests/stdruu/csv_records.ruu` (Appendix A) |
 | `unicode` (graphemes) | T | `tests/stdruu/grapheme_versions.ruu`, `tests/stdruu/unicode_graphemes.ruu` (Appendix A) |
 | `nfc` | T | `tests/stdruu/nfc_forms.ruu` (Appendix A) |
 | `casefold` | T | `tests/stdruu/casefold_forms.ruu`, `tests/stdruu/case_sweep.ruu` (Appendix A) |
-| `bignum` | T | not run in R1 |
+| `bignum` | T | R1: `tests/bignum.test.js` pass 6 |
 | `binio` | T | `tests/stdruu/binary_bytes.ruu` (Appendix A) |
-| `fmath` | T | not run in R1 |
+| `fmath` | T | R1: `tests/fmath_bounds.test.js` pass 8, `tests/fmath_colls.test.js` pass 4, `tests/fmath_math.test.js` pass 9; 1 other test file names it in the module-to-test map and 1 pass |
 | `httpmsg`, `http` | T | pass (R1), `tests/stdruu/http_parse.ruu` (Appendix A) |
-| `sqlite` (Ruu surface over `sql::`) | P | not run in R1. `llvm` only, because `sql::` is `llvm` only |
+| `sqlite` (Ruu surface over `sql::`) | P | R1: `tests/sqlite.test.js` pass 6, 1 skip, `tests/sqlite_shim_abi.test.js` pass 1, `tests/sqlite_shim_stat.test.js` pass 5; 4 other test files name it in the module-to-test map and 4 pass. `llvm` only, because `sql::` is `llvm` only |
 | `vecs`, `text` | T | pass (R1) |
-| `arabic`, `bidi`, `shape`, `shapedraw`, `ttf`, `ttfpath`, `itemize`, `sysfont`, `fontdraw`, `glyphatlas`, `gsub` | P | pass (R1), pass (R1), pass (R1), not run in R1, not run in R1. Partial for one measured reason: the shadda divergence below |
-| `kit`, `kitdraw`, `kitscroll`, `kitscrolldraw`, `kitbutton`, `kittext`, `kitfont`, `kittext_gpu` | P | not run in R1, not run in R1. Widgets are layout plus drawing. `kitbutton` carries a touch state machine; `kit::tinput` is a placeholder box with no cursor, focus or editing state (no `cursor` or `focus` symbol exists in `compiler/stdruu/kit*.ruu`), and there is no screen-density scaling |
-| `canvas`, `web`, `gl`, `ui` | T | pass (R1), not run in R1 |
-| `gl2d`, `gl3d`, `sprite`, `frame`, `glmath` | S | not run in R1, not run in R1. The tests build the gfx examples; no test names `gl2d`, `gl3d`, `sprite` or `frame` directly, so their coverage is the examples' |
-| `scene`, `collide`, `physics`, `particles`, `tween` | P | not run in R1, not run in R1. Partial for one measured defect: a 3.0 x 0.2 bar spinning at 40 rad/s tunnels a 0.1 thick wall (`tests/game/physics_spin_tunnel.ruu`), a discrete-collision limit |
-| `sound`, `webaudio`, `gamepad` | P | pass (R1), not run in R1. Android `MediaPlayer` has never run on a phone; `seekTo(0)` plus `start()` on a decoded player is unexercised |
-| `reactive` | T | not run in R1 |
-| `touch` | E | not run in R1; the emulator drives a finger-down reaching the program's own poll. Two pointers cannot be injected |
-| `screen`, `router` | E | not run in R1; the emulator stages in R3 drive rotation and back |
+| `arabic`, `bidi`, `shape`, `shapedraw`, `ttf`, `ttfpath`, `itemize`, `sysfont`, `fontdraw`, `glyphatlas`, `gsub` | P | R1: 17 of 17 files pass (`tests/arabic.test.js`, `tests/arabic_corpus.test.js`, `tests/arabic_digits.test.js`, `tests/arabic_hb.test.js`, and 13 more). Partial for one measured reason: the shadda divergence below |
+| `kit`, `kitdraw`, `kitscroll`, `kitscrolldraw`, `kitbutton`, `kittext`, `kitfont`, `kittext_gpu` | P | R1: 7 of 7 files pass (`tests/kit.test.js`, `tests/kit_hit_space.test.js`, `tests/kit_layout_trap.test.js`, `tests/kit_nested.test.js`, and 3 more); 3 other test files name it in the module-to-test map and 3 pass. Widgets are layout plus drawing. `kitbutton` carries a touch state machine; `kit::tinput` is a placeholder box with no cursor, focus or editing state (no `cursor` or `focus` symbol exists in `compiler/stdruu/kit*.ruu`), and there is no screen-density scaling |
+| `canvas`, `web`, `gl`, `ui` | T | R1: 12 of 12 files pass (`tests/gl_wasm.test.js` was killed at 100 s and passed a rerun alone at 600 s, 184 s) (`tests/backend-wasm-canvas.test.js`, `tests/canvas_host.test.js`, `tests/canvas_host_release.test.js`, `tests/canvas_pixeldiff.test.js`, and 8 more); 6 other test files name it in the module-to-test map and 6 pass |
+| `gl2d`, `gl3d`, `sprite`, `frame`, `glmath` | S | R1: `tests/glmath_edge.test.js` pass 4. The tests build the gfx examples; no test names `gl2d`, `gl3d`, `sprite` or `frame` directly, so their coverage is the examples' |
+| `scene`, `collide`, `physics`, `particles`, `tween` | P | R1: 6 of 6 files pass (`tests/game_collide.test.js` and `tests/game_physics.test.js` were killed at 100 s and passed reruns alone at 600 s, 190 s and 316 s) (`tests/game_collide.test.js`, `tests/game_particles.test.js`, `tests/game_physics.test.js`, `tests/game_scene.test.js`, and 2 more). Partial for one measured defect: a 3.0 x 0.2 bar spinning at 40 rad/s tunnels a 0.1 thick wall (`tests/game/physics_spin_tunnel.ruu`), a discrete-collision limit |
+| `sound`, `webaudio`, `gamepad` | P | R1: `tests/android_sound.test.js` pass 1; 2 other test files name it in the module-to-test map and 2 pass. Android `MediaPlayer` has never run on a phone; `seekTo(0)` plus `start()` on a decoded player is unexercised |
+| `reactive` | T | R1: `tests/reactive_web.test.js` pass 2, `tests/site/reactive.test.js` pass 2 |
+| `touch` | E | R1: `tests/android_touch.test.js` pass 1, `tests/android_touch_multi.test.js` pass 1, `tests/touch_cursor.test.js` pass 2; 2 other test files name it in the module-to-test map and 2 pass; the emulator drives a finger-down reaching the program's own poll. Two pointers cannot be injected |
+| `screen`, `router` | E | R1: `tests/router_stack.test.js` pass 1, `tests/screen_orientation.test.js` pass 1, `tests/screen_resize.test.js` pass 1; the emulator stages in R3 drive rotation and back |
 | `channel`, `android`, `androidapi` | P | See the Android table above |
 
 ## Graphics, audio and games, by surface
 
 | Surface | Status | Evidence |
 |---|---|---|
-| CPU rasterizer (`gfx`), blits, textures | T | not run in R1 |
-| GPU path on the host shim (`fb/shim_env.c`) | T | not run in R1 |
-| GLES2 on Android, pixel hash against Chrome | E | not run in R1 (wasm/Chrome side); the Android GLES2 comparison is an emulator result from the workstream, not re-run here |
-| WebGL in a page (`gl`) | T | not run in R1 |
+| CPU rasterizer (`gfx`), blits, textures | T | R1: `tests/gfx.test.js` pass 3, `tests/gfx_blit_rect.test.js` pass 2, `tests/gfx-backends.test.js` pass 10, `tests/gfx_apps.test.js` pass 6, `tests/gfx_surface_gen.test.js` pass 1 |
+| GPU path on the host shim (`fb/shim_env.c`) | T | R1: `tests/gpu_scene_labels.test.js` pass 1, `tests/gpu_textures.test.js` pass 1, `tests/gfx_shim_refusal.test.js` pass 3 |
+| GLES2 on Android, pixel hash against Chrome | E | R1: `tests/gl.test.js` pass 6, `tests/gl_wasm.test.js` killed at 100 s, then rerun alone at 600 s: ok, 13 passed, 184 s (wasm/Chrome side); the Android GLES2 comparison is an emulator result from the workstream, not re-run here |
+| WebGL in a page (`gl`) | T | R1: `tests/gl.test.js` pass 6, `tests/gl_wasm.test.js` killed at 100 s, then rerun alone at 600 s: ok, 13 passed, 184 s, `tests/gl_wasm_host_release.test.js` pass 8 |
 | Real GPU rendering on a phone | S | Never exercised. Emulator GPU is SwiftShader |
-| WebAudio | T | not run in R1 |
+| WebAudio | T | R1: `tests/web_host_audio_dispose.test.js` pass 5, `tests/game_webhost.test.js` pass 19 |
 | Android sound | S | Host-verified call path only |
 
 ## Tooling
 
 | Command | Status | Evidence |
 |---|---|---|
-| `check`, `run`, `test`, `build`, `backends`, `fmt`, `audit`, `clean`, `lsp`, `add`, `keygen`, `site build`, `site serve` | T | pass (R1), not run in R1, pass (R1), pass (R1), not run in R1 |
+| `check`, `run`, `test`, `build`, `backends`, `fmt`, `audit`, `clean`, `lsp`, `add`, `keygen`, `site build`, `site serve` | T | R1: 9 of 9 files pass (`tests/cli_run.test.js`, `tests/cli_flags.test.js`, `tests/cli_guard.test.js`, `tests/lsp.test.js`, and 5 more) |
 | `ruu audit` (heuristic findings, not proofs) | P | pass (R1), pass (R1), pass (R1). A clean audit is not a security review |
-| `ruu fmt` (indentation, trailing whitespace, blank runs, final newline) | P | not run in R1. Nothing else is formatted |
-| `ruu add` (path, git, registry URL; exact versions) | T | not run in R1 |
-| `npm pack` tarball installs and runs | T | not run in R1 |
+| `ruu fmt` (indentation, trailing whitespace, blank runs, final newline) | P | R1: `tests/fmt_idempotent.test.js` pass 5, `tests/format_idempotence.test.js` pass 3, `tests/format_formatter.test.js` pass 17. Nothing else is formatted |
+| `ruu add` (path, git, registry URL; exact versions) | T | R1: `tests/package.test.js` pass 15, `tests/package_cache.test.js` pass 9, `tests/package_compiler_parity.test.js` pass 4 |
+| `npm pack` tarball installs and runs | T | R1: `tests/dist.test.js` pass 2, `tests/dist_imports.test.js` pass 2, `tests/workflow_builds.test.js` pass 6 |
 | Build modes (`debug`, `release`, `audit`, `hardened`, `--lto`) | T | pass (R1) |
-| Documentation examples compile and print what the page says | T | pass (R1), not run in R1, pass (R1) |
+| Documentation examples compile and print what the page says | T | R1: `tests/docs_examples.test.js` pass 138, `tests/docs_transcripts.test.js` FAIL, 15 passed 2 failed, `tests/tutorial.test.js` pass 23 |
 | Incremental compilation | U | None. Every command re-reads and re-checks the whole program |
 
 ## Concurrency
 
 | Surface | Status | Evidence |
 |---|---|---|
-| Interpreter and `js`: worker threads, owned inputs and results, typed bounded channels, `Mutex` and atomics | T | not run in R1 |
-| `llvm` on Linux and macOS: POSIX threads for the int64 spawn/join subset, channels, atomics, mutex | T | not run in R1 |
-| `llvm` on Windows and Android: the same calls over Windows threads and bionic pthreads | B | not run in R1; never run |
+| Interpreter and `js`: worker threads, owned inputs and results, typed bounded channels, `Mutex` and atomics | T | R1: `tests/concurrency_threads.test.js` pass 102, `tests/concurrency_payloads.test.js` pass 32, `tests/concurrency_bool_trylock.test.js` pass 24, `tests/atomic_large.test.js` pass 6 |
+| `llvm` on Linux and macOS: POSIX threads for the int64 spawn/join subset, channels, atomics, mutex | T | R1: `tests/native_threads.test.js` pass 14, `tests/native_channels.test.js` pass 18, `tests/concurrency_payloads_native.test.js` pass 8, `tests/concurrency_bool_native.test.js` pass 7 |
+| `llvm` on Windows and Android: the same calls over Windows threads and bionic pthreads | B | no test file maps to this row (never run anywhere); never run |
 | `async`/`await` (int64 subset, no scheduler, no parallel execution) | P | pass (R1) |
 | Structured tasks (`start_int64`, `task_result`, `cancel_task`) | U | Refused with a located `E-BACKEND` on `llvm` and `wasm`; needs a scheduler |
 | Browser JavaScript and `wasm` | U | Every concurrency operation is refused by name |
@@ -271,9 +271,9 @@ module's limits above.
 
 | Surface | Status | Evidence |
 |---|---|---|
-| SHA-2, SHA-3, BLAKE2b, HMAC, HKDF, Argon2id, ChaCha20-Poly1305, AES-256-GCM, Ed25519, `seal` on the interpreter and `js` | T | pass (R1), not run in R1 |
-| The same set as natives on `llvm` and `wasm` | T | not run in R1, R2 `140_crypto_ops`, `75_argon2id_vectors` |
-| In the browser page: utf8, hex, sha256, hmac_sha256, hkdf_sha256, blake2b, argon2id, random_bytes, the `secret_*` helpers | P | pass (R1), not run in R1. `sha512`, `sha3_256`, both AEADs and Ed25519 stop with `crypto::unsupported` there |
+| SHA-2, SHA-3, BLAKE2b, HMAC, HKDF, Argon2id, ChaCha20-Poly1305, AES-256-GCM, Ed25519, `seal` on the interpreter and `js` | T | R1: 6 of 6 files pass (`tests/crypto.test.js`, `tests/crypto_vectors.test.js`, `tests/js_crypto.test.js`, `tests/js_crypto_trap.test.js`, and 2 more) |
+| The same set as natives on `llvm` and `wasm` | T | R1: `tests/crypto_llvm_refusal.test.js` pass 2, `tests/sha256_native_vectors.test.js` pass 5, `tests/backend-llvm.test.js` pass 79, 2 skip, `tests/backend-wasm.test.js` killed at 100 s (3 passed before the kill), R2 `140_crypto_ops`, `75_argon2id_vectors` |
+| In the browser page: utf8, hex, sha256, hmac_sha256, hkdf_sha256, blake2b, argon2id, random_bytes, the `secret_*` helpers | P | R1: `tests/backend-html.test.js` pass 10, `tests/js_crypto.test.js` pass 5. `sha512`, `sha3_256`, both AEADs and Ed25519 stop with `crypto::unsupported` there |
 | Constant-time behaviour, side-channel resistance | S | Not claimed and not measured. The AES is table lookup and the GHASH is bit-by-bit |
 | External security review | U | None. The capability system is a static allow-list, not a sandbox |
 
@@ -442,11 +442,17 @@ Two things follow, and they are the reason this page does not simply quote the r
 
 ## Appendix A: the suite run (R1)
 
-This appendix is the authority on what ran. The body of this page was written while the suite was still running, so where a row there says a file was not in R1, this table supersedes it: a file listed here with `ok` passed.
+This appendix is the authority on what ran. The body rows cite the files listed here.
 
 **405 of the 405 test files ran; 0 were not run for this page.**
 
-Run at `4d19943` with node 22.23.5, zig 0.17.1 (`RUU_ZIG`), `RUU_SHIMENV` built from `fb/shim_env.c`, headless Chrome present, one file at a time. The run was time-boxed: the files below are the ones that ran, and a file not in this table was not run for this page.
+How this sweep was made:
+
+- **Selection:** every `tests/**/*.test.js` file in the tree at `4d19943`, 405 files, each run on its own as `node --test` on one machine (node 22.23.5, zig 0.17.1 via `RUU_ZIG`, `RUU_SHIMENV` built from `fb/shim_env.c`, headless Chrome present).
+- **Bound:** 100 seconds per file. A file that exceeds it is killed, and the tests it printed before the kill are counted. 6 files were killed at 100 s. `tests/backend-wasm.test.js` was rerun at 600 s and was killed again; the other 5 were rerun alone at 600 s, outside the sweep, and all finished. Their rerun results are in the table and are not in the totals.
+- **Machine-dependent note 1:** `tests/docs_transcripts.test.js` is red here only because the checkout sits beside a zig at `/tmp/zig/zig`; from a checkout with no zig beside it, it passes 17 of 17.
+- **Machine-dependent note 2:** the 100 s bound is this machine's, and the sweep ran while other work shared the machine. A file that needed more than 100 s here is not shown to be slow elsewhere.
+- **Not the same measurement as the CI figure.** The green 18-job `ci.yml` dispatch (run 47726834909) reports 389 files, 3317 tests, 3290 passed, 1 failed and 26 skipped. This sweep reports 405 files and the totals below. The two differ in selection, method and machine, and each is correct for what it measured. Do not subtract one from the other.
 
 Files run: 405. Tests: 3060 passed, 2 failed, 26 skipped.
 
@@ -611,10 +617,10 @@ One row here is red for a reason outside the tree. `tests/docs_transcripts.test.
 | `tests/fs_utf8.test.js` | ok | 2 | 0 | 0 |
 | `tests/fuzz_grammar.test.js` | ok | 6 | 0 | 0 |
 | `tests/fuzz_ownership.test.js` | ok | 2 | 0 | 0 |
-| `tests/game_collide.test.js` | TIMEOUT (killed at 100 s; 0 passed before the kill) | 0 | 0 | 0 |
+| `tests/game_collide.test.js` | TIMEOUT at 100 s (0 passed before the kill); rerun alone at 600 s: ok, 14 passed, 0 failed, 190 s | 0 | 0 | 0 |
 | `tests/game_mini.test.js` | ok | 6 | 0 | 0 |
 | `tests/game_particles.test.js` | ok | 11 | 0 | 0 |
-| `tests/game_physics.test.js` | TIMEOUT (killed at 100 s; 0 passed before the kill) | 0 | 0 | 0 |
+| `tests/game_physics.test.js` | TIMEOUT at 100 s (0 passed before the kill); rerun alone at 600 s: ok, 20 passed, 0 failed, 316 s | 0 | 0 | 0 |
 | `tests/game_scene.test.js` | ok | 18 | 0 | 0 |
 | `tests/game_tween.test.js` | ok | 11 | 0 | 0 |
 | `tests/game_webhost.test.js` | ok | 19 | 0 | 0 |
@@ -625,9 +631,9 @@ One row here is red for a reason outside the tree. `tests/docs_transcripts.test.
 | `tests/gfx_blit_rect.test.js` | ok | 2 | 0 | 0 |
 | `tests/gfx_shim_refusal.test.js` | ok | 3 | 0 | 0 |
 | `tests/gfx_surface_gen.test.js` | ok | 1 | 0 | 0 |
-| `tests/gfx_wasm_apps.test.js` | TIMEOUT (killed at 100 s; 0 passed before the kill) | 0 | 0 | 0 |
+| `tests/gfx_wasm_apps.test.js` | TIMEOUT at 100 s (0 passed before the kill); rerun alone at 600 s: ok, 3 passed, 0 failed, 157 s | 0 | 0 | 0 |
 | `tests/gl.test.js` | ok | 6 | 0 | 0 |
-| `tests/gl_wasm.test.js` | TIMEOUT (killed at 100 s; 0 passed before the kill) | 0 | 0 | 0 |
+| `tests/gl_wasm.test.js` | TIMEOUT at 100 s (0 passed before the kill); rerun alone at 600 s: ok, 13 passed, 0 failed, 184 s | 0 | 0 | 0 |
 | `tests/gl_wasm_host_release.test.js` | ok | 8 | 0 | 0 |
 | `tests/glmath_edge.test.js` | ok | 4 | 0 | 0 |
 | `tests/glyphatlas_gate.test.js` | ok | 2 | 0 | 0 |
@@ -790,7 +796,7 @@ One row here is red for a reason outside the tree. `tests/docs_transcripts.test.
 | `tests/std_case_shape.test.js` | ok | 1 | 0 | 0 |
 | `tests/std_differential.test.js` | ok | 4 | 0 | 0 |
 | `tests/std_error_helpers.test.js` | ok | 3 | 0 | 0 |
-| `tests/std_llvm.test.js` | TIMEOUT (killed at 100 s; 0 passed before the kill) | 0 | 0 | 0 |
+| `tests/std_llvm.test.js` | TIMEOUT at 100 s (0 passed before the kill); rerun alone at 600 s: ok, 225 passed, 0 failed, 236 s | 0 | 0 | 0 |
 | `tests/std_plain_return.test.js` | ok | 14 | 0 | 0 |
 | `tests/std_unicode_case.test.js` | ok | 1 | 0 | 0 |
 | `tests/stdcrypto.test.js` | ok | 18 | 0 | 0 |
@@ -862,15 +868,15 @@ One row here is red for a reason outside the tree. `tests/docs_transcripts.test.
 | `tests/wrapper_host.test.js` | skip only | 0 | 0 | 2 |
 | `tests/wss.test.js` | ok | 3 | 0 | 0 |
 
-`tests/game_collide.test.js` was killed at 100 s with no test printed. What is unknown: whether it is a slow test, a hang, or a harness kill. The label TIMEOUT covers all three. Run alone with a 600 s bound (outside R1, with the sweep running beside it), it finished in 190 s with exit 0 and 14 of 14 passed: a slow test, not a hang. It exceeds the 100 s sweep bound on this machine.
+`tests/game_collide.test.js` was killed at 100 s with no test printed. Rerun alone at 600 s it finished in 190 s with exit 0, 14 passed and 0 failed, so the 100 s bound was the sweep's limit and not a hang. The rerun ran outside R1 and its counts are not in the totals above.
 
-`tests/game_physics.test.js` was killed at 100 s with no test printed. What is unknown: whether it is a slow test, a hang, or a harness kill. It was not rerun with a longer bound for this page.
+`tests/game_physics.test.js` was killed at 100 s with no test printed. Rerun alone at 600 s it finished in 316 s with exit 0, 20 passed and 0 failed, so the 100 s bound was the sweep's limit and not a hang. The rerun ran outside R1 and its counts are not in the totals above.
 
-`tests/gfx_wasm_apps.test.js` was killed at 100 s with no test printed. What is unknown: whether it is a slow test, a hang, or a harness kill. It was not rerun with a longer bound for this page.
+`tests/gfx_wasm_apps.test.js` was killed at 100 s with no test printed. Rerun alone at 600 s it finished in 157 s with exit 0, 3 passed and 0 failed, so the 100 s bound was the sweep's limit and not a hang. The rerun ran outside R1 and its counts are not in the totals above.
 
-`tests/gl_wasm.test.js` was killed at 100 s with no test printed. What is unknown: whether it is a slow test, a hang, or a harness kill. It was not rerun with a longer bound for this page.
+`tests/gl_wasm.test.js` was killed at 100 s with no test printed. Rerun alone at 600 s it finished in 184 s with exit 0, 13 passed and 0 failed, so the 100 s bound was the sweep's limit and not a hang. The rerun ran outside R1 and its counts are not in the totals above.
 
-`tests/std_llvm.test.js` was killed at 100 s with no test printed. What is unknown: whether it is a slow test, a hang, or a harness kill. It was not rerun with a longer bound for this page.
+`tests/std_llvm.test.js` was killed at 100 s with no test printed. Rerun alone at 600 s it finished in 236 s with exit 0, 225 passed and 0 failed, so the 100 s bound was the sweep's limit and not a hang. The rerun ran outside R1 and its counts are not in the totals above.
 
 
 ## Appendix B: the conformance shard (R2a)
