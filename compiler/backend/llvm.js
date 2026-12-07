@@ -6156,7 +6156,14 @@ class FnGen {
           // whitelist, and a string capture is freed as the cell alone, so the string leaks. The
           // record says why: the cell has no record of whether anything else holds the string.
           const assigned = assignsName(cap.name, tail ? [rest, tail] : rest);
-          if (!assigned && vecOfScalar(cap.ty) && isFreshVecInit(cap.init) && onlyVecSafe(cap.name, [closureInit.body])) caps.push({ name: cap.name, vec: true });
+          // A Vec of scalars and a Vec of structs whose fields are scalars or strings are both one
+          // walk: the cell owns the header, the buffer and each element block, and the walk frees
+          // them in that order. Before this, only a Vec of scalars qualified, so a captured
+          // Vec of structs was recorded as cellOnly and its whole body - header, buffer, elements -
+          // was left behind when the block freed the cell.
+          const capStruct = !!vecOfScalarStructName(this.g, cap.ty);
+          const capVec = vecOfScalar(cap.ty) || capStruct;
+          if (!assigned && capVec && isFreshVecInit(cap.init) && onlyVecSafe(cap.name, [closureInit.body])) caps.push({ name: cap.name, vec: true, elems: capStruct });
           else caps.push({ name: cap.name, vec: false });
         }
         st.closureFree = { caps };
@@ -6568,7 +6575,7 @@ class FnGen {
         if (s.closureFree && s.init && v.lty === 'ptr' && !s.shield) {
           // Captures first, then the closure: the stack is popped in reverse, so the environment
           // block goes before the cells it points at.
-          for (const cap of s.closureFree.caps) this.frees().push({ name: cap.name, promoted: true, vec: cap.vec, cellOnly: !cap.vec });
+          for (const cap of s.closureFree.caps) this.frees().push({ name: cap.name, promoted: true, vec: cap.vec, elems: !!cap.elems, cellOnly: !cap.vec });
           const isMoveInit = !!(s.init.isMove || (s.init.type === 'Block' && s.init.tail?.isMove));
           const mv = isMoveInit && this.lastClosureEnv ? this.lastClosureEnv.map((n) => { const c = s.closureFree.caps.find((x) => x.name === n); return { vec: !!(c && c.vec) }; }) : null;
           this.frees().push({ name: s.name, closure: true, moveCaps: mv });
