@@ -44,10 +44,10 @@ test('MODULES lists every module file and each one registers functions', () => {
   // path:: (9) and rand:: (6) took it to 374. The 17 float:: transcendentals then moved to the
   // plain-Ruu module fmath, so float:: is 21 and the total is 365; the doc's tally says
   // float 21, path 9, rand 6. net::http_get_ms, net::http_post_ms and net::https_get_ms took it to
-  // 374 (fs::temp_dir and fs::temp_file took it from 372); the doc's tally says net 17. http:: is a plain-Ruu module (compiler/stdruu/http.ruu), so
+  // 376 (fs::temp_dir, temp_file, entry_kind and read_link took it from 372); the doc's tally says net 17. http:: is a plain-Ruu module (compiler/stdruu/http.ruu), so
   // it adds no native; its one native, net::_fetch_raw, is internal and counted apart above.
   // +4 in build 53: os::cwd, os::home_dir, os::cpu_count and os::monotonic_ms (tests/os_platform.test.js).
-  assert.equal(names.length, 374, `expected the 374 documented functions, got ${names.length}`);
+  assert.equal(names.length, 376, `expected the 376 documented functions, got ${names.length}`);
   // The rule, read out of the doc rather than kept here: every module docs/STDLIB.md's tally
   // names must register functions under its own prefix, and the per-module numbers it gives must
   // add up to the total this file pins. A module added to the library without a line in the doc,

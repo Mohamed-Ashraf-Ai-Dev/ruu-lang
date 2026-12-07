@@ -136,7 +136,7 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
-function. 374 functions in total across 21 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 21,
+function. 376 functions in total across 21 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 23,
 img 8, io 7, json 23, math 41, net 17, os 9, path 9, process 2, rand 6, reflect 2, sql 24, string 45, testing 11,
 text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
