@@ -104,3 +104,10 @@ test('a skip is not a verdict, and pick does not photograph after one', () => {
   assert.ok(inFront !== -1, 'pick must assert which activity is in front');
   assert.ok(pickShot > inFront, 'shot_when pick must follow the assertion that DocumentsUI is in front');
 });
+
+test('a logcat stream that never showed its marker is unproven, not a warning', () => {
+  // Every ruu_side assertion reads the captured stream. If the stream never showed the harness
+  // marker, the program's first lines may be missing, and a warning there is a verdict in disguise.
+  assert.match(s, /unproven "ruu_side: the logcat stream never showed the harness marker/);
+  assert.doesNotMatch(s, /say "ruu_side: the logcat stream never showed the harness marker/);
+});

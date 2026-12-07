@@ -1228,7 +1228,11 @@ if want_check ruu_side; then
           if grep -aq "harness-logcat-ready" "$OUT/ruu-side-logcat.txt" 2>/dev/null; then stream_live=1; break; fi
         done
         if [ "$stream_live" != 1 ]; then
-          say "ruu_side: the logcat stream never showed the harness marker, so the program's first lines may be missing from this run's evidence"
+          # The stream never showed its own marker, so the capture may be missing the program's
+          # first lines - and every assertion below reads that file. A warning here is a verdict in
+          # disguise: the lines the checks need may not be in the evidence at all. It is UNPROVEN,
+          # which is counted apart from PASS and cannot be read as one.
+          unproven "ruu_side: the logcat stream never showed the harness marker, so the program's first lines may be missing from this run's evidence and the lines the checks below read may not be the whole stream"
         fi
         # The emulator can be given a location fix, so "unavailable" is only the platform's answer
         # when there was none to have. adb emu geo fix takes <longitude> <latitude>; a real device
