@@ -2676,6 +2676,33 @@ class Checker {
     return ty.isPrim(a, 'money') && ty.isPrim(b, 'decimal') ? a : prim('decimal');
   }
 
+  // The first statement in this body that writes the module var `gname`, or null. A write is an
+  // assignment whose target roots at the name, which covers `g = x`, `g.f = x` and `g.v[i] = x`.
+  // Nested functions are skipped: a nested one cannot be called before it is bound, and a closure
+  // already makes globalBorrowSafe refuse the call outright.
+  globalWriteIn(body, gname) {
+    let hit = null;
+    const seen = new Set();
+    const rootsAt = (t) => {
+      let x = t;
+      while (x && ['Index', 'Field', 'Paren'].includes(x.type)) x = x.object ?? x.expr;
+      return x && x.type === 'Path' && x.segments?.length === 1 && x.segments[0] === gname;
+    };
+    const walk = (n) => {
+      if (hit || !n || typeof n !== 'object' || seen.has(n)) return;
+      seen.add(n);
+      if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+      if (n.type === 'Fn') return;
+      if (n.type === 'Assign' && rootsAt(n.target)) { hit = { line: n.line ?? 0, col: n.col ?? 0 }; return; }
+      for (const [k, v] of Object.entries(n)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc') continue;
+        if (v && typeof v === 'object') walk(v);
+      }
+    };
+    walk(body);
+    return hit;
+  }
+
   globalBorrowSafe(e){
     const c=e.callee;
     if(c.type==='Field')return !!e.method&&!!this.methods.get(e.method.owner)?.get(e.method.name)?.native;
@@ -2704,6 +2731,23 @@ class Checker {
       if (!this.fits(t, params[i])) this.mismatch(params[i], t, a);
     });
     if(this.hasReference(ret)||!this.globalBorrowSafe(e)){for(const arg of e.args){if(arg.type!=='Borrow'&&arg.ty?.k!=='ref')continue;const place=arg.type==='Borrow'?arg.operand:arg,root=this.placeRoot(place);if(root?.kind==='var'&&this.lookup(root.name)?.global)this.err('E0703','a global borrow requires a non-escaping leaf function with no closures or indirect calls',e);}}
+    // A global place passed mutably is the object the callee's &mut parameter aliases, and E0703 has
+    // already made that the only way to borrow a module var at all. So a callee that writes that same
+    // module var writes through the exclusive borrow: the two paths are one object and the checker
+    // cannot see it from either side alone. The write is named with its own position, because the line
+    // that is refused is the call, and nothing on it explains why.
+    if (e.callee?.type === 'Path' && Array.isArray(e.callee.segments)) {
+      const sig = this.fns.get(e.callee.segments[0]);
+      if (sig?.node?.body) {
+        for (const arg of e.args) {
+          const place = arg.type === 'Borrow' ? arg.operand : arg;
+          const root = this.placeRoot(place);
+          if (root?.kind !== 'var' || !this.lookup(root.name)?.global) continue;
+          const w = this.globalWriteIn(sig.node.body, root.name);
+          if (w) this.err('E0702', `cannot pass module var '${root.name}' mutably to '${e.callee.segments.join('::')}', which writes '${root.name}' at ${w.line}:${w.col}; the parameter and the module var are the same object`, e);
+        }
+      }
+    }
     return ret;
   }
 
