@@ -269,7 +269,7 @@ test('each capability declares exactly what it needs, and nothing more', () => {
   // draws must not ask for SMS. Each row is the whole manifest consequence of one Ruu function.
   assert.deepEqual(wrapperNeeds(new Set(['loc_watch'])), {
     permissions: ['android.permission.ACCESS_COARSE_LOCATION', 'android.permission.ACCESS_FINE_LOCATION'],
-    receivers: [], services: [], shareIn: false, singleTop: false,
+    receivers: [], services: [], providers: [], shareIn: false, singleTop: false,
   });
   assert.deepEqual(wrapperNeeds(new Set(['contacts_find'])).permissions, ['android.permission.READ_CONTACTS']);
   assert.deepEqual(wrapperNeeds(new Set(['sms_send'])).permissions, ['android.permission.SEND_SMS']);
@@ -288,7 +288,7 @@ test('each capability declares exactly what it needs, and nothing more', () => {
   // The capabilities with no manifest consequence at all still resolve, and add nothing.
   for (const fn of ['video_play', 'speak', 'biokey_seal', 'loc_read', 'share_text']) {
     assert.deepEqual(wrapperNeeds(new Set([fn])), {
-      permissions: [], receivers: [], services: [], shareIn: false, singleTop: false,
+      permissions: [], receivers: [], services: [], providers: [], shareIn: false, singleTop: false,
     }, `${fn} must not change the manifest`);
   }
 });

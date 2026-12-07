@@ -163,6 +163,12 @@ camera_selftest() {
   cam_case "a photo, no camera"  "alarmdemo camera_event=cam $j 41234"   none     ok:640x480      UNPROVEN
   cam_case "no camera app"       "alarmdemo camera error=channel::camcap no_camera_app" emulated - UNPROVEN
   cam_case "nothing at all"      ""                                      unset    -               FAIL
+  # The event the device really prints carries the poll sequence in front of the payload: run
+  # 47748729459 printed "alarmdemo camera_event=1 cam canceled". A self-test whose strings are all
+  # built here would keep passing if the program started prefixing something else, so the shape the
+  # device actually produced is one of the cases.
+  cam_case "a real photo, as printed" "alarmdemo camera_event=1 cam $j 41234" emulated ok:640x480 PASS
+  cam_case "a cancel, as printed"     "alarmdemo camera_event=1 cam canceled" emulated -          FAIL
   [ "$bad" -eq 0 ] || return 1
   printf 'selftest: every case refused or passed as required\n'
 }
