@@ -2,11 +2,11 @@
 //   .so via the llvm backend (--android-gfx), the prebuilt wrapper dex exactly as built,
 //   binary AXML manifest, minimal resources.arsc when an icon is given, STORED zip,
 //   APK Signature Scheme v2 (in-house). The SDK is never used to build.
-import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync, readdirSync, linkSync, renameSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { sourceDigest, recordedDigest } from '../../../tools/wrapper-src-digest.mjs';
 import { spawnSync } from 'node:child_process';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, scryptSync, createCipheriv, createDecipheriv } from 'node:crypto';
 import { writeZip } from './zip.js';
@@ -347,6 +347,28 @@ export function keystoreDefaultPath() {
   return join(homedir(), '.ruu', 'keystore', 'debug.json');
 }
 
+// A keystore file only ever appears complete, and it is created rather than overwritten. Every build
+// that is not given --keystore needs the default keystore, so on a machine that has never built for
+// Android two builds running at once both find it absent and both make one. writeFileSync truncates
+// the file it is about to fill, which is how one build read the other's empty keystore and died with
+// "ruu build android: Unexpected end of JSON input" (release run 47859410787), and the other half of
+// the same race is two different keys: the second APK is then signed by a key that is no longer in
+// the file, so it can never be installed over the first.
+//
+// So the JSON is written to a unique temporary file beside it, and link(2) - which fails with EEXIST
+// rather than replacing what is there - is what puts it at the final name. Exactly one creator wins,
+// and the loser reads the winner's complete file and signs with the key in it. A rename would not
+// do: it replaces whatever is there, so two creators would both "succeed" and the second would
+// silently drop the key the first APK was already signed with.
+function writeKeystoreTemp(out, body) {
+  mkdirSync(dirname(out), { recursive: true, mode: 0o700 });
+  const tmp = join(dirname(out), `.${basename(out)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
+  writeFileSync(tmp, body, { mode: 0o600 });
+  return tmp;
+}
+
+const keystoreCertSha256 = (certB64) => createHash('sha256').update(Buffer.from(certB64, 'base64')).digest('hex');
+
 export function keygen({ out, alias = 'debug', cn = 'Ruu Debug', passFile = null, force = false }) {
   // An app's signing key cannot be regenerated: a new key means the installed app can never be
   // updated. So a second keygen for an alias that already exists in this file is refused, and
@@ -370,11 +392,43 @@ export function keygen({ out, alias = 'debug', cn = 'Ruu Debug', passFile = null
   } else {
     rec.pkcs8_b64 = pkcs8.toString('base64');
   }
-  const ks = existsSync(out) ? JSON.parse(readFileSync(out, 'utf8')) : { type: 'ruu-keystore-v1', keys: {} };
+  const before = existsSync(out) ? JSON.parse(readFileSync(out, 'utf8')) : null;
+  // A key that is already in the file is never replaced here: an APK may already be signed with it,
+  // and a replaced key is an app that can never be installed over the old one. The check at the top of
+  // this function covers the keystore that was there when keygen was called; this covers the one that
+  // appeared while the key was being generated, which is exactly the race. (The first draft of this
+  // fix missed that case and the two-build test below caught it: the loser generated a key, found the
+  // winner's file, and merged over it, leaving one APK signed by a key the file no longer held.)
+  if (before?.keys?.[alias] && !force) return { out, alias, certSha256: keystoreCertSha256(before.keys[alias].cert_b64) };
+  const ks = before ?? { type: 'ruu-keystore-v1', keys: {} };
   ks.keys[alias] = rec;
-  mkdirSync(dirname(out), { recursive: true, mode: 0o700 });
-  writeFileSync(out, JSON.stringify(ks, null, 2), { mode: 0o600 });
-  return { out, alias, certSha256: createHash('sha256').update(cert).digest('hex') };
+  const tmp = writeKeystoreTemp(out, JSON.stringify(ks, null, 2));
+  try {
+    if (before) {
+      // Adding an alias to a keystore that is already there: the rename still keeps a reader from
+      // ever seeing a half-written file, which is the other half of the failure this is here to stop.
+      renameSync(tmp, out);
+      return { out, alias, certSha256: keystoreCertSha256(rec.cert_b64) };
+    }
+    try {
+      linkSync(tmp, out);
+      return { out, alias, certSha256: keystoreCertSha256(rec.cert_b64) };
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+    }
+    // Another build created the keystore between the read and the link. Its file is complete,
+    // because a keystore only ever appears through a link of a complete temporary, so sign with the
+    // key that is in it rather than the one just generated.
+    const won = JSON.parse(readFileSync(out, 'utf8'));
+    if (won.keys?.[alias]) return { out, alias, certSha256: keystoreCertSha256(won.keys[alias].cert_b64) };
+    // It has the file but not this alias: add ours and keep theirs.
+    won.keys = { ...(won.keys ?? {}), [alias]: rec };
+    const tmp2 = writeKeystoreTemp(out, JSON.stringify(won, null, 2));
+    try { renameSync(tmp2, out); } finally { rmSync(tmp2, { force: true }); }
+    return { out, alias, certSha256: keystoreCertSha256(rec.cert_b64) };
+  } finally {
+    rmSync(tmp, { force: true });
+  }
 }
 
 export function loadKey({ keystorePath, alias = 'debug', passFile = null }) {

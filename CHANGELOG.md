@@ -4,8 +4,10 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## 1.0.1
 
-A patch release that closes one crash, and nothing else. The fix is `d43ebb1f`, an ancestor of the
-tree this release is cut from and not an ancestor of the `v1.0.0` tag.
+A patch release that closes one crash. The language, the standard library, the backends and the
+command line are unchanged, and `docs/RELEASE-NOTES-1.0.1.md` states the limits that come with it.
+The fix is `d43ebb1f`, an ancestor of the tree this release is cut from and not an ancestor of the
+`v1.0.0` tag.
 
 - **Fixed: closing the camera segfaulted the app.** The close path freed the frames while its capture
   thread could still be reading them. It now waits for that thread before it frees them, and the
@@ -20,9 +22,13 @@ tree this release is cut from and not an ancestor of the `v1.0.0` tag.
   harness job. The same file beside the `v1.0.0` tag records `4f61ae11ff9f1e31d3ea9f27a1424823fddc0fe8831999514292f145778d300f`,
   so the Java under the wrapper changed between the two tags.
 - **The device harness is green on this head.** The device job runs `tools/device-tests-bridge.sh`
-  and `tools/device-tests-lifecycle.sh`, the two device scripts this tree contains: 28 assertions
-  passed, one is unproven, and none failed. The unproven one is the two-finger pinch and rotate,
-  because `adb shell input` injects a single pointer and the `MotionEvent` never carries two.
+  and `tools/device-tests-lifecycle.sh`, the two device scripts this tree contains, and they report
+  separately: the bridge script 153 assertions, 0 failed, 4 skipped, 11 unproven, 10 screenshots; the
+  lifecycle script 28 passed, 0 failed, 1 unproven. The lifecycle unproven is the two-finger pinch
+  and rotate, because `adb shell input` injects a single pointer and the `MotionEvent` never carries
+  two. The eleven bridge unproven each name their own reason in the job log - a camera that is a
+  test pattern, synthetic sensors, a location fix this image never produced, a stage whose premise
+  does not hold for this example - and none of them is counted as a pass.
 - **What that green does not cover.** The extended harness on the fix branch (`f013dd2f3`) fails five
   screenshot-evidence assertions, where a picture is byte-identical to an earlier one or the screen
   never changed, and one where a system overlay (`ImmersiveModeConfirmation`) holds input focus. Those
