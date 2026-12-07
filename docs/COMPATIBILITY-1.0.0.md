@@ -37,7 +37,8 @@ emulator, which is not a device.
   nothing in it. A row that cites R2 cites that record, and a record is not a run made for this
   page.
 - **R2a, the conformance shard run for this page.** `node conformance/run.js --no-write
-  --shard=0/8` at `4d19943`, the first 30 programs of the list, same comparison. Appendix B
+  --shard=0/8` at `4d19943`, 31 programs of the list (3 examples and 28 conformance
+  programs), same comparison. Appendix B
   has the programs and the result. The conformance suite did run at this commit, in the green
   18-job dispatch (run 47726834909); the tag ref's own ci.yml run was cancelled before its
   conformance jobs started, so this shard is the only conformance run made since the tag, not the
