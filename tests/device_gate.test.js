@@ -105,14 +105,21 @@ test('no verdict at all fails the gate: the script died before it decided', () =
 // happen before any device command runs. These drive the real early exits.
 function runScript(env) {
   const d = mkdtempSync(join(tmpdir(), 'ruu-run-'));
+  // The script writes the verdict into $OUT when it can and deletes the RUNNER_TEMP fallback when
+  // it does, and $OUT defaults to $PWD/device-evidence. A device-evidence directory left in the
+  // worktree by an earlier run therefore decided this test's result: it took the verdict and the
+  // fallback never appeared, so a test about the script's early exits failed for a reason that had
+  // nothing to do with the script. OUT is pinned to a fresh directory per run, so the test cannot
+  // depend on the worktree or write into it.
+  const out = env.OUT ?? join(d, 'device');
   const r = spawnSync('bash', [join(root, 'tools/ci-device-run.sh')], {
-    env: { ...process.env, RUNNER_TEMP: d, ...env },
+    env: { ...process.env, RUNNER_TEMP: d, OUT: out, ...env },
     encoding: 'utf8',
     timeout: 60000,
   });
-  const inOut = env.OUT ? join(env.OUT, 'verdict.txt') : null;
+  const inOut = join(out, 'verdict.txt');
   const fallback = join(d, 'device-verdict.txt');
-  const verdict = inOut && existsSync(inOut) ? readFileSync(inOut, 'utf8')
+  const verdict = existsSync(inOut) ? readFileSync(inOut, 'utf8')
     : existsSync(fallback) ? readFileSync(fallback, 'utf8') : null;
   rmSync(d, { recursive: true, force: true });
   return { code: r.status, out: (r.stdout || '') + (r.stderr || ''), verdict };
