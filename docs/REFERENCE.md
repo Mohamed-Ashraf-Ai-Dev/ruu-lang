@@ -1621,6 +1621,13 @@ fn main() {
    |               ^
 ```
 
+Reading an owning field of a borrowed struct gives you a copy, and the struct keeps its own value:
+`let v = w.pairs;` inside `fn f(w: &mut W)` copies the `Vec` and leaves `w.pairs` in place, so the
+caller still reads its own pairs when the call returns. Reading an owning field of a struct you own
+moves the value out, and the field cannot be read afterwards - `let v = s.pairs;` leaves `s.pairs`
+refused with E0700. The copy is a real copy: it duplicates every block the elements own, so copying a
+large Vec of structs costs one allocation per element. Take it out of a loop when the field is large.
+
 ```ruu-fail
 struct Counter { n: int32 }
 
