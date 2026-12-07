@@ -121,6 +121,12 @@ const CHECKER_INFER_KINDS = new Set(['ArrayType', 'FnType', 'NamedType', 'Option
 // stops the compiler instead of being skipped.
 const CHECKER_MENTIONS_KINDS = new Set(['ArrayType', 'FnType', 'NamedType', 'OptionalType', 'RefType', 'TupleType']);
 
+// The item kinds resolveSignature dispatches. A kind in neither this set nor the cases below
+// stops the compiler instead of being skipped.
+// Import and Module carry no signature to resolve: they are listed so they are skipped on
+// purpose rather than by falling out of the switch.
+const CHECKER_SIGNATURE_KINDS = new Set(['Const', 'Enum', 'Fn', 'GlobalVar', 'Impl', 'Import', 'Module', 'Struct', 'Trait', 'TypeAlias']);
+
 class Checker {
   constructor(opts = {}) {
     this.file = opts.file ?? null;
@@ -1391,6 +1397,12 @@ class Checker {
         if (this.consts.get(it.name) === null) this.consts.set(it.name, this.resolveType(it.ty));
         break;
       case 'TypeAlias': this.resolveType({ type: 'NamedType', name: it.name, args: [], line: it.line, col: it.col }); break;
+    }
+    // A kind with no case here is not a no-op: its signature is never resolved. Fail loudly.
+    if (!CHECKER_SIGNATURE_KINDS.has(it.type)) {
+      const at = it.file ?? this.file;
+      const name = typeof at === 'string' ? at : at?.path ?? at?.name ?? '<unknown file>';
+      throw new Error(`the type checker does not handle a '${it.type}' item at ${name}:${it.line ?? 0}:${it.col ?? 0}; add a case for it, because anything inside it is skipped`);
     }
   }
 
