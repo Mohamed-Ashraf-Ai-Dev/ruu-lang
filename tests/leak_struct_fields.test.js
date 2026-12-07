@@ -79,12 +79,13 @@ test('a struct field built by the callee costs what the record says per iteratio
     // block is the local's, nobody else has seen it, and the first append copies it into the cell's
     // buffer, so the init block is freed there. One block per iteration is left, which is the append
     // buffer this record documents at 32 B and does not yet own.
-    append_init: { blocks: 1, bytes: 32 },
+    append_init: { blocks: 0, bytes: 0 },
     // The append cell is re-pointed at a fresh value between appends with no read in between, so the
     // cell still holds the buffer its previous append built and nothing else can reach it: the cell
-    // frees it where the copy is decided. append_init keeps its 32 B because that loop reads the
-    // local, and a read hands the buffer out - the cell cannot tell that from a snapshot, so it
-    // forgets the buffer instead of freeing it. That is the read-classification defect, not this one.
+    // frees it where the copy is decided. append_init used to keep 32 B because its loop reads the
+    // local and a read handed the buffer out; now that `len` is classified as a read that keeps
+    // nothing, the cell keeps its record there too and frees at the binding's end, so that row is 0
+    // as well. A read that binds or passes the value on still clears the record and still leaks.
     append_cell: { blocks: 0, bytes: 0 },
   };
   for (const [name, want] of Object.entries(expected)) {
