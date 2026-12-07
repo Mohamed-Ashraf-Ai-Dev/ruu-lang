@@ -9,19 +9,33 @@ tree this release is cut from and not an ancestor of the `v1.0.0` tag.
 
 - **Fixed: closing the camera segfaulted the app.** The close path freed the frames while its capture
   thread could still be reading them. It now waits for that thread before it frees them, and the
-  shipped wrapper dex carries the change, so `ruu build android` produces an app with the fix.
-- **What was tested, and where.** 1,220 camera opens and closes with zero deaths, in one run on one
-  x86_64 `android-34 google_apis` emulator. By the rule of three, 1,220 clean closes cannot exclude a
-  per-close failure rate above about 0.25 percent. No ARM64 device was tested.
+  wrapper dex in this tree was rebuilt with the change, so `ruu build android` produces an app with
+  the fix. That dex is `compiler/backend/apk/wrapper/classes.dex`, sha256
+  `dcbae3ae98ee27dfe9c66fbca2ff4daf9605030ff5adabcfca558faf862d0f25`, 190,800 bytes; the one beside
+  the `v1.0.0` tag is sha256 `8b61e88737363b0872245eb5c07cc961bf8bd579a05f8d81af28ff41516cc0c8`, 190,304
+  bytes. That it was built from this tree's Java is checked rather than asserted:
+  `tools/wrapper-src-digest.mjs` digests the Java sources to
+  `81ccbbd86b30f19e582aeb593fb78e2dbeba4a981cac87ee1ba4ffec636713a9`, the value recorded beside the
+  dex in `classes.dex.java-sha256`, and `tests/apk_wrapper_dex.test.js` recomputes it in the bridge
+  harness job. The same file beside the `v1.0.0` tag records `4f61ae11ff9f1e31d3ea9f27a1424823fddc0fe8831999514292f145778d300f`,
+  so the Java under the wrapper changed between the two tags.
+- **The device harness is green on this head.** The device job runs `tools/device-tests-bridge.sh`
+  and `tools/device-tests-lifecycle.sh`, the two device scripts this tree contains: 28 assertions
+  passed, one is unproven, and none failed. The unproven one is the two-finger pinch and rotate,
+  because `adb shell input` injects a single pointer and the `MotionEvent` never carries two.
+- **What that green does not cover.** The extended harness on the fix branch (`f013dd2f3`) fails five
+  screenshot-evidence assertions, where a picture is byte-identical to an earlier one or the screen
+  never changed, and one where a system overlay (`ImmersiveModeConfirmation`) holds input focus. Those
+  belong to that branch's harness, not to this tree. They are harness defects rather than product
+  failures, and this release neither carries them nor claims to have fixed them.
+- **The camera bound, and the branch it was measured on.** 1,220 opens and closes with zero deaths,
+  measured by `tools/device-tests-camera-loop.sh` on branch head `f013dd2f3`. That script is not in
+  this tree, so the number measures the fix on that branch and not this release tree: one run, one
+  x86_64 `android-34 google_apis` emulator, no ARM64 device. By the rule of three, 1,220 clean closes
+  cannot exclude a per-close failure rate above about 0.25 percent.
 - **Not in this release.** Nothing from the compiler chain (the by-value aggregate and literal frees),
   nothing from the APK ABI-set work, nothing from the `os` platform additions. All of those are
   branches; none of them is in this tree.
-- The release pipeline itself changed since `1.0.0`; the app's behaviour did not change with it.
-- **The device harness is red on this head, and this release does not claim otherwise.** The
-  bridge script fails five screenshot-evidence assertions (pictures byte-identical to an earlier
-  one, or a screen that never changed) and one where a system overlay
-  (`ImmersiveModeConfirmation`) holds input focus. Both are harness defects rather than product
-  failures, and they are fixed in a separate change that is not part of this release.
 
 
 ## 1.0.0
