@@ -80,7 +80,10 @@ app_pid() { "$ADB" shell pidof "$PKG" 2>/dev/null | tr -d '\r'; }
 # ROTATION_0, because `settings put system user_rotation 1` had silently done nothing on that emulator.
 display_rotation() {
   "$ADB" shell dumpsys activity activities 2>/dev/null | tr -d '\r' \
-    | grep -o 'mDisplayRotation=[A-Z_0-9]*' | grep -v '=$' | head -1 | sed 's/.*=//'
+    | grep -o 'mDisplayRotation=[A-Z_0-9]*' | grep -v '=$' | sed 's/.*=//' | sort -u \
+    | awk 'NR==1{v=$0} END{if (NR==1) print v}'
+  # One value or nothing: a dump that names the rotation in more than one section (a stale one
+  # included) is ambiguous, and the safe answer is the empty one, which makes rotation_stuck() false.
 }
 
 # Two reads that agree, and both non-empty, are a positive observation that the display did not

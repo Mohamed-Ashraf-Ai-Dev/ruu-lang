@@ -431,7 +431,12 @@ app_running() { "$ADB" shell pidof "$PKG" >/dev/null 2>&1; }
 # assertions read as SKIP. A dead process is a FAIL with its own cause, found in seconds.
 program_died() { # program_died <logcat file the program writes to> [marker the program prints per step]
   grep -aq "${2:-bridge-device: step }" "$1" 2>/dev/null || return 1
+  # Three reads one second apart, and any one of them finding the process settles it as alive: one
+  # empty pidof is "the system reported nothing", which run 47792304857 showed is not the same as
+  # "the process is gone" (start_app read it that way and failed a live app in one second).
   app_running && return 1
+  sleep 1; app_running && return 1
+  sleep 1; app_running && return 1
   "$ADB" logcat -d 2>/dev/null | grep -a -E 'reverting to SIG_DFL|segfault at|Fatal signal|FATAL EXCEPTION|Process '"$PKG"' .*has died' | tail -4 | tr '\n' '|'
   return 0
 }
@@ -548,23 +553,78 @@ start_app() { # start_app [extra...]: an idle app, not program mode
   # wait gave up. A slow launch is not a launch that failed, so it gets one more try - but the number
   # of launches that needed it goes in the summary, because a launch that is slow every time is a
   # finding about the device, not a flake to retry away.
-  local attempt=0 i
+  # The probe is a POSITIVE signal from the app: it answers a ping on its own channel. It used to be
+  # `pidof` answering, which is an absence test: pidof printing nothing says the system did not report
+  # a process, not that the app is not there. Run 47792304857 reported "the app did not start" for
+  # `back` and for `finish` in one second each with the app alive - the next line of each showed the
+  # channel answering (chan 116 back_take, chan 118 finish) and the logcat has no FATAL, SIGSEGV,
+  # tombstone, "has died", "Force finishing" or ANR. A dead process cannot answer a channel, so an
+  # answered ping is proof of life, and it is the only thing that can pass the start.
+  #
+  # Two other things are true of this launch and were not handled. `am force-stop` is a binder call
+  # that returns before the process is dead, so a poll straight after it is answered by the process
+  # being left behind. And a second poll after the loop has already decided is a second question with
+  # a different answer: the decision is taken once, here, and the failure names its own stage, because
+  # "the app did not start" and "the app is up but silent" send a reader to different places.
+  local attempt=0 i probe_tries=$(( ${RUU_START_PROBE_S:-10} / 2 )) old_pid pid
+  START_WHY=""
+  # The process from before the force-stop, so a launch can be told from the corpse of the last one.
+  old_pid=$("$ADB" shell pidof "$PKG" 2>/dev/null | tr -d '\r ')
+  if [ -n "$old_pid" ]; then
+    # Wait for the old process to actually leave before launching: the absence is polled for a bounded
+    # time, not assumed from force-stop returning.
+    i=0
+    while [ "$i" -lt 20 ]; do
+      sleep 0.25
+      pid=$("$ADB" shell pidof "$PKG" 2>/dev/null | tr -d '\r ')
+      [ "$pid" != "$old_pid" ] && break
+      i=$((i+1))
+    done
+    if [ "$pid" = "$old_pid" ]; then
+      START_WHY="the process from before the force-stop (pid $old_pid) was still the one pidof answered after 5 s; the launch did not begin"
+      say "   start_app: $START_WHY"
+      return 1
+    fi
+  fi
   while [ "$attempt" -lt 2 ]; do
     "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode library "$@" >/dev/null 2>&1
     i=0
-    while [ "$i" -lt 40 ]; do
-      app_running && break
-      sleep 0.25; i=$((i+1))
+    while [ "$i" -lt "$probe_tries" ]; do
+      case "$(req ping start-probe 2)" in
+        "ok "*)
+          # An answer is proof of life, but not yet proof of THIS launch: the process the force-stop
+          # was meant to remove can still be alive and answering. Accept only when pidof does not name
+          # it any more, or when there was no such process to begin with.
+          pid=$("$ADB" shell pidof "$PKG" 2>/dev/null | tr -d '\r ')
+          if [ -z "$old_pid" ] || [ "$pid" != "$old_pid" ]; then break 2; fi ;;
+      esac
+      i=$((i+1))
     done
-    app_running && break
     attempt=$((attempt+1))
     if [ "$attempt" -lt 2 ]; then
       SLOW_LAUNCHES=$((SLOW_LAUNCHES+1))
-      say "   note: launch attempt 1 expired at 10 s with no process for $PKG; force-stopping and starting it once more"
+      say "   note: launch attempt 1 got no channel answer in ${RUU_START_PROBE_S:-10} s (pidof: $("$ADB" shell pidof "$PKG" 2>/dev/null | tr -d '\r ')); force-stopping and starting it once more"
       "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
+      i=0
+      while [ "$i" -lt 20 ]; do
+        sleep 0.25
+        [ -z "$("$ADB" shell pidof "$PKG" 2>/dev/null | tr -d '\r ')" ] && break
+        i=$((i+1))
+      done
     fi
   done
-  app_running || return 1
+  if [ "$attempt" -ge 2 ]; then
+    pid=$("$ADB" shell pidof "$PKG" 2>/dev/null | tr -d '\r ')
+    if [ -n "$pid" ] && [ "$pid" != "$old_pid" ]; then
+      START_WHY="the app process is up (pid $pid) but did not answer a ping on its channel in two launches"
+    elif [ -n "$pid" ]; then
+      START_WHY="pidof still answers the process from before the force-stop (pid $pid) after two launches"
+    else
+      START_WHY="no channel answer in two launches and pidof reports no process for $PKG"
+    fi
+    say "   start_app: $START_WHY"
+    return 1
+  fi
   # The process being alive is not the app being on screen: a dialog or another activity left over
   # from an earlier check can be in front, and every assertion after this one would measure it.
   local j=0
@@ -641,7 +701,14 @@ if want_check version; then
     # The identity goes into the evidence, so a run can be checked against the build it claims, and
     # the APK's own hash is read off the device and compared with what the wrapper reports: a run
     # that cannot say which bytes it tested is a run whose failures cannot be argued about.
-    apkpath=$("$ADB" shell pm path "$PKG" 2>/dev/null | sed 's/^package://' | tr -d '\r' | head -1)
+    # The base APK by name, not the first line: `pm path` prints one line per split, and the hash
+    # that identifies the build is the base one. If the dump names no base, a single line is taken and
+    # a split-only answer is left empty rather than guessed at.
+    apkpaths=$("$ADB" shell pm path "$PKG" 2>/dev/null | sed 's/^package://' | tr -d '\r')
+    apkpath=$(printf '%s\n' "$apkpaths" | grep -E '/base\.apk$' | head -1)
+    if [ -z "$apkpath" ]; then
+      [ "$(printf '%s\n' "$apkpaths" | grep -c .)" = 1 ] && apkpath=$(printf '%s\n' "$apkpaths" | grep .)
+    fi
     inst=""
     how="none"
     if [ -n "$apkpath" ]; then
@@ -1174,7 +1241,11 @@ if want_check net; then
     # Independent: the system's default network. Only asserted when dumpsys answers in a shape this
     # script recognises, because a parse that guesses is how a check starts failing for the wrong
     # reason on a device nobody is holding.
-    sys=$("$ADB" shell dumpsys connectivity 2>/dev/null | tr -d '\r' | grep -m1 'Active default network' || true)
+    # Every line that names the field, not the first one: a dump that carries more than one section
+    # with the line (a stale one ahead of the live one is the shape that fooled the focus read in run
+    # 47792304857) is ambiguous, and an ambiguous system read is a skip with its reason, never a guess.
+    sys_all=$("$ADB" shell dumpsys connectivity 2>/dev/null | tr -d '\r' | grep 'Active default network' || true)
+    sys=$(printf '%s\n' "$sys_all" | sed -E 's/^[^:]*: *//' | grep . | sort -u)
     case "$sys" in
       '') skip "net: this device's dumpsys connectivity did not report a default network to compare against" ;;
       *'
@@ -1622,7 +1693,9 @@ if want_check ptouch; then
         unproven "ptouch: this image's touchscreen advertises no ABS_MT_POSITION_X/Y, so no multi-touch can be injected here"
       else
         read -r node maxx maxy <<<"$geo"
-        size=$("$ADB" shell wm size 2>/dev/null | head -1 | sed 's/.*: //' | tr -d '\r')
+        # Physical size by name. `wm size` also prints "Override size:" when one is set, and the
+        # coordinates below are physical pixels.
+        size=$("$ADB" shell wm size 2>/dev/null | tr -d '\r' | sed -n -E 's/^Physical size: *//p' | head -1)
         sw=${size%x*}
         sh=${size#*x}
         # The surface has to be in the window before a gesture can land on it. start_app starts the

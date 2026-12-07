@@ -52,7 +52,12 @@ app_running() { "$ADB" shell pidof "$PKG" >/dev/null 2>&1; }
 # host test (tests/device_camera_loop.test.js) fails if the two bodies differ.
 program_died() { # program_died <logcat file the program writes to> [marker the program prints per step]
   grep -aq "${2:-bridge-device: step }" "$1" 2>/dev/null || return 1
+  # Three reads one second apart, and any one of them finding the process settles it as alive: one
+  # empty pidof is "the system reported nothing", which run 47792304857 showed is not the same as
+  # "the process is gone" (start_app read it that way and failed a live app in one second).
   app_running && return 1
+  sleep 1; app_running && return 1
+  sleep 1; app_running && return 1
   "$ADB" logcat -d 2>/dev/null | grep -a -E 'reverting to SIG_DFL|segfault at|Fatal signal|FATAL EXCEPTION|Process '"$PKG"' .*has died' | tail -4 | tr '\n' '|'
   return 0
 }
