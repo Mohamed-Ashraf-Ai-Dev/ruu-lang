@@ -1,8 +1,9 @@
 // A small headless-Chrome driver over the DevTools protocol, for the tests that need a real
 // browser. Not a test file. chromeBin is undefined when no browser is installed.
-import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { spawnBrowser, stopBrowser, removeDir } from './browser_group.mjs';
 import { join } from 'node:path';
 
 export const chromeBin = ['google-chrome', 'chromium', 'chromium-browser'].find((b) => spawnSync('which', [b]).status === 0);
@@ -13,7 +14,7 @@ export { sleep };
 export async function withPage(url, use, { width = 390, height = 800, dpr = 2, args = ['--disable-gpu'] } = {}) {
   const prof = mkdtempSync(join(tmpdir(), 'ruu-chr-'));
   const port = 9300 + Math.floor(Math.random() * 600);
-  const chrome = spawn(chromeBin, ['--headless=new', '--no-sandbox', ...args, `--remote-debugging-port=${port}`, `--user-data-dir=${prof}`, 'about:blank'], { stdio: 'ignore' });
+  const chrome = spawnBrowser(chromeBin, ['--headless=new', '--no-sandbox', ...args, `--remote-debugging-port=${port}`, `--user-data-dir=${prof}`, 'about:blank'], { stdio: 'ignore' });
   try {
     let target;
     for (let i = 0; i < 60 && !target; i++) {
@@ -67,10 +68,7 @@ export async function withPage(url, use, { width = 390, height = 800, dpr = 2, a
     };
     try { return await use(page); } finally { ws.close(); }
   } finally {
-    const gone = new Promise((r) => chrome.once('exit', r));
-    chrome.kill('SIGKILL');
-    await gone;
-    await sleep(300);
-    rmSync(prof, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    await stopBrowser(chrome);
+    await removeDir(prof);
   }
 }
