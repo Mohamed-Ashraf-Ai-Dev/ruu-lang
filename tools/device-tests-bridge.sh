@@ -39,6 +39,9 @@
 #      process from before the force-stop is recorded so a launch can be told from its corpse.
 #   3. A start probe is a positive signal from the app, never an absence from the system. A red that
 #      could not look is a FAIL; declared non-coverage is unproven() or skip() with a reason.
+#   4. A harness that reads a section must capture that document. Run 47792304857 decided 32 verdicts
+#      from `dumpsys window` and kept no copy of it, so the launcher window id in those lines could not
+#      be checked then or now, and the mechanism had to be instrumented after the fact (focus_probe).
 # When a read is ambiguous (the same field in more than one section with different values) the honest
 # answer is the empty one or a skip that says so, never a guess at which section was live.
 #
@@ -538,8 +541,22 @@ start_app() { # start_app [extra...]: an idle app, not program mode
   # each own a task that stays above ours, so the next lane's launch does not put our activity in
   # front and every assertion in it measures that window instead: run 47634655714 opened with
   # com.android.documentsui.picker.PickActivity in front and its first four checks skipped for it.
+  # `am force-stop` returns before the process is dead, so a fire-and-forget stop here leaves the
+  # foreign app able to hold input focus while the launch below is decided. Each one is recorded and
+  # waited out, bounded, and one that will not leave is said out loud, because the next stage's focus
+  # read depends on it.
+  local foreign fpid fi
   for foreign in com.android.documentsui com.android.settings com.android.chrome com.android.intentresolver; do
+    fpid=$("$ADB" shell pidof "$foreign" 2>/dev/null | tr -d '\r ')
+    [ -z "$fpid" ] && continue
     "$ADB" shell am force-stop "$foreign" >/dev/null 2>&1
+    fi=0
+    while [ "$fi" -lt 20 ]; do
+      sleep 0.25
+      [ "$("$ADB" shell pidof "$foreign" 2>/dev/null | tr -d '\r ')" != "$fpid" ] && break
+      fi=$((fi+1))
+    done
+    [ "$fi" -ge 20 ] && say "   note: $foreign (pid $fpid) was still running 5 s after force-stop, so it may still hold focus when the launch below is decided"
   done
   # --es ruu_mode library is the whole point of the comment above, and it was missing here: without a
   # stage the wrapper's autoMode() answers "program", the app autoruns the example, and the example's
@@ -1665,14 +1682,30 @@ if want_check pick; then
   esac
 fi
 
-if want_check link; then
+# The link stage reads the app's own file, so the file has to be this stage's. link.txt was never
+# cleared, and the stage slept three seconds and read whatever was there: a link.txt left by an
+# earlier stage - or by an earlier run of this one - would have passed the assertion without the deep
+# link landing at all. Cleared here, then waited for, up to 10 s, so the pass rests on the app writing
+# it during this stage. The assertion is unchanged; what it reads is not.
+link_stage() {
   section "deep links: the uri lands in files/link.txt"
+  put link.txt ""
   "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
   "$ADB" shell am start -a android.intent.action.VIEW -d "https://example.com/ruu-deep-link" -n "$PKG/dev.ruu.app0.MainActivity" >/dev/null 2>&1
-  sleep 3
+  local i=0 l=""
+  while [ "$i" -lt 20 ]; do
+    l=$(get link.txt)
+    [ -n "$l" ] && break
+    sleep 0.5; i=$((i+1))
+  done
   l=$(get link.txt)
+  [ -z "$l" ] && say "   note: link.txt was still empty 10 s after the deep link, so nothing was written by this stage"
   want "link: the uri is in link.txt" "https://example.com/ruu-deep-link" "$l"
   shot_when link
+}
+
+if want_check link; then
+  link_stage
 fi
 
 if want_check ptouch; then
