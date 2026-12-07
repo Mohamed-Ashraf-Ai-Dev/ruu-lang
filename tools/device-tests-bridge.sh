@@ -721,7 +721,7 @@ if want_check version; then
     # The base APK by name, not the first line: `pm path` prints one line per split, and the hash
     # that identifies the build is the base one. If the dump names no base, a single line is taken and
     # a split-only answer is left empty rather than guessed at.
-    apkpaths=$("$ADB" shell pm path "$PKG" 2>/dev/null | sed 's/^package://' | tr -d '\r')
+    apkpaths=$("$ADB" shell pm path "$PKG" 2>/dev/null | tee "$OUT/pm-path.txt" | sed 's/^package://' | tr -d '\r')
     apkpath=$(printf '%s\n' "$apkpaths" | grep -E '/base\.apk$' | head -1)
     if [ -z "$apkpath" ]; then
       [ "$(printf '%s\n' "$apkpaths" | grep -c .)" = 1 ] && apkpath=$(printf '%s\n' "$apkpaths" | grep .)
@@ -1224,7 +1224,7 @@ if want_check battery; then
     case "$plg" in ac|usb|wireless|none) pass "battery: plugged=$plg" ;; *) fail "battery: plugged=$plg is not a plug kind" ;; esac
     # The system's own number, read from outside the app. Within one point, because the level can
     # move between the two reads; a wider gap is the bridge reporting something else entirely.
-    sys=$("$ADB" shell dumpsys battery 2>/dev/null | tr -d '\r' | sed -n 's/^ *level: *\([0-9]*\).*/\1/p' | head -1)
+    sys=$("$ADB" shell dumpsys battery 2>/dev/null | tee "$OUT/dumpsys-battery.txt" | tr -d '\r' | sed -n 's/^ *level: *\([0-9]*\).*/\1/p' | head -1)
     case "$sys" in
       ''|*[!0-9]*) skip "battery: this device's dumpsys battery reported no level to compare against" ;;
       *) d=$((lvl - sys)); [ "$d" -lt 0 ] && d=$((-d))
@@ -1261,7 +1261,7 @@ if want_check net; then
     # Every line that names the field, not the first one: a dump that carries more than one section
     # with the line (a stale one ahead of the live one is the shape that fooled the focus read in run
     # 47792304857) is ambiguous, and an ambiguous system read is a skip with its reason, never a guess.
-    sys_all=$("$ADB" shell dumpsys connectivity 2>/dev/null | tr -d '\r' | grep 'Active default network' || true)
+    sys_all=$("$ADB" shell dumpsys connectivity 2>/dev/null | tee "$OUT/dumpsys-connectivity.txt" | tr -d '\r' | grep 'Active default network' || true)
     sys=$(printf '%s\n' "$sys_all" | sed -E 's/^[^:]*: *//' | grep . | sort -u)
     case "$sys" in
       '') skip "net: this device's dumpsys connectivity did not report a default network to compare against" ;;
@@ -1309,7 +1309,7 @@ if want_check screen; then
   # The flag is on the window, so it has to be readable back: dumpsys reports it while it is set.
   a=$(req screen_keep_on on)
   sleep 1
-  if "$ADB" shell dumpsys window 2>/dev/null | grep -q "KEEP_SCREEN_ON"; then
+  if "$ADB" shell dumpsys window 2>/dev/null | tee "$OUT/dumpsys-window-screen.txt" | grep -q "KEEP_SCREEN_ON"; then
     pass "screen: the window really carries KEEP_SCREEN_ON"
   else
     skip "screen: this device's dumpsys window does not report the flag, so on/off is all that was proven"
@@ -1728,7 +1728,7 @@ if want_check ptouch; then
         read -r node maxx maxy <<<"$geo"
         # Physical size by name. `wm size` also prints "Override size:" when one is set, and the
         # coordinates below are physical pixels.
-        size=$("$ADB" shell wm size 2>/dev/null | tr -d '\r' | sed -n -E 's/^Physical size: *//p' | head -1)
+        size=$("$ADB" shell wm size 2>/dev/null | tee "$OUT/wm-size.txt" | tr -d '\r' | sed -n -E 's/^Physical size: *//p' | head -1)
         sw=${size%x*}
         sh=${size#*x}
         # The surface has to be in the window before a gesture can land on it. start_app starts the
