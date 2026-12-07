@@ -229,3 +229,45 @@ The read-after-append shapes are the ones that start freeing here, so they are t
 test had to grow: `tests/string_append_owner.test.js` now also runs 10,000 iterations that read the
 value back through a snapshot taken after the append, through a function that returns the same
 pointer, and through a value that leaves its block by assignment, and it checks all three.
+
+## Which reads are proven not to keep the buffer
+
+A verdict here only matters for a call that can take a local's own string in the position that can
+reach the take: a bare local name that is appended to, where the local's init was a fresh temporary,
+unread and uncaptured. In any other position the compiler is retaining by default, and that default is
+the safe direction - a read that is not proven non-retaining clears the cell's record, the block is not
+freed, and the cost is a leak rather than a dangling pointer.
+
+Proven by reading the body, and marked in the code:
+
+- `ruu_rt_len`: `for (const unsigned char* p = (const unsigned char*)s; *p; p++) { if ((*p & 0xC0) != 0x80) n++; } return n;`
+  - it walks the bytes and returns a count, stores no pointer, returns none. Marked in the emitter
+  for a bare local name.
+
+Proven by reading the body, not marked yet - marking one is its own call site, its own proof and its
+own measurement, and neither of these is marked on the strength of the other:
+
+- `ruu_rt_print`: `fputs(s, stdout); fputc('\n', stdout);`, and `__android_log_write(4, "ruu", s)` on
+  Android. Both copy the bytes into a buffer the function does not own; there is no static in the
+  function and no store of `s` anywhere in it, so nothing keeps a reference across calls.
+- `ruu_rt_streq`: `return strcmp(a, b) == 0;` - returns an int, reads both arguments, keeps neither.
+
+Everything else is retaining, because it has not been proven - not because it was checked and failed.
+The two errors below are why "it looks like it only reads" is not a verdict.
+
+## Two verdicts a text matcher got wrong
+
+Both came from a first attempt at generating the list of string-taking runtime functions mechanically.
+They are kept here because they are the reason the verdicts above are read and quoted rather than
+produced by a rule:
+
+- `ruu_rt_len` came out as "stores it": the body declares `const unsigned char* p = (const unsigned
+  char*)s`, and a pointer declaration with an initialiser reads exactly like a store through a
+  pointer.
+- `ruu_rt_streq` came out as "returns it": the body is `return strcmp(a, b) == 0;`, and the return
+  line mentions the parameter. It returns an int; the pointer never comes back.
+
+Both are a matcher reading a line and calling it a fact. Answering "does this body keep the pointer"
+needs the return type parsed, a declaration told apart from a store, and the callees followed - which
+is why a generated register of all 304 string-taking functions is not in this record, and why the
+verdicts that are here each quote the body they came from.
