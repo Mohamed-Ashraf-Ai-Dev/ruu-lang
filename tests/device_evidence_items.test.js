@@ -71,3 +71,19 @@ test('the save_document pictures are gated on what they photograph', () => {
   assert.ok(pressed !== -1, 'the Save press must be recorded');
   assert.ok(doneShot > pressed, 'shot save-done must be gated on a Save having been pressed');
 });
+
+test('every picture asserts our app holds input focus first', () => {
+  // A picture is evidence of what this app showed. v2's run 47782284532 failed five shot checks whose
+  // own message named another window as the focused one. shot, shot_when and no_shot must therefore
+  // establish focus before they read the screen, and ensure_focus must exist to do it.
+  assert.match(s, /^ensure_focus\(\) \{/m, 'ensure_focus must exist');
+  for (const fn of ['shot', 'shot_when', 'no_shot']) {
+    const m = new RegExp('\\n' + fn + '\\(\\) \\{([\\s\\S]*?)\\n\\}').exec(s);
+    assert.ok(m, fn + ' must exist');
+    const body = m[1];
+    const focus = body.indexOf('ensure_focus');
+    const cap = body.indexOf('screencap');
+    assert.ok(focus !== -1, fn + ' must call ensure_focus');
+    assert.ok(cap === -1 || focus < cap, fn + ' must ensure focus before it reads the screen');
+  }
+});

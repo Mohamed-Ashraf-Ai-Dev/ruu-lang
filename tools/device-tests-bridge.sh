@@ -203,6 +203,24 @@ seen_before() { # seen_before <png>
   done
   return 1
 }
+ensure_focus() { # ensure_focus <name>: our app must hold input focus before a picture
+  # A picture is evidence of what THIS app showed, so the window that holds input focus has to be
+  # ours. Run 47782284532 (v2, b8a046af) failed five shot checks whose own message said input focus
+  # was another window's: the pictures were of that window. Dismissing once covers the common case,
+  # a system dialog or the launcher sitting on top. The app is deliberately not relaunched: am start
+  # on a live activity delivers onNewIntent, which can move a program stage on, and that would be a
+  # second defect introduced by the guard for the first.
+  FOCUS_LAST=$(focused_window)
+  case "$FOCUS_LAST" in ""|*"$PKG"*) return 0 ;; esac
+  say "   focus: $FOCUS_LAST had input focus; sending BACK once to dismiss it"
+  "$ADB" shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
+  sleep 1
+  FOCUS_LAST=$(focused_window)
+  case "$FOCUS_LAST" in ""|*"$PKG"*) return 0 ;; esac
+  say "   focus: still $FOCUS_LAST after dismissing"
+  return 1
+}
+
 shot() { # shot <name>
   SHOTS=$((SHOTS+1))
   local file prev dup
@@ -210,6 +228,10 @@ shot() { # shot <name>
   # The previous shot, taken before this one exists. Numbering is zero-padded, so lexical order is
   # capture order.
   prev=$(ls "$OUT"/*.png 2>/dev/null | tail -1)
+  if ! ensure_focus "$1"; then
+    fail "shot $1: dev.ruu.bridgedevice does not hold input focus (${FOCUS_LAST:-nothing}), so a picture here would be another window's"
+    return 0
+  fi
   "$ADB" exec-out screencap -p > "$file" 2>/dev/null || true
   # A screenshot identical to the one before it is evidence of nothing, and worse than no
   # screenshot because it looks like proof: run 47621934182's artifact had fourteen files, seven
@@ -230,6 +252,10 @@ shot_when() { # shot_when <name>
     return 0
   fi
   prev=$(ls "$OUT"/*.png 2>/dev/null | tail -1)
+  if ! ensure_focus "$name"; then
+    fail "shot $name: dev.ruu.bridgedevice does not hold input focus (${FOCUS_LAST:-nothing}), so the screen being polled is not this app's"
+    return 0
+  fi
   probe="$OUT/.probe.png"
   while [ "$i" -lt 20 ]; do
     "$ADB" exec-out screencap -p > "$probe" 2>/dev/null || true
@@ -260,6 +286,10 @@ no_shot() { # no_shot <name> <why this stage cannot change the screen>
     return 0
   fi
   prev=$(ls "$OUT"/*.png 2>/dev/null | tail -1)
+  if ! ensure_focus "$name"; then
+    fail "shot $name: dev.ruu.bridgedevice does not hold input focus (${FOCUS_LAST:-nothing}), so whether this stage changed the screen cannot be read"
+    return 0
+  fi
   probe="$OUT/.probe.png"
   "$ADB" exec-out screencap -p > "$probe" 2>/dev/null || true
   if [ ! -s "$probe" ]; then
