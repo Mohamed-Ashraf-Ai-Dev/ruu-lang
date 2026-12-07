@@ -150,11 +150,11 @@ $ ruu build android main.ruu --out=build
 ```text
 using ruu.json beside main.ruu (command-line flags override it)
 apk built: build/dev.ruu.hello-debug.apk
-sha256 968ea7dce07f85794ca1233d1ee18d16409a9a6abb0d407a012161f20a78a284
+sha256 454e1bef9101485b1e4b80e6fe9cff6beb9392e660c2a664135b5ea99192fdd0
 apk: native libraries for arm64-v8a, x86_64
 ```
 
-That is a 1,592,036-byte APK containing the dex wrapper, the manifest, the arm64 `libprogram.so`
+That is a 1,567,444-byte APK containing the dex wrapper, the manifest, the arm64 `libprogram.so`
 and the x86_64 one the emulator uses. `--type` picks the artifact:
 
 | `--type` | Writes |
@@ -178,18 +178,46 @@ $ ruu build android main.ruu --type=release-aab --out=aab
 ```text
 key written: /home/you/.ruu/keystore/debug.json (alias release, cert sha256 090af35c...)
 apk built: rel/dev.ruu.hello-release.apk
-sha256 0a36da9308555f83db8c20ac9fb29b08a66af59baa8c8c2dd3832a2f2e04c41f
+sha256 dd0473402c3a7b0d9ee6cd0ee967f61a6cb91e52dca0dcb4fab61ec7f89a6940
 apk: native libraries for arm64-v8a, x86_64
-apk built: aab/dev.ruu.hello-release.aab
-sha256 25adbd615a1330b13edcebc0df8b0d321d42415bc42494e3835a991e964d3aab
-apk: native libraries for arm64-v8a, x86_64
+aab built: aab/dev.ruu.hello-release.aab
+sha256 cef5a72c69a04c3d027bac4b209add13d07d796092fd2ccf4d9f3bae1d424e25
+aab: native libraries for arm64-v8a, x86_64
 ```
 
-The AAB build says `apk built:` for a bundle. The file it names is the bundle, and the line is
-wording, not a wrong artifact.
+The line names the artifact it wrote: `apk built:` for an APK, `aab built:` for a bundle, and the
+same word leads the library line under it. `tests/aab_output_wording.test.js` holds that for every
+`--type`, both ways.
 
 Keep the keystore. A release key that is lost cannot sign an update for a package already on Play,
 and a debug-signed APK cannot replace a release-signed one.
+
+## Flags that cannot take effect are refused
+
+A flag that cannot change the artifact is an error here, not something to accept and drop. Two on
+`ruu build android` used to be ignored; both now stop the build with exit status 2 and say what the
+flag would have had to do:
+
+```sh
+$ ruu build android main.ruu --cap=args
+```
+
+```text
+ruu build android: --cap does nothing for an Android build, so it is refused rather than ignored: an Android app has no command line, so os::args and os::env are always available to it, and process:: is not available for the Android target, so there is no capability left for --cap to grant. Drop it from an Android build; --allow=<cap,cap> is the flag that restricts what a package may use (docs/CAPABILITIES.md).
+```
+
+```sh
+$ ruu build android main.ruu --jni-class=dev.ruu.sample.Other
+```
+
+```text
+ruu build android: --jni-class does nothing for an Android build, so it is refused rather than ignored: the wrapper's dex calls one fixed class (dev.ruu.app0.Program) and the library's JNI entry points are named after it, so a library built for another class would never be called. Drop it; --jni-class applies to a plain `ruu build --backend=llvm --target=aarch64-linux-android`.
+```
+
+`--cap` is still the flag for `ruu run` and `ruu test`, and `--jni-class` is still the flag for a
+bare `--target=aarch64-linux-android` library build. A flag that does reach the build wins over the
+project's own `ruu.json`, and it does so the same way whether the input is a `.ruu` entry or a
+project zip (`tests/android_project.test.js`).
 
 ## What the build proves, and what it does not
 
@@ -243,9 +271,11 @@ the phone:
 
 - **The manifest permission.** `--permission=android.permission.CAMERA`, or `"permissions"` in
   `ruu.json`. Without it Android denies the call at run time.
-- **The capability policy.** The compiler grants capabilities per build (`--cap=`, `--fs-open`,
-  `--net-allow=`). The Android build's default policy grants `os::env`, `os::args` and an open
-  filesystem, which is what an app needs to reach its own directory and the wrapper's bridge files.
+- **The capability policy.** An Android build's policy is fixed rather than a flag: the app gets
+  `os::env`, `os::args` and an open filesystem, because an app has no command line and needs to
+  reach its own directory and the wrapper's bridge files. `--cap` is refused by name on an Android
+  build (above), `--net-allow=<host>` still applies to `net::`, and `--allow=<cap,...>` is what
+  restricts what a package may use.
 
 A build that enables `net::` with `--net-allow` and forgets the INTERNET permission is refused by
 name rather than shipped, because every socket call would fail with EACCES on the phone:
