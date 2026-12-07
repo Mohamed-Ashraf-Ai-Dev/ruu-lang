@@ -161,6 +161,13 @@ One stage on the emulator is labelled unproven rather than passed: `gps`. Neithe
 the bridge's `gps` got a location fix on that run, so nothing here claims a device `gps` answer, and
 the row above counts the calls that answered, not the calls that exist.
 
+One workflow was red at the tag and is not a product defect: PhysLab APK run 47735242098 failed
+"Physics tests (interpreter)" with "FAIL test_balls_stay_inside_the_box 1852:18: [timeout] test
+execution limit exceeded" (5 passed, 1 failed) because that test costs 100M-150M interpreted steps at
+600 frames and the workflow allowed 100M. The same command passes in about 11 s at 150M steps and
+above, the 120 s wall timeout never fired, and the budget is 300M on main as of 4686a9bf; the tag
+itself was not moved, so that run stays red at 4d199437.
+
 ## Re-running the gates
 
     npm test                  # the suite: tests/*.test.js
