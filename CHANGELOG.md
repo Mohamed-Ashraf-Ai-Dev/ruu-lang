@@ -2,6 +2,27 @@
 
 All notable changes to Ruu are recorded here. Releases carry a version number (`0.7.0` is the first public one); each build also has a build id, printed by `ruu --version`.
 
+## Unreleased
+
+- **The ayah number is drawn inside its ring.** U+06DD followed by the ayah number used to draw the
+  number beside the ring, because two pieces of lookup machinery were missing: the line was shaped run
+  by run, so the number's own (LTR) run never went through GSUB and Amiri's chain context (lookup 29,
+  backtrack U+06DD, applying SingleSubst 25) could not fire; and the GPOS reader understood only
+  ChainContextPos format 3 while Amiri's placement rule is format 2. The line is now one shaping buffer
+  with the run id carried in the feature mask, and chain-context formats 1 and 2 are read. Proved
+  against HarfBuzz from the same font: glyph ids exact and positions within 0.5 px at 64 px on the
+  ayah strings (`tests/arabic_ayah.test.js`), and the 360-string corpus still matches (`tests/arabic_hb.test.js`).
+- **Arabic Extended-A (U+08A0-08FF) where the font has the glyphs.** `shape::is_mark` now classifies the
+  44 code points in U+08D3-U+08E1 and U+08E3-U+08FF that are marks (U+08E2 is a format character), so
+  they stack on their base instead of drawing at the pen. The `--font-full` build now includes the 38
+  code points of that block that Amiri 1.002 carries (U+08A0, U+08AC, U+08B6-U+08BD, U+08D1, U+08E4-U+08FE);
+  the other 58 are not in the font and stay absent rather than approximated. The subset grew from 5302 to
+  5387 glyphs. New probe corpus `examples/kit-demo-ar/extapos.ruu` (each Amiri mark on two bases, each
+  assigned Amiri letter in a joined context) with a HarfBuzz reference: 64 strings, 0 glyph-id and 0
+  position differences (`tests/arabic_exta.test.js`). `AMIRI_GLYPHS` in `shape.ruu` is a hardcoded glyph
+  count, so a rebuild that changes it used to switch the Arabic tables off silently - the ligature test
+  was the only thing that noticed. A mismatch now names itself once on stderr with both counts.
+
 ## 1.0.0
 
 First release numbered `1.0.0` (`0.7.0` was the first public one). It ships the work recorded under

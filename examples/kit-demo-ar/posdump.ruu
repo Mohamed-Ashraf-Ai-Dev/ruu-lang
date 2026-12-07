@@ -43,7 +43,7 @@ fn load(chunks: Vec<string>) -> ttf::Font {
   }
 }
 
-fn amiri(f: &ttf::Font) -> bool { return f.num_glyphs == 5302 && f.upe == 1000; }
+fn amiri(f: &ttf::Font) -> bool { return f.num_glyphs == 5387 && f.upe == 1000; }
 
 fn main() {
   let f = load(font_data::font_b64());

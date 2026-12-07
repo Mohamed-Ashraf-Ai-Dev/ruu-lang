@@ -201,6 +201,7 @@ def full_unicodes():
     u = set(default_unicodes())
     u |= set(range(0x0600, 0x0700))         # whole Arabic block
     u |= set(range(0x0750, 0x0780))         # Arabic Supplement
+    u |= set(range(0x08A0, 0x0900))         # Arabic Extended-A (Amiri 1.002 has 38 of these)
     return sorted(u)
 
 def subset_font(full, names, unicodes, dst):

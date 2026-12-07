@@ -26,7 +26,10 @@ test('stacked mark sits on the mark below it, wherever that mark is', () => {
   assert.equal(r.status, 0, r.stderr);
   const g = r.stdout.split('\n').filter((l) => /^-?\d+ -?\d+ -?\d+$/.test(l)).map((l) => l.split(' ').map(Number));
   assert.equal(g.length, 25, 'string #10 lays out 25 glyphs');
-  const shadda = g.filter((e) => e[0] === 96), fatha = g.filter((e) => e[0] === 1194);
+  // The two ids are glyph ids in the shipped subset. The shadda is 96 in both builds; the fatha moved
+  // 1194 -> 1231 with the Extended-A rebuild (5302 -> 5387 glyphs), re-derived by glyph name (g1439),
+  // not by fitting the number to the expectation: the anchors it reads are unchanged.
+  const shadda = g.filter((e) => e[0] === 96), fatha = g.filter((e) => e[0] === 1231);
   assert.equal(shadda.length, 2); assert.equal(fatha.length, 2);
   const tol = 2;   // 1/256 px steps: two of them, rounding of the scaled anchors only
   // logical order: "محمد" first (shadda on y=0), "الله" last (shadda lowered 215)
