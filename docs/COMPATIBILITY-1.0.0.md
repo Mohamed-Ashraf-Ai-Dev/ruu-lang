@@ -444,13 +444,15 @@ Two things follow, and they are the reason this page does not simply quote the r
 
 This appendix is the authority on what ran. The body of this page was written while the suite was still running, so where a row there says a file was not in R1, this table supersedes it: a file listed here with `ok` passed.
 
-**77 of the 405 test files ran; 328 were not run for this page.**
+**405 of the 405 test files ran; 0 were not run for this page.**
 
 Run at `4d19943` with node 22.23.5, zig 0.17.1 (`RUU_ZIG`), `RUU_SHIMENV` built from `fb/shim_env.c`, headless Chrome present, one file at a time. The run was time-boxed: the files below are the ones that ran, and a file not in this table was not run for this page.
 
-Files run: 77. Tests: 642 passed, 0 failed, 8 skipped.
+Files run: 405. Tests: 3060 passed, 2 failed, 26 skipped.
 
-A killed run prints no summary line, so the tests it printed before the kill are counted here: `tests/backend-wasm.test.js` (3 passed).
+A killed run prints no summary line, so the tests it printed before the kill are counted here: `tests/backend-wasm.test.js` (3 passed), `tests/game_collide.test.js` (0 passed), `tests/game_physics.test.js` (0 passed), `tests/gfx_wasm_apps.test.js` (0 passed), `tests/gl_wasm.test.js` (0 passed), `tests/std_llvm.test.js` (0 passed).
+
+One row here is red for a reason outside the tree. `tests/docs_transcripts.test.js` runs two `docs/REFERENCE.md` blocks that state what a machine without a native toolchain prints, and it scrubs zig from `PATH` and `RUU_ZIG` before running them. The tool also probes for a zig beside the checkout, so from a checkout under `/tmp` with zig at `/tmp/zig/zig` those two blocks read `ready` where the page says `unavailable`. The same file run from `/home/sandbox/work/ruu`, where no zig sits beside it, passes 17 of 17. That is the outcome the test comment predicts, not a red test in the tree.
 
 | File | status | pass | fail | skip |
 |---|---|---|---|---|
@@ -521,16 +523,355 @@ A killed run prints no summary line, so the tests it printed before the kill are
 | `tests/canvas_host.test.js` | ok | 3 | 0 | 0 |
 | `tests/canvas_host_release.test.js` | ok | 11 | 0 | 0 |
 | `tests/canvas_pixeldiff.test.js` | ok | 3 | 0 | 0 |
+| `tests/cap.test.js` | ok | 5 | 0 | 0 |
+| `tests/capabilities.test.js` | ok | 14 | 0 | 0 |
 | `tests/capabilities_host.test.js` | skip only | 0 | 0 | 1 |
+| `tests/cast_reference_provenance.test.js` | ok | 3 | 0 | 0 |
+| `tests/channel_claim.test.js` | ok | 1 | 0 | 0 |
+| `tests/channel_evt_replay.test.js` | ok | 5 | 0 | 0 |
+| `tests/channel_ids.test.js` | ok | 2 | 0 | 0 |
+| `tests/channel_poll.test.js` | ok | 2 | 0 | 0 |
+| `tests/channel_replies.test.js` | ok | 2 | 0 | 0 |
+| `tests/checker.test.js` | ok | 25 | 0 | 0 |
+| `tests/cli_flags.test.js` | ok | 3 | 0 | 0 |
+| `tests/cli_guard.test.js` | ok | 12 | 0 | 0 |
 | `tests/cli_run.test.js` | ok | 8 | 0 | 0 |
+| `tests/clone_ref_param.test.js` | ok | 8 | 0 | 0 |
+| `tests/clone_reference_native.test.js` | ok | 4 | 0 | 0 |
+| `tests/closure_capture_scope.test.js` | ok | 4 | 0 | 0 |
+| `tests/closure_int128.test.js` | ok | 2 | 0 | 0 |
+| `tests/closure_result_native.test.js` | ok | 5 | 0 | 0 |
+| `tests/closure_returns.test.js` | ok | 4 | 0 | 0 |
+| `tests/closure_vec_local.test.js` | ok | 3 | 0 | 0 |
+| `tests/closures.test.js` | ok | 14 | 0 | 0 |
+| `tests/collections_borrow.test.js` | ok | 6 | 0 | 0 |
+| `tests/collections_natives.test.js` | ok | 3 | 0 | 0 |
+| `tests/colls_iter_bounds.test.js` | ok | 20 | 0 | 0 |
+| `tests/colls_iter_more.test.js` | ok | 4 | 0 | 0 |
+| `tests/colls_numeric.test.js` | ok | 4 | 0 | 0 |
+| `tests/concurrency_bool_native.test.js` | ok | 7 | 0 | 0 |
+| `tests/concurrency_bool_trylock.test.js` | ok | 24 | 0 | 0 |
+| `tests/concurrency_payloads.test.js` | ok | 32 | 0 | 0 |
+| `tests/concurrency_payloads_native.test.js` | ok | 8 | 0 | 0 |
+| `tests/concurrency_threads.test.js` | ok | 102 | 0 | 0 |
+| `tests/conformance.test.js` | ok | 17 | 0 | 0 |
+| `tests/cons_list_linear.test.js` | ok | 5 | 0 | 0 |
+| `tests/const_pattern.test.js` | ok | 4 | 0 | 0 |
+| `tests/crash_handlers.test.js` | ok | 5 | 0 | 0 |
 | `tests/crypto.test.js` | ok | 22 | 0 | 0 |
+| `tests/crypto_llvm_refusal.test.js` | ok | 2 | 0 | 0 |
+| `tests/crypto_vectors.test.js` | ok | 9 | 0 | 0 |
+| `tests/debugfont_glyphs.test.js` | ok | 1 | 0 | 0 |
+| `tests/decimal_overflow_native.test.js` | ok | 11 | 0 | 0 |
+| `tests/definite_assignment.test.js` | ok | 22 | 0 | 0 |
+| `tests/delta1021.test.js` | ok | 17 | 0 | 0 |
+| `tests/destructure.test.js` | ok | 4 | 0 | 0 |
+| `tests/device_abi_machine.test.js` | ok | 4 | 0 | 0 |
+| `tests/device_front_guard.test.js` | ok | 7 | 0 | 0 |
+| `tests/device_gate.test.js` | ok | 13 | 0 | 0 |
+| `tests/device_invalid_run.test.js` | ok | 8 | 0 | 0 |
+| `tests/device_rotation_skip.test.js` | ok | 5 | 0 | 0 |
+| `tests/device_tests_lifecycle.test.js` | ok | 13 | 0 | 0 |
+| `tests/diagnostic_cascades.test.js` | ok | 4 | 0 | 0 |
+| `tests/diagnostics_dogfood.test.js` | ok | 4 | 0 | 0 |
+| `tests/dist.test.js` | ok | 2 | 0 | 0 |
+| `tests/dist_imports.test.js` | ok | 2 | 0 | 0 |
 | `tests/docs_examples.test.js` | ok | 138 | 0 | 0 |
+| `tests/docs_transcripts.test.js` | FAIL | 15 | 2 | 0 |
+| `tests/emu_menu_pass.test.js` | ok | 2 | 0 | 0 |
+| `tests/emutls.test.js` | ok | 1 | 0 | 0 |
+| `tests/enum_assoc_fn_parity.test.js` | ok | 7 | 0 | 0 |
+| `tests/enum_reference_provenance.test.js` | ok | 7 | 0 | 0 |
+| `tests/epipe_exit.test.js` | ok | 6 | 0 | 0 |
+| `tests/example_filestats.test.js` | ok | 2 | 0 | 0 |
+| `tests/exit_after_drain.test.js` | ok | 3 | 0 | 0 |
+| `tests/export_fn_js_refusal.test.js` | ok | 4 | 0 | 0 |
+| `tests/extern_callbacks_scalar.test.js` | ok | 22 | 0 | 0 |
+| `tests/extern_dup_sig.test.js` | ok | 2 | 0 | 0 |
+| `tests/extern_js.test.js` | ok | 14 | 0 | 0 |
+| `tests/fallback_cases.test.js` | skip only | 0 | 0 | 1 |
+| `tests/ffi_dlopen.test.js` | ok | 7 | 0 | 0 |
+| `tests/field_store_reference.test.js` | ok | 12 | 0 | 0 |
+| `tests/fmath_bounds.test.js` | ok | 8 | 0 | 0 |
+| `tests/fmath_colls.test.js` | ok | 4 | 0 | 0 |
+| `tests/fmath_math.test.js` | ok | 9 | 0 | 0 |
+| `tests/fmt_idempotent.test.js` | ok | 5 | 0 | 0 |
+| `tests/fontdraw_atlas.test.js` | ok | 1 | 0 | 0 |
+| `tests/fontdraw_cache.test.js` | ok | 3 | 0 | 0 |
+| `tests/fontprobe.test.js` | ok | 4 | 0 | 0 |
+| `tests/for_snapshot.test.js` | ok | 4 | 0 | 0 |
+| `tests/format_formatter.test.js` | ok | 17 | 0 | 0 |
+| `tests/format_idempotence.test.js` | ok | 3 | 0 | 0 |
+| `tests/frontend_codes.test.js` | ok | 4 | 0 | 0 |
+| `tests/frontend_diagnostics.test.js` | ok | 23 | 0 | 0 |
+| `tests/frontend_messages.test.js` | ok | 10 | 0 | 0 |
+| `tests/fs_read_range.test.js` | ok | 4 | 0 | 0 |
+| `tests/fs_root_parity.test.js` | ok | 1 | 0 | 0 |
+| `tests/fs_symlink.test.js` | ok | 3 | 0 | 0 |
+| `tests/fs_utf8.test.js` | ok | 2 | 0 | 0 |
+| `tests/fuzz_grammar.test.js` | ok | 6 | 0 | 0 |
+| `tests/fuzz_ownership.test.js` | ok | 2 | 0 | 0 |
+| `tests/game_collide.test.js` | TIMEOUT (killed at 100 s; 0 passed before the kill) | 0 | 0 | 0 |
+| `tests/game_mini.test.js` | ok | 6 | 0 | 0 |
+| `tests/game_particles.test.js` | ok | 11 | 0 | 0 |
+| `tests/game_physics.test.js` | TIMEOUT (killed at 100 s; 0 passed before the kill) | 0 | 0 | 0 |
+| `tests/game_scene.test.js` | ok | 18 | 0 | 0 |
+| `tests/game_tween.test.js` | ok | 11 | 0 | 0 |
+| `tests/game_webhost.test.js` | ok | 19 | 0 | 0 |
+| `tests/generics.test.js` | ok | 17 | 0 | 0 |
+| `tests/gfx-backends.test.js` | ok | 10 | 0 | 0 |
+| `tests/gfx.test.js` | ok | 3 | 0 | 0 |
+| `tests/gfx_apps.test.js` | ok | 6 | 0 | 0 |
+| `tests/gfx_blit_rect.test.js` | ok | 2 | 0 | 0 |
+| `tests/gfx_shim_refusal.test.js` | ok | 3 | 0 | 0 |
+| `tests/gfx_surface_gen.test.js` | ok | 1 | 0 | 0 |
+| `tests/gfx_wasm_apps.test.js` | TIMEOUT (killed at 100 s; 0 passed before the kill) | 0 | 0 | 0 |
+| `tests/gl.test.js` | ok | 6 | 0 | 0 |
+| `tests/gl_wasm.test.js` | TIMEOUT (killed at 100 s; 0 passed before the kill) | 0 | 0 | 0 |
+| `tests/gl_wasm_host_release.test.js` | ok | 8 | 0 | 0 |
+| `tests/glmath_edge.test.js` | ok | 4 | 0 | 0 |
+| `tests/glyphatlas_gate.test.js` | ok | 2 | 0 | 0 |
+| `tests/gpu_scene_labels.test.js` | ok | 1 | 0 | 0 |
+| `tests/gpu_textures.test.js` | ok | 1 | 0 | 0 |
+| `tests/host_handles_events.test.js` | ok | 3 | 0 | 0 |
+| `tests/img_native_trap.test.js` | ok | 1 | 0 | 0 |
+| `tests/input_checks.test.js` | ok | 4 | 0 | 0 |
+| `tests/integer_inline_native.test.js` | ok | 7 | 0 | 0 |
+| `tests/internal_error_report.test.js` | ok | 6 | 0 | 0 |
+| `tests/interp-fat-frames.test.js` | ok | 3 | 0 | 0 |
+| `tests/interp.test.js` | ok | 8 | 0 | 0 |
+| `tests/interpreter.test.js` | ok | 20 | 0 | 0 |
+| `tests/interpreter_local_fastpath.test.js` | ok | 3 | 0 | 0 |
+| `tests/interpreter_scalar_plan.test.js` | ok | 5 | 0 | 0 |
+| `tests/iofs_natives.test.js` | ok | 4 | 0 | 0 |
+| `tests/ir.test.js` | ok | 15 | 0 | 0 |
+| `tests/ir_globalvar.test.js` | ok | 3 | 0 | 0 |
+| `tests/itemize.test.js` | ok | 2 | 0 | 0 |
+| `tests/iter.test.js` | ok | 27 | 0 | 0 |
+| `tests/iter_adapters.test.js` | ok | 4 | 0 | 0 |
+| `tests/js-stack-trap.test.js` | ok | 3 | 0 | 0 |
+| `tests/js_block_shadow.test.js` | ok | 2 | 0 | 0 |
+| `tests/js_crypto.test.js` | ok | 5 | 0 | 0 |
+| `tests/js_crypto_trap.test.js` | ok | 1 | 0 | 0 |
+| `tests/js_fast_ints.test.js` | ok | 1 | 0 | 0 |
+| `tests/js_guard_match.test.js` | ok | 6 | 0 | 0 |
+| `tests/js_loop_body_tail.test.js` | ok | 2 | 0 | 0 |
+| `tests/js_native_routing.test.js` | ok | 2 | 0 | 0 |
+| `tests/js_negative_zero.test.js` | ok | 2 | 0 | 2 |
+| `tests/js_number_locals.test.js` | ok | 5 | 0 | 2 |
+| `tests/js_tuple_assign.test.js` | ok | 6 | 0 | 0 |
+| `tests/json-mirror.test.js` | ok | 2 | 0 | 0 |
+| `tests/json_decimal.test.js` | ok | 1 | 0 | 0 |
+| `tests/json_natives.test.js` | ok | 3 | 0 | 0 |
 | `tests/keygen_keeps_keys.test.js` | ok | 4 | 0 | 0 |
 | `tests/kit.test.js` | ok | 2 | 0 | 0 |
+| `tests/kit_hit_space.test.js` | ok | 1 | 0 | 0 |
+| `tests/kit_layout_trap.test.js` | ok | 1 | 0 | 0 |
+| `tests/kit_nested.test.js` | ok | 1 | 0 | 0 |
+| `tests/kit_surface.test.js` | ok | 1 | 0 | 0 |
+| `tests/kitdraw.test.js` | ok | 2 | 0 | 0 |
+| `tests/kitfont_ink.test.js` | ok | 2 | 0 | 0 |
+| `tests/kitwidgets.test.js` | ok | 5 | 0 | 0 |
+| `tests/leak_zero.test.js` | ok | 3 | 0 | 0 |
+| `tests/lexer.test.js` | ok | 12 | 0 | 0 |
+| `tests/lexer_number_suffix.test.js` | ok | 3 | 0 | 0 |
+| `tests/lexer_tuple_index.test.js` | ok | 4 | 0 | 0 |
+| `tests/llvm_coerce_opt.test.js` | ok | 2 | 0 | 0 |
+| `tests/llvm_sigpipe.test.js` | ok | 2 | 0 | 0 |
 | `tests/lsp.test.js` | ok | 6 | 0 | 0 |
+| `tests/lsp_keywords.test.js` | ok | 4 | 0 | 0 |
+| `tests/lsp_parity.test.js` | ok | 18 | 0 | 0 |
+| `tests/lsp_robust.test.js` | ok | 1 | 0 | 0 |
+| `tests/macro_field_key.test.js` | ok | 4 | 0 | 0 |
+| `tests/macro_ident_member.test.js` | ok | 7 | 0 | 0 |
+| `tests/macros.test.js` | ok | 8 | 0 | 0 |
+| `tests/map_persistent_native.test.js` | ok | 11 | 0 | 0 |
+| `tests/match_expr_return.test.js` | ok | 3 | 0 | 0 |
+| `tests/match_shadowing.test.js` | ok | 5 | 0 | 0 |
+| `tests/math_natives.test.js` | ok | 3 | 0 | 0 |
+| `tests/member_visibility.test.js` | ok | 10 | 0 | 0 |
+| `tests/method_receiver_reference.test.js` | ok | 7 | 0 | 0 |
+| `tests/methods.test.js` | ok | 15 | 0 | 0 |
+| `tests/module_shadowing.test.js` | ok | 10 | 0 | 0 |
+| `tests/module_vars.test.js` | ok | 38 | 0 | 0 |
+| `tests/modules.test.js` | ok | 35 | 0 | 0 |
+| `tests/multiline_strings.test.js` | ok | 5 | 0 | 0 |
+| `tests/mutable_aggregate_reference_provenance.test.js` | ok | 3 | 0 | 0 |
+| `tests/native_channels.test.js` | ok | 18 | 0 | 0 |
+| `tests/native_perf.test.js` | ok | 13 | 0 | 0 |
+| `tests/native_perf2.test.js` | ok | 2 | 0 | 0 |
+| `tests/native_threads.test.js` | ok | 14 | 0 | 0 |
+| `tests/nested_exhaustiveness.test.js` | ok | 4 | 0 | 0 |
+| `tests/net_tcp.test.js` | ok | 4 | 0 | 0 |
+| `tests/net_timeout.test.js` | ok | 4 | 0 | 0 |
 | `tests/network.test.js` | ok | 12 | 0 | 0 |
+| `tests/network_limits.test.js` | ok | 3 | 0 | 0 |
+| `tests/no_network_imports.test.js` | ok | 4 | 0 | 0 |
+| `tests/nul_literal_native.test.js` | ok | 3 | 0 | 0 |
+| `tests/optional_chain.test.js` | ok | 5 | 0 | 0 |
+| `tests/optional_composite_literals.test.js` | ok | 5 | 0 | 0 |
+| `tests/optional_fold.test.js` | ok | 4 | 0 | 0 |
+| `tests/optional_literal_consumers.test.js` | ok | 4 | 0 | 0 |
+| `tests/optional_literal_native.test.js` | ok | 11 | 0 | 0 |
+| `tests/optional_match.test.js` | ok | 4 | 0 | 0 |
+| `tests/optional_reference_provenance.test.js` | ok | 5 | 0 | 0 |
+| `tests/optional_vec_inference.test.js` | ok | 3 | 0 | 0 |
+| `tests/or_else_present.test.js` | ok | 4 | 0 | 0 |
+| `tests/or_else_type.test.js` | ok | 4 | 0 | 0 |
+| `tests/or_pattern_bindings.test.js` | ok | 4 | 0 | 0 |
+| `tests/os_args.test.js` | ok | 8 | 0 | 0 |
+| `tests/os_args_exit.test.js` | ok | 11 | 0 | 0 |
+| `tests/overflow_fold.test.js` | ok | 3 | 0 | 0 |
+| `tests/ownership.test.js` | ok | 35 | 0 | 0 |
+| `tests/ownership_early_return.test.js` | ok | 4 | 0 | 0 |
+| `tests/package.test.js` | ok | 15 | 0 | 0 |
+| `tests/package_cache.test.js` | ok | 9 | 0 | 0 |
+| `tests/package_compiler_parity.test.js` | ok | 4 | 0 | 0 |
+| `tests/parser.test.js` | ok | 14 | 0 | 0 |
+| `tests/parser_depth.test.js` | ok | 8 | 0 | 0 |
+| `tests/perf_bench.test.js` | ok | 2 | 0 | 0 |
+| `tests/perm_proof.test.js` | ok | 2 | 0 | 0 |
+| `tests/perm_states.test.js` | ok | 2 | 0 | 1 |
+| `tests/picked_names.test.js` | skip only | 0 | 0 | 1 |
+| `tests/pipe_close.test.js` | ok | 3 | 0 | 0 |
+| `tests/pow_float.test.js` | ok | 2 | 0 | 0 |
+| `tests/prelude_load_errors.test.js` | ok | 12 | 0 | 0 |
+| `tests/process_spawn.test.js` | ok | 11 | 0 | 0 |
+| `tests/pub_impl.test.js` | ok | 4 | 0 | 0 |
+| `tests/reactive_web.test.js` | ok | 2 | 0 | 0 |
+| `tests/ref_escape.test.js` | ok | 9 | 0 | 0 |
+| `tests/ref_std_natives.test.js` | ok | 6 | 0 | 0 |
+| `tests/reference.test.js` | ok | 146 | 0 | 0 |
+| `tests/reference_provenance.test.js` | ok | 6 | 0 | 0 |
+| `tests/reflect.test.js` | ok | 8 | 0 | 0 |
+| `tests/release_fixes.test.js` | ok | 12 | 0 | 0 |
+| `tests/relocatable_fs.test.js` | ok | 3 | 0 | 0 |
+| `tests/reserved_words.test.js` | ok | 4 | 0 | 0 |
+| `tests/result_inferred.test.js` | ok | 4 | 0 | 0 |
+| `tests/result_payload_safety.test.js` | ok | 6 | 0 | 0 |
+| `tests/result_runtime_identity.test.js` | ok | 4 | 0 | 0 |
+| `tests/round8_reference_defects.test.js` | ok | 6 | 0 | 0 |
+| `tests/round9_semantics.test.js` | ok | 7 | 0 | 0 |
+| `tests/router_stack.test.js` | ok | 1 | 0 | 0 |
+| `tests/rt_cache_contention.test.js` | ok | 2 | 0 | 0 |
+| `tests/run_marker.test.js` | skip only | 0 | 0 | 1 |
+| `tests/runtime_audit_cache.test.js` | ok | 1 | 0 | 0 |
+| `tests/runtime_includes.test.js` | ok | 2 | 0 | 0 |
+| `tests/runtime_integer_bounds.test.js` | ok | 10 | 0 | 0 |
+| `tests/screen_orientation.test.js` | ok | 1 | 0 | 0 |
+| `tests/screen_resize.test.js` | ok | 1 | 0 | 0 |
+| `tests/sensor_kinds.test.js` | skip only | 0 | 0 | 1 |
+| `tests/serve_fallback.test.js` | ok | 1 | 0 | 0 |
+| `tests/sha256_native_vectors.test.js` | ok | 5 | 0 | 0 |
+| `tests/shadow_silhouette.test.js` | ok | 1 | 0 | 0 |
+| `tests/shape_corpus.test.js` | ok | 5 | 0 | 0 |
+| `tests/shape_split.test.js` | ok | 5 | 0 | 0 |
+| `tests/site/boot_wasm_wasi.test.js` | ok | 1 | 0 | 0 |
+| `tests/site/fake_dom_api.test.js` | ok | 5 | 0 | 0 |
+| `tests/site/fake_dom_canvas.test.js` | ok | 4 | 0 | 0 |
+| `tests/site/fake_dom_html.test.js` | ok | 6 | 0 | 0 |
+| `tests/site/meta_prerender.test.js` | ok | 1 | 0 | 0 |
+| `tests/site/paths.test.js` | ok | 2 | 0 | 0 |
+| `tests/site/reactive.test.js` | ok | 2 | 0 | 0 |
+| `tests/site/route_safety.test.js` | ok | 4 | 0 | 0 |
+| `tests/site/selector.test.js` | ok | 3 | 0 | 0 |
+| `tests/site/selector_build.test.js` | ok | 3 | 0 | 0 |
+| `tests/site/selector_chrome.test.js` | ok | 1 | 0 | 0 |
+| `tests/site/serve_fallback.test.js` | ok | 2 | 0 | 0 |
+| `tests/sqlite.test.js` | ok | 6 | 0 | 1 |
+| `tests/sqlite_shim_abi.test.js` | ok | 1 | 0 | 0 |
+| `tests/sqlite_shim_stat.test.js` | ok | 5 | 0 | 0 |
+| `tests/stack_exhaustion.test.js` | ok | 16 | 0 | 0 |
+| `tests/stack_slots_native.test.js` | ok | 20 | 0 | 0 |
+| `tests/stack_trap.test.js` | ok | 17 | 0 | 0 |
+| `tests/std_all_differential.test.js` | ok | 87 | 0 | 0 |
+| `tests/std_audit.test.js` | ok | 8 | 0 | 0 |
+| `tests/std_binary_u8.test.js` | ok | 3 | 0 | 0 |
+| `tests/std_case_shape.test.js` | ok | 1 | 0 | 0 |
+| `tests/std_differential.test.js` | ok | 4 | 0 | 0 |
+| `tests/std_error_helpers.test.js` | ok | 3 | 0 | 0 |
+| `tests/std_llvm.test.js` | TIMEOUT (killed at 100 s; 0 passed before the kill) | 0 | 0 | 0 |
+| `tests/std_plain_return.test.js` | ok | 14 | 0 | 0 |
+| `tests/std_unicode_case.test.js` | ok | 1 | 0 | 0 |
+| `tests/stdcrypto.test.js` | ok | 18 | 0 | 0 |
+| `tests/stdlib.test.js` | ok | 6 | 0 | 0 |
+| `tests/stdlib_io_data.test.js` | ok | 10 | 0 | 0 |
+| `tests/stdlib_modules.test.js` | ok | 1 | 0 | 0 |
+| `tests/stdlib_registry.test.js` | ok | 13 | 0 | 0 |
+| `tests/stdlib_ruu.test.js` | ok | 9 | 0 | 0 |
+| `tests/stdlib_vec.test.js` | ok | 4 | 0 | 0 |
+| `tests/stdruu_ext.test.js` | ok | 76 | 0 | 5 |
+| `tests/str_cmp_free.test.js` | ok | 3 | 0 | 0 |
+| `tests/string_append.test.js` | ok | 1 | 0 | 0 |
+| `tests/string_append_native.test.js` | ok | 4 | 0 | 0 |
+| `tests/string_classes.test.js` | ok | 1 | 0 | 0 |
+| `tests/string_free.test.js` | ok | 7 | 0 | 0 |
+| `tests/string_hole_quotes.test.js` | ok | 4 | 0 | 0 |
+| `tests/string_lines_crlf.test.js` | ok | 4 | 0 | 0 |
+| `tests/string_natives.test.js` | ok | 3 | 0 | 0 |
+| `tests/struct_reference_provenance.test.js` | ok | 4 | 0 | 0 |
+| `tests/sysfont.test.js` | ok | 1 | 0 | 1 |
+| `tests/test_runner_limits.test.js` | ok | 2 | 0 | 0 |
+| `tests/testing_eq.test.js` | ok | 2 | 0 | 0 |
 | `tests/text_vecs.test.js` | ok | 4 | 0 | 0 |
+| `tests/time_out_of_range_trap.test.js` | ok | 18 | 0 | 0 |
+| `tests/time_testing_natives.test.js` | ok | 4 | 0 | 0 |
+| `tests/tls_https.test.js` | ok | 9 | 0 | 0 |
+| `tests/touch_cursor.test.js` | ok | 2 | 0 | 0 |
+| `tests/trait_objects.test.js` | ok | 10 | 0 | 0 |
+| `tests/traits.test.js` | ok | 18 | 0 | 0 |
+| `tests/trap_relative_paths.test.js` | ok | 2 | 0 | 0 |
+| `tests/try.test.js` | ok | 9 | 0 | 0 |
+| `tests/ttf_cff.test.js` | ok | 2 | 0 | 0 |
+| `tests/ttf_cmap12.test.js` | ok | 3 | 0 | 0 |
+| `tests/tuple_reference_provenance.test.js` | ok | 5 | 0 | 0 |
+| `tests/tutorial.test.js` | ok | 23 | 0 | 0 |
+| `tests/type_name_roundtrip.test.js` | ok | 3 | 0 | 0 |
+| `tests/unit_if_native.test.js` | ok | 5 | 0 | 0 |
+| `tests/unit_match_fourway.test.js` | ok | 16 | 0 | 0 |
+| `tests/unwrap_or_type.test.js` | ok | 3 | 0 | 0 |
+| `tests/vec.test.js` | ok | 13 | 0 | 0 |
+| `tests/vec_alias.test.js` | ok | 33 | 0 | 0 |
+| `tests/vec_drop.test.js` | ok | 6 | 0 | 0 |
+| `tests/vec_drop_for.test.js` | ok | 3 | 0 | 0 |
+| `tests/vec_drop_params.test.js` | ok | 6 | 0 | 0 |
+| `tests/vec_element_copy.test.js` | ok | 6 | 0 | 0 |
+| `tests/vec_free.test.js` | ok | 4 | 0 | 0 |
+| `tests/vec_grow.test.js` | ok | 6 | 0 | 0 |
+| `tests/vec_slot_order.test.js` | ok | 4 | 0 | 0 |
+| `tests/vec_user_impl_parity.test.js` | ok | 5 | 0 | 0 |
+| `tests/vendor_refusal_targets.test.js` | ok | 3 | 0 | 0 |
 | `tests/vendor_text_link.test.js` | ok | 8 | 0 | 0 |
+| `tests/wasm-pointer-dpr.test.js` | ok | 4 | 0 | 0 |
+| `tests/wasm-reactor-resize.test.js` | ok | 3 | 0 | 0 |
+| `tests/wasm-runtime.test.js` | ok | 2 | 0 | 0 |
+| `tests/wasm_build_failure.test.js` | ok | 2 | 0 | 0 |
+| `tests/wasm_gc.test.js` | ok | 3 | 0 | 0 |
+| `tests/wasm_harness_guards.test.js` | ok | 4 | 0 | 0 |
+| `tests/wasm_leak.test.js` | ok | 1 | 0 | 0 |
+| `tests/wasm_pipe_drain.test.js` | ok | 3 | 0 | 0 |
+| `tests/wasm_refusal_name.test.js` | ok | 1 | 0 | 0 |
+| `tests/wasm_stack_limit.test.js` | ok | 2 | 0 | 0 |
+| `tests/wasm_strip.test.js` | ok | 5 | 0 | 0 |
+| `tests/web_host_audio_dispose.test.js` | ok | 5 | 0 | 0 |
+| `tests/web_host_release.test.js` | ok | 5 | 0 | 0 |
+| `tests/web_ui.test.js` | ok | 3 | 0 | 0 |
+| `tests/widget_resources.test.js` | ok | 6 | 0 | 0 |
+| `tests/worker_exit_output.test.js` | ok | 2 | 0 | 0 |
+| `tests/workflow_builds.test.js` | ok | 6 | 0 | 0 |
+| `tests/wrapper_host.test.js` | skip only | 0 | 0 | 2 |
+| `tests/wss.test.js` | ok | 3 | 0 | 0 |
+
+`tests/game_collide.test.js` was killed at 100 s with no test printed. What is unknown: whether it is a slow test, a hang, or a harness kill. The label TIMEOUT covers all three. Run alone with a 600 s bound (outside R1, with the sweep running beside it), it finished in 190 s with exit 0 and 14 of 14 passed: a slow test, not a hang. It exceeds the 100 s sweep bound on this machine.
+
+`tests/game_physics.test.js` was killed at 100 s with no test printed. What is unknown: whether it is a slow test, a hang, or a harness kill. It was not rerun with a longer bound for this page.
+
+`tests/gfx_wasm_apps.test.js` was killed at 100 s with no test printed. What is unknown: whether it is a slow test, a hang, or a harness kill. It was not rerun with a longer bound for this page.
+
+`tests/gl_wasm.test.js` was killed at 100 s with no test printed. What is unknown: whether it is a slow test, a hang, or a harness kill. It was not rerun with a longer bound for this page.
+
+`tests/std_llvm.test.js` was killed at 100 s with no test printed. What is unknown: whether it is a slow test, a hang, or a harness kill. It was not rerun with a longer bound for this page.
+
 
 ## Appendix B: the conformance shard (R2a)
 
