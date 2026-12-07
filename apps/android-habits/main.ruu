@@ -1,0 +1,233 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Ruu Habits: a real Android app in Ruu. Three habits, a tap to count one, a long
+// press to undo, a reset, and the counts survive the app being closed because they
+// are written to the app's own files directory as JSON.
+import gfx;
+import touch;
+import screen;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+// The logical screen: 1080 x 2340 at 3x, so the app is the same size on any phone.
+const W: int32 = 360;
+const H: int32 = 780;
+
+struct Habit {
+  name: string,
+  count: int64,
+  target: int64,
+}
+
+struct App {
+  habits: Vec<Habit>,
+  selected: int64,
+  toast: string,
+  toast_until: int64,
+}
+
+fn today() -> string {
+  return time::format_date(time::now_millis());
+}
+
+fn data_path() -> string {
+  let dir = os::env("GFX_DIR") ?? ".";
+  return dir + "/habits.json";
+}
+
+fn load() -> App {
+  var app = App { habits: Vec::new(), selected: 0, toast: "", toast_until: 0 };
+  let path = data_path();
+  if fs::exists(path) {
+    match fs::read_text(path) {
+      Ok(text) => {
+        match json::parse(text) {
+          Ok(tree) => {
+            let day = json::get(core::clone(&tree), "day") ?? json::null();
+            let saved = core::unwrap_or(json::as_string(day), "");
+            // a new day starts every count at zero
+            let fresh = saved != today();
+            let list = json::get(core::clone(&tree), "habits") ?? json::null();
+            let n = core::unwrap_or(json::array_len(core::clone(&list)), 0 as uint64);
+            var i: uint64 = 0;
+            while i < n {
+              let item = json::at(core::clone(&list), i) ?? json::null();
+              let name = core::unwrap_or(json::as_string(json::get(core::clone(&item), "name") ?? json::null()), "habit");
+              let count = core::unwrap_or(json::as_int(json::get(core::clone(&item), "count") ?? json::null()), 0 as int64);
+              let target = core::unwrap_or(json::as_int(json::get(core::clone(&item), "target") ?? json::null()), 1 as int64);
+              var c: int64 = 0;
+              if !fresh { c = count; }
+              app.habits.push(Habit { name: name, count: c, target: target });
+              i += 1;
+            }
+          }
+          Err(e) => {}
+        }
+      }
+      Err(e) => {}
+    }
+  }
+  if app.habits.len() == 0 {
+    app.habits.push(Habit { name: "Read 20 pages", count: 0, target: 20 });
+    app.habits.push(Habit { name: "Walk", count: 0, target: 3 });
+    app.habits.push(Habit { name: "No sugar", count: 0, target: 1 });
+  }
+  return app;
+}
+
+fn save(app: &App) -> bool {
+  var items: Vec<JsonValue> = Vec::new();
+  for h in &app.habits {
+    var keys: Vec<string> = Vec::new();
+    keys.push("name"); keys.push("count"); keys.push("target");
+    var vals: Vec<JsonValue> = Vec::new();
+    vals.push(json::str(h.name));
+    vals.push(json::int(h.count));
+    vals.push(json::int(h.target));
+    items.push(json::obj(keys, vals));
+  }
+  var keys: Vec<string> = Vec::new();
+  keys.push("version"); keys.push("day"); keys.push("habits");
+  var vals: Vec<JsonValue> = Vec::new();
+  vals.push(json::int(1));
+  vals.push(json::str(today()));
+  vals.push(json::arr(items));
+  let tree = json::obj(keys, vals);
+  let text = core::unwrap_or(json::stringify_pretty(tree, 2), "");
+  match fs::write_text(data_path(), text) {
+    Ok(w) => { return true; }
+    Err(e) => { return false; }
+  }
+}
+
+// ---------------------------------------------------------------- drawing
+
+const BG: uint32 = 0x12161CFF;
+const CARD: uint32 = 0x1E2530FF;
+const TEXT: uint32 = 0xF2F5FAFF;
+const MUTED: uint32 = 0x8A94A6FF;
+const ACCENT: uint32 = 0x4C9AFFFF;
+const GOOD: uint32 = 0x3DD68CFF;
+
+fn row_rect(i: int64) -> (int32, int32, int32, int32) {
+  let y = 130 + i as int32 * 150;
+  return (20, y, W - 40, 130);
+}
+
+fn draw(app: &App) {
+  var c = gfx::new_canvas(W, H);
+  gfx::clear(c, BG);
+  gfx::draw_text(c, "Ruu Habits", 20, 40, 4, TEXT);
+  gfx::draw_text(c, today(), 20, 84, 2, MUTED);
+
+  var i: int64 = 0;
+  while i < app.habits.len() as int64 {
+    let r = row_rect(i);
+    let h = &app.habits[i as uint64];
+    let done = h.count >= h.target;
+    var fill = CARD;
+    if i == app.selected { fill = 0x24303FFF; }
+    gfx::fill_round_rect(&mut c, r.0, r.1, r.2, r.3, 16, fill);
+    gfx::draw_text(&mut c, h.name, r.0 + 20, r.1 + 20, 3, TEXT);
+    let progress = to_string(h.count) + " / " + to_string(h.target);
+    var colour = MUTED;
+    if done { colour = GOOD; }
+    gfx::draw_text(&mut c, progress, r.0 + 20, r.1 + 74, 3, colour);
+    // the + button
+    gfx::fill_round_rect(&mut c, r.0 + r.2 - 110, r.1 + 30, 90, 70, 18, ACCENT);
+    gfx::draw_text_centered(&mut c, "+", r.0 + r.2 - 110, r.1 + 30, 90, 70, 4, 0x0B1220FF);
+    i += 1;
+  }
+
+  gfx::draw_text(&mut c, "tap + to count  -  long press a card to undo", 20, H - 150, 2, MUTED);
+  gfx::fill_round_rect(&mut c, 20, H - 110, W - 40, 80, 18, 0x24303FFF);
+  gfx::draw_text_centered(&mut c, "reset today", 20, H - 110, W - 40, 80, 3, TEXT);
+  if app.toast != "" && time::now_millis() < app.toast_until {
+    gfx::draw_text_centered(&mut c, app.toast, 0, H - 230, W, 40, 2, GOOD);
+  }
+  unsafe {
+    ruu_gfx_blit(0, 0);
+    ruu_gfx_swap();
+  }
+}
+
+// ---------------------------------------------------------------- input
+
+fn in_rect(x: int64, y: int64, rx: int64, ry: int64, rw: int64, rh: int64) -> bool {
+  return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
+}
+
+// The canvas is presented at 3x, so a touch on the phone comes back in device pixels.
+fn to_logical(v: int64) -> int64 { return v / 3; }
+
+fn main() {
+  var app = load();
+  var long_pressed: bool = false;
+  var down_at: int64 = 0;
+  var down_row: int64 = -1;
+
+  draw(&app);
+  var running = true;
+  while running {
+    let events = touch::poll();
+    for e in &events {
+      let lx = to_logical(e.x);
+      let ly = to_logical(e.y);
+      if e.kind == "down" {
+        down_at = time::now_millis();
+        down_row = -1;
+        long_pressed = false;
+        var i: int64 = 0;
+        while i < app.habits.len() as int64 {
+          let r = row_rect(i);
+          if in_rect(lx, ly, r.0 as int64, r.1 as int64, r.2 as int64, r.3 as int64) { down_row = i; }
+          i += 1;
+        }
+      }
+      if e.kind == "long" {
+        // undo: a long press on a card takes one off that habit
+        if down_row >= 0 {
+          let idx = down_row as uint64;
+          if app.habits[idx].count > 0 { app.habits[idx].count = app.habits[idx].count - 1; }
+          app.toast = "undone";
+          app.toast_until = time::now_millis() + 1200;
+          long_pressed = true;
+          save(&app);
+        }
+      }
+      if e.kind == "up" {
+        if touch::is_tap(e, 24) && !long_pressed {
+          // the reset button first, then the cards
+          if in_rect(lx, ly, 20, (H - 110) as int64, (W - 40) as int64, 80) {
+            var i: int64 = 0;
+            while i < app.habits.len() as int64 {
+              app.habits[i as uint64].count = 0;
+              i += 1;
+            }
+            app.toast = "reset";
+            app.toast_until = time::now_millis() + 1200;
+            save(&app);
+          } else {
+            var i: int64 = 0;
+            while i < app.habits.len() as int64 {
+              let r = row_rect(i);
+              if in_rect(lx, ly, r.0 as int64, r.1 as int64, r.2 as int64, r.3 as int64) {
+                let idx = i as uint64;
+                app.habits[idx].count = app.habits[idx].count + 1;
+                app.selected = i;
+                app.toast = "counted";
+                app.toast_until = time::now_millis() + 900;
+                save(&app);
+              }
+              i += 1;
+            }
+          }
+        }
+        down_row = -1;
+      }
+    }
+    draw(&app);
+    unsafe { ruu_gfx_sleep(33); }
+  }
+}
