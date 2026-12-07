@@ -1,0 +1,155 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Reading and writing the ledger file. The on-disk shape is one JSON object, so a
+// ledger can be read, diffed and edited by any other tool as well as this one.
+
+import lib.model;
+
+pub fn to_json(l: &model::Ledger) -> JsonValue {
+  var entry_values: Vec<JsonValue> = Vec::new();
+  for e in &l.entries {
+    var keys: Vec<string> = Vec::new();
+    keys.push("id");
+    keys.push("date");
+    keys.push("amount");
+    keys.push("category");
+    keys.push("note");
+    var vals: Vec<JsonValue> = Vec::new();
+    vals.push(json::int(e.id));
+    vals.push(json::str(e.date));
+    vals.push(json::decimal(e.amount));
+    vals.push(json::str(e.category));
+    vals.push(json::str(e.note));
+    entry_values.push(json::obj(keys, vals));
+  }
+  var budget_values: Vec<JsonValue> = Vec::new();
+  for b in &l.budgets {
+    var keys: Vec<string> = Vec::new();
+    keys.push("category");
+    keys.push("limit");
+    var vals: Vec<JsonValue> = Vec::new();
+    vals.push(json::str(b.category));
+    vals.push(json::decimal(b.limit));
+    budget_values.push(json::obj(keys, vals));
+  }
+  var keys: Vec<string> = Vec::new();
+  keys.push("version");
+  keys.push("next_id");
+  keys.push("entries");
+  keys.push("budgets");
+  var vals: Vec<JsonValue> = Vec::new();
+  vals.push(json::int(1));
+  vals.push(json::int(l.next_id));
+  vals.push(json::arr(entry_values));
+  vals.push(json::arr(budget_values));
+  return json::obj(keys, vals);
+}
+
+fn bad(what: string) -> Result<model::Ledger> {
+  return core::err("ledger::bad_file", what);
+}
+
+pub fn from_json(v: JsonValue) -> Result<model::Ledger> {
+  var l = model::empty();
+  match json::get(core::clone(&v), "next_id") {
+    none => {}
+    some(n) => {
+      match json::as_int(n) {
+        Ok(i) => { if i > 0 { l.next_id = i; } }
+        Err(e) => { return bad("next_id: " + e.message); }
+      }
+    }
+  }
+  match json::get(core::clone(&v), "entries") {
+    none => {}
+    some(ev) => {
+      let n = match json::array_len(core::clone(&ev)) {
+        Ok(k) => { k }
+        Err(e) => { return bad("entries: " + e.message); }
+      };
+      var i: uint64 = 0;
+      while i < n {
+        let item = json::at(core::clone(&ev), i) ?? json::null();
+        match entry_from_json(item) {
+          Ok(e) => { l.entries.push(e); }
+          Err(err) => { return core::err(err.code, err.message); }
+        }
+        i += 1;
+      }
+    }
+  }
+  match json::get(core::clone(&v), "budgets") {
+    none => {}
+    some(bv) => {
+      let n = match json::array_len(core::clone(&bv)) {
+        Ok(k) => { k }
+        Err(e) => { return bad("budgets: " + e.message); }
+      };
+      var i: uint64 = 0;
+      while i < n {
+        let item = json::at(core::clone(&bv), i) ?? json::null();
+        match budget_from_json(item) {
+          Ok(b) => { l.budgets.push(b); }
+          Err(err) => { return core::err(err.code, err.message); }
+        }
+        i += 1;
+      }
+    }
+  }
+  return Result::Ok(l);
+}
+
+fn entry_from_json(v: JsonValue) -> Result<model::Entry> {
+  let id = field_int(core::clone(&v), "id")?;
+  let date = field_string(core::clone(&v), "date")?;
+  let amount = field_decimal(core::clone(&v), "amount")?;
+  let category = field_string(core::clone(&v), "category")?;
+  let note = field_string(core::clone(&v), "note")?;
+  return Result::Ok(model::Entry { id: id, date: date, amount: amount, category: category, note: note });
+}
+
+fn budget_from_json(v: JsonValue) -> Result<model::Budget> {
+  let category = field_string(core::clone(&v), "category")?;
+  let limit = field_decimal(core::clone(&v), "limit")?;
+  return Result::Ok(model::Budget { category: category, limit: limit });
+}
+
+fn field_int(v: JsonValue, name: string) -> Result<int64> {
+  match json::get(v, name) {
+    none => { return core::err("ledger::bad_file", "missing '" + name + "'"); }
+    some(x) => { return json::as_int(x); }
+  }
+}
+
+fn field_string(v: JsonValue, name: string) -> Result<string> {
+  match json::get(v, name) {
+    none => { return core::err("ledger::bad_file", "missing '" + name + "'"); }
+    some(x) => { return json::as_string(x); }
+  }
+}
+
+fn field_decimal(v: JsonValue, name: string) -> Result<decimal> {
+  match json::get(v, name) {
+    none => { return core::err("ledger::bad_file", "missing '" + name + "'"); }
+    some(x) => { return json::as_decimal(x); }
+  }
+}
+
+// A missing file is an empty ledger, not an error: the first `add` creates it.
+pub fn load(path: string) -> Result<model::Ledger> {
+  if !fs::exists(path) { return Result::Ok(model::empty()); }
+  let text = fs::read_text(path)?;
+  if string::trim(text) == "" { return Result::Ok(model::empty()); }
+  let tree = json::parse(text)?;
+  return from_json(tree);
+}
+
+// Returns Result<bool> rather than Result<()>: a unit payload in a Result makes
+// the llvm and wasm lowerings emit `store void void` and clang refuses the module,
+// so a program that wants to build natively cannot use Result<()> anywhere. The
+// value is always true; the error is what a caller checks.
+pub fn save(path: string, l: &model::Ledger) -> Result<bool> {
+  let tree = to_json(l);
+  let text = json::stringify_pretty(tree, 2)?;
+  fs::write_text(path, text + "\n")?;
+  return Result::Ok(true);
+}

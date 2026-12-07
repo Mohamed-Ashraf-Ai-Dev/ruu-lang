@@ -1,0 +1,114 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The ledger's data model: entries, monthly budgets, and the operations on them.
+// Nothing here touches the filesystem or formats text, so it is all testable.
+
+pub struct Entry {
+  pub id: int64,
+  pub date: string,
+  pub amount: decimal,
+  pub category: string,
+  pub note: string,
+}
+
+pub struct Budget {
+  pub category: string,
+  pub limit: decimal,
+}
+
+pub struct Ledger {
+  pub next_id: int64,
+  pub entries: Vec<Entry>,
+  pub budgets: Vec<Budget>,
+}
+
+pub fn empty() -> Ledger {
+  return Ledger { next_id: 1, entries: Vec::new(), budgets: Vec::new() };
+}
+
+pub fn add_entry(l: &mut Ledger, date: string, amount: decimal, category: string, note: string) -> int64 {
+  let id = l.next_id;
+  l.next_id = l.next_id + 1;
+  l.entries.push(Entry { id: id, date: date, amount: amount, category: category, note: note });
+  return id;
+}
+
+pub fn find_index(l: &Ledger, id: int64) -> ?uint64 {
+  var i: uint64 = 0;
+  while i < l.entries.len() {
+    if l.entries[i].id == id { return i; }
+    i += 1;
+  }
+  return none;
+}
+
+pub fn remove_entry(l: &mut Ledger, id: int64) -> bool {
+  match find_index(l, id) {
+    none => { return false; }
+    some(i) => {
+      let gone = l.entries.remove(i);
+      return gone.id == id;
+    }
+  }
+}
+
+// Sets the limit for a category, replacing the old one. Returns true when the
+// category already had a budget.
+pub fn set_budget(l: &mut Ledger, category: string, limit: decimal) -> bool {
+  var i: uint64 = 0;
+  while i < l.budgets.len() {
+    if l.budgets[i].category == category {
+      l.budgets[i].limit = limit;
+      return true;
+    }
+    i += 1;
+  }
+  l.budgets.push(Budget { category: category, limit: limit });
+  return false;
+}
+
+pub fn budget_for(l: &Ledger, category: string) -> ?decimal {
+  var i: uint64 = 0;
+  while i < l.budgets.len() {
+    if l.budgets[i].category == category { return l.budgets[i].limit; }
+    i += 1;
+  }
+  return none;
+}
+
+pub fn in_month(e: &Entry, month: string) -> bool {
+  if month == "" { return true; }
+  return string::starts_with(e.date, month);
+}
+
+// Insertion sort by date, then by id, so a list reads in the order it happened.
+// Written out because collections:: has no sort for a Vec of structs.
+pub fn sorted_entries(v: Vec<Entry>) -> Vec<Entry> {
+  var out: Vec<Entry> = Vec::new();
+  for e in v {
+    var at: uint64 = 0;
+    var placed = false;
+    while at < out.len() {
+      // Read the neighbour's keys into locals first: holding a borrow of `out`
+      // across the insert is refused by the checker (E0705).
+      let other_date = out[at].date;
+      let other_id = out[at].id;
+      if comes_before(e.date, e.id, other_date, other_id) {
+        out.insert(at, e);
+        placed = true;
+        break;
+      }
+      at += 1;
+    }
+    if !placed { out.push(e); }
+  }
+  return out;
+}
+
+pub fn comes_before(a_date: string, a_id: int64, b_date: string, b_id: int64) -> bool {
+  if a_date == b_date { return a_id < b_id; }
+  return string::compare(a_date, b_date) < 0;
+}
+
+pub fn count(l: &Ledger) -> uint64 {
+  return l.entries.len();
+}

@@ -1,0 +1,350 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// ruu-ledger: a small expense ledger on the command line, written in Ruu.
+import lib.model;
+import lib.store;
+import lib.report;
+
+fn main() {
+  let args = os::args();
+  if args.len() == 0 { usage(); os::exit(1); }
+  let cmd = args[0];
+  var rest: Vec<string> = Vec::new();
+  var i: uint64 = 1;
+  while i < args.len() { rest.push(args[i]); i += 1; }
+
+  if cmd == "add" { os::exit(cmd_add(&rest) as uint8); }
+  if cmd == "list" { os::exit(cmd_list(&rest) as uint8); }
+  if cmd == "report" { os::exit(cmd_report(&rest) as uint8); }
+  if cmd == "remove" { os::exit(cmd_remove(&rest) as uint8); }
+  if cmd == "budget" { os::exit(cmd_budget(&rest) as uint8); }
+  if cmd == "export" { os::exit(cmd_export(&rest) as uint8); }
+  if cmd == "help" || cmd == "--help" || cmd == "-h" { usage(); os::exit(0); }
+  io::eprint_line("ruu-ledger: unknown command '" + cmd + "'");
+  usage();
+  os::exit(2);
+}
+
+fn usage() {
+  print("ruu-ledger - a small expense ledger");
+  print("");
+  print("  add <amount> <category> [--note=TEXT] [--date=YYYY-MM-DD]");
+  print("  list [--month=YYYY-MM] [--category=NAME] [--limit=N] [--json]");
+  print("  report [--month=YYYY-MM] [--json]");
+  print("  remove <id>");
+  print("  budget [<category> <limit>]");
+  print("  export [--month=YYYY-MM]");
+  print("");
+  print("Every command takes --file=PATH (default ledger.json).");
+  print("Amounts are decimals with at most two places; money is never a float.");
+}
+
+// ---------------------------------------------------------------- arguments
+
+struct Flags {
+  names: Vec<string>,
+  values: Vec<string>,
+  words: Vec<string>,
+}
+
+fn parse_flags(args: &Vec<string>) -> Flags {
+  var f = Flags { names: Vec::new(), values: Vec::new(), words: Vec::new() };
+  for a in args {
+    if string::starts_with(a, "--") {
+      let body = match string::slice(a, 2, string::char_len(a)) {
+        Ok(s) => { s }
+        Err(e) => { "" }
+      };
+      let eq = string::find(body, "=");
+      match eq {
+        none => { f.names.push(body); f.values.push(""); }
+        some(at) => {
+          let name = match string::slice(body, 0, at) { Ok(s) => { s } Err(e) => { "" } };
+          let value = match string::slice(body, at + 1, string::char_len(body)) { Ok(s) => { s } Err(e) => { "" } };
+          f.names.push(name);
+          f.values.push(value);
+        }
+      }
+    } else {
+      f.words.push(a);
+    }
+  }
+  return f;
+}
+
+fn flag(f: &Flags, name: string) -> ?string {
+  var i: uint64 = 0;
+  while i < f.names.len() {
+    if f.names[i] == name { return f.values[i]; }
+    i += 1;
+  }
+  return none;
+}
+
+fn has_flag(f: &Flags, name: string) -> bool {
+  var i: uint64 = 0;
+  while i < f.names.len() {
+    if f.names[i] == name { return true; }
+    i += 1;
+  }
+  return false;
+}
+
+fn fail(message: string) -> int64 {
+  io::eprint_line("ruu-ledger: " + message);
+  return 1;
+}
+
+fn ledger_path(f: &Flags) -> string {
+  return flag(f, "file") ?? "ledger.json";
+}
+
+fn today() -> string {
+  return time::format_date(time::now_millis());
+}
+
+// ---------------------------------------------------------------- commands
+
+fn parse_amount(text: string) -> Result<decimal> {
+  let d = math::decimal_parse(text)?;
+  if math::decimal_compare(d, 0.00d) <= 0 {
+    return core::err("ledger::amount", "amount must be greater than zero");
+  }
+  if math::decimal_scale(d) > 2 {
+    return core::err("ledger::amount", "amount must have at most two decimal places");
+  }
+  return Result::Ok(d);
+}
+
+fn parse_date(text: string) -> Result<string> {
+  let t = time::parse_iso(text)?;
+  return Result::Ok(time::format_date(t));
+}
+
+fn cmd_add(args: &Vec<string>) -> int64 {
+  let f = parse_flags(args);
+  if f.words.len() < 2 { return fail("add needs an amount and a category"); }
+  let amount = match parse_amount(f.words[0]) {
+    Ok(d) => { d }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  let category = f.words[1];
+  if string::trim(category) == "" { return fail("category cannot be empty"); }
+  let date = match flag(f, "date") {
+    none => { today() }
+    some(text) => {
+      match parse_date(text) {
+        Ok(d) => { d }
+        Err(e) => { return fail("--date: " + e.code + ": " + e.message); }
+      }
+    }
+  };
+  let note = flag(f, "note") ?? "";
+  let path = ledger_path(&f);
+  var ledger = match store::load(path) {
+    Ok(l) => { l }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  let id = model::add_entry(&mut ledger, date, amount, category, note);
+  match store::save(path, &ledger) {
+    Ok(wrote) => {}
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  }
+  let amount_text = report::money(amount);
+  print("added #{id} {category} {amount_text} on {date}");
+  return 0;
+}
+
+fn print_entries(entries: &Vec<model::Entry>, as_json: bool, month: string, category: string, limit: int64) {
+  let ordered = model::sorted_entries(core::clone(entries));
+  var kept: Vec<model::Entry> = Vec::new();
+  for e in &ordered {
+    if !model::in_month(e, month) { continue; }
+    if category != "" && e.category != category { continue; }
+    kept.push(e);
+  }
+  var shown: Vec<model::Entry> = Vec::new();
+  if limit > 0 {
+    let n = kept.len();
+    var start: uint64 = 0;
+    let want = limit as uint64;
+    if n > want { start = n - want; }
+    var i: uint64 = start;
+    while i < n { shown.push(kept[i]); i += 1; }
+  } else {
+    shown = kept;
+  }
+  if as_json {
+    var items: Vec<JsonValue> = Vec::new();
+    for e in &shown {
+      var keys: Vec<string> = Vec::new();
+      keys.push("id"); keys.push("date"); keys.push("amount"); keys.push("category"); keys.push("note");
+      var vals: Vec<JsonValue> = Vec::new();
+      vals.push(json::int(e.id));
+      vals.push(json::str(e.date));
+      vals.push(json::decimal(e.amount));
+      vals.push(json::str(e.category));
+      vals.push(json::str(e.note));
+      items.push(json::obj(keys, vals));
+    }
+    match json::stringify_pretty(json::arr(items), 2) {
+      Ok(text) => { print(text); }
+      Err(e) => { io::eprint_line(e.code + ": " + e.message); }
+    }
+    return;
+  }
+  if shown.len() == 0 { print("no entries"); return; }
+  for e in &shown {
+    print(string::pad_left(to_string(e.id), 4, " ") + "  " + e.date + "  " + string::pad_left(report::money(e.amount), 9, " ") + "  " + string::pad_right(e.category, 12, " ") + "  " + e.note);
+  }
+}
+
+fn cmd_list(args: &Vec<string>) -> int64 {
+  let f = parse_flags(args);
+  let path = ledger_path(&f);
+  let ledger = match store::load(path) {
+    Ok(l) => { l }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  var limit: int64 = 0;
+  match flag(f, "limit") {
+    none => {}
+    some(text) => {
+      match string::parse_int(text) {
+        Ok(n) => { if n > 0 { limit = n; } }
+        Err(e) => { return fail("--limit: " + e.message); }
+      }
+    }
+  }
+  print_entries(&ledger.entries, has_flag(&f, "json"), flag(f, "month") ?? "", flag(f, "category") ?? "", limit);
+  return 0;
+}
+
+fn cmd_report(args: &Vec<string>) -> int64 {
+  let f = parse_flags(args);
+  let path = ledger_path(&f);
+  let ledger = match store::load(path) {
+    Ok(l) => { l }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  let month = flag(f, "month") ?? report::month_of(today());
+  let totals = report::totals(&ledger.entries, month);
+  let grand = report::sum_totals(&totals);
+  if has_flag(&f, "json") {
+    var keys: Vec<string> = Vec::new();
+    keys.push("month"); keys.push("total"); keys.push("categories");
+    var vals: Vec<JsonValue> = Vec::new();
+    vals.push(json::str(month));
+    vals.push(json::decimal(grand));
+    var cats: Vec<JsonValue> = Vec::new();
+    for t in &totals {
+      var ck: Vec<string> = Vec::new();
+      ck.push("category"); ck.push("total");
+      var cv: Vec<JsonValue> = Vec::new();
+      cv.push(json::str(t.category));
+      cv.push(json::decimal(t.total));
+      cats.push(json::obj(ck, cv));
+    }
+    vals.push(json::arr(cats));
+    match json::stringify_pretty(json::obj(keys, vals), 2) {
+      Ok(text) => { print(text); }
+      Err(e) => { io::eprint_line(e.code + ": " + e.message); }
+    }
+    return 0;
+  }
+  print("report for " + month);
+  if totals.len() == 0 { print("  (nothing recorded)"); return 0; }
+  for t in &totals {
+    print("  " + string::pad_right(t.category, 14, " ") + string::pad_left(report::money(t.total), 10, " ") + "  " + report::bar(t.total, grand));
+    match model::budget_for(&ledger, t.category) {
+      none => {}
+      some(limit) => {
+        var mark = "  ok";
+        if report::over_budget(t.total, limit) { mark = "  over"; }
+        print("      budget " + report::budget_line(t.total, limit) + mark);
+      }
+    }
+  }
+  print("  " + string::pad_right("total", 14, " ") + string::pad_left(report::money(grand), 10, " "));
+  return 0;
+}
+
+fn cmd_remove(args: &Vec<string>) -> int64 {
+  let f = parse_flags(args);
+  if f.words.len() < 1 { return fail("remove needs an entry id"); }
+  let id = match string::parse_int(f.words[0]) {
+    Ok(n) => { n }
+    Err(e) => { return fail("id: " + e.message); }
+  };
+  let path = ledger_path(&f);
+  var ledger = match store::load(path) {
+    Ok(l) => { l }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  if !model::remove_entry(&mut ledger, id) { return fail("no entry with id " + to_string(id)); }
+  match store::save(path, &ledger) {
+    Ok(wrote) => {}
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  }
+  print("removed #{id}");
+  return 0;
+}
+
+fn cmd_budget(args: &Vec<string>) -> int64 {
+  let f = parse_flags(args);
+  let path = ledger_path(&f);
+  var ledger = match store::load(path) {
+    Ok(l) => { l }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  if f.words.len() >= 2 {
+    let limit = match parse_amount(f.words[1]) {
+      Ok(d) => { d }
+      Err(e) => { return fail(e.code + ": " + e.message); }
+    };
+    let replaced = model::set_budget(&mut ledger, f.words[0], limit);
+    match store::save(path, &ledger) {
+      Ok(u) => {}
+      Err(e) => { return fail(e.code + ": " + e.message); }
+    }
+    let category = f.words[0];
+    let limit_text = report::money(limit);
+    if replaced { print("budget for {category} is now {limit_text} per month"); }
+    else { print("budget for {category} set to {limit_text} per month"); }
+    return 0;
+  }
+  if ledger.budgets.len() == 0 { print("no budgets set"); return 0; }
+  let month = report::month_of(today());
+  for b in &ledger.budgets {
+    let spent = spent_in(&ledger.entries, b.category, month);
+    var mark = "  ok";
+    if report::over_budget(spent, b.limit) { mark = "  over"; }
+    print(string::pad_right(b.category, 14, " ") + " " + report::budget_line(spent, b.limit) + mark);
+  }
+  return 0;
+}
+
+fn spent_in(entries: &Vec<model::Entry>, category: string, month: string) -> decimal {
+  var total = 0.00d;
+  for e in entries {
+    if e.category != category { continue; }
+    if !model::in_month(e, month) { continue; }
+    total = total + e.amount;
+  }
+  return total;
+}
+
+fn cmd_export(args: &Vec<string>) -> int64 {
+  let f = parse_flags(args);
+  let path = ledger_path(&f);
+  let ledger = match store::load(path) {
+    Ok(l) => { l }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  let month = flag(f, "month") ?? "";
+  print(report::csv_header());
+  for e in &ledger.entries {
+    if !model::in_month(e, month) { continue; }
+    print(report::csv_row(e));
+  }
+  return 0;
+}

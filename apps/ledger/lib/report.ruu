@@ -1,0 +1,134 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Text and machine output: money formatting, per-category totals, budget status,
+// bars and CSV. Every function here is pure, which is what the tests exercise.
+
+import lib.model;
+
+pub struct Total {
+  pub category: string,
+  pub total: decimal,
+}
+
+// Two decimal places, always. `to_string` on a decimal prints the shortest text
+// that means the same number (2.50d prints as "2.5"), so the scale is applied by
+// hand here rather than trusted to the formatter.
+pub fn money(d: decimal) -> string {
+  var scaled = d;
+  match math::round_dec(d, 2, "half_even") {
+    Ok(v) => { scaled = v; }
+    Err(e) => {}
+  }
+  var text = to_string(scaled);
+  let dot = string::find(text, ".");
+  match dot {
+    none => { return text + ".00"; }
+    some(at) => {
+      let frac = match string::slice(text, at + 1, string::char_len(text)) {
+        Ok(f) => { f }
+        Err(e) => { "" }
+      };
+      if string::char_len(frac) >= 2 { return text; }
+      if string::char_len(frac) == 0 { return text + "00"; }
+      return text + "0";
+    }
+  }
+}
+
+pub fn month_of(date: string) -> string {
+  match string::slice(date, 0, 7) {
+    Ok(m) => { return m; }
+    Err(e) => { return ""; }
+  }
+}
+
+// Totals per category over the entries of one month ("" means every month),
+// largest first. Ties keep the order the categories were first seen in.
+pub fn totals(entries: &Vec<model::Entry>, month: string) -> Vec<Total> {
+  var acc: Vec<Total> = Vec::new();
+  for e in entries {
+    if !model::in_month(e, month) { continue; }
+    var at: uint64 = 0;
+    var found = false;
+    while at < acc.len() {
+      if acc[at].category == e.category {
+        acc[at].total = acc[at].total + e.amount;
+        found = true;
+        break;
+      }
+      at += 1;
+    }
+    if !found { acc.push(Total { category: e.category, total: e.amount }); }
+  }
+  return sort_totals(acc);
+}
+
+fn sort_totals(v: Vec<Total>) -> Vec<Total> {
+  var out: Vec<Total> = Vec::new();
+  for t in v {
+    var at: uint64 = 0;
+    var placed = false;
+    while at < out.len() {
+      let other_total = out[at].total;
+      if math::decimal_compare(t.total, other_total) > 0 {
+        out.insert(at, t);
+        placed = true;
+        break;
+      }
+      at += 1;
+    }
+    if !placed { out.push(t); }
+  }
+  return out;
+}
+
+pub fn sum_totals(v: &Vec<Total>) -> decimal {
+  var t = 0.00d;
+  for x in v { t = t + x.total; }
+  return t;
+}
+
+// A bar 20 cells wide for a share of the total. Decimal arithmetic only: the bar
+// grows while its running share stays below the category's share.
+pub fn bar(part: decimal, whole: decimal) -> string {
+  if math::decimal_is_zero(whole) { return ""; }
+  let ratio = match math::decimal_div(part, whole, 4, "half_even") {
+    Ok(r) => { r }
+    Err(e) => { return ""; }
+  };
+  var out = "";
+  var acc = 0.0000d;
+  let step = 0.05d;
+  while math::decimal_compare(acc, ratio) < 0 && string::char_len(out) < 20 {
+    out = out + "#";
+    acc = acc + step;
+  }
+  return out;
+}
+
+// How much of a category's monthly budget is gone: "spent / limit (NN.N%)".
+pub fn budget_line(spent: decimal, limit: decimal) -> string {
+  let pct = match math::decimal_div(spent, limit, 1, "half_even") {
+    Ok(r) => { math::decimal_mul(r, 100.0d) }
+    Err(e) => { 0.0d }
+  };
+  return money(spent) + " / " + money(limit) + " (" + to_string(pct) + "%)";
+}
+
+pub fn over_budget(spent: decimal, limit: decimal) -> bool {
+  return math::decimal_compare(spent, limit) > 0;
+}
+
+fn csv_field(s: string) -> string {
+  if string::contains(s, ",") || string::contains(s, "\"") || string::contains(s, "\n") {
+    return "\"" + string::replace_all(s, "\"", "\"\"") + "\"";
+  }
+  return s;
+}
+
+pub fn csv_header() -> string {
+  return "id,date,amount,category,note";
+}
+
+pub fn csv_row(e: &model::Entry) -> string {
+  return to_string(e.id) + "," + e.date + "," + money(e.amount) + "," + csv_field(e.category) + "," + csv_field(e.note);
+}

@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// `ruu test apps/ledger/tests.ruu` - the ledger's logic without a terminal.
+import lib.model;
+import lib.store;
+import lib.report;
+
+fn test_money_pads_to_two_places() {
+  assert report::money(2.5d) == "2.50", report::money(2.5d);
+  assert report::money(2.55d) == "2.55", report::money(2.55d);
+  assert report::money(10d) == "10.00", report::money(10d);
+  assert report::money(0.1d) == "0.10", report::money(0.1d);
+}
+
+fn test_money_is_exact() {
+  let total = 19.99d + 0.01d;
+  assert report::money(total) == "20.00", report::money(total);
+}
+
+fn test_month_filter() {
+  let e = model::Entry { id: 1, date: "2026-12-01", amount: 1.00d, category: "x", note: "" };
+  assert model::in_month(&e, "2026-12"), "december entry is in december";
+  assert !model::in_month(&e, "2026-11"), "december entry is not in november";
+  assert model::in_month(&e, ""), "an empty month keeps everything";
+}
+
+fn test_add_and_remove() {
+  var l = model::empty();
+  let a = model::add_entry(&mut l, "2026-12-01", 5.00d, "food", "a");
+  let b = model::add_entry(&mut l, "2026-12-02", 6.00d, "food", "b");
+  assert a == 1 && b == 2, "ids count up";
+  assert l.entries.len() == 2, "two entries";
+  assert model::remove_entry(&mut l, 1), "removed the first";
+  assert l.entries.len() == 1, "one left";
+  assert l.entries[0].id == 2, "the survivor is the second";
+  assert !model::remove_entry(&mut l, 99), "removing a missing id reports false";
+}
+
+fn test_sorted_by_date_then_id() {
+  var l = model::empty();
+  model::add_entry(&mut l, "2026-12-02", 2.00d, "b", "");
+  model::add_entry(&mut l, "2026-12-01", 1.00d, "a", "");
+  model::add_entry(&mut l, "2026-12-02", 3.00d, "c", "");
+  let ordered = model::sorted_entries(core::clone(&l.entries));
+  assert ordered[0].date == "2026-12-01", ordered[0].date;
+  assert ordered[1].id == 1, "same date keeps id order";
+  assert ordered[2].id == 3, "same date keeps id order";
+}
+
+fn test_totals_group_and_sort() {
+  var l = model::empty();
+  model::add_entry(&mut l, "2026-12-01", 2.00d, "food", "");
+  model::add_entry(&mut l, "2026-12-02", 5.00d, "books", "");
+  model::add_entry(&mut l, "2026-12-03", 3.00d, "food", "");
+  model::add_entry(&mut l, "2026-11-03", 9.00d, "food", "");
+  let t = report::totals(&l.entries, "2026-12");
+  assert t.len() == 2, "two categories in december";
+  // Both categories come to 5.00, so the tie keeps the order they were first seen
+  // in: food (2.00) first, books (5.00) after it.
+  assert t[0].category == "food", t[0].category;
+  assert report::money(t[0].total) == "5.00", report::money(t[0].total);
+  assert t[1].category == "books", t[1].category;
+  assert report::money(t[1].total) == "5.00", report::money(t[1].total);
+  assert report::money(report::sum_totals(&t)) == "10.00", report::money(report::sum_totals(&t));
+}
+
+fn test_budget_replace() {
+  var l = model::empty();
+  assert !model::set_budget(&mut l, "food", 100.00d), "first set is not a replacement";
+  assert model::set_budget(&mut l, "food", 150.00d), "second set replaces";
+  assert l.budgets.len() == 1, "one budget, not two";
+  match model::budget_for(&l, "food") {
+    none => { assert false, "budget should exist"; }
+    some(limit) => { assert report::money(limit) == "150.00", report::money(limit); }
+  }
+  assert report::over_budget(160.00d, 150.00d), "160 is over 150";
+  assert !report::over_budget(150.00d, 150.00d), "150 is not over 150";
+}
+
+fn test_csv_quotes_commas_and_quotes() {
+  let e = model::Entry { id: 7, date: "2026-12-05", amount: 1.50d, category: "a,b", note: "say \"hi\"" };
+  assert report::csv_row(&e) == "7,2026-12-05,1.50,\"a,b\",\"say \"\"hi\"\"\"", report::csv_row(&e);
+}
+
+fn test_store_round_trip() {
+  var l = model::empty();
+  model::add_entry(&mut l, "2026-12-01", 12.34d, "food", "note with, comma");
+  model::set_budget(&mut l, "food", 99.99d);
+  let tree = store::to_json(&l);
+  let text = core::unwrap_or(json::stringify(tree), "");
+  match json::parse(text) {
+    Err(e) => { assert false, e.message; }
+    Ok(back) => {
+      match store::from_json(back) {
+        Err(e) => { assert false, e.message; }
+        Ok(l2) => {
+          assert l2.entries.len() == 1, "one entry survives";
+          assert report::money(l2.entries[0].amount) == "12.34", report::money(l2.entries[0].amount);
+          assert l2.entries[0].note == "note with, comma", l2.entries[0].note;
+          assert l2.next_id == 2, "next id survives";
+          match model::budget_for(&l2, "food") {
+            none => { assert false, "budget survives"; }
+            some(v) => { assert report::money(v) == "99.99", report::money(v); }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn test_store_rejects_a_broken_file() {
+  match json::parse("{{\"entries\": 3}}") {
+    Err(e) => { assert false, "parse should succeed"; }
+    Ok(tree) => {
+      match store::from_json(tree) {
+        Ok(l) => { assert false, "an entries field that is not a list must be refused"; }
+        Err(e) => { assert e.code == "ledger::bad_file", e.code; }
+      }
+    }
+  }
+}
