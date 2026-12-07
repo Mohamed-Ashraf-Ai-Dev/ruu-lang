@@ -20,7 +20,7 @@
 // outside the root) is answered `false` rather than turned into an error a bool
 // position cannot carry; the functions that open the path report the reason.
 
-import { readFileSync, writeFileSync, appendFileSync, existsSync, statSync, readdirSync, mkdirSync, rmSync, rmdirSync, renameSync, realpathSync, lstatSync, openSync, readSync, closeSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, existsSync, statSync, readdirSync, readlinkSync, mkdirSync, rmSync, rmdirSync, renameSync, realpathSync, lstatSync, openSync, readSync, closeSync } from 'node:fs';
 import { resolve, join, basename, dirname, sep, isAbsolute } from 'node:path';
 import { BadArg, safe, ok, int64 } from './values.js';
 
@@ -185,6 +185,36 @@ export function register(reg) {
       names.sort();
       return { $vec: names };
     });
+  }));
+  // The last component as it sits: the parent is resolved and confined, the name itself is not
+  // resolved through. Reporting a link is not following it, so a link whose target is outside the
+  // root is still a link here; the refusal belongs to the call that follows it, which goes through
+  // full() like everything else.
+  const finalAbs = (p) => {
+    const raw = checkPath(p);
+    const cut = Math.max(raw.lastIndexOf('/'), raw.lastIndexOf(sep));
+    const name = cut < 0 ? raw : raw.slice(cut + 1);
+    if (name === '' || name === '.' || name === '..') return full(raw);
+    if (cut === 0) return full(raw); // an absolute path keeps the whole-path rule
+    return join(full(cut < 0 ? '.' : raw.slice(0, cut)), name);
+  };
+  // What a path is, without following a link: "file", "dir", "link" or "other". One field and one
+  // question, so a listing can say an entry is a link and leave following to the caller.
+  reg.define('fs::entry_kind', 1, safe((p) => {
+    const path = finalAbs(p);
+    return attempt(p, () => {
+      const st = lstatSync(path);
+      if (st.isSymbolicLink()) return 'link';
+      if (st.isDirectory()) return 'dir';
+      if (st.isFile()) return 'file';
+      return 'other';
+    });
+  }));
+  // The target text of a link, as it is written, never resolved: the caller decides what to do
+  // with it, which is the whole point of reporting a link as a link.
+  reg.define('fs::read_link', 1, safe((p) => {
+    const path = finalAbs(p);
+    return attempt(p, () => readlinkSync(path));
   }));
   // The temp directory lives inside the root, not in the operating system's temp dir: it reaches
   // nothing outside the root, so the confinement above already covers it and no capability is

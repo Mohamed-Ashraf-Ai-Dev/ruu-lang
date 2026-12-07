@@ -794,7 +794,7 @@ const nc = nodeMods ? nodeMods[0] : unavailable('crypto', 'this crypto primitive
 const hostCp = IS_NODE ? await import('node:child_process') : null;
 const hostFs = nodeMods ? nodeMods[1] : unavailable('fs', 'there is no filesystem in the browser build');
 const hostPath = nodeMods ? nodeMods[2] : unavailable('fs', 'there is no filesystem in the browser build');
-const { readFileSync, writeFileSync, appendFileSync, existsSync, statSync, readdirSync, mkdirSync, rmSync, rmdirSync, renameSync, realpathSync, lstatSync, openSync, readSync, closeSync } = hostFs;
+const { readFileSync, writeFileSync, appendFileSync, existsSync, statSync, readdirSync, readlinkSync, mkdirSync, rmSync, rmdirSync, renameSync, realpathSync, lstatSync, openSync, readSync, closeSync } = hostFs;
 const { resolve, join, basename, dirname, sep, isAbsolute } = hostPath;
 
 const utf8Encoder = new TextEncoder();
@@ -2932,6 +2932,18 @@ const fullPath = (p, what) => {
   return abs;
 };
 
+// The last component as it sits, with the parent confined: reporting a link is not following it,
+// so a link whose target is outside the root is still a link here and the refusal belongs to the
+// call that follows it.
+const finalPath = (p, what) => {
+  const raw = checkPath(p, what);
+  const cut = Math.max(raw.lastIndexOf('/'), raw.lastIndexOf(sep));
+  const name = cut < 0 ? raw : raw.slice(cut + 1);
+  if (name === '' || name === '.' || name === '..') return fullPath(raw, what);
+  if (cut === 0) return fullPath(raw, what); // an absolute path keeps the whole-path rule
+  return resolve(fullPath(cut < 0 ? '.' : raw.slice(0, cut), what), name);
+};
+
 const textPath = (p, what) => {
   if (typeof p !== 'string') throw new BadArg('std::bad_arg', `${what} must be a string`);
   return p;
@@ -3068,6 +3080,23 @@ const fsNatives = {
       names.sort();
       return { $vec: names };
     });
+  }),
+  // The parent is confined, the last component is not resolved through: a link is reported as a
+  // link even when its target is outside the root, and the refusal belongs to the call that
+  // follows it (std/filesystem.js has the same helper).
+  'fs::entry_kind': safeNative((p) => {
+    const path = finalPath(p);
+    return attempt(p, () => {
+      const st = lstatSync(path);
+      if (st.isSymbolicLink()) return 'link';
+      if (st.isDirectory()) return 'dir';
+      if (st.isFile()) return 'file';
+      return 'other';
+    });
+  }),
+  'fs::read_link': safeNative((p) => {
+    const path = finalPath(p);
+    return attempt(p, () => readlinkSync(path));
   }),
   // Inside the root, for the reason std/filesystem.js gives: one rule, no capability.
   'fs::temp_dir': safeNative(() => attempt('.ruu-tmp', () => {

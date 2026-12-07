@@ -1610,6 +1610,8 @@ const STD_NATIVES = {
   'fs::is_dir': { c: 'ruu_std_fs_is_dir', args: ['ptr'], ret: 'bool' },
   'fs::size': { c: 'ruu_std_fs_size', args: ['ptr'], ret: 'ptr' },
   'fs::list_dir': { c: 'ruu_std_fs_list_dir', args: ['ptr'], ret: 'ptr' },
+  'fs::entry_kind': { c: 'ruu_std_fs_entry_kind', args: ['ptr'], ret: 'ptr' },
+  'fs::read_link': { c: 'ruu_std_fs_read_link', args: ['ptr'], ret: 'ptr' },
   'fs::temp_dir': { c: 'ruu_std_fs_temp_dir', args: [], ret: 'ptr' },
   'fs::temp_file': { c: 'ruu_std_fs_temp_file', args: ['ptr'], ret: 'ptr' },
   'fs::create_dir': { c: 'ruu_std_fs_create_dir', args: ['ptr'], ret: 'ptr' },
@@ -8743,6 +8745,7 @@ ssize_t read(int, void*, size_t);
 ssize_t write(int, const void*, size_t);
 int close(int);
 long lseek(int, long, int);
+ssize_t readlink(const char*, char*, size_t); // fs::read_link: the freestanding block has no unistd.h
 // crash reporting (ruu_crash_install below): bionic keeps signal and raise in libc.so and
 // dladdr in libdl.so. Dl_info is the same four fields on every libc. bionic exports no
 // backtrace() at API 24 (the link with -Wl,--no-undefined says so), so the fault address and
@@ -18723,6 +18726,66 @@ char* ruu_std_fs_list_dir(const char* p) {
   }
   closedir(d);
   return std_ok_ptr(ruu_std_vec_sort_string(v));
+#endif
+}
+// The last component as it sits: the parent is confined through fs_abs, the name itself is not
+// resolved through, so a link is reported as a link even when its target is outside the root. The
+// refusal belongs to the call that follows it.
+static char* fs_final_abs(const char* raw, char** err) {
+  const char* slash = strrchr(raw, '/');
+  const char* name = slash ? slash + 1 : raw;
+  if (!name[0] || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return fs_abs(raw, err);
+  if (slash == raw) return fs_abs(raw, err); // an absolute path keeps the whole-path rule
+  size_t dn = slash ? (size_t)(slash - raw) : 1;
+  char* dir = (char*)ruu_rt_alloc(dn + 2);
+  memcpy(dir, slash ? raw : ".", dn);
+  dir[dn] = 0;
+  char* a = fs_abs(dir, err);
+  free(dir);
+  if (!a) return NULL;
+  size_t an = strlen(a), bn = strlen(name);
+  char* out = (char*)ruu_rt_alloc(an + bn + 2);
+  memcpy(out, a, an);
+  out[an] = '/';
+  memcpy(out + an + 1, name, bn + 1);
+  free(a);
+  return out;
+}
+// What a path is, without following a link: one string, so a listing can say "link" and leave the
+// decision to the caller. Windows has no lstat, so a link there answers as its target's kind.
+char* ruu_std_fs_entry_kind(const char* p) {
+  char* err = NULL;
+  char* a = fs_final_abs(p, &err);
+  if (!a) return err;
+  fs_stat_t st;
+#if defined(_WIN32)
+  int r = fs_stat(a, &st);
+#else
+  int r = lstat(a, &st);
+#endif
+  int en = errno;
+  free(a);
+  if (r != 0) return fs_errno(en, p);
+  const char* k = "other";
+  if (S_ISLNK(st.st_mode)) k = "link";
+  else if (S_ISDIR(st.st_mode)) k = "dir";
+  else if (S_ISREG(st.st_mode)) k = "file";
+  return std_ok_ptr(dup_range(k, strlen(k)));
+}
+char* ruu_std_fs_read_link(const char* p) {
+  char* err = NULL;
+  char* a = fs_final_abs(p, &err);
+  if (!a) return err;
+#if defined(_WIN32)
+  free(a);
+  return std_err("fs::io", "reading a link target is not available on this platform");
+#else
+  char buf[4096];
+  ssize_t n = readlink(a, buf, sizeof buf - 1);
+  int en = errno;
+  free(a);
+  if (n < 0) return fs_errno(en, p);
+  return std_ok_ptr(dup_range(buf, (size_t)n));
 #endif
 }
 // The temp directory, inside the root: fs_abs resolves it the same way every other path is

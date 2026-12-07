@@ -345,6 +345,8 @@ export const SIGNATURES = {
   'fs::is_dir': { params: ['string'], ret: 'bool', roles: ['path'] },
   'fs::size': { params: ['string'], ret: 'Result<uint64>', roles: ['path'] },
   'fs::list_dir': { params: ['string'], ret: 'Result<Vec<string>>', roles: ['path'] },
+  'fs::entry_kind': { params: ['string'], ret: 'Result<string>', roles: ['path'] },
+  'fs::read_link': { params: ['string'], ret: 'Result<string>', roles: ['path'] },
   'fs::temp_dir': { params: [], ret: 'Result<string>' },
   'fs::temp_file': { params: ['string'], ret: 'Result<string>' },
   'fs::create_dir': { params: ['string'], ret: 'Result<()>', roles: ['path'] },
