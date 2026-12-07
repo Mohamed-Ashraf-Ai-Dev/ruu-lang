@@ -8490,6 +8490,12 @@ FnGen.prototype.closureLit = function (e) {
   // The same borrow scan a top-level function gets: emitExitFrees and the string append path
   // read borrowedLocals, and a Vec the closure borrows must never be freed under the borrow.
   sub.borrowedLocals = new Set();
+  // A closure body gets the same append cell a function body gets. Without this flag `wantsRecord` is
+  // false for every local in the body, so `var t = to_string(5); t = t + "z"` lowered to
+  // ruu_rt_concat where the identical named function emits ruu_rt_append_local_take, and the block the
+  // local was initialised with was orphaned by the concat (1.00 block / 2.00 B an iteration). A
+  // reference that can outlive a read of the binding keeps its string immutable, exactly as in run().
+  sub.localAppend = true;
   {
     const pending = [e.body];
     while (pending.length) {
@@ -8499,6 +8505,7 @@ FnGen.prototype.closureLit = function (e) {
         let root = n.operand;
         while (root && ['Paren', 'Field', 'Index'].includes(root.type)) root = root.expr ?? root.object;
         if (root?.type === 'Path' && root.segments.length === 1) sub.borrowedLocals.add(root.segments[0]);
+        else sub.localAppend = false;
       }
       for (const [k, v] of Object.entries(n)) if (k !== 'ty') pending.push(v);
     }
