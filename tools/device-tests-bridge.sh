@@ -128,31 +128,26 @@ fail() { # fail <what>
   case "$1" in
     *timeout*|*"answered nothing"*|*"no answer"*|*"did not start"*) fail_no_answer "$1"; return ;;
   esac
-  # A red line has to mean the product is wrong. If our activity is not the window in front, the
-  # assertion measured something else - a system dialog, the document picker, Settings - and that is
-  # a skip with a named reason, not a failure. The top activity is recorded either way, and a real
-  # failure captures the whole activity stack next to it.
+  # An assertion that could not be evaluated is not an assertion that passed, and it is not a
+  # skip either. This block used to turn "our activity is not in front" and "another window holds
+  # input focus" into SKIP, and run 47769619170 (main 8af912c6, 1 of 5) showed the cost: the ruu_side
+  # program stopped after step 14, the launcher came to the front, and eleven assertions became
+  # SKIP while the job went GREEN. A skip is for something declared before the run (unproven() and
+  # a direct skip() with a reason), never for "I could not look". So a red that arrives while
+  # another window is in front is still a FAIL; the line names the window so a person can tell a
+  # product defect from a harness that lost the screen, and the stack is captured either way.
   local top; top=$(top_activity)
+  local fw; fw=$(focused_window)
+  local why=""
   case "$top" in
     *"$PKG"*) ;;
-    *)
-      CHECKS=$((CHECKS+1)); SKIPS=$((SKIPS+1))
-      say "SKIP  $* (not $PKG in front: ${top:-no resumed activity})"
-      return
-      ;;
+    *) why=" [could not be evaluated, $PKG was not in front: ${top:-no resumed activity}]" ;;
   esac
-  # Same rule as the resumed activity, one layer down: if a window that is not ours holds input
-  # focus, an assertion that needed a key, a tap or an activity start measured that window.
-  local fw; fw=$(focused_window)
   case "$fw" in
     ""|*"$PKG"*) ;;
-    *)
-      CHECKS=$((CHECKS+1)); SKIPS=$((SKIPS+1))
-      say "SKIP  $* (input focus was not $PKG, it was: $fw)"
-      return
-      ;;
+    *) why="$why [input focus was not $PKG, it was: $fw]" ;;
   esac
-  CHECKS=$((CHECKS+1)); FAILS=$((FAILS+1)); say "FAIL  $*"
+  CHECKS=$((CHECKS+1)); FAILS=$((FAILS+1)); say "FAIL  $*$why"
   "$ADB" shell dumpsys activity activities > "$OUT/fail-$(printf '%02d' "$FAILS")-activities.txt" 2>/dev/null || true
   say "      in front: ${top:-unknown} (stack captured in fail-$(printf '%02d' "$FAILS")-activities.txt)"
 }
@@ -354,6 +349,19 @@ PY
 }
 
 app_running() { "$ADB" shell pidof "$PKG" >/dev/null 2>&1; }
+
+# The program started (it printed a step line) and the app process is gone: that is a crash, and the
+# crash lines are the evidence. Prints them and returns 0; returns 1 while the process lives or
+# before the program printed anything. Run 47769619170 (main 8af912c6, 1 of 5): pid 9450 took a
+# SIGSEGV on its ruu-cam thread inside libjavacore.so two milliseconds before step 14 printed, the
+# script then waited the full 60 s for a last line a dead process could not print, and eleven
+# assertions read as SKIP. A dead process is a FAIL with its own cause, found in seconds.
+program_died() { # program_died <logcat file the program writes to>
+  grep -aq 'bridge-device: step ' "$1" 2>/dev/null || return 1
+  app_running && return 1
+  "$ADB" logcat -d 2>/dev/null | grep -a -E 'reverting to SIG_DFL|segfault at|Fatal signal|FATAL EXCEPTION|Process '"$PKG"' .*has died' | tail -4 | tr '\n' '|'
+  return 0
+}
 
 # Which activity Android has in front, as "package/class" or empty. A check that asserts while a
 # system dialog or another app is on top is measuring that window, not ours: the app is alive, its
@@ -1185,17 +1193,23 @@ if want_check ruu_side; then
         # fixed sleep is a race with the device, and a lost race looks exactly like a broken wrapper.
         waited=0
         got=""
+        died=""
         while [ "$waited" -lt 60 ]; do
           sleep 2
           waited=$((waited+2))
           got=$(grep -a "ruu-side ok" "$OUT/ruu-side-logcat.txt" | head -1)
           [ -n "$got" ] && break
+          died=$(program_died "$OUT/ruu-side-logcat.txt") && break
         done
         kill "$logcat_pid" >/dev/null 2>&1 || true
         wait "$logcat_pid" 2>/dev/null || true
         if [ -z "$got" ]; then
           tail3=$(grep -a " ruu " "$OUT/ruu-side-logcat.txt" 2>/dev/null | tail -3 | tr '\n' ' ')
-          fail "ruu_side: the program never reached its last line in ${waited}s (logcat in $OUT/ruu-side-logcat.txt; last lines: ${tail3:-none})"
+          if ! app_running && grep -aq 'bridge-device: step ' "$OUT/ruu-side-logcat.txt" 2>/dev/null; then
+            fail "ruu_side: the app process DIED while the program ran, after ${waited}s (crash: ${died:-no crash line in logcat}; last program lines: ${tail3:-none})"
+          else
+            fail "ruu_side: the program never reached its last line in ${waited}s (logcat in $OUT/ruu-side-logcat.txt; last lines: ${tail3:-none})"
+          fi
         else
           pass "ruu_side: the program ran to the end through the wrapper"
           # The window has to cover the program's first step, not only its last. The marker proves

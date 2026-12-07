@@ -88,11 +88,39 @@ test('a failure that says the app never answered is a FAIL, whatever window is i
   assert.doesNotMatch(r.out, /^SKIP {2}/m);
 });
 
-test('a failure that measured the foreign window is still a SKIP that names it, not a product bug', () => {
-  // What the guard is for: an assertion about the screen, taken while another app owned the screen.
+test('a failure while a foreign window is in front is a FAIL that names it, never a SKIP', () => {
+  // This used to be a SKIP ("a check that was measuring the wrong window"). Run 47769619170, main
+  // 8af912c6: the ruu_side program stopped after step 14, the launcher came to the front, and eleven
+  // assertions became SKIP while the job went GREEN. "I could not look" is not "fine".
   const r = harness(PICKER, 'fail "the SAF dialog carries no Save node"; echo "FAILS=$FAILS SKIPS=$SKIPS"');
-  assert.match(r.out, /^SKIP {2}the SAF dialog carries no Save node \(not dev\.ruu\.bridgedevice in front: com\.android\.documentsui\/\.picker\.PickActivity\)/m);
-  assert.match(r.out, /FAILS=0 SKIPS=1/);
+  assert.match(r.out, /^FAIL {2}the SAF dialog carries no Save node \[could not be evaluated, dev\.ruu\.bridgedevice was not in front: com\.android\.documentsui\/\.picker\.PickActivity\]/m);
+  assert.match(r.out, /FAILS=1 SKIPS=0/);
+  assert.doesNotMatch(r.out, /^SKIP {2}/m);
+});
+
+test('the run-47769619170 shape: launcher in front, eleven "no line at all" reds stay eleven FAILs and the job counts them', () => {
+  const LAUNCHER = `  topResumedActivity=ActivityRecord{aa11 u0 com.google.android.apps.nexuslauncher/.NexusLauncherActivity t3}
+`;
+  const names = ['sensor_watch', 'sensor_read', 'sensor_stop', 'screen_keep_on on', 'screen_keep_on off', 'notify', 'clipboard', 'vibrate', 'gps', 'record'];
+  const body = [
+    'fail "ruu_side: the program never reached its last line in 60s (logcat in x)"',
+    ...names.map((n) => `fail "ruu_side: ${n} (no line at all; the file's lines for this name: none)"`),
+    'echo "FAILS=$FAILS SKIPS=$SKIPS CHECKS=$CHECKS"',
+  ].join('\n');
+  const r = harness(LAUNCHER, body);
+  assert.match(r.out, /FAILS=11 SKIPS=0 CHECKS=11/);
+  assert.equal((r.out.match(/^FAIL {2}ruu_side: /gm) || []).length, 11);
+  assert.doesNotMatch(r.out, /^SKIP {2}/m);
+  assert.match(r.out, /nexuslauncher/);
+});
+
+test('the declared kinds are untouched: unproven() and skip() with a reason still count apart from FAIL', () => {
+  const r = harness(OURS, [
+    'unproven() { CHECKS=$((CHECKS+1)); UNPROVEN=$((UNPROVEN+1)); say "UNPROVEN  $*"; }',
+    'skip() { CHECKS=$((CHECKS+1)); SKIPS=$((SKIPS+1)); say "SKIP  $*"; }',
+    'unproven "camera: a test pattern"; skip "torch: no flash"; echo "FAILS=$FAILS SKIPS=$SKIPS UNPROVEN=$UNPROVEN"',
+  ].join('\n'));
+  assert.match(r.out, /FAILS=0 SKIPS=1 UNPROVEN=1/);
 });
 
 // A function that calls itself by its own name is the one bug the checks above cannot see: they
@@ -145,4 +173,37 @@ test('section prints its header and the window in front, and reaches the line af
   assert.match(r.out, /^ {3}in front: dev\.ruu\.bridgedevice\/dev\.ruu\.app0\.MainActivity$/m);
   assert.match(r.out, /REACHED/);
   assert.equal(r.status, 0, r.out);
+});
+
+// The program started, then the process went away: that is a crash and it is found at once, with
+// the crash lines in the message, not after 60 s of waiting for a last line a dead process cannot
+// print (run 47769619170: SIGSEGV on the ruu-cam thread in libjavacore.so right at camera_close).
+function diedHarness({ pidAlive, logcatHasStep }) {
+  const d = mkdtempSync(join(dir, 'pd-'));
+  const stub = join(d, 'adb');
+  writeFileSync(stub, `#!/bin/bash
+case "$*" in
+  *pidof*) ${pidAlive ? 'echo 9450; exit 0' : 'exit 1'} ;;
+  *"logcat -d"*) printf '%s\\n' '12-07 07:19:03.041  9450  9484 E libsigchain: reverting to SIG_DFL handler for signal 11, ucontext 0x72f845ecfac0' '12-07 07:19:03.059   519  2745 I ActivityManager: Process dev.ruu.bridgedevice (pid 9450) has died: fg  TOP ' ;;
+esac
+exit 0
+`);
+  chmodSync(stub, 0o755);
+  const log = join(d, 'ruu-side-logcat.txt');
+  writeFileSync(log, logcatHasStep ? '12-07 07:19:03.043  9450  9474 I ruu     : bridge-device: step 14 sensor_watch\n' : '12-07 07:19:00.000  9450  9474 I ruu     : something else\n');
+  const file = join(d, 't.sh');
+  writeFileSync(file, ['set -uo pipefail', `ADB=${stub}`, 'PKG=dev.ruu.bridgedevice', extract('app_running'), extract('program_died'),
+    `out=$(program_died ${JSON.stringify(log)}); rc=$?; echo "rc=$rc out=$out"`].join('\n'));
+  const r = spawnSync('bash', [file], { encoding: 'utf8' });
+  return String(r.stdout) + String(r.stderr);
+}
+test('program_died: a dead process after the program printed a step is a crash, with its lines', () => {
+  const out = diedHarness({ pidAlive: false, logcatHasStep: true });
+  assert.match(out, /rc=0 /);
+  assert.match(out, /signal 11/);
+  assert.match(out, /has died/);
+});
+test('program_died: a live process, or a program that printed nothing yet, is not a crash', () => {
+  assert.match(diedHarness({ pidAlive: true, logcatHasStep: true }), /rc=1 out=$/m);
+  assert.match(diedHarness({ pidAlive: false, logcatHasStep: false }), /rc=1 out=$/m);
 });
