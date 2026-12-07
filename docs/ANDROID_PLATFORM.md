@@ -1082,6 +1082,41 @@ simply not in the platform list. The list is `compiler/backend/apk/platform-perm
 constants in platform-35's `android.jar`, and a test keeps it identical to
 `tests/fixtures/android-permissions-35.txt`.
 
+## Which harness defects a run has shown, and which this tree only guards
+
+Every row names the file and lines it was read from, in a3e278b, so the next person can check a row
+instead of re-deriving it - this table exists to save exactly that work, and a row written from a
+description rather than from the code is how it stops being trustworthy. Line numbers move when patches
+land, so read them from the base: `git show a3e278b:tools/device-tests-bridge.sh`. The unpatched
+baseline for every "shown by the run" cell is run 47780404450, head 8af912c6, on branch
+before-main-8af912c6: 153 assertions, 0 failed, 4 skipped, 11 unproven, 10 screenshots. Run 47779692871
+is sometimes named as that baseline; it was cancelled and has no evidence, so it proves nothing.
+"Site in this tree" says whether the code a row is about exists here at all, because a verdict read from
+a branch this tree does not have is not a verdict about this tree.
+
+| defect | read from, in a3e278b | site in this tree | shown by 47780404450 | what would prove the ones it does not show |
+| --- | --- | --- | --- | --- |
+| a logcat stream that never showed the harness marker | `tools/device-tests-bridge.sh:1156-1161` (the marker loop, and the `say` at 1161) | yes - it was a `say`, and it is UNPROVEN now | No. Its `ruu-side-logcat.txt` opens with `harness-logcat-ready` and its "the logcat window starts at step 01" check passes, so the stream saw the marker and the branch was never entered. | A stream that is not attached, or one filtering a tag the harness never writes. The harness writes its own marker, so a one-line change to that filter takes the branch on purpose; no environment knob reaches it today. |
+| a refused `pm grant` | `tools/device-tests-bridge.sh:578-583` (both grants and the two `say` lines) | yes - it was a skip, and it is a red now | No. Both grants succeeded: `POST_NOTIFICATIONS granted=1 RECORD_AUDIO granted=1`. | A `pm grant` refused for a permission the APK does not declare, which needs a build without the declaration. Not stageable on this emulator with the APK the device job builds. |
+| a "no line at all" verdict over a line that exists | `tools/device-tests-bridge.sh:1238-1250` (`near`, the paired `record_start` line, and the two verdicts at 1249-1250) | yes, and already in the fixed form: the nearest lines are printed, and `record` reports `record_start`'s own verdict | No. The string appears nowhere in its log. | A call that fails before writing its own line. Stageable: revoke RECORD_AUDIO, run `ONLY="ruu_side"`, and the record line does not exist, so the paired verdict is what gets reported. |
+| a gps miss after a fix was sent | `tools/device-tests-bridge.sh:1223-1226` (the `case` on the bridge's own gps answer) | yes, and the discrimination is already here: the bridge's own Java gps answering `ok` to the same fix makes it a red, anything else leaves it unproven | Yes, in the unproven half: `chan 156 gps -> timeout`, with the assertion unproven and the bridge's own timeout offered as the explanation. | The red half has not been shown by any run. It needs a run where `adb emu geo fix` is accepted, the bridge's own Java gps answers `ok` to that same fix, and the runtime's call still fails - then the platform had a fix to give and the runtime did not get it. |
+| screenshots that are the same picture | `tools/device-tests-bridge.sh:210` (the byte-identical check in `shot_when`) | yes | Yes, and this is the clearest: 10 screenshots, 4 of them the same bytes (`01-save-dialog`, `03-files-settings`, `06-back-counted`, `10-ptouch` all md5 `95b629a029b27171995d12afbf35ff7e`) in a run reporting 0 failed. | The run that showed it. |
+| a dump with zero bytes | `tools/device-tests-bridge.sh:1446-1479` (the `getevent` capture, the kernel line count, and the verdict at 1486) | yes, `ptouch-getevent.txt` | Yes: 0 bytes with a live pid, and the line says so. | The run that showed it. |
+| a stage's own foreign evidence window being dismissed | not in a3e278b: `grep -c ensure_focus` over the file is 0 | not in this tree | No claim: the guard is not here. | Nothing can be shown here until the guard lands. |
+| the window that holds input focus, read by name from `dumpsys activity activities` | `tools/device-tests-bridge.sh:361-368` (`focused_window`, the first `mCurrentFocus` line of `dumpsys window`) | no. This tree reads the first `mCurrentFocus` line of `dumpsys window`, a document with several sections that can carry the line. | No claim about the by-name read. The 32 "input focus is elsewhere" lines of run 47792304857 remain unexplained, because that run kept no `dumpsys window` capture. | A capture showing a stale `WINDOW MANAGER LAST ANR` section ahead of the live one, or a single live line naming the launcher. Until one exists, the by-name reader is a correctness improvement that is UNPROVEN against its motivating run. |
+
+Three rows say the run showed the defect, and those are the only rows where a run demonstrated what the
+code guards. The rest are hardening of branches no run has taken, and they are written here as such
+rather than as fixes.
+
+The comparison that does not work: the unpatched run against a patched one differs in the bridge build as
+well as in the harness, so a count that moves between them mixes a harness change with a product change.
+The camera-close claim rests on the patched harness held constant on both sides - run 47779697399 (no
+fix) against run 47780058849 (fix in) - where after-frame closes went from 3 deaths in 3 to 0 in 45 and
+the two timings that never ran now run. 0 deaths in 180 closes there, and 0 in 1200 in the larger
+five-stage run 47800371376, which by the rule of three bounds the per-close death rate under about
+0.25%. That is a count and a bound, not a fix.
+
 ## The capabilities added in December: nine in, one out
 
 Eight of the ten capabilities this section used to leave out are now reachable from Ruu. Each one is

@@ -656,13 +656,26 @@ fi
 # declare them, never got them. Both notify checks then reported notify_denied and the Ruu-side
 # record call was refused: the platform telling the truth about a permission nobody granted, read as
 # a broken product. Granted here, once, for the package this script drives.
+# A red the screen cannot explain. fail() turns a red into a SKIP when our activity is not in front or
+# another window holds input focus, which is right for an assertion about the app and wrong for a grant
+# refused before any stage ran: which window is in front has nothing to do with a permission the APK
+# does not declare, and a skip there is how a missing capability turns into a quiet run.
+fail_no_screen() { # fail_no_screen <what>
+  CHECKS=$((CHECKS+1)); FAILS=$((FAILS+1)); say "FAIL  $*"
+}
+# STATUS: no run has shown either branch below taken. Run 47780404450 granted both permissions
+# ("POST_NOTIFICATIONS granted=1 RECORD_AUDIO granted=1"), so a refusal is a branch the unpatched run
+# never took and this is hardening, not a fix that run proved. What would take it: a `pm grant` refused
+# for a permission the APK does not declare, which needs a build without the declaration; that is not
+# stageable on this emulator with the APK the device job builds. Both things are true at once: a red is
+# better than a skip here, and no run has shown the skip failing.
 notify_granted=1
 if ! "$ADB" shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1; then
   notify_granted=0
-  say "grant: POST_NOTIFICATIONS was refused (the APK does not declare it), so the notify checks skip with that reason"
+  fail_no_screen "grant: POST_NOTIFICATIONS was refused for $PKG, so the notify capability cannot be asserted (the APK has to declare it)"
 fi
 "$ADB" shell pm grant "$PKG" android.permission.RECORD_AUDIO >/dev/null 2>&1 \
-  || say "grant: RECORD_AUDIO was refused (the APK does not declare it), so the Ruu-side record call can only answer perm_denied"
+  || fail_no_screen "grant: RECORD_AUDIO was refused for $PKG, so the record capability cannot be asserted (the APK has to declare it)"
 
 if want_check save_document; then
   section "save_document: a file the app owns, saved where the user chooses"
@@ -1238,7 +1251,18 @@ if want_check ruu_side; then
           if grep -aq "harness-logcat-ready" "$OUT/ruu-side-logcat.txt" 2>/dev/null; then stream_live=1; break; fi
         done
         if [ "$stream_live" != 1 ]; then
-          say "ruu_side: the logcat stream never showed the harness marker, so the program's first lines may be missing from this run's evidence"
+          # STATUS: no run has shown this branch taken. Run 47780404450's ruu-side-logcat.txt opens with
+          # "harness-logcat-ready" and its "the logcat window starts at step 01" check passes, so its
+          # stream saw the marker and this branch was never entered. That makes this hardening of a
+          # branch the unpatched run never took, not a fix that run proved. What would take it: a stream
+          # that is not attached, or one filtering a tag the harness never writes - the harness writes
+          # its own marker with `adb shell log -t ruu harness-logcat-ready` and waits for it, so a
+          # one-line change to that filter takes the branch deliberately, and a staged run is the only
+          # thing that would prove it. Both things are true at once: this code is better than a
+          # warning, and no run has shown the warning failing. A warning here is a verdict in disguise,
+          # because every ruu_side assertion below reads this file: if the capture may be missing the
+          # program's first lines, then the lines the checks read are not the whole stream.
+          unproven "ruu_side: the logcat stream never showed the harness marker, so the program's first lines may be missing from this run's evidence and the lines the checks below read may not be the whole stream"
         fi
         # The emulator can be given a location fix, so "unavailable" is only the platform's answer
         # when there was none to have. adb emu geo fix takes <longitude> <latitude>; a real device
