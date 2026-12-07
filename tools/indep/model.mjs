@@ -1,0 +1,179 @@
+// The independent oracle for generated Ruu programs.
+//
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// The four backends are not independent of each other: they share the front end and, for the
+// native targets, the same lowering. So "the interpreter agrees with js" is not evidence that
+// either is right. This module computes the answer in JavaScript, from the language reference
+// alone, and that answer is the third opinion. When all four backends agree with each other and
+// disagree with this model, the model is not automatically wrong either: the finding says what
+// the reference says and the model is corrected only with a citation.
+//
+// Everything here is exact: integers are BigInt, decimals are scaled BigInt, no float is used
+// anywhere in the model.
+
+export const I64_MIN = -(2n ** 63n);
+export const I64_MAX = 2n ** 63n - 1n;
+export const U64_MAX = 2n ** 64n - 1n;
+
+export function boundsFor(type) {
+  switch (type) {
+    case 'int8': return [-(2n ** 7n), 2n ** 7n - 1n];
+    case 'int16': return [-(2n ** 15n), 2n ** 15n - 1n];
+    case 'int32': return [-(2n ** 31n), 2n ** 31n - 1n];
+    case 'int64': return [I64_MIN, I64_MAX];
+    case 'uint8': return [0n, 2n ** 8n - 1n];
+    case 'uint16': return [0n, 2n ** 16n - 1n];
+    case 'uint32': return [0n, 2n ** 32n - 1n];
+    case 'uint64': return [0n, U64_MAX];
+    default: throw new Error(`model: no bounds for ${type}`);
+  }
+}
+
+// Checked integer arithmetic. Returns the value, or throws the trap the language documents
+// ("integer overflow: <n> does not fit in <type>").
+export function checked(v, type) {
+  const [lo, hi] = boundsFor(type);
+  if (v < lo || v > hi) {
+    const e = new Error(`integer overflow: ${v} does not fit in ${type}`);
+    e.trap = 'overflow';
+    throw e;
+  }
+  return v;
+}
+
+export const add = (a, b, t = 'int64') => checked(a + b, t);
+export const sub = (a, b, t = 'int64') => checked(a - b, t);
+export const mul = (a, b, t = 'int64') => checked(a * b, t);
+// `/` truncates toward zero and `%` takes the sign of the dividend: div_trunc(-7,2) is -3 and
+// rem_trunc(-7,2) is -1 (docs/REFERENCE.md, math). Confirmed against the reference in
+// tests/indep_model.test.js.
+export function div(a, b) {
+  if (b === 0n) { const e = new Error('division by zero'); e.trap = 'divzero'; throw e; }
+  return a / b;
+}
+export function rem(a, b) {
+  if (b === 0n) { const e = new Error('division by zero'); e.trap = 'divzero'; throw e; }
+  return a % b;
+}
+export const neg = (a, t = 'int64') => checked(-a, t);
+
+// ---- decimal and money: exact base-10, a value plus a scale ----
+// A decimal is {v, s}: the number is v / 10^s, exactly. `+ - *` are exact and the scale of the
+// result is max(s1, s2) for `+`/`-` and s1+s2 for `*` (docs/REFERENCE.md: 19.99d * 3d is 59.97,
+// 12.50 + 2.50 is 15.00). `/` is not allowed; div_round supplies scale and mode.
+export const dec = (v, s) => ({ v, s });
+
+export function decAdd(a, b) {
+  const s = Math.max(a.s, b.s);
+  return { v: a.v * 10n ** BigInt(s - a.s) + b.v * 10n ** BigInt(s - b.s), s };
+}
+export function decSub(a, b) {
+  const s = Math.max(a.s, b.s);
+  return { v: a.v * 10n ** BigInt(s - a.s) - b.v * 10n ** BigInt(s - b.s), s };
+}
+export function decMul(a, b) {
+  return { v: a.v * b.v, s: a.s + b.s };
+}
+
+export const ROUNDING_MODES = ['down', 'up', 'floor', 'ceil', 'half_up', 'half_down', 'half_even'];
+
+// div_round(a, b, scale, mode): round a/b to `scale` decimal places with the named mode.
+export function divRound(a, b, scale, mode) {
+  if (b.v === 0n) { const e = new Error('division by zero'); e.trap = 'divzero'; throw e; }
+  const num = a.v * 10n ** BigInt(b.s + scale);
+  const den = b.v * 10n ** BigInt(a.s);
+  const negSign = (num < 0n) !== (den < 0n);
+  const A = num < 0n ? -num : num;
+  const B = den < 0n ? -den : den;
+  let q = A / B;
+  const r = A % B;
+  const twice = 2n * r;
+  switch (mode) {
+    case 'down': break;
+    case 'up': if (r !== 0n) q += 1n; break;
+    case 'floor': if (negSign && r !== 0n) q += 1n; break;
+    case 'ceil': if (!negSign && r !== 0n) q += 1n; break;
+    case 'half_up': if (twice >= B) q += 1n; break;
+    case 'half_down': if (twice > B) q += 1n; break;
+    case 'half_even': if (twice > B || (twice === B && q % 2n === 1n)) q += 1n; break;
+    default: throw new Error(`model: unknown rounding mode ${mode}`);
+  }
+  return { v: negSign ? -q : q, s: scale };
+}
+
+// to_string of a decimal: the scale is part of the value, so trailing zeros are printed.
+export function decToString(d) {
+  const negSign = d.v < 0n;
+  let digits = (negSign ? -d.v : d.v).toString();
+  if (d.s === 0) return (negSign ? '-' : '') + digits;
+  while (digits.length <= d.s) digits = '0' + digits;
+  const whole = digits.slice(0, digits.length - d.s);
+  const frac = digits.slice(digits.length - d.s);
+  return (negSign ? '-' : '') + whole + '.' + frac;
+}
+
+// The literal text of a decimal with the given scale, e.g. dec(1999n, 2) -> "19.99d".
+export function decLiteral(d) {
+  return decToString(d) + 'd';
+}
+
+// ---- strings ----
+// Only ASCII is generated, so byte length and character length agree and no shaping or
+// normalization is in play. Anything the model cannot state exactly is not generated.
+export const utf8Len = (s) => BigInt(Buffer.byteLength(s, 'utf8'));
+
+export function sliceBytes(s, start, end) {
+  const b = Buffer.from(s, 'utf8');
+  if (start < 0 || end < start || end > b.length) {
+    const e = new Error(`string::slice: ${start}..${end} is not inside a string of ${b.length} bytes`);
+    e.trap = 'slice';
+    throw e;
+  }
+  return b.subarray(start, end).toString('utf8');
+}
+
+// ---- Vec<int64> ----
+export class MVec {
+  constructor(items = []) { this.items = items.slice(); }
+  push(x) { this.items.push(x); }
+  pop() { return this.items.length ? this.items.pop() : null; }
+  get(i) { return i >= 0n && i < BigInt(this.items.length) ? this.items[Number(i)] : null; }
+  set(i, x) {
+    if (i < 0n || i >= BigInt(this.items.length)) {
+      const e = new Error(`index ${i} out of bounds for length ${this.items.length}`);
+      e.trap = 'bounds';
+      throw e;
+    }
+    this.items[Number(i)] = x;
+  }
+  insert(i, x) {
+    if (i < 0n || i > BigInt(this.items.length)) {
+      const e = new Error(`index ${i} out of bounds for length ${this.items.length}`);
+      e.trap = 'bounds';
+      throw e;
+    }
+    this.items.splice(Number(i), 0, x);
+  }
+  remove(i) {
+    if (i < 0n || i >= BigInt(this.items.length)) {
+      const e = new Error(`index ${i} out of bounds for length ${this.items.length}`);
+      e.trap = 'bounds';
+      throw e;
+    }
+    return this.items.splice(Number(i), 1)[0];
+  }
+  index(i) {
+    if (i < 0n || i >= BigInt(this.items.length)) {
+      const e = new Error(`index ${i} out of bounds for length ${this.items.length}`);
+      e.trap = 'bounds';
+      throw e;
+    }
+    return this.items[Number(i)];
+  }
+  get len() { return BigInt(this.items.length); }
+  get isEmpty() { return this.items.length === 0; }
+}
+
+export const toStr = (v) => (typeof v === 'bigint' ? v.toString() : String(v));
+export const vecToString = (v) => '[' + v.items.map(toStr).join(', ') + ']';
