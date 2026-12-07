@@ -48,10 +48,10 @@
     "test": "node tests/run-tests.mjs tests/*.test.js",
     "smoke": "node bin/ruu.js check examples/fib.ruu && node bin/ruu.js run examples/fib.ruu",
     "conformance": "node conformance/run.js",
-    "test:wasm": "node tests/run-tests.mjs tests/backend-wasm.test.js tests/backend-wasm-canvas.test.js tests/gfx_wasm_apps.test.js",
-    "test:rest": "node tests/run-tests.mjs $(ls tests/*.test.js | grep -vE 'backend-wasm|gfx_wasm_apps|bridge_jvm|std_differential')",
-    "test:wasm:tap": "node tests/run-tests.mjs tests/backend-wasm.test.js tests/backend-wasm-canvas.test.js tests/gfx_wasm_apps.test.js -- --test-reporter=tap",
-    "test:rest:tap": "node tests/run-tests.mjs $(ls tests/*.test.js | grep -vE 'backend-wasm|gfx_wasm_apps|bridge_jvm|std_differential') -- --test-reporter=tap",
+    "test:wasm": "node tests/run-tests.mjs tests/backend-wasm.test.js tests/conformance-sweep.test.js tests/backend-wasm-canvas.test.js tests/gfx_wasm_apps.test.js",
+    "test:rest": "node tests/run-tests.mjs $(ls tests/*.test.js | grep -vE 'backend-wasm|conformance-sweep|gfx_wasm_apps|bridge_jvm|std_differential')",
+    "test:wasm:tap": "node tests/run-tests.mjs tests/backend-wasm.test.js tests/conformance-sweep.test.js tests/backend-wasm-canvas.test.js tests/gfx_wasm_apps.test.js -- --test-reporter=tap",
+    "test:rest:tap": "node tests/run-tests.mjs $(ls tests/*.test.js | grep -vE 'backend-wasm|conformance-sweep|gfx_wasm_apps|bridge_jvm|std_differential') -- --test-reporter=tap",
     "test:site": "node tests/run-tests.mjs tests/site/*.test.js",
     "test:site:tap": "node tests/run-tests.mjs tests/site/*.test.js -- --test-reporter=tap"
   }
