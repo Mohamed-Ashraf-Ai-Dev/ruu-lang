@@ -80,6 +80,12 @@ test('a struct field built by the callee costs what the record says per iteratio
     // buffer, so the init block is freed there. One block per iteration is left, which is the append
     // buffer this record documents at 32 B and does not yet own.
     append_init: { blocks: 1, bytes: 32 },
+    // The append cell is re-pointed at a fresh value between appends with no read in between, so the
+    // cell still holds the buffer its previous append built and nothing else can reach it: the cell
+    // frees it where the copy is decided. append_init keeps its 32 B because that loop reads the
+    // local, and a read hands the buffer out - the cell cannot tell that from a snapshot, so it
+    // forgets the buffer instead of freeing it. That is the read-classification defect, not this one.
+    append_cell: { blocks: 0, bytes: 0 },
   };
   for (const [name, want] of Object.entries(expected)) {
     const got = perIteration(name, so);
