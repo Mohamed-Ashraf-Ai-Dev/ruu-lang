@@ -111,3 +111,16 @@ test('a logcat stream that never showed its marker is unproven, not a warning', 
   assert.match(s, /unproven "ruu_side: the logcat stream never showed the harness marker/);
   assert.doesNotMatch(s, /say "ruu_side: the logcat stream never showed the harness marker/);
 });
+
+test('every counter the exit trap prints is assigned before the trap is installed', () => {
+  // The trap reads these to print "STOPPED EARLY". Under set -u an exit that arrived before one of
+  // them was assigned would kill the line the trap exists to print, and the run would look like it
+  // had simply stopped. The static pass found this by reading rather than by driving.
+  const trapAt = s.indexOf('trap on_exit EXIT');
+  assert.ok(trapAt !== -1, 'the exit trap must exist');
+  for (const name of ['CHECKS', 'FAILS', 'SKIPS', 'UNPROVEN', 'SUMMARY_PRINTED']) {
+    const at = s.indexOf(name + '=0');
+    assert.ok(at !== -1, name + ' must be initialised');
+    assert.ok(at < trapAt, name + ' must be initialised before the trap that prints it is installed');
+  }
+});
