@@ -706,6 +706,218 @@ function unitContractFail(rng, uid) {
   return { decls, body, lines: ['0'], trap: { code: 'contract', message: `precondition failed in '${f}'` } };
 }
 
+
+// ---- the rest of the type list: floats, 128-bit integers, bytes, timestamps, secure ids,
+// secrets, function values, references, and the ordered collections ----
+
+function unitFloat(rng, uid) {
+  const body = [];
+  const lines = [];
+  const a = pick(rng, [0.5, 1.5, 2.25, -3.75, 10.5, 0.125]);
+  const b = pick(rng, [2.0, 4.0, 0.5, 8.0]);
+  body.push(`let a: float64 = ${M.floatToString(a)};`);
+  body.push(`let b: float64 = ${M.floatToString(b)};`);
+  body.push(printInt('a + b'));
+  lines.push(M.floatToString(a + b));
+  body.push(printInt('a - b'));
+  lines.push(M.floatToString(a - b));
+  body.push(printInt('a * b'));
+  lines.push(M.floatToString(a * b));
+  body.push(printInt('a / b'));
+  lines.push(M.floatToString(a / b));
+  body.push(printInt('(a * b) + (a / b)'));
+  lines.push(M.floatToString(a * b + a / b));
+  const f32 = pick(rng, [1.5, 2.5, -0.5]);
+  body.push(`let c: float32 = ${M.floatToString(f32)};`);
+  body.push(printInt('c as float64'));
+  lines.push(M.floatToString(f32));
+  return { decls: [], body, lines };
+}
+
+function unitI128(rng, uid) {
+  const body = [];
+  const lines = [];
+  const a = int(rng, 0, 10n ** 20n);
+  const b = int(rng, 1, 99999);
+  body.push(`let a: int128 = ${a};`);
+  body.push(`let b: int128 = ${b};`);
+  body.push(printInt('a * b'));
+  lines.push((a * b).toString());
+  body.push(printInt('a + b'));
+  lines.push((a + b).toString());
+  body.push(printInt('a / b'));
+  lines.push((a / b).toString());
+  const u = int(rng, 0, 10n ** 20n);
+  body.push(`let u: uint128 = ${u};`);
+  body.push(printInt('u * 2'));
+  lines.push((u * 2n).toString());
+  body.push(printInt('a as int64'));
+  lines.push(a.toString());
+  return { decls: [], body, lines };
+}
+
+function unitBytes(rng, uid) {
+  const text = pick(rng, ['hi', 'Ruu', 'مرحبا']);
+  const body = [];
+  const lines = [];
+  body.push(`let b: bytes = crypto::utf8(${JSON.stringify(text)});`);
+  body.push(printStr('crypto::to_hex(b)'));
+  lines.push(M.hex(text));
+  body.push(printBool(`b == crypto::utf8(${JSON.stringify(text)})`));
+  lines.push('true');
+  body.push(printBool(`b == crypto::utf8("other")`));
+  lines.push('false');
+  body.push(printBool('crypto::to_hex(b) == crypto::to_hex(b)'));
+  lines.push('true');
+  return { decls: [], body, lines };
+}
+
+function unitTimestamp(rng, uid) {
+  const base = int(rng, 1600000000000, 1800000000000);
+  const delta = int(rng, 1, 86400000);
+  const body = [];
+  const lines = [];
+  body.push(`let base: int64 = ${base};`);
+  body.push(`let a: timestamp = base as timestamp;`);
+  body.push(`let b: timestamp = (base + ${delta}) as timestamp;`);
+  body.push(printBool('a < b'));
+  lines.push('true');
+  body.push(printInt('(b as int64) - (a as int64)'));
+  lines.push(delta.toString());
+  body.push(printInt('a'));
+  lines.push(base.toString());
+  body.push(printBool('a == b'));
+  lines.push('false');
+  return { decls: [], body, lines };
+}
+
+function unitSecureId(rng, uid) {
+  const hexa = Array.from({ length: 16 }, () => ri(rng, 256).toString(16).padStart(2, '0')).join('');
+  const other = hexa.slice(0, -2) + (hexa.slice(-2) === 'ff' ? '00' : 'ff');
+  const body = [];
+  const lines = [];
+  body.push(`let a = crypto::secure_id_parse(${JSON.stringify(hexa)}) ?? crypto::secure_id();`);
+  body.push(`let b = crypto::secure_id_parse(${JSON.stringify(other)}) ?? crypto::secure_id();`);
+  body.push(printInt('len(to_string(a))'));
+  lines.push('32');
+  body.push(printStr('to_string(a)'));
+  lines.push(hexa);
+  body.push(printBool('a == b'));
+  lines.push('false');
+  body.push(printBool('crypto::secure_id_parse("not hex") == none'));
+  lines.push('true');
+  return { decls: [], body, lines };
+}
+
+function unitSecret(rng, uid) {
+  const n = pick(rng, [16, 32, 64]);
+  const body = [];
+  const lines = [];
+  body.push(`shield let k = crypto::random_secret(${n});`);
+  body.push(printInt('crypto::secret_len(k)'));
+  lines.push(String(n));
+  body.push(`shield let j = crypto::random_secret(${n});`);
+  body.push(printBool('crypto::secret_eq(k, j)'));
+  lines.push('false');
+  body.push(printBool('crypto::secret_eq(k, k)'));
+  lines.push('true');
+  return { decls: [], body, lines };
+}
+
+function unitFnVal(rng, uid) {
+  const x = int(rng, 0, 20);
+  const k = int(rng, 2, 5);
+  const decls = [
+    `fn twice${uid}(f: fn(int64) -> int64, x: int64) -> int64 { return f(f(x)); }`,
+    `fn inc${uid}(n: int64) -> int64 { return n + 1; }`,
+  ];
+  const body = [
+    printInt(`twice${uid}(inc${uid}, ${x})`),
+    printInt(`twice${uid}(|v: int64| v * ${k}, ${x})`),
+    `let f = |v: int64| v + ${k};`,
+    printInt(`f(${x})`),
+  ];
+  const lines = [(x + 2n).toString(), (x * k * k).toString(), (x + k).toString()];
+  return { decls, body, lines };
+}
+
+function unitRefs(rng, uid) {
+  const n = int(rng, 1, 50);
+  const d = int(rng, 1, 9);
+  const name = `R${uid}`;
+  const decls = [
+    `struct ${name} { n: int64 }`,
+    `fn bump${uid}(r: &mut ${name}, d: int64) { r.n = r.n + d; }`,
+    `fn read${uid}(r: &${name}) -> int64 { return r.n; }`,
+    `fn sum${uid}(v: &Vec<int64>) -> int64 { var s: int64 = 0; for x in v { s += x; } return s; }`,
+  ];
+  const body = [
+    `var s = ${name} { n: ${n} };`,
+    printInt(`read${uid}(&s)`),
+    `bump${uid}(&mut s, ${d});`,
+    printInt(`read${uid}(&s)`),
+    `let v: Vec<int64> = Vec::from([${n}, ${d}]);`,
+    printInt(`sum${uid}(&v)`),
+    printInt('v.len()'),
+  ];
+  const lines = [n.toString(), (n + d).toString(), (n + d).toString(), '2'];
+  return { decls, body, lines };
+}
+
+function unitMapSet(rng, uid) {
+  const keys = [...new Set(Array.from({ length: 3 }, () => pick(rng, WORDS)))].sort();
+  const body = [];
+  const lines = [];
+  body.push('var m = collections::map_new();');
+  const vals = [];
+  for (let i = 0; i < keys.length; i++) {
+    const v = int(rng, 0, 99);
+    vals.push(v);
+    body.push(`m = collections::map_set(m, ${JSON.stringify(keys[i])}, ${v});`);
+  }
+  body.push(printInt('collections::map_len(&m)'));
+  lines.push(String(keys.length));
+  body.push(printStr('to_string(collections::map_keys(core::clone(&m)))'));
+  lines.push('[' + keys.join(', ') + ']');
+  const k0 = keys[0];
+  body.push(printInt(`collections::map_get(&m, ${JSON.stringify(k0)}) ?? -1`));
+  lines.push(vals[keys.indexOf(k0)].toString());
+  body.push(printBool('collections::map_has(core::clone(&m), "zzz")'));
+  lines.push('false');
+  const setItems = [...new Set(keys)].sort();
+  body.push('var s = collections::set_new();');
+  for (const it of setItems) body.push(`s = collections::set_add(s, ${JSON.stringify(it)});`);
+  body.push(printStr('to_string(collections::set_items(core::clone(&s)))'));
+  lines.push('[' + setItems.join(', ') + ']');
+  body.push(printInt('collections::set_len(core::clone(&s))'));
+  lines.push(String(setItems.length));
+  return { decls: [], body, lines };
+}
+
+function unitNested(rng, uid) {
+  const a = int(rng, 1, 20);
+  const b = int(rng, 1, 20);
+  const name = `Outer${uid}`;
+  const inner = `Inner${uid}`;
+  const decls = [
+    `struct ${inner} { v: int64 }`,
+    `struct ${name} { inner: ${inner}, tag: string }`,
+    `impl ${name} { fn total(&self) -> int64 { return self.inner.v + 1; } }`,
+  ];
+  const w = pick(rng, WORDS);
+  const body = [
+    `let o = ${name} { inner: ${inner} { v: ${a} }, tag: ${JSON.stringify(w)} };`,
+    printInt('o.inner.v'),
+    printInt('o.total()'),
+    printStr('o.tag'),
+    `let vs: Vec<string> = Vec::from([${JSON.stringify(w)}, "x"]);`,
+    printStr('to_string(vs)'),
+    printInt('vs.len()'),
+  ];
+  const lines = [a.toString(), (a + 1n).toString(), w, `[${w}, x]`, '2'];
+  return { decls, body, lines };
+}
+
 const UNITS = [
   ['arith', unitArith, 6],
   ['u64', unitU64, 3],
@@ -732,6 +944,16 @@ const UNITS = [
   ['interp', unitInterp, 3],
   ['contract', unitContract, 3],
   ['contractfail', unitContractFail, 2],
+  ['float', unitFloat, 4],
+  ['i128', unitI128, 3],
+  ['bytes', unitBytes, 3],
+  ['timestamp', unitTimestamp, 3],
+  ['secureid', unitSecureId, 2],
+  ['secret', unitSecret, 2],
+  ['fnval', unitFnVal, 3],
+  ['refs', unitRefs, 4],
+  ['mapset', unitMapSet, 3],
+  ['nested', unitNested, 3],
 ];
 
 // ---------------------------------------------------------------------------------------------
