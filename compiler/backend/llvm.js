@@ -334,7 +334,7 @@ function isFreshVecNewInit(init) {
 // fresh Vec::new() expression, or a local declared in the same block with a fresh Vec init that
 // nothing else moves. An index read or get() would hand out an inner block the program could
 // keep, and a for loop would walk it, so both stay out, as does anything that could leave the block.
-function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false) {
+function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ownedElems = false) {
   let mentions = 0, allowed = 0, ok = true;
   const pushed = [];
   const seen = new Set();
@@ -374,7 +374,7 @@ function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false) {
     // Gated on scalarElems, which only the all-scalar element rule passes: when the element owns
     // a nested struct or a buffer, `let x = v[0].inner` hands that block to a binding, and freeing
     // it here as well would be a double free. Those shapes keep the conservative answer.
-    if (scalarElems && n.type === 'Field' && n.object && n.object.type === 'Index' && isV(n.object.object)) {
+    if ((scalarElems || ownedElems) && n.type === 'Field' && n.object && n.object.type === 'Index' && isV(n.object.object)) {
       mentions++; allowed++;
       walk(n.object.index);
       return;
@@ -6001,14 +6001,14 @@ class FnGen {
       // the element's field list, which is what says the blocks under each element are this Vec's.
       const elemOwn = elemStructWithArrayFields(this.g, st.ty);
       if (elemOwn && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)
-        && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name).ok) {
+        && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name, false, true).ok) {
         st.freeVecElemFieldsAtEnd = elemOwn.fields;
       }
       // The same element-field free for a Vec COPIED out of a live place: the copy is private, so
       // its elements' fields are the binding's to free, in the same order - fields, elements,
       // buffer, header.
       if (elemOwn && this.isVecAliasRead(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)
-        && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name).ok) {
+        && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name, false, true).ok) {
         st.freeVecElemFieldsAtEnd = elemOwn.fields;
       }
       // And the plain header+buffer free for a copied Vec whose elements own nothing.

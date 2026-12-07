@@ -67,14 +67,5 @@ test('an element with a heap string is still freed by the element walk, and its 
   assert.equal(r.elemFields, 0, 'freeing the offset would free a string the element does not own here');
 });
 
-test('an element with a nested struct field keeps its own answer: fields walk when nothing binds a field', () => {
-  const H = 'struct In { a: int64 }\nstruct P { inner: In, a: int64 }\n';
-  const P2 = '  v.push(P { inner: In { a: 7 }, a: 1 });\n  v.push(P { inner: In { a: 8 }, a: 2 });\n';
-  const noRead = build(`${H}fn main() {\n  var v: Vec<P> = Vec::new();\n${P2}  print("len={v.len()}");\n}\n`);
-  assert.equal(noRead.status, 0, noRead.stderr);
-  assert.equal(noRead.elemFields, 1);
-  assert.equal(noRead.elems, 0, 'a nested struct element is not the string-field case');
-  const bound = build(`${H}fn main() {\n  var v: Vec<P> = Vec::new();\n${P2}  let x = v[0].inner;\n  print("x={x.a}");\n}\n`);
-  assert.equal(bound.status, 0, bound.stderr);
-  assert.equal(bound.shallow, 1, 'binding the nested struct must not be relaxed into a double free');
-});
+// The nested-struct element moved out of this file with the commit that gave it the element-fields
+// walk back: tests/vec_nested_field_read_free.test.js asserts its answer now.
