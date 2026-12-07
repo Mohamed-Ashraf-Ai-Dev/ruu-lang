@@ -107,6 +107,14 @@ test('a struct field built by the callee costs what the record says per iteratio
     // This row used to be 1.00 / 32.00: the same append buffer as append_cell, orphaned by the one
     // call in the loop that did not take the value anywhere.
     print_local: { blocks: 0, bytes: 0 },
+    // A Vec<uint32> of 64 elements that main builds itself, moves into a struct literal, reads one
+    // scalar field from, and lets go out of scope. This is the caller-built shape the record added
+    // for it describes: ownership does not change the number, because nothing frees a Vec field on
+    // scope exit either way. 536.00 B is the 24 B Vec header plus the 512 B payload for 64 uint32,
+    // so the row is the same cost as the callee-built vec_path shape and is here as a recorded leak,
+    // not as a passing fix. Wiring it in is what makes a regression in the struct-field rules visible
+    // on this shape instead of only in a README table.
+    vec_owned_local: { blocks: 2, bytes: 536 },
   };
   for (const [name, want] of Object.entries(expected)) {
     const got = perIteration(name, so);
