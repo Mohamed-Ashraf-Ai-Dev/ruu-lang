@@ -46,3 +46,14 @@ test('ptouch photographs the screen only when the gesture reached the app', () =
   assert.doesNotMatch(s, /esac\n        fi\n        shot_when ptouch\n/,
     'shot_when ptouch must not sit after the injection if/elif/else, where it runs even when nothing was injected');
 });
+
+test('files-settings is photographed only when the stage opened Settings', () => {
+  // v2's run 47782284532 shot this file with files_route=0, where Settings was never opened: the
+  // picture was byte-identical to 01-save-dialog.png. The picture must sit inside the route branch.
+  const route = s.indexOf('if [ "$files_route" -eq 1 ]; then');
+  const shotAt = s.indexOf('shot files-settings');
+  assert.ok(route !== -1, 'the files_route branch must exist');
+  assert.ok(shotAt !== -1, 'files-settings must still be photographed when the route is taken');
+  assert.ok(shotAt > route,
+    'shot files-settings must sit inside the files_route=1 branch, not before it');
+});

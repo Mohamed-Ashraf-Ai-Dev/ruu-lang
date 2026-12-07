@@ -681,11 +681,13 @@ if want_check files_permission; then
     *) fail "files_permission: expected denied_permanently, got ($a)" ;;
   esac
   sleep 2
-  # Plain shot() for the same reason as the dialog: the Settings screen is what the check below
-  # asserts on, so it has to be photographed while it is in front. The compare against the previous
-  # file still applies.
-  shot files-settings
   if [ "$files_route" -eq 1 ]; then
+  # The Settings screen is what the check below asserts on, so it has to be photographed while it is
+  # in front - and only when this stage actually opened it. Run 47782284532 (v2, b8a046af) shot this
+  # file with files_route=0, a run in which Settings was never opened: the picture came back
+  # byte-identical to 01-save-dialog.png and failed twice for it. The picture is gated on the route
+  # that establishes it, not taken in the hope that the route happened.
+  shot files-settings
   # The Settings screen for all-files access is what should be in front. Its title differs by API
   # level, so the check looks for the package it belongs to rather than a title.
   if "$ADB" shell dumpsys activity activities 2>/dev/null | grep -qi "MANAGE_APP_ALL_FILES_ACCESS_PERMISSION\|com.android.settings"; then
