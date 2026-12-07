@@ -3072,7 +3072,17 @@ const fsNatives = {
   // Inside the root, for the reason std/filesystem.js gives: one rule, no capability.
   'fs::temp_dir': safeNative(() => attempt('.ruu-tmp', () => {
     const dir = fullPath('.ruu-tmp');
-    mkdirSync(dir, { recursive: true });
+    try {
+      mkdirSync(dir, { recursive: true });
+    } catch (e) {
+      if (!e || e.code !== 'EEXIST') throw e;
+    }
+    const st = lstatSync(dir);
+    if (!st.isDirectory()) {
+      const e = new Error('the temp path exists and is not a directory: .ruu-tmp');
+      e.code = 'ENOTDIR';
+      throw e;
+    }
     return dir;
   })),
   'fs::temp_file': safeNative((prefix) => {
@@ -3083,7 +3093,17 @@ const fsNatives = {
     }
     return attempt(prefix, () => {
       const dir = fullPath('.ruu-tmp');
-      mkdirSync(dir, { recursive: true });
+      try {
+        mkdirSync(dir, { recursive: true });
+      } catch (e) {
+        if (!e || e.code !== 'EEXIST') throw e;
+      }
+      const st = lstatSync(dir);
+      if (!st.isDirectory()) {
+        const e = new Error('the temp path exists and is not a directory: .ruu-tmp');
+        e.code = 'ENOTDIR';
+        throw e;
+      }
       for (let n = 0; n < 1000; n++) {
         const cand = `${dir}/${prefix}-${n}.tmp`;
         try {

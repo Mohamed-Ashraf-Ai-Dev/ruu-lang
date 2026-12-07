@@ -444,7 +444,10 @@ the first `n` that is free, created exclusively, so two runs cannot take the sam
 prefix must be a plain file name (`std::bad_arg` otherwise, no slash). The program removes what
 it creates: nothing is deleted behind a program's back, at exit or otherwise, because an exit
 hook that removes a file the program still holds a path to is worse than a documented leak.
-`tests/fs_temp.test.js` asserts both sides on all four backends: the directory is where this
+Two conditions are stated rather than discovered: a root the program cannot write is
+`Err(fs::permission)` and never a panic or a quiet fall back to the operating system's temp
+directory, and a `<root>/.ruu-tmp` that already exists as a file is `Err(fs::not_a_dir)` rather
+than a path that cannot hold a file. `tests/fs_temp.test.js` asserts both sides on all four backends: the directory is where this
 paragraph says it is and a file written there reads back, a path built out of it is
 `fs::outside_root`, and the files are still on disk after the process exits.
 

@@ -12,7 +12,7 @@
 // the files are still there after the process has exited, which is the documented discipline.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, existsSync, realpathSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, chmodSync, writeFileSync, rmSync, existsSync, realpathSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -20,7 +20,18 @@ import { fileURLToPath } from 'node:url';
 import { getBackend } from '../compiler/backend/index.js';
 
 const root = mkdtempSync(join(tmpdir(), 'ruu-fstemp-'));
-test.after(() => rmSync(root, { recursive: true, force: true }));
+// Two directories for the conditions the doc states rather than discovers: a root the program
+// cannot write, and a root where .ruu-tmp already exists as a file.
+const ro = join(root, 'ro');
+const collide = join(root, 'collide');
+mkdirSync(ro);
+mkdirSync(collide);
+chmodSync(ro, 0o555);
+writeFileSync(join(collide, '.ruu-tmp'), '');
+test.after(() => {
+  chmodSync(ro, 0o755);
+  rmSync(root, { recursive: true, force: true });
+});
 const BIN = fileURLToPath(new URL('../bin/ruu.js', import.meta.url));
 const haveZig = getBackend('llvm').available().ok;
 const rootReal = realpathSync(root);
@@ -28,8 +39,11 @@ const TEMP = `${rootReal}/.ruu-tmp`;
 
 const PROGRAM = `
 fn main() {
-  let d = core::unwrap_or(fs::temp_dir(), "");
-  print("dir [" + d + "]");
+  var d = "";
+  match fs::temp_dir() {
+    Ok(p) => { print("dir [" + p + "]"); d = p; }
+    Err(e) => { print("dir " + e.code); }
+  }
   match fs::temp_file("ruutest") {
     Ok(p) => {
       print("file1 [" + p + "]");
@@ -61,7 +75,18 @@ fn main() {
 const src = join(root, 'temp.ruu');
 writeFileSync(src, PROGRAM);
 
-const run = (argv) => spawnSync(argv[0], argv.slice(1), { cwd: root, encoding: 'utf8' });
+const run = (argv, cwd = root) => spawnSync(argv[0], argv.slice(1), { cwd, encoding: 'utf8' });
+
+// Only the first line, for the runs in the two odd roots: the rest of the program is unchanged.
+function firstLine(res, where) {
+  assert.equal(res.status, 0, `${where}: ${res.stderr}`);
+  return res.stdout.split('\n')[0];
+}
+function conditions(argv, where) {
+  assert.equal(firstLine(run(argv, ro), `${where} in a root it cannot write`), 'dir fs::permission',
+    'a root the program cannot write must be fs::permission, not a panic and not a fallback');
+  assert.equal(firstLine(run(argv, collide), `${where} over a .ruu-tmp that is a file`), 'dir fs::not_a_dir');
+}
 
 // The contract, once, for whichever backend produced the output.
 function answers(res, where) {
@@ -85,26 +110,34 @@ function answers(res, where) {
 }
 
 test('the interpreter: temp inside the root, a file that survives, no way out', () => {
-  answers(run([process.execPath, BIN, 'run', src]), 'interpreter');
+  const argv = [process.execPath, BIN, 'run', src];
+  answers(run(argv), 'interpreter');
+  conditions(argv, 'interpreter');
 });
 
 test('the js backend: the same', () => {
   const out = join(root, 'js');
   const b = run([process.execPath, BIN, 'build', `--out=${out}`, src]);
   assert.equal(b.status, 0, b.stderr);
-  answers(run([process.execPath, join(out, 'program.mjs')]), 'js');
+  const argv = [process.execPath, join(out, 'program.mjs')];
+  answers(run(argv), 'js');
+  conditions(argv, 'js');
 });
 
 test('the native build: the same', { skip: !haveZig && 'no zig to build the native backend' }, () => {
   const out = join(root, 'llvm');
   const b = run([process.execPath, BIN, 'build', '--backend=llvm', `--out=${out}`, src]);
   assert.equal(b.status, 0, b.stderr);
-  answers(run([join(out, 'program')]), 'llvm');
+  const argv = [join(out, 'program')];
+  answers(run(argv), 'llvm');
+  conditions(argv, 'llvm');
 });
 
 test('the wasm build: the same, or the difference named', { skip: !haveZig && 'no zig to build the wasm backend' }, () => {
   const out = join(root, 'wasm');
   const b = run([process.execPath, BIN, 'build', '--backend=wasm', `--out=${out}`, src]);
   assert.equal(b.status, 0, b.stderr);
-  answers(run([process.execPath, join(out, 'program.mjs')]), 'wasm');
+  const argv = [process.execPath, join(out, 'program.mjs')];
+  answers(run(argv), 'wasm');
+  conditions(argv, 'wasm');
 });

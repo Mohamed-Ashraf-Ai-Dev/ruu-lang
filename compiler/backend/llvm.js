@@ -18733,7 +18733,21 @@ static char* fs_temp_dir_abs(char** err) {
   if (fs_mkdir1(a) != 0 && errno != EEXIST) {
     int en = errno;
     free(a);
+    *err = fs_errno(en, ".ruu-tmp"); // a root that is not writable is fs::permission, never a panic
+    return NULL;
+  }
+  // A path that exists and is not a directory is fs::not_a_dir: 0170000 is S_IFMT and 0040000 is
+  // S_IFDIR, spelled as numbers because the freestanding block has no sys/stat.h to ask.
+  fs_stat_t st;
+  if (fs_stat(a, &st) != 0) {
+    int en = errno;
+    free(a);
     *err = fs_errno(en, ".ruu-tmp");
+    return NULL;
+  }
+  if ((st.st_mode & 0170000) != 0040000) {
+    free(a);
+    *err = std_err("fs::not_a_dir", "the temp path exists and is not a directory: .ruu-tmp");
     return NULL;
   }
   return a;

@@ -193,7 +193,19 @@ export function register(reg) {
   const TEMP = '.ruu-tmp';
   const tempDir = () => {
     const dir = full(TEMP);
-    mkdirSync(dir, { recursive: true });
+    try {
+      mkdirSync(dir, { recursive: true });
+    } catch (e) {
+      if (!e || e.code !== 'EEXIST') throw e;
+    }
+    // A path that exists and is not a directory is fs::not_a_dir, not a success: answering a path
+    // that cannot hold a file would move the failure to wherever the program writes next.
+    const st = lstatSync(dir);
+    if (!st.isDirectory()) {
+      const e = new Error(`the temp path exists and is not a directory: ${TEMP}`);
+      e.code = 'ENOTDIR';
+      throw e;
+    }
     return dir;
   };
   const checkPrefix = (p) => {
