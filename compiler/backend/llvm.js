@@ -1612,6 +1612,7 @@ const STD_NATIVES = {
   'fs::list_dir': { c: 'ruu_std_fs_list_dir', args: ['ptr'], ret: 'ptr' },
   'fs::entry_kind': { c: 'ruu_std_fs_entry_kind', args: ['ptr'], ret: 'ptr' },
   'fs::read_link': { c: 'ruu_std_fs_read_link', args: ['ptr'], ret: 'ptr' },
+  'fs::temp_cleanup': { c: 'ruu_std_fs_temp_cleanup', args: [], ret: 'ptr' },
   'fs::temp_dir': { c: 'ruu_std_fs_temp_dir', args: [], ret: 'ptr' },
   'fs::temp_file': { c: 'ruu_std_fs_temp_file', args: ['ptr'], ret: 'ptr' },
   'fs::create_dir': { c: 'ruu_std_fs_create_dir', args: ['ptr'], ret: 'ptr' },
@@ -18902,6 +18903,57 @@ char* ruu_std_fs_temp_dir(void) {
 #if !defined(O_EXCL) && !defined(_WIN32)
 #define O_EXCL 0200 // the freestanding declaration block has no fcntl.h to ask
 #endif
+// One entry inside the temp directory: unlink it unless it is a directory. 1 if removed.
+static int fs_temp_remove_file(const char* dir, const char* name) {
+  size_t dn = strlen(dir), nn = strlen(name);
+  char* p = (char*)ruu_rt_alloc(dn + nn + 2);
+  memcpy(p, dir, dn);
+  p[dn] = '/';
+  memcpy(p + dn + 1, name, nn + 1);
+  fs_stat_t st;
+  int keep = 0;
+  if (fs_stat(p, &st) == 0 && (st.st_mode & 0170000) == 0040000) keep = 1;
+  int removed = 0;
+  if (!keep && fs_unlink1(p) == 0) removed = 1;
+  free(p);
+  return removed;
+}
+// Empties the temp directory: files and links only, because a directory the program made there
+// is the program's. Answers how many files it removed.
+char* ruu_std_fs_temp_cleanup(void) {
+  char* err = NULL;
+  char* dir = fs_temp_dir_abs(&err);
+  if (!dir) return err;
+  int64_t removed = 0;
+#if defined(_WIN32)
+  wchar_t* wp = win_widen(dir);
+  free(dir);
+  if (!wp) return fs_errv("fs::bad_path", "the temp path is not valid UTF-8: %s", ".ruu-tmp");
+  _WDIR* d = _wopendir(wp);
+  free(wp);
+  if (!d) return fs_errno(errno, ".ruu-tmp");
+  struct _wdirent* e;
+  while ((e = _wreaddir(d)) != NULL) {
+    if (wcscmp(e->d_name, L".") == 0 || wcscmp(e->d_name, L"..") == 0) continue;
+    char nb[1200];
+    if (WideCharToMultiByte(CP_UTF8, 0, e->d_name, -1, nb, sizeof nb, NULL, NULL) <= 0) continue;
+    if (fs_temp_remove_file(dir, nb)) removed++;
+  }
+  _wclosedir(d);
+#else
+  DIR* d = opendir(dir);
+  if (!d) { int en = errno; free(dir); return fs_errno(en, ".ruu-tmp"); }
+  struct dirent* e;
+  while ((e = readdir(d)) != NULL) {
+    if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+    if (fs_temp_remove_file(dir, e->d_name)) removed++;
+  }
+  closedir(d);
+#endif
+  free(dir);
+  int64_t z = removed;
+  return std_res(0, &z);
+}
 char* ruu_std_fs_temp_file(const char* prefix) {
   if (!prefix || !prefix[0]) return std_err("std::bad_arg", "prefix must not be empty");
   if (strchr(prefix, '/') || strchr(prefix, '\\') || strcmp(prefix, ".") == 0 || strcmp(prefix, "..") == 0) {

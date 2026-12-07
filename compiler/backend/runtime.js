@@ -3148,6 +3148,18 @@ const fsNatives = {
       throw new Error('no free temp name for this prefix');
     });
   }),
+  // Files and links only, for the reason std/filesystem.js gives: the helper removes what it made.
+  'fs::temp_cleanup': safeNative(() => attempt('.ruu-tmp', () => {
+    const dir = fullPath('.ruu-tmp');
+    let removed = 0;
+    for (const name of readdirSync(dir)) {
+      const p = `${dir}/${name}`;
+      if (lstatSync(p).isDirectory()) continue;
+      rmSync(p);
+      removed += 1;
+    }
+    return BigInt(removed);
+  })),
   'fs::create_dir': safeNative((p) => {
     const path = fullPath(p);
     return attempt(p, () => { mkdirSync(path); return undefined; });

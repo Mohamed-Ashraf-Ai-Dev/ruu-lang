@@ -349,6 +349,7 @@ export const SIGNATURES = {
   'fs::read_link': { params: ['string'], ret: 'Result<string>', roles: ['path'] },
   'fs::temp_dir': { params: [], ret: 'Result<string>' },
   'fs::temp_file': { params: ['string'], ret: 'Result<string>' },
+  'fs::temp_cleanup': { params: [], ret: 'Result<int64>' },
   'fs::create_dir': { params: ['string'], ret: 'Result<()>', roles: ['path'] },
   'fs::create_dir_all': { params: ['string'], ret: 'Result<()>', roles: ['path'] },
   'fs::remove_file': { params: ['string'], ret: 'Result<()>', roles: ['path'] },

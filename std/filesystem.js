@@ -272,6 +272,21 @@ export function register(reg) {
       throw new Error('no free temp name for this prefix');
     });
   }));
+  // Empties the temp directory and answers how many files it removed. Files and links only: a
+  // directory the program made there is the program's, and removing it would be the helper
+  // deleting something it did not create.
+  reg.define('fs::temp_cleanup', 0, safe(() => attempt(TEMP, () => {
+    const dir = tempDir();
+    let removed = 0;
+    for (const name of readdirSync(dir)) {
+      const p = join(dir, name);
+      const st = lstatSync(p);
+      if (st.isDirectory()) continue;
+      rmSync(p);
+      removed += 1;
+    }
+    return BigInt(removed);
+  })));
   reg.define('fs::create_dir', 1, safe((p) => {
     const path = full(p);
     return attempt(p, () => { mkdirSync(path); return undefined; });

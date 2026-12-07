@@ -136,7 +136,7 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
-function. 376 functions in total across 21 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 23,
+function. 377 functions in total across 21 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 24,
 img 8, io 7, json 23, math 41, net 17, os 9, path 9, process 2, rand 6, reflect 2, sql 24, string 45, testing 11,
 text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
@@ -432,6 +432,10 @@ altered string is the one thing a language that promises exact values must not r
 `fs::read_bytes` when you want the bytes whatever they are. A program built with the js
 backend carries the same rule, and carries its root with it: the artifact writes to the
 directory the source file was in, not to wherever it happens to be run from.
+
+`fs::temp_cleanup()` empties it and answers how many files it removed: files and links only,
+because a directory the program made there is the program's, and removing it would be the helper
+deleting something it did not create.
 
 `fs::temp_dir()` gives the path of the temp directory as `Result<string>`, creating it on first
 use, and `fs::temp_file(prefix)` creates a new empty file there and returns its path. Both live

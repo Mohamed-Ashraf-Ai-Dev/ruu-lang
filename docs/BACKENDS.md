@@ -519,8 +519,10 @@ Limits, stated plainly:
 ### What `__wasi__` excludes, and what that cost
 
 The runtime C is one translation unit for every target, so the parts wasi cannot have are compiled
-out behind `#if !defined(__wasi__)`. There are twenty-one such sites. The verdict for each is here
-so the next person does not re-litigate them one at a time. **difference** is a legitimate platform
+out behind `#if !defined(__wasi__)`. There are twenty-one such sites, and the table below has one row for each: eleven platform
+differences, seven defences, and three that together made one hole, now fixed. The verdict for each
+is here so the next person does not re-litigate them one at a time, and the counts are written out
+so a reader's arithmetic closes without having to ask. **difference** is a legitimate platform
 difference with a sentence saying why; **defence** is code excluded because the generator already
 refuses that namespace on wasm, before the C is reached.
 
@@ -544,6 +546,9 @@ refuses that namespace on wasm, before the C is reached.
 | sqlite statement cleanup | finalizing statements | defence: same |
 | `RUU_CWD` read, root | the sandbox root | difference: `node:wasi` has no working directory, so the loader passes one |
 | `RUU_CWD` read, second path | the root again, for a relative path | difference: same |
+| `fs_real` (POSIX realpath) | the link-aware resolver | **hole, fixed**: wasi has no realpath, so the resolver was not compiled at all |
+| `fs_real_inside` | the check that the resolved path stays in the root | **hole, fixed**: this is the guard that was absent |
+| the `fs_real_inside` call in `fs_abs` | the call that applied the check | **hole, fixed**: the call skipped the check on wasm |
 
 What the table encodes: a **defence** row is safe only because the generator refuses that namespace
 at build time, before the C is reached. The `#if` is a second line of defence standing where a
