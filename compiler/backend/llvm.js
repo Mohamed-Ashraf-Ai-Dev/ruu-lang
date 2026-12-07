@@ -6412,6 +6412,11 @@ FnGen.prototype.storeSlot = function (ptrText, index, v, node) {
     this.ins(`  store i128 ${v.text}, ptr ${cell}`);
     v = new V('ptr', cell, null, null);
   }
+  // A unit payload has no value to store, and `store void void` is not valid IR - clang rejects the
+  // whole module, so `Result::Ok(())` anywhere in a program failed to build on llvm and wasm. The
+  // slot is simply left alone: nothing can read it, because the pattern reader returns early for a
+  // void payload (see the Ok(()) case in the payload binding).
+  if (v.lty === 'void') return;
   const addr = this.reg();
   this.ins(`  ${addr} = getelementptr i8, ptr ${ptrText}, i64 ${index * 8}`);
   this.ins(`  store ${v.lty} ${v.text}, ptr ${addr}`);
