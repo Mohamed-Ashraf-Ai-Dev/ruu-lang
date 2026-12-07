@@ -938,10 +938,23 @@ three things by hand, usually getting one of them subtly wrong.
 - `read_lines(path)` gives the lines without their endings, `ensure_dir(path)` is true when the
   directory exists afterwards (so calling it on one that is already there is a success), and
   `remove_tree(root)` removes a directory and everything under it.
+- `list_meta(root)` lists one directory as `Entry{name, kind, size}`: the entry's own name and not a
+  path, the directory itself not in its own listing, `kind` one of `"file"`, `"dir"`, `"link"`,
+  `"other"`, and `size` in bytes for a regular file. `list_meta_follow(root)` is the same listing
+  with each link resolved to `"file"` or `"dir"` when that is what it points at; a link that points
+  nowhere, or leaves the sandbox root, stays a `"link"`, because a listing says what is in this
+  directory and the refusal belongs to the call that reads through it.
+- The order is byte-wise on the UTF-8 bytes of the name, on all four backends. `string::compare` is
+  UTF-16 code-unit order by design, so it is not this order: UTF-16 sorts a surrogate pair
+  (U+10000 and up) before U+E000..U+FFFF while UTF-8 keeps code points in order, and a name holding
+  U+FFFD next to one holding U+10000 is the pair where the two disagree. `tests/fs_list_meta.test.js`
+  pins that pair and asserts that a UTF-16 sort of the same names gives the other order, so the
+  fixture cannot pass by accident.
 
 A failure is `false`, never a trap, and a query on a path that is not there gives an empty Vec or
-0. The filesystem is a host capability: these run on the interpreter, the js backend and native
-builds, and the wasm backend has no filesystem at all, so the test harness skips them there.
+0. The filesystem is a host capability: these run on the interpreter, the js backend, native builds,
+and the wasm backend inside its sandbox root, so every fixture here runs on all four backends and
+none of them skips wasm.
 
 `tests/stdruu/files_tree.ruu` builds a nested tree, writes, rewrites, reads, copies, walks, sizes
 and removes it, and checks that the temp files are gone and that a failed write leaves nothing.

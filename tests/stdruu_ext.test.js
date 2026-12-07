@@ -18,10 +18,11 @@ const ruu = (...a) => spawnSync(process.execPath, ['bin/ruu.js', ...a], { encodi
 const nativeOk = getBackend('llvm').available().ok;
 
 const SLOW_PROGRAMS = ['case_sweep_full']; // RUU_STD_SLOW=1: minutes of interp, on demand
-const PROGRAMS = ['colls_ext', 'iter_ext', 'fmath_ext', 'fmath_pure', 'heap_queue', 'calendar_dates', 'csv_records', 'http_parse', 'os_io', 'unicode_graphemes', 'option_return', 'binary_bytes', 'nfc_forms', 'casefold_forms', 'case_sweep', 'grapheme_versions', 'string_ws', 'string_edit'];
-// Programs that need a filesystem. The wasm backend has none, so it skips these rather than
-// failing them: the interpreter, js and native builds all run them.
-const HOST_PROGRAMS = ['files_tree'];
+const PROGRAMS = ['colls_ext', 'iter_ext', 'fmath_ext', 'fmath_pure', 'heap_queue', 'calendar_dates', 'csv_records', 'http_parse', 'os_io', 'unicode_graphemes', 'option_return', 'binary_bytes', 'nfc_forms', 'casefold_forms', 'case_sweep', 'grapheme_versions', 'string_ws', 'string_edit', 'files_tree'];
+// Programs that need a filesystem used to skip the wasm backend here, because it had none. It has
+// one now, confined to a sandbox root, so files_tree runs there too and the skip is gone rather
+// than relaxed: a program that reads and writes files under its root is exactly what the sandbox
+// was built to allow.
 
 function build(name, backend) {
   const out = join(dir, `${name}-${backend}`);
@@ -66,11 +67,9 @@ for (const name of SLOW_PROGRAMS) {
   }
 }
 
-for (const name of [...PROGRAMS, ...HOST_PROGRAMS]) {
+for (const name of PROGRAMS) {
   for (const [b, run] of Object.entries(runners)) {
-    const hostOnly = HOST_PROGRAMS.includes(name);
-    const skip = hostOnly && b === 'wasm' ? 'no filesystem on wasm'
-      : (b === 'llvm' || b === 'wasm') && !nativeOk ? 'no zig' : false;
+    const skip = (b === 'llvm' || b === 'wasm') && !nativeOk ? 'no zig' : false;
     test(`stdruu ${name} on ${b}`, { skip }, () => {
       const r = run(name);
       assert.equal(r.stderr.replace(/\(node:\d+\)[^\n]*\n|\(Use `node[^\n]*\n/g, ''), '');
