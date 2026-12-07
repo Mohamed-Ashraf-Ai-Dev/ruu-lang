@@ -857,7 +857,13 @@ function assignedOwnedStringField(g, tyName, name, field, nodes) {
 
 // onlyFieldReads, plus one more use that cannot carry the block out: the value passed by value to
 // a callee that owns and frees that parameter. Everything else vetoes exactly as before.
-let FIELD_VETO = null; // why the last onlyFieldReadsOrDroppedArg call refused, for the RUU_DBG_FIELD line
+// Developer diagnostic for the struct field-free pass. Set RUU_DBG_FIELD=1 and a build prints, on
+// stderr, one line per struct local the pass decided about - the function, the local, whether it was
+// a literal or a typed value, and the field list it is going to free (an empty list is the answer
+// when a leak will not go away). Unset, it is null and nothing is printed or evaluated. FIELD_VETO
+// carries the reason the last onlyFieldReadsOrDroppedArg call refused, so a refusal that comes from
+// a field write says which field instead of leaving the empty list unexplained.
+let FIELD_VETO = null;
 const FIELD_DBG = process.env.RUU_DBG_FIELD === '1' ? (...a) => console.error('[structfree]', ...a) : null;
 function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
   let mentions = 0, allowed = 0, ok = true;
