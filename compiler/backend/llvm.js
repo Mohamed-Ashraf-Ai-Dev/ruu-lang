@@ -628,6 +628,80 @@ function borrowClearedAt(g, callNode, i) {
   return g._nonRetainCache.get(ck);
 }
 
+// One field of a struct this block built, written exactly once with a string this block built, and
+// never read in a way that can hand the pointer out. This single fact decides BOTH halves of the
+// field-store rule, and both callers below ask this function rather than agreeing with each other
+// by accident: the struct's own scope-end free may fire (the assignment stops vetoing it) only when
+// the field goes into the exit-free list, and the field goes into that list only when this says so.
+// A free on one side and a veto on the other is a double free, and it is silent.
+//
+// The conditions, and why each one is required:
+//   * the field's type is `string`, read from the struct's DECLARATION and never from the
+//     right-hand side. An unresolved field type answers no, and no keeps the veto.
+//   * exactly one assignment, and it is a top-level statement of the block. A field written twice
+//     orphans the first buffer, which this record would not own; a field written under an `if` or
+//     inside a loop may still hold the value the literal gave it when the block ends, and for a
+//     string literal that is static bytes - freeing those is a crash, not a leak.
+//   * the assigned value is one this block built: an interpolation, a concatenation, to_string, or
+//     a call whose callee provably hands back a block it built. A local, a parameter, a field read
+//     or a global is somebody else's buffer, so it is not ours to free.
+// A field assigned a fresh Vec keeps the veto as well: the Vec free path is its own rule (anchored
+// on a Vec::new() in the literal), and folding the two together is how a Vec field would end up
+// freed by the wrong one.
+function assignedOwnedStringField(g, tyName, name, field, nodes) {
+  if (!tyName) return false;
+  let info = null;
+  try { info = g.structInfo(tyName); } catch { info = null; }
+  const fty = info?.fields?.find((f) => f.name === field)?.ty;
+  const rendered = String(typeName(fty) ?? fty?.name ?? '');
+  if (rendered !== 'string') return false;
+  const isP = (n) => n && n.type === 'Path' && n.segments?.length === 1 && n.segments[0] === name;
+  const isF = (n) => n && n.type === 'Field' && isP(n.object) && n.name === field;
+  // The statements this block runs after the binding: `nodes` is that list, or [list, tail].
+  const stmts = Array.isArray(nodes) && Array.isArray(nodes[0]) ? nodes[0] : (Array.isArray(nodes) ? nodes : []);
+  const built = (v) => !!v && v.type !== 'Path' && freshStringValue(g, null, v, 0);
+  const handled = new Set();
+  let writes = 0, bad = false;
+  for (const s of stmts) {
+    const asg = s?.type === 'Assign' ? s : (s?.type === 'ExprStmt' && s.expr?.type === 'Assign' ? s.expr : null);
+    if (!asg || !isF(asg.target)) continue;
+    writes++;
+    handled.add(asg);
+    if (!built(asg.value)) bad = true;
+  }
+  const seen = new Set();
+  const walk = (n, parent) => {
+    if (bad || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x, parent); return; }
+    if (isF(n)) {
+      const p = parent;
+      if (p && p.type === 'Assign' && p.target === n) {
+        if (handled.has(p)) { walk(p.value, p); return; } // counted above, its value still counts
+        writes++;
+        if (!built(p.value)) bad = true;
+        return;
+      }
+      // Reads that cannot hand the pointer out: the field's own len/is_empty, a free function that
+      // copies its argument (len, print), and a comparison or a concatenation operand.
+      const pIsMethod = p && p.type === 'Field' && (p.name === 'len' || p.name === 'is_empty');
+      const pIsFree = p && p.type === 'Call' && Array.isArray(p.args) && p.args.includes(n)
+        && p.callee?.type === 'Path' && p.callee.segments?.length === 1
+        && (p.callee.segments[0] === 'len' || p.callee.segments[0] === 'print');
+      const pIsBin = p && p.type === 'Binary' && ['+', '==', '!=', '<', '>', '<=', '>='].includes(p.op);
+      if (pIsMethod || pIsFree || pIsBin) return;
+      bad = true;
+      return;
+    }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v, n);
+    }
+  };
+  for (const s of stmts) walk(s, null);
+  return !bad && writes === 1;
+}
+
 // onlyFieldReads, plus one more use that cannot carry the block out: the value passed by value to
 // a callee that owns and frees that parameter. Everything else vetoes exactly as before.
 let FIELD_VETO = null; // why the last onlyFieldReadsOrDroppedArg call refused, for the RUU_DBG_FIELD line
@@ -679,6 +753,9 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
         const rendered = String(typeName(fty) ?? fty?.name ?? '');
         const scalar = !!fty && ((fty.k === 'prim' && !/^(string|bytes)$/.test(rendered)) || fty.k === 'enum');
         if (scalar) { mentions++; allowed++; walk(n.value); return; }
+        // A string field the block itself filled: the same predicate that puts it in the exit-free
+        // list decides it here, so the veto and the free can never disagree about one field.
+        if (assignedOwnedStringField(g, tyName, name, ft.name, nodes)) { mentions++; allowed++; walk(n.value); return; }
         FIELD_VETO = 'assign-to-field ' + ft.name + ' (' + rendered + ')';
       } else {
         FIELD_VETO = 'assign-to-local';
@@ -864,7 +941,12 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       // so the fields come from the struct definition, the same list FromType builds.
       if (!proofBacked) return;
       out.push({ index, kind: 'struct', sub: ownedStructFieldFreesFromType(g, t.name, name, nodes, borrowCleared) });
+      return;
     }
+    // A string field the block itself filled: one predicate decides both the veto above and this
+    // free, so a field can never be freed by a rule that would not have allowed the write.
+    if (String(typeName(field.ty) ?? field.ty?.name ?? '') === 'string'
+      && assignedOwnedStringField(g, tyName, name, field.name, nodes)) out.push({ index, kind: 'string' });
   });
   return out;
 }
@@ -899,6 +981,11 @@ function ownedStructFieldFreesFromType(g, tyName, name, nodes, borrowCleared) {
     if (t && t.k === 'named' && t.kind === 'struct') {
       if (!onlyFieldInnerReads(name, field.name, nodes, VEC_METHODS, borrowCleared)) return;
       out.push({ index, kind: 'struct', sub: ownedStructFieldFreesFromType(g, t.name, name, nodes, borrowCleared) });
+      return;
+    }
+    // The same predicate as the literal builder and the veto: a string field this block filled.
+    if (rendered === 'string' && assignedOwnedStringField(g, tyName, name, field.name, nodes)) {
+      out.push({ index, kind: 'string' });
     }
   });
   return out;
@@ -5543,14 +5630,21 @@ class FnGen {
     this.startBlock(skipB);
   }
 
-  emitStructFieldFrees(blockReg, fields) {
+  emitStructFieldFrees(blockReg, fields, exitPath = false) {
     for (const f of fields) {
+      // A string field belongs to the block because of an assignment inside it, so only the path
+      // that reaches the block's end is guaranteed to have run that assignment. An early exit may
+      // still see the string the struct was built with, and a literal is static bytes: freeing
+      // those is a crash, not a leak, so this field is left alone on every early exit.
+      if (f.kind === 'string' && exitPath) continue;
       const a = this.reg();
       this.ins(`  ${a} = getelementptr i8, ptr ${blockReg}, i64 ${f.index * 8}`);
       const p = this.reg();
       this.ins(`  ${p} = load ptr, ptr ${a}`);
       if (f.kind === 'struct') {
         if (f.sub && f.sub.length) this.emitStructFieldFrees(p, f.sub);
+        this.ins(`  call void @ruu_rt_free(ptr ${p})`);
+      } else if (f.kind === 'string') {
         this.ins(`  call void @ruu_rt_free(ptr ${p})`);
       } else {
         this.ins(`  call void @${f.kind === 'deep' ? 'ruu_rt_vec_free_deep' : 'ruu_rt_vec_free'}(ptr ${p})`);
@@ -5592,7 +5686,7 @@ class FnGen {
       const r = this.reg();
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
       if (f.nullable) { this.emitNullableFree(slot, r); continue; }
-      if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields);
+      if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields, true);
       this.ins(`  call void @${f.deep ? 'ruu_rt_vec_free_deep' : f.elems ? 'ruu_rt_vec_free_elems' : f.vec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${r})`);
     }
   }
