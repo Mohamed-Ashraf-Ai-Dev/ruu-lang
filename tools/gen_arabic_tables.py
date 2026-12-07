@@ -589,6 +589,12 @@ pub fn lam_alef(alef: int64) -> Vec<int64> {
     # without a HarfBuzz comparison.
     for cp in list(range(0x600, 0x610)) + list(range(0x61B, 0x620)):
         if not scm.get(cp): continue
+        # U+061C ARABIC LETTER MARK is a directional format control (Cf), not a base a mark can
+        # sit on: HarfBuzz substitutes the space glyph for it and reports a placement there that
+        # no GPOS anchor describes. The shaper hides default ignorables instead of drawing them,
+        # so that pair never reaches a renderer. Only reachable once the charset covers 061C
+        # (--font-full); the default kit charset stops at 061A.
+        if unicodedata.category(chr(cp)) == 'Cf': continue
         c = chr(cp)
         for pre, post in (('', ''), ('\u0628', '\u0628')):
             for m in all_mark_cps:
@@ -677,6 +683,14 @@ pub fn lam_alef(alef: int64) -> Vec<int64> {
         'the shadda+fatha stack anchor (200,-51) is not among the %d measured mark-mark pairs'
         % len(mm_d))
     assert not gaps, 'mark anchor gaps vs HarfBuzz: %d, first: %s' % (len(gaps), gaps[:6])
+    # the shadda + raised-fatha stack that shipped broken must come out anchored. The pair is
+    # keyed by the subset's own glyph ids, and those move whenever the charset does (the ids 79
+    # and 1166 here were the default kit charset's), so resolve them by the names they keep from
+    # the full Amiri: g97 is U+0651 shadda, g1439 the fatha form Amiri stacks over it.
+    shadda_g, fatha_g = gid0['g97'], gid0['g1439']
+    assert mm_d.get((shadda_g, fatha_g)) == (200, -51), \
+        'shadda+fatha stack anchor wrong: %s (gids %d,%d)' % (mm_d.get((shadda_g, fatha_g)), shadda_g, fatha_g)
+    assert not gaps, 'mark anchor gaps vs HarfBuzz: %s' % (gaps[:6],)
     # Trim to the pairs the shaper can emit: a drawn base glyph followed by a drawn mark
     # glyph. The drawable gid sets were harvested from every shaping above: all letter
     # forms in every joining context, letter+mark stacks, lam-alef, punctuation,
