@@ -281,6 +281,16 @@ function wrapperDex(log) {
   return readFileSync(dexUrl);
 }
 
+// What a --type produces, named as what it is. A bundle is not an APK: `--type=release-aab` used to
+// print "apk built: <path>.aab" and "apk: native libraries ...", so a reader who trusts the output
+// believes they got an APK. Every message on the build path names the artifact through these, so
+// the words cannot drift from the type again.
+export function artifactWord(type) { return type === 'release-aab' ? 'aab' : 'apk'; }
+export function artifactTitle(type) { return type === 'release-aab' ? 'AAB' : 'APK'; }
+// The two lines that name the artifact a build wrote, for the CLI's two call sites (a loose entry and
+// a project zip): one function, so neither can print a word the other does not.
+export function builtLine(r) { return `${artifactWord(r.type)} built: ${r.outPath}\nsha256 ${r.sha256}\n`; }
+
 // Capability policy of every Android build; the regression test builds a host binary with the same policy.
 export function androidEmitPolicy(extraCaps = [], netAllow = []) {
   return { androidGfx: true, fsRoot: undefined, fsOpen: true, netAllow, caps: [...new Set(['env', 'args', ...extraCaps])] };
@@ -570,7 +580,7 @@ export async function buildAndroid(opts) {
       // arm64-only APK it got before, with the reason in the log.
       const crossLinkFailed = /cross-compiling for [a-z0-9_]+-linux-android failed/.test(String(e?.message ?? ''));
       if ((missingArchive || crossLinkFailed) && abi !== ANDROID_ABIS[0].abi) {
-        log?.(`apk: no ${abi} native library (${String(e.message).split('\n')[0]}); the APK carries ${soFiles.map((s) => s.abi).join(', ') || 'no ABI'} only`);
+        log?.(`${artifactWord(type)}: no ${abi} native library (${String(e.message).split('\n')[0]}); the ${artifactTitle(type)} carries ${soFiles.map((s) => s.abi).join(', ') || 'no ABI'} only`);
         continue;
       }
       throw e;
@@ -592,7 +602,7 @@ export async function buildAndroid(opts) {
     }
     soFiles.push({ abi, contents: soFile.contents });
   }
-  log?.(`apk: native libraries for ${soFiles.map((s) => s.abi).join(', ')}`);
+  log?.(`${artifactWord(type)}: native libraries for ${soFiles.map((s) => s.abi).join(', ')}`);
 
   const dex = wrapperDex(log);
 
