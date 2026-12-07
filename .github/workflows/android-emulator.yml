@@ -57,9 +57,13 @@ on:
 permissions:
   contents: read
 
+# Same rule as ci.yml, and it matters more here: this file has a nightly schedule and a dispatch that
+# records a startup number nobody can reproduce afterwards, so a schedule that fires late must not
+# cancel the dispatch that was taking the measurement. The event kind is in the group, and nothing
+# cancels.
 concurrency:
-  group: emu-x86_64-${{ github.ref }}
-  cancel-in-progress: true
+  group: emu-x86_64-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   ZIG_VERSION: 0.17.1

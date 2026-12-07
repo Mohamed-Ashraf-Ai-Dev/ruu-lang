@@ -3,7 +3,11 @@ name: CI
 on:
   push:
     branches: [main]
+  # `edited` is deliberately not in this list. It was implicit, so editing a PR body started a second
+  # full run on the same head, and that run cancelled the one already going (47835806421 cancelled by
+  # the run behind 47836017601). A body is documentation: it does not change what a run would measure.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       bench-bodies:
@@ -28,10 +32,16 @@ on:
 permissions:
   contents: read
 
-# A push that supersedes another push must not leave the old run grinding: cancel it.
+# Nothing in this file cancels anything, and the group carries the event kind so an event cannot reach
+# a run it has no business touching. Two cancellations on 7 December cost two runs that had already
+# started: 47814477727 was a workflow_dispatch on main that a nightly schedule cancelled when it fired
+# late on the same ref, and 47835806421 was a pull_request run cancelled by the run a second
+# pull_request event started on the same head. A cancelled run is not a zero and it is not a red, it
+# is time spent to learn nothing. So a schedule now lands in a group a dispatch cannot see, and two
+# runs of the same kind queue behind each other instead of replacing each other.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   # One source of truth for the zig version: it appears in ZIG_URL, it is the version each job
