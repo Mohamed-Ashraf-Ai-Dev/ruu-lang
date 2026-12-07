@@ -435,9 +435,11 @@ Two things follow, and they are the reason this page does not simply quote the r
 
 This appendix is the authority on what ran. The body of this page was written while the suite was still running, so where a row there says a file was not in R1, this table supersedes it: a file listed here with `ok` passed.
 
+**77 of the 405 test files ran; 328 were not run for this page.**
+
 Run at `4d19943` with node 22.23.5, zig 0.17.1 (`RUU_ZIG`), `RUU_SHIMENV` built from `fb/shim_env.c`, headless Chrome present, one file at a time. The run was time-boxed: the files below are the ones that ran, and a file not in this table was not run for this page.
 
-Files run: 63. Tests: 564 passed, 0 failed, 6 skipped.
+Files run: 77. Tests: 639 passed, 0 failed, 8 skipped.
 
 | File | status | pass | fail | skip |
 |---|---|---|---|---|
@@ -492,8 +494,22 @@ Files run: 63. Tests: 564 passed, 0 failed, 6 skipped.
 | `tests/backend-wasm.test.js` | TIMEOUT (killed at 100 s) | 0 | 0 | 0 |
 | `tests/backend.test.js` | ok | 7 | 0 | 0 |
 | `tests/backend_target_natives.test.js` | ok | 4 | 0 | 0 |
+| `tests/bignum.test.js` | ok | 6 | 0 | 0 |
+| `tests/binary_natives.test.js` | ok | 3 | 0 | 0 |
+| `tests/biometric.test.js` | ok | 1 | 0 | 1 |
+| `tests/borrowed_aggregate_reference_provenance.test.js` | ok | 3 | 0 | 0 |
+| `tests/borrowed_enum_match.test.js` | ok | 5 | 0 | 0 |
+| `tests/borrowed_place_reference_provenance.test.js` | ok | 4 | 0 | 0 |
+| `tests/borrowed_vec_string.test.js` | ok | 5 | 0 | 0 |
+| `tests/bounds_extra.test.js` | ok | 4 | 0 | 0 |
 | `tests/bridge_host.test.js` | skip only | 0 | 0 | 2 |
+| `tests/bridge_jvm.test.js` | skip only | 0 | 0 | 1 |
 | `tests/build_modes.test.js` | ok | 16 | 0 | 0 |
+| `tests/c_abi.test.js` | ok | 11 | 0 | 0 |
+| `tests/callback_param_matrix.test.js` | ok | 16 | 0 | 0 |
+| `tests/canvas_host.test.js` | ok | 3 | 0 | 0 |
+| `tests/canvas_host_release.test.js` | ok | 11 | 0 | 0 |
+| `tests/canvas_pixeldiff.test.js` | ok | 3 | 0 | 0 |
 | `tests/capabilities_host.test.js` | skip only | 0 | 0 | 1 |
 | `tests/cli_run.test.js` | ok | 8 | 0 | 0 |
 | `tests/crypto.test.js` | ok | 22 | 0 | 0 |
