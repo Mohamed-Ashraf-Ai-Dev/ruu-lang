@@ -46,6 +46,16 @@ test('the duplicate-extern refusal names the line and column of the declaration'
   assert.match(out, /cannot compile Fn at 2:\d+:/);
 });
 
+// Not covered here, on purpose, and this note is the reason: the C-callback thunk refusal
+// ("fn 'x' is used as a C callback with two different signatures", llvm.js cThunk) carries the
+// argument expression's position now, but no single-module program can reach it. The checker
+// compares a callback argument against the declared parameter type at the call site and rejects
+// a mismatch first - E0200, "expected fn(int64) -> (), found fn(int64) -> int64" - so codegen
+// never sees two different specs for one fn. Reaching it would take two modules that declare the
+// same extern with different callback parameter types, where each call site is legal against its
+// own declaration; that fixture does not exist yet, so the change there is a code read, not a
+// measurement, and a test asserting it from one file would be asserting something unreachable.
+
 // The other direction, so a later sweep does not "fix" a build-level refusal into a nonsense
 // position: no source node stands behind a bad --target, and the message must stay positionless.
 test('a build-level refusal keeps its message and has no location', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
