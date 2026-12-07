@@ -101,6 +101,26 @@ const CHECKER_STMT_KINDS = new Set(['Assert', 'Break', 'Continue', 'ExprStmt', '
 // stops the compiler instead of being skipped.
 const CHECKER_EXPR_KINDS = new Set(['ArrayLit', 'Assign', 'AtomicBlock', 'Await', 'Binary', 'Block', 'BoolLit', 'Borrow', 'Call', 'Cast', 'Closure', 'DecimalLit', 'Field', 'FloatLit', 'If', 'Index', 'IntLit', 'Interp', 'Match', 'NoneLit', 'Old', 'OptRecv', 'OptionalField', 'Paren', 'Path', 'Range', 'StringLit', 'StructLit', 'Try', 'TupleLit', 'Unary', 'UnsafeBlock']);
 
+// The type kinds this switch dispatches. A kind in neither this set nor the cases below
+// stops the compiler instead of being skipped.
+const CHECKER_TYPEWALK_KINDS = new Set(['ArrayType', 'DynType', 'FnType', 'NamedType', 'OptionalType', 'RefType', 'TupleType']);
+
+// The item kinds this switch dispatches. A kind in neither this set nor the cases below
+// stops the compiler instead of being skipped.
+const CHECKER_ITEM_KINDS = new Set(['Const', 'Enum', 'Fn', 'GlobalVar', 'Impl', 'Import', 'Module', 'Struct', 'Trait', 'TypeAlias']);
+
+// The type kinds this switch dispatches. A kind in neither this set nor the cases below
+// stops the compiler instead of being skipped.
+const CHECKER_RESOLVE_KINDS = new Set(['ArrayType', 'DynType', 'FnType', 'NamedType', 'OptionalType', 'RefType', 'TupleType']);
+
+// The type kinds this switch dispatches. A kind in neither this set nor the cases below
+// stops the compiler instead of being skipped.
+const CHECKER_INFER_KINDS = new Set(['ArrayType', 'FnType', 'NamedType', 'OptionalType', 'RefType', 'TupleType']);
+
+// The type kinds this switch dispatches. A kind in neither this set nor the cases below
+// stops the compiler instead of being skipped.
+const CHECKER_MENTIONS_KINDS = new Set(['ArrayType', 'FnType', 'NamedType', 'OptionalType', 'RefType', 'TupleType']);
+
 class Checker {
   constructor(opts = {}) {
     this.file = opts.file ?? null;
@@ -419,11 +439,18 @@ class Checker {
             (t.args ?? []).forEach(go);
             return;
           }
+          case 'OptionalType': go(t.inner); return;
           case 'RefType': go(t.inner); return;
           case 'ArrayType': go(t.elem); return;
           case 'TupleType': (t.elems ?? []).forEach(go); return;
           case 'FnType': (t.params ?? []).forEach(go); go(t.ret); return;
         }
+    // A kind with no case here is not a no-op: whatever it holds is not looked at. Fail loudly.
+    if (!CHECKER_TYPEWALK_KINDS.has(t.type)) {
+      const at = t.file ?? this.file;
+      const name = typeof at === 'string' ? at : at?.path ?? at?.name ?? '<unknown file>';
+      throw new Error(`the type checker does not handle a '${t.type}' type at ${name}:${t.line ?? 0}:${t.col ?? 0}; add a case for it, because anything inside it is skipped`);
+    }
       };
       return go;
     };
@@ -497,6 +524,12 @@ class Checker {
         this.traits.set(it.name, it);
         break;
     }
+    // A kind with no case here is not a no-op: whatever it holds is not looked at. Fail loudly.
+    if (!CHECKER_ITEM_KINDS.has(it.type)) {
+      const at = it.file ?? this.file;
+      const name = typeof at === 'string' ? at : at?.path ?? at?.name ?? '<unknown file>';
+      throw new Error(`the type checker does not handle a '${it.type}' item at ${name}:${it.line ?? 0}:${it.col ?? 0}; add a case for it, because anything inside it is skipped`);
+    }
   }
 
   resolveType(t) {
@@ -534,6 +567,12 @@ class Checker {
         }
         return this.err('E0101', `unknown type '${t.name}'${this.didYouMeanType(t.name)}`, t);
       }
+    }
+    // A kind with no case here is not a no-op: whatever it holds is not looked at. Fail loudly.
+    if (!CHECKER_RESOLVE_KINDS.has(t.type)) {
+      const at = t.file ?? this.file;
+      const name = typeof at === 'string' ? at : at?.path ?? at?.name ?? '<unknown file>';
+      throw new Error(`the type checker does not handle a '${t.type}' type at ${name}:${t.line ?? 0}:${t.col ?? 0}; add a case for it, because anything inside it is skipped`);
     }
     return ERR;
   }
@@ -1009,6 +1048,12 @@ class Checker {
           tn.params.every((x, i) => this.infer(x, actual.params[i], params, binds, selfNode)) &&
           (!tn.ret || this.infer(tn.ret, actual.ret, params, binds, selfNode));
     }
+    // A kind with no case here is not a no-op: whatever it holds is not looked at. Fail loudly.
+    if (!CHECKER_INFER_KINDS.has(tn.type)) {
+      const at = tn.file ?? this.file;
+      const name = typeof at === 'string' ? at : at?.path ?? at?.name ?? '<unknown file>';
+      throw new Error(`the type checker does not handle a '${tn.type}' type at ${name}:${tn.line ?? 0}:${tn.col ?? 0}; add a case for it, because anything inside it is skipped`);
+    }
     return true;
   }
 
@@ -1023,6 +1068,12 @@ class Checker {
       case 'ArrayType': this.mentions(tn.elem, params, out); break;
       case 'TupleType': tn.elems.forEach((x) => this.mentions(x, params, out)); break;
       case 'FnType': tn.params.forEach((x) => this.mentions(x, params, out)); this.mentions(tn.ret, params, out); break;
+    }
+    // A kind with no case here is not a no-op: whatever it holds is not looked at. Fail loudly.
+    if (!CHECKER_MENTIONS_KINDS.has(tn.type)) {
+      const at = tn.file ?? this.file;
+      const name = typeof at === 'string' ? at : at?.path ?? at?.name ?? '<unknown file>';
+      throw new Error(`the type checker does not handle a '${tn.type}' type at ${name}:${tn.line ?? 0}:${tn.col ?? 0}; add a case for it, because anything inside it is skipped`);
     }
     return out;
   }
