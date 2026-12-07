@@ -1238,7 +1238,18 @@ if want_check ruu_side; then
           if grep -aq "harness-logcat-ready" "$OUT/ruu-side-logcat.txt" 2>/dev/null; then stream_live=1; break; fi
         done
         if [ "$stream_live" != 1 ]; then
-          say "ruu_side: the logcat stream never showed the harness marker, so the program's first lines may be missing from this run's evidence"
+          # STATUS: no run has shown this branch taken. Run 47780404450's ruu-side-logcat.txt opens with
+          # "harness-logcat-ready" and its "the logcat window starts at step 01" check passes, so its
+          # stream saw the marker and this branch was never entered. That makes this hardening of a
+          # branch the unpatched run never took, not a fix that run proved. What would take it: a stream
+          # that is not attached, or one filtering a tag the harness never writes - the harness writes
+          # its own marker with `adb shell log -t ruu harness-logcat-ready` and waits for it, so a
+          # one-line change to that filter takes the branch deliberately, and a staged run is the only
+          # thing that would prove it. Both things are true at once: this code is better than a
+          # warning, and no run has shown the warning failing. A warning here is a verdict in disguise,
+          # because every ruu_side assertion below reads this file: if the capture may be missing the
+          # program's first lines, then the lines the checks read are not the whole stream.
+          unproven "ruu_side: the logcat stream never showed the harness marker, so the program's first lines may be missing from this run's evidence and the lines the checks below read may not be the whole stream"
         fi
         # The emulator can be given a location fix, so "unavailable" is only the platform's answer
         # when there was none to have. adb emu geo fix takes <longitude> <latitude>; a real device
