@@ -1,4 +1,4 @@
-// A tag push is a `push` event, and eight jobs in ci.yml are gated on the event name so that a push
+// A tag push is a `push` event, and seven jobs in ci.yml are gated on the event name so that a push
 // to a branch stays cheap. Before this test existed, a tag push therefore ran none of them: v1.0.0's
 // own tag-push run skipped the test matrix, both conformance lanes, the std differential, the fuzz
 // suite, the site suite and the physics bench, and the tree that produced the tag was verified only
@@ -23,10 +23,12 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CI = join(root, '.github/workflows/ci.yml');
 
-// The eight jobs this test exists for, by id, with the reason each one was dispatch-gated.
+// The seven jobs this test exists for, by id, with the reason each one was dispatch-gated.
+// `test` is not here: main removed its event gate outright (a pull_request run skipped it and the PR
+// read green), so it runs on every event, a tag push included, and there is no condition to hold. A
+// job that gains a condition again lands in the list above by failing the set assertion below.
 const GATED = {
   'std-differential': 'the std differential slices',
-  test: 'the test matrix (wasm and rest lanes, the leak shapes)',
   conformance: 'conformance on node 22',
   site: 'the site suite',
   native: 'the native conformance lane',
@@ -158,7 +160,7 @@ test('the device tests keep running on a push to main as well as on a tag', () =
   assert.equal(evaluate(dev.cond.text, MAIN), true, `device-tests stopped running on a push to main: ${dev.cond.text}`);
 });
 
-test('a dispatch and the nightly schedule still satisfy every one of the eight', () => {
+test('a dispatch and the nightly schedule still satisfy every gated job', () => {
   const dispatch = { github: { event_name: 'workflow_dispatch', ref: 'refs/heads/main', ref_type: 'branch', event: { head_commit: { message: 'manual' } } } };
   const schedule = { github: { event_name: 'schedule', ref: 'refs/heads/main', ref_type: 'branch', event: { head_commit: { message: '' } } } };
   for (const id of Object.keys(GATED)) {
