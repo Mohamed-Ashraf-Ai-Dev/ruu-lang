@@ -21,7 +21,7 @@
 // Shapes outside the subset (a Vec or array of int128, trait objects by value, Result of
 // a user enum and the rest of the list in docs/BACKENDS.md) are refused with a located error.
 
-import { OWNED_STRING_RETURNS } from '../../tools/leak/owned_returns.mjs';
+import { OWNED_STRING_RETURNS, ownedAggReturn, nonRetainingCallee } from '../../tools/leak/owned_returns.mjs';
 import { profile, ModeError } from './modes.js';
 import { writeFileSync, readFileSync, copyFileSync, mkdtempSync, rmSync, existsSync, readdirSync, mkdirSync, renameSync, unlinkSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -671,7 +671,9 @@ function borrowClearedAt(g, callNode, i) {
   const cp = callNode && callNode.callee;
   if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
   const key = qkey(g, cp.segments);
-  if (!g.fnByName?.get(key)) return false;
+  // A builtin has no Ruu body to read, so it can clear the veto only through the non-retaining
+  // table, which states the emitter fact instead. The default stays deny: no row, no clearing.
+  if (!g.fnByName?.get(key)) return !!nonRetainingCallee(key);
   g._nonRetainCache ??= new Map();
   const ck = key + ':' + i;
   if (!g._nonRetainCache.has(ck)) g._nonRetainCache.set(ck, nonRetainingBorrowParam(g, key, i, 0, new Set()));
@@ -5704,7 +5706,13 @@ class FnGen {
         // The block alone is not the whole value: a field that holds a Vec owns a block and a
         // buffer of its own, and freeing only the struct leaked both on every pass.
         const scope = tail ? [rest, tail] : rest;
-        st.freeStructFields = ownedStructFieldFrees(this.g, st.init.ty?.name, st.init.fields, st.name, scope);
+        // The borrow-cleared fact has to reach the fields, not only the local: a literal that is
+        // borrowed by a callee the non-retaining table names keeps its own free, and its fields must
+        // keep theirs on the same proof. Without this the list comes back empty for a borrowed
+        // literal, the block is freed, and the field's block leaks - a partial free that reads like
+        // a complete one at the call site.
+        st.freeStructFields = ownedStructFieldFrees(this.g, st.init.ty?.name, st.init.fields, st.name, scope, bcLet);
+        if (FIELD_DBG) FIELD_DBG(this.curFn?.name ?? '?', st.name, 'lit:' + (st.init.ty?.name ?? '-'), 'fields=' + JSON.stringify(st.freeStructFields));
       }
       // A `let p = v[i]` out of a collection, or any other struct read from a place that stays
       // alive: maybeClone deep-copies it, so the binding owns a private block and nobody else can
@@ -5732,6 +5740,11 @@ class FnGen {
         // back, so the binding owns it exactly as it would own a literal. freshStructReturn cannot
         // see that shape (its local proof needs a Let in the callee body, and a parameter has none).
         const pt = proof ? null : passthroughParamReturn(this.g, callee);
+        // A builtin has no Ruu body, so no return can be read: `core::clone` is proved by its
+        // emitter instead, and the table row says so. The row opens the gate only for an owning
+        // aggregate, so `let n = core::clone(&x)` on an int64 stays as it was.
+        const builtinRow = (proof || pt) ? null
+          : ownedAggReturn(st.init.callee.segments.join('::'), st.init.ty, isAggType);
         const scope2 = tail ? [rest, tail] : rest;
         // A Vec is deliberately NOT freed from here. The binding that owns a Vec's block is the
         // binding that CLONED it, and the Vec rules (isScalarVecAliasRead and the passthrough
@@ -5751,7 +5764,7 @@ class FnGen {
           FIELD_VETO = null;
           const okReads = onlyFieldReadsOrDroppedArg(this.g, st.name, scope2, bc2, proofTy);
           const movedF = movedFieldLocal(this.g, this.curFn, st.name);
-          const takeFree = (!!proof || !!pt) && !movedF && okReads;
+          const takeFree = (!!proof || !!pt || !!builtinRow) && !movedF && okReads;
           if (FIELD_DBG) FIELD_DBG(this.curFn?.name ?? '?', st.name, proof ? proof.tyName : '-', 'free=' + takeFree,
             'veto=' + (takeFree ? 'none' : (!proof ? 'no-fresh-return' : (movedF ? 'field-moved' : (FIELD_VETO ?? 'field-reads')))));
           if (takeFree) {
@@ -5761,7 +5774,7 @@ class FnGen {
             // definition's, which the returned-local proof has already shown are all owned.
             st.freeStructFields = proof && proof.litFields
               ? ownedStructFieldFrees(this.g, proof.tyName, proof.litFields, st.name, scope2, bc2, true)
-              : ownedStructFieldFreesFromType(this.g, proofTy, st.name, scope2, bc2);
+              : ownedStructFieldFreesFromType(this.g, proofTy ?? st.init.ty.name, st.name, scope2, bc2);
             // Every borrow of this local was just proven non-retaining, so the exit-free emitters'
             // borrowedLocals skip no longer applies to it.
             this.borrowedLocals?.delete(st.name);
