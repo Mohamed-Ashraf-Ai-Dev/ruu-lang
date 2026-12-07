@@ -23,7 +23,7 @@
 
 import { OWNED_STRING_RETURNS } from '../../tools/leak/owned_returns.mjs';
 import { profile, ModeError } from './modes.js';
-import { writeFileSync, readFileSync, mkdtempSync, rmSync, existsSync, readdirSync, mkdirSync, renameSync, unlinkSync, statSync } from 'node:fs';
+import { writeFileSync, readFileSync, copyFileSync, mkdtempSync, rmSync, existsSync, readdirSync, mkdirSync, renameSync, unlinkSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir, homedir } from 'node:os';
@@ -2416,7 +2416,7 @@ function auditFreestanding(zig, rt, dir) {
             : e.status === 137
               ? 'zig cc was killed (exit 137, the out-of-memory killer)'
               : `zig cc exited ${e.status}`;
-          throw new UnsupportedByBackend('llvm', null, `building with --mode=${prof.mode}${prof.lto ? ' --lto' : ''} failed: ${how}${tail ? `; last output:\n${tail}` : ' with no output'}`);
+          throw new UnsupportedByBackend('llvm', null, `building with --mode=${prof.mode}${prof.lto ? ' --lto' : ''} failed: ${how}${tail ? `; last output:\n${tail}` : ' with no output'}${keepIrOnFailure(dir)}`);
         }
       };
       run(['cc', ...prof.irFlags, '-c', 'program.ll', '-o', 'program.o']);
@@ -3110,6 +3110,29 @@ function requireVendor(ll, opts, target) {
       'this program draws through gfx::, and the framebuffer it draws into is not part of the runtime for this target: pass --link=<libshimenv.a> built from fb/shim_env.c (zig cc -O2 -mcpu=baseline -c fb/shim_env.c && ar rcs libshimenv.a shim_env.o). A program that does not touch gfx:: needs neither.');
   }
 }
+// A build that fails must not delete the IR that explains why. The IR lives in a temporary directory that
+// is removed on the way out, so a clang or linker rejection took its own evidence with it: the message said
+// zig cc exited 1 and the lines around it were gone. RUU_KEEP_IR names a directory to copy program.ll into
+// (and ruu_sites.c when RUU_SITE_INSTR is on) before that directory goes, and the error names the kept file.
+// RUU_KEEP_IR=1 makes a directory of its own and names it. It is an environment variable and not a flag so a
+// CI job can keep the IR for a whole run without changing any command line.
+function keepIrOnFailure(dir) {
+  const keep = process.env.RUU_KEEP_IR;
+  if (!keep) return '';
+  let dest = keep;
+  try {
+    dest = keep === '1' ? mkdtempSync(join(tmpdir(), 'ruu-kept-ir-')) : keep;
+    mkdirSync(dest, { recursive: true });
+  } catch (e) {
+    return `; RUU_KEEP_IR could not create ${dest}: ${e.message}`;
+  }
+  const kept = [];
+  for (const f of ['program.ll', 'ruu_sites.c']) {
+    try { copyFileSync(join(dir, f), join(dest, f)); kept.push(join(dest, f)); } catch {}
+  }
+  return kept.length ? `; RUU_KEEP_IR kept the IR at ${kept[0]}` : `; RUU_KEEP_IR kept nothing: ${dir} held no program.ll`;
+}
+
 function crossEmit(zig, ll, target, opts, prof) {
   if (prof.lto && (target.kind === 'android' || target.windows || target.macos)) throw new UnsupportedByBackend('llvm', null, `--lto is not supported for the ${target.name} target yet`);
   const dir = mkdtempSync(join(tmpdir(), 'ruu-cross-'));
@@ -3120,7 +3143,7 @@ function crossEmit(zig, ll, target, opts, prof) {
       const le = linkError(e, opts, target);
       if (le !== e) throw le;
       const err = String(e.stderr ?? e.message).split('\n').filter((l) => !/overriding the module target triple|warning generated/.test(l)).slice(0, maxLines).join('\n');
-      throw new UnsupportedByBackend('llvm', null, `cross-compiling for ${target.triple} failed: ${err.trim()}`);
+      throw new UnsupportedByBackend('llvm', null, `cross-compiling for ${target.triple} failed: ${err.trim()}${keepIrOnFailure(dir)}`);
     }
   };
   try {
