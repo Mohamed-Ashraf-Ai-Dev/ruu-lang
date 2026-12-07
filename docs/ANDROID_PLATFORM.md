@@ -20,22 +20,27 @@ A build that enables `net::` with `--net-allow` and does not also pass
 socket call fails on the phone with EACCES, after a build that otherwise looked fine. The same
 rule applies to a project file, through its `permissions` list.
 
-`net::` with TLS is refused for Android targets today. `compiler/backend/vendor/bearssl/` holds
-the sources and `build.sh`, not an archive, and a cross target never builds one on demand (only a
-host build does, into `~/.cache/ruu/vendor`). A program that passes `--net-allow` and calls
-`http_get`, `http_post`, `https_get` or `ws_connect` stops at build time with `error[E-BACKEND]`
-and this message:
-`net:: with TLS (--net-allow) is not available for --target=aarch64-linux-android: no prebuilt
-BearSSL archive for this target exists yet (build it with
-compiler/backend/vendor/bearssl/build.sh). The archives are local build artifacts, not part of the
-checkout, so a fresh copy has none for any target. Or leave net:: out.` It names no other target,
-because none has the archive. Run `compiler/backend/vendor/bearssl/build.sh` to produce
-`libbearssl-android.a` before an Android app can ship `net::` TLS. The link and the host run were
-verified on a machine that had built the archive, not on a fresh checkout. On a device, the project
-owner confirmed http and https each returning a 577-byte reply on a realme RMX5070, Android 16 (API
-36); that record does not say whether the request went through `net::` or `android::http_get`, so
-it is not evidence that `net::` works in an Android build. wss and the `tcp_*`/`ws_*` sockets have
-no device result yet.
+`net::` with TLS on an Android target links `compiler/backend/vendor/bearssl/libbearssl-android-arm64.a`
+for arm64-v8a and `libbearssl-android-x86_64.a` for x86_64: one archive per ABI, named for the ABI,
+because an arm64 object linked into an x86_64 library is a library that is wrong in ways only the
+device shows. They are local build artifacts, not part of the checkout, so a fresh copy has none.
+`sh compiler/backend/vendor/bearssl/build.sh` with no arguments builds both from the vendored
+sources (about 25 seconds cold, about 4 once zig has cached the objects; it reads `RUU_ZIG` or a
+`zig` on PATH), and `ruu build android` then links the one for the ABI it is building. On a tree
+that has not built them, a program that passes `--net-allow` and calls `http_get`, `http_post`,
+`https_get` or `ws_connect` stops at build time with `error[E-BACKEND]` naming the target and that
+script, instead of at the linker with an undefined BearSSL symbol.
+
+What is proven is proven inside the built `.so`, not on a phone. `tests/android_tls.test.js` builds
+an app that calls `net::https_get` and reads `lib/<abi>/libprogram.so` for both ABIs out of the APK:
+the P-256 group order and base point, and the ecdsa-with-SHA256 and sha256WithRSA OIDs, all read out
+of the vendored sources rather than copied into the test; no BearSSL symbol left undefined in either
+`.so`; and the same app without TLS carrying none of it. Measured 2026-12-07: 4,578,620 bytes for the
+arm64 archive and 4,490,756 for x86_64, 275 objects each, every object of the ABI its archive is
+named for; 750,920 bytes of arm64 `.so` and 806,336 of x86_64 for the https app, against 606,920 and
+628,064 for the same app without TLS. What is not proven: a handshake. No TLS request has been made
+from a phone by these tools, and the device record above does not say whether its https request went
+through `net::` or `android::http_get`. wss and the `tcp_*`/`ws_*` sockets have no device result yet.
 
 Device-confirmed so far (same phone, same API level, reported by the project owner, not run by the
 build tools): networking as above, the text-input widget, the three-button menu and SQLite.
