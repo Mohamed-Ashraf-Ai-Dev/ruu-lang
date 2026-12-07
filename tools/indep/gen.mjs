@@ -962,6 +962,96 @@ export const SHAPES = {
     ].join('\n');
     return { source, lines: [(n * n).toString()], exit: 0, trap: null };
   },
+
+  chan(seed) {
+    const rng = mulberry32(seed >>> 0);
+    const a = int(rng, 0, 50);
+    const b = int(rng, 0, 50);
+    const source = [
+      'fn main() {',
+      '  let (s, r) = concurrent::channel_int64(2);',
+      `  concurrent::send_int64(&s, ${a});`,
+      `  concurrent::send_int64(&s, ${b});`,
+      '  print(to_string(concurrent::recv_int64(&r)));',
+      '  print(to_string(concurrent::recv_int64(&r)));',
+      '}',
+      '',
+    ].join('\n');
+    return { source, lines: [a.toString(), b.toString()], exit: 0, trap: null };
+  },
+  atomic(seed) {
+    const rng = mulberry32(seed >>> 0);
+    const start = int(rng, 0, 20);
+    const add = int(rng, 1, 10);
+    const store = int(rng, 21, 99);
+    const source = [
+      'fn main() {',
+      `  let a = concurrent::atomic_int64(${start});`,
+      '  print(to_string(concurrent::atomic_load(&a)));',
+      `  print(to_string(concurrent::atomic_add(&a, ${add})));`,
+      '  print(to_string(concurrent::atomic_load(&a)));',
+      '  let b = concurrent::clone_atomic(&a);',
+      `  concurrent::atomic_store(&b, ${store});`,
+      '  print(to_string(concurrent::atomic_load(&a)));',
+      '}',
+      '',
+    ].join('\n');
+    return { source, lines: [start.toString(), start.toString(), (start + add).toString(), store.toString()], exit: 0, trap: null };
+  },
+  mutex(seed) {
+    const rng = mulberry32(seed >>> 0);
+    const start = int(rng, 1, 30);
+    const source = [
+      'fn double(n: int64) -> int64 { return n * 2; }',
+      'fn main() {',
+      `  let m = concurrent::mutex_int64(${start});`,
+      '  print(to_string(concurrent::mutex_update(&m, double)));',
+      '  print(to_string(concurrent::mutex_update(&m, double)));',
+      '}',
+      '',
+    ].join('\n');
+    return { source, lines: [(start * 2n).toString(), (start * 4n).toString()], exit: 0, trap: null };
+  },
+  chanspawn(seed) {
+    const rng = mulberry32(seed >>> 0);
+    const a = int(rng, 0, 50);
+    const b = int(rng, 0, 50);
+    const source = [
+      'fn producer(s: SenderInt64) -> int64 {',
+      `  concurrent::send_int64(&s, ${a});`,
+      `  concurrent::send_int64(&s, ${b});`,
+      '  return 0;',
+      '}',
+      'fn main() {',
+      '  let (s, r) = concurrent::channel_int64(4);',
+      '  let job = concurrent::spawn_sender_int64(producer, s);',
+      '  print(to_string(concurrent::recv_int64(&r)));',
+      '  print(to_string(concurrent::recv_int64(&r)));',
+      '  print(to_string(concurrent::join_int64(job)));',
+      '}',
+      '',
+    ].join('\n');
+    return { source, lines: [a.toString(), b.toString(), '0'], exit: 0, trap: null };
+  },
+  atomicspawn(seed) {
+    const rng = mulberry32(seed >>> 0);
+    const add = int(rng, 1, 10);
+    const source = [
+      'fn bump(a: AtomicInt64) -> int64 {',
+      `  concurrent::atomic_add(&a, ${add});`,
+      '  return 0;',
+      '}',
+      'fn main() {',
+      '  let a = concurrent::atomic_int64(0);',
+      '  let h = concurrent::clone_atomic(&a);',
+      '  let j = concurrent::spawn_atomic_int64(bump, h);',
+      '  print(to_string(concurrent::join_int64(j)));',
+      '  print(to_string(concurrent::atomic_load(&a)));',
+      '}',
+      '',
+    ].join('\n');
+    return { source, lines: ['0', add.toString()], exit: 0, trap: null };
+  },
   task(seed) {
     const rng = mulberry32(seed >>> 0);
     const n = int(rng, 1, 40);
