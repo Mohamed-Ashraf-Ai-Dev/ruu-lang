@@ -6145,9 +6145,15 @@ class FnGen {
           // binding owns, so the binding takes it: copying it orphans the callee's block, which is the
           // per-call leak the clone class named. isFreshResultCall is the Result-specific rule, so the
           // proof here is freshStructReturn, the same one the struct-literal free uses.
-          const freshStructCall = s.init.type === 'Call' && s.init.callee?.type === 'Path'
-            && s.init.callee.segments?.length === 1
-            && !!freshStructReturn(this.g, this.g.fnByName?.get(s.init.callee.segments[0]));
+          // A builtin has no Ruu body, so its freshness is stated by its emitter in
+          // OWNED_AGG_RETURNS instead - and that row has to be consulted here too, or the binding
+          // copies a block the table has just said the caller owns: two allocations where one
+          // belongs, and the copy is what leaked.
+          const callName = s.init.type === 'Call' && s.init.callee?.type === 'Path' && Array.isArray(s.init.callee.segments)
+            ? s.init.callee.segments.join('::') : null;
+          const freshStructCall = !!callName && (
+            (s.init.callee.segments.length === 1 && !!freshStructReturn(this.g, this.g.fnByName?.get(callName)))
+            || !!ownedAggReturn(callName, v0.ty, isAggType));
           v = freshStructCall ? v0 : this.maybeClone(v0);
           // A plain value stored into an optional binding wraps as some, like a return.
           const declTy = s.ty ? this.g.resolveSyntax(s.ty, this.subst) : null;
