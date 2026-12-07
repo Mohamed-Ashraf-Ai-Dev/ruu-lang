@@ -656,13 +656,26 @@ fi
 # declare them, never got them. Both notify checks then reported notify_denied and the Ruu-side
 # record call was refused: the platform telling the truth about a permission nobody granted, read as
 # a broken product. Granted here, once, for the package this script drives.
+# A red the screen cannot explain. fail() turns a red into a SKIP when our activity is not in front or
+# another window holds input focus, which is right for an assertion about the app and wrong for a grant
+# refused before any stage ran: which window is in front has nothing to do with a permission the APK
+# does not declare, and a skip there is how a missing capability turns into a quiet run.
+fail_no_screen() { # fail_no_screen <what>
+  CHECKS=$((CHECKS+1)); FAILS=$((FAILS+1)); say "FAIL  $*"
+}
+# STATUS: no run has shown either branch below taken. Run 47780404450 granted both permissions
+# ("POST_NOTIFICATIONS granted=1 RECORD_AUDIO granted=1"), so a refusal is a branch the unpatched run
+# never took and this is hardening, not a fix that run proved. What would take it: a `pm grant` refused
+# for a permission the APK does not declare, which needs a build without the declaration; that is not
+# stageable on this emulator with the APK the device job builds. Both things are true at once: a red is
+# better than a skip here, and no run has shown the skip failing.
 notify_granted=1
 if ! "$ADB" shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1; then
   notify_granted=0
-  say "grant: POST_NOTIFICATIONS was refused (the APK does not declare it), so the notify checks skip with that reason"
+  fail_no_screen "grant: POST_NOTIFICATIONS was refused for $PKG, so the notify capability cannot be asserted (the APK has to declare it)"
 fi
 "$ADB" shell pm grant "$PKG" android.permission.RECORD_AUDIO >/dev/null 2>&1 \
-  || say "grant: RECORD_AUDIO was refused (the APK does not declare it), so the Ruu-side record call can only answer perm_denied"
+  || fail_no_screen "grant: RECORD_AUDIO was refused for $PKG, so the record capability cannot be asserted (the APK has to declare it)"
 
 if want_check save_document; then
   section "save_document: a file the app owns, saved where the user chooses"
