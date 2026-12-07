@@ -66,12 +66,18 @@ inside a worker; a serial reference implementation for the same work.
    parent reassembles. A real job system needs `spawn` with a typed payload and a
    typed result, or a shared queue plus a shared result channel.
 
-2. **`try_recv_string` traps on disconnect instead of returning `none`.** A
-   consumer cannot use it to find the end of a stream: the drain loop dies with
-   `runtime error [concurrency] channel sender disconnected`. **Workaround:** the
-   consumer receives exactly the number of items the producer sends, with blocking
-   `recv_string`. A `try_recv` that returns `none` when the channel is closed and
-   empty is what a consumer needs.
+2. **`try_recv_string` traps when the sender has closed and the channel is empty** -
+   documented behaviour, not a bug (`docs/CONCURRENCY.md:277-286` follows the int64
+   channels). A consumer cannot use `try_recv` to find the end of a stream: the drain
+   loop dies with `runtime error [concurrency] channel sender disconnected` on the
+   iteration after the producer returns. With a live sender an empty channel returns
+   `none` normally. **What this program does instead:** the consumer receives exactly
+   the number of items the producer sends, with blocking `recv_string`. A consumer that
+   does not know the count up front needs either a sentinel message or a `recv` that
+   reports the closed-and-empty state as `none` rather than a trap - that last one is a
+   feature request, not a defect. The compiler lane has pinned the trap as a test citing
+   `docs/CONCURRENCY.md:277-286`, so the behaviour is now covered and cannot drift
+   silently.
 
 3. **A `Vec<JoinInt64>` cannot be iterated.**
    `for j in jobs { join(j); }` is `error[E0800]: iteration cannot copy concurrency
