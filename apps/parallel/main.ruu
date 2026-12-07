@@ -1,0 +1,252 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// parallel: a real concurrent workload in Ruu. Hash a directory tree on N threads,
+// prove the parallel digest equals the serial one, and time both.
+import lib.files;
+
+// ---------------------------------------------------------------- workers
+// A worker is a top-level fn: spawn_string passes exactly one string and returns
+// exactly one int64. The chunk carries its own part number on the first line and
+// the worker writes its digest lines to parts/<n>.txt, because a worker has no way
+// to return a string.
+
+fn hash_chunk(chunk: string) -> int64 {
+  let lines = string::lines(chunk);
+  if lines.len() < 1 { return 0; }
+  let index = core::unwrap_or(string::parse_int(lines[0]), 0 as int64);
+  var out = "";
+  var bytes: int64 = 0;
+  var i: uint64 = 1;
+  while i < lines.len() {
+    let path = lines[i];
+    if path != "" {
+      match fs::read_bytes(path) {
+        Ok(content) => {
+          let digest = crypto::to_hex(crypto::sha256(content));
+          out = out + digest + "  " + path + "\n";
+          bytes = bytes + binary::len(content) as int64;
+        }
+        Err(e) => {
+          out = out + "error " + e.code + "  " + path + "\n";
+        }
+      }
+    }
+    i += 1;
+  }
+  let name = "parts/" + to_string(index) + ".txt";
+  match fs::write_text(name, out) {
+    Ok(w) => {}
+    Err(e) => { return 0 - 1; }
+  }
+  return bytes;
+}
+
+fn add_many(cell: AtomicInt64) -> int64 {
+  var i: int64 = 0;
+  while i < 50000 {
+    concurrent::atomic_add(&cell, 1);
+    i += 1;
+  }
+  return 0;
+}
+
+fn produce(tx: SenderString) -> int64 {
+  var i: int64 = 0;
+  while i < 1000 {
+    concurrent::send_string(&tx, "item-" + to_string(i));
+    i += 1;
+  }
+  concurrent::close_sender_string(tx);
+  return 0;
+}
+
+// ---------------------------------------------------------------- main
+
+fn main() {
+  let args = os::args();
+  if args.len() == 0 { usage(); os::exit(1); }
+  let cmd = args[0];
+  var rest: Vec<string> = Vec::new();
+  var i: uint64 = 1;
+  while i < args.len() { rest.push(args[i]); i += 1; }
+  if cmd == "hash" { os::exit(cmd_hash(&rest) as uint8); }
+  if cmd == "counter" { os::exit(cmd_counter(&rest) as uint8); }
+  if cmd == "pipeline" { os::exit(cmd_pipeline(&rest) as uint8); }
+  if cmd == "help" || cmd == "--help" { usage(); os::exit(0); }
+  io::eprint_line("parallel: unknown command '" + cmd + "'");
+  usage();
+  os::exit(2);
+}
+
+fn usage() {
+  print("parallel - concurrent work in Ruu");
+  print("");
+  print("  hash <dir> [--workers=N]   hash every file on N threads; compare with serial");
+  print("  counter [--workers=N]     N threads adding to one atomic, checked exactly");
+  print("  pipeline                  one worker producing 1000 items through a channel");
+  print("");
+  print("hash writes parts/<n>.txt under the working directory; --workers defaults to 4.");
+}
+
+fn int_flag(args: &Vec<string>, name: string, fallback: int64) -> int64 {
+  for a in args {
+    if string::starts_with(a, "--" + name + "=") {
+      let text = string::slice(a, string::char_len(name) + 3, string::char_len(a));
+      match text {
+        Ok(t) => {
+          match string::parse_int(t) {
+            Ok(n) => { if n > 0 { return n; } }
+            Err(e) => { return fallback; }
+          }
+        }
+        Err(e) => { return fallback; }
+      }
+    }
+  }
+  return fallback;
+}
+
+fn positional(args: &Vec<string>) -> Vec<string> {
+  var out: Vec<string> = Vec::new();
+  for a in args {
+    if !string::starts_with(a, "--") { out.push(a); }
+  }
+  return out;
+}
+
+fn cmd_hash(args: &Vec<string>) -> int64 {
+  let words = positional(args);
+  if words.len() < 1 { io::eprint_line("parallel: hash needs a directory"); return 1; }
+  let root = words[0];
+  let workers = int_flag(args, "workers", 4);
+  let paths = match files::list_files(root) {
+    Ok(p) => { p }
+    Err(e) => { io::eprint_line("parallel: " + e.code + ": " + e.message); return 1; }
+  };
+  if paths.len() == 0 { io::eprint_line("parallel: no files under " + root); return 1; }
+  match fs::create_dir_all("parts") {
+    Ok(w) => {}
+    Err(e) => { io::eprint_line("parallel: " + e.code + ": " + e.message); return 1; }
+  }
+  // clear old parts so a stale file cannot be counted
+  match fs::list_dir("parts") {
+    Ok(stale) => {
+      for f in &stale {
+        fs::remove_file(fs::join("parts", f));
+      }
+    }
+    Err(e) => {}
+  }
+
+  let serial_start = time::now_millis();
+  let serial = match files::serial(root) {
+    Ok(p) => { p }
+    Err(e) => { io::eprint_line("parallel: " + e.code + ": " + e.message); return 1; }
+  };
+  let serial_ms = time::now_millis() - serial_start;
+
+  // The chunk carries paths the worker can open itself: the walk returns paths
+  // relative to the root, so the root is joined back on here.
+  var full_paths: Vec<string> = Vec::new();
+  for p in &paths { full_paths.push(fs::join(root, p)); }
+  let plan = files::chunks(&full_paths, workers as uint64);
+  let par_start = time::now_millis();
+  var jobs: Vec<JoinInt64> = Vec::new();
+  for chunk in &plan {
+    jobs.push(concurrent::spawn_string(hash_chunk, core::clone(chunk)));
+  }
+  var bytes: int64 = 0;
+  // Vec<JoinInt64> cannot be iterated (a handle is move-only, and iteration copies),
+  // so the handles are removed from the vector one at a time.
+  while jobs.len() > 0 {
+    let j = jobs.remove(0);
+    bytes = bytes + concurrent::join_int64(j);
+  }
+  let par_ms = time::now_millis() - par_start;
+
+  // Reassemble the parallel digest from the part files and compare it with the
+  // serial one. Equal digests are the proof that the threads hashed exactly the
+  // same files, byte for byte.
+  var lines: Vec<string> = Vec::new();
+  var part_files: Vec<string> = Vec::new();
+  match fs::list_dir("parts") {
+    Ok(names) => { part_files = collections::sort_string(names); }
+    Err(e) => { io::eprint_line("parallel: " + e.code + ": " + e.message); return 1; }
+  }
+  var read_files: int64 = 0;
+  for name in &part_files {
+    match fs::read_text(fs::join("parts", name)) {
+      Ok(text) => {
+        for l in string::lines(text) {
+          if l != "" { lines.push(l); }
+        }
+      }
+      Err(e) => { io::eprint_line("parallel: " + e.code + ": " + e.message); return 1; }
+    }
+  }
+  let ordered = collections::sort_string(lines);
+  var text = "";
+  for l in &ordered { text = text + l + "\n"; }
+  read_files = ordered.len() as int64;
+  let par_digest = crypto::to_hex(crypto::sha256(crypto::utf8(text)));
+
+  print("files        " + to_string(serial.files));
+  print("bytes        " + to_string(serial.bytes));
+  print("workers      " + to_string(workers));
+  print("serial       " + to_string(serial_ms) + " ms");
+  print("parallel     " + to_string(par_ms) + " ms");
+  print("serial sha   " + serial.digest);
+  print("parallel sha " + par_digest);
+  if serial.digest == par_digest && serial.files == read_files {
+    print("match        yes");
+  } else {
+    print("match        NO");
+    return 1;
+  }
+  return 0;
+}
+
+fn cmd_counter(args: &Vec<string>) -> int64 {
+  let workers = int_flag(args, "workers", 4);
+  let cell = concurrent::atomic_int64(0);
+  var jobs: Vec<JoinInt64> = Vec::new();
+  var i: int64 = 0;
+  while i < workers {
+    jobs.push(concurrent::spawn_atomic_int64(add_many, concurrent::clone_atomic(&cell)));
+    i += 1;
+  }
+  while jobs.len() > 0 {
+    let j = jobs.remove(0);
+    concurrent::join_int64(j);
+  }
+  let total = concurrent::atomic_load(&cell);
+  let want = workers * 50000;
+  print("workers      " + to_string(workers));
+  print("increments   " + to_string(total));
+  print("expected     " + to_string(want));
+  if total == want { print("match        yes"); return 0; }
+  print("match        NO");
+  return 1;
+}
+
+fn cmd_pipeline(args: &Vec<string>) -> int64 {
+  let (tx, rx) = concurrent::channel_string(64);
+  let job = concurrent::spawn_sender_string(produce, tx);
+  var got: int64 = 0;
+  var chars: int64 = 0;
+  var last = "";
+  // recv_string blocks, and try_recv_string traps on disconnect instead of returning
+  // none, so the consumer receives exactly the number of items the producer sends.
+  while got < 1000 {
+    let item = concurrent::recv_string(&rx);
+    got = got + 1;
+    chars = chars + string::char_len(item) as int64;
+    last = item;
+  }
+  concurrent::join_int64(job);
+  concurrent::close_receiver_string(rx);
+  print("items        " + to_string(got));
+  print("chars        " + to_string(chars));
+  print("last         " + last);
+  if got == 1000 { return 0; }
+  return 1;
+}

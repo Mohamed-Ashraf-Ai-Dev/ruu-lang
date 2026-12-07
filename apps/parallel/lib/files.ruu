@@ -1,0 +1,73 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Finding the files to hash, splitting the work, and the serial reference pass.
+
+pub fn list_files(root: string) -> Result<Vec<string>> {
+  var out: Vec<string> = Vec::new();
+  collect(root, "", &mut out)?;
+  return Result::Ok(collections::sort_string(out));
+}
+
+fn collect(dir: string, prefix: string, out: &mut Vec<string>) -> Result<bool> {
+  let names = fs::list_dir(dir)?;
+  for name in &names {
+    var rel = name;
+    if prefix != "" { rel = fs::join(prefix, name); }
+    let full = fs::join(dir, name);
+    if fs::is_dir(full) {
+      collect(full, rel, out)?;
+    } else if fs::is_file(full) {
+      out.push(rel);
+    }
+  }
+  return Result::Ok(true);
+}
+
+// Split the paths into `n` chunks, each a string of newline-separated paths with
+// the chunk's own index on the first line. That first line is how a worker knows
+// which part file is its own: a worker gets one string and returns one int64, so
+// the index has to travel inside the payload.
+pub fn chunks(paths: &Vec<string>, n: uint64) -> Vec<string> {
+  var out: Vec<string> = Vec::new();
+  if n == 0 { return out; }
+  var i: uint64 = 0;
+  while i < n {
+    var body = to_string(i) + "\n";
+    var at: uint64 = i;
+    while at < paths.len() {
+      body = body + paths[at] + "\n";
+      at += n;
+    }
+    out.push(body);
+    i += 1;
+  }
+  return out;
+}
+
+pub fn digest_of(path: string) -> Result<string> {
+  let content = fs::read_bytes(path)?;
+  return Result::Ok(crypto::to_hex(crypto::sha256(content)));
+}
+
+pub struct Pass {
+  pub files: int64,
+  pub bytes: int64,
+  pub digest: string,
+}
+
+// The serial reference: hash every file on one thread, in sorted order, and fold
+// the (path, digest) pairs into one digest.
+pub fn serial(root: string) -> Result<Pass> {
+  let paths = list_files(root)?;
+  var lines: Vec<string> = Vec::new();
+  var bytes: int64 = 0;
+  for p in &paths {
+    let full = fs::join(root, p);
+    let digest = digest_of(full)?;
+    bytes = bytes + core::unwrap_or(fs::size(full), 0 as uint64) as int64;
+    lines.push(digest + "  " + full);
+  }
+  let ordered = collections::sort_string(lines);
+  var text = "";
+  for l in &ordered { text = text + l + "\n"; }
+  return Result::Ok(Pass { files: paths.len() as int64, bytes: bytes, digest: crypto::to_hex(crypto::sha256(crypto::utf8(text))) });
+}

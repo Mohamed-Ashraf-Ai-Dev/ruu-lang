@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// `ruu test apps/parallel/tests.ruu` - the work split, which is the part that can be
+// checked without threads.
+import lib.files;
+
+fn test_chunks_cover_every_path_once() {
+  var paths: Vec<string> = Vec::new();
+  var i: int64 = 0;
+  while i < 7 { paths.push("f" + to_string(i)); i += 1; }
+  let plan = files::chunks(&paths, 3);
+  assert plan.len() == 3, to_string(plan.len());
+  var seen: Vec<string> = Vec::new();
+  for chunk in &plan {
+    let lines = string::lines(chunk);
+    // line 0 is the part number, the rest are paths
+    var k: uint64 = 1;
+    while k < lines.len() {
+      seen.push(lines[k]);
+      k += 1;
+    }
+  }
+  assert seen.len() == 7, to_string(seen.len());
+  let ordered = collections::sort_string(seen);
+  var i2: uint64 = 0;
+  while i2 < 7 {
+    assert ordered[i2] == "f" + to_string(i2 as int64), ordered[i2];
+    i2 += 1;
+  }
+}
+
+fn test_each_chunk_starts_with_its_own_index() {
+  var paths: Vec<string> = Vec::new();
+  paths.push("a");
+  paths.push("b");
+  let plan = files::chunks(&paths, 2);
+  assert string::starts_with(plan[0], "0\n"), plan[0];
+  assert string::starts_with(plan[1], "1\n"), plan[1];
+}
