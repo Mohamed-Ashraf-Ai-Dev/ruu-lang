@@ -398,9 +398,15 @@ for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/devi
   # Every line carries the wall clock. The step lines had no time in them at all, so run
   # 47598421268's log could not be lined up against the logcat it was being read with; the device
   # and this runner share a clock, so the two now interleave.
+  # 600 s for a script, as before. The camera loop is the one that is long on purpose: 20 rounds of 60
+  # closes took about 27-32 s a round in run 47780058849 (about 10.5 min for 20), so it gets 1500 s,
+  # and its own budget (1000 s) stops it starting a round it cannot finish. The job limit is 30 min and
+  # the other two scripts plus boot took about 8 min in that run.
+  script_limit=600
+  case "$s" in *device-tests-camera-loop.sh) script_limit=1500 ;; esac
   PACKAGE="$script_pkg" OUT="$out" ADB="$adb" ONLY="$only" RUU_DEVICE_TRACE=1 \
     RUU_DEVICE_PACKAGE="$script_pkg" RUU_DEVICE_APK="$script_apk" RUU_DEVICE_OUT="$out" \
-    timeout 600 bash "$s" 2>&1 \
+    timeout "$script_limit" bash "$s" 2>&1 \
     | while IFS= read -r line || [ -n "$line" ]; do printf '%(%H:%M:%S)T %s\n' -1 "$line"; done \
     > "$out/$(basename "$s" .sh).log"
   rc=${PIPESTATUS[0]}

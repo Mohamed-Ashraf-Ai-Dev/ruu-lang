@@ -9,6 +9,7 @@
 //
 // One marker goes out before each iteration and one line after each of its calls, numbered and
 // naming the timing, so a crash at iteration 37 says which timing it was and what it had done:
+//   camera-loop: version 3 iters=60                     (first line of every round)
 //   camera-loop: start iter=37 timing=delay30
 //   camera-loop: open iter=37 timing=delay30 ok <reply> | FAIL <reason>
 //   camera-loop: close iter=37 timing=delay30 ok <reply> | FAIL <reason>
@@ -34,6 +35,7 @@ fn timing_name(i: int64) -> string {
 
 fn main() {
   let iters: int64 = 60;
+  say("camera-loop: version 3 iters={iters}");
   var opened: int64 = 0;
   var closed: int64 = 0;
   var i: int64 = 0;

@@ -18,8 +18,8 @@ test.after(() => rmSync(dir, { recursive: true, force: true }));
 const TIMINGS = ['immediate', 'after-frame', 'delay30', 'delay400'];
 const timing = (i) => TIMINGS[i % 4];
 
-function lines({ upTo = 60, openFail = false, dieAt = null, closeFailAt = null, aliveAt = [] }) {
-  const out = [];
+function lines({ upTo = 60, openFail = false, dieAt = null, closeFailAt = null, aliveAt = [], noVersion = false }) {
+  const out = noVersion ? [] : ['12-07 07:19:00.000 I/ruu(9450): camera-loop: version 3 iters=60'];
   for (let i = 0; i < upTo; i++) {
     const t = timing(i);
     out.push(`12-07 07:19:00.000 I/ruu(9450): camera-loop: start iter=${i} timing=${t}`);
@@ -142,4 +142,24 @@ test('a death at the close of iter 0 is booked to iter 0 immediate, not to the i
   assert.match(r.out, /timing=immediate started=2 clean=0 process_died_in=2/);
   assert.match(r.out, /timing=after-frame started=0 clean=0 process_died_in=0/);
   assert.doesNotMatch(r.out, /^PASS: round 1 iter 0/m);
+});
+
+test('a log with no loop version line is a FAIL, and a version line is echoed per round', () => {
+  const ok = [...lines({}), '12-07 07:19:30.000 I/ruu(9450): camera-loop: done iters=60 opened=60 closed=60'];
+  const r1 = run({ body: ok, alive: true });
+  assert.match(r1.out, /round 1: loop version 3 iters=60/);
+  const old = [...lines({ noVersion: true }), '12-07 07:19:30.000 I/ruu(9450): camera-loop: done iters=60 opened=60 closed=60'];
+  const r2 = run({ body: old, alive: true });
+  assert.equal(r2.status, 1, r2.out);
+  assert.match(r2.out, /^FAIL: round 1: no 'camera-loop: version' line/m);
+});
+
+test('the runner gives the camera loop a longer limit than 600 s, so 20 rounds are not cut off', () => {
+  const ci = readFileSync(join(root, 'tools/ci-device-run.sh'), 'utf8');
+  assert.match(ci, /script_limit=600/);
+  assert.match(ci, /\*device-tests-camera-loop\.sh\) script_limit=1500/);
+  assert.match(ci, /timeout "\$script_limit" bash "\$s"/);
+  const sh = readFileSync(SCRIPT, 'utf8');
+  assert.match(sh, /RUU_CAMERA_ROUNDS:-20/);
+  assert.match(sh, /RUU_CAMERA_BUDGET_S:-1000/);
 });

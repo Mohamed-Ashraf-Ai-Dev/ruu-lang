@@ -30,8 +30,8 @@ EXPECT_PKG="dev.ruu.cameraloop"
 PKG="${RUU_DEVICE_PACKAGE:-${RUU_PACKAGE:-${PACKAGE:-$EXPECT_PKG}}}"
 APK_IN="${RUU_DEVICE_APK:-${RUU_APK:-}}"
 ACTIVITY="${RUU_ACTIVITY:-dev.ruu.app0.MainActivity}"
-ROUNDS="${RUU_CAMERA_ROUNDS:-3}"
-BUDGET_S="${RUU_CAMERA_BUDGET_S:-420}"
+ROUNDS="${RUU_CAMERA_ROUNDS:-20}"
+BUDGET_S="${RUU_CAMERA_BUDGET_S:-1000}"
 ROUND_S="${RUU_CAMERA_ROUND_S:-150}"
 ITERS=60
 if [ -n "${SHOTS_DIR:-}" ]; then SHOTS="$SHOTS_DIR"
@@ -94,6 +94,7 @@ while [ "$round" -le "$ROUNDS" ]; do
   "$ADB" logcat -v time > "$RLOG" 2>&1 &
   lpid=$!
   sleep 1
+  say "== round $round of $ROUNDS (budget ${BUDGET_S}s, $((SECONDS - T0))s used)"
   "$ADB" shell am start -n "$PKG/$ACTIVITY" --es ruu_mode program >>"$LOG" 2>&1
   ROUNDS_RUN=$((ROUNDS_RUN + 1))
   waited=0; done_line=""; died=""; crashed=0
@@ -106,6 +107,15 @@ while [ "$round" -le "$ROUNDS" ]; do
   sleep 1
   kill "$lpid" >/dev/null 2>&1 || true
   wait "$lpid" 2>/dev/null || true
+
+  # Which loop produced this log. A log from an older binary is a confound (the loop is built from
+  # source by the job, and a stale one has different lines), so a missing version line is a FAIL.
+  loop_ver=$(grep -a -o 'camera-loop: version [0-9]* iters=[0-9]*' "$RLOG" | head -1)
+  if [ -n "$loop_ver" ]; then
+    say "round $round: loop ${loop_ver#camera-loop: }"
+  else
+    fail "round $round: no 'camera-loop: version' line in the program's output, so this log cannot be tied to a loop build (rebuild examples/camera-loop; logcat in $RLOG)"
+  fi
 
   # Which iteration the process died in. The last marker STARTED is not it: the signal can land in the
   # close of iteration N a millisecond before iteration N+1 prints its start line. Run 47779697399:
