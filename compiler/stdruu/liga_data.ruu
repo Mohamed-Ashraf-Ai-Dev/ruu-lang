@@ -3,7 +3,7 @@
 // Sorted records of big-endian uint16 x4: c1, c2, c3 (0 for a pair), ligature glyph id.
 fn chunks() -> Vec<string> {
   var v: Vec<string> = Vec::new();
-  v.push("AGYAYgAAEDwAZgBmAAAQNwBmAGYAYhA9AGYAZgBoEEEAZgBmAGkQOQBmAGYAahBDAGYAZgBrED8AZgBmAGwQOwBmAGgAABBAAGYAaQAAEDgAZgBqAAAQQgBmAGsAABA+AGYAbAAAEDo=");
+  v.push("AGYAYgAAFKAAZgBmAAAUmwBmAGYAYhShAGYAZgBoFKUAZgBmAGkUnQBmAGYAahSnAGYAZgBrFKMAZgBmAGwUnwBmAGgAABSkAGYAaQAAFJwAZgBqAAAUpgBmAGsAABSiAGYAbAAAFJ4=");
   return v;
 }
 

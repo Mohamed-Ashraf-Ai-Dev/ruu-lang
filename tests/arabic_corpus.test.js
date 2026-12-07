@@ -16,7 +16,12 @@ import { spawnSync } from 'node:child_process';
 //   - the count against corpus_data.ruu itself, so it cannot drift with the baseline;
 //   - the shaped lines against a pinned sha, so a change to shaping shows up here instead of in
 //     a commit message. The baseline is the shaped lines with the count line stripped.
-const GOLDEN_SHA256 = '2584854e92991825fdb463ad43a76cf5aff9bee7394c75ad45e12ddd23916038';
+// The baseline moved with the full-Arabic font: the shipped subset is now the --font-full build,
+// whose glyph ids follow the full Amiri order, so every shaped line carries different gids for the
+// same shapes. Verified against HarfBuzz before the move: tests/arabic_hb/hb_reference_64px.txt was
+// regenerated from the same font (0 of 360 strings differ in glyph ids or positions) and
+// tests/shape_corpus.test.js matches HarfBuzz on js, wasm and llvm for all 360 strings.
+const GOLDEN_SHA256 = '87bb9a596117601e9f0e3c228fefc9a5a6ade208b7373eb458586af5c6933a8b';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
