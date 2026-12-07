@@ -3069,6 +3069,33 @@ const fsNatives = {
       return { $vec: names };
     });
   }),
+  // Inside the root, for the reason std/filesystem.js gives: one rule, no capability.
+  'fs::temp_dir': safeNative(() => attempt('.ruu-tmp', () => {
+    const dir = fullPath('.ruu-tmp');
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  })),
+  'fs::temp_file': safeNative((prefix) => {
+    if (typeof prefix !== 'string') throw new BadArg('std::bad_arg', 'prefix must be a string');
+    if (prefix.length === 0) throw new BadArg('std::bad_arg', 'prefix must not be empty');
+    if (prefix === '.' || prefix === '..' || prefix.includes('/') || prefix.includes('\\') || prefix.includes('\0')) {
+      throw new BadArg('std::bad_arg', 'prefix must be a plain file name, with no slash');
+    }
+    return attempt(prefix, () => {
+      const dir = fullPath('.ruu-tmp');
+      mkdirSync(dir, { recursive: true });
+      for (let n = 0; n < 1000; n++) {
+        const cand = `${dir}/${prefix}-${n}.tmp`;
+        try {
+          writeFileSync(cand, '', { flag: 'wx' });
+          return cand;
+        } catch (e) {
+          if (!e || e.code !== 'EEXIST') throw e;
+        }
+      }
+      throw new Error('no free temp name for this prefix');
+    });
+  }),
   'fs::create_dir': safeNative((p) => {
     const path = fullPath(p);
     return attempt(p, () => { mkdirSync(path); return undefined; });

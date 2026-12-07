@@ -136,7 +136,7 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
-function. 372 functions in total across 21 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 19,
+function. 374 functions in total across 21 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 21,
 img 8, io 7, json 23, math 41, net 17, os 9, path 9, process 2, rand 6, reflect 2, sql 24, string 45, testing 11,
 text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
@@ -432,6 +432,21 @@ altered string is the one thing a language that promises exact values must not r
 `fs::read_bytes` when you want the bytes whatever they are. A program built with the js
 backend carries the same rule, and carries its root with it: the artifact writes to the
 directory the source file was in, not to wherever it happens to be run from.
+
+`fs::temp_dir()` gives the path of the temp directory as `Result<string>`, creating it on first
+use, and `fs::temp_file(prefix)` creates a new empty file there and returns its path. Both live
+inside the sandbox root, at `<root>/.ruu-tmp`, not in the operating system's temp directory: a
+path inside the root reaches nothing outside it, so the confinement that already stops `..`
+covers them and no capability is needed, which keeps one rule for the whole namespace instead of
+two for one helper. On Android the root is the app's own files directory, so this is app-private
+storage with no new permission and no external storage. `temp_file` makes `<prefix>-<n>.tmp` for
+the first `n` that is free, created exclusively, so two runs cannot take the same name; the
+prefix must be a plain file name (`std::bad_arg` otherwise, no slash). The program removes what
+it creates: nothing is deleted behind a program's back, at exit or otherwise, because an exit
+hook that removes a file the program still holds a path to is worse than a documented leak.
+`tests/fs_temp.test.js` asserts both sides on all four backends: the directory is where this
+paragraph says it is and a file written there reads back, a path built out of it is
+`fs::outside_root`, and the files are still on disk after the process exits.
 
 `fs::read_range(path, offset, len)` reads a window instead of the whole file: at most `len` bytes
 starting at `offset`. A window that runs past the end returns the bytes that are there, never an

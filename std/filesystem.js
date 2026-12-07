@@ -186,6 +186,45 @@ export function register(reg) {
       return { $vec: names };
     });
   }));
+  // The temp directory lives inside the root, not in the operating system's temp dir: it reaches
+  // nothing outside the root, so the confinement above already covers it and no capability is
+  // needed, which keeps one rule instead of two for one helper. On Android the root is the app's
+  // own files directory, so this is app-private storage with no new permission.
+  const TEMP = '.ruu-tmp';
+  const tempDir = () => {
+    const dir = full(TEMP);
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  };
+  const checkPrefix = (p) => {
+    if (typeof p !== 'string') throw new BadArg('std::bad_arg', 'prefix must be a string');
+    if (p.length === 0) throw new BadArg('std::bad_arg', 'prefix must not be empty');
+    if (p === '.' || p === '..' || p.includes('/') || p.includes('\\') || p.includes('\0')) {
+      throw new BadArg('std::bad_arg', 'prefix must be a plain file name, with no slash');
+    }
+    return p;
+  };
+  reg.define('fs::temp_dir', 0, safe(() => attempt(TEMP, () => tempDir())));
+  // A new empty file named <prefix>-<n>.tmp for the first n that is free, created exclusively so
+  // two runs cannot take the same name. The program removes it: nothing is deleted behind a
+  // program's back, because an exit hook that removes a file it still holds a path to is worse
+  // than a documented leak.
+  reg.define('fs::temp_file', 1, safe((prefix) => {
+    const p = checkPrefix(prefix);
+    return attempt(p, () => {
+      const dir = tempDir();
+      for (let n = 0; n < 1000; n++) {
+        const cand = `${dir}/${p}-${n}.tmp`;
+        try {
+          writeFileSync(cand, '', { flag: 'wx' });
+          return cand;
+        } catch (e) {
+          if (!e || e.code !== 'EEXIST') throw e;
+        }
+      }
+      throw new Error('no free temp name for this prefix');
+    });
+  }));
   reg.define('fs::create_dir', 1, safe((p) => {
     const path = full(p);
     return attempt(p, () => { mkdirSync(path); return undefined; });

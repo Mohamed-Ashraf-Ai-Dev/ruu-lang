@@ -1610,6 +1610,8 @@ const STD_NATIVES = {
   'fs::is_dir': { c: 'ruu_std_fs_is_dir', args: ['ptr'], ret: 'bool' },
   'fs::size': { c: 'ruu_std_fs_size', args: ['ptr'], ret: 'ptr' },
   'fs::list_dir': { c: 'ruu_std_fs_list_dir', args: ['ptr'], ret: 'ptr' },
+  'fs::temp_dir': { c: 'ruu_std_fs_temp_dir', args: [], ret: 'ptr' },
+  'fs::temp_file': { c: 'ruu_std_fs_temp_file', args: ['ptr'], ret: 'ptr' },
   'fs::create_dir': { c: 'ruu_std_fs_create_dir', args: ['ptr'], ret: 'ptr' },
   'fs::create_dir_all': { c: 'ruu_std_fs_create_dir_all', args: ['ptr'], ret: 'ptr' },
   'fs::remove_file': { c: 'ruu_std_fs_remove_file', args: ['ptr'], ret: 'ptr' },
@@ -18722,6 +18724,57 @@ char* ruu_std_fs_list_dir(const char* p) {
   closedir(d);
   return std_ok_ptr(ruu_std_vec_sort_string(v));
 #endif
+}
+// The temp directory, inside the root: fs_abs resolves it the same way every other path is
+// resolved, so the confinement covers it and no capability is involved. Created on first use.
+static char* fs_temp_dir_abs(char** err) {
+  char* a = fs_abs(".ruu-tmp", err);
+  if (!a) return NULL;
+  if (fs_mkdir1(a) != 0 && errno != EEXIST) {
+    int en = errno;
+    free(a);
+    *err = fs_errno(en, ".ruu-tmp");
+    return NULL;
+  }
+  return a;
+}
+char* ruu_std_fs_temp_dir(void) {
+  char* err = NULL;
+  char* a = fs_temp_dir_abs(&err);
+  if (!a) return err;
+  char* out = std_ok_ptr(dup_range(a, strlen(a)));
+  free(a);
+  return out;
+}
+#if !defined(O_EXCL) && !defined(_WIN32)
+#define O_EXCL 0200 // the freestanding declaration block has no fcntl.h to ask
+#endif
+char* ruu_std_fs_temp_file(const char* prefix) {
+  if (!prefix || !prefix[0]) return std_err("std::bad_arg", "prefix must not be empty");
+  if (strchr(prefix, '/') || strchr(prefix, '\\') || strcmp(prefix, ".") == 0 || strcmp(prefix, "..") == 0) {
+    return std_err("std::bad_arg", "prefix must be a plain file name, with no slash");
+  }
+  char* err = NULL;
+  char* dir = fs_temp_dir_abs(&err);
+  if (!dir) return err;
+  for (int n = 0; n < 1000; n++) {
+    char name[1400];
+    snprintf(name, sizeof name, "%s/%s-%d.tmp", dir, prefix, n);
+    int fd = fs_open_flags(name, O_WRONLY | O_CREAT | O_EXCL | O_BINARY);
+    if (fd >= 0) {
+      close(fd);
+      char* out = std_ok_ptr(dup_range(name, strlen(name)));
+      free(dir);
+      return out;
+    }
+    if (errno != EEXIST) {
+      int en = errno;
+      free(dir);
+      return fs_errno(en, prefix);
+    }
+  }
+  free(dir);
+  return std_err("fs::io", "no free temp name for this prefix");
 }
 char* ruu_std_fs_create_dir(const char* p) {
   char* err = NULL; char* a = fs_abs(p, &err);
