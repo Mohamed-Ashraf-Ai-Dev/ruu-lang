@@ -103,9 +103,12 @@ test('a returned string is freed by the consumer that drops it, and only where t
     // changed. The shapes that must NOT free are pinned in tests/string_passthrough.test.js - a local
     // passed through, a global store, a captured parameter, a mixed arm and a call cycle.
     argument_to_a_call: { blocks: 0, bytes: 0 },
-    // The field store is the consumer-side todo: the 32 B is the returned buffer and the 16 B is the
-    // struct block, which stops being freed once a field is assigned.
-    struct_field_store: { blocks: 2, bytes: 48 },
+    // A field the block itself filled (`b.s = make()`): the 32 B returned buffer and the 16 B struct
+    // block, both freed at the block's end. This row was 2.00 / 48.00 while an assignment to a field
+    // of an owning type vetoed the struct's free and the exit-free list was built from the literal's
+    // fields. The rule that fixed it is one predicate asked by both sides (assignedOwnedStringField),
+    // and the shapes it refuses are measured in tests/struct_field_store.test.js.
+    struct_field_store: { blocks: 0, bytes: 0 },
     // The proof answers no for a mixed body and for a cycle, so the callee's own block leaks: 2 B
     // is to_string's "1" and "7", and the row is the price of never freeing a borrowed pointer.
     mixed_arm: { blocks: 1, bytes: 2 },
