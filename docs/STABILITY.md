@@ -242,3 +242,10 @@ the two. A doc example that stops compiling, or prints something else, fails the
 What the numbers do not cover is as important as what they do: a run on one Linux x86_64
 machine with node 22.23.5 and zig 0.17.1 says nothing about macOS, Windows, a real phone,
 Firefox or Safari.
+
+One gate is toolchain-dependent in a way worth stating. `tests/arabic_hb.test.js` throws at load
+when `$RUU_ZIG` is unset ("arabic shaping needs RUU_ZIG (the zig compiler); it is unset") and counts
+as one failed test, while `tests/fontdraw_atlas.test.js` prints `ok ... # SKIP Zig unavailable`. With
+zig 0.17.1 the pair passes, 3 of 3, and arabic_hb reports "positions: 0 of 360 strings differ, 0
+glyph positions outside 0.5 px". A run without zig therefore shows one failure and one skip, not two
+passes, and any shaping claim has to say which run it came from.
