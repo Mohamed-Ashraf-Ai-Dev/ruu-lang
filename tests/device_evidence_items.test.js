@@ -18,3 +18,13 @@ test('the ptouch probe writes to the node, not through the framework', () => {
   assert.match(s, /sendevent "\$node" 0 0 0/);
   assert.doesNotMatch(s, /input tap \$\(\(sw \/ 2\)\)/);
 });
+test('the denial stage checks for a dead process with program_died', () => {
+  assert.match(s, /program_died "\$OUT\/denial-steps\.txt"/);
+});
+test('a gps miss after a fix was sent is red, never unproven', () => {
+  assert.doesNotMatch(s, /unproven "ruu_side: gps \(/);
+  assert.match(s, /loc watch: \$w/);
+});
+test('the ptouch probe says it proves the capture pipe only', () => {
+  assert.match(s, /CAPTURE PIPE only/);
+});

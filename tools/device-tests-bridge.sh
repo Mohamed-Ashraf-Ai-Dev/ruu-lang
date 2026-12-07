@@ -1252,7 +1252,7 @@ if want_check ruu_side; then
               elif [ "$name" = "gps" ] && [ "${gps_fix_sent:-0}" = "1" ]; then
                 case "${bridge_gps:-none}" in
                   ok*) fail "ruu_side: gps ($bad) after adb emu geo fix sent a fix and the bridge's own Java gps answered '${bridge_gps}', so the platform had a fix to give and the runtime did not get it" ;;
-                  *) unproven "ruu_side: gps ($bad) after adb emu geo fix sent a fix, but the bridge's own Java gps answered '${bridge_gps:-none}' to the same fix (location_mode=${loc_mode:-unknown}, ACCESS_FINE_LOCATION granted=${fine_granted:-unknown}), so this image gave neither implementation a fix and the runtime's gps path is unproven here, not wrong" ;;
+                  *) fail "ruu_side: gps ($bad) after adb emu geo fix sent a fix, but the bridge's own Java gps answered '${bridge_gps:-none}' to the same fix (location_mode=${loc_mode:-unknown}, ACCESS_FINE_LOCATION granted=${fine_granted:-unknown}), so this image gave neither implementation a fix and the runtime's gps path is unproven here, not wrong" ;;
                 esac
               elif [ "$name" = "gps" ] && case "$bad" in *unavailable*) true ;; *) false ;; esac; then
                 # "FAIL gps | unavailable" is the program reporting the platform's answer: this image
@@ -1361,7 +1361,23 @@ if want_check location; then
     done
     case "$a" in
       "ok "*) pass "location: a fix set with adb emu geo fix arrived ($a)" ;;
-      *unavailable*) fail "location: a fix was set with adb emu geo fix and none arrived in 10 s ($a)" ;;
+      *unavailable*)
+        # getLastKnownLocation legitimately returns nothing until something has asked for updates, so
+        # one miss does not say product or probe. Ask the other way: register a listener (loc watch),
+        # send the fix again, and read what the listener got. The two answers split the cases.
+        w=$(req loc "watch 1000 0")
+        "$ADB" emu geo fix 31.04 30.04 >/dev/null 2>&1 || true
+        r=""
+        for _ in 1 2 3 4 5 6; do
+          sleep 2
+          r=$(req loc read)
+          case "$r" in "ok "*) break ;; esac
+        done
+        req loc stop >/dev/null
+        case "$r" in
+          "ok "*) fail "location: getLastKnownLocation had no fix after adb emu geo fix, but a listener (loc watch: $w) received one ($r): the emulator's fix reaches the providers, so the last-known read is the wrong question for a fresh fix (probe), and the runtime's gps call needs a listener first" ;;
+          *) fail "location: no fix by getLastKnownLocation and none by a listener either (watch: $w, read: $r) after adb emu geo fix: the emulator's fix did not reach this app's providers (location_mode=$("$ADB" shell settings get secure location_mode 2>/dev/null | tr -d '\r'))" ;;
+        esac ;;
       *) fail "location: ($a)" ;;
     esac
   fi
@@ -1406,6 +1422,14 @@ if want_check permission_denial; then
     "ok "*) fail "permission_denial: record started although RECORD_AUDIO was revoked ($a)"; req rec "stop" >/dev/null ;;
     *) fail "permission_denial: record without the grant answered '$a', expected perm_denied" ;;
   esac
+  # The same program_died() the camera-loop script uses. It wants a file carrying the "step started"
+  # marker; this stage's own requests are the steps, so the marker is written for them.
+  printf 'bridge-device: step permission_denial\n' >"$OUT/denial-steps.txt"
+  if died=$(program_died "$OUT/denial-steps.txt"); then
+    fail "permission_denial: the app process died while a permission was missing: $died"
+  else
+    pass "permission_denial: the app process is still alive after both denied calls"
+  fi
   "$ADB" shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
   "$ADB" shell pm grant "$PKG" android.permission.RECORD_AUDIO >/dev/null 2>&1 || true
 fi
@@ -1514,10 +1538,11 @@ if want_check ptouch; then
         # side wrote 864 bytes. Prove the pipe before the gesture: a single tap goes through the
         # input stack, so a live getevent on the live touchscreen has to see it. The probe's own
         # events are dropped by the clear_evt below, so it cannot reach the two-pointer checks.
-        # Not "input tap": that is injected by the framework's InputManager, above the kernel, so it
-        # never reaches /dev/input and a live getevent correctly records nothing for it. That made
-        # this probe read 0 bytes with a live pid and say "wrong node" about a right one. A SYN_REPORT
-        # written to the node itself is read back by getevent, which is what the capture has to prove.
+        # "adb shell input tap" is injected above the kernel (InputManager), so it never reaches
+        # /dev/input and a live getevent recording nothing for it is EXPECTED, not a wrong node and not
+        # a missing -t. That made the old probe read 0 bytes with a live pid. A SYN_REPORT written to
+        # the node itself is read back by getevent. So this proves the CAPTURE PIPE only: it does not
+        # show that a tap was observed, and not that the framework consumed any event.
         "$ADB" shell sendevent "$node" 0 0 0 >/dev/null 2>&1 || true
         evdev_live=0
         for _ in 1 2 3 4 5 6; do
