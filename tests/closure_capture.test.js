@@ -73,6 +73,65 @@ fn main() {
 // 10,000 iterations of 3, plus make(5) = 7, plus the struct field = 2, plus 1 + 2 = 3.
 const want = 'acc 30012\nbad 0\n';
 
+// The cell carries an ownership record at offset 8, and a read of the captured name inside the body
+// clears it, because the body can hand the string to its caller. Two shapes pin that down, and both
+// are wrong answers rather than leaks when the clearing is missing: with it removed the second one
+// prints garbage ("kept kept ke", len 6) because the cell frees bytes the caller still holds.
+const handedOut = `fn make() -> fn() -> string {
+  var s: string = to_string(12);
+  s = s + "x";
+  let f = ||->string{return s;};
+  return f;
+}
+
+fn main() {
+  let f = make();
+  let x: string = f();
+  print("x " + x);
+  print("len " + to_string(len(x) as int64));
+  let y: string = f();
+  if x != y { print("differ"); }
+  print("done");
+}`;
+
+const keptPastTheBlock = `fn main() {
+  var kept: string = "";
+  {
+    var s: string = to_string(12);
+    s = s + "x";
+    let f = ||->string{return s;};
+    kept = f();
+  }
+  print("kept " + kept);
+  print("len " + to_string(len(kept) as int64));
+}`;
+
+for (const [label, src, want] of [
+  ['a closure handed its captured string to the caller', handedOut, 'x 12x\nlen 3\ndone\n'],
+  ['a captured string kept past the block that made it', keptPastTheBlock, 'kept 12x\nlen 3\n'],
+]) {
+  for (const backend of ['interp', 'js', 'llvm', 'wasm']) {
+    test(`${label}, on ${backend}`, { timeout: 600000 }, () => {
+      requireToolchain(backend);
+      const d = tempDir();
+      const file = join(d, 'main.ruu');
+      writeFileSync(file, src);
+      const out = join(d, 'out');
+      let r;
+      if (backend === 'interp') r = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'run', file], { encoding: 'utf8', timeout: 300000 });
+      else {
+        const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', file, `--backend=${backend}`, `--out=${out}`], { encoding: 'utf8', timeout: 300000 });
+        assert.equal(b.status, 0, `${backend} build: ${b.stdout}${b.stderr}`);
+        r = backend === 'llvm'
+          ? spawnSync(join(out, 'program'), [], { encoding: 'utf8', timeout: 300000, env: { ...process.env, MALLOC_CHECK_: '3', MALLOC_PERTURB_: '165' } })
+          : spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8', timeout: 300000 });
+      }
+      assert.equal(r.status, 0, `${backend}: ${r.stdout}${r.stderr}`);
+      assert.equal(r.stdout, want, `${backend}: ${label}`);
+    });
+  }
+}
+
 for (const backend of ['interp', 'js', 'llvm', 'wasm']) {
   test(`a capture cell outlives the frame that made it, and dies with the closure, on ${backend}`, { timeout: 600000 }, () => {
     requireToolchain(backend);
