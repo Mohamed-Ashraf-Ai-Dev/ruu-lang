@@ -5086,12 +5086,19 @@ class FnGen {
           const at = stmts.findIndex((x, j) => j < i && x.type === 'Let' && !x.pattern && x.name === c.name && x.init);
           if (at < 0) continue;
           const cap = stmts[at];
-          if (assignsName(cap.name, tail ? [rest, tail] : rest)) continue;
           if (this.borrowedLocals && this.borrowedLocals.has(cap.name)) continue;
           if (!this.promote || !this.promote.has(cap.name)) continue;
-          // A Vec capture is freed with its value only when the closure reads it through the Vec
-          // whitelist; any other capture is freed as the cell alone, which is always private.
-          if (vecOfScalar(cap.ty) && isFreshVecInit(cap.init) && onlyVecSafe(cap.name, [st.init.body])) caps.push({ name: cap.name, vec: true });
+          // The cell is the closure's own storage: it is heap-promoted for exactly that reason, and
+          // the captured local is declared in this block, so it dies here too. That makes the cell
+          // free safe even when the local is assigned after the closure is built - an assignment
+          // changes what the cell holds, not who owns the cell.
+          //
+          // What the cell holds is the other question, and it is not answered by this: a Vec
+          // capture is freed with its value only when the closure reads it through the Vec
+          // whitelist, and a string capture is freed as the cell alone, so the string leaks. The
+          // record says why: the cell has no record of whether anything else holds the string.
+          const assigned = assignsName(cap.name, tail ? [rest, tail] : rest);
+          if (!assigned && vecOfScalar(cap.ty) && isFreshVecInit(cap.init) && onlyVecSafe(cap.name, [st.init.body])) caps.push({ name: cap.name, vec: true });
           else caps.push({ name: cap.name, vec: false });
         }
         st.closureFree = { caps };
