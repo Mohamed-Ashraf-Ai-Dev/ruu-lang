@@ -7673,7 +7673,7 @@ FnGen.prototype.coreCall = function (e, name) {
   if (name === 'core::unwrap_or') {
     if (!isResultTy(a.ty)) refuse('is only in the llvm backend for a Result value');
     const fb = this.expr(e.args[1]);
-    if (isAggType(fb.ty) || (fb.ty && fb.ty.k === 'opt') || fb.lty === 'void') refuse('with an aggregate fallback is not in the llvm backend yet');
+    if ((fb.ty && fb.ty.k === 'opt') || fb.lty === 'void') refuse('with an optional or unit fallback is not in the llvm backend yet');
     const tag = this.reg();
     this.ins(`  ${tag} = load i64, ptr ${a.text}`);
     const ok = this.reg();
