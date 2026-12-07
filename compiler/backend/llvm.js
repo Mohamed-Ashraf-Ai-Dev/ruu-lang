@@ -8456,6 +8456,16 @@ FnGen.prototype.closureLit = function (e) {
     // name inside this body has to clear that record exactly like a read in the frame does: the body
     // can hand the value to its caller through a return, and nothing else would tell the cell that
     // the buffer left. A move closure's cell is its own copy, not this record.
+    //
+    // CORRECTION, 2026-12-07: a note at 5c1715f/09d411e said a move closure's cell carries no record
+    // and that a move-captured string therefore leaks. Measured on the shape that note describes -
+    // `var s = to_string(12); let f = move ||->string{ return s; }; len(f());` in a loop, host llvm,
+    // live-block counter at 2000 and 4000 iterations - it is 1 block / 4096 B at both sizes: there is
+    // no per-iteration leak, because the move cell shares the buffer with the local that still owns
+    // it. The residual that does exist is a closure bound from a block, `let f = { var s = ...; move || s }`:
+    // its environment and cells are never freed at all (4.00 blocks / 62.00 B an iteration against
+    // 3.00 / 54.00 for the same shape without `move`), so the private cell is the 8.00 B difference
+    // and the other three blocks are the environment and the captured string in both shapes.
     const outer = this.scope.get(c.name);
     const rec = (!e.isMove && outer && outer.append) ? sub.reg() : null;
     if (rec) sub.ins(`  ${rec} = getelementptr i8, ptr ${cell}, i64 8`);
