@@ -392,6 +392,31 @@ PY
 
 app_running() { "$ADB" shell pidof "$PKG" >/dev/null 2>&1; }
 
+# A launch token that cannot be forged by the instance that is on its way out. A pid alone is not
+# one: Android keeps a process it has just killed answerable for a moment, and pids are reused, so a
+# dying instance satisfies a pid check and is gone a moment later. Run 47844397692 lost `work` to
+# exactly that - `finish` closed the app, the next stage's start_app was answered by the dying pid,
+# and one second later the app answered a channel request while the check had already said "the app
+# did not start". /proc/<pid>/stat field 22 is the process start time in clock ticks, so
+# pid:starttime names one instance and only one, and a start_app can require a token it has not
+# seen before instead of a process that happens to exist.
+SEEN_EPOCHS=" "   # every pid:starttime this run has launched and accepted
+pid_epoch() { # the app's live process as "pid:starttime", or empty
+  local line pid start
+  line=$("$ADB" shell "p=\$(pidof $PKG 2>/dev/null); [ -n \"\$p\" ] && set -- \$p && cat /proc/\$1/stat 2>/dev/null" | tr -d '\r')
+  [ -n "$line" ] || return 0
+  pid=$(printf '%s\n' "$line" | awk '{print $1}')
+  start=$(printf '%s\n' "$line" | awk '{print $22}')
+  [ -n "$pid" ] && [ -n "$start" ] && printf '%s:%s\n' "$pid" "$start"
+  return 0
+}
+launch_is_new() { # launch_is_new <epoch> <epoch before the launch>: 0 when it is an unseen instance
+  [ -n "$1" ] || return 1
+  [ "$1" = "$2" ] && return 1
+  case " $SEEN_EPOCHS " in *" $1 "*) return 1 ;; esac
+  return 0
+}
+
 # Which activity Android has in front, as "package/class" or empty. A check that asserts while a
 # system dialog or another app is on top is measuring that window, not ours: the app is alive, its
 # process is up, and every assertion after it is about the wrong screen.
@@ -437,16 +462,6 @@ start_app() { # start_app [extra...]: an idle app, not program mode
   # there, having proved nothing about anything. "library" is the wrapper's own stage for loading
   # the library and running nothing, which is the idle app the service checks want.
   "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
-  # Clear the two channel files before the launch. The wrapper re-reads chan_req.txt at init and runs
-  # whatever it finds, so a request left there by an earlier lane - or by the program - is executed
-  # again by the fresh instance. Run 47630288756 lost the whole suite to exactly that: the app came
-  # back, re-ran a stale `rec` request left by the program, wedged its channel thread on the recording
-  # and never answered another request, and the trace showed chan_resp.txt frozen on that old answer
-  # while requests 103 to 116 timed out behind it. Clearing here is not a workaround for a harness
-  # problem: the wrapper's re-execution on init is a defect in its own right and is being fixed
-  # separately. This just stops a stale file from deciding what a lane tests.
-  put chan_req.txt ""
-  put chan_resp.txt ""
   # Clear the apps a previous lane left in front. The picker, Settings and Chrome's first-run wizard
   # each own a task that stays above ours, so the next lane's launch does not put our activity in
   # front and every assertion in it measures that window instead: run 47634655714 opened with
@@ -466,23 +481,41 @@ start_app() { # start_app [extra...]: an idle app, not program mode
   # wait gave up. A slow launch is not a launch that failed, so it gets one more try - but the number
   # of launches that needed it goes in the summary, because a launch that is slow every time is a
   # finding about the device, not a flake to retry away.
-  local attempt=0 i
+  local attempt=0 i ep before
   while [ "$attempt" -lt 2 ]; do
+    # Clear the two channel files here, immediately before the launch, and not earlier in the
+    # function: force-stopping the four apps below takes seconds, and a previous instance that is
+    # still dying can write chan_resp.txt in that window. The wrapper re-reads chan_req.txt at init
+    # and runs whatever it finds, so a request left by an earlier lane - or by the program - is
+    # executed again by the fresh instance. Run 47630288756 lost the whole suite to that: the app
+    # re-ran a stale `rec` request left by the program, wedged its channel thread on the recording
+    # and never answered another request, with chan_resp.txt frozen on that old answer while
+    # requests 103 to 116 timed out behind it. Clearing is not a workaround for a harness problem -
+    # the wrapper's re-execution on init is a defect in its own right and is being fixed separately
+    # - it just stops a stale file from deciding what a lane tests.
+    put chan_req.txt ""
+    put chan_resp.txt ""
+    before=$(pid_epoch)
     "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode library "$@" >/dev/null 2>&1
+    ep=""
     i=0
     while [ "$i" -lt 40 ]; do
-      app_running && break
-      sleep 0.25; i=$((i+1))
+      ep=$(pid_epoch)
+      launch_is_new "$ep" "$before" && break
+      ep=""; sleep 0.25; i=$((i+1))
     done
-    app_running && break
+    if [ -n "$ep" ]; then
+      SEEN_EPOCHS="$SEEN_EPOCHS $ep"
+      break
+    fi
     attempt=$((attempt+1))
     if [ "$attempt" -lt 2 ]; then
       SLOW_LAUNCHES=$((SLOW_LAUNCHES+1))
-      say "   note: launch attempt 1 expired at 10 s with no process for $PKG; force-stopping and starting it once more"
+      say "   note: launch attempt 1 expired at 10 s with no new process for $PKG (before: ${before:-none}); force-stopping and starting it once more"
       "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
     fi
   done
-  app_running || return 1
+  [ -n "$ep" ] || return 1
   # The process being alive is not the app being on screen: a dialog or another activity left over
   # from an earlier check can be in front, and every assertion after this one would measure it.
   local j=0
