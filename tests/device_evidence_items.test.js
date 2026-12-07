@@ -31,3 +31,7 @@ test('the ptouch probe says it proves the capture pipe only', () => {
 test('the ptouch getevent capture has a terminal, so it is not block-buffered into a 0-byte file', () => {
   assert.match(s, /shell -tt getevent -lt "\$node"/);
 });
+test('the ruu_side gps red does not offer the bridge request timeout as an explanation', () => {
+  assert.doesNotMatch(s, /gave neither implementation a fix/);
+  assert.match(s, /a timeout there is no answer, not evidence about the platform/);
+});

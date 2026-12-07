@@ -1250,10 +1250,11 @@ if want_check ruu_side; then
               elif [ "$name" = "gps" ] && [ "${gps_fix_sent:-0}" = "0" ]; then
                 fail "ruu_side: gps ($bad) because adb emu geo fix was refused, so no fix could be set; this is a red, not an unavailable"
               elif [ "$name" = "gps" ] && [ "${gps_fix_sent:-0}" = "1" ]; then
-                case "${bridge_gps:-none}" in
-                  ok*) fail "ruu_side: gps ($bad) after adb emu geo fix sent a fix and the bridge's own Java gps answered '${bridge_gps}', so the platform had a fix to give and the runtime did not get it" ;;
-                  *) fail "ruu_side: gps ($bad) after adb emu geo fix sent a fix, but the bridge's own Java gps answered '${bridge_gps:-none}' to the same fix (location_mode=${loc_mode:-unknown}, ACCESS_FINE_LOCATION granted=${fine_granted:-unknown}), so this image gave neither implementation a fix and the runtime's gps path is unproven here, not wrong" ;;
-                esac
+                # The bridge's own request (made before the program starts) is recorded, not read as a
+                # cause: a 10 s timeout means no answer arrived, and run 47779697399 does not say why
+                # (the channel file still held the previous reply). The location stage is the clean
+                # probe of the platform; this line is only the runtime's own call.
+                fail "ruu_side: gps ($bad) after adb emu geo fix was sent. The bridge's own request before the program started got '${bridge_gps:-none}' (location_mode=${loc_mode:-unknown}, ACCESS_FINE_LOCATION granted=${fine_granted:-unknown}); a timeout there is no answer, not evidence about the platform. The location stage says whether a fix reaches the providers"
               elif [ "$name" = "gps" ] && case "$bad" in *unavailable*) true ;; *) false ;; esac; then
                 # "FAIL gps | unavailable" is the program reporting the platform's answer: this image
                 # has no location fix, and the wrapper said so correctly. The call is proven - the
