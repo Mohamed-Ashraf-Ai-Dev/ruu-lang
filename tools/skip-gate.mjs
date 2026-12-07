@@ -22,7 +22,9 @@
 //
 // Node's TAP reporter prints a skipped test as `ok 12 - name # SKIP reason`, at any indent, so the
 // reason is read from there. A skip with no reason is itself an offender.
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync, accessSync, constants } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { delimiter } from 'node:path';
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -53,13 +55,129 @@ function readAllow() {
   return allow;
 }
 
-const lanes = process.argv.slice(2);
-if (!lanes.length) {
-  console.error('skip-gate: give it the TAP files to read, e.g. node tools/skip-gate.mjs /tmp/rest.tap');
-  process.exit(2);
+// ---- the allowlist proves its own entries -------------------------------------------------
+//
+// An entry promises that a capability cannot be present here. That promise decays silently: the
+// capability arrives, the skip keeps firing, and the lane keeps reading green - which is how
+// "no filesystem on wasm" outlived the wasm sandbox and "no chrome on this machine" outlived Chrome
+// being installed. So every entry carries a probe, and a probe is the attempt the reason says would
+// fail, made for real: `d8 --version`, `javac -version`, a Chrome binary on PATH. The entry stands
+// only while that attempt still fails for the stated reason, and every probe prints what it tried on
+// every run, so the proof is visible instead of implied.
+// Where a command would be found, and then an attempt to run it. spawnSync alone is not enough:
+// on a machine with an unreadable PATH directory it answers EACCES for a command that is simply not
+// there, which reads as "something is wrong" instead of "the capability is absent". So the search
+// is explicit, and a directory that could not be searched is named in the proof rather than
+// swallowed.
+function onPath(bin) {
+  const unreadable = [];
+  for (const dir of (process.env.PATH ?? '').split(delimiter).filter(Boolean)) {
+    try {
+      const p = join(dir, bin);
+      accessSync(p, constants.X_OK);
+      return { path: p, unreadable };
+    } catch (e) {
+      if (e.code === 'EACCES' && !existsSync(join(dir, bin))) unreadable.push(dir);
+    }
+  }
+  return { path: null, unreadable };
 }
 
+// The attempt the reason says would fail: run it if it is there, and say what happened either way.
+function attempt(bin, args) {
+  const { path, unreadable } = onPath(bin);
+  const note = unreadable.length ? `, ${unreadable.length} PATH dir(s) unreadable (${unreadable.join(', ')})` : '';
+  if (!path) return { ran: false, how: `${bin} not on PATH${note}` };
+  const r = spawnSync(path, args, { encoding: 'utf8' });
+  return { ran: true, how: `${path} ran (status ${r.status}${r.error ? `, ${r.error.code}` : ''})` };
+}
+
+const PROBES = {
+  // "no Android SDK here: set ANDROID_HOME to check this": the SDK dirs and the two tools it ships.
+  'android-sdk': () => {
+    const tried = [];
+    let present = false;
+    for (const v of ['ANDROID_HOME', 'ANDROID_SDK_ROOT']) {
+      const val = process.env[v];
+      if (val && existsSync(val)) { present = true; tried.push(`${v}=${val} exists`); }
+      else tried.push(`${v} ${val ? `${val} does not exist` : 'unset'}`);
+    }
+    const home = process.env.HOME ?? '';
+    for (const dir of ['/usr/local/lib/android/sdk', join(home, 'Android/Sdk'), join(home, 'Android/sdk')]) {
+      if (existsSync(dir)) { present = true; tried.push(`${dir} exists`); }
+      else tried.push(`${dir} absent`);
+    }
+    for (const bin of ['d8', 'adb']) {
+      // A command that ran and exited non-zero is not absent, it is broken, and a broken SDK is not
+      // a missing one: that has to be red here rather than excused as a skip.
+      const r = attempt(bin, ['--version']);
+      tried.push(r.how);
+      if (r.ran) present = true;
+    }
+    return { absent: !present, how: tried.join(', ') };
+  },
+  // "no Java compiler, android.jar or d8 here": the three pieces the Android dex tests need together.
+  'jdk-android-jar': () => {
+    const tried = [];
+    let present = false;
+    for (const [bin, flag] of [['javac', '-version'], ['d8', '-version']]) {
+      const r = attempt(bin, [flag]);
+      tried.push(r.how);
+      if (r.ran) present = true;
+    }
+    let jar = null;
+    for (const base of [process.env.ANDROID_HOME, process.env.ANDROID_SDK_ROOT, '/usr/local/lib/android/sdk']) {
+      if (!base) continue;
+      const platforms = join(base, 'platforms');
+      if (!existsSync(platforms)) continue;
+      for (const v of readdirSync(platforms)) {
+        if (existsSync(join(platforms, v, 'android.jar'))) { jar = join(platforms, v, 'android.jar'); break; }
+      }
+      if (jar) break;
+    }
+    if (jar) { present = true; tried.push(`${jar} exists`); }
+    else tried.push('no android.jar under any SDK platforms dir');
+    return { absent: !present, how: tried.join(', ') };
+  },
+};
+
+function checkAllowlistProbes(allow) {
+  const expired = [];
+  const unproven = [];
+  for (const [reason, entry] of allow) {
+    const id = /probe:\s*([A-Za-z0-9-]+)/.exec(entry.note ?? '')?.[1];
+    if (!id) { unproven.push({ reason, why: 'no `probe: <id>` in its note, so it cannot prove its own absence' }); continue; }
+    const probe = PROBES[id];
+    if (!probe) { unproven.push({ reason, why: `probe "${id}" is not one this gate knows (${Object.keys(PROBES).join(', ')})` }); continue; }
+    const { absent, how } = probe();
+    console.log(`skip-gate: probe ${id}: ${how} -> ${absent ? 'capability absent, entry stands' : 'CAPABILITY PRESENT'}`);
+    if (!absent) expired.push({ reason, id });
+  }
+  if (expired.length) {
+    console.error('skip-gate: these allowlist entries name a capability that is present in this environment.');
+    console.error('The skip they excuse can run here now, so the entry is a lie: delete the line and run');
+    console.error('the test on the backend it was skipping. Do not reword it - a reworded reason that is');
+    console.error('still false is the same lie with better grammar.');
+    for (const { reason, id } of expired) console.error(`  - ${reason}   (probe ${id} found the capability)`);
+  }
+  if (unproven.length) {
+    console.error('skip-gate: these allowlist entries cannot prove that the capability is absent.');
+    console.error('Every entry carries a probe, so the day the capability arrives the entry goes red instead of');
+    console.error('quietly continuing to skip.');
+    for (const { reason, why } of unproven) console.error(`  - ${reason}   (${why})`);
+  }
+  return expired.length + unproven.length;
+}
+
+const lanes = process.argv.slice(2);
+
 const allow = readAllow();
+const probeFailures = checkAllowlistProbes(allow);
+if (!lanes.length) {
+  if (probeFailures) process.exit(1);
+  console.log('skip-gate: no TAP files given, so only the allowlist probes were checked');
+  process.exit(0);
+}
 const offenders = new Map();
 const envOffenders = new Map();
 const exempted = new Set();
@@ -140,8 +258,8 @@ if (offenders.size) {
     if (where.length > 5) console.error(`      ... and ${where.length - 5} more`);
   }
 }
-if (!offenders.size && !envOffenders.size) {
-  console.log('skip-gate: every skip is accounted for in tests/skip-allowlist.txt');
+if (!offenders.size && !envOffenders.size && !probeFailures) {
+  console.log('skip-gate: every skip is accounted for in tests/skip-allowlist.txt, and every entry there proves its own absence');
   process.exit(0);
 }
 process.exit(1);

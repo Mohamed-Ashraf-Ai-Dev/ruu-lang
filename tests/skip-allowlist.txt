@@ -1,9 +1,18 @@
-# Skip reasons the skip gate allows, one per line: `<exact reason>  # <capability: the flag>`
+# Skip reasons the skip gate allows, one per line:
+#   `<exact reason>  # capability: <what it stands for>; probe: <id>[; free text]`
 #
 # Every other skip fails the lane it happened in (tools/skip-gate.mjs). Keep this file short: an
 # entry here is a promise that the capability cannot be present on a runner, not that it happens to
 # be missing today. A missing zig is NOT on this list on purpose - RUU_ZIG is exported to the test
 # lanes, so a zig-dependent skip means the export was lost, and that must be red.
+#
+# Every entry carries a probe, and the gate runs every probe on every invocation, whether or not any
+# lane skipped anything. A probe makes the attempt the reason says would fail - `d8 --version`,
+# `javac -version`, a Chrome binary on PATH - and the entry stands only while that attempt still
+# fails for the stated reason. The day the capability arrives the gate goes red and names the entry
+# to delete, so an entry cannot quietly keep skipping after the reason stopped being true: that is
+# how `no filesystem on wasm` and `no chrome on this machine` were both found dead. An entry with no
+# probe, or with a probe id the gate does not know, is a failure rather than an entry.
 #
 # In CI a reason that names an unset environment variable is a failure whatever this file says: the
 # workflow exports the variables the suite reads, so "set RUU_SHIMENV" means an export was lost, not
@@ -11,7 +20,5 @@
 # say that in the reason and mark the line `ci-exempt: <why>`; the gate prints every exemption it uses.
 #
 # The reasons below are the ones a GitHub-hosted runner genuinely cannot satisfy.
-
-no Android SDK here: set ANDROID_HOME to check this  # capability: ANDROID_HOME; local runs only, deliberately not ci-exempt: the hosted ubuntu image ships the SDK at /usr/local/lib/android/sdk with ANDROID_HOME, d8 and android.jar, so this reason in CI means the image changed
-no Java compiler, android.jar or d8 here  # capability: ANDROID_HOME plus a JDK, neither is on a hosted runner
-no chrome on this machine  # capability: a Chrome binary; the browser suites run where one is installed
+no Android SDK here: set ANDROID_HOME to check this  # capability: ANDROID_HOME; probe: android-sdk; local runs only, deliberately not ci-exempt: the hosted ubuntu image ships the SDK at /usr/local/lib/android/sdk with ANDROID_HOME, d8 and android.jar, so this reason in CI means the image changed
+no Java compiler, android.jar or d8 here  # capability: ANDROID_HOME plus a JDK, neither is on a hosted runner; probe: jdk-android-jar
