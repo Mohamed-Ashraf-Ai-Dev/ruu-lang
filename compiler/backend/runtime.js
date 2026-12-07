@@ -3004,6 +3004,27 @@ const ioNatives = {
   }),
 };
 
+// The temp directory inside the root, created on first use, with the one condition the doc states:
+// a path that exists and is not a directory is fs::not_a_dir, not a place that cannot hold a file.
+// One helper for all three temp natives, because three copies of this logic is how the js backend
+// came to answer fs::not_found from fs::temp_cleanup on a root that had not used the temp directory
+// yet while the interpreter and both native backends answered 0.
+const tempDirInsideRoot = () => {
+  const dir = fullPath('.ruu-tmp');
+  try {
+    mkdirSync(dir, { recursive: true });
+  } catch (e) {
+    if (!e || e.code !== 'EEXIST') throw e;
+  }
+  const st = lstatSync(dir);
+  if (!st.isDirectory()) {
+    const e = new Error('the temp path exists and is not a directory: .ruu-tmp');
+    e.code = 'ENOTDIR';
+    throw e;
+  }
+  return dir;
+};
+
 const fsNatives = {
   'fs::read_text': safeNative((p) => {
     const path = fullPath(p);
@@ -3102,21 +3123,7 @@ const fsNatives = {
     return attempt(p, () => readlinkSync(path));
   }),
   // Inside the root, for the reason std/filesystem.js gives: one rule, no capability.
-  'fs::temp_dir': safeNative(() => attempt('.ruu-tmp', () => {
-    const dir = fullPath('.ruu-tmp');
-    try {
-      mkdirSync(dir, { recursive: true });
-    } catch (e) {
-      if (!e || e.code !== 'EEXIST') throw e;
-    }
-    const st = lstatSync(dir);
-    if (!st.isDirectory()) {
-      const e = new Error('the temp path exists and is not a directory: .ruu-tmp');
-      e.code = 'ENOTDIR';
-      throw e;
-    }
-    return dir;
-  })),
+  'fs::temp_dir': safeNative(() => attempt('.ruu-tmp', () => tempDirInsideRoot())),
   'fs::temp_file': safeNative((prefix) => {
     if (typeof prefix !== 'string') throw new BadArg('std::bad_arg', 'prefix must be a string');
     if (prefix.length === 0) throw new BadArg('std::bad_arg', 'prefix must not be empty');
@@ -3124,18 +3131,7 @@ const fsNatives = {
       throw new BadArg('std::bad_arg', 'prefix must be a plain file name, with no slash');
     }
     return attempt(prefix, () => {
-      const dir = fullPath('.ruu-tmp');
-      try {
-        mkdirSync(dir, { recursive: true });
-      } catch (e) {
-        if (!e || e.code !== 'EEXIST') throw e;
-      }
-      const st = lstatSync(dir);
-      if (!st.isDirectory()) {
-        const e = new Error('the temp path exists and is not a directory: .ruu-tmp');
-        e.code = 'ENOTDIR';
-        throw e;
-      }
+      const dir = tempDirInsideRoot();
       for (let n = 0; n < 1000; n++) {
         const cand = `${dir}/${prefix}-${n}.tmp`;
         try {
@@ -3149,8 +3145,11 @@ const fsNatives = {
     });
   }),
   // Files and links only, for the reason std/filesystem.js gives: the helper removes what it made.
+  // It goes through the temp directory helper, so a root that has not used the temp directory yet
+  // answers 0 rather than fs::not_found: three backends already did, and a cleanup that answers a
+  // different thing on the fourth is the defect the differential sweep found.
   'fs::temp_cleanup': safeNative(() => attempt('.ruu-tmp', () => {
-    const dir = fullPath('.ruu-tmp');
+    const dir = tempDirInsideRoot();
     let removed = 0;
     for (const name of readdirSync(dir)) {
       const p = `${dir}/${name}`;

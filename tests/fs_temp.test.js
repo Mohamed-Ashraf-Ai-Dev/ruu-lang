@@ -154,3 +154,52 @@ test('the wasm build: the same, or the difference named', { skip: !haveZig && 'n
   answers(run(argv), 'wasm');
   conditions(argv, 'wasm');
 });
+
+// A root that has not used the temp directory yet. fs::temp_cleanup goes through the same temp
+// directory helper fs::temp_dir does, so on a fresh root it answers 0 rather than an error, and the
+// directory exists afterwards. Three backends already behaved this way; the js backend answered
+// fs::not_found here, which tests/std_differential.test.js found by sweeping the call on both sides.
+const BEFORE = `fn main() {
+  match fs::temp_cleanup() { Ok(n) => { print("clean " + to_string(n)); } Err(e) => { print("clean " + e.code); } }
+}
+`;
+function beforeAnswers(res, dir, where) {
+  assert.equal(res.status, 0, `${where}: ${res.stderr}`);
+  assert.equal(res.stdout.trim(), 'clean 0', `${where}: cleanup on a root that has not used the temp directory yet`);
+  assert.ok(existsSync(join(dir, '.ruu-tmp')), `${where}: cleanup goes through the temp directory helper, which creates it`);
+}
+const freshDir = () => mkdtempSync(join(root, 'fresh-'));
+const writeBefore = (d) => { const f = join(d, 'b.ruu'); writeFileSync(f, BEFORE); return f; };
+
+test('the interpreter: cleanup on an unused root answers 0, not an error', () => {
+  const d = freshDir();
+  const f = writeBefore(d);
+  beforeAnswers(run([process.execPath, BIN, 'run', f], d), d, 'interpreter');
+});
+
+test('the js backend: the same', () => {
+  const d = freshDir();
+  const f = writeBefore(d);
+  const out = join(d, 'js');
+  const b = run([process.execPath, BIN, 'build', `--out=${out}`, f], d);
+  assert.equal(b.status, 0, b.stderr);
+  beforeAnswers(run([process.execPath, join(out, 'program.mjs')], d), d, 'js');
+});
+
+test('the native build: the same', { skip: !haveZig && 'no zig to build the native backend' }, () => {
+  const d = freshDir();
+  const f = writeBefore(d);
+  const out = join(d, 'llvm');
+  const b = run([process.execPath, BIN, 'build', '--backend=llvm', `--out=${out}`, f], d);
+  assert.equal(b.status, 0, b.stderr);
+  beforeAnswers(run([join(out, 'program')], d), d, 'llvm');
+});
+
+test('the wasm build: the same', { skip: !haveZig && 'no zig to build the wasm backend' }, () => {
+  const d = freshDir();
+  const f = writeBefore(d);
+  const out = join(d, 'wasm');
+  const b = run([process.execPath, BIN, 'build', '--backend=wasm', `--out=${out}`, f], d);
+  assert.equal(b.status, 0, b.stderr);
+  beforeAnswers(run([process.execPath, join(out, 'program.mjs')], d), d, 'wasm');
+});

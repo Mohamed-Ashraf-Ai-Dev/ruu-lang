@@ -435,7 +435,11 @@ directory the source file was in, not to wherever it happens to be run from.
 
 `fs::temp_cleanup()` empties it and answers how many files it removed: files and links only,
 because a directory the program made there is the program's, and removing it would be the helper
-deleting something it did not create.
+deleting something it did not create. It goes through the same temp directory helper
+`fs::temp_dir` does, so on a root that has not used the temp directory yet it answers 0 rather than
+`fs::not_found`, and the directory exists afterwards: the js backend kept its own copy of that logic
+and was the one backend that answered an error there, which is why the three temp natives share one
+helper now.
 
 `fs::temp_dir()` gives the path of the temp directory as `Result<string>`, creating it on first
 use, and `fs::temp_file(prefix)` creates a new empty file there and returns its path. Both live
