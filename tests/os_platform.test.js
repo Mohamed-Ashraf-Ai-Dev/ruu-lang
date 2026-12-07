@@ -118,6 +118,10 @@ test('the four need no capability, and a grant changes nothing', () => {
   }
 });
 
+// The standing boundary test: this is the fixture that stops the next native from widening the
+// rule by accident. os::env is denied in the same run where os::home_dir still answers, so the
+// line between "a fact about the process" and "text someone handed the program" is measured
+// rather than asserted in prose.
 test('os::home_dir needs no env grant while os::env does', () => {
   const f = join(work, 'env.ruu');
   writeFileSync(f, ENVPROG);

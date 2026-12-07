@@ -326,11 +326,16 @@ but the Android freestanding audit has no `cpu_set_t` in its declaration block, 
 two agree is a change of its own. A wasm build answers 1: a
 module without shared memory runs on one core.
 
-None of the four needs a capability, and the reason is the same for each: they answer a fact
+The rule the four are judged by, and the next native with them: a native that answers a fact
+about the process or the machine needs no capability; a native that discloses text the program
+did not supply, or reaches outside the sandbox root, needs one. None of the four needs one, and
+the reason is the same for each: they answer a fact
 about the process or the machine, never text someone handed to the program. `os::cwd` and
 `os::home_dir` return a path, not the contents of anything, and `fs::` is confined to the
 directory `cwd` names, so a path to the home directory opens no file. `os::home_dir` reads
-exactly one well-known variable and answers one path, which is a bounded disclosure;
+exactly one well-known variable and answers one path, which is a bounded disclosure and still a real one: a program that asks learns the home path,
+and with it a username. That is a small disclosure, said plainly rather than hidden behind the
+word bounded, and it is why the answer is one variable and one path and never the table;
 `os::env`, which is gated, hands over the whole table and with it whatever secrets are in it.
 `os::cpu_count` and `os::monotonic_ms` say nothing about the person at all, the same class as
 `os::platform` and `time::now_millis`. So a program gets all four with no `--cap` at all, and
