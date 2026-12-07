@@ -6702,7 +6702,14 @@ class FnGen {
       // this the lets of an if/else or match arm were never marked, so a fresh Vec declared in a
       // branch was cloned at every by-value call and the original block was never freed.
       const mark = this.frees().length;
-      if (!b.tail) this.markFreeLets(b.stmts, null);
+      // The tail is part of the block's scope: a let declared here is still dead once the tail has
+      // run, and markFreeLets takes the tail so its read proof sees what the tail does with the
+      // name. Skipping the whole call for a block that ends in an expression is what left every
+      // struct, Vec and string declared in a block whose last statement was an `if` unfreed - the
+      // shape of `if jt.alive { let ba = w.bodies[jt.a]; if ba.sleeping ... }`, which is most of
+      // the bench's remaining per-step blocks. The free is emitted only when the tail's value is
+      // unit: a value the block produces can be the local itself, and then it outlives the block.
+      this.markFreeLets(b.stmts, b.tail ?? null);
       this.scoped(() => {
         for (const s of b.stmts) {
           if (this.terminated) break;
@@ -6710,8 +6717,9 @@ class FnGen {
         }
         // A branch block can end in a unit-typed tail (a nested block, an unsafe or atomic
         // block): it has no value anyone reads, but its effects still have to run.
-        if (b.tail && !this.terminated) this.expr(b.tail);
-        if (!b.tail) this.flushFrees(mark);
+        let tailUnit = !b.tail;
+        if (b.tail && !this.terminated) tailUnit = this.expr(b.tail).lty === 'void';
+        if (tailUnit) this.flushFrees(mark);
       });
       this.frees().length = mark;
       return;
@@ -7262,14 +7270,16 @@ FnGen.prototype.exprInner = function (e) {
     case 'Block': {
       let out = new V('void', 'void', null, null);
       const mark = this.frees().length;
-      if (!e.tail) this.markFreeLets(e.stmts, null);
+      // Same rule as branch(): a tail expression is part of the block's scope, so the lets are
+      // marked with it in view, and the free runs after a unit tail (nothing reads the value).
+      this.markFreeLets(e.stmts, e.tail ?? null);
       this.scoped(() => {
         for (const s of e.stmts) {
           if (this.terminated) break;
           this.stmt(s);
         }
         if (e.tail && !this.terminated) out = this.expr(e.tail);
-        if (!e.tail) this.flushFrees(mark);
+        if (!e.tail || out.lty === 'void') this.flushFrees(mark);
       });
       this.frees().length = mark;
       return out;
