@@ -446,6 +446,8 @@ This appendix is the authority on what ran. The body rows cite the files listed 
 
 **405 of the 405 test files ran; 0 were not run for this page.**
 
+**Every number in this appendix came from one machine: a Linux x86_64 virtual machine (kernel 7.3.4 as `uname` reports it, one Intel Xeon Platinum 8259CL core at 2.5 GHz, 2 GB of memory), run by hand for this page. It is not a CI figure and it is not a claim about the language on any other machine. A different machine can pass or fail different files, and the 100 s bound below is this machine's, which has one slow core.**
+
 How this sweep was made:
 
 - **Selection:** every `tests/**/*.test.js` file in the tree at `4d19943`, 405 files, each run on its own as `node --test` on one machine (node 22.23.5, zig 0.17.1 via `RUU_ZIG`, `RUU_SHIMENV` built from `fb/shim_env.c`, headless Chrome present).
