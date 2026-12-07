@@ -3454,7 +3454,7 @@ class Generator {
         // The same guard the Let rules use: only field reads, or passed by value to a callee
         // that drops that parameter without the read being an $owned move. Strictness here was
         // measured to leak (probe h5): inner frees the copy, nobody frees the original.
-        if (!onlyFieldReadsOrDroppedArg(this, pm.name, [f.body])) return;
+        if (!onlyFieldReadsOrDroppedArg(this, pm.name, [f.body], (cn, i) => borrowClearedAt(this, cn, i))) return;
         dropStruct.add(i);
       });
       if (dropStruct.size) {
@@ -5340,8 +5340,10 @@ class FnGen {
       // restricted to fresh Vecs bound earlier in the same block that the closure only reads
       // through the Vec whitelist, so freeing the value cannot pull memory out from under anyone.
       // A struct local built by its literal owns a fresh block; free it when only its fields are read.
-      if (st.init.type === 'StructLit' && !movedFieldLocal(this.g, this.curFn, st.name) && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, undefined, st.init.ty?.name)) {
+      const bcLet = (cn, i) => borrowClearedAt(this.g, cn, i);
+      if (st.init.type === 'StructLit' && !movedFieldLocal(this.g, this.curFn, st.name) && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, bcLet, st.init.ty?.name)) {
         st.freeStructAtEnd = true;
+        st.freeStructBorrowCleared = true;
         // The block alone is not the whole value: a field that holds a Vec owns a block and a
         // buffer of its own, and freeing only the struct leaked both on every pass.
         const scope = tail ? [rest, tail] : rest;
@@ -5352,8 +5354,9 @@ class FnGen {
       // reach it. That is the case isScalarVecAliasRead already frees for a Vec of scalars, and it
       // is the same rule; onlyFieldReadsOrDroppedArg is the refusal, so a binding that is carried
       // out of the block keeps its block.
-      if (this.isAggAliasRead(st.init) && !movedFieldLocal(this.g, this.curFn, st.name) && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, undefined, st.init.ty?.name)) {
+      if (this.isAggAliasRead(st.init) && !movedFieldLocal(this.g, this.curFn, st.name) && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, bcLet, st.init.ty?.name)) {
         st.freeStructAtEnd = true;
+        st.freeStructBorrowCleared = true;
         st.freeStructFields = ownedStructFieldFreesFromType(this.g, st.init.ty.name, st.name, tail ? [rest, tail] : rest);
       }
       // The narrow Result rule: a local bound directly to Result::Ok(...) or Result::Err(...) owns
@@ -5380,6 +5383,7 @@ class FnGen {
           'veto=' + (takeFree ? 'none' : (!proof ? 'no-fresh-return' : (movedF ? 'field-moved' : (FIELD_VETO ?? 'field-reads')))));
         if (takeFree) {
           st.freeStructAtEnd = true;
+          st.freeStructBorrowCleared = true;
           // The proof's literal fields when every return was a literal; otherwise the struct
           // definition's, which the returned-local proof has already shown are all owned.
           st.freeStructFields = proof.litFields
@@ -5778,7 +5782,7 @@ class FnGen {
           const mv = isMoveInit && this.lastClosureEnv ? this.lastClosureEnv.map((n) => { const c = s.closureFree.caps.find((x) => x.name === n); return { vec: !!(c && c.vec) }; }) : null;
           this.frees().push({ name: s.name, closure: true, moveCaps: mv });
         }
-        if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [] });
+        if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [], borrowCleared: !!s.freeStructBorrowCleared });
         if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
         // The deep free is the stronger one and must win. A Vec<Vec<...>> qualifies for both, so
         // if the shallow branch is written first it takes the free and every inner block becomes
