@@ -18,7 +18,7 @@ test.after(() => rmSync(dir, { recursive: true, force: true }));
 const TIMINGS = ['immediate', 'after-frame', 'delay30', 'delay400'];
 const timing = (i) => TIMINGS[i % 4];
 
-function lines({ upTo = 60, openFail = false, dieAt = null, closeFailAt = null }) {
+function lines({ upTo = 60, openFail = false, dieAt = null, closeFailAt = null, aliveAt = [] }) {
   const out = [];
   for (let i = 0; i < upTo; i++) {
     const t = timing(i);
@@ -27,7 +27,7 @@ function lines({ upTo = 60, openFail = false, dieAt = null, closeFailAt = null }
     out.push(`12-07 07:19:00.100 I/ruu(9450): camera-loop: open iter=${i} timing=${t} ok 320 240 90`);
     if (dieAt === i) return out;
     if (closeFailAt === i) out.push(`12-07 07:19:00.200 I/ruu(9450): camera-loop: close iter=${i} timing=${t} FAIL busy`);
-    else out.push(`12-07 07:19:00.200 I/ruu(9450): camera-loop: close iter=${i} timing=${t} ok`);
+    else out.push(`12-07 07:19:00.200 I/ruu(9450): camera-loop: close iter=${i} timing=${t} ok ${aliveAt.includes(i) ? 'closed thread_alive' : 'closed'}`);
   }
   return out;
 }
@@ -108,4 +108,21 @@ test('program_died here is the same function as the bridge script\'s', () => {
     return s.slice(a + 1, s.indexOf('\n}\n', a) + 3);
   };
   assert.equal(body('tools/device-tests-camera-loop.sh'), body('tools/device-tests-bridge.sh'));
+});
+
+test('close answering thread_alive is counted per timing and is not a failure', () => {
+  const body = [...lines({ aliveAt: [2, 6, 7] }), '12-07 07:19:30.000 I/ruu(9450): camera-loop: done iters=60 opened=60 closed=60'];
+  const r = run({ body, alive: true });
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /^PASS: round 1 iter 2 timing=delay30: opened and closed \(close answered thread_alive/m);
+  assert.match(r.out, /^PASS: round 1 iter 3 timing=delay400: opened and closed$/m);
+  assert.match(r.out, /process_deaths=0 close_thread_alive=6/);
+  assert.match(r.out, /timing=delay30 started=30 clean=30 process_died_in=0 close_thread_alive=4/);
+  assert.match(r.out, /== result: 122 passed, 0 failed, 0 skipped, 0 unproven/);
+});
+
+test('a clean loop reports close_thread_alive=0 as a counted zero', () => {
+  const body = [...lines({}), '12-07 07:19:30.000 I/ruu(9450): camera-loop: done iters=60 opened=60 closed=60'];
+  const r = run({ body, alive: true });
+  assert.match(r.out, /process_deaths=0 close_thread_alive=0/);
 });

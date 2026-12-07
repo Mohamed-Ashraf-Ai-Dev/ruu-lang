@@ -11,7 +11,8 @@
 // naming the timing, so a crash at iteration 37 says which timing it was and what it had done:
 //   camera-loop: start iter=37 timing=delay30
 //   camera-loop: open iter=37 timing=delay30 ok <reply> | FAIL <reason>
-//   camera-loop: close iter=37 timing=delay30 ok | FAIL <reason>
+//   camera-loop: close iter=37 timing=delay30 ok <reply> | FAIL <reason>
+//     <reply> is what the program got: "closed" or "closed thread_alive" are different lines
 //   camera-loop: done iters=60 opened=60 closed=60      (only if the program lived to the end)
 //
 //   build:  ruu build android examples/camera-loop --package=dev.ruu.cameraloop --out=build
@@ -60,7 +61,7 @@ fn main() {
       if t == "delay30" { android::sleep_ms(30); }
       if t == "delay400" { android::sleep_ms(400); }
       match channel::camera_close() {
-        Ok(u) => { closed += 1; say("camera-loop: close iter={i} timing={t} ok"); }
+        Ok(u) => { closed += 1; say("camera-loop: close iter={i} timing={t} ok {u}"); }
         Err(e) => { say("camera-loop: close iter={i} timing={t} FAIL {core::error_message(e)}"); }
       }
     }

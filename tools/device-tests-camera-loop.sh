@@ -75,6 +75,11 @@ fi
 declare -A STARTED CLEAN DIED
 for t in immediate after-frame delay30 delay400; do STARTED[$t]=0; CLEAN[$t]=0; DIED[$t]=0; done
 TOTAL_STARTED=0; TOTAL_DIED=0; ROUNDS_RUN=0
+# close answered "closed thread_alive": the readers were deliberately left open. COUNTED, NOT FAILED:
+# whether it is a red is decided by the first device run that shows it firing. A counted zero until then.
+declare -A ALIVE
+for t in immediate after-frame delay30 delay400; do ALIVE[$t]=0; done
+TOTAL_ALIVE=0
 T0=$SECONDS
 
 round=1
@@ -119,9 +124,15 @@ while [ "$round" -le "$ROUNDS" ]; do
     close_ok=$(grep -a -c "camera-loop: close iter=$i timing=$t ok" "$RLOG")
     close_bad=$(grep -a "camera-loop: close iter=$i timing=$t FAIL" "$RLOG" | head -1 | sed 's/.*FAIL //')
     frame_bad=$(grep -a "camera-loop: frame iter=$i timing=$t FAIL" "$RLOG" | head -1 | sed 's/.*FAIL //')
+    close_alive=$(grep -a -c "camera-loop: close iter=$i timing=$t ok .*thread_alive" "$RLOG")
     if [ "$open_ok" -ge 1 ] && [ "$close_ok" -ge 1 ] && [ -z "$frame_bad" ]; then
       CLEAN[$t]=$((CLEAN[$t] + 1))
-      pass "round $round iter $i timing=$t: opened and closed"
+      if [ "$close_alive" -ge 1 ]; then
+        ALIVE[$t]=$((ALIVE[$t] + 1)); TOTAL_ALIVE=$((TOTAL_ALIVE + 1))
+        pass "round $round iter $i timing=$t: opened and closed (close answered thread_alive: counted, not failed)"
+      else
+        pass "round $round iter $i timing=$t: opened and closed"
+      fi
     elif [ -n "$open_bad" ]; then
       fail "round $round iter $i timing=$t: the camera did not open ($open_bad)"
     elif [ -n "$close_bad" ]; then
@@ -156,9 +167,9 @@ done
 
 if [ "$ROUNDS_RUN" -eq 0 ]; then fail "no round ran"; fi
 
-say "== camera-loop rate: rounds=$ROUNDS_RUN iterations_started=$TOTAL_STARTED process_deaths=$TOTAL_DIED"
+say "== camera-loop rate: rounds=$ROUNDS_RUN iterations_started=$TOTAL_STARTED process_deaths=$TOTAL_DIED close_thread_alive=$TOTAL_ALIVE"
 for t in immediate after-frame delay30 delay400; do
-  say "   timing=$t started=${STARTED[$t]} clean=${CLEAN[$t]} process_died_in=${DIED[$t]}"
+  say "   timing=$t started=${STARTED[$t]} clean=${CLEAN[$t]} process_died_in=${DIED[$t]} close_thread_alive=${ALIVE[$t]}"
 done
 say "== result: $PASSES passed, $FAILS failed, 0 skipped, 0 unproven"
 [ "$FAILS" -eq 0 ] || exit 1
