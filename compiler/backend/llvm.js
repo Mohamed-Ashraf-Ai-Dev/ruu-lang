@@ -9523,7 +9523,11 @@ FnGen.prototype.fnValue = function (name, sig, e) {
       ? `  call void @${sig.name}(${as})\n  ret void`
       : `  %r = call ${rl} @${sig.name}(${as})\n  ret ${rl} %r`;
     this.g.helpers.push(`define ${rl} @${w}(${['ptr %env', ...ps].join(', ')}) {\n${body}\n}`);
-    this.g.helpers.push(`@${glob} = internal global ptr @${w}`);
+    // Two words: the code pointer at 0, which is what the call site loads, and a flags word at 1.
+    // A bare function value is a static block like a closure's environment, and that is what lets a
+    // drop site ask word 1 whether it is a closure at all - free() on this static data would be a
+    // crash. Flags 0 means "a bare function, nothing to free".
+    this.g.helpers.push(`@${glob} = internal global [2 x ptr] [ptr @${w}, ptr null]`);
     this.g.fnValues.set(name, glob);
   }
   return new V('ptr', `@${glob}`, null, e.ty);
