@@ -402,11 +402,16 @@ app_running() { "$ADB" shell pidof "$PKG" >/dev/null 2>&1; }
 # seen before instead of a process that happens to exist.
 SEEN_EPOCHS=" "   # every pid:starttime this run has launched and accepted
 pid_epoch() { # the app's live process as "pid:starttime", or empty
+  # /proc/<pid>/stat field 2 is the command name wrapped in parentheses, and the name may itself
+  # contain spaces and parentheses, so the fields after it cannot be counted by splitting the whole
+  # line on whitespace: a process whose name holds a space shifts every later field by one. The line
+  # is split after the last ')' instead, which is the closing parenthesis of the command name, and
+  # starttime is field 22 of stat - the 20th field after that parenthesis.
   local line pid start
-  line=$("$ADB" shell "p=\$(pidof $PKG 2>/dev/null); [ -n \"\$p\" ] && set -- \$p && cat /proc/\$1/stat 2>/dev/null" | tr -d '\r')
+  line=$("$ADB" shell "p=\$(pidof '$PKG' 2>/dev/null); [ -n \"\$p\" ] && set -- \$p && cat /proc/\$1/stat 2>/dev/null" | tr -d '\r')
   [ -n "$line" ] || return 0
-  pid=$(printf '%s\n' "$line" | awk '{print $1}')
-  start=$(printf '%s\n' "$line" | awk '{print $22}')
+  set -- $(printf '%s\n' "$line" | awk '{ p=$1; s=$0; sub(/^.*\) /, "", s); n=split(s, a, " "); if (n >= 20) print p, a[20] }')
+  pid=${1:-}; start=${2:-}
   [ -n "$pid" ] && [ -n "$start" ] && printf '%s:%s\n' "$pid" "$start"
   return 0
 }
