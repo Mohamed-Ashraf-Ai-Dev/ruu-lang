@@ -440,11 +440,39 @@ cam_confirm() {
 # rather than an IS_PENDING=0 insert, so it is measured here rather than asserted: the cache
 # directory the provider hands out, the app's own files directory, and the number of rows in the
 # media store's images table.
+# cam_media : how many rows the images table has, or the error the query returned.
+# `grep -c` alone would answer 0 for a query that failed, and a failed query reading as "no rows" is
+# the same shape as a count that counts its own log line: the number would describe the measurement's
+# failure as the thing being measured being clean.
+cam_media() {
+  local out
+  out=$(adb shell content query --uri content://media/external/images/media --projection _id 2>&1 | tr -d '\r')
+  case "$out" in
+    "")              printf '%s' "0" ;;
+    *"_id="*)        printf '%s' "$(printf '%s\n' "$out" | grep -c '_id=')" ;;
+    *)               printf '%s' "error:$(printf '%s' "$out" | head -1 | cut -c1-60)" ;;
+  esac
+}
+
+# cam_ls <dir> : the directory's entries, or "absent" when it does not exist, or "error:<text>".
+# The three cases are kept apart because an empty listing and a listing that failed look identical
+# otherwise, and the whole point of these lines is to say what is in the directory.
+cam_ls() {
+  local out
+  out=$(adb shell run-as "$PKG" ls -A "$1" 2>&1 | tr -d '\r' | tr '\n' ' ')
+  case "$out" in
+    *"No such file"*)      printf '%s' "absent" ;;
+    *"Permission denied"*) printf '%s' "error:permission_denied" ;;
+    "")                    printf '%s' "" ;;
+    *)                     printf '%s' "$out" ;;
+  esac
+}
+
 cam_state() {
   local tag=$1 cache files media
-  cache=$(adb shell run-as "$PKG" ls -A cache/ruu-capture 2>/dev/null | tr -d '\r' | tr '\n' ' ')
-  files=$(adb shell run-as "$PKG" ls -A files 2>/dev/null | tr -d '\r' | tr '\n' ' ')
-  media=$(adb shell content query --uri content://media/external/images/media --projection _id 2>/dev/null | tr -d '\r' | grep -c '_id=' || true)
+  cache=$(cam_ls cache/ruu-capture)
+  files=$(cam_ls files)
+  media=$(cam_media)
   # say on stderr: this function is called in a command substitution, so anything it writes to
   # stdout is captured into the variable instead of reaching the log. The first version of this
   # printed its listing to stdout and the leftovers line then counted the words of its own log line -
@@ -548,8 +576,9 @@ case "$launched" in
       *shot.jpg*) shot_left=yes ;;
       *) shot_left=no ;;
     esac
-    say "camera: leftovers after the capture attempt: cache_entries_before=$(printf '%s' "$before_cache" | wc -w) cache_entries_after=$(printf '%s' "$after_cache" | wc -w) shot_in_files=$shot_left media_rows_before=${before_media} media_rows_after=${after_media}"
-    say "camera: cache before=[${before_cache}] after=[${after_cache}] files after=[${after_files}]"
+    # The listings, not a count of them: a count was what went wrong the first time this line existed.
+    say "camera: leftovers after the capture attempt: shot_in_files=$shot_left media_rows_before=${before_media} media_rows_after=${after_media}"
+    say "camera: cache dir before=[${before_cache}] after=[${after_cache}] files dir after=[${after_files}]"
     if [ -n "${ALARM_CAM_FORCE_EVENT:-}" ]; then
       ev="alarmdemo camera_event=${ALARM_CAM_FORCE_EVENT}"
       say "camera: SIMULATED outcome from ALARM_CAM_FORCE_EVENT (test hook, not a device result): '$ev'"
