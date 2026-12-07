@@ -445,7 +445,11 @@ cam_state() {
   cache=$(adb shell run-as "$PKG" ls -A cache/ruu-capture 2>/dev/null | tr -d '\r' | tr '\n' ' ')
   files=$(adb shell run-as "$PKG" ls -A files 2>/dev/null | tr -d '\r' | tr '\n' ' ')
   media=$(adb shell content query --uri content://media/external/images/media --projection _id 2>/dev/null | tr -d '\r' | grep -c '_id=' || true)
-  say "camera: app state $tag cache=[${cache}] files=[${files}] media_rows=${media}"
+  # say on stderr: this function is called in a command substitution, so anything it writes to
+  # stdout is captured into the variable instead of reaching the log. The first version of this
+  # printed its listing to stdout and the leftovers line then counted the words of its own log line -
+  # "cache_entries_before=24" on a run where the cache directory held one file.
+  say "camera: app state $tag cache=[${cache}] files=[${files}] media_rows=${media}" >&2
   printf '%s' "${cache}|${files}|${media}"
 }
 
@@ -545,6 +549,7 @@ case "$launched" in
       *) shot_left=no ;;
     esac
     say "camera: leftovers after the capture attempt: cache_entries_before=$(printf '%s' "$before_cache" | wc -w) cache_entries_after=$(printf '%s' "$after_cache" | wc -w) shot_in_files=$shot_left media_rows_before=${before_media} media_rows_after=${after_media}"
+    say "camera: cache before=[${before_cache}] after=[${after_cache}] files after=[${after_files}]"
     if [ -n "${ALARM_CAM_FORCE_EVENT:-}" ]; then
       ev="alarmdemo camera_event=${ALARM_CAM_FORCE_EVENT}"
       say "camera: SIMULATED outcome from ALARM_CAM_FORCE_EVENT (test hook, not a device result): '$ev'"
