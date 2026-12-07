@@ -1657,7 +1657,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
           } else if (op.equals("still")) {
             out = id + " ok " + CameraBridge.still(dir, dest);
           } else if (op.equals("close")) {
-            out = id + " ok " + CameraBridge.close();
+            String r = CameraBridge.close();
+            // A close that could not stop the capture thread leaves both frame readers open rather
+            // than freeing them under a callback. That is a leak nothing else would report, so it
+            // goes to the log (crashlog.txt and logcat) as well as into the answer.
+            if (!"closed".equals(r)) appendLog("camera close: " + r);
+            out = id + " ok " + r;
           } else {
             out = id + " error bad_op";
           }
