@@ -93,6 +93,14 @@ function pureRead(e) {
   }
 }
 
+// The statement kinds the type checker dispatches. A kind in neither this set nor the cases below
+// stops the compiler instead of being skipped.
+const CHECKER_STMT_KINDS = new Set(['Assert', 'Break', 'Continue', 'ExprStmt', 'For', 'Let', 'Loop', 'Return', 'Verify', 'While']);
+
+// The expression kinds the type checker dispatches. A kind in neither this set nor the cases below
+// stops the compiler instead of being skipped.
+const CHECKER_EXPR_KINDS = new Set(['ArrayLit', 'Assign', 'AtomicBlock', 'Await', 'Binary', 'Block', 'BoolLit', 'Borrow', 'Call', 'Cast', 'Closure', 'DecimalLit', 'Field', 'FloatLit', 'If', 'Index', 'IntLit', 'Interp', 'Match', 'NoneLit', 'Old', 'OptRecv', 'OptionalField', 'Paren', 'Path', 'Range', 'StringLit', 'StructLit', 'Try', 'TupleLit', 'Unary', 'UnsafeBlock']);
+
 class Checker {
   constructor(opts = {}) {
     this.file = opts.file ?? null;
@@ -1570,6 +1578,13 @@ class Checker {
         break;
       }
     }
+    // A kind with no case here is not a no-op: everything inside it goes unchecked, and
+    // the next node kind added to the parser would join it in silence. Fail loudly instead.
+    if (!CHECKER_STMT_KINDS.has(s.type)) {
+      const at = s.file ?? this.file;
+      const name = typeof at === 'string' ? at : at?.path ?? at?.name ?? '<unknown file>';
+      throw new Error(`the type checker does not handle a '${s.type}' statement at ${name}:${s.line ?? 0}:${s.col ?? 0}; add a case for it, because anything inside it is skipped`);
+    }
   }
 
   // Rewrites `for x in <iter::Iter<T>> { body }` in place into the two statements
@@ -1687,6 +1702,13 @@ class Checker {
       case 'Try': return this.tryExpr(e);
       case 'OptionalField': return this.optionalField(e);
       case 'OptRecv': return e.inner;
+    }
+    // A kind with no case here is not a no-op: everything inside it goes unchecked, and
+    // the next node kind added to the parser would join it in silence. Fail loudly instead.
+    if (!CHECKER_EXPR_KINDS.has(e.type)) {
+      const at = e.file ?? this.file;
+      const name = typeof at === 'string' ? at : at?.path ?? at?.name ?? '<unknown file>';
+      throw new Error(`the type checker does not handle a '${e.type}' expression at ${name}:${e.line ?? 0}:${e.col ?? 0}; add a case for it, because anything inside it is skipped`);
     }
     return this.unsupported(e.type, e);
   }
