@@ -1136,6 +1136,97 @@ function movedFieldLocal(g, fnDecl, sname) {
   return hit;
 }
 
+// A user function whose every return hands the caller a block the callee built and nobody else
+// holds. THE IDENTITY CASE IS THE TRAP: `fn keep(v: string) -> string { return v; }` returns its
+// parameter, which the caller still owns, so a caller that frees that result frees its own string -
+// `let t = make(); keep(t);` would free t under itself, and `let x = keep(make()); print(x);` would
+// print freed bytes. That is why this is a per-function proof and never a blanket rule about calls:
+// a return counts only when the block was built here (a concatenation, a to_string, an
+// interpolation, the buffer of a local this body built and only appends to, or a call to a function
+// this same proof clears). A parameter, a field, a string literal, a local that came from one, or a
+// function with one arm that builds and one that returns a parameter, all answer no.
+function freshStringReturn(g, fnDecl, depth = 0) {
+  if (!fnDecl || depth > 6) return false;
+  if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return false;
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return false;
+  if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return false;
+  g._fsrBusy ??= new Set();
+  g._fsrCache ??= new Map();
+  if (g._fsrBusy.has(fnDecl)) return false; // a call cycle: not cleared, and not assumed either
+  if (g._fsrCache.has(fnDecl)) return g._fsrCache.get(fnDecl);
+  g._fsrBusy.add(fnDecl);
+  const rets = [];
+  const seen = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return; // a nested body's returns are its own
+    if (n.type === 'Return') { rets.push(n.value ?? null); return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  let ok = rets.length > 0;
+  for (const r of rets) { if (!freshStringValue(g, fnDecl, r, depth)) { ok = false; break; } }
+  g._fsrBusy.delete(fnDecl);
+  g._fsrCache.set(fnDecl, ok);
+  return ok;
+}
+
+// One return value: does this expression hand the caller a block built here?
+function freshStringValue(g, fnDecl, n, depth) {
+  if (!n) return false;
+  if (n.type === 'Interp') return true;
+  if (n.type === 'Binary' && n.op === '+' && typeName(n.ty) === 'string') return true;
+  if (n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.callee.segments)) {
+    const segs = n.callee.segments;
+    if (segs.length === 1 && segs[0] === 'to_string') return true;
+    const sub = g.fnByName?.get(qkey(g, segs));
+    return !!sub && freshStringReturn(g, sub, depth + 1);
+  }
+  if (n.type === 'Path' && n.segments?.length === 1) {
+    const name = n.segments[0];
+    if ((fnDecl.params ?? []).some((p) => p.name === name)) return false; // the caller's own buffer
+    // The local must be declared here with a value built here, every other mention must be an
+    // append to itself or the return itself, and its only assignment must be those appends.
+    const decls = [];
+    const mentions = [];
+    const seen = new Set();
+    const walk = (x, parent, key) => {
+      if (!x || typeof x !== 'object' || seen.has(x)) return;
+      seen.add(x);
+      if (Array.isArray(x)) { for (const y of x) walk(y, x, null); return; }
+      if (x.type === 'Closure' || x.type === 'Fn') return;
+      if (x.type === 'Let' && x.name === name && !x.pattern) decls.push(x);
+      if (x.type === 'Path' && x.segments?.length === 1 && x.segments[0] === name) mentions.push({ parent, key, node: x });
+      for (const [k, v] of Object.entries(x)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+        if (v && typeof v === 'object') walk(v, x, k);
+      }
+    };
+    walk(fnDecl.body, null, null);
+    if (decls.length !== 1 || !decls[0].init) return false;
+    for (const m of mentions) {
+      const p = m.parent;
+      if (!p) return false;
+      if (p.type === 'Return' && m.key === 'value') continue;
+      // A concatenation copies every operand into a new block, so a mention there hands nothing out
+      // and leaves the buffer this body built still ours.
+      if (p.type === 'Binary' && p.op === '+') continue;
+      // An append stores the cell's own buffer back into the same name.
+      if (p.type === 'Assign' && m.key === 'target' && (p.op === '+=' || (p.op === '='
+        && p.value?.type === 'Binary' && p.value.op === '+' && p.value.left?.type === 'Path'
+        && p.value.left.segments?.length === 1 && p.value.left.segments[0] === name))) continue;
+      return false;
+    }
+    return freshStringValue(g, fnDecl, decls[0].init, depth);
+  }
+  return false;
+}
+
 function freshStructReturn(g, fnDecl, depth = 0) {
   if (!fnDecl) return null;
   const r = withCtx(g, fnDecl.name, () => freshStructReturn0(g, fnDecl, depth));
@@ -5626,6 +5717,10 @@ class FnGen {
         if (s.expr.type === 'If') { this.ifStmt(s.expr); return; }
         if (s.expr.type === 'Match') { this.matchGen(s.expr, null); return; }
         const dv = this.expr(s.expr); // value discarded
+        // A discarded statement still owns what it produced: a string this expression built (a
+        // call whose callee builds its returns, a native's fresh string, a concatenation) is dead
+        // the moment it is dropped, so it is released here.
+        if (dv && dv.lty === 'ptr' && dv.fresh) this.ins(`  call void @ruu_rt_free(ptr ${dv.text})`);
         // `v.pop();` as a statement: the Option box of a plain scalar element is a fresh temporary
         // nobody holds (the element itself stays in the Vec's buffer), so it is released here.
         // The element type decides this, not the result type: a Vec of optionals returns the
@@ -6057,6 +6152,9 @@ class FnGen {
         // name after this point sees the append's buffer, not this block.
         const take = first && slot.initFresh && !slot.readYet && !slot.captured;
         this.ins(`  ${result} = call ptr @ruu_rt_append_local${take ? '_take' : ''}(ptr ${slot.append}, ptr ${acc}, ptr ${rhs.text})`);
+        // append_local copies the suffix into the cell's buffer, so a suffix this expression built
+        // is dead right here - the common `s = s + to_string(n)` shape is exactly this.
+        if (rhs.fresh) this.ins(`  call void @ruu_rt_free(ptr ${rhs.text})`);
         if (take) slot.initFresh = false;
         acc = result;
         first = false;
@@ -6071,6 +6169,7 @@ class FnGen {
       const result = this.reg();
       const take = slot.initFresh && !slot.readYet && !slot.captured;
       this.ins(`  ${result} = call ptr @ruu_rt_append_local${take ? '_take' : ''}(ptr ${slot.append}, ptr ${before}, ptr ${rhs.text})`);
+      if (rhs.fresh) this.ins(`  call void @ruu_rt_free(ptr ${rhs.text})`); // append_local copies the suffix
       if (take) slot.initFresh = false;
       this.ins(`  store ptr ${result}, ptr ${p.addr}`);
       return;
@@ -8017,7 +8116,14 @@ FnGen.prototype.call = function (e) {
     }
     const r = this.reg();
     this.ins(`  ${r} = call ${sig.ret.lty} @${sig.name}(${args})`);
-    return new V(sig.ret.lty, r, typeName(sig.ret.ty), sig.ret.ty);
+    const rv = new V(sig.ret.lty, r, typeName(sig.ret.ty), sig.ret.ty);
+    // A string this callee built belongs to the caller: every return in its body hands out a block
+    // the callee built and nobody else holds (freshStringReturn), so the consumers that keep no
+    // pointer release it. A callee that can return a parameter or a field is handed on unmarked,
+    // which leaks rather than frees - see the identity case in freshStringReturn.
+    if (sig.ret.lty === 'ptr' && typeName(sig.ret.ty) === 'string'
+      && freshStringReturn(this.g, this.g.fnByName?.get(t.fn))) return fresh(rv);
+    return rv;
   }
   throw new UnsupportedByBackend('llvm', e, 'this call target is not in the llvm backend yet');
 };
