@@ -54,3 +54,12 @@ for(const backend of['wasm'])test(`${backend} refuses payload channels by operat
 test('browser target refuses payload channels',()=>{const file=join(dir,'ref-html.ruu');writeFileSync(file,REFUSE);
  const r=spawnSync(process.execPath,['bin/ruu.js','build',file,'--backend=js','--target=html',`--out=${join(dir,'ro-html')}`],{encoding:'utf8'});
  assert.equal(r.status,1);assert.match(r.stderr,/E-BACKEND.*Node worker_threads/);});
+
+// Pinned contract, not a defect report. docs/CONCURRENCY.md:245-247 states the int64 rule - "try_recv_int64
+// returns none when empty, a present int64 on delivery and traps on disconnect" - and :277-286 says the
+// string and bytes channels keep "the disconnect traps ... of the int64 channels". So try_recv_string
+// returns none on an empty channel that still has a live sender, and traps once every sender has closed.
+// This is here so that a later change from trap to none has to change a test that says why it was a trap.
+for(const backend of['interp','js','llvm'])test(`try_recv_string is none while a sender is live and traps on disconnect on ${backend}`,{skip:backend==='llvm'&&!process.env.RUU_ZIG&&'RUU_ZIG is not set'},()=>{
+ const r=run('fn main(){let(s,r)=concurrent::channel_string(2);print(concurrent::try_recv_string(r)??"none");concurrent::close_sender_string(s);print(concurrent::try_recv_string(r)??"none");print("after");}',backend);
+ assert.equal(r.status,1,r.stderr);assert.equal(r.stdout,'none\n');assert.match(r.stderr,/channel sender disconnected/);});
