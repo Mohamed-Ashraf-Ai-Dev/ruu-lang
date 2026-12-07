@@ -3669,6 +3669,7 @@ class Generator {
       'declare ptr @ruu_rt_concat(ptr, ptr)',
       'declare void @ruu_rt_free(ptr)',
       'declare ptr @ruu_rt_append_local(ptr, ptr, ptr)',
+      'declare ptr @ruu_rt_append_local_take(ptr, ptr, ptr)',
       'declare void @ruu_rt_share_local(ptr)',
       'declare i32 @ruu_rt_streq(ptr, ptr)',
       'declare i64 @ruu_rt_len(ptr)',
@@ -5357,7 +5358,7 @@ class FnGen {
       this.ins(`  ${append} = alloca [4 x i64], align 8`); // the state cell lives in the frame (hoisted to entry): no heap block per let
       this.ins(`  store ptr null, ptr ${append}`);
     }
-    this.scope.set(name, { ptr, lty: v.lty, ruuTy: v.ruuTy, ty: v.ty, append });
+    this.scope.set(name, { ptr, lty: v.lty, ruuTy: v.ruuTy, ty: v.ty, append, initFresh: !!v.fresh, readYet: false });
   }
 
   stmt(s) {
@@ -5851,11 +5852,18 @@ class FnGen {
       const before = this.reg();
       this.ins(`  ${before} = load ptr, ptr ${p.addr}`);
       let acc = before;
+      let first = true;
       for (const operand of appendChain) {
         const rhs = this.expr(operand);
         const result = this.reg();
-        this.ins(`  ${result} = call ptr @ruu_rt_append_local(ptr ${slot.append}, ptr ${acc}, ptr ${rhs.text})`);
+        // The first append is the one that copies the local's own value into the cell's buffer, so
+        // that is where a value the local owned and nobody else has seen can be freed. A read of the
+        // name after this point sees the append's buffer, not this block.
+        const take = first && slot.initFresh && !slot.readYet && !slot.captured;
+        this.ins(`  ${result} = call ptr @ruu_rt_append_local${take ? '_take' : ''}(ptr ${slot.append}, ptr ${acc}, ptr ${rhs.text})`);
+        if (take) slot.initFresh = false;
         acc = result;
+        first = false;
       }
       this.ins(`  store ptr ${acc}, ptr ${p.addr}`);
       return;
@@ -5865,7 +5873,9 @@ class FnGen {
       this.ins(`  ${before} = load ptr, ptr ${p.addr}`);
       const rhs = this.expr(op === '+=' ? value : value.right);
       const result = this.reg();
-      this.ins(`  ${result} = call ptr @ruu_rt_append_local(ptr ${slot.append}, ptr ${before}, ptr ${rhs.text})`);
+      const take = slot.initFresh && !slot.readYet && !slot.captured;
+      this.ins(`  ${result} = call ptr @ruu_rt_append_local${take ? '_take' : ''}(ptr ${slot.append}, ptr ${before}, ptr ${rhs.text})`);
+      if (take) slot.initFresh = false;
       this.ins(`  store ptr ${result}, ptr ${p.addr}`);
       return;
     }
@@ -6329,7 +6339,7 @@ FnGen.prototype.exprInner = function (e) {
       const liveName = !!slot && (!localSlot || localSlot.captured);
       if (slot) {
         if(slot.ready){const ready=this.reg(),ok=this.block(),bad=this.block();this.ins(`  ${ready} = load i1, ptr ${slot.ready}`);this.ins(`  br i1 ${ready}, label %${ok}, label %${bad}`);this.terminated=true;this.startBlock(bad);this.ins(`  call void @ruu_rt_trap(ptr ${this.loc(e)}, ptr ${this.g.stringGlobal('init')}, ptr ${this.g.stringGlobal(`module var '${name}' read before initialization`)})`);this.ins('  unreachable');this.terminated=true;this.startBlock(ok);}
-        if (slot.append) this.ins(`  call void @ruu_rt_share_local(ptr ${slot.append})`);
+        if (slot.append) { slot.readYet = true; this.ins(`  call void @ruu_rt_share_local(ptr ${slot.append})`); }
         const r = this.reg();
         this.ins(`  ${r} = load ${slot.lty}, ptr ${slot.ptr}`);
         const pv = new V(slot.lty, r, slot.ruuTy, slot.ty);
@@ -9887,6 +9897,30 @@ char* ruu_rt_append_local(void* state, const char* before, const char* suffix) {
     if (s->cap < 32) s->cap = 32;
     s->data = (char*)malloc(s->cap);
     memcpy(s->data, before, s->len + 1);
+  }
+  if (s->len + nb + 1 > s->cap) {
+    while (s->len + nb + 1 > s->cap) s->cap *= 2;
+    s->data = (char*)realloc(s->data, s->cap);
+  }
+  memcpy(s->data + s->len, suffix, nb + 1);
+  s->len += nb;
+  return s->data;
+}
+
+// The same append, for a local whose own value the caller owned and has just handed over: when the
+// cell copies that value into a buffer of its own, the old block has no other holder and is freed
+// here, where the copy is decided. When the cell already holds the value (s->data == before) nothing
+// is copied and nothing is freed, so a second append cannot free the buffer the first one built.
+char* ruu_rt_append_local_take(void* state, const char* before, const char* suffix) {
+  RuuLocalString* s = (RuuLocalString*)state;
+  size_t nb = strlen(suffix);
+  if (s->data != before) {
+    s->len = strlen(before);
+    s->cap = s->len + nb + 1;
+    if (s->cap < 32) s->cap = 32;
+    s->data = (char*)malloc(s->cap);
+    memcpy(s->data, before, s->len + 1);
+    free((void*)before);
   }
   if (s->len + nb + 1 > s->cap) {
     while (s->len + nb + 1 > s->cap) s->cap *= 2;
