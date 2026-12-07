@@ -2,6 +2,28 @@
 
 All notable changes to Ruu are recorded here. Releases carry a version number (`0.7.0` is the first public one); each build also has a build id, printed by `ruu --version`.
 
+## 1.0.1
+
+A patch release that closes one crash, and nothing else. The fix is `d43ebb1f`, an ancestor of the
+tree this release is cut from and not an ancestor of the `v1.0.0` tag.
+
+- **Fixed: closing the camera segfaulted the app.** The close path freed the frames while its capture
+  thread could still be reading them. It now waits for that thread before it frees them, and the
+  shipped wrapper dex carries the change, so `ruu build android` produces an app with the fix.
+- **What was tested, and where.** 1,220 camera opens and closes with zero deaths, in one run on one
+  x86_64 `android-34 google_apis` emulator. By the rule of three, 1,220 clean closes cannot exclude a
+  per-close failure rate above about 0.25 percent. No ARM64 device was tested.
+- **Not in this release.** Nothing from the compiler chain (the by-value aggregate and literal frees),
+  nothing from the APK ABI-set work, nothing from the `os` platform additions. All of those are
+  branches; none of them is in this tree.
+- The release pipeline itself changed since `1.0.0`; the app's behaviour did not change with it.
+- **The device harness is red on this head, and this release does not claim otherwise.** The
+  bridge script fails five screenshot-evidence assertions (pictures byte-identical to an earlier
+  one, or a screen that never changed) and one where a system overlay
+  (`ImmersiveModeConfirmation`) holds input focus. Both are harness defects rather than product
+  failures, and they are fixed in a separate change that is not part of this release.
+
+
 ## 1.0.0
 
 First release numbered `1.0.0` (`0.7.0` was the first public one). It ships the work recorded under
