@@ -72,6 +72,10 @@ install also writes into that prefix, so a prefix the current user cannot write 
 a user-owned one, and `npm help config` documents the setting. The standalone tarball needs no
 npm at all.
 
+The npm and checkout paths both need Node.js 20 or newer; on a machine without it they stop at a
+bare `node: command not found` before anything of Ruu runs. The standalone tarball is the path
+that needs no Node.js at all.
+
 ## Try it in five minutes
 
 Create a file named `hello.ruu`:
