@@ -2888,11 +2888,19 @@ digests, so a program that hashes a password gives the same tag either way.
 
 Flags: `--emit-ir` prints the optimized IR before running, `--emit-ir=raw` prints it before
 optimization and stops, `--backend=<id>`, `--out=<dir>`, `--check` (fmt only), `--quiet` (clean
-only), `--net-allow=<host[,host]>` and `--cap=<env[,args]>` / `--cap=spawn` (check, run, test and native builds; an Android build refuses `--cap` by name), `--fs-root=<dir>` and `--fs-open` (run, test and build), `--` (run and test: everything after it
+only), `--net-allow=<host[,host]>` and `--cap=<env[,args]>` / `--cap=spawn` (check, run, test and native builds; an Android build refuses `--cap` by name), `--fs-root=<dir>` and `--fs-open` (run, test and build; an Android build refuses both, its fs:: is already open inside the app sandbox), `--` (run and test: everything after it
 is the program's `os::args()`), `--target=<t>` and
 `--jni-class=<a.b.C>` (llvm and wasm builds; `--backend=js --target=html` writes a one-file page that
-runs in a browser, see docs/BACKENDS.md), `--registry=<url>`, `--rev=<rev>` and
+runs in a browser, see docs/BACKENDS.md), `--warn` (print the checker's warnings instead of holding
+them back), `--registry=<url>`, `--rev=<rev>` and
 `--name=<name>` (`add` only), and `--version` or `-v`.
+
+A flag means the same thing on `ruu build android` as anywhere else, and one that cannot take effect
+is refused by name with the reason rather than accepted and dropped: `--cap` and `--jni-class` (an
+Android app has no command line and the wrapper's class is fixed), `--fs-root` and `--fs-open` (the
+app sandbox is the boundary), `--mode` (an Android build is always release, and `--type` decides
+what the artifact is), `--backend` other than `llvm`, `--target` other than the two Android ABIs,
+and `--lto` (not supported for Android yet). `--warn` and `--emit-ir` do apply.
 
 ```console
 $ cat hello.ruu

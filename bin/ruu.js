@@ -257,15 +257,18 @@ function usage() {
   keygen  write an Android signing key and print its cert sha256 (ruu keygen --out=<path> --alias=<name>)
 
 flags: --emit-ir  print the optimized IR,  --emit-ir=raw  print it before optimization,
-       --backend=<id>  (build) which backend,  --out=<dir>  (build) where to write,  -o <dir> is the same,
-       --mode=<m>  (build, llvm) debug, release (default), audit or hardened (wasm: debug keeps the debug info and function names, any other mode strips them);  --lto  (build, llvm) link-time optimization,
-       --target=<t>  (build, llvm/wasm) host (default), aarch64-linux-android, x86_64-linux-android, x86_64-windows, aarch64-linux, armv7-linux, x86_64-linux;  --jni-class=<a.b.C>  (llvm, --target=aarch64-linux-android) JNI class; ruu build android refuses it, the wrapper's class is fixed
+       --backend=<id>  (build) which backend (ruu build android takes llvm, which is what it builds),  --out=<dir>  (build) where to write,  -o <dir> is the same,
+       --warn  print the checker's warnings (an unused binding, a value thrown away) instead of holding them back
+       --mode=<m>  (build, llvm) debug, release (default), audit or hardened (wasm: debug keeps the debug info and function names, any other mode strips them); ruu build android is always release and refuses --mode=<m>: --type=<type> says what the artifact is
+       --lto  (build, llvm) link-time optimization; ruu build android refuses it (not supported for Android yet)
+       --target=<t>  (build, llvm/wasm) host (default), aarch64-linux-android, x86_64-linux-android, x86_64-windows, aarch64-linux, armv7-linux, x86_64-linux; ruu build android takes the two android targets (it ships both ABIs) and refuses any other
+       --jni-class=<a.b.C>  (llvm, --target=aarch64-linux-android) JNI class; ruu build android refuses it, the wrapper's class is fixed
        --check  (fmt) report instead of writing,  --quiet  (clean) print nothing
        --deps-only  (audit) only the dependency audit,  --advisories=<file>  (audit) local advisory list (also ruu-advisories.json in the project)
        --allow=<cap,cap>  (check, run, test, build) the only std capabilities any package may use; ruu.caps.json grants per package
-       --fs-root=<dir>  let fs:: reach this directory (default: the working directory, for run, test and a built artifact alike)
+       --fs-root=<dir>  let fs:: reach this directory (default: the working directory, for run, test and a built artifact alike); an Android build refuses it, the app's sandbox is the boundary
        --fs-root=program  the program's own directory, the old default for run and test
-       --fs-open  let fs:: reach the whole filesystem
+       --fs-open  let fs:: reach the whole filesystem; an Android build refuses it for the same reason
        --module-root=<dir>  (check, run, test, build) a directory imports also resolve in, for a program built straight from a file with no ruu.json (repeatable; ruu.json "modules" does the same for a project)
        --cap=<env[,args]>  (check, run, test, native builds) let os::env / os::args work (default: none, they trap with os::denied); an Android build refuses it
        --cap=spawn         (check, run, test, native builds) let process::run / process::spawn start a child (default: none, process::denied); an Android build refuses it
@@ -636,6 +639,8 @@ try {
     const deadOnAndroid = [
       ['--cap', 'an Android app has no command line, so os::args and os::env are always available to it, and process:: is not available for the Android target, so there is no capability left for --cap to grant. Drop it from an Android build; --allow=<cap,cap> is the flag that restricts what a package may use (docs/CAPABILITIES.md)'],
       ['--jni-class', `the wrapper's dex calls one fixed class (dev.ruu.app0.Program) and the library's JNI entry points are named after it, so a library built for another class would never be called. Drop it; --jni-class applies to a plain \`ruu build --backend=llvm --target=aarch64-linux-android\``],
+      ['--fs-root', `an Android app's fs:: is already unconfined inside its own sandbox - the OS decides what the app can reach, not the build - so a root would not narrow it. Drop it; --fs-root applies to a native build`],
+      ['--fs-open', `an Android app's fs:: is already open inside its own sandbox, so there is nothing to open. Drop it; --fs-open applies to a native build`],
     ];
     for (const [name, why] of deadOnAndroid) {
       const given = argv.find((a) => a === name || a.startsWith(`${name}=`));
@@ -643,6 +648,40 @@ try {
       console.error(`ruu build android: ${name} does nothing for an Android build, so it is refused rather than ignored: ${why}.`);
       process.exit(2);
     }
+    // --lto is refused for the other reason a flag can be: not because it means nothing here, but
+    // because the backend cannot do it yet. It used to reach the backend, which threw after the app
+    // had already been compiled ("--lto is not supported for the aarch64-linux-android target yet"),
+    // so the person building paid for a compile to learn that the flag was never going to apply.
+    if (flags.has('--lto')) {
+      console.error('ruu build android: --lto is not supported for Android yet, so it is refused rather than ignored: the llvm backend rejects -flto for an android target, and an APK built with the flag would be the same APK built without it. Drop it; --lto applies to a native build.');
+      process.exit(2);
+    }
+    // A value that cannot be honoured is refused too, but the value an Android build already uses is
+    // accepted: refusing `--backend=llvm` because an Android build is an llvm build would be pedantry,
+    // and ignoring `--backend=js` would be the defect.
+    const flagOf = (name) => {
+      const a = argv.find((x) => x === name || x.startsWith(`${name}=`));
+      return a === undefined ? undefined : (a === name ? '' : a.slice(name.length + 1));
+    };
+    const refuseValue = (flag, why) => {
+      console.error(`ruu build android: ${flag} cannot take effect on an Android build, so it is refused rather than ignored: ${why}.`);
+      process.exit(2);
+    };
+    const ANDROID_TARGETS = ['aarch64-linux-android', 'x86_64-linux-android'];
+    const backendFlag = flagOf('--backend');
+    if (backendFlag !== undefined && backendFlag !== 'llvm') {
+      refuseValue(`--backend=${backendFlag}`, `an Android app is an llvm build - the .so is compiled by llvm and packaged with the wrapper - so this build is already the one you asked for. Drop it; --backend applies to \`ruu build <file.ruu>\``);
+    }
+    const targetFlag = flagOf('--target');
+    if (targetFlag !== undefined && !ANDROID_TARGETS.includes(targetFlag)) {
+      refuseValue(`--target=${targetFlag}`, `an Android build packages the two ABIs it ships (${ANDROID_TARGETS.join(', ')}) and nothing else, so a different target would change nothing in the APK. Drop it; --target applies to a plain \`ruu build --backend=llvm\``);
+    }
+    const modeFlag = flagOf('--mode');
+    if (modeFlag !== undefined && modeFlag !== 'release') {
+      refuseValue(`--mode=${modeFlag}`, 'an Android build is always a release build, and --type is the flag that decides what the artifact is: --type=debug-apk (debuggable, for adb shell run-as), --type=release-apk, or --type=release-aab. Use --type');
+    }
+    // Compiler output controls, not target facts: these travel into the build unchanged.
+    const emitIrFlag = flags.has('--emit-ir=raw') ? 'raw' : (flags.has('--emit-ir') ? 'optimized' : undefined);
     // The usage line documents one flag list for both input forms, and a flag means the same thing
     // in both: it wins over the manifest the input carries. The zip route used to take only the
     // flags its manifest does not have and drop the rest without a word, so `--name=Flagged` on a
@@ -664,6 +703,7 @@ try {
           largeHeap: argv.includes('--large-heap') ? true : undefined,
           windowSoftInputMode: flagValue('--soft-input'),
           keystorePath: flagValue('--keystore'), keyAlias: flagValue('--key-alias'), passFile: flagValue('--keystore-pass-file'),
+          warn: argv.includes('--warn'), emitIr: emitIrFlag,
           links: listFlags('--links'), queries: listFlags('--queries'),
           compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed'), log: (m) => console.log(m),
         });
@@ -671,8 +711,9 @@ try {
         // the two lines that name the artifact - the whole point of a build - were the first to be
         // lost when the command ran with its output captured. A build that writes an APK and does
         // not say where is an answer nobody can use. The word comes from builtLine, so a bundle says
-        // aab: a --type=release-aab build used to announce "apk built: <path>.aab".
-        writeSync(1, builtLine(r));
+        // aab: a --type=release-aab build used to announce "apk built: <path>.aab". --emit-ir=raw
+        // writes no artifact, so it prints the IR and stops rather than naming a file it did not write.
+        if (!r.irOnly) writeSync(1, builtLine(r));
         await exitAfterDrain(0);
       } catch (e) { console.error(`ruu build android: ${e.message}`); process.exit(1); }
     }
@@ -706,11 +747,12 @@ try {
         windowSoftInputMode: flagValue('--soft-input') ?? bm?.windowSoftInputMode,
         // Components the project declares for itself; the wrapper's come from the channel scan.
         services: bm?.services, receivers: bm?.receivers,
-        compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed') || !!bm?.fullBleed, log: (m) => console.log(m),
+        compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed') || !!bm?.fullBleed, warn: argv.includes('--warn'), emitIr: emitIrFlag, log: (m) => console.log(m),
       }));
       // See the note above: a synchronous write before exit, or the lines are lost to the pipe, and
-      // the word is builtLine's so an AAB is called an AAB.
-      writeSync(1, builtLine(r));
+      // the word is builtLine's so an AAB is called an AAB. --emit-ir=raw writes no artifact, so it
+      // prints the IR and stops.
+      if (!r.irOnly) writeSync(1, builtLine(r));
       await exitAfterDrain(0);
     } catch (e) { console.error(`ruu build android: ${e.message}`); process.exit(1); }
   }

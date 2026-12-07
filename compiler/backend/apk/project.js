@@ -219,7 +219,8 @@ export async function buildProjectZip(opts) {
   // line documents one flag list for both input forms, so a flag that reached only one of them is a
   // flag the other silently dropped.
   const { pkg: pkgCli, label: labelCli, iconPath: iconCli, permissions: permsCli, versionCode: vcCli,
-    versionName: vnCli, fullscreen: fsCli, allowBackup: abCli, largeHeap: lhCli, windowSoftInputMode: simCli } = opts;
+    versionName: vnCli, fullscreen: fsCli, allowBackup: abCli, largeHeap: lhCli, windowSoftInputMode: simCli,
+    warn: warnCli, emitIr: emitIrCli } = opts;
   const maxZipBytes = opts.maxZipBytes ?? 128 * 1024 * 1024;
   let st;
   try { st = statSync(zipPath); } catch { fail('zip.not_found', `cannot read the zip file '${zipPath}'`); }
@@ -264,6 +265,7 @@ export async function buildProjectZip(opts) {
     compileFileToIr: opts.compileFileToIr, getBackend: opts.getBackend, projectFor: opts.projectFor,
     capabilityErrors: opts.capabilityErrors, loadFile: opts.loadFile,
     netAllow: opts.netAllow ?? [], link: opts.link ?? [], gate: !!opts.gate, fullBleed: !!(opts.fullBleed || m.fullBleed),
+    warn: !!warnCli, emitIr: emitIrCli,
     links: (opts.links && opts.links.length ? opts.links : m.links), queries: (opts.queries && opts.queries.length ? opts.queries : m.queries),
     allowBackup: abCli ?? m.allowBackup, largeHeap: lhCli ?? m.largeHeap, windowSoftInputMode: simCli ?? m.windowSoftInputMode,
     services: m.services, receivers: m.receivers,
