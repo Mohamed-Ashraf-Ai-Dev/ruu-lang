@@ -209,3 +209,64 @@ test('manifest: the package rule is Android\'s, not ours', () => {
   ];
   for (const [pkg, why] of refused) assert.throws(() => parseManifest(JSON.stringify({ package: pkg }), 'x'), why, `${pkg} is refused`);
 });
+
+// One flag list is documented for `ruu build android <app.ruu|project.zip>`, and a flag means the
+// same thing in both forms: it wins over the manifest the input carries. The zip route passed only
+// the flags its manifest could not supply, so `--name=Flagged --version-code=9` on a zip built an
+// app named and numbered whatever the zip's ruu.json said, and said nothing about it. That is the
+// same silent drop `noExtra` exists to refuse, one layer down.
+test('a documented flag wins over the zip project\'s manifest, and no flag leaves it alone', async () => {
+  const { keygen } = await import('../compiler/backend/apk/build_android.js');
+  const { manifestOf } = await import('./helpers/axml-read.mjs');
+  const FAKE_SO = Buffer.from('a stand-in for the arm64 library the llvm backend emits\n');
+  const ksPath = join(dir, 'zip-flags.json');
+  keygen({ out: ksPath, alias: 'debug', cn: 'Ruu Test' });
+  const iconPath = join(dir, 'flag-icon.png');
+  writeFileSync(iconPath, Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'));
+  const zipPath = join(dir, 'flagged.zip');
+  writeFileSync(zipPath, makeZip([
+    ['ruu.json', JSON.stringify({ name: 'ZipName', package: 'dev.ruu.zipapp', versionCode: 1, versionName: '1.0', entry: 'main.ruu', sign: 'debug' })],
+    ['main.ruu', 'fn main() { print("hi"); }\n'],
+  ]));
+  const shared = {
+    compileFileToIr: () => ({ optimized: { env: { fns: new Map([['main', {}]]) } } }),
+    getBackend: () => ({ available: () => ({ ok: true }), emit: () => ({ files: [{ path: 'libprogram.so', contents: FAKE_SO }] }) }),
+    projectFor: async () => ({}),
+    capabilityErrors: async () => [],
+    loadFile: () => ({ modules: new Map([['main', { file: 'main.ruu' }]]) }),
+    log: () => {},
+  };
+  // AXML stores a boolean as type 0x12 with data -1/0 and an int as its number, with raw null; the
+  // manifest is read back from the artifact so this asserts what shipped, not what was asked for.
+  const val = (a) => (a.raw !== null && a.raw !== undefined ? a.raw : (a.type === 0x12 ? (a.data ? 'true' : 'false') : String(a.data)));
+
+  const flagged = await buildProjectZip({
+    zipPath, outDir: join(dir, 'zip-flags-out'), keystorePath: ksPath, ...shared,
+    pkg: 'dev.ruu.flagged', label: 'Flagged', iconPath,
+    permissions: ['android.permission.CAMERA'],
+    versionCode: 9, versionName: '9.9',
+    fullscreen: false, allowBackup: false, largeHeap: true, windowSoftInputMode: 'adjustResize',
+  });
+  assert.ok(flagged.outPath.endsWith('dev.ruu.flagged-debug.apk'), `--package names the artifact: ${flagged.outPath}`);
+  const tree = manifestOf(flagged.outPath, readFileSync);
+  const manifest = tree.find((e) => e.name === 'manifest').attrs;
+  const application = tree.find((e) => e.name === 'application').attrs;
+  assert.equal(val(manifest.package), 'dev.ruu.flagged');
+  assert.equal(val(manifest.versionCode), '9');
+  assert.equal(val(manifest.versionName), '9.9');
+  assert.equal(val(application.label), 'Flagged');
+  assert.equal(val(application.allowBackup), 'false');
+  assert.equal(val(application.largeHeap), 'true');
+  assert.equal(val(application.windowSoftInputMode), String(0x10));  // adjustResize
+  // fullscreen false is the non-fullscreen theme, the one a --no-fullscreen build asks for.
+  assert.equal(application.theme.data, 0x01030129);
+  const perms = tree.filter((e) => e.name === 'uses-permission').map((e) => val(e.attrs.name));
+  assert.ok(perms.includes('android.permission.CAMERA'), `--permission reaches the manifest: ${perms.join(', ')}`);
+  assert.ok(readZip(readFileSync(flagged.outPath)).has('res/mipmap-xxxhdpi/ic_launcher.png'), '--icon reaches the package');
+
+  // The other direction: with no flags the zip's own manifest decides, as it always did.
+  const plain = await buildProjectZip({ zipPath, outDir: join(dir, 'zip-plain-out'), keystorePath: ksPath, ...shared });
+  const plainManifest = manifestOf(plain.outPath, readFileSync).find((e) => e.name === 'manifest').attrs;
+  assert.equal(val(plainManifest.package), 'dev.ruu.zipapp');
+  assert.equal(val(plainManifest.versionCode), '1');
+});

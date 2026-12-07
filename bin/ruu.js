@@ -626,11 +626,25 @@ try {
     const appFile = rest[2];
     noExtra(3, '`ruu build android <app.ruu|project.zip>` builds one app');
     if (!appFile) { console.error('usage: ruu build android <app.ruu|project.zip> --package=<pkg> [--name=<label>] [--icon=<icon.png>] [--permission=<p> ...] [--type=debug-apk|release-apk|release-aab] [--keystore=<path>] [--key-alias=<a>] [--keystore-pass-file=<path>] [--no-fullscreen] [--report-gate] [--full-bleed] [--version-code=N] [--version-name=S] [--net-allow=host,...] [--links=scheme://host,...] [--queries=pkg,...] [--allow-backup|--no-allow-backup] [--large-heap] [--soft-input=<mode>] [--link=<lib>] [--out=<dir>]'); process.exit(2); }
+    // The usage line documents one flag list for both input forms, and a flag means the same thing
+    // in both: it wins over the manifest the input carries. The zip route used to take only the
+    // flags its manifest does not have and drop the rest without a word, so `--name=Flagged` on a
+    // zip built an app called whatever the zip's ruu.json said. A documented flag that is silently
+    // ignored is the same failure as a word the CLI throws away.
+    const cliPerms = argv.filter((a) => a.startsWith('--permission=')).map((a) => a.slice(13));
     if (appFile.endsWith('.zip')) {
       const { buildProjectZip } = await import('../compiler/backend/apk/project.js');
       try {
         const r = await buildProjectZip({
           zipPath: appFile, type: flagValue('--type'), outDir: flagValue('--out') ?? 'build',
+          pkg: flagValue('--package'), label: flagValue('--name'), iconPath: flagValue('--icon'),
+          permissions: cliPerms,
+          versionCode: flagValue('--version-code') ? Number(flagValue('--version-code')) : undefined,
+          versionName: flagValue('--version-name'),
+          fullscreen: argv.includes('--no-fullscreen') ? false : undefined,
+          allowBackup: argv.includes('--allow-backup') ? true : (argv.includes('--no-allow-backup') ? false : undefined),
+          largeHeap: argv.includes('--large-heap') ? true : undefined,
+          windowSoftInputMode: flagValue('--soft-input'),
           keystorePath: flagValue('--keystore'), keyAlias: flagValue('--key-alias'), passFile: flagValue('--keystore-pass-file'),
           links: listFlags('--links'), queries: listFlags('--queries'),
           compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed'), log: (m) => console.log(m),
@@ -644,7 +658,7 @@ try {
       } catch (e) { console.error(`ruu build android: ${e.message}`); process.exit(1); }
     }
     const { buildAndroid } = await import('../compiler/backend/apk/build_android.js');
-    let perms = argv.filter((a) => a.startsWith('--permission=')).map((a) => a.slice(13));
+    let perms = [...cliPerms];
     try {
       // A ruu.json beside the entry file is the app's manifest; a flag on the command line wins over it.
       let bm = null;

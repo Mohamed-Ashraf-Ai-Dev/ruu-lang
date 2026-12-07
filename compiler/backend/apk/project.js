@@ -214,6 +214,12 @@ export function wrapBuildError(e) {
 
 export async function buildProjectZip(opts) {
   const { zipPath, type: typeFlag, outDir, log, keystorePath: ksCli, keyAlias: kaCli, passFile: pfCli } = opts;
+  // The command line's flags, in the same shape the loose-entry route passes them: each one wins
+  // over the manifest in the zip, exactly as it wins over a ruu.json beside a .ruu entry. The usage
+  // line documents one flag list for both input forms, so a flag that reached only one of them is a
+  // flag the other silently dropped.
+  const { pkg: pkgCli, label: labelCli, iconPath: iconCli, permissions: permsCli, versionCode: vcCli,
+    versionName: vnCli, fullscreen: fsCli, allowBackup: abCli, largeHeap: lhCli, windowSoftInputMode: simCli } = opts;
   const maxZipBytes = opts.maxZipBytes ?? 128 * 1024 * 1024;
   let st;
   try { st = statSync(zipPath); } catch { fail('zip.not_found', `cannot read the zip file '${zipPath}'`); }
@@ -244,9 +250,12 @@ export async function buildProjectZip(opts) {
   try {
     r = await buildAndroid(androidBuildArgs({
     appFile: join(root, m.entry),
-    pkg: m.pkg, label: m.label, iconPath: m.icon ? join(root, m.icon) : undefined,
-    permissions: m.permissions, versionCode: m.versionCode, versionName: m.versionName,
-    type, fullscreen: m.fullscreen, orientation: m.orientation,
+    pkg: pkgCli ?? m.pkg, label: labelCli ?? m.label, iconPath: iconCli ?? (m.icon ? join(root, m.icon) : undefined),
+    // Permissions add up rather than replace: a permission the program needs is not withdrawn by a
+    // flag that names another one, which is the rule the loose-entry route already followed.
+    permissions: [...new Set([...(m.permissions ?? []), ...(permsCli ?? [])])],
+    versionCode: vcCli ?? m.versionCode, versionName: vnCli ?? m.versionName,
+    type, fullscreen: fsCli ?? m.fullscreen, orientation: m.orientation,
     minSdk: m.minSdk, targetSdk: m.targetSdk,
     keystorePath: ksCli ?? (m.keystore ? join(root, m.keystore) : undefined),
     keyAlias: kaCli ?? (m.keyAlias ?? undefined),
@@ -256,7 +265,7 @@ export async function buildProjectZip(opts) {
     capabilityErrors: opts.capabilityErrors, loadFile: opts.loadFile,
     netAllow: opts.netAllow ?? [], link: opts.link ?? [], gate: !!opts.gate, fullBleed: !!(opts.fullBleed || m.fullBleed),
     links: (opts.links && opts.links.length ? opts.links : m.links), queries: (opts.queries && opts.queries.length ? opts.queries : m.queries),
-    allowBackup: m.allowBackup, largeHeap: m.largeHeap, windowSoftInputMode: m.windowSoftInputMode,
+    allowBackup: abCli ?? m.allowBackup, largeHeap: lhCli ?? m.largeHeap, windowSoftInputMode: simCli ?? m.windowSoftInputMode,
     services: m.services, receivers: m.receivers,
     capList: () => m.caps, log,
   }));
