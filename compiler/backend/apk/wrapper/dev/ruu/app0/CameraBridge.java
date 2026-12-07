@@ -300,6 +300,8 @@ final class CameraBridge {
       try { if (jpegReader != null) jpegReader.close(); } catch (Throwable ignored) { }
       jpegReader = null;
     } else {
+      // The thread outlived its join, so the readers were left open. Say so in the answer instead of
+      // answering "closed" over a leak: a caller, and the device loop's own log, can count the word.
       stage = "close_thread_alive";
     }
     rgba = null;
@@ -309,7 +311,7 @@ final class CameraBridge {
     thread = null;
     handler = null;
     cameraId = null;
-    return "closed";
+    return stopped ? "closed" : "closed thread_alive";
   }
 
   // The nearest advertised size to the request, preferring one that is not larger than it.
