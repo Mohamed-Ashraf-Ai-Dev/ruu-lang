@@ -94,9 +94,16 @@ export const CHANNEL_NEEDS = {
     // there the camera app the user already trusts holds the permission, not this one.
     permissions: ['android.permission.CAMERA'],
   },
-  camcap: {
+  camera_capture: {
     // No permission: the camera app holds CAMERA. What it needs is a writable output URI, and that
     // is a provider of our own (PROVIDER_CAPTURE above), declared only for a program that calls it.
+    //
+    // The key is the Ruu function a program calls, `channel::camera_capture`, not `camcap`: camcap is
+    // the name of the wrapper's service, and this table is matched against the program's own source
+    // (channelUses). Keyed `camcap`, the row matched nothing, so the provider was never declared and
+    // the camera app died with "No content provider: content://<pkg>.ruufileprovider/..." on run
+    // 47748729459 - the fix was in the tree and not in the manifest. A test now reads every key of
+    // this table out of compiler/stdruu/channel.ruu, which is what makes that a build failure.
     providers: [PROVIDER_CAPTURE],
   },
   alarm_set: {

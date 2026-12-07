@@ -23,10 +23,12 @@
 // build calls, and it was watched go red with the authority hardcoded before it was kept.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { writeManifest } from '../compiler/backend/apk/axml.js';
 import { writeManifestPb } from '../compiler/backend/apk/proto.js';
-import { wrapperNeeds, providerAuthorities } from '../compiler/backend/apk/build_android.js';
+import { wrapperNeeds, providerAuthorities, channelUses, CHANNEL_NEEDS } from '../compiler/backend/apk/build_android.js';
 import { walk, resMap } from './helpers/axml-read.mjs';
 import { readAabManifest, flatten } from './helpers/aab-manifest.mjs';
 
@@ -97,7 +99,7 @@ test('the authority carries the package name, so two apps do not collide', () =>
 });
 
 test('a program that can call camcap declares the provider, and one that cannot does not', () => {
-  const withCam = wrapperNeeds(new Set(['camcap']));
+  const withCam = wrapperNeeds(new Set(['camera_capture']));
   assert.equal(withCam.providers.length, 1);
   assert.equal(withCam.providers[0].name, 'dev.ruu.app0.RuuFileProvider');
   assert.equal(withCam.providers[0].authoritySuffix, '.ruufileprovider');
@@ -125,4 +127,34 @@ test('the authority is computed from the package at build time, not written into
   assert.equal(one, 'com.example.one.ruufileprovider');
   assert.equal(two, 'com.example.two.ruufileprovider');
   assert.notEqual(one, two);
+});
+
+test('every needs-table key is a function a program can actually call', () => {
+  // The needs table is matched against the program's own source, so its keys are the Ruu function
+  // names a program writes - `channel::camera_capture` - and not the wrapper's service names. The
+  // row for the capture provider was keyed `camcap`, the service name, so it matched nothing and
+  // the provider was never declared: run 47748729459 died with "No content provider:
+  // content://dev.ruu.alarm.ruufileprovider/capture-...jpg" while the fix sat in the tree. This
+  // reads every key back out of the module that defines the functions, so a mis-keyed row is a
+  // failing test instead of a red emulator run.
+  const src = readFileSync(new URL('../compiler/stdruu/channel.ruu', import.meta.url), 'utf8');
+  const missing = Object.keys(CHANNEL_NEEDS).filter((k) => !new RegExp(`pub fn ${k}\\(`).test(src));
+  assert.deepEqual(missing, [], `these needs-table keys are not functions a program can call: ${missing.join(', ')}`);
+});
+
+test('a program whose own source calls the capture channel ends up with the provider declared', () => {
+  // The end of the chain the emulator run exercised: program text in, manifest components out. The
+  // two tests above start from a spec this file builds; this one starts from a .ruu file.
+  const dir = mkdtempSync(join(tmpdir(), 'ruu-chan-'));
+  try {
+    const f = join(dir, 'cam.ruu');
+    writeFileSync(f, 'fn main() { match channel::camera_capture("/data/x.jpg") { Ok(_) => { }, Err(_) => { } } }\n');
+    const used = channelUses(new Map([['cam', { file: f }]]));
+    assert.ok(used.has('camera_capture'), `the call in the source must reach the needs table, saw: ${[...used].join(',') || 'nothing'}`);
+    const needs = wrapperNeeds(used);
+    assert.equal(needs.providers.length, 1, 'a program that takes a photo must declare the provider');
+    assert.equal(needs.providers[0].name, 'dev.ruu.app0.RuuFileProvider');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
