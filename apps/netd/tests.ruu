@@ -1,0 +1,79 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// `ruu test apps/netd/tests.ruu` - the parser, the router and the store, no sockets.
+import lib.http;
+import lib.store;
+
+fn has(body: string, needle: string) -> bool {
+  return string::contains(body, needle);
+}
+
+fn get(raw: string) -> string {
+  var kv = store::empty();
+  let r = http::parse_request(raw);
+  return store::handle(&mut kv, &r);
+}
+
+fn test_parse_request_line() {
+  let r = http::parse_request("GET /kv/name?x=1 HTTP/1.1\r\nHost: localhost\r\n\r\n");
+  assert r.method == "GET", r.method;
+  assert r.path == "/kv/name", r.path;
+  assert r.query == "x=1", r.query;
+  assert r.body == "", r.body;
+}
+
+fn test_parse_body() {
+  let put = http::parse_request("PUT /kv/a HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello");
+  assert put.method == "PUT", put.method;
+  assert put.body == "hello", put.body;
+  let garbage = http::parse_request("");
+  assert garbage.method == "", "empty request has no method";
+}
+
+fn test_reply_shape() {
+  let reply = http::respond(200, "text/plain", "abc");
+  assert has(reply, "HTTP/1.1 200 OK\r\n"), reply;
+  assert has(reply, "Content-Length: 3\r\n"), reply;
+  assert has(reply, "Connection: close\r\n"), reply;
+}
+
+fn test_routes() {
+  assert has(get("GET /health HTTP/1.1\r\n\r\n"), "{{\"ok\":true}}"), "health";
+  assert has(get("GET /nope HTTP/1.1\r\n\r\n"), "404 Not Found"), "unknown path is 404";
+  assert has(get("PATCH /kv/a HTTP/1.1\r\n\r\n"), "405 Method Not Allowed"), "bad method is 405";
+}
+
+fn test_crud() {
+  var kv = store::empty();
+  let create = store::handle(&mut kv, &http::parse_request("PUT /kv/name HTTP/1.1\r\n\r\nRuu"));
+  assert has(create, "201 Created"), create;
+  assert (collections::smap_get(&kv.pairs, "name") ?? "") == "Ruu", "value stored";
+
+  let read = store::handle(&mut kv, &http::parse_request("GET /kv/name HTTP/1.1\r\n\r\n"));
+  assert has(read, "{{\"key\":\"name\",\"value\":\"Ruu\"}}"), read;
+
+  let update = store::handle(&mut kv, &http::parse_request("PUT /kv/name HTTP/1.1\r\n\r\nRuu 2"));
+  assert has(update, "200 OK"), update;
+  assert kv.writes == 2, to_string(kv.writes);
+
+  assert has(store::handle(&mut kv, &http::parse_request("GET /kv HTTP/1.1\r\n\r\n")), "[\"name\"]"), "list";
+  assert has(store::handle(&mut kv, &http::parse_request("GET /stats HTTP/1.1\r\n\r\n")), "{{\"keys\":1,\"writes\":2}}"), "stats";
+
+  let del = store::handle(&mut kv, &http::parse_request("DELETE /kv/name HTTP/1.1\r\n\r\n"));
+  assert has(del, "{{\"deleted\":\"name\"}}"), del;
+  assert collections::smap_len(&kv.pairs) == 0, "gone";
+  assert has(store::handle(&mut kv, &http::parse_request("DELETE /kv/name HTTP/1.1\r\n\r\n")), "404"), "delete twice is 404";
+}
+
+fn test_escaping_and_round_trip() {
+  var kv = store::empty();
+  store::handle(&mut kv, &http::parse_request("PUT /kv/q HTTP/1.1\r\n\r\nsay \"hi\""));
+  let read = store::handle(&mut kv, &http::parse_request("GET /kv/q HTTP/1.1\r\n\r\n"));
+  assert has(read, "say \\\"hi\\\""), read;
+
+  let text = match json::stringify(store::to_json(&kv)) { Ok(t) => { t } Err(e) => { "" } };
+  assert has(text, "\"version\":1"), text;
+  let parsed = match json::parse(text) { Ok(v) => { v } Err(e) => { json::null() } };
+  let back = match store::from_json(parsed) { Ok(s) => { s } Err(e) => { store::empty() } };
+  assert (collections::smap_get(&back.pairs, "q") ?? "") == "say \"hi\"", "round trip";
+  assert back.writes == 1, to_string(back.writes);
+}

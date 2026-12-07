@@ -1,0 +1,69 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Parsing an HTTP/1.1 request and writing a reply, in plain Ruu.
+
+pub struct Request {
+  pub method: string,
+  pub path: string,
+  pub query: string,
+  pub body: string,
+}
+
+pub fn empty_request() -> Request {
+  return Request { method: "", path: "", query: "", body: "" };
+}
+
+pub fn parse_request(raw: string) -> Request {
+  let split_at = string::find(raw, "\r\n\r\n");
+  var head = raw;
+  var body = "";
+  match split_at {
+    none => {}
+    some(at) => {
+      head = match string::slice(raw, 0, at) { Ok(h) => { h } Err(e) => { "" } };
+      body = match string::slice(raw, at + 4, string::char_len(raw)) { Ok(b) => { b } Err(e) => { "" } };
+    }
+  }
+  let lines = string::lines(head);
+  if lines.len() == 0 { return empty_request(); }
+  let parts = string::split_whitespace(lines[0]);
+  if parts.len() < 2 { return empty_request(); }
+  let target = parts[1];
+  var path = target;
+  var query = "";
+  match string::find(target, "?") {
+    none => {}
+    some(at) => {
+      path = match string::slice(target, 0, at) { Ok(p) => { p } Err(e) => { target } };
+      query = match string::slice(target, at + 1, string::char_len(target)) { Ok(q) => { q } Err(e) => { "" } };
+    }
+  }
+  return Request { method: parts[0], path: path, query: query, body: body };
+}
+
+pub fn reason(status: int64) -> string {
+  if status == 200 { return "OK"; }
+  if status == 201 { return "Created"; }
+  if status == 400 { return "Bad Request"; }
+  if status == 404 { return "Not Found"; }
+  if status == 405 { return "Method Not Allowed"; }
+  if status == 413 { return "Payload Too Large"; }
+  return "Internal Server Error";
+}
+
+pub fn respond(status: int64, content_type: string, body: string) -> string {
+  let length = to_string(string::byte_len(body));
+  return "HTTP/1.1 " + to_string(status) + " " + reason(status) + "\r\n"
+    + "Content-Type: " + content_type + "\r\n"
+    + "Content-Length: " + length + "\r\n"
+    + "Connection: close\r\n"
+    + "\r\n"
+    + body;
+}
+
+pub fn json(status: int64, body: string) -> string {
+  return respond(status, "application/json", body);
+}
+
+pub fn text(status: int64, body: string) -> string {
+  return respond(status, "text/plain; charset=utf-8", body);
+}

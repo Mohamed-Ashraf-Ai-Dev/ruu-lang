@@ -1,0 +1,157 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The key-value store - a StrMap persisted as JSON - and the HTTP routing that
+// turns a request into a reply.
+
+import lib.http;
+
+pub struct Store {
+  pub pairs: StrMap,
+  pub writes: int64,
+}
+
+pub fn empty() -> Store {
+  return Store { pairs: collections::smap_new(), writes: 0 };
+}
+
+fn escape(s: string) -> string {
+  var out = string::replace_all(s, "\\", "\\\\");
+  out = string::replace_all(out, "\"", "\\\"");
+  out = string::replace_all(out, "\n", "\\n");
+  out = string::replace_all(out, "\r", "\\r");
+  return out;
+}
+
+fn json_strings(v: Vec<string>) -> Vec<JsonValue> {
+  var out: Vec<JsonValue> = Vec::new();
+  for s in v { out.push(json::str(s)); }
+  return out;
+}
+
+pub fn to_json(s: &Store) -> JsonValue {
+  let keys = collections::smap_keys(&s.pairs);
+  let vals = collections::smap_values(&s.pairs);
+  var top_keys: Vec<string> = Vec::new();
+  top_keys.push("version");
+  top_keys.push("writes");
+  top_keys.push("keys");
+  top_keys.push("values");
+  var top_vals: Vec<JsonValue> = Vec::new();
+  top_vals.push(json::int(1));
+  top_vals.push(json::int(s.writes));
+  top_vals.push(json::arr(json_strings(keys)));
+  top_vals.push(json::arr(json_strings(vals)));
+  return json::obj(top_keys, top_vals);
+}
+
+pub fn from_json(v: JsonValue) -> Result<Store> {
+  var s = empty();
+  match json::get(core::clone(&v), "writes") {
+    none => {}
+    some(w) => { s.writes = core::unwrap_or(json::as_int(w), 0 as int64); }
+  }
+  let keys = match json::get(core::clone(&v), "keys") {
+    none => { return Result::Ok(s); }
+    some(k) => { k }
+  };
+  let vals = match json::get(core::clone(&v), "values") {
+    none => { return Result::Ok(s); }
+    some(x) => { x }
+  };
+  let n = core::unwrap_or(json::array_len(core::clone(&keys)), 0 as uint64);
+  var i: uint64 = 0;
+  while i < n {
+    let kn = json::at(core::clone(&keys), i);
+    let vn = json::at(core::clone(&vals), i);
+    let k = core::unwrap_or(json::as_string(json::null()), "");
+    var key = "";
+    var value = "";
+    match kn {
+      none => {}
+      some(node) => { key = core::unwrap_or(json::as_string(node), ""); }
+    }
+    match vn {
+      none => {}
+      some(node) => { value = core::unwrap_or(json::as_string(node), ""); }
+    }
+    if key != "" { s.pairs = collections::smap_set(s.pairs, key, value); }
+    i += 1;
+  }
+  return Result::Ok(s);
+}
+
+pub fn load(path: string) -> Result<Store> {
+  if !fs::exists(path) { return Result::Ok(empty()); }
+  let text = fs::read_text(path)?;
+  if string::trim(text) == "" { return Result::Ok(empty()); }
+  return from_json(json::parse(text)?);
+}
+
+pub fn save(path: string, s: &Store) -> Result<bool> {
+  let text = json::stringify_pretty(to_json(s), 2)?;
+  match fs::write_text(path, text + "\n") {
+    Ok(w) => {}
+    Err(e) => { return core::err(e.code, e.message); }
+  }
+  return Result::Ok(true);
+}
+
+fn key_of(path: string) -> string {
+  if string::starts_with(path, "/kv/") {
+    return match string::slice(path, 4, string::char_len(path)) { Ok(k) => { k } Err(e) => { "" } };
+  }
+  return "";
+}
+
+// The routes: GET /health, GET /stats, GET /kv (list keys), GET /kv/<key>,
+// PUT|POST /kv/<key> (body is the value), DELETE /kv/<key>.
+pub fn handle(s: &mut Store, r: &http::Request) -> string {
+  if r.path == "/health" {
+    return http::json(200, "{{\"ok\":true}}");
+  }
+  if r.path == "/stats" {
+    let n = collections::smap_len(&s.pairs);
+    return http::json(200, "{{\"keys\":" + to_string(n) + ",\"writes\":" + to_string(s.writes) + "}}");
+  }
+  if r.path == "/kv" {
+    let keys = collections::smap_keys(&s.pairs);
+    var out = "[";
+    var i: uint64 = 0;
+    while i < keys.len() {
+      if i > 0 { out = out + ","; }
+      out = out + "\"" + escape(keys[i]) + "\"";
+      i += 1;
+    }
+    return http::json(200, out + "]");
+  }
+  let key = key_of(r.path);
+  if key == "" {
+    return http::json(404, "{{\"error\":\"no such path\"}}");
+  }
+  if r.method == "GET" {
+    match collections::smap_get(&s.pairs, key) {
+      none => { return http::json(404, "{{\"error\":\"no such key\"}}"); }
+      some(v) => {
+        return http::json(200, "{{\"key\":\"" + escape(key) + "\",\"value\":\"" + escape(v) + "\"}}");
+      }
+    }
+  }
+  if r.method == "PUT" || r.method == "POST" {
+    if string::byte_len(r.body) > 65536 {
+      return http::json(413, "{{\"error\":\"value too large\"}}");
+    }
+    let existed = collections::smap_has(&s.pairs, key);
+    s.pairs = collections::smap_set(s.pairs, key, r.body);
+    s.writes = s.writes + 1;
+    if existed { return http::json(200, "{{\"updated\":\"" + escape(key) + "\"}}"); }
+    return http::json(201, "{{\"created\":\"" + escape(key) + "\"}}");
+  }
+  if r.method == "DELETE" {
+    if !collections::smap_has(&s.pairs, key) {
+      return http::json(404, "{{\"error\":\"no such key\"}}");
+    }
+    s.pairs = collections::smap_remove(s.pairs, key);
+    s.writes = s.writes + 1;
+    return http::json(200, "{{\"deleted\":\"" + escape(key) + "\"}}");
+  }
+  return http::json(405, "{{\"error\":\"method not allowed\"}}");
+}

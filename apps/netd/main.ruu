@@ -1,0 +1,73 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// netd: a real networked service in Ruu - an HTTP/1.1 JSON key-value store.
+//
+// Ruu's standard library has a TCP client (net::tcp_connect) and no way to listen,
+// accept, or hand a buffer across the FFI boundary. The four socket calls are a small
+// C shim (shim/ruu_netd.c) declared here as extern "C"; the protocol, the store and
+// every byte of every reply are Ruu.
+import lib.http;
+import lib.store;
+
+extern "C" fn ruu_listen(port: int64) -> int64;
+extern "C" fn ruu_accept(fd: int64) -> int64;
+extern "C" fn ruu_read_request(fd: int64) -> string;
+extern "C" fn ruu_write(fd: int64, body: string) -> int64;
+extern "C" fn ruu_close(fd: int64) -> int64;
+
+fn main() {
+  let args = os::args();
+  var port: int64 = 8080;
+  var file = "kv.json";
+  var i: uint64 = 0;
+  while i < args.len() {
+    let a = args[i];
+    if string::starts_with(a, "--port=") {
+      let text = match string::slice(a, 7, string::char_len(a)) { Ok(s) => { s } Err(e) => { "" } };
+      port = core::unwrap_or(string::parse_int(text), 8080 as int64);
+    }
+    if string::starts_with(a, "--file=") {
+      file = match string::slice(a, 7, string::char_len(a)) { Ok(s) => { s } Err(e) => { "kv.json" } };
+    }
+    i += 1;
+  }
+  var kv = store::empty();
+  match store::load(file) {
+    Ok(k) => { kv = k; }
+    Err(e) => {
+      io::eprint_line("netd: " + e.code + ": " + e.message);
+      os::exit(1);
+    }
+  }
+  let listener = unsafe { ruu_listen(port) };
+  if listener < 0 {
+    io::eprint_line("netd: cannot listen on 127.0.0.1:" + to_string(port));
+    os::exit(1);
+  }
+  print("netd listening on http://127.0.0.1:" + to_string(port) + " (store: " + file + ")");
+  var served: int64 = 0;
+  var running = true;
+  while running {
+    let client = unsafe { ruu_accept(listener) };
+    if client < 0 { running = false; }
+    if running {
+      let raw = unsafe { ruu_read_request(client) };
+      let request = http::parse_request(raw);
+      let response = store::handle(&mut kv, &request);
+      if request.method != "" {
+        unsafe { ruu_write(client, response) };
+        served = served + 1;
+        if served == 1 || served % 25 == 0 {
+          io::eprint_line("netd: " + request.method + " " + request.path + " (" + to_string(served) + " served)");
+        }
+      }
+      unsafe { ruu_close(client) };
+      if request.method == "PUT" || request.method == "POST" || request.method == "DELETE" {
+        match store::save(file, &kv) {
+          Ok(w) => {}
+          Err(e) => { io::eprint_line("netd: save: " + e.code + ": " + e.message); }
+        }
+      }
+    }
+  }
+  print("netd: listener closed after " + to_string(served) + " requests");
+}
