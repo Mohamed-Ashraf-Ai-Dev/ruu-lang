@@ -106,8 +106,10 @@ adopted and freed.
   `float64`, `string`, unit (return only), a callback, or a struct whose every field is one of the
   scalars. `Vec`, `Result`, `secret`, raw pointers, generics and nested aggregates are refused with
   `E0901`.
-- **`string` in.** Crosses as `(const char* ptr, int64_t len)` (`int32_t` on 32-bit targets). Ruu
-  strings never contain NUL, and C must not keep the pointer after the call returns.
+- **`string` in.** Crosses as `(const char* ptr, int64_t len)` (`int32_t` on 32-bit targets). A
+  string reaching C holds no NUL: the native backends refuse a string literal containing `\0` with
+  `E-BACKEND` (docs/SPEC.md S2.7), so C may also read the pointer as a terminated string. C must
+  not keep the pointer after the call returns.
 - **`string` out.** C returns a NUL-terminated `char*` it allocated; Ruu adopts the buffer and frees
   it with `free()`. Return an allocated empty string for an empty result: a NULL return is a located
   `[extern]` trap. The terminator is searched for with a cap (`RUU_C_STRLEN_CAP`, 64 MB by default),

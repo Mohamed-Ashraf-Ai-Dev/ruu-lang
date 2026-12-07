@@ -55,10 +55,12 @@ $ ruu run app.ruu --allow=nope
 ruu: --allow: unknown capability 'nope' (known: ffi, fs.read, fs.write, io.stdin, io.stdout, net.connect, os.args, os.env, os.exit, process.spawn, random, time.clock, area wildcards like fs.*, and *)
 ```
 
-Four things are denied by default on every backend, whatever the policy says, because the grant is a
-separate switch: `os::env` and `os::args` (`--cap=env`, `--cap=args`), starting a child program
-(`--cap=spawn`), and the network (`net.connect` plus `--net-allow=<host>`). Without the grant the
-operation answers `os::denied`, `process::denied` or a net error instead of running.
+Four capabilities are denied by default on every backend, whatever the policy says, because the
+grant is a separate switch: `os::env` (`--cap=env`), `os::args` (`--cap=args`), starting a child
+program (`--cap=spawn`), and the network (`net.connect` plus `--net-allow=<host>`). Without the grant the
+operation answers `os::denied`, `process::denied` or a net error instead of running, and on a built
+artifact the trap names the grant the binary is missing. The Android build is the exception: its
+build policy grants `os::env`, `os::args` and an open filesystem by default (`docs/ANDROID.md`).
 
 `fs::` is confined to the working directory unless the caller widens it (`--fs-root=<dir>`,
 `--fs-root=program`, `--fs-open`).
