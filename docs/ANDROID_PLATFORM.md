@@ -41,7 +41,10 @@ named for; 750,920 bytes of arm64 `.so` and 806,336 of x86_64 for the https app,
 628,064 for the same app without TLS. An archive size is not a constant: the objects carry
 `.debug_line` and `.debug_str` with the absolute source path in them, so the same sources built in
 another directory give another size (a fresh clone built 4,563,420 and 4,475,588), which is why the
-test holds a floor and the object count and never a number. The machine check is there because a
+test holds a floor and the object count and never a number. That is a reproducibility wart, not only
+a doc note: the same sources give different archive bytes depending on the build directory, so no two
+checkouts can compare hashes of these archives. `-fdebug-prefix-map` (or building from a fixed path)
+is the route to byte-identical archives if that is ever wanted; nothing depends on it today. The machine check is there because a
 wrong-ABI archive is the one mistake the per-ABI names exist to prevent, and it is caught twice: the
 test reads every object's `e_machine`, and the link refuses the archive by name - `ld.lld: error:
 ...libbearssl-android-x86_64.a(aes_big_cbcdec.o) is incompatible with elf_x86_64` - leaving an APK
