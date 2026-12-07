@@ -640,7 +640,7 @@ alarm_stage() {
   return "$st"
 }
 
-# STARTUP, MEASURED ON THIS RUN'S OWN APK, FOR TWO APPS IN ONE JOB.
+# STARTUP, MEASURED ON THIS RUN'S OWN APK, FOR TWO APPS, ALTERNATED INSIDE ONE BOOT.
 #
 # `am start -W` reports the activity manager's own timing - process start to the first frame the
 # system waits for - rather than a stopwatch around adb, which would measure the harness. Cold is a
@@ -648,83 +648,140 @@ alarm_stage() {
 # screen. Both are reported, because a single "startup time" that does not say which one it is
 # cannot be compared to anything.
 #
-# The number is printed next to the APK's sha256: a start time without the artifact it belongs to is
-# compared to the wrong build within a week. The device is printed too - API level, ABI list and
-# MemTotal - because an x86_64 image under KVM with SwiftShader is not a phone, and none of these
-# numbers may be quoted as device numbers.
+# The two apps are ALTERNATED rather than timed in blocks: cold A, cold B, cold A, cold B, and the
+# same for warm. Timed in blocks, thermal drift and page-cache drift land on whichever app went
+# second, and the difference between the apps is the same size as that drift. Alternated, drift hits
+# both, and the per-round pair is the thing to read.
 #
-# Two apps are timed in one run: the nogate demo, which draws, and examples/android-min, which is one
-# line of program. The second one is the floor - what it costs to be a Ruu app before any of the
-# user's code runs - and the first one is what that cost looks like once an app draws.
-startup_stage() { # startup_stage <apk> <package>
-  local apk="$1" pkg="$2" sha i t cold warm cmin wmin cmax spread
-  if [ ! -f "$apk" ]; then
-    echo "::error::startup: no APK at $apk to measure for $pkg" | tee -a "$SHOTS/startup.txt"
+# Every number is printed next to the APK's sha256 and the device it was taken on: an x86_64 image
+# under KVM with SwiftShader is not a phone, and none of these numbers may be quoted as device
+# numbers. Minimum AND median are printed for each app, because on this instrument the minimum of
+# three runs moves by more than the effect anyone wants to claim.
+startup_pair() { # startup_pair <apkA> <pkgA> <apkB> <pkgB>
+  local a_apk="$1" a_pkg="$2" b_apk="$3" b_pkg="$4"
+  local rounds="${STARTUP_ROUNDS:-3}" i t
+  local a_sha b_sha a_cold="" b_cold="" a_warm="" b_warm=""
+  if [ ! -f "$a_apk" ] || [ ! -f "$b_apk" ]; then
+    echo "::error::startup: missing APK (A=$a_apk B=$b_apk); nothing to measure" | tee -a "$SHOTS/startup.txt"
     FAILED=1
     return 1
   fi
-  sha=$(shasum -a 256 "$apk" | cut -d' ' -f1)
+  a_sha=$(shasum -a 256 "$a_apk" | cut -d' ' -f1)
+  b_sha=$(shasum -a 256 "$b_apk" | cut -d' ' -f1)
   {
-    echo "== startup: $apk ($pkg)"
-    echo "apk sha256: $sha"
+    echo "== startup, alternated inside one boot, $rounds rounds each"
+    echo "A: $a_apk ($a_pkg) sha256 $a_sha"
+    echo "B: $b_apk ($b_pkg) sha256 $b_sha"
     echo "image: $(adb shell getprop ro.build.flavor 2>/dev/null | tr -d '\r') api $(adb shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r') $(adb shell getprop ro.product.cpu.abilist 2>/dev/null | tr -d '\r')"
     echo "memory: $(adb shell head -1 /proc/meminfo 2>/dev/null | tr -d '\r')"
     echo "cold method: force-stop between runs, no reinstall; warm method: HOME then relaunch, process alive"
-    echo "method: adb shell am start -W, TotalTime in ms, three runs each, minimum reported"
+    echo "method: adb shell am start -W, TotalTime in ms, alternated A then B within each round"
   } | tee -a "$SHOTS/startup.txt"
-  if ! adb install -r -t "$apk" >>"$SHOTS/startup.txt" 2>&1; then
-    echo "::error::startup: $apk did not install; see $SHOTS/startup.txt" | tee -a "$SHOTS/startup.txt"
-    FAILED=1
-    return 1
-  fi
-  # One throwaway launch first: the first start after an install reads the APK and the native library
-  # from a cold page cache, and reporting that as the cold start would be reporting the install.
-  adb shell am force-stop "$pkg" >/dev/null 2>&1
-  adb shell am start -W -n "$pkg/dev.ruu.app0.MainActivity" >/dev/null 2>&1
-  sleep 2
-  cold=""
-  for i in 1 2 3; do
-    adb shell am force-stop "$pkg" >/dev/null 2>&1
-    sleep 1
-    t=$(adb shell am start -W -n "$pkg/dev.ruu.app0.MainActivity" 2>&1 | tr -d '\r' | sed -n 's/^TotalTime: *//p' | head -1)
-    echo "cold run $i: ${t:-no TotalTime} ms" | tee -a "$SHOTS/startup.txt"
-    [ -n "$t" ] && cold="$cold $t"
-  done
-  # Warm: leave the process alive, go home, come back to it.
-  adb shell am start -W -n "$pkg/dev.ruu.app0.MainActivity" >/dev/null 2>&1
-  sleep 2
-  warm=""
-  for i in 1 2 3; do
-    adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1
-    sleep 2
-    t=$(adb shell am start -W -n "$pkg/dev.ruu.app0.MainActivity" 2>&1 | tr -d '\r' | sed -n 's/^TotalTime: *//p' | head -1)
-    echo "warm run $i: ${t:-no TotalTime} ms" | tee -a "$SHOTS/startup.txt"
-    [ -n "$t" ] && warm="$warm $t"
-  done
-  cmin=$(printf '%s\n' $cold | sort -n | head -1)
-  wmin=$(printf '%s\n' $warm | sort -n | head -1)
-  cmax=$(printf '%s\n' $cold | sort -n | tail -1)
-  if [ -n "$cmin" ] && [ -n "$wmin" ]; then
-    echo "startup on this emulator: cold min ${cmin} ms, warm min ${wmin} ms, apk sha256 $sha" | tee -a "$SHOTS/startup.txt"
-    # The spread is printed so "are three cold runs the same measurement" is answered by the
-    # artifact rather than by whoever reads it: above 25% of the minimum they are not.
-    if [ -n "$cmax" ] && [ "$cmin" -gt 0 ]; then
-      spread=$(( (cmax - cmin) * 100 / cmin ))
-      echo "cold spread: min ${cmin} ms max ${cmax} ms, ${spread}% of the minimum" | tee -a "$SHOTS/startup.txt"
+  for pair in "$a_apk:$a_pkg" "$b_apk:$b_pkg"; do
+    local apk="${pair%:*}" pkg="${pair##*:}"
+    if ! adb install -r -t "$apk" >>"$SHOTS/startup.txt" 2>&1; then
+      echo "::error::startup: $apk did not install; see $SHOTS/startup.txt" | tee -a "$SHOTS/startup.txt"
+      FAILED=1
+      return 1
     fi
-  else
-    echo "::error::startup: am start -W never reported TotalTime, so there is no number to report for apk $sha" | tee -a "$SHOTS/startup.txt"
-    FAILED=1
-  fi
-  adb shell am force-stop "$pkg" >/dev/null 2>&1
+  done
+  # One throwaway launch each: the first start after an install reads the APK and the native library
+  # from a cold page cache, and reporting that as the cold start would be reporting the install.
+  for pair in "$a_apk:$a_pkg" "$b_apk:$b_pkg"; do
+    adb shell am force-stop "${pair##*:}" >/dev/null 2>&1
+    adb shell am start -W -n "${pair##*:}/dev.ruu.app0.MainActivity" >/dev/null 2>&1
+  done
+  sleep 2
+  for i in $(seq 1 "$rounds"); do
+    t=$(start_one "$a_pkg" cold); a_cold="$a_cold $t"
+    t2=$(start_one "$b_pkg" cold); b_cold="$b_cold $t2"
+    echo "cold round $i: A=${t:-no TotalTime} ms B=${t2:-no TotalTime} ms" | tee -a "$SHOTS/startup.txt"
+  done
+  # Warm: both processes stay alive; HOME then relaunch each in turn, same alternation.
+  for pair in "$a_apk:$a_pkg" "$b_apk:$b_pkg"; do
+    adb shell am start -W -n "${pair##*:}/dev.ruu.app0.MainActivity" >/dev/null 2>&1
+  done
+  sleep 2
+  for i in $(seq 1 "$rounds"); do
+    t=$(start_one "$a_pkg" warm); a_warm="$a_warm $t"
+    t2=$(start_one "$b_pkg" warm); b_warm="$b_warm $t2"
+    echo "warm round $i: A=${t:-no TotalTime} ms B=${t2:-no TotalTime} ms" | tee -a "$SHOTS/startup.txt"
+  done
+  startup_stats A "$a_sha" "$a_cold" "$a_warm" || FAILED=1
+  startup_stats B "$b_sha" "$b_cold" "$b_warm" || FAILED=1
+  startup_delta "$a_cold" "$b_cold" "$a_warm" "$b_warm"
+  for pkg in "$a_pkg" "$b_pkg"; do adb shell am force-stop "$pkg" >/dev/null 2>&1; done
   return 0
 }
 
+# One launch, one TotalTime. $2 is the word that goes into the failure text (cold or warm).
+start_one() { # start_one <package> <cold|warm>
+  local pkg="$1" kind="$2" t
+  if [ "$kind" = "cold" ]; then adb shell am force-stop "$pkg" >/dev/null 2>&1; sleep 1
+  else adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1; sleep 2; fi
+  t=$(adb shell am start -W -n "$pkg/dev.ruu.app0.MainActivity" 2>&1 | tr -d '\r' | sed -n 's/^TotalTime: *//p' | head -1)
+  printf '%s' "$t"
+}
+
+# min, median, max and spread for one app, printed under the app's name and sha. Returns 1 when a run
+# produced no number, because a missing reading is a red and not a zero.
+startup_stats() { # startup_stats <label> <sha> <cold list> <warm list>
+  local label="$1" sha="$2" cold="$3" warm="$4" cmin cmax cmed wmin wmax wmed cspread wspread
+  if ! printf '%s' "$cold" | tr -s ' ' '\n' | grep -qv '^$' || ! printf '%s' "$warm" | tr -s ' ' '\n' | grep -qv '^$'; then
+    echo "::error::startup: $label produced no readings; see $SHOTS/startup.txt" | tee -a "$SHOTS/startup.txt"
+    return 1
+  fi
+  cmin=$(printf '%s\n' $cold | sort -n | head -1)
+  cmax=$(printf '%s\n' $cold | sort -n | tail -1)
+  cmed=$(median $cold)
+  wmin=$(printf '%s\n' $warm | sort -n | head -1)
+  wmax=$(printf '%s\n' $warm | sort -n | tail -1)
+  wmed=$(median $warm)
+  {
+    echo "startup on this emulator: cold min ${cmin} ms, warm min ${wmin} ms, apk sha256 $sha"
+    if [ "$cmin" -gt 0 ] 2>/dev/null; then
+      cspread=$(( (cmax - cmin) * 100 / cmin ))
+      echo "cold $label: min ${cmin} ms median ${cmed} ms max ${cmax} ms, spread ${cspread}% of the minimum"
+    fi
+    if [ "$wmin" -gt 0 ] 2>/dev/null; then
+      wspread=$(( (wmax - wmin) * 100 / wmin ))
+      echo "warm $label: min ${wmin} ms median ${wmed} ms max ${wmax} ms, spread ${wspread}% of the minimum"
+    fi
+  } | tee -a "$SHOTS/startup.txt"
+  return 0
+}
+
+median() { printf '%s\n' "$@" | sort -n | awk '{v[NR]=$1} END { if (NR==0) {print ""; exit} if (NR%2) print v[(NR+1)/2]; else printf "%d\n", (v[NR/2]+v[NR/2+1])/2 }'; }
+
+# The per-round pair, which is the reading that survives drift: what B cost minus what A cost in the
+# same round, and the median of those differences. Two lists of the same length, one line each.
+startup_delta() { # startup_delta <coldA> <coldB> <warmA> <warmB>
+  delta_line cold "$1" "$2" || return 1
+  delta_line warm "$3" "$4" || return 1
+  return 0
+}
+
+delta_line() { # delta_line <cold|warm> <list A> <list B>
+  printf '%s\n%s\n' "$2" "$3" | awk -v kind="$1" '
+    NR == 1 { n = split($0, x, " "); for (i = 1; i <= n; i++) A[i] = x[i]; next }
+    {
+      m = split($0, y, " ")
+      if (m != n || n == 0) { print "::error::startup: the two apps did not get the same number of " kind " rounds"; exit 1 }
+      out = ""
+      for (i = 1; i <= m; i++) { D[i] = y[i] - A[i]; out = out " " D[i] }
+      for (i = 2; i <= m; i++) { v = D[i]; j = i - 1; while (j >= 1 && D[j] > v) { D[j+1] = D[j]; j-- } D[j+1] = v }
+      if (m % 2) med = D[(m+1)/2]; else med = int((D[m/2] + D[m/2+1]) / 2)
+      printf "paired %s delta (B - A) per round:%s; median %d ms\n", kind, out, med
+    }' | tee -a "$SHOTS/startup.txt"
+}
+
+
 alarm_stage
 
-# Both startup numbers in one job on one device: the app that draws, and the floor.
-startup_stage "$(ls out/nogate/*.apk 2>/dev/null | head -1)" dev.ruu.nogate || true
-startup_stage "$(ls out/min/*.apk 2>/dev/null | head -1)" dev.ruu.min1 || true
+# Both startup numbers in one job on one device, alternated inside one boot: the app that draws (A)
+# and the floor (B). The per-round pair is the reading that survives drift.
+startup_pair "$(ls out/nogate/*.apk 2>/dev/null | head -1)" dev.ruu.nogate \
+             "$(ls out/min/*.apk 2>/dev/null | head -1)" dev.ruu.min1 || true
 
 cp -f "$SHOTS/kit-3-tapped.png" "$SHOTS/kit.png" 2>/dev/null || true
 cp -f "$SHOTS/gpu-3-tapped.png" "$SHOTS/gpu.png" 2>/dev/null || true
