@@ -142,3 +142,48 @@ direction. The captured row's third block per iteration is the closure's environ
 So the defect the todo names is fixed for the unread case and still open for the read-first case. It
 stays open on the todo with that shape named, rather than being closed as fixed or filed as a
 limitation.
+
+## The append cell owns the buffer its appends build
+
+The cell (`RuuLocalString`, one per string local, hoisted to the frame) is the owner of the buffer its
+appends build. It records that ownership as a non-null `data` pointer, and it gives the record up the
+moment anything reads the local: `ruu_rt_share_local` sets `data = NULL`, because a read can hand the
+buffer to a snapshot and the cell cannot tell that from `len(s)`. Two places free what the cell still
+owns:
+
+- where the copy is decided (`ruu_rt_append_local`, `ruu_rt_append_local_take`): if the cell still
+  holds a buffer and is being re-pointed at a different one, that buffer has no other holder and is
+  freed there;
+- at the end of the binding (`ruu_rt_release_local`, emitted at the block's end for every append
+  local): the cell frees what it still holds. An early exit - return, break, continue - does not
+  release, because the value leaving the frame may be the one the cell holds, and a leak there is the
+  safe direction.
+
+That is the difference from the withdrawn fix below. The free is not "the end of the block frees the
+local's string"; it is "the cell frees the buffer the cell owns". A read clears the record, so the
+cell can never free a buffer it handed out - which is exactly what made 8242871 double free. The
+functional test is `tests/string_append_owner.test.js`: 100,000 appends read back through a snapshot,
+a closure, a function that appends again and returns it, and a rebind between two appends, on all
+four backends. It caught a real wrong free while this change was being written: the first version
+released the cell on a return as well, and the test went red on llvm and wasm with
+`free(): double free detected in tcache 2`.
+
+Measured on the change, host, llvm, same counter and the same 20,000 vs 40,000 command as every other
+number here:
+
+| shape | before | after |
+| --- | --- | --- |
+| `var s = to_string(12); s = s + "x";` in a loop, read after the append (append_init.ruu) | 1.00 / 32.00 | 1.00 / 32.00 |
+| the append inside a branch | 1.00 / 32.00 | 1.00 / 32.00 |
+| `s += "x"` | 1.00 / 32.00 | 1.00 / 32.00 |
+| `s = s + "x" + "y"` | 1.00 / 32.00 | 1.00 / 32.00 |
+| read before the append | 2.00 / 35.00 | 1.00 / 3.00 |
+| declared outside the loop, re-pointed inside (append_cell.ruu) | 1.00 / 32.00 | 0.00 / 0.00 |
+| declared inside the loop, never read | 1.00 / 32.00 | 0.00 / 0.00 |
+| captured by a closure | 3.00 / 15.00 | 3.00 / 15.00 |
+
+The 32.00 B left in the first four rows is the read after the append: it clears the cell's record, so
+the cell no longer knows the buffer is its own. Recovering that is the read-classification change, not
+this one, and those rows hold still on purpose until it lands. The 3.00 B left in the read-before row
+is the init block, which the plain append copies from without freeing because the same read vetoed the
+take.
