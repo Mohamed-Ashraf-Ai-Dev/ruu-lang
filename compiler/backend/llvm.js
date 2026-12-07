@@ -983,6 +983,16 @@ function ownedStructFieldFreesFromType(g, tyName, name, nodes, borrowCleared) {
       out.push({ index, kind: 'struct', sub: ownedStructFieldFreesFromType(g, t.name, name, nodes, borrowCleared) });
       return;
     }
+    // An array field is one block of its own, and every copy of the struct owns its own: the
+    // generated clone allocates a fresh block for each array field rather than sharing the source's
+    // (clone_struct::Shape calls clone_[float64;8] at each array offset). So the field is freed with
+    // the block it sits in. The read guard is the Vec one: the field may be indexed or passed to a
+    // Vec method, and handing the whole array out vetoes, because then the block is somebody else's.
+    if (t && t.k === 'array' && t.elem && (t.elem.k === 'prim' || t.elem.k === 'enum')) {
+      if (!onlyFieldInnerReads(name, field.name, nodes, VEC_METHODS, borrowCleared)) return;
+      out.push({ index, kind: 'struct' });
+      return;
+    }
     // The same predicate as the literal builder and the veto: a string field this block filled.
     if (rendered === 'string' && assignedOwnedStringField(g, tyName, name, field.name, nodes)) {
       out.push({ index, kind: 'string' });
@@ -5347,7 +5357,18 @@ class FnGen {
     });
     // S1b: the parameters this function owns and frees on every exit (the caller passes an owned Vec).
     for (const i of this.sig.dropParams ?? []) this.frees().push({ name: f.params[i].name, vec: true });
-    for (const i of this.sig.dropStructParams ?? []) this.frees().push({ name: f.params[i].name, structFields: [] });
+    for (const i of this.sig.dropStructParams ?? []) {
+      // The parameter is a private copy: the call site deep-copies a by-value aggregate argument, and
+      // a moved one hands its block over with the same clone behind it. So the copy owns the blocks
+      // its fields hold, and freeing only the outer block orphans every array field in it. The list
+      // comes from the struct definition through the same builder the Let rules use, so a field this
+      // callee hands out is refused there and stays with the copy rather than being freed twice.
+      const pty = this.sig.params[i]?.ty;
+      const fields = pty && pty.k === 'named' && pty.kind === 'struct'
+        ? ownedStructFieldFreesFromType(this.g, pty.name, f.params[i].name, [f.body])
+        : [];
+      this.frees().push({ name: f.params[i].name, structFields: fields });
+    }
     // Contracts, as the interpreter's callFn does them: requires at entry (a failure
     // traps `precondition failed in '<name>'` at the condition's position), then the
     // old() snapshots used by the ensures, captured before the body can mutate state.
