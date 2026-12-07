@@ -58,6 +58,13 @@ on:
           - emulated
           - none
         default: emulated
+      camera_force_event:
+        description: >-
+          Test hook for the refusal, not a device result: replay this outcome instead of the
+          device's own, so the stage can be seen failing on a cancel ("cam canceled") or a
+          zero-byte photo ("cam /data/user/0/dev.ruu.alarm/files/shot.jpg 0"). Empty means the
+          stage uses what the device actually returns.
+        default: ""
   # Nightly, alongside the rest of the battery: a 27/27 from a manual dispatch is a number from
   # a day nobody recorded. This is the ubuntu x86_64 run, which records the ABIs and whether the
   # arm64-only APK installs through translation.
@@ -274,6 +281,7 @@ jobs:
           # EMU_OPTS said emulated - printed "alarmdemo camera launched=true" and
           # "alarmdemo camera_event=1 cam canceled" and the stage passed. One variable, four runs.
           EMU_CAMERA_BACK: ${{ inputs.camera_back || 'emulated' }}
+          ALARM_CAM_FORCE_EVENT: ${{ inputs.camera_force_event }}
           EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back ${{ inputs.camera_back || 'emulated' }}
         run: |
           bash .github/ci/emu-boot.sh
