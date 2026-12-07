@@ -15,6 +15,16 @@ function tempDir() {
   dirs.push(d);
   return d;
 }
+// A run that is killed never reaches the after hook, and this file used to leave every directory it
+// had made - 2,977 of them on one machine. Directories are now released as soon as the work that
+// needs them is done: each test's directories go when that test ends, the sweep releases each
+// program's directory before starting the next, and process exit sweeps whatever is left.
+function dropTempDir(d) {
+  const i = dirs.indexOf(d);
+  if (i !== -1) dirs.splice(i, 1);
+  rmSync(d, { recursive: true, force: true });
+}
+let dirMark = 0;
 function tempProgram(src) {
   const p = join(tempDir(), 'main.ruu');
   writeFileSync(p, src);
@@ -24,13 +34,18 @@ function tempProgram(src) {
 // Almost every test in this file is synchronous (spawnSync loops), so with no turn between tests the
 // whole run's results are held back: the file printed ok 1-3 and then nothing for 14 minutes, and a
 // run killed part-way read as three passes. One macrotask between tests lets each line out.
-test.beforeEach(async () => { await new Promise((r) => setImmediate(r)); });
+test.beforeEach(async () => {
+  await new Promise((r) => setImmediate(r));
+  dirMark = dirs.length;
+});
+test.afterEach(() => { while (dirs.length > dirMark) dropTempDir(dirs[dirs.length - 1]); });
 test.after(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  for (const d of [...dirs]) dropTempDir(d);
   // Written straight to fd 1, bypassing the reporter's queue: a run whose output lacks this line did
   // not reach the end of the file, whatever its pass lines say.
   writeFileSync(1, '# RUU-RUN-COMPLETE backend-wasm.test.js\n');
 });
+process.on('exit', () => { for (const d of [...dirs]) { try { rmSync(d, { recursive: true, force: true }); } catch {} } });
 
 const wasm = getBackend('wasm');
 const toolchain = wasm.available();
@@ -228,10 +243,14 @@ test('every conformance program the wasm backend accepts matches ruu run', opts,
       }
       const a = spawnSync(process.execPath, ['bin/ruu.js', 'run', file], { encoding: 'utf8' });
       const d = tempDir();
-      for (const f of artifact.files) writeFileSync(join(d, f.path), f.contents);
-      const b = spawnSync(process.execPath, ['--no-warnings', join(d, 'program.mjs')], { encoding: 'utf8' });
-      assert.equal(b.stdout, a.stdout, `${file}: stdout (wasm stderr=${b.stderr.slice(0, 400)} signal=${b.signal} error=${b.error && b.error.code})`);
-      assert.equal(b.status, a.status, `${file}: exit status (signal=${b.signal} error=${b.error && b.error.code} stderr=${b.stderr.slice(0, 400)})`);
+      try {
+        for (const f of artifact.files) writeFileSync(join(d, f.path), f.contents);
+        const b = spawnSync(process.execPath, ['--no-warnings', join(d, 'program.mjs')], { encoding: 'utf8' });
+        assert.equal(b.stdout, a.stdout, `${file}: stdout (wasm stderr=${b.stderr.slice(0, 400)} signal=${b.signal} error=${b.error && b.error.code})`);
+        assert.equal(b.status, a.status, `${file}: exit status (signal=${b.signal} error=${b.error && b.error.code} stderr=${b.stderr.slice(0, 400)})`);
+      } finally {
+        dropTempDir(d);
+      }
   }
 });
 
