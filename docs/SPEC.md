@@ -450,10 +450,14 @@ restricted (the check is opt-in). `--allow=<cap,...>` is a ceiling for the whole
 only narrow. `--allow=` grants nothing. An unknown capability, an unknown field or invalid JSON is a
 usage error with exit status 2.
 
-**S11.4** Three things are denied by default on every backend, and a grant is needed for each:
-`os::env` and `os::args` (`--cap=env`, `--cap=args`), starting a child program (`--cap=spawn`), and
-the network (`net.connect` plus `--net-allow=<host>`). Without the grant the operation answers
-`os::denied`, `process::denied` or a net error instead of running.
+**S11.4** Four capabilities are denied by default on every backend, and a grant is needed for
+each: `os::env` (`--cap=env`), `os::args` (`--cap=args`), starting a child program (`--cap=spawn`),
+and the network (`net.connect` plus `--net-allow=<host>`). Without the grant the operation answers
+`os::denied`, `process::denied` or a net error instead of running. On a built artifact the trap
+says which grant the binary is missing ("this binary was built without the capability: rebuild with
+`--cap=args`"). The Android build is the one place the grant is the default: its build policy
+grants `os::env`, `os::args` and an open filesystem, because an app needs them to reach its own
+directory and the wrapper's bridge files (`docs/ANDROID.md`).
 
 **S11.5** `fs::` is confined to the working directory by default; `--fs-root=<dir>` moves the root,
 `--fs-root=program` makes it the program's own directory, and `--fs-open` removes the confinement.

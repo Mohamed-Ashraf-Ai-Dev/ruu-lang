@@ -101,16 +101,25 @@ as usable with a fallback, not as load-bearing.
   (`google-chrome`/`chromium` on Linux) at a phone-sized viewport. The ui lab page was also run
   once in headless Firefox by the web test agent: 27 of 30 checks passed, and the 3 failures are
   WebGL, which that Firefox does not have. That Firefox run is not part of `npm test`. Safari and
-  other WebKit browsers, any physical phone or tablet, and real GPU rendering were never
-  exercised. Web behaviour outside Chrome is otherwise unknown.
+  other WebKit browsers and real GPU rendering were never exercised by the build tools. The one
+  device result in this project is the project owner's phone running the Android features
+  `docs/ANDROID_PLATFORM.md` lists (networking, text input, the menu, SQLite); nothing else was run
+  on a device, and none of it by the build tools. Web behaviour outside Chrome is otherwise
+  unknown.
 - **No external security review.** Nothing in this tree has been audited by anyone outside
   the project. The capability system is a static allow-list, not a sandbox: nothing is
   re-checked at run time, `extern` and `unsafe` reach code the compiler cannot see, and a
   package granted a capability can lend it through its own public functions. The
   cryptography is not constant-time and makes no side-channel claim (docs/CRYPTO.md).
-- **Network is plain HTTP only.** `net::http_get` and `net::http_post` exist (capability `net.connect`, hosts
-  named with `--net-allow`); `http::`, `tcp::`, `udp::` and `dns::` are reserved. The `llvm` backend lowers `net::http_get`/`http_post` with hosts baked in from
-  `--net-allow`, and the browser page has no sockets.
+- **Plain HTTP works; TLS needs an archive you build yourself.** `net::http_get` and `net::http_post`
+  are the cleartext calls (capability `net.connect`, hosts named with `--net-allow`), and the
+  `llvm` backend lowers them with the hosts baked in from `--net-allow`. `net::https_get`,
+  `net::https_get_ms` and `net::ws_connect` exist in the language, but they need the vendored
+  BearSSL archive, which is not part of the checkout: on a fresh copy the build stops with
+  `E-BACKEND` naming `compiler/backend/vendor/bearssl/build.sh` (run on the tag:
+  `ruu build net.ruu --backend=llvm --net-allow=example.com` refuses with "no BearSSL archive has
+  been built for it"). `http::`, `tcp::`, `udp::` and `dns::` are reserved, and the browser page
+  has no sockets. `docs/STDLIB.md` has the signatures and the per-target rules.
 - **`os::args` and `os::env` are default-deny on every backend.** They need `--cap=args` or
   `--cap=env`, baked in at build time on `llvm` and `wasm` (docs/REFERENCE.md). Without the
   grant they trap with `os::denied`. This is an allow-list for the program's own calls, not a
@@ -212,9 +221,12 @@ Three gates matter, and they are the three the release workflow runs:
 is why a run without zig is not a release check. The browser tests need Chrome and are skipped
 when no `google-chrome`, `chromium` or `chromium-browser` is installed.
 
-On this tree `tests/` holds 340 `*.test.js` files (328 at the top level, 12 under `tests/site/`)
+On this tree `tests/` holds 406 `*.test.js` files (394 at the top level, 12 under `tests/site/`)
 and `conformance/programs/` holds 224 `.ruu` programs; with the 18 programs in `examples/`,
-`node conformance/run.js` has 242 programs to compare. The `conformance/MATRIX.md` in this tree
+`node conformance/run.js` has 242 programs to compare. The file count is counted from the tree
+(`find tests -name '*.test.js' | wc -l`); the totals below come from the recorded release run,
+which was made before the last of those files were added, so re-run the suite for a current
+total. The `conformance/MATRIX.md` in this tree
 is an earlier recorded run over 231 of them (18 examples and 213 conformance programs), so the 11
 conformance programs added since then are not in it; regenerate it to cover all 242. The js column
 was re-checked here without zig as well: the 18 examples give the same stdout, exit status and

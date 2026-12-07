@@ -15,12 +15,13 @@ on the machine.
 | zig (which carries clang, `zig cc` and wasm-ld) | one 55 MB download, see docs/BACKENDS.md; it is what assembles the llvm and wasm artifacts |
 | Android SDK, NDK, Java, Gradle | never needed: APK and AAB assembly, signing and the manifest encoder are in-house under `compiler/backend/apk/` |
 
-The last documentation pass was made on a machine with node but **no** zig. On it, `ruu backends`
-reports `interpreted` and `js` ready and `llvm` and `wasm` as `unavailable: zig cc not found`,
-which is the honest answer rather than a failure. The llvm and wasm backends are written and
-their code generator lowers every program in `examples/` and `conformance/programs/`; whether
-they can assemble and run on a given machine is what `ruu backends` answers. A backend is
-written against a separate interface and can only be executed where its toolchain exists.
+The machine this page was last checked on has node 22.23.5 and zig 0.17.1, so `ruu backends`
+reports all four backends ready; `docs/INSTALL.md` quotes that output, and the output without zig
+beside it. The llvm and wasm backends are written and their code generator lowers every program in
+`examples/` and `conformance/programs/`; whether they can assemble and run on a given machine is
+what `ruu backends` answers, and without zig they report `unavailable: zig cc not found` rather
+than failing. A backend is written against a separate interface and can only be executed where its
+toolchain exists.
 
 ## Pipeline (what exists)
 
@@ -36,6 +37,7 @@ written against a separate interface and can only be executed where its toolchai
              interpreted  runs the optimized IR in this process
              js           emits a JavaScript program plus the runtime it imports
              llvm         emits LLVM IR and links a native executable through zig cc
+             wasm         emits a wasm32-wasi module and a node harness that runs it
 
 `ruu run` is that whole pipeline: it checks, lowers, optimizes and then interprets the
 optimized IR, so the optimizer is on the path of every program that runs. `--emit-ir` prints
@@ -88,8 +90,8 @@ Imports are not transitive, and a cycle links instead of hanging.
    binary, testing): callable from Ruu source and tested from Ruu source.
 9. LLVM backend, WebAssembly, Android and native targets: written, and their code generator
    lowers every program in `examples/` and `conformance/programs/`. Assembling and running
-   them needs zig, which the machine this page was checked on did not have, so on it they are
-   reported `unavailable` rather than claimed.
+   them needs zig: with it, `ruu backends` reports both ready and both build and run here
+   (docs/INSTALL.md); without it they are reported `unavailable` rather than claimed.
 10. Int64 async/await is implemented on interp/NodeJS (CONCURRENCY.md). The package manager exists:
     `ruu add` and `ruu.lock` (exact versions only). Capabilities (`--allow`, `ruu.caps.json`, docs/CAPABILITIES.md) and the language server
     (`ruu lsp`) exist. Full taint analysis: not done. The checker reports E0900 for what it cannot handle.

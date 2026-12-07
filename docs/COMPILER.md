@@ -121,7 +121,7 @@ A refusal is a value, not an exception path: a backend throws `UnsupportedByBack
 the construct and its position, and the CLI prints it as a located `E-BACKEND` diagnostic and exits
 1. That is what keeps "this backend cannot compile that" distinguishable from "the compiler is
 broken". The four backends differ mostly in how often they need to say it: `js.js` has 26 refusal
-sites, `llvm.js` 233 (it is the largest file in the tree at 19,326 lines, including the C runtime it
+sites, `llvm.js` 231 (it is the largest file in the tree at 19,326 lines, including the C runtime it
 embeds), and `wasm.js` 6, because wasm reuses the llvm lowering and then refuses the things a
 `wasm32-wasi` module cannot do.
 
