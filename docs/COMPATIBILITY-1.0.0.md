@@ -357,8 +357,8 @@ github.ref == 'refs/heads/main'` (line 1140). A tag push is a `push` event, so
 those eight jobs do not run on it at all. That is why the tag's own `ci.yml` run 47735244015 shows
 the full matrix, both conformance lanes, the std differential, the fuzz suite, the site suite and
 the physics bench as skipped, and why the evidence for the tag's tree comes from a dispatch on the
-same commit rather than from the tag event. The 18-of-18, 3316-test figure belongs to run
-47726834909 at 01:06Z, not to the 03:03Z run on `8af912c6`.
+same commit rather than from the tag event. The 18-of-18 figure, with a test count of 3316 as reported for that run and not re-derived here, belongs to run
+47726834909 at 01:06Z, not to the 03:03Z run on `8af912c6`. The 389-file, 3317-test figure quoted in Appendix A is a different run's measurement, so the two counts are not the same number stated twice.
 
 Two sentences that are false and must not appear: "the tag's own ci.yml run was green" (it was
 cancelled), and "conformance, leak shapes and pack/install never ran at this commit" (they ran and
