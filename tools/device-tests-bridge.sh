@@ -189,9 +189,23 @@ section() { # section <what>: the header, plus which window is in front before a
   esac
 }
 
+# Is this picture byte-identical to ANY earlier one, not only the one before it? Prints the name of
+# the first match and returns 0. The old gate compared a shot with the previous file only, so a
+# screen that came back (the idle black frame) passed as "changed" every time the stage before it
+# had drawn something else. Run 47769596135: 01-save-dialog, 03-files-settings and 06-back-counted
+# are one image, and it is also screenshots/after-launch.png, the app before any stage ran.
+seen_before() { # seen_before <png>
+  local f=$1 other
+  for other in "$OUT"/screenshots/after-launch.png "$OUT"/[0-9]*.png; do
+    [ -s "$other" ] || continue
+    [ "$other" = "$f" ] && continue
+    if cmp -s "$f" "$other"; then basename "$other"; return 0; fi
+  done
+  return 1
+}
 shot() { # shot <name>
   SHOTS=$((SHOTS+1))
-  local file prev
+  local file prev dup
   file="$OUT/$(printf '%02d' "$SHOTS")-$1.png"
   # The previous shot, taken before this one exists. Numbering is zero-padded, so lexical order is
   # capture order.
@@ -201,9 +215,8 @@ shot() { # shot <name>
   # screenshot because it looks like proof: run 47621934182's artifact had fourteen files, seven
   # distinct images, and five stages sharing one black frame. If the stage's own log line had not
   # appeared when this was taken, that is the finding, and it has to be reported as one.
-  if [ -s "$file" ] && [ -n "$prev" ] && [ -s "$prev" ] && cmp -s "$file" "$prev"; then
-    fail "shot $1: byte-identical to $(basename "$prev"), so it shows nothing about this stage - the stage's own evidence had not appeared when it was taken"
-  fi
+  dup=$(seen_before "$file") && [ -s "$file" ] && \
+    fail "shot $1: byte-identical to $dup, an earlier picture, so it shows nothing about this stage - either the stage's own evidence had not appeared when it was taken, or this stage draws nothing and should be a no_shot with its reason"
 }
 
 # A stage's screenshot is only evidence of that stage once the stage has said something about itself
@@ -220,12 +233,12 @@ shot_when() { # shot_when <name>
   probe="$OUT/.probe.png"
   while [ "$i" -lt 20 ]; do
     "$ADB" exec-out screencap -p > "$probe" 2>/dev/null || true
-    if [ -s "$probe" ] && { [ -z "$prev" ] || ! cmp -s "$probe" "$prev"; }; then break; fi
+    if [ -s "$probe" ] && ! seen_before "$probe" >/dev/null; then break; fi
     sleep 0.5; i=$((i+1))
   done
   rm -f "$probe"
   if [ "$i" -ge 20 ]; then
-    fail "shot $name: the screen never changed after this stage's verdict, so the picture is the previous stage's and not this one's"
+    fail "shot $name: the screen never became one no earlier picture shows after this stage's verdict, so the picture would be an earlier stage's and not this one's"
   fi
   shot "$name"
 }

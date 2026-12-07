@@ -207,3 +207,41 @@ test('program_died: a live process, or a program that printed nothing yet, is no
   assert.match(diedHarness({ pidAlive: true, logcatHasStep: true }), /rc=1 out=$/m);
   assert.match(diedHarness({ pidAlive: false, logcatHasStep: false }), /rc=1 out=$/m);
 });
+
+// The shot gate compares a picture with EVERY earlier one and the app's own after-launch frame, not
+// only the one before it. Run 47769596135: 01-save-dialog, 03-files-settings and 06-back-counted
+// were one black frame, equal to screenshots/after-launch.png, and each differed from the picture
+// taken just before it, so the previous-file-only gate passed all three.
+function shotHarness(frames) {
+  const d = mkdtempSync(join(dir, 'sh-'));
+  const out = join(d, 'out');
+  mkdirSync(join(out, 'screenshots'), { recursive: true });
+  writeFileSync(join(out, 'screenshots', 'after-launch.png'), 'BASE');
+  writeFileSync(join(d, 'frames.txt'), frames.join('\n') + '\n');
+  const stub = join(d, 'adb');
+  writeFileSync(stub, `#!/bin/bash
+if [ "$1" = exec-out ]; then
+  n=$(cat ${JSON.stringify(join(d, 'n'))} 2>/dev/null || echo 0); n=$((n+1)); echo $n > ${JSON.stringify(join(d, 'n'))}
+  printf '%s' "$(sed -n "\${n}p" ${JSON.stringify(join(d, 'frames.txt'))})"
+fi
+exit 0
+`);
+  chmodSync(stub, 0o755);
+  const file = join(d, 't.sh');
+  writeFileSync(file, ['set -uo pipefail', `ADB=${stub}`, `OUT=${out}`, 'SHOTS=0',
+    'fail() { echo "FAIL  $*"; }',
+    extract('seen_before'), extract('shot'),
+    'shot first; shot second; shot third; shot fourth'].join('\n'));
+  const r = spawnSync('bash', [file], { encoding: 'utf8' });
+  return String(r.stdout) + String(r.stderr);
+}
+test('shot: a picture equal to the after-launch frame, or to a non-adjacent earlier one, is a FAIL naming it', () => {
+  const o = shotHarness(['BASE', 'B', 'C', 'B']);
+  assert.match(o, /^FAIL {2}shot first: byte-identical to after-launch\.png/m);
+  assert.doesNotMatch(o, /FAIL {2}shot second/);
+  assert.doesNotMatch(o, /FAIL {2}shot third/);
+  assert.match(o, /^FAIL {2}shot fourth: byte-identical to 02-second\.png/m);
+});
+test('shot: four distinct pictures raise nothing', () => {
+  assert.doesNotMatch(shotHarness(['A1', 'B', 'C', 'D']), /FAIL/);
+});
