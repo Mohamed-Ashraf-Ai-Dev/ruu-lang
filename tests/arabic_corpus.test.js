@@ -21,7 +21,12 @@ import { spawnSync } from 'node:child_process';
 // same shapes. Verified against HarfBuzz before the move: tests/arabic_hb/hb_reference_64px.txt was
 // regenerated from the same font (0 of 360 strings differ in glyph ids or positions) and
 // tests/shape_corpus.test.js matches HarfBuzz on js, wasm and llvm for all 360 strings.
-const GOLDEN_SHA256 = '87bb9a596117601e9f0e3c228fefc9a5a6ade208b7373eb458586af5c6933a8b';
+//
+// It moved a second time when U+08A0-08FF joined the charset (5302 -> 5387 glyphs): the same reason,
+// a bigger font, so every gid shifts. Nothing about the shapes changed: the reference was regenerated
+// from the rebuilt font and tests/arabic_hb.test.js reports 0 of 360 strings differing in glyph ids
+// and 0 in positions, which is the check that makes this hash move a font change and not a fix.
+const GOLDEN_SHA256 = '6bd54734e9d30b2e8592a6ea31df5e1233134d7afc6a4e656a034c22383e7a75';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');

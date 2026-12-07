@@ -5,6 +5,7 @@ in examples/kit-demo-ar/ayahpos.ruu, from the SAME font the shaper ships
 
   pip install uharfbuzz
   python3 tools/gen_ayah_ref.py > tests/arabic_hb/ayah_reference.txt
+  python3 tools/gen_ayah_ref.py extapos.ruu > tests/arabic_hb/exta_reference.txt
 
 What this reference is for: U+06DD END OF AYAH followed by digits. Amiri's GSUB lookup 29 is a
 ChainContextSubst format 3 whose backtrack is U+06DD and whose input is the digits, and it applies
@@ -23,16 +24,21 @@ Scope, stated so nobody reads more into it than it holds: the strings in ayahpos
 default features, 64 px, runs per UAX#9, positions as each glyph's LEFT edge in font units measured
 from the first glyph's left edge. Glyph ids are in LOGICAL order.
 """
-import hashlib, os, re, unicodedata
+import hashlib, os, re, sys, unicodedata
 import uharfbuzz as hb
 
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 kd = os.path.join(root, 'examples', 'kit-demo-ar')
 font_path = os.path.join(kd, 'amiri_subset.ttf')
 
-src = open(os.path.join(kd, 'ayahpos.ruu'), encoding='utf8').read()
+# Which probe file to read: ayahpos.ruu by default, or the name given on the command line
+# (python3 tools/gen_ayah_ref.py extapos.ruu > tests/arabic_hb/exta_reference.txt). The generator is
+# the same for both because the format, the font, the bidi split and the position convention are
+# the same; only the strings differ.
+probe = sys.argv[1] if len(sys.argv) > 1 else 'ayahpos.ruu'
+src = open(os.path.join(kd, probe), encoding='utf8').read()
 texts = re.findall(r'v\.push\("(.*)"\);', src)
-assert texts, 'ayahpos.ruu must declare v.push("...") strings'
+assert texts, probe + ' must declare v.push("...") strings'
 
 face = hb.Face(hb.Blob.from_file_path(font_path))
 font = hb.Font(face)

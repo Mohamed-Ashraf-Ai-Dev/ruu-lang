@@ -67,6 +67,8 @@ pub fn is_mark(cp: int64) -> bool {
   if cp >= 1759 && cp <= 1764 { return true; }   // (06DF-06E4)
   if cp == 1767 || cp == 1768 { return true; }   // (06E7-06E8)
   if cp >= 1770 && cp <= 1773 { return true; }   // (06EA-06ED)
+  if cp >= 2259 && cp <= 2273 { return true; }   // Arabic Extended-A (08D3-08E1)
+  if cp >= 2275 && cp <= 2303 { return true; }   // (08E3-08FF); 08E2 is Cf, not a mark
   return false;
 }
 
@@ -84,13 +86,34 @@ pub struct Shaped {
 // stream right after their base letter, flagged as marks.
 
 // The embedded Amiri subset (examples/kit-demo-ar/amiri_subset.ttf) is the full-Arabic build and
-// has 5302 glyphs at 1000 units per em, and liga_data is keyed by ITS glyph ids, so that table
-// applies only when the face IS that subset. For any other font the standard Latin ligatures are
-// resolved through the font's own cmap (U+FB00..FB04) - a wrong-font gid must never substitute a
+// has AMIRI_GLYPHS glyphs at 1000 units per em, and liga_data is keyed by ITS glyph ids, so that
+// table applies only when the face IS that subset. For any other font the standard Latin ligatures
+// are resolved through the font's own cmap (U+FB00..FB04) - a wrong-font gid must never substitute a
 // glyph. Positions need no such test: they come from each font's own GPOS. An app that regenerates
 // with the default kit charset (4168 glyphs) changes this number with the font it ships.
-const AMIRI_GLYPHS: int64 = 5302;
-fn amiri(f: &ttf::Font) -> bool { return f.num_glyphs == AMIRI_GLYPHS && f.upe == 1000; }
+//
+// The glyph count is part of the identity check, so a rebuild that changes it turns the tables off.
+// That is what happened when U+08A0-08FF joined the charset: the font grew from 5302 to 5387 glyphs,
+// the tables stopped applying, and nothing said so - Latin ligatures quietly came out unligated and
+// a 360-string comparison failed on one string instead of the shaper naming the font. A mismatch now
+// says itself once on stderr, with both counts, so the next rebuild explains the fallback it takes.
+const AMIRI_GLYPHS: int64 = 5387;
+var amiri_said: bool = false;
+
+fn amiri_mismatch(f: &ttf::Font) {
+  if amiri_said { return; }
+  amiri_said = true;
+  io::eprint_line("stdruu: font is not the Amiri subset the Arabic tables were built from: this face has "
+    + to_string(f.num_glyphs) + " glyphs at " + to_string(f.upe) + " units/em, the tables expect "
+    + to_string(AMIRI_GLYPHS) + " at 1000. Table-keyed glyph ids are NOT used; Latin ligatures fall back"
+    + " to the font's own cmap. Regenerate with tools/gen_arabic_tables.py, or set AMIRI_GLYPHS.");
+}
+
+fn amiri(f: &ttf::Font) -> bool {
+  if f.num_glyphs == AMIRI_GLYPHS && f.upe == 1000 { return true; }
+  amiri_mismatch(f);
+  return false;
+}
 
 fn lig2_cp(c1: int64, c2: int64) -> int64 {
   if c1 == 102 && c2 == 102 { return 0xFB00; }
