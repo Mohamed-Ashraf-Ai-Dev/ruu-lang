@@ -951,7 +951,13 @@ export class Ownership {
         const p = this.placeOf(e);
         if (!p) { this.expr(e.object, false); return; }
         // The object is not read on its own: `b.n` touches b.n, not all of b.
-        if (move && !this.isCopy(e.ty)) return this.movePlace(p.path, e);
+        // Through a borrow the field cannot be moved: the borrow's owner still holds the struct and
+        // reads it after the call returns. Both backends copy the field at the binding, so this is
+        // a copy and the struct keeps its own value. An owned local with no borrow in the path is
+        // still a move, which is the cheap case and the one the free rules already cover.
+        const root = this.locals.get(p.path.split('.')[0]);
+        const viaRef = !!root && (root.isRef || (!!root.ty && (isRefNode(root.ty) || root.ty.k === 'ref')));
+        if (move && !this.isCopy(e.ty) && !viaRef) return this.movePlace(p.path, e);
         return this.readPlace(p.path, e, e.ty);
       }
       case 'Index': {
