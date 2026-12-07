@@ -94,6 +94,11 @@ test('a struct field built by the callee costs what the record says per iteratio
     // leaked here: the two blocks that remain are the string the cell was given and the append that
     // replaced it, and the cell has no record of whether anything else holds either one.
     closure_cell: { blocks: 2, bytes: 7 },
+    // print copies the bytes into stdout's buffer and keeps no reference to its argument, so a bare
+    // local name passed to print is not a retaining read and the cell keeps its record through it.
+    // This row used to be 1.00 / 32.00: the same append buffer as append_cell, orphaned by the one
+    // call in the loop that did not take the value anywhere.
+    print_local: { blocks: 0, bytes: 0 },
   };
   for (const [name, want] of Object.entries(expected)) {
     const got = perIteration(name, so);

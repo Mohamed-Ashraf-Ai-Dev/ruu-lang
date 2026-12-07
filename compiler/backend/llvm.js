@@ -7626,7 +7626,16 @@ FnGen.prototype.call = function (e) {
   if (t.builtin) {
     if (!BUILTINS.has(t.builtin)) throw new UnsupportedByBackend('llvm', e, `builtin ${t.builtin} is not in the llvm backend yet`);
     if (t.builtin === 'print') {
-      const s = this.toStringOf(this.expr(e.args[0]), e);
+      // ruu_rt_print copies the bytes into stdout's buffer (fputs) and keeps no reference to its
+      // argument - no static, no store of it - so a bare local name passed to print is not handed
+      // out, and the append cell keeps its record. Anything else stays a retaining read.
+      const printArg = e.args[0];
+      const printBareName = printArg && printArg.type === 'Path' && Array.isArray(printArg.segments) && printArg.segments.length === 1;
+      const printPrev = this.nonRetainingRead;
+      if (printBareName) this.nonRetainingRead = true;
+      const printV = this.expr(printArg);
+      this.nonRetainingRead = printPrev;
+      const s = this.toStringOf(printV, e);
       this.ins(`  call void @ruu_rt_print(ptr ${s.text})`);
       if (s.fresh) this.ins(`  call void @ruu_rt_free(ptr ${s.text})`); // print copies nothing and keeps nothing
       return new V('void', 'void', null, null);
