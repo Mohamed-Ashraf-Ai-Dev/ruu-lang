@@ -890,6 +890,7 @@ class Ownership {
       case 'If': origins = new Set([...this.origins(e.then), ...this.origins(e.otherwise)]); this.tupleValues.set(e, this.mergeParts(this.tupleParts(e.then), this.tupleParts(e.otherwise))); break;
       case 'Match': origins = new Set(e.arms.flatMap(a => [...this.origins(a.body)])); this.tupleValues.set(e, e.arms.reduce((parts, a) => this.mergeParts(parts, this.tupleParts(a.body)), undefined)); break;
       case 'UnsafeBlock': case 'AtomicBlock': origins = this.origins(e.body); this.tupleValues.set(e, this.tupleParts(e.body)); break;
+      case 'Interp': for (const p of e.parts ?? []) if (p.kind === 'expr' && p.expr) this.origins(p.expr); break;
     }
     if (e.type === 'If') this.targetValues.set(e,new Set([...this.targets(e.then),...this.targets(e.otherwise)]));
     if (e.type === 'Match') this.targetValues.set(e,new Set(e.arms.flatMap(a=>[...this.targets(a.body)])));
@@ -1066,6 +1067,12 @@ class Ownership {
       case 'Closure':
         // The body runs later; look at it without letting its moves escape.
         this.withChild(() => this.expr(e.body, false));
+        return;
+      case 'Interp':
+        // A hole in a format string is an expression that reads whatever it names.
+        // It was never walked here, so a moved value stayed readable through
+        // `print("{np.len()}")` while `print(np.len())` was refused.
+        for (const p of e.parts ?? []) if (p.kind === 'expr' && p.expr) this.expr(p.expr, false);
         return;
       case 'Call': return this.call(e);
     }
