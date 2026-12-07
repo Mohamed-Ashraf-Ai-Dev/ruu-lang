@@ -428,7 +428,7 @@ for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/devi
   fi
 done
 if [ "$ran" -eq 0 ]; then
-  echo "::warning::no device script exists in this tree yet (tools/device-tests-bridge.sh, tools/device-tests-lifecycle.sh): this run booted an emulator and asserted only that the app installs and stays running"
+  echo "::warning::no device script exists in this tree yet (tools/device-tests-bridge.sh, tools/device-tests-lifecycle.sh, tools/device-tests-tls.sh): this run booted an emulator and asserted only that the app installs and stays running"
 fi
 
 echo "== the app's files/ after the scripts"
