@@ -121,6 +121,49 @@ fn main() {
 // that keeps the old value.
 const want = 'accA 700000\naccB 80000\naccC 90000\nbad 0\nr 99y\nt 7z\nsnap 7\ncap 7z\n';
 
+// print is a read that keeps nothing, so it must not take the buffer out of the cell's record: the
+// value is read again after the call and appended to again. A print that kept a reference, or a free
+// that ran before print had copied the bytes, shows up here as a wrong line or a crash.
+const printSource = `fn main() {
+  var bad: int64 = 0;
+  var i: int64 = 0;
+  while i < 200 {
+    var s: string = to_string(12);
+    s = s + "x";
+    print(s);
+    if s != "12x" { bad += 1; }
+    let more: string = s + "y";
+    if more != "12xy" { bad += 1; }
+    i += 1;
+  }
+  print("bad " + to_string(bad));
+}`;
+
+for (const backend of ['interp', 'js', 'llvm', 'wasm']) {
+  test(`a printed appended string is still readable afterwards on ${backend}`, { timeout: 600000 }, () => {
+    requireToolchain(backend);
+    const d = tempDir();
+    const file = join(d, 'main.ruu');
+    writeFileSync(file, printSource);
+    const out = join(d, 'out');
+    let r;
+    if (backend === 'interp') r = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'run', file], { encoding: 'utf8', timeout: 300000 });
+    else {
+      const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', file, `--backend=${backend}`, `--out=${out}`], { encoding: 'utf8', timeout: 300000 });
+      assert.equal(b.status, 0, `${backend} build: ${b.stdout}${b.stderr}`);
+      r = backend === 'llvm'
+        ? spawnSync(join(out, 'program'), [], { encoding: 'utf8', timeout: 300000 })
+        : spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8', timeout: 300000 });
+    }
+    assert.equal(r.status, 0, `${backend}: ${r.stdout}${r.stderr}`);
+    const lines = r.stdout.split('\n');
+    if (lines[lines.length - 1] === '') lines.pop();
+    assert.equal(lines.length, 201, `${backend}: expected 200 printed lines and a bad count, got ${lines.length}: ${r.stdout.slice(0, 200)}`);
+    assert.deepEqual(lines.slice(0, 200), Array(200).fill('12x'), `${backend}: print printed something other than the appended bytes`);
+    assert.equal(lines[200], 'bad 0', `${backend}: the value did not read back after print: ${lines[200]}`);
+  });
+}
+
 for (const backend of ['interp', 'js', 'llvm', 'wasm']) {
   test(`an appended string reads back after the cell is re-pointed on ${backend}`, { timeout: 600000 }, () => {
     requireToolchain(backend);

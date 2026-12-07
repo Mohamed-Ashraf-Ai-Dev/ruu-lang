@@ -200,13 +200,14 @@ the cell keeps its record and the take stays eligible. Everything else stays ret
 clears the record: a binding, an assignment, a field store, an argument to a user function, a return,
 an index, a call the check cannot see into.
 
-The classification is per call and has to be shown from the implementation, not from a name. `len` is
-marked today because `ruu_rt_len`'s body is a loop over the bytes and a return of the count. `print`
-was checked the same way and is in that class - `fputs(s, stdout)` copies the bytes into stdout's
-buffer and the function keeps no reference to `s`, and `__android_log_write` copies too - but it is
-not marked yet: adding a call to the set means marking that call site, one at a time, with the body
-quoted as the proof. Until then `print(s)` is a retaining read and the cell forgets the buffer, which
-is a leak and not a crash.
+The classification is per call and has to be shown from the implementation, not from a name. Two
+calls are marked today, each with its own call site and its own proof: `len`, because `ruu_rt_len`'s
+body is a loop over the bytes and a return of the count, and `print`, because `ruu_rt_print`'s body is
+`fputs(s, stdout); fputc('\n', stdout);` - a copy into stdout's buffer, with no static in the function
+and no store of `s` anywhere in it, so nothing survives the call. `print` was the one to check twice: a
+buffered writer that kept a reference to its argument across calls would make it retaining, and this
+one does not. On Android the same function is `__android_log_write(4, "ruu", s)`, which copies into
+logcat. `streq` is proven the same way and is not marked yet.
 
 Measured after the classification, host, llvm backend, same counter and the same 20,000 vs 40,000
 command as every other number here:
@@ -221,6 +222,7 @@ command as every other number here:
 | declared outside the loop, re-pointed inside (append_cell.ruu) | 0.00 / 0.00 | 0.00 / 0.00 |
 | declared inside the loop, never read | 0.00 / 0.00 | 0.00 / 0.00 |
 | captured by a closure | 3.00 / 15.00 | 3.00 / 15.00 |
+| `print(s)` after the append (print_local.ruu) | 1.00 / 32.00 | 0.00 / 0.00 |
 
 Every append shape is 0.00 / 0.00 per iteration. The closure row is not this defect: the capture cell
 is not freed when the closure is dropped, and it has its own todo and its own change.
@@ -243,13 +245,15 @@ Proven by reading the body, and marked in the code:
 - `ruu_rt_len`: `for (const unsigned char* p = (const unsigned char*)s; *p; p++) { if ((*p & 0xC0) != 0x80) n++; } return n;`
   - it walks the bytes and returns a count, stores no pointer, returns none. Marked in the emitter
   for a bare local name.
-
-Proven by reading the body, not marked yet - marking one is its own call site, its own proof and its
-own measurement, and neither of these is marked on the strength of the other:
-
 - `ruu_rt_print`: `fputs(s, stdout); fputc('\n', stdout);`, and `__android_log_write(4, "ruu", s)` on
   Android. Both copy the bytes into a buffer the function does not own; there is no static in the
-  function and no store of `s` anywhere in it, so nothing keeps a reference across calls.
+  function and no store of `s` anywhere in it, so nothing keeps a reference across calls. Marked in
+  the emitter for a bare local name, and pinned by `print_local.ruu`: 1.00 block / 32.00 B per
+  iteration before, 0.00 / 0.00 after, and 1.00 / 32.00 again with the mark removed.
+
+Proven by reading the body, not marked yet - marking one is its own call site, its own proof and its
+own measurement, and it is not marked on the strength of the others:
+
 - `ruu_rt_streq`: `return strcmp(a, b) == 0;` - returns an int, reads both arguments, keeps neither.
 
 Everything else is retaining, because it has not been proven - not because it was checked and failed.
