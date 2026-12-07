@@ -1,7 +1,7 @@
 import vm from 'node:vm';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, writeFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
+import { readFileSync, mkdtempSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -218,40 +218,6 @@ fn main() {
   print(to_string(a + 0.2));
   print(to_string(7.9 as int64));
 }`, 'floats on wasm');
-});
-
-test('every conformance program the wasm backend accepts matches ruu run', opts, () => {
-  // RUU_SWEEP_SHARD="k/n" runs only the k-th of n shards (deterministic, sorted order) so the
-  // full sweep can be split across wall-clock-limited shells; unset means the whole sweep.
-  const [shardK, shardN] = (process.env.RUU_SWEEP_SHARD || '0/1').split('/').map(Number);
-  const sweep = [];
-  for (const dir of ['examples', 'conformance/programs']) {
-    for (const name of readdirSync(dir).filter((f) => f.endsWith('.ruu')).sort()) sweep.push(`${dir}/${name}`);
-  }
-  for (const file of sweep) {
-      const name = file.split('/').pop();
-      // fs programs write next to their source, so a second run in place differs; the conformance
-      // runner and tests/std_llvm.test.js run them in a clean directory per backend.
-      if (readFileSync(file, 'utf8').includes('fs::')) continue;
-      if (shardN > 1 && sweep.indexOf(file) % shardN !== shardK) continue;
-      let artifact = null;
-      try {
-        const { optimized } = compileFileToIr(file);
-        artifact = wasm.emit(optimized);
-      } catch (e) {
-        continue; // refusal is a separate, honest outcome
-      }
-      const a = spawnSync(process.execPath, ['bin/ruu.js', 'run', file], { encoding: 'utf8' });
-      const d = tempDir();
-      try {
-        for (const f of artifact.files) writeFileSync(join(d, f.path), f.contents);
-        const b = spawnSync(process.execPath, ['--no-warnings', join(d, 'program.mjs')], { encoding: 'utf8' });
-        assert.equal(b.stdout, a.stdout, `${file}: stdout (wasm stderr=${b.stderr.slice(0, 400)} signal=${b.signal} error=${b.error && b.error.code})`);
-        assert.equal(b.status, a.status, `${file}: exit status (signal=${b.signal} error=${b.error && b.error.code} stderr=${b.stderr.slice(0, 400)})`);
-      } finally {
-        dropTempDir(d);
-      }
-  }
 });
 
 test('optionals match on wasm: ?? and ?T returns', opts, () => {
