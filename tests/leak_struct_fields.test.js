@@ -90,10 +90,18 @@ test('a struct field built by the callee costs what the record says per iteratio
     // A closure built and dropped inside a loop owns its capture cell: the cell is the closure's
     // storage (the captured local is heap-promoted for exactly that), so dropping the closure frees
     // it even when the local is assigned after the closure was built - an assignment changes what
-    // the cell holds, not who owns the cell. What the cell holds is a separate question and is still
-    // leaked here: the two blocks that remain are the string the cell was given and the append that
-    // replaced it, and the cell has no record of whether anything else holds either one.
-    closure_cell: { blocks: 2, bytes: 7 },
+    // the cell holds, not who owns the cell. What the cell holds is the record's job, and the cell
+    // carries one at offset 8: the fresh init is taken at the binding and the append reuses it, so
+    // the block that is left is the append's own buffer, and it stays because this fixture's closure
+    // hands the string out - `return s` inside the body is a retaining read that clears the record,
+    // and freeing the buffer anyway would leave the caller holding freed bytes (the shape is pinned
+    // as a crash test in tests/closure_capture.test.js). 6 B and not 4: the take sets cap to len+1
+    // and the first append doubles it, so the buffer is 6 B for "12x".
+    closure_cell: { blocks: 1, bytes: 6 },
+    // The same cell with a body that does not hand the string out: `len(s)` is a read that keeps
+    // nothing, so the record survives and the drop frees the buffer. This is the row that proves the
+    // record is exact rather than "never frees a captured string".
+    closure_len: { blocks: 0, bytes: 0 },
     // print copies the bytes into stdout's buffer and keeps no reference to its argument, so a bare
     // local name passed to print is not a retaining read and the cell keeps its record through it.
     // This row used to be 1.00 / 32.00: the same append buffer as append_cell, orphaned by the one

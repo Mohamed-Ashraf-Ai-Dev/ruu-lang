@@ -307,3 +307,43 @@ the frame is gone, a closure stored in a struct field and called through the fie
 by a later binding, and a closure built and dropped in a loop that reads the cell after the local was
 reassigned - on interp, js, llvm and wasm. All four green. With the change reverted the closure_cell row
 measures 3.00 blocks / 15.00 B and the leak test is red.
+
+## What the cell holds: the same record, in the cell
+
+The cell now carries the append cell's record inside itself, because the two cells ask the same
+question - does anything else hold this string - and two records for one question drift. The promoted
+cell is 32 bytes: the value at offset 0, a `RuuLocalString` record at offset 8, so `slot.append` is a
+`getelementptr i8, ptr cell, i64 8` and every read, append and release path that already worked on a
+frame local's record works on this one unchanged. The record lives in the cell and not in the frame
+because the cell is the thing that outlives the frame.
+
+- **Ownership at the binding.** A promoted string local's fresh init is taken by the record at the
+  binding (`ruu_rt_local_take`: data = the block, len = strlen, cap = len + 1), so the first append
+  reuses that block instead of orphaning it. This is where the 3 B in the old row came from.
+- **Reads.** A read of the name in the frame already emitted `ruu_rt_share_local` for an append local;
+  the same call now clears this record. Inside a closure body the name is read through the env, so the
+  body's slot carries the record's address (cell + 8) and a read there clears it too. That second one
+  is not optional: the body can hand the string to its caller with `return s`, and without the clear
+  the cell would free bytes the caller still holds. Measured: with the body-read clear removed, a
+  program that keeps the returned string past the block prints `kept kept ke` and `len 6` instead of
+  `kept 12x` and `len 3`.
+- **The release.** The closure's drop releases the record and then frees the cell. On an early exit
+  (return, break, continue) the cell is freed without the release, as before: the value leaving the
+  frame may be the one the cell holds, and leaking it is the safe direction.
+- **Move closures** copy the value into a fresh cell of their own, which has no record, so a move
+  closure's captured string still leaks. That is unchanged and not measured here.
+
+Measured the same way, 2,000 vs 4,000 iterations:
+
+| shape | before | after |
+| --- | --- | --- |
+| closure_len.ruu: the body reads the captured local through `len`, so nothing hands it out | 2.00 blocks / 7.00 B | 0.00 / 0.00 |
+| closure_cell.ruu: the body is `return s`, so the string is handed out | 2.00 blocks / 7.00 B | 1.00 block / 6.00 B |
+
+closure_cell is the row that cannot reach 0.00 / 0.00 without being wrong: its closure returns the
+captured string, which is a retaining read, so the cell forgets the buffer and must not free it. The
+block that is left is the append's own buffer - 6 B and not 4 B, because the take sets cap to len + 1
+and the first append doubles it. Freeing it would be a use-after-free, which is what the
+`kept past the block` test in `tests/closure_capture.test.js` catches. closure_len is the same cell
+with a body that does not hand the string out, and it reaches zero: that is what proves the record is
+exact rather than "a captured string is never freed".
