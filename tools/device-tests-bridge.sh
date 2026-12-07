@@ -599,10 +599,10 @@ fi
 notify_granted=1
 if ! "$ADB" shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1; then
   notify_granted=0
-  say "grant: POST_NOTIFICATIONS was refused (the APK does not declare it), so the notify checks skip with that reason"
+  fail "grant: POST_NOTIFICATIONS was refused for $PKG, so the notify capability cannot be asserted (the APK has to declare it)"
 fi
 "$ADB" shell pm grant "$PKG" android.permission.RECORD_AUDIO >/dev/null 2>&1 \
-  || say "grant: RECORD_AUDIO was refused (the APK does not declare it), so the Ruu-side record call can only answer perm_denied"
+  || fail "grant: RECORD_AUDIO was refused for $PKG, so the record capability cannot be asserted (the APK has to declare it)"
 
 if want_check save_document; then
   section "save_document: a file the app owns, saved where the user chooses"
@@ -1247,6 +1247,8 @@ if want_check ruu_side; then
                 skip "ruu_side: notify (POST_NOTIFICATIONS is not granted to $PKG here, so notify_denied is the platform's answer, not a broken post)"
               elif [ "$name" = "record" ] && [ "${audio_granted:-1}" = "0" ] && case "$bad" in *perm_denied*) true ;; *) false ;; esac; then
                 skip "ruu_side: record (RECORD_AUDIO is not granted to $PKG here, so perm_denied is the platform's answer, not a broken recorder)"
+              elif [ "$name" = "gps" ] && [ "${gps_fix_sent:-0}" = "0" ]; then
+                fail "ruu_side: gps ($bad) because adb emu geo fix was refused, so no fix could be set; this is a red, not an unavailable"
               elif [ "$name" = "gps" ] && [ "${gps_fix_sent:-0}" = "1" ]; then
                 case "${bridge_gps:-none}" in
                   ok*) fail "ruu_side: gps ($bad) after adb emu geo fix sent a fix and the bridge's own Java gps answered '${bridge_gps}', so the platform had a fix to give and the runtime did not get it" ;;
@@ -1345,12 +1347,24 @@ fi
 if want_check location; then
   section "location: last known fix"
   start_app || fail "location: the app did not start"
-  a=$(req gps)
-  case "$a" in
-    "ok "*) unproven "location: a fix came back ($a) - the emulator's fix is a fixed point, so this proves the path" ;;
-    *unavailable*) skip "location: no last known fix on this device (nothing has asked for one yet)" ;;
-    *) fail "location: ($a)" ;;
-  esac
+  "$ADB" shell pm grant "$PKG" android.permission.ACCESS_FINE_LOCATION >/dev/null 2>&1 || true
+  # The fix is set, then asked for. A refused "geo fix" is a red that names it, and so is a fix that
+  # was set and never arrived: neither is "unavailable".
+  if ! "$ADB" emu geo fix 31.04 30.04 >/dev/null 2>&1; then
+    fail "location: adb emu geo fix was refused, so no fix could be set on this device"
+  else
+    a=""
+    for _ in 1 2 3 4 5; do
+      a=$(req gps)
+      case "$a" in "ok "*) break ;; esac
+      sleep 2
+    done
+    case "$a" in
+      "ok "*) pass "location: a fix set with adb emu geo fix arrived ($a)" ;;
+      *unavailable*) fail "location: a fix was set with adb emu geo fix and none arrived in 10 s ($a)" ;;
+      *) fail "location: ($a)" ;;
+    esac
+  fi
 fi
 
 if want_check mic; then
@@ -1371,6 +1385,29 @@ if want_check mic; then
     if [ "${bytes:-0}" -gt 1000 ] 2>/dev/null; then pass "mic: the recording is $bytes bytes"
     else fail "mic: the recording is ${bytes:-0} bytes, too small to be audio"; fi
   fi
+fi
+
+if want_check permission_denial; then
+  section "permission_denial: without the grant the app reports a permission error"
+  # Its own declared stage. Everything else runs with the grants; this one revokes them, asks, and
+  # restores them. The answer has to be the named error: not a crash, not silence.
+  "$ADB" shell pm revoke "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+  "$ADB" shell pm revoke "$PKG" android.permission.RECORD_AUDIO >/dev/null 2>&1 || true
+  start_app || fail "permission_denial: the app did not start"
+  a=$(req notify "device test|posted without the grant")
+  case "$a" in
+    *notify_denied*) pass "permission_denial: notify without POST_NOTIFICATIONS answered notify_denied" ;;
+    "ok "*) fail "permission_denial: notify posted although POST_NOTIFICATIONS was revoked ($a)" ;;
+    *) fail "permission_denial: notify without the grant answered '$a', expected notify_denied" ;;
+  esac
+  a=$(req rec "start|files/denied.m4a|3000")
+  case "$a" in
+    *perm_denied*) pass "permission_denial: record without RECORD_AUDIO answered perm_denied" ;;
+    "ok "*) fail "permission_denial: record started although RECORD_AUDIO was revoked ($a)"; req rec "stop" >/dev/null ;;
+    *) fail "permission_denial: record without the grant answered '$a', expected perm_denied" ;;
+  esac
+  "$ADB" shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+  "$ADB" shell pm grant "$PKG" android.permission.RECORD_AUDIO >/dev/null 2>&1 || true
 fi
 
 if want_check pick; then
@@ -1477,14 +1514,18 @@ if want_check ptouch; then
         # side wrote 864 bytes. Prove the pipe before the gesture: a single tap goes through the
         # input stack, so a live getevent on the live touchscreen has to see it. The probe's own
         # events are dropped by the clear_evt below, so it cannot reach the two-pointer checks.
-        "$ADB" shell input tap $((sw / 2)) $((sh / 2)) >/dev/null 2>&1 || true
+        # Not "input tap": that is injected by the framework's InputManager, above the kernel, so it
+        # never reaches /dev/input and a live getevent correctly records nothing for it. That made
+        # this probe read 0 bytes with a live pid and say "wrong node" about a right one. A SYN_REPORT
+        # written to the node itself is read back by getevent, which is what the capture has to prove.
+        "$ADB" shell sendevent "$node" 0 0 0 >/dev/null 2>&1 || true
         evdev_live=0
         for _ in 1 2 3 4 5 6; do
           sleep 0.5
           if [ -s "$OUT/ptouch-getevent.txt" ]; then evdev_live=1; break; fi
         done
         if [ "$evdev_live" != 1 ]; then
-          say "ptouch: getevent on $node recorded nothing after a real tap, so this capture cannot answer anything; the nodes this image advertises:"
+          say "ptouch: getevent on $node recorded nothing after a SYN_REPORT written to that node, so this capture cannot answer anything; the nodes this image advertises:"
           grep -a -iE 'add device|name:' "$OUT/touchscreen.txt" 2>/dev/null | head -20 || true
         fi
         clear_evt
