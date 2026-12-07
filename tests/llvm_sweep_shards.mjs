@@ -12,6 +12,13 @@
 //
 // --cmd exists to prove the assertion itself: --cmd 'true' produces no test summary and must be
 // red, which is the control this runner is tested with.
+//
+// Warm the cache before a timed run. On a cold runtime cache the first compile pays a one-off
+// runtime rebuild - measured at ~25 s ("runtime cache miss for the same flags because the emitted
+// runtime source changed") - which is enough to push a run over a 115 s shell cap for reasons that
+// have nothing to do with the code under test. A single warm-up build removes it:
+//   RUU_ZIG=... node bin/ruu.js build --backend=llvm --cap=args --out=/tmp/warm examples/fib.ruu
+// costs ~7 s and makes the shard figure mean what it says.
 import { spawn } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 
