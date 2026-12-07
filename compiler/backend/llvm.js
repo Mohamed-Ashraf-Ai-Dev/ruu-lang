@@ -4048,11 +4048,11 @@ class Generator {
   // function pointer. spec is '<params>:<ret>' from the checker (scalars and string; a string
   // parameter arrives as (pointer, byte length), the same convention as an extern "C"
   // argument, and is borrowed: valid for the duration of the call, never freed by Ruu).
-  cThunk(name, fsig, spec, loc) {
+  cThunk(name, fsig, spec, loc, node) {
     this.cThunks = this.cThunks ?? new Map();
     if (this.cThunks.has(name)) {
       const t = this.cThunks.get(name);
-      if (t.spec !== spec) throw new UnsupportedByBackend('llvm', null, `fn '${name}' is used as a C callback with two different signatures`);
+      if (t.spec !== spec) throw new UnsupportedByBackend('llvm', node, `fn '${name}' is used as a C callback with two different signatures`);
       return t.tname;
     }
     const m = spec.split(':');
@@ -4222,7 +4222,7 @@ class Generator {
         const prev = seen.get(s);
         if (prev.sig !== sig) {
           const show = (e) => `fn(${e.params.join(', ')}) -> ${e.ret}`;
-          throw new UnsupportedByBackend('llvm', null, `extern "C" fn ${s} is declared twice with different signatures: ${show(prev.f.extern)} and ${show(f.extern)}. C has one function per name; make every declaration match, or call the module that already declares it (android::sleep_ms for ruu_gfx_sleep).`);
+          throw new UnsupportedByBackend('llvm', f, `extern "C" fn ${s} is declared twice with different signatures: ${show(prev.f.extern)} and ${show(f.extern)}. C has one function per name; make every declaration match, or call the module that already declares it (android::sleep_ms for ruu_gfx_sleep).`);
         }
         continue;
       }
@@ -5294,7 +5294,7 @@ class FnGen {
         if (!fsig) throw new UnsupportedByBackend('llvm', a, `extern "C" callback '${name}' is not a top-level fn`);
         if (fsig.cabi) { parts.push({ t: 'ptr', v: `@${this.g.cSym(name)}` }); return; }
         if (this.g.externList?.some((x) => x.name === name)) throw new UnsupportedByBackend('llvm', a, `extern "js" fn '${name}' cannot be a C callback (there is no JS host on the native backend)`);
-        parts.push({ t: 'ptr', v: `@${this.g.cThunk(name, fsig, pn.slice(9), this.loc(a))}` });
+        parts.push({ t: 'ptr', v: `@${this.g.cThunk(name, fsig, pn.slice(9), this.loc(a), a)}` });
         return;
       }
       if (pn.startsWith('struct:')) {
