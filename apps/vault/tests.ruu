@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// `ruu test apps/vault/tests.ruu`
+import lib.vault;
+
+fn test_seal_open_round_trip() {
+  let plain = binary::from_utf8("the quick brown fox");
+  let sealed = core::unwrap_or(vault::seal_bytes("correct horse", plain), binary::zero(0));
+  assert binary::len(sealed) == 7 + 16 + 12 + binary::len(plain) + 16, to_string(binary::len(sealed));
+  match vault::open_bytes("correct horse", sealed) {
+    Err(e) => { assert false, e.message; }
+    Ok(back) => {
+      match binary::to_utf8(back) {
+        Ok(t) => { assert t == "the quick brown fox", t; }
+        Err(e) => { assert false, e.message; }
+      }
+    }
+  }
+}
+
+fn test_wrong_password_is_refused() {
+  let sealed = core::unwrap_or(vault::seal_bytes("correct horse", binary::from_utf8("x")), binary::zero(0));
+  match vault::open_bytes("wrong horse", sealed) {
+    Err(e) => { assert e.code == "vault::auth", e.code; }
+    Ok(v) => { assert false, "a wrong password must not open the file"; }
+  }
+}
+
+fn test_one_changed_byte_is_refused() {
+  let sealed = core::unwrap_or(vault::seal_bytes("correct horse", binary::from_utf8("attack at dawn")), binary::zero(0));
+  // Flip one hex digit near the end, which is inside the tag's coverage, and try again.
+  let hex = crypto::to_hex(sealed);
+  let n = string::char_len(hex);
+  let head = match string::slice(hex, 0, n - 2) { Ok(h) => { h } Err(e) => { "" } };
+  let tail = match string::slice(hex, n - 2, n) { Ok(t) => { t } Err(e) => { "" } };
+  var flipped = "00";
+  if tail == "00" { flipped = "01"; }
+  let tampered = core::unwrap_or(binary::hex_decode(head + flipped), binary::zero(0));
+  match vault::open_bytes("correct horse", tampered) {
+    Err(e) => { assert e.code == "vault::auth", e.code; }
+    Ok(v) => { assert false, "a changed byte must not open"; }
+  }
+}
+
+fn test_not_a_sealed_file() {
+  match vault::open_bytes("correct horse", binary::from_utf8("this is just text, not a sealed file at all")) {
+    Err(e) => { assert e.code == "vault::truncated" || e.code == "vault::bad_magic", e.code; }
+    Ok(v) => { assert false, "nothing to open"; }
+  }
+}
+
+fn test_sign_and_verify() {
+  let k = vault::new_key();
+  let message = binary::from_utf8("release 1.0.0");
+  let sig = core::unwrap_or(vault::sign(k.seed_hex, message), binary::zero(0));
+  assert binary::len(sig) == 64, to_string(binary::len(sig));
+  assert core::unwrap_or(vault::verify_sig(k.public_hex, message, sig), false), "the signature verifies";
+  let other = binary::from_utf8("release 1.0.1");
+  assert !core::unwrap_or(vault::verify_sig(k.public_hex, other, sig), true), "a different message does not";
+}
+
+fn test_key_file_round_trip() {
+  let k = vault::new_key();
+  let text = core::unwrap_or(json::stringify(vault::key_to_json(&k)), "");
+  match json::parse(text) {
+    Err(e) => { assert false, e.message; }
+    Ok(tree) => {
+      match vault::key_from_json(tree) {
+        Err(e) => { assert false, e.message; }
+        Ok(back) => {
+          assert back.seed_hex == k.seed_hex, "the seed survives";
+          assert back.public_hex == k.public_hex, "the public key survives";
+        }
+      }
+    }
+  }
+}
+
+fn test_sha256_of_known_bytes() {
+  assert vault::sha256_hex(binary::from_utf8("abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", vault::sha256_hex(binary::from_utf8("abc"));
+}

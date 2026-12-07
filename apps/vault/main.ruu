@@ -1,0 +1,190 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// ruu-vault: encrypt files, sign files, verify signatures, hash files.
+import lib.vault;
+
+fn main() {
+  let args = os::args();
+  if args.len() == 0 { usage(); os::exit(1); }
+  let cmd = args[0];
+  var rest: Vec<string> = Vec::new();
+  var i: uint64 = 1;
+  while i < args.len() { rest.push(args[i]); i += 1; }
+  if cmd == "keygen" { os::exit(cmd_keygen(&rest) as uint8); }
+  if cmd == "seal" { os::exit(cmd_seal(&rest) as uint8); }
+  if cmd == "open" { os::exit(cmd_open(&rest) as uint8); }
+  if cmd == "sign" { os::exit(cmd_sign(&rest) as uint8); }
+  if cmd == "verify" { os::exit(cmd_verify(&rest) as uint8); }
+  if cmd == "hash" { os::exit(cmd_hash(&rest) as uint8); }
+  if cmd == "help" || cmd == "--help" { usage(); os::exit(0); }
+  io::eprint_line("ruu-vault: unknown command '" + cmd + "'");
+  usage();
+  os::exit(2);
+}
+
+fn usage() {
+  print("ruu-vault - files, keys and signatures");
+  print("");
+  print("  keygen <key.json>                 a new Ed25519 key pair (the seed is the private key)");
+  print("  seal <key.json> <in> <out>        encrypt with a passphrase read from stdin");
+  print("  open <key.json> <in> <out>        decrypt, and refuse a changed file");
+  print("  sign <key.json> <file>            write <file>.sig");
+  print("  verify <key.json> <file>          check <file>.sig; exit 1 when it does not verify");
+  print("  hash <file>                       sha256 of the file, hex");
+  print("");
+  print("seal/open take the passphrase on stdin, never on the command line. A sealed file");
+  print("is bound to the format version, so renaming it does not break it and a changed");
+  print("byte anywhere in it is refused.");
+}
+
+fn fail(message: string) -> int64 {
+  io::eprint_line("ruu-vault: " + message);
+  return 1;
+}
+
+fn read_passphrase() -> Result<string> {
+  io::eprint("passphrase: ");
+  let line = io::read_line()?;
+  let pass = string::trim(line);
+  if string::char_len(pass) < 8 { return core::err("vault::weak", "use at least 8 characters"); }
+  return Result::Ok(pass);
+}
+
+fn cmd_keygen(args: &Vec<string>) -> int64 {
+  if args.len() < 1 { return fail("keygen needs a path for the key file"); }
+  let k = vault::new_key();
+  let text = match json::stringify_pretty(vault::key_to_json(&k), 2) {
+    Ok(t) => { t }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  match fs::write_text(args[0], text + "\n") {
+    Ok(w) => {}
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  }
+  print("wrote " + args[0]);
+  print("public key " + k.public_hex);
+  print("the seed in that file is the private key: keep it, and do not commit it");
+  return 0;
+}
+
+fn cmd_seal(args: &Vec<string>) -> int64 {
+  if args.len() < 3 { return fail("seal needs <key.json> <in> <out>"); }
+  let pass = match read_passphrase() {
+    Ok(p) => { p }
+    Err(e) => { return fail(e.message); }
+  };
+  let plain = match fs::read_bytes(args[1]) {
+    Ok(b) => { b }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  let sealed = match vault::seal_bytes(pass, plain) {
+    Ok(b) => { b }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  match fs::write_bytes(args[2], sealed) {
+    Ok(w) => {}
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  }
+  let in_len = binary::len(plain);
+  let out_len = binary::len(core::unwrap_or(fs::read_bytes(args[2]), binary::zero(0)));
+  print("sealed {args[1]} -> {args[2]}: {in_len} bytes in, {out_len} bytes out");
+  return 0;
+}
+
+fn cmd_open(args: &Vec<string>) -> int64 {
+  if args.len() < 3 { return fail("open needs <key.json> <in> <out>"); }
+  let pass = match read_passphrase() {
+    Ok(p) => { p }
+    Err(e) => { return fail(e.message); }
+  };
+  let sealed = match fs::read_bytes(args[1]) {
+    Ok(b) => { b }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  let plain = match vault::open_bytes(pass, sealed) {
+    Ok(b) => { b }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  match fs::write_bytes(args[2], plain) {
+    Ok(w) => {}
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  }
+  print("opened {args[1]} -> {args[2]}: {binary::len(plain)} bytes");
+  return 0;
+}
+
+fn cmd_sign(args: &Vec<string>) -> int64 {
+  if args.len() < 2 { return fail("sign needs <key.json> <file>"); }
+  let text = match fs::read_text(args[0]) {
+    Ok(t) => { t }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  let tree = match json::parse(text) {
+    Ok(v) => { v }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  let key = match vault::key_from_json(tree) {
+    Ok(k) => { k }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  let message = match fs::read_bytes(args[1]) {
+    Ok(b) => { b }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  let sig = match vault::sign(key.seed_hex, message) {
+    Ok(s) => { s }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  match fs::write_text(args[1] + ".sig", crypto::to_hex(sig) + "\n") {
+    Ok(w) => {}
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  }
+  print("signed {args[1]} -> {args[1]}.sig");
+  print("sha256 " + vault::sha256_hex(message));
+  return 0;
+}
+
+fn cmd_verify(args: &Vec<string>) -> int64 {
+  if args.len() < 2 { return fail("verify needs <key.json> <file>"); }
+  let text = match fs::read_text(args[0]) {
+    Ok(t) => { t }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  let tree = match json::parse(text) {
+    Ok(v) => { v }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  let key = match vault::key_from_json(tree) {
+    Ok(k) => { k }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  let sig_text = match fs::read_text(args[1] + ".sig") {
+    Ok(t) => { t }
+    Err(e) => { return fail("no signature beside " + args[1] + ": " + e.code); }
+  };
+  let sig = match binary::hex_decode(string::trim(sig_text)) {
+    Ok(b) => { b }
+    Err(e) => { return fail("signature: " + e.message); }
+  };
+  let message = match fs::read_bytes(args[1]) {
+    Ok(b) => { b }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  match vault::verify_sig(key.public_hex, message, sig) {
+    Ok(ok) => {
+      if ok { print("verified " + args[1]); return 0; }
+      print("NOT verified " + args[1]);
+      return 1;
+    }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  }
+}
+
+fn cmd_hash(args: &Vec<string>) -> int64 {
+  if args.len() < 1 { return fail("hash needs a file"); }
+  let data = match fs::read_bytes(args[0]) {
+    Ok(b) => { b }
+    Err(e) => { return fail(e.code + ": " + e.message); }
+  };
+  print(vault::sha256_hex(data) + "  " + args[0]);
+  return 0;
+}

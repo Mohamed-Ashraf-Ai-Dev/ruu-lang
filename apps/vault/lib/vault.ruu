@@ -1,0 +1,102 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The file format and the crypto: a key file, a sealed file, a detached signature.
+//
+// sealed file layout:  "RUUVLT1" | salt(16) | nonce(12) | ChaCha20-Poly1305 ciphertext+tag
+// key file layout:     JSON { "public": hex, "seed": hex }  (seed is the private key)
+
+pub const MAGIC: string = "RUUVLT1";
+pub const SALT_LEN: uint64 = 16;
+pub const NONCE_LEN: uint64 = 12;
+
+pub struct KeyPair {
+  pub seed_hex: string,
+  pub public_hex: string,
+}
+
+pub fn new_key() -> KeyPair {
+  let seed = crypto::ed25519_generate();
+  let public = crypto::ed25519_public(crypto::secret_copy(seed));
+  unsafe {
+    return KeyPair { seed_hex: crypto::to_hex(crypto::reveal(seed)), public_hex: crypto::to_hex(public) };
+  }
+}
+
+pub fn key_to_json(k: &KeyPair) -> JsonValue {
+  var keys: Vec<string> = Vec::new();
+  keys.push("public"); keys.push("seed");
+  var vals: Vec<JsonValue> = Vec::new();
+  vals.push(json::str(k.public_hex));
+  vals.push(json::str(k.seed_hex));
+  return json::obj(keys, vals);
+}
+
+pub fn key_from_json(v: JsonValue) -> Result<KeyPair> {
+  let public = match json::get(core::clone(&v), "public") {
+    none => { return core::err("vault::bad_key", "no public key in the key file"); }
+    some(x) => { json::as_string(x)? }
+  };
+  let seed = match json::get(core::clone(&v), "seed") {
+    none => { return core::err("vault::bad_key", "no seed in the key file"); }
+    some(x) => { json::as_string(x)? }
+  };
+  return Result::Ok(KeyPair { seed_hex: seed, public_hex: public });
+}
+
+// The password is stretched with Argon2id. The parameters are deliberately small
+// (4 MiB, 3 passes) so a test run is quick; a shipping tool would raise them.
+pub fn derive_key(password: string, salt: bytes) -> secret {
+  let pw = crypto::secret_from_bytes(crypto::utf8(password));
+  return crypto::argon2id(pw, salt, 3, 4096, 1, 32);
+}
+
+// The associated data is the format version, not the file name: binding a file to
+// its own name would make `open in.sealed out.txt` fail with a valid password.
+pub const AAD: string = "ruu-vault/v1";
+
+pub fn seal_bytes(password: string, plaintext: bytes) -> Result<bytes> {
+  let salt = crypto::random_bytes(SALT_LEN as uint32);
+  let nonce = crypto::random_bytes(NONCE_LEN as uint32);
+  let key = derive_key(password, salt);
+  let body = crypto::aead_seal(key, nonce, plaintext, binary::from_utf8(AAD));
+  let out = binary::concat(binary::concat(binary::from_utf8(MAGIC), salt), binary::concat(nonce, body));
+  return Result::Ok(out);
+}
+
+pub fn open_bytes(password: string, sealed: bytes) -> Result<bytes> {
+  if binary::len(sealed) < 7 + SALT_LEN + NONCE_LEN + 16 {
+    return core::err("vault::truncated", "the file is too short to be a sealed file");
+  }
+  let magic = binary::slice(sealed, 0, 7)?;
+  let magic_text = match binary::to_utf8(magic) {
+    Ok(t) => { t }
+    Err(e) => { return core::err("vault::bad_magic", "the file does not start with text"); }
+  };
+  if magic_text != MAGIC {
+    return core::err("vault::bad_magic", "not a sealed file (magic is '" + magic_text + "')");
+  }
+  let salt = binary::slice(sealed, 7, 7 + SALT_LEN)?;
+  let nonce = binary::slice(sealed, 7 + SALT_LEN, 7 + SALT_LEN + NONCE_LEN)?;
+  let body = binary::slice(sealed, 7 + SALT_LEN + NONCE_LEN, binary::len(sealed))?;
+  let key = derive_key(password, salt);
+  match crypto::aead_open(key, nonce, body, binary::from_utf8(AAD)) {
+    none => { return core::err("vault::auth", "wrong password or the file was changed"); }
+    some(plain) => { return Result::Ok(plain); }
+  }
+}
+
+pub fn sign(seed_hex: string, message: bytes) -> Result<bytes> {
+  let raw = binary::hex_decode(seed_hex)?;
+  if binary::len(raw) != 32 { return core::err("vault::bad_key", "a seed is 32 bytes"); }
+  let seed = crypto::secret_from_bytes(raw);
+  return Result::Ok(crypto::ed25519_sign(seed, message));
+}
+
+pub fn verify_sig(public_hex: string, message: bytes, signature: bytes) -> Result<bool> {
+  let public = binary::hex_decode(public_hex)?;
+  if binary::len(public) != 32 { return core::err("vault::bad_key", "a public key is 32 bytes"); }
+  return Result::Ok(crypto::ed25519_verify(public, message, signature));
+}
+
+pub fn sha256_hex(data: bytes) -> string {
+  return crypto::to_hex(crypto::sha256(data));
+}
