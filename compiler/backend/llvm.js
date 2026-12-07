@@ -1070,7 +1070,12 @@ function fieldElementsBuiltHere(name, field, nodes) {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
     if (Array.isArray(n)) { for (const x of n) walk(x); return; }
-    // A closure could push into the field from somewhere this scan cannot see.
+    // A closure could capture the field and push into it later, after this block has finished
+    // looking, and proving that it does not needs capture analysis this pass does not have. So this
+    // is a deliberate refusal and not a soundness fact, and it is not free: it costs the leak in
+    // every block that happens to define a closure near a struct, which is common in application
+    // code. If that cost ever shows up in a measurement, the fix is to analyse the closure's
+    // captures, not to delete the veto.
     if (n.type === 'Closure') { ok = false; return; }
     const callee = n.type === 'Call' ? n.callee : (n.type === 'MethodCall' ? n : null);
     if (callee && callee.type === 'Field' && callee.name === 'push' && isF(callee.object)) {
