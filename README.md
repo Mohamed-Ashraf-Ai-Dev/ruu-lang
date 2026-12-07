@@ -52,8 +52,10 @@ attaches one:
     ruu 1.0.0 (build 1.0.0-<short sha>)
 
 What ships in the package is `bin/`, `compiler/`, `std/`, `crypto/`, `examples/`, `docs/`,
-`engine/`, `README.md`, `CONTRIBUTING.md`, `LICENSE` and `CHANGELOG.md`. `crypto/` is in there because `std/` imports it;
-the examples are in there so `ruu run` has something to run on day one:
+`engine/`, `fb/`, `tools/wrapper-src-digest.mjs`, `README.md`, `CONTRIBUTING.md`, `LICENSE` and
+`CHANGELOG.md`. `crypto/` is in there because `std/` imports it; `fb/` is the host framebuffer seam
+`gfx::` programs link; `tools/wrapper-src-digest.mjs` is the dex source digest the APK builder
+imports; the examples are in there so `ruu run` has something to run on day one:
 
     $ ls /tmp/prefix/lib/node_modules/ruu-lang/examples
     bank.ruu  fib.ruu  hash_tool.ruu  interest.ruu  ...
@@ -64,7 +66,11 @@ the `PATH`. `ruu backends` says whether each can run here. The `interpreted` and
 backends need nothing but node.
 
 If `ruu` is not on your PATH after a global install, your npm prefix is not on it either:
-`npm config get prefix` prints the prefix, and `<prefix>/bin` is the directory to add.
+`npm config get prefix` prints the prefix, and `<prefix>/bin` is the directory to add. A global
+install also writes into that prefix, so a prefix the current user cannot write to fails with
+`EACCES`; `npm config set prefix ~/.npm-global` (then add `~/.npm-global/bin` to `PATH`) gives you
+a user-owned one, and `npm help config` documents the setting. The standalone tarball needs no
+npm at all.
 
 ## Try it in five minutes
 
