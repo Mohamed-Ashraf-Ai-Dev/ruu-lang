@@ -29,7 +29,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir, homedir } from 'node:os';
 import { join, resolve as resolvePath, relative, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { UnsupportedByBackend } from './errors.js';
+import { UnsupportedByBackend, BackendRefusal } from './errors.js';
 import { UNICODE_CASE_C } from './unicode_case.js';
 import { sourceDir as sourceDirOf } from './js.js';
 import { show as showType } from '../types/types.js';
@@ -4594,6 +4594,19 @@ class Generator {
 
   // ---- generated helpers: to_string, equality, clone, invariants ----
 
+  // Run one helper-layer step and give its location-free refusal the position of the expression
+  // that needed the helper. The memo in helper() is keyed by type, so a refusal fires at whichever
+  // use site asked for that type first: a real use site in the program being compiled, not one
+  // invented to fill the gap.
+  at(node, fn) {
+    try {
+      return fn();
+    } catch (e) {
+      if (e instanceof BackendRefusal) throw new UnsupportedByBackend('llvm', node, e.why);
+      throw e;
+    }
+  }
+
   helper(key, make) {
     const hit = this.helperMemo.get(key);
     if (hit) return hit;
@@ -4660,7 +4673,7 @@ class Generator {
     }
     // The last slot is the payload clone function, used when a by-value trait object
     // is copied (value semantics); dynClone loads it at index methods.size.
-    entries.push(`ptr @${this.cloneName({ k: 'named', kind: 'struct', name: structName })}`);
+    entries.push(`ptr @${this.at(node, () => this.cloneName({ k: 'named', kind: 'struct', name: structName }))}`);
     this.globals.push(`@${gname} = private unnamed_addr constant [${entries.length} x ptr] [${entries.join(', ')}]`);
     return gname;
   }
@@ -5102,8 +5115,8 @@ class Generator {
     const copies = (t) => isAggType(t) && (deep || !isVecTy(t));
     if (deep && isVecTy(ty)) {
       const elem = this.vecElemOf(ty);
-      if (elem && elem.k === 'opt' && (isAggType(elem.inner) || isVecTy(elem.inner))) throw new UnsupportedByBackend('llvm', null, 'clone of a Vec of optionals holding aggregates is not in the llvm backend yet');
-      if (elem && elem.k === 'opt' && containsBareDyn(elem.inner)) throw new UnsupportedByBackend('llvm', null, 'clone of a Vec of optionals holding trait objects is not in the llvm backend yet');
+      if (elem && elem.k === 'opt' && (isAggType(elem.inner) || isVecTy(elem.inner))) throw new BackendRefusal('clone of a Vec of optionals holding aggregates is not in the llvm backend yet');
+      if (elem && elem.k === 'opt' && containsBareDyn(elem.inner)) throw new BackendRefusal('clone of a Vec of optionals holding trait objects is not in the llvm backend yet');
       const elemClone = elem && isAggType(elem) ? `@${this.cloneName(elem, true)}` : elem && elem.k === 'dyn' ? `@${this.dynCloneName(elem.name)}` : 'null';
       f.ins(`  %out = call ptr @ruu_rt_vec_clone(ptr %v, ptr ${elemClone})`);
       f.ins('  ret ptr %out');
@@ -5133,8 +5146,8 @@ class Generator {
       f.ins(`  ${addr} = getelementptr i8, ptr %v, i64 ${offset * 8}`);
       const val = f.reg();
       f.ins(`  ${val} = load ${lty}, ptr ${addr}`);
-      if (deep && slotTy.k === 'opt' && (isAggType(slotTy.inner) || isVecTy(slotTy.inner))) throw new UnsupportedByBackend('llvm', null, 'clone of an optional holding an aggregate is not in the llvm backend yet');
-      if (deep && slotTy.k === 'opt' && containsBareDyn(slotTy.inner)) throw new UnsupportedByBackend('llvm', null, 'clone of an optional holding a trait object is not in the llvm backend yet');
+      if (deep && slotTy.k === 'opt' && (isAggType(slotTy.inner) || isVecTy(slotTy.inner))) throw new BackendRefusal('clone of an optional holding an aggregate is not in the llvm backend yet');
+      if (deep && slotTy.k === 'opt' && containsBareDyn(slotTy.inner)) throw new BackendRefusal('clone of an optional holding a trait object is not in the llvm backend yet');
       const dynSlot = slotTy.k === 'dyn';
       const copied = copies(slotTy) || dynSlot ? f.reg() : val;
       if (copies(slotTy)) f.ins(`  ${copied} = call ptr @${this.cloneName(slotTy, deep)}(ptr ${val})`);
@@ -5190,7 +5203,7 @@ class Generator {
       f.ins(`  %out = call ptr @ruu_rt_alloc(i64 ${nslots * 8})`);
       elems.forEach((el, i) => cloneSlot(i, el));
     } else {
-      throw new UnsupportedByBackend('llvm', null, `clone for ${describeType(ty)} is not in the llvm backend yet`);
+      throw new BackendRefusal(`clone for ${describeType(ty)} is not in the llvm backend yet`);
     }
     f.ins('  ret ptr %out');
     this.helpers.push(f.done(`define ptr @${fname}(ptr %v)`));
@@ -6990,14 +7003,14 @@ FnGen.prototype.maybeClone = function (v) {
     // does. Every other Vec (a moved local, a constructor, a call result) is already private.
     if (!v.aliased) return v;
     const r = this.reg();
-    this.ins(`  ${r} = call ptr @${this.g.cloneName(v.ty, true)}(ptr ${v.text})`);
+    this.ins(`  ${r} = call ptr @${this.g.at(this.curStmt, () => this.g.cloneName(v.ty, true))}(ptr ${v.text})`);
     return new V('ptr', r, v.ruuTy, v.ty);
   }
   if (v.ty && v.ty.k === 'dyn') return this.dynClone(v); // a trait object copies its payload through the vtable
   if (v.ty && isAggType(v.ty)) {
     // Read from a live place: copy all the way down, Vec fields included, as the interpreter does.
     const r = this.reg();
-    this.ins(`  ${r} = call ptr @${this.g.cloneName(v.ty, !!v.aliased)}(ptr ${v.text})`);
+    this.ins(`  ${r} = call ptr @${this.g.at(this.curStmt, () => this.g.cloneName(v.ty, !!v.aliased))}(ptr ${v.text})`);
     return new V('ptr', r, v.ruuTy, v.ty);
   }
   return v;
@@ -8088,7 +8101,7 @@ FnGen.prototype.coreCall = function (e, name) {
     while (v.ty?.k === 'ref') v = this.derefV(v, e.args[0]);
     if (v.ty && isAggType(v.ty)) {
       const r = this.reg();
-      this.ins(`  ${r} = call ptr @${this.g.cloneName(v.ty, true)}(ptr ${v.text})`);
+      this.ins(`  ${r} = call ptr @${this.g.at(e, () => this.g.cloneName(v.ty, true))}(ptr ${v.text})`);
       return new V('ptr', r, v.ruuTy, v.ty);
     }
     if (v.ty && v.ty.k === 'opt') refuse('of an optional is not in the llvm backend yet');
@@ -8582,7 +8595,7 @@ FnGen.prototype.call = function (e) {
           !e.args.some((o, j) => j !== i && mentionsName(a.segments[0], o));
         if (!ownedLocal && !isFreshVecInit(a)) {
           const c = this.reg();
-          this.ins(`  ${c} = call ptr @${this.g.cloneName(v.ty, true)}(ptr ${v.text})`);
+          this.ins(`  ${c} = call ptr @${this.g.at(a, () => this.g.cloneName(v.ty, true))}(ptr ${v.text})`);
           v = new V('ptr', c, v.ruuTy, v.ty);
         }
       }
@@ -9175,7 +9188,7 @@ FnGen.prototype.callFnValue = function (e) {
         !e.args.some((o, j) => j !== i && mentionsName(a.segments[0], o));
       if (!ownedLocal && !isFreshVecInit(a)) {
         const c = this.reg();
-        this.ins(`  ${c} = call ptr @${this.g.cloneName(v.ty, true)}(ptr ${v.text})`);
+        this.ins(`  ${c} = call ptr @${this.g.at(a, () => this.g.cloneName(v.ty, true))}(ptr ${v.text})`);
         v = new V('ptr', c, v.ruuTy, v.ty);
       }
       return `${paramLtys[i]} ${v.text}`;
