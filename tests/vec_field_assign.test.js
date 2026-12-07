@@ -65,21 +65,37 @@ function delta(body, store, expectedOut) {
   return withStore.frees - without.frees;
 }
 
-// 1. The empty Vec a struct literal carries. Nothing else owns it, so the store frees it.
+// 1. The empty Vec a struct literal carries. Nothing else owns it, so the store frees it. The total is
+// asserted rather than a delta because the scope-end rule now also frees a Vec field: in this program
+// the store vetoes that free (a field store whose old value owns memory is a transfer the block cannot
+// see), so the single call here is the store's own.
 test('a store of a fresh Vec::new() frees the value the field held', () => {
-  assert.equal(delta(`  var w = W { pairs: Vec::new(), n: 0 };
+  const r = build(`${HEAD}fn main() {
+  var w = W { pairs: Vec::new(), n: 0 };
   w.pairs = Vec::new();
-  print("{w.pairs.len()}");`, '  w.pairs = Vec::new();', '0'), 1);
+  print("{w.pairs.len()}");
+}
+`);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.frees, 1, 'the store frees the empty header the literal put there');
+  assert.equal(run(r.dir).stdout, '0');
 });
 
 // 2. A fresh local moved into the field: the local stops owning it, so the store frees what was there.
+// Same total-not-delta reason as 1.
 test('a store of a fresh local frees the value the field held', () => {
-  assert.equal(delta(`  var w = W { pairs: Vec::new(), n: 0 };
+  const r = build(`${HEAD}fn main() {
+  var w = W { pairs: Vec::new(), n: 0 };
   var b: Vec<P> = Vec::new();
   b.push(${P1});
   b.push(${P2});
   w.pairs = b;
-  print("{w.pairs.len()}");`, '  w.pairs = b;', '2'), 1);
+  print("{w.pairs.len()}");
+}
+`);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.frees, 1, 'one store, one free call');
+  assert.equal(run(r.dir).stdout, '2');
 });
 
 // 3. Two stores in one block: each replaces a value, so both free.
@@ -113,7 +129,9 @@ fn main() {
 }
 `);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.frees, 0, 'the replaced block is not proved owned, so no free');
+  // The one call in this program is main's scope-end free of `w`, which the scope-end rule now emits.
+  // What the store contributes is asserted by removing the store from `put` and comparing.
+  assert.equal(r.frees, 1, 'only the scope-end free of w; the store inside put adds none');
   const out = run(r.dir);
   assert.equal(out.status, 0, out.stderr);
   assert.equal(out.stdout, '1 1');
@@ -145,7 +163,10 @@ fn main() {
 }
 `);
   assert.equal(without.status, 0, without.stderr);
-  assert.equal(r.frees - without.frees, 0, 'the struct escapes the block, so the store frees nothing');
+  // Absolute, not a delta: the borrow vetoes the scope-end free as well as the store's own, so the
+  // program with the store has fewer frees than the one without it. Zero is the safe direction - the
+  // block leaks - and a negative delta is what that looks like when you subtract.
+  assert.equal(r.frees, 0, 'the struct escapes the block, so nothing here frees');
   assert.equal(run(r.dir).stdout, '1\n0');
 });
 

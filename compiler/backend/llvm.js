@@ -1045,6 +1045,41 @@ function onlyFieldInnerReads(name, field, nodes, methods = VEC_METHODS, borrowCl
 // and a nested struct literal (kind 'struct', recursed). A field whose value is a parameter, a
 // global, a read out of another struct or any other call is not owned and is left alone, and so
 // is a field mentioned anywhere the whitelist above does not allow.
+// The methods a Vec field may be used through when this block is going to free its elements' own
+// fields. Narrower than VEC_METHODS on purpose: `pop` and `get` hand an element out of the Vec, and
+// an element somebody else holds must not have its fields freed here.
+const ELEM_FIELD_METHODS = new Set(['push', 'len', 'is_empty']);
+
+// Every element this Vec field could hold was built in this block. The only ways one gets in are a
+// push whose argument is a struct literal and a write through an index whose value is one; anything
+// else refuses, because an element built somewhere else would have its own fields freed by this
+// block. This is the per-push proof, and it fails toward keeping the leak.
+function fieldElementsBuiltHere(name, field, nodes) {
+  let ok = true;
+  const seen = new Set();
+  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  const isF = (n) => n && n.type === 'Field' && isP(n.object) && n.name === field;
+  const lit = (n) => !!n && (n.type === 'StructLit' || (n.type === 'Paren' && lit(n.expr)));
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    // A closure could push into the field from somewhere this scan cannot see.
+    if (n.type === 'Closure') { ok = false; return; }
+    const callee = n.type === 'Call' ? n.callee : (n.type === 'MethodCall' ? n : null);
+    if (callee && callee.type === 'Field' && callee.name === 'push' && isF(callee.object)) {
+      for (const a of n.args ?? []) if (!lit(a)) { ok = false; return; }
+    }
+    if (n.type === 'Assign' && n.target && n.target.type === 'Index' && isF(n.target.object) && !lit(n.value)) { ok = false; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(nodes);
+  return ok;
+}
+
 function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared, proofBacked = false) {
   let info;
   try { info = g.structInfo(tyName); } catch { return []; }
@@ -1077,9 +1112,29 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       // freshFieldValue over every non-scalar field of the returned literal, which is the same
       // question, asked once, in the callee's context.
       if (!isFreshVecNewInit(src) && !proofBacked) return;
+      // A Vec of structs whose elements own array fields: the element block is not the whole value,
+      // so the field needs the element-fields free. The proof has to be stronger than for a Vec of
+      // scalars, because an element built somewhere else would have its fields freed here: the field
+      // starts as a fresh Vec::new() in the literal (checked above), it is used only through the
+      // narrow method set, and every element that goes in is a struct literal built in this block.
+      // The element type comes off the rendered name, not off `t.args`: a named generic type arrives
+      // with the whole rendered type in `name` and nothing in `args`, so the AST matcher finds
+      // nothing here (the comment above the Vec branch warns about exactly this).
+      const elemOwn = innerIsVec ? null : (() => {
+        const fs = ownedFieldsOfType(g, inner);
+        if (!fs || !fs.length) return null;
+        if (!fs.every((f) => f.kind === 'struct' && !(f.sub && f.sub.length))) return null;
+        return { name: inner, fields: fs };
+      })();
+      if (elemOwn) {
+        if (!onlyFieldInnerReads(name, field.name, nodes, ELEM_FIELD_METHODS, borrowCleared)) return;
+        if (!fieldElementsBuiltHere(name, field.name, nodes)) return;
+        out.push({ index, kind: 'elemfields', fields: elemOwn.fields });
+        return;
+      }
       // Only the two shapes the runtime knows how to free: a Vec of scalars (block and buffer) and
-      // a Vec of Vecs of scalars (deep, every inner block first). A Vec of structs, of closures or
-      // of strings keeps the leak it has today.
+      // a Vec of Vecs of scalars (deep, every inner block first). A Vec of closures or of strings
+      // keeps the leak it has today.
       if (innerIsVec ? !/^Vec<[^<>]+>$/.test(inner) : !VEC_ELEM_SCALARS.has(inner)) return;
       // A `Vec<Vec<...>>` field is freed deeply, which frees every inner block, so a push() into it
       // after the literal could have put a block there this block does not own: only index and
@@ -6146,6 +6201,11 @@ class FnGen {
         this.ins(`  call void @ruu_rt_free(ptr ${p})`);
       } else if (f.kind === 'string') {
         this.ins(`  call void @ruu_rt_free(ptr ${p})`);
+      } else if (f.kind === 'elemfields') {
+        // Elements' own fields first, then the elements, the buffer and the header - the same order
+        // the store rule uses, so a skipped free can only ever leak.
+        const offs = this.elemFieldConst(f.fields);
+        this.ins(`  call void @ruu_rt_vec_free_elems_fields(ptr ${p}, ptr ${offs}, i64 ${f.fields.length})`);
       } else {
         this.ins(`  call void @${f.kind === 'deep' ? 'ruu_rt_vec_free_deep' : 'ruu_rt_vec_free'}(ptr ${p})`);
       }
