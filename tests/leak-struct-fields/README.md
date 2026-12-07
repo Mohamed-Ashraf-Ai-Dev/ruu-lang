@@ -5,6 +5,11 @@ returns a struct literal, `main` loops N times binding the result and reading on
 second count is the same file with 2000 changed to 4000, so a per-iteration figure is a difference
 between two iteration counts and not a run-to-run comparison.
 
+`tests/leak_struct_fields.test.js` runs these shapes as 4 `test()` calls over 12 measured rows
+(2026-12-07). The TAP test count is the number of `test()` calls; the row count is the number of
+measured shapes, so a new fixture grows the rows and leaves the test count alone. A run that reports
+4 tests is not on an old tree - check the rows.
+
 Measured on f97b6ed, host, llvm backend, release, with the live-block counter
 (`tools/leak/mtrack_live.c`: `cc -shared -fPIC -O2 -o mtrack_live.so mtrack_live.c -ldl`, then
 `LD_PRELOAD=./mtrack_live.so ./program`). `LIVE total=` is blocks and requested bytes alive at exit.
