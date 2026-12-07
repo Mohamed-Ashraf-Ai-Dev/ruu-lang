@@ -87,3 +87,20 @@ test('every picture asserts our app holds input focus first', () => {
     assert.ok(cap === -1 || focus < cap, fn + ' must ensure focus before it reads the screen');
   }
 });
+
+test('a skip is not a verdict, and pick does not photograph after one', () => {
+  // shot_when's gate used to count any check, and skip() counts a check: a stage whose only line was
+  // a skip could still produce a picture. VERDICTS counts pass, fail and unproven only.
+  const skipBody = /\nskip\(\) \{([\s\S]*?)\n\}/.exec(s);
+  assert.ok(skipBody, 'skip() must exist');
+  assert.ok(!skipBody[1].includes('VERDICTS=$((VERDICTS+1))'), 'skip must not count as a stage verdict');
+  const shotWhen = /\nshot_when\(\) \{([\s\S]*?)\n\}/.exec(s);
+  assert.ok(shotWhen, 'shot_when() must exist');
+  assert.ok(shotWhen[1].includes('SECTION_VERDICTS'), 'shot_when must gate on the stage verdict count');
+  // And pick's picture must sit inside the branch that asserts DocumentsUI is in front, not after
+  // the case, where a skip would still take it.
+  const inFront = s.indexOf('pick: DocumentsUI is in front');
+  const pickShot = s.indexOf('shot_when pick');
+  assert.ok(inFront !== -1, 'pick must assert which activity is in front');
+  assert.ok(pickShot > inFront, 'shot_when pick must follow the assertion that DocumentsUI is in front');
+});

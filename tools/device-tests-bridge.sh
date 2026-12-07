@@ -109,7 +109,7 @@ req_slot() {
 
 mkdir -p "$OUT"
 say() { printf '%s\n' "$*"; }
-pass() { CHECKS=$((CHECKS+1)); say "PASS  $*"; }
+pass() { CHECKS=$((CHECKS+1)); VERDICTS=$((VERDICTS+1)); say "PASS  $*"; }
 # A red about the channel, not the screen: the app was asked and did not answer. This one never
 # becomes a skip. Which window held the focus cannot explain a request that got no answer, and the
 # guard that turned these into skips hid a real harness defect twice (run 47635794368: two
@@ -147,15 +147,19 @@ fail() { # fail <what>
     ""|*"$PKG"*) ;;
     *) why="$why [input focus was not $PKG, it was: $fw]" ;;
   esac
-  CHECKS=$((CHECKS+1)); FAILS=$((FAILS+1)); say "FAIL  $*$why"
+  CHECKS=$((CHECKS+1)); FAILS=$((FAILS+1)); VERDICTS=$((VERDICTS+1)); say "FAIL  $*$why"
   "$ADB" shell dumpsys activity activities > "$OUT/fail-$(printf '%02d' "$FAILS")-activities.txt" 2>/dev/null || true
   say "      in front: ${top:-unknown} (stack captured in fail-$(printf '%02d' "$FAILS")-activities.txt)"
 }
 # A check that ran and cannot prove what it looks like it proves on this runtime: counted apart from
 # PASS, because an unproven assertion that reads like a pass is worse than no assertion.
-unproven() { CHECKS=$((CHECKS+1)); UNPROVEN=$((UNPROVEN+1)); say "UNPROVEN  $*"; }
+unproven() { CHECKS=$((CHECKS+1)); UNPROVEN=$((UNPROVEN+1)); VERDICTS=$((VERDICTS+1)); say "UNPROVEN  $*"; }
 # Not built yet, or blocked on something outside this file. A skip names the reason, because a red
 # run caused by work we have not done yet hides a real regression behind it.
+# A skip is declared before the run or because the image cannot answer it. It is not a verdict
+# about this stage, so it does not count towards VERDICTS: a stage whose only line is a skip has
+# said nothing about itself, and a picture taken there is an earlier stage's screen with this
+# name on it.
 skip() { CHECKS=$((CHECKS+1)); SKIPS=$((SKIPS+1)); say "SKIP  $*"; }
 
 want() { # want <what> <substring> <got>
@@ -182,6 +186,7 @@ section() { # section <what>: the header, plus which window is in front before a
   # The verdict count when this stage starts, so a screenshot can require that the stage has already
   # said something about itself before the picture is allowed to count as evidence for it.
   SECTION_CHECKS=$CHECKS
+  SECTION_VERDICTS=$VERDICTS
   local fw; fw=$(focused_window)
   case "$fw" in
     ""|*"$PKG"*) ;;
@@ -247,8 +252,8 @@ shot() { # shot <name>
 # the backstop, because comparing only catches staleness when the screen differs from the last one.
 shot_when() { # shot_when <name>
   local name=$1 i=0 prev probe
-  if [ "${CHECKS:-0}" -le "${SECTION_CHECKS:-0}" ]; then
-    fail "shot $name: this stage has not recorded a verdict yet, so a screenshot now would be the previous stage's screen"
+  if [ "${VERDICTS:-0}" -le "${SECTION_VERDICTS:-0}" ]; then
+    fail "shot $name: this stage has not recorded a verdict yet (a skip is not a verdict), so a screenshot now would be the previous stage's screen"
     return 0
   fi
   prev=$(ls "$OUT"/*.png 2>/dev/null | tail -1)
@@ -281,8 +286,8 @@ shot_when() { # shot_when <name>
 # picture nobody can tell apart from its predecessor is the thing being fixed.
 no_shot() { # no_shot <name> <why this stage cannot change the screen>
   local name=$1 why=$2 prev probe
-  if [ "${CHECKS:-0}" -le "${SECTION_CHECKS:-0}" ]; then
-    fail "shot $name: this stage has not recorded a verdict yet, so a screenshot now would be the previous stage's screen"
+  if [ "${VERDICTS:-0}" -le "${SECTION_VERDICTS:-0}" ]; then
+    fail "shot $name: this stage has not recorded a verdict yet (a skip is not a verdict), so a screenshot now would be the previous stage's screen"
     return 0
   fi
   prev=$(ls "$OUT"/*.png 2>/dev/null | tail -1)
@@ -1497,10 +1502,15 @@ if want_check pick; then
   sleep 2
   fg=$("$ADB" shell dumpsys activity activities 2>/dev/null | grep -m1 -i "mResumedActivity\|topResumedActivity")
   case "$fg" in
-    *documentsui*|*DocumentsUI*) pass "pick: DocumentsUI is in front" ;;
-    *) skip "pick: the picker's activity is not the AOSP one on this device, so the screenshot is the evidence ($fg)" ;;
+    *documentsui*|*DocumentsUI*) pass "pick: DocumentsUI is in front"
+      # The picture is the picker, so it is taken only where the assertion above says the picker is
+      # in front. Before this the shot sat after the case, so a run that skipped - nothing resumed,
+      # or the picker is not the AOSP one - still photographed the screen under this stage's name.
+      # A skip is not a verdict, so it must not satisfy shot_when's gate, and it must not produce a
+      # picture either.
+      shot_when pick ;;
+    *) skip "pick: the picker's activity is not the AOSP one on this device, so this run cannot say the picker was driven ($fg)" ;;
   esac
-  shot_when pick
   "$ADB" shell input keyevent KEYCODE_BACK >/dev/null 2>&1
   sleep 2
   ev=$(get chan_evt.txt)
