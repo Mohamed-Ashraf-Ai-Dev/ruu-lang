@@ -48,6 +48,16 @@ on:
       api_level:
         description: Android API level of the system image (google_atd exists for 30, 31 and 33).
         default: "30"
+      camera_back:
+        description: >-
+          Back camera for the AVD. emulated gives the image a camera device, which the capture
+          stage needs. none is the negative control: with no camera device the stage must record
+          UNPROVEN, and a run that passes with none is a broken gate.
+        type: choice
+        options:
+          - emulated
+          - none
+        default: emulated
   # Nightly, alongside the rest of the battery: a 27/27 from a manual dispatch is a number from
   # a day nobody recorded. This is the ubuntu x86_64 run, which records the ABIs and whether the
   # arm64-only APK installs through translation.
@@ -263,7 +273,8 @@ jobs:
           # 47709136352 and 47708670767. The one run that had a camera - 47699304170, whose
           # EMU_OPTS said emulated - printed "alarmdemo camera launched=true" and
           # "alarmdemo camera_event=1 cam canceled" and the stage passed. One variable, four runs.
-          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated
+          EMU_CAMERA_BACK: ${{ inputs.camera_back || 'emulated' }}
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back ${{ inputs.camera_back || 'emulated' }}
         run: |
           bash .github/ci/emu-boot.sh
           bash tools/emu.sh

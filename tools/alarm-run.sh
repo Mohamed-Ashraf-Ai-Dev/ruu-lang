@@ -39,6 +39,123 @@ say() { echo "$@" | tee -a "$LOG"; }
 fail() { say "::error::$*"; exit 1; }
 hash_file() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi; }
 
+# --- the camera verdict, one classifier for every outcome --------------------
+# The stage and its self-test both call camera_verdict, so the two cannot drift: the self-test
+# feeds each outcome through the same function and requires the verdict word. PASS is the only
+# pass. UNPROVEN is the environment declining to answer and is never counted as one. FAIL names
+# what did not happen.
+CAM_BACK=${EMU_CAMERA_BACK:-unset}
+CAM_VERDICT=not_run
+
+# jpeg_dims <file> : WxH from the JPEG's own SOF segment, or "none".
+jpeg_dims() {
+  od -An -v -tu1 "$1" 2>/dev/null | awk '
+    { for (i = 1; i <= NF; i++) b[n++] = $i }
+    END {
+      for (i = 0; i + 8 < n; i++) {
+        if (b[i] != 255) continue;
+        m = b[i + 1];
+        if (m == 192 || m == 193 || m == 194 || m == 195 || m == 197 || m == 198 || m == 199 ||
+            m == 201 || m == 202 || m == 203 || m == 205 || m == 206 || m == 207) {
+          print (b[i + 7] * 256 + b[i + 8]) "x" (b[i + 5] * 256 + b[i + 6]);
+          exit;
+        }
+      }
+      print "none";
+    }'
+}
+
+# cam_file_check <path> <bytes> : ok:<WxH> | missing | size_mismatch:<n> | not_jpeg | small:<WxH>
+# | unreadable. The path is inside the app's own files directory, so it is read through run-as,
+# and pulled with exec-out, which does not translate the bytes.
+cam_file_check() {
+  local p=$1 want=$2 got first dims w h out="$SHOTS/camera-shot.jpg"
+  got=$(adb shell "run-as $PKG stat -c %s $p" 2>/dev/null | tr -d '\r' | head -1)
+  case "$got" in ''|*[!0-9]*) printf 'missing'; return ;; esac
+  [ "$got" = "$want" ] || { printf 'size_mismatch:%s' "$got"; return; }
+  adb exec-out run-as "$PKG" cat "$p" > "$out" 2>/dev/null
+  [ -s "$out" ] || { printf 'missing'; return; }
+  first=$(od -An -tx1 -N2 "$out" | tr -d ' \n')
+  [ "$first" = "ffd8" ] || { printf 'not_jpeg'; return; }
+  dims=$(jpeg_dims "$out")
+  case "$dims" in none|"") printf 'unreadable'; return ;; esac
+  w=${dims%x*}; h=${dims#*x}
+  { [ "$w" -ge 320 ] && [ "$h" -ge 320 ]; } || { printf 'small:%s' "$dims"; return; }
+  printf 'ok:%s' "$dims"
+}
+
+# camera_verdict <event> <camera_back> <file_check> : PASS | FAIL <reason> | UNPROVEN <reason>.
+camera_verdict() {
+  local ev=$1 cam=$2 fc=$3 rest path bytes
+  case "$ev" in
+    *no_camera_app*)
+      printf '%s' "UNPROVEN this image has no camera app, so the capture path was not exercised (the call said so)"; return ;;
+  esac
+  case "$ev" in
+    ""|*"camera_event=timeout"*)
+      if [ "$cam" = none ]; then
+        printf '%s' "UNPROVEN the emulator was started with -camera-back none, so no capture was possible"
+      else
+        printf '%s' "FAIL no camera outcome arrived: the camera app opened and neither a result nor a cancel came back (camera configured: $cam)"
+      fi; return ;;
+  esac
+  case "$ev" in
+    *"cam canceled"*) printf '%s' "FAIL the camera app returned canceled, which is not a photo: nothing was captured"; return ;;
+    *"cam failed "*)  printf '%s' "FAIL the camera reported a failure: ${ev##*cam failed }"; return ;;
+  esac
+  case "$ev" in
+    *"cam /"*) ;;
+    *) printf '%s' "FAIL unrecognised camera outcome: $ev"; return ;;
+  esac
+  rest=${ev#*cam }
+  path=${rest%% *}
+  bytes=${rest#* }
+  bytes=${bytes%% *}
+  case "$bytes" in ''|*[!0-9]*) printf '%s' "FAIL the camera event carries no byte count: $ev"; return ;; esac
+  [ "$bytes" -gt 0 ] || { printf '%s' "FAIL the camera reported a zero-byte photo: $ev"; return; }
+  case "$fc" in
+    ok:*)            printf '%s' "PASS $path $bytes bytes, a JPEG of ${fc#ok:} on the device" ;;
+    missing)         printf '%s' "FAIL the camera reported $bytes bytes but $path is not on the device" ;;
+    size_mismatch:*) printf '%s' "FAIL the camera reported $bytes bytes but the file is ${fc#size_mismatch:} bytes" ;;
+    not_jpeg)        printf '%s' "FAIL $path does not start with FFD8, so it is not a JPEG" ;;
+    small:*)         printf '%s' "FAIL the photo is ${fc#small:} px, smaller than 320 on a side" ;;
+    *)               printf '%s' "FAIL the photo could not be checked ($fc)" ;;
+  esac
+}
+
+# camera_selftest : the refusal, demonstrated without an emulator or adb. Each case is an outcome
+# this stage has to classify; the expected word is what the stage must then say.
+camera_selftest() {
+  local bad=0 got
+  cam_case() {
+    got=$(camera_verdict "$2" "$3" "$4")
+    if [ "${got%% *}" = "$5" ]; then
+      printf 'selftest ok   %-26s %s\n' "$1" "$got"
+    else
+      printf 'selftest FAIL %-26s expected %s, got %s\n' "$1" "$5" "$got"; bad=1
+    fi
+  }
+  local j=/data/user/0/dev.ruu.alarm/files/shot.jpg
+  cam_case "a real photo"        "alarmdemo camera_event=cam $j 41234"   emulated ok:640x480      PASS
+  cam_case "a zero-byte photo"   "alarmdemo camera_event=cam $j 0"       emulated ok:640x480      FAIL
+  cam_case "bytes but no file"   "alarmdemo camera_event=cam $j 41234"   emulated missing         FAIL
+  cam_case "size does not match" "alarmdemo camera_event=cam $j 41234"   emulated size_mismatch:7 FAIL
+  cam_case "not a JPEG"          "alarmdemo camera_event=cam $j 41234"   emulated not_jpeg        FAIL
+  cam_case "a 48x48 frame"       "alarmdemo camera_event=cam $j 41234"   emulated small:48x48     FAIL
+  cam_case "a cancel"            "alarmdemo camera_event=cam canceled"   emulated -               FAIL
+  cam_case "a camera failure"    "alarmdemo camera_event=cam failed io"  emulated -               FAIL
+  cam_case "no event, camera on" "alarmdemo camera_event=timeout"        emulated -               FAIL
+  cam_case "no event, no camera" "alarmdemo camera_event=timeout"        none     -               UNPROVEN
+  cam_case "no camera app"       "alarmdemo camera error=channel::camcap no_camera_app" emulated - UNPROVEN
+  cam_case "nothing at all"      ""                                      unset    -               FAIL
+  [ "$bad" -eq 0 ] || return 1
+  printf 'selftest: every case refused or passed as required\n'
+}
+
+case "${1:-}" in
+  --camera-selftest) camera_selftest; exit $? ;;
+esac
+
 # --- build and install -------------------------------------------------------
 apk=$(ls out/*alarm*.apk 2>/dev/null | head -1)
 if [ -z "$apk" ] && command -v node >/dev/null 2>&1; then
@@ -252,12 +369,53 @@ case "$saved" in
   *) fail "no saved file in /sdcard/Download/Ruu (saw: $saved)" ;;
 esac
 
-# --- 9. the camera, through whatever camera app the image has -----------------
-# The call itself proves the intent resolved and the camera app came up. The photo arrives as an
-# event, and the camera app's shutter is its own UI, so the lane backs out of it and requires the
-# canceled event: that proves the round trip and the pending media entry being cleaned up. When the
-# image has no camera app the call must say no_camera_app, which is a named answer, not a hang.
+# --- 9. the camera: a photo, or a named reason there is none -----------------
+# The call proves the intent resolved and the camera app came up. That is not a photo, and until
+# now it was all this stage measured: it pressed BACK four seconds after the launch and accepted
+# the cancel, so a green run proved the activity returned and nothing about whether a picture can
+# be taken. The stage now presses the shutter, waits for the result, and asserts the file itself:
+# a nonzero size, a file of that size on the device, an FFD8 header, and the dimensions read out
+# of the JPEG's own SOF segment. With no camera configured it records UNPROVEN - the environment
+# declining to answer - which is not a pass; with a camera configured and no photo it fails.
+
+# cam_shutter : press the shutter, by the node the dump names, or by the camera key.
+cam_shutter() {
+  local xml="$SHOTS/camera-ui.xml" node b
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
+  adb pull /sdcard/ui.xml "$xml" >/dev/null 2>&1 || true
+  if [ -s "$xml" ]; then
+    node=$(tr '>' '\n' < "$xml" | grep -iE 'resource-id="[^"]*(shutter|capture_button|photo_button)|content-desc="[^"]*(shutter|capture|take photo|take picture)' | head -1)
+    if [ -n "$node" ]; then
+      b=$(printf '%s' "$node" | sed -n 's/.*bounds="\[\([0-9-]*\),\([0-9-]*\)\]\[\([0-9-]*\),\([0-9-]*\)\]".*/\1 \2 \3 \4/p')
+      if [ -n "$b" ]; then
+        set -- $b
+        say "camera: tapping the shutter at $(( ($1 + $3) / 2 )),$(( ($2 + $4) / 2 ))"
+        adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 )) >/dev/null 2>&1 || true
+        return 0
+      fi
+    fi
+  fi
+  say "camera: no shutter node in the dump, sending KEYCODE_CAMERA (27)"
+  adb shell input keyevent 27 >/dev/null 2>&1 || true
+}
+
+# cam_confirm : some camera apps show the shot for review before they return; press that.
+cam_confirm() {
+  local xml="$SHOTS/camera-confirm.xml" node b
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
+  adb pull /sdcard/ui.xml "$xml" >/dev/null 2>&1 || true
+  [ -s "$xml" ] || return 0
+  node=$(tr '>' '\n' < "$xml" | grep -iE 'content-desc="[^"]*(done|ok|accept|save|use photo|confirm)|text="[^"]*(DONE|Done|OK)' | head -1)
+  [ -n "$node" ] || return 0
+  b=$(printf '%s' "$node" | sed -n 's/.*bounds="\[\([0-9-]*\),\([0-9-]*\)\]\[\([0-9-]*\),\([0-9-]*\)\]".*/\1 \2 \3 \4/p')
+  [ -n "$b" ] || return 0
+  set -- $b
+  say "camera: the camera app is showing the shot for review, tapping the confirm at $(( ($1 + $3) / 2 )),$(( ($2 + $4) / 2 ))"
+  adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 )) >/dev/null 2>&1 || true
+}
+
 say "== camera"
+say "camera: this emulator was started with -camera-back $CAM_BACK"
 adb logcat -c >/dev/null 2>&1 || true
 adb shell "run-as $PKG sh -c 'mkdir -p files; echo camera > files/alarmdemo_mode.txt'" >/dev/null 2>&1 || true
 # The share step leaves its chooser on top of the app's task, and the app's activity record stays in
@@ -289,26 +447,61 @@ done
 printf '%s\n' "$launched" | tee -a "$LOG"
 case "$launched" in
   *no_camera_app*)
-    say "camera: this image has no camera app, so capture was not exercised (the call said so)" ;;
+    v=$(camera_verdict "$launched" "$CAM_BACK" -)
+    say "camera: $v"
+    CAM_VERDICT=${v%% *}
+    echo "::warning::camera stage ${CAM_VERDICT}: ${v#* }" ;;
   *"launched=true"*)
-    sleep 4
-    adb shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
+    # The camera app is a foreign window: our activity is paused, so anything sent now goes to the
+    # camera, not to us. Wait for it to be the resumed activity before touching the screen, and
+    # never press BACK - BACK is the cancel this stage used to accept as a pass.
+    act=""
+    i=0
+    while [ "$i" -lt 20 ]; do
+      act=$(adb shell dumpsys activity activities 2>/dev/null | tr -d '\r' | grep -m1 -E "mResumedActivity|topResumedActivity")
+      case "$act" in
+        *"$PKG"*|"") sleep 1; i=$((i + 1)); continue ;;
+        *) break ;;
+      esac
+    done
+    case "$act" in
+      *"$PKG"*|"") fail "the camera call said launched=true but no camera window came to the front within 20 s (resumed activity: '$act')" ;;
+    esac
+    say "camera: the camera app is in front: $act"
+    sleep 2
+    cam_shutter
     i=0
     ev=""
-    while [ "$i" -lt 40 ]; do
+    confirmed=""
+    while [ "$i" -lt 60 ]; do
       ev=$(adb logcat -d -s ruu:I 2>/dev/null | grep -F 'alarmdemo camera_event=' | tail -1)
       [ -n "$ev" ] && break
+      if [ "$i" -ge 10 ] && [ -z "$confirmed" ]; then confirmed=1; cam_confirm; fi
       sleep 2
       i=$((i + 2))
     done
+    if [ -n "${ALARM_CAM_FORCE_EVENT:-}" ]; then
+      ev="alarmdemo camera_event=${ALARM_CAM_FORCE_EVENT}"
+      say "camera: SIMULATED outcome from ALARM_CAM_FORCE_EVENT (test hook, not a device result): '$ev'"
+    fi
     printf '%s\n' "$ev" | tee -a "$LOG"
+    fc="-"
     case "$ev" in
-      *"cam canceled"*) say "camera: the camera app opened and the cancel came back through poll" ;;
-      *"cam /"*) say "camera: a photo came back" ;;
-      *) fail "the camera app opened but no outcome event arrived: '$ev'" ;;
+      *"cam /"*)
+        fc=$(cam_file_check "$(printf '%s' "${ev#*cam }" | awk '{print $1}')" "$(printf '%s' "${ev#*cam }" | awk '{print $2}')")
+        say "camera: file check on the device: $fc" ;;
+    esac
+    v=$(camera_verdict "$ev" "$CAM_BACK" "$fc")
+    say "camera: $v"
+    CAM_VERDICT=${v%% *}
+    case "$CAM_VERDICT" in
+      PASS) ;;
+      UNPROVEN) echo "::warning::camera stage UNPROVEN: ${v#* }" ;;
+      *) fail "camera: ${v#* }" ;;
     esac ;;
   *) fail "the camera call neither launched nor reported no_camera_app: '$launched'" ;;
 esac
+say "camera: verdict $CAM_VERDICT"
 
 # The service must be gone from the system's own view, not only from our flag.
 svc=$(adb shell dumpsys activity services "$PKG" 2>/dev/null | grep -c "WorkService")
