@@ -7,8 +7,11 @@
 // share therefore stay at 2.00 blocks / 48.00 B per iteration and that is the correct answer, not a
 // missed case: str_path's value is a concat the compiler folds to a static string, and share's
 // value is a parameter that the caller also owns. Freeing either would be a free of read-only data
-// or a double free. Do not "fix" those two rows. nest is 1 block of 8 B because the recursion into
-// the nested field returns an empty sub-list; when that is fixed, change the number here on purpose.
+// or a double free. Do not "fix" those two rows. nest moved from 1 block of 8 B to 0 on purpose:
+// the recursion into the nested field used to return an empty sub-list because the literal that
+// built the inner struct was a move type and the copy-type test alone let the consumer clone it;
+// the ownership mark in compiler/ir/takes.js covers move-type literals too, so the block is freed
+// and the pin says so.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
@@ -69,7 +72,7 @@ test('a struct field built by the callee costs what the record says per iteratio
     scalars: { blocks: 0, bytes: 0 },   // control: two int32 fields
     str_lit: { blocks: 0, bytes: 0 },   // a literal is read-only data; nothing to free, block freed
     vec_path: { blocks: 0, bytes: 0 },  // a Vec the callee bound once to Vec::new()
-    nest: { blocks: 1, bytes: 8 },      // residual: the inner struct's own block still leaks
+    nest: { blocks: 0, bytes: 0 },      // the inner struct's own block: freed once a move-type literal is owned
     str_path: { blocks: 2, bytes: 48 }, // no rule: a concat folded to a static string
     share: { blocks: 2, bytes: 48 },    // no rule: the field takes a parameter the caller owns
   };
