@@ -15,17 +15,23 @@ import { llvmInternals } from '../compiler/backend/llvm.js';
 
 const ZIG = (() => { try { return llvmInternals.findZig(); } catch { return null; } })();
 const dir = mkdtempSync(join(tmpdir(), 'ruu-netsock-'));
-const TCP_PORT = 19400 + (process.pid % 500);
-const WS_PORT = TCP_PORT + 1000;
+// The ports are the kernel's: every server below binds 0 and reports what it was given. A port
+// derived from the pid is not private to this file - 19400 + pid%500 + 1000 lands in the same
+// numbers as net_timeout's 20300 + pid%500 whenever the residues differ by 100 - and a collision
+// takes the whole file down with EADDRINUSE before a single test runs. tests/ports.test.js is the
+// check that keeps it that way.
+let TCP_PORT;
+let SILENT_PORT;
+let WS_PORT;
 let server;
 
 test.before(async () => {
   const src = `
     const net = require('net'); const crypto = require('crypto');
-    net.createServer((s) => { s.on('data', (d) => s.write(d)); }).listen(${TCP_PORT}, '127.0.0.1');
-    net.createServer((s) => {
+    const echo = net.createServer((s) => { s.on('data', (d) => s.write(d)); });
+    const silent = net.createServer((s) => {
       s.on('data', (d) => s.destroy());
-    }).listen(${TCP_PORT + 500}, '127.0.0.1');
+    });
     const ws = net.createServer((s) => {
       let shook = false; let buf = Buffer.alloc(0); let msgs = 0;
       s.on('data', (d) => {
@@ -74,14 +80,19 @@ test.before(async () => {
         }
       });
     });
-    ws.listen(${WS_PORT}, '127.0.0.1', () => console.log('up'));
+    let up = 0;
+    const report = () => { if (++up < 3) return; console.log(JSON.stringify({ tcp: echo.address().port, silent: silent.address().port, ws: ws.address().port })); };
+    echo.listen(0, '127.0.0.1', report);
+    silent.listen(0, '127.0.0.1', report);
+    ws.listen(0, '127.0.0.1', report);
   `;
   server = spawn(process.execPath, ['-e', src], { stdio: ['ignore', 'pipe', 'inherit'] });
-  await new Promise((res) => server.stdout.once('data', res));
+  const first = await new Promise((res) => server.stdout.once('data', res));
+  ({ tcp: TCP_PORT, silent: SILENT_PORT, ws: WS_PORT } = JSON.parse(String(first)));
 });
 test.after(() => { server?.kill(); rmSync(dir, { recursive: true, force: true }); });
 
-const PROGRAM = `
+const program = () => `
 fn show(r: Result<string>) {
   match r {
     Ok(s) => print("ok " + s),
@@ -121,7 +132,7 @@ fn main() {
       }
       net::tcp_close(fd);
       // after close the peer sees the end: a fresh connection that the server drops
-      match net::tcp_connect("127.0.0.1", ${TCP_PORT + 500}) {
+      match net::tcp_connect("127.0.0.1", ${SILENT_PORT}) {
         Ok(fd2) => {
           match net::tcp_recv(fd2, 8) {
             Ok(b2) => { failures = failures + check(binary::len(b2) == 0, "tcp closed reads empty"); }
@@ -211,7 +222,7 @@ test('net sockets: wasm backend refuses the build with a named error', { skip: !
 });
 
 test('net sockets: llvm build runs the full socket program', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
-  writeFileSync(file, PROGRAM);
+  writeFileSync(file, program());
   const out = join(dir, 'llvm');
   const b = ruu(['build', file, '--backend=llvm', `--out=${out}`, '--net-allow=127.0.0.1']);
   assert.equal(b.status, 0, (b.stdout + b.stderr).slice(-800));
