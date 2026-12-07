@@ -5,7 +5,7 @@ module, updated as gaps close. The rule for this file: every line is either **cl
 commit that closed it, or **open** with what a program cannot do today. A module that is fine gets
 one line saying so, so the absence of a gap is as visible as the gap.
 
-Last inventory: 372 functions across 21 `std/` modules, plus the bundled Ruu modules below.
+Last inventory: 374 functions across 21 `std/` modules, plus the bundled Ruu modules below.
 Counts come from `reg.define(` in `std/*.js` and `pub fn` in `compiler/stdruu/*.ruu`.
 
 ## Closed since this work started
@@ -26,6 +26,7 @@ Counts come from `reg.define(` in `std/*.js` and `pub fn` in `compiler/stdruu/*.
 | The optional-return shape pinned by a fixture: a function returning `?T` from a match crashed llvm and trapped on wasm until 385a911 | `tests/stdruu/option_return.ruu` | 66a78c5 |
 | `os::sleep`, `os::platform` and `io::flush` on all four backends (a wasm sleep returns at once, stated in STDLIB.md); both `VALUE_ONLY` lists resynced, 35 plain-returning functions had been missing from them | `std/os.js`, `std/io.js`, `compiler/backend/runtime.js` | 23fb015 |
 | `os::cwd`, `os::home_dir`, `os::cpu_count` and `os::monotonic_ms` on all four backends, each answer checked against the process that produced it (the directory the test spawns in, the home the test sets, the count `/sys/devices/system/cpu/online` names, a clock that moved): wasm answers `Err(os::no_cwd)` and 1 cpu as stated differences | `std/os.js`, `compiler/backend/runtime.js`, `compiler/backend/llvm.js`, `tests/os_platform.test.js` | 5852b6b |
+| `fs::temp_dir` and `fs::temp_file` on all four backends: the temp directory inside the sandbox root (app-private storage on Android), exclusive creation so two runs cannot share a name, a slash in the prefix refused, and nothing deleted at exit; the test asserts the directory, a round trip, an escape refused and the files still present after the process exits. Still open in this row: `fs::temp_cleanup`, and the listing with per-entry kind and size | `std/filesystem.js`, `compiler/backend/runtime.js`, `compiler/backend/llvm.js`, `tests/fs_temp.test.js` | 83fc289 |
 
 | Unicode normalization: `nfc::nfd`, `nfc::nfc`, `nfc::is_nfc` in pure Ruu, tables generated from the UCD (ccc, recursive decompositions, composition pairs minus the exclusions), Hangul algorithmic; the four easy-to-skip cases pinned | `compiler/stdruu/nfc.ruu`, `compiler/backend/gen_nfc_tables.mjs`, `tests/stdruu/nfc_forms.ruu` | 3e69fcf |
 
