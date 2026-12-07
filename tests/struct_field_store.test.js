@@ -11,7 +11,18 @@
 // uses - a free on one side and a veto on the other would be a double free, and silent.
 //
 // A veto is a leak, and a leak is the safe direction. Every shape this predicate cannot decide
-// keeps its veto and is measured here as a recorded leak, with the reason next to the number:
+// keeps its veto and is measured here with the reason next to the number - but the rows are not all
+// byte counts, and the difference matters:
+//
+//   freeing would be WRONG (a crash or a wrong answer, not a leak): carried out of the block by
+//   `return b` or by `let c: Box = b`, because the block must not free what it hands on. A leak
+//   count would never have caught these; they leak nothing today and would simply die.
+//
+//   not freeing costs BYTES: written twice (the first buffer is orphaned), read out through a let
+//   (another binding holds the pointer), assigned a borrowed value (not this block's buffer),
+//   assigned a fresh Vec (its own free path, anchored on a Vec::new() in the literal).
+//
+// The rows, then, in the order the comments above name them:
 //   * written twice: the first buffer is orphaned, and this record would not own it;
 //   * read out through a let: the block cannot free a pointer somebody else now holds;
 //   * assigned a borrowed value: the buffer is not this block's to free;
@@ -47,6 +58,9 @@ const make = `fn make() -> string {
 `;
 const box = `struct Box { s: string, n: int64, }
 `;
+const nested = `struct Inner { s: string, }
+struct Outer { inner: Inner, n: int64, }
+`;
 
 // Each source loops `i < 2000`; the harness builds the same file at 2000 and 4000 and the row is
 // the difference, so a per-iteration figure never depends on one run.
@@ -60,6 +74,16 @@ const shapes = {
 fn main() { var i: int64 = 0; var acc: int64 = 0; while i < 2000 { var b: VB = VB { v: Vec::new() }; b.v = Vec::new(); b.v.push(1); acc = acc + (b.v.len() as int64); i += 1; } print("acc " + to_string(acc)); }`,
   returned_out: `${make}${box}fn mk() -> Box { var b: Box = Box { s: "x", n: 0 }; b.s = make(); return b; } fn main() { var i: int64 = 0; var acc: int64 = 0; while i < 2000 { let r: Box = mk(); acc = acc + (len(r.s) as int64); i += 1; } print("acc " + to_string(acc)); }`,
   carried_out: `${make}${box}fn main() { var i: int64 = 0; var acc: int64 = 0; while i < 2000 { var b: Box = Box { s: "x", n: 0 }; b.s = make(); let c: Box = b; acc = acc + (len(c.s) as int64); i += 1; } print("acc " + to_string(acc)); }`,
+  // The trap pins. A nested field is refused today because assignedOwnedStringField matches
+  // `name.field` and nothing deeper, and the rows below record that refusal. They are here so the
+  // day someone relaxes that predicate for a good reason of their own, this file moves and the
+  // comment above emitStructFieldFrees' recursion is read before the crash arrives: a nested string
+  // field would otherwise be released on an early exit while the field still holds the literal the
+  // struct was built with, and static bytes freed is a crash, not a leak. nested_early_exit takes a
+  // `continue` before the write on the first iteration, so once the predicate allows the write it is
+  // the fixture that dies if exitPath ever stops travelling down the recursion.
+  nested_path: `${make}${nested}fn main() { var i: int64 = 0; var acc: int64 = 0; while i < 2000 { var o: Outer = Outer { inner: Inner { s: "x" }, n: 0 }; o.inner.s = make(); acc = acc + (len(o.inner.s) as int64); i += 1; } print("acc " + to_string(acc)); }`,
+  nested_early_exit: `${make}${nested}fn main() { var i: int64 = 0; var acc: int64 = 0; while i < 2000 { var o: Outer = Outer { inner: Inner { s: "x" }, n: 0 }; if i == 0 { i += 1; continue; } o.inner.s = make(); acc = acc + (len(o.inner.s) as int64); i += 1; } print("acc " + to_string(acc)); }`,
 };
 
 function shim() {
@@ -105,6 +129,12 @@ test('a field the block filled is freed at the block end, and the undecidable sh
     // the crash direction: the block hands the struct on and must not free it.
     returned_out: { blocks: 3, bytes: 64, out: 'acc 6000\n' },
     carried_out: { blocks: 2, bytes: 48, out: 'acc 6000\n' },
+    // Refused: the predicate matches `name.field`, not `name.inner.field`. 3.00 blocks / 56.00 B
+    // per iteration, measured rather than derived, and unchanged by the exitPath propagation
+    // because nothing on this shape is freed yet.
+    nested_path: { blocks: 3, bytes: 56, out: 'acc 6000\n' },
+    // the first iteration `continue`s before the write, so one fewer 3 B read: 1999 x 3
+    nested_early_exit: { blocks: 3, bytes: 56, out: 'acc 5997\n' },
   };
   for (const [name, want] of Object.entries(expected)) {
     const got = perIteration(shapes[name], so);

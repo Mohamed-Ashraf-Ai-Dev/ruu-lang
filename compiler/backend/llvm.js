@@ -5642,7 +5642,11 @@ class FnGen {
       const p = this.reg();
       this.ins(`  ${p} = load ptr, ptr ${a}`);
       if (f.kind === 'struct') {
-        if (f.sub && f.sub.length) this.emitStructFieldFrees(p, f.sub);
+        // exitPath travels down: a nested field the block filled belongs to the block for the same
+        // reason and is released on the same path only. No builder produces a nested 'string' kind
+        // today (the predicate matches `name.field`, never `name.inner.field`), so this changes no
+        // behaviour - it keeps the rule true by construction rather than by that coincidence.
+        if (f.sub && f.sub.length) this.emitStructFieldFrees(p, f.sub, exitPath);
         this.ins(`  call void @ruu_rt_free(ptr ${p})`);
       } else if (f.kind === 'string') {
         this.ins(`  call void @ruu_rt_free(ptr ${p})`);
