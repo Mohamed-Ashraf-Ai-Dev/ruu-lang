@@ -918,6 +918,71 @@ function unitNested(rng, uid) {
   return { decls, body, lines };
 }
 
+
+// ---- program-shaped units: async, threads, structured tasks ----
+// These three cannot share a program with anything else: the async gate owns `main`, and a
+// spawn puts work on another thread. They are reachable with --only and always run alone.
+
+export const SHAPES = {
+  async(seed) {
+    const rng = mulberry32(seed >>> 0);
+    const n = int(rng, 1, 60);
+    const source = [
+      'async fn twice(n: int64) -> int64 {',
+      '  print("twice " + to_string(n));',
+      '  return n * 2;',
+      '}',
+      'async fn bump(n: int64) -> int64 {',
+      '  print("bump " + to_string(n));',
+      '  return n + 1;',
+      '}',
+      'async fn main() {',
+      `  let a = twice(${n});`,
+      '  print("built");',
+      '  let r = await a;',
+      '  print("got " + to_string(r));',
+      `  let b = bump(${n});`,
+      '  let s = await b;',
+      '  print("bumped " + to_string(s));',
+      '}',
+      '',
+    ].join('\n');
+    return { source, lines: ['built', `twice ${n}`, `got ${n * 2n}`, `bump ${n}`, `bumped ${n + 1n}`], exit: 0, trap: null };
+  },
+  spawn(seed) {
+    const rng = mulberry32(seed >>> 0);
+    const n = int(rng, 1, 40);
+    const source = [
+      'fn square(n: int64) -> int64 { return n * n; }',
+      'fn main() {',
+      `  let job = concurrent::spawn_int64(square, ${n});`,
+      '  print(to_string(concurrent::join_int64(job)));',
+      '}',
+      '',
+    ].join('\n');
+    return { source, lines: [(n * n).toString()], exit: 0, trap: null };
+  },
+  task(seed) {
+    const rng = mulberry32(seed >>> 0);
+    const n = int(rng, 1, 40);
+    const source = [
+      'async fn work(n: int64) -> int64 {',
+      '  print("work " + to_string(n));',
+      '  return n + 1;',
+      '}',
+      'async fn main() {',
+      `  let f = work(${n});`,
+      '  let t = concurrent::start_int64(f);',
+      '  let g = concurrent::task_result(t);',
+      '  let v = await g;',
+      '  print("task " + to_string(v));',
+      '}',
+      '',
+    ].join('\n');
+    return { source, lines: [`work ${n}`, `task ${n + 1n}`], exit: 0, trap: null };
+  },
+};
+
 const UNITS = [
   ['arith', unitArith, 6],
   ['u64', unitU64, 3],
@@ -962,6 +1027,10 @@ const UNITS = [
 
 export function genProgram(seed, opts = {}) {
   const rng = mulberry32(seed >>> 0);
+  if (opts.only && SHAPES[opts.only]) {
+    const sh = SHAPES[opts.only](seed);
+    return { seed, source: sh.source, units: [{ name: opts.only, fn: 'main', src: sh.source, lines: sh.lines, decls: [], call: '' }], expected: { lines: sh.lines, exit: sh.exit, trap: sh.trap } };
+  }
   const count = opts.units ?? 1 + ri(rng, 3);
   const chosen = [];
   const weights = UNITS.map(([n, f, w]) => [n, f, w]);
