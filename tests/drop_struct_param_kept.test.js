@@ -1,21 +1,24 @@
-// The other direction of the dropped-parameter field free: a callee that hands its parameter back
-// must keep it, and must not free the field blocks inside it.
+// A callee that hands its by-value parameter straight back must keep it, and the caller must still
+// free the block it allocated for that call - once.
 //
-// `fn keep(s: S) -> S { return s; }` returns the value it was given, so the block the caller passed
-// travels back out as the return value. The by-value parameter rule refuses a callee whose body
-// returns the whole parameter, so it never enters dropStructParams and nothing is freed there. This
-// test pins that: the values must be the returned copy's, the run must not abort under
-// MALLOC_CHECK_=3 and MALLOC_PERTURB_=165, and it must not grow.
+// `fn keep(s: S) -> S { return s; }` returns the value it was given, so the by-value parameter rule
+// refuses it (a callee that returns its parameter would free the block it just handed back) and the
+// callee frees nothing. The front end still marks the argument $owned, because the last use of the
+// local is the call, so the call site passes the block instead of copying it. Nothing in the callee
+// frees it and nothing in the caller freed it either: one struct block plus its array field per
+// call, 88,908 kB over 400,000 copies. The $owned veto and the passthrough proof were disagreeing
+// about who owned that block.
 //
-// It fails if the parameter rule is ever made to accept a callee that returns its parameter: the
-// callee then frees the block it just handed back, and the caller reads freed memory - perturbed
-// bytes rather than the values, or an abort. Proved by forcing the rule: the run aborts.
-//
-// The growth assertion is therefore an assertion that the CALLEE kept the block, which is the safe
-// direction. The block is still leaked on the caller's side - `let t = keep(s)` binds a value that
-// came back out of a callee and nothing frees it, 88,228 kB over 400,000 copies - and that is a
-// separate defect on its own row, not this rule. If that one is fixed, this assertion has to be
-// revisited: it is pinning which side owns the block, not claiming the leak is fine.
+// They agree now: a passthrough argument is a read, so the caller keeps the block and frees it at
+// the end of its block. This test pins both halves at once:
+//   * the values must be the returned copy's and the run must not abort under MALLOC_CHECK_=3 and
+//     MALLOC_PERTURB_=165 - the caller frees the block, so a callee that also freed it would be a
+//     double free and abort loudly here;
+//   * the run must not grow, which is the caller-side defect above being gone.
+// Proved by forcing the rule: with passthroughArg made to accept any by-value aggregate argument, a
+// callee that DROPS its parameter gets that block freed twice - the caller's new free plus the
+// callee's own - and the run dies with SIGSEGV (measured on the moved shape in
+// drop_struct_param_fields.test.js). The gate is load-bearing, not decorative.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
@@ -66,7 +69,7 @@ const peakRssKb = (bin, arg) => new Promise((resolve, reject) => {
   p.on('exit', (code) => { clearInterval(tick); resolve({ code, peak }); });
 });
 
-test('llvm: a callee that returns its parameter keeps the field blocks inside it', async (t) => {
+test('llvm: a callee that returns its parameter keeps it and the caller still frees its own block', async (t) => {
   const a = getBackend('llvm').available();
   if (!a.ok) { t.skip(a.reason); return; }
   const file = join(dir, 'kept.ruu');
@@ -84,5 +87,5 @@ test('llvm: a callee that returns its parameter keeps the field blocks inside it
   const base = await peakRssKb(bin, '0');
   const many = await peakRssKb(bin, '400000');
   assert.equal(many.code, 0, 'the 400,000-iteration run finished');
-  assert.ok(many.peak - base.peak > 4096, `the callee freed a block it returned: only ${many.peak - base.peak} kB retained over 400,000 copies, so the caller read freed memory`);
+  assert.ok(many.peak - base.peak < 4096, `the caller still leaks the block the callee handed back: ${many.peak - base.peak} kB retained over 400,000 copies`);
 });

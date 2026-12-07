@@ -617,6 +617,38 @@ function borrowClearedForField(g, callNode, i, field) {
   return g._nonRetainCache.get(ck);
 }
 
+// A by-value aggregate argument is COPIED at the call site (maybeClone on the argument path clones
+// every aggregate: shallow when the value is not aliased, deep when it is). The only shape that
+// skips that copy is an $owned argument, which is the last use of a local and is moved instead.
+// So passing `s` to `f(s)` hands the callee its own block and the caller keeps its own - the call is
+// a READ of the local, not a transfer, and the local stays freeable at the end of its block.
+// Proved behaviourally in tests/by_value_arg_copies.test.js: a callee that mutates its parameter
+// leaves the caller's value alone for a local, a field read, an index read and an aggregate-alias
+// binding.
+function byValueAggArg(g, callNode, i) {
+  const cp = callNode && callNode.callee;
+  if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
+  const sig = g.fnTypes?.get(qkey(g, cp.segments));
+  const t = sig?.params?.[i]?.ty;
+  if (!t) return false;
+  if (t.k === 'named' && t.kind === 'struct') return true;
+  if (t.k === 'array' || t.k === 'tuple') return true;
+  return false;
+}
+
+// The same argument, but the callee hands it straight back: `fn keep(s: S) -> S { return s }`.
+// The front end marks the argument $owned (the last use of the local, so the call site passes the
+// block instead of copying it), but the callee never frees that parameter - passthroughParamReturn
+// refuses a callee that drops it - and its return IS the parameter, so the block comes back
+// unchanged. Nothing left the caller, and the scope-end free is safe. Without this, the $owned
+// veto orphans the very block the callee returned, once per call.
+function passthroughArg(g, callNode, i) {
+  const cp = callNode && callNode.callee;
+  if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
+  const pt = passthroughParamReturn(g, g.fnByName?.get(qkey(g, cp.segments)));
+  return !!pt && pt.index === i;
+}
+
 function borrowClearedAt(g, callNode, i) {
   const cp = callNode && callNode.callee;
   if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
@@ -729,7 +761,13 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
         // A dropped-arg read that carries $owned MOVES the block into the callee, which frees
         // it; the scope-end free must not fire on that block too. This is the exact place where
         // two rules about the same block disagree, and the veto keeps the leak over the crash.
-        if (isP(n.args[i]) && !n.args[i].$owned && droppedStructArg(g, n, i)) { mentions++; allowed++; took = true; continue; }
+        // A dropped argument is a transfer the callee frees, and a by-value aggregate argument is a
+        // copy the call site made, so neither hands the caller's block out. An $owned argument is a
+        // move, and that one still vetoes: the caller must not free a block it handed over.
+        if (isP(n.args[i]) && !n.args[i].$owned && (droppedStructArg(g, n, i) || byValueAggArg(g, n, i))) { mentions++; allowed++; took = true; continue; }
+        // A passthrough callee gives the block back unchanged and never frees the parameter, so the
+        // $owned annotation on this argument is not a transfer the caller has to account for.
+        if (isP(n.args[i]) && passthroughArg(g, n, i)) { mentions++; allowed++; took = true; continue; }
         const a = n.args[i];
         // A borrow of the local as an argument hands the pointer to the callee for the call's
         // duration only when the callee provably keeps nothing; then the scope-end free is safe.
@@ -1430,6 +1468,87 @@ function freshClosureReturn(g, node, depth = 0) {
   const decl = { params: node.params ?? [], body: node.body, name: null };
   for (const r of rets) if (!freshStringValue(g, decl, r, depth)) return false;
   return true;
+}
+
+// A callee that hands back a by-value struct parameter unchanged returns the block the CALLER
+// allocated for that argument: the call site copied the value (or moved it), the callee owns it for
+// the call, and `return p` gives that same ownership back. That is a fourth fresh shape, and it is
+// the only one whose block the caller made - which is why freshStructReturn cannot see it: its local
+// proof wants a `Let` in the callee body, and a parameter has none.
+//
+// The conditions are the ones that make "unchanged" true:
+//   * every return returns that parameter, by name, and there is at least one;
+//   * the parameter is a by-value struct, never a reference;
+//   * the callee does not drop the parameter (the by-value parameter rule refuses a callee that
+//     returns it, and this check is what keeps the two rules from agreeing by accident);
+//   * nothing else in the body can keep or hand out the block: no borrow, no closure, and no use of
+//     the parameter other than a field read, an index read, or the return itself.
+// A body that fails any of these returns null, and null keeps the leak - the safe direction.
+function passthroughParamReturn(g, fnDecl) {
+  if (!fnDecl || fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return null;
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return null;
+  if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return null;
+  const sig = g.fnTypes?.get(fnDecl.name);
+  if (!sig) return null;
+  const rets = [];
+  const collect = (n) => {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) collect(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return;
+    if (n.type === 'Return') { rets.push(n); return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') collect(v);
+    }
+  };
+  collect(fnDecl.body);
+  if (!rets.length) return null;
+  let idx = -1, name = null;
+  for (const r of rets) {
+    const v = r.value;
+    if (!v || v.type !== 'Path' || !Array.isArray(v.segments) || v.segments.length !== 1) return null;
+    const pn = v.segments[0];
+    const i = (fnDecl.params ?? []).findIndex((pm) => pm && pm.name === pn);
+    if (i < 0) return null;
+    if (idx === -1) { idx = i; name = pn; } else if (idx !== i) return null;
+  }
+  const pty = sig.params?.[idx]?.ty;
+  if (!pty || pty.k !== 'named' || pty.kind !== 'struct') return null;
+  if (sig.dropStructParams && sig.dropStructParams.has(idx)) return null;
+  if (!paramOnlyRead(g, fnDecl, name)) return null;
+  return { index: idx, tyName: pty.name };
+}
+
+// The parameter may be read through a field or an index and returned, and nothing else. A borrow
+// hands the block out for longer than the call, a closure can capture it, and any other use of the
+// bare name (an argument, a literal field, an assignment) is a transfer this proof cannot follow.
+function paramOnlyRead(g, fnDecl, name) {
+  let ok = true;
+  const seen = new Set();
+  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') { ok = false; return; }
+    if (n.type === 'Return') { if (!isP(n.value)) ok = false; return; }
+    if (n.type === 'Borrow') { ok = false; return; }
+    if (n.type === 'Field' && isP(n.object)) return;
+    if (n.type === 'Index' && isP(n.object)) {
+      for (const [k, v] of Object.entries(n)) {
+        if (k === 'object' || k === 'ty' || k === 'resolved') continue;
+        walk(v);
+      }
+      return;
+    }
+    if (isP(n)) { ok = false; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  return ok;
 }
 
 function freshStructReturn(g, fnDecl, depth = 0) {
@@ -5538,16 +5657,22 @@ class FnGen {
       // Site 2: the same free when the value arrives as a call result, behind the callee proof.
       // The fields come from the callee's literal, because that is where the blocks are allocated.
       if (st.init.type === 'Call' && st.init.callee?.type === 'Path' && Array.isArray(st.init.callee.segments)) {
-        const proof = freshStructReturn(this.g, this.g.fnByName?.get(st.init.callee.segments.join('::')));
+        const callee = this.g.fnByName?.get(st.init.callee.segments.join('::'));
+        const proof = freshStructReturn(this.g, callee);
+        // A callee that returns a by-value struct parameter unchanged hands the caller's own block
+        // back, so the binding owns it exactly as it would own a literal. freshStructReturn cannot
+        // see that shape (its local proof needs a Let in the callee body, and a parameter has none).
+        const pt = proof ? null : passthroughParamReturn(this.g, callee);
+        const proofTy = proof ? proof.tyName : (pt ? pt.tyName : undefined);
         const scope2 = tail ? [rest, tail] : rest;
         // The same guard as the StructLit site two rules above: a fresh block is freeable when
         // only its fields are read, it is passed by value to a callee that drops that parameter,
         // or it is borrowed by a callee that provably keeps nothing.
         const bc2 = (cn, i) => borrowClearedAt(this.g, cn, i);
         FIELD_VETO = null;
-        const okReads = onlyFieldReadsOrDroppedArg(this.g, st.name, scope2, bc2, proof ? proof.tyName : undefined);
+        const okReads = onlyFieldReadsOrDroppedArg(this.g, st.name, scope2, bc2, proofTy);
         const movedF = movedFieldLocal(this.g, this.curFn, st.name);
-        const takeFree = !!proof && !movedF && okReads;
+        const takeFree = (!!proof || !!pt) && !movedF && okReads;
         if (FIELD_DBG) FIELD_DBG(this.curFn?.name ?? '?', st.name, proof ? proof.tyName : '-', 'free=' + takeFree,
           'veto=' + (takeFree ? 'none' : (!proof ? 'no-fresh-return' : (movedF ? 'field-moved' : (FIELD_VETO ?? 'field-reads')))));
         if (takeFree) {
@@ -5555,9 +5680,9 @@ class FnGen {
           st.freeStructBorrowCleared = true;
           // The proof's literal fields when every return was a literal; otherwise the struct
           // definition's, which the returned-local proof has already shown are all owned.
-          st.freeStructFields = proof.litFields
+          st.freeStructFields = proof && proof.litFields
             ? ownedStructFieldFrees(this.g, proof.tyName, proof.litFields, st.name, scope2, bc2, true)
-            : ownedStructFieldFreesFromType(this.g, proof.tyName, st.name, scope2, bc2);
+            : ownedStructFieldFreesFromType(this.g, proofTy, st.name, scope2, bc2);
           // Every borrow of this local was just proven non-retaining, so the exit-free emitters'
           // borrowedLocals skip no longer applies to it.
           this.borrowedLocals?.delete(st.name);
@@ -5775,7 +5900,14 @@ class FnGen {
     } else {
       // `return x` in a ?T function wraps x as some; `return none` is already null.
       if (this.sig.ret.ty && this.sig.ret.ty.k === 'dyn') v = this.maybeClone(v);
-      if (v.aliased && v.ty && isAggType(v.ty)) v = this.maybeClone(v); // returning vv[0] hands out a copy
+      // A by-value parameter the callee returns on every path is the callee's own block, not an
+      // alias: the call site copied it (or moved it), so handing it over costs nothing and copying it
+      // orphans the parameter's block - one struct plus its array fields per call, which is what the
+      // caller-side leak measured. The passthrough proof decides ownership and this obeys it: the
+      // clone stays unless the proof names exactly this parameter.
+      const ptp = node && node.type === 'Path' && node.segments?.length === 1 ? passthroughParamReturn(this.g, this.curFn) : null;
+      const ptpIdx = ptp && this.curFn?.params?.[ptp.index]?.name === node.segments[0] ? ptp.index : -1;
+      if (ptpIdx < 0 && v.aliased && v.ty && isAggType(v.ty)) v = this.maybeClone(v); // returning vv[0] hands out a copy
       if (this.sig.ret.ty) v = this.coerceForTarget(v, this.sig.ret.ty, node);
       // Shielded secrets wipe before ensures, keeping the value that leaves
       // (ptr identity matches the interpreter's b.v === result move-out rule).
