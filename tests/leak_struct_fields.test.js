@@ -75,6 +75,11 @@ test('a struct field built by the callee costs what the record says per iteratio
     nest: { blocks: 0, bytes: 0 },      // the inner struct's own block: freed once a move-type literal is owned
     str_path: { blocks: 2, bytes: 48 }, // no rule: a concat folded to a static string
     share: { blocks: 2, bytes: 48 },    // no rule: the field takes a parameter the caller owns
+    // A string local whose own value is a fresh temporary and whose loop appends to it: the init
+    // block is the local's, nobody else has seen it, and the first append copies it into the cell's
+    // buffer, so the init block is freed there. One block per iteration is left, which is the append
+    // buffer this record documents at 32 B and does not yet own.
+    append_init: { blocks: 1, bytes: 32 },
   };
   for (const [name, want] of Object.entries(expected)) {
     const got = perIteration(name, so);

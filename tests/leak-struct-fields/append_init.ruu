@@ -1,0 +1,11 @@
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    var s: string = to_string(12);
+    s = s + "x";
+    acc = acc + (len(s) as int64);
+    i += 1;
+  }
+  print("acc " + to_string(acc));
+}
