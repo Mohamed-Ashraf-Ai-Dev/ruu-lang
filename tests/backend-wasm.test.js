@@ -20,7 +20,17 @@ function tempProgram(src) {
   writeFileSync(p, src);
   return p;
 }
-test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+// node's TAP reporter writes results through a stream that only flushes when the event loop turns.
+// Almost every test in this file is synchronous (spawnSync loops), so with no turn between tests the
+// whole run's results are held back: the file printed ok 1-3 and then nothing for 14 minutes, and a
+// run killed part-way read as three passes. One macrotask between tests lets each line out.
+test.beforeEach(async () => { await new Promise((r) => setImmediate(r)); });
+test.after(() => {
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  // Written straight to fd 1, bypassing the reporter's queue: a run whose output lacks this line did
+  // not reach the end of the file, whatever its pass lines say.
+  writeFileSync(1, '# RUU-RUN-COMPLETE backend-wasm.test.js\n');
+});
 
 const wasm = getBackend('wasm');
 const toolchain = wasm.available();
