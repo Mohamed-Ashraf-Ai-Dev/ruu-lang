@@ -336,7 +336,9 @@ What changes in the runtime for a non-host target:
   existed an x86_64 image ran the APK only through Google's ARM translation layer, and a
   `google_atd` image (no translation layer, no launcher to ANR) refused it with
   `INSTALL_FAILED_NO_MATCHING_ABIS`. There is no flag for it: both libraries always ship,
-  arm64 first, and `ruu build android` takes exactly the arguments it took before. The
+  arm64 first, and no flag turns it off. `ruu build android` refuses `--cap` and `--jni-class` by
+  name rather than ignoring them: an app has no command line, so its capability policy is fixed,
+  and the wrapper's dex calls one fixed class (docs/ANDROID.md has both messages). The
   vendored C archives are per ABI - `lib<name>-android.a` is arm64 and
   `lib<name>-android-x86_64.a` is the emulator's, built by the same `build.sh` in
   `compiler/backend/vendor/` - and a checkout that has only the arm64 ones still builds the
