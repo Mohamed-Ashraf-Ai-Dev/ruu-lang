@@ -77,11 +77,13 @@ function perIteration(src, so) {
 test('a closure that builds its result hands it to the caller', { timeout: 900000 }, () => {
   assert.ok(zigOk, 'zig is missing: the llvm backend cannot be built, and this test must not be skipped silently');
   const so = shim();
-  // 1.00 block / 2.00 B is the returned block freed and the to_string block the concat orphans left
-  // behind; 2.00 / 5.00 is what it measured before the closure result carried an owner.
+  // 2.00 / 5.00 before the closure result carried an owner, then 1.00 / 2.00 while the body still
+  // lowered its append to ruu_rt_concat, and 0.00 / 0.00 once a closure body got the append cell a
+  // function body gets (todo-01M97EQBYKX85DM2NAAXS54J07). The shape is clean; a regression in either
+  // half shows up here.
   const got = perIteration(LOOP, so);
-  assert.equal(got.blocks.toFixed(2), '1.00', `blocks per iteration ${got.blocks} want 1.00`);
-  assert.equal(got.bytes.toFixed(2), '2.00', `bytes per iteration ${got.bytes} want 2.00`);
+  assert.equal(got.blocks.toFixed(2), '0.00', `blocks per iteration ${got.blocks} want 0.00`);
+  assert.equal(got.bytes.toFixed(2), '0.00', `bytes per iteration ${got.bytes} want 0.00`);
 });
 
 test('the same program prints the same thing on every backend', { timeout: 900000 }, () => {
