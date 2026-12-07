@@ -1889,6 +1889,10 @@ const STD_NATIVES = {
   'os::exit': { c: 'ruu_std_os_exit', args: ['i64'], ret: 'void' },
   'os::sleep': { c: 'ruu_std_os_sleep', args: ['i64'], ret: 'void' },
   'os::platform': { c: 'ruu_std_os_platform', args: [], ret: 'ptr' },
+  'os::cwd': { c: 'ruu_std_os_cwd', args: [], ret: 'ptr' },
+  'os::home_dir': { c: 'ruu_std_os_home_dir', args: [], ret: 'ptr' },
+  'os::cpu_count': { c: 'ruu_std_os_cpu_count', args: [], ret: 'i64' },
+  'os::monotonic_ms': { c: 'ruu_std_os_monotonic_ms', args: [], ret: 'i64' },
   'process::run': { c: 'ruu_std_process_run', args: ['ptr'], ret: 'ptr', loc: true },
   'process::spawn': { c: 'ruu_std_process_spawn', args: ['ptr'], ret: 'ptr', loc: true },
   'ffi::open': { c: 'ruu_std_ffi_open', args: ['ptr'], ret: 'ptr' },
@@ -15854,6 +15858,115 @@ char* ruu_std_os_platform(void) {
   return dup_range("macos", 5);
 #else
   return dup_range("linux", 5);
+#endif
+}
+// ---- what the process is running in: working directory, home, processors, monotonic clock ----
+// Four answers a program needs before it can do anything else and could not get: fs:: resolves a
+// relative path against the working directory but never said what it was, and os::env needs the
+// env capability, so a program could not even find its own config directory without asking for
+// every secret in the environment.
+#if !defined(_WIN32) && !defined(CLOCK_MONOTONIC)
+#define CLOCK_MONOTONIC 1 // the same fallback the gfx frame clock uses, for a libc without the name
+#endif
+#if defined(_WIN32)
+static char* os_cwd_text(char* buf, size_t cap) {
+  // _wgetcwd and then UTF-8, the route fs_abs takes: mingw's narrow getcwd is the ANSI code page,
+  // and a path a program prints should be a path a program can open.
+  wchar_t* w = _wgetcwd(NULL, 0);
+  if (!w) return NULL;
+  int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, buf, (int)cap, NULL, NULL);
+  free(w);
+  if (n <= 0) return NULL;
+  for (char* c = buf; *c; c++) if (*c == '\\') *c = '/';
+  return buf;
+}
+#else
+#define os_cwd_text(b, c) getcwd((b), (c))
+#endif
+char* ruu_std_os_cwd(void) {
+#if defined(__wasm__) || defined(__EMSCRIPTEN__) || defined(__wasi__)
+  // A wasm module has no filesystem of its own: the answer is the error, and a program that needs a
+  // directory gets it from its host.
+  return std_err("os::no_cwd", "a wasm build has no working directory: the module has no filesystem of its own");
+#else
+  char buf[4096];
+  if (os_cwd_text(buf, sizeof buf)) return std_ok_ptr(dup_range(buf, strlen(buf)));
+  char msg[256];
+  snprintf(msg, sizeof msg, "cannot read the working directory: %s", strerror(errno));
+  return std_err("os::no_cwd", msg);
+#endif
+}
+char* ruu_std_os_home_dir(void) {
+  const char* h = getenv("HOME");
+  if (h && *h) return std_opt_i64((int64_t)(uintptr_t)dup_range(h, strlen(h)));
+  h = getenv("USERPROFILE");
+  if (h && *h) return std_opt_i64((int64_t)(uintptr_t)dup_range(h, strlen(h)));
+  const char* d = getenv("HOMEDRIVE");
+  const char* p = getenv("HOMEPATH");
+  if (!d || !*d || !p) return NULL;
+  size_t nd = strlen(d), np = strlen(p);
+  char* j = (char*)ruu_rt_alloc(nd + np + 1);
+  memcpy(j, d, nd);
+  memcpy(j + nd, p, np);
+  j[nd + np] = 0;
+  return std_opt_i64((int64_t)(uintptr_t)j);
+}
+#if !defined(_WIN32) && !defined(__wasm__) && !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+static int fs_read_all(const char* a, unsigned char** buf, size_t* n, int* en); // with the fs helpers below
+// The processors the machine reports, from /sys/devices/system/cpu/online ("0-7", "0-3,5-7"): one
+// parser on every Linux and Android target, exercised by the host test. A container's cpu limit is
+// not in that file, so this is the machine's count and not the share this process is allowed.
+static int64_t os_cpu_online(void) {
+  unsigned char* b = NULL;
+  size_t n = 0;
+  int en = 0;
+  if (!fs_read_all("/sys/devices/system/cpu/online", &b, &n, &en) || !b) return 0;
+  int64_t total = 0;
+  size_t i = 0;
+  while (i < n) {
+    int64_t lo = 0, hi = 0;
+    int seen = 0;
+    while (i < n && b[i] >= '0' && b[i] <= '9') { lo = lo * 10 + (b[i] - '0'); i++; seen = 1; }
+    if (!seen) break;
+    hi = lo;
+    if (i < n && b[i] == '-') {
+      int seen2 = 0;
+      i++;
+      hi = 0;
+      while (i < n && b[i] >= '0' && b[i] <= '9') { hi = hi * 10 + (b[i] - '0'); i++; seen2 = 1; }
+      if (!seen2) break;
+    }
+    if (hi >= lo) total += hi - lo + 1;
+    while (i < n && (b[i] == ',' || b[i] == '\n' || b[i] == ' ')) i++;
+  }
+  free(b);
+  return total;
+}
+#endif
+int64_t ruu_std_os_cpu_count(void) {
+#if defined(_WIN32)
+  SYSTEM_INFO si;
+  GetSystemInfo(&si);
+  return si.dwNumberOfProcessors ? (int64_t)si.dwNumberOfProcessors : 1;
+#elif defined(__wasm__) || defined(__EMSCRIPTEN__) || defined(__wasi__)
+  return 1;
+#else
+  int64_t n = os_cpu_online();
+  if (n > 0) return n;
+#if !defined(RUU_ANDROID)
+  long s = sysconf(_SC_NPROCESSORS_ONLN); // no /sys (a macOS host, a chroot): ask the libc
+  if (s > 0) return (int64_t)s;
+#endif
+  return 1;
+#endif
+}
+int64_t ruu_std_os_monotonic_ms(void) {
+#if defined(_WIN32)
+  return (int64_t)GetTickCount64();
+#else
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
 #endif
 }
 void ruu_std_io_flush(void) {

@@ -136,8 +136,8 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
-function. 368 functions in total across 21 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 19,
-img 8, io 7, json 23, math 41, net 17, os 5, path 9, process 2, rand 6, reflect 2, sql 24, string 45, testing 11,
+function. 372 functions in total across 21 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 19,
+img 8, io 7, json 23, math 41, net 17, os 9, path 9, process 2, rand 6, reflect 2, sql 24, string 45, testing 11,
 text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
 ### core
@@ -289,7 +289,7 @@ against a buffered stream keeps working when it is ported.
 
 ### os
 
-`args`, `env`, `exit`, `sleep`, `platform`. The registry owns the values
+`args`, `env`, `exit`, `sleep`, `platform`, `cwd`, `home_dir`, `cpu_count`, `monotonic_ms`. The registry owns the values
 (`createRegistry({ args, env })`; the defaults are the command line after the program and
 `process.env`). `exit` throws `ProgramExit` from `std/os.js`, which is deliberately not caught by
 the std layer, so the code reaches whoever started the program. See REFERENCE.md section 15.
@@ -304,6 +304,29 @@ program that must wait has to be driven by its host.
 `platform()` gives one name for the host the program runs on: `linux`, `macos`, `windows`,
 `android`, `wasm` or `browser`. It is the library's own spelling (`macos`, not `darwin`;
 `windows`, not `win32`), so a program branches on one name on every backend.
+
+`cwd()` gives the directory a relative path resolves against, as `Result<string>`. `fs::`
+resolves against it and never said what it was, and an Android build changes directory into the
+app's files directory at startup, so the answer is not always where the program was started. A
+host with no filesystem of its own answers `Err(os::no_cwd)` with a message saying so: that is
+every wasm build, stated rather than guessed.
+
+`home_dir()` gives `?string`: `HOME`, then `USERPROFILE`, then `HOMEDRIVE` + `HOMEPATH`, and
+`none` when none of them is set. It reads those variables itself instead of going through
+`os::env`, so a program can find its own config directory without asking for the env capability,
+which would hand it every secret in the environment.
+
+`cpu_count()` gives the processors the machine reports, at least 1, so a pool sized from it is
+never zero. It is the machine's count, not the share this process may use: the native builds
+read `/sys/devices/system/cpu/online` and fall back to `sysconf`, which a container's cpu quota
+does not change, while the interpreter and the js backend answer Node's parallelism, which does
+honor an affinity mask. Clamp it when a program needs a hard bound. A wasm build answers 1: a
+module without shared memory runs on one core.
+
+`monotonic_ms()` gives milliseconds from an arbitrary fixed point, for measuring an interval:
+`time::now_millis` is the wall clock and can jump, and this one never goes backwards. The point
+is the start of the process on the interpreter and the js backend, boot on the native builds and
+the module's own clock on wasm, so only differences between two calls mean anything.
 
 ### process
 

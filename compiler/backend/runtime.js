@@ -3309,6 +3309,42 @@ const osNatives = {
     return undefined;
   }),
   'os::platform': safeNative(() => platformName()),
+  // The working directory a relative path resolves against. A browser build has none: the answer
+  // there is the error, not a guess.
+  'os::cwd': safeNative(() => {
+    const p = globalThis.process;
+    if (!p || typeof p.cwd !== 'function') return errRes('os::no_cwd', 'this build has no working directory');
+    try {
+      return okRes(p.cwd());
+    } catch (e) {
+      return errRes('os::no_cwd', `cannot read the working directory: ${e && e.message ? e.message : String(e)}`);
+    }
+  }),
+  // HOME, then USERPROFILE, then HOMEDRIVE + HOMEPATH: the same three variables the interpreter
+  // reads, and read here rather than through os::env so no capability is needed for a path.
+  'os::home_dir': safeNative(() => {
+    const e = globalThis.ruuHost ? (globalThis.ruuHost.env ?? {}) : (globalThis.process && globalThis.process.env) || {};
+    if (e.HOME) return String(e.HOME);
+    if (e.USERPROFILE) return String(e.USERPROFILE);
+    return e.HOMEDRIVE && e.HOMEPATH ? String(e.HOMEDRIVE) + String(e.HOMEPATH) : null;
+  }),
+  // What the host reports: the browser's hardwareConcurrency, else node's parallelism, else 1.
+  'os::cpu_count': safeNative(() => {
+    const nav = globalThis.navigator;
+    if (nav && typeof nav.hardwareConcurrency === 'number' && nav.hardwareConcurrency > 0) return BigInt(nav.hardwareConcurrency);
+    try {
+      const os = nodeRequire('node:os');
+      if (typeof os.availableParallelism === 'function') return BigInt(os.availableParallelism());
+      const c = os.cpus();
+      return BigInt(Array.isArray(c) && c.length ? c.length : 1);
+    } catch {
+      return 1n;
+    }
+  }),
+  'os::monotonic_ms': safeNative(() => {
+    const perf = globalThis.performance;
+    return BigInt(Math.floor(perf && typeof perf.now === 'function' ? perf.now() : Date.now()));
+  }),
 };
 
 export function osCall(name, args, where) {
