@@ -1210,9 +1210,11 @@ fn main() {
    | ^
 ```
 
-Trait objects run on the interpreter and on `js`: the program above prints the same four lines
-through `ruu run` and through a program built with `ruu build --backend=js`. `llvm` and `wasm`
-refuse a `&dyn` parameter, with `parameter 'animal' has a type this backend cannot represent`.
+Trait objects run on every backend: the program above prints the same four lines through `ruu run`,
+through a program built with `ruu build --backend=js`, through a native `llvm` build and through the
+`wasm` module. A `&dyn` parameter is not an exception and is not refused anywhere: `fn
+describe(animal: &dyn Named) -> string` builds and runs on all four backends and prints what the
+interpreter prints.
 
 ## 8. Generics
 
