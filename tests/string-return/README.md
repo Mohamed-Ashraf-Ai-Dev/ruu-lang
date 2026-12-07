@@ -45,8 +45,12 @@ are plain reads (the scope-end free). Added here, because a returned string now 
 
 Still leaking, deliberately, each for its own reason:
 
-- **a fresh argument to a user function** - `keep(make())`. The callee may return the pointer or store
-  it, and there is no escape analysis yet, so freeing it at the call site could dangle. 1.00 / 32.00.
+- **a fresh argument to a user function** - `keep(make())`. This one is released now: the passthrough
+  rule (`passthroughParam` in `compiler/backend/llvm.js`) proves the callee returns the parameter
+  unchanged and stores the pointer nowhere, so the block the caller built comes back to it and is
+  freed. It moved from 1.00 / 32.00 to 0.00 / 0.00 because the fix landed, not because the fixture
+  changed. The shapes that must not free - a local passed through, a global store, a captured
+  parameter, a mixed arm and a call cycle - are pinned in `tests/string_passthrough.test.js`.
 - **a struct field store** - `b.s = make()`. 2.00 blocks / 48.00 B: 32 B is the returned buffer and
   16 B is the struct block, which stops being freed once a field is assigned. That is the
   consumer-side todo, not this one.
@@ -64,7 +68,7 @@ Host, llvm backend, live-block counter (`tools/leak/mtrack_live.c`), 2,000 vs 4,
 | `s = s + make();` | 1.00 / 32.00 | 0.00 / 0.00 |
 | `let t: string = make() + "y";` | 1.00 / 32.00 | 0.00 / 0.00 |
 | `s = s + to_string(34);` | 1.00 / 3.00 | 0.00 / 0.00 |
-| `keep(make());` | 1.00 / 32.00 | 1.00 / 32.00 |
+| `keep(make());` | 1.00 / 32.00 | 0.00 / 0.00 |
 | `b.s = make();` | 2.00 / 48.00 | 2.00 / 48.00 |
 | `pick(1, "abc")`, mixed arms | 1.00 / 2.00 | 1.00 / 2.00 |
 | `a(2)` through a two-function cycle | 1.00 / 2.00 | 1.00 / 2.00 |
