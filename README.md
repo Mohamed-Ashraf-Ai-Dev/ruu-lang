@@ -367,7 +367,7 @@ a regression. `ruu backends` reports the same thing.
 | Document | What it is |
 | --- | --- |
 | [docs/REFERENCE.md](docs/REFERENCE.md) | The reference for what this tree actually implements, from lexical structure to packages, the command line and what each backend refuses. Every program in it was run with `ruu run`, and `tests/reference.test.js` re-runs each one through the interpreter and the `js` backend on every test run, so a block that stops matching its output breaks the build. Where it disagrees with `GRAMMAR.md`, `TYPES.md`, `BACKENDS.md` or `STDLIB.md`, its last section says which one is wrong and why. |
-| [docs/TUTORIAL.md](docs/TUTORIAL.md) | Learn Ruu in twenty minutes; every program on the page was run to produce the output printed under it. |
+| [docs/TUTORIAL.md](docs/TUTORIAL.md) | Learn Ruu in twenty minutes, then build a real program in three steps: a spending log that reads a file, parses money exactly and prints a report. Every program on the page was run to produce the output printed under it. |
 | [docs/GRAMMAR.md](docs/GRAMMAR.md) | The syntax: tokens, statements, items, patterns. |
 | [docs/SYNTAX.md](docs/SYNTAX.md) | The syntax reference: every surface form in one table per category, each refused form with the diagnostic it really prints, and five programs that the docs test compiles and runs. |
 | [docs/SPEC.md](docs/SPEC.md) | The language specification: types, ownership and drop rules, modules, errors, concurrency, the FFI boundary. |

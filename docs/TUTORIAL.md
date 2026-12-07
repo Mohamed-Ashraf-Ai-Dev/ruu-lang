@@ -347,7 +347,220 @@ a located error rather than compiling something it cannot represent. `conformanc
 matrix that runs the same programs on every backend and compares the output, the exit code and
 the trap position, so the differences are written down instead of discovered.
 
-## 12. What is not there yet
+## 12. Build something real, step 1: the data
+
+The rest of this page builds one program instead of showing one feature at a time. `spend` reads a
+log of purchases and prints a per-category report, which needs money, a struct, an optional, a
+`Result`, a `Vec` and a capability gate. Each step runs before the next one starts.
+
+The log is one purchase per line, `amount, category`. The first job is a function that turns one
+line into an `Expense`, or into `none` when the line is not one:
+
+```ruu
+struct Expense { amount: money, category: string }
+
+fn parse_line(line: string) -> ?Expense {
+  let parts = string::split(line, ",");
+  if parts.len() != 2 { return none; }
+  match math::decimal_parse(string::trim(parts[0])) {
+    Ok(d) => { return Expense { amount: d as money, category: string::trim(parts[1]) }; }
+    Err(_) => { return none; }
+  }
+}
+
+fn main() {
+  let lines = ["12.50, food", "3.20,coffee", "nonsense", "40.00, books"];
+  var total: money = 0.00d;
+  for line in lines {
+    match parse_line(line) {
+      some(e) => { total = total + e.amount; print(e.category + " " + to_string(e.amount)); }
+      none => { print("skipped: " + line); }
+    }
+  }
+  print("total " + to_string(total));
+}
+```
+
+```text
+food 12.50
+coffee 3.20
+skipped: nonsense
+books 40.00
+total 55.70
+```
+
+Four things in that program are worth stopping on. `?Expense` is a value or `none`, and a plain
+`Expense` is allowed where `?Expense` is expected, so `return Expense { ... }` needs no wrapper.
+`math::decimal_parse` returns a `Result` rather than an optional because it carries the reason it
+failed; `Err(_)` throws the reason away, `Err(e)` would give you `e.code` and `e.message`. `d as
+money` is the exact conversion from a decimal to an amount, with no float in between. And the total
+is `money` all the way through, so `55.70` is exact rather than the `55.699999999999996` a binary
+float would leave.
+
+## 13. Step 2: a report instead of a list
+
+A report groups by category. One struct holds a category and its running total, and one function
+adds an expense to the group it belongs to, creating it the first time:
+
+```ruu
+struct Expense { amount: money, category: string }
+struct Bucket { name: string, total: money }
+
+fn parse_line(line: string) -> ?Expense {
+  let parts = string::split(line, ",");
+  if parts.len() != 2 { return none; }
+  match math::decimal_parse(string::trim(parts[0])) {
+    Ok(d) => { return Expense { amount: d as money, category: string::trim(parts[1]) }; }
+    Err(_) => { return none; }
+  }
+}
+
+fn add_to(buckets: &mut Vec<Bucket>, e: Expense) {
+  var i: uint64 = 0;
+  while i < buckets.len() {
+    if buckets[i].name == e.category {
+      buckets[i].total = buckets[i].total + e.amount;
+      return;
+    }
+    i = i + 1;
+  }
+  buckets.push(Bucket { name: e.category, total: e.amount });
+}
+
+fn main() {
+  let lines = ["12.50, food", "3.20,coffee", "nonsense", "40.00, books", "7.30,coffee"];
+  var buckets: Vec<Bucket> = Vec::new();
+  var skipped = 0;
+  for line in lines {
+    match parse_line(line) {
+      some(e) => { add_to(&mut buckets, e); }
+      none => { skipped = skipped + 1; }
+    }
+  }
+  var grand: money = 0.00d;
+  for b in buckets {
+    print(string::pad_right(b.name, 10, " ") + string::pad_left(to_string(b.total), 8, " "));
+    grand = grand + b.total;
+  }
+  print(string::pad_right("total", 10, " ") + string::pad_left(to_string(grand), 8, " "));
+  print(to_string(skipped) + " line(s) skipped");
+}
+```
+
+```text
+food         12.50
+coffee       10.50
+books        40.00
+total        63.00
+1 line(s) skipped
+```
+
+`&mut Vec<Bucket>` is a borrow: the function writes into the caller's vector and returns nothing.
+The index is `uint64` because `buckets.len()` is `uint64` and indexing takes an unsigned integer; a
+`var i = 0` is `int32`, and the checker refuses both `i < buckets.len()` and `buckets[i]` rather
+than converting for you (`E0201`, `E0209`). `pad_left` and `pad_right` take a fill of exactly one
+code point, so the space is passed explicitly.
+
+## 14. Step 3: read the log, and run it
+
+The program now needs a file and a path from the command line. `fs::read_text` returns a `Result`
+whose `Err` carries a stable code, and `string::lines` splits text into lines without their
+endings:
+
+```ruu check
+struct Expense { amount: money, category: string }
+struct Bucket { name: string, total: money }
+
+fn parse_line(line: string) -> ?Expense {
+  let parts = string::split(line, ",");
+  if parts.len() != 2 { return none; }
+  match math::decimal_parse(string::trim(parts[0])) {
+    Ok(d) => { return Expense { amount: d as money, category: string::trim(parts[1]) }; }
+    Err(_) => { return none; }
+  }
+}
+
+fn add_to(buckets: &mut Vec<Bucket>, e: Expense) {
+  var i: uint64 = 0;
+  while i < buckets.len() {
+    if buckets[i].name == e.category {
+      buckets[i].total = buckets[i].total + e.amount;
+      return;
+    }
+    i = i + 1;
+  }
+  buckets.push(Bucket { name: e.category, total: e.amount });
+}
+
+fn main() {
+  let path = os::args().get(0) ?? "spending.txt";
+  let text = match fs::read_text(path) {
+    Ok(t) => t,
+    Err(e) => { print("cannot read " + path + ": " + e.code); os::exit(1); return; }
+  };
+  var buckets: Vec<Bucket> = Vec::new();
+  var skipped = 0;
+  for line in string::lines(text) {
+    match parse_line(line) {
+      some(e) => { add_to(&mut buckets, e); }
+      none => { skipped = skipped + 1; }
+    }
+  }
+  var grand: money = 0.00d;
+  for b in buckets {
+    print(string::pad_right(b.name, 10, " ") + string::pad_left(to_string(b.total), 8, " "));
+    grand = grand + b.total;
+  }
+  print(string::pad_right("total", 10, " ") + string::pad_left(to_string(grand), 8, " "));
+  if skipped > 0 { print(to_string(skipped) + " line(s) skipped"); }
+}
+```
+
+`os::args()` is the arguments after a bare `--` on the command line, and the first of them is
+index 0. `os::args` and `fs::` are both default-deny, so the run has to grant them:
+
+```sh
+$ printf '12.50, food\n3.20,coffee\nnonsense\n40.00, books\n7.30,coffee\n' > spending.txt
+$ ruu run spend.ruu --cap=args --fs-open -- spending.txt
+```
+
+```text
+food         12.50
+coffee       10.50
+books        40.00
+total        63.00
+1 line(s) skipped
+```
+
+Without the grant the program stops before it reads anything, and says which capability is
+missing: `runtime error [std] os::args: os::args needs the capability: run with --cap=args
+(os::denied)`. A path that is not there is an `Err` you handle, and the program exits 1 with the
+code in the message:
+
+```sh
+$ ruu run spend.ruu --cap=args --fs-open -- nope.txt
+```
+
+```text
+cannot read nope.txt: fs::not_found
+```
+
+One thing to know before you move the program: `fs::` resolves relative paths against the
+directory you run the command from, not the directory the program lives in. `ruu run
+~/tools/spend.ruu -- spending.txt` reads `./spending.txt` where you are standing. That is
+what a built binary does too, so a program behaves the same from source and from a shipped
+artifact; `--fs-root=<dir>` bounds it when you want the other behaviour, and `docs/STDLIB.md` has
+the details.
+
+The same file compiles to a native binary or a JavaScript program when you want to hand it to
+someone, and `--cap=` and `--fs-open` are build flags there too:
+
+```sh
+$ ruu build spend.ruu --backend=llvm --out=build --cap=args --fs-open
+$ ./build/program spending.txt
+```
+
+## 15. What is not there yet
 
 async beyond the int64 gate (CONCURRENCY.md), `seal`, `rule`, generic traits, associated types, where-clauses, const
 generics and a language server. Each of them is a compile error with a code, never a silent
