@@ -1152,3 +1152,32 @@ Two consequences, and the second is a rule:
 - No new screenshot assertion should be added until there is a demo app whose screen actually draws
   something. A gate whose pictures are all the same picture is a gate that passes by default, and a
   count of screenshot assertions reads as coverage when it is not.
+
+## What proved each harness patch, and what did not
+
+Six harness defects were patched after the unpatched run. The unpatched baseline is run 47780404450
+(head 8af912c6, branch before-main-8af912c6, 153 assertions, 0 failed, 4 skipped, 11 unproven, 10
+screenshots). Run 47779692871 is sometimes named as that baseline; it was cancelled and has no
+evidence at all, so nothing can be proven by it.
+
+| defect | shown by the unpatched run? | what would prove it |
+| --- | --- | --- |
+| logcat capture window (the marker wait) | No. Its stream opens with `harness-logcat-ready` and the run passes "the logcat window starts at step 01". | A run where the stream never sees the marker. The harness writes that marker itself, so this needs a stream that is not attached or filters another tag: stageable with a one-line edit to the filter, not reachable from any env knob today. |
+| assertion strings saying "no line at all" when a line exists | No. That string appears nowhere in its log. | A call that fails before writing its own line. Stageable: `pm revoke` RECORD_AUDIO for the package, then `ONLY="ruu_side"`, and record_start answers perm_denied so the record line never exists. |
+| permissions expectations (a refused `pm grant` is a red) | No. Both grants succeeded there (`POST_NOTIFICATIONS granted=1 RECORD_AUDIO granted=1`). | A `pm grant` refused for a permission the APK does not declare, which needs a build without the declaration. Not stageable on this emulator with the APK the job builds. |
+| gps: a miss after a fix was sent is red, not unproven | Yes. `chan 156 gps -> timeout`, and the assertion is unproven with the bridge's own timeout offered as the explanation: "the bridge's own Java gps answered timeout to the same fix ... so this image gave neither implementation a fix and the runtime's gps path is unproven here, not wrong". | The run that showed it. |
+| screenshot uniqueness | Yes, and this is the clearest: 10 screenshots, 4 of them the same bytes (01-save-dialog, 03-files-settings, 06-back-counted, 10-ptouch all md5 95b629a029b27171995d12afbf35ff7e), and the run reported 0 failed. Four copies of one picture counted as evidence for four stages. | The run that showed it. |
+| zero-byte dumps | Yes. `ptouch-getevent.txt` is 0 bytes, with a live pid, and the run says so: "the kernel reported 0 lines of the injection". | The run that showed it. |
+
+The three in the first half of the table are hardening of branches the unpatched run never took. They
+are not fixes, and a test named after one of those defects is a test for a path, not for an
+observation. The two that cannot be staged (the marker wait and the grant refusal) stay that way until
+someone deliberately builds or edits for them.
+
+Absent rather than passing: the unpatched run has no camera loop and no denial stage, so those rows
+make no claim about it.
+
+And the comparison that does not work: the unpatched run against the patched one differs in the bridge
+build as well as the harness, so a count that moves between them mixes a harness change with a product
+change. The camera claim rests on the patched harness held constant on both sides - run 47779697399
+(no fix) against run 47780058849 (fix in) - and that is the only pair where the difference is the fix.

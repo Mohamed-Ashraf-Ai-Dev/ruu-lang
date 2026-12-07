@@ -105,6 +105,14 @@ test('a skip is not a verdict, and pick does not photograph after one', () => {
   assert.ok(pickShot > inFront, 'shot_when pick must follow the assertion that DocumentsUI is in front');
 });
 
+// STATUS: the unpatched run 47780404450 does not exhibit the defect this pins. Its ruu-side-logcat.txt
+// opens "harness-logcat-ready" then "onCreate start" and the run PASSES "the logcat window starts at
+// step 01", so the stream saw the marker it was waiting for and this branch was never taken. This is
+// hardening of a branch that has never been taken, not a fix proven by that run. What would take it:
+// a stream that is not attached, or filtering a tag the harness never writes - the harness writes its
+// own marker with `adb shell log -t ruu harness-logcat-ready` and waits for it to appear. That is
+// stageable deliberately with a one-line edit to the filter (there is no env knob today), and a staged
+// run that takes the branch is the only thing that would prove it.
 test('a logcat stream that never showed its marker is unproven, not a warning', () => {
   // Every ruu_side assertion reads the captured stream. If the stream never showed the harness
   // marker, the program's first lines may be missing, and a warning there is a verdict in disguise.

@@ -473,10 +473,12 @@ focused_window() { # the window that has input focus right now, or empty
   # section - which is the first section of the dump - reads "<no ANR has occurred since boot>". No
   # capture names the launcher in the old read. So neither "a stale LAST ANR section ahead of the live
   # one" nor "a single live line naming the launcher" was established; the 32 launcher lines of run
-  # 47792304857 remain unexplained, because that run kept no `dumpsys window`. This reader stays in as
-  # a correctness improvement that is UNPROVEN against its motivating run: it agrees with the old read
-  # in 5 of 6 captures, and in the sixth the old read said `null` while the activity dump named the
-  # picker. Do not describe it as a fix for the 32 lines until a capture shows that dump.
+  # 47792304857 remain unexplained, because that run kept no `dumpsys window`. The condition set for
+  # reverting this reader - a capture showing a stale LAST ANR section ahead of the live one, or a
+  # single live line naming the launcher - is not met, so it stays in as a correctness improvement that
+  # is UNPROVEN against its motivating run: it agrees with the old read in 5 of 6 captures, and in the
+  # sixth the old read said `null` while the activity dump named the picker. Do not describe it as a
+  # fix for the 32 lines until a capture shows that dump.
   #
   # Read from `dumpsys activity activities` and the field by name. It was the first `mCurrentFocus`
   # line of `dumpsys window`, a document with more than one section that can carry the line. Run
@@ -813,6 +815,11 @@ if ! "$ADB" shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS >/dev/nu
   notify_granted=0
   fail "grant: POST_NOTIFICATIONS was refused for $PKG, so the notify capability cannot be asserted (the APK has to declare it)"
 fi
+# STATUS: the unpatched run 47780404450 does not exhibit this defect either - both grants succeeded
+# there (POST_NOTIFICATIONS granted=1 RECORD_AUDIO granted=1) - so this is hardening of a branch that
+# run never took. What would take it: a `pm grant` refused for a permission the APK does not declare,
+# which needs a build without the declaration. It is NOT stageable on this emulator with the APK the
+# job builds, so it stays hardening with its status written down rather than a fix.
 "$ADB" shell pm grant "$PKG" android.permission.RECORD_AUDIO >/dev/null 2>&1 \
   || fail "grant: RECORD_AUDIO was refused for $PKG, so the record capability cannot be asserted (the APK has to declare it)"
 
@@ -1507,6 +1514,12 @@ if want_check ruu_side; then
               # actually there instead of concluding the program never made the call: run
               # 47621934182 reported "record (no line at all)" while the file held
               # "FAIL record_start | perm_denied" on line 141.
+              # STATUS: the unpatched run 47780404450 does not exhibit this defect - it has no "no
+              # line at all" line anywhere - so this is hardening of a branch that run never took,
+              # not a fix proven by it. What would take the branch: a program call that fails before
+              # writing its own line. It is stageable on the emulator: revoke RECORD_AUDIO for the
+              # package, run ONLY="ruu_side", and record_start answers perm_denied, so the record
+              # line does not exist and this path runs.
               near=$(grep -a -F "$name" "$OUT/ruu-side-logcat.txt" 2>/dev/null | tail -3 | tr '\n' ' ')
               paired=""
               if [ "$name" = "record" ]; then paired=$(grep -a -F "FAIL record_start |" "$OUT/ruu-side-logcat.txt" | head -1); fi
