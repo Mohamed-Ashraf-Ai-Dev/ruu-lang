@@ -146,10 +146,13 @@ limitation.
 ## The append cell owns the buffer its appends build
 
 The cell (`RuuLocalString`, one per string local, hoisted to the frame) is the owner of the buffer its
-appends build. It records that ownership as a non-null `data` pointer, and it gives the record up the
-moment anything reads the local: `ruu_rt_share_local` sets `data = NULL`, because a read can hand the
-buffer to a snapshot and the cell cannot tell that from `len(s)`. Two places free what the cell still
-owns:
+appends build. It records that ownership as a non-null `data` pointer and gives the record up on a
+read that could hand the buffer out: `ruu_rt_share_local` sets `data = NULL`. The invariant this
+change rests on, stated so the next person can check the code against it: **any retaining read clears
+the record, and every exit route that can carry the value out is either a retaining read or an exit
+that skips the release.** It was "any read clears the record" until `len` was classified as a read
+that keeps nothing (the next section), and the weaker sentence must not be left standing next to code
+that no longer satisfies it. Two places free what the cell still owns:
 
 - where the copy is decided (`ruu_rt_append_local`, `ruu_rt_append_local_take`): if the cell still
   holds a buffer and is being re-pointed at a different one, that buffer has no other holder and is
@@ -187,3 +190,42 @@ the cell no longer knows the buffer is its own. Recovering that is the read-clas
 this one, and those rows hold still on purpose until it lands. The 3.00 B left in the read-before row
 is the init block, which the plain append copies from without freeing because the same read vetoed the
 take.
+
+## A read that keeps nothing does not take the record
+
+`len(s)` calls `ruu_rt_len`, which walks the bytes and returns a count: it stores no pointer and
+returns none, so a bare local name passed to it is not handed out. The emitter marks that argument as
+a non-retaining read, and the name read then neither calls `ruu_rt_share_local` nor sets `readYet`, so
+the cell keeps its record and the take stays eligible. Everything else stays retaining and still
+clears the record: a binding, an assignment, a field store, an argument to a user function, a return,
+an index, a call the check cannot see into.
+
+The classification is per call and has to be shown from the implementation, not from a name. `len` is
+marked today because `ruu_rt_len`'s body is a loop over the bytes and a return of the count. `print`
+was checked the same way and is in that class - `fputs(s, stdout)` copies the bytes into stdout's
+buffer and the function keeps no reference to `s`, and `__android_log_write` copies too - but it is
+not marked yet: adding a call to the set means marking that call site, one at a time, with the body
+quoted as the proof. Until then `print(s)` is a retaining read and the cell forgets the buffer, which
+is a leak and not a crash.
+
+Measured after the classification, host, llvm backend, same counter and the same 20,000 vs 40,000
+command as every other number here:
+
+| shape | before | after |
+| --- | --- | --- |
+| append_init.ruu (read after the append) | 1.00 / 32.00 | 0.00 / 0.00 |
+| the append inside a branch | 1.00 / 32.00 | 0.00 / 0.00 |
+| `s += "x"` | 1.00 / 32.00 | 0.00 / 0.00 |
+| `s = s + "x" + "y"` | 1.00 / 32.00 | 0.00 / 0.00 |
+| read before the append | 1.00 / 3.00 | 0.00 / 0.00 |
+| declared outside the loop, re-pointed inside (append_cell.ruu) | 0.00 / 0.00 | 0.00 / 0.00 |
+| declared inside the loop, never read | 0.00 / 0.00 | 0.00 / 0.00 |
+| captured by a closure | 3.00 / 15.00 | 3.00 / 15.00 |
+
+Every append shape is 0.00 / 0.00 per iteration. The closure row is not this defect: the capture cell
+is not freed when the closure is dropped, and it has its own todo and its own change.
+
+The read-after-append shapes are the ones that start freeing here, so they are the ones the functional
+test had to grow: `tests/string_append_owner.test.js` now also runs 10,000 iterations that read the
+value back through a snapshot taken after the append, through a function that returns the same
+pointer, and through a value that leaves its block by assignment, and it checks all three.
