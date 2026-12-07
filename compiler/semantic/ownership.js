@@ -45,12 +45,24 @@ export function checkOwnership(program, env, opts = {}) {
   return o.diags;
 }
 
-class Ownership {
+export class Ownership {
   constructor(env, file) {
     this.env = env;
     this.file = file;
     this.diags = [];
     this.copyCache = new Map();
+  }
+
+  // A node kind this pass does not recognise is a hole, not a no-op. The pass would skip
+  // whatever the node contains - a read, a move, a borrow - and nothing downstream would
+  // notice until something freed a block that was still reachable. A format string was
+  // exactly that hole until `Interp` was added: the pass had no case for it and silently
+  // walked nothing inside it. Adding a kind to the parser must extend this pass, and the
+  // way to make that happen is to fail here rather than continue.
+  unhandledKind(where, e) {
+    const file = e?.file ?? this.file;
+    const name = typeof file === 'string' ? file : file?.path ?? file?.name ?? '<unknown file>';
+    throw new Error(`ownership pass does not handle a '${e?.type}' expression in ${where} at ${name}:${e?.line ?? 0}:${e?.col ?? 0}; add a case for it, because anything inside it is skipped`);
   }
 
   report(code, message, n) {
@@ -854,6 +866,20 @@ class Ownership {
         }
         break;
       case 'Paren': origins = this.origins(e.expr); this.tupleValues.set(e, this.tupleParts(e.expr)); break;
+      // An assignment used as a value carries what was assigned to it.
+      case 'Assign': origins = this.origins(e.value); this.tupleValues.set(e, this.tupleParts(e.value)); break;
+      // A block used as a value carries what its tail carries.
+      case 'Block': origins = e.tail ? this.origins(e.tail) : new Set(); this.tupleValues.set(e, e.tail ? this.tupleParts(e.tail) : undefined); break;
+      // A range carries its bounds by value and nothing else.
+      case 'Range': origins = new Set(); break;
+      // A closure's captures are tracked where it is bound (closureCaptures), not here; the
+      // closure value itself carries no reference of its own.
+      case 'Closure': origins = new Set(); break;
+      // The remaining kinds carry what their operand carries.
+      case 'Await': origins = this.origins(e.operand); this.tupleValues.set(e, this.tupleParts(e.operand)); break;
+      case 'Old': origins = this.origins(e.expr ?? e.operand); break;
+      case 'OptionalField': origins = this.origins(e.object); break;
+      case 'OptRecv': origins = this.origins(e.origin); break;
       case 'Call': {
         const path = e.callee.resolvedSegs ?? e.callee.segments;
         const payload = path && this.enumPayload(e.ty, path.at(-1));
@@ -892,6 +918,7 @@ class Ownership {
       case 'UnsafeBlock': case 'AtomicBlock': origins = this.origins(e.body); this.tupleValues.set(e, this.tupleParts(e.body)); break;
       case 'Interp': for (const p of e.parts ?? []) if (p.kind === 'expr' && p.expr) this.origins(p.expr); break;
     }
+    if (!ORIGIN_KINDS.has(e.type) && !OWNED_LITERAL_KINDS.has(e.type)) this.unhandledKind('a reference origin', e);
     if (e.type === 'If') this.targetValues.set(e,new Set([...this.targets(e.then),...this.targets(e.otherwise)]));
     if (e.type === 'Match') this.targetValues.set(e,new Set(e.arms.flatMap(a=>[...this.targets(a.body)])));
     this.refValues.set(e, origins);
@@ -1076,6 +1103,7 @@ class Ownership {
         return;
       case 'Call': return this.call(e);
     }
+    if (!READ_KINDS.has(e.type) && !OWNED_LITERAL_KINDS.has(e.type)) this.unhandledKind('a read or a move', e);
   }
 
   call(e) {
@@ -1107,6 +1135,14 @@ class Ownership {
 
 // Whether a type is a copy type, by the same rule the ownership pass applies (see the
 // model at the top of this file). Exported so the IR's copy elision asks one place.
+// The expression kinds each visitor dispatches. A kind in neither set and not a literal stops
+// the compiler in unhandledKind instead of being skipped silently.
+const READ_KINDS = new Set(['ArrayLit', 'Assign', 'AtomicBlock', 'Await', 'Binary', 'Block', 'Borrow', 'Call', 'Cast', 'Closure', 'Field', 'If', 'Index', 'Interp', 'Match', 'Old', 'OptRecv', 'OptionalField', 'Paren', 'Path', 'Range', 'StructLit', 'Try', 'TupleLit', 'Unary', 'UnsafeBlock']);
+const ORIGIN_KINDS = new Set(['ArrayLit', 'Assign', 'Await', 'Block', 'Closure', 'Old', 'OptRecv', 'OptionalField', 'Range', 'AtomicBlock', 'Binary', 'Borrow', 'Call', 'Cast', 'Field', 'If', 'Index', 'Interp', 'Match', 'Paren', 'Path', 'StructLit', 'Try', 'TupleLit', 'Unary', 'UnsafeBlock']);
+
+// Expression kinds that carry no place: nothing inside them can be moved or borrowed.
+const OWNED_LITERAL_KINDS = new Set(['IntLit', 'FloatLit', 'DecimalLit', 'StringLit', 'BoolLit', 'NoneLit']);
+
 const copyCheckers = new WeakMap();
 function checkerFor(env) {
   let checker = env && typeof env === 'object' ? copyCheckers.get(env) : undefined;
