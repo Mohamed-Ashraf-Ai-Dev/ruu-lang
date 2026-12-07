@@ -42,6 +42,10 @@ final class CameraBridge {
   static final int MAX_H = 960;
   private static final int FRAME_BUFFERS = 3;
   private static final long OPEN_TIMEOUT_MS = 6000;
+  // How long close() waits for the capture thread to finish the callback it is in. It is a wait, not
+  // a deadline: a callback is a frame conversion (a few milliseconds at the largest size) or a JPEG
+  // write, so anything near this means the HAL stopped answering, which the branch below handles.
+  private static final long JOIN_TIMEOUT_MS = 2000;
 
   private static HandlerThread thread;
   private static Handler handler;
@@ -62,6 +66,12 @@ final class CameraBridge {
   private static volatile CountDownLatch stillLatch;
   private static volatile File stillFile;
   private static volatile long stillBytes;
+
+  // Set for the whole of close() and cleared once open() can take callbacks again. Both frame
+  // listeners read it before they touch an image, because an Image's buffers belong to its reader:
+  // once the reader is closed, an Image the listener is still holding points at freed native memory
+  // and reading it is a SIGSEGV inside ART, not a Java exception.
+  private static volatile boolean closed = true;
 
   // Where the camera work has got to. A camera HAL can hang without ever calling back, and a call
   // that never answers is worse than one that fails: the watchdog in MainActivity reads this and
@@ -115,6 +125,10 @@ final class CameraBridge {
     yuvReader = ImageReader.newInstance(width, height, ImageFormat.YUV_420_888, FRAME_BUFFERS);
     yuvReader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
       @Override public void onImageAvailable(ImageReader r) {
+        // A callback that lands after close() has begun must not touch an image: the reader it would
+        // acquire from is about to be freed. The r check covers a callback from a reader an earlier
+        // close() had to leave open, which is no longer this camera's reader.
+        if (closed || r != yuvReader) return;
         Image img = null;
         try {
           img = r.acquireLatestImage();
@@ -135,6 +149,7 @@ final class CameraBridge {
     jpegReader = ImageReader.newInstance(jpegW, jpegH, ImageFormat.JPEG, 2);
     jpegReader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
       @Override public void onImageAvailable(ImageReader r) {
+        if (closed || r != jpegReader) return;
         Image img = null;
         try {
           img = r.acquireNextImage();
@@ -163,6 +178,11 @@ final class CameraBridge {
     final CountDownLatch opened = new CountDownLatch(1);
     final String[] openError = new String[1];
     cameraId = pick;
+    // open() began by calling close(), which raised the flag to silence the previous session's
+    // callbacks. It goes back down here, after the new readers exist and their listeners are set, so
+    // a callback still arriving from a reader an earlier close() had to leave open is dropped by the
+    // r != yuvReader check instead of writing a stale frame into this session.
+    closed = false;
     stage = "open_camera";
     cm.openCamera(pick, new CameraDevice.StateCallback() {
       @Override public void onOpened(CameraDevice d) { stage = "opened"; device = d; opened.countDown(); }
@@ -239,25 +259,59 @@ final class CameraBridge {
     return stillBytes + " " + nm;
   }
 
+  // Closing is an order, not a list. A frame callback runs on the capture thread holding an Image
+  // whose buffers belong to the reader, and the reader's close() frees them. Freeing them while that
+  // callback is inside toRgba() is a read of freed native memory - a SIGSEGV inside libjavacore, not
+  // an exception - which is exactly the shape of the crash this order exists to prevent. So: stop
+  // callbacks arriving (the flag, then the session and device that produce them), stop the thread
+  // and wait for it to be gone, and only then release the readers that own the buffers.
   static synchronized String close() {
     stage = "close";
+    // 1. Nothing new starts. Both listeners read the flag before touching an image, and closing the
+    //    session and device stops the camera delivering frames into the readers at all.
+    closed = true;
+    try { if (session != null) session.stopRepeating(); } catch (Throwable ignored) { }
     try { if (session != null) session.close(); } catch (Throwable ignored) { }
     session = null;
     try { if (device != null) device.close(); } catch (Throwable ignored) { }
     device = null;
-    try { if (yuvReader != null) yuvReader.close(); } catch (Throwable ignored) { }
-    yuvReader = null;
-    try { if (jpegReader != null) jpegReader.close(); } catch (Throwable ignored) { }
-    jpegReader = null;
+    // 2. The thread goes, and close() does not return until it has. quitSafely only asks: it lets a
+    //    callback that is already running finish and drops the ones behind it, but it returns at
+    //    once. Without the join, "already running" is still true on the next line, which is the bug.
+    HandlerThread t = thread;
+    boolean stopped = true;
+    if (t != null) {
+      try { t.quitSafely(); } catch (Throwable ignored) { }
+      if (t != Thread.currentThread()) {
+        try { t.join(JOIN_TIMEOUT_MS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        stopped = !t.isAlive();
+      }
+    } else if (yuvReader != null || jpegReader != null) {
+      // No thread but readers still held: an earlier close() could not stop its thread, so these
+      // buffers are still somebody's. Freeing them here would be the same crash one close later.
+      stopped = false;
+    }
+    // 3. The buffers go, but only once no listener can be holding one. If the thread would not stop
+    //    - a HAL call that never returned - the readers stay open on purpose: a leaked reader is the
+    //    lesser failure, and closing one under a callback that is still inside it is the crash.
+    if (stopped) {
+      try { if (yuvReader != null) yuvReader.close(); } catch (Throwable ignored) { }
+      yuvReader = null;
+      try { if (jpegReader != null) jpegReader.close(); } catch (Throwable ignored) { }
+      jpegReader = null;
+    } else {
+      // The thread outlived its join, so the readers were left open. Say so in the answer instead of
+      // answering "closed" over a leak: a caller, and the device loop's own log, can count the word.
+      stage = "close_thread_alive";
+    }
     rgba = null;
     frameW = 0;
     frameH = 0;
     lastFrameAt = 0;
-    try { if (thread != null) thread.quitSafely(); } catch (Throwable ignored) { }
     thread = null;
     handler = null;
     cameraId = null;
-    return "closed";
+    return stopped ? "closed" : "closed thread_alive";
   }
 
   // The nearest advertised size to the request, preferring one that is not larger than it.

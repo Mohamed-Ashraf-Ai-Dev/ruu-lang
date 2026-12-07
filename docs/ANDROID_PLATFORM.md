@@ -93,7 +93,7 @@ One line per call:
 The `camera` service always answers. If the camera stack stops calling back, the wrapper answers
 `error camera_timeout at <stage>` where the stage is the step it had reached (`open_camera`,
 `session_configuring`, `grab`, ...), so a hang names the step instead of looking like a dead app.
-| `camera_close()` | releases the camera; the wrapper also does this when the activity is destroyed | - |
+| `camera_close()` | releases the camera; the wrapper also does this when the activity is destroyed. Answers `closed`, or `closed thread_alive` when the capture thread would not stop within 2 s and the frame readers were left open instead of being freed under a callback that is still inside one (the wrapper logs that word too) | - |
 | `sensor_watch(kind, hz) -> Result<string>` | starts one sensor (`accel`, `gyro`, `mag`, `compass`, `light`, `proximity`); answers the sensor's own name | `channel::sensor unknown_kind <kind> accel gyro mag compass light proximity`, or `no_<kind>` when the phone has none |
 | `sensor_read(kind) -> Result<string>` | `"<x> <y> <z>"`, thousandths; refused before the first sample | `channel::sensor no_sample_yet` |
 | `sensor_stop(kind) -> Result<string>` | stops one, answers `stopped <kind> <samples>` | - |
