@@ -34,3 +34,27 @@ test('a different signature for the same C symbol is refused with both signature
   assert.match(out, /ruu_gfx_sleep is declared twice with different signatures/);
   assert.ok(!existsSync(join(d, 'p', 'program')));
 });
+
+// The refusal is about a construct in this program, so it carries the position of the
+// declaration that disagrees, the way every other diagnostic does: the file:line:col prefix the
+// CLI writes and the " at line:col" the message itself names. Asserting the sentence alone let
+// this refusal ship with no position at all.
+test('the duplicate-extern refusal names the line and column of the declaration', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+  const { b } = build('(ms: int64) -> int64');
+  const out = String(b.stdout) + String(b.stderr);
+  assert.match(out, /m\.ruu:2:\d+: error\[E-BACKEND\]/);
+  assert.match(out, /cannot compile Fn at 2:\d+:/);
+});
+
+// The other direction, so a later sweep does not "fix" a build-level refusal into a nonsense
+// position: no source node stands behind a bad --target, and the message must stay positionless.
+test('a build-level refusal keeps its message and has no location', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+  const d = mkdtempSync(join(tmpdir(), 'ruu-dupext-'));
+  writeFileSync(join(d, 'm.ruu'), 'fn main() { print("ok"); }\n');
+  const b = spawnSync('node', [ruu, 'build', join(d, 'm.ruu'), '-o', join(d, 'p'), '--backend=llvm', '--target=nonsense'], { env: { ...process.env, RUU_ZIG: ZIG } });
+  assert.notEqual(b.status, 0);
+  const out = String(b.stdout) + String(b.stderr);
+  assert.match(out, /unknown --target 'nonsense'/);
+  assert.doesNotMatch(out, /:\d+:\d+: error\[E-BACKEND\]/);
+  assert.doesNotMatch(out, / at \d+:\d+:/);
+});
