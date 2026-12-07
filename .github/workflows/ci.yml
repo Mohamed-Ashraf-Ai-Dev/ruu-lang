@@ -1188,6 +1188,13 @@ jobs:
           fi
           echo "kvm is present and writable"
 
+      # The launch readiness check is decided by a parse of /proc/<pid>/stat, where the command name
+      # sits in parentheses and can hold spaces and parentheses of its own. That parse is checked
+      # here, against a name with both, before the emulator is asked to prove anything: a parse that
+      # reads the wrong field would make every launch look new, or none of them.
+      - name: The launch epoch parse reads starttime through a command name with a space
+        run: bash tools/device-epoch-selftest.sh
+
       # The device script builds one example on the runner and runs it, so the Ruu side of the
       # bridge is exercised by a real program and not only by the Java. That build needs the
       # compiler backend, which needs zig: without it the assertion fails with "backend 'llvm' is
