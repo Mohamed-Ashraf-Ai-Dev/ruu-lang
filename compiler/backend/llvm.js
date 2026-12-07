@@ -5786,6 +5786,17 @@ class FnGen {
         && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name).ok) {
         st.freeVecElemFieldsAtEnd = elemOwn.fields;
       }
+      // The same element-field free for a Vec COPIED out of a live place: the copy is private, so
+      // its elements' fields are the binding's to free, in the same order - fields, elements,
+      // buffer, header.
+      if (elemOwn && this.isVecAliasRead(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)
+        && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name).ok) {
+        st.freeVecElemFieldsAtEnd = elemOwn.fields;
+      }
+      // And the plain header+buffer free for a copied Vec whose elements own nothing.
+      if (this.isVecAliasRead(st.init) && !st.freeVecElemFieldsAtEnd) {
+        st.freeVecAtEnd = onlyVecSafe(st.name, tail ? [rest, tail] : rest, false, this.g);
+      }
       // A closure that is only ever called cannot outlive the block, so its environment block and
       // the cells of the locals it captures can be freed at the block's end. The captures are
       // restricted to fresh Vecs bound earlier in the same block that the closure only reads
@@ -5927,6 +5938,15 @@ class FnGen {
 
   // `let w = vv[0]` / `s.items` / `*r` of a Vec<scalar>: since the S0 fix the let binds a private deep
   // copy of the element, which nobody else can reach, so it is as freeable as a fresh Vec::new().
+  // A Vec read out of a place that stays alive (an element, a field, a dereference) is a deep copy
+  // at the binding - maybeClone clones it - so the binding owns the copy, header and buffer and the
+  // elements' own fields included. Without this rule the copy was never freed: the program built,
+  // ran, and leaked the whole copy on every call.
+  isVecAliasRead(init) {
+    if (!init || (!['Index', 'Field'].includes(init.type) && !(init.type === 'Unary' && init.op === '*'))) return false;
+    return isVecTy(init.ty);
+  }
+
   isScalarVecAliasRead(init) {
     if (!init || (!['Index', 'Field'].includes(init.type) && !(init.type === 'Unary' && init.op === '*'))) return false;
     const t = init.ty;
