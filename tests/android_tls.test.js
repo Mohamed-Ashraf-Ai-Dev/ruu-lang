@@ -2,10 +2,11 @@
 //
 // `net::` on an Android target links compiler/backend/vendor/bearssl/libbearssl-android-arm64.a for
 // arm64-v8a and libbearssl-android-x86_64.a for x86_64. They are local build artifacts, not part of
-// the checkout (git ls-files '*.a' is empty), so a fresh copy has none and a TLS Android build stops
-// at a named refusal. That refusal is one of the controls here: the same program builds on a tree
-// that has the archives and is refused by name on a tree that does not, which is the difference
-// between "it linked" and "it linked the right thing".
+// the checkout (git ls-files '*.a' is empty), so a fresh copy has none and the compiler builds the
+// two it needs on demand, into a per-user cache, the first time an Android build asks for TLS. One
+// control here is exactly that: a tree with no archive builds both, links them, and a program that
+// asks for no TLS builds none. The rest is the difference between "it linked" and "it linked the
+// right thing".
 //
 // What this test proves, and what it does not. Every claim below is about the bytes of the built
 // libprogram.so: the archive linked, the P-256 group order and base point are in the code the phone
@@ -234,34 +235,61 @@ test('the same app without TLS links no BearSSL into either ABI', { skip }, () =
 
 // The state before any of this existed, kept as a control: a tree with no archives. A git worktree
 // has none by construction, because they are gitignored, so this is a real fresh copy and not a
-// simulation of one. Two things have to hold there: a program that needs TLS is refused by name
-// rather than by the linker, and a program that does not need TLS builds and writes no archive -
-// "a no-TLS build produces none".
-test('a tree with no archives refuses TLS by name and builds a program without it', { skip }, () => {
+// A tree with no archive builds the ones it needs, and only the ones it needs. Two things have to
+// hold there: a program that needs TLS links archives the compiler built for it, and a program that
+// does not need TLS builds and writes no archive at all - "a no-TLS build produces none".
+//
+// This used to assert the opposite of the first half: that a TLS build on a tree with no archive was
+// refused by name. That was true when the compiler had no way to build one, and the refusal was the
+// honest answer. Now the compiler builds it on demand, so the control that the feature is absent
+// would be asserting the absence of the feature; it is the proof of the feature instead.
+test('a tree with no archives builds them on demand for a TLS build, and a program without TLS builds none', { skip }, () => {
   const wt = join(dir, 'fresh');
   const add = spawnSync('git', ['-C', repo, 'worktree', 'add', '--detach', wt, 'HEAD'], { encoding: 'utf8' });
   assert.equal(add.status, 0, `git worktree add failed: ${add.stdout}${add.stderr}`);
+  // An isolated cache and home: with the machine's own cache in reach the build would find an archive
+  // built earlier and prove nothing about a fresh checkout.
+  const cache = join(dir, 'fresh-cache');
+  const home = join(dir, 'fresh-home');
+  mkdirSync(cache, { recursive: true });
+  mkdirSync(home, { recursive: true });
+  const env = { ...process.env, RUU_ZIG: ZIG, RUU_CACHE_DIR: cache, XDG_CACHE_HOME: join(home, '.cache'), HOME: home };
   try {
     assert.deepEqual(readdirSync(join(wt, 'compiler/backend/vendor/bearssl')).filter((f) => f.endsWith('.a')), [], 'the fresh tree starts with no archive');
     const out = join(dir, 'fresh-out');
     mkdirSync(out, { recursive: true });
     const src = join(dir, 'fresh-tls.ruu');
     writeFileSync(src, TLS_APP);
-    const refused = spawnSync(process.execPath, [join(wt, 'bin/ruu.js'), 'build', 'android', src, '--package=dev.ruu.fresh', '--name=Fresh', `--out=${out}`, ...TLS_FLAGS], {
-      env: { ...process.env, RUU_ZIG: ZIG }, encoding: 'utf8', timeout: 240000,
+    const built = spawnSync(process.execPath, [join(wt, 'bin/ruu.js'), 'build', 'android', src, '--package=dev.ruu.fresh', '--name=Fresh', `--out=${out}`, ...TLS_FLAGS], {
+      env, encoding: 'utf8', timeout: 300000,
     });
-    const log = refused.stdout + refused.stderr;
-    assert.notEqual(refused.status, 0, `a TLS build with no archive must fail, not link something: ${log.slice(-800)}`);
-    assert.match(log, /net:: with TLS \(--net-allow\) is not available for --target=/, log.slice(-800));
-    assert.match(log, /compiler\/backend\/vendor\/bearssl\/build\.sh/, 'the refusal names the script that builds the archive');
-    assert.doesNotMatch(log, /undefined symbol: br_/, 'refused before the linker, not by it');
-
+    const log = built.stdout + built.stderr;
+    assert.equal(built.status, 0, `a TLS build on a tree with no archive builds one and links it: ${log.slice(-1200)}`);
+    // Built, for both ABIs, into the cache, and said so.
+    assert.match(log, /building the TLS archive for android-arm64/, 'the build reports the arm64 archive it builds');
+    assert.match(log, /building the TLS archive for android-x86_64/, 'and the x86_64 one');
+    const vendor = join(cache, 'vendor');
+    const archives = readdirSync(vendor).filter((d) => d.startsWith('bearssl-'))
+      .flatMap((d) => readdirSync(join(vendor, d)).filter((f) => f.endsWith('.a')))
+      .sort();
+    assert.deepEqual(archives, ['libbearssl-android-arm64.a', 'libbearssl-android-x86_64.a'], `the cache holds both ABI archives, found ${archives.join(', ') || 'none'}`);
+    // And the app that needed them carries the TLS code in both ABIs.
+    const apk = readdirSync(out).find((f) => f.endsWith('.apk'));
+    assert.ok(apk, `the build wrote an apk (found ${readdirSync(out).join(', ')})`);
+    const entries = zipEntries(readFileSync(join(out, apk)));
+    for (const a of ABIS) {
+      const so = entries.get(`lib/${a.abi}/libprogram.so`);
+      assert.ok(so, `${a.abi}/libprogram.so is in the apk`);
+      assert.ok(so.includes(Buffer.from('net::tls')), `${a.abi}/libprogram.so carries the TLS code`);
+    }
+    // The other half, unchanged: a program that needs no TLS builds and asks for no archive.
     const plainSrc = join(dir, 'fresh-plain.ruu');
     writeFileSync(plainSrc, PLAIN_APP);
-    const built = spawnSync(process.execPath, [join(wt, 'bin/ruu.js'), 'build', 'android', plainSrc, '--package=dev.ruu.freshplain', '--name=FreshPlain', `--out=${out}`], {
-      env: { ...process.env, RUU_ZIG: ZIG }, encoding: 'utf8', timeout: 240000,
+    const plain = spawnSync(process.execPath, [join(wt, 'bin/ruu.js'), 'build', 'android', plainSrc, '--package=dev.ruu.freshplain', '--name=FreshPlain', `--out=${out}`], {
+      env, encoding: 'utf8', timeout: 240000,
     });
-    assert.equal(built.status, 0, `a program without TLS builds on a tree with no archive: ${(built.stdout + built.stderr).slice(-800)}`);
+    assert.equal(plain.status, 0, `a program without TLS builds on a tree with no archive: ${(plain.stdout + plain.stderr).slice(-800)}`);
+    assert.doesNotMatch(plain.stdout + plain.stderr, /building the TLS archive/, 'a build without TLS asks for no archive');
     assert.deepEqual(readdirSync(join(wt, 'compiler/backend/vendor/bearssl')).filter((f) => f.endsWith('.a')), [], 'a build without TLS produces no archive');
   } finally {
     spawnSync('git', ['-C', repo, 'worktree', 'remove', '--force', wt], { encoding: 'utf8' });
