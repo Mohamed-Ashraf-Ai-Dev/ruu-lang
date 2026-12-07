@@ -46,7 +46,7 @@ function harness(dumpsys, body) {
     `ADB=${stub}`,
     'PKG=dev.ruu.bridgedevice',
     `OUT=${out}`,
-    'CHECKS=0; FAILS=0; SKIPS=0; UNPROVEN=0',
+    'CHECKS=0; FAILS=0; SKIPS=0; UNPROVEN=0; VERDICTS=0; SECTION_VERDICTS=0',
     'say() { printf "%s\\n" "$*"; }',
     extract('top_activity'),
     extract('front_is_ours'),
@@ -229,8 +229,13 @@ exit 0
   chmodSync(stub, 0o755);
   const file = join(d, 't.sh');
   writeFileSync(file, ['set -uo pipefail', `ADB=${stub}`, `OUT=${out}`, 'SHOTS=0',
+    'PKG=dev.ruu.bridgedevice',
+    'say() { printf "%s\\n" "$*"; }',
+    // The picture now establishes focus first, so the harness supplies the window it reads: our own
+    // activity holds it, which is the normal case these two tests are about.
+    'focused_window() { printf "%s" "mCurrentFocus=Window{1 u0 dev.ruu.bridgedevice/dev.ruu.app0.MainActivity}"; }',
     'fail() { echo "FAIL  $*"; }',
-    extract('seen_before'), extract('shot'),
+    extract('seen_before'), extract('ensure_focus'), extract('shot'),
     'shot first; shot second; shot third; shot fourth'].join('\n'));
   const r = spawnSync('bash', [file], { encoding: 'utf8' });
   return String(r.stdout) + String(r.stderr);

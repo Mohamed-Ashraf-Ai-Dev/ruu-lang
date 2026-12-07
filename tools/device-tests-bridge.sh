@@ -78,6 +78,10 @@ on_exit() {
 trap on_exit EXIT
 SKIPS=0
 UNPROVEN=0
+# Verdicts this stage has recorded (pass, fail, unproven). A skip does not move it: a picture is
+# only evidence of a stage that has said something about itself, and a skip says nothing about it.
+VERDICTS=0
+SECTION_VERDICTS=0
 # The request id, kept in a file rather than in a variable: every caller runs req in a command
 # substitution, which is a subshell, so an increment inside req was thrown away and every request
 # carried the same id. The harness then read the previous answer as this request's answer - the
