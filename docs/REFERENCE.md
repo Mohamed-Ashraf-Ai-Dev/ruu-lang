@@ -2888,7 +2888,7 @@ digests, so a program that hashes a password gives the same tag either way.
 
 Flags: `--emit-ir` prints the optimized IR before running, `--emit-ir=raw` prints it before
 optimization and stops, `--backend=<id>`, `--out=<dir>`, `--check` (fmt only), `--quiet` (clean
-only), `--net-allow=<host[,host]>` and `--cap=<env[,args]>` (run, test and build), `--fs-root=<dir>` and `--fs-open` (run, test and build), `--` (run and test: everything after it
+only), `--net-allow=<host[,host]>` and `--cap=<env[,args]>` / `--cap=spawn` (check, run, test and native builds; an Android build refuses `--cap` by name), `--fs-root=<dir>` and `--fs-open` (run, test and build), `--` (run and test: everything after it
 is the program's `os::args()`), `--target=<t>` and
 `--jni-class=<a.b.C>` (llvm and wasm builds; `--backend=js --target=html` writes a one-file page that
 runs in a browser, see docs/BACKENDS.md), `--registry=<url>`, `--rev=<rev>` and

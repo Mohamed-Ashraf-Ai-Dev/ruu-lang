@@ -216,6 +216,8 @@ function listFlags(name) {
 
 // --cap=env[,args,spawn]: what os:: may read, and whether process:: may start a child. Default is
 // none: os::env, os::args and process::run/process::spawn trap with os::denied / process::denied.
+// It applies to check, run, test and native builds; an Android build refuses it by name, because an
+// app has no command line and no process:: to gate (see the build android branch).
 // Like --net-allow, only flags before a bare `--` count, so a program argument never grants one.
 const CAPS = ['env', 'args', 'spawn'];
 function capList() {
@@ -257,7 +259,7 @@ function usage() {
 flags: --emit-ir  print the optimized IR,  --emit-ir=raw  print it before optimization,
        --backend=<id>  (build) which backend,  --out=<dir>  (build) where to write,  -o <dir> is the same,
        --mode=<m>  (build, llvm) debug, release (default), audit or hardened (wasm: debug keeps the debug info and function names, any other mode strips them);  --lto  (build, llvm) link-time optimization,
-       --target=<t>  (build, llvm/wasm) host (default), aarch64-linux-android, x86_64-linux-android, x86_64-windows, aarch64-linux, armv7-linux, x86_64-linux;  --jni-class=<a.b.C>  (android) JNI class,
+       --target=<t>  (build, llvm/wasm) host (default), aarch64-linux-android, x86_64-linux-android, x86_64-windows, aarch64-linux, armv7-linux, x86_64-linux;  --jni-class=<a.b.C>  (llvm, --target=aarch64-linux-android) JNI class; ruu build android refuses it, the wrapper's class is fixed
        --check  (fmt) report instead of writing,  --quiet  (clean) print nothing
        --deps-only  (audit) only the dependency audit,  --advisories=<file>  (audit) local advisory list (also ruu-advisories.json in the project)
        --allow=<cap,cap>  (check, run, test, build) the only std capabilities any package may use; ruu.caps.json grants per package
@@ -265,8 +267,8 @@ flags: --emit-ir  print the optimized IR,  --emit-ir=raw  print it before optimi
        --fs-root=program  the program's own directory, the old default for run and test
        --fs-open  let fs:: reach the whole filesystem
        --module-root=<dir>  (check, run, test, build) a directory imports also resolve in, for a program built straight from a file with no ruu.json (repeatable; ruu.json "modules" does the same for a project)
-       --cap=<env[,args]>  let os::env / os::args work (default: none, they trap with os::denied)
-       --cap=spawn         let process::run / process::spawn start a child (default: none, process::denied)
+       --cap=<env[,args]>  (check, run, test, native builds) let os::env / os::args work (default: none, they trap with os::denied); an Android build refuses it
+       --cap=spawn         (check, run, test, native builds) let process::run / process::spawn start a child (default: none, process::denied); an Android build refuses it
        --net-allow=<host[,host]>  let net:: reach these hosts, by exact name (default: none; http only)
        -- <args>  (run, test) everything after a bare -- is the program's os::args()
        --registry=<url>  (add) registry for <name>@<version> sources,
@@ -626,6 +628,21 @@ try {
     const appFile = rest[2];
     noExtra(3, '`ruu build android <app.ruu|project.zip>` builds one app');
     if (!appFile) { console.error('usage: ruu build android <app.ruu|project.zip> --package=<pkg> [--name=<label>] [--icon=<icon.png>] [--permission=<p> ...] [--type=debug-apk|release-apk|release-aab] [--keystore=<path>] [--key-alias=<a>] [--keystore-pass-file=<path>] [--no-fullscreen] [--report-gate] [--full-bleed] [--version-code=N] [--version-name=S] [--net-allow=host,...] [--links=scheme://host,...] [--queries=pkg,...] [--allow-backup|--no-allow-backup] [--large-heap] [--soft-input=<mode>] [--link=<lib>] [--out=<dir>]'); process.exit(2); }
+    // Flags the parser accepts but an Android build cannot honour are refused by name instead of
+    // ignored. A flag that cannot take effect is an error in this CLI (the build-only check above
+    // says the same about `run --backend`), and "accepted and ignored" is worse than a refusal: the
+    // person building cannot tell a grant from a no-op. Each entry says what the flag would have to
+    // do and what to use instead.
+    const deadOnAndroid = [
+      ['--cap', 'an Android app has no command line, so os::args and os::env are always available to it, and process:: is not available for the Android target, so there is no capability left for --cap to grant. Drop it from an Android build; --allow=<cap,cap> is the flag that restricts what a package may use (docs/CAPABILITIES.md)'],
+      ['--jni-class', `the wrapper's dex calls one fixed class (dev.ruu.app0.Program) and the library's JNI entry points are named after it, so a library built for another class would never be called. Drop it; --jni-class applies to a plain \`ruu build --backend=llvm --target=aarch64-linux-android\``],
+    ];
+    for (const [name, why] of deadOnAndroid) {
+      const given = argv.find((a) => a === name || a.startsWith(`${name}=`));
+      if (!given) continue;
+      console.error(`ruu build android: ${name} does nothing for an Android build, so it is refused rather than ignored: ${why}.`);
+      process.exit(2);
+    }
     // The usage line documents one flag list for both input forms, and a flag means the same thing
     // in both: it wins over the manifest the input carries. The zip route used to take only the
     // flags its manifest does not have and drop the rest without a word, so `--name=Flagged` on a
