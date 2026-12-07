@@ -25,7 +25,9 @@ package tarball has its own `ruu-lang.tgz.sha256` (written by the release workfl
 One tarball per platform: `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`,
 `win-x64`. All platforms use `.tar.gz`: Windows 10 and later extract it with the
 built-in `tar`, and keeping one archive format keeps the release (and its checksums)
-uniform.
+uniform. Of these, `linux-x64` is executed evidence (the workflow unpacks it and runs
+`bin/ruu --version`, `run` and a native build under `env -i PATH=/nonexistent`), and the other
+four are built-only: produced, unpacked and enumerated, never run.
 
 ```text
 ruu-lang-<version>-<platform>/
