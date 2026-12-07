@@ -369,6 +369,14 @@ a regression. `ruu backends` reports the same thing.
 | [docs/REFERENCE.md](docs/REFERENCE.md) | The reference for what this tree actually implements, from lexical structure to packages, the command line and what each backend refuses. Every program in it was run with `ruu run`, and `tests/reference.test.js` re-runs each one through the interpreter and the `js` backend on every test run, so a block that stops matching its output breaks the build. Where it disagrees with `GRAMMAR.md`, `TYPES.md`, `BACKENDS.md` or `STDLIB.md`, its last section says which one is wrong and why. |
 | [docs/TUTORIAL.md](docs/TUTORIAL.md) | Learn Ruu in twenty minutes; every program on the page was run to produce the output printed under it. |
 | [docs/GRAMMAR.md](docs/GRAMMAR.md) | The syntax: tokens, statements, items, patterns. |
+| [docs/SYNTAX.md](docs/SYNTAX.md) | The syntax reference: every surface form in one table per category, each refused form with the diagnostic it really prints, and five programs that the docs test compiles and runs. |
+| [docs/SPEC.md](docs/SPEC.md) | The language specification: types, ownership and drop rules, modules, errors, concurrency, the FFI boundary. |
+| [docs/ERRORS.md](docs/ERRORS.md) | Every diagnostic, generated from the compiler's own message table by `tools/gen-errors.mjs` and checked by a test, so a code cannot drift from its message. |
+| [docs/INSTALL.md](docs/INSTALL.md) | From a clean machine: the tarball, npm, and the zig toolchain the native backends need. |
+| [docs/FFI.md](docs/FFI.md) | Calling C: `extern "C"`, `--link`, the size-header allocator, and what the boundary does and does not check. |
+| [docs/COMPILER.md](docs/COMPILER.md) | The compiler's architecture: front end, IR, and each backend with what it supports and what it refuses. |
+| [docs/SECURITY.md](docs/SECURITY.md) | The security model: what the runtime guarantees, what the capability policy and the sandbox do and do not protect. |
+| [docs/ANDROID.md](docs/ANDROID.md) | Android from a clean machine to an APK: the project, the build, signing, permissions, and which evidence level each claim has. |
 | [docs/TYPES.md](docs/TYPES.md) | The type system: inference, ownership, decimals and money, secrets. |
 | [docs/STDLIB.md](docs/STDLIB.md) | The standard library module by module, with error codes and rounding rules. |
 | [docs/BACKENDS.md](docs/BACKENDS.md) | Each backend: what it produces, what it refuses, cross targets, runtime limits. |

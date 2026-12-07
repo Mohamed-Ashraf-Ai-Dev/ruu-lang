@@ -1,5 +1,9 @@
 # android: platform services for `ruu build android`
 
+This page is the reference for what an Android app can call and what the wrapper does. The
+development path (a project, the build, signing, permissions, and which evidence level each claim
+has) is `docs/ANDROID.md`.
+
 `import android;` (compiler/stdruu/android.ruu) gives an Android app HTTPS GET and POST, a tone, the accelerometer and the
 system keyboard. It is plain Ruu over a file bridge: the wrapper activity (MainActivity.java) polls request files in
 the app directory ($GFX_DIR) every 150 ms and answers with response files. No new compiler natives.
