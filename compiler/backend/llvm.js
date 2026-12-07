@@ -1717,6 +1717,16 @@ function freshFieldValue(g, v, depth) {
     // str_lit case - the node kind is StringLit, and a switch that only knows 'Literal' says no.
     case 'StringLit': return true;
     case 'Literal': return true; // numbers, bools, chars, string literals (each its own block)
+    // An array literal is a block of its own, allocated where the literal is, and nothing else can
+    // reach it - the same reasoning as a struct literal below. Without this case every struct with
+    // an array field was refused by freshStructReturn, so every call to a helper like
+    // `fn empty_pair() -> Pair { return Pair { ax: [0.0, 0.0], ... } }` cost the caller two blocks:
+    // the callee's and the clone of it. That refusal was most of the physics bench's per-step leak.
+    case 'ArrayLit': return (v.elems ?? []).every((e) => freshFieldValue(g, e, depth));
+    // A number, a bool or a decimal is a value, not a block: nothing to free, nothing to free twice.
+    // The parser names them IntLit / FloatLit / BoolLit / DecimalLit, so the single 'Literal' case
+    // above never matched one and every literal array field was refused for that reason alone.
+    case 'IntLit': case 'FloatLit': case 'BoolLit': case 'DecimalLit': return true;
     case 'StructLit': {
       if (!v.ty || v.ty.k !== 'named') return false;
       for (const f of v.fields ?? []) if (!freshFieldValue(g, f.value, depth)) return false;
