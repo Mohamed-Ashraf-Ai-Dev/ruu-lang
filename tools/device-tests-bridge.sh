@@ -215,6 +215,9 @@ section() { # section <what>: the header, plus which window is in front before a
   # said something about itself before the picture is allowed to count as evidence for it.
   SECTION_CHECKS=$CHECKS
   SECTION_VERDICTS=$VERDICTS
+  # Reset per stage: a stage whose evidence IS another app's window sets this to 1 just before its
+  # picture, and the next stage must not inherit it.
+  STAGE_EVIDENCE_FOREIGN=0
   local fw; fw=$(focused_window)
   case "$fw" in
     ""|*"$PKG"*) ;;
@@ -245,6 +248,16 @@ ensure_focus() { # ensure_focus <name>: our app must hold input focus before a p
   # second defect introduced by the guard for the first.
   FOCUS_LAST=$(focused_window)
   case "$FOCUS_LAST" in ""|*"$PKG"*) return 0 ;; esac
+  if [ "${STAGE_EVIDENCE_FOREIGN:-0}" = 1 ]; then
+    # This stage's evidence IS the foreign window: the SAF dialog for save_document, the picker for
+    # pick. Run 47800371376 photographed `pick` after this function had sent BACK to the picker
+    # itself - "focus: Window{9a98d50 ... PickActivity} had input focus; sending BACK once to dismiss
+    # it" - so the gate destroyed the evidence and then reported that the screen never became one no
+    # earlier picture shows. The window is left alone, and its name goes in the log so the picture is
+    # labelled with what it shows.
+    say "   focus: $FOCUS_LAST is this stage's evidence, so it is not dismissed"
+    return 0
+  fi
   say "   focus: $FOCUS_LAST had input focus; sending BACK once to dismiss it"
   "$ADB" shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
   sleep 1
@@ -453,6 +466,17 @@ focused_window() { # the window that has input focus right now, or empty
   # for the whole lane while our activity was still topResumed: every back press went to that dialog,
   # Settings never opened, and the harness read all of it as the app misbehaving. The stack says what
   # is resumed; this says where the keys and taps actually go.
+  #
+  # WHAT THIS FIX IS AND IS NOT PROVEN TO DO. Run 47800371376 captured `dumpsys window` at six
+  # instants (focus-*-sections.txt) and the defect it was written for did not appear: every capture
+  # has ONE mCurrentFocus line, in "WINDOW MANAGER DISPLAY CONTENTS", and the "WINDOW MANAGER LAST ANR"
+  # section - which is the first section of the dump - reads "<no ANR has occurred since boot>". No
+  # capture names the launcher in the old read. So neither "a stale LAST ANR section ahead of the live
+  # one" nor "a single live line naming the launcher" was established; the 32 launcher lines of run
+  # 47792304857 remain unexplained, because that run kept no `dumpsys window`. This reader stays in as
+  # a correctness improvement that is UNPROVEN against its motivating run: it agrees with the old read
+  # in 5 of 6 captures, and in the sixth the old read said `null` while the activity dump named the
+  # picker. Do not describe it as a fix for the 32 lines until a capture shows that dump.
   #
   # Read from `dumpsys activity activities` and the field by name. It was the first `mCurrentFocus`
   # line of `dumpsys window`, a document with more than one section that can carry the line. Run
@@ -821,6 +845,7 @@ if want_check save_document; then
   # dialog is open, and the compare against an earlier picture still applies.
   if dialog_in_front; then
     pass "save_document: the SAF dialog is in front, so the picture below is the dialog"
+    STAGE_EVIDENCE_FOREIGN=1
     shot save-dialog
   else
     fail "save_document: the SAF dialog is not in front after the launch, so there is no dialog to photograph or tap"
@@ -1669,6 +1694,7 @@ if want_check pick; then
       # or the picker is not the AOSP one - still photographed the screen under this stage's name.
       # A skip is not a verdict, so it must not satisfy shot_when's gate, and it must not produce a
       # picture either.
+      STAGE_EVIDENCE_FOREIGN=1
       shot_when pick ;;
     *) skip "pick: the picker's activity is not the AOSP one on this device, so this run cannot say the picker was driven ($fg)" ;;
   esac
@@ -1701,7 +1727,11 @@ link_stage() {
   l=$(get link.txt)
   [ -z "$l" ] && say "   note: link.txt was still empty 10 s after the deep link, so nothing was written by this stage"
   want "link: the uri is in link.txt" "https://example.com/ruu-deep-link" "$l"
-  shot_when link
+  # A deep link writes files/link.txt and draws nothing of its own: the screen is the app's ordinary
+  # screen, which after-launch.png already shows. Run 47800371376 photographed it anyway and the
+  # identity gate refused it as byte-identical to after-launch.png - correctly. Declared here, the
+  # way work, camera, sensor, notify, screen-on and ptouch already are.
+  no_shot link "a deep link writes files/link.txt and draws nothing of its own, so the screen is the app's ordinary screen and an earlier picture already shows it"
 }
 
 if want_check link; then

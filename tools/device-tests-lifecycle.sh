@@ -79,7 +79,9 @@ app_pid() { "$ADB" shell pidof "$PKG" 2>/dev/null | tr -d '\r'; }
 # landscape" while every screenshot it took was still 1080x2400 and the platform's config said
 # ROTATION_0, because `settings put system user_rotation 1` had silently done nothing on that emulator.
 display_rotation() {
-  "$ADB" shell dumpsys activity activities 2>/dev/null | tee "${OUT:-.}/dumpsys-rotation.txt" | tr -d '\r' \
+  # Kept for the evidence directory; ${OUT:-/tmp} so a test that calls this without OUT writes
+  # outside the tree instead of dropping a file in the working directory.
+  "$ADB" shell dumpsys activity activities 2>/dev/null | tee "${OUT:-/tmp}/dumpsys-rotation.txt" | tr -d '\r' \
     | grep -o 'mDisplayRotation=[A-Z_0-9]*' | grep -v '=$' | sed 's/.*=//' | sort -u \
     | awk 'NR==1{v=$0} END{if (NR==1) print v}'
   # One value or nothing: a dump that names the rotation in more than one section (a stale one

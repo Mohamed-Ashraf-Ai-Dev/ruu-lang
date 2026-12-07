@@ -1124,3 +1124,31 @@ attached phone, so the eight are proven at the level the rest of these suites us
 Java, the encoded manifest, the packaged dex) and not by a handset exercising the sensor, the
 speaker or the keystore. The device script is `tools/device-tests-bridge.sh`, and the check for a
 capability on a real phone is the one it already runs for the channels that were there before.
+
+## What a device screenshot is worth on this emulator
+
+The device run takes a screenshot per stage, and the harness refuses to count a picture that is
+byte-identical to an earlier one, on the reasoning that a picture which shows nothing new is not
+evidence about this stage. That reasoning is right and the pictures are worse than it assumes.
+
+Run 47800371376 (head f013dd2, job 146564574657) took six screenshots. Three of them are the same
+file: `screenshots/after-launch.png`, `01-save-dialog.png`, `05-pick.png` and `06-link.png` all hash
+to md5 `95b629a029b27171995d12afbf35ff7e`. What that file shows is a black screen, a navigation bar,
+and - in `04-ruu-side.png`, the same screen with the app's one line of text - a footer reading
+`program stopped: code 0`. The app draws one line of text. The rest of its screen is black.
+
+The job's own annotation on the same run says `only 3 frame(s) in gfxinfo.txt, so 4950 ms is a
+percentile over too few frames to be a frame duration`. Three frames in the measurement window.
+
+So on this emulator a screenshot differs between stages only in the status bar (clock, icons) and in
+that one footer line. Five of that run's five red assertions are screenshot assertions, and four of
+them are "byte-identical to after-launch.png" - which is what comparing two black screens produces.
+
+Two consequences, and the second is a rule:
+
+- A screenshot assertion here proves very little. It can catch a stage that paints a dialog, an
+  overlay or a picker when the emulator does manage to draw one, and it cannot tell two stages apart
+  when neither draws.
+- No new screenshot assertion should be added until there is a demo app whose screen actually draws
+  something. A gate whose pictures are all the same picture is a gate that passes by default, and a
+  count of screenshot assertions reads as coverage when it is not.
