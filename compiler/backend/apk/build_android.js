@@ -483,6 +483,17 @@ export const BUILD_ASSETS = {
 // The one field the writers treat differently on purpose is `debuggable`, which is not in here: a
 // debug APK must stay debuggable for `adb shell run-as`, and a bundle must never be debuggable, so
 // buildAndroid adds it to the APK spec alone.
+// The authority a declared provider gets: the app's own package plus the provider's suffix.
+//
+// This is one line, and it is a function because of what a constant costs: with a fixed authority
+// two apps built with this toolchain declare the same provider, and the second one to install is
+// refused with "Provider already installed" - a failure a user sees as the toolchain being broken,
+// long after the build that looked fine. The test calls this function, not a copy of it, so
+// replacing the body with a constant turns it red.
+export function providerAuthorities(pkg, provider) {
+  return pkg + provider.authoritySuffix;
+}
+
 export function manifestSpec(raw) {
   return {
     pkg: raw.pkg,
@@ -663,7 +674,7 @@ export async function buildAndroid(opts) {
     services: mergeComponents(needs.services, projectServices, 'service'),
     // The authority is per app, so it is resolved here where the package name is known: a constant
     // authority makes two apps built with this toolchain collide at install time.
-    providers: mergeComponents((needs.providers || []).map((p) => ({ ...p, authorities: pkg + p.authoritySuffix })), [], 'provider'),
+    providers: mergeComponents((needs.providers || []).map((p) => ({ ...p, authorities: providerAuthorities(pkg, p) })), [], 'provider'),
     // The three opt-in attributes: accepted by the CLI and by ruu.json since they were added, and
     // dropped here until the AAB audit, so neither output carried them and nothing said so.
     allowBackup, largeHeap, windowSoftInputMode,

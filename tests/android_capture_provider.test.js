@@ -20,7 +20,7 @@ import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import { writeManifest } from '../compiler/backend/apk/axml.js';
 import { writeManifestPb } from '../compiler/backend/apk/proto.js';
-import { wrapperNeeds } from '../compiler/backend/apk/build_android.js';
+import { wrapperNeeds, providerAuthorities } from '../compiler/backend/apk/build_android.js';
 import { walk, resMap } from './helpers/axml-read.mjs';
 import { readAabManifest, flatten } from './helpers/aab-manifest.mjs';
 
@@ -109,4 +109,14 @@ test('the provider class is the one the wrapper dex carries', () => {
   // guess: the class has to exist in wrapper/dev/ruu/app0.
   const files = readdirSync(new URL('../compiler/backend/apk/wrapper/dev/ruu/app0/', import.meta.url));
   assert.ok(files.includes('RuuFileProvider.java'), 'RuuFileProvider.java is not in the wrapper');
+});
+
+test('the authority is computed from the package at build time, not written into the build', () => {
+  // The two tests above hand a spec to a writer. This one calls the function the build itself calls,
+  // so a constant authority - the failure that makes the second app fail to install - turns it red.
+  const one = providerAuthorities('com.example.one', { authoritySuffix: '.ruufileprovider' });
+  const two = providerAuthorities('com.example.two', { authoritySuffix: '.ruufileprovider' });
+  assert.equal(one, 'com.example.one.ruufileprovider');
+  assert.equal(two, 'com.example.two.ruufileprovider');
+  assert.notEqual(one, two);
 });
