@@ -95,9 +95,14 @@ test('a returned string is freed by the consumer that drops it, and only where t
     append_suffix: { blocks: 0, bytes: 0 },
     concat_operand: { blocks: 0, bytes: 0 },
     to_string_suffix: { blocks: 0, bytes: 0 },
-    // A fresh argument to a user function stays unowned until there is an escape analysis: the
-    // callee may return it (keep does) or store it, so freeing it at the call site could dangle.
-    argument_to_a_call: { blocks: 1, bytes: 32 },
+    // A fresh argument to a user function was unowned while there was no escape analysis: the callee
+    // may return it (keep does) or store it, so freeing it at the call site could dangle. The
+    // passthrough rule (passthroughParam in backend/llvm.js) now proves keep returns the parameter
+    // unchanged and stores it nowhere, so the caller's own block comes back to it and is freed: the
+    // row moved from 1.00 / 32.00 to 0.00 / 0.00 because the fix landed, not because the fixture
+    // changed. The shapes that must NOT free are pinned in tests/string_passthrough.test.js - a local
+    // passed through, a global store, a captured parameter, a mixed arm and a call cycle.
+    argument_to_a_call: { blocks: 0, bytes: 0 },
     // The field store is the consumer-side todo: the 32 B is the returned buffer and the 16 B is the
     // struct block, which stops being freed once a field is assigned.
     struct_field_store: { blocks: 2, bytes: 48 },
