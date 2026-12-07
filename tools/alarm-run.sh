@@ -594,6 +594,23 @@ case "$launched" in
       say "camera: SIMULATED outcome from ALARM_CAM_FORCE_EVENT (test hook, not a device result): '$ev'"
     fi
     printf '%s\n' "$ev" | tee -a "$LOG"
+    # The program prints a note after the event that says which of the two failures it was - "came
+    # back with a cancel" against "never came back" - and the stage used to print only the event, so
+    # the note existed on the device and never reached the log a reader sees. Wait for it, briefly:
+    # it is printed immediately after the event line.
+    note=""
+    j=0
+    while [ "$j" -lt 6 ]; do
+      note=$(adb logcat -d -s ruu:I 2>/dev/null | grep -F 'alarmdemo camera_note=' | tail -1)
+      [ -n "$note" ] && break
+      sleep 1
+      j=$((j + 1))
+    done
+    if [ -n "$note" ]; then
+      printf '%s\n' "$note" | tee -a "$LOG"
+    else
+      say "camera: the program printed no camera_note line (the event alone does not say which failure this was)"
+    fi
     fc="-"
     case "$ev" in
       *"cam /"*)
