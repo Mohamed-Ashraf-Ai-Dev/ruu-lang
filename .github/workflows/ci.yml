@@ -3,7 +3,11 @@ name: CI
 on:
   push:
     branches: [main]
+  # `edited` is deliberately not in this list. It was implicit, so editing a PR body started a second
+  # full run on the same head, and that run cancelled the one already going (47835806421 cancelled by
+  # the run behind 47836017601). A body is documentation: it does not change what a run would measure.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       bench-bodies:
@@ -28,10 +32,17 @@ on:
 permissions:
   contents: read
 
-# A push that supersedes another push must not leave the old run grinding: cancel it.
+# The group carries the event kind, so an event can only ever reach a run of its own kind on its own
+# ref. One cancellation is right and the rest are not:
+#   * a schedule, a dispatch, a push or a tag run is cancelled by nothing. 47814477727 was a
+#     workflow_dispatch on main that a nightly schedule killed when it fired late on the same ref, and
+#     a cancelled run is not a zero and it is not a red, it is time spent to learn nothing.
+#   * a pull_request run is cancelled by a newer pull_request run on the same ref, and only by that.
+#     The head it measured is superseded, so finishing it is waste, and on 7 December a full test job
+#     took 46 minutes while runs queued behind runner capacity.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # One source of truth for the zig version: it appears in ZIG_URL, it is the version each job
@@ -1176,6 +1187,13 @@ jobs:
             exit 1
           fi
           echo "kvm is present and writable"
+
+      # The launch readiness check is decided by a parse of /proc/<pid>/stat, where the command name
+      # sits in parentheses and can hold spaces and parentheses of its own. That parse is checked
+      # here, against a name with both, before the emulator is asked to prove anything: a parse that
+      # reads the wrong field would make every launch look new, or none of them.
+      - name: The launch epoch parse reads starttime through a command name with a space
+        run: bash tools/device-epoch-selftest.sh
 
       # The device script builds one example on the runner and runs it, so the Ruu side of the
       # bridge is exercised by a real program and not only by the Java. That build needs the
