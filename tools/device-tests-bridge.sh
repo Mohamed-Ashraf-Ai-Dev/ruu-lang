@@ -161,7 +161,11 @@ fail() { # fail <what>
 unproven() { CHECKS=$((CHECKS+1)); UNPROVEN=$((UNPROVEN+1)); say "UNPROVEN  $*"; }
 # Not built yet, or blocked on something outside this file. A skip names the reason, because a red
 # run caused by work we have not done yet hides a real regression behind it.
-skip() { CHECKS=$((CHECKS+1)); SKIPS=$((SKIPS+1)); say "SKIP  $*"; }
+skip() { # skip <what>: a verdict with a named reason, and the first reason is kept for this stage
+  if [ "${SECTION_SKIPS:-0}" -eq 0 ]; then SECTION_SKIP_WHY=$1; fi
+  SECTION_SKIPS=$(( ${SECTION_SKIPS:-0} + 1 ))
+  CHECKS=$((CHECKS+1)); SKIPS=$((SKIPS+1)); say "SKIP  $*"
+}
 
 want() { # want <what> <substring> <got>
   # Three failures that read differently on purpose, because they send you to different places. "The
@@ -187,6 +191,10 @@ section() { # section <what>: the header, plus which window is in front before a
   # The verdict count when this stage starts, so a screenshot can require that the stage has already
   # said something about itself before the picture is allowed to count as evidence for it.
   SECTION_CHECKS=$CHECKS
+  # What this stage's verdicts were. A stage that skipped has no screen of its own to photograph, and
+  # shot() reads these to say so instead of asking a stage that never happened for evidence.
+  SECTION_SKIPS=0
+  SECTION_SKIP_WHY=""
   local fw; fw=$(focused_window)
   case "$fw" in
     ""|*"$PKG"*) ;;
@@ -202,6 +210,15 @@ shot() { # shot <name>
   # capture order.
   prev=$(ls "$OUT"/*.png 2>/dev/null | tail -1)
   "$ADB" exec-out screencap -p > "$file" 2>/dev/null || true
+  # A stage that skipped has no screen of its own: the SAF dialog carries no node labelled Save on
+  # this API level, so the save stage produced no evidence and a picture of whatever was on screen is
+  # context, not this stage's proof. Requiring that picture to differ from the last one asks a stage
+  # that never happened for evidence it cannot have. Run 47828693097 failed exactly that way, one
+  # stage after the skip that made it inevitable.
+  if [ "${SECTION_SKIPS:-0}" -gt 0 ]; then
+    skip "shot $1: this stage skipped (${SECTION_SKIP_WHY}), so this picture is context and not this stage's evidence"
+    return 0
+  fi
   # A screenshot identical to the one before it is evidence of nothing, and worse than no
   # screenshot because it looks like proof: run 47621934182's artifact had fourteen files, seven
   # distinct images, and five stages sharing one black frame. If the stage's own log line had not
@@ -233,6 +250,26 @@ shot_when() { # shot_when <name>
     fail "shot $name: the screen never changed after this stage's verdict, so the picture is the previous stage's and not this one's"
   fi
   shot "$name"
+}
+
+# shot_when_present <name> <what the screen must show> <predicate...>: the picture is taken when the
+# stage's own screen is actually in front, not after a fixed sleep. A sleep long enough to hide the
+# race is the same race with a worse failure mode: it either costs seconds on every stage or it fails
+# later, somewhere else, with a message about a duplicate image instead of the wait that expired. The
+# timeout names what it was waiting for, so a red says which screen never arrived.
+shot_when_present() { # shot_when_present <name> <what> <predicate...>
+  local name=$1 what=$2; shift 2
+  local i=0
+  while [ "$i" -lt 20 ]; do
+    if "$@" >/dev/null 2>&1; then
+      say "   $name: $what was in front after $i poll(s)"
+      shot "$name"
+      return 0
+    fi
+    sleep 0.5; i=$((i+1))
+  done
+  fail "shot $name: waited 10s for $what and it never appeared, so a picture now would be the previous stage's screen"
+  return 1
 }
 
 # A stage whose calls do not draw has no screen of its own: the work, camera, sensor, notify and
@@ -355,6 +392,36 @@ PY
 
 app_running() { "$ADB" shell pidof "$PKG" >/dev/null 2>&1; }
 
+# A launch token that cannot be forged by the instance that is on its way out. A pid alone is not
+# one: Android keeps a process it has just killed answerable for a moment, and pids are reused, so a
+# dying instance satisfies a pid check and is gone a moment later. Run 47844397692 lost `work` to
+# exactly that - `finish` closed the app, the next stage's start_app was answered by the dying pid,
+# and one second later the app answered a channel request while the check had already said "the app
+# did not start". /proc/<pid>/stat field 22 is the process start time in clock ticks, so
+# pid:starttime names one instance and only one, and a start_app can require a token it has not
+# seen before instead of a process that happens to exist.
+SEEN_EPOCHS=" "   # every pid:starttime this run has launched and accepted
+pid_epoch() { # the app's live process as "pid:starttime", or empty
+  # /proc/<pid>/stat field 2 is the command name wrapped in parentheses, and the name may itself
+  # contain spaces and parentheses, so the fields after it cannot be counted by splitting the whole
+  # line on whitespace: a process whose name holds a space shifts every later field by one. The line
+  # is split after the last ')' instead, which is the closing parenthesis of the command name, and
+  # starttime is field 22 of stat - the 20th field after that parenthesis.
+  local line pid start
+  line=$("$ADB" shell "p=\$(pidof '$PKG' 2>/dev/null); [ -n \"\$p\" ] && set -- \$p && cat /proc/\$1/stat 2>/dev/null" | tr -d '\r')
+  [ -n "$line" ] || return 0
+  set -- $(printf '%s\n' "$line" | awk '{ p=$1; s=$0; sub(/^.*\) /, "", s); n=split(s, a, " "); if (n >= 20) print p, a[20] }')
+  pid=${1:-}; start=${2:-}
+  [ -n "$pid" ] && [ -n "$start" ] && printf '%s:%s\n' "$pid" "$start"
+  return 0
+}
+launch_is_new() { # launch_is_new <epoch> <epoch before the launch>: 0 when it is an unseen instance
+  [ -n "$1" ] || return 1
+  [ "$1" = "$2" ] && return 1
+  case " $SEEN_EPOCHS " in *" $1 "*) return 1 ;; esac
+  return 0
+}
+
 # Which activity Android has in front, as "package/class" or empty. A check that asserts while a
 # system dialog or another app is on top is measuring that window, not ours: the app is alive, its
 # process is up, and every assertion after it is about the wrong screen.
@@ -372,6 +439,12 @@ top_activity() {
   "$ADB" shell dumpsys activity activities 2>/dev/null \
     | grep -m1 -E 'topResumedActivity|mResumedActivity' \
     | sed -E 's/.*ActivityRecord\{[^ ]+ [^ ]+ ([^ }]+).*/\1/' | tr -d '\r'
+}
+
+settings_in_front() { # settings_in_front: is the all-files access screen (or Settings) in front?
+  # The title differs by API level, so this looks for the package the screen belongs to.
+  "$ADB" shell dumpsys activity activities 2>/dev/null \
+    | grep -qi "MANAGE_APP_ALL_FILES_ACCESS_PERMISSION\|com.android.settings"
 }
 
 front_is_ours() { # front_is_ours: is our activity the one in front?
@@ -394,16 +467,6 @@ start_app() { # start_app [extra...]: an idle app, not program mode
   # there, having proved nothing about anything. "library" is the wrapper's own stage for loading
   # the library and running nothing, which is the idle app the service checks want.
   "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
-  # Clear the two channel files before the launch. The wrapper re-reads chan_req.txt at init and runs
-  # whatever it finds, so a request left there by an earlier lane - or by the program - is executed
-  # again by the fresh instance. Run 47630288756 lost the whole suite to exactly that: the app came
-  # back, re-ran a stale `rec` request left by the program, wedged its channel thread on the recording
-  # and never answered another request, and the trace showed chan_resp.txt frozen on that old answer
-  # while requests 103 to 116 timed out behind it. Clearing here is not a workaround for a harness
-  # problem: the wrapper's re-execution on init is a defect in its own right and is being fixed
-  # separately. This just stops a stale file from deciding what a lane tests.
-  put chan_req.txt ""
-  put chan_resp.txt ""
   # Clear the apps a previous lane left in front. The picker, Settings and Chrome's first-run wizard
   # each own a task that stays above ours, so the next lane's launch does not put our activity in
   # front and every assertion in it measures that window instead: run 47634655714 opened with
@@ -423,23 +486,41 @@ start_app() { # start_app [extra...]: an idle app, not program mode
   # wait gave up. A slow launch is not a launch that failed, so it gets one more try - but the number
   # of launches that needed it goes in the summary, because a launch that is slow every time is a
   # finding about the device, not a flake to retry away.
-  local attempt=0 i
+  local attempt=0 i ep before
   while [ "$attempt" -lt 2 ]; do
+    # Clear the two channel files here, immediately before the launch, and not earlier in the
+    # function: force-stopping the four apps below takes seconds, and a previous instance that is
+    # still dying can write chan_resp.txt in that window. The wrapper re-reads chan_req.txt at init
+    # and runs whatever it finds, so a request left by an earlier lane - or by the program - is
+    # executed again by the fresh instance. Run 47630288756 lost the whole suite to that: the app
+    # re-ran a stale `rec` request left by the program, wedged its channel thread on the recording
+    # and never answered another request, with chan_resp.txt frozen on that old answer while
+    # requests 103 to 116 timed out behind it. Clearing is not a workaround for a harness problem -
+    # the wrapper's re-execution on init is a defect in its own right and is being fixed separately
+    # - it just stops a stale file from deciding what a lane tests.
+    put chan_req.txt ""
+    put chan_resp.txt ""
+    before=$(pid_epoch)
     "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode library "$@" >/dev/null 2>&1
+    ep=""
     i=0
     while [ "$i" -lt 40 ]; do
-      app_running && break
-      sleep 0.25; i=$((i+1))
+      ep=$(pid_epoch)
+      launch_is_new "$ep" "$before" && break
+      ep=""; sleep 0.25; i=$((i+1))
     done
-    app_running && break
+    if [ -n "$ep" ]; then
+      SEEN_EPOCHS="$SEEN_EPOCHS $ep"
+      break
+    fi
     attempt=$((attempt+1))
     if [ "$attempt" -lt 2 ]; then
       SLOW_LAUNCHES=$((SLOW_LAUNCHES+1))
-      say "   note: launch attempt 1 expired at 10 s with no process for $PKG; force-stopping and starting it once more"
+      say "   note: launch attempt 1 expired at 10 s with no new process for $PKG (before: ${before:-none}); force-stopping and starting it once more"
       "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
     fi
   done
-  app_running || return 1
+  [ -n "$ep" ] || return 1
   # The process being alive is not the app being on screen: a dialog or another activity left over
   # from an earlier check can be in front, and every assertion after this one would measure it.
   local j=0
@@ -630,11 +711,11 @@ if want_check save_document; then
     fi
     "$ADB" shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
   fi
-  # Plain shot() for the same reason: this is the frame the save left behind, taken after the dialog
-  # is dismissed, and it is the only record of what the app showed once the flow ended. Nothing
-  # asserts on it, so there is no line for a gate to wait for. The compare against the previous file
-  # still applies.
-  shot save-done
+  # The frame the save left behind, taken once the app's own screen is back rather than after a fixed
+  # sleep: the dialog closing is what this stage's screen depends on, and how long the emulator takes
+  # is the emulator's business. Nothing asserts on this picture, and the stage above may have skipped,
+  # in which case shot() records that instead of comparing it to the previous file.
+  shot_when_present save-done "the app's own screen after the save flow" front_is_ours
 fi
 
 if want_check files_permission; then
@@ -659,23 +740,22 @@ if want_check files_permission; then
       ;;
     *) fail "files_permission: expected denied_permanently, got ($a)" ;;
   esac
-  sleep 2
-  # Plain shot() for the same reason as the dialog: the Settings screen is what the check below
-  # asserts on, so it has to be photographed while it is in front. The compare against the previous
-  # file still applies.
-  shot files-settings
   if [ "$files_route" -eq 1 ]; then
-  # The Settings screen for all-files access is what should be in front. Its title differs by API
-  # level, so the check looks for the package it belongs to rather than a title.
-  if "$ADB" shell dumpsys activity activities 2>/dev/null | grep -qi "MANAGE_APP_ALL_FILES_ACCESS_PERMISSION\|com.android.settings"; then
+  # The Settings screen for all-files access is this stage's evidence, so the picture waits for it
+  # instead of a fixed sleep: the predicate is the same test the assertion makes, polled until it
+  # holds or the wait expires naming what it waited for.
+  if shot_when_present files-settings "the Settings screen for all-files access" settings_in_front; then
     pass "files_permission: Settings opened instead of a dialog that never comes"
-  else
-    fail "files_permission: Settings did not open (screenshot $OUT/$(printf '%02d' "$SHOTS")-files-settings.png)"
   fi
   "$ADB" shell input keyevent KEYCODE_BACK >/dev/null 2>&1
   sleep 2
   if evt_has "perm files "; then pass "files_permission: the answer came back as a perm event"
   else fail "files_permission: no 'perm files' event after returning from Settings"; fi
+  else
+    # not_declared means there is no Settings route to open, so nothing on the display is this
+    # stage's evidence: the answer above is. A picture here would be the app's own screen, which
+    # proves nothing about files access.
+    unproven "shot files-settings: the answer was not_declared, so this stage opens no Settings screen and nothing on the display is its evidence"
   fi
 fi
 
