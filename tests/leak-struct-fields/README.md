@@ -347,3 +347,24 @@ and the first append doubles it. Freeing it would be a use-after-free, which is 
 `kept past the block` test in `tests/closure_capture.test.js` catches. closure_len is the same cell
 with a body that does not hand the string out, and it reaches zero: that is what proves the record is
 exact rather than "a captured string is never freed".
+## Caller-built struct with a Vec moved in (re-made 2026-12-07)
+
+The fifth fixture's shape is a callee returning the struct. This one has no callee at all: `main`
+builds a `Vec<uint32>` of 64 elements in its own frame, moves it into a struct literal, reads one
+scalar field, and lets the struct go out of scope. Fixture `vec_owned_local.ruu`. Measured on a6a4c10
+plus the uncommitted `compiler/ir/takes.js` move-marking change, host, llvm backend, same instrument
+and command as the table above (live-block counter, 2000 vs 4000 iterations):
+
+| fixture | what the field is | 2000 | 4000 | per iteration |
+| --- | --- | --- | --- | --- |
+| scalars.ruu | control, two int32 fields | 1 block / 4,096 B | 1 block / 4,096 B | 0.00 / 0.00 |
+| vec_owned_local.ruu | `Vec<uint32>` built by `main`, moved into a caller-built struct | 4,001 / 1,076,096 | 8,001 / 2,148,096 | 2.00 blocks / 536.00 B |
+
+536.00 B is the 24 B Vec header plus the 512 B payload for 64 `uint32`, so the caller-built shape
+leaks the same per-iteration amount as `vec_path.ruu`. Ownership does not change the number: nothing
+frees a Vec field on scope exit either way, so the byte count still cannot tell the two apart.
+
+The move-marking change named above is not in this tree: the row records a measurement taken with it
+applied, and it is here as a record of the shape, not as a passing test. The fixture is checked in so
+the shape is reproducible; it is not yet wired into `tests/leak_struct_fields.test.js`.
+
