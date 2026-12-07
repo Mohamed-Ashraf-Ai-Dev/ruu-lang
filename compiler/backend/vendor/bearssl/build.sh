@@ -1,18 +1,57 @@
 #!/bin/sh
 # Builds libbearssl-<target>.a from the vendored BearSSL 0.6 sources.
-# usage: build.sh <zig> <target-triple> <out.a>   e.g. build.sh "$RUU_ZIG" aarch64-linux-android libbearssl-android.a
-#   the two Android ABIs are aarch64-linux-android -> libbearssl-android.a and
-#   x86_64-linux-android -> libbearssl-android-x86_64.a (one archive per ABI; the
-#   compiler never links an arm64 archive into an x86_64 library)
-# rand/sysrng.c is excluded: entropy comes from ruu_rt.c's getrandom shim.
+#
+#   build.sh
+#     The archives a checkout of this repository can use, into this directory:
+#     libbearssl-host.a (x86_64-linux-gnu, this machine), libbearssl-android-arm64.a
+#     (aarch64-linux-android) and libbearssl-android-x86_64.a (x86_64-linux-android).
+#     RUU_VENDOR_HOST_ONLY=1 skips the host one, the same switch sqlite's build.sh reads.
+#   build.sh <zig> <target-triple> <out.a>
+#     One archive for one target, into <out.a>: e.g.
+#     build.sh "$RUU_ZIG" x86_64-windows-gnu libbearssl-x86_64-windows.a
+#
+# The two Android ABIs are one archive each, named for the ABI, because the compiler looks for
+# libbearssl-android-arm64.a on arm64 and libbearssl-android-x86_64.a on x86_64 and never links an
+# arm64 archive into an x86_64 library. The bare `android` name still works for arm64 - every
+# archive built before x86_64 existed carries it - but nothing here writes that name any more: two
+# files called "the android one" is how an arm64 object ends up in an x86_64 library.
+#
+# The Android archives are built freestanding against shim/, which declares the few libc symbols
+# BearSSL needs by hand (zig ships no bionic headers); the device's libc.so resolves them at load,
+# the same trick the runtime in llvm.js uses. rand/sysrng.c is excluded: entropy comes from
+# ruu_rt.c's getrandom shim.
 set -e
-ZIG=$1; TARGET=$2; OUT=$3
 DIR=$(cd "$(dirname "$0")" && pwd)
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-for f in "$DIR"/src/*/*.c; do
-  case "$f" in */rand/sysrng.c) continue;; esac
-  "$ZIG" cc -target "$TARGET" -ffreestanding -fPIC -O2 -ffunction-sections -fdata-sections \
-    -I"$DIR/inc" -I"$DIR/src" -I"$DIR/shim" -c "$f" -o "$TMP/$(basename "$f" .c).o"
-done
-"$ZIG" ar rcs "$OUT" "$TMP"/*.o
+
+one() { # <zig> <target-triple> <out.a>
+  z=$1; target=$2; out=$3
+  obj="$TMP/$target"
+  mkdir -p "$obj"
+  for f in "$DIR"/src/*/*.c; do
+    case "$f" in */rand/sysrng.c) continue;; esac
+    "$z" cc -target "$target" -ffreestanding -fPIC -O2 -ffunction-sections -fdata-sections \
+      -I"$DIR/inc" -I"$DIR/src" -I"$DIR/shim" -c "$f" -o "$obj/$(basename "$f" .c).o"
+  done
+  # rm first: `ar rcs` replaces members by name and keeps any it was not given, so an archive left
+  # over from an older source list would keep objects this build no longer has.
+  rm -f "$out"
+  "$z" ar rcs "$out" "$obj"/*.o
+  echo "built $out"
+}
+
+if [ $# -eq 0 ]; then
+  Z=${RUU_ZIG:-zig}
+  if [ -z "$RUU_VENDOR_HOST_ONLY" ]; then
+    one "$Z" x86_64-linux-gnu "$DIR/libbearssl-host.a"
+  fi
+  one "$Z" aarch64-linux-android "$DIR/libbearssl-android-arm64.a"
+  one "$Z" x86_64-linux-android "$DIR/libbearssl-android-x86_64.a"
+  exit 0
+fi
+if [ $# -ne 3 ]; then
+  echo "usage: build.sh [<zig> <target-triple> <out.a>]" >&2
+  exit 2
+fi
+one "$1" "$2" "$3"
