@@ -39,6 +39,10 @@ const source = `fn grow(x: string) -> string {
   return t;
 }
 
+fn keep(v: string) -> string {
+  return v;
+}
+
 fn main() {
   var accA: int64 = 0;
   var bad: int64 = 0;
@@ -65,6 +69,26 @@ fn main() {
     if cap() != "12z" { bad += 1; }
     j += 1;
   }
+  var accC: int64 = 0;
+  var m: int64 = 0;
+  while m < 10000 {
+    var d: string = to_string(12);
+    d = d + "x";
+    let after: string = d;
+    let kept: string = keep(d);
+    accC = accC + (len(d) as int64) + (len(after) as int64) + (len(kept) as int64);
+    if d != "12x" { bad += 1; }
+    if after != "12x" { bad += 1; }
+    if kept != "12x" { bad += 1; }
+    m += 1;
+  }
+  var tail: string = "";
+  {
+    var e: string = to_string(5);
+    e = e + "z";
+    tail = e;
+  }
+  if tail != "5z" { bad += 1; }
   var r: string = to_string(12);
   r = r + "x";
   r = to_string(99);
@@ -79,6 +103,7 @@ fn main() {
   if cap2() != "7z" { bad += 1; }
   print("accA " + to_string(accA));
   print("accB " + to_string(accB));
+  print("accC " + to_string(accC));
   print("bad " + to_string(bad));
   print("r " + r);
   print("t " + t);
@@ -87,10 +112,14 @@ fn main() {
 }`;
 
 // accA: 100,000 appends, len("12x") + len("12xy") = 7 each. accB: 10,000 of 3 + 2 + 3 = 8 each.
+// accC: 10,000 of 3 + 3 + 3 = 9 each - the read-after-append shapes, which are the ones that start
+// freeing once len stops counting as a read that hands the buffer out. A snapshot taken after the
+// append, a function that returns the same pointer, and a value that leaves its block through an
+// assignment all have to read back.
 // The closure reads the live value, not the value at capture time: a capture is by reference, which
 // is why cap() is "12z" after the append and cap2() is "7z" - a snapshot (snap, snap2) is the one
 // that keeps the old value.
-const want = 'accA 700000\naccB 80000\nbad 0\nr 99y\nt 7z\nsnap 7\ncap 7z\n';
+const want = 'accA 700000\naccB 80000\naccC 90000\nbad 0\nr 99y\nt 7z\nsnap 7\ncap 7z\n';
 
 for (const backend of ['interp', 'js', 'llvm', 'wasm']) {
   test(`an appended string reads back after the cell is re-pointed on ${backend}`, { timeout: 600000 }, () => {
