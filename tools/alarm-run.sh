@@ -448,9 +448,12 @@ cam_media() {
   local out
   out=$(adb shell content query --uri content://media/external/images/media --projection _id 2>&1 | tr -d '\r')
   case "$out" in
-    "")              printf '%s' "0" ;;
-    *"_id="*)        printf '%s' "$(printf '%s\n' "$out" | grep -c '_id=')" ;;
-    *)               printf '%s' "error:$(printf '%s' "$out" | head -1 | cut -c1-60)" ;;
+    "")                 printf '%s' "0" ;;
+    # `content query` says "No result found." for a table with no matching rows. That is an empty
+    # table, not a failure, and calling it an error would be the same defect in the other direction.
+    *"No result found"*) printf '%s' "0" ;;
+    *"_id="*)           printf '%s' "$(printf '%s\n' "$out" | grep -c '_id=')" ;;
+    *)                  printf '%s' "error:$(printf '%s' "$out" | head -1 | cut -c1-60)" ;;
   esac
 }
 
@@ -543,7 +546,14 @@ case "$launched" in
     case "$act" in
       *"$PKG"*|"") fail "the camera call said launched=true but no camera window came to the front within 20 s (resumed activity: '$act')" ;;
     esac
-    say "camera: the camera app is in front: $act"
+    case "$act" in
+      *[Ll]auncher*)
+        # On an image with no camera device the capture call still says launched=true, the camera app
+        # starts and finishes, and what is actually in front is the launcher. Saying "the camera app is
+        # in front" there is a false statement about the device in the line a reader would quote.
+        say "camera: no camera window came to the front; the resumed activity is the launcher: $act" ;;
+      *) say "camera: the camera app is in front: $act" ;;
+    esac
     sleep 2
     cam_before=$(cam_state before)
     cam_shutter
