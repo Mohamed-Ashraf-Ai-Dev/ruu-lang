@@ -29,6 +29,21 @@ on:
   schedule:
     - cron: '0 3 * * *'
 
+# Tag gate: a tag push runs the whole gate; a push to a branch does not.
+#
+# The eight jobs below that carry a `github.event_name` condition were gated on dispatch and schedule
+# because a push to a branch must stay cheap. A tag push is a `push` event too, so before this note
+# existed a release tag ran none of them: v1.0.0's own tag-push run (47735244015) skipped test, both
+# conformance lanes, the std differential, the fuzz suite, the site suite and the physics bench, and
+# completed with those jobs skipped. The tree that produced the tag was verified only because a
+# dispatch happened to run on the same commit twenty minutes earlier (47726834909). That is luck, not
+# a gate, and it would have been luck again on the next tag.
+#
+# So the distinction is tag versus branch, not dispatch versus push. Each gated job also runs when the
+# ref is a tag and still does not run on a push to a branch. tests/ci_tag_gate.test.js reads this file
+# and evaluates every one of those conditions for both refs, so deleting a tag clause turns that test
+# red rather than quietly returning the repository to a gate a release event cannot satisfy.
+
 permissions:
   contents: read
 
@@ -245,7 +260,7 @@ jobs:
   # it as full coverage.
   std-differential:
     name: std differential ${{ matrix.slice }} of ${{ strategy.job-total }}
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -295,7 +310,8 @@ jobs:
     # successful. test:rest is the only lane that runs tests/shape_split.test.js, tests/arabic_hb.test.js
     # and the rest of the suite at all, so a green PR said nothing about them. The emulator, fuzz,
     # physics, site and conformance-native rows stay dispatch-only; this one does not, because it is
-    # what "the suite passed" means.
+    # what "the suite passed" means. It needs no tag clause either: with no gate it runs on a tag
+    # push like every other event.
     runs-on: ubuntu-latest
     # This job carries one lane of the suite. On v50 the rest lane alone took 52 minutes,
     # and the cap was set to 100 on that number. At e4e554af the job was still inside "Test
@@ -895,7 +911,7 @@ jobs:
 
   conformance:
     name: conformance (node 22)
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -1015,7 +1031,7 @@ jobs:
   # and blocking, because a suite nobody runs is not a suite.
   site:
     name: site (node 22)
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -1063,7 +1079,7 @@ jobs:
   # time goes in the summary so the cost of keeping it is visible.
   native:
     name: conformance (native lane)
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1136,7 +1152,7 @@ jobs:
   # disabled the first time it flakes. It fails the run on any new finding rather than reporting.
   fuzz:
     name: fuzz (grammar + differential)
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -1478,7 +1494,7 @@ jobs:
     # own. A device verdict that any single example can veto is not a device verdict.
     # The release branch and a manual dispatch, as agreed: a device run pays for an emulator boot,
     # so it does not gate every push or pull request.
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -1764,7 +1780,7 @@ jobs:
   # runs only when the commit message carries [bench], because it is a measurement, not a gate.
   physics-bench:
     name: physics bench
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || contains(github.event.head_commit.message || '', '[bench]')
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || contains(github.event.head_commit.message || '', '[bench]') || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
