@@ -271,3 +271,35 @@ Both are a matcher reading a line and calling it a fact. Answering "does this bo
 needs the return type parsed, a declaration told apart from a store, and the callees followed - which
 is why a generated register of all 304 string-taking functions is not in this record, and why the
 verdicts that are here each quote the body they came from.
+
+## The closure owns its capture cell
+
+A captured local is heap-promoted: its storage is an 8-byte cell on the heap, the frame's local is a
+reference to that cell, and the closure object holds the pointer to it. That is why a closure can
+outlive the frame that built it. It is also why the cell belongs to the closure and not to the frame:
+dropping the closure frees the cell, and the frame must never free it, or a closure called after its
+defining function returns reads freed memory.
+
+The change makes the drop free the cell for every capture in the block, including when the captured
+local is assigned after the closure was built - an assignment changes what the cell holds, not who
+owns the cell. Before it, a captured local that was assigned after the closure was built dropped out of
+the free list entirely and the cell leaked. What the cell holds is a separate question and is not
+answered by this: the cell has no record of whether anything else holds the string inside it, so the
+string and the append that replaces it still leak, and the row says so.
+
+Measured, host, llvm backend, live-block counter, 2,000 vs 4,000 iterations (the fixture's own counts),
+same instrument and command as every other number here:
+
+| shape | before | after |
+| --- | --- | --- |
+| closure_cell.ruu: closure built and dropped in a loop, the captured local assigned after it | 3.00 blocks / 15.00 B | 2.00 blocks / 7.00 B |
+
+The same 3.00 / 15.00 measures at the branch base 34470ab, so the defect predates the branch. The two
+blocks that remain are the string the cell was given (3 B) and the append that replaced it (4 B).
+
+The other side of the change is the one that can crash, and it has its own file:
+`tests/closure_capture.test.js` runs a closure returned from a function and called by the caller after
+the frame is gone, a closure stored in a struct field and called through the field, a closure replaced
+by a later binding, and a closure built and dropped in a loop that reads the cell after the local was
+reassigned - on interp, js, llvm and wasm. All four green. With the change reverted the closure_cell row
+measures 3.00 blocks / 15.00 B and the leak test is red.
