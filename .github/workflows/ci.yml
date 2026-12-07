@@ -3,6 +3,12 @@ name: CI
 on:
   push:
     branches: [main]
+    # A tag push is a push event too, and a workflow with branches and no tags is not triggered by a
+    # tag ref at all. The eight jobs below carry a clause that admits a tag and none of them could
+    # ever run on one: v1.0.0's tag push started only Release and the PhysLab APK workflow, and no CI
+    # run in this repository has ever had a tag ref. tests/ci_tag_trigger.test.js reads this block and
+    # fails if the tag trigger goes missing, which is the half tests/ci_tag_gate.test.js cannot see.
+    tags: ['v*']
   # `edited` is deliberately not in this list. It was implicit, so editing a PR body started a second
   # full run on the same head, and that run cancelled the one already going (47835806421 cancelled by
   # the run behind 47836017601). A body is documentation: it does not change what a run would measure.
