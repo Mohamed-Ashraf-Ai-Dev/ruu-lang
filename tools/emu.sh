@@ -686,7 +686,9 @@ startup_pair() { # startup_pair <apkA> <pkgA> <apkB> <pkgB>
     fi
   done
   # One throwaway launch each: the first start after an install reads the APK and the native library
-  # from a cold page cache, and reporting that as the cold start would be reporting the install.
+  # from a cold page cache, and reporting that as the cold start would be reporting the install. It is
+  # logged, because a method a reader cannot see in the artifact is a method they cannot check.
+  echo "warmup: one throwaway launch of each app after the install, before the cold rounds" | tee -a "$SHOTS/startup.txt"
   for pair in "$a_apk:$a_pkg" "$b_apk:$b_pkg"; do
     adb shell am force-stop "${pair##*:}" >/dev/null 2>&1
     adb shell am start -W -n "${pair##*:}/dev.ruu.app0.MainActivity" >/dev/null 2>&1
@@ -740,11 +742,11 @@ startup_stats() { # startup_stats <label> <sha> <cold list> <warm list>
   {
     echo "startup on this emulator: cold min ${cmin} ms, warm min ${wmin} ms, apk sha256 $sha"
     if [ "$cmin" -gt 0 ] 2>/dev/null; then
-      cspread=$(( (cmax - cmin) * 100 / cmin ))
+      cspread=$(awk -v lo="$cmin" -v hi="$cmax" 'BEGIN { printf "%.1f", (hi - lo) * 100 / lo }')
       echo "cold $label: min ${cmin} ms median ${cmed} ms max ${cmax} ms, spread ${cspread}% of the minimum"
     fi
     if [ "$wmin" -gt 0 ] 2>/dev/null; then
-      wspread=$(( (wmax - wmin) * 100 / wmin ))
+      wspread=$(awk -v lo="$wmin" -v hi="$wmax" 'BEGIN { printf "%.1f", (hi - lo) * 100 / lo }')
       echo "warm $label: min ${wmin} ms median ${wmed} ms max ${wmax} ms, spread ${wspread}% of the minimum"
     fi
   } | tee -a "$SHOTS/startup.txt"
