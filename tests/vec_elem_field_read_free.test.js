@@ -75,14 +75,5 @@ test('a Vec of scalars read in a loop is unchanged: it has no element blocks to 
 
 // The string-field element moved out of this file with the commit that gave it the element walk:
 // tests/vec_string_field_elem_free.test.js asserts its answer now.
-test('an element with a nested struct field keeps the conservative free when the field is bound', () => {
-  const HEAD = 'struct In { a: int64 }\nstruct P { inner: In, a: int64 }\n';
-  const PUSH = '  v.push(P { inner: In { a: 7 }, a: 1 });\n  v.push(P { inner: In { a: 8 }, a: 2 });\n';
-  const noRead = build(`${HEAD}fn main() {\n  var v: Vec<P> = Vec::new();\n${PUSH}  print("len={v.len()}");\n}\n`);
-  assert.equal(noRead.status, 0, noRead.stderr);
-  assert.equal(noRead.elemFields, 1, 'the element-fields walk is right when nothing binds a field');
-  const bound = build(`${HEAD}fn main() {\n  var v: Vec<P> = Vec::new();\n${PUSH}  let x = v[0].inner;\n  print("x={x.a}");\n}\n`);
-  assert.equal(bound.status, 0, bound.stderr);
-  assert.equal(bound.elemFields, 0, 'binding the nested struct must not be relaxed into a double free');
-  assert.equal(bound.shallow, 1);
-});
+// The nested-struct element moved out of this file with the commit that gave it the element-fields
+// walk back: tests/vec_nested_field_read_free.test.js asserts its answer now.
