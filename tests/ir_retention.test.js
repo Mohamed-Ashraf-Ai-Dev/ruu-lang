@@ -70,9 +70,15 @@ test('without RUU_KEEP_IR a failed build keeps nothing', { timeout: 600000 }, ()
   const env = { ...process.env };
   delete env.RUU_KEEP_IR;
   writeFileSync(join(d, 'main.ruu'), SOURCE);
+  // The toolchain has to be the fake one written here. Pointing RUU_ZIG at a path that does not exist
+  // made the build fail with "backend 'llvm' is not available here" and this test passed without ever
+  // reaching the IR compile - a hollow green of exactly the shape this suite exists to catch.
   const r2 = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', join(d, 'main.ruu'), '--backend=llvm', `--out=${join(d, 'out')}`],
-    { encoding: 'utf8', timeout: 300000, env: { ...env, RUU_ZIG: join(d, 'zig') } });
+    { encoding: 'utf8', timeout: 300000, env: { ...env, RUU_ZIG: fakeZig(d) } });
   assert.equal(r2.status, 1, `the build should fail: ${r2.stdout}${r2.stderr}`);
+  // The failure has to be the IR compile, not a missing toolchain: otherwise this test measures nothing.
+  assert.match(r2.stderr, /failed: zig cc exited 1/, `the failure should be the IR compile, not a toolchain problem: ${r2.stderr}`);
+  assert.doesNotMatch(r2.stderr, /not available here/, `the toolchain went missing and this test measured nothing: ${r2.stderr}`);
   assert.doesNotMatch(r2.stderr, /RUU_KEEP_IR/, 'a build with no RUU_KEEP_IR must not talk about it');
   assert.ok(!existsSync(join(d, 'kept')), 'nothing should have been kept');
 });
