@@ -35,10 +35,12 @@ What is proven is proven inside the built `.so`, not on a phone. `tests/android_
 an app that calls `net::https_get` and reads `lib/<abi>/libprogram.so` for both ABIs out of the APK:
 the P-256 group order and base point, and the ecdsa-with-SHA256 and sha256WithRSA OIDs, all read out
 of the vendored sources rather than copied into the test; no BearSSL symbol left undefined in either
-`.so`; and the same app without TLS carrying none of it. Measured 2026-12-07: 4,578,620 bytes for the
-arm64 archive and 4,490,756 for x86_64, 275 objects each, every object of the ABI its archive is
-named for; 750,920 bytes of arm64 `.so` and 806,336 of x86_64 for the https app, against 606,920 and
-628,064 for the same app without TLS. What is not proven: a handshake. No TLS request has been made
+`.so`; and the same app without TLS carrying none of it. Measured 2026-12-07: 275 objects in each
+archive, every object of the ABI its archive is named for, and the https app's `.so` about a quarter
+larger than the same app's without TLS in both ABIs. No byte count is quoted here on purpose: zig
+writes `.debug_line` and `.debug_str` carrying the source path, so the same sources built in a
+different directory produce a different size, and the test therefore asserts a floor and an object
+count, never an exact size. What is not proven: a handshake. No TLS request has been made
 from a phone by these tools, and the device record above does not say whether its https request went
 through `net::` or `android::http_get`. wss and the `tcp_*`/`ws_*` sockets have no device result yet.
 
