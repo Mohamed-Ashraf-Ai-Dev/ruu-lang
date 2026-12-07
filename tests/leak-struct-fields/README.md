@@ -112,3 +112,33 @@ program that appends, hands the buffer somewhere, and reads it back, so a free o
 up as a wrong answer or a crash rather than as a clean zero. Do not re-propose the flat block without
 that test, and do not read the 32 B as an unfixed oversight - it is a fix that was tried and taken
 out, and the commit history says so.
+
+## Which append paths still leak (32c3841)
+
+The change is a free, so the record states the guard rather than "a free was added". The emitter calls
+`ruu_rt_append_local_take` only for a local whose own value is fresh, has not been read, and is not
+captured, and inside the runtime the free sits in the copy branch under `if (s->data != before)`: when
+the cell already holds the value nothing is copied and nothing is freed, so a second append on the
+same cell cannot free the buffer the first one built. That last clause is the failure 8242871 had.
+
+Shapes measured on 32c3841, host, llvm backend, live-block counter, 20,000 vs 40,000 iterations, the
+same command as every other number here. Init is inside the loop unless the row says otherwise:
+
+| shape | per iteration | take path |
+| --- | --- | --- |
+| `var s: string = to_string(12); s = s + "x";` (append_init.ruu) | 1.00 block / 32.00 B | yes |
+| the append inside a branch, `if i >= 0 { s = s + "x"; }` | 1.00 / 32.00 | yes |
+| `s += "x"` | 1.00 / 32.00 | yes |
+| `s = s + "x" + "y"` | 1.00 / 32.00 | yes, first append of the chain only |
+| read first (`acc += len(s)`), then append | 2.00 / 35.00 | no |
+| captured by a closure, then append | 3.00 / 15.00 | no |
+| init outside the loop, append inside | no per-iteration leak: 2 blocks at both counts, 36,864 -> 69,632 B, one buffer growing a char at a time | yes, on the first append |
+
+The read-first row still shows the 3 B, and it is the veto rather than a miss in the take condition: a
+read of the local calls `ruu_rt_share_local`, because a read can hand the buffer to a snapshot, and
+this pass cannot tell `len(s)` from `let snap = s`. The block stays alive, which is the safe
+direction. The captured row's third block per iteration is the closure's environment, not the string.
+
+So the defect the todo names is fixed for the unread case and still open for the read-first case. It
+stays open on the todo with that shape named, rather than being closed as fixed or filed as a
+limitation.
