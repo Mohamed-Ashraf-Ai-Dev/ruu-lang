@@ -367,6 +367,18 @@ function onlyVecSafe(name, nodes, allowReturn = false, g = null) {
         for (const a of n.args ?? []) if (!(a && a.type === 'Borrow' && isV(a.operand))) walk(a);
         return;
       }
+      // `f(w)` passing the Vec by value: the call site copies it (or moves it when the binding's last
+      // use is the call), so the callee writes through its own block. That only gives the local's own
+      // block back when the callee is a passthrough - it returns the parameter unchanged and never
+      // frees it - so any other by-value mention still vetoes the free.
+      let byVal = 0, byValOk = 0;
+      (n.args ?? []).forEach((a, i) => { if (a && isV(a)) { byVal++; if (passthroughArg(g, n, i)) byValOk++; } });
+      if (byVal) {
+        if (byValOk !== byVal) { ok = false; return; }
+        mentions += byVal; allowed += byVal;
+        for (const a of n.args ?? []) if (!isV(a)) walk(a);
+        return;
+      }
     }
     // A field NAME is not a mention of a local that happens to share it. `p.xs` reads p; it does not
     // touch a local called xs. Counting the name here refused every local whose name matched a field
@@ -1513,10 +1525,22 @@ function passthroughParamReturn(g, fnDecl) {
     if (idx === -1) { idx = i; name = pn; } else if (idx !== i) return null;
   }
   const pty = sig.params?.[idx]?.ty;
-  if (!pty || pty.k !== 'named' || pty.kind !== 'struct') return null;
+  if (!pty) return null;
+  // Each aggregate keeps its own free emitter on the caller's side: a struct block is ruu_rt_free plus
+  // its field blocks, a Vec is vec_free over the header and its buffer. Only a Vec of scalars is taken
+  // here, because that is the shape whose whole value is one vec_free; a Vec of aggregates would need
+  // the deep emitter and a proof this rule does not carry.
+  let kind = null;
+  if (pty.k === 'named' && pty.kind === 'struct') kind = 'struct';
+  else if (isVecTy(pty)) {
+    const el = g.vecElemOf(pty);
+    if (!el || !VEC_ELEM_SCALARS.has(typeName(el))) return null;
+    kind = 'vec';
+  }
+  if (!kind) return null;
   if (sig.dropStructParams && sig.dropStructParams.has(idx)) return null;
   if (!paramOnlyRead(g, fnDecl, name)) return null;
-  return { index: idx, tyName: pty.name };
+  return { index: idx, kind, tyName: pty.name };
 }
 
 // The parameter may be read through a field or an index and returned, and nothing else. A borrow
@@ -5663,29 +5687,40 @@ class FnGen {
         // back, so the binding owns it exactly as it would own a literal. freshStructReturn cannot
         // see that shape (its local proof needs a Let in the callee body, and a parameter has none).
         const pt = proof ? null : passthroughParamReturn(this.g, callee);
-        const proofTy = proof ? proof.tyName : (pt ? pt.tyName : undefined);
         const scope2 = tail ? [rest, tail] : rest;
-        // The same guard as the StructLit site two rules above: a fresh block is freeable when
-        // only its fields are read, it is passed by value to a callee that drops that parameter,
-        // or it is borrowed by a callee that provably keeps nothing.
-        const bc2 = (cn, i) => borrowClearedAt(this.g, cn, i);
-        FIELD_VETO = null;
-        const okReads = onlyFieldReadsOrDroppedArg(this.g, st.name, scope2, bc2, proofTy);
-        const movedF = movedFieldLocal(this.g, this.curFn, st.name);
-        const takeFree = (!!proof || !!pt) && !movedF && okReads;
-        if (FIELD_DBG) FIELD_DBG(this.curFn?.name ?? '?', st.name, proof ? proof.tyName : '-', 'free=' + takeFree,
-          'veto=' + (takeFree ? 'none' : (!proof ? 'no-fresh-return' : (movedF ? 'field-moved' : (FIELD_VETO ?? 'field-reads')))));
-        if (takeFree) {
-          st.freeStructAtEnd = true;
-          st.freeStructBorrowCleared = true;
-          // The proof's literal fields when every return was a literal; otherwise the struct
-          // definition's, which the returned-local proof has already shown are all owned.
-          st.freeStructFields = proof && proof.litFields
-            ? ownedStructFieldFrees(this.g, proof.tyName, proof.litFields, st.name, scope2, bc2, true)
-            : ownedStructFieldFreesFromType(this.g, proofTy, st.name, scope2, bc2);
-          // Every borrow of this local was just proven non-retaining, so the exit-free emitters'
-          // borrowedLocals skip no longer applies to it.
-          this.borrowedLocals?.delete(st.name);
+        // A Vec is deliberately NOT freed from here. The binding that owns a Vec's block is the
+        // binding that CLONED it, and the Vec rules (isScalarVecAliasRead and the passthrough
+        // argument proof below) already free that one. `let t = keepv(w)` aliases w's block - the
+        // callee hands the caller's own pointer back, so nothing clones at the Let - and a free
+        // registered on t as well would be a second free of the same block. Measured: with both
+        // paths armed the emitter picked one and the run stayed clean, but that is an emitter
+        // detail, not a proof, so the second path is not armed at all.
+        if (pt && pt.kind === 'vec') {
+          // nothing to do; see above.
+        } else {
+          const proofTy = proof ? proof.tyName : (pt ? pt.tyName : undefined);
+          // The same guard as the StructLit site two rules above: a fresh block is freeable when
+          // only its fields are read, it is passed by value to a callee that drops that parameter,
+          // or it is borrowed by a callee that provably keeps nothing.
+          const bc2 = (cn, i) => borrowClearedAt(this.g, cn, i);
+          FIELD_VETO = null;
+          const okReads = onlyFieldReadsOrDroppedArg(this.g, st.name, scope2, bc2, proofTy);
+          const movedF = movedFieldLocal(this.g, this.curFn, st.name);
+          const takeFree = (!!proof || !!pt) && !movedF && okReads;
+          if (FIELD_DBG) FIELD_DBG(this.curFn?.name ?? '?', st.name, proof ? proof.tyName : '-', 'free=' + takeFree,
+            'veto=' + (takeFree ? 'none' : (!proof ? 'no-fresh-return' : (movedF ? 'field-moved' : (FIELD_VETO ?? 'field-reads')))));
+          if (takeFree) {
+            st.freeStructAtEnd = true;
+            st.freeStructBorrowCleared = true;
+            // The proof's literal fields when every return was a literal; otherwise the struct
+            // definition's, which the returned-local proof has already shown are all owned.
+            st.freeStructFields = proof && proof.litFields
+              ? ownedStructFieldFrees(this.g, proof.tyName, proof.litFields, st.name, scope2, bc2, true)
+              : ownedStructFieldFreesFromType(this.g, proofTy, st.name, scope2, bc2);
+            // Every borrow of this local was just proven non-retaining, so the exit-free emitters'
+            // borrowedLocals skip no longer applies to it.
+            this.borrowedLocals?.delete(st.name);
+          }
         }
       }
       // A closure need not be the initializer itself: `let f = { var s = ...; move || s }` binds a block
