@@ -446,6 +446,10 @@ class Checker {
             return;
           }
           case 'OptionalType': go(t.inner); return;
+          // A dynamic type carries a trait name and nothing nested - `dyn Show` is one identifier -
+          // so there is nothing inside it for this walk to reach, and returning here is complete
+          // rather than a skip. If dyn types ever grow nested contents, this case has to walk them.
+          case 'DynType': return;
           case 'RefType': go(t.inner); return;
           case 'ArrayType': go(t.elem); return;
           case 'TupleType': (t.elems ?? []).forEach(go); return;
