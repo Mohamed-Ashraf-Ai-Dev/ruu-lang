@@ -680,6 +680,7 @@ try {
     if (!appFile) { console.error('usage: ruu build android <app.ruu|project.zip> --package=<pkg> [--name=<label>] [--icon=<icon.png>] [--permission=<p> ...] [--type=debug-apk|release-apk|release-aab] [--keystore=<path>] [--key-alias=<a>] [--keystore-pass-file=<path>] [--no-fullscreen] [--report-gate] [--full-bleed] [--version-code=N] [--version-name=S] [--net-allow=host,...] [--links=scheme://host,...] [--queries=pkg,...] [--allow-backup|--no-allow-backup] [--large-heap] [--soft-input=<mode>] [--link=<lib>] [--out=<dir>]'); process.exit(2); }
     if (appFile.endsWith('.zip')) {
       const { buildProjectZip } = await import('../compiler/backend/apk/project.js');
+      const { builtLine } = await import('../compiler/backend/apk/build_android.js');
       try {
         const r = await buildProjectZip({
           zipPath: appFile, type: flagValue('--type'), outDir: flagValue('--out') ?? 'build',
@@ -691,12 +692,13 @@ try {
         // writeSync, not console.log: process.exit() does not wait for a piped stdout to flush, so
         // the two lines that name the artifact - the whole point of a build - were the first to be
         // lost when the command ran with its output captured. A build that writes an APK and does
-        // not say where is an answer nobody can use.
-        writeSync(1, `apk built: ${r.outPath}\nsha256 ${r.sha256}\n`);
+        // not say where is an answer nobody can use. The word comes from builtLine, so a bundle says
+        // aab: a --type=release-aab build used to announce "apk built: <path>.aab".
+        writeSync(1, builtLine(r));
         await exitAfterDrain(0);
       } catch (e) { console.error(`ruu build android: ${e.message}`); process.exit(1); }
     }
-    const { buildAndroid } = await import('../compiler/backend/apk/build_android.js');
+    const { buildAndroid, builtLine } = await import('../compiler/backend/apk/build_android.js');
     let perms = argv.filter((a) => a.startsWith('--permission=')).map((a) => a.slice(13));
     try {
       // A ruu.json beside the entry file is the app's manifest; a flag on the command line wins over it.
@@ -732,8 +734,9 @@ try {
         splash: bm?.splash ? { color: bm.splash.color, iconPath: bm.splash.icon ? join(bdir, bm.splash.icon) : null } : null,
         compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed') || !!bm?.fullBleed, log: (m) => console.log(m),
       }));
-      // See the note above: a synchronous write before exit, or the lines are lost to the pipe.
-      writeSync(1, `apk built: ${r.outPath}\nsha256 ${r.sha256}\n`);
+      // See the note above: a synchronous write before exit, or the lines are lost to the pipe, and
+      // the word is builtLine's so an AAB is called an AAB.
+      writeSync(1, builtLine(r));
       await exitAfterDrain(0);
     } catch (e) { console.error(`ruu build android: ${e.message}`); process.exit(1); }
   }
