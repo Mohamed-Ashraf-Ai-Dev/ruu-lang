@@ -186,6 +186,10 @@ const rangeOf = (t) => {
   return rangeCache.get(t.name);
 };
 
+// The expression kinds the interpreter dispatches. A kind in neither this set nor the cases below
+// stops the compiler instead of being skipped.
+const INTERP_EXPR_KINDS = new Set(['ArrayLit', 'Assign', 'AtomicBlock', 'Binary', 'Block', 'BoolLit', 'Borrow', 'Call', 'Cast', 'Closure', 'DecimalLit', 'Field', 'FloatLit', 'If', 'Index', 'IntLit', 'Interp', 'Match', 'NoneLit', 'Old', 'OptRecv', 'OptionalField', 'Paren', 'Path', 'Range', 'StringLit', 'StructLit', 'Try', 'TupleLit', 'Unary', 'UnsafeBlock']);
+
 export class Interp {
   constructor(program, env, out, opts = {}) {
     this.callDepth = 0;
@@ -597,6 +601,13 @@ export class Interp {
         }
         return o.$t ? o.$t[Number(e.name)] : o.f[e.name];
       }
+    }
+    // A kind with no case here is not a no-op: everything inside it goes unchecked, and
+    // the next node kind added to the parser would join it in silence. Fail loudly instead.
+    if (!INTERP_EXPR_KINDS.has(e.type)) {
+      const at = e.file ?? this.file;
+      const name = typeof at === 'string' ? at : at?.path ?? at?.name ?? '<unknown file>';
+      throw new Error(`the interpreter does not handle a '${e.type}' expression at ${name}:${e.line ?? 0}:${e.col ?? 0}; add a case for it, because anything inside it is skipped`);
     }
     throw new Error(`cannot evaluate ${e.type}`);
   }

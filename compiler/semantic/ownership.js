@@ -45,6 +45,10 @@ export function checkOwnership(program, env, opts = {}) {
   return o.diags;
 }
 
+// The statement kinds the ownership pass dispatches. A kind in neither this set nor the cases below
+// stops the compiler instead of being skipped.
+const OWNERSHIP_STMT_KINDS = new Set(['Assert', 'Break', 'Continue', 'ExprStmt', 'For', 'Let', 'Loop', 'Return', 'Verify', 'While']);
+
 export class Ownership {
   constructor(env, file) {
     this.env = env;
@@ -615,6 +619,13 @@ export class Ownership {
         this.expr(s.cond, false);
         if (s.message) this.expr(s.message, false);
         break;
+    }
+    // A kind with no case here is not a no-op: everything inside it goes unchecked, and
+    // the next node kind added to the parser would join it in silence. Fail loudly instead.
+    if (!OWNERSHIP_STMT_KINDS.has(s.type)) {
+      const at = s.file ?? this.file;
+      const name = typeof at === 'string' ? at : at?.path ?? at?.name ?? '<unknown file>';
+      throw new Error(`the ownership pass does not handle a '${s.type}' statement at ${name}:${s.line ?? 0}:${s.col ?? 0}; add a case for it, because anything inside it is skipped`);
     }
   }
 
