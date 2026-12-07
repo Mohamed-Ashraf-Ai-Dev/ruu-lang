@@ -142,7 +142,7 @@ PKG_DUMP=$("$ADB" shell dumpsys package "$PKG" 2>/dev/null | tr -d '\r')
 # never be green is a run that asserted nothing.
 DECLARED="${DEVICE_TEST_EXAMPLE:-}"
 DECLARED="${DECLARED%/}"
-if [ -n "$DECLARED" ] && [ "$DECLARED" != "examples/android-lifecycle" ] && ! printf '%s' "$PKG_DUMP" | grep -Eqi "Scheme: \"?$EXPECT_SCHEME\"?"; then
+if [ -n "$DECLARED" ] && [ "$DECLARED" != "examples/android-lifecycle" ] && ! grep -Eqi "Scheme: \"?$EXPECT_SCHEME\"?" <<<"$PKG_DUMP"; then
   skip "$PKG does not declare the $EXPECT_SCHEME:// link scheme, so it is not examples/android-lifecycle (job declared '$DECLARED'; this script needs examples/android-lifecycle)"
   skip "nothing asserted; run this job with device-test-example: examples/android-lifecycle"
   printf '%s' "$PKG_DUMP" > "$SHOTS/package-dump.txt"
@@ -150,7 +150,10 @@ if [ -n "$DECLARED" ] && [ "$DECLARED" != "examples/android-lifecycle" ] && ! pr
   exit 0
 fi
 # dumpsys prints the value quoted (Scheme: "ruudemo"); accept both spellings.
-if ! printf '%s' "$PKG_DUMP" | grep -Eqi "Scheme: \"?$EXPECT_SCHEME\"?"; then
+# The dump goes in as a here-string, not through a pipe: under pipefail, grep -q exits at its first
+# match, printf then dies on SIGPIPE, and the pipeline reads as a miss. That made this guard FAIL a
+# lifecycle job whose own dump holds Scheme: "ruudemo" (run 47769611392; about 13 in 3000 locally).
+if ! grep -Eqi "Scheme: \"?$EXPECT_SCHEME\"?" <<<"$PKG_DUMP"; then
   say "FAIL: $PKG does not declare the $EXPECT_SCHEME:// link scheme, so it is not examples/android-lifecycle (job declared '${DECLARED:-nothing, so the hand-run default examples/android-lifecycle}')"
   say "FAIL: nothing was asserted; run this job with device-test-example: examples/android-lifecycle"
   printf '%s' "$PKG_DUMP" > "$SHOTS/package-dump.txt"
