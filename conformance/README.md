@@ -10,8 +10,8 @@ It writes `conformance/MATRIX.md` and `conformance/results.json`, prints a summa
 `1` if any cell is MISMATCH (`2` if one of the programs is itself rejected by the reference,
 `0` otherwise). Options: `--no-write` (do not touch the output files), `--only=js,llvm`
 (restrict the columns), or pass `.ruu` files to run only those. No dependencies beyond node.
-The native backend needs `zig` (`$RUU_ZIG`, the PATH, or `/tmp/tc/zig-x86_64-linux-0.17.1/zig`,
-see docs/BACKENDS.md); without it the llvm column is SKIP with the reason.
+The native backend needs `zig` (`$RUU_ZIG`, the PATH, or a `zig/` directory beside the checkout,
+see docs/INSTALL.md); without it the llvm column is SKIP with the reason.
 
 ## What is compared
 
