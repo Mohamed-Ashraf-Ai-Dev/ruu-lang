@@ -251,6 +251,63 @@ function elemStructWithArrayFields(g, ty) {
   for (const f of fields) if (f.kind !== 'struct' || (f.sub && f.sub.length)) return null;
   return { name: e.name, fields };
 }
+// A Vec field store whose replaced value this block owns. Returns the element plan, or null when any
+// part of the proof fails. Same question as the push rule asks about an element, asked about a field:
+// who owns the block the slot is holding.
+function fieldVecStorePlan(g, stmts, idx, wName, asg) {
+  const wDecl = stmts.find((x) => x.type === 'Let' && !x.pattern && x.name === wName && x.init);
+  if (!wDecl || wDecl.init.type !== 'StructLit') { return null; }
+  // The target node carries no resolved type at this pass, so the field's type comes from the struct
+  // definition the literal names.
+  let fty = asg.target.ty;
+  if (!fty && wDecl.init.ty?.name) {
+    try {
+      const info = g.structInfo(wDecl.init.ty.name);
+      const f = (info.fields ?? []).find((x) => x.name === asg.target.name);
+      if (f) fty = f.ty;
+    } catch { return null; }
+  }
+  // The resolved type names a Vec as `Vec<P>` in one field, so the element is read off that string and
+  // the plan comes from the struct definition rather than from an AST node.
+  let plan = elemStructWithArrayFields(g, fty);
+  if (!plan && fty && /^Vec<.+>$/.test(String(fty.name ?? ''))) {
+    const inner = String(fty.name).slice(4, -1).trim();
+    const fields = ownedFieldsOfType(g, inner);
+    if (fields && fields.length && fields.every((f) => f.kind === 'struct' && !(f.sub && f.sub.length))) plan = { name: inner, fields };
+  }
+  if (!plan) { return null; }
+  // Nothing in the block may hand the struct out: a borrow or a bare mention that is not the object
+  // of a field would let someone else keep the block this store is about to free.
+  let escapes = false;
+  const seen = new Set();
+  const walk = (n, asFieldBase) => {
+    if (escapes || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x, false); return; }
+    if (n.type === 'Borrow') { escapes = true; return; }
+    if (n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === wName) { if (!asFieldBase) escapes = true; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (typeof v === 'string') continue;
+      walk(v, n.type === 'Field' && k === 'object');
+    }
+  };
+  for (const st2 of stmts) if (st2 !== stmts[idx]) walk(st2, false);
+  if (escapes) { return null; }
+  const rhs = asg.value;
+  if (isFreshVecNewInit(rhs)) { return plan; }
+  if (!(rhs && rhs.type === 'Path' && rhs.segments?.length === 1)) { return null; }
+  const nm = rhs.segments[0];
+  if (nm === wName) return null;
+  const decl = stmts.slice(0, idx).reverse().find((x) => x.type === 'Let' && !x.pattern && x.name === nm && x.init);
+  if (!decl || !isFreshVecNewInit(decl.init)) { return null; }
+  // A name mentioned after the move means the local still owns the block, so it is not a move. The
+  // positions that count are enumerated on mentionsPath: a struct field called `a` in a literal is
+  // not a use of the local `a` (that false refusal cost a 24 B leak), and a format hole is one.
+  if (mentionsPath(nm, stmts.slice(idx + 1))) { return null; }
+  if (assignsName(nm, stmts)) { return null; }                  // rebound somewhere: not a move
+  return plan;
+}
 function isFreshVecNewInit(init) {
   if (!init || init.type !== 'Call' || !init.callee || init.callee.type !== 'Path') return false;
   const seg = init.callee.segments ?? [];
@@ -431,6 +488,37 @@ function mentionsName(name, node) {
   return walk(node);
 }
 // True when the name is the target of an assignment (plain or compound) anywhere in the nodes.
+// Does this subtree reference the value `name`? Every AST position that can carry an identifier is
+// listed here with whether it names a value in scope, because the two ways to get this wrong are not
+// the same size: a mention missed emits a free over a block something still reads, a mention counted
+// that is not a use only refuses the free and leaves a leak the bench shows. So an ambiguous entry
+// counts as a reference.
+//   Path, one segment          reference - a bare name, a call callee, a field or index base
+//   Interp part kind 'expr'    reference - a format hole is code; the checker treats `"{a}"` as a use
+//                              of `a` and refuses the program once `a` has moved (tests/moved_format_string)
+//   Interp part kind 'text'    not a reference - literal text
+//   Field.name                 not - a member name; the base is a Path and is walked
+//   StructLit field key        not - a field name; the value is walked
+//   NamedType, ArrayType, ...  not - a type name
+//   Let.name, BindingPattern, closure parameters, arm binders   not - bindings, not uses
+//   VariantPattern name        not - a variant name
+// The walk matches Path nodes and nothing else, which is what makes those exclusions hold: not one of
+// the excluded positions is a Path, and a hole is an expression subtree rather than a string.
+function mentionsPath(name, node) {
+  const seen = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return false;
+    seen.add(n);
+    if (Array.isArray(n)) return n.some(walk);
+    if (n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name) return true;
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc') continue;
+      if (v && typeof v === 'object' && walk(v)) return true;
+    }
+    return false;
+  };
+  return walk(node);
+}
 function assignsName(name, nodes) {
   const seen = new Set();
   let hit = false;
@@ -5732,6 +5820,18 @@ class FnGen {
   // Marks the `let s = <expr>` statements of one block whose string may be freed when the
   // block falls through: the rest of the block reads s only in ways that keep no pointer.
   markFreeLets(stmts, tail, vecOnly = false) {
+    // The field-store rule is not a Let rule, so it runs over the block before the Let loop below
+    // (that loop skips anything that is not a Let on its first line).
+    for (let fi = 0; fi < stmts.length; fi++) {
+      const fst = stmts[fi];
+      const asg = fst.type === 'Assign' ? fst : (fst.type === 'ExprStmt' && fst.expr?.type === 'Assign' ? fst.expr : null);
+      if (asg && asg.op === '=' && asg.target?.type === 'Field' && asg.target.object?.type === 'Path'
+        && asg.target.object.segments?.length === 1) {
+        const wName = asg.target.object.segments[0];
+        const plan = fieldVecStorePlan(this.g, stmts, fi, wName, asg);
+        if (plan) asg.fieldVecFree = plan;
+      }
+    }
     for (let i = 0; i < stmts.length; i++) {
       const st = stmts[i];
       if (st.type !== 'Let' || st.pattern || !st.init || st.shield || typeof st.name !== 'string') continue;
@@ -6846,6 +6946,14 @@ class FnGen {
         && ((value.callee.segments.length === 1 && !!freshStructReturn(this.g, this.g.fnByName?.get(value.callee.segments.join('::'))))
           || !!ownedAggReturn(value.callee.segments.join('::'), v.ty, isAggType));
       v = freshCall ? v : this.maybeClone(v);
+      // A Vec field whose replaced value this block owns: released before the store, in commit 4's
+      // order - elements' fields, elements, buffer, header - so a skipped free can only ever leak.
+      if (node.fieldVecFree) {
+        const old = this.reg();
+        this.ins(`  ${old} = load ptr, ptr ${p.addr}`);
+        const offs = this.elemFieldConst(node.fieldVecFree.fields);
+        this.ins(`  call void @ruu_rt_vec_free_elems_fields(ptr ${old}, ptr ${offs}, i64 ${node.fieldVecFree.fields.length})`);
+      }
       // A plain value assigned to an optional place wraps as some; a concrete value
       // assigned to a trait-typed place becomes a fat block.
       v = this.coerceForTarget(v, p.ty, value);

@@ -1,0 +1,168 @@
+// Storing a Vec into a struct's field replaces the value the field held, and until this rule landed
+// nothing freed the old one - not its buffer, not its elements, not even the empty header a struct
+// literal puts there. The proof that a store is safe to free is that the block being replaced is
+// owned by this block: the struct is a local built by its own literal here, nothing hands it out, and
+// the value being stored is a Vec this block owns outright.
+//
+// Each case asserts on the emitted IR rather than on a leak counter, because a leak counter needs a
+// preload library and the test has to run anywhere. The measure is the DELTA in calls to
+// ruu_rt_vec_free_elems_fields between the program and the same program with the field store removed:
+// a program can contain other frees (a block-end free of a local struct, a copy through a borrow), so
+// a bare count would pass or fail for reasons that have nothing to do with this rule. The delta is the
+// store's own contribution and nothing else. The pattern is the `call void @` form; a `declare` line is
+// not a call.
+//
+// Every case also runs the program, because a free emitted at the wrong place shows up as wrong output
+// or a crash, not as a missing line of IR.
+//
+// The refused cases are the ones that keep this from being a double free: a value copied in from
+// somewhere else, a struct someone else can still reach, and a local still named after the move. A
+// refused free leaves a leak, which is visible and fixable; an emitted free over a live block is a
+// use-after-free in a program somebody ships. When the proof cannot tell, it refuses.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+const ZIG = process.env.RUU_ZIG;
+const ruu = new URL('../bin/ruu.js', import.meta.url).pathname;
+const P1 = 'P { a: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], b: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0] }';
+const P2 = 'P { a: [2.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], b: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0] }';
+const HEAD = 'struct P { a: [float64; 8], b: [float64; 8] }\nstruct W { pairs: Vec<P>, n: int64 }\n';
+
+function build(src) {
+  const dir = mkdtempSync(join(tmpdir(), 'ruu-vec-field-assign-'));
+  const file = join(dir, 'main.ruu');
+  writeFileSync(file, src);
+  const r = spawnSync(process.execPath, [ruu, 'build', '--backend=llvm', '--cap=args', `--out=${join(dir, 'out')}`, file], {
+    encoding: 'utf8', env: { ...process.env, RUU_ZIG: ZIG },
+  });
+  let frees = -1;
+  if (r.status === 0) {
+    const ll = readFileSync(join(dir, 'out', 'program.ll'), 'utf8');
+    frees = (ll.match(/call void @ruu_rt_vec_free_elems_fields/g) ?? []).length;
+  }
+  return { dir, status: r.status, stderr: r.stderr ?? '', frees };
+}
+
+function run(dir) {
+  const r = spawnSync(join(dir, 'out', 'program'), [], { encoding: 'utf8' });
+  return { status: r.status, stdout: (r.stdout ?? '').trim(), stderr: r.stderr ?? '' };
+}
+
+// Builds the program and the same program with the store line cut out, and returns the delta the
+// store adds. `store` is the exact line to remove.
+function delta(body, store, expectedOut) {
+  const withStore = build(`${HEAD}fn main() {\n${body}\n}\n`);
+  assert.equal(withStore.status, 0, withStore.stderr);
+  const without = build(`${HEAD}fn main() {\n${body.split('\n').filter((l) => l !== store).join('\n')}\n}\n`);
+  assert.equal(without.status, 0, without.stderr);
+  const r = run(withStore.dir);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, expectedOut);
+  return withStore.frees - without.frees;
+}
+
+// 1. The empty Vec a struct literal carries. Nothing else owns it, so the store frees it.
+test('a store of a fresh Vec::new() frees the value the field held', () => {
+  assert.equal(delta(`  var w = W { pairs: Vec::new(), n: 0 };
+  w.pairs = Vec::new();
+  print("{w.pairs.len()}");`, '  w.pairs = Vec::new();', '0'), 1);
+});
+
+// 2. A fresh local moved into the field: the local stops owning it, so the store frees what was there.
+test('a store of a fresh local frees the value the field held', () => {
+  assert.equal(delta(`  var w = W { pairs: Vec::new(), n: 0 };
+  var b: Vec<P> = Vec::new();
+  b.push(${P1});
+  b.push(${P2});
+  w.pairs = b;
+  print("{w.pairs.len()}");`, '  w.pairs = b;', '2'), 1);
+});
+
+// 3. Two stores in one block: each replaces a value, so both free.
+test('two stores free twice, not once', () => {
+  assert.equal(delta(`  var w = W { pairs: Vec::new(), n: 0 };
+  var a: Vec<P> = Vec::new();
+  a.push(${P1});
+  a.push(${P2});
+  w.pairs = a;
+  var b: Vec<P> = Vec::new();
+  b.push(${P1});
+  b.push(${P2});
+  w.pairs = b;
+  print("{w.pairs.len()}");`, '  w.pairs = b;', '2'), 1);
+});
+
+// 4. The value comes from another struct's field, so this block does not own what it replaces: the
+// copy it stores is its own, but the old field's block may still be reachable. Refuse. The store is in
+// a function that takes the struct by reference, so nothing here is freed at block end and the only
+// possible free is the one this rule would emit - which is why the count is 0 rather than a delta.
+test('a store of a value read from another struct does not free', () => {
+  const r = build(`${HEAD}fn put(w: &mut W, o: &W) {
+  w.pairs = o.pairs;
+}
+fn main() {
+  var o = W { pairs: Vec::new(), n: 0 };
+  o.pairs.push(${P1});
+  var w = W { pairs: Vec::new(), n: 0 };
+  put(&mut w, &o);
+  print("{w.pairs.len()} {o.pairs.len()}");
+}
+`);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.frees, 0, 'the replaced block is not proved owned, so no free');
+  const out = run(r.dir);
+  assert.equal(out.status, 0, out.stderr);
+  assert.equal(out.stdout, '1 1');
+});
+
+// 5. The struct is handed out as a borrow in the same block, so somebody else can still reach the
+// block the store would free. Refuse.
+test('a store into a struct that was borrowed does not free', () => {
+  const r = build(`${HEAD}fn peek(o: &W) {
+  print("{o.pairs.len()}");
+}
+fn main() {
+  var w = W { pairs: Vec::new(), n: 0 };
+  w.pairs.push(${P1});
+  peek(&w);
+  w.pairs = Vec::new();
+  print("{w.pairs.len()}");
+}
+`);
+  assert.equal(r.status, 0, r.stderr);
+  const without = build(`${HEAD}fn peek(o: &W) {
+  print("{o.pairs.len()}");
+}
+fn main() {
+  var w = W { pairs: Vec::new(), n: 0 };
+  w.pairs.push(${P1});
+  peek(&w);
+  print("{w.pairs.len()}");
+}
+`);
+  assert.equal(without.status, 0, without.stderr);
+  assert.equal(r.frees - without.frees, 0, 'the struct escapes the block, so the store frees nothing');
+  assert.equal(run(r.dir).stdout, '1\n0');
+});
+
+// 6. The local is named after the move, so it still owns the block: this is not a move and the store
+// must not free. The checker refuses the read first (a moved value is not readable, including through
+// a format hole), which is why the backend's own mention test rarely fires on a program that compiles
+// - but it is the guard between a narrowed mention walk and a use-after-free, so the case is pinned
+// here: if the checker ever lets this through, this test fails and somebody has to look.
+test('a local read through a format hole after the store is refused, not freed', () => {
+  const r = build(`${HEAD}fn main() {
+  var w = W { pairs: Vec::new(), n: 0 };
+  var a: Vec<P> = Vec::new();
+  a.push(${P1});
+  w.pairs = a;
+  print("only in a hole {a.len()}");
+}
+`);
+  assert.notEqual(r.status, 0, 'the read of a moved local is refused');
+  assert.match(r.stderr, /E0700/);
+});
