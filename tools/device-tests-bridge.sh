@@ -395,6 +395,10 @@ top_activity() {
     | sed -E 's/.*ActivityRecord\{[^ ]+ [^ ]+ ([^ }]+).*/\1/' | tr -d '\r'
 }
 
+dialog_in_front() { # dialog_in_front: is the system's SAF picker the resumed activity?
+  "$ADB" shell dumpsys activity activities 2>/dev/null | grep -qi "documentsui"
+}
+
 front_is_ours() { # front_is_ours: is our activity the one in front?
   case "$(top_activity)" in
     *"$PKG"*) return 0 ;;
@@ -627,15 +631,21 @@ if want_check save_document; then
     *) fail "save_document: launch (wanted 'ok launched', got '$a')" ;;
   esac
   sleep 2
-  # Plain shot(), not shot_when(), and the ordering is real: this picture is the input to the next
-  # assertion. The node lookup for Save runs on the dialog in this image, so the dialog has to be
-  # photographed while it is open and before anything is asserted about it. The compare against the
-  # previous file still applies, so a dialog that never appeared still shows up as a duplicate.
-  shot save-dialog
+  # The picture is the dialog, so the assertion that the dialog is in front runs first and the shot
+  # happens only when it holds. Plain shot(), not shot_when(): this picture is the input to the next
+  # assertion - the Save node is looked up on the dialog in this image - so it is taken while the
+  # dialog is open, and the compare against an earlier picture still applies.
+  if dialog_in_front; then
+    pass "save_document: the SAF dialog is in front, so the picture below is the dialog"
+    shot save-dialog
+  else
+    fail "save_document: the SAF dialog is not in front after the launch, so there is no dialog to photograph or tap"
+  fi
   # The dialog is DocumentsUI: type a name and press Save. If the button cannot be found the check
   # says what the dump contained instead of guessing a coordinate.
   tap_text "ruu-device-test.txt" >/dev/null 2>&1
   if tap_text "SAVE" || tap_text "Save" || tap_text "Save as"; then
+    save_pressed=1
     sleep 2
     if evt_has "saved "; then pass "save_document: the copy landed and the answer is an event"
     else fail "save_document: pressed Save but no 'saved' event (see $OUT/logcat.txt)"; fi
@@ -651,11 +661,13 @@ if want_check save_document; then
     fi
     "$ADB" shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
   fi
-  # Plain shot() for the same reason: this is the frame the save left behind, taken after the dialog
-  # is dismissed, and it is the only record of what the app showed once the flow ended. Nothing
-  # asserts on it, so there is no line for a gate to wait for. The compare against the previous file
-  # still applies.
-  shot save-done
+  # The frame the save left behind exists only when a Save was pressed. When the dialog never
+  # appeared, or carried no Save node, the stage has already said so with a skip that names what it
+  # saw; a picture taken then is the dialog's screen or the app's, and it can only be an earlier
+  # stage's picture with this stage's name on it.
+  if [ "${save_pressed:-0}" = 1 ]; then
+    shot save-done
+  fi
 fi
 
 if want_check files_permission; then

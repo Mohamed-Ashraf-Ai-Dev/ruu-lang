@@ -57,3 +57,17 @@ test('files-settings is photographed only when the stage opened Settings', () =>
   assert.ok(shotAt > route,
     'shot files-settings must sit inside the files_route=1 branch, not before it');
 });
+
+test('the save_document pictures are gated on what they photograph', () => {
+  // The dialog shot has to follow the assertion that the dialog is in front, and the end shot has to
+  // follow a Save press: both were taken unconditionally before, and v2's run photographed the
+  // dialog's screen twice under two names.
+  const dlgAssert = s.indexOf('if dialog_in_front; then');
+  const dlgShot = s.indexOf('shot save-dialog');
+  assert.ok(dlgAssert !== -1, 'save_document must assert the dialog is in front before shooting');
+  assert.ok(dlgShot > dlgAssert, 'shot save-dialog must sit inside the dialog_in_front branch');
+  const pressed = s.indexOf('save_pressed=1');
+  const doneShot = s.indexOf('shot save-done');
+  assert.ok(pressed !== -1, 'the Save press must be recorded');
+  assert.ok(doneShot > pressed, 'shot save-done must be gated on a Save having been pressed');
+});
