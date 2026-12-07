@@ -439,7 +439,9 @@ This appendix is the authority on what ran. The body of this page was written wh
 
 Run at `4d19943` with node 22.23.5, zig 0.17.1 (`RUU_ZIG`), `RUU_SHIMENV` built from `fb/shim_env.c`, headless Chrome present, one file at a time. The run was time-boxed: the files below are the ones that ran, and a file not in this table was not run for this page.
 
-Files run: 77. Tests: 642 passed, 0 failed, 8 skipped. The three passes in the wasm row are counted from the output printed before the kill: a killed run prints no summary line, so a tally that reads only the summary shows none.
+Files run: 77. Tests: 642 passed, 0 failed, 8 skipped.
+
+A killed run prints no summary line, so the tests it printed before the kill are counted here: `tests/backend-wasm.test.js` (3 passed).
 
 | File | status | pass | fail | skip |
 |---|---|---|---|---|
@@ -491,7 +493,7 @@ Files run: 77. Tests: 642 passed, 0 failed, 8 skipped. The three passes in the w
 | `tests/backend-js.test.js` | ok | 24 | 0 | 0 |
 | `tests/backend-llvm.test.js` | ok | 79 | 0 | 2 |
 | `tests/backend-wasm-canvas.test.js` | ok | 2 | 0 | 0 |
-| `tests/backend-wasm.test.js` | TIMEOUT (3 passed, then the 4th test never returned; killed at 100 s and again at 600 s) | 3 | 0 | 0 |
+| `tests/backend-wasm.test.js` | TIMEOUT (killed at 100 s; 3 passed before the kill) | 3 | 0 | 0 |
 | `tests/backend.test.js` | ok | 7 | 0 | 0 |
 | `tests/backend_target_natives.test.js` | ok | 4 | 0 | 0 |
 | `tests/bignum.test.js` | ok | 6 | 0 | 0 |
