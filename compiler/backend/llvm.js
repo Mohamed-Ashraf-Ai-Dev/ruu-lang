@@ -4598,6 +4598,12 @@ class Generator {
   // that needed the helper. The memo in helper() is keyed by type, so a refusal fires at whichever
   // use site asked for that type first: a real use site in the program being compiled, not one
   // invented to fill the gap.
+  //
+  // One limit, kept here rather than only in the report: a helper for one type can ask for a
+  // helper of a nested type, and a refusal raised inside that inner generation surfaces at the
+  // outer call's node. The position is then the expression that asked for the outer helper - the
+  // right file and a real position, but not the innermost expression. Naming the inner one would
+  // mean threading a node through the helper signatures, which is the thing this design avoids.
   at(node, fn) {
     try {
       return fn();
@@ -4943,7 +4949,7 @@ class Generator {
 
   // One slot compared for equality, as i1.
   eqSlot(f, a, b, offset, ty) {
-    if (ty && (ty.k === 'dyn' || (ty.k === 'opt' && containsBareDyn(ty.inner)))) throw new UnsupportedByBackend('llvm', null, 'comparing trait objects is not in the llvm backend yet');
+    if (ty && (ty.k === 'dyn' || (ty.k === 'opt' && containsBareDyn(ty.inner)))) throw new BackendRefusal('comparing trait objects is not in the llvm backend yet');
     if (ty && ty.k === 'never') {
       // Two never payloads cannot exist, so they are equal; this block is unreachable anyway.
       const r = f.reg();
@@ -4984,7 +4990,7 @@ class Generator {
       f.ins(`  ${r} = icmp ne i32 ${c}, 0`);
       return r;
     }
-    if (typeName(ty) === 'secret') throw new UnsupportedByBackend('llvm', null, 'equality on a secret is not in the llvm backend (use crypto::secret_eq)');
+    if (typeName(ty) === 'secret') throw new BackendRefusal('equality on a secret is not in the llvm backend (use crypto::secret_eq)');
     if (typeName(ty) === 'string' || typeName(ty) === 'secure_id') {
       const c = f.reg();
       f.ins(`  ${c} = call i32 @ruu_rt_streq(ptr ${va}, ptr ${vb})`);
@@ -5008,7 +5014,7 @@ class Generator {
     const f = new LLFn(this);
     if (isVecTy(ty)) {
       const elem = this.vecElemOf(ty);
-      if (!elem) throw new UnsupportedByBackend('llvm', null, `equality for ${describeType(ty)} is not in the llvm backend yet`);
+      if (!elem) throw new BackendRefusal(`equality for ${describeType(ty)} is not in the llvm backend yet`);
       const c = f.reg();
       f.ins(`  ${c} = call i32 @ruu_rt_vec_eq(ptr %a, ptr %b, ptr @${this.slotEqName(elem)})`);
       const r = f.reg();
@@ -5020,7 +5026,7 @@ class Generator {
     if (ty.k === 'opt') {
       // none equals none; a value equals a value when what they hold is equal. An optional is
       // null or a one-word box holding the payload.
-      if (containsBareDyn(ty.inner)) throw new UnsupportedByBackend('llvm', null, 'comparing trait objects is not in the llvm backend yet');
+      if (containsBareDyn(ty.inner)) throw new BackendRefusal('comparing trait objects is not in the llvm backend yet');
       const inner = llvmType(ty.inner);
       const [na, nb, both, either] = [f.reg(), f.reg(), f.reg(), f.reg()];
       f.ins(`  ${na} = icmp eq ptr %a, null`);
@@ -5105,7 +5111,7 @@ class Generator {
       this.helpers.push(f.done(`define i1 @${fname}(ptr %a, ptr %b)`));
       return;
     }
-    throw new UnsupportedByBackend('llvm', null, `equality for ${describeType(ty)} is not in the llvm backend yet`);
+    throw new BackendRefusal(`equality for ${describeType(ty)} is not in the llvm backend yet`);
   }
 
   // A deep copy, matching the interpreter's clone: aggregate slots are copied
@@ -7509,7 +7515,7 @@ FnGen.prototype.binary = function (e, leftV) {
     }
     if (l.ty && isAggType(l.ty)) {
       eq = this.reg();
-      this.ins(`  ${eq} = call i1 @${this.g.eqName(l.ty)}(ptr ${l.text}, ptr ${r.text})`);
+      this.ins(`  ${eq} = call i1 @${this.g.at(e, () => this.g.eqName(l.ty))}(ptr ${l.text}, ptr ${r.text})`);
     } else if (isDecType(l.ty)) {
       const c = this.reg();
       this.ins(`  ${c} = call i32 @ruu_rt_dec_cmp(ptr ${l.text}, ptr ${r.text})`);

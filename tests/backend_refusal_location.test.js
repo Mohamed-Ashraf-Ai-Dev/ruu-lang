@@ -36,12 +36,36 @@ fn main() {
 }
 `;
 
-function build(src) {
+function build(src, name = 'clone_opt.ruu') {
   const d = mkdtempSync(join(tmpdir(), 'ruu-refusal-'));
-  writeFileSync(join(d, 'clone_opt.ruu'), src);
-  const b = spawnSync('node', [ruu, 'build', join(d, 'clone_opt.ruu'), '-o', join(d, 'p'), '--backend=llvm'], { env: { ...process.env, RUU_ZIG: ZIG } });
+  writeFileSync(join(d, name), src);
+  const b = spawnSync('node', [ruu, 'build', join(d, name), '-o', join(d, 'p'), '--backend=llvm'], { env: { ...process.env, RUU_ZIG: ZIG } });
   return { d, b };
 }
+
+// The equality family: a struct holding ?dyn Shape cannot be compared, because a slot holding a
+// trait object has no equality. Line 8 is the comparison.
+const EQ_WITH_DYN = `trait Shape { fn area() -> float64; }
+struct Sq { w: float64 }
+impl Shape for Sq { fn area() -> float64 { return 1.0; } }
+struct Holder { s: ?dyn Shape }
+fn main() {
+  let a = Holder { s: none };
+  let b = Holder { s: none };
+  let c = a == b;
+  print("{c}");
+}
+`;
+
+// The control: the same struct with an optional int64, which does compare.
+const EQ_WITHOUT_DYN = `struct Holder { s: ?int64 }
+fn main() {
+  let a = Holder { s: none };
+  let b = Holder { s: none };
+  let c = a == b;
+  print("{c}");
+}
+`;
 
 test('the helper-layer clone refusal names the line and column of the expression that needed it', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
   const { b } = build(WITH_OPT);
@@ -57,4 +81,20 @@ test('the same program without the optional field builds and runs', { skip: !ZIG
   assert.equal(b.status, 0, String(b.stdout) + String(b.stderr));
   const r = spawnSync(join(d, 'p', 'program'));
   assert.equal(String(r.stdout).trim(), '1');
+});
+
+test('the helper-layer equality refusal names the line and column of the comparison', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+  const { b } = build(EQ_WITH_DYN, 'eq_dyn.ruu');
+  assert.notEqual(b.status, 0);
+  const out = String(b.stdout) + String(b.stderr);
+  assert.match(out, /comparing trait objects is not in the llvm backend yet/);
+  assert.match(out, /eq_dyn\.ruu:8:\d+: error\[E-BACKEND\]/);
+  assert.match(out, / at 8:\d+:/);
+});
+
+test('the same comparison without the trait object builds and prints true', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+  const { d, b } = build(EQ_WITHOUT_DYN, 'eq_dyn.ruu');
+  assert.equal(b.status, 0, String(b.stdout) + String(b.stderr));
+  const r = spawnSync(join(d, 'p', 'program'));
+  assert.equal(String(r.stdout).trim(), 'true');
 });
