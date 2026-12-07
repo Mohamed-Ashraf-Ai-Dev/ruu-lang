@@ -190,6 +190,14 @@ const rangeOf = (t) => {
 // stops the compiler instead of being skipped.
 const INTERP_EXPR_KINDS = new Set(['ArrayLit', 'Assign', 'AtomicBlock', 'Binary', 'Block', 'BoolLit', 'Borrow', 'Call', 'Cast', 'Closure', 'DecimalLit', 'Field', 'FloatLit', 'If', 'Index', 'IntLit', 'Interp', 'Match', 'NoneLit', 'Old', 'OptRecv', 'OptionalField', 'Paren', 'Path', 'Range', 'StringLit', 'StructLit', 'Try', 'TupleLit', 'Unary', 'UnsafeBlock']);
 
+// The place kinds this switch dispatches. A kind in neither this set nor the cases below
+// stops the compiler instead of being skipped.
+const INTERP_PLACE_KINDS = new Set(['Field', 'Index', 'Paren', 'Path', 'Unary']);
+
+// The statement kinds this switch dispatches. A kind in neither this set nor the cases below
+// stops the compiler instead of being skipped.
+const INTERP_EXEC_KINDS = new Set(['Assert', 'Break', 'Continue', 'ExprStmt', 'For', 'Let', 'Loop', 'Return', 'Verify', 'While']);
+
 export class Interp {
   constructor(program, env, out, opts = {}) {
     this.callDepth = 0;
@@ -485,6 +493,12 @@ export class Interp {
         return;
       }
     }
+    // A kind with no case here is not a no-op: whatever it holds is not looked at. Fail loudly.
+    if (!INTERP_EXEC_KINDS.has(s.type)) {
+      const at = s.file ?? this.file;
+      const name = typeof at === 'string' ? at : at?.path ?? at?.name ?? '<unknown file>';
+      throw new Error(`the interpreter does not handle a '${s.type}' statement at ${name}:${s.line ?? 0}:${s.col ?? 0}; add a case for it, because anything inside it is skipped`);
+    }
     throw new Error(`cannot execute ${s.type}`);
   }
 
@@ -519,6 +533,12 @@ export class Interp {
         return { get: () => a[i], set: (v) => { a[i] = v; } };
       }
       case 'Unary': return this.eval(e.operand).$r;
+    }
+    // A kind with no case here is not a no-op: whatever it holds is not looked at. Fail loudly.
+    if (!INTERP_PLACE_KINDS.has(e.type)) {
+      const at = e.file ?? this.file;
+      const name = typeof at === 'string' ? at : at?.path ?? at?.name ?? '<unknown file>';
+      throw new Error(`the interpreter does not handle a '${e.type}' place at ${name}:${e.line ?? 0}:${e.col ?? 0}; add a case for it, because anything inside it is skipped`);
     }
     throw new Trap('internal', `${e.type} is not a place`, e);
   }
