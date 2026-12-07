@@ -13,12 +13,19 @@ permissions:
   contents: write
 
 env:
+  # The version, not only the URL: the vendored archive cache is keyed on it, and an archive built
+  # by a different zig is stale in the way that links wrongly later instead of failing here.
+  ZIG_VERSION: 0.17.1
   ZIG_URL: https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
 
 jobs:
   release:
     name: test, pack and attach the release assets
     runs-on: ubuntu-latest
+    env:
+      # ci.yml's test job sets this so tests/stdruu_ext.test.js case_sweep_full runs instead of
+      # skipping. The same suite runs here, so the same switch does.
+      RUU_STD_SLOW: '1'
     steps:
       - uses: actions/checkout@v4
 
@@ -28,7 +35,7 @@ jobs:
 
       # The llvm backend drives the clang inside a zig distribution; without it part of the
       # suite cannot run and a release would ship untested.
-      - name: Install zig 0.17.1
+      - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/zig"
@@ -44,6 +51,12 @@ jobs:
           fi
           echo "zig $v"
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+          # On PATH is not the same as set: the suite reads RUU_ZIG, and it fails rather than skips
+          # when the variable is absent. release.yml run 47735242149 failed 25 tests at the tag for
+          # exactly that ("RUU_ZIG is not set, so the llvm and wasm lanes cannot run") while ci.yml
+          # at the same commit was green, because ci.yml's test job sets this variable on the step
+          # and this job only put zig on PATH.
+          echo "RUU_ZIG=$RUNNER_TEMP/zig/zig" >> "$GITHUB_ENV"
 
       - name: The tag matches package.json
         run: |
@@ -53,6 +66,118 @@ jobs:
             echo "tag $GITHUB_REF_NAME does not match package.json version $version" >&2
             exit 1
           fi
+
+      # Everything below is what ci.yml's test job sets up before it runs this same suite. This job
+      # ran it in a thinner environment and failed 25 tests at v1.0.0 for missing pieces rather than
+      # for anything wrong with the tree (release.yml run 47735242149, red on 4d199437, while ci.yml
+      # run 47726834909 was green on the same commit). A release gate that runs the suite somewhere
+      # else than the gate that passed is not the same gate, so the setup is mirrored here.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Point RUU_JVM_LIB at the JDK's libjvm.so
+        run: |
+          set -euo pipefail
+          lib="$JAVA_HOME/lib/server/libjvm.so"
+          test -s "$lib"
+          echo "RUU_JVM_LIB=$lib" >> "$GITHUB_ENV"
+          echo "RUU_JVM_LIB=$lib"
+          javac -version
+
+      # The reference faces two suites compare against are distribution files, not repo files, so a
+      # runner has to install them or those tests skip.
+      - name: Install the reference fonts
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-dejavu-core fonts-noto-cjk
+          mkdir -p /tmp/realfont
+          cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /tmp/realfont/DejaVuSans.ttf
+          cp /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc /tmp/realfont/NotoSansCJK-Regular.ttc
+          ls -l /tmp/realfont
+
+      - name: This job builds the vendored archives for x86_64 Linux only
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" != Linux ] || [ "$RUNNER_ARCH" != X64 ]; then
+            echo "the vendored archives are built with an x86_64-linux-gnu triple and this runner is $RUNNER_OS/$RUNNER_ARCH" >&2
+            exit 1
+          fi
+
+      - name: Cache the vendored C archives
+        id: vendor-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            compiler/backend/vendor/bearssl/*.a
+            compiler/backend/vendor/freetype/*.a
+            compiler/backend/vendor/harfbuzz/*.a
+            compiler/backend/vendor/sheenbidi/*.a
+            compiler/backend/vendor/text/*.a
+            compiler/backend/vendor/sqlite/*.a
+            compiler/backend/vendor/stb/*.a
+          key: vendor-host-${{ env.ZIG_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
+
+      # The llvm backend links these for net::/TLS, img::, sql::, text:: and the APK toolchain. They
+      # are not committed, so a runner has to build them; without them the TLS tests fail with
+      # "no BearSSL archive has been built for it", which is what 10 of the 25 failures at the tag
+      # said.
+      - name: Build the vendored C libraries
+        if: steps.vendor-cache.outputs.cache-hit != 'true'
+        env:
+          RUU_VENDOR_HOST_ONLY: '1'
+        run: |
+          set -euo pipefail
+          export RUU_ZIG="$RUNNER_TEMP/zig/zig"
+          cd compiler/backend/vendor
+          ( cd bearssl && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libbearssl-host.a )
+          for d in freetype harfbuzz sheenbidi text sqlite; do
+            echo "== $d"
+            ( cd "$d" && sh build.sh )
+          done
+          ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
+          ls -l */*.a
+
+      - name: Build the sqlite device archive
+        run: |
+          set -euo pipefail
+          cd compiler/backend/vendor/sqlite
+          if [ -f libsqlite-android.a ]; then
+            echo "libsqlite-android.a restored from cache"
+          else
+            RUU_ZIG="$RUNNER_TEMP/zig/zig" sh build.sh
+          fi
+          ls -l *.a
+          test -f libsqlite-android.a
+
+      - name: Build the device archives the cross-target tests link
+        run: |
+          set -euo pipefail
+          export RUU_ZIG="$RUNNER_TEMP/zig/zig"
+          cd compiler/backend/vendor
+          ( cd bearssl && sh build.sh "$RUU_ZIG" x86_64-windows-gnu libbearssl-x86_64-windows.a \
+              && sh build.sh "$RUU_ZIG" aarch64-linux-android libbearssl-android.a \
+              && sh build.sh "$RUU_ZIG" x86_64-linux-android libbearssl-android-x86_64.a )
+          ( cd stb && sh build.sh "$RUU_ZIG" x86_64-windows-gnu libstb-x86_64-windows.a \
+              && sh build.sh "$RUU_ZIG" aarch64-linux-android libstb-android.a \
+              && sh build.sh "$RUU_ZIG" x86_64-linux-android libstb-android-x86_64.a \
+              && sh build.sh "$RUU_ZIG" aarch64-linux-musl libstb-aarch64-linux.a \
+              && sh build.sh "$RUU_ZIG" arm-linux-musleabihf libstb-armv7-linux.a \
+              && sh build.sh "$RUU_ZIG" x86_64-macos libstb-x86_64-macos.a \
+              && sh build.sh "$RUU_ZIG" aarch64-macos libstb-aarch64-macos.a )
+          ls -l bearssl/*.a stb/*.a
+
+      - name: Build the font shim the kit tests link
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/shim"
+          # -mcpu=baseline: a shim built for the runner's own CPU dies with SIGILL on another one.
+          "$RUNNER_TEMP/zig/zig" cc -O2 -mcpu=baseline -c fb/shim_env.c -o "$RUNNER_TEMP/shim/shim_env.o"
+          ar rcs "$RUNNER_TEMP/shim/libshimenv.a" "$RUNNER_TEMP/shim/shim_env.o"
+          ls -l "$RUNNER_TEMP/shim/libshimenv.a"
+          echo "RUU_SHIMENV=$RUNNER_TEMP/shim/libshimenv.a" >> "$GITHUB_ENV"
 
       - name: Test
         run: npm test
