@@ -336,7 +336,7 @@ echo "== the app's files/ right after launch"
 
 ran=0
 failed=0
-for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh; do
+for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-camera-loop.sh; do
   if [ ! -f "$s" ]; then
     echo "SKIP $s (not in this tree)"
     echo "skipped $s: not in this tree" >> "$out/scripts.txt"
@@ -353,6 +353,7 @@ for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh; do
   case "$(basename "$s")" in
     device-tests-bridge.sh) script_example="examples/bridge-device" ;;
     device-tests-lifecycle.sh) script_example="examples/android-lifecycle" ;;
+    device-tests-camera-loop.sh) script_example="examples/camera-loop" ;;
   esac
   script_pkg="$pkg"
   script_apk="$apk"

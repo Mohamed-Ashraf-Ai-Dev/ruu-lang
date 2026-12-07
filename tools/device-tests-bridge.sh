@@ -369,8 +369,8 @@ app_running() { "$ADB" shell pidof "$PKG" >/dev/null 2>&1; }
 # SIGSEGV on its ruu-cam thread inside libjavacore.so two milliseconds before step 14 printed, the
 # script then waited the full 60 s for a last line a dead process could not print, and eleven
 # assertions read as SKIP. A dead process is a FAIL with its own cause, found in seconds.
-program_died() { # program_died <logcat file the program writes to>
-  grep -aq 'bridge-device: step ' "$1" 2>/dev/null || return 1
+program_died() { # program_died <logcat file the program writes to> [marker the program prints per step]
+  grep -aq "${2:-bridge-device: step }" "$1" 2>/dev/null || return 1
   app_running && return 1
   "$ADB" logcat -d 2>/dev/null | grep -a -E 'reverting to SIG_DFL|segfault at|Fatal signal|FATAL EXCEPTION|Process '"$PKG"' .*has died' | tail -4 | tr '\n' '|'
   return 0

@@ -1,0 +1,165 @@
+#!/bin/bash
+# Device test: open and close the camera many times, with the close timing varied, and report the
+# crash rate per timing.
+#
+# Why it exists: run 47769619170 (main 8af912c6, 1 run of 5) lost its app process to a SIGSEGV on the
+# ruu-cam thread inside libjavacore.so at camera_close. One run in five is an anecdote. This runs
+# examples/camera-loop (60 iterations a round, four close timings: immediate, after-frame, delay30,
+# delay400) for several rounds, so the same race becomes a number a fix can fail against and pass
+# against.
+#
+# Contract with the CI job (the same as tools/device-tests-lifecycle.sh):
+#   - adb is on PATH and pointed at one booted device.
+#   - the package under test is RUU_DEVICE_PACKAGE (RUU_PACKAGE, PACKAGE by hand); default
+#     dev.ruu.cameraloop. RUU_DEVICE_APK (or RUU_APK) names the APK to install first; without it an
+#     installed package is used.
+#   - evidence goes under $RUU_DEVICE_OUT/camera-loop (or SHOTS_DIR, default shots-camera-loop):
+#     one logcat per round plus log.txt.
+#   - RUU_CAMERA_ROUNDS (default 3) rounds of 60 iterations; RUU_CAMERA_BUDGET_S (default 420) is the
+#     wall-clock bound for the whole script, checked between rounds.
+# Rules, in the order they decide a result:
+#   - the process dying is a FAIL that names the crash lines, the iteration and the timing it was in.
+#   - the camera never opening is a FAIL, never a skip.
+#   - every iteration has its own PASS or FAIL line carrying the iteration number and the timing.
+# Exit status 1 if anything FAILed. Standing caveat: x86_64 emulator and the CI device job; a real
+# ARM64 device was not tested, and the timing of a race does not transfer between them.
+set -uo pipefail
+
+ADB="${ADB:-adb}"
+EXPECT_PKG="dev.ruu.cameraloop"
+PKG="${RUU_DEVICE_PACKAGE:-${RUU_PACKAGE:-${PACKAGE:-$EXPECT_PKG}}}"
+APK_IN="${RUU_DEVICE_APK:-${RUU_APK:-}}"
+ACTIVITY="${RUU_ACTIVITY:-dev.ruu.app0.MainActivity}"
+ROUNDS="${RUU_CAMERA_ROUNDS:-3}"
+BUDGET_S="${RUU_CAMERA_BUDGET_S:-420}"
+ROUND_S="${RUU_CAMERA_ROUND_S:-150}"
+ITERS=60
+if [ -n "${SHOTS_DIR:-}" ]; then SHOTS="$SHOTS_DIR"
+elif [ -n "${RUU_DEVICE_OUT:-}" ]; then SHOTS="$RUU_DEVICE_OUT/camera-loop"
+else SHOTS="shots-camera-loop"; fi
+mkdir -p "$SHOTS"
+LOG="$SHOTS/log.txt"
+: > "$LOG"
+
+PASSES=0; FAILS=0
+say() { echo "$*" | tee -a "$LOG"; }
+pass() { PASSES=$((PASSES + 1)); say "PASS: $*"; }
+fail() { FAILS=$((FAILS + 1)); say "FAIL: $*"; }
+
+app_running() { "$ADB" shell pidof "$PKG" >/dev/null 2>&1; }
+
+# The same function as tools/device-tests-bridge.sh program_died(), on purpose: one mechanism. A
+# host test (tests/device_camera_loop.test.js) fails if the two bodies differ.
+program_died() { # program_died <logcat file the program writes to> [marker the program prints per step]
+  grep -aq "${2:-bridge-device: step }" "$1" 2>/dev/null || return 1
+  app_running && return 1
+  "$ADB" logcat -d 2>/dev/null | grep -a -E 'reverting to SIG_DFL|segfault at|Fatal signal|FATAL EXCEPTION|Process '"$PKG"' .*has died' | tail -4 | tr '\n' '|'
+  return 0
+}
+
+say "== device-tests-camera-loop: package $PKG, $ROUNDS rounds of $ITERS iterations, evidence in $SHOTS"
+say "   standing caveat: x86_64 emulator and the CI device job; a real ARM64 device was not tested"
+
+"$ADB" get-state >>"$LOG" 2>&1 || { fail "no device: adb get-state failed"; exit 1; }
+if ! "$ADB" shell pm list packages 2>/dev/null | tr -d '\r' | grep -qx "package:$PKG"; then
+  if [ -n "$APK_IN" ]; then
+    "$ADB" install -r -t "$APK_IN" >>"$LOG" 2>&1 || { fail "could not install $APK_IN"; exit 1; }
+  else
+    fail "package $PKG is not installed and no RUU_DEVICE_APK was given: this script cannot build examples/camera-loop itself"
+    exit 1
+  fi
+fi
+"$ADB" shell pm grant "$PKG" android.permission.CAMERA >>"$LOG" 2>&1 || true
+
+# Per timing: iterations started, ones that finished open+close cleanly, ones the process died in.
+declare -A STARTED CLEAN DIED
+for t in immediate after-frame delay30 delay400; do STARTED[$t]=0; CLEAN[$t]=0; DIED[$t]=0; done
+TOTAL_STARTED=0; TOTAL_DIED=0; ROUNDS_RUN=0
+T0=$SECONDS
+
+round=1
+while [ "$round" -le "$ROUNDS" ]; do
+  if [ $((SECONDS - T0)) -ge "$BUDGET_S" ]; then
+    say "note: wall-clock budget of ${BUDGET_S}s used up after $((round - 1)) round(s); the rate rests on those"
+    break
+  fi
+  RLOG="$SHOTS/round-$round-logcat.txt"
+  "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1 || true
+  "$ADB" logcat -c >/dev/null 2>&1 || true
+  "$ADB" logcat -v time > "$RLOG" 2>&1 &
+  lpid=$!
+  sleep 1
+  "$ADB" shell am start -n "$PKG/$ACTIVITY" --es ruu_mode program >>"$LOG" 2>&1
+  ROUNDS_RUN=$((ROUNDS_RUN + 1))
+  waited=0; done_line=""; died=""; crashed=0
+  while [ "$waited" -lt "$ROUND_S" ]; do
+    sleep 2; waited=$((waited + 2))
+    done_line=$(grep -a 'camera-loop: done ' "$RLOG" | head -1)
+    [ -n "$done_line" ] && break
+    if died=$(program_died "$RLOG" "camera-loop: start "); then crashed=1; break; fi
+  done
+  sleep 1
+  kill "$lpid" >/dev/null 2>&1 || true
+  wait "$lpid" 2>/dev/null || true
+
+  # One evidence line per iteration: from the program's own lines, with the iteration and timing.
+  last_iter=""; last_timing=""
+  final_iter=""
+  for ((i = 0; i < ITERS; i++)); do
+    grep -aq "camera-loop: start iter=$i timing=" "$RLOG" && final_iter=$i
+  done
+  for ((i = 0; i < ITERS; i++)); do
+    start=$(grep -a -o "camera-loop: start iter=$i timing=[a-z0-9-]*" "$RLOG" | head -1)
+    [ -z "$start" ] && continue
+    t=${start##*timing=}
+    last_iter=$i; last_timing=$t
+    STARTED[$t]=$((STARTED[$t] + 1)); TOTAL_STARTED=$((TOTAL_STARTED + 1))
+    open_ok=$(grep -a -c "camera-loop: open iter=$i timing=$t ok" "$RLOG")
+    open_bad=$(grep -a "camera-loop: open iter=$i timing=$t FAIL" "$RLOG" | head -1 | sed 's/.*FAIL //')
+    close_ok=$(grep -a -c "camera-loop: close iter=$i timing=$t ok" "$RLOG")
+    close_bad=$(grep -a "camera-loop: close iter=$i timing=$t FAIL" "$RLOG" | head -1 | sed 's/.*FAIL //')
+    frame_bad=$(grep -a "camera-loop: frame iter=$i timing=$t FAIL" "$RLOG" | head -1 | sed 's/.*FAIL //')
+    if [ "$open_ok" -ge 1 ] && [ "$close_ok" -ge 1 ] && [ -z "$frame_bad" ]; then
+      CLEAN[$t]=$((CLEAN[$t] + 1))
+      pass "round $round iter $i timing=$t: opened and closed"
+    elif [ -n "$open_bad" ]; then
+      fail "round $round iter $i timing=$t: the camera did not open ($open_bad)"
+    elif [ -n "$close_bad" ]; then
+      fail "round $round iter $i timing=$t: close answered an error ($close_bad)"
+    elif [ -n "$frame_bad" ]; then
+      fail "round $round iter $i timing=$t: after-frame close, but $frame_bad"
+    elif [ "$crashed" -eq 1 ] && [ "$i" = "$final_iter" ]; then
+      : # the iteration the process died in is reported once, below
+    else
+      fail "round $round iter $i timing=$t: started but no open or close answer, and the process did not die"
+    fi
+  done
+
+  if [ -z "$last_iter" ]; then
+    fail "round $round: the program never printed its first iteration marker in ${waited}s, so the camera was never opened (logcat in $RLOG)"
+  elif [ "$crashed" -eq 1 ]; then
+    DIED[$last_timing]=$((DIED[$last_timing] + 1)); TOTAL_DIED=$((TOTAL_DIED + 1))
+    fail "round $round iter $last_iter timing=$last_timing: the app process DIED (crash: ${died:-no crash line in logcat}); logcat in $RLOG"
+  elif [ -z "$done_line" ]; then
+    fail "round $round: the program did not reach its end in ${ROUND_S}s and the process is alive, last iteration $last_iter timing=$last_timing (logcat in $RLOG)"
+  else
+    opened=$(printf '%s' "$done_line" | sed 's/.*opened=\([0-9]*\).*/\1/')
+    closed=$(printf '%s' "$done_line" | sed 's/.*closed=\([0-9]*\).*/\1/')
+    if [ "$opened" = "$ITERS" ] && [ "$closed" = "$ITERS" ]; then
+      pass "round $round: all $ITERS iterations opened and closed, process alive at the end"
+    else
+      fail "round $round: the program finished but opened=$opened closed=$closed of $ITERS"
+    fi
+  fi
+  round=$((round + 1))
+done
+
+if [ "$ROUNDS_RUN" -eq 0 ]; then fail "no round ran"; fi
+
+say "== camera-loop rate: rounds=$ROUNDS_RUN iterations_started=$TOTAL_STARTED process_deaths=$TOTAL_DIED"
+for t in immediate after-frame delay30 delay400; do
+  say "   timing=$t started=${STARTED[$t]} clean=${CLEAN[$t]} process_died_in=${DIED[$t]}"
+done
+say "== result: $PASSES passed, $FAILS failed, 0 skipped, 0 unproven"
+[ "$FAILS" -eq 0 ] || exit 1
+exit 0
