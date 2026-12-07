@@ -1189,7 +1189,7 @@ function freshStringValue(g, fnDecl, n, depth) {
   }
   if (n.type === 'Path' && n.segments?.length === 1) {
     const name = n.segments[0];
-    if ((fnDecl.params ?? []).some((p) => p.name === name)) return false; // the caller's own buffer
+    if ((fnDecl?.params ?? []).some((p) => p.name === name)) return false; // the caller's own buffer
     // The local must be declared here with a value built here, every other mention must be an
     // append to itself or the return itself, and its only assignment must be those appends.
     const decls = [];
@@ -1225,6 +1225,85 @@ function freshStringValue(g, fnDecl, n, depth) {
     return freshStringValue(g, fnDecl, decls[0].init, depth);
   }
   return false;
+}
+
+// A function that hands one of its parameters straight back: every return in its body is that same
+// parameter, and no other mention of it stores the pointer anywhere - not into a field, an index, a Vec,
+// a closure, a global, and not into another call that might keep it. A caller passing a block it built
+// therefore still owns that block when the call returns, so the call result is as fresh as the argument.
+//
+// The conservative direction is "does not qualify": a function with one branch that returns a built
+// value and another that returns the parameter does not qualify (every return must be the parameter),
+// a mention we do not recognise as a read does not qualify, and a call cycle terminates in
+// "does not qualify" rather than looping or assuming the best.
+function passthroughParam(g, fnDecl, depth = 0) {
+  if (!fnDecl || depth > 6) return -1;
+  if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return -1;
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return -1;
+  if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return -1;
+  g._ptBusy ??= new Set();
+  g._ptCache ??= new Map();
+  if (g._ptBusy.has(fnDecl)) return -1; // a call cycle: not qualified, and not assumed either
+  if (g._ptCache.has(fnDecl)) return g._ptCache.get(fnDecl);
+  g._ptBusy.add(fnDecl);
+  const rets = [];
+  const seen = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return; // a nested body's returns are its own
+    if (n.type === 'Return') { rets.push(n.value ?? null); return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  let idx = -1;
+  if (rets.length) {
+    for (const r of rets) {
+      if (!r || r.type !== 'Path' || r.segments?.length !== 1) { idx = -1; break; }
+      const i = (fnDecl.params ?? []).findIndex((p) => p.name === r.segments[0]);
+      if (i < 0 || (idx >= 0 && i !== idx)) { idx = -1; break; }
+      idx = i;
+    }
+  }
+  if (idx >= 0) {
+    const name = fnDecl.params[idx].name;
+    const READ_CALLS = new Set(['print', 'to_string', 'len', 'string::char_len', 'string::byte_len']);
+    let bad = false;
+    const seen2 = new Set();
+    const scan = (x, parent, key, inClosure = false) => {
+      if (bad || !x || typeof x !== 'object' || seen2.has(x)) return;
+      seen2.add(x);
+      if (Array.isArray(x)) { for (const y of x) scan(y, x, null, inClosure); return; }
+      // A closure that mentions the parameter captures it, and the closure can outlive the call.
+      const nested = inClosure || x.type === 'Closure' || x.type === 'Fn';
+      if (x.type === 'Path' && x.segments?.length === 1 && x.segments[0] === name) {
+        if (inClosure) { bad = true; return; }
+        const ok =
+          (parent && parent.type === 'Return' && key === 'value') ||
+          (parent && parent.type === 'Binary') ||
+          (parent && parent.type === 'If' && key === 'cond') ||
+          (parent && parent.type === 'While' && key === 'cond') ||
+          (parent && parent.type === 'Call' && key === 'args' && parent.callee?.type === 'Path' &&
+            READ_CALLS.has((parent.callee.segments ?? []).join('::')));
+        if (!ok) bad = true;
+        return;
+      }
+      for (const [k, v] of Object.entries(x)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+        if (v && typeof v === 'object') scan(v, x, k, nested);
+      }
+    };
+    // Closures are scanned here on purpose: a captured parameter is a stored pointer.
+    scan(fnDecl.body, null, null);
+    if (bad) idx = -1;
+  }
+  g._ptBusy.delete(fnDecl);
+  g._ptCache.set(fnDecl, idx);
+  return idx;
 }
 
 function freshStructReturn(g, fnDecl, depth = 0) {
@@ -8001,8 +8080,20 @@ FnGen.prototype.call = function (e) {
     // the callee built and nobody else holds (freshStringReturn), so the consumers that keep no
     // pointer release it. A callee that can return a parameter or a field is handed on unmarked,
     // which leaks rather than frees - see the identity case in freshStringReturn.
-    if (sig.ret.lty === 'ptr' && typeName(sig.ret.ty) === 'string'
-      && freshStringReturn(this.g, this.g.fnByName?.get(t.fn))) return fresh(rv);
+    if (sig.ret.lty === 'ptr' && typeName(sig.ret.ty) === 'string') {
+      const decl = this.g.fnByName?.get(t.fn);
+      if (freshStringReturn(this.g, decl)) return fresh(rv);
+      // A function that returns one of its parameters unchanged gives the caller back the very block it
+      // passed in (passthroughParam). When that argument is a block the caller built in this expression -
+      // a literal, a concatenation, to_string, or a call whose callee built one - and not a local it can
+      // still read, the result is that same owner, so the result is marked fresh and the existing
+      // consumers free it. A local is excluded on purpose: `let t = make(); keep(t)` would otherwise free
+      // the block twice, once through t at scope end and once through the result.
+      const pi = passthroughParam(this.g, decl);
+      const argNode = pi >= 0 ? e.args[pi] : null;
+      if (argNode && argNode.type !== 'Path' && argNode.type !== 'Field'
+        && freshStringValue(this.g, null, argNode, 0)) return fresh(rv);
+    }
     return rv;
   }
   throw new UnsupportedByBackend('llvm', e, 'this call target is not in the llvm backend yet');
