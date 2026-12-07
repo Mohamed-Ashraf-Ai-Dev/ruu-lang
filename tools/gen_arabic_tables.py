@@ -676,7 +676,50 @@ pub fn lig3(c1: int64, c2: int64, c3: int64) -> int64 { return find(c1, c2, c3);
     print('subset', len(order), 'glyphs', len(cm), 'cmap', len(ttf_bytes), 'bytes ttf;', sizes)
     json.dump({'gid': gid, 'letters': [l['cp'] for l in P['letters']]}, open(os.path.join(outdir, '.meta.json'), 'w'))
 
+# One face, every copy. The font ships in several places (the kit demos, the web demo, the Arabic
+# Android example and engine/gpu/android, whose copy is the one an APK embeds), and shape.ruu decides
+# whether the Arabic tables apply by comparing the face's glyph count with AMIRI_GLYPHS. So a copy left
+# behind is not cosmetic drift: that app silently loses the table-keyed glyph ids and the coverage the
+# build was made for. That is what happened while U+08A0-08FF was added - one copy was regenerated and
+# eight were not, and every test passed because none of them shaped Arabic with the stale files.
+# `build` therefore looks at every copy in the tree: it writes them all with --sync-tree, and refuses
+# (exit 1, listing them) when they differ and the flag is absent.
+FONT_COPIES = ('amiri_subset.ttf', 'font_data.ruu')
+SKIP_DIRS = {'.git', 'node_modules', 'zig-cache', '.zig-cache'}
+
+def find_copies(root):
+    out = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        for f in filenames:
+            if f in FONT_COPIES:
+                out.append(os.path.join(dirpath, f))
+    return sorted(out)
+
+def sync_copies(root, built_dir, sync):
+    built = {n: open(os.path.join(built_dir, n), 'rb').read() for n in FONT_COPIES}
+    copies = find_copies(root)
+    stale = []
+    for path in copies:
+        want = built[os.path.basename(path)]
+        if open(path, 'rb').read() == want:
+            continue
+        if sync:
+            open(path, 'wb').write(want)
+            print('wrote', os.path.relpath(path, root))
+        else:
+            stale.append(os.path.relpath(path, root))
+    if stale:
+        print('REFUSING: %d of %d font copies in this tree are not the face just built:' % (len(stale), len(copies)))
+        for p in stale:
+            print('  ', p)
+        print('   re-run with --sync-tree to write every copy, or build into each app dir')
+        sys.exit(1)
+    print('copies:', len(copies), 'in the tree, all the same face')
+
 if __name__ == '__main__' and sys.argv[1] == 'build':
     args = [a for a in sys.argv[2:] if not a.startswith('--')]
     ucs = full_unicodes() if '--font-full' in sys.argv else default_unicodes()
     build(args[0], args[1], args[2], ucs)
+    sync_copies(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'), args[2],
+                '--sync-tree' in sys.argv)
