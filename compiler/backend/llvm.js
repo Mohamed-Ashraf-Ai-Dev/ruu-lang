@@ -3820,6 +3820,7 @@ class Generator {
       'declare ptr @ruu_rt_append_local_take(ptr, ptr, ptr)',
       'declare void @ruu_rt_release_local(ptr)',
       'declare void @ruu_rt_share_local(ptr)',
+      'declare void @ruu_rt_local_take(ptr, ptr)',
       'declare i32 @ruu_rt_streq(ptr, ptr)',
       'declare i64 @ruu_rt_len(ptr)',
       'declare i64 @ruu_rt_check_index(i64, i64, ptr, i32, i32)',
@@ -5382,6 +5383,10 @@ class FnGen {
           this.ins(`  call void @ruu_rt_free(ptr ${r})`);
         } else if (f.cellOnly) {
           // A captured scalar: the cell is private to the block, the value inside is not a pointer.
+          // A captured string's cell carries the record, so what the cell still owns is released
+          // here, before the cell itself: the record is exact, so this frees the buffer only when
+          // nothing read it.
+          if (slot.append) this.ins(`  call void @ruu_rt_release_local(ptr ${slot.append})`);
           this.ins(`  call void @ruu_rt_free(ptr ${slot.ptr})`);
         } else {
           // The cell is the local's storage: free the value it holds, then the cell.
@@ -5512,13 +5517,27 @@ class FnGen {
 
   bindLocal(name, v) {
     const ptr = this.reg();
+    const promoted = !!(this.promote && this.promote.has(name));
+    const wantsRecord = this.localAppend && !this.borrowedLocals.has(name) && v.ruuTy === 'string';
     // A local a closure captures is heap-promoted, so a closure that outlives the
     // frame still points at a live cell. Access goes through the pointer either way.
-    if (this.promote && this.promote.has(name)) this.ins(`  ${ptr} = call ptr @ruu_rt_alloc(i64 ${v.lty === 'i128' ? 16 : 8})`);
+    // A promoted string local carries the append cell's record inside that cell: the value at offset
+    // 0 and a RuuLocalString record at offset 8, so the same read that clears a frame local's record
+    // clears this one and the same release frees what it still owns. The record has to live with the
+    // cell and not in the frame, because the cell is what outlives the frame.
+    if (promoted) this.ins(`  ${ptr} = call ptr @ruu_rt_alloc(i64 ${v.lty === 'i128' ? 16 : wantsRecord ? 32 : 8})`);
     else this.ins(`  ${ptr} = alloca ${v.lty}`);
     this.ins(`  store ${v.lty} ${v.text}, ptr ${ptr}`);
     let append = null;
-    if (this.localAppend && !this.borrowedLocals.has(name) && v.ruuTy === 'string' && !this.promote?.has(name)) {
+    if (promoted && wantsRecord) {
+      append = this.reg();
+      this.ins(`  ${append} = getelementptr i8, ptr ${ptr}, i64 8`);
+      this.ins(`  store ptr null, ptr ${append}`);
+      // The init is the local's own value when nothing else has seen it, so the record owns it from
+      // here: the first append reuses or frees it, and the release at the cell's end frees it if
+      // nothing read it. A read clears the record, so this never frees a value that was handed out.
+      if (v.fresh) this.ins(`  call void @ruu_rt_local_take(ptr ${append}, ptr ${v.text})`);
+    } else if (wantsRecord && !promoted) {
       append = this.reg();
       this.ins(`  ${append} = alloca [4 x i64], align 8`); // the state cell lives in the frame (hoisted to entry): no heap block per let
       this.ins(`  store ptr null, ptr ${append}`);
@@ -5590,7 +5609,9 @@ class FnGen {
         {
           const cell = this.scope.get(s.name);
           const slotFree = !!(s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield);
-          if (cell && cell.append && !slotFree) this.frees().push({ name: s.name, appendCell: true });
+          // A promoted local's record is inside its cell, and the cell may outlive this frame (that
+          // is what promotion is for), so the release belongs to whoever frees the cell, not here.
+          if (cell && cell.append && !slotFree && !this.promote?.has(s.name)) this.frees().push({ name: s.name, appendCell: true });
         }
         if (s.ownedVecLet && s.init && v.freshVecLet && !s.shield) {
           const ent = this.scope.get(s.name);
@@ -6520,6 +6541,10 @@ FnGen.prototype.exprInner = function (e) {
           // keeps its record and the take stays eligible. Every other read shares: the cell
           // forgets the buffer, and nothing can free what the cell no longer records.
           if (!this.nonRetainingRead) { slot.readYet = true; this.ins(`  call void @ruu_rt_share_local(ptr ${slot.append})`); }
+        } else if (slot.cellRec && !this.nonRetainingRead) {
+          // The same read in a closure body, through the env: a captured string can leave through a
+          // return, so the cell must forget the buffer here too or it would free what the caller holds.
+          this.ins(`  call void @ruu_rt_share_local(ptr ${slot.cellRec})`);
         }
         const r = this.reg();
         this.ins(`  ${r} = load ${slot.lty}, ptr ${slot.ptr}`);
@@ -8319,7 +8344,14 @@ FnGen.prototype.closureLit = function (e) {
     sub.ins(`  ${addr} = getelementptr i8, ptr %env, i64 ${(1 + i) * 8}`);
     const cell = sub.reg();
     sub.ins(`  ${cell} = load ptr, ptr ${addr}`);
-    sub.scope.set(c.name, { captured: true, ptr: cell, lty: this.g.ltyChecked(c.ty, e, `captured '${c.name}'`), ruuTy: typeName(c.ty), ty: c.ty });
+    // The cell of a promoted string local carries its ownership record at offset 8. A read of the
+    // name inside this body has to clear that record exactly like a read in the frame does: the body
+    // can hand the value to its caller through a return, and nothing else would tell the cell that
+    // the buffer left. A move closure's cell is its own copy, not this record.
+    const outer = this.scope.get(c.name);
+    const rec = (!e.isMove && outer && outer.append) ? sub.reg() : null;
+    if (rec) sub.ins(`  ${rec} = getelementptr i8, ptr ${cell}, i64 8`);
+    sub.scope.set(c.name, { captured: true, ptr: cell, cellRec: rec, lty: this.g.ltyChecked(c.ty, e, `captured '${c.name}'`), ruuTy: typeName(c.ty), ty: c.ty });
   });
   sub.promote = new Set();
   collectCaptured(e.body, sub.promote);
@@ -10120,6 +10152,14 @@ char* ruu_rt_concat(const char* a, const char* b) {
 
 typedef struct { char* data; size_t len, cap; } RuuLocalString;
 void ruu_rt_share_local(void* state) { ((RuuLocalString*)state)->data = NULL; }
+// A binding whose own value nothing else has seen hands that block to its record: from here the
+// record owns it, so the first append reuses or frees it and the release frees it if nothing read it.
+void ruu_rt_local_take(void* state, const char* owned) {
+  RuuLocalString* s = (RuuLocalString*)state;
+  s->data = (char*)owned;
+  s->len = strlen(owned);
+  s->cap = s->len + 1;
+}
 // The cell owns the buffer its appends built until something reads the local: a read hands the
 // buffer out (share_local clears the record), so from then on the cell no longer knows who holds it
 // and must not free it. At the binding's end the cell frees what it still owns, and nothing else -
