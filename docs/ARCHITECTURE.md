@@ -47,9 +47,11 @@ Every backend has to reproduce its traps, not replace them.
 
 Modules are linked into one program before checking: the loader renames each module's items to
 a qualified name and rewrites the references that pointed at them, so nothing after it knows
-that modules exist. `import lib.util;` resolves `lib/util.ruu` or `lib/util/mod.ruu`, next to
-the entry file first and then next to the importing file. Imports are not transitive, and a
-cycle links instead of hanging.
+that modules exist. `import lib.util;` resolves `lib/util.ruu` or `lib/util/mod.ruu` in the entry
+file's directory first and then in the directories the project declares as module roots, nearest
+first; it never looks next to the importing file and never above the entry directory, so a bare
+name means one file in every module of one build (docs/SPEC.md S7.2, docs/REFERENCE.md S13).
+Imports are not transitive, and a cycle links instead of hanging.
 
 ## Layout (only directories that contain real code)
 
@@ -100,8 +102,9 @@ cycle links instead of hanging.
   accident.
 - The interpreter is the reference: every later backend has to reproduce its traps, not
   replace them.
-- `ruu fmt` decides indentation and nothing else. It never re-spaces an expression, so it
-  cannot change what a program means, which matters because the lexer throws comments away.
+- `ruu fmt` decides indentation and nothing else: it fixes indentation, trailing whitespace,
+  blank-line runs and the final newline, and it keeps every comment where it is. It never re-spaces
+  an expression, so it cannot change what a program means.
 - `fs::` is confined to the working directory - the same root `ruu run`, `ruu test` and a built
   artifact use - unless the caller widens it (`--fs-root=<dir>`, `--fs-root=program` for the
   program's own directory, or `--fs-open`), so a program
