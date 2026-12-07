@@ -87,6 +87,13 @@ test('a struct field built by the callee costs what the record says per iteratio
     // nothing, the cell keeps its record there too and frees at the binding's end, so that row is 0
     // as well. A read that binds or passes the value on still clears the record and still leaks.
     append_cell: { blocks: 0, bytes: 0 },
+    // A closure built and dropped inside a loop owns its capture cell: the cell is the closure's
+    // storage (the captured local is heap-promoted for exactly that), so dropping the closure frees
+    // it even when the local is assigned after the closure was built - an assignment changes what
+    // the cell holds, not who owns the cell. What the cell holds is a separate question and is still
+    // leaked here: the two blocks that remain are the string the cell was given and the append that
+    // replaced it, and the cell has no record of whether anything else holds either one.
+    closure_cell: { blocks: 2, bytes: 7 },
   };
   for (const [name, want] of Object.entries(expected)) {
     const got = perIteration(name, so);
