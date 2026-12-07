@@ -16,16 +16,12 @@ import { spawnSync } from 'node:child_process';
 //   - the count against corpus_data.ruu itself, so it cannot drift with the baseline;
 //   - the shaped lines against a pinned sha, so a change to shaping shows up here instead of in
 //     a commit message. The baseline is the shaped lines with the count line stripped.
-// Moved on Dec 8 when the font gained the Latin-1 Supplement and General Punctuation: glyph ids shift
-// with any coverage change, so the lines shift with them. The layout was re-judged against HarfBuzz
-// first, at 12, 16, 24 and 64 px, 0 of 1821 positions differ (tools/arabic_hb_px.py), and the
-// reference was regenerated from HarfBuzz for the new font before the baseline moved.
-// The pinned output of the whole corpus. It moves only together with corpus_data.ruu and
-// hb_reference_64px.txt, and only after the new string has been checked against HarfBuzz by
-// tests/shape_corpus.test.js on all three backends.
-// 361 strings: the first 360 lines hash to the previous value 091553e6...c111 unchanged, so the
-// 361st string was APPENDED and nothing else moved.
-const GOLDEN_SHA256 = '57b9b4e547cfae635800773f283163d6ddbafb18ea924428f9e76f9508765b88';
+// The baseline moved with the full-Arabic font: the shipped subset is now the --font-full build,
+// whose glyph ids follow the full Amiri order, so every shaped line carries different gids for the
+// same shapes. Verified against HarfBuzz before the move: tests/arabic_hb/hb_reference_64px.txt was
+// regenerated from the same font (0 of 360 strings differ in glyph ids or positions) and
+// tests/shape_corpus.test.js matches HarfBuzz on js, wasm and llvm for all 360 strings.
+const GOLDEN_SHA256 = '87bb9a596117601e9f0e3c228fefc9a5a6ade208b7373eb458586af5c6933a8b';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');

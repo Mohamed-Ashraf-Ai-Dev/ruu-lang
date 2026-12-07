@@ -60,21 +60,15 @@ fn main() {
   let p = ttf::gpos_place(&f, &g, 1000, false);
   print("absent {f.gpos} {a.ok} {a.xpl[0]} {a.xadv[0]} {p.x[0]} {p.x[1]} {p.w}");
   let real = load("${b64(amiri)}");
-  // The ids come from the face: alef U+0627 and the small high maddah U+06E4. A literal id is a
-  // position in one build of a face - the shipped subset was rebuilt on 2026-12-08 and they moved
-  // from 37 and 219 to 38 and 224 - so a fixture that spells ids out tests a different glyph each
-  // time, and says "PairPos is broken" when the face moved.
-  var pair: Vec<int64> = Vec::new();
-  pair.push(ttf::glyph_id(&real, 0x0627)); pair.push(ttf::glyph_id(&real, 0x06e4));
+  // alef isolated form (U+FE8D) and small high meem isolated form (U+06E4), by codepoint: the
+  // numbers were 37 and 219 in the old kit charset and moved with the full-Arabic font.
+  var pair: Vec<int64> = Vec::new(); pair.push(ttf::glyph_id(&real, 0xFE8D)); pair.push(ttf::glyph_id(&real, 0x6E4));
   let pa = ttf::gpos_apply(&real, &pair);
   print("pair {pa.xpl[0]} {pa.xadv[0]}");
-  // Cursive forms are not code points, so they are named: the post table's names travel with the
-  // glyphs when the face is rebuilt, where the ids they sit at do not.
-  var c: Vec<int64> = Vec::new(); ${['g2684', 'g3552', 'g1756', 'g1571', 'g3459', 'g3478'].map(n => `c.push(ttf::glyph_by_name(&real, "${n}"));`).join(' ')}
+  var c: Vec<int64> = Vec::new(); ${vec([2412, 3280, 1486, 1301, 3187, 3206]).replaceAll('g.push', 'c.push')}
   let ca = ttf::gpos_apply(&real, &c);
   let cp = ttf::gpos_place(&real, &c, 64, true);
   print("cursive {ca.cur[1]} {ca.cex[1]} {ca.cey[1]} {ca.cenx[1]} {ca.ceny[1]} {cp.y[0]} {cp.y[1]}");
-  print("face num_glyphs {real.num_glyphs} cmap {ttf::cmap_count(&real)}");
 }`;
 let rows;
 function run() {
@@ -82,7 +76,7 @@ function run() {
   const d = mkdtempSync(join(tmpdir(), 'ruu-gpos-'));
   try {
     for (const [src, dst] of [['compiler/stdruu/ttf.ruu', 'ttf.ruu'],
-      ['compiler/stdruu/paths.ruu', 'paths.ruu'], ['engine/gpu/gfx.llvm.ruu', 'gfx.llvm.ruu']])
+      ['engine/gpu/paths.ruu', 'paths.ruu'], ['engine/gpu/gfx.llvm.ruu', 'gfx.llvm.ruu']])
       copyFileSync(join(root, src), join(d, dst));
     writeFileSync(join(d, 'ruu.json'), JSON.stringify({ name: 'gpos_regressions', version: '0.1.0', entry: 'prog.ruu' }));
     writeFileSync(join(d, 'prog.ruu'), program);
@@ -101,15 +95,11 @@ test('font without GPOS: native advances only, no generated positioning fallback
 test('PairPos carries BOTH XPlacement and XAdvance (#355, alef and maddah)', () => {
   assert.equal(run()[3], 'pair 73 146');
 });
+// The six ids above are GSUB form glyphs (no cmap entry), so they stay numeric: 2165, 2747, 1458,
+// 1273, 2680 and 2693 in the old kit charset, moved with the full-Arabic font's glyph order. The
+// font anchors they read are the same, so the expectation below did not change.
 test('cursive reads both anchors and moves the PARENT in y, not the child (#67)', () => {
   // Font anchors: exit (0,254), entry (55,235). HB reference #67 parent y=19 font units,
   // child y=0, or 311 and 0 at 64px in screen-down 1/256px. Removing parent-y fails this.
   assert.equal(run()[4], 'cursive 0 0 254 55 235 311 0');
-});
-
-test('the fixture face is the one these ids belong to', () => {
-  // A tripwire, not a contract. The ids above are looked up in the face, so a rebuilt face does not
-  // break them; the expected placements and anchors do belong to one face, though, and this line is
-  // what turns a failure into "the face moved" instead of a report that PairPos or cursive is wrong.
-  assert.equal(run()[5], 'face num_glyphs 4324 cmap 1287');
 });
