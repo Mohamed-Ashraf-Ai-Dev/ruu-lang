@@ -778,7 +778,8 @@ fn chain_recs(d: bytes, rl: int64) -> int64 {
 // the si-th glyph of the input sequence (stepping over what this lookup's flags skip) and record li
 // the lookup to run there. SinglePos and PairPos are applied, which is what the chained-context
 // lookups in the fonts this reader is checked against name.
-fn chain_apply(d: bytes, gdef: int64, gids: &Vec<int64>, gcls: &Vec<int64>, r: &mut PosAdj,
+fn chain_apply(d: bytes, gdef: int64, gids: &Vec<int64>, gcls: &Vec<int64>,
+               lid: &Vec<int64>, lc: &Vec<int64>, r: &mut PosAdj,
                ll: int64, nlk: int64, irec: int64, k: int64, flag: int64, mset: int64, depth: int64) {
   let n = gids.len() as int64;
   let nrec = u16(d, irec);
@@ -795,7 +796,7 @@ fn chain_apply(d: bytes, gdef: int64, gids: &Vec<int64>, gcls: &Vec<int64>, r: &
     if tgt >= 0 && tgt < n && li2 < nlk {
       // the record runs the lookup it names, at the position it names, through the same code a
       // top-level lookup goes through
-      apply_lookup(d, gdef, gids, gcls, r, ll, nlk, li2, tgt, tgt + 1, depth + 1);
+      apply_lookup(d, gdef, gids, gcls, lid, lc, r, ll, nlk, li2, tgt, tgt + 1, depth + 1);
     }
     t2 += 1;
   }
@@ -805,7 +806,8 @@ fn chain_apply(d: bytes, gdef: int64, gids: &Vec<int64>, gcls: &Vec<int64>, r: &
 // again for the lookup its record names, over the single position that record points at, so a
 // record reaches the same per-type code as a top-level lookup, with the NESTED lookup's own flags -
 // which is how HarfBuzz applies records (it sets lookup_props from the named lookup).
-fn apply_lookup(d: bytes, gdef: int64, gids: &Vec<int64>, gcls: &Vec<int64>, r: &mut PosAdj,
+fn apply_lookup(d: bytes, gdef: int64, gids: &Vec<int64>, gcls: &Vec<int64>,
+                lid: &Vec<int64>, lc: &Vec<int64>, r: &mut PosAdj,
                 ll: int64, nlk: int64, li: int64, lo: int64, hi: int64, depth: int64) -> int64 {
   if li < 0 || li >= nlk || depth > 8 { return 0; }
     let lb = ll + u16(d, ll + 2 + 2 * li);
@@ -929,8 +931,17 @@ fn apply_lookup(d: bytes, gdef: int64, gids: &Vec<int64>, gcls: &Vec<int64>, r: 
                       let latt = ba + u16(d, ba + 2 + 2 * bi);
                       let ncomp = u16(d, latt);
                       if ncomp >= 1 {
+                        // HarfBuzz attaches to the last component unless the mark itself came out
+                        // of this ligature, in which case its component index says where it goes.
+                        var ci = ncomp - 1;
+                        if lid.len() as int64 == gids.len() as int64 && lid[b as uint64] != 0 &&
+                           lid[b as uint64] == lid[k as uint64] && lc[k as uint64] > 0 {
+                          ci = lc[k as uint64];
+                          if ci > ncomp { ci = ncomp; }
+                          ci -= 1;
+                        }
                         abase = latt;
-                        baoff = u16(d, latt + 2 + 2 * ((ncomp - 1) * ncls + mcls));
+                        baoff = u16(d, latt + 2 + 2 * (ci * ncls + mcls));
                       }
                     }
                   } else {
@@ -988,7 +999,7 @@ fn apply_lookup(d: bytes, gdef: int64, gids: &Vec<int64>, gcls: &Vec<int64>, r: 
                                        fmt2 == 2, btcd, incd, lacd);
                 if last >= 0 {
                   hit = true;
-                  chain_apply(d, gdef, gids, gcls, r, ll, nlk, chain_recs(d, rl), k2, flag, mset, depth + 1);
+                  chain_apply(d, gdef, gids, gcls, lid, lc, r, ll, nlk, chain_recs(d, rl), k2, flag, mset, depth + 1);
                 }
                 ri += 1;
               }
@@ -1037,7 +1048,7 @@ fn apply_lookup(d: bytes, gdef: int64, gids: &Vec<int64>, gcls: &Vec<int64>, r: 
             t += 1;
           }
           if ok {
-            chain_apply(d, gdef, gids, gcls, r, ll, nlk, irec, k, flag, mset, depth + 1);
+            chain_apply(d, gdef, gids, gcls, lid, lc, r, ll, nlk, irec, k, flag, mset, depth + 1);
           }
           k += 1;
         }
@@ -1048,7 +1059,16 @@ fn apply_lookup(d: bytes, gdef: int64, gids: &Vec<int64>, gcls: &Vec<int64>, r: 
 }
 
 // Walk every lookup the face's chosen script names, over one glyph sequence.
+// Positioning without ligature information: every mark that follows a ligature attaches to its last
+// component, which is HarfBuzz's answer for a mark that did not come out of the ligature.
 pub fn gpos_apply(f: &Font, gids: &Vec<int64>) -> PosAdj {
+  var nolig: Vec<int64> = Vec::new();
+  return gpos_apply_lig(f, gids, &nolig, &nolig);
+}
+
+// Positioning with the ligature ids and component indices shaping kept, so a mark that came out of
+// a ligature attaches to the component it was written against.
+pub fn gpos_apply_lig(f: &Font, gids: &Vec<int64>, lid: &Vec<int64>, lc: &Vec<int64>) -> PosAdj {
   let d = f.data;
   let n = gids.len() as int64;
   var r = PosAdj { ok: false, xadv: Vec::new(), xpl: Vec::new(), ypl: Vec::new(),
@@ -1135,7 +1155,7 @@ pub fn gpos_apply(f: &Font, gids: &Vec<int64>) -> PosAdj {
     q += 1;
     if li == prev || li < 0 || li >= nlk { continue; }
     prev = li;
-    apply_lookup(d, gdef, gids, &gcls, r, ll, nlk, li, 0, n, 0);
+    apply_lookup(d, gdef, gids, &gcls, lid, lc, r, ll, nlk, li, 0, n, 0);
   }
   return r;
 }
@@ -1145,7 +1165,15 @@ pub fn gpos_apply(f: &Font, gids: &Vec<int64>) -> PosAdj {
 // XPlacement, a mark's is its base's x plus the anchor delta, and a cursive join moves the glyph
 // and everything after it so the entry anchor meets the parent's exit anchor.
 pub fn gpos_place(f: &Font, gids: &Vec<int64>, px: int64, rtl: bool) -> PosLay {
-  let a = gpos_apply(f, gids);
+  var nolig: Vec<int64> = Vec::new();
+  return gpos_place_lig(f, gids, &nolig, &nolig, px, rtl);
+}
+
+// The same placement, with the ligature ids and component indices shaping kept, so a mark that came
+// out of a ligature is placed on its own component.
+pub fn gpos_place_lig(f: &Font, gids: &Vec<int64>, lid: &Vec<int64>, lc: &Vec<int64>,
+                      px: int64, rtl: bool) -> PosLay {
+  let a = gpos_apply_lig(f, gids, lid, lc);
   let n = gids.len() as int64;
   var x: Vec<int64> = Vec::new();
   var y: Vec<int64> = Vec::new();

@@ -274,6 +274,8 @@ fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int6
   // the positions are built from must not restart mid-line. Only the placement of an LTR run
   // inside the line differs (below), because inside it the glyphs run left to right.
   var gl: Vec<int64> = Vec::new();
+  var glid: Vec<int64> = Vec::new();  // ligature id per glyph, 0 when none
+  var glc: Vec<int64> = Vec::new();   // ligature component index per glyph, 0 for the ligature
   var rst: Vec<int64> = Vec::new();   // where each run starts in gl
   var ren: Vec<int64> = Vec::new();   // and where it ends
   var rrtl: Vec<int64> = Vec::new();
@@ -286,14 +288,15 @@ fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int6
       var sub: Vec<int64> = Vec::new();
       var k = a;
       while k < b { sub.push(mc[k as uint64]); k += 1; }
-      let shaped = gsub::shape_arabic(f.data, gs, gd, f, sub, lang);
+      let sb = gsub::shape_arabic_buf(f.data, gs, gd, f, sub, lang);
+      let nsh = sb.g.len() as int64;
       k = 0;
-      while k < shaped.len() as int64 {
-        let gid = shaped[k as uint64];
+      while k < nsh {
+        let gid = sb.g[k as uint64];
         var hidden = false;
         var h: uint64 = 0;
         while h < hidg.len() { if gid == hidg[h] { hidden = true; } h += 1; }
-        if !hidden { gl.push(gid); }
+        if !hidden { gl.push(gid); glid.push(sb.lid[k as uint64]); glc.push(sb.lc[k as uint64]); }
         k += 1;
       }
     } else {
@@ -314,7 +317,7 @@ fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int6
             if g2 > 0 && g2 < f.num_glyphs { g = g2; used = 2; }
           }
           if g < 0 { g = ttf::glyph_id(f, cp); }
-          gl.push(g);
+          gl.push(g); glid.push(0); glc.push(0);
           k += used;
         }
       }
@@ -323,7 +326,7 @@ fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int6
     rrtl.push(rtl);
     r += 3;
   }
-  let lay = ttf::gpos_place(f, &gl, px, true);
+  let lay = ttf::gpos_place_lig(f, &gl, &glid, &glc, px, true);
   var gx: Vec<int64> = Vec::new();   // placed x per glyph, so a mark can find its base
   i = 0;
   while i < gl.len() as int64 { gx.push(0); i += 1; }
