@@ -31,7 +31,6 @@ const GRAVITY: float64 = 900.0;
 
 struct Play {
   pub world: physics::World,
-  pub player: int64,
   pub floor_id: int64,
   pub lift: int64,
   pub crate: int64,
@@ -51,10 +50,16 @@ fn build() -> Play {
   physics::add_static_box(&mut w, W + 12.0, H * 0.5, 24.0, H);
   physics::set_friction(&mut w, floor_id, 0.7);
 
-  let player = physics::add_box(&mut w, 360.0, H - 70.0, 34.0, 34.0, 1.0);
-  physics::set_friction(&mut w, player, 0.2);
-  physics::set_restitution(&mut w, player, 0.0);
-  physics::set_allow_sleep(&mut w, player, false);
+  // the player is a query-based character, not a body: a step and a one-way platform can only be
+  // driven that way. The dynamic props below are still bodies, so both paths are on screen at once.
+  //
+  // a kerb 8 units above the floor: a dynamic body cannot climb it, a character with
+  // move_circle_step does.
+  // centre y 452: 8 tall, so its top face is at 448, exactly 8 above the floor's top face at 456.
+  // 200 wide so the character stands on it for most of a second instead of crossing it in a quarter.
+  physics::add_static_box(&mut w, 320.0, 452.0, 200.0, 8.0);
+  // a one-way platform 48 units above the floor: jumped through from below, landed on from above.
+  physics::add_oneway_box(&mut w, 430.0, H - 68.0, 150.0, 8.0);
 
   // a hinged arm on the left: a static post and a bar welded to a revolute joint
   let post = physics::add_static_box(&mut w, 96.0, 96.0, 16.0, 16.0);
@@ -84,10 +89,10 @@ fn build() -> Play {
   // a small stack to knock over
   var row: int64 = 0;
   while row < 3 {
-    physics::add_box(&mut w, 300.0, H - 40.0 - 34.0 * (row as float64), 30.0, 30.0, 1.0);
+    physics::add_box(&mut w, 660.0, H - 40.0 - 34.0 * (row as float64), 30.0, 30.0, 1.0);
     row += 1;
   }
-  return Play { world: w, player: player, floor_id: floor_id, lift: lift, crate: crate, t: 0.0, drops: 0 };
+  return Play { world: w, floor_id: floor_id, lift: lift, crate: crate, t: 0.0, drops: 0 };
 }
 
 // The lift and the crate are drawn in their own colours so a test can find them on the canvas by
@@ -103,6 +108,60 @@ fn draw_colored(r: &mut gl2d::Renderer, w: &physics::World, id: int64, cr: float
     gl2d::line(r, x0, y0, physics::vertex_x(w, id, nx), physics::vertex_y(w, id, nx), 2.0, cr, cg, cb, 1.0);
     v += 1;
   }
+}
+
+// ---- the character ----
+//
+// The controller physics_platform.ruu uses, which is the pattern a game copies: probe before the move,
+// gravity once inside the step, a step assist on the walk, and the through-variants of the cast and
+// the move while the drop key is held. Its state lives in a local of main(), like the platformer's,
+// because a struct field captured by the frame closure is a heap copy.
+const R: float64 = 17.0;
+const PROBE: float64 = 17.15;
+const SLOPE: float64 = -0.75;
+const JUMP: float64 = 420.0;
+const SPEED: float64 = 240.0;
+const STEP_UP: float64 = 10.0;
+
+struct Char {
+  x: float64,
+  y: float64,
+  vy: float64,
+  grounded: bool,
+  hits: int64,
+}
+
+fn grounded_at(w: &physics::World, x: float64, y: float64) -> bool {
+  let h = physics::cast_circle_solid(w, x, y, R, 0.0, PROBE) ?? physics::no_ray();
+  return h.fraction < 1.0 && h.ny <= SLOPE;
+}
+
+fn grounded_through(w: &physics::World, x: float64, y: float64) -> bool {
+  let h = physics::cast_circle_through(w, x, y, R, 0.0, PROBE) ?? physics::no_ray();
+  return h.fraction < 1.0 && h.ny <= SLOPE;
+}
+
+fn step_char(w: &physics::World, c: &mut Char, vx: float64, dt: float64, drop: bool) {
+  if drop { c.grounded = grounded_through(w, c.x, c.y); } else { c.grounded = grounded_at(w, c.x, c.y); }
+  if c.grounded && c.vy >= 0.0 {
+    c.vy = 0.0;
+  } else {
+    c.vy = c.vy + GRAVITY * dt;
+    var fall = physics::move_circle_solid(w, c.x, c.y, R, 0.0, c.vy * dt, 2);
+    if drop { fall = physics::move_circle_through(w, c.x, c.y, R, 0.0, c.vy * dt, 2); }
+    c.x = fall.x;
+    c.y = fall.y;
+    if fall.hits > 0 && (fall.ny <= SLOPE || (c.vy < 0.0 && fall.ny > 0.0)) { c.vy = 0.0; }
+  }
+  let walk = physics::move_circle_step(w, c.x, c.y, R, vx * dt, 0.0, 2, STEP_UP);
+  c.x = walk.x;
+  c.y = walk.y;
+  c.hits = walk.hits;
+  if drop { c.grounded = grounded_through(w, c.x, c.y); } else { c.grounded = grounded_at(w, c.x, c.y); }
+}
+
+fn draw_hero(r: &mut gl2d::Renderer, c: &Char) {
+  gl2d::rect(r, c.x - R, c.y - R, R * 2.0, R * 2.0, 0.0, 1.0, 0.1, 1.0);
 }
 
 fn draw_body(r: &mut gl2d::Renderer, w: &physics::World, id: int64) {
@@ -146,11 +205,6 @@ fn draw_body(r: &mut gl2d::Renderer, w: &physics::World, id: int64) {
 // leaves between two resting surfaces plus a little, so a player standing on any surface reports a
 // hit and a player in the air does not. This is what gates the jump, in both the windowed and the
 // headless path, instead of asking the world whether two particular bodies touch.
-const PLAYER_HH: float64 = 17.0;
-// 17.0 + 0.15, written as a literal because the native backends only accept literal const values:
-// `const PROBE: float64 = PLAYER_HH + 0.15;` builds on js and runs on the interpreter, and wasm and
-// llvm both refuse it with E-BACKEND "const 'PROBE' is not a literal". Measured on v1.0.1.
-const PROBE: float64 = 17.15;
 
 fn ground_hit(w: &physics::World, id: int64) -> ?physics::RayHit {
   return physics::raycast(w, physics::x(w, id), physics::y(w, id), 0.0, PROBE);
@@ -174,6 +228,7 @@ fn sind(a: float64) -> float64 { return glmath::sin(a); }
 // path a terminal, a test or a phone without a window can run; it is what "the demo runs" means.
 fn run_headless(frames: int64) {
   var g = build();
+  var hero = Char { x: 120.0, y: H - 12.0 - 24.0 - R, vy: 0.0, grounded: false, hits: 0 };
   var f: int64 = 0;
   var dropped: int64 = 0;
   var peak_contacts: int64 = 0;
@@ -182,13 +237,8 @@ fn run_headless(frames: int64) {
     var stick = 0.0;
     if f < 60 { stick = 1.0; }
     if f >= 90 && f < 150 { stick = -1.0; }
-    let pvy = physics::vy(&g.world, g.player);
-    physics::set_velocity(&mut g.world, g.player, stick * 240.0, pvy);
-    if f == 40 {
-      // gated by the ray probe rather than by a pair lookup: any surface the segment meets counts
-      let can_jump = grounded(&g.world, g.player);
-      if can_jump { physics::set_velocity(&mut g.world, g.player, stick * 240.0, -420.0); }
-    }
+    if f == 40 && hero.grounded { hero.vy = -JUMP; }
+    step_char(&g.world, &mut hero, stick * SPEED, 1.0 / 60.0, false);
     // one poke through the pick ray, so the headless run exercises what a click does in a window
     if f == 200 {
       let ph = pick(&g.world, 300.0, 300.0) ?? physics::no_ray();
@@ -207,8 +257,8 @@ fn run_headless(frames: int64) {
     let c = physics::contact_points(&g.world);
     if c > peak_contacts { peak_contacts = c; }
     if f % 60 == 0 {
-      let gh = ground_hit(&g.world, g.player) ?? physics::no_ray();
-      print("frame " + to_string(f) + " bodies " + to_string(physics::count(&g.world)) + " contacts " + to_string(c) + " awake " + to_string(physics::awake_bodies(&g.world)) + " player " + to_string(physics::x(&g.world, g.player)) + "," + to_string(physics::y(&g.world, g.player)) + " ground " + to_string(gh.body) + " fraction " + to_string(gh.fraction));
+      let gh = physics::cast_circle_solid(&g.world, hero.x, hero.y, R, 0.0, PROBE) ?? physics::no_ray();
+      print("frame " + to_string(f) + " bodies " + to_string(physics::count(&g.world)) + " contacts " + to_string(c) + " awake " + to_string(physics::awake_bodies(&g.world)) + " player " + to_string(hero.x) + "," + to_string(hero.y) + " ground " + to_string(gh.body) + " fraction " + to_string(gh.fraction));
     }
     f += 1;
   }
@@ -245,24 +295,15 @@ fn main() {
   if ctx == 0 { return; }
   var r = gl2d::renderer(W, H);
   var g = build();
-  var left_down = false;
-  var right_down = false;
+  var hero = Char { x: 120.0, y: H - 12.0 - 24.0 - R, vy: 0.0, grounded: false, hits: 0 };
   var seed = 7;
   gl::loop_frames(|| {
-    let speed = 240.0;
-    let pvx = physics::vx(&g.world, g.player);
-    let pvy = physics::vy(&g.world, g.player);
-    if gl::gl_key("ArrowLeft") || gl::gl_key("KeyA") { left_down = true; } else { left_down = false; }
-    if gl::gl_key("ArrowRight") || gl::gl_key("KeyD") { right_down = true; } else { right_down = false; }
-    if left_down { physics::set_velocity(&mut g.world, g.player, -speed, pvy); }
-    if right_down { physics::set_velocity(&mut g.world, g.player, speed, pvy); }
-    if !left_down && !right_down { physics::set_velocity(&mut g.world, g.player, 0.0, pvy); }
-    if gl::gl_key_pressed("Space") {
-      let can_jump = grounded(&g.world, g.player);
-      if can_jump {
-        physics::set_velocity(&mut g.world, g.player, pvx, -420.0);
-      }
-    }
+    var vx: float64 = 0.0;
+    if gl::gl_key("ArrowLeft") || gl::gl_key("KeyA") { vx = -SPEED; }
+    if gl::gl_key("ArrowRight") || gl::gl_key("KeyD") { vx = SPEED; }
+    let dropping = gl::gl_key("ArrowDown") || gl::gl_key("KeyS");
+    if gl::gl_key_pressed("Space") && hero.grounded { hero.vy = -JUMP; }
+    step_char(&g.world, &mut hero, vx, 1.0 / 60.0, dropping);
     if gl::gl_mouse_pressed() {
       seed = seed * 1103515245 + 12345;
       let pick = seed % 3;
@@ -307,6 +348,8 @@ fn main() {
       }
       id += 1;
     }
+    draw_hero(&mut r, &hero);
+
     // the lift's marker: a 6 x 6 violet square at its centre, drawn over the body so a test can find
     // the platform by pixel and measure where it is, whatever the crate is drawn over
     gl2d::rect(&mut r, physics::x(&g.world, g.lift) - 3.0, physics::y(&g.world, g.lift) - 3.0, 6.0, 6.0, 0.6, 0.25, 1.0, 1.0);
