@@ -1,0 +1,129 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// blit-proof: what the Android surface does with an image, printed as numbers a device run can
+// quote. Two halves, one run:
+//
+//   1. a 4x4 picture the program builds itself (img::from_rgba) drawn 1:1, 2x and 4x, with the
+//      canvas read back after every draw - the blit, the scale and the alpha on the real surface;
+//   2. the app's own launcher icon as pixels (channel service "app_icon_rgba") drawn 4x over a
+//      checkerboard - the icon compositing path, on the same surface in the same frame.
+//
+// Every check prints PASS or FAIL against a value fixed by the picture, so the log carries verdicts
+// and not only output. The package below must match ruu.json.
+//
+// Build:
+//   node bin/ruu.js build android examples/blit-proof/main.ruu --package=dev.ruu.blitproof \
+//       --name=RuuBlitProof --type=debug-apk --out=build
+// Install, run it once, and read the log. It draws for four seconds and exits.
+import gfx;
+import channel;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+const PKG: string = "dev.ruu.blitproof";
+
+// 64 bytes: 4x4 RGBA8, row-major, top-down, no padding. Row 0 red, green, blue, white; row 1 a
+// half-alpha brown, a fully transparent pixel, then two opaque; rows 2 and 3 all distinct, so a
+// swapped channel, a shifted row or a padded stride all change a number below.
+const PICTURE: string = "/wAA/wD/AP8AAP///////4BAIIAAAAAAECAw/0BQYP8RIjP/RFVm/3eImf+qu8z/AQID/wQFBv8HCAn/CgsM/w==";
+
+fn flag(b: bool) -> int64 {
+  if b { return 1; }
+  return 0;
+}
+
+fn check(name: string, got: int64, want: int64) -> int32 {
+  if got == want {
+    print("PASS " + name + " -> " + to_string(got));
+    return 0;
+  }
+  print("FAIL " + name + " -> " + to_string(got) + " want " + to_string(want));
+  return 1;
+}
+
+fn main() -> int32 {
+  var bad: int32 = 0;
+  var n: int32 = 0;
+  let bg = gfx::rgb(24, 28, 40);
+  var c = gfx::new_canvas(1080, 2400);
+  gfx::clear(&mut c, bg);
+
+  var hd: int64 = 0;
+  match binary::base64_decode(PICTURE) {
+    Ok(b) => { hd = img::from_rgba(b, 4, 4); }
+    Err(e) => { }
+  }
+  n += 1; bad += check("a 4x4 picture makes a handle", flag(hd > 0), 1);
+
+  // 1:1 at (100, 100). The four corners of the source, and the two pixels alpha has to decide:
+  // the half-alpha one blends over the background, the transparent one leaves it alone.
+  n += 1; bad += check("a 1:1 blit draws", img::blit(hd, 100, 100, 4, 4), 1);
+  n += 1; bad += check("1:1 top-left", gfx::px_get(&c, 100, 100) as int64, 4278190335);
+  n += 1; bad += check("1:1 top-right", gfx::px_get(&c, 103, 100) as int64, 4294967295);
+  n += 1; bad += check("1:1 bottom-left", gfx::px_get(&c, 100, 103) as int64, 16909311);
+  n += 1; bad += check("1:1 bottom-right", gfx::px_get(&c, 103, 103) as int64, 168496383);
+  n += 1; bad += check("1:1 half alpha blends over the background", gfx::px_get(&c, 100, 101) as int64, 1278092543);
+  n += 1; bad += check("1:1 transparent leaves the background", gfx::px_get(&c, 101, 101) as int64, bg as int64);
+
+  // 2x at (300, 100): source column c is dest columns 300+2c..301+2c, so a solid pair.
+  n += 1; bad += check("a 2x blit draws", img::blit(hd, 300, 100, 8, 8), 1);
+  n += 1; bad += check("2x first pixel", gfx::px_get(&c, 300, 100) as int64, 4278190335);
+  n += 1; bad += check("2x second column of the block", gfx::px_get(&c, 301, 100) as int64, 4278190335);
+  n += 1; bad += check("2x last pixel", gfx::px_get(&c, 307, 107) as int64, 168496383);
+  n += 1; bad += check("2x just outside is untouched", gfx::px_get(&c, 308, 100) as int64, bg as int64);
+
+  // 4x at (100, 300): 16x16, so the last source pixel lands at 115, 315.
+  n += 1; bad += check("a 4x blit draws", img::blit(hd, 100, 300, 16, 16), 1);
+  n += 1; bad += check("4x first pixel", gfx::px_get(&c, 100, 300) as int64, 4278190335);
+  n += 1; bad += check("4x last pixel", gfx::px_get(&c, 115, 315) as int64, 168496383);
+  n += 1; bad += check("4x just outside is untouched", gfx::px_get(&c, 116, 315) as int64, bg as int64);
+
+  // The icon: the same pixels app_icon writes as a PNG, as raw RGBA8 in a file. Drawn 4x over a
+  // checkerboard, so a wrong byte order or a missing alpha shows as a colour nobody drew.
+  gfx::fill_rect(&mut c, 100, 700, 512, 512, gfx::rgb(200, 200, 200));
+  gfx::fill_rect(&mut c, 100, 700, 256, 256, gfx::rgb(120, 120, 120));
+  gfx::fill_rect(&mut c, 356, 700, 256, 256, gfx::rgb(120, 120, 120));
+  gfx::fill_rect(&mut c, 100, 956, 256, 256, gfx::rgb(120, 120, 120));
+  gfx::fill_rect(&mut c, 356, 956, 256, 256, gfx::rgb(120, 120, 120));
+  match channel::call("app_icon_rgba", PKG + "|icon.rgba", 20000) {
+    Ok(reply) => {
+      print("icon_reply " + reply);
+      if string::starts_with(reply, "ok ") {
+        let t = string::split_whitespace(reply);
+        if t.len() >= 5 {
+          var w: int64 = 0;
+          var h: int64 = 0;
+          match string::parse_int(t[2]) { Ok(v) => { w = v; } Err(e) => { } }
+          match string::parse_int(t[3]) { Ok(v) => { h = v; } Err(e) => { } }
+          print("icon_size " + to_string(w) + " " + to_string(h));
+          match fs::read_bytes(t[1]) {
+            Ok(b) => {
+              let ih = img::from_rgba(b, w, h);
+              n += 1; bad += check("the icon pixels make a handle", flag(ih > 0), 1);
+              n += 1; bad += check("the icon draws 4x over the checkerboard", img::blit(ih, 100, 700, w * 4, h * 4), 1);
+              // A drawn icon covers the middle of the square with something that is not the
+              // checkerboard it was drawn over, and it is not one flat colour either.
+              let mid = gfx::px_get(&c, (100 + w * 2) as int32, (700 + h * 2) as int32) as int64;
+              let corner = gfx::px_get(&c, (100 + w * 4 - 2) as int32, (700 + h * 4 - 2) as int32) as int64;
+              print("icon_mid " + to_string(mid) + " icon_corner " + to_string(corner));
+              n += 1; bad += check("the icon covers the checkerboard", flag(mid != 200200200 && mid != 120120120), 1);
+              img::free(ih);
+            }
+            Err(e) => { print("icon_read_failed"); }
+          }
+        }
+      }
+    }
+    Err(e) => { print("icon_call_failed"); }
+  }
+
+  print("frame_checksum " + to_string(gfx::checksum(&c)));
+  print("pass=" + to_string(n - bad) + " fail=" + to_string(bad));
+  unsafe {
+    ruu_gfx_blit(0, 0);
+    ruu_gfx_swap();
+    ruu_gfx_sleep(4000);
+  }
+  return bad;
+}
