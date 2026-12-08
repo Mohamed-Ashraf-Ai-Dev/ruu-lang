@@ -136,6 +136,27 @@ final class CallScreen {
     return sb.toString();
   }
 
+  // THE POLICY IN FORCE. Set once by the program through the channel, read on the binder thread by
+  // the Service. volatile because those are two different threads and the read is a single
+  // reference: a half-set policy is the one thing this must never hand to a call.
+  private static volatile String policy = ALLOW;
+
+  // Setting a policy parses it first, so what is stored is always a policy this file can apply: a
+  // refused line leaves the previous policy in force rather than clearing it, because clearing it
+  // would turn a mistyped request into "allow everything".
+  static String setPolicy(String rest) {
+    String parsed = parsePolicy(rest);
+    if (parsed.startsWith("error ")) return parsed;
+    policy = parsed;
+    return screenReply(parsed);
+  }
+
+  static String currentPolicy() { return policy; }
+
+  // For a test that needs to start from a known state, and for nothing else: the wrapper never
+  // resets a policy on its own.
+  static void resetForTest() { policy = ALLOW; }
+
   private static String emptyToNull(String v) {
     if (v == null) return null;
     String t = v.trim();
