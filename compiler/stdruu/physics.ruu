@@ -3523,3 +3523,54 @@ fn cast_poly(w: &World, id: int64, r: float64, ox: float64, oy: float64, dx: flo
   if best.fraction > 1.0 { return none; }
   return best;
 }
+
+// "Move this disc by this much and slide along whatever it hits": the query a character controller
+// asks every frame, and the piece a platformer would otherwise hand-roll in Ruu on top of
+// cast_circle. Each slide is a cast; what is left of the move is the part of it that lies along the
+// surface it hit, with the component into that surface removed. `slides` is the budget, one per
+// surface: a disc driven into a corner uses one slide on each face and stops when the budget runs
+// out or when nothing is left of the move.
+//
+// The result sits 1e-4 short of the last contact along its normal, so the next cast does not start
+// inside the shape it just touched, and a caller that needs the exact contact point can add it
+// back.
+pub struct MoveResult {
+  pub x: float64, pub y: float64,      // where the disc ends up
+  pub nx: float64, pub ny: float64,    // the normal of the last surface it slid along, or 0,0
+  pub body: int64,                     // the last body it hit, or -1
+  pub hits: int64,                     // how many surfaces it hit
+}
+
+pub fn move_circle(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64) -> MoveResult {
+  var px = cx;
+  var py = cy;
+  var rdx = dx;
+  var rdy = dy;
+  var nx = 0.0;
+  var ny = 0.0;
+  var body: int64 = -1;
+  var hits: int64 = 0;
+  var n: int64 = 0;
+  while n < slides {
+    if !(glmath::abs(rdx) + glmath::abs(rdy) > 0.0) { break; }
+    let h = cast_circle(w, px, py, r, rdx, rdy) ?? no_ray();
+    if h.fraction > 1.0 {
+      px = px + rdx;
+      py = py + rdy;
+      break;
+    }
+    px = h.x + h.nx * 1.0e-4;
+    py = h.y + h.ny * 1.0e-4;
+    nx = h.nx;
+    ny = h.ny;
+    body = h.body;
+    hits += 1;
+    let rx = rdx * (1.0 - h.fraction);
+    let ry = rdy * (1.0 - h.fraction);
+    let into = rx * h.nx + ry * h.ny;
+    rdx = rx - h.nx * into;
+    rdy = ry - h.ny * into;
+    n += 1;
+  }
+  return MoveResult { x: px, y: py, nx: nx, ny: ny, body: body, hits: hits };
+}

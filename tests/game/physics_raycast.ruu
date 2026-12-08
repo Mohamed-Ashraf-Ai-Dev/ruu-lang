@@ -2,8 +2,9 @@
 // Ray checks: a ray at a wall, a ray through a gap, a circle, nearest-wins, a ray too short to
 // reach, a ray starting inside a shape, a rotated box, a query that changes nothing, refused
 // input, a filtered ray that skips the body casting it, a point query with its skip, and a
-// circle query with its skip, a sensor body that is walked through, a box query, and a swept disc. Every line prints PASS or FAIL with the numbers behind it; the node test asserts FAILS 0.
-// Measured on the release tree (v1.0.1, a3e278b): 21 PASS, 0 FAIL, FAILS 0, and the output is
+// circle query with its skip, a sensor body that is walked through, a box query, a swept disc, and a
+// move-and-slide. Every line prints PASS or FAIL with the numbers behind it; the node test asserts FAILS 0.
+// Measured on the release tree (v1.0.1, a3e278b): 23 PASS, 0 FAIL, FAILS 0, and the output is
 // byte for byte the same on the interpreter, js, llvm and wasm.
 import physics;
 import glmath;
@@ -315,6 +316,54 @@ fn main() {
     " | corner x " + to_string(corner19.x) + " fraction " + to_string(corner19.fraction) +
     " normal " + to_string(corner19.nx) + "," + to_string(corner19.ny) +
     " clear " + to_string(clear19.fraction) + " (wall " + to_string(wall18) + " block " + to_string(block19) + ")");
+
+  // 20. Move and slide: the character-controller query. A disc is moved by a delta and the part of
+  // the move that runs into a surface is turned into a slide along it. The last two cases are the
+  // ones that need the slide: the same move into the same L-shaped corner reaches (8.4999, 8.4999)
+  // with a slide budget of 3 and stops at the wall at (8.4999, 7.65) with a budget of 1.
+  var w20 = physics::new(0.0, 0.0);
+  let clear20 = physics::move_circle(&w20, 0.0, 0.0, 0.5, 10.0, 0.0, 3);
+  let wall20 = physics::add_static_box(&mut w20, 10.0, 0.0, 2.0, 10.0);
+  let hit20 = physics::move_circle(&w20, 0.0, 0.0, 0.5, 10.0, 5.0, 3);
+  var w21 = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut w21, 5.0, 10.0, 20.0, 2.0);
+  let floor20 = physics::move_circle(&w21, 0.0, 0.0, 0.5, 20.0, 20.0, 3);
+  var w22 = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut w22, 10.0, 10.0, 4.0, 4.0);
+  let corner20 = physics::move_circle(&w22, 0.0, 0.0, 0.5, 30.0, 30.0, 3);
+  let face20 = physics::move_circle(&w22, 0.0, 10.0, 0.5, 30.0, 0.0, 3);
+  var w23 = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut w23, 10.0, 2.0, 2.0, 20.0);
+  let roof20 = physics::add_static_box(&mut w23, 5.0, 10.0, 20.0, 2.0);
+  let slide20 = physics::move_circle(&w23, 0.0, 0.0, 0.5, 10.0, 9.0, 3);
+  let stuck20 = physics::move_circle(&w23, 0.0, 0.0, 0.5, 10.0, 9.0, 1);
+  fails += check("a disc that is moved and slides along what it hits",
+    clear20.hits == 0 && near(clear20.x, 10.0, 1.0e-12) && near(clear20.y, 0.0, 1.0e-12) &&
+    hit20.hits == 1 && hit20.body == wall20 && near(hit20.x, 8.4999, 1.0e-9) && near(hit20.y, 5.0, 1.0e-9) &&
+    near(hit20.nx, -1.0, 1.0e-12) && near(hit20.ny, 0.0, 1.0e-12) &&
+    floor20.hits == 1 && near(floor20.x, 20.0, 1.0e-9) && near(floor20.y, 8.4999, 1.0e-9) &&
+    near(floor20.nx, 0.0, 1.0e-12) && near(floor20.ny, -1.0, 1.0e-12) &&
+    corner20.hits == 1 && near(corner20.x, 7.646376, 1.0e-6) && near(corner20.y, 7.646376, 1.0e-6) &&
+    near(corner20.nx, -0.7071067811865476, 1.0e-12) && near(corner20.ny, -0.7071067811865476, 1.0e-12) &&
+    face20.hits == 1 && near(face20.x, 7.4999, 1.0e-9) && near(face20.y, 10.0, 1.0e-12) &&
+    near(face20.nx, -1.0, 1.0e-12),
+    "clear " + to_string(clear20.x) + "," + to_string(clear20.y) + " hits " + to_string(clear20.hits) +
+    " | wall " + to_string(hit20.x) + "," + to_string(hit20.y) + " hits " + to_string(hit20.hits) +
+    " n " + to_string(hit20.nx) + "," + to_string(hit20.ny) +
+    " | floor " + to_string(floor20.x) + "," + to_string(floor20.y) + " hits " + to_string(floor20.hits) +
+    " n " + to_string(floor20.nx) + "," + to_string(floor20.ny) +
+    " | corner " + to_string(corner20.x) + "," + to_string(corner20.y) + " n " + to_string(corner20.nx) +
+    " | face " + to_string(face20.x) + "," + to_string(face20.y) + " n " + to_string(face20.nx));
+
+  fails += check("the slide is what carries a disc around a corner",
+    slide20.hits == 2 && slide20.body == roof20 && near(slide20.x, 8.4999, 1.0e-9) && near(slide20.y, 8.4999, 1.0e-9) &&
+    near(slide20.nx, 0.0, 1.0e-12) && near(slide20.ny, -1.0, 1.0e-12) &&
+    stuck20.hits == 1 && near(stuck20.x, 8.4999, 1.0e-9) && near(stuck20.y, 7.65, 1.0e-9) &&
+    near(stuck20.nx, -1.0, 1.0e-12) && near(stuck20.ny, 0.0, 1.0e-12),
+    "budget 3 -> " + to_string(slide20.x) + "," + to_string(slide20.y) + " hits " + to_string(slide20.hits) +
+    " n " + to_string(slide20.nx) + "," + to_string(slide20.ny) +
+    " | budget 1 -> " + to_string(stuck20.x) + "," + to_string(stuck20.y) + " hits " + to_string(stuck20.hits) +
+    " n " + to_string(stuck20.nx) + "," + to_string(stuck20.ny));
 
   print("FAILS " + to_string(fails));
 }
