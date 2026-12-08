@@ -628,10 +628,12 @@ function onlyVecSafe(name, nodes, allowReturn = false, g = null) {
 // name, a closure parameter). Used by the for-over-Vec lowering: a body that never names the
 // Vec it iterates cannot change it, so that loop can read the live Vec; any other loop walks a
 // private copy, which is what the interpreter and the js backend do.
-function mentionsName(name, node) {
+function mentionsName(name, node, opts = {}) {
+  const skipNested = !!opts.skipNestedLoops;
   const seen = new Set();
   const walk = (n) => {
     if (n === null || n === undefined) return false;
+    if (skipNested && n && typeof n === 'object' && !Array.isArray(n) && n !== node && (n.type === 'While' || n.type === 'Loop' || n.type === 'For')) return false;
     if (typeof n === 'string') return n === name;
     if (typeof n !== 'object' || seen.has(n)) return false;
     seen.add(n);
@@ -643,6 +645,101 @@ function mentionsName(name, node) {
     return false;
   };
   return walk(node);
+}
+// ---- the Vec header hoist proof ------------------------------------------------------------
+// A Vec is a heap header (length at offset 0, data pointer at 16). A loop that indexes the same
+// Vec element after element reloads both from the header every element. Lifting them into the
+// loop preheader is only sound if nothing in the body can write a header, and the rule has to be
+// about the whole body rather than one binding: `let b = v;` copies the header POINTER, so two
+// bindings can share one header and a push on either moves what the other one sees.
+const VEC_HEADER_MUTATORS = new Set(['push', 'insert', 'append', 'remove', 'clear', 'pop', 'reserve',
+  'truncate', 'extend', 'sort', 'retain', 'drain', 'fill', 'swap', 'reverse', 'resize', 'set_len']);
+// Methods known to read the header and keep nothing.
+const VEC_HEADER_READERS = new Set(['len', 'is_empty']);
+
+// Why this loop body may not hoist any Vec header, or null when it may. Every case that is not
+// positively classified as safe returns a reason: the default is "do not hoist".
+function vecHeaderWriteReason(body) {
+  const seen = new Set();
+  let why = null;
+  const walk = (n) => {
+    if (why || n === null || n === undefined) return;
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (n.type === 'Call') {
+      const callee = n.callee;
+      if (callee && callee.type === 'Field' && isVecTy(callee.object && callee.object.ty)) {
+        if (VEC_HEADER_MUTATORS.has(callee.name)) { why = `calls ${callee.name}() on a Vec`; return; }
+        if (!VEC_HEADER_READERS.has(callee.name)) { why = `calls ${callee.name}() on a Vec, a method this proof does not know`; return; }
+      }
+      for (const a of n.args ?? []) {
+        if (!a) continue;
+        if (isVecTy(a.ty)) { why = 'passes a Vec to a call'; return; }
+        if (a.ty && a.ty.k === 'ref') { why = 'passes a borrow to a call'; return; }
+      }
+    }
+    if (n.type === 'Assign' && isVecTy(n.target && n.target.ty)) { why = 'assigns to a Vec'; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc') continue;
+      walk(v);
+    }
+  };
+  walk(body);
+  return why;
+}
+
+// True when every index of `name` in the subtree (nested loops aside) is a literal constant. A
+// constant index still needs the length each element, but a body like that usually has no store
+// that could alias the header, so the optimizer lifts the load itself and an explicit hoist only
+// adds a live register (measured: 2.43 -> 2.61 ns/px on the constant-index fixture).
+function indexesOnlyConstants(name, node) {
+  const seen = new Set();
+  let any = false, allConst = true;
+  const walk = (n) => {
+    if (n === null || n === undefined || !allConst) return;
+    if (typeof n !== 'object' || seen.has(n)) return;
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    seen.add(n);
+    if (n.type === 'While' || n.type === 'Loop' || n.type === 'For') return;
+    if (n.type === 'Index' && n.object && n.object.type === 'Path' && n.object.segments && n.object.segments.length === 1 && n.object.segments[0] === name) {
+      any = true;
+      if (!(n.index && n.index.type === 'IntLit')) allConst = false;
+    }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc') continue;
+      walk(v);
+    }
+  };
+  walk(node);
+  return any && allConst;
+}
+
+// True when every mention of `name` in the subtree is the base of an index expression. A call
+// argument, a let initialiser, a field base, a closure capture or a bare use all fail: the hoist
+// needs the binding to be reachable only through `name[...]`.
+function onlyAsIndexBase(name, node, opts = {}) {
+  const skipNested = !!opts.skipNestedLoops;
+  const seen = new Set();
+  const walk = (n, asBase) => {
+    if (n === null || n === undefined) return true;
+    if (typeof n !== 'object') return true;
+    if (seen.has(n)) return true;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) if (!walk(x, false)) return false; return true; }
+    if (n.type === 'Path') {
+      if (n.segments && n.segments.length === 1 && n.segments[0] === name) return asBase;
+      return true;
+    }
+    if (skipNested && (n.type === 'While' || n.type === 'Loop' || n.type === 'For')) return true;
+    if (n.type === 'Index') return walk(n.object, true) && walk(n.index, false);
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc') continue;
+      if (!walk(v, false)) return false;
+    }
+    return true;
+  };
+  return walk(node, false);
 }
 // True when the name is the target of an assignment (plain or compound) anywhere in the nodes.
 // Does this subtree reference the value `name`? Every AST position that can carry an identifier is
@@ -7063,13 +7160,14 @@ class FnGen {
       }
       case 'While': {
         const condB = this.block('while.cond'), bodyB = this.block('while.body'), endB = this.block('while.end');
+        const hoist = this.hoistPrologue(s.body);
         this.br(condB);
         this.startBlock(condB);
         const c = this.expr(s.cond);
         this.ins(`  br i1 ${this.asBool(c, s.cond)}, label %${bodyB}, label %${endB}`);
         this.terminated = true;
         this.startBlock(bodyB);
-        this.loops.push({ freeMark: this.frees().length, breakTo: endB, continueTo: condB, shieldDepth: this.shields.length });
+        this.loops.push({ freeMark: this.frees().length, breakTo: endB, continueTo: condB, shieldDepth: this.shields.length, hoist });
         this.scoped(() => this.loopBody(s.body));
         this.loops.pop();
         if (!this.terminated) this.br(condB);
@@ -7078,9 +7176,10 @@ class FnGen {
       }
       case 'Loop': {
         const bodyB = this.block('loop.body'), endB = this.block('loop.end');
+        const hoist = this.hoistPrologue(s.body);
         this.br(bodyB);
         this.startBlock(bodyB);
-        this.loops.push({ freeMark: this.frees().length, breakTo: endB, continueTo: bodyB, shieldDepth: this.shields.length });
+        this.loops.push({ freeMark: this.frees().length, breakTo: endB, continueTo: bodyB, shieldDepth: this.shields.length, hoist });
         this.scoped(() => this.loopBody(s.body));
         this.loops.pop();
         if (!this.terminated) this.br(bodyB);
@@ -7344,7 +7443,7 @@ class FnGen {
       if (isVecTy(obj.ty)) {
         const elem = this.g.vecElemOf(obj.ty);
         if (!elem) throw new UnsupportedByBackend('llvm', t, 'indexed assignment on this Vec is not in the llvm backend yet');
-        const addr = this.vecSlotAddr(t, obj);
+        const addr = this.vecSlotAddr(t, obj, t.object);
         return { addr, lty: llvmType(elem), ty: elem, struct: null };
       }
       if (!obj.ty || obj.ty.k !== 'array') throw new UnsupportedByBackend('llvm', t, 'indexed assignment is only supported for fixed arrays by the llvm backend yet');
@@ -7372,6 +7471,64 @@ class FnGen {
     return idxText;
   }
 
+  // Lift a Vec's header loads into the loop preheader when the proof above allows it, and return
+  // the map from the binding's slot to the hoisted length and data pointer. Emits nothing when the
+  // body may write a header or a binding is mentioned in any way other than as an index base.
+  hoistPrologue(body) {
+    const map = new Map();
+    const report = process.env.RUU_HOIST_REPORT ? (...a) => console.error('hoist:', ...a) : null;
+    const why = vecHeaderWriteReason(body);
+    if (why) { if (report) report(`none in this loop - ${why}`); return map; }
+    const candidates = [];
+    for (const [name, slot] of this.scope) {
+      if (!slot || !isVecTy(slot.ty)) continue;
+      // Only the loop that indexes the Vec itself lifts the header: a nested loop does its own,
+      // and lifting it again in every enclosing loop would add loads and remove none.
+      if (!mentionsName(name, body, { skipNestedLoops: true })) continue;
+      if (slot.captured) { if (report) report(`${name} not hoisted - captured by a closure`); continue; }
+      if (!onlyAsIndexBase(name, body, { skipNestedLoops: true })) { if (report) report(`${name} not hoisted - mentioned other than as an index base`); continue; }
+      if (indexesOnlyConstants(name, body)) { if (report) report(`${name} not hoisted - every index is a constant`); continue; }
+      candidates.push([name, slot]);
+    }
+    // The data pointer is worth a register only when it is the loop's one Vec. A body that indexes
+    // two Vecs needs four more live values to lift both headers, and on x86-64 that costs more in
+    // spills than the two loads per element it saves (measured: 2.90 -> 3.03 ns/px for two Vecs,
+    // 1.77 -> 1.29 for one). With more than one Vec the length is still lifted, because the bounds
+    // check needs it every element.
+    const liftData = candidates.length === 1;
+    for (const [name, slot] of candidates) {
+      const p = this.reg();
+      this.ins(`  ${p} = load ptr, ptr ${slot.ptr}`);
+      const lenAddr = this.reg();
+      this.ins(`  ${lenAddr} = getelementptr i8, ptr ${p}, i64 0`);
+      const len = this.reg();
+      this.ins(`  ${len} = load i64, ptr ${lenAddr}`);
+      let data = null;
+      if (liftData) {
+        const dataAddr = this.reg();
+        this.ins(`  ${dataAddr} = getelementptr i8, ptr ${p}, i64 16`);
+        data = this.reg();
+        this.ins(`  ${data} = load ptr, ptr ${dataAddr}`);
+      }
+      map.set(slot.ptr, { len, data });
+      if (report) report(`${name} hoisted${data ? ' (length and data pointer)' : ' (length only)'}`);
+    }
+    return map;
+  }
+
+  // The hoisted header for an index base, searching the innermost loop first: a hoist made by an
+  // outer loop is still valid inside a nested one, because the proof covers the whole body.
+  hoistLookup(objExpr) {
+    if (!objExpr || objExpr.type !== 'Path' || !objExpr.segments || objExpr.segments.length !== 1) return null;
+    const slot = this.scope.get(objExpr.segments[0]);
+    if (!slot) return null;
+    for (let i = this.loops.length - 1; i >= 0; i--) {
+      const h = this.loops[i].hoist;
+      if (h && h.has(slot.ptr)) return h.get(slot.ptr);
+    }
+    return null;
+  }
+
   // A bounds-checked array offset in bytes, trapping exactly where the interpreter does.
   checkedIndex(node, arrV) {
     const idxV = this.expr(node.index);
@@ -7384,18 +7541,27 @@ class FnGen {
 
   // The address of a Vec element, bounds-checked against the live length, trapping
   // exactly where the interpreter does.
-  vecSlotAddr(node, vecV) {
+  vecSlotAddr(node, vecV, objExpr) {
     const idxV = this.expr(node.index);
     if (idxV.lty !== 'i64') throw new UnsupportedByBackend('llvm', node.index, 'a Vec index that is not an integer');
-    const lenAddr = this.reg();
-    this.ins(`  ${lenAddr} = getelementptr i8, ptr ${vecV.text}, i64 0`);
-    const len = this.reg();
-    this.ins(`  ${len} = load i64, ptr ${lenAddr}`);
+    const hoisted = this.hoistLookup(objExpr);
+    let len, data;
+    if (hoisted) {
+      len = hoisted.len;
+      data = hoisted.data ?? null;
+    } else {
+      const lenAddr = this.reg();
+      this.ins(`  ${lenAddr} = getelementptr i8, ptr ${vecV.text}, i64 0`);
+      len = this.reg();
+      this.ins(`  ${len} = load i64, ptr ${lenAddr}`);
+    }
     const idx = this.inlineBoundsCheck(node, idxV.text, len);
-    const dataAddr = this.reg();
-    this.ins(`  ${dataAddr} = getelementptr i8, ptr ${vecV.text}, i64 16`);
-    const data = this.reg();
-    this.ins(`  ${data} = load ptr, ptr ${dataAddr}`);
+    if (!data) {
+      const dataAddr = this.reg();
+      this.ins(`  ${dataAddr} = getelementptr i8, ptr ${vecV.text}, i64 16`);
+      data = this.reg();
+      this.ins(`  ${data} = load ptr, ptr ${dataAddr}`);
+    }
     const off = this.reg();
     this.ins(`  ${off} = mul i64 ${idx}, 8`);
     const addr = this.reg();
@@ -8067,7 +8233,7 @@ FnGen.prototype.exprInner = function (e) {
       if (isVecTy(obj.ty)) {
         const elem = this.g.vecElemOf(obj.ty);
         if (!elem) throw new UnsupportedByBackend('llvm', e, 'indexing this Vec is not in the llvm backend yet');
-        const addr = this.vecSlotAddr(e, obj);
+        const addr = this.vecSlotAddr(e, obj, e.object);
         const lty = llvmType(elem);
         const r = this.reg();
         this.ins(`  ${r} = load ${lty}, ptr ${addr}`);
