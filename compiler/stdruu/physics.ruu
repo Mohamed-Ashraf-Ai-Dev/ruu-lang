@@ -3241,7 +3241,10 @@ pub fn raycast_except(w: &World, ox: float64, oy: float64, dx: float64, dy: floa
           h = ray_poly(w, si, w.bodies[i as uint64].x, w.bodies[i as uint64].y,
                        w.bodies[i as uint64].angle, i, ox, oy, dx, dy) ?? no_ray();
         }
-        if h.fraction < best.fraction { best = h; }
+        // The same rule the disc cast uses: a contact counts only if the ray is moving into the face.
+        // A ray fired from exactly on a surface reports a contact at fraction 0 with that surface's
+        // normal, and without this a ray leaving a wall it touches hits the wall at zero distance.
+        if h.fraction < best.fraction && dx * h.nx + dy * h.ny < 0.0 { best = h; }
       }
     }
     i += 1;
