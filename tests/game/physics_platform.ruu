@@ -6,7 +6,7 @@
 // diagonal run into a corner slides along both faces and prints where it ends up.
 // Measured on the release tree (v1.0.1, a3e278b): 8 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
 // interpreter, js, llvm and wasm. On the physics lane (a3e278b plus the raycast, character, filter,
-// contact-event, query, compound-body, save, trigger and joint work): 61 PASS, 0 FAIL, FAILS 0 on the interpreter, of which
+// contact-event, query, compound-body, save, trigger, joint and spring work): 62 PASS, 0 FAIL, FAILS 0 on the interpreter, of which
 // 52 at b60c523, the three compound-body cases at dc3e419, the swept-part case at 99958c4, the save
 // case at 5ed23dd, the breakable-joint case (bb) at c4b62ec and the quiet-joint case (bc) at 8c443df.
 // The header moves with the case
@@ -2102,6 +2102,77 @@ fn main() {
     to_string(bc_y) + " sixty steps later, and the joint beside it with no threshold still holding at y 4.0: " +
     yn(bc_ctl));
   if !bc_ok { fails += 1; }
+
+
+  // (bd) Soft joints. The same 1 kg box hangs from a joint of rest length 4 under gravity 9.81 for four
+  // hundred steps, rigid, then at 2 Hz with damping 0.2, then at 2 Hz with damping 1.0. A rigid joint
+  // holds its length exactly; a spring sags by m*g/k = 9.81/158 = 0.0621 and overshoots it on the way,
+  // and more damping means less overshoot.
+  var wbd = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbd, 1.0 / 60.0);
+  let bda = physics::add_static_box(&mut wbd, 0.0, 0.0, 0.2, 0.2);
+  let bdb = physics::add_box(&mut wbd, 0.0, 4.0, 0.5, 0.5, 1.0);
+  let bdj = physics::add_distance_joint(&mut wbd, bda, bdb, 0.0, 0.0, 0.0, 4.0, 4.0);
+  let bdrev = physics::add_revolute_joint(&mut wbd, bda, bdb, 0.0, 4.0);
+  var bdk: int64 = 0;
+  var bd_low = 4.0;
+  while bdk < 400 {
+    physics::step(&mut wbd, 1.0 / 60.0);
+    let yy = physics::y(&wbd, bdb);
+    if yy < bd_low { bd_low = yy; }
+    bdk += 1;
+  }
+  let bd_rigid_y = physics::y(&wbd, bdb);
+  let bd_rigid_stretch = 4.0 - bd_low;
+  // A settled pair is asleep and still reports the load it carries, and its velocity is exactly zero.
+  let bd_asleep = physics::is_sleeping(&wbd, bdb) && physics::vy(&wbd, bdb) == 0.0;
+  let bd_rigid_load = physics::joint_impulse(&wbd, bdj);
+  // The same box on a spring: 2 Hz, damping 0.2, then 2 Hz, damping 1.0.
+  var wbs = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbs, 1.0 / 60.0);
+  let bsa = physics::add_static_box(&mut wbs, 0.0, 0.0, 0.2, 0.2);
+  let bsb = physics::add_box(&mut wbs, 0.0, 4.0, 0.5, 0.5, 1.0);
+  let bsj = physics::add_spring_joint(&mut wbs, bsa, bsb, 0.0, 0.0, 0.0, 4.0, 4.0, 2.0, 0.2);
+  let bd_soft = physics::joint_soft(&wbs, bsj);
+  let bd_rev_refused = !physics::set_joint_soft(&mut wbd, bdrev, 2.0, 0.2);
+  bdk = 0;
+  var bs_low = 4.0;
+  while bdk < 400 {
+    physics::step(&mut wbs, 1.0 / 60.0);
+    let yy = physics::y(&wbs, bsb);
+    if yy < bs_low { bs_low = yy; }
+    bdk += 1;
+  }
+  let bs_stretch_lo = 4.0 - bs_low;
+  let bs_sag_lo = 4.0 - physics::y(&wbs, bsb);
+  var wbs2 = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbs2, 1.0 / 60.0);
+  let bsa2 = physics::add_static_box(&mut wbs2, 0.0, 0.0, 0.2, 0.2);
+  let bsb2 = physics::add_box(&mut wbs2, 0.0, 4.0, 0.5, 0.5, 1.0);
+  let bsj2 = physics::add_spring_joint(&mut wbs2, bsa2, bsb2, 0.0, 0.0, 0.0, 4.0, 4.0, 2.0, 1.0);
+  bdk = 0;
+  var bs_low2 = 4.0;
+  while bdk < 400 {
+    physics::step(&mut wbs2, 1.0 / 60.0);
+    let yy = physics::y(&wbs2, bsb2);
+    if yy < bs_low2 { bs_low2 = yy; }
+    bdk += 1;
+  }
+  let bs_stretch_hi = 4.0 - bs_low2;
+  let bs_sag_hi = 4.0 - physics::y(&wbs2, bsb2);
+  let bd_ok = bd_rigid_y == 4.0 && bd_rigid_stretch == 0.0 && bd_asleep && near(bd_rigid_load, 0.1635, 1.0e-9) &&
+    bd_soft.0 == 2.0 && bd_soft.1 == 0.2 && bd_rev_refused &&
+    near(bs_stretch_lo, 0.08572786423041334, 1.0e-9) && near(bs_sag_lo, 0.061101, 1.0e-5) &&
+    near(bs_stretch_hi, 0.0620909944887007, 1.0e-9) && near(bs_sag_hi, 0.061074, 1.0e-5) &&
+    bs_stretch_hi < bs_stretch_lo && near(bs_sag_lo, 0.0621, 0.002) && near(bs_sag_hi, 0.0621, 0.002);
+  print((if bd_ok { "PASS " } else { "FAIL " }) +
+    "a soft joint is a spring of the requested frequency: rigid holds y " + to_string(bd_rigid_y) +
+    " with a stretch of " + to_string(bd_rigid_stretch) + " and the settled pair asleep with vy exactly zero " +
+    yn(bd_asleep) + " carrying " + to_string(bd_rigid_load) + "; 2 Hz at damping 0.2 stretches " +
+    to_string(bs_stretch_lo) + " and sags to " + to_string(bs_sag_lo) + " against the analytic 0.0621, " +
+    "2 Hz at damping 1.0 stretches only " + to_string(bs_stretch_hi) + " and sags to " + to_string(bs_sag_hi) +
+    ", a revolute joint refuses to go soft " + yn(bd_rev_refused));
+  if !bd_ok { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }

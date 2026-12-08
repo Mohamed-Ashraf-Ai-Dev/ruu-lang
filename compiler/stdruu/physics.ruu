@@ -56,6 +56,17 @@
 // can move", not "both ends are asleep": a static anchor is never marked sleeping, and the asleep version
 // read 0.0 at step 60 exactly as before. Mutation of the fix: making the update unconditional
 // (`if !(moving_a || moving_b)` -> `if false`, sha256 6b6818b5... -> 956c5649...) leaves (bc) red at 0.0.
+// joint_load_of reads a prismatic joint as abs(p2x), the impulse along its own axis, rather than the
+// magnitude of both components: a prismatic joint carries nothing perpendicular to the axis it slides on.
+//
+// A joint can be soft instead of rigid: `add_spring_joint` and `set_joint_soft` give it a frequency in
+// hertz and a damping ratio, and the velocity pass then solves a gamma/bias soft constraint while the
+// position pass skips it. Measured in tests/game/physics_platform.ruu (bd), 1 kg box on a spring of rest
+// length 4 under gravity 9.81 at 1/60 for 400 steps: rigid, y stays 4.0 exactly with no stretch at all;
+// 2 Hz at damping 0.2 stretches to 0.08572786423041334 and settles at y 3.938899092547857, a sag of
+// 0.0611 against the analytic m*g/k of 9.81/158 = 0.0621; 2 Hz at damping 1.0 stretches only to
+// 0.0620909944887007 and settles at y 3.9389263270560915. The damping ratio moves the overshoot in the
+// direction it should, which is what the case asserts.
 //
 // A trigger is a sensor that reports who crossed it, with identity: `set_trigger` makes a body a trigger
 // and a sensor in one call, and `trigger_entered`, `trigger_exited` and `trigger_inside` answer for it
@@ -260,6 +271,10 @@ pub struct Joint {
   // resolve to zero one step after sleep, because nothing feeds the pair gravity any more, and that zero
   // is the solver answering the right question for a body that does not move.
   pub load: float64,
+  // Softness. 0 frequency keeps the joint rigid, which is what every joint was before this existed;
+  // otherwise the joint holds its length with a spring at `freq` hertz and damping ratio `damp`.
+  pub freq: float64,
+  pub damp: float64,
 }
 
 pub struct World {
@@ -475,7 +490,7 @@ fn empty_joint() -> Joint {
     rest: 0.0, ref_angle: 0.0, lower: 0.0, upper: 0.0,
     use_limit: false, motor_speed: 0.0, max_motor_impulse: 0.0, use_motor: false,
     p: 0.0, p2x: 0.0, p2y: 0.0, p2a: 0.0,
-    p3x: 0.0, p3y: 0.0, p3a: 0.0, lim: 0.0, mot: 0.0, max_impulse: 0.0, load: 0.0,
+    p3x: 0.0, p3y: 0.0, p3a: 0.0, lim: 0.0, mot: 0.0, max_impulse: 0.0, load: 0.0, freq: 0.0, damp: 0.0,
   };
 }
 
@@ -2702,6 +2717,36 @@ fn update_triggers(w: &mut World) {
 // reads the number first with `joint_impulse` and then sets a threshold it has measured, which is the
 // only way a break point is not a guess.
 
+// A spring joint: a distance joint that holds its length with a spring at `freq` hertz and damping ratio
+// `damp` instead of rigidly. damp 0 never settles, 1 is critical, and a rope that should bounce picks
+// something small.
+pub fn add_spring_joint(w: &mut World, a: int64, b: int64, wax: float64, way: float64, wbx: float64, wby: float64, length: float64, freq: float64, damp: float64) -> int64 {
+  if !(freq > 0.0) { return -1; }
+  if !(damp >= 0.0) { return -1; }
+  let jid = add_distance_joint(w, a, b, wax, way, wbx, wby, length);
+  if jid < 0 { return -1; }
+  w.joints[jid as uint64].freq = freq;
+  w.joints[jid as uint64].damp = damp;
+  return jid;
+}
+
+// Turn an existing joint soft, or back to rigid with freq 0. Only a distance joint can be soft: the others
+// hold an orientation as well as a length, and a spring there would have to say which it is springing.
+pub fn set_joint_soft(w: &mut World, id: int64, freq: float64, damp: float64) -> bool {
+  if id < 0 || id >= w.joints.len() as int64 { return false; }
+  if w.joints[id as uint64].kind != 1 { return false; }
+  if !fin(freq) || freq < 0.0 || !fin(damp) || damp < 0.0 { return false; }
+  w.joints[id as uint64].freq = freq;
+  w.joints[id as uint64].damp = damp;
+  return true;
+}
+
+pub fn joint_soft(w: &World, id: int64) -> (float64, float64) {
+  if id < 0 || id >= w.joints.len() as int64 { return (0.0, 0.0); }
+  let j = w.joints[id as uint64];
+  return (j.freq, j.damp);
+}
+
 pub fn joint_impulse(w: &World, id: int64) -> float64 {
   if id < 0 || id >= w.joints.len() as int64 { return 0.0; }
   return w.joints[id as uint64].load;
@@ -3370,8 +3415,22 @@ fn solve_distance_velocity(w: &mut World, j: int64, dt: float64) {
   let vbx = bb.vx - bb.w * rby;
   let vby = bb.vy + bb.w * rbx;
   let cdot = (vbx - vax) * ux + (vby - vay) * uy;
-  let bias = clamp_bias(-BETA * c / dt, dt);
-  let dP = -(cdot + bias) / k;
+  var dP = 0.0;
+  if jt.freq > 0.0 {
+    // Soft constraint, the gamma/bias form: the joint holds its length with a spring of the requested
+    // frequency and damping ratio, so the impulse it carries is bounded by the spring instead of by the
+    // error, and the position pass is skipped for it (see solve_joint_position).
+    let omega = 6.283185307179586 * jt.freq;
+    let ks = omega * omega / k;
+    let ds = 2.0 * jt.damp * omega / k;
+    let gamma = 1.0 / (dt * (ds + dt * ks));
+    let bias = c * dt * ks * gamma;
+    let mass = 1.0 / (k + gamma);
+    dP = -mass * (cdot + bias + gamma * jt.p);
+  } else {
+    let bias = clamp_bias(-BETA * c / dt, dt);
+    dP = -(cdot + bias) / k;
+  }
   let np = jt.p + dP;
   let applied = np - jt.p;
   w.joints[j as uint64].p = np;
@@ -3623,6 +3682,9 @@ fn solve_joints_velocity(w: &mut World, dt: float64) {
 
 fn solve_joint_position(w: &mut World, j: int64) {
   let jt = w.joints[j as uint64];
+  // A soft joint is corrected by its own spring in the velocity pass. Correcting its length here as well
+  // would make it rigid again and the frequency would mean nothing.
+  if jt.kind == 1 && jt.freq > 0.0 { return; }
   let ba = w.bodies[jt.a as uint64];
   let bb = w.bodies[jt.b as uint64];
   let pa = world_of(&ba, jt.ax, jt.ay);
@@ -5383,6 +5445,8 @@ fn enc_joint(out: &mut Vec<float64>, v: &Joint) {
   out.push(v.lim);
   out.push(v.mot);
   out.push(v.max_impulse);
+  out.push(v.freq);
+  out.push(v.damp);
 }
 
 fn dec_joint(d: &Vec<float64>, at: int64) -> (Joint, int64) {
@@ -5443,6 +5507,10 @@ fn dec_joint(d: &Vec<float64>, at: int64) -> (Joint, int64) {
   r.mot = d[a as uint64];
   a += 1;
   r.max_impulse = d[a as uint64];
+  a += 1;
+  r.freq = d[a as uint64];
+  a += 1;
+  r.damp = d[a as uint64];
   a += 1;
   return (r, a);
 }
