@@ -73,6 +73,14 @@ fn frame(w: &physics::World, c: &mut Char, vx: float64, dt: float64, g: float64)
   frame_lim(w, c, vx, dt, g, -0.9);
 }
 
+// A 1x1 box as the vertex list add_polygon and add_part take it: full extents, centred on the point
+// they are added at.
+fn unit_box() -> Vec<float64> {
+  var v: Vec<float64> = Vec::new();
+  v.push(-0.5); v.push(-0.5); v.push(0.5); v.push(-0.5); v.push(0.5); v.push(0.5); v.push(-0.5); v.push(0.5);
+  return v;
+}
+
 fn yn(b: bool) -> string {
   if b { return "yes"; }
   return "no";
@@ -1734,6 +1742,94 @@ fn main() {
     "a non-default sleep threshold decides sleep: a body at 0.3 units/s sleeps " + to_string(nap_loose) +
     " of 1 with the threshold at 0.5 and " + to_string(nap_default) + " with the default 0.05");
   if !au_ok { fails += 1; }
+
+
+  // (av) A body is carried by a shape that is not its own. The primary box is 1x1 on the body's
+  // centre; a part box 1x1 hangs one unit below it, so the body's lowest surface is the part's. The
+  // verdict is where the body comes to rest: 2.0 is the part's bottom on the floor's top at 0.5, and
+  // 1.0 is where the same body rests with no part, which is the control.
+  var wcm = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wcm, 1.0 / 60.0);
+  let flrc = physics::add_static_box(&mut wcm, 0.0, 0.0, 40.0, 1.0);
+  let carc = physics::add_box(&mut wcm, 0.0, 6.0, 1.0, 1.0, 1.0);
+  let skirtc = physics::add_part(&mut wcm, carc, &unit_box(), 0.0, -1.0, 0.0);
+  var kkc: int64 = 0;
+  while kkc < 240 { physics::step(&mut wcm, 1.0 / 60.0); kkc += 1; }
+  let cyc = physics::y(&wcm, carc);
+  let cpc = physics::pair_count(&wcm);
+  let cct = physics::contacts_of(&wcm, carc);
+  let ccn = cct.len() as int64;
+  var wnm = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wnm, 1.0 / 60.0);
+  physics::add_static_box(&mut wnm, 0.0, 0.0, 40.0, 1.0);
+  let barec = physics::add_box(&mut wnm, 0.0, 6.0, 1.0, 1.0, 1.0);
+  kkc = 0;
+  while kkc < 240 { physics::step(&mut wnm, 1.0 / 60.0); kkc += 1; }
+  let nyc = physics::y(&wnm, barec);
+  // One pair, and one contact: the part is a surface of the body, not a body of its own, so the body
+  // and the floor are the only pair in the world and the floor is the only body it touches.
+  let av_ok = near(cyc, 2.0, 2.0e-2) && near(nyc, 1.0, 2.0e-2) &&
+    cpc == 1 && ccn == 1 && cct[0 as uint64] == flrc && skirtc == carc &&
+    physics::shape_count(&wcm, carc) == 2;
+  print((if av_ok { "PASS " } else { "FAIL " }) +
+    "a body stands on a part that is not its own: it rests at y " + to_string(cyc) +
+    " carried by a part one unit below its centre, the same body with no part rests at y " + to_string(nyc) +
+    ", pairs " + to_string(cpc) + " and contacts_of says " + to_string(ccn) + " body, " +
+    to_string(cct[0 as uint64]) + " which is the floor " + to_string(flrc) + ", shapes " +
+    to_string(physics::shape_count(&wcm, carc)) + " (add_part returns the owner " + to_string(skirtc) + ")");
+  if !av_ok { fails += 1; }
+
+  // (aw) Every query names the body, once. A static body 1x1 at the origin with a circle part of
+  // radius 1 at x 3: a ray along +x at y 0.8 passes over the box and hits the circle's face at
+  // x = 3 - sqrt(1 - 0.64) = 2.4.
+  var wqm = physics::new(0.0, 0.0);
+  let qb = physics::add_box(&mut wqm, 0.0, 0.0, 1.0, 1.0, 0.0);
+  let qp = physics::add_part_circle(&mut wqm, qb, 1.0, 3.0, 0.0);
+  let rhm = physics::raycast(&wqm, -6.0, 0.8, 12.0, 0.0) ?? physics::no_ray();
+  let hpm = physics::overlaps_point(&wqm, 3.0, 0.0) ?? -99;
+  let bothm = physics::overlaps_circle(&wqm, 1.5, 0.0, 3.0);
+  let skipm = physics::overlaps_circle_except(&wqm, 1.5, 0.0, 3.0, qb);
+  let castm = physics::cast_circle(&wqm, 3.0, 3.0, 0.2, 0.0, -6.0) ?? physics::no_ray();
+  let aw_ok = rhm.body == qb && near(rhm.x, 2.4, 1.0e-6) && hpm == qb && qp == qb &&
+    bothm.len() as int64 == 1 && bothm[0 as uint64] == qb && skipm.len() as int64 == 0 &&
+    castm.body == qb && near(castm.y, 1.2, 1.0e-6);
+  print((if aw_ok { "PASS " } else { "FAIL " }) +
+    "queries name the body: the ray hits the circle part at x " + to_string(rhm.x) + " and reports " +
+    to_string(rhm.body) + ", the point query inside the part reports " + to_string(hpm) + ", a downward " +
+    "cast stops at y " + to_string(castm.y) + " on body " + to_string(castm.body) + ", a circle covering " +
+    "both shapes lists " + to_string(bothm.len() as int64) + " body (" + to_string(bothm[0 as uint64]) +
+    ") and the same query skipping the owner lists " + to_string(skipm.len() as int64));
+  if !aw_ok { fails += 1; }
+
+  // (ax) A body on two feet: both parts reach the floor, one pair, two contact points, one begin
+  // event, and the body stays level because both feet carry it.
+  var wem = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wem, 1.0 / 60.0);
+  physics::add_static_box(&mut wem, 0.0, 0.0, 40.0, 1.0);
+  let ebm = physics::add_box(&mut wem, 0.0, 4.0, 1.0, 1.0, 1.0);
+  physics::add_part(&mut wem, ebm, &unit_box(), -1.0, -1.0, 0.0);
+  physics::add_part(&mut wem, ebm, &unit_box(), 1.0, -1.0, 0.0);
+  var kke: int64 = 0;
+  var mpm: int64 = 0;
+  var pbm: int64 = 0;
+  var tbm: int64 = 0;
+  while kke < 240 {
+    physics::step(&mut wem, 1.0 / 60.0);
+    if physics::pair_count(&wem) > mpm { mpm = physics::pair_count(&wem); }
+    let nbm = physics::begin_events(&wem);
+    if nbm > pbm { tbm += nbm - pbm; pbm = nbm; }
+    kke += 1;
+  }
+  let ecm = physics::contacts_of(&wem, ebm);
+  let eym = physics::y(&wem, ebm);
+  let eangm = physics::angle(&wem, ebm);
+  let ax_ok = mpm == 1 && ecm.len() as int64 == 1 && near(eym, 2.0, 2.0e-2) &&
+    fmath::abs(eangm) < 1.0e-2 && tbm == 1;
+  print((if ax_ok { "PASS " } else { "FAIL " }) +
+    "a body on two feet rests at y " + to_string(eym) + " at angle " + to_string(eangm) + " with pairs " +
+    to_string(mpm) + ", contacts_of says " + to_string(ecm.len() as int64) + " body and the whole landing " +
+    "is " + to_string(tbm) + " begin event");
+  if !ax_ok { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
