@@ -103,6 +103,11 @@ import android.location.LocationManager;
 //     Android 9+ non-SDK blocklist turns into a plain no_method rather than a crash. A request that
 //     holds more than one line is a batch and is answered with one line per op, in order, so N
 //     calls cost one round trip. No callbacks. Bridge.java owns the protocol and the value model.
+//   chan service "call": call state and the calling number. "watch <event id>" -> "ok watching
+//     <state> numbers=<0|1>" | "error perm_denied|no_telephony_service|bad_payload";  "read" ->
+//     "ok <state> <number|-> <seq> <age_ms>" | "error no_call";  "stop" -> "ok stopped <n>".
+//     This one callback's type is a class (PhoneStateListener), so no proxy can stand in for it:
+//     CallStateWatch subclasses it and posts into the same event buffer the reflect service drains.
 public class MainActivity extends Activity implements SurfaceHolder.Callback {
   private Thread renderThread;
   // Crash reporting. The render thread and the JNI surface call can fail before
@@ -504,10 +509,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       "version ping gps notify share share_file pick clipget clipset permcheck permstate permreq save save_document "
     + "back_take finish ptouch alarm alarm_cancel alarm_list alarm_selftest wake vibrate sfx fsvc "
     + "toast battery net open camcap camera sensor_watch sensor sensor_stop screen_keep_on rec "
-    + "torch immersive media jobsvc biometric "
+    + "torch immersive media jobsvc biometric call_screen "
     + "work_enqueue work_periodic work_cancel work_list reflect "
     + "camera_open camera_seq camera_grab camera_still camera_close "
-    + "loc video tts contacts sms biokey shortcut widget app_icon app_icon_rgba apps_list app_apk";
+    + "loc video tts contacts sms biokey shortcut widget app_icon app_icon_rgba apps_list app_apk call";
 
   // The sha256 of the APK this process is running from, computed once from the installed file. It is
   // the one identity a device run cannot get wrong: the script reads the same number off the
@@ -1079,6 +1084,67 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     } finally { in.close(); }
   }
 
+  // 9. Call state, and who is calling. PhoneStateListener is a class, so this callback cannot be a
+  // proxy: the wrapper subclasses it (CallStateWatch) and each change posts one line into the
+  // bridge's own event buffer, which the program drains with androidapi::next_event.
+  //
+  //   "watch <event id>" -> "ok watching <state> numbers=<0|1>" | "error perm_denied" |
+  //                        "error no_telephony_service" | "error bad_payload"
+  //   "read"             -> "ok <state> <number|-> <seq> <age_ms>" | "error no_call"
+  //   "stop"             -> "ok stopped <callbacks delivered>"
+  //
+  // READ_PHONE_STATE is what makes the callback fire at all; READ_CALL_LOG is what puts the number
+  // in it, and without that permission the platform passes an empty string. That is why the watch
+  // reply carries numbers=0|1: the program learns at watch time whether it will be told who is
+  // calling, instead of during a call it cannot inspect.
+  //
+  // The watch is NOT stopped in onPause, unlike the location watch. An incoming call puts the
+  // dialer in front of this app, so a watch that stopped with the foreground would never see the
+  // one event it exists for. A call-state registration is a callback, not a polling loop, so the
+  // cost of keeping it is one binder callback per state change.
+  // 10. Call screening. The system binds RuuCallScreen by class name - a Service, not a listener -
+  // and calls onScreenCall on a binder thread, which has to answer before it returns. So the program
+  // sets a policy here, before any call, and the service applies it: the decision is the program's
+  // policy, not a round trip that the platform's timing does not allow.
+  //
+  //   "allow [numbers...]" | "block [numbers...]" -> "ok screening default=<w> blocked=<n>"
+  //                                              | "error bad_policy" | "error bad_number"
+  //
+  // A refused policy leaves the previous one in force: a mistyped line must not quietly widen what
+  // the app lets through. The service itself is declared by the build when a program uses this call
+  // (CHANNEL_NEEDS), with BIND_SCREENING_SERVICE and the android.telecom.CallScreeningService action,
+  // which is how the platform finds it at all.
+  private void svcCall(final String id, String rest) {
+    final String op = CallWatch.op(rest);
+    if (op.equals("watch")) {
+      final long eid = CallWatch.watchId(rest);
+      if (eid < 0) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+      runOnUiThread(() -> {
+        try {
+          if (checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+            atomicWrite("chan_resp.txt", id + " error perm_denied"); return;
+          }
+          boolean numbers = checkSelfPermission(android.Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED;
+          String body = CallStateWatch.start(this, eid, numbers);
+          if (body == null) { atomicWrite("chan_resp.txt", id + " error no_telephony_service"); return; }
+          atomicWrite("chan_resp.txt", id + " " + body);
+        } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      });
+      return;
+    }
+    if (op.equals("read")) {
+      String body = CallStateWatch.read();
+      if (body == null) { atomicWrite("chan_resp.txt", id + " error no_call"); return; }
+      atomicWrite("chan_resp.txt", id + " " + body);
+      return;
+    }
+    if (op.equals("stop")) {
+      atomicWrite("chan_resp.txt", id + " " + CallWatch.stoppedReply(CallStateWatch.stop(this)));
+      return;
+    }
+    atomicWrite("chan_resp.txt", id + " error bad_payload");
+  }
+
   // 10. Dynamic app shortcuts. A shortcut is an id, a label and an intent, so this capability needs
   // no resource file - which is exactly why it exists in this build and a home-screen widget, which
   // needs a layout resource, does not.
@@ -1617,6 +1683,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       atomicWrite("chan_resp.txt", id + " ok " + Sensors.stop(this, rest.trim()));
       return;
     }
+    if (svc.equals("call_screen")) {
+      // "<default> [numbers...]": the policy the CallScreeningService applies to each call, answered
+      // "ok screening default=<w> blocked=<n>" or "error bad_policy|bad_number". The service decides
+      // on a binder thread from this policy and posts one event per screened call afterwards.
+      atomicWrite("chan_resp.txt", id + " " + CallScreen.setPolicy(rest));
+      return;
+    }
+    if (svc.equals("call")) { svcCall(id, rest); return; }
     if (svc.equals("camera")) {
       // "open [w h] | seq | grab [dest] | still [dest] | close". A live camera, not the one-shot
       // camcap below: the camera repeats into an ImageReader and the program pulls the newest frame
@@ -3332,6 +3406,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     try { CameraBridge.close(); } catch (Throwable ignored) { }
     // A sensor listener outliving the activity keeps the sensor powered for nobody.
     try { Sensors.stopAll(this); } catch (Throwable ignored) { }
+    // A call-state listener registered by a destroyed activity is a callback into a dead Activity,
+    // and it holds this Context alive. Unlike the location watch it survived onPause on purpose (a
+    // ringing phone is behind the dialer), so the destroy is the only place it is dropped.
+    try { CallStateWatch.stop(this); } catch (Throwable ignored) { }
     // A wake lock that outlives the activity keeps the CPU up with nothing to do.
     try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Throwable ignored) { }
     // A video player on top of a destroyed activity is a surface nobody owns; a TTS engine left open

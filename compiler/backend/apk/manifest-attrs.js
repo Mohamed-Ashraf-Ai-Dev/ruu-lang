@@ -91,6 +91,10 @@ const IMPLIED_FEATURES = [
   // telephony is a device where the rest of the app still works. Saying so keeps it in the listing.
   ['android.permission.SEND_SMS', ['android.hardware.telephony']],
   ['android.permission.READ_SMS', ['android.hardware.telephony']],
+  // Watching call state is the same story as SMS: a tablet with no radio still runs the rest of the
+  // app, and Play would otherwise drop the listing from every device without a SIM.
+  ['android.permission.READ_PHONE_STATE', ['android.hardware.telephony']],
+  ['android.permission.READ_CALL_LOG', ['android.hardware.telephony']],
 ];
 
 export function usesFeatures(permissions) {
