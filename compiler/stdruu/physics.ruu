@@ -3963,18 +3963,23 @@ pub struct Character {
   pub step_up: float64,
   pub jump_speed: float64,
   pub slope: float64,
+  // How far below the disc's edge the ground probe looks, in world units. It has to cover the slop a
+  // resting solver contact leaves (about half a unit) and nothing more: the reach is measured from the
+  // edge, so a reach of the radius would keep a character grounded eight units above a floor it had
+  // just walked off, and it would hover there instead of falling.
+  pub ground_reach: float64,
 }
 
 // A character standing at (x, y) with radius r. y is the centre of the disc, the same convention as
 // add_circle and cast_circle_solid.
 pub fn character(x: float64, y: float64, r: float64) -> Character {
-  return Character { x: x, y: y, vy: 0.0, grounded: false, hits: 0, ground_id: -1, radius: r, step_up: 10.0, jump_speed: 420.0, slope: -0.75 };
+  return Character { x: x, y: y, vy: 0.0, grounded: false, hits: 0, ground_id: -1, radius: r, step_up: 10.0, jump_speed: 420.0, slope: -0.75, ground_reach: 1.0 };
 }
 
 // The body the character is standing on, or -1. The probe reach is the radius plus the slop a resting
 // solver contact leaves, so a character resting on a face still reports it.
 fn character_ground(w: &World, c: &Character, drop: bool) -> int64 {
-  let reach = c.radius + 0.15;
+  let reach = c.ground_reach;
   var h = no_ray();
   if drop { h = cast_circle_through(w, c.x, c.y, c.radius, 0.0, reach) ?? no_ray(); }
   else { h = cast_circle_solid(w, c.x, c.y, c.radius, 0.0, reach) ?? no_ray(); }
