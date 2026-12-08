@@ -7609,6 +7609,13 @@ class FnGen {
 
   branchValue(b) {
     if (b.type === 'Block') {
+      // A branch of an if used as a value is a scope like any other, and it was the one scope
+      // nothing marked: the statement form goes through branch(), which marks, and the value form
+      // went straight to the statements, so every local bound in an expression-position branch was
+      // never freed. The tail goes to the proof, so a branch that yields the local itself is
+      // refused rather than freed and returned.
+      const mark = this.frees().length;
+      this.markFreeLets(b.stmts, b.tail ?? null);
       for (const s of b.stmts) {
         if (this.terminated) break;
         this.stmt(s);
@@ -7621,9 +7628,17 @@ class FnGen {
         this.terminated = true;
         return new V('void', 'void', null, null);
       }
-      if (!b.tail) return new V('void', 'void', null, null); // a block of statements only: a unit arm
+      if (!b.tail) { this.flushFrees(mark); this.frees().length = mark; return new V('void', 'void', null, null); } // a block of statements only: a unit arm
       this.curStmt = b.tail;
-      return this.expr(b.tail);
+      const out = this.expr(b.tail);
+      // A scalar result cannot carry a block out of the branch, so the frees run here, before the
+      // jump to the join. A pointer result can: `if c { let v = ...; v[0] }` hands out a pointer
+      // into the very block the free would release, so that form keeps its leak until the tail can
+      // be proven not to escape. Either way the registrations are dropped, so the enclosing block
+      // does not free them a second time.
+      if (out.lty !== 'ptr') this.flushFrees(mark);
+      this.frees().length = mark;
+      return out;
     }
     if (b.type === 'If') return this.ifExpr(b);
     if (b.type === 'Match') return this.matchGen(b, true);
