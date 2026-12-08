@@ -577,6 +577,28 @@ fn chip(a: &App, label: string, id: int64, active: bool) -> kit::Box {
   return o;
 }
 
+// The sort control sat in the chip row wearing the same box, border and radius as the three filter
+// chips, so the row read as four filters, one of which behaved differently. It is the same height
+// and the same label, but it carries no card: a muted word at the end of the row, which is what a
+// menu looks like next to a set of choices.
+fn sort_control(a: &App, label: string, id: int64) -> kit::Box {
+  let th = theme(a);
+  var row = kit::box_row(S(0), P2(8, 0));
+  row.main_size = kit::hug();
+  row.cross_size = SZ(30);
+  row.cross = "center";
+  row.rtl = a.ar;
+  var l = kit::leaf(label, kit::hug(), kit::hug());
+  l.fg = th.muted;
+  let lfg = l.fg;
+  kit::add(&mut row, l);
+  var o = kit::card(row, 0, 0);
+  o.id = id;
+  o.bg = 0 - 1;
+  o.fg = lfg;
+  return o;
+}
+
 fn sort_label(a: &App) -> string {
   let t = txt(a);
   if a.sort == 1 { return t.by_size; }
@@ -703,7 +725,7 @@ fn build_chips(a: &App) -> kit::Box {
   kit::add(&mut row, chip(a, t.system_tag, id_chip_sys(), a.filter == 2));
   var sp = kit::leaf("", kit::fill(1), SZ(1));
   kit::add(&mut row, sp);
-  kit::add(&mut row, chip(a, t.sort_lbl + ": " + sort_label(a), id_sort(), false));
+  kit::add(&mut row, sort_control(a, t.sort_lbl + ": " + sort_label(a), id_sort()));
   return row;
 }
 
