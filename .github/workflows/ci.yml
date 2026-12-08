@@ -1706,3 +1706,68 @@ jobs:
             echo "::error::the cursive chain fixture exercised no chain, so it proves nothing about the RightToLeft half of the flag"
             exit 1
           }
+
+  # The backend guard is the only thing that checks the free/ownership families across the whole
+  # tree, and until this job existed CI never ran it: a lane ran tools/guard/backend_guard.mjs by
+  # hand, so "nothing known broken" rested on a command no gate executed. It is a job of its own
+  # rather than a step in `test` for two reasons - it adds minutes to the slowest job we have, and a
+  # separate job is the only way a reader sees the guard red instead of inferring it from a long job
+  # failing.
+  #
+  # No continue-on-error, no matrix, no condition: a guard that may fail, or that a run can skip, is
+  # not a guard. It runs on pull requests and on pushes to main because the workflow does, so it
+  # gates a landing rather than reporting after it.
+  backend-guard:
+    name: backend guard (free and ownership families)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install zig ${{ env.ZIG_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION (which keys the vendored archive cache) is $ZIG_VERSION" >&2
+            exit 1
+          fi
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      # The guard computes its own file list from the tree, so this step does not name a suite. The
+      # exit status is the verdict: a red batch, or a missing toolchain, fails the job.
+      - name: Run the guard
+        env:
+          # The guard refuses to run without this rather than guessing: the tests it selects build
+          # with the pinned zig, and a guard that silently runs nothing is the failure this job
+          # exists to make impossible. It sits on the step, not the job: the `runner` context is
+          # only available inside a job's steps, and a job-level `env` using it makes the whole
+          # workflow unparseable.
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -o pipefail
+          node tools/guard/backend_guard.mjs 2>&1 | tee "$RUNNER_TEMP/guard.log"
+
+      # The counts come from the guard's own output rather than from a total computed here, so a run
+      # where something did not execute is visible instead of green. The two greps are the point of
+      # the step: no selected files means the rule matched nothing, and no pass line means the guard
+      # never reached its verdict.
+      - name: Guard summary
+        if: always()
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/guard.log"
+          test -s "$log" || { echo "::error::the guard wrote no log"; exit 1; }
+          grep -E '^# guard: ' "$log" || true
+          awk '/^batch /{ for (i=1;i<=NF;i++) if ($i=="#") { k=$(i+1); s[k]+=$(i+2) } }
+               END { printf "guard totals: tests=%d pass=%d fail=%d\n", s["tests"], s["pass"], s["fail"] }' "$log"
+          grep -E '^# guard (passed|FAILED)' "$log" || true
+          grep -qE '^batch ' "$log" || { echo "::error::the guard selected no files, so it checked nothing"; exit 1; }
+          grep -q '^# guard passed' "$log" || { echo "::error::the guard did not report a pass"; exit 1; }
