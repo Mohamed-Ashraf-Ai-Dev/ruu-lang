@@ -436,6 +436,25 @@ fn fit(fk: &kitfont::FontKit, s: string, max_w: int64) -> string {
   return s;
 }
 
+// The same fit, keeping the end of the string instead of its beginning. A path is read from its
+// tail: "/data/app/~~Kq3v/com.instagram.android-1/base.apk" says nothing useful in its first twenty
+// characters, and everything in its last twenty.
+fn fit_tail(fk: &kitfont::FontKit, s: string, max_w: int64) -> string {
+  if kittext::measure(&fk.m, s) <= max_w { return s; }
+  let len = string::char_len(s) as int64;
+  var start: int64 = 0;
+  while start < len - 3 {
+    start += 1;
+    match string::slice(s, start as uint64, len as uint64) {
+      Ok(t) => {
+        if kittext::measure(&fk.m, "..." + t) <= max_w { return "..." + t; }
+      }
+      Err(e) => { return s; }
+    }
+  }
+  return s;
+}
+
 // ---- state ---------------------------------------------------------------------------
 
 fn empty_box() -> kit::Box { return kit::box_col(S(0), P(0)); }
@@ -1218,7 +1237,7 @@ pub fn build_sheet(a: &App, fk: &kitfont::FontKit) -> kit::Box {
   // the package is the identifier this app exists to surface, so it gets the width it has rather
   // than the 190 px it used to be cut to; the path keeps a narrower slot and is still cut at the end
   kit::add(&mut panel, kv(a, t.vcode, to_string(e.vcode)));
-  kit::add(&mut panel, kv(a, t.path, fit(fk, e.src, S(176))));
+  kit::add(&mut panel, kv(a, t.path, fit_tail(fk, e.src, S(176))));
 
   var btns = kit::box_row(S(8), pxy(0, 10));
   btns.main_size = SZ(46);
@@ -1314,7 +1333,7 @@ pub fn rebuild(a: &mut App) {
     m_add(&mut a.fk, de.src, lht, lhb);
     m_add(&mut a.fk, de.version, lht, lhb);
     m_add(&mut a.fk, date_label(de.first_ms, a.ar), lht, lhb);
-    let fsrc = fit(&a.fk, de.src, S(176));
+    let fsrc = fit_tail(&a.fk, de.src, S(176));
     m_add(&mut a.fk, fsrc, lht, lhb);
     let fpkg = fit(&a.fk, de.pkg, S(700));
     m_add(&mut a.fk, fpkg, lht, lhb);
