@@ -34,6 +34,12 @@
 // overlap. A part is geometry, not mass: `set_mass` and the inertia still describe the body's own
 // shape, so a game that needs the mass to follow its outline passes the outline to `add_polygon` and
 // uses parts for surfaces that are not part of the body's weight.
+//
+// Two questions that look like one and are not, because a contact event is the difference between
+// them: a pair is PRESENT in the list a step before it touches - that is what a speculative contact
+// is for - and only TOUCHING means the two bodies are actually in contact. An event asks the second
+// question. An implementation that asks the first suppresses every begin event it was built to
+// report, and it looks right, because the pair really is in the list.
 
 // Conventions, all checked by the tests in tests/game/physics_*.ruu:
 //  - Everything is float64 in the caller's units. Angles are radians and grow clockwise on a
@@ -66,6 +72,19 @@
 //    60 units/s gives -0.0113, -0.0104, -0.0103 and 0.0 at one, two, three and four substeps - flat
 //    within 9 per cent and then gone, so the four-substep case is a threshold rather than a convergence.
 //    tests/game/physics_platform.ruu (ah) records all three regimes with their counts.
+// A part is not covered by the swept contact, and the number matters before anyone builds a tile map
+// on this module. The broadphase grows a body's box by its own motion, and the rotation term in that
+// growth uses the bounding radius of the body's OWN shape; the swept contact itself is decided per
+// shape pair. Measured on a body whose own shape is a 0.1 circle with a 0.2 by 0.2 part at x +4,
+// moving at a constant speed at a static wall 0.1 thick whose near face is at 5.95
+// (tests/game/physics_part_sweep.ruu prints every row): the body with no part stops at x
+// 5.8500000000000005 at 6, 12, 30, 60, 120 and 240 units per second; the body with the part stops at
+// x 1.8850000000000007 at 6 and 12, at 1.8683333333333334 at 30, and PASSES THROUGH the wall at 60,
+// 120 and 240, ending at its own speed with the wall behind it. One unit per step is the boundary,
+// which is the part's 0.2 extent plus the wall's 0.1 thickness. The fix is not in the solver: the
+// pair has to be built from the reach of every shape the body carries, and the shape pair has to be
+// told where the part was a step ago.
+//
 // What tunnelling prevention costs, because the three parts are separate mechanisms with separate
 // prices, and reading them as one number is how a wrong decision gets made. All measured on the js
 // backend, 30 steps, best of five, in scenes whose bodies miss the wall so that no contact work is
