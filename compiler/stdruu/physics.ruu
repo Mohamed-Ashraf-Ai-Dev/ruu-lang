@@ -40,6 +40,26 @@
 //    or unknown id returns 0 and `is_alive` is false.
 //  - Pairs are processed in ascending id order and contact points in a fixed order, so two runs
 //    of the same program agree bit for bit. Nothing here reads a clock or a random number.
+// What tunnelling prevention costs, because the three parts are separate mechanisms with separate
+// prices, and reading them as one number is how a wrong decision gets made. All measured on the js
+// backend, 30 steps, best of five, in scenes whose bodies miss the wall so that no contact work is
+// mixed into the figure:
+//  - The swept proxy: growing a body's broadphase box by its own motion. +5.7 per cent for one body at
+//    3,000 units/s, +27.6 per cent at ten, +387.7 per cent at a hundred (5,052 ms against 1,036 ms).
+//    Above the cap this is the whole cost of the step, because such a body does not raise the substep
+//    count.
+//  - The substep count: world-wide, chosen from the fastest awake body under 7 extents per step and
+//    paid by every body in the world. +12.2 per cent for one body in the band, +143.1 per cent at a
+//    hundred, and +137.5 per cent for a single body at 100 units/s among ninety-nine asleep (1,564 ms
+//    against 659 ms) - one body's substeps are everybody's. The count is recomputed from live
+//    velocities every step, so a body pays for the steps it is fast and nothing after it stops.
+//  - The swept solve that actually stops the body: +122.4 per cent on a scene where bodies hit a
+//    0.1-thick wall at 3,000 units/s (1,839 ms against 827 ms). That is an upper bound: the arm with
+//    the sweep removed stops nothing, so it also solves no resting contacts and is cheaper partly
+//    because it is wrong. It is the one arm where a single file measures cost and correctness
+//    together, tests/game/physics_ccd_cost.ruu.
+// `set_bullet` buys the second of those for one body, and only for a body above the cap; its own
+// comment carries that number.
 import fmath;
 import glmath;
 
