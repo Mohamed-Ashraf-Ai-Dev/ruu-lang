@@ -1,0 +1,20 @@
+// Measures the widest strings the row's datum slot has to hold, so the slot is a number the font
+// gave rather than a number someone guessed.
+import app;
+import kittext;
+
+fn main() {
+  app::set_scale(1080);
+  var a = app::new(2400);
+  let fk = &a.fk;
+  var ss: Vec<string> = Vec::new();
+  ss.push("9.9 MB"); ss.push("93.8 MB"); ss.push("230.0 MB"); ss.push("999.9 MB");
+  ss.push("1.1 GB"); ss.push("488.3 GB"); ss.push("1023.9 MB"); ss.push("-");
+  ss.push("نظام"); ss.push("system");
+  var i: uint64 = 0;
+  while i < ss.len() {
+    print("measure " + to_string(kittext::measure(&fk.m, ss[i as uint64])) + " [" + ss[i as uint64] + "]");
+    i += 1;
+  }
+  print("col_px=660 col_units=220");
+}

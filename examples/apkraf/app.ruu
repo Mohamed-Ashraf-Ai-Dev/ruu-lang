@@ -48,9 +48,10 @@ const ROW_H: int64 = 74;
 const TILE: int64 = 44;     // the monogram tile in a row
 const CHECK: int64 = 40;    // the selection ring and its tap target: 43 px on a 1080 screen, the
                             // same size as the tile, because a 30 px target reads as a bullet
-const NAME_W: int64 = 166;  // the name on line 1, leaving room for one datum at the far end
-const PKG_W: int64 = 232;   // the package on line 2 when it has the line to itself
-const PKG_TAG_W: int64 = 190; // ...and when the system word shares it in the mixed view
+// The name, the datum and the package are not given fixed widths any more: their widths are
+// measured off the font and the row's own column, so what they add up to is the column and never
+// more than it. The old constants (name 166, package 232) were wider than the column itself on a
+// phone, which is why the size column was cut by the left edge in RTL.
 const SEP_X: int64 = 124;   // where a hairline starts: past the ring, the tile and their gaps
 
 // Widget ids. 1000+k is the k-th visible row (opens details), 2000+k is its selection box.
@@ -223,6 +224,7 @@ pub struct App {
   pub toast_until: int64,
   pub icons: Vec<IconImg>,
   pub icon_bad: int64,   // icons the platform refused, so the count can say so
+  pub icon_skip: Vec<int64>, // entries asked for and given up on, so no frame asks again
   pub queue: Vec<int64>,
   pub qpos: int64,
   pub ok_n: int64,
@@ -471,7 +473,7 @@ pub fn new(h: int64) -> App {
     entries: Vec::new(), view: Vec::new(), sel: Vec::new(),
     query: "", filter: 0, sort: 0, dark: false, ar: true, detail: 0 - 1,
     scanned: false, scanning: false, scan_done: 0, scan_total: 0, scan_err: "",
-    toast: "", toast_until: 0, icons: Vec::new(), icon_bad: 0, queue: Vec::new(), qpos: 0, ok_n: 0, fail_n: 0,
+    toast: "", toast_until: 0, icons: Vec::new(), icon_bad: 0, icon_skip: Vec::new(), queue: Vec::new(), qpos: 0, ok_n: 0, fail_n: 0,
     h: hh, dirty: true, action: "", arg: "", argi: 0, tap_id: 0, tap_x: 0, tap_y: 0,
     chrome: empty_box(), content: empty_box(), sheet: empty_box(),
     sc: kitscroll::new(0, 0, SW, S(100)), st: kitbutton::new_state(10),
@@ -906,12 +908,19 @@ fn build_row(a: &App, fk: &kitfont::FontKit, k: int64, ei: int64) -> kit::Box {
   top.cross_size = kit::fill(1);
   top.cross = "center";
   top.rtl = a.ar;
-  var lab = kit::leaf(label(fk, e.label, S(NAME_W)), kit::hug(), kit::hug());
+  // Everything on this line shares one measured column: the name takes what the datum does not.
+  var col_px = SW - S(2 * PAD) - S(CHECK) - S(TILE) - S(24);
+  if col_px < S(120) { col_px = S(120); }
+  let word = status_word(a, e);
+  let datum = fmt_size(e.size);
+  var name_px = col_px - kittext::measure(&fk.m, datum) - S(8);
+  if string::char_len(word) > 0 { name_px = col_px - S(74) - S(8); }
+  if name_px < S(60) { name_px = S(60); }
+  var lab = kit::leaf(label(fk, e.label, name_px), kit::hug(), kit::hug());
   lab.fg = th.fg;
   kit::add(&mut top, lab);
   var sp = kit::leaf("", kit::fill(1), SZ(1));
   kit::add(&mut top, sp);
-  let word = status_word(a, e);
   if string::char_len(word) > 0 {
     // a fixed slot wide enough for any of the three words: a hugged box measured one of them at
     // half its drawn width and the run came out as a single clipped glyph
@@ -920,7 +929,9 @@ fn build_row(a: &App, fk: &kitfont::FontKit, k: int64, ei: int64) -> kit::Box {
     st.fg = status_color(a, e);
     kit::add(&mut top, st);
   } else {
-    var sz = kit::leaf(fmt_size(e.size), kit::hug(), kit::hug());
+    // The datum gets exactly the width the font says it needs, and the name was fitted to what is
+    // left, so this cannot reach past the row's edge.
+    var sz = kit::leaf(datum, kit::hug(), kit::hug());
     sz.fg = th.fg;
     kit::add(&mut top, sz);
   }
@@ -934,8 +945,9 @@ fn build_row(a: &App, fk: &kitfont::FontKit, k: int64, ei: int64) -> kit::Box {
   sub.cross_size = kit::fill(1);
   sub.cross = "center";
   sub.rtl = a.ar;
-  var pkw = S(PKG_W);
-  if tag { pkw = S(PKG_TAG_W); }
+  var pkw = col_px;
+  if tag { pkw = col_px - kittext::measure(&fk.m, txt(a).system_tag) - S(8); }
+  if pkw < S(80) { pkw = S(80); }
   var pk = kit::leaf(label(fk, e.pkg, pkw), kit::hug(), kit::hug());
   pk.fg = th.muted;
   kit::add(&mut sub, pk);
@@ -1990,6 +2002,22 @@ pub fn load_icon(a: &mut App, ei: int64, path: string) -> bool {
 
 // The entry index on screen that still has no icon, or -1. Only the visible rows are asked for, so
 // opening the list costs a handful of icons and not one per installed app.
+fn icon_skipped(a: &App, ei: int64) -> bool {
+  var i: uint64 = 0;
+  while i < a.icon_skip.len() {
+    if a.icon_skip[i as uint64] == ei { return true; }
+    i += 1;
+  }
+  return false;
+}
+
+// Called when an icon cannot arrive: the wrapper refused the package, or the PNG will not decode.
+// Without this the entry stayed the answer to icon_need forever, so every frame asked again, got the
+// same refusal, and no row after it on screen was ever asked for at all.
+pub fn icon_give_up(a: &mut App, ei: int64) {
+  if !icon_skipped(a, ei) { a.icon_skip.push(ei); }
+}
+
 pub fn icon_need(a: &App) -> int64 {
   let rh = S(ROW_H);
   if rh <= 0 { return 0 - 1; }
@@ -2001,13 +2029,53 @@ pub fn icon_need(a: &App) -> int64 {
   let n = a.view.len() as int64;
   while k <= last && k < n {
     let ei = a.view[k as uint64];
-    if icon_of(a, ei) < 0 { return ei; }
+    if icon_of(a, ei) < 0 && !icon_skipped(a, ei) { return ei; }
     k += 1;
   }
   return 0 - 1;
 }
 
 pub fn entry_pkg(a: &App, ei: int64) -> string { return a.entries[ei as uint64].pkg; }
+
+// One line per drawn row: the package and the tile rectangle the row gave it. The Android entry
+// prints each through its own mark(), so they carry the same "+Nms" prefix as the rest of the
+// startup trace; the device probe sees one view and cannot tell two rows apart, so this is what
+// turns a repeated tile into a named pair.
+pub fn row_tile_count(a: &App) -> int64 {
+  if a.win_last < a.win_first { return 0; }
+  return a.win_last - a.win_first + 1;
+}
+
+pub fn row_tile_line(a: &App, i: int64) -> string {
+  let k = a.win_first + i;
+  let ei = a.view[k as uint64];
+  let r = tile_box(a, k);
+  return "row " + a.entries[ei as uint64].pkg + " tile " + to_string(r.x) + "," + to_string(r.y)
+    + "," + to_string(r.w) + "," + to_string(r.h);
+}
+
+// How far past the surface's edges any laid-out box reaches, in pixels: 0 when nothing does. The
+// size column was cut by the left edge because the widths on a row added up to more than the row,
+// and a number is the only way that shows up before a person sees it on a phone.
+fn walk_edges(b: &kit::Box, worst: &mut int64) {
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    let c = &b.children[i as uint64];
+    if c.rect.x < 0 && (0 - c.rect.x) > *worst { *worst = 0 - c.rect.x; }
+    let over = c.rect.x + c.rect.w - SW;
+    if over > *worst { *worst = over; }
+    walk_edges(c, worst);
+    i += 1;
+  }
+}
+
+pub fn edge_overflow(a: &App) -> int64 {
+  var w: int64 = 0;
+  walk_edges(&a.chrome, &mut w);
+  walk_edges(&a.content, &mut w);
+  walk_edges(&a.sheet, &mut w);
+  return w;
+}
 
 pub fn entry_label(a: &App, ei: int64) -> string { return a.entries[ei as uint64].label; }
 
