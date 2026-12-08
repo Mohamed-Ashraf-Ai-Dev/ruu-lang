@@ -4,7 +4,7 @@
 // walking across a seam between two floor pieces stays grounded on every frame, a single frame whose
 // move is longer than the wall is thick stops at the wall instead of tunnelling through it, and a
 // diagonal run into a corner slides along both faces and prints where it ends up.
-// Measured on the release tree (v1.0.1, a3e278b): FAILS 0, byte for byte the same on the
+// Measured on the release tree (v1.0.1, a3e278b): 5 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
 // interpreter, js, llvm and wasm.
 import physics;
 
@@ -12,27 +12,56 @@ struct Char {
   x: float64,
   y: float64,
   r: float64,
+  vy: float64,
   grounded: bool,
 }
 
 // The grounded check: a downward cast with a small tolerance, not an exact contact test. A disc
 // resting on a surface reports a hit at fraction 0, so the tolerance is what makes a frame where
 // the character is exactly touching count as grounded.
-fn grounded(w: &physics::World, x: float64, y: float64, r: float64) -> bool {
+fn grounded_lim(w: &physics::World, x: float64, y: float64, r: float64, min_ny: float64) -> bool {
   let h = physics::cast_circle(w, x, y, r, 0.0, 0.05) ?? physics::no_ray();
-  return h.fraction <= 1.0 && h.ny <= -0.9;
+  return h.fraction <= 1.0 && h.ny <= min_ny;
+}
+
+fn grounded(w: &physics::World, x: float64, y: float64, r: float64) -> bool {
+  return grounded_lim(w, x, y, r, -0.9);
 }
 
 // One frame: gravity as a downward move, then the walk. Both are move_circle, so a character that
 // is pushed into a wall slides along it and a character that is dropped lands on the floor.
-fn frame(w: &physics::World, c: &mut Char, vx: float64, dt: float64, g: float64) {
-  let fall = physics::move_circle(w, c.x, c.y, c.r, 0.0, g * dt * dt, 2);
-  c.x = fall.x;
-  c.y = fall.y;
+//
+// min_ny is the slope limit: a surface whose normal is flatter than this cannot be stood on, so the
+// fall is not stopped by it and the move is deflected along it instead - that is the difference
+// between walking up a ramp and sliding down it. -0.9 is a floor; -0.75 is about a 41-degree slope.
+fn frame_lim(w: &physics::World, c: &mut Char, vx: float64, dt: float64, g: float64, min_ny: float64) {
+  // The probe comes first, and that is the whole trick: a grounded character is not moved down at
+  // all. Moving it down by gravity and then zeroing the velocity looks equivalent and is not, because
+  // the slide has already displaced it along the surface - which on any slope means downhill, and the
+  // character walks up the ramp and slides down it at the same time.
+  c.grounded = grounded_lim(w, c.x, c.y, c.r, min_ny);
+  if c.grounded {
+    c.vy = 0.0;
+  } else {
+    c.vy = c.vy + g * dt;
+    let fall = physics::move_circle(w, c.x, c.y, c.r, 0.0, c.vy * dt, 2);
+    c.x = fall.x;
+    c.y = fall.y;
+    if fall.hits > 0 && fall.ny <= min_ny { c.vy = 0.0; }
+  }
   let walk = physics::move_circle(w, c.x, c.y, c.r, vx * dt, 0.0, 2);
   c.x = walk.x;
   c.y = walk.y;
-  c.grounded = grounded(w, c.x, c.y, c.r);
+  c.grounded = grounded_lim(w, c.x, c.y, c.r, min_ny);
+}
+
+fn frame(w: &physics::World, c: &mut Char, vx: float64, dt: float64, g: float64) {
+  frame_lim(w, c, vx, dt, g, -0.9);
+}
+
+fn yn(b: bool) -> string {
+  if b { return "yes"; }
+  return "no";
 }
 
 fn near(a: float64, b: float64, tol: float64) -> bool {
@@ -47,7 +76,7 @@ fn main() {
   var w = physics::new(0.0, 0.0);
   physics::add_static_box(&mut w, 4.995, 10.0, 9.99, 1.0);
   physics::add_static_box(&mut w, 15.005, 10.0, 9.99, 1.0);
-  var c = Char { x: 2.0, y: 9.1, r: 0.4, grounded: false };
+  var c = Char { x: 2.0, y: 9.1, r: 0.4, vy: 0.0, grounded: false };
   var i: int64 = 0;
   var grounded_frames: int64 = 0;
   var min_y = 100.0;
@@ -88,6 +117,68 @@ fn main() {
     "a diagonal run into a corner ends at x " + to_string(run.x) + " y " + to_string(run.y) + " hits " +
     to_string(run.hits) + " normal " + to_string(run.nx) + "," + to_string(run.ny));
   if !(run.hits == 2 && near(run.x, 11.5999, 1.0e-3) && near(run.y, 9.0999, 1.0e-3)) { fails += 1; }
+
+  // (d) A gentle ramp: a 220 x 20 box at (300,380) rotated -0.35 rad, so its surface normal is
+  // (-sin 0.35, -cos 0.35) = (-0.3429, -0.9394). A radius-12 disc walks right along it for 180
+  // frames at 3 units/s: the grounded cast reports the tilted normal and the character climbs.
+  var w4 = physics::new(0.0, 0.0);
+  physics::add_static_box_rot(&mut w4, 300.0, 380.0, 220.0, 20.0, -0.35);
+  var c4 = Char { x: 212.0, y: 340.0, r: 12.0, vy: 0.0, grounded: false };
+  var i4: int64 = 0;
+  var start_y = 0.0;
+  var on_ramp: int64 = 0;
+  var on_ramp_grounded: int64 = 0;
+  var ramp_nx = 0.0;
+  var ramp_ny = 0.0;
+  while i4 < 180 {
+    frame(&w4, &mut c4, 3.0, 1.0 / 60.0, 1400.0);
+    let g4 = physics::cast_circle(&w4, c4.x, c4.y, c4.r, 0.0, 0.5) ?? physics::no_ray();
+    if i4 == 20 { start_y = c4.y; }
+    if i4 > 20 && g4.fraction <= 1.0 {
+      on_ramp += 1;
+      if c4.grounded { on_ramp_grounded += 1; }
+      ramp_nx = g4.nx;
+      ramp_ny = g4.ny;
+    }
+    i4 += 1;
+  }
+  let climbed = start_y - c4.y;
+  print((if climbed > 2.5 && near(ramp_nx, -0.342898, 1.0e-3) && near(ramp_ny, -0.939373, 1.0e-3) && on_ramp_grounded == on_ramp { "PASS " } else { "FAIL " }) +
+    "a gentle ramp is walked up with a tilted ground normal climbed " + to_string(climbed) + " units, normal " +
+    to_string(ramp_nx) + "," + to_string(ramp_ny) + ", grounded on " + to_string(on_ramp_grounded) + " of " +
+    to_string(on_ramp) + " frames on it, ending at " + to_string(c4.x) + "," + to_string(c4.y));
+  if !(climbed > 2.5 && near(ramp_nx, -0.342898, 1.0e-3) && near(ramp_ny, -0.939373, 1.0e-3) && on_ramp_grounded == on_ramp) { fails += 1; }
+
+  // (e) A steep ramp: the same box rotated -1.0 rad, so the surface normal is (-0.8415, -0.5403) and
+  // the surface runs up-and-right at 57 degrees. That is flatter than the -0.75 slope limit, so the
+  // character cannot stand on it: the same walk that climbs the gentle ramp slides down this one.
+  // The start point is on the surface, worked out from the body's frame: the ramp's top surface at
+  // its centre is (300 - 8.415, 380 - 5.403) = (291.585, 374.597); the disc centre sits 12 units out
+  // along the normal at (281.5, 368.094), so it starts just above that: 368.0, not inside the ramp.
+  var w5 = physics::new(0.0, 0.0);
+  physics::add_static_box_rot(&mut w5, 300.0, 380.0, 220.0, 20.0, -1.0);
+  var c5 = Char { x: 281.5, y: 368.0, r: 12.0, vy: 0.0, grounded: false };
+  var i5: int64 = 0;
+  var y5 = 0.0;
+  var steep_nx = 0.0;
+  var steep_ny = 0.0;
+  var stood: bool = true;
+  while i5 < 20 {
+    frame(&w5, &mut c5, 3.0, 1.0 / 60.0, 1400.0);
+    if i5 == 2 { y5 = c5.y; }
+    if i5 == 5 {
+      let g5 = physics::cast_circle(&w5, c5.x, c5.y, c5.r, 0.0, 0.5) ?? physics::no_ray();
+      steep_nx = g5.nx;
+      steep_ny = g5.ny;
+      if c5.grounded { stood = true; } else { stood = false; }
+    }
+    i5 += 1;
+  }
+  let slid = c5.y - y5;
+  print((if slid > 1.0 && !stood && near(steep_nx, -0.841471, 1.0e-3) && near(steep_ny, -0.540302, 1.0e-3) { "PASS " } else { "FAIL " }) +
+    "a steep ramp is slid down instead of walked up slid " + to_string(slid) + " units downhill in 18 frames, normal " +
+    to_string(steep_nx) + "," + to_string(steep_ny) + ", held " + yn(stood) + ", ending at " + to_string(c5.x) + "," + to_string(c5.y));
+  if !(slid > 1.0 && !stood && near(steep_nx, -0.841471, 1.0e-3) && near(steep_ny, -0.540302, 1.0e-3)) { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
