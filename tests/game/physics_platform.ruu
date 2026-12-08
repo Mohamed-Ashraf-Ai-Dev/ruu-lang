@@ -995,6 +995,10 @@ fn main() {
   // smaller than the wall is thick (radius 0.05 against 0.4), a diagonal launch (0.05 rad against 0),
   // and a body that starts inside the wall (no launch at all). The verdict everywhere is
   // the distance from the face plane, and the radius is the distance a body resting on it reports.
+  // Which face the last case measures matters: an assertion against the near face would have read
+  // -0.495 and passed for the wrong reason, because the body left through the far one. That is the
+  // same class of check as a bench that samples two pixels - it passes for a reason unrelated to the
+  // thing it claims to check - and it is worth more than the number it prints.
   // The diagonal pair shares a wall a million units tall on purpose: the wall's y extent cannot change
   // a sweep along x, and without it a body at 60,000 units/s has left the wall's edge in one step and
   // the case would be measuring a miss, which is not the claim.
@@ -1068,11 +1072,16 @@ fn main() {
   // Which face it comes out of is not the claim, so the verdict is the distance from the face it is
   // actually on: the near one if it was pushed back, the far one if it was pushed through.
   let ov_out = if ov60 > 0.0 { ov60 } else { physics::x(&wov, ovb) - 8.55 };
-  print((if near(ov_out, 0.4, 0.01) { "PASS " } else { "FAIL " }) +
+  // The claim is the radius less the solver's own slop, not the radius. physics::SLOP is the depth a
+  // resting contact is allowed to keep - the positional pass corrects only what is deeper - so a body
+  // held 0.005 inside the face is the engine working as designed, and the constant is named here so
+  // nobody later reads 0.395 as a tolerance that happened to pass.
+  print((if near(ov_out, 0.4 - physics::SLOP, 1.0e-9) { "PASS " } else { "FAIL " }) +
     "a body that starts 0.05 inside the wall's centre line is pushed out and stays out: distance from the " +
     "near face " + to_string(ov1) + " after one step and " + to_string(ov60) + " after 60, which is " +
-    to_string(ov_out) + " from the face it came out of, where the radius is 0.4");
-  if !(near(ov_out, 0.4, 0.01)) { fails += 1; }
+    to_string(ov_out) + " from the face it came out of, the radius 0.4 less physics::SLOP " +
+    to_string(physics::SLOP));
+  if !(near(ov_out, 0.4 - physics::SLOP, 1.0e-9)) { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
