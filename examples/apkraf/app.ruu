@@ -72,6 +72,7 @@ fn id_scan() -> int64 { return 56; }
 fn id_reset() -> int64 { return 57; }
 fn id_scan2() -> int64 { return 58; }
 fn id_gap() -> int64 { return 90; }
+fn id_sheet_tile() -> int64 { return 91; }
 fn id_row(k: int64) -> int64 { return 1000 + k; }
 fn id_tile(k: int64) -> int64 { return 3000 + k; }
 fn id_check(k: int64) -> int64 { return 2000 + k; }
@@ -1078,6 +1079,7 @@ pub fn build_sheet(a: &App, fk: &kitfont::FontKit) -> kit::Box {
   head.cross = "center";
   head.rtl = a.ar;
   var tile = kit::box_col(S(0), P(0));
+  tile.id = id_sheet_tile();
   tile.main_size = SZ(56);
   tile.cross_size = SZ(56);
   tile.radius = S(18);
@@ -1093,10 +1095,10 @@ pub fn build_sheet(a: &App, fk: &kitfont::FontKit) -> kit::Box {
   col.cross_size = kit::hug();
   col.cross = "start";
   col.rtl = a.ar;
-  var nm = kit::leaf(fit(fk, e.label, S(176)), kit::hug(), kit::hug());
+  var nm = kit::leaf(fit(fk, e.label, S(700)), kit::hug(), kit::hug());
   nm.fg = th.fg;
   kit::add(&mut col, nm);
-  var pkl = kit::leaf(fit(fk, e.pkg, S(176)), kit::hug(), kit::hug());
+  var pkl = kit::leaf(fit(fk, e.pkg, S(700)), kit::hug(), kit::hug());
   pkl.fg = th.muted;
   kit::add(&mut col, pkl);
   kit::add(&mut head, col);
@@ -1124,7 +1126,9 @@ pub fn build_sheet(a: &App, fk: &kitfont::FontKit) -> kit::Box {
   kit::add(&mut panel, r2);
 
   kit::add(&mut panel, hline(a));
-  kit::add(&mut panel, kv(a, t.pkg, fit(fk, e.pkg, S(176))));
+  // the package is the identifier this app exists to surface, so it gets the width it has rather
+  // than the 190 px it used to be cut to; the path keeps a narrower slot and is still cut at the end
+  kit::add(&mut panel, kv(a, t.pkg, fit(fk, e.pkg, S(700))));
   kit::add(&mut panel, kv(a, t.path, fit(fk, e.src, S(176))));
 
   var btns = kit::box_row(S(8), pxy(0, 10));
@@ -1222,7 +1226,7 @@ pub fn rebuild(a: &mut App) {
     m_add(&mut a.fk, de.version, lht, lhb);
     let fsrc = fit(&a.fk, de.src, S(176));
     m_add(&mut a.fk, fsrc, lht, lhb);
-    let fpkg = fit(&a.fk, de.pkg, S(176));
+    let fpkg = fit(&a.fk, de.pkg, S(700));
     m_add(&mut a.fk, fpkg, lht, lhb);
   }
 
@@ -1443,6 +1447,19 @@ fn paint_rows(a: &mut App, c: &mut gfx::Canvas) {
   gfx::set_clip(c, 0, 0, SW as int32, a.h as int32);
 }
 
+// The sheet showed a coloured monogram for an app whose icon the list had already decoded, so the
+// same app had two different tiles depending on where you looked at it. This puts the decoded icon
+// in the sheet's tile, rounded to the tile's own radius over the panel it sits on.
+fn paint_sheet_icon(a: &mut App, c: &mut gfx::Canvas) {
+  if a.detail < 0 { return; }
+  let slot = icon_of(a, a.detail);
+  if slot < 0 { return; }
+  let r = find_rect(&a.sheet, id_sheet_tile());
+  if r.w <= 0 { return; }
+  comp::blit_img_scaled(c, &a.icons[slot as uint64].img, r.x as int32, r.y as int32, r.w as int32, r.h as int32);
+  round_icon_corners(c, r, S(18), pack(theme(a).card_bg));
+}
+
 // The chrome over the list: its header block and its bar are opaque, so no row can show through.
 pub fn paint_chrome(a: &mut App, c: &mut gfx::Canvas) {
   let imgs: Vec<comp::Img> = Vec::new();
@@ -1512,6 +1529,7 @@ pub fn draw(a: &mut App, c: &mut gfx::Canvas) {
   if a.detail >= 0 {
     gfx::fill_rect(c, 0, 0, SW as int32, a.h as int32, gfx::rgba(0, 0, 0, 130));
     paint(&a.fk, &mut a.sheet, c, &imgs, a.lh_t, a.lh_b);
+    paint_sheet_icon(a, c);
   }
 }
 
