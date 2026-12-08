@@ -361,5 +361,26 @@ fn main() {
       near(probe.fraction, 0.3, 1.0e-12) && probe.body == ow && probe_up.fraction > 1.0 &&
       near(ray_dn.fraction, 25.0 / 60.0, 1.0e-12) && ray_up.fraction > 1.0) { fails += 1; }
 
+  // (k) A cast going up sees what is above it. The swept box used to be built by adding the motion to
+  // the start point only, so a disc casting upward matched nothing at any length: a character jumped
+  // through a ceiling and the one-way platform's "jump through from below" passed for the wrong
+  // reason. A solid box at (50, 40), 40 x 10, bottom face y 45: a 30-unit upward cast from y 60 hits at
+  // fraction 0.4333 (13 units of travel) and a 60-unit one at 0.2166, and the move stops at y 47.0001.
+  var wc = physics::new(0.0, 0.0);
+  let cb = physics::add_static_box(&mut wc, 50.0, 40.0, 40.0, 10.0);
+  let up30 = physics::cast_circle_solid(&wc, 50.0, 60.0, 2.0, 0.0, -30.0) ?? physics::no_ray();
+  let up60 = physics::cast_circle_solid(&wc, 50.0, 60.0, 2.0, 0.0, -60.0) ?? physics::no_ray();
+  let left = physics::cast_circle_solid(&wc, 90.0, 40.0, 2.0, -60.0, 0.0) ?? physics::no_ray();
+  let mvup = physics::move_circle_solid(&wc, 50.0, 60.0, 2.0, 0.0, -30.0, 2);
+  print((if cb >= 0 && near(up30.fraction, 13.0 / 30.0, 1.0e-12) && up30.body == cb && up30.ny == 1.0 &&
+      near(up60.fraction, 13.0 / 60.0, 1.0e-12) && near(left.fraction, 18.0 / 60.0, 1.0e-12) &&
+      near(mvup.y, 47.0001, 1.0e-12) && mvup.hits == 1 { "PASS " } else { "FAIL " }) +
+    "a cast upward sees the ceiling up30 " + to_string(up30.fraction) + " body " + to_string(up30.body) +
+    " up60 " + to_string(up60.fraction) + " left " + to_string(left.fraction) +
+    " move up y " + to_string(mvup.y) + " hits " + to_string(mvup.hits) + " ny " + to_string(up30.ny));
+  if !(cb >= 0 && near(up30.fraction, 13.0 / 30.0, 1.0e-12) && up30.body == cb && up30.ny == 1.0 &&
+      near(up60.fraction, 13.0 / 60.0, 1.0e-12) && near(left.fraction, 18.0 / 60.0, 1.0e-12) &&
+      near(mvup.y, 47.0001, 1.0e-12) && mvup.hits == 1) { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }

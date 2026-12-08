@@ -3525,8 +3525,16 @@ fn cast_disc(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: f
     let ow_ok = !w.bodies[i as uint64].one_way ||
       (oneway == 0 && dy > 0.0 && cy + r <= w.bodies[i as uint64].min_y + 1.0e-6);
     if i != skip && ow_ok && w.bodies[i as uint64].alive && (sensors || !w.bodies[i as uint64].sensor) {
-      if cx + dx + r >= w.bodies[i as uint64].min_x && cx - r <= w.bodies[i as uint64].max_x &&
-         cy + dy + r >= w.bodies[i as uint64].min_y && cy - r <= w.bodies[i as uint64].max_y {
+      // The disc's swept box, grown by the radius: the span from where it starts to where it ends, in
+      // whichever order those are. Adding dx to the start only is the version that looks right and
+      // cannot see anything above or to the left of the mover - a cast going up reported no hit at any
+      // length, so a character jumped through a ceiling.
+      let lox = (if dx < 0.0 { cx + dx } else { cx });
+      let hix = (if dx < 0.0 { cx } else { cx + dx });
+      let loy = (if dy < 0.0 { cy + dy } else { cy });
+      let hiy = (if dy < 0.0 { cy } else { cy + dy });
+      if hix + r >= w.bodies[i as uint64].min_x && lox - r <= w.bodies[i as uint64].max_x &&
+         hiy + r >= w.bodies[i as uint64].min_y && loy - r <= w.bodies[i as uint64].max_y {
         let sh = w.shapes[w.bodies[i as uint64].shape as uint64];
         var h = no_ray();
         if sh.kind == 0 {
