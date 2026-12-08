@@ -145,7 +145,7 @@ export function writeManifest(spec) {
     ...perms.map((p) => p.name),
     ...(spec.queries || []),
     ...(spec.features ?? usesFeatures(spec.permissions)),
-    ...(spec.queryIntents ?? queryIntents(spec.channels)).flatMap((q) => [q.action, q.scheme, q.mimeType].filter(Boolean)),
+    ...(spec.queryIntents ?? queryIntents(spec.channels)).flatMap((q) => [q.action, q.category, q.scheme, q.mimeType].filter(Boolean)),
     ...(spec.links || []).flatMap((l) => [l.scheme, l.host, l.pathPrefix].filter(Boolean)),
     ANDROID,
   ];
@@ -218,6 +218,13 @@ export function writeManifest(spec) {
       chunks.push(el(j('intent'), []));
       chunks.push(el(j('action'), [A('name', j(qi.action), T_STRING, j(qi.action))]));
       chunks.push(endEl(j('action')));
+      // A <category> inside <queries><intent> is how app_icon sees the launcher apps it draws: an
+      // intent in <queries> matches on action AND category, and without the category a MAIN/LAUNCHER
+      // entry would match every app with a MAIN activity instead of the ones with an icon.
+      if (qi.category) {
+        chunks.push(el(j('category'), [A('name', j(qi.category), T_STRING, j(qi.category))]));
+        chunks.push(endEl(j('category')));
+      }
       if (qi.scheme || qi.mimeType) {
         const dattrs = [];
         if (qi.scheme) dattrs.push(A('scheme', j(qi.scheme), T_STRING, j(qi.scheme)));
