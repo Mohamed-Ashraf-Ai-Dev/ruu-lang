@@ -40,7 +40,10 @@ fn frame_lim(w: &physics::World, c: &mut Char, vx: float64, dt: float64, g: floa
   // the slide has already displaced it along the surface - which on any slope means downhill, and the
   // character walks up the ramp and slides down it at the same time.
   c.grounded = grounded_lim(w, c.x, c.y, c.r, min_ny);
-  if c.grounded {
+  // A grounded character with upward velocity has just jumped, and this frame has to move it: zeroing
+  // the velocity here, or skipping the move because the probe still sees the floor under it, is a
+  // jump that never leaves the ground. Only downward velocity is cancelled.
+  if c.grounded && c.vy >= 0.0 {
     c.vy = 0.0;
   } else {
     c.vy = c.vy + g * dt;
