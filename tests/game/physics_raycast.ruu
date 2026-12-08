@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // Ray checks: a ray at a wall, a ray through a gap, a circle, nearest-wins, a ray too short to
 // reach, a ray starting inside a shape, a rotated box, a query that changes nothing, refused
-// input, and a filtered ray that skips the body casting it. Every line prints PASS or FAIL with the numbers behind it; the node test asserts FAILS 0.
-// Measured on the release tree (v1.0.1, a3e278b): 16 PASS, 0 FAIL, FAILS 0, and the output is
+// input, a filtered ray that skips the body casting it, and a point query with its skip. Every line prints PASS or FAIL with the numbers behind it; the node test asserts FAILS 0.
+// Measured on the release tree (v1.0.1, a3e278b): 17 PASS, 0 FAIL, FAILS 0, and the output is
 // byte for byte the same on the interpreter, js, llvm and wasm.
 import physics;
 import glmath;
@@ -195,6 +195,27 @@ fn main() {
     to_string(hit_skip.fraction) + " y " + to_string(hit_skip.y) + " | skip -1 body " +
     to_string(hit_none.body) + " fraction " + to_string(hit_none.fraction) +
     " (player " + to_string(player11) + " floor " + to_string(floor11) + ")");
+
+  // 15. A point query: inside an axis-aligned box, inside a rotated box, inside a circle, outside
+  // all three, and the skip that a top-down game uses to ignore the body doing the asking.
+  var w12 = physics::new(0.0, 0.0);
+  let box12 = physics::add_box(&mut w12, 0.0, 5.0, 2.0, 2.0, 1.0);
+  let rot12 = physics::add_box_rot(&mut w12, 20.0, 5.0, 2.0, 2.0, 0.7853981633974483, 1.0);
+  let cir12 = physics::add_circle(&mut w12, 40.0, 5.0, 1.0, 1.0);
+  let in_box = physics::overlaps_point(&w12, 0.9, 5.9) ?? -1;
+  let out_box = physics::overlaps_point(&w12, 1.1, 5.0) ?? -1;
+  let in_rot = physics::overlaps_point(&w12, 20.6, 5.6) ?? -1;
+  let out_rot = physics::overlaps_point(&w12, 21.5, 5.5) ?? -1;
+  let in_cir = physics::overlaps_point(&w12, 40.7, 5.7) ?? -1;
+  let out_cir = physics::overlaps_point(&w12, 40.8, 5.8) ?? -1;
+  let skip_box = physics::overlaps_point_except(&w12, 0.9, 5.9, box12) ?? -1;
+  fails += check("a point query finds the shape that contains it",
+    in_box == box12 && out_box == -1 && in_rot == rot12 && out_rot == -1 &&
+    in_cir == cir12 && out_cir == -1 && skip_box == -1,
+    "box " + to_string(in_box) + "/" + to_string(out_box) + " rot " + to_string(in_rot) + "/" +
+    to_string(out_rot) + " circle " + to_string(in_cir) + "/" + to_string(out_cir) +
+    " skip " + to_string(skip_box) + " (box " + to_string(box12) + " rot " + to_string(rot12) +
+    " circle " + to_string(cir12) + ")");
 
   print("FAILS " + to_string(fails));
 }
