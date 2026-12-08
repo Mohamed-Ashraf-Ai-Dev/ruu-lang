@@ -288,7 +288,7 @@ tests.push(stepTest);
 // measures the lift's phase as much as the chain's joints.
 const H_REST_LIFT = 330;   // the lift's rest centre y in world units: H - 150, before it travels
 const isChainHook = (r, g, b) => r > 200 && g < 90 && b < 90;
-const isChainTip = (r, g, b) => r > 200 && g < 130 && b > 140 && b < 230;
+const isChainTip = (r, g, b) => r > 200 && g < 100 && b > 140 && b < 230;   // g < 100, not 130: an antialiased edge of the pink stack marker (255,140,229) blended toward the background lands at (231,128,208), which matched g < 130 and dragged the tip's centroid 6.8 px right and 19.6 px down
 
 tests.push({
   name: 'the four-link chain hangs at its joint length',
@@ -299,8 +299,8 @@ tests.push({
     const img = await page.screenshot({ selector: SEL });
     await shot(img, 'chain');
     const scale = img.width / 720;   // the screenshot is the 720 x 480 backing store, rescaled to CSS px
-    const hook = marker(img, isChainHook, 'chain hook', 30, 44);
-    const tip = marker(img, isChainTip, 'chain tip', 30, 44);
+    const hook = marker(img, isChainHook, 'chain hook', 28, 33);
+    const tip = marker(img, isChainTip, 'chain tip', 28, 33);
     const lift = marker(img, isLift, 'lift', 20, 44);
     const dx = tip.x - hook.x, dy = tip.y - hook.y;
     const span = Math.hypot(dx, dy);
@@ -322,7 +322,10 @@ tests.push({
 // centre and the top box's. That is the claim: gravity closes the spawn gap and contact resolution
 // holds the column at one box height instead of letting it sink into itself or squeeze out.
 // The demo marks the bottom box's centre lime and the top box's pink; both colours are used nowhere
-// else in the canvas, and `marker` fails if either ink count is not the size of one 6 x 6 square.
+// else in the canvas, and `marker` fails if either ink count is not the size of one 6 x 6 square. The
+// band is the measured 30 px plus three, not a guess: a marker whose predicate also catches an
+// antialiased edge somewhere else in the canvas reports 36 and fails here instead of dragging a
+// centroid.
 const isStackBottom = (r, g, b) => r > 110 && r < 180 && g > 220 && b < 110;
 const isStackTop = (r, g, b) => r > 230 && g > 110 && g < 180 && b > 200;
 
@@ -331,8 +334,8 @@ const stackAt = async (page) => {
   const scale = img.width / 720;
   return {
     img, scale,
-    bottom: marker(img, isStackBottom, 'stack bottom', 30, 44),
-    top: marker(img, isStackTop, 'stack top', 30, 44),
+    bottom: marker(img, isStackBottom, 'stack bottom', 28, 33),
+    top: marker(img, isStackTop, 'stack top', 28, 33),
   };
 };
 
