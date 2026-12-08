@@ -576,6 +576,20 @@ export class Ownership {
         if (borrowedHere) this.state.refs.set(binding, new Set([...(this.state.refs.get(binding) ?? []), { place: borrowedHere, node: s.init }]));
         if (carriesTuple(t)) this.state.tuples.set(binding, this.tupleParts(s.init));
         if (this.holdsRef(t)) this.recordPlaceRefs(s.name, s.init, t);
+        // A reference copied into a new binding still borrows what it borrowed: `let b = &w; let r = b;`
+        // leaves the borrow of w live until r's last use, exactly as `let r = &w;` does, and a block in
+        // the way (`let r = { b };`) is the same copy with two braces around it. Without this the copy
+        // drops the origin and a `&mut w` goes through while r still reads the place.
+        const copySrc = s.init?.type === 'Path' ? s.init
+          : (s.init?.type === 'Block' && s.init.tail?.type === 'Path' ? s.init.tail : null);
+        if (copySrc && (copySrc.segments ?? []).length === 1) {
+          const src = this.locals.get(copySrc.segments[0]);
+          const inner = src && src.isRef ? this.state.refs.get(src) : null;
+          if (inner) {
+            this.state.refs.set(binding, new Set([...(this.state.refs.get(binding) ?? []), ...inner]));
+            for (const o of inner) if (o.place) this.state.borrows.push({ place: o.place, mut: false, owner: s.name, ownerBinding: binding });
+          }
+        }
         this.ownBorrows(s.name, this.storedOrigins(binding));
         this.state.moved.delete(s.name);
         break;
