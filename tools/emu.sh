@@ -90,7 +90,8 @@ wait_for_input() {
   local i
   i=0
   while [ "$i" -lt 90 ]; do
-    if adb shell service check input 2>/dev/null | grep -q found; then
+    _pf=$(adb shell service check input 2>/dev/null  || true)
+    if grep -q found <<<"$_pf"; then
       echo "input service up after ${i}s" | tee -a "$SHOTS/taps.txt"
       return 0
     fi
@@ -182,7 +183,8 @@ wait_for_log() {
   max=$3
   i=0
   while [ "$i" -lt "$max" ]; do
-    if adb logcat -d -s ruu:I 2>/dev/null | grep -qE "$pat"; then
+    _pf=$(adb logcat -d -s ruu:I 2>/dev/null  || true)
+    if grep -qE "$pat" <<<"$_pf"; then
       echo "logcat marker /$pat/ for $pkg after ${i}s" | tee -a "$SHOTS/taps.txt"
       return 0
     fi
@@ -193,7 +195,8 @@ wait_for_log() {
   # build that cannot reach logcat still proves the stage started.
   local i2=0
   while [ "$i2" -lt "$max" ]; do
-    if adb shell "run-as $pkg sh -c 'cat files/crashlog.txt'" 2>/dev/null | grep -Eq "$pat"; then
+    _pf=$(adb shell "run-as $pkg sh -c 'cat files/crashlog.txt'" 2>/dev/null  || true)
+    if grep -Eq "$pat" <<<"$_pf"; then
       echo "app log marker /$pat/ for $pkg after ${i2}s (file)" | tee -a "$SHOTS/taps.txt"
       return 0
     fi
@@ -528,7 +531,9 @@ menu_stage() {
   # an APK built with --report-gate, so say so plainly instead of reporting a missing button.
   local gapk
   gapk=$(apk_for "$pkg" || true)
-  if [ -n "$gapk" ] && ! unzip -Z1 "$gapk" 2>/dev/null | grep -qx 'assets/ruu_gate'; then
+  # The listing is read into a variable first. `grep -q` exits on its first match and the unzip
+  # feeding it takes the SIGPIPE, which under pipefail turns a present asset into a missing one.
+  if [ -n "$gapk" ] && ! { _pf=$(unzip -Z1 "$gapk" 2>/dev/null || true); grep -qx 'assets/ruu_gate' <<<"$_pf"; }; then
     echo "::error::menu: $gapk was built without --report-gate, so it opens into the program and has no gate to check: add --report-gate to the build of $pkg" | tee -a "$SHOTS/taps.txt"
     FAILED=1
     return 1

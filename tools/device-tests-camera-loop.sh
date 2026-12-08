@@ -66,7 +66,8 @@ say "== device-tests-camera-loop: package $PKG, $ROUNDS rounds of $ITERS iterati
 say "   standing caveat: x86_64 emulator and the CI device job; a real ARM64 device was not tested"
 
 "$ADB" get-state >>"$LOG" 2>&1 || { fail "no device: adb get-state failed"; exit 1; }
-if ! "$ADB" shell pm list packages 2>/dev/null | tr -d '\r' | grep -qx "package:$PKG"; then
+_pf=$("$ADB" shell pm list packages 2>/dev/null | tr -d '\r'  || true)
+if ! grep -qx "package:$PKG" <<<"$_pf"; then
   if [ -n "$APK_IN" ]; then
     "$ADB" install -r -t "$APK_IN" >>"$LOG" 2>&1 || { fail "could not install $APK_IN"; exit 1; }
   else
