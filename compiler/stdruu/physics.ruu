@@ -72,18 +72,19 @@
 //    60 units/s gives -0.0113, -0.0104, -0.0103 and 0.0 at one, two, three and four substeps - flat
 //    within 9 per cent and then gone, so the four-substep case is a threshold rather than a convergence.
 //    tests/game/physics_platform.ruu (ah) records all three regimes with their counts.
-// A part is not covered by the swept contact, and the number matters before anyone builds a tile map
-// on this module. The broadphase grows a body's box by its own motion, and the rotation term in that
-// growth uses the bounding radius of the body's OWN shape; the swept contact itself is decided per
-// shape pair. Measured on a body whose own shape is a 0.1 circle with a 0.2 by 0.2 part at x +4,
-// moving at a constant speed at a static wall 0.1 thick whose near face is at 5.95
-// (tests/game/physics_part_sweep.ruu prints every row): the body with no part stops at x
-// 5.8500000000000005 at 6, 12, 30, 60, 120 and 240 units per second; the body with the part stops at
-// x 1.8850000000000007 at 6 and 12, at 1.8683333333333334 at 30, and PASSES THROUGH the wall at 60,
-// 120 and 240, ending at its own speed with the wall behind it. One unit per step is the boundary,
-// which is the part's 0.2 extent plus the wall's 0.1 thickness. The fix is not in the solver: the
-// pair has to be built from the reach of every shape the body carries, and the shape pair has to be
-// told where the part was a step ago.
+// A part IS covered by the swept contact, and it was not for one commit, so the numbers are here. The
+// merge that turns a body's several shape pairs into the pair's two points filtered on a negative
+// separation, which threw away the closest speculative point - the one contact that lets a fast body
+// approach by its own separation this step instead of crossing a thin collider in one jump. The pair
+// was being built the whole time; the contact the solver needed was the one the merge dropped. Measured
+// on a body whose own shape is a 0.1 circle carrying a 0.2 by 0.2 part at x +4, at a constant speed at
+// a static wall 0.1 thick with its near face at 5.95, sixty steps
+// (tests/game/physics_part_sweep.ruu prints both tables): with the filter, the body passed through the
+// wall at 60, 120 and 240 units per second, ending at x 60.0, 120.0 and 240.0 with its own velocity
+// unchanged; without it, the body stops at x 1.8488876906586633 at 6 units per second, 1.8454497493925546
+// at 60 and 1.8542362011719489 at 240, which is the part's outer face at 5.945 to 5.954 against the
+// wall's face at 5.95. The body with no part stops at x 5.8500000000000005 at every one of those
+// speeds. tests/game/physics_platform.ruu (ay) pins the 60 units per second row with both bodies.
 //
 // What tunnelling prevention costs, because the three parts are separate mechanisms with separate
 // prices, and reading them as one number is how a wrong decision gets made. All measured on the js
@@ -1530,7 +1531,11 @@ fn collide_pair(w: &World, a: int64, b: int64) -> Man {
     }
     k += 1;
   }
-  if deepest > 0.0 { return empty_man(); }
+  // A separated pair still returns its closest speculative point, exactly as the single-shape path
+  // does: that point is what lets a fast body approach by its own separation this step instead of
+  // crossing a thin collider in one jump. Filtering on a negative separation here drops the one
+  // contact a compound body needs to be stopped at all.
+  if deepest > 1.0e299 { return empty_man(); }
   var have: int64 = 0;
   var s0 = 0.0;
   var x0 = 0.0;
@@ -1557,7 +1562,7 @@ fn collide_pair(w: &World, a: int64, b: int64) -> Man {
       while q < m.n {
         // The feature id is offset by the shape pair, so warm starting still matches the same point
         // of the same surface from one step to the next.
-        if m.sep[q as uint64] < 0.0 && m.nx * bnx + m.ny * bny > 0.999 {
+        if m.nx * bnx + m.ny * bny > 0.999 {
           let sp = m.sep[q as uint64];
           let cd = (k * 8 + l2) * 100000 + m.cid[q as uint64];
           if have == 0 {
