@@ -874,6 +874,57 @@ for the strings the wrapper needs, and when a Java compiler and d8 are present i
 compares the bytes, failing with "the wrapper source and the shipped dex disagree" when they do
 not match. Run it after every Java edit.
 
+## The launch screen: one declaration, two configs
+
+Android has one launch screen and it is the system's. On API 31+ the platform paints
+`windowSplashScreenBackground` behind the app icon and hands the window over once the app has drawn;
+below 31 it paints the activity theme's `windowBackground`. Nothing holds either one up for longer,
+and `windowSplashScreenAnimationDuration` times an animated icon rather than delaying the handover, so
+Ruu does not expose a duration: a knob that looked like "splash for two seconds" and did nothing would
+be a lie in a config file.
+
+A project declares the colour, and optionally an image, once:
+
+```json
+"splash": { "color": "#101418", "icon": "art/launch.png" }
+```
+
+The build turns that into one style, `RuuSplash`, written in two configs: the default config carries
+the colour as `windowBackground`, and the API 31 config carries the same colour as both
+`windowBackground` and `windowSplashScreenBackground`, plus the image as
+`windowSplashScreenAnimatedIcon` when the project supplied one. With no image the platform draws the
+launcher icon itself, which is what "the system icon" means and needs no resource at all.
+
+The activity theme is the post-splash theme - the platform has no second one - so `android:theme`
+points at `@style/RuuSplash`, and the window background is the same colour on both sides of the
+handover. A splash that hands over to a different background is a flash, and a flash is worse than no
+splash.
+
+What it does not do: a designed first screen. A logo, a wordmark or any text is the program's own
+first screen, drawn by the program. A splash that draws something the app then has to draw again is
+two screens pretending to be one.
+
+What is verified, and where: a build of `examples/splash-demo`, read back with `aapt2 dump resources`
+(the platform's own resource reader, build-tools 35.0.0), prints the type, the entry, both configs and
+every item:
+
+```text
+type style id=02 entryCount=1
+  resource 0x7f020000 style/RuuSplash
+    () (style) size=1 parent=0x0103012a
+      0x01010054=#ff101418
+    (v31) (style) size=3 parent=0x0103012a
+      0x01010054=#ff101418
+      0x0101062c=#ff101418
+      0x0101062d=@mipmap/ruu_splash_icon
+```
+
+and `aapt2 dump xmltree --file AndroidManifest.xml` shows `android:theme=@0x7f020000` on
+`<application>`. The bundle carries the same entry list through `resources.pb`
+(`resourcePbEntries` maps it, `tests/splash_resources.test.js` holds both writers to the same ids and
+reads the style's two config values back out of the protobuf). What none of that proves is what a
+phone paints: the first frame and the handover need a device, and the device run is the repo lane's.
+
 ## App startup: what was measured, and what the number is worth
 
 The measurement below was made by the emulator stage in `tools/emu.sh` together with
