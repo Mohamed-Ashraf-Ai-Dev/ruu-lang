@@ -3129,7 +3129,12 @@ fn ray_circle(cx: float64, cy: float64, r: float64, id: int64, ox: float64, oy: 
   let a = dx * dx + dy * dy;
   if !(a > 0.0) { return none; }
   let cc = px * px + py * py - r * r;
-  if cc <= 0.0 { return none; }                     // the origin is inside the disc
+  // Strictly inside is no question for a ray - the doc on the cast says the same thing - but exactly
+  // on the rim is: a ray fired from a circle's rim inward has a contact at fraction 0, and rejecting
+  // cc == 0 made a ray from a rim find nothing in either direction, so the two primitives disagreed
+  // about the same geometry. Outward from the rim falls out of the roots below: the near root is
+  // negative, so there is no hit, and the into-the-face test in the caller drops a tangent touch.
+  if cc < 0.0 { return none; }
   let hb = px * dx + py * dy;
   let disc = hb * hb - a * cc;
   if disc < 0.0 { return none; }                    // the line misses the circle

@@ -415,13 +415,33 @@ fn main() {
   let rout = physics::raycast(&wlf, 20.0, 10.0, 5.0, 0.0) ?? physics::no_ray();
   let rin = physics::raycast(&wlf, 20.0, 10.0, -5.0, 0.0) ?? physics::no_ray();
   let rcross = physics::raycast(&wlf, 0.0, -10.0, 0.0, 20.0) ?? physics::no_ray();
-  fails += check("a ray leaving a surface it touches does not hit it",
+  fails += check("regression guard: a ray leaving a face it touches does not hit it",
     flr >= 0 && rup.fraction > 1.0 && near(rdn.fraction, 0.0, 1.0e-12) && rdn.ny == -1.0 &&
     rout.fraction > 1.0 && near(rin.fraction, 0.0, 1.0e-12) && rin.nx == 1.0 &&
     near(rcross.fraction, 0.5, 1.0e-12),
     "up " + to_string(rup.fraction) + " down " + to_string(rdn.fraction) + " n " + to_string(rdn.ny) +
     " out " + to_string(rout.fraction) + " in " + to_string(rin.fraction) + " n " + to_string(rin.nx) +
     " cross " + to_string(rcross.fraction));
+
+  // (23) A ray fired from exactly on a circle's rim. ray_circle rejected an origin at distance r
+  // because the constant term is zero there, so a ray from a rim found nothing in either direction -
+  // outward and inward both reported no hit, while the disc cast entering a face reports a contact at
+  // fraction 0. Inward now hits at fraction 0 with the rim's normal pointing at the ray's origin;
+  // outward falls out of the near root being negative; a tangent ray is dropped by the into-the-face
+  // test, since its dot product with the normal is zero.
+  var wrim = physics::new(0.0, 0.0);
+  let circ = physics::add_static_circle(&mut wrim, 0.0, 0.0, 10.0);
+  let inward = physics::raycast(&wrim, 10.0, 0.0, -5.0, 0.0) ?? physics::no_ray();
+  let outward = physics::raycast(&wrim, 10.0, 0.0, 5.0, 0.0) ?? physics::no_ray();
+  let tangent = physics::raycast(&wrim, 10.0, 0.0, 0.0, 5.0) ?? physics::no_ray();
+  let through = physics::raycast(&wrim, -20.0, 0.0, 40.0, 0.0) ?? physics::no_ray();
+  fails += check("a ray from a circle's rim hits going in and misses going out",
+    circ >= 0 && near(inward.fraction, 0.0, 1.0e-12) && near(inward.nx, 1.0, 1.0e-12) && near(inward.ny, 0.0, 1.0e-12) &&
+    outward.fraction > 1.0 && tangent.fraction > 1.0 &&
+    near(through.fraction, 10.0 / 40.0, 1.0e-12) && near(through.nx, -1.0, 1.0e-12),
+    "inward " + to_string(inward.fraction) + " n " + to_string(inward.nx) + "," + to_string(inward.ny) +
+    " outward " + to_string(outward.fraction) + " tangent " + to_string(tangent.fraction) +
+    " through " + to_string(through.fraction) + " n " + to_string(through.nx));
 
   print("FAILS " + to_string(fails));
 }
