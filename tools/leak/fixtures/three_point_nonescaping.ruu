@@ -7,7 +7,7 @@
 //   LD_PRELOAD=$PWD/tools/leak/livelog.so /tmp/three_point_ne/program 2>events.log
 //   node tools/leak/points.mjs events.log --env 56 --buffer 1032
 //
-// The five captures give the environment a 56-byte block and the captured Vec<int64> of 100
+// The four captures give the environment a 56-byte block (three header words and four cells), and the captured Vec<int64> of 100
 // elements grows to a 1024-byte buffer (1032 usable) - both sizes are unique in this program, which
 // is how the reader finds the closure among the runtime's own allocations. main's later Vec is 30
 // elements, so its buffers stop at 256 bytes and cannot be mistaken for the captured one.
@@ -18,8 +18,7 @@ fn helper() -> uint64 {
   var a: int64 = 1;
   var b: int64 = 2;
   var c: int64 = 3;
-  var d: int64 = 4;
-  let f = || { v.len() + (a + b + c + d) as uint64 };
+  let f = || { v.len() + (a + b + c) as uint64 };
   f()
 }
 fn main() {
