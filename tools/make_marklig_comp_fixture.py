@@ -11,6 +11,11 @@ Fixture: glyphs a b mark ab; a 'liga' ligature a+b -> ab over an IgnoreMarks loo
 MarkLigPos gives component 0 an anchor at (0,700) and component 1 one at (0,100), so the y offset on
 the mark says which component was used: 700 is component 0 (the mark's own index), 100 is the last
 component (the old behaviour).
+
+The feature is registered under BOTH DFLT and 'arab'. That is not decoration: HarfBuzz picks
+the script from the buffer, and a Latin buffer falls back to DFLT, while the reader asks for
+'arab'. A DFLT-only fixture shapes without the ligature in the reader - the first version of
+this fixture did exactly that and the test failed on the glyph sequence, not on the offsets.
 """
 import hashlib
 from fontTools.fontBuilder import FontBuilder
