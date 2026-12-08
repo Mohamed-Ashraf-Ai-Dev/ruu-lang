@@ -50,10 +50,12 @@
 //    count.
 //  - The substep count: world-wide, chosen from the fastest awake body under 7 extents per step and
 //    paid by every body in the world. +12.2 per cent for one body in the band, +143.1 per cent at a
-//    hundred, and +137.5 per cent for a single body at 100 units/s among ninety-nine asleep (1,564 ms
-//    against 659 ms with the substep path forced to one step by hand - a mutation of the machinery, not
-//    of any flag) - one body's substeps are everybody's. The count is recomputed from live velocities
-//    every step, so a body pays for the steps it is fast and nothing after it stops.
+//    hundred, and +152.7 per cent for a single body at 100 units/s among ninety-nine asleep (1,603 ms
+//    against 635 ms with the substep path forced to one step by hand - a mutation of the machinery, not
+//    of any flag; medians of six runs alternating the two builds, because a single pair in one order
+//    reads 1,564 against 659 and the ordering is worth controlling) - one body's substeps are
+//    everybody's. The count is recomputed from live velocities every step, so a body pays for the steps
+//    it is fast and nothing after it stops.
 //  - The swept solve that actually stops the body: +122.4 per cent on a scene where bodies hit a
 //    0.1-thick wall at 3,000 units/s (1,839 ms against 827 ms). That is an upper bound: the arm with
 //    the sweep removed stops nothing, so it also solves no resting contacts and is cheaper partly
