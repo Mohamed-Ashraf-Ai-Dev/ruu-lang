@@ -46,9 +46,17 @@ fn build() -> Top {
   // the player, and three pickups behind and in front of the divider
   let player = physics::add_circle(&mut w, 180.0, 240.0, 14.0, 1.0);
   var pickups: Vec<int64> = Vec::new();
-  pickups.push(physics::add_static_circle(&mut w, 250.0, 240.0, 10.0));
-  pickups.push(physics::add_static_circle(&mut w, 300.0, 150.0, 10.0));
-  pickups.push(physics::add_static_circle(&mut w, 300.0, 330.0, 10.0));
+  // Sensors: a pickup is found by the overlap query and never pushes the player around, which is
+  // what a pickup has to be. Without the flag the player would bump each one before collecting it.
+  var pi: int64 = 0;
+  var px: [float64; 3] = [250.0, 300.0, 300.0];
+  var py: [float64; 3] = [240.0, 150.0, 330.0];
+  while pi < 3 {
+    let pk = physics::add_static_circle(&mut w, px[pi as uint64], py[pi as uint64], 10.0);
+    physics::set_sensor(&mut w, pk, true);
+    pickups.push(pk);
+    pi += 1;
+  }
   return Top { world: w, player: player, door: door, hinge: hinge, pickups: pickups, collected: 0 };
 }
 
