@@ -2,8 +2,8 @@
 // Ray checks: a ray at a wall, a ray through a gap, a circle, nearest-wins, a ray too short to
 // reach, a ray starting inside a shape, a rotated box, a query that changes nothing, refused
 // input, a filtered ray that skips the body casting it, a point query with its skip, and a
-// circle query with its skip, a sensor body that is walked through, and a box query. Every line prints PASS or FAIL with the numbers behind it; the node test asserts FAILS 0.
-// Measured on the release tree (v1.0.1, a3e278b): 20 PASS, 0 FAIL, FAILS 0, and the output is
+// circle query with its skip, a sensor body that is walked through, a box query, and a swept disc. Every line prints PASS or FAIL with the numbers behind it; the node test asserts FAILS 0.
+// Measured on the release tree (v1.0.1, a3e278b): 21 PASS, 0 FAIL, FAILS 0, and the output is
 // byte for byte the same on the interpreter, js, llvm and wasm.
 import physics;
 import glmath;
@@ -289,6 +289,32 @@ fn main() {
     "two " + to_string(two17.len()) + " miss " + to_string(miss17.len()) + " corner " +
     to_string(corner17.len()) + " skip " + to_string(skip17.len()) + " (box " + to_string(box17) +
     " circle " + to_string(cir17) + " rot " + to_string(rot17) + ")");
+
+  // 19. A swept disc: the query a character controller asks before it moves. The wall is a 2 x 10
+  // box at (10,0), so it spans x 9..11; a radius-0.5 disc from (0,0) travelling 10 units right stops
+  // at 8.5, which is 0.85 of the way. A 5-unit move cannot reach it. The corner case is a disc
+  // passing 0.4 above the top edge of a 2x2 box at the origin: the face plane would stop it at x
+  // -1.5, but the face ends at the corner, so the vertex arc is what actually stops it at -1.3.
+  var w18 = physics::new(0.0, 0.0);
+  let wall18 = physics::add_static_box(&mut w18, 10.0, 0.0, 2.0, 10.0);
+  let far18 = physics::cast_circle(&w18, 0.0, 0.0, 0.5, 10.0, 0.0) ?? physics::no_ray();
+  let short18 = physics::cast_circle(&w18, 0.0, 0.0, 0.5, 5.0, 0.0) ?? physics::no_ray();
+  let skip18 = physics::cast_circle_except(&w18, 0.0, 0.0, 0.5, 10.0, 0.0, wall18) ?? physics::no_ray();
+  var w19 = physics::new(0.0, 0.0);
+  let block19 = physics::add_static_box(&mut w19, 0.0, 0.0, 2.0, 2.0);
+  let corner19 = physics::cast_circle(&w19, -5.0, 1.4, 0.5, 10.0, 0.0) ?? physics::no_ray();
+  let clear19 = physics::cast_circle(&w19, -5.0, 2.0, 0.5, 10.0, 0.0) ?? physics::no_ray();
+  fails += check("a swept disc stops where the geometry says it does",
+    far18.body == wall18 && near(far18.x, 8.5, 1.0e-9) && near(far18.nx, -1.0, 1.0e-12) && near(far18.fraction, 0.85, 1.0e-12) &&
+    short18.fraction > 1.0 && skip18.fraction > 1.0 &&
+    corner19.body == block19 && near(corner19.x, -1.3, 1.0e-9) && near(corner19.fraction, 0.37, 1.0e-12) &&
+    near(corner19.nx, -0.6, 1.0e-9) && near(corner19.ny, 0.8, 1.0e-9) &&
+    clear19.fraction > 1.0,
+    "wall x " + to_string(far18.x) + " fraction " + to_string(far18.fraction) + " normal " + to_string(far18.nx) +
+    " | short " + to_string(short18.fraction) + " skip " + to_string(skip18.fraction) +
+    " | corner x " + to_string(corner19.x) + " fraction " + to_string(corner19.fraction) +
+    " normal " + to_string(corner19.nx) + "," + to_string(corner19.ny) +
+    " clear " + to_string(clear19.fraction) + " (wall " + to_string(wall18) + " block " + to_string(block19) + ")");
 
   print("FAILS " + to_string(fails));
 }
