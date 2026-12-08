@@ -1,0 +1,72 @@
+// Host harness: does a theme change reach every part of the frame? Not shipped.
+// Two dark frames: one where dark was set before the first draw, and one where dark was set after a
+// light frame while an icon had just landed (which is the same order a tap on ليل can produce).
+// The pixels are checked outside this program; here they are only written down.
+import gfx;
+import kitscroll;
+import app;
+
+fn e(pkg: string, label: string, size: int64) -> app::Entry {
+  return app::Entry { pkg: pkg, label: label, version: "1.0", vcode: 1, size: size, system: false,
+    target: 34, src: "/data/app/x/base.apk", first_ms: 1764000000000, status: "", note: "" };
+}
+
+fn sample(a: &mut app::App) {
+  app::scan_begin(a);
+  app::add_entry(a, e("com.whatsapp", "WhatsApp", 68902112));
+  app::add_entry(a, e("com.google.android.youtube", "YouTube", 154140672));
+  app::add_entry(a, e("com.instagram.android", "Instagram", 98304000));
+  app::add_entry(a, e("com.android.chrome", "Chrome", 241172480));
+  app::add_entry(a, e("com.termux", "Termux", 104857600));
+  app::add_entry(a, e("org.telegram.messenger", "Telegram", 78643200));
+  app::add_entry(a, e("com.spotify.music", "Spotify", 125829120));
+  app::add_entry(a, e("com.mojang.minecraftpe", "Minecraft", 1132462080));
+  app::scan_end(a, "");
+}
+
+fn pump(a: &mut app::App) -> int64 {
+  var n: int64 = 0;
+  while n < 40 {
+    let ei = app::icon_need(a);
+    if ei < 0 { return n; }
+    if !app::load_icon(a, ei, "quad.png") { return n; }
+    n += 1;
+  }
+  return n;
+}
+
+fn write(a: &mut app::App, c: &mut gfx::Canvas, name: string) {
+  match fs::write_text(name, gfx::ppm(c)) { Ok(_) => { print("wrote " + name); }, Err(x) => { print("fail " + name); } }
+}
+
+fn main() {
+  app::set_scale(1080);
+  // A: dark before the first frame
+  var a = app::new(2400);
+  sample(&mut a);
+  app::set_dark(&mut a, true);
+  var c = gfx::new_canvas(1080, 2400);
+  a.dirty = true;
+  app::draw(&mut a, &mut c);
+  write(&mut a, &mut c, "A-dark-cold.ppm");
+
+  // B: light frame, then an icon lands, then the theme changes, then the frame
+  var b = app::new(2400);
+  sample(&mut b);
+  var d = gfx::new_canvas(1080, 2400);
+  b.dirty = true;
+  app::draw(&mut b, &mut d);
+  let vp = kitscroll::viewport(&b.sc);
+  print("viewport-h-at-first-pump=" + to_string(vp.h));
+  let first_need = app::icon_need(&b);
+  print("icon_need-before-first-pump=" + to_string(first_need));
+  let n1 = pump(&mut b);
+  print("icons-loaded-first-pump=" + to_string(n1) + " of " + to_string(app::view_len(&b)));
+  // no draw between the pump and the theme change: this is the order a tap on ليل can produce
+  app::set_dark(&mut b, true);
+  b.dirty = true;
+  app::draw(&mut b, &mut d);
+  write(&mut b, &mut d, "B-dark-after-light.ppm");
+  let n2 = pump(&mut b);
+  print("icons-loaded-second-pump=" + to_string(n2) + " total=" + to_string(app::icon_loaded(&b)));
+}
