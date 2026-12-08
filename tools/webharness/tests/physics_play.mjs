@@ -36,8 +36,10 @@ const count = (img) => {
   return { lit, green };
 };
 
-// A pointer move as the page sees it: the fractions are of the canvas box, so the same call lands
-// on the same world point whatever the CSS scale.
+// A pointer move as the page sees it. The fractions are of the canvas's CSS box, and the numbers
+// this suite reports are CSS pixels at the window width the runner uses (366x244 CSS for a 720x480
+// backing store). A backing-store coordinate hardcoded here would land somewhere else at another
+// window width and fail for a reason that has nothing to do with the physics.
 const moveTo = (fx, fy) => `(() => {
   const c = document.querySelector(${JSON.stringify(SEL)});
   const r = c.getBoundingClientRect();
