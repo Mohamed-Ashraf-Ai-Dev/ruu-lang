@@ -497,6 +497,25 @@ function onlyFieldReadsOfBinding(nm, nodes, tail) {
   if (tail) walk(tail);
   return ok;
 }
+
+// True when `nm` is used as a name anywhere in `nodes` - a Path of one segment. A field whose name
+// happens to match is not a use: `h.f` mentions the field `f`, not a local called `f`.
+function usesNameAsPath(nodes, nm) {
+  let hit = false;
+  const seen = new Set();
+  const walk = (n) => {
+    if (hit || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Path' && Array.isArray(n.segments) && n.segments.length === 1 && n.segments[0] === nm) { hit = true; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      walk(v);
+    }
+  };
+  walk(nodes);
+  return hit;
+}
 // True when this statement is `outer.push(inner)`: the one mention of an inner Vec that the deep
 // free of `outer` is allowed to take over.
 function isPushOfOuter(st, inner, outer) {
@@ -1342,6 +1361,17 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       // so the fields come from the struct definition, the same list FromType builds.
       if (!proofBacked) return;
       out.push({ index, kind: 'struct', sub: ownedStructFieldFreesFromType(g, t.name, name, nodes, borrowCleared) });
+      return;
+    }
+    // A closure field whose value is a local this block built and nothing later uses: the
+    // environment is a block like any other, but it is freed through the closure's own walk so the
+    // cells it holds are released by kind. The value must be a bare local - a copy of someone else's
+    // closure would free their environment - and the name must not be used again in the rest of the
+    // block, or something could still hold it when this block ends.
+    if (t && (t.k === 'fn' || t.type === 'FnType')) {
+      if (!src || src.type !== 'Path' || !Array.isArray(src.segments) || src.segments.length !== 1) return;
+      if (usesNameAsPath(nodes, src.segments[0])) return;
+      out.push({ index, kind: 'closure' });
       return;
     }
     // A string field the block itself filled: one predicate decides both the veto above and this
@@ -6537,6 +6567,11 @@ class FnGen {
         // behaviour - it keeps the rule true by construction rather than by that coincidence.
         if (f.sub && f.sub.length) this.emitStructFieldFrees(p, f.sub, exitPath);
         this.ins(`  call void @ruu_rt_free(ptr ${p})`);
+      } else if (f.kind === 'closure') {
+        // The environment is a block with a flags word, so the plain free would leave its header
+        // unread. Only the environment is released here: a closure freed through a field carries no
+        // kind table yet, so the cells it captured are still leaked and stay an open item.
+        this.ins(`  call void @ruu_rt_closure_free(ptr ${p})`);
       } else if (f.kind === 'string') {
         this.ins(`  call void @ruu_rt_free(ptr ${p})`);
       } else if (f.kind === 'elemfields') {

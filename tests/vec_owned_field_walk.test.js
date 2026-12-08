@@ -68,9 +68,12 @@ test('a bound copy handed to a call keeps the conservative free', () => {
   assert.doesNotMatch(ll, /call void @ruu_rt_vec_free_elems_fields\(ptr/);
 });
 
-test('a bound copy read through its owned field keeps the conservative free', () => {
+test('a bound element read through its owned field gets the field walk', () => {
+  // Moved by the borrow commit: the binding is a pointer to the element block there, not a copy, so
+  // reading an owned field through it shares nothing and the walk is safe. The call case below is
+  // still conservative, and that is the one that pins the fallback.
   const ll = ir(build('  while k < 4 { let b = v[k]; acc = acc + b.xs.len() as float64; k = k + 1; }'));
-  assert.doesNotMatch(ll, /call void @ruu_rt_vec_free_elems_fields\(ptr/);
+  assert.match(ll, /call void @ruu_rt_vec_free_elems_fields\(ptr/);
 });
 
 test('a string field keeps the conservative free', () => {
