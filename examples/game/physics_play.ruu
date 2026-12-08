@@ -53,11 +53,14 @@ fn build() -> Play {
   // the player is a query-based character, not a body: a step and a one-way platform can only be
   // driven that way. The dynamic props below are still bodies, so both paths are on screen at once.
   //
-  // a kerb 8 units above the floor: a dynamic body cannot climb it, a character with
-  // move_circle_step does.
-  // centre y 452: 8 tall, so its top face is at 448, exactly 8 above the floor's top face at 456.
-  // 200 wide so the character stands on it for most of a second instead of crossing it in a quarter.
-  physics::add_static_box(&mut w, 320.0, 452.0, 200.0, 8.0);
+  // a lip 20 units above the floor, taller than the character's 17-unit radius: the shortest kind the
+  // slide cannot take on its own, so it is the lip that demonstrates the step assist rather than the
+  // roll. Centre y 446 with a height of 20 puts its top face at 436, twenty above the floor's top face
+  // at 456. It stands to the LEFT of the spawn (x 10..110, the character starts at 120), so the
+  // character walks left into it and everything else in the demo - the lift, the one-way platform, the
+  // stack, the pointer pick - stays on the right where nothing has to climb it. That keeps the step
+  // assertion and the one-way assertion independent: breaking one cannot move the other.
+  physics::add_static_box(&mut w, 60.0, 446.0, 100.0, 20.0);
   // a one-way platform 48 units above the floor: jumped through from below, landed on from above.
   physics::add_oneway_box(&mut w, 430.0, H - 68.0, 150.0, 8.0);
 
@@ -192,6 +195,7 @@ fn sind(a: float64) -> float64 { return glmath::sin(a); }
 fn run_headless(frames: int64) {
   var g = build();
   var hero = physics::character(120.0, H - 12.0 - 24.0 - R, R);
+  hero.step_up = 24.0;
   var f: int64 = 0;
   var dropped: int64 = 0;
   var peak_contacts: int64 = 0;
@@ -259,6 +263,7 @@ fn main() {
   var r = gl2d::renderer(W, H);
   var g = build();
   var hero = physics::character(120.0, H - 12.0 - 24.0 - R, R);
+  hero.step_up = 24.0;
   var seed = 7;
   gl::loop_frames(|| {
     var vx: float64 = 0.0;
