@@ -15,10 +15,16 @@ name: android-label-table
 #   - every LABEL line the probe printed, one per row with the geometry layout gave it.
 #   - a screenshot of the first frame, kept as an artifact.
 #
-# Dispatch-only: no schedule, no push trigger. Everything it produces is emulator-confirmed,
-# never device-confirmed.
-
+# Dispatch-only in intent, but GitHub resolves workflow_dispatch by the file on the default branch,
+# so a workflow that exists only on a branch cannot be dispatched at all: both `gh workflow run` and
+# POST /actions/workflows/<file>/dispatches answer 404. The push trigger below is scoped to this
+# branch pattern so the job can be run at all; a push to any other branch cannot start it.
+#
+# Everything it produces is emulator-confirmed, never device-confirmed.
 on:
+  push:
+    branches:
+      - 'diag/label-table-*'
   workflow_dispatch:
     inputs:
       label_tag:
@@ -93,7 +99,7 @@ jobs:
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           [ -x "$SDKMANAGER" ] || SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)"
           AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
-          IMAGE="system-images;android-${{ inputs.api_level }};${{ inputs.system_image }};x86_64"
+          IMAGE="system-images;android-${{ inputs.api_level || '30' }};${{ inputs.system_image || 'google_apis' }};x86_64"
           echo "system image: $IMAGE"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platform-tools" "emulator" "$IMAGE" >/tmp/sdkmanager.log 2>&1
@@ -115,8 +121,8 @@ jobs:
           EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           RUU_LABEL_APK: ${{ github.workspace }}/apk/dev.ruu.labelprobe-debug.apk
           RUU_DEVICE_PACKAGE: dev.ruu.labelprobe
-          RUU_LABEL_TAG: ${{ inputs.label_tag }}
-          RUU_WAIT_S: ${{ inputs.wait_seconds }}
+          RUU_LABEL_TAG: ${{ inputs.label_tag || 'LABEL' }}
+          RUU_WAIT_S: ${{ inputs.wait_seconds || '60' }}
           RUU_DEVICE_OUT: ${{ github.workspace }}/shots
         run: |
           bash .github/ci/emu-boot.sh
