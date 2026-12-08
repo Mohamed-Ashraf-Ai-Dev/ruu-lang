@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// What a part far from the body's centre does to the swept margin. Measured, because the answer is
+// not what the margin's own comment says it is.
+//
+// The broadphase grows a body's box by its own motion before it decides which pairs to build, and the
+// rotation term in that growth is |w| * dt * br, where br is the bounding radius of the body's OWN
+// shape. A part four units out on a body whose own shape is a 0.1 circle is therefore grown by a
+// fraction of what its tip actually travels. This file prints what that costs, on the js backend's
+// rules (the interpreter and js share the same code path here), for a body moving at a constant speed
+// at a static wall 0.1 thick whose near face is at x 5.95:
+//
+//   speed   no part                          with a 0.2 by 0.2 part at x +4
+//   6       stops at 5.8500000000000005      stops at 1.8850000000000007
+//   12      stops at 5.8500000000000005      stops at 1.8850000000000007
+//   30      stops at 5.8500000000000005      stops at 1.8683333333333334
+//   60      stops at 5.8500000000000005      PASSES THROUGH, ends at 60.0 with vx 60.0
+//   120     stops at 5.8500000000000005      PASSES THROUGH, ends at 120.0 with vx 120.0
+//   240     stops at 5.8500000000000005      PASSES THROUGH, ends at 240.0 with vx 240.0
+//
+// The body's own shape is stopped at every speed up to 240 units per second - 4 units per step, forty
+// times its own extent - by the swept contact. The part is stopped up to 30 and passes at 60, which is
+// 1 unit per step: the part's 0.2 extent and the wall's 0.1 thickness are smaller than one step, and
+// nothing in the pair decides that the part was on the near side a step ago. A tile map is exactly
+// this shape - a thin collider a long way from the body's centre - so this is the number to fix before
+// the tile map work, not after it.
+import fmath;
+import physics;
+
+struct Run { pub x: float64, pub vx: float64, pub pairs: int64 }
+
+fn tunnel(speed: float64, with_part: bool) -> Run {
+  var w = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::add_static_box(&mut w, 6.0, 0.0, 0.1, 40.0);
+  let body = physics::add_circle(&mut w, 0.0, 0.0, 0.1, 1.0);
+  if with_part {
+    var v: Vec<float64> = Vec::new();
+    v.push(-0.1); v.push(-0.1); v.push(0.1); v.push(-0.1);
+    v.push(0.1); v.push(0.1); v.push(-0.1); v.push(0.1);
+    physics::add_part(&mut w, body, &v, 4.0, 0.0, 0.0);
+  }
+  physics::set_velocity(&mut w, body, speed, 0.0);
+  var most: int64 = 0;
+  var k: int64 = 0;
+  while k < 60 {
+    physics::step(&mut w, 1.0 / 60.0);
+    if physics::pair_count(&w) > most { most = physics::pair_count(&w); }
+    k += 1;
+  }
+  return Run { x: physics::x(&w, body), vx: physics::vx(&w, body), pairs: most };
+}
+
+fn main() {
+  var speeds: Vec<float64> = Vec::new();
+  speeds.push(6.0); speeds.push(12.0); speeds.push(30.0);
+  speeds.push(60.0); speeds.push(120.0); speeds.push(240.0);
+  var i: uint64 = 0;
+  while i < speeds.len() {
+    let a = tunnel(speeds[i], false);
+    let b = tunnel(speeds[i], true);
+    print("speed " + to_string(speeds[i]) + " no part: x " + to_string(a.x) + " vx " + to_string(a.vx) +
+      " | with a part at +4: x " + to_string(b.x) + " vx " + to_string(b.vx) + " pairs " + to_string(b.pairs) +
+      (if b.vx != 0.0 { " PASSED THROUGH" } else { " stopped" }) + "\n");
+    i += 1;
+  }
+  print("end\n");
+}
