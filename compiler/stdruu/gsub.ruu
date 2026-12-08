@@ -326,32 +326,50 @@ fn cov_index(data: bytes, cov: int64, gid: int64) -> int64 {
 pub struct Buf {
   pub g: Vec<int64>,   // glyph ids
   pub m: Vec<int64>,   // per-glyph feature masks
+  pub lid: Vec<int64>, // ligature id the glyph belongs to, 0 when none (HarfBuzz's lig_id)
+  pub lc: Vec<int64>,  // ligature component index within that ligature, 0 for the ligature itself
 }
 
-pub fn buf_new(gl: Vec<int64>, masks: Vec<int64>) -> Buf { return Buf { g: gl, m: masks }; }
+// Ligature ids only have to be distinct within one shaping buffer, so one counter serves: the
+// substitution that forms a ligature takes the next value and stamps the ligature and the marks it
+// swallowed with it, which is what lets MarkLigPos tell "this mark came from that ligature" from
+// "this mark merely follows it".
+var LIG_ID: int64 = 0;
+
+pub fn buf_new(gl: Vec<int64>, masks: Vec<int64>) -> Buf {
+  var lid: Vec<int64> = Vec::new();
+  var lc: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < gl.len() as int64 { lid.push(0); lc.push(0); i += 1; }
+  return Buf { g: gl, m: masks, lid: lid, lc: lc };
+}
 
 fn buf_del(b: &mut Buf, at: int64) {
   var i: int64 = at;
   while i + 1 < b.g.len() as int64 {
     b.g[i as uint64] = b.g[(i + 1) as uint64];
     b.m[i as uint64] = b.m[(i + 1) as uint64];
+    b.lid[i as uint64] = b.lid[(i + 1) as uint64];
+    b.lc[i as uint64] = b.lc[(i + 1) as uint64];
     i += 1;
   }
-  b.g.pop(); b.m.pop();
+  b.g.pop(); b.m.pop(); b.lid.pop(); b.lc.pop();
 }
 
 fn buf_replace_seq(b: &mut Buf, at: int64, seq: Vec<int64>) {
   // replace the glyph at `at` with seq (len >= 1), duplicating its mask
   var ng: Vec<int64> = Vec::new();
   var nm: Vec<int64> = Vec::new();
+  var nl: Vec<int64> = Vec::new();
+  var nc: Vec<int64> = Vec::new();
   var i: int64 = 0;
-  while i < at { ng.push(b.g[i as uint64]); nm.push(b.m[i as uint64]); i += 1; }
+  while i < at { ng.push(b.g[i as uint64]); nm.push(b.m[i as uint64]); nl.push(b.lid[i as uint64]); nc.push(b.lc[i as uint64]); i += 1; }
   let mask = b.m[at as uint64];
   i = 0;
-  while i < seq.len() as int64 { ng.push(seq[i as uint64]); nm.push(mask); i += 1; }
+  while i < seq.len() as int64 { ng.push(seq[i as uint64]); nm.push(mask); nl.push(0); nc.push(0); i += 1; }
   i = at + 1;
-  while i < b.g.len() as int64 { ng.push(b.g[i as uint64]); nm.push(b.m[i as uint64]); i += 1; }
-  b.g = ng; b.m = nm;
+  while i < b.g.len() as int64 { ng.push(b.g[i as uint64]); nm.push(b.m[i as uint64]); nl.push(b.lid[i as uint64]); nc.push(b.lc[i as uint64]); i += 1; }
+  b.g = ng; b.m = nm; b.lid = nl; b.lc = nc;
 }
 
 // ---- Ignore rules (GDEF glyph class + lookup flags + mark filtering set) ----
@@ -467,7 +485,25 @@ fn apply_sub(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, t: int64, st: i
         c += 1;
       }
       if ok {
+        // The marks the lookup skipped while matching sit between the components; HarfBuzz gives
+        // them the ligature's id and the component they follow, so a MarkLigPos can attach them to
+        // the component they were written against instead of the last one. Stamp them before the
+        // components are removed, so the ids travel with the glyphs through the delete.
+        LIG_ID += 1;
+        let nlid = LIG_ID;
+        var c: int64 = 1;
+        while c < idx.len() as int64 {
+          var p = idx[(c - 1) as uint64] + 1;
+          while p < idx[c as uint64] {
+            b.lid[p as uint64] = nlid;
+            b.lc[p as uint64] = c;
+            p += 1;
+          }
+          c += 1;
+        }
         b.g[i as uint64] = u16(data, lig);
+        b.lid[i as uint64] = nlid;
+        b.lc[i as uint64] = 0;
         var d = idx.len() as int64 - 1;
         while d >= 1 { buf_del(b, idx[d as uint64]); d -= 1; }
         return true;
@@ -883,6 +919,12 @@ pub fn stage(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, tags: &Vec<int6
 // Shape Arabic codepoints to glyph ids. lang from lang_tag(). The proto's stage order:
 // ccmp+locl, then isol/fina/medi/init under their action masks, then rlig, then liga+rtlm+mark.
 pub fn shape_arabic(data: bytes, gsub: int64, gdef: int64, f: &ttf::Font, cps0: Vec<int64>, lang: int64) -> Vec<int64> {
+  return shape_arabic_buf(data, gsub, gdef, f, cps0, lang).g;
+}
+
+// The same shaping, but keeping the buffer's ligature ids and component indices, which GPOS needs
+// to place a mark that came out of a ligature on the component it belongs to.
+pub fn shape_arabic_buf(data: bytes, gsub: int64, gdef: int64, f: &ttf::Font, cps0: Vec<int64>, lang: int64) -> Buf {
   let cps = reorder_marks(cps0);
   let n = cps.len() as int64;
   var gl: Vec<int64> = Vec::new();
@@ -910,5 +952,5 @@ pub fn shape_arabic(data: bytes, gsub: int64, gdef: int64, f: &ttf::Font, cps0: 
   var three: Vec<int64> = Vec::new();
   three.push(TAG_LIGA); three.push(TAG_RTLM); three.push(TAG_MARK);
   stage(data, gdef, gsub, &mut b, &three, lang, MASK_GLOBAL);
-  return b.g;
+  return b;
 }
