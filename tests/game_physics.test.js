@@ -12,7 +12,7 @@ import { ROOT, RUU, HAVE_ZIG, tmp, clean, interp, built } from './_fourway.js';
 const dir = tmp();
 test.after(() => clean(dir));
 const P = (n) => join(ROOT, 'tests', 'game', n);
-const PROGS = ['physics_world.ruu', 'physics_joints.ruu', 'physics_timestep.ruu'];
+const PROGS = ['physics_world.ruu', 'physics_joints.ruu', 'physics_timestep.ruu', 'physics_raycast.ruu'];
 // The limit for the long js fixtures below, passed both to the test and to the child that runs it:
 // _fourway.js kills a child at 180 s unless told otherwise, so a test that only declared 240 s
 // would still be killed at 180 s.
