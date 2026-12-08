@@ -68,6 +68,7 @@ pub struct Body {
   pub allow_sleep: bool,
   pub bullet: bool,
   pub sensor: bool,
+  pub one_way: bool,
   pub shape: int64,
   pub x: float64, pub y: float64, pub angle: float64,
   pub vx: float64, pub vy: float64, pub w: float64,
@@ -308,7 +309,7 @@ fn shape_inertia(m: float64, s: &Shape) -> float64 {
 
 fn empty_body() -> Body {
   return Body {
-    alive: false, kinematic: false, sleeping: false, allow_sleep: true, bullet: false, sensor: false, shape: -1,
+    alive: false, kinematic: false, sleeping: false, allow_sleep: true, bullet: false, sensor: false, one_way: false, shape: -1,
     x: 0.0, y: 0.0, angle: 0.0, vx: 0.0, vy: 0.0, w: 0.0,
     fx: 0.0, fy: 0.0, torque: 0.0,
     mass: 0.0, inv_mass: 0.0, inertia: 0.0, inv_inertia: 0.0,
@@ -497,6 +498,32 @@ pub fn add_static_box(w: &mut World, x: float64, y: float64, width: float64, hei
 
 pub fn add_static_box_rot(w: &mut World, x: float64, y: float64, width: float64, height: float64, angle: float64) -> int64 {
   return add_box_rot(w, x, y, width, height, angle, 0.0);
+}
+
+// A one-way platform: a solid box a character can jump up through and then stand on. It stops a disc
+// only on the way down, and only when the disc started above its top face, so a jump from underneath
+// passes and a landing holds. Without this every 2D platformer hand-rolls the same rule in Ruu - cast,
+// look at the body id, compare the heights, throw the hit away - and gets the drop-through key wrong.
+//
+// It is a full-extents box like add_static_box: width and height are the whole box and (x, y) is the
+// centre. One-way applies to the query path a character uses (cast_circle, cast_circle_solid,
+// move_circle, move_circle_solid, raycast), not to the rigid-body solver: a dynamic body falls
+// through it, because a solver contact has no "which way was it going" to test.
+pub fn add_oneway_box(w: &mut World, x: float64, y: float64, width: float64, height: float64) -> int64 {
+  let id = add_static_box(w, x, y, width, height);
+  if id >= 0 { w.bodies[id as uint64].one_way = true; }
+  return id;
+}
+
+// Mark an existing body one-way, which is what a platform drawn from a grid needs: add_tiles returns
+// ids, and the row a game drew its jump-through platforms in is the row it marks.
+pub fn set_one_way(w: &mut World, id: int64, on: bool) {
+  if valid(w, id) { w.bodies[id as uint64].one_way = on; }
+}
+
+pub fn is_one_way(w: &World, id: int64) -> bool {
+  if !valid(w, id) { return false; }
+  return w.bodies[id as uint64].one_way;
 }
 
 pub fn add_static_polygon(w: &mut World, x: float64, y: float64, verts: &Vec<float64>) -> int64 {
@@ -3164,7 +3191,11 @@ pub fn raycast_except(w: &World, ox: float64, oy: float64, dx: float64, dy: floa
   var i: int64 = 0;
   let nb = w.bodies.len() as int64;
   while i < nb {
-    if i != skip && w.bodies[i as uint64].alive {
+    // A one-way platform is seen by a ray going down that starts above its top face, and passed
+    // through by a ray going up or coming from underneath - the same rule the casts use.
+    let ow_ok = !w.bodies[i as uint64].one_way ||
+      (dy > 0.0 && oy <= w.bodies[i as uint64].min_y + 1.0e-6);
+    if i != skip && ow_ok && w.bodies[i as uint64].alive {
       let minx = w.bodies[i as uint64].min_x;
       let miny = w.bodies[i as uint64].min_y;
       let maxx = w.bodies[i as uint64].max_x;
@@ -3467,23 +3498,33 @@ pub fn cast_circle(w: &World, cx: float64, cy: float64, r: float64, dx: float64,
 }
 
 pub fn cast_circle_except(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, skip: int64) -> ?RayHit {
-  return cast_disc(w, cx, cy, r, dx, dy, skip, true);
+  return cast_disc(w, cx, cy, r, dx, dy, skip, true, 0);
 }
 
 // The same cast with the sensors left out: a character controller has to be stopped by walls and not
 // by the checkpoint it is walking through, and a sensor is visible to every query by design.
 pub fn cast_circle_solid(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64) -> ?RayHit {
-  return cast_disc(w, cx, cy, r, dx, dy, -1, false);
+  return cast_disc(w, cx, cy, r, dx, dy, -1, false, 0);
 }
 
-fn cast_disc(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, skip: int64, sensors: bool) -> ?RayHit {
+// The same cast with the one-way platforms left out entirely, which is what a drop-through key asks
+// for: for the frames the key is held the character has no floor but the real one. Sensors stay out
+// of it, like cast_circle_solid.
+pub fn cast_circle_through(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64) -> ?RayHit {
+  return cast_disc(w, cx, cy, r, dx, dy, -1, false, 1);
+}
+
+fn cast_disc(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, skip: int64, sensors: bool, oneway: int64) -> ?RayHit {
   if !fin(cx) || !fin(cy) || !fin(dx) || !fin(dy) || !fin(r) || !(r >= 0.0) { return none; }
   if !(glmath::abs(dx) + glmath::abs(dy) > 0.0) { return none; }
   var best = no_ray();
   var i: int64 = 0;
   let nb = w.bodies.len() as int64;
   while i < nb {
-    if i != skip && w.bodies[i as uint64].alive && (sensors || !w.bodies[i as uint64].sensor) {
+    // A one-way platform is hit only by a cast that is going down and starts above its top face.
+    let ow_ok = !w.bodies[i as uint64].one_way ||
+      (oneway == 0 && dy > 0.0 && cy + r <= w.bodies[i as uint64].min_y + 1.0e-6);
+    if i != skip && ow_ok && w.bodies[i as uint64].alive && (sensors || !w.bodies[i as uint64].sensor) {
       if cx + dx + r >= w.bodies[i as uint64].min_x && cx - r <= w.bodies[i as uint64].max_x &&
          cy + dy + r >= w.bodies[i as uint64].min_y && cy - r <= w.bodies[i as uint64].max_y {
         let sh = w.shapes[w.bodies[i as uint64].shape as uint64];
@@ -3579,16 +3620,22 @@ pub struct MoveResult {
 }
 
 pub fn move_circle(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64) -> MoveResult {
-  return move_disc(w, cx, cy, r, dx, dy, slides, true);
+  return move_disc(w, cx, cy, r, dx, dy, slides, true, 0);
 }
 
 // The same move with the sensors left out, which is what a character controller wants: it is stopped
 // by a wall and walks through the checkpoint, the pickup and the door trigger.
 pub fn move_circle_solid(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64) -> MoveResult {
-  return move_disc(w, cx, cy, r, dx, dy, slides, false);
+  return move_disc(w, cx, cy, r, dx, dy, slides, false, 0);
 }
 
-fn move_disc(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64, sensors: bool) -> MoveResult {
+// move_circle_solid with the one-way platforms ignored: the drop-through key. Hold it for a few frames
+// and the character falls through the platform it is standing on instead of through everything.
+pub fn move_circle_through(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64) -> MoveResult {
+  return move_disc(w, cx, cy, r, dx, dy, slides, false, 1);
+}
+
+fn move_disc(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64, sensors: bool, oneway: int64) -> MoveResult {
   var px = cx;
   var py = cy;
   var rdx = dx;
@@ -3600,7 +3647,7 @@ fn move_disc(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: f
   var n: int64 = 0;
   while n < slides {
     if !(glmath::abs(rdx) + glmath::abs(rdy) > 0.0) { break; }
-    let h = cast_disc(w, px, py, r, rdx, rdy, -1, sensors) ?? no_ray();
+    let h = cast_disc(w, px, py, r, rdx, rdy, -1, sensors, oneway) ?? no_ray();
     if h.fraction > 1.0 {
       px = px + rdx;
       py = py + rdy;
