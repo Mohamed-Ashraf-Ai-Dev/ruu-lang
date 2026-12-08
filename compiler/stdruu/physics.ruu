@@ -3442,13 +3442,23 @@ pub fn cast_circle(w: &World, cx: float64, cy: float64, r: float64, dx: float64,
 }
 
 pub fn cast_circle_except(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, skip: int64) -> ?RayHit {
+  return cast_disc(w, cx, cy, r, dx, dy, skip, true);
+}
+
+// The same cast with the sensors left out: a character controller has to be stopped by walls and not
+// by the checkpoint it is walking through, and a sensor is visible to every query by design.
+pub fn cast_circle_solid(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64) -> ?RayHit {
+  return cast_disc(w, cx, cy, r, dx, dy, -1, false);
+}
+
+fn cast_disc(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, skip: int64, sensors: bool) -> ?RayHit {
   if !fin(cx) || !fin(cy) || !fin(dx) || !fin(dy) || !fin(r) || !(r >= 0.0) { return none; }
   if !(glmath::abs(dx) + glmath::abs(dy) > 0.0) { return none; }
   var best = no_ray();
   var i: int64 = 0;
   let nb = w.bodies.len() as int64;
   while i < nb {
-    if i != skip && w.bodies[i as uint64].alive {
+    if i != skip && w.bodies[i as uint64].alive && (sensors || !w.bodies[i as uint64].sensor) {
       if cx + dx + r >= w.bodies[i as uint64].min_x && cx - r <= w.bodies[i as uint64].max_x &&
          cy + dy + r >= w.bodies[i as uint64].min_y && cy - r <= w.bodies[i as uint64].max_y {
         let sh = w.shapes[w.bodies[i as uint64].shape as uint64];
@@ -3544,6 +3554,16 @@ pub struct MoveResult {
 }
 
 pub fn move_circle(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64) -> MoveResult {
+  return move_disc(w, cx, cy, r, dx, dy, slides, true);
+}
+
+// The same move with the sensors left out, which is what a character controller wants: it is stopped
+// by a wall and walks through the checkpoint, the pickup and the door trigger.
+pub fn move_circle_solid(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64) -> MoveResult {
+  return move_disc(w, cx, cy, r, dx, dy, slides, false);
+}
+
+fn move_disc(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64, sensors: bool) -> MoveResult {
   var px = cx;
   var py = cy;
   var rdx = dx;
@@ -3555,7 +3575,7 @@ pub fn move_circle(w: &World, cx: float64, cy: float64, r: float64, dx: float64,
   var n: int64 = 0;
   while n < slides {
     if !(glmath::abs(rdx) + glmath::abs(rdy) > 0.0) { break; }
-    let h = cast_circle(w, px, py, r, rdx, rdy) ?? no_ray();
+    let h = cast_disc(w, px, py, r, rdx, rdy, -1, sensors) ?? no_ray();
     if h.fraction > 1.0 {
       px = px + rdx;
       py = py + rdy;
