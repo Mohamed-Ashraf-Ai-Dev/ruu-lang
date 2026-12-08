@@ -1,0 +1,47 @@
+// widthprobe: what the kit measures, from the font, at the sizes the app uses.
+import kit;
+import kittext;
+import kitfont;
+import shape;
+import bidi;
+
+fn chip(label: string) -> kit::Box {
+  var row = kit::box_row(0, kit::pad2(36, 0));
+  row.main_size = kit::hug();
+  row.cross_size = kit::fixed(90);
+  row.cross = "center";
+  var l = kit::leaf(label, kit::hug(), kit::hug());
+  l.fg = 0x2B2B2B;
+  kit::add(&mut row, l);
+  var o = kit::card(row, 30, 0);
+  o.bg = 0xFFFFFF;
+  return o;
+}
+
+fn main() {
+  let two = "استخراج المحدد";
+  let two2 = "الترتيب بالحجم";
+  var root = kit::box_col(0, kit::pad(0));
+  root.cross_size = kit::fill(1);
+  kit::add(&mut root, chip(two));
+  kit::add(&mut root, chip(two2));
+  let no_titles: Vec<string> = Vec::new();
+  var fk = kitfont::build(&root, &no_titles, 75, 54, 84, 63);
+  print("ok=" + to_string(fk.ok) + " body_px=" + to_string(fk.ty_body));
+  print("chars=" + to_string(string::char_len(two) as int64) + " old_8px=" + to_string((string::char_len(two) as int64) * 8));
+  var pxs: Vec<int64> = Vec::new();
+  pxs.push(12); pxs.push(15); pxs.push(18); pxs.push(24); pxs.push(54); pxs.push(64);
+  var i: uint64 = 0;
+  while i < pxs.len() {
+    let px = pxs[i];
+    let w1 = shape::measure_rtl(&fk.fr, two, px);
+    let w2 = shape::measure_rtl(&fk.fr, two2, px);
+    print("px=" + to_string(px) + " extract_fp=" + to_string(w1) + " order_fp=" + to_string(w2) + " extract_px=" + to_string((w1 + 255) / 256) + " order_px=" + to_string((w2 + 255) / 256));
+    i += 1;
+  }
+  kittext::apply(&mut root, &fk.m);
+  kit::layout(&mut root, 1080, 1200);
+  print("kit measure extract=" + to_string(kittext::measure(&fk.m, two)) + " order=" + to_string(kittext::measure(&fk.m, two2)));
+  print("chip0 outer w=" + to_string(root.children[0].rect.w) + " label w=" + to_string(root.children[0].children[0].rect.w));
+  print("chip1 outer w=" + to_string(root.children[1].rect.w) + " label w=" + to_string(root.children[1].children[0].rect.w));
+}
