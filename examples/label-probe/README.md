@@ -45,3 +45,21 @@ run's; a ratio inside one run means something. That is why the sweep prints 100 
 from one build in one run, and why the driver waits for `LABEL scale rows=1000` (bounded) before it
 reads the log and fails the run if fewer than two scale lines arrive. A frame that never reported
 must never read like a frame that had.
+
+## What the sweep found on 8 Dec 2026
+
+    LABEL scale rows=100  layout_ms=41    frame_ms=425  runs=100  per_row_us=4250
+    LABEL scale rows=1000 layout_ms=5799  frame_ms=309  runs=1000 per_row_us=309
+
+Drawing does not scale with the row count: a thousand rows drew in 309 ms against 425 ms for a
+hundred, because the hundred-row frame pays a one-time atlas build that the thousand-row frame does
+not pay again. Layout does scale, and superlinearly: 41 ms for a hundred rows against 5799 ms for a
+thousand, about fourteen times per row. So a slow first screen with a long list is kittext::layout /
+apply, not the drawing and not the process start.
+
+## A single number from this emulator means nothing
+
+The same interval, same code, three runs: 7422 ms (34901ee1), 5999 ms (4c736644), 11342 ms
+(9e38589a), process start to first frame. That is why every claim this probe makes is a ratio
+between two frames of one run, and why the sweep exists. Do not compare today's reading with last
+week's.

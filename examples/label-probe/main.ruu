@@ -227,10 +227,12 @@ fn run(sw: int64, sh: int64, paced: bool) {
     ruu_gfx_swap();
   }
 
-  // apps_list: the bridge's own round trip (Kotlin enumerates the package list and writes the
-  // rows) and the whole call (which also parses those rows into AppEntry values in Ruu). The
-  // bridge reply carries n/total/start/next and no timing fields, so the split below is two
-  // measurements of the same call, not a number the bridge reports.
+  // apps_list: two numbers, each labelled as what it is. bridge_ms is one call's round trip (the
+  // wrapper enumerates the package list and writes the rows); total_ms is a second, whole call,
+  // bridge plus the Ruu-side parsing of every row. There is no parse_ms here on purpose: it used to
+  // be the difference between those two calls, and because the second call ran warm it came out
+  // negative (-498 ms in run 48006578936). A number that can be negative is not a cost, so it is
+  // gone rather than explained. A real split needs a counter inside channel.ruu.
   let t_b0 = time::now_millis();
   var raw_ok: int64 = 0;
   match channel::call("apps_list", "0", 30000) {
@@ -242,7 +244,7 @@ fn run(sw: int64, sh: int64, paced: bool) {
   match channel::apps_list() {
     Ok(a) => {
       let t_a1 = time::now_millis();
-      print("LABEL apps_list bridge_ms=" + to_string(t_b1 - t_b0) + " total_ms=" + to_string(t_a1 - t_a0) + " parse_ms=" + to_string((t_a1 - t_a0) - (t_b1 - t_b0)) + " raw_ok=" + to_string(raw_ok) + " rows=" + to_string(a.rows) + " total=" + to_string(a.total) + " items=" + to_string(a.items.len() as int64));
+      print("LABEL apps_list bridge_ms=" + to_string(t_b1 - t_b0) + " total_ms=" + to_string(t_a1 - t_a0) + " raw_ok=" + to_string(raw_ok) + " rows=" + to_string(a.rows) + " total=" + to_string(a.total) + " items=" + to_string(a.items.len() as int64));
     }
     Err(e) => {
       let t_a1 = time::now_millis();
