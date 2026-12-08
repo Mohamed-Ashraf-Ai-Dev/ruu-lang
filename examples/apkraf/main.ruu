@@ -244,6 +244,7 @@ fn run(a: &mut app::App, sw0: int64, sh0: int64) {
     app::tick(a, 16);
     pump_icons(a);
     app::draw(a, &mut canvas);
+    app::device_bench_tick(a, &mut canvas);
     unsafe {
       ruu_gfx_clear(18, 18, 18);
       ruu_gfx_blit_rect(0, 0, sw, sh);
