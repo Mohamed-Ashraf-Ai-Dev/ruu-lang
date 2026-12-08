@@ -184,3 +184,27 @@ test('a proven-fresh call result is taken, not cloned', { timeout: 600000 }, () 
     assert.match(main(name), /ruuh_clone_struct/, `${name}: the clone must stay while the field has no rule`);
   }
 });
+
+// A local declared inside a block-expression initializer was never dropped at all: `let t = { var v
+// = Vec::new(); v.push(1); v.len() }` kept the header and the buffer every iteration (2.00 blocks /
+// 88.00 B) while the same two lines in the enclosing body were freed. The free was held back because
+// the tail could point into what it releases, and that is true of a pointer tail and false of a
+// primitive one: an int is in a register before the free runs. The two tests below are the two sides.
+test('a local inside a block expression is dropped when the tail is a primitive', { timeout: 600000 }, () => {
+  requireToolchain();
+  const so = shim();
+  const got = perIteration('block_expr_local', so);
+  assert.equal(got.blocks.toFixed(2), '0.00', `blocks per iteration ${got.blocks}: a Vec local inside a block expression is not dropped`);
+  assert.equal(got.bytes.toFixed(2), '0.00', `bytes per iteration ${got.bytes}: a Vec local inside a block expression is not dropped`);
+});
+
+test('a block expression with a pointer tail still returns a value that outlives it', { timeout: 600000 }, () => {
+  requireToolchain();
+  const so = shim();
+  const d = tempDir();
+  const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', join(fixtures, 'block_expr_ptr_tail.ruu'), '--backend=llvm', `--out=${join(d, 'out')}`], { encoding: 'utf8' });
+  assert.equal(b.status, 0, b.stdout + b.stderr);
+  const r = spawnSync(join(d, 'out/program'), [], { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: so, MALLOC_CHECK_: '3', MALLOC_PERTURB_: '165' } });
+  assert.equal(r.status, 0, `the pointer-tail block crashed: ${r.stdout}${r.stderr}`);
+  assert.equal(r.stdout.trim(), 'acc 1200', `the pointer-tail block returned ${r.stdout.trim()}`);
+});
