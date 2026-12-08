@@ -336,7 +336,7 @@ echo "== the app's files/ right after launch"
 
 ran=0
 failed=0
-for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh; do
+for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-raf.sh; do
   if [ ! -f "$s" ]; then
     echo "SKIP $s (not in this tree)"
     echo "skipped $s: not in this tree" >> "$out/scripts.txt"
@@ -350,6 +350,10 @@ for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/devi
   # package; a build that fails is this script's failure, not a reason to run it against something
   # else and call the result a pass.
   script_example=""
+  # A script that installs its own prebuilt APK (the APK Raf proof) names its package here: the loop
+  # below would otherwise hand it the job's default package, and a log line saying
+  # dev.ruu.bridgedevice for a run of dev.raf.apkraf is a report of a suite that did not happen.
+  script_pkg_override=""
   # Flags this script's example needs at build time. The TLS example is the only one that calls
   # net::, so it is the only one that needs --net-allow: without it the compiler links no BearSSL and
   # the app would come back with a plain refusal on the device instead of a handshake.
@@ -362,9 +366,11 @@ for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/devi
     device-tests-lifecycle.sh) script_example="examples/android-lifecycle" ;;
     device-tests-tls.sh) script_example="examples/android-tls"; script_flags="--net-allow=example.com" ;;
     device-tests-camera-loop.sh) script_example="examples/camera-loop"; script_timeout=1500 ;;
+    device-tests-raf.sh) script_pkg_override="dev.raf.apkraf" ;;
   esac
   script_pkg="$pkg"
   script_apk="$apk"
+  if [ -n "$script_pkg_override" ]; then script_pkg="$script_pkg_override"; fi
   if [ -n "$script_example" ]; then
     script_pkg=$(node -e "process.stdout.write(String(require('./$script_example/ruu.json').package||''))" 2>/dev/null)
     if [ -z "$script_pkg" ]; then
