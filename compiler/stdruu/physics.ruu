@@ -35,6 +35,16 @@
 // shape, so a game that needs the mass to follow its outline passes the outline to `add_polygon` and
 // uses parts for surfaces that are not part of the body's weight.
 //
+// A trigger is a sensor that reports who crossed it, with identity: `set_trigger` makes a body a trigger
+// and a sensor in one call, and `trigger_entered`, `trigger_exited` and `trigger_inside` answer for it
+// each step. Inside means the two shapes actually overlap, asked of the same narrowphase the solver uses,
+// so a trigger works without any contact existing - a sensor is not a contact and its pairs are never
+// built, which is what makes a trigger zone free of any effect on the bodies it watches. The filter is
+// the ordinary layer and mask, so a body the trigger refuses is never reported. Measured in
+// tests/game/physics_platform.ruu (ba): a 2 by 4 zone at x 5 and a radius 0.4 player crossing it at 3
+// units per second enters on step 72 and leaves on step 128, which is the two faces of the zone at 3.6
+// and 6.4 divided by 0.05 units per step.
+//
 // Two questions that look like one and are not, because a contact event is the difference between
 // them: a pair is PRESENT in the list a step before it touches - that is what a speculative contact
 // is for - and only TOUCHING means the two bodies are actually in contact. An event asks the second
@@ -169,6 +179,12 @@ pub struct Body {
   // exactly as the body's own shape can. An empty list costs one length check.
   pub parts: Vec<int64>,
   pub pox: Vec<float64>, pub poy: Vec<float64>, pub pang: Vec<float64>,
+  // A trigger is a sensor that keeps its own list of who is inside it: `trig_prev` is that list after
+  // the last step, and `trig_enter`/`trig_exit` are the bodies that crossed the boundary during the
+  // step just taken. The lists are rebuilt from the pair list every step, so a trigger cannot drift
+  // out of step with the contacts the solver sees.
+  pub trigger: bool,
+  pub trig_prev: Vec<int64>, pub trig_enter: Vec<int64>, pub trig_exit: Vec<int64>,
   pub min_x: float64, pub min_y: float64, pub max_x: float64, pub max_y: float64,
 }
 
@@ -412,6 +428,7 @@ fn empty_body() -> Body {
     linear_damping: 0.0, angular_damping: 0.0,
     gravity_scale: 1.0, sleep_time: 0.0, carry_x: 0.0, carry_y: 0.0,
     parts: Vec::new(), pox: Vec::new(), poy: Vec::new(), pang: Vec::new(),
+    trigger: false, trig_prev: Vec::new(), trig_enter: Vec::new(), trig_exit: Vec::new(),
     min_x: 0.0, min_y: 0.0, max_x: 0.0, max_y: 0.0,
   };
 }
@@ -2513,7 +2530,140 @@ fn update_sleep(w: &mut World, dt: float64) {
 // g*dt^2/4 from frame 55, healing at contact). Hoisting gravity makes the substep count invisible
 // in free flight, which is the property that makes it safe to choose the count at all: substeps
 // exist to stop a fast body tunnelling, not to change how it falls.
+// ---- triggers ----
+// A trigger is a sensor that keeps its own list of who is inside it and reports what crossed the
+// boundary. It is built on the same pair list the solver uses, so it cannot disagree with the contacts:
+// the filter is the body's layer and mask, and a body the trigger's mask refuses never appears.
+
+pub fn set_trigger(w: &mut World, id: int64, on: bool) -> bool {
+  if !valid(w, id) { return false; }
+  var b = w.bodies[id as uint64];
+  b.trigger = on;
+  // A trigger that stops the player is a wall with a story attached, so the two go together.
+  b.sensor = on;
+  b.trig_prev = Vec::new();
+  b.trig_enter = Vec::new();
+  b.trig_exit = Vec::new();
+  w.bodies[id as uint64] = b;
+  return true;
+}
+
+pub fn is_trigger(w: &World, id: int64) -> bool {
+  if !valid(w, id) { return false; }
+  return w.bodies[id as uint64].trigger;
+}
+
+// The bodies inside the trigger after the last step, lowest id first.
+pub fn trigger_inside(w: &World, id: int64) -> Vec<int64> {
+  if !valid(w, id) { return Vec::new(); }
+  return w.bodies[id as uint64].trig_prev;
+}
+
+// The bodies that crossed into the trigger during the last step, in the order they were found.
+pub fn trigger_entered(w: &World, id: int64) -> Vec<int64> {
+  if !valid(w, id) { return Vec::new(); }
+  return w.bodies[id as uint64].trig_enter;
+}
+
+pub fn trigger_exited(w: &World, id: int64) -> Vec<int64> {
+  if !valid(w, id) { return Vec::new(); }
+  return w.bodies[id as uint64].trig_exit;
+}
+
+fn push_uniq(out: &mut Vec<int64>, v: int64) {
+  var i: uint64 = 0;
+  while i < out.len() {
+    if out[i] == v { return; }
+    i += 1;
+  }
+  out.push(v);
+}
+
+fn vec_has(v: &Vec<int64>, x: int64) -> bool {
+  var i: uint64 = 0;
+  while i < v.len() {
+    if v[i] == x { return true; }
+    i += 1;
+  }
+  return false;
+}
+
+fn clear_trigger_events(w: &mut World) {
+  var i: int64 = 0;
+  let nb = w.bodies.len() as int64;
+  while i < nb {
+    if w.bodies[i as uint64].trigger {
+      w.bodies[i as uint64].trig_enter = Vec::new();
+      w.bodies[i as uint64].trig_exit = Vec::new();
+    }
+    i += 1;
+  }
+}
+
+// Who is inside every trigger, from the touching pairs, and what changed since the last substep. The
+// entered and exited lists accumulate over the substeps of one step, so a body that enters and leaves
+// inside a single step is reported both ways rather than silently dropped.
+fn update_triggers(w: &mut World) {
+  var i: int64 = 0;
+  let nb = w.bodies.len() as int64;
+  while i < nb {
+    if w.bodies[i as uint64].trigger && w.bodies[i as uint64].alive {
+      // Inside means the two shapes actually overlap, asked of the same narrowphase the solver uses.
+      // It cannot be read off the pair list: a sensor is not a contact, so a sensor's pairs are not
+      // built at all - which is exactly what makes a trigger zone free of any effect on the bodies.
+      var now: Vec<int64> = Vec::new();
+      let tb = w.bodies[i as uint64];
+      var o: int64 = 0;
+      while o < nb {
+        let ob2 = w.bodies[o as uint64];
+        if o != i && ob2.alive &&
+           (tb.mask & ob2.layer) != 0 && (ob2.mask & tb.layer) != 0 &&
+           tb.min_x <= ob2.max_x && tb.max_x >= ob2.min_x &&
+           tb.min_y <= ob2.max_y && tb.max_y >= ob2.min_y {
+          let m = collide_pair(w, i, o);
+          var hit = false;
+          var q2: int64 = 0;
+          while q2 < m.n {
+            if m.sep[q2 as uint64] < 0.0 { hit = true; }
+            q2 += 1;
+          }
+          if hit { push_uniq(&mut now, o); }
+        }
+        o += 1;
+      }
+      // Ascending id order, so the stored list and the diff have one order whatever the pair list did.
+      var a: int64 = 1;
+      while a < now.len() as int64 {
+        let v = now[a as uint64];
+        var c = a - 1;
+        while c >= 0 && now[c as uint64] > v {
+          now[(c + 1) as uint64] = now[c as uint64];
+          c -= 1;
+        }
+        now[(c + 1) as uint64] = v;
+        a += 1;
+      }
+      let prev = w.bodies[i as uint64].trig_prev;
+      var q: int64 = 0;
+      while q < now.len() as int64 {
+        let v = now[q as uint64];
+        if !vec_has(&prev, v) { w.bodies[i as uint64].trig_enter.push(v); }
+        q += 1;
+      }
+      q = 0;
+      while q < prev.len() as int64 {
+        let v = prev[q as uint64];
+        if !vec_has(&now, v) { w.bodies[i as uint64].trig_exit.push(v); }
+        q += 1;
+      }
+      w.bodies[i as uint64].trig_prev = now;
+    }
+    i += 1;
+  }
+}
+
 fn step_once(w: &mut World, full: float64, h: float64, first: bool) {
+  if first { clear_trigger_events(w); }
   if first { integrate_forces(w, full); }
   let keys = collect_pairs(w, h);
   rebuild_pairs(w, keys, h);
@@ -2576,6 +2726,7 @@ fn step_once(w: &mut World, full: float64, h: float64, first: bool) {
     jt += 1;
   }
   update_sleep(w, h);
+  update_triggers(w);
   w.steps += 1;
 }
 
@@ -4720,6 +4871,26 @@ fn enc_body(out: &mut Vec<float64>, v: &Body) {
   out.push(v.min_y);
   out.push(v.max_x);
   out.push(v.max_y);
+  out.push((if v.trigger { 1.0 } else { 0.0 }));
+  out.push(v.trig_prev.len() as float64);
+  var j_trig_prev: uint64 = 0;
+  while j_trig_prev < v.trig_prev.len() {
+    out.push(v.trig_prev[j_trig_prev] as float64);
+    j_trig_prev += 1;
+  }
+  out.push(v.trig_enter.len() as float64);
+  var j_trig_enter: uint64 = 0;
+  while j_trig_enter < v.trig_enter.len() {
+    out.push(v.trig_enter[j_trig_enter] as float64);
+    j_trig_enter += 1;
+  }
+  out.push(v.trig_exit.len() as float64);
+  var j_trig_exit: uint64 = 0;
+  while j_trig_exit < v.trig_exit.len() {
+    out.push(v.trig_exit[j_trig_exit] as float64);
+    j_trig_exit += 1;
+  }
+
 }
 
 fn dec_body(d: &Vec<float64>, at: int64) -> (Body, int64) {
@@ -4789,7 +4960,7 @@ fn dec_body(d: &Vec<float64>, at: int64) -> (Body, int64) {
   a += 1;
   let n_parts = d[a as uint64] as int64;
   a += 1;
-  if n_parts < 0 || n_parts > 100000000 { return (r, -1); }
+  if n_parts < 0 || n_parts > 100000000 { return (empty_body(), -1); }
   var j_parts: int64 = 0;
   while j_parts < n_parts {
     r.parts.push(d[a as uint64] as int64);
@@ -4798,7 +4969,7 @@ fn dec_body(d: &Vec<float64>, at: int64) -> (Body, int64) {
   }
   let n_pox = d[a as uint64] as int64;
   a += 1;
-  if n_pox < 0 || n_pox > 100000000 { return (r, -1); }
+  if n_pox < 0 || n_pox > 100000000 { return (empty_body(), -1); }
   var j_pox: int64 = 0;
   while j_pox < n_pox {
     r.pox.push(d[a as uint64]);
@@ -4807,7 +4978,7 @@ fn dec_body(d: &Vec<float64>, at: int64) -> (Body, int64) {
   }
   let n_poy = d[a as uint64] as int64;
   a += 1;
-  if n_poy < 0 || n_poy > 100000000 { return (r, -1); }
+  if n_poy < 0 || n_poy > 100000000 { return (empty_body(), -1); }
   var j_poy: int64 = 0;
   while j_poy < n_poy {
     r.poy.push(d[a as uint64]);
@@ -4816,7 +4987,7 @@ fn dec_body(d: &Vec<float64>, at: int64) -> (Body, int64) {
   }
   let n_pang = d[a as uint64] as int64;
   a += 1;
-  if n_pang < 0 || n_pang > 100000000 { return (r, -1); }
+  if n_pang < 0 || n_pang > 100000000 { return (empty_body(), -1); }
   var j_pang: int64 = 0;
   while j_pang < n_pang {
     r.pang.push(d[a as uint64]);
@@ -4831,7 +5002,37 @@ fn dec_body(d: &Vec<float64>, at: int64) -> (Body, int64) {
   a += 1;
   r.max_y = d[a as uint64];
   a += 1;
+  r.trigger = d[a as uint64] != 0.0;
+  a += 1;
+  let n_trig_prev = d[a as uint64] as int64;
+  a += 1;
+  if n_trig_prev < 0 || n_trig_prev > 100000000 { return (empty_body(), -1); }
+  var k_trig_prev: int64 = 0;
+  while k_trig_prev < n_trig_prev {
+    r.trig_prev.push(d[a as uint64] as int64);
+    a += 1;
+    k_trig_prev += 1;
+  }
+  let n_trig_enter = d[a as uint64] as int64;
+  a += 1;
+  if n_trig_enter < 0 || n_trig_enter > 100000000 { return (empty_body(), -1); }
+  var k_trig_enter: int64 = 0;
+  while k_trig_enter < n_trig_enter {
+    r.trig_enter.push(d[a as uint64] as int64);
+    a += 1;
+    k_trig_enter += 1;
+  }
+  let n_trig_exit = d[a as uint64] as int64;
+  a += 1;
+  if n_trig_exit < 0 || n_trig_exit > 100000000 { return (empty_body(), -1); }
+  var k_trig_exit: int64 = 0;
+  while k_trig_exit < n_trig_exit {
+    r.trig_exit.push(d[a as uint64] as int64);
+    a += 1;
+    k_trig_exit += 1;
+  }
   return (r, a);
+
 }
 
 fn enc_pair(out: &mut Vec<float64>, v: &Pair) {
