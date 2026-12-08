@@ -7,6 +7,11 @@
 //   ruu run examples/game/physics_play.ruu                       (a window: llvm backend or a browser)
 //   ruu run examples/game/physics_play.ruu --cap=args -- --headless 300   (a terminal: same world,
 //                                                                scripted input, one line a second)
+//   ruu build examples/game/physics_play.ruu --backend=wasm --target=html --cap=args
+//                                                                (the browser: verified end to end by
+//                                                                 tools/webharness/tests/physics_play.mjs,
+//                                                                 which moves a pointer onto a body and
+//                                                                 reads the drawn pixels back)
 //
 // The whole simulation is compiler/stdruu/physics.ruu: no externs, the same code the tests and the
 // Android build run.
