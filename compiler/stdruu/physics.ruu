@@ -825,10 +825,16 @@ pub fn set_gravity_scale(w: &mut World, id: int64, s: float64) -> bool {
 //
 // It does not change where the body stops. The swept contact already stops it at the wall's face at
 // every speed tested, flag or clear, so this is a cost decision and not a correctness one - which is
-// the thing a game author needs to know before reaching for it. The two numbers that matter, js
-// backend, 30 steps: a bullet in the band (25 to 168 units/s at radius 0.4) costs the world +137.5
-// per cent when it is one body among ninety-nine asleep; a bullet above the cap costs +2.9 per cent
-// and relies on the swept contact instead.
+// the thing a game author needs to know before reaching for it.
+//
+// What it costs, js backend, 30 steps, a hundred bodies at 3,000 units/s, flag clear against flag set:
+// while the bullets keep flying (they miss the wall) +110.2 per cent, because the world takes four
+// substeps for every body instead of one; when they hit a wall and stop within four steps, +17.7 per
+// cent, because the count is recomputed from live velocities every step and falls back to one once
+// they stop. One body alone: +17.7 per cent flying, +5.9 per cent stopping. Unflagged, a capped body
+// costs the world +2.9 per cent and relies on the swept contact. A body in the band (25 to 168 units/s
+// at radius 0.4) needs no flag to raise the count, and costs the world +137.5 per cent when it is one
+// body among ninety-nine asleep - which is why the cap exists and why the flag is the way to opt in.
 pub fn set_bullet(w: &mut World, id: int64, on: bool) -> bool {
   if !valid(w, id) { return false; }
   w.bodies[id as uint64].bullet = on;
