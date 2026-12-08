@@ -35,11 +35,11 @@ fn load_bytes() -> bytes {
 
 fn main() {
   // 1. the fallback, before any face is loaded
-  var a = gfx::new_canvas(240, 120);
-  gfx::draw_text(&mut a, "Hello 123", 8, 8, 2, 0x000000FF);
+  var a = gfx::new_canvas(320, 120);
+  gfx::draw_text(&mut a, "Hello 123", 8, 8, 2, 0xFFFFFFFF);
   let a_cs = gfx::checksum(&a);
-  var b = gfx::new_canvas(240, 120);
-  gfxtext::text(&mut b, "Hello 123", 8, 8, 2, 0x000000FF);
+  var b = gfx::new_canvas(320, 120);
+  gfxtext::text(&mut b, "Hello 123", 8, 8, 2, 0xFFFFFFFF);
   let b_cs = gfx::checksum(&b);
   print("loaded_before " + to_string(gfxtext::loaded()));
   print("bitmap_equal " + to_string(a_cs == b_cs));
@@ -53,17 +53,17 @@ fn main() {
   let line = "السلام عليكم";
   let w = shape::measure_rtl(&f, line, px);
   var c1 = gfx::new_canvas(320, 120);
-  gfxtext::text(&mut c1, line, 8, 8, 4, 0x000000FF);
+  gfxtext::text(&mut c1, line, 8, 8, 4, 0xFFFFFFFF);
   let c1_cs = gfx::checksum(&c1);
   var c2 = gfx::new_canvas(320, 120);
-  shapedraw::draw_rtl(&mut c2, &f, line, (8 + w) * 256, (8 + ttf::ascent_px(&f, px)) * 256, px, 0x000000FF);
+  shapedraw::draw_rtl(&mut c2, &f, line, 8 * 256 + w, (8 + ttf::ascent_px(&f, px)) * 256, px, 0xFFFFFFFF);
   let c2_cs = gfx::checksum(&c2);
   print("shaped_equal " + to_string(c1_cs == c2_cs));
   print("shaped_checksum " + to_string(c1_cs));
   print("shaped_differs_from_bitmap " + to_string(c1_cs != a_cs));
 
   // 3. an LTR line with a face loaded is still the bitmap font
-  var d = gfx::new_canvas(240, 120);
-  gfxtext::text(&mut d, "Hello 123", 8, 8, 2, 0x000000FF);
+  var d = gfx::new_canvas(320, 120);
+  gfxtext::text(&mut d, "Hello 123", 8, 8, 2, 0xFFFFFFFF);
   print("ltr_still_bitmap " + to_string(gfx::checksum(&d) == a_cs));
 }
