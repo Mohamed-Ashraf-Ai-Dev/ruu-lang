@@ -1,0 +1,119 @@
+// Host harness for the windowed list. Not shipped. It builds the same tree the phone builds and
+// answers three questions with numbers: what the first draw costs, what one selection costs, and
+// what scrolling one row costs, at three list sizes. Then it proves the hit test at the top, the
+// middle and the bottom of the list: a tap on a row must land on that row's own package.
+import gfx;
+import kit;
+import kitscroll;
+import app;
+
+const N: int64 = 719;
+
+fn e(i: int64) -> app::Entry {
+  let pkg = "com.example.app" + to_string(i);
+  return app::Entry { pkg: pkg, label: "App " + to_string(i), version: "1.0." + to_string(i),
+    vcode: i, size: 1048576 * (i + 1), system: i % 7 == 0, target: 34,
+    src: "/data/app/~~x/" + pkg + "-1/base.apk", first_ms: 1764000000000, status: "", note: "" };
+}
+
+fn count_boxes(b: &kit::Box) -> int64 {
+  var n: int64 = 1;
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    n = n + count_boxes(&b.children[i]);
+    i += 1;
+  }
+  return n;
+}
+
+// The built box for view row k, found the way the app tags it.
+fn row_box(a: &app::App, k: int64) -> kit::Rect {
+  var i: uint64 = 0;
+  while i < a.content.children.len() {
+    let b = &a.content.children[i];
+    if b.id == 1000 + k { return b.rect; }
+    i += 1;
+  }
+  return kit::Rect { x: 0, y: 0, w: 0, h: 0 };
+}
+
+// A tap on the middle of view row k, and the row id the app would resolve it to.
+fn probe(a: &app::App, k: int64, tag: string) {
+  let r = row_box(a, k);
+  if r.w == 0 {
+    print("hit|" + tag + "|k=" + to_string(k) + "|NOT BUILT");
+    return;
+  }
+  let x = r.x + r.w / 2;
+  let y = r.y + r.h / 2;
+  let id = kit::hit(&a.content, x, y);
+  let want = 1000 + k;
+  let ei = app::view_entry(a, k);
+  var verdict = "WRONG";
+  if id == want { verdict = "ok"; }
+  print("hit|" + tag + "|k=" + to_string(k) + "|id=" + to_string(id) + "|want=" + to_string(want) + "|pkg=" + app::entry_pkg(a, ei) + "|" + verdict);
+}
+
+fn main() {
+  app::set_scale(1080);
+  var a = app::new(2400);
+  app::scan_begin(&mut a);
+  var i: int64 = 0;
+  while i < N {
+    app::add_entry(&mut a, e(i));
+    i += 1;
+  }
+  app::scan_end(&mut a, "");
+  var c = gfx::new_canvas(1080, 2400);
+  let t0 = time::now_millis();
+  app::draw(&mut a, &mut c);
+  let t1 = time::now_millis();
+  app::draw(&mut a, &mut c);
+  let t2 = time::now_millis();
+  app::select_one(&mut a, 3);
+  app::draw(&mut a, &mut c);
+  let t3 = time::now_millis();
+  app::select_one(&mut a, 4);
+  app::draw(&mut a, &mut c);
+  let t4 = time::now_millis();
+  // one row of scrolling, the way a drag or a fling moves it
+  app::scroll_by(&mut a, 60);
+  let t5 = time::now_millis();
+  app::draw(&mut a, &mut c);
+  let t6 = time::now_millis();
+  let maxoff = kitscroll::max_offset(&a.sc);
+  print("rows|" + to_string(N));
+  print("boxes|" + to_string(count_boxes(&a.content)));
+  print("first-draw-ms|" + to_string(t1 - t0));
+  print("unchanged-draw-ms|" + to_string(t2 - t1));
+  print("select-draw-ms|" + to_string(t3 - t2));
+  print("select2-draw-ms|" + to_string(t4 - t3));
+  print("scroll-row-draw-ms|" + to_string(t6 - t5));
+  print("max-offset|" + to_string(maxoff));
+  print("window|" + to_string(a.win_first) + ".." + to_string(a.win_last));
+  // top
+  let back = 0 - kitscroll::offset(&a.sc);
+  app::scroll_by(&mut a, back);
+  app::draw(&mut a, &mut c);
+  print("window-top|" + to_string(a.win_first) + ".." + to_string(a.win_last) + "|max-offset=" + to_string(kitscroll::max_offset(&a.sc)));
+  probe(&a, a.win_first, "top-first");
+  probe(&a, a.win_first + 1, "top-second");
+  probe(&a, a.win_last, "top-last");
+  // middle
+  let half = kitscroll::max_offset(&a.sc) / 2;
+  app::scroll_by(&mut a, half);
+  app::draw(&mut a, &mut c);
+  print("window-mid|" + to_string(a.win_first) + ".." + to_string(a.win_last) + "|max-offset=" + to_string(kitscroll::max_offset(&a.sc)));
+  probe(&a, a.win_first, "mid-first");
+  probe(&a, a.win_first + 1, "mid-second");
+  probe(&a, a.win_last, "mid-last");
+  // bottom
+  let to_bottom = kitscroll::max_offset(&a.sc);
+  app::scroll_by(&mut a, to_bottom);
+  app::draw(&mut a, &mut c);
+  print("window-bottom|" + to_string(a.win_first) + ".." + to_string(a.win_last) + "|max-offset=" + to_string(kitscroll::max_offset(&a.sc)));
+  probe(&a, a.win_first, "bot-first");
+  probe(&a, a.win_last - 1, "bot-second-last");
+  probe(&a, a.win_last, "bot-last");
+  probe(&a, N - 1, "bot-last-row");
+}
