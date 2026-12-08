@@ -4,6 +4,8 @@ import kitdraw;
 import gfx;
 import comp;
 
+
+
 // A leaf's text is drawn inside its own padding: the root's pad(20) puts the leaf at x=20 and the
 // leaf's pad2(12, 8) puts its first glyph 12px further in, at column 32.
 fn main() {
@@ -14,9 +16,7 @@ fn main() {
   var lab = kit::leaf("H", kit::hug(), kit::hug());
   lab.pad = kit::pad2(12, 8);
   kit::add(&mut root, lab);
-  // Pinned to the default 8px/char table: a hug text leaf that reaches kit::layout
-  // without metrics traps, so a test that wants the old numbers says so here.
-  kittext::apply(&mut root, &kittext::fixed_metrics());
+  kittext::apply(&mut root, &kittext::bitmap_metrics(20));
   kit::layout(&mut root, 120, 60);
   kitdraw::draw(&root, &mut c, &imgs);
   let bg = gfx::rgb(240, 240, 240);
