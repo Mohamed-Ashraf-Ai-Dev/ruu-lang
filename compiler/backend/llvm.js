@@ -16347,6 +16347,7 @@ ruu_egl_bool eglSwapBuffers(void*, void*);
 ruu_egl_bool eglSwapInterval(void*, ruu_egl_int);
 ruu_egl_bool eglDestroySurface(void*, void*);
 ruu_egl_bool eglQuerySurface(void*, void*, ruu_egl_int, ruu_egl_int*);
+ruu_egl_int eglGetError(void);
 void* ANativeWindow_fromSurface(void*, void*);
 void ANativeWindow_release(void*);
 void glViewport(int, int, int, int);
@@ -16433,10 +16434,13 @@ static void* g_gfx_pend_win = 0;
 static int g_gfx_pend = 0;
 static int g_gfx_lock = 0;
 static int64_t g_gfx_shown_gen = 0;
-// How many frames have reached the window. The wrapper's launch screen needs exactly this
-// number: it paints the splash colour onto the surface, and the only honest moment to stop saying
-// the splash is what you are looking at is the frame the program presents over it. Counted here,
-// where a frame is actually swapped, so a program that never draws leaves it at zero.
+// How many frames have reached the window. The wrapper's launch screen needs exactly this number:
+// it holds the splash colour over the surface, and the only honest moment to stop saying the splash
+// is what you are looking at is the frame the program presents over it. Counted at the one place a
+// frame reaches the display - inside ruu_gfx_swap, and only when eglSwapBuffers returned 1 - so a
+// program that never draws and a swap whose bring-up failed both leave it at zero. That increment is
+// the only writer of this variable anywhere: a counter that can rise without a frame displayed
+// releases the launch screen onto a black surface and calls it drawn, which is what it did before.
 static int64_t g_frames_presented = 0;
 // Read by the wrapper through Program.framesPresented(): the one fact that says whether the launch
 // screen has been covered by the program's own frame yet.
@@ -16477,6 +16481,29 @@ static int g_gfx_want_msaa = 0;
 static int g_gfx_msaa = 0;
 void ruu_gfx_set_msaa(int64_t v) { g_gfx_want_msaa = v ? 1 : 0; }
 int64_t ruu_gfx_msaa(void) { return (int64_t)g_gfx_msaa; }
+// A bring-up that fails says which call failed and what EGL said about it. Without the code a failure
+// here is a name in the log and a guess in the fix: eglCreateWindowSurface failing on every poll reads
+// the same whether the window is dead, the config is wrong, or the Surface's buffer queue is already
+// connected to another API - which is what a Canvas paint on that same Surface leaves behind. Logged
+// for the first three attempts and for every new code, because a poll can retry this hundreds of times.
+static int g_gfx_egl_fail_n = 0;
+static unsigned g_gfx_egl_fail_seen[4] = { 0, 0, 0, 0 };
+static void ruu_gfx_egl_fail(const char* what) {
+  unsigned e = (unsigned)eglGetError();
+  int seen = 0;
+  for (int i = 0; i < 4; i++) { if (g_gfx_egl_fail_seen[i] == e && e) seen = 1; }
+  g_gfx_egl_fail_n++;
+  if (seen && g_gfx_egl_fail_n > 3) return;
+  if (!seen && e) { for (int i = 0; i < 4; i++) { if (!g_gfx_egl_fail_seen[i]) { g_gfx_egl_fail_seen[i] = e; break; } } }
+  const char* name = e == 0x3003 ? " EGL_BAD_ALLOC"
+      : e == 0x300B ? " EGL_BAD_NATIVE_WINDOW"
+      : e == 0x3005 ? " EGL_BAD_CONFIG"
+      : e == 0x3001 ? " EGL_NOT_INITIALIZED"
+      : e == 0x3002 ? " EGL_BAD_ACCESS" : "";
+  char b[160];
+  snprintf(b, sizeof b, "gfx: %s failed (egl 0x%04x%s), attempt %d", what, e, name, g_gfx_egl_fail_n);
+  __android_log_write(4, "ruu", b);
+}
 static int ruu_gfx_egl_up(void) {
   ruu_gfx_sync();
   if (g_gfx_surf) return 1;
@@ -16488,11 +16515,12 @@ static int ruu_gfx_egl_up(void) {
   if (!g_gfx_dpy) {
     ruu_step("gfx: eglGetDisplay");
     g_gfx_dpy = eglGetDisplay(0);
+    if (!g_gfx_dpy) { ruu_gfx_egl_fail("eglGetDisplay"); g_gfx_cfg = 0; g_gfx_ctx = 0; return 0; }
     ruu_step("gfx: eglInitialize");
     // A fresh display means a fresh context: every GL name from the old one is dead, so the
     // blit texture goes with it (its size is cleared too, or the next blit would skip the
     // allocation and upload into a texture with no store).
-    if (!g_gfx_dpy || eglInitialize(g_gfx_dpy, 0, 0) != 1) { g_gfx_dpy = 0; g_gfx_cfg = 0; g_gfx_ctx = 0; g_fb_tex = 0; g_fb_tex_w = 0; g_fb_tex_h = 0; return 0; }
+    if (eglInitialize(g_gfx_dpy, 0, 0) != 1) { ruu_gfx_egl_fail("eglInitialize"); g_gfx_dpy = 0; g_gfx_cfg = 0; g_gfx_ctx = 0; g_fb_tex = 0; g_fb_tex_w = 0; g_fb_tex_h = 0; return 0; }
     ruu_step("gfx: display up");
   }
   // MSAA is opt-in (ruu_gfx_set_msaa before the surface comes up): the plain
@@ -16510,21 +16538,21 @@ static int ruu_gfx_egl_up(void) {
       ruu_step(g_gfx_msaa ? "gfx: msaa config ok" : "gfx: msaa config missing");
     }
     if (nc < 1) ruu_step("gfx: chooseConfig plain");
-    if (nc < 1 && eglChooseConfig(g_gfx_dpy, cfg, &c, 1, &nc) != 1) return 0;
+    if (nc < 1 && eglChooseConfig(g_gfx_dpy, cfg, &c, 1, &nc) != 1) { ruu_gfx_egl_fail("eglChooseConfig"); return 0; }
     if (nc < 1) return 0;
     g_gfx_cfg = c;
   }
   if (!g_gfx_ctx) {
     const ruu_egl_int ca[] = { RUU_EGL_CTX_VERSION, 2, RUU_EGL_NONE };
     g_gfx_ctx = eglCreateContext(g_gfx_dpy, c, 0, ca);
-    if (!g_gfx_ctx) return 0;
+    if (!g_gfx_ctx) { ruu_gfx_egl_fail("eglCreateContext"); return 0; }
   }
   ruu_step("gfx: eglCreateWindowSurface");
   g_gfx_surf = eglCreateWindowSurface(g_gfx_dpy, c, g_gfx_win, 0);
-  if (!g_gfx_surf) return 0;
+  if (!g_gfx_surf) { ruu_gfx_egl_fail("eglCreateWindowSurface"); return 0; }
   g_gfx_gen++;
   ruu_step("gfx: eglMakeCurrent");
-  if (eglMakeCurrent(g_gfx_dpy, g_gfx_surf, g_gfx_surf, g_gfx_ctx) != 1) { eglDestroySurface(g_gfx_dpy, g_gfx_surf); g_gfx_surf = 0; return 0; }
+  if (eglMakeCurrent(g_gfx_dpy, g_gfx_surf, g_gfx_surf, g_gfx_ctx) != 1) { ruu_gfx_egl_fail("eglMakeCurrent"); eglDestroySurface(g_gfx_dpy, g_gfx_surf); g_gfx_surf = 0; return 0; }
   ruu_step("gfx: up");
   // Pace swaps to the display's refresh: one vsync per swap. Set on every (re)bring-up because
   // the swap interval belongs to the EGL surface, which a recreate replaces.
@@ -16599,7 +16627,6 @@ static void ruu_gfx_diag_sample(const char* what, int n) {
   __android_log_write(4, "ruu", b);
 }
 int64_t ruu_gfx_swap(void) {
-  g_frames_presented += 1;
   // A program may present without ever calling ruu_gfx_ready (kit-demo calls only blit+swap):
   // bring EGL up here, so a first frame is never thrown away. Before this, swap returned 0,
   // the screen stayed black and the program kept running as if it were drawing.
@@ -16625,7 +16652,7 @@ int64_t ruu_gfx_swap(void) {
       __android_log_write(4, "ruu", b);
     }
   }
-  if (ok) { g_fb_dirty = 0; g_gfx_shown_gen = g_gfx_gen; }
+  if (ok) { g_fb_dirty = 0; g_gfx_shown_gen = g_gfx_gen; g_frames_presented += 1; }
   return ok;
 }
 
