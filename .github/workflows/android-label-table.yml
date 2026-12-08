@@ -125,6 +125,13 @@ jobs:
           RUU_WAIT_S: ${{ inputs.wait_seconds || '60' }}
           RUU_DEVICE_OUT: ${{ github.workspace }}/shots
         run: |
+          # emu-boot.sh puts the SDK's platform-tools on PATH for itself only: its export dies
+          # with that process, and the step after it then has no adb (run 48004385217 died at
+          # tools/device-label-table.sh line 69 with "adb: command not found", reported as "the
+          # APK did not install"). Set the same PATH here so both commands see the same adb.
+          ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           bash .github/ci/emu-boot.sh
           bash tools/device-label-table.sh
 
