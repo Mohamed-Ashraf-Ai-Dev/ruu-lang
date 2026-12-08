@@ -61,7 +61,10 @@ fn make_content_n(n: int64, th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
   content.cross = "stretch";
   // The app bar is its own root and is drawn over the content, so the content has to start below
   // it: without this spacer rows 0 and 1 sit under the bar in the screenshot (run 48005012777).
-  kit::add(&mut content, kit::leaf("", kit::fill(1), kit::fixed(tk.appbar_h)));
+  // leaf(text, main, cross): in a column root the vertical size is main, so the spacer's height
+  // is its main_size. Written the other way round it measures zero and rows 0 and 1 sit under the
+  // app bar (run 48005795454).
+  kit::add(&mut content, kit::leaf("", kit::fixed(tk.appbar_h), kit::fill(1)));
   var i: int64 = 0;
   while i < n {
     var row = kit::box_row(tk.sp2, kit::pad2(tk.sp3, tk.sp1));
