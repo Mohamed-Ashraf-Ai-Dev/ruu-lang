@@ -1506,7 +1506,15 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       // when the callee proof already cleared it for this field: freshStructReturn0 ran
       // freshFieldValue over every non-scalar field of the returned literal, which is the same
       // question, asked once, in the callee's context.
-      if (!isFreshVecNewInit(src) && !proofBacked) return;
+      // The rule, in one sentence: a Vec field whose value is a path to a local this body bound
+      // once to Vec::new() owns the block and buffer the field got, because either the local's
+      // block moved into the field or the literal copied it, and in both cases nothing outside the
+      // new struct can reach it. `freshFieldValue` is the predicate that already answers this for
+      // the callee-proof path (it refuses a parameter, a second binding, a captured local and any
+      // non-scalar element type), so it is asked here rather than reimplemented. Without it the
+      // literal path refused every Vec field built by push and freed nothing at all: the same
+      // struct with a call in the middle leaked 536 B an iteration less than this one.
+      if (!isFreshVecNewInit(src) && !proofBacked && !(src.type === 'Path' && freshFieldValue(g, src, 0))) return;
       // A Vec of structs whose elements own array fields: the element block is not the whole value,
       // so the field needs the element-fields free. The proof has to be stronger than for a Vec of
       // scalars, because an element built somewhere else would have its fields freed here: the field

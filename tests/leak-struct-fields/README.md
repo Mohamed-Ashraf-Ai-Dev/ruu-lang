@@ -95,6 +95,32 @@ Two residuals, stated so nobody reads the table as "done":
   cloned rather than freed; marking a freshly built move-type literal as owned (compiler/ir/takes.js)
   removed the clone, so the recursion into the nested field now frees the block it built.
 
+## The literal builder now asks the FromType question (17da7f9 + the fix on top)
+
+The inversion worth remembering: the same struct, with the same reads, leaked **536 B an iteration
+less** when a call sat in the middle of it than when it was a plain local literal. `let t =
+keep(Held { … })` went through `ownedStructFieldFreesFromType`, which frees a Vec field on the type
+and the reads alone, while `var h = Held { … }` went through `ownedStructFieldFrees`, which gave up
+on any Vec field whose value was a path (`if (!isFreshVecNewInit(src) …) return;`). A defect that a
+call cures is a defect in the builder that does not ask the FromType question.
+
+The rule, in one sentence: a Vec field whose value is a path to a local this body bound once to
+`Vec::new()` owns the block and buffer the field got, because either the local's block moved into
+the field or the literal copied it, and nothing outside the new struct can reach it. The predicate
+is `freshFieldValue`, which already refuses a parameter, a second binding, a captured local and any
+non-scalar element type. `share.ruu` is the negative control and stays at 2.00 / 48.00: a parameter
+has two owners, so its string must not be freed.
+
+| fixture | before | after | why |
+| --- | --- | --- | --- |
+| vec_owned_local | 2.00 blocks / 536.00 B | 0.00 / 0.00 | the Vec-on-a-Path give-up above |
+| keep_return | 1.00 / 16.00 | 1.00 / 16.00 | unchanged: the call path already freed the buffer and header |
+| keep_return_str | 2.00 / 48.00 | 2.00 / 48.00 | no rule for a string field, as documented above |
+
+Open residual, named rather than folded in: `keep_return` leaves **one 16 B block per iteration**
+from a single site (`mtrack_site`: `cnt=2000 bytes=32000` at 2,000 iterations, one backtrace into the
+program). It is not the Vec header, which is 24 B. It stays its own item until it is identified.
+
 ## The append buffer, and a fix that was withdrawn
 
 A shape this record does not own but should not lose: a loop that appends to a string costs
