@@ -55,20 +55,32 @@ fn make_chrome(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
   return chrome;
 }
 
-fn make_content(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
+// n rows of fake labels. One in ten is Arabic, so a single frame carries both of the kit's faces.
+fn make_content_n(n: int64, th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
   var content = kit::box_col(0, kit::pad(0));
   content.cross = "stretch";
+  // The app bar is its own root and is drawn over the content, so the content has to start below
+  // it: without this spacer rows 0 and 1 sit under the bar in the screenshot (run 48005012777).
+  kit::add(&mut content, kit::leaf("", kit::fill(1), kit::fixed(tk.appbar_h)));
   var i: int64 = 0;
-  while i < label_n() {
+  while i < n {
     var row = kit::box_row(tk.sp2, kit::pad2(tk.sp3, tk.sp1));
     row.cross_size = kit::fill(1);
     var lb = kit::leaf(label_text(i), kit::fill(1), kit::hug());
+    // kit::leaf defaults fg to 0xFFFFFF and the light theme's bg is 0xFAFAFA, so a leaf whose fg
+    // is left alone draws white text on a near-white page and the first frame is a blank page.
+    // Every row takes the theme's own text colour.
+    lb.fg = th.fg;
     if i % 10 == 9 { lb.rtl = true; }
     kit::add(&mut row, lb);
     kit::add(&mut content, row);
     i += 1;
   }
   return content;
+}
+
+fn make_content(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
+  return make_content_n(label_n(), th, tk);
 }
 
 fn surface_w() -> int64 {
@@ -124,13 +136,116 @@ fn run(sw: int64, sh: int64, paced: bool) {
 
   print("LABEL cold app_ms=" + to_string(t_frame - t_enter) + " layout_ms=" + to_string(t_layout - t_enter) + " frame_ms=" + to_string(t_frame - t_layout) + " labels=" + to_string(label_n()) + " font_ok=" + to_string(if fk.ok { 1 } else { 0 }) + " font_ok_rtl=" + to_string(if fk.ok_rtl { 1 } else { 0 }) + " canvas=" + to_string(sw) + "x" + to_string(sh) + " paced=" + to_string(if paced { 1 } else { 0 }));
 
-  var i: uint64 = 0;
+  // children[0] is the spacer; every other child is a row, and a row's text lives in its child
+  // leaf, not in the row itself - printing the row's own text field printed 100 empty text=
+  // columns in run 48005012777. The leaf rect is printed beside the row rect so a label that
+  // spills its row is visible as a number and not only as pixels.
+  var i: uint64 = 1;
+  var rows: int64 = 0;
   while i < content.children.len() {
     let ch = content.children[i];
-    print("LABEL row " + to_string(i as int64) + " x=" + to_string(ch.rect.x) + " y=" + to_string(ch.rect.y) + " w=" + to_string(ch.rect.w) + " h=" + to_string(ch.rect.h) + " text=" + ch.text);
+    var txt = "";
+    var lx: int64 = 0;
+    var ly: int64 = 0;
+    var lw: int64 = 0;
+    var lh: int64 = 0;
+    if ch.children.len() > 0 {
+      let lf = ch.children[0];
+      txt = lf.text;
+      lx = lf.rect.x;
+      ly = lf.rect.y;
+      lw = lf.rect.w;
+      lh = lf.rect.h;
+    }
+    print("LABEL row " + to_string(rows) + " x=" + to_string(ch.rect.x) + " y=" + to_string(ch.rect.y) + " w=" + to_string(ch.rect.w) + " h=" + to_string(ch.rect.h) + " lx=" + to_string(lx) + " ly=" + to_string(ly) + " lw=" + to_string(lw) + " lh=" + to_string(lh) + " text=" + txt);
+    rows += 1;
     i += 1;
   }
-  print("LABEL done rows=" + to_string(content.children.len() as int64) + " runs=" + to_string(nr.len() as int64) + " elapsed_ms=" + to_string(time::now_millis() - t_enter));
+  print("LABEL done rows=" + to_string(rows) + " runs=" + to_string(nr.len() as int64) + " elapsed_ms=" + to_string(time::now_millis() - t_enter));
+
+  // Hold the table frame before the sweep: the driver screenshots half a second after the
+  // Displayed line, and the sweep would put a different frame on the screen under it.
+  var h1: int64 = 0;
+  while h1 < 20 {
+    unsafe { ruu_gfx_sleep(100); }
+    h1 += 1;
+  }
+
+  // Does drawing scale with the row count? The same sequence as the cold frame, on two row
+  // counts built by the same code, so 100 and 1000 are compared like for like. The cold frame's
+  // own numbers are the LABEL cold line above; these two are warm frames of the same build.
+  var sizes: Vec<int64> = Vec::new();
+  sizes.push(label_n());
+  sizes.push(1000);
+  var si: uint64 = 0;
+  while si < sizes.len() {
+    let n = sizes[si];
+    var chrome2 = make_chrome(&th, &tk);
+    var content2 = make_content_n(n, &th, &tk);
+    let t0 = time::now_millis();
+    let fk2 = kitfont::build2(&chrome2, &content2, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+    kittext::layout(&mut chrome2, sw, sh, &fk2.m);
+    kittext::apply(&mut content2, &fk2.m);
+    kittext::layout(&mut content2, sw, sh, &fk2.m);
+    let t_layout = time::now_millis();
+    var c2 = gfx::new_canvas(sw as int32, sh as int32);
+    let imgs2: Vec<comp::Img> = Vec::new();
+    let bg2 = th.bg;
+    gfx::clear(&mut c2, gfx::rgb(((bg2 / 65536) % 256) as uint32, ((bg2 / 256) % 256) as uint32, (bg2 % 256) as uint32));
+    let cr2 = kittext::collect_runs(&chrome2);
+    let nr2 = kittext::collect_runs(&content2);
+    let s12 = kittext::mute(&mut chrome2);
+    let s22 = kittext::mute(&mut content2);
+    kitdraw::draw(&chrome2, &mut c2, &imgs2);
+    kitdraw::draw(&content2, &mut c2, &imgs2);
+    kitfont::draw_runs(&fk2, &mut c2, &cr2, tk.lh_title, tk.lh_body);
+    kitfont::draw_runs(&fk2, &mut c2, &nr2, tk.lh_title, tk.lh_body);
+    kittext::unmute(&mut chrome2, &s12);
+    kittext::unmute(&mut content2, &s22);
+    unsafe {
+      ruu_gfx_blit_rect(0, 0, sw, sh);
+      ruu_gfx_swap();
+    }
+    let t_frame = time::now_millis();
+    var per_row_us: int64 = 0;
+    if n > 0 { per_row_us = ((t_frame - t_layout) * 1000) / n; }
+    print("LABEL scale rows=" + to_string(n) + " layout_ms=" + to_string(t_layout - t0) + " frame_ms=" + to_string(t_frame - t_layout) + " runs=" + to_string(nr2.len() as int64) + " per_row_us=" + to_string(per_row_us));
+    si += 1;
+  }
+
+  // Put the table frame back up: the sweep left the 1000-row frame on the screen, and the last
+  // frame this app holds should be the one the driver is photographing.
+  kitdraw::draw(&chrome, &mut c, &imgs);
+  kitdraw::draw(&content, &mut c, &imgs);
+  kitfont::draw_runs(&fk, &mut c, &cr, tk.lh_title, tk.lh_body);
+  kitfont::draw_runs(&fk, &mut c, &nr, tk.lh_title, tk.lh_body);
+  unsafe {
+    ruu_gfx_blit_rect(0, 0, sw, sh);
+    ruu_gfx_swap();
+  }
+
+  // apps_list: the bridge's own round trip (Kotlin enumerates the package list and writes the
+  // rows) and the whole call (which also parses those rows into AppEntry values in Ruu). The
+  // bridge reply carries n/total/start/next and no timing fields, so the split below is two
+  // measurements of the same call, not a number the bridge reports.
+  let t_b0 = time::now_millis();
+  var raw_ok: int64 = 0;
+  match channel::call("apps_list", "0", 30000) {
+    Ok(t) => { raw_ok = 1; }
+    Err(e) => { }
+  }
+  let t_b1 = time::now_millis();
+  let t_a0 = time::now_millis();
+  match channel::apps_list() {
+    Ok(a) => {
+      let t_a1 = time::now_millis();
+      print("LABEL apps_list bridge_ms=" + to_string(t_b1 - t_b0) + " total_ms=" + to_string(t_a1 - t_a0) + " parse_ms=" + to_string((t_a1 - t_a0) - (t_b1 - t_b0)) + " raw_ok=" + to_string(raw_ok) + " rows=" + to_string(a.rows) + " total=" + to_string(a.total) + " items=" + to_string(a.items.len() as int64));
+    }
+    Err(e) => {
+      let t_a1 = time::now_millis();
+      print("LABEL apps_list bridge_ms=" + to_string(t_b1 - t_b0) + " total_ms=" + to_string(t_a1 - t_a0) + " raw_ok=" + to_string(raw_ok) + " err=" + e.code + " " + e.message);
+    }
+  }
 
   // Keep the frame up: the driver screenshots the first frame, and a black screen would be a
   // screenshot of nothing.
