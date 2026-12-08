@@ -185,6 +185,32 @@ jobs:
           state=$(cut -d' ' -f1 "$vf")
           reason=$(cut -d' ' -f2- "$vf")
           echo "verdict: $state ($reason)"
+          # The extraction ran in the same job on the same install and wrote its own verdict. It is
+          # reported beside the icon verdict and never replaces it.
+          xf="$out/extract-verdict.txt"
+          if [ ! -s "$xf" ]; then
+            echo "::error::the extraction step wrote no verdict, so nothing is known about whether the app extracts"
+            exit 1
+          fi
+          xstate=$(cut -d' ' -f1 "$xf")
+          xreason=$(cut -d' ' -f2- "$xf")
+          echo "extract verdict: $xstate ($xreason)"
+          {
+            echo "## Extraction: $xstate"
+            echo ""
+            echo "$xreason"
+            echo ""
+            case "$xstate" in
+              EXTRACTED) echo "Extracted, and the file is in Downloads with the package's own size." ;;
+              EXTRACTED-WITH-DIALOG) echo "The save went through a system picker: the file is real, but extraction is not one tap." ;;
+              *) echo "The extraction was measured and failed." ;;
+            esac
+          } >> "$GITHUB_STEP_SUMMARY"
+          case "$xstate" in
+            EXTRACTED) ;;
+            EXTRACTED-WITH-DIALOG) echo "::warning::extraction went through a system file picker: the save is real, but the flow is not one tap" ;;
+            *) echo "::error::EXTRACTION FAILED: $xreason"; exit 1 ;;
+          esac
           {
             echo "## App device probe: $state"
             echo ""
