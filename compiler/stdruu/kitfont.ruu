@@ -360,31 +360,47 @@ fn run_base(k: &FontKit, r: &kittext::Run, px: int64, lh_title: int64, lh_body: 
 
 // Draws the runs (from kittext::collect_runs, taken before mute) onto the canvas. The runs'
 // rects must already be in canvas coordinates (kitscroll::sync offsets scrolled content).
+// A run whose rect is entirely outside the canvas clip cannot put a pixel on screen. The clip is
+// the scroll viewport for content and the whole canvas for chrome, so a list of a thousand rows
+// stops paying, every frame, for the rows nobody can see. The shaper still measures a run it
+// draws; it just never reaches the ones off screen.
+fn run_visible(c: &gfx::Canvas, r: &kittext::Run) -> bool {
+  if r.y + r.h <= (c.cy0 as int64) { return false; }
+  if r.y >= (c.cy1 as int64) { return false; }
+  if r.x + r.w <= (c.cx0 as int64) { return false; }
+  if r.x >= (c.cx1 as int64) { return false; }
+  return true;
+}
+
+fn draw_one(k: &FontKit, c: &mut gfx::Canvas, r: &kittext::Run, lh_title: int64, lh_body: int64) {
+  var px = k.ty_body;
+  if is_title(k, r.text) { px = k.ty_title; }
+  let base = run_base(k, r, px, lh_title, lh_body);
+  // A centred label sits in the middle of its rect, measured with the same shaper that draws
+  // it: a stretched button (tbutton) and a hug button both put the label in the middle of the
+  // button, never at the padding edge.
+  var x0 = r.x;
+  if r.align == "center" {
+    var adv: int64 = 0;
+    if r.rtl && k.ok_rtl { adv = ceil_fp(measure_chain_rtl(k, r.text, px)); }
+    else { adv = measure_chain_ltr(k, r.text, px); }
+    let slack = r.w - adv;
+    if slack > 0 { x0 = r.x + slack / 2; }
+  }
+  if r.rtl && k.ok_rtl {
+    var advr: int64 = 0;
+    if r.align == "center" { advr = ceil_fp(shape::measure_rtl(&k.fr, r.text, px)); }
+    else { advr = r.w; }
+    draw_rtl_chain(k, c, r.text, (x0 + advr) * 256, base, px, pack(r.fg));
+  } else {
+    draw_ltr_chain(k, c, r.text, x0 * 256, base, px, pack(r.fg));
+  }
+}
+
 pub fn draw_runs(k: &FontKit, c: &mut gfx::Canvas, runs: &Vec<kittext::Run>, lh_title: int64, lh_body: int64) {
   var i: uint64 = 0;
   while i < runs.len() {
-    var px = k.ty_body;
-    if is_title(k, runs[i].text) { px = k.ty_title; }
-    let base = run_base(k, &runs[i], px, lh_title, lh_body);
-    // A centred label sits in the middle of its rect, measured with the same shaper that draws
-    // it: a stretched button (tbutton) and a hug button both put the label in the middle of the
-    // button, never at the padding edge.
-    var x0 = runs[i].x;
-    if runs[i].align == "center" {
-      var adv: int64 = 0;
-      if runs[i].rtl && k.ok_rtl { adv = ceil_fp(measure_chain_rtl(k, runs[i].text, px)); }
-      else { adv = measure_chain_ltr(k, runs[i].text, px); }
-      let slack = runs[i].w - adv;
-      if slack > 0 { x0 = runs[i].x + slack / 2; }
-    }
-    if runs[i].rtl && k.ok_rtl {
-      var advr: int64 = 0;
-      if runs[i].align == "center" { advr = ceil_fp(shape::measure_rtl(&k.fr, runs[i].text, px)); }
-      else { advr = runs[i].w; }
-      draw_rtl_chain(k, c, runs[i].text, (x0 + advr) * 256, base, px, pack(runs[i].fg));
-    } else {
-      draw_ltr_chain(k, c, runs[i].text, x0 * 256, base, px, pack(runs[i].fg));
-    }
+    if run_visible(c, &runs[i]) { draw_one(k, c, &runs[i], lh_title, lh_body); }
     i += 1;
   }
 }

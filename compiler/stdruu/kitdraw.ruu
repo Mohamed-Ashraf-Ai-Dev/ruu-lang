@@ -21,6 +21,10 @@ fn pack(rgb: int64, a: int64) -> uint32 {
 fn draw_into(b: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>) {
   let x = b.rect.x as int32; let y = b.rect.y as int32;
   let w = b.rect.w as int32; let h = b.rect.h as int32;
+  // A box whose rect is entirely outside the canvas clip paints nothing. Its children are tested
+  // on their own rects, so a subtree that reaches back into the clip still draws.
+  let outside = w <= 0 || h <= 0 || b.rect.y + b.rect.h <= (c.cy0 as int64) || b.rect.y >= (c.cy1 as int64) || b.rect.x + b.rect.w <= (c.cx0 as int64) || b.rect.x >= (c.cx1 as int64);
+  if !outside {
   if b.sh_blur > 0 && w > 0 && h > 0 {
     gfx::shadow_round_rect(c, x, y + 3, w, h, b.radius as int32, b.sh_blur as int32, (b.sh_color as uint32));
   }
@@ -39,6 +43,7 @@ fn draw_into(b: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>) {
     var ih = h - t - (b.pad.b as int32);
     if ih < 0 { ih = 0; }
     gfx::draw_text(c, b.text, x + l, y + t + (ih - gfx::text_height(2)) / 2, 2, pack(b.fg, 255));
+  }
   }
   var i: uint64 = 0;
   while i < b.children.len() {
