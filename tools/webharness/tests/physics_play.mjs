@@ -267,3 +267,40 @@ tests.push({
   },
 });
 tests.push(stepTest);
+
+// ---- the chain ----
+//
+// Four dynamic circles hang from a static hook on distance joints of 46 units each, so the tip link
+// sits 184 units below the hook while the chain hangs. That span is the claim: it is what a distance
+// joint is for, and a joint that does not hold lets the chain drop to the floor and stretch. The demo
+// draws a red marker at the hook and a magenta one at the tip so the span can be read off the canvas
+// with no assumption about where the hook is; both colours are used nowhere else, and `marker` fails
+// if either ink count is not the size of one 6 x 6 square.
+// The mutation that must flip it is deleting the add_distance_joint call inside the link loop: the
+// four links then fall to the floor and the span grows past 300 units.
+const isChainHook = (r, g, b) => r > 200 && g < 90 && b < 90;
+const isChainTip = (r, g, b) => r > 200 && g < 130 && b > 140 && b < 230;
+
+tests.push({
+  name: 'the four-link chain hangs at its joint length',
+  async fn({ page, build, shot }) {
+    await page.goto(build('examples/game/physics_play.ruu', BUILD));
+    await page.waitFor(`document.querySelector(${JSON.stringify(SEL)})`);
+    await new Promise((r) => setTimeout(r, 900));
+    const img = await page.screenshot({ selector: SEL });
+    await shot(img, 'chain');
+    const scale = img.width / 720;   // the screenshot is the 720 x 480 backing store, rescaled to CSS px
+    const hook = marker(img, isChainHook, 'chain hook', 30, 44);
+    const tip = marker(img, isChainTip, 'chain tip', 30, 44);
+    const dx = tip.x - hook.x, dy = tip.y - hook.y;
+    const span = Math.hypot(dx, dy);
+    const want = 184 * scale;
+    console.log(`chain: screenshot ${img.width}x${img.height} px for a 720x480 backing, scale ${scale.toFixed(3)}, hook at ${hook.x.toFixed(1)},${hook.y.toFixed(1)}, tip at ${tip.x.toFixed(1)},${tip.y.toFixed(1)}, span ${span.toFixed(1)} px, want ${want.toFixed(1)} px (184 units), ink ${hook.n} and ${tip.n} px`);
+    assert.ok(dy > 100 * scale,
+      `the tip hangs below the hook: hook y ${hook.y.toFixed(1)}, tip y ${tip.y.toFixed(1)} (184 units is ${want.toFixed(1)} px at this scale)`);
+    assert.ok(Math.abs(span - want) <= 6,
+      `the chain holds its joint length: the tip is ${span.toFixed(1)} px from the hook, 184 units is ${want.toFixed(1)} px at scale ${scale.toFixed(3)} (four 46-unit joints)`);
+    assert.ok(Math.abs(dx) <= 12,
+      `the chain hangs near vertical: the tip is ${dx.toFixed(1)} px across from the hook`);
+  },
+});

@@ -34,6 +34,8 @@ struct Play {
   pub floor_id: int64,
   pub lift: int64,
   pub crate: int64,
+  pub chain_hook: int64,
+  pub chain_tip: int64,
   pub t: float64,
   pub drops: int64,
 }
@@ -95,7 +97,7 @@ fn build() -> Play {
     physics::add_box(&mut w, 660.0, H - 40.0 - 34.0 * (row as float64), 30.0, 30.0, 1.0);
     row += 1;
   }
-  return Play { world: w, floor_id: floor_id, lift: lift, crate: crate, t: 0.0, drops: 0 };
+  return Play { world: w, floor_id: floor_id, lift: lift, crate: crate, chain_hook: hook, chain_tip: prev, t: 0.0, drops: 0 };
 }
 
 // The lift and the crate are drawn in their own colours so a test can find them on the canvas by
@@ -334,6 +336,14 @@ fn main() {
       }
       pi += 1;
     }
+    // the chain's markers: a 6 x 6 red square at the hook and a 6 x 6 magenta square at the tip link.
+    // Two markers, not one, because the claim a distance joint makes is about the chain's SPAN - the
+    // tip stays its joint length away from the hook - and one marker alone would have to assume where
+    // the hook is. Both colours are used nowhere else in this canvas, and the test counts their pixels
+    // before it measures anything. Drawn after the contact dots so a yellow dot cannot paint over them.
+    gl2d::rect(&mut r, physics::x(&g.world, g.chain_hook) - 3.0, physics::y(&g.world, g.chain_hook) - 3.0, 6.0, 6.0, 1.0, 0.1, 0.1, 1.0);
+    gl2d::rect(&mut r, physics::x(&g.world, g.chain_tip) - 3.0, physics::y(&g.world, g.chain_tip) - 3.0, 6.0, 6.0, 1.0, 0.25, 0.75, 1.0);
+
     // the cursor ray: where the pointer is, what the first body under it is, and the surface there
     let mx2 = gl::gl_mouse_x();
     let my2 = gl::gl_mouse_y();
