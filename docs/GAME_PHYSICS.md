@@ -340,6 +340,19 @@ clock there is not.
 A body left on layer 0 is on no layer: nothing collides with it and no query finds it. Layers are bits
 in a signed 64-bit integer, so 1 through 62 are usable and -1 means every bit.
 
+## Contact events
+
+`begin_events(w)` and `end_events(w)` are the counts for the last step; `begin_a`/`begin_b` and
+`end_a`/`end_b` are the two body ids of the i-th one, so "which bullet hit which enemy" is a loop over
+two ids instead of a scan of the pair list diffed against last frame. The impulse is not in the event,
+because the pair list is built before the solve and the impulse is only known after it:
+`pair_index(w, a, b)` finds the pair and `pair_normal_impulse(w, i, k)` reads its normal impulse.
+
+Measured in `tests/game/physics_platform.ruu`: a radius-2 ball at 40 units/s against a crate resting on
+a floor begins touching on step 50 with 3 begins that step, ids 1 and 2, normal impulse
+13.789636822170477; removing the ball ends the pair with 3 end events naming the same two ids; and the
+same ball filtered out by its own mask has no begin event at all.
+
 ## A level from a grid
 
 `add_tiles(w, cells, cols, tile, x0, y0)` takes a row-major `Vec<int32>` where a non-zero cell is a

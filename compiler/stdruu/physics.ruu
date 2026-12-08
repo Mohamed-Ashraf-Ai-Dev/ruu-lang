@@ -204,6 +204,10 @@ pub struct World {
   pub steps: int64,
   pub bp_pairs: int64, pub n_contacts: int64, pub n_spec: int64,
   pub begin_events: int64, pub end_events: int64,
+  // The pairs behind those two counts this step, as (a, b) id pairs interleaved: a game asking "which
+  // bullet hit which enemy" reads two ids instead of scanning the pair list and diffing it against
+  // last frame. Cleared at the start of every rebuild, so they always describe the last step.
+  pub began: Vec<int64>, pub ended: Vec<int64>,
   pub awake_count: int64, pub sleep_count: int64,
 }
 
@@ -405,7 +409,7 @@ pub fn new(gx: float64, gy: float64) -> World {
     fixed_dt: 1.0 / 60.0, accum: 0.0, max_steps: 8, capped: 0, sub: 1,
     sleep_enabled: true, sleep_lin: 0.05, sleep_ang: 0.05, sleep_after: 0.5,
     steps: 0, bp_pairs: 0, n_contacts: 0, n_spec: 0,
-    begin_events: 0, end_events: 0, awake_count: 0, sleep_count: 0,
+    begin_events: 0, end_events: 0, began: Vec::new(), ended: Vec::new(), awake_count: 0, sleep_count: 0,
   };
 }
 
@@ -1490,6 +1494,8 @@ fn world_of(b: &Body, lx: float64, ly: float64) -> (float64, float64) {
 // still match, and counting begin/end touch events.
 fn rebuild_pairs(w: &mut World, keys: Vec<int64>, dt: float64) {
   var np: Vec<Pair> = Vec::new();
+  w.began = Vec::new();
+  w.ended = Vec::new();
   var oi: uint64 = 0;
   var ki: uint64 = 0;
   while ki < keys.len() {
@@ -1561,14 +1567,30 @@ fn rebuild_pairs(w: &mut World, keys: Vec<int64>, dt: float64) {
   var j: uint64 = 0;
   while i < w.pairs.len() || j < np.len() {
     if i < w.pairs.len() && (j >= np.len() || w.pairs[i].key < np[j].key) {
-      if w.pairs[i].touching { w.end_events += 1; }
+      if w.pairs[i].touching {
+        w.end_events += 1;
+        w.ended.push(w.pairs[i].a);
+        w.ended.push(w.pairs[i].b);
+      }
       i += 1;
     } else if j < np.len() && (i >= w.pairs.len() || np[j].key < w.pairs[i].key) {
-      if np[j].touching { w.begin_events += 1; }
+      if np[j].touching {
+        w.begin_events += 1;
+        w.began.push(np[j].a);
+        w.began.push(np[j].b);
+      }
       j += 1;
     } else {
-      if w.pairs[i].touching && !np[j].touching { w.end_events += 1; }
-      if !w.pairs[i].touching && np[j].touching { w.begin_events += 1; }
+      if w.pairs[i].touching && !np[j].touching {
+        w.end_events += 1;
+        w.ended.push(w.pairs[i].a);
+        w.ended.push(w.pairs[i].b);
+      }
+      if !w.pairs[i].touching && np[j].touching {
+        w.begin_events += 1;
+        w.began.push(np[j].a);
+        w.began.push(np[j].b);
+      }
       i += 1;
       j += 1;
     }
@@ -2411,6 +2433,53 @@ pub fn contact_points(w: &World) -> int64 { return w.n_contacts; }
 pub fn speculative_points(w: &World) -> int64 { return w.n_spec; }
 pub fn begin_events(w: &World) -> int64 { return w.begin_events; }
 pub fn end_events(w: &World) -> int64 { return w.end_events; }
+
+// The i-th pair that began touching on the last step, as the two body ids, in the order the pair list
+// holds them (a < b). `begin_events` is the count, so the loop is `while i < begin_events(&w)`. The
+// impulse on that pair is not in the event - the pair list is built before the solve, so the impulse
+// is only known after it - which is what pair_index is for: find the pair, then read
+// pair_normal_impulse on it.
+pub fn begin_a(w: &World, i: int64) -> int64 {
+  let k = i * 2;
+  if i < 0 || k < 0 || k + 1 >= w.began.len() as int64 { return -1; }
+  return w.began[k as uint64];
+}
+
+pub fn begin_b(w: &World, i: int64) -> int64 {
+  let k = i * 2;
+  if i < 0 || k < 0 || k + 1 >= w.began.len() as int64 { return -1; }
+  return w.began[(k + 1) as uint64];
+}
+
+pub fn end_a(w: &World, i: int64) -> int64 {
+  let k = i * 2;
+  if i < 0 || k < 0 || k + 1 >= w.ended.len() as int64 { return -1; }
+  return w.ended[k as uint64];
+}
+
+pub fn end_b(w: &World, i: int64) -> int64 {
+  let k = i * 2;
+  if i < 0 || k < 0 || k + 1 >= w.ended.len() as int64 { return -1; }
+  return w.ended[(k + 1) as uint64];
+}
+
+// Where the pair between two bodies sits in the pair list this step, or -1 if they are not a pair.
+// The list is sorted by key, so the scan stops as soon as it passes the key it wants.
+pub fn pair_index(w: &World, a: int64, b: int64) -> int64 {
+  if !valid(w, a) || !valid(w, b) { return -1; }
+  var lo = a;
+  var hi = b;
+  if lo > hi { lo = b; hi = a; }
+  let key = lo * KEY_MUL + hi;
+  var i: int64 = 0;
+  let n = w.pairs.len() as int64;
+  while i < n {
+    if w.pairs[i as uint64].key == key { return i; }
+    if w.pairs[i as uint64].key > key { return -1; }
+    i += 1;
+  }
+  return -1;
+}
 pub fn awake_bodies(w: &World) -> int64 { return w.awake_count; }
 pub fn sleeping_bodies(w: &World) -> int64 { return w.sleep_count; }
 

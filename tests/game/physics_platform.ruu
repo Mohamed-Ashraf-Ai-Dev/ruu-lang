@@ -209,6 +209,62 @@ fn fall(mode: int64) -> Fall {
   return Fall { y: physics::y(&w, crate), pairs: pairs };
 }
 
+// (al) Contact events with identity: which two bodies began touching on a step and which stopped, so a
+// game asking "which bullet hit which enemy" reads two ids instead of scanning the pair list and
+// diffing it against last frame. The scene is a crate resting on a floor and a radius-2 ball arriving
+// at 40 units/s; the arms differ only in the ball's layer and mask, so the control is the same hit.
+struct Hit {
+  pub ball: int64, pub begin_step: int64, pub begin_a: int64, pub begin_b: int64, pub begins: int64,
+  pub impulse: float64, pub end_step: int64, pub end_a: int64, pub end_b: int64, pub ends: int64,
+}
+
+fn hit_report(layer: int64, mask: int64) -> Hit {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box(&mut w, 0.0, 100.0, 400.0, 20.0);
+  let crate = physics::add_box(&mut w, 0.0, 85.0, 10.0, 10.0, 1.0);
+  let ball = physics::add_circle(&mut w, -40.0, 85.0, 2.0, 1.0);
+  physics::set_velocity(&mut w, ball, 40.0, 0.0);
+  physics::set_collision(&mut w, ball, layer, mask);
+  var h = Hit { ball: ball, begin_step: -1, begin_a: -1, begin_b: -1, begins: 0, impulse: 0.0,
+                end_step: -1, end_a: -1, end_b: -1, ends: 0 };
+  var i: int64 = 0;
+  while i < 150 {
+    physics::step(&mut w, 1.0 / 60.0);
+    let n = physics::begin_events(&w);
+    var j: int64 = 0;
+    while j < n {
+      let ba = physics::begin_a(&w, j);
+      let bb = physics::begin_b(&w, j);
+      if (ba == ball && bb == crate) || (ba == crate && bb == ball) {
+        let pi = physics::pair_index(&w, crate, ball);
+        var imp = 0.0;
+        if pi >= 0 { imp = physics::pair_normal_impulse(&w, pi, 0); }
+        h.begin_step = i;
+        h.begin_a = ba;
+        h.begin_b = bb;
+        h.begins = n;
+        h.impulse = imp;
+      }
+      j += 1;
+    }
+    i += 1;
+  }
+  // Take the ball out of the world: the pair it was in has to end, with its ids, on the next step.
+  physics::remove(&mut w, ball);
+  physics::step(&mut w, 1.0 / 60.0);
+  h.ends = physics::end_events(&w);
+  var m: int64 = 0;
+  while m < h.ends {
+    let ea = physics::end_a(&w, m);
+    let eb = physics::end_b(&w, m);
+    if ea == ball || eb == ball { h.end_step = 0; h.end_a = ea; h.end_b = eb; }
+    m += 1;
+  }
+  return h;
+}
+
 fn main() {
   var fails: int64 = 0;
 
@@ -1334,6 +1390,22 @@ fn main() {
     to_string(exited_n) + "; the control, the same box not a sensor, stops it at x " + to_string(u_x) +
     " which is the box face at 4.0 less the radius 0.4 with pairs " + to_string(u_pairs));
   if !ak_ok { fails += 1; }
+
+  // (al) Contact events carry identity, and the control is the same hit filtered out.
+  let hit = hit_report(1, 0 - 1);
+  let miss = hit_report(4, 4);
+  let al_ok = hit.begin_step >= 0 && hit.begins >= 1 && hit.impulse > 0.0 &&
+    hit.end_a >= 0 && (hit.end_a == hit.ball || hit.end_b == hit.ball) &&
+    miss.begin_step < 0 && miss.begins == 0;
+  print((if al_ok { "PASS " } else { "FAIL " }) +
+    "a contact event names both bodies and the impulse: the ball and the crate began touching on step " +
+    to_string(hit.begin_step) + " with " + to_string(hit.begins) + " begins that step, ids " +
+    to_string(hit.begin_a) + " and " + to_string(hit.begin_b) + ", normal impulse " +
+    to_string(hit.impulse) + "; taking the ball out ended the pair with " + to_string(hit.ends) +
+    " end events naming " + to_string(hit.end_a) + " and " + to_string(hit.end_b) +
+    "; the control, the same ball filtered out by its own mask, has no begin event at all (begins " +
+    to_string(miss.begins) + ")"); 
+  if !al_ok { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
