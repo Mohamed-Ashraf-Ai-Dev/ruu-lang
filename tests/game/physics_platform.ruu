@@ -94,6 +94,20 @@ fn tunnel_x(speed: float64, bullet: bool) -> float64 {
   return physics::x(&w, b);
 }
 
+// (ag) One shape at a time: a body launched at a static wall, one step at 1/60 s, returning the
+// distance from the wall's face plane. Everything except the parameter under test is held still, so a
+// difference between two calls is caused by that parameter and nothing else.
+fn wall_dist(speed: float64, thick: float64, radius: float64, ang: float64, sx: float64, half_h: float64) -> float64 {
+  var w = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box(&mut w, 8.5, 0.0, thick, half_h * 2.0);
+  let b = physics::add_circle(&mut w, sx, 0.0, radius, 1.0);
+  physics::set_velocity(&mut w, b, speed * (1.0 - ang * ang * 0.5), speed * (ang - ang * ang * ang / 6.0));
+  physics::step(&mut w, 1.0 / 60.0);
+  return (8.5 - thick * 0.5) - physics::x(&w, b);
+}
+
 fn near(a: float64, b: float64, tol: float64) -> bool {
   return if a > b { a - b <= tol } else { b - a <= tol };
 }
@@ -975,6 +989,90 @@ fn main() {
     to_string(q4min) + ".." + to_string(q4max) + " where the radius is 0.4, " + to_string(q4diff) +
     " speeds where the flag changed the answer");
   if !(fmath::abs(q4max - 0.4) < 0.0000001 && fmath::abs(q4min - 0.4) < 0.0000001 && q4diff == 0) { fails += 1; }
+
+  // (ag) Four shapes the sweep has not been shown, each against a control that differs in exactly one
+  // thing at the same speeds: a wall thinner than the body's diameter (0.01 against 0.1), a body
+  // smaller than the wall is thick (radius 0.05 against 0.4), a diagonal launch (0.05 rad against 0),
+  // and a body that starts inside the wall (no launch at all). The verdict everywhere is
+  // the distance from the face plane, and the radius is the distance a body resting on it reports.
+  // The diagonal pair shares a wall a million units tall on purpose: the wall's y extent cannot change
+  // a sweep along x, and without it a body at 60,000 units/s has left the wall's edge in one step and
+  // the case would be measuring a miss, which is not the claim.
+  var q5s = 1000.0;
+  var q5n: int64 = 0;
+  var thin_min = 100000000.0;
+  var thin_max = -100000000.0;
+  var ctl_min = 100000000.0;
+  var ctl_max = -100000000.0;
+  var small_min = 100000000.0;
+  var small_max = -100000000.0;
+  var diag_min = 100000000.0;
+  var diag_max = -100000000.0;
+  var flat_min = 100000000.0;
+  var flat_max = -100000000.0;
+  while q5s <= 8192000.0 {
+    let d_thin = wall_dist(q5s, 0.01, 0.4, 0.0, 4.0, 20.0);
+    let d_ctl = wall_dist(q5s, 0.1, 0.4, 0.0, 4.0, 20.0);
+    let d_small = wall_dist(q5s, 0.1, 0.05, 0.0, 4.0, 20.0);
+    let d_diag = wall_dist(q5s, 0.1, 0.4, 0.05, 4.0, 1000000.0);
+    let d_flat = wall_dist(q5s, 0.1, 0.4, 0.0, 4.0, 1000000.0);
+    if d_thin < thin_min { thin_min = d_thin; }
+    if d_thin > thin_max { thin_max = d_thin; }
+    if d_ctl < ctl_min { ctl_min = d_ctl; }
+    if d_ctl > ctl_max { ctl_max = d_ctl; }
+    if d_small < small_min { small_min = d_small; }
+    if d_small > small_max { small_max = d_small; }
+    if d_diag < diag_min { diag_min = d_diag; }
+    if d_diag > diag_max { diag_max = d_diag; }
+    if d_flat < flat_min { flat_min = d_flat; }
+    if d_flat > flat_max { flat_max = d_flat; }
+    q5n += 1;
+    q5s = q5s * 2.0;
+  }
+  print((if near(thin_min, 0.4, 1.0e-6) && near(thin_max, 0.4, 1.0e-6) { "PASS " } else { "FAIL " }) +
+    "a wall 0.01 thick, a quarter of the body's diameter, stops it at every speed: " + to_string(q5n) +
+    " speeds from 1000 to 8192000 units/s, distance from the face plane " + to_string(thin_min) + ".." +
+    to_string(thin_max) + " where the radius is 0.4 (control, the same wall at 0.1 thick: " +
+    to_string(ctl_min) + ".." + to_string(ctl_max) + ")");
+  if !(near(thin_min, 0.4, 1.0e-6) && near(thin_max, 0.4, 1.0e-6)) { fails += 1; }
+
+  print((if near(small_min, 0.05, 1.0e-6) && near(small_max, 0.05, 1.0e-6) { "PASS " } else { "FAIL " }) +
+    "a body of radius 0.05, half the wall's thickness, stops at every speed: " + to_string(q5n) +
+    " speeds, distance from the face plane " + to_string(small_min) + ".." + to_string(small_max) +
+    " where the radius is 0.05 (control, radius 0.4 against the same wall: " + to_string(ctl_min) + ".." +
+    to_string(ctl_max) + ")");
+  if !(near(small_min, 0.05, 1.0e-6) && near(small_max, 0.05, 1.0e-6)) { fails += 1; }
+
+  print((if near(diag_min, 0.4, 1.0e-6) && near(diag_max, 0.4, 1.0e-6) { "PASS " } else { "FAIL " }) +
+    "a launch 0.05 rad off the wall's normal stops at every speed: " + to_string(q5n) + " speeds, distance " +
+    to_string(diag_min) + ".." + to_string(diag_max) + " (control, the same launch at 0 rad: " +
+    to_string(flat_min) + ".." + to_string(flat_max) + ")");
+  if !(near(diag_min, 0.4, 1.0e-6) && near(diag_max, 0.4, 1.0e-6)) { fails += 1; }
+
+  // A body that starts INSIDE the wall: its centre on the wall's centre line, 0.45 past the face, no
+  // velocity. There is no crossing for a sweep to find, so this is a question about the resting solver
+  // alone: it must push the body out of the wall and hold it out.
+  var wov = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut wov, 1.0 / 60.0);
+  physics::set_iterations(&mut wov, 10, 4);
+  physics::add_static_box(&mut wov, 8.5, 0.0, 0.1, 40.0);
+  let ovb = physics::add_circle(&mut wov, 8.5, 0.0, 0.4, 1.0);
+  physics::step(&mut wov, 1.0 / 60.0);
+  let ov1 = 8.45 - physics::x(&wov, ovb);
+  var q6: int64 = 0;
+  while q6 < 59 {
+    physics::step(&mut wov, 1.0 / 60.0);
+    q6 += 1;
+  }
+  let ov60 = 8.45 - physics::x(&wov, ovb);
+  // Which face it comes out of is not the claim, so the verdict is the distance from the face it is
+  // actually on: the near one if it was pushed back, the far one if it was pushed through.
+  let ov_out = if ov60 > 0.0 { ov60 } else { physics::x(&wov, ovb) - 8.55 };
+  print((if near(ov_out, 0.4, 0.01) { "PASS " } else { "FAIL " }) +
+    "a body that starts 0.05 inside the wall's centre line is pushed out and stays out: distance from the " +
+    "near face " + to_string(ov1) + " after one step and " + to_string(ov60) + " after 60, which is " +
+    to_string(ov_out) + " from the face it came out of, where the radius is 0.4");
+  if !(near(ov_out, 0.4, 0.01)) { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
