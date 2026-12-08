@@ -155,3 +155,75 @@ tests.push({
       `the crate kept its place on the lift: ${gapA.toFixed(1)} px above it, then ${gapB.toFixed(1)} px, while the lift moved ${dl.toFixed(1)} px and the crate ${dc.toFixed(1)} px (page animation frames ${fps.toFixed(1)}/s)`);
   },
 });
+
+// ---- the character: the step and the one-way platform ----
+//
+// The player is a query-based character drawn as a solid green box. Both claims are read off the
+// canvas. A marker colour is only a marker if it is unique: each measurement counts the pixels that
+// match its predicate and fails if the count is not the expected ink, so a future prop sharing the
+// colour fails loudly instead of blending into the centroid.
+const isHero = (r, g, b) => r < 60 && g > 200 && b < 90;
+
+const marker = (img, pred, name, lo, hi) => {
+  let n = 0, sx = 0, sy = 0;
+  for (let i = 0; i < img.data.length; i += 4) {
+    const r = img.data[i], g = img.data[i + 1], b = img.data[i + 2], a = img.data[i + 3];
+    if (a <= 8 || !pred(r, g, b)) continue;
+    const p = i / 4; n++; sx += p % img.width; sy += Math.floor(p / img.width);
+  }
+  assert.ok(n >= lo && n <= hi,
+    `the ${name} marker is unique and the expected size: ${n} px, expected ${lo}..${hi} (a colour that is not unique is not a marker)`);
+  return { n, x: sx / n, y: sy / n };
+};
+
+const key = (type, code) => `(() => {
+  const o = { code: ${JSON.stringify(code)}, key: ${JSON.stringify(code)}, bubbles: true, cancelable: true };
+  window.dispatchEvent(new KeyboardEvent(${JSON.stringify(type)}, o));
+  document.dispatchEvent(new KeyboardEvent(${JSON.stringify(type)}, o));
+  return true; })()`;
+const key2 = (type, code, ch) => `(() => {
+  const o = { code: ${JSON.stringify(code)}, key: ${JSON.stringify(ch)}, bubbles: true, cancelable: true };
+  window.dispatchEvent(new KeyboardEvent(${JSON.stringify(type)}, o));
+  document.dispatchEvent(new KeyboardEvent(${JSON.stringify(type)}, o));
+  return true; })()`;
+
+const heroAt = async (page) => marker(await page.screenshot({ selector: SEL }), isHero, 'character', 800, 1600);
+
+tests.push({
+  name: 'the one-way platform is passed from below and landed on from above',
+  async fn({ page, build, shot }) {
+    await page.goto(build('examples/game/physics_play.ruu', BUILD));
+    await page.waitFor(`document.querySelector(${JSON.stringify(SEL)})`);
+    await new Promise((r) => setTimeout(r, 700));
+    const start = await heroAt(page);
+    await page.ev(key('keydown', 'ArrowRight'));
+    let under = null, last = start;
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 120));
+      last = await heroAt(page);
+      if (last.x > 360) { under = last; break; }
+    }
+    await page.ev(key('keyup', 'ArrowRight'));
+    assert.ok(under, `the character walked right under the platform: x ${start.x.toFixed(1)} -> ${last.x.toFixed(1)}`);
+    await page.ev(key2('keydown', 'Space', ' '));
+    await new Promise((r) => setTimeout(r, 120));
+    await page.ev(key2('keyup', 'Space', ' '));
+    let onTop = null, now = under;
+    for (let i = 0; i < 40; i++) {
+      await new Promise((r) => setTimeout(r, 120));
+      now = await heroAt(page);
+      if (now.y < under.y - 20) { onTop = now; break; }
+    }
+    assert.ok(onTop, `the character rose above where it jumped from: y ${under.y.toFixed(1)} -> ${now.y.toFixed(1)} (the platform's top face is 48 px above the floor)`);
+    // wait for it to settle: two consecutive samples within 2 px of each other
+    let settled = now, prev = now;
+    for (let i = 0; i < 30; i++) {
+      await new Promise((r) => setTimeout(r, 150));
+      prev = settled;
+      settled = await heroAt(page);
+      if (Math.abs(settled.y - prev.y) < 2) break;
+    }
+    await shot(await page.screenshot({ selector: SEL }), 'one-way-landed');
+    assert.ok(settled.y < under.y - 20, `the character settled above where it jumped from, on the platform: ${under.y.toFixed(1)} -> ${settled.y.toFixed(1)} (a character standing on the platform's top face sits at 391)`);
+  },
+});
