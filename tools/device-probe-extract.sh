@@ -61,7 +61,10 @@ tap_extract_x=$((W * 64 / 100))
 tap_extract_y=$((H - 182))
 echo "== extraction: row of $pkg_row, checkbox tap ($tap_check_x,$row_y), extract tap ($tap_extract_x,$tap_extract_y)"
 
-"$ADB" shell ls -l "$DL" > "$OUT/downloads-before.txt" 2>/dev/null </dev/null || true
+# Files anywhere under Downloads: the app saves through MediaStore into Download/Ruu, so a listing of
+# the top directory alone misses the file it just wrote.
+list_files() { "$ADB" shell find "$DL" -type f 2>/dev/null </dev/null | tr -d '\r' | sort; }
+list_files > "$OUT/downloads-before.txt"
 shot extract-1-before.png
 
 # What the package's own APK weighs, from the device, so the saved file has something to be checked
@@ -87,9 +90,8 @@ while [ "$i" -lt 20 ]; do
   if printf '%s' "${focus:-}" | grep -qi 'documentsui\|DocumentsActivity'; then
     state="dialog"; break
   fi
-  "$ADB" shell ls -l "$DL" > "$OUT/downloads-after.txt" 2>/dev/null </dev/null || true
-  new_file=$(comm -13 <(awk '/^-/ {print $NF}' "$OUT/downloads-before.txt" 2>/dev/null | sort) \
-                      <(awk '/^-/ {print $NF}' "$OUT/downloads-after.txt" 2>/dev/null | sort) | head -1)
+  list_files > "$OUT/downloads-after.txt"
+  new_file=$(comm -13 "$OUT/downloads-before.txt" "$OUT/downloads-after.txt" | head -1)
   if [ -n "${new_file:-}" ]; then state="saved"; break; fi
   i=$((i + 1))
 done
@@ -109,9 +111,8 @@ if [ "$state" = "dialog" ]; then
       sleep 3
     fi
   fi
-  "$ADB" shell ls -l "$DL" > "$OUT/downloads-after.txt" 2>/dev/null </dev/null || true
-  new_file=$(comm -13 <(awk '/^-/ {print $NF}' "$OUT/downloads-before.txt" 2>/dev/null | sort) \
-                      <(awk '/^-/ {print $NF}' "$OUT/downloads-after.txt" 2>/dev/null | sort) | head -1)
+  list_files > "$OUT/downloads-after.txt"
+  new_file=$(comm -13 "$OUT/downloads-before.txt" "$OUT/downloads-after.txt" | head -1)
 fi
 
 shot extract-4-after.png
@@ -121,11 +122,11 @@ if [ -z "${new_file:-}" ]; then
   if [ "$state" = "dialog" ]; then
     die EXTRACTED-WITH-DIALOG "the app opened a system file picker for the save (extract-3-dialog.png); no file appeared in $DL within the wait, so the save was not completed by this script"
   fi
-  die FAILED "no new file appeared in $DL within 20s of pressing the extract button on the row for $pkg_row (extract-1-before.png, extract-2-selected.png, extract-4-after.png, downloads-before.txt, downloads-after.txt)"
+  die FAILED "no new file appeared anywhere under $DL within 20s of pressing the extract button on the row for $pkg_row (extract-1-before.png, extract-2-selected.png, extract-4-after.png, downloads-before.txt, downloads-after.txt)"
 fi
 
-saved_bytes=$("$ADB" shell stat -c %s "$DL/$new_file" 2>/dev/null </dev/null | tr -d '\r' | head -1)
-"$ADB" pull "$DL/$new_file" "$OUT/extracted.apk" >/dev/null 2>&1 </dev/null || true
+saved_bytes=$("$ADB" shell stat -c %s "$new_file" 2>/dev/null </dev/null | tr -d '\r' | head -1)
+"$ADB" pull "$new_file" "$OUT/extracted.apk" >/dev/null 2>&1 </dev/null || true
 pulled_bytes=""
 [ -s "$OUT/extracted.apk" ] && pulled_bytes=$(stat -c %s "$OUT/extracted.apk" 2>/dev/null || echo "")
 
