@@ -3329,3 +3329,99 @@ pub fn is_sensor(w: &World, id: int64) -> bool {
   if !valid(w, id) { return false; }
   return w.bodies[id as uint64].sensor;
 }
+
+// An axis-aligned box against one shape: a clamp for a circle, a separating-axis test for a polygon.
+// The axes are the box's own two and the polygon's edge normals, which is enough for two convex
+// shapes, and the box's projection onto a normal is centre +/- the extent along it.
+fn aabb_hits_shape(w: &World, id: int64, minx: float64, miny: float64, maxx: float64, maxy: float64) -> bool {
+  let sh = w.shapes[w.bodies[id as uint64].shape as uint64];
+  if sh.kind == 0 {
+    let cx = w.bodies[id as uint64].x;
+    let cy = w.bodies[id as uint64].y;
+    var qx = cx;
+    var qy = cy;
+    if qx < minx { qx = minx; }
+    if qx > maxx { qx = maxx; }
+    if qy < miny { qy = miny; }
+    if qy > maxy { qy = maxy; }
+    let dx = cx - qx;
+    let dy = cy - qy;
+    return dx * dx + dy * dy <= sh.radius * sh.radius;
+  }
+  // The box's axes first: a polygon entirely left, right, above or below cannot overlap.
+  var pmin = 1.0e300;
+  var pmax = -1.0e300;
+  var k: int64 = 0;
+  while k < sh.count {
+    let vx = vertex_x(w, id, k);
+    if vx < pmin { pmin = vx; }
+    if vx > pmax { pmax = vx; }
+    k += 1;
+  }
+  if pmax < minx || pmin > maxx { return false; }
+  pmin = 1.0e300;
+  pmax = -1.0e300;
+  k = 0;
+  while k < sh.count {
+    let vy = vertex_y(w, id, k);
+    if vy < pmin { pmin = vy; }
+    if vy > pmax { pmax = vy; }
+    k += 1;
+  }
+  if pmax < miny || pmin > maxy { return false; }
+  // Then the polygon's own normals, with the box's corners projected onto each.
+  let bcx = (minx + maxx) * 0.5;
+  let bcy = (miny + maxy) * 0.5;
+  let bhx = (maxx - minx) * 0.5;
+  let bhy = (maxy - miny) * 0.5;
+  // The stored normals are in the body's own frame, so each one is rotated into the world before it
+  // can separate two world-space shapes. Using them unrotated is how a 45-degree box passes a test
+  // it should fail.
+  let angle = w.bodies[id as uint64].angle;
+  let ca = fmath::cos(angle);
+  let sa = fmath::sin(angle);
+  k = 0;
+  while k < sh.count {
+    let lnx = sh.nx[k as uint64];
+    let lny = sh.ny[k as uint64];
+    let nx = ca * lnx - sa * lny;
+    let ny = sa * lnx + ca * lny;
+    let bproj = nx * bcx + ny * bcy;
+    let bext = glmath::abs(nx) * bhx + glmath::abs(ny) * bhy;
+    var lo = 1.0e300;
+    var hi = -1.0e300;
+    var j: int64 = 0;
+    while j < sh.count {
+      let d = nx * vertex_x(w, id, j) + ny * vertex_y(w, id, j);
+      if d < lo { lo = d; }
+      if d > hi { hi = d; }
+      j += 1;
+    }
+    if bproj + bext < lo || bproj - bext > hi { return false; }
+    k += 1;
+  }
+  return true;
+}
+
+// Every body whose shape overlaps an axis-aligned box, lowest id first: the query a tile map or a
+// room query asks. `overlaps_aabb_except` skips one body, like the other queries.
+pub fn overlaps_aabb(w: &World, minx: float64, miny: float64, maxx: float64, maxy: float64) -> Vec<int64> {
+  return overlaps_aabb_except(w, minx, miny, maxx, maxy, -1);
+}
+
+pub fn overlaps_aabb_except(w: &World, minx: float64, miny: float64, maxx: float64, maxy: float64, skip: int64) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  if !fin(minx) || !fin(miny) || !fin(maxx) || !fin(maxy) || minx > maxx || miny > maxy { return out; }
+  var i: int64 = 0;
+  let nb = w.bodies.len() as int64;
+  while i < nb {
+    if i != skip && w.bodies[i as uint64].alive {
+      if maxx >= w.bodies[i as uint64].min_x && minx <= w.bodies[i as uint64].max_x &&
+         maxy >= w.bodies[i as uint64].min_y && miny <= w.bodies[i as uint64].max_y {
+        if aabb_hits_shape(w, i, minx, miny, maxx, maxy) { out.push(i); }
+      }
+    }
+    i += 1;
+  }
+  return out;
+}

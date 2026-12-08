@@ -2,8 +2,8 @@
 // Ray checks: a ray at a wall, a ray through a gap, a circle, nearest-wins, a ray too short to
 // reach, a ray starting inside a shape, a rotated box, a query that changes nothing, refused
 // input, a filtered ray that skips the body casting it, a point query with its skip, and a
-// circle query with its skip, and a sensor body that is walked through. Every line prints PASS or FAIL with the numbers behind it; the node test asserts FAILS 0.
-// Measured on the release tree (v1.0.1, a3e278b): 19 PASS, 0 FAIL, FAILS 0, and the output is
+// circle query with its skip, a sensor body that is walked through, and a box query. Every line prints PASS or FAIL with the numbers behind it; the node test asserts FAILS 0.
+// Measured on the release tree (v1.0.1, a3e278b): 20 PASS, 0 FAIL, FAILS 0, and the output is
 // byte for byte the same on the interpreter, js, llvm and wasm.
 import physics;
 import glmath;
@@ -270,6 +270,25 @@ fn main() {
     " seen " + to_string(seen15.len()) + " | solid walker x " + to_string(px16) + " contacts " +
     to_string(physics::contact_points(&w16)) + " (gate " + to_string(gate15) + " solid " +
     to_string(solid16) + ")");
+
+  // 18. A box query: a rectangle over a box and a circle, one that just misses both, and a skip.
+  // Box 2x2 at (0,5) spans -1..1; circle radius 1 at (20,5) spans 19..21; the rotated box at
+  // (40,5) reaches 1.414 along the axes.
+  var w17 = physics::new(0.0, 0.0);
+  let box17 = physics::add_box(&mut w17, 0.0, 5.0, 2.0, 2.0, 1.0);
+  let cir17 = physics::add_circle(&mut w17, 20.0, 5.0, 1.0, 1.0);
+  let rot17 = physics::add_box_rot(&mut w17, 40.0, 5.0, 2.0, 2.0, 0.7853981633974483, 1.0);
+  let two17 = physics::overlaps_aabb(&w17, -0.5, 4.0, 20.5, 6.0);
+  let miss17 = physics::overlaps_aabb(&w17, 5.0, 20.0, 15.0, 30.0);
+  let corner17 = physics::overlaps_aabb(&w17, 41.2, 6.2, 41.6, 6.6);
+  let skip17 = physics::overlaps_aabb_except(&w17, -0.5, 4.0, 20.5, 6.0, box17);
+  fails += check("a box query finds what it overlaps, including a rotated corner",
+    two17.len() == 2 && two17[0] == box17 && two17[1] == cir17 &&
+    miss17.len() == 0 && corner17.len() == 0 &&
+    skip17.len() == 1 && skip17[0] == cir17,
+    "two " + to_string(two17.len()) + " miss " + to_string(miss17.len()) + " corner " +
+    to_string(corner17.len()) + " skip " + to_string(skip17.len()) + " (box " + to_string(box17) +
+    " circle " + to_string(cir17) + " rot " + to_string(rot17) + ")");
 
   print("FAILS " + to_string(fails));
 }
