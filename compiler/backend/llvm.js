@@ -715,6 +715,13 @@ function closureEscapes(name, stmts, tail) {
     seen.add(n);
     if (Array.isArray(n)) { for (const x of n) if (walk(x)) return true; return false; }
     if (n.type === 'Return' && isP(n.expr)) return true;
+    // A closure stored into a struct literal leaves this frame the same way a returned one does: the
+    // struct holds the environment, and the field walk frees it. Without this the closure is recorded
+    // as neither escaping nor frame-owned, so the environment is freed with no cell count and the
+    // cells it captured - a Vec's header and buffer - are never released.
+    if (n.type === 'StructLit') {
+      for (const f of n.fields ?? []) if (isP(f.value)) return true;
+    }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
       if (typeof v === 'string') continue;
