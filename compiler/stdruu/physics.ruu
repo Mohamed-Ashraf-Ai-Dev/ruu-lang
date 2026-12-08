@@ -3576,3 +3576,38 @@ pub fn move_circle(w: &World, cx: float64, cy: float64, r: float64, dx: float64,
   }
   return MoveResult { x: px, y: py, nx: nx, ny: ny, body: body, hits: hits };
 }
+
+// Which ids are new in this frame's list and which are gone: what a game asks when a pickup is
+// collected, a checkpoint is reached or a door opens, and what it otherwise writes by keeping last
+// frame's overlap list and diffing it by hand. Both inputs are whatever `overlaps_*` returned; the
+// order of the result follows the order of the input it comes from, so the queries' ascending order
+// carries through. The scan is n x m comparisons, which is what makes it safe to hand it an unsorted
+// list: a sensor list is a handful of ids, not a thousand.
+pub fn entered(prev: &Vec<int64>, now: &Vec<int64>) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  var i: uint64 = 0;
+  while i < now.len() {
+    if !has_id(prev, now[i]) { out.push(now[i]); }
+    i += 1;
+  }
+  return out;
+}
+
+pub fn exited(prev: &Vec<int64>, now: &Vec<int64>) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  var i: uint64 = 0;
+  while i < prev.len() {
+    if !has_id(now, prev[i]) { out.push(prev[i]); }
+    i += 1;
+  }
+  return out;
+}
+
+fn has_id(v: &Vec<int64>, id: int64) -> bool {
+  var i: uint64 = 0;
+  while i < v.len() {
+    if v[i] == id { return true; }
+    i += 1;
+  }
+  return false;
+}
