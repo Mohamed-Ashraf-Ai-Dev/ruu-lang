@@ -100,6 +100,12 @@ pub fn new_canvas(w: int32, h: int32) -> Canvas {
   return Canvas { w: w, h: h, cx0: 0, cy0: 0, cx1: w, cy1: h };
 }
 
+// A canvas that is geometry only: a full clip and no framebuffer behind it. For code that needs the
+// canvas coordinate system without drawing anything (rasterising a path into a coverage mask).
+pub fn surface_probe(w: int32, h: int32) -> Canvas {
+  return Canvas { w: w, h: h, cx0: 0, cy0: 0, cx1: w, cy1: h };
+}
+
 // The pixel at (x, y); 0 outside the canvas.
 pub fn px_get(c: &Canvas, x: int32, y: int32) -> uint32 {
   if x < 0 || y < 0 || x >= c.w || y >= c.h { return 0; }
