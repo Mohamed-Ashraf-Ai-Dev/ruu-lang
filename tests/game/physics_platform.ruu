@@ -5,7 +5,9 @@
 // move is longer than the wall is thick stops at the wall instead of tunnelling through it, and a
 // diagonal run into a corner slides along both faces and prints where it ends up.
 // Measured on the release tree (v1.0.1, a3e278b): 8 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
-// interpreter, js, llvm and wasm.
+// interpreter, js, llvm and wasm. On the physics lane (a3e278b plus the raycast and character work):
+// 22 PASS, 0 FAIL, FAILS 0, identical output on all four, sha 8ce04308c24580cf.
+import fmath;
 import physics;
 
 struct Char {
@@ -66,6 +68,8 @@ fn yn(b: bool) -> string {
   if b { return "yes"; }
   return "no";
 }
+
+fn sqrtf(v: float64) -> float64 { return fmath::sqrt(v); }
 
 fn near(a: float64, b: float64, tol: float64) -> bool {
   return if a > b { a - b <= tol } else { b - a <= tol };
@@ -584,6 +588,58 @@ fn main() {
   print((if near(cy2, 7.0, 1.0e-3) && cx2 < 10.0 { "PASS " } else { "FAIL " }) +
     "the control: with no step up the same disc stops at the kerb x " + to_string(cx2) + " y " + to_string(cy2));
   if !(near(cy2, 7.0, 1.0e-3) && cx2 < 10.0) { fails += 1; }
+
+  // (u) A revolute joint holds a bar to a pivot. A static post 10 x 10 at (0, 0) and a bar 8 x 40 at
+  // (0, 30), hinged at the pivot (0, 0) - the bar's top end. After 180 frames the bar still hangs with
+  // its centre 30.0 from the pivot. The control is the same bar with no joint: it falls, and its
+  // distance from the pivot passes 1300. A joint that never constrained anything would pass the first
+  // only if the bar never moved at all, which the control rules out.
+  var wj = physics::new(0.0, 300.0);
+  let post = physics::add_static_box(&mut wj, 0.0, 0.0, 10.0, 10.0);
+  let arm = physics::add_box(&mut wj, 0.0, 30.0, 8.0, 40.0, 1.0);
+  let rj = physics::add_revolute_joint(&mut wj, post, arm, 0.0, 0.0);
+  var jf: int64 = 0;
+  while jf < 180 { physics::step(&mut wj, 1.0 / 60.0); jf += 1; }
+  let hx = physics::x(&wj, arm);
+  let hy = physics::y(&wj, arm);
+  let hold = sqrtf(hx * hx + hy * hy);
+  var wjn = physics::new(0.0, 300.0);
+  physics::add_static_box(&mut wjn, 0.0, 0.0, 10.0, 10.0);
+  let arm_n = physics::add_box(&mut wjn, 0.0, 30.0, 8.0, 40.0, 1.0);
+  jf = 0;
+  while jf < 180 { physics::step(&mut wjn, 1.0 / 60.0); jf += 1; }
+  let nx2 = physics::x(&wjn, arm_n);
+  let ny2 = physics::y(&wjn, arm_n);
+  let fell = sqrtf(nx2 * nx2 + ny2 * ny2);
+  print((if rj >= 0 && near(hold, 30.0, 0.01) && fell > 1300.0 { "PASS " } else { "FAIL " }) +
+    "a revolute joint holds a bar at its pivot distance " + to_string(hold) +
+    " control with no joint " + to_string(fell));
+  if !(rj >= 0 && near(hold, 30.0, 0.01) && fell > 1300.0) { fails += 1; }
+
+  // (v) A distance joint holds two bodies 46 apart. A static hook circle R 4 at (0, 0) and a link
+  // circle R 10 at (0, 46), joined at length 46. After 180 frames the link is still 46.0 from the hook.
+  // The control drops the link with no joint and it passes 1300 from the hook.
+  var wd = physics::new(0.0, 300.0);
+  let hook = physics::add_static_circle(&mut wd, 0.0, 0.0, 4.0);
+  let link = physics::add_circle(&mut wd, 0.0, 46.0, 10.0, 1.0);
+  let dj = physics::add_distance_joint(&mut wd, hook, link, 0.0, 0.0, 0.0, 46.0, 46.0);
+  jf = 0;
+  while jf < 180 { physics::step(&mut wd, 1.0 / 60.0); jf += 1; }
+  let lx = physics::x(&wd, link);
+  let ly = physics::y(&wd, link);
+  let kept = sqrtf(lx * lx + ly * ly);
+  var wdn = physics::new(0.0, 300.0);
+  physics::add_static_circle(&mut wdn, 0.0, 0.0, 4.0);
+  let link_n = physics::add_circle(&mut wdn, 0.0, 46.0, 10.0, 1.0);
+  jf = 0;
+  while jf < 180 { physics::step(&mut wdn, 1.0 / 60.0); jf += 1; }
+  let nlx = physics::x(&wdn, link_n);
+  let nly = physics::y(&wdn, link_n);
+  let dropped = sqrtf(nlx * nlx + nly * nly);
+  print((if dj >= 0 && near(kept, 46.0, 0.01) && dropped > 1300.0 { "PASS " } else { "FAIL " }) +
+    "a distance joint holds two bodies at its length " + to_string(kept) +
+    " control with no joint " + to_string(dropped));
+  if !(dj >= 0 && near(kept, 46.0, 0.01) && dropped > 1300.0) { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
