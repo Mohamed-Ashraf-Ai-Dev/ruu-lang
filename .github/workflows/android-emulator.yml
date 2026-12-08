@@ -132,6 +132,12 @@ jobs:
             --package=dev.ruu.image --name="RuuImage" --type=debug-apk --out=out
           node bin/ruu.js build android examples/android-sound/main.ruu \
             --package=dev.ruu.snd0 --name="RuuSound" --type=debug-apk --out=out
+          # The Arabic example the shaping stage measures. Its ruu.json sits beside main.ruu
+          # (package dev.ruu.arabic, modules ../../engine/gpu), so the build takes no package
+          # flags: the manifest is the file next to the program. Without this build the arabic
+          # stage fails in apk_or_fail with "no APK for the arabic stage" before a single shaping
+          # assertion runs, which would be a red that says nothing about Arabic.
+          node bin/ruu.js build android examples/android-arabic/main.ruu --out=out
           ls -l out out/nogate
           sha256sum out/*.apk out/nogate/*.apk
 
