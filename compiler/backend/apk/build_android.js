@@ -130,6 +130,16 @@ export const CHANNEL_NEEDS = {
   sms_inbox: {
     permissions: ['android.permission.READ_SMS'],
   },
+  call_watch: {
+    // Two permissions for one feature, and they answer different questions. READ_PHONE_STATE is
+    // what makes PhoneStateListener fire at all: for an app targeting API 31+, listen() throws
+    // SecurityException without it. READ_CALL_LOG is what puts the calling number in the callback -
+    // the platform's own documentation for onCallStateChanged says an app without it "will be
+    // passed an empty string". So an app with only the first knows the phone is ringing and not who
+    // is calling, which is exactly the question the app that asked for this exists to answer; a
+    // build that declared only the first would look finished and never work.
+    permissions: ['android.permission.READ_PHONE_STATE', 'android.permission.READ_CALL_LOG'],
+  },
   share_seq: {
     // No permission: the filter is the declaration. A share arrives through an intent-filter on the
     // activity, and the activity also needs launchMode singleTop so a share that arrives while the
