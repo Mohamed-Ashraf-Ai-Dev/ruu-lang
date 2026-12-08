@@ -15,6 +15,12 @@ extern "C" fn ruu_gfx_fb_blend_span(x: int64, y: int64, len: int64, v: int64);
 //
 //   import gfx;           (this file next to yours)
 //
+// To draw an image on this canvas: the `img::` surface in std/image.js - img::decode for PNG/JPEG
+// bytes, img::from_rgba for RGBA8 pixels a program already has, then img::blit(h, dx, dy, dw, dh)
+// to draw it scaled and alpha blended into this framebuffer. It is a separate module because it
+// is native (vendored stb_image) where this file is plain Ruu, so it is not part of the names
+// below; a reader looking here for an image path should start there.
+//
 // Pixels are uint32 0xRRGGBBAA. Coordinates are int32 pixels, (0, 0) is the top left. The
 // canvas is opaque: alpha only controls how a shape blends over what is already there.
 //

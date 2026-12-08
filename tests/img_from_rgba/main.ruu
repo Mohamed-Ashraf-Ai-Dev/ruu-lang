@@ -1,0 +1,96 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Host proof for img::from_rgba: pixels a program already has, drawn by img::blit - the same call,
+// the same row blend and the same scaling a decoded PNG takes. The picture is four rows of four
+// RGBA8 pixels with known values, and it deliberately carries one half-alpha pixel and one fully
+// transparent pixel, so the run covers the opaque copy, the alpha blend, and a pixel that has to
+// leave the destination alone.
+//
+// Needs the framebuffer seam: link fb/shim_env.c (tests/_shim.js builds it). Prints one line per
+// check, `PASS name -> value` or `FAIL name -> value want value`, then `pass=N fail=M`.
+import gfx;
+
+// 64 bytes: 4x4 RGBA8, row-major, top-down, no padding - the layout app_icon_rgba writes and the
+// layout img::from_rgba reads. base64 because the language has no byte-string literal, and
+// binary::base64_decode answers a `bytes`, which is exactly what from_rgba takes.
+const PICTURE: string = "/wAA/wD/AP8AAP///////4BAIIAAAAAAECAw/0BQYP8RIjP/RFVm/3eImf+qu8z/AQID/wQFBv8HCAn/CgsM/w==";
+
+fn flag(b: bool) -> int64 {
+  if b { return 1; }
+  return 0;
+}
+
+fn check(name: string, got: int64, want: int64) -> int32 {
+  if got == want {
+    print("PASS " + name + " -> " + to_string(got));
+    return 0;
+  }
+  print("FAIL " + name + " -> " + to_string(got) + " want " + to_string(want));
+  return 1;
+}
+
+fn main() -> int32 {
+  var bad: int32 = 0;
+  var n: int32 = 0;
+  let bg = gfx::rgb(24, 28, 40);
+  var c = gfx::new_canvas(32, 32);
+  gfx::clear(&mut c, bg);
+
+  var hd: int64 = 0;
+  match binary::base64_decode(PICTURE) {
+    Ok(b) => {
+      hd = img::from_rgba(b, 4, 4);
+      n += 1; bad += check("a 64-byte 4x4 picture makes a handle", flag(hd > 0), 1);
+      // The same bytes through a file: exactly the path app_icon_rgba's output takes.
+      match fs::write_bytes("px.rgba", b) {
+        Ok(_) => {
+          match fs::read_bytes("px.rgba") {
+            Ok(f) => {
+              let fh = img::from_rgba(f, 4, 4);
+              n += 1; bad += check("the file of pixels makes a handle", flag(fh > 0), 1);
+              n += 1; bad += check("the file handle has the same pixels", img::px(fh, 3, 3), img::px(hd, 3, 3));
+              img::free(fh);
+            }
+            Err(e) => { n += 1; bad += check("the file of pixels makes a handle", 0, 1); }
+          }
+        }
+        Err(e) => { n += 1; bad += check("the file of pixels makes a handle", 0, 1); }
+      }
+      // Shorter than w*h*4 is refused, not read past the end.
+      n += 1; bad += check("4x5 from 64 bytes is refused", img::from_rgba(b, 4, 5), 0);
+      // A bound the scaled blit relies on: it writes a row of dw pixels.
+      n += 1; bad += check("w=8193 is refused", img::from_rgba(b, 8193, 1), 0);
+      n += 1; bad += check("w=0 is refused", img::from_rgba(b, 0, 4), 0);
+      n += 1; bad += check("h=0 is refused", img::from_rgba(b, 4, 0), 0);
+    }
+    Err(e) => { n += 1; bad += check("the picture decodes", 0, 1); }
+  }
+
+  n += 1; bad += check("width", img::width(hd), 4);
+  n += 1; bad += check("height", img::height(hd), 4);
+  // Every source pixel, so a swapped channel or a shifted row is visible in the numbers rather
+  // than only in the canvas: the values are compared against the picture by the caller.
+  var i: int64 = 0;
+  while i < 16 {
+    print("px " + to_string(i) + " " + to_string(img::px(hd, i % 4, i / 4)));
+    i += 1;
+  }
+
+  // Scaled 2x at (10, 10): source (c, r) lands on dest columns 10+2c..11+2c, rows 10+2r..11+2r.
+  n += 1; bad += check("a scaled blit draws", img::blit(hd, 10, 10, 8, 8), 1);
+  print("outside " + to_string(gfx::px_get(&c, 9, 9) as int64));
+  print("tl " + to_string(gfx::px_get(&c, 10, 10) as int64));
+  print("tl_2x2 " + to_string(gfx::px_get(&c, 11, 11) as int64));
+  print("tr " + to_string(gfx::px_get(&c, 17, 10) as int64));
+  print("half " + to_string(gfx::px_get(&c, 10, 12) as int64));
+  print("transparent " + to_string(gfx::px_get(&c, 12, 12) as int64));
+  print("bg " + to_string(bg as int64));
+
+  // A freed handle is not a handle: the blit refuses it rather than drawing whatever the allocator
+  // handed out next.
+  img::free(hd);
+  n += 1; bad += check("a freed handle does not draw", img::blit(hd, 0, 0, 4, 4), 0);
+  n += 1; bad += check("a freed handle has no width", img::width(hd), 0);
+
+  print("pass=" + to_string(n - bad) + " fail=" + to_string(bad));
+  return bad;
+}

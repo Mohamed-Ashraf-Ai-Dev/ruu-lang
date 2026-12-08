@@ -308,6 +308,7 @@ export const SIGNATURES = {
   'img::blit': { params: ['int64', 'int64', 'int64', 'int64', 'int64'], ret: 'int64' },
   'img::blit_rect': { params: ['&Vec<uint32>', 'int64', 'int64', 'int64', 'int64', 'int64', 'int64', 'int64'], ret: 'int64' },
   'img::blit_rect_scaled': { params: ['&Vec<uint32>', 'int64', 'int64', 'int64', 'int64', 'int64', 'int64', 'int64', 'int64', 'int64', 'int64'], ret: 'int64' },
+  'img::from_rgba': { params: ['bytes', 'int64', 'int64'], ret: 'int64' },
   'img::free': { params: ['int64'], ret: 'int64' },
   'text::font_load': { params: ['bytes'], ret: 'int64' },
   'text::font_free': { params: ['int64'], ret: 'int64' },

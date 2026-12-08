@@ -45,7 +45,8 @@ test('MODULES lists every module file and each one registers functions', () => {
   // float 21, path 9, rand 6. net::http_get_ms, net::http_post_ms and net::https_get_ms took it to
   // 368; the doc's tally says net 17. http:: is a plain-Ruu module (compiler/stdruu/http.ruu), so
   // it adds no native; its one native, net::_fetch_raw, is internal and counted apart above.
-  assert.equal(names.length, 368, `expected the 368 documented functions, got ${names.length}`);
+  // img::from_rgba took it to 369; the doc's tally says img 9.
+  assert.equal(names.length, 369, `expected the 369 documented functions, got ${names.length}`);
   for (const prefix of ['core::', 'collections::', 'math::', 'string::', 'io::', 'fs::', 'time::', 'json::', 'binary::', 'testing::', 'img::', 'text::', 'sql::', 'process::', 'ffi::', 'float::', 'path::', 'rand::']) {
     assert.ok(names.some((n) => n.startsWith(prefix)), `no functions registered for ${prefix}`);
   }

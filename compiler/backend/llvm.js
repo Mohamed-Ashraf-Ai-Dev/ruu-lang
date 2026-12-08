@@ -1790,6 +1790,7 @@ const STD_NATIVES = {
   'net::ws_recv_text': { c: 'ruu_std_net_ws_recv_text', args: ['i64'], ret: 'ptr' },
   'net::ws_close': { c: 'ruu_std_net_ws_close', args: ['i64'], ret: 'i64' },
   'img::decode': { c: 'ruu_std_img_decode', args: ['ptr'], ret: 'i64' },
+  'img::from_rgba': { c: 'ruu_std_img_from_rgba', args: ['ptr', 'i64', 'i64'], ret: 'i64' },
   'text::font_load': { c: 'ruu_std_text_font_load', args: ['ptr'], ret: 'i64' },
   'text::font_free': { c: 'ruu_std_text_font_free', args: ['i64'], ret: 'i64' },
   'text::font_glyphs': { c: 'rt_font_glyphs', args: ['i64'], ret: 'i64' },
@@ -17708,7 +17709,11 @@ int64_t ruu_std_net_ws_close(int64_t fdv) {
 unsigned char* stbi_load_from_memory(const unsigned char*, int, int*, int*, int*, int);
 void stbi_image_free(void*);
 #define RUU_IMG_MAX 64
-static struct { int w, h; unsigned char* px; } g_img[RUU_IMG_MAX];
+// One handle table for decoded images and for pixels a program brought itself (img::from_rgba).
+// stb says whether the pixels came from stbi_load_from_memory, because the two are released by
+// different allocators and img::free has to know which: mixing them is a heap corruption that
+// shows up somewhere else entirely.
+static struct { int w, h; int stb; unsigned char* px; } g_img[RUU_IMG_MAX];
 int64_t ruu_std_img_decode(const char* b) {
   int64_t n = crypto_len(b);
   if (n <= 0 || n > 64 * 1024 * 1024) return 0;
@@ -17716,10 +17721,33 @@ int64_t ruu_std_img_decode(const char* b) {
   unsigned char* px = stbi_load_from_memory((const unsigned char*)crypto_data(b), (int)n, &w, &h, &ch, 4);
   if (!px) return 0;
   for (int i = 1; i < RUU_IMG_MAX; i++) {
-    if (!g_img[i].px) { ruu_handles_arm(); g_img[i].px = px; g_img[i].w = w; g_img[i].h = h; return i; }
+    if (!g_img[i].px) { ruu_handles_arm(); g_img[i].px = px; g_img[i].w = w; g_img[i].h = h; g_img[i].stb = 1; return i; }
   }
   stbi_image_free(px);
   return 0;
+}
+// img::from_rgba(bytes, w, h): a handle for RGBA8 pixels the program already has - a file of raw
+// pixels, or app_icon_rgba's output - so the surface can be handed its pixels instead of the program
+// unpacking four bytes at a time in Ruu. The layout is the one decode produces and the row blend
+// reads: RGBA in memory, row-major, top-down, no padding, exactly w*h*4 bytes. Shorter input is
+// refused with 0 rather than read past the end, and w or h outside 1..8192 is refused for the same
+// reason img::blit refuses it: a scaled blit writes a row of dw pixels, and dw has a bound.
+// The pixels are copied, so the caller's bytes can be freed or reused straight away; img::free
+// releases the copy.
+int64_t ruu_std_img_from_rgba(const char* b, int64_t w, int64_t h) {
+  if (!b || w <= 0 || h <= 0 || w > 8192 || h > 8192) return 0;
+  if (w * h > 16 * 1024 * 1024) return 0; // 64 MB of pixels: the cap decode applies to its input
+  const int64_t n = w * h * 4;
+  if (crypto_len(b) < n) return 0;
+  int slot = 0;
+  for (int i = 1; i < RUU_IMG_MAX; i++) { if (!g_img[i].px) { slot = i; break; } }
+  if (!slot) return 0;
+  unsigned char* px = (unsigned char*)malloc((size_t)n);
+  if (!px) return 0;
+  __builtin_memcpy(px, crypto_data(b), (size_t)n);
+  ruu_handles_arm();
+  g_img[slot].px = px; g_img[slot].w = w; g_img[slot].h = h; g_img[slot].stb = 0;
+  return slot;
 }
 int64_t ruu_std_img_width(int64_t hd) { return (hd > 0 && hd < RUU_IMG_MAX && g_img[hd].px) ? g_img[hd].w : 0; }
 int64_t ruu_std_img_height(int64_t hd) { return (hd > 0 && hd < RUU_IMG_MAX && g_img[hd].px) ? g_img[hd].h : 0; }
@@ -17854,7 +17882,10 @@ int64_t ruu_std_img_blit_rect_scaled(const char* v, int64_t w, int64_t h, int64_
 }
 #endif // RUU_NO_FB
 int64_t ruu_std_img_free(int64_t hd) {
-  if (hd > 0 && hd < RUU_IMG_MAX && g_img[hd].px) { stbi_image_free(g_img[hd].px); g_img[hd].px = NULL; g_img[hd].w = g_img[hd].h = 0; }
+  if (hd > 0 && hd < RUU_IMG_MAX && g_img[hd].px) {
+    if (g_img[hd].stb) stbi_image_free(g_img[hd].px); else free(g_img[hd].px);
+    g_img[hd].px = NULL; g_img[hd].w = g_img[hd].h = 0; g_img[hd].stb = 0;
+  }
   return 0;
 }
 #endif // RUU_VENDOR_STB

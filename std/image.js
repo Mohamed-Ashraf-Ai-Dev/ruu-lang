@@ -15,6 +15,11 @@
 //   img::blit_rect_scaled(px, w, h, dw, dh, c0, r0, cols, rows, x, y) -> int64
 //                                 the same for a nearest-neighbour scaled draw, source column
 //                                 (c * w) / dw, the rule img::blit uses
+//   img::from_rgba(bytes, w, h) -> int64  a handle for RGBA8 pixels the program already has (a file
+//                                 of raw pixels, or app_icon_rgba's output): row-major, top-down, no
+//                                 padding, exactly w*h*4 bytes; 0 when the bytes are shorter than that
+//                                 or w/h are out of range. img::width/height/px/blit work on it, and
+//                                 img::free releases it. No decoding, so no stb_image needed for it.
 //   img::free(h) -> int64         releases the decoded pixels
 import { BadArg, safe } from './values.js';
 
@@ -28,5 +33,6 @@ export function register(reg) {
   reg.define('img::blit', 5, safe(native));
   reg.define('img::blit_rect', 8, safe(native));
   reg.define('img::blit_rect_scaled', 11, safe(native));
+  reg.define('img::from_rgba', 3, safe(native));
   reg.define('img::free', 1, safe(native));
 }

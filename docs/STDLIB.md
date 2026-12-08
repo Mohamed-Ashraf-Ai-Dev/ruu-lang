@@ -136,8 +136,8 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
-function. 368 functions in total across 21 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 19,
-img 8, io 7, json 23, math 41, net 17, os 5, path 9, process 2, rand 6, reflect 2, sql 24, string 45, testing 11,
+function. 369 functions in total across 21 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 19,
+img 9, io 7, json 23, math 41, net 17, os 5, path 9, process 2, rand 6, reflect 2, sql 24, string 45, testing 11,
 text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
 ### core
@@ -579,7 +579,11 @@ can collect failures and print a report. `require` raises a language-level trap,
 
 ### image
 
-`img::decode(bytes)` answers a handle above 0, or 0 when the bytes are not a PNG or JPEG;
+`img::from_rgba(bytes, w, h)` answers a handle for pixels a program already has - a file of raw
+pixels, or the output of `app_icon_rgba` - in the layout decode produces and the row blend reads:
+RGBA in memory, row-major, top-down, no padding, exactly `w*h*4` bytes; bytes shorter than that,
+or `w`/`h` outside 1..8192, are refused with 0 instead of read past the end. It decodes nothing,
+so it needs no image library. `img::decode(bytes)` answers a handle above 0, or 0 when the bytes are not a PNG or JPEG;
 `img::width(h)`, `img::height(h)` and `img::px(h, x, y)` (RGBA as `r<<24|g<<16|b<<8|a`, 0 outside
 the image) read it, `img::blit(h, dx, dy, dw, dh)` draws it into the gfx framebuffer at (dx, dy),
 scaled by nearest neighbour to dw x dh, with its alpha respected (1 when drawn, 0 for a bad handle or a
