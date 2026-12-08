@@ -6,7 +6,7 @@
 // diagonal run into a corner slides along both faces and prints where it ends up.
 // Measured on the release tree (v1.0.1, a3e278b): 8 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
 // interpreter, js, llvm and wasm. On the physics lane (a3e278b plus the raycast and character work):
-// 31 PASS, 0 FAIL, FAILS 0; the sha changes with the joint cases added.
+// 32 PASS, 0 FAIL, FAILS 0; the sha changes with the joint and tunnelling cases added.
 import fmath;
 import physics;
 
@@ -70,6 +70,20 @@ fn yn(b: bool) -> string {
 }
 
 fn sqrtf(v: float64) -> float64 { return fmath::sqrt(v); }
+
+// One step of a body launched at a 0.1-thick wall at x 8.45..8.55, returning where it ends up. Used by
+// (af) to find the speed at which the swept contact fails, if it does.
+fn tunnel_x(speed: float64, bullet: bool) -> float64 {
+  var w = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box(&mut w, 8.5, 0.0, 0.1, 20.0);
+  let b = physics::add_circle(&mut w, 4.0, 0.0, 0.4, 1.0);
+  if bullet { physics::set_bullet(&mut w, b, true); }
+  physics::set_velocity(&mut w, b, speed, 0.0);
+  physics::step(&mut w, 1.0 / 60.0);
+  return physics::x(&w, b);
+}
 
 fn near(a: float64, b: float64, tol: float64) -> bool {
   return if a > b { a - b <= tol } else { b - a <= tol };
@@ -918,6 +932,34 @@ fn main() {
     "a joint limit stops a driven joint at its upper bound: angle " + to_string(q3a) +
     " after 2 s of a 1.0 rad/s motor, limit 0.8 (unbounded, the same run reads 1.4301)");
   if !(fmath::abs(q3a - 0.8) <= 0.05) { fails += 1; }
+
+  // (af) The swept contact is unconditional, and set_bullet does nothing. A radius-0.4 circle is
+  // launched at a 0.1-thick wall from x 4 with one step at speeds from 1,000 to 8,192,000 units per
+  // second - at the top speed that is 136,533 units in one step, 341,000 times the body's diameter. It
+  // stops at x 8.05 every time, which is the wall's face at 8.45 less the 0.4 radius, and the flag
+  // changes none of it: the two columns are identical at all fourteen speeds. The second half is the
+  // point. set_bullet is a public function that validates its argument, stores the flag and is read
+  // nowhere in the module, so a developer who reaches for it because they are worried about tunnelling
+  // gets silence. The fixture records the no-op with numbers instead of leaving it to a comment.
+  var q4s = 1000.0;
+  var q4min = 100000000.0;
+  var q4max = -100000000.0;
+  var q4diff: int64 = 0;
+  var q4n: int64 = 0;
+  while q4s <= 8192000.0 {
+    let q4plain = tunnel_x(q4s, false);
+    let q4bullet = tunnel_x(q4s, true);
+    if q4plain < q4min { q4min = q4plain; }
+    if q4plain > q4max { q4max = q4plain; }
+    if !(fmath::abs(q4bullet - q4plain) < 0.0000001) { q4diff += 1; }
+    q4n += 1;
+    q4s = q4s * 2.0;
+  }
+  print((if fmath::abs(q4max - 8.05) < 0.0000001 && fmath::abs(q4min - 8.05) < 0.0000001 && q4diff == 0 { "PASS " } else { "FAIL " }) +
+    "the swept contact stops a body at a 0.1-thick wall at every speed tested and set_bullet changes nothing: " +
+    to_string(q4n) + " speeds from 1000 to 8192000 units/s, plain x " + to_string(q4min) + ".." + to_string(q4max) +
+    " (wall face 8.45 less radius 0.4), " + to_string(q4diff) + " speeds where the flag changed the answer");
+  if !(fmath::abs(q4max - 8.05) < 0.0000001 && fmath::abs(q4min - 8.05) < 0.0000001 && q4diff == 0) { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
