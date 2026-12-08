@@ -160,6 +160,7 @@ A deep link is written in `onCreate` before the program starts, so a program tha
 | `share_file(path, name, mime)` | saves it, then shares that uri (the app's own file never leaves its directory) | same as `save_file` |
 | `record_start(path, max_ms)` / `record_stop()` | AAC `.m4a` recording; stop returns the byte count. A relative path is in the app's own files directory, so `rec.m4a` and `files/rec.m4a` both mean that directory, and an absolute path is used as given | `channel::rec perm_denied`, `busy`, `not_recording`, `bad_path` |
 | `app_icon(pkg, dest) -> Result<Icon>` | writes that app's launcher icon as a 128x128 PNG into the app's own files directory and returns `path`, `w`, `h`, `bytes`. One PNG per package is cached under `files/icons/`, bounded to 96 files and 4 MB; `dest` `""` takes the cached path itself. The reply is `ok <path> <w> <h> <bytes>`, read from the right because a path may contain spaces | `channel::app_icon no_package`, `no_icon`, `bad_payload` |
+| `apps_list() -> Result<Apps>` | every installed package in one call: `pkg`, `label`, `source_dir` (the APK path), `bytes`, `version_name`, `version_code`, `target_sdk`, `first_install_ms`, `system`. Rows land in `files/apps.txt` (one line each, escaped), the reply carries `n=<rows> total=<total>`, and `rows < total` is the only signal that the list was cut (4096 rows or 4 MB) | `channel::apps_list`, plus `QUERY_ALL_PACKAGES` for a program that calls it |
 
 Cost of one call, measured. The client writes `chan_req.txt`, then polls `chan_resp.txt` every
 3 ms, looking once before its first sleep, and gives up when the caller's wait runs out (a wedged
@@ -200,6 +201,7 @@ declares only what they need, so an app that never sets an alarm ships without a
 | `fsvc_start` | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, and the `WorkService` component |
 | `net` | `ACCESS_NETWORK_STATE` |
 | `record_start` | `RECORD_AUDIO` |
+| `apps_list` | `QUERY_ALL_PACKAGES` (Play restricts it to apps whose core purpose needs the whole list; a program that only draws launcher icons uses `app_icon` and gets the narrower `<queries>` intent instead) |
 | `toast`, `battery`, `open_url`, `open_app`, `save_file`, `share_file`, `camera_capture`, `app_icon` | nothing (`app_icon` adds a `<queries>` intent, not a permission: the section below says why) |
 
 The scan is lexical and cannot see a raw `channel::call("alarm", ...)`; an app that does that must
@@ -349,6 +351,22 @@ see - every app in the list then has the same icon. The build therefore declares
 (`CHANNEL_INTENTS` in `manifest-attrs.js`), which covers exactly the apps that have a launcher icon.
 `QUERY_ALL_PACKAGES` would be wider, and is a Play-policy restricted permission. A package with no
 launcher activity is therefore not visible, and `app_icon` answers `no_package` for it.
+
+### Listing what is installed: one call, not three per package
+
+`apps_list()` answers a whole-device question in one exchange. The path it replaces was the
+`androidapi` bridge, which is one round trip per value: a program that wants a package's name, its
+APK path and its size paid three exchanges per package, and a phone with 719 packages paid 2,157 of
+them before a list could be drawn - which is what "very slow even after the list loads" measured on a
+real phone. `svcAppsList` calls `PackageManager.getInstalledPackages(0)` once, takes the label from
+the application info already in hand, and the size from the APK file's own length.
+
+The rows go to `files/apps.txt` rather than the reply line, which is the shape contacts and the SMS
+inbox already use: a list does not belong in a one-line reply, and the reply stays small no matter how
+many packages the device has. The limits, stated plainly: 4096 rows and 4 MB per file, whichever comes
+first. Past either cap the file is cut and the header (and the reply) still carry the platform's real
+count, so a program sees `rows < total` and knows it holds a partial list. There is no second call to
+fetch the rest: a device that hits 4096 packages has a broken package database, not a bigger device.
 
 Level of proof: the rules are driven on a JVM from the shipped source (`tests/app_icon_host.test.js`:
 package names, dest paths, cache freshness, PNG header, reply line, eviction order), a real Ruu program

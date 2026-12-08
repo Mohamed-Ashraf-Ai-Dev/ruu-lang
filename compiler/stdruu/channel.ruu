@@ -5,7 +5,7 @@
 //
 // Services (wrapper-built): ping, gps, notify, share, pick, clipset, clipget, permcheck, permreq,
 // wake, vibrate, alarm, alarm_cancel, alarm_list, alarm_selftest, fsvc, toast, battery, net, open,
-// save, share_file, rec, app_icon.
+// save, share_file, rec, app_icon, apps_list.
 
 fn dir_inner() -> Result<string> {
   let d = os::env("GFX_DIR") ?? "";
@@ -620,6 +620,55 @@ pub fn share_file(path: string, name: string, mime: string) -> Result<string> {
       let p = string::split(t, " ");
       if p.len() >= 2 && p[0] == "shared" { return core::ok(p[1]); }
       return core::err("channel::protocol", "unexpected share_file reply: " + t);
+    }
+  }
+}
+
+// ---- installed apps ----
+
+pub struct AppEntry { pub pkg: string, pub label: string, pub source_dir: string, pub bytes: int64, pub version_name: string, pub version_code: int64, pub target_sdk: int64, pub first_install_ms: int64, pub system: bool }
+pub struct Apps { pub rows: int64, pub total: int64, pub items: Vec<AppEntry> }
+
+fn app_int(s: string) -> int64 {
+  var v: int64 = 0;
+  match string::parse_int(s) { Ok(x) => { v = x; } Err(e) => { } }
+  return v;
+}
+
+// Every installed package in one call: package name, label, the APK path, its size in bytes, version
+// name and code, target SDK, first install time, and whether it is a system app. Sorted by package
+// name.
+//
+// One exchange, not three per package: the rows land in files/apps.txt and the reply carries the
+// counts, so a phone with 719 packages is one call and one file read instead of 2,157 round trips
+// through the bridge. apps.rows is what this list holds and apps.total is what the platform reported;
+// they differ only when the list was cut at 4096 rows or 4 MB, which is how a program learns it holds
+// a partial list. A package the platform hides from this app is not in the list at all - the build
+// declares QUERY_ALL_PACKAGES for a program that calls this, which is the declaration that covers
+// apps with no launcher icon as well as the ones with one.
+pub fn apps_list() -> Result<Apps> {
+  match call("apps_list", "", 30000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      // "n=<rows> total=<total>", then the rows are in apps.txt.
+      if !string::starts_with(t, "n=") { return core::err("channel::protocol", "unexpected apps_list reply: " + t); }
+      let total = app_int(field(t, "total"));
+      let lines = string::split(read_app("apps.txt"), "\n");
+      var out: Vec<AppEntry> = Vec::new();
+      var i: uint64 = 1;
+      while i < lines.len() {
+        let ln = lines[i];
+        if string::char_len(ln) > 0 {
+          let g = string::split(ln, "|");
+          if g.len() >= 9 {
+            var e = AppEntry { pkg: unesc(g[0]), label: unesc(g[1]), source_dir: unesc(g[2]), bytes: app_int(g[3]), version_name: unesc(g[4]), version_code: app_int(g[5]), target_sdk: app_int(g[6]), first_install_ms: app_int(g[7]), system: g[8] == "1" };
+            out.push(e);
+          }
+        }
+        i += 1;
+      }
+      let n: int64 = out.len() as int64;
+      return core::ok(Apps { rows: n, total: total, items: out });
     }
   }
 }

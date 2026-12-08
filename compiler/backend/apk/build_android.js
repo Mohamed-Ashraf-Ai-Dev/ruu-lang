@@ -93,6 +93,15 @@ export const CHANNEL_NEEDS = {
   wake_acquire: {
     permissions: ['android.permission.WAKE_LOCK'],
   },
+  apps_list: {
+    // Every installed package, including the ones with no launcher icon. On API 30+ package
+    // visibility hides any package this app did not declare, and the narrower MAIN/LAUNCHER intent
+    // app_icon declares misses a system app with no launcher entry - so an extractor that listed 719
+    // packages through the old per-app path would see a fraction of them here. QUERY_ALL_PACKAGES is
+    // the declaration that covers the list, and Play restricts it to apps whose core purpose needs it
+    // (an extractor, a launcher), so a listing has to state that use case.
+    permissions: ['android.permission.QUERY_ALL_PACKAGES'],
+  },
   vibrate: {
     permissions: ['android.permission.VIBRATE'],
   },
