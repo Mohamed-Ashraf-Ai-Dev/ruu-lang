@@ -303,12 +303,6 @@ pub fn coverage(k: &FontKit, t: string) -> string {
   return to_string(cps.len() as int64) + " cps, " + to_string(nb) + " uncovered" + (if nb > 0 { ": [" + bad + "]" } else { "" });
 }
 
-fn collect_texts(b: &kit::Box, out: &mut Vec<string>) {
-  if len(b.text) > 0 { out.push(b.text); }
-  var i: uint64 = 0;
-  while i < b.children.len() { collect_texts(&b.children[i], out); i += 1; }
-}
-
 fn is_title(k: &FontKit, t: string) -> bool {
   var i: uint64 = 0;
   while i < k.titles.len() { if k.titles[i] == t { return true; } i += 1; }
@@ -325,49 +319,26 @@ fn load_font(chunks: Vec<string>) -> ttf::Font {
   }
 }
 
-fn fill(k: &mut FontKit, root: &kit::Box, lh_title: int64) {
-  var texts: Vec<string> = Vec::new();
-  collect_texts(root, &mut texts);
-  var i: uint64 = 0;
-  while i < texts.len() {
-    var px = k.ty_body;
-    var lh: int64 = 0 - 1;
-    if is_title(k, texts[i]) { px = k.ty_title; lh = lh_title; }
-    if lh <= 0 { lh = ttf::ascent_px(&k.f, px) + ttf::descent_px(&k.f, px); }
-    var w: int64 = 0;
-    if bidi::is_rtl(texts[i]) && k.ok_rtl { w = shape::measure_rtl(&k.fr, texts[i], px); }
-    else { w = shape::measure_ltr(&k.f, texts[i], px); }
-    kittext::set_text_metrics(&mut k.m, texts[i], ceil_fp(w), lh);
-    i += 1;
-  }
-}
-
-// Loads the fonts and builds metrics: per-glyph ASCII advances at the body size, plus the
-// exact shaped width and line height of every text in the tree at its own size.
+// Loads the fonts and builds the metrics: the faces, the body and title sizes, and the title
+// texts. Every width the kit needs is measured by the shaper when it is needed.
 pub fn build(root: &kit::Box, title_texts: &Vec<string>, ty_title: int64, ty_body: int64, lh_title: int64, lh_body: int64) -> FontKit {
   var k = FontKit { f: ttf::parse(binary::zero(0)), fr: ttf::parse(binary::zero(0)),
-    m: kittext::table_metrics(ty_body / 2, lh_body), ok: false, ok_rtl: false,
+    m: kittext::shaped_metrics(ttf::parse(binary::zero(0)), ttf::parse(binary::zero(0)), ty_body, lh_body),
+    ok: false, ok_rtl: false,
     ty_title: ty_title, ty_body: ty_body, titles: Vec::new() };
   var i: uint64 = 0;
   while i < title_texts.len() { k.titles.push(title_texts[i]); i += 1; }
   k.f = load_font(font_plex::font_b64());
   if !k.f.ok { return k; }
-  // A negative line height means "use the font's own": ascent + descent at that size. Without
-  // this a caller that does not carry type tokens (the gpu demo) laid text out at height -1 and
-  // stacked every line on top of the last.
-  if k.m.line_h <= 0 || lh_body <= 0 {
-    k.m.line_h = ttf::ascent_px(&k.f, ty_body) + ttf::descent_px(&k.f, ty_body);
-  }
   k.fr = load_font(font_data::font_b64());
   k.ok_rtl = k.fr.ok;
-  let ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{{|}}~";
-  let cs = string::chars(ascii);
-  i = 0;
-  while i < cs.len() {
-    kittext::set_width(&mut k.m, 32 + (i as int64), ceil_fp(shape::measure_ltr(&k.f, cs[i], ty_body)));
-    i += 1;
-  }
-  fill(&mut k, root, lh_title);
+  // The metrics are the faces. measure() asks the shaper for each string at its own size, so
+  // there is no per-glyph table to fill and no per-string width to record. A line height of 0 or
+  // less means the font's own, which is what a caller without type tokens (the gpu demo) needs:
+  // without it text was laid out at height -1 and every line stacked on the last.
+  k.m = kittext::shaped_metrics(k.f, k.fr, ty_body, lh_body);
+  if k.m.line_h <= 0 { k.m.line_h = ttf::ascent_px(&k.f, ty_body) + ttf::descent_px(&k.f, ty_body); }
+  kittext::set_title_size(&mut k.m, ty_title, lh_title, &k.titles);
   k.ok = true;
   return k;
 }
@@ -375,7 +346,7 @@ pub fn build(root: &kit::Box, title_texts: &Vec<string>, ty_title: int64, ty_bod
 // build() over two trees (chrome + content), so one metrics table serves both.
 pub fn build2(root1: &kit::Box, root2: &kit::Box, title_texts: &Vec<string>, ty_title: int64, ty_body: int64, lh_title: int64, lh_body: int64) -> FontKit {
   var k = build(root1, title_texts, ty_title, ty_body, lh_title, lh_body);
-  if k.ok { fill(&mut k, root2, lh_title); }
+  // Nothing to fill: the metrics are the faces.
   return k;
 }
 

@@ -182,6 +182,12 @@ jobs:
       - name: Skip gate
         run: node tools/skip-gate.mjs "$RUNNER_TEMP/smoke.tap"
 
+      # A tracked .pyc is a cache that drifts with whoever ran the generator, and this tree carried
+      # one until it was removed with the Arabic landing. The rule lives in a required context so the
+      # next one fails here instead of arriving quietly.
+      - name: No tracked bytecode
+        run: node tools/tracked-cache-check.mjs
+
   # std_differential runs about 130 s whole, which is longer than a job should pay for one suite.
   # The suite takes RUU_STD_DIFF_SLICE=i/n and splits its names by index over one list, so the
   # slices are disjoint and their union is every generated call. The count comes from the matrix

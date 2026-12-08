@@ -401,6 +401,7 @@ An APK that built is not an APK that runs. If you did not install it, say "built
 | `let a = 1; a = 2;` | `E0300: cannot assign: 'a' is not mutable` | `var a = 1;` |
 | two live `&mut` to the same value | a borrow error naming both uses | end the first borrow, or use one at a time |
 | using a value after moving it | `E0700: 'v' was moved and cannot be used here` | borrow (`&x`) or clone explicitly |
+| `&G` where `G` is a module-level `var` | `E0703: a global borrow requires a non-escaping leaf function with no closures or indirect calls` | copy it into a local first: `let g = G;` then pass `&g`. The copy is the value's handle and offsets, not its contents, so this is cheap - it is the price of a global that a function has to hand to another function |
 | `s + n` with `n: int64` | `operator '+' cannot be applied to string and int64` | `s + to_string(n)` |
 | an import that is not in a module root | `E0401`/`E0402`: cannot read module file | add the directory to `ruu.json` `"modules"` or pass `--module-root=` |
 | `fs::read_text` outside the root | `fs::outside_root` at run time | `--fs-root=<dir>` |
@@ -455,7 +456,16 @@ What a Ruu app can do now, verified where it says so:
   MediaPlayer.
 - **Fonts and RTL**: the kit draws text from shipped subset fonts with real metrics, kerning and
   ligatures, and Arabic shaping comes from a joining table for the shipped Amiri subset. Complex
-  scripts outside those subsets, and system font fallback, are not supported.
+  scripts outside those subsets, and system font fallback, are not supported. The ordinary text call
+  is `gfxtext` (`engine/gpu/gfxtext.ruu`): `gfxtext::load(bytes)` takes a font's bytes - an embedded
+  font module decoded, `binary::base64_decode(font_data::font_b64())` the way `examples/kit-demo-ar`
+  does it - and returns false, leaving the face unloaded, if the bytes are not a usable font. After
+  that, `gfxtext::text(&mut canvas, s, x, y, scale, color)` takes exactly the arguments
+  `gfx::draw_text` takes and shapes a right-to-left string through the same shaper the kit uses, at
+  7 * scale pixels per em, right-anchored on the same box and sitting on the same baseline. With no
+  face loaded, or for a left-to-right string, it calls `gfx::draw_text` itself - the 5x7 bitmap font -
+  so a program that never loads a face draws what it drew before. `gfxtext::loaded()` reports the
+  state and `gfxtext::unload()` clears it.
 - **Home-screen widgets** are supported for an APK. They are built but not yet verified on a
   device (docs/ANDROID_PLATFORM.md, "Home-screen widgets: built, not yet verified on a device").
 - **Not there yet**: push notifications, Play Store bundles beyond
