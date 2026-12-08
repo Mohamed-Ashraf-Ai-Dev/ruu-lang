@@ -132,6 +132,18 @@ The compiler lane's audit line at `4e28dbf`, which is not an ancestor of this tr
 7 bytes per element for the second. The block counts agree; the byte totals follow the buffer size, so
 they are not comparable across the two elements, and what carries is that neither shape reads zero.
 
+A tuple is never freed. `let p = (a, b)` costs **1.00 block / 16.00 B per iteration** and a tuple
+returned from a function costs **2.00 blocks / 32.00 B**, measured in this tree at 200,000 iterations
+with the same counter. It is not "an aggregate" and not "a value returned from a function": a
+scalar-only struct returned from a function and the same struct built as a local both read zero
+beside it, at 1 block / 4,096 B, which is the runtime's own reservation, so the boundary is the tuple
+type itself. The backend decides what to free at scope end with six kinds and a tuple reaches none of
+them - there is no branch for the type, so no free is emitted rather than emitted and dropped. The fix
+is a seventh kind on the same footing as the struct free, with the same two gates the others use (the
+value must be fresh at the binding, and every part must be a copy), and it is not in this release.
+This is what the one 16 B block per iteration under `keep_return` was not: that residual is a struct
+return and is still unidentified.
+
 All of these are open items and the work continues on them. This release does not close them and does
 not claim a clean free path.
 
