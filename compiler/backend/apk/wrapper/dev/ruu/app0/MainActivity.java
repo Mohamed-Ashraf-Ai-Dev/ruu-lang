@@ -507,7 +507,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     + "torch immersive media jobsvc biometric "
     + "work_enqueue work_periodic work_cancel work_list reflect "
     + "camera_open camera_seq camera_grab camera_still camera_close "
-    + "loc video tts contacts sms biokey shortcut widget";
+    + "loc video tts contacts sms biokey shortcut widget app_icon";
 
   // The sha256 of the APK this process is running from, computed once from the installed file. It is
   // the one identity a device run cannot get wrong: the script reads the same number off the
@@ -1880,6 +1880,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + t.getClass().getName()); }
       return;
     }
+    if (svc.equals("app_icon")) {
+      // "<pkg>|<dest>": writes the app's launcher icon as a PNG and answers "ok <path> <w> <h> <bytes>".
+      // On a worker thread: PackageManager and the rasterise are disk and CPU work, and the program
+      // is polling for the reply rather than waiting on the UI thread.
+      svcAppIcon(id, rest);
+      return;
+    }
     if (svc.equals("fsvc")) {
       // Foreground service control: "start|<title>|<body>" | "stop" | "state".
       // Without it the process is a background process and Android may kill it mid-work; with it
@@ -2201,6 +2208,110 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     if (n.startsWith("files/")) n = n.substring(6);
     if (n.length() == 0 || n.indexOf('/') >= 0 || n.indexOf('\\') >= 0 || n.indexOf("..") >= 0) return "";
     return n;
+  }
+
+  // app_icon: "<pkg>|<dest>" -> "ok <path> <w> <h> <bytes>", or "error bad_payload" / "no_package" /
+  // "no_icon" / "no_file".
+  //
+  // The icon is rasterised once per package into the wrapper's own cache (files/icons/<pkg>.png) and
+  // copied to dest when the program asked for another path, so a list of sixty apps costs one
+  // rasterise each instead of one per scroll. A package whose app was updated since its PNG was
+  // written is rasterised again, and the cache is pruned after every write (AppIcon.evict). An empty
+  // dest is the cache path itself, which is what a list should ask for: no copy, one file per app.
+  private void svcAppIcon(final String id, String rest) {
+    final String[] f = rest.split("\\|", 2);
+    final String pkg = f[0].trim();
+    final String destRaw = f.length > 1 ? f[1].trim() : "";
+    if (!AppIcon.packageOk(pkg)) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+    final String destRel = destRaw.length() == 0 ? AppIcon.cachePath(pkg) : AppIcon.destPath(destRaw);
+    if (destRel == null) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+    new Thread(() -> {
+      String out;
+      try { out = id + " " + iconReply(pkg, destRel); }
+      catch (Throwable t) { out = id + " error " + reason(t); }
+      atomicWrite("chan_resp.txt", out);
+    }, "ruu-icon").start();
+  }
+
+  private String iconReply(String pkg, String destRel) {
+    PackageManager pm = getPackageManager();
+    long updated;
+    try {
+      updated = pm.getPackageInfo(pkg, 0).lastUpdateTime;
+    } catch (Throwable t) {
+      return "error no_package";
+    }
+    File cache = appFile(AppIcon.cachePath(pkg));
+    if (!(cache.isFile() && AppIcon.cacheFresh(cache.length(), cache.lastModified(), updated))) {
+      String why = AppIcons.write(pm, pkg, cache);
+      if (why != null) { evt("icon", pkg + " " + why); return "error " + why; }
+      pruneIcons(cache.getName());
+    }
+    File out = appFile(destRel);
+    if (!out.getAbsolutePath().equals(cache.getAbsolutePath())) {
+      if (!copyFile(cache, out)) { evt("icon", pkg + " copy_failed"); return "error no_file"; }
+    }
+    long bytes = out.length();
+    int[] wh = AppIcon.pngSize(headOf(out));
+    if (wh == null) { evt("icon", pkg + " bad_png"); return "error no_icon"; }
+    return AppIcon.reply(destRel, wh[0], wh[1], bytes);
+  }
+
+  // The icon cache is bounded in files and bytes (AppIcon.MAX_FILES / MAX_BYTES), oldest first. The
+  // file just written is never in the answer: the caller is about to be told its path.
+  private void pruneIcons(String keep) {
+    File[] all = appFile(AppIcon.CACHE_DIR).listFiles();
+    if (all == null || all.length == 0) return;
+    String[] names = new String[all.length];
+    long[] sizes = new long[all.length];
+    long[] mtimes = new long[all.length];
+    for (int i = 0; i < all.length; i++) {
+      names[i] = all[i].getName();
+      sizes[i] = all[i].length();
+      mtimes[i] = all[i].lastModified();
+    }
+    String[] drop = AppIcon.evict(names, sizes, mtimes, keep);
+    for (int i = 0; i < drop.length; i++) new File(appFile(AppIcon.CACHE_DIR), drop[i]).delete();
+  }
+
+  private boolean copyFile(File src, File dst) {
+    java.io.FileInputStream in = null;
+    java.io.FileOutputStream out = null;
+    try {
+      File parent = dst.getParentFile();
+      if (parent != null && !parent.isDirectory()) parent.mkdirs();
+      in = new java.io.FileInputStream(src);
+      out = new java.io.FileOutputStream(dst);
+      byte[] buf = new byte[16384];
+      int got;
+      while ((got = in.read(buf)) > 0) out.write(buf, 0, got);
+      out.flush();
+      return true;
+    } catch (Throwable t) {
+      return false;
+    } finally {
+      if (in != null) { try { in.close(); } catch (Throwable ignored) { } }
+      if (out != null) { try { out.close(); } catch (Throwable ignored) { } }
+    }
+  }
+
+  // The first bytes of a PNG: the signature and the IHDR, which carries the pixel size. Read from the
+  // file rather than remembered, so a cache hit answers with the size of the PNG really on disk.
+  private byte[] headOf(File f) {
+    if (!f.isFile()) return null;
+    java.io.FileInputStream in = null;
+    try {
+      in = new java.io.FileInputStream(f);
+      byte[] head = new byte[32];
+      int off = 0;
+      int got;
+      while (off < head.length && (got = in.read(head, off, head.length - off)) > 0) off += got;
+      return off < 24 ? null : head;
+    } catch (Throwable t) {
+      return null;
+    } finally {
+      if (in != null) { try { in.close(); } catch (Throwable ignored) { } }
+    }
   }
 
   private String reason(Throwable t) {

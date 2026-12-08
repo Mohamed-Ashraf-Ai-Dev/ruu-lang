@@ -184,6 +184,7 @@ export function writeManifestPb(spec) {
         ...(spec.queries || []).map((q) => elem('package', [attr(ANDROID_NS, 'name', q, A_NAME, itemStr(q))])),
         ...qIntents.map((qi) => elem('intent', [], [
           elem('action', [attr(ANDROID_NS, 'name', qi.action, A_NAME, itemStr(qi.action))]),
+          ...(qi.category ? [elem('category', [attr(ANDROID_NS, 'name', qi.category, A_NAME, itemStr(qi.category))])] : []),
           ...(qi.scheme || qi.mimeType
             ? [elem('data', [
                 ...(qi.scheme ? [attr(ANDROID_NS, 'scheme', qi.scheme, A_SCHEME, itemStr(qi.scheme))] : []),
