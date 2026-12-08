@@ -144,13 +144,15 @@ while IFS= read -r f; do
 done < <(comm -13 "$OUT/downloads-before.txt" "$OUT/downloads-after.txt")
 echo "   what the save left: $(tr '\n' ';' < "$OUT/downloads-new.txt"), source ${src_bytes:-unknown} bytes"
 
-new_file=$(awk -v want="${src_bytes:-}" 'want != "" && $1 == want {print $2}' "$OUT/downloads-new.txt" | head -1)
+# The path is everything after the size: a saved name carries spaces, so $2 would be only the first
+# word of it ("/sdcard/Download/Ruu/2_Button"), which is what the run at 05e4e35f recorded.
+new_file=$(awk -v want="${src_bytes:-}" 'want != "" && $1 == want {sub(/^[^ ]+ /, ""); print}' "$OUT/downloads-new.txt" | head -1)
 if [ -z "${new_file:-}" ]; then
   die FAILED "the app saved nothing that matches the package: $(tr '\n' ';' < "$OUT/downloads-new.txt") against $pkg_row's own ${src_bytes:-unknown} bytes on the device (extract-4-after.png, downloads-new.txt)"
 fi
-extras=$(awk -v m="$new_file" '$2 != m' "$OUT/downloads-new.txt" | tr '\n' ';')
+extras=$(awk -v m="$new_file" '{line=$0; sub(/^[^ ]+ /, ""); if ($0 != m) print line}' "$OUT/downloads-new.txt" | tr '\n' ';')
 
-saved_bytes=$(awk -v m="$new_file" '$2 == m {print $1}' "$OUT/downloads-new.txt" | head -1)
+saved_bytes=$(awk -v m="$new_file" '{sz=$1; line=$0; sub(/^[^ ]+ /, "", line); if (line == m) print sz}' "$OUT/downloads-new.txt" | head -1)
 "$ADB" pull "$new_file" "$OUT/extracted.apk" >/dev/null 2>&1 </dev/null || true
 pulled_bytes=""
 [ -s "$OUT/extracted.apk" ] && pulled_bytes=$(stat -c %s "$OUT/extracted.apk" 2>/dev/null || echo "")
