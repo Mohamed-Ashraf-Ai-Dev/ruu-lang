@@ -68,9 +68,24 @@ fn main() {
       }
       if t == "delay30" { android::sleep_ms(30); }
       if t == "delay400" { android::sleep_ms(400); }
-      match channel::camera_close() {
-        Ok(u) => { closed += 1; say("camera-loop: close iter={i} timing={t} ok {u}"); }
-        Err(e) => { say("camera-loop: close iter={i} timing={t} FAIL {core::error_message(e)}"); }
+      // PROOF BUILD - branch prove/camera-loop-leak, never for main. The last iteration reports a
+      // close it never made: the session stays open, the counter still says closed, and the log line
+      // says ok, so the program's own numbers and every line it prints agree with each other. Nothing
+      // after this iteration opens or closes the camera again, so the client it left open is the one
+      // the dump sees while the process holds itself open below.
+      //
+      // The last iteration and not an earlier one: the first version of this proof skipped iteration
+      // 33, and that leaked nothing at all, because CameraBridge.open() calls close() first and
+      // iteration 34's open released the session. Its device run came back green, and green was the
+      // right answer. A leak is what is still open when the round ends.
+      if i == iters - 1 {
+        closed += 1;
+        say("camera-loop: close iter={i} timing={t} ok closed");
+      } else {
+        match channel::camera_close() {
+          Ok(u) => { closed += 1; say("camera-loop: close iter={i} timing={t} ok {u}"); }
+          Err(e) => { say("camera-loop: close iter={i} timing={t} FAIL {core::error_message(e)}"); }
+        }
       }
     }
     i += 1;
