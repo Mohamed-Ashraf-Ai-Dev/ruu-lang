@@ -6,8 +6,9 @@
 // diagonal run into a corner slides along both faces and prints where it ends up.
 // Measured on the release tree (v1.0.1, a3e278b): 8 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
 // interpreter, js, llvm and wasm. On the physics lane (a3e278b plus the raycast, character, filter,
-// contact-event, query and compound-body work): 56 PASS, 0 FAIL, FAILS 0 on the interpreter, of which
-// 52 at b60c523, the three compound-body cases at dc3e419 and the swept-part case at 99958c4. The header moves with the case
+// contact-event, query, compound-body and save work): 57 PASS, 0 FAIL, FAILS 0 on the interpreter, of which
+// 52 at b60c523, the three compound-body cases at dc3e419, the swept-part case at 99958c4 and the save
+// case at 5ed23dd. The header moves with the case
 // count, not with the tolerances: every number a case asserts is re-measured when a commit moves it.
 // Two rules learned the hard way, and they apply to every contact case in this file:
 //
@@ -1866,6 +1867,47 @@ fn main() {
     "body ends at x " + to_string(ayx) + " with the part's face at " + to_string(ayx + 4.1) +
     " against the wall face at 5.95, and the control, the same body with no part, ends at x " + to_string(ayx2));
   if !ay_ok { fails += 1; }
+
+
+  // (az) A save restores the world the next step would have taken, not a world that is merely close. The
+  // scene is mid-collision when the save is taken - a ball on a box on a floor, and a pendulum on a
+  // revolute joint - and the two runs are compared bit for bit after forty more steps, because "close"
+  // is the failure mode that looks like success.
+  var wsv = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wsv, 1.0 / 60.0);
+  physics::add_static_box(&mut wsv, 0.0, 0.0, 40.0, 1.0);
+  let svball = physics::add_circle(&mut wsv, 0.0, 6.0, 0.5, 1.0);
+  let svbox = physics::add_box(&mut wsv, 0.4, 8.0, 1.0, 1.0, 1.0);
+  let svpivot = physics::add_static_box(&mut wsv, 4.0, 6.0, 0.2, 0.2);
+  let svpend = physics::add_box(&mut wsv, 5.0, 6.0, 1.0, 0.4, 1.0);
+  physics::add_revolute_joint(&mut wsv, svpivot, svpend, 4.0, 6.0);
+  var svk: int64 = 0;
+  while svk < 40 { physics::step(&mut wsv, 1.0 / 60.0); svk += 1; }
+  let svdata = physics::save(&wsv);
+  let svn = svdata.len() as int64;
+  svk = 0;
+  while svk < 40 { physics::step(&mut wsv, 1.0 / 60.0); svk += 1; }
+  let sv_y1 = physics::y(&wsv, svball);
+  let sv_y2 = physics::y(&wsv, svbox);
+  let sv_a3 = physics::angle(&wsv, svpend);
+  var wsv2 = physics::new(0.0, 0.0);
+  let svok = physics::load(&mut wsv2, &svdata);
+  svk = 0;
+  while svk < 40 { physics::step(&mut wsv2, 1.0 / 60.0); svk += 1; }
+  let sv_z1 = physics::y(&wsv2, svball);
+  let sv_z2 = physics::y(&wsv2, svbox);
+  let sv_b3 = physics::angle(&wsv2, svpend);
+  // Bit for bit, not near: an exact == on three values that have been through forty steps of contact,
+  // friction, warm starting and a joint.
+  let az_ok = svok && svn > 0 && sv_y1 == sv_z1 && sv_y2 == sv_z2 && sv_a3 == sv_b3 &&
+    physics::pair_count(&wsv2) == physics::pair_count(&wsv);
+  print((if az_ok { "PASS " } else { "FAIL " }) +
+    "a save restores the run it interrupted: " + to_string(svn) + " values, after forty more steps the " +
+    "ball is at y " + to_string(sv_z1) + " against " + to_string(sv_y1) + ", the box at y " + to_string(sv_z2) +
+    " against " + to_string(sv_y2) + ", the pendulum at " + to_string(sv_b3) + " rad against " +
+    to_string(sv_a3) + ", pairs " + to_string(physics::pair_count(&wsv2)) + " against " +
+    to_string(physics::pair_count(&wsv)) + ", load " + yn(svok));
+  if !az_ok { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
