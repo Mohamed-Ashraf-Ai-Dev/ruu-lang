@@ -1,5 +1,6 @@
-// One font, five copies: the shipped font_data.ruu modules and the .ttf files beside them are the
-// same bytes, and the base64 inside a module is the .ttf that sits next to it.
+// One face, every copy: the shipped font_data.ruu modules and the .ttf files beside them are the
+// same bytes, the base64 inside a module is the .ttf that sits next to it, and the Plex modules that
+// are shipped beside the Arabic one are all the same bytes as each other.
 //
 // The four-prose-codepoints fix once landed in examples/kit-demo-ar only, so that example carried a
 // 299,844 B font while engine/gpu/android, examples/kit-demo and examples/demo/kitweb carried
@@ -22,6 +23,11 @@ const FONT_MODULES = [
   'engine/gpu/android/font_data.ruu',
   // the fixture copy the kit tests load, so it cannot drift away from the shipped face either
   'tests/fonts/font_data.ruu',
+  // the two apps that shipped their own copy and were not in this list: android-perf carried the
+  // pre-Latin-1 face for a day while the guard compared the other six and passed, and apkraf is the
+  // app whose APK is on his phone, so its face is the one that decides whether times and dot draw.
+  'examples/android-perf/font_data.ruu',
+  'examples/apkraf/font_data.ruu',
 ];
 
 const TTF_COPIES = [
@@ -29,6 +35,21 @@ const TTF_COPIES = [
   'examples/kit-demo/amiri_subset.ttf',
   'examples/demo/kitweb/amiri_subset.ttf',
   'engine/gpu/android/amiri_subset.ttf',
+  // apkraf carries only the module, no .ttf beside it
+  'examples/android-perf/amiri_subset.ttf',
+];
+
+// The Latin face shipped beside the Arabic one, in every app that carries both. These were never
+// compared to each other, so a regeneration that wrote one of them and not the rest would have
+// shown up as a rendering difference between two apps and nothing else.
+const PLEX_MODULES = [
+  'engine/gpu/android/font_plex.ruu',
+  'examples/android-perf/font_plex.ruu',
+  'examples/apkraf/font_plex.ruu',
+  'examples/demo/kitweb/font_plex.ruu',
+  'examples/kit-demo-ar/font_plex.ruu',
+  'examples/kit-demo/font_plex.ruu',
+  'tests/fonts/font_plex.ruu',
 ];
 
 const sha = (p) => createHash('sha256').update(readFileSync(root + p)).digest('hex');
@@ -59,4 +80,12 @@ test('font copies: the base64 in font_data.ruu is the .ttf beside it', () => {
   const decoded = createHash('sha256').update(Buffer.from(b64, 'base64')).digest('hex');
   assert.equal(decoded, sha(TTF_COPIES[0]),
     'font_data.ruu decodes to a different font than the .ttf beside it: regenerate both');
+});
+
+test('font copies: every font_plex.ruu is the same bytes', () => {
+  const first = PLEX_MODULES[0];
+  const want = sha(first);
+  for (const p of PLEX_MODULES) {
+    assert.equal(sha(p), want, `${p} is not ${first}: the Latin face must be one face in every app`);
+  }
 });
