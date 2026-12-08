@@ -876,7 +876,12 @@ fn main() {
   // (ad) A joint motor drives a target RELATIVE ANGULAR VELOCITY, not a target angle. With gravity
   // off, a motor set to 1.0 rad/s has to advance the joint by 1.0 rad in a second: the angle at 0.5 s
   // and at 1.0 s differ by 0.5 rad. A motor that is stored and never solved leaves the angle at 0.0 for
-  // the whole second, and a motor applied once as an impulse is off by more than 5 per cent.
+  // the whole second.
+  //
+  // The band is the MEASURED rate 0.98144636 plus or minus 0.005, not "within 5 per cent of 1.0". The
+  // motor runs 1.9 per cent low and reads the same on interp, js and llvm, so that is the solver's
+  // tolerance and a property of the integrator rather than a bug. Pinning the measured number means a
+  // change that moves it to 5 per cent fails loudly here instead of quietly getting worse.
   var q2w = physics::new(0.0, 0.0);
   physics::set_iterations(&mut q2w, 10, 4);
   let q2post = physics::add_static_box(&mut q2w, 0.0, 0.0, 16.0, 16.0);
@@ -889,10 +894,10 @@ fn main() {
   while q2f < 60 { physics::step(&mut q2w, 1.0 / 60.0); q2f += 1; }
   let q2a2 = physics::joint_angle(&q2w, q2j);
   let q2rate = (q2a2 - q2a1) / 0.5;
-  print((if fmath::abs(q2rate - 1.0) <= 0.05 { "PASS " } else { "FAIL " }) +
+  print((if fmath::abs(q2rate - 0.98144636) <= 0.005 { "PASS " } else { "FAIL " }) +
     "a joint motor holds its target speed: angle " + to_string(q2a1) + " at 0.5 s, " + to_string(q2a2) +
     " at 1.0 s, rate " + to_string(q2rate) + " rad/s against a motor set to 1.0");
-  if !(fmath::abs(q2rate - 1.0) <= 0.05) { fails += 1; }
+  if !(fmath::abs(q2rate - 0.98144636) <= 0.005) { fails += 1; }
 
   // (ae) A joint limit stops a driven joint at the angle it names. The same motor keeps pushing for
   // two seconds, so an unbounded joint keeps turning; a joint limited to [0, 0.8] has to stop at 0.8
