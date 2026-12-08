@@ -1881,8 +1881,11 @@ fn main() {
   let svpivot = physics::add_static_box(&mut wsv, 4.0, 6.0, 0.2, 0.2);
   let svpend = physics::add_box(&mut wsv, 5.0, 6.0, 1.0, 0.4, 1.0);
   physics::add_revolute_joint(&mut wsv, svpivot, svpend, 4.0, 6.0);
+  // A hundred steps first, so the save is taken in steady contact with real accumulated impulses:
+  // saving on a step where a pair has just been built saves zeroes, and then the warm-start fields
+  // prove nothing about whether they were captured.
   var svk: int64 = 0;
-  while svk < 40 { physics::step(&mut wsv, 1.0 / 60.0); svk += 1; }
+  while svk < 100 { physics::step(&mut wsv, 1.0 / 60.0); svk += 1; }
   let svdata = physics::save(&wsv);
   let svn = svdata.len() as int64;
   // The first step after the save is where the warm-start impulses and the touch flags show: a solve
