@@ -1,0 +1,129 @@
+// Proof for the targeted repaint, and the numbers that go with it.
+//
+// The claim is narrow and it is the whole point: a change that only rewrites the row it touched
+// must produce the frame a full rebuild would produce, byte for byte, and must do it without a
+// rebuild. So every case here paints the same state twice - once through the marked rows, once
+// through a forced full frame - writes both frames, and the gate compares them with cmp. If the
+// targeted path skips a pixel, misses the tile's rounded corners, forgets the chrome count or
+// paints the row before the state changed, the two files differ and the gate is red.
+//
+// The gate also reads the path markers: pending-before must be 1 and full_draws-delta must be 0 on
+// the targeted frame. That is what stops the gate going quietly green if someone reverts touch_row
+// to "dirty = true" - the two frames would still match, because both would be full frames, so
+// equality alone would prove nothing.
+import gfx;
+import kit;
+import app;
+
+fn e(pkg: string, label: string, ver: string, vcode: int64, size: int64, system: bool) -> app::Entry {
+  return app::Entry { pkg: pkg, label: label, version: ver, vcode: vcode, size: size, system: system,
+    target: 34, src: "/data/app/~~Kq3v/" + pkg + "-1/base.apk", first_ms: 1764000000000, status: "", note: "" };
+}
+
+fn sample(a: &mut app::App) {
+  app::scan_begin(a);
+  app::scan_progress(a, 14);
+  app::add_entry(a, e("com.whatsapp", "WhatsApp", "2.24.18.77", 2418077, 68902112, false));
+  app::add_entry(a, e("com.google.android.youtube", "YouTube", "19.45.36", 1945360, 154140672, false));
+  app::add_entry(a, e("com.instagram.android", "Instagram", "351.0.0.1", 35100001, 98304000, false));
+  app::add_entry(a, e("com.android.chrome", "Chrome", "131.0.6778", 6778100, 241172480, true));
+  app::add_entry(a, e("com.example.labnotes", "Lab Notes", "1.0.8", 9, 1835008, false));
+  app::add_entry(a, e("com.google.android.apps.maps", "خرائط Google", "11.152.0", 11152000, 178257920, false));
+  app::add_entry(a, e("com.termux", "Termux", "0.118.1", 118, 104857600, false));
+  app::add_entry(a, e("com.android.settings", "الإعدادات", "14", 14, 44040192, true));
+  app::add_entry(a, e("org.telegram.messenger", "Telegram", "11.4.2", 11402, 78643200, false));
+  app::add_entry(a, e("com.spotify.music", "Spotify", "8.9.94", 894, 125829120, false));
+  app::add_entry(a, e("com.google.android.gms", "خدمات Google Play", "24.45.32", 2445032, 296747008, true));
+  app::add_entry(a, e("com.mojang.minecraftpe", "Minecraft", "1.21.44", 12144, 1132462080, false));
+  app::scan_end(a, "");
+}
+
+// A distinct file per entry, so a repaint that forgets the icon shows up as a colour change.
+fn icons(a: &mut app::App) {
+  var n: int64 = 0;
+  while n < 40 {
+    let ei = app::icon_need(a);
+    if ei < 0 { return; }
+    let which = ei % 4;
+    var f = "i0.png";
+    if which == 1 { f = "i1.png"; }
+    if which == 2 { f = "i2.png"; }
+    if which == 3 { f = "i3.png"; }
+    if !app::load_icon(a, ei, f) { return; }
+    n += 1;
+  }
+}
+
+fn write(c: &gfx::Canvas, name: string) {
+  match fs::write_text(name, gfx::ppm(c)) { Ok(_) => {}, Err(x) => { print("write failed " + name); } }
+}
+
+fn main() {
+  app::set_scale(1080);
+  var a = app::new(2400);
+  sample(&mut a);
+  var c = gfx::new_canvas(1080, 2400);
+  icons(&mut a);
+  app::draw(&mut a, &mut c);
+  print("base|pending=" + to_string(app::pending_rows(&a)) + "|full_draws=" + to_string(app::full_draws(&a)));
+
+  // ---- case 1: a selection -------------------------------------------------------------
+  app::select_one(&mut a, 3);
+  let fd0 = app::full_draws(&a);
+  let td0 = app::targeted_draws(&a);
+  print("select|pending-before=" + to_string(app::pending_rows(&a)));
+  let t0 = time::now_millis();
+  app::draw(&mut a, &mut c);
+  let t1 = time::now_millis();
+  print("select|pending-after=" + to_string(app::pending_rows(&a)) + "|full_draws-delta=" + to_string(app::full_draws(&a) - fd0) + "|targeted_delta=" + to_string(app::targeted_draws(&a) - td0) + "|ms=" + to_string(t1 - t0));
+  write(&c, "rows.ppm");
+  // the same state again, through a forced full frame
+  app::set_dark(&mut a, false);
+  let t2 = time::now_millis();
+  app::draw(&mut a, &mut c);
+  let t3 = time::now_millis();
+  print("select|full-ms=" + to_string(t3 - t2));
+  write(&c, "full.ppm");
+
+  // ---- case 2: an extraction item finishing --------------------------------------------
+  app::mark_done(&mut a, 4);
+  let fd1 = app::full_draws(&a);
+  let td1 = app::targeted_draws(&a);
+  print("done|pending-before=" + to_string(app::pending_rows(&a)));
+  let t4 = time::now_millis();
+  app::draw(&mut a, &mut c);
+  let t5 = time::now_millis();
+  print("done|pending-after=" + to_string(app::pending_rows(&a)) + "|full_draws-delta=" + to_string(app::full_draws(&a) - fd1) + "|targeted_delta=" + to_string(app::targeted_draws(&a) - td1) + "|ms=" + to_string(t5 - t4));
+  write(&c, "rows2.ppm");
+  app::set_dark(&mut a, false);
+  let t6 = time::now_millis();
+  app::draw(&mut a, &mut c);
+  let t7 = time::now_millis();
+  print("done|full-ms=" + to_string(t7 - t6));
+  write(&c, "full2.ppm");
+
+  // ---- what each path costs over twenty changes ----------------------------------------
+  var i: int64 = 0;
+  let r0 = time::now_millis();
+  while i < 20 {
+    var ei: int64 = 3;
+    if i % 2 == 1 { ei = 4; }
+    app::select_one(&mut a, ei);
+    app::draw(&mut a, &mut c);
+    i += 1;
+  }
+  let r1 = time::now_millis();
+  print("cost|targeted-total-ms=" + to_string(r1 - r0) + "|per-frame-ms=" + to_string((r1 - r0) / 20));
+  var j: int64 = 0;
+  let f0 = time::now_millis();
+  while j < 20 {
+    var ej: int64 = 3;
+    if j % 2 == 1 { ej = 4; }
+    app::select_one(&mut a, ej);
+    app::set_dark(&mut a, false);
+    app::draw(&mut a, &mut c);
+    j += 1;
+  }
+  let f1 = time::now_millis();
+  print("cost|full-total-ms=" + to_string(f1 - f0) + "|per-frame-ms=" + to_string((f1 - f0) / 20));
+}
