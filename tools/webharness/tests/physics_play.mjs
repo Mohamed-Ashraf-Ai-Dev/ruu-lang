@@ -410,7 +410,11 @@ tests.push({
 // removed spins in the air and cannot change the ground any other assertion walks on.
 // The two mutations that must flip it, one each: deleting set_joint_limits lets the bar keep turning
 // past horizontal, and deleting set_joint_motor leaves it hanging.
-const isDoorPost = (r, g, b) => r < 10 && g < 10 && b < 10;   // black; the brown first chosen matched something else and put the post 140 px off
+// Black, not the brown first chosen for the post: that brown matched something else in the canvas and
+// put the post 140 px off its true position, which read as a physics failure and was a fixture bug. A
+// colour chosen by eye that collides with something else is a fixture bug that looks like a physics
+// bug, so choose marker colours by counting, never by looking.
+const isDoorPost = (r, g, b) => r < 10 && g < 10 && b < 10;
 const isDoorBar = (r, g, b) => r > 200 && r < 245 && g > 240 && b < 40;
 
 const doorAt = async (page) => {
