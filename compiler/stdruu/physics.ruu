@@ -517,6 +517,24 @@ pub fn add_oneway_box(w: &mut World, x: float64, y: float64, width: float64, hei
 
 // Mark an existing body one-way, which is what a platform drawn from a grid needs: add_tiles returns
 // ids, and the row a game drew its jump-through platforms in is the row it marks.
+// The body a disc is standing on, or -1. This is the grounded cast reduced to an id, which is what a
+// game needs and cannot get from a normal: a character that is standing on a moving platform has to
+// know which platform, so it can be carried by the same delta the platform moved.
+pub fn ground_body(w: &World, cx: float64, cy: float64, r: float64, reach: float64, min_ny: float64) -> int64 {
+  if !fin(reach) || !(reach > 0.0) { return -1; }
+  let h = cast_circle_solid(w, cx, cy, r, 0.0, reach) ?? no_ray();
+  if h.fraction <= 1.0 && h.ny <= min_ny { return h.body; }
+  return -1;
+}
+
+// Shift a static or kinematic body by a delta: a moving platform. The module moves the platform and
+// keeps its cached box in step; carrying the character is the caller adding the same delta to whatever
+// ground_body named, which is the one line a game would otherwise write twice with different signs.
+pub fn move_platform(w: &mut World, id: int64, dx: float64, dy: float64) -> bool {
+  if !valid(w, id) || !fin(dx) || !fin(dy) { return false; }
+  return set_position(w, id, w.bodies[id as uint64].x + dx, w.bodies[id as uint64].y + dy);
+}
+
 pub fn set_one_way(w: &mut World, id: int64, on: bool) {
   if valid(w, id) { w.bodies[id as uint64].one_way = on; }
 }
