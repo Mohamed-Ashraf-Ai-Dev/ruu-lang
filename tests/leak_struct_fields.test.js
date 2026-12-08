@@ -108,13 +108,19 @@ test('a struct field built by the callee costs what the record says per iteratio
     // call in the loop that did not take the value anywhere.
     print_local: { blocks: 0, bytes: 0 },
     // A Vec<uint32> of 64 elements that main builds itself, moves into a struct literal, reads one
-    // scalar field from, and lets go out of scope. This is the caller-built shape the record added
-    // for it describes: ownership does not change the number, because nothing frees a Vec field on
-    // scope exit either way. 536.00 B is the 24 B Vec header plus the 512 B payload for 64 uint32,
-    // so the row is the same cost as the callee-built vec_path shape and is here as a recorded leak,
-    // not as a passing fix. Wiring it in is what makes a regression in the struct-field rules visible
-    // on this shape instead of only in a README table.
-    vec_owned_local: { blocks: 2, bytes: 536 },
+    // scalar field from, and lets go out of scope. This row used to be 2.00 / 536.00 as a recorded
+    // leak (the 24 B Vec header plus the 512 B payload): the literal builder refused every Vec field
+    // whose value was a path, while the same struct taken through a call was freed by
+    // ownedStructFieldFreesFromType. It is 0.00 now that the builder asks the same question.
+    vec_owned_local: { blocks: 0, bytes: 0 },
+    // The caller-built Vec handed to a callee that returns its parameter. The buffer and the header
+    // are freed through the call; what is left is one 16 B block per iteration from a single site,
+    // which is not the 24 B Vec header and is recorded as its own open residual rather than folded
+    // into the Vec story.
+    keep_return: { blocks: 1, bytes: 16 },
+    // The same call with a string field: no rule frees a string field, so this stays at the
+    // documented 2.00 / 48.00. It is here so a change to the string rule has a row that moves.
+    keep_return_str: { blocks: 2, bytes: 48 },
   };
   for (const [name, want] of Object.entries(expected)) {
     const got = perIteration(name, so);
