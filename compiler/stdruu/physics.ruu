@@ -40,6 +40,14 @@
 //    or unknown id returns 0 and `is_alive` is false.
 //  - Pairs are processed in ascending id order and contact points in a fixed order, so two runs
 //    of the same program agree bit for bit. Nothing here reads a clock or a random number.
+//  - Sleeping is part of the state that makes a run reproducible: the same program run twice sleeps
+//    the same bodies on the same steps and prints the same bytes, measured on the platform fixture and
+//    the demo. This module has no save, and when someone writes one it must capture sleep state - the
+//    sleeping flag and the sleep timer - or a game reloaded mid-simulation diverges from the run that
+//    was never interrupted. A woken body is NOT bit-identical to one that never slept: it loses part of
+//    the first impulse, measured at 0.0113 in x and 0.0602 in y over 60 frames, and that is a property
+//    of the sleep path (a sleeping body's contact cache is dropped, so its first contact solves cold),
+//    not a determinism failure - two configurations are allowed to differ, the same configuration is not.
 // What tunnelling prevention costs, because the three parts are separate mechanisms with separate
 // prices, and reading them as one number is how a wrong decision gets made. All measured on the js
 // backend, 30 steps, best of five, in scenes whose bodies miss the wall so that no contact work is
