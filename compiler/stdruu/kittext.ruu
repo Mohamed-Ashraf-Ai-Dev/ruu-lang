@@ -29,6 +29,8 @@
 
 import kit;
 import bidi;
+import ttf;
+import shape;
 
 pub struct Metrics {
   pub custom: bool,            // false = the kit default (8px/char, 20px line)
@@ -38,18 +40,32 @@ pub struct Metrics {
   pub strs: Vec<string>,       // exact-string overrides (shaped widths)
   pub strw: Vec<int64>,
   pub strh: Vec<int64>,        // exact-string line-height overrides (-1 = use line_h)
+  pub shaped: bool,            // true: a run with a non-ASCII code point is measured by the shaper
+  pub font: ttf::Font,         // the face the draw uses (ignored unless shaped)
+  pub px: int64,               // pixels per em the draw uses (ignored unless shaped)
 }
 
 // The default: identical numbers to kit::measure and kit::line_height.
 pub fn fixed_metrics() -> Metrics {
-  return Metrics { custom: false, line_h: 20, def_w: 8, ascii: Vec::new(), strs: Vec::new(), strw: Vec::new(), strh: Vec::new() };
+  return Metrics { custom: false, line_h: 20, def_w: 8, ascii: Vec::new(), strs: Vec::new(), strw: Vec::new(), strh: Vec::new(), shaped: false, font: ttf::parse(binary::zero(0)), px: 0 };
 }
 
 pub fn table_metrics(def_w: int64, line_h: int64) -> Metrics {
   var a: Vec<int64> = Vec::new();
   var i: int64 = 0;
   while i < 128 { a.push(0 - 1); i += 1; }
-  return Metrics { custom: true, line_h: line_h, def_w: def_w, ascii: a, strs: Vec::new(), strw: Vec::new(), strh: Vec::new() };
+  return Metrics { custom: true, line_h: line_h, def_w: def_w, ascii: a, strs: Vec::new(), strw: Vec::new(), strh: Vec::new(), shaped: false, font: ttf::parse(binary::zero(0)), px: 0 };
+}
+
+// Metrics measured by the shaper at `px`: the same engine the draw uses, so a hug box and the ink
+// inside it are the same number by construction. ASCII keeps the per-glyph table, because the
+// bitmap path still draws it; a run with any non-ASCII code point goes through shape::measure_rtl
+// or measure_ltr at this px, which is what makes the box change with the size.
+pub fn shaped_metrics(f: ttf::Font, px: int64, line_h: int64) -> Metrics {
+  var a: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < 128 { a.push(0 - 1); i += 1; }
+  return Metrics { custom: true, line_h: line_h, def_w: px / 2, ascii: a, strs: Vec::new(), strw: Vec::new(), strh: Vec::new(), shaped: true, font: f, px: px };
 }
 
 // Sets the advance of an ASCII code point (0..127); others use def_w.
@@ -120,14 +136,35 @@ pub fn codepoints(s: string) -> Vec<int64> {
   return out;
 }
 
-// Width in px of `t`.
+fn ceil_fp(v: int64) -> int64 { return (v + 255) / 256; }
+
+fn all_ascii(t: string) -> bool {
+  let cps = codepoints(t);
+  var i: uint64 = 0;
+  while i < cps.len() { if cps[i] >= 128 { return false; } i += 1; }
+  return true;
+}
+
+// Width in px of `t`, from the same engine that draws it. A run with a non-ASCII code point is
+// measured by the shaper at the metrics' px; a number that does not change between 16 and 64 px
+// is not a measurement. ASCII keeps the per-glyph table (the bitmap path draws those).
 pub fn measure(m: &Metrics, t: string) -> int64 {
-  if !m.custom { return (string::char_len(t) as int64) * 8; }
   var i: uint64 = 0;
   while i < m.strs.len() {
     if m.strs[i] == t { return m.strw[i]; }
     i += 1;
   }
+  if m.shaped && m.px > 0 && m.font.num_glyphs > 0 && !all_ascii(t) {
+    if bidi::is_rtl(t) { return ceil_fp(shape::measure_rtl(&m.font, t, m.px)); }
+    return ceil_fp(shape::measure_ltr(&m.font, t, m.px));
+  }
+  return measure_bitmap(m, t);
+}
+
+// The bitmap font's own arithmetic: 8 px per character at the default, or the table's advance per
+// code point. Named for what it is, so a caller cannot reach the guess by habit.
+pub fn measure_bitmap(m: &Metrics, t: string) -> int64 {
+  if !m.custom { return (string::char_len(t) as int64) * 8; }
   let cps = codepoints(t);
   var total: int64 = 0;
   var k: uint64 = 0;
