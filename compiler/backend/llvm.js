@@ -339,6 +339,24 @@ function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ow
   const pushed = [];
   const seen = new Set();
   const isV = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  // The Index nodes that are a binding's whole initializer - `let b = v[i]`. Collected up front so
+  // the walk can recognise them by identity; any other use of an element is still a mention the
+  // proof refuses.
+  const boundIdx = new Set();
+  if (scalarElems) {
+    const seenB = new Set();
+    const scan = (n) => {
+      if (!n || typeof n !== 'object' || seenB.has(n)) return;
+      seenB.add(n);
+      if (Array.isArray(n)) { for (const x of n) scan(x); return; }
+      if (n.type === 'Let' && !n.pattern && n.init && n.init.type === 'Index' && isV(n.init.object)) boundIdx.add(n.init);
+      for (const [k, v] of Object.entries(n)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+        scan(v);
+      }
+    };
+    scan(nodes);
+  }
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
@@ -374,6 +392,17 @@ function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ow
     // Gated on scalarElems, which only the all-scalar element rule passes: when the element owns
     // a nested struct or a buffer, `let x = v[0].inner` hands that block to a binding, and freeing
     // it here as well would be a double free. Those shapes keep the conservative answer.
+    // Binding a whole element to a local - `let b = v[i]` - copies the element by value, the same
+    // argument one level up from the field read below: the block is still reachable only through
+    // this Vec, and the copy lives in the binding's own slot. Only the initializer of a binding
+    // qualifies, and only for all-scalar elements, where the copy holds no interior pointer that
+    // a field free could double free. Any other `v[i]` - an argument, an assignment target, an
+    // element passed on - keeps the conservative answer.
+    if (scalarElems && n.type === 'Index' && isV(n.object) && boundIdx.has(n)) {
+      mentions++; allowed++;
+      walk(n.index);
+      return;
+    }
     if ((scalarElems || ownedElems) && n.type === 'Field' && n.object && n.object.type === 'Index' && isV(n.object.object)) {
       mentions++; allowed++;
       walk(n.object.index);
