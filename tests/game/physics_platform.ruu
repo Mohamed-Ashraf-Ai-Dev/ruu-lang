@@ -385,5 +385,26 @@ fn main() {
       near(up60.fraction, 13.0 / 60.0, 1.0e-12) && near(left.fraction, 18.0 / 60.0, 1.0e-12) &&
       near(mvup.y, 47.0001, 1.0e-12) && mvup.hits == 1) { fails += 1; }
 
+  // (l) A disc resting exactly on the floor can move away from it. The cast reported a contact at
+  // fraction 0 with the floor's normal, and a contact is only a hit if the sweep is moving into the
+  // face - without that rule the character's own upward move was blocked by the surface it stood on,
+  // so a jump from the ground never left the ground. Floor box at (0, 10), 40 x 20, top face y 0, disc
+  // radius 2 resting at y -2 exactly.
+  var wr2 = physics::new(0.0, 0.0);
+  let fb = physics::add_static_box(&mut wr2, 0.0, 10.0, 40.0, 20.0);
+  let away = physics::move_circle_solid(&wr2, 0.0, -2.0, 2.0, 0.0, -5.0, 2);
+  let into = physics::move_circle_solid(&wr2, 0.0, -2.0, 2.0, 0.0, 5.0, 2);
+  let castup = physics::cast_circle_solid(&wr2, 0.0, -2.0, 2.0, 0.0, -5.0) ?? physics::no_ray();
+  let castdn = physics::cast_circle_solid(&wr2, 0.0, -2.0, 2.0, 0.0, 5.0) ?? physics::no_ray();
+  print((if fb >= 0 && near(away.y, -7.0, 1.0e-12) && away.hits == 0 &&
+      near(into.y, -2.0001, 1.0e-12) && into.hits == 1 && into.ny == -1.0 &&
+      castup.fraction > 1.0 && near(castdn.fraction, 0.0, 1.0e-12) && castdn.ny == -1.0 { "PASS " } else { "FAIL " }) +
+    "a disc resting on the floor can move away away y " + to_string(away.y) + " hits " + to_string(away.hits) +
+    " into y " + to_string(into.y) + " hits " + to_string(into.hits) +
+    " cast up " + to_string(castup.fraction) + " cast down " + to_string(castdn.fraction));
+  if !(fb >= 0 && near(away.y, -7.0, 1.0e-12) && away.hits == 0 &&
+      near(into.y, -2.0001, 1.0e-12) && into.hits == 1 && into.ny == -1.0 &&
+      castup.fraction > 1.0 && near(castdn.fraction, 0.0, 1.0e-12) && castdn.ny == -1.0) { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }
