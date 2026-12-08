@@ -6,7 +6,7 @@
 // diagonal run into a corner slides along both faces and prints where it ends up.
 // Measured on the release tree (v1.0.1, a3e278b): 8 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
 // interpreter, js, llvm and wasm. On the physics lane (a3e278b plus the raycast and character work):
-// 26 PASS, 0 FAIL, FAILS 0, identical output on all four, sha 89dcf99bcfe3b815.
+// 27 PASS, 0 FAIL, FAILS 0, identical output on all four, sha b333d7b616996889.
 import fmath;
 import physics;
 
@@ -786,6 +786,49 @@ fn main() {
     "a character falls back to the floor after a kerb x " + to_string(gc.x) + " y " + to_string(gc.y) +
     " control with the reach set to the radius y " + to_string(gc2.y));
   if !(near(gc.y, 439.0, 0.01) && gc.x > 420.0 && gc2.y < 435.0) { fails += 1; }
+
+  // (aa) What a step assist is actually for. A disc R 17 walking right at 4 units per frame climbs a
+  // lip by the slide alone while the lip's top is below its centre: an 8-unit kerb ends at x 621.92,
+  // y 430.86 with no step up at all, and a 15-unit kerb at x 594.68, y 423.81. So the demo's 8-unit
+  // kerb cannot measure the assist - the character rolls over it. A 20-unit lip, taller than the
+  // radius, is the first kind the slide cannot take: with no step up it stops dead at x 202.9999, and
+  // with a step up of 24 the same walk climbs it to x 608.07, y 418.82. That pair is the assist.
+  var wsr = physics::new(0.0, 1200.0);
+  physics::add_static_box(&mut wsr, 360.0, 468.0, 720.0, 24.0);
+  physics::add_static_box(&mut wsr, 320.0, 452.0, 200.0, 8.0);
+  var sx2 = 150.0;
+  var sy2 = 439.0;
+  var sf: int64 = 0;
+  while sf < 120 {
+    let sm = physics::move_circle_step(&wsr, sx2, sy2, 17.0, 4.0, 0.0, 2, 0.0);
+    sx2 = sm.x; sy2 = sm.y;
+    sf += 1;
+  }
+  var w20 = physics::new(0.0, 1200.0);
+  physics::add_static_box(&mut w20, 360.0, 468.0, 720.0, 24.0);
+  physics::add_static_box(&mut w20, 320.0, 446.0, 200.0, 20.0);
+  var t0x = 150.0;
+  var t0y = 439.0;
+  sf = 0;
+  while sf < 120 {
+    let tm = physics::move_circle_step(&w20, t0x, t0y, 17.0, 4.0, 0.0, 2, 0.0);
+    t0x = tm.x; t0y = tm.y;
+    sf += 1;
+  }
+  var t24x = 150.0;
+  var t24y = 439.0;
+  sf = 0;
+  while sf < 120 {
+    let tm2 = physics::move_circle_step(&w20, t24x, t24y, 17.0, 4.0, 0.0, 2, 24.0);
+    t24x = tm2.x; t24y = tm2.y;
+    sf += 1;
+  }
+  print((if sx2 > 600.0 && near(sy2, 430.86, 0.1) && near(t0x, 202.9999, 0.01) &&
+      t24x > 600.0 && near(t24y, 418.82, 0.1) { "PASS " } else { "FAIL " }) +
+    "a disc rolls over a lip below its centre (x " + to_string(sx2) + " y " + to_string(sy2) +
+    ") and needs the assist for one above it: no step x " + to_string(t0x) + " step 24 x " + to_string(t24x) + " y " + to_string(t24y));
+  if !(sx2 > 600.0 && near(sy2, 430.86, 0.1) && near(t0x, 202.9999, 0.01) &&
+      t24x > 600.0 && near(t24y, 418.82, 0.1)) { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
