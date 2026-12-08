@@ -4243,7 +4243,9 @@ class LLFn {
   done(header) {
     this.blocks.push(`${this.curLabel}:`);
     this.blocks.push(...this.cur);
-    return `${header} {\n${this.blocks.join('\n')}\n}`;
+    const body = this.blocks.join('\n');
+    assertBranchConditionsDefined(header, body);
+    return `${header} {\n${body}\n}`;
   }
 }
 
@@ -10529,6 +10531,21 @@ FnGen.prototype.vecMethod = function (e, t, elem) {
 
 // Exported for the wasm backend, which reuses the same lowering with a different
 // zig cc target and wraps the result in a node:wasi harness.
+// A `br i1` on a register nothing defined is undefined behaviour the compiler would be emitting
+// quietly: not a wrong answer, a program with no meaning. Every branch condition has to be computed
+// earlier in the same function. This runs on every build, and it is exported so a test can drive it
+// with a body that does the wrong thing.
+export function assertBranchConditionsDefined(header, body) {
+  const defined = new Set();
+  for (const m of header.matchAll(/%([A-Za-z0-9._]+)/g)) defined.add(m[1]);
+  for (const line of body.split('\n')) {
+    const br = /^\s*br i1 %([A-Za-z0-9._]+)/.exec(line);
+    if (br && !defined.has(br[1])) throw new Error(`internal: br on the undefined condition %${br[1]} in ${header.trim()}`);
+    const def = /^\s*%([A-Za-z0-9._]+)\s*=/.exec(line);
+    if (def) defined.add(def[1]);
+  }
+}
+
 export const llvmInternals = { Generator, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef };
 
 const RUU_RT_C = String.raw`// Runtime for programs compiled by the ruu llvm backend.
@@ -21403,6 +21420,7 @@ __attribute__((export_name("ruu_cb1"))) void ruu_cb1(void* env, const char* s) {
 #endif
 `;
 
+llvmInternals.assertBranchConditionsDefined = assertBranchConditionsDefined;
 llvmInternals.RUU_RT_C = RUU_RT_C;
 llvmInternals.STD_NATIVES = STD_NATIVES;
 llvmInternals.requireVendor = requireVendor;
