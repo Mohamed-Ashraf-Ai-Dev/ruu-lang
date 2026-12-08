@@ -163,19 +163,20 @@ at x 37.9999, the same walk with `step` 8 lands on the step at x 40.0, y -8.0001
 with `step` 4 is refused and returns the blocked result unchanged.
 
 **A platform that carries what stands on it.** `move_platform` moves a static or kinematic body by a
-delta, and it wakes every body whose box overlaps the platform's, because a crate resting on a lift has
-gone to sleep long before the lift moves and a sleeping body is not integrated: without the wake the
-crate hangs in the air while the platform slides out from under it (measured on js: crate at y -18.49
-while the lift's top face reached -65, still asleep, no contact pair). With it, a crate rides a lift
-that rises 0.5 units per frame - 30 units/s - with the gap held at 0.006, which is what
-`tests/game/physics_platform.ruu` case (p) asserts.
+delta, and it wakes every body whose box overlaps the platform's. A crate resting on a lift has gone to
+sleep long before the lift moves, and without the wake it keeps reporting itself asleep while it is
+carried: measured on js, a crate riding a lift at 0.5 units per frame - 30 units/s - reaches y -37.994
+with the gap held at 0.006 either way, and only the wake makes `is_sleeping` say no. Case (p) in
+`tests/game/physics_platform.ruu` asserts the ride, the gap and the wake, and its red-first check is the
+`awake` clause alone: remove the wake from `move_platform` and the same run reports `awake no`.
 
-The limit is speed, and it is stated rather than fixed: at 1 unit per frame, 60 units/s, the crate is
-lost the other way and ends 113.85 units below the platform's top face, because a teleported platform's
-penetration is resolved by position correction and the body is pushed out of the wrong face. Kinematic
-bodies do not integrate velocity (`set_velocity` on a kinematic body leaves it where it is), so there
-is no velocity-based route to fall back on today; a platform faster than about 30 units/s needs the
-swept version, which is not in this module.
+The limit is speed, and it is stated rather than fixed. At 1 unit per frame, 60 units/s, the crate is
+lost: without the wake it is left behind asleep (y -18.49 while the lift's top face reached -65, no
+contact pair), and with the wake it is lost the other way, ending 113.85 units below the platform's top
+face, because a teleported platform's penetration is resolved by position correction and the body is
+pushed out of the wrong face. Kinematic bodies do not integrate velocity (`set_velocity` on a kinematic
+body leaves it where it is), so there is no velocity-based route to fall back on today; a platform
+faster than about 30 units/s needs the swept version, which is not in this module.
 
 ### Triggers: entered and exited
 

@@ -472,7 +472,8 @@ fn main() {
   // 6 x 6 crate at (0, -8) rests on it and goes to sleep over 300 steps. The lift then rises half a
   // unit per frame - 30 units/s, the fastest measured to work - and the crate must still be on it:
   // after 60 frames the lift's top is at -35 and the crate's centre at -37.99, a gap of 0.006, and the
-  // crate is awake. Without the wake in move_platform the crate is left asleep in the air at -18.49.
+  // crate is awake. The ride and the gap hold without the wake too; the `awake` clause is the part that
+  // fails when the wake is removed from move_platform, which is this case's red-first control.
   var wlf = physics::new(0.0, 300.0);
   let lift = physics::add_kinematic_box(&mut wlf, 0.0, 0.0, 40.0, 10.0);
   let crate = physics::add_box(&mut wlf, 0.0, -8.0, 6.0, 6.0, 1.0);
