@@ -44,7 +44,7 @@ const liveBlocks = (out, so) => {
   assert.equal(r.status, 0, `crashed: ${r.stdout}${r.stderr}`);
   const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
   assert.ok(m, `the counter printed no exit line: ${r.stderr}`);
-  return { blocks: Number(m[1]), bytes: Number(m[2]) };
+  return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout };
 };
 
 const build = (src, name) => {
@@ -113,6 +113,10 @@ test('llvm: a fresh native result is freed at the end of the expression', async 
   // the IR and differently here.
   const so = shim();
   const c = liveBlocks(ctl, so), f = liveBlocks(full, so);
+  // A program that never ran its loop would read 1 block on both sides and pass the equality below,
+  // so the work itself is asserted first: 200,000 iterations of a 5-byte result.
+  assert.equal(c.out, 'acc 1000000\n', 'the control loop must actually run');
+  assert.equal(f.out, 'acc 1000000\n', 'the fresh-native loop must actually run');
   assert.equal(f.blocks, c.blocks, `the full loop leaves ${f.blocks} blocks outstanding at exit, the control ${c.blocks}`);
   assert.equal(f.bytes, c.bytes, `the full loop leaves ${f.bytes} B outstanding at exit, the control ${c.bytes} B`);
   // The control that matters: the counter must catch a program that leaks a block per iteration.

@@ -27,7 +27,7 @@ fn churn(n: int64) -> int64 {
   var i: int64 = 0;
   while i < n {
     let v: Vec<${elem}> = Vec::new();
-    acc = acc + (v.len() as int64);
+    acc = acc + (v.len() as int64) + 1;
     i += 1;
   }
   return acc;
@@ -47,7 +47,7 @@ const liveBlocks = (bin, so) => {
   assert.equal(r.status, 0, `crashed: ${r.stdout}${r.stderr}`);
   const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
   assert.ok(m, `the counter printed no exit line: ${r.stderr}`);
-  return { blocks: Number(m[1]), bytes: Number(m[2]) };
+  return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout };
 };
 
 const buildFile = (src, name) => {
@@ -76,6 +76,10 @@ test('llvm: a Vec of structs that is never pushed does not leak its header', asy
   const c = liveBlocks(control, so), s2 = liveBlocks(struct, so);
   // 200,000 headers at 24 bytes is 4.8 MB. One block outstanding is the runtime's own baseline,
   // which both programs hold; anything above it is a header that was never freed.
+  // A program that never ran its loop reads 1 block on both sides and would pass the equality
+  // below while measuring nothing, so the work is asserted first: 200,000 drops of a 0-length Vec.
+  assert.equal(c.out, 'acc 200000\n', 'the control loop must actually run');
+  assert.equal(s2.out, 'acc 200000\n', 'the header loop must actually run');
   assert.equal(s2.blocks, c.blocks, `200,000 dropped Vec<P> headers left ${s2.blocks} blocks outstanding, the Vec<int64> control ${c.blocks}`);
   assert.equal(s2.bytes, c.bytes, `200,000 dropped Vec<P> headers left ${s2.bytes} B outstanding, the Vec<int64> control ${c.bytes} B`);
   // The control that matters: this must catch a program that leaks one block per iteration.
