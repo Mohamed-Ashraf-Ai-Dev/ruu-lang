@@ -135,9 +135,27 @@ not on a phone.
 `kittext` takes metrics from the app instead of probing a font, because `text::` natives trap on
 the host interpreter. `kittext::layout(&mut root, w, h, &m)` is `apply` + `kit::layout`: `apply`
 rewrites hug text leaves to fixed sizes measured through `m`, so call it once on a freshly built
-tree (a second call with other metrics finds nothing left to measure). `fixed_metrics()` is
-bit-identical to `kit::measure`; `table_metrics(default_w, line_h)` plus `set_width` (per code
-point) and `set_text_width` (an exact shaped string) cover the rest.
+tree (a second call with other metrics finds nothing left to measure). `kit::layout` traps on a hug
+text leaf that arrives without metrics, so a tree with text always needs one of the two below.
+
+Which metrics to use is a real choice, and there are exactly two:
+
+- `kittext::shaped_metrics(f, fr, px, line_h)` measures through the faces themselves: every width is
+  the advance the shaper reports for that string at that size, so kerning, ligatures and Arabic
+  shaping are in the number. `set_title_size(px_title, line_h_title, titles)` gives the title strings
+  their own size. This is what an app that draws real glyphs wants, and it is the only way to get an
+  exact shaped width.
+- `kittext::bitmap_metrics(line_h)` is the kitdraw bitmap font's metrics: 8 px per character,
+  computed from the character count rather than looked up, and a line height you choose. Use it for a
+  program that draws with the bitmap font and never wanted a face; a text list needs no font to get a
+  box.
+
+`fixed_metrics`, `table_metrics`, `set_width`, `set_text_width` and `set_text_metrics` were removed
+with the metrics table. They let a caller override the measured width of a code point or a string,
+which was the only way to get a usable number out of a table that guessed; with metrics coming from
+a face there is nothing left to override, and the table itself disagreed with the shaper by up to two
+thirds on Arabic labels. `fixed_metrics()` was 8 px per character and is now `bitmap_metrics(line_h)`
+under a name that says which font it is.
 
 `collect_runs(&root)` lists every text box with its rect, colour and direction, parents before
 children, so a renderer can draw real glyphs. `mute(&mut root)` blanks the texts (and returns

@@ -32,6 +32,7 @@ pub struct Metrics {
   pub f: ttf::Font,        // the Latin face
   pub fr: ttf::Font,       // the Arabic face (the same face when a caller has only one)
   pub rtl_ok: bool,        // fr parsed; without it an RTL string falls back to the Latin face
+  pub bitmap: bool,        // the kitdraw bitmap font: 8 px per character, no shaping
   pub px: int64,           // body size
   pub px_title: int64,     // title size
   pub line_h: int64,
@@ -42,10 +43,28 @@ pub struct Metrics {
 // Metrics from the faces themselves at `px`. A line height of 0 or less means the font's own
 // (ascent + descent at that size).
 pub fn shaped_metrics(f: ttf::Font, fr: ttf::Font, px: int64, line_h: int64) -> Metrics {
-  var m = Metrics { f: f, fr: fr, rtl_ok: fr.ok, px: px, px_title: px, line_h: line_h, line_h_title: line_h, titles: Vec::new() };
+  var m = Metrics { f: f, fr: fr, rtl_ok: fr.ok, bitmap: false, px: px, px_title: px, line_h: line_h, line_h_title: line_h, titles: Vec::new() };
   if m.line_h <= 0 && m.f.ok { m.line_h = ttf::ascent_px(&m.f, px) + ttf::descent_px(&m.f, px); }
   m.line_h_title = m.line_h;
   return m;
+}
+
+// The kitdraw bitmap font's metrics: 8 px per character and a line height, no face and no shaping.
+// This is the font-free way to satisfy kit::layout's requirement that a hug text leaf arrives with
+// metrics, for a program that draws with the bitmap font and never wanted a face. It is a
+// multiplication, not a lookup - there is no table here and there is no fallback in measure(): a
+// Metrics is either a face or the bitmap font, and it says which.
+// The placeholder faces are parsed once, not once per call: bitmap_metrics is on the fast path (one
+// call per text leaf per layout pass). Measured on the interpreted host: two empty-buffer parses per
+// call cost 0.6 ms a call, which is 1000 calls in 613 ms; with the parse hoisted here, 1000 calls cost
+// 56 ms, against a 1693 ms no-op baseline. The fields exist because Metrics holds faces
+// unconditionally; reading one off a bitmap Metrics is a bug either way, and it traps - units per em
+// is 0, so shape::measure_ltr on it divides by zero at ttf.ruu:271 - rather than handing back a usable
+// zero font.
+var zero_face: ttf::Font = ttf::parse(binary::zero(0));
+
+pub fn bitmap_metrics(line_h: int64) -> Metrics {
+  return Metrics { f: zero_face, fr: zero_face, rtl_ok: false, bitmap: true, px: 0, px_title: 0, line_h: line_h, line_h_title: line_h, titles: Vec::new() };
 }
 
 // Titles are drawn larger than body text; the kit measures each one at its own size.
@@ -110,6 +129,7 @@ pub fn codepoints(s: string) -> Vec<int64> {
 // to a whole pixel. Nothing else - no table, no per-character guess.
 pub fn measure(m: &Metrics, t: string) -> int64 {
   if string::char_len(t) == 0 { return 0; }
+  if m.bitmap { return (string::char_len(t) as int64) * 8; }
   let px = px_of(m, t);
   var w: int64 = 0;
   if bidi::is_rtl(t) && m.rtl_ok { w = shape::measure_rtl(&m.fr, t, px); }

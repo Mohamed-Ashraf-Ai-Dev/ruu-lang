@@ -7,11 +7,11 @@ import kit;
 import kittext;
 import shapedraw;
 import kitfont;
-import ttf;
-import font_plex;
 import font_data;
 import arabic;
 import shape;
+
+
 
 fn load(chunks: Vec<string>) -> ttf::Font {
   var s = "";
@@ -43,7 +43,7 @@ fn fb_hash(c: &gfx::Canvas) -> string {
 
 fn draw_with(f: ttf::Font, fr: ttf::Font, ok_rtl: bool, text: string) -> string {
   var titles: Vec<string> = Vec::new();
-  let k = kitfont::FontKit { f: f, fr: fr, m: kittext::fixed_metrics(), ok: true, ok_rtl: ok_rtl,
+  let k = kitfont::FontKit { f: f, fr: fr, m: kittext::bitmap_metrics(20), ok: true, ok_rtl: ok_rtl,
     ty_title: 24, ty_body: 24, titles: titles };
   var runs: Vec<kittext::Run> = Vec::new();
   runs.push(kittext::Run { text: text, x: 4, y: 8, w: 192, h: 40, fg: 16777215, rtl: false, align: "start" });
@@ -59,7 +59,7 @@ fn canvas() -> gfx::Canvas { return gfx::new_canvas(200, 60); }
 
 fn fontkit(f: ttf::Font, fr: ttf::Font, ok_rtl: bool) -> kitfont::FontKit {
   var titles: Vec<string> = Vec::new();
-  return kitfont::FontKit { f: f, fr: fr, m: kittext::fixed_metrics(), ok: true, ok_rtl: ok_rtl,
+  return kitfont::FontKit { f: f, fr: fr, m: kittext::bitmap_metrics(20), ok: true, ok_rtl: ok_rtl,
     ty_title: 24, ty_body: 24, titles: titles };
 }
 
