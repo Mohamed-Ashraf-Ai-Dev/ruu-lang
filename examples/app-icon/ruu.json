@@ -1,6 +1,6 @@
 {
   "name": "ruu_appicon",
-  "package": "dev.ruu.appicon",
+  "package": "dev.ruu.extractor",
   "version": "1.0.0",
   "versionCode": 1,
   "entry": "main.ruu",
