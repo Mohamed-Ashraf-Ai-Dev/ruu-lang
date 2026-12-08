@@ -1,0 +1,15 @@
+// The control that says this is about ownership and not about aggregates: one int64 field, one
+// block, no array. An assigned-to local never owned anything here either, so the block is freed.
+struct Body { n: int64 }
+fn main() {
+  var i = 0;
+  var acc: int64 = 0;
+  var c = Body { n: 0 };
+  while (i < 2000) {
+    let b = Body { n: 8 };
+    c = core::clone(&b);
+    acc = acc + c.n;
+    i = i + 1;
+  }
+  print("{acc}");
+}

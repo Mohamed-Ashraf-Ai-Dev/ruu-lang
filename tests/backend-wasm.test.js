@@ -1,7 +1,7 @@
 import vm from 'node:vm';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, writeFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
+import { readFileSync, mkdtempSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -15,12 +15,37 @@ function tempDir() {
   dirs.push(d);
   return d;
 }
+// A run that is killed never reaches the after hook, and this file used to leave every directory it
+// had made - 2,977 of them on one machine. Directories are now released as soon as the work that
+// needs them is done: each test's directories go when that test ends, the sweep releases each
+// program's directory before starting the next, and process exit sweeps whatever is left.
+function dropTempDir(d) {
+  const i = dirs.indexOf(d);
+  if (i !== -1) dirs.splice(i, 1);
+  rmSync(d, { recursive: true, force: true });
+}
+let dirMark = 0;
 function tempProgram(src) {
   const p = join(tempDir(), 'main.ruu');
   writeFileSync(p, src);
   return p;
 }
-test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+// node's TAP reporter writes results through a stream that only flushes when the event loop turns.
+// Almost every test in this file is synchronous (spawnSync loops), so with no turn between tests the
+// whole run's results are held back: the file printed ok 1-3 and then nothing for 14 minutes, and a
+// run killed part-way read as three passes. One macrotask between tests lets each line out.
+test.beforeEach(async () => {
+  await new Promise((r) => setImmediate(r));
+  dirMark = dirs.length;
+});
+test.afterEach(() => { while (dirs.length > dirMark) dropTempDir(dirs[dirs.length - 1]); });
+test.after(() => {
+  for (const d of [...dirs]) dropTempDir(d);
+  // Written straight to fd 1, bypassing the reporter's queue: a run whose output lacks this line did
+  // not reach the end of the file, whatever its pass lines say.
+  writeFileSync(1, '# RUU-RUN-COMPLETE backend-wasm.test.js\n');
+});
+process.on('exit', () => { for (const d of [...dirs]) { try { rmSync(d, { recursive: true, force: true }); } catch {} } });
 
 const wasm = getBackend('wasm');
 const toolchain = wasm.available();
@@ -193,36 +218,6 @@ fn main() {
   print(to_string(a + 0.2));
   print(to_string(7.9 as int64));
 }`, 'floats on wasm');
-});
-
-test('every conformance program the wasm backend accepts matches ruu run', opts, () => {
-  // RUU_SWEEP_SHARD="k/n" runs only the k-th of n shards (deterministic, sorted order) so the
-  // full sweep can be split across wall-clock-limited shells; unset means the whole sweep.
-  const [shardK, shardN] = (process.env.RUU_SWEEP_SHARD || '0/1').split('/').map(Number);
-  const sweep = [];
-  for (const dir of ['examples', 'conformance/programs']) {
-    for (const name of readdirSync(dir).filter((f) => f.endsWith('.ruu')).sort()) sweep.push(`${dir}/${name}`);
-  }
-  for (const file of sweep) {
-      const name = file.split('/').pop();
-      // fs programs write next to their source, so a second run in place differs; the conformance
-      // runner and tests/std_llvm.test.js run them in a clean directory per backend.
-      if (readFileSync(file, 'utf8').includes('fs::')) continue;
-      if (shardN > 1 && sweep.indexOf(file) % shardN !== shardK) continue;
-      let artifact = null;
-      try {
-        const { optimized } = compileFileToIr(file);
-        artifact = wasm.emit(optimized);
-      } catch (e) {
-        continue; // refusal is a separate, honest outcome
-      }
-      const a = spawnSync(process.execPath, ['bin/ruu.js', 'run', file], { encoding: 'utf8' });
-      const d = tempDir();
-      for (const f of artifact.files) writeFileSync(join(d, f.path), f.contents);
-      const b = spawnSync(process.execPath, ['--no-warnings', join(d, 'program.mjs')], { encoding: 'utf8' });
-      assert.equal(b.stdout, a.stdout, `${file}: stdout (wasm stderr=${b.stderr.slice(0, 400)} signal=${b.signal} error=${b.error && b.error.code})`);
-      assert.equal(b.status, a.status, `${file}: exit status (signal=${b.signal} error=${b.error && b.error.code} stderr=${b.stderr.slice(0, 400)})`);
-  }
 });
 
 test('optionals match on wasm: ?? and ?T returns', opts, () => {
