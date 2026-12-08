@@ -186,8 +186,7 @@ fn run_headless(frames: int64) {
     // because the ledge at (150, 360) has its underside at y 368 and the character's head meets it -
     // the apex is the ceiling above the jump, not the launch. The 96 units a -520 launch and 1400
     // gravity give are only reached where nothing is overhead.
-    if f == 10 && c.grounded { c.vy = -JUMP; }
-    c.vy = c.vy + GRAV * (1.0 / 60.0);
+    if f == 112 && c.grounded { c.vy = -JUMP; }
     step_char(&room.world, &mut c, vx, 1.0 / 60.0, false);
     if c.grounded { grounded_frames += 1; }
     let now = physics::overlaps_circle(&room.world, c.x, c.y, R);
@@ -272,7 +271,6 @@ fn main() {
     if gl::gl_key("ShiftLeft") || gl::gl_key("ShiftRight") { if vx < 0.0 { vx = -DASH; } else { vx = DASH; } }
     if (gl::gl_key("Space") || gl::gl_key("KeyW") || gl::gl_key("ArrowUp")) && c.grounded { c.vy = -JUMP; }
     let drop = gl::gl_key("KeyS") || gl::gl_key("ArrowDown");
-    c.vy = c.vy + GRAV * (1.0 / 60.0);
     step_char(&room.world, &mut c, vx, 1.0 / 60.0, drop);
 
     let now = physics::overlaps_circle(&room.world, c.x, c.y, R);
