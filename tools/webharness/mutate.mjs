@@ -27,16 +27,23 @@
 //   --run CMD          the command to run afterwards, through the shell, from the repo root.
 //   --expect 'TEXT'    optional: require the run output to contain TEXT (a case label). Absent, any
 //                      failing case counts as red.
+//   --allow-untracked  permit a file git does not track, which is what the tool's own self-test
+//                      mutates. A tracked file must still be clean.
 //
 // Exit codes: 0 red as intended, 1 refused (dirty tree or the text did not match), 2 the mutation
 // did not change the file, 3 the suite passed anyway (the mutation proved nothing), 4 the run failed
 // to produce output. The file is restored in every one of those cases.
 import { readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+function sha256(text) {
+  return createHash('sha256').update(text).digest('hex');
+}
 
 function arg(name) {
   const i = process.argv.indexOf('--' + name);
@@ -44,9 +51,22 @@ function arg(name) {
   return process.argv[i + 1] ?? '';
 }
 
+// Restoring before exiting is not tidiness: process.exit does not run a finally block, so a refusal
+// that exits from inside the run would leave the file mutated. The self-test found exactly that.
 function fail(code, message) {
+  restore();
   console.error(message);
   process.exit(code);
+}
+
+let original = null;
+let restored = false;
+function restore() {
+  if (restored || original === null) return;
+  restored = true;
+  // From the bytes read at the start, not from git: an untracked file has no git copy to go back to,
+  // and a tracked clean file's HEAD copy is those same bytes.
+  writeFileSync(resolve(root, file), original);
 }
 
 const file = arg('file');
@@ -63,15 +83,24 @@ if (from === null || from === '') fail(1, 'mutate: --from (or --from-file) is re
 const want = Number(arg('count') ?? '1');
 const expect = arg('expect');
 
-// 1. The artifact under test is the committed tree.
-const dirty = spawnSync('git', ['status', '--porcelain', '--', file], { cwd: root, encoding: 'utf8' });
+// 1. The artifact under test is the committed tree - for a tracked file. An untracked one is only
+// allowed when the caller says so, and it is still restored byte for byte.
+const tracked = spawnSync('git', ['ls-files', '--error-unmatch', '--', file], { cwd: root, encoding: 'utf8' });
+const allowUntracked = process.argv.includes('--allow-untracked');
+if (tracked.status !== 0 && !allowUntracked) {
+  fail(1, 'mutate: ' + file + ' is not tracked by git, so there is no committed tree to test against.\n' +
+    'Pass --allow-untracked if that is deliberate (the tool self-test does).');
+}
+const dirty = tracked.status === 0
+  ? spawnSync('git', ['status', '--porcelain', '--', file], { cwd: root, encoding: 'utf8' })
+  : { status: 0, stdout: '', stderr: '' };
 if (dirty.status !== 0) fail(1, 'mutate: git status failed: ' + (dirty.stderr || '').trim());
 if ((dirty.stdout || '').trim() !== '') {
   fail(1, 'mutate: ' + file + ' is not clean against git, so a mutation on it proves nothing about the\n' +
     'committed tree. Commit or restore it first.\n' + dirty.stdout.trim());
 }
 
-const original = readFileSync(resolve(root, file), 'utf8');
+original = readFileSync(resolve(root, file), 'utf8');
 
 // 2. The search text must occur exactly as many times as the caller says it does.
 const seen = original.split(from).length - 1;
@@ -84,12 +113,6 @@ if (seen !== want) {
 const mutated = original.split(from).join(to);
 writeFileSync(resolve(root, file), mutated);
 const after = readFileSync(resolve(root, file), 'utf8');
-let restored = false;
-function restore() {
-  if (restored) return;
-  restored = true;
-  spawnSync('git', ['checkout', '--', file], { cwd: root });
-}
 
 try {
   if (after === original) {
@@ -98,6 +121,7 @@ try {
   }
   const diff = spawnSync('git', ['diff', '--stat', '--', file], { cwd: root, encoding: 'utf8' });
   console.log('mutate: ' + file + ' changed (' + (diff.stdout || '').trim() + ')');
+  console.log('mutate: sha256 ' + sha256(original) + ' -> ' + sha256(after));
   console.log('mutate: from ' + JSON.stringify(from.slice(0, 90)));
   console.log('mutate: to   ' + JSON.stringify(to.slice(0, 90)));
 
