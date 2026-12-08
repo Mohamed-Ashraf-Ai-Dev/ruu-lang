@@ -395,6 +395,11 @@ fn main() {
     // the door's markers, drawn after the pick ray and the hit cross so neither can paint over a marker
     // the test is measuring: a 6 x 6 black square at its post and a 6 x 6 yellow-green square at the
     // bar's centre. Both colours are used nowhere else here and the test counts their pixels first.
+    //
+    // Draw markers LAST, after everything else the frame draws. A red for the wrong reason is the same
+    // defect as a green that cannot go red: with these two drawn before the pick ray, the run with the
+    // door's limit removed failed on the marker's ink count - the pick cross had painted over it -
+    // instead of on the claim that the door kept turning. Anything drawn later can hide a marker.
     gl2d::rect(&mut r, physics::x(&g.world, g.door_post) - 3.0, physics::y(&g.world, g.door_post) - 3.0, 6.0, 6.0, 0.0, 0.0, 0.0, 1.0);
     gl2d::rect(&mut r, physics::x(&g.world, g.door) - 3.0, physics::y(&g.world, g.door) - 3.0, 6.0, 6.0, 0.9, 1.0, 0.0, 1.0);
 
