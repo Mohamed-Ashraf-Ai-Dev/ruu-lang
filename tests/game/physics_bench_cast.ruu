@@ -12,6 +12,12 @@
 // gap is not explained yet; the arc arm runs four ray-circle solves and the edge arm rotates
 // every vertex, which does not account for all of it. Nothing here is asserted - this file is a
 // measurement, and physics_bench.ruu is the same idea for the solver.
+//
+// The last number is a sensor frame: one overlaps_circle against 100 sensor circles plus the
+// entered/exited diff, moving one unit per frame so a sensor flips every other frame (20000 frames,
+// 10000 flips). Microseconds per frame:
+//   js 42.2, llvm 5.35, wasm 5.55; interpreter 379.5 at n=2000.
+// That is the whole cost of "did I enter this trigger", query and diff together.
 import physics;
 
 fn main() {
@@ -54,5 +60,26 @@ fn main() {
     i += 1;
   }
   let t3 = time::now_millis();
-  print("baseline " + to_string(t1 - t0) + " ray " + to_string(t15 - t1) + " rhits " + to_string(rhits) + " ms cast " + to_string(t2 - t1) + " ms miss " + to_string(t3 - t2) + " ms hits " + to_string(hits) + " misses " + to_string(misses) + " lastx " + to_string(lastx) + " acc " + to_string(acc));
+  // A sensor frame: an overlap query plus the entered/exited diff, against 100 sensor circles.
+  var sw = physics::new(0.0, 0.0);
+  var sp: int64 = 0;
+  while sp < 100 {
+    let one = physics::add_static_circle(&mut sw, (sp as float64) * 4.0, 0.0, 1.0);
+    physics::set_sensor(&mut sw, one, true);
+    sp += 1;
+  }
+  var prev: Vec<int64> = Vec::new();
+  var flips: int64 = 0;
+  let t4 = time::now_millis();
+  var j: int64 = 0;
+  while j < n {
+    let now = physics::overlaps_circle(&sw, (j % 400) as float64, 0.0, 1.5);
+    let en = physics::entered(&prev, &now);
+    let ex = physics::exited(&prev, &now);
+    flips += (en.len() as int64) + (ex.len() as int64);
+    prev = now;
+    j += 1;
+  }
+  let t5 = time::now_millis();
+  print("baseline " + to_string(t1 - t0) + " ray " + to_string(t15 - t1) + " rhits " + to_string(rhits) + " ms cast " + to_string(t2 - t1) + " ms miss " + to_string(t3 - t2) + " ms hits " + to_string(hits) + " misses " + to_string(misses) + " lastx " + to_string(lastx) + " acc " + to_string(acc) + " ms sensor " + to_string(t5 - t4) + " flips " + to_string(flips));
 }
