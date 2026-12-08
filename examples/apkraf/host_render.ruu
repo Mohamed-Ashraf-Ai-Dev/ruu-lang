@@ -2,8 +2,12 @@
 // library, so the layout, the Arabic shaping and the dark theme can be looked at without a phone.
 // Writes PPM frames; tools/../README says how they were produced.
 import gfx;
+import kit;
 import app;
 import kitfont;
+
+extern "C" fn ruu_gfx_shim_opt() -> int64;
+extern "C" fn exit(code: int32);
 
 fn e(pkg: string, label: string, ver: string, vcode: int64, size: int64, system: bool, target: int64) -> app::Entry {
   return app::Entry { pkg: pkg, label: label, version: ver, vcode: vcode, size: size, system: system,
@@ -35,9 +39,23 @@ fn paint_icons(a: &mut app::App) {
   while n < 40 {
     let ei = app::icon_need(a);
     if ei < 0 { return; }
-    if !app::load_icon(a, ei, "quad.png") { return; }
+    if !app::load_icon(a, ei, "quad.png") {
+      if !app::load_icon(a, ei, "examples/apkraf/quad.png") { return; }
+    }
     n += 1;
   }
+}
+
+// The tile box of view row k, by the id the app tags it with.
+fn tile_rect(b: &kit::Box, id: int64) -> kit::Rect {
+  if b.id == id { return b.rect; }
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    let r = tile_rect(&b.children[i], id);
+    if r.w > 0 { return r; }
+    i += 1;
+  }
+  return kit::Rect { x: 0, y: 0, w: 0, h: 0 };
 }
 
 fn shot(a: &mut app::App, name: string) {
@@ -120,6 +138,26 @@ fn device_shot(name: string) {
     app::draw(&mut a, &mut c);
     fi += 1;
   }
+  // A list with no icons looks fine and costs nothing, so a missing tile file, a failed decode
+  // or a paint that returns early must fail here instead of reporting a cheaper frame.
+  print("bench device icons loaded: " + to_string(a.icons.len()));
+  if a.icons.len() < 1 {
+    print("::error:: bench device: no icon loaded, the list would be measured without icons");
+    unsafe { exit(1); }
+  }
+  let first_tile = tile_rect(&a.content, 3000);
+  print("bench device tile: " + to_string(first_tile.w) + "x" + to_string(first_tile.h));
+  if first_tile.w <= 0 {
+    print("::error:: bench device: row 0 has no tile box, nothing was blitted");
+    unsafe { exit(1); }
+  }
+  let want_px = gfx::rgba(255, 0, 0, 255);
+  let got_px = gfx::px_get(&c, (first_tile.x + 20) as int32, (first_tile.y + 20) as int32);
+  print("bench device icon pixel: " + to_string(got_px) + " want " + to_string(want_px));
+  if got_px != want_px {
+    print("::error:: bench device: the tile does not carry the icon colour, the blit did not run");
+    unsafe { exit(1); }
+  }
   match fs::write_text(name, gfx::ppm(&c)) {
     Ok(_) => { print("wrote " + name); }
     Err(err) => { print("failed " + name); }
@@ -138,6 +176,10 @@ fn device_shot(name: string) {
   match fs::write_text("shot_device_dark.ppm", gfx::ppm(&c3)) {
     Ok(_) => { print("wrote shot_device_dark.ppm"); }
     Err(err) => { print("failed dark"); }
+  }
+  if a.win_last < a.win_first {
+    print("::error:: bench device: the list window is empty, that is the not-built fallback");
+    unsafe { exit(1); }
   }
   let t0 = time::now_millis();
   var n: int64 = 0;
@@ -164,6 +206,14 @@ fn device_shot(name: string) {
 }
 
 fn main() {
+  // A bench that cannot prove how it was built reports the wrong thing with confidence, so it
+  // proves it first and refuses to print timings when the proof fails.
+  let shim_opt = unsafe { ruu_gfx_shim_opt() };
+  print("bench shim optimized: " + to_string(shim_opt));
+  if shim_opt != 1 {
+    print("::error:: bench: the framebuffer shim was linked without optimization; refusing to report timings");
+    unsafe { exit(1); }
+  }
   app::set_scale(360);
   var a = app::new(800);
   sample(&mut a);

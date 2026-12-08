@@ -544,3 +544,11 @@ void ruu_gfx_set_msaa(int64_t v) { (void)v; }
 int64_t ruu_gfx_msaa(void) { return 0; }
 
 void ruu_gfx_vsync(int64_t on) { (void)on; }
+
+// 1 when this file was compiled with optimization on, 0 when it was not. A host bench reads this
+// back so a harness linked against an -O0 shim refuses to report timings instead of reporting them.
+#ifdef __OPTIMIZE__
+int64_t ruu_gfx_shim_opt(void) { return 1; }
+#else
+int64_t ruu_gfx_shim_opt(void) { return 0; }
+#endif
