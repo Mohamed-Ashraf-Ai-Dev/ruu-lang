@@ -48,7 +48,21 @@ ARGS="$*"
 
 case "$cmd" in
   get-state) echo device; exit 0 ;;
-  logcat) echo "12-06 03:00:00.000 I/ruu(1): fake logcat"; exit 0 ;;
+  logcat)
+    # The launch-screen script reads only the wrapper's own "splash:" lines, so the stub plays back
+    # what a wrapper writes. splashblack is the wrapper before the fix - it logged nothing about the
+    # splash at all, and the script has to FAIL that rather than pass on a device where it says
+    # nothing. The other modes are the ways the fix can be wrong: no splash declared (nothing to
+    # prove, SKIP), two colours (the launch screen changes colour mid-start), and a second paint (the
+    # splash colour put over a running program).
+    case "$MODE" in
+      splashblack) : ;;
+      splashnosplash) printf '12-06 03:00:00.100 I/ruu(1): splash: window background #ff000000 (no splash declared: black)\n' ;;
+      splashmismatch) printf '12-06 03:00:00.100 I/ruu(1): splash: window background #ff101418 (the splash colour, not black)\n12-06 03:00:00.300 I/ruu(1): splash: painted #ff000000 on the surface before the program started\n' ;;
+      splashtwice) printf '12-06 03:00:00.100 I/ruu(1): splash: window background #ff101418 (the splash colour, not black)\n12-06 03:00:00.300 I/ruu(1): splash: painted #ff101418 on the surface before the program started\n12-06 03:00:02.300 I/ruu(1): splash: painted #ff101418 on the surface before the program started\n' ;;
+      *) printf '12-06 03:00:00.100 I/ruu(1): splash: window background #ff101418 (the splash colour, not black)\n12-06 03:00:00.300 I/ruu(1): splash: painted #ff101418 on the surface before the program started\n' ;;
+    esac
+    exit 0 ;;
   exec-out)
     # screencap -p
     printf '\x89PNG\r\n\x1a\nfake-png-bytes'

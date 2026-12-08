@@ -2964,7 +2964,13 @@ function crossEmit(zig, ll, target, opts, prof) {
       let exported = `ruu_run; ${sym}; JNI_OnLoad; ruu_bridge_ready; ruu_bridge_call;`;
       if (opts.androidGfx) {
         const ssym = jniName(cls, 'nativeSurface');
-        rt += `\n// JNI entry: static native void nativeSurface(android.view.Surface) on ${cls}: hands the window to the GLES2 layer (RUU_GFX).\nextern void ruu_gfx_set_surface(void*, void*);\nvoid ${ssym}(void* env, void* clazz, void* surf) { ruu_gfx_set_surface(env, surf); }\n`;
+        const fsym = jniName(cls, 'framesPresented');
+        // JNI entries: static native void nativeSurface(android.view.Surface) hands the window to the
+        // GLES2 layer (RUU_GFX); static native long framesPresented() answers how many frames the
+        // program has presented. The wrapper asks for the second instead of guessing from the surface
+        // existing: a surface exists long before anything is drawn on it, and a launch screen that
+        // stops at the wrong moment is the bug this pair exists to prevent.
+        rt += `\nextern void ruu_gfx_set_surface(void*, void*);\nextern int64_t ruu_gfx_frames_presented(void);\nvoid ${ssym}(void* env, void* clazz, void* surf) { ruu_gfx_set_surface(env, surf); }\njlong ${fsym}(void* env, void* clazz) { (void)env; (void)clazz; return (jlong)ruu_gfx_frames_presented(); }\n`;
         exported += ` ${ssym};`;
       }
       writeFileSync(join(dir, 'exports.map'), `{ global: ${exported} local: *; };\n`);
@@ -14583,6 +14589,14 @@ static void* g_gfx_pend_win = 0;
 static int g_gfx_pend = 0;
 static int g_gfx_lock = 0;
 static int64_t g_gfx_shown_gen = 0;
+// How many frames have reached the window. The wrapper's launch screen needs exactly this
+// number: it paints the splash colour onto the surface, and the only honest moment to stop saying
+// the splash is what you are looking at is the frame the program presents over it. Counted here,
+// where a frame is actually swapped, so a program that never draws leaves it at zero.
+static int64_t g_frames_presented = 0;
+// Read by the wrapper through Program.framesPresented(): the one fact that says whether the launch
+// screen has been covered by the program's own frame yet.
+int64_t ruu_gfx_frames_presented(void) { return g_frames_presented; }
 static int g_blit_last_ok = 0;
 static int64_t g_blit_last_x = 0, g_blit_last_y = 0, g_blit_last_w = 0, g_blit_last_h = 0;
 static void ruu_gfx_lock(void) { while (__atomic_exchange_n(&g_gfx_lock, 1, __ATOMIC_ACQUIRE)) { } }
@@ -14741,6 +14755,7 @@ static void ruu_gfx_diag_sample(const char* what, int n) {
   __android_log_write(4, "ruu", b);
 }
 int64_t ruu_gfx_swap(void) {
+  g_frames_presented += 1;
   // A program may present without ever calling ruu_gfx_ready (kit-demo calls only blit+swap):
   // bring EGL up here, so a first frame is never thrown away. Before this, swap returned 0,
   // the screen stayed black and the program kept running as if it were drawing.
