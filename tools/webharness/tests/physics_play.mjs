@@ -399,3 +399,63 @@ tests.push({
       `the distance holds between samples: ${dist.toFixed(1)} px then ${dist2.toFixed(1)} px, 0.7 s apart`);
   },
 });
+
+// ---- the motorised door ----
+//
+// A static post at (250, 60), a 14 x 100 bar on a revolute joint, a motor at 1.2 rad/s and a limit of
+// 90 degrees. The claim has two halves and both are visible: the motor swings the bar from hanging to
+// horizontal, and the limit stops it there instead of letting it keep turning. The demo marks the post
+// brown and the bar's centre yellow-green; both colours are used nowhere else and both ink counts are
+// checked first. The door hangs at x 250, above everything the hero can reach, so a door whose limit is
+// removed spins in the air and cannot change the ground any other assertion walks on.
+// The two mutations that must flip it, one each: deleting set_joint_limits lets the bar keep turning
+// past horizontal, and deleting set_joint_motor leaves it hanging.
+const isDoorPost = (r, g, b) => r < 10 && g < 10 && b < 10;   // black; the brown first chosen matched something else and put the post 140 px off
+const isDoorBar = (r, g, b) => r > 200 && r < 245 && g > 240 && b < 40;
+
+const doorAt = async (page) => {
+  const img = await page.screenshot({ selector: SEL });
+  const scale = img.width / 720;
+  return {
+    img, scale,
+    post: marker(img, isDoorPost, 'door post', 31, 37),
+    bar: marker(img, isDoorBar, 'door bar', 23, 33),
+  };
+};
+
+tests.push({
+  name: 'the door swings open on its motor and stops at its limit',
+  async fn({ page, build, shot }) {
+    await page.goto(build('examples/game/physics_play.ruu', BUILD));
+    await page.waitFor(`document.querySelector(${JSON.stringify(SEL)})`);
+    await new Promise((r) => setTimeout(r, 150));
+    const a = await doorAt(page);
+    const unit = 50 * a.scale;   // the bar's centre hangs half its 100-unit length below the pin
+    const hangX = a.bar.x - a.post.x, hangY = a.bar.y - a.post.y;
+    console.log(`door first sample: post at ${a.post.x.toFixed(1)},${a.post.y.toFixed(1)} (${a.post.n} px), bar at ${a.bar.x.toFixed(1)},${a.bar.y.toFixed(1)} (${a.bar.n} px), scale ${a.scale.toFixed(3)}`);
+    // the motor is already running at the first sample, so the bar has begun to swing: the claim is
+    // that it starts hanging, not that it is still hanging when the screenshot arrives.
+    assert.ok(hangY > 0.8 * unit && Math.abs(hangX) < 0.5 * unit,
+      `the door starts hanging from its pin: ${hangX.toFixed(1)} px across and ${hangY.toFixed(1)} px down, where half the bar is ${unit.toFixed(1)} px`);
+    let open = null, now = a;
+    for (let i = 0; i < 30; i++) {
+      await new Promise((r) => setTimeout(r, 120));
+      now = await doorAt(page);
+      const dx = now.bar.x - now.post.x, dy = now.bar.y - now.post.y;
+      // horizontal is dy 0: the bar's centre is level with its pin. Wait for the swing to finish
+      // rather than for it to look roughly done - the first version accepted dy < 12 and then measured
+      // the last 6 px of the swing as if the limit had let the door drift.
+      if (Math.abs(dy) <= 3 && Math.abs(dx) > 0.8 * unit) { open = now; break; }
+    }
+    assert.ok(open, `the motor swung the door to horizontal: bar centre ${(now.bar.x - now.post.x).toFixed(1)} across and ${(now.bar.y - now.post.y).toFixed(1)} px down from the pin (horizontal is ${unit.toFixed(1)} px across)`);
+    await shot(open.img, 'door-open');
+    await new Promise((r) => setTimeout(r, 700));
+    const later = await doorAt(page);
+    const lx = later.bar.x - later.post.x, ly = later.bar.y - later.post.y;
+    const ox = open.bar.x - open.post.x, oy = open.bar.y - open.post.y;
+    const drift = Math.hypot(lx - ox, ly - oy);
+    console.log(`door: scale ${later.scale.toFixed(3)}, half-bar ${unit.toFixed(1)} px, hanging ${hangX.toFixed(1)},${hangY.toFixed(1)}, open ${ox.toFixed(1)},${oy.toFixed(1)}, 0.7 s later ${lx.toFixed(1)},${ly.toFixed(1)}, drift ${drift.toFixed(1)} px, ink ${later.post.n} and ${later.bar.n} px`);
+    assert.ok(drift <= 2,
+      `the limit stopped the door at horizontal: it moved ${drift.toFixed(1)} px in 0.7 s after reaching ${ox.toFixed(1)},${oy.toFixed(1)} from its pin (a door past its limit keeps turning)`);
+  },
+});
