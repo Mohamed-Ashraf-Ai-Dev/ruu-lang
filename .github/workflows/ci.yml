@@ -40,6 +40,13 @@ permissions:
 #   * a pull_request run is cancelled by a newer pull_request run on the same ref, and only by that.
 #     The head it measured is superseded, so finishing it is waste, and on 7 December a full test job
 #     took 46 minutes while runs queued behind runner capacity.
+# Concurrency: the group carries the event kind, and nothing cancels anything except a
+# pull_request run superseding the pull_request run it replaces. Two consequences are deliberate:
+# a workflow_dispatch never cancels the run in flight at its ref, and a push never cancels a
+# dispatch. Do not go back to a group of `ci-${{ github.ref }}` with cancel-in-progress true - on
+# that form a dispatch at a branch silently kills the device run and the seventy-minute test job
+# already measuring that head, and a killed run's artifacts are then evidence from a run somebody
+# stopped.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
