@@ -8,17 +8,22 @@
 // and the comment at its case in compiler/semantic/ownership.js). Assign and Range cannot carry a
 // borrow at all. The four below are the rest of the eight.
 //
-// The last two tests are expected to FLIP when the reference-copy item lands: they assert today's
-// behaviour, which is the gap that item exists to close. If one of them goes red for that reason, the
-// fix arrived and the assertion should become the refusal.
+// The reference-copy item landed (a24b0ec, in the release line as 53c645b9) and both probes flipped
+// with it: the copy and the optional field read are refused now, and each has a mirror showing the
+// borrow still ends at the binding's last use rather than at the end of the block. The optional
+// coercion fixture below still stops at a type error before the borrow check is reached; that is a
+// property of the fixture, not of the checker, and the two tests under it are where the refusal is
+// actually proven.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { llvmInternals } from '../compiler/backend/llvm.js';
 
 const ruu = new URL('../bin/ruu.js', import.meta.url).pathname;
+const ZIG = llvmInternals.findZig();
 
 function check(source) {
   const dir = mkdtempSync(join(tmpdir(), 'ruu-origin-acct-'));
@@ -26,6 +31,20 @@ function check(source) {
   writeFileSync(file, source);
   const r = spawnSync(process.execPath, [ruu, 'check', file], { encoding: 'utf8' });
   return { status: r.status, stderr: r.stderr ?? '' };
+}
+
+function buildAndRun(source) {
+  const dir = mkdtempSync(join(tmpdir(), 'ruu-origin-acct-run-'));
+  const file = join(dir, 'main.ruu');
+  writeFileSync(file, source);
+  const out = join(dir, 'out');
+  const b = spawnSync(process.execPath, [ruu, 'build', '--backend=llvm', '--cap=args', `--out=${out}`, file], {
+    encoding: 'utf8', env: { ...process.env, RUU_ZIG: ZIG },
+  });
+  assert.equal(b.status, 0, b.stderr);
+  const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout;
 }
 
 // Await: the async gate refuses a reference parameter before the await is ever reached, so a
@@ -51,9 +70,11 @@ test('old() outside an ensure clause is refused, so a contract borrow has no reg
   assert.match(r.stderr, /main\.ruu:3:19: error\[E0305\]: old\(\) can only be used inside an 'ensure' clause/);
 });
 
-// OptionalField / OptRecv: the borrow is lost at the optional coercion on the let, before the ?. is
-// reached, so the borrow check never fires. This test pins where the program stops today.
-test('an optional coercion drops the borrow before the optional field is read', () => {
+// OptionalField / OptRecv: the coercion probe. This fixture reports both diagnostics now - the type
+// error on the read through the optional, and the borrow that survives the coercion - and it used to
+// report only the first, because the coercion dropped the borrow. Both are asserted, so the day the
+// borrow stops being carried here this test goes red.
+test('the optional coercion carries the borrow, and the read through it is still a type error', () => {
   const r = check(`struct W { n: int64 }
 struct H { r: &W }
 fn touch(w: &mut W) { w.n = w.n + 1; }
@@ -65,9 +86,10 @@ fn main() {
   print("{r?.n}");
 }
 `);
-  assert.equal(r.status, 1, 'this program stops at the type error today');
-  assert.doesNotMatch(r.stderr, /E0702/, 'the borrow check does not fire through the coercion');
+  assert.equal(r.status, 1, 'this program must not be accepted');
   assert.match(r.stderr, /main\.ruu:9:12: error\[E0208\]: &W has no field 'n'/);
+  assert.match(r.stderr, /main\.ruu:8:9: error\[E0702\]: cannot borrow 'w' mutably while it is already borrowed shared/,
+    'the coercion must carry the borrow into the new binding');
 });
 
 // The reference-copy gap, both halves in one place: the direct borrow is refused, and the same
@@ -100,4 +122,59 @@ fn main() {
   // with the same diagnostic as the direct case, one line later because the copy is on line 6.
   assert.equal(copied.status, 1, 'the copy keeps the borrow, so the mutable borrow must be refused');
   assert.match(copied.stderr, /main\.ruu:7:9: error\[E0702\]: cannot borrow 'w' mutably while it is already borrowed shared/);
+});
+
+// OptionalField: a `?.` read carries what the field carries, so a reference read out of an optional
+// still owns the borrow until the new binding's last use. This was a live bypass: the read carried
+// the origin but nothing owned the borrow, and `&mut w` went through while `r` still pointed into w.
+test('an optional field read into a binding keeps the borrow', () => {
+  const r = check(`struct W { n: int64 }
+struct H { r: &W }
+fn touch(w: &mut W) { w.n = w.n + 1; }
+fn main() {
+  var w = W { n: 0 };
+  let o: ?H = H { r: &w };
+  let r = o?.r;
+  touch(&mut w);
+  print("{core::is_none(r)}");
+}
+`);
+  assert.equal(r.status, 1, 'the optional read must keep the borrow, so the mutable borrow is refused');
+  assert.match(r.stderr, /main\.ruu:8:9: error\[E0702\]: cannot borrow 'w' mutably while it is already borrowed shared/);
+});
+
+// The same read without the optional: `let r = h.r` where h holds a reference. Same mechanism, same
+// hole, and it was open for the same reason.
+test('a field read into a binding keeps the borrow', () => {
+  const r = check(`struct W { n: int64 }
+struct H { r: &W }
+fn touch(w: &mut W) { w.n = w.n + 1; }
+fn main() {
+  var w = W { n: 0 };
+  let h = H { r: &w };
+  let r = h.r;
+  touch(&mut w);
+  print("{r.n}");
+}
+`);
+  assert.equal(r.status, 1, 'the field read must keep the borrow, so the mutable borrow is refused');
+  assert.match(r.stderr, /main\.ruu:8:9: error\[E0702\]: cannot borrow 'w' mutably while it is already borrowed shared/);
+});
+
+// The mirror that matters: the read's borrow ends at its last use, so a mutable borrow after it is
+// legal and the program builds and runs.
+test('the field read borrow ends at its last use, so a later mutable borrow builds and runs', { skip: !ZIG && 'Zig unavailable' }, () => {
+  const out = buildAndRun(`struct W { n: int64 }
+struct H { r: &W }
+fn touch(w: &mut W) { w.n = w.n + 1; }
+fn main() {
+  var w = W { n: 0 };
+  let h = H { r: &w };
+  let r = h.r;
+  print("{r.n}");
+  touch(&mut w);
+  print("{w.n}");
+}
+`);
+  assert.equal(out, '0\n1\n');
 });
