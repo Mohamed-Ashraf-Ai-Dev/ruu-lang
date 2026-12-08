@@ -1444,5 +1444,52 @@ fn main() {
     " then " + to_string(ties[1 as uint64].body) + " (ids " + to_string(t1) + " and " + to_string(t2) + ")");
   if !an_ok { fails += 1; }
 
+  // (ao) MAX_POLY at its ceiling, both halves. Above 8 a polygon is refused rather than truncated, and
+  // at 8 it is a real body: it collides with a floor and a raycast finds it. "8 is accepted" is worth
+  // nothing on its own, so the second half is the one with physics in it. The refusal is proven by the
+  // id the next body gets, not by the return value alone: a body that was quietly created would have
+  // taken the id pb landed on.
+  var wp = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wp, 1.0 / 60.0);
+  physics::set_iterations(&mut wp, 10, 4);
+  let mpa = physics::add_circle(&mut wp, 50.0, 0.0, 1.0, 1.0);
+  var v9m: Vec<float64> = Vec::new();
+  var k9m: int64 = 0;
+  while k9m < 9 {
+    let a9 = (k9m as float64) * 2.0 * 3.141592653589793 / 9.0;
+    v9m.push(2.0 * fmath::cos(a9));
+    v9m.push(2.0 * fmath::sin(a9));
+    k9m += 1;
+  }
+  let mref = physics::add_polygon(&mut wp, 0.0, -40.0, &v9m, 1.0);
+  let mpb = physics::add_circle(&mut wp, 60.0, 0.0, 1.0, 1.0);
+  let mpf = physics::add_static_box(&mut wp, 0.0, 30.0, 200.0, 20.0);
+  var v8m: Vec<float64> = Vec::new();
+  var k8m: int64 = 0;
+  while k8m < 8 {
+    let a8 = (k8m as float64) * 2.0 * 3.141592653589793 / 8.0;
+    v8m.push(2.0 * fmath::cos(a8));
+    v8m.push(2.0 * fmath::sin(a8));
+    k8m += 1;
+  }
+  let moct = physics::add_polygon(&mut wp, 0.0, 0.0, &v8m, 1.0);
+  var s8m: int64 = 0;
+  while s8m < 120 {
+    physics::step(&mut wp, 1.0 / 60.0);
+    s8m += 1;
+  }
+  let mocty = physics::y(&wp, moct);
+  let mohit = physics::raycast(&wp, 0.0, -20.0, 0.0, 60.0) ?? physics::no_ray();
+  let ao_ok = mref == -1 && mpb == mpa + 1 && moct >= 0 && mocty < 20.0 && mocty > 15.0 &&
+    mohit.fraction <= 1.0 && mohit.body == moct && physics::touching(&wp, moct, mpf);
+  print((if ao_ok { "PASS " } else { "FAIL " }) +
+    "MAX_POLY at its ceiling: a 9-vertex polygon returns " + to_string(mref) +
+    " and the next body takes id " + to_string(mpb) + " (the one after " + to_string(mpa) +
+    ", so nothing was created); an 8-vertex polygon is body " + to_string(moct) +
+    ", falls onto the floor and rests at y " + to_string(mocty) + " below the top face at 20, a ray " +
+    "finds it at fraction " + to_string(mohit.fraction) + " as body " + to_string(mohit.body) +
+    ", and it is touching the floor: " + yn(physics::touching(&wp, moct, mpf)));
+  if !ao_ok { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }
