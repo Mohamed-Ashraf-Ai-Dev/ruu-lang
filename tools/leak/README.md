@@ -87,6 +87,21 @@ the same total. This shim answers "in what order", so a drop point is a fact abo
 free appears before the allocations that follow it. Read the log in order; the totals are only the
 summary. Its controls live in tests/livelog_detector.test.js.
 
+points.mjs reads the three points a closure's drop is judged at out of a log, so the numbers are not
+read off by eye:
+
+    node tools/leak/points.mjs events.log --env 56 --buffer 1032
+
+`create` is the live count at the closure environment's allocation, `call` is the count just before
+that environment is freed, and `drop` is the count after the captured buffer is freed - the last of
+the closure's own frees. A program that never frees the environment reports `never freed` rather than
+a number that would read like a drop. Its controls live in tests/livelog_points.test.js, and they are
+why it is not an exit-total reader in disguise: a log with work after the drop separates the two, and
+an exit-total reader reports 5 blocks where the drop is 4.
+
+The two fixtures it reads are in tools/leak/fixtures/: three_point_nonescaping.ruu, whose closure is
+dropped at a function's return, and three_point_escaping.ruu, whose closure is returned to its caller.
+
 What it cannot see, and what it therefore cannot answer:
 - memory from mmap or any other route to the OS, stack, or static storage;
 - blocks allocated before the shim loaded, and blocks whose usable size is outside
