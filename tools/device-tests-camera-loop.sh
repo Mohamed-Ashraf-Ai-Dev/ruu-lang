@@ -46,10 +46,29 @@ say() { echo "$*" | tee -a "$LOG"; }
 pass() { PASSES=$((PASSES + 1)); say "PASS: $*"; }
 fail() { FAILS=$((FAILS + 1)); say "FAIL: $*"; }
 
+# The closing verdict for one round, kept as a function of the counters so a host test can drive it
+# without a device (tests/device_camera_loop.test.js). It is NOT the witness check - the assertions
+# above it in the round are - and it must never print a green line in a round that already failed:
+# round 14 of run 48028821324 printed "PASS: the program reports 60 opened and 60 closed" right after
+# two FAILs about the same numbers, one of whose 60 closes had no HAL disconnect behind it.
+round_verdict() { # round opened closed h_open h_close hal_disc lost fails_before
+  local round=$1 opened=$2 closed=$3 h_open=$4 h_close=$5 hal_disc=$6 lost=$7 fails_before=$8
+  if [ "$opened" = "$ITERS" ] && [ "$closed" = "$ITERS" ]; then
+    if [ "${FAILS:-0}" -gt "${fails_before:-0}" ]; then
+      say "note: round $round: the program's own counters say $opened opened and $closed closed (harness: $h_open open and $h_close close lines, HAL disconnects $hal_disc); this line compares the program's counters only, it is not the witness check, and this round already failed above"
+    else
+      pass "round $round: the program's own counters say $opened opened and $closed closed; the harness found $h_open open and $h_close close lines, HAL disconnects $hal_disc, logd lost $lost line(s). This compares the program's counters only; the witness accounting is the assertions above"
+    fi
+  else
+    fail "round $round: the program reports opened=${opened:-?} closed=${closed:-?} of $ITERS; the harness found $h_open open and $h_close close lines, HAL disconnects $hal_disc"
+  fi
+}
+
 app_running() { "$ADB" shell pidof "$PKG" >/dev/null 2>&1; }
 
-# The same function as tools/device-tests-bridge.sh program_died(), on purpose: one mechanism. A
-# host test (tests/device_camera_loop.test.js) fails if the two bodies differ.
+# This script's own death detector, and the one mechanism it uses. tests/device_camera_loop.test.js
+# extracts this function and drives it with a stub adb, so the three cases - no marker, marker and a
+# live process, marker and a dead one - are decided host-side instead of only on a device.
 program_died() { # program_died <logcat file the program writes to> [marker the program prints per step]
   grep -aq "${2:-bridge-device: step }" "$1" 2>/dev/null || return 1
   # Three reads one second apart, and any one of them finding the process settles it as alive: one
@@ -102,6 +121,9 @@ while [ "$round" -le "$ROUNDS" ]; do
   say "== round $round of $ROUNDS (budget ${BUDGET_S}s, $((SECONDS - T0))s used)"
   "$ADB" shell am start -n "$PKG/$ACTIVITY" --es ruu_mode program >>"$LOG" 2>&1
   ROUNDS_RUN=$((ROUNDS_RUN + 1))
+  # The count of failures when this round began, so the round's closing line can tell whether it is
+  # closing a clean round or one that already failed above it.
+  fails_before_round=$FAILS
   waited=0; done_line=""; died=""; crashed=0
   while [ "$waited" -lt "$ROUND_S" ]; do
     sleep 2; waited=$((waited + 2))
@@ -283,12 +305,8 @@ while [ "$round" -le "$ROUNDS" ]; do
   elif [ -z "$done_line" ]; then
     fail "round $round: the program did not reach its end in ${ROUND_S}s and the process is alive, last iteration $last_iter timing=$last_timing (logcat in $RLOG)"
   else
-    opened=$prog_opened; closed=$prog_closed
-    if [ "$opened" = "$ITERS" ] && [ "$closed" = "$ITERS" ]; then
-      pass "round $round: the program reports $opened opened and $closed closed; the harness found $h_open open and $h_close close lines, HAL disconnects $hal_disc, logd lost $((lost_here + lost_start_here + lost_ver_here)) line(s) ($lost_ver_here version, $lost_start_here start, $lost_here close)"
-    else
-      fail "round $round: the program reports opened=${opened:-?} closed=${closed:-?} of $ITERS; the harness found $h_open open and $h_close close lines, HAL disconnects $hal_disc"
-    fi
+    round_verdict "$round" "${prog_opened:-}" "${prog_closed:-}" "$h_open" "$h_close" "$hal_disc" \
+      "$((lost_here + lost_start_here + lost_ver_here))" "$fails_before_round"
   fi
   round=$((round + 1))
 done
