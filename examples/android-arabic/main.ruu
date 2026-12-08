@@ -81,12 +81,17 @@ fn main() {
   let dim = gfx::rgb(150, 160, 180);
   print("loaded " + to_string(gfxtext::load(bytes)));
 
-  // One canvas per path, same size and pixel format, so the two checksums are comparable.
+  // gfx has ONE framebuffer. new_canvas() re-initialises it and a Canvas is only its dimensions and
+  // clip, so two canvases held at once are the same memory: reading the first one after creating the
+  // second reads the second one's pixels. Each draw is therefore checksummed before the next canvas
+  // exists. Held as it was, the shaped checksum was read after the bitmap canvas had been created and
+  // filled, so it measured the bitmap - which is why the first device run reported the shaped canvas
+  // as the bitmap canvas while the same shaped draw on its own canvas measured differently.
   var cs = gfx::new_canvas(1080, 400);
-  var cb = gfx::new_canvas(1080, 400);
   gfxtext::text(&mut cs, WORD, BOX_X, BOX_Y, SCALE, ink);
-  gfx::draw_text(&mut cb, WORD, BOX_X, BOX_Y, SCALE, ink);
   let shaped_cs = gfx::checksum(&cs);
+  var cb = gfx::new_canvas(1080, 400);
+  gfx::draw_text(&mut cb, WORD, BOX_X, BOX_Y, SCALE, ink);
   let bitmap_cs = gfx::checksum(&cb);
   print("shaped_checksum " + to_string(shaped_cs));
   print("bitmap_checksum " + to_string(bitmap_cs));
@@ -95,8 +100,9 @@ fn main() {
   // The same shaped draw again on a fresh canvas: the checksum must not move between runs.
   var cs2 = gfx::new_canvas(1080, 400);
   gfxtext::text(&mut cs2, WORD, BOX_X, BOX_Y, SCALE, ink);
-  print("shaped_checksum_again " + to_string(gfx::checksum(&cs2)));
-  print("checksum_stable " + to_string(gfx::checksum(&cs2) == shaped_cs));
+  let shaped_again = gfx::checksum(&cs2);
+  print("shaped_checksum_again " + to_string(shaped_again));
+  print("checksum_stable " + to_string(shaped_again == shaped_cs));
 
   // gfxtext::text must be shapedraw::draw_rtl at the same box, anchor and px - the app's draw path
   // against the shaper's own call, on a third canvas.
@@ -105,7 +111,8 @@ fn main() {
   var cr = gfx::new_canvas(1080, 400);
   shapedraw::draw_rtl(&mut cr, &f, WORD, ((BOX_X as int64) + w) * 256,
                       ((BOX_Y as int64) + ttf::ascent_px(&f, px)) * 256, px, ink);
-  print("dispatch_equals_draw_rtl " + to_string(gfx::checksum(&cr) == shaped_cs));
+  let draw_cs = gfx::checksum(&cr);
+  print("dispatch_equals_draw_rtl " + to_string(draw_cs == shaped_cs));
 
   // Warm-up, both paths, so the first-draw costs do not land in a sample.
   var warm: int64 = 0;
