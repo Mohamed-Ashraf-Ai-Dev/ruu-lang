@@ -76,6 +76,48 @@ function buildLlvm(file, out) {
   return spawnSync(join(out, 'program'), [], { encoding: 'utf8' });
 }
 
+// The same build on a named backend, returning the IR it emitted. Both backends write program.ll
+// next to the artifact they assemble from it.
+function buildIr(file, out, backend) {
+  const b = spawnSync(process.execPath, [resolve('bin/ruu.js'), 'build', file, `--backend=${backend}`, `--out=${out}`], { encoding: 'utf8' });
+  assert.equal(b.status, 0, `${backend}: ${b.stderr}`);
+  return readFileSync(join(out, 'program.ll'), 'utf8');
+}
+
+// A call, not the declaration: every std native is declared whether it is used or not.
+function calls(ll, sym) {
+  return (ll.match(new RegExp(`call [^\\n]*@${sym.replace(/\./g, '\\.')}\\(`, 'g')) ?? []).length;
+}
+
+// The instruction half, checked against one backend's IR. The backend is named in every message,
+// so a failure says which emitter stopped lowering rather than only that this file went red.
+function assertLowered(ll, backend) {
+  // min and max have no failure case, so no call to them survives anywhere.
+  for (const sym of ['ruu_std_max_float', 'ruu_std_min_float', 'ruu_std_max_int', 'ruu_std_min_int']) {
+    assert.equal(calls(ll, sym), 0, `${backend}: ${sym} is still emitted as a call`);
+  }
+  // abs, sqrt and the cast keep exactly one call each - the cold edge - and carry the instruction.
+  assert.equal(calls(ll, 'ruu_std_sqrt_float'), 1, `${backend}: sqrt keeps one cold-edge call`);
+  assert.equal(calls(ll, 'llvm.sqrt.f64'), 1, `${backend}: sqrt is an instruction on the hot path`);
+  assert.equal(calls(ll, 'ruu_std_abs_float'), 1, `${backend}: abs keeps one cold-edge call`);
+  assert.ok(calls(ll, 'llvm.fabs.f64') >= 2, `${backend}: abs is an instruction on the hot path`);
+  assert.equal(calls(ll, 'ruu_rt_f64_to_int'), 1, `${backend}: the cast keeps one cold-edge call`);
+  assert.ok(/fptosi double/.test(ll), `${backend}: the cast is an instruction on the hot path`);
+}
+
+// One program that calls every lowered helper inside a loop, so both backends are asked the same
+// question and the loop keeps the calls in the IR instead of letting them be folded away.
+const IR_BODY = [
+  '  var s: float64 = 0.0;',
+  '  var i: int64 = 0;',
+  '  while i < 3 {',
+  '    s = math::max_float(s, math::min_float(1.0, 2.0));',
+  '    s = s + math::abs_float(math::sqrt_float(2.0));',
+  '    i = math::max_int(i, math::min_int(3, 4)) + (s as int64);',
+  '  }',
+  '  print("{s} {i}");',
+].join('\n');
+
 // The `file:line:col:` a runtime error names, as numbers.
 function position(stderr) {
   const m = /:(\d+):(\d+): runtime error/.exec(stderr);
@@ -99,38 +141,31 @@ test('the lowered float and int helpers print what the interpreter prints', { sk
 // because the runtime call it replaced answered the same way. This one is the other half - that
 // the helpers really are instructions - so removing the lowering, which would cost the speed and
 // keep the pixels, fails here instead of passing quietly.
-test('the helpers are instructions in the emitted IR, not calls', { skip: !zig ? 'zig is not available' : false }, () => {
+test('the llvm backend emits the helpers as instructions, not calls', { skip: !zig ? 'zig is not available' : false }, () => {
   const file = join(dir, 'ir.ruu');
-  writeFileSync(file, source([
-    '  var s: float64 = 0.0;',
-    '  var i: int64 = 0;',
-    '  while i < 3 {',
-    '    s = math::max_float(s, math::min_float(1.0, 2.0));',
-    '    s = s + math::abs_float(math::sqrt_float(2.0));',
-    '    i = math::max_int(i, math::min_int(3, 4)) + (s as int64);',
-    '  }',
-    '  print("{s} {i}");',
-  ].join('\n')));
+  writeFileSync(file, source(IR_BODY));
   const out = join(dir, 'ir-llvm');
-  const b = spawnSync(process.execPath, [resolve('bin/ruu.js'), 'build', file, '--backend=llvm', `--out=${out}`], { encoding: 'utf8' });
-  assert.equal(b.status, 0, b.stderr);
-  const ll = readFileSync(join(out, 'program.ll'), 'utf8');
-  // A call, not the declaration: every std native is declared whether it is used or not.
-  const calls = (sym) => (ll.match(new RegExp(`call [^\\n]*@${sym}\\(`, 'g')) ?? []).length;
-  // min and max have no failure case, so no call to them survives anywhere.
-  for (const sym of ['ruu_std_max_float', 'ruu_std_min_float', 'ruu_std_max_int', 'ruu_std_min_int']) {
-    assert.equal(calls(sym), 0, `${sym} is still emitted as a call`);
-  }
-  // abs, sqrt and the cast keep exactly one call each - the cold edge - and carry the instruction.
-  assert.equal(calls('ruu_std_sqrt_float'), 1, 'sqrt keeps one cold-edge call');
-  assert.equal(calls('llvm.sqrt.f64'), 1, 'sqrt is an instruction on the hot path');
-  assert.equal(calls('ruu_std_abs_float'), 1, 'abs keeps one cold-edge call');
-  assert.ok(calls('llvm.fabs.f64') >= 2, 'abs is an instruction on the hot path');
-  assert.equal(calls('ruu_rt_f64_to_int'), 1, 'the cast keeps one cold-edge call');
-  assert.ok(/fptosi double/.test(ll), 'the cast is an instruction on the hot path');
+  assertLowered(buildIr(file, out, 'llvm'), 'llvm');
   // And the program still prints what the interpreter prints.
   const a = interpret(file);
   const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8' });
+  assert.equal(r.stdout, a.stdout);
+});
+
+// The wasm backend has no emitter of its own: it assembles the same generator's IR for wasm32-wasi
+// (see the header of compiler/backend/wasm.js), so the lowering has to be there as well. This is
+// asserted on its own rather than by looping over both backends, because "one generator produces
+// both" is a property of the code and not a test: the day wasm gets its own emitter, this line is
+// what notices, and it fails by the backend's name.
+test('the wasm backend emits the same lowered helpers', { skip: !zig ? 'zig is not available' : false }, () => {
+  const file = join(dir, 'ir-wasm.ruu');
+  writeFileSync(file, source(IR_BODY));
+  const out = join(dir, 'ir-wasm');
+  assertLowered(buildIr(file, out, 'wasm'), 'wasm');
+  // And the module assembled from that IR still prints what the interpreter prints.
+  const a = interpret(file);
+  const r = spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8' });
+  assert.equal(r.status, 0, `wasm: ${r.stderr}`);
   assert.equal(r.stdout, a.stdout);
 });
 
