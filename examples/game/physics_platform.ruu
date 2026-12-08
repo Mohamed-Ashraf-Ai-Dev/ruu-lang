@@ -197,6 +197,14 @@ fn run_headless(frames: int64) {
   var prev: Vec<int64> = Vec::new();
   var seam_frames: int64 = 0;
   var seam_grounded: int64 = 0;
+  // The ramp the room draws: a 200 x 20 box at (230,405) rotated -0.35 rad, so its surface rises
+  // 200 * sin(0.35) = 68.58 units from its foot to its top and spans x 136.06..323.94. The demo
+  // draws a ramp, so the demo's own run has to say the character walked up it - a drawn ramp that
+  // nothing measures is a picture of a ramp.
+  var ramp_frames: int64 = 0;
+  var ramp_grounded: int64 = 0;
+  var ramp_y0 = 0.0;
+  var ramp_top = 1000.0;
   while f < frames {
     var vx = SPEED;
     if f == 150 { vx = DASH; }
@@ -218,6 +226,14 @@ fn run_headless(frames: int64) {
     }
     prev = now;
     if c.y < peak_y { peak_y = c.y; }
+    if c.x > 136.06 && c.x < 323.94 {
+      if ramp_frames == 0 { ramp_y0 = c.y; }
+      ramp_frames += 1;
+      if c.grounded {
+        ramp_grounded += 1;
+        if c.y < ramp_top { ramp_top = c.y; }
+      }
+    }
     if c.x > 345.0 && c.x < 375.0 && c.y > 415.0 {
       seam_frames += 1;
       if c.grounded { seam_grounded += 1; }
@@ -228,6 +244,7 @@ fn run_headless(frames: int64) {
     f += 1;
   }
   print("seam frames " + to_string(seam_frames) + " grounded " + to_string(seam_grounded) + " highest point y " + to_string(peak_y));
+  print("ramp frames " + to_string(ramp_frames) + " grounded " + to_string(ramp_grounded) + " climbed " + to_string(ramp_y0 - ramp_top) + " from y " + to_string(ramp_y0) + " to y " + to_string(ramp_top));
   print("final x " + to_string(c.x) + " y " + to_string(c.y) + " grounded frames " + to_string(grounded_frames) + " of " + to_string(frames) + " dash wall " + to_string(room.dash_wall));
 }
 
