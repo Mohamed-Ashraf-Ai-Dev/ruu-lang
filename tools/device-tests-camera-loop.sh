@@ -114,12 +114,38 @@ while [ "$round" -le "$ROUNDS" ]; do
   wait "$lpid" 2>/dev/null || true
 
   # Which loop produced this log. A log from an older binary is a confound (the loop is built from
-  # source by the job, and a stale one has different lines), so a missing version line is a FAIL.
-  loop_ver=$(grep -a -o 'camera-loop: version [0-9]* iters=[0-9]*' "$RLOG" | head -1)
-  if [ -n "$loop_ver" ]; then
-    say "round $round: loop ${loop_ver#camera-loop: }"
+  # source by the job, and a stale one has different lines), so a log with no version line anywhere in
+  # it is a FAIL, and a version line that names another version is a FAIL.
+  #
+  # The loop prints the version line twice a round, at startup and again just before its done line,
+  # because logd can drop the startup line: round 13 of run 47970954678 lost this round's startup
+  # version line and its start line for iter=0, and one print site meant the round could no longer be
+  # tied to a build it had plainly come from. The second print is there for this harness. Do not
+  # delete it as redundant (examples/camera-loop/main.ruu says the same beside the print).
+  LOOP_VERSION=3
+  EXPECT_VER_LINES=2
+  ver_lines=$(grep -a -c 'camera-loop: version [0-9]* iters=[0-9]*' "$RLOG" 2>/dev/null)
+  ver_wrong=$(grep -a -o 'camera-loop: version [0-9]* iters=[0-9]*' "$RLOG" 2>/dev/null | grep -avc "version $LOOP_VERSION iters=")
+  lost_ver_here=0
+  if [ "${ver_lines:-0}" -eq 0 ]; then
+    fail "round $round: no 'camera-loop: version' line anywhere in the program's output (the loop prints one at startup and one before its done line), so this log cannot be tied to a loop build (rebuild examples/camera-loop; logcat in $RLOG)"
+  elif [ "${ver_wrong:-0}" -gt 0 ]; then
+    fail "round $round: the log says $(grep -a -o 'camera-loop: version [0-9]*' "$RLOG" | head -1 | sed 's/camera-loop: //') and this job builds version $LOOP_VERSION, so a stale loop produced this round (logcat in $RLOG)"
   else
-    fail "round $round: no 'camera-loop: version' line in the program's output, so this log cannot be tied to a loop build (rebuild examples/camera-loop; logcat in $RLOG)"
+    say "round $round: loop $(grep -a -o 'camera-loop: version [0-9]* iters=[0-9]*' "$RLOG" | head -1 | sed 's/camera-loop: //')"
+    if [ "$ver_lines" -lt "$EXPECT_VER_LINES" ]; then
+      lost_ver_here=$((EXPECT_VER_LINES - ver_lines))
+      TOTAL_LOST=$((TOTAL_LOST + lost_ver_here))
+      # Which print went missing: a version line before the first iteration marker is the startup one.
+      first_marker_ln=$(grep -a -n 'camera-loop: start iter=' "$RLOG" | head -1 | cut -d: -f1)
+      ver_at_start=0
+      for vln in $(grep -a -n 'camera-loop: version [0-9]* iters=' "$RLOG" | cut -d: -f1); do
+        [ -n "$first_marker_ln" ] && [ "$vln" -lt "$first_marker_ln" ] && ver_at_start=1
+      done
+      if [ "$ver_at_start" -eq 1 ]; then which_ver="the print before the done line"
+      else which_ver="the round's startup print"; fi
+      pass "round $round: $ver_lines of $EXPECT_VER_LINES version lines are in logcat; $which_ver is missing, which logd dropped, and the version line that survived still ties this log to loop version $LOOP_VERSION"
+    fi
   fi
 
   # Which iteration the process died in. The last marker STARTED is not it: the signal can land in the
@@ -162,13 +188,23 @@ while [ "$round" -le "$ROUNDS" ]; do
   # One evidence line per iteration: from the program's own lines, with the iteration and timing.
   last_iter=""; last_timing=""
   final_iter=""
-  h_open=0; h_close=0; lost_here=0; missing_close=""
+  h_open=0; h_close=0; lost_here=0; lost_start_here=0; missing_close=""
   for ((i = 0; i < ITERS; i++)); do
     grep -aq "camera-loop: start iter=$i timing=" "$RLOG" && final_iter=$i
   done
   for ((i = 0; i < ITERS; i++)); do
     start=$(grep -a -o "camera-loop: start iter=$i timing=[a-z0-9-]*" "$RLOG" | head -1)
-    [ -z "$start" ] && continue
+    start_lost=0
+    if [ -z "$start" ]; then
+      # logd can drop a start line (round 13 of run 47970954678 lost the round's first two lines). The
+      # iteration still ran if its open or close line is here, and both carry the timing: recover it
+      # from them and book the missing start line as a lost line. Skipping the iteration instead is
+      # what made a lost start line read as a lost close line, because its close line was then never
+      # counted either.
+      start=$(grep -a -o "camera-loop: \(open\|close\) iter=$i timing=[a-z0-9-]*" "$RLOG" | head -1)
+      [ -z "$start" ] && continue
+      start_lost=1
+    fi
     t=${start##*timing=}
     last_iter=$i; last_timing=$t
     # An iteration that only printed its start line after the process had already died ran no call.
@@ -185,7 +221,10 @@ while [ "$round" -le "$ROUNDS" ]; do
       : # the process died in this iteration: reported once, below, and not counted clean
     elif [ "$open_ok" -ge 1 ] && [ "$close_ok" -ge 1 ] && [ -z "$frame_bad" ]; then
       CLEAN[$t]=$((CLEAN[$t] + 1))
-      if [ "$close_alive" -ge 1 ]; then
+      if [ "$start_lost" -eq 1 ]; then
+        LOST[$t]=$((LOST[$t] + 1)); TOTAL_LOST=$((TOTAL_LOST + 1)); lost_start_here=$((lost_start_here + 1))
+        pass "round $round iter $i timing=$t: the start line is missing from logcat, but its open and close lines are both here and the close answered $(grep -a -o "camera-loop: close iter=$i timing=$t ok [a-z_ ]*" "$RLOG" | head -1 | sed 's/.* ok //') (logd lost the start line)"
+      elif [ "$close_alive" -ge 1 ]; then
         ALIVE[$t]=$((ALIVE[$t] + 1)); TOTAL_ALIVE=$((TOTAL_ALIVE + 1))
         pass "round $round iter $i timing=$t: opened and closed (close answered thread_alive: counted, not failed)"
       else
@@ -212,7 +251,11 @@ while [ "$round" -le "$ROUNDS" ]; do
   h_close=0
   for ((i = 0; i < ITERS; i++)); do
     start=$(grep -a -o "camera-loop: start iter=$i timing=[a-z0-9-]*" "$RLOG" | head -1)
-    [ -z "$start" ] && continue
+    if [ -z "$start" ]; then
+      # Same recovery as the loop above: a close line counts even when its start line was dropped.
+      start=$(grep -a -o "camera-loop: \(open\|close\) iter=$i timing=[a-z0-9-]*" "$RLOG" | head -1)
+      [ -z "$start" ] && continue
+    fi
     t=${start##*timing=}
     if [ -n "$death_iter" ] && [ "$i" -gt "$death_iter" ]; then continue; fi
     [ "$(grep -a -c "camera-loop: close iter=$i timing=$t ok" "$RLOG")" -ge 1 ] && h_close=$((h_close + 1))
@@ -242,7 +285,7 @@ while [ "$round" -le "$ROUNDS" ]; do
   else
     opened=$prog_opened; closed=$prog_closed
     if [ "$opened" = "$ITERS" ] && [ "$closed" = "$ITERS" ]; then
-      pass "round $round: the program reports $opened opened and $closed closed; the harness found $h_open open and $h_close close lines, HAL disconnects $hal_disc, logd lost $lost_here line(s)"
+      pass "round $round: the program reports $opened opened and $closed closed; the harness found $h_open open and $h_close close lines, HAL disconnects $hal_disc, logd lost $((lost_here + lost_start_here + lost_ver_here)) line(s) ($lost_ver_here version, $lost_start_here start, $lost_here close)"
     else
       fail "round $round: the program reports opened=${opened:-?} closed=${closed:-?} of $ITERS; the harness found $h_open open and $h_close close lines, HAL disconnects $hal_disc"
     fi
