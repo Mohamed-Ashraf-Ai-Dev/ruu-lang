@@ -44,10 +44,15 @@
 //    the same bodies on the same steps and prints the same bytes, measured on the platform fixture and
 //    the demo. This module has no save, and when someone writes one it must capture sleep state - the
 //    sleeping flag and the sleep timer - or a game reloaded mid-simulation diverges from the run that
-//    was never interrupted. A woken body is NOT bit-identical to one that never slept: it loses part of
-//    the first impulse, measured at 0.0113 in x and 0.0602 in y over 60 frames, and that is a property
-//    of the sleep path (a sleeping body's contact cache is dropped, so its first contact solves cold),
-//    not a determinism failure - two configurations are allowed to differ, the same configuration is not.
+//    was never interrupted.
+//  - Sleep/wake is transparent when the world takes four substeps and not when it takes one, and that is
+//    a property, not a determinism failure - two configurations are allowed to differ, the same
+//    configuration is not. Measured against the same never-slept control, 60 frames, one crate and one
+//    ball: 60 units/s, 1 substep, gap -0.0113 in x and 0.0602 in y; 600 units/s, 4 substeps, gap 0.0
+//    exactly; 6,000 units/s, capped at 1 substep, gap -0.0219. Forcing the count at a single impact of
+//    60 units/s gives -0.0113, -0.0104, -0.0103 and 0.0 at one, two, three and four substeps - flat
+//    within 9 per cent and then gone, so the four-substep case is a threshold rather than a convergence.
+//    tests/game/physics_platform.ruu (ah) records all three regimes with their counts.
 // What tunnelling prevention costs, because the three parts are separate mechanisms with separate
 // prices, and reading them as one number is how a wrong decision gets made. All measured on the js
 // backend, 30 steps, best of five, in scenes whose bodies miss the wall so that no contact work is
