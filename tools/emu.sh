@@ -90,7 +90,8 @@ wait_for_input() {
   local i
   i=0
   while [ "$i" -lt 90 ]; do
-    if adb shell service check input 2>/dev/null | grep -q found; then
+    _pf=$(adb shell service check input 2>/dev/null  || true)
+    if grep -q found <<<"$_pf"; then
       echo "input service up after ${i}s" | tee -a "$SHOTS/taps.txt"
       return 0
     fi
@@ -182,7 +183,8 @@ wait_for_log() {
   max=$3
   i=0
   while [ "$i" -lt "$max" ]; do
-    if adb logcat -d -s ruu:I 2>/dev/null | grep -qE "$pat"; then
+    _pf=$(adb logcat -d -s ruu:I 2>/dev/null  || true)
+    if grep -qE "$pat" <<<"$_pf"; then
       echo "logcat marker /$pat/ for $pkg after ${i}s" | tee -a "$SHOTS/taps.txt"
       return 0
     fi
@@ -193,7 +195,8 @@ wait_for_log() {
   # build that cannot reach logcat still proves the stage started.
   local i2=0
   while [ "$i2" -lt "$max" ]; do
-    if adb shell "run-as $pkg sh -c 'cat files/crashlog.txt'" 2>/dev/null | grep -Eq "$pat"; then
+    _pf=$(adb shell "run-as $pkg sh -c 'cat files/crashlog.txt'" 2>/dev/null  || true)
+    if grep -Eq "$pat" <<<"$_pf"; then
       echo "app log marker /$pat/ for $pkg after ${i2}s (file)" | tee -a "$SHOTS/taps.txt"
       return 0
     fi
