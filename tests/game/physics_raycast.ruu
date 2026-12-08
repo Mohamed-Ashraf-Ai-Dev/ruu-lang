@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // Ray checks: a ray at a wall, a ray through a gap, a circle, nearest-wins, a ray too short to
-// reach, a ray starting inside a shape, a rotated box, a query that changes nothing, and refused
-// input. Every line prints PASS or FAIL with the numbers behind it; the node test asserts FAILS 0.
-// Measured on the release tree (v1.0.1, a3e278b): 15 PASS, 0 FAIL, FAILS 0, and the output is
+// reach, a ray starting inside a shape, a rotated box, a query that changes nothing, refused
+// input, and a filtered ray that skips the body casting it. Every line prints PASS or FAIL with the numbers behind it; the node test asserts FAILS 0.
+// Measured on the release tree (v1.0.1, a3e278b): 16 PASS, 0 FAIL, FAILS 0, and the output is
 // byte for byte the same on the interpreter, js, llvm and wasm.
 import physics;
 import glmath;
@@ -177,6 +177,24 @@ fn main() {
   let b2 = physics::raycast(&w8, 0.0, 1.0, z1, 8.0) ?? physics::no_ray();
   fails += check("bad input refused", b1.fraction > 1.0 && b2.fraction > 1.0,
     "fractions " + to_string(b1.fraction) + " " + to_string(b2.fraction));
+
+  // 14. A filtered ray skips the body it would otherwise hit, which is what a ground probe under a
+  // player needs. Player spans y 4..6, the floor's top face is at y 9.5, the ray runs y 2 -> y 10.
+  var w11 = physics::new(0.0, 0.0);
+  let floor11 = physics::add_static_box(&mut w11, 0.0, 10.0, 20.0, 1.0);
+  let player11 = physics::add_box(&mut w11, 0.0, 5.0, 2.0, 2.0, 1.0);
+  let hit_plain = physics::raycast(&w11, 0.0, 2.0, 0.0, 8.0) ?? physics::no_ray();
+  let hit_skip = physics::raycast_except(&w11, 0.0, 2.0, 0.0, 8.0, player11) ?? physics::no_ray();
+  let hit_none = physics::raycast_except(&w11, 0.0, 2.0, 0.0, 8.0, -1) ?? physics::no_ray();
+  fails += check("a filtered ray skips the body that casts it",
+    hit_plain.body == player11 && near(hit_plain.fraction, 0.25, 1.0e-12) && near(hit_plain.y, 4.0, 1.0e-12) &&
+    hit_skip.body == floor11 && near(hit_skip.fraction, 0.9375, 1.0e-12) && near(hit_skip.y, 9.5, 1.0e-12) &&
+    hit_none.body == player11 && near(hit_none.fraction, 0.25, 1.0e-12),
+    "plain body " + to_string(hit_plain.body) + " fraction " + to_string(hit_plain.fraction) +
+    " y " + to_string(hit_plain.y) + " | skip body " + to_string(hit_skip.body) + " fraction " +
+    to_string(hit_skip.fraction) + " y " + to_string(hit_skip.y) + " | skip -1 body " +
+    to_string(hit_none.body) + " fraction " + to_string(hit_none.fraction) +
+    " (player " + to_string(player11) + " floor " + to_string(floor11) + ")");
 
   print("FAILS " + to_string(fails));
 }
