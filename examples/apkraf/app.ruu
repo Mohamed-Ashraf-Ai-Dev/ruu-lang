@@ -46,11 +46,12 @@ const CHIPS_H: int64 = 36;
 const FOOT_H: int64 = 76;
 const ROW_H: int64 = 74;
 const TILE: int64 = 44;     // the monogram tile in a row
-const CHECK: int64 = 28;    // the selection ring and its tap target
+const CHECK: int64 = 40;    // the selection ring and its tap target: 43 px on a 1080 screen, the
+                            // same size as the tile, because a 30 px target reads as a bullet
 const NAME_W: int64 = 166;  // the name on line 1, leaving room for one datum at the far end
 const PKG_W: int64 = 232;   // the package on line 2 when it has the line to itself
 const PKG_TAG_W: int64 = 190; // ...and when the system word shares it in the mixed view
-const SEP_X: int64 = 112;   // where a hairline starts: past the ring, the tile and their gaps
+const SEP_X: int64 = 124;   // where a hairline starts: past the ring, the tile and their gaps
 
 // Widget ids. 1000+k is the k-th visible row (opens details), 2000+k is its selection box.
 fn id_theme() -> int64 { return 11; }
@@ -131,6 +132,7 @@ pub struct Txt {
   pub sort_lbl: string,
   pub count_apps: string,
   pub saved_in: string,
+  pub vcode: string,
 }
 
 fn txt_ar() -> Txt {
@@ -151,7 +153,7 @@ fn txt_ar() -> Txt {
     no_bridge: "جسر أندرويد غير متاح",
     done_tag: "تم الحفظ", fail_tag: "فشل الحفظ", wait_tag: "قيد الحفظ", scan_now: "فحص",
     no_apps: "لا توجد تطبيقات", empty_hint: "جرّب اسماً آخر أو غيّر التصفية",
-    show_all: "إظهار الكل", sort_lbl: "الترتيب", count_apps: "تطبيق", saved_in: "في التنزيلات",
+    show_all: "إظهار الكل", sort_lbl: "الترتيب", count_apps: "تطبيق", saved_in: "في التنزيلات", vcode: "رمز الإصدار",
   };
 }
 
@@ -173,7 +175,7 @@ fn txt_en() -> Txt {
     no_bridge: "the Android bridge is not available",
     done_tag: "saved", fail_tag: "failed", wait_tag: "working", scan_now: "Scan",
     no_apps: "No apps yet", empty_hint: "Try another name or change the filter",
-    show_all: "Show all", sort_lbl: "Sort", count_apps: "apps", saved_in: "in Downloads",
+    show_all: "Show all", sort_lbl: "Sort", count_apps: "apps", saved_in: "in Downloads", vcode: "Version code",
   };
 }
 
@@ -265,6 +267,32 @@ fn fmt_size(b: int64) -> string {
   if b >= 1048576 { return fmt1((b as float64) / 1048576.0) + " MB"; }
   if b >= 1024 { return to_string(b / 1024) + " KB"; }
   return to_string(b) + " B";
+}
+
+fn pad2(v: int64) -> string {
+  if v < 10 { return "0" + to_string(v); }
+  return to_string(v);
+}
+
+// The date an epoch-millisecond timestamp falls on, as YYYY-MM-DD. Integer arithmetic only: the
+// platform gives firstInstallTime as a timestamp and the sheet was printing "378 days" under a
+// label that says "installed on", which is a different statement.
+fn ymd(ms: int64) -> string {
+  let days = ms / 86400000;
+  let z = days + 719468;
+  var era = z / 146097;
+  if z < 0 && z % 146097 != 0 { era -= 1; }
+  let doe = z - era * 146097;
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  let y = yoe + era * 400;
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  let mp = (5 * doy + 2) / 153;
+  let d = doy - (153 * mp + 2) / 5 + 1;
+  var m = mp + 3;
+  if m > 12 { m -= 12; }
+  var yy = y;
+  if m <= 2 { yy += 1; }
+  return to_string(yy) + "-" + pad2(m) + "-" + pad2(d);
 }
 
 fn days_ago(ms: int64, now: int64) -> int64 {
@@ -751,23 +779,23 @@ fn build_row(a: &App, fk: &kitfont::FontKit, k: int64, ei: int64) -> kit::Box {
   if selected { row.bg = th.card_bg; }
 
   // selection: a ring on the page colour, an accent disc with a white dot when picked
-  var ring = kit::box_col(S(0), P(1));
-  ring.main_size = SZ(22);
-  ring.cross_size = SZ(22);
-  ring.radius = S(11);
+  var ring = kit::box_col(S(0), P(2));
+  ring.main_size = SZ(30);
+  ring.cross_size = SZ(30);
+  ring.radius = S(15);
   ring.cross = "center";
-  ring.bg = th.border;
+  ring.bg = th.muted;
   if selected {
     ring.bg = th.accent;
-    ring.pad = P(7);
-    var dot = kit::leaf("", SZ(8), SZ(8));
+    ring.pad = P(9);
+    var dot = kit::leaf("", SZ(12), SZ(12));
     dot.bg = 0xFFFFFF;
-    dot.radius = S(4);
+    dot.radius = S(6);
     kit::add(&mut ring, dot);
   } else {
-    var hole = kit::leaf("", SZ(20), SZ(20));
+    var hole = kit::leaf("", SZ(26), SZ(26));
     hole.bg = th.bg;
-    hole.radius = S(10);
+    hole.radius = S(13);
     kit::add(&mut ring, hole);
   }
   var bx = kit::box_col(S(0), P(3));
@@ -1116,7 +1144,7 @@ pub fn build_sheet(a: &App, fk: &kitfont::FontKit) -> kit::Box {
   var now = time::now_millis();
   let d = days_ago(e.first_ms, now);
   var inst = "-";
-  if d >= 0 { inst = to_string(d) + " " + t.days; }
+  if e.first_ms > 0 { inst = ymd(e.first_ms); }
   var r2 = kit::box_row(S(10), pxy(0, 0));
   r2.main_size = kit::hug();
   r2.cross_size = kit::fill(1);
@@ -1128,7 +1156,7 @@ pub fn build_sheet(a: &App, fk: &kitfont::FontKit) -> kit::Box {
   kit::add(&mut panel, hline(a));
   // the package is the identifier this app exists to surface, so it gets the width it has rather
   // than the 190 px it used to be cut to; the path keeps a narrower slot and is still cut at the end
-  kit::add(&mut panel, kv(a, t.pkg, fit(fk, e.pkg, S(700))));
+  kit::add(&mut panel, kv(a, t.vcode, to_string(e.vcode)));
   kit::add(&mut panel, kv(a, t.path, fit(fk, e.src, S(176))));
 
   var btns = kit::box_row(S(8), pxy(0, 10));
