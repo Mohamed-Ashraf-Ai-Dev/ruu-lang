@@ -318,37 +318,8 @@ fn in_titles(fk: &kitfont::FontKit, s: string) -> bool {
   return false;
 }
 
-// Registers one string in the metrics table at the size it will be drawn at, unless it is there
-// already. kitfont measures every text it finds in the trees it is built from; the app builds its
-// metrics once and then extends them as data arrives, so a filter change costs no font parsing.
-fn m_add(fk: &mut kitfont::FontKit, s: string, lh_t: int64, lh_b: int64) {
-  if string::char_len(s) == 0 { return; }
-  var i: uint64 = 0;
-  while i < fk.m.strs.len() {
-    if fk.m.strs[i] == s { return; }
-    i += 1;
-  }
-  var px = fk.ty_body;
-  var lh = lh_b;
-  if in_titles(fk, s) { px = fk.ty_title; lh = lh_t; }
-  var w: int64 = 0;
-  if bidi::is_rtl(s) && fk.ok_rtl { w = shape::measure_rtl(&fk.fr, s, px); }
-  else { w = shape::measure_ltr(&fk.f, s, px); }
-  let cw = (w + 255) / 256;
-  kittext::set_text_metrics(&mut fk.m, s, cw, lh);
-}
-
-fn ensure_tree(fk: &mut kitfont::FontKit, b: &kit::Box, lh_t: int64, lh_b: int64) {
-  if string::char_len(b.text) > 0 { m_add(fk, b.text, lh_t, lh_b); }
-  var i: uint64 = 0;
-  while i < b.children.len() {
-    ensure_tree(fk, &b.children[i], lh_t, lh_b);
-    i += 1;
-  }
-}
-
 // Cuts a string to the width it has to live in, with an ellipsis. Uses the real shaped width from
-// the same metrics table the renderer draws with, so the cut cannot disagree with the pixels.
+// the same shaped width the renderer draws with, so the cut cannot disagree with the pixels.
 // A label short enough to be a word is never cut. A single surviving glyph is not a truncation,
 // it is damage, so short strings keep their text and the caller gives them room instead.
 fn label(fk: &kitfont::FontKit, s: string, max_w: int64) -> string {
@@ -1202,27 +1173,17 @@ pub fn rebuild(a: &mut App) {
     q += 1;
   }
   register_buttons(a);
-  // strings the user produces at runtime (the query, the open app's fields) have to be in the
-  // metrics table before a fit() can cut them, and they are typed between rebuilds
-  let lht = a.lh_t;
-  let lhb = a.lh_b;
-  let qq = a.query;
-  if string::char_len(qq) > 0 { m_add(&mut a.fk, qq, lht, lhb); }
-  let cw = count_text(a);
-  m_add(&mut a.fk, cw, lht, lhb);
-  if a.detail >= 0 {
-    let de = a.entries[a.detail as uint64];
-    m_add(&mut a.fk, de.pkg, lht, lhb);
-    m_add(&mut a.fk, de.src, lht, lhb);
-    m_add(&mut a.fk, de.version, lht, lhb);
-    let fsrc = fit(&a.fk, de.src, S(176));
-    m_add(&mut a.fk, fsrc, lht, lhb);
-    let fpkg = fit(&a.fk, de.pkg, S(176));
-    m_add(&mut a.fk, fpkg, lht, lhb);
+  // The metrics the kit measures with hold the title list they were built with, and most titles
+  // here arrive with the data, after the font kit was built. Refresh them when the list has grown
+  // so a label registered as a title is measured at the size it is drawn at - otherwise every app
+  // name is measured at body size and its box comes out narrower than the word inside it. The
+  // comparison keeps an unchanged rebuild free: the two lists are equal until a title is added.
+  if a.fk.m.titles.len() != a.fk.titles.len() {
+    a.fk.m.titles = Vec::new();
+    kittext::set_title_size(&mut a.fk.m, a.fk.ty_title, a.lh_t, &a.fk.titles);
   }
 
   var chrome = build_chrome(a, &a.fk);
-  ensure_tree(&mut a.fk, &chrome, a.lh_t, a.lh_b);
   kittext::apply(&mut chrome, &a.fk.m);
   kit::layout(&mut chrome, SW, a.h);
   kitbutton::apply(&mut chrome, &a.st);
@@ -1242,7 +1203,6 @@ pub fn rebuild(a: &mut App) {
   a.win_first = win.first;
   a.win_last = win.last;
   var content = build_content(a, &a.fk, win.first, win.last);
-  ensure_tree(&mut a.fk, &content, a.lh_t, a.lh_b);
   kittext::apply(&mut content, &a.fk.m);
   // A control that paints enabled while it is disabled teaches the person it does not listen.
   // The chrome and the sheet were styled; the content tree was not, and buttons live there now.
@@ -1253,7 +1213,6 @@ pub fn rebuild(a: &mut App) {
   a.content = content;
 
   var sheet = build_sheet(a, &a.fk);
-  ensure_tree(&mut a.fk, &sheet, a.lh_t, a.lh_b);
   kittext::apply(&mut sheet, &a.fk.m);
   kit::layout(&mut sheet, SW, a.h);
   kitbutton::apply(&mut sheet, &a.st);
@@ -1933,7 +1892,7 @@ pub fn all_text() -> string {
 // w is the rect the layout gave; kit is what the kit thinks the text needs; font is what the
 // shaper says at the size this run draws at; ink is the x extent of the drawn outlines.
 pub fn print_label_table(a: &App, frame: string) {
-  print("LABELS frame=" + frame + " scale=" + to_string(SW) + " custom=" + to_string(a.fk.m.custom) + " ty_body=" + to_string(a.fk.ty_body) + " ty_title=" + to_string(a.fk.ty_title));
+  print("LABELS frame=" + frame + " scale=" + to_string(SW) + " ty_body=" + to_string(a.fk.ty_body) + " ty_title=" + to_string(a.fk.ty_title));
   print_label_lines(a, &a.chrome, "chrome");
   print_label_lines(a, &a.content, "content");
 }
