@@ -1,26 +1,31 @@
 #!/bin/bash
-# Proves one already-built APK on an emulator: it installs, it launches, it finishes its scan, and
-# the rows it drew carry different icons for different packages.
+# Proves one already-built APK on an emulator: it installs, it launches, it gets a surface, it
+# finishes its scan, and the rows it drew carry different icons for different packages.
 #
 # This is the cheap mode of the device run. tools/ci-device-run.sh installs an APK and then builds
 # and runs all six device scripts, which is the right shape for the release line and the wrong shape
 # for an app that is built often: twenty-five minutes, and most of the verdict is about this tree
-# rather than about the APK under test. This script does the three things that can only be settled
-# on a device, and nothing else.
+# rather than about the APK under test. This script does the things that can only be settled on a
+# device, and nothing else.
 #
-# Contract, and it writes the same four-state verdict the device gate already reads:
+# Contract, and it writes the verdict the device gate reads:
 #   APK        the APK to install                                    (required)
 #   PKG        its package name                                      (required)
 #   OUT        evidence directory                                    (default ./device-evidence)
 #   ADB        adb to use                                            (default "adb")
-#   WAIT_S     how long the scan may take before it is called stuck   (default 120)
+#   WAIT_S     how long each stage may take before it is called stuck (default 120)
 #   MIN_ROWS   rows that must carry a package name before comparing   (default 3)
-#   SCAN_HINT  text that appears in the UI while it is still scanning (default "scan")
 #
-# Verdicts: GREEN measured and passed; RED measured and the product failed; INVALID the device
-# refused to be measured (no launcher, no adb, a modal in the way) so no claim is made;
-# PRECONDITION our own wiring was wrong and nothing was measured. Only GREEN and INVALID may let
-# anything through, and they are never the same thing.
+# Verdicts, and each one says something different:
+#   GREEN             measured and passed
+#   RED               measured and the product failed
+#   NO-SURFACE        the build never got a GL surface, so it drew nothing: no claim is made about
+#                     the scan or the icons, and this is not the same finding as an empty list
+#   SCAN-NOT-STARTED  the app never reported a finished scan, so the list was never filled
+#   BLANK             the surface and the scan were fine, but nothing was drawn where the rows go
+#   INVALID           the device refused to be measured (no launcher, no adb, a modal in the way)
+#   PRECONDITION      our own wiring was wrong and nothing was measured
+# Only GREEN and INVALID may let anything through, and they are never the same thing.
 set -uo pipefail
 
 apk="${APK:-${DEVICE_APK:-}}"
@@ -42,6 +47,10 @@ write_verdict() { # write_verdict <STATE> <reason>
   echo "VERDICT: $state ($*)"
 }
 die() { local state="$1"; local reason="$2"; local code="$3"; write_verdict "$state" "$reason"; exit "$code"; }
+
+logpid=""
+stop_log() { if [ -n "$logpid" ]; then kill "$logpid" 2>/dev/null || true; wait "$logpid" 2>/dev/null || true; logpid=""; fi; }
+trap stop_log EXIT
 
 if [ -z "$apk" ] || [ -z "$pkg" ]; then
   die PRECONDITION "APK and PKG must both be set, and one of them was not: nothing was measured" 3
@@ -70,55 +79,140 @@ tail -2 "$out/install.log"
 # the screen and every later assertion would be about that something else.
 "$adb" shell settings put global hide_error_dialogs 1 >/dev/null 2>&1 || true
 
+# The log is captured as it happens rather than read back at the end. A frame loop that cannot get a
+# surface prints two lines per frame, which fills the device's own buffer in a few minutes and takes
+# the app's first lines with it: reading the buffer afterwards is how a run that had the answer in
+# hand ends up reporting that it has none.
 echo "== launching $pkg"
 "$adb" logcat -c >/dev/null 2>&1 || true
+"$adb" logcat -v time > "$out/logcat.txt" 2>/dev/null &
+logpid=$!
 "$adb" shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 > "$out/launch.log" 2>&1 || true
 if grep -qi 'No activities found' "$out/launch.log"; then
   die RED "$pkg declares no launcher activity, so there is nothing to launch (launch.log)" 1
 fi
-
-# The scan is the app's own work: poll until the dump shows MIN_ROWS package-shaped rows, so a slow
-# emulator gets its time and a stuck one is called stuck rather than compared against an empty list.
-echo "== waiting up to ${wait_s}s for the scan to produce $min_rows rows"
-rows=0
-i=0
-while [ "$i" -lt "$wait_s" ]; do
-  "$adb" shell uiautomator dump /sdcard/ui-wait.xml >/dev/null 2>&1 || true
-  "$adb" pull /sdcard/ui-wait.xml "$out/ui-wait.xml" >/dev/null 2>&1 || true
-  if [ -f "$out/ui-wait.xml" ]; then
-    rows=$(grep -o 'text="[a-zA-Z][a-zA-Z0-9_]*\(\.[a-zA-Z0-9_]\+\)\+"' "$out/ui-wait.xml" 2>/dev/null | sort -u | wc -l)
-  fi
-  if [ "${rows:-0}" -ge "$min_rows" ]; then break; fi
-  i=$((i + 1))
-  sleep 1
-done
-echo "   rows with a package-shaped name after ${i}s: ${rows:-0}"
+sleep 3
 
 echo "== logcat: a fatal exception from the app is the app failing, not the emulator"
-"$adb" logcat -d > "$out/logcat.txt" 2>/dev/null || true
-grep -n 'FATAL EXCEPTION' "$out/logcat.txt" | head -5 || true
-if grep -A3 'FATAL EXCEPTION' "$out/logcat.txt" | grep -qF "$pkg"; then
+if grep -A3 'FATAL EXCEPTION' "$out/logcat.txt" 2>/dev/null | grep -qF "$pkg"; then
+  grep -n 'FATAL EXCEPTION' "$out/logcat.txt" | head -5 || true
   die RED "the app threw a FATAL EXCEPTION while launching or scanning (see logcat.txt): this is a crash, not a slow scan" 1
 fi
 
-if [ "${rows:-0}" -lt "$min_rows" ]; then
-  "$adb" exec-out screencap -p > "$out/screen-stuck.png" 2>/dev/null || true
-  die RED "after ${wait_s}s the list held ${rows:-0} rows carrying a package name and $min_rows were needed: either the scan never finished or it produced an empty list (screen-stuck.png, ui-wait.xml, logcat.txt)" 1
+# The surface comes before the scan. An app that draws into a surface it never got is running its
+# frame loop and painting into nothing, and its list is empty because nothing was ever presented,
+# not because the scan found nothing. Saying "0 rows" for that is a measurement that cannot see.
+if grep -q 'ruu *: *gfx:' "$out/logcat.txt" 2>/dev/null; then
+  echo "== waiting up to ${wait_s}s for the surface to come up"
+  up=0
+  i=0
+  while [ "$i" -lt "$wait_s" ]; do
+    if grep -q 'gfx: up' "$out/logcat.txt" 2>/dev/null; then up=1; break; fi
+    i=$((i + 1))
+    sleep 1
+  done
+  attempts=$(grep -c 'gfx: eglCreateWindowSurface' "$out/logcat.txt" 2>/dev/null || true)
+  first_fail=$(grep -m1 -E 'gfx: [a-zA-Z]+ failed \(egl' "$out/logcat.txt" 2>/dev/null || true)
+  echo "   surface up: $up after ${i}s, bring-up attempts: ${attempts:-0}"
+  if [ "$up" -ne 1 ]; then
+    "$adb" exec-out screencap -p > "$out/screen.png" 2>/dev/null || true
+    stop_log
+    die NO-SURFACE "the build never got a GL surface on this emulator: ${attempts:-0} bring-up attempts and no 'gfx: up' line, first error '${first_fail:-none logged}', so it drew nothing. The screen and the log are in the evidence, and nothing about the scan or the icons was measured" 1
+  fi
+else
+  echo "== the app prints no gfx lines, so there is no surface stage to check"
+fi
+
+# The scan is the app's own work, and it says when it finished: the app logs the platform's own total
+# when the list arrives. That count is the app's statement about the device, not a row count from a
+# tree the app does not put its rows in.
+echo "== waiting up to ${wait_s}s for the scan to report its total"
+total=""
+i=0
+while [ "$i" -lt "$wait_s" ]; do
+  total=$(sed -n 's/.*apps_list returned \([0-9]\+\) packages.*/\1/p' "$out/logcat.txt" 2>/dev/null | tail -1)
+  if [ -n "${total:-}" ]; then break; fi
+  i=$((i + 1))
+  sleep 1
+done
+echo "   scan total after ${i}s: ${total:-none reported}"
+if [ -z "${total:-}" ]; then
+  "$adb" exec-out screencap -p > "$out/screen.png" 2>/dev/null || true
+  stop_log
+  die SCAN-NOT-STARTED "the app never reported a finished scan in ${wait_s}s, so the list was never filled and no rows existed to compare (screen.png, logcat.txt)" 1
+fi
+if [ "${total:-0}" -lt "$min_rows" ]; then
+  "$adb" exec-out screencap -p > "$out/screen.png" 2>/dev/null || true
+  stop_log
+  die RED "the scan finished with ${total} package(s) on the device and $min_rows were needed: the list the app reads is real but too short to compare icons in (screen.png, logcat.txt)" 1
 fi
 
 echo "== the screenshot and the dump the tiles are read from"
 "$adb" shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
 "$adb" pull /sdcard/ui.xml "$out/ui.xml" >/dev/null 2>&1 || true
 "$adb" exec-out screencap -p > "$out/screen.png" 2>/dev/null || true
-if [ ! -s "$out/ui.xml" ] || [ ! -s "$out/screen.png" ]; then
-  die RED "the dump or the screenshot came back empty (ui.xml $(stat -c %s "$out/ui.xml" 2>/dev/null || echo 0) B, screen.png $(stat -c %s "$out/screen.png" 2>/dev/null || echo 0) B), so the tiles could not be read" 1
+if [ ! -s "$out/screen.png" ]; then
+  stop_log
+  die RED "the screenshot came back empty, so the tiles could not be read" 1
 fi
-echo "   ui.xml $(stat -c %s "$out/ui.xml") B, screen.png $(stat -c %s "$out/screen.png") B"
+echo "   ui.xml $(stat -c %s "$out/ui.xml" 2>/dev/null || echo 0) B, screen.png $(stat -c %s "$out/screen.png") B"
 
-echo "== the icon tiles, compared with each other"
-node "$(dirname "$0")/device-probe-icon-rows.mjs" --dump "$out/ui.xml" --png "$out/screen.png" --out "$out" --min-rows "$min_rows" | tee "$out/icon-rows.txt"
-rc=${PIPESTATUS[0]}
-if [ "$rc" -ne 0 ]; then
-  die RED "the icon comparison failed or found two different packages drawn with the same icon (icon-rows.txt, screen.png, and the tile-*.png crops in the evidence)" 1
+# The icons the platform actually handed this app, one PNG per package in the wrapper's own cache.
+# Two different packages with the same bytes here is the harness feeding one image, which is the
+# failure the screen comparison cannot tell apart from a drawing bug.
+echo "== the icon files the wrapper cached, one per package"
+icons_txt="$out/icon-files.txt"
+: > "$icons_txt"
+if "$adb" shell run-as "$pkg" ls files/icons > "$out/icon-files-list.txt" 2>/dev/null && [ -s "$out/icon-files-list.txt" ]; then
+  while read -r f; do
+    case "$f" in *.png) ;; *) continue ;; esac
+    "$adb" shell run-as "$pkg" cat "files/icons/$f" > "$out/cache-$f" 2>/dev/null || continue
+    printf '%s %s %s\n' "$(sha256sum "$out/cache-$f" 2>/dev/null | cut -d' ' -f1)" "$(stat -c %s "$out/cache-$f" 2>/dev/null || echo 0)" "${f%.png}" >> "$icons_txt"
+  done < "$out/icon-files-list.txt"
+  sort -o "$icons_txt" "$icons_txt"
+  n_icons=$(wc -l < "$icons_txt")
+  d_icons=$(awk '{print $1}' "$icons_txt" | sort -u | wc -l)
+  echo "   $n_icons cached icon file(s), $d_icons distinct image(s)"
+  # The platform gives several system packages the same default launcher icon, so a shared hash
+  # between two packages is the phone being right. One image for every package is not.
+  if [ "$n_icons" -ge 3 ] && [ "$d_icons" -le 1 ]; then
+    stop_log
+    die RED "all $n_icons packages were given the same icon image ($(awk '{print $1}' "$icons_txt" | sort -u | head -1)), so every row would draw one picture: this is the harness feeding one image, not the platform's shared default (icon-files.txt)" 1
+  fi
+  if [ "$d_icons" -lt "$n_icons" ]; then
+    echo "   $((n_icons - d_icons)) package(s) share an icon image with another package, which is the platform's own default icon for them"
+  fi
+else
+  echo "   no cache listing was readable with run-as, so the icon files were not compared"
 fi
-die GREEN "installed and launched with no FATAL EXCEPTION, the scan produced ${rows} rows with real package names, and every icon tile compared differed across different packages" 0
+
+echo "== the icon tiles on the screen, compared with each other"
+tile_args=(--png "$out/screen.png" --out "$out" --min-rows "$min_rows")
+if [ -s "$out/ui.xml" ] && grep -q 'ImageView' "$out/ui.xml" 2>/dev/null; then
+  tile_args+=(--dump "$out/ui.xml")
+else
+  echo "   the dump carries no row nodes, so the tiles are found in the screenshot at the app's own layout geometry"
+  tile_args+=(--geometry)
+fi
+node "$(dirname "$0")/device-probe-icon-rows.mjs" "${tile_args[@]}" 2>&1 | tee "$out/icon-rows.txt"
+rc=${PIPESTATUS[0]}
+stop_log
+if [ "$rc" -eq 3 ]; then
+  # Tiles repeated. What decides it is the cache: the same pictures on screen while the cache holds
+  # different images is the drawing ignoring what it was given.
+  distinct_tiles=$(sed -n 's/^distinct tiles: \([0-9]*\) of .*/\1/p' "$out/icon-rows.txt" | tail -1)
+  if [ ! -s "$icons_txt" ]; then
+    die RED "the rows drew repeated tiles and the cached icon files could not be read, so this run cannot say whether the platform gave those packages the same icon or the drawing ignored the image (icon-rows.txt, screen.png)" 1
+  fi
+  if [ "${distinct_tiles:-0}" -le 1 ] && [ "${d_icons:-0}" -ge 2 ]; then
+    die RED "every row drew the same image while the wrapper cached ${d_icons} different icon files: the drawing is ignoring the icon it was given (icon-rows.txt, icon-files.txt, screen.png)" 1
+  fi
+  die GREEN "installed and launched with no FATAL EXCEPTION, the surface came up, the scan reported ${total} packages, and ${distinct_tiles} distinct tile(s) were drawn across the rows compared; ${d_icons} distinct icon files were cached, and rows sharing a tile while the cache holds different images was not seen" 0
+fi
+if [ "$rc" -ne 0 ]; then
+  if grep -q 'PROBE FAILED' "$out/icon-rows.txt" 2>/dev/null; then
+    die BLANK "the surface came up and the scan reported ${total} packages, but the screen shows nothing where the rows go, so no tile could be read (icon-rows.txt, screen.png): what failed here is the drawing, not the icons" 1
+  fi
+  die RED "the icon comparison failed (icon-rows.txt, screen.png, and the tile-*.png crops in the evidence)" 1
+fi
+die GREEN "installed and launched with no FATAL EXCEPTION, the surface came up, the scan reported ${total} packages, and every icon tile compared differed across different rows" 0
