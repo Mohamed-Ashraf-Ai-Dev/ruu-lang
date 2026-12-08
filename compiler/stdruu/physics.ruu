@@ -3242,3 +3242,71 @@ pub fn overlaps_point_except(w: &World, x: float64, y: float64, skip: int64) -> 
   }
   return none;
 }
+
+// Distance from a point to a segment, in the body frame: the polygon arm of a circle query.
+fn point_seg_dist(px: float64, py: float64, ax: float64, ay: float64, bx: float64, by: float64) -> float64 {
+  let vx = bx - ax;
+  let vy = by - ay;
+  let wx = px - ax;
+  let wy = py - ay;
+  let len2 = vx * vx + vy * vy;
+  var t = 0.0;
+  if len2 > 0.0 { t = (wx * vx + wy * vy) / len2; }
+  if t < 0.0 { t = 0.0; }
+  if t > 1.0 { t = 1.0; }
+  let dx = wx - vx * t;
+  let dy = wy - vy * t;
+  return glmath::sqrt(dx * dx + dy * dy);
+}
+
+// A circle against one shape, in the body's frame: a circle is a distance of centres, a polygon is
+// inside-or-near-an-edge. The edge arm matters: a box and a circle can overlap with neither centre
+// inside the other, which is the case a "centre inside" test gets wrong.
+fn circle_hits_shape(w: &World, si: int64, lox: float64, loy: float64, r: float64) -> bool {
+  let sh = w.shapes[si as uint64];
+  if sh.kind == 0 {
+    let rr = sh.radius + r;
+    return lox * lox + loy * loy <= rr * rr;
+  }
+  if point_in_shape(w, si, lox, loy) { return true; }
+  var best = 1.0e300;
+  var i: int64 = 0;
+  while i < sh.count {
+    var j = i + 1;
+    if j >= sh.count { j = 0; }
+    let d = point_seg_dist(lox, loy, sh.vx[i as uint64], sh.vy[i as uint64], sh.vx[j as uint64], sh.vy[j as uint64]);
+    if d < best { best = d; }
+    i += 1;
+  }
+  return best <= r;
+}
+
+// Every body whose shape overlaps a world circle, lowest id first: a blast radius, a pickup magnet
+// or a trigger area. `overlaps_circle_except` skips one body, like the other two queries.
+pub fn overlaps_circle(w: &World, cx: float64, cy: float64, r: float64) -> Vec<int64> {
+  return overlaps_circle_except(w, cx, cy, r, -1);
+}
+
+pub fn overlaps_circle_except(w: &World, cx: float64, cy: float64, r: float64, skip: int64) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  if !fin(cx) || !fin(cy) || !fin(r) || !(r >= 0.0) { return out; }
+  var i: int64 = 0;
+  let nb = w.bodies.len() as int64;
+  while i < nb {
+    if i != skip && w.bodies[i as uint64].alive {
+      if cx + r >= w.bodies[i as uint64].min_x && cx - r <= w.bodies[i as uint64].max_x &&
+         cy + r >= w.bodies[i as uint64].min_y && cy - r <= w.bodies[i as uint64].max_y {
+        let angle = w.bodies[i as uint64].angle;
+        let c = fmath::cos(angle);
+        let sn = fmath::sin(angle);
+        let wx = cx - w.bodies[i as uint64].x;
+        let wy = cy - w.bodies[i as uint64].y;
+        let lox = c * wx + sn * wy;
+        let loy = -sn * wx + c * wy;
+        if circle_hits_shape(w, w.bodies[i as uint64].shape, lox, loy, r) { out.push(i); }
+      }
+    }
+    i += 1;
+  }
+  return out;
+}
