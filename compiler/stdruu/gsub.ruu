@@ -370,7 +370,13 @@ fn buf_replace_seq(b: &mut Buf, at: int64, seq: Vec<int64>) {
   while i < at { ng.push(b.g[i as uint64]); nm.push(b.m[i as uint64]); nl.push(b.lid[i as uint64]); ncl.push(b.lc[i as uint64]); ncc.push(b.nc[i as uint64]); i += 1; }
   let mask = b.m[at as uint64];
   i = 0;
-  while i < seq.len() as int64 { ng.push(seq[i as uint64]); nm.push(mask); nl.push(0); ncl.push(0); ncc.push(1); i += 1; }
+  // HarfBuzz copies the whole glyph info to every glyph a substitution outputs (hb-buffer.hh
+  // replace_glyphs: *pinfo = orig_info), so the ligature props of the replaced glyph travel to
+  // all of its replacements. Multiple substitution never sets them itself, it only carries them.
+  let src_lid = b.lid[at as uint64];
+  let src_lc = b.lc[at as uint64];
+  let src_nc = b.nc[at as uint64];
+  while i < seq.len() as int64 { ng.push(seq[i as uint64]); nm.push(mask); nl.push(src_lid); ncl.push(src_lc); ncc.push(src_nc); i += 1; }
   i = at + 1;
   while i < b.g.len() as int64 { ng.push(b.g[i as uint64]); nm.push(b.m[i as uint64]); nl.push(b.lid[i as uint64]); ncl.push(b.lc[i as uint64]); ncc.push(b.nc[i as uint64]); i += 1; }
   b.g = ng; b.m = nm; b.lid = nl; b.lc = ncl; b.nc = ncc;
