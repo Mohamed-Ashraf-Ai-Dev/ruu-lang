@@ -328,6 +328,89 @@ fn radius_walk(r: float64) -> Walk {
   return Walk { grounded: grounded, x: hc.x, y: hc.y, drift: worst };
 }
 
+// (as) Restitution between 0 and 1, and the mixing rule that decides the pair's value. A ball of radius
+// 0.5 dropped from y -10 onto a floor whose top face is y 0, 300 steps at 1/60 s; the number is the
+// highest point it reaches after the first contact, so the bounce is measured rather than inferred.
+// The pair takes the LARGER of the two bodies' restitution (p.e = max), not their product, so a ball at
+// 0.5 on a floor at 0 and a ball at 0 on a floor at 0.5 are the same collision and must bounce to the
+// same height - that equality is the rule, and the 0.0 and 1.0 arms are the ends of the range.
+struct Bounce { pub apex: float64, pub contact: float64, pub rest: float64 }
+
+fn bounce(ball_e: float64, floor_e: float64) -> Bounce {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  let fl = physics::add_static_box(&mut w, 0.0, 0.5, 400.0, 1.0);
+  physics::set_restitution(&mut w, fl, floor_e);
+  let b = physics::add_circle(&mut w, 0.0, -10.0, 0.5, 1.0);
+  physics::set_restitution(&mut w, b, ball_e);
+  // The instrument is the sign of the vertical velocity, not the contact list and not a height
+  // threshold: a bounce can begin and end between two samples of either, and an instrument that misses
+  // the contact reports a bounce of zero. Fall until vy flips from down to up, that is the contact, then
+  // follow the ball to the top of its arc.
+  var n: int64 = 0;
+  var prev = physics::vy(&w, b);
+  var hit: int64 = 0;
+  var contact = 0.0;
+  while n < 400 && hit == 0 {
+    physics::step(&mut w, 1.0 / 60.0);
+    let vy = physics::vy(&w, b);
+    if prev > 0.0 && vy < 0.0 { hit = 1; contact = physics::y(&w, b); }
+    prev = vy;
+    n += 1;
+  }
+  var apex = contact;
+  var top: int64 = 0;
+  while n < 400 && top == 0 {
+    physics::step(&mut w, 1.0 / 60.0);
+    let vy = physics::vy(&w, b);
+    let y = physics::y(&w, b);
+    if y < apex { apex = y; }
+    if vy >= 0.0 { top = 1; }
+    n += 1;
+  }
+  return Bounce { apex: apex, contact: contact, rest: physics::y(&w, b) };
+}
+
+// (at) Friction mixing as a rule rather than a number. The pair's friction is the geometric mean of the
+// two bodies' (p.mu = sqrt(fa * fb)), so 0.9 against 0.1 and 0.3 against 0.3 are the same surface and a
+// box sliding on each must stop in the same distance - that is the claim, and 0.9 against 0.9 is the
+// control that has to stop sooner. A box at 10 units/s on a floor, gravity on, 600 steps.
+fn slide(fa: float64, fb: float64) -> float64 {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  let fl = physics::add_static_box(&mut w, 0.0, 0.5, 2000.0, 1.0);
+  physics::set_friction(&mut w, fl, fb);
+  let bx = physics::add_box(&mut w, 0.0, -0.5, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut w, bx, fa);
+  physics::set_velocity(&mut w, bx, 10.0, 0.0);
+  var n: int64 = 0;
+  while n < 600 {
+    physics::step(&mut w, 1.0 / 60.0);
+    n += 1;
+  }
+  return physics::x(&w, bx);
+}
+
+// (au) A non-default sleep threshold. The world's default is 0.05 units/s; set to 0.5, a body moving at
+// 0.3 has to fall asleep where under the default it never would. No gravity and no friction, so the
+// only thing that can stop it is the threshold.
+fn nap_count(lin: float64) -> int64 {
+  var w = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::set_sleep(&mut w, true, lin, 0.05, 0.2);
+  let b = physics::add_circle(&mut w, 0.0, 0.0, 0.5, 1.0);
+  physics::set_velocity(&mut w, b, 0.3, 0.0);
+  var n: int64 = 0;
+  while n < 120 {
+    physics::step(&mut w, 1.0 / 60.0);
+    n += 1;
+  }
+  return physics::sleeping_bodies(&w);
+}
+
 fn main() {
   var fails: int64 = 0;
 
@@ -1602,6 +1685,46 @@ fn main() {
     " drift " + to_string(w_norm.drift) + "; 200 grounded " + to_string(w_huge.grounded) + " ending x " +
     to_string(w_huge.x) + " y " + to_string(w_huge.y) + " drift " + to_string(w_huge.drift));
   if !ar_ok { fails += 1; }
+
+  // (as) Restitution across its range, and the max mixing rule as an equality. The rebound height is
+  // (e * v_impact)^2 / (2g), so a ball that lands at about 13.6 units/s must come back 2.36 units at
+  // e 0.5 and 9.4 at e 1.0; the number printed is the apex above the contact point.
+  let bo0 = bounce(0.0, 0.0);
+  let bo_half_ball = bounce(0.5, 0.0);
+  let bo_half_floor = bounce(0.0, 0.5);
+  let bo1 = bounce(1.0, 0.0);
+  let rise0 = bo0.contact - bo0.apex;
+  let rise_half = bo_half_ball.contact - bo_half_ball.apex;
+  let rise_half_f = bo_half_floor.contact - bo_half_floor.apex;
+  let rise1 = bo1.contact - bo1.apex;
+  let as_ok = rise0 < 0.05 && rise_half > 2.0 && rise_half < 2.7 && rise_half == rise_half_f &&
+    rise1 > 8.5 && rise1 < 9.6;
+  print((if as_ok { "PASS " } else { "FAIL " }) +
+    "restitution across its range and the pair taking the larger value: e 0 rises " + to_string(rise0) +
+    ", e 0.5 on the ball rises " + to_string(rise_half) + " from contact y " + to_string(bo_half_ball.contact) +
+    ", e 0.5 on the floor rises " + to_string(rise_half_f) + " (the same collision), e 1.0 rises " + to_string(rise1) +
+    " and is still moving at " + to_string(bo1.rest));
+  if !as_ok { fails += 1; }
+
+  // (at) Friction mixing: two pairs that mix to the same mean stop in the same distance.
+  let sl_mix = slide(0.9, 0.1);
+  let sl_same = slide(0.3, 0.3);
+  let sl_grip = slide(0.9, 0.9);
+  let at_ok = near(sl_mix, sl_same, 1.0e-9) && sl_grip < sl_mix;
+  print((if at_ok { "PASS " } else { "FAIL " }) +
+    "friction mixes as the geometric mean of the pair: 0.9 against 0.1 stops at x " + to_string(sl_mix) +
+    ", 0.3 against 0.3 at x " + to_string(sl_same) + " (the same surface), 0.9 against 0.9 at x " +
+    to_string(sl_grip) + " (mu " + to_string(fmath::sqrt(0.9 * 0.1)) + " against " + to_string(fmath::sqrt(0.9 * 0.9)) + ")");
+  if !at_ok { fails += 1; }
+
+  // (au) A sleep threshold that is not the default.
+  let nap_default = nap_count(0.05);
+  let nap_loose = nap_count(0.5);
+  let au_ok = nap_default == 0 && nap_loose == 1;
+  print((if au_ok { "PASS " } else { "FAIL " }) +
+    "a non-default sleep threshold decides sleep: a body at 0.3 units/s sleeps " + to_string(nap_loose) +
+    " of 1 with the threshold at 0.5 and " + to_string(nap_default) + " with the default 0.05");
+  if !au_ok { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
