@@ -779,6 +779,26 @@ fn blur_buf(src: &Vec<uint32>, w: int32, h: int32, radius: int32) -> Vec<uint32>
     return out;
   }
   let sp = ((radius as int64) * 65536) / 4;
+  // The nine tap offsets, their fractional parts and the weights depend only on the tap index, so
+  // they are computed once here instead of per tap per pixel: two divisions, a modulo, a sign fixup
+  // and a blur_wt() call per tap per pixel were most of what the blur pass cost. Integer
+  // accumulation, so hoisting changes no pixel.
+  var koff: Vec<int64> = Vec::new();
+  var kfr: Vec<int64> = Vec::new();
+  var kwt: Vec<int64> = Vec::new();
+  var kinv: Vec<int64> = Vec::new();
+  var kk0: int32 = 0 - 4;
+  while kk0 <= 4 {
+    let off0 = (kk0 as int64) * sp;
+    var i00 = off0 / 65536;
+    if off0 < 0 && off0 % 65536 != 0 { i00 -= 1; }
+    let fr0 = off0 - i00 * 65536;
+    koff.push(i00);
+    kfr.push(fr0);
+    kwt.push(blur_wt(kk0));
+    kinv.push(65536 - fr0);
+    kk0 += 1;
+  }
   // Pass 1: horizontal, src -> tmp.
   var yy: int32 = 0;
   while yy < h {
@@ -787,16 +807,15 @@ fn blur_buf(src: &Vec<uint32>, w: int32, h: int32, radius: int32) -> Vec<uint32>
       var ar: int64 = 0; var ag: int64 = 0; var ab: int64 = 0; var aa: int64 = 0;
       var k: int32 = 0 - 4;
       while k <= 4 {
-        var off = (k as int64) * sp;
-        var i0 = off / 65536;
-        if off < 0 && off % 65536 != 0 { i0 -= 1; }
-        let fr = off - i0 * 65536;
+        let kk = (k + 4) as uint64;
+        let i0 = koff[kk];
+        let fr = kfr[kk];
         let sx0 = imin(imax(xx + i0 as int32, 0), w - 1);
         let sx1 = imin(imax(xx + i0 as int32 + 1, 0), w - 1);
         let v0 = src[(yy * w + sx0) as uint64];
         let v1 = src[(yy * w + sx1) as uint64];
-        let wt = blur_wt(k);
-        let inv = 65536 - fr;
+        let wt = kwt[kk];
+        let inv = kinv[kk];
         ar += wt * (red(v0) as int64 * inv + red(v1) as int64 * fr);
         ag += wt * (green(v0) as int64 * inv + green(v1) as int64 * fr);
         ab += wt * (blue(v0) as int64 * inv + blue(v1) as int64 * fr);
@@ -816,16 +835,15 @@ fn blur_buf(src: &Vec<uint32>, w: int32, h: int32, radius: int32) -> Vec<uint32>
       var ar: int64 = 0; var ag: int64 = 0; var ab: int64 = 0; var aa: int64 = 0;
       var k: int32 = 0 - 4;
       while k <= 4 {
-        var off = (k as int64) * sp;
-        var i0 = off / 65536;
-        if off < 0 && off % 65536 != 0 { i0 -= 1; }
-        let fr = off - i0 * 65536;
+        let kk = (k + 4) as uint64;
+        let i0 = koff[kk];
+        let fr = kfr[kk];
         let sy0 = imin(imax(yy + i0 as int32, 0), h - 1);
         let sy1 = imin(imax(yy + i0 as int32 + 1, 0), h - 1);
         let v0 = tmp[(sy0 * w + xx) as uint64];
         let v1 = tmp[(sy1 * w + xx) as uint64];
-        let wt = blur_wt(k);
-        let inv = 65536 - fr;
+        let wt = kwt[kk];
+        let inv = kinv[kk];
         ar += wt * (red(v0) as int64 * inv + red(v1) as int64 * fr);
         ag += wt * (green(v0) as int64 * inv + green(v1) as int64 * fr);
         ab += wt * (blue(v0) as int64 * inv + blue(v1) as int64 * fr);
@@ -844,22 +862,46 @@ fn blur_buf(src: &Vec<uint32>, w: int32, h: int32, radius: int32) -> Vec<uint32>
 // rect alone is rasterised on transparent, blurred, and composited. What sits
 // under the region is never read, so a shadow cannot smear the content it is
 // drawn over, whatever the draw order. Draw the card itself on top afterwards.
-pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, blur: int32, color: uint32) {
-  if w <= 0 || h <= 0 { return; }
-  let e = blur + 2;
-  let sw = w + 2 * e;
-  let sh = h + 2 * e;
+// The blurred silhouette of a static box is the same pixels on every frame, and building one was
+// the most expensive thing a kit frame drew: the 9-tap separable blur over the app bar's 1108x84
+// buffer was 421 of the 440 ms one shadow took on the frame-budget harness, while compositing the
+// finished buffer is 16 ms. One entry is cached, keyed on the five numbers that decide the pixels.
+// A second shadow of a different shape rebuilds it (a rotation, a resize, a theme switch), which is
+// why the blur underneath was made cheaper in the same change: a rebuild happens while someone is
+// looking at the screen.
+var SHADOW_W: int32 = 0;
+var SHADOW_H: int32 = 0;
+var SHADOW_R: int32 = 0;
+var SHADOW_BLUR: int32 = 0;
+var SHADOW_COLOR: uint32 = 0;
+var SHADOW_OK: bool = false;
+var SHADOW_BUF: Vec<uint32> = Vec::new();
+
+fn shadow_build(w: int32, h: int32, r: int32, blur: int32, color: uint32, e: int32, sw: int32, sh: int32) {
   var sil: Vec<uint32> = Vec::new();
   let n = (sw as int64) * (sh as int64);
   var q: int64 = 0;
   while q < n { sil.push(0); q += 1; }
   fill_round_rect_buf(&mut sil, sw, sh, e, e, w, h, r, color);
   let bl = blur_buf(&sil, sw, sh, blur);
+  SHADOW_BUF = bl;
+  SHADOW_W = w; SHADOW_H = h; SHADOW_R = r; SHADOW_BLUR = blur; SHADOW_COLOR = color;
+  SHADOW_OK = true;
+}
+
+pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, blur: int32, color: uint32) {
+  if w <= 0 || h <= 0 { return; }
+  let e = blur + 2;
+  let sw = w + 2 * e;
+  let sh = h + 2 * e;
+  if !SHADOW_OK || SHADOW_W != w || SHADOW_H != h || SHADOW_R != r || SHADOW_BLUR != blur || SHADOW_COLOR != color {
+    shadow_build(w, h, r, blur, color, e, sw, sh);
+  }
   var yy: int32 = 0;
   while yy < sh {
     var xx: int32 = 0;
     while xx < sw {
-      plot(c, x - e + xx, y - e + yy, bl[(yy * sw + xx) as uint64], 255);
+      plot(c, x - e + xx, y - e + yy, SHADOW_BUF[(yy * sw + xx) as uint64], 255);
       xx += 1;
     }
     yy += 1;
