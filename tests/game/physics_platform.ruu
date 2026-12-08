@@ -134,6 +134,36 @@ fn tunnel_capped(speed: float64, bullet: bool) -> int64 {
   return physics::capped_steps(&w);
 }
 
+// (ah) A body that slept and was woken does not reproduce the run that never slept, and the two first
+// differ on the step the impulse lands - so this is the wake path, not chaos amplified by a flight.
+// A crate rests on a floor for 180 steps; a slow ball then arrives from the left at 60 units/s. The
+// control has sleep disabled, so it never sleeps. Recorded as a defect with its numbers: a fix turns
+// these assertions red, and the record is what says whether the fix worked.
+//
+//   step 23 is the step the ball reaches the crate and the step the sleeping crate wakes
+//   on that same step the two positions already differ by 2.75e-4, and the difference then grows by a
+//   constant 3.07e-4 per step, which is a velocity deficit of 0.0184 units/s rather than divergence
+//   in x over 60 frames the gap is 0.011341984490542245, and in y it is 0.06015170324111807
+// A woken body keeps less of the impulse than one that never slept, and the loss is a constant
+// velocity offset, so a game that replays a recording in which a body slept gets a different result
+// from one where it did not.
+fn nap_track(allow_sleep: bool) -> Vec<float64> {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box(&mut w, 0.0, 100.0, 400.0, 20.0);
+  let crate = physics::add_box(&mut w, 0.0, 89.0, 10.0, 10.0, 1.0);
+  if !allow_sleep { physics::set_allow_sleep(&mut w, crate, false); }
+  var i: int64 = 0;
+  while i < 180 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  let ball = physics::add_circle(&mut w, -30.0, 89.0, 2.0, 1.0);
+  physics::set_velocity(&mut w, ball, 60.0, 0.0);
+  var xs: Vec<float64> = Vec::new();
+  i = 0;
+  while i < 60 { physics::step(&mut w, 1.0 / 60.0); xs.push(physics::x(&w, crate)); i += 1; }
+  return xs;
+}
+
 fn near(a: float64, b: float64, tol: float64) -> bool {
   return if a > b { a - b <= tol } else { b - a <= tol };
 }
@@ -1123,6 +1153,28 @@ fn main() {
     to_string(ov_out) + " from the face it came out of, the radius 0.4 less physics::SLOP " +
     to_string(physics::SLOP));
   if !(near(ov_out, 0.4 - physics::SLOP, 1.0e-9)) { fails += 1; }
+
+  // (ah) The sleep/wake determinism claim, recorded as a defect with its numbers. The control is the
+  // same crate with sleep disabled, so it is still being corrected every step when the ball arrives.
+  let nap_slept = nap_track(true);
+  let nap_awake = nap_track(false);
+  var first: int64 = -1;
+  var k9: int64 = 0;
+  while k9 < 60 {
+    let d0 = nap_slept[k9 as uint64] - nap_awake[k9 as uint64];
+    if first < 0 && fmath::abs(d0) > 1.0e-9 { first = k9; }
+    k9 += 1;
+  }
+  let d23 = nap_slept[23 as uint64] - nap_awake[23 as uint64];
+  let d24 = nap_slept[24 as uint64] - nap_awake[24 as uint64];
+  let d33 = nap_slept[33 as uint64] - nap_awake[33 as uint64];
+  let slope = (d33 - d24) / 9.0;
+  let final_gap = nap_slept[59 as uint64] - nap_awake[59 as uint64];
+  print((if first == 23 && near(d23, -0.0002750634062912427, 1.0e-15) && near(slope, -0.0003074144745625926, 1.0e-15) && near(final_gap, -0.011341984490542245, 1.0e-12) { "PASS " } else { "FAIL " }) +
+    "a woken body does not reproduce the never-slept run: they first differ on step " + to_string(first) +
+    ", by " + to_string(d23) + " there, growing " + to_string(slope) + " per step to " + to_string(final_gap) +
+    " in x after 60 - a constant velocity deficit, not amplification");
+  if !(first == 23 && near(d23, -0.0002750634062912427, 1.0e-15) && near(slope, -0.0003074144745625926, 1.0e-15) && near(final_gap, -0.011341984490542245, 1.0e-12)) { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
