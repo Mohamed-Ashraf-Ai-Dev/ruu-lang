@@ -2204,13 +2204,20 @@ fn main() {
   let be_live_break = physics::set_joint_break(&mut wbe, belive, 2.0);
   let be_live_ok = be_live_alive && be_live_break;
   let be_y = physics::y(&wbe, beb);
-  let be_ok = be_slots == 2 && be_alive == 1 && !be_stale_alive && be_stale_imp == 0.0 && !be_stale_break && be_live_ok;
+  // A handle to a joint that has been removed but whose slot has not been reused yet must be refused too:
+  // the generation still matches, so only the alive check stops it.
+  let be_gone = physics::add_distance_joint(&mut wbe, bea, beb, 0.0, 0.0, 0.0, 4.0, 4.0);
+  physics::remove_joint(&mut wbe, be_gone);
+  let be_gone_break = physics::set_joint_break(&mut wbe, be_gone, 1.0);
+  let be_gone_alive = physics::is_joint_alive(&wbe, be_gone);
+  let be_ok = be_slots == 2 && be_alive == 1 && !be_stale_alive && be_stale_imp == 0.0 && !be_stale_break && be_live_ok &&
+    !be_gone_break && !be_gone_alive;
   print((if be_ok { "PASS " } else { "FAIL " }) +
     "a joint slot is reused and a stale handle is refused: after a thousand add/remove cycles the joints " +
     "vector holds " + to_string(be_slots) + " entries with " + to_string(be_alive) + " alive, the handle from the " +
     "first cycle is dead " + yn(!be_stale_alive) + " reading " + to_string(be_stale_imp) + " and refusing a break " +
     yn(!be_stale_break) + ", and the untouched joint still answers to its own handle " + yn(be_live_ok) +
-    " with the box at y " + to_string(be_y));
+    " with the box at y " + to_string(be_y) + ", and a removed-but-not-reused handle is refused " + yn(!be_gone_break));
   if !be_ok { fails += 1; }
 
   print("FAILS " + to_string(fails));
