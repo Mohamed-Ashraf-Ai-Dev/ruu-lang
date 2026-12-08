@@ -110,6 +110,128 @@ fn st_report(t_now: int64) {
   st_window_at = t_now;
 }
 
+// ---- device bench ---------------------------------------------------------------------------
+//
+// Off in anything a person installs: with DEVICE_BENCH false nothing below is reachable and the app
+// is the app, byte for byte. A measurement build flips it to true and sets BENCH_BUILD to the commit
+// it was built from; the bench refuses to print a row while BENCH_BUILD is "unset", because a log
+// that cannot name its own build is a log that can be pinned on the wrong APK later.
+//
+// It measures the app's own list, whatever the phone scanned, because that is the list the person is
+// looking at. The host bench keeps a synthetic library so rows are comparable across machines; this
+// one is the real case and it says how many rows it measured.
+//
+// A run has exactly BENCH_ROWS rows between its stamp and its "done" line, and the harness asserts
+// both, so "the bench never started" comes back red instead of green with an empty table.
+const DEVICE_BENCH: bool = false;
+const BENCH_BUILD: string = "unset";
+const BENCH_FRAMES: int64 = 20;
+const BENCH_ARM_FRAME: int64 = 8;   // paint a few frames and load tiles before measuring anything
+const BENCH_ROWS: int64 = 5;
+
+var db_frames: int64 = 0;
+var db_done: bool = false;
+
+fn db_mn(x: int64, y: int64) -> int64 {
+  if x < y { return x; }
+  return y;
+}
+
+fn db_row(name: string, m1: int64, m2: int64, m3: int64, frames: int64) {
+  print("bench row " + name + "_us_min3=" + to_string(db_mn(m1, db_mn(m2, m3)) * 1000 / frames) +
+    " passes_us=" + to_string(m1 * 1000 / frames) + "/" + to_string(m2 * 1000 / frames) + "/" + to_string(m3 * 1000 / frames));
+}
+
+// Called once per frame by the platform loop, after the frame is drawn. It arms only when there is a
+// list with tiles on it: a list painted without icons would report a cheaper frame than the one the
+// person sees, which is the shape of every bad number this bench has produced.
+pub fn device_bench_tick(a: &mut App, c: &mut gfx::Canvas) {
+  if !DEVICE_BENCH { return; }
+  if db_done { return; }
+  db_frames += 1;
+  if db_frames < BENCH_ARM_FRAME { return; }
+  if a.icons.len() < 1 { return; }
+  db_done = true;
+  let n = view_count(a);
+  if n < 1 {
+    print("::error:: bench refused: the view is empty, every frame would be a blank one");
+    return;
+  }
+  if BENCH_BUILD == "unset" {
+    print("::error:: bench refused: BENCH_BUILD is unset, so this log cannot name its own build");
+    return;
+  }
+  print("bench stamp build=" + BENCH_BUILD + " entries=" + to_string(n) + " icons=" + to_string(a.icons.len()) +
+    " frames=" + to_string(BENCH_FRAMES) + " rows=" + to_string(BENCH_ROWS) + " clock=millis");
+
+  // Three recorded passes per stage, fastest reported and all three printed: a single pass moves by
+  // up to 8% with what ran before it, so the spread is the evidence that the minimum means anything.
+  var l1: int64 = 0;
+  var l2: int64 = 0;
+  var l3: int64 = 0;
+  var k: int64 = 0;
+  while k < 3 {
+    let t0 = time::now_millis();
+    var i: int64 = 0;
+    while i < BENCH_FRAMES { paint_list(a, c); i += 1; }
+    let t1 = time::now_millis();
+    if k == 0 { l1 = t1 - t0; } else if k == 1 { l2 = t1 - t0; } else { l3 = t1 - t0; }
+    k += 1;
+  }
+  db_row("list", l1, l2, l3, BENCH_FRAMES);
+
+  var c1: int64 = 0;
+  var c2: int64 = 0;
+  var c3: int64 = 0;
+  k = 0;
+  while k < 3 {
+    let t0 = time::now_millis();
+    var i: int64 = 0;
+    while i < BENCH_FRAMES { paint_chrome(a, c); i += 1; }
+    let t1 = time::now_millis();
+    if k == 0 { c1 = t1 - t0; } else if k == 1 { c2 = t1 - t0; } else { c3 = t1 - t0; }
+    k += 1;
+  }
+  db_row("chrome", c1, c2, c3, BENCH_FRAMES);
+
+  var s1: int64 = 0;
+  var s2: int64 = 0;
+  var s3: int64 = 0;
+  k = 0;
+  while k < 3 {
+    let t0 = time::now_millis();
+    var i: int64 = 0;
+    while i < BENCH_FRAMES { scroll_by(a, 60); draw(a, c); i += 1; }
+    let t1 = time::now_millis();
+    if k == 0 { s1 = t1 - t0; } else if k == 1 { s2 = t1 - t0; } else { s3 = t1 - t0; }
+    k += 1;
+  }
+  db_row("scroll", s1, s2, s3, BENCH_FRAMES);
+  scroll_by(a, 0 - 60 * BENCH_FRAMES);
+
+  let r0 = time::now_millis();
+  set_query(a, "a");
+  draw(a, c);
+  let r1 = time::now_millis();
+  set_query(a, "");
+  db_row("rebuild_paint", r1 - r0, r1 - r0, r1 - r0, 1);
+
+  var i1: int64 = 0;
+  var i2: int64 = 0;
+  var i3: int64 = 0;
+  k = 0;
+  while k < 3 {
+    let t0 = time::now_millis();
+    var i: int64 = 0;
+    while i < BENCH_FRAMES { draw(a, c); i += 1; }
+    let t1 = time::now_millis();
+    if k == 0 { i1 = t1 - t0; } else if k == 1 { i2 = t1 - t0; } else { i3 = t1 - t0; }
+    k += 1;
+  }
+  db_row("idle", i1, i2, i3, BENCH_FRAMES);
+  print("bench done rows=" + to_string(BENCH_ROWS));
+}
+
 // One finished frame: ms in each stage, its kind (0 full, 1 list-only scroll, 2 idle), whether it
 // rebuilt the tree, and whether it is the first frame that ever had a built tree.
 fn st_frame(rebuild: int64, list: int64, chrome: int64, total: int64, kind: int64, rebuilt: bool, first: bool) {
