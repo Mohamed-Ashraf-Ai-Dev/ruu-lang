@@ -1,0 +1,196 @@
+name: App device probe
+
+# One app, built from the ref this runs on, proved on an emulator: it installs, it launches, its scan
+# finishes, and its rows carry different icons for different packages.
+#
+# This exists because the release device job is the wrong shape for an app: tools/ci-device-run.sh
+# installs an APK and then builds and runs all six device scripts, which is right for the release
+# line and is twenty-five minutes of verdict about the tree rather than about the app. The app is
+# built often, so it gets its own small job with its own three assertions.
+#
+# The verdict contract is the one the release job already uses, because the four words mean the same
+# four things here: GREEN measured and passed, RED measured and failed, INVALID the device refused to
+# be measured so nothing is claimed, PRECONDITION our wiring was wrong. Only GREEN and INVALID may
+# let anything through, and they are never summarised together.
+on:
+  workflow_dispatch:
+    inputs:
+      example:
+        description: example directory holding the app to build
+        required: false
+        default: examples/apkraf
+      min-rows:
+        description: rows that must carry a package name before the icons are compared
+        required: false
+        default: '3'
+      wait-seconds:
+        description: how long the scan may take before it is called stuck
+        required: false
+        default: '120'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-device-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  ZIG_VERSION: 0.17.1
+  ZIG_URL: https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+
+jobs:
+  app-device:
+    name: app device probe
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      APP_EXAMPLE: ${{ inputs.example || 'examples/apkraf' }}
+      MIN_ROWS: ${{ inputs.min-rows || '3' }}
+      WAIT_S: ${{ inputs.wait-seconds || '120' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable KVM group perms
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: This runner can accelerate an emulator
+        run: |
+          set -euo pipefail
+          ls -l /dev/kvm || true
+          if [ ! -e /dev/kvm ] || [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+            echo "::error::this runner cannot open /dev/kvm read-write, so the emulator would run without the KVM accelerator and this job would time out instead of testing anything"
+            exit 1
+          fi
+          echo "kvm is present and writable"
+
+      - name: Install zig ${{ env.ZIG_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
+            exit 1
+          fi
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      - uses: ./.github/actions/android-toolchain
+
+      - name: Build the APK this job installs
+        id: apk
+        run: |
+          set -euo pipefail
+          want="${APP_EXAMPLE%/}"
+          case "$want" in
+            examples/*) ;;
+            *) if [ -d "examples/$want" ]; then want="examples/$want"; fi ;;
+          esac
+          if [ ! -f "$want/ruu.json" ]; then
+            echo "::error::$want has no ruu.json, so there is no project for the device run to install"
+            exit 1
+          fi
+          entry=$(node -e 'const c=require(process.argv[1]); if(!c.entry){process.exit(3)} console.log(c.entry)' "$PWD/$want/ruu.json") || {
+            echo "::error::$want/ruu.json has no \"entry\", so there is no program to build"
+            exit 1
+          }
+          out="$RUNNER_TEMP/app-apk"
+          log="$RUNNER_TEMP/app-apk.log"
+          echo "== $want ($entry)"
+          if ! node bin/ruu.js build android "$want/$entry" --type=debug-apk --out="$out" > "$log" 2>&1; then
+            sed -n '1,60p' "$log"
+            echo "::error::$want does not compile for android, so this device run has nothing to install"
+            exit 1
+          fi
+          apk=$(find "$out" -name '*.apk' | head -1)
+          if [ -z "$apk" ]; then
+            echo "::error::the build reported success but wrote no APK"
+            exit 1
+          fi
+          pkg=$(basename "$apk")
+          pkg=${pkg%-debug.apk}
+          if command -v aapt >/dev/null 2>&1; then
+            frommanifest=$(aapt dump badging "$apk" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
+            if [ -n "$frommanifest" ]; then pkg="$frommanifest"; fi
+          fi
+          echo "apk=$apk" >> "$GITHUB_OUTPUT"
+          echo "pkg=$pkg" >> "$GITHUB_OUTPUT"
+          # The sha the runner built, recorded here rather than in a message: a rebuild that does not
+          # match the sha somebody tested is a fact about this build, and it belongs in the log.
+          echo "built $(basename "$apk") from $want at $(git rev-parse HEAD), $(stat -c %s "$apk") bytes, as package $pkg"
+          sha256sum "$apk"
+
+      - name: Boot the emulator, install, launch, scan, compare icon tiles
+        id: probe
+        # The script decides and writes one word; this step does not decide anything, so that RED,
+        # INVALID and PRECONDITION stay three different outcomes in the log and in the gate below.
+        continue-on-error: true
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d  # v2.38.0
+        with:
+          api-level: 34
+          # google_apis is the image whose abilist is x86_64,arm64-v8a: the google_atd image refuses
+          # these APKs with INSTALL_FAILED_NO_MATCHING_ABIS, which reads like a broken APK and is a
+          # wrong image.
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          disable-linux-hw-accel: false
+          # -feature -Vulkan: the host's llvmpipe Vulkan path is the slowest software path there is,
+          # and this app draws through EGL.
+          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -feature -Vulkan -camera-back virtualscene
+          script: bash tools/device-probe-apk.sh
+        env:
+          APK: ${{ steps.apk.outputs.apk }}
+          PKG: ${{ steps.apk.outputs.pkg }}
+          OUT: ${{ runner.temp }}/device
+
+      - name: device gate
+        if: always()
+        run: |
+          set -uo pipefail
+          out="${OUT:-${RUNNER_TEMP:-/tmp}/device}"
+          vf="$out/verdict.txt"
+          if [ ! -s "$vf" ]; then vf="${RUNNER_TEMP:-/tmp}/device-verdict.txt"; fi
+          if [ ! -s "$vf" ]; then
+            echo "::error::no verdict was written: the probe died before it decided, so this run measured nothing"
+            exit 1
+          fi
+          state=$(cut -d' ' -f1 "$vf")
+          reason=$(cut -d' ' -f2- "$vf")
+          echo "verdict: $state ($reason)"
+          {
+            echo "## App device probe: $state"
+            echo ""
+            echo "$reason"
+            echo ""
+            case "$state" in
+              GREEN) echo "Measured, and the app passed." ;;
+              INVALID) echo "The emulator refused to be measured. This run makes no claim about the app, and it is not a green measurement." ;;
+              RED) echo "Measured, and the app failed." ;;
+              PRECONDITION) echo "Harness precondition not met: nothing was measured, and this is a defect in our wiring, not an app failure." ;;
+              *) echo "Unknown verdict state, so this is treated as a failure." ;;
+            esac
+          } >> "$GITHUB_STEP_SUMMARY"
+          case "$state" in
+            GREEN) exit 0 ;;
+            INVALID) echo "::warning::INVALID RUN: the emulator refused to be measured, so this run makes no claim about the app and is not a green"; exit 0 ;;
+            RED) echo "::error::RED: the app was measured and failed"; exit 1 ;;
+            PRECONDITION) echo "::error::PRECONDITION: nothing was measured, and this is a defect in our wiring"; exit 1 ;;
+            *) echo "::error::unknown verdict '$state'"; exit 1 ;;
+          esac
+
+      - name: Upload the evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-device-evidence
+          path: ${{ runner.temp }}/device
+          if-no-files-found: warn
