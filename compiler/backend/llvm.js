@@ -8473,7 +8473,16 @@ FnGen.prototype.exprInner = function (e) {
           this.stmt(s);
         }
         if (e.tail && !this.terminated) out = this.expr(e.tail);
-        if (!e.tail || out.lty === 'void') this.flushFrees(mark);
+        // The free is held back when the tail is a value that could point into the blocks it would
+        // release, which is why a void tail flushes and a pointer tail does not. A primitive tail
+        // cannot: an int, a float or a bool is a register value with no address in it, so the tail
+        // has already been computed and the blocks are dead by the time it is returned. Without this
+        // a local declared inside a block-expression initializer was never dropped at all
+        // (`let t = { var v = Vec::new(); v.push(1); v.len() };` kept its header and buffer every
+        // iteration: 2.00 blocks / 88.00 B), while the same two lines in the enclosing body were
+        // freed. A string or a struct tail keeps the old behaviour.
+        const primTail = out.ty && out.ty.k === 'prim' && !/^(string|bytes)$/.test(String(typeName(out.ty) ?? ''));
+        if (!e.tail || out.lty === 'void' || primTail) this.flushFrees(mark);
       });
       this.frees().length = mark;
       return out;
