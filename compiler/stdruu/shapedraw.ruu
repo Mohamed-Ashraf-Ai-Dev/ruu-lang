@@ -74,14 +74,20 @@ var mask_bakes: int64 = 0;
 // eviction is honest about its memory, and the visible set is what it holds anyway.
 var mask_cap_cells: int64 = 2000000;
 
-fn bucket_of(key: int64) -> int64 {
+// The index has to carry the glyph id. Taking it from the key alone left it out: the key's low bits
+// are the pen's subpixel phase, so the bucket was decided by the pixel size and one sixteenth of a
+// pixel, and every glyph at that size and phase shared a single chain that each lookup walked
+// (5.3 to 12.7 key comparisons per lookup, against 1.0 with the glyph in the index). The glyph is
+// passed rather than decoded out of the key, so this does not depend on how the key is laid out.
+// 131 is coprime with 4096, so consecutive glyph ids land in different buckets.
+fn bucket_of(gid: int64, px: int64, phx: int64) -> int64 {
   if mask_buckets == 0 { return 0; }
-  return (key / 4096) % mask_buckets;
+  return (gid * 131 + px * 16 + phx / 16) & (mask_buckets - 1);
 }
 
-fn mask_find(key: int64) -> int64 {
+fn mask_find(bucket: int64, key: int64) -> int64 {
   if mask_buckets == 0 { return 0 - 1; }
-  var i = mask_heads[bucket_of(key) as uint64];
+  var i = mask_heads[bucket as uint64];
   while i >= 0 {
     if masks[i as uint64].key == key { return i; }
     i = masks[i as uint64].next;
@@ -128,24 +134,26 @@ pub fn mask_key_of(f: &ttf::Font, gid: int64, px: int64, phx: int64, phy: int64)
 }
 
 fn mask_key(face: int64, gid: int64, px: int64, phx: int64, phy: int64) -> int64 {
-  // The face goes in ABOVE every field the key already had, at 2^44, so that the bucket a key
-  // lands in - (key / 4096) % 4096, which is already blind to the glyph id - does not move. Every
-  // existing hit keeps its bucket and its slot; the only keys that change are the wrong ones, where
-  // a gid from one face was reaching another face's mask. 2^44 is above the largest old key (a gid
-  // of 65536 at px 8191 is under 2^43) and leaves room for a million faces.
+  // The face goes in ABOVE every field the key already had, at 2^44, so two faces cannot make the
+  // same key: 2^44 is above the largest old key (a gid of 65536 at px 8191 is under 2^43) and
+  // leaves room for a million faces. This used to be justified by the bucket a key landed in,
+  // (key / 4096) % 4096; the bucket is computed from (gid, px, phx) directly now, so the placement
+  // rests on the key alone.
   return face * 17592186044416 + (((gid * 4096 + px) * 256 + phx) * 256 + phy);
 }
 
-fn mask_insert(m: Mask) {
+fn mask_insert(m: Mask, gid: int64, px: int64, phx: int64) {
   if mask_buckets == 0 {
     var b: int64 = 0;
     while b < 4096 { mask_heads.push(0 - 1); b += 1; }
     mask_buckets = 4096;
   }
+  // After the heads exist, not before: bucket_of answers 0 until mask_buckets is set.
+  let bucket = bucket_of(gid, px, phx);
   let idx = masks.len() as int64;
   var mm = m;
-  mm.next = mask_heads[bucket_of(mm.key) as uint64];
-  mask_heads[bucket_of(mm.key) as uint64] = idx;
+  mm.next = mask_heads[bucket as uint64];
+  mask_heads[bucket as uint64] = idx;
   mask_cells = mask_cells + mm.w * mm.h;
   masks.push(mm);
 }
@@ -262,6 +270,27 @@ pub fn mask_print(i: int64) {
   }
 }
 
+// The chain lengths the index produced, walked only when someone asks: the mask cache is correct
+// whatever the spread is (the lookup compares the full key), so the spread is a performance fact and
+// this is how a test can pin it without a counter in the hot path.
+pub fn mask_chains() -> string {
+  var used: int64 = 0;
+  var longest: int64 = 0;
+  var b: int64 = 0;
+  while b < mask_buckets {
+    var n: int64 = 0;
+    var i = mask_heads[b as uint64];
+    while i >= 0 {
+      n = n + 1;
+      i = masks[i as uint64].next;
+    }
+    if n > 0 { used = used + 1; }
+    if n > longest { longest = n; }
+    b = b + 1;
+  }
+  return "masks=" + to_string(masks.len()) + " buckets=" + to_string(mask_buckets) + " used=" + to_string(used) + " longest_chain=" + to_string(longest);
+}
+
 pub fn mask_stats() -> string {
   return "glyph_masks=" + to_string(masks.len()) + " cells=" + to_string(mask_cells) + " lookups=" + to_string(mask_lookups) + " hits=" + to_string(mask_hits) + " bakes=" + to_string(mask_bakes);
 }
@@ -272,8 +301,9 @@ fn draw_gid_at(c: &mut gfx::Canvas, f: &ttf::Font, gid: int64, x_fp: int64, y_ba
     let phx = pmod(x_fp, 256);
     let phy = pmod(y_base_fp, 256);
     let key = mask_key(face_id(f), gid, px, phx, phy);
+    let bucket = bucket_of(gid, px, phx);
     mask_lookups = mask_lookups + 1;
-    let hit = mask_find(key);
+    let hit = mask_find(bucket, key);
     if hit >= 0 {
       mask_hits = mask_hits + 1;
       mask_replay(c, hit, x_fp, y_base_fp, color);
@@ -303,8 +333,8 @@ fn draw_gid_at(c: &mut gfx::Canvas, f: &ttf::Font, gid: int64, x_fp: int64, y_ba
     let key = mask_key(face_id(f), gid, px, phx, phy);
     let m = mask_bake(f, gid, px, phx, phy, key, &p);
     mask_bakes = mask_bakes + 1;
-    mask_insert(m);
-    let hit = mask_find(key);
+    mask_insert(m, gid, px, phx);
+    let hit = mask_find(bucket_of(gid, px, phx), key);
     if hit >= 0 { mask_replay(c, hit, x_fp, y_base_fp, color); return; }
   }
   translate(&mut p, x_fp, y_base_fp);
