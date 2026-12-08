@@ -1,0 +1,78 @@
+// Proof, read off the frame: does the row tile carry the PNG that load_icon decoded, and where.
+// Four distinct files cycle across twelve rows, so an identical tile on every row is a fact about
+// the draw and not about the sample. Every claim is printed as the rect the tile was drawn into
+// and the colour actually present inside it, then the frame is written for the eye.
+import gfx;
+import kit;
+import app;
+
+fn e(pkg: string, label: string, ver: string, vcode: int64, size: int64, system: bool) -> app::Entry {
+  return app::Entry { pkg: pkg, label: label, version: ver, vcode: vcode, size: size, system: system,
+    target: 34, src: "/data/app/~~Kq3v/" + pkg + "-1/base.apk", first_ms: 1764000000000, status: "", note: "" };
+}
+
+fn icon_file(ei: int64) -> string {
+  let n = ei % 4;
+  if n == 0 { return "i0.png"; }
+  if n == 1 { return "i1.png"; }
+  if n == 2 { return "i2.png"; }
+  return "i3.png";
+}
+
+fn rgb_at(c: &gfx::Canvas, x: int64, y: int64) -> string {
+  let p = gfx::px_get(c, x as int32, y as int32);
+  return to_string(gfx::red(p)) + "," + to_string(gfx::green(p)) + "," + to_string(gfx::blue(p));
+}
+
+fn main() {
+  app::set_scale(1080);
+  var a = app::new(2400);
+  app::scan_begin(&mut a);
+  app::scan_progress(&mut a, 12);
+  app::add_entry(&mut a, e("com.whatsapp", "WhatsApp", "2.24.18.77", 2418077, 68902112, false));
+  app::add_entry(&mut a, e("com.google.android.youtube", "YouTube", "19.45.36", 1945360, 154140672, false));
+  app::add_entry(&mut a, e("com.instagram.android", "Instagram", "351.0.0.1", 35100001, 98304000, false));
+  app::add_entry(&mut a, e("com.android.chrome", "Chrome", "131.0.6778", 6778100, 241172480, true));
+  app::add_entry(&mut a, e("com.example.labnotes", "Lab Notes", "1.0.8", 9, 1835008, false));
+  app::add_entry(&mut a, e("com.google.android.apps.maps", "خرائط Google", "11.152.0", 11152000, 178257920, false));
+  app::add_entry(&mut a, e("com.termux", "Termux", "0.118.1", 118, 104857600, false));
+  app::add_entry(&mut a, e("com.android.settings", "الإعدادات", "14", 14, 44040192, true));
+  app::add_entry(&mut a, e("org.telegram.messenger", "Telegram", "11.4.2", 11402, 78643200, false));
+  app::add_entry(&mut a, e("com.spotify.music", "Spotify", "8.9.94", 894, 125829120, false));
+  app::add_entry(&mut a, e("com.google.android.gms", "خدمات Google Play", "24.45.32", 2445032, 296747008, true));
+  app::add_entry(&mut a, e("com.mojang.minecraftpe", "Minecraft", "1.21.44", 12144, 1132462080, false));
+  app::scan_end(&mut a, "");
+  var c = gfx::new_canvas(1080, 2400);
+  app::draw(&mut a, &mut c);
+
+  // one distinct file per entry, four images cycling
+  var ei: int64 = 0;
+  while ei < 12 {
+    let ok = app::load_icon(&mut a, ei, icon_file(ei));
+    print("load|ei=" + to_string(ei) + "|file=" + icon_file(ei) + "|ok=" + to_string(ok));
+    ei += 1;
+  }
+  app::draw(&mut a, &mut c);
+  print("icons|" + app::icon_summary(&a));
+
+  // what the frame holds inside each tile, at three points across it
+  var k: int64 = 0;
+  while k < 12 {
+    let r = app::tile_box(&a, k);
+    if r.w > 0 {
+      let ei2 = app::view_entry(&a, k);
+      print("tile|k=" + to_string(k) + "|pkg=" + app::entry_pkg(&a, ei2) + "|file=" + icon_file(ei2) +
+        "|rect=" + to_string(r.x) + "," + to_string(r.y) + "," + to_string(r.w) + "x" + to_string(r.h) +
+        "|center=" + rgb_at(&c, r.x + r.w / 2, r.y + r.h / 2) +
+        "|q1=" + rgb_at(&c, r.x + r.w / 4, r.y + r.h / 4) +
+        "|q3=" + rgb_at(&c, r.x + r.w * 3 / 4, r.y + r.h * 3 / 4));
+    } else {
+      print("tile|k=" + to_string(k) + "|NOT BUILT");
+    }
+    k += 1;
+  }
+  match fs::write_text("iconproof.ppm", gfx::ppm(&c)) {
+    Ok(_) => { print("wrote iconproof.ppm"); },
+    Err(x) => { print("write failed"); }
+  }
+}
