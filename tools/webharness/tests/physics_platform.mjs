@@ -1,0 +1,94 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The platformer room in a real browser, on the wasm+html target: the path where the gl host
+// functions exist. tests/game/physics_platform.ruu asserts the controller's numbers headlessly;
+// this is the only place that can prove the room was drawn and that a held key moves the character
+// and a wall stops it.
+//
+// Measured 2026-12-08 on a3e278b, headless Chrome, wasm+html, --cap=args: canvas 720x480 backing,
+// the room drawn, holding ArrowRight moves the character's green pixels right, and holding it into
+// the thin wall stops them. Without --cap=args the page reports os::args os::denied and exits 1
+// before drawing, so the build passes the capability.
+import { strict as assert } from 'node:assert';
+import { compare } from '../png.mjs';
+
+const BUILD = { backend: 'wasm', target: 'html', extra: ['--cap=args'] };
+const SEL = 'canvas:not(#screen)';
+
+// The character is the only thing drawn in green (0.3, 1.0, 0.5); its centroid is where it is.
+const green = (img) => {
+  let n = 0, sx = 0, lit = 0;
+  for (let i = 0; i < img.data.length; i += 4) {
+    const r = img.data[i], g = img.data[i + 1], b = img.data[i + 2], a = img.data[i + 3];
+    if (a <= 8) continue;
+    if ((r + g + b) / 3 > 30) lit++;
+    if (g > 150 && r < 140 && b < 170) { n++; sx += (i / 4) % img.width; }
+  }
+  return { n, cx: n ? sx / n : -1, lit };
+};
+
+const key = (type, code) => `(() => {
+  const o = { code: ${JSON.stringify(code)}, key: ${JSON.stringify(code)}, bubbles: true, cancelable: true };
+  window.dispatchEvent(new KeyboardEvent(${JSON.stringify(type)}, o));
+  document.dispatchEvent(new KeyboardEvent(${JSON.stringify(type)}, o));
+  return true;
+})()`;
+
+const hold = async (page, code, ms) => {
+  await page.ev(key('keydown', code));
+  await new Promise((r) => setTimeout(r, ms));
+  await page.ev(key('keyup', code));
+  await new Promise((r) => setTimeout(r, 120));
+};
+
+export const name = 'physics platform demo';
+
+export const tests = [
+  {
+    name: 'the platformer draws on wasm+html, a held key walks the character right, and the wall stops it',
+    async fn({ page, build, shot }) {
+      await page.goto(build('examples/game/physics_platform.ruu', BUILD));
+      await page.waitFor(`document.querySelector(${JSON.stringify(SEL)})`);
+      await new Promise((r) => setTimeout(r, 1200));
+      const box = await page.ev(`(() => { const c = document.querySelector(${JSON.stringify(SEL)});
+        const r = c.getBoundingClientRect();
+        return { w: c.width, h: c.height, css: Math.round(r.width) }; })()`);
+      assert.equal(box.w, 720, 'canvas backing width');
+      assert.equal(box.h, 480, 'canvas backing height');
+      assert.ok(box.css > 100, `the canvas is laid out: ${box.css} CSS px wide`);
+
+      const start = await page.screenshot({ selector: SEL });
+      const s0 = green(start);
+      assert.ok(s0.lit > 1000, `the room is drawn: ${s0.lit} lit pixels`);
+      assert.ok(s0.n > 40, `the character is drawn in green: ${s0.n} green pixels`);
+
+      // Walk right for 900 ms at 180 units/s: about 162 world units, which is backing pixels 1:1.
+      await hold(page, 'ArrowRight', 900);
+      const walked = await page.screenshot({ selector: SEL });
+      const s1 = green(walked);
+      await shot(walked, 'walked-right');
+      assert.ok(s1.cx - s0.cx > 80, `the character moved right: green centroid ${Math.round(s0.cx)} -> ${Math.round(s1.cx)}`);
+      const d = compare(start, walked);
+      assert.ok(d.diff > 500, `the frames differ where the character moved: ${d.diff} pixels`);
+
+      // Keep holding into the thin wall at x 500: the character's centre stops at 488, so the
+      // centroid must stop moving even though the key is still down.
+      await hold(page, 'ArrowRight', 2500);
+      const atWall = await page.screenshot({ selector: SEL });
+      await hold(page, 'ArrowRight', 1200);
+      const stillAtWall = await page.screenshot({ selector: SEL });
+      const s2 = green(atWall), s3 = green(stillAtWall);
+      await shot(stillAtWall, 'stopped-at-the-wall');
+      assert.ok(Math.abs(s3.cx - s2.cx) < 3, `the wall stops the character: centroid ${Math.round(s2.cx)} then ${Math.round(s3.cx)} while the key is still held`);
+      // The thin wall's face is at world x 500 and the radius is 12, so the character's centre stops
+      // at 488 and its centroid sits just left of it. A character that passed through the wall, or
+      // one that stopped early, misses this window.
+      assert.ok(s3.cx > 470 && s3.cx < 505, `it stopped at the thin wall, not somewhere else: centroid ${Math.round(s3.cx)} of 720`);
+
+      const out = await page.ev(`((document.querySelector('#out') || {}).textContent || '')`);
+      assert.ok(!/error|denied/i.test(out), `the page reports no runtime error: ${JSON.stringify(out.slice(0, 200))}`);
+      const h = page.health();
+      assert.deepEqual(h.errors, [], 'no uncaught errors');
+      assert.deepEqual(h.consoleErrors, [], 'no console errors');
+    },
+  },
+];
