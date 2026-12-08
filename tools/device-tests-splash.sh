@@ -147,12 +147,17 @@ fi
 # is a black screen that was called drawn. At head the frame counter read 1 for a swap that displayed
 # nothing and the wrapper released the launch screen on it, so every colour assertion above passed
 # while nothing had ever been displayed. This pair is the assertion that would have caught it.
+# What a reader should look for in THIS capture, and where the EGL code actually is. The splash
+# capture is short and comes from the splash app: it carries the wrapper's own renderer steps, but the
+# EGL code is printed by the lifecycle capture, which runs the longer sequence. A failure message that
+# points at a line which cannot be in the file being read is worse than one that says where to look.
+hint="'gfx: eglCreateWindowSurface' repeating means the window surface was refused, and 'gfx swap: no EGL surface (bring-up failed)' means a swap found no surface. The EGL error code is in the lifecycle capture instead (tools/device-tests-lifecycle.sh, device-evidence/lifecycle/logcat.txt), where a build carrying the eglGetError line prints 'gfx: <call> failed (egl 0x...)'"
 up=$(grep -n 'gfx: up' "$OUT/logcat-ruu.txt" | head -1 | cut -d: -f1)
 rel=$(grep -n 'splash: first frame presented' "$OUT/logcat-ruu.txt" | head -1 | cut -d: -f1)
 if [ -z "$up" ] && [ -n "$rel" ]; then
-  no "the launch screen was released at line $rel and the renderer never came up: there is no 'gfx: up' line, so the frame that released it was never displayed (a 'gfx: <call> failed (egl 0x...)' line names the failing call and the EGL code)"
+  no "the launch screen was released at line $rel and the renderer never came up: there is no 'gfx: up' line, so the frame that released it was never displayed. In this capture: $hint"
 elif [ -z "$up" ]; then
-  no "the renderer never came up: no 'gfx: up' line, so nothing the program drew reached the screen (a 'gfx: <call> failed (egl 0x...)' line names the failing call and the EGL code)"
+  no "the renderer never came up: no 'gfx: up' line, so nothing the program drew reached the screen. In this capture: $hint"
 else
   ok "the renderer came up ('gfx: up' at line $up)"
   if [ -n "$rel" ] && [ "$rel" -lt "$up" ]; then
