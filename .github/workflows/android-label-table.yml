@@ -1,0 +1,144 @@
+name: android-label-table
+
+# Device diagnostic for two questions that are about the wrapper and the font chain, not about any
+# app's content: how long the app takes to open, and what the label table looks like on a device
+# font chain. It builds a throwaway probe app from this repo (examples/label-probe: 100 fake label
+# rows, one row in ten in Arabic so one frame carries both faces) and runs it on the emulator.
+#
+# Nothing here is a real app's text or a real app's screen, so the log, the step summary and the
+# screenshot are all publishable, and the APK never leaves the run's own artifacts.
+#
+# What the run prints:
+#   - the cold start three ways: the platform's own interval (Start proc -> Displayed logcat
+#     timestamps), `am start -W` TotalTime, and the wall clock from issuing the start to the
+#     Displayed line. The app's own share is in its LABEL cold line.
+#   - every LABEL line the probe printed, one per row with the geometry layout gave it.
+#   - a screenshot of the first frame, kept as an artifact.
+#
+# Dispatch-only: no schedule, no push trigger. Everything it produces is emulator-confirmed,
+# never device-confirmed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      label_tag:
+        description: Tag the probe prints its label lines with.
+        required: false
+        default: "LABEL"
+        type: string
+      wait_seconds:
+        description: How long to wait for the first frame before calling it a failure.
+        required: false
+        default: "60"
+        type: string
+      system_image:
+        description: System image to run on. google_atd has no ARM translation layer and no launcher to ANR.
+        type: choice
+        options:
+          - google_apis
+          - google_atd
+        default: google_apis
+      api_level:
+        description: Android API level of the system image (google_atd exists for 30, 31 and 33).
+        default: "30"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: label-table-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  labels:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - uses: ./.github/actions/android-toolchain
+
+      # The probe is built here, from this tree, so there is no APK to fetch and nothing to
+      # publish: the only copy is the one in this run's artifacts.
+      - name: Build the probe APK
+        run: |
+          set -euo pipefail
+          rm -rf apk && mkdir -p apk
+          node bin/ruu.js build android examples/label-probe/main.ruu --type=debug-apk --out=apk
+          ls -l apk
+          echo "sha256: $(sha256sum apk/*.apk | cut -d' ' -f1)"
+          _pf=$(unzip -l apk/*.apk 2>/dev/null || true)
+          if ! grep -q 'lib/x86_64/libprogram.so' <<<"$_pf"; then
+            echo "::error::the probe APK has no lib/x86_64/libprogram.so, so an x86_64 image cannot install it" >&2
+            exit 1
+          fi
+          echo "the probe APK carries lib/x86_64/libprogram.so"
+
+      # Create the AVD fresh on every run; no cache, no snapshot. Every restored snapshot today
+      # produced a system server that died at install while a cold boot installs fine.
+      - name: Create the AVD
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)"
+          AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
+          IMAGE="system-images;android-${{ inputs.api_level }};${{ inputs.system_image }};x86_64"
+          echo "system image: $IMAGE"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "emulator" "$IMAGE" >/tmp/sdkmanager.log 2>&1
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$AVDMANAGER" create avd -n test -k "$IMAGE" --device pixel_5 --path "$ANDROID_AVD_HOME/test.avd" --force
+          EMULATOR="$ANDROID_HOME/emulator/emulator"
+          [ -x "$EMULATOR" ] || EMULATOR="$(command -v emulator || true)"
+          _pf=$("$EMULATOR" -list-avds 2>/dev/null || true)
+          if ! grep -qx test <<<"$_pf"; then
+            echo "::error::avdmanager did not create the AVD test, so the emulator has nothing to boot"
+            "$AVDMANAGER" list avd || true
+            exit 1
+          fi
+          echo "avd present: $("$EMULATOR" -list-avds 2>/dev/null | tr '\n' ' ')"
+
+      - name: Boot, install, launch, and print the label table
+        env:
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          RUU_LABEL_APK: ${{ github.workspace }}/apk/dev.ruu.labelprobe-debug.apk
+          RUU_DEVICE_PACKAGE: dev.ruu.labelprobe
+          RUU_LABEL_TAG: ${{ inputs.label_tag }}
+          RUU_WAIT_S: ${{ inputs.wait_seconds }}
+          RUU_DEVICE_OUT: ${{ github.workspace }}/shots
+        run: |
+          bash .github/ci/emu-boot.sh
+          bash tools/device-label-table.sh
+
+      # The numbers belong on the run page, not only inside an artifact: a cold-start figure nobody
+      # can see without downloading a zip is a figure nobody checks.
+      - name: Print the summary on the run page
+        if: always()
+        run: |
+          if [ -f shots/labels/summary.txt ]; then
+            { echo '### label table'; echo '```'; cat shots/labels/summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::no summary.txt was written, so the script did not reach its measurements" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: label-table-evidence
+          path: |
+            shots
+            apk
+            /tmp/emulator.log
+          if-no-files-found: warn

@@ -1,0 +1,151 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// label-probe: a throwaway app for the device half of the label table, and for the wrapper's cold
+// start. Fake text only, nothing of a real app's content, so every number and every screenshot
+// this produces can be published.
+//
+// What it is for:
+//   - the label table on a device font chain. It draws 100 label rows through the same kit +
+//     kitfont path a real app uses, one row in ten in Arabic so a single frame carries both of the
+//     kit's faces: a shared glyph id drawn from two faces in one process is the mask-cache case,
+//     and the face chain (sysfont::open_chain_metrics pulls in system faces the host does not
+//     have) is the thing under test rather than any string of his.
+//   - the wrapper's cold start. app_ms is main() entry to the end of the first presented frame,
+//     which is the app's own share; the driver's platform interval and `am start -W` cover the
+//     platform's share.
+//
+// Every line it prints starts with LABEL, one per row plus one summary line, so a driver can
+// require each line instead of reading an empty result as a pass.
+//
+//   host:   ruu run examples/label-probe/main.ruu     (no channel: same lines, no frame loop)
+//   device: ruu build android examples/label-probe/main.ruu --type=debug-apk --out=out
+import kit;
+import kitdraw;
+import kittext;
+import kitfont;
+import channel;
+import gfx;
+import comp;
+
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
+extern "C" fn ruu_gfx_ready() -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+fn label_n() -> int64 { return 100; }
+
+// One row in ten is Arabic: the two faces share glyph ids, which is exactly what a mask cache
+// keyed on the glyph id alone gets wrong.
+fn label_text(i: int64) -> string {
+  if i % 10 == 9 { return "سطر " + to_string(i) + " نص تجريبي"; }
+  return "label " + to_string(i) + " fake text";
+}
+
+fn titles() -> Vec<string> {
+  var v: Vec<string> = Vec::new();
+  v.push("Label probe");
+  return v;
+}
+
+fn make_chrome(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
+  var chrome = kit::box_col(0, kit::pad(0));
+  kit::add(&mut chrome, kit::tapp_bar(th, tk, "Label probe"));
+  chrome.cross = "stretch";
+  return chrome;
+}
+
+fn make_content(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
+  var content = kit::box_col(0, kit::pad(0));
+  content.cross = "stretch";
+  var i: int64 = 0;
+  while i < label_n() {
+    var row = kit::box_row(tk.sp2, kit::pad2(tk.sp3, tk.sp1));
+    row.cross_size = kit::fill(1);
+    var lb = kit::leaf(label_text(i), kit::fill(1), kit::hug());
+    if i % 10 == 9 { lb.rtl = true; }
+    kit::add(&mut row, lb);
+    kit::add(&mut content, row);
+    i += 1;
+  }
+  return content;
+}
+
+fn surface_w() -> int64 {
+  var up: int64 = 0;
+  var tries: int64 = 0;
+  while up == 0 && tries < 200 {
+    up = unsafe { ruu_gfx_ready() };
+    if up == 0 { unsafe { ruu_gfx_sleep(10); } }
+    tries += 1;
+  }
+  var w = unsafe { ruu_gfx_width() };
+  if w <= 0 { w = 360; }
+  return w;
+}
+
+fn surface_h() -> int64 {
+  var h = unsafe { ruu_gfx_height() };
+  if h <= 0 { h = 800; }
+  return h;
+}
+
+fn run(sw: int64, sh: int64, paced: bool) {
+  let t_enter = time::now_millis();
+  let tk = kit::tokens();
+  let th = kit::light();
+  var chrome = make_chrome(&th, &tk);
+  var content = make_content(&th, &tk);
+  let fk = kitfont::build2(&chrome, &content, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+  kittext::layout(&mut chrome, sw, sh, &fk.m);
+  kittext::apply(&mut content, &fk.m);
+  kittext::layout(&mut content, sw, sh, &fk.m);
+  let t_layout = time::now_millis();
+
+  var c = gfx::new_canvas(sw as int32, sh as int32);
+  let imgs: Vec<comp::Img> = Vec::new();
+  let bg = th.bg;
+  gfx::clear(&mut c, gfx::rgb(((bg / 65536) % 256) as uint32, ((bg / 256) % 256) as uint32, (bg % 256) as uint32));
+  let cr = kittext::collect_runs(&chrome);
+  let nr = kittext::collect_runs(&content);
+  let s1 = kittext::mute(&mut chrome);
+  let s2 = kittext::mute(&mut content);
+  kitdraw::draw(&chrome, &mut c, &imgs);
+  kitdraw::draw(&content, &mut c, &imgs);
+  kitfont::draw_runs(&fk, &mut c, &cr, tk.lh_title, tk.lh_body);
+  kitfont::draw_runs(&fk, &mut c, &nr, tk.lh_title, tk.lh_body);
+  kittext::unmute(&mut chrome, &s1);
+  kittext::unmute(&mut content, &s2);
+  unsafe {
+    ruu_gfx_blit_rect(0, 0, sw, sh);
+    ruu_gfx_swap();
+  }
+  let t_frame = time::now_millis();
+
+  print("LABEL cold app_ms=" + to_string(t_frame - t_enter) + " layout_ms=" + to_string(t_layout - t_enter) + " frame_ms=" + to_string(t_frame - t_layout) + " labels=" + to_string(label_n()) + " font_ok=" + to_string(if fk.ok { 1 } else { 0 }) + " font_ok_rtl=" + to_string(if fk.ok_rtl { 1 } else { 0 }) + " canvas=" + to_string(sw) + "x" + to_string(sh) + " paced=" + to_string(if paced { 1 } else { 0 }));
+
+  var i: uint64 = 0;
+  while i < content.children.len() {
+    let ch = content.children[i];
+    print("LABEL row " + to_string(i as int64) + " x=" + to_string(ch.rect.x) + " y=" + to_string(ch.rect.y) + " w=" + to_string(ch.rect.w) + " h=" + to_string(ch.rect.h) + " text=" + ch.text);
+    i += 1;
+  }
+  print("LABEL done rows=" + to_string(content.children.len() as int64) + " runs=" + to_string(nr.len() as int64) + " elapsed_ms=" + to_string(time::now_millis() - t_enter));
+
+  // Keep the frame up: the driver screenshots the first frame, and a black screen would be a
+  // screenshot of nothing.
+  var k: int64 = 0;
+  while k < 30 {
+    unsafe { ruu_gfx_sleep(100); }
+    k += 1;
+  }
+}
+
+fn main() {
+  let sw = surface_w();
+  let sh = surface_h();
+  match channel::ping("label-probe") {
+    Ok(p) => { run(sw, sh, true); }
+    Err(e) => { run(sw, sh, false); }
+  }
+}

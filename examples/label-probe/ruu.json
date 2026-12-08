@@ -1,0 +1,17 @@
+{
+  "name": "label_probe",
+  "package": "dev.ruu.labelprobe",
+  "version": "0.1.0",
+  "versionCode": 1,
+  "entry": "main.ruu",
+  "permissions": [],
+  "fullscreen": true,
+  "orientation": "portrait",
+  "minSdk": 24,
+  "targetSdk": 35,
+  "sign": "debug",
+  "modules": [
+    "../../engine/gpu",
+    "../kit-demo-ar"
+  ]
+}
