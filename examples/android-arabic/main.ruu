@@ -109,7 +109,7 @@ fn main() {
   let px: int64 = (7 * SCALE) as int64;
   let w = shape::measure_rtl(&f, WORD, px);
   var cr = gfx::new_canvas(1080, 400);
-  shapedraw::draw_rtl(&mut cr, &f, WORD, ((BOX_X as int64) + w) * 256,
+  shapedraw::draw_rtl(&mut cr, &f, WORD, (BOX_X as int64) * 256 + w,
                       ((BOX_Y as int64) + ttf::ascent_px(&f, px)) * 256, px, ink);
   let draw_cs = gfx::checksum(&cr);
   print("dispatch_equals_draw_rtl " + to_string(draw_cs == shaped_cs));

@@ -49,8 +49,8 @@ pub fn text(c: &mut gfx::Canvas, s: string, x: int32, y: int32, scale: int32, co
   // A local copy of the face: a borrow of a module-level global is refused by the language (E0703),
   // and the copy is the struct's own bytes handle plus its table offsets, not the font.
   let f = FACE;
-  let w = shape::measure_rtl(&f, s, px);
-  let x_right = ((x as int64) + w) * 256;
+  let w = shape::measure_rtl(&f, s, px);   // fixed point, 1/256 px - not pixels
+  let x_right = (x as int64) * 256 + w;
   let y_base = ((y as int64) + ttf::ascent_px(&f, px)) * 256;
   shapedraw::draw_rtl(c, &f, s, x_right, y_base, px, color);
 }
