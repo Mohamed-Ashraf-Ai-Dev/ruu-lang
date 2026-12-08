@@ -1224,13 +1224,24 @@ calls `channel::call_watch` builds an APK whose manifest carries both permission
 table row; `aapt2 dump badging` on a build of such a program shows the two `<uses-permission>` lines
 and `uses-feature-not-required`).
 
-**Not proven: that a phone delivers a call state to this class, and that the number arrives with
-it.** No device run has happened. `adb emu gsm call <number>` is the mechanism, and the emulator
-could not be started where this was built (no KVM, and the emulator refuses a one-core host), so the
-incoming-call proof is outstanding rather than done. The `x86_64` library the emulator would run is
-in the APK already (`.github/workflows/android-emulator.yml` runs an `x86_64` image), so the run that
-closes it is a dispatch of that workflow with a step that calls `adb emu gsm call <number>` and reads
-the event the program wrote.
+**Proven on a device: run 47990188492, at 7427f00, on the `x86_64` emulator, 16 passed 0 failed 0
+skipped 0 unproven, with the emulator console simulating the call (`adb emu gsm call <number>`).** The
+assertions the run made, in its own words:
+
+- `onCallStateChanged fired: event id=7 kind=listener text=onCallStateChanged sidle n`
+- `states that arrived: sringing soffhook sidle`
+- `number granted='15551234567' refused=''`
+- the refusal pair: with `READ_CALL_LOG` refused the listener still fired and was given an empty
+  string - `seq=2 state=ringing number= age_ms=103` - and the watch answered `numbers=0` rather than
+  failing to start
+
+So the two permissions do what the table above says on a real platform, and the number really does
+arrive only with `READ_CALL_LOG`. The standing caveat is the ABI: that run was `x86_64`, not an
+ARM64 device, so the same program has not been through an arm64-v8a install.
+
+The manifest row for this capability is derived from the program's own `channel::call_watch` call -
+no project declares these permissions by hand - which is why a build that calls it carries both
+`<uses-permission>` lines and `android.hardware.telephony` as a `required="false"` feature.
 
 ### A callback the platform binds: call screening
 
