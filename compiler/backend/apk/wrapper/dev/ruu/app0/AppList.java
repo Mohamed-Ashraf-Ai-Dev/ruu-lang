@@ -69,10 +69,16 @@ final class AppList {
     return written + " " + total + "\n" + body;
   }
 
-  // What the reply says: the same two numbers as the header, so a program can check the file it read
-  // against the answer it was given.
-  static String reply(int rows, int total) {
-    return "ok n=" + rows + " total=" + total;
+  // What the reply says: the rows this page holds, the platform's total, where the page started and
+  // the index the next page starts at. The header carries the first two so a program can check the
+  // file it read against the answer it was given; start and next live here because they describe the
+  // call, not the file.
+  //
+  // next < total is the signal that there is more, and apps_list_from(next) fetches it. A cap with no
+  // way to continue is a list a program can see is incomplete and cannot finish, which is worse than
+  // a slow read: the page is the whole reason the cap is safe.
+  static String reply(int rows, int total, int start, int next) {
+    return "ok n=" + rows + " total=" + total + " start=" + start + " next=" + next;
   }
 
   // The first number of the header: rows written.

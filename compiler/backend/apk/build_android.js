@@ -93,6 +93,11 @@ export const CHANNEL_NEEDS = {
   wake_acquire: {
     permissions: ['android.permission.WAKE_LOCK'],
   },
+  app_apk: {
+    // Copying an installed app's APK needs the same visibility apps_list does: without it the package
+    // manager answers NameNotFoundException for an app that is installed and extractable.
+    permissions: ['android.permission.QUERY_ALL_PACKAGES'],
+  },
   apps_list: {
     // Every installed package, including the ones with no launcher icon. On API 30+ package
     // visibility hides any package this app did not declare, and the narrower MAIN/LAUNCHER intent
