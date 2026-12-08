@@ -49,6 +49,13 @@
 // `wake(w, j.a)`, 69fee540... -> 6521ae67...) leaves it red with the break reported correctly and the box
 // still hanging at y 4.0 - the wake's own mutation, because without it the feature does nothing in the
 // only case it exists for.
+// A joint also carries its load: `joint_impulse` returns the magnitude of the accumulated impulse from
+// the last step the joint was solved, and a joint whose ends are both idle (asleep or static) keeps that
+// value instead of following the impulse to zero. Measured (bc): the 5 kg box settled for four hundred
+// steps still reads 0.8175, and a threshold set then breaks it on the next step. The guard is "neither end
+// can move", not "both ends are asleep": a static anchor is never marked sleeping, and the asleep version
+// read 0.0 at step 60 exactly as before. Mutation of the fix: making the update unconditional
+// (`if !(moving_a || moving_b)` -> `if false`, sha256 6b6818b5... -> 956c5649...) leaves (bc) red at 0.0.
 //
 // A trigger is a sensor that reports who crossed it, with identity: `set_trigger` makes a body a trigger
 // and a sensor in one call, and `trigger_entered`, `trigger_exited` and `trigger_inside` answer for it
