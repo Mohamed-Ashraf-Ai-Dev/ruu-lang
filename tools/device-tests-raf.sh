@@ -47,6 +47,10 @@ LC="$OUT/logcat.txt"
 
 START_S="${RUU_RAF_START_S:-90}"
 WAIT_S="${RUU_RAF_WAIT_S:-120}"
+# How long the package list is given to catch up with an install that has already returned. The
+# default is the device's own window; the host test sets it small so a package that never appears is
+# still proven to fail rather than to hang.
+INSTALL_S="${RUU_RAF_INSTALL_S:-20}"
 
 PASSES=0; FAILS=0; UNPROVEN=0
 say() { echo "$*" | tee -a "$LOG"; }
@@ -97,15 +101,20 @@ fi
 # the failure says which of the two happened instead of leaving it to the reader.
 installed=0
 inst_i=0
-while [ "$inst_i" -lt 40 ]; do
-  if "$ADB" shell pm list packages 2>/dev/null | tr -d '\r' | grep -qx "package:$PKG"; then installed=1; break; fi
+while [ "$inst_i" -lt $(( INSTALL_S * 2 )) ]; do
+  # grep reads a here-string rather than the end of a pipeline. Under `set -o pipefail` a `grep -q`
+  # that exits on its first match gives the command feeding it a SIGPIPE, and the pipeline then
+  # reports 141: a check that found the package reads as one that did not. That is the same shape
+  # that made the first device run call a working app broken, one layer down.
+  pkgs=$("$ADB" shell pm list packages 2>/dev/null | tr -d '\r' || true)
+  if grep -qxF "package:$PKG" <<<"$pkgs"; then installed=1; break; fi
   sleep 0.5; inst_i=$((inst_i + 1))
 done
 if [ "$installed" -eq 1 ]; then
   pass "installed: $PKG is in the package list"
 else
   proc=$("$ADB" shell logcat -d 2>/dev/null | tr -d '\r' | grep -m1 "Start proc .*$PKG/" || true)
-  fail "installed: $PKG is not in the package list 20s after an install that reported success; the device's own process line says: ${proc:-<none>}"
+  fail "installed: $PKG is not in the package list ${INSTALL_S}s after an install that reported success; the device's own process line says: ${proc:-<none>}"
 fi
 
 # QUERY_ALL_PACKAGES is a normal permission: it should be granted at install. Prove it, do not assume.
@@ -292,8 +301,9 @@ else
   "$ADB" pull "/sdcard/Download/$newfile" "$OUT/extracted.apk" >>"$LOG" 2>&1
   if [ -s "$OUT/extracted.apk" ]; then
     pass "downloads: pulled it back, $(stat -c %s "$OUT/extracted.apk") bytes"
-    if unzip -l "$OUT/extracted.apk" 2>/dev/null | grep -q 'AndroidManifest.xml'; then
-      pass "downloads: the extracted file is a real APK (a zip carrying AndroidManifest.xml; $(unzip -l "$OUT/extracted.apk" 2>/dev/null | tail -1 | tr -s ' '))"
+    listing=$(unzip -l "$OUT/extracted.apk" 2>/dev/null || true)
+    if grep -qF 'AndroidManifest.xml' <<<"$listing"; then
+      pass "downloads: the extracted file is a real APK (a zip carrying AndroidManifest.xml; $(tail -1 <<<"$listing" | tr -s ' '))"
     else
       fail "downloads: the extracted file is not a zip with an AndroidManifest.xml in it, so it is not a usable APK"
     fi
@@ -319,10 +329,15 @@ say "-- screenshot 3-after.png ($(stat -c %s "$OUT/3-after.png" 2>/dev/null || e
 # ---------------------------------------------------------------------------------------------------
 # 6. A crash, if there was one, is the most valuable line in the run.
 crash=""
-if grep -aE 'FATAL EXCEPTION' -A4 "$LC" 2>/dev/null | grep -aqF "Process: $PKG"; then
-  crash=$(grep -aE 'FATAL EXCEPTION' -A4 "$LC" 2>/dev/null | head -6 | tr '\n' '|')
-elif grep -aE 'has died|ANR in|Fatal signal' "$LC" 2>/dev/null | grep -aqF "$PKG"; then
-  crash=$(grep -aE 'has died|ANR in|Fatal signal' "$LC" 2>/dev/null | grep -aF "$PKG" | head -5 | tr '\n' '|')
+# Same rule as above, and it matters more here: a `grep -q` that exits early leaves the grep feeding
+# it with a SIGPIPE, pipefail turns that into 141, and a crash the log carries is read as a run with
+# no crash in it. Both halves are read once into a variable and matched without a pipeline.
+fatal=$(grep -aE 'FATAL EXCEPTION' -A4 "$LC" 2>/dev/null || true)
+died=$(grep -aE 'has died|ANR in|Fatal signal' "$LC" 2>/dev/null || true)
+if grep -qF "Process: $PKG" <<<"$fatal"; then
+  crash=$(head -6 <<<"$fatal" | tr '\n' '|')
+elif grep -qF "$PKG" <<<"$died"; then
+  crash=$(grep -F "$PKG" <<<"$died" | head -5 | tr '\n' '|')
 fi
 if [ -n "$crash" ]; then
   fail "crash: $crash"
