@@ -656,6 +656,20 @@ const VEC_HEADER_MUTATORS = new Set(['push', 'insert', 'append', 'remove', 'clea
   'truncate', 'extend', 'sort', 'retain', 'drain', 'fill', 'swap', 'reverse', 'resize', 'set_len']);
 // Methods known to read the header and keep nothing.
 const VEC_HEADER_READERS = new Set(['len', 'is_empty']);
+// Scalar referents a borrow can have. A borrow of one of these cannot reach a Vec header: the
+// callee gets no pointer to anything that holds a length or a data pointer. Anything else - a Vec,
+// a struct (which may hold a Vec), a tuple, an array, a nested borrow - is refused, because this
+// proof cannot see through it.
+const SCALAR_TYPE_NAMES = new Set(['int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32',
+  'uint64', 'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64', 'bool', 'f32', 'f64', 'float32',
+  'float64', 'char', 'byte', 'unit']);
+function borrowOfScalar(ty) {
+  if (!ty || ty.k !== 'ref') return false;
+  const inner = ty.inner;
+  if (!inner || inner.k === 'ref') return false;
+  const n = String(inner.name ?? '');
+  return (inner.k === 'named' || inner.k === 'prim') && SCALAR_TYPE_NAMES.has(n);
+}
 
 // Why this loop body may not hoist any Vec header, or null when it may. Every case that is not
 // positively classified as safe returns a reason: the default is "do not hoist".
@@ -676,7 +690,9 @@ function vecHeaderWriteReason(body) {
       for (const a of n.args ?? []) {
         if (!a) continue;
         if (isVecTy(a.ty)) { why = 'passes a Vec to a call'; return; }
-        if (a.ty && a.ty.k === 'ref') { why = 'passes a borrow to a call'; return; }
+        // A borrow only matters when the callee could reach a header through it: a borrow of a
+        // scalar cannot, so it no longer refuses the loop (397 loops were refused on this alone).
+        if (a.ty && a.ty.k === 'ref' && !borrowOfScalar(a.ty)) { why = 'passes a borrow to a call'; return; }
       }
     }
     if (n.type === 'Assign' && isVecTy(n.target && n.target.ty)) { why = 'assigns to a Vec'; return; }

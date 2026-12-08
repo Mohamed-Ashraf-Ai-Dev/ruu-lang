@@ -75,6 +75,59 @@ const ONLY_INDEX = `fn main() {
 }
 `;
 
+// A borrow of a Vec handed to a call can push through the callee, so the loop stays unhoisted and
+// every read still sees the live length. This is the side of the borrow rule that must not narrow.
+const VEC_BORROW = `fn bump(v: &mut Vec<int64>) { v.push(7); }
+fn main() {
+  var v: Vec<int64> = Vec::new();
+  v.push(1);
+  var i: int64 = 0;
+  while i < 3 {
+    bump(&mut v);
+    print(to_string(v[i as uint64]));
+    i = i + 1;
+  }
+}
+`;
+
+// A borrow of a scalar cannot reach a Vec header, so this loop DOES hoist. Before the borrow rule
+// was narrowed, the &j alone refused it.
+const SCALAR_BORROW = `fn twice(x: &int64) -> int64 { return *x + *x; }
+fn main() {
+  var v: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < 4 { v.push(i); i = i + 1; }
+  var acc: int64 = 0;
+  var s: int64 = 0;
+  while s < 3 {
+    var j: int64 = 0;
+    while j < 4 {
+      acc = acc + v[j as uint64] + twice(&j);
+      j = j + 1;
+    }
+    s = s + 1;
+  }
+  print(to_string(acc));
+}
+`;
+
+test('a borrow of a Vec handed to a call still refuses the hoist, and the reads stay live', () => {
+  const r = build(VEC_BORROW, { RUU_HOIST_REPORT: '1' });
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, '1\n7\n7\n');
+  assert.match(r.buildStderr, /passes a borrow to a call/);
+  assert.doesNotMatch(r.buildStderr, /v hoisted/);
+});
+
+test('a borrow of a scalar no longer refuses the hoist, and the program prints the interpreter result', () => {
+  const r = build(SCALAR_BORROW, { RUU_HOIST_REPORT: '1' });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.buildStderr, /v hoisted/);
+  const i = interpreted(SCALAR_BORROW);
+  assert.equal(r.stdout, i.stdout);
+  assert.equal(r.stdout, '54\n');
+});
+
 test('a body that pushes inside the loop is not hoisted: every read sees the live length', () => {
   const r = build(PUSH_IN_BODY, { RUU_HOIST_REPORT: '1' });
   assert.equal(r.code, 0, r.stderr);
