@@ -37,7 +37,7 @@ const dumpPath = arg('dump');
 const pngPath = arg('png');
 const outDir = arg('out', 'device-evidence');
 const minRows = Number(arg('min-rows', '3'));
-if (!pngPath || (!dumpPath && !process.argv.includes('--geometry'))) {
+if (!pngPath || (!dumpPath && !process.argv.includes('--geometry') && !process.argv.includes('--rows'))) {
   console.error('usage: node tools/device-probe-icon-rows.mjs (--dump ui.xml | --geometry) --png screen.png --out dir [--min-rows 3]');
   process.exit(2);
 }
@@ -78,8 +78,9 @@ const icons = all
   .sort((a, b) => a.top - b.top || a.left - b.left);
 const texts = all.filter((n) => PACKAGE.test(n.text.trim()));
 
+const rowsPath = arg('rows');
 const geometry = process.argv.includes('--geometry');
-if (icons.length === 0 && !geometry) {
+if (icons.length === 0 && !geometry && !rowsPath) {
   console.error('PROBE FAILED: the uiautomator dump has no ImageView node at least 24x24, so there is no icon tile to compare. Guessing tile geometry is how a comparison samples the wrong pixels and calls it a pass.');
   process.exit(1);
 }
@@ -278,6 +279,58 @@ function stripRows(img, x, size, pitch, want, bg) {
     if (best.length >= want + 2) break;
   }
   return best;
+}
+// The app can name each row and the rectangle it drew the tile in, which is better than any crop
+// guessed from a layout: the rectangle is the app's own, and the name is the package it belongs to.
+function rowsFromApp(file) {
+  const out = [];
+  for (const line of readFileSync(file, 'utf8').split('\n')) {
+    const m = /^row (\S+) tile (\d+),(\d+),(\d+),(\d+)\s*$/.exec(line.trim());
+    if (!m) continue;
+    const [, pkg, x, y, w, h] = m;
+    out.push({ pkg, box: { left: Number(x), top: Number(y), w: Number(w), h: Number(h) } });
+  }
+  return out;
+}
+if (rowsPath) {
+  const named = rowsFromApp(rowsPath);
+  if (named.length === 0) {
+    console.error('PROBE FAILED: the app was asked for its row tiles and the file carries none, so there is nothing to compare.');
+    process.exit(1);
+  }
+  // The rectangles are in the app's own canvas pixels. The canvas sits inside the window, so a
+  // candidate offset is tried for each and the one that lands the crops on drawn tiles wins: a wrong
+  // offset leaves background in the crop, and that fails rather than comparing two blanks.
+  const bg = px(shot, 1, Math.floor(shot.h / 2));
+  const tops = [0];
+  if (dumpPath) {
+    const m = /resource-id="android:id\/content"[^>]*bounds="\[(\d+),(\d+)\]"/.exec(xml);
+    if (m) tops.push(Number(m[2]));
+  }
+  tops.push(63, 128, 191);
+  let bestRows = null, bestOffset = 0, bestScore = -1;
+  for (const off of [...new Set(tops)]) {
+    const cand = named.map((r) => ({
+      pkg: r.pkg,
+      icon: { left: r.box.left, top: r.box.top + off, right: r.box.left + r.box.w, bottom: r.box.top + off + r.box.h },
+    })).filter((r) => r.icon.top >= 0 && r.icon.bottom <= shot.h && r.icon.left >= 0 && r.icon.right <= shot.w);
+    let score = 0;
+    for (const r of cand) {
+      let n = 0, total = 0;
+      for (let yy = r.icon.top; yy < r.icon.bottom; yy += 3) for (let xx = r.icon.left; xx < r.icon.right; xx += 3) {
+        total++;
+        if (!samePixel(px(shot, xx, yy), bg)) n++;
+      }
+      if (total && n / total > 0.5) score++;
+    }
+    if (score > bestScore) { bestScore = score; bestOffset = off; bestRows = cand; }
+  }
+  if (!bestRows || bestScore < Math.min(3, named.length)) {
+    console.error(`PROBE FAILED: the app named ${named.length} row(s) but their rectangles did not land on drawn tiles in the screenshot at any window offset tried, so nothing was compared.`);
+    process.exit(1);
+  }
+  rows = bestRows;
+  console.log(`the app named ${rows.length} row(s); their tiles were cropped at window offset ${bestOffset}, ${bestScore} of them on drawn pixels`);
 }
 if (geometry && icons.length === 0) {
   rows = rowsFromPicture(shot, minRows);

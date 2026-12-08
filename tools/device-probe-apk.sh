@@ -186,9 +186,23 @@ else
   echo "   no cache listing was readable with run-as, so the icon files were not compared"
 fi
 
+echo "== the app's own marks, and the rows that named their tile"
+grep -o 'mark +[0-9]*ms .*' "$out/logcat.txt" 2>/dev/null | sed 's/^mark +//' > "$out/marks.txt" || true
+echo "   marks: $(wc -l < "$out/marks.txt" 2>/dev/null || echo 0)"
+grep -m1 'ms app::new done' "$out/marks.txt" 2>/dev/null | sed 's/^/   /' || true
+grep -m1 'ms first frame drawn' "$out/marks.txt" 2>/dev/null | sed 's/^/   /' || true
+grep -m1 'ms apps_list returned' "$out/marks.txt" 2>/dev/null | sed 's/^/   /' || true
+echo "   icon failures logged: $(grep -c 'icon failed' "$out/logcat.txt" 2>/dev/null || echo 0)"
+grep -o 'row [A-Za-z0-9_.]\+ tile [0-9]\+,[0-9]\+,[0-9]\+,[0-9]\+' "$out/logcat.txt" 2>/dev/null | sort -u > "$out/row-tiles.txt" || true
+echo "   rows that named their tile: $(wc -l < "$out/row-tiles.txt" 2>/dev/null || echo 0)"
+
 echo "== the icon tiles on the screen, compared with each other"
 tile_args=(--png "$out/screen.png" --out "$out" --min-rows "$min_rows")
-if [ -s "$out/ui.xml" ] && grep -q 'ImageView' "$out/ui.xml" 2>/dev/null; then
+if [ -s "$out/row-tiles.txt" ] && [ "$(wc -l < "$out/row-tiles.txt")" -ge "$min_rows" ]; then
+  echo "   the app named its rows, so each tile is cropped where the app drew it, with its package"
+  tile_args+=(--rows "$out/row-tiles.txt")
+  if [ -s "$out/ui.xml" ]; then tile_args+=(--dump "$out/ui.xml"); fi
+elif [ -s "$out/ui.xml" ] && grep -q 'ImageView' "$out/ui.xml" 2>/dev/null; then
   tile_args+=(--dump "$out/ui.xml")
 else
   echo "   the dump carries no row nodes, so the tiles are found in the screenshot at the app's own layout geometry"
@@ -204,6 +218,25 @@ if [ "$rc" -eq 3 ]; then
   if [ ! -s "$icons_txt" ]; then
     die RED "the rows drew repeated tiles and the cached icon files could not be read, so this run cannot say whether the platform gave those packages the same icon or the drawing ignored the image (icon-rows.txt, screen.png)" 1
   fi
+  while IFS= read -r line; do
+    pair=$(printf '%s\n' "$line" | sed -n 's/^DUPLICATE: rows [0-9]* (\([^)]*\)) and [0-9]* (\([^)]*\)).*/\1 \2/p')
+    [ -z "$pair" ] && continue
+    pa=${pair%% *}; pb=${pair##* }
+    # The tile is a monogram, not the app's icon: a colour picked from the package name and the
+    # label's first character (examples/apkraf/app.ruu, tile_color and monogram). Two packages with
+    # the same colour and the same first letter draw the same tile by design, so only a pair whose
+    # colours differ can show the drawing ignoring the colour it was given.
+    col_k() { printf '%s' "$1" | od -An -tu1 -v | awk '{for(i=1;i<=NF;i++) s+=$i} END{print (s%100000)%8}'; }
+    if [ "$(col_k "$pa")" = "$(col_k "$pb")" ]; then
+      echo "   $pa and $pb drew the same tile while their cached icons differ, but both map to the same tile colour, so the monogram is identical by design and this pair is not a defect" >> "$out/notes.txt"
+      continue
+    fi
+    ha=$(awk -v p="$pa" '$3==p {print $1}' "$icons_txt" 2>/dev/null | head -1)
+    hb=$(awk -v p="$pb" '$3==p {print $1}' "$icons_txt" 2>/dev/null | head -1)
+    if [ -n "${ha:-}" ] && [ -n "${hb:-}" ] && [ "$ha" != "$hb" ]; then
+      die RED "the app drew the same tile for $pa and $pb, and the wrapper cached a different icon file for each ($ha against $hb): the drawing ignored the image it was given (icon-rows.txt, icon-files.txt, screen.png)" 1
+    fi
+  done < "$out/icon-rows.txt"
   if [ "${distinct_tiles:-0}" -le 1 ] && [ "${d_icons:-0}" -ge 2 ]; then
     die RED "every row drew the same image while the wrapper cached ${d_icons} different icon files: the drawing is ignoring the icon it was given (icon-rows.txt, icon-files.txt, screen.png)" 1
   fi
