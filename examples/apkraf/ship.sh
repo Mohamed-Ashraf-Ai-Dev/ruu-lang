@@ -27,12 +27,21 @@ mkdir -p "$OUT" || fail "cannot create $OUT"
 rm -rf "$OUT/apk" "$OUT/gate" "$OUT/apkraf-app-source.zip" "$OUT/RECEIPT.txt"
 
 # 1. The APK, from this tree, by the documented command and nothing else.
+#
+# This is `ruu build android` on purpose and it stays that way: the user only tests what that
+# command itself builds, never a hand-built APK, so the artifact has to come out of it. If a
+# wrapper or a convenience script ever produces something different, the command here is the one
+# that counts and this line is not to be swapped for it.
 echo "== build: apk"
 ( cd "$ROOT" && RUU_ZIG="$ZIG" "$NODE" bin/ruu.js build android examples/apkraf/main.ruu \
     --package=dev.raf.apkraf --name="APK Raf" --type=debug-apk --out="$OUT/apk" ) \
   > "$OUT/build.log" 2>&1 || { tail -20 "$OUT/build.log"; fail "the APK build failed, see $OUT/build.log"; }
 APK=$(ls "$OUT"/apk/*.apk 2>/dev/null | head -1)
 [ -n "$APK" ] && [ -s "$APK" ] || fail "the build reported success but wrote no APK into $OUT/apk"
+# A file with .apk on the end is not an APK. The receipt quotes a sha256, and a sha of the wrong file
+# is worse than no artifact: it certifies something nobody checked.
+unzip -l "$APK" 2>/dev/null | grep -q 'AndroidManifest.xml' \
+  || fail "$APK is not an APK (no AndroidManifest.xml inside it)"
 
 # 2. The gates, on the tree that built it.
 echo "== gate"
