@@ -6,7 +6,7 @@
 // diagonal run into a corner slides along both faces and prints where it ends up.
 // Measured on the release tree (v1.0.1, a3e278b): 8 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
 // interpreter, js, llvm and wasm. On the physics lane (a3e278b plus the raycast and character work):
-// 22 PASS, 0 FAIL, FAILS 0, identical output on all four, sha 8ce04308c24580cf.
+// 23 PASS, 0 FAIL, FAILS 0, identical output on all four, sha b1551dbd3fbc0910.
 import fmath;
 import physics;
 
@@ -640,6 +640,58 @@ fn main() {
     "a distance joint holds two bodies at its length " + to_string(kept) +
     " control with no joint " + to_string(dropped));
   if !(dj >= 0 && near(kept, 46.0, 0.01) && dropped > 1300.0) { fails += 1; }
+
+  // (w) A character standing on a rising platform is carried, which is the one line the module asks a
+  // game to write: ground_body names the platform before the move, and the same delta the platform
+  // moves by is added to the character. A kinematic box 100 x 10 at (0, 0) rises 1 unit per frame for
+  // 60 frames with a disc R 17 resting on its top face. Carried, the disc ends with a gap of 0.0 to the
+  // face; without the carry it is left behind and the gap is -650.0.
+  var wcw = physics::new(0.0, 1200.0);
+  let cplat = physics::add_kinematic_box(&mut wcw, 0.0, 0.0, 100.0, 10.0);
+  var ccx = 0.0;
+  var ccy = -5.0 - 17.0;
+  var cvy = 0.0;
+  var cwf: int64 = 0;
+  while cwf < 60 {
+    let cg = physics::ground_body(&wcw, ccx, ccy, 17.0, 17.15, -0.75);
+    if cg >= 0 && cvy >= 0.0 { cvy = 0.0; }
+    else {
+      cvy = cvy + 1200.0 * (1.0 / 60.0);
+      let cfall = physics::move_circle_solid(&wcw, ccx, ccy, 17.0, 0.0, cvy * (1.0 / 60.0), 2);
+      ccx = cfall.x; ccy = cfall.y;
+      if cfall.hits > 0 && (cfall.ny <= -0.75 || (cvy < 0.0 && cfall.ny > 0.0)) { cvy = 0.0; }
+    }
+    physics::move_platform(&mut wcw, cplat, 0.0, -1.0);
+    if cg == cplat { ccy = ccy - 1.0; }
+    physics::step(&mut wcw, 1.0 / 60.0);
+    cwf += 1;
+  }
+  let cgap = (physics::y(&wcw, cplat) - 5.0) - (ccy + 17.0);
+  // the control: the same frame, the same platform, no carry
+  var wnc = physics::new(0.0, 1200.0);
+  let nplat = physics::add_kinematic_box(&mut wnc, 0.0, 0.0, 100.0, 10.0);
+  var ncx = 0.0;
+  var ncy = -5.0 - 17.0;
+  var nvy = 0.0;
+  cwf = 0;
+  while cwf < 60 {
+    let ng = physics::ground_body(&wnc, ncx, ncy, 17.0, 17.15, -0.75);
+    if ng >= 0 && nvy >= 0.0 { nvy = 0.0; }
+    else {
+      nvy = nvy + 1200.0 * (1.0 / 60.0);
+      let nfall = physics::move_circle_solid(&wnc, ncx, ncy, 17.0, 0.0, nvy * (1.0 / 60.0), 2);
+      ncx = nfall.x; ncy = nfall.y;
+      if nfall.hits > 0 && (nfall.ny <= -0.75 || (nvy < 0.0 && nfall.ny > 0.0)) { nvy = 0.0; }
+    }
+    physics::move_platform(&mut wnc, nplat, 0.0, -1.0);
+    physics::step(&mut wnc, 1.0 / 60.0);
+    cwf += 1;
+  }
+  let ngap = (physics::y(&wnc, nplat) - 5.0) - (ncy + 17.0);
+  print((if near(cgap, 0.0, 0.01) && ngap < -600.0 { "PASS " } else { "FAIL " }) +
+    "a character on a rising platform is carried by ground_body plus the same delta gap " + to_string(cgap) +
+    " control with no carry gap " + to_string(ngap));
+  if !(near(cgap, 0.0, 0.01) && ngap < -600.0) { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
