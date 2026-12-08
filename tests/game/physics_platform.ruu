@@ -6,7 +6,7 @@
 // diagonal run into a corner slides along both faces and prints where it ends up.
 // Measured on the release tree (v1.0.1, a3e278b): 8 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
 // interpreter, js, llvm and wasm. On the physics lane (a3e278b plus the raycast, character, filter,
-// contact-event, query, compound-body and save work): 57 PASS, 0 FAIL, FAILS 0 on the interpreter, of which
+// contact-event, query, compound-body and save work): 58 PASS, 0 FAIL, FAILS 0 on the interpreter, of which
 // 52 at b60c523, the three compound-body cases at dc3e419, the swept-part case at 99958c4 and the save
 // case at 5ed23dd. The header moves with the case
 // count, not with the tolerances: every number a case asserts is re-measured when a commit moves it.
@@ -1917,6 +1917,41 @@ fn main() {
   let az_ok = svok && svn > 0 && sv_o1 == sv_p1 && sv_o2 == sv_p2 && sv_o3 == sv_p3 &&
     sv_y1 == sv_z1 && sv_y2 == sv_z2 && sv_a3 == sv_b3 &&
     physics::pair_count(&wsv2) == physics::pair_count(&wsv);
+  // The second half, where the pair state is load bearing rather than merely captured: a four-box
+  // stack with ONE velocity iteration, so the support each box gets on a step is almost entirely the
+  // impulse carried over from the step before. A save that loses those impulses restores a stack that
+  // falls through itself on the first step.
+  var wstack = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wstack, 1.0 / 60.0);
+  physics::set_iterations(&mut wstack, 1, 1);
+  physics::add_static_box(&mut wstack, 0.0, 0.0, 40.0, 1.0);
+  let sk1 = physics::add_box(&mut wstack, 0.0, 4.0, 1.0, 1.0, 1.0);
+  let sk2 = physics::add_box(&mut wstack, 0.02, 3.0, 1.0, 1.0, 1.0);
+  let sk3 = physics::add_box(&mut wstack, -0.03, 2.0, 1.0, 1.0, 1.0);
+  let sk4 = physics::add_box(&mut wstack, 0.01, 1.0, 1.0, 1.0, 1.0);
+  svk = 0;
+  while svk < 80 { physics::step(&mut wstack, 1.0 / 60.0); svk += 1; }
+  let skdata = physics::save(&wstack);
+  physics::step(&mut wstack, 1.0 / 60.0);
+  let sk_o = physics::y(&wstack, sk4);
+  var wstack2 = physics::new(0.0, 0.0);
+  let skok = physics::load(&mut wstack2, &skdata);
+  physics::step(&mut wstack2, 1.0 / 60.0);
+  let sk_p = physics::y(&wstack2, sk4);
+  svk = 1;
+  while svk < 20 { physics::step(&mut wstack, 1.0 / 60.0); svk += 1; }
+  svk = 1;
+  while svk < 20 { physics::step(&mut wstack2, 1.0 / 60.0); svk += 1; }
+  let sk_o2 = physics::y(&wstack, sk1);
+  let sk_p2 = physics::y(&wstack2, sk1);
+  let az2_ok = skok && sk_o == sk_p && sk_o2 == sk_p2 && sk1 != sk2;
+  print((if az2_ok { "PASS " } else { "FAIL " }) +
+    "a save carries the warm-start impulses a stack lives on: four boxes with one velocity iteration, " +
+    "the top box at y " + to_string(sk_p) + " one step after the restore against " + to_string(sk_o) +
+    " in the run that was never interrupted, the bottom box at y " + to_string(sk_p2) + " against " +
+    to_string(sk_o2) + " twenty steps later, load " + yn(skok));
+  if !az2_ok { fails += 1; }
+
   print((if az_ok { "PASS " } else { "FAIL " }) +
     "a save restores the run it interrupted: " + to_string(svn) + " values, one step later the ball is " +
     "at y " + to_string(sv_p1) + " against " + to_string(sv_o1) + ", forty steps later at y " +
