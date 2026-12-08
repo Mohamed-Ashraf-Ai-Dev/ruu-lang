@@ -91,10 +91,21 @@ else
   say "== stopping: an install the device refuses is the finding, and switching images is not this script's call"
   finish
 fi
-if "$ADB" shell pm list packages 2>/dev/null | tr -d '\r' | grep -qx "package:$PKG"; then
+# An install that reports Success and a package that is not in the list is a race, not a missing
+# package: `pm list packages` is answered by a service that has not always caught up with the install
+# that just returned. Wait for it, and when it never appears quote the device's own process line, so
+# the failure says which of the two happened instead of leaving it to the reader.
+installed=0
+inst_i=0
+while [ "$inst_i" -lt 40 ]; do
+  if "$ADB" shell pm list packages 2>/dev/null | tr -d '\r' | grep -qx "package:$PKG"; then installed=1; break; fi
+  sleep 0.5; inst_i=$((inst_i + 1))
+done
+if [ "$installed" -eq 1 ]; then
   pass "installed: $PKG is in the package list"
 else
-  fail "installed: $PKG is not in the package list after an install that reported success"
+  proc=$("$ADB" shell logcat -d 2>/dev/null | tr -d '\r' | grep -m1 "Start proc .*$PKG/" || true)
+  fail "installed: $PKG is not in the package list 20s after an install that reported success; the device's own process line says: ${proc:-<none>}"
 fi
 
 # QUERY_ALL_PACKAGES is a normal permission: it should be granted at install. Prove it, do not assume.
@@ -150,6 +161,11 @@ fi
 
 if wait_for "$WAIT_S" 'mark scan'; then
   sc=$(last_of x 'mark scan [0-9]+ packages')
+  # The start and the done line are separate events: the scan prints "mark scan <n> packages" when it
+  # begins and "mark scan done <n> entries" when it finishes, and on this device the gap was long
+  # enough that grepping once the instant the start appeared called a finished scan unfinished - while
+  # the failure message's own tail already carried the done line. Wait for the marker.
+  wait_for "$WAIT_S" 'mark scan done' || true
   sd=$(last_of x 'mark scan done')
   [ -n "$sc" ] && pass "packagemanager: ${sc##*mark }"
   if [ -n "$sd" ]; then
@@ -205,8 +221,14 @@ say "-- scale: ${sw}px / 360 logical = ${scale}px per logical unit"
 sx_of() { echo $(( sx + $1 * scale )); }
 sy_of() { echo $(( sy + $1 * scale )); }
 # The logical point the app actually received, from its own local= pair.
-logical_of_local() { # <local px> -> logical units
-  echo $(( $1 * 360 / sw ))
+#
+# local= is in the window's own coordinates, and on this device the window starts at the surface
+# origin (0,128) rather than at the top of the screen: every touch line in the run reads
+# raw=540,704 local=540,704, i.e. local equals raw. So the surface origin has to come off before the
+# scale divides, or a tap aimed at logical 192 is read back as 234 - the 128 px inset, which is
+# exactly the error this script reported on its first run. The tap was right; the reading was not.
+logical_of_local() { # <local px> -> logical units above the app's surface origin
+  echo $(( ($1 - sy) * 360 / sw ))
 }
 
 # ---------------------------------------------------------------------------------------------------
