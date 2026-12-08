@@ -6,21 +6,17 @@
 // font itself. Instead the app builds a Metrics value and kittext rewrites the HUG text
 // leaves of a tree to FIXED sizes measured through it, right before kit::layout:
 //
-//   var m = kittext::fixed_metrics();          // default: bit-identical to kit::measure
-//   kittext::layout(&mut root, w, h, &m);      // == kit::layout when m is the default
-//
-//   var m = kittext::table_metrics(9, 24);     // 9px unknown glyph, 24px line
-//   kittext::set_width(&mut m, 105, 13);       // 'i' (code point 105) is 13px... etc
-//   kittext::set_text_width(&mut m, "Total", 61);   // exact width of a shaped string
+//   var m = kittext::shaped_metrics(f, fr, 16, 22);   // the two faces and their sizes
+//   kittext::set_title_size(&mut m, 75, 84, &titles); // titles are drawn larger than body
 //   kittext::layout(&mut root, w, h, &m);
 //
-// The Android adapter (kittext_gpu.ruu) fills a table from the real font (shape::measure_ltr /
-// measure_rtl, so kerning, ligatures and Arabic shaping are in the numbers) and draws the
-// text runs through the glyph atlas or the CPU shaper.
+// measure() is the shaper: kerning, ligatures and Arabic shaping are in the number, because the
+// number is the advance the shaper reports for that string at that size. There is no table and no
+// per-glyph fallback: a table that disagrees with the shaper is a table somebody will measure a
+// button with, and the button will be the wrong size.
 //
 // Contract for apply()/layout(): call it ONCE on a freshly built tree (it turns hug text
-// leaves into fixed boxes, so a second call with other metrics finds nothing to measure). With
-// fixed_metrics() it changes nothing at all.
+// leaves into fixed boxes, so a second call finds nothing to measure).
 //
 // Text runs: after layout, collect_runs() lists every text leaf with its rect, colour and
 // direction so a renderer can draw real glyphs. kitdraw still draws the bitmap font for
@@ -29,66 +25,75 @@
 
 import kit;
 import bidi;
+import ttf;
+import shape;
 
 pub struct Metrics {
-  pub custom: bool,            // false = the kit default (8px/char, 20px line)
+  pub f: ttf::Font,        // the Latin face
+  pub fr: ttf::Font,       // the Arabic face (the same face when a caller has only one)
+  pub rtl_ok: bool,        // fr parsed; without it an RTL string falls back to the Latin face
+  pub bitmap: bool,        // the kitdraw bitmap font: 8 px per character, no shaping
+  pub px: int64,           // body size
+  pub px_title: int64,     // title size
   pub line_h: int64,
-  pub def_w: int64,            // advance for code points not in the table
-  pub ascii: Vec<int64>,       // 128 advances for code points 0..127 (-1 = use def_w)
-  pub strs: Vec<string>,       // exact-string overrides (shaped widths)
-  pub strw: Vec<int64>,
-  pub strh: Vec<int64>,        // exact-string line-height overrides (-1 = use line_h)
+  pub line_h_title: int64,
+  pub titles: Vec<string>,
 }
 
-// The default: identical numbers to kit::measure and kit::line_height.
-pub fn fixed_metrics() -> Metrics {
-  return Metrics { custom: false, line_h: 20, def_w: 8, ascii: Vec::new(), strs: Vec::new(), strw: Vec::new(), strh: Vec::new() };
+// Metrics from the faces themselves at `px`. A line height of 0 or less means the font's own
+// (ascent + descent at that size).
+pub fn shaped_metrics(f: ttf::Font, fr: ttf::Font, px: int64, line_h: int64) -> Metrics {
+  var m = Metrics { f: f, fr: fr, rtl_ok: fr.ok, bitmap: false, px: px, px_title: px, line_h: line_h, line_h_title: line_h, titles: Vec::new() };
+  if m.line_h <= 0 && m.f.ok { m.line_h = ttf::ascent_px(&m.f, px) + ttf::descent_px(&m.f, px); }
+  m.line_h_title = m.line_h;
+  return m;
 }
 
-pub fn table_metrics(def_w: int64, line_h: int64) -> Metrics {
-  var a: Vec<int64> = Vec::new();
-  var i: int64 = 0;
-  while i < 128 { a.push(0 - 1); i += 1; }
-  return Metrics { custom: true, line_h: line_h, def_w: def_w, ascii: a, strs: Vec::new(), strw: Vec::new(), strh: Vec::new() };
+// The kitdraw bitmap font's metrics: 8 px per character and a line height, no face and no shaping.
+// This is the font-free way to satisfy kit::layout's requirement that a hug text leaf arrives with
+// metrics, for a program that draws with the bitmap font and never wanted a face. It is a
+// multiplication, not a lookup - there is no table here and there is no fallback in measure(): a
+// Metrics is either a face or the bitmap font, and it says which.
+// The placeholder faces are parsed once, not once per call: bitmap_metrics is on the fast path (one
+// call per text leaf per layout pass). Measured on the interpreted host: two empty-buffer parses per
+// call cost 0.6 ms a call, which is 1000 calls in 613 ms; with the parse hoisted here, 1000 calls cost
+// 56 ms, against a 1693 ms no-op baseline. The fields exist because Metrics holds faces
+// unconditionally; reading one off a bitmap Metrics is a bug either way, and it traps - units per em
+// is 0, so shape::measure_ltr on it divides by zero at ttf.ruu:271 - rather than handing back a usable
+// zero font.
+var zero_face: ttf::Font = ttf::parse(binary::zero(0));
+
+pub fn bitmap_metrics(line_h: int64) -> Metrics {
+  return Metrics { f: zero_face, fr: zero_face, rtl_ok: false, bitmap: true, px: 0, px_title: 0, line_h: line_h, line_h_title: line_h, titles: Vec::new() };
 }
 
-// Sets the advance of an ASCII code point (0..127); others use def_w.
-pub fn set_width(m: &mut Metrics, cp: int64, w: int64) {
-  if cp >= 0 && cp < 128 && m.ascii.len() == 128 { m.ascii[cp as uint64] = w; }
-}
-
-// Sets the exact width of a whole string (wins over per-glyph advances).
-pub fn set_text_width(m: &mut Metrics, text: string, w: int64) {
+// Titles are drawn larger than body text; the kit measures each one at its own size.
+pub fn set_title_size(m: &mut Metrics, px_title: int64, line_h_title: int64, titles: &Vec<string>) {
+  m.px_title = px_title;
+  m.line_h_title = line_h_title;
+  if m.line_h_title <= 0 && m.f.ok { m.line_h_title = ttf::ascent_px(&m.f, px_title) + ttf::descent_px(&m.f, px_title); }
   var i: uint64 = 0;
-  while i < m.strs.len() {
-    if m.strs[i] == text { m.strw[i] = w; return; }
-    i += 1;
-  }
-  m.strs.push(text);
-  m.strw.push(w);
-  m.strh.push(0 - 1);
+  while i < titles.len() { m.titles.push(titles[i]); i += 1; }
 }
 
-// Sets the exact width AND line height of a whole string (wins over per-glyph advances and
-// the table line height for this text only).
-pub fn set_text_metrics(m: &mut Metrics, text: string, w: int64, h: int64) {
+// Linear in m.titles, and m.titles is the list the caller passed to set_title_size, so this is a
+// constant for an app with a handful of title strings. It becomes O(n) per measured leaf - O(n^2) in
+// the tree - for a caller that passes every row's text as a title. If that ever happens, the fix is
+// to carry the size on the leaf at build time, not to add a cache here.
+fn is_title(m: &Metrics, t: string) -> bool {
   var i: uint64 = 0;
-  while i < m.strs.len() {
-    if m.strs[i] == text { m.strw[i] = w; m.strh[i] = h; return; }
-    i += 1;
-  }
-  m.strs.push(text);
-  m.strw.push(w);
-  m.strh.push(h);
+  while i < m.titles.len() { if m.titles[i] == t { return true; } i += 1; }
+  return false;
 }
 
-// Line height of a text: its exact override when set, else the table line height.
+fn px_of(m: &Metrics, t: string) -> int64 {
+  if is_title(m, t) { return m.px_title; }
+  return m.px;
+}
+
+// Line height of a text: the title height for a title, the body height otherwise.
 fn text_h(m: &Metrics, t: string) -> int64 {
-  var i: uint64 = 0;
-  while i < m.strs.len() {
-    if m.strs[i] == t && m.strh[i] >= 0 { return m.strh[i]; }
-    i += 1;
-  }
+  if is_title(m, t) { return m.line_h_title; }
   return m.line_h;
 }
 
@@ -120,26 +125,16 @@ pub fn codepoints(s: string) -> Vec<int64> {
   return out;
 }
 
-// Width in px of `t`.
+// Width in px of `t`: the advance the shaper reports for this string at its own size, rounded up
+// to a whole pixel. Nothing else - no table, no per-character guess.
 pub fn measure(m: &Metrics, t: string) -> int64 {
-  if !m.custom { return (string::char_len(t) as int64) * 8; }
-  var i: uint64 = 0;
-  while i < m.strs.len() {
-    if m.strs[i] == t { return m.strw[i]; }
-    i += 1;
-  }
-  let cps = codepoints(t);
-  var total: int64 = 0;
-  var k: uint64 = 0;
-  while k < cps.len() {
-    var w = m.def_w;
-    if cps[k] < 128 && m.ascii.len() == 128 {
-      if m.ascii[cps[k] as uint64] >= 0 { w = m.ascii[cps[k] as uint64]; }
-    }
-    total = total + w;
-    k += 1;
-  }
-  return total;
+  if string::char_len(t) == 0 { return 0; }
+  if m.bitmap { return (string::char_len(t) as int64) * 8; }
+  let px = px_of(m, t);
+  var w: int64 = 0;
+  if bidi::is_rtl(t) && m.rtl_ok { w = shape::measure_rtl(&m.fr, t, px); }
+  else { w = shape::measure_ltr(&m.f, t, px); }
+  return (w + 255) / 256;
 }
 
 pub fn line_height(m: &Metrics) -> int64 { return m.line_h; }
