@@ -46,6 +46,11 @@ files out to Downloads. Package `dev.raf.apkraf`, version 1.1.0 (versionCode 2).
 - تكلفة الإطار على 1080×2400 مع 719 تطبيقًا: رسم القائمة 49ms، الرأس 46ms، إطار تمرير 60ms،
   إعادة بناء + رسم 108ms، أول إطار 134ms. على 360×800: 25ms / 14ms، إعادة بناء 41ms، والإطار
   الساكن 0ms.
+  هذه الأرقام قِيست على جدول مقاسات محفوظ، وذلك الجدول أُزيل: العرض الآن يُشكَّل من الخط نفسه
+  ويُحفظ في ذاكرة مؤقتة ثابتة الحجم. أرقام إعادة البناء بعد ذلك، على المفسّر، 400 تطبيق، إعادة
+  بناء وحدها، 1080×2400: إعادة بناء شجرة لم تتغيّر 140ms، وإعادة بناء بعد تغيير التصفية 100ms
+  (وهي 386ms و444ms بلا تلك الذاكرة، و93ms و51ms على الجدول القديم). أرقام الرسم لم تُعَد قياسًا
+  بعد إزالة الجدول، فإجمالي الإطار غير معروف حتى يعمل `host_perf` من جديد.
   هذه أرقام معالج الحاسب برمجيًا؛ زمن الإطار على الهاتف غير مقيس.
 - كل الشاشات رُسمت من نفس `app.ruu` الذي يعمل في APK ولُوحظت بالبكسل، بما فيها 1080×2400
   والوضع الليلي ولوحة التفاصيل — الصور في `shots/`.
@@ -114,6 +119,12 @@ Downloads, with search, filters, batch selection and per-app details.
   lengthened and the slot given a fixed width.
 - Frame cost at 1080x2400 with 719 apps: list paint 49ms, chrome paint 46ms, one scroll frame 60ms,
   rebuild + paint 108ms, first frame 134ms. At 360x800: 25ms / 14ms, rebuild 41ms, idle frame 0ms.
+  Those were measured against a saved table of text widths, and that table is gone: a width is shaped
+  from the face and kept in a fixed-size cache. Rebuild cost since then, on the interpreter with 400
+  apps, rebuild only, at 1080x2400: an unchanged tree 140ms, a filter change 100ms - against 386ms
+  and 444ms without that cache, and 93ms / 51ms on the old table. The paint figures have not been
+  re-measured since the table was removed, so the frame total is unknown until `host_perf` runs
+  again.
   These are host CPU numbers; on-device frame time is unmeasured.
 - Every screen was rendered from the same `app.ruu` the APK runs and inspected as pixels, including
   1080x2400, dark, and the detail sheet — see `shots/`.

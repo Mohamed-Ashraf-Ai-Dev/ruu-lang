@@ -13,7 +13,9 @@
 // measure() is the shaper: kerning, ligatures and Arabic shaping are in the number, because the
 // number is the advance the shaper reports for that string at that size. There is no table and no
 // per-glyph fallback: a table that disagrees with the shaper is a table somebody will measure a
-// button with, and the button will be the wrong size.
+// button with, and the button will be the wrong size. A width that has been shaped may be
+// remembered, but only for the same face, size, direction and string (see the cache below), and a
+// miss always shapes - nothing is ever estimated.
 //
 // Contract for apply()/layout(): call it ONCE on a freshly built tree (it turns hug text
 // leaves into fixed boxes, so a second call finds nothing to measure).
@@ -125,16 +127,116 @@ pub fn codepoints(s: string) -> Vec<int64> {
   return out;
 }
 
+// ---- shaped-width cache ---------------------------------------------------------------
+//
+// measure() is on the layout fast path: one call per hug text leaf per pass, and a rebuild measures
+// the same strings again. A width is a pure function of the face, the size and the string, so the
+// cache is keyed on all three and a hit cannot be stale: a face swap or a size change is a different
+// key, and a miss shapes. Nothing is estimated on a miss - the truncation this replaced came from
+// summing per-character defaults, and a cache is exactly where that would creep back in.
+//
+// The table is fixed and direct-mapped: WC_SLOTS entries, one per slot, and a collision overwrites
+// the slot it lands in. Memory is constant from the first call, which is the point - an unbounded
+// cache of shaped widths is a leak with a nice name.
+const WC_SLOTS: int64 = 512;
+
+var wc_face: Vec<int64> = Vec::new();   // ttf::face_identity of the face the width came from
+var wc_px: Vec<int64> = Vec::new();
+var wc_rtl: Vec<bool> = Vec::new();
+var wc_text: Vec<string> = Vec::new();
+var wc_w: Vec<int64> = Vec::new();
+var wc_hits: int64 = 0;
+var wc_misses: int64 = 0;
+
+fn wc_ready() {
+  if wc_face.len() > 0 { return; }
+  var i: int64 = 0;
+  while i < WC_SLOTS {
+    wc_face.push(0);
+    wc_px.push(0);
+    wc_rtl.push(false);
+    wc_text.push("");
+    wc_w.push(0);
+    i += 1;
+  }
+}
+
+// FNV-1a over every field that changes the answer, folded to the table size. The multiplier is under
+// 2^24 and the accumulator stays under 10^9, so the product stays under 2^48 and nothing overflows.
+fn wc_slot(id: int64, px: int64, rtl: bool, t: string) -> int64 {
+  var a = id % 1000000007;
+  if a < 0 { a = 0 - a; }
+  var h: int64 = a % 1000000007;
+  var i: int64 = 0;
+  while i < 8 { h = (h * 16777619 + a % 256) % 1000000007; a = a / 256; i += 1; }
+  var b = px;
+  i = 0;
+  while i < 4 { h = (h * 16777619 + b % 256) % 1000000007; b = b / 256; i += 1; }
+  if rtl { h = (h * 16777619 + 1) % 1000000007; }
+  let cps = codepoints(t);
+  i = 0;
+  while i < cps.len() as int64 { h = (h * 16777619 + cps[i as uint64]) % 1000000007; i += 1; }
+  return h % WC_SLOTS;
+}
+
+// How many slots hold a width, and how many calls hit or missed. Bookkeeping for the tests that
+// prove the table is bounded and that a changed face is a miss, not a public API to build on.
+pub fn width_cache_len() -> int64 {
+  var n: int64 = 0;
+  var i: uint64 = 0;
+  while i < wc_face.len() { if wc_face[i] != 0 { n += 1; } i += 1; }
+  return n;
+}
+
+pub fn width_cache_hits() -> int64 { return wc_hits; }
+
+pub fn width_cache_misses() -> int64 { return wc_misses; }
+
+pub fn width_cache_slots() -> int64 { return WC_SLOTS; }
+
+pub fn width_cache_clear() {
+  wc_ready();
+  var i: uint64 = 0;
+  while i < wc_face.len() {
+    wc_face[i] = 0;
+    wc_px[i] = 0;
+    wc_rtl[i] = false;
+    wc_text[i] = "";
+    wc_w[i] = 0;
+    i += 1;
+  }
+  wc_hits = 0;
+  wc_misses = 0;
+}
+
 // Width in px of `t`: the advance the shaper reports for this string at its own size, rounded up
-// to a whole pixel. Nothing else - no table, no per-character guess.
+// to a whole pixel. Nothing else - no table, no per-character guess. A cached width is only ever
+// one this function shaped for the same face, size, direction and string.
 pub fn measure(m: &Metrics, t: string) -> int64 {
   if string::char_len(t) == 0 { return 0; }
   if m.bitmap { return (string::char_len(t) as int64) * 8; }
   let px = px_of(m, t);
+  let rtl = bidi::is_rtl(t) && m.rtl_ok;
+  var id: int64 = 0;
+  if rtl { id = ttf::face_identity(m.fr.data, m.fr.face); }
+  else { id = ttf::face_identity(m.f.data, m.f.face); }
+  wc_ready();
+  let s = wc_slot(id, px, rtl, t) as uint64;
+  if wc_face[s] == id && wc_px[s] == px && wc_rtl[s] == rtl && wc_text[s] == t {
+    wc_hits += 1;
+    return wc_w[s];
+  }
   var w: int64 = 0;
-  if bidi::is_rtl(t) && m.rtl_ok { w = shape::measure_rtl(&m.fr, t, px); }
+  if rtl { w = shape::measure_rtl(&m.fr, t, px); }
   else { w = shape::measure_ltr(&m.f, t, px); }
-  return (w + 255) / 256;
+  let cw = (w + 255) / 256;
+  wc_misses += 1;
+  wc_face[s] = id;
+  wc_px[s] = px;
+  wc_rtl[s] = rtl;
+  wc_text[s] = t;
+  wc_w[s] = cw;
+  return cw;
 }
 
 pub fn line_height(m: &Metrics) -> int64 { return m.line_h; }
