@@ -6,8 +6,8 @@
 // diagonal run into a corner slides along both faces and prints where it ends up.
 // Measured on the release tree (v1.0.1, a3e278b): 8 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
 // interpreter, js, llvm and wasm. On the physics lane (a3e278b plus the raycast, character, filter,
-// contact-event, query and compound-body work): 55 PASS, 0 FAIL, FAILS 0 on the interpreter, of which
-// 52 at b60c523 and the three compound-body cases below at dc3e419. The header moves with the case
+// contact-event, query and compound-body work): 56 PASS, 0 FAIL, FAILS 0 on the interpreter, of which
+// 52 at b60c523, the three compound-body cases at dc3e419 and the swept-part case at 99958c4. The header moves with the case
 // count, not with the tolerances: every number a case asserts is re-measured when a commit moves it.
 // Two rules learned the hard way, and they apply to every contact case in this file:
 //
@@ -1832,6 +1832,40 @@ fn main() {
     to_string(mpm) + ", contacts_of says " + to_string(ecm.len() as int64) + " body and the whole landing " +
     "is " + to_string(tbm) + " begin event");
   if !ax_ok { fails += 1; }
+
+
+  // (ay) A part is covered by the swept contact. A body whose own shape is a 0.1 circle, carrying a
+  // 0.2 by 0.2 part four units ahead, at 60 units per second at a wall 0.1 thick: one step is a whole
+  // unit, ten times the part's extent and ten times the wall's thickness, so this is the row where a
+  // tile map would fall through. The control is the same body with no part.
+  var way = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut way, 1.0 / 60.0);
+  physics::add_static_box(&mut way, 6.0, 0.0, 0.1, 40.0);
+  let ayb = physics::add_circle(&mut way, 0.0, 0.0, 0.1, 1.0);
+  var ayv: Vec<float64> = Vec::new();
+  ayv.push(-0.1); ayv.push(-0.1); ayv.push(0.1); ayv.push(-0.1);
+  ayv.push(0.1); ayv.push(0.1); ayv.push(-0.1); ayv.push(0.1);
+  physics::add_part(&mut way, ayb, &ayv, 4.0, 0.0, 0.0);
+  physics::set_velocity(&mut way, ayb, 60.0, 0.0);
+  var ayn: int64 = 0;
+  while ayn < 60 { physics::step(&mut way, 1.0 / 60.0); ayn += 1; }
+  let ayx = physics::x(&mut way, ayb);
+  var way2 = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut way2, 1.0 / 60.0);
+  physics::add_static_box(&mut way2, 6.0, 0.0, 0.1, 40.0);
+  let ayc = physics::add_circle(&mut way2, 0.0, 0.0, 0.1, 1.0);
+  physics::set_velocity(&mut way2, ayc, 60.0, 0.0);
+  ayn = 0;
+  while ayn < 60 { physics::step(&mut way2, 1.0 / 60.0); ayn += 1; }
+  let ayx2 = physics::x(&mut way2, ayc);
+  // The part's outer face is at body x + 4.1, so 1.8454497493925546 puts it at 5.945 against the wall's
+  // face at 5.95. The control stops its own radius at 5.85.
+  let ay_ok = near(ayx, 1.8454497493925546, 2.0e-3) && near(ayx2, 5.8500000000000005, 2.0e-3);
+  print((if ay_ok { "PASS " } else { "FAIL " }) +
+    "a part four units out is stopped by a wall 0.1 thick at 60 units per second, one unit per step: the " +
+    "body ends at x " + to_string(ayx) + " with the part's face at " + to_string(ayx + 4.1) +
+    " against the wall face at 5.95, and the control, the same body with no part, ends at x " + to_string(ayx2));
+  if !ay_ok { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
