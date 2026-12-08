@@ -287,6 +287,11 @@ test, so the first entry of `raycast_all` is exactly what `raycast` returns. Mea
 give three hits at 9.0, 19.0, 29.0 with bodies 0, 1 and 2, the first equal to what `raycast` returns,
 and mask 4 gives one hit at 29.0.
 
+The sort is an insertion sort with a strict comparison, so it is stable: two surfaces hit at the same
+fraction come back in body order, and the lower body id is first. "Nearest" at a tie is therefore
+defined rather than left to the sort, and the fixture pins it with two boxes whose near faces coincide
+at x 9.0 - both hits at x 9.0, bodies in ascending id order.
+
 ## Collision filtering
 
 A body carries a `layer` and a `mask`: `layer` is the one bit it is on, `mask` the set of layers it

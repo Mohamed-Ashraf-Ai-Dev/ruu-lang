@@ -1427,5 +1427,22 @@ fn main() {
     to_string(hall4.len() as int64) + " hit at x " + to_string(hall4[0 as uint64].x));
   if !am_ok { fails += 1; }
 
+  // (an) A tie is defined rather than undefined: two boxes with their near faces at the same x are hit
+  // at the same fraction, and the list keeps body order, so the lower body id comes first. The sort is
+  // an insertion sort and its comparison is strict, which is what makes that true - flip it to >= and
+  // the pair swaps, which is the red this case exists for.
+  var wtie = physics::new(0.0, 0.0);
+  let t1 = physics::add_static_box(&mut wtie, 10.0, 0.0, 2.0, 2.0);
+  let t2 = physics::add_static_box(&mut wtie, 10.0, 0.0, 2.0, 2.0);
+  let ties = physics::raycast_all(&wtie, 0.0, 0.0, 60.0, 0.0);
+  let an_ok = ties.len() == 2 && near(ties[0 as uint64].x, 9.0, 1.0e-12) &&
+    ties[0 as uint64].x == ties[1 as uint64].x &&
+    ties[0 as uint64].body == t1 && ties[1 as uint64].body == t2;
+  print((if an_ok { "PASS " } else { "FAIL " }) +
+    "a tie between two coincident faces keeps body order: " + to_string(ties.len() as int64) +
+    " hits both at x " + to_string(ties[0 as uint64].x) + ", bodies " + to_string(ties[0 as uint64].body) +
+    " then " + to_string(ties[1 as uint64].body) + " (ids " + to_string(t1) + " and " + to_string(t2) + ")");
+  if !an_ok { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }
