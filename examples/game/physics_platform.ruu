@@ -40,6 +40,7 @@ struct Room {
   world: physics::World,
   dash_wall: int64,
   oneway: int64,
+  lift: int64,
   ramp: int64,
   steep: int64,
   checkpoints: Vec<int64>,
@@ -63,7 +64,11 @@ fn build() -> Room {
   physics::add_tiles(&mut w, &shell, 34, 20.0, 20.0, 10.0);
   // Two floor pieces with a 0.02 gap at x 360: the seam the character must walk across.
   physics::add_static_box(&mut w, 199.995, 440.0, 319.99, 20.0);
-  physics::add_static_box(&mut w, 520.005, 440.0, 319.99, 20.0);
+  // The floor east of the seam has a hole at x 520..580, where the lift sits flush with the floor: the
+  // lift is the only thing under a character standing there, which is what makes "what am I standing
+  // on" answer with the lift rather than with the floor it is level with.
+  physics::add_static_box(&mut w, 440.0, 440.0, 160.0, 20.0);
+  physics::add_static_box(&mut w, 630.0, 440.0, 100.0, 20.0);
   // a platform to jump onto, and a ledge over the corridor
   physics::add_static_box(&mut w, 150.0, 360.0, 100.0, 16.0);
   physics::add_static_box(&mut w, 600.0, 330.0, 160.0, 20.0);
@@ -88,7 +93,11 @@ fn build() -> Room {
   // the keyboard alone - no jump timing to guess, so the browser test can drive it and the headless
   // --oneway run starts on it. The module owns the rule; the game decides which move to ask for.
   let oneway = physics::add_oneway_box(&mut w, 80.0, 400.0, 80.0, 10.0);
-  return Room { world: w, dash_wall: dash_wall, oneway: oneway, ramp: ramp, steep: steep, checkpoints: checkpoints };
+  // A lift: a kinematic box whose top face starts flush with the floor at y 430 and rises 40 units, so
+  // a character can walk onto it at floor level and be carried up. The module moves the platform and
+  // says what the character is standing on; the game adds the same delta, which is the whole of riding.
+  let lift = physics::add_kinematic_box(&mut w, 550.0, 445.0, 60.0, 30.0);
+  return Room { world: w, dash_wall: dash_wall, oneway: oneway, lift: lift, ramp: ramp, steep: steep, checkpoints: checkpoints };
 }
 
 // The grounded check: a downward cast with a tolerance, not an exact contact test. A disc resting
@@ -131,6 +140,15 @@ fn step_char(w: &physics::World, c: &mut Char, vx: float64, dt: float64, drop: b
   c.y = walk.y;
   c.hits = walk.hits;
   if drop { c.grounded = grounded_through(w, c.x, c.y); } else { c.grounded = grounded(w, c.x, c.y); }
+}
+
+// One frame of the lift: a 4-second rise and fall of 40 units, and the delta it moved this frame so the
+// character standing on it can be moved by the same amount. `phase` is seconds since the demo started.
+fn step_lift(w: &mut physics::World, lift: int64, y0: float64, phase: float64) -> float64 {
+  let target = y0 - 20.0 + 20.0 * glmath::cos(6.283185307 * phase / 4.0);
+  let dy = target - physics::y(w, lift);
+  physics::move_platform(w, lift, 0.0, dy);
+  return dy;
 }
 
 fn is_checkpoint(room: &Room, id: int64) -> bool {
@@ -261,9 +279,39 @@ fn run_seam() {
     " final x " + to_string(c.x) + " y " + to_string(c.y) + " grounded " + yn(c.grounded));
 }
 
+// Riding the lift with no keys at all: the character starts on the lift's top face at (430, 417.9999),
+// the lift rises and falls on a 4-second cycle, and the character is carried because the game adds the
+// delta the module reports. Four samples of y and the platform it is standing on are the proof.
+fn run_ride() {
+  var room = build();
+  var c = Char { x: 550.0, y: 417.9999, vy: 0.0, grounded: false, hits: 0 };
+  var f: int64 = 0;
+  var on_lift: int64 = 0;
+  var samples = "";
+  while f < 240 {
+    // The order matters and it is the caller's: read what the character stands on while it still rests
+    // on it, then move the platform, then carry the character by the delta. Moving first leaves the
+    // character a fraction inside the platform, and a cast that starts overlapping reports nothing, so
+    // the character stops being carried on the very next frame.
+    let under = physics::ground_body(&room.world, c.x, c.y, R, 0.5, SLOPE);
+    let dy = step_lift(&mut room.world, room.lift, 445.0, (f as float64) / 60.0);
+    if under == room.lift { c.y = c.y + dy; on_lift += 1; }
+    step_char(&room.world, &mut c, 0.0, 1.0 / 60.0, false);
+    if f % 60 == 0 {
+      samples = samples + " f" + to_string(f) + " y " + to_string(c.y) + " under " + to_string(under) + " lift " + to_string(physics::y(&room.world, room.lift));
+    }
+    f += 1;
+  }
+  print("ride on-lift frames " + to_string(on_lift) + " of 240 " + samples + " lift id " + to_string(room.lift));
+}
+
 fn main() {
   let args = os::args();
   if args.len() > 0 {
+    if args[0] == "--ride" {
+      run_ride();
+      return;
+    }
     if args[0] == "--seam" {
       run_seam();
       return;
@@ -287,10 +335,11 @@ fn main() {
   let ctx = gl::start(720, 480, false);
   if ctx == 0 { return; }
   var r = gl2d::renderer(W, H);
-  let room = build();
+  var room = build();
   var c = Char { x: 80.0, y: 418.0, vy: 0.0, grounded: false, hits: 0 };
   var prev: Vec<int64> = Vec::new();
   var lit: Vec<int64> = Vec::new();
+  var frame_no: int64 = 0;
   gl::loop_frames(|| {
     var vx = 0.0;
     if gl::gl_key("ArrowLeft") || gl::gl_key("KeyA") { vx = -SPEED; }
@@ -298,7 +347,14 @@ fn main() {
     if gl::gl_key("ShiftLeft") || gl::gl_key("ShiftRight") { if vx < 0.0 { vx = -DASH; } else { vx = DASH; } }
     if (gl::gl_key("Space") || gl::gl_key("KeyW") || gl::gl_key("ArrowUp")) && c.grounded { c.vy = -JUMP; }
     let drop = gl::gl_key("KeyS") || gl::gl_key("ArrowDown");
+    // The lift moves first, then the character standing on it is carried by the same delta. This is
+    // the whole of riding a platform: the module says what is under the disc and how far the platform
+    // moved; the game adds one to the other.
+    let under = physics::ground_body(&room.world, c.x, c.y, R, 0.5, SLOPE);
+    let dy = step_lift(&mut room.world, room.lift, 445.0, (frame_no as float64) / 60.0);
+    if under == room.lift { c.y = c.y + dy; }
     step_char(&room.world, &mut c, vx, 1.0 / 60.0, drop);
+    frame_no += 1;
 
     let now = physics::overlaps_circle(&room.world, c.x, c.y, R);
     let enter = physics::entered(&prev, &now);
