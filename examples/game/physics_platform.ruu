@@ -46,10 +46,20 @@ struct Room {
 
 fn build() -> Room {
   var w = physics::new(0.0, 0.0);
-  // the room: 660 x 420 inside, floor top at y 430
-  physics::add_static_box(&mut w, 30.0, 240.0, 20.0, 460.0);
-  physics::add_static_box(&mut w, 690.0, 240.0, 20.0, 460.0);
-  physics::add_static_box(&mut w, 360.0, 20.0, 700.0, 20.0);
+  // The room shell is a grid: 34 columns by 23 rows of 20-unit tiles from (20, 10) - a ceiling row
+  // and a one-tile wall down each side. Merging identical runs downward makes that 3 bodies from
+  // 782 cells, the same three boxes this file used to place by hand.
+  var shell: Vec<int32> = Vec::new();
+  var sr: int64 = 0;
+  while sr < 23 {
+    var sc: int64 = 0;
+    while sc < 34 {
+      shell.push((if sr == 0 || sc == 0 || sc == 33 { 1 } else { 0 }));
+      sc += 1;
+    }
+    sr += 1;
+  }
+  physics::add_tiles(&mut w, &shell, 34, 20.0, 20.0, 10.0);
   // Two floor pieces with a 0.02 gap at x 360: the seam the character must walk across.
   physics::add_static_box(&mut w, 199.995, 440.0, 319.99, 20.0);
   physics::add_static_box(&mut w, 520.005, 440.0, 319.99, 20.0);
