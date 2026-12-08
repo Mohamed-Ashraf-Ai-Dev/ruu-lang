@@ -184,29 +184,27 @@ import struct, base64, os, io, re
 FEATS = ['ccmp', 'locl', 'isol', 'fina', 'medi', 'init', 'rlig', 'liga', 'rtlm', 'mark',
          'kern', 'curs', 'mkmk']
 
+# TOOLCHAIN AND SOURCE, PINNED. A regenerated font is auditable only if it reproduces byte for byte,
+# so both halves of the build are checked before anything is written.
+#   fontTools 4.65.0  - the version CI installs (.github/workflows/ci.yml: pip install 'fonttools==4.65.0')
+#   source Amiri 1.002 Regular, sha256 ab391c4147d054c48976e98322ad0eefe1427aa0e0502a12a4c75d80a70cfcd7
+# From these two, the shipped ranges reproduce the committed amiri_subset.ttf exactly:
+#   299,496 B, sha256 0d95ab15f4bdfe68395123d8ba5319ea50074d9fe0f3993d8364b1f2b66ffe5d
+# The same ranges built from Amiri 1.001 give 299,676 B - same 4168 glyphs, same 1140-entry cmap,
+# and the whole +180 B sits in GPOS, which is the source font's own GPOS. The toolchain is not the
+# variable; the source font is. Check the source before blaming fontTools.
+FONTTOOLS_PIN = '4.65.0'
+SOURCE_VERSION = '1.002'
+SOURCE_SHA256 = 'ab391c4147d054c48976e98322ad0eefe1427aa0e0502a12a4c75d80a70cfcd7'
+
 def default_unicodes():
     u = set(range(0x0020, 0x007F))          # Latin basic
     u |= set(range(0x0620, 0x064B)); u |= set(range(0x0679, 0x06D4))   # Arabic letters
     u |= set(range(0x064B, 0x0660)); u.add(0x0670); u |= set(range(0x0610, 0x061B))  # tashkeel
     u |= set(range(0x0660, 0x066A)); u |= set(range(0x06F0, 0x06FA))   # digits
     u.add(0x0640)                           # tatweel
-    # The four codepoints that turn a real Arabic paragraph into boxes: U+066A ARABIC PERCENT SIGN,
-    # U+066B ARABIC DECIMAL SEPARATOR, U+066C ARABIC THOUSANDS SEPARATOR, U+06D4 ARABIC FULL STOP.
-    # With these the paragraph "السلام عليكم، عدد السكان 100٬000 نسمة و 45٪ منهم تحت 20 سنة. انتهى."
-    # draws 67 glyphs with no .notdef; without them it drew 67 with two (tests/kitfont_notdef.test.js).
-    #
-    # The rest of the Arabic coverage gap is DECIDED, not pending, and this is where that decision
-    # lives. Measured against the shipped face: 25 more assigned codepoints in U+0600-06FF and 84 in
-    # U+08A0-08FF are absent. Of those:
-    #   - numbering and dates (U+0600-0605 number signs, U+060D date separator): not in ordinary
-    #     Arabic prose, and they render as control-like marks when they do appear;
-    #   - Quranic and religious (U+06DD end of ayah, U+06DE rub el hizb, U+06E5/06E6 small waw and
-    #     yeh, U+06E9 place of sajdah, U+060E/060F verse signs): a Quranic text layer is its own
-    #     project, and a half-covered one would be worse than none;
-    #   - non-Arabic scripts and symbols (U+0606-060B roots and currency, U+061E, U+066D, U+06FD,
-    #     U+06FE Sindhi, and the 84 Extended-A letters of African languages): the full Amiri family
-    #     itself has only 37 of the 84, so closing them needs a second face and a fallback chain.
-    # That is a design decision about fallback, not a subsetting range, and it is not taken here.
+    # The four codepoints that turn a real Arabic paragraph into boxes (U+066A percent, U+066B
+    # decimal, U+066C thousands, U+06D4 full stop). See tests/kitfont_notdef.test.js.
     u |= {0x066A, 0x066B, 0x066C, 0x06D4}
     u |= {0x00A0, 0x00AB, 0x00BB, 0x060C, 0x061B, 0x061F,
           0x200C, 0x200D, 0x200E, 0x200F,
@@ -297,6 +295,27 @@ fn i16(i: int64) -> int64 { let v = u16(i); if v >= 32768 { return v - 65536; } 
 
 def build(full, shapingpath, outdir, unicodes):
     import tempfile
+    import hashlib as _hashlib
+    import fontTools as _ft
+    # Refuse before writing anything: a regeneration that dies halfway with a font already on disk
+    # leaves a file nobody can account for. Both preconditions are cheap and both have bitten.
+    assert _ft.version == FONTTOOLS_PIN, 'fontTools %s, pinned %s - a different subsetter is a different font' % (_ft.version, FONTTOOLS_PIN)
+    _src = open(full, 'rb').read()
+    assert _hashlib.sha256(_src).hexdigest() == SOURCE_SHA256, (
+        'source font is not Amiri %s (%s); rebuild against the pinned source or update the pin and '
+        'the reproduction sha256 together' % (SOURCE_VERSION, _hashlib.sha256(_src).hexdigest()[:16]))
+    def pushed_strings(path):
+        try:
+            src = open(path, encoding='utf-8').read()
+        except OSError:
+            return []
+        return [s.replace('\\"', '"').replace('\\\\', '\\')
+                for s in re.findall(r'\.push\("((?:[^"\\\\]|\\\\.)*)"\)', src)]
+    corpus_texts = pushed_strings(os.path.join(outdir, 'inktest.ruu')) + pushed_strings(os.path.join(outdir, 'corpus_data.ruu'))
+    assert len(corpus_texts) >= 300, (
+        'refusing to build: %s holds %d corpus strings, need 300+ from inktest.ruu and corpus_data.ruu. '
+        'Build against the tree\'s own examples/kit-demo-ar - the corpus harvest is part of the probe.'
+        % (outdir, len(corpus_texts)))
     os.makedirs(outdir, exist_ok=True)
     tmp = os.path.join(outdir, '.probe.json')
     probe(full, shapingpath, tmp)
@@ -416,6 +435,11 @@ pub fn lam_alef(alef: int64) -> Vec<int64> {
                     + list(range(0x6EA, 0x6EE))) if scm.get(m)]
     gaps = []
     checked = [0]
+    gid_of = {n: i for i, n in enumerate(order)}
+    CUR = ['']
+    def sshape_ctx(font, st):
+        CUR[0] = st
+        return sshape(font, st)
     bm_used = set()   # (base gid, mark gid) pairs actually queried by the shaper's rule, = the trim set
     def check_pairs(gids, poss):
         # Accumulate origins in HB's visual output order (that is the coordinate space the
@@ -433,6 +457,27 @@ pub fn lam_alef(alef: int64) -> Vec<int64> {
             checked[0] += 1
             ng, nx, ny = orgs[i + 1]
             want = (ox - nx, -(oy - ny))
+            # HarfBuzz replaces a default-ignorable (U+061C ARABIC LETTER MARK, the joiners, the
+            # bidi marks) with the SPACE glyph and attaches the mark to the base beyond it. Read
+            # literally, that looks like a mark attached to a blank glyph the font never anchored.
+            # Only where an attachment actually happened (want is not zero) and the partner is that
+            # blank glyph, look one step further back; a mark after a real space has a zero offset
+            # and never reaches this.
+            space_gid = gid_of.get(scm.get(0x20))
+            if want != (0, 0) and space_gid is not None and ng == space_gid:
+                pj = i + 2
+                while pj < len(orgs) and orgs[pj][0] == space_gid:
+                    pj += 1
+                if pj < len(orgs):
+                    # the blank glyphs HarfBuzz substituted keep their hmtx advance in our pen
+                    # accounting and HarfBuzz drops it, so the base beyond them sits that much
+                    # further left; add it back or every one of these reads as a mismatch
+                    skip_adv = 0
+                    for sj in range(i + 1, pj):
+                        skip_adv += shmtx[order[orgs[sj][0]]][0]
+                    ng, nx, ny = orgs[pj]
+                    nx -= skip_adv
+                    want = (ox - nx, -(oy - ny))
             if ng in smark_gids:
                 ent = mm_d.get((ng, g))
             else:
@@ -444,14 +489,14 @@ pub fn lam_alef(alef: int64) -> Vec<int64> {
                 # has none (spacing honorifics U+0610-061A): HarfBuzz leaves those at zero from
                 # the base, so their offset relative to a partner mark is not an anchor.
                 if want != (0, 0) and ng not in smark_gids:
-                    gaps.append(('missing', ng, g, want))
+                    gaps.append(('missing', ng, g, want, CUR[0]))
             elif ent != want:
-                gaps.append(('mismatch', ng, g, ent, want))
+                gaps.append(('mismatch', ng, g, ent, want, CUR[0]))
     for l in P['letters']:
         c = chr(l['cp'])
         for pre, post in (('', ''), (ZWJ, ''), ('', ZWJ), (ZWJ, ZWJ)):
             for m in all_mark_cps:
-                infos, poss = sshape(sfont, pre + c + chr(m) + post)
+                infos, poss = sshape_ctx(sfont, pre + c + chr(m) + post)
                 check_pairs([i.codepoint for i in infos], poss)
     # Non-letter glyphs that can sit in an Arabic run before a mark: Arabic punctuation
     # (neutral, joins the run) probed against HarfBuzz, and presentation-form codepoints
@@ -464,7 +509,7 @@ pub fn lam_alef(alef: int64) -> Vec<int64> {
         c = chr(cp)
         for pre, post in (('', ''), ('\u0628', '\u0628')):
             for m in all_mark_cps:
-                infos, poss = sshape(sfont, pre + c + chr(m) + post)
+                infos, poss = sshape_ctx(sfont, pre + c + chr(m) + post)
                 check_pairs([i.codepoint for i in infos], poss)
     mark_gids_all = {g for (b, g) in [(k[0], k[1]) for k in bm_d]} & smark_gids
     for cp in range(0xFE80, 0xFEFD):
@@ -496,7 +541,7 @@ pub fn lam_alef(alef: int64) -> Vec<int64> {
             for m1 in stack_marks:
                 for m2 in stack_marks:
                     if m1 == m2: continue
-                    infos, poss = sshape(sfont, pre + b + chr(m1) + chr(m2) + post)
+                    infos, poss = sshape_ctx(sfont, pre + b + chr(m1) + chr(m2) + post)
                     orgs = orgs_of([i.codepoint for i in infos], poss)
                     mk = [o for o in orgs if o[0] in smark_gids]
                     if len(mk) != 2: continue   # mark ligature or dropped mark: nothing to stack
@@ -527,22 +572,13 @@ pub fn lam_alef(alef: int64) -> Vec<int64> {
     for alef, iso, fin in la:
         for m in all_mark_cps:
             for pre in ('', ZWJ):
-                infos, poss = sshape(sfont, pre + chr(0x644) + chr(alef) + chr(m))
+                infos, poss = sshape_ctx(sfont, pre + chr(0x644) + chr(alef) + chr(m))
                 check_pairs([i.codepoint for i in infos], poss)
     # The real corpus the shaper is tested on: the nine golden strings of inktest.ruu and
     # the parity corpus of corpus_data.ruu, read from the tree so the set stays in sync.
     # Every run is harvested and asserted like the probes.
-    def pushed_strings(path):
-        try:
-            src = open(path, encoding='utf-8').read()
-        except OSError:
-            return []
-        return [s.replace('\\"', '"').replace('\\\\', '\\')
-                for s in re.findall(r'\.push\("((?:[^"\\\\]|\\\\.)*)"\)', src)]
-    corpus_texts = pushed_strings(os.path.join(outdir, 'inktest.ruu')) + pushed_strings(os.path.join(outdir, 'corpus_data.ruu'))
-    assert len(corpus_texts) >= 300, 'corpus harvest found only %d texts' % len(corpus_texts)
     for t in corpus_texts:
-        infos, poss = sshape(sfont, t)
+        infos, poss = sshape_ctx(sfont, t)
         check_pairs([i.codepoint for i in infos], poss)
     # the shadda + raised-fatha stack that shipped broken must come out anchored
     # By codepoint, not by glyph id: the ids move when the subset's coverage changes, and a
@@ -557,7 +593,7 @@ pub fn lam_alef(alef: int64) -> Vec<int64> {
     assert (200, -51) in mm_d.values(), (
         'the shadda+fatha stack anchor (200,-51) is not among the %d measured mark-mark pairs'
         % len(mm_d))
-    assert not gaps, 'mark anchor gaps vs HarfBuzz: %s' % (gaps[:6],)
+    assert not gaps, 'mark anchor gaps vs HarfBuzz: %d, first: %s' % (len(gaps), gaps[:6])
     # Trim to the pairs the shaper can emit: a drawn base glyph followed by a drawn mark
     # glyph. The drawable gid sets were harvested from every shaping above: all letter
     # forms in every joining context, letter+mark stacks, lam-alef, punctuation,
