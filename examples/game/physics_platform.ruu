@@ -41,6 +41,7 @@ struct Room {
   dash_wall: int64,
   ramp: int64,
   steep: int64,
+  checkpoints: Vec<int64>,
 }
 
 fn build() -> Room {
@@ -59,9 +60,19 @@ fn build() -> Room {
   // upper right, which is too steep to stand on and can only be reached by jumping onto the ledge.
   let ramp = physics::add_static_box_rot(&mut w, 230.0, 405.0, 200.0, 20.0, -0.35);
   let steep = physics::add_static_box_rot(&mut w, 600.0, 250.0, 140.0, 20.0, -1.0);
+  // Two checkpoints, which are sensors: they overlap and are found by the query, and they never push
+  // the character. `physics::entered` is what makes each of them fire once.
+  var checkpoints: Vec<int64> = Vec::new();
+  var ck: int64 = 0;
+  while ck < 2 {
+    let cp = physics::add_static_circle(&mut w, 200.0 + (ck as float64) * 220.0, 415.0, 10.0);
+    physics::set_sensor(&mut w, cp, true);
+    checkpoints.push(cp);
+    ck += 1;
+  }
   // the dash wall: 10 units thick, and the corner the corridor ends in is the room's right wall
   let dash_wall = physics::add_static_box(&mut w, 505.0, 385.0, 10.0, 90.0);
-  return Room { world: w, dash_wall: dash_wall, ramp: ramp, steep: steep };
+  return Room { world: w, dash_wall: dash_wall, ramp: ramp, steep: steep, checkpoints: checkpoints };
 }
 
 // The grounded check: a downward cast with a tolerance, not an exact contact test. A disc resting
@@ -83,16 +94,25 @@ fn step_char(w: &physics::World, c: &mut Char, vx: float64, dt: float64) {
     c.vy = 0.0;
   } else {
     c.vy = c.vy + GRAV * dt;
-    let fall = physics::move_circle(w, c.x, c.y, R, 0.0, c.vy * dt, 2);
+    let fall = physics::move_circle_solid(w, c.x, c.y, R, 0.0, c.vy * dt, 2);
     c.x = fall.x;
     c.y = fall.y;
     if fall.hits > 0 && fall.ny <= SLOPE { c.vy = 0.0; }
   }
-  let walk = physics::move_circle(w, c.x, c.y, R, vx * dt, 0.0, 2);
+  let walk = physics::move_circle_solid(w, c.x, c.y, R, vx * dt, 0.0, 2);
   c.x = walk.x;
   c.y = walk.y;
   c.hits = walk.hits;
   c.grounded = grounded(w, c.x, c.y);
+}
+
+fn is_checkpoint(room: &Room, id: int64) -> bool {
+  var k: uint64 = 0;
+  while k < room.checkpoints.len() {
+    if room.checkpoints[k] == id { return true; }
+    k += 1;
+  }
+  return false;
 }
 
 fn yn(b: bool) -> string {
@@ -129,6 +149,7 @@ fn run_headless(frames: int64) {
   var f: int64 = 0;
   var grounded_frames: int64 = 0;
   var peak_y = 1000.0;
+  var prev: Vec<int64> = Vec::new();
   var seam_frames: int64 = 0;
   var seam_grounded: int64 = 0;
   while f < frames {
@@ -138,6 +159,16 @@ fn run_headless(frames: int64) {
     c.vy = c.vy + GRAV * (1.0 / 60.0);
     step_char(&room.world, &mut c, vx, 1.0 / 60.0);
     if c.grounded { grounded_frames += 1; }
+    let now = physics::overlaps_circle(&room.world, c.x, c.y, R);
+    let enter = physics::entered(&prev, &now);
+    var e: uint64 = 0;
+    while e < enter.len() {
+      if is_checkpoint(&room, enter[e]) {
+        print("checkpoint " + to_string(enter[e]) + " entered at frame " + to_string(f) + " x " + to_string(c.x));
+      }
+      e += 1;
+    }
+    prev = now;
     if c.y < peak_y { peak_y = c.y; }
     if c.x > 345.0 && c.x < 375.0 && c.y > 415.0 {
       seam_frames += 1;
@@ -172,6 +203,8 @@ fn main() {
   var r = gl2d::renderer(W, H);
   let room = build();
   var c = Char { x: 80.0, y: 418.0, vy: 0.0, grounded: false, hits: 0 };
+  var prev: Vec<int64> = Vec::new();
+  var lit: Vec<int64> = Vec::new();
   gl::loop_frames(|| {
     var vx = 0.0;
     if gl::gl_key("ArrowLeft") || gl::gl_key("KeyA") { vx = -SPEED; }
@@ -181,6 +214,12 @@ fn main() {
     c.vy = c.vy + GRAV * (1.0 / 60.0);
     step_char(&room.world, &mut c, vx, 1.0 / 60.0);
 
+    let now = physics::overlaps_circle(&room.world, c.x, c.y, R);
+    let enter = physics::entered(&prev, &now);
+    var e: uint64 = 0;
+    while e < enter.len() { if is_checkpoint(&room, enter[e]) { lit.push(enter[e]); } e += 1; }
+    prev = now;
+
     gl2d::begin(&mut r, 0.06, 0.07, 0.09);
     var id: int64 = 0;
     let n = physics::count(&room.world);
@@ -189,6 +228,19 @@ fn main() {
         if id == room.dash_wall { draw_box(&mut r, &room.world, id, 0.9, 0.4, 0.3, 2.0); } else { draw_box(&mut r, &room.world, id, 0.35, 0.37, 0.42, 2.0); }
       }
       id += 1;
+    }
+    var k: uint64 = 0;
+    while k < room.checkpoints.len() {
+      let cp = room.checkpoints[k];
+      var on = false;
+      var j: uint64 = 0;
+      while j < lit.len() {
+        if lit[j] == cp { on = true; }
+        j += 1;
+      }
+      if on { draw_circle(&mut r, physics::x(&room.world, cp), physics::y(&room.world, cp), 10.0, 2.0, 1.0, 0.85, 0.2); }
+      else { draw_circle(&mut r, physics::x(&room.world, cp), physics::y(&room.world, cp), 10.0, 2.0, 0.3, 0.35, 0.45); }
+      k += 1;
     }
     // the grounded cast, drawn: what the character is standing on
     let probe = physics::cast_circle(&room.world, c.x, c.y, R, 0.0, 0.5) ?? physics::no_ray();
