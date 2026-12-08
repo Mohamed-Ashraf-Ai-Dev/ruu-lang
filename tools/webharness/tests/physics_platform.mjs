@@ -16,14 +16,14 @@ const SEL = 'canvas:not(#screen)';
 
 // The character is the only thing drawn in green (0.3, 1.0, 0.5); its centroid is where it is.
 const green = (img) => {
-  let n = 0, sx = 0, lit = 0;
+  let n = 0, sx = 0, sy = 0, lit = 0;
   for (let i = 0; i < img.data.length; i += 4) {
     const r = img.data[i], g = img.data[i + 1], b = img.data[i + 2], a = img.data[i + 3];
     if (a <= 8) continue;
     if ((r + g + b) / 3 > 30) lit++;
-    if (g > 150 && r < 140 && b < 170) { n++; sx += (i / 4) % img.width; }
+    if (g > 150 && r < 140 && b < 170) { n++; sx += (i / 4) % img.width; sy += Math.floor((i / 4) / img.width); }
   }
-  return { n, cx: n ? sx / n : -1, lit };
+  return { n, cx: n ? sx / n : -1, cy: n ? sy / n : -1, lit };
 };
 
 const key = (type, code) => `(() => {
@@ -91,4 +91,35 @@ export const tests = [
       assert.deepEqual(h.consoleErrors, [], 'no console errors');
     },
   },
+
+  {
+    name: 'the gentle ramp is climbed: the character rises while the key is held, then comes back down',
+    async fn({ page, build, shot }) {
+      await page.goto(build('examples/game/physics_platform.ruu', BUILD));
+      await page.waitFor(`document.querySelector(${JSON.stringify(SEL)})`);
+      await new Promise((r) => setTimeout(r, 1200));
+      const start = green(await page.screenshot({ selector: SEL }));
+      assert.ok(start.cy > 0, `the character is drawn: centroid ${Math.round(start.cx)},${Math.round(start.cy)}`);
+      // Walk right for 1.6 s in samples: the ramp is 200 units long and 69 units high, so a
+      // character that climbs it has a centroid at least 40 backing pixels above where it started.
+      await page.ev(key('keydown', 'ArrowRight'));
+      let minY = 1e9, atY = 0, peak = null;
+      for (let i = 0; i < 16; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+        const img = await page.screenshot({ selector: SEL });
+        const g = green(img);
+        if (g.cy > 0 && g.cy < minY) { minY = g.cy; atY = g.cx; peak = img; }
+      }
+      await page.ev(key('keyup', 'ArrowRight'));
+      await new Promise((r) => setTimeout(r, 600));
+      const after = green(await page.screenshot({ selector: SEL }));
+      if (peak) await shot(peak, 'top-of-the-ramp');
+      assert.ok(start.cy - minY > 40, `the ramp lifted the character: centroid y ${Math.round(start.cy)} at rest, ${Math.round(minY)} at the top, at x ${Math.round(atY)}`);
+      assert.ok(after.cy > minY + 20, `and it came back down off the top: centroid y ${Math.round(after.cy)} after the key was released`);
+      const h = page.health();
+      assert.deepEqual(h.errors, [], 'no uncaught errors');
+      assert.deepEqual(h.consoleErrors, [], 'no console errors');
+    },
+  },
 ];
+
