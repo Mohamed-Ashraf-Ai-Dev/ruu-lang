@@ -9,6 +9,7 @@ fuzz_ownership
 img_native_trap
 interp-fat-frames
 js-stack-trap
+llvm_hot_math
 native_perf2
 nested_exhaustiveness
 net_tcp
