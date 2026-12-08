@@ -50,7 +50,7 @@ fn frame_lim(w: &physics::World, c: &mut Char, vx: float64, dt: float64, g: floa
     let fall = physics::move_circle(w, c.x, c.y, c.r, 0.0, c.vy * dt, 2);
     c.x = fall.x;
     c.y = fall.y;
-    if fall.hits > 0 && fall.ny <= min_ny { c.vy = 0.0; }
+    if fall.hits > 0 && (fall.ny <= min_ny || (c.vy < 0.0 && fall.ny > 0.0)) { c.vy = 0.0; }
   }
   let walk = physics::move_circle(w, c.x, c.y, c.r, vx * dt, 0.0, 2);
   c.x = walk.x;
