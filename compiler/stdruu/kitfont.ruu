@@ -260,6 +260,49 @@ pub fn draw_ltr_chain(k: &FontKit, c: &mut gfx::Canvas, t: string, x_fp: int64, 
   }
 }
 
+// Font coverage for strings the app builds at run time.
+//
+// The embedded faces are subsets, and a code point outside them has no glyph: it draws as an empty
+// box on the host and as whatever the device fallback face happens to have on a phone. A build-time
+// check cannot catch it, because the string did not exist at build time. These answer it at run
+// time, for any string, from the same chain the renderer draws with.
+//
+//   uncovered(k, s)    the code points in s that no face in the chain has, in order
+//   covered_text(k, s) s with those code points removed, ready to hand to a label
+pub fn uncovered(k: &FontKit, t: string) -> string {
+  let ch = chain_of(k);
+  let cps = kittext::codepoints(t);
+  let it = itemize::itemize_from(&cps, &ch, 0);
+  var s = "";
+  var i: uint64 = 0;
+  while i < it.len() {
+    if it[i].missing { s = s + run_text(&cps, i as int64, (i as int64) + 1); }
+    i += 1;
+  }
+  return s;
+}
+
+pub fn covered_text(k: &FontKit, t: string) -> string {
+  let ch = chain_of(k);
+  let cps = kittext::codepoints(t);
+  let it = itemize::itemize_from(&cps, &ch, 0);
+  var s = "";
+  var i: uint64 = 0;
+  while i < it.len() {
+    if !it[i].missing { s = s + run_text(&cps, i as int64, (i as int64) + 1); }
+    i += 1;
+  }
+  return s;
+}
+
+// One line: how many code points, how many the chain cannot draw, and which.
+pub fn coverage(k: &FontKit, t: string) -> string {
+  let cps = kittext::codepoints(t);
+  let bad = uncovered(k, t);
+  let nb = kittext::codepoints(bad).len() as int64;
+  return to_string(cps.len() as int64) + " cps, " + to_string(nb) + " uncovered" + (if nb > 0 { ": [" + bad + "]" } else { "" });
+}
+
 fn collect_texts(b: &kit::Box, out: &mut Vec<string>) {
   if len(b.text) > 0 { out.push(b.text); }
   var i: uint64 = 0;
