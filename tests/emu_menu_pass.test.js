@@ -20,6 +20,12 @@ assert.ok(start > 0 && end > start, 'emu.sh must contain the menu pass');
 
 const node = (label, bounds) => `<node index="1" text="${label}" resource-id="" class="android.widget.Button" package="dev.ruu.kitdemo" bounds="${bounds}" />`;
 
+// The slice below is emu.sh's own code, and emu.sh declares #!/bin/bash: the menu pass uses a
+// here-string (`grep -qx ... <<<"$_pf"`) because a grep -q at the end of a pipeline takes SIGPIPE
+// and turns a present asset into a missing one under pipefail. Running that slice with `sh` is
+// running bash code in dash - it fails at parse time with "Syntax error: redirection unexpected",
+// which is what broke this test on the runner while it passed locally on a tree that had no
+// here-strings yet. The harness runs the code in the interpreter the code declares.
 function run(fixture) {
   const dir = mkdtempSync(join(tmpdir(), 'ruu-menu-'));
   try {
@@ -38,7 +44,7 @@ function run(fixture) {
       'echo "FAILED=$FAILED"',
       'exit "$FAILED"',
     ].join('\n'));
-    const r = spawnSync('sh', [script, xml], { encoding: 'utf8' });
+    const r = spawnSync('bash', [script, xml], { encoding: 'utf8' });
     return { status: r.status, out: r.stdout + r.stderr };
   } finally {
     rmSync(dir, { recursive: true, force: true });
