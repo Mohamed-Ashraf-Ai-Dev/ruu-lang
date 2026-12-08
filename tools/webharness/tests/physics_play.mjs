@@ -36,13 +36,15 @@ const count = (img) => {
   return { lit, green };
 };
 
-// The step assist: the character's own, read off the canvas. The kerb is a 20-unit lip, taller than
-// the character's 17-unit radius, which is the shortest kind the slide cannot take - a shorter kerb
-// would be climbed by rolling and this assertion would be measuring the slide. Measured 2026-12-08 on
-// the physics lane, wasm+html: the hero rests at y 444.5 on the floor, is at y 426 while on the lip's
-// 140 px width (x 213 to 352), and is back at y 445 beyond it, ink 1144-1190 px on every sample. The
-// mutation that must flip it is hero.step_up = 0.0: the character then stops at the lip's face and
-// never gets higher than its resting y.
+// The step assist: the character's own, read off the canvas. This is its own scenario - the lip is a
+// 20-unit block at x 10..110, taller than the character's 17-unit radius and the shortest kind the
+// slide cannot take, and it stands to the LEFT of the spawn at x 120, so this test walks the character
+// left into it. Nothing on the right of the spawn (the lift, the one-way platform, the stack) has to
+// climb it, which is what keeps this assertion independent of the one-way one.
+// Measured 2026-12-08 on the physics lane, wasm+html: the hero rests at y 444.5 on the floor, is at
+// y 426 while on the lip, and is back at y 445 after walking right off it, ink 1144-1190 px on every
+// sample. The mutation that must flip it is hero.step_up = 0.0: the character then stops at the lip's
+// face and never gets higher than its resting y.
 const stepTest = {
   name: 'the character steps up a lip taller than its radius and comes back down off it',
   async fn({ page, build }) {
@@ -50,21 +52,26 @@ const stepTest = {
     await page.waitFor(`document.querySelector(${JSON.stringify(SEL)})`);
     await new Promise((r) => setTimeout(r, 900));
     const rest = await heroAt(page);
-    await page.ev(key('keydown', 'ArrowRight'));
-    let high = null, far = rest;
-    for (let i = 0; i < 14; i++) {
+    await page.ev(key('keydown', 'ArrowLeft'));
+    let high = null;
+    for (let i = 0; i < 10; i++) {
       await new Promise((r) => setTimeout(r, 130));
       const h = await heroAt(page);
-      if (h.x > far.x) far = h;
       if (!high || h.y < high.y) high = h;
     }
-    await page.ev(key('keyup', 'ArrowRight'));
+    await page.ev(key('keyup', 'ArrowLeft'));
     assert.ok(high && rest.y - high.y >= 10,
-      `the hero rose at least 10 px on the lip: rest y ${rest.y.toFixed(1)} -> ${high ? high.y.toFixed(1) : '-'} at x ${high ? high.x.toFixed(1) : '-'} (the lip is 20 units tall)`);
-    assert.ok(far.x > 340,
-      `the hero walked past the lip's right edge at x 340: ${rest.x.toFixed(1)} -> ${far.x.toFixed(1)}`);
-    assert.ok(far.y > rest.y - 3,
-      `the hero came back down to the floor beyond the lip: ${far.y.toFixed(1)} against a resting ${rest.y.toFixed(1)}`);
+      `the hero rose at least 10 px on the lip walking left: rest y ${rest.y.toFixed(1)} -> ${high ? high.y.toFixed(1) : '-'} at x ${high ? high.x.toFixed(1) : '-'} (the lip is 20 units tall)`);
+    await page.ev(key('keydown', 'ArrowRight'));
+    let back = high;
+    for (let i = 0; i < 12; i++) {
+      await new Promise((r) => setTimeout(r, 130));
+      back = await heroAt(page);
+      if (back.x > 160 && Math.abs(back.y - rest.y) < 3) break;
+    }
+    await page.ev(key('keyup', 'ArrowRight'));
+    assert.ok(back.x > 160 && Math.abs(back.y - rest.y) < 3,
+      `the hero walked right off the lip and back down to the floor: x ${back.x.toFixed(1)} y ${back.y.toFixed(1)} against a resting y ${rest.y.toFixed(1)}`);
   },
 };
 
