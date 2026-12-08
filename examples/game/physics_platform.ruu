@@ -1,0 +1,184 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A platformer room whose character hand-rolls nothing: it is not a body in the world at all, it is
+// a disc moved by move_circle every frame, and "am I on the ground" is a downward cast_circle with a
+// tolerance. The room is built to make three things visible that a game would otherwise write
+// itself: a seam between two floor pieces the character walks across without losing its footing, a
+// thin wall a dash cannot tunnel through, and a corridor that ends in a corner the character slides
+// into. Hold shift to dash: one frame moves 30 units, longer than that wall is thick.
+//
+//   ruu run examples/game/physics_platform.ruu                                  (a window: wasm+html)
+//   ruu build examples/game/physics_platform.ruu --backend=wasm --target=html --cap=args
+//   ruu run examples/game/physics_platform.ruu --cap=args -- --headless 240     (a terminal)
+//
+// llvm cannot build this file: it draws through gl, whose host functions are extern JS. The same
+// controller is asserted headlessly, numbers and all, in tests/game/physics_platform.ruu.
+import gl;
+import gl2d;
+import glmath;
+import physics;
+
+const W: float64 = 720.0;
+const H: float64 = 480.0;
+const SPEED: float64 = 180.0;
+const DASH: float64 = 1800.0;
+const GRAV: float64 = 1400.0;
+const JUMP: float64 = 520.0;
+const R: float64 = 12.0;
+
+struct Char {
+  x: float64,
+  y: float64,
+  vy: float64,
+  grounded: bool,
+  hits: int64,
+}
+
+struct Room {
+  world: physics::World,
+  dash_wall: int64,
+}
+
+fn build() -> Room {
+  var w = physics::new(0.0, 0.0);
+  // the room: 660 x 420 inside, floor top at y 430
+  physics::add_static_box(&mut w, 30.0, 240.0, 20.0, 460.0);
+  physics::add_static_box(&mut w, 690.0, 240.0, 20.0, 460.0);
+  physics::add_static_box(&mut w, 360.0, 20.0, 700.0, 20.0);
+  // Two floor pieces with a 0.02 gap at x 360: the seam the character must walk across.
+  physics::add_static_box(&mut w, 199.995, 440.0, 319.99, 20.0);
+  physics::add_static_box(&mut w, 520.005, 440.0, 319.99, 20.0);
+  // a platform to jump onto, and a ledge over the corridor
+  physics::add_static_box(&mut w, 150.0, 360.0, 100.0, 16.0);
+  physics::add_static_box(&mut w, 600.0, 330.0, 160.0, 20.0);
+  // the dash wall: 10 units thick, and the corner the corridor ends in is the room's right wall
+  let dash_wall = physics::add_static_box(&mut w, 505.0, 385.0, 10.0, 90.0);
+  return Room { world: w, dash_wall: dash_wall };
+}
+
+// The grounded check: a downward cast with a tolerance, not an exact contact test. A disc resting
+// on a surface reports a hit at fraction 0, and one resting on the two corners of the seam sits a
+// fraction lower than the flat, so an exact test is the one that flickers.
+fn grounded(w: &physics::World, x: float64, y: float64) -> bool {
+  let h = physics::cast_circle(w, x, y, R, 0.0, 0.5) ?? physics::no_ray();
+  return h.fraction <= 1.0 && h.ny <= -0.9;
+}
+
+// One frame of the character: gravity as a downward move, the walk as a horizontal move, then the
+// grounded cast. Everything the character knows about the room comes from move_circle and that cast.
+fn step_char(w: &physics::World, c: &mut Char, vx: float64, dt: float64) {
+  let fall = physics::move_circle(w, c.x, c.y, R, 0.0, c.vy * dt, 2);
+  c.x = fall.x;
+  c.y = fall.y;
+  if fall.hits > 0 && fall.ny <= -0.9 { c.vy = 0.0; }
+  let walk = physics::move_circle(w, c.x, c.y, R, vx * dt, 0.0, 2);
+  c.x = walk.x;
+  c.y = walk.y;
+  c.hits = walk.hits;
+  c.grounded = grounded(w, c.x, c.y);
+}
+
+fn yn(b: bool) -> string {
+  if b { return "yes"; }
+  return "no";
+}
+
+fn draw_circle(r: &mut gl2d::Renderer, cx: float64, cy: float64, rad: float64, thick: float64, cr: float64, cg: float64, cb: float64) {
+  var k: int64 = 0;
+  while k < 16 {
+    let a0 = 6.283185307 * ((k as float64) / 16.0);
+    let a1 = 6.283185307 * (((k + 1) as float64) / 16.0);
+    gl2d::line(r, cx + rad * glmath::cos(a0), cy + rad * glmath::sin(a0), cx + rad * glmath::cos(a1), cy + rad * glmath::sin(a1), thick, cr, cg, cb, 1.0);
+    k += 1;
+  }
+}
+
+fn draw_box(r: &mut gl2d::Renderer, w: &physics::World, id: int64, cr: float64, cg: float64, cb: float64, thick: float64) {
+  let n = physics::vertex_count(w, id);
+  var k: int64 = 0;
+  while k < n {
+    var j = k + 1;
+    if j >= n { j = 0; }
+    gl2d::line(r, physics::vertex_x(w, id, k), physics::vertex_y(w, id, k), physics::vertex_x(w, id, j), physics::vertex_y(w, id, j), thick, cr, cg, cb, 1.0);
+    k += 1;
+  }
+}
+
+// The scripted run a terminal or a test drives: walk right the whole way, jump at frame 40, dash at
+// frame 150 into the thin wall. It prints what the character saw, not what it looks like.
+fn run_headless(frames: int64) {
+  let room = build();
+  var c = Char { x: 80.0, y: 418.0, vy: 0.0, grounded: false, hits: 0 };
+  var f: int64 = 0;
+  var grounded_frames: int64 = 0;
+  var seam_frames: int64 = 0;
+  var seam_grounded: int64 = 0;
+  while f < frames {
+    var vx = SPEED;
+    if f == 150 { vx = DASH; }
+    if f == 40 && c.grounded { c.vy = -JUMP; }
+    c.vy = c.vy + GRAV * (1.0 / 60.0);
+    step_char(&room.world, &mut c, vx, 1.0 / 60.0);
+    if c.grounded { grounded_frames += 1; }
+    if c.x > 345.0 && c.x < 375.0 {
+      seam_frames += 1;
+      if c.grounded { seam_grounded += 1; }
+    }
+    if f % 30 == 0 || f == 150 || f == 151 {
+      print("frame " + to_string(f) + " x " + to_string(c.x) + " y " + to_string(c.y) + " vy " + to_string(c.vy) + " grounded " + yn(c.grounded) + " hits " + to_string(c.hits));
+    }
+    f += 1;
+  }
+  print("seam frames " + to_string(seam_frames) + " grounded " + to_string(seam_grounded));
+  print("final x " + to_string(c.x) + " y " + to_string(c.y) + " grounded frames " + to_string(grounded_frames) + " of " + to_string(frames) + " dash wall " + to_string(room.dash_wall));
+}
+
+fn main() {
+  let args = os::args();
+  if args.len() > 0 {
+    if args[0] == "--headless" {
+      var frames: int64 = 240;
+      if args.len() > 1 {
+        match string::parse_int(args[1 as uint64]) {
+          Ok(v) => { frames = v; }
+          Err(e) => { frames = 240; }
+        }
+      }
+      run_headless(frames);
+      return;
+    }
+  }
+  let ctx = gl::start(720, 480, false);
+  if ctx == 0 { return; }
+  var r = gl2d::renderer(W, H);
+  let room = build();
+  var c = Char { x: 80.0, y: 418.0, vy: 0.0, grounded: false, hits: 0 };
+  gl::loop_frames(|| {
+    var vx = 0.0;
+    if gl::gl_key("ArrowLeft") || gl::gl_key("KeyA") { vx = -SPEED; }
+    if gl::gl_key("ArrowRight") || gl::gl_key("KeyD") { vx = SPEED; }
+    if gl::gl_key("ShiftLeft") || gl::gl_key("ShiftRight") { if vx < 0.0 { vx = -DASH; } else { vx = DASH; } }
+    if gl::gl_key("Space") && c.grounded { c.vy = -JUMP; }
+    c.vy = c.vy + GRAV * (1.0 / 60.0);
+    step_char(&room.world, &mut c, vx, 1.0 / 60.0);
+
+    gl2d::begin(&mut r, 0.06, 0.07, 0.09);
+    var id: int64 = 0;
+    let n = physics::count(&room.world);
+    while id < n {
+      if physics::is_alive(&room.world, id) {
+        if id == room.dash_wall { draw_box(&mut r, &room.world, id, 0.9, 0.4, 0.3, 2.0); } else { draw_box(&mut r, &room.world, id, 0.35, 0.37, 0.42, 2.0); }
+      }
+      id += 1;
+    }
+    // the grounded cast, drawn: what the character is standing on
+    let probe = physics::cast_circle(&room.world, c.x, c.y, R, 0.0, 0.5) ?? physics::no_ray();
+    if probe.fraction <= 1.0 {
+      gl2d::line(&mut r, c.x, c.y, probe.x, probe.y, 1.0, 1.0, 0.85, 0.2, 0.9);
+    }
+    draw_circle(&mut r, c.x, c.y, R, 3.0, 0.3, 1.0, 0.5);
+    let hud = "x " + to_string(c.x) + " y " + to_string(c.y) + " grounded " + yn(c.grounded) + " slides " + to_string(c.hits) + " - A/D to walk, space to jump, shift to dash 30 units in one frame";
+    gl2d::text(&mut r, hud, 12.0, 12.0, 1.6, "#dfe6ff");
+    gl2d::text(&mut r, "platformer: every move is move_circle, grounded is a downward cast, the seam at x 360 and the thin wall at x 500 are the cases", 12.0, H - 22.0, 1.4, "#8fa0c8");
+    gl2d::end(&mut r);
+  });
+}
