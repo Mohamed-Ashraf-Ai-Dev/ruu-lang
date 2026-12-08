@@ -447,5 +447,26 @@ fn main() {
       near(upstep.x, 40.0, 1.0e-3) && near(upstep.y, -8.0001, 1.0e-3) && upstep.hits == 2 &&
       onlip == lip && near(small.x, 37.9999, 1.0e-3) && near(small.y, -2.0, 1.0e-12)) { fails += 1; }
 
+  // (o) What a body is touching. A 6 x 6 box at (0, -3) rests on a static floor 40 x 20 at (0, 10),
+  // so the pair list holds one pair and each body names the other. A third static box at (200, 0) is
+  // far away and touches nothing - the control that the answer is the contact list and not the world.
+  var wco = physics::new(0.0, 300.0);
+  let cfloor = physics::add_static_box(&mut wco, 0.0, 10.0, 40.0, 20.0);
+  let cbox = physics::add_box(&mut wco, 0.0, -3.0, 6.0, 6.0, 1.0);
+  let cfar = physics::add_static_box(&mut wco, 200.0, 0.0, 10.0, 10.0);
+  var cs: int64 = 0;
+  while cs < 30 { physics::step(&mut wco, 1.0 / 60.0); cs += 1; }
+  let tb = physics::contacts_of(&wco, cbox);
+  let tf = physics::contacts_of(&wco, cfloor);
+  let tz = physics::contacts_of(&wco, cfar);
+  let tn = physics::contact_normal_y(&wco, cfloor, cbox);
+  print((if physics::pair_count(&wco) == 1 && tb.len() == 1 && tb[0] == cfloor &&
+      tf.len() == 1 && tf[0] == cbox && tz.len() == 0 && near(tn, -1.0, 1.0e-9) { "PASS " } else { "FAIL " }) +
+    "contacts of the box " + to_string(tb.len()) + " -> " + (if tb.len() > 0 { to_string(tb[0]) } else { "none" }) +
+    " of the floor " + to_string(tf.len()) + " -> " + (if tf.len() > 0 { to_string(tf[0]) } else { "none" }) +
+    " of the far box " + to_string(tz.len()) + " normal y " + to_string(tn));
+  if !(physics::pair_count(&wco) == 1 && tb.len() == 1 && tb[0] == cfloor &&
+      tf.len() == 1 && tf[0] == cbox && tz.len() == 0 && near(tn, -1.0, 1.0e-9)) { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }

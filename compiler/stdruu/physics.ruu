@@ -3137,6 +3137,46 @@ pub struct RayHit {
 }
 
 // The value `raycast` returns when nothing is hit: `?? no_ray()` then leaves `fraction` at 2.
+// The bodies touching `id` this step, lowest id first, no duplicates. A game asks this every frame:
+// what am I standing on, which wall is against me, did I touch the spikes. The pair list holds the
+// answer, but only as (a, b) pairs, so without this the caller scans every pair and compares both
+// sides - the query the module can answer and the game should not have to write. The normal for one
+// pair is contact_normal_x / contact_normal_y(w, a, b).
+pub fn contacts_of(w: &World, id: int64) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  if !valid(w, id) { return out; }
+  var i: int64 = 0;
+  let np = w.pairs.len() as int64;
+  while i < np {
+    let p = w.pairs[i as uint64];
+    var other: int64 = -1;
+    if p.a == id { other = p.b; }
+    if p.b == id { other = p.a; }
+    if other >= 0 {
+      var j: int64 = 0;
+      var have = false;
+      while j < out.len() as int64 {
+        if out[j as uint64] == other { have = true; }
+        j += 1;
+      }
+      if !have { out.push(other); }
+    }
+    i += 1;
+  }
+  var a: int64 = 1;
+  while a < out.len() as int64 {
+    let v = out[a as uint64];
+    var b = a - 1;
+    while b >= 0 && out[b as uint64] > v {
+      out[(b + 1) as uint64] = out[b as uint64];
+      b -= 1;
+    }
+    out[(b + 1) as uint64] = v;
+    a += 1;
+  }
+  return out;
+}
+
 pub fn no_ray() -> RayHit {
   return RayHit { body: -1, x: 0.0, y: 0.0, nx: 0.0, ny: 0.0, fraction: 2.0 };
 }
