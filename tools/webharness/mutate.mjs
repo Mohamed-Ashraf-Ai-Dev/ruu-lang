@@ -138,7 +138,10 @@ try {
     fail(3, 'mutate: NO FAILING CASE. The file was changed and the suite still passed, so this\n' +
       'mutation is not the mechanism the suite tests - or the case does not exist yet.');
   }
-  if (expect && !out.includes(expect)) {
+  // Against the failing lines only. The whole output contains every PASS line too, so matching there
+  // lets a case that still passes satisfy --expect - which is how a mutation that moved the wrong case
+  // reported RED as intended.
+  if (expect && !fails.some((l) => l.includes(expect))) {
     fail(3, 'mutate: ' + fails.length + ' case(s) failed but none of them contains ' +
       JSON.stringify(expect) + ', so the wrong case moved.');
   }
