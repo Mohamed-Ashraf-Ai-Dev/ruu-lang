@@ -238,9 +238,36 @@ fn run_oneway() {
     " landed y " + to_string(c.y) + " grounded " + yn(c.grounded) + " ok " + yn(landed && on_platform && fell_through));
 }
 
+// The seam on its own: the floor is two boxes with a 0.02-unit gap at x 360, and a character walking
+// across it has to stay grounded on both sides. This starts west of the gap on flat floor - the ramp
+// ends at x 327 - and walks east at SPEED for 60 frames, so the seam is crossed on foot, which the
+// 240-frame run no longer does: with gravity applied once the character leaves the ramp airborne and
+// lands past it.
+fn run_seam() {
+  let room = build();
+  var c = Char { x: 335.0, y: 418.0, vy: 0.0, grounded: false, hits: 0 };
+  var f: int64 = 0;
+  var seam: int64 = 0;
+  var seam_grounded: int64 = 0;
+  while f < 60 {
+    step_char(&room.world, &mut c, SPEED, 1.0 / 60.0, false);
+    if c.x > 345.0 && c.x < 375.0 && c.y > 415.0 {
+      seam += 1;
+      if c.grounded { seam_grounded += 1; }
+    }
+    f += 1;
+  }
+  print("seam frames " + to_string(seam) + " grounded " + to_string(seam_grounded) +
+    " final x " + to_string(c.x) + " y " + to_string(c.y) + " grounded " + yn(c.grounded));
+}
+
 fn main() {
   let args = os::args();
   if args.len() > 0 {
+    if args[0] == "--seam" {
+      run_seam();
+      return;
+    }
     if args[0] == "--oneway" {
       run_oneway();
       return;
