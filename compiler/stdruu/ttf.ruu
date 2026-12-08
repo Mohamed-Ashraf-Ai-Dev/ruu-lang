@@ -779,7 +779,7 @@ fn chain_recs(d: bytes, rl: int64) -> int64 {
 // the lookup to run there. SinglePos and PairPos are applied, which is what the chained-context
 // lookups in the fonts this reader is checked against name.
 fn chain_apply(d: bytes, gdef: int64, gids: &Vec<int64>, gcls: &Vec<int64>, r: &mut PosAdj,
-               ll: int64, nlk: int64, irec: int64, k: int64, flag: int64, mset: int64) {
+               ll: int64, nlk: int64, irec: int64, k: int64, flag: int64, mset: int64, depth: int64) {
   let n = gids.len() as int64;
   let nrec = u16(d, irec);
   var t2: int64 = 0;
@@ -793,47 +793,258 @@ fn chain_apply(d: bytes, gdef: int64, gids: &Vec<int64>, gcls: &Vec<int64>, r: &
       s += 1;
     }
     if tgt >= 0 && tgt < n && li2 < nlk {
-      let lb2 = ll + u16(d, ll + 2 + 2 * li2);
-      let lty2 = u16(d, lb2);
-      let nsub2 = u16(d, lb2 + 4);
-      var s2: int64 = 0;
-      while s2 < nsub2 {
-        var st2 = lb2 + u16(d, lb2 + 6 + 2 * s2);
-        s2 += 1;
-        var ty2 = lty2;
-        var g2: int64 = 0;
-        while ty2 == 9 && g2 < 8 {
-          ty2 = u16(d, st2 + 2);
-          st2 = st2 + u32(d, st2 + 4);
-          g2 += 1;
-        }
-        if ty2 == 1 {
-          let v = single_rec(d, st2, gids[tgt as uint64]);
-          if v.len() == 4 {
-            r.xpl[tgt as uint64] = r.xpl[tgt as uint64] + v[0];
-            r.ypl[tgt as uint64] = r.ypl[tgt as uint64] + v[1];
-            r.xadv[tgt as uint64] = r.xadv[tgt as uint64] + v[2];
-          }
-        }
-        if ty2 == 2 {
-          let j2 = next_from(d, gdef, gids, gcls, tgt + 1, flag, mset);
-          if j2 >= 0 {
-            let pv = pair_rec(d, st2, gids[tgt as uint64], gids[j2 as uint64],
-                              u16(d, st2 + 4), u16(d, st2 + 6));
-            if pv.len() == 6 {
-              r.xpl[tgt as uint64] = r.xpl[tgt as uint64] + pv[0];
-              r.ypl[tgt as uint64] = r.ypl[tgt as uint64] + pv[1];
-              r.xadv[tgt as uint64] = r.xadv[tgt as uint64] + pv[2];
-              r.xpl[j2 as uint64] = r.xpl[j2 as uint64] + pv[3];
-              r.ypl[j2 as uint64] = r.ypl[j2 as uint64] + pv[4];
-              r.xadv[j2 as uint64] = r.xadv[j2 as uint64] + pv[5];
-            }
-          }
-        }
-      }
+      // the record runs the lookup it names, at the position it names, through the same code a
+      // top-level lookup goes through
+      apply_lookup(d, gdef, gids, gcls, r, ll, nlk, li2, tgt, tgt + 1, depth + 1);
     }
     t2 += 1;
   }
+}
+
+// Apply lookup `li`'s subtables over the glyph window [lo, hi). A chained-context rule calls this
+// again for the lookup its record names, over the single position that record points at, so a
+// record reaches the same per-type code as a top-level lookup, with the NESTED lookup's own flags -
+// which is how HarfBuzz applies records (it sets lookup_props from the named lookup).
+fn apply_lookup(d: bytes, gdef: int64, gids: &Vec<int64>, gcls: &Vec<int64>, r: &mut PosAdj,
+                ll: int64, nlk: int64, li: int64, lo: int64, hi: int64, depth: int64) -> int64 {
+  if li < 0 || li >= nlk || depth > 8 { return 0; }
+    let lb = ll + u16(d, ll + 2 + 2 * li);
+    let lty = u16(d, lb);
+    let flag = u16(d, lb + 2);
+    let nsub = u16(d, lb + 4);
+    var mset: int64 = 0 - 1;
+    if (flag & 16) != 0 { mset = u16(d, lb + 6 + 2 * nsub); }
+    var s: int64 = 0;
+    while s < nsub {
+      var st = lb + u16(d, lb + 6 + 2 * s);
+      s += 1;
+      var ty = lty;
+      var guard: int64 = 0;
+      while ty == 9 && guard < 8 {                     // ExtensionPos: the real type and offset
+        ty = u16(d, st + 2);
+        st = st + u32(d, st + 4);
+        guard += 1;
+      }
+      if ty == 1 {
+        var k = lo;
+        while k < hi {
+          if !pos_skip(d, gdef, gids, gcls, k, flag, mset) {
+            let v = single_rec(d, st, gids[k as uint64]);
+            if v.len() == 4 {
+              r.xpl[k as uint64] = r.xpl[k as uint64] + v[0];
+              r.ypl[k as uint64] = r.ypl[k as uint64] + v[1];
+              r.xadv[k as uint64] = r.xadv[k as uint64] + v[2];
+            }
+          }
+          k += 1;
+        }
+      }
+      if ty == 2 {
+        let vf1 = u16(d, st + 4);
+        let vf2 = u16(d, st + 6);
+        var k = lo;
+        while k < hi {
+          if !pos_skip(d, gdef, gids, gcls, k, flag, mset) {
+            let j = next_from(d, gdef, gids, gcls, k + 1, flag, mset);
+            if j >= 0 {
+              let pv = pair_rec(d, st, gids[k as uint64], gids[j as uint64], vf1, vf2);
+              if pv.len() == 6 {
+                r.xpl[k as uint64] = r.xpl[k as uint64] + pv[0];
+                r.ypl[k as uint64] = r.ypl[k as uint64] + pv[1];
+                r.xadv[k as uint64] = r.xadv[k as uint64] + pv[2];
+                r.xpl[j as uint64] = r.xpl[j as uint64] + pv[3];
+                r.ypl[j as uint64] = r.ypl[j as uint64] + pv[4];
+                r.xadv[j as uint64] = r.xadv[j as uint64] + pv[5];
+              }
+            }
+          }
+          k += 1;
+        }
+      }
+      if ty == 3 {
+        let cov = st + u16(d, st + 2);
+        var k = lo;
+        while k < hi {
+          if !pos_skip(d, gdef, gids, gcls, k, flag, mset) {
+            let j = next_from(d, gdef, gids, gcls, k + 1, flag, mset);
+            if j >= 0 {
+              let ei = cov_index(d, cov, gids[k as uint64]);
+              let ej = cov_index(d, cov, gids[j as uint64]);
+              if ei >= 0 && ej >= 0 {
+                let exo = u16(d, st + 6 + 4 * ei + 2);      // exit of this glyph
+                let eno = u16(d, st + 6 + 4 * ej);          // entry of the next one
+                if exo != 0 && eno != 0 {
+                  r.cur[j as uint64] = k;
+                  r.cex[j as uint64] = i16(d, st + exo + 2);
+                  r.cey[j as uint64] = i16(d, st + exo + 4);
+                  r.cenx[j as uint64] = i16(d, st + eno + 2);
+                  r.ceny[j as uint64] = i16(d, st + eno + 4);
+                  // LookupFlag bit 0 (RightToLeft) decides which glyph of the pair is the child
+                  // that carries the offset: see the cross-direction adjustment in
+                  // HarfBuzz's CursivePosFormat1::apply.
+                  if (flag & 1) != 0 { r.crtl[j as uint64] = 1; } else { r.crtl[j as uint64] = 0; }
+                }
+              }
+            }
+          }
+          k += 1;
+        }
+      }
+      if ty == 4 || ty == 5 || ty == 6 {
+        // MarkBasePos, MarkLigPos and MarkMarkPos share one layout up to the base array: mark
+        // coverage, base coverage, class count, mark array, then a BaseArray (type 4), a
+        // LigatureArray (type 5) or a Mark2Array (type 6).
+        let mcov = st + u16(d, st + 2);
+        let bcov = st + u16(d, st + 4);
+        let ncls = u16(d, st + 6);
+        let ma = st + u16(d, st + 8);
+        let ba = st + u16(d, st + 10);
+        var k = lo;
+        while k < hi {
+          let mi = cov_index(d, mcov, gids[k as uint64]);
+          if mi >= 0 && !pos_skip(d, gdef, gids, gcls, k, flag, mset) {
+            var b = k - 1;
+            if ty == 4 || ty == 5 {
+              // look back past marks to the glyph the mark sits on
+              while b >= 0 && (gcls[b as uint64] == 3 || pos_skip(d, gdef, gids, gcls, b, flag, mset)) { b -= 1; }
+            }
+            // a mark-on-mark lookup takes the immediately preceding glyph, with no skipping
+            if b >= 0 {
+              let bi = cov_index(d, bcov, gids[b as uint64]);
+              if bi >= 0 {
+                let mcls = u16(d, ma + 2 + 4 * mi);
+                let mano = u16(d, ma + 4 + 4 * mi);
+                if mano != 0 && mcls < ncls {
+                  var abase = ba;      // the anchor offsets below are relative to this
+                  var baoff: int64 = 0;
+                  if ty == 5 {
+                    // MarkLigPos: the anchor sits in the LigatureAttach of the component the
+                    // mark belongs to, not in a per-base row. HarfBuzz takes the LAST component
+                    // unless the mark itself came out of the ligature substitution - it carries
+                    // a ligature component index then, which this reader does not track - so a
+                    // mark that follows a ligature (every mark on a lam-alef ligature glyph)
+                    // lands on the last component.
+                    let nlig = u16(d, ba);
+                    if bi < nlig {
+                      let latt = ba + u16(d, ba + 2 + 2 * bi);
+                      let ncomp = u16(d, latt);
+                      if ncomp >= 1 {
+                        abase = latt;
+                        baoff = u16(d, latt + 2 + 2 * ((ncomp - 1) * ncls + mcls));
+                      }
+                    }
+                  } else {
+                    baoff = u16(d, ba + 2 + 2 * (bi * ncls + mcls));
+                  }
+                  if baoff != 0 {
+                    r.att[k as uint64] = b;
+                    r.adx[k as uint64] = i16(d, abase + baoff + 2) - i16(d, ma + mano + 2);
+                    r.ady[k as uint64] = i16(d, abase + baoff + 4) - i16(d, ma + mano + 4);
+                  }
+                }
+              }
+            }
+          }
+          k += 1;
+        }
+      }
+      if (ty == 7 || ty == 8) && (u16(d, st) == 1 || u16(d, st) == 2) {
+        // ChainContextPos formats 1 and 2: coverage picks a rule set, and each rule lists its
+        // backtrack (nearest first), its input (the first input glyph is the coverage one) and its
+        // lookahead, then the lookups to run. Format 1 names glyph ids, format 2 names classes.
+        let fmt2 = u16(d, st);
+        let cov2 = st + u16(d, st + 2);
+        var btcd: int64 = 0;
+        var incd: int64 = 0;
+        var lacd: int64 = 0;
+        var nset: int64 = 0;
+        var sbase: int64 = 0;
+        if fmt2 == 2 {
+          btcd = st + u16(d, st + 4);
+          incd = st + u16(d, st + 6);
+          lacd = st + u16(d, st + 8);
+          nset = u16(d, st + 10);
+          sbase = st + 12;
+        } else {
+          nset = u16(d, st + 4);
+          sbase = st + 6;
+        }
+        var k2 = lo;
+        while k2 < hi {
+          if !pos_skip(d, gdef, gids, gcls, k2, flag, mset) {
+            let ci = cov_index(d, cov2, gids[k2 as uint64]);
+            // format 1 orders the rule sets by coverage index; format 2 orders the class sets by
+            // the FIRST input glyph's class, which is not the same thing
+            var si2 = ci;
+            if fmt2 == 2 { si2 = class_of(d, incd, gids[k2 as uint64]); }
+            if ci >= 0 && si2 < nset {
+              let set = st + u16(d, sbase + 2 * si2);
+              let nr = u16(d, set);
+              var ri: int64 = 0;
+              var hit = false;
+              while ri < nr && !hit {
+                let rl = set + u16(d, set + 2 + 2 * ri);
+                let last = chain_match(d, gdef, gids, gcls, rl, k2, flag, mset,
+                                       fmt2 == 2, btcd, incd, lacd);
+                if last >= 0 {
+                  hit = true;
+                  chain_apply(d, gdef, gids, gcls, r, ll, nlk, chain_recs(d, rl), k2, flag, mset, depth + 1);
+                }
+                ri += 1;
+              }
+            }
+          }
+          k2 += 1;
+        }
+      }
+      if (ty == 7 || ty == 8) && u16(d, st) == 3 {
+        // ChainContextPos format 3: glyph coverages for backtrack (nearest first), input and
+        // lookahead, then the positioning lookups to run at input positions.
+        let nbt = u16(d, st + 2);
+        let ibt = st + 4;
+        let iin = ibt + 2 * nbt;
+        let nin = u16(d, iin);
+        let cin = iin + 2;
+        let ila = cin + 2 * nin;
+        let nla = u16(d, ila);
+        let cla = ila + 2;
+        let irec = cla + 2 * nla;
+        let nrec = u16(d, irec);
+        var k = lo;
+        while k < hi {
+          var ok = true;
+          if nin < 1 || pos_skip(d, gdef, gids, gcls, k, flag, mset) { ok = false; }
+          if ok && cov_index(d, st + u16(d, cin), gids[k as uint64]) < 0 { ok = false; }
+          var j = k;
+          var t: int64 = 1;
+          while ok && t < nin {
+            j = next_from(d, gdef, gids, gcls, j + 1, flag, mset);
+            if j < 0 || cov_index(d, st + u16(d, cin + 2 * t), gids[j as uint64]) < 0 { ok = false; }
+            t += 1;
+          }
+          var b = k;
+          t = 0;
+          while ok && t < nbt {
+            b = prev_from(d, gdef, gids, gcls, b - 1, flag, mset);
+            if b < 0 || cov_index(d, st + u16(d, ibt + 2 * t), gids[b as uint64]) < 0 { ok = false; }
+            t += 1;
+          }
+          var a2 = j;
+          t = 0;
+          while ok && t < nla {
+            a2 = next_from(d, gdef, gids, gcls, a2 + 1, flag, mset);
+            if a2 < 0 || cov_index(d, st + u16(d, cla + 2 * t), gids[a2 as uint64]) < 0 { ok = false; }
+            t += 1;
+          }
+          if ok {
+            chain_apply(d, gdef, gids, gcls, r, ll, nlk, irec, k, flag, mset, depth + 1);
+          }
+          k += 1;
+        }
+      }
+    }
+
+  return 0;
 }
 
 // Walk every lookup the face's chosen script names, over one glyph sequence.
@@ -924,241 +1135,7 @@ pub fn gpos_apply(f: &Font, gids: &Vec<int64>) -> PosAdj {
     q += 1;
     if li == prev || li < 0 || li >= nlk { continue; }
     prev = li;
-    let lb = ll + u16(d, ll + 2 + 2 * li);
-    let lty = u16(d, lb);
-    let flag = u16(d, lb + 2);
-    let nsub = u16(d, lb + 4);
-    var mset: int64 = 0 - 1;
-    if (flag & 16) != 0 { mset = u16(d, lb + 6 + 2 * nsub); }
-    var s: int64 = 0;
-    while s < nsub {
-      var st = lb + u16(d, lb + 6 + 2 * s);
-      s += 1;
-      var ty = lty;
-      var guard: int64 = 0;
-      while ty == 9 && guard < 8 {                     // ExtensionPos: the real type and offset
-        ty = u16(d, st + 2);
-        st = st + u32(d, st + 4);
-        guard += 1;
-      }
-      if ty == 1 {
-        var k: int64 = 0;
-        while k < n {
-          if !pos_skip(d, gdef, gids, &gcls, k, flag, mset) {
-            let v = single_rec(d, st, gids[k as uint64]);
-            if v.len() == 4 {
-              r.xpl[k as uint64] = r.xpl[k as uint64] + v[0];
-              r.ypl[k as uint64] = r.ypl[k as uint64] + v[1];
-              r.xadv[k as uint64] = r.xadv[k as uint64] + v[2];
-            }
-          }
-          k += 1;
-        }
-      }
-      if ty == 2 {
-        let vf1 = u16(d, st + 4);
-        let vf2 = u16(d, st + 6);
-        var k: int64 = 0;
-        while k < n {
-          if !pos_skip(d, gdef, gids, &gcls, k, flag, mset) {
-            let j = next_from(d, gdef, gids, &gcls, k + 1, flag, mset);
-            if j >= 0 {
-              let pv = pair_rec(d, st, gids[k as uint64], gids[j as uint64], vf1, vf2);
-              if pv.len() == 6 {
-                r.xpl[k as uint64] = r.xpl[k as uint64] + pv[0];
-                r.ypl[k as uint64] = r.ypl[k as uint64] + pv[1];
-                r.xadv[k as uint64] = r.xadv[k as uint64] + pv[2];
-                r.xpl[j as uint64] = r.xpl[j as uint64] + pv[3];
-                r.ypl[j as uint64] = r.ypl[j as uint64] + pv[4];
-                r.xadv[j as uint64] = r.xadv[j as uint64] + pv[5];
-              }
-            }
-          }
-          k += 1;
-        }
-      }
-      if ty == 3 {
-        let cov = st + u16(d, st + 2);
-        var k: int64 = 0;
-        while k < n {
-          if !pos_skip(d, gdef, gids, &gcls, k, flag, mset) {
-            let j = next_from(d, gdef, gids, &gcls, k + 1, flag, mset);
-            if j >= 0 {
-              let ei = cov_index(d, cov, gids[k as uint64]);
-              let ej = cov_index(d, cov, gids[j as uint64]);
-              if ei >= 0 && ej >= 0 {
-                let exo = u16(d, st + 6 + 4 * ei + 2);      // exit of this glyph
-                let eno = u16(d, st + 6 + 4 * ej);          // entry of the next one
-                if exo != 0 && eno != 0 {
-                  r.cur[j as uint64] = k;
-                  r.cex[j as uint64] = i16(d, st + exo + 2);
-                  r.cey[j as uint64] = i16(d, st + exo + 4);
-                  r.cenx[j as uint64] = i16(d, st + eno + 2);
-                  r.ceny[j as uint64] = i16(d, st + eno + 4);
-                  // LookupFlag bit 0 (RightToLeft) decides which glyph of the pair is the child
-                  // that carries the offset: see the cross-direction adjustment in
-                  // HarfBuzz's CursivePosFormat1::apply.
-                  if (flag & 1) != 0 { r.crtl[j as uint64] = 1; } else { r.crtl[j as uint64] = 0; }
-                }
-              }
-            }
-          }
-          k += 1;
-        }
-      }
-      if ty == 4 || ty == 5 || ty == 6 {
-        // MarkBasePos, MarkLigPos and MarkMarkPos share one layout up to the base array: mark
-        // coverage, base coverage, class count, mark array, then a BaseArray (type 4), a
-        // LigatureArray (type 5) or a Mark2Array (type 6).
-        let mcov = st + u16(d, st + 2);
-        let bcov = st + u16(d, st + 4);
-        let ncls = u16(d, st + 6);
-        let ma = st + u16(d, st + 8);
-        let ba = st + u16(d, st + 10);
-        var k: int64 = 0;
-        while k < n {
-          let mi = cov_index(d, mcov, gids[k as uint64]);
-          if mi >= 0 && !pos_skip(d, gdef, gids, &gcls, k, flag, mset) {
-            var b = k - 1;
-            if ty == 4 || ty == 5 {
-              // look back past marks to the glyph the mark sits on
-              while b >= 0 && (gcls[b as uint64] == 3 || pos_skip(d, gdef, gids, &gcls, b, flag, mset)) { b -= 1; }
-            }
-            // a mark-on-mark lookup takes the immediately preceding glyph, with no skipping
-            if b >= 0 {
-              let bi = cov_index(d, bcov, gids[b as uint64]);
-              if bi >= 0 {
-                let mcls = u16(d, ma + 2 + 4 * mi);
-                let mano = u16(d, ma + 4 + 4 * mi);
-                if mano != 0 && mcls < ncls {
-                  var abase = ba;      // the anchor offsets below are relative to this
-                  var baoff: int64 = 0;
-                  if ty == 5 {
-                    // MarkLigPos: the anchor sits in the LigatureAttach of the component the
-                    // mark belongs to, not in a per-base row. HarfBuzz takes the LAST component
-                    // unless the mark itself came out of the ligature substitution - it carries
-                    // a ligature component index then, which this reader does not track - so a
-                    // mark that follows a ligature (every mark on a lam-alef ligature glyph)
-                    // lands on the last component.
-                    let nlig = u16(d, ba);
-                    if bi < nlig {
-                      let latt = ba + u16(d, ba + 2 + 2 * bi);
-                      let ncomp = u16(d, latt);
-                      if ncomp >= 1 {
-                        abase = latt;
-                        baoff = u16(d, latt + 2 + 2 * ((ncomp - 1) * ncls + mcls));
-                      }
-                    }
-                  } else {
-                    baoff = u16(d, ba + 2 + 2 * (bi * ncls + mcls));
-                  }
-                  if baoff != 0 {
-                    r.att[k as uint64] = b;
-                    r.adx[k as uint64] = i16(d, abase + baoff + 2) - i16(d, ma + mano + 2);
-                    r.ady[k as uint64] = i16(d, abase + baoff + 4) - i16(d, ma + mano + 4);
-                  }
-                }
-              }
-            }
-          }
-          k += 1;
-        }
-      }
-      if (ty == 7 || ty == 8) && (u16(d, st) == 1 || u16(d, st) == 2) {
-        // ChainContextPos formats 1 and 2: coverage picks a rule set, and each rule lists its
-        // backtrack (nearest first), its input (the first input glyph is the coverage one) and its
-        // lookahead, then the lookups to run. Format 1 names glyph ids, format 2 names classes.
-        let fmt2 = u16(d, st);
-        let cov2 = st + u16(d, st + 2);
-        var btcd: int64 = 0;
-        var incd: int64 = 0;
-        var lacd: int64 = 0;
-        var nset: int64 = 0;
-        var sbase: int64 = 0;
-        if fmt2 == 2 {
-          btcd = st + u16(d, st + 4);
-          incd = st + u16(d, st + 6);
-          lacd = st + u16(d, st + 8);
-          nset = u16(d, st + 10);
-          sbase = st + 12;
-        } else {
-          nset = u16(d, st + 4);
-          sbase = st + 6;
-        }
-        var k2: int64 = 0;
-        while k2 < n {
-          if !pos_skip(d, gdef, gids, &gcls, k2, flag, mset) {
-            let ci = cov_index(d, cov2, gids[k2 as uint64]);
-            // format 1 orders the rule sets by coverage index; format 2 orders the class sets by
-            // the FIRST input glyph's class, which is not the same thing
-            var si2 = ci;
-            if fmt2 == 2 { si2 = class_of(d, incd, gids[k2 as uint64]); }
-            if ci >= 0 && si2 < nset {
-              let set = st + u16(d, sbase + 2 * si2);
-              let nr = u16(d, set);
-              var ri: int64 = 0;
-              var hit = false;
-              while ri < nr && !hit {
-                let rl = set + u16(d, set + 2 + 2 * ri);
-                let last = chain_match(d, gdef, gids, &gcls, rl, k2, flag, mset,
-                                       fmt2 == 2, btcd, incd, lacd);
-                if last >= 0 {
-                  hit = true;
-                  chain_apply(d, gdef, gids, &gcls, r, ll, nlk, chain_recs(d, rl), k2, flag, mset);
-                }
-                ri += 1;
-              }
-            }
-          }
-          k2 += 1;
-        }
-      }
-      if (ty == 7 || ty == 8) && u16(d, st) == 3 {
-        // ChainContextPos format 3: glyph coverages for backtrack (nearest first), input and
-        // lookahead, then the positioning lookups to run at input positions.
-        let nbt = u16(d, st + 2);
-        let ibt = st + 4;
-        let iin = ibt + 2 * nbt;
-        let nin = u16(d, iin);
-        let cin = iin + 2;
-        let ila = cin + 2 * nin;
-        let nla = u16(d, ila);
-        let cla = ila + 2;
-        let irec = cla + 2 * nla;
-        let nrec = u16(d, irec);
-        var k: int64 = 0;
-        while k < n {
-          var ok = true;
-          if nin < 1 || pos_skip(d, gdef, gids, &gcls, k, flag, mset) { ok = false; }
-          if ok && cov_index(d, st + u16(d, cin), gids[k as uint64]) < 0 { ok = false; }
-          var j = k;
-          var t: int64 = 1;
-          while ok && t < nin {
-            j = next_from(d, gdef, gids, &gcls, j + 1, flag, mset);
-            if j < 0 || cov_index(d, st + u16(d, cin + 2 * t), gids[j as uint64]) < 0 { ok = false; }
-            t += 1;
-          }
-          var b = k;
-          t = 0;
-          while ok && t < nbt {
-            b = prev_from(d, gdef, gids, &gcls, b - 1, flag, mset);
-            if b < 0 || cov_index(d, st + u16(d, ibt + 2 * t), gids[b as uint64]) < 0 { ok = false; }
-            t += 1;
-          }
-          var a2 = j;
-          t = 0;
-          while ok && t < nla {
-            a2 = next_from(d, gdef, gids, &gcls, a2 + 1, flag, mset);
-            if a2 < 0 || cov_index(d, st + u16(d, cla + 2 * t), gids[a2 as uint64]) < 0 { ok = false; }
-            t += 1;
-          }
-          if ok {
-            chain_apply(d, gdef, gids, &gcls, r, ll, nlk, irec, k, flag, mset);
-          }
-          k += 1;
-        }
-      }
-    }
+    apply_lookup(d, gdef, gids, &gcls, r, ll, nlk, li, 0, n, 0);
   }
   return r;
 }
