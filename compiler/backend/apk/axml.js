@@ -369,6 +369,18 @@ export function writeManifest(spec) {
     // phoneCall=8, location=16, connectedDevice=32, mediaCapture=128, microphone=256, camera=64.
     if (v.foregroundServiceType) attrs.push(A('foregroundServiceType', 0xffffffff, T_INT_DEC, v.foregroundServiceType));
     chunks.push(el(j('service'), attrs));
+    // A service can carry actions too, and for the platform-bound ones the action IS the handle: the
+    // system finds a CallScreeningService by android.telecom.CallScreeningService and by nothing else.
+    // Without the intent-filter the entry is a service nobody ever binds - silent, not broken-looking.
+    const sacts = v.actions || [];
+    if (sacts.length > 0) {
+      chunks.push(el(j('intent-filter'), []));
+      for (const a of sacts) {
+        chunks.push(el(j('action'), [A('name', j(a), T_STRING, j(a))]));
+        chunks.push(endEl(j('action')));
+      }
+      chunks.push(endEl(j('intent-filter')));
+    }
     chunks.push(endEl(j('service')));
   }
   chunks.push(endEl(j('application')));

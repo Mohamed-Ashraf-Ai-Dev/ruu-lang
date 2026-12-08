@@ -1,0 +1,88 @@
+// call-watch: the device proof for the wrapper's first class-typed callback.
+//
+// PhoneStateListener is a class, so the bridge's java.lang.reflect.Proxy path cannot reach it: a
+// proxy cannot extend a class. CallStateWatch subclasses it instead and posts one line into the
+// bridge's own 4096-event ring buffer, the same buffer a listener event travels in. This program
+// starts the watch, drains that buffer on its own loop, and prints what arrived, so a device run
+// can answer three questions with a log line each:
+//
+//   did onCallStateChanged fire at all  -> call-watch: event ... onCallStateChanged ...
+//   which states arrived                -> call-watch: state sringing (RINGING), once per distinct state
+//   did the number arrive               -> call-watch: read ... number=... (empty with READ_CALL_LOG
+//                                          refused, which the watch reply's numbers= also says)
+//
+// Every line goes out as it happens. A program that buffers its report leaves nothing behind when
+// it stops, and then "never started" and "hung at the watch" read the same.
+//
+//   build: ruu build examples/call-watch/main.ruu --backend=android --package=dev.ruu.callwatch --out=build
+import android;
+import androidapi;
+import channel;
+
+fn say(line: string) {
+  print(line);
+  io::flush();
+}
+
+// The event line's state token is s<name>, the word the wrapper's own stateName() chose:
+// sidle / sringing / soffhook, or a value this build does not know. The number token beside it is
+// s<number>, or n when the platform handed the app nothing.
+fn state_name(tok: string) -> string {
+  if tok == "sidle" { return "IDLE"; }
+  if tok == "sringing" { return "RINGING"; }
+  if tok == "soffhook" { return "OFFHOOK"; }
+  return "unknown";
+}
+
+fn main() {
+  say("call-watch: version 1");
+  say("call-watch: transport " + androidapi::transport());
+  match channel::call_watch(7) {
+    Ok(t) => { say("call-watch: watch ok " + t); }
+    Err(e) => { say("call-watch: watch FAIL " + core::error_code(e) + " " + core::error_message(e)); }
+  }
+  var seen_states: Vec<string> = Vec::new();
+  var events: int64 = 0;
+  var last_seq: int64 = -1;
+  let t0 = time::now_millis();
+  while time::now_millis() - t0 < 150000 {
+    match androidapi::next_event(200) {
+      Ok(e) => {
+        events += 1;
+        say("call-watch: event id=" + to_string(e.id) + " kind=" + e.kind + " text=" + e.text);
+        if e.kind == "listener" && string::starts_with(e.text, "onCallStateChanged ") {
+          let p = string::split(e.text, " ");
+          if p.len() >= 2 {
+            let st = p[1];
+            var had = false;
+            var i: uint64 = 0;
+            while i < seen_states.len() {
+              if seen_states[i] == st { had = true; }
+              i += 1;
+            }
+            if !had {
+              seen_states.push(st);
+              say("call-watch: state " + st + " (" + state_name(st) + ")");
+            }
+          }
+        }
+      }
+      Err(e) => { }
+    }
+    match channel::call_read() {
+      Ok(c) => {
+        if c.seq != last_seq {
+          last_seq = c.seq;
+          say("call-watch: read seq=" + to_string(c.seq) + " state=" + c.state + " number=" + c.number + " age_ms=" + to_string(c.age_ms));
+        }
+      }
+      Err(e) => { }
+    }
+  }
+  say("call-watch: done events=" + to_string(events) + " states=" + to_string(seen_states.len()));
+  match channel::call_stop() {
+    Ok(n) => { say("call-watch: stop delivered=" + to_string(n)); }
+    Err(e) => { say("call-watch: stop FAIL " + core::error_code(e)); }
+  }
+  say("call-watch: end");
+}

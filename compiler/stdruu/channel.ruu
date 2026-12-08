@@ -1892,3 +1892,102 @@ pub fn widget_state() -> Result<int64> {
     }
   }
 }
+
+// ---- 10. call state, and who is calling ----
+//
+// The one capability in the language whose callback type is a class: PhoneStateListener is not an
+// interface, so no java.lang.reflect.Proxy can stand in for it, and the bridge's watch/proxy path
+// cannot reach it. The wrapper subclasses it (CallStateWatch.java) and every change posts one line
+// into the same bounded event buffer a proxied listener writes to, so the program reads it with the
+// call it already uses and nothing about the execution model changes:
+//
+//   match channel::call_watch(7) { ... }              // events are tagged 7
+//   match androidapi::next_event(2000) {
+//     Ok(e) => {
+//       if androidapi::event_method(e) == "onCallStateChanged" {
+//         let a = androidapi::event_args(e);           // [state, number]
+//         // a[0] is "ringing", "offhook", "idle" or "unknown"; a[1] is the number or null
+//       }
+//     }
+//     Err(e) => { }
+//   }
+//
+// Permissions, and they are two different facts. READ_PHONE_STATE is what makes the callback fire
+// at all. READ_CALL_LOG is what puts the calling number in it: without that permission the platform
+// passes an empty string, which arrives here as null (in an event) and as "" (in call_read), never
+// as a number nobody said. call_watch answers numbers=0|1 so a program knows which of the two it
+// has before a call happens, instead of finding out during one.
+//
+// The watch survives the app losing the foreground on purpose: an incoming call puts the dialer in
+// front, so a watch that stopped on pause would never see the event it exists for.
+
+pub struct Call { pub state: string, pub number: string, pub seq: int64, pub age_ms: int64 }
+
+// Starts the watch. Ok("watching <state> numbers=<0|1>") names the state now and whether the
+// calling number will be delivered. Err carries channel::call with perm_denied,
+// no_telephony_service or bad_payload. id tags every event this watch posts, the same way
+// androidapi::watch tags a proxied listener, so a program with more than one producer can tell
+// them apart.
+pub fn call_watch(id: int64) -> Result<string> {
+  match call("call", "watch " + to_string(id), 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if string::starts_with(t, "watching ") { return core::ok(t); }
+      return core::err("channel::protocol", "unexpected call reply: " + t);
+    }
+  }
+}
+
+// The newest state, as the platform reported it. Err("channel::call", "no_call") before the first
+// callback arrives - never a made-up "idle", which would be a fact this program does not have.
+// number is "" when the platform gave none, which is what an app without READ_CALL_LOG always sees.
+pub fn call_read() -> Result<Call> {
+  match call("call", "read", 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      let f = string::split(t, " ");
+      if f.len() < 4 { return core::err("channel::protocol", "unexpected call reply: " + t); }
+      var seq: int64 = 0;
+      var age: int64 = 0;
+      match string::parse_int(f[2]) { Ok(v) => { seq = v; } Err(e) => { } }
+      match string::parse_int(f[3]) { Ok(v) => { age = v; } Err(e) => { } }
+      var num = "";
+      if f[1] != "-" { num = unesc(f[1]); }
+      return core::ok(Call { state: f[0], number: num, seq: seq, age_ms: age });
+    }
+  }
+}
+
+// The policy the call screening service applies to every call: "allow" or "block", then numbers to
+// block whatever the default says, space separated. Answers what the service will do -
+// "screening default=allow blocked=1" - or the wrapper's refusal word (bad_policy, bad_number),
+// which leaves the previous policy in force.
+//
+// This is set before a call, not during one: the platform holds a call open until the service
+// answers, and a program's loop is not running inside that window. The decision is the policy, and
+// each screened call arrives afterwards as one event tagged with id, method onScreenCall, args
+// [number, allow|block] - the same drain a program already uses for the call watch.
+pub fn call_screen(policy: string) -> Result<string> {
+  match call("call_screen", policy, 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if string::starts_with(t, "screening ") { return core::ok(t); }
+      return core::err("channel::protocol", "unexpected call_screen reply: " + t);
+    }
+  }
+}
+
+// Stops the watch and answers how many callbacks it delivered. Stopping a watch that was never
+// started is not an error: it answers 0.
+pub fn call_stop() -> Result<int64> {
+  match call("call", "stop", 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      let f = string::split(t, " ");
+      if f.len() >= 2 && f[0] == "stopped" {
+        match string::parse_int(f[1]) { Ok(v) => { return core::ok(v); } Err(e) => { } }
+      }
+      return core::err("channel::protocol", "unexpected call reply: " + t);
+    }
+  }
+}
