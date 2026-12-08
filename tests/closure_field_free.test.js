@@ -52,6 +52,18 @@ test('a function field frees its environment through the field walk', () => {
   assert.match(after, /call void @ruu_rt_free\(ptr/);
 });
 
+test('a closure stored in a struct literal is recorded as escaping', () => {
+  // The escape analysis knows the tail and return positions. A struct literal field is the third way
+  // out of the frame, and without it the closure is recorded as neither escaping nor frame-owned, so
+  // the environment is freed with no cell count and the captured Vec's header and buffer leak. The
+  // flags word is bit 0 is-closure, bit 1 owns-cells, count above: one captured Vec gives 7.
+  const { ll, out, run } = build(HELD);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(out.trim(), 'r=100');
+  assert.match(ll, /store i64 7, ptr/);
+  assert.match(ll, /@\.clokinds\.\d+ = private unnamed_addr constant \[1 x i64\] \[i64 1\]/);
+});
+
 test('a struct returned by value does not free the field it carries', () => {
   const { ll, out, run } = build(`
 struct Holder { f: fn() -> uint64 }
