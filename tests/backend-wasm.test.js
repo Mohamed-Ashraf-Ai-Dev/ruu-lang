@@ -114,7 +114,9 @@ test('--target=html: one self-contained page whose shim runs the embedded wasm (
   const script = /<script>([\s\S]*)<\/script>/.exec(html)[1];
   const els = {};
   const mk = (id) => (els[id] ??= { id, value: '', textContent: '', disabled: false, className: '', children: [], appendChild(c) { this.children.push(c); }, set _t(v) {}, addEventListener(ev, fn) { this.onclick = fn; } });
-  const doc = { getElementById: mk, createElement: () => ({ className: '', textContent: '' }), createTextNode: (t) => ({ className: '', textContent: t }) };
+  // The page reports readiness on document.body.dataset, so the stub document needs a body with a
+  // dataset. Without one the shim throws on its first statement and the run never appends anything.
+  const doc = { body: { dataset: {} }, getElementById: mk, createElement: () => ({ className: '', textContent: '' }), createTextNode: (t) => ({ className: '', textContent: t }) };
   const ctx = vm.createContext({ document: doc, atob: (s) => Buffer.from(s, 'base64').toString('latin1'), TextEncoder, TextDecoder, WebAssembly, crypto: globalThis.crypto, performance, console });
   vm.runInContext(script, ctx);
   for (const id of ['out', 'status', 'run', 'args', 'input']) mk(id);
@@ -123,14 +125,20 @@ test('--target=html: one self-contained page whose shim runs the embedded wasm (
     els.input.value = 'hello';
     els.args.value = '';
     els.run.onclick();
+    // The marker is cleared before the first await, so this reads the page's own in-flight state.
+    const readyWhileStarting = doc.body.dataset.ready;
     for (let i = 0; i < 200 && els.run.disabled; i++) await new Promise((r) => setTimeout(r, 25));
-    return { out: els.out.children.map((c) => (c.className === 'err' ? '[e]' : '') + c.textContent).join(''), status: els.status.textContent };
+    return { out: els.out.children.map((c) => (c.className === 'err' ? '[e]' : '') + c.textContent).join(''), status: els.status.textContent, readyWhileStarting, ready: doc.body.dataset.ready };
   };
   const r1 = await runClick();
   const r2 = await runClick();
   assert.ok(r1.out.startsWith('got:hello\n[e]oops[e]\n[e]'), r1.out);
   assert.match(r1.out.replaceAll('[e]', ''), /runtime error \[divzero\] division by zero/);
   assert.equal(r1.status, 'exit code 1');
+  // The page's readiness contract, checked rather than tolerated: cleared while the run is in
+  // flight and set once the program has run and its page is in the document.
+  assert.equal(r1.readyWhileStarting, undefined, 'the ready marker is cleared while the run is in flight');
+  assert.equal(r1.ready, '1', 'the page reports when the app has run');
   assert.deepEqual(r2, r1);
   // The llvm-only targets stay with the llvm backend.
   assert.throws(() => wasm.emit(optimized, { target: 'x86_64-windows' }), /belongs to --backend=llvm/);

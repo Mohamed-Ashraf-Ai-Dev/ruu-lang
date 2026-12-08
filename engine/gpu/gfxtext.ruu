@@ -36,10 +36,22 @@ pub fn unload() { HAVE = false; }
 
 pub fn loaded() -> bool { return HAVE; }
 
-// Draw text with the top left at (x, y), the same arguments gfx::draw_text takes. With a face loaded
-// and a right-to-left string, this is the shaper at 7 * scale pixels per em, right-anchored on the
-// same box and sitting on the baseline the bitmap cell uses; with no face, or an LTR string, it is
-// gfx::draw_text and nothing else.
+// Draw text at (x, y), the same arguments gfx::draw_text takes. x is the LEFT edge of the line's box
+// and y is the top of the cell, for every direction: loading a face must never move the line, which
+// is the whole reason this module is a drop-in for gfx::draw_text. So a shaped right-to-left line
+// occupies [x, x + w], where w is the width shape::measure_rtl returns, at 7 * scale pixels per em
+// on the baseline the bitmap cell uses.
+//
+// draw_rtl is right-anchored; text() is not. A caller that wants a right-to-left line aligned to a
+// box's right edge calls shapedraw::draw_rtl with that edge in 1/256 px, or measures the line with
+// shape::measure_rtl and subtracts the width from the edge it wants - the width cache makes that
+// measure cheap.
+//
+// This comment used to say "top left at (x, y) ... right-anchored on the same box", and neither half
+// was true of the shaped path: there is no box in the signature, and the two paths never shared one
+// either - gfx::text_width is (6 * char_len - 1) * scale, 689 px for a nine-character line at scale
+// 13, against a shaped width of 328 px for the same line. Two readers drew opposite conclusions from
+// it in one night.
 pub fn text(c: &mut gfx::Canvas, s: string, x: int32, y: int32, scale: int32, color: uint32) {
   if HAVE == false || bidi::is_rtl(s) == false {
     gfx::draw_text(c, s, x, y, scale, color);
@@ -49,8 +61,8 @@ pub fn text(c: &mut gfx::Canvas, s: string, x: int32, y: int32, scale: int32, co
   // A local copy of the face: a borrow of a module-level global is refused by the language (E0703),
   // and the copy is the struct's own bytes handle plus its table offsets, not the font.
   let f = FACE;
-  let w = shape::measure_rtl(&f, s, px);
-  let x_right = ((x as int64) + w) * 256;
+  let w = shape::measure_rtl(&f, s, px);   // fixed point, 1/256 px - not pixels
+  let x_right = (x as int64) * 256 + w;
   let y_base = ((y as int64) + ttf::ascent_px(&f, px)) * 256;
   shapedraw::draw_rtl(c, &f, s, x_right, y_base, px, color);
 }
