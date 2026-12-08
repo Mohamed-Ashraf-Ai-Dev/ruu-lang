@@ -328,6 +328,7 @@ pub struct Buf {
   pub m: Vec<int64>,   // per-glyph feature masks
   pub lid: Vec<int64>, // ligature id the glyph belongs to, 0 when none (HarfBuzz's lig_id)
   pub lc: Vec<int64>,  // ligature component index within that ligature, 0 for the ligature itself
+  pub nc: Vec<int64>,  // components the glyph stands for: 1 for a plain glyph, more for a ligature
 }
 
 // Ligature ids only have to be distinct within one shaping buffer, so one counter serves: the
@@ -339,9 +340,10 @@ var LIG_ID: int64 = 0;
 pub fn buf_new(gl: Vec<int64>, masks: Vec<int64>) -> Buf {
   var lid: Vec<int64> = Vec::new();
   var lc: Vec<int64> = Vec::new();
+  var nc: Vec<int64> = Vec::new();
   var i: int64 = 0;
-  while i < gl.len() as int64 { lid.push(0); lc.push(0); i += 1; }
-  return Buf { g: gl, m: masks, lid: lid, lc: lc };
+  while i < gl.len() as int64 { lid.push(0); lc.push(0); nc.push(1); i += 1; }
+  return Buf { g: gl, m: masks, lid: lid, lc: lc, nc: nc };
 }
 
 fn buf_del(b: &mut Buf, at: int64) {
@@ -351,9 +353,10 @@ fn buf_del(b: &mut Buf, at: int64) {
     b.m[i as uint64] = b.m[(i + 1) as uint64];
     b.lid[i as uint64] = b.lid[(i + 1) as uint64];
     b.lc[i as uint64] = b.lc[(i + 1) as uint64];
+    b.nc[i as uint64] = b.nc[(i + 1) as uint64];
     i += 1;
   }
-  b.g.pop(); b.m.pop(); b.lid.pop(); b.lc.pop();
+  b.g.pop(); b.m.pop(); b.lid.pop(); b.lc.pop(); b.nc.pop();
 }
 
 fn buf_replace_seq(b: &mut Buf, at: int64, seq: Vec<int64>) {
@@ -361,15 +364,16 @@ fn buf_replace_seq(b: &mut Buf, at: int64, seq: Vec<int64>) {
   var ng: Vec<int64> = Vec::new();
   var nm: Vec<int64> = Vec::new();
   var nl: Vec<int64> = Vec::new();
-  var nc: Vec<int64> = Vec::new();
+  var ncl: Vec<int64> = Vec::new();
+  var ncc: Vec<int64> = Vec::new();
   var i: int64 = 0;
-  while i < at { ng.push(b.g[i as uint64]); nm.push(b.m[i as uint64]); nl.push(b.lid[i as uint64]); nc.push(b.lc[i as uint64]); i += 1; }
+  while i < at { ng.push(b.g[i as uint64]); nm.push(b.m[i as uint64]); nl.push(b.lid[i as uint64]); ncl.push(b.lc[i as uint64]); ncc.push(b.nc[i as uint64]); i += 1; }
   let mask = b.m[at as uint64];
   i = 0;
-  while i < seq.len() as int64 { ng.push(seq[i as uint64]); nm.push(mask); nl.push(0); nc.push(0); i += 1; }
+  while i < seq.len() as int64 { ng.push(seq[i as uint64]); nm.push(mask); nl.push(0); ncl.push(0); ncc.push(1); i += 1; }
   i = at + 1;
-  while i < b.g.len() as int64 { ng.push(b.g[i as uint64]); nm.push(b.m[i as uint64]); nl.push(b.lid[i as uint64]); nc.push(b.lc[i as uint64]); i += 1; }
-  b.g = ng; b.m = nm; b.lid = nl; b.lc = nc;
+  while i < b.g.len() as int64 { ng.push(b.g[i as uint64]); nm.push(b.m[i as uint64]); nl.push(b.lid[i as uint64]); ncl.push(b.lc[i as uint64]); ncc.push(b.nc[i as uint64]); i += 1; }
+  b.g = ng; b.m = nm; b.lid = nl; b.lc = ncl; b.nc = ncc;
 }
 
 // ---- Ignore rules (GDEF glyph class + lookup flags + mark filtering set) ----
@@ -491,19 +495,47 @@ fn apply_sub(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, t: int64, st: i
         // components are removed, so the ids travel with the glyphs through the delete.
         LIG_ID += 1;
         let nlid = LIG_ID;
+        // The component arithmetic is HarfBuzz's, because a component can itself be a ligature: a
+        // mark that was component 1 of an inner ligature becomes the component of the outer
+        // ligature that contains that inner one, and marks that follow the last component have to
+        // be walked forward and re-stamped too. components_so_far counts the components seen so
+        // far, so a component that stands for three glyphs shifts everything after it.
+        var csf = b.nc[i as uint64];
+        var last_nc = b.nc[i as uint64];
+        var last_lid = b.lid[i as uint64];
         var c: int64 = 1;
         while c < idx.len() as int64 {
           var p = idx[(c - 1) as uint64] + 1;
           while p < idx[c as uint64] {
+            var tc = b.lc[p as uint64];
+            if tc == 0 { tc = last_nc; }
+            if tc > last_nc { tc = last_nc; }
             b.lid[p as uint64] = nlid;
-            b.lc[p as uint64] = c;
+            b.lc[p as uint64] = csf - last_nc + tc;
             p += 1;
           }
+          last_lid = b.lid[idx[c as uint64] as uint64];
+          last_nc = b.nc[idx[c as uint64] as uint64];
+          csf += last_nc;
           c += 1;
         }
         b.g[i as uint64] = u16(data, lig);
         b.lid[i as uint64] = nlid;
         b.lc[i as uint64] = 0;
+        b.nc[i as uint64] = csf;
+        // Marks that follow the last component and belonged to it move into this ligature.
+        if last_lid != 0 {
+          var p2 = idx[(idx.len() as int64 - 1) as uint64] + 1;
+          while p2 < b.g.len() as int64 {
+            if b.lid[p2 as uint64] != last_lid { break; }
+            var tc2 = b.lc[p2 as uint64];
+            if tc2 == 0 { break; }
+            if tc2 > last_nc { tc2 = last_nc; }
+            b.lid[p2 as uint64] = nlid;
+            b.lc[p2 as uint64] = csf - last_nc + tc2;
+            p2 += 1;
+          }
+        }
         var d = idx.len() as int64 - 1;
         while d >= 1 { buf_del(b, idx[d as uint64]); d -= 1; }
         return true;
