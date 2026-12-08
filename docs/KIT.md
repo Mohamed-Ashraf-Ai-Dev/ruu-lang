@@ -223,8 +223,9 @@ surface size until the surface is up). The host tests use the fixtures in `tests
 `ttf::gpos_apply` / `ttf::gpos_place`. It selects `curs`, `kern`, `mark`, and `mkmk`
 features from the Arabic default language system (then DFLT, then all feature
 records if neither script exists). Supported lookups are SinglePos, PairPos,
-CursivePos, MarkBasePos, MarkMarkPos, ChainContextPos format 3, and extensions
-of these. ChainContextPos formats 1 and 2 are not implemented.
+CursivePos, MarkBasePos, MarkLigPos, MarkMarkPos, ChainContextPos in all three
+of its formats, and extensions of these. A chained-context rule runs the
+SinglePos and PairPos lookups it names.
 
 A font without GPOS gets native hmtx advances only, with no GPOS positioning.
 There is no generated-table positioning fallback. The old `mark_data.ruu` and
