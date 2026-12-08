@@ -69,6 +69,10 @@
 // cycles 3,810 ms, vector at one entry - against 46.8 s and a thousand entries for the same thousand
 // cycles before the fix. On the llvm backend the same unbounded vector turns into memory rather than
 // time, about 2 kB times the cycle count squared, and that measurement is with the compiler lane.
+// Two mutations hold (be) up. Not reusing a dead slot (`if !w.joints[i].alive` -> `if false`, sha256
+// 6b93262e... -> a03b82e9...) leaves the vector at 1,001 entries after a thousand cycles. Dropping the
+// alive check from set_joint_break (ea3a2286... -> a18600bc...) lets a handle whose slot was removed but
+// not yet reused write a threshold to a dead joint and report success.
 //
 // A joint can be soft instead of rigid: `add_spring_joint` and `set_joint_soft` give it a frequency in
 // hertz and a damping ratio, and the velocity pass then solves a gamma/bias soft constraint while the
