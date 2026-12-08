@@ -1,0 +1,146 @@
+name: android-perf
+
+# The frame-budget run: cold start to first frame, the frame distribution while a list scrolls, and
+# the time to rebuild the list after a filter change, all on the emulator with the method written
+# down in docs/FRAME-BUDGET.md.
+#
+# This is its own workflow on purpose. The android-emulator workflow is the correctness gate and it
+# runs nightly; a timing run needs a quiet machine and a fixed surface, and its numbers are only
+# comparable against another run of this workflow on the same image. It never gates a merge.
+#
+# What it is not: a phone. SwiftShader software-rasterises the surface, so the composite step is
+# the emulator's cost, not the app's. The run therefore reports the app's own share (main entry to
+# first swap, and the paint path per phase) next to the platform total, and the verdict is on the
+# app's share against the panel's frame interval, which it reads off the device.
+#
+# Artifacts: android-perf (perf.txt, framestats.txt, gfxinfo.txt, logcat-perf.txt, install.txt,
+# launch.txt, the three cold-run logcats, and a screenshot of the list).
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_level:
+        description: Android API level of the system image.
+        default: "30"
+      system_image:
+        description: >-
+          System image to run on. google_apis ships the ARM translation layer; google_atd does not,
+          so it proves the x86_64 library as well as the frame numbers.
+        type: choice
+        options:
+          - google_apis
+          - google_atd
+        default: google_apis
+
+permissions:
+  contents: read
+
+concurrency:
+  group: emu-perf-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ZIG_VERSION: 0.17.1
+  NDK_VERSION: r27c
+  ZIG_URL: https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+  NDK_URL: https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+
+jobs:
+  frame-budget:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - uses: ./.github/actions/android-toolchain
+
+      - name: Cache the debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.ruu/keystore
+          key: ruu-debug-keystore-v1
+
+      - name: Build the perf APK
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          # --cap=env: the app reads PERF_FRAMES and friends from the environment so a short run can
+          # validate the instrument; the wrapper sets the environment the app sees.
+          node bin/ruu.js build android examples/android-perf/main.ruu \
+            --package=dev.ruu.perf --name="Ruu Perf" --version-code=1 --cap=env --out=out
+          ls -l out
+          sha256sum out/*.apk
+
+      # A run whose APK has no x86_64 library measures the ARM translation layer, not the app.
+      - name: Assert the APK carries an x86_64 library
+        run: |
+          set -euo pipefail
+          apk=$(ls out/*.apk | head -1)
+          machine=$(unzip -p "$apk" lib/x86_64/libprogram.so 2>/dev/null | od -An -tx1 -N20 | tr -d ' \n' | cut -c37-40)
+          if [ "$machine" != "3e00" ]; then
+            echo "::error::$apk lib/x86_64/libprogram.so reads machine '$machine', expected 3e00 (EM_X86_64); the frame numbers would come from translation, not from this code" >&2
+            exit 1
+          fi
+          echo "$apk: lib/x86_64/libprogram.so is machine 3e00 (ok)"
+
+      - name: Create the AVD
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)"
+          AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
+          IMAGE="system-images;android-${{ inputs.api_level || '30' }};${{ inputs.system_image || 'google_apis' }};x86_64"
+          echo "system image: $IMAGE"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "emulator" "$IMAGE" >/tmp/sdkmanager.log 2>&1
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$AVDMANAGER" create avd -n test -k "$IMAGE" --device pixel_5 --path "$ANDROID_AVD_HOME/test.avd" --force
+          EMULATOR="$ANDROID_HOME/emulator/emulator"
+          [ -x "$EMULATOR" ] || EMULATOR="$(command -v emulator || true)"
+          if ! "$EMULATOR" -list-avds 2>/dev/null | grep -qx test; then
+            echo "::error::avdmanager did not create the AVD test, so the emulator has nothing to boot" >&2
+            exit 1
+          fi
+
+      - name: Boot the emulator
+        env:
+          # The same software-rasterised surface the correctness run uses, so a number from here is
+          # comparable with a number from there. No snapshot: a restored snapshot's system server
+          # dies at install, and a cold boot is the only boot that has ever installed cleanly.
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+        run: |
+          bash .github/ci/emu-boot.sh
+
+      - name: Run the frame-budget harness
+        run: |
+          set -uo pipefail
+          SHOTS=shots bash tools/emu-perf.sh "$(ls out/*.apk | head -1)"
+
+      - name: Screenshot the list
+        if: always()
+        run: |
+          set -uo pipefail
+          mkdir -p shots
+          adb exec-out screencap -p > shots/perf.png 2>/dev/null || true
+          ls -l shots
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-perf
+          path: |
+            shots
+            /tmp/emulator.log
+          if-no-files-found: warn
