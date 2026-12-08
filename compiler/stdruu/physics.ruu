@@ -532,31 +532,7 @@ pub fn ground_body(w: &World, cx: float64, cy: float64, r: float64, reach: float
 // ground_body named, which is the one line a game would otherwise write twice with different signs.
 pub fn move_platform(w: &mut World, id: int64, dx: float64, dy: float64) -> bool {
   if !valid(w, id) || !fin(dx) || !fin(dy) { return false; }
-  let ok = set_position(w, id, w.bodies[id as uint64].x + dx, w.bodies[id as uint64].y + dy);
-  if !ok { return false; }
-  // A crate resting on the platform is asleep long before the platform moves, and a sleeping body is
-  // not integrated, so it is left hanging while the platform slides out from under it: measured on js,
-  // a crate on a lift that rose to y -65 stayed at -18.49, asleep, with no contact pair at all. Wake
-  // everything whose box overlaps the platform's, half a unit of margin so a body resting exactly on
-  // the face is included, and let the next step re-solve the contact. That holds to 30 units/s of
-  // platform speed; at 60 the body is lost the other way, because a teleported platform's penetration
-  // is resolved by position correction and the body is pushed out of the wrong face. The speed limit
-  // is stated in docs/GAME_PHYSICS.md.
-  let minx = w.bodies[id as uint64].min_x - 0.5;
-  let maxx = w.bodies[id as uint64].max_x + 0.5;
-  let miny = w.bodies[id as uint64].min_y - 0.5;
-  let maxy = w.bodies[id as uint64].max_y + 0.5;
-  var i: int64 = 0;
-  let nb = w.bodies.len() as int64;
-  while i < nb {
-    if i != id && w.bodies[i as uint64].alive && w.bodies[i as uint64].sleeping &&
-       w.bodies[i as uint64].min_x <= maxx && w.bodies[i as uint64].max_x >= minx &&
-       w.bodies[i as uint64].min_y <= maxy && w.bodies[i as uint64].max_y >= miny {
-      wake(w, i);
-    }
-    i += 1;
-  }
-  return true;
+  return set_position(w, id, w.bodies[id as uint64].x + dx, w.bodies[id as uint64].y + dy);
 }
 
 pub fn set_one_way(w: &mut World, id: int64, on: bool) {
