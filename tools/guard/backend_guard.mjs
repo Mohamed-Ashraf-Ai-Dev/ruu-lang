@@ -70,10 +70,16 @@ for (let i = 0; i < picked.length; i += batch) {
     cwd: ROOT, encoding: 'utf8', env: process.env, maxBuffer: 64 * 1024 * 1024,
   });
   const text = `${r.stdout}${r.stderr}`;
-  const counts = text.split('\n').filter((l) => /^# (tests|pass|fail) /.test(l)).join('  ');
+  const counts = text.split('\n').filter((l) => /^# (tests|pass|fail|skipped) /.test(l)).join('  ');
   const red = text.split('\n').filter((l) => l.startsWith('not ok')).map((l) => l.trim());
+  // A skipped test prints as `ok N - <name> # SKIP <reason>`: it is an ok line, so without this the
+  // batch shows a pass count below its test count and nothing says which test did not run. The name
+  // is the part worth printing - a count says something did not run, a name says what - so a suite
+  // that silently stopped running shows up here as a name rather than as arithmetic nobody checks.
+  const skipped = text.split('\n').filter((l) => /^ok \d+ - .* # SKIP/.test(l)).map((l) => l.trim());
   console.log(`batch ${i / batch + 1}: ${slice.length} files  ${counts}`);
   for (const line of red) console.log(`  ${line}`);
+  for (const line of skipped) console.log(`  skipped: ${line}`);
   if (r.status !== 0) failed += 1;
 }
 console.log(failed ? `# guard FAILED in ${failed} batch(es)` : '# guard passed');
