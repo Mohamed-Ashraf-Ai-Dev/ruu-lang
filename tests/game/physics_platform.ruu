@@ -4,7 +4,7 @@
 // walking across a seam between two floor pieces stays grounded on every frame, a single frame whose
 // move is longer than the wall is thick stops at the wall instead of tunnelling through it, and a
 // diagonal run into a corner slides along both faces and prints where it ends up.
-// Measured on the release tree (v1.0.1, a3e278b): 7 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
+// Measured on the release tree (v1.0.1, a3e278b): 8 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
 // interpreter, js, llvm and wasm.
 import physics;
 
@@ -240,6 +240,54 @@ fn main() {
     " cast body " + to_string(cast_blocked.body) + " and " + to_string(cast_solid.body) + " fraction " + to_string(cast_solid.fraction));
   if !(blocked.hits == 1 && near(blocked.x, 3.9999, 1.0e-3) && through.hits == 0 && near(through.x, 10.0, 1.0e-12) &&
       cast_blocked.body == gate && near(cast_blocked.x, 3.9999, 1.0e-3) && cast_solid.fraction > 1.0) { fails += 1; }
+
+  // (h) A level from a grid: 8 columns by 4 rows of 10-unit tiles, a ceiling, two walls, a two-tile
+  // platform in the middle and a floor. There are 22 solid cells - 8 + 2 + 4 + 8 - and adjacent ones
+  // in a row become one box, so they are 7 bodies. The middle run is one box at (40, 25) spanning
+  // x 30..50 and y 20..30. Every solid cell is then point-queried, because a builder that loses a
+  // cell inside a run still produces the right body count and the right run count.
+  var cells: Vec<int32> = Vec::new();
+  var row: [int32; 8] = [1, 1, 1, 1, 1, 1, 1, 1];
+  var k: int64 = 0;
+  while k < 8 { cells.push(row[k as uint64]); k += 1; }
+  row = [1, 0, 0, 0, 0, 0, 0, 1];
+  k = 0;
+  while k < 8 { cells.push(row[k as uint64]); k += 1; }
+  row = [1, 0, 0, 1, 1, 0, 0, 1];
+  k = 0;
+  while k < 8 { cells.push(row[k as uint64]); k += 1; }
+  row = [1, 1, 1, 1, 1, 1, 1, 1];
+  k = 0;
+  while k < 8 { cells.push(row[k as uint64]); k += 1; }
+  var w8 = physics::new(0.0, 0.0);
+  let ids = physics::add_tiles(&mut w8, &cells, 8, 10.0, 0.0, 0.0);
+  let mid = physics::overlaps_point(&w8, 40.0, 25.0) ?? -1;
+  let above = physics::overlaps_point(&w8, 40.0, 19.9) ?? -1;
+  let left_of = physics::overlaps_point(&w8, 29.9, 25.0) ?? -1;
+  let floor_pt = physics::overlaps_point(&w8, 5.0, 35.0) ?? -1;
+  var solid_cells: int64 = 0;
+  var uncovered: int64 = 0;
+  var rr: int64 = 0;
+  while rr < 4 {
+    var cc: int64 = 0;
+    while cc < 8 {
+      if cells[(rr * 8 + cc) as uint64] != 0 {
+        solid_cells += 1;
+        let hit = physics::overlaps_point(&w8, (cc as float64) * 10.0 + 5.0, (rr as float64) * 10.0 + 5.0) ?? -1;
+        if hit < 0 { uncovered += 1; }
+      }
+      cc += 1;
+    }
+    rr += 1;
+  }
+  print((if ids.len() == 7 && physics::count(&w8) == 7 && solid_cells == 22 && uncovered == 0 && ids[4] == mid && near(physics::x(&w8, ids[4]), 40.0, 1.0e-12) &&
+      near(physics::y(&w8, ids[4]), 25.0, 1.0e-12) && above == -1 && left_of == -1 && floor_pt == ids[6] { "PASS " } else { "FAIL " }) +
+    "a grid becomes one body per run runs " + to_string(ids.len()) + " solids " + to_string(physics::count(&w8)) +
+    " middle " + to_string(mid) + " at " + to_string(physics::x(&w8, ids[4])) + "," + to_string(physics::y(&w8, ids[4])) +
+    " above " + to_string(above) + " left " + to_string(left_of) + " floor " + to_string(floor_pt) +
+    " solid cells " + to_string(solid_cells) + " uncovered " + to_string(uncovered));
+  if !(ids.len() == 7 && physics::count(&w8) == 7 && solid_cells == 22 && uncovered == 0 && ids[4] == mid && near(physics::x(&w8, ids[4]), 40.0, 1.0e-12) &&
+      near(physics::y(&w8, ids[4]), 25.0, 1.0e-12) && above == -1 && left_of == -1 && floor_pt == ids[6]) { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }

@@ -419,6 +419,8 @@ fn push_body(w: &mut World, s: Shape, x: float64, y: float64, angle: float64, ma
   return id;
 }
 
+// A circle at (x, y), which is its centre, with radius r - the radius, not the diameter: a circle of
+// r 0.5 reaches 0.5 from its centre in every direction.
 pub fn add_circle(w: &mut World, x: float64, y: float64, r: float64, mass: float64) -> int64 {
   if !in_range(x) || !in_range(y) { return -1; }
   if !fin(r) || !(r > 0.0) || r > MAXP { return -1; }
@@ -426,10 +428,16 @@ pub fn add_circle(w: &mut World, x: float64, y: float64, r: float64, mass: float
   return push_body(w, circle_shape(r), x, y, 0.0, mass, false);
 }
 
+// A box centred on (x, y). width and height are FULL extents, not half: a box of 2 x 10 spans 1 unit
+// either side of x and 5 units either side of y, so a 2 x 10 box at (10, 0) covers x 9..11 and
+// y -5..5. Every add_* function that takes a size takes it the same way, and a raycast at that box
+// from the left reports its face at x 9.
 pub fn add_box(w: &mut World, x: float64, y: float64, width: float64, height: float64, mass: float64) -> int64 {
   return add_box_rot(w, x, y, width, height, 0.0, mass);
 }
 
+// The same box, rotated by angle radians about its centre. width and height are full extents here
+// too, and angle grows clockwise on a screen whose y grows downward.
 pub fn add_box_rot(w: &mut World, x: float64, y: float64, width: float64, height: float64, angle: float64, mass: float64) -> int64 {
   if !in_range(x) || !in_range(y) { return -1; }
   if !fin(width) || !(width > 0.0) || width > MAXP { return -1; }
@@ -481,6 +489,8 @@ pub fn add_static_circle(w: &mut World, x: float64, y: float64, r: float64) -> i
   return add_circle(w, x, y, r, 0.0);
 }
 
+// A static box: centred on (x, y), with full extents for width and height. This is the call a level
+// is built from, so it is worth saying twice: a 2 x 10 box at (10, 0) covers x 9..11 and y -5..5.
 pub fn add_static_box(w: &mut World, x: float64, y: float64, width: float64, height: float64) -> int64 {
   return add_box(w, x, y, width, height, 0.0);
 }
@@ -3630,4 +3640,40 @@ fn has_id(v: &Vec<int64>, id: int64) -> bool {
     i += 1;
   }
   return false;
+}
+
+// A level from a grid. cells is row-major and cols wide; a non-zero cell is a solid tile and zero is
+// empty. Tiles are `tile` units square, the grid's top-left cell's top-left corner is (x0, y0), and
+// y grows downward like everything else here, so row 0 is the top.
+//
+// Adjacent solid cells in a row become one box, not one box each: a 40-wide floor row is a single
+// body, which is the difference between a room of 920 bodies and a room of a few dozen. The run is
+// one full-extents box, so its centre is the middle of the run and its width is the run length times
+// the tile size. Ids come back in row-major order, one per run, so a game can name the ones it cares
+// about (a door, a one-way platform) by the row it drew them in.
+pub fn add_tiles(w: &mut World, cells: &Vec<int32>, cols: int64, tile: float64, x0: float64, y0: float64) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  if cols <= 0 || !fin(tile) || !(tile > 0.0) || !fin(x0) || !fin(y0) { return out; }
+  let n = cells.len() as int64;
+  let rows = n / cols;
+  var r: int64 = 0;
+  while r < rows {
+    var c: int64 = 0;
+    while c < cols {
+      if cells[(r * cols + c) as uint64] != 0 {
+        var e = c + 1;
+        while e < cols && cells[(r * cols + e) as uint64] != 0 { e += 1; }
+        let run_w = (e - c) as float64 * tile;
+        let cx = x0 + (c as float64) * tile + run_w * 0.5;
+        let cy = y0 + (r as float64) * tile + tile * 0.5;
+        let id = add_static_box(w, cx, cy, run_w, tile);
+        if id >= 0 { out.push(id); }
+        c = e;
+      } else {
+        c += 1;
+      }
+    }
+    r += 1;
+  }
+  return out;
 }
