@@ -531,7 +531,9 @@ menu_stage() {
   # an APK built with --report-gate, so say so plainly instead of reporting a missing button.
   local gapk
   gapk=$(apk_for "$pkg" || true)
-  if [ -n "$gapk" ] && ! unzip -Z1 "$gapk" 2>/dev/null | grep -qx 'assets/ruu_gate'; then
+  # The listing is read into a variable first. `grep -q` exits on its first match and the unzip
+  # feeding it takes the SIGPIPE, which under pipefail turns a present asset into a missing one.
+  if [ -n "$gapk" ] && ! { _pf=$(unzip -Z1 "$gapk" 2>/dev/null || true); grep -qx 'assets/ruu_gate' <<<"$_pf"; }; then
     echo "::error::menu: $gapk was built without --report-gate, so it opens into the program and has no gate to check: add --report-gate to the build of $pkg" | tee -a "$SHOTS/taps.txt"
     FAILED=1
     return 1
