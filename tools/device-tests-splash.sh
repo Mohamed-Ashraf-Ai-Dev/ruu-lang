@@ -18,9 +18,18 @@
 #   are about the wrapper's own log lines, in order, rather than about a screenshot taken at the
 #   right moment by luck:
 #     splash: window background #<argb> (the splash colour, not black)
-#     splash: painted #<argb> on the surface before the program started
-#   The first is the root view's background, the second is the SurfaceView, which punches through the
-#   root: both have to be the splash colour, and the paint has to happen before the program runs.
+#     splash: launch cover up #<argb> over the surface before the program started
+#   The first is the root view's background, the second is the view that covers the SurfaceView,
+#   which punches a hole through the root: both have to be the splash colour, and the cover has to be
+#   up before the program runs.
+#
+#   The cover is a view, not a paint on the surface, and the last two assertions are why. Painting
+#   the surface meant SurfaceHolder.lockCanvas, which connects that Surface's buffer queue to the CPU
+#   API; eglCreateWindowSurface then refuses the same queue with EGL_BAD_ALLOC, the renderer never
+#   comes up, and the app reports size=0x0. So the renderer has to reach "gfx: up", and a cover
+#   released before that is red: at head the frame counter read 1 for a swap that displayed nothing,
+#   the wrapper released the launch screen on it, and the screen went black while every assertion
+#   about colours passed.
 #
 # WHAT THIS DOES NOT PROVE
 #   That the pixels a person sees are the splash colour - the screenshot in $OUT is evidence for a
@@ -75,6 +84,11 @@ ruu_log > "$OUT/logcat-ruu.txt"
 bg=$(grep -o 'splash: window background #[0-9a-f]*' "$OUT/logcat-ruu.txt" | head -1 | sed 's/.*#//')
 if [ -z "$bg" ]; then
   no "the wrapper said nothing about the window background: this build is the one that leaves the root black"
+elif ! printf '%s' "$bg" | grep -qE '^[0-9a-f]{8}$'; then
+  # Eight hex digits or it is not an ARGB colour. The line used to read View.getSolidColor(), whose
+  # body is "return 0;", so it reported #0 for a window that was the splash colour all along and the
+  # assertion below passed on a number that was never a measurement.
+  no "the window background line reported #$bg, which is not an ARGB colour: the wrapper is measuring something that cannot answer"
 elif grep -q 'no splash declared' "$OUT/logcat-ruu.txt"; then
   # Nothing to hold and nothing to paint: an app that declares no splash is allowed to start black,
   # and this script has no business asserting anything about it. Said once, and the paint assertions
@@ -90,25 +104,46 @@ else
 fi
 
 if [ "${nosplash:-0}" = "1" ]; then
-  sk "no splash was declared, so there is no surface paint to check"
+  sk "no splash was declared, so there is no launch cover to check"
 else
-painted=$(grep -o 'splash: painted #[0-9a-f]*' "$OUT/logcat-ruu.txt" | head -1 | sed 's/.*#//')
-if [ -z "$painted" ]; then
-  no "the surface was never painted with the splash colour, so the SurfaceView is black until the program's first frame"
+cover=$(grep -o 'splash: launch cover up #[0-9a-f]*' "$OUT/logcat-ruu.txt" | head -1 | sed 's/.*#//')
+if [ -z "$cover" ]; then
+  no "the launch cover never came up, so the SurfaceView is black until the program's first frame"
 else
-  ok "the surface was painted #$painted before the program started"
-  if [ "$painted" != "$bg" ]; then
-    no "the surface (#$painted) and the window (#$bg) are different colours, so the launch screen changes colour mid-start"
+  ok "the launch cover came up #$cover before the program started"
+  if [ "$cover" != "$bg" ]; then
+    no "the launch cover (#$cover) and the window (#$bg) are different colours, so the launch screen changes colour mid-start"
   else
-    ok "the surface and the window are the same colour (#$painted)"
+    ok "the launch cover and the window are the same colour (#$cover)"
   fi
-  n=$(grep -c 'splash: painted' "$OUT/logcat-ruu.txt")
+  n=$(grep -c 'splash: launch cover up' "$OUT/logcat-ruu.txt")
   if [ "$n" = "1" ]; then
-    ok "the surface was painted once, on the first surface, not again on a later one"
+    ok "the cover came up once, on the first surface, not again on a later one"
   else
-    no "the surface was painted $n times: a later paint puts the splash colour over a running program"
+    no "the cover came up $n times: a later cover puts the splash colour over a running program"
   fi
 fi
+fi
+
+# The renderer, and the order that matters: a launch cover released while the renderer never came up
+# is a black screen that was called drawn. At head the frame counter read 1 for a swap that displayed
+# nothing and the wrapper released the launch screen on it, so every colour assertion above passed
+# while nothing had ever been displayed. This pair is the assertion that would have caught it.
+up=$(grep -n 'gfx: up' "$OUT/logcat-ruu.txt" | head -1 | cut -d: -f1)
+rel=$(grep -n 'splash: first frame presented' "$OUT/logcat-ruu.txt" | head -1 | cut -d: -f1)
+if [ -z "$up" ] && [ -n "$rel" ]; then
+  no "the launch screen was released at line $rel and the renderer never came up: there is no 'gfx: up' line, so the frame that released it was never displayed (a 'gfx: <call> failed (egl 0x...)' line names the failing call and the EGL code)"
+elif [ -z "$up" ]; then
+  no "the renderer never came up: no 'gfx: up' line, so nothing the program drew reached the screen (a 'gfx: <call> failed (egl 0x...)' line names the failing call and the EGL code)"
+else
+  ok "the renderer came up ('gfx: up' at line $up)"
+  if [ -n "$rel" ] && [ "$rel" -lt "$up" ]; then
+    no "the launch cover was released at line $rel, before the renderer came up at line $up: the screen was handed back on a frame that was never displayed"
+  elif [ -n "$rel" ]; then
+    ok "the launch cover was released only after the renderer came up (release line $rel, gfx up line $up)"
+  else
+    sk "the launch cover was still up at the end of the capture: no frame was presented within ${RUU_WAIT_S}s"
+  fi
 fi
 
 echo "$pass passed, $fail failed, $skip skipped"
