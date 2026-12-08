@@ -72,7 +72,7 @@ shot extract-1-before.png
 src_apk=$("$ADB" shell pm path "$pkg_row" 2>/dev/null </dev/null | sed -n 's/^package:\(.*\)$/\1/p' | head -1)
 src_bytes=""
 if [ -n "${src_apk:-}" ]; then
-  src_bytes=$("$ADB" shell stat -c %s "$src_apk" 2>/dev/null </dev/null | tr -d '\r' | head -1)
+  src_bytes=$("$ADB" shell "stat -c %s '$src_apk'" 2>/dev/null </dev/null | tr -d '\r' | head -1)
 fi
 echo "   source APK: ${src_apk:-not found}, ${src_bytes:-size unknown} bytes"
 
@@ -133,11 +133,11 @@ list_files > "$OUT/downloads-after.txt"
 # Read the paths a line at a time: a saved name can carry spaces ("2 Button Navigation Bar-1.0.apk"),
 # and word splitting on them would turn one path into four arguments.
 while IFS= read -r f; do
-  sz=$("$ADB" shell stat -c %s "$f" 2>/dev/null </dev/null | tr -d '\r' | head -1)
+  sz=$("$ADB" shell "stat -c %s '$f'" 2>/dev/null </dev/null | tr -d '\r' | head -1)
   i=0
   while [ "${sz:-0}" = "0" ] && [ "$i" -lt 10 ]; do
     sleep 1
-    sz=$("$ADB" shell stat -c %s "$f" 2>/dev/null </dev/null | tr -d '\r' | head -1)
+    sz=$("$ADB" shell "stat -c %s '$f'" 2>/dev/null </dev/null | tr -d '\r' | head -1)
     i=$((i + 1))
   done
   printf '%s %s\n' "${sz:-0}" "$f" >> "$OUT/downloads-new.txt"
