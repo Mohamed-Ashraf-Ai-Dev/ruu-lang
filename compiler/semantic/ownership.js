@@ -885,6 +885,13 @@ export class Ownership {
       case 'Range': origins = new Set(); break;
       // A closure's captures are tracked where it is bound (closureCaptures), not here; the
       // closure value itself carries no reference of its own.
+      // Empty on purpose, and it is not an omission. A capture shares storage, it does not borrow it:
+      // the captured local lives in a cell on the heap, the closure holds that cell, and the local
+      // reads and writes the same cell, so a write to a captured local is legal and visible to the
+      // closure and nothing here has an origin to carry. Do not "fix" this by pushing the captures'
+      // places into the set: that refuses legal programs (the closure that escapes the frame, and any
+      // write to a captured local). tests/closure_capture_shared_cell.test.js pins all of it, and
+      // tests/closure_capture.test.js and tests/closure_capture_scope.test.js pin the rest.
       case 'Closure': origins = new Set(); break;
       // The remaining kinds carry what their operand carries.
       case 'Await': origins = this.origins(e.operand); this.tupleValues.set(e, this.tupleParts(e.operand)); break;
