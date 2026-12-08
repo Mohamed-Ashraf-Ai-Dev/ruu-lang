@@ -64,12 +64,24 @@ import line and had never measured the asset anywhere. The job installs both, pi
 cases now pass against the numbers they assert: 414336 B, sha256 33df3455..., 5681 glyphs, cmap 1493,
 and no `.notdef` in the shipped paragraph.
 
+## One example app carried an older face
+
+`examples/android-perf` shipped `0d95ab15` (299,496 B, 4,168 glyphs, 1,140 code points mapped) while
+every other copy of the face is `7ed3a068` (319,412 B, 4,324 / 1,287). The older subset has no glyph for
+`×` (U+00D7) or `·` (U+00B7), so an app built from that example drew both as empty boxes.
+`tests/font_copies.test.js` compared six `font_data.ruu` modules and four `.ttf` copies and had never
+included that example, which is why the guard passed while the copy was wrong. That example now carries
+the shipped face, the guard compares every copy including the seven Plex modules beside it, and the
+guard reads 2 pass 2 fail before the change and 4 pass 0 fail after. Nothing in the compiler changed.
+
 ## What was checked, and what a tag run does not check
 
 The tree this release is cut from had all eight required checks green: smoke (node 22), bridge
 harness (jvm), pack and install from the tarball, android surface (push), every example compiles for
 android, game bench debug APK from this head, docs examples and reference, and arabic positioning
-against the font. The tag message names the run.
+against the font. The 482-file lane, `test (node 22)`, was green on the pull_request run at the head of
+the pull request this release merges; it is not yet a required context, so the eight above are the ones
+the branch protection actually enforced. The tag message names the run.
 
 Two things are deliberately not claimed here. The device row is a separate dispatch, not one of the
 eight, and the `Release` workflow does not run it either - it runs the suite, conformance, the leak
@@ -79,22 +91,49 @@ below and not the tag run.
 ## Memory, measured
 
 The zero-leak gate is waived for this release line, and the numbers are stated here rather than
-implied away. They come from the compiler lane's leak audit at `4e28dbf`, on the audit line and not at
-this tag: host llvm, fresh `--out` directories, a block counter from `LD_PRELOAD`, and the free call
-read out of each generated `program.ll`.
+implied away. They are per iteration on host llvm, fresh `--out` directories, with a block counter from
+`LD_PRELOAD` (`tools/leak/mtrack_live.c`), and the free call read out of each generated `program.ll`.
 
-- A `Vec` of structs whose element has a nested owned field: **202 blocks / 12,901 B** at 50 elements
-  and **802 / 39,302** at 200, which is four blocks per element.
-- A string field whose value is built at runtime: **about 7 bytes per element**, because the element
-  walk frees the header and not the string buffer.
-- A closure that carries its captures out of the block that declared them: **5 blocks / 4,200 B** when
-  it escapes as a block's tail value and **6 blocks / 4,216 B** when a function returns it, with zero
-  capture frees emitted on either path. Measured on the host at `6c76db3`, on this line. The capture
-  record and the analysis are correct; the emitter drops the capture free because the captured local's
-  name is already out of scope at the flush site. The fix is designed and is not in this release.
+Measured in this tree by `tests/leak_struct_fields.test.js`, 2,000 iterations against 4,000:
 
-All three are open items and the work continues on them. This release does not close them and does not
-claim a clean free path.
+- `str_path` and `share` at **2.00 blocks / 48.00 B**, and `keep_return_str` at the same **2.00 / 48.00**:
+  no rule frees a string field. For `str_path` the value is a concat the compiler folds to a static
+  string and for `share` it is a parameter the caller also owns, so freeing either would be a free of
+  read-only data or a double free; `keep_return_str` is that same rule reached through a call.
+- `keep_return` at **1.00 block / 16.00 B** from a single site: the Vec buffer and header are freed
+  through the call, and this one 16 B block is its own open residual, not the 24 B Vec header.
+- `closure_cell` at **1.00 block / 6.00 B**: the closure hands its captured string out with `return s`,
+  so freeing the buffer would leave the caller holding freed bytes. It is pinned as a crash test in
+  `tests/closure_capture.test.js`, not as a leak.
+
+Every other row in that set reads 0.00 / 0.00, including the local inside a block expression, which was
+2.00 blocks / 88.00 B per iteration until `1c71a15` freed it.
+
+A closure that carries its captures out of the block that declared them is still open: **3.00 blocks /
+96.00 B per iteration**, in both the block-tail form and the returned form. The capture record and the
+analysis are correct, and the emitter drops the capture free because the captured local's name is
+already out of scope at the flush site. The drop is counted now rather than thrown away silently -
+`ruu: capture frees dropped: N` under `RUU_LEAK_AUDIT=1` - and `tests/leak_struct_fields.test.js`
+requires that count to be zero on all seventeen fixtures. Measured at `130e4c3`, in this tree. The fix
+is to emit the free from the closure's environment rather than from a name lookup; it is designed and
+is not in this release.
+
+Two more were measured in this tree the same way, each as one element built and dropped per iteration:
+
+- A `Vec` of structs whose element has a nested owned field: **4.00 blocks / 112.00 B per element**, the
+  element owning a `Vec` with a two-element buffer. The block count is the same four per element the
+  audit line measured; the bytes are smaller because that element's buffer was larger. Not zero, so it
+  stays on this list.
+- A string field on a Vec element whose value is built at runtime: **1.00 block / 32.00 B per element**,
+  which is the element's string buffer: the element walk frees the header and not the buffer.
+
+The compiler lane's audit line at `4e28dbf`, which is not an ancestor of this tree, read 202 blocks /
+12,901 B at 50 elements and 802 / 39,302 at 200 for the first shape, four blocks per element, and about
+7 bytes per element for the second. The block counts agree; the byte totals follow the buffer size, so
+they are not comparable across the two elements, and what carries is that neither shape reads zero.
+
+All of these are open items and the work continues on them. This release does not close them and does
+not claim a clean free path.
 
 ## Device evidence
 
