@@ -1,0 +1,17 @@
+{
+  "name": "ruu_camera_loop",
+  "package": "dev.ruu.cameraloop",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "entry": "main.ruu",
+  "icon": "icon.png",
+  "fullscreen": true,
+  "orientation": "portrait",
+  "minSdk": 24,
+  "targetSdk": 35,
+  "sign": "debug",
+  "permissions": [
+    "android.permission.CAMERA"
+  ],
+  "modules": ["../../engine/gpu"]
+}
