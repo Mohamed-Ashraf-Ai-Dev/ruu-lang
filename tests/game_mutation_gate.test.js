@@ -30,7 +30,11 @@ const probe = (...args) =>
   });
 
 // The suite under mutation: it reads the probe file and fails when the mutation is in it.
-const RUN = `grep -q BETA ${PROBE} && printf 'FAIL probe the mutation landed\\nFAILS 1\\n' || printf 'PASS probe untouched\\nFAILS 0\\n'`;
+// The last printf always runs and always passes. It is there so the test below can ask --expect to
+// match text that appears in the output but in a PASSING line: matching the whole output would let
+// that satisfy --expect, which is exactly the hole that let a mutation moving the wrong case
+// report RED as intended.
+const RUN = `grep -q BETA ${PROBE} && printf 'FAIL probe the mutation landed\\nFAILS 1\\n' || printf 'PASS probe untouched\\nFAILS 0\\n'; printf 'PASS a case that still passes\\n'`;
 
 test('a mutation that lands goes red, and the file comes back byte for byte', () => {
   const r = probe('--from', 'beta', '--to', 'BETA', '--run', RUN, '--expect', 'probe the mutation landed');
@@ -58,5 +62,12 @@ test('a mutation that changes the file but leaves the suite green is not reporte
   const r = probe('--from', 'gamma', '--to', 'GAMMA', '--run', RUN);
   assert.equal(r.status, 3, r.stdout + r.stderr);
   assert.match(r.stderr, /NO FAILING CASE/);
+  assert.equal(readFileSync(PROBE, 'utf8'), BODY);
+});
+
+test('--expect matches a failing line, not a passing one', () => {
+  const r = probe('--from', 'beta', '--to', 'BETA', '--run', RUN, '--expect', 'a case that still passes');
+  assert.equal(r.status, 3, r.stdout + r.stderr);
+  assert.match(r.stderr, /none of them contains/);
   assert.equal(readFileSync(PROBE, 'utf8'), BODY);
 });
