@@ -903,12 +903,26 @@ pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32,
   if !SHADOW_OK || SHADOW_W != w || SHADOW_H != h || SHADOW_R != r || SHADOW_BLUR != blur || SHADOW_COLOR != color {
     shadow_build(w, h, r, blur, color, e, sw, sh);
   }
+  // The blit is the cost, not the blur: the cached region is composited one plot per pixel, 17,696
+  // of them for a 300x40 card, every frame. Three things skip work without changing a pixel: a row
+  // outside the clip draws nothing, a pixel whose cached alpha is 0 blends to itself (blend returns
+  // dst when the coverage is 0), and a fully opaque shadow pixel is written rather than mixed.
   var yy: int32 = 0;
   while yy < sh {
-    var xx: int32 = 0;
-    while xx < sw {
-      plot(c, x - e + xx, y - e + yy, SHADOW_BUF[(yy * sw + xx) as uint64], 255);
-      xx += 1;
+    let py = y - e + yy;
+    if py >= c.cy0 && py < c.cy1 {
+      let row = yy * sw;
+      var xx: int32 = 0;
+      while xx < sw {
+        let px = x - e + xx;
+        if px >= c.cx0 && px < c.cx1 {
+          let v = SHADOW_BUF[(row + xx) as uint64];
+          let a = alpha(v);
+          if a == 255 { px_set(c, px, py, v); }
+          else if a != 0 { plot(c, px, py, v, 255); }
+        }
+        xx += 1;
+      }
     }
     yy += 1;
   }
