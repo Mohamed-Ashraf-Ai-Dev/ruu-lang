@@ -65,6 +65,7 @@ pub struct Body {
   pub sleeping: bool,
   pub allow_sleep: bool,
   pub bullet: bool,
+  pub sensor: bool,
   pub shape: int64,
   pub x: float64, pub y: float64, pub angle: float64,
   pub vx: float64, pub vy: float64, pub w: float64,
@@ -305,7 +306,7 @@ fn shape_inertia(m: float64, s: &Shape) -> float64 {
 
 fn empty_body() -> Body {
   return Body {
-    alive: false, kinematic: false, sleeping: false, allow_sleep: true, bullet: false, shape: -1,
+    alive: false, kinematic: false, sleeping: false, allow_sleep: true, bullet: false, sensor: false, shape: -1,
     x: 0.0, y: 0.0, angle: 0.0, vx: 0.0, vy: 0.0, w: 0.0,
     fx: 0.0, fy: 0.0, torque: 0.0,
     mass: 0.0, inv_mass: 0.0, inertia: 0.0, inv_inertia: 0.0,
@@ -1282,7 +1283,11 @@ fn rebuild_pairs(w: &mut World, keys: Vec<int64>, dt: float64) {
     let a = key / KEY_MUL;
     let b = key % KEY_MUL;
     if valid(w, a) && valid(w, b) {
-      let man = collide_pair(w, a, b);
+      // A sensor is in the overlap queries but never in the contact list: it is how a pickup or a
+      // trigger zone exists without being solid. The manifold is still built (the query needs the
+      // geometry anyway) and then thrown away, so a sensor can never push anything.
+      var man = collide_pair(w, a, b);
+      if w.bodies[a as uint64].sensor || w.bodies[b as uint64].sensor { man.n = 0; }
       if man.n > 0 {
         let ba = w.bodies[a as uint64];
         let bb = w.bodies[b as uint64];
@@ -3309,4 +3314,18 @@ pub fn overlaps_circle_except(w: &World, cx: float64, cy: float64, r: float64, s
     i += 1;
   }
   return out;
+}
+
+// A sensor body overlaps and is found by every query, and never touches: the flag a pickup, a
+// trigger zone or a checkpoint needs. It is not a filter on the queries - a sensor is visible to
+// them by design - it is a filter on the contact list, so nothing can be pushed by it.
+pub fn set_sensor(w: &mut World, id: int64, on: bool) -> bool {
+  if !valid(w, id) { return false; }
+  w.bodies[id as uint64].sensor = on;
+  return true;
+}
+
+pub fn is_sensor(w: &World, id: int64) -> bool {
+  if !valid(w, id) { return false; }
+  return w.bodies[id as uint64].sensor;
 }
