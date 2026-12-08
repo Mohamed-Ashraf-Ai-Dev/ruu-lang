@@ -2,6 +2,8 @@ import kit;
 import kittext;
 import bidi;
 
+
+
 fn dump(r: &kit::Rect) -> string {
   return to_string(r.x) + "," + to_string(r.y) + "," + to_string(r.w) + "x" + to_string(r.h);
 }
@@ -25,7 +27,7 @@ fn walk(b: &kit::Box, out: &mut string) {
 
 fn main() {
   // 1. default metrics are bit-identical to kit::measure / kit::line_height
-  let m0 = kittext::fixed_metrics();
+  let m0 = kittext::bitmap_metrics(20);
   var samples: Vec<string> = Vec::new();
   samples.push(""); samples.push("a"); samples.push("hello"); samples.push("wörld"); samples.push("العربية"); samples.push("日本語テキスト");
   var same = true;
@@ -37,9 +39,7 @@ fn main() {
   print("default_measure_same=" + to_string(same) + " lh=" + to_string(kittext::line_height(&m0) == kit::line_height()));
   // 2. layout through default metrics == plain kit::layout, rect for rect
   var a = tree();
-  // Pinned to the default 8px/char table: a hug text leaf that reaches kit::layout
-  // without metrics traps, so a test that wants the old numbers says so here.
-  kittext::apply(&mut a, &kittext::fixed_metrics());
+  kittext::apply(&mut a, &kittext::bitmap_metrics(20));
   kit::layout(&mut a, 300, 400);
   var b = tree();
   kittext::layout(&mut b, 300, 400, &m0);
@@ -47,13 +47,13 @@ fn main() {
   walk(&a, &mut sa); walk(&b, &mut sb);
   print("default_layout_same=" + to_string(sa == sb));
   print("layout_a=" + sa);
-  // 3. table metrics change hug text sizes
-  var m = kittext::table_metrics(10, 24);
-  kittext::set_width(&mut m, 108, 5);        // 'l' narrow
-  kittext::set_text_width(&mut m, "header", 77);
-  print("table_measure=" + to_string(kittext::measure(&m, "hello")) + " " + to_string(kittext::measure(&m, "header")) + " " + to_string(kittext::measure(&m, "wörld")));
+  // 3. the font-free metrics are the kitdraw bitmap font's: 8 px per character, computed from the
+  // character count rather than looked up in a table, so a string of any length costs the same.
+  let bm = kittext::bitmap_metrics(24);
+  print("bitmap_measure=" + to_string(kittext::measure(&bm, "hello")) + " " + to_string(kittext::measure(&bm, "header")) + " " + to_string(kittext::measure(&bm, "wörld")));
+  print("bitmap_line=" + to_string(kittext::line_height(&bm)));
   var c = tree();
-  kittext::layout(&mut c, 300, 400, &m);
+  kittext::layout(&mut c, 300, 400, &bm);
   var sc = "";
   walk(&c, &mut sc);
   print("layout_c=" + sc);

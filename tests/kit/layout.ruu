@@ -1,6 +1,7 @@
 import kit;
 import kittext;
 
+
 fn main() {
   main2();
   // column: fixed header 60, fill body, fixed footer 40; root 400x800, pad 10, gap 5
@@ -8,9 +9,7 @@ fn main() {
   kit::add(&mut root, kit::leaf("header", kit::fixed(60), kit::hug()));
   kit::add(&mut root, kit::leaf("body", kit::fill(1), kit::hug()));
   kit::add(&mut root, kit::leaf("foot", kit::fixed(40), kit::hug()));
-  // Pinned to the default 8px/char table: a hug text leaf that reaches kit::layout
-  // without metrics traps, so a test that wants the old numbers says so here.
-  kittext::apply(&mut root, &kittext::fixed_metrics());
+  kittext::apply(&mut root, &kittext::bitmap_metrics(20));
   kit::layout(&mut root, 400, 800);
   let h = root.children[0].rect;
   let b = root.children[1].rect;
@@ -27,7 +26,7 @@ fn main() {
   kit::add(&mut row, kit::leaf("b", kit::fill(2), kit::hug()));
   // Pinned to the default 8px/char table: a hug text leaf that reaches kit::layout
   // without metrics traps, so a test that wants the old numbers says so here.
-  kittext::apply(&mut row, &kittext::fixed_metrics());
+  kittext::apply(&mut row, &kittext::bitmap_metrics(20));
   kit::layout(&mut row, 300, 100);
   let a = row.children[0].rect;
   let m = row.children[1].rect;
@@ -39,9 +38,7 @@ fn main() {
   // hug text leaf in a row measures through kit::measure (8px/char default)
   var r2 = kit::box_row(0, kit::pad(0));
   kit::add(&mut r2, kit::leaf("hello", kit::hug(), kit::hug()));
-  // Pinned to the default 8px/char table: a hug text leaf that reaches kit::layout
-  // without metrics traps, so a test that wants the old numbers says so here.
-  kittext::apply(&mut r2, &kittext::fixed_metrics());
+  kittext::apply(&mut r2, &kittext::bitmap_metrics(20));
   kit::layout(&mut r2, 200, 50);
   let t = r2.children[0].rect;
   print("t " + to_string(t.w) + "x" + to_string(t.h));
@@ -50,9 +47,7 @@ fn main2() {
   var root = kit::box_col(0, kit::pad(0));
   kit::add(&mut root, kit::widget(kit::leaf("top", kit::fixed(100), kit::hug()), 7, 3355443, 16777215));
   kit::add(&mut root, kit::widget(kit::leaf("bottom", kit::fill(1), kit::hug()), 9, 0, 16777215));
-  // Pinned to the default 8px/char table: a hug text leaf that reaches kit::layout
-  // without metrics traps, so a test that wants the old numbers says so here.
-  kittext::apply(&mut root, &kittext::fixed_metrics());
+  kittext::apply(&mut root, &kittext::bitmap_metrics(20));
   kit::layout(&mut root, 200, 300);
   print("hit1=" + to_string(kit::hit(&root, 10, 10)));
   print("hit2=" + to_string(kit::hit(&root, 10, 150)));
@@ -65,9 +60,7 @@ fn main2() {
   var outer = kit::box_col(0, kit::pad(0));
   kit::add(&mut outer, kit::leaf("pad", kit::fixed(50), kit::hug()));
   kit::add(&mut outer, inner);
-  // Pinned to the default 8px/char table: a hug text leaf that reaches kit::layout
-  // without metrics traps, so a test that wants the old numbers says so here.
-  kittext::apply(&mut outer, &kittext::fixed_metrics());
+  kittext::apply(&mut outer, &kittext::bitmap_metrics(20));
   kit::layout(&mut outer, 200, 300);
   print("hit4=" + to_string(kit::hit(&outer, 30, 80)));
 }
