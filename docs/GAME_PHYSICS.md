@@ -82,6 +82,13 @@ node OUT/program.mjs 100 60 20 10 4
 ms/step. The cost is dominated by the runtime's struct copies in this backend, not by the physics
 math, so these numbers say more about the js backend than about the solver.
 
+**Those two figures are machine-dependent, so treat them as an upper bound rather than a constant.**
+Re-measured 2026-12-08 on a second host, same commit, same bench source, same args, minimum of three
+runs with the 0-step run of the same size subtracted: 33.6 ms/step at 100 bodies and 58.8 at 200, which
+is 1.67x and 1.75x faster than the figures above on the same code. A slower machine looks like that
+uniformly at both sizes. Compare bench numbers only against numbers measured on the same host in the
+same session, and quote the host with the number.
+
 ## Solver settings
 
 `set_iterations(&mut w, velocity, position)`, default 10 and 4. Measured on an asymmetric stack of
