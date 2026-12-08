@@ -2648,16 +2648,16 @@ function usesTls(ll) {
 }
 function bearsslLink(opts, target, ll) {
   if (!(opts.netAllow ?? []).length || !ll || !usesTls(ll)) return [];
-  const a = vendorArchive(BEARSSL_DIR, 'libbearssl', target) ?? BEARSSL_BUILT.get(target ? vendorSuffix(target)[0] : 'host');
+  const a = vendorArchive(BEARSSL_DIR, 'libbearssl', target) ?? bearsslCachedArchive(target);
   return a ? [a] : [];
 }
 // On demand: the vendored .a files are local build artifacts, not part of the checkout, so a
 // program that needs TLS used to stop at a named error telling the user to run a script. The
-// compiler can run that script itself, once, into a cache outside the checkout.
-function vendorCacheDir(env = process.env) {
-  const base = env.XDG_CACHE_HOME ? env.XDG_CACHE_HOME : join(homedir(), '.cache');
-  return join(base, 'ruu', 'vendor');
-}
+// compiler can run that script itself, once, into a cache outside the checkout. This used to be
+// host-only on the theory that a cross target was "a different job"; build.sh takes the triple and CI
+// builds the two Android ABIs with it, so the theory was the stale half and the result was a
+// function nothing called - a TLS build for a phone could only work on a machine that had already run
+// the script by hand.
 let bearsslSources = null;
 function bearsslSourceHash() {
   if (bearsslSources) return bearsslSources;
@@ -2679,33 +2679,45 @@ function bearsslSourceHash() {
   bearsslSources = h.digest('hex').slice(0, 16);
   return bearsslSources;
 }
-const BEARSSL_BUILT = new Map();
-function ensureBearsslArchive(target) {
-  // Host only: a cross target needs its own triple and freestanding libc, which is a different
-  // job from "the archive was never built here" and keeps the named error as its answer.
-  if (target) return null;
+// Order, as for stb: package dir (CI and checkouts that ran build.sh), then the per-user cache, then
+// build into that cache, then give up and let the named refusal speak. The cache key hashes the
+// build script and the sources and carries the zig version, so an upgraded compiler or a changed
+// source rebuilds instead of linking an archive that would be silently wrong. The archive name
+// carries the target suffix, so the two Android ABIs never share a file.
+const bearsslBuildTried = new Map();
+function bearsslCachedArchive(target) {
+  const suf = target ? vendorSuffix(target)[0] : 'host';
+  if (bearsslBuildTried.has(suf)) return bearsslBuildTried.get(suf);
+  bearsslBuildTried.set(suf, null);
   let zig;
   try { zig = findZig(); } catch { return null; }
   let zigVersion;
   try { zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); } catch { return null; }
-  const dir = vendorCacheDir();
-  // Keyed by compiler version and source hash: a zig upgrade or a changed source rebuilds
-  // instead of reusing an archive that would be silently wrong.
-  const name = `libbearssl-host-zig${zigVersion}-${bearsslSourceHash()}.a`;
-  const out = join(dir, name);
-  if (existsSync(out)) { BEARSSL_BUILT.set('host', out); return out; }
-  mkdirSync(dir, { recursive: true });
-  const tmp = join(dir, `.${name}.${process.pid}.tmp`);
-  process.stderr.write(`ruu: building the TLS archive once, cached at ${out}\n`);
-  try {
-    execFileSync('sh', [fileURLToPath(new URL('./build.sh', BEARSSL_DIR)), zig, 'x86_64-linux-gnu', tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
-    renameSync(tmp, out);
-  } catch {
-    try { unlinkSync(tmp); } catch { /* nothing to clean */ }
-    return null;
+  // The triple that builds this archive: the host's own for a host build (what CI builds), the
+  // target's for anything else. An Android archive is per ABI, so it has to be the target's triple.
+  const triple = !target ? 'x86_64-linux-gnu' : target.triple;
+  const name = `libbearssl-${suf}.a`;
+  const dirName = `bearssl-${zigVersion}-${bearsslSourceHash()}`;
+  const places = stbCacheDirs().map((d) => join(d, 'vendor', dirName));
+  for (const dir of places) {
+    const f = join(dir, name);
+    if (existsSync(f)) { bearsslBuildTried.set(suf, f); return f; }
   }
-  BEARSSL_BUILT.set('host', out);
-  return out;
+  const script = fileURLToPath(new URL('./build.sh', BEARSSL_DIR));
+  for (const dir of places) {
+    const tmp = join(dir, `.${name}.${process.pid}.tmp`);
+    try {
+      mkdirSync(dir, { recursive: true });
+      process.stderr.write(`ruu: building the TLS archive for ${suf} once, cached at ${join(dir, name)}\n`);
+      execFileSync('sh', [script, zig, triple, tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
+      renameSync(tmp, join(dir, name));
+      bearsslBuildTried.set(suf, join(dir, name));
+      return join(dir, name);
+    } catch {
+      try { unlinkSync(tmp); } catch { /* nothing to clean */ }
+    }
+  }
+  return null;
 }
 // Vendored stb_image (img:: decode): always linked; gc-sections drops it when unused.
 const STB_DIR = new URL('./vendor/stb/', import.meta.url);

@@ -336,7 +336,7 @@ echo "== the app's files/ right after launch"
 
 ran=0
 failed=0
-for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh; do
+for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh; do
   if [ ! -f "$s" ]; then
     echo "SKIP $s (not in this tree)"
     echo "skipped $s: not in this tree" >> "$out/scripts.txt"
@@ -350,9 +350,14 @@ for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh; do
   # package; a build that fails is this script's failure, not a reason to run it against something
   # else and call the result a pass.
   script_example=""
+  # Flags this script's example needs at build time. The TLS example is the only one that calls
+  # net::, so it is the only one that needs --net-allow: without it the compiler links no BearSSL and
+  # the app would come back with a plain refusal on the device instead of a handshake.
+  script_flags=""
   case "$(basename "$s")" in
     device-tests-bridge.sh) script_example="examples/bridge-device" ;;
     device-tests-lifecycle.sh) script_example="examples/android-lifecycle" ;;
+    device-tests-tls.sh) script_example="examples/android-tls"; script_flags="--net-allow=example.com" ;;
   esac
   script_pkg="$pkg"
   script_apk="$apk"
@@ -366,7 +371,7 @@ for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh; do
     if [ "$script_pkg" != "$pkg" ]; then
       apkdir="$out/$(basename "$s" .sh)-apk"
       echo "== building $script_example for $script_pkg"
-      if ! node bin/ruu.js build android "$script_example/main.ruu" --type=debug-apk --out="$apkdir" > "$out/$(basename "$s" .sh)-build.log" 2>&1; then
+      if ! node bin/ruu.js build android "$script_example/main.ruu" --type=debug-apk $script_flags --out="$apkdir" > "$out/$(basename "$s" .sh)-build.log" 2>&1; then
         echo "::error::$s: $script_example did not build (log in $(basename "$s" .sh)-build.log)"
         failed=$((failed + 1))
         continue
@@ -423,7 +428,7 @@ for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh; do
   fi
 done
 if [ "$ran" -eq 0 ]; then
-  echo "::warning::no device script exists in this tree yet (tools/device-tests-bridge.sh, tools/device-tests-lifecycle.sh): this run booted an emulator and asserted only that the app installs and stays running"
+  echo "::warning::no device script exists in this tree yet (tools/device-tests-bridge.sh, tools/device-tests-lifecycle.sh, tools/device-tests-tls.sh): this run booted an emulator and asserted only that the app installs and stays running"
 fi
 
 echo "== the app's files/ after the scripts"

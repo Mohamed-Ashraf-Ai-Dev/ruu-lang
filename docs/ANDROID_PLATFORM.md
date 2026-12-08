@@ -20,22 +20,45 @@ A build that enables `net::` with `--net-allow` and does not also pass
 socket call fails on the phone with EACCES, after a build that otherwise looked fine. The same
 rule applies to a project file, through its `permissions` list.
 
-`net::` with TLS is refused for Android targets today. `compiler/backend/vendor/bearssl/` holds
-the sources and `build.sh`, not an archive, and a cross target never builds one on demand (only a
-host build does, into `~/.cache/ruu/vendor`). A program that passes `--net-allow` and calls
-`http_get`, `http_post`, `https_get` or `ws_connect` stops at build time with `error[E-BACKEND]`
-and this message:
-`net:: with TLS (--net-allow) is not available for --target=aarch64-linux-android: no prebuilt
-BearSSL archive for this target exists yet (build it with
-compiler/backend/vendor/bearssl/build.sh). The archives are local build artifacts, not part of the
-checkout, so a fresh copy has none for any target. Or leave net:: out.` It names no other target,
-because none has the archive. Run `compiler/backend/vendor/bearssl/build.sh` to produce
-`libbearssl-android.a` before an Android app can ship `net::` TLS. The link and the host run were
-verified on a machine that had built the archive, not on a fresh checkout. On a device, the project
-owner confirmed http and https each returning a 577-byte reply on a realme RMX5070, Android 16 (API
-36); that record does not say whether the request went through `net::` or `android::http_get`, so
-it is not evidence that `net::` works in an Android build. wss and the `tcp_*`/`ws_*` sockets have
-no device result yet.
+`net::` with TLS on an Android target links `compiler/backend/vendor/bearssl/libbearssl-android-arm64.a`
+for arm64-v8a and `libbearssl-android-x86_64.a` for x86_64: one archive per ABI, named for the ABI,
+because an arm64 object linked into an x86_64 library is a library that is wrong in ways only the
+device shows. They are local build artifacts, not part of the checkout, so a fresh copy has none. The compiler
+builds them itself, on demand, the first time an Android build needs one: a program that passes
+`--net-allow` and calls `http_get`, `http_post`, `https_get` or `ws_connect` makes `ruu build android`
+build the archive for the ABI it is linking, once, into the per-user vendor cache
+(`RUU_CACHE_DIR`, then `$XDG_CACHE_HOME/ruu`, then `~/.cache/ruu`), and says so on stderr:
+`ruu: building the TLS archive for android-arm64 once, cached at ...`. That is automatic and needs no
+setup beyond a `zig` on PATH or `RUU_ZIG`; a machine without zig gets the named `error[E-BACKEND]`
+refusal instead of a linker error, and the cache is an optimisation, not a requirement - a cold
+build costs about 56 seconds for both ABIs including the runtime compiles.
+
+`sh compiler/backend/vendor/bearssl/build.sh` with no arguments is the manual route: it builds all
+three archives a checkout can use into the vendor directory (about 25 seconds cold, about 4 once zig
+has cached the objects), which is what CI does so that the suite reuses them. A tree that ran it
+never reaches the on-demand path, because the vendor directory is read first.
+
+What is proven is proven inside the built `.so`, not on a phone. `tests/android_tls.test.js` builds
+an app that calls `net::https_get` and reads `lib/<abi>/libprogram.so` for both ABIs out of the APK:
+the P-256 group order and base point, and the ecdsa-with-SHA256 and sha256WithRSA OIDs, all read out
+of the vendored sources rather than copied into the test; no BearSSL symbol left undefined in either
+`.so`; and the same app without TLS carrying none of it. Measured 2026-12-07: 4,578,620 bytes for the
+arm64 archive and 4,490,756 for x86_64, 275 objects each, every object of the ABI its archive is
+named for; 750,920 bytes of arm64 `.so` and 806,336 of x86_64 for the https app, against 606,920 and
+628,064 for the same app without TLS. An archive size is not a constant: the objects carry
+`.debug_line` and `.debug_str` with the absolute source path in them, so the same sources built in
+another directory give another size (a fresh clone built 4,563,420 and 4,475,588), which is why the
+test holds a floor and the object count and never a number. That is a reproducibility wart, not only
+a doc note: the same sources give different archive bytes depending on the build directory, so no two
+checkouts can compare hashes of these archives. `-fdebug-prefix-map` (or building from a fixed path)
+is the route to byte-identical archives if that is ever wanted; nothing depends on it today. The machine check is there because a
+wrong-ABI archive is the one mistake the per-ABI names exist to prevent, and it is caught twice: the
+test reads every object's `e_machine`, and the link refuses the archive by name - `ld.lld: error:
+...libbearssl-android-x86_64.a(aes_big_cbcdec.o) is incompatible with elf_x86_64` - leaving an APK
+with the one ABI it could build rather than a library that is wrong in ways only the device shows.
+What is not proven: a handshake. No TLS request has been made from a phone by these tools, and the
+device record above does not say whether its https request went through `net::` or
+`android::http_get`. wss and the `tcp_*`/`ws_*` sockets have no device result yet.
 
 Device-confirmed so far (same phone, same API level, reported by the project owner, not run by the
 build tools): networking as above, the text-input widget, the three-button menu and SQLite.
