@@ -162,6 +162,35 @@ either. Measured in `tests/game/physics_platform.ruu` case (n) on a 6-unit step:
 at x 37.9999, the same walk with `step` 8 lands on the step at x 40.0, y -8.0001, and the same call
 with `step` 4 is refused and returns the blocked result unchanged.
 
+### Moving platforms
+
+`move_platform` moves a static or kinematic body by a delta and carries or pushes whatever was resting
+on the face it moves into. The sweep matters because a teleport plus penetration correction has no
+direction, and that produced two opposite failures on the same lift: a crate resting on the platform
+had gone to sleep, sleeping bodies are not integrated, so it was left hanging in the air (js: crate at
+y -18.49 while the lift's top face reached -65, still asleep, no contact pair), and at speed the
+penetration correction pushed the crate out of whichever face was nearer, so it ended 113.85 units
+below the platform. Waking the crate without sweeping fixed the first and turned it into the second.
+
+The sweep is the rule a game expects: anything within half a unit of the face the platform moves into
+is displaced by exactly the overlap and woken, so the reported state follows from the motion instead of
+from a separate call. Measured on the fixture, a crate asleep on a lift:
+
+| lift speed | crate y after 60 frames | gap | awake |
+| --- | --- | --- | --- |
+| 0.5 units/frame (30 units/s) | -38.0 | 0.0 | yes |
+| 1.0 units/frame (60 units/s) | -68.0 | 0.0 | yes |
+| 3.0 units/frame (180 units/s) | -188.0 | 0.0 | yes |
+
+Those are `tests/game/physics_platform.ruu` cases (p) and (q). Case (r) is the control: a crate
+standing on the floor 50 units from the lift that rises the same 60 frames does not move and stays
+asleep, which is what a sweep that nudged the whole world would fail.
+
+Three limits, stated rather than hidden. The carried axis is the larger of `|dx|` and `|dy|`, so a
+diagonal move carries along one axis only. A body squeezed between the platform and another body is
+displaced into it and left to the solver, which is the crushing case and not solved here. And the
+platform is swept by its box, so a rotated platform carries along its box rather than its face.
+
 ### Triggers: entered and exited
 
 A sensor is a body that overlaps and is found by every query but never pushes anything, which is what
