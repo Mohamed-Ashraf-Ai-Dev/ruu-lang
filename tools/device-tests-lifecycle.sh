@@ -143,7 +143,7 @@ PKG_DUMP=$("$ADB" shell dumpsys package "$PKG" 2>/dev/null | tr -d '\r')
 # never be green is a run that asserted nothing.
 DECLARED="${DEVICE_TEST_EXAMPLE:-}"
 DECLARED="${DECLARED%/}"
-if [ -n "$DECLARED" ] && [ "$DECLARED" != "examples/android-lifecycle" ] && ! printf '%s' "$PKG_DUMP" | grep -Eqi "Scheme: \"?$EXPECT_SCHEME\"?"; then
+if [ -n "$DECLARED" ] && [ "$DECLARED" != "examples/android-lifecycle" ] && ! { _pf=$(printf '%s' "$PKG_DUMP" || true); grep -Eqi "Scheme: \"?$EXPECT_SCHEME\"?" <<<"$_pf"; }; then
   skip "$PKG does not declare the $EXPECT_SCHEME:// link scheme, so it is not examples/android-lifecycle (job declared '$DECLARED'; this script needs examples/android-lifecycle)"
   skip "nothing asserted; run this job with device-test-example: examples/android-lifecycle"
   printf '%s' "$PKG_DUMP" > "$SHOTS/package-dump.txt"
