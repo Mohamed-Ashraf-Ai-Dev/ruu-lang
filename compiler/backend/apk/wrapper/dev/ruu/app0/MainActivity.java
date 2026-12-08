@@ -507,7 +507,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     + "torch immersive media jobsvc biometric "
     + "work_enqueue work_periodic work_cancel work_list reflect "
     + "camera_open camera_seq camera_grab camera_still camera_close "
-    + "loc video tts contacts sms biokey shortcut widget app_icon";
+    + "loc video tts contacts sms biokey shortcut widget app_icon apps_list";
 
   // The sha256 of the APK this process is running from, computed once from the installed file. It is
   // the one identity a device run cannot get wrong: the script reads the same number off the
@@ -1887,6 +1887,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       svcAppIcon(id, rest);
       return;
     }
+    if (svc.equals("apps_list")) {
+      // "": every installed package, one line each in files/apps.txt, and a reply carrying the counts.
+      svcAppsList(id, rest);
+      return;
+    }
     if (svc.equals("fsvc")) {
       // Foreground service control: "start|<title>|<body>" | "stop" | "state".
       // Without it the process is a background process and Android may kill it mid-work; with it
@@ -2312,6 +2317,66 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     } finally {
       if (in != null) { try { in.close(); } catch (Throwable ignored) { } }
     }
+  }
+
+  // apps_list: "" -> "ok n=<rows> total=<total>", with one line per installed package in
+  // files/apps.txt (AppList.java says why a file and not the reply line).
+  //
+  // One PackageManager call for the whole list. The per-app path through the bridge cost three
+  // exchanges per package, and a phone with 719 packages paid 2157 of them before a list could be
+  // drawn. The size is the APK file's own length rather than a second query, and the label comes from
+  // the application info already in hand. The work runs on its own thread, so a slow package database
+  // delays this reply instead of the app's frame.
+  private void svcAppsList(final String id, String rest) {
+    if (rest.trim().length() != 0) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+    new Thread(() -> {
+      try {
+        PackageManager pm = getPackageManager();
+        java.util.List<android.content.pm.PackageInfo> all = pm.getInstalledPackages(0);
+        java.util.Collections.sort(all, new java.util.Comparator<android.content.pm.PackageInfo>() {
+          public int compare(android.content.pm.PackageInfo a, android.content.pm.PackageInfo b) {
+            String x = a == null || a.packageName == null ? "" : a.packageName;
+            String y = b == null || b.packageName == null ? "" : b.packageName;
+            return x.compareTo(y);
+          }
+        });
+        int total = all.size();
+        java.util.List<String[]> rows = new java.util.ArrayList<String[]>(total);
+        for (int i = 0; i < total; i++) {
+          android.content.pm.PackageInfo pi = all.get(i);
+          if (pi == null || pi.packageName == null || pi.applicationInfo == null) continue;
+          android.content.pm.ApplicationInfo ai = pi.applicationInfo;
+          String label;
+          try {
+            CharSequence cs = ai.loadLabel(pm);
+            label = cs == null ? pi.packageName : cs.toString();
+          } catch (Throwable t) { label = pi.packageName; }
+          String src = ai.sourceDir == null ? "" : ai.sourceDir;
+          long bytes = 0;
+          try { if (src.length() > 0) bytes = new File(src).length(); } catch (Throwable t) { bytes = 0; }
+          long versionCode = 0;
+          try {
+            versionCode = android.os.Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : (long) pi.versionCode;
+          } catch (Throwable t) { versionCode = 0; }
+          rows.add(new String[] {
+            pi.packageName,
+            label,
+            src,
+            Long.toString(bytes),
+            pi.versionName == null ? "" : pi.versionName,
+            Long.toString(versionCode),
+            Integer.toString(ai.targetSdkVersion),
+            Long.toString(pi.firstInstallTime),
+            (ai.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0 ? "1" : "0"
+          });
+        }
+        String text = AppList.file(rows, total);
+        int wrote = AppList.count(text);
+        atomicWrite("apps.txt", text);
+        atomicWrite("chan_resp.txt", id + " " + AppList.reply(wrote, total));
+        evt("apps", wrote + " " + total);
+      } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+    }, "ruu-apps").start();
   }
 
   private String reason(Throwable t) {
