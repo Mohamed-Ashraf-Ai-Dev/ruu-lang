@@ -182,6 +182,9 @@ jobs:
               GREEN) echo "Measured, and the app passed." ;;
               INVALID) echo "The emulator refused to be measured. This run makes no claim about the app, and it is not a green measurement." ;;
               RED) echo "Measured, and the app failed." ;;
+              NO-SURFACE) echo "The build never got a GL surface, so it drew nothing. Nothing about the scan or the icons was measured." ;;
+              SCAN-NOT-STARTED) echo "The app never reported a finished scan, so the list was never filled." ;;
+              BLANK) echo "The surface and the scan were fine, but nothing was drawn where the rows go." ;;
               PRECONDITION) echo "Harness precondition not met: nothing was measured, and this is a defect in our wiring, not an app failure." ;;
               *) echo "Unknown verdict state, so this is treated as a failure." ;;
             esac
@@ -190,6 +193,9 @@ jobs:
             GREEN) exit 0 ;;
             INVALID) echo "::warning::INVALID RUN: the emulator refused to be measured, so this run makes no claim about the app and is not a green"; exit 0 ;;
             RED) echo "::error::RED: the app was measured and failed"; exit 1 ;;
+            NO-SURFACE) echo "::error::NO-SURFACE: the build never got a GL surface, so it drew nothing; the scan and the icons were not measured"; exit 1 ;;
+            SCAN-NOT-STARTED) echo "::error::SCAN-NOT-STARTED: the app never reported a finished scan"; exit 1 ;;
+            BLANK) echo "::error::BLANK: the surface came up but nothing was drawn where the rows go"; exit 1 ;;
             PRECONDITION) echo "::error::PRECONDITION: nothing was measured, and this is a defect in our wiring"; exit 1 ;;
             *) echo "::error::unknown verdict '$state'"; exit 1 ;;
           esac

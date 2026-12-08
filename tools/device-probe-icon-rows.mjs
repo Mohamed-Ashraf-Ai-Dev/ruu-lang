@@ -14,7 +14,10 @@
 //   - it reports the package name each tile belongs to, and calls identical tiles on two different
 //     packages a defect;
 //   - if the dump has no icon nodes, or fewer rows than asked for, it fails and says so: a
-//     comparison that cannot see is not a pass.
+//     comparison that cannot see is not a pass;
+//   - an app that draws its own rows (one android.view.View, no row nodes) is measured with
+//     --geometry instead: the tiles are found in the screenshot itself, at the x and pitch the app's
+//     own layout constants give, and a strip that is not there fails rather than passing.
 //
 // No dependencies: node's zlib plus the PNG format, because a probe that needs PIL or ImageMagick
 // installed on the runner is a probe that will one day be skipped.
@@ -34,8 +37,8 @@ const dumpPath = arg('dump');
 const pngPath = arg('png');
 const outDir = arg('out', 'device-evidence');
 const minRows = Number(arg('min-rows', '3'));
-if (!dumpPath || !pngPath) {
-  console.error('usage: node tools/device-probe-icon-rows.mjs --dump ui.xml --png screen.png --out dir [--min-rows 3]');
+if (!pngPath || (!dumpPath && !process.argv.includes('--geometry'))) {
+  console.error('usage: node tools/device-probe-icon-rows.mjs (--dump ui.xml | --geometry) --png screen.png --out dir [--min-rows 3]');
   process.exit(2);
 }
 
@@ -65,7 +68,7 @@ function nodes(xml) {
 
 const PACKAGE = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+){1,}$/;
 
-const xml = readFileSync(dumpPath, 'utf8');
+const xml = dumpPath ? readFileSync(dumpPath, 'utf8') : '';
 const all = nodes(xml);
 // Icons: ImageView nodes big enough to be a tile rather than a decoration. The height floor is what
 // keeps a 1-pixel separator or a shadow out of the comparison.
@@ -75,7 +78,8 @@ const icons = all
   .sort((a, b) => a.top - b.top || a.left - b.left);
 const texts = all.filter((n) => PACKAGE.test(n.text.trim()));
 
-if (icons.length === 0) {
+const geometry = process.argv.includes('--geometry');
+if (icons.length === 0 && !geometry) {
   console.error('PROBE FAILED: the uiautomator dump has no ImageView node at least 24x24, so there is no icon tile to compare. Guessing tile geometry is how a comparison samples the wrong pixels and calls it a pass.');
   process.exit(1);
 }
@@ -83,7 +87,7 @@ if (icons.length === 0) {
 // Each icon belongs to the row whose vertical span contains its centre; the package name is the
 // nearest package-shaped text in that same row. A tile with no package beside it is reported as
 // unnamed rather than dropped, because a row the probe cannot name is a fact about the app's layout.
-const rows = icons.map((icon) => {
+let rows = icons.map((icon) => {
   const cy = (icon.top + icon.bottom) / 2;
   const inRow = texts
     .filter((t) => (t.top + t.bottom) / 2 >= icon.top && (t.top + t.bottom) / 2 <= icon.bottom)
@@ -178,6 +182,109 @@ function encodePng(w, h, rgba) {
 const shot = decodePng(readFileSync(pngPath));
 mkdirSync(outDir, { recursive: true });
 
+// ---------------------------------------------------------------- tiles found in the picture
+// For an app that paints its own rows there are no nodes to read, so the tile strip is found in the
+// screenshot. The x and the pitch come from the app's own layout constants (a 360-wide logical
+// canvas: 16 pad, 40 ring, 8 gap, a 44 tile, a 74 row with a 1px separator), scaled by the width the
+// screenshot actually has. The background is read from a pixel the strip never covers. A strip that
+// does not carry a solid block is a failure, not a pass: the probe cannot see the tiles and says so.
+function px(img, x, y) {
+  const o = (y * img.w + x) * 4;
+  return (img.rgba[o] << 24 | img.rgba[o + 1] << 16 | img.rgba[o + 2] << 8 | img.rgba[o + 3]) >>> 0;
+}
+function samePixel(a, b) {
+  // The tile is drawn by the app's own blit, so a couple of levels of dither or a rounded corner is
+  // still background; a picture is nowhere near this close to it.
+  const ch = (v, s) => (v >>> s) & 0xff;
+  for (const s of [24, 16, 8, 0]) if (Math.abs(ch(a, s) - ch(b, s)) > 6) return false;
+  return true;
+}
+function rowsFromPicture(img, want) {
+  const scale = img.w / 360;
+  const size = Math.round(44 * scale);
+  const pitch = Math.round(75 * scale);
+  // The background is whatever colour most of the left edge is, so a light theme and a dark one are
+  // the same code path.
+  const tally = new Map();
+  for (let y = 0; y < img.h; y += 3) {
+    const v = px(img, 1, y);
+    tally.set(v, (tally.get(v) || 0) + 1);
+  }
+  let bg = 0, bgN = -1;
+  for (const [v, n] of tally) if (n > bgN) { bgN = n; bg = v; }
+  // The tile column is found in the picture rather than taken from the layout constants: the strip
+  // is on the left in a left-to-right layout and mirrored on the right in a right-to-left one, the
+  // app ships in both, and the insets have moved once already. A run of non-background pixels about
+  // one tile wide, at the same x on many lines, is the column.
+  const at = new Map();
+  for (let y = 0; y < img.h; y += 4) {
+    let s = -1;
+    for (let x = 0; x <= img.w; x++) {
+      const inside = x < img.w && !samePixel(px(img, x, y), bg);
+      if (inside && s < 0) s = x;
+      if (!inside && s >= 0) {
+        if (Math.abs(x - s - size) <= Math.max(8, Math.round(size * 0.12))) at.set(s, (at.get(s) || 0) + 1);
+        s = -1;
+      }
+    }
+  }
+  let x = -1, hits = 0;
+  for (const [v, n] of at) if (n > hits) { hits = n; x = v; }
+  if (x < 0 || hits < 3) {
+    console.error(`PROBE FAILED: no column of ${size}px-wide non-background blocks was found in a ${img.w}x${img.h} screenshot, so there is no tile to compare. This app draws nothing where its rows go, and that is not the same finding as rows with the same icon.`);
+    process.exit(1);
+  }
+  console.log(`the tile column is at x=${x} (${hits} blocks about ${size}px wide), ${size}px square, ${pitch}px apart, background ${bg.toString(16)}`);
+  return stripRows(img, x, size, pitch, want, bg);
+}
+function stripRows(img, x, size, pitch, want, bg) {
+  // Counted once per line instead of once per candidate block: the strip is size wide, the row is
+  // the whole width, and a sliding sum turns "is there a tile here" into an array lookup. Without
+  // that, trying every possible top on a 2400-line screenshot reads forty million pixels.
+  const stripN = new Int32Array(img.h);
+  const rowN = new Int32Array(img.h);
+  for (let y = 0; y < img.h; y++) {
+    let n = 0;
+    for (let xx = x; xx < x + size && xx < img.w; xx++) if (!samePixel(px(img, xx, y), bg)) n++;
+    stripN[y] = n;
+    let m = 0;
+    for (let xx = 2; xx < img.w - 2; xx++) if (!samePixel(px(img, xx, y), bg)) m++;
+    rowN[y] = m;
+  }
+  const area = size * size;
+  const fill = (y0) => {
+    if (y0 < 0 || y0 + size > img.h) return 0;
+    let n = 0;
+    for (let y = y0; y < y0 + size; y++) n += stripN[y];
+    return n / area;
+  };
+  const band = (y0) => {
+    const yy = y0 + Math.floor(size / 2);
+    return yy >= 0 && yy < img.h ? rowN[yy] / (img.w - 4) : 1;
+  };
+  const tileAt = (y0) => fill(y0) > 0.5 && band(y0) < 0.5;
+  // The header has buttons and text in the same column, so the first block is not the list. Every
+  // possible top is tried and the run of tiles with the most members wins.
+  let best = [];
+  for (let y = 0; y + size <= img.h; y++) {
+    if (!tileAt(y)) continue;
+    const out = [];
+    for (let k = 0; k < 40 && out.length < want + 2; k++) {
+      const yy = y + k * pitch;
+      if (yy + size > img.h || !tileAt(yy)) break;
+      out.push({ icon: { left: x, top: yy, right: x + size, bottom: yy + size }, pkg: `row-${k + 1}` });
+    }
+    if (out.length > best.length) best = out;
+    if (best.length >= want + 2) break;
+  }
+  return best;
+}
+if (geometry && icons.length === 0) {
+  rows = rowsFromPicture(shot, minRows);
+  console.log(`no row nodes in the dump, so the tiles were found in the screenshot: ${rows.length} strip(s) at x=${rows[0].icon.left} starting y=${rows[0].icon.top}`);
+  console.log('the screen carries no package names, so a row is named by its position in the list the app scanned, not by text');
+}
+
 // ---------------------------------------------------------------- crop, hash, compare
 const tiles = rows.map((row, i) => {
   const { icon } = row;
@@ -200,24 +307,30 @@ for (const t of tiles) {
   console.log(`  row ${t.i}: package=${t.pkg || '(no package text in the row)'} tile=${t.w}x${t.h} sha256=${t.hash.slice(0, 16)} file=${t.file}`);
 }
 
-// Identical tiles on two different packages is the defect this probe exists to find. Identical
-// tiles on the same package are not: one app can legitimately appear once.
-let defects = 0;
+// Identical tiles are reported, and are not by themselves a defect: the platform gives several
+// system packages the same default launcher icon, so two rows drawing the same picture can be the
+// phone being right. What decides it is the cached icon files, which the caller compares: identical
+// tiles while the cache holds different images is the drawing ignoring the image, and one cached
+// image for every package is the harness feeding one picture. Exit 3 says the caller must look at
+// the cache; exit 1 stays for could not see.
+let repeats = 0;
 for (let i = 0; i < named.length; i++) {
   for (let j = i + 1; j < named.length; j++) {
     if (named[i].hash !== named[j].hash) continue;
     if (named[i].pkg === named[j].pkg) continue;
-    defects++;
-    console.log(`DEFECT: rows ${named[i].i} (${named[i].pkg}) and ${named[j].i} (${named[j].pkg}) have byte-identical icon tiles (sha256 ${named[i].hash}). Two different apps drawn with the same icon means the wrapper is handing one image to every package.`);
+    repeats++;
+    console.log(`DUPLICATE: rows ${named[i].i} (${named[i].pkg}) and ${named[j].i} (${named[j].pkg}) have byte-identical tiles (sha256 ${named[i].hash}).`);
   }
 }
+const distinctTiles = new Set(named.map((t) => t.hash)).size;
+console.log(`distinct tiles: ${distinctTiles} of ${named.length} rows`);
 
 if (named.length < minRows) {
   console.log(`PROBE FAILED: ${named.length} row(s) carried a package name, ${minRows} needed. Comparing fewer tiles than this cannot tell a shared icon from a coincidence, so nothing is concluded about the icons.`);
   process.exit(1);
 }
-if (defects > 0) {
-  console.log(`PROBE RED (${defects} pair(s) of different packages share an icon tile)`);
-  process.exit(1);
+if (repeats > 0) {
+  console.log(`TILES REPEATED (${repeats} pair(s)); the cached icon files decide whether that is a defect`);
+  process.exit(3);
 }
-console.log(`PROBE GREEN (${named.length} rows, all icon tiles differ across different packages)`);
+console.log(`PROBE GREEN (${named.length} rows, all icon tiles differ)`);
