@@ -272,6 +272,24 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
 
+      # tests/arabic_wide_asset.test.js runs tools/arabic_wide_audit.py, which imports uharfbuzz and
+      # fontTools. This job installed neither, so the three wide-subset cases died at the import line
+      # on 48095915554 and never measured the asset: red for a missing module, not a failing audit.
+      # The arabic job installs fontTools only and does not run these files, which is why nothing
+      # caught it. Versions are the pair the audit was run against here: 3 tests, 3 pass, 0 fail.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install fontTools and uharfbuzz for the wide-subset audit
+        run: |
+          set -euo pipefail
+          pip install --quiet 'fonttools==4.65.0' 'uharfbuzz==0.56.4'
+          # A wheel that installs but does not import is a different failure from one that does not
+          # install, and pip's exit code only reports the second. Prove the modules are importable
+          # here, so a broken dependency is a setup failure and never three test failures.
+          python -c 'import uharfbuzz, fontTools; print("uharfbuzz", uharfbuzz.__version__, "fontTools", fontTools.version)'
+
       # tests/bridge_host.test.js runs the direct JNI path and the events ring buffer in a real JVM,
       # and skipped both ("set RUU_JVM_LIB to a libjvm.so") because this job had no JDK. A skip that
       # names an unset variable is a failure in the skip gate, so the job gets the JDK and exports the
