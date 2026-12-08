@@ -33,6 +33,20 @@ const key = (type, code) => `(() => {
   return true;
 })()`;
 
+// A key event with the code and the character separate, which the space bar needs: its `key` is a
+// space character, and a runtime that looks a key up by character never sees "Space".
+const key2 = (type, code, ch) => '(() => { const o = { code: ' + JSON.stringify(code) +
+  ', key: ' + JSON.stringify(ch) + ', bubbles: true, cancelable: true };' +
+  ' window.dispatchEvent(new KeyboardEvent(' + JSON.stringify(type) + ', o));' +
+  ' document.dispatchEvent(new KeyboardEvent(' + JSON.stringify(type) + ', o)); return true; })()';
+
+const holdSpace = async (page, ms) => {
+  await page.ev(key2('keydown', 'Space', ' '));
+  await new Promise((r) => setTimeout(r, ms));
+  await page.ev(key2('keyup', 'Space', ' '));
+  await new Promise((r) => setTimeout(r, 120));
+};
+
 const hold = async (page, code, ms) => {
   await page.ev(key('keydown', code));
   await new Promise((r) => setTimeout(r, ms));
@@ -112,7 +126,8 @@ export const tests = [
       }
       await page.ev(key('keyup', 'ArrowRight'));
       await new Promise((r) => setTimeout(r, 600));
-      const after = green(await page.screenshot({ selector: SEL }));
+      const afterImg = await page.screenshot({ selector: SEL });
+      const after = green(afterImg);
       if (peak) await shot(peak, 'top-of-the-ramp');
       assert.ok(start.cy - minY > 40, `the ramp lifted the character: centroid y ${Math.round(start.cy)} at rest, ${Math.round(minY)} at the top, at x ${Math.round(atY)}`);
       assert.ok(after.cy > minY + 20, `and it came back down off the top: centroid y ${Math.round(after.cy)} after the key was released`);
@@ -121,5 +136,35 @@ export const tests = [
       assert.deepEqual(h.consoleErrors, [], 'no console errors');
     },
   },
+  {
+    // The one-way platform is placed over the spawn on purpose, 35 units above the floor: a jump in
+    // place goes up through it and lands on it with no horizontal movement, so the test does not have
+    // to guess at a jump timing or walk the character into a spot the ramp and the dash wall make
+    // awkward. The spawn is on the platform, not a scripted teleport, which is the same reason the
+    // module exposes the drop as a different move: the game decides, the keys drive it.
+    name: 'the one-way platform is landed on from below and dropped through with S',
+    async fn({ page, build, shot }) {
+      await page.goto(build('examples/game/physics_platform.ruu', BUILD));
+      await page.waitFor(`document.querySelector(${JSON.stringify(SEL)})`);
+      await new Promise((r) => setTimeout(r, 1200));
+      const before = green(await page.screenshot({ selector: SEL }));
+      assert.ok(before.n > 20, `the character is drawn: ${before.n} green pixels`);
+      await hold(page, 'ArrowUp', 320);
+      await new Promise((r) => setTimeout(r, 1400));
+      const onImg = await page.screenshot({ selector: SEL });
+      const on = green(onImg);
+      assert.ok(on.cy < before.cy - 20,
+        `the jump went up through the platform and landed on it: y ${on.cy.toFixed(1)} vs ${before.cy.toFixed(1)}`);
+      await shot(onImg, 'standing-on-the-one-way-platform');
+      await hold(page, 'KeyS', 900);
+      await new Promise((r) => setTimeout(r, 1400));
+      const afterImg = await page.screenshot({ selector: SEL });
+      const after = green(afterImg);
+      assert.ok(Math.abs(after.cy - before.cy) < 8,
+        `S dropped it back through to the floor: y ${after.cy.toFixed(1)} vs ${before.cy.toFixed(1)}`);
+      await shot(afterImg, 'dropped-through-the-one-way-platform');
+    },
+  },
 ];
+
 

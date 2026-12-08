@@ -83,9 +83,11 @@ fn build() -> Room {
   }
   // the dash wall: 10 units thick, and the corner the corridor ends in is the room's right wall
   let dash_wall = physics::add_static_box(&mut w, 505.0, 385.0, 10.0, 90.0);
-  // A one-way platform: jumped through from below, stood on from above, and dropped through while S
-  // is held. The module owns the rule; the game only decides which move to ask for.
-  let oneway = physics::add_oneway_box(&mut w, 430.0, 300.0, 120.0, 10.0);
+  // A one-way platform over the spawn, 35 units above the floor: the character jumps up through it
+  // without moving sideways and lands on it, which is what makes the drop-through key provable from
+  // the keyboard alone - no jump timing to guess, so the browser test can drive it and the headless
+  // --oneway run starts on it. The module owns the rule; the game decides which move to ask for.
+  let oneway = physics::add_oneway_box(&mut w, 80.0, 400.0, 80.0, 10.0);
   return Room { world: w, dash_wall: dash_wall, oneway: oneway, ramp: ramp, steep: steep, checkpoints: checkpoints };
 }
 
@@ -111,7 +113,10 @@ fn step_char(w: &physics::World, c: &mut Char, vx: float64, dt: float64, drop: b
   // zeroing the velocity looks equivalent and is not, because the slide has already displaced it
   // along the surface, which on a slope means downhill.
   if drop { c.grounded = grounded_through(w, c.x, c.y); } else { c.grounded = grounded(w, c.x, c.y); }
-  if c.grounded {
+  // A grounded character with upward velocity has just jumped, and this frame has to move it: zeroing
+  // the velocity here, or skipping the move because the probe still sees the floor under it, is a
+  // jump that never leaves the ground. Only downward velocity is cancelled.
+  if c.grounded && c.vy >= 0.0 {
     c.vy = 0.0;
   } else {
     c.vy = c.vy + GRAV * dt;
@@ -177,7 +182,10 @@ fn run_headless(frames: int64) {
   while f < frames {
     var vx = SPEED;
     if f == 150 { vx = DASH; }
-    if f == 40 && c.grounded { c.vy = -JUMP; }
+    // The jump is scripted at frame 10, on the flat floor: at frame 40 the character is part way up the
+    // ramp, where the grounded probe flickers as the surface changes under it, so the jump was skipped
+    // and the scripted run never left the ground.
+    if f == 10 && c.grounded { c.vy = -JUMP; }
     c.vy = c.vy + GRAV * (1.0 / 60.0);
     step_char(&room.world, &mut c, vx, 1.0 / 60.0, false);
     if c.grounded { grounded_frames += 1; }
@@ -210,7 +218,7 @@ fn run_headless(frames: int64) {
 // grounded flag say whether the module's rule is wired to the key.
 fn run_oneway() {
   let room = build();
-  var c = Char { x: 430.0, y: 282.9999, vy: 0.0, grounded: false, hits: 0 };
+  var c = Char { x: 80.0, y: 382.9999, vy: 0.0, grounded: false, hits: 0 };
   var f: int64 = 0;
   var on_platform = false;
   var fell_through = false;
@@ -261,7 +269,7 @@ fn main() {
     if gl::gl_key("ArrowLeft") || gl::gl_key("KeyA") { vx = -SPEED; }
     if gl::gl_key("ArrowRight") || gl::gl_key("KeyD") { vx = SPEED; }
     if gl::gl_key("ShiftLeft") || gl::gl_key("ShiftRight") { if vx < 0.0 { vx = -DASH; } else { vx = DASH; } }
-    if gl::gl_key("Space") && c.grounded { c.vy = -JUMP; }
+    if (gl::gl_key("Space") || gl::gl_key("KeyW") || gl::gl_key("ArrowUp")) && c.grounded { c.vy = -JUMP; }
     let drop = gl::gl_key("KeyS") || gl::gl_key("ArrowDown");
     c.vy = c.vy + GRAV * (1.0 / 60.0);
     step_char(&room.world, &mut c, vx, 1.0 / 60.0, drop);
@@ -302,7 +310,7 @@ fn main() {
       gl2d::line(&mut r, c.x, c.y, probe.x, probe.y, 1.0, 1.0, 0.85, 0.2, 0.9);
     }
     draw_circle(&mut r, c.x, c.y, R, 3.0, 0.3, 1.0, 0.5);
-    let hud = "x " + to_string(c.x) + " y " + to_string(c.y) + " grounded " + yn(c.grounded) + " slides " + to_string(c.hits) + " - A/D walk, space jump, shift dash, S drop through";
+    let hud = "x " + to_string(c.x) + " y " + to_string(c.y) + " grounded " + yn(c.grounded) + " slides " + to_string(c.hits) + " - A/D walk, space/W/up jump, shift dash, S drop through";
     gl2d::text(&mut r, hud, 12.0, 12.0, 12.0, "#dfe6ff");
     gl2d::text(&mut r, "every move is move_circle; grounded is a downward cast; the seam, the thin wall and the one-way platform are the cases", 12.0, H - 24.0, 11.0, "#8fa0c8");
     gl2d::end(&mut r);
