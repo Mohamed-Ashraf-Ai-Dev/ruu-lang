@@ -215,6 +215,36 @@ crossing a kerb 8 units tall than it does on the floor. The fixture's case (s) i
 exact numbers: a disc R 3 with a step up of 6 climbs a kerb whose top is 4 above the floor (x 36.62,
 y 2.94), and with a step up of 0 it stops at the face (x 6.9999, y 7.0).
 
+### The character
+
+A character is a disc moved by queries, not a rigid body: a step assist, a one-way face and a
+drop-through key all need "which way was it going", which a solver contact cannot express. The module
+owns that character now, so a game does not write the probe reach, the slop, gravity inside the step,
+the step assist, the drop routing or the carry.
+
+```
+var hero = physics::character(120.0, 400.0, 17.0);   // x, y, radius; y is the centre of the disc
+// each frame, with what the frame actually has
+physics::step_character(&mut w, &mut hero, vx, dt, drop_held, jump_pressed);
+```
+
+`physics::Character` holds the state and the tuning a game always sets (radius, step_up, jump_speed,
+slope); gravity comes from the world. The orderings are the point: gravity is applied inside the step
+and not before it, the drop key routes the probe and the fall through the through-variants, the walk
+takes the step assist, and the carry is applied to a platform that moved under the character.
+
+That carry fixes the order of the frame's calls. `move_platform` records the delta a body moved by,
+and `step_character` applies it to the character standing on that body at the start of its next step,
+then clears it, so a frame is `step_character`, then `move_platform`, then `step`. Move the platform
+first and the delta is lost before it can be applied - the platform has already risen into the
+character, and a cast that starts inside a shape finds nothing - and the character falls through the
+platform carrying it. Fixture case (x) measures both: a gap of -0.5 to the face for all 60 frames in
+the right order, -669.5 in the wrong one.
+
+A game that wants a controller of its own shape can still build one from the primitives: the casts,
+the moves and `ground_body` are public and unchanged, and that is how the demo's controller was
+written before the module took it over. It is a second path, not the recommended one.
+
 ### Triggers: entered and exited
 
 A sensor is a body that overlaps and is found by every query but never pushes anything, which is what
