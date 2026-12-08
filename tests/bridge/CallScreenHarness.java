@@ -53,6 +53,14 @@ public final class CallScreenHarness {
     check("an unbind leaves nothing live", CallScreen.unbindReply(0, 2), "ok unbound live=0 binds=2");
     check("a bind after destroy is refused", CallScreen.bindAfterDestroy(), "error destroyed");
 
+    // The policy in force: set once, read on the binder thread, and a refused set changes nothing.
+    CallScreen.resetForTest();
+    check("the policy starts as allow", CallScreen.currentPolicy(), "allow");
+    check("setting a policy answers what it will do", CallScreen.setPolicy("block +15550100"), "ok screening default=block blocked=1");
+    check("the policy in force is the parsed one", CallScreen.currentPolicy(), "block|+15550100");
+    check("a refused policy is answered with its word", CallScreen.setPolicy("allow 12"), "error bad_number");
+    check("a refused policy leaves the last one in force", CallScreen.currentPolicy(), "block|+15550100");
+
     System.out.println("pass=" + pass + " fail=" + fail);
     if (fail != 0) System.exit(1);
   }
