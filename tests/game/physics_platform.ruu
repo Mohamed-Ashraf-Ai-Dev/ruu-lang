@@ -6,7 +6,7 @@
 // diagonal run into a corner slides along both faces and prints where it ends up.
 // Measured on the release tree (v1.0.1, a3e278b): 8 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
 // interpreter, js, llvm and wasm. On the physics lane (a3e278b plus the raycast, character, filter,
-// contact-event, query, compound-body and save work): 58 PASS, 0 FAIL, FAILS 0 on the interpreter, of which
+// contact-event, query, compound-body, save and trigger work): 59 PASS, 0 FAIL, FAILS 0 on the interpreter, of which
 // 52 at b60c523, the three compound-body cases at dc3e419, the swept-part case at 99958c4 and the save
 // case at 5ed23dd. The header moves with the case
 // count, not with the tolerances: every number a case asserts is re-measured when a commit moves it.
@@ -1960,6 +1960,56 @@ fn main() {
     ", pairs " + to_string(physics::pair_count(&wsv2)) + " against " + to_string(physics::pair_count(&wsv)) +
     ", load " + yn(svok));
   if !az_ok { fails += 1; }
+
+
+  // (ba) A trigger reports who crossed it, with identity, and refuses what its mask refuses. The zone is
+  // 2 wide and 4 tall at x 5, so its faces are at 3.6 and 6.4 for a radius 0.4 player; at 3 units per
+  // second that is 0.05 units per step, so entering is step 72 and leaving is step 128 to the step.
+  var wtg = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut wtg, 1.0 / 60.0);
+  let tgzone = physics::add_static_box(&mut wtg, 5.0, 0.0, 2.0, 4.0);
+  physics::set_trigger(&mut wtg, tgzone, true);
+  let tgp = physics::add_circle(&mut wtg, 0.0, 0.0, 0.4, 1.0);
+  physics::set_velocity(&mut wtg, tgp, 3.0, 0.0);
+  var tgk: int64 = 0;
+  var tg_in: int64 = -1;
+  var tg_out: int64 = -1;
+  var tg_inside_max: int64 = 0;
+  var tg_in_id: int64 = -1;
+  var tg_out_id: int64 = -1;
+  while tgk < 160 {
+    physics::step(&mut wtg, 1.0 / 60.0);
+    let en = physics::trigger_entered(&wtg, tgzone);
+    let ex = physics::trigger_exited(&wtg, tgzone);
+    let ins = physics::trigger_inside(&wtg, tgzone);
+    if en.len() as int64 > 0 { tg_in = tgk; tg_in_id = en[0 as uint64]; }
+    if ex.len() as int64 > 0 { tg_out = tgk; tg_out_id = ex[0 as uint64]; }
+    if ins.len() as int64 > tg_inside_max { tg_inside_max = ins.len() as int64; }
+    tgk += 1;
+  }
+  // Control: the same player, filtered out by the trigger's own mask.
+  var wtg2 = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut wtg2, 1.0 / 60.0);
+  let tgzone2 = physics::add_static_box(&mut wtg2, 5.0, 0.0, 2.0, 4.0);
+  physics::set_trigger(&mut wtg2, tgzone2, true);
+  physics::set_collision(&mut wtg2, tgzone2, 2, 2);
+  let tgp2 = physics::add_circle(&mut wtg2, 0.0, 0.0, 0.4, 1.0);
+  physics::set_velocity(&mut wtg2, tgp2, 3.0, 0.0);
+  var tg_n2: int64 = 0;
+  tgk = 0;
+  while tgk < 160 {
+    physics::step(&mut wtg2, 1.0 / 60.0);
+    tg_n2 += (physics::trigger_entered(&wtg2, tgzone2).len() as int64) + (physics::trigger_exited(&wtg2, tgzone2).len() as int64);
+    tgk += 1;
+  }
+  let ba_ok = tg_in == 72 && tg_out == 128 && tg_in_id == tgp && tg_out_id == tgp && tg_inside_max == 1 &&
+    tg_n2 == 0 && physics::is_trigger(&wtg, tgzone) && !physics::is_trigger(&wtg, tgp);
+  print((if ba_ok { "PASS " } else { "FAIL " }) +
+    "a trigger reports who crossed it: the player entered on step " + to_string(tg_in) + " as body " +
+    to_string(tg_in_id) + ", was inside at most " + to_string(tg_inside_max) + " at a time, and left on step " +
+    to_string(tg_out) + " as body " + to_string(tg_out_id) + "; the control, the same player refused by the " +
+    "trigger's mask, produced " + to_string(tg_n2) + " events");
+  if !ba_ok { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
