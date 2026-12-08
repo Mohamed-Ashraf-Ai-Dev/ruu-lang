@@ -1,0 +1,88 @@
+// app-icon: the device proof for channel::apps_list and channel::app_icon.
+//
+// Two calls that only a phone can answer: one PackageManager read of every installed package, and a
+// launcher icon rasterised to a 128x128 PNG in the app's own files directory. This program drives
+// both and prints what came back, one line per fact, so a device run can assert on the program's own
+// output instead of on a screenshot:
+//
+//   app-icon: apps rows=<n> total=<m>        the counts the reply carried
+//   app-icon: self pkg=... source_dir=...    the row for this app, the package the icon call uses
+//   app-icon: icon1 path=... w=128 h=128 bytes=N ms=T
+//   app-icon: cache-probe                    printed before the 2s pause, so the harness can read the
+//                                            cache file's mtime between the two calls
+//   app-icon: icon2 path=... w=128 h=128 bytes=N ms=T
+//   app-icon: cache path=...                 dest "" answers the cache path itself
+//   app-icon: end
+//
+// The pause between the two icon calls is there on purpose: a cache hit leaves the cached PNG's
+// mtime alone and a re-rasterise replaces it, so the harness reads that file once on cache-probe and
+// once after icon2. Two witnesses (the mtime and the milliseconds) decide the cache question, and
+// neither of them is this program's opinion.
+//
+//   build: ruu build examples/app-icon/main.ruu --backend=android --package=dev.ruu.appicon --out=build
+import android;
+import channel;
+
+fn say(line: string) {
+  print(line);
+  io::flush();
+}
+
+fn main() {
+  say("app-icon: version 1");
+  var pick = "dev.ruu.appicon";
+
+  match channel::apps_list() {
+    Ok(a) => {
+      say("app-icon: apps rows=" + to_string(a.rows) + " total=" + to_string(a.total));
+      var i: uint64 = 0;
+      while i < a.items.len() {
+        let e = a.items[i];
+        if e.pkg == pick {
+          var sys = "0";
+          if e.system { sys = "1"; }
+          say("app-icon: self pkg=" + e.pkg
+            + " source_dir=" + e.source_dir
+            + " bytes=" + to_string(e.bytes)
+            + " version_name=" + e.version_name
+            + " version_code=" + to_string(e.version_code)
+            + " target_sdk=" + to_string(e.target_sdk)
+            + " first_install_ms=" + to_string(e.first_install_ms)
+            + " system=" + sys);
+        }
+        i += 1;
+      }
+    }
+    Err(e) => { say("app-icon: apps FAIL " + core::error_code(e) + " " + core::error_message(e)); }
+  }
+
+  let t0 = time::now_millis();
+  match channel::app_icon(pick, "icons/probe.png") {
+    Ok(ic) => {
+      say("app-icon: icon1 path=" + ic.path + " w=" + to_string(ic.w) + " h=" + to_string(ic.h)
+        + " bytes=" + to_string(ic.bytes) + " ms=" + to_string(time::now_millis() - t0));
+    }
+    Err(e) => { say("app-icon: icon1 FAIL " + core::error_code(e) + " " + core::error_message(e)); }
+  }
+
+  say("app-icon: cache-probe");
+  android::sleep_ms(2000);
+
+  let t1 = time::now_millis();
+  match channel::app_icon(pick, "icons/probe.png") {
+    Ok(ic) => {
+      say("app-icon: icon2 path=" + ic.path + " w=" + to_string(ic.w) + " h=" + to_string(ic.h)
+        + " bytes=" + to_string(ic.bytes) + " ms=" + to_string(time::now_millis() - t1));
+    }
+    Err(e) => { say("app-icon: icon2 FAIL " + core::error_code(e) + " " + core::error_message(e)); }
+  }
+
+  // An empty dest is the cache path itself, which is what a list of every app should ask for: no
+  // copy, one file per package.
+  match channel::app_icon(pick, "") {
+    Ok(ic) => { say("app-icon: cache path=" + ic.path + " w=" + to_string(ic.w) + " h=" + to_string(ic.h) + " bytes=" + to_string(ic.bytes)); }
+    Err(e) => { say("app-icon: cache FAIL " + core::error_code(e) + " " + core::error_message(e)); }
+  }
+
+  say("app-icon: end");
+}

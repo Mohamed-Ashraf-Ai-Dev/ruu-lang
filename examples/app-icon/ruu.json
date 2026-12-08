@@ -1,0 +1,14 @@
+{
+  "name": "ruu_appicon",
+  "package": "dev.ruu.appicon",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "entry": "main.ruu",
+  "icon": "icon.png",
+  "permissions": [],
+  "fullscreen": true,
+  "minSdk": 24,
+  "targetSdk": 35,
+  "sign": "debug",
+  "dependencies": {}
+}
