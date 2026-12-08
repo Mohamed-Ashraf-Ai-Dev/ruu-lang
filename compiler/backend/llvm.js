@@ -658,8 +658,16 @@ function mentionsName(name, node, opts = {}) {
 // no fields, so the walk silently ALLOWED a struct that holds a Vec. It was caught by a loop that
 // calls `add(&mut h, 7)` on `struct Holder { v: Vec<int64> }` and hoisted anyway. Any field walk
 // here must treat "no fields" as unresolved and refuse, and must tell a struct that genuinely has
-// no fields from one that could not be resolved; the current rule sidesteps it by refusing every
-// non-scalar referent, which is why the corpus numbers below hold.
+// no fields from one that could not be resolved.
+//
+// The shape of the fix, and it is worth copying into any proof written next to this one: a proof
+// answers with DISTINCT VALUES, never with a shape the caller can misread. borrowReachesHeader
+// returns CANNOT_REACH, REACHES or UNRESOLVED(why); the resolver returns {known, fields} or
+// {known: false, why}. An unresolved answer refuses, and a caller that forgets to look at `known`
+// still refuses, because the fields it would read are undefined rather than empty. A walk that is
+// vacuously true on an empty list is not a proof; it is a proof-shaped hole. Five defects in one
+// day were this same shape: an empty probe, a stale exemption, an allowance that outlived its
+// cause, a green line that was a skip, and this one.
 // A Vec is a heap header (length at offset 0, data pointer at 16). A loop that indexes the same
 // Vec element after element reloads both from the header every element. Lifting them into the
 // loop preheader is only sound if nothing in the body can write a header, and the rule has to be
