@@ -1,7 +1,9 @@
 # Ruu 1.0.2 release notes
 
-A release from the release line. It carries the codegen, shaping, compiler, telephony and networking
-lanes merged since 1.0.1, and it fixes the reason Arabic text was not appearing on Android at all.
+A release from the release line. It carries the five lanes merged since 1.0.1 - the codegen lane
+(`89dc88e`), the Arabic shaping lane (`4680d14`), the compiler chain (`4dcc50e`), telephony
+(`bafe901`) and the TLS wiring (`0ca9531`) - and it fixes the reason Arabic text was not appearing on
+Android at all.
 
 As in the earlier notes, the measurements come first and each one says how it was taken.
 
@@ -48,7 +50,9 @@ Two Arabic positioning cases went red when the shipped face was rebuilt: the tes
 37 and 219, and the rebuilt face has those glyphs at 38 and 224. Nothing in the shaper had moved. The
 fixture now takes the pair from the face's cmap and the cursive chain by glyph name, which survives a
 rebuild, and prints `face num_glyphs 4324 cmap 1287` so that a moved face names itself instead of
-looking like a broken PairPos or cursive lookup. `ttf` gains `glyph_by_name` and `cmap_count` for it.
+looking like a broken PairPos or cursive lookup. That is the shipped subset,
+`examples/kit-demo-ar/amiri_subset.ttf` (sha256 `7ed3a068`, 319412 B) - a different file from the wide
+asset below, which is 5681 glyphs and 1493 code points. `ttf` gains `glyph_by_name` and `cmap_count` for it.
 The expected placements and anchors are unchanged.
 
 ## The wide Arabic asset is audited in CI
@@ -87,11 +91,14 @@ read out of each generated `program.ll`.
 Both are open items and the work continues on them. This release does not close them and does not
 claim a clean free path.
 
-## Not checked here
+## Device evidence
 
-- Paint and cost figures for this line: to be measured and stated by the shaping lane.
-- Device evidence: the emulator dispatch at this head, whose screenshots are attached to the release
-  discussion when it lands.
+The emulator is a separate dispatch from the tag, made at this same head. It installs
+`examples/android-arabic` and drives it on an emulator; its verdict and its screenshots are attached to
+the release discussion. The tag run does not run the emulator, and nothing in this file claims it did.
+
+No run number is written here on purpose: the file is part of the tree the dispatch runs at, so an id
+written into it would name a different sha than the one this release is cut from.
 
 ## Installing
 
