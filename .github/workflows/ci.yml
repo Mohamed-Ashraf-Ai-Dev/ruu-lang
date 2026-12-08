@@ -242,10 +242,12 @@ jobs:
     # physics, site and conformance-native rows stay dispatch-only; this one does not, because it is
     # what "the suite passed" means.
     runs-on: ubuntu-latest
-    # This job now carries only the wasm and rest lanes. On v50 the rest lane alone took 52
-    # minutes, so 100 minutes leaves room for the wasm lane and a slow suite without letting the
-    # cap decide whether the run passes.
-    timeout-minutes: 100
+    # This job carries the wasm lane and the whole rest lane in one clock. On 8129e465 the rest
+    # lane alone ran 75 minutes and was cut off by the old 100-minute cap while it was still
+    # passing, so the cap decided the run. 150 is a guard, not the fix: the rest lane is sharded
+    # in the test-rest job below, and this job stays as the single-lane reference the shard totals
+    # are checked against.
+    timeout-minutes: 150
     env:
       # tests/stdruu_ext.test.js case_sweep_full skipped itself as "on demand: set RUU_STD_SLOW=1" on
       # the claim that it costs minutes of interpreter time. Measured on four backends it takes 25 s
@@ -557,6 +559,291 @@ jobs:
   # timeout and the matrix line was never written: the run showed 56 of 231 programs and no
   # 693-cell line at all, which reads like coverage while proving nothing. A separate job has its
   # own clock, so the matrix always gets to finish and write its line.
+
+  # The rest lane is 482 test files and roughly 2,800 assertions, and on 8129e465 it needed more
+  # than the 100 minutes the job above allowed it: the cap cancelled a lane that had not failed a
+  # single test. One clock for the whole lane means the slowest suite decides whether the run
+  # passes, so the lane is split into three shards, each with its own job name, its own clock and
+  # its own line in the log. The selector is a modulo over the sorted file list, so it is
+  # exhaustive by construction: every file lands in exactly one shard, and a test file added
+  # tomorrow falls into one shard without anyone editing a list.
+  test-rest:
+    name: test rest ${{ matrix.shard }} of ${{ strategy.job-total }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    env:
+      RUU_STD_SLOW: '1'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      # tests/bridge_host.test.js runs the direct JNI path and the events ring buffer in a real JVM,
+      # and skipped both ("set RUU_JVM_LIB to a libjvm.so") because this job had no JDK. A skip that
+      # names an unset variable is a failure in the skip gate, so the job gets the JDK and exports the
+      # variable instead of the allowlist carrying it. javac is on PATH from setup-java, so no ECJ jar.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Point RUU_JVM_LIB at the JDK's libjvm.so
+        run: |
+          set -euo pipefail
+          lib="$JAVA_HOME/lib/server/libjvm.so"
+          test -s "$lib"
+          echo "RUU_JVM_LIB=$lib" >> "$GITHUB_ENV"
+          echo "RUU_JVM_LIB=$lib"
+          javac -version
+
+      # The llvm backend drives the clang inside a zig distribution. Without it two tests
+      # fail and fourteen skip, so the job would be red for a missing toolchain rather than
+      # for a real regression.
+      - name: Install zig ${{ env.ZIG_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          # ZIG_VERSION keys the vendored archive cache, so the zig that actually arrived has to
+          # be that version: an archive built by a different zig is stale in the way that links
+          # wrongly later instead of failing here.
+          #
+          # The general rule, and it is the reason this check exists rather than a comment about
+          # the URL: verify the artifact you actually got, not the one you asked for. It applies to
+          # every cached toolchain we add later, not just zig.
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION (which keys the vendored archive cache) is $ZIG_VERSION" >&2
+            exit 1
+          fi
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      - name: Report toolchain
+        run: |
+          node --version
+          npm --version
+          zig version
+
+      # The reference faces two suites compare against: the five fallback cases measure their
+      # metrics against HarfBuzz on the CJK collection, and the sysfont chain tests open it. They
+      # are distribution files, not repo files, so a runner has to install them or those tests
+      # skip - and a test that only runs on a machine with the fonts is a test that runs nowhere.
+      - name: Install the reference fonts
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-dejavu-core fonts-noto-cjk
+          mkdir -p /tmp/realfont
+          cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /tmp/realfont/DejaVuSans.ttf
+          cp /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc /tmp/realfont/NotoSansCJK-Regular.ttc
+          ls -l /tmp/realfont
+
+      # The llvm backend links vendored C archives for net::/TLS, img::, sql::, text:: and the
+      # APK toolchain. They are not committed (they are large and target-specific), so a runner
+      # has to build them the way a developer does, or tests that link them fail with undefined
+      # symbols. Cached on the vendored sources so an unchanged tree pays nothing.
+      # A cache keyed on the sources alone would hand an arm64 or macOS runner an archive built
+      # for x86_64 Linux, and the compiler's new archive check would pass it: the failure would
+      # then land in the linker. The triple this job builds is fixed, so refuse any other runner
+      # before the cache is consulted.
+      - name: This job builds the vendored archives for x86_64 Linux only
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" != Linux ] || [ "$RUNNER_ARCH" != X64 ]; then
+            echo "the vendored archives are built with an x86_64-linux-gnu triple and this runner is $RUNNER_OS/$RUNNER_ARCH: a cached archive from another runner would pass the compiler's archive check and fail at the link" >&2
+            exit 1
+          fi
+
+      - name: Cache the vendored C archives
+        id: vendor-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            compiler/backend/vendor/bearssl/*.a
+            compiler/backend/vendor/freetype/*.a
+            compiler/backend/vendor/harfbuzz/*.a
+            compiler/backend/vendor/sheenbidi/*.a
+            compiler/backend/vendor/text/*.a
+            compiler/backend/vendor/sqlite/*.a
+            compiler/backend/vendor/stb/*.a
+          key: vendor-host-${{ env.ZIG_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
+
+      - name: Build the vendored C libraries
+        if: steps.vendor-cache.outputs.cache-hit != 'true'
+        env:
+          # Host archives only in this step. The device archives the cross-target tests link are
+          # built by the step below, from the same sources; the emulator workflows build the ones
+          # their demos link.
+          RUU_VENDOR_HOST_ONLY: '1'
+        run: |
+          set -euo pipefail
+          export RUU_ZIG="$RUNNER_TEMP/zig/zig"
+          cd compiler/backend/vendor
+          ( cd bearssl && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libbearssl-host.a )
+          for d in freetype harfbuzz sheenbidi text sqlite; do
+            echo "== $d"
+            ( cd "$d" && sh build.sh )
+          done
+          ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
+          ls -l */*.a
+
+      # sqlite's build.sh builds both archives, and the step above runs it with
+      # RUU_VENDOR_HOST_ONLY=1, which skips the device one. tests/sqlite.test.js then skipped its
+      # cross-target case with "run compiler/backend/vendor/sqlite/build.sh first" - a reason
+      # tests/skip-allowlist.txt does not carry, because that archive can be built on a runner -
+      # and the skip gate turned the whole test job red for it on 71aae56. Build the archive here
+      # instead of leaving the test to skip: it is one freestanding object against the
+      # hand-declared bionic ABI, and the conformance job already builds the same one.
+      - name: Build the sqlite device archive
+        run: |
+          set -euo pipefail
+          cd compiler/backend/vendor/sqlite
+          if [ -f libsqlite-android.a ]; then
+            echo "libsqlite-android.a restored from cache"
+          else
+            RUU_ZIG="$RUNNER_TEMP/zig/zig" sh build.sh
+          fi
+          ls -l *.a
+          test -f libsqlite-android.a
+
+      # The device archives the cross-target tests link. They were the last exemption in
+      # tests/skip-allowlist.txt, and it was stale in three ways: stb's build.sh has had an android
+      # path that declares the bionic symbols by hand since the shim directory landed, so
+      # libstb-android.a builds - nothing had ever asked for it - and no emulator workflow withheld
+      # it either. Two cross-target tests skipped on that for as long as the file existed.
+      # Measured: about 45 seconds to build all eight archives, about 140 seconds of test time for
+      # the two tests, and the pair now runs instead of reporting a skip the gate had to excuse.
+      #
+      # Not cached, on purpose: if these are ever cached, key the cache on the target as well as the
+      # sources, the same way the host archives are keyed on the runner. A sources-only key hands a
+      # freestanding archive to a target it was not built for and the failure reads as a link bug.
+      - name: Build the device archives the cross-target tests link
+        run: |
+          set -euo pipefail
+          export RUU_ZIG="$RUNNER_TEMP/zig/zig"
+          cd compiler/backend/vendor
+          ( cd bearssl && sh build.sh "$RUU_ZIG" x86_64-windows-gnu libbearssl-x86_64-windows.a \
+              && sh build.sh "$RUU_ZIG" aarch64-linux-android libbearssl-android.a \
+              && sh build.sh "$RUU_ZIG" x86_64-linux-android libbearssl-android-x86_64.a )
+          ( cd stb && sh build.sh "$RUU_ZIG" x86_64-windows-gnu libstb-x86_64-windows.a \
+              && sh build.sh "$RUU_ZIG" aarch64-linux-android libstb-android.a \
+              && sh build.sh "$RUU_ZIG" x86_64-linux-android libstb-android-x86_64.a \
+              && sh build.sh "$RUU_ZIG" aarch64-linux-musl libstb-aarch64-linux.a \
+              && sh build.sh "$RUU_ZIG" arm-linux-musleabihf libstb-armv7-linux.a \
+              && sh build.sh "$RUU_ZIG" x86_64-macos libstb-x86_64-macos.a \
+              && sh build.sh "$RUU_ZIG" aarch64-macos libstb-aarch64-macos.a )
+          ls -l bearssl/*.a stb/*.a
+
+
+      # The font and widget suites link a host shim, fb/shim_env.c, that gives them a surface to
+      # paint into and dumps it as PPM. Without RUU_SHIMENV they skipped, and the skip reason named
+      # the variable: seven suites sat at "SKIP set RUU_ZIG and RUU_SHIMENV=..." while the run read
+      # as green. It is two commands, so the lane runs them instead of skipping the suites.
+      - name: Build the font shim the kit tests link
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/shim"
+          # -mcpu=baseline, never the runner's own CPU. zig cc targets the host's native CPU by
+          # default, so a shim built on a machine with AVX-512 VBMI carries vpermt2b and dies with
+          # SIGILL on a machine without it - which is exactly what happened to the compiler lane:
+          # the fault was inside ruu_gfx_fb_blend_span, took strace plus disassembly to find, and
+          # reads as a compiler bug to anyone who hits it. Any archive that can outlive the machine
+          # that built it, or reach a different one, is built for a baseline; only a build for the
+          # user's own machine may use native. If this archive is ever cached, key the cache on the
+          # target as well as the sources: a key of sources alone hands a VBMI archive to a host
+          # without it and the failure looks random.
+          "$RUNNER_TEMP/zig/zig" cc -O2 -mcpu=baseline -c fb/shim_env.c -o "$RUNNER_TEMP/shim/shim_env.o"
+          ar rcs "$RUNNER_TEMP/shim/libshimenv.a" "$RUNNER_TEMP/shim/shim_env.o"
+          ls -l "$RUNNER_TEMP/shim/libshimenv.a"
+          echo "RUU_SHIMENV=$RUNNER_TEMP/shim/libshimenv.a" >> "$GITHUB_ENV"
+
+      - name: Select this shard's files
+        id: files
+        run: |
+          set -euo pipefail
+          # The same exclusion the single lane uses, then a modulo over the sorted result. Sorted,
+          # so the split is stable between runs; modulo, so it is exhaustive and a new file needs
+          # no edit here.
+          mapfile -t all < <(ls tests/*.test.js | grep -vE 'backend-wasm|conformance-sweep|gfx_wasm_apps|bridge_jvm|std_differential' | sort)
+          n=${{ strategy.job-total }}
+          k=${{ matrix.shard }}
+          picked=()
+          i=0
+          for f in "${all[@]}"; do
+            i=$((i + 1))
+            if [ $((i % n)) -eq $((k % n)) ]; then picked+=("$f"); fi
+          done
+          if [ "${#picked[@]}" -eq 0 ]; then
+            echo "::error::shard $k of $n selected no files, so it would prove nothing"
+            exit 1
+          fi
+          printf '%s\n' "${picked[@]}" > "$RUNNER_TEMP/shard-files.txt"
+          echo "shard $k of $n: ${#picked[@]} of ${#all[@]} files"
+          printf '  %s\n' "${picked[@]}"
+          echo "count=${#picked[@]}" >> "$GITHUB_OUTPUT"
+
+      - name: Test (this shard)
+        id: shard
+        continue-on-error: true
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -o pipefail
+          mapfile -t files < "$RUNNER_TEMP/shard-files.txt"
+          node tests/run-tests.mjs "${files[@]}" -- --test-reporter=tap 2>&1 | tee "$RUNNER_TEMP/rest-${{ matrix.shard }}.tap"
+
+      - name: Skip gate (this shard)
+        id: skips
+        continue-on-error: true
+        if: always()
+        run: node tools/skip-gate.mjs "$RUNNER_TEMP/rest-${{ matrix.shard }}.tap"
+
+      # The shard's own line, so a failure names the shard rather than "everything else", and so a
+      # shard that measured nothing cannot read as a pass: a plan of zero assertions is red.
+      - name: Lane gate (this shard)
+        if: always()
+        run: |
+          set -uo pipefail
+          tap="$RUNNER_TEMP/rest-${{ matrix.shard }}.tap"
+          outcome='${{ steps.shard.outcome }}'
+          skips='${{ steps.skips.outcome }}'
+          files='${{ steps.files.outputs.count }}'
+          n=$(grep -cE '^# tests [0-9]+$' "$tap" 2>/dev/null || true)
+          tests=$(sed -n 's/^# tests \([0-9]*\)$/\1/p' "$tap" 2>/dev/null | tail -1)
+          fails=$(sed -n 's/^# fail \([0-9]*\)$/\1/p' "$tap" 2>/dev/null | tail -1)
+          echo "shard ${{ matrix.shard }} of ${{ strategy.job-total }}: ${tests:-no plan} assertions, ${fails:-no fail line} fail, $files file(s), lane $outcome, skip gate $skips"
+          {
+            echo "| shard | files | assertions | fail | lane | skips |"
+            echo "| --- | --- | --- | --- | --- | --- |"
+            echo "| ${{ matrix.shard }} of ${{ strategy.job-total }} | $files | ${tests:-none} | ${fails:-none} | $outcome | $skips |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          bad=0
+          if [ "${tests:-0}" = "0" ] || [ -z "${tests:-}" ]; then
+            echo "::error::shard ${{ matrix.shard }} reported no assertions, so it proved nothing and is not a pass"
+            bad=1
+          fi
+          if [ "${fails:-1}" != "0" ]; then
+            echo "::error::shard ${{ matrix.shard }} reported ${fails:-no} failures"
+            grep -E '^not ok' "$tap" | head -20 || true
+            bad=1
+          fi
+          for lane in "shard:$outcome" "skips:$skips"; do
+            name="${lane%%:*}"
+            o="${lane#*:}"
+            case "$o" in
+              success) ;;
+              *) echo "::error::shard ${{ matrix.shard }}: the $name lane did not pass (outcome: $o)"; bad=1 ;;
+            esac
+          done
+          exit "$bad"
+
   bridge:
     name: bridge harness (jvm)
     runs-on: ubuntu-latest
@@ -1753,3 +2040,81 @@ jobs:
             echo "::error::the cursive chain fixture exercised no chain, so it proves nothing about the RightToLeft half of the flag"
             exit 1
           }
+
+  # The extractor app's own frame gates: examples/apkraf/gate.sh builds two host programs out of the
+  # app's source and judges the pixels and the control states they paint.
+  #
+  #   theme   - renders A, a dark frame from cold, and B, a frame where the theme changed after a
+  #             light frame with an icon just landed. Every chrome point (header, search, chips, row,
+  #             bar) must equal the theme's own values. B is the case a stale repaint flag produces:
+  #             it passed the whole time the app shipped a light header over a dark list.
+  #   buttons - every registered control must paint the state it is in.
+  #
+  # Both have been seen red with the thing they guard removed, and the theme gate asserts its own
+  # precondition: if the B case loaded no icon it never reproduced the stale repaint, so it fails
+  # rather than passing over a case it did not build. A gate that can pass while asserting nothing
+  # is worse than no gate.
+  #
+  # No paths filter, deliberately. A required check that a paths filter skips never reports, and the
+  # merge then waits on it forever. The job is about 30 s - two llvm host builds, two runs, no
+  # emulator and no phone - so it can afford to run on every push and pull request.
+  apkraf-gate:
+    name: apkraf frames (theme and buttons)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install zig ${{ env.ZIG_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
+            exit 1
+          fi
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      - name: Run the app's gates
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+          RUU_GATE_OUT: ${{ runner.temp }}/apkraf-gate
+        run: |
+          # bash -e exits at the first non-zero command, and here that command is the gate itself:
+          # the step would end with no verdict line and no summary. The gate's own exit code decides.
+          set +euo pipefail
+          bash examples/apkraf/gate.sh > "$RUNNER_TEMP/gate.out" 2>&1
+          code=$?
+          cat "$RUNNER_TEMP/gate.out"
+          {
+            echo "### apkraf gates: exit $code"
+            echo '```'
+            grep -E '^(ok|FAIL|GATE FAILED|all gates passed)' "$RUNNER_TEMP/gate.out" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$code" -ne 0 ]; then
+            echo "::error::an apkraf frame gate is red. A theme FAIL names the point, the colour it painted and the colour the theme says it should be; a setup FAIL means the gate never judged anything."
+            exit 1
+          fi
+          # The gate prints this line only after every check passed. If the script ever exits 0
+          # without it, the step would be green over nothing, so its absence is a failure.
+          grep -q '^all gates passed$' "$RUNNER_TEMP/gate.out" || {
+            echo "::error::the gate exited 0 but never printed 'all gates passed', so nothing was judged"
+            exit 1
+          }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: apkraf-gate-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/apkraf-gate
+            ${{ runner.temp }}/gate.out
+          if-no-files-found: warn
