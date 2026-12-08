@@ -19,8 +19,8 @@ const out = (run.stdout || '') + (run.stderr || '');
 
 test('wide subset: audit passes and the asset is the one that was measured', () => {
   assert.equal(run.status, 0, out.slice(-900));
-  assert.match(out, /^wide asset: 393728 B, sha256 be57a462/m, out.slice(-900));
-  assert.match(out, /wide font: 5530 glyphs, cmap 1350/, out.slice(-900));
+  assert.match(out, /^wide asset: 414336 B, sha256 33df3455/m, out.slice(-900));
+  assert.match(out, /wide font: 5681 glyphs, cmap 1493/, out.slice(-900));
   assert.match(out, /^ALL PASS$/m, out.slice(-900));
 });
 
