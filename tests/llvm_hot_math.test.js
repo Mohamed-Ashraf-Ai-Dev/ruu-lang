@@ -10,7 +10,7 @@
 // Every row is one line: to add the next boundary, add a row.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -93,6 +93,45 @@ test('the lowered float and int helpers print what the interpreter prints', { sk
   assert.equal(b.stdout, a.stdout);
   // Then the table, so a change in both is still caught.
   assert.deepEqual(a.stdout.trimEnd().split('\n'), VALUES.map(([tag, , out]) => `${tag} ${out}`));
+});
+
+// The two tests above are parity: they hold whether the helper is an instruction or a call,
+// because the runtime call it replaced answered the same way. This one is the other half - that
+// the helpers really are instructions - so removing the lowering, which would cost the speed and
+// keep the pixels, fails here instead of passing quietly.
+test('the helpers are instructions in the emitted IR, not calls', { skip: !zig ? 'zig is not available' : false }, () => {
+  const file = join(dir, 'ir.ruu');
+  writeFileSync(file, source([
+    '  var s: float64 = 0.0;',
+    '  var i: int64 = 0;',
+    '  while i < 3 {',
+    '    s = math::max_float(s, math::min_float(1.0, 2.0));',
+    '    s = s + math::abs_float(math::sqrt_float(2.0));',
+    '    i = math::max_int(i, math::min_int(3, 4)) + (s as int64);',
+    '  }',
+    '  print("{s} {i}");',
+  ].join('\n')));
+  const out = join(dir, 'ir-llvm');
+  const b = spawnSync(process.execPath, [resolve('bin/ruu.js'), 'build', file, '--backend=llvm', `--out=${out}`], { encoding: 'utf8' });
+  assert.equal(b.status, 0, b.stderr);
+  const ll = readFileSync(join(out, 'program.ll'), 'utf8');
+  // A call, not the declaration: every std native is declared whether it is used or not.
+  const calls = (sym) => (ll.match(new RegExp(`call [^\\n]*@${sym}\\(`, 'g')) ?? []).length;
+  // min and max have no failure case, so no call to them survives anywhere.
+  for (const sym of ['ruu_std_max_float', 'ruu_std_min_float', 'ruu_std_max_int', 'ruu_std_min_int']) {
+    assert.equal(calls(sym), 0, `${sym} is still emitted as a call`);
+  }
+  // abs, sqrt and the cast keep exactly one call each - the cold edge - and carry the instruction.
+  assert.equal(calls('ruu_std_sqrt_float'), 1, 'sqrt keeps one cold-edge call');
+  assert.equal(calls('llvm.sqrt.f64'), 1, 'sqrt is an instruction on the hot path');
+  assert.equal(calls('ruu_std_abs_float'), 1, 'abs keeps one cold-edge call');
+  assert.ok(calls('llvm.fabs.f64') >= 2, 'abs is an instruction on the hot path');
+  assert.equal(calls('ruu_rt_f64_to_int'), 1, 'the cast keeps one cold-edge call');
+  assert.ok(/fptosi double/.test(ll), 'the cast is an instruction on the hot path');
+  // And the program still prints what the interpreter prints.
+  const a = interpret(file);
+  const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8' });
+  assert.equal(r.stdout, a.stdout);
 });
 
 test('a lowered helper that fails still names the interpreter\'s line and column', { skip: !zig ? 'zig is not available' : false }, () => {
