@@ -7356,12 +7356,27 @@ class FnGen {
     throw new UnsupportedByBackend('llvm', t, 'cannot assign to this kind of place in the llvm backend yet');
   }
 
+  // The bounds check runs inline: one unsigned compare against the length and a branch, and
+  // only the failing edge calls the runtime. `icmp ult` is false for a negative index (it
+  // compares as a huge unsigned value), which is the interpreter's `idx < 0 || idx >= len`.
+  // The trap call keeps the same function, file, line and column, so the message is unchanged.
+  inlineBoundsCheck(node, idxText, lenText) {
+    const ok = this.reg();
+    this.ins(`  ${ok} = icmp ult i64 ${idxText}, ${lenText}`);
+    const trapB = this.block('idx.trap'), okB = this.block('idx.ok');
+    this.ins(`  br i1 ${ok}, label %${okB}, label %${trapB}`);
+    this.terminated = true; this.startBlock(trapB);
+    this.ins(`  call i64 @ruu_rt_check_index(i64 ${idxText}, i64 ${lenText}, ptr ${this.loc(node)})`);
+    this.ins(`  br label %${okB}`);
+    this.terminated = true; this.startBlock(okB);
+    return idxText;
+  }
+
   // A bounds-checked array offset in bytes, trapping exactly where the interpreter does.
   checkedIndex(node, arrV) {
     const idxV = this.expr(node.index);
     if (idxV.lty !== 'i64') throw new UnsupportedByBackend('llvm', node.index, 'an array index that is not an integer');
-    const r = this.reg();
-    this.ins(`  ${r} = call i64 @ruu_rt_check_index(i64 ${idxV.text}, i64 ${Number(arrV.ty.len)}, ptr ${this.loc(node)})`);
+    const r = this.inlineBoundsCheck(node, idxV.text, `${Number(arrV.ty.len)}`);
     const off = this.reg();
     this.ins(`  ${off} = mul i64 ${r}, 8`);
     return off;
@@ -7376,8 +7391,7 @@ class FnGen {
     this.ins(`  ${lenAddr} = getelementptr i8, ptr ${vecV.text}, i64 0`);
     const len = this.reg();
     this.ins(`  ${len} = load i64, ptr ${lenAddr}`);
-    const idx = this.reg();
-    this.ins(`  ${idx} = call i64 @ruu_rt_check_index(i64 ${idxV.text}, i64 ${len}, ptr ${this.loc(node)})`);
+    const idx = this.inlineBoundsCheck(node, idxV.text, len);
     const dataAddr = this.reg();
     this.ins(`  ${dataAddr} = getelementptr i8, ptr ${vecV.text}, i64 16`);
     const data = this.reg();
