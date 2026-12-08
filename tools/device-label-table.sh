@@ -113,6 +113,10 @@ t1=$(date +%s%3N)
 # The screenshot is taken at the first frame we can see, before anything else touches the device.
 "$ADB" exec-out screencap -p > "$OUT/first-frame.png" 2>>"$LOG" || true
 "$ADB" logcat -d -v epoch > "$OUT/logcat.txt" 2>>"$LOG" || true
+# The cold-start interval is read from this first dump, taken half a second after the first frame.
+# Keep it as it is: the second dump below is taken later, and a rotated log must not move the
+# numbers this run already measured.
+cp "$OUT/logcat.txt" "$OUT/logcat-cold.txt" 2>/dev/null || true
 
 if [ -z "$disp_line" ]; then
   note "RESULT: FAIL, no first frame within ${WAIT_S}s"
@@ -122,8 +126,8 @@ if [ -z "$disp_line" ]; then
 fi
 
 # ---- the cold-start number, once ----
-proc_ts=$(awk -v p="$PKG" '$0 ~ ("Start proc [0-9]+:" p "/") {print $1; exit}' "$OUT/logcat.txt")
-disp_ts=$(awk -v p="$PKG" 'index($0, "Displayed " p "/") {print $1; exit}' "$OUT/logcat.txt")
+proc_ts=$(awk -v p="$PKG" '$0 ~ ("Start proc [0-9]+:" p "/") {print $1; exit}' "$OUT/logcat-cold.txt")
+disp_ts=$(awk -v p="$PKG" 'index($0, "Displayed " p "/") {print $1; exit}' "$OUT/logcat-cold.txt")
 disp_plus=$(printf '%s' "$disp_line" | sed -E 's/.*Displayed [^ ]+ ?:? ?\+?([0-9]+s)?([0-9]+ms).*/\1\2/')
 am_total=$(printf '%s' "$start_out" | awk -F': ' '/^TotalTime:/{print $2; exit}')
 am_wait=$(printf '%s' "$start_out" | awk -F': ' '/^WaitTime:/{print $2; exit}')
@@ -146,6 +150,29 @@ if [ -z "$proc_to_frame" ]; then
   say "   no Start proc line for $PKG in the log, so the interval is reported from the Displayed line only"
 fi
 
+# ---- the row-count sweep and the apps_list timing ----
+# The program prints these after the first frame, and the dump above was taken half a second after
+# it: run 48005795454 photographed the table and then read a log that did not yet contain the sweep,
+# so a 1000-row frame that never reported read exactly like one that had. Wait for the last line the
+# sweep prints, bounded, then dump again. A sweep that does not arrive is a failure of this run, not
+# a pass with fewer numbers.
+SWEEP_WAIT_S="${RUU_SWEEP_WAIT_S:-240}"
+j=0
+while [ "$j" -lt $((SWEEP_WAIT_S * 2)) ]; do
+  if "$ADB" logcat -d -v epoch 2>/dev/null | grep -q "LABEL scale rows=1000"; then break; fi
+  j=$((j + 1))
+  sleep 0.5
+done
+"$ADB" logcat -d -v epoch > "$OUT/logcat.txt" 2>>"$LOG" || true
+sweep_lines=$(awk -v tag="$LABEL_TAG" '{ i = index($0, " : "); if (i) { rest = substr($0, i + 3); if (index(rest, tag " scale ") == 1) print } }' "$OUT/logcat.txt" | wc -l | tr -d ' ')
+apps_lines=$(awk -v tag="$LABEL_TAG" '{ i = index($0, " : "); if (i) { rest = substr($0, i + 3); if (index(rest, tag " apps_list ") == 1) print } }' "$OUT/logcat.txt" | wc -l | tr -d ' ')
+say "   row sweep lines: ${sweep_lines:-0} (waited up to ${SWEEP_WAIT_S}s), apps_list lines: ${apps_lines:-0}"
+if [ "${sweep_lines:-0}" -lt 2 ]; then
+  note "RESULT: FAIL, the row sweep did not report both row counts"
+  say "FAIL: expected two '${LABEL_TAG} scale' lines (100 rows and 1000 rows) and got ${sweep_lines:-0}. The frame it measures is the number this run exists for, so a missing one is a failure, not a shorter report."
+  exit 1
+fi
+
 # ---- the label table ----
 awk -v tag="$LABEL_TAG" '{ i = index($0, " : "); if (i) { rest = substr($0, i + 3); if (index(rest, tag) == 1) print } }' \
   "$OUT/logcat.txt" > "$OUT/label-lines.txt" 2>>"$LOG" || true
@@ -160,6 +187,10 @@ if [ "$count" -eq 0 ]; then
   exit 1
 fi
 
+# The two sweep numbers and the apps_list timing belong on the run page, not only inside the
+# artifact: a number nobody can see without downloading a zip is a number nobody checks.
+awk -v tag="$LABEL_TAG" '{ i = index($0, " : "); if (i) { rest = substr($0, i + 3); if (index(rest, tag " scale ") == 1 || index(rest, tag " apps_list ") == 1) print rest } }' \
+  "$OUT/logcat.txt" >> "$SUMMARY" 2>>"$LOG" || true
 note "RESULT: measured, $count label line(s)"
 say "== result: measured, $count label line(s), cold start ${proc_to_frame:-?} ms, evidence in $OUT"
 exit 0
