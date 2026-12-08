@@ -26,6 +26,26 @@ What it cannot see, and what it therefore cannot answer:
   because that figure is the difference between two frame counts. A flat per-redraw figure is not a
   zero claim: a program can show 0 blocks per redraw and still hold every block it ever allocated.
 
+## The floor: 1 block / 4,096 bytes
+
+A program that allocates nothing of its own still reports one live block of 4,096 bytes. The
+runtime reserves that block itself, so it is in every number these instruments print and it is not
+a leak. The smallest program that shows it:
+
+    fn main() {
+      print("hi");
+    }
+
+built with `--backend=llvm --cap=args` and run under mtrack_live.c reports exactly
+
+    LIVE total=1 bytes=4096
+
+Read a report against that floor, not against zero. A shape at 1 / 4,096 has freed everything it
+allocated; a shape at 2 / 4,100 has one live block of its own, 4 bytes over the reservation. The
+difference is the measurement: subtract the floor before calling anything a residual, and say the
+floor out loud in the same sentence as the number, so the next reader does not spend an hour
+chasing a 4,096-byte leak that belongs to the runtime.
+
 ## dfree.c - a block freed twice
 
     cc -shared -fPIC -O2 -o dfree.so dfree.c -ldl
