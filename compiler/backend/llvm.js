@@ -4870,6 +4870,8 @@ class Generator {
       `@ruu_call_depth = external ${this.wasm || this.noThreads ? '' : 'thread_local '}global i32`,
       `@ruu_stack_limit = external ${this.wasm || this.noThreads ? '' : 'thread_local '}global ptr`,
       'declare ptr @llvm.frameaddress.p0(i32)',
+      'declare double @llvm.fabs.f64(double)',
+      'declare double @llvm.sqrt.f64(double)',
       'declare void @ruu_rt_leave_call()',
       'declare ptr @ruu_rt_dec_lit(i128, i64, i64)',
       'declare ptr @ruu_rt_dec_lit_str(ptr, i64, i64)',
@@ -8570,6 +8572,89 @@ FnGen.prototype.binary = function (e, leftV) {
   throw new UnsupportedByBackend('llvm', e, `operator ${op} on this type is not in the llvm backend yet`);
 };
 
+// The std helpers that run inside per-pixel and per-sample loops: min/max/abs/sqrt of a float,
+// min/max of an int. Each one is a C runtime call today, so an ordinary sqrt or max inside a loop
+// is a real call per operation; measured on the rounded-rect fill that was the whole gap against
+// the same arithmetic written in C. Here they lower to instructions with the same semantics, and
+// the one case the runtime refuses (a NaN or infinite abs, a NaN, infinite or negative sqrt) still
+// calls the same runtime function on the cold edge, so the trap keeps its exact message and its
+// source line and column. Returns null for anything it does not lower, and the caller then emits
+// the call exactly as before.
+const HOT_MATH = new Set(['math::min_int', 'math::max_int', 'math::min_float', 'math::max_float', 'math::abs_float', 'math::sqrt_float']);
+// A double as an LLVM hex float literal, so a boundary like 2^63 is written exactly.
+function hexDouble(x) {
+  const b = new DataView(new ArrayBuffer(8));
+  b.setFloat64(0, x);
+  let h = '';
+  for (let i = 0; i < 8; i++) h += b.getUint8(i).toString(16).padStart(2, '0');
+  return `0x${h.toUpperCase()}`;
+}
+
+FnGen.prototype.hotMathCall = function (e, fn) {
+  if (!HOT_MATH.has(fn)) return null;
+  if (fn === 'math::min_int' || fn === 'math::max_int') {
+    const a = this.expr(e.args[0]), b = this.expr(e.args[1]);
+    if (a.lty !== 'i64' || b.lty !== 'i64') return null;
+    const c = this.reg(), r = this.reg();
+    // ruu_std_max_int is `a >= b ? a : b`; ruu_std_min_int is `a <= b ? a : b`.
+    this.ins(`  ${c} = icmp ${fn === 'math::max_int' ? 'sge' : 'sle'} i64 ${a.text}, ${b.text}`);
+    this.ins(`  ${r} = select i1 ${c}, i64 ${a.text}, i64 ${b.text}`);
+    return new V('i64', r, a.ruuTy, e.ty);
+  }
+  if (fn === 'math::min_float' || fn === 'math::max_float') {
+    const a = this.expr(e.args[0]), b = this.expr(e.args[1]);
+    if (a.lty !== 'double' || b.lty !== 'double') return null;
+    // ruu_std_max_float, test for test: NaN wins, -0 is below +0, otherwise a > b. min is the
+    // same with the comparisons and the zero pick reversed.
+    const max = fn === 'math::max_float';
+    const na = this.reg(), nb = this.reg(), az = this.reg(), bz = this.reg(), both0 = this.reg();
+    const ab = this.reg(), neg = this.reg(), zeroPick = this.reg(), cmp = this.reg(), ordPick = this.reg();
+    const pick = this.reg(), pickB = this.reg(), out = this.reg();
+    this.ins(`  ${na} = fcmp uno double ${a.text}, ${a.text}`);
+    this.ins(`  ${nb} = fcmp uno double ${b.text}, ${b.text}`);
+    this.ins(`  ${az} = fcmp oeq double ${a.text}, 0.0`);
+    this.ins(`  ${bz} = fcmp oeq double ${b.text}, 0.0`);
+    this.ins(`  ${both0} = and i1 ${az}, ${bz}`);
+    this.ins(`  ${ab} = bitcast double ${a.text} to i64`);
+    this.ins(`  ${neg} = icmp slt i64 ${ab}, 0`);
+    this.ins(`  ${zeroPick} = select i1 ${neg}, double ${max ? b.text : a.text}, double ${max ? a.text : b.text}`);
+    this.ins(`  ${cmp} = fcmp ${max ? 'ogt' : 'olt'} double ${a.text}, ${b.text}`);
+    this.ins(`  ${ordPick} = select i1 ${cmp}, double ${a.text}, double ${b.text}`);
+    this.ins(`  ${pick} = select i1 ${both0}, double ${zeroPick}, double ${ordPick}`);
+    this.ins(`  ${pickB} = select i1 ${nb}, double ${b.text}, double ${pick}`);
+    this.ins(`  ${out} = select i1 ${na}, double ${a.text}, double ${pickB}`);
+    return new V('double', out, 'float64', e.ty);
+  }
+  // abs_float and sqrt_float: the value has to be finite (and, for sqrt, non-negative).
+  const v = this.expr(e.args[0]);
+  if (v.lty !== 'double') return null;
+  const sqrt = fn === 'math::sqrt_float';
+  const nan = this.reg(), fabs = this.reg(), inf = this.reg(), bad = this.reg();
+  this.ins(`  ${nan} = fcmp uno double ${v.text}, ${v.text}`);
+  this.ins(`  ${fabs} = call double @llvm.fabs.f64(double ${v.text})`);
+  this.ins(`  ${inf} = fcmp oeq double ${fabs}, 0x7FF0000000000000`);
+  if (sqrt) {
+    const neg = this.reg(), b1 = this.reg();
+    this.ins(`  ${neg} = fcmp olt double ${v.text}, 0.0`);
+    this.ins(`  ${b1} = or i1 ${nan}, ${inf}`);
+    this.ins(`  ${bad} = or i1 ${b1}, ${neg}`);
+  } else {
+    this.ins(`  ${bad} = or i1 ${nan}, ${inf}`);
+  }
+  const slow = this.block('hotmath.slow'), fast = this.block('hotmath.fast'), end = this.block('hotmath.end');
+  this.ins(`  br i1 ${bad}, label %${slow}, label %${fast}`);
+  this.terminated = true; this.startBlock(slow);
+  const r0 = this.reg();
+  this.ins(`  ${r0} = call double @${sqrt ? 'ruu_std_sqrt_float' : 'ruu_std_abs_float'}(double ${v.text}, ptr ${this.loc(e.callee)})`);
+  this.br(end); this.startBlock(fast);
+  const r1 = this.reg();
+  this.ins(`  ${r1} = call double @llvm.${sqrt ? 'sqrt' : 'fabs'}.f64(double ${v.text})`);
+  this.br(end); this.startBlock(end);
+  const out = this.reg();
+  this.ins(`  ${out} = phi double [ ${r0}, %${slow} ], [ ${r1}, %${fast} ]`);
+  return new V('double', out, 'float64', e.ty);
+};
+
 // && and || short-circuit, so they need real blocks and a phi.
 FnGen.prototype.logic = function (e) {
   const l = this.expr(e.left);
@@ -8691,8 +8776,29 @@ FnGen.prototype.castExpr = function (e) {
       return new V('i64', r, toName, to);
     }
     if (v.lty === 'double') {
+      // A float-to-integer cast is a call today, and a per-pixel conversion does one per pixel.
+      // [lo, hi + 1) is exactly the set of values whose truncation fits the target, so the fast
+      // path is two compares and one conversion; NaN, an infinity and anything outside the band
+      // take the runtime call, which keeps its exact message and this line and column.
+      const bits = Number(toName.match(/\d+/)[0]);
+      const uns = toName.startsWith('u');
+      const lo = uns ? 0 : -(2 ** (bits - 1));
+      const hiEx = 2 ** (uns ? bits : bits - 1);
+      const ge = this.reg(), lt = this.reg(), ok = this.reg();
+      this.ins(`  ${ge} = fcmp oge double ${v.text}, ${hexDouble(lo)}`);
+      this.ins(`  ${lt} = fcmp olt double ${v.text}, ${hexDouble(hiEx)}`);
+      this.ins(`  ${ok} = and i1 ${ge}, ${lt}`);
+      const slow = this.block('f2i.slow'), fast = this.block('f2i.fast'), end = this.block('f2i.end');
+      this.ins(`  br i1 ${ok}, label %${fast}, label %${slow}`);
+      this.terminated = true; this.startBlock(slow);
+      const r0 = this.reg();
+      this.ins(`  ${r0} = call i64 @ruu_rt_f64_to_int(double ${v.text}, ptr ${this.g.stringGlobal(toName)}, ptr ${this.loc(e)})`);
+      this.br(end); this.startBlock(fast);
+      const r1 = this.reg();
+      this.ins(`  ${r1} = ${uns ? 'fptoui' : 'fptosi'} double ${v.text} to i64`);
+      this.br(end); this.startBlock(end);
       const r = this.reg();
-      this.ins(`  ${r} = call i64 @ruu_rt_f64_to_int(double ${v.text}, ptr ${this.g.stringGlobal(toName)}, ptr ${this.loc(e)})`);
+      this.ins(`  ${r} = phi i64 [ ${r0}, %${slow} ], [ ${r1}, %${fast} ]`);
       return new V('i64', r, toName, to);
     }
     throw new UnsupportedByBackend('llvm', e, `a cast from ${describeType(v.ty)} to ${toName} is not in the llvm backend yet`);
@@ -9371,6 +9477,10 @@ FnGen.prototype.call = function (e) {
     if (this.g.wasm && t.fn.startsWith('text::')) throw new UnsupportedByBackend('llvm', e, `'${t.fn}' is not in this build target: text:: shapes and rasterizes with vendored FreeType, HarfBuzz and SheenBidi (the native llvm targets have it; wasm cannot call C libraries)`);
     if (this.g.noRandom && (t.fn.startsWith('crypto::random_') || t.fn === 'crypto::ed25519_generate')) throw new UnsupportedByBackend('llvm', e, `'${t.fn}' is not in this build target: no entropy source is wired up there`);
     if (e.args.length !== n.args.length) throw new UnsupportedByBackend('llvm', e, `'${t.fn}' called with ${e.args.length} argument(s)`);
+    {
+      const hot = this.hotMathCall(e, t.fn);
+      if (hot) return hot;
+    }
     const argv = e.args.map((a, i) => {
       // A shared borrow of a Vec is the Vec's own pointer; these natives only read it.
       // (Borrow in general is lowered elsewhere; this unwraps it only for a std native.)
