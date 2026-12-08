@@ -121,6 +121,18 @@ test('a struct field built by the callee costs what the record says per iteratio
     // The same call with a string field: no rule frees a string field, so this stays at the
     // documented 2.00 / 48.00. It is here so a change to the string rule has a row that moves.
     keep_return_str: { blocks: 2, bytes: 48 },
+    // A Vec of structs whose element has a nested owned field. The element walk frees the outer Vec's
+    // block and not what the element owns, so the row is 4.00 blocks / 112.00 B per element with the
+    // element's inner Vec holding two entries, and 3.00 / 48.00 with it empty: the block count
+    // follows the element's own buffer, which is how we know the counter sees the element's storage
+    // and not a constant. The assertion is equality in both directions on purpose - if this ever
+    // reads 0.00 the leak was fixed, and the row has to be replaced with the reason rather than
+    // quietly deleted.
+    vec_nested_owned: { blocks: 4, bytes: 112 },
+    // The same shape with a string field built at runtime: the element's string buffer, which the
+    // element walk does not free. Whether the element or the local owns that buffer is the ownership
+    // question share.ruu keeps open, so this is a pin and not a target.
+    vec_string_field: { blocks: 1, bytes: 32 },
   };
   for (const [name, want] of Object.entries(expected)) {
     const got = perIteration(name, so);
