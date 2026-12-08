@@ -243,6 +243,10 @@ pub struct App {
   pub built: bool,
   pub paint_due: bool,
   pub list_only: bool,   // the last change moved the list and nothing else
+  pub rows: Vec<int64>,  // view rows rewritten where they stand: repaint these, not the frame
+  pub chrome_dirty: bool, // the count the header and the bar carry moved with them
+  pub full_draws: int64, // frames that cleared the canvas and painted everything
+  pub targeted_draws: int64, // frames that painted only the marked rows and the chrome
 }
 
 // ---- small helpers -------------------------------------------------------------------
@@ -392,6 +396,7 @@ pub fn new(h: int64) -> App {
     chrome: empty_box(), content: empty_box(), sheet: empty_box(),
     sc: kitscroll::new(0, 0, SW, S(100)), st: kitbutton::new_state(10),
     fk: fk0, lh_t: S(28), lh_b: S(21), built: false, paint_due: true, list_only: false,
+    rows: Vec::new(), chrome_dirty: false, full_draws: 0, targeted_draws: 0,
   };
 }
 
@@ -1366,6 +1371,78 @@ fn paint_row_icon(a: &App, ci: int64, k: int64, c: &mut gfx::Canvas) {
   round_icon_corners(c, r, S(14), bg);
 }
 
+// Which built child holds view row k, or -1. The list is a row and then a separator, so a row's
+// place among the children is not its place in the view.
+fn row_child(a: &App, k: int64) -> int64 {
+  let n = a.content.children.len() as int64;
+  var i: int64 = 0;
+  while i < n {
+    if a.content.children[i as uint64].id == id_row(k) { return i; }
+    i += 1;
+  }
+  return 0 - 1;
+}
+
+// Where an entry sits in the view, or -1 when the current filter hides it.
+fn view_pos(a: &App, ei: int64) -> int64 {
+  var k: int64 = 0;
+  let n = a.view.len() as int64;
+  while k < n {
+    if a.view[k as uint64] == ei { return k; }
+    k += 1;
+  }
+  return 0 - 1;
+}
+
+// A change that only rewrites the row holding this entry, plus the count the chrome carries: that
+// row is repainted where it stands and the chrome is repainted over itself. Anything that can move
+// a row - a filter, a sort, a new scan, a row that is not built - still goes through dirty and a
+// full rebuild, because those change where rows are and not only what they say.
+fn touch_row(a: &mut App, ei: int64) {
+  a.chrome_dirty = true;
+  if !a.built || a.dirty { return; }
+  // The sheet is painted over the list, so its pixels are part of the frame: with it up, a change
+  // under it cannot be repainted without also repainting the scrim and the panel.
+  if a.detail >= 0 { a.dirty = true; return; }
+  let k = view_pos(a, ei);
+  if k < 0 || k < a.win_first || k > a.win_last { a.dirty = true; return; }
+  var i: uint64 = 0;
+  while i < a.rows.len() {
+    if a.rows[i] == k { return; }
+    i += 1;
+  }
+  a.rows.push(k);
+}
+
+// The rows touch_row marked, painted back into the frame they are already part of: the page colour
+// under the row, then the row's own tree, then the icon the wrapper decoded for it. The clip is the
+// list viewport, so a row that has since moved out of it cannot paint over the chrome.
+fn paint_rows(a: &mut App, c: &mut gfx::Canvas) {
+  let vp = kitscroll::viewport(&a.sc);
+  if vp.h <= 0 { return; }
+  let th = theme(a);
+  let imgs: Vec<comp::Img> = Vec::new();
+  gfx::set_clip(c, vp.x as int32, vp.y as int32, vp.w as int32, vp.h as int32);
+  var i: uint64 = 0;
+  while i < a.rows.len() {
+    let k = a.rows[i];
+    let ci = row_child(a, k);
+    if ci >= 0 {
+      let r = a.content.children[ci as uint64].rect;
+      if r.w > 0 && r.y + r.h > vp.y && r.y < vp.y + vp.h {
+        let ei = a.view[k as uint64];
+        var bg = pack(th.bg);
+        if a.sel[ei as uint64] { bg = pack(th.card_bg); }
+        gfx::fill_rect(c, r.x as int32, r.y as int32, r.w as int32, r.h as int32, bg);
+        paint(&a.fk, &mut a.content.children[ci as uint64], c, &imgs, a.lh_t, a.lh_b);
+        paint_row_icon(a, ci, k, c);
+      }
+    }
+    i += 1;
+  }
+  gfx::set_clip(c, 0, 0, SW as int32, a.h as int32);
+}
+
 // The chrome over the list: its header block and its bar are opaque, so no row can show through.
 pub fn paint_chrome(a: &mut App, c: &mut gfx::Canvas) {
   let imgs: Vec<comp::Img> = Vec::new();
@@ -1381,13 +1458,19 @@ pub fn draw(a: &mut App, c: &mut gfx::Canvas) {
     let w = window_for(a, kitscroll::offset(&a.sc), vpw.h);
     if w.first != a.win_first || w.last != a.win_last { a.dirty = true; }
   }
-  if !a.dirty && !a.paint_due && a.built { return; }   // nothing changed, nothing to rasterise
-  if a.dirty || !a.built { rebuild(a); }
+  if !a.dirty && !a.paint_due && !a.chrome_dirty && a.rows.len() == 0 && a.built { return; }
+  if a.dirty || !a.built {
+    rebuild(a);
+    // The tree was rebuilt from scratch, so a list of marked rows is stale: every row is new.
+    a.rows = Vec::new();
+    a.chrome_dirty = false;
+  }
   // A scroll moves the list and touches nothing else, so the frame only has to repaint the
   // viewport: the header block and the bar stay exactly as they were painted.
   if a.list_only && !a.dirty && a.built {
     a.paint_due = false;
     a.list_only = false;
+    a.rows = Vec::new();
     let vp = kitscroll::viewport(&a.sc);
     if vp.h > 0 {
       gfx::fill_rect(c, vp.x as int32, vp.y as int32, vp.w as int32, vp.h as int32, pack(theme(a).bg));
@@ -1395,8 +1478,31 @@ pub fn draw(a: &mut App, c: &mut gfx::Canvas) {
     paint_list(a, c);
     return;
   }
+  // A selection or a finished item rewrites the row it touched and the count the chrome carries.
+  // The trees are rebuilt so they hold the new state, and then only the marked rows and the chrome
+  // are painted: the frame is not cleared and no other row is touched. If rebuilding moves the list
+  // viewport the rows are not where they were, so that frame falls through and is a full one.
+  if !a.dirty && a.built && a.rows.len() > 0 {
+    a.paint_due = false;
+    a.list_only = false;
+    let vp0 = kitscroll::viewport(&a.sc);
+    rebuild(a);
+    let vp1 = kitscroll::viewport(&a.sc);
+    if vp0.x == vp1.x && vp0.y == vp1.y && vp0.w == vp1.w && vp0.h == vp1.h {
+      paint_rows(a, c);
+      paint_chrome(a, c);
+      a.rows = Vec::new();
+      a.chrome_dirty = false;
+      a.targeted_draws += 1;
+      return;
+    }
+    a.dirty = true;
+  }
   a.paint_due = false;
   a.list_only = false;
+  a.rows = Vec::new();
+  a.chrome_dirty = false;
+  a.full_draws += 1;
   let th = theme(a);
   gfx::clear(c, pack(th.bg));
   let imgs: Vec<comp::Img> = Vec::new();
@@ -1499,7 +1605,7 @@ fn tap(a: &mut App, id: int64) {
       let ei = a.view[k as uint64];
       let was = a.sel[ei as uint64];
       a.sel[ei as uint64] = !was;
-      a.dirty = true;
+      touch_row(a, ei);
     }
     return;
   }
@@ -1695,17 +1801,6 @@ pub fn tile_box(a: &App, k: int64) -> kit::Rect {
   return kit::Rect { x: 0, y: 0, w: 0, h: 0 };
 }
 
-// Where an entry sits in the view, or -1 when the current filter hides it.
-fn view_pos(a: &App, ei: int64) -> int64 {
-  var k: int64 = 0;
-  let n = a.view.len() as int64;
-  while k < n {
-    if a.view[k as uint64] == ei { return k; }
-    k += 1;
-  }
-  return 0 - 1;
-}
-
 // Drops the one stored icon whose row is farthest outside the built window.
 fn evict_far(a: &mut App) {
   if a.icons.len() == 0 { return; }
@@ -1870,8 +1965,12 @@ pub fn finish_item(a: &mut App, ok: bool, note: string) {
     a.fail_n += 1;
   }
   a.qpos += 1;
-  a.dirty = true;
-  if (a.qpos as uint64) < a.queue.len() {
+  // The row that just finished and the counter in the bar are the only things that moved. The last
+  // item also closes the sheet and raises the toast, which is a new tree, so that frame is a full
+  // one.
+  let more = (a.qpos as uint64) < a.queue.len();
+  if more { touch_row(a, ei); } else { a.dirty = true; }
+  if more {
     a.action = "extract";
   } else {
     let t = txt(a);
@@ -1897,21 +1996,27 @@ pub fn set_dark(a: &mut App, on: bool) { a.dark = on; a.dirty = true; }
 pub fn set_lang_ar(a: &mut App, ar: bool) { a.ar = ar; a.dirty = true; }
 pub fn set_detail(a: &mut App, ei: int64) { a.detail = ei; a.dirty = true; }
 pub fn select_one(a: &mut App, ei: int64) {
-  if (ei as uint64) < a.sel.len() { a.sel[ei as uint64] = true; a.dirty = true; }
+  if (ei as uint64) < a.sel.len() { a.sel[ei as uint64] = true; touch_row(a, ei); }
 }
 pub fn mark_done(a: &mut App, ei: int64) {
-  if (ei as uint64) < a.entries.len() { a.entries[ei as uint64].status = "done"; a.dirty = true; }
+  if (ei as uint64) < a.entries.len() { a.entries[ei as uint64].status = "done"; touch_row(a, ei); }
 }
 pub fn mark_failed(a: &mut App, ei: int64, why: string) {
   if (ei as uint64) < a.entries.len() {
     a.entries[ei as uint64].status = "fail";
     a.entries[ei as uint64].note = why;
-    a.dirty = true;
+    touch_row(a, ei);
   }
 }
 pub fn set_filter(a: &mut App, f: int64) { a.filter = f; rebuild_view(a); a.dirty = true; }
 pub fn set_sort(a: &mut App, s: int64) { a.sort = s; rebuild_view(a); a.dirty = true; }
 pub fn view_count(a: &App) -> int64 { return a.view.len() as int64; }
+
+// What the frame is about to do, for a harness that has to prove which path ran rather than trust
+// that it did: rows waiting for a targeted repaint, and how many frames went through a rebuild.
+pub fn pending_rows(a: &App) -> int64 { return a.rows.len() as int64; }
+pub fn full_draws(a: &App) -> int64 { return a.full_draws; }
+pub fn targeted_draws(a: &App) -> int64 { return a.targeted_draws; }
 
 // Every word the UI can show, in both languages, so a host check can prove the embedded fonts
 // cover all of it (a missing glyph draws as nothing or as a box on the phone).

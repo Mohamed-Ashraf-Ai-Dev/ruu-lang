@@ -113,10 +113,54 @@ PY
   [ $? -ne 0 ] && fail=1
 }
 
+# The targeted repaint: a marked row must produce the frame a full repaint produces, byte for byte,
+# and must do it without clearing the canvas. Equality on its own would prove nothing, because a
+# full frame is also equal to a full frame, so the path markers are asserted too and this gate goes
+# red if touch_row stops marking a row.
+gate_rows() {
+  build rows examples/apkraf/host_rowpaint.ruu || { fail=1; return; }
+  local f
+  for f in i0 i1 i2 i3; do
+    [ -f "$PWD/gateicons/$f.png" ] || setup_fail "no $f.png fixture for the row gate"
+    cp -f "$PWD/gateicons/$f.png" "$OUT/$f.png" || setup_fail "could not copy $f.png into $OUT"
+  done
+  ( cd "$OUT" && ./rows/program > "$OUT/rows.txt" 2>&1 )
+  if ! grep -q 'select|pending-before=1' "$OUT/rows.txt"; then
+    echo "FAIL rows: the selection frame marked no row, so the targeted path never ran"
+    grep '^select|' "$OUT/rows.txt" | head -3
+    fail=1
+    return
+  fi
+  if ! grep -q 'select|pending-after=0|full_draws-delta=0|targeted_delta=1' "$OUT/rows.txt"; then
+    echo "FAIL rows: the selection frame did not take the targeted path"
+    grep '^select|' "$OUT/rows.txt" | head -3
+    fail=1
+    return
+  fi
+  if ! grep -q 'done|pending-after=0|full_draws-delta=0|targeted_delta=1' "$OUT/rows.txt"; then
+    echo "FAIL rows: the finished-item frame did not take the targeted path"
+    grep '^done|' "$OUT/rows.txt" | head -3
+    fail=1
+    return
+  fi
+  if ! cmp -s "$OUT/rows.ppm" "$OUT/full.ppm"; then
+    echo "FAIL rows: the targeted selection frame is not the frame a full repaint draws"
+    cmp "$OUT/rows.ppm" "$OUT/full.ppm" | head -2
+    fail=1
+  fi
+  if ! cmp -s "$OUT/rows2.ppm" "$OUT/full2.ppm"; then
+    echo "FAIL rows: the targeted finished-item frame is not the frame a full repaint draws"
+    cmp "$OUT/rows2.ppm" "$OUT/full2.ppm" | head -2
+    fail=1
+  fi
+  [ "$fail" = "0" ] && { grep '^cost|' "$OUT/rows.txt"; echo "ok   rows: a marked row paints the frame a full repaint draws, without a clear"; }
+}
+
 case "${1:-all}" in
   theme) gate_theme ;;
   buttons) gate_buttons ;;
-  *) gate_buttons; gate_theme ;;
+  rows) gate_rows ;;
+  *) gate_buttons; gate_theme; gate_rows ;;
 esac
 if [ "$fail" != "0" ]; then echo "GATE FAILED"; exit 1; fi
 echo "all gates passed"
