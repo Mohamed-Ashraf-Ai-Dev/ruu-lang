@@ -582,7 +582,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node }}
+          node-version: '22'
 
       # tests/bridge_host.test.js runs the direct JNI path and the events ring buffer in a real JVM,
       # and skipped both ("set RUU_JVM_LIB to a libjvm.so") because this job had no JDK. A skip that
@@ -794,16 +794,35 @@ jobs:
         continue-on-error: true
         env:
           RUU_ZIG: ${{ runner.temp }}/zig/zig
+          # tools/shard-per-file.mjs writes how many results each file produced. The TAP total cannot
+          # say that: a file that yields nothing still contributes one passing result named after
+          # itself, so the total stays healthy while a file measured nothing (vec_alias.test.js, 0
+          # tests in a chunk that read as green, 33 of 33 alone).
+          RUU_PER_FILE_OUT: ${{ runner.temp }}/rest-${{ matrix.shard }}.perfile.json
         run: |
           set -o pipefail
           mapfile -t files < "$RUNNER_TEMP/shard-files.txt"
-          node tests/run-tests.mjs "${files[@]}" -- --test-reporter=tap 2>&1 | tee "$RUNNER_TEMP/rest-${{ matrix.shard }}.tap"
+          node tests/run-tests.mjs "${files[@]}" -- \
+            --test-reporter=tap --test-reporter-destination=stdout \
+            --test-reporter=./tools/shard-per-file.mjs --test-reporter-destination="$RUNNER_TEMP/rest-${{ matrix.shard }}.perfile.out" \
+            2>&1 | tee "$RUNNER_TEMP/rest-${{ matrix.shard }}.tap"
+
+      # A shard's total is not the same claim as "every file I was given ran". node's TAP reporter
+      # gives a file that yields nothing one passing result named after the file, so the total rises
+      # and the shard reads green: the compiler lane saw exactly that with vec_alias.test.js, 0 tests
+      # inside a chunk that looked clean, 33 of 33 when run alone. This step attributes results to
+      # files and names the ones that produced nothing. It also refuses a shard that never reached
+      # its own summary, because a shard cut off at its cap is not a short pass.
+      - name: Every file in this shard produced results
+        if: always()
+        run: node tools/shard-per-file-check.mjs "$RUNNER_TEMP/rest-${{ matrix.shard }}.perfile.json" "$RUNNER_TEMP/shard-files.txt" "$RUNNER_TEMP/rest-${{ matrix.shard }}.tap" "${{ matrix.shard }}" "${{ strategy.job-total }}"
 
       - name: Skip gate (this shard)
         id: skips
         continue-on-error: true
         if: always()
         run: node tools/skip-gate.mjs "$RUNNER_TEMP/rest-${{ matrix.shard }}.tap"
+
 
       # The shard's own line, so a failure names the shard rather than "everything else", and so a
       # shard that measured nothing cannot read as a pass: a plan of zero assertions is red.
