@@ -498,6 +498,12 @@ fontprobe_stage() {
 
 fontprobe_stage
 
+# The wrapper's own log: files/crashlog.txt through run-as, plus logcat tag ruu. Either can carry a line.
+wrapper_log() { # <pkg>
+  adb shell "run-as $1 sh -c 'cat files/crashlog.txt'" 2>/dev/null
+  adb logcat -d -s ruu:I 2>/dev/null
+}
+
 # SHAPED ARABIC ON THE DEVICE, THROUGH THE ORDINARY TEXT CALL. The shaped path has been proven on a
 # host and in pixels on the kit's own surface; nothing has proven it reaches a screen on a device
 # through the call an app actually makes. examples/android-arabic draws one word with gfxtext::text
@@ -522,6 +528,16 @@ arabic_stage() {
   fi
   log=$(wrapper_log "$pkg")
   printf '%s\n' "$log" > "$SHOTS/arabic.log"
+  # A capture that produced nothing is a broken harness, not a failing product. This is what hid the
+  # real state on the first device run: wrapper_log was defined below this function, so bash printed
+  # "command not found", the log was empty, and all five assertions below fired on an empty string -
+  # including "the app never printed shaped_checksum", which was simply false.
+  if [ -z "$(printf '%s' "$log" | tr -d '[:space:]')" ]; then
+    echo "::error::arabic: the app's log is empty - the capture failed, so no assertion below would mean anything" | tee -a "$SHOTS/taps.txt"
+    dump_state "$pkg" arabic-fail
+    FAILED=1
+    return 1
+  fi
   if ! printf '%s\n' "$log" | grep -qE '^shaped_checksum [0-9]+'; then
     echo "::error::arabic: the app never printed shaped_checksum - nothing was shaped" | tee -a "$SHOTS/taps.txt"; bad=1
   fi
@@ -625,11 +641,6 @@ menu_stage dev.ruu.gpu2 gpu || true
 # taps the centre of each in turn and requires the stage to start (the wrapper writes "tap: <stage>" to
 # files/crashlog.txt and logcat tag ruu). When the centre tap does not start it, taps at -40, -80, -120, -160, -200 px are tried
 # and every result is printed, so the offset in pixels is in the log, and the run fails either way.
-# The wrapper's own log: files/crashlog.txt through run-as, plus logcat tag ruu. Either can carry a line.
-wrapper_log() { # <pkg>
-  adb shell "run-as $1 sh -c 'cat files/crashlog.txt'" 2>/dev/null
-  adb logcat -d -s ruu:I 2>/dev/null
-}
 gate_centre_tap() { # <pkg> <tag> <label> <step text>
   local pkg=$1 tag=$2 label=$3 want=$4 xml node b x1 y1 x2 y2 cx cy dy hit=""
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
