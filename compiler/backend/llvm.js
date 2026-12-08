@@ -1604,6 +1604,66 @@ function movedFieldLocal(g, fnDecl, sname) {
 // interpolation, the buffer of a local this body built and only appends to, or a call to a function
 // this same proof clears). A parameter, a field, a string literal, a local that came from one, or a
 // function with one arm that builds and one that returns a parameter, all answer no.
+// Does this returned expression build a closure the callee owns? A closure literal does, and so
+// does a path to a closure literal the body bound itself. A parameter, a field or anything else
+// does not: handing one of those to the caller and letting it free would free a block its own frame
+// still owns - `let h = id(f)` must not free f's environment.
+function buildsClosure(g, fnDecl, node) {
+  let n = node;
+  while (n && (n.type === 'Paren' || n.type === 'Cast')) n = n.expr;
+  if (!n) return false;
+  if (n.type === 'Closure') return true;
+  if (n.type !== 'Path' || !n.segments || n.segments.length !== 1) return false;
+  const want = n.segments[0];
+  let found = false;
+  const seen = new Set();
+  const scan = (x) => {
+    if (found || !x || typeof x !== 'object' || seen.has(x)) return;
+    seen.add(x);
+    if (Array.isArray(x)) { for (const y of x) scan(y); return; }
+    if (x.type === 'Let' && !x.pattern && x.name === want && x.init && x.init.type === 'Closure') { found = true; return; }
+    for (const [k, v] of Object.entries(x)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') scan(v);
+    }
+  };
+  scan(fnDecl.body);
+  return found;
+}
+
+// Every way out of this function hands the caller a closure it built, so the caller owns it. A body
+// with no return and no tail hands out nothing and is not claimed.
+function freshClosureEnvReturn(g, fnDecl, depth = 0) {
+  if (!fnDecl || depth > 6) return false;
+  if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return false;
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return false;
+  g._fcerBusy ??= new Set();
+  g._fcerCache ??= new Map();
+  if (g._fcerBusy.has(fnDecl)) return false; // a call cycle: not cleared, and not assumed either
+  if (g._fcerCache.has(fnDecl)) return g._fcerCache.get(fnDecl);
+  g._fcerBusy.add(fnDecl);
+  const outs = [];
+  const seen = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return; // a nested body's returns are its own
+    if (n.type === 'Return') { outs.push(n.value ?? null); return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body.stmts ?? []);
+  if (fnDecl.body.tail) outs.push(fnDecl.body.tail);
+  let ok = outs.length > 0;
+  for (const r of outs) { if (!buildsClosure(g, fnDecl, r)) { ok = false; break; } }
+  g._fcerBusy.delete(fnDecl);
+  g._fcerCache.set(fnDecl, ok);
+  return ok;
+}
+
 function freshStringReturn(g, fnDecl, depth = 0) {
   if (!fnDecl || depth > 6) return false;
   if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return false;
@@ -4538,6 +4598,7 @@ class Generator {
   decls() {
     return [
       'declare ptr @ruu_rt_alloc(i64)',
+      'declare void @ruu_rt_closure_free(ptr)',
       'declare void @ruu_rt_set_args(i32, ptr)',
       'declare i32 @ruu_rt_main_on_big_stack(ptr, i32, ptr)',
       'declare i64 @ruu_rt_c_strlen(ptr)',
@@ -6340,6 +6401,14 @@ class FnGen {
       // it on a return, break or continue is the safe direction; the normal block end still frees
       // what the cell owns.
       if (f.appendCell) continue;
+      if (f.closureHelper) {
+        if (slot) {
+          const rh = this.reg();
+          this.ins(`  ${rh} = load ptr, ptr ${slot.ptr}`);
+          this.ins(`  call void @ruu_rt_closure_free(ptr ${rh})`);
+        }
+        continue;
+      }
       if (f.closure || f.promoted) {
         if (!slot) continue;
         if (f.closure) {
@@ -6376,6 +6445,14 @@ class FnGen {
       const slot = this.scope.get(name);
       if (f.appendCell) {
         if (slot && slot.append) this.ins(`  call void @ruu_rt_release_local(ptr ${slot.append})`);
+        continue;
+      }
+      if (f.closureHelper) {
+        if (slot) {
+          const rh = this.reg();
+          this.ins(`  ${rh} = load ptr, ptr ${slot.ptr}`);
+          this.ins(`  call void @ruu_rt_closure_free(ptr ${rh})`);
+        }
         continue;
       }
       if (f.closure || f.promoted) {
@@ -6618,6 +6695,14 @@ class FnGen {
             this.ins(`  ${fp} = getelementptr i8, ptr ${env0}, i64 8`);
             this.ins(`  store i64 ${((s.closureEscapes.cells << 2) | 3)}, ptr ${fp}`);
           }
+        }
+        // A closure the callee built belongs to the caller: every way out of that callee hands out a
+        // closure it built (freshClosureEnvReturn), so this binding is the one that frees it. The
+        // helper reads the flags, so a bare function value and a non-escaping closure cost nothing.
+        if (s.init && s.init.type === 'Call' && v.lty === 'ptr' && v.ty && v.ty.k === 'fn' && !s.shield) {
+          const cname = s.init.callee && s.init.callee.type === 'Path' && s.init.callee.segments?.length === 1 ? s.init.callee.segments[0] : null;
+          const decl = cname ? this.g.fnByName?.get(cname) : null;
+          if (decl && freshClosureEnvReturn(this.g, decl)) this.frees().push({ name: s.name, closureHelper: true });
         }
         if (s.closureFree && s.init && v.lty === 'ptr' && !s.shield) {
           // Captures first, then the closure: the stack is popped in reverse, so the environment
