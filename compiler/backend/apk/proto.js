@@ -15,6 +15,7 @@ const sf = (f, s) => lf(f, Buffer.from(s, 'utf8'));                       // str
 
 import { withStorageSplit } from './permissions.js';
 import { applicationAttributes, usesFeatures, queryIntents, SHARE_FILTER } from './manifest-attrs.js';
+import { T_COLOR } from './resources.js';
 
 const ANDROID_NS = 'http://schemas.android.com/apk/res/android';
 
@@ -203,8 +204,27 @@ export function writeManifestPb(spec) {
 }
 
 // Proto resources.pb (ResourceTable). entries: [{ name, path, type, density, fileType }] for a file,
-// or [{ name, type, idEntry: true }] for an id. fileType: 1 = PNG, 2 = compiled XML.
-// ids: package 0x7f, type id 1, entry id = index.
+// [{ name, type, idEntry: true }] for an id, or [{ name, type, style: { parent, items } }] for a style.
+// An entry may instead carry configs: [{ sdkVersion, path|idEntry|style }], which is how one style
+// answers for API 31 and for everything older.
+// ids: package 0x7f, type id = order of first appearance, entry id = index. Callers push entries in the
+// same order they hand the APK's table, so both outputs assign the same ids to the same names.
+//
+// Field numbers are aapt2's (Resources.proto): Style{parent=1, entry=3}, Style.Entry{key=3, item=4},
+// Value{compound_value=5}, CompoundValue{style=2}, Item{ref=1, prim=7}, Primitive{color_argb8_value=9,
+// int_decimal_value=6}, Reference{type=1, id=2}, Configuration{sdk_version=24}.
+function refMsg(id, type = 0) { return Buffer.concat([vf(1, type), vf(2, id)]); }
+function styleValue(style) {
+  const entries = (style.items ?? []).map((it) => {
+    let item;
+    if (it.ref !== undefined) item = lf(1, refMsg(it.ref));            // Item{ref}
+    else if (it.type === T_COLOR) item = lf(7, vf(9, it.data));        // Item{prim{color_argb8_value}}
+    else item = lf(7, vf(6, it.data));                                 // Item{prim{int_decimal_value}}
+    return lf(3, Buffer.concat([lf(3, refMsg(it.resId)), lf(4, item)])); // Style.Entry{key, item}
+  });
+  return lf(5, lf(2, Buffer.concat([lf(1, refMsg(style.parent ?? 0)), ...entries]))); // Value{compound_value{style}}
+}
+
 export function writeResourcesPb(pkgName, entries, toolName) {
   const types = new Map(); // type name -> { id, entries: [] }
   for (const e of entries) {
@@ -214,17 +234,19 @@ export function writeResourcesPb(pkgName, entries, toolName) {
   const typeMsgs = [];
   for (const [tname, t] of types) {
     const entryMsgs = t.entries.map((e, i) => {
-      const config = e.density ? vf(18, e.density) : Buffer.alloc(0);       // Configuration.density
-      // Item is a oneof: file = 5, id = 6. A file resource carries the path and its FileReference type
-      // (PNG = 1, BINARY_XML = 2 - a layout or an AppWidgetProviderInfo is compiled XML, and saying PNG
-      // for one makes bundletool treat it as a bitmap). An id resource carries an empty Id message:
-      // nothing reads its value, what matters is that @id/name resolves to a number.
-      let item;
-      if (e.idEntry) item = lf(6, Buffer.alloc(0));
-      else item = lf(5, Buffer.concat([sf(1, e.path), vf(2, e.fileType ?? 1)]));
-      const value = lf(4, item);                                            // Value{item}
-      const configValue = Buffer.concat([lf(1, config), lf(2, value)]);     // ConfigValue
-      return Buffer.concat([lf(1, vf(1, i)), sf(2, e.name), lf(6, configValue)]); // Entry{id, name, config_value}
+      const configs = e.configs ?? [{ sdkVersion: e.sdkVersion, density: e.density, path: e.path, fileType: e.fileType, idEntry: e.idEntry, style: e.style }];
+      const cfgValues = configs.map((c) => {
+        let value;
+        if (c.style) value = styleValue(c.style);
+        else if (c.idEntry) value = lf(4, lf(6, Buffer.alloc(0)));     // Value{item{id}} - nothing reads it
+        else value = lf(4, lf(5, Buffer.concat([sf(1, c.path), vf(2, c.fileType ?? 1)]))); // Value{item{file}}
+        const config = Buffer.concat([
+          c.sdkVersion ? vf(24, c.sdkVersion) : Buffer.alloc(0),       // Configuration{sdk_version}
+          c.density ? vf(18, c.density) : Buffer.alloc(0),             // Configuration{density}
+        ]);
+        return lf(6, Buffer.concat([lf(1, config), lf(2, value)]));    // Entry.config_value{config, value}
+      });
+      return Buffer.concat([lf(1, vf(1, i)), sf(2, e.name), ...cfgValues]); // Entry{entry_id, name, config_value}
     });
     typeMsgs.push(Buffer.concat([lf(1, vf(1, t.id)), sf(2, tname), ...entryMsgs.map((m) => lf(3, m))]));
   }
