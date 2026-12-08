@@ -1,0 +1,242 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A top-down room on the physics module: no gravity, a player circle pushed around by the keys, a
+// door on a revolute joint that swings while you hold it, three pickups collected by an overlap
+// query, and an aim ray from the player to the cursor. This is the second shape the module has to
+// serve - the platformer is physics_play.ruu - and it is here to prove the queries a top-down game
+// asks for: overlaps_circle for the pickups, raycast_except for the aim, a motorised joint.
+//
+//   ruu run examples/game/physics_topdown.ruu                                  (a window: wasm+html)
+//   ruu build examples/game/physics_topdown.ruu --backend=wasm --target=html --cap=args
+//   ruu run examples/game/physics_topdown.ruu --cap=args -- --headless 300      (a terminal)
+//
+// llvm cannot build this file: it draws through gl, whose host functions are extern JS.
+import gl;
+import gl2d;
+import glmath;
+import physics;
+
+const W: float64 = 720.0;
+const H: float64 = 480.0;
+const SPEED: float64 = 220.0;
+const PICK_R: float64 = 18.0;
+
+struct Top {
+  pub world: physics::World,
+  pub player: int64,
+  pub door: int64,
+  pub hinge: int64,
+  pub pickups: Vec<int64>,
+  pub collected: int64,
+}
+
+fn build() -> Top {
+  // No gravity: a top-down room is a plane, and every body in it slides.
+  var w = physics::new(0.0, 0.0);
+  // the room: four walls, 600 x 360 inside
+  physics::add_static_box(&mut w, 60.0, 240.0, 10.0, 180.0);
+  physics::add_static_box(&mut w, 660.0, 240.0, 10.0, 180.0);
+  physics::add_static_box(&mut w, 360.0, 60.0, 300.0, 10.0);
+  physics::add_static_box(&mut w, 360.0, 420.0, 300.0, 10.0);
+  // a divider with a 60-unit doorway in the middle, and the door hinged on its north edge
+  let d1 = physics::add_static_box(&mut w, 360.0, 145.0, 10.0, 65.0);
+  physics::add_static_box(&mut w, 360.0, 335.0, 10.0, 65.0);
+  let door = physics::add_box(&mut w, 386.0, 240.0, 26.0, 4.0, 1.0);
+  let hinge = physics::add_revolute_joint(&mut w, d1, door, 360.0, 210.0);
+  physics::set_joint_limits(&mut w, hinge, -1.2, 1.2);
+  // the player, and three pickups behind and in front of the divider
+  let player = physics::add_circle(&mut w, 180.0, 240.0, 14.0, 1.0);
+  var pickups: Vec<int64> = Vec::new();
+  pickups.push(physics::add_static_circle(&mut w, 250.0, 240.0, 10.0));
+  pickups.push(physics::add_static_circle(&mut w, 300.0, 150.0, 10.0));
+  pickups.push(physics::add_static_circle(&mut w, 300.0, 330.0, 10.0));
+  return Top { world: w, player: player, door: door, hinge: hinge, pickups: pickups, collected: 0 };
+}
+
+// Pickups under the player: the overlap query is the whole mechanic. A collected pickup is removed
+// from the world, so `count` and the drawing both agree with `collected` without a second list.
+// The removal lives in its own function because the borrow checker will not let a `&mut World` call
+// sit beside the vec the query returned, even though that vec owns its contents.
+fn remove_pickups(w: &mut physics::World, ids: &Vec<int64>) -> int64 {
+  var got: int64 = 0;
+  var i: uint64 = 0;
+  while i < ids.len() {
+    if physics::remove(w, ids[i]) { got += 1; }
+    i += 1;
+  }
+  return got;
+}
+
+fn collect(g: &mut Top) -> int64 {
+  let px = physics::x(&g.world, g.player);
+  let py = physics::y(&g.world, g.player);
+  let hits = physics::overlaps_circle(&g.world, px, py, PICK_R);
+  // Only the pickups count: the player itself and the walls are in the same answer.
+  var targets: Vec<int64> = Vec::new();
+  var i: uint64 = 0;
+  while i < hits.len() {
+    var k: uint64 = 0;
+    while k < g.pickups.len() {
+      if g.pickups[k] == hits[i] { targets.push(hits[i]); }
+      k += 1;
+    }
+    i += 1;
+  }
+  let got = remove_pickups(&mut g.world, &targets);
+  g.collected += got;
+  return got;
+}
+
+fn cosd(a: float64) -> float64 { return glmath::cos(a); }
+fn sind(a: float64) -> float64 { return glmath::sin(a); }
+
+// The first pickup still in the world, or -1. The scripted run walks to it, which is how a bot would
+// play the room and keeps the run honest about the query: it only ever knows what overlaps_circle
+// and the body positions tell it.
+fn next_pickup(g: &Top) -> int64 {
+  var k: uint64 = 0;
+  while k < g.pickups.len() {
+    if physics::is_alive(&g.world, g.pickups[k]) { return g.pickups[k]; }
+    k += 1;
+  }
+  return -1;
+}
+
+// The same room stepped by a script instead of a keyboard, printing what happens: the path a
+// terminal or a test runs.
+fn run_headless(frames: int64) {
+  var g = build();
+  var f: int64 = 0;
+  var peak: int64 = 0;
+  while f < frames {
+    let target = next_pickup(&g);
+    var sx = 0.0;
+    var sy = 0.0;
+    if target >= 0 {
+      let dx = physics::x(&g.world, target) - physics::x(&g.world, g.player);
+      let dy = physics::y(&g.world, target) - physics::y(&g.world, g.player);
+      let len = glmath::sqrt(dx * dx + dy * dy);
+      if len > 1.0 { sx = dx / len; sy = dy / len; }
+    } else {
+      // Nothing left to collect: walk into the divider, so the run ends in a real contact rather
+      // than in a room the player never touches.
+      sx = 1.0;
+    }
+    physics::set_velocity(&mut g.world, g.player, sx * SPEED, sy * SPEED);
+    // the door is held open through the doorway, then let go so it swings shut again
+    if f >= 40 && f < 200 { physics::set_joint_motor(&mut g.world, g.hinge, 2.0, 6000.0); }
+    if f == 200 { physics::clear_joint_motor(&mut g.world, g.hinge); }
+    if f == 150 {
+      // the aim: a ray from the player toward the far wall, skipping the player itself
+      let h = physics::raycast_except(&g.world, physics::x(&g.world, g.player), physics::y(&g.world, g.player), 2000.0, 0.0, g.player) ?? physics::no_ray();
+      print("aim body " + to_string(h.body) + " point " + to_string(h.x) + "," + to_string(h.y) + " normal " + to_string(h.nx) + "," + to_string(h.ny) + " fraction " + to_string(h.fraction));
+    }
+    let got = collect(&mut g);
+    if got > 0 { print("picked " + to_string(g.collected) + " at frame " + to_string(f)); }
+    physics::step(&mut g.world, 1.0 / 60.0);
+    let c = physics::contact_points(&g.world);
+    if c > peak { peak = c; }
+    if f % 60 == 0 {
+      print("frame " + to_string(f) + " bodies " + to_string(physics::count(&g.world)) + " contacts " + to_string(c) + " player " + to_string(physics::x(&g.world, g.player)) + "," + to_string(physics::y(&g.world, g.player)) + " collected " + to_string(g.collected) + " door " + to_string(physics::joint_angle(&g.world, g.hinge)));
+    }
+    f += 1;
+  }
+  print("final bodies " + to_string(physics::count(&g.world)) + " collected " + to_string(g.collected) + " door " + to_string(physics::joint_angle(&g.world, g.hinge)) + " peak_contacts " + to_string(peak));
+}
+
+fn draw_shape(r: &mut gl2d::Renderer, w: &physics::World, id: int64, cr: float64, cg: float64, cb: float64, thick: float64) {
+  if physics::shape_kind(w, id) == 0 {
+    let cx = physics::x(w, id);
+    let cy = physics::y(w, id);
+    let rad = physics::radius(w, id);
+    var k: int64 = 0;
+    while k < 14 {
+      let a0 = 6.283185307 * ((k as float64) / 14.0);
+      let a1 = 6.283185307 * (((k + 1) as float64) / 14.0);
+      gl2d::line(r, cx + rad * cosd(a0), cy + rad * sind(a0), cx + rad * cosd(a1), cy + rad * sind(a1), thick, cr, cg, cb, 1.0);
+      k += 1;
+    }
+  } else {
+    let n = physics::vertex_count(w, id);
+    var k: int64 = 0;
+    while k < n {
+      var j = k + 1;
+      if j >= n { j = 0; }
+      gl2d::line(r, physics::vertex_x(w, id, k), physics::vertex_y(w, id, k), physics::vertex_x(w, id, j), physics::vertex_y(w, id, j), thick, cr, cg, cb, 1.0);
+      k += 1;
+    }
+  }
+}
+
+fn main() {
+  let args = os::args();
+  if args.len() > 0 {
+    if args[0] == "--headless" {
+      var frames: int64 = 300;
+      if args.len() > 1 {
+        match string::parse_int(args[1 as uint64]) {
+          Ok(v) => { frames = v; }
+          Err(e) => { frames = 300; }
+        }
+      }
+      run_headless(frames);
+      return;
+    }
+  }
+  let ctx = gl::start(720, 480, false);
+  if ctx == 0 { return; }
+  var r = gl2d::renderer(W, H);
+  var g = build();
+  var held_open = false;
+  gl::loop_frames(|| {
+    var sx = 0.0;
+    var sy = 0.0;
+    if gl::gl_key("ArrowLeft") || gl::gl_key("KeyA") { sx = -1.0; }
+    if gl::gl_key("ArrowRight") || gl::gl_key("KeyD") { sx = 1.0; }
+    if gl::gl_key("ArrowUp") || gl::gl_key("KeyW") { sy = -1.0; }
+    if gl::gl_key("ArrowDown") || gl::gl_key("KeyS") { sy = 1.0; }
+    physics::set_velocity(&mut g.world, g.player, sx * SPEED, sy * SPEED);
+    held_open = gl::gl_key("Space");
+    if held_open { physics::set_joint_motor(&mut g.world, g.hinge, 2.0, 6000.0); } else { physics::clear_joint_motor(&mut g.world, g.hinge); }
+    collect(&mut g);
+    physics::step(&mut g.world, 1.0 / 60.0);
+
+    let px = physics::x(&g.world, g.player);
+    let py = physics::y(&g.world, g.player);
+    let mx = gl::gl_mouse_x();
+    let my = gl::gl_mouse_y();
+    let ax = mx - px;
+    let ay = my - py;
+    let hit = physics::raycast_except(&g.world, px, py, ax, ay, g.player) ?? physics::no_ray();
+
+    gl2d::begin(&mut r, 0.06, 0.07, 0.09);
+    // walls first, then the door, then the pickups, then the player
+    var id: int64 = 0;
+    let n = physics::count(&g.world);
+    while id < n {
+      if physics::is_alive(&g.world, id) {
+        if id == g.door {
+          draw_shape(&mut r, &g.world, id, 1.0, 0.6, 0.2, 3.0);
+        } else if id != g.player {
+          draw_shape(&mut r, &g.world, id, 0.35, 0.37, 0.42, 2.0);
+        }
+      }
+      id += 1;
+    }
+    var k: uint64 = 0;
+    while k < g.pickups.len() {
+      let pid = g.pickups[k];
+      if physics::is_alive(&g.world, pid) { draw_shape(&mut r, &g.world, pid, 1.0, 0.85, 0.2, 2.0); }
+      k += 1;
+    }
+    draw_shape(&mut r, &g.world, g.player, 0.3, 1.0, 0.5, 3.0);
+    if hit.fraction < 1.0 {
+      gl2d::line(&mut r, px, py, hit.x, hit.y, 1.0, 0.4, 0.9, 0.6, 0.9);
+      gl2d::rect(&mut r, hit.x - 3.0, hit.y - 3.0, 6.0, 6.0, 0.3, 1.0, 0.5, 1.0);
+      gl2d::line(&mut r, hit.x, hit.y, hit.x + hit.nx * 16.0, hit.y + hit.ny * 16.0, 1.0, 1.0, 0.6, 0.2, 1.0);
+    }
+    let hud = "collected " + to_string(g.collected) + " of 3, WASD to move, hold space to open the door, aim with the pointer";
+    gl2d::text(&mut r, hud, 12.0, 12.0, 2.0, "#dfe6ff");
+    gl2d::text(&mut r, "top-down: no gravity, a motorised revolute door, pickups by overlap, aim by raycast", 12.0, H - 24.0, 1.6, "#8fa0c8");
+    gl2d::end(&mut r);
+  });
+}
