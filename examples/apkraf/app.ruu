@@ -1261,6 +1261,12 @@ pub fn rebuild(a: &mut App) {
 
   a.built = true;
   a.dirty = false;
+  // The tree was rebuilt from scratch, so any pending "repaint only the list" is stale: honouring it
+  // would leave the header, the search field, the chips and the bar painted with the previous theme.
+  // That is reachable from a tap: an icon landing in the same frame as the ليل button sets list_only,
+  // the rebuild follows, and the chrome would stay light for ever because nothing dirties it again.
+  a.list_only = false;
+  a.paint_due = false;
 }
 
 fn pack(rgb: int64) -> uint32 {

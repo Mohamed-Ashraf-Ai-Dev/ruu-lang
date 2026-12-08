@@ -1,0 +1,177 @@
+// Host harness: where a frame's time goes, per screen, cold and warm. Not shipped.
+// Every number is milliseconds of this machine's CPU: the same app code the phone runs, with the
+// host rasteriser instead of the phone's GPU path, so the shape is the app's and the absolute
+// values are not the phone's.
+import gfx;
+import kit;
+import kittext;
+import kitscroll;
+import kitdraw;
+import app;
+
+const N: int64 = 719;
+const REPS: int64 = 5;
+
+fn now_ms() -> int64 { return time::now_millis(); }
+
+fn med(v: &Vec<int64>) -> int64 {
+  // insertion sort, five values
+  var a: Vec<int64> = Vec::new();
+  var i: uint64 = 0;
+  while i < v.len() { a.push(v[i]); i += 1; }
+  var j: uint64 = 1;
+  while j < a.len() {
+    let x = a[j];
+    var k = j;
+    while k > 0 && a[k - 1] > x { a[k] = a[k - 1]; k -= 1; }
+    a[k] = x;
+    j += 1;
+  }
+  return a[a.len() / 2];
+}
+
+fn lo(v: &Vec<int64>) -> int64 {
+  var m = v[0];
+  var i: uint64 = 1;
+  while i < v.len() { if v[i] < m { m = v[i]; } i += 1; }
+  return m;
+}
+
+fn hi(v: &Vec<int64>) -> int64 {
+  var m = v[0];
+  var i: uint64 = 1;
+  while i < v.len() { if v[i] > m { m = v[i]; } i += 1; }
+  return m;
+}
+
+fn line(screen: string, phase: string, v: &Vec<int64>) {
+  print("t|" + screen + "|" + phase + "|min=" + to_string(lo(v)) + "|med=" + to_string(med(v)) + "|max=" + to_string(hi(v)));
+}
+
+fn e(i: int64) -> app::Entry {
+  let pkg = "com.example.app" + to_string(i);
+  return app::Entry { pkg: pkg, label: "App " + to_string(i), version: "1.0." + to_string(i),
+    vcode: i, size: 1048576 * (i + 1), system: i % 7 == 0, target: 34,
+    src: "/data/app/~~x/" + pkg + "-1/base.apk", first_ms: 1764000000000, status: "", note: "" };
+}
+
+// One screen: the first draw from a dirty tree, then five more dirty draws.
+fn screen(a: &mut app::App, c: &mut gfx::Canvas, name: string) {
+  a.dirty = true;
+  let t0 = now_ms();
+  app::draw(a, c);
+  let cold = now_ms() - t0;
+  var v: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < REPS {
+    a.dirty = true;
+    let t = now_ms();
+    app::draw(a, c);
+    v.push(now_ms() - t);
+    i += 1;
+  }
+  print("t|" + name + "|first-draw|ms=" + to_string(cold));
+  line(name, "draw-warm", &v);
+}
+
+fn main() {
+  app::set_scale(1080);
+  let tnew0 = now_ms();
+  var a = app::new(2400);
+  print("t|boot|app::new (fonts)|ms=" + to_string(now_ms() - tnew0));
+  var c = gfx::new_canvas(1080, 2400);
+
+  // A: the first frame, scanning, nothing listed yet
+  app::scan_begin(&mut a);
+  screen(&mut a, &mut c, "A-frame1-scanning");
+
+  // B: the list as his phone has it, 719 packages
+  var i: int64 = 0;
+  while i < N { app::add_entry(&mut a, e(i)); i += 1; }
+  app::scan_end(&mut a, "");
+  screen(&mut a, &mut c, "B-list-719-top");
+
+  // C: the same list scrolled to the middle and to the bottom
+  let half = kitscroll::max_offset(&a.sc) / 2;
+  app::scroll_by(&mut a, half);
+  screen(&mut a, &mut c, "C-list-719-middle");
+  let rest = kitscroll::max_offset(&a.sc);
+  app::scroll_by(&mut a, rest);
+  screen(&mut a, &mut c, "D-list-719-bottom");
+
+  // E: the detail sheet over the list
+  app::set_detail(&mut a, 5);
+  screen(&mut a, &mut c, "E-detail-sheet");
+
+  // F: extraction in progress, one item finishing per frame
+  app::set_detail(&mut a, 0 - 1);
+  var q: Vec<int64> = Vec::new();
+  var k: int64 = 0;
+  while k < N { q.push(k); k += 1; }
+  a.queue = q;
+  a.qpos = 0;
+  a.action = "extract";
+  screen(&mut a, &mut c, "F-extract-progress");
+  var per: Vec<int64> = Vec::new();
+  var m: int64 = 0;
+  while m < 20 {
+    let t = now_ms();
+    app::finish_item(&mut a, true, "");
+    app::draw(&mut a, &mut c);
+    per.push(now_ms() - t);
+    m += 1;
+  }
+  line("F-extract-progress", "per-item-finish+draw", &per);
+
+  // G: the phases of the list screen, one build of each tree
+  app::set_detail(&mut a, 0 - 1);
+  a.queue = Vec::new();
+  a.qpos = 0;
+  a.action = "";
+  a.dirty = true;
+  app::draw(&mut a, &mut c);
+  var ph: Vec<int64> = Vec::new();
+  var r: int64 = 0;
+  while r < REPS {
+    let t0 = now_ms();
+    let chrome = app::build_chrome(&a, &a.fk);
+    let t1 = now_ms();
+    let n = a.view.len() as int64;
+    var last: int64 = 0;
+    if n > 0 { last = n - 1; }
+    let content = app::build_content(&a, &a.fk, 0, last);
+    let t2 = now_ms();
+    let sheet = app::build_sheet(&a, &a.fk);
+    let t3 = now_ms();
+    print("phase|build_chrome|ms=" + to_string(t1 - t0));
+    print("phase|build_content(" + to_string(n) + " rows)|ms=" + to_string(t2 - t1));
+    print("phase|build_sheet|ms=" + to_string(t3 - t2));
+    var ct = content;
+    var t4 = now_ms();
+    kittext::apply(&mut ct, &a.fk.m);
+    let t5 = now_ms();
+    print("phase|kittext::apply(content)|ms=" + to_string(t5 - t4));
+    var ch = chrome;
+    kittext::apply(&mut ch, &a.fk.m);
+    kit::layout(&mut ch, 1080, 2400);
+    let t6 = now_ms();
+    print("phase|kit::layout(chrome)|ms=" + to_string(t6 - t5));
+    var sc = kitscroll::new(0, 0, 1080, 2000);
+    kitscroll::layout(&mut sc, &mut ct);
+    let t7 = now_ms();
+    print("phase|kitscroll::layout(content)|ms=" + to_string(t7 - t6));
+    var imgs: Vec<comp::Img> = Vec::new();
+    kitdraw::draw(&mut ct, &mut c, &imgs);
+    let t8 = now_ms();
+    print("phase|kitdraw::draw(content)|ms=" + to_string(t8 - t7));
+    var t9 = now_ms();
+    app::paint_list(&mut a, &mut c);
+    let t10 = now_ms();
+    print("phase|paint_list (full app paint of the list)|ms=" + to_string(t10 - t9));
+    var t11 = now_ms();
+    app::paint_chrome(&mut a, &mut c);
+    let t12 = now_ms();
+    print("phase|paint_chrome|ms=" + to_string(t12 - t11));
+    r += 1;
+  }
+}

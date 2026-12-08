@@ -1,0 +1,39 @@
+// Host harness: is the dark frame dark because the tree is dark, or because the paint is stale?
+import gfx;
+import kit;
+import app;
+
+fn e(pkg: string, label: string, size: int64) -> app::Entry {
+  return app::Entry { pkg: pkg, label: label, version: "1.0", vcode: 1, size: size, system: false,
+    target: 34, src: "/data/app/x/base.apk", first_ms: 1764000000000, status: "", note: "" };
+}
+
+fn walk(b: &kit::Box, depth: int64) {
+  if b.bg != 0 - 1 {
+    var pad = "";
+    var i: int64 = 0;
+    while i < depth { pad = pad + "  "; i += 1; }
+    print("box|" + pad + "bg=" + to_string(b.bg) + " id=" + to_string(b.id) + " rect=" + to_string(b.rect.x) + "," + to_string(b.rect.y) + "," + to_string(b.rect.w) + "," + to_string(b.rect.h));
+  }
+  var i: uint64 = 0;
+  while i < b.children.len() { walk(&b.children[i], depth + 1); i += 1; }
+}
+
+fn main() {
+  app::set_scale(1080);
+  var a = app::new(2400);
+  app::scan_begin(&mut a);
+  app::add_entry(&mut a, e("com.whatsapp", "WhatsApp", 68902112));
+  app::add_entry(&mut a, e("com.instagram.android", "Instagram", 98304000));
+  app::add_entry(&mut a, e("com.spotify.music", "Spotify", 125829120));
+  app::scan_end(&mut a, "");
+  var c = gfx::new_canvas(1080, 2400);
+  app::set_dark(&mut a, true);
+  a.dirty = true;
+  app::draw(&mut a, &mut c);
+  print("dark=" + to_string(a.dark));
+  print("--- chrome tree, boxes with a background");
+  walk(&a.chrome, 0);
+  print("--- content root bg=" + to_string(a.content.bg));
+  match fs::write_text("dark.ppm", gfx::ppm(&c)) { Ok(_) => { print("wrote dark.ppm"); }, Err(x) => { print("fail"); } }
+}
