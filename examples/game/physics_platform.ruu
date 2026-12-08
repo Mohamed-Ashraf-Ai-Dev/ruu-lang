@@ -176,9 +176,9 @@ fn main() {
       gl2d::line(&mut r, c.x, c.y, probe.x, probe.y, 1.0, 1.0, 0.85, 0.2, 0.9);
     }
     draw_circle(&mut r, c.x, c.y, R, 3.0, 0.3, 1.0, 0.5);
-    let hud = "x " + to_string(c.x) + " y " + to_string(c.y) + " grounded " + yn(c.grounded) + " slides " + to_string(c.hits) + " - A/D to walk, space to jump, shift to dash 30 units in one frame";
-    gl2d::text(&mut r, hud, 12.0, 12.0, 1.6, "#dfe6ff");
-    gl2d::text(&mut r, "platformer: every move is move_circle, grounded is a downward cast, the seam at x 360 and the thin wall at x 500 are the cases", 12.0, H - 22.0, 1.4, "#8fa0c8");
+    let hud = "x " + to_string(c.x) + " y " + to_string(c.y) + " grounded " + yn(c.grounded) + " slides " + to_string(c.hits) + " - A/D walk, space jump, shift dash 30 units";
+    gl2d::text(&mut r, hud, 12.0, 12.0, 12.0, "#dfe6ff");
+    gl2d::text(&mut r, "every move is move_circle; grounded is a downward cast; the seam and the thin wall are the cases", 12.0, H - 24.0, 11.0, "#8fa0c8");
     gl2d::end(&mut r);
   });
 }
