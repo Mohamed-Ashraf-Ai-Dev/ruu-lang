@@ -274,10 +274,42 @@ fn pad2(v: int64) -> string {
   return to_string(v);
 }
 
-// The date an epoch-millisecond timestamp falls on, as YYYY-MM-DD. Integer arithmetic only: the
-// platform gives firstInstallTime as a timestamp and the sheet was printing "378 days" under a
-// label that says "installed on", which is a different statement.
-fn ymd(ms: int64) -> string {
+// The month a person reads, in the language the sheet is in. Latin digits everywhere, because the
+// rest of the sheet uses them: 24 نوفمبر 2025, not a log line and not a number the reader has to
+// decode.
+fn month_name(m: int64, ar: bool) -> string {
+  if ar {
+    if m == 1 { return "يناير"; }
+    if m == 2 { return "فبراير"; }
+    if m == 3 { return "مارس"; }
+    if m == 4 { return "أبريل"; }
+    if m == 5 { return "مايو"; }
+    if m == 6 { return "يونيو"; }
+    if m == 7 { return "يوليو"; }
+    if m == 8 { return "أغسطس"; }
+    if m == 9 { return "سبتمبر"; }
+    if m == 10 { return "أكتوبر"; }
+    if m == 11 { return "نوفمبر"; }
+    return "ديسمبر";
+  }
+  if m == 1 { return "January"; }
+  if m == 2 { return "February"; }
+  if m == 3 { return "March"; }
+  if m == 4 { return "April"; }
+  if m == 5 { return "May"; }
+  if m == 6 { return "June"; }
+  if m == 7 { return "July"; }
+  if m == 8 { return "August"; }
+  if m == 9 { return "September"; }
+  if m == 10 { return "October"; }
+  if m == 11 { return "November"; }
+  return "December";
+}
+
+// The day an epoch-millisecond timestamp falls on, written the way a person reads a date. Integer
+// arithmetic only: the platform gives firstInstallTime as a timestamp and the sheet was printing
+// "378 days" under a label that says "installed on", which is a different statement.
+fn date_label(ms: int64, ar: bool) -> string {
   let days = ms / 86400000;
   let z = days + 719468;
   var era = z / 146097;
@@ -292,7 +324,7 @@ fn ymd(ms: int64) -> string {
   if m > 12 { m -= 12; }
   var yy = y;
   if m <= 2 { yy += 1; }
-  return to_string(yy) + "-" + pad2(m) + "-" + pad2(d);
+  return to_string(d) + " " + month_name(m, ar) + " " + to_string(yy);
 }
 
 fn days_ago(ms: int64, now: int64) -> int64 {
@@ -1144,7 +1176,7 @@ pub fn build_sheet(a: &App, fk: &kitfont::FontKit) -> kit::Box {
   var now = time::now_millis();
   let d = days_ago(e.first_ms, now);
   var inst = "-";
-  if e.first_ms > 0 { inst = ymd(e.first_ms); }
+  if e.first_ms > 0 { inst = date_label(e.first_ms, a.ar); }
   var r2 = kit::box_row(S(10), pxy(0, 0));
   r2.main_size = kit::hug();
   r2.cross_size = kit::fill(1);
@@ -1252,6 +1284,7 @@ pub fn rebuild(a: &mut App) {
     m_add(&mut a.fk, de.pkg, lht, lhb);
     m_add(&mut a.fk, de.src, lht, lhb);
     m_add(&mut a.fk, de.version, lht, lhb);
+    m_add(&mut a.fk, date_label(de.first_ms, a.ar), lht, lhb);
     let fsrc = fit(&a.fk, de.src, S(176));
     m_add(&mut a.fk, fsrc, lht, lhb);
     let fpkg = fit(&a.fk, de.pkg, S(700));
