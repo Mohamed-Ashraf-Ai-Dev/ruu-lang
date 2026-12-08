@@ -10,6 +10,13 @@
 # What it proves, one line each:
 #   apps_list   rows > 0; total equals `pm list packages` on this device; this app's own row carries
 #               a source_dir that exists on the filesystem and whose size is the bytes it reported.
+#   apps paging the first page reports start and next; next == total on an image whose list fits in
+#               one page, and the program's own walk (apps_list_from(next)) accumulates exactly total
+#               rows with no gap. The cut half of that contract is proven in 3b below.
+#   app_apk     the reply parses; the file exists; its length is the reply's byte count; its first
+#               four bytes are a zip local file header; the archive holds AndroidManifest.xml; and
+#               its sha256 equals the installed APK's, so the copy is the base APK byte for byte.
+#               A package that is not installed answers no_package and leaves no file behind.
 #   app_icon    the reply parses; the file exists; its first eight bytes are the PNG signature; its
 #               IHDR says 128x128; its byte count is the file's length on the device and of the copy
 #               pulled back.
@@ -20,7 +27,7 @@
 #
 # Contract with the CI job (the same as tools/device-tests-lifecycle.sh):
 #   - adb is on PATH and pointed at one booted device.
-#   - the package is RUU_DEVICE_PACKAGE (default dev.ruu.appicon); RUU_DEVICE_APK (or RUU_APK) names
+#   - the package is RUU_DEVICE_PACKAGE (default dev.ruu.extractor); RUU_DEVICE_APK (or RUU_APK) names
 #     an APK to install first, and without it an installed package is used.
 #   - evidence goes under $RUU_DEVICE_OUT/app-icon (or SHOTS_DIR, default shots-appicon): the pulled
 #     PNG, the logcat, and log.txt.
@@ -32,7 +39,7 @@
 set -uo pipefail
 
 ADB="${ADB:-adb}"
-PKG="${RUU_DEVICE_PACKAGE:-dev.ruu.appicon}"
+PKG="${RUU_DEVICE_PACKAGE:-dev.ruu.extractor}"
 APK_IN="${RUU_DEVICE_APK:-${RUU_APK:-}}"
 ACTIVITY="${RUU_ACTIVITY:-dev.ruu.app0.MainActivity}"
 if [ -n "${SHOTS_DIR:-}" ]; then OUT="$SHOTS_DIR"
@@ -42,6 +49,7 @@ mkdir -p "$OUT"
 LOG="$OUT/log.txt"
 : > "$LOG"
 LC="$OUT/logcat.txt"
+LC_CUT="$OUT/logcat-cut.txt"
 START_S="${RUU_ICON_START_S:-90}"
 WAIT_S="${RUU_ICON_WAIT_S:-60}"
 
@@ -131,6 +139,16 @@ if wait_for "$WAIT_S" 'app-icon: apps rows='; then
   if [ -n "$rows" ] && [ -n "$total" ] && [ "$rows" -lt "$total" ]; then
     unproven "apps_list: rows=$rows < total=$total, which is the cap being hit (4096 rows or 4 MB) and not a complete list"
   fi
+  s_start=$(field start "$line"); s_next=$(field next "$line")
+  if [ -n "$s_next" ] && [ -n "$total" ]; then
+    if [ "$s_next" -eq "$total" ]; then
+      pass "apps_list: the page carries start=$s_start next=$s_next and next == total, so this image's list fits in one page and says it is complete"
+    else
+      say "-- apps_list: next=$s_next < total=$total, so this image's list was cut at the cap and the program continues from next"
+    fi
+  else
+    fail "apps_list: the reply carried no start=/next= (${line##*app-icon: }), so a caller cannot tell a cut list from a complete one"
+  fi
 else
   fail "apps_list: no reply line in ${WAIT_S}s; last lines: $(tail -6 "$LC" | tr '\n' '|')"
 fi
@@ -159,6 +177,21 @@ if [ -n "$selfline" ]; then
   fi
 else
   fail "apps_list: this app's own row ($PKG) is not in the list; last lines: $(tail -4 "$LC" | tr '\n' '|')"
+fi
+
+# 1b. The pages that continue the list. On an image whose list fits in one page this is the "no cut"
+#     half (pages=1, firstnext=total); on the cut build in 3b it is the walk itself.
+if wait_for 20 'app-icon: paging pages='; then
+  pline=$(last_of x 'app-icon: paging pages=')
+  say "-- paging: ${pline##*app-icon: }"
+  pg=$(field pages "$pline"); ac=$(field accumulated "$pline"); pt=$(field total "$pline"); gp=$(field gaps "$pline")
+  if [ "${gp:-1}" = "0" ] && [ -n "$ac" ] && [ "$ac" = "$pt" ]; then
+    pass "paging: $pg page(s) accumulated $ac rows against a total of $pt with no gap, so apps_list_from(next) accounts for every row the reply named"
+  else
+    fail "paging: $pg page(s) accumulated ${ac:-?} against total ${pt:-?} with ${gp:-?} gap(s) (${pline##*app-icon: })"
+  fi
+else
+  fail "paging: the program never printed its paging line; last lines: $(tail -4 "$LC" | tr '\n' '|')"
 fi
 
 # ---------------------------------------------------------------------------------------------------
@@ -257,6 +290,159 @@ if wait_for 20 'app-icon: cache path='; then
   fi
 else
   fail "cache: the empty-dest call produced no reply; last lines: $(tail -4 "$LC" | tr '\n' '|')"
+fi
+
+# ---------------------------------------------------------------------------------------------------
+# 3a. app_apk: the running app's own base APK, copied out and compared with the one the device has.
+if wait_for "$WAIT_S" 'app-icon: apk [a-zA-Z0-9/._-]'; then
+  aline=$(last_of x 'app-icon: apk [a-zA-Z0-9/._-]')
+  say "-- app_apk reply: ${aline##*app-icon: }"
+  apath=$(printf '%s' "$aline" | sed -n 's/.*app-icon: apk \(.*\) [0-9][0-9]* ms=[0-9][0-9]*$/\1/p')
+  abytes=$(printf '%s' "$aline" | sed -n 's/.*app-icon: apk .* \([0-9][0-9]*\) ms=[0-9][0-9]*$/\1/p')
+  if [ -n "$apath" ] && "$ADB" shell run-as "$PKG" ls "$apath" >/dev/null 2>&1; then
+    pass "app_apk: the reply names $apath and that file exists in the app's files directory"
+  else
+    fail "app_apk: the reply names '${apath:-<no path>}' and that file is not in the app's files directory"
+  fi
+  asz=$("$ADB" shell run-as "$PKG" stat -c %s "$apath" 2>/dev/null | tr -d '\r')
+  if [ -n "$asz" ] && [ "$asz" = "$abytes" ]; then
+    pass "app_apk: the reply's $abytes bytes is the copy's length on the device"
+  else
+    fail "app_apk: the reply says bytes=${abytes:-none} and the device says ${asz:-unknown} for $apath"
+  fi
+  if [ -n "$apath" ]; then
+    "$ADB" shell run-as "$PKG" cat "$apath" > "$OUT/self.apk" 2>>"$LOG"
+    if [ -s "$OUT/self.apk" ]; then
+      hdr=$(od -An -tx1 -N4 "$OUT/self.apk" | tr -d ' \n')
+      if [ "$hdr" = "504b0304" ]; then
+        pass "app_apk: the copy starts with 504b0304, a zip local file header, so it is an archive and not a placeholder"
+      else
+        fail "app_apk: the copy starts with '$hdr', not a zip local file header"
+      fi
+      if command -v unzip >/dev/null 2>&1; then
+        man_in=$(unzip -l "$OUT/self.apk" 2>/dev/null | awk '{print $NF}' | grep -cx 'AndroidManifest.xml')
+      else
+        man_in=$(LC_ALL=C grep -ac 'AndroidManifest.xml' "$OUT/self.apk" 2>/dev/null)
+      fi
+      if [ "${man_in:-0}" -ge 1 ]; then
+        pass "app_apk: the archive lists AndroidManifest.xml, so the copy is a package and not some other file"
+      else
+        fail "app_apk: the archive does not list AndroidManifest.xml ('${man_in:-nothing}'), so this is not the app's package"
+      fi
+      hsz=$(stat -c %s "$OUT/self.apk")
+      if [ "$hsz" = "$abytes" ]; then
+        pass "app_apk: the copy pulled back is $hsz bytes, the number the reply carried"
+      else
+        fail "app_apk: the copy pulled back is $hsz bytes and the reply said ${abytes:-none}"
+      fi
+      if [ -n "${apksha:-}" ]; then
+        csha=$(sha256sum "$OUT/self.apk" | awk '{print $1}')
+        if [ "$csha" = "$apksha" ]; then
+          pass "app_apk: the copy's sha256 is $csha, the same as the installed APK at $apkpath, so it is that file byte for byte"
+        else
+          fail "app_apk: the copy's sha256 is $csha and the installed APK at $apkpath is $apksha"
+        fi
+      else
+        unproven "app_apk: the installed APK's sha256 was not readable on this image, so byte identity with it is unproven"
+      fi
+    else
+      fail "app_apk: reading the copy back produced nothing, so its bytes were not checked"
+    fi
+  fi
+else
+  fail "app_apk: no reply line in ${WAIT_S}s; last lines: $(tail -6 "$LC" | tr '\n' '|')"
+fi
+# The error path, on a package that is not installed: an error, and no file left behind.
+if wait_for 20 'app-icon: apk-miss '; then
+  mline=$(last_of x 'app-icon: apk-miss ')
+  say "-- app_apk on a package that is not installed: ${mline##*app-icon: }"
+  case "$mline" in
+    *unexpected-ok*) fail "app_apk: a package that is not installed answered ok (${mline##*app-icon: })" ;;
+    *no_package*) pass "app_apk: a package that is not installed answers no_package rather than an empty file (${mline##*app-icon: })" ;;
+    *) unproven "app_apk: the missing-package call answered '${mline##*app-icon: }', an error but not the documented no_package" ;;
+  esac
+  if "$ADB" shell run-as "$PKG" ls apks/miss.apk >/dev/null 2>&1; then
+    fail "app_apk: the failed call left apks/miss.apk behind, so a caller can mistake a failed copy for a finished one"
+  else
+    pass "app_apk: the failed call left no file behind"
+  fi
+else
+  fail "app_apk: the missing-package call printed nothing; last lines: $(tail -4 "$LC" | tr '\n' '|')"
+fi
+
+# ---------------------------------------------------------------------------------------------------
+# 3b. Paging past a cap, forced by a test build.
+#     A stock image's list fits in one page, so a cut can only be seen by lowering the cap. The tracked
+#     tree is copied to $OUT/cut-tree, MAX_ROWS is lowered there, and that copy is built and installed
+#     under its own package. It is the same tree with one constant changed; the constant that changed
+#     is printed, so the row says exactly what it proved.
+CUT_PKG="dev.ruu.extractor.cut"
+if [ "${RUU_ICON_CUT:-1}" = "1" ]; then
+  CUT_DIR="$OUT/cut-tree"
+  rm -rf "$CUT_DIR" "$OUT/cut-apk"; mkdir -p "$CUT_DIR"
+  # The evidence directory lives inside the checkout (ci-device-run.sh puts it at
+  # $PWD/device-evidence), so copying "everything" would recurse into this run's own output. Copy
+  # the tracked tree instead; that is also the tree the run is proving. The tar fallback is for a
+  # checkout that is not a git repo, and excludes the same directory by name.
+  if git -C . rev-parse --git-dir >/dev/null 2>&1; then
+    git ls-files -z | tar --null -T - -cf - 2>>"$LOG" | tar -xf - -C "$CUT_DIR" 2>>"$LOG"
+  else
+    tar -cf - --exclude=.git --exclude=device-evidence --exclude=out --exclude='shots*' . 2>/dev/null | tar -xf - -C "$CUT_DIR" 2>>"$LOG"
+  fi
+  sed -i 's/static final int MAX_ROWS = 4096;/static final int MAX_ROWS = 100;/' "$CUT_DIR/compiler/backend/apk/wrapper/dev/ruu/app0/AppList.java"
+  sed -i "s/\"package\": \"$PKG\"/\"package\": \"$CUT_PKG\"/" "$CUT_DIR/examples/app-icon/ruu.json"
+  say "-- cut build: $(grep -h 'static final int MAX_ROWS' "$CUT_DIR/compiler/backend/apk/wrapper/dev/ruu/app0/AppList.java" | head -1 | sed 's/^ *//') as $CUT_PKG"
+  if ( cd "$CUT_DIR" && node bin/ruu.js build android examples/app-icon/main.ruu --type=debug-apk --out="$OUT/cut-apk" ) >> "$LOG" 2>&1; then
+    cutapk=$(find "$OUT/cut-apk" -name '*.apk' -type f 2>/dev/null | head -1)
+    if [ -n "$cutapk" ] && "$ADB" install -r -t "$cutapk" >>"$LOG" 2>&1; then
+      pass "cut build: the tree with MAX_ROWS=100 built and installed as $CUT_PKG ($(basename "$cutapk"))"
+      "$ADB" shell am force-stop "$CUT_PKG" >/dev/null 2>&1
+      "$ADB" logcat -c >/dev/null 2>&1
+      : > "$LC_CUT"
+      "$ADB" logcat -v brief -s ruu:V AndroidRuntime:E ActivityManager:I > "$LC_CUT" 2>/dev/null &
+      LCPID2=$!
+      "$ADB" shell am start -W -n "$CUT_PKG/$ACTIVITY" --es ruu_mode program >> "$OUT/launch-cut.txt" 2>&1
+      i=0
+      while [ "$i" -lt $((WAIT_S * 4)) ]; do grep -aq 'app-icon: paging pages=' "$LC_CUT" 2>/dev/null && break; sleep 0.25; i=$((i + 1)); done
+      kill "$LCPID2" 2>/dev/null
+      cline_cut=$(grep -aE 'app-icon: apps rows=' "$LC_CUT" 2>/dev/null | tail -1 | tr -d '\r')
+      cut_total=$(field total "$cline_cut"); cut_next=$(field next "$cline_cut"); cut_rows=$(field rows "$cline_cut")
+      say "-- cut page one: ${cline_cut##*app-icon: }"
+      if [ -n "$cut_next" ] && [ -n "$cut_total" ] && [ "$cut_next" -lt "$cut_total" ]; then
+        pass "cut: with MAX_ROWS=100 the first page carries rows=$cut_rows next=$cut_next of total=$cut_total, so a cut list reports next < total instead of looking complete"
+      else
+        fail "cut: with MAX_ROWS=100 the first page reports rows=${cut_rows:-?} next=${cut_next:-?} total=${cut_total:-?}, so the cap did not cut the list"
+      fi
+      cutpline=$(grep -aE 'app-icon: paging pages=' "$LC_CUT" 2>/dev/null | tail -1 | tr -d '\r')
+      say "-- cut walk: ${cutpline##*app-icon: }"
+      cp_pages=$(field pages "$cutpline"); cp_acc=$(field accumulated "$cutpline"); cp_tot=$(field total "$cutpline"); cp_gap=$(field gaps "$cutpline")
+      if [ "${cp_gap:-1}" = "0" ] && [ -n "$cp_acc" ] && [ "$cp_acc" = "${cp_tot:-x}" ] && [ "${cp_pages:-1}" -gt 1 ]; then
+        pass "cut: apps_list_from(next) walked $cp_pages pages to $cp_acc of $cp_tot rows with no gap, so the page after the cut reaches the end of the list"
+      else
+        fail "cut: the walk reports pages=${cp_pages:-?} accumulated=${cp_acc:-?} total=${cp_tot:-?} gaps=${cp_gap:-?}, so continuing past the cut did not reach the end"
+      fi
+      if [ -n "$cut_total" ] && [ "$cut_total" -gt 0 ]; then
+        cutdev=$("$ADB" shell pm list packages 2>/dev/null | tr -d '\r' | sed 's/^package://' | sed '/^$/d' | wc -l | tr -d ' ')
+        if [ "$cut_total" = "$cutdev" ]; then
+          pass "cut: the cut build's total=$cut_total equals the $cutdev packages 'pm list packages' reports on this device"
+        else
+          fail "cut: the cut build's total=${cut_total:-?} against $cutdev packages from 'pm list packages'"
+        fi
+      fi
+      if grep -aq 'app-icon: end' "$LC_CUT"; then
+        pass "cut: the cut program reached its end line"
+      else
+        fail "cut: the cut program never reached its end line; last lines: $(tail -5 "$LC_CUT" | tr '\n' '|')"
+      fi
+      "$ADB" uninstall "$CUT_PKG" >>"$LOG" 2>&1
+    else
+      unproven "cut: the MAX_ROWS=100 build did not install (log: $OUT/log.txt), so paging past a cut is unproven on this image"
+    fi
+  else
+    unproven "cut: the MAX_ROWS=100 build failed (log: $OUT/log.txt), so paging past a cut is unproven on this image"
+  fi
+else
+  unproven "cut: RUU_ICON_CUT=0, so the cut half of the paging contract was not attempted"
 fi
 
 # ---------------------------------------------------------------------------------------------------

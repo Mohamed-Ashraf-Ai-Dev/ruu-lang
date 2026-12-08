@@ -1,25 +1,35 @@
-// app-icon: the device proof for channel::apps_list and channel::app_icon.
+// extractor: the device proof for channel::apps_list, channel::app_apk and channel::app_icon.
 //
-// Two calls that only a phone can answer: one PackageManager read of every installed package, and a
-// launcher icon rasterised to a 128x128 PNG in the app's own files directory. This program drives
-// both and prints what came back, one line per fact, so a device run can assert on the program's own
-// output instead of on a screenshot:
+// Three calls that only a phone can answer: one PackageManager read of every installed package (and
+// the pages that continue it), a copy of an installed app's own base APK, and a launcher icon
+// rasterised to a 128x128 PNG in the app's own files directory. This program drives all three and
+// prints what came back, one line per fact, so a device run can assert on the program's own output
+// instead of on a screenshot:
 //
-//   app-icon: apps rows=<n> total=<m>        the counts the reply carried
-//   app-icon: self pkg=... source_dir=...    the row for this app, the package the icon call uses
+//   app-icon: apps rows=<n> total=<m> start=<s> next=<x>   the numbers the reply carried
+//   app-icon: self pkg=... source_dir=...                  the row for this app, the package used below
+//   app-icon: page start=<s> rows=<r> next=<x> total=<t>    one continued page (only when next < total)
+//   app-icon: paging pages=<p> accumulated=<a> total=<t> gaps=<g> firstnext=<x>
+//   app-icon: apk <path> <bytes> ms=<t>                    app_apk's answer, verbatim
+//   app-icon: apk-miss <code> <message>                    the same call on a package that is not there
 //   app-icon: icon1 path=... w=128 h=128 bytes=N ms=T
-//   app-icon: cache-probe                    printed before the 2s pause, so the harness can read the
-//                                            cache file's mtime between the two calls
+//   app-icon: cache-probe                                  printed before the 2s pause, so the harness can
+//                                                          read the cache file's mtime between the calls
 //   app-icon: icon2 path=... w=128 h=128 bytes=N ms=T
-//   app-icon: cache path=...                 dest "" answers the cache path itself
+//   app-icon: cache path=...                               dest "" answers the cache path itself
 //   app-icon: end
 //
-// The pause between the two icon calls is there on purpose: a cache hit leaves the cached PNG's
-// mtime alone and a re-rasterise replaces it, so the harness reads that file once on cache-probe and
-// once after icon2. Two witnesses (the mtime and the milliseconds) decide the cache question, and
-// neither of them is this program's opinion.
+// The paging walk is here even though a stock emulator's list fits in one page: the same program runs
+// in a test build whose row cap is lowered, and there next < total and this loop is what fetches the
+// remainder. On the stock build it prints pages=1 and firstnext=total, which is the other half of the
+// contract - a list that fits says so instead of looking complete by accident.
 //
-//   build: ruu build examples/app-icon/main.ruu --backend=android --package=dev.ruu.appicon --out=build
+// The pause between the two icon calls is there on purpose: a cache hit leaves the cached PNG's mtime
+// alone and a re-rasterise replaces it, so the harness reads that file once on cache-probe and once
+// after icon2. Two witnesses (the mtime and the milliseconds) decide the cache question, and neither
+// of them is this program's opinion.
+//
+//   build: ruu build examples/app-icon/main.ruu --backend=android --package=dev.ruu.extractor --out=build
 import android;
 import channel;
 
@@ -29,12 +39,20 @@ fn say(line: string) {
 }
 
 fn main() {
-  say("app-icon: version 1");
-  var pick = "dev.ruu.appicon";
+  say("app-icon: version 2");
+  var pick = "dev.ruu.extractor";
+
+  var pages: int64 = 0;
+  var acc: int64 = 0;
+  var tot: int64 = 0;
+  var cur: int64 = 0;
+  var firstnext: int64 = 0;
+  var gaps: int64 = 0;
 
   match channel::apps_list() {
     Ok(a) => {
-      say("app-icon: apps rows=" + to_string(a.rows) + " total=" + to_string(a.total));
+      say("app-icon: apps rows=" + to_string(a.rows) + " total=" + to_string(a.total)
+        + " start=" + to_string(a.start) + " next=" + to_string(a.next));
       var i: uint64 = 0;
       while i < a.items.len() {
         let e = a.items[i];
@@ -52,8 +70,47 @@ fn main() {
         }
         i += 1;
       }
+      pages = 1;
+      acc = a.rows;
+      tot = a.total;
+      cur = a.next;
+      firstnext = a.next;
+      while cur < tot {
+        match channel::apps_list_from(cur) {
+          Ok(b) => {
+            pages += 1;
+            acc += b.rows;
+            if b.start != cur { gaps += 1; }
+            say("app-icon: page start=" + to_string(b.start) + " rows=" + to_string(b.rows)
+              + " next=" + to_string(b.next) + " total=" + to_string(b.total));
+            cur = b.next;
+            // A page that neither advances nor ends would spin here; count it as a gap and stop.
+            if b.rows == 0 { gaps += 1; cur = tot; }
+          }
+          Err(e) => {
+            gaps += 1;
+            say("app-icon: page FAIL " + core::error_code(e) + " " + core::error_message(e));
+            cur = tot;
+          }
+        }
+      }
+      say("app-icon: paging pages=" + to_string(pages) + " accumulated=" + to_string(acc)
+        + " total=" + to_string(tot) + " gaps=" + to_string(gaps)
+        + " firstnext=" + to_string(firstnext));
     }
     Err(e) => { say("app-icon: apps FAIL " + core::error_code(e) + " " + core::error_message(e)); }
+  }
+
+  // The base APK of the running app, copied into its own files directory. The harness compares the
+  // copy with the APK `pm path` names on the device, so the reply's byte count is not what settles it.
+  let ta = time::now_millis();
+  match channel::app_apk(pick, "apks/self.apk") {
+    Ok(r) => { say("app-icon: apk " + r + " ms=" + to_string(time::now_millis() - ta)); }
+    Err(e) => { say("app-icon: apk FAIL " + core::error_code(e) + " " + core::error_message(e)); }
+  }
+  match channel::app_apk("no.such.package.ruu", "apks/miss.apk") {
+    Ok(r) => { say("app-icon: apk-miss unexpected-ok " + r); }
+    Err(e) => { say("app-icon: apk-miss " + core::error_code(e) + " " + core::error_message(e)); }
   }
 
   let t0 = time::now_millis();
