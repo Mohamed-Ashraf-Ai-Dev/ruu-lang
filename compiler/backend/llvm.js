@@ -2970,8 +2970,12 @@ function crossEmit(zig, ll, target, opts, prof) {
         // program has presented. The wrapper asks for the second instead of guessing from the surface
         // existing: a surface exists long before anything is drawn on it, and a launch screen that
         // stops at the wrong moment is the bug this pair exists to prevent.
-        rt += `\nextern void ruu_gfx_set_surface(void*, void*);\nextern int64_t ruu_gfx_frames_presented(void);\nvoid ${ssym}(void* env, void* clazz, void* surf) { ruu_gfx_set_surface(env, surf); }\njlong ${fsym}(void* env, void* clazz) { (void)env; (void)clazz; return (jlong)ruu_gfx_frames_presented(); }\n`;
-        exported += ` ${ssym};`;
+        rt += `\nextern void ruu_gfx_set_surface(void*, void*);\nextern int64_t ruu_gfx_frames_presented(void);\nvoid ${ssym}(void* env, void* clazz, void* surf) { ruu_gfx_set_surface(env, surf); }\nint64_t ${fsym}(void* env, void* clazz) { (void)env; (void)clazz; return ruu_gfx_frames_presented(); }\n`;
+        // Both entries have to be dynamic: the JVM finds a native method with dlsym, and a symbol
+        // the version script keeps local fails the Java call with UnsatisfiedLinkError. The frame
+        // counter was missing here while the surface setter was listed, which would have made
+        // framesPresented() throw on the device while the build stayed green.
+        exported += ` ${ssym}; ${fsym};`;
       }
       writeFileSync(join(dir, 'exports.map'), `{ global: ${exported} local: *; };\n`);
       target.jni = { cls, sym };
