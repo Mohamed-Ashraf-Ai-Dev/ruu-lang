@@ -944,17 +944,24 @@ fn build_loading(a: &App, fk: &kitfont::FontKit) -> kit::Box {
   root.main_size = kit::hug();
   root.cross_size = kit::fill(1);
   root.cross = "center";
-  var outer = kit::box_col(S(0), P(14));
-  outer.main_size = SZ(64);
-  outer.cross_size = SZ(64);
-  outer.radius = S(20);
-  outer.cross = "center";
-  outer.bg = th.border;
-  var inner = kit::leaf("", SZ(36), SZ(36));
-  inner.bg = th.bg;
-  inner.radius = S(11);
-  kit::add(&mut outer, inner);
-  kit::add(&mut root, outer);
+  // A grey rounded square said "something is happening" and nothing else. The scan already knows
+  // how far it has got, so the wait shows the work instead of a blank badge.
+  var track = kit::box_row(S(0), P(0));
+  track.main_size = SZ(6);
+  track.cross_size = SZ(240);
+  track.radius = S(3);
+  track.rtl = a.ar;   // the bar fills from the leading edge, which is the right one in Arabic
+  track.bg = th.border;
+  var frac: int64 = 12;
+  if a.scan_total > 0 {
+    frac = a.scan_done * 240 / a.scan_total;
+    if frac < 12 { frac = 12; }
+  }
+  var fillb = kit::leaf("", kit::fixed(S(frac)), SZ(6));
+  fillb.bg = th.accent;
+  fillb.radius = S(3);
+  kit::add(&mut track, fillb);
+  kit::add(&mut root, track);
   var ti = kit::leaf(t.scanning, kit::hug(), kit::hug());
   ti.fg = th.fg;
   kit::add(&mut root, ti);
