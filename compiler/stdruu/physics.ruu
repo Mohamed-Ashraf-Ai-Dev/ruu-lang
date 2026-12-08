@@ -3465,72 +3465,118 @@ pub fn raycast_mask(w: &World, ox: float64, oy: float64, dx: float64, dy: float6
   return raycast_f(w, ox, oy, dx, dy, -1, mask);
 }
 
+// One body against one ray, with the rules the first-hit raycast has always used: the slab test on both
+// axes, the one-way rule, and the moving-into-the-face rule that stops a ray leaving a wall it touches
+// from reporting that wall at zero distance. raycast and raycast_all are this function plus a way of
+// collecting the results, so the two can never disagree about whether a body was hit.
+fn ray_body(w: &World, i: int64, ox: float64, oy: float64, dx: float64, dy: float64) -> ?RayHit {
+  if !w.bodies[i as uint64].alive { return none; }
+  let ow_ok = !w.bodies[i as uint64].one_way ||
+    (dy > 0.0 && oy <= w.bodies[i as uint64].min_y + 1.0e-6);
+  if !ow_ok { return none; }
+  let minx = w.bodies[i as uint64].min_x;
+  let miny = w.bodies[i as uint64].min_y;
+  let maxx = w.bodies[i as uint64].max_x;
+  let maxy = w.bodies[i as uint64].max_y;
+  var t0: float64 = 0.0;
+  var t1: float64 = 1.0;
+  var ok: bool = true;
+  if dx == 0.0 {
+    if ox < minx || ox > maxx { ok = false; }
+  } else {
+    let ia = (minx - ox) / dx;
+    let ib = (maxx - ox) / dx;
+    if ia < ib {
+      if ia > t0 { t0 = ia; }
+      if ib < t1 { t1 = ib; }
+    } else {
+      if ib > t0 { t0 = ib; }
+      if ia < t1 { t1 = ia; }
+    }
+  }
+  if ok {
+    if dy == 0.0 {
+      if oy < miny || oy > maxy { ok = false; }
+    } else {
+      let ia = (miny - oy) / dy;
+      let ib = (maxy - oy) / dy;
+      if ia < ib {
+        if ia > t0 { t0 = ia; }
+        if ib < t1 { t1 = ib; }
+      } else {
+        if ib > t0 { t0 = ib; }
+        if ia < t1 { t1 = ia; }
+      }
+    }
+  }
+  if !ok || t0 > t1 { return none; }
+  let si = w.bodies[i as uint64].shape;
+  var h = no_ray();
+  if w.shapes[si as uint64].kind == 0 {
+    h = ray_circle(w.bodies[i as uint64].x, w.bodies[i as uint64].y, w.shapes[si as uint64].radius,
+                   i, ox, oy, dx, dy) ?? no_ray();
+  } else {
+    h = ray_poly(w, si, w.bodies[i as uint64].x, w.bodies[i as uint64].y,
+                 w.bodies[i as uint64].angle, i, ox, oy, dx, dy) ?? no_ray();
+  }
+  if h.fraction > 1.0 { return none; }
+  if dx * h.nx + dy * h.ny >= 0.0 { return none; }
+  return h;
+}
+
 fn raycast_f(w: &World, ox: float64, oy: float64, dx: float64, dy: float64, skip: int64, mask: int64) -> ?RayHit {
   if !fin(ox) || !fin(oy) || !fin(dx) || !fin(dy) { return none; }
   var best = no_ray();
   var i: int64 = 0;
   let nb = w.bodies.len() as int64;
   while i < nb {
-    // A one-way platform is seen by a ray going down that starts above its top face, and passed
-    // through by a ray going up or coming from underneath - the same rule the casts use.
-    let ow_ok = !w.bodies[i as uint64].one_way ||
-      (dy > 0.0 && oy <= w.bodies[i as uint64].min_y + 1.0e-6);
-    if i != skip && ow_ok && w.bodies[i as uint64].alive && (w.bodies[i as uint64].layer & mask) != 0 {
-      let minx = w.bodies[i as uint64].min_x;
-      let miny = w.bodies[i as uint64].min_y;
-      let maxx = w.bodies[i as uint64].max_x;
-      let maxy = w.bodies[i as uint64].max_y;
-      var t0: float64 = 0.0;
-      var t1: float64 = 1.0;
-      var ok: bool = true;
-      if dx == 0.0 {
-        if ox < minx || ox > maxx { ok = false; }
-      } else {
-        let ia = (minx - ox) / dx;
-        let ib = (maxx - ox) / dx;
-        if ia < ib {
-          if ia > t0 { t0 = ia; }
-          if ib < t1 { t1 = ib; }
-        } else {
-          if ib > t0 { t0 = ib; }
-          if ia < t1 { t1 = ia; }
-        }
-      }
-      if ok {
-        if dy == 0.0 {
-          if oy < miny || oy > maxy { ok = false; }
-        } else {
-          let ia = (miny - oy) / dy;
-          let ib = (maxy - oy) / dy;
-          if ia < ib {
-            if ia > t0 { t0 = ia; }
-            if ib < t1 { t1 = ib; }
-          } else {
-            if ib > t0 { t0 = ib; }
-            if ia < t1 { t1 = ia; }
-          }
-        }
-      }
-      if ok && t0 <= t1 && t0 <= best.fraction {
-        let si = w.bodies[i as uint64].shape;
-        var h = no_ray();
-        if w.shapes[si as uint64].kind == 0 {
-          h = ray_circle(w.bodies[i as uint64].x, w.bodies[i as uint64].y, w.shapes[si as uint64].radius,
-                         i, ox, oy, dx, dy) ?? no_ray();
-        } else {
-          h = ray_poly(w, si, w.bodies[i as uint64].x, w.bodies[i as uint64].y,
-                       w.bodies[i as uint64].angle, i, ox, oy, dx, dy) ?? no_ray();
-        }
-        // The same rule the disc cast uses: a contact counts only if the ray is moving into the face.
-        // A ray fired from exactly on a surface reports a contact at fraction 0 with that surface's
-        // normal, and without this a ray leaving a wall it touches hits the wall at zero distance.
-        if h.fraction < best.fraction && dx * h.nx + dy * h.ny < 0.0 { best = h; }
-      }
+    if i != skip && (w.bodies[i as uint64].layer & mask) != 0 {
+      let h = ray_body(w, i, ox, oy, dx, dy) ?? no_ray();
+      if h.fraction < best.fraction { best = h; }
     }
     i += 1;
   }
   if best.fraction > 1.0 { return none; }
   return best;
+}
+
+// Every body the ray hits, nearest first: a shotgun pellet, a laser that passes through two enemies, a
+// line of sight with several candidates. raycast returns the first of these, and both go through
+// ray_body, so they cannot disagree about which body is nearest.
+pub fn raycast_all(w: &World, ox: float64, oy: float64, dx: float64, dy: float64) -> Vec<RayHit> {
+  return raycast_all_f(w, ox, oy, dx, dy, -1);
+}
+
+pub fn raycast_all_mask(w: &World, ox: float64, oy: float64, dx: float64, dy: float64, mask: int64) -> Vec<RayHit> {
+  return raycast_all_f(w, ox, oy, dx, dy, mask);
+}
+
+fn raycast_all_f(w: &World, ox: float64, oy: float64, dx: float64, dy: float64, mask: int64) -> Vec<RayHit> {
+  var out: Vec<RayHit> = Vec::new();
+  if !fin(ox) || !fin(oy) || !fin(dx) || !fin(dy) { return out; }
+  var i: int64 = 0;
+  let nb = w.bodies.len() as int64;
+  while i < nb {
+    if (w.bodies[i as uint64].layer & mask) != 0 {
+      let h = ray_body(w, i, ox, oy, dx, dy) ?? no_ray();
+      if h.fraction <= 1.0 { out.push(h); }
+    }
+    i += 1;
+  }
+  // Insertion sort by fraction: the scan is in body id order and a caller wants them by distance.
+  var k: int64 = 1;
+  let n = out.len() as int64;
+  while k < n {
+    let h = out[k as uint64];
+    var j = k - 1;
+    while j >= 0 && out[j as uint64].fraction > h.fraction {
+      out[(j + 1) as uint64] = out[j as uint64];
+      j -= 1;
+    }
+    out[(j + 1) as uint64] = h;
+    k += 1;
+  }
+  return out;
 }
 
 pub fn raycast(w: &World, ox: float64, oy: float64, dx: float64, dy: float64) -> ?RayHit {
