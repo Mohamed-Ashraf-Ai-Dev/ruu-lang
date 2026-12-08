@@ -74,6 +74,27 @@ the two Unreleased sections below, plus the Android platform surface and the ref
   `Vec<Vec>` and a `Vec` passed to a closure are freed; two externs for one C symbol with different
   signatures are refused instead of compiling a wrong-ABI call.
 
+## Unreleased (build 53)
+
+- **`net::` TLS builds for Android, one BearSSL archive per ABI.**
+  `compiler/backend/vendor/bearssl/build.sh` with no arguments builds the archives a checkout can
+  use - `libbearssl-host.a`, `libbearssl-android-arm64.a` (aarch64-linux-android) and
+  `libbearssl-android-x86_64.a` (x86_64-linux-android) - and the two Android ones are named for
+  their ABI, so an arm64 object cannot be handed to an x86_64 library. The three-argument form is
+  unchanged. `ruu build android` links the archive for the ABI it is building, so an app that calls
+  `net::https_get` builds for both arm64-v8a and x86_64. `tests/android_tls.test.js` is the
+  measurement: it builds the archives from the vendored sources when they are absent, reads both
+  ABIs' `lib/<abi>/libprogram.so` out of the APK, and holds the P-256 group order and base point and
+  the ecdsa-with-SHA256 and sha256WithRSA OIDs against the vendored sources rather than against
+  copies of them. Controls in the same file: every object in each archive is that ABI's machine; the
+  same app without TLS carries none of that crypto and is 144,000 bytes (arm64) and 178,272
+  (x86_64) smaller; and a git worktree, which has no archives because they are gitignored, refuses
+  a TLS build by name before the linker while a program without TLS builds there and writes no
+  archive. Measured 2026-12-07: 4,578,620 bytes for the arm64 archive and 4,490,756 for x86_64, 275
+  objects each; 750,920 and 806,336 bytes of `.so` for the https app against 606,920 and 628,064
+  without TLS. Proven in the `.so`, not on a device: no TLS handshake has been made from a phone by
+  these tools, and `docs/ANDROID_PLATFORM.md` says so. v53 only.
+
 ## Unreleased (build 52)
 
 - **The interpreter and the `js` backend speak `https`, with verification on.** `net::https_get` and
