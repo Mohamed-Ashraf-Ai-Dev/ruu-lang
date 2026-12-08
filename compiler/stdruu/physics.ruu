@@ -106,9 +106,8 @@
 //    of the same program agree bit for bit. Nothing here reads a clock or a random number.
 //  - Sleeping is part of the state that makes a run reproducible: the same program run twice sleeps
 //    the same bodies on the same steps and prints the same bytes, measured on the platform fixture and
-//    the demo. This module has no save, and when someone writes one it must capture sleep state - the
-//    sleeping flag and the sleep timer - or a game reloaded mid-simulation diverges from the run that
-//    was never interrupted.
+//    the demo. The save captures sleep state - the sleeping flag and the sleep timer - because a game
+//    reloaded mid-simulation would otherwise diverge from the run that was never interrupted.
 //  - Sleep/wake is transparent when the world takes four substeps and not when it takes one, and that is
 //    a property, not a determinism failure - two configurations are allowed to differ, the same
 //    configuration is not. Measured against the same never-slept control, 60 frames, one crate and one
@@ -5536,6 +5535,11 @@ fn dec_joint(d: &Vec<float64>, at: int64) -> (Joint, int64) {
 // iteration, or warm starting does not change any outcome in this engine at all. The fields are saved
 // because a save that drops state is a lie about what it restores, and the question of whether the
 // engine's warm start does anything measurable is its own investigation rather than a line to assume.
+//
+// The version field is 1.0 and it is not frozen: the format has moved twice since it was written (the
+// joint layout gained the break threshold and then the spring), and a version that changes four times
+// before anything ships teaches every reader to ignore it. The version that matters is the first one a
+// release carries, and that one cannot move again without a bump.
 pub fn save(w: &World) -> Vec<float64> {
   var out: Vec<float64> = Vec::new();
   out.push(1.0);                       // format version
