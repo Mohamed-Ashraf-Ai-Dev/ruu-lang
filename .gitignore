@@ -37,3 +37,8 @@ compiler/backend/vendor/*/lib*.a
 screen.txt
 examples/android-lifecycle/report.txt
 examples/android-lifecycle/runs.txt
+
+# Python bytecode. A tracked .pyc arrived in a shaping bundle (1e79058) and had to be taken out of a
+# landing commit; nothing generated belongs in the tree. tools/check-artifacts.sh checks this.
+__pycache__/
+*.pyc
