@@ -107,8 +107,8 @@ fn main() {
   print("fonts old notice: " + kitfont::itemize_fonts(&fk, "أيقونات 192×192 · 128/0"));
   print("fonts new notice: " + kitfont::itemize_fonts(&fk, "أيقونات 128"));
   print("fonts times/dot : " + kitfont::itemize_fonts(&fk, "× ·"));
-  print("kit measure (metrics table) two = " + to_string(kittext::measure(&fk.m, two)));
-  print("kit measure (metrics table) one = " + to_string(kittext::measure(&fk.m, one)));
+  print("kit measure (shaped) two = " + to_string(kittext::measure(&fk.m, two)));
+  print("kit measure (shaped) one = " + to_string(kittext::measure(&fk.m, one)));
   print("amiri whole, 1/256 px        = " + to_string(shape::measure_rtl(&fk.fr, two, fk.ty_body)));
   var i: uint64 = 0;
   while i < runs.len() {
