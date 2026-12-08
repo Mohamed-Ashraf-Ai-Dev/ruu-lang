@@ -302,6 +302,32 @@ fn ramp_grounded(angle: float64, slope: float64) -> int64 {
   return if hc.grounded { 1 } else { 0 };
 }
 
+// (ar) The controller at both ends of the radius range: 0.05, the 17 the platformer uses, and 200. Each
+// starts exactly on a floor whose top face is y 0, walks right at 3 units/s for 120 frames, and has to
+// stay grounded on every frame, advance by the distance it walked and hold its height. The radius is
+// the one number in the controller that scales the ground probe, so a range that only works near 17 is
+// the same shape of gap as a step-up that only works at 10.
+struct Walk { pub grounded: int64, pub x: float64, pub y: float64, pub drift: float64 }
+
+fn radius_walk(r: float64) -> Walk {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box(&mut w, 500.0, 0.5, 4000.0, 1.0);
+  var hc = physics::character(0.0, 0.0 - r, r);
+  var n: int64 = 0;
+  var grounded: int64 = 0;
+  var worst = 0.0;
+  while n < 120 {
+    physics::step_character(&mut w, &mut hc, 3.0, 1.0 / 60.0, false, false);
+    if hc.grounded { grounded += 1; }
+    let d = hc.y + r;
+    if d < 0.0 - worst || d > worst { worst = if d < 0.0 { 0.0 - d } else { d }; }
+    n += 1;
+  }
+  return Walk { grounded: grounded, x: hc.x, y: hc.y, drift: worst };
+}
+
 fn main() {
   var fails: int64 = 0;
 
@@ -1560,6 +1586,22 @@ fn main() {
     "), 0.74 does not " + to_string(g74) + " (normal y " + to_string(0.0 - fmath::cos(0.74)) + "), 0.78 does not " +
     to_string(g78) + "; at -0.95 a ramp at 0.30 grounds " + to_string(h30) + " and 0.40 does not " + to_string(h40));
   if !aq_ok { fails += 1; }
+
+  // (ar) The character radius at both ends of its range.
+  let w_tiny = radius_walk(0.05);
+  let w_norm = radius_walk(17.0);
+  let w_huge = radius_walk(200.0);
+  let ar_ok = w_tiny.grounded == 120 && w_norm.grounded == 120 && w_huge.grounded == 120 &&
+    near(w_tiny.x, 6.0, 1.0e-3) && near(w_norm.x, 6.0, 1.0e-3) && near(w_huge.x, 6.0, 1.0e-3) &&
+    near(w_tiny.y, -0.05, 1.0e-3) && near(w_norm.y, -17.0, 1.0e-3) && near(w_huge.y, -200.0, 1.0e-3) &&
+    w_tiny.drift < 1.0e-3 && w_norm.drift < 1.0e-3 && w_huge.drift < 1.0e-3;
+  print((if ar_ok { "PASS " } else { "FAIL " }) +
+    "the character radius works at both ends: 0.05 grounded " + to_string(w_tiny.grounded) +
+    " of 120 ending x " + to_string(w_tiny.x) + " y " + to_string(w_tiny.y) + " drift " + to_string(w_tiny.drift) +
+    "; 17 grounded " + to_string(w_norm.grounded) + " ending x " + to_string(w_norm.x) + " y " + to_string(w_norm.y) +
+    " drift " + to_string(w_norm.drift) + "; 200 grounded " + to_string(w_huge.grounded) + " ending x " +
+    to_string(w_huge.x) + " y " + to_string(w_huge.y) + " drift " + to_string(w_huge.drift));
+  if !ar_ok { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
