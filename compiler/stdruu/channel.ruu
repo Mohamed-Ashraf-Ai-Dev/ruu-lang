@@ -5,7 +5,7 @@
 //
 // Services (wrapper-built): ping, gps, notify, share, pick, clipset, clipget, permcheck, permreq,
 // wake, vibrate, alarm, alarm_cancel, alarm_list, alarm_selftest, fsvc, toast, battery, net, open,
-// save, share_file, rec, app_icon, apps_list.
+// save, share_file, rec, app_icon, apps_list, app_apk.
 
 fn dir_inner() -> Result<string> {
   let d = os::env("GFX_DIR") ?? "";
@@ -627,7 +627,7 @@ pub fn share_file(path: string, name: string, mime: string) -> Result<string> {
 // ---- installed apps ----
 
 pub struct AppEntry { pub pkg: string, pub label: string, pub source_dir: string, pub bytes: int64, pub version_name: string, pub version_code: int64, pub target_sdk: int64, pub first_install_ms: int64, pub system: bool }
-pub struct Apps { pub rows: int64, pub total: int64, pub items: Vec<AppEntry> }
+pub struct Apps { pub rows: int64, pub total: int64, pub start: int64, pub next: int64, pub items: Vec<AppEntry> }
 
 fn app_int(s: string) -> int64 {
   var v: int64 = 0;
@@ -646,13 +646,21 @@ fn app_int(s: string) -> int64 {
 // a partial list. A package the platform hides from this app is not in the list at all - the build
 // declares QUERY_ALL_PACKAGES for a program that calls this, which is the declaration that covers
 // apps with no launcher icon as well as the ones with one.
-pub fn apps_list() -> Result<Apps> {
-  match call("apps_list", "", 30000) {
+pub fn apps_list() -> Result<Apps> { return apps_list_from(0); }
+
+// The page that starts at index from. A phone with more packages than one page holds - the page is
+// 4096 rows or 4 MB, and the highest real count anyone has reported is under a thousand - continues
+// with apps_list_from(a.next) while a.next < a.total. Each page is one scan of the package list.
+pub fn apps_list_from(from: int64) -> Result<Apps> {
+  if from < 0 { return core::err("channel::bad_arg", "from must not be negative"); }
+  match call("apps_list", to_string(from), 30000) {
     Err(e) => { return core::err(e.code, e.message); }
     Ok(t) => {
-      // "n=<rows> total=<total>", then the rows are in apps.txt.
+      // "n=<rows> total=<total> start=<from> next=<from+rows>", then the rows are in apps.txt.
       if !string::starts_with(t, "n=") { return core::err("channel::protocol", "unexpected apps_list reply: " + t); }
       let total = app_int(field(t, "total"));
+      let start = app_int(field(t, "start"));
+      let next = app_int(field(t, "next"));
       let lines = string::split(read_app("apps.txt"), "\n");
       var out: Vec<AppEntry> = Vec::new();
       var i: uint64 = 1;
@@ -668,7 +676,33 @@ pub fn apps_list() -> Result<Apps> {
         i += 1;
       }
       let n: int64 = out.len() as int64;
-      return core::ok(Apps { rows: n, total: total, items: out });
+      return core::ok(Apps { rows: n, total: total, start: start, next: next, items: out });
+    }
+  }
+}
+
+// ---- extracting an installed app ----
+
+// Copies the installed app's own APK into the app's own files directory and answers with the path and
+// the byte count. dest "" means apks/<pkg>.apk. This is the other half of apps_list: the list says
+// where an app's APK is, and this hands the program a copy it can share_file or save_file, because a
+// program cannot hand another app a path inside /data/app.
+//
+// The base APK only: a split app's other parts are not copied. Err("channel::app_apk", "no_package")
+// when no app has that package name (or this app may not see it), "no_file" when the copy failed,
+// "too_big <bytes>" past 512 MB, and "bad_payload" for a package name or dest this call cannot use.
+pub fn app_apk(pkg: string, dest: string) -> Result<string> {
+  if string::char_len(pkg) == 0 { return core::err("channel::bad_arg", "the package name must not be empty"); }
+  if string::contains(pkg, "|") || string::contains(dest, "|") {
+    return core::err("channel::bad_arg", "the package name and the dest must not contain '|'");
+  }
+  match call("app_apk", pkg + "|" + dest, 60000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      // "ok <path> <bytes>": the count is last and a path may contain spaces.
+      let f = string::split(t, " ");
+      if f.len() < 2 { return core::err("channel::protocol", "unexpected app_apk reply: " + t); }
+      return core::ok(t);
     }
   }
 }

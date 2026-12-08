@@ -14,6 +14,7 @@ public final class AppListHarness {
     format();
     escaping();
     caps();
+    apk();
     System.out.println(failed == 0 ? "done" : "FAIL " + failed);
     if (failed != 0) System.exit(1);
   }
@@ -42,7 +43,12 @@ public final class AppListHarness {
     check("count", AppList.count(f) == 1, "count is " + AppList.count(f));
     check("total", AppList.total(f) == 1, "total is " + AppList.total(f));
     check("rows", AppList.rows(f) == 1, "rows is " + AppList.rows(f));
-    check("reply", AppList.reply(719, 719).equals("ok n=719 total=719"), "the reply line changed: " + AppList.reply(719, 719));
+    check("reply", AppList.reply(719, 719, 0, 719).equals("ok n=719 total=719 start=0 next=719"),
+        "the reply line changed: " + AppList.reply(719, 719, 0, 719));
+    // A page past the cap: the reply names where it started and where the next one starts, which is
+    // the only way a program can finish a list it could not hold in one page.
+    check("reply-page", AppList.reply(1000, 5000, 4096, 5096).equals("ok n=1000 total=5000 start=4096 next=5096"),
+        "a continued page lost its indices: " + AppList.reply(1000, 5000, 4096, 5096));
     check("empty", AppList.file(null, 0).equals("0 0\n"), "an empty list is " + AppList.file(null, 0));
     check("empty-counts", AppList.count(AppList.file(null, 0)) == 0 && AppList.total(AppList.file(null, 0)) == 0, "an empty header does not parse");
   }
@@ -66,6 +72,20 @@ public final class AppListHarness {
     // unesc_code maps back.
     check("escape-agrees-with-unesc", lines[1].contains("%7C") && lines[2].contains("%0A") && lines[3].contains("%25"),
         "the escapes are not the ones channel::unesc reads");
+  }
+
+  // app_apk: where a copy lands by default, the two-part reply, and the cap that keeps a 400 MB game
+  // APK from filling the phone.
+  private static void apk() {
+    check("apk-default-dest", AppApk.defaultDest("com.example.app").equals("apks/com.example.app.apk"),
+        "the default dest changed: " + AppApk.defaultDest("com.example.app"));
+    check("apk-reply", AppApk.reply("apks/com.example.app.apk", 12345L).equals("ok apks/com.example.app.apk 12345"),
+        "the reply line changed: " + AppApk.reply("apks/com.example.app.apk", 12345L));
+    long cap = AppApk.MAX_BYTES;
+    check("apk-cap", cap == 512L * 1024L * 1024L, "the cap is " + cap);
+    // A dest the program names goes through the same rules an icon dest does, so a copy cannot land
+    // outside the app's own directory.
+    check("apk-dest-refused", AppIcon.destPath("/data/app/x/base.apk") == null, "an absolute dest was accepted");
   }
 
   private static void caps() {

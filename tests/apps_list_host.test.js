@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const app0 = join(root, 'compiler/backend/apk/wrapper/dev/ruu/app0');
 const list = join(app0, 'AppList.java');
+const apk = join(app0, 'AppApk.java');
 const esc = join(app0, 'Inbound.java');
 const activity = join(app0, 'MainActivity.java');
 const harness = join(root, 'tests/java/AppListHarness.java');
@@ -37,12 +38,14 @@ test('apps_list: row format, escaping, the rows/total header and both caps', { s
   assert.match(act, /getInstalledPackages\(0\)/, 'the list must come from one getInstalledPackages call');
   assert.match(act, /AppList\.file\(/, 'the file must be built by AppList');
   assert.match(act, /AppList\.reply\(/, 'the reply must be built by AppList');
+  assert.match(act, /AppApk\.reply\(/, 'the APK reply must be built by AppApk');
   assert.ok(!/getInstalledPackages\([^)]*\)[\s\S]{0,400}getInstalledPackages\(/.test(act),
     'a second getInstalledPackages call would double the cost of the one call this exists to make');
   assert.ok(!/android\./.test(readFileSync(list, 'utf8')), 'AppList must stay free of android imports so it runs on a JVM');
 
   const out = mkdtempSync(join(tmpdir(), 'ruu-applist-'));
-  const src = [esc, list, harness];
+  const icon = join(app0, 'AppIcon.java');
+  const src = [esc, icon, list, apk, harness];
   const c = javac
     ? spawnSync('javac', ['-encoding', 'UTF-8', '-d', out, ...src], { encoding: 'utf8' })
     : spawnSync('java', ['-jar', ecjJar, '-source', '1.8', '-target', '1.8', '-encoding', 'UTF-8', '-d', out, ...src], { encoding: 'utf8' });
@@ -53,11 +56,11 @@ test('apps_list: row format, escaping, the rows/total header and both caps', { s
   assert.ok(!/^FAIL/m.test(r.stdout), r.stdout);
   assert.ok(/^done$/m.test(r.stdout), r.stdout);
   for (const what of [
-    'header', 'row-fields', 'row-order', 'count', 'total', 'rows', 'reply', 'empty', 'empty-counts',
+    'header', 'row-fields', 'row-order', 'count', 'total', 'rows', 'reply', 'reply-page', 'empty', 'empty-counts',
     'escape-no-extra-lines', 'escape-pipe', 'escape-pipe-text', 'escape-newline-text',
     'escape-percent-text', 'escape-agrees-with-unesc',
     'cap-rows', 'cap-rows-rows', 'cap-rows-total', 'cap-bytes', 'cap-bytes-partial', 'cap-bytes-total',
-    'ragged-skipped',
+    'ragged-skipped', 'apk-default-dest', 'apk-reply', 'apk-cap', 'apk-dest-refused',
   ]) {
     assert.match(r.stdout, new RegExp('^ok ' + what + '$', 'm'), 'missing check: ' + what + '\n' + r.stdout);
   }
