@@ -46,6 +46,31 @@ difference is the measurement: subtract the floor before calling anything a resi
 floor out loud in the same sentence as the number, so the next reader does not spend an hour
 chasing a 4,096-byte leak that belongs to the runtime.
 
+## A green line is not a run: the five shapes to look for
+
+Everything on this page is a number a person has to trust. The failure mode that cost this project
+the most time is not a wrong number. It is a thing that did not run, reporting success in the same
+shape as a thing that did. Five instances, all of them read as green by a reader and by a grep:
+
+1. A tag gate that checked the conditions attached to a trigger and never checked the trigger.
+2. A callwatch test that grepped for its string in the wrong file, so it could not fail.
+3. A suite that reported `0 pass 0 fail`, exit 0: nothing ran, and the summary was still tidy.
+4. A guard that computed its file list from a glob covering 39 of 455 test files and reported clean
+   while a stale assertion sat red in a file it never opened.
+5. A skipped test, which prints as `ok N - <name> # SKIP <reason>`: an ok line, green-shaped, so
+   `# pass` sat one below `# tests` and nothing named the test that did not run.
+
+What to look for before calling a run green:
+
+    ok 7 - some test # SKIP reason        <- ok, but nothing ran; the name is what matters
+    # tests 570   # pass 569              <- the missing one is named above, or it is not named
+    # pass 0   # fail 0                   <- exit 0 and no test executed
+    0 failures over a selection you did not compute   <- the selection is the claim, not the result
+
+The guard prints the skipped tests by name for exactly this reason (a866326), and its batch line
+carries the skipped count beside tests, pass and fail. A skip that a reader cannot mistake for a pass
+is the whole requirement; a count alone says something did not run without saying what.
+
 ## dfree.c - a block freed twice
 
     cc -shared -fPIC -O2 -o dfree.so dfree.c -ldl
