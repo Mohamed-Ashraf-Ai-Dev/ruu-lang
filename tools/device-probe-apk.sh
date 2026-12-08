@@ -228,6 +228,11 @@ fi
 node "$(dirname "$0")/device-probe-icon-rows.mjs" "${tile_args[@]}" 2>&1 | tee "$out/icon-rows.txt"
 rc=${PIPESTATUS[0]}
 stop_log
+
+# The one thing the app exists to do, on the same install, after the tiles have been read: this taps
+# and opens the app's own flow, so it cannot run before the comparison that needs the screen as it
+# was. It writes its own verdict, so a failure here never rewrites what the icons measured.
+PKG="$pkg" OUT="$out" ADB="$adb" MARKS="$out/marks.txt" bash "$(dirname "$0")/device-probe-extract.sh" || true
 if [ "$rc" -eq 3 ]; then
   # Tiles repeated. What decides it is the cache: the same pictures on screen while the cache holds
   # different images is the drawing ignoring what it was given.
