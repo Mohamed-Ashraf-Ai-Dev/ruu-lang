@@ -1420,6 +1420,14 @@ function values, and tuples, arrays, optionals, structs and enums built only fro
 trait objects are not copy types either. Assigning a copy type copies it and leaves the source
 usable.
 
+Reading a field of an element in place and binding the element first are not the same thing.
+`v[i].x` reads the field out of the vector and copies nothing; `let p = v[i];` followed by `p.x`
+copies the whole element first. In a loop over elements, prefer the in-place read: measured on
+the llvm backend at 400,000 reads of an eight-field struct, the binding path takes 50 ms and the
+in-place read 13 ms, and the binding path allocates one heap block the size of the struct per
+binding where the in-place read allocates none (tests/game/alloc_fieldcopy.ruu reproduces both
+numbers).
+
 The checker runs after type checking and before anything executes. Its codes are:
 
 | Code | Reported for |
