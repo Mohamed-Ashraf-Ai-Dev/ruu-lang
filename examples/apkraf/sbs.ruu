@@ -1,0 +1,133 @@
+// Side-by-side bench: the same frame stages over different library sizes, and over the committed
+// bench's own twelve entries versus this probe's, in one run on one build, so a row can only differ
+// by the scene it names.
+//
+// Why it exists: the device shot's library is twelve entries and the 360-wide bench's is 719, and a
+// number taken on one was being read as a statement about the other. It also settles whether the
+// app got faster when the list got shorter - it did not; a full viewport costs what a full viewport
+// costs - and whether a row's height depends on scene content or on machine state, which is what
+// the bench12 / bench12_again pair is for.
+//
+// Host llvm, 1080x2400, the -O2 shim. Scratch bench: not part of the product build.
+import gfx;
+import app;
+
+fn ent(pkg: string, label: string, ver: string, vcode: int64, size: int64, system: bool) -> app::Entry {
+  return app::Entry { pkg: pkg, label: label, version: ver, vcode: vcode, size: size, system: system,
+    target: 34, src: "/data/app/~~Kq3v/" + pkg + "-1/base.apk", first_ms: 1764000000000, status: "", note: "" };
+}
+
+// The twelve entries host_render's sample() builds, verbatim, so a row can be compared with the
+// committed device shot's number.
+fn twelve(a: &mut app::App) {
+  app::scan_begin(a);
+  app::scan_progress(a, 14);
+  app::add_entry(a, ent("com.whatsapp", "WhatsApp", "2.24.18.77", 2418077, 68902112, false));
+  app::add_entry(a, ent("com.google.android.youtube", "YouTube", "19.45.36", 1945360, 154140672, false));
+  app::add_entry(a, ent("com.instagram.android", "Instagram", "351.0.0.1", 35100001, 98304000, false));
+  app::add_entry(a, ent("com.android.chrome", "Chrome", "131.0.6778", 6778100, 241172480, true));
+  app::add_entry(a, ent("com.example.labnotes", "Lab Notes", "1.0.8", 9, 1835008, false));
+  app::add_entry(a, ent("com.google.android.apps.maps", "خرائط Google", "11.152.0", 11152000, 178257920, false));
+  app::add_entry(a, ent("com.termux", "Termux", "0.118.1", 118, 104857600, false));
+  app::add_entry(a, ent("com.android.settings", "الإعدادات", "14", 14, 44040192, true));
+  app::add_entry(a, ent("org.telegram.messenger", "Telegram", "11.4.2", 11402, 78643200, false));
+  app::add_entry(a, ent("com.spotify.music", "Spotify", "8.9.94", 894, 125829120, false));
+  app::add_entry(a, ent("com.google.android.gms", "خدمات Google Play", "24.45.32", 2445032, 296747008, true));
+  app::add_entry(a, ent("com.mojang.minecraftpe", "Minecraft", "1.21.44", 12144, 1132462080, false));
+  app::scan_end(a, "");
+}
+
+// This probe's own twelve: generated labels, which is a different shaping and layout load from the
+// twelve above, so the pair says whether scene content moves a row.
+fn tool(a: &mut app::App, n: int64) {
+  app::scan_begin(a);
+  app::scan_progress(a, n - 1);
+  var i: int64 = 0;
+  while i < n {
+    app::add_entry(a, ent("com.vendor.tool" + to_string(i) + ".demo", "Tool " + to_string(i),
+      "1." + to_string(i) + ".0", i, 1048576 + i * 977, (i % 3) == 0));
+    i += 1;
+  }
+  app::scan_end(a, "");
+}
+
+fn fill_icons(a: &mut app::App) {
+  var n: int64 = 0;
+  while n < 40 {
+    let ei = app::icon_need(a);
+    if ei < 0 { return; }
+    if !app::load_icon(a, ei, "examples/apkraf/quad.png") { return; }
+    n += 1;
+  }
+}
+
+var t_start: int64 = 0;
+
+fn run(scene: string, entries: int64) {
+  app::set_scale(1080);
+  var a = app::new(2400);
+  if scene == "bench12" { twelve(&mut a); } else { tool(&mut a, entries); }
+  var c = gfx::new_canvas(1080, 2400);
+  // The warm-up the device shot does: draw, then ask for the visible icons four frames over.
+  app::draw(&mut a, &mut c);
+  var fi: int64 = 0;
+  while fi < 4 { fill_icons(&mut a); app::draw(&mut a, &mut c); fi += 1; }
+  let tag = scene + " n=" + to_string(app::view_count(&a)) + " icons=" + to_string(a.icons.len()) +
+    " t=" + to_string(time::now_millis() - t_start) + "ms";
+  // Gates: an empty view or a list with no icons would report a cheaper frame and look like a win.
+  if app::view_count(&a) < 1 {
+    print("::error:: sbs " + tag + " empty view");
+    return;
+  }
+  if a.icons.len() < 1 {
+    print("::error:: sbs " + tag + " no icon loaded, the rows would be painted without tiles");
+    return;
+  }
+
+  let t0 = time::now_millis();
+  var n: int64 = 0;
+  while n < 20 { app::paint_list(&mut a, &mut c); n += 1; }
+  let t1 = time::now_millis();
+  print("sbs " + tag + " list_us=" + to_string((t1 - t0) * 1000 / 20));
+
+  let t2 = time::now_millis();
+  n = 0;
+  while n < 20 { app::paint_chrome(&mut a, &mut c); n += 1; }
+  let t3 = time::now_millis();
+  print("sbs " + tag + " chrome_us=" + to_string((t3 - t2) * 1000 / 20));
+
+  // Two pixels inside the viewport, before and after: a scroll that did not move would otherwise
+  // report a cheap frame and read as a fast scroll.
+  let px_a = gfx::px_get(&c, 500, 1200);
+  let px_b = gfx::px_get(&c, 500, 1900);
+  let t4 = time::now_millis();
+  n = 0;
+  while n < 20 { app::scroll_by(&mut a, 60); app::draw(&mut a, &mut c); n += 1; }
+  let t5 = time::now_millis();
+  print("sbs " + tag + " scroll_us=" + to_string((t5 - t4) * 1000 / 20) +
+    " px_moved=" + to_string(gfx::px_get(&c, 500, 1200) != px_a) + "/" + to_string(gfx::px_get(&c, 500, 1900) != px_b) +
+    " win_last=" + to_string(a.win_last));
+
+  let t6 = time::now_millis();
+  app::set_query(&mut a, "tool 1");
+  app::draw(&mut a, &mut c);
+  let t7 = time::now_millis();
+  print("sbs " + tag + " rebuild_paint_us=" + to_string((t7 - t6) * 1000) +
+    " filtered=" + to_string(app::view_count(&a)));
+  app::set_query(&mut a, "");
+
+  let t8 = time::now_millis();
+  n = 0;
+  while n < 20 { app::draw(&mut a, &mut c); n += 1; }
+  let t9 = time::now_millis();
+  print("sbs " + tag + " idle_us=" + to_string((t9 - t8) * 1000 / 20));
+}
+
+fn main() {
+  t_start = time::now_millis();
+  run("bench12", 12);      // the committed device shot's scene
+  run("tool12", 12);       // this probe's twelve
+  run("tool719", 719);     // the phone-sized library
+  run("bench12_again", 12); // the first scene again, at the end: drift within the run
+  print("sbs done");
+}
