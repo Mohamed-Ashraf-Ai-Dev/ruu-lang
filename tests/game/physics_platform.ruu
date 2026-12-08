@@ -468,5 +468,37 @@ fn main() {
   if !(physics::pair_count(&wco) == 1 && tb.len() == 1 && tb[0] == cfloor &&
       tf.len() == 1 && tf[0] == cbox && tz.len() == 0 && near(tn, -1.0, 1.0e-9)) { fails += 1; }
 
+  // (p) A crate riding a lift. A kinematic box 40 x 10 at the origin has its top face at y -5, and a
+  // 6 x 6 crate at (0, -8) rests on it and goes to sleep over 300 steps. The lift then rises half a
+  // unit per frame - 30 units/s, the fastest measured to work - and the crate must still be on it:
+  // after 60 frames the lift's top is at -35 and the crate's centre at -37.99, a gap of 0.006, and the
+  // crate is awake. Without the wake in move_platform the crate is left asleep in the air at -18.49.
+  var wlf = physics::new(0.0, 300.0);
+  let lift = physics::add_kinematic_box(&mut wlf, 0.0, 0.0, 40.0, 10.0);
+  let crate = physics::add_box(&mut wlf, 0.0, -8.0, 6.0, 6.0, 1.0);
+  var ls: int64 = 0;
+  while ls < 300 { physics::step(&mut wlf, 1.0 / 60.0); ls += 1; }
+  let settled_y = physics::y(&wlf, crate);
+  let slept = physics::is_sleeping(&wlf, crate);
+  var lf: int64 = 0;
+  while lf < 60 {
+    physics::move_platform(&mut wlf, lift, 0.0, -0.5);
+    physics::step(&mut wlf, 1.0 / 60.0);
+    lf += 1;
+  }
+  let cy = physics::y(&wlf, crate);
+  let ly = physics::y(&wlf, lift);
+  let gap = (cy + 3.0) - (ly - 5.0);
+  let awake = !physics::is_sleeping(&wlf, crate);
+  print((if lift >= 0 && crate >= 0 && near(settled_y, -8.0, 1.0e-9) && slept &&
+      near(cy, -37.99, 1.0e-2) && near(ly, -30.0, 1.0e-9) && near(gap, 0.006, 1.0e-2) && awake &&
+      physics::pair_count(&wlf) > 0 { "PASS " } else { "FAIL " }) +
+    "a crate riding a lift settled y " + to_string(settled_y) + " asleep " + yn(slept) +
+    " after 60 frames crate y " + to_string(cy) + " lift y " + to_string(ly) + " gap " + to_string(gap) +
+    " awake " + yn(awake) + " pairs " + to_string(physics::pair_count(&wlf)));
+  if !(lift >= 0 && crate >= 0 && near(settled_y, -8.0, 1.0e-9) && slept &&
+      near(cy, -37.99, 1.0e-2) && near(ly, -30.0, 1.0e-9) && near(gap, 0.006, 1.0e-2) && awake &&
+      physics::pair_count(&wlf) > 0) { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }
