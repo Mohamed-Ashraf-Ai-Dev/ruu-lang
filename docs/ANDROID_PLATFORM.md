@@ -160,7 +160,8 @@ A deep link is written in `onCreate` before the program starts, so a program tha
 | `share_file(path, name, mime)` | saves it, then shares that uri (the app's own file never leaves its directory) | same as `save_file` |
 | `record_start(path, max_ms)` / `record_stop()` | AAC `.m4a` recording; stop returns the byte count. A relative path is in the app's own files directory, so `rec.m4a` and `files/rec.m4a` both mean that directory, and an absolute path is used as given | `channel::rec perm_denied`, `busy`, `not_recording`, `bad_path` |
 | `app_icon(pkg, dest) -> Result<Icon>` | writes that app's launcher icon as a 128x128 PNG into the app's own files directory and returns `path`, `w`, `h`, `bytes`. One PNG per package is cached under `files/icons/`, bounded to 96 files and 4 MB; `dest` `""` takes the cached path itself. The reply is `ok <path> <w> <h> <bytes>`, read from the right because a path may contain spaces | `channel::app_icon no_package`, `no_icon`, `bad_payload` |
-| `apps_list() -> Result<Apps>` | every installed package in one call: `pkg`, `label`, `source_dir` (the APK path), `bytes`, `version_name`, `version_code`, `target_sdk`, `first_install_ms`, `system`. Rows land in `files/apps.txt` (one line each, escaped), the reply carries `n=<rows> total=<total>`, and `rows < total` is the only signal that the list was cut (4096 rows or 4 MB) | `channel::apps_list`, plus `QUERY_ALL_PACKAGES` for a program that calls it |
+| `apps_list() -> Result<Apps>` | every installed package in one call: `pkg`, `label`, `source_dir` (the APK path), `bytes`, `version_name`, `version_code`, `target_sdk`, `first_install_ms`, `system`. Rows land in `files/apps.txt` (one line each, escaped), the reply carries `n=<rows> total=<total> start=<from> next=<from+rows>`, so a list cut at 4096 rows or 4 MB continues with `apps_list_from(next)` while `next < total` | `channel::apps_list`, `channel::apps_list_from`, plus `QUERY_ALL_PACKAGES` for a program that calls them |
+| `app_apk(pkg, dest) -> Result<string>` | copies the installed app's own APK into the app's files directory (`apks/<pkg>.apk` when `dest` is `""`) and answers `ok <path> <bytes>`. The base APK only, no splits; past 512 MB it answers `too_big <bytes>` instead of filling the phone. This is what makes an extractor possible: a program cannot hand another app a path inside `/data/app` | `channel::app_apk no_package`, `no_file`, `too_big`, `bad_payload`, plus `QUERY_ALL_PACKAGES` |
 
 Cost of one call, measured. The client writes `chan_req.txt`, then polls `chan_resp.txt` every
 3 ms, looking once before its first sleep, and gives up when the caller's wait runs out (a wedged
@@ -202,6 +203,7 @@ declares only what they need, so an app that never sets an alarm ships without a
 | `net` | `ACCESS_NETWORK_STATE` |
 | `record_start` | `RECORD_AUDIO` |
 | `apps_list` | `QUERY_ALL_PACKAGES` (Play restricts it to apps whose core purpose needs the whole list; a program that only draws launcher icons uses `app_icon` and gets the narrower `<queries>` intent instead) |
+| `app_apk` | `QUERY_ALL_PACKAGES`, for the same reason: without it the package manager answers `no_package` for an app that is installed and extractable |
 | `toast`, `battery`, `open_url`, `open_app`, `save_file`, `share_file`, `camera_capture`, `app_icon` | nothing (`app_icon` adds a `<queries>` intent, not a permission: the section below says why) |
 
 The scan is lexical and cannot see a raw `channel::call("alarm", ...)`; an app that does that must
@@ -364,9 +366,15 @@ the application info already in hand, and the size from the APK file's own lengt
 The rows go to `files/apps.txt` rather than the reply line, which is the shape contacts and the SMS
 inbox already use: a list does not belong in a one-line reply, and the reply stays small no matter how
 many packages the device has. The limits, stated plainly: 4096 rows and 4 MB per file, whichever comes
-first. Past either cap the file is cut and the header (and the reply) still carry the platform's real
-count, so a program sees `rows < total` and knows it holds a partial list. There is no second call to
-fetch the rest: a device that hits 4096 packages has a broken package database, not a bigger device.
+first, and a page that hits either one is continued rather than abandoned. The reply carries
+`start` and `next`, so `apps_list_from(next)` fetches the following page while `next < total`, and the
+last page answers `next == total`. Each page is one scan of the package list, so a phone under the cap
+(the highest real count reported is 719 packages) pays exactly one scan, and a device past it pays one
+per page instead of being told to give up.
+
+`app_apk(pkg, dest)` is the other half of that chain: it copies the APK into the app's own directory
+so the program can share or save it. 512 MB is the cap, the base APK only, and the copy goes to a
+temporary name and is renamed, so a program polling the destination never reads half a file.
 
 Level of proof: the rules are driven on a JVM from the shipped source (`tests/app_icon_host.test.js`:
 package names, dest paths, cache freshness, PNG header, reply line, eviction order), a real Ruu program

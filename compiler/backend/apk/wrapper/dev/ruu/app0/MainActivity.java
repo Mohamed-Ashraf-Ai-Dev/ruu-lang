@@ -507,7 +507,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     + "torch immersive media jobsvc biometric "
     + "work_enqueue work_periodic work_cancel work_list reflect "
     + "camera_open camera_seq camera_grab camera_still camera_close "
-    + "loc video tts contacts sms biokey shortcut widget app_icon apps_list";
+    + "loc video tts contacts sms biokey shortcut widget app_icon apps_list app_apk";
 
   // The sha256 of the APK this process is running from, computed once from the installed file. It is
   // the one identity a device run cannot get wrong: the script reads the same number off the
@@ -1892,6 +1892,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       svcAppsList(id, rest);
       return;
     }
+    if (svc.equals("app_apk")) {
+      // "<pkg>|<dest>": copies the installed package's own APK into the app's files directory and
+      // answers "ok <path> <bytes>".
+      svcAppApk(id, rest);
+      return;
+    }
     if (svc.equals("fsvc")) {
       // Foreground service control: "start|<title>|<body>" | "stop" | "state".
       // Without it the process is a background process and Android may kill it mid-work; with it
@@ -2328,7 +2334,19 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // the application info already in hand. The work runs on its own thread, so a slow package database
   // delays this reply instead of the app's frame.
   private void svcAppsList(final String id, String rest) {
-    if (rest.trim().length() != 0) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+    // The payload is the index to start at: "" or "0" is the first page. A page is one scan of the
+    // package list, so a program that needs everything past the row cap pays one more scan rather than
+    // being told to give up.
+    final int from;
+    String arg = rest.trim();
+    if (arg.length() == 0) {
+      from = 0;
+    } else {
+      int parsed;
+      try { parsed = Integer.parseInt(arg); } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+      if (parsed < 0) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+      from = parsed;
+    }
     new Thread(() -> {
       try {
         PackageManager pm = getPackageManager();
@@ -2342,7 +2360,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         });
         int total = all.size();
         java.util.List<String[]> rows = new java.util.ArrayList<String[]>(total);
-        for (int i = 0; i < total; i++) {
+        for (int i = from; i < total; i++) {
           android.content.pm.PackageInfo pi = all.get(i);
           if (pi == null || pi.packageName == null || pi.applicationInfo == null) continue;
           android.content.pm.ApplicationInfo ai = pi.applicationInfo;
@@ -2373,10 +2391,50 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         String text = AppList.file(rows, total);
         int wrote = AppList.count(text);
         atomicWrite("apps.txt", text);
-        atomicWrite("chan_resp.txt", id + " " + AppList.reply(wrote, total));
-        evt("apps", wrote + " " + total);
+        atomicWrite("chan_resp.txt", id + " " + AppList.reply(wrote, total, from, from + wrote));
+        evt("apps", from + " " + wrote + " " + total);
       } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
     }, "ruu-apps").start();
+  }
+
+  // app_apk: "<pkg>|<dest>" -> "ok <path> <bytes>", or "error bad_payload" / "no_package" /
+  // "no_file" / "too_big <bytes>".
+  //
+  // The one link the extractor chain was missing: the package manager knows the APK path, and a
+  // program needs a copy it can share or save. An empty dest is apks/<pkg>.apk. The copy is made to a
+  // temporary name and renamed, so a program that polls the destination never sees half an APK, and it
+  // runs on its own thread because a 60 MB copy is not a frame's work. Split APKs are not copied: the
+  // base APK is what an extractor shows and shares.
+  private void svcAppApk(final String id, String rest) {
+    final String[] f = rest.split("\\|", 2);
+    final String pkg = f[0].trim();
+    final String destRaw = f.length > 1 ? f[1].trim() : "";
+    if (!AppIcon.packageOk(pkg)) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+    final String destRel = destRaw.length() == 0 ? AppApk.defaultDest(pkg) : AppIcon.destPath(destRaw);
+    if (destRel == null) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+    new Thread(() -> {
+      String out;
+      try { out = id + " " + apkReply(pkg, destRel); }
+      catch (Throwable t) { out = id + " error " + reason(t); }
+      atomicWrite("chan_resp.txt", out);
+    }, "ruu-apk").start();
+  }
+
+  private String apkReply(String pkg, String destRel) {
+    File src;
+    try {
+      android.content.pm.ApplicationInfo ai = getPackageManager().getApplicationInfo(pkg, 0);
+      if (ai == null || ai.sourceDir == null || ai.sourceDir.length() == 0) return "error no_package";
+      src = new File(ai.sourceDir);
+    } catch (Throwable t) { return "error no_package"; }
+    if (!src.isFile()) return "error no_file";
+    long size = src.length();
+    if (size > AppApk.MAX_BYTES) { evt("apk", pkg + " too_big"); return "error too_big " + AppApk.MAX_BYTES; }
+    File out = appFile(destRel);
+    if (!copyFile(src, out)) { evt("apk", pkg + " copy_failed"); return "error no_file"; }
+    long wrote = out.length();
+    evt("apk", pkg + " " + wrote);
+    return AppApk.reply(destRel, wrote);
   }
 
   private String reason(Throwable t) {
