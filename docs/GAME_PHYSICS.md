@@ -162,6 +162,16 @@ either. Measured in `tests/game/physics_platform.ruu` case (n) on a 6-unit step:
 at x 37.9999, the same walk with `step` 8 lands on the step at x 40.0, y -8.0001, and the same call
 with `step` 4 is refused and returns the blocked result unchanged.
 
+That is only true while the lip is taller than the disc's centre. A round character rolls over a lip
+whose top face is below its centre: the edge catches the corner, the slide along that normal has an
+upward component, and the walk carries it up. Measured on the demo's geometry, a disc R 17 walking
+right at 4 units per frame with `step` 0: an 8-unit kerb is taken to x 621.92, y 430.86 and a 15-unit
+kerb to x 594.68, y 423.81, neither of them using the assist. The assist is for the lips the slide
+cannot take - a 20-unit lip stops the same walk dead at x 202.9999, and with a step of 24 it climbs to
+x 608.07, y 418.82. So a game that wants a wall its character cannot walk up should know that any lip
+shorter than the radius is not a wall; `tests/game/physics_platform.ruu` case (aa) is the pair that
+pins both sides of that boundary.
+
 ### Moving platforms
 
 `move_platform` moves a static or kinematic body by a delta and carries or pushes whatever was resting
