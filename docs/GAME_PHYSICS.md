@@ -277,6 +277,16 @@ entered on frame 14 (x 7.0) and left on frame 19 (x 9.5). Touching counts as ove
 boundaries above are where the centres are exactly 1.0 apart. `entered(now, now)` is empty, so a
 frame that runs twice does not fire a trigger twice.
 
+## Every hit along a ray
+
+`raycast` returns the nearest body a ray meets. `raycast_all` returns all of them, nearest first, as a
+`Vec<RayHit>`, and `raycast_all_mask` is the same with a layer mask: a shotgun pellet, a laser that
+passes through two enemies, a line of sight with several candidates. Both go through the same per-body
+test, so the first entry of `raycast_all` is exactly what `raycast` returns. Measured in
+`tests/game/physics_platform.ruu`: three boxes on layers 1, 2 and 4 with near faces at x 9, 19 and 29
+give three hits at 9.0, 19.0, 29.0 with bodies 0, 1 and 2, the first equal to what `raycast` returns,
+and mask 4 gives one hit at 29.0.
+
 ## Collision filtering
 
 A body carries a `layer` and a `mask`: `layer` is the one bit it is on, `mask` the set of layers it

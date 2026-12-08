@@ -1407,5 +1407,25 @@ fn main() {
     to_string(miss.begins) + ")"); 
   if !al_ok { fails += 1; }
 
+  // (am) Every hit along a ray, nearest first - a shotgun pellet, a laser through two enemies, a line of
+  // sight with several candidates. Same scene as (aj): three static boxes on layers 1, 2 and 4 at x 10,
+  // 20 and 30, and a ray from the origin along +x 60 long, so their near faces are at 9, 19 and 29.
+  let hall = physics::raycast_all(&wq, 0.0, 0.0, 60.0, 0.0);
+  let hall4 = physics::raycast_all_mask(&wq, 0.0, 0.0, 60.0, 0.0, 4);
+  let hfirst = physics::raycast(&wq, 0.0, 0.0, 60.0, 0.0) ?? physics::no_ray();
+  let am_ok = hall.len() == 3 && hall4.len() == 1 &&
+    hall[0 as uint64].body == hfirst.body &&
+    hall[0 as uint64].x < hall[1 as uint64].x && hall[1 as uint64].x < hall[2 as uint64].x &&
+    near(hall[0 as uint64].x, 9.0, 1.0e-12) && near(hall[2 as uint64].x, 29.0, 1.0e-12) &&
+    near(hall4[0 as uint64].x, 29.0, 1.0e-12);
+  print((if am_ok { "PASS " } else { "FAIL " }) +
+    "every hit along a ray, nearest first: " + to_string(hall.len() as int64) + " hits at x " +
+    to_string(hall[0 as uint64].x) + ", " + to_string(hall[1 as uint64].x) + ", " +
+    to_string(hall[2 as uint64].x) + " with bodies " + to_string(hall[0 as uint64].body) + ", " +
+    to_string(hall[1 as uint64].body) + ", " + to_string(hall[2 as uint64].body) +
+    "; the first of them is what raycast returns (" + to_string(hfirst.body) + "); mask 4 gives " +
+    to_string(hall4.len() as int64) + " hit at x " + to_string(hall4[0 as uint64].x));
+  if !am_ok { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }
