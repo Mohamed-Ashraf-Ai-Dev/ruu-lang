@@ -188,6 +188,36 @@ The demo builds its room shell this way (`examples/game/physics_platform.ruu`). 
 express, it keeps placing by hand: the floor is two boxes with a 0.02-unit seam the character has to
 walk across, and the two ramps are rotated boxes.
 
+## One-way platforms
+
+`add_oneway_box(w, x, y, width, height)` makes a box a character can jump up through and then stand
+on. It stops a disc only on the way down, and only when the disc started above its top face:
+
+- jumped through from below: `move_circle_solid` from y 60 to y 30 passes the platform at top y 35,
+  0 hits, ends at y 30
+- stood on from above: the same move downward stops at y 32.9999 with normal (0, -1), 1 hit
+- walked through sideways: a horizontal move crosses it, 0 hits
+- dropped through on a key: `move_circle_through` from y 32.9999 falls to y 52.9999, 0 hits
+
+`set_one_way(w, id, true)` marks a body that already exists, which is what a platform drawn from a
+grid needs: `add_tiles` returns ids and the row you drew your jump-through platforms in is the row you
+mark. `is_one_way` answers.
+
+The third case is the one hand-rolled versions get wrong. A drop-through key means "for these frames I
+have no floor but the real one", and the module expresses it as a different move rather than a flag on
+the world: `move_circle_through` and `cast_circle_through` are `move_circle_solid` and
+`cast_circle_solid` with the one-way platforms left out. Nothing to reset, nothing to forget, and the
+grounded probe has to use the matching variant or the character stands on the platform it is falling
+through. The demo does exactly this: S switches both calls for as long as it is held
+(`examples/game/physics_platform.ruu`, `--oneway` prints standing y 282.9999, then y 417.9999 on the
+floor after 60 frames of drop, and the unchanged 240-frame scripted run).
+
+One-way applies to the query path a character uses - `cast_circle`, `cast_circle_solid`,
+`move_circle`, `move_circle_solid` and `raycast` - and not to the rigid-body solver: a dynamic body
+falls through a one-way platform, because a solver contact has no "which way was it going" to test.
+That is a deliberate limit, not an oversight, and it is why the API is a static platform rather than a
+body flag the solver also honours.
+
 ## Tests
 
 - `tests/game/physics_world.ruu` - integration, resting, restitution, friction, momentum,

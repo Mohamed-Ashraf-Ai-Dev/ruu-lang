@@ -329,5 +329,37 @@ fn main() {
       wallb2[0] == 20.0 && wallb2[1] == 30.0 && wallb2[2] == 40.0 && wallb2[3] == 450.0 &&
       floorb[1] == 450.0 && floorb[3] == 470.0) { fails += 1; }
 
+  // (j) A one-way platform: a box at (50, 40), 40 x 10, so its top face is y 35 and its bottom 45.
+  // A disc jumps up through it, lands on it, walks through it sideways, and falls through it when the
+  // game asks for that instead - the drop-through key, which is where hand-rolled versions break.
+  var wo = physics::new(0.0, 0.0);
+  let ow = physics::add_oneway_box(&mut wo, 50.0, 40.0, 40.0, 10.0);
+  let jump = physics::move_circle_solid(&wo, 50.0, 60.0, 2.0, 0.0, -30.0, 2);
+  let land = physics::move_circle_solid(&wo, 50.0, 20.0, 2.0, 0.0, 30.0, 2);
+  let side = physics::move_circle_solid(&wo, 10.0, 40.0, 2.0, 60.0, 0.0, 2);
+  let drop = physics::move_circle_through(&wo, 50.0, 32.9999, 2.0, 0.0, 20.0, 2);
+  let probe = physics::cast_circle_solid(&wo, 50.0, 30.0, 2.0, 0.0, 10.0) ?? physics::no_ray();
+  let probe_up = physics::cast_circle_solid(&wo, 50.0, 60.0, 2.0, 0.0, -30.0) ?? physics::no_ray();
+  let ray_dn = physics::raycast(&wo, 50.0, 10.0, 0.0, 60.0) ?? physics::no_ray();
+  let ray_up = physics::raycast(&wo, 50.0, 60.0, 0.0, -40.0) ?? physics::no_ray();
+  print((if ow >= 0 && physics::is_one_way(&wo, ow) && near(jump.y, 30.0, 1.0e-12) && jump.hits == 0 &&
+      near(land.y, 32.9999, 1.0e-12) && land.hits == 1 && land.ny == -1.0 &&
+      near(side.x, 70.0, 1.0e-12) && side.hits == 0 &&
+      near(drop.y, 52.9999, 1.0e-12) && drop.hits == 0 &&
+      near(probe.fraction, 0.3, 1.0e-12) && probe.body == ow && probe_up.fraction > 1.0 &&
+      near(ray_dn.fraction, 25.0 / 60.0, 1.0e-12) && ray_up.fraction > 1.0 { "PASS " } else { "FAIL " }) +
+    "a one-way platform up y " + to_string(jump.y) + " hits " + to_string(jump.hits) +
+    " land y " + to_string(land.y) + " hits " + to_string(land.hits) +
+    " side x " + to_string(side.x) + " hits " + to_string(side.hits) +
+    " drop y " + to_string(drop.y) + " hits " + to_string(drop.hits) +
+    " probe " + to_string(probe.fraction) + " probe up " + to_string(probe_up.fraction) +
+    " ray down " + to_string(ray_dn.fraction) + " ray up " + to_string(ray_up.fraction));
+  if !(ow >= 0 && physics::is_one_way(&wo, ow) && near(jump.y, 30.0, 1.0e-12) && jump.hits == 0 &&
+      near(land.y, 32.9999, 1.0e-12) && land.hits == 1 && land.ny == -1.0 &&
+      near(side.x, 70.0, 1.0e-12) && side.hits == 0 &&
+      near(drop.y, 52.9999, 1.0e-12) && drop.hits == 0 &&
+      near(probe.fraction, 0.3, 1.0e-12) && probe.body == ow && probe_up.fraction > 1.0 &&
+      near(ray_dn.fraction, 25.0 / 60.0, 1.0e-12) && ray_up.fraction > 1.0) { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }
