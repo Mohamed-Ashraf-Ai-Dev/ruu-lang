@@ -111,6 +111,10 @@ pub struct Body {
   pub bullet: bool,
   pub sensor: bool,
   pub one_way: bool,
+  // Which bodies this one collides with: a pair is kept only when each body's mask has the other's
+  // layer bit set, so the filter needs both sides to agree. The defaults are layer 1 and every bit in
+  // the mask, which is exactly the behaviour every scene had before the filter existed.
+  pub layer: int64, pub mask: int64,
   pub shape: int64,
   pub x: float64, pub y: float64, pub angle: float64,
   pub vx: float64, pub vy: float64, pub w: float64,
@@ -355,7 +359,7 @@ fn shape_inertia(m: float64, s: &Shape) -> float64 {
 
 fn empty_body() -> Body {
   return Body {
-    alive: false, kinematic: false, sleeping: false, allow_sleep: true, bullet: false, sensor: false, one_way: false, shape: -1,
+    alive: false, kinematic: false, sleeping: false, allow_sleep: true, bullet: false, sensor: false, one_way: false, layer: 1, mask: -1, shape: -1,
     x: 0.0, y: 0.0, angle: 0.0, vx: 0.0, vy: 0.0, w: 0.0,
     fx: 0.0, fy: 0.0, torque: 0.0,
     mass: 0.0, inv_mass: 0.0, inertia: 0.0, inv_inertia: 0.0,
@@ -1447,7 +1451,10 @@ fn collect_pairs(w: &mut World, dt: float64) -> Vec<int64> {
         let da = ba.inv_mass > 0.0 && !ba.sleeping;
         let db = bb.inv_mass > 0.0 && !bb.sleeping;
         let dyna = ba.inv_mass > 0.0 || bb.inv_mass > 0.0;
-        if dyna {
+        // The filter: both sides must agree, so "the bullets do not hit the player" and "the player
+        // does not hit the bullets" are one statement written on each body, and a pair that either
+        // side refuses is never built - it costs no manifold and no wake.
+        if dyna && (ba.mask & bb.layer) != 0 && (bb.mask & ba.layer) != 0 {
           if da && bb.inv_mass > 0.0 && bb.sleeping { wake(w, pb.id); }
           if db && ba.inv_mass > 0.0 && ba.sleeping { wake(w, pa.id); }
           var lo = pa.id;
@@ -3378,6 +3385,18 @@ fn ray_poly(w: &World, si: int64, cx: float64, cy: float64, angle: float64, id: 
 // is never what the caller wanted: `raycast_except` skips one body id. `raycast` is the same
 // query with nothing skipped, so the two can never drift apart.
 pub fn raycast_except(w: &World, ox: float64, oy: float64, dx: float64, dy: float64, skip: int64) -> ?RayHit {
+  return raycast_f(w, ox, oy, dx, dy, skip, -1);
+}
+
+// The same ray with a layer mask: only bodies whose layer bit is in `mask` are seen, which is what a
+// hitscan asks for - everything solid, with the triggers on their own layer left out. This is the
+// query half of set_collision, not a separate idea: a body filtered out of the contact solve is
+// filtered out of the query that would have found it.
+pub fn raycast_mask(w: &World, ox: float64, oy: float64, dx: float64, dy: float64, mask: int64) -> ?RayHit {
+  return raycast_f(w, ox, oy, dx, dy, -1, mask);
+}
+
+fn raycast_f(w: &World, ox: float64, oy: float64, dx: float64, dy: float64, skip: int64, mask: int64) -> ?RayHit {
   if !fin(ox) || !fin(oy) || !fin(dx) || !fin(dy) { return none; }
   var best = no_ray();
   var i: int64 = 0;
@@ -3387,7 +3406,7 @@ pub fn raycast_except(w: &World, ox: float64, oy: float64, dx: float64, dy: floa
     // through by a ray going up or coming from underneath - the same rule the casts use.
     let ow_ok = !w.bodies[i as uint64].one_way ||
       (dy > 0.0 && oy <= w.bodies[i as uint64].min_y + 1.0e-6);
-    if i != skip && ow_ok && w.bodies[i as uint64].alive {
+    if i != skip && ow_ok && w.bodies[i as uint64].alive && (w.bodies[i as uint64].layer & mask) != 0 {
       let minx = w.bodies[i as uint64].min_x;
       let miny = w.bodies[i as uint64].min_y;
       let maxx = w.bodies[i as uint64].max_x;
@@ -3477,11 +3496,20 @@ pub fn overlaps_point(w: &World, x: float64, y: float64) -> ?int64 {
 }
 
 pub fn overlaps_point_except(w: &World, x: float64, y: float64, skip: int64) -> ?int64 {
+  return overlaps_point_f(w, x, y, skip, -1);
+}
+
+// The same point test with a layer mask: "which of the pickups on layer 8 is under the cursor".
+pub fn overlaps_point_mask(w: &World, x: float64, y: float64, mask: int64) -> ?int64 {
+  return overlaps_point_f(w, x, y, -1, mask);
+}
+
+fn overlaps_point_f(w: &World, x: float64, y: float64, skip: int64, mask: int64) -> ?int64 {
   if !fin(x) || !fin(y) { return none; }
   var i: int64 = 0;
   let nb = w.bodies.len() as int64;
   while i < nb {
-    if i != skip && w.bodies[i as uint64].alive {
+    if i != skip && w.bodies[i as uint64].alive && (w.bodies[i as uint64].layer & mask) != 0 {
       if x >= w.bodies[i as uint64].min_x && x <= w.bodies[i as uint64].max_x &&
          y >= w.bodies[i as uint64].min_y && y <= w.bodies[i as uint64].max_y {
         let cx = w.bodies[i as uint64].x;
@@ -3546,12 +3574,22 @@ pub fn overlaps_circle(w: &World, cx: float64, cy: float64, r: float64) -> Vec<i
 }
 
 pub fn overlaps_circle_except(w: &World, cx: float64, cy: float64, r: float64, skip: int64) -> Vec<int64> {
+  return overlaps_circle_f(w, cx, cy, r, skip, -1);
+}
+
+// The same circle query with a layer mask: a blast radius that reaches the enemies on layer 4 and
+// leaves the scenery alone.
+pub fn overlaps_circle_mask(w: &World, cx: float64, cy: float64, r: float64, mask: int64) -> Vec<int64> {
+  return overlaps_circle_f(w, cx, cy, r, -1, mask);
+}
+
+fn overlaps_circle_f(w: &World, cx: float64, cy: float64, r: float64, skip: int64, mask: int64) -> Vec<int64> {
   var out: Vec<int64> = Vec::new();
   if !fin(cx) || !fin(cy) || !fin(r) || !(r >= 0.0) { return out; }
   var i: int64 = 0;
   let nb = w.bodies.len() as int64;
   while i < nb {
-    if i != skip && w.bodies[i as uint64].alive {
+    if i != skip && w.bodies[i as uint64].alive && (w.bodies[i as uint64].layer & mask) != 0 {
       if cx + r >= w.bodies[i as uint64].min_x && cx - r <= w.bodies[i as uint64].max_x &&
          cy + r >= w.bodies[i as uint64].min_y && cy - r <= w.bodies[i as uint64].max_y {
         let angle = w.bodies[i as uint64].angle;
@@ -3567,6 +3605,37 @@ pub fn overlaps_circle_except(w: &World, cx: float64, cy: float64, r: float64, s
     i += 1;
   }
   return out;
+}
+
+// Which bodies this one collides with, as a bit each: `layer` is the one bit the body is on, and
+// `mask` is the set of layers it will touch. Two bodies collide only when both agree - each one's
+// mask has the other's layer bit - so "my bullets do not hit my own player" is the bullets' mask
+// leaving out the player's layer, and "this collides with the player and nothing else" is a mask
+// with the player's bit and nothing more.
+//
+// The same test is in every path the module exposes: the pair list, raycast_mask, cast_circle_mask,
+// the three overlaps_*_mask queries, move_circle_mask, move_circle_step_mask and the character
+// controller through its own mask field. A filter the contacts honour and a raycast ignores is worse
+// than no filter, because the game cannot tell which one it got.
+//
+// One bit per layer, so up to 63 layers, and -1 means every bit - which is why the default collides
+// with everything. A body left on layer 0 is on no layer: nothing collides with it and no query
+// finds it, which is a state a game reaches by accident rather than on purpose.
+pub fn set_collision(w: &mut World, id: int64, layer: int64, mask: int64) -> bool {
+  if !valid(w, id) { return false; }
+  w.bodies[id as uint64].layer = layer;
+  w.bodies[id as uint64].mask = mask;
+  return true;
+}
+
+pub fn layer_of(w: &World, id: int64) -> int64 {
+  if !valid(w, id) { return 0; }
+  return w.bodies[id as uint64].layer;
+}
+
+pub fn mask_of(w: &World, id: int64) -> int64 {
+  if !valid(w, id) { return 0; }
+  return w.bodies[id as uint64].mask;
 }
 
 // A sensor body overlaps and is found by every query, and never touches: the flag a pickup, a
@@ -3663,12 +3732,22 @@ pub fn overlaps_aabb(w: &World, minx: float64, miny: float64, maxx: float64, max
 }
 
 pub fn overlaps_aabb_except(w: &World, minx: float64, miny: float64, maxx: float64, maxy: float64, skip: int64) -> Vec<int64> {
+  return overlaps_aabb_f(w, minx, miny, maxx, maxy, skip, -1);
+}
+
+// The same box query with a layer mask, for a spatial query the game builds itself: which platforms
+// on layer 1 are inside this region.
+pub fn overlaps_aabb_mask(w: &World, minx: float64, miny: float64, maxx: float64, maxy: float64, mask: int64) -> Vec<int64> {
+  return overlaps_aabb_f(w, minx, miny, maxx, maxy, -1, mask);
+}
+
+fn overlaps_aabb_f(w: &World, minx: float64, miny: float64, maxx: float64, maxy: float64, skip: int64, mask: int64) -> Vec<int64> {
   var out: Vec<int64> = Vec::new();
   if !fin(minx) || !fin(miny) || !fin(maxx) || !fin(maxy) || minx > maxx || miny > maxy { return out; }
   var i: int64 = 0;
   let nb = w.bodies.len() as int64;
   while i < nb {
-    if i != skip && w.bodies[i as uint64].alive {
+    if i != skip && w.bodies[i as uint64].alive && (w.bodies[i as uint64].layer & mask) != 0 {
       if maxx >= w.bodies[i as uint64].min_x && minx <= w.bodies[i as uint64].max_x &&
          maxy >= w.bodies[i as uint64].min_y && miny <= w.bodies[i as uint64].max_y {
         if aabb_hits_shape(w, i, minx, miny, maxx, maxy) { out.push(i); }
@@ -3693,23 +3772,29 @@ pub fn cast_circle(w: &World, cx: float64, cy: float64, r: float64, dx: float64,
 }
 
 pub fn cast_circle_except(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, skip: int64) -> ?RayHit {
-  return cast_disc(w, cx, cy, r, dx, dy, skip, true, 0);
+  return cast_disc(w, cx, cy, r, dx, dy, skip, true, 0, -1);
+}
+
+// The same cast with a layer mask: a character controller stopped by the walls on layer 1 and not by
+// the checkpoint, whether or not the checkpoint is a sensor.
+pub fn cast_circle_mask(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, mask: int64) -> ?RayHit {
+  return cast_disc(w, cx, cy, r, dx, dy, -1, true, 0, mask);
 }
 
 // The same cast with the sensors left out: a character controller has to be stopped by walls and not
 // by the checkpoint it is walking through, and a sensor is visible to every query by design.
 pub fn cast_circle_solid(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64) -> ?RayHit {
-  return cast_disc(w, cx, cy, r, dx, dy, -1, false, 0);
+  return cast_disc(w, cx, cy, r, dx, dy, -1, false, 0, -1);
 }
 
 // The same cast with the one-way platforms left out entirely, which is what a drop-through key asks
 // for: for the frames the key is held the character has no floor but the real one. Sensors stay out
 // of it, like cast_circle_solid.
 pub fn cast_circle_through(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64) -> ?RayHit {
-  return cast_disc(w, cx, cy, r, dx, dy, -1, false, 1);
+  return cast_disc(w, cx, cy, r, dx, dy, -1, false, 1, -1);
 }
 
-fn cast_disc(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, skip: int64, sensors: bool, oneway: int64) -> ?RayHit {
+fn cast_disc(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, skip: int64, sensors: bool, oneway: int64, mask: int64) -> ?RayHit {
   if !fin(cx) || !fin(cy) || !fin(dx) || !fin(dy) || !fin(r) || !(r >= 0.0) { return none; }
   if !(glmath::abs(dx) + glmath::abs(dy) > 0.0) { return none; }
   var best = no_ray();
@@ -3719,7 +3804,7 @@ fn cast_disc(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: f
     // A one-way platform is hit only by a cast that is going down and starts above its top face.
     let ow_ok = !w.bodies[i as uint64].one_way ||
       (oneway == 0 && dy > 0.0 && cy + r <= w.bodies[i as uint64].min_y + 1.0e-6);
-    if i != skip && ow_ok && w.bodies[i as uint64].alive && (sensors || !w.bodies[i as uint64].sensor) {
+    if i != skip && ow_ok && w.bodies[i as uint64].alive && (sensors || !w.bodies[i as uint64].sensor) && (w.bodies[i as uint64].layer & mask) != 0 {
       // The disc's swept box, grown by the radius: the span from where it starts to where it ends, in
       // whichever order those are. Adding dx to the start only is the version that looks right and
       // cannot see anything above or to the left of the mover - a cast going up reported no hit at any
@@ -3827,13 +3912,18 @@ pub struct MoveResult {
 }
 
 pub fn move_circle(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64) -> MoveResult {
-  return move_disc(w, cx, cy, r, dx, dy, slides, true, 0);
+  return move_disc(w, cx, cy, r, dx, dy, slides, true, 0, -1);
 }
 
 // The same move with the sensors left out, which is what a character controller wants: it is stopped
 // by a wall and walks through the checkpoint, the pickup and the door trigger.
 pub fn move_circle_solid(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64) -> MoveResult {
-  return move_disc(w, cx, cy, r, dx, dy, slides, false, 0);
+  return move_disc(w, cx, cy, r, dx, dy, slides, false, 0, -1);
+}
+
+// The same move with a layer mask, so a body the filter leaves out does not stop the disc either.
+pub fn move_circle_mask(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64, mask: int64) -> MoveResult {
+  return move_disc(w, cx, cy, r, dx, dy, slides, false, 0, mask);
 }
 
 // A walk that steps up a lip. Every 2D platformer has stairs, a kerb or a one-tile step, and a
@@ -3845,14 +3935,24 @@ pub fn move_circle_solid(w: &World, cx: float64, cy: float64, r: float64, dx: fl
 // A move that is not blocked by a wall face is returned untouched, so this is safe to use everywhere a
 // character walks; a move that is blocked and has nowhere to rise to also returns the blocked result.
 pub fn move_circle_step(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64, step: float64) -> MoveResult {
-  let m = move_circle_solid(w, cx, cy, r, dx, dy, slides);
+  return move_step_disc(w, cx, cy, r, dx, dy, slides, step, -1);
+}
+
+// The same step-up move with a layer mask, for a controller that is stopped by the walls on its mask
+// and walks through everything else.
+pub fn move_circle_step_mask(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64, step: float64, mask: int64) -> MoveResult {
+  return move_step_disc(w, cx, cy, r, dx, dy, slides, step, mask);
+}
+
+fn move_step_disc(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64, step: float64, mask: int64) -> MoveResult {
+  let m = move_disc(w, cx, cy, r, dx, dy, slides, false, 0, mask);
   if m.hits == 0 || glmath::abs(dx) <= 0.0 || glmath::abs(m.nx) < 0.7 { return m; }
   if !fin(step) || !(step > 0.0) { return m; }
-  let up = move_circle_solid(w, cx, cy, r, 0.0, -step, 1);
+  let up = move_disc(w, cx, cy, r, 0.0, -step, 1, false, 0, mask);
   if glmath::abs((up.y - cy) + step) > 1.0e-9 { return m; }
-  let across = move_circle_solid(w, up.x, up.y, r, dx, dy, slides);
+  let across = move_disc(w, up.x, up.y, r, dx, dy, slides, false, 0, mask);
   if across.hits > 0 { return m; }
-  let down = move_circle_solid(w, across.x, across.y, r, 0.0, step, 2);
+  let down = move_disc(w, across.x, across.y, r, 0.0, step, 2, false, 0, mask);
   if down.y - up.y > step + 1.0e-6 { return m; }
   return MoveResult { x: down.x, y: down.y, nx: down.nx, ny: down.ny, body: down.body, hits: m.hits + 1 };
 }
@@ -3860,10 +3960,10 @@ pub fn move_circle_step(w: &World, cx: float64, cy: float64, r: float64, dx: flo
 // move_circle_solid with the one-way platforms ignored: the drop-through key. Hold it for a few frames
 // and the character falls through the platform it is standing on instead of through everything.
 pub fn move_circle_through(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64) -> MoveResult {
-  return move_disc(w, cx, cy, r, dx, dy, slides, false, 1);
+  return move_disc(w, cx, cy, r, dx, dy, slides, false, 1, -1);
 }
 
-fn move_disc(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64, sensors: bool, oneway: int64) -> MoveResult {
+fn move_disc(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64, sensors: bool, oneway: int64, mask: int64) -> MoveResult {
   var px = cx;
   var py = cy;
   var rdx = dx;
@@ -3875,7 +3975,7 @@ fn move_disc(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: f
   var n: int64 = 0;
   while n < slides {
     if !(glmath::abs(rdx) + glmath::abs(rdy) > 0.0) { break; }
-    let h = cast_disc(w, px, py, r, rdx, rdy, -1, sensors, oneway) ?? no_ray();
+    let h = cast_disc(w, px, py, r, rdx, rdy, -1, sensors, oneway, mask) ?? no_ray();
     if h.fraction > 1.0 {
       px = px + rdx;
       py = py + rdy;
@@ -4026,12 +4126,16 @@ pub struct Character {
   // edge, so a reach of the radius would keep a character grounded eight units above a floor it had
   // just walked off, and it would hover there instead of falling.
   pub ground_reach: float64,
+  // Which layers the controller is stopped by, the same mask a body carries: walls on layer 1, and a
+  // checkpoint on layer 8 is walked through whether or not it is a sensor. Default -1, every bit, so
+  // a character made by `character` behaves exactly as it did before the filter existed.
+  pub mask: int64,
 }
 
 // A character standing at (x, y) with radius r. y is the centre of the disc, the same convention as
 // add_circle and cast_circle_solid.
 pub fn character(x: float64, y: float64, r: float64) -> Character {
-  return Character { x: x, y: y, vy: 0.0, grounded: false, hits: 0, ground_id: -1, radius: r, step_up: 10.0, jump_speed: 420.0, slope: -0.75, ground_reach: 1.0 };
+  return Character { x: x, y: y, vy: 0.0, grounded: false, hits: 0, ground_id: -1, radius: r, step_up: 10.0, jump_speed: 420.0, slope: -0.75, ground_reach: 1.0, mask: -1 };
 }
 
 // The body the character is standing on, or -1. The probe reach is the radius plus the slop a resting
@@ -4039,8 +4143,8 @@ pub fn character(x: float64, y: float64, r: float64) -> Character {
 fn character_ground(w: &World, c: &Character, drop: bool) -> int64 {
   let reach = c.ground_reach;
   var h = no_ray();
-  if drop { h = cast_circle_through(w, c.x, c.y, c.radius, 0.0, reach) ?? no_ray(); }
-  else { h = cast_circle_solid(w, c.x, c.y, c.radius, 0.0, reach) ?? no_ray(); }
+  if drop { h = cast_disc(w, c.x, c.y, c.radius, 0.0, reach, -1, false, 1, c.mask) ?? no_ray(); }
+  else { h = cast_disc(w, c.x, c.y, c.radius, 0.0, reach, -1, false, 0, c.mask) ?? no_ray(); }
   if h.fraction <= 1.0 && h.ny <= c.slope { return h.body; }
   return -1;
 }
@@ -4069,13 +4173,13 @@ pub fn step_character(w: &mut World, c: &mut Character, vx: float64, dt: float64
     c.vy = 0.0;
   } else {
     c.vy = c.vy + w.gy * dt;
-    var fall = move_circle_solid(w, c.x, c.y, c.radius, 0.0, c.vy * dt, 2);
-    if drop { fall = move_circle_through(w, c.x, c.y, c.radius, 0.0, c.vy * dt, 2); }
+    var fall = move_disc(w, c.x, c.y, c.radius, 0.0, c.vy * dt, 2, false, 0, c.mask);
+    if drop { fall = move_disc(w, c.x, c.y, c.radius, 0.0, c.vy * dt, 2, false, 1, c.mask); }
     c.x = fall.x;
     c.y = fall.y;
     if fall.hits > 0 && (fall.ny <= c.slope || (c.vy < 0.0 && fall.ny > 0.0)) { c.vy = 0.0; }
   }
-  let walk = move_circle_step(w, c.x, c.y, c.radius, vx * dt, 0.0, 2, c.step_up);
+  let walk = move_step_disc(w, c.x, c.y, c.radius, vx * dt, 0.0, 2, c.step_up, c.mask);
   c.x = walk.x;
   c.y = walk.y;
   c.hits = walk.hits;

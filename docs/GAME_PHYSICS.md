@@ -277,6 +277,60 @@ entered on frame 14 (x 7.0) and left on frame 19 (x 9.5). Touching counts as ove
 boundaries above are where the centres are exactly 1.0 apart. `entered(now, now)` is empty, so a
 frame that runs twice does not fire a trigger twice.
 
+## Collision filtering
+
+A body carries a `layer` and a `mask`: `layer` is the one bit it is on, `mask` the set of layers it
+will touch. Two bodies collide only when both agree - each one's mask has the other's layer bit - so a
+rule written on one body is a rule the other can refuse. The defaults are layer 1 and every bit in the
+mask, so a scene that never calls `set_collision` behaves exactly as it did before the filter existed.
+
+```ruu
+const WALL: int64 = 1;
+const PLAYER: int64 = 2;
+const BULLET: int64 = 4;
+
+let p = physics::add_box(&mut w, 0.0, 0.0, 2.0, 2.0, 1.0);
+physics::set_collision(&mut w, p, PLAYER, WALL | BULLET);   // the player touches walls and bullets
+let b = physics::add_circle(&mut w, 0.0, -3.0, 0.2, 0.1);
+physics::set_collision(&mut w, b, BULLET, WALL);            // a bullet touches walls only
+// The player's mask has the bullet bit, but the bullet's mask has no player bit: no pair, so the
+// bullet never pushes the player and the player never pushes the bullet.
+```
+
+The filter is in every path the module exposes, not only the contact list:
+
+| Path | Filtered form |
+| --- | --- |
+| the pair list | automatic, from the two bodies' layer and mask |
+| `raycast` | `raycast_mask(w, ox, oy, dx, dy, mask)` |
+| `cast_circle` | `cast_circle_mask(w, cx, cy, r, dx, dy, mask)` |
+| `overlaps_point` | `overlaps_point_mask(w, x, y, mask)` |
+| `overlaps_circle` | `overlaps_circle_mask(w, cx, cy, r, mask)` |
+| `overlaps_aabb` | `overlaps_aabb_mask(w, minx, miny, maxx, maxy, mask)` |
+| `move_circle` | `move_circle_mask(w, cx, cy, r, dx, dy, slides, mask)` |
+| `move_circle_step` | `move_circle_step_mask(w, cx, cy, r, dx, dy, slides, step, mask)` |
+| the character controller | `Character.mask`, on the struct `character` returns |
+
+A query's mask is one-sided: it selects by the body's layer, because a query has no layer of its own.
+The pair list is the only place the test runs both ways.
+
+Triggers are the second half of the same idea. A trigger is a sensor (`set_sensor`) on its own layer:
+found by `overlaps_*_mask`, never in the contact list, so it can be entered and left without pushing
+anything. In `tests/game/physics_platform.ruu` a radius-0.4 player walking at 3 units/s through a 2x2
+sensor on layer 8 ends at x 7.99999999999998 with 0 pairs formed at any step, the query finds it one
+body at a time, and `entered`/`exited` fire once each; the control, the same box with the sensor flag
+off, stops the player at x 3.6 - the face at 4.0 less the radius - with 1 pair.
+
+The same file measures the filter itself. A crate dropped onto a floor lands at y 85.00345852905579
+with 1 pair; with its own mask admitting the floor it lands at the same y to the last bit; with its
+mask refusing the floor it falls to y 138.8069999999999 with 0 pairs; and with the crate's mask wide
+open and the floor's mask refusing the crate it falls to the same y - the reciprocal direction, which
+a one-sided test would miss. Giving the floor its mask back 20 steps in lands the crate at the control's
+y.
+
+A body left on layer 0 is on no layer: nothing collides with it and no query finds it. Layers are bits
+in a signed 64-bit integer, so 1 through 62 are usable and -1 means every bit.
+
 ## A level from a grid
 
 `add_tiles(w, cells, cols, tile, x0, y0)` takes a row-major `Vec<int32>` where a non-zero cell is a
@@ -345,7 +399,11 @@ body flag the solver also honours.
   cap.
 - `tests/game/physics_platform.ruu` - a character controller with no hand-rolled movement: a seam
   between two floor pieces, a frame longer than a wall is thick, a corner, a gentle ramp walked up
-  and a steep one slid down.
+  and a steep one slid down, the four swept-contact shapes, sleep and wake in three regimes, and the
+  collision filter in both directions plus its query and trigger forms.
+- `tests/game/physics_filter_cost.ruu` - the filter's cost and what it saves, three arms of the same
+  sixty-box heap: every pair admitted with one layer, every pair admitted with four, and only
+  same-layer pairs with eight.
 - `tests/game/physics_bench_cast.ruu` - the cost of the swept cast against a raycast, in microseconds
   per call on each backend.
 - `tools/webharness/tests/physics_platform.mjs` - the demo in a real browser on wasm+html: the room

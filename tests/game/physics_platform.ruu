@@ -175,6 +175,40 @@ fn near(a: float64, b: float64, tol: float64) -> bool {
   return if a > b { a - b <= tol } else { b - a <= tol };
 }
 
+// (ai) Collision filtering. One shape for every arm: a 10x10 crate dropped from y 60 onto a floor
+// whose top face is y 90, 240 steps at 1/60 s. What changes between arms is only the layer and mask
+// pair, so a difference in where the crate ends up can only be the filter.
+//
+//   mode 0  control, no filter anywhere
+//   mode 1  crate layer 2 mask 1, floor default: admitted by both sides, so it must land exactly
+//           where the control lands - a mask that admits is not a no-op
+//   mode 2  crate layer 2 mask 1, floor layer 4: refused by the CRATE's mask alone (the floor's mask
+//           is all bits, so it admits everything)
+//   mode 3  crate layer 2 mask all, floor layer 4 mask 1: refused by the FLOOR's mask alone (the
+//           crate's mask is all bits), which is the reciprocal direction of the same test
+//   mode 4  mode 3 with the floor's mask set to 2 after 20 steps: the pair appears and it lands
+struct Fall { pub y: float64, pub pairs: int64 }
+
+fn fall(mode: int64) -> Fall {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  let floor = physics::add_static_box(&mut w, 0.0, 100.0, 400.0, 20.0);
+  let crate = physics::add_box(&mut w, 0.0, 60.0, 10.0, 10.0, 1.0);
+  if mode == 1 { physics::set_collision(&mut w, crate, 2, 1); }
+  if mode == 2 { physics::set_collision(&mut w, crate, 2, 1); physics::set_collision(&mut w, floor, 4, 0 - 1); }
+  if mode >= 3 { physics::set_collision(&mut w, crate, 2, 0 - 1); physics::set_collision(&mut w, floor, 4, 1); }
+  var i: int64 = 0;
+  var pairs: int64 = 0;
+  while i < 240 {
+    if mode == 4 && i == 20 { physics::set_collision(&mut w, floor, 4, 2); }
+    physics::step(&mut w, 1.0 / 60.0);
+    if physics::pair_count(&w) > pairs { pairs = physics::pair_count(&w); }
+    i += 1;
+  }
+  return Fall { y: physics::y(&w, crate), pairs: pairs };
+}
+
 fn main() {
   var fails: int64 = 0;
 
@@ -1176,6 +1210,130 @@ fn main() {
     to_string(g60) + " at " + to_string(n60.sub) + " substeps, 600 gap " + to_string(g600) + " at " +
     to_string(n600.sub) + ", 6000 gap " + to_string(g6k) + " at " + to_string(n6k.sub));
   if !(near(g60, -0.011341984490542245, 1.0e-12) && g600 == 0.0 && near(g6k, -0.02190552150318581, 1.0e-12) && n60.sub == 1 && n600.sub == 4 && n6k.sub == 1) { fails += 1; }
+
+  // (ai) The pair filter, both directions, against a control that has to land identically.
+  let f0 = fall(0);
+  let f1 = fall(1);
+  let f2 = fall(2);
+  let f3 = fall(3);
+  let f4 = fall(4);
+  let ai_ok = f1.y == f0.y && f0.pairs > 0 && f2.y > 90.0 && f2.pairs == 0 && f3.y > 90.0 && f3.pairs == 0 && near(f4.y, f0.y, 0.02) && f4.pairs > 0;
+  print((if ai_ok { "PASS " } else { "FAIL " }) +
+    "a layer and mask pair decide which bodies collide, and both directions are tested: control y " +
+    to_string(f0.y) + " (" + to_string(f0.pairs) + " pairs), admitted by the crate's mask y " +
+    to_string(f1.y) + " (" + to_string(f1.pairs) + " pairs, equal to the control), refused by the crate's " +
+    "mask y " + to_string(f2.y) + " (" + to_string(f2.pairs) + " pairs), refused by the floor's mask y " +
+    to_string(f3.y) + " (" + to_string(f3.pairs) + " pairs), floor's mask restored after 20 steps y " +
+    to_string(f4.y) + " (" + to_string(f4.pairs) + " pairs)");
+  if !ai_ok { fails += 1; }
+
+  var cfw = physics::new(0.0, 0.0);
+  let cfb = physics::add_box(&mut cfw, 0.0, 0.0, 2.0, 2.0, 1.0);
+  let dl = physics::layer_of(&cfw, cfb);
+  let dm = physics::mask_of(&cfw, cfb);
+  let ok_set = physics::set_collision(&mut cfw, cfb, 2, 1);
+  let sl = physics::layer_of(&cfw, cfb);
+  let sm = physics::mask_of(&cfw, cfb);
+  let ai2_ok = dl == 1 && dm == 0 - 1 && ok_set && sl == 2 && sm == 1;
+  print((if ai2_ok { "PASS " } else { "FAIL " }) +
+    "a body is on layer 1 with every bit in its mask until it is told otherwise: default layer " +
+    to_string(dl) + " mask " + to_string(dm) + ", after set_collision(2, 1) layer " + to_string(sl) +
+    " mask " + to_string(sm));
+  if !ai2_ok { fails += 1; }
+
+  // (aj) Every query honours the mask, not only the pair filter: a filter that stops a contact and is
+  // ignored by a raycast is worse than no filter, because the game cannot tell which it got. Three
+  // static boxes 2 wide on layers 1, 2 and 4 at x 10, 20 and 30, and a ray from the origin along +x
+  // 60 long, so the nearest face of each sits at 9, 19 and 29.
+  var wq = physics::new(0.0, 0.0);
+  let q1 = physics::add_static_box(&mut wq, 10.0, 0.0, 2.0, 2.0);
+  let q2 = physics::add_static_box(&mut wq, 20.0, 0.0, 2.0, 2.0);
+  let q4 = physics::add_static_box(&mut wq, 30.0, 0.0, 2.0, 2.0);
+  physics::set_collision(&mut wq, q2, 2, 0 - 1);
+  physics::set_collision(&mut wq, q4, 4, 0 - 1);
+  let h_all = physics::raycast(&wq, 0.0, 0.0, 60.0, 0.0) ?? physics::no_ray();
+  let h1 = physics::raycast_mask(&wq, 0.0, 0.0, 60.0, 0.0, 1) ?? physics::no_ray();
+  let h2 = physics::raycast_mask(&wq, 0.0, 0.0, 60.0, 0.0, 2) ?? physics::no_ray();
+  let h4 = physics::raycast_mask(&wq, 0.0, 0.0, 60.0, 0.0, 4) ?? physics::no_ray();
+  let h8 = physics::raycast_mask(&wq, 0.0, 0.0, 60.0, 0.0, 8) ?? physics::no_ray();
+  let cc4 = physics::cast_circle_mask(&wq, 0.0, 0.0, 0.5, 60.0, 0.0, 4) ?? physics::no_ray();
+  let oc4 = physics::overlaps_circle_mask(&wq, 20.0, 0.0, 3.0, 4);
+  let oc2 = physics::overlaps_circle_mask(&wq, 20.0, 0.0, 3.0, 2);
+  let oc_all = physics::overlaps_circle(&wq, 20.0, 0.0, 3.0);
+  let oa4 = physics::overlaps_aabb_mask(&wq, -5.0, -5.0, 40.0, 5.0, 4);
+  let op1 = physics::overlaps_point_mask(&wq, 10.0, 0.0, 1) ?? (0 - 1);
+  let op2 = physics::overlaps_point_mask(&wq, 10.0, 0.0, 2) ?? (0 - 1);
+  let aj_ok = near(h_all.x, 9.0, 1.0e-12) && near(h1.x, 9.0, 1.0e-12) && near(h2.x, 19.0, 1.0e-12) &&
+    near(h4.x, 29.0, 1.0e-12) && h8.fraction == 2.0 && near(cc4.x, 28.5, 1.0e-12) &&
+    oc4.len() == 0 && oc2.len() == 1 && oc_all.len() == 1 && oa4.len() == 1 && op1 == q1 && op2 == 0 - 1;
+  print((if aj_ok { "PASS " } else { "FAIL " }) +
+    "every query honours the mask: raycast nearest of all x " + to_string(h_all.x) + ", mask 1 x " +
+    to_string(h1.x) + ", mask 2 x " + to_string(h2.x) + ", mask 4 x " + to_string(h4.x) +
+    ", mask 8 no hit fraction " + to_string(h8.fraction) + ", cast_circle mask 4 x " + to_string(cc4.x) +
+    ", overlaps_circle mask 4 count " + to_string(oc4.len() as int64) + " mask 2 count " +
+    to_string(oc2.len() as int64) + " unmasked count " + to_string(oc_all.len() as int64) +
+    ", overlaps_aabb mask 4 count " + to_string(oa4.len() as int64) + ", overlaps_point mask 1 id " +
+    to_string(op1) + " mask 2 id " + to_string(op2) + " (ids " + to_string(q1) + ", " + to_string(q2) +
+    ", " + to_string(q4) + ")");
+  if !aj_ok { fails += 1; }
+
+  // (ak) A trigger is a sensor plus a filter, and the two together are the whole sentence "overlaps
+  // but never pushes". A radius-0.4 player walks right at 3 units/s for 160 steps at 1/60 s at a 2x2
+  // box whose left face is x 4, so it ends at x 8 - past the box's far face at 6 and past its own
+  // radius again, which is what makes the exit observable. Trigger arm: the box is a sensor on layer
+  // 8 with mask 1. Control arm: the same box with the sensor flag off, which stops the player at the
+  // face less the radius, exactly: a cast stops at the face and there is no slop in it.
+  var wt = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut wt, 1.0 / 60.0);
+  physics::set_iterations(&mut wt, 10, 4);
+  let tbox = physics::add_static_box(&mut wt, 5.0, 0.0, 2.0, 2.0);
+  physics::set_sensor(&mut wt, tbox, true);
+  physics::set_collision(&mut wt, tbox, 8, 1);
+  let tp = physics::add_circle(&mut wt, 0.0, 0.0, 0.4, 1.0);
+  physics::set_velocity(&mut wt, tp, 3.0, 0.0);
+  var cfprev: Vec<int64> = Vec::new();
+  var entered_n: int64 = 0;
+  var exited_n: int64 = 0;
+  var inside_max: int64 = 0;
+  var t_pairs: int64 = 0;
+  var t_y: float64 = 0.0;
+  var kk: int64 = 0;
+  while kk < 160 {
+    physics::step(&mut wt, 1.0 / 60.0);
+    let now = physics::overlaps_circle_mask(&wt, physics::x(&wt, tp), physics::y(&wt, tp), 0.5, 8);
+    entered_n += physics::entered(&cfprev, &now).len() as int64;
+    exited_n += physics::exited(&cfprev, &now).len() as int64;
+    if now.len() as int64 > inside_max { inside_max = now.len() as int64; }
+    if physics::pair_count(&wt) > t_pairs { t_pairs = physics::pair_count(&wt); }
+    cfprev = now;
+    t_y = physics::y(&wt, tp);
+    kk += 1;
+  }
+  let t_x = physics::x(&wt, tp);
+  // Control: the same box, not a sensor.
+  var wu = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut wu, 1.0 / 60.0);
+  physics::set_iterations(&mut wu, 10, 4);
+  physics::add_static_box(&mut wu, 5.0, 0.0, 2.0, 2.0);
+  let up = physics::add_circle(&mut wu, 0.0, 0.0, 0.4, 1.0);
+  physics::set_velocity(&mut wu, up, 3.0, 0.0);
+  var u_pairs: int64 = 0;
+  kk = 0;
+  while kk < 160 {
+    physics::step(&mut wu, 1.0 / 60.0);
+    if physics::pair_count(&wu) > u_pairs { u_pairs = physics::pair_count(&wu); }
+    kk += 1;
+  }
+  let u_x = physics::x(&wu, up);
+  let ak_ok = t_pairs == 0 && inside_max == 1 && entered_n == 1 && exited_n == 1 && t_x > 6.5 &&
+    t_y == 0.0 && u_pairs > 0 && near(u_x, 4.0 - 0.4, 1.0e-9);
+  print((if ak_ok { "PASS " } else { "FAIL " }) +
+    "a trigger is a sensor plus a filter: the player ends at x " + to_string(t_x) + " y " + to_string(t_y) +
+    " through a sensor on layer 8, pairs " + to_string(t_pairs) + ", found by overlaps_circle_mask " +
+    to_string(inside_max) + " at a time, entered " + to_string(entered_n) + " exited " +
+    to_string(exited_n) + "; the control, the same box not a sensor, stops it at x " + to_string(u_x) +
+    " which is the box face at 4.0 less the radius 0.4 with pairs " + to_string(u_pairs));
+  if !ak_ok { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
