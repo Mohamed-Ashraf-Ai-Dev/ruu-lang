@@ -93,9 +93,21 @@ claim a clean free path.
 
 ## Device evidence
 
-The emulator is a separate dispatch from the tag, made at this same head. It installs
-`examples/android-arabic` and drives it on an emulator; its verdict and its screenshots are attached to
-the release discussion. The tag run does not run the emulator, and nothing in this file claims it did.
+Two runs carry it, and the tag run is neither of them.
+
+The shaping stage is an `android-emulator` dispatch at `fad774e63` (run 48127145994), the head this
+release was verified at. It installs `examples/android-arabic` and drives it on an emulator, and
+asserts the shaped path from the app's own output: `loaded true`; a shaped canvas checksum that differs
+from the bitmap canvas and from a blank canvas; the same checksum on a second draw of the same word;
+and `gfxtext::text` equal to `shapedraw::draw_rtl` at the same anchor. Its raw log, its negative
+controls and its screenshot are in that run's artifact.
+
+The screenshot of the app on a device comes from the device row of the `ci.yml` run at `5499470a` (run
+48117573085), an earlier head on this line.
+
+The Release workflow runs neither row, and nothing in this file claims it did. This file's own last
+commit sits on top of `fad774e63` and changes no code. A shaping stage dispatched at `33cfc186`, run
+48123662747, was cancelled as superseded by the one above before it finished.
 
 No run number is written here on purpose: the file is part of the tree the dispatch runs at, so an id
 written into it would name a different sha than the one this release is cut from.
