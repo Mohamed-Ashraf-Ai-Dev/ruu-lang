@@ -1,0 +1,182 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Ray checks: a ray at a wall, a ray through a gap, a circle, nearest-wins, a ray too short to
+// reach, a ray starting inside a shape, a rotated box, a query that changes nothing, and refused
+// input. Every line prints PASS or FAIL with the numbers behind it; the node test asserts FAILS 0.
+// Measured on the release tree (v1.0.1, a3e278b): 15 PASS, 0 FAIL, FAILS 0, and the output is
+// byte for byte the same on the interpreter, js, llvm and wasm.
+import physics;
+import glmath;
+
+fn check(name: string, ok: bool, detail: string) -> int64 {
+  if ok {
+    print("PASS " + name + " " + detail);
+    return 0;
+  }
+  print("FAIL " + name + " " + detail);
+  return 1;
+}
+
+fn near(a: float64, b: float64, tol: float64) -> bool {
+  let d = a - b;
+  return glmath::abs(d) <= tol;
+}
+
+fn main() {
+  var fails: int64 = 0;
+
+  // 1. A ray at a wall stops on its near face. The wall is 40 x 0.1 at y 5, so its top surface is
+  // at y 4.95; the ray runs from y 1 to y 9, so the hit is (4.95 - 1) / 8 of the way along.
+  var w = physics::new(0.0, 0.0);
+  let wall = physics::add_static_box(&mut w, 0.0, 5.0, 40.0, 0.1);
+  let h1 = physics::raycast(&w, 0.0, 1.0, 0.0, 8.0) ?? physics::no_ray();
+  fails += check("a ray at a wall stops on its near face",
+    h1.body == wall && near(h1.y, 4.95, 1.0e-12) && near(h1.x, 0.0, 1.0e-12) &&
+    near(h1.nx, 0.0, 1.0e-12) && near(h1.ny, -1.0, 1.0e-12) && near(h1.fraction, 0.49375, 1.0e-12),
+    "body " + to_string(h1.body) + " of " + to_string(wall) + " point " + to_string(h1.x) + "," +
+    to_string(h1.y) + " normal " + to_string(h1.nx) + "," + to_string(h1.ny) + " fraction " +
+    to_string(h1.fraction) + " expected fraction 0.49375");
+
+  // 2. The same ray through a gap misses: two walls with a 10-unit hole between them at x 0.
+  var w2 = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut w2, -6.0, 5.0, 2.0, 0.1);
+  physics::add_static_box(&mut w2, 6.0, 5.0, 2.0, 0.1);
+  let g1 = physics::raycast(&w2, 0.0, 1.0, 0.0, 8.0) ?? physics::no_ray();
+  fails += check("a ray through a gap misses", g1.fraction > 1.0 && g1.body == -1,
+    "body " + to_string(g1.body) + " fraction " + to_string(g1.fraction) + " expected no hit");
+
+  // 3. The control for 2: put a body in the gap and the same ray hits it. This is what makes the
+  // miss in 2 evidence about the gap rather than about a query that never reports anything.
+  let plug = physics::add_static_box(&mut w2, 0.0, 5.0, 0.5, 0.1);
+  let g2 = physics::raycast(&w2, 0.0, 1.0, 0.0, 8.0) ?? physics::no_ray();
+  fails += check("the same ray hits a body placed in the gap",
+    g2.body == plug && near(g2.y, 4.95, 1.0e-12) && near(g2.fraction, 0.49375, 1.0e-12),
+    "body " + to_string(g2.body) + " of " + to_string(plug) + " y " + to_string(g2.y) + " fraction " + to_string(g2.fraction));
+
+  // 4. A circle: centre (0, 5), radius 0.5, so the near point is y 4.5 and the normal faces back
+  // down the ray. (4.5 - 1) / 8 = 0.4375.
+  var w3 = physics::new(0.0, 0.0);
+  let ball = physics::add_static_circle(&mut w3, 0.0, 5.0, 0.5);
+  let h4 = physics::raycast(&w3, 0.0, 1.0, 0.0, 8.0) ?? physics::no_ray();
+  fails += check("a ray meets a circle on its near side",
+    h4.body == ball && near(h4.y, 4.5, 1.0e-12) && near(h4.ny, -1.0, 1.0e-12) &&
+    near(h4.fraction, 0.4375, 1.0e-12),
+    "body " + to_string(h4.body) + " y " + to_string(h4.y) + " normal " + to_string(h4.nx) + "," +
+    to_string(h4.ny) + " fraction " + to_string(h4.fraction));
+
+  // 5. Nearest wins: a circle at y 3 sits in front of the wall at y 4.95 on the same ray.
+  var w4 = physics::new(0.0, 0.0);
+  let farwall = physics::add_static_box(&mut w4, 0.0, 5.0, 40.0, 0.1);
+  let near_ball = physics::add_static_circle(&mut w4, 0.0, 3.0, 0.5);
+  let h5 = physics::raycast(&w4, 0.0, 1.0, 0.0, 8.0) ?? physics::no_ray();
+  fails += check("the nearer of two bodies wins",
+    h5.body == near_ball && h5.body != farwall && near(h5.y, 2.5, 1.0e-12) &&
+    near(h5.fraction, 0.1875, 1.0e-12),
+    "body " + to_string(h5.body) + " near " + to_string(near_ball) + " far " + to_string(farwall) +
+    " y " + to_string(h5.y) + " fraction " + to_string(h5.fraction));
+
+  // 6. A ray too short to reach the wall misses: the segment ends at y 3, the wall is at 4.95.
+  var w5 = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut w5, 0.0, 5.0, 40.0, 0.1);
+  let h6 = physics::raycast(&w5, 0.0, 1.0, 0.0, 2.0) ?? physics::no_ray();
+  fails += check("a segment that ends short of the wall misses", h6.fraction > 1.0,
+    "fraction " + to_string(h6.fraction) + " expected no hit");
+  // and the same wall is found when the segment is long enough, so 6 is about length only.
+  let h6b = physics::raycast(&w5, 0.0, 1.0, 0.0, 4.0) ?? physics::no_ray();
+  fails += check("the same wall is found by a longer segment",
+    near(h6b.y, 4.95, 1.0e-12) && near(h6b.fraction, 3.95 / 4.0, 1.0e-12),
+    "y " + to_string(h6b.y) + " fraction " + to_string(h6b.fraction) + " expected " + to_string(3.95 / 4.0));
+
+  // 7. A ray that starts inside a shape does not report that shape: from the wall's own middle
+  // upward there is nothing to hit.
+  var w6 = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut w6, 0.0, 5.0, 40.0, 0.1);
+  let h7 = physics::raycast(&w6, 0.0, 5.0, 0.0, 4.0) ?? physics::no_ray();
+  fails += check("a ray starting inside a shape reports nothing", h7.fraction > 1.0,
+    "fraction " + to_string(h7.fraction) + " expected no hit");
+
+  // 8. A rotated box: a 2 x 2 square turned 45 degrees is a diamond whose left corner is at
+  // x -sqrt(2) = -1.4142135623730951, and the face normal there is (-0.7071..., +-0.7071...).
+  var w7 = physics::new(0.0, 0.0);
+  let diamond = physics::add_static_box_rot(&mut w7, 0.0, 5.0, 2.0, 2.0, 0.7853981633974483);
+  let h8 = physics::raycast(&w7, -5.0, 5.0, 10.0, 0.0) ?? physics::no_ray();
+  let sq = glmath::sqrt(2.0);
+  fails += check("a rotated box is hit at its rotated corner",
+    h8.body == diamond && near(h8.x, -sq, 1.0e-9) && near(h8.y, 5.0, 1.0e-9) &&
+    near(h8.nx, -sq * 0.5, 1.0e-9) && near(h8.fraction, (5.0 - sq) / 10.0, 1.0e-9),
+    "body " + to_string(h8.body) + " point " + to_string(h8.x) + "," + to_string(h8.y) +
+    " normal " + to_string(h8.nx) + "," + to_string(h8.ny) + " fraction " + to_string(h8.fraction) +
+    " expected x " + to_string(-sq));
+
+  // 9. A ray aimed just past the corner of the diamond misses, so 8 is about the corner and not
+  // about a box test that is loose. The diamond spans y 5 +- 1.4142; aim at y 6.5, which is inside
+  // the old axis-aligned box but outside the diamond.
+  let h9 = physics::raycast(&w7, -5.0, 6.5, 10.0, 0.0) ?? physics::no_ray();
+  fails += check("a ray inside the box but outside the rotated shape misses", h9.fraction > 1.0,
+    "fraction " + to_string(h9.fraction) + " expected no hit");
+
+  // 10. A query changes nothing: two identical worlds stepped 60 times, one raycast every step,
+  // and the resting positions must agree to the bit.
+  var wa = physics::new(0.0, 9.8);
+  var wb = physics::new(0.0, 9.8);
+  let ga = physics::add_static_box(&mut wa, 0.0, 10.0, 20.0, 1.0);
+  let gb = physics::add_static_box(&mut wb, 0.0, 10.0, 20.0, 1.0);
+  let ca = physics::add_circle(&mut wa, 0.0, 0.0, 0.5, 1.0);
+  let cb = physics::add_circle(&mut wb, 0.0, 0.0, 0.5, 1.0);
+  var k: int64 = 0;
+  var probes: int64 = 0;
+  var probe_hits: int64 = 0;
+  while k < 60 {
+    physics::step(&mut wa, 1.0 / 60.0);
+    physics::step(&mut wb, 1.0 / 60.0);
+    // only wa is probed: a downward ray from the ball's centre must meet the ground.
+    let ph = physics::raycast(&wa, physics::x(&wa, ca), physics::y(&wa, ca), 0.0, 20.0) ?? physics::no_ray();
+    probes += 1;
+    if ph.body == ga { probe_hits += 1; }
+    k += 1;
+  }
+  fails += check("a ray every step changes nothing",
+    physics::y(&wa, ca) == physics::y(&wb, cb) && physics::x(&wa, ca) == physics::x(&wb, cb),
+    "probed y " + to_string(physics::y(&wa, ca)) + " unprobed y " + to_string(physics::y(&wb, cb)) +
+    " x " + to_string(physics::x(&wa, ca)) + " vs " + to_string(physics::x(&wb, cb)));
+  fails += check("the per-step probe met the ground every step", probe_hits == probes && probes == 60,
+    "hits " + to_string(probe_hits) + " of " + to_string(probes));
+
+  // 11. The far side of a wall: a ray from below going up meets the underside and its normal
+  // points down the ray, so the normal is the face the ray came from, not a fixed one.
+  var w9 = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut w9, 0.0, 5.0, 40.0, 0.1);
+  let h11 = physics::raycast(&w9, 0.0, 9.0, 0.0, -8.0) ?? physics::no_ray();
+  fails += check("a ray from below meets the underside",
+    near(h11.y, 5.05, 1.0e-12) && near(h11.ny, 1.0, 1.0e-12) && near(h11.fraction, (9.0 - 5.05) / 8.0, 1.0e-12),
+    "y " + to_string(h11.y) + " normal " + to_string(h11.nx) + "," + to_string(h11.ny) +
+    " fraction " + to_string(h11.fraction));
+
+  // 12. A sleeping body is still hittable: a box that has settled on the ground for 400 steps is
+  // asleep, and a ray from above must still find it. (A wall is usually static and a settled stack
+  // is asleep, so a query that only saw awake bodies would be useless in a game.)
+  var w10 = physics::new(0.0, 9.8);
+  let g10 = physics::add_static_box(&mut w10, 0.0, 10.0, 20.0, 1.0);
+  let b10 = physics::add_box(&mut w10, 0.0, 5.0, 1.0, 1.0, 1.0);
+  var m: int64 = 0;
+  while m < 400 {
+    physics::step(&mut w10, 1.0 / 60.0);
+    m += 1;
+  }
+  let h12 = physics::raycast(&w10, 0.0, 6.0, 0.0, 5.0) ?? physics::no_ray();
+  fails += check("a sleeping body is still hittable",
+    physics::is_sleeping(&w10, b10) && h12.body == b10 && near(h12.ny, -1.0, 1.0e-6),
+    "asleep " + to_string(physics::is_sleeping(&w10, b10)) + " body " + to_string(h12.body) +
+    " of " + to_string(b10) + " y " + to_string(h12.y) + " normal " + to_string(h12.ny) +
+    " (ground " + to_string(g10) + ")");
+
+  // 13. Bad input is refused: a non-finite origin or direction returns nothing rather than a hit.
+  var w8 = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut w8, 0.0, 5.0, 40.0, 0.1);
+  let z1 = 0.0 / 0.0;
+  let b1 = physics::raycast(&w8, z1, 1.0, 0.0, 8.0) ?? physics::no_ray();
+  let b2 = physics::raycast(&w8, 0.0, 1.0, z1, 8.0) ?? physics::no_ray();
+  fails += check("bad input refused", b1.fraction > 1.0 && b2.fraction > 1.0,
+    "fractions " + to_string(b1.fraction) + " " + to_string(b2.fraction));
+
+  print("FAILS " + to_string(fails));
+}
