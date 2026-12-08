@@ -68,6 +68,23 @@ fn fill_icons(a: &mut app::App) {
 
 var t_start: int64 = 0;
 
+// A hash of the viewport strip: 1,040 samples over a grid inside the list area. Two sampled pixels
+// cannot tell a scroll from a still frame on a uniform list, and a check that cannot see the move
+// would one day accept a bad row for the same reason it refused a good one.
+fn strip_hash(c: &gfx::Canvas) -> int64 {
+  var h: int64 = 7919;
+  var y: int32 = 600;
+  while y < 2100 {
+    var x: int32 = 40;
+    while x < 1040 {
+      h = (h * 31 + (gfx::px_get(c, x, y) as int64)) % 2147483647;
+      x += 40;
+    }
+    y += 40;
+  }
+  return h;
+}
+
 fn mn(x: int64, y: int64) -> int64 { if x < y { return x; } return y; }
 
 fn refuse(tag: string, why: string) {
@@ -141,8 +158,7 @@ fn run(scene: string, entries: int64) {
 
   // Two pixels inside the viewport, before and after: a scroll that did not move would otherwise
   // report a cheap frame and read as a fast scroll.
-  let px_a = gfx::px_get(&c, 500, 1200);
-  let px_b = gfx::px_get(&c, 500, 1900);
+  let h_before = strip_hash(&c);
   var s1: int64 = 0;
   var s2: int64 = 0;
   var s3: int64 = 0;
@@ -157,13 +173,13 @@ fn run(scene: string, entries: int64) {
     else { s3 = tb - ta; }
     k += 1;
   }
-  let moved_a = gfx::px_get(&c, 500, 1200) != px_a;
-  let moved_b = gfx::px_get(&c, 500, 1900) != px_b;
-  if !moved_a && !moved_b {
-    refuse(tag, "the scroll moved no pixel inside the viewport, the row would be a repaint called a scroll");
+  let h_after = strip_hash(&c);
+  if h_before == h_after {
+    refuse(tag, "the viewport strip is unchanged after 20 scroll frames (hash " + to_string(h_before) +
+      " before and after), the row would be a repaint called a scroll");
   }
   print("sbs " + tag + " scroll_us_min3=" + to_string(mn(s1, mn(s2, s3)) * 1000 / 20) + " passes_us=" + to_string(s1 * 1000 / 20) + "/" + to_string(s2 * 1000 / 20) + "/" + to_string(s3 * 1000 / 20) +
-    " px_moved=" + to_string(moved_a) + "/" + to_string(moved_b) + " win_last=" + to_string(a.win_last));
+    " strip_changed=1 win_last=" + to_string(a.win_last));
 
   let t6 = time::now_millis();
   app::set_query(&mut a, "tool 1");
@@ -187,6 +203,16 @@ fn main() {
     // The same scene six times in a row, nothing else in the process.
     var i: int64 = 0;
     while i < 6 { run("bench12_" + to_string(i), 12); i += 1; }
+    print("sbs done");
+    return;
+  }
+  if mode == "3" {
+    // Pairs of identical scenes: heap-state-carried predicts slow only at position 3, positional
+    // predicts slow at 2 and 4.
+    run("bench12_a", 12);
+    run("bench12_b", 12);
+    run("tool719_a", 719);
+    run("tool719_b", 719);
     print("sbs done");
     return;
   }
