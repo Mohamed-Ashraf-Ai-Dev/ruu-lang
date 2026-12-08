@@ -7,8 +7,9 @@
 // Measured on the release tree (v1.0.1, a3e278b): 8 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
 // interpreter, js, llvm and wasm. On the physics lane (a3e278b plus the raycast, character, filter,
 // contact-event, query, compound-body, save, trigger and joint work): 61 PASS, 0 FAIL, FAILS 0 on the interpreter, of which
-// 52 at b60c523, the three compound-body cases at dc3e419, the swept-part case at 99958c4 and the save
-// case at 5ed23dd. The header moves with the case
+// 52 at b60c523, the three compound-body cases at dc3e419, the swept-part case at 99958c4, the save
+// case at 5ed23dd, the breakable-joint case (bb) at c4b62ec and the quiet-joint case (bc) at 8c443df.
+// The header moves with the case
 // count, not with the tolerances: every number a case asserts is re-measured when a commit moves it.
 // Two rules learned the hard way, and they apply to every contact case in this file:
 //
