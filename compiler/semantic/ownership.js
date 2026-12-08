@@ -877,6 +877,21 @@ export class Ownership {
         }
         break;
       case 'Paren': origins = this.origins(e.expr); this.tupleValues.set(e, this.tupleParts(e.expr)); break;
+      // The eight kinds this visitor once skipped, accounted for in one place so nobody has to
+      // re-derive it (tests/ownership_origin_accounting.test.js asserts what can be asserted):
+      //   Block       - load-bearing and proven: emptying this case lets the block-tail program in
+      //                 tests/ownership_origin_positions.test.js build, so that test goes red.
+      //   Closure     - empty BY DESIGN, not by omission: a capture shares storage instead of
+      //                 borrowing it. See the comment at its case below.
+      //   Assign      - an assignment expression is unit-typed (E0202), so it cannot carry a borrow.
+      //   Range       - carries its bounds by value, so there is no borrow to carry.
+      //   Await       - the async gate refuses a reference parameter or result (E0800), so a borrow
+      //                 can never cross an await.
+      //   Old         - old() is valid only inside an ensure clause (E0305) and stands for a value at
+      //                 entry, so a borrow written there has no region after the clause.
+      //   OptionalField, OptRecv - a borrow is dropped at the optional coercion on the let, before
+      //                 the ?. is reached, which is the reference-copy item rather than a case here;
+      //                 when that item lands these two come back for their own controls.
       // An assignment used as a value carries what was assigned to it.
       case 'Assign': origins = this.origins(e.value); this.tupleValues.set(e, this.tupleParts(e.value)); break;
       // A block used as a value carries what its tail carries.
