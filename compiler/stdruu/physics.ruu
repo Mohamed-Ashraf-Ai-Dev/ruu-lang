@@ -6,7 +6,7 @@
 // weld with optional limits and motors; a sweep-and-prune broadphase keeps pair finding off the
 // n-squared path; fast bodies are caught by speculative contacts built from swept boxes, and a
 // step that moves a body further than half its size is split into substeps; bodies sleep in
-// islands; a fixed-timestep accumulator makes a run reproducible frame for frame; `raycast` finds
+// islands; a fixed-timestep accumulator makes a run reproducible frame for frame; `raycast` (and `raycast_except`, which skips one body) finds
 // the first shape a segment meets.
 //
 //   import physics;
@@ -3123,13 +3123,16 @@ fn ray_poly(w: &World, si: int64, cx: float64, cy: float64, angle: float64, id: 
                   nx: c * enx - sn * eny, ny: sn * enx + c * eny, fraction: t_enter };
 }
 
-pub fn raycast(w: &World, ox: float64, oy: float64, dx: float64, dy: float64) -> ?RayHit {
+// A ground probe usually starts inside the body that casts it, and a ray that hits its own caster
+// is never what the caller wanted: `raycast_except` skips one body id. `raycast` is the same
+// query with nothing skipped, so the two can never drift apart.
+pub fn raycast_except(w: &World, ox: float64, oy: float64, dx: float64, dy: float64, skip: int64) -> ?RayHit {
   if !fin(ox) || !fin(oy) || !fin(dx) || !fin(dy) { return none; }
   var best = no_ray();
   var i: int64 = 0;
   let nb = w.bodies.len() as int64;
   while i < nb {
-    if w.bodies[i as uint64].alive {
+    if i != skip && w.bodies[i as uint64].alive {
       let minx = w.bodies[i as uint64].min_x;
       let miny = w.bodies[i as uint64].min_y;
       let maxx = w.bodies[i as uint64].max_x;
@@ -3182,4 +3185,8 @@ pub fn raycast(w: &World, ox: float64, oy: float64, dx: float64, dy: float64) ->
   }
   if best.fraction > 1.0 { return none; }
   return best;
+}
+
+pub fn raycast(w: &World, ox: float64, oy: float64, dx: float64, dy: float64) -> ?RayHit {
+  return raycast_except(w, ox, oy, dx, dy, -1);
 }
