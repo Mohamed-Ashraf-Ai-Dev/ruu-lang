@@ -187,8 +187,13 @@ test('the lines the script greps for are the lines the program prints and the wr
   for (const name of ['"idle"', '"ringing"', '"offhook"']) {
     assert.ok(java.includes(name), `CallWatch.stateName no longer answers ${name}`);
   }
-  assert.ok(java.includes('"ok watching "') && java.includes('numbers='), 'the watch reply shape changed');
-  assert.ok(java.includes('"ok "') && java.includes('"ok stopped "'), 'the read or stop reply shape changed');
+  // The reply literals are assembled in ClassCallbackHost, which is where a class callback's answer is
+  // built; CallWatch passes the state and the numbers flag into it. This check used to look for the
+  // literal in CallWatch, where it has never lived, so it failed on a tree that was correct - the
+  // check has to follow the code, not the class the call happens to come from.
+  const host = readFileSync(new URL('../compiler/backend/apk/wrapper/dev/ruu/app0/ClassCallbackHost.java', import.meta.url), 'utf8');
+  assert.ok(host.includes('"ok watching"') && java.includes('numbers='), 'the watch reply shape changed');
+  assert.ok(host.includes('"ok stopped "') && host.includes('new StringBuilder("ok")'), 'the read or stop reply shape changed');
   const sh = readFileSync(new URL('../tools/device-tests-callwatch.sh', import.meta.url), 'utf8');
   assert.ok(sh.includes('call-watch: state $st '), 'the script no longer reads the state line the program prints');
   for (const tok of ['sringing', 'soffhook', 'sidle']) {
