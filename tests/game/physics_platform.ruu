@@ -265,6 +265,21 @@ fn hit_report(layer: int64, mask: int64) -> Hit {
   return h;
 }
 
+// (ap) The step-up height at both ends of its range. A disc of radius 0.5 rests on a floor whose top
+// face is y 0 and walks 3 units at a kerb of height h at x 4..6, so it ends ON the kerb, with a
+// step-up budget s. It climbs
+// when s >= h and is stopped at the kerb when s < h, and the point of the two pairs is that the budget
+// is a distance in world units rather than a number that happens to work at 10.
+struct Step { pub x: float64, pub y: float64, pub hits: int64 }
+
+fn step_case(h: float64, s: float64) -> Step {
+  var w = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut w, 20.0, 0.5, 200.0, 1.0);
+  physics::add_static_box(&mut w, 5.0, 0.0 - h * 0.5, 2.0, h);
+  let m = physics::move_circle_step(&w, 2.0, -0.5, 0.5, 3.0, 0.0, 4, s);
+  return Step { x: m.x, y: m.y, hits: m.hits };
+}
+
 fn main() {
   var fails: int64 = 0;
 
@@ -1490,6 +1505,24 @@ fn main() {
     "finds it at fraction " + to_string(mohit.fraction) + " as body " + to_string(mohit.body) +
     ", and it is touching the floor: " + yn(physics::touching(&wp, moct, mpf)));
   if !ao_ok { fails += 1; }
+
+  // (ap) Step-up at both ends of its range: the same kerb climbed with a budget just above it and
+  // refused with one just below, at 1.5 units and at 150.
+  let sp_small = step_case(1.5, 2.0);
+  let sp_small_no = step_case(1.5, 0.5);
+  let sp_big = step_case(150.0, 200.0);
+  let sp_big_no = step_case(150.0, 100.0);
+  let ap_ok = near(sp_small.x, 5.0, 1.0e-3) && near(sp_small.y, -2.0, 1.0e-3) &&
+    near(sp_small_no.x, 3.5, 1.0e-3) && near(sp_small_no.y, -0.5, 1.0e-3) &&
+    near(sp_big.x, 5.0, 1.0e-3) && near(sp_big.y, -150.5, 1.0e-3) &&
+    near(sp_big_no.x, 3.5, 1.0e-3) && near(sp_big_no.y, -0.5, 1.0e-3);
+  print((if ap_ok { "PASS " } else { "FAIL " }) +
+    "a step-up budget is a distance at both ends: a 1.5 kerb with budget 2 ends at x " +
+    to_string(sp_small.x) + " y " + to_string(sp_small.y) + ", the same kerb with budget 0.5 stops at x " +
+    to_string(sp_small_no.x) + " y " + to_string(sp_small_no.y) + "; a 150 kerb with budget 200 ends at x " +
+    to_string(sp_big.x) + " y " + to_string(sp_big.y) + ", and with budget 100 stops at x " +
+    to_string(sp_big_no.x) + " y " + to_string(sp_big_no.y));
+  if !ap_ok { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
