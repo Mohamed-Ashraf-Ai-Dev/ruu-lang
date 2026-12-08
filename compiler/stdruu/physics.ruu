@@ -43,6 +43,12 @@
 // last digit; a threshold of 1.0 holds it for sixty steps and a threshold of 0.4 breaks it on the next
 // step, in that step and not one later, because the joint stops being a constraint before the position
 // pass runs. `broke_count` and `broke_at` name the joints that gave way during the last step.
+// A break wakes both ends. Two mutations hold (bb) up: removing the threshold test (`if load >
+// j.max_impulse` -> `if load > 1.0e300`, sha256 69fee540... -> 11ac9edb...) leaves the case red with zero
+// breaks and the joint still alive, and waking the anchor instead of the other end (`wake(w, j.b)` ->
+// `wake(w, j.a)`, 69fee540... -> 6521ae67...) leaves it red with the break reported correctly and the box
+// still hanging at y 4.0 - the wake's own mutation, because without it the feature does nothing in the
+// only case it exists for.
 //
 // A trigger is a sensor that reports who crossed it, with identity: `set_trigger` makes a body a trigger
 // and a sensor in one call, and `trigger_entered`, `trigger_exited` and `trigger_inside` answer for it
