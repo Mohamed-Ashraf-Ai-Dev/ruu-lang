@@ -194,8 +194,14 @@ FEATS = ['ccmp', 'locl', 'isol', 'fina', 'medi', 'init', 'rlig', 'liga', 'rtlm',
 # and the whole +180 B sits in GPOS, which is the source font's own GPOS. The toolchain is not the
 # variable; the source font is. Check the source before blaming fontTools.
 FONTTOOLS_PIN = '4.65.0'
-SOURCE_VERSION = '1.002'
-SOURCE_SHA256 = 'ab391c4147d054c48976e98322ad0eefe1427aa0e0502a12a4c75d80a70cfcd7'
+# Every source face this generator is allowed to build from, by version and sha256. A weight axis
+# needs a second real face, and the rule that made the shipped font auditable has to hold for it
+# too: the same code and the same source must reproduce the same bytes. Adding a face here is
+# adding a pin, never relaxing one.
+SOURCES = {
+    'regular': ('1.002', 'ab391c4147d054c48976e98322ad0eefe1427aa0e0502a12a4c75d80a70cfcd7'),
+    'bold': ('1.002', 'cfccb794268e7d573d857e6d6a67f89cf8a053e8ffd85dfa0c8ec1bb36fc4827'),
+}
 
 def default_unicodes():
     u = set(range(0x0020, 0x007F))          # Latin basic
@@ -301,9 +307,12 @@ def build(full, shapingpath, outdir, unicodes):
     # leaves a file nobody can account for. Both preconditions are cheap and both have bitten.
     assert _ft.version == FONTTOOLS_PIN, 'fontTools %s, pinned %s - a different subsetter is a different font' % (_ft.version, FONTTOOLS_PIN)
     _src = open(full, 'rb').read()
-    assert _hashlib.sha256(_src).hexdigest() == SOURCE_SHA256, (
-        'source font is not Amiri %s (%s); rebuild against the pinned source or update the pin and '
-        'the reproduction sha256 together' % (SOURCE_VERSION, _hashlib.sha256(_src).hexdigest()[:16]))
+    _sha = _hashlib.sha256(_src).hexdigest()
+    _face = next((k for k, (v, h) in SOURCES.items() if h == _sha), None)
+    assert _face is not None, (
+        'source font is not a pinned Amiri face (%s); allowed: %s. Rebuild against a pinned source, '
+        'or add the new face to SOURCES with its sha256 and the bytes it reproduces.'
+        % (_sha[:16], ', '.join('%s %s' % (k, v) for k, (v, h) in SOURCES.items())))
     def pushed_strings(path):
         try:
             src = open(path, encoding='utf-8').read()
