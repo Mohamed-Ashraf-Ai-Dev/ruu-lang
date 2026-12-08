@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // A playable physics playground on the physics module: arrow keys or A/D drive the green box,
 // Space jumps (gated by a downward ray probe, not a pair lookup), a click drops a ball, and the
-// pointer picks: every frame casts a ray from the cursor and draws the surface it meets. A hinged arm swings on the left, a four-link chain hangs on
+// pointer picks: every frame casts a ray from the cursor and draws the surface it meets. A hinged arm hangs on the far right, a four-link chain hangs on
 // the right, and every contact is drawn as a yellow dot, so what the solver thinks is visible.
 //
 //   ruu run examples/game/physics_play.ruu                       (a window: llvm backend or a browser)
@@ -36,6 +36,8 @@ struct Play {
   pub crate: int64,
   pub chain_hook: int64,
   pub chain_tip: int64,
+  pub arm_post: int64,
+  pub arm: int64,
   pub stack_bottom: int64,
   pub stack_top: int64,
   pub t: float64,
@@ -68,10 +70,13 @@ fn build() -> Play {
   // a one-way platform 48 units above the floor: jumped through from below, landed on from above.
   physics::add_oneway_box(&mut w, 430.0, H - 68.0, 150.0, 8.0);
 
-  // a hinged arm on the left: a static post and a bar welded to a revolute joint
-  let post = physics::add_static_box(&mut w, 96.0, 96.0, 16.0, 16.0);
-  let arm = physics::add_box(&mut w, 96.0, 150.0, 14.0, 108.0, 1.0);
-  physics::add_revolute_joint(&mut w, post, arm, 96.0, 96.0);
+  // a hinged arm hanging from the ceiling on the far right: a static post and a bar welded to a
+  // revolute joint. It sits at x 700, clear of the hero's floor lane, so the bar's failure mode - the
+  // joint gone and 108 units of bar lying on the floor - cannot change the ground the character walks
+  // over in the step and one-way scenarios. That is what keeps this assertion's red its own.
+  let post = physics::add_static_box(&mut w, 700.0, 96.0, 16.0, 16.0);
+  let arm = physics::add_box(&mut w, 700.0, 150.0, 14.0, 108.0, 1.0);
+  physics::add_revolute_joint(&mut w, post, arm, 700.0, 96.0);
 
   // a four-link chain hanging on the right
   let hook = physics::add_static_circle(&mut w, 620.0, 70.0, 8.0);
@@ -105,7 +110,7 @@ fn build() -> Play {
     stack_top = bx;
     row += 1;
   }
-  return Play { world: w, floor_id: floor_id, lift: lift, crate: crate, chain_hook: hook, chain_tip: prev, stack_bottom: stack_bottom, stack_top: stack_top, t: 0.0, drops: 0 };
+  return Play { world: w, floor_id: floor_id, lift: lift, crate: crate, chain_hook: hook, chain_tip: prev, arm_post: post, arm: arm, stack_bottom: stack_bottom, stack_top: stack_top, t: 0.0, drops: 0 };
 }
 
 // The lift and the crate are drawn in their own colours so a test can find them on the canvas by
@@ -357,6 +362,12 @@ fn main() {
     // colours are used nowhere else here, and the test counts their pixels before it measures.
     gl2d::rect(&mut r, physics::x(&g.world, g.stack_bottom) - 3.0, physics::y(&g.world, g.stack_bottom) - 3.0, 6.0, 6.0, 0.55, 0.95, 0.2, 1.0);
     gl2d::rect(&mut r, physics::x(&g.world, g.stack_top) - 3.0, physics::y(&g.world, g.stack_top) - 3.0, 6.0, 6.0, 1.0, 0.55, 0.9, 1.0);
+
+    // the arm's markers: a 6 x 6 deep-blue square at the pin and a 6 x 6 gold square at the bar's centre, so
+    // the test can measure the distance a revolute joint is supposed to hold. Both colours are used
+    // nowhere else here, and the test counts their pixels before it measures.
+    gl2d::rect(&mut r, physics::x(&g.world, g.arm_post) - 3.0, physics::y(&g.world, g.arm_post) - 3.0, 6.0, 6.0, 0.0, 0.2, 1.0, 1.0);
+    gl2d::rect(&mut r, physics::x(&g.world, g.arm) - 3.0, physics::y(&g.world, g.arm) - 3.0, 6.0, 6.0, 0.7, 0.35, 0.0, 1.0);
 
     // the cursor ray: where the pointer is, what the first body under it is, and the surface there
     let mx2 = gl::gl_mouse_x();
