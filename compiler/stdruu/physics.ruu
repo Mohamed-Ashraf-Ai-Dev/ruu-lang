@@ -3542,7 +3542,11 @@ fn cast_disc(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: f
         } else {
           h = cast_poly(w, i, r, cx, cy, dx, dy) ?? no_ray();
         }
-        if h.fraction < best.fraction { best = h; }
+        // A contact only counts if the sweep is moving into the face. A disc resting exactly touching
+        // the floor reports a contact at fraction 0 with the floor's normal, and without this test that
+        // contact stops the move away from the floor: a character standing on the ground could not
+        // jump, because its own upward move was blocked by the surface it was standing on.
+        if h.fraction < best.fraction && dx * h.nx + dy * h.ny < 0.0 { best = h; }
       }
     }
     i += 1;
