@@ -120,7 +120,22 @@ if grep -q 'ruu *: *gfx:' "$out/logcat.txt" 2>/dev/null; then
     die NO-SURFACE "the build never got a GL surface on this emulator: ${attempts:-0} bring-up attempts and no 'gfx: up' line, first error '${first_fail:-none logged}', so it drew nothing. The screen and the log are in the evidence, and nothing about the scan or the icons was measured" 1
   fi
 else
-  echo "== the app prints no gfx lines, so there is no surface stage to check"
+  # The wrapper keeps its own step report in the app's files directory. On a build whose gfx marks do
+  # not reach logcat, that file is where the surface stage is written, so it is read here: an empty
+  # logcat is not evidence that the surface was missing.
+  "$adb" shell run-as "$pkg" cat files/steps.txt > "$out/steps.txt" 2>/dev/null </dev/null || true
+  if [ ! -s "$out/steps.txt" ]; then
+    "$adb" shell run-as "$pkg" cat steps.txt > "$out/steps.txt" 2>/dev/null </dev/null || true
+  fi
+  if grep -q 'gfx: up' "$out/steps.txt" 2>/dev/null; then
+    echo "== the gfx step marks are in the wrapper's steps.txt rather than logcat, and gfx: up is there"
+  elif grep -q 'gfx:' "$out/steps.txt" 2>/dev/null; then
+    attempts=$(grep -c 'gfx: eglCreateWindowSurface' "$out/steps.txt" 2>/dev/null || true)
+    stop_log
+    die NO-SURFACE "the wrapper's own steps.txt records gfx bring-up with no 'gfx: up' line (${attempts:-0} bring-up attempts), so the surface never came up and nothing about the scan or the icons was measured (steps.txt, screen.png)" 1
+  else
+    echo "== no gfx lines in logcat and none in the wrapper's steps.txt: this build's wrapper writes no surface stage at all, so the surface is not checked here and the verdict says so"
+  fi
 fi
 
 # The scan is the app's own work, and it says when it finished: the app logs the platform's own total
@@ -166,7 +181,9 @@ icons_txt="$out/icon-files.txt"
 if "$adb" shell run-as "$pkg" ls files/icons > "$out/icon-files-list.txt" 2>/dev/null && [ -s "$out/icon-files-list.txt" ]; then
   while read -r f; do
     case "$f" in *.png) ;; *) continue ;; esac
-    "$adb" shell run-as "$pkg" cat "files/icons/$f" > "$out/cache-$f" 2>/dev/null || continue
+    # </dev/null matters: adb reads stdin, and stdin here is the listing being looped over, so
+    # without it adb swallows every line after the first and the cross-check sees one file.
+    "$adb" shell run-as "$pkg" cat "files/icons/$f" > "$out/cache-$f" 2>/dev/null </dev/null || continue
     printf '%s %s %s\n' "$(sha256sum "$out/cache-$f" 2>/dev/null | cut -d' ' -f1)" "$(stat -c %s "$out/cache-$f" 2>/dev/null || echo 0)" "${f%.png}" >> "$icons_txt"
   done < "$out/icon-files-list.txt"
   sort -o "$icons_txt" "$icons_txt"
