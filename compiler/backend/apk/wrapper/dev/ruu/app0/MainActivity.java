@@ -507,7 +507,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     + "torch immersive media jobsvc biometric "
     + "work_enqueue work_periodic work_cancel work_list reflect "
     + "camera_open camera_seq camera_grab camera_still camera_close "
-    + "loc video tts contacts sms biokey shortcut widget";
+    + "loc video tts contacts sms biokey shortcut widget app_icon app_icon_rgba apps_list app_apk";
 
   // The sha256 of the APK this process is running from, computed once from the installed file. It is
   // the one identity a device run cannot get wrong: the script reads the same number off the
@@ -1880,6 +1880,31 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + t.getClass().getName()); }
       return;
     }
+    if (svc.equals("app_icon")) {
+      // "<pkg>|<dest>": writes the app's launcher icon as a PNG and answers "ok <path> <w> <h> <bytes>".
+      // On a worker thread: PackageManager and the rasterise are disk and CPU work, and the program
+      // is polling for the reply rather than waiting on the UI thread.
+      svcAppIcon(id, rest);
+      return;
+    }
+    if (svc.equals("app_icon_rgba")) {
+      // "<pkg>|<dest>": the same icon as app_icon, written as raw RGBA8 pixels instead of a PNG, and
+      // answering "ok <path> <w> <h> <bytes>". The Android surface can plot a pixel and cannot decode
+      // a PNG, so this is the shape a program can actually draw with.
+      svcAppIconRgba(id, rest);
+      return;
+    }
+    if (svc.equals("apps_list")) {
+      // "": every installed package, one line each in files/apps.txt, and a reply carrying the counts.
+      svcAppsList(id, rest);
+      return;
+    }
+    if (svc.equals("app_apk")) {
+      // "<pkg>|<dest>": copies the installed package's own APK into the app's files directory and
+      // answers "ok <path> <bytes>".
+      svcAppApk(id, rest);
+      return;
+    }
     if (svc.equals("fsvc")) {
       // Foreground service control: "start|<title>|<body>" | "stop" | "state".
       // Without it the process is a background process and Android may kill it mid-work; with it
@@ -2201,6 +2226,247 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     if (n.startsWith("files/")) n = n.substring(6);
     if (n.length() == 0 || n.indexOf('/') >= 0 || n.indexOf('\\') >= 0 || n.indexOf("..") >= 0) return "";
     return n;
+  }
+
+  // app_icon: "<pkg>|<dest>" -> "ok <path> <w> <h> <bytes>", or "error bad_payload" / "no_package" /
+  // "no_icon" / "no_file".
+  //
+  // The icon is rasterised once per package into the wrapper's own cache (files/icons/<pkg>.png) and
+  // copied to dest when the program asked for another path, so a list of sixty apps costs one
+  // rasterise each instead of one per scroll. A package whose app was updated since its PNG was
+  // written is rasterised again, and the cache is pruned after every write (AppIcon.evict). An empty
+  // dest is the cache path itself, which is what a list should ask for: no copy, one file per app.
+  private void svcAppIcon(final String id, String rest) {
+    final String[] f = rest.split("\\|", 2);
+    final String pkg = f[0].trim();
+    final String destRaw = f.length > 1 ? f[1].trim() : "";
+    if (!AppIcon.packageOk(pkg)) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+    final String destRel = destRaw.length() == 0 ? AppIcon.cachePath(pkg) : AppIcon.destPath(destRaw);
+    if (destRel == null) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+    new Thread(() -> {
+      String out;
+      try { out = id + " " + iconReply(pkg, destRel); }
+      catch (Throwable t) { out = id + " error " + reason(t); }
+      atomicWrite("chan_resp.txt", out);
+    }, "ruu-icon").start();
+  }
+
+  private void svcAppIconRgba(final String id, String rest) {
+    final String[] f = rest.split("\\|", 2);
+    final String pkg = f[0].trim();
+    final String destRaw = f.length > 1 ? f[1].trim() : "";
+    if (!AppIcon.packageOk(pkg)) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+    final String destRel = destRaw.length() == 0 ? AppIcon.cachePath(pkg) + ".rgba" : AppIcon.destPath(destRaw);
+    if (destRel == null) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+    new Thread(() -> {
+      String out;
+      try { out = id + " " + iconRgbaReply(pkg, destRel); }
+      catch (Throwable t) { out = id + " error " + reason(t); }
+      atomicWrite("chan_resp.txt", out);
+    }, "ruu-icon-rgba").start();
+  }
+
+  // No cache for the pixels: a PNG on disk is worth keeping and a raw buffer is not, and the drawable
+  // has to be read anyway to know the size. One render, one file, the numbers back to the caller.
+  private String iconRgbaReply(String pkg, String destRel) {
+    File out = appFile(destRel);
+    int[] wh = new int[2];
+    String why = AppIcons.writeRgba(getPackageManager(), pkg, out, wh);
+    if (why != null) { evt("icon", pkg + " " + why); return "error " + why; }
+    return AppIcon.reply(destRel, wh[0], wh[1], out.length());
+  }
+
+  private String iconReply(String pkg, String destRel) {
+    PackageManager pm = getPackageManager();
+    long updated;
+    try {
+      updated = pm.getPackageInfo(pkg, 0).lastUpdateTime;
+    } catch (Throwable t) {
+      return "error no_package";
+    }
+    File cache = appFile(AppIcon.cachePath(pkg));
+    if (!(cache.isFile() && AppIcon.cacheFresh(cache.length(), cache.lastModified(), updated))) {
+      String why = AppIcons.write(pm, pkg, cache);
+      if (why != null) { evt("icon", pkg + " " + why); return "error " + why; }
+      pruneIcons(cache.getName());
+    }
+    File out = appFile(destRel);
+    if (!out.getAbsolutePath().equals(cache.getAbsolutePath())) {
+      if (!copyFile(cache, out)) { evt("icon", pkg + " copy_failed"); return "error no_file"; }
+    }
+    long bytes = out.length();
+    int[] wh = AppIcon.pngSize(headOf(out));
+    if (wh == null) { evt("icon", pkg + " bad_png"); return "error no_icon"; }
+    return AppIcon.reply(destRel, wh[0], wh[1], bytes);
+  }
+
+  // The icon cache is bounded in files and bytes (AppIcon.MAX_FILES / MAX_BYTES), oldest first. The
+  // file just written is never in the answer: the caller is about to be told its path.
+  private void pruneIcons(String keep) {
+    File[] all = appFile(AppIcon.CACHE_DIR).listFiles();
+    if (all == null || all.length == 0) return;
+    String[] names = new String[all.length];
+    long[] sizes = new long[all.length];
+    long[] mtimes = new long[all.length];
+    for (int i = 0; i < all.length; i++) {
+      names[i] = all[i].getName();
+      sizes[i] = all[i].length();
+      mtimes[i] = all[i].lastModified();
+    }
+    String[] drop = AppIcon.evict(names, sizes, mtimes, keep);
+    for (int i = 0; i < drop.length; i++) new File(appFile(AppIcon.CACHE_DIR), drop[i]).delete();
+  }
+
+  private boolean copyFile(File src, File dst) {
+    java.io.FileInputStream in = null;
+    java.io.FileOutputStream out = null;
+    try {
+      File parent = dst.getParentFile();
+      if (parent != null && !parent.isDirectory()) parent.mkdirs();
+      in = new java.io.FileInputStream(src);
+      out = new java.io.FileOutputStream(dst);
+      byte[] buf = new byte[16384];
+      int got;
+      while ((got = in.read(buf)) > 0) out.write(buf, 0, got);
+      out.flush();
+      return true;
+    } catch (Throwable t) {
+      return false;
+    } finally {
+      if (in != null) { try { in.close(); } catch (Throwable ignored) { } }
+      if (out != null) { try { out.close(); } catch (Throwable ignored) { } }
+    }
+  }
+
+  // The first bytes of a PNG: the signature and the IHDR, which carries the pixel size. Read from the
+  // file rather than remembered, so a cache hit answers with the size of the PNG really on disk.
+  private byte[] headOf(File f) {
+    if (!f.isFile()) return null;
+    java.io.FileInputStream in = null;
+    try {
+      in = new java.io.FileInputStream(f);
+      byte[] head = new byte[32];
+      int off = 0;
+      int got;
+      while (off < head.length && (got = in.read(head, off, head.length - off)) > 0) off += got;
+      return off < 24 ? null : head;
+    } catch (Throwable t) {
+      return null;
+    } finally {
+      if (in != null) { try { in.close(); } catch (Throwable ignored) { } }
+    }
+  }
+
+  // apps_list: "" -> "ok n=<rows> total=<total>", with one line per installed package in
+  // files/apps.txt (AppList.java says why a file and not the reply line).
+  //
+  // One PackageManager call for the whole list. The per-app path through the bridge cost three
+  // exchanges per package, and a phone with 719 packages paid 2157 of them before a list could be
+  // drawn. The size is the APK file's own length rather than a second query, and the label comes from
+  // the application info already in hand. The work runs on its own thread, so a slow package database
+  // delays this reply instead of the app's frame.
+  private void svcAppsList(final String id, String rest) {
+    // The payload is the index to start at: "" or "0" is the first page. A page is one scan of the
+    // package list, so a program that needs everything past the row cap pays one more scan rather than
+    // being told to give up.
+    final int from;
+    String arg = rest.trim();
+    if (arg.length() == 0) {
+      from = 0;
+    } else {
+      int parsed;
+      try { parsed = Integer.parseInt(arg); } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+      if (parsed < 0) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+      from = parsed;
+    }
+    new Thread(() -> {
+      try {
+        PackageManager pm = getPackageManager();
+        java.util.List<android.content.pm.PackageInfo> all = pm.getInstalledPackages(0);
+        java.util.Collections.sort(all, new java.util.Comparator<android.content.pm.PackageInfo>() {
+          public int compare(android.content.pm.PackageInfo a, android.content.pm.PackageInfo b) {
+            String x = a == null || a.packageName == null ? "" : a.packageName;
+            String y = b == null || b.packageName == null ? "" : b.packageName;
+            return x.compareTo(y);
+          }
+        });
+        int total = all.size();
+        java.util.List<String[]> rows = new java.util.ArrayList<String[]>(total);
+        for (int i = from; i < total; i++) {
+          android.content.pm.PackageInfo pi = all.get(i);
+          if (pi == null || pi.packageName == null || pi.applicationInfo == null) continue;
+          android.content.pm.ApplicationInfo ai = pi.applicationInfo;
+          String label;
+          try {
+            CharSequence cs = ai.loadLabel(pm);
+            label = cs == null ? pi.packageName : cs.toString();
+          } catch (Throwable t) { label = pi.packageName; }
+          String src = ai.sourceDir == null ? "" : ai.sourceDir;
+          long bytes = 0;
+          try { if (src.length() > 0) bytes = new File(src).length(); } catch (Throwable t) { bytes = 0; }
+          long versionCode = 0;
+          try {
+            versionCode = android.os.Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : (long) pi.versionCode;
+          } catch (Throwable t) { versionCode = 0; }
+          rows.add(new String[] {
+            pi.packageName,
+            label,
+            src,
+            Long.toString(bytes),
+            pi.versionName == null ? "" : pi.versionName,
+            Long.toString(versionCode),
+            Integer.toString(ai.targetSdkVersion),
+            Long.toString(pi.firstInstallTime),
+            (ai.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0 ? "1" : "0"
+          });
+        }
+        String text = AppList.file(rows, total);
+        int wrote = AppList.count(text);
+        atomicWrite("apps.txt", text);
+        atomicWrite("chan_resp.txt", id + " " + AppList.reply(wrote, total, from, from + wrote));
+        evt("apps", from + " " + wrote + " " + total);
+      } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+    }, "ruu-apps").start();
+  }
+
+  // app_apk: "<pkg>|<dest>" -> "ok <path> <bytes>", or "error bad_payload" / "no_package" /
+  // "no_file" / "too_big <bytes>".
+  //
+  // The one link the extractor chain was missing: the package manager knows the APK path, and a
+  // program needs a copy it can share or save. An empty dest is apks/<pkg>.apk. The copy is made to a
+  // temporary name and renamed, so a program that polls the destination never sees half an APK, and it
+  // runs on its own thread because a 60 MB copy is not a frame's work. Split APKs are not copied: the
+  // base APK is what an extractor shows and shares.
+  private void svcAppApk(final String id, String rest) {
+    final String[] f = rest.split("\\|", 2);
+    final String pkg = f[0].trim();
+    final String destRaw = f.length > 1 ? f[1].trim() : "";
+    if (!AppIcon.packageOk(pkg)) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+    final String destRel = destRaw.length() == 0 ? AppApk.defaultDest(pkg) : AppIcon.destPath(destRaw);
+    if (destRel == null) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+    new Thread(() -> {
+      String out;
+      try { out = id + " " + apkReply(pkg, destRel); }
+      catch (Throwable t) { out = id + " error " + reason(t); }
+      atomicWrite("chan_resp.txt", out);
+    }, "ruu-apk").start();
+  }
+
+  private String apkReply(String pkg, String destRel) {
+    File src;
+    try {
+      android.content.pm.ApplicationInfo ai = getPackageManager().getApplicationInfo(pkg, 0);
+      if (ai == null || ai.sourceDir == null || ai.sourceDir.length() == 0) return "error no_package";
+      src = new File(ai.sourceDir);
+    } catch (Throwable t) { return "error no_package"; }
+    if (!src.isFile()) return "error no_file";
+    long size = src.length();
+    if (size > AppApk.MAX_BYTES) { evt("apk", pkg + " too_big"); return "error too_big " + AppApk.MAX_BYTES; }
+    File out = appFile(destRel);
+    if (!copyFile(src, out)) { evt("apk", pkg + " copy_failed"); return "error no_file"; }
+    long wrote = out.length();
+    evt("apk", pkg + " " + wrote);
+    return AppApk.reply(destRel, wrote);
   }
 
   private String reason(Throwable t) {

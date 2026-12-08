@@ -159,6 +159,9 @@ A deep link is written in `onCreate` before the program starts, so a program tha
 | `save_file(path, name, mime)` | copies a file into the gallery (`image/*`) or Downloads and returns its `content://` uri | `channel::save no_file`, `needs_api29` |
 | `share_file(path, name, mime)` | saves it, then shares that uri (the app's own file never leaves its directory) | same as `save_file` |
 | `record_start(path, max_ms)` / `record_stop()` | AAC `.m4a` recording; stop returns the byte count. A relative path is in the app's own files directory, so `rec.m4a` and `files/rec.m4a` both mean that directory, and an absolute path is used as given | `channel::rec perm_denied`, `busy`, `not_recording`, `bad_path` |
+| `app_icon(pkg, dest) -> Result<Icon>` | writes that app's launcher icon as a 128x128 PNG into the app's own files directory and returns `path`, `w`, `h`, `bytes`. One PNG per package is cached under `files/icons/`, bounded to 96 files and 4 MB; `dest` `""` takes the cached path itself. The reply is `ok <path> <w> <h> <bytes>`, read from the right because a path may contain spaces | `channel::app_icon no_package`, `no_icon`, `bad_payload` |
+| `apps_list() -> Result<Apps>` | every installed package in one call: `pkg`, `label`, `source_dir` (the APK path), `bytes`, `version_name`, `version_code`, `target_sdk`, `first_install_ms`, `system`. Rows land in `files/apps.txt` (one line each, escaped), the reply carries `n=<rows> total=<total> start=<from> next=<from+rows>`, so a list cut at 4096 rows or 4 MB continues with `apps_list_from(next)` while `next < total` | `channel::apps_list`, `channel::apps_list_from`, plus `QUERY_ALL_PACKAGES` for a program that calls them |
+| `app_apk(pkg, dest) -> Result<string>` | copies the installed app's own APK into the app's files directory (`apks/<pkg>.apk` when `dest` is `""`) and answers `ok <path> <bytes>`. The base APK only, no splits; past 512 MB it answers `too_big <bytes>` instead of filling the phone. This is what makes an extractor possible: a program cannot hand another app a path inside `/data/app` | `channel::app_apk no_package`, `no_file`, `too_big`, `bad_payload`, plus `QUERY_ALL_PACKAGES` |
 
 Cost of one call, measured. The client writes `chan_req.txt`, then polls `chan_resp.txt` every
 3 ms, looking once before its first sleep, and gives up when the caller's wait runs out (a wedged
@@ -199,7 +202,9 @@ declares only what they need, so an app that never sets an alarm ships without a
 | `fsvc_start` | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, and the `WorkService` component |
 | `net` | `ACCESS_NETWORK_STATE` |
 | `record_start` | `RECORD_AUDIO` |
-| `toast`, `battery`, `open_url`, `open_app`, `save_file`, `share_file`, `camera_capture` | nothing |
+| `apps_list` | `QUERY_ALL_PACKAGES` (Play restricts it to apps whose core purpose needs the whole list; a program that only draws launcher icons uses `app_icon` and gets the narrower `<queries>` intent instead) |
+| `app_apk` | `QUERY_ALL_PACKAGES`, for the same reason: without it the package manager answers `no_package` for an app that is installed and extractable |
+| `toast`, `battery`, `open_url`, `open_app`, `save_file`, `share_file`, `camera_capture`, `app_icon` | nothing (`app_icon` adds a `<queries>` intent, not a permission: the section below says why) |
 
 The scan is lexical and cannot see a raw `channel::call("alarm", ...)`; an app that does that must
 pass `--permission=` itself. A release APK is never debuggable and a debug APK always is, decided
@@ -319,6 +324,64 @@ Nothing in this table is a claim about a particular phone. A device row means th
 runs on a booted device; whether it has passed on his phone is in the run's own evidence, one PASS
 or FAIL line per assertion, and the script's header says what an emulator cannot prove (synthetic
 sensors, a test-pattern camera, a fixed mock location).
+
+### App icons: a PNG per package, and what is not proven
+
+`app_icon(pkg, dest)` answers a question the `androidapi` bridge cannot: the bridge carries numbers and
+strings, so an app that lists the installed packages can show their names and versions but not their
+icons. This writes the icon as a PNG file instead, which a program then points an image view at.
+
+Three decisions are worth knowing before relying on it:
+
+* **The size is 128x128.** An adaptive icon's artwork is 108dp with a 72dp visible safe zone, so 128 px
+  is at or above the safe zone at every density. `AppIcon.SIZE` is the one place it is set.
+* **The launcher's mask is not applied.** On API 26+ `PackageManager` returns an `AdaptiveIconDrawable`
+  for an app with an adaptive icon, and drawing that composites its background and foreground layers
+  with the platform's own inset - the same picture a launcher shows inside its mask. Which shape the
+  mask is (circle, squircle, teardrop) is the launcher's decision, not the icon's, so the PNG is a
+  square. `AppIcons.java` names no API-26-only class: a device below 26 loads the same file and draws
+  the plain bitmap icon the same way.
+* **The cache is the wrapper's, not the program's.** One PNG per package at `files/icons/<pkg>.png`,
+  reused until `PackageInfo.lastUpdateTime` moves (an app update replaces its icon), and pruned after
+  every write to 96 files and 4 MB, oldest first, never dropping the file just written. `dest` `""`
+  returns that path, so a list of sixty apps costs sixty rasterises once and sixty copies never.
+
+Package visibility is the part that looks like a bug when it is missing: on API 30+ an app sees only
+the packages it declares, and `PackageManager` answers the platform's default icon for one it cannot
+see - every app in the list then has the same icon. The build therefore declares
+`<queries><intent>` with `MAIN`/`LAUNCHER` for a program that calls `app_icon`
+(`CHANNEL_INTENTS` in `manifest-attrs.js`), which covers exactly the apps that have a launcher icon.
+`QUERY_ALL_PACKAGES` would be wider, and is a Play-policy restricted permission. A package with no
+launcher activity is therefore not visible, and `app_icon` answers `no_package` for it.
+
+### Listing what is installed: one call, not three per package
+
+`apps_list()` answers a whole-device question in one exchange. The path it replaces was the
+`androidapi` bridge, which is one round trip per value: a program that wants a package's name, its
+APK path and its size paid three exchanges per package, and a phone with 719 packages paid 2,157 of
+them before a list could be drawn - which is what "very slow even after the list loads" measured on a
+real phone. `svcAppsList` calls `PackageManager.getInstalledPackages(0)` once, takes the label from
+the application info already in hand, and the size from the APK file's own length.
+
+The rows go to `files/apps.txt` rather than the reply line, which is the shape contacts and the SMS
+inbox already use: a list does not belong in a one-line reply, and the reply stays small no matter how
+many packages the device has. The limits, stated plainly: 4096 rows and 4 MB per file, whichever comes
+first, and a page that hits either one is continued rather than abandoned. The reply carries
+`start` and `next`, so `apps_list_from(next)` fetches the following page while `next < total`, and the
+last page answers `next == total`. Each page is one scan of the package list, so a phone under the cap
+(the highest real count reported is 719 packages) pays exactly one scan, and a device past it pays one
+per page instead of being told to give up.
+
+`app_apk(pkg, dest)` is the other half of that chain: it copies the APK into the app's own directory
+so the program can share or save it. 512 MB is the cap, the base APK only, and the copy goes to a
+temporary name and is renamed, so a program polling the destination never reads half a file.
+
+Level of proof: the rules are driven on a JVM from the shipped source (`tests/app_icon_host.test.js`:
+package names, dest paths, cache freshness, PNG header, reply line, eviction order), a real Ruu program
+is built and reads the wrapper's reply against a stand-in (`tests/app_icon_channel.test.js`), and both
+manifest writers are read back to check the `<queries>` element. **Nothing here has run on a device**:
+whether a real icon rasterises, whether the cache serves it on the second call, and whether the
+platform honours the `<queries>` declaration are unproven until an APK is run on a phone.
 
 ### Permissions: four states, and why not three
 
@@ -810,6 +873,57 @@ one without touching the tree.
 for the strings the wrapper needs, and when a Java compiler and d8 are present it rebuilds and
 compares the bytes, failing with "the wrapper source and the shipped dex disagree" when they do
 not match. Run it after every Java edit.
+
+## The launch screen: one declaration, two configs
+
+Android has one launch screen and it is the system's. On API 31+ the platform paints
+`windowSplashScreenBackground` behind the app icon and hands the window over once the app has drawn;
+below 31 it paints the activity theme's `windowBackground`. Nothing holds either one up for longer,
+and `windowSplashScreenAnimationDuration` times an animated icon rather than delaying the handover, so
+Ruu does not expose a duration: a knob that looked like "splash for two seconds" and did nothing would
+be a lie in a config file.
+
+A project declares the colour, and optionally an image, once:
+
+```json
+"splash": { "color": "#101418", "icon": "art/launch.png" }
+```
+
+The build turns that into one style, `RuuSplash`, written in two configs: the default config carries
+the colour as `windowBackground`, and the API 31 config carries the same colour as both
+`windowBackground` and `windowSplashScreenBackground`, plus the image as
+`windowSplashScreenAnimatedIcon` when the project supplied one. With no image the platform draws the
+launcher icon itself, which is what "the system icon" means and needs no resource at all.
+
+The activity theme is the post-splash theme - the platform has no second one - so `android:theme`
+points at `@style/RuuSplash`, and the window background is the same colour on both sides of the
+handover. A splash that hands over to a different background is a flash, and a flash is worse than no
+splash.
+
+What it does not do: a designed first screen. A logo, a wordmark or any text is the program's own
+first screen, drawn by the program. A splash that draws something the app then has to draw again is
+two screens pretending to be one.
+
+What is verified, and where: a build of `examples/splash-demo`, read back with `aapt2 dump resources`
+(the platform's own resource reader, build-tools 35.0.0), prints the type, the entry, both configs and
+every item:
+
+```text
+type style id=02 entryCount=1
+  resource 0x7f020000 style/RuuSplash
+    () (style) size=1 parent=0x0103012a
+      0x01010054=#ff101418
+    (v31) (style) size=3 parent=0x0103012a
+      0x01010054=#ff101418
+      0x0101062c=#ff101418
+      0x0101062d=@mipmap/ruu_splash_icon
+```
+
+and `aapt2 dump xmltree --file AndroidManifest.xml` shows `android:theme=@0x7f020000` on
+`<application>`. The bundle carries the same entry list through `resources.pb`
+(`resourcePbEntries` maps it, `tests/splash_resources.test.js` holds both writers to the same ids and
+reads the style's two config values back out of the protobuf). What none of that proves is what a
+phone paints: the first frame and the handover need a device, and the device run is the repo lane's.
 
 ## App startup: what was measured, and what the number is worth
 

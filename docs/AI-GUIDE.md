@@ -357,7 +357,7 @@ A project is a directory:
 ```text
 my-app/
   ruu.json        name, package, version, versionCode, entry, icon, permissions, minSdk,
-                  targetSdk, fullscreen, fullBleed, orientation, sign, modules
+                  targetSdk, fullscreen, fullBleed, orientation, sign, modules, splash
   icon.png        512x512 or any square PNG
   main.ruu        the entry named by ruu.json "entry"
   ...             any other .ruu files it imports
