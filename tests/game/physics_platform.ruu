@@ -6,7 +6,7 @@
 // diagonal run into a corner slides along both faces and prints where it ends up.
 // Measured on the release tree (v1.0.1, a3e278b): 8 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
 // interpreter, js, llvm and wasm. On the physics lane (a3e278b plus the raycast and character work):
-// 27 PASS, 0 FAIL, FAILS 0, identical output on all four, sha b333d7b616996889.
+// 29 PASS, 0 FAIL, FAILS 0; the sha changes with the joint cases added.
 import fmath;
 import physics;
 
@@ -829,6 +829,49 @@ fn main() {
     ") and needs the assist for one above it: no step x " + to_string(t0x) + " step 24 x " + to_string(t24x) + " y " + to_string(t24y));
   if !(sx2 > 600.0 && near(sy2, 430.86, 0.1) && near(t0x, 202.9999, 0.01) &&
       t24x > 600.0 && near(t24y, 418.82, 0.1)) { fails += 1; }
+
+  // (ab) A revolute joint created at an anchor that is not the obvious pin. Both bodies' local anchors
+  // come from the same world point, so the constraint starts satisfied and the bar stays exactly where
+  // it was spawned: the distance from the post's centre to the bar's centre is 54 units whatever anchor
+  // is used. That is why this case cannot, on its own, tell a solver that corrects position from one
+  // that only cancels relative velocity - it prints the same 54 either way. It is here because the
+  // anchor offset was the first thing tried as a red and it did not move, and the reason has to be in
+  // the record rather than in someone's memory.
+  var qwo = physics::new(0.0, 0.0);
+  physics::set_iterations(&mut qwo, 10, 4);
+  let qpost_o = physics::add_static_box(&mut qwo, 96.0, 96.0, 16.0, 16.0);
+  let qbar_o = physics::add_box(&mut qwo, 96.0, 150.0, 14.0, 108.0, 1.0);
+  physics::add_revolute_joint(&mut qwo, qpost_o, qbar_o, 96.0, 120.0);
+  var qof: int64 = 0;
+  while qof < 60 { physics::step(&mut qwo, 1.0 / 60.0); qof += 1; }
+  let qodx = physics::x(&qwo, qbar_o) - physics::x(&qwo, qpost_o);
+  let qody = physics::y(&qwo, qbar_o) - physics::y(&qwo, qpost_o);
+  let qodist = fmath::sqrt(qodx * qodx + qody * qody);
+  print((if fmath::abs(qodist - 54.0) < 0.5 { "PASS " } else { "FAIL " }) +
+    "a joint at an offset anchor leaves the bar where it was spawned: anchor (96,120) post-bar distance " +
+    to_string(qodist) + " after 60 frames (54 units is the spawn configuration, whatever the anchor)");
+  if !(fmath::abs(qodist - 54.0) < 0.5) { fails += 1; }
+
+  // (ac) The one that discriminates: the joint is created at the right anchor, then the bar is
+  // teleported 40 units down with set_position, and the solver is asked to put it back. A solver that
+  // only cancels relative velocity leaves the bar 40 units low forever, because the constraint it
+  // maintains was already satisfied when the two anchors were coincident. A solver that corrects
+  // relative position at each step pulls the bar back onto the constraint.
+  var qwj = physics::new(0.0, 0.0);
+  physics::set_iterations(&mut qwj, 10, 4);
+  let qpost_j = physics::add_static_box(&mut qwj, 96.0, 96.0, 16.0, 16.0);
+  let qbar_j = physics::add_box(&mut qwj, 96.0, 150.0, 14.0, 108.0, 1.0);
+  physics::add_revolute_joint(&mut qwj, qpost_j, qbar_j, 96.0, 96.0);
+  physics::set_position(&mut qwj, qbar_j, 96.0, 190.0);
+  var qjf: int64 = 0;
+  while qjf < 60 { physics::step(&mut qwj, 1.0 / 60.0); qjf += 1; }
+  let qjdx = physics::x(&qwj, qbar_j) - physics::x(&qwj, qpost_j);
+  let qjdy = physics::y(&qwj, qbar_j) - physics::y(&qwj, qpost_j);
+  let qjdist = fmath::sqrt(qjdx * qjdx + qjdy * qjdy);
+  print((if fmath::abs(qjdist - 54.0) < 0.5 { "PASS " } else { "FAIL " }) +
+    "a revolute joint pulls a teleported bar back onto its constraint: 40 units below, distance " +
+    to_string(qjdist) + " after 60 frames (54 units is the constraint)");
+  if !(fmath::abs(qjdist - 54.0) < 0.5) { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
