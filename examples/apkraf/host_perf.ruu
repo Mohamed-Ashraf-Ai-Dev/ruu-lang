@@ -70,10 +70,15 @@ fn main() {
   let t1 = time::now_millis();
   app::draw(&mut a, &mut c);
   let t2 = time::now_millis();
-  app::select_one(&mut a, 3);
+  // By view row, not by entry: at this size entry 3 sorts far down the list, and a row that is not
+  // built takes the full-frame fallback, so selecting it measured the fallback and was quoted as
+  // the app's cost. The path line below says which one the number came from.
+  let ei3 = app::view_entry(&a, 3);
+  let ei4 = app::view_entry(&a, 4);
+  app::select_one(&mut a, ei3);
   app::draw(&mut a, &mut c);
   let t3 = time::now_millis();
-  app::select_one(&mut a, 4);
+  app::select_one(&mut a, ei4);
   app::draw(&mut a, &mut c);
   let t4 = time::now_millis();
   // one row of scrolling, the way a drag or a fling moves it
@@ -88,6 +93,7 @@ fn main() {
   print("unchanged-draw-ms|" + to_string(t2 - t1));
   print("select-draw-ms|" + to_string(t3 - t2));
   print("select2-draw-ms|" + to_string(t4 - t3));
+  print("paths|targeted=" + to_string(app::targeted_draws(&a)) + "|full=" + to_string(app::full_draws(&a)));
   print("scroll-row-draw-ms|" + to_string(t6 - t5));
   print("max-offset|" + to_string(maxoff));
   print("window|" + to_string(a.win_first) + ".." + to_string(a.win_last));
