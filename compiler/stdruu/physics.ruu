@@ -569,6 +569,21 @@ fn update_aabb(w: &mut World, id: int64, margin: float64) {
 
 pub fn x(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].x; }
 pub fn y(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].y; }
+
+// The body's axis-aligned bounds as [min_x, min_y, max_x, max_y], from the box cached on the body -
+// so this works for a circle, a rotated box and a tile rectangle alike, and costs four reads. A game
+// that drew a level from a grid needs this to know how big the thing it named came out; before this
+// there was no way to ask, and the caller had to keep its own copy of the numbers it passed in.
+pub fn bounds(w: &World, id: int64) -> Vec<float64> {
+  var out: Vec<float64> = Vec::new();
+  if !valid(w, id) { return out; }
+  let b = &w.bodies[id as uint64];
+  out.push(b.min_x);
+  out.push(b.min_y);
+  out.push(b.max_x);
+  out.push(b.max_y);
+  return out;
+}
 pub fn angle(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].angle; }
 pub fn vx(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].vx; }
 pub fn vy(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].vy; }
@@ -3646,16 +3661,24 @@ fn has_id(v: &Vec<int64>, id: int64) -> bool {
 // empty. Tiles are `tile` units square, the grid's top-left cell's top-left corner is (x0, y0), and
 // y grows downward like everything else here, so row 0 is the top.
 //
-// Adjacent solid cells in a row become one box, not one box each: a 40-wide floor row is a single
-// body, which is the difference between a room of 920 bodies and a room of a few dozen. The run is
-// one full-extents box, so its centre is the middle of the run and its width is the run length times
-// the tile size. Ids come back in row-major order, one per run, so a game can name the ones it cares
-// about (a door, a one-way platform) by the row it drew them in.
+// Solid cells are merged into rectangles, not into one box each and not into one box per row: a run
+// that is identical to the run directly above it extends that box downward, so a wall one tile thick
+// and twenty rows tall is one body and a filled 40 x 23 room is one body. Merging only along rows
+// makes a room's four walls cost one body per tile, which is the cost this is here to remove.
+//
+// Each rectangle is one full-extents box, so its centre is the middle of the rectangle and its size
+// is the rectangle's size times the tile size. Ids come back in row-major order, one per rectangle -
+// a rectangle is created at the top row it covers and within a row in column order - so a game can
+// name the ones it cares about (a door, a one-way platform) by the row it drew them in.
 pub fn add_tiles(w: &mut World, cells: &Vec<int32>, cols: int64, tile: float64, x0: float64, y0: float64) -> Vec<int64> {
   var out: Vec<int64> = Vec::new();
   if cols <= 0 || !fin(tile) || !(tile > 0.0) || !fin(x0) || !fin(y0) { return out; }
   let n = cells.len() as int64;
   let rows = n / cols;
+  var rc: Vec<int64> = Vec::new();
+  var re: Vec<int64> = Vec::new();
+  var rt: Vec<int64> = Vec::new();
+  var rb: Vec<int64> = Vec::new();
   var r: int64 = 0;
   while r < rows {
     var c: int64 = 0;
@@ -3663,17 +3686,36 @@ pub fn add_tiles(w: &mut World, cells: &Vec<int32>, cols: int64, tile: float64, 
       if cells[(r * cols + c) as uint64] != 0 {
         var e = c + 1;
         while e < cols && cells[(r * cols + e) as uint64] != 0 { e += 1; }
-        let run_w = (e - c) as float64 * tile;
-        let cx = x0 + (c as float64) * tile + run_w * 0.5;
-        let cy = y0 + (r as float64) * tile + tile * 0.5;
-        let id = add_static_box(w, cx, cy, run_w, tile);
-        if id >= 0 { out.push(id); }
+        var hit: int64 = -1;
+        var i: uint64 = 0;
+        while i < rc.len() {
+          if rc[i] == c && re[i] == e && rb[i] == r { hit = i as int64; }
+          i += 1;
+        }
+        if hit >= 0 {
+          rb[hit as uint64] = r + 1;
+        } else {
+          rc.push(c);
+          re.push(e);
+          rt.push(r);
+          rb.push(r + 1);
+        }
         c = e;
       } else {
         c += 1;
       }
     }
     r += 1;
+  }
+  var k: uint64 = 0;
+  while k < rc.len() {
+    let bw = (re[k] - rc[k]) as float64 * tile;
+    let bh = (rb[k] - rt[k]) as float64 * tile;
+    let cx = x0 + (rc[k] as float64) * tile + bw * 0.5;
+    let cy = y0 + (rt[k] as float64) * tile + bh * 0.5;
+    let id = add_static_box(w, cx, cy, bw, bh);
+    if id >= 0 { out.push(id); }
+    k += 1;
   }
   return out;
 }
