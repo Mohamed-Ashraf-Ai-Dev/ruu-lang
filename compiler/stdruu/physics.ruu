@@ -45,7 +45,11 @@ import glmath;
 
 const MAXV: float64 = 10000.0;
 const MAXP: float64 = 10000000.0;
-const SLOP: float64 = 0.005;
+// The penetration a resting contact keeps. The positional pass corrects only what is deeper than this
+// (see the `sep_now + SLOP` bias below), so a body at rest sits SLOP inside the surface on purpose:
+// driving penetration to exactly zero makes the solver jitter. Public so a test can assert against
+// the constant instead of a literal 0.005 that reads as a tolerance someone tuned until it passed.
+pub const SLOP: float64 = 0.005;
 const BETA: float64 = 0.2;
 const MAX_CORRECTION: float64 = 0.2;
 const MAX_POLY: int64 = 8;
@@ -2258,12 +2262,6 @@ pub fn step(w: &mut World, dt: float64) -> bool {
     }
     i += 1;
   }
-  // Hysteresis, so the count cannot flip on one ulp of speed. A world keeps the count it used last
-  // step unless the ratio clears a band edge by a margin: it goes up to 2 above 1.05 extents per
-  // step and back to 1 below 0.95, and up to 4 above 3.15 and back to 2 below 2.85. Inside a band
-  // the count does not move at all, so two runs whose speeds differ in the last place stay on the
-  // same count. The band costs at most 5% of the speed at which substeps start, and the substeps
-  // only exist for tunnelling, which the swept contact already covers down to 0.1 thick walls.
   // Hysteresis, so the count cannot flip on one ulp of speed. A world keeps the count it used last
   // step unless the ratio clears a band edge by a margin: it goes up to 2 above 1.05 extents per
   // step and back to 1 below 0.95, and up to 4 above 3.15 and back to 2 below 2.85. Inside a band
