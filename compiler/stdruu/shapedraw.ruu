@@ -3,6 +3,19 @@
 // every backend); this module adds the CPU glyph fill, which needs gfx and paths and so only builds
 // where those do (the llvm targets). draw_rtl, draw_ltr, draw_paragraph_ltr and draw_paragraph_rtl
 // lived in shape.ruu before the split; the code and the ink are unchanged.
+//
+// A glyph's ink is a mask, and it is the same mask every frame. The analytic fill is 4x supersampled
+// edge work per glyph - about 900 subscanlines for one 15px glyph - and a kit list of 80 visible runs
+// is some 800 glyphs of it per frame, which is where most of a text frame went. So each glyph is
+// rasterised once into a coverage mask (paths::coverage_nonzero, the same scan that plots, with its
+// plot calls redirected) and replayed through gfx::plot after that. The replay passes the same cover
+// values to the same blend, and cover 255 through gfx::plot lands the same pixels as fill_span for an
+// opaque colour, so the ink is unchanged rather than approximately unchanged.
+//
+// The key is (glyph, size, colour alpha is always 255 here, and the fractional part of the pen
+// position): coverage depends on where the glyph sits inside its pixel, never on which pixel it is
+// over, so a scrolled row and a re-laid-out row at a new integer position both hit. A non-opaque
+// colour keeps the direct fill, because fill_span takes a different route for it than plot does.
 import ttf;
 import ttfpath;
 import paths;
@@ -19,9 +32,212 @@ fn translate(p: &mut paths::Path, dx: int64, dy: int64) {
   }
 }
 
+fn pmod(v: int64, m: int64) -> int64 {
+  let r = v % m;
+  if r < 0 { return r + m; }
+  return r;
+}
+
+// floor(v / 256) * 256, so a path can be shifted onto a whole pixel without moving its phase.
+fn floor256(v: int64) -> int64 {
+  if v >= 0 { return (v / 256) * 256; }
+  return (0 - ((0 - v + 255) / 256)) * 256;
+}
+
+fn floor256_div(v: int64) -> int64 {
+  if v >= 0 { return v / 256; }
+  return 0 - ((0 - v + 255) / 256);
+}
+
+// ---- glyph masks ----
+
+// cov is row-major w x h, cover per pixel. sx/sy are the whole-pixel shift the mask was baked with,
+// so the canvas pixel of cell (0, 0) is (bx - sx) / 256 for a pen at bx.
+struct Mask {
+  pub key: int64,
+  pub sx: int64,
+  pub sy: int64,
+  pub w: int64,
+  pub h: int64,
+  cov: Vec<int64>,
+  next: int64,
+}
+
+var masks: Vec<Mask> = Vec::new();
+var mask_heads: Vec<int64> = Vec::new();
+var mask_buckets: int64 = 0;
+var mask_cells: int64 = 0;
+var mask_hits: int64 = 0;
+var mask_lookups: int64 = 0;
+var mask_bakes: int64 = 0;
+// ~16 MB of cells. Past it a new glyph fills directly instead of joining the cache: a cap with no
+// eviction is honest about its memory, and the visible set is what it holds anyway.
+var mask_cap_cells: int64 = 2000000;
+
+fn bucket_of(key: int64) -> int64 {
+  if mask_buckets == 0 { return 0; }
+  return (key / 4096) % mask_buckets;
+}
+
+fn mask_find(key: int64) -> int64 {
+  if mask_buckets == 0 { return 0 - 1; }
+  var i = mask_heads[bucket_of(key) as uint64];
+  while i >= 0 {
+    if masks[i as uint64].key == key { return i; }
+    i = masks[i as uint64].next;
+  }
+  return 0 - 1;
+}
+
+fn mask_key(gid: int64, px: int64, phx: int64, phy: int64) -> int64 {
+  return ((gid * 4096 + px) * 256 + phx) * 256 + phy;
+}
+
+fn mask_insert(m: Mask) {
+  if mask_buckets == 0 {
+    var b: int64 = 0;
+    while b < 4096 { mask_heads.push(0 - 1); b += 1; }
+    mask_buckets = 4096;
+  }
+  let idx = masks.len() as int64;
+  var mm = m;
+  mm.next = mask_heads[bucket_of(mm.key) as uint64];
+  mask_heads[bucket_of(mm.key) as uint64] = idx;
+  mask_cells = mask_cells + mm.w * mm.h;
+  masks.push(mm);
+}
+
+// Rasterise one glyph into a mask placed at whole pixel (margin, margin) plus the pen's fractional
+// part, and record the shift that was used so a replay can put it back anywhere.
+fn mask_bake(f: &ttf::Font, gid: int64, px: int64, phx: int64, phy: int64, key: int64, p: &paths::Path) -> Mask {
+  let n = p.xs.len();
+  var x0 = p.xs[0]; var x1 = p.xs[0]; var y0 = p.ys[0]; var y1 = p.ys[0];
+  var i: uint64 = 1;
+  while i < n {
+    if p.xs[i] < x0 { x0 = p.xs[i]; }
+    if p.xs[i] > x1 { x1 = p.xs[i]; }
+    if p.ys[i] < y0 { y0 = p.ys[i]; }
+    if p.ys[i] > y1 { y1 = p.ys[i]; }
+    i += 1;
+  }
+  let margin: int64 = 2;
+  let sx = margin * 256 - floor256(x0);
+  let sy = margin * 256 - floor256(y0);
+  // wide enough for the glyph plus the margin plus the one pixel the scan reaches either side
+  let w = floor256_div(x1 - x0) + 2 * margin + 4;
+  let h = floor256_div(y1 - y0) + 2 * margin + 4;
+  var q = paths::new();
+  // copy the outline so the caller's path is untouched
+  var k: uint64 = 0;
+  while k < p.start.len() { q.start.push(p.start[k]); q.closed.push(p.closed[k]); k += 1; }
+  k = 0;
+  while k < n {
+    q.xs.push(p.xs[k] + sx + phx);
+    q.ys.push(p.ys[k] + sy + phy);
+    k += 1;
+  }
+  var m = Mask { key: key, sx: sx, sy: sy, w: w, h: h, cov: Vec::new(), next: 0 - 1 };
+  var c2: int64 = 0;
+  while c2 < w * h { m.cov.push(0); c2 += 1; }
+  paths::coverage_nonzero(&q, &mut m.cov, w, h);
+  return m;
+}
+
+// Replays mask idx through gfx::plot. Indexed, not borrowed: a borrow of a module-level Vec is only
+// allowed in a leaf function, and this one draws.
+fn mask_replay(c: &mut gfx::Canvas, idx: int64, x_fp: int64, y_base_fp: int64, color: uint32) {
+  let mw = masks[idx as uint64].w;
+  let mh = masks[idx as uint64].h;
+  // The mask was baked at the pen's fractional phase, so the whole-pixel offset is what is left
+  // after the phase and the bake shift are taken out: real = canonical + (bx - sx), an exact
+  // multiple of 256 because the phase is on both sides.
+  let ox = floor256_div(x_fp - pmod(x_fp, 256) - masks[idx as uint64].sx);
+  let oy = floor256_div(y_base_fp - pmod(y_base_fp, 256) - masks[idx as uint64].sy);
+  var j: int64 = 0;
+  while j < mh {
+    var i: int64 = 0;
+    while i < mw {
+      let cov = masks[idx as uint64].cov[(j * mw + i) as uint64];
+      if cov > 0 { gfx::plot(c, (ox + i) as int32, (oy + j) as int32, color, cov as uint32); }
+      i += 1;
+    }
+    j += 1;
+  }
+}
+
+pub fn mask_dump(i: int64) -> string {
+  if i < 0 || i >= masks.len() as int64 { return "none"; }
+  let mw = masks[i as uint64].w;
+  let mh = masks[i as uint64].h;
+  var fx: int64 = 0 - 1; var fy: int64 = 0 - 1; var lx: int64 = 0 - 1; var ly: int64 = 0 - 1;
+  var j: int64 = 0;
+  while j < mh {
+    var k: int64 = 0;
+    while k < mw {
+      if masks[i as uint64].cov[(j * mw + k) as uint64] > 0 {
+        if fx < 0 || k < fx { fx = k; }
+        if lx < 0 || k > lx { lx = k; }
+        if fy < 0 || j < fy { fy = j; }
+        if ly < 0 || j > ly { ly = j; }
+      }
+      k += 1;
+    }
+    j += 1;
+  }
+  return "mask " + to_string(i) + " key=" + to_string(masks[i as uint64].key) + " sx=" + to_string(masks[i as uint64].sx) + " sy=" + to_string(masks[i as uint64].sy) + " wh=" + to_string(mw) + "x" + to_string(mh) + " ink_x=" + to_string(fx) + ".." + to_string(lx) + " ink_y=" + to_string(fy) + ".." + to_string(ly);
+}
+
+pub fn set_mask_cap(cells: int64) { mask_cap_cells = cells; }
+
+pub fn mask_print(i: int64) {
+  if i < 0 || i >= masks.len() as int64 { print("no mask"); return; }
+  let mw = masks[i as uint64].w;
+  let mh = masks[i as uint64].h;
+  print("mask " + to_string(i) + " " + to_string(mw) + "x" + to_string(mh) + " sx=" + to_string(masks[i as uint64].sx) + " sy=" + to_string(masks[i as uint64].sy));
+  var j: int64 = 0;
+  while j < mh {
+    var line = "";
+    var k: int64 = 0;
+    while k < mw {
+      let v = masks[i as uint64].cov[(j * mw + k) as uint64];
+      var ch = ".";
+      if v > 0 { ch = "a"; }
+      if v >= 26 { ch = "b"; }
+      if v >= 51 { ch = "c"; }
+      if v >= 77 { ch = "d"; }
+      if v >= 102 { ch = "e"; }
+      if v >= 128 { ch = "f"; }
+      if v >= 153 { ch = "g"; }
+      if v >= 179 { ch = "h"; }
+      if v >= 204 { ch = "i"; }
+      if v >= 230 { ch = "j"; }
+      line = line + ch;
+      k += 1;
+    }
+    print(line);
+    j += 1;
+  }
+}
+
+pub fn mask_stats() -> string {
+  return "glyph_masks=" + to_string(masks.len()) + " cells=" + to_string(mask_cells) + " lookups=" + to_string(mask_lookups) + " hits=" + to_string(mask_hits) + " bakes=" + to_string(mask_bakes);
+}
+
 fn draw_gid_at(c: &mut gfx::Canvas, f: &ttf::Font, gid: int64, x_fp: int64, y_base_fp: int64, px: int64, color: uint32) {
+  let opaque = gfx::alpha(color) == 255;
+  if opaque {
+    let phx = pmod(x_fp, 256);
+    let phy = pmod(y_base_fp, 256);
+    let key = mask_key(gid, px, phx, phy);
+    mask_lookups = mask_lookups + 1;
+    let hit = mask_find(key);
+    if hit >= 0 {
+      mask_hits = mask_hits + 1;
+      mask_replay(c, hit, x_fp, y_base_fp, color);
+      return;
+    }
+  }
   var p = ttfpath::glyph_path(f, gid, px);
-  translate(&mut p, x_fp, y_base_fp);
   if gid == 0 && p.xs.len() == 0 {
     // Synthesized .notdef: the subset's glyph 0 can be empty, and an unmapped codepoint must
     // draw a visible placeholder, never nothing. A hollow box the width of the advance.
@@ -37,6 +253,18 @@ fn draw_gid_at(c: &mut gfx::Canvas, f: &ttf::Font, gid: int64, x_fp: int64, y_ba
     }
     return;
   }
+  if p.xs.len() == 0 { return; }
+  if opaque && mask_cells < mask_cap_cells {
+    let phx = pmod(x_fp, 256);
+    let phy = pmod(y_base_fp, 256);
+    let key = mask_key(gid, px, phx, phy);
+    let m = mask_bake(f, gid, px, phx, phy, key, &p);
+    mask_bakes = mask_bakes + 1;
+    mask_insert(m);
+    let hit = mask_find(key);
+    if hit >= 0 { mask_replay(c, hit, x_fp, y_base_fp, color); return; }
+  }
+  translate(&mut p, x_fp, y_base_fp);
   paths::fill_nonzero(c, &p, color);
 }
 
