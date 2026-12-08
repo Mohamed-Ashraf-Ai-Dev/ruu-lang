@@ -38,6 +38,8 @@ struct Play {
   pub chain_tip: int64,
   pub arm_post: int64,
   pub arm: int64,
+  pub door_post: int64,
+  pub door: int64,
   pub stack_bottom: int64,
   pub stack_top: int64,
   pub t: float64,
@@ -78,6 +80,16 @@ fn build() -> Play {
   let arm = physics::add_box(&mut w, 700.0, 150.0, 14.0, 108.0, 1.0);
   physics::add_revolute_joint(&mut w, post, arm, 700.0, 96.0);
 
+  // a motorised door: a static post and a 14 x 100 bar driven by a joint motor and stopped at 90
+  // degrees by a joint limit. It hangs in the air at x 250, above everything the hero can reach, so a
+  // door whose limit is removed and keeps spinning cannot change the ground any other assertion walks
+  // on. This is the demo's proof that a game can set a rate and a bound and get both.
+  let door_post = physics::add_static_box(&mut w, 250.0, 60.0, 16.0, 16.0);
+  let door = physics::add_box(&mut w, 250.0, 110.0, 14.0, 100.0, 1.0);
+  let door_joint = physics::add_revolute_joint(&mut w, door_post, door, 250.0, 60.0);
+  physics::set_joint_motor(&mut w, door_joint, 1.2, 5000.0);
+  physics::set_joint_limits(&mut w, door_joint, 0.0, 1.5707963);
+
   // a four-link chain hanging on the right
   let hook = physics::add_static_circle(&mut w, 620.0, 70.0, 8.0);
   var prev = hook;
@@ -110,7 +122,7 @@ fn build() -> Play {
     stack_top = bx;
     row += 1;
   }
-  return Play { world: w, floor_id: floor_id, lift: lift, crate: crate, chain_hook: hook, chain_tip: prev, arm_post: post, arm: arm, stack_bottom: stack_bottom, stack_top: stack_top, t: 0.0, drops: 0 };
+  return Play { world: w, floor_id: floor_id, lift: lift, crate: crate, chain_hook: hook, chain_tip: prev, arm_post: post, arm: arm, door_post: door_post, door: door, stack_bottom: stack_bottom, stack_top: stack_top, t: 0.0, drops: 0 };
 }
 
 // The lift and the crate are drawn in their own colours so a test can find them on the canvas by
@@ -380,6 +392,12 @@ fn main() {
       gl2d::line(&mut r, ch.x, ch.y, ch.x + ch.nx * 18.0, ch.y + ch.ny * 18.0, 1.0, 1.0, 0.6, 0.2, 1.0);
       pick_text = "  pick " + to_string(ch.body) + " @ " + to_string(ch.fraction);
     }
+    // the door's markers, drawn after the pick ray and the hit cross so neither can paint over a marker
+    // the test is measuring: a 6 x 6 black square at its post and a 6 x 6 yellow-green square at the
+    // bar's centre. Both colours are used nowhere else here and the test counts their pixels first.
+    gl2d::rect(&mut r, physics::x(&g.world, g.door_post) - 3.0, physics::y(&g.world, g.door_post) - 3.0, 6.0, 6.0, 0.0, 0.0, 0.0, 1.0);
+    gl2d::rect(&mut r, physics::x(&g.world, g.door) - 3.0, physics::y(&g.world, g.door) - 3.0, 6.0, 6.0, 0.9, 1.0, 0.0, 1.0);
+
     let hud = "bodies " + to_string(n) + "  pairs " + to_string(np) + "  contacts " + to_string(physics::contact_points(&g.world)) + "  awake " + to_string(physics::awake_bodies(&g.world)) + "  dropped " + to_string(g.drops) + pick_text;
     gl2d::text(&mut r, hud, 12.0, 12.0, 12.0, "#dfe6ff");
     gl2d::text(&mut r, "arrows or A/D to move, space to jump, click to drop a body, pointer to pick", 12.0, H - 26.0, 11.0, "#8fa0c8");
