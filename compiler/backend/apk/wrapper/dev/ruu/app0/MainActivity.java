@@ -507,7 +507,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     + "torch immersive media jobsvc biometric "
     + "work_enqueue work_periodic work_cancel work_list reflect "
     + "camera_open camera_seq camera_grab camera_still camera_close "
-    + "loc video tts contacts sms biokey shortcut widget app_icon apps_list app_apk";
+    + "loc video tts contacts sms biokey shortcut widget app_icon app_icon_rgba apps_list app_apk";
 
   // The sha256 of the APK this process is running from, computed once from the installed file. It is
   // the one identity a device run cannot get wrong: the script reads the same number off the
@@ -1887,6 +1887,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       svcAppIcon(id, rest);
       return;
     }
+    if (svc.equals("app_icon_rgba")) {
+      // "<pkg>|<dest>": the same icon as app_icon, written as raw RGBA8 pixels instead of a PNG, and
+      // answering "ok <path> <w> <h> <bytes>". The Android surface can plot a pixel and cannot decode
+      // a PNG, so this is the shape a program can actually draw with.
+      svcAppIconRgba(id, rest);
+      return;
+    }
     if (svc.equals("apps_list")) {
       // "": every installed package, one line each in files/apps.txt, and a reply carrying the counts.
       svcAppsList(id, rest);
@@ -2242,6 +2249,31 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       catch (Throwable t) { out = id + " error " + reason(t); }
       atomicWrite("chan_resp.txt", out);
     }, "ruu-icon").start();
+  }
+
+  private void svcAppIconRgba(final String id, String rest) {
+    final String[] f = rest.split("\\|", 2);
+    final String pkg = f[0].trim();
+    final String destRaw = f.length > 1 ? f[1].trim() : "";
+    if (!AppIcon.packageOk(pkg)) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+    final String destRel = destRaw.length() == 0 ? AppIcon.cachePath(pkg) + ".rgba" : AppIcon.destPath(destRaw);
+    if (destRel == null) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+    new Thread(() -> {
+      String out;
+      try { out = id + " " + iconRgbaReply(pkg, destRel); }
+      catch (Throwable t) { out = id + " error " + reason(t); }
+      atomicWrite("chan_resp.txt", out);
+    }, "ruu-icon-rgba").start();
+  }
+
+  // No cache for the pixels: a PNG on disk is worth keeping and a raw buffer is not, and the drawable
+  // has to be read anyway to know the size. One render, one file, the numbers back to the caller.
+  private String iconRgbaReply(String pkg, String destRel) {
+    File out = appFile(destRel);
+    int[] wh = new int[2];
+    String why = AppIcons.writeRgba(getPackageManager(), pkg, out, wh);
+    if (why != null) { evt("icon", pkg + " " + why); return "error " + why; }
+    return AppIcon.reply(destRel, wh[0], wh[1], out.length());
   }
 
   private String iconReply(String pkg, String destRel) {

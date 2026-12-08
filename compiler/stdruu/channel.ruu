@@ -750,6 +750,38 @@ pub fn app_icon(pkg: string, dest: string) -> Result<Icon> {
   }
 }
 
+// The same icon as raw pixels: RGBA8, one byte per channel, row-major, top-down, no padding, so the
+// file is exactly w*h*4 bytes at Icon.path. This is the shape a program can draw: the Android surface
+// has plot, fill_rect, circles, lines and a glyph blit, and no PNG decode, so app_icon's PNG is for
+// caching and for anything that wants a file, and this is for putting the icon on the screen.
+// Same drawable path, same no-fallback rule, same named errors (no_package, no_icon, no_file).
+pub fn app_icon_rgba(pkg: string, dest: string) -> Result<Icon> {
+  if string::char_len(pkg) == 0 { return core::err("channel::bad_arg", "the package name must not be empty"); }
+  if string::contains(pkg, "|") || string::contains(dest, "|") {
+    return core::err("channel::bad_arg", "the package name and the dest must not contain '|'");
+  }
+  match call("app_icon_rgba", pkg + "|" + dest, 20000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      // "ok <path> <w> <h> <bytes>": the three numbers are last, and a path may contain spaces, so
+      // the path is everything before them rather than f[0].
+      let f = string::split(t, " ");
+      if f.len() < 4 { return core::err("channel::protocol", "unexpected app_icon_rgba reply: " + t); }
+      let n = f.len();
+      var w: int64 = 0;
+      var h: int64 = 0;
+      var bytes: int64 = 0;
+      match string::parse_int(f[n - 3]) { Ok(v) => { w = v; } Err(e) => { return core::err("channel::protocol", "unexpected app_icon_rgba reply: " + t); } }
+      match string::parse_int(f[n - 2]) { Ok(v) => { h = v; } Err(e) => { return core::err("channel::protocol", "unexpected app_icon_rgba reply: " + t); } }
+      match string::parse_int(f[n - 1]) { Ok(v) => { bytes = v; } Err(e) => { return core::err("channel::protocol", "unexpected app_icon_rgba reply: " + t); } }
+      var path = "";
+      var i: uint64 = 0;
+      while i < n - 3 { if i > 0 { path = path + " "; } path = path + f[i]; i += 1; }
+      return core::ok(Icon { path: path, w: w, h: h, bytes: bytes });
+    }
+  }
+}
+
 // Starts recording audio (AAC in an .m4a at path), stopping by itself after max_ms.
 // RECORD_AUDIO is a runtime permission: without it this is Err("channel::rec", "perm_denied"), and
 // the app asks for it with perm_request("mic") - perm_granted("mic") says whether it is there.
