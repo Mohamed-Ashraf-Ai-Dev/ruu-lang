@@ -152,6 +152,37 @@ function bench(backend, n, steps) {
   return { out: r.stdout, err: r.stderr, status: r.status, ms };
 }
 
+// The demo consumes the query in two places, and the headless mode is where that is measurable: the
+// jump is gated by a downward ground probe rather than by asking whether two bodies touch, and one
+// frame pokes the stack through a pick ray. Measured on v1.0.1 + the raycast commit, 300 frames:
+//   frame 0    ground -1 fraction 2.0                     (the player is falling, nothing under it)
+//   frame 120  ground 0 fraction 0.9910977567852781       (resting on the floor)
+//   poke body 13 point 300.0,366.0108214328959 normal 0.00003674843164645633,-0.9999999993247763
+//              fraction 0.033005410716447955 vy 899.9999993922987
+//   final bodies 20 dropped 6 peak_contacts 16 sleeping 10 nonfinite 0
+// The probe's fraction is just under 1.0 because the segment is 17.15 long and the resting gap is
+// 17.005; the poke's normal is the top face of the stack's top box, which is why it is -1 in y.
+// Scope: the interpreter and js only. This file imports gl, so wasm builds but its node host has no
+// gl_canvas and the run dies before main, and llvm refuses the extern JS functions outright - both
+// measured here, and neither is caused by the query. The four-backend claim lives in
+// physics_raycast.ruu, which imports nothing.
+test('physics_play.ruu: the ground probe and the pick ray drive the headless demo (interpreter and js)', { timeout: LONG }, () => {
+  const args = ['--cap=args', '--', '--headless', '300'];
+  const want = spawnSync(process.execPath, [RUU, 'run', join(ROOT, 'examples', 'game', 'physics_play.ruu'), ...args], { encoding: 'utf8', cwd: ROOT, timeout: LONG });
+  assert.equal(want.status, 0, want.stderr);
+  assert.match(want.stdout, /^frame 0 bodies 15 contacts 2 awake 10 player 364\.0,410\.25 ground -1 fraction 2\.0$/m, want.stdout);
+  assert.match(want.stdout, /^frame 120 bodies 17 contacts 12 awake 7 player [0-9.]+,439\.0026734711325 ground 0 fraction 0\.9910977567852781$/m, want.stdout);
+  assert.match(want.stdout, /^poke body 13 point 300\.0,366\.0108214328959 normal [0-9.e-]+,-0\.9999999993247763 fraction 0\.033005410716447955 vy 899\.9999993922987$/m, want.stdout);
+  assert.match(want.stdout, /^final bodies 20 dropped 6 peak_contacts 16 sleeping 10 nonfinite 0$/m, want.stdout);
+
+  const out = join(dir, 'play-headless');
+  const b = spawnSync(process.execPath, [RUU, 'build', '--backend=js', '--cap=args', `--out=${out}`, join(ROOT, 'examples', 'game', 'physics_play.ruu')], { encoding: 'utf8', cwd: ROOT, timeout: LONG });
+  assert.equal(b.status, 0, b.stderr);
+  const got = spawnSync(process.execPath, [join(out, 'program.mjs'), '--headless', '300'], { encoding: 'utf8', cwd: ROOT, timeout: LONG });
+  assert.equal(got.status, 0, got.stderr);
+  assert.equal(got.stdout, want.stdout, 'the js build and the interpreter disagree on the headless demo');
+});
+
 test('bench: cost per step on the js backend', () => {
   for (const n of [50, 100]) {
     const r = bench('js', n, 60);

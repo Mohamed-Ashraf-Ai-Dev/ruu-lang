@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // A playable physics playground on the physics module: arrow keys or A/D drive the green box,
-// Space jumps, a click drops a ball. A hinged arm swings on the left, a four-link chain hangs on
+// Space jumps (gated by a downward ray probe, not a pair lookup), a click drops a ball, and the
+// pointer picks: every frame casts a ray from the cursor and draws the surface it meets. A hinged arm swings on the left, a four-link chain hangs on
 // the right, and every contact is drawn as a yellow dot, so what the solver thinks is visible.
 //
 //   ruu run examples/game/physics_play.ruu                       (a window: llvm backend or a browser)
@@ -101,6 +102,35 @@ fn draw_body(r: &mut gl2d::Renderer, w: &physics::World, id: int64) {
   }
 }
 
+// ---- the two raycast consumers ----
+//
+// The ground probe: a short segment straight down from the player's centre. `raycast` skips a shape
+// whose interior the origin is inside, so the player's own box cannot be the answer and no layer
+// filter is needed. PLAYER_HH is half the player's 34 x 34 box; PROBE adds the slop the solver
+// leaves between two resting surfaces plus a little, so a player standing on any surface reports a
+// hit and a player in the air does not. This is what gates the jump, in both the windowed and the
+// headless path, instead of asking the world whether two particular bodies touch.
+const PLAYER_HH: float64 = 17.0;
+// 17.0 + 0.15, written as a literal because the native backends only accept literal const values:
+// `const PROBE: float64 = PLAYER_HH + 0.15;` builds on js and runs on the interpreter, and wasm and
+// llvm both refuse it with E-BACKEND "const 'PROBE' is not a literal". Measured on v1.0.1.
+const PROBE: float64 = 17.15;
+
+fn ground_hit(w: &physics::World, id: int64) -> ?physics::RayHit {
+  return physics::raycast(w, physics::x(w, id), physics::y(w, id), 0.0, PROBE);
+}
+
+fn grounded(w: &physics::World, id: int64) -> bool {
+  let h = ground_hit(w, id) ?? physics::no_ray();
+  return h.fraction < 1.0;
+}
+
+// The cursor pick: a long segment straight down from the pointer, so the first body under the
+// cursor is the one it names. The HUD draws the hit point and the normal it came back with.
+fn pick(w: &physics::World, mx: float64, my: float64) -> ?physics::RayHit {
+  return physics::raycast(w, mx, my, 0.0, 2000.0);
+}
+
 fn cosd(a: float64) -> float64 { return glmath::cos(a); }
 fn sind(a: float64) -> float64 { return glmath::sin(a); }
 
@@ -119,8 +149,19 @@ fn run_headless(frames: int64) {
     let pvy = physics::vy(&g.world, g.player);
     physics::set_velocity(&mut g.world, g.player, stick * 240.0, pvy);
     if f == 40 {
-      let grounded = physics::touching(&g.world, g.player, g.floor_id);
-      if grounded { physics::set_velocity(&mut g.world, g.player, stick * 240.0, -420.0); }
+      // gated by the ray probe rather than by a pair lookup: any surface the segment meets counts
+      let can_jump = grounded(&g.world, g.player);
+      if can_jump { physics::set_velocity(&mut g.world, g.player, stick * 240.0, -420.0); }
+    }
+    // one poke through the pick ray, so the headless run exercises what a click does in a window
+    if f == 200 {
+      let ph = pick(&g.world, 300.0, 300.0) ?? physics::no_ray();
+      if ph.fraction < 1.0 {
+        physics::apply_impulse_at(&mut g.world, ph.body, -ph.nx * 900.0, -ph.ny * 900.0, ph.x, ph.y);
+        print("poke body " + to_string(ph.body) + " point " + to_string(ph.x) + "," + to_string(ph.y) + " normal " + to_string(ph.nx) + "," + to_string(ph.ny) + " fraction " + to_string(ph.fraction) + " vy " + to_string(physics::vy(&g.world, ph.body)));
+      } else {
+        print("poke missed");
+      }
     }
     if f % 45 == 0 && dropped < 6 {
       physics::add_circle(&mut g.world, 200.0 + 60.0 * (dropped as float64), 80.0, 14.0, 1.0);
@@ -130,7 +171,8 @@ fn run_headless(frames: int64) {
     let c = physics::contact_points(&g.world);
     if c > peak_contacts { peak_contacts = c; }
     if f % 60 == 0 {
-      print("frame " + to_string(f) + " bodies " + to_string(physics::count(&g.world)) + " contacts " + to_string(c) + " awake " + to_string(physics::awake_bodies(&g.world)) + " player " + to_string(physics::x(&g.world, g.player)) + "," + to_string(physics::y(&g.world, g.player)));
+      let gh = ground_hit(&g.world, g.player) ?? physics::no_ray();
+      print("frame " + to_string(f) + " bodies " + to_string(physics::count(&g.world)) + " contacts " + to_string(c) + " awake " + to_string(physics::awake_bodies(&g.world)) + " player " + to_string(physics::x(&g.world, g.player)) + "," + to_string(physics::y(&g.world, g.player)) + " ground " + to_string(gh.body) + " fraction " + to_string(gh.fraction));
     }
     f += 1;
   }
@@ -180,8 +222,8 @@ fn main() {
     if right_down { physics::set_velocity(&mut g.world, g.player, speed, pvy); }
     if !left_down && !right_down { physics::set_velocity(&mut g.world, g.player, 0.0, pvy); }
     if gl::gl_key_pressed("Space") {
-      let grounded = physics::touching(&g.world, g.player, g.floor_id);
-      if grounded {
+      let can_jump = grounded(&g.world, g.player);
+      if can_jump {
         physics::set_velocity(&mut g.world, g.player, pvx, -420.0);
       }
     }
@@ -226,9 +268,20 @@ fn main() {
       }
       pi += 1;
     }
-    let hud = "bodies " + to_string(n) + "  pairs " + to_string(np) + "  contacts " + to_string(physics::contact_points(&g.world)) + "  awake " + to_string(physics::awake_bodies(&g.world)) + "  dropped " + to_string(g.drops);
+    // the cursor ray: where the pointer is, what the first body under it is, and the surface there
+    let mx2 = gl::gl_mouse_x();
+    let my2 = gl::gl_mouse_y();
+    let ch = pick(&g.world, mx2, my2) ?? physics::no_ray();
+    var pick_text = "  pick none";
+    if ch.fraction < 1.0 {
+      gl2d::line(&mut r, mx2, my2, ch.x, ch.y, 1.0, 0.4, 0.9, 0.6, 0.9);
+      gl2d::rect(&mut r, ch.x - 3.0, ch.y - 3.0, 6.0, 6.0, 0.3, 1.0, 0.5, 1.0);
+      gl2d::line(&mut r, ch.x, ch.y, ch.x + ch.nx * 18.0, ch.y + ch.ny * 18.0, 1.0, 1.0, 0.6, 0.2, 1.0);
+      pick_text = "  pick " + to_string(ch.body) + " @ " + to_string(ch.fraction);
+    }
+    let hud = "bodies " + to_string(n) + "  pairs " + to_string(np) + "  contacts " + to_string(physics::contact_points(&g.world)) + "  awake " + to_string(physics::awake_bodies(&g.world)) + "  dropped " + to_string(g.drops) + pick_text;
     gl2d::text(&mut r, hud, 12.0, 12.0, 2.0, "#dfe6ff");
-    gl2d::text(&mut r, "arrows or A/D to move, space to jump, click to drop a body", 12.0, H - 24.0, 1.6, "#8fa0c8");
+    gl2d::text(&mut r, "arrows or A/D to move, space to jump (the ground probe decides), click to drop a body, move the pointer to pick", 12.0, H - 24.0, 1.6, "#8fa0c8");
     gl2d::end(&mut r);
   });
 }
