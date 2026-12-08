@@ -509,7 +509,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       "version ping gps notify share share_file pick clipget clipset permcheck permstate permreq save save_document "
     + "back_take finish ptouch alarm alarm_cancel alarm_list alarm_selftest wake vibrate sfx fsvc "
     + "toast battery net open camcap camera sensor_watch sensor sensor_stop screen_keep_on rec "
-    + "torch immersive media jobsvc biometric "
+    + "torch immersive media jobsvc biometric call_screen "
     + "work_enqueue work_periodic work_cancel work_list reflect "
     + "camera_open camera_seq camera_grab camera_still camera_close "
     + "loc video tts contacts sms biokey shortcut widget call";
@@ -1102,6 +1102,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // dialer in front of this app, so a watch that stopped with the foreground would never see the
   // one event it exists for. A call-state registration is a callback, not a polling loop, so the
   // cost of keeping it is one binder callback per state change.
+  // 10. Call screening. The system binds RuuCallScreen by class name - a Service, not a listener -
+  // and calls onScreenCall on a binder thread, which has to answer before it returns. So the program
+  // sets a policy here, before any call, and the service applies it: the decision is the program's
+  // policy, not a round trip that the platform's timing does not allow.
+  //
+  //   "allow [numbers...]" | "block [numbers...]" -> "ok screening default=<w> blocked=<n>"
+  //                                              | "error bad_policy" | "error bad_number"
+  //
+  // A refused policy leaves the previous one in force: a mistyped line must not quietly widen what
+  // the app lets through. The service itself is declared by the build when a program uses this call
+  // (CHANNEL_NEEDS), with BIND_SCREENING_SERVICE and the android.telecom.CallScreeningService action,
+  // which is how the platform finds it at all.
   private void svcCall(final String id, String rest) {
     final String op = CallWatch.op(rest);
     if (op.equals("watch")) {
@@ -1669,6 +1681,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
     if (svc.equals("sensor_stop")) {
       atomicWrite("chan_resp.txt", id + " ok " + Sensors.stop(this, rest.trim()));
+      return;
+    }
+    if (svc.equals("call_screen")) {
+      // "<default> [numbers...]": the policy the CallScreeningService applies to each call, answered
+      // "ok screening default=<w> blocked=<n>" or "error bad_policy|bad_number". The service decides
+      // on a binder thread from this policy and posts one event per screened call afterwards.
+      atomicWrite("chan_resp.txt", id + " " + CallScreen.setPolicy(rest));
       return;
     }
     if (svc.equals("call")) { svcCall(id, rest); return; }

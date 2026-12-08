@@ -140,6 +140,24 @@ export const CHANNEL_NEEDS = {
     // build that declared only the first would look finished and never work.
     permissions: ['android.permission.READ_PHONE_STATE', 'android.permission.READ_CALL_LOG'],
   },
+  call_screen: {
+    // The first platform-bound service in the wrapper. The system binds it by class name, so three
+    // things have to be in the manifest or the feature is silent: the <service> itself, the
+    // BIND_SCREENING_SERVICE permission (the platform binds only a service that requires it, and
+    // that permission is what stops any other app binding us), and the
+    // android.telecom.CallScreeningService action (which is how the platform finds it). No runtime
+    // permission: screening asks for none; the user chooses the screening app in Settings instead.
+    services: [{
+      name: `${WRAPPER_PKG}.RuuCallScreen`,
+      // exported, unlike every other service here, and for a reason: the system binds this one from
+      // the telecom process, which is a different app, and a non-exported component cannot be bound
+      // from outside its own app at all. The BIND_SCREENING_SERVICE permission below is what keeps
+      // that safe - only the system holds it, so no other app can bind us.
+      exported: true,
+      permission: 'android.permission.BIND_SCREENING_SERVICE',
+      actions: ['android.telecom.CallScreeningService'],
+    }],
+  },
   share_seq: {
     // No permission: the filter is the declaration. A share arrives through an intent-filter on the
     // activity, and the activity also needs launchMode singleTop so a share that arrives while the

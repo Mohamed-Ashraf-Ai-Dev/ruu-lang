@@ -1,4 +1,4 @@
 # sha256 over the wrapper Java sources (path and content, sorted by path), written by
 # tools/build-wrapper.sh next to the dex it built. tests/apk_wrapper_dex.test.js recomputes
 # this and fails when the dex in the tree was built from different Java.
-3a499ddd29dc4be1216bdeea6954eea21d61edea63f030018ecc2df8460e77ad
+dd184ecf4f712ee2e4e659f65204dc1ba4772121a78cdcc9df069c953225aa09

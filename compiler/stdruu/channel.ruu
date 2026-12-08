@@ -1800,6 +1800,25 @@ pub fn call_read() -> Result<Call> {
   }
 }
 
+// The policy the call screening service applies to every call: "allow" or "block", then numbers to
+// block whatever the default says, space separated. Answers what the service will do -
+// "screening default=allow blocked=1" - or the wrapper's refusal word (bad_policy, bad_number),
+// which leaves the previous policy in force.
+//
+// This is set before a call, not during one: the platform holds a call open until the service
+// answers, and a program's loop is not running inside that window. The decision is the policy, and
+// each screened call arrives afterwards as one event tagged with id, method onScreenCall, args
+// [number, allow|block] - the same drain a program already uses for the call watch.
+pub fn call_screen(policy: string) -> Result<string> {
+  match call("call_screen", policy, 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if string::starts_with(t, "screening ") { return core::ok(t); }
+      return core::err("channel::protocol", "unexpected call_screen reply: " + t);
+    }
+  }
+}
+
 // Stops the watch and answers how many callbacks it delivered. Stopping a watch that was never
 // started is not an error: it answers 0.
 pub fn call_stop() -> Result<int64> {
