@@ -36,6 +36,8 @@ struct Play {
   pub crate: int64,
   pub chain_hook: int64,
   pub chain_tip: int64,
+  pub stack_bottom: int64,
+  pub stack_top: int64,
   pub t: float64,
   pub drops: int64,
 }
@@ -91,13 +93,19 @@ fn build() -> Play {
   let crate = physics::add_box(&mut w, 560.0, H - 150.0 - 8.0 - 15.0, 30.0, 30.0, 1.0);
   physics::set_friction(&mut w, crate, 0.6);
 
-  // a small stack to knock over
+  // a small stack to knock over: three 30-unit boxes spawned 4 units apart, so gravity has to close
+  // the gap and the contacts have to stop it at exactly one box height. The bottom and top boxes keep
+  // their ids for the markers the test reads.
   var row: int64 = 0;
+  var stack_bottom: int64 = 0;
+  var stack_top: int64 = 0;
   while row < 3 {
-    physics::add_box(&mut w, 660.0, H - 40.0 - 34.0 * (row as float64), 30.0, 30.0, 1.0);
+    let bx = physics::add_box(&mut w, 660.0, H - 40.0 - 34.0 * (row as float64), 30.0, 30.0, 1.0);
+    if row == 0 { stack_bottom = bx; }
+    stack_top = bx;
     row += 1;
   }
-  return Play { world: w, floor_id: floor_id, lift: lift, crate: crate, chain_hook: hook, chain_tip: prev, t: 0.0, drops: 0 };
+  return Play { world: w, floor_id: floor_id, lift: lift, crate: crate, chain_hook: hook, chain_tip: prev, stack_bottom: stack_bottom, stack_top: stack_top, t: 0.0, drops: 0 };
 }
 
 // The lift and the crate are drawn in their own colours so a test can find them on the canvas by
@@ -343,6 +351,12 @@ fn main() {
     // before it measures anything. Drawn after the contact dots so a yellow dot cannot paint over them.
     gl2d::rect(&mut r, physics::x(&g.world, g.chain_hook) - 3.0, physics::y(&g.world, g.chain_hook) - 3.0, 6.0, 6.0, 1.0, 0.1, 0.1, 1.0);
     gl2d::rect(&mut r, physics::x(&g.world, g.chain_tip) - 3.0, physics::y(&g.world, g.chain_tip) - 3.0, 6.0, 6.0, 1.0, 0.25, 0.75, 1.0);
+
+    // the stack's markers: a 6 x 6 lime square at the bottom box's centre and a 6 x 6 pink square at
+    // the top box's, so the gap between them is the stack's column height read off the canvas. Both
+    // colours are used nowhere else here, and the test counts their pixels before it measures.
+    gl2d::rect(&mut r, physics::x(&g.world, g.stack_bottom) - 3.0, physics::y(&g.world, g.stack_bottom) - 3.0, 6.0, 6.0, 0.55, 0.95, 0.2, 1.0);
+    gl2d::rect(&mut r, physics::x(&g.world, g.stack_top) - 3.0, physics::y(&g.world, g.stack_top) - 3.0, 6.0, 6.0, 1.0, 0.55, 0.9, 1.0);
 
     // the cursor ray: where the pointer is, what the first body under it is, and the surface there
     let mx2 = gl::gl_mouse_x();

@@ -278,6 +278,15 @@ tests.push(stepTest);
 // if either ink count is not the size of one 6 x 6 square.
 // The mutation that must flip it is deleting the add_distance_joint call inside the link loop: the
 // four links then fall to the floor and the span grows past 300 units.
+//
+// The sample is taken as early as the canvas allows, and the log carries the lift marker's y so the
+// report can show the lift was still at rest. The reason is measured, not assumed: the lift's right
+// edge is at x 620 and the chain hangs at x 620, so once the lift starts travelling (at t = 1.0 s in
+// simulated time, which the demo counts in frames, not wall clock) it reaches the tip link and pushes
+// it. Two mutations that had nothing to do with the chain - static stack boxes, then 20-unit stack
+// boxes - moved this span to 206.7 and 213.3 px against 187.0 at rest, because a later sample
+// measures the lift's phase as much as the chain's joints.
+const H_REST_LIFT = 330;   // the lift's rest centre y in world units: H - 150, before it travels
 const isChainHook = (r, g, b) => r > 200 && g < 90 && b < 90;
 const isChainTip = (r, g, b) => r > 200 && g < 130 && b > 140 && b < 230;
 
@@ -286,21 +295,63 @@ tests.push({
   async fn({ page, build, shot }) {
     await page.goto(build('examples/game/physics_play.ruu', BUILD));
     await page.waitFor(`document.querySelector(${JSON.stringify(SEL)})`);
-    await new Promise((r) => setTimeout(r, 900));
+    await new Promise((r) => setTimeout(r, 120));
     const img = await page.screenshot({ selector: SEL });
     await shot(img, 'chain');
     const scale = img.width / 720;   // the screenshot is the 720 x 480 backing store, rescaled to CSS px
     const hook = marker(img, isChainHook, 'chain hook', 30, 44);
     const tip = marker(img, isChainTip, 'chain tip', 30, 44);
+    const lift = marker(img, isLift, 'lift', 20, 44);
     const dx = tip.x - hook.x, dy = tip.y - hook.y;
     const span = Math.hypot(dx, dy);
     const want = 184 * scale;
-    console.log(`chain: screenshot ${img.width}x${img.height} px for a 720x480 backing, scale ${scale.toFixed(3)}, hook at ${hook.x.toFixed(1)},${hook.y.toFixed(1)}, tip at ${tip.x.toFixed(1)},${tip.y.toFixed(1)}, span ${span.toFixed(1)} px, want ${want.toFixed(1)} px (184 units), ink ${hook.n} and ${tip.n} px`);
+    console.log(`chain: screenshot ${img.width}x${img.height} px for a 720x480 backing, scale ${scale.toFixed(3)}, hook at ${hook.x.toFixed(1)},${hook.y.toFixed(1)}, tip at ${tip.x.toFixed(1)},${tip.y.toFixed(1)}, span ${span.toFixed(1)} px, want ${want.toFixed(1)} px (184 units), ink ${hook.n} and ${tip.n} px, lift marker at y ${lift.y.toFixed(1)} (rest ${(H_REST_LIFT * scale).toFixed(1)})`);
     assert.ok(dy > 100 * scale,
       `the tip hangs below the hook: hook y ${hook.y.toFixed(1)}, tip y ${tip.y.toFixed(1)} (184 units is ${want.toFixed(1)} px at this scale)`);
     assert.ok(Math.abs(span - want) <= 6,
       `the chain holds its joint length: the tip is ${span.toFixed(1)} px from the hook, 184 units is ${want.toFixed(1)} px at scale ${scale.toFixed(3)} (four 46-unit joints)`);
     assert.ok(Math.abs(dx) <= 12,
       `the chain hangs near vertical: the tip is ${dx.toFixed(1)} px across from the hook`);
+  },
+});
+
+// ---- the stack ----
+//
+// Three 30-unit boxes at x 660 are spawned 34 units apart, so they fall 4 units each and the contacts
+// have to stop them at exactly one box height - 30 units between centres, 60 between the bottom box's
+// centre and the top box's. That is the claim: gravity closes the spawn gap and contact resolution
+// holds the column at one box height instead of letting it sink into itself or squeeze out.
+// The demo marks the bottom box's centre lime and the top box's pink; both colours are used nowhere
+// else in the canvas, and `marker` fails if either ink count is not the size of one 6 x 6 square.
+const isStackBottom = (r, g, b) => r > 110 && r < 180 && g > 220 && b < 110;
+const isStackTop = (r, g, b) => r > 230 && g > 110 && g < 180 && b > 200;
+
+const stackAt = async (page) => {
+  const img = await page.screenshot({ selector: SEL });
+  const scale = img.width / 720;
+  return {
+    img, scale,
+    bottom: marker(img, isStackBottom, 'stack bottom', 30, 44),
+    top: marker(img, isStackTop, 'stack top', 30, 44),
+  };
+};
+
+tests.push({
+  name: 'the three-box stack settles at one box height per box and holds it',
+  async fn({ page, build, shot }) {
+    await page.goto(build('examples/game/physics_play.ruu', BUILD));
+    await page.waitFor(`document.querySelector(${JSON.stringify(SEL)})`);
+    await new Promise((r) => setTimeout(r, 1200));
+    const a = await stackAt(page);
+    await new Promise((r) => setTimeout(r, 500));
+    const b = await stackAt(page);
+    await shot(b.img, 'stack');
+    const want = 60 * b.scale;   // two box heights between the bottom and top box centres
+    const gapA = a.bottom.y - a.top.y, gapB = b.bottom.y - b.top.y;
+    console.log(`stack: scale ${b.scale.toFixed(3)}, bottom marker y ${a.bottom.y.toFixed(1)} -> ${b.bottom.y.toFixed(1)}, top marker y ${a.top.y.toFixed(1)} -> ${b.top.y.toFixed(1)}, column ${gapA.toFixed(1)} -> ${gapB.toFixed(1)} px, want ${want.toFixed(1)} px (60 units), ink ${b.bottom.n} and ${b.top.n} px`);
+    assert.ok(Math.abs(gapB - want) <= 3,
+      `the column is two box heights tall: ${gapB.toFixed(1)} px between the bottom and top box centres, 60 units is ${want.toFixed(1)} px at scale ${b.scale.toFixed(3)} (30-unit boxes)`);
+    assert.ok(Math.abs(gapB - gapA) <= 1.5,
+      `the stack holds its height between samples: ${gapA.toFixed(1)} px then ${gapB.toFixed(1)} px, 0.5 s apart`);
   },
 });
