@@ -1,0 +1,73 @@
+// Host harness: one file per screen, at the phone's own size, for looking at. Not shipped.
+import gfx;
+import app;
+
+fn e(pkg: string, label: string, ver: string, vcode: int64, size: int64, system: bool) -> app::Entry {
+  return app::Entry { pkg: pkg, label: label, version: ver, vcode: vcode, size: size, system: system,
+    target: 34, src: "/data/app/~~Kq3v/" + pkg + "-1/base.apk", first_ms: 1764000000000, status: "", note: "" };
+}
+
+fn sample(a: &mut app::App) {
+  app::scan_begin(a);
+  app::scan_progress(a, 12);
+  app::add_entry(a, e("com.whatsapp", "WhatsApp", "2.24.18.77", 2418077, 68902112, false));
+  app::add_entry(a, e("com.google.android.youtube", "YouTube", "19.45.36", 1945360, 154140672, false));
+  app::add_entry(a, e("com.instagram.android", "Instagram", "351.0.0.1", 35100001, 98304000, false));
+  app::add_entry(a, e("com.android.chrome", "Chrome", "131.0.6778", 6778100, 241172480, true));
+  app::add_entry(a, e("com.example.labnotes", "Lab Notes", "1.0.8", 9, 1835008, false));
+  app::add_entry(a, e("com.google.android.apps.maps", "خرائط Google", "11.152.0", 11152000, 178257920, false));
+  app::add_entry(a, e("com.termux", "Termux", "0.118.1", 118, 104857600, false));
+  app::add_entry(a, e("com.android.settings", "الإعدادات", "14", 14, 44040192, true));
+  app::add_entry(a, e("org.telegram.messenger", "Telegram", "11.4.2", 11402, 78643200, false));
+  app::add_entry(a, e("com.spotify.music", "Spotify", "8.9.94", 894, 125829120, false));
+  app::add_entry(a, e("com.google.android.gms", "خدمات Google Play", "24.45.32", 2445032, 296747008, true));
+  app::add_entry(a, e("com.mojang.minecraftpe", "Minecraft", "1.21.44", 12144, 1132462080, false));
+  app::scan_end(a, "");
+}
+
+// The real thing decodes a PNG the wrapper wrote; the harness reads one file for every package.
+fn icons(a: &mut app::App) {
+  var n: int64 = 0;
+  while n < 40 {
+    let ei = app::icon_need(a);
+    if ei < 0 { return; }
+    if !app::load_icon(a, ei, "quad.png") { return; }
+    n += 1;
+  }
+}
+
+fn shot(a: &mut app::App, c: &mut gfx::Canvas, name: string) {
+  a.dirty = true;
+  app::draw(a, c);
+  match fs::write_text(name + ".ppm", gfx::ppm(c)) { Ok(_) => { print("wrote " + name); }, Err(x) => { print("fail " + name); } }
+}
+
+fn main() {
+  app::set_scale(1080);
+  // 1. the first frame, while the scan is running
+  var f = app::new(2400);
+  app::scan_begin(&mut f);
+  var cf = gfx::new_canvas(1080, 2400);
+  shot(&mut f, &mut cf, "01-frame1-loading");
+  // 2-5. the list, in both themes, both languages, and with the sheet open
+  var a = app::new(2400);
+  sample(&mut a);
+  var c = gfx::new_canvas(1080, 2400);
+  app::select_one(&mut a, 1);
+  a.dirty = true;
+  app::draw(&mut a, &mut c);
+  icons(&mut a);
+  shot(&mut a, &mut c, "02-list-light-ar");
+  icons(&mut a);
+  app::draw(&mut a, &mut c);
+  icons(&mut a);
+  app::set_dark(&mut a, true);
+  shot(&mut a, &mut c, "03-list-dark-ar");
+  app::set_dark(&mut a, false);
+  app::set_lang_ar(&mut a, false);
+  shot(&mut a, &mut c, "04-list-light-en");
+  app::set_lang_ar(&mut a, true);
+  app::set_detail(&mut a, 2);
+  shot(&mut a, &mut c, "05-detail-sheet-ar");
+  print("done");
+}
