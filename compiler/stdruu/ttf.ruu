@@ -907,8 +907,11 @@ fn apply_lookup(d: bytes, gdef: int64, gids: &Vec<int64>, gcls: &Vec<int64>,
           if mi >= 0 && !pos_skip(d, gdef, gids, gcls, k, flag, mset) {
             var b = k - 1;
             if ty == 4 || ty == 5 {
-              // look back past marks to the glyph the mark sits on
-              while b >= 0 && (gcls[b as uint64] == 3 || pos_skip(d, gdef, gids, gcls, b, flag, mset)) { b -= 1; }
+              // HarfBuzz searches back for the glyph the mark sits on with the lookup props
+              // REPLACED by IgnoreMarks (MarkBasePosFormat1::apply sets the iterator's props), so
+              // the lookup's own flags - IgnoreBaseGlyphs, IgnoreLigatures - do not make the mark
+              // skip past a nearer base to a farther one. Only marks are stepped over.
+              while b >= 0 && gcls[b as uint64] == 3 { b -= 1; }
             }
             // a mark-on-mark lookup takes the immediately preceding glyph, with no skipping
             if b >= 0 {
