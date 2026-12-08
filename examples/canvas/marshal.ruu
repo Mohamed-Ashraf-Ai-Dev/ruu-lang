@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // Checks the wasm host-import marshalling (and the js backend's) with a host written for the
-// test: every extern type crosses in both directions. tests/wasm_host.test.js supplies the host.
+// test: every extern type crosses in both directions. tests/canvas_host.test.js builds it and supplies the host from examples/canvas/marshal_host.mjs.
 extern "js" fn t_add(a: int32, b: int32) -> int32;
 extern "js" fn t_neg_u(a: uint32) -> uint32;
 extern "js" fn t_big(a: int64) -> int64;
