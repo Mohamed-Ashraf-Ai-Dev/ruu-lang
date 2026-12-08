@@ -6,7 +6,7 @@
 // diagonal run into a corner slides along both faces and prints where it ends up.
 // Measured on the release tree (v1.0.1, a3e278b): 8 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
 // interpreter, js, llvm and wasm. On the physics lane (a3e278b plus the raycast and character work):
-// 23 PASS, 0 FAIL, FAILS 0, identical output on all four, sha b1551dbd3fbc0910.
+// 25 PASS, 0 FAIL, FAILS 0, identical output on all four, sha 8cc51333d0cd32ee.
 import fmath;
 import physics;
 
@@ -692,6 +692,67 @@ fn main() {
     "a character on a rising platform is carried by ground_body plus the same delta gap " + to_string(cgap) +
     " control with no carry gap " + to_string(ngap));
   if !(near(cgap, 0.0, 0.01) && ngap < -600.0) { fails += 1; }
+
+  // (x) The character's carry depends on the order of two calls, and the module owns the rule. A
+  // kinematic box 100 x 10 at (0, 0) rises 1 unit per frame under a character R 17 started half a unit
+  // above its face. Stepping the character first and moving the platform second, which is the order
+  // step_character documents, the character rides: the gap to the face stays at -0.5 for all 60 frames.
+  // Moving the platform first and stepping the character second loses the delta before it can be
+  // applied - the platform has already risen into the character, the cast starts inside a shape and
+  // finds nothing - and the character falls to a gap of -669.5.
+  var wch = physics::new(0.0, 1200.0);
+  let hplat = physics::add_kinematic_box(&mut wch, 0.0, 0.0, 100.0, 10.0);
+  var hc = physics::character(0.0, -5.0 - 17.0 - 0.5, 17.0);
+  var hf: int64 = 0;
+  while hf < 60 {
+    physics::step_character(&mut wch, &mut hc, 0.0, 1.0 / 60.0, false, false);
+    physics::move_platform(&mut wch, hplat, 0.0, -1.0);
+    physics::step(&mut wch, 1.0 / 60.0);
+    hf += 1;
+  }
+  let hgap = (physics::y(&wch, hplat) - 5.0) - (hc.y + 17.0);
+  var wbr = physics::new(0.0, 1200.0);
+  let bplat = physics::add_kinematic_box(&mut wbr, 0.0, 0.0, 100.0, 10.0);
+  var bc = physics::character(0.0, -5.0 - 17.0 - 0.5, 17.0);
+  hf = 0;
+  while hf < 60 {
+    physics::move_platform(&mut wbr, bplat, 0.0, -1.0);
+    physics::step_character(&mut wbr, &mut bc, 0.0, 1.0 / 60.0, false, false);
+    physics::step(&mut wbr, 1.0 / 60.0);
+    hf += 1;
+  }
+  let bgap = (physics::y(&wbr, bplat) - 5.0) - (bc.y + 17.0);
+  print((if near(hgap, -0.5, 0.1) && bgap < -600.0 { "PASS " } else { "FAIL " }) +
+    "a character rides a platform when it steps first gap " + to_string(hgap) +
+    " and falls behind when the platform moves first gap " + to_string(bgap));
+  if !(near(hgap, -0.5, 0.1) && bgap < -600.0) { fails += 1; }
+
+  // (y) The drop key routes the probe and the fall through the through-variants, and the module owns
+  // that routing. A one-way box 200 x 10 at (0, 0) with a character R 17 resting on its face at y -22.5:
+  // with drop held for 30 frames it falls through to y 132.5, and with drop up it stays at -22.5. A
+  // controller that took the solid path with the key held would stay on the face and fail here.
+  var wdr = physics::new(0.0, 1200.0);
+  physics::add_oneway_box(&mut wdr, 0.0, 0.0, 200.0, 10.0);
+  var dc = physics::character(0.0, -5.0 - 17.0 - 0.5, 17.0);
+  hf = 0;
+  while hf < 30 {
+    physics::step_character(&mut wdr, &mut dc, 0.0, 1.0 / 60.0, true, false);
+    physics::step(&mut wdr, 1.0 / 60.0);
+    hf += 1;
+  }
+  var wdn2 = physics::new(0.0, 1200.0);
+  physics::add_oneway_box(&mut wdn2, 0.0, 0.0, 200.0, 10.0);
+  var uc = physics::character(0.0, -5.0 - 17.0 - 0.5, 17.0);
+  hf = 0;
+  while hf < 30 {
+    physics::step_character(&mut wdn2, &mut uc, 0.0, 1.0 / 60.0, false, false);
+    physics::step(&mut wdn2, 1.0 / 60.0);
+    hf += 1;
+  }
+  print((if dc.y > 100.0 && near(uc.y, -22.5, 0.1) && uc.grounded { "PASS " } else { "FAIL " }) +
+    "the drop key falls through a one-way face y " + to_string(dc.y) +
+    " and without it the character stays y " + to_string(uc.y) + " grounded " + to_string(uc.grounded));
+  if !(dc.y > 100.0 && near(uc.y, -22.5, 0.1) && uc.grounded) { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
