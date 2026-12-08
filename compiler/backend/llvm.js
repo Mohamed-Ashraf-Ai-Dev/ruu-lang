@@ -6204,7 +6204,7 @@ class FnGen {
   emitMoveEnvFrees(env, f) {
     (f.moveCaps ?? []).forEach((c, i) => {
       const a = this.reg(); const cell = this.reg();
-      this.ins(`  ${a} = getelementptr i8, ptr ${env}, i64 ${(1 + i) * 8}`);
+      this.ins(`  ${a} = getelementptr i8, ptr ${env}, i64 ${(2 + i) * 8}`);
       this.ins(`  ${cell} = load ptr, ptr ${a}`);
       if (c.vec) {
         const v = this.reg();
@@ -9399,7 +9399,7 @@ FnGen.prototype.closureLit = function (e) {
   sub.sig = { name, ret: { lty: retLty, ty: fnty.ret }, params: [{ lty: 'ptr', ty: null }, ...fnty.params.map((pt, i) => ({ lty: paramLtys[i], ty: pt }))] };
   caps.forEach((c, i) => {
     const addr = sub.reg();
-    sub.ins(`  ${addr} = getelementptr i8, ptr %env, i64 ${(1 + i) * 8}`);
+    sub.ins(`  ${addr} = getelementptr i8, ptr %env, i64 ${(2 + i) * 8}`);
     const cell = sub.reg();
     sub.ins(`  ${cell} = load ptr, ptr ${addr}`);
     // The cell of a promoted string local carries its ownership record at offset 8. A read of the
@@ -9486,8 +9486,15 @@ FnGen.prototype.closureLit = function (e) {
   this.g.helpers.push(`define ${retLty} @${name}(${paramsText}) {\n${sub.blocks.join('\n')}\n}`);
 
   const env = this.reg();
-  this.ins(`  ${env} = call ptr @ruu_rt_alloc(i64 ${(1 + caps.length) * 8})`);
+  this.ins(`  ${env} = call ptr @ruu_rt_alloc(i64 ${(2 + caps.length) * 8})`);
   this.ins(`  store ptr @${name}, ptr ${env}`);
+  // Word 1 is the flags word, the same word a bare function value's static block carries. Bit 0
+  // says this block is a closure environment and not static data, so a drop site may free it at
+  // all; bit 1 says the environment owns its cells. Until the ownership bit is set for an escaping
+  // closure, no drop site frees an environment and the layout is the only change.
+  const flags = this.reg();
+  this.ins(`  ${flags} = getelementptr i8, ptr ${env}, i64 8`);
+  this.ins(`  store i64 1, ptr ${flags}`);
   caps.forEach((c, i) => {
     const slot = this.scope.get(c.name);
     let cell = slot.ptr;
@@ -9501,7 +9508,7 @@ FnGen.prototype.closureLit = function (e) {
       this.ins(`  store ${slot.lty} ${v.text}, ptr ${cell}`);
     }
     const addr = this.reg();
-    this.ins(`  ${addr} = getelementptr i8, ptr ${env}, i64 ${(1 + i) * 8}`);
+    this.ins(`  ${addr} = getelementptr i8, ptr ${env}, i64 ${(2 + i) * 8}`);
     this.ins(`  store ptr ${cell}, ptr ${addr}`);
   });
   // A `move` closure owns private cells and copies (the originals stay with the enclosing scope), so
@@ -10359,6 +10366,22 @@ static void ruu_pipe_check(void) {}
 // signature must match on every target, and wasm32 libc malloc takes a 32-bit size.
 static void* ruu_xmalloc(size_t n);
 void* ruu_rt_alloc(int64_t n) { return ruu_xmalloc((size_t)n); }
+/* The single free for a closure value, wherever it is dropped. Word 0 is the code pointer, word 1
+   the flags: bit 0 set means this block is a heap environment and not a bare function's static
+   block, and bit 1 means it owns its cells. A bare function value has flags 0 and is never freed. */
+void ruu_rt_closure_free(void* env) {
+  if (!env) return;
+  uint64_t flags = ((uint64_t*)env)[1];
+  if (!(flags & 1)) return;
+  if (flags & 2) {
+    uint64_t n = flags >> 2;
+    for (uint64_t i = 0; i < n; i++) {
+      void* cell = ((void**)env)[2 + i];
+      if (cell) free(cell);
+    }
+  }
+  free(env);
+}
 
 #ifdef RUU_THREADS
 static void ruu_worker_fail(const char* msg);
