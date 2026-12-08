@@ -13,6 +13,13 @@ name: App device probe
 # be measured so nothing is claimed, PRECONDITION our wiring was wrong. Only GREEN and INVALID may
 # let anything through, and they are never summarised together.
 on:
+  # A push trigger as well as the dispatch one, because a workflow that exists only on a branch
+  # cannot be dispatched: the API finds workflows on the default branch, so dispatching this file by
+  # name answers 404 until it is on main. Pushing the app branch is the way to run it from here, and
+  # the branch pattern keeps it to the app branches rather than every push in the repo.
+  push:
+    branches:
+      - 'app/apkraf-*'
   workflow_dispatch:
     inputs:
       example:
