@@ -134,11 +134,20 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   private String prevCrash = "";
   private FrameLayout root;
   private SurfaceView sv;
-  // The launch colour the theme paints the window with, and whether the surface has had its first
-  // paint. See paintSplashOnSurface: the window is this colour from the first frame it draws, so the
-  // system splash fades into the same colour instead of into black.
+  // The launch colour the theme paints the window with, and the view that holds it over the surface
+  // until the program draws. The window is this colour from the first frame it draws, so the system
+  // splash fades into the same colour instead of into black; the cover is what keeps the launch
+  // colour on screen where the SurfaceView punches through the window.
+  //
+  // The cover is a view, not a paint on the surface, and that is the whole point. Painting the
+  // surface meant SurfaceHolder.lockCanvas, which connects that Surface's buffer queue to the CPU
+  // API (Surface::lock calls connect(NATIVE_WINDOW_API_CPU) and nothing disconnects it afterwards),
+  // and eglCreateWindowSurface then refuses the same queue: native_window_api_connect returns
+  // BAD_VALUE, "already connected to another API?", and EGL reports EGL_BAD_ALLOC. Every poll after
+  // that failed the same way, so the renderer never came up at all. A view over the surface keeps
+  // the launch colour without ever touching the buffer queue.
   private int splashColor;
-  private boolean splashPainted;
+  private View splashCover;
   private boolean started = false;
   private boolean reportBad = false;
   private boolean forceStrip = false;
@@ -2943,11 +2952,34 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     // has to be that same colour. It used to be black here, which is what the user saw while
     // Program.run() was still starting up.
     splashColor = resolveSplashColor();
-    root.setBackgroundColor(splashColor != 0 ? splashColor : Color.BLACK);
+    final int splashBg = splashColor != 0 ? splashColor : Color.BLACK;
+    root.setBackgroundColor(splashBg);
     try {
-      android.util.Log.i("ruu", "splash: window background #" + Integer.toHexString(root.getSolidColor())
-          + (splashColor != 0 ? " (the splash colour, not black)" : " (no splash declared: black)"));
+      // Read the colour back off the drawable that was set. View.getSolidColor() cannot answer this:
+      // its body is "return 0;", so the line below used to report #0 for a window that was already
+      // the splash colour, and a test comparing the surface against that 0 failed on a value that
+      // was never a measurement.
+      android.graphics.drawable.Drawable bgDrawable = root.getBackground();
+      int applied = bgDrawable instanceof android.graphics.drawable.ColorDrawable
+          ? ((android.graphics.drawable.ColorDrawable) bgDrawable).getColor() : 0;
+      android.util.Log.i("ruu", "splash: window background #" + Integer.toHexString(applied)
+          + (splashColor != 0 ? " (the splash colour, not black)" : " (no splash declared: black)")
+          + (applied == splashBg ? "" : " MISMATCH: set #" + Integer.toHexString(splashBg)
+              + " and the view holds #" + Integer.toHexString(applied)));
     } catch (Throwable ignored) { }
+    // Added before the surface view and the status view, so it sits above the SurfaceView (which is
+    // inserted at index 0 later) and below the status text that reports progress over it.
+    if (splashColor != 0) {
+      splashCover = new View(this);
+      splashCover.setBackgroundColor(splashColor);
+      splashCover.setClickable(false);
+      root.addView(splashCover, 0, new FrameLayout.LayoutParams(
+          FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+      try {
+        android.util.Log.i("ruu", "splash: launch cover up #" + Integer.toHexString(splashColor)
+            + " over the surface before the program started");
+      } catch (Throwable ignored) { }
+    }
     final SurfaceView sv = new SurfaceView(this);
     this.sv = sv;
     sv.getHolder().addCallback(this);
@@ -3585,7 +3617,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
           return;
         }
         if (n > 0) {
-          try { android.util.Log.i("ruu", "splash: first frame presented, splash released (frame " + n + ")"); } catch (Throwable ignored) { }
+          releaseSplashCover(n);
           return;
         }
         frameWaitMs += 100;
@@ -3599,20 +3631,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }, 100);
   }
 
-  private void paintSplashOnSurface(SurfaceHolder h) {
-    if (splashPainted || splashColor == 0) return;
-    splashPainted = true;
-    android.graphics.Canvas cv = null;
+  // The launch cover comes down on the frame the program actually presented, which is the counter
+  // ruu_gfx_swap increments only after a successful swap. A cover that comes down on a swap that
+  // displayed nothing puts a black surface where the launch colour was and calls it drawn.
+  private void releaseSplashCover(long frame) {
+    if (splashCover == null) return;
+    final View v = splashCover;
+    splashCover = null;
+    try { root.removeView(v); } catch (Throwable ignored) { }
     try {
-      cv = h.lockCanvas();
-      if (cv != null) cv.drawColor(splashColor);
-      try { android.util.Log.i("ruu", "splash: painted #" + Integer.toHexString(splashColor)
-          + " on the surface before the program started"); } catch (Throwable ignored) { }
-    } catch (Throwable t) {
-      try { android.util.Log.i("ruu", "splash: could not paint the surface: " + t.getClass().getSimpleName()); } catch (Throwable ignored) { }
-    } finally {
-      if (cv != null) { try { h.unlockCanvasAndPost(cv); } catch (Throwable ignored) { } }
-    }
+      android.util.Log.i("ruu", "splash: first frame presented, launch cover released (frame " + frame + ")");
+    } catch (Throwable ignored) { }
   }
 
   @Override public void surfaceCreated(SurfaceHolder h) {
@@ -3646,7 +3675,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     if (libLoadError != null) { showStatus("library load failed: " + libLoadError); return; }
     showStatus("surface " + w + "x" + ht + "; calling native from " + libLoadedFrom);
     step("surface " + w + "x" + ht);
-    paintSplashOnSurface(h);
+    // Nothing here may touch the Surface with a Canvas: lockCanvas connects the buffer queue to the
+    // CPU API and eglCreateWindowSurface then fails with EGL_BAD_ALLOC for the life of that Surface.
     try {
       Program.nativeSurface(h.getSurface());
       showStatus("native returned; drawing");
