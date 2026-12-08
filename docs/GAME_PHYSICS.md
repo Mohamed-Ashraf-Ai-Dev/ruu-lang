@@ -101,6 +101,32 @@ stays 10/4, and a game that builds towers taller than about ten boxes should cal
 `set_iterations(&mut w, 16, 8)`. That is a stated limit, not a fix: the real answer for very tall
 stacks is a block solver over the whole stack, which is not in this module.
 
+## A character controller
+
+A platformer character does not have to be a body in the world. `cast_circle` and `move_circle` are
+enough, and that is what `tests/game/physics_platform.ruu` and `examples/game/physics_platform.ruu`
+do: the character is a struct, every move is `move_circle`, and "am I on the ground" is a downward
+`cast_circle` with a tolerance.
+
+Two things cost an hour each when they are found the hard way.
+
+**A cast that starts inside a shape returns nothing.** A cast that starts already overlapping has no
+answer, so it returns `none`. A controller that puts its character 0.006 inside the surface it means
+to stand on therefore gets no hit from every cast it makes: it does not report a contact at zero
+distance, it reports nothing, and the character falls through the world. Start the character on the
+surface, and let `move_circle`'s 1e-4 skin keep it out of it afterwards.
+
+**Gravity then zero is not probe then move.** Moving the character down by gravity and then zeroing
+its velocity when that move hits something standable looks equivalent to probing first. It is not:
+`move_circle` has already slid the character along the surface, and on a slope that displacement is
+downhill, so the character walks up the ramp and slides back down it in the same frame. The fixture
+measured it as "climbed -4.71 units" on a 20-degree ramp. Probe first, and a grounded character is
+not moved down at all.
+
+A slope limit is one number read off the grounded cast's normal: standable if `ny <= -0.75`, about
+41 degrees. On a 20-degree ramp (`ny` -0.9394) the character walks up, climbing 2.56 units over 180
+frames at 3 units/s. On a 57-degree one (`ny` -0.5403) it slides 55.79 units downhill in 18 frames.
+
 ## Tests
 
 - `tests/game/physics_world.ruu` - integration, resting, restitution, friction, momentum,
@@ -110,5 +136,12 @@ stacks is a block solver over the whole stack, which is not in this module.
   one step, jittery frame lists, and determinism under a bad frame rate.
 - `tests/game/physics_fuzz.ruu` - a 43-body pile stays finite, inside the walls and under the speed
   cap.
+- `tests/game/physics_platform.ruu` - a character controller with no hand-rolled movement: a seam
+  between two floor pieces, a frame longer than a wall is thick, a corner, a gentle ramp walked up
+  and a steep one slid down.
+- `tests/game/physics_bench_cast.ruu` - the cost of the swept cast against a raycast, in microseconds
+  per call on each backend.
+- `tools/webharness/tests/physics_platform.mjs` - the demo in a real browser on wasm+html: the room
+  is drawn, a held key moves the character, and a wall stops it.
 - `tests/game_physics.test.js` - runs all of them on the interpreter and compares each backend's
   output byte for byte, builds the demo, and prints the bench numbers.
