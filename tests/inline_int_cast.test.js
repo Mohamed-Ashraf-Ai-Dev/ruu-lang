@@ -99,3 +99,39 @@ test('an unsigned narrowing cast still refuses a negative value with the message
   assert.strictEqual(r.code, 1);
   assert.match(r.stderr, /runtime error \[overflow\] integer overflow: -5 does not fit in uint8/);
 });
+
+test('uint64 max does not fit int64: the same-width signedness cast keeps its range check', () => {
+  const r = buildAndRun([
+    'fn main() {',
+    '  let big: uint64 = 18446744073709551615;',
+    '  print(to_string(big as int64));',
+    '}',
+    '',
+  ].join('\n'));
+  assert.strictEqual(r.code, 1, 'the largest uint64 must not pass as -1');
+  assert.match(r.stderr, /runtime error \[overflow\] integer overflow: 18446744073709551615 does not fit in int64/);
+});
+
+test('a uint64 that does fit int64 passes through', () => {
+  const r = buildAndRun([
+    'fn main() {',
+    '  let u: uint64 = 9000000000;',
+    '  print(to_string(u as int64));',
+    '}',
+    '',
+  ].join('\n'));
+  assert.strictEqual(r.code, 0, r.stderr);
+  assert.strictEqual(r.stdout.trim(), '9000000000');
+});
+
+test('int32 to uint32 refuses a negative value', () => {
+  const r = buildAndRun([
+    'fn main() {',
+    '  let x: int32 = 0 - 5;',
+    '  print(to_string(x as uint32));',
+    '}',
+    '',
+  ].join('\n'));
+  assert.strictEqual(r.code, 1);
+  assert.match(r.stderr, /runtime error \[overflow\] integer overflow: -5 does not fit in uint32/);
+});

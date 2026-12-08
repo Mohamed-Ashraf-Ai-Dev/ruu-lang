@@ -8794,6 +8794,9 @@ FnGen.prototype.castExpr = function (e) {
       // top of i64 (uint64 to int64 is exactly that case); only a signed source can have a bound
       // the register cannot reach.
       if (fromUnsigned || max < I64_MAX) test(fromUnsigned ? 'ugt' : 'sgt', max);
+      // A branch on a condition nobody computed is undefined behaviour, not a wrong answer, so an
+      // empty compare list is a compiler bug here and must never reach the IR as `br i1 undefined`.
+      if (!bads.length) throw new Error(`internal: no range compare for the cast ${from} -> ${toName}`);
       let bad = bads[0];
       for (const b of bads.slice(1)) {
         const r = this.reg();
