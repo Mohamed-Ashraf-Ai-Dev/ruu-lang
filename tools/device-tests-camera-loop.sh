@@ -383,14 +383,35 @@ while [ "$round" -le "$ROUNDS" ]; do
     if [ -n "$death_iter" ] && [ "$i" -gt "$death_iter" ]; then continue; fi
     [ "$(grep -a -c "camera-loop: close iter=$i timing=$t ok" "$RLOG")" -ge 1 ] && h_close=$((h_close + 1))
   done
+  # What this witness can see, and what it cannot. It is the service's client list read at the end of
+  # the round, while the program is still alive: it sees a client that is still open at that moment,
+  # and it cannot see a client that was opened and released again before the dump was taken. That is
+  # deliberate. A leak is what persists, and a session released before the dump has released the
+  # camera, so a round that opens an extra session and closes it again is a clean round and must not
+  # be reported as a leak. The distinction is not academic: the first proof build for this instrument
+  # skipped one close in the middle of the loop and leaked nothing at all, because CameraBridge.open()
+  # calls close() first, so the next iteration's open released the session; that build's device run
+  # came back green, and green was correct. A green here is only ever "nothing was still open when we
+  # looked", never "no session was ever left open".
+  # What a missing close line may pass on: the service state, and nothing else. A pass needs both
+  #   1. the program's own counter reached ITERS (it increments only after the close call returned), and
+  #   2. `dumpsys media.camera`, read while the program was still alive, carried the client list at all
+  #      and that list shows no client for this PID.
+  # A client list is state; a log line is a line, and round 14 of run 48028821324 lost both the
+  # program's close print and the HAL's disconnect line in the same instant while the camera was
+  # released. So the HAL's disconnect count is reported here and never carries a pass on its own: a
+  # HAL line that agrees with a dump that still lists the client is a leak, and a dump that cannot be
+  # read is a FAIL, never a skip.
   for pair in $missing_close; do
     i=${pair%%:*}; t=${pair##*:}
-    if [ -n "$prog_closed" ] && [ "$prog_closed" -eq "$ITERS" ] && [ "$hal_disc" -ge "$prog_closed" ]; then
+    if [ -n "$prog_closed" ] && [ "$prog_closed" -eq "$ITERS" ] && [ -n "$cs_active" ] && [ "$cs_active" -eq 0 ]; then
       CLEAN[$t]=$((CLEAN[$t] + 1)); LOST[$t]=$((LOST[$t] + 1))
       lost_here=$((lost_here + 1)); TOTAL_LOST=$((TOTAL_LOST + 1))
-      pass "round $round iter $i timing=$t: the close line is missing from logcat, but the program counted $prog_closed of $ITERS closes and the HAL disconnected the client for PID $app_pid $hal_disc time(s) (logd lost the line)"
+      pass "round $round iter $i timing=$t: the close line is missing from logcat, released per service state: the program counted $prog_closed of $ITERS closes and CameraService lists no client for PID $cs_pid (dumpsys in $CSVC; HAL disconnect lines for PID $app_pid: $hal_disc)"
+    elif [ -n "$prog_closed" ] && [ "$prog_closed" -eq "$ITERS" ] && [ -n "$cs_active" ] && [ "$cs_active" -gt 0 ]; then
+      fail "round $round iter $i timing=$t: the close line is missing from logcat and CameraService still lists $cs_active client(s) for PID $cs_pid: the camera was not released, which is the leak and not a lost log line (dumpsys in $CSVC)"
     else
-      fail "round $round iter $i timing=$t: the open answered and the close did not, and neither witness agrees it happened (program counted closed=${prog_closed:-?} of $ITERS, HAL disconnects=$hal_disc for PID ${app_pid:-unknown})"
+      fail "round $round iter $i timing=$t: the open answered and the close did not, and the service state does not show the client gone (program counted closed=${prog_closed:-?} of $ITERS, CameraService clients=${cs_active:-unreadable} for PID ${cs_pid:-unknown}, HAL disconnects=$hal_disc for PID ${app_pid:-unknown})"
     fi
   done
   if [ -n "$prog_closed" ] && [ $((h_close + lost_here)) -ne "$prog_closed" ]; then

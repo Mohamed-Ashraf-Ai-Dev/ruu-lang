@@ -16,6 +16,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, chmodSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -283,6 +284,18 @@ test('a round whose client list could not be read fails instead of passing', () 
   assert.match(script, /the CameraService's own client list could not be read \(\$CSVC\)/);
 });
 
+test('a missing close line passes on the service state only, never on a HAL line', () => {
+  // The relaxation, pinned: the pass needs the dump to be readable and to list nothing for the PID,
+  // and the line it prints names that witness so it cannot be read as a line-backed pass. A HAL
+  // disconnect line that agrees while the dump still lists the client is a leak, not a pass, so the
+  // HAL count is reported in the state-backed line and nowhere carries a pass of its own.
+  assert.match(script, /released per service state: the program counted \$prog_closed of \$ITERS closes and CameraService lists no client for PID \$cs_pid/);
+  const statePass = script.match(/if \[ -n "\$prog_closed" \] && \[ "\$prog_closed" -eq "\$ITERS" \] && \[ -n "\$cs_active" \] && \[ "\$cs_active" -eq 0 \]; then/);
+  assert.ok(statePass, 'the state-backed pass must require a readable dump and zero clients');
+  assert.doesNotMatch(script, /released per HAL witness:/, 'a HAL line must never carry a pass on its own: the client list is the witness');
+  assert.match(script, /the close line is missing from logcat and CameraService still lists \$cs_active client\(s\) for PID \$cs_pid: the camera was not released, which is the leak and not a lost log line/);
+});
+
 test('the service event log is a second witness for the same round', () => {
   assert.match(script, /camera_service_events_for_pid "\$CSVC" "\$cs_pid" CONNECT/);
   assert.match(script, /camera_service_events_for_pid "\$CSVC" "\$cs_pid" DISCONNECT/);
@@ -295,4 +308,150 @@ test('the program holds itself open after its done line so the state can be read
   const done = app.indexOf('camera-loop: done iters=');
   assert.ok(done >= 0, 'examples/camera-loop/main.ruu must print its done line');
   assert.match(app.slice(done), /android::sleep_ms\(/, 'the loop must hold the process open after the done line');
+});
+
+// ---- The device artifacts, replayed end to end -------------------------------------------------
+//
+// The blind case was found on a device, so it is pinned to the device's own files rather than to a
+// stub written to agree with the instrument:
+//
+//   round-14-logcat.txt.gz        run 48028821324, job 147348263734, evidence artifact 16154254481,
+//                                 camera-loop/round-14-logcat.txt. Sixty opens, fifty-nine closes,
+//                                 fifty-nine "disconnected client" lines, and a done line that says
+//                                 60 of 60: iteration 33's close line and the HAL's disconnect line
+//                                 for it are the two lines logcat lost in that round.
+//   round-1-camera-service.txt.gz run 48036396873, evidence artifact 16158646212,
+//                                 camera-loop/round-1-camera-service.txt. A real empty list ("[]"),
+//                                 a real full 150-entry ring, and the cached "Dumpsys from previous
+//                                 open session" section underneath it.
+//
+// Run 48028821324 predates the dump capture, so no dump exists for round 14. The dump's PID is
+// therefore rewritten to the round-14 PID, because the two files have to describe one round; nothing
+// else in either file changes. The cached previous-session section is the one that carried the
+// phantom client in the first device run, so it is deliberately left in the replay.
+const fixtureDir = join(root, 'tests', 'fixtures', 'camera-loop');
+const round14Pid = '22924';
+
+function fixtureText(name, to) {
+  const text = gunzipSync(readFileSync(join(fixtureDir, name))).toString('utf8');
+  if (to) writeFileSync(to, text);
+  return text;
+}
+
+// The stub device: one round's logcat stream and the dump that round would have produced.
+function deviceRun(dumpText, { logFixture = 'round-14-logcat.txt.gz', pid = round14Pid } = {}) {
+  const adb = join(dir, `adb-${Math.random().toString(36).slice(2)}.sh`);
+  writeFileSync(adb, `#!/bin/bash
+cmd="$1"; shift || true
+case "$cmd" in
+  get-state) echo device ;;
+  logcat) case "$1" in -c|-d) exit 0 ;; esac; exec cat "$ROUND_LOG" ;;
+  shell) sub="$1"; shift || true
+    case "$sub" in
+      pm) echo "package:dev.ruu.cameraloop" ;;
+      dumpsys) cat "$DUMP_FILE" ;;
+      pidof) echo "$APP_PID" ;;
+      *) exit 0 ;;
+    esac ;;
+  *) exit 0 ;;
+esac
+`);
+  chmodSync(adb, 0o755);
+  const log = join(dir, logFixture);
+  fixtureText(logFixture, log);
+  const dump = join(dir, `dump-${Math.random().toString(36).slice(2)}.txt`);
+  writeFileSync(dump, dumpText);
+  const shots = join(dir, `shots-${Math.random().toString(36).slice(2)}`);
+  const runner = join(dir, `round-${Math.random().toString(36).slice(2)}.sh`);
+  writeFileSync(runner, `exec bash '${scriptPath}'\n`);
+  const env = {
+    ...process.env,
+    ADB: adb,
+    ROUND_LOG: log,
+    DUMP_FILE: dump,
+    APP_PID: pid,
+    RUU_CAMERA_ROUNDS: '1',
+    RUU_CAMERA_BUDGET_S: '90',
+    RUU_CAMERA_ROUND_S: '45',
+    SHOTS_DIR: shots,
+  };
+  try {
+    return { out: execFileSync('bash', [runner], { encoding: 'utf8', env, timeout: 180000 }), code: 0 };
+  } catch (e) {
+    return { out: String(e.stdout || ''), code: e.status ?? 1 };
+  }
+}
+
+// The real dump, paired with the round-14 PID; the leak form adds one client to the same list.
+function pairedDump({ leak }) {
+  const paired = fixtureText('round-1-camera-service.txt.gz').split('11511').join(round14Pid);
+  assert.match(paired, /Active Camera Clients:\n\[\]\n/, 'the real dump must still be an empty list');
+  if (!leak) return paired;
+  const leaked = paired.replace(
+    'Active Camera Clients:\n[]\n',
+    'Active Camera Clients:\n[\n(Camera ID: 0, Cost: 100, PID: 22924, Score: 0, State: 2, Client Package: dev.ruu.cameraloop, "Device 0" (0))\n]\n',
+  );
+  assert.notEqual(leaked, paired, 'the leak dump must list a client');
+  return leaked;
+}
+
+let blindRun;
+let leakRun;
+function blindRound() {
+  blindRun ??= deviceRun(pairedDump({ leak: false }));
+  return blindRun;
+}
+function leakRound() {
+  leakRun ??= deviceRun(pairedDump({ leak: true }));
+  return leakRun;
+}
+
+// The round's own verdict lines, not the per-iteration ones.
+function roundLevel(out) {
+  return out.split('\n').filter((l) => /^(PASS|FAIL|note): round 1: /.test(l));
+}
+
+test('the blind case is the round-14 logcat of run 48028821324, and it passes on the service state', () => {
+  const logcat = fixtureText('round-14-logcat.txt.gz');
+  assert.equal((logcat.match(/camera-loop: open iter=/g) || []).length, 60, 'the artifact is 60 opens');
+  assert.equal((logcat.match(/camera-loop: close iter=/g) || []).length, 59, 'and 59 close lines');
+  assert.equal((logcat.match(/disconnect: Disconnected client/g) || []).length, 59, 'and 59 HAL disconnects');
+  assert.match(logcat, /camera-loop: done iters=60 opened=60 closed=60/, 'while the program counted 60 of 60');
+
+  const run = blindRound();
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /the close line is missing from logcat, released per service state: the program counted 60 of 60 closes and CameraService lists no client for PID 22924/);
+  assert.match(run.out, /result: \d+ passed, 0 failed/);
+  const verdicts = roundLevel(run.out);
+  assert.equal(verdicts.length, 1, `one round, one verdict:\n${verdicts.join('\n')}`);
+  assert.match(verdicts[0], /^PASS/);
+});
+
+test('the same round with a client listed is a leak, and nothing passes the numbers it failed on', () => {
+  const run = leakRound();
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /the close line is missing from logcat and CameraService still lists 1 client\(s\) for PID 22924: the camera was not released, which is the leak and not a lost log line/);
+  const verdicts = roundLevel(run.out);
+  assert.ok(verdicts.length >= 1, 'the round must say what it decided');
+  assert.ok(verdicts.every((l) => !l.startsWith('PASS')), `no PASS about the numbers this round failed on:\n${verdicts.join('\n')}`);
+  assert.doesNotMatch(run.out, /^PASS: round 1: /m, 'the round-level PASS must not print at all here');
+});
+
+test('an extra session opened and released again is not a leak, and the round passes', () => {
+  // The shape the first proof build produced on a device, pinned as a pass: iteration 33's close was
+  // skipped, the next open released that session because CameraBridge.open() calls close() first,
+  // and the round ended with nothing open. A client released before the dump is invisible to the
+  // state witness by design, so this round must PASS - the distinction between a transient extra
+  // open and a leak is exactly what that proof build got wrong.
+  //
+  // The dump is the real clean-round dumpsys with its ring marker removed and one extra CONNECT and
+  // DISCONNECT pair for the app's PID, so the count comparison actually runs (51 against 51) instead
+  // of being skipped for a full ring. The logcat is the real round-1 logcat of run 48036396873.
+  const run = deviceRun(fixtureText('round-1-camera-service-transient.txt.gz'), {
+    logFixture: 'round-1-logcat.txt.gz',
+    pid: '11511',
+  });
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /the service's own record for PID 11511: 51 connect\(s\), 51 disconnect\(s\), 0 client\(s\) still listed/);
+  assert.match(run.out, /result: \d+ passed, 0 failed/);
 });
