@@ -6,7 +6,7 @@
 // diagonal run into a corner slides along both faces and prints where it ends up.
 // Measured on the release tree (v1.0.1, a3e278b): 8 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
 // interpreter, js, llvm and wasm. On the physics lane (a3e278b plus the raycast and character work):
-// 29 PASS, 0 FAIL, FAILS 0; the sha changes with the joint cases added.
+// 31 PASS, 0 FAIL, FAILS 0; the sha changes with the joint cases added.
 import fmath;
 import physics;
 
@@ -872,6 +872,47 @@ fn main() {
     "a revolute joint pulls a teleported bar back onto its constraint: 40 units below, distance " +
     to_string(qjdist) + " after 60 frames (54 units is the constraint)");
   if !(fmath::abs(qjdist - 54.0) < 0.5) { fails += 1; }
+
+  // (ad) A joint motor drives a target RELATIVE ANGULAR VELOCITY, not a target angle. With gravity
+  // off, a motor set to 1.0 rad/s has to advance the joint by 1.0 rad in a second: the angle at 0.5 s
+  // and at 1.0 s differ by 0.5 rad. A motor that is stored and never solved leaves the angle at 0.0 for
+  // the whole second, and a motor applied once as an impulse is off by more than 5 per cent.
+  var q2w = physics::new(0.0, 0.0);
+  physics::set_iterations(&mut q2w, 10, 4);
+  let q2post = physics::add_static_box(&mut q2w, 0.0, 0.0, 16.0, 16.0);
+  let q2bar = physics::add_box(&mut q2w, 0.0, 54.0, 14.0, 108.0, 1.0);
+  let q2j = physics::add_revolute_joint(&mut q2w, q2post, q2bar, 0.0, 0.0);
+  physics::set_joint_motor(&mut q2w, q2j, 1.0, 1000.0);
+  var q2f: int64 = 0;
+  while q2f < 30 { physics::step(&mut q2w, 1.0 / 60.0); q2f += 1; }
+  let q2a1 = physics::joint_angle(&q2w, q2j);
+  while q2f < 60 { physics::step(&mut q2w, 1.0 / 60.0); q2f += 1; }
+  let q2a2 = physics::joint_angle(&q2w, q2j);
+  let q2rate = (q2a2 - q2a1) / 0.5;
+  print((if fmath::abs(q2rate - 1.0) <= 0.05 { "PASS " } else { "FAIL " }) +
+    "a joint motor holds its target speed: angle " + to_string(q2a1) + " at 0.5 s, " + to_string(q2a2) +
+    " at 1.0 s, rate " + to_string(q2rate) + " rad/s against a motor set to 1.0");
+  if !(fmath::abs(q2rate - 1.0) <= 0.05) { fails += 1; }
+
+  // (ae) A joint limit stops a driven joint at the angle it names. The same motor keeps pushing for
+  // two seconds, so an unbounded joint keeps turning; a joint limited to [0, 0.8] has to stop at 0.8
+  // and stay there. Without the limit call this case reads 1.4301 after the same two seconds and
+  // fails - measured, not the 2.0 the motor speed would suggest, because max_impulse caps how fast the
+  // bar can be brought up to speed. That number is this case's red.
+  var q3w = physics::new(0.0, 0.0);
+  physics::set_iterations(&mut q3w, 10, 4);
+  let q3post = physics::add_static_box(&mut q3w, 0.0, 0.0, 16.0, 16.0);
+  let q3bar = physics::add_box(&mut q3w, 0.0, 54.0, 14.0, 108.0, 1.0);
+  let q3j = physics::add_revolute_joint(&mut q3w, q3post, q3bar, 0.0, 0.0);
+  physics::set_joint_motor(&mut q3w, q3j, 1.0, 1000.0);
+  physics::set_joint_limits(&mut q3w, q3j, 0.0, 0.8);
+  var q3f: int64 = 0;
+  while q3f < 120 { physics::step(&mut q3w, 1.0 / 60.0); q3f += 1; }
+  let q3a = physics::joint_angle(&q3w, q3j);
+  print((if fmath::abs(q3a - 0.8) <= 0.05 { "PASS " } else { "FAIL " }) +
+    "a joint limit stops a driven joint at its upper bound: angle " + to_string(q3a) +
+    " after 2 s of a 1.0 rad/s motor, limit 0.8 (unbounded, the same run reads 1.4301)");
+  if !(fmath::abs(q3a - 0.8) <= 0.05) { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
