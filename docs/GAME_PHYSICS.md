@@ -129,6 +129,12 @@ because that bug only shows at slow walk speeds. `tests/game/physics_platform.ru
 catches it, driving the same controller at 3 units per second. A green browser suite is not evidence
 that a controller is written correctly.
 
+And a module's own cases prove the queries, not the wiring: a fixture is written by the person with
+the same model of the module that the module's author had. The checkpoint that stopped the character
+was found by the demo on its first headless run, because the demo put a sensor in the path where no
+fixture had one - a sensor is visible to every query by design, so a controller must use
+`cast_circle_solid` and `move_circle_solid` to walk through it.
+
 A slope limit is one number read off the grounded cast's normal: standable if `ny <= -0.75`, about
 41 degrees. On a 20-degree ramp (`ny` -0.9394) the character walks up, climbing 2.56 units over 180
 frames at 3 units/s. On a 57-degree one (`ny` -0.5403) it slides 55.79 units downhill in 18 frames.
