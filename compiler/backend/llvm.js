@@ -569,6 +569,34 @@ function assignsName(name, nodes) {
 // value that is only ever called cannot outlive the block: it is not returned, stored, passed,
 // captured by another closure or iterated. That is what makes its environment block - and the
 // captured cells it points at - private to the block, and so freeable at its end.
+// Does a closure value leave the function that built it? That is a different question from
+// onlyCalled, and the difference is the direction that crashes: a binding passed to a function that
+// only calls it is not only called and does not escape, and a binding never called at all is only
+// called by that predicate and does not escape either. The positions where the value really leaves
+// are the block's tail expression and the operand of a return.
+function closureEscapes(name, stmts, tail) {
+  const isP = (n) => !!n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  if (isP(tail)) return true;
+  // A branch's value can arrive as its last statement rather than as a `tail` field: `if c { let f =
+  // ...; f }` is the shape that made this necessary, and it is the same position.
+  const last = stmts[stmts.length - 1];
+  if (isP(last) || ((last?.type === 'Expr' || last?.type === 'ExprStmt') && isP(last.expr))) return true;
+  const seen = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return false;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) if (walk(x)) return true; return false; }
+    if (n.type === 'Return' && isP(n.expr)) return true;
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (typeof v === 'string') continue;
+      if (walk(v)) return true;
+    }
+    return false;
+  };
+  return walk(stmts);
+}
+
 function onlyCalled(name, nodes) {
   let mentions = 0, allowed = 0, ok = true;
   const seen = new Set();
@@ -6168,6 +6196,13 @@ class FnGen {
         }
         st.closureFree = { caps };
       }
+      // An escaping closure owns its cells: the frame does not free them, the closure's own drop
+      // does. The bit is recorded here rather than at the literal because only the let knows the
+      // position the value ends up in, and it is written into the environment's flags word by the
+      // let's own emission below.
+      if (closureInit && !st.closureFree && closureEscapes(st.name, stmts, tail)) {
+        st.closureEscapes = { cells: (closureInit.captures ?? []).length };
+      }
     }
   }
 
@@ -6571,6 +6606,18 @@ class FnGen {
           // Keep the body so a call through this local can ask whether it built its result.
           if (cent) cent.closureNode = s.init;
           this.lastClosureDrop = null;
+        }
+        if (s.closureEscapes && v.lty === 'ptr' && !s.shield) {
+          // Bit 0 is-closure, bit 1 owns-cells, the cell count above it. Nothing frees this
+          // environment yet: the flag is the contract the drop sites will read.
+          const slotE = this.scope.get(s.name);
+          if (slotE) {
+            const env0 = this.reg();
+            this.ins(`  ${env0} = load ptr, ptr ${slotE.ptr}`);
+            const fp = this.reg();
+            this.ins(`  ${fp} = getelementptr i8, ptr ${env0}, i64 8`);
+            this.ins(`  store i64 ${((s.closureEscapes.cells << 2) | 3)}, ptr ${fp}`);
+          }
         }
         if (s.closureFree && s.init && v.lty === 'ptr' && !s.shield) {
           // Captures first, then the closure: the stack is popped in reverse, so the environment
