@@ -280,6 +280,28 @@ fn step_case(h: float64, s: float64) -> Step {
   return Step { x: m.x, y: m.y, hits: m.hits };
 }
 
+// (aq) The slope threshold bracketed rather than sampled. The controller counts a surface as ground
+// when its normal's y is at most c.slope, so with the default -0.75 the boundary is |angle| = 0.7227
+// rad. Four angles straddle it by 0.002 either side, and a second pair does the same at a threshold of
+// -0.95, which is the arm that says the number is a threshold and not a tuned constant that happens to
+// fit one ramp. The character is placed exactly on the surface - a box of half-height 10 rotated by t
+// puts its top face at (10 sin t, -10 cos t), so a disc of radius r sits at (15 sin t, -15 cos t) - and
+// stepped once from 0.2 above the surface - far enough out that the probe is not a cast starting inside
+// the box, which returns none - so the answer is the probe's and not the result of sliding or of where
+// the rounding put the disc.
+fn ramp_grounded(angle: float64, slope: float64) -> int64 {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box_rot(&mut w, 0.0, 0.0, 400.0, 20.0, angle);
+  let c = fmath::cos(angle);
+  let sn = fmath::sin(angle);
+  var hc = physics::character(15.2 * sn, -15.2 * c, 5.0);
+  hc.slope = slope;
+  physics::step_character(&mut w, &mut hc, 0.0, 1.0 / 60.0, false, false);
+  return if hc.grounded { 1 } else { 0 };
+}
+
 fn main() {
   var fails: int64 = 0;
 
@@ -1523,6 +1545,21 @@ fn main() {
     to_string(sp_big.x) + " y " + to_string(sp_big.y) + ", and with budget 100 stops at x " +
     to_string(sp_big_no.x) + " y " + to_string(sp_big_no.y));
   if !ap_ok { fails += 1; }
+
+  // (aq) The slope threshold at the boundary, at the default -0.75 and at -0.95.
+  let g70 = ramp_grounded(-0.70, -0.75);
+  let g72 = ramp_grounded(-0.72, -0.75);
+  let g74 = ramp_grounded(-0.74, -0.75);
+  let g78 = ramp_grounded(-0.78, -0.75);
+  let h30 = ramp_grounded(-0.30, -0.95);
+  let h40 = ramp_grounded(-0.40, -0.95);
+  let aq_ok = g70 == 1 && g72 == 1 && g74 == 0 && g78 == 0 && h30 == 1 && h40 == 0;
+  print((if aq_ok { "PASS " } else { "FAIL " }) +
+    "the slope threshold is a boundary and not a fit: at -0.75 a ramp at 0.70 rad grounds " +
+    to_string(g70) + ", 0.72 grounds " + to_string(g72) + " (normal y " + to_string(0.0 - fmath::cos(0.72)) +
+    "), 0.74 does not " + to_string(g74) + " (normal y " + to_string(0.0 - fmath::cos(0.74)) + "), 0.78 does not " +
+    to_string(g78) + "; at -0.95 a ramp at 0.30 grounds " + to_string(h30) + " and 0.40 does not " + to_string(h40));
+  if !aq_ok { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
