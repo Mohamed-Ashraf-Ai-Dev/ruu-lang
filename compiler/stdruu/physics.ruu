@@ -3425,3 +3425,101 @@ pub fn overlaps_aabb_except(w: &World, minx: float64, miny: float64, maxx: float
   }
   return out;
 }
+
+// "If I move this disc this far, what do I hit first": the query a character controller asks before
+// it moves. The broadphase is the module's own swept box - the body AABB grown by the disc and by
+// the motion - so the narrowphase only runs on what the sweep could reach. A circle body is a ray
+// against a circle of the two radii. A polygon body is the Minkowski sum of the polygon and the
+// disc: each edge pushed out along its own normal, plus an arc of the disc at each vertex, so both
+// arms are rays and neither is an approximation.
+//
+// A cast that starts already overlapping returns none: that is a question for the overlap queries,
+// and answering it here would report a hit at fraction 0 with a normal nothing defines.
+pub fn cast_circle(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64) -> ?RayHit {
+  return cast_circle_except(w, cx, cy, r, dx, dy, -1);
+}
+
+pub fn cast_circle_except(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, skip: int64) -> ?RayHit {
+  if !fin(cx) || !fin(cy) || !fin(dx) || !fin(dy) || !fin(r) || !(r >= 0.0) { return none; }
+  if !(glmath::abs(dx) + glmath::abs(dy) > 0.0) { return none; }
+  var best = no_ray();
+  var i: int64 = 0;
+  let nb = w.bodies.len() as int64;
+  while i < nb {
+    if i != skip && w.bodies[i as uint64].alive {
+      if cx + dx + r >= w.bodies[i as uint64].min_x && cx - r <= w.bodies[i as uint64].max_x &&
+         cy + dy + r >= w.bodies[i as uint64].min_y && cy - r <= w.bodies[i as uint64].max_y {
+        let sh = w.shapes[w.bodies[i as uint64].shape as uint64];
+        var h = no_ray();
+        if sh.kind == 0 {
+          h = ray_circle(w.bodies[i as uint64].x, w.bodies[i as uint64].y, sh.radius + r, i, cx, cy, dx, dy) ?? no_ray();
+        } else {
+          h = cast_poly(w, i, r, cx, cy, dx, dy) ?? no_ray();
+        }
+        if h.fraction < best.fraction { best = h; }
+      }
+    }
+    i += 1;
+  }
+  if best.fraction > 1.0 { return none; }
+  return best;
+}
+
+// The polygon arm, in the body's frame. A pushed-out edge counts only where the hit lands inside
+// that edge's span, because a plane's extension is not a face: without the span check a disc
+// travelling past a box's corner is stopped by the side face's plane long before it reaches the
+// corner. The vertex arcs are the other half of the Minkowski boundary and are what a corner needs.
+fn cast_poly(w: &World, id: int64, r: float64, ox: float64, oy: float64, dx: float64, dy: float64) -> ?RayHit {
+  let cx = w.bodies[id as uint64].x;
+  let cy = w.bodies[id as uint64].y;
+  let angle = w.bodies[id as uint64].angle;
+  let c = fmath::cos(angle);
+  let sn = fmath::sin(angle);
+  let wx = ox - cx;
+  let wy = oy - cy;
+  let lox = c * wx + sn * wy;
+  let loy = -sn * wx + c * wy;
+  let ldx = c * dx + sn * dy;
+  let ldy = -sn * dx + c * dy;
+  let sh = w.shapes[w.bodies[id as uint64].shape as uint64];
+  var best = no_ray();
+  var k: int64 = 0;
+  while k < sh.count {
+    var j = k + 1;
+    if j >= sh.count { j = 0; }
+    let ax = sh.vx[k as uint64];
+    let ay = sh.vy[k as uint64];
+    let bx = sh.vx[j as uint64];
+    let by = sh.vy[j as uint64];
+    let nx = sh.nx[k as uint64];
+    let ny = sh.ny[k as uint64];
+    let den = nx * ldx + ny * ldy;
+    if glmath::abs(den) > 1.0e-12 {
+      let t = (nx * (ax - lox) + ny * (ay - loy) + r) / den;
+      if t >= 0.0 && t <= 1.0 && t < best.fraction {
+        let hx = lox + ldx * t;
+        let hy = loy + ldy * t;
+        let ex = bx - ax;
+        let ey = by - ay;
+        let elen2 = ex * ex + ey * ey;
+        var u = 0.0;
+        if elen2 > 0.0 { u = ((hx - ax) * ex + (hy - ay) * ey) / elen2; }
+        if u >= -1.0e-9 && u <= 1.0 + 1.0e-9 {
+          best = RayHit { body: id, x: ox + dx * t, y: oy + dy * t,
+                          nx: c * nx - sn * ny, ny: sn * nx + c * ny, fraction: t };
+        }
+      }
+    }
+    k += 1;
+  }
+  k = 0;
+  while k < sh.count {
+    let vx = cx + c * sh.vx[k as uint64] - sn * sh.vy[k as uint64];
+    let vy = cy + sn * sh.vx[k as uint64] + c * sh.vy[k as uint64];
+    let h = ray_circle(vx, vy, r, id, ox, oy, dx, dy) ?? no_ray();
+    if h.fraction < best.fraction { best = h; }
+    k += 1;
+  }
+  if best.fraction > 1.0 { return none; }
+  return best;
+}
