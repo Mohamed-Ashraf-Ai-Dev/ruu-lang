@@ -147,6 +147,14 @@ A slope limit is one number read off the grounded cast's normal: standable if `n
 41 degrees. On a 20-degree ramp (`ny` -0.9394) the character walks up, climbing 2.56 units over 180
 frames at 3 units/s. On a 57-degree one (`ny` -0.5403) it slides 55.79 units downhill in 18 frames.
 
+**A step stops a walk, and the fix is three moves.** A horizontal `move_circle` is blocked by a face
+however short it is, so a character walks into a 6-unit kerb and stops. `move_circle_step` is the
+retry a game writes by hand: raise the disc by `step`, move it across, lower it again, and take the
+result only if it lands no more than `step` below where it was raised, so a cliff edge is not climbed
+either. Measured in `tests/game/physics_platform.ruu` case (n) on a 6-unit step: the plain walk stops
+at x 37.9999, the same walk with `step` 8 lands on the step at x 40.0, y -8.0001, and the same call
+with `step` 4 is refused and returns the blocked result unchanged.
+
 ### Triggers: entered and exited
 
 A sensor is a body that overlaps and is found by every query but never pushes anything, which is what

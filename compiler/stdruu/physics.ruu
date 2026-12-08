@@ -3667,6 +3667,27 @@ pub fn move_circle_solid(w: &World, cx: float64, cy: float64, r: float64, dx: fl
   return move_disc(w, cx, cy, r, dx, dy, slides, false, 0);
 }
 
+// A walk that steps up a lip. Every 2D platformer has stairs, a kerb or a one-tile step, and a
+// query-based controller walks into one and stops, because a horizontal move is blocked by a face that
+// is only a few units tall. The retry is the same three moves a game writes by hand: raise the disc by
+// `step`, move it across, lower it again - and take the result only if it lands no more than `step`
+// below where it was raised, so a cliff edge is not climbed.
+//
+// A move that is not blocked by a wall face is returned untouched, so this is safe to use everywhere a
+// character walks; a move that is blocked and has nowhere to rise to also returns the blocked result.
+pub fn move_circle_step(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64, step: float64) -> MoveResult {
+  let m = move_circle_solid(w, cx, cy, r, dx, dy, slides);
+  if m.hits == 0 || glmath::abs(dx) <= 0.0 || glmath::abs(m.nx) < 0.7 { return m; }
+  if !fin(step) || !(step > 0.0) { return m; }
+  let up = move_circle_solid(w, cx, cy, r, 0.0, -step, 1);
+  if glmath::abs((up.y - cy) + step) > 1.0e-9 { return m; }
+  let across = move_circle_solid(w, up.x, up.y, r, dx, dy, slides);
+  if across.hits > 0 { return m; }
+  let down = move_circle_solid(w, across.x, across.y, r, 0.0, step, 2);
+  if down.y - up.y > step + 1.0e-6 { return m; }
+  return MoveResult { x: down.x, y: down.y, nx: down.nx, ny: down.ny, body: down.body, hits: m.hits + 1 };
+}
+
 // move_circle_solid with the one-way platforms ignored: the drop-through key. Hold it for a few frames
 // and the character falls through the platform it is standing on instead of through everything.
 pub fn move_circle_through(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64) -> MoveResult {

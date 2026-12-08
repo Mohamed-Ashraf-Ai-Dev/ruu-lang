@@ -425,5 +425,27 @@ fn main() {
   if !(plat >= 0 && under == plat && moved && after == -1 && carried == plat &&
       near(physics::x(&wmv, plat), 30.0, 1.0e-12) && pb[0] == 10.0 && pb[2] == 50.0) { fails += 1; }
 
+  // (n) A step a character walks up. Floor 40 x 20 at (20, 10) with its top at y 0, and a step box
+  // 60 x 6 at (70, -3) whose top is at y -6, so the face the disc meets is 6 units tall. A radius-2 disc
+  // at (0, -2) walking 40 units right is stopped at x 37.9999 by that face; with step 8 the same walk
+  // rises over it and lands on the step at y -8.0001, and with step 4 it is refused and the blocked
+  // result comes back unchanged - the control that shows the number is the height, not the call.
+  var wst = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut wst, 20.0, 10.0, 40.0, 20.0);
+  let lip = physics::add_static_box(&mut wst, 70.0, -3.0, 60.0, 6.0);
+  let nostep = physics::move_circle_solid(&wst, 0.0, -2.0, 2.0, 40.0, 0.0, 2);
+  let upstep = physics::move_circle_step(&wst, 0.0, -2.0, 2.0, 40.0, 0.0, 2, 8.0);
+  let small = physics::move_circle_step(&wst, 0.0, -2.0, 2.0, 40.0, 0.0, 2, 4.0);
+  let onlip = physics::ground_body(&wst, upstep.x, upstep.y, 2.0, 0.5, -0.9);
+  print((if lip >= 0 && near(nostep.x, 37.9999, 1.0e-3) && nostep.hits == 1 &&
+      near(upstep.x, 40.0, 1.0e-3) && near(upstep.y, -8.0001, 1.0e-3) && upstep.hits == 2 &&
+      onlip == lip && near(small.x, 37.9999, 1.0e-3) && near(small.y, -2.0, 1.0e-12) { "PASS " } else { "FAIL " }) +
+    "a step walked up blocked at x " + to_string(nostep.x) + " hits " + to_string(nostep.hits) +
+    " stepped to x " + to_string(upstep.x) + " y " + to_string(upstep.y) + " standing on " + to_string(onlip) +
+    " too tall refused x " + to_string(small.x) + " y " + to_string(small.y));
+  if !(lip >= 0 && near(nostep.x, 37.9999, 1.0e-3) && nostep.hits == 1 &&
+      near(upstep.x, 40.0, 1.0e-3) && near(upstep.y, -8.0001, 1.0e-3) && upstep.hits == 2 &&
+      onlip == lip && near(small.x, 37.9999, 1.0e-3) && near(small.y, -2.0, 1.0e-12)) { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }
