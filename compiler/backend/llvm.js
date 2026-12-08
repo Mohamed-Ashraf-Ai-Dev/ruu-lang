@@ -8762,9 +8762,33 @@ FnGen.prototype.castExpr = function (e) {
       return new V('i128', r, toName, to);
     }
     if (v.lty === 'i64') {
-      const r = this.reg();
-      this.ins(`  ${r} = call i64 @ruu_rt_cast(i64 ${v.text}, ptr ${this.g.stringGlobal(v.ruuTy ?? 'int64')}, ptr ${this.g.stringGlobal(toName)}, ptr ${this.loc(e)})`);
-      return new V('i64', r, toName, to);
+      const from = v.ruuTy ?? 'int64';
+      const bitsOf = (n) => Number((n.match(/\d+/) ?? ['64'])[0]);
+      const fb = bitsOf(from), tb = bitsOf(toName);
+      // The register already holds a canonical i64, so the same width is the same bits (int64 to
+      // uint64 and back), and widening a value that already fits its own narrower type fits the
+      // wider one: neither needs a call, or any code at all.
+      if (fb === tb || fb < tb) return new V('i64', v.text, toName, to);
+      // Narrowing: the range check is inline and the runtime runs only on the failure edge, so the
+      // diagnostic a failing cast prints is exactly the one it printed before. Same shape as the
+      // checked arithmetic above.
+      const toUnsigned = toName.startsWith('u');
+      const min = toUnsigned ? 0n : -(1n << BigInt(tb - 1));
+      const max = toUnsigned ? (1n << BigInt(tb)) - 1n : (1n << BigInt(tb - 1)) - 1n;
+      const low = this.reg(), high = this.reg(), bad = this.reg();
+      this.ins(`  ${low} = icmp ${toUnsigned ? 'ult' : 'slt'} i64 ${v.text}, ${min}`);
+      this.ins(`  ${high} = icmp ${toUnsigned ? 'ugt' : 'sgt'} i64 ${v.text}, ${max}`);
+      this.ins(`  ${bad} = or i1 ${low}, ${high}`);
+      const slow = this.block('cast.slow'), fast = this.block('cast.fast'), end = this.block('cast.end');
+      this.ins(`  br i1 ${bad}, label %${slow}, label %${fast}`);
+      this.terminated = true; this.startBlock(slow);
+      const checked = this.reg();
+      this.ins(`  ${checked} = call i64 @ruu_rt_cast(i64 ${v.text}, ptr ${this.g.stringGlobal(from)}, ptr ${this.g.stringGlobal(toName)}, ptr ${this.loc(e)})`);
+      this.br(end); this.startBlock(fast);
+      this.br(end); this.startBlock(end);
+      const result = this.reg();
+      this.ins(`  ${result} = phi i64 [ ${checked}, %${slow} ], [ ${v.text}, %${fast} ]`);
+      return new V('i64', result, toName, to);
     }
     if (v.lty === 'double' && WIDE_INTS.has(toName)) {
       const r = this.call128('ruu_rt_f64_to_int128', `, double ${v.text}, ptr ${this.g.stringGlobal(toName)}, ptr ${this.loc(e)}`);
