@@ -358,9 +358,14 @@ fn ring_dev(c: &mut Canvas, cx: int32, cy: int32, r: int32, t: int32, color: uin
   if r <= 0 || t <= 0 { return; }
   let outer = r as float64;
   let inner = (r - t) as float64;
+  // Same run rule as rr_scan: an interior run of a disc is fully covered, so it goes out as one
+  // span; the two AA ends of each row and every translucent colour keep the per-pixel path.
+  let opaque = alpha(color) == 255;
+  let fill = color | 255;
   var y = cy - r - 1;
   while y <= cy + r + 1 {
     var x = cx - r - 1;
+    var run: int32 = 0 - 1;
     while x <= cx + r + 1 {
       let dx = (x - cx) as float64;
       let dy = (y - cy) as float64;
@@ -368,9 +373,15 @@ fn ring_dev(c: &mut Canvas, cx: int32, cy: int32, r: int32, t: int32, color: uin
       var k = unit(outer - d + 0.5);
       if inner > 0.0 { k = k * unit(d - inner + 0.5); }
       let cv = (k * 255.0 + 0.5) as uint32;
-      plot(c, x, y, color, cv);
+      if opaque && cv == 255 {
+        if run < 0 { run = x; }
+      } else {
+        if run >= 0 { px_fill_rect(c, run, y, x, y + 1, fill); run = 0 - 1; }
+        plot(c, x, y, color, cv);
+      }
       x += 1;
     }
+    if run >= 0 { px_fill_rect(c, run, y, cx + r + 2, y + 1, fill); }
     y += 1;
   }
 }
@@ -452,16 +463,29 @@ fn stroke_round_rect_dev(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32,
     rr_scan(c, x + w - b, y + b, x + w, y + h - b, x, y, w, h, rr, t, color);
     return;
   }
+  // The whole-box path: a box whose radius is half its side lands here (a circle in a square),
+  // and its rows are interior runs with two AA ends, the same as rr_scan's. Same run rule, same
+  // pixels: a fully covered pixel of an opaque colour is `color | 255`, so it goes out as a span.
+  let opaque = alpha(color) == 255;
+  let fill = color | 255;
   var yy = y;
   while yy < y + h {
     var xx = x;
+    var run: int32 = 0 - 1;
     while xx < x + w {
       let d = round_rect_dist((xx as float64) + 0.5, (yy as float64) + 0.5, x, y, w, h, rr);
       let outer = unit(0.5 - d);
       let inner = unit(0.5 + d + (t as float64));
-      plot(c, xx, yy, color, cover_of(outer * inner));
+      let cv = cover_of(outer * inner);
+      if opaque && cv == 255 {
+        if run < 0 { run = xx; }
+      } else {
+        if run >= 0 { px_fill_rect(c, run, yy, xx, yy + 1, fill); run = 0 - 1; }
+        plot(c, xx, yy, color, cv);
+      }
       xx += 1;
     }
+    if run >= 0 { px_fill_rect(c, run, yy, x + w, yy + 1, fill); }
     yy += 1;
   }
 }
