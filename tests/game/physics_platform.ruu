@@ -6,7 +6,7 @@
 // diagonal run into a corner slides along both faces and prints where it ends up.
 // Measured on the release tree (v1.0.1, a3e278b): 8 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
 // interpreter, js, llvm and wasm. On the physics lane (a3e278b plus the raycast and character work):
-// 25 PASS, 0 FAIL, FAILS 0, identical output on all four, sha 8cc51333d0cd32ee.
+// 26 PASS, 0 FAIL, FAILS 0, identical output on all four, sha 89dcf99bcfe3b815.
 import fmath;
 import physics;
 
@@ -753,6 +753,39 @@ fn main() {
     "the drop key falls through a one-way face y " + to_string(dc.y) +
     " and without it the character stays y " + to_string(uc.y) + " grounded " + to_string(uc.grounded));
   if !(dc.y > 100.0 && near(uc.y, -22.5, 0.1) && uc.grounded) { fails += 1; }
+
+  // (z) The ground reach is measured from the disc's edge, so it must be a slop and not the radius.
+  // A floor with its top at y 456 and a kerb 220 wide, 8 tall, top face y 448. A character R 17 starts
+  // on the floor at y 439 and walks right at 240 units/s for 120 frames: it climbs the kerb to y 430.81
+  // and, once past its right edge at x 420, falls back to the floor at y 438.9999. The control sets
+  // ground_reach to the radius plus the slop, 18.15, and the same walk leaves the character hovering 8
+  // units above the floor for the rest of the run - which is what a reach measured from the centre
+  // looks like from the outside.
+  var wgr = physics::new(0.0, 1200.0);
+  physics::add_static_box(&mut wgr, 360.0, 468.0, 720.0, 24.0);
+  physics::add_static_box(&mut wgr, 320.0, 452.0, 200.0, 8.0);
+  var gc = physics::character(150.0, 439.0, 17.0);
+  var gf: int64 = 0;
+  while gf < 120 {
+    physics::step_character(&mut wgr, &mut gc, 240.0, 1.0 / 60.0, false, false);
+    physics::step(&mut wgr, 1.0 / 60.0);
+    gf += 1;
+  }
+  var wgc = physics::new(0.0, 1200.0);
+  physics::add_static_box(&mut wgc, 360.0, 468.0, 720.0, 24.0);
+  physics::add_static_box(&mut wgc, 320.0, 452.0, 200.0, 8.0);
+  var gc2 = physics::character(150.0, 439.0, 17.0);
+  gc2.ground_reach = 18.15;
+  gf = 0;
+  while gf < 120 {
+    physics::step_character(&mut wgc, &mut gc2, 240.0, 1.0 / 60.0, false, false);
+    physics::step(&mut wgc, 1.0 / 60.0);
+    gf += 1;
+  }
+  print((if near(gc.y, 439.0, 0.01) && gc.x > 420.0 && gc2.y < 435.0 { "PASS " } else { "FAIL " }) +
+    "a character falls back to the floor after a kerb x " + to_string(gc.x) + " y " + to_string(gc.y) +
+    " control with the reach set to the radius y " + to_string(gc2.y));
+  if !(near(gc.y, 439.0, 0.01) && gc.x > 420.0 && gc2.y < 435.0) { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
