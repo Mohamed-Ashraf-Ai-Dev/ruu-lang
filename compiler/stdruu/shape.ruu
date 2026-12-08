@@ -88,8 +88,16 @@ pub struct Shaped {
 // face IS that subset. For any other font the standard Latin ligatures are resolved through the
 // font's own cmap (U+FB00..FB04) - a wrong-font gid must never substitute a glyph. Positions
 // need no such test: they come from each font's own GPOS.
-const AMIRI_GLYPHS: int64 = 4168;
-fn amiri(f: &ttf::Font) -> bool { return f.num_glyphs == AMIRI_GLYPHS && f.upe == 1000; }
+// The baked Latin ligature table is keyed by glyph id, so it is valid only for the exact font that
+// produced it. The identity is recorded beside the table (glyph count plus two cmap lookups) and
+// checked here. A count on its own is not an identity: it moves whenever coverage changes, and when
+// this guard was `num_glyphs == 4168` a subset widened by four codepoints turned every Latin
+// ligature off in this path while the font's own GSUB still produced them.
+fn amiri(f: &ttf::Font) -> bool {
+  return f.upe == 1000 && f.num_glyphs == liga_data::font_glyphs()
+      && ttf::glyph_id(f, 102) == liga_data::gid_f()
+      && ttf::glyph_id(f, 0x627) == liga_data::gid_alef();
+}
 
 fn lig2_cp(c1: int64, c2: int64) -> int64 {
   if c1 == 102 && c2 == 102 { return 0xFB00; }

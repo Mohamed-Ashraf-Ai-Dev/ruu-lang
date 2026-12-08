@@ -1,7 +1,7 @@
 # HarfBuzz 15.0.0 uharfbuzz 0.56.4 | font amiri_subset.ttf | upem 1000 | 64 px reference, default features
 # corpus: 360 strings, one font, default features, bidi runs per UAX#9 in an RTL paragraph (see tools/gen_arabic_hb_ref.py)
 # format: G <idx> <gid...>   |   P <idx> <gid:x:y ...>   (logical order, font units)
-# font-sha256 1734d2854b8b8e4c11dd681ae7db2e70dae798d5b9ead83fc42715b22379b07b
+# font-sha256 8173231d37bd91a37b6b197b62f9219b47b8a0d119933d076386c7e9aea9bec6
 # corpus-sha256 e63f0836d6e34e294cb3ce5c8e7b6de829a3ef9f3a8dde7c31be8254f9b214bb
 # body-sha256 a93ce6a7ccc646d369085e6038a95d2f8e09ea3f2e3adebc25de94218f3dd6c2
 G 0 2807 2821 3054 1 37 1102 4015 1104 1 37 2728 2741 3371 3383 1568 1 37 2728 2741 1445 1795 1815

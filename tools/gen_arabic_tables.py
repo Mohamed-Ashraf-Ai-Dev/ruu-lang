@@ -726,6 +726,20 @@ pub fn lig2(c1: int64, c2: int64) -> int64 { return find(c1, c2, 0); }
 pub fn lig3(c1: int64, c2: int64, c3: int64) -> int64 { return find(c1, c2, c3); }
 '''
     sizes['liga'] = emit_table_module(os.path.join(outdir, 'liga_data.ruu'), doc, 'chunks', 'HHHH', lg, body)
+    # A table keyed by glyph id is valid only for the exact font that produced it, so the identity of
+    # that font is written beside the table: its glyph count plus two cmap lookups, which move
+    # whenever coverage shifts. shape.ruu checks all three before it uses the ids. A count on its own
+    # was the old guard (AMIRI_GLYPHS == 4168), and a count is not an identity: widening the subset by
+    # four codepoints changed it, the guard went false, and every Latin ligature silently disappeared
+    # from the LTR position path while the font's own GSUB still produced them - one string disagreed
+    # with itself, which is what tools/arabic_font_gate.py caught.
+    with open(os.path.join(outdir, 'liga_data.ruu'), 'a', encoding='utf-8') as _fh:
+        _fh.write('\n// The font these ids belong to. shape.ruu checks all three before using the table.\n'
+                  'pub fn font_glyphs() -> int64 { return %d; }\n' % f['maxp'].numGlyphs)
+        _cm = f.getBestCmap()
+        _ord = {n: i for i, n in enumerate(f.getGlyphOrder())}
+        _fh.write('pub fn gid_f() -> int64 { return %d; }\n' % _ord[_cm[0x66]])
+        _fh.write('pub fn gid_alef() -> int64 { return %d; }\n' % _ord[_cm[0x627]])
     print('subset', len(order), 'glyphs', len(cm), 'cmap', len(ttf_bytes), 'bytes ttf;', sizes)
     json.dump({'gid': gid, 'letters': [l['cp'] for l in P['letters']]}, open(os.path.join(outdir, '.meta.json'), 'w'))
 
