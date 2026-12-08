@@ -79,4 +79,12 @@ fn main() {
   // a second chance to tie this log to a loop build (see the header note).
   say("camera-loop: version 3 iters={iters}");
   say("camera-loop: done iters={iters} opened={opened} closed={closed}");
+  // Hold the process open for a moment after the last line. The harness reads CameraService's own
+  // client list right after it sees the done line, and a client this program leaked is only visible
+  // while the process is alive: the service drops every client of a dead process, so the state that
+  // shows the leak is gone the moment this returns. Round 14 of run 48028821324 lost one iteration's
+  // close line from logcat and nothing in the log could say whether the camera was released; this
+  // hold is what lets the harness ask the service instead of the log. Do not delete it as a
+  // pointless sleep, and do not shorten it below the harness's 2 s poll plus one dumpsys.
+  android::sleep_ms(4000);
 }
