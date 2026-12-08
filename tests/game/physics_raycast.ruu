@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // Ray checks: a ray at a wall, a ray through a gap, a circle, nearest-wins, a ray too short to
 // reach, a ray starting inside a shape, a rotated box, a query that changes nothing, refused
-// input, a filtered ray that skips the body casting it, and a point query with its skip. Every line prints PASS or FAIL with the numbers behind it; the node test asserts FAILS 0.
-// Measured on the release tree (v1.0.1, a3e278b): 17 PASS, 0 FAIL, FAILS 0, and the output is
+// input, a filtered ray that skips the body casting it, a point query with its skip, and a
+// circle query with its skip. Every line prints PASS or FAIL with the numbers behind it; the node test asserts FAILS 0.
+// Measured on the release tree (v1.0.1, a3e278b): 18 PASS, 0 FAIL, FAILS 0, and the output is
 // byte for byte the same on the interpreter, js, llvm and wasm.
 import physics;
 import glmath;
@@ -216,6 +217,24 @@ fn main() {
     to_string(out_rot) + " circle " + to_string(in_cir) + "/" + to_string(out_cir) +
     " skip " + to_string(skip_box) + " (box " + to_string(box12) + " rot " + to_string(rot12) +
     " circle " + to_string(cir12) + ")");
+
+  // 16. A circle query: the circle it starts in, a box it just reaches, the same box out of reach,
+  // and nothing at all. The box arm is the interesting one: neither centre is inside the other, so
+  // only the nearest-edge test finds it.
+  var w13 = physics::new(0.0, 0.0);
+  let cir13 = physics::add_circle(&mut w13, 0.0, 5.0, 1.0, 1.0);
+  let box13 = physics::add_box(&mut w13, 10.0, 5.0, 2.0, 2.0, 1.0);
+  let near13 = physics::overlaps_circle(&w13, 0.5, 5.0, 0.6);
+  let reach13 = physics::overlaps_circle(&w13, 8.0, 5.0, 1.2);
+  let short13 = physics::overlaps_circle(&w13, 8.0, 5.0, 0.6);
+  let far13 = physics::overlaps_circle(&w13, 20.0, 5.0, 0.5);
+  let skip13 = physics::overlaps_circle_except(&w13, 0.5, 5.0, 0.6, cir13);
+  fails += check("a circle query finds what it overlaps and nothing else",
+    near13.len() == 1 && near13[0] == cir13 && reach13.len() == 1 && reach13[0] == box13 &&
+    short13.len() == 0 && far13.len() == 0 && skip13.len() == 0,
+    "near " + to_string(near13.len()) + " reach " + to_string(reach13.len()) + " short " +
+    to_string(short13.len()) + " far " + to_string(far13.len()) + " skip " + to_string(skip13.len()) +
+    " (circle " + to_string(cir13) + " box " + to_string(box13) + ")");
 
   print("FAILS " + to_string(fails));
 }
