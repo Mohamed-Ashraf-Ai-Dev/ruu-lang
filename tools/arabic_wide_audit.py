@@ -31,10 +31,10 @@ SHIPPED = os.path.join(ROOT, 'examples', 'kit-demo-ar', 'amiri_subset.ttf')
 FULL = os.environ.get('RUU_AMIRI_FULL', '')
 
 # The numbers this asset was built and measured at. Changing the asset means changing these.
-EXPECT_BYTES = 393728
-EXPECT_GLYPHS = 5530
-EXPECT_CMAP = 1350
-EXPECT_SHA256 = 'be57a462e33d22e55159974fc42c9b48f944cd634b7188607fa353723215eecd'
+EXPECT_BYTES = 414336
+EXPECT_GLYPHS = 5681
+EXPECT_CMAP = 1493
+EXPECT_SHA256 = '33df3455e8d1a3b75709715956b8a4d2c2079d0afe35a07e34faf589a9d76d88'
 
 # Real prose, one string per thing the wider ranges are supposed to buy.
 SAMPLES = [
