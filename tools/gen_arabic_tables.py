@@ -189,9 +189,9 @@ FEATS = ['ccmp', 'locl', 'isol', 'fina', 'medi', 'init', 'rlig', 'liga', 'rtlm',
 #   fontTools 4.65.0  - the version CI installs (.github/workflows/ci.yml: pip install 'fonttools==4.65.0')
 #   source Amiri 1.002 Regular, sha256 ab391c4147d054c48976e98322ad0eefe1427aa0e0502a12a4c75d80a70cfcd7
 # From these two, the shipped ranges reproduce the committed amiri_subset.ttf exactly:
-#   299,496 B, sha256 0d95ab15f4bdfe68395123d8ba5319ea50074d9fe0f3993d8364b1f2b66ffe5d
-# The same ranges built from Amiri 1.001 give 299,676 B - same 4168 glyphs, same 1140-entry cmap,
-# and the whole +180 B sits in GPOS, which is the source font's own GPOS. The toolchain is not the
+#   319,412 B, sha256 7ed3a0683f7a922084caad7cd67e4fe5c0c9021422e06bccf591c4daa4eefa01
+# The same ranges built from Amiri 1.001 give 319,616 B - same 4324 glyphs, same 1287-entry cmap,
+# and the whole +204 B sits in GPOS, which is the source font's own GPOS. The toolchain is not the
 # variable; the source font is. Check the source before blaming fontTools.
 FONTTOOLS_PIN = '4.65.0'
 # Every source face this generator is allowed to build from, by version and sha256. A weight axis
@@ -203,6 +203,35 @@ SOURCES = {
     'bold': ('1.002', 'cfccb794268e7d573d857e6d6a67f89cf8a053e8ffd85dfa0c8ec1bb36fc4827'),
 }
 
+# What the shipped font must carry beyond Arabic: ASCII, the Latin-1 Supplement and General
+# Punctuation. The build checks these against the source face's own cmap instead of trusting the
+# ranges in default_unicodes, because a subsetter drops a code point the source lacks without a
+# word - which is how the app's own footer line shipped with two .notdef boxes in it.
+REQUIRED_RANGES = ((0x0020, 0x007E), (0x00A0, 0x00FF), (0x2000, 0x206F))
+
+# General Punctuation is the one required block Amiri 1.002 does not complete: these 43 printable
+# code points have no glyph in the source at all (checked against every cmap subtable it has, not
+# one of them), so no subset of this face can carry them, and inventing them is a second source
+# font rather than a wider subset. Named, not counted: a source face that gains one of these, or
+# loses one, fails the build until this list is re-audited. The block's other 41 printable code
+# points - the quotes, the dashes, the primes, the per-mille sign, the ellipsis, the bullets - are
+# in the face and ship.
+GP_UNAVAILABLE = {
+    0x2016, 0x2017, 0x2023, 0x2025, 0x2027, 0x2031, 0x2034, 0x2035, 0x2036, 0x2037,
+    0x203B, 0x203C, 0x203D, 0x203F, 0x2040, 0x2041, 0x2043, 0x2045, 0x2046, 0x2047,
+    0x2048, 0x2049, 0x204A, 0x204B, 0x204C, 0x204D, 0x204E, 0x2050, 0x2051, 0x2052,
+    0x2053, 0x2054, 0x2055, 0x2056, 0x2057, 0x2058, 0x2059, 0x205A, 0x205B, 0x205C,
+    0x205D, 0x205E, 0x205F,
+}
+
+def printable(cp):
+    """A code point that has a glyph of its own: not a format, control, surrogate, private-use or
+    unassigned code point, and neither of the two line/paragraph separators."""
+    return unicodedata.category(chr(cp)) not in ('Cf', 'Cc', 'Cs', 'Co', 'Cn', 'Zl', 'Zp')
+
+def required_codepoints():
+    return {cp for a, b in REQUIRED_RANGES for cp in range(a, b + 1) if printable(cp)}
+
 def default_unicodes():
     u = set(range(0x0020, 0x007F))          # Latin basic
     u |= set(range(0x0620, 0x064B)); u |= set(range(0x0679, 0x06D4))   # Arabic letters
@@ -212,9 +241,15 @@ def default_unicodes():
     # The four codepoints that turn a real Arabic paragraph into boxes (U+066A percent, U+066B
     # decimal, U+066C thousands, U+06D4 full stop). See tests/kitfont_notdef.test.js.
     u |= {0x066A, 0x066B, 0x066C, 0x06D4}
-    u |= {0x00A0, 0x00AB, 0x00BB, 0x060C, 0x061B, 0x061F,
-          0x200C, 0x200D, 0x200E, 0x200F,
-          0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2026}
+    # The two blocks a paragraph uses that the font did not carry: Latin-1 Supplement and General
+    # Punctuation. U+00D7 (multiplication sign) and U+00B7 (middle dot) are in the app's own footer
+    # line, between the screen size and between the clock fields, and both drew as .notdef boxes.
+    # Everything here the source face has is kept; the General Punctuation code points it lacks are
+    # named in GP_UNAVAILABLE and the build refuses rather than dropping them quietly.
+    u |= set(range(0x00A0, 0x0100))         # Latin-1 Supplement
+    u |= set(range(0x2000, 0x2070))         # General Punctuation
+    u |= {0x060C, 0x061B, 0x061F,
+          0x200C, 0x200D, 0x200E, 0x200F}
     u |= set(range(0xFB50, 0xFE00))         # Presentation Forms-A
     u |= set(range(0xFE70, 0xFF00))         # Presentation Forms-B
     return sorted(u)
@@ -265,6 +300,23 @@ def b64_chunks(data, width=7000):
 
 HDR = '// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.\n'
 
+def emit_coverage(path, required, unavailable):
+    """Write the required-coverage module: the code points the font must carry and the ones the
+    source face has no glyph for. tests/font_coverage.test.js lays every one of them out and fails
+    on a .notdef, naming the code point, so a font that loses a glyph cannot pass by arithmetic."""
+    def fn(name, cps, doc):
+        return ('// %s\npub fn %s() -> Vec<int64> {\n  var v: Vec<int64> = Vec::new();\n' % (doc, name)
+                + ''.join('  v.push(%d);\n' % cp for cp in sorted(cps))
+                + '  return v;\n}\n')
+    body = (HDR
+            + fn('required', required,
+                 'Every printable code point of ASCII, Latin-1 Supplement and General Punctuation.')
+            + '\n' + fn('unavailable', unavailable,
+                        'The required code points Amiri 1.002 has no glyph for; see GP_UNAVAILABLE in\n'
+                        '// tools/gen_arabic_tables.py for why they are named here.'))
+    open(path, 'w', encoding='utf-8').write(body)
+    return len(body)
+
 def emit_table_module(path, doc, fn_chunks_name, recs_fmt, recs, body):
     """recs: list of tuples packed with recs_fmt (big endian). Emits a base64 table module."""
     data = b''.join(struct.pack('>' + recs_fmt, *r) for r in recs)
@@ -313,6 +365,19 @@ def build(full, shapingpath, outdir, unicodes):
         'source font is not a pinned Amiri face (%s); allowed: %s. Rebuild against a pinned source, '
         'or add the new face to SOURCES with its sha256 and the bytes it reproduces.'
         % (_sha[:16], ', '.join('%s %s' % (k, v) for k, (v, h) in SOURCES.items())))
+    # Required coverage, decided against the source face before anything is written: the ranges say
+    # what the font should carry, this says whether the source can carry it. Both directions are
+    # checked - a gap that closes and a gap that widens - so the list above is re-audited rather
+    # than quietly outgrown.
+    from fontTools.ttLib import TTFont as _SrcFont
+    _src_cmap = set(_SrcFont(full).getBestCmap())
+    _req = required_codepoints()
+    _absent = sorted(_req - _src_cmap)
+    assert _absent == sorted(GP_UNAVAILABLE), (
+        'required coverage moved: the source face is missing %s but GP_UNAVAILABLE names %s'
+        % (' '.join('U+%04X' % c for c in _absent) or 'nothing',
+           ' '.join('U+%04X' % c for c in sorted(GP_UNAVAILABLE))))
+    unicodes = sorted(set(unicodes) & _src_cmap)
     def pushed_strings(path):
         try:
             src = open(path, encoding='utf-8').read()
@@ -348,11 +413,19 @@ def build(full, shapingpath, outdir, unicodes):
     cm = f.getBestCmap()
     missing = [n for n in names if rename[n] not in gid0]
     assert not missing, missing[:5]
+    # The other direction of the same check: the source had these, so the subset must still have
+    # them. A code point that survives the source and dies in the subsetter is the silent loss.
+    _lost = sorted(cp for cp in (_req - GP_UNAVAILABLE) if cp not in cm)
+    assert not _lost, 'the subset lost required code points: %s' % ' '.join('U+%04X' % c for c in _lost)
     ttf_bytes = open(os.path.join(outdir, 'amiri_subset.ttf'), 'rb').read()
     # font_data.ruu
     ch = b64_chunks(ttf_bytes, 7000)
     open(os.path.join(outdir, 'font_data.ruu'), 'w').write(
         'pub fn font_b64() -> Vec<string> {\n  var v: Vec<string> = Vec::new();\n' + ''.join('  v.push("%s");\n' % c for c in ch) + '  return v;\n}\n')
+    sizes = {}
+    # font_coverage.ruu: the required code points and the ones the source face cannot carry, so the
+    # coverage test fails by name rather than by count.
+    sizes['coverage'] = emit_coverage(os.path.join(outdir, 'font_coverage.ruu'), _req, GP_UNAVAILABLE)
     # arabic_data: cp, class, iso, fin, ini, med (u16 x6), sorted by cp
     rows = sorted((l['cp'], l['cls'], gid[l['iso']], gid[l['fin']], gid[l['ini']], gid[l['med']]) for l in P['letters'])
     # lam-alef presentation cps, keyed by alef cp: (alef, iso_cp, fin_cp) resolved through cmap by glyph name
@@ -364,7 +437,6 @@ def build(full, shapingpath, outdir, unicodes):
     # lam + alef-variant to the Presentation Forms-B ligature code points, which have their own glyphs.
     la = [(alef, iso, fin) for alef, iso, fin in ((0x622, 0xFEF5, 0xFEF6), (0x623, 0xFEF7, 0xFEF8), (0x625, 0xFEF9, 0xFEFA), (0x627, 0xFEFB, 0xFEFC))
           if iso in cm and fin in cm]
-    sizes = {}
     doc = ('// arabic_data: Arabic joining table keyed by CODEPOINT for the embedded Amiri subset, generated by\n'
            '// tools/gen_arabic_tables.py from the full Amiri (SIL OFL 1.1) with HarfBuzz. Six big-endian uint16 per letter,\n'
            '// sorted by codepoint: cp, joining class (0 non-joining, 1 right-joining, 2 dual-joining, from Unicode\n'

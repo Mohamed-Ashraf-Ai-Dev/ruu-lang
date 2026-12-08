@@ -1,0 +1,97 @@
+// font_coverage: every code point the shipped face must carry, looked up one at a time.
+//
+// A count would say how many are missing and not which. This walks font_coverage::required(), asks
+// the font for each code point's glyph, and prints the ones that came back 0 - .notdef, the box a
+// user sees - in hex, so a font that loses a glyph fails by name. The code points the source face
+// has no glyph for at all are listed in font_coverage::unavailable(); those are the only zeros
+// allowed, and the run also fails if one of them gains a glyph, because then the list is stale and
+// the next reader would be told the font cannot do something it now can.
+//
+// The last two lines are the ones a person would actually see: U+00D7 (multiplication sign) and
+// U+00B7 (middle dot) are in the app's own footer line, between the screen size and between the
+// clock fields, and both drew as .notdef boxes before this coverage existed.
+import ttf;
+import font_data;
+import font_coverage;
+import shape;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn nib(n: int64) -> string {
+  if n < 10 { return to_string(n); }
+  if n == 10 { return "A"; }
+  if n == 11 { return "B"; }
+  if n == 12 { return "C"; }
+  if n == 13 { return "D"; }
+  if n == 14 { return "E"; }
+  return "F";
+}
+
+fn hex4(cp: int64) -> string {
+  return "U+" + nib((cp >> 12) & 15) + nib((cp >> 8) & 15) + nib((cp >> 4) & 15) + nib(cp & 15);
+}
+
+fn in_list(v: &Vec<int64>, cp: int64) -> bool {
+  var i: uint64 = 0;
+  while i < v.len() { if v[i] == cp { return true; } i += 1; }
+  return false;
+}
+
+fn main() {
+  let f = load(font_data::font_b64());
+  let req = font_coverage::required();
+  let un = font_coverage::unavailable();
+  var missing: int64 = 0;
+  var covered: int64 = 0;
+  var lost: int64 = 0;
+  var i: uint64 = 0;
+  while i < req.len() {
+    let cp = req[i];
+    if ttf::glyph_id(&f, cp) == 0 {
+      missing = missing + 1;
+      if in_list(&un, cp) == false {
+        lost = lost + 1;
+        print("LOST " + hex4(cp) + " has no glyph and is not named unavailable");
+      }
+    } else {
+      covered = covered + 1;
+    }
+    i += 1;
+  }
+  var stale: int64 = 0;
+  var k: uint64 = 0;
+  while k < un.len() {
+    if ttf::glyph_id(&f, un[k]) != 0 {
+      stale = stale + 1;
+      print("GAINED " + hex4(un[k]) + " is named unavailable and the font has a glyph for it");
+    }
+    k += 1;
+  }
+  print("required " + to_string(req.len() as int64) + " covered " + to_string(covered)
+        + " missing " + to_string(missing) + " named " + to_string(un.len() as int64));
+  print("U+00D7 gid " + to_string(ttf::glyph_id(&f, 0xD7))
+        + " U+00B7 gid " + to_string(ttf::glyph_id(&f, 0xB7)));
+  // The same two through the shaper, where a .notdef is what a user would actually see.
+  let line = shape::layout_rtl(&f, "1080×2400 · 12·34", 0, 0, 54);
+  var nd: int64 = 0;
+  var g: int64 = 0;
+  let ng = (line.len() / 3) as int64;
+  while g < ng {
+    if line[(g * 3) as uint64] == 0 { nd = nd + 1; }
+    g += 1;
+  }
+  print("shaped line glyphs " + to_string(ng) + " notdef " + to_string(nd));
+  if lost > 0 || stale > 0 || nd > 0 {
+    print("FAIL lost " + to_string(lost) + " stale " + to_string(stale) + " notdef " + to_string(nd));
+    return;
+  }
+  print("ALL PASS");
+}
