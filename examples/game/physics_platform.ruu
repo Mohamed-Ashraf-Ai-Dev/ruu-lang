@@ -124,7 +124,7 @@ fn step_char(w: &physics::World, c: &mut Char, vx: float64, dt: float64, drop: b
     if drop { fall = physics::move_circle_through(w, c.x, c.y, R, 0.0, c.vy * dt, 2); }
     c.x = fall.x;
     c.y = fall.y;
-    if fall.hits > 0 && fall.ny <= SLOPE { c.vy = 0.0; }
+    if fall.hits > 0 && (fall.ny <= SLOPE || (c.vy < 0.0 && fall.ny > 0.0)) { c.vy = 0.0; }
   }
   let walk = physics::move_circle_solid(w, c.x, c.y, R, vx * dt, 0.0, 2);
   c.x = walk.x;
@@ -182,9 +182,10 @@ fn run_headless(frames: int64) {
   while f < frames {
     var vx = SPEED;
     if f == 150 { vx = DASH; }
-    // The jump is scripted at frame 10, on the flat floor: at frame 40 the character is part way up the
-    // ramp, where the grounded probe flickers as the surface changes under it, so the jump was skipped
-    // and the scripted run never left the ground.
+    // The jump is scripted at frame 10, on the flat floor. It rises 38 units and stops at y 380.0001,
+    // because the ledge at (150, 360) has its underside at y 368 and the character's head meets it -
+    // the apex is the ceiling above the jump, not the launch. The 96 units a -520 launch and 1400
+    // gravity give are only reached where nothing is overhead.
     if f == 10 && c.grounded { c.vy = -JUMP; }
     c.vy = c.vy + GRAV * (1.0 / 60.0);
     step_char(&room.world, &mut c, vx, 1.0 / 60.0, false);
