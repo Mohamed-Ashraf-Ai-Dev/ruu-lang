@@ -6,7 +6,7 @@
 // diagonal run into a corner slides along both faces and prints where it ends up.
 // Measured on the release tree (v1.0.1, a3e278b): 8 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
 // interpreter, js, llvm and wasm. On the physics lane (a3e278b plus the raycast, character, filter,
-// contact-event, query, compound-body, save, trigger and joint work): 60 PASS, 0 FAIL, FAILS 0 on the interpreter, of which
+// contact-event, query, compound-body, save, trigger and joint work): 61 PASS, 0 FAIL, FAILS 0 on the interpreter, of which
 // 52 at b60c523, the three compound-body cases at dc3e419, the swept-part case at 99958c4 and the save
 // case at 5ed23dd. The header moves with the case
 // count, not with the tolerances: every number a case asserts is re-measured when a commit moves it.
@@ -2067,6 +2067,40 @@ fn main() {
     "is at y " + to_string(bj_y_fell) + " sixty steps later while the unbroken joint next to it still holds its box at y " +
     to_string(bj_y_ctl));
   if !bb_ok { fails += 1; }
+
+
+  // (bc) The same load on a joint that has gone quiet. The 5 kg box hangs from a distance joint and is
+  // left to settle for four hundred steps, by which time both the pair and the accumulated impulse are
+  // quiet and the impulse the solver accumulates resolves to zero. The joint still reports the load it is
+  // holding, 0.8175, and a threshold set at step 400 breaks it on the next step and the box falls.
+  var wbc = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbc, 1.0 / 60.0);
+  let bca = physics::add_static_box(&mut wbc, 0.0, 0.0, 0.2, 0.2);
+  let bcl = physics::add_box(&mut wbc, 0.0, 4.0, 1.0, 1.0, 5.0);
+  let bcj = physics::add_distance_joint(&mut wbc, bca, bcl, 0.0, 0.0, 0.0, 4.0, 4.0);
+  let bca2 = physics::add_static_box(&mut wbc, 3.0, 0.0, 0.2, 0.2);
+  let bcc = physics::add_box(&mut wbc, 3.0, 4.0, 0.5, 0.5, 1.0);
+  let bcj0 = physics::add_distance_joint(&mut wbc, bca2, bcc, 3.0, 0.0, 3.0, 4.0, 4.0);
+  var bck: int64 = 0;
+  while bck < 400 { physics::step(&mut wbc, 1.0 / 60.0); bck += 1; }
+  let bc_imp = physics::joint_impulse(&wbc, bcj);
+  physics::set_joint_break(&mut wbc, bcj, 0.4);
+  physics::step(&mut wbc, 1.0 / 60.0);
+  let bc_n = physics::broke_count(&wbc);
+  let bc_id = physics::broke_at(&wbc, 0);
+  let bc_dead = !physics::is_joint_alive(&wbc, bcj);
+  bck = 1;
+  while bck < 60 { physics::step(&mut wbc, 1.0 / 60.0); bck += 1; }
+  let bc_y = physics::y(&wbc, bcl);
+  let bc_ctl = physics::is_joint_alive(&wbc, bcj0) && near(physics::y(&wbc, bcc), 4.0, 1.0e-2);
+  let bc_ok = near(bc_imp, 0.8175, 1.0e-9) && bc_n == 1 && bc_id == bcj && bc_dead && bc_y < 1.0 && bc_ctl;
+  print((if bc_ok { "PASS " } else { "FAIL " }) +
+    "a joint that has gone quiet still reports its load: after four hundred settled steps it reads " +
+    to_string(bc_imp) + " and a threshold of 0.4 set then breaks it on the next step: " + to_string(bc_n) +
+    " break naming joint " + to_string(bc_id) + ", alive " + yn(!bc_dead) + ", the load on the ground at y " +
+    to_string(bc_y) + " sixty steps later, and the joint beside it with no threshold still holding at y 4.0: " +
+    yn(bc_ctl));
+  if !bc_ok { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
