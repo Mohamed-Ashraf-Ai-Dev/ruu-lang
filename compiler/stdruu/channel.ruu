@@ -5,7 +5,7 @@
 //
 // Services (wrapper-built): ping, gps, notify, share, pick, clipset, clipget, permcheck, permreq,
 // wake, vibrate, alarm, alarm_cancel, alarm_list, alarm_selftest, fsvc, toast, battery, net, open,
-// save, share_file, rec.
+// save, share_file, rec, app_icon.
 
 fn dir_inner() -> Result<string> {
   let d = os::env("GFX_DIR") ?? "";
@@ -620,6 +620,49 @@ pub fn share_file(path: string, name: string, mime: string) -> Result<string> {
       let p = string::split(t, " ");
       if p.len() >= 2 && p[0] == "shared" { return core::ok(p[1]); }
       return core::err("channel::protocol", "unexpected share_file reply: " + t);
+    }
+  }
+}
+
+// ---- app icons ----
+
+pub struct Icon { pub path: string, pub w: int64, pub h: int64, pub bytes: int64 }
+
+// The launcher icon of the app whose package name is pkg, written as a PNG into the app's own files
+// directory: app_icon("com.whatsapp", "icons/wa.png") answers with the path, the pixel size and the
+// byte count. The wrapper rasterises a 128x128 square - an adaptive icon's background and foreground
+// layers are composited the way a launcher composites them, the launcher's mask is not applied - and
+// keeps one PNG per package in its own cache (files/icons/<pkg>.png), bounded to 96 files and 4 MB,
+// so asking again for the same app costs a copy instead of a rasterise. Pass "" as dest to take that
+// cached path itself, which is what a list of every app on the device should do.
+//
+// Err("channel::app_icon", "no_package") when no app has that package name - on API 30+ a package
+// this app is not allowed to see answers the same way, and the build declares the launcher intent in
+// <queries> so the apps an extractor lists are visible. "no_icon" when the icon cannot be rasterised,
+// "bad_payload" when the package name or the dest is not something this call can use.
+pub fn app_icon(pkg: string, dest: string) -> Result<Icon> {
+  if string::char_len(pkg) == 0 { return core::err("channel::bad_arg", "the package name must not be empty"); }
+  if string::contains(pkg, "|") || string::contains(dest, "|") {
+    return core::err("channel::bad_arg", "the package name and the dest must not contain '|'");
+  }
+  match call("app_icon", pkg + "|" + dest, 20000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      // "ok <path> <w> <h> <bytes>": the three numbers are last, and a path may contain spaces, so
+      // the path is everything before them rather than f[0].
+      let f = string::split(t, " ");
+      if f.len() < 4 { return core::err("channel::protocol", "unexpected app_icon reply: " + t); }
+      let n = f.len();
+      var w: int64 = 0;
+      var h: int64 = 0;
+      var bytes: int64 = 0;
+      match string::parse_int(f[n - 3]) { Ok(v) => { w = v; } Err(e) => { return core::err("channel::protocol", "unexpected app_icon reply: " + t); } }
+      match string::parse_int(f[n - 2]) { Ok(v) => { h = v; } Err(e) => { return core::err("channel::protocol", "unexpected app_icon reply: " + t); } }
+      match string::parse_int(f[n - 1]) { Ok(v) => { bytes = v; } Err(e) => { return core::err("channel::protocol", "unexpected app_icon reply: " + t); } }
+      var path = "";
+      var i: uint64 = 0;
+      while i < n - 3 { if i > 0 { path = path + " "; } path = path + f[i]; i += 1; }
+      return core::ok(Icon { path: path, w: w, h: h, bytes: bytes });
     }
   }
 }

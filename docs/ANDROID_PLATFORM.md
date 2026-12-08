@@ -159,6 +159,7 @@ A deep link is written in `onCreate` before the program starts, so a program tha
 | `save_file(path, name, mime)` | copies a file into the gallery (`image/*`) or Downloads and returns its `content://` uri | `channel::save no_file`, `needs_api29` |
 | `share_file(path, name, mime)` | saves it, then shares that uri (the app's own file never leaves its directory) | same as `save_file` |
 | `record_start(path, max_ms)` / `record_stop()` | AAC `.m4a` recording; stop returns the byte count. A relative path is in the app's own files directory, so `rec.m4a` and `files/rec.m4a` both mean that directory, and an absolute path is used as given | `channel::rec perm_denied`, `busy`, `not_recording`, `bad_path` |
+| `app_icon(pkg, dest) -> Result<Icon>` | writes that app's launcher icon as a 128x128 PNG into the app's own files directory and returns `path`, `w`, `h`, `bytes`. One PNG per package is cached under `files/icons/`, bounded to 96 files and 4 MB; `dest` `""` takes the cached path itself. The reply is `ok <path> <w> <h> <bytes>`, read from the right because a path may contain spaces | `channel::app_icon no_package`, `no_icon`, `bad_payload` |
 
 Cost of one call, measured. The client writes `chan_req.txt`, then polls `chan_resp.txt` every
 3 ms, looking once before its first sleep, and gives up when the caller's wait runs out (a wedged
@@ -199,7 +200,7 @@ declares only what they need, so an app that never sets an alarm ships without a
 | `fsvc_start` | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, and the `WorkService` component |
 | `net` | `ACCESS_NETWORK_STATE` |
 | `record_start` | `RECORD_AUDIO` |
-| `toast`, `battery`, `open_url`, `open_app`, `save_file`, `share_file`, `camera_capture` | nothing |
+| `toast`, `battery`, `open_url`, `open_app`, `save_file`, `share_file`, `camera_capture`, `app_icon` | nothing (`app_icon` adds a `<queries>` intent, not a permission: the section below says why) |
 
 The scan is lexical and cannot see a raw `channel::call("alarm", ...)`; an app that does that must
 pass `--permission=` itself. A release APK is never debuggable and a debug APK always is, decided
@@ -319,6 +320,42 @@ Nothing in this table is a claim about a particular phone. A device row means th
 runs on a booted device; whether it has passed on his phone is in the run's own evidence, one PASS
 or FAIL line per assertion, and the script's header says what an emulator cannot prove (synthetic
 sensors, a test-pattern camera, a fixed mock location).
+
+### App icons: a PNG per package, and what is not proven
+
+`app_icon(pkg, dest)` answers a question the `androidapi` bridge cannot: the bridge carries numbers and
+strings, so an app that lists the installed packages can show their names and versions but not their
+icons. This writes the icon as a PNG file instead, which a program then points an image view at.
+
+Three decisions are worth knowing before relying on it:
+
+* **The size is 128x128.** An adaptive icon's artwork is 108dp with a 72dp visible safe zone, so 128 px
+  is at or above the safe zone at every density. `AppIcon.SIZE` is the one place it is set.
+* **The launcher's mask is not applied.** On API 26+ `PackageManager` returns an `AdaptiveIconDrawable`
+  for an app with an adaptive icon, and drawing that composites its background and foreground layers
+  with the platform's own inset - the same picture a launcher shows inside its mask. Which shape the
+  mask is (circle, squircle, teardrop) is the launcher's decision, not the icon's, so the PNG is a
+  square. `AppIcons.java` names no API-26-only class: a device below 26 loads the same file and draws
+  the plain bitmap icon the same way.
+* **The cache is the wrapper's, not the program's.** One PNG per package at `files/icons/<pkg>.png`,
+  reused until `PackageInfo.lastUpdateTime` moves (an app update replaces its icon), and pruned after
+  every write to 96 files and 4 MB, oldest first, never dropping the file just written. `dest` `""`
+  returns that path, so a list of sixty apps costs sixty rasterises once and sixty copies never.
+
+Package visibility is the part that looks like a bug when it is missing: on API 30+ an app sees only
+the packages it declares, and `PackageManager` answers the platform's default icon for one it cannot
+see - every app in the list then has the same icon. The build therefore declares
+`<queries><intent>` with `MAIN`/`LAUNCHER` for a program that calls `app_icon`
+(`CHANNEL_INTENTS` in `manifest-attrs.js`), which covers exactly the apps that have a launcher icon.
+`QUERY_ALL_PACKAGES` would be wider, and is a Play-policy restricted permission. A package with no
+launcher activity is therefore not visible, and `app_icon` answers `no_package` for it.
+
+Level of proof: the rules are driven on a JVM from the shipped source (`tests/app_icon_host.test.js`:
+package names, dest paths, cache freshness, PNG header, reply line, eviction order), a real Ruu program
+is built and reads the wrapper's reply against a stand-in (`tests/app_icon_channel.test.js`), and both
+manifest writers are read back to check the `<queries>` element. **Nothing here has run on a device**:
+whether a real icon rasterises, whether the cache serves it on the second call, and whether the
+platform honours the `<queries>` declaration are unproven until an APK is run on a phone.
 
 ### Permissions: four states, and why not three
 
