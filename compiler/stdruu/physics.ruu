@@ -815,20 +815,20 @@ pub fn set_gravity_scale(w: &mut World, id: int64, s: float64) -> bool {
   return true;
 }
 
-// Marks a body as one that must not tunnel. What the flag decides is narrow, and worth stating where
-// it is declared because it is the thing a user will get wrong: it decides whether THIS body is swept,
-// and it does not decide how many substeps the world takes. The substep count is world-wide, chosen
-// from the fastest awake body under 7 extents per reference step and paid by every body in the world -
-// measured at +137.5 per cent for one body at 100 units/s among ninety-nine asleep (1,564 ms against
-// 659 ms for 30 steps, js backend). A body above that cap is excluded from the count by design and
-// costs the world only its own swept proxy: +2.9 per cent for one such body among ninety-nine.
+// Marks a body as one that must not tunnel. What it does is specific: it counts this body in the
+// world's substep ratio even when the body is above the 7-extent cap. Below the cap every body is
+// counted anyway, so the flag matters exactly for the extreme body - the one moving hundreds of its
+// own extents per step - which is otherwise left out of that count by design, so that one bullet
+// cannot make every other body in the world take four substeps. Setting the flag asks the world to
+// pay that cost for this body. Measured in physics_platform.ruu at 8,192,000 units/s: the world takes
+// 1 substep with the flag clear and 4 with it set, and the capped-body count goes 1 to 0.
 //
-// Status, measured rather than assumed: the swept contact already runs for every body, so this flag
-// changes no number today. physics_platform.ruu (af) launches a body at a 0.1-thick wall at fourteen
-// speeds from 1,000 to 8,192,000 units/s and gets the same answer with the flag set and clear at all
-// fourteen; (ag) repeats it for a wall thinner than the body, a body half the wall's thickness, a
-// diagonal launch and a body that starts inside the wall. So this is a documented no-op, not a silent
-// one: the promise it makes is already the default for every body.
+// It does not change where the body stops. The swept contact already stops it at the wall's face at
+// every speed tested, flag or clear, so this is a cost decision and not a correctness one - which is
+// the thing a game author needs to know before reaching for it. The two numbers that matter, js
+// backend, 30 steps: a bullet in the band (25 to 168 units/s at radius 0.4) costs the world +137.5
+// per cent when it is one body among ninety-nine asleep; a bullet above the cap costs +2.9 per cent
+// and relies on the swept contact instead.
 pub fn set_bullet(w: &mut World, id: int64, on: bool) -> bool {
   if !valid(w, id) { return false; }
   w.bodies[id as uint64].bullet = on;
@@ -2272,7 +2272,7 @@ pub fn step(w: &mut World, dt: float64) -> bool {
       // step), while the substeps exist for the ordinary fast body. Letting one bullet set the
       // count would make every other body in the world take eight substeps and change their
       // numbers, which is a cost and a determinism leak paid by everyone for one body.
-      if r <= 7.0 && r > ratio { ratio = r; }
+      if (r <= 7.0 || b.bullet) && r > ratio { ratio = r; }
     }
     i += 1;
   }
@@ -2303,7 +2303,7 @@ pub fn step(w: &mut World, dt: float64) -> bool {
       if s2.kind == 0 { size2 = s2.radius; }
       if size2 < 0.0001 { size2 = 0.0001; }
       let d2 = (glmath::abs(b.vx) + glmath::abs(b.vy)) * w.fixed_dt + glmath::abs(b.w) * w.fixed_dt * s2.br;
-      if d2 / size2 > 7.0 { w.capped += 1; }
+      if d2 / size2 > 7.0 && !b.bullet { w.capped += 1; }
     }
     i += 1;
   }
