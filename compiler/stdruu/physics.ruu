@@ -815,6 +815,20 @@ pub fn set_gravity_scale(w: &mut World, id: int64, s: float64) -> bool {
   return true;
 }
 
+// Marks a body as one that must not tunnel. What the flag decides is narrow, and worth stating where
+// it is declared because it is the thing a user will get wrong: it decides whether THIS body is swept,
+// and it does not decide how many substeps the world takes. The substep count is world-wide, chosen
+// from the fastest awake body under 7 extents per reference step and paid by every body in the world -
+// measured at +137.5 per cent for one body at 100 units/s among ninety-nine asleep (1,564 ms against
+// 659 ms for 30 steps, js backend). A body above that cap is excluded from the count by design and
+// costs the world only its own swept proxy: +2.9 per cent for one such body among ninety-nine.
+//
+// Status, measured rather than assumed: the swept contact already runs for every body, so this flag
+// changes no number today. physics_platform.ruu (af) launches a body at a 0.1-thick wall at fourteen
+// speeds from 1,000 to 8,192,000 units/s and gets the same answer with the flag set and clear at all
+// fourteen; (ag) repeats it for a wall thinner than the body, a body half the wall's thickness, a
+// diagonal launch and a body that starts inside the wall. So this is a documented no-op, not a silent
+// one: the promise it makes is already the default for every body.
 pub fn set_bullet(w: &mut World, id: int64, on: bool) -> bool {
   if !valid(w, id) { return false; }
   w.bodies[id as uint64].bullet = on;
