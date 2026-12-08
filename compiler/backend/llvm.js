@@ -2117,6 +2117,10 @@ function freshStructReturn0(g, fnDecl, depth = 0) {
     }
   };
   walk(fnDecl.body);
+  // A function whose last statement is its value has no Return node: the block's tail is the exit.
+  // Without this, `fn wrap(p: P) -> P { let q = ...; q }` was refused while the same function with
+  // `return q;` was accepted, so one form cost the caller a whole cloned copy and the other none.
+  if (fnDecl.body.tail) rets.push(fnDecl.body.tail);
   if (!rets.length) return null;
   let ty = null, litFields = null, names = null, sawNonLiteral = false;
   for (const r of rets) {
@@ -2295,7 +2299,28 @@ function freshFieldValue(g, v, depth) {
       scan(fd.body);
       return binds === 1 && fresh;
     }
-    default: return false; // Field, Index, Borrow, MethodCall, ...
+    // A field read off a by-value parameter: the literal deep-clones the value into the new block,
+    // so what sits in the returned struct is fresh even though its source is not. Only the types the
+    // literal really deep-clones are accepted - a Vec (header and buffer) and a nested struct -
+    // because the freshness claimed here is the clone's. A string field is a bare pointer the clone
+    // shares with the parameter, so it stays refused.
+    case 'Field': {
+      if (!v.object || v.object.type !== 'Path' || !Array.isArray(v.object.segments) || v.object.segments.length !== 1) return false;
+      const ctx = g._ctx?.[g._ctx.length - 1];
+      const fd = ctx ? g.fnByName?.get(ctx) : null;
+      if (!fd || !(fd.params ?? []).some((pm) => pm.name === v.object.segments[0])) return false;
+      // The Field node does not always carry its resolved type, so fall back to the struct's own
+      // field table: the literal emitter reads the same table, so the two cannot disagree.
+      let t = v.ty;
+      const oty = v.object.ty;
+      if (!t && oty && oty.k === 'named' && oty.kind === 'struct') {
+        try { t = g.structInfo(oty.name)?.fields?.find((f) => f.name === v.name)?.ty ?? null; } catch { t = null; }
+      }
+      if (!t) return false;
+      if (vecOfScalar(t) || vecOfScalarStructName(g, t)) return true;
+      return t.k === 'named' && t.kind === 'struct';
+    }
+    default: return false; // Index, Borrow, MethodCall, ...
   }
 }
 
