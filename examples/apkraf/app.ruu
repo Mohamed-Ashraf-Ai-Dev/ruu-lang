@@ -52,6 +52,87 @@ const PKG_W: int64 = 232;   // the package on line 2 when it has the line to its
 const PKG_TAG_W: int64 = 190; // ...and when the system word shares it in the mixed view
 const SEP_X: int64 = 112;   // where a hairline starts: past the ring, the tile and their gaps
 
+// ---- stage timer ---------------------------------------------------------------------------
+//
+// Off in the delivery build. A profiling build flips STAGE_TIMER to true, and the phone then
+// prints one line per window of frames in the same stages the host harness reports (first frame,
+// rebuild, list paint, chrome paint, scroll frame, idle frame), so the same screen can be measured
+// on hardware and on the host. With the constant false every guard below folds away and nothing
+// is printed.
+//
+// The clock is time::now_millis, which is all the language has, so one frame is quantised to 1 ms:
+// a single frame's number is +-1 ms, and the window's mean is what to read.
+const STAGE_TIMER: bool = false;
+const STAGE_WINDOW: int64 = 60;       // frames in a printed window
+const STAGE_WINDOW_MS: int64 = 2000;  // ...or this long, when frames are rare
+
+var st_frames: int64 = 0;
+var st_ms_total: int64 = 0;
+var st_ms_rebuild: int64 = 0;
+var st_ms_list: int64 = 0;
+var st_ms_chrome: int64 = 0;
+var st_ms_scroll: int64 = 0;
+var st_ms_idle: int64 = 0;
+var st_n_rebuild: int64 = 0;
+var st_n_scroll: int64 = 0;
+var st_n_idle: int64 = 0;
+var st_window_at: int64 = 0;
+
+// 0 when the timer is off, so a guarded block costs a compare on a constant and nothing else.
+fn st_now() -> int64 {
+  if STAGE_TIMER { return time::now_millis(); }
+  return 0;
+}
+
+fn st_per(ms: int64, n: int64) -> string {
+  if n <= 0 { return "-"; }
+  return fmt1((ms as float64) / (n as float64));
+}
+
+fn st_report(t_now: int64) {
+  if st_frames == 0 { return; }
+  print("stage window frames=" + to_string(st_frames) + " rebuild=" + to_string(st_n_rebuild) +
+    " scroll=" + to_string(st_n_scroll) + " idle=" + to_string(st_n_idle) +
+    " window_ms=" + to_string(t_now - st_window_at));
+  print("stage rebuild_ms=" + st_per(st_ms_rebuild, st_frames) + " list_ms=" + st_per(st_ms_list, st_frames) +
+    " chrome_ms=" + st_per(st_ms_chrome, st_frames) + " frame_ms=" + st_per(st_ms_total, st_frames));
+  print("stage scroll_frame_ms=" + st_per(st_ms_scroll, st_n_scroll) + " idle_frame_ms=" + st_per(st_ms_idle, st_n_idle));
+  st_frames = 0;
+  st_ms_total = 0;
+  st_ms_rebuild = 0;
+  st_ms_list = 0;
+  st_ms_chrome = 0;
+  st_ms_scroll = 0;
+  st_ms_idle = 0;
+  st_n_rebuild = 0;
+  st_n_scroll = 0;
+  st_n_idle = 0;
+  st_window_at = t_now;
+}
+
+// One finished frame: ms in each stage, its kind (0 full, 1 list-only scroll, 2 idle), whether it
+// rebuilt the tree, and whether it is the first frame that ever had a built tree.
+fn st_frame(rebuild: int64, list: int64, chrome: int64, total: int64, kind: int64, rebuilt: bool, first: bool) {
+  if !STAGE_TIMER { return; }
+  let t_now = time::now_millis();
+  if first {
+    // The cold frame that first paints a built list: the one number here that is not steady state.
+    print("stage first_frame_ms=" + to_string(total));
+    st_window_at = t_now;
+    return;
+  }
+  if st_frames == 0 { st_window_at = t_now; }
+  st_frames += 1;
+  st_ms_total += total;
+  st_ms_rebuild += rebuild;
+  st_ms_list += list;
+  st_ms_chrome += chrome;
+  if rebuilt { st_n_rebuild += 1; }
+  if kind == 1 { st_n_scroll += 1; st_ms_scroll += total; }
+  if kind == 2 { st_n_idle += 1; st_ms_idle += total; }
+  if st_frames >= STAGE_WINDOW || t_now - st_window_at >= STAGE_WINDOW_MS { st_report(t_now); }
+}
+
 // Widget ids. 1000+k is the k-th visible row (opens details), 2000+k is its selection box.
 fn id_theme() -> int64 { return 11; }
 fn id_lang() -> int64 { return 12; }
@@ -1367,6 +1448,8 @@ pub fn paint_chrome(a: &mut App, c: &mut gfx::Canvas) {
 }
 
 pub fn draw(a: &mut App, c: &mut gfx::Canvas) {
+  let st0 = st_now();
+  let was_built = a.built;
   // The built rows cover the viewport and a screen either side. Once the offset leaves that, the
   // tree has to be rebuilt around the new window before anything is painted, or the list scrolls
   // into rows that were never built.
@@ -1375,8 +1458,14 @@ pub fn draw(a: &mut App, c: &mut gfx::Canvas) {
     let w = window_for(a, kitscroll::offset(&a.sc), vpw.h);
     if w.first != a.win_first || w.last != a.win_last { a.dirty = true; }
   }
-  if !a.dirty && !a.paint_due && a.built { return; }   // nothing changed, nothing to rasterise
-  if a.dirty || !a.built { rebuild(a); }
+  if !a.dirty && !a.paint_due && a.built {   // nothing changed, nothing to rasterise
+    if STAGE_TIMER { st_frame(0, 0, 0, st_now() - st0, 2, false, false); }
+    return;
+  }
+  let rebuilt = a.dirty || !a.built;
+  if rebuilt { rebuild(a); }
+  let st1 = st_now();
+  let first = !was_built && a.built;
   // A scroll moves the list and touches nothing else, so the frame only has to repaint the
   // viewport: the header block and the bar stay exactly as they were painted.
   if a.list_only && !a.dirty && a.built {
@@ -1387,6 +1476,8 @@ pub fn draw(a: &mut App, c: &mut gfx::Canvas) {
       gfx::fill_rect(c, vp.x as int32, vp.y as int32, vp.w as int32, vp.h as int32, pack(theme(a).bg));
     }
     paint_list(a, c);
+    let st2 = st_now();
+    if STAGE_TIMER { st_frame(st1 - st0, st2 - st1, 0, st2 - st0, 1, rebuilt, first); }
     return;
   }
   a.paint_due = false;
@@ -1395,12 +1486,15 @@ pub fn draw(a: &mut App, c: &mut gfx::Canvas) {
   gfx::clear(c, pack(th.bg));
   let imgs: Vec<comp::Img> = Vec::new();
   paint_list(a, c);
+  let st2 = st_now();
   paint(&a.fk, &mut a.chrome, c, &imgs, a.lh_t, a.lh_b);
+  let st3 = st_now();
 
   if a.detail >= 0 {
     gfx::fill_rect(c, 0, 0, SW as int32, a.h as int32, gfx::rgba(0, 0, 0, 130));
     paint(&a.fk, &mut a.sheet, c, &imgs, a.lh_t, a.lh_b);
   }
+  if STAGE_TIMER { st_frame(st1 - st0, st2 - st1, st3 - st2, st_now() - st0, 0, rebuilt, first); }
 }
 
 fn ev(kind: string, x: int64, y: int64) -> touch::Event {
