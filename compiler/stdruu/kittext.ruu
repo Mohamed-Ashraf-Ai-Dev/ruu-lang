@@ -57,6 +57,10 @@ pub fn set_title_size(m: &mut Metrics, px_title: int64, line_h_title: int64, tit
   while i < titles.len() { m.titles.push(titles[i]); i += 1; }
 }
 
+// Linear in m.titles, and m.titles is the list the caller passed to set_title_size, so this is a
+// constant for an app with a handful of title strings. It becomes O(n) per measured leaf - O(n^2) in
+// the tree - for a caller that passes every row's text as a title. If that ever happens, the fix is
+// to carry the size on the leaf at build time, not to add a cache here.
 fn is_title(m: &Metrics, t: string) -> bool {
   var i: uint64 = 0;
   while i < m.titles.len() { if m.titles[i] == t { return true; } i += 1; }
