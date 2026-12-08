@@ -1,0 +1,54 @@
+// Why the targeted repaint pays at twelve packages and not, so far, at 719: this prints the path
+// markers and the per-frame cost at the size the phone actually has. Not shipped.
+import gfx;
+import kit;
+import app;
+
+const N: int64 = 719;
+
+fn e(i: int64) -> app::Entry {
+  let pkg = "com.example.app" + to_string(i);
+  return app::Entry { pkg: pkg, label: "App " + to_string(i), version: "1.0." + to_string(i),
+    vcode: i, size: 1048576 * (i + 1), system: i % 7 == 0, target: 34,
+    src: "/data/app/~~x/" + pkg + "-1/base.apk", first_ms: 1764000000000, status: "", note: "" };
+}
+
+fn main() {
+  app::set_scale(1080);
+  var a = app::new(2400);
+  app::scan_begin(&mut a);
+  var i: int64 = 0;
+  while i < N { app::add_entry(&mut a, e(i)); i += 1; }
+  app::scan_end(&mut a, "");
+  var c = gfx::new_canvas(1080, 2400);
+  app::draw(&mut a, &mut c);
+  print("base|rows=" + to_string(N) + "|pending=" + to_string(app::pending_rows(&a)) + "|full=" + to_string(app::full_draws(&a)) + "|targeted=" + to_string(app::targeted_draws(&a)));
+
+  // by view row, not by entry: entry 3 sorts far down the list, and a row that is not built is
+  // supposed to fall back to a full frame
+  let e3 = app::view_entry(&a, 3);
+  let e4 = app::view_entry(&a, 4);
+  print("view|row3=" + app::entry_pkg(&a, e3) + "|row4=" + app::entry_pkg(&a, e4));
+  app::select_one(&mut a, e3);
+  let fd = app::full_draws(&a);
+  let td = app::targeted_draws(&a);
+  print("one|pending-before=" + to_string(app::pending_rows(&a)));
+  let t0 = time::now_millis();
+  app::draw(&mut a, &mut c);
+  let t1 = time::now_millis();
+  print("one|ms=" + to_string(t1 - t0) + "|full_delta=" + to_string(app::full_draws(&a) - fd) + "|targeted_delta=" + to_string(app::targeted_draws(&a) - td));
+
+  // ten selections, the same shape the perf harness measures
+  var j: int64 = 0;
+  let r0 = time::now_millis();
+  while j < 10 {
+    var ei: int64 = e3;
+    if j % 2 == 1 { ei = e4; }
+    app::select_one(&mut a, ei);
+    app::draw(&mut a, &mut c);
+    j += 1;
+  }
+  let r1 = time::now_millis();
+  print("ten|total-ms=" + to_string(r1 - r0) + "|per-frame-ms=" + to_string((r1 - r0) / 10));
+  print("ten|full=" + to_string(app::full_draws(&a)) + "|targeted=" + to_string(app::targeted_draws(&a)));
+}
