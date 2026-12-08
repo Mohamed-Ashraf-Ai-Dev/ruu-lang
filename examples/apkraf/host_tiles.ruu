@@ -1,0 +1,34 @@
+// The row-tile lines the phone will log, printed from the same code, plus the number that says
+// nothing on a row reaches past the surface edge.
+import gfx;
+import kit;
+import kittext;
+import shape;
+import app;
+
+fn e(pkg: string, label: string, ver: string, vcode: int64, size: int64, system: bool) -> app::Entry {
+  return app::Entry { pkg: pkg, label: label, version: ver, vcode: vcode, size: size, system: system,
+    status: "", note: "", target: 0, src: "", first_ms: 0 };
+}
+
+fn main() {
+  app::set_scale(1080);
+  var a = app::new(2400);
+  app::add_entry(&mut a, e("com.whatsapp", "WhatsApp", "2.24.18.77", 2418077, 68902112, false));
+  app::add_entry(&mut a, e("com.google.android.gms", "خدمات Google Play", "24.45.32", 2445032, 296747008, true));
+  app::add_entry(&mut a, e("com.mojang.minecraftpe", "Minecraft", "1.21.44", 12144, 1132462080, false));
+  app::add_entry(&mut a, e("com.android.settings", "الإعدادات", "14", 14, 44040192, true));
+  var c = gfx::new_canvas(1080, 2400);
+  app::draw(&mut a, &mut c);
+  print("view=" + to_string(app::view_count(&a)) + " win=" + to_string(a.win_first) + ".." + to_string(a.win_last) + " full=" + to_string(app::full_draws(&a)));
+  app::refresh(&mut a);
+  app::draw(&mut a, &mut c);
+  print("after refresh view=" + to_string(app::view_count(&a)) + " win=" + to_string(a.win_first) + ".." + to_string(a.win_last));
+  print("rows=" + to_string(app::row_tile_count(&a)));
+  var i: int64 = 0;
+  while i < app::row_tile_count(&a) {
+    print("line " + to_string(i) + ": " + app::row_tile_line(&a, i));
+    i += 1;
+  }
+  print("edge_overflow_px=" + to_string(app::edge_overflow(&a)));
+}

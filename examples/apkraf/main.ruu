@@ -74,15 +74,21 @@ fn pump_icons(a: &mut app::App) {
     match channel::app_icon(pkg, "") {
       Ok(ic) => {
         if app::icon_loaded(a) == 0 { mark("first icon " + pkg); }
-        if app::load_icon(a, ei, ic.path) {
-          if string::char_len(a.toast) == 0 {
-            app::set_notice(a, "أيقونات " + to_string(app::icon_loaded(a)));
-          }
-        } else {
+        if !app::load_icon(a, ei, ic.path) {
+          // A PNG this build cannot decode will not decode next frame either: record it and stop
+          // asking, or the queue stays on this row and no row after it gets an icon at all.
+          app::icon_give_up(a, ei);
           mark("icon load failed " + pkg);
         }
       }
-      Err(e) => { mark("icon failed " + e.code); }
+      Err(e) => {
+        // Same for a package the wrapper will not draw. The notice that used to appear here read
+        // "أيقونات 1" - a count of icons decoded at the moment the first one landed - which said
+        // nothing a person could use and sat on screen for a day. It is gone; the icon in the row is
+        // the statement.
+        app::icon_give_up(a, ei);
+        mark("icon failed " + e.code + " " + pkg);
+      }
     }
     n += 1;
   }
@@ -219,10 +225,21 @@ fn paint_once(a: &mut app::App, sw: int64, sh: int64) {
 
 // ---- the frame loop ---------------------------------------------------------------------
 
+// One line per drawn row: the package and the tile rectangle that row gave it. The device probe sees
+// a single view and cannot tell two rows apart, so this is what turns a repeated tile into a named
+// pair. It runs when the window is rebuilt - the moment a row is drawn into a new frame - and not
+// once per frame, which is how a trace becomes 2,399 lines.
+fn log_row_tiles(a: &app::App) {
+  let n = app::row_tile_count(a);
+  var i: int64 = 0;
+  while i < n { mark(app::row_tile_line(a, i)); i += 1; }
+}
+
 fn run(a: &mut app::App, sw0: int64, sh0: int64) {
   var sw = sw0;
   var sh = sh0;
   var frames: int64 = 0;
+  var last_full: int64 = 0 - 1;
   var kb: bool = false;
   var canvas = gfx::new_canvas(sw as int32, sh as int32);
   while true {
@@ -244,6 +261,8 @@ fn run(a: &mut app::App, sw0: int64, sh0: int64) {
     app::tick(a, 16);
     pump_icons(a);
     app::draw(a, &mut canvas);
+    let fd = app::full_draws(a);
+    if fd != last_full { last_full = fd; log_row_tiles(a); }
     unsafe {
       ruu_gfx_clear(18, 18, 18);
       ruu_gfx_blit_rect(0, 0, sw, sh);
