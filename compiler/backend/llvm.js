@@ -647,6 +647,19 @@ function mentionsName(name, node, opts = {}) {
   return walk(node);
 }
 // ---- the Vec header hoist proof ------------------------------------------------------------
+//
+// How a borrow actually reaches a call, measured 2026-12-08 because the proof was written on a
+// guess and the guess was wrong: an argument that is a borrow has `ty.k === 'ref'` and the thing
+// borrowed is `ty.inner`. A Vec is `inner.k === 'named'`, `inner.name === 'Vec<int64>'`,
+// `inner.kind === 'struct'` - the same kind as any user struct, so the NAME is the only thing that
+// tells a Vec from a struct, and a scalar is `inner.k === 'prim'` (`int64`, `bool`, ...).
+// The trap, and it cost an hour: walking a struct's fields with `fields.every(cannotReachHeader)`
+// is vacuously TRUE for an empty field list, and a struct the proof cannot resolve comes back with
+// no fields, so the walk silently ALLOWED a struct that holds a Vec. It was caught by a loop that
+// calls `add(&mut h, 7)` on `struct Holder { v: Vec<int64> }` and hoisted anyway. Any field walk
+// here must treat "no fields" as unresolved and refuse, and must tell a struct that genuinely has
+// no fields from one that could not be resolved; the current rule sidesteps it by refusing every
+// non-scalar referent, which is why the corpus numbers below hold.
 // A Vec is a heap header (length at offset 0, data pointer at 16). A loop that indexes the same
 // Vec element after element reloads both from the header every element. Lifting them into the
 // loop preheader is only sound if nothing in the body can write a header, and the rule has to be
@@ -692,7 +705,13 @@ function vecHeaderWriteReason(body) {
         if (isVecTy(a.ty)) { why = 'passes a Vec to a call'; return; }
         // A borrow only matters when the callee could reach a header through it: a borrow of a
         // scalar cannot, so it no longer refuses the loop (397 loops were refused on this alone).
-        if (a.ty && a.ty.k === 'ref' && !borrowOfScalar(a.ty)) { why = 'passes a borrow to a call'; return; }
+        if (a.ty && a.ty.k === 'ref' && !borrowOfScalar(a.ty)) {
+          // The referent goes in the reason: without it, "passes a borrow to a call" cannot be
+          // audited, and the split by referent is what showed a Vec borrow from a struct borrow.
+          const inner = a.ty.inner ?? {};
+          why = `passes a borrow to a call (referent ${inner.name ?? inner.k ?? 'unknown'})`;
+          return;
+        }
       }
     }
     if (n.type === 'Assign' && isVecTy(n.target && n.target.ty)) { why = 'assigns to a Vec'; return; }
