@@ -401,6 +401,7 @@ An APK that built is not an APK that runs. If you did not install it, say "built
 | `let a = 1; a = 2;` | `E0300: cannot assign: 'a' is not mutable` | `var a = 1;` |
 | two live `&mut` to the same value | a borrow error naming both uses | end the first borrow, or use one at a time |
 | using a value after moving it | `E0700: 'v' was moved and cannot be used here` | borrow (`&x`) or clone explicitly |
+| `&G` where `G` is a module-level `var` | `E0703: a global borrow requires a non-escaping leaf function with no closures or indirect calls` | copy it into a local first: `let g = G;` then pass `&g`. The copy is the value's handle and offsets, not its contents, so this is cheap - it is the price of a global that a function has to hand to another function |
 | `s + n` with `n: int64` | `operator '+' cannot be applied to string and int64` | `s + to_string(n)` |
 | an import that is not in a module root | `E0401`/`E0402`: cannot read module file | add the directory to `ruu.json` `"modules"` or pass `--module-root=` |
 | `fs::read_text` outside the root | `fs::outside_root` at run time | `--fs-root=<dir>` |
