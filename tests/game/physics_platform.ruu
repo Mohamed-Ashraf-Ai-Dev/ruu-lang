@@ -242,10 +242,11 @@ fn main() {
       cast_blocked.body == gate && near(cast_blocked.x, 3.9999, 1.0e-3) && cast_solid.fraction > 1.0) { fails += 1; }
 
   // (h) A level from a grid: 8 columns by 4 rows of 10-unit tiles, a ceiling, two walls, a two-tile
-  // platform in the middle and a floor. There are 22 solid cells - 8 + 2 + 4 + 8 - and adjacent ones
-  // in a row become one box, so they are 7 bodies. The middle run is one box at (40, 25) spanning
-  // x 30..50 and y 20..30. Every solid cell is then point-queried, because a builder that loses a
-  // cell inside a run still produces the right body count and the right run count.
+  // platform in the middle and a floor. There are 22 solid cells - 8 + 2 + 4 + 8. Merging is per
+  // rectangle, so identical runs in consecutive rows become one taller box and the 22 cells are 5
+  // bodies: the ceiling, two walls two tiles tall (y 10..30), the middle platform at (40, 25)
+  // spanning x 30..50 and y 20..30, and the floor. Every solid cell is then point-queried, because a
+  // builder that loses a cell still returns the right body count.
   var cells: Vec<int32> = Vec::new();
   var row: [int32; 8] = [1, 1, 1, 1, 1, 1, 1, 1];
   var k: int64 = 0;
@@ -265,6 +266,8 @@ fn main() {
   let above = physics::overlaps_point(&w8, 40.0, 19.9) ?? -1;
   let left_of = physics::overlaps_point(&w8, 29.9, 25.0) ?? -1;
   let floor_pt = physics::overlaps_point(&w8, 5.0, 35.0) ?? -1;
+  let midb = physics::bounds(&w8, ids[3]);
+  let wallb = physics::bounds(&w8, ids[1]);
   var solid_cells: int64 = 0;
   var uncovered: int64 = 0;
   var rr: int64 = 0;
@@ -280,14 +283,51 @@ fn main() {
     }
     rr += 1;
   }
-  print((if ids.len() == 7 && physics::count(&w8) == 7 && solid_cells == 22 && uncovered == 0 && ids[4] == mid && near(physics::x(&w8, ids[4]), 40.0, 1.0e-12) &&
-      near(physics::y(&w8, ids[4]), 25.0, 1.0e-12) && above == -1 && left_of == -1 && floor_pt == ids[6] { "PASS " } else { "FAIL " }) +
-    "a grid becomes one body per run runs " + to_string(ids.len()) + " solids " + to_string(physics::count(&w8)) +
-    " middle " + to_string(mid) + " at " + to_string(physics::x(&w8, ids[4])) + "," + to_string(physics::y(&w8, ids[4])) +
+  print((if ids.len() == 5 && physics::count(&w8) == 5 && solid_cells == 22 && uncovered == 0 && ids[3] == mid && near(physics::x(&w8, ids[3]), 40.0, 1.0e-12) &&
+      near(physics::y(&w8, ids[3]), 25.0, 1.0e-12) && midb[0] == 30.0 && midb[1] == 20.0 && midb[2] == 50.0 && midb[3] == 30.0 &&
+      wallb[0] == 0.0 && wallb[1] == 10.0 && wallb[2] == 10.0 && wallb[3] == 30.0 &&
+      above == -1 && left_of == -1 && floor_pt == ids[4] { "PASS " } else { "FAIL " }) +
+    "a grid merges into rectangles bodies " + to_string(ids.len()) + " solids " + to_string(physics::count(&w8)) +
+    " middle " + to_string(mid) + " at " + to_string(physics::x(&w8, ids[3])) + "," + to_string(physics::y(&w8, ids[3])) +
+    " span " + to_string(midb[0]) + ".." + to_string(midb[2]) + " x " + to_string(midb[1]) + ".." + to_string(midb[3]) +
+    " wall y " + to_string(wallb[1]) + ".." + to_string(wallb[3]) +
     " above " + to_string(above) + " left " + to_string(left_of) + " floor " + to_string(floor_pt) +
     " solid cells " + to_string(solid_cells) + " uncovered " + to_string(uncovered));
-  if !(ids.len() == 7 && physics::count(&w8) == 7 && solid_cells == 22 && uncovered == 0 && ids[4] == mid && near(physics::x(&w8, ids[4]), 40.0, 1.0e-12) &&
-      near(physics::y(&w8, ids[4]), 25.0, 1.0e-12) && above == -1 && left_of == -1 && floor_pt == ids[6]) { fails += 1; }
+  if !(ids.len() == 5 && physics::count(&w8) == 5 && solid_cells == 22 && uncovered == 0 && ids[3] == mid && near(physics::x(&w8, ids[3]), 40.0, 1.0e-12) &&
+      near(physics::y(&w8, ids[3]), 25.0, 1.0e-12) && midb[0] == 30.0 && midb[1] == 20.0 && midb[2] == 50.0 && midb[3] == 30.0 &&
+      wallb[0] == 0.0 && wallb[1] == 10.0 && wallb[2] == 10.0 && wallb[3] == 30.0 &&
+      above == -1 && left_of == -1 && floor_pt == ids[4]) { fails += 1; }
+
+  // (i) A room shell the way a level editor would draw it: 34 columns by 23 rows of 20-unit tiles,
+  // a ceiling row, a floor row and a wall one tile thick at each side. 782 cells, 110 of them solid.
+  // One box per cell is 110 bodies, one box per row-run is 44, and merging identical runs downward
+  // makes it 4 - the same four boxes the demo used to place by hand, from one grid call.
+  var room: Vec<int32> = Vec::new();
+  var ry: int64 = 0;
+  while ry < 23 {
+    var rx: int64 = 0;
+    while rx < 34 {
+      let solid = ry == 0 || ry == 22 || rx == 0 || rx == 33;
+      room.push((if solid { 1 } else { 0 }));
+      rx += 1;
+    }
+    ry += 1;
+  }
+  var wr = physics::new(0.0, 0.0);
+  let rids = physics::add_tiles(&mut wr, &room, 34, 20.0, 20.0, 10.0);
+  let ceilb = physics::bounds(&wr, rids[0]);
+  let wallb2 = physics::bounds(&wr, rids[1]);
+  let floorb = physics::bounds(&wr, rids[3]);
+  print((if rids.len() == 4 && physics::count(&wr) == 4 && ceilb[0] == 20.0 && ceilb[1] == 10.0 && ceilb[2] == 700.0 && ceilb[3] == 30.0 &&
+      wallb2[0] == 20.0 && wallb2[1] == 30.0 && wallb2[2] == 40.0 && wallb2[3] == 450.0 &&
+      floorb[1] == 450.0 && floorb[3] == 470.0 { "PASS " } else { "FAIL " }) +
+    "a room shell from one grid bodies " + to_string(rids.len()) + " solids " + to_string(physics::count(&wr)) +
+    " ceiling " + to_string(ceilb[0]) + ".." + to_string(ceilb[2]) + " x " + to_string(ceilb[1]) + ".." + to_string(ceilb[3]) +
+    " wall " + to_string(wallb2[0]) + ".." + to_string(wallb2[2]) + " x " + to_string(wallb2[1]) + ".." + to_string(wallb2[3]) +
+    " floor top " + to_string(floorb[1]) + " bottom " + to_string(floorb[3]));
+  if !(rids.len() == 4 && physics::count(&wr) == 4 && ceilb[0] == 20.0 && ceilb[1] == 10.0 && ceilb[2] == 700.0 && ceilb[3] == 30.0 &&
+      wallb2[0] == 20.0 && wallb2[1] == 30.0 && wallb2[2] == 40.0 && wallb2[3] == 450.0 &&
+      floorb[1] == 450.0 && floorb[3] == 470.0) { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
