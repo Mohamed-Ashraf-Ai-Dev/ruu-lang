@@ -7,4 +7,8 @@ package dev.ruu.app0;
 public class Program {
   public static native int run();
   public static native void nativeSurface(android.view.Surface s);
+  // How many frames the program has presented. The launch screen is the splash colour until this
+  // goes above zero, and that is a fact the wrapper can ask for rather than infer from a surface
+  // existing: a surface exists long before anything is drawn on it.
+  public static native long framesPresented();
 }

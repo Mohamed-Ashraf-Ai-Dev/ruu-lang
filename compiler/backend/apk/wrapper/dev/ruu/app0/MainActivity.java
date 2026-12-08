@@ -129,6 +129,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   private String prevCrash = "";
   private FrameLayout root;
   private SurfaceView sv;
+  // The launch colour the theme paints the window with, and whether the surface has had its first
+  // paint. See paintSplashOnSurface: the window is this colour from the first frame it draws, so the
+  // system splash fades into the same colour instead of into black.
+  private int splashColor;
+  private boolean splashPainted;
   private boolean started = false;
   private boolean reportBad = false;
   private boolean forceStrip = false;
@@ -2858,7 +2863,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     try { android.system.Os.setenv("GFX_DIR", dir.getAbsolutePath(), true); } catch (Throwable ignored) { }
     final FrameLayout root = new FrameLayout(this);
     this.root = root;
-    root.setBackgroundColor(Color.BLACK);
+    // The window's own background, and the reason the splash is not followed by a black screen: the
+    // theme paints the launch screen with the splash colour (style/RuuSplash, windowBackground), and
+    // Android removes the system splash the moment this window draws. So this window's first frame
+    // has to be that same colour. It used to be black here, which is what the user saw while
+    // Program.run() was still starting up.
+    splashColor = resolveSplashColor();
+    root.setBackgroundColor(splashColor != 0 ? splashColor : Color.BLACK);
+    try {
+      android.util.Log.i("ruu", "splash: window background #" + Integer.toHexString(root.getSolidColor())
+          + (splashColor != 0 ? " (the splash colour, not black)" : " (no splash declared: black)"));
+    } catch (Throwable ignored) { }
     final SurfaceView sv = new SurfaceView(this);
     this.sv = sv;
     sv.getHolder().addCallback(this);
@@ -3453,6 +3468,75 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     });
   }
 
+  // The splash colour as the theme resolved it: windowBackground is what the splash style sets, and
+  // it is the one attribute every API this build supports has. 0 means the app declared no splash,
+  // and then black is the honest answer because there is nothing to continue.
+  private int resolveSplashColor() {
+    try {
+      android.util.TypedValue v = new android.util.TypedValue();
+      if (getTheme().resolveAttribute(android.R.attr.windowBackground, v, true)
+          && v.type >= android.util.TypedValue.TYPE_FIRST_COLOR_INT
+          && v.type <= android.util.TypedValue.TYPE_LAST_COLOR_INT) return v.data;
+    } catch (Throwable ignored) { }
+    return 0;
+  }
+
+  // The surface's own first paint. The window background covers the root view, but the SurfaceView
+  // punches through it: until the program's first GL frame arrives the surface is whatever the
+  // compositor had, which is black. Painting the splash colour into it, before the program is handed
+  // the surface, is what removes that gap - and it is logged here so a device run can show the order
+  // of events instead of a screenshot taken at the right moment by luck.
+  // The other end of the launch screen: the splash colour stops being the truth the moment the
+  // program presents a frame over it, and this is how the wrapper finds that out instead of assuming
+  // it. Two things it must never do: call a frame drawn that was not (the counter comes from the
+  // swap itself), and leave a program that draws nothing sitting on a splash colour with no word
+  // said - so the wait is bounded, and the bound is logged when it trips.
+  private static final int FIRST_FRAME_BOUND_MS = 20000;
+  private int frameWaitMs;
+
+  private void watchFirstFrame() {
+    frameWaitMs = 0;
+    handler.postDelayed(new Runnable() {
+      @Override public void run() {
+        long n;
+        try { n = Program.framesPresented(); }
+        catch (Throwable t) {
+          // An older native library with no such method: say so once and stop asking, rather than
+          // logging a failure every 100 ms for the life of the app.
+          try { android.util.Log.i("ruu", "splash: this build cannot count frames (" + t.getClass().getSimpleName() + ")"); } catch (Throwable ignored) { }
+          return;
+        }
+        if (n > 0) {
+          try { android.util.Log.i("ruu", "splash: first frame presented, splash released (frame " + n + ")"); } catch (Throwable ignored) { }
+          return;
+        }
+        frameWaitMs += 100;
+        if (frameWaitMs >= FIRST_FRAME_BOUND_MS) {
+          try { android.util.Log.i("ruu", "splash: no frame after " + FIRST_FRAME_BOUND_MS + " ms; the launch colour is still on the screen and the program has not drawn"); } catch (Throwable ignored) { }
+          showStatus("no frame after " + (FIRST_FRAME_BOUND_MS / 1000) + " s: the launch colour is still on the screen");
+          return;
+        }
+        handler.postDelayed(this, 100);
+      }
+    }, 100);
+  }
+
+  private void paintSplashOnSurface(SurfaceHolder h) {
+    if (splashPainted || splashColor == 0) return;
+    splashPainted = true;
+    android.graphics.Canvas cv = null;
+    try {
+      cv = h.lockCanvas();
+      if (cv != null) cv.drawColor(splashColor);
+      try { android.util.Log.i("ruu", "splash: painted #" + Integer.toHexString(splashColor)
+          + " on the surface before the program started"); } catch (Throwable ignored) { }
+    } catch (Throwable t) {
+      try { android.util.Log.i("ruu", "splash: could not paint the surface: " + t.getClass().getSimpleName()); } catch (Throwable ignored) { }
+    } finally {
+      if (cv != null) { try { h.unlockCanvasAndPost(cv); } catch (Throwable ignored) { } }
+    }
+  }
+
   @Override public void surfaceCreated(SurfaceHolder h) {
     if (libLoadError != null) { showStatus("library load failed: " + libLoadError); return; }
     if (surfaceOnly) {
@@ -3477,12 +3561,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
       }, "ruu-render", 16L * 1024 * 1024);
       renderThread.start();
+      watchFirstFrame();
     }
   }
   @Override public void surfaceChanged(SurfaceHolder h, int fmt, int w, int ht) {
     if (libLoadError != null) { showStatus("library load failed: " + libLoadError); return; }
     showStatus("surface " + w + "x" + ht + "; calling native from " + libLoadedFrom);
     step("surface " + w + "x" + ht);
+    paintSplashOnSurface(h);
     try {
       Program.nativeSurface(h.getSurface());
       showStatus("native returned; drawing");
