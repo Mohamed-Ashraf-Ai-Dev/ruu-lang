@@ -545,5 +545,45 @@ fn main() {
   if !(ctl_lift >= 0 && ctl_crate >= 0 && near(c_after, c_before, 1.0e-6) &&
       physics::is_sleeping(&wctl, ctl_crate)) { fails += 1; }
 
+  // (s) A step assist on a kerb BELOW the origin, the orientation a game that builds its world
+  // downward actually has. Floor 60 x 20 at (0, 20) with its top at y 10; a disc R 3 rests at y 7.
+  // A kerb 40 x 4 at (30, 8) has its top at y 6, four above the floor, and its left face at x 10.
+  // Walking right in 1-unit steps with a step up of 6 must climb it; the same walk with a step up of
+  // 0 must stop at the face. The second is the control: a step assist that never refuses to climb
+  // would pass the first and fail here.
+  var wk = physics::new(0.0, 300.0);
+  physics::add_static_box(&mut wk, 0.0, 20.0, 60.0, 20.0);
+  physics::add_static_box(&mut wk, 30.0, 8.0, 40.0, 4.0);
+  var kx = 0.0;
+  var ky = 7.0;
+  var kf: int64 = 0;
+  var khits: int64 = 0;
+  while kf < 40 {
+    let m = physics::move_circle_step(&wk, kx, ky, 3.0, 1.0, 0.0, 2, 6.0);
+    kx = m.x; ky = m.y; khits = khits + m.hits;
+    kf += 1;
+  }
+  print((if near(ky, 3.0, 0.1) && kx > 20.0 { "PASS " } else { "FAIL " }) +
+    "a disc below the origin climbs a kerb it walks into x " + to_string(kx) + " y " + to_string(ky) +
+    " hits " + to_string(khits));
+  if !(near(ky, 3.0, 0.1) && kx > 20.0) { fails += 1; }
+
+  // (t) The control for (s): the same kerb, the same walk, no step up. The disc must stop at the
+  // kerb face and stay on the floor.
+  var wct = physics::new(0.0, 300.0);
+  physics::add_static_box(&mut wct, 0.0, 20.0, 60.0, 20.0);
+  physics::add_static_box(&mut wct, 30.0, 8.0, 40.0, 4.0);
+  var cx2 = 0.0;
+  var cy2 = 7.0;
+  var cf: int64 = 0;
+  while cf < 40 {
+    let m2 = physics::move_circle_step(&wct, cx2, cy2, 3.0, 1.0, 0.0, 2, 0.0);
+    cx2 = m2.x; cy2 = m2.y;
+    cf += 1;
+  }
+  print((if near(cy2, 7.0, 1.0e-3) && cx2 < 10.0 { "PASS " } else { "FAIL " }) +
+    "the control: with no step up the same disc stops at the kerb x " + to_string(cx2) + " y " + to_string(cy2));
+  if !(near(cy2, 7.0, 1.0e-3) && cx2 < 10.0) { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }
