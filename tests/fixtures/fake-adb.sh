@@ -49,18 +49,69 @@ ARGS="$*"
 case "$cmd" in
   get-state) echo device; exit 0 ;;
   logcat)
-    # The launch-screen script reads only the wrapper's own "splash:" lines, so the stub plays back
-    # what a wrapper writes. splashblack is the wrapper before the fix - it logged nothing about the
-    # splash at all, and the script has to FAIL that rather than pass on a device where it says
-    # nothing. The other modes are the ways the fix can be wrong: no splash declared (nothing to
-    # prove, SKIP), two colours (the launch screen changes colour mid-start), and a second paint (the
-    # splash colour put over a running program).
+    # The launch-screen script reads only the wrapper's own "splash:" and "gfx:" lines, so the stub
+    # plays back what a wrapper writes, in the wrapper's own vocabulary and order.
+    #
+    # The good mode is an abridged transcript, not an invention: every line below is copied from the
+    # capture the emulator produced in run 48079768681, job 147532017750, evidence artifact 16178223232
+    # (device-evidence/logcat-ruu.txt), where "gfx: up" was line 34 and the release was line 42. The
+    # line numbers differ here only because this stub starts at the splash instead of at process
+    # start, and the capture's six lines between those two - onStop, the marker line, window focus,
+    # the two frame-content lines and the swap line - are dropped, because the script reads none of
+    # them: it compares the order of "gfx: up" against "splash: first frame presented" and nothing
+    # else in between.
+    #
+    # The other modes are composed, because no capture of a misbehaving device exists. They stay
+    # inside the vocabulary the transcript proves: same sentences, same shape, one condition wrong.
+    #   splashblack        the wrapper before the fix: it logged nothing about the splash at all
+    #   splashmismatch     a launch cover of a different colour from the window
+    #   splashtwice        a second cover raised after the program was already running
+    #   splashreleaseearly the cover released before the renderer came up: a black screen called drawn
+    #   splashnosplash     an app that declares no splash: nothing to hold, nothing to prove
     case "$MODE" in
       splashblack) : ;;
-      splashnosplash) printf '12-06 03:00:00.100 I/ruu(1): splash: window background #ff000000 (no splash declared: black)\n' ;;
-      splashmismatch) printf '12-06 03:00:00.100 I/ruu(1): splash: window background #ff101418 (the splash colour, not black)\n12-06 03:00:00.300 I/ruu(1): splash: painted #ff000000 on the surface before the program started\n' ;;
-      splashtwice) printf '12-06 03:00:00.100 I/ruu(1): splash: window background #ff101418 (the splash colour, not black)\n12-06 03:00:00.300 I/ruu(1): splash: painted #ff101418 on the surface before the program started\n12-06 03:00:02.300 I/ruu(1): splash: painted #ff101418 on the surface before the program started\n' ;;
-      *) printf '12-06 03:00:00.100 I/ruu(1): splash: window background #ff101418 (the splash colour, not black)\n12-06 03:00:00.300 I/ruu(1): splash: painted #ff101418 on the surface before the program started\n' ;;
+      splashnosplash) printf '%s\n' \
+        '12-08 14:49:30.745 29269 29269 I ruu     : splash: window background #ff000000 (no splash declared: black)' \
+        '12-08 14:49:31.183 29269 29329 I ruu     : gfx: up' \
+        '12-08 14:49:31.882 29269 29329 I ruu     : gfx: first swap ok=1 glerr=0' \
+        '12-08 14:49:31.906 29269 29269 I ruu     : splash: first frame presented, launch cover released (frame 1)' ;;
+      splashmismatch) printf '%s\n' \
+        '12-08 14:49:30.745 29269 29269 I ruu     : splash: window background #ff101418 (the splash colour, not black)' \
+        '12-08 14:49:30.746 29269 29269 I ruu     : splash: launch cover up #ff000000 over the surface before the program started' \
+        '12-08 14:49:31.183 29269 29329 I ruu     : gfx: up' \
+        '12-08 14:49:31.882 29269 29329 I ruu     : gfx: first swap ok=1 glerr=0' \
+        '12-08 14:49:31.906 29269 29269 I ruu     : splash: first frame presented, launch cover released (frame 1)' ;;
+      splashtwice) printf '%s\n' \
+        '12-08 14:49:30.745 29269 29269 I ruu     : splash: window background #ff101418 (the splash colour, not black)' \
+        '12-08 14:49:30.746 29269 29269 I ruu     : splash: launch cover up #ff101418 over the surface before the program started' \
+        '12-08 14:49:31.183 29269 29329 I ruu     : gfx: up' \
+        '12-08 14:49:31.882 29269 29329 I ruu     : gfx: first swap ok=1 glerr=0' \
+        '12-08 14:49:31.906 29269 29269 I ruu     : splash: first frame presented, launch cover released (frame 1)' \
+        '12-08 14:49:33.400 29269 29269 I ruu     : splash: launch cover up #ff101418 over the surface before the program started' ;;
+      splashreleaseearly) printf '%s\n' \
+        '12-08 14:49:30.745 29269 29269 I ruu     : splash: window background #ff101418 (the splash colour, not black)' \
+        '12-08 14:49:30.746 29269 29269 I ruu     : splash: launch cover up #ff101418 over the surface before the program started' \
+        '12-08 14:49:31.906 29269 29269 I ruu     : splash: first frame presented, launch cover released (frame 1)' \
+        '12-08 14:49:32.400 29269 29329 I ruu     : gfx: up' ;;
+      good) printf '%s\n' \
+        '12-08 14:49:30.745 29269 29269 I ruu     : splash: window background #ff101418 (the splash colour, not black)' \
+        '12-08 14:49:30.746 29269 29269 I ruu     : splash: launch cover up #ff101418 over the surface before the program started' \
+        '12-08 14:49:31.000 29269 29329 I ruu     : gfx: surface replaced' \
+        '12-08 14:49:31.001 29269 29329 I ruu     : gfx: eglGetDisplay' \
+        '12-08 14:49:31.001 29269 29329 I ruu     : gfx: eglInitialize' \
+        '12-08 14:49:31.001 29269 29329 I ruu     : gfx: display up' \
+        '12-08 14:49:31.095 29269 29329 I ruu     : gfx: eglCreateWindowSurface' \
+        '12-08 14:49:31.099 29269 29329 I ruu     : gfx: eglMakeCurrent' \
+        '12-08 14:49:31.183 29269 29329 I ruu     : gfx: up' \
+        '12-08 14:49:31.882 29269 29329 I ruu     : gfx: first swap ok=1 glerr=0' \
+        '12-08 14:49:31.906 29269 29269 I ruu     : splash: first frame presented, launch cover released (frame 1)' ;;
+      *)
+        # A mode this stub does not model is not the good device. Playing the good transcript for a
+        # typo would hand a test a green run against a condition nobody modelled, so an unknown mode
+        # says so and exits non-zero: the splash script then fails on a capture it cannot read,
+        # rather than passing on one it was never given.
+        echo "fake-adb: unknown FAKE_MODE \"$MODE\": logcat models good, splashblack, splashnosplash, splashmismatch, splashtwice and splashreleaseearly, and refuses to answer for anything else" >&2
+        exit 97 ;;
     esac
     exit 0 ;;
   exec-out)
