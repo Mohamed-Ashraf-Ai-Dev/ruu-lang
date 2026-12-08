@@ -406,5 +406,24 @@ fn main() {
       near(into.y, -2.0001, 1.0e-12) && into.hits == 1 && into.ny == -1.0 &&
       castup.fraction > 1.0 && near(castdn.fraction, 0.0, 1.0e-12) && castdn.ny == -1.0) { fails += 1; }
 
+  // (m) A moving platform: ground_body names what a disc stands on, and move_platform shifts it. A
+  // platform 40 x 10 at the origin has its top face at y -5, and a radius-2 disc resting at (0, -7) is
+  // on it. Moving the platform 30 units right leaves the disc behind, which is the point: the module
+  // gives the id and the delta, and the caller carries the character by the same delta.
+  var wmv = physics::new(0.0, 0.0);
+  let plat = physics::add_static_box(&mut wmv, 0.0, 0.0, 40.0, 10.0);
+  let under = physics::ground_body(&wmv, 0.0, -7.0, 2.0, 0.5, -0.9);
+  let moved = physics::move_platform(&mut wmv, plat, 30.0, 0.0);
+  let after = physics::ground_body(&wmv, 0.0, -7.0, 2.0, 0.5, -0.9);
+  let carried = physics::ground_body(&wmv, 30.0, -7.0, 2.0, 0.5, -0.9);
+  let pb = physics::bounds(&wmv, plat);
+  print((if plat >= 0 && under == plat && moved && after == -1 && carried == plat &&
+      near(physics::x(&wmv, plat), 30.0, 1.0e-12) && pb[0] == 10.0 && pb[2] == 50.0 { "PASS " } else { "FAIL " }) +
+    "a moving platform stands-on " + to_string(under) + " moved " + yn(moved) +
+    " left behind " + to_string(after) + " carried " + to_string(carried) +
+    " at x " + to_string(physics::x(&wmv, plat)) + " spans " + to_string(pb[0]) + ".." + to_string(pb[2]));
+  if !(plat >= 0 && under == plat && moved && after == -1 && carried == plat &&
+      near(physics::x(&wmv, plat), 30.0, 1.0e-12) && pb[0] == 10.0 && pb[2] == 50.0) { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }
