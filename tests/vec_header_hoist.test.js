@@ -111,6 +111,65 @@ fn main() {
 }
 `;
 
+// A borrow of a struct that HOLDS a Vec can reach that Vec's header through the callee, so the loop
+// must not hoist. This is the case that caught a field walk which treated an unresolved type's empty
+// field list as "no fields, therefore safe": it has to go red if that ever comes back.
+const STRUCT_HOLDING_VEC_BORROW = `struct Holder { v: Vec<int64> }
+fn add(h: &mut Holder, x: int64) { h.v.push(x); }
+fn main() {
+  var h: Holder = Holder { v: Vec::new() };
+  var v: Vec<int64> = Vec::new();
+  v.push(1); v.push(2); v.push(3);
+  var i: int64 = 0;
+  while i < 3 {
+    add(&mut h, 7);
+    print(to_string(v[i as uint64]));
+    i = i + 1;
+  }
+}
+`;
+
+// A borrow of a struct whose fields are all scalars cannot reach a header, so this loop hoists.
+const SCALAR_STRUCT_BORROW = `struct Pair { a: int64, b: int64 }
+fn sum(p: &Pair) -> int64 { return p.a + p.b; }
+fn main() {
+  var p: Pair = Pair { a: 1, b: 2 };
+  var v: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < 4 { v.push(i); i = i + 1; }
+  var acc: int64 = 0;
+  var s: int64 = 0;
+  while s < 3 {
+    var j: int64 = 0;
+    while j < 4 {
+      acc = acc + v[j as uint64] + sum(&p);
+      j = j + 1;
+    }
+    s = s + 1;
+  }
+  print(to_string(acc));
+}
+`;
+
+test('a borrow of a struct that holds a Vec still refuses the hoist', () => {
+  const r = build(STRUCT_HOLDING_VEC_BORROW, { RUU_HOIST_REPORT: '1' });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.buildStderr, /passes a borrow to a call/);
+  assert.doesNotMatch(r.buildStderr, /v hoisted/);
+  const i = interpreted(STRUCT_HOLDING_VEC_BORROW);
+  assert.equal(r.stdout, i.stdout);
+  assert.equal(r.stdout, '1\n2\n3\n');
+});
+
+test('a borrow of a struct of scalars does not refuse the hoist', () => {
+  const r = build(SCALAR_STRUCT_BORROW, { RUU_HOIST_REPORT: '1' });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.buildStderr, /v hoisted/);
+  const i = interpreted(SCALAR_STRUCT_BORROW);
+  assert.equal(r.stdout, i.stdout);
+  assert.equal(r.stdout, '54\n');
+});
+
 test('a borrow of a Vec handed to a call still refuses the hoist, and the reads stay live', () => {
   const r = build(VEC_BORROW, { RUU_HOIST_REPORT: '1' });
   assert.equal(r.code, 0, r.stderr);

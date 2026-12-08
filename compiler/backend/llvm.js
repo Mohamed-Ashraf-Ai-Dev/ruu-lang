@@ -676,17 +676,65 @@ const VEC_HEADER_READERS = new Set(['len', 'is_empty']);
 const SCALAR_TYPE_NAMES = new Set(['int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32',
   'uint64', 'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64', 'bool', 'f32', 'f64', 'float32',
   'float64', 'char', 'byte', 'unit']);
-function borrowOfScalar(ty) {
-  if (!ty || ty.k !== 'ref') return false;
-  const inner = ty.inner;
-  if (!inner || inner.k === 'ref') return false;
-  const n = String(inner.name ?? '');
-  return (inner.k === 'named' || inner.k === 'prim') && SCALAR_TYPE_NAMES.has(n);
+// What the proof may conclude about a borrow's referent. It is a pair of DIFFERENT values on
+// purpose: a caller that forgets to look at `known` gets `undefined` fields and refuses, rather
+// than an empty list that every() would call safe. "No fields" and "could not resolve" are the
+// same answer here, and that answer is a refusal - a struct the proof cannot see into is not a
+// struct without a Vec in it.
+const CANNOT_REACH = Object.freeze({ known: true, reaches: false });
+const REACHES = Object.freeze({ known: true, reaches: true });
+const UNRESOLVED = (why) => Object.freeze({ known: false, reaches: true, why });
+const BORROW_WALK_DEPTH = 4;
+
+function borrowReachesHeader(ty, resolveStruct, depth = 0) {
+  if (!ty) return UNRESOLVED('no type');
+  // A Vec answers first, and it answers REACHES: structInfo answers for 'Vec<int64>' with an
+  // empty field list instead of throwing, so a walk that took the struct branch first would find
+  // no fields and call a Vec safe. That is the bug that let `add(&mut h, 7)` hoist a loop reading
+  // a Vec on 2026-12-08, and this line is why it cannot come back.
+  if (isVecTy(ty)) return REACHES;
+  if (ty.k === 'ref') return borrowReachesHeader(ty.inner, resolveStruct, depth + 1);
+  if (depth > BORROW_WALK_DEPTH) return UNRESOLVED('too deep');
+  const n = String(ty.name ?? '');
+  if ((ty.k === 'named' || ty.k === 'prim') && SCALAR_TYPE_NAMES.has(n)) return CANNOT_REACH;
+  if (ty.k === 'named' && ty.kind === 'struct') {
+    const res = resolveStruct ? resolveStruct(ty.name) : null;
+    if (!res || !res.known || !Array.isArray(res.fields) || res.fields.length === 0) {
+      return UNRESOLVED(res && res.why ? res.why : 'fields not known');
+    }
+    let out = CANNOT_REACH;
+    for (const f of res.fields) {
+      const r = borrowReachesHeader(f.ty, resolveStruct, depth + 1);
+      if (!r.known) return r;
+      if (r.reaches) { out = REACHES; break; }
+    }
+    return out;
+  }
+  if (ty.k === 'tuple') {
+    const elems = ty.elems ?? [];
+    if (!elems.length) return UNRESOLVED('empty tuple');
+    let out = CANNOT_REACH;
+    for (const e of elems) {
+      const r = borrowReachesHeader(e, resolveStruct, depth + 1);
+      if (!r.known) return r;
+      if (r.reaches) { out = REACHES; break; }
+    }
+    return out;
+  }
+  if (ty.k === 'array') return borrowReachesHeader(ty.elem, resolveStruct, depth + 1);
+  return UNRESOLVED(`type kind ${ty.k} is not modelled`);
+}
+
+// The borrow a call argument carries: CANNOT_REACH only when the referent is a scalar or a struct
+// whose every field cannot reach a header. UNRESOLVED and REACHES both refuse the hoist.
+function borrowArgumentVerdict(argTy, resolveStruct) {
+  if (!argTy || argTy.k !== 'ref') return CANNOT_REACH;
+  return borrowReachesHeader(argTy.inner, resolveStruct, 0);
 }
 
 // Why this loop body may not hoist any Vec header, or null when it may. Every case that is not
 // positively classified as safe returns a reason: the default is "do not hoist".
-function vecHeaderWriteReason(body) {
+function vecHeaderWriteReason(body, resolveStruct) {
   const seen = new Set();
   let why = null;
   const walk = (n) => {
@@ -705,12 +753,16 @@ function vecHeaderWriteReason(body) {
         if (isVecTy(a.ty)) { why = 'passes a Vec to a call'; return; }
         // A borrow only matters when the callee could reach a header through it: a borrow of a
         // scalar cannot, so it no longer refuses the loop (397 loops were refused on this alone).
-        if (a.ty && a.ty.k === 'ref' && !borrowOfScalar(a.ty)) {
-          // The referent goes in the reason: without it, "passes a borrow to a call" cannot be
-          // audited, and the split by referent is what showed a Vec borrow from a struct borrow.
-          const inner = a.ty.inner ?? {};
-          why = `passes a borrow to a call (referent ${inner.name ?? inner.k ?? 'unknown'})`;
-          return;
+        if (a.ty && a.ty.k === 'ref') {
+          const verdict = borrowArgumentVerdict(a.ty, resolveStruct);
+          if (verdict.reaches) {
+            // The referent and the reason go in: without them "passes a borrow to a call" cannot
+            // be audited, and the split by referent is what showed a Vec borrow from a struct one.
+            const inner = a.ty.inner ?? {};
+            const tail = verdict.known ? '' : `, unresolved: ${verdict.why}`;
+            why = `passes a borrow to a call (referent ${inner.name ?? inner.k ?? 'unknown'}${tail})`;
+            return;
+          }
         }
       }
     }
@@ -7512,7 +7564,17 @@ class FnGen {
   hoistPrologue(body) {
     const map = new Map();
     const report = process.env.RUU_HOIST_REPORT ? (...a) => console.error('hoist:', ...a) : null;
-    const why = vecHeaderWriteReason(body);
+    // The resolver answers in two different values: known fields, or a refusal that says why. It
+    // never answers "no fields" for a type it could not resolve - structInfo does that for
+    // Vec<int64> and for anything it does not have, so an empty list is mapped to unresolved here.
+    const resolveStruct = (name) => {
+      try {
+        const info = this.g.structInfo(name);
+        if (info && Array.isArray(info.fields) && info.fields.length > 0) return { known: true, fields: info.fields };
+        return { known: false, why: `no fields for '${name}'` };
+      } catch (e) { return { known: false, why: `'${name}' is not a struct this backend knows` }; }
+    };
+    const why = vecHeaderWriteReason(body, resolveStruct);
     if (why) { if (report) report(`none in this loop - ${why}`); return map; }
     const candidates = [];
     for (const [name, slot] of this.scope) {
