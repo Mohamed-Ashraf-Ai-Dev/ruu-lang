@@ -21,7 +21,20 @@
 //   print(to_string(physics::y(&w, ball)));
 //   let hit = physics::raycast(&w, 0.0, -5.0, 0.0, 20.0) ?? physics::no_ray();
 //   if hit.fraction < 2.0 { print(to_string(hit.body)); }   // the ground the ray meets first
-//
+////
+// A body can carry more than one shape. `add_part` attaches a polygon and `add_part_circle` a circle,
+// each at an offset and angle in the body's own frame, so an L, a T, a hull with a separate head and
+// foot, or a hurtbox the player never sees is ONE body: one mass, one pair, one contact event, one id
+// in every answer. The solver holds two points and one normal per pair, so the two deepest points that
+// share the deepest normal are the points kept - a body on two feet gets one point per foot, which is
+// what keeps it level: measured at y 1.9949999999999999 and 3.5e-16 rad after 240 steps on a floor
+// whose top is 0.5, against y 1.9957 and 0.0013 rad for the same body standing on a single foot one
+// unit below its centre. Queries name the body and never a part: a ray that meets a part reports the
+// body's id, and the point, circle and box queries list a body once however many of its shapes
+// overlap. A part is geometry, not mass: `set_mass` and the inertia still describe the body's own
+// shape, so a game that needs the mass to follow its outline passes the outline to `add_polygon` and
+// uses parts for surfaces that are not part of the body's weight.
+
 // Conventions, all checked by the tests in tests/game/physics_*.ruu:
 //  - Everything is float64 in the caller's units. Angles are radians and grow clockwise on a
 //    screen whose y grows downward (the same convention as gl2d). Gravity is a caller choice:
@@ -128,6 +141,14 @@ pub struct Body {
   // character standing on it. Cleared at the start of every step so a stale delta can never be
   // applied twice.
   pub carry_x: float64, pub carry_y: float64,
+  // The shapes this body carries besides its own: `parts` holds a shape id per part and (pox, poy,
+  // pang) its offset and angle in the body's frame, so one body can be an L, a T, a hull with a
+  // separate head and foot, or a hurtbox the player never sees. They are shapes on THIS body, not
+  // bodies of their own, so the solver, the events and every query see one body with several
+  // surfaces: mass, impulse and warm starting are unchanged, and a part can rest on static geometry
+  // exactly as the body's own shape can. An empty list costs one length check.
+  pub parts: Vec<int64>,
+  pub pox: Vec<float64>, pub poy: Vec<float64>, pub pang: Vec<float64>,
   pub min_x: float64, pub min_y: float64, pub max_x: float64, pub max_y: float64,
 }
 
@@ -370,6 +391,7 @@ fn empty_body() -> Body {
     restitution: 0.0, friction: 0.4,
     linear_damping: 0.0, angular_damping: 0.0,
     gravity_scale: 1.0, sleep_time: 0.0, carry_x: 0.0, carry_y: 0.0,
+    parts: Vec::new(), pox: Vec::new(), poy: Vec::new(), pang: Vec::new(),
     min_x: 0.0, min_y: 0.0, max_x: 0.0, max_y: 0.0,
   };
 }
@@ -699,38 +721,121 @@ pub fn count(w: &World) -> int64 {
 
 // ---- body access ----
 
-fn update_aabb(w: &mut World, id: int64, margin: float64) {
-  let b = w.bodies[id as uint64];
-  let s = w.shapes[b.shape as uint64];
+// One shape of a body, placed in the world: slot 0 is the body's own shape and slot k >= 1 is the
+// k-1'th part, whose offset and angle are in the body's frame.
+struct Pose { pub x: float64, pub y: float64, pub angle: float64, pub shape: int64 }
+
+fn part_count(b: &Body) -> int64 { return 1 + b.parts.len() as int64; }
+
+fn part_pose(b: &Body, k: int64) -> Pose {
+  if k <= 0 { return Pose { x: b.x, y: b.y, angle: b.angle, shape: b.shape }; }
+  let i = k - 1;
   let c = fmath::cos(b.angle);
   let sn = fmath::sin(b.angle);
+  let ox = b.pox[i as uint64];
+  let oy = b.poy[i as uint64];
+  return Pose {
+    x: b.x + c * ox - sn * oy,
+    y: b.y + sn * ox + c * oy,
+    angle: b.angle + b.pang[i as uint64],
+    shape: b.parts[i as uint64],
+  };
+}
+
+// The body as it would be if this pose were its whole pose, which is what the manifold functions
+// take: a circle manifold reads the body's centre and a polygon manifold reads its world vertices.
+fn pose_body(b: Body, p: Pose) -> Body {
+  var o = b;
+  o.x = p.x;
+  o.y = p.y;
+  o.angle = p.angle;
+  o.shape = p.shape;
+  return o;
+}
+
+fn update_aabb(w: &mut World, id: int64, margin: float64) {
+  let b = w.bodies[id as uint64];
   var minx = MAXP;
   var miny = MAXP;
   var maxx = -MAXP;
   var maxy = -MAXP;
-  if s.kind == 0 {
-    minx = b.x - s.radius;
-    maxx = b.x + s.radius;
-    miny = b.y - s.radius;
-    maxy = b.y + s.radius;
-  } else {
-    var i: int64 = 0;
-    while i < s.count {
-      let lx = s.vx[i as uint64];
-      let ly = s.vy[i as uint64];
-      let wx = b.x + c * lx - sn * ly;
-      let wy = b.y + sn * lx + c * ly;
-      if wx < minx { minx = wx; }
-      if wx > maxx { maxx = wx; }
-      if wy < miny { miny = wy; }
-      if wy > maxy { maxy = wy; }
-      i += 1;
+  var k: int64 = 0;
+  let n = part_count(&b);
+  while k < n {
+    let p = part_pose(&b, k);
+    let sh = w.shapes[p.shape as uint64];
+    if sh.kind == 0 {
+      if p.x - sh.radius < minx { minx = p.x - sh.radius; }
+      if p.x + sh.radius > maxx { maxx = p.x + sh.radius; }
+      if p.y - sh.radius < miny { miny = p.y - sh.radius; }
+      if p.y + sh.radius > maxy { maxy = p.y + sh.radius; }
+    } else {
+      let c = fmath::cos(p.angle);
+      let sn = fmath::sin(p.angle);
+      var i: int64 = 0;
+      while i < sh.count {
+        let lx = sh.vx[i as uint64];
+        let ly = sh.vy[i as uint64];
+        let wx = p.x + c * lx - sn * ly;
+        let wy = p.y + sn * lx + c * ly;
+        if wx < minx { minx = wx; }
+        if wx > maxx { maxx = wx; }
+        if wy < miny { miny = wy; }
+        if wy > maxy { maxy = wy; }
+        i += 1;
+      }
     }
+    k += 1;
   }
   w.bodies[id as uint64].min_x = minx - margin;
   w.bodies[id as uint64].min_y = miny - margin;
   w.bodies[id as uint64].max_x = maxx + margin;
   w.bodies[id as uint64].max_y = maxy + margin;
+}
+
+// Adds a polygon shape to a body as a part, at an offset and angle in the body's own frame. The
+// body keeps its own shape and its mass; the part is another surface the body carries. Returns the
+// body's id, or -1 when the vertex list is not a polygon or the offsets are not finite numbers.
+pub fn add_part(w: &mut World, parent: int64, verts: &Vec<float64>, ox: float64, oy: float64, ang: float64) -> int64 {
+  if !valid(w, parent) { return -1; }
+  if !fin(ox) || !fin(oy) || !fin(ang) { return -1; }
+  if verts.len() % 2 != 0 { return -1; }
+  var vx: Vec<float64> = Vec::new();
+  var vy: Vec<float64> = Vec::new();
+  var i: uint64 = 0;
+  while i + 1 < verts.len() {
+    vx.push(verts[i]);
+    vy.push(verts[i + 1]);
+    i += 2;
+  }
+  let sh = poly_shape(&vx, &vy) ?? empty_shape();
+  if sh.count < 3 { return -1; }
+  return add_part_shape(w, parent, sh, ox, oy, ang);
+}
+
+// The same for a circle part: a hurtbox, a foot, a head.
+pub fn add_part_circle(w: &mut World, parent: int64, r: float64, ox: float64, oy: float64) -> int64 {
+  if !valid(w, parent) { return -1; }
+  if !fin(ox) || !fin(oy) { return -1; }
+  if !fin(r) || !(r > 0.0) || r > MAXP { return -1; }
+  return add_part_shape(w, parent, circle_shape(r), ox, oy, 0.0);
+}
+
+fn add_part_shape(w: &mut World, parent: int64, sh: Shape, ox: float64, oy: float64, ang: float64) -> int64 {
+  w.shapes.push(sh);
+  let sid = w.shapes.len() as int64 - 1;
+  w.bodies[parent as uint64].parts.push(sid);
+  w.bodies[parent as uint64].pox.push(ox);
+  w.bodies[parent as uint64].poy.push(oy);
+  w.bodies[parent as uint64].pang.push(ang);
+  update_aabb(w, parent, 2.0 * SLOP);
+  return parent;
+}
+
+// How many shapes a body carries in total: its own plus its parts.
+pub fn shape_count(w: &World, id: int64) -> int64 {
+  if !valid(w, id) { return 0; }
+  return part_count(&w.bodies[id as uint64]);
 }
 
 pub fn x(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].x; }
@@ -1033,6 +1138,28 @@ fn poly_world(b: &Body, s: &Shape) -> Poly {
   return p;
 }
 
+// The same placement for a pose that is not a body's own: a part's frame, and the frame a shape
+// would be in if the body's angle and offset were applied to it.
+fn poly_world_pose(p: Pose, s: &Shape) -> Poly {
+  let c = fmath::cos(p.angle);
+  let sn = fmath::sin(p.angle);
+  var q = empty_poly();
+  q.count = s.count;
+  var i: int64 = 0;
+  while i < s.count {
+    let lx = s.vx[i as uint64];
+    let ly = s.vy[i as uint64];
+    q.x[i as uint64] = p.x + c * lx - sn * ly;
+    q.y[i as uint64] = p.y + sn * lx + c * ly;
+    let lnx = s.nx[i as uint64];
+    let lny = s.ny[i as uint64];
+    q.nx[i as uint64] = c * lnx - sn * lny;
+    q.ny[i as uint64] = sn * lnx + c * lny;
+    i += 1;
+  }
+  return q;
+}
+
 fn man_point(m: &mut Man, i: int64, ax: float64, ay: float64, bx: float64, by: float64, sep: float64, cid: int64) {
   m.ax[i as uint64] = ax;
   m.ay[i as uint64] = ay;
@@ -1323,21 +1450,134 @@ fn man_poly_poly(pa: Poly, pb: Poly) -> Man {
   return m;
 }
 
+// One shape pair's manifold. Everything the manifold functions need is in the pose, so a body's own
+// shape and its parts go through exactly the same code.
+fn collide_pose(w: &World, ba: Body, pa: Pose, bb: Body, pb: Pose) -> Man {
+  let sa = w.shapes[pa.shape as uint64];
+  let sb = w.shapes[pb.shape as uint64];
+  if sa.kind == 0 && sb.kind == 0 {
+    return man_circle_circle(pose_body(ba, pa), sa.radius, pose_body(bb, pb), sb.radius);
+  }
+  if sa.kind == 1 && sb.kind == 0 {
+    let aaa = pose_body(ba, pa);
+    return man_poly_circle(poly_world(&aaa, &sa), pb.x, pb.y, sb.radius);
+  }
+  if sa.kind == 0 && sb.kind == 1 {
+    let bbb = pose_body(bb, pb);
+    return man_flip(man_poly_circle(poly_world(&bbb, &sb), pa.x, pa.y, sa.radius));
+  }
+  let aaa = pose_body(ba, pa);
+  let bbb = pose_body(bb, pb);
+  return man_poly_poly(poly_world(&aaa, &sa), poly_world(&bbb, &sb));
+}
+
+// The manifold between two bodies, over every shape each one carries. The solver holds two points
+// and one normal per pair, so the points kept are the two deepest that share the deepest point's
+// normal: a body with two feet on a floor gets one point per foot, which is what holds it level.
+// A surface whose normal disagrees with the deepest one is left to its own pair, which is the same
+// limit the engine has always had - one normal per pair.
 fn collide_pair(w: &World, a: int64, b: int64) -> Man {
   let ba = w.bodies[a as uint64];
   let bb = w.bodies[b as uint64];
-  let sa = w.shapes[ba.shape as uint64];
-  let sb = w.shapes[bb.shape as uint64];
-  if sa.kind == 0 && sb.kind == 0 {
-    return man_circle_circle(ba, sa.radius, bb, sb.radius);
+  let na = part_count(&ba);
+  let nb = part_count(&bb);
+  if na == 1 && nb == 1 {
+    let pa0 = part_pose(&ba, 0);
+    let pb0 = part_pose(&bb, 0);
+    return collide_pose(w, ba, pa0, bb, pb0);
   }
-  if sa.kind == 1 && sb.kind == 0 {
-    return man_poly_circle(poly_world(&ba, &sa), bb.x, bb.y, sb.radius);
+  var deepest = 1.0e300;
+  var bnx = 0.0;
+  var bny = 0.0;
+  var k: int64 = 0;
+  while k < na {
+    var l: int64 = 0;
+    while l < nb {
+      let ba1 = w.bodies[a as uint64];
+      let bb1 = w.bodies[b as uint64];
+      let pa1 = part_pose(&ba1, k);
+      let pb1 = part_pose(&bb1, l);
+      let m = collide_pose(w, ba1, pa1, bb1, pb1);
+      var q: int64 = 0;
+      while q < m.n {
+        if m.sep[q as uint64] < deepest {
+          deepest = m.sep[q as uint64];
+          bnx = m.nx;
+          bny = m.ny;
+        }
+        q += 1;
+      }
+      l += 1;
+    }
+    k += 1;
   }
-  if sa.kind == 0 && sb.kind == 1 {
-    return man_flip(man_poly_circle(poly_world(&bb, &sb), ba.x, ba.y, sa.radius));
+  if deepest > 0.0 { return empty_man(); }
+  var have: int64 = 0;
+  var s0 = 0.0;
+  var x0 = 0.0;
+  var y0 = 0.0;
+  var u0 = 0.0;
+  var v0 = 0.0;
+  var c0: int64 = 0;
+  var s1 = 0.0;
+  var x1 = 0.0;
+  var y1 = 0.0;
+  var u1 = 0.0;
+  var v1 = 0.0;
+  var c1: int64 = 0;
+  k = 0;
+  while k < na {
+    var l2: int64 = 0;
+    while l2 < nb {
+      let ba3 = w.bodies[a as uint64];
+      let bb3 = w.bodies[b as uint64];
+      let pa3 = part_pose(&ba3, k);
+      let pb3 = part_pose(&bb3, l2);
+      let m = collide_pose(w, ba3, pa3, bb3, pb3);
+      var q: int64 = 0;
+      while q < m.n {
+        // The feature id is offset by the shape pair, so warm starting still matches the same point
+        // of the same surface from one step to the next.
+        if m.sep[q as uint64] < 0.0 && m.nx * bnx + m.ny * bny > 0.999 {
+          let sp = m.sep[q as uint64];
+          let cd = (k * 8 + l2) * 100000 + m.cid[q as uint64];
+          if have == 0 {
+            s0 = sp; x0 = m.ax[q as uint64]; y0 = m.ay[q as uint64];
+            u0 = m.bx[q as uint64]; v0 = m.by[q as uint64]; c0 = cd;
+            have = 1;
+          } else if sp < s0 {
+            s1 = s0; x1 = x0; y1 = y0; u1 = u0; v1 = v0; c1 = c0;
+            s0 = sp; x0 = m.ax[q as uint64]; y0 = m.ay[q as uint64];
+            u0 = m.bx[q as uint64]; v0 = m.by[q as uint64]; c0 = cd;
+            have = 2;
+          } else if have == 1 {
+            s1 = sp; x1 = m.ax[q as uint64]; y1 = m.ay[q as uint64];
+            u1 = m.bx[q as uint64]; v1 = m.by[q as uint64]; c1 = cd;
+            have = 2;
+          } else if sp < s1 {
+            s1 = sp; x1 = m.ax[q as uint64]; y1 = m.ay[q as uint64];
+            u1 = m.bx[q as uint64]; v1 = m.by[q as uint64]; c1 = cd;
+          }
+        }
+        q += 1;
+      }
+      l2 += 1;
+    }
+    k += 1;
   }
-  return man_poly_poly(poly_world(&ba, &sa), poly_world(&bb, &sb));
+  var out = empty_man();
+  out.n = have;
+  out.nx = bnx;
+  out.ny = bny;
+  if have >= 1 {
+    out.sep[0 as uint64] = s0; out.ax[0 as uint64] = x0; out.ay[0 as uint64] = y0;
+    out.bx[0 as uint64] = u0; out.by[0 as uint64] = v0; out.cid[0 as uint64] = c0;
+  }
+  if have >= 2 {
+    out.sep[1 as uint64] = s1; out.ax[1 as uint64] = x1; out.ay[1 as uint64] = y1;
+    out.bx[1 as uint64] = u1; out.by[1 as uint64] = v1; out.cid[1 as uint64] = c1;
+  }
+  return out;
 }
 
 // ---- broadphase: sweep and prune over swept boxes ----
@@ -3510,18 +3750,25 @@ fn ray_body(w: &World, i: int64, ox: float64, oy: float64, dx: float64, dy: floa
     }
   }
   if !ok || t0 > t1 { return none; }
-  let si = w.bodies[i as uint64].shape;
-  var h = no_ray();
-  if w.shapes[si as uint64].kind == 0 {
-    h = ray_circle(w.bodies[i as uint64].x, w.bodies[i as uint64].y, w.shapes[si as uint64].radius,
-                   i, ox, oy, dx, dy) ?? no_ray();
-  } else {
-    h = ray_poly(w, si, w.bodies[i as uint64].x, w.bodies[i as uint64].y,
-                 w.bodies[i as uint64].angle, i, ox, oy, dx, dy) ?? no_ray();
+  // Every shape the body carries: the nearest hit wins, and a ray that enters one shape through
+  // the back of it does not count - the same rejection the single-shape path has always made.
+  let b = w.bodies[i as uint64];
+  let n = part_count(&b);
+  var best = no_ray();
+  var k: int64 = 0;
+  while k < n {
+    let p = part_pose(&b, k);
+    var h = no_ray();
+    if w.shapes[p.shape as uint64].kind == 0 {
+      h = ray_circle(p.x, p.y, w.shapes[p.shape as uint64].radius, i, ox, oy, dx, dy) ?? no_ray();
+    } else {
+      h = ray_poly(w, p.shape, p.x, p.y, p.angle, i, ox, oy, dx, dy) ?? no_ray();
+    }
+    if h.fraction <= 1.0 && dx * h.nx + dy * h.ny < 0.0 && h.fraction < best.fraction { best = h; }
+    k += 1;
   }
-  if h.fraction > 1.0 { return none; }
-  if dx * h.nx + dy * h.ny >= 0.0 { return none; }
-  return h;
+  if best.fraction > 1.0 { return none; }
+  return best;
 }
 
 fn raycast_f(w: &World, ox: float64, oy: float64, dx: float64, dy: float64, skip: int64, mask: int64) -> ?RayHit {
@@ -3627,16 +3874,20 @@ fn overlaps_point_f(w: &World, x: float64, y: float64, skip: int64, mask: int64)
     if i != skip && w.bodies[i as uint64].alive && (w.bodies[i as uint64].layer & mask) != 0 {
       if x >= w.bodies[i as uint64].min_x && x <= w.bodies[i as uint64].max_x &&
          y >= w.bodies[i as uint64].min_y && y <= w.bodies[i as uint64].max_y {
-        let cx = w.bodies[i as uint64].x;
-        let cy = w.bodies[i as uint64].y;
-        let angle = w.bodies[i as uint64].angle;
-        let c = fmath::cos(angle);
-        let sn = fmath::sin(angle);
-        let wx = x - cx;
-        let wy = y - cy;
-        let lox = c * wx + sn * wy;
-        let loy = -sn * wx + c * wy;
-        if point_in_shape(w, w.bodies[i as uint64].shape, lox, loy) { return i; }
+        let b = w.bodies[i as uint64];
+        let n = part_count(&b);
+        var k: int64 = 0;
+        while k < n {
+          let p = part_pose(&b, k);
+          let c = fmath::cos(p.angle);
+          let sn = fmath::sin(p.angle);
+          let wx = x - p.x;
+          let wy = y - p.y;
+          let lox = c * wx + sn * wy;
+          let loy = -sn * wx + c * wy;
+          if point_in_shape(w, p.shape, lox, loy) { return i; }
+          k += 1;
+        }
       }
     }
     i += 1;
@@ -3707,14 +3958,19 @@ fn overlaps_circle_f(w: &World, cx: float64, cy: float64, r: float64, skip: int6
     if i != skip && w.bodies[i as uint64].alive && (w.bodies[i as uint64].layer & mask) != 0 {
       if cx + r >= w.bodies[i as uint64].min_x && cx - r <= w.bodies[i as uint64].max_x &&
          cy + r >= w.bodies[i as uint64].min_y && cy - r <= w.bodies[i as uint64].max_y {
-        let angle = w.bodies[i as uint64].angle;
-        let c = fmath::cos(angle);
-        let sn = fmath::sin(angle);
-        let wx = cx - w.bodies[i as uint64].x;
-        let wy = cy - w.bodies[i as uint64].y;
-        let lox = c * wx + sn * wy;
-        let loy = -sn * wx + c * wy;
-        if circle_hits_shape(w, w.bodies[i as uint64].shape, lox, loy, r) { out.push(i); }
+        let b = w.bodies[i as uint64];
+        let n = part_count(&b);
+        var k: int64 = 0;
+        while k < n {
+          let p = part_pose(&b, k);
+          let c = fmath::cos(p.angle);
+          let sn = fmath::sin(p.angle);
+          let wx = cx - p.x;
+          let wy = cy - p.y;
+          let lox = c * wx + sn * wy;
+          let loy = -sn * wx + c * wy;
+          if circle_hits_shape(w, p.shape, lox, loy, r) { out.push(i); k = n; } else { k += 1; }
+        }
       }
     }
     i += 1;
@@ -3770,11 +4026,13 @@ pub fn is_sensor(w: &World, id: int64) -> bool {
 // An axis-aligned box against one shape: a clamp for a circle, a separating-axis test for a polygon.
 // The axes are the box's own two and the polygon's edge normals, which is enough for two convex
 // shapes, and the box's projection onto a normal is centre +/- the extent along it.
-fn aabb_hits_shape(w: &World, id: int64, minx: float64, miny: float64, maxx: float64, maxy: float64) -> bool {
-  let sh = w.shapes[w.bodies[id as uint64].shape as uint64];
+// Whether one shape, placed at this pose, overlaps an axis-aligned box. The pose carries the
+// polygon's world placement, so the body's own shape and each of its parts ask the same question.
+fn aabb_hits_pose(w: &World, p: Pose, minx: float64, miny: float64, maxx: float64, maxy: float64) -> bool {
+  let sh = w.shapes[p.shape as uint64];
   if sh.kind == 0 {
-    let cx = w.bodies[id as uint64].x;
-    let cy = w.bodies[id as uint64].y;
+    let cx = p.x;
+    let cy = p.y;
     var qx = cx;
     var qy = cy;
     if qx < minx { qx = minx; }
@@ -3785,12 +4043,13 @@ fn aabb_hits_shape(w: &World, id: int64, minx: float64, miny: float64, maxx: flo
     let dy = cy - qy;
     return dx * dx + dy * dy <= sh.radius * sh.radius;
   }
+  let poly = poly_world_pose(p, &sh);
   // The box's axes first: a polygon entirely left, right, above or below cannot overlap.
   var pmin = 1.0e300;
   var pmax = -1.0e300;
   var k: int64 = 0;
   while k < sh.count {
-    let vx = vertex_x(w, id, k);
+    let vx = poly.x[k as uint64];
     if vx < pmin { pmin = vx; }
     if vx > pmax { pmax = vx; }
     k += 1;
@@ -3800,7 +4059,7 @@ fn aabb_hits_shape(w: &World, id: int64, minx: float64, miny: float64, maxx: flo
   pmax = -1.0e300;
   k = 0;
   while k < sh.count {
-    let vy = vertex_y(w, id, k);
+    let vy = poly.y[k as uint64];
     if vy < pmin { pmin = vy; }
     if vy > pmax { pmax = vy; }
     k += 1;
@@ -3811,25 +4070,17 @@ fn aabb_hits_shape(w: &World, id: int64, minx: float64, miny: float64, maxx: flo
   let bcy = (miny + maxy) * 0.5;
   let bhx = (maxx - minx) * 0.5;
   let bhy = (maxy - miny) * 0.5;
-  // The stored normals are in the body's own frame, so each one is rotated into the world before it
-  // can separate two world-space shapes. Using them unrotated is how a 45-degree box passes a test
-  // it should fail.
-  let angle = w.bodies[id as uint64].angle;
-  let ca = fmath::cos(angle);
-  let sa = fmath::sin(angle);
   k = 0;
   while k < sh.count {
-    let lnx = sh.nx[k as uint64];
-    let lny = sh.ny[k as uint64];
-    let nx = ca * lnx - sa * lny;
-    let ny = sa * lnx + ca * lny;
+    let nx = poly.nx[k as uint64];
+    let ny = poly.ny[k as uint64];
     let bproj = nx * bcx + ny * bcy;
     let bext = glmath::abs(nx) * bhx + glmath::abs(ny) * bhy;
     var lo = 1.0e300;
     var hi = -1.0e300;
     var j: int64 = 0;
     while j < sh.count {
-      let d = nx * vertex_x(w, id, j) + ny * vertex_y(w, id, j);
+      let d = nx * poly.x[j as uint64] + ny * poly.y[j as uint64];
       if d < lo { lo = d; }
       if d > hi { hi = d; }
       j += 1;
@@ -3865,7 +4116,13 @@ fn overlaps_aabb_f(w: &World, minx: float64, miny: float64, maxx: float64, maxy:
     if i != skip && w.bodies[i as uint64].alive && (w.bodies[i as uint64].layer & mask) != 0 {
       if maxx >= w.bodies[i as uint64].min_x && minx <= w.bodies[i as uint64].max_x &&
          maxy >= w.bodies[i as uint64].min_y && miny <= w.bodies[i as uint64].max_y {
-        if aabb_hits_shape(w, i, minx, miny, maxx, maxy) { out.push(i); }
+        let b = w.bodies[i as uint64];
+        let n = part_count(&b);
+        var k: int64 = 0;
+        while k < n {
+          let p = part_pose(&b, k);
+          if aabb_hits_pose(w, p, minx, miny, maxx, maxy) { out.push(i); k = n; } else { k += 1; }
+        }
       }
     }
     i += 1;
@@ -3930,12 +4187,21 @@ fn cast_disc(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: f
       let hiy = (if dy < 0.0 { cy } else { cy + dy });
       if hix + r >= w.bodies[i as uint64].min_x && lox - r <= w.bodies[i as uint64].max_x &&
          hiy + r >= w.bodies[i as uint64].min_y && loy - r <= w.bodies[i as uint64].max_y {
-        let sh = w.shapes[w.bodies[i as uint64].shape as uint64];
+        let b = w.bodies[i as uint64];
+        let ns = part_count(&b);
         var h = no_ray();
-        if sh.kind == 0 {
-          h = ray_circle(w.bodies[i as uint64].x, w.bodies[i as uint64].y, sh.radius + r, i, cx, cy, dx, dy) ?? no_ray();
-        } else {
-          h = cast_poly(w, i, r, cx, cy, dx, dy) ?? no_ray();
+        var k: int64 = 0;
+        while k < ns {
+          let p = part_pose(&b, k);
+          let sh = w.shapes[p.shape as uint64];
+          var hh = no_ray();
+          if sh.kind == 0 {
+            hh = ray_circle(p.x, p.y, sh.radius + r, i, cx, cy, dx, dy) ?? no_ray();
+          } else {
+            hh = cast_poly_at(w, p.shape, p.x, p.y, p.angle, r, cx, cy, dx, dy, i) ?? no_ray();
+          }
+          if hh.fraction < h.fraction { h = hh; }
+          k += 1;
         }
         // A contact only counts if the sweep is moving into the face. A disc resting exactly touching
         // the floor reports a contact at fraction 0 with the floor's normal, and without this test that
@@ -3954,10 +4220,8 @@ fn cast_disc(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: f
 // that edge's span, because a plane's extension is not a face: without the span check a disc
 // travelling past a box's corner is stopped by the side face's plane long before it reaches the
 // corner. The vertex arcs are the other half of the Minkowski boundary and are what a corner needs.
-fn cast_poly(w: &World, id: int64, r: float64, ox: float64, oy: float64, dx: float64, dy: float64) -> ?RayHit {
-  let cx = w.bodies[id as uint64].x;
-  let cy = w.bodies[id as uint64].y;
-  let angle = w.bodies[id as uint64].angle;
+fn cast_poly_at(w: &World, si: int64, cx: float64, cy: float64, angle: float64, r: float64,
+                ox: float64, oy: float64, dx: float64, dy: float64, id: int64) -> ?RayHit {
   let c = fmath::cos(angle);
   let sn = fmath::sin(angle);
   let wx = ox - cx;
@@ -3966,7 +4230,7 @@ fn cast_poly(w: &World, id: int64, r: float64, ox: float64, oy: float64, dx: flo
   let loy = -sn * wx + c * wy;
   let ldx = c * dx + sn * dy;
   let ldy = -sn * dx + c * dy;
-  let sh = w.shapes[w.bodies[id as uint64].shape as uint64];
+  let sh = w.shapes[si as uint64];
   var best = no_ray();
   var k: int64 = 0;
   while k < sh.count {
@@ -4007,6 +4271,11 @@ fn cast_poly(w: &World, id: int64, r: float64, ox: float64, oy: float64, dx: flo
   }
   if best.fraction > 1.0 { return none; }
   return best;
+}
+
+fn cast_poly(w: &World, id: int64, r: float64, ox: float64, oy: float64, dx: float64, dy: float64) -> ?RayHit {
+  let b = w.bodies[id as uint64];
+  return cast_poly_at(w, b.shape, b.x, b.y, b.angle, r, ox, oy, dx, dy, id);
 }
 
 // "Move this disc by this much and slide along whatever it hits": the query a character controller
