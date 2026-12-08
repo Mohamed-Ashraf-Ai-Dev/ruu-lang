@@ -135,3 +135,19 @@ test('int32 to uint32 refuses a negative value', () => {
   assert.strictEqual(r.code, 1);
   assert.match(r.stderr, /runtime error \[overflow\] integer overflow: -5 does not fit in uint32/);
 });
+
+// The compiler must never branch on a condition it did not compute. This is the check itself, driven
+// with a body that does the wrong thing, so the guard has a negative control rather than only a
+// green corpus.
+
+test('the branch-condition check refuses a br on an undefined register', () => {
+  const header = 'define i64 @f(i64 %a0) {';
+  const bad = ['entry:', '  %t1 = icmp slt i64 %a0, 0', '  br i1 %t2, label %x, label %y', 'x:', '  ret i64 0', 'y:', '  ret i64 1'].join('\n');
+  assert.throws(() => llvmInternals.assertBranchConditionsDefined(header, bad), /br on the undefined condition %t2/);
+});
+
+test('the branch-condition check accepts a br on a computed register and on a parameter', () => {
+  const header = 'define i1 @f(i1 %a0) {';
+  const good = ['entry:', '  %t1 = icmp slt i64 1, 0', '  br i1 %t1, label %x, label %y', 'x:', '  br i1 %a0, label %z, label %z', 'y:', '  ret i1 false', 'z:', '  ret i1 true'].join('\n');
+  assert.doesNotThrow(() => llvmInternals.assertBranchConditionsDefined(header, good));
+});
