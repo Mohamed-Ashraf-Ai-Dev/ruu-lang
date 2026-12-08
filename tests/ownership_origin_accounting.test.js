@@ -72,7 +72,7 @@ fn main() {
 
 // The reference-copy gap, both halves in one place: the direct borrow is refused, and the same
 // borrow copied into one more binding is not. The second assertion is the gap, not the guarantee.
-test('a reference copied into a new binding does not extend the borrow', () => {
+test('a reference copied into a new binding keeps the borrow, so the mutable borrow is refused', () => {
   const refused = check(`struct W { n: int64 }
 fn touch(w: &mut W) { w.n = w.n + 1; }
 fn main() {
@@ -95,5 +95,9 @@ fn main() {
   print("{r.n}");
 }
 `);
-  assert.equal(copied.status, 0, `the copy is accepted today (todo-01M9AMN1T247W3RZ6801H9MGED); if this fails the copy item landed: ${copied.stderr}`);
+  // This case asserted the opposite until the copy item landed (todo-01M9AMN1T247W3RZ6801H9MGED, commit
+  // a24b0ec): a copy used to drop the origin and let the mutable borrow through. It is refused now,
+  // with the same diagnostic as the direct case, one line later because the copy is on line 6.
+  assert.equal(copied.status, 1, 'the copy keeps the borrow, so the mutable borrow must be refused');
+  assert.match(copied.stderr, /main\.ruu:7:9: error\[E0702\]: cannot borrow 'w' mutably while it is already borrowed shared/);
 });
