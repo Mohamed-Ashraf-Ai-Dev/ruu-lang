@@ -191,6 +191,30 @@ diagonal move carries along one axis only. A body squeezed between the platform 
 displaced into it and left to the solver, which is the crushing case and not solved here. And the
 platform is swept by its box, so a rotated platform carries along its box rather than its face.
 
+### The pattern a game should copy
+
+Three things go wrong in this order, and each one has a measurement behind it.
+
+Drive the platform on simulated time, not on the clock. Accumulate the frame delta and move the
+platform by the distance that delta implies, so a slow frame moves it further rather than making the
+cycle run slow. The demo does it with one delta to a target each frame: the lift waits a second, then
+travels 200 units on a 2.5-second cycle, and on the canvas the lift and the crate on it move together
+(lift 335.0 -> 315.0 px, crate 310.2 -> 292.7 px, offset -24.8 -> -22.3 px).
+
+Let a body go to sleep before you need it carried. A sleeping body is not integrated, so a platform
+that teleports leaves it hanging (js: crate at y -18.49 while the lift's face reached -65), and it is
+the sweep in `move_platform` that makes the motion the thing that wakes and displaces it. A crate
+asleep on a lift is carried with a gap of 0.0 at 30, 60 and 180 units/s; the same crate 50 units away
+stays asleep and does not move, which is the control.
+
+Use a character for one-way platforms and steps, not a dynamic body. A body cannot climb a step at
+all, and a one-way platform's whole point is a body-shaped question ("from above or from below") that
+a query answers and a rigid body does not. The character in `examples/game/physics_play.ruu` is a
+circle moved by `move_circle_step` with a step up of 10, and on the canvas it sits 4.1 px higher
+crossing a kerb 8 units tall than it does on the floor. The fixture's case (s) is the same claim with
+exact numbers: a disc R 3 with a step up of 6 climbs a kerb whose top is 4 above the floor (x 36.62,
+y 2.94), and with a step up of 0 it stops at the face (x 6.9999, y 7.0).
+
 ### Triggers: entered and exited
 
 A sensor is a body that overlaps and is found by every query but never pushes anything, which is what
