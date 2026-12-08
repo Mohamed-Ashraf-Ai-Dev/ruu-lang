@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A platformer character that is not allowed to hand-roll anything: every move is move_circle, and
+// the grounded check is a downward cast with a tolerance. Three things are asserted with numbers:
+// walking across a seam between two floor pieces stays grounded on every frame, a single frame whose
+// move is longer than the wall is thick stops at the wall instead of tunnelling through it, and a
+// diagonal run into a corner slides along both faces and prints where it ends up.
+// Measured on the release tree (v1.0.1, a3e278b): FAILS 0, byte for byte the same on the
+// interpreter, js, llvm and wasm.
+import physics;
+
+struct Char {
+  x: float64,
+  y: float64,
+  r: float64,
+  grounded: bool,
+}
+
+// The grounded check: a downward cast with a small tolerance, not an exact contact test. A disc
+// resting on a surface reports a hit at fraction 0, so the tolerance is what makes a frame where
+// the character is exactly touching count as grounded.
+fn grounded(w: &physics::World, x: float64, y: float64, r: float64) -> bool {
+  let h = physics::cast_circle(w, x, y, r, 0.0, 0.05) ?? physics::no_ray();
+  return h.fraction <= 1.0 && h.ny <= -0.9;
+}
+
+// One frame: gravity as a downward move, then the walk. Both are move_circle, so a character that
+// is pushed into a wall slides along it and a character that is dropped lands on the floor.
+fn frame(w: &physics::World, c: &mut Char, vx: float64, dt: float64, g: float64) {
+  let fall = physics::move_circle(w, c.x, c.y, c.r, 0.0, g * dt * dt, 2);
+  c.x = fall.x;
+  c.y = fall.y;
+  let walk = physics::move_circle(w, c.x, c.y, c.r, vx * dt, 0.0, 2);
+  c.x = walk.x;
+  c.y = walk.y;
+  c.grounded = grounded(w, c.x, c.y, c.r);
+}
+
+fn near(a: float64, b: float64, tol: float64) -> bool {
+  return if a > b { a - b <= tol } else { b - a <= tol };
+}
+
+fn main() {
+  var fails: int64 = 0;
+
+  // (a) Two floor pieces with a 0.02 gap at x 10, tops at y 9.5, and a radius-0.4 character
+  // walking right across the seam for 240 frames at 1/60 s and 3 units/s.
+  var w = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut w, 4.995, 10.0, 9.99, 1.0);
+  physics::add_static_box(&mut w, 15.005, 10.0, 9.99, 1.0);
+  var c = Char { x: 2.0, y: 9.1, r: 0.4, grounded: false };
+  var i: int64 = 0;
+  var grounded_frames: int64 = 0;
+  var min_y = 100.0;
+  var max_y = -100.0;
+  while i < 240 {
+    frame(&w, &mut c, 3.0, 1.0 / 60.0, 9.81);
+    if c.grounded { grounded_frames += 1; }
+    if c.y < min_y { min_y = c.y; }
+    if c.y > max_y { max_y = c.y; }
+    i += 1;
+  }
+  print((if grounded_frames == 240 && c.x > 10.0 && min_y > 9.09 && max_y < 9.11 { "PASS " } else { "FAIL " }) +
+    "a walk across a seam stays grounded on every frame grounded " + to_string(grounded_frames) + " of 240 x " +
+    to_string(c.x) + " y " + to_string(c.y) + " lowest " + to_string(min_y) + " highest " + to_string(max_y));
+  if !(grounded_frames == 240 && c.x > 10.0 && min_y > 9.09 && max_y < 9.11) { fails += 1; }
+
+  // (b) A wall 1 unit thick at x 8..9, and one frame whose move is 30 units long. A controller that
+  // moves by the delta and then asks what it overlaps passes through the wall; the swept cast stops
+  // the character at the wall's face.
+  var w2 = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut w2, 4.0, 10.0, 8.0, 1.0);
+  let wall = physics::add_static_box(&mut w2, 8.5, 7.0, 1.0, 6.0);
+  let tunnel = physics::move_circle(&w2, 5.0, 9.1, 0.4, 30.0, 0.0, 2);
+  print((if tunnel.hits == 1 && tunnel.body == wall && tunnel.x < 8.0 && tunnel.x > 7.5 { "PASS " } else { "FAIL " }) +
+    "a frame longer than the wall is thick stops at the wall x " + to_string(tunnel.x) + " hits " +
+    to_string(tunnel.hits) + " body " + to_string(tunnel.body) + " normal " + to_string(tunnel.nx) + "," + to_string(tunnel.ny));
+  if !(tunnel.hits == 1 && tunnel.body == wall && tunnel.x < 8.0 && tunnel.x > 7.5) { fails += 1; }
+
+  // (c) A corridor that ends in a corner: a floor with its top at y 9.5 and a wall whose face is at
+  // x 12, run into diagonally from (8.0, 8.0) with a delta of (10, 10). The floor comes first - the
+  // disc's centre reaches y 9.1 at 0.11 of the move, the wall's face at 0.36 - so the character lands
+  // on the floor, slides along it into the wall and stops there: 2 hits, ending at (11.5999, 9.0999).
+  var w3 = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut w3, 4.0, 10.0, 20.0, 1.0);
+  physics::add_static_box(&mut w3, 12.5, 2.0, 1.0, 24.0);
+  let run = physics::move_circle(&w3, 8.0, 8.0, 0.4, 10.0, 10.0, 3);
+  print((if run.hits == 2 && near(run.x, 11.5999, 1.0e-3) && near(run.y, 9.0999, 1.0e-3) { "PASS " } else { "FAIL " }) +
+    "a diagonal run into a corner ends at x " + to_string(run.x) + " y " + to_string(run.y) + " hits " +
+    to_string(run.hits) + " normal " + to_string(run.nx) + "," + to_string(run.ny));
+  if !(run.hits == 2 && near(run.x, 11.5999, 1.0e-3) && near(run.y, 9.0999, 1.0e-3)) { fails += 1; }
+
+  print("FAILS " + to_string(fails));
+}
