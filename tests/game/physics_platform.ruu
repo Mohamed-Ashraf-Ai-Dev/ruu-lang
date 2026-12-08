@@ -7,6 +7,15 @@
 // Measured on the release tree (v1.0.1, a3e278b): 8 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
 // interpreter, js, llvm and wasm. On the physics lane (a3e278b plus the raycast and character work):
 // 32 PASS, 0 FAIL, FAILS 0; the sha changes with the joint and tunnelling cases added.
+// Two rules learned the hard way, and they apply to every contact case in this file:
+//
+//   * A contact case's verdict is the body's DISTANCE FROM THE SURFACE, not its progress along the axis
+//     it was launched down. A coordinate cannot tell riding a face from passing through it: a circle
+//     driven at a tilted wall ends with an x well past the wall's centre and is still touching its face,
+//     and a case that read only x called that a penetration and was wrong.
+//   * A control that shares an unstated assumption with the case it controls is not a control. An
+//     axis-aligned wall stops a circle dead, and generalising from that to "a tilted one should too"
+//     inherits the very assumption the control was supposed to test.
 import fmath;
 import physics;
 
@@ -941,25 +950,31 @@ fn main() {
   // point. set_bullet is a public function that validates its argument, stores the flag and is read
   // nowhere in the module, so a developer who reaches for it because they are worried about tunnelling
   // gets silence. The fixture records the no-op with numbers instead of leaving it to a comment.
+  // The verdict is the DISTANCE from the wall's face plane, not the body's x. For an axis-aligned wall
+  // and a horizontal launch the two agree, because y cannot move - but a coordinate only means what it
+  // means while the geometry holds still, and a case that reads x alone cannot tell riding a face from
+  // passing through it. The wall's face is at 8.45 and the body's radius is 0.4, so a body resting
+  // against it has its centre 0.4 from the plane and a body that got through is negative.
   var q4s = 1000.0;
   var q4min = 100000000.0;
   var q4max = -100000000.0;
   var q4diff: int64 = 0;
   var q4n: int64 = 0;
   while q4s <= 8192000.0 {
-    let q4plain = tunnel_x(q4s, false);
-    let q4bullet = tunnel_x(q4s, true);
+    let q4plain = 8.45 - tunnel_x(q4s, false);
+    let q4bullet = 8.45 - tunnel_x(q4s, true);
     if q4plain < q4min { q4min = q4plain; }
     if q4plain > q4max { q4max = q4plain; }
     if !(fmath::abs(q4bullet - q4plain) < 0.0000001) { q4diff += 1; }
     q4n += 1;
     q4s = q4s * 2.0;
   }
-  print((if fmath::abs(q4max - 8.05) < 0.0000001 && fmath::abs(q4min - 8.05) < 0.0000001 && q4diff == 0 { "PASS " } else { "FAIL " }) +
+  print((if fmath::abs(q4max - 0.4) < 0.0000001 && fmath::abs(q4min - 0.4) < 0.0000001 && q4diff == 0 { "PASS " } else { "FAIL " }) +
     "the swept contact stops a body at a 0.1-thick wall at every speed tested and set_bullet changes nothing: " +
-    to_string(q4n) + " speeds from 1000 to 8192000 units/s, plain x " + to_string(q4min) + ".." + to_string(q4max) +
-    " (wall face 8.45 less radius 0.4), " + to_string(q4diff) + " speeds where the flag changed the answer");
-  if !(fmath::abs(q4max - 8.05) < 0.0000001 && fmath::abs(q4min - 8.05) < 0.0000001 && q4diff == 0) { fails += 1; }
+    to_string(q4n) + " speeds from 1000 to 8192000 units/s, distance from the wall's face plane " +
+    to_string(q4min) + ".." + to_string(q4max) + " where the radius is 0.4, " + to_string(q4diff) +
+    " speeds where the flag changed the answer");
+  if !(fmath::abs(q4max - 0.4) < 0.0000001 && fmath::abs(q4min - 0.4) < 0.0000001 && q4diff == 0) { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
