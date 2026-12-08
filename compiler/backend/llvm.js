@@ -8765,20 +8765,41 @@ FnGen.prototype.castExpr = function (e) {
       const from = v.ruuTy ?? 'int64';
       const bitsOf = (n) => Number((n.match(/\d+/) ?? ['64'])[0]);
       const fb = bitsOf(from), tb = bitsOf(toName);
-      // The register already holds a canonical i64, so the same width is the same bits (int64 to
-      // uint64 and back), and widening a value that already fits its own narrower type fits the
-      // wider one: neither needs a call, or any code at all.
-      if (fb === tb || fb < tb) return new V('i64', v.text, toName, to);
-      // Narrowing: the range check is inline and the runtime runs only on the failure edge, so the
-      // diagnostic a failing cast prints is exactly the one it printed before. Same shape as the
-      // checked arithmetic above.
+      const fromUnsigned = from.startsWith('u');
       const toUnsigned = toName.startsWith('u');
+      // The register holds a canonical i64 bit pattern. No code is needed only when the target's
+      // range holds the source's whole range: signed to signed and unsigned to unsigned at the same
+      // or a greater width, and unsigned to a strictly wider signed type. Every other pair keeps a
+      // range check, because the bits alone do not say whether the value fits (uint64 to int64 at
+      // the same width, int64 to uint64, and every narrowing all need one).
+      const fits = (toUnsigned === fromUnsigned && tb >= fb) || (!fromUnsigned && toUnsigned && tb > fb);
+      if (fits) return new V('i64', v.text, toName, to);
+      // The check is inline and the runtime runs only on the failure edge, so a failing cast prints
+      // exactly the diagnostic it printed before. The comparison reads the bit pattern with the
+      // source's own signedness: an unsigned source is compared unsigned, which is what makes
+      // 18446744073709551615 as int64 refuse instead of passing as -1.
       const min = toUnsigned ? 0n : -(1n << BigInt(tb - 1));
       const max = toUnsigned ? (1n << BigInt(tb)) - 1n : (1n << BigInt(tb - 1)) - 1n;
-      const low = this.reg(), high = this.reg(), bad = this.reg();
-      this.ins(`  ${low} = icmp ${toUnsigned ? 'ult' : 'slt'} i64 ${v.text}, ${min}`);
-      this.ins(`  ${high} = icmp ${toUnsigned ? 'ugt' : 'sgt'} i64 ${v.text}, ${max}`);
-      this.ins(`  ${bad} = or i1 ${low}, ${high}`);
+      const I64_MIN = -(1n << 63n), I64_MAX = (1n << 63n) - 1n;
+      const bads = [];
+      const test = (pred, bound) => {
+        const r = this.reg();
+        this.ins(`  ${r} = icmp ${pred} i64 ${v.text}, ${bound}`);
+        bads.push(r);
+      };
+      // A bound the i64 register cannot reach is not a bound: skip it rather than emit a compare
+      // against a number that does not fit in the type being compared.
+      if (!fromUnsigned && min > I64_MIN) test('slt', min);
+      // An unsigned source is read with an unsigned compare, so the bound is real even at the very
+      // top of i64 (uint64 to int64 is exactly that case); only a signed source can have a bound
+      // the register cannot reach.
+      if (fromUnsigned || max < I64_MAX) test(fromUnsigned ? 'ugt' : 'sgt', max);
+      let bad = bads[0];
+      for (const b of bads.slice(1)) {
+        const r = this.reg();
+        this.ins(`  ${r} = or i1 ${bad}, ${b}`);
+        bad = r;
+      }
       const slow = this.block('cast.slow'), fast = this.block('cast.fast'), end = this.block('cast.end');
       this.ins(`  br i1 ${bad}, label %${slow}, label %${fast}`);
       this.terminated = true; this.startBlock(slow);
