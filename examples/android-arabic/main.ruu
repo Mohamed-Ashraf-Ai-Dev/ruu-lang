@@ -109,7 +109,7 @@ fn main() {
   let px: int64 = (7 * SCALE) as int64;
   let w = shape::measure_rtl(&f, WORD, px);
   var cr = gfx::new_canvas(1080, 400);
-  shapedraw::draw_rtl(&mut cr, &f, WORD, ((BOX_X as int64) + w) * 256,
+  shapedraw::draw_rtl(&mut cr, &f, WORD, (BOX_X as int64) * 256 + w,
                       ((BOX_Y as int64) + ttf::ascent_px(&f, px)) * 256, px, ink);
   let draw_cs = gfx::checksum(&cr);
   print("dispatch_equals_draw_rtl " + to_string(draw_cs == shaped_cs));
@@ -157,13 +157,27 @@ fn main() {
   print("bitmap_hms min=" + to_string(bmin) + " median=" + to_string(bmed) + " max=" + to_string(bmax));
   if bmed > 0 { print("ratio_median " + to_string(smed / bmed)); }
 
-  // What the phone shows, and the same numbers on screen.
-  gfx::clear(&mut cs, gfx::rgb(16, 18, 26));
-  gfx::draw_text(&mut cs, "shaped through gfxtext::text", 30, 60, 3, gfx::rgb(235, 240, 250));
-  gfxtext::text(&mut cs, WORD, 1000, 300, 13, ink);
-  gfxtext::text(&mut cs, WORD, 1000, 520, 9, ink);
-  gfx::draw_text(&mut cs, "shaped median " + to_string(smed) + " / bitmap median " + to_string(bmed) + " (1/100 ms per draw)", 30, 700, 2, dim);
-  gfx::draw_text(&mut cs, "20 draws re-shaped and re-rasterized each time, no atlas", 30, 760, 2, dim);
+  // What the phone shows, and the same numbers on screen. A fresh, taller canvas: every benchmark
+  // canvas above is 1080x400 and every one of their draws is cleared before the frame, so the old
+  // layout put the y=520 line and both number lines below a 400 px canvas, where they could not
+  // paint at all. Every checksum has been printed by now, so the size here moves no figure.
+  var vs = gfx::new_canvas(1080, 1200);
+  gfx::clear(&mut vs, gfx::rgb(16, 18, 26));
+  gfx::draw_text(&mut vs, "shaped through gfxtext::text", 30, 20, 3, gfx::rgb(235, 240, 250));
+  // Every Arabic line is placed from its own measured width - the call the comment on text() tells a
+  // caller to make - so the word ends at the right margin instead of running off the canvas. Nothing
+  // here is conditional: a frame always shows these four lines.
+  let w13 = shape::measure_rtl(&f, WORD, 91);
+  let w9 = shape::measure_rtl(&f, WORD, 63);
+  let w6 = shape::measure_rtl(&f, WORD, 42);
+  gfxtext::text(&mut vs, WORD, 1040 - ((w13 / 256) as int32), 70, 13, ink);
+  gfxtext::text(&mut vs, WORD, 1040 - ((w9 / 256) as int32), 280, 9, ink);
+  gfxtext::text(&mut vs, WORD, 1040 - ((w6 / 256) as int32), 430, 6, ink);
+  // The same word through draw_rtl, which IS right-anchored, at the same right margin: one frame
+  // shows both conventions.
+  shapedraw::draw_rtl(&mut vs, &f, WORD, 1040 * 256, (560 + ttf::ascent_px(&f, 63)) * 256, 63, ink);
+  gfx::draw_text(&mut vs, "shaped median " + to_string(smed) + " / bitmap median " + to_string(bmed) + " (1/100 ms per draw)", 30, 760, 2, dim);
+  gfx::draw_text(&mut vs, "20 draws re-shaped and re-rasterized each time, no atlas", 30, 800, 2, dim);
   unsafe {
     ruu_gfx_blit(0, 0);
     ruu_gfx_swap();

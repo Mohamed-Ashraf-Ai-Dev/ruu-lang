@@ -516,8 +516,17 @@ wrapper_log() { # <pkg>
 # they differ (or nothing was shaped and the run means nothing), the shaped checksum is stable across
 # two draws, and the dispatch is the shaper's own call. The timings are copied into the log rather
 # than asserted - they are a measurement, and a measurement is not a pass condition.
+arabic_assertions() { # <assert log> - prints one line per assertion the capture fails
+  local f=$1
+  grep -qE '^shaped_checksum [0-9]+' "$f" || echo "::error::arabic: the app never printed shaped_checksum - nothing was shaped"
+  grep -qE '^bitmap_checksum [0-9]+' "$f" || echo "::error::arabic: the app never printed bitmap_checksum - the comparison has no other side"
+  grep -qx 'checksums_differ true' "$f" || echo "::error::arabic: the shaped canvas is the bitmap canvas, so the shaped path did not run"
+  grep -qx 'checksum_stable true' "$f" || echo "::error::arabic: the shaped checksum moved between two draws of the same word"
+  grep -qx 'dispatch_equals_draw_rtl true' "$f" || echo "::error::arabic: gfxtext::text is not shapedraw::draw_rtl at the same box, anchor and px"
+}
+
 arabic_stage() {
-  local pkg=dev.ruu.arabic apk log bad=0
+  local pkg=dev.ruu.arabic apk log bad=0 fails
   apk=$(apk_or_fail arabic "$pkg") || { FAILED=1; return 1; }
   install_strict "$apk" "$pkg" || { FAILED=1; return 1; }
   launch "$pkg"
@@ -525,6 +534,12 @@ arabic_stage() {
     dump_state "$pkg" arabic-fail
     FAILED=1
     return 1
+  fi
+  # The picture this stage paints, best effort. A screencap that fails is logged and the stage
+  # carries on: a missing screenshot is not a failing assertion about Arabic.
+  if ! adb exec-out screencap -p > "$SHOTS/arabic.png" 2>/dev/null || [ ! -s "$SHOTS/arabic.png" ]; then
+    rm -f "$SHOTS/arabic.png"
+    echo "arabic: screencap produced no file; the stage has no picture and the assertions are unaffected" | tee -a "$SHOTS/taps.txt"
   fi
   log=$(wrapper_log "$pkg")
   printf '%s\n' "$log" > "$SHOTS/arabic.log"
@@ -538,24 +553,44 @@ arabic_stage() {
     FAILED=1
     return 1
   fi
-  if ! printf '%s\n' "$log" | grep -qE '^shaped_checksum [0-9]+'; then
-    echo "::error::arabic: the app never printed shaped_checksum - nothing was shaped" | tee -a "$SHOTS/taps.txt"; bad=1
+  # The capture is adb logcat, so every line carries "MM-DD HH:MM:SS.mmm  pid  tid I ruu     : ", and
+  # an anchored ^pattern can never match it. The raw capture stays exactly as captured in
+  # shots/arabic.log; the assertions read this copy, with that one prefix stripped and the patterns
+  # unchanged. Loosening the patterns instead would let a substring from a crash dump pass as a value.
+  sed -E 's/^[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}[ ]+[0-9]+[ ]+[0-9]+ [A-Z] [^:]*: //' \
+    "$SHOTS/arabic.log" > "$SHOTS/arabic.assert.log"
+  fails=$(arabic_assertions "$SHOTS/arabic.assert.log")
+  if [ -n "$fails" ]; then
+    printf '%s\n' "$fails" | tee -a "$SHOTS/taps.txt"
+    bad=1
   fi
-  if ! printf '%s\n' "$log" | grep -qE '^bitmap_checksum [0-9]+'; then
-    echo "::error::arabic: the app never printed bitmap_checksum - the comparison has no other side" | tee -a "$SHOTS/taps.txt"; bad=1
-  fi
-  if ! printf '%s\n' "$log" | grep -qx 'checksums_differ true'; then
-    echo "::error::arabic: the shaped canvas is the bitmap canvas, so the shaped path did not run" | tee -a "$SHOTS/taps.txt"; bad=1
-  fi
-  if ! printf '%s\n' "$log" | grep -qx 'checksum_stable true'; then
-    echo "::error::arabic: the shaped checksum moved between two draws of the same word" | tee -a "$SHOTS/taps.txt"; bad=1
-  fi
-  if ! printf '%s\n' "$log" | grep -qx 'dispatch_equals_draw_rtl true'; then
-    echo "::error::arabic: gfxtext::text is not shapedraw::draw_rtl at the same box, anchor and px" | tee -a "$SHOTS/taps.txt"; bad=1
+  # NEGATIVE CONTROL: the reader must go red on a capture that lacks the line, or a green here would
+  # prove nothing. Two copies of the real assert log, each with one line deleted, through the same
+  # reader the stage just used, and the expected message is required from each.
+  grep -vE '^shaped_checksum [0-9]+' "$SHOTS/arabic.assert.log" > "$SHOTS/arabic-control-no-shaped.log"
+  grep -vx 'checksums_differ true' "$SHOTS/arabic.assert.log" > "$SHOTS/arabic-control-no-differ.log"
+  {
+    echo "== control 1: the shaped_checksum line deleted from the capture"
+    if arabic_assertions "$SHOTS/arabic-control-no-shaped.log" | grep -q 'never printed shaped_checksum'; then
+      echo "control 1 ok: the reader reported the missing shaped_checksum"
+    else
+      echo "CONTROL FAILED: the reader did not notice a missing shaped_checksum"
+    fi
+    echo "== control 2: the checksums_differ true line deleted from the capture"
+    if arabic_assertions "$SHOTS/arabic-control-no-differ.log" | grep -q 'the shaped canvas is the bitmap canvas'; then
+      echo "control 2 ok: the reader reported the missing checksums_differ true"
+    else
+      echo "CONTROL FAILED: the reader did not notice a missing checksums_differ true"
+    fi
+  } > "$SHOTS/arabic-control.log" 2>&1
+  tee -a "$SHOTS/taps.txt" < "$SHOTS/arabic-control.log"
+  if grep -q 'CONTROL FAILED' "$SHOTS/arabic-control.log"; then
+    echo "::error::arabic: the assertion reader cannot fail on a capture that lacks the line, so a green here would prove nothing" | tee -a "$SHOTS/taps.txt"
+    bad=1
   fi
   # The number the atlas decision rests on, in the log where it can be read later. Batch averages:
   # the only clock is milliseconds, so one draw is below its resolution.
-  printf '%s\n' "$log" | grep -E '^(clock ms granularity|shaped_hms|bitmap_hms|ratio_median|loaded )' | tee -a "$SHOTS/taps.txt"
+  grep -E '^(clock ms granularity|shaped_hms|bitmap_hms|ratio_median|loaded (true|false))' "$SHOTS/arabic.assert.log" | tee -a "$SHOTS/taps.txt"
   if [ "$bad" -ne 0 ]; then
     dump_state "$pkg" arabic-fail
     FAILED=1
