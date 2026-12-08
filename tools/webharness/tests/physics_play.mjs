@@ -358,3 +358,44 @@ tests.push({
       `the stack holds its height between samples: ${gapA.toFixed(1)} px then ${gapB.toFixed(1)} px, 0.5 s apart`);
   },
 });
+
+// ---- the hinged arm ----
+//
+// A static post at (96, 96) and a 14 x 108 bar whose top end is welded to it by a revolute joint. A
+// revolute joint lets the bar rotate about the pin and does not let it translate away from it, so the
+// claim is the distance: the bar's centre sits 54 units from the pin - half the bar's height - and
+// stays there however the bar is oriented. The demo marks the pin deep blue and the bar's centre gold;
+// both colours are used nowhere else in the canvas and both ink counts are checked first.
+// The mutation that must flip it is moving the joint's anchor to (96, 120): the bar then hangs 24
+// units higher and the measured distance is 30 units instead of 54.
+const isArmPin = (r, g, b) => r < 40 && g > 20 && g < 90 && b > 240;   // deep blue (0,51,255); teal was 59 px because the cyan crate's antialiased edges matched it
+const isArmBar = (r, g, b) => r > 150 && r < 210 && g > 60 && g < 120 && b < 40;
+
+tests.push({
+  name: 'the hinged bar stays 54 units from its pin',
+  async fn({ page, build, shot }) {
+    await page.goto(build('examples/game/physics_play.ruu', BUILD));
+    await page.waitFor(`document.querySelector(${JSON.stringify(SEL)})`);
+    await new Promise((r) => setTimeout(r, 1200));
+    const img = await page.screenshot({ selector: SEL });
+    await shot(img, 'arm');
+    const scale = img.width / 720;
+    const pin = marker(img, isArmPin, 'arm pin', 22, 28);
+    const bar = marker(img, isArmBar, 'arm bar', 22, 28);
+    const dx = bar.x - pin.x, dy = bar.y - pin.y;
+    const dist = Math.hypot(dx, dy);
+    const want = 54 * scale;
+    console.log(`arm: scale ${scale.toFixed(3)}, pin at ${pin.x.toFixed(1)},${pin.y.toFixed(1)}, bar centre at ${bar.x.toFixed(1)},${bar.y.toFixed(1)}, distance ${dist.toFixed(1)} px, want ${want.toFixed(1)} px (54 units = half the bar's height), ink ${pin.n} and ${bar.n} px`);
+    assert.ok(dy > 20 * scale,
+      `the bar hangs below its pin: pin y ${pin.y.toFixed(1)}, bar centre y ${bar.y.toFixed(1)}`);
+    assert.ok(Math.abs(dist - want) <= 3,
+      `the revolute joint holds the bar at its pin: ${dist.toFixed(1)} px from pin to bar centre, 54 units is ${want.toFixed(1)} px at scale ${scale.toFixed(3)}`);
+    await new Promise((r) => setTimeout(r, 700));
+    const later = await page.screenshot({ selector: SEL });
+    const pin2 = marker(later, isArmPin, 'arm pin', 22, 28);
+    const bar2 = marker(later, isArmBar, 'arm bar', 22, 28);
+    const dist2 = Math.hypot(bar2.x - pin2.x, bar2.y - pin2.y);
+    assert.ok(Math.abs(dist2 - dist) <= 1.5,
+      `the distance holds between samples: ${dist.toFixed(1)} px then ${dist2.toFixed(1)} px, 0.7 s apart`);
+  },
+});
