@@ -108,6 +108,32 @@ fn wall_dist(speed: float64, thick: float64, radius: float64, ang: float64, sx: 
   return (8.5 - thick * 0.5) - physics::x(&w, b);
 }
 
+// The same one-step launch, reporting the world's substep count and its capped-body count instead of
+// the body's position. These are what set_bullet actually moves.
+fn tunnel_substeps(speed: float64, bullet: bool) -> int64 {
+  var w = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box(&mut w, 8.5, 0.0, 0.1, 20.0);
+  let b = physics::add_circle(&mut w, 4.0, 0.0, 0.4, 1.0);
+  if bullet { physics::set_bullet(&mut w, b, true); }
+  physics::set_velocity(&mut w, b, speed, 0.0);
+  physics::step(&mut w, 1.0 / 60.0);
+  return physics::substeps(&w);
+}
+
+fn tunnel_capped(speed: float64, bullet: bool) -> int64 {
+  var w = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box(&mut w, 8.5, 0.0, 0.1, 20.0);
+  let b = physics::add_circle(&mut w, 4.0, 0.0, 0.4, 1.0);
+  if bullet { physics::set_bullet(&mut w, b, true); }
+  physics::set_velocity(&mut w, b, speed, 0.0);
+  physics::step(&mut w, 1.0 / 60.0);
+  return physics::capped_steps(&w);
+}
+
 fn near(a: float64, b: float64, tol: float64) -> bool {
   return if a > b { a - b <= tol } else { b - a <= tol };
 }
@@ -984,11 +1010,26 @@ fn main() {
     q4s = q4s * 2.0;
   }
   print((if fmath::abs(q4max - 0.4) < 0.0000001 && fmath::abs(q4min - 0.4) < 0.0000001 && q4diff == 0 { "PASS " } else { "FAIL " }) +
-    "the swept contact stops a body at a 0.1-thick wall at every speed tested and set_bullet changes nothing: " +
+    "the swept contact stops a body at a 0.1-thick wall at every speed tested, and set_bullet does not move it: " +
     to_string(q4n) + " speeds from 1000 to 8192000 units/s, distance from the wall's face plane " +
     to_string(q4min) + ".." + to_string(q4max) + " where the radius is 0.4, " + to_string(q4diff) +
     " speeds where the flag changed the answer");
   if !(fmath::abs(q4max - 0.4) < 0.0000001 && fmath::abs(q4min - 0.4) < 0.0000001 && q4diff == 0) { fails += 1; }
+
+  // What the flag does move: a body above the 7-extent cap is left out of the world's substep ratio by
+  // design, so one extreme body cannot make every other body take eight substeps. set_bullet puts this
+  // body back into that count - the owner pays for the whole world, and nobody else's trajectory
+  // changes unless they chose it. At 8,192,000 units/s the body is 341,000 extents per step, deep in
+  // the capped class, so the two counters separate cleanly.
+  let q8sub_off = tunnel_substeps(8192000.0, false);
+  let q8sub_on = tunnel_substeps(8192000.0, true);
+  let q8cap_off = tunnel_capped(8192000.0, false);
+  let q8cap_on = tunnel_capped(8192000.0, true);
+  print((if q8sub_off == 1 && q8sub_on == 4 && q8cap_off == 1 && q8cap_on == 0 { "PASS " } else { "FAIL " }) +
+    "set_bullet counts a capped body in the world's substep ratio: substeps " + to_string(q8sub_off) +
+    " clear against " + to_string(q8sub_on) + " set, capped bodies " + to_string(q8cap_off) + " clear against " +
+    to_string(q8cap_on) + " set, at 8192000 units/s");
+  if !(q8sub_off == 1 && q8sub_on == 4 && q8cap_off == 1 && q8cap_on == 0) { fails += 1; }
 
   // (ag) Four shapes the sweep has not been shown, each against a control that differs in exactly one
   // thing at the same speeds: a wall thinner than the body's diameter (0.01 against 0.1), a body
