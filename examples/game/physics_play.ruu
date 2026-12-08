@@ -290,8 +290,8 @@ fn main() {
       pick_text = "  pick " + to_string(ch.body) + " @ " + to_string(ch.fraction);
     }
     let hud = "bodies " + to_string(n) + "  pairs " + to_string(np) + "  contacts " + to_string(physics::contact_points(&g.world)) + "  awake " + to_string(physics::awake_bodies(&g.world)) + "  dropped " + to_string(g.drops) + pick_text;
-    gl2d::text(&mut r, hud, 12.0, 12.0, 2.0, "#dfe6ff");
-    gl2d::text(&mut r, "arrows or A/D to move, space to jump (the ground probe decides), click to drop a body, move the pointer to pick", 12.0, H - 24.0, 1.6, "#8fa0c8");
+    gl2d::text(&mut r, hud, 12.0, 12.0, 12.0, "#dfe6ff");
+    gl2d::text(&mut r, "arrows or A/D to move, space to jump, click to drop a body, pointer to pick", 12.0, H - 26.0, 11.0, "#8fa0c8");
     gl2d::end(&mut r);
   });
 }
