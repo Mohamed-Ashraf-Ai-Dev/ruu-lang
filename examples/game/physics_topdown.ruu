@@ -243,8 +243,8 @@ fn main() {
       gl2d::line(&mut r, hit.x, hit.y, hit.x + hit.nx * 16.0, hit.y + hit.ny * 16.0, 1.0, 1.0, 0.6, 0.2, 1.0);
     }
     let hud = "collected " + to_string(g.collected) + " of 3, WASD to move, hold space to open the door, aim with the pointer";
-    gl2d::text(&mut r, hud, 12.0, 12.0, 2.0, "#dfe6ff");
-    gl2d::text(&mut r, "top-down: no gravity, a motorised revolute door, pickups by overlap, aim by raycast", 12.0, H - 24.0, 1.6, "#8fa0c8");
+    gl2d::text(&mut r, hud, 12.0, 12.0, 12.0, "#dfe6ff");
+    gl2d::text(&mut r, "top-down: no gravity, a motorised revolute door, pickups by overlap, aim by raycast", 12.0, H - 26.0, 11.0, "#8fa0c8");
     gl2d::end(&mut r);
   });
 }
