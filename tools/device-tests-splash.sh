@@ -8,7 +8,7 @@
 #   PACKAGE    the installed package (default dev.ruu.splashdemo, this lane's example)
 #   OUT        where the evidence goes (default ./device-evidence)
 #   ADB        adb to use (default: adb)
-#   RUU_WAIT_S how long to wait for the wrapper's own log lines (default 8)
+#   RUU_WAIT_S how long to wait for the wrapper's own log lines (default 30)
 #
 # WHY THIS EXISTS
 #   A splash that never shows is not a missing splash. The theme is right - style/RuuSplash paints
@@ -43,7 +43,7 @@ set -uo pipefail
 PACKAGE=${PACKAGE:-dev.ruu.splashdemo}
 OUT=${OUT:-./device-evidence}
 ADB=${ADB:-adb}
-RUU_WAIT_S=${RUU_WAIT_S:-8}
+RUU_WAIT_S=${RUU_WAIT_S:-30}
 mkdir -p "$OUT"
 
 pass=0; fail=0; skip=0
@@ -79,6 +79,24 @@ while [ "$i" -lt "$RUU_WAIT_S" ]; do
   sleep 1
   i=$((i + 1))
 done
+# The capture has to hold the frame that matters, not the first line that appeared: the launch cover
+# comes down when the program presents a frame, which is later than the window background line by
+# however long the program takes to start. Capturing at the first line and then asserting on the
+# release would fail a slow build for being slow, so wait for the release or for the wrapper's own
+# 20 s bound, whichever comes first. The bound is the wrapper saying it gave up, and that is a fact
+# about the run rather than a gap in the capture.
+wait_release() {
+  local j=0
+  while [ "$j" -lt "$RUU_WAIT_S" ]; do
+    if ruu_log | grep -q 'splash: first frame presented\|splash: no frame after'; then return 0; fi
+    sleep 1
+    j=$((j + 1))
+  done
+  return 1
+}
+if ! wait_release; then
+  diag "note: neither a released launch cover nor the wrapper's own bound appeared within ${RUU_WAIT_S}s"
+fi
 ruu_log > "$OUT/logcat-ruu.txt"
 
 bg=$(grep -o 'splash: window background #[0-9a-f]*' "$OUT/logcat-ruu.txt" | head -1 | sed 's/.*#//')
@@ -142,7 +160,7 @@ else
   elif [ -n "$rel" ]; then
     ok "the launch cover was released only after the renderer came up (release line $rel, gfx up line $up)"
   else
-    sk "the launch cover was still up at the end of the capture: no frame was presented within ${RUU_WAIT_S}s"
+    no "the launch cover was still up after ${RUU_WAIT_S}s: no frame was presented, so the launch colour is still on the screen and the program has not drawn. A gate that passes by being slow is not a gate - if the fixed build really needs longer, raise RUU_WAIT_S in the job and say so"
   fi
 fi
 
