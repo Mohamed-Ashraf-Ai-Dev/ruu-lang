@@ -9,6 +9,26 @@
 // after a warm-up, batched so the millisecond clock can see them, with min/median/max across samples.
 // shapedraw::draw_rtl is kept as the reference the emulator test compares against, not as the app's
 // own draw path.
+//
+// THE PRINTED LINES ARE THE CONTRACT. The device pass in tools/emu.sh (arabic_stage) matches these
+// strings exactly, in this order, so a change to one of them must turn that pass red rather than let
+// it keep passing on a looser parse. Frozen 2026-12-08:
+//
+//   loaded <true|false>
+//   shaped_checksum <uint64>
+//   bitmap_checksum <uint64>
+//   checksums_differ <true|false>
+//   shaped_checksum_again <uint64>
+//   checksum_stable <true|false>
+//   dispatch_equals_draw_rtl <true|false>
+//   clock ms granularity, batch 10 draws per sample, 9 samples, warm-up 3
+//   shaped_hms min=<int> median=<int> max=<int>
+//   bitmap_hms min=<int> median=<int> max=<int>
+//   ratio_median <int>
+//
+// The clock is time::now_millis - the only clock in the tree - so one draw is below its resolution
+// and every hms figure is a BATCH AVERAGE of ten draws, in hundredths of a millisecond, not a
+// single-draw measurement. The spread across nine samples is what says how much to trust it.
 import gfx;
 import gfxtext;
 import ttf;
