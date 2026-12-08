@@ -73,6 +73,8 @@ src_apk=$("$ADB" shell pm path "$pkg_row" 2>/dev/null </dev/null | sed -n 's/^pa
 src_bytes=""
 if [ -n "${src_apk:-}" ]; then
   src_bytes=$("$ADB" shell "stat -c %s '$src_apk'" 2>/dev/null </dev/null | tr -d '\r' | head -1)
+  # The package's own bytes, hashed on the device: a size can match a truncated copy, a hash cannot.
+  src_sha=$("$ADB" shell "sha256sum '$src_apk'" 2>/dev/null </dev/null | awk '{print $1}' | head -1)
 fi
 echo "   source APK: ${src_apk:-not found}, ${src_bytes:-size unknown} bytes"
 
@@ -163,10 +165,15 @@ if [ -n "${pulled_bytes:-}" ] && [ "${pulled_bytes:-0}" != "${saved_bytes:-0}" ]
 fi
 
 sha=$(sha256sum "$OUT/extracted.apk" 2>/dev/null | cut -d' ' -f1 || true)
+if [ -n "${src_sha:-}" ] && [ -n "${sha:-}" ] && [ "$sha" != "$src_sha" ]; then
+  die FAILED "the saved file is $sha but $pkg_row's own APK on the device is $src_sha, so what landed in $DL is not that package's bytes (extract-4-after.png, extracted.apk)"
+fi
+same=""
+if [ -n "${src_sha:-}" ] && [ "${sha:-}" = "$src_sha" ]; then same=", which is the package's own sha256 on the device"; fi
 if [ "$state" = "dialog" ]; then
   die EXTRACTED-WITH-DIALOG "$new_file, ${saved_bytes:-0} bytes in $DL, sha256 ${sha:-none} (the save went through a system picker, so it is not one tap)"
 fi
 if [ -n "${extras:-}" ]; then
-  die EXTRACTED "$new_file, ${saved_bytes:-0} bytes in $DL, sha256 ${sha:-none}, matching the ${src_bytes:-unknown} bytes of $pkg_row on the device; the same save also left $extras"
+  die EXTRACTED "$new_file, ${saved_bytes:-0} bytes in $DL, sha256 ${sha:-none}${same}, matching the ${src_bytes:-unknown} bytes of $pkg_row on the device; the same save also left $extras"
 fi
-die EXTRACTED "$new_file, ${saved_bytes:-0} bytes in $DL, sha256 ${sha:-none}, matching the ${src_bytes:-unknown} bytes of $pkg_row on the device"
+die EXTRACTED "$new_file, ${saved_bytes:-0} bytes in $DL, sha256 ${sha:-none}${same}, matching the ${src_bytes:-unknown} bytes of $pkg_row on the device"
