@@ -89,8 +89,51 @@ fn mask_find(key: int64) -> int64 {
   return 0 - 1;
 }
 
-fn mask_key(gid: int64, px: int64, phx: int64, phy: int64) -> int64 {
-  return ((gid * 4096 + px) * 256 + phx) * 256 + phy;
+// Which face a mask was baked from. A gid is only a number inside one face: Amiri's glyph 7 and
+// Plex's glyph 7 are different ink at the same size and phase, so a cache keyed by gid alone hands
+// one face's mask to the other. The identity is intrinsic to the parsed face and cannot collide
+// between two different faces: the glyph count, the hmtx entry count, units per em, and the two
+// cmap subtable offsets the face was parsed with are all read out of the sfnt directory. Two faces
+// that agree on all five are the same face for our purposes. Never a pointer (a Font is a value)
+// and never a constant (a constant moves when coverage changes, and then the cache is silently
+// wrong again).
+// One entry per distinct face, compared field by field: no packing, so nothing can overflow and
+// two different faces cannot be made to look alike by an arithmetic accident.
+var face_glyphs: Vec<int64> = Vec::new();
+var face_hm: Vec<int64> = Vec::new();
+var face_upe: Vec<int64> = Vec::new();
+var face_cmap4: Vec<int64> = Vec::new();
+var face_cmap12: Vec<int64> = Vec::new();
+
+fn face_id(f: &ttf::Font) -> int64 {
+  var i: uint64 = 0;
+  while i < face_glyphs.len() {
+    if face_glyphs[i] == f.num_glyphs && face_hm[i] == f.num_hm && face_upe[i] == f.upe && face_cmap4[i] == f.cmap4 && face_cmap12[i] == f.cmap12 {
+      return (i as int64) + 1;
+    }
+    i += 1;
+  }
+  face_glyphs.push(f.num_glyphs);
+  face_hm.push(f.num_hm);
+  face_upe.push(f.upe);
+  face_cmap4.push(f.cmap4);
+  face_cmap12.push(f.cmap12);
+  return face_glyphs.len() as int64;
+}
+
+// The key a draw of `gid` from `f` at this size and phase would look up. Exposed so a test can
+// assert the property the cache depends on without a framebuffer.
+pub fn mask_key_of(f: &ttf::Font, gid: int64, px: int64, phx: int64, phy: int64) -> int64 {
+  return mask_key(face_id(f), gid, px, phx, phy);
+}
+
+fn mask_key(face: int64, gid: int64, px: int64, phx: int64, phy: int64) -> int64 {
+  // The face goes in ABOVE every field the key already had, at 2^44, so that the bucket a key
+  // lands in - (key / 4096) % 4096, which is already blind to the glyph id - does not move. Every
+  // existing hit keeps its bucket and its slot; the only keys that change are the wrong ones, where
+  // a gid from one face was reaching another face's mask. 2^44 is above the largest old key (a gid
+  // of 65536 at px 8191 is under 2^43) and leaves room for a million faces.
+  return face * 17592186044416 + (((gid * 4096 + px) * 256 + phx) * 256 + phy);
 }
 
 fn mask_insert(m: Mask) {
@@ -228,7 +271,7 @@ fn draw_gid_at(c: &mut gfx::Canvas, f: &ttf::Font, gid: int64, x_fp: int64, y_ba
   if opaque {
     let phx = pmod(x_fp, 256);
     let phy = pmod(y_base_fp, 256);
-    let key = mask_key(gid, px, phx, phy);
+    let key = mask_key(face_id(f), gid, px, phx, phy);
     mask_lookups = mask_lookups + 1;
     let hit = mask_find(key);
     if hit >= 0 {
@@ -257,7 +300,7 @@ fn draw_gid_at(c: &mut gfx::Canvas, f: &ttf::Font, gid: int64, x_fp: int64, y_ba
   if opaque && mask_cells < mask_cap_cells {
     let phx = pmod(x_fp, 256);
     let phy = pmod(y_base_fp, 256);
-    let key = mask_key(gid, px, phx, phy);
+    let key = mask_key(face_id(f), gid, px, phx, phy);
     let m = mask_bake(f, gid, px, phx, phy, key, &p);
     mask_bakes = mask_bakes + 1;
     mask_insert(m);
