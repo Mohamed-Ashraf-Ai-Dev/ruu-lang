@@ -11,10 +11,25 @@
 //      reads the files, so a caller added later is caught the day it lands).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, readdirSync, readFileSync, statSync, copyFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readdirSync, readFileSync, statSync, copyFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+
+// The wasm and llvm legs need the zig toolchain. Without it the build refuses with
+// "backend 'wasm' is not available here: zig cc not found", which reads like a bidi or shaping
+// failure to anyone who does not already know to look for the toolchain. Say what is missing, once,
+// before any assertion runs - the same shape tests/arabic_hb.test.js uses for the same reason.
+function zigAvailable() {
+  if (process.env.RUU_ZIG && existsSync(process.env.RUU_ZIG)) return true;
+  const p = spawnSync('sh', ['-c', 'command -v zig'], { encoding: 'utf8' });
+  return p.status === 0 && p.stdout.trim() !== '';
+}
+if (!zigAvailable()) {
+  throw new Error('tests/shape_split.test.js needs the zig toolchain for its wasm and llvm legs: '
+    + 'set RUU_ZIG to a zig binary, or put zig on the PATH (docs/BACKENDS.md). Nothing was judged - '
+    + 'this is a missing toolchain, not a bidi or shaping failure.');
+}
 
 const root = new URL('..', import.meta.url).pathname;
 const ruu = (...a) => spawnSync(process.execPath, [join(root, 'bin/ruu.js'), ...a], { encoding: 'utf8', timeout: 100000 });
