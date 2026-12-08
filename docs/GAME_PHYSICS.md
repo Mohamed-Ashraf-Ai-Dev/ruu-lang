@@ -135,6 +135,14 @@ was found by the demo on its first headless run, because the demo put a sensor i
 fixture had one - a sensor is visible to every query by design, so a controller must use
 `cast_circle_solid` and `move_circle_solid` to walk through it.
 
+A second instance, and the reason to say it twice: the demo added gravity twice, once inside its step
+function and once in each caller, so every jump rose 44 units where 96 was launched and was airborne
+for 21 frames where a full jump takes 44. The fixture could not see it - its controller calls the same
+step function and never adds gravity outside it - and the browser test could not either, because it
+only needs the character to clear 35 units. The scripted run's numbers found it: a per-frame print of
+`y`, `vy` and the contact normal showed the velocity reaching zero in 11 frames instead of 22, which no
+amount of reading the controller would have shown.
+
 A slope limit is one number read off the grounded cast's normal: standable if `ny <= -0.75`, about
 41 degrees. On a 20-degree ramp (`ny` -0.9394) the character walks up, climbing 2.56 units over 180
 frames at 3 units/s. On a 57-degree one (`ny` -0.5403) it slides 55.79 units downhill in 18 frames.
