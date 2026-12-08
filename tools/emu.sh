@@ -495,6 +495,58 @@ fontprobe_stage() {
 
 fontprobe_stage
 
+# SHAPED ARABIC ON THE DEVICE, THROUGH THE ORDINARY TEXT CALL. The shaped path has been proven on a
+# host and in pixels on the kit's own surface; nothing has proven it reaches a screen on a device
+# through the call an app actually makes. examples/android-arabic draws one word with gfxtext::text
+# (the same call an app that never loads a font makes) and prints eleven lines, frozen in its source
+# as a contract: the shaped and bitmap canvas checksums, whether they differ, the shaped checksum
+# again on a fresh canvas, whether gfxtext::text equals shapedraw::draw_rtl at the same box and
+# anchor, and the per-draw cost of each path as batch averages.
+#
+# This pass asserts the four things that would otherwise only be printed: both checksums are there,
+# they differ (or nothing was shaped and the run means nothing), the shaped checksum is stable across
+# two draws, and the dispatch is the shaper's own call. The timings are copied into the log rather
+# than asserted - they are a measurement, and a measurement is not a pass condition.
+arabic_stage() {
+  local pkg=dev.ruu.arabic apk log bad=0
+  apk=$(apk_or_fail arabic "$pkg") || { FAILED=1; return 1; }
+  install_strict "$apk" "$pkg" || { FAILED=1; return 1; }
+  launch "$pkg"
+  if ! wait_for_log "$pkg" "checksum_stable" 180; then
+    dump_state "$pkg" arabic-fail
+    FAILED=1
+    return 1
+  fi
+  log=$(wrapper_log "$pkg")
+  printf '%s\n' "$log" > "$SHOTS/arabic.log"
+  if ! printf '%s\n' "$log" | grep -qE '^shaped_checksum [0-9]+'; then
+    echo "::error::arabic: the app never printed shaped_checksum - nothing was shaped" | tee -a "$SHOTS/taps.txt"; bad=1
+  fi
+  if ! printf '%s\n' "$log" | grep -qE '^bitmap_checksum [0-9]+'; then
+    echo "::error::arabic: the app never printed bitmap_checksum - the comparison has no other side" | tee -a "$SHOTS/taps.txt"; bad=1
+  fi
+  if ! printf '%s\n' "$log" | grep -qx 'checksums_differ true'; then
+    echo "::error::arabic: the shaped canvas is the bitmap canvas, so the shaped path did not run" | tee -a "$SHOTS/taps.txt"; bad=1
+  fi
+  if ! printf '%s\n' "$log" | grep -qx 'checksum_stable true'; then
+    echo "::error::arabic: the shaped checksum moved between two draws of the same word" | tee -a "$SHOTS/taps.txt"; bad=1
+  fi
+  if ! printf '%s\n' "$log" | grep -qx 'dispatch_equals_draw_rtl true'; then
+    echo "::error::arabic: gfxtext::text is not shapedraw::draw_rtl at the same box, anchor and px" | tee -a "$SHOTS/taps.txt"; bad=1
+  fi
+  # The number the atlas decision rests on, in the log where it can be read later. Batch averages:
+  # the only clock is milliseconds, so one draw is below its resolution.
+  printf '%s\n' "$log" | grep -E '^(clock ms granularity|shaped_hms|bitmap_hms|ratio_median|loaded )' | tee -a "$SHOTS/taps.txt"
+  if [ "$bad" -ne 0 ]; then
+    dump_state "$pkg" arabic-fail
+    FAILED=1
+    return 1
+  fi
+  return 0
+}
+
+arabic_stage || true
+
 # THE MENU, ON THE DEVICE. Autorun skips the report gate on purpose, so nothing above proves the
 # three buttons are on screen: the layout once put "Run the program" at bounds [0,0][0,0] - present
 # in the tree, laid out outside the window - and a source review cannot see that. This pass takes
