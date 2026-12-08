@@ -468,5 +468,82 @@ fn main() {
   if !(physics::pair_count(&wco) == 1 && tb.len() == 1 && tb[0] == cfloor &&
       tf.len() == 1 && tf[0] == cbox && tz.len() == 0 && near(tn, -1.0, 1.0e-9)) { fails += 1; }
 
+  // (p) A crate riding a lift at 0.5 units per frame - 30 units/s. A kinematic box 40 x 10 at the
+  // origin has its top face at y -5 and a 6 x 6 crate at (0, -8) rests on it; 300 steps put the crate
+  // to sleep. The lift then rises 60 frames and the crate must still be on it: centre at -38.0, gap
+  // 0.0, and awake. Nothing in this case calls wake - the sweep in move_platform is what makes the
+  // flag follow the motion, and deleting the sweep makes the case fail on the gap and the flag both.
+  var wsw = physics::new(0.0, 300.0);
+  let swlift = physics::add_kinematic_box(&mut wsw, 0.0, 0.0, 40.0, 10.0);
+  let swcrate = physics::add_box(&mut wsw, 0.0, -8.0, 6.0, 6.0, 1.0);
+  var sws: int64 = 0;
+  while sws < 300 { physics::step(&mut wsw, 1.0 / 60.0); sws += 1; }
+  let sw_slept = physics::is_sleeping(&wsw, swcrate);
+  var swf: int64 = 0;
+  while swf < 60 {
+    physics::move_platform(&mut wsw, swlift, 0.0, -0.5);
+    physics::step(&mut wsw, 1.0 / 60.0);
+    swf += 1;
+  }
+  let sw_cy = physics::y(&wsw, swcrate);
+  let sw_gap = (sw_cy + 3.0) - (physics::y(&wsw, swlift) - 5.0);
+  let sw_awake = !physics::is_sleeping(&wsw, swcrate);
+  print((if swlift >= 0 && swcrate >= 0 && sw_slept && near(sw_cy, -38.0, 1.0e-3) &&
+      near(sw_gap, 0.0, 1.0e-3) && sw_awake && physics::pair_count(&wsw) > 0 { "PASS " } else { "FAIL " }) +
+    "a crate rides a lift at 30 units/s slept " + yn(sw_slept) + " crate y " + to_string(sw_cy) +
+    " gap " + to_string(sw_gap) + " awake " + yn(sw_awake));
+  if !(swlift >= 0 && swcrate >= 0 && sw_slept && near(sw_cy, -38.0, 1.0e-3) &&
+      near(sw_gap, 0.0, 1.0e-3) && sw_awake && physics::pair_count(&wsw) > 0) { fails += 1; }
+
+  // (q) The same lift at 1 unit per frame - 60 units/s, the speed at which the old teleport left the
+  // crate behind asleep and the wake alone lost it 113.85 units below the platform. The sweep carries
+  // it at any speed because it displaces the crate by the overlap instead of letting penetration
+  // correction pick a face: centre -68.0, gap 0.0, awake.
+  var wf = physics::new(0.0, 300.0);
+  let flift = physics::add_kinematic_box(&mut wf, 0.0, 0.0, 40.0, 10.0);
+  let fcrate = physics::add_box(&mut wf, 0.0, -8.0, 6.0, 6.0, 1.0);
+  var fs: int64 = 0;
+  while fs < 300 { physics::step(&mut wf, 1.0 / 60.0); fs += 1; }
+  var ff: int64 = 0;
+  while ff < 60 {
+    physics::move_platform(&mut wf, flift, 0.0, -1.0);
+    physics::step(&mut wf, 1.0 / 60.0);
+    ff += 1;
+  }
+  let fcy = physics::y(&wf, fcrate);
+  let fgap = (fcy + 3.0) - (physics::y(&wf, flift) - 5.0);
+  let fawake = !physics::is_sleeping(&wf, fcrate);
+  print((if flift >= 0 && fcrate >= 0 && near(fcy, -68.0, 1.0e-3) && near(fgap, 0.0, 1.0e-3) &&
+      fawake && physics::pair_count(&wf) > 0 { "PASS " } else { "FAIL " }) +
+    "a crate rides a lift at 60 units/s crate y " + to_string(fcy) + " gap " + to_string(fgap) +
+    " awake " + yn(fawake));
+  if !(flift >= 0 && fcrate >= 0 && near(fcy, -68.0, 1.0e-3) && near(fgap, 0.0, 1.0e-3) &&
+      fawake && physics::pair_count(&wf) > 0) { fails += 1; }
+
+  // (r) The control for both: a crate standing on the floor 50 units to the right of a lift that rises
+  // the same 60 frames. The sweep moves what was resting on the face it moves into and nothing else,
+  // so this crate must not move at all and must stay asleep - a sweep that woke or nudged the world
+  // would pass (p) and (q) and fail here.
+  var wctl = physics::new(0.0, 300.0);
+  physics::add_static_box(&mut wctl, 30.0, 10.0, 60.0, 20.0);
+  let ctl_lift = physics::add_kinematic_box(&mut wctl, -40.0, 0.0, 40.0, 10.0);
+  let ctl_crate = physics::add_box(&mut wctl, 30.0, -3.0, 6.0, 6.0, 1.0);
+  var cts: int64 = 0;
+  while cts < 300 { physics::step(&mut wctl, 1.0 / 60.0); cts += 1; }
+  let c_before = physics::y(&wctl, ctl_crate);
+  var ctf: int64 = 0;
+  while ctf < 60 {
+    physics::move_platform(&mut wctl, ctl_lift, 0.0, -1.0);
+    physics::step(&mut wctl, 1.0 / 60.0);
+    ctf += 1;
+  }
+  let c_after = physics::y(&wctl, ctl_crate);
+  print((if ctl_lift >= 0 && ctl_crate >= 0 && near(c_after, c_before, 1.0e-6) &&
+      physics::is_sleeping(&wctl, ctl_crate) { "PASS " } else { "FAIL " }) +
+    "a crate beside a rising lift stays put before y " + to_string(c_before) + " after y " + to_string(c_after) +
+    " asleep " + yn(physics::is_sleeping(&wctl, ctl_crate)) + " lift y " + to_string(physics::y(&wctl, ctl_lift)));
+  if !(ctl_lift >= 0 && ctl_crate >= 0 && near(c_after, c_before, 1.0e-6) &&
+      physics::is_sleeping(&wctl, ctl_crate)) { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }

@@ -530,9 +530,74 @@ pub fn ground_body(w: &World, cx: float64, cy: float64, r: float64, reach: float
 // Shift a static or kinematic body by a delta: a moving platform. The module moves the platform and
 // keeps its cached box in step; carrying the character is the caller adding the same delta to whatever
 // ground_body named, which is the one line a game would otherwise write twice with different signs.
+fn push_along(w: &mut World, i: int64, px: float64, py: float64) {
+  if !valid(w, i) { return; }
+  let nx = w.bodies[i as uint64].x + px;
+  let ny = w.bodies[i as uint64].y + py;
+  set_position(w, i, nx, ny);
+}
+
+// Shift a static or kinematic body by a delta, and carry or push whatever was against the face it
+// moves into. A teleport plus penetration correction has no direction, and that produced two
+// failures: a body resting on the platform has gone to sleep and is not integrated, so it is left
+// behind (measured on js: a crate at y -18.49 while the lift's top face reached -65, asleep, no
+// contact pair), and at speed the penetration correction pushes the body out of whichever face is
+// nearer, so the same crate ended 113.85 units below the platform. A sweep has a direction by
+// construction: anything resting on the face the platform moves into, within half a unit of it
+// before the move, is displaced by exactly the amount it was overlapped, and woken, so the reported
+// state follows from the motion instead of from a separate call.
+//
+// The axis of motion is the larger of |dx| and |dy|; a diagonal move carries along that axis only.
+// A body squeezed between the platform and another body is displaced into it and left to the solver.
 pub fn move_platform(w: &mut World, id: int64, dx: float64, dy: float64) -> bool {
   if !valid(w, id) || !fin(dx) || !fin(dy) { return false; }
-  return set_position(w, id, w.bodies[id as uint64].x + dx, w.bodies[id as uint64].y + dy);
+  let ominx = w.bodies[id as uint64].min_x;
+  let ominy = w.bodies[id as uint64].min_y;
+  let omaxx = w.bodies[id as uint64].max_x;
+  let omaxy = w.bodies[id as uint64].max_y;
+  if !set_position(w, id, w.bodies[id as uint64].x + dx, w.bodies[id as uint64].y + dy) { return false; }
+  let nminx = w.bodies[id as uint64].min_x;
+  let nminy = w.bodies[id as uint64].min_y;
+  let nmaxx = w.bodies[id as uint64].max_x;
+  let nmaxy = w.bodies[id as uint64].max_y;
+  let vertical = glmath::abs(dy) >= glmath::abs(dx);
+  var i: int64 = 0;
+  let nb = w.bodies.len() as int64;
+  while i < nb {
+    if i != id && w.bodies[i as uint64].alive && w.bodies[i as uint64].inv_mass > 0.0 {
+      let bminx = w.bodies[i as uint64].min_x;
+      let bminy = w.bodies[i as uint64].min_y;
+      let bmaxx = w.bodies[i as uint64].max_x;
+      let bmaxy = w.bodies[i as uint64].max_y;
+      if bmaxx >= ominx && bminx <= omaxx && bmaxy >= ominy && bminy <= omaxy {
+        var px: float64 = 0.0;
+        var py: float64 = 0.0;
+        if vertical && dy < 0.0 && bmaxy >= ominy - 0.5 && bmaxy <= ominy + 0.5 {
+          let over = bmaxy - nminy;
+          if over > 0.0 { py = -over; }
+        }
+        if vertical && dy > 0.0 && bminy >= omaxy - 0.5 && bminy <= omaxy + 0.5 {
+          let over = nmaxy - bminy;
+          if over > 0.0 { py = over; }
+        }
+        if !vertical && dx < 0.0 && bmaxx >= ominx - 0.5 && bmaxx <= ominx + 0.5 {
+          let over = bmaxx - nminx;
+          if over > 0.0 { px = -over; }
+        }
+        if !vertical && dx > 0.0 && bminx >= omaxx - 0.5 && bminx <= omaxx + 0.5 {
+          let over = nmaxx - bminx;
+          if over > 0.0 { px = over; }
+        }
+        if px != 0.0 || py != 0.0 { push_along(w, i, px, py); }
+        if w.bodies[i as uint64].sleeping &&
+           bmaxx >= nminx - 0.5 && bminx <= nmaxx + 0.5 && bmaxy >= nminy - 0.5 && bminy <= nmaxy + 0.5 {
+          wake(w, i);
+        }
+      }
+    }
+    i += 1;
+  }
+  return true;
 }
 
 pub fn set_one_way(w: &mut World, id: int64, on: bool) {
