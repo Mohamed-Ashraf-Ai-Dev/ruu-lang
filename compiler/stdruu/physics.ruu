@@ -78,6 +78,10 @@ pub struct Body {
   pub linear_damping: float64, pub angular_damping: float64,
   pub gravity_scale: float64,
   pub sleep_time: float64,
+  // The delta this body moved by in move_platform since the last step, which is what carries a
+  // character standing on it. Cleared at the start of every step so a stale delta can never be
+  // applied twice.
+  pub carry_x: float64, pub carry_y: float64,
   pub min_x: float64, pub min_y: float64, pub max_x: float64, pub max_y: float64,
 }
 
@@ -315,7 +319,7 @@ fn empty_body() -> Body {
     mass: 0.0, inv_mass: 0.0, inertia: 0.0, inv_inertia: 0.0,
     restitution: 0.0, friction: 0.4,
     linear_damping: 0.0, angular_damping: 0.0,
-    gravity_scale: 1.0, sleep_time: 0.0,
+    gravity_scale: 1.0, sleep_time: 0.0, carry_x: 0.0, carry_y: 0.0,
     min_x: 0.0, min_y: 0.0, max_x: 0.0, max_y: 0.0,
   };
 }
@@ -556,6 +560,8 @@ pub fn move_platform(w: &mut World, id: int64, dx: float64, dy: float64) -> bool
   let omaxx = w.bodies[id as uint64].max_x;
   let omaxy = w.bodies[id as uint64].max_y;
   if !set_position(w, id, w.bodies[id as uint64].x + dx, w.bodies[id as uint64].y + dy) { return false; }
+  w.bodies[id as uint64].carry_x = w.bodies[id as uint64].carry_x + dx;
+  w.bodies[id as uint64].carry_y = w.bodies[id as uint64].carry_y + dy;
   let nminx = w.bodies[id as uint64].min_x;
   let nminy = w.bodies[id as uint64].min_y;
   let nmaxx = w.bodies[id as uint64].max_x;
@@ -3929,4 +3935,87 @@ pub fn add_tiles(w: &mut World, cells: &Vec<int32>, cols: int64, tile: float64, 
     k += 1;
   }
   return out;
+}
+
+// ---- the character ----
+//
+// A character is not a rigid body: it is a disc moved by queries, which is what a step assist, a
+// one-way face and a drop-through key all need and what a solver contact cannot express. The state is
+// the character's own, and step_character owns every ordering rule a game otherwise writes and gets
+// wrong: gravity inside the step rather than before it, the drop key routed through the through
+// variants of the probe and the fall, the step assist on the walk, and the carry applied after the
+// platform has moved. A game passes what a frame has - horizontal input, dt, whether drop is held,
+// whether jump was pressed - and nothing else.
+pub struct Character {
+  pub x: float64,
+  pub y: float64,
+  pub vy: float64,
+  pub grounded: bool,
+  pub hits: int64,
+  // The body the character was standing on when it last stepped. It is what makes the carry
+  // possible: the platform records the delta it moves by, and the character standing on it picks
+  // that delta up at the start of its next step.
+  pub ground_id: int64,
+  // Tuning. radius and step_up are the two a game always changes; jump_speed and slope are here so a
+  // game does not keep them beside the controller, and they default to the values the platformer
+  // fixture and the demo are measured with.
+  pub radius: float64,
+  pub step_up: float64,
+  pub jump_speed: float64,
+  pub slope: float64,
+}
+
+// A character standing at (x, y) with radius r. y is the centre of the disc, the same convention as
+// add_circle and cast_circle_solid.
+pub fn character(x: float64, y: float64, r: float64) -> Character {
+  return Character { x: x, y: y, vy: 0.0, grounded: false, hits: 0, ground_id: -1, radius: r, step_up: 10.0, jump_speed: 420.0, slope: -0.75 };
+}
+
+// The body the character is standing on, or -1. The probe reach is the radius plus the slop a resting
+// solver contact leaves, so a character resting on a face still reports it.
+fn character_ground(w: &World, c: &Character, drop: bool) -> int64 {
+  let reach = c.radius + 0.15;
+  var h = no_ray();
+  if drop { h = cast_circle_through(w, c.x, c.y, c.radius, 0.0, reach) ?? no_ray(); }
+  else { h = cast_circle_solid(w, c.x, c.y, c.radius, 0.0, reach) ?? no_ray(); }
+  if h.fraction <= 1.0 && h.ny <= c.slope { return h.body; }
+  return -1;
+}
+
+// One frame of a character. vx is a velocity in units per second, dt the frame's time, drop whether
+// the drop key is held, jump whether it was pressed this frame. Gravity comes from the world.
+pub fn step_character(w: &mut World, c: &mut Character, vx: float64, dt: float64, drop: bool, jump: bool) {
+  if !fin(dt) || !(dt > 0.0) || dt > 1.0 { return; }
+  // The carry comes first, before the probe: the platform the character stood on last frame recorded
+  // the delta it moved by, and the character moves by exactly that. Doing it after the probe cannot
+  // work - a platform that has risen into the character is a cast that starts inside a shape and finds
+  // nothing, so the character would fall through the platform that was carrying it.
+  if c.ground_id >= 0 && valid(w, c.ground_id) {
+    let cdx = w.bodies[c.ground_id as uint64].carry_x;
+    let cdy = w.bodies[c.ground_id as uint64].carry_y;
+    c.x = c.x + cdx;
+    c.y = c.y + cdy;
+    // Consumed: a delta is applied once, so a platform that stops moving stops carrying.
+    w.bodies[c.ground_id as uint64].carry_x = 0.0;
+    w.bodies[c.ground_id as uint64].carry_y = 0.0;
+  }
+  let g0 = character_ground(w, c, drop);
+  c.grounded = g0 >= 0;
+  if jump && c.grounded { c.vy = -c.jump_speed; }
+  if c.grounded && c.vy >= 0.0 {
+    c.vy = 0.0;
+  } else {
+    c.vy = c.vy + w.gy * dt;
+    var fall = move_circle_solid(w, c.x, c.y, c.radius, 0.0, c.vy * dt, 2);
+    if drop { fall = move_circle_through(w, c.x, c.y, c.radius, 0.0, c.vy * dt, 2); }
+    c.x = fall.x;
+    c.y = fall.y;
+    if fall.hits > 0 && (fall.ny <= c.slope || (c.vy < 0.0 && fall.ny > 0.0)) { c.vy = 0.0; }
+  }
+  let walk = move_circle_step(w, c.x, c.y, c.radius, vx * dt, 0.0, 2, c.step_up);
+  c.x = walk.x;
+  c.y = walk.y;
+  c.hits = walk.hits;
+  c.ground_id = character_ground(w, c, drop);
+  c.grounded = c.ground_id >= 0;
 }
