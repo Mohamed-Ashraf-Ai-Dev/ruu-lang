@@ -328,6 +328,15 @@ open and the floor's mask refusing the crate it falls to the same y - the recipr
 a one-sided test would miss. Giving the floor its mask back 20 steps in lands the crate at the control's
 y.
 
+What it costs, on the js backend, is below the noise of the measurement: the same forty-box heap for
+160 steps takes 5.581 s with the pair test present and 5.608 s with it deleted, medians of three
+alternating runs, a run-to-run spread of 1.5 per cent - so two integer ANDs per candidate pair cannot
+be resolved here and are under that. What it buys is resolvable: the arm where each body only touches
+its own layer ends with 24 pairs against 40, and a different final layout. In the three-arm file the
+same 480 steps take 13.775 s with the filter against 14.192 s without, but that comparison also hands
+the unfiltered build more work in the third arm, so the pair count is the clean number and the wall
+clock there is not.
+
 A body left on layer 0 is on no layer: nothing collides with it and no query finds it. Layers are bits
 in a signed 64-bit integer, so 1 through 62 are usable and -1 means every bit.
 
