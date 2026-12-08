@@ -585,9 +585,18 @@ export class Ownership {
         if (copySrc && (copySrc.segments ?? []).length === 1) {
           const src = this.locals.get(copySrc.segments[0]);
           const inner = src && src.isRef ? this.state.refs.get(src) : null;
-          if (inner) {
-            this.state.refs.set(binding, new Set([...(this.state.refs.get(binding) ?? []), ...inner]));
-            for (const o of inner) if (o.place) this.state.borrows.push({ place: o.place, mut: false, owner: s.name, ownerBinding: binding });
+          if (inner) this.state.refs.set(binding, new Set([...(this.state.refs.get(binding) ?? []), ...inner]));
+        }
+        // A read that carries a reference into a new binding keeps the borrow alive until the new
+        // binding's last use, the same way a copied reference does. `let r = o?.r` on an optional
+        // holding a struct with a reference field was the hole: the read carried the origin (see the
+        // OptionalField case) but nothing owned the borrow, so `&mut w` went through while `r` still
+        // pointed into w. Borrows the initialiser creates itself (`&w`, a call's result) are owned by
+        // ownBorrows below and are not pushed twice here.
+        const createsOwnBorrow = ['Borrow', 'Call', 'Try', 'Await'].includes(s.init?.type);
+        if (carriesRef(t) && !createsOwnBorrow) {
+          for (const o of this.state.refs.get(binding) ?? []) {
+            if (o.place) this.state.borrows.push({ place: o.place, mut: false, owner: s.name, ownerBinding: binding });
           }
         }
         this.ownBorrows(s.name, this.storedOrigins(binding));
@@ -755,7 +764,7 @@ export class Ownership {
     if (e.type === 'Paren') return this.tupleParts(e.expr);
     if (e.type === 'Borrow') return this.tupleParts(e.operand);
     if (e.type === 'Unary' && e.op === '*') return this.tupleParts(e.operand);
-    if (e.type === 'Field') return this.tupleParts(e.object)?.[this.fieldIndex(e)]?.parts;
+    if (e.type === 'Field' || e.type === 'OptionalField') return this.tupleParts(e.object)?.[this.fieldIndex(e)]?.parts;
     if (e.type === 'Index') return this.indexPart(e)?.parts;
     return this.tupleValues.get(e);
   }
@@ -903,9 +912,10 @@ export class Ownership {
       //                 can never cross an await.
       //   Old         - old() is valid only inside an ensure clause (E0305) and stands for a value at
       //                 entry, so a borrow written there has no region after the clause.
-      //   OptionalField, OptRecv - a borrow is dropped at the optional coercion on the let, before
-      //                 the ?. is reached, which is the reference-copy item rather than a case here;
-      //                 when that item lands these two come back for their own controls.
+      //   OptionalField, OptRecv - load-bearing and proven: a `?.` read carries what the field
+      //                 carries, and the binding that receives it owns the borrow. Emptying this
+      //                 case lets `let r = o?.r` drop the borrow, and the optional read test in
+      //                 tests/ownership_origin_accounting.test.js goes red.
       // An assignment used as a value carries what was assigned to it.
       case 'Assign': origins = this.origins(e.value); this.tupleValues.set(e, this.tupleParts(e.value)); break;
       // A block used as a value carries what its tail carries.
@@ -925,8 +935,18 @@ export class Ownership {
       // The remaining kinds carry what their operand carries.
       case 'Await': origins = this.origins(e.operand); this.tupleValues.set(e, this.tupleParts(e.operand)); break;
       case 'Old': origins = this.origins(e.expr ?? e.operand); break;
-      case 'OptionalField': origins = this.origins(e.object); break;
-      case 'OptRecv': origins = this.origins(e.origin); break;
+      // A `?.` read is a field read on the value inside the optional, so it carries what that
+      // field carries. `let o: ?H = H { r: &w }; let r = o?.r;` used to lose the borrow here and
+      // let a `&mut w` through while `r` still pointed into w (tests/ownership_origin_accounting
+      // .test.js pins both directions). The object's own origins stay in the set: reading a field
+      // through a reference borrows the referent as well as the field.
+      case 'OptionalField': {
+        const part = this.tupleParts(e.object)?.[this.fieldIndex(e)];
+        origins = new Set([...this.origins(e.object), ...(part?.origins ?? [])]);
+        this.tupleValues.set(e, part?.parts);
+        break;
+      }
+      case 'OptRecv': origins = this.origins(e.origin); this.tupleValues.set(e, this.tupleParts(e.origin)); break;
       case 'Call': {
         const path = e.callee.resolvedSegs ?? e.callee.segments;
         const payload = path && this.enumPayload(e.ty, path.at(-1));
