@@ -6,7 +6,7 @@
 // diagonal run into a corner slides along both faces and prints where it ends up.
 // Measured on the release tree (v1.0.1, a3e278b): 8 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
 // interpreter, js, llvm and wasm. On the physics lane (a3e278b plus the raycast, character, filter,
-// contact-event, query, compound-body, save and trigger work): 59 PASS, 0 FAIL, FAILS 0 on the interpreter, of which
+// contact-event, query, compound-body, save, trigger and joint work): 60 PASS, 0 FAIL, FAILS 0 on the interpreter, of which
 // 52 at b60c523, the three compound-body cases at dc3e419, the swept-part case at 99958c4 and the save
 // case at 5ed23dd. The header moves with the case
 // count, not with the tolerances: every number a case asserts is re-measured when a commit moves it.
@@ -2010,6 +2010,63 @@ fn main() {
     to_string(tg_out) + " as body " + to_string(tg_out_id) + "; the control, the same player refused by the " +
     "trigger's mask, produced " + to_string(tg_n2) + " events");
   if !ba_ok { fails += 1; }
+
+
+  // (bb) A breakable joint. A 5 kg box hangs from a distance joint under gravity 9.81 with a 1/60 step,
+  // so the impulse it must carry every step is m * g * dt = 0.8175 exactly. A threshold above it holds
+  // the box; a threshold below it breaks the joint on the next step, and the box falls.
+  var wbj = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbj, 1.0 / 60.0);
+  let bjanchor = physics::add_static_box(&mut wbj, 0.0, 0.0, 0.2, 0.2);
+  let bjload = physics::add_box(&mut wbj, 0.0, 4.0, 1.0, 1.0, 5.0);
+  let bj = physics::add_distance_joint(&mut wbj, bjanchor, bjload, 0.0, 0.0, 0.0, 4.0, 4.0);
+  var bjk: int64 = 0;
+  while bjk < 30 { physics::step(&mut wbj, 1.0 / 60.0); bjk += 1; }
+  let bj_imp = physics::joint_impulse(&wbj, bj);
+  // Above the load: the joint holds, and the box stays where the joint puts it.
+  physics::set_joint_break(&mut wbj, bj, 1.0);
+  bjk = 0;
+  var bj_broke_hi: int64 = 0;
+  while bjk < 60 {
+    physics::step(&mut wbj, 1.0 / 60.0);
+    bj_broke_hi += physics::broke_count(&wbj);
+    bjk += 1;
+  }
+  let bj_held = physics::is_joint_alive(&wbj, bj);
+  let bj_y_held = physics::y(&wbj, bjload);
+  // Below the load: the joint gives way on the very next step and the box falls.
+  var wbj2 = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbj2, 1.0 / 60.0);
+  let bja2 = physics::add_static_box(&mut wbj2, 0.0, 0.0, 0.2, 0.2);
+  // A second, lighter joint added first, so the break has to name the right joint and leave this one holding.
+  let bja3 = physics::add_static_box(&mut wbj2, 3.0, 0.0, 0.2, 0.2);
+  let bjctl = physics::add_box(&mut wbj2, 3.0, 4.0, 0.5, 0.5, 1.0);
+  let bj0 = physics::add_distance_joint(&mut wbj2, bja3, bjctl, 3.0, 0.0, 3.0, 4.0, 4.0);
+  let bjl2 = physics::add_box(&mut wbj2, 0.0, 4.0, 1.0, 1.0, 5.0);
+  let bj2 = physics::add_distance_joint(&mut wbj2, bja2, bjl2, 0.0, 0.0, 0.0, 4.0, 4.0);
+  bjk = 0;
+  while bjk < 30 { physics::step(&mut wbj2, 1.0 / 60.0); bjk += 1; }
+  physics::set_joint_break(&mut wbj2, bj2, 0.4);
+  physics::step(&mut wbj2, 1.0 / 60.0);
+  let bj_n = physics::broke_count(&wbj2);
+  let bj_id = physics::broke_at(&wbj2, 0);
+  let bj_dead = !physics::is_joint_alive(&wbj2, bj2);
+  let bj_ctl_alive = physics::is_joint_alive(&wbj2, bj0);
+  bjk = 1;
+  while bjk < 60 { physics::step(&mut wbj2, 1.0 / 60.0); bjk += 1; }
+  let bj_y_fell = physics::y(&wbj2, bjl2);
+  let bj_y_ctl = physics::y(&wbj2, bjctl);
+  let bb_ok = near(bj_imp, 0.8175, 1.0e-9) && bj_broke_hi == 0 && bj_held && near(bj_y_held, 4.0, 1.0e-2) &&
+    bj_n == 1 && bj_id == bj2 && bj2 == 1 && bj_dead && bj_ctl_alive && bj_y_fell < 1.0 &&
+    near(bj_y_ctl, 4.0, 1.0e-2);
+  print((if bb_ok { "PASS " } else { "FAIL " }) +
+    "a breakable joint carries m*g*dt: the hanging 5 kg box loads it at " + to_string(bj_imp) +
+    " (5 * 9.81 / 60 = 0.8175), a threshold of 1.0 holds it for sixty steps at y " + to_string(bj_y_held) +
+    " with " + to_string(bj_broke_hi) + " breaks, and a threshold of 0.4 breaks it on the next step: " +
+    to_string(bj_n) + " break naming joint " + to_string(bj_id) + ", alive " + yn(!bj_dead) + ", and the box " +
+    "is at y " + to_string(bj_y_fell) + " sixty steps later while the unbroken joint next to it still holds its box at y " +
+    to_string(bj_y_ctl));
+  if !bb_ok { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }

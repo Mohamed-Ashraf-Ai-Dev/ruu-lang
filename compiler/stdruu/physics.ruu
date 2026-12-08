@@ -35,6 +35,15 @@
 // shape, so a game that needs the mass to follow its outline passes the outline to `add_polygon` and
 // uses parts for surfaces that are not part of the body's weight.
 //
+// A joint can be given a break threshold, and the threshold is an impulse rather than a force because
+// that is the number the solver actually accumulates. `joint_impulse` reports what the joint carried on
+// the last step so a game can measure the load before it picks a break point, which is the difference
+// between a break point and a guess. Measured in tests/game/physics_platform.ruu (bb): a 5 kg box hanging
+// from a distance joint under gravity 9.81 with a 1/60 step carries 0.8175, which is m * g * dt to the
+// last digit; a threshold of 1.0 holds it for sixty steps and a threshold of 0.4 breaks it on the next
+// step, in that step and not one later, because the joint stops being a constraint before the position
+// pass runs. `broke_count` and `broke_at` name the joints that gave way during the last step.
+//
 // A trigger is a sensor that reports who crossed it, with identity: `set_trigger` makes a body a trigger
 // and a sensor in one call, and `trigger_entered`, `trigger_exited` and `trigger_inside` answer for it
 // each step. Inside means the two shapes actually overlap, asked of the same narrowphase the solver uses,
@@ -228,6 +237,9 @@ pub struct Joint {
   pub p3x: float64, pub p3y: float64, pub p3a: float64,  // weld impulse
   pub lim: float64,           // limit impulse
   pub mot: float64,           // motor impulse
+  // The impulse at which this joint gives way. 0 means it never breaks, which is what every joint
+  // did before this existed.
+  pub max_impulse: float64,
 }
 
 pub struct World {
@@ -265,6 +277,9 @@ pub struct World {
   // bullet hit which enemy" reads two ids instead of scanning the pair list and diffing it against
   // last frame. Cleared at the start of every rebuild, so they always describe the last step.
   pub began: Vec<int64>, pub ended: Vec<int64>,
+  // The joints that broke during the last step, in joint id order. Cleared at the start of every step
+  // like the touch events, so it always describes the step just taken.
+  pub broke: Vec<int64>,
   pub awake_count: int64, pub sleep_count: int64,
 }
 
@@ -440,7 +455,7 @@ fn empty_joint() -> Joint {
     rest: 0.0, ref_angle: 0.0, lower: 0.0, upper: 0.0,
     use_limit: false, motor_speed: 0.0, max_motor_impulse: 0.0, use_motor: false,
     p: 0.0, p2x: 0.0, p2y: 0.0, p2a: 0.0,
-    p3x: 0.0, p3y: 0.0, p3a: 0.0, lim: 0.0, mot: 0.0,
+    p3x: 0.0, p3y: 0.0, p3a: 0.0, lim: 0.0, mot: 0.0, max_impulse: 0.0,
   };
 }
 
@@ -468,7 +483,7 @@ pub fn new(gx: float64, gy: float64) -> World {
     fixed_dt: 1.0 / 60.0, accum: 0.0, max_steps: 8, capped: 0, sub: 1,
     sleep_enabled: true, sleep_lin: 0.05, sleep_ang: 0.05, sleep_after: 0.5,
     steps: 0, bp_pairs: 0, n_contacts: 0, n_spec: 0,
-    begin_events: 0, end_events: 0, began: Vec::new(), ended: Vec::new(), awake_count: 0, sleep_count: 0,
+    begin_events: 0, end_events: 0, began: Vec::new(), ended: Vec::new(), broke: Vec::new(), awake_count: 0, sleep_count: 0,
   };
 }
 
@@ -2662,8 +2677,60 @@ fn update_triggers(w: &mut World) {
   }
 }
 
+// ---- breakable joints ----
+// What a joint carried this step, in impulse units, and the threshold at which it gives way. A game
+// reads the number first with `joint_impulse` and then sets a threshold it has measured, which is the
+// only way a break point is not a guess.
+
+pub fn joint_impulse(w: &World, id: int64) -> float64 {
+  if id < 0 || id >= w.joints.len() as int64 { return 0.0; }
+  let j = w.joints[id as uint64];
+  if j.kind == 1 { return glmath::abs(j.p); }
+  if j.kind == 4 { return fmath::sqrt(j.p3x * j.p3x + j.p3y * j.p3y); }
+  return fmath::sqrt(j.p2x * j.p2x + j.p2y * j.p2y);
+}
+
+pub fn set_joint_break(w: &mut World, id: int64, max_impulse: float64) -> bool {
+  if id < 0 || id >= w.joints.len() as int64 { return false; }
+  if !fin(max_impulse) || max_impulse < 0.0 { return false; }
+  w.joints[id as uint64].max_impulse = max_impulse;
+  return true;
+}
+
+// How many joints broke during the last step, and which ones.
+pub fn broke_count(w: &World) -> int64 { return w.broke.len() as int64; }
+
+pub fn broke_at(w: &World, i: int64) -> int64 {
+  if i < 0 || i >= w.broke.len() as int64 { return -1; }
+  return w.broke[i as uint64];
+}
+
+// A joint over its threshold stops being a constraint before the position pass runs, so the step that
+// breaks it is the step it stops holding: the bodies move apart in that same step rather than one later.
+fn break_joints(w: &mut World) {
+  var i: int64 = 0;
+  let nj = w.joints.len() as int64;
+  while i < nj {
+    let j = w.joints[i as uint64];
+    if j.alive && j.max_impulse > 0.0 {
+      let load = joint_impulse(w, i);
+      if load > j.max_impulse {
+        w.joints[i as uint64].alive = false;
+        w.broke.push(i);
+        // A joint that carries load for long enough to break is a joint whose bodies have settled, and a
+        // settled body is asleep. Breaking it without waking the bodies leaves the load hanging in the air
+        // exactly where the joint used to hold it: measured before this wake, the 5 kg box in (bb) stayed
+        // at y 4.0 for sixty steps after its joint broke. So a break wakes both ends.
+        wake(w, j.a);
+        wake(w, j.b);
+      }
+    }
+    i += 1;
+  }
+}
+
 fn step_once(w: &mut World, full: float64, h: float64, first: bool) {
-  if first { clear_trigger_events(w); }
+  if first { clear_trigger_events(w); w.broke = Vec::new(); }
   if first { integrate_forces(w, full); }
   let keys = collect_pairs(w, h);
   rebuild_pairs(w, keys, h);
@@ -2718,6 +2785,7 @@ fn step_once(w: &mut World, full: float64, h: float64, first: bool) {
     }
     w.isl_root = -1;
   }
+  break_joints(w);
   integrate_positions(w, h);
   var jt: int64 = 0;
   while jt < w.pos_iters {
@@ -5282,6 +5350,7 @@ fn enc_joint(out: &mut Vec<float64>, v: &Joint) {
   out.push(v.p3a);
   out.push(v.lim);
   out.push(v.mot);
+  out.push(v.max_impulse);
 }
 
 fn dec_joint(d: &Vec<float64>, at: int64) -> (Joint, int64) {
@@ -5340,6 +5409,8 @@ fn dec_joint(d: &Vec<float64>, at: int64) -> (Joint, int64) {
   r.lim = d[a as uint64];
   a += 1;
   r.mot = d[a as uint64];
+  a += 1;
+  r.max_impulse = d[a as uint64];
   a += 1;
   return (r, a);
 }
