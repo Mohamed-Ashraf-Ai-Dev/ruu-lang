@@ -77,9 +77,9 @@ fi
 "$ADB" shell pm grant "$PKG" android.permission.CAMERA >>"$LOG" 2>&1 || true
 
 # Per timing: iterations started, ones that finished open+close cleanly, ones the process died in.
-declare -A STARTED CLEAN DIED
-for t in immediate after-frame delay30 delay400; do STARTED[$t]=0; CLEAN[$t]=0; DIED[$t]=0; done
-TOTAL_STARTED=0; TOTAL_DIED=0; ROUNDS_RUN=0
+declare -A STARTED CLEAN DIED LOST
+for t in immediate after-frame delay30 delay400; do STARTED[$t]=0; CLEAN[$t]=0; DIED[$t]=0; LOST[$t]=0; done
+TOTAL_STARTED=0; TOTAL_DIED=0; TOTAL_LOST=0; ROUNDS_RUN=0
 # close answered "closed thread_alive": the readers were deliberately left open. COUNTED, NOT FAILED:
 # whether it is a red is decided by the first device run that shows it firing. A counted zero until then.
 declare -A ALIVE
@@ -140,9 +140,29 @@ while [ "$round" -le "$ROUNDS" ]; do
     fi
   fi
 
+  # Two witnesses for a close, because one of them can be missing through no fault of the app.
+  # The program's own counters come from the line it prints when its loop ends, and the loop only
+  # increments them after the call returned, so they cannot say "closed" about a close that hung.
+  prog_opened=""; prog_closed=""
+  if [ -n "$done_line" ]; then
+    prog_opened=$(printf '%s' "$done_line" | sed 's/.*opened=\([0-9]*\).*/\1/')
+    prog_closed=$(printf '%s' "$done_line" | sed 's/.*closed=\([0-9]*\).*/\1/')
+  fi
+  # The HAL writes this from a different process, so a close that happened leaves a trace even when
+  # logd drops the app's own line. A lost log line needs both witnesses; a close that never happened
+  # leaves neither, and that is the case this must not pass.
+  # The PID that runs the loop, not whichever I/ruu line comes first: the previous round's process
+  # is still in this logcat for its first second, and it never prints a camera-loop marker.
+  app_pid=$(grep -a -o 'I/ruu *( *[0-9][0-9]*): camera-loop: start' "$RLOG" 2>/dev/null | sed 's/[^0-9]//g' | head -1)
+  hal_disc=0
+  if [ -n "$app_pid" ]; then
+    hal_disc=$(grep -a -c "disconnect: Disconnected client for camera .* for PID $app_pid" "$RLOG" 2>/dev/null)
+  fi
+
   # One evidence line per iteration: from the program's own lines, with the iteration and timing.
   last_iter=""; last_timing=""
   final_iter=""
+  h_open=0; h_close=0; lost_here=0; missing_close=""
   for ((i = 0; i < ITERS; i++)); do
     grep -aq "camera-loop: start iter=$i timing=" "$RLOG" && final_iter=$i
   done
@@ -154,6 +174,7 @@ while [ "$round" -le "$ROUNDS" ]; do
     # An iteration that only printed its start line after the process had already died ran no call.
     if [ -n "$death_iter" ] && [ "$i" -gt "$death_iter" ]; then continue; fi
     STARTED[$t]=$((STARTED[$t] + 1)); TOTAL_STARTED=$((TOTAL_STARTED + 1))
+    [ "$(grep -a -c "camera-loop: open iter=$i timing=$t ok" "$RLOG")" -ge 1 ] && h_open=$((h_open + 1))
     open_ok=$(grep -a -c "camera-loop: open iter=$i timing=$t ok" "$RLOG")
     open_bad=$(grep -a "camera-loop: open iter=$i timing=$t FAIL" "$RLOG" | head -1 | sed 's/.*FAIL //')
     close_ok=$(grep -a -c "camera-loop: close iter=$i timing=$t ok" "$RLOG")
@@ -178,10 +199,37 @@ while [ "$round" -le "$ROUNDS" ]; do
       fail "round $round iter $i timing=$t: after-frame close, but $frame_bad"
     elif [ "$crashed" -eq 1 ] && [ "$i" = "$final_iter" ]; then
       : # the iteration the process died in is reported once, below
+    elif [ -n "$open_ok" ] && [ "$open_ok" -ge 1 ] && [ "$close_ok" -eq 0 ]; then
+      # The open answered and the close did not. Decided below, once, with both witnesses: a close
+      # that happened but lost its log line must not read as a red, and a close that never happened
+      # must not pass because the counters happened to say 60.
+      missing_close="$missing_close $i:$t"
     else
       fail "round $round iter $i timing=$t: started but no open or close answer, and the process did not die"
     fi
   done
+
+  h_close=0
+  for ((i = 0; i < ITERS; i++)); do
+    start=$(grep -a -o "camera-loop: start iter=$i timing=[a-z0-9-]*" "$RLOG" | head -1)
+    [ -z "$start" ] && continue
+    t=${start##*timing=}
+    if [ -n "$death_iter" ] && [ "$i" -gt "$death_iter" ]; then continue; fi
+    [ "$(grep -a -c "camera-loop: close iter=$i timing=$t ok" "$RLOG")" -ge 1 ] && h_close=$((h_close + 1))
+  done
+  for pair in $missing_close; do
+    i=${pair%%:*}; t=${pair##*:}
+    if [ -n "$prog_closed" ] && [ "$prog_closed" -eq "$ITERS" ] && [ "$hal_disc" -ge "$prog_closed" ]; then
+      CLEAN[$t]=$((CLEAN[$t] + 1)); LOST[$t]=$((LOST[$t] + 1))
+      lost_here=$((lost_here + 1)); TOTAL_LOST=$((TOTAL_LOST + 1))
+      pass "round $round iter $i timing=$t: the close line is missing from logcat, but the program counted $prog_closed of $ITERS closes and the HAL disconnected the client for PID $app_pid $hal_disc time(s) (logd lost the line)"
+    else
+      fail "round $round iter $i timing=$t: the open answered and the close did not, and neither witness agrees it happened (program counted closed=${prog_closed:-?} of $ITERS, HAL disconnects=$hal_disc for PID ${app_pid:-unknown})"
+    fi
+  done
+  if [ -n "$prog_closed" ] && [ $((h_close + lost_here)) -ne "$prog_closed" ]; then
+    fail "round $round: the program counted $prog_closed closes and the harness found $h_close close lines plus $lost_here with a HAL witness; the difference has no explanation in the log (logcat in $RLOG)"
+  fi
 
   if [ -z "$last_iter" ]; then
     fail "round $round: the program never printed its first iteration marker in ${waited}s, so the camera was never opened (logcat in $RLOG)"
@@ -192,12 +240,11 @@ while [ "$round" -le "$ROUNDS" ]; do
   elif [ -z "$done_line" ]; then
     fail "round $round: the program did not reach its end in ${ROUND_S}s and the process is alive, last iteration $last_iter timing=$last_timing (logcat in $RLOG)"
   else
-    opened=$(printf '%s' "$done_line" | sed 's/.*opened=\([0-9]*\).*/\1/')
-    closed=$(printf '%s' "$done_line" | sed 's/.*closed=\([0-9]*\).*/\1/')
+    opened=$prog_opened; closed=$prog_closed
     if [ "$opened" = "$ITERS" ] && [ "$closed" = "$ITERS" ]; then
-      pass "round $round: all $ITERS iterations opened and closed, process alive at the end"
+      pass "round $round: the program reports $opened opened and $closed closed; the harness found $h_open open and $h_close close lines, HAL disconnects $hal_disc, logd lost $lost_here line(s)"
     else
-      fail "round $round: the program finished but opened=$opened closed=$closed of $ITERS"
+      fail "round $round: the program reports opened=${opened:-?} closed=${closed:-?} of $ITERS; the harness found $h_open open and $h_close close lines, HAL disconnects $hal_disc"
     fi
   fi
   round=$((round + 1))
@@ -205,9 +252,9 @@ done
 
 if [ "$ROUNDS_RUN" -eq 0 ]; then fail "no round ran"; fi
 
-say "== camera-loop rate: rounds=$ROUNDS_RUN iterations_started=$TOTAL_STARTED process_deaths=$TOTAL_DIED close_thread_alive=$TOTAL_ALIVE"
+say "== camera-loop rate: rounds=$ROUNDS_RUN iterations_started=$TOTAL_STARTED process_deaths=$TOTAL_DIED close_thread_alive=$TOTAL_ALIVE lost_log_lines=$TOTAL_LOST"
 for t in immediate after-frame delay30 delay400; do
-  say "   timing=$t started=${STARTED[$t]} clean=${CLEAN[$t]} process_died_in=${DIED[$t]} close_thread_alive=${ALIVE[$t]}"
+  say "   timing=$t started=${STARTED[$t]} clean=${CLEAN[$t]} process_died_in=${DIED[$t]} close_thread_alive=${ALIVE[$t]} lost_log_lines=${LOST[$t]}"
 done
 say "== result: $PASSES passed, $FAILS failed, 0 skipped, 0 unproven"
 [ "$FAILS" -eq 0 ] || exit 1
