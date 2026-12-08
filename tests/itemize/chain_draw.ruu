@@ -6,6 +6,8 @@ import gfx;
 import kit;
 import kittext;
 import shapedraw;
+import ttf;
+import font_plex;
 import kitfont;
 import font_data;
 import arabic;
