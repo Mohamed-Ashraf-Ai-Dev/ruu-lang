@@ -4,7 +4,7 @@
 // walking across a seam between two floor pieces stays grounded on every frame, a single frame whose
 // move is longer than the wall is thick stops at the wall instead of tunnelling through it, and a
 // diagonal run into a corner slides along both faces and prints where it ends up.
-// Measured on the release tree (v1.0.1, a3e278b): 6 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
+// Measured on the release tree (v1.0.1, a3e278b): 7 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
 // interpreter, js, llvm and wasm.
 import physics;
 
@@ -223,6 +223,23 @@ fn main() {
     to_string(enter_a) + " left " + to_string(exit_a) + ", sensor " + to_string(sb) + " entered " + to_string(enter_b) +
     " left " + to_string(exit_b) + ", repeats " + to_string(repeats));
   if !(enter_a == 8 && exit_a == 13 && enter_b == 14 && exit_b == 19 && repeats == 0) { fails += 1; }
+
+  // (g) A sensor in the way: a checkpoint has to be walked through, a wall has to stop the character.
+  // The same radius-0.5 disc at (0,0) moving 10 units right at a sensor circle of radius 0.5 at (5,0):
+  // move_circle stops at its edge, x 3.9999, and move_circle_solid walks straight past it to x 10.
+  var w7 = physics::new(0.0, 0.0);
+  let gate = physics::add_static_circle(&mut w7, 5.0, 0.0, 0.5);
+  physics::set_sensor(&mut w7, gate, true);
+  let blocked = physics::move_circle(&w7, 0.0, 0.0, 0.5, 10.0, 0.0, 2);
+  let through = physics::move_circle_solid(&w7, 0.0, 0.0, 0.5, 10.0, 0.0, 2);
+  let cast_blocked = physics::cast_circle(&w7, 0.0, 0.0, 0.5, 10.0, 0.0) ?? physics::no_ray();
+  let cast_solid = physics::cast_circle_solid(&w7, 0.0, 0.0, 0.5, 10.0, 0.0) ?? physics::no_ray();
+  print((if blocked.hits == 1 && near(blocked.x, 3.9999, 1.0e-3) && through.hits == 0 && near(through.x, 10.0, 1.0e-12) &&
+      cast_blocked.body == gate && near(cast_blocked.x, 3.9999, 1.0e-3) && cast_solid.fraction > 1.0 { "PASS " } else { "FAIL " }) +
+    "a sensor is walked through but still seen by the query moved to " + to_string(blocked.x) + " and " + to_string(through.x) +
+    " cast body " + to_string(cast_blocked.body) + " and " + to_string(cast_solid.body) + " fraction " + to_string(cast_solid.fraction));
+  if !(blocked.hits == 1 && near(blocked.x, 3.9999, 1.0e-3) && through.hits == 0 && near(through.x, 10.0, 1.0e-12) &&
+      cast_blocked.body == gate && near(cast_blocked.x, 3.9999, 1.0e-3) && cast_solid.fraction > 1.0) { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
