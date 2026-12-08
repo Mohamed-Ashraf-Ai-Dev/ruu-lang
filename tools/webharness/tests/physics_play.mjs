@@ -98,3 +98,60 @@ export const tests = [
     },
   },
 ];
+
+// The lift carries the crate. The lift is drawn violet and the crate cyan, so the claim is read off
+// the canvas the program drew: the lift rises, and the crate keeps its place on it. A crate left
+// behind, a crate pushed out of the platform, and a platform that does not move each fail this
+// differently. The colours are far from every other colour the demo draws - the contact dots are
+// yellow, the player and the chain blue - because the first version of this test measured a centroid
+// polluted by contact dots and reported a crate moving faster than the platform it rode.
+const centroid = (img, want) => {
+  let n = 0, sy = 0;
+  for (let i = 0; i < img.data.length; i += 4) {
+    const r = img.data[i], g = img.data[i + 1], b = img.data[i + 2], a = img.data[i + 3];
+    if (a <= 8) continue;
+    if (!want(r, g, b)) continue;
+    n++;
+    sy += Math.floor(i / 4 / img.width);
+  }
+  return n === 0 ? null : { n, y: sy / n };
+};
+const isLift = (r, g, b) => r > 120 && r < 190 && g < 110 && b > 235;   // the 6 x 6 marker at the lift's centre
+const isCrate = (r, g, b) => r < 140 && g > 200 && b > 220;
+
+tests.push({
+  name: 'the lift rises and the crate keeps its place on it, read off the canvas',
+  async fn({ page, build, shot }) {
+    await page.goto(build('examples/game/physics_play.ruu', BUILD));
+    await page.waitFor(`document.querySelector(${JSON.stringify(SEL)})`);
+    const fps = await page.ev(`new Promise((res) => { let n = 0; const t0 = performance.now();
+      const f = () => { n++; if (performance.now() - t0 < 500) requestAnimationFrame(f); else res(n * 1000 / (performance.now() - t0)); };
+      requestAnimationFrame(f); })`);
+    // Sample until the lift has actually risen 8 px of canvas, then compare the crate's offset from it
+    // across that step. Wall-clock sampling was the first version and it was wrong: the page animates
+    // at whatever rate headless Chrome manages (measured below), so two samples 0.9 s apart can bracket
+    // almost no motion, and the assertion then measures noise.
+    const sample = async () => {
+      const img = await page.screenshot({ selector: SEL });
+      return { img, lift: centroid(img, isLift), crate: centroid(img, isCrate) };
+    };
+    let prev = await sample();
+    assert.ok(prev.lift && prev.crate,
+      `both colours are on screen at the start: lift marker ${prev.lift && prev.lift.n} px, crate ${prev.crate && prev.crate.n} px (page animation frames ${fps.toFixed(1)}/s)`);
+    let first = prev, last = null;
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 150));
+      const cur = await sample();
+      if (!cur.lift || !cur.crate) { prev = cur; continue; }
+      if (cur.lift.y - first.lift.y <= -8) { last = cur; break; }
+      prev = cur;
+    }
+    assert.ok(last, `the lift rose 8 px within 9 s: last lift mean y ${prev.lift ? prev.lift.y.toFixed(1) : 'none'} from ${first.lift.y.toFixed(1)} (page animation frames ${fps.toFixed(1)}/s)`);
+    await shot(last.img, 'lift-and-crate');
+    const gapA = prev.crate.y - prev.lift.y, gapB = last.crate.y - last.lift.y;
+    console.log(`lift-crate: fps ${fps.toFixed(1)}/s, lift ${prev.lift.y.toFixed(1)} -> ${last.lift.y.toFixed(1)} px, crate ${prev.crate.y.toFixed(1)} -> ${last.crate.y.toFixed(1)} px, offset ${gapA.toFixed(1)} -> ${gapB.toFixed(1)} px, marker ${last.lift.n} px, crate ink ${last.crate.n} px`);
+    const dl = last.lift.y - prev.lift.y, dc = last.crate.y - prev.crate.y;
+    assert.ok(Math.abs(gapB - gapA) <= 3,
+      `the crate kept its place on the lift: ${gapA.toFixed(1)} px above it, then ${gapB.toFixed(1)} px, while the lift moved ${dl.toFixed(1)} px and the crate ${dc.toFixed(1)} px (page animation frames ${fps.toFixed(1)}/s)`);
+  },
+});

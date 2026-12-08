@@ -33,6 +33,9 @@ struct Play {
   pub world: physics::World,
   pub player: int64,
   pub floor_id: int64,
+  pub lift: int64,
+  pub crate: int64,
+  pub t: float64,
   pub drops: int64,
 }
 
@@ -70,13 +73,36 @@ fn build() -> Play {
     i += 1;
   }
 
+  // a lift with a crate on it: the platform is kinematic and moved by move_platform every frame, and
+  // the crate is a dynamic body that has to ride it. This is the demo's proof of the sweep in
+  // move_platform - the crate is asleep before the lift moves, and it stays on the face because the
+  // platform displaces what it moves into instead of teleporting and hoping.
+  let lift = physics::add_kinematic_box(&mut w, 560.0, H - 150.0, 120.0, 16.0);
+  let crate = physics::add_box(&mut w, 560.0, H - 150.0 - 8.0 - 15.0, 30.0, 30.0, 1.0);
+  physics::set_friction(&mut w, crate, 0.6);
+
   // a small stack to knock over
   var row: int64 = 0;
   while row < 3 {
     physics::add_box(&mut w, 300.0, H - 40.0 - 34.0 * (row as float64), 30.0, 30.0, 1.0);
     row += 1;
   }
-  return Play { world: w, player: player, floor_id: floor_id, drops: 0 };
+  return Play { world: w, player: player, floor_id: floor_id, lift: lift, crate: crate, t: 0.0, drops: 0 };
+}
+
+// The lift and the crate are drawn in their own colours so a test can find them on the canvas by
+// pixel and watch them move together - the lift violet, the crate cyan, both far from every other
+// colour the demo draws (the contact dots are yellow, the player and the chain blue).
+fn draw_colored(r: &mut gl2d::Renderer, w: &physics::World, id: int64, cr: float64, cg: float64, cb: float64) {
+  let n = physics::vertex_count(w, id);
+  var v: int64 = 0;
+  while v < n {
+    let x0 = physics::vertex_x(w, id, v);
+    let y0 = physics::vertex_y(w, id, v);
+    let nx = (v + 1) % n;
+    gl2d::line(r, x0, y0, physics::vertex_x(w, id, nx), physics::vertex_y(w, id, nx), 2.0, cr, cg, cb, 1.0);
+    v += 1;
+  }
 }
 
 fn draw_body(r: &mut gl2d::Renderer, w: &physics::World, id: int64) {
@@ -256,6 +282,12 @@ fn main() {
       g.drops += 1;
     }
 
+    // the lift: 80 units of travel on a 4-second cycle, driven by the delta to its target this frame
+    let want_y = (H - 150.0) - 40.0 * sind(g.t);
+    let lift_dy = want_y - physics::y(&g.world, g.lift);
+    physics::move_platform(&mut g.world, g.lift, 0.0, lift_dy);
+    g.t = g.t + 1.0 / 60.0;
+
     // one fixed-timestep step per frame keeps the demo honest at any frame rate
     physics::step(&mut g.world, 1.0 / 60.0);
 
@@ -263,9 +295,16 @@ fn main() {
     var id: int64 = 0;
     let n = physics::count(&g.world);
     while id < n {
-      if physics::is_alive(&g.world, id) { draw_body(&mut r, &g.world, id); }
+      if physics::is_alive(&g.world, id) {
+        if id == g.crate { draw_colored(&mut r, &g.world, id, 0.3, 0.9, 0.95); }
+        else { draw_body(&mut r, &g.world, id); }
+      }
       id += 1;
     }
+    // the lift's marker: a 6 x 6 violet square at its centre, drawn over the body so a test can find
+    // the platform by pixel and measure where it is, whatever the crate is drawn over
+    gl2d::rect(&mut r, physics::x(&g.world, g.lift) - 3.0, physics::y(&g.world, g.lift) - 3.0, 6.0, 6.0, 0.6, 0.25, 1.0, 1.0);
+
     // contacts
     var pi: int64 = 0;
     let np = physics::pair_count(&g.world);
