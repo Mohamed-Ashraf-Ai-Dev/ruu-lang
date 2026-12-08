@@ -3527,13 +3527,42 @@ function auditFreestanding(zig, rt, dir) {
       try { unlinkSync(join(rtDir, `claim.${process.pid}`)); } catch {}
       if (instrSites) run(['cc', prof.optFlag, ...prof.cflags, '-c', 'ruu_sites.c', '-o', 'ruu_sites.o']);
       const textLibs = textLink(null, ll);
-      run([textLibs.length ? 'c++' : 'cc', ...prof.pie, ...prof.ldflags, 'program.o', rtObj, ...(instrSites ? ['ruu_sites.o', '-Wl,--wrap=free', '-Wl,--wrap=realloc'] : []), ...opts.link, ...bearsslLink(opts, null, ll), ...stbLink(null), ...textLibs, ...sqlLibs, '-o', 'program']);
+      // A --link entry that is C or C++ SOURCE is compiled here, with this build's optimization
+      // level and flags, instead of being handed to the link command raw. A .c given to the link
+      // step is compiled by the linker's C driver with no optimization flag, which is -O0, so the
+      // same file linked as source ran about twelve times slower than the same file built as a
+      // library with -O2: fb/shim_env.c fill_rect 1080x222 was 1,520-1,625 us as source and 125-130
+      // us as a .a, fill_round_rect 2,840 vs 450 us, and the app's paint_list was 3.1 ms a frame
+      // slower for it. A user who links their own C got unoptimized code and no warning, which
+      // presents exactly as "the language is slow". The object keeps the source's base name and
+      // sits next to the build's own objects, so the link line names what was built from what.
+      const linkedObjects = [];
+      const linkedInputs = opts.link.map((l) => {
+        if (!/\.(c|cc|cpp)$/i.test(l)) return l;
+        const obj = `${basename(l).replace(/\.(c|cc|cpp)$/i, '')}.link.o`;
+        run([/\.c$/i.test(l) ? 'cc' : 'c++', prof.optFlag, ...prof.cflags, '-c', l, '-o', obj]);
+        linkedObjects.push(obj);
+        return obj;
+      });
+      const linkCmd = [textLibs.length ? 'c++' : 'cc', ...prof.pie, ...prof.ldflags, 'program.o', rtObj, ...(instrSites ? ['ruu_sites.o', '-Wl,--wrap=free', '-Wl,--wrap=realloc'] : []), ...linkedInputs, ...bearsslLink(opts, null, ll), ...stbLink(null), ...textLibs, ...sqlLibs, '-o', 'program'];
+      // Say what the flags became, but only for a build that links something: a plain build's link
+      // line is the compiler's own business, and printing it on every build is noise that gets
+      // filtered out and then stops being read at the moment it matters.
+      if (opts.link.length) {
+        const say = typeof opts.log === 'function' ? opts.log : (m) => process.stderr.write(`${m}\n`);
+        say(`ruu: link: ${linkCmd.join(' ')}`);
+      }
+      run(linkCmd);
       return {
         backend: this.id,
         files: [
           { path: 'program.ll', contents: ll },
           { path: 'program.o', contents: readFileSync(join(dir, 'program.o')) },
           { path: 'program', contents: readFileSync(join(dir, 'program')), mode: 0o755 },
+          // The object built from a linked C source ships with the build, beside program.ll and
+          // program.o, so what the flags produced can be read off the artifact instead of guessed
+          // from the command line.
+          ...linkedObjects.map((o) => ({ path: o, contents: readFileSync(join(dir, o)) })),
         ],
         entry: 'program',
         native: true,
