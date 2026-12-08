@@ -83,7 +83,7 @@ pub struct Shaped {
 // Shape one Arabic run: cps[a..b] are Arabic letters and marks. Marks stay in the
 // stream right after their base letter, flagged as marks.
 
-// The embedded Amiri subset (examples/kit-demo-ar/amiri_subset.ttf) has 4168 glyphs at 1000
+// The embedded Amiri subset (examples/kit-demo-ar/amiri_subset.ttf) has 4324 glyphs at 1000
 // units per em, and liga_data is keyed by ITS glyph ids, so that table applies only when the
 // face IS that subset. For any other font the standard Latin ligatures are resolved through the
 // font's own cmap (U+FB00..FB04) - a wrong-font gid must never substitute a glyph. Positions
