@@ -551,7 +551,87 @@ fn apply_sub(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, t: int64, st: i
     return false;
   }
   if t == 5 {
-    // context substitution, format 3 (coverage list) - the only format Amiri uses
+    // Context substitution comes in three formats and Amiri only uses the coverage-list one, so
+    // the glyph-rule and class-rule forms used to be dropped silently. All three are read here.
+    if u16(data, st) == 1 {
+      // glyph rules: coverage -> rule set -> rules stated with glyph ids
+      let cov = st + u16(data, st + 2);
+      let ci = cov_index(data, cov, gid);
+      if ci < 0 { return false; }
+      if ci >= u16(data, st + 4) { return false; }
+      let setoff = u16(data, st + 6 + 2 * ci);
+      if setoff == 0 { return false; }
+      let set = st + setoff;
+      let nrule = u16(data, set);
+      var r: int64 = 0;
+      while r < nrule {
+        let rbase = set + u16(data, set + 2 + 2 * r);
+        let ng = u16(data, rbase);
+        if ng >= 1 {
+          var idx: Vec<int64> = Vec::new();
+          idx.push(i);
+          var j = i;
+          var ok = true;
+          var k: int64 = 1;
+          while k < ng {
+            j = skip_next(data, gdef, b, j, flags, mset);
+            if j < 0 { ok = false; break; }
+            if b.g[j as uint64] != u16(data, rbase + 4 + 2 * (k - 1)) { ok = false; break; }
+            if mask != 0 && b.m[j as uint64] % (2 * mask) < mask { ok = false; break; }
+            idx.push(j);
+            k += 1;
+          }
+          if ok {
+            let nrec = u16(data, rbase + 2);
+            let recs = rbase + 4 + 2 * (ng - 1);
+            run_records(data, gdef, gsub, b, idx, recs, nrec, depth);
+            return true;
+          }
+        }
+        r += 1;
+      }
+      return false;
+    }
+    if u16(data, st) == 2 {
+      // class rules: the rule set is chosen by the first input glyph's CLASS, not by coverage index
+      let cov = st + u16(data, st + 2);
+      if !cov_has(data, cov, gid) { return false; }
+      let icd = st + u16(data, st + 4);
+      let icl = class_of(data, icd, gid);
+      if icl >= u16(data, st + 6) { return false; }
+      let setoff = u16(data, st + 8 + 2 * icl);
+      if setoff == 0 { return false; }
+      let set = st + setoff;
+      let nrule = u16(data, set);
+      var r: int64 = 0;
+      while r < nrule {
+        let rbase = set + u16(data, set + 2 + 2 * r);
+        let ng = u16(data, rbase);
+        if ng >= 1 {
+          var idx: Vec<int64> = Vec::new();
+          idx.push(i);
+          var j = i;
+          var ok = true;
+          var k: int64 = 1;
+          while k < ng {
+            j = skip_next(data, gdef, b, j, flags, mset);
+            if j < 0 { ok = false; break; }
+            if class_of(data, icd, b.g[j as uint64]) != u16(data, rbase + 4 + 2 * (k - 1)) { ok = false; break; }
+            if mask != 0 && b.m[j as uint64] % (2 * mask) < mask { ok = false; break; }
+            idx.push(j);
+            k += 1;
+          }
+          if ok {
+            let nrec = u16(data, rbase + 2);
+            let recs = rbase + 4 + 2 * (ng - 1);
+            run_records(data, gdef, gsub, b, idx, recs, nrec, depth);
+            return true;
+          }
+        }
+        r += 1;
+      }
+      return false;
+    }
     if u16(data, st) != 3 { return false; }
     // ContextSubst fmt3: format @0, glyphCount @2, substCount @4,
     // coverageOffsets[glyphCount] @6, then the records (substCount BEFORE the coverages).
