@@ -51,15 +51,18 @@
 //  - The substep count: world-wide, chosen from the fastest awake body under 7 extents per step and
 //    paid by every body in the world. +12.2 per cent for one body in the band, +143.1 per cent at a
 //    hundred, and +137.5 per cent for a single body at 100 units/s among ninety-nine asleep (1,564 ms
-//    against 659 ms) - one body's substeps are everybody's. The count is recomputed from live
-//    velocities every step, so a body pays for the steps it is fast and nothing after it stops.
+//    against 659 ms with the substep path forced to one step by hand - a mutation of the machinery, not
+//    of any flag) - one body's substeps are everybody's. The count is recomputed from live velocities
+//    every step, so a body pays for the steps it is fast and nothing after it stops.
 //  - The swept solve that actually stops the body: +122.4 per cent on a scene where bodies hit a
 //    0.1-thick wall at 3,000 units/s (1,839 ms against 827 ms). That is an upper bound: the arm with
 //    the sweep removed stops nothing, so it also solves no resting contacts and is cheaper partly
 //    because it is wrong. It is the one arm where a single file measures cost and correctness
 //    together, tests/game/physics_ccd_cost.ruu.
-// `set_bullet` buys the second of those for one body, and only for a body above the cap; its own
-// comment carries that number.
+// `set_bullet` buys the second of those for one body, and only above the cap: below it the body is
+// counted anyway, and the flag measures -0.8 per cent, which is noise. Above it, one flagged body
+// among ninety-nine costs the world +113.9 per cent while it stays fast (749 ms against 1,602 ms);
+// its own comment carries the rest.
 import fmath;
 import glmath;
 
@@ -851,9 +854,11 @@ pub fn set_gravity_scale(w: &mut World, id: int64, s: float64) -> bool {
 // while the bullets keep flying (they miss the wall) +110.2 per cent, because the world takes four
 // substeps for every body instead of one; when they hit a wall and stop within four steps, +17.7 per
 // cent, because the count is recomputed from live velocities every step and falls back to one once
-// they stop. One body alone: +17.7 per cent flying, +5.9 per cent stopping. Unflagged, a capped body
-// costs the world +2.9 per cent and relies on the swept contact. A body in the band (25 to 168 units/s
-// at radius 0.4) needs no flag to raise the count, and costs the world +137.5 per cent when it is one
+// they stop. One flagged body among ninety-nine: +113.9 per cent while it stays fast (749 ms against
+// 1,602 ms), which is the number to budget for. Below the cap the flag does nothing at all - the body
+// is counted anyway - and it measures -0.8 per cent, which is noise. Unflagged, a capped body costs
+// the world +2.9 per cent and relies on the swept contact. A body in the band (25 to 168 units/s at
+// radius 0.4) needs no flag to raise the count, and costs the world +137.5 per cent when it is one
 // body among ninety-nine asleep - which is why the cap exists and why the flag is the way to opt in.
 pub fn set_bullet(w: &mut World, id: int64, on: bool) -> bool {
   if !valid(w, id) { return false; }
