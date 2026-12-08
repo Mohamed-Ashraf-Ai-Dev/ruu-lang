@@ -4594,3 +4594,729 @@ pub fn step_character(w: &mut World, c: &mut Character, vx: float64, dt: float64
   c.ground_id = character_ground(w, c, drop);
   c.grounded = c.ground_id >= 0;
 }
+
+fn enc_shape(out: &mut Vec<float64>, v: &Shape) {
+  out.push(v.kind as float64);
+  out.push(v.radius);
+  out.push(v.count as float64);
+  var i_vx: int64 = 0;
+  while i_vx < 8 {
+    out.push(v.vx[i_vx as uint64]);
+    i_vx += 1;
+  }
+  var i_vy: int64 = 0;
+  while i_vy < 8 {
+    out.push(v.vy[i_vy as uint64]);
+    i_vy += 1;
+  }
+  var i_nx: int64 = 0;
+  while i_nx < 8 {
+    out.push(v.nx[i_nx as uint64]);
+    i_nx += 1;
+  }
+  var i_ny: int64 = 0;
+  while i_ny < 8 {
+    out.push(v.ny[i_ny as uint64]);
+    i_ny += 1;
+  }
+  out.push(v.br);
+}
+
+fn dec_shape(d: &Vec<float64>, at: int64) -> (Shape, int64) {
+  var r = empty_shape();
+  var a = at;
+  r.kind = d[a as uint64] as int64;
+  a += 1;
+  r.radius = d[a as uint64];
+  a += 1;
+  r.count = d[a as uint64] as int64;
+  a += 1;
+  var i_vx: int64 = 0;
+  while i_vx < 8 {
+    r.vx[i_vx as uint64] = d[a as uint64];
+    a += 1;
+    i_vx += 1;
+  }
+  var i_vy: int64 = 0;
+  while i_vy < 8 {
+    r.vy[i_vy as uint64] = d[a as uint64];
+    a += 1;
+    i_vy += 1;
+  }
+  var i_nx: int64 = 0;
+  while i_nx < 8 {
+    r.nx[i_nx as uint64] = d[a as uint64];
+    a += 1;
+    i_nx += 1;
+  }
+  var i_ny: int64 = 0;
+  while i_ny < 8 {
+    r.ny[i_ny as uint64] = d[a as uint64];
+    a += 1;
+    i_ny += 1;
+  }
+  r.br = d[a as uint64];
+  a += 1;
+  return (r, a);
+}
+
+fn enc_body(out: &mut Vec<float64>, v: &Body) {
+  out.push((if v.alive { 1.0 } else { 0.0 }));
+  out.push((if v.kinematic { 1.0 } else { 0.0 }));
+  out.push((if v.sleeping { 1.0 } else { 0.0 }));
+  out.push((if v.allow_sleep { 1.0 } else { 0.0 }));
+  out.push((if v.bullet { 1.0 } else { 0.0 }));
+  out.push((if v.sensor { 1.0 } else { 0.0 }));
+  out.push((if v.one_way { 1.0 } else { 0.0 }));
+  out.push(v.layer as float64);
+  out.push(v.mask as float64);
+  out.push(v.shape as float64);
+  out.push(v.x);
+  out.push(v.y);
+  out.push(v.angle);
+  out.push(v.vx);
+  out.push(v.vy);
+  out.push(v.w);
+  out.push(v.fx);
+  out.push(v.fy);
+  out.push(v.torque);
+  out.push(v.mass);
+  out.push(v.inv_mass);
+  out.push(v.inertia);
+  out.push(v.inv_inertia);
+  out.push(v.restitution);
+  out.push(v.friction);
+  out.push(v.linear_damping);
+  out.push(v.angular_damping);
+  out.push(v.gravity_scale);
+  out.push(v.sleep_time);
+  out.push(v.carry_x);
+  out.push(v.carry_y);
+  out.push(v.parts.len() as float64);
+  var j_parts: uint64 = 0;
+  while j_parts < v.parts.len() {
+    out.push(v.parts[j_parts] as float64);
+    j_parts += 1;
+  }
+  out.push(v.pox.len() as float64);
+  var j_pox: uint64 = 0;
+  while j_pox < v.pox.len() {
+    out.push(v.pox[j_pox]);
+    j_pox += 1;
+  }
+  out.push(v.poy.len() as float64);
+  var j_poy: uint64 = 0;
+  while j_poy < v.poy.len() {
+    out.push(v.poy[j_poy]);
+    j_poy += 1;
+  }
+  out.push(v.pang.len() as float64);
+  var j_pang: uint64 = 0;
+  while j_pang < v.pang.len() {
+    out.push(v.pang[j_pang]);
+    j_pang += 1;
+  }
+  out.push(v.min_x);
+  out.push(v.min_y);
+  out.push(v.max_x);
+  out.push(v.max_y);
+}
+
+fn dec_body(d: &Vec<float64>, at: int64) -> (Body, int64) {
+  var r = empty_body();
+  var a = at;
+  r.alive = d[a as uint64] != 0.0;
+  a += 1;
+  r.kinematic = d[a as uint64] != 0.0;
+  a += 1;
+  r.sleeping = d[a as uint64] != 0.0;
+  a += 1;
+  r.allow_sleep = d[a as uint64] != 0.0;
+  a += 1;
+  r.bullet = d[a as uint64] != 0.0;
+  a += 1;
+  r.sensor = d[a as uint64] != 0.0;
+  a += 1;
+  r.one_way = d[a as uint64] != 0.0;
+  a += 1;
+  r.layer = d[a as uint64] as int64;
+  a += 1;
+  r.mask = d[a as uint64] as int64;
+  a += 1;
+  r.shape = d[a as uint64] as int64;
+  a += 1;
+  r.x = d[a as uint64];
+  a += 1;
+  r.y = d[a as uint64];
+  a += 1;
+  r.angle = d[a as uint64];
+  a += 1;
+  r.vx = d[a as uint64];
+  a += 1;
+  r.vy = d[a as uint64];
+  a += 1;
+  r.w = d[a as uint64];
+  a += 1;
+  r.fx = d[a as uint64];
+  a += 1;
+  r.fy = d[a as uint64];
+  a += 1;
+  r.torque = d[a as uint64];
+  a += 1;
+  r.mass = d[a as uint64];
+  a += 1;
+  r.inv_mass = d[a as uint64];
+  a += 1;
+  r.inertia = d[a as uint64];
+  a += 1;
+  r.inv_inertia = d[a as uint64];
+  a += 1;
+  r.restitution = d[a as uint64];
+  a += 1;
+  r.friction = d[a as uint64];
+  a += 1;
+  r.linear_damping = d[a as uint64];
+  a += 1;
+  r.angular_damping = d[a as uint64];
+  a += 1;
+  r.gravity_scale = d[a as uint64];
+  a += 1;
+  r.sleep_time = d[a as uint64];
+  a += 1;
+  r.carry_x = d[a as uint64];
+  a += 1;
+  r.carry_y = d[a as uint64];
+  a += 1;
+  let n_parts = d[a as uint64] as int64;
+  a += 1;
+  if n_parts < 0 || n_parts > 100000000 { return (r, -1); }
+  var j_parts: int64 = 0;
+  while j_parts < n_parts {
+    r.parts.push(d[a as uint64] as int64);
+    a += 1;
+    j_parts += 1;
+  }
+  let n_pox = d[a as uint64] as int64;
+  a += 1;
+  if n_pox < 0 || n_pox > 100000000 { return (r, -1); }
+  var j_pox: int64 = 0;
+  while j_pox < n_pox {
+    r.pox.push(d[a as uint64]);
+    a += 1;
+    j_pox += 1;
+  }
+  let n_poy = d[a as uint64] as int64;
+  a += 1;
+  if n_poy < 0 || n_poy > 100000000 { return (r, -1); }
+  var j_poy: int64 = 0;
+  while j_poy < n_poy {
+    r.poy.push(d[a as uint64]);
+    a += 1;
+    j_poy += 1;
+  }
+  let n_pang = d[a as uint64] as int64;
+  a += 1;
+  if n_pang < 0 || n_pang > 100000000 { return (r, -1); }
+  var j_pang: int64 = 0;
+  while j_pang < n_pang {
+    r.pang.push(d[a as uint64]);
+    a += 1;
+    j_pang += 1;
+  }
+  r.min_x = d[a as uint64];
+  a += 1;
+  r.min_y = d[a as uint64];
+  a += 1;
+  r.max_x = d[a as uint64];
+  a += 1;
+  r.max_y = d[a as uint64];
+  a += 1;
+  return (r, a);
+}
+
+fn enc_pair(out: &mut Vec<float64>, v: &Pair) {
+  out.push(v.key as float64);
+  out.push(v.a as float64);
+  out.push(v.b as float64);
+  out.push((if v.touching { 1.0 } else { 0.0 }));
+  out.push(v.n as float64);
+  out.push(v.nx);
+  out.push(v.ny);
+  var i_ax: int64 = 0;
+  while i_ax < 2 {
+    out.push(v.ax[i_ax as uint64]);
+    i_ax += 1;
+  }
+  var i_ay: int64 = 0;
+  while i_ay < 2 {
+    out.push(v.ay[i_ay as uint64]);
+    i_ay += 1;
+  }
+  var i_bx: int64 = 0;
+  while i_bx < 2 {
+    out.push(v.bx[i_bx as uint64]);
+    i_bx += 1;
+  }
+  var i_by: int64 = 0;
+  while i_by < 2 {
+    out.push(v.by[i_by as uint64]);
+    i_by += 1;
+  }
+  var i_la_x: int64 = 0;
+  while i_la_x < 2 {
+    out.push(v.la_x[i_la_x as uint64]);
+    i_la_x += 1;
+  }
+  var i_la_y: int64 = 0;
+  while i_la_y < 2 {
+    out.push(v.la_y[i_la_y as uint64]);
+    i_la_y += 1;
+  }
+  var i_lb_x: int64 = 0;
+  while i_lb_x < 2 {
+    out.push(v.lb_x[i_lb_x as uint64]);
+    i_lb_x += 1;
+  }
+  var i_lb_y: int64 = 0;
+  while i_lb_y < 2 {
+    out.push(v.lb_y[i_lb_y as uint64]);
+    i_lb_y += 1;
+  }
+  var i_sep: int64 = 0;
+  while i_sep < 2 {
+    out.push(v.sep[i_sep as uint64]);
+    i_sep += 1;
+  }
+  var i_cid: int64 = 0;
+  while i_cid < 2 {
+    out.push(v.cid[i_cid as uint64] as float64);
+    i_cid += 1;
+  }
+  var i_pn: int64 = 0;
+  while i_pn < 2 {
+    out.push(v.pn[i_pn as uint64]);
+    i_pn += 1;
+  }
+  var i_pt: int64 = 0;
+  while i_pt < 2 {
+    out.push(v.pt[i_pt as uint64]);
+    i_pt += 1;
+  }
+  var i_kn: int64 = 0;
+  while i_kn < 2 {
+    out.push(v.kn[i_kn as uint64]);
+    i_kn += 1;
+  }
+  var i_kt: int64 = 0;
+  while i_kt < 2 {
+    out.push(v.kt[i_kt as uint64]);
+    i_kt += 1;
+  }
+  var i_bias: int64 = 0;
+  while i_bias < 2 {
+    out.push(v.bias[i_bias as uint64]);
+    i_bias += 1;
+  }
+  out.push(v.mu);
+  out.push(v.e);
+  out.push(v.k11);
+  out.push(v.k12);
+  out.push(v.k22);
+  out.push(v.m11);
+  out.push(v.m12);
+  out.push(v.m22);
+}
+
+fn dec_pair(d: &Vec<float64>, at: int64) -> (Pair, int64) {
+  var r = empty_pair();
+  var a = at;
+  r.key = d[a as uint64] as int64;
+  a += 1;
+  r.a = d[a as uint64] as int64;
+  a += 1;
+  r.b = d[a as uint64] as int64;
+  a += 1;
+  r.touching = d[a as uint64] != 0.0;
+  a += 1;
+  r.n = d[a as uint64] as int64;
+  a += 1;
+  r.nx = d[a as uint64];
+  a += 1;
+  r.ny = d[a as uint64];
+  a += 1;
+  var i_ax: int64 = 0;
+  while i_ax < 2 {
+    r.ax[i_ax as uint64] = d[a as uint64];
+    a += 1;
+    i_ax += 1;
+  }
+  var i_ay: int64 = 0;
+  while i_ay < 2 {
+    r.ay[i_ay as uint64] = d[a as uint64];
+    a += 1;
+    i_ay += 1;
+  }
+  var i_bx: int64 = 0;
+  while i_bx < 2 {
+    r.bx[i_bx as uint64] = d[a as uint64];
+    a += 1;
+    i_bx += 1;
+  }
+  var i_by: int64 = 0;
+  while i_by < 2 {
+    r.by[i_by as uint64] = d[a as uint64];
+    a += 1;
+    i_by += 1;
+  }
+  var i_la_x: int64 = 0;
+  while i_la_x < 2 {
+    r.la_x[i_la_x as uint64] = d[a as uint64];
+    a += 1;
+    i_la_x += 1;
+  }
+  var i_la_y: int64 = 0;
+  while i_la_y < 2 {
+    r.la_y[i_la_y as uint64] = d[a as uint64];
+    a += 1;
+    i_la_y += 1;
+  }
+  var i_lb_x: int64 = 0;
+  while i_lb_x < 2 {
+    r.lb_x[i_lb_x as uint64] = d[a as uint64];
+    a += 1;
+    i_lb_x += 1;
+  }
+  var i_lb_y: int64 = 0;
+  while i_lb_y < 2 {
+    r.lb_y[i_lb_y as uint64] = d[a as uint64];
+    a += 1;
+    i_lb_y += 1;
+  }
+  var i_sep: int64 = 0;
+  while i_sep < 2 {
+    r.sep[i_sep as uint64] = d[a as uint64];
+    a += 1;
+    i_sep += 1;
+  }
+  var i_cid: int64 = 0;
+  while i_cid < 2 {
+    r.cid[i_cid as uint64] = d[a as uint64] as int64;
+    a += 1;
+    i_cid += 1;
+  }
+  var i_pn: int64 = 0;
+  while i_pn < 2 {
+    r.pn[i_pn as uint64] = d[a as uint64];
+    a += 1;
+    i_pn += 1;
+  }
+  var i_pt: int64 = 0;
+  while i_pt < 2 {
+    r.pt[i_pt as uint64] = d[a as uint64];
+    a += 1;
+    i_pt += 1;
+  }
+  var i_kn: int64 = 0;
+  while i_kn < 2 {
+    r.kn[i_kn as uint64] = d[a as uint64];
+    a += 1;
+    i_kn += 1;
+  }
+  var i_kt: int64 = 0;
+  while i_kt < 2 {
+    r.kt[i_kt as uint64] = d[a as uint64];
+    a += 1;
+    i_kt += 1;
+  }
+  var i_bias: int64 = 0;
+  while i_bias < 2 {
+    r.bias[i_bias as uint64] = d[a as uint64];
+    a += 1;
+    i_bias += 1;
+  }
+  r.mu = d[a as uint64];
+  a += 1;
+  r.e = d[a as uint64];
+  a += 1;
+  r.k11 = d[a as uint64];
+  a += 1;
+  r.k12 = d[a as uint64];
+  a += 1;
+  r.k22 = d[a as uint64];
+  a += 1;
+  r.m11 = d[a as uint64];
+  a += 1;
+  r.m12 = d[a as uint64];
+  a += 1;
+  r.m22 = d[a as uint64];
+  a += 1;
+  return (r, a);
+}
+
+fn enc_joint(out: &mut Vec<float64>, v: &Joint) {
+  out.push((if v.alive { 1.0 } else { 0.0 }));
+  out.push(v.kind as float64);
+  out.push(v.a as float64);
+  out.push(v.b as float64);
+  out.push(v.ax);
+  out.push(v.ay);
+  out.push(v.bx);
+  out.push(v.by);
+  out.push(v.axis_x);
+  out.push(v.axis_y);
+  out.push(v.rest);
+  out.push(v.ref_angle);
+  out.push(v.lower);
+  out.push(v.upper);
+  out.push((if v.use_limit { 1.0 } else { 0.0 }));
+  out.push(v.motor_speed);
+  out.push(v.max_motor_impulse);
+  out.push((if v.use_motor { 1.0 } else { 0.0 }));
+  out.push(v.p);
+  out.push(v.p2x);
+  out.push(v.p2y);
+  out.push(v.p2a);
+  out.push(v.p3x);
+  out.push(v.p3y);
+  out.push(v.p3a);
+  out.push(v.lim);
+  out.push(v.mot);
+}
+
+fn dec_joint(d: &Vec<float64>, at: int64) -> (Joint, int64) {
+  var r = empty_joint();
+  var a = at;
+  r.alive = d[a as uint64] != 0.0;
+  a += 1;
+  r.kind = d[a as uint64] as int64;
+  a += 1;
+  r.a = d[a as uint64] as int64;
+  a += 1;
+  r.b = d[a as uint64] as int64;
+  a += 1;
+  r.ax = d[a as uint64];
+  a += 1;
+  r.ay = d[a as uint64];
+  a += 1;
+  r.bx = d[a as uint64];
+  a += 1;
+  r.by = d[a as uint64];
+  a += 1;
+  r.axis_x = d[a as uint64];
+  a += 1;
+  r.axis_y = d[a as uint64];
+  a += 1;
+  r.rest = d[a as uint64];
+  a += 1;
+  r.ref_angle = d[a as uint64];
+  a += 1;
+  r.lower = d[a as uint64];
+  a += 1;
+  r.upper = d[a as uint64];
+  a += 1;
+  r.use_limit = d[a as uint64] != 0.0;
+  a += 1;
+  r.motor_speed = d[a as uint64];
+  a += 1;
+  r.max_motor_impulse = d[a as uint64];
+  a += 1;
+  r.use_motor = d[a as uint64] != 0.0;
+  a += 1;
+  r.p = d[a as uint64];
+  a += 1;
+  r.p2x = d[a as uint64];
+  a += 1;
+  r.p2y = d[a as uint64];
+  a += 1;
+  r.p2a = d[a as uint64];
+  a += 1;
+  r.p3x = d[a as uint64];
+  a += 1;
+  r.p3y = d[a as uint64];
+  a += 1;
+  r.p3a = d[a as uint64];
+  a += 1;
+  r.lim = d[a as uint64];
+  a += 1;
+  r.mot = d[a as uint64];
+  a += 1;
+  return (r, a);
+}
+
+// ---- save and load ----
+// The whole world as a flat list of float64, and back. Everything a step reads is in it: the bodies with
+// their sleep state and sleep timers, the shapes, the joints, the pair list WITH its warm-start impulses
+// and feature ids, the accumulator and the sticky substep count. A world restored from a save and then
+// stepped takes the same path as the world that was never interrupted, bit for bit - which is the only
+// definition of a save that is worth anything, because a restored world that is merely close diverges
+// from the run it replaced and the divergence is invisible until it matters.
+//
+// Not in it, deliberately: the island union-find and the began/ended lists of the last step. Both are
+// rebuilt from scratch by the next step, so a restored world recomputes them exactly as the original did.
+pub fn save(w: &World) -> Vec<float64> {
+  var out: Vec<float64> = Vec::new();
+  out.push(1.0);                       // format version
+  out.push((if w.sleep_enabled { 1.0 } else { 0.0 }));
+  out.push(w.gx as float64);
+  out.push(w.gy as float64);
+  out.push(w.vel_iters as float64);
+  out.push(w.pos_iters as float64);
+  out.push(w.vel_cap as float64);
+  out.push(w.cap_hits as float64);
+  out.push(w.isl_root as float64);
+  out.push(w.adapt_lin as float64);
+  out.push(w.adapt_ang as float64);
+  out.push(w.fixed_dt as float64);
+  out.push(w.accum as float64);
+  out.push(w.max_steps as float64);
+  out.push(w.capped as float64);
+  out.push(w.sub as float64);
+  out.push(w.sleep_lin as float64);
+  out.push(w.sleep_ang as float64);
+  out.push(w.sleep_after as float64);
+  out.push(w.steps as float64);
+  out.push(w.bp_pairs as float64);
+  out.push(w.n_contacts as float64);
+  out.push(w.n_spec as float64);
+  out.push(w.begin_events as float64);
+  out.push(w.end_events as float64);
+  out.push(w.awake_count as float64);
+  out.push(w.sleep_count as float64);
+  out.push(w.bodies.len() as float64);
+  var i: uint64 = 0;
+  while i < w.bodies.len() {
+    let b = w.bodies[i];
+    enc_body(&mut out, &b);
+    i += 1;
+  }
+  out.push(w.shapes.len() as float64);
+  i = 0;
+  while i < w.shapes.len() {
+    let s2 = w.shapes[i];
+    enc_shape(&mut out, &s2);
+    i += 1;
+  }
+  out.push(w.pairs.len() as float64);
+  i = 0;
+  while i < w.pairs.len() {
+    let p2 = w.pairs[i];
+    enc_pair(&mut out, &p2);
+    i += 1;
+  }
+  out.push(w.joints.len() as float64);
+  i = 0;
+  while i < w.joints.len() {
+    let j2 = w.joints[i];
+    enc_joint(&mut out, &j2);
+    i += 1;
+  }
+  return out;
+}
+
+pub fn load(w: &mut World, d: &Vec<float64>) -> bool {
+  if d.len() < 2 { return false; }
+  if d[0 as uint64] != 1.0 { return false; }
+  var a: int64 = 1;
+  var nw = new(w.gx, w.gy);
+  nw.sleep_enabled = d[a as uint64] != 0.0;
+  a += 1;
+  nw.gx = d[a as uint64];
+  a += 1;
+  nw.gy = d[a as uint64];
+  a += 1;
+  nw.vel_iters = d[a as uint64] as int64;
+  a += 1;
+  nw.pos_iters = d[a as uint64] as int64;
+  a += 1;
+  nw.vel_cap = d[a as uint64] as int64;
+  a += 1;
+  nw.cap_hits = d[a as uint64] as int64;
+  a += 1;
+  nw.isl_root = d[a as uint64] as int64;
+  a += 1;
+  nw.adapt_lin = d[a as uint64];
+  a += 1;
+  nw.adapt_ang = d[a as uint64];
+  a += 1;
+  nw.fixed_dt = d[a as uint64];
+  a += 1;
+  nw.accum = d[a as uint64];
+  a += 1;
+  nw.max_steps = d[a as uint64] as int64;
+  a += 1;
+  nw.capped = d[a as uint64] as int64;
+  a += 1;
+  nw.sub = d[a as uint64] as int64;
+  a += 1;
+  nw.sleep_lin = d[a as uint64];
+  a += 1;
+  nw.sleep_ang = d[a as uint64];
+  a += 1;
+  nw.sleep_after = d[a as uint64];
+  a += 1;
+  nw.steps = d[a as uint64] as int64;
+  a += 1;
+  nw.bp_pairs = d[a as uint64] as int64;
+  a += 1;
+  nw.n_contacts = d[a as uint64] as int64;
+  a += 1;
+  nw.n_spec = d[a as uint64] as int64;
+  a += 1;
+  nw.begin_events = d[a as uint64] as int64;
+  a += 1;
+  nw.end_events = d[a as uint64] as int64;
+  a += 1;
+  nw.awake_count = d[a as uint64] as int64;
+  a += 1;
+  nw.sleep_count = d[a as uint64] as int64;
+  a += 1;
+  var nb = d[a as uint64] as int64;
+  a += 1;
+  if nb < 0 || nb > 1000000 { return false; }
+  var i: int64 = 0;
+  while i < nb {
+    let (b, na) = dec_body(d, a);
+    if na < 0 { return false; }
+    a = na;
+    nw.bodies.push(b);
+    i += 1;
+  }
+  var ns = d[a as uint64] as int64;
+  a += 1;
+  if ns < 0 || ns > 1000000 { return false; }
+  i = 0;
+  while i < ns {
+    let (s2, na) = dec_shape(d, a);
+    if na < 0 { return false; }
+    a = na;
+    nw.shapes.push(s2);
+    i += 1;
+  }
+  var np = d[a as uint64] as int64;
+  a += 1;
+  if np < 0 || np > 1000000 { return false; }
+  i = 0;
+  while i < np {
+    let (p2, na) = dec_pair(d, a);
+    if na < 0 { return false; }
+    a = na;
+    nw.pairs.push(p2);
+    i += 1;
+  }
+  var nj = d[a as uint64] as int64;
+  a += 1;
+  if nj < 0 || nj > 1000000 { return false; }
+  i = 0;
+  while i < nj {
+    let (j2, na) = dec_joint(d, a);
+    if na < 0 { return false; }
+    a = na;
+    nw.joints.push(j2);
+    i += 1;
+  }
+  nw.began = Vec::new();
+  nw.ended = Vec::new();
+  nw.isl = Vec::new();
+  *w = nw;
+  return true;
+}
