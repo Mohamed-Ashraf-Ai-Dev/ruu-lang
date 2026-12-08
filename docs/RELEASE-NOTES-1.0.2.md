@@ -87,8 +87,13 @@ read out of each generated `program.ll`.
   and **802 / 39,302** at 200, which is four blocks per element.
 - A string field whose value is built at runtime: **about 7 bytes per element**, because the element
   walk frees the header and not the string buffer.
+- A closure that carries its captures out of the block that declared them: **5 blocks / 4,200 B** when
+  it escapes as a block's tail value and **6 blocks / 4,216 B** when a function returns it, with zero
+  capture frees emitted on either path. Measured on the host at `6c76db3`, on this line. The capture
+  record and the analysis are correct; the emitter drops the capture free because the captured local's
+  name is already out of scope at the flush site. The fix is designed and is not in this release.
 
-Both are open items and the work continues on them. This release does not close them and does not
+All three are open items and the work continues on them. This release does not close them and does not
 claim a clean free path.
 
 ## Device evidence
