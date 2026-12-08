@@ -252,7 +252,10 @@ function elemStructWithArrayFields(g, ty) {
   if (!e || e.type !== 'NamedType' || (e.args && e.args.length)) return null;
   const fields = ownedFieldsOfType(g, e.name);
   if (!fields || fields.length === 0) return null;
-  for (const f of fields) if (f.kind !== 'struct' || (f.sub && f.sub.length)) return null;
+  // A field this walker can free: one block of its own, or a Vec of scalars (its buffer and header).
+  // A nested struct field with owned fields of its own is still refused, because the walker would
+  // have to recurse and the const list describes one level.
+  for (const f of fields) if ((f.kind !== 'struct' && f.kind !== 'vec') || (f.sub && f.sub.length)) return null;
   return { name: e.name, fields };
 }
 // A Vec field store whose replaced value this block owns. Returns the element plan, or null when any
@@ -334,7 +337,7 @@ function isFreshVecNewInit(init) {
 // fresh Vec::new() expression, or a local declared in the same block with a fresh Vec init that
 // nothing else moves. An index read or get() would hand out an inner block the program could
 // keep, and a for loop would walk it, so both stay out, as does anything that could leave the block.
-function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ownedElems = false) {
+function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ownedElems = false, ownedNames = null) {
   let mentions = 0, allowed = 0, ok = true;
   const pushed = [];
   const seen = new Set();
@@ -343,20 +346,32 @@ function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ow
   // the walk can recognise them by identity; any other use of an element is still a mention the
   // proof refuses.
   const boundIdx = new Set();
-  if (scalarElems) {
+  const boundName = new Map();
+  if (scalarElems || ownedElems) {
     const seenB = new Set();
     const scan = (n) => {
       if (!n || typeof n !== 'object' || seenB.has(n)) return;
       seenB.add(n);
       if (Array.isArray(n)) { for (const x of n) scan(x); return; }
-      if (n.type === 'Let' && !n.pattern && n.init && n.init.type === 'Index' && isV(n.init.object)) boundIdx.add(n.init);
+      if (n.type === 'Let' && !n.pattern && typeof n.name === 'string' && n.init && n.init.type === 'Index' && isV(n.init.object)) {
+        boundIdx.add(n.init); boundName.set(n.init, n.name);
+      }
       for (const [k, v] of Object.entries(n)) {
         if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
         scan(v);
       }
     };
     scan(nodes);
+    // An element that owns fields is copied shallowly by the binding, so the copy carries the same
+    // inner pointers the element walk is about to free. The binding is allowed only when the copy
+    // cannot outlive that walk: every use of the bound name is a read of a field that is not one of
+    // the element's owned fields. A bare mention, a store, an argument, a read of an owned field or
+    // an assignment to the copy all drop it back to the conservative free.
+    if (ownedElems && ownedNames) {
+      for (const idx of [...boundIdx]) if (!onlyScalarFieldReadsOf(boundName.get(idx), nodes, ownedNames)) boundIdx.delete(idx);
+    }
   }
+
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
@@ -398,7 +413,7 @@ function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ow
     // qualifies, and only for all-scalar elements, where the copy holds no interior pointer that
     // a field free could double free. Any other `v[i]` - an argument, an assignment target, an
     // element passed on - keeps the conservative answer.
-    if (scalarElems && n.type === 'Index' && isV(n.object) && boundIdx.has(n)) {
+    if ((scalarElems || ownedElems) && n.type === 'Index' && isV(n.object) && boundIdx.has(n)) {
       mentions++; allowed++;
       walk(n.index);
       return;
@@ -416,6 +431,33 @@ function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ow
   };
   walk(nodes);
   return { ok: ok && mentions === allowed, pushed };
+}
+
+// True when every use of `nm` in `nodes` is a read of a field that is not one of the element's owned
+// fields. The binding copied the element shallowly, so the copy shares the pointers the element walk
+// frees: a scalar read through it keeps the copy harmless, anything else lets it outlive the walk.
+function onlyScalarFieldReadsOf(nm, nodes, ownedNames) {
+  if (!nm) return false;
+  let ok = true;
+  const seen = new Set();
+  const isN = (n) => !!n && n.type === 'Path' && Array.isArray(n.segments) && n.segments.length === 1 && n.segments[0] === nm;
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === nm) ok = false; } else walk(x); } return; }
+    if (n.type === 'Let' && !n.pattern && n.name === nm) { walk(n.init); return; }
+    if (n.type === 'Field' && isN(n.object)) {
+      if (ownedNames.includes(n.name)) { ok = false; return; }
+      return;
+    }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (typeof v === 'string') { if (v === nm) ok = false; }
+      else walk(v);
+    }
+  };
+  walk(nodes);
+  return ok;
 }
 // True when this statement is `outer.push(inner)`: the one mention of an inner Vec that the deep
 // free of `outer` is allowed to take over.
@@ -6118,15 +6160,24 @@ class FnGen {
       // either. Same proofs as the rule above - a fresh Vec::new() and struct literals alone - plus
       // the element's field list, which is what says the blocks under each element are this Vec's.
       const elemOwn = elemStructWithArrayFields(this.g, st.ty);
+      // The element's field names, so the proof can tell a scalar read of a bound copy from a read of
+      // one of the fields the walk is about to free.
+      let elemOwnNames = null;
+      if (elemOwn) {
+        try {
+          const all = this.g.structInfo(elemOwn.name).fields ?? [];
+          elemOwnNames = elemOwn.fields.map((f) => all[f.index]?.name).filter((x) => typeof x === 'string');
+        } catch { elemOwnNames = null; }
+      }
       if (elemOwn && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)
-        && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name, false, true).ok) {
+        && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name, false, true, elemOwnNames).ok) {
         st.freeVecElemFieldsAtEnd = elemOwn.fields;
       }
       // The same element-field free for a Vec COPIED out of a live place: the copy is private, so
       // its elements' fields are the binding's to free, in the same order - fields, elements,
       // buffer, header.
       if (elemOwn && this.isVecAliasRead(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)
-        && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name, false, true).ok) {
+        && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name, false, true, elemOwnNames).ok) {
         st.freeVecElemFieldsAtEnd = elemOwn.fields;
       }
       // And the plain header+buffer free for a copied Vec whose elements own nothing.
@@ -6389,12 +6440,17 @@ class FnGen {
   elemFieldConst(fields) {
     const g = this.g;
     g.elemFieldConsts = g.elemFieldConsts || new Map();
-    const key = fields.map((f) => f.index).join(',');
+    // One pair per field: the slot's byte offset, then what the walker must do with the pointer it
+    // finds there. The kind travels with the offset because the free site cannot tell a Vec field
+    // from a single block, and freeing a Vec header with the plain free leaks its buffer while
+    // freeing a single block as a Vec reads a header that is not there.
+    const kindOf = (f) => (f.kind === 'vec' ? 1 : 0);
+    const key = fields.map((f) => `${f.index}:${kindOf(f)}`).join(',');
     const have = g.elemFieldConsts.get(key);
     if (have) return have;
     const name = `@.elemfields.${g.elemFieldConsts.size}`;
-    const vals = fields.map((f) => `i64 ${f.index * 8}`).join(', ');
-    g.globals.push(`${name} = private unnamed_addr constant [${fields.length} x i64] [${vals}]`);
+    const vals = fields.map((f) => `i64 ${f.index * 8}, i64 ${kindOf(f)}`).join(', ');
+    g.globals.push(`${name} = private unnamed_addr constant [${fields.length * 2} x i64] [${vals}]`);
     g.elemFieldConsts.set(key, name);
     return name;
   }
@@ -11632,7 +11688,17 @@ void ruu_rt_vec_free_elems_fields(char* v, const int64_t* offs, int64_t nf) {
   for (int64_t i = 0; i < n; i++) {
     char* e; memcpy(&e, d + i * 8, sizeof e);
     if (!e) continue;
-    for (int64_t f = 0; f < nf; f++) { char* p; memcpy(&p, e + offs[f], sizeof p); if (p) free(p); }
+    for (int64_t f = 0; f < nf; f++) {
+      char* p; memcpy(&p, e + offs[2 * f], sizeof p);
+      int64_t k = offs[2 * f + 1];
+      if (!p) continue;
+      if (k == 0) { free(p); continue; }
+      if (k == 1) { free(vec_data(p)); free(p); continue; }
+      // A kind this walker does not know: free what it can and stop the fields of this element
+      // rather than read the slot as something it is not. A missed free is a leak; a wrong one is a
+      // crash in the caller's program.
+      break;
+    }
     free(e);
   }
   free(d);
