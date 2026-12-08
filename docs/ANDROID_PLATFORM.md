@@ -1232,6 +1232,52 @@ in the APK already (`.github/workflows/android-emulator.yml` runs an `x86_64` im
 closes it is a dispatch of that workflow with a step that calls `adb emu gsm call <number>` and reads
 the event the program wrote.
 
+### A callback the platform binds: call screening
+
+    channel::call_screen(policy) -> Result<string>   "screening default=<w> blocked=<n>"
+
+`CallScreeningService` is the second callback in Ruu whose type is a class, and the first the platform
+reaches by binding a Service it names by class name rather than by calling a listener it was handed.
+The system finds it through the `android.telecom.CallScreeningService` action, binds it from the
+telecom process, and calls `onScreenCall(Call.Details)` on a binder thread. The user also has to pick
+the app as the call screening app in Settings; that is a device grant, not a build fact.
+
+**The shape a program works with.** `onScreenCall` must call `respondToCall` before it returns, so the
+decision cannot be a round trip to a program whose loop runs on the UI thread. A program sets a policy
+before any call, and the service applies it on the binder thread: `"allow"` or `"block"`, then numbers
+to block whatever the default says. Every screened call arrives afterwards as one event in the same
+ring buffer the call watch uses - `<id> L onScreenCall s<number|n> s<allow|block>` - so a program that
+already drains `androidapi::next_event` reads it with no change, and a call the platform gave no number
+for is `n` rather than an empty token. The reply says what the service will do, so a program learns the
+wrapper took its policy instead of watching a call go the wrong way; a refused policy
+(`error bad_policy`, `error bad_number`) leaves the previous one in force, because a mistyped line must
+not quietly widen what gets through. A number is compared after the punctuation a person types is
+removed, and a token that is not a number is refused rather than repaired: `+1555010a` is an error, not
+`+1555010`.
+
+**What ruu.json and the writer do.** The wrapper's screening service is not something a project
+declares - it is declared by the build when a program uses `channel::call_screen`, from the same
+`CHANNEL_NEEDS` row that carries every other capability's manifest needs. A project's own `"services"`
+in ruu.json still works and takes the same fields: `name`, `exported`, `permission`,
+`foregroundServiceType`, and `actions`. Three things have to be in the manifest or the feature is
+silent, and the writer now emits all three for a service: the `<service>` element, the
+`android:permission="android.permission.BIND_SCREENING_SERVICE"` that only the system holds, and an
+`<intent-filter>` with the `android.telecom.CallScreeningService` action. It is `exported="true"`
+unlike every other service the wrapper declares, because the system binds it from another app and a
+non-exported component cannot be bound from outside its own app at all; the permission is what keeps
+that safe. Before this was read back from a built APK, the writer emitted no intent-filter for any
+service and this one was exported=false - two defects that look like nothing in the source and would
+have shipped a service the platform could never bind.
+
+**What proves it, and what does not.** `tests/call_screen.test.js` runs 30 cases on a plain JVM
+against `CallScreen.java` (no `android.*` import): the policy and its refusals, the decision a call
+gets, the event line, the bind's Intent check, and the lifecycle numbers where a second bind replaces
+rather than stacks. `tests/call_screen_manifest.test.js` builds a real APK from a program that calls
+`channel::call_screen` and asserts the three manifest facts out of `aapt2 dump xmltree`. The wrapper's
+dex builds with `RuuCallScreen` in it, which is that subclass against the real platform-35
+`android.jar` rather than a stand-in. **Not proven: that a phone binds this service and screens a
+call.** That needs the app chosen as the screening app on a device and a call put through it.
+
 ### What is not there: push
 
 **Push (FCM) is not there, and cannot be in this build.** A `FirebaseMessagingService` needs the
