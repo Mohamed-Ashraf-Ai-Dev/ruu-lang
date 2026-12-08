@@ -1753,3 +1753,81 @@ jobs:
             echo "::error::the cursive chain fixture exercised no chain, so it proves nothing about the RightToLeft half of the flag"
             exit 1
           }
+
+  # The extractor app's own frame gates: examples/apkraf/gate.sh builds two host programs out of the
+  # app's source and judges the pixels and the control states they paint.
+  #
+  #   theme   - renders A, a dark frame from cold, and B, a frame where the theme changed after a
+  #             light frame with an icon just landed. Every chrome point (header, search, chips, row,
+  #             bar) must equal the theme's own values. B is the case a stale repaint flag produces:
+  #             it passed the whole time the app shipped a light header over a dark list.
+  #   buttons - every registered control must paint the state it is in.
+  #
+  # Both have been seen red with the thing they guard removed, and the theme gate asserts its own
+  # precondition: if the B case loaded no icon it never reproduced the stale repaint, so it fails
+  # rather than passing over a case it did not build. A gate that can pass while asserting nothing
+  # is worse than no gate.
+  #
+  # No paths filter, deliberately. A required check that a paths filter skips never reports, and the
+  # merge then waits on it forever. The job is about 30 s - two llvm host builds, two runs, no
+  # emulator and no phone - so it can afford to run on every push and pull request.
+  apkraf-gate:
+    name: apkraf frames (theme and buttons)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install zig ${{ env.ZIG_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
+            exit 1
+          fi
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      - name: Run the app's gates
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+          RUU_GATE_OUT: ${{ runner.temp }}/apkraf-gate
+        run: |
+          # bash -e exits at the first non-zero command, and here that command is the gate itself:
+          # the step would end with no verdict line and no summary. The gate's own exit code decides.
+          set +euo pipefail
+          bash examples/apkraf/gate.sh > "$RUNNER_TEMP/gate.out" 2>&1
+          code=$?
+          cat "$RUNNER_TEMP/gate.out"
+          {
+            echo "### apkraf gates: exit $code"
+            echo '```'
+            grep -E '^(ok|FAIL|GATE FAILED|all gates passed)' "$RUNNER_TEMP/gate.out" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$code" -ne 0 ]; then
+            echo "::error::an apkraf frame gate is red. A theme FAIL names the point, the colour it painted and the colour the theme says it should be; a setup FAIL means the gate never judged anything."
+            exit 1
+          fi
+          # The gate prints this line only after every check passed. If the script ever exits 0
+          # without it, the step would be green over nothing, so its absence is a failure.
+          grep -q '^all gates passed$' "$RUNNER_TEMP/gate.out" || {
+            echo "::error::the gate exited 0 but never printed 'all gates passed', so nothing was judged"
+            exit 1
+          }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: apkraf-gate-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/apkraf-gate
+            ${{ runner.temp }}/gate.out
+          if-no-files-found: warn
