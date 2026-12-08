@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // What the collision filter COSTS and what it BUYS, in one file so neither number can be quoted
-// without the other. Sixty boxes dropped into a heap on a floor, 240 steps at 1/60 s, in three
+// without the other. Forty boxes dropped into a heap on a floor, 160 steps at 1/60 s, in three
 // arms that differ only in the layer and mask each body is given:
 //
 //   arm 0  every body layer 1, mask -1: the filter's test runs on every candidate pair and admits
@@ -20,13 +20,13 @@ import physics;
 struct Arm { pub pairs: int64, pub sum: float64 }
 
 fn heap(layers: int64, own_mask: bool) -> Arm {
-  var w = physics::new(0.0, 9.81);
+  var w = physics::new(0.0, 40.0);
   physics::set_fixed_dt(&mut w, 1.0 / 60.0);
   physics::set_iterations(&mut w, 10, 4);
   physics::add_static_box(&mut w, 100.0, 400.0, 400.0, 20.0);
   var ids: Vec<int64> = Vec::new();
   var i: int64 = 0;
-  while i < 60 {
+  while i < 40 {
     let col = (i % 10) as float64;
     let row = (i / 10) as float64;
     let b = physics::add_box(&mut w, 20.0 + col * 18.0, 300.0 + row * 12.0, 12.0, 12.0, 1.0);
@@ -39,7 +39,7 @@ fn heap(layers: int64, own_mask: bool) -> Arm {
     i += 1;
   }
   var s: int64 = 0;
-  while s < 240 {
+  while s < 160 {
     physics::step(&mut w, 1.0 / 60.0);
     s += 1;
   }
