@@ -456,7 +456,16 @@ What a Ruu app can do now, verified where it says so:
   MediaPlayer.
 - **Fonts and RTL**: the kit draws text from shipped subset fonts with real metrics, kerning and
   ligatures, and Arabic shaping comes from a joining table for the shipped Amiri subset. Complex
-  scripts outside those subsets, and system font fallback, are not supported.
+  scripts outside those subsets, and system font fallback, are not supported. The ordinary text call
+  is `gfxtext` (`engine/gpu/gfxtext.ruu`): `gfxtext::load(bytes)` takes a font's bytes - an embedded
+  font module decoded, `binary::base64_decode(font_data::font_b64())` the way `examples/kit-demo-ar`
+  does it - and returns false, leaving the face unloaded, if the bytes are not a usable font. After
+  that, `gfxtext::text(&mut canvas, s, x, y, scale, color)` takes exactly the arguments
+  `gfx::draw_text` takes and shapes a right-to-left string through the same shaper the kit uses, at
+  7 * scale pixels per em, right-anchored on the same box and sitting on the same baseline. With no
+  face loaded, or for a left-to-right string, it calls `gfx::draw_text` itself - the 5x7 bitmap font -
+  so a program that never loads a face draws what it drew before. `gfxtext::loaded()` reports the
+  state and `gfxtext::unload()` clears it.
 - **Home-screen widgets** are supported for an APK. They are built but not yet verified on a
   device (docs/ANDROID_PLATFORM.md, "Home-screen widgets: built, not yet verified on a device").
 - **Not there yet**: push notifications, Play Store bundles beyond
