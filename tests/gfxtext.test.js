@@ -19,7 +19,7 @@ const ZIG = process.env.RUU_ZIG, SHIM = hostShim();
 test('gfxtext: no face is the bitmap path, a loaded face is the shaper', { skip: (!ZIG || !SHIM || !existsSync(SHIM)) && 'set RUU_ZIG' }, () => {
   const d = mkdtempSync(join(tmpdir(), 'ruu-gfxtext-'));
   const ruu = new URL('../bin/ruu.js', import.meta.url).pathname;
-  const src = new URL('./kit/gfxtext.ruu', import.meta.url).pathname;
+  const src = new URL('./kit/gfxtext_dispatch.ruu', import.meta.url).pathname;
   const gpu = new URL('../engine/gpu', import.meta.url).pathname;
   const fonts = new URL('./fonts', import.meta.url).pathname;
   const b = spawnSync('node', [ruu, 'build', src, '-o', join(d, 'p'), '--backend=llvm', `--link=${SHIM}`,
