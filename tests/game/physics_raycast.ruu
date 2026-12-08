@@ -404,5 +404,24 @@ fn main() {
     " left " + to_string(rlside.fraction) + " right " + to_string(rrside.fraction) +
     " diag " + to_string(rgside.fraction) + " n " + to_string(rgside.nx));
 
+  // (22) A ray leaving a surface it is exactly touching does not hit it. The slab test reported a
+  // contact at fraction 0 with the face's normal, so a ray fired from on a wall or a floor was stopped
+  // by the surface it was leaving - the same defect the disc cast had, in the other primitive. Floor
+  // box at (0, 10), 40 x 20, top face y 0.
+  var wlf = physics::new(0.0, 0.0);
+  let flr = physics::add_static_box(&mut wlf, 0.0, 10.0, 40.0, 20.0);
+  let rup = physics::raycast(&wlf, 0.0, 0.0, 0.0, -5.0) ?? physics::no_ray();
+  let rdn = physics::raycast(&wlf, 0.0, 0.0, 0.0, 5.0) ?? physics::no_ray();
+  let rout = physics::raycast(&wlf, 20.0, 10.0, 5.0, 0.0) ?? physics::no_ray();
+  let rin = physics::raycast(&wlf, 20.0, 10.0, -5.0, 0.0) ?? physics::no_ray();
+  let rcross = physics::raycast(&wlf, 0.0, -10.0, 0.0, 20.0) ?? physics::no_ray();
+  fails += check("a ray leaving a surface it touches does not hit it",
+    flr >= 0 && rup.fraction > 1.0 && near(rdn.fraction, 0.0, 1.0e-12) && rdn.ny == -1.0 &&
+    rout.fraction > 1.0 && near(rin.fraction, 0.0, 1.0e-12) && rin.nx == 1.0 &&
+    near(rcross.fraction, 0.5, 1.0e-12),
+    "up " + to_string(rup.fraction) + " down " + to_string(rdn.fraction) + " n " + to_string(rdn.ny) +
+    " out " + to_string(rout.fraction) + " in " + to_string(rin.fraction) + " n " + to_string(rin.nx) +
+    " cross " + to_string(rcross.fraction));
+
   print("FAILS " + to_string(fails));
 }
