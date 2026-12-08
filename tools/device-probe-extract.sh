@@ -125,15 +125,37 @@ if [ -z "${new_file:-}" ]; then
   die FAILED "no new file appeared anywhere under $DL within 20s of pressing the extract button on the row for $pkg_row (extract-1-before.png, extract-2-selected.png, extract-4-after.png, downloads-before.txt, downloads-after.txt)"
 fi
 
-saved_bytes=$("$ADB" shell stat -c %s "$new_file" 2>/dev/null </dev/null | tr -d '\r' | head -1)
+# Every path the save left behind, each with a size that has stopped being zero: MediaStore creates
+# the entry before the bytes are copied, so a size read the instant the path appears can be zero for
+# a save that is still being written.
+list_files > "$OUT/downloads-after.txt"
+: > "$OUT/downloads-new.txt"
+# Read the paths a line at a time: a saved name can carry spaces ("2 Button Navigation Bar-1.0.apk"),
+# and word splitting on them would turn one path into four arguments.
+while IFS= read -r f; do
+  sz=$("$ADB" shell stat -c %s "$f" 2>/dev/null </dev/null | tr -d '\r' | head -1)
+  i=0
+  while [ "${sz:-0}" = "0" ] && [ "$i" -lt 10 ]; do
+    sleep 1
+    sz=$("$ADB" shell stat -c %s "$f" 2>/dev/null </dev/null | tr -d '\r' | head -1)
+    i=$((i + 1))
+  done
+  printf '%s %s\n' "${sz:-0}" "$f" >> "$OUT/downloads-new.txt"
+done < <(comm -13 "$OUT/downloads-before.txt" "$OUT/downloads-after.txt")
+echo "   what the save left: $(tr '\n' ';' < "$OUT/downloads-new.txt"), source ${src_bytes:-unknown} bytes"
+
+new_file=$(awk -v want="${src_bytes:-}" 'want != "" && $1 == want {print $2}' "$OUT/downloads-new.txt" | head -1)
+if [ -z "${new_file:-}" ]; then
+  die FAILED "the app saved nothing that matches the package: $(tr '\n' ';' < "$OUT/downloads-new.txt") against $pkg_row's own ${src_bytes:-unknown} bytes on the device (extract-4-after.png, downloads-new.txt)"
+fi
+extras=$(awk -v m="$new_file" '$2 != m' "$OUT/downloads-new.txt" | tr '\n' ';')
+
+saved_bytes=$(awk -v m="$new_file" '$2 == m {print $1}' "$OUT/downloads-new.txt" | head -1)
 "$ADB" pull "$new_file" "$OUT/extracted.apk" >/dev/null 2>&1 </dev/null || true
 pulled_bytes=""
 [ -s "$OUT/extracted.apk" ] && pulled_bytes=$(stat -c %s "$OUT/extracted.apk" 2>/dev/null || echo "")
 
 echo "   saved $new_file, ${saved_bytes:-unknown} bytes on the device, ${pulled_bytes:-not pulled} bytes pulled, source ${src_bytes:-unknown} bytes"
-if [ -n "${src_bytes:-}" ] && [ "${saved_bytes:-0}" != "$src_bytes" ]; then
-  die FAILED "the app saved $new_file but it is ${saved_bytes:-0} bytes against the package's own ${src_bytes} bytes on the device, so what landed in $DL is not that package's APK (extract-4-after.png, downloads-after.txt)"
-fi
 if [ -n "${pulled_bytes:-}" ] && [ "${pulled_bytes:-0}" != "${saved_bytes:-0}" ]; then
   die FAILED "the file in $DL is ${saved_bytes:-0} bytes but only ${pulled_bytes} bytes could be pulled off the device, so the saved copy is not readable in full (extract-4-after.png)"
 fi
@@ -141,5 +163,8 @@ fi
 sha=$(sha256sum "$OUT/extracted.apk" 2>/dev/null | cut -d' ' -f1 || true)
 if [ "$state" = "dialog" ]; then
   die EXTRACTED-WITH-DIALOG "$new_file, ${saved_bytes:-0} bytes in $DL, sha256 ${sha:-none} (the save went through a system picker, so it is not one tap)"
+fi
+if [ -n "${extras:-}" ]; then
+  die EXTRACTED "$new_file, ${saved_bytes:-0} bytes in $DL, sha256 ${sha:-none}, matching the ${src_bytes:-unknown} bytes of $pkg_row on the device; the same save also left $extras"
 fi
 die EXTRACTED "$new_file, ${saved_bytes:-0} bytes in $DL, sha256 ${sha:-none}, matching the ${src_bytes:-unknown} bytes of $pkg_row on the device"
