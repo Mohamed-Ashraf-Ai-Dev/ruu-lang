@@ -15,8 +15,7 @@ fn make() -> fn() -> uint64 {
   var a: int64 = 1;
   var b: int64 = 2;
   var c: int64 = 3;
-  var d: int64 = 4;
-  let f = || { v.len() + (a + b + c + d) as uint64 };
+  let f = || { v.len() + (a + b + c) as uint64 };
   f
 }
 fn use() -> uint64 {

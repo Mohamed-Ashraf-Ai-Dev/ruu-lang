@@ -6262,7 +6262,20 @@ class FnGen {
       // position the value ends up in, and it is written into the environment's flags word by the
       // let's own emission below.
       if (closureInit && !st.closureFree && closureEscapes(st.name, stmts, tail)) {
-        st.closureEscapes = { cells: (closureInit.captures ?? []).length };
+        // The capture's own declaration says what the cell holds, which is what the free has to
+        // know. The search is the one the non-escaping record above uses: the block the closure
+        // literal sits in first, then the enclosing statement list.
+        const inner2 = closureInit === st.init ? stmts : (st.init.stmts ?? []);
+        const caps2 = closureInit.captures ?? [];
+        const kinds = caps2.map((c) => {
+          let cap = inner2.find((x) => x.type === 'Let' && !x.pattern && x.name === c.name && x.init);
+          if (!cap) cap = stmts.find((x, k) => k < i && x.type === 'Let' && !x.pattern && x.name === c.name && x.init);
+          if (!cap) return 0;
+          if (vecOfScalarStructName(this.g, cap.ty)) return 2;
+          if (vecOfScalar(cap.ty)) return 1;
+          return 0;
+        });
+        st.closureEscapes = { cells: caps2.length, kinds };
       }
     }
   }
@@ -6300,7 +6313,7 @@ class FnGen {
   emitMoveEnvFrees(env, f) {
     (f.moveCaps ?? []).forEach((c, i) => {
       const a = this.reg(); const cell = this.reg();
-      this.ins(`  ${a} = getelementptr i8, ptr ${env}, i64 ${(2 + i) * 8}`);
+      this.ins(`  ${a} = getelementptr i8, ptr ${env}, i64 ${(3 + i) * 8}`);
       this.ins(`  ${cell} = load ptr, ptr ${a}`);
       if (c.vec) {
         const v = this.reg();
@@ -6694,6 +6707,14 @@ class FnGen {
             const fp = this.reg();
             this.ins(`  ${fp} = getelementptr i8, ptr ${env0}, i64 8`);
             this.ins(`  store i64 ${((s.closureEscapes.cells << 2) | 3)}, ptr ${fp}`);
+            const kinds = s.closureEscapes.kinds ?? [];
+            if (kinds.some((k) => k !== 0)) {
+              const gname = `@.clokinds.${this.g.closureN}`;
+              this.g.globals.push(`${gname} = private unnamed_addr constant [${kinds.length} x i64] [${kinds.map((k) => `i64 ${k}`).join(', ')}]`);
+              const kp = this.reg();
+              this.ins(`  ${kp} = getelementptr i8, ptr ${env0}, i64 16`);
+              this.ins(`  store ptr ${gname}, ptr ${kp}`);
+            }
           }
         }
         // A closure the callee built belongs to the caller: every way out of that callee hands out a
@@ -9531,7 +9552,7 @@ FnGen.prototype.closureLit = function (e) {
   sub.sig = { name, ret: { lty: retLty, ty: fnty.ret }, params: [{ lty: 'ptr', ty: null }, ...fnty.params.map((pt, i) => ({ lty: paramLtys[i], ty: pt }))] };
   caps.forEach((c, i) => {
     const addr = sub.reg();
-    sub.ins(`  ${addr} = getelementptr i8, ptr %env, i64 ${(2 + i) * 8}`);
+    sub.ins(`  ${addr} = getelementptr i8, ptr %env, i64 ${(3 + i) * 8}`);
     const cell = sub.reg();
     sub.ins(`  ${cell} = load ptr, ptr ${addr}`);
     // The cell of a promoted string local carries its ownership record at offset 8. A read of the
@@ -9618,7 +9639,7 @@ FnGen.prototype.closureLit = function (e) {
   this.g.helpers.push(`define ${retLty} @${name}(${paramsText}) {\n${sub.blocks.join('\n')}\n}`);
 
   const env = this.reg();
-  this.ins(`  ${env} = call ptr @ruu_rt_alloc(i64 ${(2 + caps.length) * 8})`);
+  this.ins(`  ${env} = call ptr @ruu_rt_alloc(i64 ${(3 + caps.length) * 8})`);
   this.ins(`  store ptr @${name}, ptr ${env}`);
   // Word 1 is the flags word, the same word a bare function value's static block carries. Bit 0
   // says this block is a closure environment and not static data, so a drop site may free it at
@@ -9627,6 +9648,14 @@ FnGen.prototype.closureLit = function (e) {
   const flags = this.reg();
   this.ins(`  ${flags} = getelementptr i8, ptr ${env}, i64 8`);
   this.ins(`  store i64 1, ptr ${flags}`);
+  // Word 2 is a pointer to a per-cell kind table, or null when nothing needs a walk. The kind says
+  // what a cell holds, which is what a free has to know before it reaches inside one: 0 a scalar,
+  // 1 a Vec the plain walk frees, 2 a Vec whose element blocks need their own walk. A wrong kind
+  // here would be a crash in the free path, so the kind gets its own word rather than two bits
+  // packed into the flags.
+  const kindsW = this.reg();
+  this.ins(`  ${kindsW} = getelementptr i8, ptr ${env}, i64 16`);
+  this.ins(`  store ptr null, ptr ${kindsW}`);
   caps.forEach((c, i) => {
     const slot = this.scope.get(c.name);
     let cell = slot.ptr;
@@ -9640,7 +9669,7 @@ FnGen.prototype.closureLit = function (e) {
       this.ins(`  store ${slot.lty} ${v.text}, ptr ${cell}`);
     }
     const addr = this.reg();
-    this.ins(`  ${addr} = getelementptr i8, ptr ${env}, i64 ${(2 + i) * 8}`);
+    this.ins(`  ${addr} = getelementptr i8, ptr ${env}, i64 ${(3 + i) * 8}`);
     this.ins(`  store ptr ${cell}, ptr ${addr}`);
   });
   // A `move` closure owns private cells and copies (the originals stay with the enclosing scope), so
@@ -10501,15 +10530,23 @@ void* ruu_rt_alloc(int64_t n) { return ruu_xmalloc((size_t)n); }
 /* The single free for a closure value, wherever it is dropped. Word 0 is the code pointer, word 1
    the flags: bit 0 set means this block is a heap environment and not a bare function's static
    block, and bit 1 means it owns its cells. A bare function value has flags 0 and is never freed. */
+void ruu_rt_vec_free(char*);
+void ruu_rt_vec_free_elems(char*);
 void ruu_rt_closure_free(void* env) {
   if (!env) return;
   uint64_t flags = ((uint64_t*)env)[1];
   if (!(flags & 1)) return;
   if (flags & 2) {
     uint64_t n = flags >> 2;
+    const int64_t* kinds = (const int64_t*)((void**)env)[2];
     for (uint64_t i = 0; i < n; i++) {
-      void* cell = ((void**)env)[2 + i];
-      if (cell) free(cell);
+      void* cell = ((void**)env)[3 + i];
+      if (!cell) continue;
+      int64_t k = kinds ? kinds[i] : 0;
+      if (k == 1) ruu_rt_vec_free(*(char**)cell);
+      else if (k == 2) ruu_rt_vec_free_elems(*(char**)cell);
+      /* An unrecognised kind frees the cell and stops: a leak, never a crash. */
+      free(cell);
     }
   }
   free(env);
