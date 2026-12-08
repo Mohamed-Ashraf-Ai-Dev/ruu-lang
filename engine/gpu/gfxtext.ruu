@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// gfxtext: the ordinary text call, shaped when a face is loaded.
+//
+// gfx::draw_text is the built-in 5x7 bitmap font and stays that. It cannot reach the shaper: gfx
+// carries no imports by design (its header says the same source runs on the interpreter, the js
+// backend and the llvm and wasm backends), and shapedraw imports gfx, so a face-aware draw_text
+// inside gfx would either be a cycle or drag ttf, shape, paths and shapedraw into every backend that
+// draws a rectangle. This module is the seam above both: an app that has a font says so once with
+// load(), and from then on text() shapes; an app that never loads a face gets exactly the bitmap
+// path it had before, because the fallback calls gfx::draw_text itself rather than reimplementing it.
+//
+//   import gfxtext;
+//   gfxtext::load(font_data::font_b64() ... decoded bytes);
+//   gfxtext::text(&mut canvas, "السلام عليكم", 24, 40, 2, 0x000000FF);
+import gfx;
+import shape;
+import shapedraw;
+import ttf;
+import bidi;
+
+var HAVE: bool = false;
+var FACE: ttf::Font = ttf::parse(binary::zero(0));
+
+// Load the face text() shapes with. False when the bytes are not a usable font, and then text()
+// keeps drawing the bitmap font instead of drawing nothing: a face that failed to parse must not
+// turn into blank lines.
+pub fn load(bytes: bytes) -> bool {
+  let f = ttf::parse(bytes);
+  if ttf::glyph_id(&f, 0x41) == 0 { return false; }
+  FACE = f;
+  HAVE = true;
+  return true;
+}
+
+pub fn unload() { HAVE = false; }
+
+pub fn loaded() -> bool { return HAVE; }
+
+// Draw text with the top left at (x, y), the same arguments gfx::draw_text takes. With a face loaded
+// and a right-to-left string, this is the shaper at 7 * scale pixels per em, right-anchored on the
+// same box and sitting on the baseline the bitmap cell uses; with no face, or an LTR string, it is
+// gfx::draw_text and nothing else.
+pub fn text(c: &mut gfx::Canvas, s: string, x: int32, y: int32, scale: int32, color: uint32) {
+  if HAVE == false || bidi::is_rtl(s) == false {
+    gfx::draw_text(c, s, x, y, scale, color);
+    return;
+  }
+  let px = (7 * scale) as int64;
+  // A local copy of the face: a borrow of a module-level global is refused by the language (E0703),
+  // and the copy is the struct's own bytes handle plus its table offsets, not the font.
+  let f = FACE;
+  let w = shape::measure_rtl(&f, s, px);
+  let x_right = ((x as int64) + w) * 256;
+  let y_base = ((y as int64) + ttf::ascent_px(&f, px)) * 256;
+  shapedraw::draw_rtl(c, &f, s, x_right, y_base, px, color);
+}
