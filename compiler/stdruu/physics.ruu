@@ -246,6 +246,13 @@ pub struct Joint {
   // The impulse at which this joint gives way. 0 means it never breaks, which is what every joint
   // did before this existed.
   pub max_impulse: float64,
+  // The load this joint is holding: the magnitude of its accumulated impulse on the last step it was
+  // solved. A pair that has gone to sleep keeps the value from its last awake step instead of reading
+  // zero. That is not a stale number: a sleeping body has no changing forces by definition, so the load
+  // it carried when it went quiet is the load it is still carrying. The accumulated impulse itself does
+  // resolve to zero one step after sleep, because nothing feeds the pair gravity any more, and that zero
+  // is the solver answering the right question for a body that does not move.
+  pub load: float64,
 }
 
 pub struct World {
@@ -461,7 +468,7 @@ fn empty_joint() -> Joint {
     rest: 0.0, ref_angle: 0.0, lower: 0.0, upper: 0.0,
     use_limit: false, motor_speed: 0.0, max_motor_impulse: 0.0, use_motor: false,
     p: 0.0, p2x: 0.0, p2y: 0.0, p2a: 0.0,
-    p3x: 0.0, p3y: 0.0, p3a: 0.0, lim: 0.0, mot: 0.0, max_impulse: 0.0,
+    p3x: 0.0, p3y: 0.0, p3a: 0.0, lim: 0.0, mot: 0.0, max_impulse: 0.0, load: 0.0,
   };
 }
 
@@ -2690,12 +2697,17 @@ fn update_triggers(w: &mut World) {
 
 pub fn joint_impulse(w: &World, id: int64) -> float64 {
   if id < 0 || id >= w.joints.len() as int64 { return 0.0; }
-  let j = w.joints[id as uint64];
-  if j.kind == 1 { return glmath::abs(j.p); }
-  if j.kind == 4 { return fmath::sqrt(j.p3x * j.p3x + j.p3y * j.p3y); }
-  return fmath::sqrt(j.p2x * j.p2x + j.p2y * j.p2y);
+  return w.joints[id as uint64].load;
 }
 
+// The magnitude of a joint's accumulated impulse, per joint kind. One place, so the carried load and the
+// solver cannot disagree about what "the impulse" is.
+fn joint_load_of(j: &Joint) -> float64 {
+  if j.kind == 1 { return glmath::abs(j.p); }
+  if j.kind == 4 { return fmath::sqrt(j.p3x * j.p3x + j.p3y * j.p3y); }
+  if j.kind == 3 { return glmath::abs(j.p2x); }
+  return fmath::sqrt(j.p2x * j.p2x + j.p2y * j.p2y);
+}
 pub fn set_joint_break(w: &mut World, id: int64, max_impulse: float64) -> bool {
   if id < 0 || id >= w.joints.len() as int64 { return false; }
   if !fin(max_impulse) || max_impulse < 0.0 { return false; }
@@ -3255,9 +3267,16 @@ fn prepare_joints(w: &mut World, dt: float64) {
       // limit and motor impulses are solved from scratch each step
       w.joints[j].lim = 0.0;
       w.joints[j].mot = 0.0;
-      if ba.sleeping && bb.sleeping {
-        // both asleep: nothing to solve
+      // A joint is idle when neither end can move: both ends are either asleep or static. A static
+      // anchor is never marked sleeping, so asking `ba.sleeping && bb.sleeping` would miss every joint
+      // that hangs from one, which is most of them.
+      let moving_a = ba.inv_mass > 0.0 && !ba.sleeping;
+      let moving_b = bb.inv_mass > 0.0 && !bb.sleeping;
+      if !(moving_a || moving_b) {
+        // Idle: the carried load stands. Updating it here would follow the accumulated impulse down to
+        // zero, and a break point on a settled joint would never fire.
       } else {
+        w.joints[j].load = joint_load_of(jt);
         if ba.sleeping && bb.inv_mass > 0.0 { wake(w, jt.a); }
         if bb.sleeping && ba.inv_mass > 0.0 { wake(w, jt.b); }
       }
