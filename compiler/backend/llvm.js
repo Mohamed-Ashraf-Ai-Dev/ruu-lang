@@ -16934,14 +16934,47 @@ int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
   return 1;
 }
 int64_t ruu_gfx_blit(int64_t x, int64_t y) { return ruu_gfx_blit_rect(x, y, g_fb_w, g_fb_h); }
+// A repaint that fails must not mark the window as shown. The window is still blank, and a
+// generation marked shown there is never repainted again: the app sits on a blank window until
+// something else changes the surface. So a failure leaves the generation alone and the next sleep
+// tries again - bounded, because a retry that never gives up stops a program that only paints on
+// change from ever getting on with its work. The budget is per window generation (a new surface gets
+// a fresh one) and the give-up is logged once, naming the step that failed: a blank window with no
+// line in logcat is the defect this exists to prevent.
+#define RUU_GFX_REPAINT_TRIES 3
+static int64_t g_repaint_gen = -1;
+static int g_repaint_tries = 0;
+static int g_repaint_gave_up = 0;
+static void ruu_gfx_repaint_give_up(const char* why) {
+  if (g_repaint_gave_up) return;
+  g_repaint_gave_up = 1;
+  char b[192];
+  snprintf(b, sizeof b, "gfx repaint: gave up after %d attempts on this window (%s); it stays as it was until the surface changes", RUU_GFX_REPAINT_TRIES, why);
+  __android_log_write(4, "ruu", b);
+}
 void ruu_gfx_sleep(int64_t ms) {
   // A program that paints only when something changes would show a blank or stale screen after
   // the app is left and reopened: the new window has no picture. Every program that waits calls
   // sleep, so repaint the last blitted canvas here once per surface change, on the render thread.
   ruu_gfx_sync();
-  if (g_blit_last_ok && g_gfx_gen != g_gfx_shown_gen && (g_gfx_win || g_gfx_surf) && ruu_gfx_egl_up()) {
-    if (ruu_gfx_blit_rect(g_blit_last_x, g_blit_last_y, g_blit_last_w, g_blit_last_h)) ruu_gfx_swap();
-    else g_gfx_shown_gen = g_gfx_gen;
+  if (g_blit_last_ok && g_gfx_gen != g_gfx_shown_gen && (g_gfx_win || g_gfx_surf)) {
+    if (g_repaint_gen != g_gfx_gen) { g_repaint_gen = g_gfx_gen; g_repaint_tries = 0; g_repaint_gave_up = 0; }
+    if (!g_repaint_gave_up) {
+      g_repaint_tries++;
+      if (!ruu_gfx_egl_up()) {
+        // The EGL code itself is logged by ruu_gfx_egl_fail; this line only says the retries ran out.
+        if (g_repaint_tries >= RUU_GFX_REPAINT_TRIES) ruu_gfx_repaint_give_up("the EGL surface would not come up");
+      } else if (ruu_gfx_blit_rect(g_blit_last_x, g_blit_last_y, g_blit_last_w, g_blit_last_h)) {
+        // ruu_gfx_swap sets g_gfx_shown_gen only when the frame was displayed, so a swap that fails
+        // leaves the generation unshown and the next sleep retries it, under the same budget.
+        ruu_gfx_swap();
+        if (g_repaint_tries >= RUU_GFX_REPAINT_TRIES && g_gfx_gen != g_gfx_shown_gen) {
+          ruu_gfx_repaint_give_up("the frame would not present");
+        }
+      } else if (g_repaint_tries >= RUU_GFX_REPAINT_TRIES) {
+        ruu_gfx_repaint_give_up("the last canvas would not blit");
+      }
+    }
   }
   if (ms <= 0) return;
   struct timespec ts; ts.tv_sec = ms / 1000; ts.tv_nsec = (ms % 1000) * 1000000L;
