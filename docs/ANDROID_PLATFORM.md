@@ -1140,9 +1140,9 @@ the two timings that never ran now run. 0 deaths in 180 closes there, and 0 in 1
 five-stage run 47800371376, which by the rule of three bounds the per-close death rate under about
 0.25%. That is a count and a bound, not a fix.
 
-## The capabilities added in December: nine in, one out
+## The capabilities added in December: ten in, one out
 
-Eight of the ten capabilities this section used to leave out are now reachable from Ruu. Each one is
+Ten of the capabilities this section used to leave out are now reachable from Ruu. Each one is
 four things: a function in `compiler/stdruu/channel.ruu`, a branch of `handleChan` in the wrapper, a
 manifest consequence the build derives from the program's own sources, and a test. A program that
 calls none of them declares none of it: a calculator does not ask for the contact list, and a drawing
@@ -1156,6 +1156,7 @@ app does not advertise that it accepts a share.
 | text to speech | `speak(text)`, `speak_state()`, `speak_stop()` | `svcTts` over `TextToSpeech`, queue depth reported, engine shut down in `onDestroy` | nothing | `tests/capabilities_host.test.js` |
 | contacts | `contacts_find(query, limit)` | `svcContacts` over `ContactsContract` | `READ_CONTACTS` | `tests/capabilities_host.test.js` |
 | SMS | `sms_send(number, text)`, `sms_inbox(limit)` | `svcSms`: `SmsManager` with the part count, and `content://sms/inbox` | `SEND_SMS` and `READ_SMS`, plus `android.hardware.telephony` as a `required="false"` feature | `tests/capabilities_host.test.js` |
+| call state, and who is calling | `call_watch(id)`, `call_read()`, `call_stop()` | `svcCall` over a `CallStateWatch` that subclasses `PhoneStateListener` (a class, so no proxy can be one) and posts into the bridge's own event buffer | `READ_PHONE_STATE` and `READ_CALL_LOG`, plus `android.hardware.telephony` as a `required="false"` feature | `tests/call_watch_host.test.js`, `tests/call_channel_host.test.js`, `tests/call_manifest.test.js` |
 | biometric-gated keys | `biokey_create`, `biokey_state`, `biokey_seal`, `biokey_open` | `svcBiokey`: a `KeyGenParameterSpec` with `setUserAuthenticationRequired(true)`, and the cipher handed to `BiometricPrompt` as a `CryptoObject`, so the key is usable only inside an authenticated session | nothing | `tests/capabilities_host.test.js` |
 | app shortcuts | `shortcut_set`, `shortcut_list`, `shortcut_remove`, `shortcut_clear`, `shortcut_taken`, `shortcut_seq` | `svcShortcut` over `ShortcutManager`; a shortcut's action comes back as an inbound intent | `launchMode="singleTop"`, for the same reason a share needs it | `tests/capabilities_host.test.js` |
 | home-screen widget | `widget_set`, `widget_state` | `svcWidget` stores the text; `RuuWidgetProvider` (an `AppWidgetProvider`) pushes it into the inflated `RemoteViews` | the receiver `dev.ruu.app0.RuuWidgetProvider` for `APPWIDGET_UPDATE` with `android:resource` meta-data, plus `res/xml`, `res/layout` and an `id` entry | `tests/widget_resources.test.js` (APK: `res/` entries, `resources.arsc` types, manifest meta-data) |
@@ -1171,6 +1172,65 @@ A share is read, not remembered as an event: `share_seq` is a counter that only 
 that reads at its own pace sees each share once. The body is escaped with `%` (newline, pipe and `%`
 itself), and `channel::unesc` undoes it, which is the same escaping the rest of the channel protocol
 uses.
+
+### A callback whose type is a class: call state, and who is calling
+
+    channel::call_watch(id) -> Result<string>   start the watch; "watching <state> numbers=<0|1>"
+    channel::call_read()    -> Result<Call>     state, number, seq, age_ms
+    channel::call_stop()    -> Result<int64>    how many callbacks the watch delivered
+
+**Why this one needed a Java class and not the bridge.** Every listener the bridge attaches is a
+`java.lang.reflect.Proxy` (`Bridge.makeProxy`), and a proxy can only stand in for an interface.
+`PhoneStateListener` is a class; `CallScreeningService` and `NotificationListenerService` are bound
+Services the platform binds by class name. A callback of that shape cannot be reached by reflection
+at all, so the wrapper subclasses it: `CallStateWatch extends PhoneStateListener` and overrides the
+one callback method platform-35 declares, `onCallStateChanged(int, String)`. Nothing about how a
+callback reaches a program changed. The subclass writes one line into the same 4096-event ring buffer
+a proxied listener writes to (`Bridge.postEvent`: same cap, same `D <n>` dropped count) and Ruu
+drains it on its own loop, so no Ruu code runs on a Java thread and there is no second queue. The
+line is `<id> L onCallStateChanged s<state> s<number>`, the shape `androidapi::next_event` already
+parses, so the language needed no new event path: `event_method(e)` is `onCallStateChanged` and
+`event_args(e)` is `[state, number]`, with the number null when the platform gave none.
+
+**What the two permissions do**, in the platform's own words (`developer.android.com`,
+`PhoneStateListener.onCallStateChanged(int, String)`):
+
+| permission | refused | granted |
+| --- | --- | --- |
+| `READ_PHONE_STATE` | `listen()` throws `SecurityException` for an app targeting API 31+, so nothing arrives at all: `call_watch` answers `error perm_denied` and no event is ever posted | the callback fires on every call-state change: `idle`, `ringing`, `offhook` |
+| `READ_CALL_LOG` | the state still arrives and the number does not. The documentation: "If application does not have READ_CALL_LOG permission or carrier privileges (see TelephonyManager.hasCarrierPrivileges), an empty string will be passed as an argument" - which reaches a program as null in an event and `""` in `call_read` | the incoming number arrives with the state, which is what a program needs to decide whether this is the contact it cares about |
+
+So an app with only `READ_PHONE_STATE` knows the phone is ringing and not who is calling. That is why
+`call_watch` answers `numbers=0|1` when the watch starts: the program learns which of the two it has
+before a call, instead of during one it cannot inspect. Both are runtime grants, asked with
+`channel::perm_request("android.permission.READ_CALL_LOG")`; `READ_CALL_LOG` is also a
+hard-restricted permission for Play, which is a fact about a listing, not about a build.
+
+The watch is not stopped in `onPause`, unlike the location watch. An incoming call puts the dialer in
+front of this app, so a watch that stopped with the foreground would never see the one event it
+exists for. A call-state registration is a callback rather than a polling loop, so what it costs
+while the app is away is one binder callback per state change.
+
+**What proves it, and what does not.** `tests/call_watch_host.test.js` compiles `CallWatch.java`,
+`CallStateWatch.java` and `Bridge.java` - the sources the dex is built from - against a stand-in for
+`android.telephony` shaped like platform-35's class, and runs `tests/bridge/CallWatchHarness.java`:
+both documented answers produce the documented line, one change is one event (a second start replaces
+the listener instead of stacking a second registration), the replies are the exact strings the
+channel parses, and a stopped watch posts nothing. `tests/call_channel_host.test.js` runs a real Ruu
+program against a stand-in wrapper and pins the request text and the reply parsing, including an
+escaped number and the three error words. The manifest side is measured on a real APK: a program that
+calls `channel::call_watch` builds an APK whose manifest carries both permissions and
+`android.hardware.telephony` as a `required="false"` feature (`tests/call_manifest.test.js` holds the
+table row; `aapt2 dump badging` on a build of such a program shows the two `<uses-permission>` lines
+and `uses-feature-not-required`).
+
+**Not proven: that a phone delivers a call state to this class, and that the number arrives with
+it.** No device run has happened. `adb emu gsm call <number>` is the mechanism, and the emulator
+could not be started where this was built (no KVM, and the emulator refuses a one-core host), so the
+incoming-call proof is outstanding rather than done. The `x86_64` library the emulator would run is
+in the APK already (`.github/workflows/android-emulator.yml` runs an `x86_64` image), so the run that
+closes it is a dispatch of that workflow with a step that calls `adb emu gsm call <number>` and reads
+the event the program wrote.
 
 ### What is not there: push
 
