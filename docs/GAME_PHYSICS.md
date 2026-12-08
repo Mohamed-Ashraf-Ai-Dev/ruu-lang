@@ -123,9 +123,37 @@ downhill, so the character walks up the ramp and slides back down it in the same
 measured it as "climbed -4.71 units" on a 20-degree ramp. Probe first, and a grounded character is
 not moved down at all.
 
+Which test catches which: the browser suite in `tools/webharness/tests/physics_platform.mjs` measures
+that the ramp is climbed and a wall stops the character; it passes with gravity-then-zero put back,
+because that bug only shows at slow walk speeds. `tests/game/physics_platform.ruu` is the test that
+catches it, driving the same controller at 3 units per second. A green browser suite is not evidence
+that a controller is written correctly.
+
 A slope limit is one number read off the grounded cast's normal: standable if `ny <= -0.75`, about
 41 degrees. On a 20-degree ramp (`ny` -0.9394) the character walks up, climbing 2.56 units over 180
 frames at 3 units/s. On a 57-degree one (`ny` -0.5403) it slides 55.79 units downhill in 18 frames.
+
+### Triggers: entered and exited
+
+A sensor is a body that overlaps and is found by every query but never pushes anything, which is what
+a pickup, a checkpoint or a door needs. What a game then asks is "which of these did I just enter",
+and until now it wrote that by keeping last frame's overlap list and diffing it by hand - the same
+code in every game, so the module owns it now:
+
+```
+var prev: Vec<int64> = Vec::new();
+// each frame
+let now = physics::overlaps_circle(&w, physics::x(&w, player), physics::y(&w, player), 0.5);
+let enter = physics::entered(&prev, &now);   // ids in now that were not in prev
+let leave = physics::exited(&prev, &now);    // ids in prev that are not in now
+prev = now;
+```
+
+Two sensor circles at (5,0) and (8,0) of radius 0.5, a radius-0.5 disc walking right at 0.5 units per
+frame from x 0: the first is entered on frame 8 (x 4.0) and left on frame 13 (x 6.5), the second
+entered on frame 14 (x 7.0) and left on frame 19 (x 9.5). Touching counts as overlapping: the
+boundaries above are where the centres are exactly 1.0 apart. `entered(now, now)` is empty, so a
+frame that runs twice does not fire a trigger twice.
 
 ## Tests
 
