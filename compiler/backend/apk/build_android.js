@@ -145,6 +145,34 @@ export const CHANNEL_NEEDS = {
   sms_inbox: {
     permissions: ['android.permission.READ_SMS'],
   },
+  call_watch: {
+    // Two permissions for one feature, and they answer different questions. READ_PHONE_STATE is
+    // what makes PhoneStateListener fire at all: for an app targeting API 31+, listen() throws
+    // SecurityException without it. READ_CALL_LOG is what puts the calling number in the callback -
+    // the platform's own documentation for onCallStateChanged says an app without it "will be
+    // passed an empty string". So an app with only the first knows the phone is ringing and not who
+    // is calling, which is exactly the question the app that asked for this exists to answer; a
+    // build that declared only the first would look finished and never work.
+    permissions: ['android.permission.READ_PHONE_STATE', 'android.permission.READ_CALL_LOG'],
+  },
+  call_screen: {
+    // The first platform-bound service in the wrapper. The system binds it by class name, so three
+    // things have to be in the manifest or the feature is silent: the <service> itself, the
+    // BIND_SCREENING_SERVICE permission (the platform binds only a service that requires it, and
+    // that permission is what stops any other app binding us), and the
+    // android.telecom.CallScreeningService action (which is how the platform finds it). No runtime
+    // permission: screening asks for none; the user chooses the screening app in Settings instead.
+    services: [{
+      name: `${WRAPPER_PKG}.RuuCallScreen`,
+      // exported, unlike every other service here, and for a reason: the system binds this one from
+      // the telecom process, which is a different app, and a non-exported component cannot be bound
+      // from outside its own app at all. The BIND_SCREENING_SERVICE permission below is what keeps
+      // that safe - only the system holds it, so no other app can bind us.
+      exported: true,
+      permission: 'android.permission.BIND_SCREENING_SERVICE',
+      actions: ['android.telecom.CallScreeningService'],
+    }],
+  },
   share_seq: {
     // No permission: the filter is the declaration. A share arrives through an intent-filter on the
     // activity, and the activity also needs launchMode singleTop so a share that arrives while the
