@@ -4,7 +4,7 @@
 // walking across a seam between two floor pieces stays grounded on every frame, a single frame whose
 // move is longer than the wall is thick stops at the wall instead of tunnelling through it, and a
 // diagonal run into a corner slides along both faces and prints where it ends up.
-// Measured on the release tree (v1.0.1, a3e278b): 5 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
+// Measured on the release tree (v1.0.1, a3e278b): 6 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
 // interpreter, js, llvm and wasm.
 import physics;
 
@@ -179,6 +179,50 @@ fn main() {
     "a steep ramp is slid down instead of walked up slid " + to_string(slid) + " units downhill in 18 frames, normal " +
     to_string(steep_nx) + "," + to_string(steep_ny) + ", held " + yn(stood) + ", ending at " + to_string(c5.x) + "," + to_string(c5.y));
   if !(slid > 1.0 && !stood && near(steep_nx, -0.841471, 1.0e-3) && near(steep_ny, -0.540302, 1.0e-3)) { fails += 1; }
+
+  // (f) "Did I just enter this trigger": two sensor circles at (5,0) and (8,0), radius 0.5, and a
+  // radius-0.5 disc walking right at 0.5 units per frame from x 0. The centres overlap while they are
+  // 1.0 apart or closer, so the first enters at frame 8 (x 4.0), leaves at 13 (x 6.5), the second
+  // enters at 14 (x 7.0) and leaves at 19 (x 9.5). A game that diffs the overlap list by hand writes
+  // this; the module now does it.
+  var w6 = physics::new(0.0, 0.0);
+  let sa = physics::add_static_circle(&mut w6, 5.0, 0.0, 0.5);
+  let sb = physics::add_static_circle(&mut w6, 8.0, 0.0, 0.5);
+  physics::set_sensor(&mut w6, sa, true);
+  physics::set_sensor(&mut w6, sb, true);
+  var prev: Vec<int64> = Vec::new();
+  var enter_a: int64 = -1;
+  var exit_a: int64 = -1;
+  var enter_b: int64 = -1;
+  var exit_b: int64 = -1;
+  var repeats: int64 = 0;
+  var i6: int64 = 0;
+  while i6 < 40 {
+    let now = physics::overlaps_circle(&w6, (i6 as float64) * 0.5, 0.0, 0.5);
+    let enter = physics::entered(&prev, &now);
+    let leave = physics::exited(&prev, &now);
+    let again = physics::entered(&now, &now);
+    if again.len() > 0 { repeats += 1; }
+    var k: uint64 = 0;
+    while k < enter.len() {
+      if enter[k] == sa && enter_a < 0 { enter_a = i6; }
+      if enter[k] == sb && enter_b < 0 { enter_b = i6; }
+      k += 1;
+    }
+    k = 0;
+    while k < leave.len() {
+      if leave[k] == sa && exit_a < 0 { exit_a = i6; }
+      if leave[k] == sb && exit_b < 0 { exit_b = i6; }
+      k += 1;
+    }
+    prev = now;
+    i6 += 1;
+  }
+  print((if enter_a == 8 && exit_a == 13 && enter_b == 14 && exit_b == 19 && repeats == 0 { "PASS " } else { "FAIL " }) +
+    "a sensor is entered and left once, on the frames the geometry says sensor " + to_string(sa) + " entered " +
+    to_string(enter_a) + " left " + to_string(exit_a) + ", sensor " + to_string(sb) + " entered " + to_string(enter_b) +
+    " left " + to_string(exit_b) + ", repeats " + to_string(repeats));
+  if !(enter_a == 8 && exit_a == 13 && enter_b == 14 && exit_b == 19 && repeats == 0) { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
