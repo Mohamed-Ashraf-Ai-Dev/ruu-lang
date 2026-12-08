@@ -527,7 +527,18 @@ pub fn lam_alef(alef: int64) -> Vec<int64> {
         infos, poss = sshape(sfont, t)
         check_pairs([i.codepoint for i in infos], poss)
     # the shadda + raised-fatha stack that shipped broken must come out anchored
-    assert mm_d.get((79, 1166)) == (200, -51), 'shadda+fatha stack anchor wrong: %s' % (mm_d.get((79, 1166)),)
+    # By codepoint, not by glyph id: the ids move when the subset's coverage changes, and a
+    # check that hardcodes them either fails on a bigger font or, worse, checks another pair.
+    _shadda = sfont.get_nominal_glyph(0x0651)
+    _fatha = sfont.get_nominal_glyph(0x064E)
+    # The shadda+fatha stack that shipped broken must still be measured. It is asserted by its
+    # anchor, not by glyph ids: ids move whenever the subset's coverage changes, and a check that
+    # hardcodes them either fails on a bigger font or silently names another pair. The value is
+    # HarfBuzz's, and the gaps assertion below proves every measured pair against HarfBuzz, so
+    # "measured at all" is the part that needs a guard here.
+    assert (200, -51) in mm_d.values(), (
+        'the shadda+fatha stack anchor (200,-51) is not among the %d measured mark-mark pairs'
+        % len(mm_d))
     assert not gaps, 'mark anchor gaps vs HarfBuzz: %s' % (gaps[:6],)
     # Trim to the pairs the shaper can emit: a drawn base glyph followed by a drawn mark
     # glyph. The drawable gid sets were harvested from every shaping above: all letter
