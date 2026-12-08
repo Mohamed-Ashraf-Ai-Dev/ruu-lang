@@ -66,7 +66,9 @@
 // 2 Hz at damping 0.2 stretches to 0.08572786423041334 and settles at y 3.938899092547857, a sag of
 // 0.0611 against the analytic m*g/k of 9.81/158 = 0.0621; 2 Hz at damping 1.0 stretches only to
 // 0.0620909944887007 and settles at y 3.9389263270560915. The damping ratio moves the overshoot in the
-// direction it should, which is what the case asserts.
+// direction it should, which is what the case asserts. Mutation of the spring itself: zeroing the
+// frequency at the soft branch (`* jt.freq` -> `* 0.0`, sha256 251dd06a... -> fc383054...)
+// leaves (bd) red with the spring reading a stretch of 0.0 and a sag of NaN.
 //
 // A trigger is a sensor that reports who crossed it, with identity: `set_trigger` makes a body a trigger
 // and a sensor in one call, and `trigger_entered`, `trigger_exited` and `trigger_inside` answer for it
