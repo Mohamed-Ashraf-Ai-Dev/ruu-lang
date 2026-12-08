@@ -3190,3 +3190,55 @@ pub fn raycast_except(w: &World, ox: float64, oy: float64, dx: float64, dy: floa
 pub fn raycast(w: &World, ox: float64, oy: float64, dx: float64, dy: float64) -> ?RayHit {
   return raycast_except(w, ox, oy, dx, dy, -1);
 }
+
+// A point inside a shape, in the body's own frame: the circle test is a squared distance, the
+// polygon test is the edge planes `ray_poly` already uses, so the two agree about where a shape is.
+fn point_in_shape(w: &World, si: int64, lox: float64, loy: float64) -> bool {
+  let sh = w.shapes[si as uint64];
+  if sh.kind == 0 {
+    return lox * lox + loy * loy <= sh.radius * sh.radius;
+  }
+  var i: int64 = 0;
+  while i < sh.count {
+    let nx = sh.nx[i as uint64];
+    let ny = sh.ny[i as uint64];
+    // The normals point out of the polygon, so a point is inside when it is behind every edge.
+    let d = nx * (lox - sh.vx[i as uint64]) + ny * (loy - sh.vy[i as uint64]);
+    if d > 0.0 { return false; }
+    i += 1;
+  }
+  return true;
+}
+
+// Which body contains this world point: what a top-down game asks for a pickup, a trigger zone or
+// the thing under the cursor. The lowest id wins, so the answer does not depend on insertion order
+// once the ids are fixed. `overlaps_point_except` skips one body, for the same reason `raycast_except`
+// does: the body asking is rarely the body it wants to hear about.
+pub fn overlaps_point(w: &World, x: float64, y: float64) -> ?int64 {
+  return overlaps_point_except(w, x, y, -1);
+}
+
+pub fn overlaps_point_except(w: &World, x: float64, y: float64, skip: int64) -> ?int64 {
+  if !fin(x) || !fin(y) { return none; }
+  var i: int64 = 0;
+  let nb = w.bodies.len() as int64;
+  while i < nb {
+    if i != skip && w.bodies[i as uint64].alive {
+      if x >= w.bodies[i as uint64].min_x && x <= w.bodies[i as uint64].max_x &&
+         y >= w.bodies[i as uint64].min_y && y <= w.bodies[i as uint64].max_y {
+        let cx = w.bodies[i as uint64].x;
+        let cy = w.bodies[i as uint64].y;
+        let angle = w.bodies[i as uint64].angle;
+        let c = fmath::cos(angle);
+        let sn = fmath::sin(angle);
+        let wx = x - cx;
+        let wy = y - cy;
+        let lox = c * wx + sn * wy;
+        let loy = -sn * wx + c * wy;
+        if point_in_shape(w, w.bodies[i as uint64].shape, lox, loy) { return i; }
+      }
+    }
+    i += 1;
+  }
+  return none;
+}
