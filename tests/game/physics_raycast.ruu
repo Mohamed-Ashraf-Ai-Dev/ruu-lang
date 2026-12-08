@@ -325,9 +325,9 @@ fn main() {
   let clear20 = physics::move_circle(&w20, 0.0, 0.0, 0.5, 10.0, 0.0, 3);
   let wall20 = physics::add_static_box(&mut w20, 10.0, 0.0, 2.0, 10.0);
   let hit20 = physics::move_circle(&w20, 0.0, 0.0, 0.5, 10.0, 5.0, 3);
-  var w21 = physics::new(0.0, 0.0);
-  physics::add_static_box(&mut w21, 5.0, 10.0, 20.0, 2.0);
-  let floor20 = physics::move_circle(&w21, 0.0, 0.0, 0.5, 20.0, 20.0, 3);
+  var wdir = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut wdir, 5.0, 10.0, 20.0, 2.0);
+  let floor20 = physics::move_circle(&wdir, 0.0, 0.0, 0.5, 20.0, 20.0, 3);
   var w22 = physics::new(0.0, 0.0);
   physics::add_static_box(&mut w22, 10.0, 10.0, 4.0, 4.0);
   let corner20 = physics::move_circle(&w22, 0.0, 0.0, 0.5, 30.0, 30.0, 3);
@@ -364,6 +364,45 @@ fn main() {
     " n " + to_string(slide20.nx) + "," + to_string(slide20.ny) +
     " | budget 1 -> " + to_string(stuck20.x) + "," + to_string(stuck20.y) + " hits " + to_string(stuck20.hits) +
     " n " + to_string(stuck20.nx) + "," + to_string(stuck20.ny));
+
+  // (21) The same box seen from every side, by a cast and by a ray: a 20 x 20 box at the origin, so
+  // its faces are x -10..10 and y -10..10, queried from 20 units away with a 0.5 disc or a bare ray.
+  // The cast's swept box was built by adding the motion to the start point only, which matched
+  // nothing above or to the left of the mover - a character jumped through a ceiling and the module
+  // reported no contact. Nothing here covered an upward cast, which is why it survived. The diagonal
+  // is the corner case: the disc touches the corner at fraction 0.24116 with normal (0.7071, 0.7071),
+  // and the ray reaches the corner at 0.25 and reports the x face, the slab test breaking the tie
+  // toward x.
+  var wside = physics::new(0.0, 0.0);
+  let bside = physics::add_static_box(&mut wside, 0.0, 0.0, 20.0, 20.0);
+  let cuside = physics::cast_circle(&wside, 0.0, 20.0, 0.5, 0.0, -40.0) ?? physics::no_ray();
+  let cdside = physics::cast_circle(&wside, 0.0, -20.0, 0.5, 0.0, 40.0) ?? physics::no_ray();
+  let clside = physics::cast_circle(&wside, 20.0, 0.0, 0.5, -40.0, 0.0) ?? physics::no_ray();
+  let crside = physics::cast_circle(&wside, -20.0, 0.0, 0.5, 40.0, 0.0) ?? physics::no_ray();
+  let cgside = physics::cast_circle(&wside, 20.0, 20.0, 0.5, -40.0, -40.0) ?? physics::no_ray();
+  let ruside = physics::raycast(&wside, 0.0, 20.0, 0.0, -40.0) ?? physics::no_ray();
+  let rdside = physics::raycast(&wside, 0.0, -20.0, 0.0, 40.0) ?? physics::no_ray();
+  let rlside = physics::raycast(&wside, 20.0, 0.0, -40.0, 0.0) ?? physics::no_ray();
+  let rrside = physics::raycast(&wside, -20.0, 0.0, 40.0, 0.0) ?? physics::no_ray();
+  let rgside = physics::raycast(&wside, 20.0, 20.0, -40.0, -40.0) ?? physics::no_ray();
+  fails += check("a cast and a ray see the same box from every side",
+    bside == 0 &&
+    near(cuside.fraction, 0.2375, 1.0e-12) && cuside.body == bside && cuside.ny == 1.0 &&
+    near(cdside.fraction, 0.2375, 1.0e-12) && cdside.ny == -1.0 &&
+    near(clside.fraction, 0.2375, 1.0e-12) && clside.nx == 1.0 &&
+    near(crside.fraction, 0.2375, 1.0e-12) && crside.nx == -1.0 &&
+    near(cgside.fraction, 0.24116116523516815, 1.0e-12) &&
+    near(cgside.nx, 0.7071067811865476, 1.0e-12) && near(cgside.ny, 0.7071067811865476, 1.0e-12) &&
+    near(ruside.fraction, 0.25, 1.0e-12) && ruside.ny == 1.0 &&
+    near(rdside.fraction, 0.25, 1.0e-12) && rdside.ny == -1.0 &&
+    near(rlside.fraction, 0.25, 1.0e-12) && near(rrside.fraction, 0.25, 1.0e-12) &&
+    near(rgside.fraction, 0.25, 1.0e-12) && rgside.nx == 1.0,
+    "cast up " + to_string(cuside.fraction) + " n " + to_string(cuside.ny) +
+    " down " + to_string(cdside.fraction) + " left " + to_string(clside.fraction) +
+    " right " + to_string(crside.fraction) + " diag " + to_string(cgside.fraction) + " n " + to_string(cgside.nx) +
+    " | ray up " + to_string(ruside.fraction) + " down " + to_string(rdside.fraction) +
+    " left " + to_string(rlside.fraction) + " right " + to_string(rrside.fraction) +
+    " diag " + to_string(rgside.fraction) + " n " + to_string(rgside.nx));
 
   print("FAILS " + to_string(fails));
 }
