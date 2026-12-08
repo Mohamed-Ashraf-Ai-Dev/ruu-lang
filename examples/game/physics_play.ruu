@@ -283,9 +283,15 @@ fn main() {
     }
 
     // the lift: 80 units of travel on a 4-second cycle, driven by the delta to its target this frame
-    let want_y = (H - 150.0) - 40.0 * sind(g.t);
-    let lift_dy = want_y - physics::y(&g.world, g.lift);
-    physics::move_platform(&mut g.world, g.lift, 0.0, lift_dy);
+    // The lift waits a second so the crate on it goes to sleep, then travels 200 units on a 2.5-second
+    // cycle - 200 units per second at the steepest point, which is far above the speed at which
+    // penetration correction alone can carry a body. That is deliberate: the crate riding this lift is
+    // a claim about the sweep in move_platform, and at a gentle speed the crate would ride without it.
+    if g.t > 1.0 {
+      let want_y = (H - 150.0) - 100.0 * sind((g.t - 1.0) * 2.0);
+      let lift_dy = want_y - physics::y(&g.world, g.lift);
+      physics::move_platform(&mut g.world, g.lift, 0.0, lift_dy);
+    }
     g.t = g.t + 1.0 / 60.0;
 
     // one fixed-timestep step per frame keeps the demo honest at any frame rate
