@@ -337,7 +337,7 @@ function isFreshVecNewInit(init) {
 // fresh Vec::new() expression, or a local declared in the same block with a fresh Vec init that
 // nothing else moves. An index read or get() would hand out an inner block the program could
 // keep, and a for loop would walk it, so both stay out, as does anything that could leave the block.
-function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ownedElems = false, ownedNames = null) {
+function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ownedElems = false, ownedNames = null, gen = null) {
   let mentions = 0, allowed = 0, ok = true;
   const pushed = [];
   const seen = new Set();
@@ -347,6 +347,7 @@ function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ow
   // proof refuses.
   const boundIdx = new Set();
   const boundName = new Map();
+  const boundLet = new Map();
   if (scalarElems || ownedElems) {
     const seenB = new Set();
     const scan = (n) => {
@@ -354,7 +355,7 @@ function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ow
       seenB.add(n);
       if (Array.isArray(n)) { for (const x of n) scan(x); return; }
       if (n.type === 'Let' && !n.pattern && typeof n.name === 'string' && n.init && n.init.type === 'Index' && isV(n.init.object)) {
-        boundIdx.add(n.init); boundName.set(n.init, n.name);
+        boundIdx.add(n.init); boundName.set(n.init, n.name); boundLet.set(n.init, n);
       }
       for (const [k, v] of Object.entries(n)) {
         if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
@@ -368,7 +369,17 @@ function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ow
     // the element's owned fields. A bare mention, a store, an argument, a read of an owned field or
     // an assignment to the copy all drop it back to the conservative free.
     if (ownedElems && ownedNames) {
-      for (const idx of [...boundIdx]) if (!onlyScalarFieldReadsOf(boundName.get(idx), nodes, ownedNames)) boundIdx.delete(idx);
+      for (const idx of [...boundIdx]) {
+        const nm = boundName.get(idx);
+        // A binding the borrow pass took is a pointer to the element block, not a copy of it, so a
+        // read of one of the element's owned fields through it shares nothing and is safe. Any other
+        // binding is a shallow copy and only a scalar read keeps it harmless.
+        // The binding is only ever read through its fields, so it keeps no pointer the walk could
+        // free twice: the binding pass turns it into a pointer to the element block exactly when the
+        // walk is granted, and any other use - a write, an address, a bare mention - fails here and
+        // the binding stays a copy.
+        if (!onlyFieldReadsOfBinding(nm, nodes, null)) boundIdx.delete(idx);
+      }
     }
   }
 
@@ -457,6 +468,33 @@ function onlyScalarFieldReadsOf(nm, nodes, ownedNames) {
     }
   };
   walk(nodes);
+  return ok;
+}
+
+// True when every use of `nm` in `nodes` is a read of one of its fields - the binding borrows the
+// element block, so nothing may write through it and nothing may carry it out of the block. A bare
+// mention, a write to the binding or to one of its fields, and an argument position all refuse.
+function onlyFieldReadsOfBinding(nm, nodes, tail) {
+  if (!nm) return false;
+  let ok = true;
+  const seen = new Set();
+  const isN = (n) => !!n && n.type === 'Path' && Array.isArray(n.segments) && n.segments.length === 1 && n.segments[0] === nm;
+  const isFieldOfN = (n) => !!n && n.type === 'Field' && isN(n.object);
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === nm) ok = false; } else walk(x); } return; }
+    if (n.type === 'Let' && !n.pattern && n.name === nm) { walk(n.init); return; }
+    if (n.type === 'Assign' && (isN(n.target) || isFieldOfN(n.target))) { ok = false; return; }
+    if (isFieldOfN(n)) { walk(n.index ?? null); return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (typeof v === 'string') { if (v === nm) ok = false; }
+      else walk(v);
+    }
+  };
+  walk(nodes);
+  if (tail) walk(tail);
   return ok;
 }
 // True when this statement is `outer.push(inner)`: the one mention of an inner Vec that the deep
@@ -6110,9 +6148,35 @@ class FnGen {
       if (!movedOutOf.has(base)) movedOutOf.set(base, new Set());
       movedOutOf.get(base).add(init.name);
     }
+    // A `let p = v[i]` out of a Vec whose elements are separately allocated borrows the element
+    // block instead of copying it. The element blocks do not move when the buffer grows, so the
+    // pointer stays valid while the binding lives, and the element walk frees the element and its
+    // fields exactly once at the block's end. The proof is that the binding is only read - no write
+    // through it, nothing that carries it out of the block - and that the vector is not reassigned.
+    for (let mi = 0; mi < stmts.length; mi++) {
+      const mv = stmts[mi];
+      if (mv.type !== 'Let' || mv.pattern || !mv.init || typeof mv.name !== 'string') continue;
+      let init = mv.init;
+      while (init && init.type === 'Paren') init = init.expr;
+      if (!init || init.type !== 'Index' || init.object?.type !== 'Path' || init.object.segments?.length !== 1) continue;
+      const base = init.object.segments[0];
+      // The declaration may be in an enclosing block, so it is found by name rather than in this
+      // statement list. The borrow is granted only when that declaration's element walk was granted:
+      // then the enclosing proof has shown every other mention of the vector is a push, a len or an
+      // is_empty, so nothing can free an element block while the binding is live. A vector that is
+      // popped, cleared, removed from or reassigned fails that proof, and the binding stays a copy.
+      const owner = this.letNodes?.get(base) ?? stmts.find((x) => x.type === 'Let' && !x.pattern && x.name === base);
+      if (!owner || this.borrowedLocals?.has(base) || this.promote?.has(base)) continue;
+      if (!owner.freeVecElemFieldsAtEnd) continue;
+      const after = stmts.slice(mi + 1);
+      if (assignsName(base, tail ? [after, tail] : after)) continue;
+      if (!onlyFieldReadsOfBinding(mv.name, after, tail)) continue;
+      (this.elemBorrowLets ??= new Set()).add(mv);
+    }
     for (let i = 0; i < stmts.length; i++) {
       const st = stmts[i];
       if (st.type !== 'Let' || st.pattern || !st.init || st.shield || typeof st.name !== 'string') continue;
+      (this.letNodes ??= new Map()).set(st.name, st);
       const rest = stmts.slice(i + 1);
       st.freeAtEnd = !vecOnly && onlyPlainReads(st.name, tail ? [rest, tail] : rest);
       st.ownedVecLet = ((vecOfScalar(st.ty) && isFreshVecInit(st.init)) || this.isScalarVecAliasRead(st.init)) && !assignsName(st.name, tail ? [rest, tail] : rest);
@@ -6170,14 +6234,14 @@ class FnGen {
         } catch { elemOwnNames = null; }
       }
       if (elemOwn && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)
-        && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name, false, true, elemOwnNames).ok) {
+        && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name, false, true, elemOwnNames, this).ok) {
         st.freeVecElemFieldsAtEnd = elemOwn.fields;
       }
       // The same element-field free for a Vec COPIED out of a live place: the copy is private, so
       // its elements' fields are the binding's to free, in the same order - fields, elements,
       // buffer, header.
       if (elemOwn && this.isVecAliasRead(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)
-        && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name, false, true, elemOwnNames).ok) {
+        && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name, false, true, elemOwnNames, this).ok) {
         st.freeVecElemFieldsAtEnd = elemOwn.fields;
       }
       // And the plain header+buffer free for a copied Vec whose elements own nothing.
@@ -6232,7 +6296,7 @@ class FnGen {
       // reach it. That is the case isScalarVecAliasRead already frees for a Vec of scalars, and it
       // is the same rule; onlyFieldReadsOrDroppedArg is the refusal, so a binding that is carried
       // out of the block keeps its block.
-      if (this.isAggAliasRead(st.init) && !movedFieldLocal(this.g, this.curFn, st.name) && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, bcLet, st.init.ty?.name)) {
+      if (!this.elemBorrowLets?.has(st) && this.isAggAliasRead(st.init) && !movedFieldLocal(this.g, this.curFn, st.name) && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, bcLet, st.init.ty?.name)) {
         st.freeStructAtEnd = true;
         st.freeStructBorrowCleared = true;
         st.freeStructFields = ownedStructFieldFreesFromType(this.g, st.init.ty.name, st.name, tail ? [rest, tail] : rest);
@@ -6761,7 +6825,7 @@ class FnGen {
           // checker has already decided this is a move (a read of the field afterwards is E0700), and
           // cloning here would leave the struct owning a block nobody frees while the binding owns a
           // copy of it - which is what this line did until the move was implemented.
-          v = this.movedFieldLets?.has(s) ? v0 : (freshStructCall ? v0 : this.maybeClone(v0));
+          v = (this.movedFieldLets?.has(s) || this.elemBorrowLets?.has(s)) ? v0 : (freshStructCall ? v0 : this.maybeClone(v0));
           if (s.varOwnFields) v.varOwnFields = s.varOwnFields;
           // A plain value stored into an optional binding wraps as some, like a return.
           const declTy = s.ty ? this.g.resolveSyntax(s.ty, this.subst) : null;
