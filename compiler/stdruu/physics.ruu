@@ -7,7 +7,9 @@
 // n-squared path; fast bodies are caught by speculative contacts built from swept boxes, and a
 // step that moves a body further than half its size is split into substeps; bodies sleep in
 // islands; a fixed-timestep accumulator makes a run reproducible frame for frame; `raycast` (and `raycast_except`, which skips one body) finds
-// the first shape a segment meets.
+// the first shape a segment meets; `cast_circle` (and `cast_circle_except`) finds the first shape a
+// moving disc meets, and `move_circle` moves a disc and slides it along what it hit, which is a
+// character controller without any of the arithmetic in the game.
 //
 //   import physics;
 //   var w = physics::new(0.0, 9.8);                       // gravity (gx, gy); y grows downward

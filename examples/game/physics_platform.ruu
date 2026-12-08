@@ -24,6 +24,9 @@ const DASH: float64 = 1800.0;
 const GRAV: float64 = 1400.0;
 const JUMP: float64 = 520.0;
 const R: float64 = 12.0;
+// The slope limit: a surface whose normal is flatter than this cannot be stood on, so it is slid
+// down instead of walked up. -0.75 is about 41 degrees.
+const SLOPE: float64 = -0.75;
 
 struct Char {
   x: float64,
@@ -36,6 +39,8 @@ struct Char {
 struct Room {
   world: physics::World,
   dash_wall: int64,
+  ramp: int64,
+  steep: int64,
 }
 
 fn build() -> Room {
@@ -50,9 +55,13 @@ fn build() -> Room {
   // a platform to jump onto, and a ledge over the corridor
   physics::add_static_box(&mut w, 150.0, 360.0, 100.0, 16.0);
   physics::add_static_box(&mut w, 600.0, 330.0, 160.0, 20.0);
+  // A gentle ramp on the floor path, so the walk climbs it and comes off the top; a steep one in the
+  // upper right, which is too steep to stand on and can only be reached by jumping onto the ledge.
+  let ramp = physics::add_static_box_rot(&mut w, 230.0, 405.0, 200.0, 20.0, -0.35);
+  let steep = physics::add_static_box_rot(&mut w, 600.0, 250.0, 140.0, 20.0, -1.0);
   // the dash wall: 10 units thick, and the corner the corridor ends in is the room's right wall
   let dash_wall = physics::add_static_box(&mut w, 505.0, 385.0, 10.0, 90.0);
-  return Room { world: w, dash_wall: dash_wall };
+  return Room { world: w, dash_wall: dash_wall, ramp: ramp, steep: steep };
 }
 
 // The grounded check: a downward cast with a tolerance, not an exact contact test. A disc resting
@@ -60,16 +69,25 @@ fn build() -> Room {
 // fraction lower than the flat, so an exact test is the one that flickers.
 fn grounded(w: &physics::World, x: float64, y: float64) -> bool {
   let h = physics::cast_circle(w, x, y, R, 0.0, 0.5) ?? physics::no_ray();
-  return h.fraction <= 1.0 && h.ny <= -0.9;
+  return h.fraction <= 1.0 && h.ny <= SLOPE;
 }
 
 // One frame of the character: gravity as a downward move, the walk as a horizontal move, then the
 // grounded cast. Everything the character knows about the room comes from move_circle and that cast.
 fn step_char(w: &physics::World, c: &mut Char, vx: float64, dt: float64) {
-  let fall = physics::move_circle(w, c.x, c.y, R, 0.0, c.vy * dt, 2);
-  c.x = fall.x;
-  c.y = fall.y;
-  if fall.hits > 0 && fall.ny <= -0.9 { c.vy = 0.0; }
+  // The probe comes first: a grounded character is not moved down at all. Moving it down and then
+  // zeroing the velocity looks equivalent and is not, because the slide has already displaced it
+  // along the surface, which on a slope means downhill.
+  c.grounded = grounded(w, c.x, c.y);
+  if c.grounded {
+    c.vy = 0.0;
+  } else {
+    c.vy = c.vy + GRAV * dt;
+    let fall = physics::move_circle(w, c.x, c.y, R, 0.0, c.vy * dt, 2);
+    c.x = fall.x;
+    c.y = fall.y;
+    if fall.hits > 0 && fall.ny <= SLOPE { c.vy = 0.0; }
+  }
   let walk = physics::move_circle(w, c.x, c.y, R, vx * dt, 0.0, 2);
   c.x = walk.x;
   c.y = walk.y;
@@ -110,6 +128,7 @@ fn run_headless(frames: int64) {
   var c = Char { x: 80.0, y: 418.0, vy: 0.0, grounded: false, hits: 0 };
   var f: int64 = 0;
   var grounded_frames: int64 = 0;
+  var peak_y = 1000.0;
   var seam_frames: int64 = 0;
   var seam_grounded: int64 = 0;
   while f < frames {
@@ -119,7 +138,8 @@ fn run_headless(frames: int64) {
     c.vy = c.vy + GRAV * (1.0 / 60.0);
     step_char(&room.world, &mut c, vx, 1.0 / 60.0);
     if c.grounded { grounded_frames += 1; }
-    if c.x > 345.0 && c.x < 375.0 {
+    if c.y < peak_y { peak_y = c.y; }
+    if c.x > 345.0 && c.x < 375.0 && c.y > 415.0 {
       seam_frames += 1;
       if c.grounded { seam_grounded += 1; }
     }
@@ -128,7 +148,7 @@ fn run_headless(frames: int64) {
     }
     f += 1;
   }
-  print("seam frames " + to_string(seam_frames) + " grounded " + to_string(seam_grounded));
+  print("seam frames " + to_string(seam_frames) + " grounded " + to_string(seam_grounded) + " highest point y " + to_string(peak_y));
   print("final x " + to_string(c.x) + " y " + to_string(c.y) + " grounded frames " + to_string(grounded_frames) + " of " + to_string(frames) + " dash wall " + to_string(room.dash_wall));
 }
 
