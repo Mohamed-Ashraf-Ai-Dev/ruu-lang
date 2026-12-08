@@ -1,0 +1,47 @@
+// Reproduction: binding a Vec element to a local does not release its block.
+//
+//   ruu build tests/game/alloc_bindleak.ruu --backend=llvm --cap=args -o out
+//   LD_PRELOAD=tools/leak/mtrack_live.so ./out/program 1000000 bind     # the binding loop
+//   LD_PRELOAD=tools/leak/mtrack_live.so ./out/program 1000000 read     # the in-place read
+//
+// Measured 2026-12-08 on a3e278b, llvm native, one-field struct (8 B), live blocks at exit and
+// peak RSS of the child process:
+//
+//   bindings   live blocks   live bytes   peak RSS
+//    100,000      100,210       807,900    8,652 KB
+//    500,000      500,210     4,007,900   33,676 KB
+//  1,000,000    1,000,210     8,007,903   64,836 KB
+//  1,000,000       210           7,903    2,444 KB   (in-place read, the control)
+//
+// Blocks and bytes grow by exactly one 8-byte block per binding (the 210 constant is startup),
+// and RSS grows about 64 B per binding, so this is growth, not a fixed cost: the block is never
+// released. The in-place read of the same element allocates nothing and stays at 2.4 MB.
+//
+// This is an instrument and a reproduction, not a pass/fail test: it prints one line.
+// Scratch probe: does binding a Vec element to a local release its block? N bindings, one-field
+// struct. Prints a sum so nothing is dead code; the harness counts live blocks and peak RSS.
+struct Small { pub a: float64 }
+
+fn main() {
+  let args = os::args();
+  var n: int64 = 100000;
+  if args.len() > 0 {
+    match string::parse_int(args[0 as uint64]) {
+      Ok(v) => { n = v; }
+      Err(e) => { n = 100000; }
+    }
+  }
+  var mode: string = "bind";
+  if args.len() > 1 { mode = args[1]; }
+  var v: Vec<Small> = Vec::new();
+  var i: int64 = 0;
+  while i < 200 { v.push(Small { a: 1.0 }); i += 1; }
+  var sum: float64 = 0.0;
+  var k: int64 = 0;
+  if mode == "bind" {
+    while k < n { let p = v[(k % 200) as uint64]; sum = sum + p.a; k += 1; }
+  } else {
+    while k < n { sum = sum + v[(k % 200) as uint64].a; k += 1; }
+  }
+  print(mode + " n " + to_string(n) + " sum " + to_string(sum));
+}
