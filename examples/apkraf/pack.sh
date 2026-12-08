@@ -47,6 +47,12 @@ PY
 # The check reads the archive, not the directory: the directory is what the list was supposed to
 # filter and the archive is what the user gets. A file inside that is not on the list fails it, and
 # so does any harness name at all, so a future harness cannot ship by being added to the list.
+#
+# This is one of two checks and it does not replace the other. This one asks whether every file the
+# app needs is present, so it catches a file the packer dropped. It cannot see a wrong byte, because
+# it never looks at the contents. ship.sh's read-back compares every entry against the tree and
+# catches that, but it knows nothing about what the app needs, so it cannot catch a missing file.
+# Keep both: deleting either leaves half the archive unchecked.
 # The counts are passed in rather than sliced out of the argument list: a check that hardcodes how
 # long the shipped list is reads the wrong arguments the moment someone adds a file to it, and then
 # it fails over a file that is fine instead of the one that is not.
