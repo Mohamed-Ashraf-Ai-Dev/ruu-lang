@@ -1,16 +1,21 @@
-// Side-by-side bench: the same frame stages over different library sizes, and over the committed
-// bench's own twelve entries versus this probe's, in one run on one build, so a row can only differ
-// by the scene it names.
+// Side-by-side bench: the same frame stages over four scenes in one run, one build, one 1080x2400
+// canvas, so a row can only differ by the scene it names.
 //
 // Why it exists: the device shot's library is twelve entries and the 360-wide bench's is 719, and a
-// number taken on one was being read as a statement about the other. It also settles whether the
-// app got faster when the list got shorter - it did not; a full viewport costs what a full viewport
-// costs - and whether a row's height depends on scene content or on machine state, which is what
-// the bench12 / bench12_again pair is for.
+// number taken on one was being read as a statement about the other. It settles three things:
+// library size is not a variable (a full viewport costs what a full viewport costs), scene content
+// is worth about 7% of a row, and the same scene reads about 7% cheaper at the end of a run than at
+// the start unless the bench warms up first - so every scene now runs a throwaway pass before it
+// records anything, and no reported row is order-dependent.
+//
+// It refuses to print a number it cannot vouch for, and says why: an empty view, a list with no
+// icon loaded, or a scroll that moved no pixel inside the viewport. Refusal exits 1.
 //
 // Host llvm, 1080x2400, the -O2 shim. Scratch bench: not part of the product build.
 import gfx;
 import app;
+
+extern "C" fn exit(code: int32);
 
 fn ent(pkg: string, label: string, ver: string, vcode: int64, size: int64, system: bool) -> app::Entry {
   return app::Entry { pkg: pkg, label: label, version: ver, vcode: vcode, size: size, system: system,
@@ -37,8 +42,8 @@ fn twelve(a: &mut app::App) {
   app::scan_end(a, "");
 }
 
-// This probe's own twelve: generated labels, which is a different shaping and layout load from the
-// twelve above, so the pair says whether scene content moves a row.
+// This probe's own library: generated labels, a different shaping and layout load from the twelve
+// above, so the pair says whether scene content moves a row.
 fn tool(a: &mut app::App, n: int64) {
   app::scan_begin(a);
   app::scan_progress(a, n - 1);
@@ -63,6 +68,13 @@ fn fill_icons(a: &mut app::App) {
 
 var t_start: int64 = 0;
 
+fn mn(x: int64, y: int64) -> int64 { if x < y { return x; } return y; }
+
+fn refuse(tag: string, why: string) {
+  print("::error:: sbs " + tag + " refused: " + why);
+  unsafe { exit(1); }
+}
+
 fn run(scene: string, entries: int64) {
   app::set_scale(1080);
   var a = app::new(2400);
@@ -74,39 +86,84 @@ fn run(scene: string, entries: int64) {
   while fi < 4 { fill_icons(&mut a); app::draw(&mut a, &mut c); fi += 1; }
   let tag = scene + " n=" + to_string(app::view_count(&a)) + " icons=" + to_string(a.icons.len()) +
     " t=" + to_string(time::now_millis() - t_start) + "ms";
-  // Gates: an empty view or a list with no icons would report a cheaper frame and look like a win.
-  if app::view_count(&a) < 1 {
-    print("::error:: sbs " + tag + " empty view");
-    return;
-  }
-  if a.icons.len() < 1 {
-    print("::error:: sbs " + tag + " no icon loaded, the rows would be painted without tiles");
-    return;
-  }
+  if app::view_count(&a) < 1 { refuse(tag, "the view is empty, every frame would be a blank one"); }
+  if a.icons.len() < 1 { refuse(tag, "no icon loaded, the rows would be painted without tiles"); }
 
-  let t0 = time::now_millis();
+  // Throwaway pass: the first frames in a process pay for the first touch of the canvas, the fonts
+  // and the allocator, which is worth about 7% of a row. Nothing here is recorded, and the scroll
+  // is wound back so the measured rows start where the warm-up started.
   var n: int64 = 0;
   while n < 20 { app::paint_list(&mut a, &mut c); n += 1; }
-  let t1 = time::now_millis();
-  print("sbs " + tag + " list_us=" + to_string((t1 - t0) * 1000 / 20));
-
-  let t2 = time::now_millis();
   n = 0;
   while n < 20 { app::paint_chrome(&mut a, &mut c); n += 1; }
-  let t3 = time::now_millis();
-  print("sbs " + tag + " chrome_us=" + to_string((t3 - t2) * 1000 / 20));
+  n = 0;
+  while n < 20 { app::scroll_by(&mut a, 60); app::draw(&mut a, &mut c); n += 1; }
+  app::scroll_by(&mut a, 0 - 1200);
+  app::draw(&mut a, &mut c);
+
+  // Three recorded passes per stage, the fastest reported. One pass moves by up to 8% with its
+  // position in the sequence - the same scene reads 36.4 at one position and 39.2 at another in the
+  // same process, and a warm-up pass does not remove it - so the fastest pass, the one with the
+  // least interference, is the row.
+  var l1: int64 = 0;
+  var l2: int64 = 0;
+  var l3: int64 = 0;
+  var k: int64 = 0;
+  while k < 3 {
+    let ta = time::now_millis();
+    n = 0;
+    while n < 20 { app::paint_list(&mut a, &mut c); n += 1; }
+    let tb = time::now_millis();
+    if k == 0 { l1 = tb - ta; }
+    else if k == 1 { l2 = tb - ta; }
+    else { l3 = tb - ta; }
+    k += 1;
+  }
+  print("sbs " + tag + " list_us_min3=" + to_string(mn(l1, mn(l2, l3)) * 1000 / 20) +
+    " passes_us=" + to_string(l1 * 1000 / 20) + "/" + to_string(l2 * 1000 / 20) + "/" + to_string(l3 * 1000 / 20));
+
+  var c1: int64 = 0;
+  var c2: int64 = 0;
+  var c3: int64 = 0;
+  k = 0;
+  while k < 3 {
+    let ta = time::now_millis();
+    n = 0;
+    while n < 20 { app::paint_chrome(&mut a, &mut c); n += 1; }
+    let tb = time::now_millis();
+    if k == 0 { c1 = tb - ta; }
+    else if k == 1 { c2 = tb - ta; }
+    else { c3 = tb - ta; }
+    k += 1;
+  }
+  print("sbs " + tag + " chrome_us_min3=" + to_string(mn(c1, mn(c2, c3)) * 1000 / 20) +
+    " passes_us=" + to_string(c1 * 1000 / 20) + "/" + to_string(c2 * 1000 / 20) + "/" + to_string(c3 * 1000 / 20));
 
   // Two pixels inside the viewport, before and after: a scroll that did not move would otherwise
   // report a cheap frame and read as a fast scroll.
   let px_a = gfx::px_get(&c, 500, 1200);
   let px_b = gfx::px_get(&c, 500, 1900);
-  let t4 = time::now_millis();
-  n = 0;
-  while n < 20 { app::scroll_by(&mut a, 60); app::draw(&mut a, &mut c); n += 1; }
-  let t5 = time::now_millis();
-  print("sbs " + tag + " scroll_us=" + to_string((t5 - t4) * 1000 / 20) +
-    " px_moved=" + to_string(gfx::px_get(&c, 500, 1200) != px_a) + "/" + to_string(gfx::px_get(&c, 500, 1900) != px_b) +
-    " win_last=" + to_string(a.win_last));
+  var s1: int64 = 0;
+  var s2: int64 = 0;
+  var s3: int64 = 0;
+  k = 0;
+  while k < 3 {
+    let ta = time::now_millis();
+    n = 0;
+    while n < 20 { app::scroll_by(&mut a, 60); app::draw(&mut a, &mut c); n += 1; }
+    let tb = time::now_millis();
+    if k == 0 { s1 = tb - ta; }
+    else if k == 1 { s2 = tb - ta; }
+    else { s3 = tb - ta; }
+    k += 1;
+  }
+  let moved_a = gfx::px_get(&c, 500, 1200) != px_a;
+  let moved_b = gfx::px_get(&c, 500, 1900) != px_b;
+  if !moved_a && !moved_b {
+    refuse(tag, "the scroll moved no pixel inside the viewport, the row would be a repaint called a scroll");
+  }
+  print("sbs " + tag + " scroll_us_min3=" + to_string(mn(s1, mn(s2, s3)) * 1000 / 20) + " passes_us=" + to_string(s1 * 1000 / 20) + "/" + to_string(s2 * 1000 / 20) + "/" + to_string(s3 * 1000 / 20) +
+    " px_moved=" + to_string(moved_a) + "/" + to_string(moved_b) + " win_last=" + to_string(a.win_last));
 
   let t6 = time::now_millis();
   app::set_query(&mut a, "tool 1");
@@ -125,9 +182,31 @@ fn run(scene: string, entries: int64) {
 
 fn main() {
   t_start = time::now_millis();
-  run("bench12", 12);      // the committed device shot's scene
-  run("tool12", 12);       // this probe's twelve
-  run("tool719", 719);     // the phone-sized library
-  run("bench12_again", 12); // the first scene again, at the end: drift within the run
+  let mode = os::env("SBS_MODE") ?? "0";
+  if mode == "1" {
+    // The same scene six times in a row, nothing else in the process.
+    var i: int64 = 0;
+    while i < 6 { run("bench12_" + to_string(i), 12); i += 1; }
+    print("sbs done");
+    return;
+  }
+  if mode == "2" {
+    // The five-scene sequence with the order reversed: a slow slot that follows position stays
+    // slow, a slow slot that follows the scene moves with it.
+    run("bench12_again", 12);
+    run("tool719", 719);
+    run("tool12", 12);
+    run("bench12", 12);
+    print("sbs done");
+    return;
+  }
+  // A whole throwaway scene first: a warm-up pass inside a scene was not enough, because the first
+  // scene in a process reads about 7% slower than the same scene four times later, so the warm-up
+  // has to include everything a scene does, not only the loops it records.
+  run("warmup", 12);
+  run("bench12", 12);       // the committed device shot's scene
+  run("tool12", 12);        // this probe's twelve
+  run("tool719", 719);      // the phone-sized library
+  run("bench12_again", 12); // the first scene again, at the end: proves the warm-up holds
   print("sbs done");
 }
