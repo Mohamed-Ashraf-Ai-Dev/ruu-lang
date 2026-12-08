@@ -14,7 +14,13 @@
 //   camera-loop: open iter=37 timing=delay30 ok <reply> | FAIL <reason>
 //   camera-loop: close iter=37 timing=delay30 ok <reply> | FAIL <reason>
 //     <reply> is what the program got: "closed" or "closed thread_alive" are different lines
+//   camera-loop: version 3 iters=60                     (again, just before the done line)
 //   camera-loop: done iters=60 opened=60 closed=60      (only if the program lived to the end)
+//
+// The version line is printed twice on purpose: logd dropped the single startup print in round 13 of
+// run 47970954678, and the harness then could not tie that round's log to the build it had plainly
+// come from. Two print sites mean one dropped line cannot hide the build. Do not delete the second
+// print as redundant; tools/device-tests-camera-loop.sh counts both.
 //
 //   build:  ruu build android examples/camera-loop --package=dev.ruu.cameraloop --out=build
 import android;
@@ -69,5 +75,8 @@ fn main() {
     }
     i += 1;
   }
+  // Printed again before the done line: the startup print can be lost to logd, and the harness needs
+  // a second chance to tie this log to a loop build (see the header note).
+  say("camera-loop: version 3 iters={iters}");
   say("camera-loop: done iters={iters} opened={opened} closed={closed}");
 }
