@@ -205,6 +205,28 @@ test('physics_topdown.ruu: pickups by overlap, a motorised door, the aim ray (in
   assert.equal(got.stdout, want.stdout, 'the js build and the interpreter disagree on the headless demo');
 });
 
+// The platformer demo draws a ramp, so its own run has to say the character walked up it. The room
+// builds the ramp as a 200 x 20 box at (230,405) rotated -0.35 rad: its surface rises
+// 200 * sin(0.35) = 68.58 units from foot to top. The headless run walks the character right from
+// x 83, and over the 71 frames its centre is inside the ramp's span it is grounded on every one of
+// them and rises 66.68 units, from y 415.82 to y 349.14 - the whole climb, and the difference from
+// 68.58 is the part of the span the centre never occupies. A ramp drawn and never measured is a
+// picture of a ramp.
+test('physics_platform.ruu: the demo walks up the ramp it draws (interpreter and js)', { timeout: LONG }, () => {
+  const args = ['--cap=args', '--', '--headless', '240'];
+  const want = spawnSync(process.execPath, [RUU, 'run', join(ROOT, 'examples', 'game', 'physics_platform.ruu'), ...args], { encoding: 'utf8', cwd: ROOT, timeout: LONG });
+  assert.equal(want.status, 0, want.stderr);
+  assert.match(want.stdout, /^ramp frames 71 grounded 71 climbed 66\.67653062910097 from y 415\.81835461928983 to y 349\.14182399018887$/m, want.stdout);
+  assert.match(want.stdout, /^final x 487\.9999 y 417\.9999 grounded frames 178 of 240 dash wall 12$/m, want.stdout);
+
+  const out = join(dir, 'platform-headless');
+  const b = spawnSync(process.execPath, [RUU, 'build', '--backend=js', '--cap=args', `--out=${out}`, join(ROOT, 'examples', 'game', 'physics_platform.ruu')], { encoding: 'utf8', cwd: ROOT, timeout: LONG });
+  assert.equal(b.status, 0, b.stderr);
+  const got = spawnSync(process.execPath, [join(out, 'program.mjs'), '--headless', '240'], { encoding: 'utf8', cwd: ROOT, timeout: LONG });
+  assert.equal(got.status, 0, got.stderr);
+  assert.equal(got.stdout, want.stdout, 'the js build and the interpreter disagree on the headless demo');
+});
+
 test('bench: cost per step on the js backend', () => {
   for (const n of [50, 100]) {
     const r = bench('js', n, 60);
