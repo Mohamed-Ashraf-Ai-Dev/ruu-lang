@@ -17,6 +17,12 @@
 // and RSS grows about 64 B per binding, so this is growth, not a fixed cost: the block is never
 // released. The in-place read of the same element allocates nothing and stays at 2.4 MB.
 //
+// Wall time, llvm native, 1,000,000 iterations, three runs each, whole process:
+//   bind  87 / 85 / 82 ms
+//   read  27 / 27 / 29 ms
+// So the binding path costs about 58 ms per million bindings over the in-place read, about 58 ns
+// per binding, on top of the 8 MB it allocates and the 64 MB of RSS it leaves behind.
+//
 // This is an instrument and a reproduction, not a pass/fail test: it prints one line.
 // Scratch probe: does binding a Vec element to a local release its block? N bindings, one-field
 // struct. Prints a sum so nothing is dead code; the harness counts live blocks and peak RSS.
