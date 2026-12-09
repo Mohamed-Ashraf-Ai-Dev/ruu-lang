@@ -10004,7 +10004,23 @@ FnGen.prototype.call = function (e) {
       // value where the parameter is a trait object becomes a fat block.
       v = this.coerceForTarget(v, p.ty, e.args[i]);
       const aliasedArg = !!v.aliased;
+      const beforeClone = v;
       v = this.maybeClone(v); // by-value arguments are copies
+      // A read the IR marked `$owned` is the binding's last use, so maybeClone hands this argument
+      // the binding's own block, and a callee that drops its by-value parameters frees that block.
+      // The binding also carries a free at the end of its block, so the same block is freed twice:
+      // `let p = v[0]; if less(p, p)` aborts in free(). Suppressing the end free instead would leak
+      // whenever the call sits on one branch of an if, so the take is refused here and the argument
+      // gets a private deep copy (deep, because the callee frees the fields too).
+      if (v === beforeClone && beforeClone.owned && (sig.dropStructParams?.has(i) || sig.dropParams?.has(i)) && p.ty && isAggType(p.ty)) {
+        const a = e.args[i];
+        const nm = a && a.type === 'Path' && a.segments?.length === 1 ? a.segments[0] : null;
+        if (nm && this.frees().some((f) => f.name === nm)) {
+          const forced = new V('ptr', v.text, v.ruuTy, v.ty);
+          forced.aliased = true;
+          v = this.maybeClone(forced);
+        }
+      }
       if (sig.dropParams?.has(i) && !aliasedArg && isVecTy(v.ty)) {
         // The callee frees this Vec. Pass the block itself only when it is provably ours and this is the
         // only use: a Vec::new()/from() expression, or a local made by one (or by an S0 copy) that is never
