@@ -219,7 +219,8 @@ pub fn keyboard_done() -> bool {
 // THE ONE ERROR FAMILY. Err(core::error_code(e)) is "android::<code>" where <code> is one of:
 // no_bridge (an APK whose classes.dex predates this module), net_url, net_method, net_header,
 // net_host, net_tls, net_timeout, net_io, net_big, ws_status, ws_protocol, ws_utf8, ws_state,
-// ws_handles, ws_header, ws_big, bad_handle, bad_b64, no_host, protocol. core::error_message(e)
+// ws_handles, ws_header, ws_big, bad_handle, bad_b64, no_host, protocol, and net_hold / net_release
+// for the foreground hold, whose message is what the wrapper itself saw. core::error_message(e)
 // carries the detail (the HTTP status line, the exception, the byte count).
 
 // One HTTP reply. `headers` is one "Name: value" per line, in the order the platform returned them;
@@ -400,7 +401,14 @@ pub fn ws_close(h: int64) -> Result<bool> {
 pub fn net_hold(title: string, body: string) -> Result<bool> {
   match net_answer("F on " + tok(title) + " " + tok(body)) {
     Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
-    Ok(t) => { return core::ok(t == "running"); }
+    Ok(t) => {
+      if t == "running" { return core::ok(true); }
+      // The wrapper answers with what it saw: a refused wake lock, a start that threw, or a service
+      // that had not reported running when the wait ended. Ok(false) for any of those would say the
+      // hold stopped, which is a claim about a service that may be running, so the detail travels
+      // as the error message and the program can print it.
+      return core::err("android::net_hold", t);
+    }
   }
 }
 
@@ -408,7 +416,10 @@ pub fn net_hold(title: string, body: string) -> Result<bool> {
 pub fn net_release() -> Result<bool> {
   match net_answer("F off") {
     Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
-    Ok(t) => { return core::ok(t == "stopped" || t == "stopping"); }
+    Ok(t) => {
+      if t == "stopped" || t == "stopping" { return core::ok(true); }
+      return core::err("android::net_release", t);
+    }
   }
 }
 

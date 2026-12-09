@@ -12,6 +12,8 @@
 #   - RUU_DEVICE_PACKAGE (or RUU_PACKAGE / PACKAGE) names the installed package; the default is
 #     dev.ruu.net. A run pointed at another example SKIPs here instead of failing.
 #   - RUU_DEVICE_OUT, when set, is the evidence directory the job uploads; evidence lands in net/.
+#     That includes the app's own wrapper log, files/alarm_log.txt, which is the only place a failed
+#     service start or a refused wake lock says why: Android itself logs neither.
 #   - the device needs a network and a DNS resolver, and example.com must be reachable.
 #
 # What this proves, and how it cannot pass for the wrong reason:
@@ -75,8 +77,18 @@ while [ "$i" -lt $((WAIT_S * 2)) ]; do
 done
 printf '%s\n' "$report" > "$SHOTS/net.txt"
 "$ADB" shell run-as "$PKG" cat files/net_body.txt > "$SHOTS/net_body.txt" 2>>"$LOG" || true
+# The wrapper's own log for this app. A failure here has to name what happened, and the alarm log is
+# where WorkService writes "fsvc start", "hold lock-failed <exception>" and "fsvc stop". Without it a
+# refused wake lock and a service that never started are the same sentence in the report.
+"$ADB" shell run-as "$PKG" cat files/alarm_log.txt > "$SHOTS/alarm_log.txt" 2>>"$LOG" || true
 
 has() { printf '%s\n' "$report" | grep -qF -- "$1"; }
+# The last few wrapper log lines about the hold, for the failure message. Empty when the log is
+# missing, which is itself worth seeing in the report.
+wrapper_lines() {
+  if [ ! -s "$SHOTS/alarm_log.txt" ]; then printf 'no wrapper log'; return; fi
+  printf '%s' "$(grep -E 'fsvc|hold|wake' "$SHOTS/alarm_log.txt" 2>/dev/null | tail -3 | tr '\n' ';')"
+}
 field() { printf '%s\n' "$report" | sed -n "s/.*$1=\([0-9][0-9]*\).*/\1/p" | head -1; }
 
 case "$report" in
@@ -85,8 +97,9 @@ case "$report" in
 esac
 
 if has "hold running"; then pass "the foreground hold started (service answered running)"
-elif has "hold stopped"; then fail "the hold answered stopped: the foreground service did not start"
-else fail "the hold did not answer: $(printf '%s' "$report" | grep -m1 'hold' || echo 'no hold line')"
+elif has "hold_err"; then fail "the hold failed: $(printf '%s' "$report" | grep -m1 'hold_err') [wrapper: $(wrapper_lines)]"
+elif has "hold stopped"; then fail "the hold answered stopped [wrapper: $(wrapper_lines)]"
+else fail "the hold did not answer: $(printf '%s' "$report" | grep -m1 'hold' || echo 'no hold line') [wrapper: $(wrapper_lines)]"
 fi
 
 if has "https status=200"; then pass "https answered 200 through the platform's TLS"
@@ -108,7 +121,8 @@ else
 fi
 
 if has "release stopped"; then pass "the hold released and the service stopped"
-else fail "the hold did not release: $(printf '%s' "$report" | grep -m1 'release' || echo 'no release line')"
+elif has "release_err"; then fail "the release failed: $(printf '%s' "$report" | grep -m1 'release_err') [wrapper: $(wrapper_lines)]"
+else fail "the hold did not release: $(printf '%s' "$report" | grep -m1 'release' || echo 'no release line') [wrapper: $(wrapper_lines)]"
 fi
 
 SUMMARY="== $PASSES passed, $FAILS failed, $SKIPS skipped"

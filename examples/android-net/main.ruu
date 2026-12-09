@@ -12,7 +12,7 @@
 //   https status=<n> bytes=<n> headers=<n>   the request came back through the platform's TLS
 //   https_err <code> <msg>  ...or it did not
 //   release stopped         the hold was released again
-//   release_err <code>
+//   release_err <code> <message>
 //   done
 //
 // The page check is in the script, on the saved body: a build whose TLS quietly degraded, or one
@@ -49,7 +49,7 @@ fn main() {
     Ok(off) => {
       if off { say(out, "release stopped"); } else { say(out, "release running"); }
     }
-    Err(e) => { say(out, "release_err " + core::error_code(e)); }
+    Err(e) => { say(out, "release_err " + core::error_code(e) + " " + core::error_message(e)); }
   }
 
   say(out, "done");

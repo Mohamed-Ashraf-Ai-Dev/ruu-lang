@@ -60,6 +60,9 @@ test('a program that reaches the network ships INTERNET and the foreground servi
   // The hold: both permissions the dataSync type needs from API 34, and the service that holds it.
   assert.ok(manifest.includes('android.permission.FOREGROUND_SERVICE'), 'FOREGROUND_SERVICE');
   assert.ok(manifest.includes('android.permission.FOREGROUND_SERVICE_DATA_SYNC'), 'the dataSync permission');
+  // The hold takes a partial wake lock and acquire() without this throws SecurityException, which a
+  // device run showed as "hold lock-failed java.lang.SecurityException" on an APK built without it.
+  assert.ok(manifest.includes('android.permission.WAKE_LOCK'), 'WAKE_LOCK, which the hold wake lock needs');
   assert.ok(manifest.includes('dev.ruu.app0.WorkService'), 'the wrapper foreground service is declared');
 });
 

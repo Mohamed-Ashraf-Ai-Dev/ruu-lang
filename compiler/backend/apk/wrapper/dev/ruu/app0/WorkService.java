@@ -28,6 +28,10 @@ public final class WorkService extends Service {
   // Read by the channel's "state" command. Static because the activity and the service live in the
   // same process; the file is the fallback for a process that was recreated.
   public static volatile boolean running = false;
+  // Why the hold is not fully in effect, or null when it is. "the service started" and "the wake
+  // lock is held" are two different facts, and a program told only that the service is not running
+  // cannot tell a refused lock from a service that never came up. This is what the answer carries.
+  public static volatile String lastError = null;
   private static final int NID = 0x46535643;
   private static final long LOCK_MS = 30 * 60 * 1000L;
   private static final long LOCK_ARM_MS = 25 * 60 * 1000L;
@@ -52,11 +56,16 @@ public final class WorkService extends Service {
       if (lock.isHeld()) lock.release();
       lock.acquire(LOCK_MS);
     } catch (Throwable t) {
+      // A lock that cannot be taken is not a service that did not start: record it, and let the
+      // answer say so instead of reporting a hold that would let the CPU sleep.
+      lastError = "the wake lock was refused: " + t.getClass().getName()
+        + (t.getMessage() == null ? "" : ": " + t.getMessage());
       Alarms.log(this, "hold lock-failed " + t.getClass().getName());
     }
   }
 
   @Override public int onStartCommand(Intent in, int flags, int startId) {
+    lastError = null;
     String act = in == null || in.getAction() == null ? "" : in.getAction();
     if (ACTION_STOP.equals(act)) {
       stopSelf();
@@ -81,6 +90,8 @@ public final class WorkService extends Service {
       }
     } catch (Throwable t) {
       running = false;
+      lastError = "the service did not start: " + t.getClass().getName()
+        + (t.getMessage() == null ? "" : ": " + t.getMessage());
       Alarms.log(this, "fsvc start-failed " + t.getClass().getName());
       stopSelf();
     }
@@ -89,6 +100,7 @@ public final class WorkService extends Service {
 
   @Override public void onDestroy() {
     running = false;
+    lastError = null;
     handler.removeCallbacks(rearm);
     try { if (lock != null && lock.isHeld()) lock.release(); } catch (Throwable ignored) { }
     lock = null;

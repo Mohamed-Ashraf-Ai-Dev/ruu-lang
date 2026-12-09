@@ -2891,7 +2891,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         startService(si);
         long t0 = System.currentTimeMillis();
         while (WorkService.running && System.currentTimeMillis() - t0 < 1500) sleepQuiet(25);
-        return WorkService.running ? "stopping" : "stopped";
+        // "stopped" is a measurement; "still running after the wait" is not the same answer, and
+        // reporting it as stopped would be a program claiming a connection is released when it is
+        // not. The same rule as the start below.
+        if (!WorkService.running) return "stopped";
+        return "timeout: still running 1500 ms after the stop";
       }
       si.setAction(WorkService.ACTION_START);
       si.putExtra(WorkService.EXTRA_HOLD, true);
@@ -2900,10 +2904,19 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(si); else startService(si);
       long t0 = System.currentTimeMillis();
       while (!WorkService.running && System.currentTimeMillis() - t0 < 1500) sleepQuiet(25);
-      return WorkService.running ? "running" : "stopped";
+      // Three different outcomes, three different answers: running; the service up but the wake
+      // lock refused, which is a hold that does not survive the screen and must not be reported as
+      // running; and nothing up yet after the wait, which is a timeout and not a "stopped".
+      if (WorkService.running) {
+        String why = WorkService.lastError;
+        return why == null ? "running" : "failed " + why;
+      }
+      String why = WorkService.lastError;
+      return "timeout: the service did not report running within 1500 ms"
+        + (why == null ? "" : " (" + why + ")");
     } catch (Throwable t) {
       Alarms.log(this, "hold-failed " + t.getClass().getName() + ": " + t.getMessage());
-      return "failed";
+      return "failed " + t.getClass().getName() + (t.getMessage() == null ? "" : ": " + t.getMessage());
     }
   }
 

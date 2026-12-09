@@ -501,15 +501,20 @@ platform returned them, and the body decoded with the charset the reply declared
 **What it needs at build time, and why the build decides it.** The scan of the program's own sources
 (not the stdruu modules, which define every name) adds `android.permission.INTERNET` when the program
 names one of the network functions, and `android::net_hold` additionally adds
-`android.permission.FOREGROUND_SERVICE`, `android.permission.FOREGROUND_SERVICE_DATA_SYNC` and the
-wrapper's `WorkService`. A program that does not ask for the network declares none of it, so the
+`android.permission.FOREGROUND_SERVICE`, `android.permission.FOREGROUND_SERVICE_DATA_SYNC`,
+`android.permission.WAKE_LOCK` and the wrapper's `WorkService`. The wake lock is not optional there:
+the hold is the one path that asks the service to take a partial wake lock, and a lock that cannot be
+taken is a hold that does not survive the screen. A program that does not ask for the network declares none of it, so the
 manifest keeps meaning what it says. `tests/android_manifest_network.test.js` tests the scan and
 `tests/apk_network_permissions.test.js` tests that the decision reaches a built APK.
 
 **The hold.** `android::net_hold(title, body)` starts the wrapper's foreground service with a partial
-wake lock armed for 30 minutes and re-armed every 25 while it runs; it answers `true` once the service
-reports running, and `net_release` stops it. Without it a long-lived connection dies with the screen:
-a failed start is silent on Android, which is why the answer is a value and not a log line.
+wake lock armed for 30 minutes and re-armed every 25 while it runs, and `net_release` stops it. It
+answers `Ok(true)` only when the service reports running with the lock held; anything else is an
+`Err` whose message is the wrapper's own words, so "the wake lock was refused", "the service did not
+start" and "the service did not report running within 1500 ms" stay three different answers instead of
+one `false`. Without it a long-lived connection dies with the screen: a failed start is silent on
+Android, which is why the answer is a value and not a log line.
 
 **What it costs.** One JNI call and one text exchange per operation: about 14-16 microseconds of
 marshalling on a desktop JVM, measured by `tests/bridge_host.test.js`. The socket work is the

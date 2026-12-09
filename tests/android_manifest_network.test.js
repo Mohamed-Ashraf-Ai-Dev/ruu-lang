@@ -86,6 +86,10 @@ test('a program that holds a socket in the background gets the foreground servic
   assert.deepEqual([...need.permissions].sort(), [
     'android.permission.FOREGROUND_SERVICE',
     'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
+    // The hold is the only path that asks WorkService to take a partial wake lock, and acquire()
+    // without this permission throws SecurityException: a device run showed the service starting
+    // and the lock throwing, which is a hold that does not survive the screen.
+    'android.permission.WAKE_LOCK',
   ]);
   assert.deepEqual(need.services, [SERVICE_WORK], 'the wrapper foreground service is declared');
 

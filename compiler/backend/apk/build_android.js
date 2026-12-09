@@ -124,10 +124,14 @@ export const CHANNEL_NEEDS = {
   net_hold: {
     // android::net_hold starts the same foreground service fsvc_start does, from the network side:
     // it is what keeps a WebSocket's process alive with the screen off. Same two permissions and the
-    // same service, because it is the same component doing the same thing.
+    // same service, because it is the same component doing the same thing, plus the wake lock: this
+    // is the only path that sets EXTRA_HOLD, so WorkService takes a PARTIAL_WAKE_LOCK for it, and
+    // acquire() without WAKE_LOCK throws SecurityException. The service then runs with the CPU free
+    // to sleep, which is the connection dying with the screen off, quietly.
     permissions: [
       'android.permission.FOREGROUND_SERVICE',
       'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
+      'android.permission.WAKE_LOCK',
     ],
     services: [SERVICE_WORK],
   },
