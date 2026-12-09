@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
+import { outText } from './helpers/dump-dom.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const cli = join(root, 'bin', 'ruu.js');
@@ -22,7 +23,7 @@ const render = (src, backend) => {
   assert.equal(b.status, 0, b.stderr + b.stdout);
   const r = spawnSync('google-chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--virtual-time-budget=8000', '--dump-dom', 'file://' + join(out, 'program.html')], { encoding: 'utf8', maxBuffer: 64 << 20 });
   const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(r.stdout);
-  const text = (m ? m[1] : '').replace(/<[^>]+>/g, '');
+  const text = outText(r.stdout);
   const u = /PNG data:image\/png;base64,([A-Za-z0-9+/=]+)/.exec(text);
   assert.ok(u, `${backend}: no PNG in output: ${text.slice(0, 300)}`);
   return Buffer.from(u[1], 'base64');
