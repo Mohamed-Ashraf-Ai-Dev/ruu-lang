@@ -138,15 +138,31 @@ corpus of 96 programs holds fewer slots than 96 x 3. The count that matters is t
 The constructs the earlier table had at one or two appearances now lead: contractfail 15,
 contract 11, widths 10, money 9. arith, which had 13, has 2. That is the whole point of the change.
 
-### One unit is below the declared minimum, and that is the budget talking
+### Two budgets, two floors, each asserted where it can be met
 
-`--min-per-unit 2` is short by exactly one unit: secret, at 1 draw. With the weights as they now
-stand (lowest weight 2, total weight 182) the chance a given low-weight unit is never drawn in 267
-slots is about 5%, so a corpus this size cannot promise two draws for all 52 types. The shortfall is
-reported rather than smoothed: a budget that cannot reach a construct has not tested it. Reaching a
-floor of 2 for every unit with confidence takes roughly three times the slots (about 290 programs
-at this mix), or a raised floor weight; both are a decision about budget, not a fix to be made
-quietly.
+`secret` drew once in 267 slots, and that is correct behaviour for this corpus rather than a
+defect: with the lowest weight at 2 of a total 182, the chance a low-weight unit is never drawn in
+267 slots is about 5%, so a fast corpus cannot promise two draws for all 52 types. The weights are
+not raised to make that number look even, because raising a weight to reach a draw count is tuning
+the measurement until it passes, and it would move the denominator so the next table described yet
+another generator.
+
+So there are two floors, and each is an assertion rather than a note:
+
+- **Fast leg, seeds 5000 to 5095, three units per program: every unit type is drawn at least once.**
+  That is 52 of 52 today, and `tests/indep.test.js` asserts it ("the fast budget draws every unit
+  type at least once"), so a regression that drops any type to zero goes red in the PR. The
+  assertion was proved to refuse by setting one unit's weight to 0, which turned it red naming that
+  unit, and back to green on restore.
+- **Nightly, roughly 290 seeds: two draws for every unit type**, asserted by
+  `node tools/indep/run.mjs --seed 5000 --count 290 --units 3 --min-per-unit 2`, which exits 2 with
+  a SHORTFALL line naming every unit below the floor. Wiring that command into a nightly job is a
+  change to .github/workflows, which belongs to the CI lane rather than to this harness; the command
+  and its exit code are the contract.
+
+A floor that cannot be met in the fast budget gets met somewhere and asserted there. It is not
+recorded here as an unmet target, because a documented shortfall is the same as no floor at all
+once nobody reads the document.
 
 ### The sampler is not what shaped the distribution
 

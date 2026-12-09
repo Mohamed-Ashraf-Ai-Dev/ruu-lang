@@ -55,6 +55,19 @@ const MUTATIONS = {
   i128: [{ label: 'a division becomes a multiply', from: 'print(to_string(a / b));', to: 'print(to_string(a * b));' }],
   widths: [{ label: 'doubling becomes tripling', from: 'print(to_string((e as int64) * 2));', to: 'print(to_string((e as int64) * 3));' }],
   loop: [{ label: 'a bounded loop runs one more time', from: 'for k in 0..5', to: 'for k in 0..6' }],
+  // The trait-object family. Each of these changes what the object's own method returns, which is the
+  // only thing these units print, so a unit whose assertion could not fail would come back green
+  // here and be refused. dynvecelem and traitprim share impl text with the struct units but are
+  // separate units, so each gets its own entry against its own program.
+  dynval: [{ label: 'the method returns different text', from: 'return "sq " + to_string(self.n);', to: 'return "SQ " + to_string(self.n);' }],
+  dynfield: [{ label: 'the method returns different text', from: 'return "sq " + to_string(self.n);', to: 'return "SQ " + to_string(self.n);' }],
+  dynret: [{ label: 'the method returns different text', from: 'return "sq " + to_string(self.n);', to: 'return "SQ " + to_string(self.n);' }],
+  dynvec: [{ label: 'the method returns different text', from: 'return "sq " + to_string(self.n);', to: 'return "SQ " + to_string(self.n);' }],
+  dynopt: [{ label: 'the method returns different text', from: 'return "sq " + to_string(self.n);', to: 'return "SQ " + to_string(self.n);' }],
+  dynbranch: [{ label: 'the method returns different text', from: 'return "sq " + to_string(self.n);', to: 'return "SQ " + to_string(self.n);' }],
+  traitenum: [{ label: 'the enum arm returns different text', from: 'Sh0::Circ(r) => "circ " + to_string(r)', to: 'Sh0::Circ(r) => "CIRC " + to_string(r)' }],
+  traitprim: [{ label: 'the primitive impl returns different text', from: 'return "i32 " + to_string(*self);', to: 'return "I32 " + to_string(*self);' }],
+  dynvecelem: [{ label: 'the primitive impl returns different text', from: 'return "i32 " + to_string(*self);', to: 'return "I32 " + to_string(*self);' }],
 };
 
 const root = mkdtempSync(join(tmpdir(), 'mutcheck-'));
