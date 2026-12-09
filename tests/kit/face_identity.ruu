@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// face_identity: the key every per-font cache uses must tell two faces apart, and there are two ways
+// to look the same without being the same.
+//
+// Four 86-byte sfnt buffers, all the same length, table count and search range:
+//   A, B  differ only in head.checkSumAdjustment - the checksum a font's own build recomputes when
+//         anything inside a table changes. This is a font patched in place, or a tool that rewrites a
+//         table without fixing its directory record. A key built from the directory records alone is
+//         blind to it.
+//   C, D  differ only in the table record's checksum field. A key built from head.checkSumAdjustment
+//         alone is blind to it, because that one value is a single additive sum over the file and two
+//         files can share it with compensating changes.
+// So the key reads both, and this fixture prints the OLD key's answer beside the new one for each
+// pair: the blindness is shown, not asserted.
+//
+//   cs|old_a=..|old_b=..|new_a=..|new_b=..|ident_a=..|ident_b=..
+//   dir|old_c=..|old_d=..|new_c=..|new_d=..|ident_c=..|ident_d=..
+//   len|a=..|b=..|c=..|d=..
+//   stable|new_a2=..
+import ttf;
+
+const A: string = "AAEAAAABABAAAAAAaGVhZAAAAAAAAAAgAAAANgAAAAAAAQAAAAAAABERERFfDzz1AAAD6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+const B: string = "AAEAAAABABAAAAAAaGVhZAAAAAAAAAAgAAAANgAAAAAAAQAAAAAAACIiIiJfDzz1AAAD6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+const C: string = "AAEAAAABABAAAAAAaGVhZDMzMzMAAAAgAAAANgAAAAAAAQAAAAAAABERERFfDzz1AAAD6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+const D: string = "AAEAAAABABAAAAAAaGVhZEREREQAAAAgAAAANgAAAAAAAQAAAAAAABERERFfDzz1AAAD6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+fn dec(s: string) -> bytes {
+  match binary::base64_decode(s) {
+    Ok(d) => { return d; }
+    Err(e) => { return binary::zero(0); }
+  }
+}
+
+// The key as it was before this fix: file length plus the numTables and searchRange words. Kept here
+// so the fixture can print what that key said about each pair.
+fn old_key(data: bytes, face: int64) -> int64 {
+  var v: int64 = binary::len(data) as int64;
+  var i: int64 = face + 4;
+  let e = face + 8;
+  while i < e {
+    match binary::get(data, i as uint64) {
+      Ok(x) => { v = v * 256 + (x as int64); }
+      Err(err) => { v = v * 256; }
+    }
+    i += 1;
+  }
+  return v;
+}
+
+fn main() {
+  let a = dec(A);
+  let b = dec(B);
+  let c = dec(C);
+  let d = dec(D);
+  print("len|a=" + to_string(binary::len(a) as int64) + "|b=" + to_string(binary::len(b) as int64) + "|c=" + to_string(binary::len(c) as int64) + "|d=" + to_string(binary::len(d) as int64));
+  print("cs|old_a=" + to_string(old_key(a, 0)) + "|old_b=" + to_string(old_key(b, 0))
+    + "|new_a=" + to_string(ttf::face_identity(a, 0)) + "|new_b=" + to_string(ttf::face_identity(b, 0))
+    + "|ident_a=" + to_string(ttf::content_identity(a, 0)) + "|ident_b=" + to_string(ttf::content_identity(b, 0)));
+  print("dir|old_c=" + to_string(old_key(c, 0)) + "|old_d=" + to_string(old_key(d, 0))
+    + "|new_c=" + to_string(ttf::face_identity(c, 0)) + "|new_d=" + to_string(ttf::face_identity(d, 0))
+    + "|ident_c=" + to_string(ttf::content_identity(c, 0)) + "|ident_d=" + to_string(ttf::content_identity(d, 0)));
+  print("stable|new_a2=" + to_string(ttf::face_identity(a, 0)));
+}
