@@ -288,7 +288,19 @@ fn line_dev(c: &mut Canvas, x0: int32, y0: int32, x1: int32, y1: int32, color: u
   var err = dx + dy;
   var going = true;
   while going {
-    plot(c, x, y, color, 255);
+    // A logical pixel is s device pixels, so a one pixel line is s device pixels wide. Without
+    // this a line keeps its one-device-pixel weight while everything around it grows, and at
+    // density 3 an icon drawn from lines thins out to a hairline.
+    if c.s > 1 {
+      var j: int32 = 0;
+      while j < c.s {
+        var i: int32 = 0;
+        while i < c.s { plot(c, x + i, y + j, color, 255); i += 1; }
+        j += 1;
+      }
+    } else {
+      plot(c, x, y, color, 255);
+    }
     if x == x1 && y == y1 {
       going = false;
     } else {
