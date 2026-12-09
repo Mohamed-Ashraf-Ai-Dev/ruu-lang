@@ -8,6 +8,13 @@
 // ui::tw make, and prints the measure width and the layout integers in order. After any change to
 // the kit's measuring path, this output must be byte-identical. It is a capture, not a test of
 // timing: nothing here is measured with a clock.
+//
+// laydump-baseline.txt beside this file is the recorded output, and the check is one command:
+//   /tmp/ld/program > /tmp/laydump.txt && diff examples/masrofy/laydump-baseline.txt /tmp/laydump.txt
+// Byte-identical or the change moved a glyph. If it moved, the change is wrong, not the baseline:
+// do not regenerate this file to make a diff go away. home_checksum 844784171 in it is the pixel
+// guard, and it held across 610 commits of language change when the app was rebased onto main on
+// Dec 9, which is why a difference now would be a finding rather than drift.
 import gfx;
 import state;
 import app;
