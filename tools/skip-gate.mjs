@@ -25,11 +25,17 @@
 import { readFileSync, existsSync, readdirSync, accessSync, constants } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { delimiter } from 'node:path';
-import { join, dirname, basename } from 'node:path';
+import { join, dirname, basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const ALLOW_FILE = join(ROOT, 'tests', 'skip-allowlist.txt');
+// The allowlist path is overridable so tests/skip_gate_probes.test.js can hand the gate a temporary
+// allowlist and pin both directions of a probe: a capability absent keeps its entry, a capability
+// present makes the entry red. The tree's own file is what every CI lane reads, unchanged.
+const ALLOW_FILE = process.env.RUU_SKIP_ALLOWLIST ? resolve(process.env.RUU_SKIP_ALLOWLIST) : join(ROOT, 'tests', 'skip-allowlist.txt');
+// Where the hosted image keeps its SDK. Overridable for the same reason, and because a machine that
+// keeps it somewhere else should still probe the right directory rather than the image's.
+const SYSTEM_SDK = process.env.RUU_SYSTEM_ANDROID_SDK ?? '/usr/local/lib/android/sdk';
 const IN_CI = !!process.env.CI;
 
 // A reason that says "set X", "needs X" or "X is not set" about an upper-case name is talking about
@@ -103,7 +109,7 @@ const PROBES = {
       else tried.push(`${v} ${val ? `${val} does not exist` : 'unset'}`);
     }
     const home = process.env.HOME ?? '';
-    for (const dir of ['/usr/local/lib/android/sdk', join(home, 'Android/Sdk'), join(home, 'Android/sdk')]) {
+    for (const dir of [SYSTEM_SDK, join(home, 'Android/Sdk'), join(home, 'Android/sdk')]) {
       if (existsSync(dir)) { present = true; tried.push(`${dir} exists`); }
       else tried.push(`${dir} absent`);
     }
@@ -126,7 +132,7 @@ const PROBES = {
       if (r.ran) present = true;
     }
     let jar = null;
-    for (const base of [process.env.ANDROID_HOME, process.env.ANDROID_SDK_ROOT, '/usr/local/lib/android/sdk']) {
+    for (const base of [process.env.ANDROID_HOME, process.env.ANDROID_SDK_ROOT, SYSTEM_SDK]) {
       if (!base) continue;
       const platforms = join(base, 'platforms');
       if (!existsSync(platforms)) continue;
