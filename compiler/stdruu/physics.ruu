@@ -245,6 +245,11 @@ pub struct Body {
   // character standing on it. Cleared at the start of every step so a stale delta can never be
   // applied twice.
   pub carry_x: float64, pub carry_y: float64,
+  // The speed of this body's surface along x, in units per second: what a conveyor belt is. It is a
+  // property of the surface and not a motion - the body itself does not move, so a belt is usually static.
+  // Friction drags whatever rests on the body toward this speed, and a character standing on it is carried
+  // by it. Zero on every body that has not asked for one, so nothing that existed before changes.
+  pub conv_x: float64,
   // The shapes this body carries besides its own: `parts` holds a shape id per part and (pox, poy,
   // pang) its offset and angle in the body's frame, so one body can be an L, a T, a hull with a
   // separate head and foot, or a hurtbox the player never sees. They are shapes on THIS body, not
@@ -524,7 +529,7 @@ fn empty_body() -> Body {
     mass: 0.0, inv_mass: 0.0, inertia: 0.0, inv_inertia: 0.0,
     restitution: 0.0, friction: 0.4,
     linear_damping: 0.0, angular_damping: 0.0,
-    gravity_scale: 1.0, sleep_time: 0.0, carry_x: 0.0, carry_y: 0.0,
+    gravity_scale: 1.0, sleep_time: 0.0, carry_x: 0.0, carry_y: 0.0, conv_x: 0.0,
     parts: Vec::new(), pox: Vec::new(), poy: Vec::new(), pang: Vec::new(),
     trigger: false, trig_prev: Vec::new(), trig_enter: Vec::new(), trig_exit: Vec::new(),
     min_x: 0.0, min_y: 0.0, max_x: 0.0, max_y: 0.0,
@@ -855,6 +860,21 @@ pub fn set_platform_spin(w: &mut World, id: int64, av: float64) -> bool {
   if !fin(av) { return false; }
   w.bodies[id as uint64].w = clampv(av);
   return true;
+}
+
+// A conveyor belt: the speed of this body's surface along x. Whatever rests on the body is dragged toward
+// that speed by the friction it already has, and a character standing on it is carried by it. It is not a
+// motion, so the body does not move: a belt is usually a static box with a surface speed.
+pub fn set_conveyor(w: &mut World, id: int64, vx0: float64) -> bool {
+  if !valid(w, id) || !fin(vx0) { return false; }
+  w.bodies[id as uint64].conv_x = clampv(vx0);
+  wake(w, id);
+  return true;
+}
+
+pub fn conveyor(w: &World, id: int64) -> float64 {
+  if !valid(w, id) { return 0.0; }
+  return w.bodies[id as uint64].conv_x;
 }
 
 pub fn platform_velocity_x(w: &World, id: int64) -> float64 {
@@ -2430,7 +2450,12 @@ fn solve_contacts_velocity(w: &mut World) {
       let rbx = w.pairs[i].bx[q as uint64] - bxp;
       let rby = w.pairs[i].by[q as uint64] - byp;
       let vt = (bvx - bw * rby - (avx - aw * ray)) * tx + (bvy + bw * rbx - (avy + aw * rax)) * ty;
-      let dPt = w.pairs[i].kt[q as uint64] * (-vt);
+      // A belt is a surface that moves under the contact, so the tangential velocity friction drives to
+      // zero is the relative SURFACE velocity, not the relative body velocity. With both surfaces still
+      // (conv_x zero on both) this is exactly the old expression, which is why nothing that existed before
+      // changes; with a belt it makes the crate follow the belt and stop following when it has caught up.
+      let conv_t = (w.bodies[b as uint64].conv_x - w.bodies[a as uint64].conv_x) * tx;
+      let dPt = w.pairs[i].kt[q as uint64] * (-(vt + conv_t));
       let maxPt = muv * w.pairs[i].pn[q as uint64];
       var pt = w.pairs[i].pt[q as uint64] + dPt;
       if pt > maxPt { pt = maxPt; }
@@ -5410,6 +5435,18 @@ pub fn step_character(w: &mut World, c: &mut Character, vx: float64, dt: float64
   c.hits = walk.hits;
   c.ground_id = character_ground(w, c, drop);
   c.grounded = c.ground_id >= 0;
+  // A belt carries whatever stands on it at its own surface speed. It is applied as a move rather than as
+  // a delta on the position, so a belt running into a wall stops the character at the wall instead of
+  // pushing it through, and the step assist still applies to whatever the belt carries it onto.
+  if c.grounded && w.bodies[c.ground_id as uint64].conv_x != 0.0 {
+    let bv = w.bodies[c.ground_id as uint64].conv_x;
+    let belt = move_step_disc(w, c.x, c.y, c.radius, bv * dt, 0.0, 2, c.step_up, c.mask);
+    c.x = belt.x;
+    c.y = belt.y;
+    c.hits = belt.hits;
+    c.ground_id = character_ground(w, c, drop);
+    c.grounded = c.ground_id >= 0;
+  }
 }
 
 fn enc_shape(out: &mut Vec<float64>, v: &Shape) {
@@ -5509,6 +5546,7 @@ fn enc_body(out: &mut Vec<float64>, v: &Body) {
   out.push(v.sleep_time);
   out.push(v.carry_x);
   out.push(v.carry_y);
+  out.push(v.conv_x);
   out.push(v.parts.len() as float64);
   var j_parts: uint64 = 0;
   while j_parts < v.parts.len() {
@@ -5626,6 +5664,8 @@ fn dec_body(d: &Vec<float64>, at: int64) -> (Body, int64) {
   r.carry_x = d[a as uint64];
   a += 1;
   r.carry_y = d[a as uint64];
+  a += 1;
+  r.conv_x = d[a as uint64];
   a += 1;
   let n_parts = d[a as uint64] as int64;
   a += 1;
