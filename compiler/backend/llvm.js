@@ -6456,7 +6456,13 @@ class FnGen {
       this.retValue(v, block);
       return;
     }
-    this.markFreeLets(block.stmts, block.tail, true); // function level: Vec drops only, strings stay as before
+    // Function level used to pass vecOnly=true here, which left every string local declared in the
+    // function's own block unfreed: `let s = tag(3); print(s);` emitted no ruu_rt_free at all, while
+    // the same declaration in a nested block or a loop body was freed. The reason it was Vec-only is
+    // real - a base-block local can be the function's return value - but onlyPlainReads already
+    // refuses a name that is mentioned by a Return or by the tail, so a local that escapes is still
+    // not freed. Vec drops are unaffected: they never went through freeAtEnd.
+    this.markFreeLets(block.stmts, block.tail);
     for (const s of block.stmts) {
       if (this.terminated) return; // dead code the optimizer left behind
       this.stmt(s);
