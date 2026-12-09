@@ -692,7 +692,8 @@ if want_check save_document; then
     timeout)
       # The assertion is that the dialog opens. When it is on screen and the reply is not, the
       # launch happened; saying "timeout" would report the reply and call it the launch.
-      if "$ADB" shell dumpsys activity activities 2>/dev/null | grep -qi "documentsui"; then
+      _pf=$("$ADB" shell dumpsys activity activities 2>/dev/null  || true)
+      if grep -qi "documentsui" <<<"$_pf"; then
         pass "save_document: launch (the SAF dialog is in front; no reply arrived within 30 s)"
       else
         fail "save_document: launch (wanted 'ok launched', got 'timeout' and no SAF dialog in front)"
@@ -717,7 +718,8 @@ if want_check save_document; then
     # system's, its layout is the API level's, and a selector we chose for one layout says nothing
     # about a phone that lays it out differently; that is a skip with the layout named. No dialog at
     # all is the emulator not presenting the surface, which is also a skip, with that said instead.
-    if "$ADB" shell dumpsys activity activities 2>/dev/null | grep -qi "documentsui"; then
+    _pf=$("$ADB" shell dumpsys activity activities 2>/dev/null  || true)
+    if grep -qi "documentsui" <<<"$_pf"; then
       skip "save_document: the SAF dialog is in front but carries no node labelled Save (screenshot $OUT/$(printf '%02d' "$SHOTS")-save-dialog.png): this API level lays the dialog out differently, and the save itself is untested here"
     else
       skip "save_document: no SAF dialog on screen after the launch request (screenshot $OUT/$(printf '%02d' "$SHOTS")-save-dialog.png): this emulator never presented the picker window, so there was nothing to tap"
@@ -820,7 +822,8 @@ if want_check torch; then
     "ok on")
       pass "torch: on"
       want "torch: off" "ok off" "$(req torch off)"
-      if "$ADB" shell dumpsys media.camera 2>/dev/null | grep -qi 'torch'; then
+      _pf=$("$ADB" shell dumpsys media.camera 2>/dev/null  || true)
+      if grep -qi 'torch' <<<"$_pf"; then
         pass "torch: the camera service reports a torch state"
       else
         skip "torch: this device's dumpsys media.camera does not report the torch, so on/off is all that was proven"
@@ -1176,7 +1179,8 @@ if want_check screen; then
   # The flag is on the window, so it has to be readable back: dumpsys reports it while it is set.
   a=$(req screen_keep_on on)
   sleep 1
-  if "$ADB" shell dumpsys window 2>/dev/null | grep -q "KEEP_SCREEN_ON"; then
+  _pf=$("$ADB" shell dumpsys window 2>/dev/null  || true)
+  if grep -q "KEEP_SCREEN_ON" <<<"$_pf"; then
     pass "screen: the window really carries KEEP_SCREEN_ON"
   else
     skip "screen: this device's dumpsys window does not report the flag, so on/off is all that was proven"

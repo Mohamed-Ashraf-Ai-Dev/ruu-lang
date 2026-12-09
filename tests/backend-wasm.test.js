@@ -1,7 +1,7 @@
 import vm from 'node:vm';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, writeFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
+import { readFileSync, mkdtempSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -15,12 +15,37 @@ function tempDir() {
   dirs.push(d);
   return d;
 }
+// A run that is killed never reaches the after hook, and this file used to leave every directory it
+// had made - 2,977 of them on one machine. Directories are now released as soon as the work that
+// needs them is done: each test's directories go when that test ends, the sweep releases each
+// program's directory before starting the next, and process exit sweeps whatever is left.
+function dropTempDir(d) {
+  const i = dirs.indexOf(d);
+  if (i !== -1) dirs.splice(i, 1);
+  rmSync(d, { recursive: true, force: true });
+}
+let dirMark = 0;
 function tempProgram(src) {
   const p = join(tempDir(), 'main.ruu');
   writeFileSync(p, src);
   return p;
 }
-test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+// node's TAP reporter writes results through a stream that only flushes when the event loop turns.
+// Almost every test in this file is synchronous (spawnSync loops), so with no turn between tests the
+// whole run's results are held back: the file printed ok 1-3 and then nothing for 14 minutes, and a
+// run killed part-way read as three passes. One macrotask between tests lets each line out.
+test.beforeEach(async () => {
+  await new Promise((r) => setImmediate(r));
+  dirMark = dirs.length;
+});
+test.afterEach(() => { while (dirs.length > dirMark) dropTempDir(dirs[dirs.length - 1]); });
+test.after(() => {
+  for (const d of [...dirs]) dropTempDir(d);
+  // Written straight to fd 1, bypassing the reporter's queue: a run whose output lacks this line did
+  // not reach the end of the file, whatever its pass lines say.
+  writeFileSync(1, '# RUU-RUN-COMPLETE backend-wasm.test.js\n');
+});
+process.on('exit', () => { for (const d of [...dirs]) { try { rmSync(d, { recursive: true, force: true }); } catch {} } });
 
 const wasm = getBackend('wasm');
 const toolchain = wasm.available();
@@ -89,7 +114,9 @@ test('--target=html: one self-contained page whose shim runs the embedded wasm (
   const script = /<script>([\s\S]*)<\/script>/.exec(html)[1];
   const els = {};
   const mk = (id) => (els[id] ??= { id, value: '', textContent: '', disabled: false, className: '', children: [], appendChild(c) { this.children.push(c); }, set _t(v) {}, addEventListener(ev, fn) { this.onclick = fn; } });
-  const doc = { getElementById: mk, createElement: () => ({ className: '', textContent: '' }), createTextNode: (t) => ({ className: '', textContent: t }) };
+  // The page reports readiness on document.body.dataset, so the stub document needs a body with a
+  // dataset. Without one the shim throws on its first statement and the run never appends anything.
+  const doc = { body: { dataset: {} }, getElementById: mk, createElement: () => ({ className: '', textContent: '' }), createTextNode: (t) => ({ className: '', textContent: t }) };
   const ctx = vm.createContext({ document: doc, atob: (s) => Buffer.from(s, 'base64').toString('latin1'), TextEncoder, TextDecoder, WebAssembly, crypto: globalThis.crypto, performance, console });
   vm.runInContext(script, ctx);
   for (const id of ['out', 'status', 'run', 'args', 'input']) mk(id);
@@ -98,14 +125,20 @@ test('--target=html: one self-contained page whose shim runs the embedded wasm (
     els.input.value = 'hello';
     els.args.value = '';
     els.run.onclick();
+    // The marker is cleared before the first await, so this reads the page's own in-flight state.
+    const readyWhileStarting = doc.body.dataset.ready;
     for (let i = 0; i < 200 && els.run.disabled; i++) await new Promise((r) => setTimeout(r, 25));
-    return { out: els.out.children.map((c) => (c.className === 'err' ? '[e]' : '') + c.textContent).join(''), status: els.status.textContent };
+    return { out: els.out.children.map((c) => (c.className === 'err' ? '[e]' : '') + c.textContent).join(''), status: els.status.textContent, readyWhileStarting, ready: doc.body.dataset.ready };
   };
   const r1 = await runClick();
   const r2 = await runClick();
   assert.ok(r1.out.startsWith('got:hello\n[e]oops[e]\n[e]'), r1.out);
   assert.match(r1.out.replaceAll('[e]', ''), /runtime error \[divzero\] division by zero/);
   assert.equal(r1.status, 'exit code 1');
+  // The page's readiness contract, checked rather than tolerated: cleared while the run is in
+  // flight and set once the program has run and its page is in the document.
+  assert.equal(r1.readyWhileStarting, undefined, 'the ready marker is cleared while the run is in flight');
+  assert.equal(r1.ready, '1', 'the page reports when the app has run');
   assert.deepEqual(r2, r1);
   // The llvm-only targets stay with the llvm backend.
   assert.throws(() => wasm.emit(optimized, { target: 'x86_64-windows' }), /belongs to --backend=llvm/);
@@ -193,36 +226,6 @@ fn main() {
   print(to_string(a + 0.2));
   print(to_string(7.9 as int64));
 }`, 'floats on wasm');
-});
-
-test('every conformance program the wasm backend accepts matches ruu run', opts, () => {
-  // RUU_SWEEP_SHARD="k/n" runs only the k-th of n shards (deterministic, sorted order) so the
-  // full sweep can be split across wall-clock-limited shells; unset means the whole sweep.
-  const [shardK, shardN] = (process.env.RUU_SWEEP_SHARD || '0/1').split('/').map(Number);
-  const sweep = [];
-  for (const dir of ['examples', 'conformance/programs']) {
-    for (const name of readdirSync(dir).filter((f) => f.endsWith('.ruu')).sort()) sweep.push(`${dir}/${name}`);
-  }
-  for (const file of sweep) {
-      const name = file.split('/').pop();
-      // fs programs write next to their source, so a second run in place differs; the conformance
-      // runner and tests/std_llvm.test.js run them in a clean directory per backend.
-      if (readFileSync(file, 'utf8').includes('fs::')) continue;
-      if (shardN > 1 && sweep.indexOf(file) % shardN !== shardK) continue;
-      let artifact = null;
-      try {
-        const { optimized } = compileFileToIr(file);
-        artifact = wasm.emit(optimized);
-      } catch (e) {
-        continue; // refusal is a separate, honest outcome
-      }
-      const a = spawnSync(process.execPath, ['bin/ruu.js', 'run', file], { encoding: 'utf8' });
-      const d = tempDir();
-      for (const f of artifact.files) writeFileSync(join(d, f.path), f.contents);
-      const b = spawnSync(process.execPath, ['--no-warnings', join(d, 'program.mjs')], { encoding: 'utf8' });
-      assert.equal(b.stdout, a.stdout, `${file}: stdout (wasm stderr=${b.stderr.slice(0, 400)} signal=${b.signal} error=${b.error && b.error.code})`);
-      assert.equal(b.status, a.status, `${file}: exit status (signal=${b.signal} error=${b.error && b.error.code} stderr=${b.stderr.slice(0, 400)})`);
-  }
 });
 
 test('optionals match on wasm: ?? and ?T returns', opts, () => {

@@ -1,0 +1,16 @@
+// A Vec of struct literals whose element struct owns array fields, dropped at the end of the block.
+// The element block is not the whole value: each element owns two 64 B array blocks as well, and
+// freeing only the element blocks left those behind on every push.
+struct P { a: [float64; 8], b: [float64; 8] }
+fn build(n: int64) -> int64 {
+  var i: int64 = 0;
+  var v: Vec<P> = Vec::new();
+  while (i < n) {
+    v.push(P { a: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], b: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0] });
+    i += 1;
+  }
+  return v.len() as int64;
+}
+fn main() {
+  print("{build(2000)}");
+}

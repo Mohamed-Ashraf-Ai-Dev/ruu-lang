@@ -312,7 +312,16 @@ function runReactor(instance, emit) {
 }
 
 let lastHost = null;
+// One run at a time, the same shape the js page has (html.js run()): a second click while a run is
+// in flight is refused, not interleaved. Two live instances shared one #ui, so a click could land on
+// the previous instance's button and update a node that was no longer in the document.
+let running = false;
 async function runOnce() {
+  if (running) return;
+  running = true;
+  // A page that is still compiling must not look like a page that is ready: the marker is cleared
+  // here and set again only after the program has run.
+  delete document.body.dataset.ready;
   const out = $("out"), status = $("status"), btn = $("run");
   out.textContent = "";
   status.textContent = "";
@@ -369,6 +378,10 @@ async function runOnce() {
   }
   status.textContent = "exit code " + code;
   btn.disabled = false;
+  running = false;
+  // Ready means the program has run and the page it built is in the document. A test that drives
+  // the app waits for this instead of clicking Run.
+  document.body.dataset.ready = "1";
 }
 
 $("run").addEventListener("click", runOnce);

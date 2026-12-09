@@ -91,6 +91,10 @@ const IMPLIED_FEATURES = [
   // telephony is a device where the rest of the app still works. Saying so keeps it in the listing.
   ['android.permission.SEND_SMS', ['android.hardware.telephony']],
   ['android.permission.READ_SMS', ['android.hardware.telephony']],
+  // Watching call state is the same story as SMS: a tablet with no radio still runs the rest of the
+  // app, and Play would otherwise drop the listing from every device without a SIM.
+  ['android.permission.READ_PHONE_STATE', ['android.hardware.telephony']],
+  ['android.permission.READ_CALL_LOG', ['android.hardware.telephony']],
 ];
 
 export function usesFeatures(permissions) {
@@ -118,6 +122,13 @@ export const CHANNEL_INTENTS = {
   share: [{ action: 'android.intent.action.SEND', mimeType: 'text/plain' }],
   share_file: [{ action: 'android.intent.action.SEND' }],
   open_url: [{ action: 'android.intent.action.VIEW', scheme: 'http' }, { action: 'android.intent.action.VIEW', scheme: 'https' }],
+  // app_icon reads the launcher icon of other packages. On API 30+ package visibility hides every
+  // package this app has not declared, and PackageManager answers the default icon (or
+  // NameNotFoundException) for one it cannot see - so an icon extractor drew the same generic icon
+  // for every app on the device and looked like a rasteriser bug. MAIN/LAUNCHER is the narrow
+  // declaration: it covers exactly the apps that have a launcher icon, which are the ones an
+  // extractor lists. QUERY_ALL_PACKAGES would be wider and is a Play-policy restricted permission.
+  app_icon: [{ action: 'android.intent.action.MAIN', category: 'android.intent.category.LAUNCHER' }],
 };
 
 // The intent-filter an app that receives a share declares, in one place because both manifest
@@ -141,7 +152,7 @@ export function queryIntents(usedChannels) {
   const seen = new Set();
   for (const ch of usedChannels || []) {
     for (const q of CHANNEL_INTENTS[ch] || []) {
-      const k = `${q.action}|${q.scheme || ''}|${q.mimeType || ''}`;
+      const k = `${q.action}|${q.category || ''}|${q.scheme || ''}|${q.mimeType || ''}`;
       if (seen.has(k)) continue;
       seen.add(k);
       out.push(q);

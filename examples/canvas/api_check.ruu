@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // Exercises the canvas library against real pixels. Prints `ok name` / `FAIL name` lines and a
 // final `done` on the page output. Run it in a browser (js or wasm html build);
-// tests/canvas_browser.test.js and the report in docs/CANVAS.md describe how.
+// tests/canvas_host.test.js and the report in docs/CANVAS.md describe how.
 import canvas;
 
 fn check(name: string, ok: bool) {

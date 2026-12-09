@@ -1,0 +1,226 @@
+// Host harness: the same app.ruu the APK runs, drawn on a desktop canvas with a fixed sample
+// library, so the layout, the Arabic shaping and the dark theme can be looked at without a phone.
+// Writes PPM frames; tools/../README says how they were produced.
+import gfx;
+import app;
+import kitfont;
+
+fn e(pkg: string, label: string, ver: string, vcode: int64, size: int64, system: bool, target: int64) -> app::Entry {
+  return app::Entry { pkg: pkg, label: label, version: ver, vcode: vcode, size: size, system: system,
+    target: target, src: "/data/app/~~Kq3v/" + pkg + "-1/base.apk", first_ms: 1764000000000, status: "", note: "" };
+}
+
+fn sample(a: &mut app::App) {
+  app::scan_begin(a);
+  app::scan_progress(a, 14);
+  app::add_entry(a, e("com.whatsapp", "WhatsApp", "2.24.18.77", 2418077, 68902112, false, 34));
+  app::add_entry(a, e("com.google.android.youtube", "YouTube", "19.45.36", 1945360, 154140672, false, 34));
+  app::add_entry(a, e("com.instagram.android", "Instagram", "351.0.0.1", 35100001, 98304000, false, 34));
+  app::add_entry(a, e("com.android.chrome", "Chrome", "131.0.6778", 6778100, 241172480, true, 34));
+  app::add_entry(a, e("com.example.labnotes", "Lab Notes", "1.0.8", 9, 1835008, false, 35));
+  app::add_entry(a, e("com.google.android.apps.maps", "خرائط Google", "11.152.0", 11152000, 178257920, false, 34));
+  app::add_entry(a, e("com.termux", "Termux", "0.118.1", 118, 104857600, false, 28));
+  app::add_entry(a, e("com.android.settings", "الإعدادات", "14", 14, 44040192, true, 34));
+  app::add_entry(a, e("org.telegram.messenger", "Telegram", "11.4.2", 11402, 78643200, false, 34));
+  app::add_entry(a, e("com.spotify.music", "Spotify", "8.9.94", 894, 125829120, false, 34));
+  app::add_entry(a, e("com.google.android.gms", "خدمات Google Play", "24.45.32", 2445032, 296747008, true, 34));
+  app::add_entry(a, e("com.mojang.minecraftpe", "Minecraft", "1.21.44", 12144, 1132462080, false, 34));
+  app::scan_end(a, "");
+}
+
+// The same path the phone takes, with a file instead of the wrapper: a 128x128 PNG whose four
+// quadrants are four colours, so a wrong row order or a swapped channel shows up on sight.
+fn paint_icons(a: &mut app::App) {
+  var n: int64 = 0;
+  while n < 40 {
+    let ei = app::icon_need(a);
+    if ei < 0 { return; }
+    if !app::load_icon(a, ei, "quad.png") { return; }
+    n += 1;
+  }
+}
+
+fn shot(a: &mut app::App, name: string) {
+  var c = gfx::new_canvas(360, a.h as int32);
+  app::draw(a, &mut c);
+  // The app loads at most a few icons per frame, so a phone fills the list over several frames.
+  // Run those frames here, otherwise the harness would only ever show the first few tiles.
+  var k: int64 = 0;
+  while k < 14 {
+    paint_icons(a);
+    app::draw(a, &mut c);
+    k += 1;
+  }
+  match fs::write_text(name, gfx::ppm(&c)) {
+    Ok(_) => { print("wrote " + name + " view=" + to_string(app::view_count(a))); }
+    Err(err) => { print("failed " + name); }
+  }
+
+
+
+}
+
+// What one frame costs with a phone-sized library: the app draws a 360x800 canvas (the device's
+// own width in dp is 1080/3 = 360, so this is the real layout), and the wrapper blits that canvas
+// to the 1080x2400 surface. The numbers here are the raster cost before that blit.
+fn bench() {
+  var a = app::new(800);
+  app::scan_begin(&mut a);
+  app::scan_progress(&mut a, 719);
+  var i: int64 = 0;
+  while i < 719 {
+    app::add_entry(&mut a, e("com.vendor.tool" + to_string(i) + ".demo", "Tool " + to_string(i),
+      "1." + to_string(i) + ".0", i, 1048576 + i * 977, (i % 3) == 0, 34));
+    i += 1;
+  }
+  app::scan_end(&mut a, "");
+  var c = gfx::new_canvas(360, 800);
+  let t0 = time::now_millis();
+  app::draw(&mut a, &mut c);
+  let t1 = time::now_millis();
+  print("bench first frame, rebuild + paint: " + to_string(t1 - t0) + " ms");
+  let t2 = time::now_millis();
+  var n: int64 = 0;
+  while n < 40 { app::paint_list(&mut a, &mut c); n += 1; }
+  let t3 = time::now_millis();
+  print("bench list paint: " + to_string(t3 - t2) + " ms for 40 frames");
+  let t4 = time::now_millis();
+  n = 0;
+  while n < 40 { app::paint_chrome(&mut a, &mut c); n += 1; }
+  let t5 = time::now_millis();
+  print("bench chrome paint: " + to_string(t5 - t4) + " ms for 40 frames");
+  let t6 = time::now_millis();
+  app::set_query(&mut a, "tool 1");
+  app::draw(&mut a, &mut c);
+  let t7 = time::now_millis();
+  print("bench filter change, rebuild + paint: " + to_string(t7 - t6) + " ms");
+  let t8 = time::now_millis();
+  n = 0;
+  while n < 40 { app::draw(&mut a, &mut c); n += 1; }
+  let t9 = time::now_millis();
+  print("bench idle frames, nothing to repaint: " + to_string(t9 - t8) + " ms for 40 frames");
+}
+
+// The same screen at the surface width of a 1080x2400 phone: the whole point of the scale is that
+// this is laid out and rasterised at 1080, not stretched up from a 360-wide canvas.
+fn device_shot(name: string) {
+  app::set_scale(1080);
+  var a = app::new(2400);
+  sample(&mut a);
+  app::select_one(&mut a, 0);
+  app::mark_done(&mut a, 0);
+  var c = gfx::new_canvas(1080, 2400);
+  // The phone draws once, then asks for the visible icons four at a time on each following frame,
+  // because the row window comes from the layout. Do the same here, or the harness asks before
+  // there is a layout and only ever gets the first couple of tiles.
+  app::draw(&mut a, &mut c);
+  var fi: int64 = 0;
+  while fi < 4 {
+    paint_icons(&mut a);
+    app::draw(&mut a, &mut c);
+    fi += 1;
+  }
+  match fs::write_text(name, gfx::ppm(&c)) {
+    Ok(_) => { print("wrote " + name); }
+    Err(err) => { print("failed " + name); }
+  }
+  app::set_detail(&mut a, 4);
+  var c2 = gfx::new_canvas(1080, 2400);
+  app::draw(&mut a, &mut c2);
+  match fs::write_text("shot_device_detail.ppm", gfx::ppm(&c2)) {
+    Ok(_) => { print("wrote shot_device_detail.ppm"); }
+    Err(err) => { print("failed detail"); }
+  }
+  app::set_detail(&mut a, 0 - 1);
+  app::set_dark(&mut a, true);
+  var c3 = gfx::new_canvas(1080, 2400);
+  app::draw(&mut a, &mut c3);
+  match fs::write_text("shot_device_dark.ppm", gfx::ppm(&c3)) {
+    Ok(_) => { print("wrote shot_device_dark.ppm"); }
+    Err(err) => { print("failed dark"); }
+  }
+  let t0 = time::now_millis();
+  var n: int64 = 0;
+  while n < 20 { app::paint_list(&mut a, &mut c3); n += 1; }
+  let t1 = time::now_millis();
+  print("bench device list paint: " + to_string(t1 - t0) + " ms for 20 frames at 1080x2400");
+  let t2 = time::now_millis();
+  n = 0;
+  while n < 20 { app::paint_chrome(&mut a, &mut c3); n += 1; }
+  let t3 = time::now_millis();
+  print("bench device chrome paint: " + to_string(t3 - t2) + " ms for 20 frames at 1080x2400");
+  let t4 = time::now_millis();
+  n = 0;
+  while n < 20 { app::scroll_by(&mut a, 60); app::draw(&mut a, &mut c3); n += 1; }
+  let t5 = time::now_millis();
+  print("bench device scroll frame: " + to_string(t5 - t4) + " ms for 20 frames at 1080x2400");
+  let t6 = time::now_millis();
+  app::set_query(&mut a, "a");
+  app::draw(&mut a, &mut c3);
+  let t7 = time::now_millis();
+  print("bench device rebuild + paint: " + to_string(t7 - t6) + " ms");
+  app::set_query(&mut a, "");
+  app::set_scale(360);
+}
+
+fn main() {
+  app::set_scale(360);
+  var a = app::new(800);
+  sample(&mut a);
+  // 1: the list, light, Arabic
+  shot(&mut a, "shot_list.ppm");
+  // 2: two apps selected, one already saved, one failed
+  app::select_one(&mut a, 0);
+  app::select_one(&mut a, 4);
+  app::mark_done(&mut a, 0);
+  app::mark_failed(&mut a, 1, "EACCES");
+  shot(&mut a, "shot_selected.ppm");
+  // 3: search
+  app::set_query(&mut a, "google");
+  shot(&mut a, "shot_search.ppm");
+  app::set_query(&mut a, "");
+  // 4: the detail sheet
+  app::set_detail(&mut a, 4);
+  shot(&mut a, "shot_detail.ppm");
+  app::set_detail(&mut a, 0 - 1);
+  // 5: dark theme
+  app::set_dark(&mut a, true);
+  shot(&mut a, "shot_dark.ppm");
+  app::set_dark(&mut a, false);
+  // 6: English, user apps only, sorted by size
+  app::set_lang_ar(&mut a, false);
+  app::set_filter(&mut a, 1);
+  app::set_sort(&mut a, 1);
+  shot(&mut a, "shot_en_user.ppm");
+  // 7: the empty state, reached by a search that matches nothing
+  app::set_lang_ar(&mut a, true);
+  app::set_filter(&mut a, 0);
+  app::set_sort(&mut a, 0);
+  app::set_query(&mut a, "zzz");
+  shot(&mut a, "shot_empty.ppm");
+  app::set_query(&mut a, "");
+  // glyph coverage: every UI word, itemized against the embedded faces ("x" = no font has it)
+  let it = kitfont::itemize_fonts(&a.fk, app::all_text());
+  let parts = string::split(it, ",");
+  var miss: int64 = 0;
+  var i: uint64 = 0;
+  while i < parts.len() {
+    if parts[i] == "x" { miss += 1; }
+    i += 1;
+  }
+  print("glyphs missing=" + to_string(miss) + " of " + to_string(parts.len()));
+  // The state main() paints before the scan reply: header, scan line, empty list.
+  var f = app::new(800);
+  app::scan_begin(&mut f);
+  shot(&mut f, "shot_scanning.ppm");
+  // A run-time string with a code point the faces do not have is filtered on the way in.
+  var g = app::new(800);
+  app::scan_begin(&mut g);
+  app::add_entry(&mut g, e("com.example.bad", "تطبيق × اختبار", "1.0", 1, 1000, false, 34));
+  print("guard: label=[" + app::entry_label(&g, 0) + "]");
+  app::set_notice(&mut g, "أيقونات " + to_string(12) + "×" + to_string(12) + " · " + "3/0");
+  print("guard: notice=[" + app::notice(&g) + "]");
+  device_shot("shot_device_list.ppm");
+  bench();
+  print("done");
+}

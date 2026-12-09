@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // ttf: a minimal TrueType reader in pure Ruu. Parses the sfnt directory, a format-4 or
-// format-12 cmap, head/hhea/maxp/hmtx, long or short loca, and glyf outlines (quadratic, with
-// implied on-curve midpoints). Composite glyphs are resolved here, not flattened
+// format-12 cmap, head/hhea/maxp/hmtx, long or short loca, glyf outlines (quadratic, with
+// implied on-curve midpoints) and post 2.0 glyph names. Composite glyphs are resolved here, not
+// flattened
 // offline: Amiri places every component by matching one of its points onto a point of
 // the outline accumulated so far, so flattening would triple the embedded bytes for no
 // rendering difference. All integer math: outlines come out in
@@ -26,6 +27,7 @@ pub struct Font {
   pub hmtx: int64,
   pub gpos: int64,       // offset of the GPOS table (0 when the face has none)
   pub gdef: int64,       // offset of the GDEF table (0 when the face has none)
+  pub post: int64,       // offset of the post table (0 when the face has none)
   pub ascent: int64,     // hhea ascender, font units
   pub descent: int64,    // hhea descender (negative), font units
   pub line_gap: int64,   // hhea line gap, font units
@@ -78,7 +80,7 @@ pub fn ttc_face_offset(data: bytes, index: int64) -> int64 {
 // A face that could not be read: every field zero and ok = false, so callers fail closed.
 pub fn empty_font(data: bytes) -> Font {
   return Font { data: data, upe: 0, num_glyphs: 0, num_hm: 0, loca_long: false,
-    cmap4: 0, cmap12: 0, face: 0, glyf: 0, loca: 0, cff: 0, hmtx: 0, gpos: 0, gdef: 0,
+    cmap4: 0, cmap12: 0, face: 0, glyf: 0, loca: 0, cff: 0, hmtx: 0, gpos: 0, gdef: 0, post: 0,
     ascent: 0, descent: 0, line_gap: 0,
     cap_height: 0, ok: false };
 }
@@ -137,6 +139,7 @@ pub fn parse_at(data: bytes, base: int64) -> Font {
     if t0 == 104 && t1 == 109 && t2 == 116 && t3 == 120 { f.hmtx = toff; }   // hmtx
     if t0 == 71 && t1 == 80 && t2 == 79 && t3 == 83 { f.gpos = toff; }       // GPOS
     if t0 == 71 && t1 == 68 && t2 == 69 && t3 == 70 { f.gdef = toff; }       // GDEF
+    if t0 == 112 && t1 == 111 && t2 == 115 && t3 == 116 { f.post = toff; }    // post
     if t0 == 104 && t1 == 101 && t2 == 97 && t3 == 100 { head = toff; }      // head
     if t0 == 104 && t1 == 104 && t2 == 101 && t3 == 97 { hhea = toff; }      // hhea
     if t0 == 109 && t1 == 97 && t2 == 120 && t3 == 112 { maxp = toff; }      // maxp
@@ -423,6 +426,114 @@ pub fn line_px(f: &Font, px: int64) -> int64 { return ((f.ascent - f.descent + f
 
 pub fn scale_fp(f: &Font, v: int64, px: int64) -> int64 {
   return rdiv(v * px * 256, f.upe);
+}
+
+// ---- post 2.0 glyph names ----
+//
+// A subset rebuild renumbers every glyph: adding codepoints to the shipped Arabic subset moved alef
+// from glyph 37 to 38 and the small high maddah from 219 to 224. A glyph id is a position in one
+// build of a face, not an identity, so anything that keys on an id goes wrong silently when the face
+// is rebuilt - it asks about a different glyph and gets a plausible answer. The post table's names
+// are the identity that survives: the subset writes g55, g244, g2684, and those names stay with
+// their glyphs across rebuilds.
+//
+// Format 2.0 stores, per glyph, either an index below 258 into the standard Macintosh set or
+// 258 + n into a list of Pascal strings at the end of the table. Both are read here. Format 1.0
+// carries only the standard set and format 3.0 carries no names at all, so a face with either
+// answers -1 rather than guessing.
+
+// The 258 standard Macintosh glyph names, in post index order.
+fn mac_names() -> string { return ".notdef .null nonmarkingreturn space exclam quotedbl numbersign dollar percent ampersand quotesingle parenleft parenright asterisk plus comma hyphen period slash zero one two three four five six seven eight nine colon semicolon less equal greater question at A B C D E F G H I J K L M N O P Q R S T U V W X Y Z bracketleft backslash bracketright asciicircum underscore grave a b c d e f g h i j k l m n o p q r s t u v w x y z braceleft bar braceright asciitilde Adieresis Aring Ccedilla Eacute Ntilde Odieresis Udieresis aacute agrave acircumflex adieresis atilde aring ccedilla eacute egrave ecircumflex edieresis iacute igrave icircumflex idieresis ntilde oacute ograve ocircumflex odieresis otilde uacute ugrave ucircumflex udieresis dagger degree cent sterling section bullet paragraph germandbls registered copyright trademark acute dieresis notequal AE Oslash infinity plusminus lessequal greaterequal yen mu partialdiff summation product pi integral ordfeminine ordmasculine Omega ae oslash questiondown exclamdown logicalnot radical florin approxequal Delta guillemotleft guillemotright ellipsis nonbreakingspace Agrave Atilde Otilde OE oe endash emdash quotedblleft quotedblright quoteleft quoteright divide lozenge ydieresis Ydieresis fraction currency guilsinglleft guilsinglright fi fl daggerdbl periodcentered quotesinglbase quotedblbase perthousand Acircumflex Ecircumflex Aacute Edieresis Egrave Iacute Icircumflex Idieresis Igrave Oacute Ocircumflex apple Ograve Uacute Ucircumflex Ugrave dotlessi circumflex tilde macron breve dotaccent ring cedilla hungarumlaut ogonek caron Lslash lslash Scaron scaron Zcaron zcaron brokenbar Eth eth Yacute yacute Thorn thorn minus multiply onesuperior twosuperior threesuperior onehalf onequarter threequarters franc Gbreve gbreve Idotaccent Scedilla scedilla Cacute cacute Ccaron ccaron dcroat"; }
+
+// The post index of a standard Macintosh glyph name, or -1 when the name is not one of them.
+fn mac_index(name: string) -> int64 {
+  let ws = string::split(mac_names(), " ");
+  var i: uint64 = 0;
+  while i < ws.len() {
+    if ws[i] == name { return i as int64; }
+    i += 1;
+  }
+  return 0 - 1;
+}
+
+// The glyph id this face gives `name`, or -1 when it carries no such name. Use it wherever a fixture
+// or a table names a glyph: the answer follows the face when the face is rebuilt, where a literal id
+// would quietly come to mean a different glyph.
+pub fn glyph_by_name(f: &Font, name: string) -> int64 {
+  if f.post == 0 || f.num_glyphs <= 0 { return 0 - 1; }
+  let t = f.post;
+  if u32(f.data, t) != 131072 { return 0 - 1; }          // 0x00020000: format 2.0
+  let n = u16(f.data, t + 32);
+  if n <= 0 || n > f.num_glyphs { return 0 - 1; }
+  var want = mac_index(name);
+  if want < 0 {
+    let want_b = binary::from_utf8(name);
+    let want_len = binary::len(want_b) as int64;
+    var p = t + 34 + n * 2;
+    var k: int64 = 0;
+    while k < n {
+      let l = gb(f.data, p);
+      if l == want_len {
+        var same = true;
+        var j: int64 = 0;
+        while j < l {
+          if gb(f.data, p + 1 + j) != gb(want_b, j) { same = false; break; }
+          j += 1;
+        }
+        if same { want = 258 + k; break; }
+      }
+      p = p + 1 + l;
+      k += 1;
+    }
+    if want < 0 { return 0 - 1; }
+  }
+  var i: int64 = 0;
+  while i < n {
+    if u16(f.data, t + 34 + i * 2) == want { return i; }
+    i += 1;
+  }
+  return 0 - 1;
+}
+
+// The number of code points the face maps. A face usually carries a format-4 subtable over the BMP
+// and a format-12 one as well when it maps above U+FFFF; the two agree below U+10000, so only the
+// format-12 codepoints above it are added, or the BMP would be counted twice. A fixture prints this
+// next to num_glyphs, so a face that has moved says so in its own output.
+pub fn cmap_count(f: &Font) -> int64 {
+  var total: int64 = 0;
+  if f.cmap4 != 0 {
+    let t = f.cmap4;
+    let seg = u16(f.data, t + 6) / 2;
+    var i: int64 = 0;
+    while i < seg {
+      let end = u16(f.data, t + 14 + i * 2);
+      let start = u16(f.data, t + 16 + seg * 2 + i * 2);
+      if end >= start { total = total + (end - start + 1); }
+      i += 1;
+    }
+    if seg > 0 {                                          // the final segment is a 0xFFFF sentinel
+      let e = u16(f.data, t + 14 + (seg - 1) * 2);
+      let s = u16(f.data, t + 16 + seg * 2 + (seg - 1) * 2);
+      if e == 65535 && s == 65535 { total = total - 1; }
+    }
+  }
+  if f.cmap12 != 0 {
+    let t = f.cmap12;
+    let groups = u32(f.data, t + 12);
+    var i: int64 = 0;
+    while i < groups {
+      let g = t + 16 + i * 12;
+      let start = u32(f.data, g);
+      let end = u32(f.data, g + 4);
+      if end > 65535 {
+        var lo = start;
+        if lo <= 65535 { lo = 65536; }
+        total = total + (end - lo + 1);
+      }
+      i += 1;
+    }
+  }
+  return total;
 }
 
 // ---- GPOS: glyph positioning from the font's own table ----

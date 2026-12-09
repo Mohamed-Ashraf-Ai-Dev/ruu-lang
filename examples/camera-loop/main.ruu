@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// camera-loop: open and close the camera many times, with the close timing varied, so a race at
+// close shows up as a rate instead of as one crash in five runs.
+//
+// Run 47769619170 (main 8af912c6, 1 run of 5): the app process took a SIGSEGV on its ruu-cam thread
+// inside libjavacore.so at camera_close, with the program already past it. One timing hides a race
+// like that, so every iteration picks one of four: close at once after the open reply, close after
+// the first frame arrived, close after 30 ms, close after 400 ms.
+//
+// One marker goes out before each iteration and one line after each of its calls, numbered and
+// naming the timing, so a crash at iteration 37 says which timing it was and what it had done:
+//   camera-loop: version 3 iters=60                     (first line of every round)
+//   camera-loop: start iter=37 timing=delay30
+//   camera-loop: open iter=37 timing=delay30 ok <reply> | FAIL <reason>
+//   camera-loop: close iter=37 timing=delay30 ok <reply> | FAIL <reason>
+//     <reply> is what the program got: "closed" or "closed thread_alive" are different lines
+//   camera-loop: version 3 iters=60                     (again, just before the done line)
+//   camera-loop: done iters=60 opened=60 closed=60      (only if the program lived to the end)
+//
+// The version line is printed twice on purpose: logd dropped the single startup print in round 13 of
+// run 47970954678, and the harness then could not tie that round's log to the build it had plainly
+// come from. Two print sites mean one dropped line cannot hide the build. Do not delete the second
+// print as redundant; tools/device-tests-camera-loop.sh counts both.
+//
+//   build:  ruu build android examples/camera-loop --package=dev.ruu.cameraloop --out=build
+import android;
+import channel;
+
+fn say(line: string) {
+  print(line);
+  io::flush();
+}
+
+fn timing_name(i: int64) -> string {
+  let k = i % 4;
+  if k == 0 { return "immediate"; }
+  if k == 1 { return "after-frame"; }
+  if k == 2 { return "delay30"; }
+  return "delay400";
+}
+
+fn main() {
+  let iters: int64 = 60;
+  say("camera-loop: version 3 iters={iters}");
+  var opened: int64 = 0;
+  var closed: int64 = 0;
+  var i: int64 = 0;
+  while i < iters {
+    let t = timing_name(i);
+    say("camera-loop: start iter={i} timing={t}");
+    var is_open = false;
+    match channel::camera_open(320, 240) {
+      Ok(reply) => { opened += 1; is_open = true; say("camera-loop: open iter={i} timing={t} ok {reply}"); }
+      Err(e) => { say("camera-loop: open iter={i} timing={t} FAIL {core::error_message(e)}"); }
+    }
+    if is_open {
+      if t == "after-frame" {
+        var waited: int64 = 0;
+        var got = false;
+        while waited < 3000 && !got {
+          match channel::camera_seq() {
+            Ok(s2) => { if !string::contains(s2, " 0 ") { got = true; } }
+            Err(e) => { waited = 3000; }
+          }
+          if !got { android::sleep_ms(50); waited += 50; }
+        }
+        if !got { say("camera-loop: frame iter={i} timing={t} FAIL no frame in 3000 ms"); }
+      }
+      if t == "delay30" { android::sleep_ms(30); }
+      if t == "delay400" { android::sleep_ms(400); }
+      match channel::camera_close() {
+        Ok(u) => { closed += 1; say("camera-loop: close iter={i} timing={t} ok {u}"); }
+        Err(e) => { say("camera-loop: close iter={i} timing={t} FAIL {core::error_message(e)}"); }
+      }
+    }
+    i += 1;
+  }
+  // Printed again before the done line: the startup print can be lost to logd, and the harness needs
+  // a second chance to tie this log to a loop build (see the header note).
+  say("camera-loop: version 3 iters={iters}");
+  say("camera-loop: done iters={iters} opened={opened} closed={closed}");
+  // Hold the process open for a moment after the last line. The harness reads CameraService's own
+  // client list right after it sees the done line, and a client this program leaked is only visible
+  // while the process is alive: the service drops every client of a dead process, so the state that
+  // shows the leak is gone the moment this returns. Round 14 of run 48028821324 lost one iteration's
+  // close line from logcat and nothing in the log could say whether the camera was released; this
+  // hold is what lets the harness ask the service instead of the log. Do not delete it as a
+  // pointless sleep, and do not shorten it below the harness's 2 s poll plus one dumpsys.
+  android::sleep_ms(4000);
+}

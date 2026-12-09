@@ -1,0 +1,22 @@
+struct Held {
+  n: int32,
+  items: Vec<uint32>,
+  m: int32,
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    var v: Vec<uint32> = Vec::new();
+    var j: int32 = 0;
+    while j < 64 {
+      v.push(j as uint32);
+      j += 1;
+    }
+    var h = Held { n: 1, items: v, m: 0 };
+    acc = acc + (h.n as int64);
+    i += 1;
+  }
+  print("acc " + to_string(acc));
+}

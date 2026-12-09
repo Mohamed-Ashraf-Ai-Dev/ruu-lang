@@ -1,0 +1,21 @@
+struct S {
+  n: int32,
+  s: string,
+  m: int32,
+}
+
+fn make(k: int32) -> S {
+  var t = "ab" + "c";
+  return S { n: k, s: t, m: 0 };
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    var b = make(1);
+    acc = acc + (b.n as int64);
+    i += 1;
+  }
+  print("acc " + to_string(acc));
+}
