@@ -183,11 +183,13 @@ fn inside(x: int64, y: int64, rx: int32, ry: int32, rw: int32, rh: int32) -> boo
 }
 
 pub fn keypad_rect(i: int64, h: int32) -> (int32, int32, int32, int32) {
-  // 3 columns, 4 rows, at the bottom of the add screen
+  // 3 columns, 4 rows, between the category chips and the save button, scaled to the canvas
+  // height the same way chip_rect is so the two never overlap
+  let k = h * 1000 / 780;
   let kw: int32 = 100;
-  let kh: int32 = 56;
-  let gap: int32 = 14;
-  let top = h - 484;
+  let kh: int32 = 56 * k / 1000;
+  let gap: int32 = 14 * k / 1000;
+  let top = 296 * k / 1000;
   let col = i % 3;
   let row = i / 3;
   let x = pad() + (col as int32) * (kw + gap);
@@ -195,14 +197,18 @@ pub fn keypad_rect(i: int64, h: int32) -> (int32, int32, int32, int32) {
   return (x, y, kw, kh);
 }
 
-pub fn chip_rect(i: int64) -> (int32, int32, int32, int32) {
+pub fn chip_rect(i: int64, h: int32) -> (int32, int32, int32, int32) {
+  // The add screen is stacked for a 780-tall canvas. A fullscreen surface is shorter than that on
+  // a real device (1080x2063 gives 687), and without this scale the category chips sat on top of
+  // the first keypad row: the chips are at y=178 and the keypad started at h-484.
+  let k = h * 1000 / 780;
   let cw: int32 = 100;
-  let ch: int32 = 46;
+  let ch: int32 = 46 * k / 1000;
   let gap: int32 = 14;
   let col = 2 - (i % 3);
   let row = i / 3;
   let x = pad() + (col as int32) * (cw + gap);
-  let y = 178 + (row as int32) * (ch + 12);
+  let y = 178 * k / 1000 + (row as int32) * (ch + 12);
   return (x, y, cw, ch);
 }
 
@@ -353,7 +359,7 @@ pub fn on_event_sub(a: &mut App, kind: string, x: int64, y: int64, h: int32) {
   if a.screen == 3 {
     var i: int64 = 0;
     while i < 6 {
-      let r = chip_rect(i);
+      let r = chip_rect(i, h);
       if inside(x, y, r.0, r.1, r.2, r.3) {
         if kind == "up" { a.cat_sel = i; a.need_draw = true; }
         return;

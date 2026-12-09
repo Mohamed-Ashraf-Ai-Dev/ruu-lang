@@ -329,7 +329,7 @@ pub fn add_screen(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, 
   if !budget_mode {
     var i: int64 = 0;
     while i < 6 {
-      let r = state::chip_rect(i);
+      let r = state::chip_rect(i, h);
       let sel = a.cat_sel == i;
       let col = core::cat_color(i);
       if sel {

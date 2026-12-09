@@ -45,6 +45,7 @@ fn main() {
   a.amount = 175;
   a.cat_sel = 1;
   shot("s3_add", &a, &fo, 360, 780);
+  shot("s14_add_687", &a, &fo, 360, 687);
   a.screen = 4;
   a.sel_idx = 1;
   shot("s4_detail", &a, &fo, 360, 780);

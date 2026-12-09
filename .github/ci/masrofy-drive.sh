@@ -75,14 +75,38 @@ echo "surface offset on screen: y=${OFFY}"
 # derived from LH here rather than assumed to be the 780 of the host renderer.
 FAB_X=44;  FAB_Y=$(( LH - 112 ))          # fab_rect: pad+28, tab_y-72+28
 TAB_Y=$(( LH - 34 ))                       # tab_y + tab_h/2
-KEY_Y0=$(( LH - 456 ))                     # keypad_rect row 0 centre
-KEY_ROW=$(( 70 ))                          # keypad row pitch
+# keypad_rect and chip_rect scale with the canvas height (state.ruu), so derive them here too
+K=$(( LH * 1000 / 780 ))
+CHIP_Y=$(( 178 * K / 1000 + (46 * K / 1000) / 2 ))   # first row of category chips
+KEY_TOP=$(( 296 * K / 1000 ))
+KEY_H=$(( 56 * K / 1000 ))
+KEY_ROW=$(( KEY_H + 14 * K / 1000 ))                  # row pitch
+KEY_Y0=$(( KEY_TOP + KEY_H / 2 ))                     # row 0 centre
 SAVE_Y=$(( LH - 156 ))                     # save_rect centre
 DELETE_Y=$(( LH - 72 ))                    # delete button centre
 SEED_Y=$(( 540 * (LH * 1000 / 780) / 1000 + 31 ))   # welcome(): the button scales with the canvas
 
-tap() { adb shell input tap $(( $1 * S )) $(( $2 * S + OFFY )) >/dev/null || true; sleep "${3:-12}"; }
+tap() { adb shell input tap $(( $1 * S )) $(( $2 * S + OFFY )) >/dev/null || true; sleep "${3:-2}"; }
+# The app repaints at roughly 1.4s a frame on this emulator, so a fixed sleep either wastes
+# minutes or catches a screen mid-transition. Wait until two screencaps 2s apart are identical:
+# that is the app saying it has finished drawing.
+settle() {
+  local i=0 prev cur
+  adb exec-out screencap -p > /tmp/settle_a.png 2>/dev/null || true
+  prev=$(md5sum /tmp/settle_a.png | cut -d" " -f1)
+  while [ "$i" -lt 20 ]; do
+    sleep 2
+    adb exec-out screencap -p > /tmp/settle_b.png 2>/dev/null || true
+    cur=$(md5sum /tmp/settle_b.png | cut -d" " -f1)
+    [ "$cur" = "$prev" ] && { echo "settled after ~$(( (i + 1) * 2 ))s"; return 0; }
+    prev=$cur
+    i=$(( i + 1 ))
+  done
+  echo "::warning::the screen was still changing after 40s"
+}
+
 shot() {
+  settle
   adb exec-out screencap -p > "$SHOTS/$1.png" || true
   bytes=$(stat -c %s "$SHOTS/$1.png" 2>/dev/null || echo 0)
   [ "$bytes" -gt 20000 ] || fail "screenshot $1 is $bytes bytes: nothing was drawn"
@@ -96,7 +120,7 @@ tap "$FAB_X" "$FAB_Y" 12  # the + button
 tap 66 "$KEY_Y0" 1       # 1
 tap 66 $(( KEY_Y0 + 2 * KEY_ROW )) 1   # 7
 tap 180 $(( KEY_Y0 + KEY_ROW )) 1      # 5
-tap 180 201 1.5          # مواصلات chip
+tap 180 "$CHIP_Y" 1.5    # مواصلات chip
 shot 03_add
 tap 180 "$SAVE_Y" 12      # حفظ
 shot 04_home_added
