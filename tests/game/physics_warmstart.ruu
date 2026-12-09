@@ -70,5 +70,47 @@ fn main() {
     " over 600 steps, awake " + to_string(s_awake));
   if !wb_ok { fails += 1; }
 
+  // (wc) The round trip, live: a twelve box stack saved while it is still moving, loaded into a fresh world,
+  // and stepped on, against the same world that was never interrupted. The pair list a save carries is not
+  // dead weight - rebuild_pairs keeps the impulses whose feature id still matches, so the loaded world's
+  // first step warm starts from the saved impulses exactly as the original would have. This case would fail
+  // if the save dropped pn/pt or if the loader lost the feature ids, and it cannot pass on a sleeping stack.
+  var r = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut r, 1.0 / 60.0);
+  let rok = physics::set_iterations(&mut r, 1, 1);
+  let rfloor = physics::add_static_box(&mut r, 0.0, 0.5, 60.0, 1.0);
+  physics::set_friction(&mut r, rfloor, 0.6);
+  var rids: Vec<int64> = Vec::new();
+  var m: int64 = 0;
+  while m < 12 {
+    let b = physics::add_box(&mut r, 0.0, -0.5 - (m as float64) * 1.02, 1.0, 1.0, 1.0);
+    physics::set_friction(&mut r, b, 0.6);
+    rids.push(b);
+    m += 1;
+  }
+  m = 0;
+  while m < 12 { physics::step(&mut r, 1.0 / 60.0); m += 1; }
+  let rtop = rids[11 as uint64];
+  let moving_at_save = physics::awake_bodies(&r);
+  let snap = physics::save(&r);
+  m = 0;
+  while m < 600 { physics::step(&mut r, 1.0 / 60.0); m += 1; }
+  let ref_y = physics::y(&r, rtop);
+  let ref_x = physics::x(&r, rtop);
+  var r2 = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut r2, 1.0 / 60.0);
+  let r2ok = physics::set_iterations(&mut r2, 1, 1);
+  let loaded = physics::load(&mut r2, &snap);
+  m = 0;
+  while m < 600 { physics::step(&mut r2, 1.0 / 60.0); m += 1; }
+  let got_y = physics::y(&r2, rtop);
+  let got_x = physics::x(&r2, rtop);
+  let wc_ok = rok && r2ok && loaded && moving_at_save > 0 && got_y == ref_y && got_x == ref_x;
+  print((if wc_ok { "PASS " } else { "FAIL " }) +
+    "a stack saved while moving round trips exactly: " + to_string(moving_at_save) + " bodies awake at the save, " +
+    "the uninterrupted world ends at y " + to_string(ref_y) + " x " + to_string(ref_x) + ", the loaded one at y " +
+    to_string(got_y) + " x " + to_string(got_x));
+  if !wc_ok { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }
