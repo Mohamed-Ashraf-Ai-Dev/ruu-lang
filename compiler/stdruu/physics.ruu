@@ -117,12 +117,30 @@
 //    timestep: it adds elapsed to an accumulator and runs whole `fixed_dt` steps, so a replay
 //    with the same inputs produces the same state, frame for frame. `alpha` is the fraction of
 //    a fixed step left over, for drawing interpolation.
+//  - `set_time_scale` slows the world down or hurries it up without touching `fixed_dt`, so half speed
+//    runs half as many whole steps and a replay at that scale is still reproducible. `set_paused` stops
+//    `step_frame` from running a step and leaves the accumulator exactly where it was, so unpausing
+//    resumes at the sub-step it was holding rather than at a frame boundary, and a pause of any length
+//    adds no time to the world. `set_max_frame` is the spiral-of-death clamp: a frame longer than that
+//    many seconds is cut to it before it reaches the accumulator (0.25 s by default), so one slow frame
+//    cannot ask for a thousand steps. `interp_x`, `interp_y` and `interp_angle` are the pose `alpha` of
+//    the way from the last fixed step to the current one - what a renderer draws, so motion does not
+//    stair-step when the draw rate and the step rate differ.
 //  - Bad input (a non-finite number, a non-positive size, a polygon that is not convex, a dt
 //    outside (0, 1]) is refused: `add_*` returns -1 and setters return false, changing nothing.
 //  - Ids are never reused: after `remove`, the next body gets a new id. Every getter on a dead
 //    or unknown id returns 0 and `is_alive` is false.
 //  - Pairs are processed in ascending id order and contact points in a fixed order, so two runs
 //    of the same program agree bit for bit. Nothing here reads a clock or a random number.
+//  - A step allocates on the compiled path, and these figures are provisional. On base a3e278b, one world
+//    stepped a thousand times with one box in it and nothing else peaks at 28,004 kB of resident memory,
+//    and one live distance joint takes the same program to 66,340 kB; sleeping is not the mechanism (32,156
+//    and 67,164 kB with sleeping enabled), and the interpreter runs both flat. The compiler lane measured
+//    the same bare-step source on its own tree at c56740a as 1,758,216 B and 62,580 live blocks at exit,
+//    about 1.76 kB and 62 blocks a step - twelve to fourteen times less, with this week's allocation fixes
+//    between the two bases. So this is measured on a3e278b and not yet re-measured on current main, and
+//    the difference is most likely the base rather than the language. A game author measuring their own
+//    frame on the release tree should trust their own number over this one until the re-measurement lands.
 //  - Sleeping is part of the state that makes a run reproducible: the same program run twice sleeps
 //    the same bodies on the same steps and prints the same bytes, measured on the platform fixture and
 //    the demo. The save captures sleep state - the sleeping flag and the sleep timer - because a game
@@ -213,6 +231,9 @@ pub struct Body {
   pub layer: int64, pub mask: int64,
   pub shape: int64,
   pub x: float64, pub y: float64, pub angle: float64,
+  // The pose at the start of the last fixed step, kept so a renderer can draw between the last two
+  // steps with `interp_x` and friends instead of snapping to the newest one.
+  pub px: float64, pub py: float64, pub pangle: float64,
   pub vx: float64, pub vy: float64, pub w: float64,
   pub fx: float64, pub fy: float64, pub torque: float64,
   pub mass: float64, pub inv_mass: float64, pub inertia: float64, pub inv_inertia: float64,
@@ -323,6 +344,10 @@ pub struct World {
   // tolerance, is what bounds the cost.
   pub adapt_lin: float64, pub adapt_ang: float64,
   pub fixed_dt: float64, pub accum: float64, pub max_steps: int64, pub capped: int64,
+  // Time control: a scale applied to elapsed time before it reaches the accumulator, a pause that
+  // stops stepping without touching the accumulator, and the longest frame in seconds the accumulator
+  // will accept. See `set_time_scale`, `set_paused` and `set_max_frame`.
+  pub time_scale: float64, pub paused: bool, pub max_frame: float64,
   // The substep count this world used on its last step. It is kept across steps so the count is
   // sticky: see `step` for why a count that re-decides from scratch can flip on one ulp.
   pub sub: int64,
@@ -494,7 +519,7 @@ fn shape_inertia(m: float64, s: &Shape) -> float64 {
 fn empty_body() -> Body {
   return Body {
     alive: false, kinematic: false, sleeping: false, allow_sleep: true, bullet: false, sensor: false, one_way: false, layer: 1, mask: -1, shape: -1,
-    x: 0.0, y: 0.0, angle: 0.0, vx: 0.0, vy: 0.0, w: 0.0,
+    x: 0.0, y: 0.0, angle: 0.0, px: 0.0, py: 0.0, pangle: 0.0, vx: 0.0, vy: 0.0, w: 0.0,
     fx: 0.0, fy: 0.0, torque: 0.0,
     mass: 0.0, inv_mass: 0.0, inertia: 0.0, inv_inertia: 0.0,
     restitution: 0.0, friction: 0.4,
@@ -539,6 +564,7 @@ pub fn new(gx: float64, gy: float64) -> World {
     bodies: Vec::new(), shapes: Vec::new(), pairs: Vec::new(), joints: Vec::new(),
     gx: g1, gy: g2, vel_iters: 10, pos_iters: 4, vel_cap: 50, cap_hits: 0, isl_root: -1, isl: Vec::new(), adapt_lin: 0.05, adapt_ang: 0.05,
     fixed_dt: 1.0 / 60.0, accum: 0.0, max_steps: 8, capped: 0, sub: 1,
+    time_scale: 1.0, paused: false, max_frame: 0.25,
     sleep_enabled: true, sleep_lin: 0.05, sleep_ang: 0.05, sleep_after: 0.5,
     steps: 0, bp_pairs: 0, n_contacts: 0, n_spec: 0,
     begin_events: 0, end_events: 0, began: Vec::new(), ended: Vec::new(), broke: Vec::new(), awake_count: 0, sleep_count: 0,
@@ -2833,8 +2859,21 @@ fn break_joints(w: &mut World) {
   }
 }
 
+// The pose at the start of the step, for `interp_x` and friends. Taken once per step and not once per
+// substep: alpha is a fraction of a whole fixed step, so the two poses it sits between must be a whole
+// fixed step apart or the interpolation lags by the substep count.
+fn record_prev(w: &mut World) {
+  var i: uint64 = 0;
+  while i < w.bodies.len() {
+    w.bodies[i].px = w.bodies[i].x;
+    w.bodies[i].py = w.bodies[i].y;
+    w.bodies[i].pangle = w.bodies[i].angle;
+    i += 1;
+  }
+}
+
 fn step_once(w: &mut World, full: float64, h: float64, first: bool) {
-  if first { clear_trigger_events(w); w.broke = Vec::new(); }
+  if first { clear_trigger_events(w); w.broke = Vec::new(); record_prev(w); }
   if first { integrate_forces(w, full); }
   let keys = collect_pairs(w, h);
   rebuild_pairs(w, keys, h);
@@ -2982,9 +3021,13 @@ pub fn step(w: &mut World, dt: float64) -> bool {
 // Returns how many steps ran. A frame longer than max_steps * fixed_dt drops the rest rather
 // than spiralling.
 pub fn step_frame(w: &mut World, elapsed: float64) -> int64 {
+  // A paused world runs nothing and keeps the time it was already holding: the accumulator is not
+  // touched, so the sub-step a pause lands in the middle of is still owed when the world resumes.
+  if w.paused { return 0; }
   if !fin(elapsed) || elapsed < 0.0 { return 0; }
-  var e = elapsed;
-  if e > 0.25 { e = 0.25; }
+  var e = elapsed * w.time_scale;
+  if !fin(e) || e < 0.0 { return 0; }
+  if e > w.max_frame { e = w.max_frame; }
   w.accum += e;
   var n: int64 = 0;
   while w.accum >= w.fixed_dt && n < w.max_steps {
@@ -2994,6 +3037,61 @@ pub fn step_frame(w: &mut World, elapsed: float64) -> int64 {
   }
   if w.accum >= w.fixed_dt { w.accum = w.fixed_dt; }
   return n;
+}
+
+// ---- time control ----
+// Half speed is a scale on the elapsed time and not a change to `fixed_dt`, because changing the step
+// length changes the simulation rather than slowing it down: the same inputs at a different `fixed_dt`
+// is a different run, where the same inputs at a scale of 0.5 is the same run taking twice the frames.
+pub fn set_time_scale(w: &mut World, scale: float64) -> bool {
+  if !fin(scale) || scale < 0.0 || scale > 100.0 { return false; }
+  w.time_scale = scale;
+  return true;
+}
+
+pub fn time_scale(w: &World) -> float64 { return w.time_scale; }
+
+pub fn set_paused(w: &mut World, on: bool) -> bool {
+  w.paused = on;
+  return true;
+}
+
+pub fn is_paused(w: &World) -> bool { return w.paused; }
+
+// The spiral-of-death clamp. A frame that took 3 s (a breakpoint, a window drag, a texture load) must
+// not ask for 180 steps, because running them makes the next frame later still. The default 0.25 s is
+// four steps at 60 Hz; a game that wants a longer catch-up raises it and owns the cost.
+pub fn set_max_frame(w: &mut World, seconds: float64) -> bool {
+  if !fin(seconds) || !(seconds > 0.0) || seconds > 10.0 { return false; }
+  w.max_frame = seconds;
+  return true;
+}
+
+pub fn max_frame(w: &World) -> float64 { return w.max_frame; }
+
+// The pose a renderer should draw: `alpha` of the way from the start of the last fixed step to the end
+// of it. At alpha 0 this is exactly where the body was before that step, at alpha 1 exactly where it is
+// now, so a 144 Hz display drawing a 60 Hz world gets smooth motion and a still body gets the same
+// number twice. A body that was teleported shows the teleport for one frame, which is what a teleport is.
+pub fn interp_x(w: &World, id: int64) -> float64 {
+  if !valid(w, id) { return 0.0; }
+  let b = w.bodies[id as uint64];
+  let a = alpha(w);
+  return b.px + (b.x - b.px) * a;
+}
+
+pub fn interp_y(w: &World, id: int64) -> float64 {
+  if !valid(w, id) { return 0.0; }
+  let b = w.bodies[id as uint64];
+  let a = alpha(w);
+  return b.py + (b.y - b.py) * a;
+}
+
+pub fn interp_angle(w: &World, id: int64) -> float64 {
+  if !valid(w, id) { return 0.0; }
+  let b = w.bodies[id as uint64];
+  let a = alpha(w);
+  return b.pangle + (b.angle - b.pangle) * a;
 }
 
 pub fn alpha(w: &World) -> float64 {
@@ -5140,6 +5238,9 @@ fn enc_body(out: &mut Vec<float64>, v: &Body) {
     out.push(v.trig_exit[j_trig_exit] as float64);
     j_trig_exit += 1;
   }
+  out.push(v.px);
+  out.push(v.py);
+  out.push(v.pangle);
 
 }
 
@@ -5281,6 +5382,12 @@ fn dec_body(d: &Vec<float64>, at: int64) -> (Body, int64) {
     a += 1;
     k_trig_exit += 1;
   }
+  r.px = d[a as uint64];
+  a += 1;
+  r.py = d[a as uint64];
+  a += 1;
+  r.pangle = d[a as uint64];
+  a += 1;
   return (r, a);
 
 }
@@ -5687,6 +5794,9 @@ pub fn save(w: &World) -> Vec<float64> {
     enc_joint(&mut out, &j2);
     i += 1;
   }
+  out.push(w.time_scale);
+  out.push((if w.paused { 1.0 } else { 0.0 }));
+  out.push(w.max_frame);
   return out;
 }
 
@@ -5791,6 +5901,12 @@ pub fn load(w: &mut World, d: &Vec<float64>) -> bool {
     nw.joints.push(j2);
     i += 1;
   }
+  nw.time_scale = d[a as uint64];
+  a += 1;
+  nw.paused = d[a as uint64] != 0.0;
+  a += 1;
+  nw.max_frame = d[a as uint64];
+  a += 1;
   nw.began = Vec::new();
   nw.ended = Vec::new();
   nw.isl = Vec::new();
