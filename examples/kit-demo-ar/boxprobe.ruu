@@ -1,0 +1,37 @@
+// boxprobe: what a kit label measures for a short Arabic word, and what the shaped run measures.
+// The first number is the box a layout uses; the second is the ink.
+import ttf;
+import shape;
+import kittext;
+import font_data;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn main() {
+  let f = load(font_data::font_b64());
+  let fixed = kittext::fixed_metrics();
+  let t13 = kittext::table_metrics(13, 20);
+  let t9 = kittext::table_metrics(9, 20);
+  var w: Vec<string> = Vec::new();
+  w.push("تم");
+  w.push("من");
+  w.push("في");
+  var i: uint64 = 0;
+  while i < w.len() {
+    print(w[i] + "  kit_fixed=" + to_string(kittext::measure(&fixed, w[i]))
+      + "  kit_t13=" + to_string(kittext::measure(&t13, w[i]))
+      + "  kit_t9=" + to_string(kittext::measure(&t9, w[i]))
+      + "  shaped_16px=" + to_string(shape::measure_rtl(&f, w[i], 16) / 256)
+      + "  shaped_45px=" + to_string(shape::measure_rtl(&f, w[i], 45) / 256)
+      + "  shaped_64px=" + to_string(shape::measure_rtl(&f, w[i], 64) / 256));
+    i += 1;
+  }
+}
