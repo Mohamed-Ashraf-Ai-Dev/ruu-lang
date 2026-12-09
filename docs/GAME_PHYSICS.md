@@ -305,11 +305,12 @@ follow the face, which is what the direction is for.
 
 `conv_x` is part of the save record, so a save written before this field existed does not load.
 
-Use a character for steps, not a dynamic body. A body cannot climb a step at all: the solver stops it
-at the face and no amount of pushing gets it over. A one-way platform, by contrast, works for both now
-- the solver applies the same "from above or from below" rule the casts do (see One-way platforms) -
-but a body still cannot take a step up, and a character is the only thing that can. The character in
-`examples/game/physics_play.ruu` is a
+Use a character for steps, not a dynamic body. A body does climb small ones - a 1 unit box driven at a kerb
+at 3 units/s gets over one 0.484375 tall, about half its own height, and at 1 unit/s it gets over nothing -
+but the limit is the box's own corner geometry rather than a policy you can set, and it drops to nothing as
+the speed drops. A character has a step assist you choose (`step_up`), and it works at any walking speed. A
+one-way platform, by contrast, works for both: the solver applies the same "from above or from below" rule the
+casts do (see One-way platforms). The character in `examples/game/physics_play.ruu` is a
 circle moved by `move_circle_step` with a step up of 10, and on the canvas it sits 4.1 px higher
 crossing a kerb 8 units tall than it does on the floor. The fixture's case (s) is the same claim with
 exact numbers: a disc R 3 with a step up of 6 climbs a kerb whose top is 4 above the floor (x 36.62,
@@ -607,7 +608,9 @@ Named here so nobody has to find them by surprise:
 - **A belt's direction is one per body, not one per contact point.** A straight ramp is fine because the whole
   face has one tangent, but a curved ramp needs the direction to turn with the surface, and one direction on
   the body cannot express that.
-- **A dynamic body cannot climb a step.** The solver stops it at the face; only a character has the step assist.
+- **A body's step limit is geometry, not a setting.** A 1 unit box driven at 3 units/s climbs a kerb 0.484375
+  tall and is stopped by a 1.8 one; at 1 unit/s it climbs nothing. There is no `step_up` for a body and no plan
+  to add one - the number moves with the box's size, its speed and its friction, so a knob would only hide it.
 - **A kinematic body is stopped by nothing.** It pushes through walls, which is what a platform should do and
   what a moving wall should not.
 - **A character has no velocity state.** It is moved by the surface it stands on and by the velocity the game
