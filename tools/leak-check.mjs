@@ -21,7 +21,7 @@
 //   node tools/leak-check.mjs --n=10000       # smaller loop (faster, less sensitive)
 //   node tools/leak-check.mjs --json
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -130,6 +130,34 @@ function ran(cmd, args, shape, count) {
 
 const shim = buildShim();
 const rows = [];
+
+// The retention control, and the one shape that can never legitimately change its expectation.
+// It is written in C on purpose. A Ruu shape cannot keep blocks alive past main's exit - the drop
+// pass frees main's locals, which is the feature this lane extended - so a Ruu retention shape
+// would stop retaining the day that work reached it. A control the compiler can fix away stops
+// being a control the day it is fixed. This one lives where compiler work cannot reach it, and it
+// must ALWAYS be positive: if the reader stops seeing these blocks, the reader is broken.
+const SELFTEST = [
+  { shape: 'retain', expect: 'leak', min: 0.5, what: 'C: blocks kept alive at exit, on purpose (reader control)',
+    code: '#include <stdlib.h>\nint main(int c, char **v){ long n = c > 1 ? atol(v[1]) : 1000; for (long i = 0; i < n; i++){ char *p = malloc(32); if (!p) return 1; p[0] = (char)i; } return 0; }\n' },
+  { shape: 'release', expect: 'freed', what: 'C: the same blocks released each iteration (reader control)',
+    code: '#include <stdlib.h>\nint main(int c, char **v){ long n = c > 1 ? atol(v[1]) : 1000; for (long i = 0; i < n; i++){ char *p = malloc(32); if (!p) return 1; p[0] = (char)i; free(p); } return 0; }\n' },
+];
+for (const t of SELFTEST) {
+  const srcf = join(work, `selftest_${t.shape}.c`);
+  writeFileSync(srcf, t.code);
+  const exe = join(work, `selftest_${t.shape}`);
+  const cc = spawnSync('cc', ['-O0', '-o', exe, srcf], { encoding: 'utf8' });
+  if (cc.status !== 0) { rows.push({ backend: 'selftest', ...t, judge: 'blocks', error: `cc failed: ${(cc.stderr || '').trim().split('\n').pop()}` }); continue; }
+  const l1 = shim ? liveRun(exe, [String(n)], shim) : null;
+  const l2 = shim ? liveRun(exe, [String(n * 2)], shim) : null;
+  const a = peak(exe, [String(n)]);
+  const b2 = peak(exe, [String(n * 2)]);
+  rows.push({ backend: 'selftest', ...t, judge: 'blocks',
+    blocks: l1 && l2 ? (l2.blocks - l1.blocks) / n : undefined,
+    peakN: a, peak2N: b2, perIter: typeof a === 'number' && typeof b2 === 'number' ? (b2 - a) / n : 0,
+    didRun: l1 && l2 ? null : 'the counter did not report' });
+}
 for (const b of BACKENDS) {
   if (only && b.name !== only) continue;
   for (const s of SHAPES) {
@@ -170,7 +198,7 @@ if (json) {
     // Only the native backend measures the program's own allocator; on node the number belongs to
     // node's heap, which grows lazily and is collected later, so it is an upper bound and never a
     // pass or a failure. The exact wasm figure is tests/wasm_leak.test.js, which reads the wasm heap.
-    const exact = r.backend === 'llvm';
+    const exact = r.backend === 'llvm' || r.backend === 'selftest';
     // The unit belongs to the reader: a blocks-judged shape is compared against blocks per call, not
     // against the byte bar, or a one-block-a-call leak would pass as "1.0 is less than 8".
     const bar = r.judge === 'blocks' ? 0.5 : threshold;
@@ -208,7 +236,7 @@ if (!json) {
 // A shape that could not be built or run is a failure on the backend the gate enforces: the row is
 // SKIPPED in the table, and a skipped row that exits zero is how a gate reports an all-clear for a
 // program that never executed.
-const failures = rows.filter((r) => r.backend === 'llvm' && (r.error || r.didRun
+const failures = rows.filter((r) => (r.backend === 'llvm' || r.backend === 'selftest') && (r.error || r.didRun
   || (r.judge === 'blocks' && typeof r.blocks !== 'number')
   || (typeof (r.judge === 'blocks' ? r.blocks : r.perIter) === 'number'
     && (r.expect === 'leak' ? (r.judge === 'blocks' ? r.blocks : r.perIter) < (r.min ?? threshold)
