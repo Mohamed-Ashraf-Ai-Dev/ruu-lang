@@ -564,6 +564,15 @@ The grid path is a separate thing on purpose. The grid's kinds array says what a
 decides whether two bodies touch. `add_tiles_with_slopes` marking a cell `TILE_ONE_WAY` and the
 solver's filter both go through `Body.one_way`, so nothing has to be kept in sync by hand.
 
+A body can drop through too. `drop_through(w, id, frames)` gives a body a countdown of fixed steps during which
+it ignores one-way platforms entirely, and `drop_frames(w, id)` reads what is left; a static body is refused,
+because a platform has nothing to drop. The countdown is in frames, not substeps, so thirty frames is thirty
+frames however many substeps the step takes. It is a command with a lifetime and not saved state: a save taken in
+the middle of a drop restores the body as not dropping, which is why it is not in the save record. Measured in
+case (bu): a crate resting at y -0.7473916413219716 on a platform with a floor at y 5 under it, told to drop for
+thirty frames, is at y 0.5197333586780284 thirty frames later and lands at y 4.250350807568155 against the
+predicted 4.25, while the same crate never told to drop stays where it was.
+
 The third case is the one hand-rolled versions get wrong. A drop-through key means "for these frames I
 have no floor but the real one", and the module expresses it as a different move rather than a flag on
 the world: `move_circle_through` and `cast_circle_through` are `move_circle_solid` and
