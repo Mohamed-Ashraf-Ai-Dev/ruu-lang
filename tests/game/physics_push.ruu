@@ -14,7 +14,7 @@ import physics;
 // Walk a character right at 3 units/s into a crate of the given mass and height, for 2 seconds, and report
 // how far the crate moved and where the character ended. step is the character's step assist, push its
 // push_force, so one helper carries all four cases and the control.
-fn walk_into(mass: float64, push: float64, height: float64, step: float64) -> (float64, float64) {
+fn walk_into(mass: float64, push: float64, height: float64, step: float64) -> (float64, float64, bool, int64) {
   var w = physics::new(0.0, 9.81);
   physics::set_fixed_dt(&mut w, 1.0 / 60.0);
   let floor = physics::add_static_box(&mut w, 0.0, 0.5, 40.0, 1.0);
@@ -31,13 +31,19 @@ fn walk_into(mass: float64, push: float64, height: float64, step: float64) -> (f
     i += 1;
   }
   let x0 = physics::x(&w, crate);
+  var named_crate = true;
+  var push_frames: int64 = 0;
   i = 0;
   while i < 120 {
     physics::step(&mut w, 1.0 / 60.0);
     physics::step_character(&mut w, &mut c, 3.0, 1.0 / 60.0, false, false);
+    if c.push_body >= 0 {
+      push_frames += 1;
+      if c.push_body != crate { named_crate = false; }
+    }
     i += 1;
   }
-  return (physics::x(&w, crate) - x0, c.x);
+  return (physics::x(&w, crate) - x0, c.x, named_crate && push_frames > 0, push_frames);
 }
 
 fn main() {
@@ -81,6 +87,17 @@ fn main() {
     "a 0.3 unit crate under the step assist moves " + to_string(pd.0) + " and the character climbs it to x " +
     to_string(pd.1));
   if !pd_ok { fails += 1; }
+
+  // (pe) The character says which body it pushed. Every frame a push fired, push_body named the crate and not
+  // the floor or nothing, and a character that never pushes reports -1 with no push frame at all - so a game
+  // can tell a push from a blocked walk on the frame it happens.
+  let pe = walk_into(1.0, 10.0, 1.0, 0.0);
+  let pe_off = walk_into(1.0, 0.0, 1.0, 0.0);
+  let pe_ok = pe.2 && pe.3 > 0 && !pe_off.2 && pe_off.3 == 0;
+  print((if pe_ok { "PASS " } else { "FAIL " }) +
+    "push_body names the crate on " + to_string(pe.3) + " push frames of 120 and is -1 for all " +
+    to_string(pe_off.3) + " frames of the same walk with the push off");
+  if !pe_ok { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
