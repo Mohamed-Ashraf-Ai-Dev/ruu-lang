@@ -109,15 +109,29 @@ pub fn card(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32, h: int
 // and it stays inside the card because the clip is set by the caller.
 pub fn glow(c: &mut gfx::Canvas, cx: int32, cy: int32, radius: int32, col: uint32, peak: int32) {
   if radius <= 0 || peak <= 0 { return; }
-  // One alpha unit per ring, `peak` rings: a pixel's alpha is the number of rings covering it, so
-  // the ramp steps by 1/255 instead of by the 6..32 the old per-ring alpha did, which drew the
-  // glow as visible concentric bands.
-  let lit = gfx::with_alpha(col, 1);
-  var i: int32 = 0;
-  while i < peak {
-    let r = radius - (radius * i / peak);
-    if r > 0 { gfx::fill_circle(c, cx, cy, r, lit); }
-    i += 1;
+  // One pass over the disc, not one filled circle per ring: the ring version rewrote most of the
+  // disc `peak` times (about 580k pixel writes at radius 96, on every frame), and this is the
+  // disc's own area (about 37k) with a smooth quadratic falloff instead of stepped bands.
+  let r2 = (radius * radius) as int64;
+  let ytop = cy + radius;
+  var y = cy - radius;
+  if y < c.cy0 { y = c.cy0; }
+  while y <= ytop && y <= c.cy1 {
+    var x = cx - radius;
+    if x < c.cx0 { x = c.cx0; }
+    let xright = cx + radius;
+    while x <= xright && x <= c.cx1 {
+      let ddx = (x - cx) as int64;
+      let ddy = (y - cy) as int64;
+      let d2 = ddx * ddx + ddy * ddy;
+      if d2 <= r2 {
+        let f = 1000 - (d2 * 1000 / r2);
+        let a = (f * f / 1000) * (peak as int64) / 1000;
+        if a > 0 { gfx::plot(c, x, y, col, a as uint32); }
+      }
+      x += 1;
+    }
+    y += 1;
   }
 }
 
