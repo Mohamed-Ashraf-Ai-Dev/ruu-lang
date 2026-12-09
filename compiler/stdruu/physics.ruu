@@ -350,6 +350,11 @@ pub struct World {
   // union-find over the island, `isl_root` restricts the contact solve to one island (-1 = all),
   // and `cap_hits` counts islands that reached the cap without going quiet.
   pub vel_cap: int64, pub cap_hits: int64, pub isl_root: int64, pub isl: Vec<int64>,
+  // The largest pose error the solver may leave behind, in world units. Half a pixel at an assumed 60
+  // pixels per world unit; a caller drawing at another scale sets its own. The stop test derives a
+  // velocity from it and the quiet window every time it runs, so changing sleep_after cannot leave a
+  // stale bar behind.
+  pub pose_tolerance: float64,
   // The tolerance the adaptive loop iterates to, in its own units: `adapt_lin` is a speed in units
   // per second and `adapt_ang` a spin in radians per second, tested as two separate maxima so no
   // conversion between them is implied and neither can hide the other. Both default to the values
@@ -579,7 +584,7 @@ pub fn new(gx: float64, gy: float64) -> World {
   g2 = clampv(g2);
   return World {
     bodies: Vec::new(), shapes: Vec::new(), pairs: Vec::new(), joints: Vec::new(),
-    gx: g1, gy: g2, vel_iters: 10, pos_iters: 4, vel_cap: 50, cap_hits: 0, isl_root: -1, isl: Vec::new(), adapt_lin: 0.05, adapt_ang: 0.05,
+    gx: g1, gy: g2, vel_iters: 10, pos_iters: 4, vel_cap: 50, cap_hits: 0, isl_root: -1, isl: Vec::new(), pose_tolerance: 8.33e-3, adapt_lin: 0.05, adapt_ang: 0.05,
     fixed_dt: 1.0 / 60.0, accum: 0.0, max_steps: 8, capped: 0, sub: 1,
     time_scale: 1.0, paused: false, max_frame: 0.25,
     sleep_enabled: true, sleep_lin: 0.05, sleep_ang: 0.05, sleep_after: 0.5,
@@ -602,6 +607,20 @@ pub fn set_iterations(w: &mut World, velocity: int64, position: int64) -> bool {
   w.pos_iters = position;
   return true;
 }
+
+// The pose error the solver may leave behind, in world units. The default is half a pixel at an assumed
+// 60 pixels per world unit; a caller drawing at another scale sets its own and the stop test follows.
+pub fn set_pose_tolerance(w: &mut World, units: float64) -> bool {
+  if units <= 0.0 { return false; }
+  w.pose_tolerance = units;
+  return true;
+}
+
+pub fn pose_tolerance(w: &World) -> float64 { return w.pose_tolerance; }
+
+// Islands that reached vel_cap with the stop rule still unsatisfied on the last step. Zero means the
+// criterion ended every solve; anything else means the budget did.
+pub fn cap_hits(w: &World) -> int64 { return w.cap_hits; }
 
 pub fn set_sleep(w: &mut World, enabled: bool, linear: float64, angular: float64, after: float64) -> bool {
   if enabled {
@@ -3103,14 +3122,19 @@ fn step_once(w: &mut World, full: float64, h: float64, first: bool) {
       }
       bi += 1;
     }
-    let lin_tol = w.adapt_lin * w.adapt_lin;
-    let ang_tol = w.adapt_ang * w.adapt_ang;
+    // The stop test is a pose test. A body that must not end up more than pose_tolerance away from where
+    // it settles cannot be moving faster than pose_tolerance per quiet window, so the residual velocity
+    // the solver may leave behind is pose_tolerance / sleep_after, compared squared against the island's
+    // max squared velocity and spin. Both halves are caller-owned quantities rather than a picked number.
+    var drift = w.pose_tolerance / w.sleep_after;
+    if w.sleep_after <= 0.0 { drift = w.pose_tolerance; }
+    let drift_tol = drift * drift;
     var ri: uint64 = 0;
     while ri < roots.len() {
       w.isl_root = roots[ri];
       var used: int64 = 0;
       var res = island_residual(w, roots[ri]);
-      while (res.0 > lin_tol || res.1 > ang_tol) && w.vel_iters + used < w.vel_cap {
+      while (res.0 > drift_tol || res.1 > drift_tol) && w.vel_iters + used < w.vel_cap {
         var k2: int64 = 0;
         while k2 < 10 {
           solve_joints_velocity(w, h);
@@ -3120,7 +3144,9 @@ fn step_once(w: &mut World, full: float64, h: float64, first: bool) {
         used += 10;
         res = island_residual(w, roots[ri]);
       }
-      if res.0 > lin_tol || res.1 > ang_tol { w.cap_hits += 1; }
+      // A cap hit is an island that reached vel_cap with the stop rule still unsatisfied: the budget,
+      // not the criterion, ended the solve.
+      if res.0 > drift_tol || res.1 > drift_tol { w.cap_hits += 1; }
       ri += 1;
     }
     w.isl_root = -1;
