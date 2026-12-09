@@ -33,7 +33,13 @@ S=$(( SW / 360 ))
 [ "$S" -ge 1 ] || fail "surface width $size is narrower than the 360-wide logical canvas"
 echo "surface $size: one logical pixel is $S surface pixels"
 
-tap() { adb shell input tap $(( $1 * S )) $(( $2 * S )) >/dev/null || true; sleep "${3:-1}"; }
+LH=$(( SH * 360 / SW ))
+K=$(( LH * 1000 / 780 ))
+# the welcome screen scales its buttons with the canvas height, the same way the app does
+SEED_Y=$(( 540 * K / 1000 + 31 ))
+echo "logical canvas 360x${LH}, seed button at y=${SEED_Y}"
+
+tap() { adb shell input tap $(( $1 * S )) $(( $2 * S )) >/dev/null || true; sleep "${3:-4.5}"; }
 shot() {
   adb exec-out screencap -p > "$SHOTS/$1.png" || true
   bytes=$(stat -c %s "$SHOTS/$1.png" 2>/dev/null || echo 0)
@@ -59,29 +65,29 @@ echo "first frame after ~${i}s"
 sleep 3
 
 shot 01_welcome
-tap 180 571 3      # ابدأ ببيانات تجريبية: seed data and open the home screen
+tap 180 "$SEED_Y" 6   # ابدأ ببيانات تجريبية: seed data and open the home screen
 shot 02_home
-tap 44 668 1.5     # the + button
-tap 66 324 0.4     # 1
-tap 66 464 0.4     # 7
-tap 180 394 0.4    # 5
-tap 180 201 0.6    # مواصلات chip
+tap 44 668 5          # the + button
+tap 66 324 1          # 1
+tap 66 464 1          # 7
+tap 180 394 1         # 5
+tap 180 201 1.5       # مواصلات chip
 shot 03_add
-tap 180 624 2      # حفظ
+tap 180 624 6         # حفظ
 shot 04_home_added
-tap 180 746 2      # tab: الإحصائيات
+tap 180 746 6         # tab: الإحصائيات
 shot 05_stats
-tap 60 746 2       # tab: الإعدادات
+tap 60 746 6          # tab: الإعدادات
 shot 06_settings
-tap 180 128 1.5    # المظهر الداكن
+tap 180 128 6         # المظهر الداكن
 shot 07_settings_light
-tap 300 746 2      # tab: الرئيسية
+tap 300 746 6         # tab: الرئيسية
 shot 08_home_light
-tap 180 412 1.5    # the first row in the list
+tap 180 412 6         # the first row in the list
 shot 09_detail
-tap 180 708 1      # حذف الحركة, first press asks to confirm
+tap 180 708 5         # حذف الحركة, the first press asks to confirm
 shot 10_detail_confirm
-tap 180 708 2.5    # second press deletes it
+tap 180 708 6         # the second press deletes it
 shot 11_home_after_delete
 
 adb shell dumpsys package "$PKG" | tr -d '\r' | grep -E 'versionName|primaryCpuAbi|firstInstallTime' > "$SHOTS/package.txt" 2>&1 || true

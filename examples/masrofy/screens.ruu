@@ -444,26 +444,33 @@ fn info_row(c: &mut gfx::Canvas, f: &ttf::Font, p: &core::Pal, w: int32, dx: int
 pub fn welcome(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h: int32, dx: int32) {
   let p = state::pal_of(a);
   let lx = w / 2;
-  let ly = 190;
+  // The canvas is 360 wide but its height comes from the device aspect (main.ruu), and a
+  // fullscreen surface is not 780 tall on every phone: an emulator at 1080x2063 gives 687. Every
+  // y below is the 780-tall layout scaled by the canvas it is actually painting into, so the
+  // buttons stay clear of the feature list and of the footer line.
+  let k = h * 1000 / 780;
+  let ly = 190 * k / 1000;
   gfx::set_clip(c, 0, 0, w, h);
   ui::glow(c, lx, ly, 120, p.accent, 70);
   gfx::fill_round_rect(c, lx + dx - 46, ly - 46, 92, 92, 28, p.accent);
   ui::txt_mid(c, f, dx, "م", lx, ly - 4, 54, p.on_accent, 2);
-  ui::txt_mid(c, f, dx, "مصروفي", lx, 322, 40, p.text, 2);
-  ui::txt_mid(c, f, dx, "دفتر مصاريفك في جيبك", lx, 376, 15, p.muted, 2);
+  ui::txt_mid(c, f, dx, "مصروفي", lx, 322 * k / 1000, 40, p.text, 2);
+  ui::txt_mid(c, f, dx, "دفتر مصاريفك في جيبك", lx, 376 * k / 1000, 15, p.muted, 2);
 
   let feats: Vec<string> = Vec::from(["سجّل مصاريفك في ثوانٍ", "اعرف أين تذهب فلوسك كل شهر", "بياناتك على جهازك، بدون حساب"]);
   var i: uint64 = 0;
   while i < feats.len() {
-    let fy = 434 + (i as int32) * 36;
+    let fy = 434 * k / 1000 + (i as int32) * 36;
     gfx::fill_circle(c, w - state::pad() - 26 + dx, fy + 12, 3, p.accent);
     ui::txt(c, f, dx, feats[i], w - state::pad() - 44, fy, 14, p.text, 1);
     i += 1;
   }
 
-  gfx::fill_round_rect(c, state::pad() + dx, 540, w - 2 * state::pad(), 62, 20, p.accent);
-  ui::txt_mid(c, f, dx, "ابدأ ببيانات تجريبية", w / 2, 571, 16, p.on_accent, 2);
-  gfx::stroke_round_rect(c, state::pad() + dx, 618, w - 2 * state::pad(), 62, 20, 1, p.line);
-  ui::txt_mid(c, f, dx, "ابدأ من الصفر", w / 2, 649, 16, p.text, 2);
+  let yb = 540 * k / 1000;
+  let yc = 618 * k / 1000;
+  gfx::fill_round_rect(c, state::pad() + dx, yb, w - 2 * state::pad(), 62, 20, p.accent);
+  ui::txt_mid(c, f, dx, "ابدأ ببيانات تجريبية", w / 2, yb + 31, 16, p.on_accent, 2);
+  gfx::stroke_round_rect(c, state::pad() + dx, yc, w - 2 * state::pad(), 62, 20, 1, p.line);
+  ui::txt_mid(c, f, dx, "ابدأ من الصفر", w / 2, yc + 31, 16, p.text, 2);
   ui::txt_mid(c, f, dx, "مبني بلغة Ruu", w / 2, h - 44, 10, p.muted, 2);
 }
