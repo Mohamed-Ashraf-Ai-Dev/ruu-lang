@@ -278,7 +278,11 @@ pub fn gdef_class(data: bytes, gdef: int64, gid: int64) -> int64 {
 // Does mark set index si contain gid? (MarkGlyphSetsDef)
 pub fn gdef_mark_set_has(data: bytes, gdef: int64, si: int64, gid: int64) -> bool {
   if gdef == 0 { return false; }
-  let mgs = u16(data, gdef + 8);                 // v1.2: offset at +8
+  // GDEF 1.2 header: glyphClassDef@4, attachList@6, ligCaretList@8, markAttachClassDef@10,
+  // markGlyphSetsDef@12. Reading +8 gives ligCaretList, which is 0 in a font with no caret list
+  // (Scheherazade New), and that made every mark "ignored" for lookups that use a filtering set.
+  if u16(data, gdef + 2) < 2 { return false; }    // no markGlyphSetsDef before GDEF 1.2
+  let mgs = u16(data, gdef + 12);                 // v1.2: markGlyphSetsDef at +12
   if mgs == 0 { return false; }
   let base = gdef + mgs;
   if u16(data, base) != 1 { return false; }
