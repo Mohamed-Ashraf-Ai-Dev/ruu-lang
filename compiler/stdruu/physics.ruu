@@ -5202,6 +5202,12 @@ pub struct Character {
   // Tuning. radius and step_up are the two a game always changes; jump_speed and slope are here so a
   // game does not keep them beside the controller, and they default to the values the platformer
   // fixture and the demo are measured with.
+  //
+  // `slope` is the steepest face the controller treats as ground, written the way the probe reads it:
+  // the y component of the surface normal, with y growing upward negative, compared inclusively. So
+  // -0.643 is 50 degrees, -0.75 is 41.4 degrees and -0.7071 is 45 degrees exactly. The default is
+  // -0.643 and not a round 0.7, because a 45 degree face is a face a level has and a threshold that
+  // sits 0.007 inside it is a coin flip dressed as a policy.
   pub radius: float64,
   pub step_up: float64,
   pub jump_speed: float64,
@@ -5220,7 +5226,9 @@ pub struct Character {
 // A character standing at (x, y) with radius r. y is the centre of the disc, the same convention as
 // add_circle and cast_circle_solid.
 pub fn character(x: float64, y: float64, r: float64) -> Character {
-  return Character { x: x, y: y, vy: 0.0, grounded: false, hits: 0, ground_id: -1, radius: r, step_up: 10.0, jump_speed: 420.0, slope: -0.75, ground_reach: 1.0, mask: -1 };
+  // slope -0.643 is cos 50 degrees: a 45 degree face is inside it with 0.06 to spare, and a face past
+  // 50 degrees is a wall rather than a slope.
+  return Character { x: x, y: y, vy: 0.0, grounded: false, hits: 0, ground_id: -1, radius: r, step_up: 10.0, jump_speed: 420.0, slope: -0.643, ground_reach: 1.0, mask: -1 };
 }
 
 // The body the character is standing on, or -1. The probe reach is the radius plus the slop a resting
