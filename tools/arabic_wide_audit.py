@@ -80,30 +80,37 @@ def main():
         if notdef:
             bad.append('%s: %d .notdef glyphs' % (label, notdef))
 
-    # What the wider ranges actually add, stated as coverage rather than as a byte count. The
-    # Extended-A ceiling is the family's, not this build's: 47 of the 84 assigned codepoints are
-    # absent from the full Amiri face too, so no subset of it can carry them.
+    # What the wider ranges actually add, stated as coverage rather than as a byte count.
+    #
+    # Counted from the fonts, not from the Unicode database. The ceiling this assertion is about is the
+    # family's coverage of a block, and the family is a font: counting the codepoints the interpreter
+    # calls assigned made these numbers move with the Python version and not with the asset - 84 and 37
+    # under Unicode 13, 96 and 38 under Unicode 15, same file, same sha256. A number that moves when
+    # the toolchain moves is not a measurement of the build. The interpreter's Unicode version is
+    # printed as provenance and is not an input to any figure below.
+    print('provenance: unicodedata %s (printed, not counted)' % unicodedata.unidata_version)
     shipped = TTFont(SHIPPED).getBestCmap()
     for name, lo, hi in (('Arabic', 0x0600, 0x06FF), ('Arabic Supplement', 0x0750, 0x077F),
                          ('Arabic Extended-A', 0x08A0, 0x08FF), ('Arabic Math', 0x1EE00, 0x1EFFF)):
-        assigned = [cp for cp in range(lo, hi + 1) if unicodedata.category(chr(cp)) != 'Cn']
-        in_wide = sum(1 for cp in assigned if cp in cmap)
-        in_shipped = sum(1 for cp in assigned if cp in shipped)
-        print('%-20s assigned %4d  shipped %4d  wide %4d  added %4d'
-              % (name, len(assigned), in_shipped, in_wide, in_wide - in_shipped))
-        if in_wide < in_shipped:
+        wide_cps = [cp for cp in range(lo, hi + 1) if cp in cmap]
+        shipped_cps = [cp for cp in range(lo, hi + 1) if cp in shipped]
+        print('%-20s wide %4d  shipped %4d  added %4d'
+              % (name, len(wide_cps), len(shipped_cps), len(wide_cps) - len(shipped_cps)))
+        if len(wide_cps) < len(shipped_cps):
             bad.append('%s: wide font covers less than the shipped one' % name)
 
-    ext_a = [cp for cp in range(0x08A0, 0x0900) if unicodedata.category(chr(cp)) != 'Cn']
+    ranges = ((0x0600, 0x06FF), (0x0750, 0x077F), (0x08A0, 0x08FF), (0x1EE00, 0x1EFFF))
     if FULL and os.path.exists(FULL):
         full = TTFont(FULL).getBestCmap()
-        unreachable = [cp for cp in ext_a if cp in full and cp not in cmap]
-        print('Extended-A in the full face but not in the wide subset: %d' % len(unreachable))
+        unreachable = [cp for lo, hi in ranges for cp in range(lo, hi + 1)
+                       if cp in full and cp not in cmap]
+        print('in the full face but not in the wide subset: %d' % len(unreachable))
         if unreachable:
             bad.append('wide subset dropped %d codepoints the full face has: %s'
                        % (len(unreachable), ' '.join('%04X' % c for c in unreachable[:8])))
     else:
-        print('Extended-A full-face check skipped (set RUU_AMIRI_FULL to the full Amiri 1.002 path)')
+        print('full-face check skipped (set RUU_AMIRI_FULL to the full Amiri 1.002 path): the numbers '
+              'above are this asset\'s coverage, and the family comparison is what that check adds')
 
     if bad:
         print('FAIL: ' + '; '.join(bad))

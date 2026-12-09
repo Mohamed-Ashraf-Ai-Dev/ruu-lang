@@ -1249,6 +1249,14 @@ function assignedOwnedStringField(g, tyName, name, field, nodes) {
 // a field write says which field instead of leaving the empty list unexplained.
 let FIELD_VETO = null;
 const FIELD_DBG = process.env.RUU_DBG_FIELD === '1' ? (...a) => console.error('[structfree]', ...a) : null;
+// A capture free the emitter drops because the captured local's name is out of scope at the moment
+// the free is flushed. It is counted rather than thrown because these programs run today and turning
+// a leak into a compile failure is a language decision; but it must never be silent again. The count
+// is printed under RUU_LEAK_AUDIT=1 and the leak harness asserts it is zero, so the next shape that
+// reaches this line fails a test instead of quietly freeing less. Measured 2026-12-08: a closure
+// whose capture is declared inside a block expression drops its Vec free here and leaves 3.00 blocks
+// / 96.00 B per iteration behind.
+let CAP_FREE_DROPPED = 0;
 function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
   let mentions = 0, allowed = 0, ok = true;
   let info = null;
@@ -3561,6 +3569,7 @@ function auditFreestanding(zig, rt, dir) {
         say(`ruu: link: ${linkCmd.join(' ')}`);
       }
       run(linkCmd);
+      if (process.env.RUU_LEAK_AUDIT === '1') process.stderr.write(`ruu: capture frees dropped: ${CAP_FREE_DROPPED}\n`);
       return {
         backend: this.id,
         files: [
@@ -4700,6 +4709,7 @@ class Generator {
       for(const it of program.items)if(it.type==='GlobalVar'){const slot=this.globalVars.get(it.name),v=f.expr(it.value);f.ins(`  store ${slot.lty} ${v.text}, ptr ${slot.ptr}`);f.ins(`  store i1 true, ptr ${slot.ready}`);}
     });
     const exportWrappers = this.exportWrappers(fns);
+    CAP_FREE_DROPPED = 0; // per build: the count is read back when the object is produced
     const bodies = fns.filter((f) => !(f.extern && f.extern.abi === 'C')).map((f) => (f.extern ? this.externWrapper(f) : f.isAsync ? this.asyncFn(f) : new FnGen(this).run(f)));
     const ms = this.fnTypes.get('main');
     // main's value is the exit code (`-> int32`) or a Result: an Err is reported on stderr as
@@ -6894,7 +6904,7 @@ class FnGen {
         continue;
       }
       if (f.closure || f.promoted) {
-        if (!slot) continue;
+        if (!slot) { CAP_FREE_DROPPED += 1; continue; }
         if (f.closure) {
           const r0 = this.reg();
           this.ins(`  ${r0} = load ptr, ptr ${slot.ptr}`);
@@ -6940,7 +6950,7 @@ class FnGen {
         continue;
       }
       if (f.closure || f.promoted) {
-        if (!slot) continue;
+        if (!slot) { CAP_FREE_DROPPED += 1; continue; }
         if (f.closure) {
           const r = this.reg();
           this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);

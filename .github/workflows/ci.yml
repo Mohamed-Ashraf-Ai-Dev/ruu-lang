@@ -248,10 +248,12 @@ jobs:
     # physics, site and conformance-native rows stay dispatch-only; this one does not, because it is
     # what "the suite passed" means.
     runs-on: ubuntu-latest
-    # This job now carries only the wasm and rest lanes. On v50 the rest lane alone took 52
-    # minutes, so 100 minutes leaves room for the wasm lane and a slow suite without letting the
-    # cap decide whether the run passes.
-    timeout-minutes: 100
+    # This job carries only the wasm and rest lanes. On v50 the rest lane alone took 52 minutes,
+    # and the cap was set to 100 on that number. At e4e554af the job was still inside "Test
+    # (everything else)" when the 100 minutes ran out, so the cap cancelled the run instead of
+    # guarding it, and a cancel is neither a pass nor a failure: it is the gate deciding nothing.
+    # 180 is a hang guard with room over the slowest suite measured so far, not a budget.
+    timeout-minutes: 180
     env:
       # tests/stdruu_ext.test.js case_sweep_full skipped itself as "on demand: set RUU_STD_SLOW=1" on
       # the claim that it costs minutes of interpreter time. Measured on four backends it takes 25 s

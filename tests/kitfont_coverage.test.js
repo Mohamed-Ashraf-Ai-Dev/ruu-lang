@@ -65,16 +65,20 @@ test('a fully covered Arabic string reports nothing missing', { skip }, () => {
   assert.match(l.ascii, /^9 cps, 0 uncovered$/);
 });
 
-test('the two characters that broke the notice are reported as uncovered', { skip }, () => {
+test('the two characters that broke the notice are covered by the shipped face', { skip }, () => {
+  // They were uncovered while the face was the pre-Latin-1 subset (0d95ab15), and this test pinned
+  // that. The shipped face carries both, so the assertion flips with the face: a string with a
+  // times or a dot in it now draws instead of showing boxes, and a face that lost them again would
+  // be caught here by name.
   const l = run();
-  assert.match(l.times, /1 cps, 1 uncovered: \[×\]/);
-  assert.match(l.dot, /1 cps, 1 uncovered: \[·\]/);
+  assert.match(l.times, /^1 cps, 0 uncovered$/);
+  assert.match(l.dot, /^1 cps, 0 uncovered$/);
 });
 
-test('covered_text removes them and keeps the rest', { skip }, () => {
+test('covered_text keeps them and the rest of the string', { skip }, () => {
   const l = run();
   const s = l.stripped;
   assert.ok(s.includes('أيقونات'), `kept the Arabic: ${s}`);
   assert.ok(s.includes('12') && s.includes('3/0'), `kept the numbers: ${s}`);
-  assert.ok(!s.includes('×') && !s.includes('·'), `dropped the uncovered code points: ${s}`);
+  assert.ok(s.includes('×') && s.includes('·'), `kept the now-covered code points: ${s}`);
 });

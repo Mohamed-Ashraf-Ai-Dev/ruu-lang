@@ -15,7 +15,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync, existsSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -121,6 +121,18 @@ test('a struct field built by the callee costs what the record says per iteratio
     // The same call with a string field: no rule frees a string field, so this stays at the
     // documented 2.00 / 48.00. It is here so a change to the string rule has a row that moves.
     keep_return_str: { blocks: 2, bytes: 48 },
+    // A Vec of structs whose element has a nested owned field. The element walk frees the outer Vec's
+    // block and not what the element owns, so the row is 4.00 blocks / 112.00 B per element with the
+    // element's inner Vec holding two entries, and 3.00 / 48.00 with it empty: the block count
+    // follows the element's own buffer, which is how we know the counter sees the element's storage
+    // and not a constant. The assertion is equality in both directions on purpose - if this ever
+    // reads 0.00 the leak was fixed, and the row has to be replaced with the reason rather than
+    // quietly deleted.
+    vec_nested_owned: { blocks: 4, bytes: 112 },
+    // The same shape with a string field built at runtime: the element's string buffer, which the
+    // element walk does not free. Whether the element or the local owns that buffer is the ownership
+    // question share.ruu keeps open, so this is a pin and not a target.
+    vec_string_field: { blocks: 1, bytes: 32 },
   };
   for (const [name, want] of Object.entries(expected)) {
     const got = perIteration(name, so);
@@ -207,4 +219,27 @@ test('a block expression with a pointer tail still returns a value that outlives
   const r = spawnSync(join(d, 'out/program'), [], { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: so, MALLOC_CHECK_: '3', MALLOC_PERTURB_: '165' } });
   assert.equal(r.status, 0, `the pointer-tail block crashed: ${r.stdout}${r.stderr}`);
   assert.equal(r.stdout.trim(), 'acc 1200', `the pointer-tail block returned ${r.stdout.trim()}`);
+});
+
+// The emitter can drop a capture free when the captured local's name is out of scope at the moment the
+// free is flushed, and until now it dropped it silently. It is counted instead: the compiler prints
+// `ruu: capture frees dropped: N` under RUU_LEAK_AUDIT=1, and this test requires that number to be
+// zero on every fixture in this directory. A shape that reaches that line again fails here rather
+// than quietly freeing less. The closure that carries its captures out of a block does reach it today
+// (3.00 blocks / 96.00 B per iteration) and is the open item that will make this rule's owner change;
+// it is not in this directory precisely because it is not fixed.
+test('no fixture drops a capture free', { timeout: 600000 }, () => {
+  requireToolchain();
+  const files = readdirSync(fixtures).filter((f) => f.endsWith('.ruu')).sort();
+  assert.ok(files.length >= 15, `expected the fixture directory, found ${files.length} files`);
+  const dropped = [];
+  for (const f of files) {
+    const d = tempDir();
+    const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', join(fixtures, f), '--backend=llvm', `--out=${join(d, 'out')}`], { encoding: 'utf8', env: { ...process.env, RUU_LEAK_AUDIT: '1' } });
+    assert.equal(b.status, 0, `${f}: ${b.stdout}${b.stderr}`);
+    const m = /capture frees dropped: (\d+)/.exec(b.stderr);
+    assert.ok(m, `${f}: the compiler printed no capture-free count under RUU_LEAK_AUDIT=1`);
+    if (m[1] !== '0') dropped.push(`${f} (${m[1]})`);
+  }
+  assert.deepEqual(dropped, [], `these fixtures drop a capture free the emitter could not place: ${dropped.join(', ')}`);
 });
