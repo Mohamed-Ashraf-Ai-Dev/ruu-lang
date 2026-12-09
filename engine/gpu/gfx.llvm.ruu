@@ -3,6 +3,7 @@
 extern "C" fn ruu_gfx_fb_init(w: int64, h: int64) -> int64;
 extern "C" fn ruu_gfx_fb_fill(v: int64);
 extern "C" fn ruu_gfx_proc_start_ms() -> int64;
+extern "C" fn ruu_gfx_boottime_ms() -> int64;
 extern "C" fn ruu_gfx_fb_get(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_fb_set(x: int64, y: int64, v: int64);
 extern "C" fn ruu_gfx_fb_rect(x: int64, y: int64, w: int64, h: int64, v: int64);
@@ -109,8 +110,15 @@ extern "C" fn ruu_gfx_width() -> int64;
 // width is 0, the scale is 1, and the canvas is exactly the logical grid it always was: a
 // program that never mentions density gets native pixels on a phone and the same pixels on the
 // host, with no call of its own either way.
-// Milliseconds from this process starting to now: the whole cold start, pre-main included, from the
-// kernel's own record of when the process started. Zero where the platform has no /proc.
+// Milliseconds on CLOCK_BOOTTIME, the same clock the Android wrapper stamps a launch with.
+pub fn boottime_ms() -> int64 {
+  return unsafe { ruu_gfx_boottime_ms() };
+}
+
+// Milliseconds since this process was created, from the kernel's own record. On Android that is not
+// the launch: the system keeps a pool of pre-forked app processes, so a process can be minutes old
+// before it is handed an app to run. Measured here at 234 to 274 s on a second launch whose own
+// first frame came 1.5 s after the system logged "Start proc". Process age, never a start-up time.
 pub fn proc_start_ms() -> int64 {
   return unsafe { ruu_gfx_proc_start_ms() };
 }
