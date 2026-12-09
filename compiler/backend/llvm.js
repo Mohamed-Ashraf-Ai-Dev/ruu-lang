@@ -2310,11 +2310,17 @@ function paramOnlyRead(g, fnDecl, name) {
 // result can take that block instead of cloning it. Without this the callee's block is orphaned on
 // every call, and it is the second of the two blocks a returned tuple leaked: measured at 2 blocks
 // / 32 B per iteration, one from the callee and one from the clone at the binding.
-function freshTupleReturn(g, fnDecl, depth = 0) {
-  if (!fnDecl || depth > 6) return false;
-  if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return false;
-  if (!fnDecl.body || fnDecl.body.type !== 'Block') return false;
-  if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return false;
+// Returns null when the proof does not hold, otherwise { arity, owned }: the element indices the
+// returned block OWNS. The block is only half the value - a string element is a block of its own -
+// so the caller that takes the callee's block also has to release the elements the callee built and
+// handed over, and the callee's return is the only place that fact is known. `parts` are the
+// caller's resolved element types; without them the proof still answers the block question (arity
+// only) and claims no element, which is what the binding-site caller needs.
+function freshTupleReturn(g, fnDecl, depth = 0, parts = null) {
+  if (!fnDecl || depth > 6) return null;
+  if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return null;
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return null;
+  if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return null;
   const rets = [];
   const seen = new Set();
   const walk = (n) => {
@@ -2331,8 +2337,86 @@ function freshTupleReturn(g, fnDecl, depth = 0) {
   walk(fnDecl.body);
   // A function whose last statement is its value has no Return node; the block's tail is the exit.
   if (fnDecl.body.tail) rets.push(fnDecl.body.tail);
-  if (!rets.length) return false;
-  return rets.every((r) => !!r && r.type === 'TupleLit');
+  if (!rets.length) return null;
+  const tuples = rets.filter((r) => !!r && r.type === 'TupleLit');
+  if (tuples.length !== rets.length) return null;
+  const arity = tuples[0].elems?.length ?? 0;
+  if (!tuples.every((t) => (t.elems?.length ?? 0) === arity)) return null;
+  if (!parts || parts.length !== arity) return { arity, owned: [] };
+  let owned = null;
+  for (const t of tuples) {
+    const here = tupleOwnedElems(g, fnDecl, t, parts, tuples, depth);
+    // An element is the caller's to free only when EVERY way out of the callee built it.
+    owned = owned === null ? here : owned.filter((i) => here.includes(i));
+  }
+  return { arity, owned: owned ?? [] };
+}
+
+// The element indices one returned tuple literal built and moved into the block. Two elements naming
+// the same local hold the same pointer, so only the first is claimed: freeing both is a double free.
+function tupleOwnedElems(g, fnDecl, tupleLit, parts, retTuples, depth) {
+  const ownedTy = (t) => !!t && t.k === 'prim' && /^(string|bytes)$/.test(String(typeName(t) ?? ''));
+  const out = [];
+  const seen = new Set();
+  (tupleLit.elems ?? []).forEach((e, index) => {
+    if (!ownedTy(parts[index])) return;
+    const key = e && e.type === 'Path' && e.segments?.length === 1 ? 'p:' + e.segments[0] : null;
+    if (key) { if (seen.has(key)) return; seen.add(key); }
+    if (!tupleElemFresh(g, fnDecl, e, retTuples, depth + 1)) return;
+    out.push(index);
+  });
+  return out;
+}
+
+// A string the callee built and moves into the returned block: a call, a concat, an interpolation,
+// or a local declared here with a fresh value whose only other mentions are the returned tuple, an
+// append to itself, or a concat operand (a concat copies every operand, so it hands nothing out).
+// A parameter, a field read, or a mention anywhere else stays unproven, and an unproven element is
+// left unfreed rather than guessed at.
+function tupleElemFresh(g, fnDecl, e, retTuples, depth) {
+  if (!e || depth > 6) return false;
+  if (e.type === 'Interp') return true;
+  if (e.type === 'Binary' && e.op === '+' && typeName(e.ty) === 'string') return true;
+  if (e.type === 'Call' && e.callee?.type === 'Path' && Array.isArray(e.callee.segments)) {
+    const segs = e.callee.segments;
+    if (segs.length === 1 && segs[0] === 'to_string') return true;
+    const sub = g.fnByName?.get(qkey(g, segs));
+    return !!sub && freshStringReturn(g, sub, depth + 1);
+  }
+  if (e.type !== 'Path' || e.segments?.length !== 1) return false;
+  const name = e.segments[0];
+  if ((fnDecl?.params ?? []).some((p) => p.name === name)) return false;
+  const decls = [];
+  const mentions = [];
+  const seen = new Set();
+  const walk = (x, parent, key) => {
+    if (!x || typeof x !== 'object' || seen.has(x)) return;
+    seen.add(x);
+    // An array is a container, not a node: keep the owner and the key, so a mention inside a tuple
+    // literal reports the literal itself. That is what the returned-tuple rule below tests.
+    if (Array.isArray(x)) { for (const y of x) walk(y, parent, key); return; }
+    if (x.type === 'Closure' || x.type === 'Fn') return;
+    if (x.type === 'Let' && x.name === name && !x.pattern) decls.push(x);
+    if (x.type === 'Path' && x.segments?.length === 1 && x.segments[0] === name) mentions.push({ parent, key, node: x });
+    for (const [k, v] of Object.entries(x)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v, x, k);
+    }
+  };
+  walk(fnDecl.body, null, null);
+  if (decls.length !== 1 || !decls[0].init) return false;
+  for (const m of mentions) {
+    const p = m.parent;
+    if (!p) return false;
+    if (p.type === 'Return' && m.key === 'value') continue;
+    if (p.type === 'TupleLit' && retTuples.includes(p)) continue; // moved into the returned block
+    if (p.type === 'Binary' && p.op === '+') continue;
+    if (p.type === 'Assign' && m.key === 'target' && (p.op === '+=' || (p.op === '='
+      && p.value?.type === 'Binary' && p.value.op === '+' && p.value.left?.type === 'Path'
+      && p.value.left.segments?.length === 1 && p.value.left.segments[0] === name))) continue;
+    return false;
+  }
+  return tupleElemFresh(g, fnDecl, decls[0].init, retTuples, depth);
 }
 
 function freshStructReturn(g, fnDecl, depth = 0) {
@@ -6664,8 +6748,21 @@ class FnGen {
           // two tuples holding the same binding must not both free it - that was a real double free
           // on the shared-string fixture. A fresh expression (a call, a concat) is this block's own.
           const elems = (st.init?.elems ?? []);
+          // A tuple that arrives as a call result was not built here, so which of its elements the
+          // block owns is a fact about the CALLEE's return, not about this expression. The same
+          // proof that lets the binding take the callee's block says which elements the callee built
+          // and handed over; the block was freed and the elements were not, which is 2 strings a call
+          // on every helper that returns a pair.
+          const callProof = (!elems.length && st.init?.type === 'Call' && st.init.callee?.type === 'Path'
+            && Array.isArray(st.init.callee.segments) && st.init.callee.segments.length === 1)
+            ? freshTupleReturn(this.g, this.g.fnByName?.get(qkey(this.g, st.init.callee.segments)), 0, parts)
+            : null;
           parts.forEach((e, index) => {
             if (!ownedPart(e)) return;
+            if (callProof) {
+              if ((callProof.owned ?? []).includes(index)) fields.push({ index, kind: 'string' });
+              return;
+            }
             const src = elems[index];
             if (!src || src.type === 'Path') return;
             if (!freshStringValue(this.g, null, src, 0)) return;
@@ -7224,7 +7321,7 @@ class FnGen {
             || !!ownedAggReturn(callName, v0.ty, isAggType)
             // A callee that hands back a tuple block it built itself: the binding takes that block,
             // because cloning it orphans the callee's and that orphan is half of the tuple leak.
-            || (s.init.callee.segments.length === 1 && freshTupleReturn(this.g, this.g.fnByName?.get(callName)))
+            || (s.init.callee.segments.length === 1 && !!freshTupleReturn(this.g, this.g.fnByName?.get(callName)))
             // A call whose result is a tuple hands back a block the caller owns: the return path
             // clones any aliased aggregate, so every tuple that leaves a callee is fresh. An
             // indirect call cannot name its callee, and without this the binding clones the block
