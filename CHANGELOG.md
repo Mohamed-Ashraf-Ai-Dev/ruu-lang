@@ -4,6 +4,31 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased (branch `physics/raycast-rel`)
 
+- **Behaviour fix: the velocity pass stops on a pose test, not on a fixed residual.** An island's
+  adaptive top-up used to stop when its residual velocity fell under `adapt_lin`/`adapt_ang`, two
+  numbers picked rather than derived, and on a loaded stack that left the bodies frozen well short of
+  where they settle: the 6x7 stack of 42 boxes froze 1.16906e-2 units, 0.702 pixels, above its
+  converged pose, outside a half-pixel bar. The stop test is now a pose test. `pose_tolerance` is a
+  world-units field, default 8.33e-3 (half a pixel at an assumed 60 pixels per world unit, stated beside
+  the default), settable with `set_pose_tolerance` and readable with `pose_tolerance`; an island stops
+  when its residual velocity could not move a body further than that over the quiet window, i.e.
+  `(pose_tolerance / sleep_after)` squared against the island's max squared velocity and spin. On the
+  same scene the stack is fully asleep at step 31 and freezes at y 3.0003162655679514 against a converged
+  3.0025099268118676, which is 2.19366e-3 units or 0.132 pixels, inside the bar by 3.8x. The control is
+  the same scene with the tolerance loosened to 0.05: 1.30418e-2 units, 0.78 pixels, out of the bar and
+  never fully asleep, so the assertion can fail. `cap_hits` is now a getter, defined as islands that
+  reached `vel_cap` with the stop rule unsatisfied; it reads 0 on the 6x7 at the default tolerance and
+  42 in 30 steps at a tolerance of 1e-6, both asserted in one run.
+  Cost, same probe back to back: 52.0 ms/step against 67.0 shipped on the 6x7 (sleep off, 300 steps,
+  js), and 15.06 against 15.09 on a 12 body scene with an identical pose. The rule is cheaper because
+  the loose bar left islands hitting the iteration cap (200 cap hits against 0) and more contacts to
+  solve.
+  Recorded so it is not re-derived: a prototype of this rule reported 0.005 pixels, and that number came
+  from an entry test left at a `conv_floor` of 1e-8, which ran one extra block on every island on every
+  step. The rule was validated against the faithful loop, and 0.132 pixels is the number.
+  `tests/game/physics_freeze_pose.ruu` (fp-a) to (fp-d) and `tests/game/physics_cap_counter.ruu` (cc-a)
+  to (cc-b).
+
 - **Behaviour fix: a joint wakes the body it is about to move.** A body asleep on the floor at y 9.0,
   given a distance joint to a static anchor with rest length 1.0, travelled the whole six units to y 3.0
   at 1.6 units per step while reporting asleep true and vy 0.0 at the end of every step. The joint was
