@@ -1095,6 +1095,32 @@ pub fn gpos_apply(f: &Font, gids: &Vec<int64>) -> PosAdj {
 // the font states it: a glyph's x is the pen minus everything advanced so far plus its own
 // XPlacement, a mark's is its base's x plus the anchor delta, and a cursive join moves the glyph
 // and everything after it so the entry anchor meets the parent's exit anchor.
+// The advance of one placed glyph in 1/256 px: the glyph's own advance plus whatever GPOS
+// XAdvance the lookups added to it. This is the only place that rule is written down - the layout
+// path (gpos_place) and the width path (gpos_width) both call it, so an x-advance or kerning change
+// cannot make the drawn positions and the measured width disagree. Cursive joins and mark
+// attachment move a glyph; they do not change its advance, which is why the width of a line is the
+// sum of this and nothing else. If kerning is ever added to gpos_place, it goes here too, or
+// measure_ltr/measure_rtl stop agreeing with what is drawn.
+pub fn glyph_adv(f: &Font, gid: int64, xadv: int64, px: int64) -> int64 {
+  return advance_fp(f, gid, px) + scale_fp(f, xadv, px);
+}
+
+// Width (fp) of a positioned line without building the positions: the same walk gpos_place does,
+// summed. The measuring path needs the number and none of the vectors, and gpos_place's PosLay
+// hands six of its nine vectors out, so there is nothing for it to reuse.
+pub fn gpos_width(f: &Font, gids: &Vec<int64>, px: int64) -> int64 {
+  let a = gpos_apply(f, gids);
+  let n = gids.len() as int64;
+  var cum: int64 = 0;
+  var k: int64 = 0;
+  while k < n {
+    cum += glyph_adv(f, gids[k as uint64], a.xadv[k as uint64], px);
+    k += 1;
+  }
+  return cum;
+}
+
 pub fn gpos_place(f: &Font, gids: &Vec<int64>, px: int64, rtl: bool) -> PosLay {
   let a = gpos_apply(f, gids);
   let n = gids.len() as int64;
@@ -1154,7 +1180,7 @@ pub fn gpos_place(f: &Font, gids: &Vec<int64>, px: int64, rtl: bool) -> PosLay {
   var cum: int64 = 0;
   k = 0;
   while k < n {
-    let av = advance_fp(f, gids[k as uint64], px) + scale_fp(f, a.xadv[k as uint64], px);
+    let av = glyph_adv(f, gids[k as uint64], a.xadv[k as uint64], px);
     adv[k as uint64] = av;
     xpl[k as uint64] = scale_fp(f, a.xpl[k as uint64], px);
     if rtl { cum += av; }
