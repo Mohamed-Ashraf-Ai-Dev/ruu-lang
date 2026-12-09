@@ -718,6 +718,7 @@ pub fn apply_lookup_at(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, li: i
 // The lookup header is the same for every position, so apply_lookup parses it once and calls
 // this with it; apply_lookup_at keeps the parse-then-apply form for recursive callers.
 fn apply_lookup_at_lk(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, lk: Lookup, i: int64, mask: int64, depth: int64) -> bool {
+  ST_POS += 1;
   if ignored(data, gdef, b.g[i as uint64], lk.flag, lk.mark_set) {
     if TRACE_ON { trace_rec("ignored", TRACE_LOOKUP, i, b.g[i as uint64], lk.ltype, 0); }
     return false;
@@ -735,6 +736,7 @@ fn apply_lookup_at_lk(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, lk: Lo
       t = u16(data, st + 2);
       st = st + u32(data, st + 4);
     }
+    ST_SUBS += 1;
     let hit = apply_sub(data, gdef, gsub, b, t, st, i, lk.flag, lk.mark_set, mask, depth);
     if TRACE_ON { trace_rec(if hit { "hit" } else { "miss" }, TRACE_LOOKUP, i, b.g[i as uint64], t, st); }
     if hit { return true; }
@@ -852,14 +854,26 @@ fn action_masks(cps: Vec<int64>) -> Vec<int64> {
   return act;
 }
 
+// Counters for the shaper's cost: per-stage time and how many lookups, glyph positions and
+// subtable probes a layout does. memo_stats in shape.ruu prints them.
+pub var ST_POS: int64 = 0;
+pub var ST_SUBS: int64 = 0;
+pub var ST_FEAT_MS: int64 = 0;
+pub var ST_APPLY_MS: int64 = 0;
+pub var ST_LOOKUPS: int64 = 0;
+pub var ST_FEAT_N: int64 = 0;
+
 pub fn stage(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, tags: &Vec<int64>, lang: int64, mask: int64) {
   if TRACE_ON && tags.len() > 0 { TRACE_STAGE = tags[0]; }
   var lks: Vec<int64> = Vec::new();
   var t: uint64 = 0;
+  let tf0 = time::now_millis();
   while t < tags.len() {
     feature_lookups_into(data, gsub, TAG_ARAB, lang, tags[t], &mut lks);
+    ST_FEAT_N += 1;
     t += 1;
   }
+  ST_FEAT_MS += time::now_millis() - tf0;
   // sort + dedupe
   var a: uint64 = 1;
   while a < lks.len() {
@@ -871,10 +885,12 @@ pub fn stage(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, tags: &Vec<int6
   }
   var prev: int64 = 0 - 1;
   a = 0;
+  let ta0 = time::now_millis();
   while a < lks.len() {
-    if lks[a] != prev { apply_lookup(data, gdef, gsub, b, lks[a], mask); prev = lks[a]; }
+    if lks[a] != prev { apply_lookup(data, gdef, gsub, b, lks[a], mask); prev = lks[a]; ST_LOOKUPS += 1; }
     a += 1;
   }
+  ST_APPLY_MS += time::now_millis() - ta0;
 }
 
 // Shape Arabic codepoints to glyph ids. lang from lang_tag(). The proto's stage order:
@@ -908,4 +924,8 @@ pub fn shape_arabic(data: bytes, gsub: int64, gdef: int64, f: &ttf::Font, cps0: 
   three.push(TAG_LIGA); three.push(TAG_RTLM); three.push(TAG_MARK);
   stage(data, gdef, gsub, &mut b, &three, lang, MASK_GLOBAL);
   return b.g;
+}
+
+pub fn stats() -> string {
+  return "feat_ms=" + to_string(ST_FEAT_MS) + " apply_ms=" + to_string(ST_APPLY_MS) + " lookups=" + to_string(ST_LOOKUPS) + " positions=" + to_string(ST_POS) + " subprobes=" + to_string(ST_SUBS);
 }
