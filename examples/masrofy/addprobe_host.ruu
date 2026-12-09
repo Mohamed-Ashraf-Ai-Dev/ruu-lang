@@ -1,2 +1,3 @@
+// Host driver for the addprobe fixture: same module, same loops, printed sums.
 import addprobe;
-fn main() { print("addprobe " + addprobe::run(5000000)); }
+fn main() { print("addprobe " + addprobe::run(1000000)); print("addprobe " + addprobe::run(1000000)); }
