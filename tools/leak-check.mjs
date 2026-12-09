@@ -157,12 +157,17 @@ if (json) {
     // this pair cannot resolve below about 100 B/iteration, so a reading under that is a lower
     // bound and is printed as one rather than as "zero".
     const resolution = 100;
+    // An instrument that cannot answer says it cannot answer, and prints no number at all. A
+    // number with a caveat attached gets quoted without the caveat: stringloop reads 1.6 on the
+    // fast pair and 31.3 on the proper one, and 1.6 in a log becomes "stringloop is 1.6".
+    const unresolvable = exact && tier !== 'slow' && !bad && r.perIter <= threshold;
     const result = !exact ? 'upper bound (node GC)'
       : bad ? 'LEAK (regression)'
       : r.perIter > threshold ? 'over the bar'
       : tier === 'slow' ? 'zero'
-      : r.perIter > 0 ? `under ${resolution} (lower bound)` : `<${resolution} (lower bound, this pair)`;
-    console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(11)}  ${result}`);
+      : `not resolvable by this pair - reads under the ${resolution} B/iteration resolution; use --tier=slow`;
+    const shown = unresolvable ? '        -' : r.perIter.toFixed(1).padStart(11);
+    console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${shown}  ${result}`);
   }
 }
 const regressions = rows.filter((r) => !r.error && r.backend === 'llvm' && r.expect === 'freed' && r.perIter > threshold);
