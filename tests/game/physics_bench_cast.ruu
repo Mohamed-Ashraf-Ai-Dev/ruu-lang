@@ -81,5 +81,11 @@ fn main() {
     j += 1;
   }
   let t5 = time::now_millis();
-  print("baseline " + to_string(t1 - t0) + " ray " + to_string(t15 - t1) + " rhits " + to_string(rhits) + " ms cast " + to_string(t2 - t1) + " ms miss " + to_string(t3 - t2) + " ms hits " + to_string(hits) + " misses " + to_string(misses) + " lastx " + to_string(lastx) + " acc " + to_string(acc) + " ms sensor " + to_string(t5 - t4) + " flips " + to_string(flips));
+  // Every field on the next line is either a count or a clock, and the two must be tellable apart:
+  // "ms baseline" and "ms ray" are wall-clock milliseconds from time::now_millis, the same whole-ms
+  // clock as the rest of the line, and they move run to run,
+  // while rhits, hits, misses, lastx, acc and flips are the verdict and are byte-identical between
+  // runs of the same module. Two runs on one tree gave ray 12863 and 12908, which is why the unit is
+  // printed: a number without one invites a diff to read a clock as a count.
+  print("ms baseline " + to_string(t1 - t0) + " ms ray " + to_string(t15 - t1) + " rhits " + to_string(rhits) + " ms cast " + to_string(t2 - t1) + " ms miss " + to_string(t3 - t2) + " ms hits " + to_string(hits) + " misses " + to_string(misses) + " lastx " + to_string(lastx) + " acc " + to_string(acc) + " ms sensor " + to_string(t5 - t4) + " flips " + to_string(flips));
 }
