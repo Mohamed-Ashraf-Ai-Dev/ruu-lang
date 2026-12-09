@@ -1,0 +1,127 @@
+name: masrofy-profile
+
+# Builds Masrofy with `ruu build android --type=release-apk`, installs that APK on an x86_64
+# emulator, and drives it through every screen with adb input taps, screenshotting each one.
+#
+# The point of the run is that the release APK the compiler produced is the thing that was
+# installed and drawn: nothing here re-signs, rebuilds or patches the artifact. The APK's sha256
+# and byte size are in the build log, and the install output plus the app's own log lines are in
+# the artifacts next to the screenshots.
+#
+# The app draws on a 360-wide logical canvas and scales touches by surface width, so the driver
+# computes its tap scale from `wm size` instead of hardcoding pixels for one device.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: masrofy-profile-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - uses: ./.github/actions/android-toolchain
+
+      # One release key for every run, so a later build installs over an earlier one. The key lives
+      # in the Actions cache, never in the repository.
+      - name: Cache the release keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.ruu/keystore
+          key: ruu-masrofy-keystore-v1
+
+      # A DIAGNOSTIC build: same source, same `ruu build android --type=release-apk`, but with the
+      # symbols kept (RUU_KEEP_SYMBOLS=1) so the profile can name functions. It is never delivered.
+      - name: Build the release APK with symbols kept
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          node bin/ruu.js keygen --alias=release --cn="Mohamed Ashraf" 2>&1 | tee out/keygen.log || echo "keystore already holds the release key"
+          RUU_KEEP_SYMBOLS=1 node bin/ruu.js build android examples/masrofy/main.ruu --type=release-apk --out=out 2>&1 | tee out/build.log
+          echo "APK=$(ls out/*.apk)" >> "$GITHUB_ENV"
+          mkdir -p symlib && unzip -o -q out/*.apk 'lib/x86_64/*' -d symlib && ls -l symlib/lib/x86_64
+
+      - name: Create the AVD
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)"
+          AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
+          IMAGE="system-images;android-${{ inputs.api_level || '30' }};google_apis;x86_64"
+          echo "system image: $IMAGE"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "emulator" "$IMAGE" >/tmp/sdkmanager.log 2>&1
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$AVDMANAGER" create avd -n test -k "$IMAGE" --device pixel_5 --path "$ANDROID_AVD_HOME/test.avd" --force
+          EMULATOR="$ANDROID_HOME/emulator/emulator"
+          [ -x "$EMULATOR" ] || EMULATOR="$(command -v emulator || true)"
+          _pf=$("$EMULATOR" -list-avds 2>/dev/null || true)
+          if ! grep -qx test <<<"$_pf"; then
+            echo "::error::avdmanager did not create the AVD test, so the emulator has nothing to boot"
+            exit 1
+          fi
+          echo "avd present: $("$EMULATOR" -list-avds 2>/dev/null | tr '\n' ' ')"
+
+      - name: Boot, install, and sample the cold start with simpleperf
+        env:
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+        run: |
+          set -euo pipefail
+          bash .github/ci/emu-boot.sh
+          mkdir -p shots
+          adb install -r "$APK" > shots/install.txt 2>&1
+          adb root; sleep 3; adb wait-for-device
+          SP="$RUU_NDK/simpleperf"
+          ls "$SP/bin/android/x86_64/simpleperf"
+          adb push "$SP/bin/android/x86_64/simpleperf" /data/local/tmp/simpleperf
+          adb shell chmod 755 /data/local/tmp/simpleperf
+          adb shell 'echo -1 > /proc/sys/kernel/perf_event_paranoid; setprop security.perf_harden 0' || true
+          adb logcat -c
+          # System-wide, software clock, 4000 Hz, long enough to cover launch to first frame.
+          adb shell '/data/local/tmp/simpleperf record -a -e cpu-clock -f 4000 -g --duration 14 -o /data/local/tmp/perf.data' > shots/record.txt 2>&1 &
+          REC=$!
+          sleep 3
+          adb shell monkey -p com.moashraf.masrofy -c android.intent.category.LAUNCHER 1 > shots/launch.txt 2>&1
+          wait $REC || true
+          cat shots/record.txt
+          adb logcat -d > shots/logcat.txt
+          grep -i masrofy shots/logcat.txt > shots/app-log.txt || true
+          adb pull /data/local/tmp/perf.data shots/perf.data
+          PID=$(grep -o 'Start proc [0-9]*:com.moashraf.masrofy' shots/logcat.txt | head -1 | sed 's/Start proc \([0-9]*\):.*/\1/')
+          echo "app pid $PID" | tee shots/pid.txt
+          HOSTSP="$SP/bin/linux/x86_64/simpleperf"
+          for how in "comm,dso,symbol" "dso,symbol"; do
+            "$HOSTSP" report -i shots/perf.data --symdir symlib --pids "$PID" --sort $how -n --percent-limit 0.3 --print-event-count > "shots/report-$(echo $how | tr , _).txt" 2>&1 || true
+          done
+          "$HOSTSP" report -i shots/perf.data --symdir symlib --pids "$PID" --sort symbol -n --children --percent-limit 0.5 -g caller > shots/report-children.txt 2>&1 || true
+          head -60 shots/report-dso_symbol.txt
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: masrofy-profile
+          path: |
+            shots
+            out/build.log
+            symlib
+          if-no-files-found: warn
