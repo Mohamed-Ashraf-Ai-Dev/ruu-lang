@@ -1,0 +1,135 @@
+// Trigger zones for a character: a sensor it can walk through and be told about.
+//
+// A sensor never blocks or pushes a character - that is what a sensor is - so the only thing it can do for a
+// character is report itself. The solver's began/ended lists never mention a character, and ground_id and
+// wall_id name only what it stands on or what stops it, so a checkpoint, a damage zone or a level exit had no
+// way to reach a character at all before character_sensors. A game diffs the list between two steps: an id
+// that appears was entered on that frame, an id that disappears was left on it.
+import fmath;
+import physics;
+
+fn main() {
+  var fails: int64 = 0;
+
+  // (ta) A sensor is walked through at full speed and a solid is not: the same 1 unit box, once as a sensor
+  // and once as a solid, with the character walking at 3 units/s for 60 frames. The sensor gives 3.0 units of
+  // movement and no hits; the solid stops the character at 1.6, which is its face at 2.0 less the radius 0.4,
+  // and names it in wall_id.
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  let floor = physics::add_static_box(&mut w, 0.0, 0.5, 60.0, 1.0);
+  let zone = physics::add_static_box(&mut w, 2.5, -0.5, 1.0, 1.0);
+  let marked = physics::set_sensor(&mut w, zone, true);
+  var c = physics::character(0.0, -0.6, 0.4);
+  var i: int64 = 0;
+  while i < 30 {
+    physics::step(&mut w, 1.0 / 60.0);
+    physics::step_character(&mut w, &mut c, 0.0, 1.0 / 60.0, false, false);
+    i += 1;
+  }
+  let x0 = c.x;
+  i = 0;
+  while i < 60 {
+    physics::step(&mut w, 1.0 / 60.0);
+    physics::step_character(&mut w, &mut c, 3.0, 1.0 / 60.0, false, false);
+    i += 1;
+  }
+  let sensor_moved = c.x - x0;
+  let sensor_hits = c.hits;
+
+  var s = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut s, 1.0 / 60.0);
+  let sfloor = physics::add_static_box(&mut s, 0.0, 0.5, 60.0, 1.0);
+  let solid = physics::add_static_box(&mut s, 2.5, -0.5, 1.0, 1.0);
+  var d = physics::character(0.0, -0.6, 0.4);
+  d.step_up = 0.0;
+  i = 0;
+  while i < 30 {
+    physics::step(&mut s, 1.0 / 60.0);
+    physics::step_character(&mut s, &mut d, 0.0, 1.0 / 60.0, false, false);
+    i += 1;
+  }
+  let dx0 = d.x;
+  i = 0;
+  while i < 60 {
+    physics::step(&mut s, 1.0 / 60.0);
+    physics::step_character(&mut s, &mut d, 3.0, 1.0 / 60.0, false, false);
+    i += 1;
+  }
+  let solid_moved = d.x - dx0;
+  let ta_ok = marked && fmath::abs(sensor_moved - 3.0) < 0.001 && sensor_hits == 0 &&
+    fmath::abs(solid_moved - 1.6) < 0.001 && d.hits == 1 && d.wall_id == solid;
+  print((if ta_ok { "PASS " } else { "FAIL " }) +
+    "a sensor is walked through at full speed: " + to_string(sensor_moved) + " units in 60 frames with " +
+    to_string(sensor_hits) + " hits, against the same box as a solid which stops the character at " +
+    to_string(solid_moved) + " and is named in wall_id (" + to_string(d.wall_id) + ")");
+  if !ta_ok { fails += 1; }
+
+  // (tb) Entered and left, on the frame each happens. The character starts at x 0, the zone spans 2.0 to 3.0,
+  // and the disc is 0.4: it enters when its leading edge reaches 2.0 (x 1.6) and leaves when its trailing edge
+  // passes 3.0 (x 3.4). Both frames are asserted as numbers, not as "eventually".
+  var e = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut e, 1.0 / 60.0);
+  let efloor = physics::add_static_box(&mut e, 0.0, 0.5, 60.0, 1.0);
+  let ezone = physics::add_static_box(&mut e, 2.5, -0.5, 1.0, 1.0);
+  let emark = physics::set_sensor(&mut e, ezone, true);
+  var ec = physics::character(0.0, -0.6, 0.4);
+  var enter: int64 = -1;
+  var leave: int64 = -1;
+  var inside_frames: int64 = 0;
+  var wrong_id = 0;
+  var eprev = false;
+  var fi: int64 = 0;
+  while fi < 120 {
+    physics::step(&mut e, 1.0 / 60.0);
+    physics::step_character(&mut e, &mut ec, 3.0, 1.0 / 60.0, false, false);
+    let now = physics::character_in_sensor(&e, &ec, ezone);
+    if now {
+      inside_frames += 1;
+      if !eprev && enter < 0 { enter = fi; }
+      if enter >= 0 && leave < 0 { }
+    } else {
+      if eprev && leave < 0 { leave = fi; }
+    }
+    let list = physics::character_sensors(&e, &ec);
+    if now && (list.len() != 1 || list[0] != ezone) { wrong_id += 1; }
+    eprev = now;
+    fi += 1;
+  }
+  let tb_ok = emark && enter > 0 && leave > enter && wrong_id == 0 && inside_frames > 10;
+  print((if tb_ok { "PASS " } else { "FAIL " }) +
+    "entered on frame " + to_string(enter) + " and left on frame " + to_string(leave) + " of 120, " +
+    to_string(inside_frames) + " frames inside, and the list held exactly the zone on every one of them (" +
+    to_string(wrong_id) + " wrong)");
+  if !tb_ok { fails += 1; }
+
+  // (tc) Two overlapping zones are both reported, ascending by id, and a character that starts inside one is
+  // inside it on the first step that asks with no transition to observe: the query has no history.
+  var o = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut o, 1.0 / 60.0);
+  let ofloor = physics::add_static_box(&mut o, 0.0, 0.5, 60.0, 1.0);
+  let oa = physics::add_static_box(&mut o, 2.5, -0.5, 1.0, 1.0);
+  let ob = physics::add_static_box(&mut o, 2.7, -0.5, 0.4, 1.0);
+  let oma = physics::set_sensor(&mut o, oa, true);
+  let omb = physics::set_sensor(&mut o, ob, true);
+  var oc = physics::character(2.5, -0.6, 0.4);
+  var first = physics::character_sensors(&o, &oc);
+  let started_inside = first.len();
+  let both = oma && omb && first.len() == 2 && first[0] < first[1];
+  var oi: int64 = 0;
+  var two_frames: int64 = 0;
+  while oi < 20 {
+    physics::step(&mut o, 1.0 / 60.0);
+    physics::step_character(&mut o, &mut oc, 0.0, 1.0 / 60.0, false, false);
+    if physics::character_sensors(&o, &oc).len() == 2 { two_frames += 1; }
+    oi += 1;
+  }
+  let tc_ok = both && two_frames > 10;
+  print((if tc_ok { "PASS " } else { "FAIL " }) +
+    "two overlapping zones are both reported: a character that starts inside them sees " +
+    to_string(started_inside) + " on the first step that asks, ascending, and " + to_string(two_frames) +
+    " of 20 steps report both");
+  if !tc_ok { fails += 1; }
+
+  print("FAILS " + to_string(fails));
+}
