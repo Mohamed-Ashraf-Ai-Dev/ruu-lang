@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { inflateSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { outText } from './helpers/dump-dom.mjs';
 
 const chrome = ['google-chrome', 'chromium', 'chromium-browser'].find((c) => spawnSync(c, ['--version']).status === 0);
 const ruu = new URL('../bin/ruu.js', import.meta.url).pathname;
@@ -19,7 +20,7 @@ function runExample(name) {
     '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--virtual-time-budget=3000', '--window-size=600,500', `--screenshot=${join(out, 'shot.png')}`, '--dump-dom', `file://${join(out, 'program.html')}`], { encoding: 'utf8', timeout: 60000 });
   const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(r.stdout);
   assert.ok(m, 'no output box in the dumped page');
-  const text = m[1].replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  const text = outText(r.stdout);
   const px = {};
   for (const line of text.split('\n')) {
     const g = /^(\w[\w-]*) (\d+),(\d+),(\d+),(\d+)$/.exec(line.trim());
