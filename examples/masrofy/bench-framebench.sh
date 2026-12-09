@@ -77,8 +77,15 @@ def get(n, key):
                 return int(tok.split('=')[1])
     raise SystemExit('missing ' + key + ' in run %s' % n)
 t200, t400 = get(200, 'total'), get(400, 'total')
+# A SHAPE CHECK, NOT A THRESHOLD, and the difference matters: a constant floor here would fail
+# the bench exactly when the frame gets cheap, which is the >= 90 floor in a new place. All this
+# asserts is that the loop ran and allocates something - the 400-frame total must exceed the
+# 200-frame total. 528 blocks a frame and 148 blocks a frame both pass; a frame that allocates
+# nothing does not, and neither does a build that never entered the loop.
 if t400 <= t200:
-    raise SystemExit('400 frames allocated no more than 200 - the bench did not run the loop')
+    raise SystemExit('the 400-frame run did not allocate more than the 200-frame run '
+                     '(total %d vs %d) - the frame loop did not run, or this frame allocates '
+                     'nothing at all' % (t400, t200))
 print('%-10s per frame blocks %.1f' % (tag, (t400 - t200) / 200.0), end='')
 for k in ('size=16', 'size=32', 'size=64'):
     print(' | %s %.1f' % (k, (get(400, k) - get(200, k)) / 200.0), end='')
