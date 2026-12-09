@@ -1202,6 +1202,67 @@ jobs:
             ${{ runner.temp }}/examples.txt
           if-no-files-found: warn
 
+  # A host build of a Ruu program links --link=$SHIM, and the shim is fb/shim_env.c. A C function that
+  # exists in the shim but NOT in the freestanding runtime llvm.js emits links fine on the host and
+  # fails only when cross-compiling for Android. Run 48344077494 died exactly that way on a tree whose
+  # host build was green:
+  #   ld.lld: error: undefined symbol: ruu_gfx_boottime_ms
+  #   ld.lld: error: undefined symbol: ruu_gfx_proc_start_ms
+  # tools/check-runtime-c-set.mjs closes that hole by comparing the SET of C functions two trees
+  # define in compiler/backend/llvm.js, by name - no build, no toolchain, no device. It reads only
+  # llvm.js on purpose: consulting fb/shim_env.c would reproduce the blind spot it exists to catch.
+  #
+  # A function that is present on one side by design belongs in tools/runtime-c-set-allow.json, which
+  # is a file in the diff and whose size is printed on every run, so an exclusion is never silent.
+  # Functions the target defines and the baseline does not are printed and do not fail.
+  runtime-c-set:
+    name: runtime C set (android link)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The baseline is a commit, not the working tree, so the whole history has to be here.
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: The baseline this tree is compared against
+        id: base
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base=$(git merge-base "origin/${{ github.base_ref }}" HEAD)
+          else
+            base="${{ github.event.before }}"
+            # workflow_dispatch and schedule have no before; a first push to a branch can carry
+            # the all-zero sha. Either way fall back to the parent commit rather than skip.
+            case "$base" in
+              ""|0000000000000000000000000000000000000000) base=$(git rev-parse HEAD~1) ;;
+            esac
+          fi
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            echo "::error::no baseline commit to compare against ($base), so this job proved nothing"
+            exit 1
+          fi
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+          echo "baseline $base"
+          git log --oneline -1 "$base"
+
+      - name: Every runtime function the baseline defines is still defined here
+        run: |
+          set -euo pipefail
+          git worktree add "$RUNNER_TEMP/base" "${{ steps.base.outputs.sha }}"
+          out=$(node tools/check-runtime-c-set.mjs --allow tools/runtime-c-set-allow.json "$RUNNER_TEMP/base" "$GITHUB_WORKSPACE" 2>&1) || {
+            printf '%s\n' "$out"
+            missing=$(printf '%s\n' "$out" | grep -E '^  ruu_' | tr -d ' ' | paste -sd, -)
+            echo "::error::the freestanding runtime is missing: ${missing:-unknown}"
+            exit 1
+          }
+          printf '%s\n' "$out"
+
   # The APK the user tests with. examples/game has no ruu.json - it is a set of .ruu files that
   # import the engine modules - so the example loop never built it, and the only APK we held came
   # from whatever sha the device lane last used. An APK built from a stale sha contains none of the
