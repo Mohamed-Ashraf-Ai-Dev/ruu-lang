@@ -838,6 +838,40 @@ fn push_along(w: &mut World, i: int64, px: float64, py: float64) {
 //
 // The axis of motion is the larger of |dx| and |dy|; a diagonal move carries along that axis only.
 // A body squeezed between the platform and another body is displaced into it and left to the solver.
+// The velocity of a kinematic platform: a body with no mass that moves because something says so.
+// `set_velocity` refuses a massless body on purpose - a velocity handed to a static wall would be a
+// promise the integrator does not keep - so a platform's velocity has its own door, and that door only
+// opens for a kinematic body.
+pub fn set_platform_velocity(w: &mut World, id: int64, vx0: float64, vy0: float64) -> bool {
+  if !valid(w, id) || !w.bodies[id as uint64].kinematic { return false; }
+  if !fin(vx0) || !fin(vy0) { return false; }
+  w.bodies[id as uint64].vx = clampv(vx0);
+  w.bodies[id as uint64].vy = clampv(vy0);
+  return true;
+}
+
+pub fn set_platform_spin(w: &mut World, id: int64, av: float64) -> bool {
+  if !valid(w, id) || !w.bodies[id as uint64].kinematic { return false; }
+  if !fin(av) { return false; }
+  w.bodies[id as uint64].w = clampv(av);
+  return true;
+}
+
+pub fn platform_velocity_x(w: &World, id: int64) -> float64 {
+  if !valid(w, id) { return 0.0; }
+  return w.bodies[id as uint64].vx;
+}
+
+pub fn platform_velocity_y(w: &World, id: int64) -> float64 {
+  if !valid(w, id) { return 0.0; }
+  return w.bodies[id as uint64].vy;
+}
+
+pub fn platform_spin(w: &World, id: int64) -> float64 {
+  if !valid(w, id) { return 0.0; }
+  return w.bodies[id as uint64].w;
+}
+
 pub fn move_platform(w: &mut World, id: int64, dx: float64, dy: float64) -> bool {
   if !valid(w, id) || !fin(dx) || !fin(dy) { return false; }
   let ominx = w.bodies[id as uint64].min_x;
@@ -1071,6 +1105,8 @@ pub fn bounds(w: &World, id: int64) -> Vec<float64> {
 pub fn angle(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].angle; }
 pub fn vx(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].vx; }
 pub fn vy(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].vy; }
+pub fn velocity_x(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].vx; }
+pub fn velocity_y(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].vy; }
 pub fn angular_velocity(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].w; }
 pub fn mass(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].mass; }
 pub fn inv_mass(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].inv_mass; }
@@ -2529,9 +2565,18 @@ fn integrate_positions(w: &mut World, dt: float64) {
       w.bodies[i].y = cap_pos(b.y + b.vy * dt);
       w.bodies[i].angle = norm_angle(b.angle + b.w * dt);
     } else if b.alive && !b.sleeping && b.kinematic {
-      w.bodies[i].x = cap_pos(b.x + b.vx * dt);
-      w.bodies[i].y = cap_pos(b.y + b.vy * dt);
+      let knx = cap_pos(b.x + b.vx * dt);
+      let kny = cap_pos(b.y + b.vy * dt);
+      w.bodies[i].x = knx;
+      w.bodies[i].y = kny;
       w.bodies[i].angle = norm_angle(b.angle + b.w * dt);
+      // A kinematic body moves by its own velocity, and what stands on it has to move with it. The
+      // delta goes into the same carry slot `move_platform` writes, accumulated over substeps and over
+      // every step of a frame, so a character picks the whole frame's motion up once on its next step
+      // and nothing has to be threaded through the game. The delta is measured, not assumed: it is the
+      // position actually reached, so a body at the position cap does not report motion it did not make.
+      w.bodies[i].carry_x = b.carry_x + (knx - b.x);
+      w.bodies[i].carry_y = b.carry_y + (kny - b.y);
     }
     if b.alive {
       update_aabb(w, i as int64, 0.0);
