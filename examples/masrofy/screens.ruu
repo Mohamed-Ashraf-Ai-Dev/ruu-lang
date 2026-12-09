@@ -98,7 +98,7 @@ fn hero(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, p: &core::Pal, w: in
   ui::txt(c, f, dx, "المتبقي", x + cw - 20, y + 112, 11, 0xA8B6D6FF, 1);
   ui::txt(c, f, dx, money(a, left), x + cw - 20, y + 128, 20, 0xFFFFFFFF, 1);
   ui::txt(c, f, dx, "الميزانية", x + cw - 140, y + 112, 11, 0xA8B6D6FF, 1);
-  ui::txt(c, f, dx, money(a, a.st.budget), x + cw - 140, y + 130, 15, 0xD8E2F8FF, 1);
+  ui::txt(c, f, dx, money(a, a.st.budget), x + cw - 140, y + 128, 20, 0xFFFFFFFF, 1);
 }
 
 fn stat_cards(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, p: &core::Pal, w: int32, dx: int32) {
