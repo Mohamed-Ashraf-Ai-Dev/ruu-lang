@@ -1413,6 +1413,18 @@ const str = {
     if (from === '') throw new BadArg('std::bad_arg', 'replace_all needs a non-empty pattern');
     return s.split(from).join(to);
   }),
+  // Non-cryptographic content hash: table keys and cheap comparison, never security, and not stable
+  // across releases. FNV-1a 64 over the UTF-8 BYTES - two strings that share codepoints and differ in
+  // encoding must not share a key - with `seed` as the offset basis. The accumulator wraps on
+  // purpose, so the value is a bit pattern, returned signed because the language has one 64-bit type.
+  'string::hash': safeNative((s, seed) => {
+    const text = checkStr(s);
+    if (typeof seed !== 'bigint') throw new BadArg('std::bad_arg', 'seed must be an integer');
+    const bytes = new TextEncoder().encode(text);
+    let h = BigInt.asUintN(64, seed);
+    for (let i = 0; i < bytes.length; i++) h = BigInt.asUintN(64, (h ^ BigInt(bytes[i])) * 1099511628211n);
+    return BigInt.asIntN(64, h);
+  }),
   'string::find': safeNative((s, needle) => {
     checkStr(s, 'text');
     checkStr(needle, 'pattern');
