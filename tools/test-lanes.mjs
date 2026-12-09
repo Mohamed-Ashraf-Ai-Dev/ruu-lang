@@ -26,7 +26,15 @@ const WEIGHTS_FILE = join(ROOT, 'tools', 'test-lane-weights.json');
 // harness (jvm)` and std_differential in `std differential 1 of 3`. Matching the exact name rather
 // than a substring is deliberate: a new file whose name merely contains one of these would run here
 // instead of being silently excluded from every job.
-const OWN_JOB = new Set(['bridge_jvm.test.js', 'std_differential.test.js']);
+const OWN_JOB = new Set([
+  'bridge_jvm.test.js',
+  'std_differential.test.js',
+  // game_fixtures has its own three jobs in ci.yml - two required halves and one that asserts
+  // nothing - because its cost is not like a unit test's: it spawns a node interpreter per fixture
+  // and the slow half alone is minutes. In the pool it would land in a lane by weight and drag that
+  // lane's clock past its timeout, which is how a required job starts timing out rather than failing.
+  'game_fixtures.test.js',
+]);
 
 function flag(name, fallback = undefined) {
   const i = process.argv.indexOf(`--${name}`);

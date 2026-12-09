@@ -1870,3 +1870,76 @@ jobs:
             echo "::error::the cursive chain fixture exercised no chain, so it proves nothing about the RightToLeft half of the flag"
             exit 1
           }
+
+  # THE RULE: there is no optional asserting job. Every fixture under tests/game that prints a verdict
+  # runs on pull_request in a REQUIRED job, however long it takes. Time decides which required job it
+  # goes in and nothing else - never whether it is checked. Before these jobs existed, the only job
+  # that named tests/game was the bench, whose condition is dispatch || schedule || [bench], so on a
+  # pull_request nothing ran a single fixture there and a red one could sit for an unknown length of
+  # time. That is the defect these two jobs are the answer to.
+  #
+  # The split is by measured time against the threshold in tests/game_fixtures.test.js, and the split
+  # is asserted there too: a fixture in neither half fails that test, so a fixture that slows down
+  # moves between two required jobs instead of quietly leaving the gate. Nothing sits between 10 s and
+  # 20 s, which is why the line is at 10 s.
+  #
+  # No zig, no build: every fixture here is run by bin/ruu.js, the interpreter. A timing in the test
+  # file names its backend for exactly this reason.
+  physics-fast:
+    name: physics (fast)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Fixtures that assert, under the threshold
+        env:
+          RUU_GAME_HALF: fast
+        run: |
+          set -o pipefail
+          node tests/game_fixtures.test.js
+
+  physics-slow:
+    name: physics (slow)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Fixtures that assert, at or over the threshold
+        env:
+          RUU_GAME_HALF: slow
+        run: |
+          set -o pipefail
+          node tests/game_fixtures.test.js
+
+  # The third group, and the only one that is not required: fixtures that print no verdict, so there
+  # is no assertion in them that can fail. They still run, because a fixture that crashes, hangs or
+  # stops being runnable is worth seeing on the pull request that did it - but a red here must never
+  # read as "the physics is wrong", so this job is deliberately OUT of the required-check list. Adding
+  # it there is the user's call, not this commit's.
+  physics-no-verdict:
+    name: physics (no verdict)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Fixtures that assert nothing, run so a crash is visible
+        env:
+          RUU_GAME_HALF: bench
+        run: |
+          set -o pipefail
+          node tests/game_fixtures.test.js
