@@ -111,7 +111,8 @@ say "   expected $EXPECT_PKG (examples/android-lifecycle), got $PKG, APK ${APK_I
 "$ADB" get-state >>"$LOG" 2>&1 || { fail "no device: adb get-state failed"; exit 1; }
 say "device: $("$ADB" shell getprop ro.build.version.sdk | tr -d '\r') (API), $("$ADB" shell getprop ro.product.cpu.abilist | tr -d '\r')"
 
-if ! "$ADB" shell pm list packages 2>/dev/null | tr -d '\r' | grep -qx "package:$PKG"; then
+_pf=$("$ADB" shell pm list packages 2>/dev/null | tr -d '\r'  || true)
+if ! grep -qx "package:$PKG" <<<"$_pf"; then
   if [ -n "$APK_IN" ]; then
     say "installing $APK_IN"
     "$ADB" install -r -t "$APK_IN" >>"$LOG" 2>&1 || { fail "could not install $APK_IN"; exit 1; }
@@ -142,7 +143,7 @@ PKG_DUMP=$("$ADB" shell dumpsys package "$PKG" 2>/dev/null | tr -d '\r')
 # never be green is a run that asserted nothing.
 DECLARED="${DEVICE_TEST_EXAMPLE:-}"
 DECLARED="${DECLARED%/}"
-if [ -n "$DECLARED" ] && [ "$DECLARED" != "examples/android-lifecycle" ] && ! printf '%s' "$PKG_DUMP" | grep -Eqi "Scheme: \"?$EXPECT_SCHEME\"?"; then
+if [ -n "$DECLARED" ] && [ "$DECLARED" != "examples/android-lifecycle" ] && ! { _pf=$(printf '%s' "$PKG_DUMP" || true); grep -Eqi "Scheme: \"?$EXPECT_SCHEME\"?" <<<"$_pf"; }; then
   skip "$PKG does not declare the $EXPECT_SCHEME:// link scheme, so it is not examples/android-lifecycle (job declared '$DECLARED'; this script needs examples/android-lifecycle)"
   skip "nothing asserted; run this job with device-test-example: examples/android-lifecycle"
   printf '%s' "$PKG_DUMP" > "$SHOTS/package-dump.txt"
@@ -150,7 +151,8 @@ if [ -n "$DECLARED" ] && [ "$DECLARED" != "examples/android-lifecycle" ] && ! pr
   exit 0
 fi
 # dumpsys prints the value quoted (Scheme: "ruudemo"); accept both spellings.
-if ! printf '%s' "$PKG_DUMP" | grep -Eqi "Scheme: \"?$EXPECT_SCHEME\"?"; then
+_pf=$(printf '%s' "$PKG_DUMP"  || true)
+if ! grep -Eqi "Scheme: \"?$EXPECT_SCHEME\"?" <<<"$_pf"; then
   say "FAIL: $PKG does not declare the $EXPECT_SCHEME:// link scheme, so it is not examples/android-lifecycle (job declared '${DECLARED:-nothing, so the hand-run default examples/android-lifecycle}')"
   say "FAIL: nothing was asserted; run this job with device-test-example: examples/android-lifecycle"
   printf '%s' "$PKG_DUMP" > "$SHOTS/package-dump.txt"
@@ -193,7 +195,8 @@ else
 fi
 # The wrapper now names a write it cannot place. A launch that writes before its files directory
 # exists says so here instead of dropping the write, and that is this class of bug with a new name.
-if app_file crashlog.txt | grep -q 'no files directory yet'; then
+_pf=$(app_file crashlog.txt  || true)
+if grep -q 'no files directory yet' <<<"$_pf"; then
   fail "the wrapper wrote before its files directory existed: $(app_file crashlog.txt | grep 'no files directory yet' | head -1)"
 else
   pass "no write-before-the-files-directory warning in crashlog.txt"
@@ -238,7 +241,7 @@ if rotation_stuck "$ROT_START" "$ROT_NOW"; then
   # The display never rotated, so the app was never asked to resize. That is the emulator, not the
   # app, and saying FAIL here is what turned one silent settings write into two product failures.
   skip "rotation to landscape: the display stayed at $ROT_NOW after 'settings put system user_rotation 1', so nothing asked the app to resize"
-elif app_report | grep -q '^resize='; then
+elif _pf=$(app_report  || true); grep -q '^resize=' <<<"$_pf"; then
   RESIZE=$(app_report | grep '^resize=' | tail -1)
   W=${RESIZE#resize=}; W=${W%%x*}; H=${RESIZE#*x}; H=${H%% *}
   if [ "$W" -gt "$H" ]; then pass "rotation to landscape reported a new size ($RESIZE)"; else fail "resize reported but not landscape: $RESIZE"; fi
@@ -274,7 +277,8 @@ if rotation_stuck "$ROT_START" "$ROT_NOW"; then
   skip "rotation back to portrait: the display never left $ROT_START, so there is no rotation back to check"
 elif portrait_back; then
   RESIZE2=$(app_report | grep '^resize=' | tail -1)
-  if echo "$RESIZE2" | grep -q "boot=$BOOT_N"; then
+  _pf=$(echo "$RESIZE2"  || true)
+  if grep -q "boot=$BOOT_N" <<<"$_pf"; then
     pass "rotating back reported portrait again ($RESIZE2)"
   else
     fail "the portrait resize came with a new boot value: $RESIZE2"
@@ -292,7 +296,8 @@ shot "03-portrait"
 "$ADB" shell "run-as $PKG sh -c 'echo landscape > files/rotate.txt'" >>"$LOG" 2>&1
 if wait_for '^lock=landscape'; then
   LOCK=$(app_report | grep '^lock=landscape' | tail -1)
-  if echo "$LOCK" | grep -q 'locked=landscape'; then
+  _pf=$(echo "$LOCK"  || true)
+  if grep -q 'locked=landscape' <<<"$_pf"; then
     pass "screen::lock(landscape) reached the activity and read back ($LOCK)"
   else
     fail "the activity did not take the requested orientation: $LOCK"
@@ -302,7 +307,8 @@ else
 fi
 if wait_for '^orient=landscape'; then
   ORIENT=$(app_report | grep '^orient=landscape' | tail -1)
-  if echo "$ORIENT" | grep -q "boot=$BOOT_N"; then
+  _pf=$(echo "$ORIENT"  || true)
+  if grep -q "boot=$BOOT_N" <<<"$_pf"; then
     pass "the in-app rotation reached the program as an event, in the same run ($ORIENT)"
   else
     fail "the in-app rotation came with a different boot value: $ORIENT"
@@ -310,7 +316,8 @@ if wait_for '^orient=landscape'; then
 else
   fail "no orientation event after the in-app lock (report: '$(app_report | tr '\n' ' ')')"
 fi
-if app_report | grep -qx "boot=$BOOT_N"; then
+_pf=$(app_report  || true)
+if grep -qx "boot=$BOOT_N" <<<"$_pf"; then
   pass "the in-app rotation did not restart the program (boot=$BOOT_N)"
 else
   fail "the in-app rotation restarted the program: '$(app_report | grep '^boot=' | tr '\n' ' ')'"
@@ -431,7 +438,8 @@ while [ "$i" -lt 6 ]; do
   sleep 1
   i=$((i + 1))
 done
-if app_report | grep -q '^exit='; then
+_pf=$(app_report  || true)
+if grep -q '^exit=' <<<"$_pf"; then
   pass "back on an empty stack told the program to stop ($(app_report | grep '^exit=' | tail -1))"
 else
   fail "the stack never emptied under back presses"

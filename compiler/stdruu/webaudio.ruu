@@ -12,7 +12,7 @@
 //   webaudio::resume(&a)?;                // browsers keep the context suspended until a gesture
 //   webaudio::tone(&a, 440.0, 0.3, "sine", 0.5, 0.0)?;
 //
-// Rules, checked by the tests against a stub AudioContext (tests/game/webaudio_stub.mjs):
+// Rules, checked by the tests against a stub AudioContext (`StubAudioContext` in tests/game/jshost_harness.mjs, driven by tests/game_webhost.test.js and the tests/game/webaudio_*.ruu programs):
 //  - Arguments are validated in Ruu before any JS call: frequency in (0, 24000] Hz, duration in
 //    (0, 60] s, volume in [0, 1], delay in [0, 60] s, all finite; wave "sine", "square",
 //    "sawtooth" or "triangle". A bad argument gives Err("webaudio::bad_arg", ...) and plays nothing.

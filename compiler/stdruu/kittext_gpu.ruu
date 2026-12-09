@@ -36,26 +36,13 @@ import text_gpu;
 
 fn ceil_fp(v: int64) -> int64 { return (v + 255) / 256; }
 
-// Metrics from the font at `px` pixels per em. Per-glyph advances for printable ASCII, plus
-// the exact shaped width of every string in `texts` (these win in kittext::measure).
+// Metrics from the font at `px` pixels per em. The metrics are the face itself: measure() asks
+// the shaper for each string at that size, so there is no per-glyph table and no list of strings
+// to pre-measure. `texts` is kept so callers do not have to change; nothing is read from it.
 pub fn build_metrics(f: &ttf::Font, px: int64, texts: &Vec<string>) -> kittext::Metrics {
-  var m = kittext::table_metrics(px / 2, px + px / 4);
-  let ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{{|}}~";
-  let cs = string::chars(ascii);
-  var i: uint64 = 0;
-  while i < cs.len() {
-    kittext::set_width(&mut m, 32 + (i as int64), ceil_fp(shape::measure_ltr(f, cs[i], px)));
-    i += 1;
-  }
-  var k: uint64 = 0;
-  while k < texts.len() {
-    var w: int64 = 0;
-    if bidi::is_rtl(texts[k]) { w = shape::measure_rtl(f, texts[k], px); }
-    else { w = shape::measure_ltr(f, texts[k], px); }
-    kittext::set_text_width(&mut m, texts[k], ceil_fp(w));
-    k += 1;
-  }
-  return m;
+  let latin = ttf::parse(f.data);
+  let arabic = ttf::parse(f.data);
+  return kittext::shaped_metrics(latin, arabic, px, px + px / 4);
 }
 
 fn pack(rgb: int64) -> uint32 {

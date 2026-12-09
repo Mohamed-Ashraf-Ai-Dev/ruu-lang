@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The rounded-rect fill of the graphics kit (engine/gpu/gfx.llvm.ruu), on the host
+// framebuffer shim: one 66x66 r33 box at (10, 10) on a 1080x2400 canvas, drawn
+// 2000 times. The C bench beside this file draws the same shape with the same
+// arithmetic; bench/rr_fill/run.mjs compares the two images by sha256 and reports
+// both times, so a number here is never quoted without the pixels behind it.
+//
+//   node bench/rr_fill/run.mjs            (builds the shim, both programs, compares, times)
+import gfx;
+
+extern "C" fn bench_dump_fb(path: string, w: int64, h: int64) -> int64;
+
+fn fill(c: &mut gfx::Canvas) {
+  gfx::fill_round_rect(c, 10, 10, 66, 66, 33, gfx::rgb(200, 40, 60));
+}
+
+fn main() {
+  let n: int64 = 2000;
+  var c = gfx::new_canvas(1080, 2400);
+  var w: int32 = 0;
+  while w < 50 {
+    fill(&mut c);
+    w += 1;
+  }
+  let t0 = time::now_millis();
+  var k: int64 = 0;
+  while k < n {
+    fill(&mut c);
+    k += 1;
+  }
+  let t1 = time::now_millis();
+  print("BENCH rr_fill_us {(t1 - t0) * 1000 / n}");
+  print("BENCH rr_fill_ns_per_px {(t1 - t0) * 1000000 / (n * 4356)}");
+  // The picture, from a canvas that has only this one shape on it.
+  var c2 = gfx::new_canvas(1080, 2400);
+  fill(&mut c2);
+  let ok = unsafe { bench_dump_fb("/tmp/rr_ruu.ppm", 1080, 2400) };
+  print("BENCH dump_ok {ok}");
+}

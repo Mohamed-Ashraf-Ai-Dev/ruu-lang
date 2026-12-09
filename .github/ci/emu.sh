@@ -45,7 +45,8 @@ wait_for_input() {
   local i
   i=0
   while [ "$i" -lt 90 ]; do
-    if adb shell service check input 2>/dev/null | grep -q found; then
+    _pf=$(adb shell service check input 2>/dev/null  || true)
+    if grep -q found <<<"$_pf"; then
       echo "input service up after ${i}s" | tee -a "$SHOTS/taps.txt"
       return 0
     fi
@@ -131,7 +132,8 @@ wait_for_log() {
   max=$3
   i=0
   while [ "$i" -lt "$max" ]; do
-    if adb logcat -d -s ruu:I 2>/dev/null | grep -qE "$pat"; then
+    _pf=$(adb logcat -d -s ruu:I 2>/dev/null  || true)
+    if grep -qE "$pat" <<<"$_pf"; then
       echo "logcat marker /$pat/ for $pkg after ${i}s" | tee -a "$SHOTS/taps.txt"
       return 0
     fi

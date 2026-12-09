@@ -74,7 +74,8 @@ i=0
 while [ "$i" -lt 90 ]; do
   seen=$(adb logcat -d -s ruu:I 2>/dev/null | grep -F 'fontprobe ' | tail -30)
   if printf '%s\n' "$seen" | grep -qE 'fontprobe (PASS|FAIL)'; then break; fi
-  if adb shell "run-as $PKG sh -c 'cat files/crashlog.txt'" 2>/dev/null | grep -qE 'fontprobe (PASS|FAIL)'; then
+  _pf=$(adb shell "run-as $PKG sh -c 'cat files/crashlog.txt'" 2>/dev/null  || true)
+  if grep -qE 'fontprobe (PASS|FAIL)' <<<"$_pf"; then
     seen=$(adb shell "run-as $PKG sh -c 'cat files/crashlog.txt'" 2>/dev/null | grep -F 'fontprobe ')
     break
   fi
@@ -87,13 +88,15 @@ done
   printf '%s\n' "$seen"
 } | tee -a "$SHOTS/taps.txt"
 
-if printf '%s\n' "$seen" | grep -qE 'fontprobe PASS ttc='; then
+_pf=$(printf '%s\n' "$seen"  || true)
+if grep -qE 'fontprobe PASS ttc=' <<<"$_pf"; then
   echo "fontprobe: /system/fonts is readable by the app uid on this runtime" | tee -a "$SHOTS/taps.txt"
   adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
   exit 0
 fi
 
-if printf '%s\n' "$seen" | grep -q 'fontprobe FAIL'; then
+_pf=$(printf '%s\n' "$seen"  || true)
+if grep -q 'fontprobe FAIL' <<<"$_pf"; then
   echo "::error::fontprobe reported FAIL, so the /system font fallback has no foundation here" | tee -a "$SHOTS/taps.txt"
 else
   echo "::error::fontprobe never reported: system font access is UNPROVEN" | tee -a "$SHOTS/taps.txt"

@@ -1,0 +1,10 @@
+fn main() {
+  var s: string = to_string(0);
+  var i: int64 = 0;
+  while i < 2000 {
+    s = to_string(12);
+    s = s + "x";
+    i += 1;
+  }
+  print("s " + s);
+}
