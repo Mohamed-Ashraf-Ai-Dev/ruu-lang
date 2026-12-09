@@ -326,10 +326,11 @@ if (invokedDirectly) {
   try { coverage = JSON.parse(readFileSync(covFile, 'utf8')); } catch { coverage = {}; }
   const bump = (units) => { for (const u of units) { const k = String(u).split('#')[0]; coverage[k] = (coverage[k] ?? 0) + 1; } };
   const counts = { clean: 0, refused: 0, slow: 0, findings: 0, invalid: 0, dropped: 0 };
+  const dropList = [];
   for (let s = opts.seed; s < opts.seed + opts.count; s++) {
     const res = runSeed(s, opts);
     bump(res.units ?? []);
-    counts.dropped += (res.program?.drops ?? []).length;
+    for (const d of res.program?.drops ?? []) { counts.dropped++; dropList.push({ seed: s, ...d }); }
     const real = res.findings.filter((f) => f.cls !== 'invalid');
     if (res.findings.some((f) => f.cls === 'invalid')) counts.invalid++;
     if (Object.keys(res.refused).length) counts.refused++;
@@ -373,6 +374,14 @@ if (invokedDirectly) {
       process.exit(2);
     }
     console.log(`coverage minimum met: every one of ${all.length} unit types appeared at least ${opts.minPerUnit} times`);
+  }
+  // A dropped unit is a construct that was never tested. It is a hard failure, not a count: the
+  // try/catch that swallows a throwing generator is how 8.7% of draws vanished while every run
+  // reported clean, and an exit code is the only thing that stops that from happening quietly.
+  if (counts.dropped > 0) {
+    for (const d of dropList.slice(0, 10)) console.log(`DROPPED seed ${d.seed}: ${d.name}: ${d.error}${d.stack ? ` [${d.stack}]` : ''}`);
+    console.log(`DROPPED: ${counts.dropped} unit draw(s) threw while generating, so those constructs were never tested. Fix the generator; a run that drops units is not evidence about them.`);
+    process.exit(2);
   }
   process.exit(counts.findings ? 1 : 0);
 }
