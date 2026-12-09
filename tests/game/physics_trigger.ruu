@@ -131,5 +131,23 @@ fn main() {
     " of 20 steps report both");
   if !tc_ok { fails += 1; }
 
+  // (td) A solid that overlaps the character's disc is NOT a trigger. The overlap query returns solids and
+  // sensors alike (a circle inside a wall returns the wall), so the filter is what keeps a character that is
+  // standing in a wall from firing a checkpoint: a character placed inside a solid box reports no zones at
+  // all, and the same box marked as a sensor is reported. This is the case the filter exists for.
+  var f = physics::new(0.0, 9.81);
+  let fwall = physics::add_static_box(&mut f, 5.0, 0.0, 2.0, 2.0);
+  var fc = physics::character(5.0, 0.0, 0.4);
+  let solid_list = physics::character_sensors(&f, &fc);
+  let solid_as_sensor = physics::character_in_sensor(&f, &fc, fwall);
+  let fmark = physics::set_sensor(&mut f, fwall, true);
+  let after_list = physics::character_sensors(&f, &fc);
+  let td_ok = solid_list.len() == 0 && !solid_as_sensor && fmark && after_list.len() == 1 &&
+    after_list[0] == fwall;
+  print((if td_ok { "PASS " } else { "FAIL " }) +
+    "a solid the character is inside is not a trigger: " + to_string(solid_list.len() as int64) +
+    " zones inside a wall, " + to_string(after_list.len() as int64) + " once the same box is a sensor");
+  if !td_ok { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }
