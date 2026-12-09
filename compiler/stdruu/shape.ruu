@@ -372,19 +372,27 @@ fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int6
   return Lay { g: out, w: x_right - xr };
 }
 
-// A UI lays out and draws the same strings every frame, and shaping costs ~0.7 ms per character
-// in gsub::shape_arabic, so the last layouts are kept. The table is bounded: at most MEMO_MAX
-// entries, and a label longer than MEMO_MAX_CHARS is never kept, so a program that measures
-// unbounded distinct strings stops caching instead of growing without limit. Entries are keyed
-// on the face as well as the string: two faces of one family share a glyph count, and returning
-// one face's advances for the other would misplace every glyph after the first.
-var MEMO_MAX: int64 = 64;
+// A UI lays out and draws the same strings every frame, and shaping costs about 0.7 ms per
+// character in gsub::shape_arabic, so the layouts are kept. Three things bound the table: at most
+// MEMO_MAX entries, a label longer than MEMO_MAX_CHARS is never kept, and a full table stops
+// caching instead of growing without limit.
+//
+// The key is the face, the pixel size and the string, and NOT the position the line is drawn at.
+// It used to include x_right and y_base, which made the entry depend on where the text sat: a
+// screen sliding in during a transition moves every run every frame, so every frame was a miss and
+// a re-shape, and a full table then stopped caching altogether. A layout is a set of glyphs and
+// offsets from the anchor, so the anchor is added back on the way out: the numbers returned are
+// the same integers the uncached path produces, phase included.
+//
+// Entries are keyed on the face as well as the string: two faces of one family share a glyph
+// count, and returning one face's advances for the other would misplace every glyph after the
+// first.
+var MEMO_MAX: int64 = 256;
 var MEMO_MAX_CHARS: int64 = 200;
 var mo_t: Vec<string> = Vec::new();
+var mo_h: Vec<int64> = Vec::new();
 var mo_fp: Vec<int64> = Vec::new();
 var mo_px: Vec<int64> = Vec::new();
-var mo_xr: Vec<int64> = Vec::new();
-var mo_yb: Vec<int64> = Vec::new();
 var mo_off: Vec<int64> = Vec::new();
 var mo_len: Vec<int64> = Vec::new();
 var mo_flat: Vec<int64> = Vec::new();
@@ -396,16 +404,34 @@ pub fn memo_stats() -> string {
   return "hits=" + to_string(mo_hit) + " misses=" + to_string(mo_miss) + " entries=" + to_string(mo_t.len() as int64);
 }
 
+// Cheap and only an index: a collision costs one string comparison, never a wrong layout, because
+// every candidate is still compared on the face, the size and the whole string.
+// Everything is reduced mod a prime as it goes: Ruu checks integer overflow at runtime, and the
+// face identity is a hash that can be any 64-bit value, so multiplying it by a constant is an
+// overflow waiting for the first real font.
+fn memo_hash(s: string, fp: int64, px: int64) -> int64 {
+  var h: int64 = ((string::char_len(s) as int64) * 31 + (string::byte_len(s) as int64) * 17) % 1000003;
+  h = (h * 31 + px % 1000003) % 1000003;
+  h = (h * 31 + fp % 1000003) % 1000003;
+  return h;
+}
+
 fn lay_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -> Lay {
   let fp = ttf::face_identity(f.data, f.face);
+  let hsh = memo_hash(s, fp, px);
   var i: uint64 = 0;
   while i < mo_t.len() {
-    if mo_fp[i] == fp && mo_px[i] == px && mo_xr[i] == x_right && mo_yb[i] == y_base && mo_t[i] == s {
+    if mo_h[i] == hsh && mo_fp[i] == fp && mo_px[i] == px && mo_t[i] == s {
       mo_hit += 1;
       var gg: Vec<int64> = Vec::new();
       var k = mo_off[i];
       let e = k + mo_len[i];
-      while k < e { gg.push(mo_flat[k as uint64]); k += 1; }
+      while k < e {
+        gg.push(mo_flat[k as uint64]);
+        gg.push(mo_flat[(k + 1) as uint64] + x_right);
+        gg.push(mo_flat[(k + 2) as uint64] + y_base);
+        k += 3;
+      }
       return Lay { g: gg, w: mo_w[i] };
     }
     i += 1;
@@ -413,11 +439,16 @@ fn lay_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -
   let r = lay_rtl_raw(f, s, x_right, y_base, px);
   mo_miss += 1;
   if mo_t.len() < MEMO_MAX as uint64 && string::char_len(s) as int64 <= MEMO_MAX_CHARS {
-    mo_t.push(s); mo_fp.push(fp); mo_px.push(px); mo_xr.push(x_right); mo_yb.push(y_base);
+    mo_t.push(s); mo_h.push(hsh); mo_fp.push(fp); mo_px.push(px);
     mo_off.push(mo_flat.len() as int64);
     mo_len.push(r.g.len() as int64);
     var j: uint64 = 0;
-    while j < r.g.len() { mo_flat.push(r.g[j]); j += 1; }
+    while j < r.g.len() {
+      mo_flat.push(r.g[j]);
+      mo_flat.push(r.g[(j + 1) as uint64] - x_right);
+      mo_flat.push(r.g[(j + 2) as uint64] - y_base);
+      j += 3;
+    }
     mo_w.push(r.w);
   }
   return r;
