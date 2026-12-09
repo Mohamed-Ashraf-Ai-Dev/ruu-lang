@@ -1,0 +1,14 @@
+// A `var` declared inside the loop and assigned once: the declaration runs every iteration, so the
+// flag is false at the store and the value it holds when the binding dies is the one that has to be
+// freed. A fix that only frees at the store leaves this shape leaking.
+fn main() {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while (i < 2000) {
+    var s = "";
+    s = to_string(i);
+    acc = acc + (len(s) as int64);
+    i = i + 1;
+  }
+  print("{acc}");
+}
